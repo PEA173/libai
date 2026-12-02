@@ -217,12 +217,31 @@ async function startPackagedBackendIfNeeded() {
 function spawnPackagedBackendProcess() {
   if (!packagedBackendSpawnSpec || packagedBackendStopping) return;
   const { exe, cwd, env } = packagedBackendSpawnSpec;
+  let logStream = null;
+  try {
+    const logsDir = path.join(SOFTWARE_ROOT_DIR, 'data', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const logFile = path.join(logsDir, 'backend.log');
+    try {
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size > 10 * 1024 * 1024) {
+        const bakFile = `${logFile}.bak`;
+        if (fs.existsSync(bakFile)) fs.unlinkSync(bakFile);
+        fs.renameSync(logFile, bakFile);
+      }
+    } catch {}
+    logStream = fs.openSync(logFile, 'a');
+  } catch (e) {
+    log('打开后端日志文件失败，退回 ignore:', e?.message ?? String(e));
+  }
   const child = spawn(exe, [], {
     cwd,
     windowsHide: true,
-    stdio: 'ignore',
+    stdio: logStream !== null ? ['ignore', logStream, logStream] : 'ignore',
     env,
   });
+  if (logStream !== null) {
+    try { fs.closeSync(logStream); } catch {}
+  }
   child.on('exit', (code, sig) => {
     log('内置后端退出:', { code, sig, stopping: packagedBackendStopping, ready: packagedAppReady });
     if (packagedBackendProc === child) packagedBackendProc = null;
@@ -249,8 +268,25 @@ function scheduleSilentBackendRestart(reason) {
     packagedBackendRestartTimer = null;
   }
   const now = Date.now();
-  packagedBackendRestartHistory = packagedBackendRestartHistory.filter((ts) => now - ts < 180_000);
-  const delayMs = packagedBackendRestartHistory.length >= 5 ? 15_000 : 1200;
+  packagedBackendRestartHistory = packagedBackendRestartHistory.filter((ts) => now - ts < 600_000);
+  if (packagedBackendRestartHistory.length >= 5) {
+    log(`内置后端在 10 分钟内已重启 ${packagedBackendRestartHistory.length} 次 (${reason})，停止自动重启并提示用户`);
+    packagedBackendRestarting = false;
+    if (packagedBackendWatchdogTimer) {
+      clearInterval(packagedBackendWatchdogTimer);
+      packagedBackendWatchdogTimer = null;
+    }
+    try {
+      dialog.showErrorBox(
+        '核心服务多次异常退出',
+        '软件核心服务在短时间内多次异常退出，已停止自动重启。请重启软件或查看安装目录下 data/logs/backend.log 反馈给开发者。',
+      );
+    } catch (e) {
+      log('弹出重启超限提示失败:', e?.message ?? String(e));
+    }
+    return;
+  }
+  const delayMs = packagedBackendRestartHistory.length >= 3 ? 5000 : 1200;
   log(`检测到内置后端离线 (${reason})，${delayMs}ms 后静默重启 (port=${packagedBackendPort})`);
   packagedBackendRestartTimer = setTimeout(() => {
     packagedBackendRestartTimer = null;
@@ -275,7 +311,7 @@ function probeBackendHealth(timeoutMs = 4000) {
     try {
       const req = http.get(`${BACKEND_BASE}/api/health`, { timeout: timeoutMs }, (res) => {
         res.resume();
-        resolve(res.statusCode >= 200 && res.statusCode < 400);
+        resolve(res.statusCode >= 200 && res.statusCode < 300);
       });
       req.on('timeout', () => {
         req.destroy();
@@ -1002,14 +1038,10 @@ function getVaultFilePath() {
 
 function encryptSecret(plain) {
   const text = String(plain ?? '');
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      return { enc: 'dpapi', value: safeStorage.encryptString(text).toString('base64') };
-    }
-  } catch (e) {
-    log('safeStorage 加密失败，回退基础编码:', e?.message ?? String(e));
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('当前系统加密服务不可用，为保护账号安全已拒绝明文保存密码');
   }
-  return { enc: 'b64', value: Buffer.from(text, 'utf8').toString('base64') };
+  return { enc: 'dpapi', value: safeStorage.encryptString(text).toString('base64') };
 }
 
 function decryptSecret(record) {

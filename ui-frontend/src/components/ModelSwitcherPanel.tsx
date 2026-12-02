@@ -37,6 +37,7 @@ import {
 } from '@/views/ai-tools/localEndpoint';
 import { useLocalEngineState } from '@/views/ai-tools/useLocalEngineState';
 import { ManageModelsVisibilityModal } from '@/components/ai/ManageModelsVisibilityModal';
+import { DS_Z } from '@/design-system/tokens/layers';
 import { diagnoseError } from './ModelStatusIndicator';
 
 interface ModelSwitcherPanelProps {
@@ -523,7 +524,7 @@ const ModelSwitcherPanel: React.FC<ModelSwitcherPanelProps> = ({ isDark: _isDark
         open={open}
         onOpenChange={setOpen}
         popupRender={() => panel}
-        styles={{ root: { padding: 0, background: 'transparent', boxShadow: 'none' } }}
+        styles={{ root: { padding: 0, background: 'transparent', boxShadow: 'none', zIndex: DS_Z.slashMenu } }}
       >
         {children}
       </Dropdown>

@@ -42,8 +42,8 @@ if (-not $env:GH_TOKEN) {
 $rawPkgOrig = Get-Content $DesktopPkgPath -Raw -Encoding UTF8
 $pkgJson = $rawPkgOrig | ConvertFrom-Json
 $TargetVersion = if ($Version) { $Version.Trim() } else { [string]$pkgJson.version }
-if ($TargetVersion -notmatch '^\d+\.\d+\.\d+$') {
-    throw "版本号格式非法：'$TargetVersion'。必须为纯语义化版本 X.Y.Z（不要带 v 前缀，例如 1.0.35）。"
+if ($TargetVersion -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+    throw "版本号格式非法：'$TargetVersion'。必须为无前导零的纯语义化版本 X.Y.Z（不要带 v 前缀，例如 1.0.35）。"
 }
 
 # 防撞号门禁：非 -ForceOverwrite 且非 -UploadOnly 时，校验目标版本必须高于 GitHub 最新 tag 且不覆盖已有 tag
@@ -57,20 +57,27 @@ if (-not $ForceOverwrite -and -not $UploadOnly) {
     try {
         $latestRel = Invoke-RestMethod -Uri "https://api.github.com/repos/PEA173/libai/releases/latest" -Headers $ghHeaders -TimeoutSec 15
         $latestVerStr = ([string]$latestRel.tag_name) -replace '^v', ''
-        if ($latestVerStr -match '^\d+\.\d+\.\d+$') {
+        if ($latestVerStr -match '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
             if ([version]$TargetVersion -le [version]$latestVerStr) {
                 throw "版本门禁拦截：目标版本 v$TargetVersion 未高于当前最新线上版本 v$latestVerStr。若确需覆盖同一版本，请显式传入 -ForceOverwrite。"
             }
         }
     } catch {
         if ($_.Exception.Message -like "版本门禁拦截*") { throw }
-        Write-Host "[release] 无法读取线上最新 Release（可能是首次发布或网络波动），继续校验 tag 唯一性..." -ForegroundColor Yellow
+        $statusCode = $_.Exception.Response.StatusCode.value__
+        if ($statusCode -ne 404) {
+            throw "版本门禁拦截：无法连接 GitHub 校验最新版本号（HTTP $statusCode / $($_.Exception.Message)）。为防撞号已中止，如需强制继续请传入 -ForceOverwrite。"
+        }
     }
     try {
-        $null = Invoke-RestMethod -Uri "https://api.github.com/repos/PEA173/libai/releases/tags/v$TargetVersion" -Headers $ghHeaders -TimeoutSec 15
-        throw "版本门禁拦截：GitHub 上已存在 tag v$TargetVersion。若确需覆盖重传，请显式传入 -ForceOverwrite。"
+        $null = Invoke-RestMethod -Uri "https://api.github.com/repos/PEA173/libai/git/ref/tags/v$TargetVersion" -Headers $ghHeaders -TimeoutSec 15
+        throw "版本门禁拦截：GitHub 上已存在 git tag v$TargetVersion。若确需覆盖重传，请显式传入 -ForceOverwrite。"
     } catch {
         if ($_.Exception.Message -like "版本门禁拦截*") { throw }
+        $statusCode = $_.Exception.Response.StatusCode.value__
+        if ($statusCode -ne 404) {
+            throw "版本门禁拦截：无法校验 tag v$TargetVersion 唯一性（HTTP $statusCode / $($_.Exception.Message)）。如需强制继续请传入 -ForceOverwrite。"
+        }
     }
 }
 

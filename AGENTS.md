@@ -251,7 +251,7 @@ const items = Array.isArray(data) ? data : [];
 > 当用户要求「打包正式版 / 发布新版本 / 覆盖更新 vX.Y.Z / 推送到私有 GitHub Releases」时，**必读 `docs/发布流程.md`** 并使用仓库内置脚本：
 > - 一键打包上传：`scripts/release/release.ps1`（支持 `-Version`、`-Notes` / `-NotesFile`、`-SkipFrontend`、`-SkipBackend`、`-UploadOnly`）
 > - 仅上传器：`scripts/release/publish_gh_release.py`（自动生成 SHA-512 `latest.yml`、网络抖动自动重试、复核 Cloudflare Worker 更新代理）
-> - 目标仓库：`https://github.com/PEA173/libai`（**私有仓库，严禁上传源码**，仅传 Release 产物）
+> - 目标仓库：`https://github.com/PEA173/libai`（低曝光公开分发仓库；发版自动经 `scripts/release/sync_source_to_gh.py` 脱敏扫描后同步源码，严禁上传密钥/数据/大体积二进制）
 > - 令牌纪律：**严禁将 `GH_TOKEN` 写入任何仓库文件**；优先读取系统环境变量 `$env:GH_TOKEN`，若未配置再向用户索取并仅在进程内存中传入。
 
 ## Git 故障处置（本仓库已知问题）

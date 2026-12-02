@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { DS_Z } from '@/design-system/tokens/layers';
 import {
   App, Modal, Input, Button, Segmented, Select, Switch, Typography, Tooltip,
   message as staticMessage,
@@ -259,7 +260,6 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
   const [tab, setTab] = useState<TabKey>('catalog');
   const [providerId, setProviderId] = useState('');
   const [providerAlphaFilter, setProviderAlphaFilter] = useState<string | null>(null);
-  const [providerSelectOpen, setProviderSelectOpen] = useState(false);
   const [keyRows, setKeyRows] = useState<KeyRow[]>([blankKeyRow()]);
   /** 用户动过密钥池（加/删/改/启停）才提交 apiKeys；没动就整段不提交，后端保留旧池 */
   const [keysTouched, setKeysTouched] = useState(false);
@@ -439,7 +439,6 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
     setFetching(false);
     setPickerOpen(false);
     setProviderAlphaFilter(null);
-    setProviderSelectOpen(false);
     setRemoteModels([]);
     setCustomName('');
     setCustomBaseUrl('');
@@ -1038,16 +1037,15 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                 style={{ width: '100%' }}
                 placeholder={PROVIDER_PROVIDER_PLACEHOLDER}
                 value={providerId || undefined}
-                open={providerSelectOpen}
                 onOpenChange={(nextOpen) => {
-                  setProviderSelectOpen(nextOpen);
                   if (!nextOpen) setProviderAlphaFilter(null);
                 }}
                 onChange={(val) => {
-                  setProviderSelectOpen(false);
                   setProviderAlphaFilter(null);
                   handlePickProvider(val);
                 }}
+                getPopupContainer={(trigger) => trigger.closest('.ant-modal-content, .ant-modal-container') || document.body}
+                styles={{ popup: { root: { zIndex: DS_Z.topmost } } }}
                 options={displayedProviderOptions}
                 loading={catalogLoading}
                 disabled={catalogLoading || Boolean(catalogError)}

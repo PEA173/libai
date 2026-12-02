@@ -44,6 +44,7 @@ import { healthApi, type OllamaStatusData, type VramStatusData } from '@/api/hea
 import { useConnectionStore } from '@/stores/useConnectionStore';
 import { useSettingsStore, type ModelConfig } from '@/stores/useSettingsStore';
 import { MODEL_CONFIG_CENTER } from '@/design-system/copy/plainCopy';
+import { DS_Z } from '@/design-system/tokens/layers';
 
 const { Text } = Typography;
 
@@ -678,6 +679,7 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
       placement="topLeft"
       open={open}
       onOpenChange={setOpen}
+      zIndex={DS_Z.slashMenu}
     >
       {children}
     </Popover>

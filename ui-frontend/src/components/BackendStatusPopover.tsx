@@ -24,6 +24,7 @@ import {
 } from '@ant-design/icons';
 import { healthApi, type HealthStatus } from '@/api/health';
 import { useConnectionStore } from '@/stores/useConnectionStore';
+import { DS_Z } from '@/design-system/tokens/layers';
 
 const { Text } = Typography;
 
@@ -227,6 +228,7 @@ export const BackendStatusPopover: React.FC<BackendStatusPopoverProps> = ({
       placement="topLeft"
       open={open}
       onOpenChange={setOpen}
+      zIndex={DS_Z.slashMenu}
     >
       {children}
     </Popover>

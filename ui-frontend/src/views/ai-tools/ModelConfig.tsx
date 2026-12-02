@@ -317,18 +317,16 @@ export default function ModelConfig() {
    */
   const handleDeleteProvider = async (group: GroupedProvider) => {
     const providerId = String(group.ledgerId || group.provider);
-    const ids: string[] = (group.models || []).map((m: any) => m.id).filter(Boolean);
     setDeletingProvider(group.provider);
     try {
-      for (const id of ids) {
-        await aiApi.deleteModelEntry(id);
-      }
-      await aiApi.updateModelProviders([{ id: providerId, enabled: false, apiKeys: [] }]);
+      // 走后端原子删除端点（自动剔除 provider + 关联模型 + 级联清洗 + allow_shrink=True，避免 409 缩水拦截）
+      await aiApi.deleteProvider(providerId);
       await fetchModels();
       await loadProviderLedger();
       useSettingsStore.getState().fetchModels();
       messageApi.success(MODEL_PROVIDER_DELETE_DONE);
-    } catch {
+    } catch (err) {
+      console.error('[ModelConfig] 删除模型供应商失败:', providerId, err);
       messageApi.error(MODEL_PROVIDER_DELETE_FAILED);
     } finally {
       setDeletingProvider(null);

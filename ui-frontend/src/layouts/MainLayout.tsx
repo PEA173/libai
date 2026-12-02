@@ -452,7 +452,6 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
           minWidth: 0,
           minHeight: 0,
           marginRight: isMobileLayout ? 0 : aiPanelWidth,
-          transition: 'margin-right 0.3s ease',
         }}
       >
         {!isElectronShell && topHeader}
@@ -532,6 +531,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                   padding: 0,
                   background: 'var(--ds-canvas)',
                   overflow: 'auto',
+                  scrollbarGutter: 'stable',
                   flex: 1,
                   minWidth: 0,
                 }}
@@ -563,12 +563,12 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
               不靠文案匹配——文案会改，id 不该改。 */}
           <Space size={20} align="center" data-status-group="left">
             <OllamaStatusPopover isDark={isDark}>
-              <Space
-                size={4}
+              <span
                 data-status-id="status.connection.local"
                 role="button"
                 tabIndex={0}
                 className="status-item-interactive"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
               >
                 <Badge status={localStatus === 'online' ? 'success' : localStatus === 'loading' ? 'processing' : 'default'} />
                 <Text
@@ -580,16 +580,16 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                       显存明细在点击后的气泡里。 */}
                   {localStatus === 'online' ? LOCAL_MODEL_READY : localStatus === 'loading' ? LOCAL_MODEL_STARTING : LOCAL_MODEL_OFFLINE}
                 </Text>
-              </Space>
+              </span>
             </OllamaStatusPopover>
             <span style={{ color: 'var(--ds-text-disabled)' }}>|</span>
             <BackendStatusPopover isDark={isDark}>
-              <Space
-                size={4}
+              <span
                 data-status-id="status.connection.backend"
                 role="button"
                 tabIndex={0}
                 className="status-item-interactive"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
               >
                 <Badge
                   status={
@@ -610,7 +610,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                         : cloudStatus === 'unresponsive' ? '后端服务: 响应超时（可能正在忙）'
                           : '后端服务: 连接异常')}
                 </Text>
-              </Space>
+              </span>
             </BackendStatusPopover>
             <span style={{ color: 'var(--ds-text-disabled)' }}>|</span>
             {currentModelId ? (
@@ -622,13 +622,12 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                   {/* 2026-10-22 OpenCode 风格模型切换面板（popupRender 自定义，弹层内点击不关闭）：
                       一键测试逐模型实时点亮 + 搜索过滤 + 批量测试进度；详情见 ModelSwitcherPanel.tsx */}
                   <ModelSwitcherPanel isDark={isDark}>
-                    <Space
-                      size={4}
+                    <span
                       data-status-id="status.model.current"
                       role="button"
                       tabIndex={0}
                       className="status-item-interactive"
-                      style={{ fontSize: 12, cursor: 'pointer', padding: '2px 6px', borderRadius: 6, minWidth: 0 }}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer', padding: '2px 6px', borderRadius: 6, minWidth: 0 }}
                       title={`${displayName}${model?.provider ? `（${model.provider}）` : ''}\n点击切换已配置的模型`}
                     >
                       <Icon name="bot" size={13} tone="secondary" />
@@ -650,7 +649,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                       >
                         {displayName}
                       </Text>
-                    </Space>
+                    </span>
                   </ModelSwitcherPanel>
                   {/* 测速灯独立于菜单：点击 = 重新测速（延迟/推理模式在悬浮提示里，不打开模型菜单）。
                       .ds-status-slot 是 display:contents 的中性壳：测速灯/显存/下载/Token
