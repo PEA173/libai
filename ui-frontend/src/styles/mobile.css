@@ -1,0 +1,330 @@
+/**
+ * 梨最好食小说创作软件 - 移动端全景响应式与触控体验适配 (Mobile Stylesheet)
+ * 学习自 dsh-pocket 核心设计模式：
+ * 1. 抽屉化响应：< 1024px 视口下，侧边栏与活动栏脱离主网格形成浮层抽屉，主工作区独占 100vw，彻底解决 80px 挤压排版崩溃问题
+ * 2. 弹窗/抽屉防溢出：严格限制 antd Modal / Drawer 在 100vw - 16px 内，内部纵向滚动，保证右上角关闭与底部「确定/取消」永远可见且可点击
+ * 3. 触控与安全区优化：添加 touch-action: manipulation 消除 300ms 延迟，支持刘海屏 / 底部手势指示条安全区 safe-area-inset
+ * 4. 工具栏平滑横滚：消除桌面 17px 滚动条破坏排版，实现触摸横滑
+ */
+
+/* ==========================================================================
+   全局触控手势与安全区规范
+   ========================================================================== */
+html,
+body {
+  /* 允许双指缩放；水平方向用 overflow-x: clip 锁住，避免手指左右拖整页。 */
+  touch-action: pan-x pan-y pinch-zoom;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  overscroll-behavior-x: none;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body,
+#root {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+:root {
+  --ds-safe-top: env(safe-area-inset-top, 0px);
+  --ds-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --ds-safe-left: env(safe-area-inset-left, 0px);
+  --ds-safe-right: env(safe-area-inset-right, 0px);
+}
+
+/* ==========================================================================
+   移动端与平板响应式适配 (视口宽度 < 1024px)
+   ========================================================================== */
+@media screen and (max-width: 1023px) {
+  /* 根外壳与主体容器：防止横向滚动穿透 */
+  .ds-app-shell-body {
+    position: relative !important;
+    overflow-x: hidden !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  /* 核心编辑区与内容区：铺满全宽，不再被活动栏和侧栏挤压 */
+  .ds-editor-part {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    flex: 1 1 100% !important;
+  }
+
+  /* 顶部导航标题栏：适配手机刘海屏 */
+  .ant-layout-header {
+    padding-top: max(var(--ds-safe-top), 0px) !important;
+    box-sizing: content-box !important;
+  }
+
+  .ds-topbar-center {
+    max-width: 48vw !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+
+  .ds-topbar-side {
+    gap: 3px !important;
+  }
+
+  /* 侧边栏：脱离主流变为左滑抽屉 (Overlay Drawer)。
+     T-408：活动栏已并入侧栏（面板行住在列内），抽屉目标从「竖条 + 侧栏」两片
+     收成一列——不再有 50px 的第二列要留位置。 */
+  .ds-side-bar {
+    position: fixed !important;
+    top: calc(35px + var(--ds-safe-top)) !important;
+    bottom: calc(32px + var(--ds-safe-bottom)) !important;
+    left: 0 !important;
+    width: min(88vw, 320px) !important;
+    max-width: calc(100vw - 8px) !important;
+    /* T-418：抽屉上下都被锚住了，桌面的 height:100% 就不再是 634px 而是整屏 700px——
+       实测 900×700 下抽屉底沿落在 y=735，超出窗口 35px（新硬规则：抽屉不得超出窗口）。
+       这里把高度交回 top/bottom。T-418 的两行头部（34 + 34）同样靠它保持不越界。 */
+    height: auto !important;
+    z-index: var(--ds-z-modal) !important;
+    transform: translateX(-160%);
+    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+    box-shadow: 8px 0 24px var(--ds-overlay-modal);
+    background: var(--ds-glass-bg) !important;
+  }
+
+  .ds-side-resizer {
+    display: none !important;
+  }
+
+  /* 当抽屉展开激活态：滑动进屏幕视口 */
+  .ds-mobile-drawer-active .ds-side-bar,
+  .ds-app-shell-body[data-mobile-drawer="open"] .ds-side-bar {
+    transform: translateX(0) !important;
+  }
+
+  /* 抽屉背后的半透明遮罩层：轻点即可一键关闭抽屉 */
+  .ds-mobile-drawer-backdrop {
+    position: fixed !important;
+    inset: 0 !important;
+    top: calc(35px + var(--ds-safe-top)) !important;
+    bottom: calc(32px + var(--ds-safe-bottom)) !important;
+    background: var(--ds-overlay-modal) !important;
+    backdrop-filter: blur(2px) !important;
+    -webkit-backdrop-filter: blur(2px) !important;
+    z-index: var(--ds-z-drawer) !important;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease !important;
+  }
+
+  .ds-mobile-drawer-active .ds-mobile-drawer-backdrop,
+  .ds-app-shell-body[data-mobile-drawer="open"] .ds-mobile-drawer-backdrop {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  /* 面包屑导航与页头动作栏：自适应折行或横向平滑滚轮 */
+  .ds-editor-breadcrumb {
+    flex-wrap: wrap !important;
+    height: auto !important;
+    min-height: 28px !important;
+    padding: 4px 8px !important;
+    gap: 4px !important;
+  }
+
+  .ds-editor-breadcrumb-left {
+    flex-wrap: wrap !important;
+    gap: 4px !important;
+  }
+
+  .ds-toolbar-host {
+    overflow-x: auto !important;
+    white-space: nowrap !important;
+    scrollbar-width: none !important;
+    max-width: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    padding: 2px 0 !important;
+  }
+  .ds-toolbar-host::-webkit-scrollbar {
+    display: none !important;
+  }
+
+  /* 底部状态栏：优化手机底部手势条避让 */
+  .ant-layout-footer {
+    padding: 0 10px calc(var(--ds-safe-bottom)) !important;
+    height: calc(32px + var(--ds-safe-bottom)) !important;
+    font-size: 11px !important;
+    overflow-x: auto !important;
+    white-space: nowrap !important;
+    scrollbar-width: none !important;
+  }
+  .ant-layout-footer::-webkit-scrollbar {
+    display: none !important;
+  }
+
+  /* ==========================================================================
+     Ant Design 弹窗与抽屉核心防溢出红线：保证 100% 居中且「确定/关闭」按钮不越界
+     ========================================================================== */
+  .ant-modal {
+    max-width: calc(100vw - 16px) !important;
+    width: calc(100vw - 16px) !important;
+    margin: auto !important;
+    padding-bottom: 0 !important;
+    top: 0 !important;
+  }
+
+  .ant-modal-content {
+    max-width: 100% !important;
+    max-height: calc(100dvh - 32px - var(--ds-safe-top) - var(--ds-safe-bottom)) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    padding: 16px 14px !important;
+    box-sizing: border-box !important;
+    border-radius: 14px !important;
+  }
+
+  .ant-modal-header {
+    flex-shrink: 0 !important;
+    margin-bottom: 10px !important;
+  }
+
+  .ant-modal-body {
+    flex: 1 1 auto !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    max-height: calc(100dvh - 140px) !important;
+    padding: 2px 0 !important;
+  }
+
+  .ant-modal-footer {
+    flex-shrink: 0 !important;
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: flex-end !important;
+    gap: 8px !important;
+    margin-top: 12px !important;
+    padding-top: 8px !important;
+  }
+
+  .ant-modal-footer button {
+    min-height: 36px !important;
+    padding: 4px 14px !important;
+    touch-action: manipulation !important;
+  }
+
+  /* Ant Design 抽屉自适应宽度 */
+  .ant-drawer-content-wrapper {
+    max-width: calc(100vw - 12px) !important;
+    width: calc(100vw - 12px) !important;
+  }
+
+  /* 下拉菜单和气泡防超屏 */
+  .ant-dropdown,
+  .ant-popover {
+    max-width: calc(100vw - 20px) !important;
+  }
+
+  /* 移动端专属浮动控制胶囊按钮 */
+  .ds-mobile-toggle-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    color: var(--ds-text-primary);
+  }
+}
+
+/* 桌面大屏上隐藏移动端专属遮罩 */
+@media screen and (min-width: 1024px) {
+  .ds-mobile-drawer-backdrop {
+    display: none !important;
+  }
+}
+
+
+/* 通用触控横向滑动条：隐藏滚动条并允许平滑惯性手势 */
+.ds-mobile-scroll-x {
+  overflow-x: auto !important;
+  white-space: nowrap !important;
+  -webkit-overflow-scrolling: touch !important;
+  scrollbar-width: none !important;
+}
+.ds-mobile-scroll-x::-webkit-scrollbar {
+  display: none !important;
+}
+
+/* 移动端底部避让：防 Safari 底部导航栏与手势条遮挡内容 */
+@media screen and (max-width: 1023px) {
+  .ds-editor-part,
+  .ant-layout-content {
+    padding-bottom: calc(var(--ds-safe-bottom) + 36px) !important;
+  }
+}
+
+/* ==========================================================================
+   全站移动端原生级交互与视觉增强
+   ========================================================================== */
+@media screen and (max-width: 1023px) {
+  /* 隐藏桌面端底部多重监控栏，将垂直视口空间完整留给移动端阅读与写作 */
+  .ant-layout-footer {
+    display: none !important;
+  }
+
+  /* 移动端富文本编辑纸张边距瘦身 */
+  .ds-mobile-editor-paper {
+    padding: 8px 10px !important;
+  }
+
+  /* 移动端正文书写区域与字体尺寸规范（防止 iOS Safari 聚焦输入框时强制自动放大导致页面失焦） */
+  .ProseMirror {
+    font-size: 16px !important;
+    line-height: 1.8 !important;
+    padding: 12px 6px !important;
+    min-height: calc(100vh - 220px) !important;
+  }
+
+  /* 封面工坊在移动视口下由刚性三栏自适应单列纵向流 */
+  .ds-cover-studio-container {
+    flex-direction: column !important;
+    height: auto !important;
+    overflow-y: auto !important;
+  }
+
+  .ds-cover-studio-container > div {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  /* 设置中心在手机端的边距收紧与全宽卡片 */
+  .ant-card {
+    border-radius: 8px !important;
+  }
+
+  /* 移动端底部安全区与底部导航栏避让 */
+  .ds-editor-part,
+  .ant-layout-content {
+    padding-bottom: calc(var(--ds-safe-bottom) + 64px) !important;
+  }
+}
+
+@media screen and (min-width: 1024px) {
+  /* 桌面端隐藏移动端专用底部导航条 */
+  .ds-mobile-bottom-nav {
+    display: none !important;
+  }
+}

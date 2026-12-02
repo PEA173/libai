@@ -1,0 +1,12 @@
+# 只给 dsh/lzh-plugin/verify-persona.sh 用：把默认模型换成一条**当前可用**的 nvidia 路由。
+#
+# 为什么需要：managed 路由段里选中的 deepseek-ai/deepseek-v4-flash-0731 在
+# 2026-09-21 已被 NVIDIA 判 EOL（410 Gone），真模型跑不出来 —— 那是环境事实，
+# 不是人设问题。本 overlay 只覆盖 agent-default-model 这一行（provider 不变 ⇒
+# apiKeyEnv 仍是 NVIDIA_API_KEY，dsh_bridge 的注入逻辑照常），
+# **不碰 system-prompt**：被验证的人设一律来自 profile 本体。
+# 生产 profile 不要拷这个文件（verify-brain.sh 只落 cordis.patch.yml / cordis.yml / package.json）。
+- id: agent-default-model
+  config:
+    provider: nvidia
+    model: nvidia/nemotron-3.5-lightning-30b-a3b

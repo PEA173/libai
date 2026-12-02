@@ -1,0 +1,385 @@
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+import aiosqlite
+
+from app.reader_v2.infra import config as _reader_config
+from app.reader_v2.infra.config import ensure_data_dir
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS novels (
+    id              TEXT PRIMARY KEY,
+    title           TEXT NOT NULL,
+    author          TEXT,
+    file_hash       TEXT,
+    total_chapters  INTEGER DEFAULT 0,
+    total_words     INTEGER DEFAULT 0,
+    prescan_status  TEXT DEFAULT 'pending',
+    is_sample       INTEGER DEFAULT 0,
+    synopsis        TEXT,
+    -- purpose: 作品用途标签。creative=创作作品（用户在编辑器逐章写，可自动分析），
+    --          reference=参考作品（导入的大神书，仅作检索参考，永不自动分析、不消耗模型用量）
+    purpose         TEXT DEFAULT 'creative',
+    created_at      TEXT DEFAULT (datetime('now')),
+    updated_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS chapters (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    chapter_num     INTEGER NOT NULL,
+    volume_num      INTEGER,
+    volume_title    TEXT,
+    title           TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    word_count      INTEGER DEFAULT 0,
+    analysis_status TEXT DEFAULT 'pending',
+    analyzed_at     TEXT,
+    UNIQUE(novel_id, chapter_num)
+);
+
+CREATE TABLE IF NOT EXISTS chapter_facts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    chapter_id      INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    fact_json       TEXT NOT NULL,
+    llm_model       TEXT,
+    extracted_at    TEXT DEFAULT (datetime('now')),
+    extraction_ms   INTEGER,
+    UNIQUE(novel_id, chapter_id)
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id              TEXT PRIMARY KEY,
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    title           TEXT,
+    created_at      TEXT DEFAULT (datetime('now')),
+    updated_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role            TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    sources_json    TEXT,
+    created_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS user_state (
+    novel_id        TEXT PRIMARY KEY REFERENCES novels(id) ON DELETE CASCADE,
+    last_chapter    INTEGER,
+    scroll_position REAL,
+    chapter_range   TEXT,
+    updated_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS analysis_tasks (
+    id              TEXT PRIMARY KEY,
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    status          TEXT DEFAULT 'pending',
+    chapter_start   INTEGER NOT NULL,
+    chapter_end     INTEGER NOT NULL,
+    current_chapter INTEGER,
+    created_at      TEXT DEFAULT (datetime('now')),
+    updated_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS map_layouts (
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    chapter_hash    TEXT NOT NULL,
+    layout_json     TEXT NOT NULL,
+    layout_mode     TEXT NOT NULL DEFAULT 'hierarchy',
+    terrain_path    TEXT,
+    created_at      TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (novel_id, chapter_hash)
+);
+
+CREATE TABLE IF NOT EXISTS map_user_overrides (
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    location_name   TEXT NOT NULL,
+    x               REAL NOT NULL,
+    y               REAL NOT NULL,
+    updated_at      TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (novel_id, location_name)
+);
+
+CREATE TABLE IF NOT EXISTS world_structures (
+    novel_id        TEXT PRIMARY KEY REFERENCES novels(id) ON DELETE CASCADE,
+    structure_json   TEXT NOT NULL,
+    source_chapters  TEXT NOT NULL DEFAULT '[]',
+    created_at       TEXT DEFAULT (datetime('now')),
+    updated_at       TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS layer_layouts (
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    layer_id        TEXT NOT NULL,
+    chapter_hash    TEXT NOT NULL,
+    layout_json     TEXT NOT NULL,
+    layout_mode     TEXT NOT NULL DEFAULT 'hierarchy',
+    terrain_path    TEXT,
+    created_at      TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (novel_id, layer_id, chapter_hash)
+);
+
+CREATE TABLE IF NOT EXISTS world_structure_overrides (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id      TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    override_type TEXT NOT NULL,
+    override_key  TEXT NOT NULL,
+    override_json TEXT NOT NULL,
+    created_at    TEXT DEFAULT (datetime('now')),
+    UNIQUE(novel_id, override_type, override_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ws_overrides_novel ON world_structure_overrides(novel_id);
+
+CREATE TABLE IF NOT EXISTS entity_overrides (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id      TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    override_type TEXT NOT NULL,
+    override_key  TEXT NOT NULL,
+    override_json TEXT NOT NULL,
+    created_at    TEXT DEFAULT (datetime('now')),
+    UNIQUE(novel_id, override_type, override_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_overrides_novel ON entity_overrides(novel_id);
+
+CREATE TABLE IF NOT EXISTS entity_dictionary (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    entity_type     TEXT,
+    frequency       INTEGER DEFAULT 0,
+    confidence      TEXT DEFAULT 'medium',
+    aliases         TEXT DEFAULT '[]',
+    source          TEXT NOT NULL,
+    sample_context  TEXT,
+    created_at      TEXT DEFAULT (datetime('now')),
+    UNIQUE(novel_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key             TEXT PRIMARY KEY,
+    value           TEXT,
+    updated_at      TEXT DEFAULT (datetime('now'))
+);
+
+-- export_records: 导出历史记录（设定集 / .air 数据包 / 可读 .md 报告）
+-- 文件保存到后端导出目录（默认 backend/data/exports/{作品名}/），
+-- 供前端「导出记录」页签展示、单文件下载、zip 打包下载与打开本地目录。
+CREATE TABLE IF NOT EXISTS export_records (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id        TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    -- export_type: 导出类型。bible=设定集, air=分析数据包, report=可读分析报告
+    export_type     TEXT NOT NULL,
+    filename        TEXT NOT NULL,
+    -- filepath: 保存到后端导出目录后的绝对路径（用于打开目录与 zip 打包）
+    filepath        TEXT NOT NULL,
+    size_bytes      INTEGER DEFAULT 0,
+    created_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_export_records_novel ON export_records(novel_id, created_at);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type      TEXT NOT NULL,
+    metadata        TEXT DEFAULT '{}',
+    created_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS benchmark_records (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    model           TEXT NOT NULL,
+    provider        TEXT NOT NULL,
+    context_window  INTEGER,
+    elapsed_ms      INTEGER NOT NULL,
+    input_tokens    INTEGER,
+    output_tokens   INTEGER,
+    tokens_per_second REAL,
+    estimated_chapter_time_s REAL,
+    estimated_chapter_chars  INTEGER DEFAULT 3000,
+    quality_score   REAL,
+    quality_detail  TEXT,
+    created_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_events_type     ON usage_events(event_type);
+CREATE INDEX IF NOT EXISTS idx_usage_events_time     ON usage_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_entity_dict_novel    ON entity_dictionary(novel_id, entity_type);
+CREATE INDEX IF NOT EXISTS idx_chapters_novel       ON chapters(novel_id, chapter_num);
+CREATE INDEX IF NOT EXISTS idx_chapter_facts_novel   ON chapter_facts(novel_id);
+CREATE INDEX IF NOT EXISTS idx_messages_conv         ON messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_analysis_novel        ON analysis_tasks(novel_id, status);
+CREATE INDEX IF NOT EXISTS idx_layer_layouts_novel   ON layer_layouts(novel_id);
+"""
+
+
+_db_initialized = False
+
+
+async def get_raw_connection() -> aiosqlite.Connection:
+    """获取基础数据库连接（内部用，防重入）"""
+    conn = await aiosqlite.connect(str(_reader_config.get_db_path()))
+    await conn.execute("PRAGMA journal_mode=WAL")
+    await conn.execute("PRAGMA foreign_keys=ON")
+    conn.row_factory = aiosqlite.Row
+    return conn
+
+
+async def get_connection() -> aiosqlite.Connection:
+    """获取数据库连接（带首次自愈初始化保障）"""
+    global _db_initialized
+    if not _db_initialized:
+        await init_db()
+    return await get_raw_connection()
+
+
+async def init_db() -> None:
+    global _db_initialized
+    ensure_data_dir()
+    conn = await get_raw_connection()
+    try:
+        await conn.executescript(_SCHEMA_SQL)
+        # Migration: add prescan_status to novels for existing databases
+        try:
+            await conn.execute(
+                "ALTER TABLE novels ADD COLUMN prescan_status TEXT DEFAULT 'pending'"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add is_excluded to chapters for chapter exclusion feature
+        try:
+            await conn.execute(
+                "ALTER TABLE chapters ADD COLUMN is_excluded INTEGER DEFAULT 0"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add is_sample to novels for sample novel identification
+        try:
+            await conn.execute(
+                "ALTER TABLE novels ADD COLUMN is_sample INTEGER DEFAULT 0"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add lat/lng to map_user_overrides for geographic coordinate overrides
+        try:
+            await conn.execute(
+                "ALTER TABLE map_user_overrides ADD COLUMN lat REAL"
+            )
+            await conn.execute(
+                "ALTER TABLE map_user_overrides ADD COLUMN lng REAL"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add constraint_type/locked_parent to map_user_overrides
+        try:
+            await conn.execute(
+                "ALTER TABLE map_user_overrides ADD COLUMN constraint_type TEXT DEFAULT 'position'"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        try:
+            await conn.execute(
+                "ALTER TABLE map_user_overrides ADD COLUMN locked_parent TEXT"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add token/cost columns to chapter_facts for cost tracking
+        for col, col_type in [
+            ("input_tokens", "INTEGER"),
+            ("output_tokens", "INTEGER"),
+            ("cost_usd", "REAL"),
+            ("cost_cny", "REAL"),
+        ]:
+            try:
+                await conn.execute(
+                    f"ALTER TABLE chapter_facts ADD COLUMN {col} {col_type}"
+                )
+            except Exception as exc:
+                logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add scenes_json column to chapter_facts for LLM scene data
+        try:
+            await conn.execute(
+                "ALTER TABLE chapter_facts ADD COLUMN scenes_json TEXT"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add timing_summary column to analysis_tasks
+        try:
+            await conn.execute(
+                "ALTER TABLE analysis_tasks ADD COLUMN timing_summary TEXT"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add quality columns to chapter_facts
+        try:
+            await conn.execute(
+                "ALTER TABLE chapter_facts ADD COLUMN is_truncated INTEGER DEFAULT 0"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        try:
+            await conn.execute(
+                "ALTER TABLE chapter_facts ADD COLUMN segment_count INTEGER DEFAULT 1"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add error tracking columns to chapters for failure diagnosis
+        for col, col_type in [("analysis_error", "TEXT"), ("error_type", "TEXT")]:
+            try:
+                await conn.execute(
+                    f"ALTER TABLE chapters ADD COLUMN {col} {col_type}"
+                )
+            except Exception as exc:
+                logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add synopsis column to novels for novel overview card
+        try:
+            await conn.execute(
+                "ALTER TABLE novels ADD COLUMN synopsis TEXT"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: backfill analysis_tasks for sample novels that were
+        # imported without a completed task record (fixes AnalysisPage status)
+        try:
+            import uuid as _uuid
+
+            rows = await conn.execute_fetchall(
+                """SELECT n.id, n.total_chapters
+                   FROM novels n
+                   WHERE n.is_sample = 1
+                     AND NOT EXISTS (
+                       SELECT 1 FROM analysis_tasks t WHERE t.novel_id = n.id
+                     )"""
+            )
+            for row in rows:
+                await conn.execute(
+                    """INSERT INTO analysis_tasks (id, novel_id, status, chapter_start, chapter_end, current_chapter)
+                       VALUES (?, ?, 'completed', 1, ?, ?)""",
+                    (str(_uuid.uuid4()), row[0], row[1], row[1]),
+                )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add satisfaction_json to map_layouts for quality baseline tracking
+        try:
+            await conn.execute(
+                "ALTER TABLE map_layouts ADD COLUMN satisfaction_json TEXT"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        # Migration: add purpose to novels（作品用途标签：creative=创作作品 / reference=参考作品）
+        try:
+            await conn.execute(
+                "ALTER TABLE novels ADD COLUMN purpose TEXT DEFAULT 'creative'"
+            )
+        except Exception as exc:
+            logger.debug("[ReaderSQLite] Suppressed: %s", exc)
+        await conn.commit()
+    finally:
+        await conn.close()

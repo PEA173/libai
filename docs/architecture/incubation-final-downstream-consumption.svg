@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" font-family="system-ui, -apple-system, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/></linearGradient>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#94a3b8"/></marker>
+  </defs>
+  <rect width="900" height="560" fill="url(#bg)"/>
+  
+  <text x="450" y="36" text-anchor="middle" fill="#f1f5f9" font-size="18" font-weight="700">Downstream Consumption: Novel → Outline → Writing Context</text>
+  <text x="450" y="58" text-anchor="middle" fill="#94a3b8" font-size="12">Proves the closed loop: incubation result flows into outline system and chapter writing pipeline</text>
+  
+  <!-- Root: Novel -->
+  <rect x="350" y="80" width="200" height="55" rx="8" fill="#1a3a2a" stroke="#10b981" stroke-width="2"/>
+  <text x="450" y="102" text-anchor="middle" fill="#34d399" font-size="13" font-weight="700">Official Novel</text>
+  <text x="450" y="120" text-anchor="middle" fill="#94a3b8" font-size="10">novels.id = "{novel_id}"</text>
+  <text x="450" y="130" text-anchor="middle" fill="#64748b" font-size="9">source_incubation_final_id ≠ NULL</text>
+  
+  <!-- Level 1: Provenance chain -->
+  <rect x="40" y="200" width="180" height="55" rx="8" fill="#1a2e4a" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="130" y="222" text-anchor="middle" fill="#60a5fa" font-size="11" font-weight="600">Incubation Final</text>
+  <text x="130" y="240" text-anchor="middle" fill="#94a3b8" font-size="10">incubation_finals</text>
+  <text x="130" y="252" text-anchor="middle" fill="#64748b" font-size="9">content_json</text>
+  
+  <rect x="260" y="200" width="180" height="55" rx="8" fill="#1a2e4a" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="350" y="222" text-anchor="middle" fill="#60a5fa" font-size="11" font-weight="600">Revision</text>
+  <text x="350" y="240" text-anchor="middle" fill="#94a3b8" font-size="10">incubation_revisions</text>
+  <text x="350" y="252" text-anchor="middle" fill="#64748b" font-size="9">content_json (world+chars)</text>
+  
+  <rect x="480" y="200" width="180" height="55" rx="8" fill="#1a2e4a" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="570" y="222" text-anchor="middle" fill="#60a5fa" font-size="11" font-weight="600">Branch</text>
+  <text x="570" y="240" text-anchor="middle" fill="#94a3b8" font-size="10">incubation_branches</text>
+  <text x="570" y="252" text-anchor="middle" fill="#64748b" font-size="9">draft_id FK</text>
+  
+  <rect x="700" y="200" width="180" height="55" rx="8" fill="#1a2e4a" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="790" y="222" text-anchor="middle" fill="#60a5fa" font-size="11" font-weight="600">Draft → Source</text>
+  <text x="790" y="240" text-anchor="middle" fill="#94a3b8" font-size="10">creation_drafts</text>
+  <text x="790" y="252" text-anchor="middle" fill="#64748b" font-size="9">sources (INSPIRATION/RANKING…)</text>
+  
+  <!-- Level 2: Materialized entities -->
+  <rect x="40" y="310" width="180" height="55" rx="8" fill="#2d1a1a" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="130" y="332" text-anchor="middle" fill="#f87171" font-size="11" font-weight="600">Worldview</text>
+  <text x="130" y="350" text-anchor="middle" fill="#94a3b8" font-size="10">world_settings</text>
+  <text x="130" y="362" text-anchor="middle" fill="#64748b" font-size="9">category, name, description</text>
+  
+  <rect x="260" y="310" width="180" height="55" rx="8" fill="#2d1a1a" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="350" y="332" text-anchor="middle" fill="#f87171" font-size="11" font-weight="600">Characters</text>
+  <text x="350" y="350" text-anchor="middle" fill="#94a3b8" font-size="10">characters</text>
+  <text x="350" y="362" text-anchor="middle" fill="#64748b" font-size="9">name, alias, personality</text>
+  
+  <rect x="480" y="310" width="180" height="55" rx="8" fill="#2d1a1a" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="570" y="332" text-anchor="middle" fill="#f87171" font-size="11" font-weight="600">Outline</text>
+  <text x="570" y="350" text-anchor="middle" fill="#94a3b8" font-size="10">outlines</text>
+  <text x="570" y="362" text-anchor="middle" fill="#64748b" font-size="9">chapter_range, content</text>
+  
+  <rect x="700" y="310" width="180" height="55" rx="8" fill="#2d1a1a" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="790" y="332" text-anchor="middle" fill="#f87171" font-size="11" font-weight="600">Selling Point</text>
+  <text x="790" y="350" text-anchor="middle" fill="#94a3b8" font-size="10">novels.selling_point</text>
+  <text x="790" y="362" text-anchor="middle" fill="#64748b" font-size="9">one_liner, story_core</text>
+  
+  <!-- Level 3: Consumers -->
+  <rect x="130" y="420" width="220" height="55" rx="8" fill="#1a2e4a" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="240" y="442" text-anchor="middle" fill="#fbbf24" font-size="11" font-weight="600">Outline System</text>
+  <text x="240" y="460" text-anchor="middle" fill="#94a3b8" font-size="10">GET /api/creative/outlines/list</text>
+  <text x="240" y="472" text-anchor="middle" fill="#64748b" font-size="9">D2: test_novel_has_outlines</text>
+  
+  <rect x="420" y="420" width="220" height="55" rx="8" fill="#1a2e4a" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="530" y="442" text-anchor="middle" fill="#fbbf24" font-size="11" font-weight="600">Writing Context</text>
+  <text x="530" y="460" text-anchor="middle" fill="#94a3b8" font-size="10">POST /api/ai/chapter/generate</text>
+  <text x="530" y="472" text-anchor="middle" fill="#64748b" font-size="9">D3: test_chapter_created</text>
+  
+  <rect x="710" y="420" width="180" height="55" rx="8" fill="#1a2e4a" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="800" y="442" text-anchor="middle" fill="#fbbf24" font-size="11" font-weight="600">M2 Analysis</text>
+  <text x="800" y="460" text-anchor="middle" fill="#94a3b8" font-size="10">POST /api/creative/revision</text>
+  <text x="800" y="472" text-anchor="middle" fill="#64748b" font-size="9">D1: test_novel_has_world</text>
+  
+  <!-- Arrows -->
+  <!-- Novel → provenance -->
+  <path d="M450,135 L450,195" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <!-- Provenance chain horizontal -->
+  <path d="M240,227 L255,227" stroke="#94a3b8" stroke-width="1" marker-end="url(#arrow)"/>
+  <path d="M440,227 L455,227" stroke="#94a3b8" stroke-width="1" marker-end="url(#arrow)"/>
+  <path d="M660,227 L675,227" stroke="#94a3b8" stroke-width="1" marker-end="url(#arrow)"/>
+  <!-- Novel → materialized -->
+  <path d="M350,135 L130,305" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,4"/>
+  <path d="M400,135 L350,305" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,4"/>
+  <path d="M500,135 L570,305" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,4"/>
+  <path d="M550,135 L790,305" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,4"/>
+  <!-- Materialized → consumers -->
+  <path d="M130,365 L240,415" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M350,365 L240,415" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M570,365 L530,415" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M790,365 L800,415" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow)"/>
+  
+  <!-- Test matrix footer -->
+  <rect x="20" y="500" width="860" height="50" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="450" y="520" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="600">Downstream Test Matrix</text>
+  <text x="450" y="538" text-anchor="middle" fill="#64748b" font-size="10">D1: test_novel_has_world_settings [LINE 534] · D2: test_novel_has_outlines [LINE 552] · D3: test_chapter_created [LINE 563]</text>
+</svg>

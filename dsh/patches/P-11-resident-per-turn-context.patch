@@ -1,0 +1,225 @@
+diff --git a/packages/bundle/headless/src/index.ts b/packages/bundle/headless/src/index.ts
+--- a/packages/bundle/headless/src/index.ts
++++ b/packages/bundle/headless/src/index.ts
+@@ -19,6 +19,7 @@
+ import type {} from '@deepseek-ai/dsh-agent-default-model'
+ import type {} from '@deepseek-ai/dsh-fs'
+ import { createUserMessage } from '@deepseek-ai/dsh-llm'
++import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+ import { assertNever } from '@deepseek-ai/dsh-util-values'
+ import { SessionSeq } from '@deepseek-ai/dsh-session'
+ import type { Session, SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+@@ -437,6 +438,74 @@
+   task?: unknown
+   sessionId?: unknown
+   op?: unknown
++  /** LZH P-11: per-turn environment overlay (string sets, `null` removes). */
++  env?: unknown
++  /** LZH P-11: per-turn provider/model override for this turn only. */
++  model?: unknown
++}
++
++/** One per-turn environment assignment: a string value sets it, `null` removes it. */
++interface ResidentEnvOverlay {
++  name: string
++  value: string | null
++}
++
++/**
++ * LZH P-11 · read the optional per-turn `env` overlay of one resident request.
++ *
++ * A resident process outlives the configuration that started it, so anything the
++ * mounted plugins read straight out of `process.env` (workspace scope, web policy)
++ * has to arrive per turn instead of being frozen at mount time. Turns are serial
++ * inside one process, so overwriting `process.env` between them is exact.
++ * @param raw - the request's `env` field, of unknown shape.
++ * @returns assignments to apply, in request order; empty for a malformed value.
++ */
++function residentEnvOverlay(raw: unknown): ResidentEnvOverlay[] {
++  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return []
++  const out: ResidentEnvOverlay[] = []
++  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
++    if (name.trim() === '') continue
++    if (value === null || value === undefined) out.push({ name, value: null })
++    else if (typeof value === 'string') out.push({ name, value })
++  }
++  return out
++}
++
++/** LZH P-11 · apply one turn's environment overlay; the next turn overwrites it. */
++function applyResidentEnv(overlay: ResidentEnvOverlay[]): void {
++  for (const { name, value } of overlay) {
++    if (value === null) delete process.env[name]
++    else process.env[name] = value
++  }
++}
++
++/** LZH P-11 · the provider/model pair one turn runs with. */
++interface ResidentModelOverride {
++  provider: string
++  model: string
++  reasoningEffort?: ReasoningEffortId
++}
++
++/**
++ * LZH P-11 · read the optional per-turn `model` override of one resident request.
++ *
++ * The one-shot path reads `currentSelection()` once per process because it lives one
++ * turn; a resident process has to read it per turn, which is exactly what the
++ * interactive session-controller does (`api/session-controller/src/agent.ts`).
++ * A partial pair is ignored rather than guessed at.
++ * @param raw - the request's `model` field, of unknown shape.
++ * @returns a complete override, or undefined to keep the mounted selection.
++ */
++function residentModelOverride(raw: unknown): ResidentModelOverride | undefined {
++  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
++  const record = raw as Record<string, unknown>
++  const provider = typeof record.provider === 'string' ? record.provider.trim() : ''
++  const model = typeof record.model === 'string' ? record.model.trim() : ''
++  if (provider === '' || model === '') return undefined
++  const effort = typeof record.reasoningEffort === 'string' ? record.reasoningEffort.trim() : ''
++  return effort === ''
++    ? { provider, model }
++    : { provider, model, reasoningEffort: effort as ReasoningEffortId }
+ }
+ 
+ /** The slice of the Agent registry the resident driver calls. */
+@@ -546,10 +615,10 @@
+   const cwd = fs === undefined ? process.cwd() : fs.processPath(await fs.resolve('.'))
+   const selection = defaultModel.currentSelection()
+   const agentOptions = { provider: selection.provider, model: selection.model }
+-  const setup = (agentCtx: Context): void => {
+-    const selected: ModelSelectionRef = { current: selection, assembled: undefined }
+-    installModelSelection(agentCtx, selected)
+-  }
++  // LZH P-11 · one mutable selection per Agent: a turn's `model` field rewrites
++  // `current` and the next prompt assembly reads it, so switching models costs no
++  // remount — the same shape the interactive session-controller uses per turn.
++  const selections = new WeakMap<Agent, ModelSelectionRef>()
+   io.stdout.write(boundJsonLine({ type: 'resident_ready', pid: process.pid }) + '\n')
+   for await (const line of residentLines()) {
+     if (line.trim() === '') continue
+@@ -579,11 +648,21 @@
+     let agent = requested === undefined ? undefined : agents.get(requested)
+     if (agent === undefined) {
+       const sessionId = requested ?? brandString<SessionId>('session-' + randomUUID())
++      const selected: ModelSelectionRef = { current: { ...selection }, assembled: undefined }
++      const setup = (agentCtx: Context): void => { installModelSelection(agentCtx, selected) }
+       agent = requested === undefined
+         ? (await agents.create({ sessionId, meta: { cwd }, agentOptions, setup })).agent
+         : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd)
++      selections.set(agent, selected)
+       await agent.whenIdle()
+     }
++    // LZH P-11 · per-turn context: the environment overlay and the model this turn
++    // runs with. Both are read once per request here, so one mounted process serves
++    // any workspace / web policy / model instead of one process per combination.
++    applyResidentEnv(residentEnvOverlay(request.env))
++    const override = residentModelOverride(request.model)
++    const selected = selections.get(agent)
++    if (override !== undefined && selected !== undefined) selected.current = override
+     await runResidentTurn(ctx, agent, task, io, config, cwd)
+   }
+   io.exit(0)
+diff --git a/packages/bundle/headless/lib/index.js b/packages/bundle/headless/lib/index.js
+--- a/packages/bundle/headless/lib/index.js
++++ b/packages/bundle/headless/lib/index.js
+@@ -458,6 +458,51 @@
+ 	}
+ }
+ /**
++* LZH P-11 · read the optional per-turn `env` overlay of one resident request.
++*
++* A resident process outlives the configuration that started it, so anything the
++* mounted plugins read straight out of `process.env` (workspace scope, web policy)
++* has to arrive per turn instead of being frozen at mount time. Turns are serial
++* inside one process, so overwriting `process.env` between them is exact.
++* @param raw - the request's `env` field, of unknown shape.
++* @returns assignments to apply, in request order; empty for a malformed value.
++*/
++function residentEnvOverlay(raw) {
++	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return [];
++	const out = [];
++	for (const [name, value] of Object.entries(raw)) {
++		if (name.trim() === "") continue;
++		if (value === null || value === void 0) out.push({ name, value: null });
++		else if (typeof value === "string") out.push({ name, value });
++	}
++	return out;
++}
++/** LZH P-11 · apply one turn's environment overlay; the next turn overwrites it. */
++function applyResidentEnv(overlay) {
++	for (const { name, value } of overlay) {
++		if (value === null) delete process.env[name];
++		else process.env[name] = value;
++	}
++}
++/**
++* LZH P-11 · read the optional per-turn `model` override of one resident request.
++*
++* The one-shot path reads `currentSelection()` once per process because it lives one
++* turn; a resident process has to read it per turn, which is exactly what the
++* interactive session-controller does (`api/session-controller/src/agent.ts`).
++* A partial pair is ignored rather than guessed at.
++* @param raw - the request's `model` field, of unknown shape.
++* @returns a complete override, or undefined to keep the mounted selection.
++*/
++function residentModelOverride(raw) {
++	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return void 0;
++	const provider = typeof raw.provider === "string" ? raw.provider.trim() : "";
++	const model = typeof raw.model === "string" ? raw.model.trim() : "";
++	if (provider === "" || model === "") return void 0;
++	const effort = typeof raw.reasoningEffort === "string" ? raw.reasoningEffort.trim() : "";
++	return effort === "" ? { provider, model } : { provider, model, reasoningEffort: effort };
++}
++/**
+  * LZH P-10 · resident driver: mount once, then serve one JSON request per stdin
+  * line until EOF or an explicit exit request.
+ */
+@@ -469,13 +514,10 @@
+ 		provider: selection.provider,
+ 		model: selection.model
+ 	};
+-	const setup = (agentCtx) => {
+-		const selected = {
+-			current: selection,
+-			assembled: void 0
+-		};
+-		installModelSelection(agentCtx, selected);
+-	};
++	// LZH P-11 · one mutable selection per Agent: a turn's `model` field rewrites
++	// `current` and the next prompt assembly reads it, so switching models costs
++	// no remount — the same shape the interactive session-controller uses per turn.
++	const selections = new WeakMap();
+ 	io.stdout.write(boundJsonLine({
+ 		type: "resident_ready",
+ 		pid: process.pid
+@@ -506,14 +548,28 @@
+ 		let agent = requested === void 0 ? void 0 : agents.get(requested);
+ 		if (agent === void 0) {
+ 			const sessionId = requested ?? brandString("session-" + randomUUID());
++			const selected = {
++				current: { ...selection },
++				assembled: void 0
++			};
++			const setup = (agentCtx) => {
++				installModelSelection(agentCtx, selected);
++			};
+ 			agent = requested === void 0 ? (await agents.create({
+ 				sessionId,
+ 				meta: { cwd },
+ 				agentOptions,
+ 				setup
+ 			})).agent : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd);
++			selections.set(agent, selected);
+ 			await agent.whenIdle();
+ 		}
++		// LZH P-11 · per-turn context: the environment overlay and the model this turn
++		// runs with, both read here once per request instead of once per process.
++		applyResidentEnv(residentEnvOverlay(request.env));
++		const override = residentModelOverride(request.model);
++		const selected = selections.get(agent);
++		if (override !== void 0 && selected !== void 0) selected.current = override;
+ 		await runResidentTurn(ctx, agent, task, io, config, cwd);
+ 	}
+ 	io.exit(0);

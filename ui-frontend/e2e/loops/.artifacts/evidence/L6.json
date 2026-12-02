@@ -1,0 +1,63 @@
+{
+  "id": "L6",
+  "title": "L6 记忆闭环：记住标记 → memory/list 有 → 新会话答出 → 落库 → 回读",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "让 AI 记住一个标记",
+      "ms": 18690
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "GET /api/ai/memory/list 里出现这个标记",
+      "ms": 35
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "episodic_memory.db 里有这条记忆",
+      "ms": 4
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "新会话里问「我让你记的标记是什么」，回答要带上 MEM-LOOP-001",
+      "ms": 12978
+    }
+  ],
+  "suspects": [
+    {
+      "file": "backend/app/api/ai.py",
+      "line": 0,
+      "why": "记忆抽取与 /api/ai/memory/list 的写入方（后端在真实对话后落库）"
+    },
+    {
+      "file": "ui-frontend/src/components/ai/MemoryCapsuleEntry.tsx",
+      "line": 67,
+      "why": "记忆胶囊数据源（是否读到同一份记忆）"
+    },
+    {
+      "file": "ui-frontend/src/components/GlobalAIAssistant.tsx",
+      "line": 2131,
+      "why": "sendMessage 入口（本轮对话是否真的后端可见）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:51893 - \"GET /api/ai/memory/list?limit=50 HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 4,
+    "contentChunks": 3,
+    "gapsMs": [
+      187,
+      184,
+      180,
+      181
+    ]
+  }
+}

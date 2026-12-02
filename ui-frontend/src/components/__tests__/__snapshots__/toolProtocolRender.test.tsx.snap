@@ -1,0 +1,6 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`渲染入口的工具协议净化（T-208） > b. 正常中文正文一字不删（对比快照） 1`] = `
+"第一节写雨，第二节写她推门进来。
+窗外雷声滚过屋檐，茶凉了半盏。"
+`;

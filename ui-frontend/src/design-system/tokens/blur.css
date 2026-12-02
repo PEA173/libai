@@ -1,0 +1,11 @@
+/* ========================================
+ * Design System V2 — Blur Tokens
+ * Liquid Glass 只用于功能层，不是越大越好
+ * ======================================== */
+
+:root {
+  --ds-blur-sm: 8px;
+  --ds-blur-md: 16px;
+  --ds-blur-lg: 24px;
+  --ds-blur-xl: 32px;
+}

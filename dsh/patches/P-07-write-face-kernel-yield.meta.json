@@ -1,0 +1,72 @@
+{
+  "id": "P-07",
+  "order": 70,
+  "task": "T-142",
+  "title": "写面进内核：让位名单扩展（梨侧插件自调门禁 + 人工确认，内核不重复拦）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "T-142 打开了写面（tool-face.json 的 write_tools = save_chapter_content / outline.update）。这 2 个工具由梨侧插件注册、并在 handler 里自调 POST /api/agent/authorize（带参数、await_approval=true，梨侧挂起等人工确认后签发一次性凭据，再由 /api/agent/write-tools 执行）。P-05 的让位名单 LZH_SELF_GATED_TOOLS 只登记了 5 个只读工具，写工具走到内核门禁会被判『未登记 / 需要确认而内核无法确认』⇒ 用户点了确认也执行不了。本补丁把 2 个写工具名加进让位名单：内核**不重复拦**（避免双重确认与第二次往返），门禁与确认的唯一落点仍然是插件 handler。名单与 tool-face.json 由后端棘轮逐条比对。 实现细节：src/types.ts 用 add() 追加（不改 P-05 那段字面量，否则 P-05 的 hunk 定位失效），两份产物（lib/types/types.js、lib/index.js）直接写进字面量 —— 与 P-02/P-04 同法，故无需重建。",
+  "files": [
+    "packages/core/tools/src/types.ts",
+    "packages/core/tools/lib/types/types.js",
+    "packages/core/tools/lib/index.js"
+  ],
+  "beforeSha256": {
+    "packages/core/tools/src/types.ts": "566ebc6f1fb9c0ba2c001a97d899f6dbe2a176fa451a39b1c06e979fddbbc01a",
+    "packages/core/tools/lib/types/types.js": "d316a9c789f3a6849d1547338bc8c14890a36a552e2a0f9b44eee3e17ca1afa5",
+    "packages/core/tools/lib/index.js": "f7b8a1149a5010370181ce81b7b48de9bde96e74507203af34a55c94745f9037"
+  },
+  "derived": [
+    {
+      "path": "packages/core/tools/lib/index.js",
+      "why": "host 运行时执行 tsdown 产物；本补丁**直接**改这一份（与 P-02/P-04 同法），故不需要重建"
+    },
+    {
+      "path": "packages/core/tools/lib/types/types.js",
+      "why": "门禁实现所在的 tsc 叶子模块，直接改（保持与源码一致）"
+    }
+  ],
+  "rebuild": [],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/src/types.ts",
+      "text": "lzh_save_chapter_content"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/types/types.js",
+      "text": "lzh_update_outline"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/index.js",
+      "text": "lzh_save_chapter_content"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/index.js",
+      "text": "lzh_update_outline"
+    },
+    {
+      "type": "node-check",
+      "path": "packages/core/tools/lib/index.js",
+      "timeoutSec": 120
+    },
+    {
+      "type": "node-check",
+      "path": "packages/core/tools/lib/types/types.js",
+      "timeoutSec": 120
+    }
+  ],
+  "impact": {
+    "scope": "内核工具门禁的让位名单（LZH_SELF_GATED_TOOLS）新增 2 个梨侧写工具名",
+    "userVisible": "AI 可以真的改稿/改大纲：每次改动前由梨侧弹确认框，确认才写，且可撤回",
+    "risk": "让位只覆盖这 2 个名字：它们必须在插件 handler 里自行回门禁（已由 tool-face.json + backend/tests/test_dsh_kernel_tool_gate.py 的棘轮钉住）。名单外的新写工具不加进这里，就会被内核门禁拦成『需要确认』—— 这是有意的 fail-closed 默认。"
+  },
+  "invalidation": "上游若改 LZH_SELF_GATED_TOOLS 的名字/结构（重命名常量、改成从配置读取、或把 let/const 判断挪到别处），--check 会在三个文件报 hunk 上下文冲突；判据只有一条：**内核侧对梨侧自调门禁的工具是否仍然明确让位**——若上游把让位改成配置驱动，本补丁要重写（改成改配置），不许叠第二个补丁。",
+  "revert": "逆向三个文件的 hunk（逐文件核对 sha256）；本补丁没有派生件重建需求",
+  "verificationDiscipline": "T-189：postchecks 里两条 node-check（--apply 在 postcheck 失败时整体回滚）。来由：本补丁第一版第三个 hunk 把 lib/index.js 的 Set 字面量写成『元素之间缺逗号』，--apply 只校验 hunk 与 sha256 ⇒ 报应用完成，而内核整个起不来（21 个包 import 失败）。判据：任何补丁落盘后，改动的可执行产物至少 node --check 一遍。"
+}

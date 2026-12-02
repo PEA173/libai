@@ -1,0 +1,89 @@
+{
+  "name": "libai-desktop",
+  "version": "1.0.34",
+  "private": true,
+  "description": "梨白 · 笔最好使 — AI 小说创作工作台桌面端",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "dev": "electron .",
+    "smoke": "electron . --smoke",
+    "smoke:built": "npm --prefix ../ui-frontend run build && electron . --smoke",
+    "verify:pdf-lazy": "node verify-pdf-lazy.mjs",
+    "build": "electron-builder"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "@electron/fuses": "^1.8.0",
+    "electron": "^45.2.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.pea173.libai",
+    "productName": "梨白 · 笔最好使",
+    "asar": true,
+    "afterPack": "./scripts/afterPackFuses.mjs",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.mjs",
+      "preload.mjs",
+      "splashPolicy.mjs",
+      "windowOpenPolicy.mjs",
+      "shortcutPolicy.mjs",
+      "pdfProxyPolicy.mjs",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../ui-frontend/dist",
+        "to": "frontend"
+      },
+      {
+        "from": "../backend/dist_pkg/libai-backend",
+        "to": "backend"
+      },
+      {
+        "from": "../backend/bin",
+        "to": "backend/bin"
+      },
+      {
+        "from": "../skills",
+        "to": "skills"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "梨白-笔最好使-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "differentialPackage": false,
+      "language": "2052",
+      "include": "scripts/installer.nsh",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "梨白 · 笔最好使",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://libai-feedback.915376513.workers.dev/updates"
+      }
+    ]
+  }
+}

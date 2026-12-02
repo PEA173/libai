@@ -1,0 +1,44 @@
+/* ========================================
+ * Design System V3 — Layer 3/3：component（组件层）
+ * 组件局部变量：button / card / input / table 的 fill、border、hover 等。
+ * 只允许 var(--ds-*) 引用，禁止字面量、禁止跨层直连 static。
+ * 组件内如需覆盖，就在自己的 .module.css 里重指这一层，不要新造机制。
+ * ======================================== */
+
+:root {
+  --ds-button-primary-bg: var(--ds-interactive-bg);
+  --ds-button-primary-bg-hover: var(--ds-interactive-bg-hover);
+  --ds-button-primary-bg-pressed: var(--ds-interactive-bg-pressed);
+  --ds-button-primary-text: var(--ds-text-on-brand);
+  --ds-button-primary-border: var(--ds-interactive-bg);
+  --ds-button-secondary-bg: var(--ds-bg-surface);
+  --ds-button-secondary-bg-hover: var(--ds-bg-surface-hover);
+  --ds-button-secondary-text: var(--ds-text-primary);
+  --ds-button-secondary-border: var(--ds-border-default);
+  --ds-button-ghost-bg-hover: var(--ds-bg-surface-hover);
+  --ds-button-ghost-text: var(--ds-text-secondary);
+  --ds-button-danger-bg: var(--ds-status-error-fg);
+  --ds-button-danger-text: var(--ds-text-on-brand);
+  --ds-button-disabled-bg: var(--ds-bg-surface);
+  --ds-button-disabled-text: var(--ds-text-disabled);
+  --ds-card-bg: var(--ds-bg-surface);
+  --ds-card-bg-hover: var(--ds-bg-surface-hover);
+  --ds-card-border: var(--ds-border-default);
+  --ds-card-title-text: var(--ds-text-primary);
+  --ds-card-body-text: var(--ds-text-secondary);
+  --ds-input-bg: var(--ds-bg-surface);
+  --ds-input-border: var(--ds-border-default);
+  --ds-input-border-hover: var(--ds-border-strong);
+  --ds-input-border-focus: var(--ds-interactive-bg);
+  --ds-input-text: var(--ds-text-primary);
+  --ds-input-placeholder-text: var(--ds-text-tertiary);
+  --ds-input-bg-disabled: var(--ds-bg-canvas-secondary);
+  --ds-input-ring-focus: var(--ds-focus-ring);
+  --ds-table-header-bg: var(--ds-bg-canvas-secondary);
+  --ds-table-header-text: var(--ds-text-secondary);
+  --ds-table-row-bg: var(--ds-bg-surface);
+  --ds-table-row-bg-hover: var(--ds-bg-surface-hover);
+  --ds-table-row-bg-selected: var(--ds-bg-surface-selected);
+  --ds-table-border: var(--ds-border-subtle);
+  --ds-table-cell-text: var(--ds-text-primary);
+}

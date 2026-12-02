@@ -1,0 +1,2211 @@
+/**
+ * 融合工作台 V2（Fusion Workspace）
+ *
+ * 作者从多个创作资产中选择、组合、改造、确认，形成原创创作方案的工作台。
+ *
+ * 布局（作者工作路径）：
+ * 顶部：工作名称 / 保存状态 / 来源数量 / 资产数量
+ * 主区域 Tab：
+ *   Tab 1 素材池：按来源分组的资产（查看来源/原文、编辑我的版本、取消采用）
+ *   Tab 2 融合方案：14 个结构化模块（AI草案 / 作者修改 / 已确认），采用后才进入正式 Blueprint
+ *   Tab 3 原创检查：创作相似度辅助检查（非法律结论）
+ *
+ * 会话管理：进入页「继续上次融合」/ 新建；右上版本记录（查看/恢复/复制为新版本）。
+ * 孵化写回：方案确认后 [进入孵化] → useIncubationStore 创建孵化项目容器并注入方案。
+ */
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Typography,
+  Button,
+  Space,
+  Tabs,
+  Empty,
+  Spin,
+  Card,
+  Input,
+  Tag,
+  Tooltip,
+  Popconfirm,
+  Drawer,
+  List,
+  Select,
+  message,
+  Alert,
+  Badge,
+  Modal,
+  Collapse,
+} from 'antd';
+/* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
+import { panelWidth } from '@/design-system/layout/panelBounds';
+import {
+  PlusOutlined,
+  ReloadOutlined,
+  CheckOutlined,
+  EditOutlined,
+  DeleteOutlined,
+  EyeOutlined,
+  RocketOutlined,
+  SafetyCertificateOutlined,
+  HistoryOutlined,
+  CopyOutlined,
+  RobotOutlined,
+  DiffOutlined,
+  CloseOutlined,
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  LoadingOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
+import { DS_Z } from '@/design-system/tokens/layers';
+import { getRanking, type Book as RankingBook } from '@/services/rankingApi';
+import { useFusionStore, type FusionRunStep } from '@/stores/useFusionStore';
+import { skillApi } from '@/api/skill';
+import FusionBookPicker from './FusionBookPicker';
+import { useIncubationStore } from '@/stores/useIncubationStore';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  FUSION_ASSET_TYPE_LABELS,
+} from '@/utils/fusionAssetMapper';
+import {
+  generateFusionCandidates,
+  type FusionBlueprint,
+  type FusionVersion,
+  type FusionCandidateDirection,
+  type FusionDeconstructionItem,
+} from '@/api/fusion';
+import type { IncubationProject, ProjectBlueprint, IncubationStageKey } from '@/types/incubation';
+
+const { Title, Text } = Typography;
+
+/* 融合方案 14 模块（字段 key + 中文标题 + 说明） */
+const BLUEPRINT_MODULES: Array<{ key: string; label: string; hint: string }> = [
+  { key: 'positioning', label: '作品定位', hint: '一句话定位 + 市场差异点' },
+  { key: 'target_reader', label: '目标读者', hint: '读者画像' },
+  { key: 'selling_points', label: '核心卖点', hint: '3-5 条核心卖点' },
+  { key: 'story_core', label: '故事核心', hint: '一句话高概念' },
+  { key: 'worldview', label: '世界观', hint: '世界设定整合' },
+  { key: 'characters', label: '主角/关键人物', hint: '欲望/恐惧/成长弧' },
+  { key: 'main_conflict', label: '核心冲突', hint: '主线矛盾' },
+  { key: 'plot_framework', label: '剧情骨架', hint: '三幕/卷结构' },
+  { key: 'opening_hook', label: '开篇钩子', hint: '前三章抓人设计' },
+  { key: 'pleasure_mechanism', label: '爽点机制', hint: '核心爽点与频率' },
+  { key: 'rhythm', label: '节奏模型', hint: '张弛/更新节奏' },
+  { key: 'commercial_strategy', label: '商业策略', hint: '频道/分类/对标' },
+  { key: 'writing_rules', label: '创作规范', hint: '可执行写作守则' },
+];
+
+/* 融合算子选项 */
+const OPERATORS: Array<{ value: string; label: string }> = [
+  { value: 'skin_swap', label: '骨肉替换（换皮不换骨）' },
+  { value: 'collision', label: '冲突对撞（机制互撞出新冲突）' },
+  { value: 'inversion', label: '合成反转（反套路反转）' },
+  { value: 'cross_grafting', label: '交叉嫁接（异体系嫁接）' },
+];
+
+export interface FusionClassificationContext {
+  channel?: '' | 'male' | 'female';
+  category?: string;
+  genre?: string;
+  coreGenres?: string[];
+  keyTags?: string[];
+}
+
+export default function FusionWorkspace({
+  embedded = false,
+  initialSessionId,
+  classificationContext,
+  onGenerated,
+  onSessionChange,
+  onRequestClose,
+}: {
+  embedded?: boolean;
+  initialSessionId?: string;
+  classificationContext?: FusionClassificationContext;
+  onGenerated?: (bp: FusionBlueprint) => void;
+  onSessionChange?: (sessionId: string | null) => void;
+  onRequestClose?: () => void;
+} = {}) {
+  const fusionStore = useFusionStore();
+  const {
+    sessions,
+    sessionsLoaded,
+    session,
+    versions,
+    saveStatus,
+    saveErrorMsg,
+  } = fusionStore;
+
+  const [activeTab, setActiveTab] = useState(embedded ? 'blueprint' : 'assets');
+  const [newName, setNewName] = useState('');
+  const [showAllSessions, setShowAllSessions] = useState(false);
+  const [bookPickerOpen, setBookPickerOpen] = useState(false);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [editingAsset, setEditingAsset] = useState<{ id: string; title: string; modified: string } | null>(null);
+  const [viewingVersion, setViewingVersion] = useState<FusionVersion | null>(null);
+  const [compareLeft, setCompareLeft] = useState<FusionVersion | null>(null);
+  const [compareRight, setCompareRight] = useState<FusionVersion | null>(null);
+  const [sessionLoadError, setSessionLoadError] = useState(false);
+  const [quickPrompt, setQuickPrompt] = useState('');
+  const navigate = useNavigate();
+
+  /* 进入页面：
+     - URL 带 sessionId（/fusion/:sessionId，从编辑器 AI 面板 / 书签直达）→ 自动恢复该 Session
+     - 内嵌模式（灵感箱抽屉）用 initialSessionId，不依赖路由参数
+     - 无参数 → 会话列表（「继续上次融合」） */
+  const routeSessionId = useParams<{ sessionId?: string }>().sessionId;
+  const sessionId = initialSessionId ?? routeSessionId;
+  useEffect(() => {
+    if (sessionId) {
+      setSessionLoadError(false);
+      void fusionStore.openSession(sessionId).then((s) => {
+        if (!s) setSessionLoadError(true);
+      });
+    } else if (!sessionsLoaded) {
+      void fusionStore.loadSessions();
+    }
+  }, [sessionId, sessionsLoaded]);
+
+  const selectedAssetCount = useMemo(
+    () => (session?.assets ?? []).filter((a) => a.selected).length,
+    [session]
+  );
+
+  const sourceBooks = useMemo(() => {
+    const map = new Map<string, { title: string; category?: string }>();
+    (session?.assets ?? []).forEach((a) => {
+      const title = (a.source_work_title || a.title || '').trim();
+      if (!title || map.has(title)) return;
+      map.set(title, { title });
+    });
+    return Array.from(map.values());
+  }, [session]);
+
+  const sourceCount = sourceBooks.length;
+
+  const triggerOpenAIPanel = (mode: 'smelt' | 'open' | 'discuss', extraPrompt?: string) => {
+    window.dispatchEvent(
+      new CustomEvent('global-ai:start-fusion-smelt', {
+        detail: {
+          sessionId: session?.id,
+          mode,
+          books: sourceBooks,
+          classification: classificationContext,
+          prompt: extraPrompt?.trim() || '',
+        },
+      }),
+    );
+  };
+
+  const handleBookPickerCreated = (id: string, meta?: {
+    books?: Array<{ id: string; title: string; author?: string; category?: string }>;
+    skillId?: string;
+    skillTitle?: string;
+    prompt?: string;
+  }) => {
+    setBookPickerOpen(false);
+    void (async () => {
+      await fusionStore.openSession(id);
+      onSessionChange?.(id);
+      setActiveTab('blueprint');
+      let skillContent = '';
+      if (meta?.skillId) {
+        try {
+          const detailRes = await skillApi.builtinDetail(meta.skillId);
+          skillContent = detailRes?.data?.content || '';
+        } catch (err) {
+          console.warn('[FusionWorkspace] load skill detail failed:', err);
+        }
+      }
+      window.dispatchEvent(
+        new CustomEvent('global-ai:start-fusion-smelt', {
+          detail: {
+            sessionId: id,
+            mode: 'smelt',
+            books: meta?.books ?? [],
+            classification: classificationContext,
+            skillId: meta?.skillId,
+            skillTitle: meta?.skillTitle,
+            skillContent,
+            prompt: meta?.prompt ?? '',
+          },
+        }),
+      );
+    })();
+  };
+
+  /* ===== 保存状态渲染 ===== */
+  const saveBadge = (() => {
+    if (saveStatus === 'saving') return <Badge status="processing" text="正在保存" />;
+    if (saveStatus === 'error') {
+      return (
+        <Tooltip title={saveErrorMsg}>
+          <Badge status="error" text={<Text type="danger">保存失败，点击重试</Text>} />
+        </Tooltip>
+      );
+    }
+    return <Badge status="success" text="已保存" />;
+  })();
+
+  /* ===== 创建/恢复会话 ===== */
+  const handleCreate = async () => {
+    const s = await fusionStore.createSession(newName.trim() || '新建融合工作台');
+    if (s) {
+      setActiveTab('assets');
+      onSessionChange?.(s.id);
+    }
+  };
+
+  const handleOpenSession = async (id: string) => {
+    const s = await fusionStore.openSession(id);
+    if (s) {
+      setActiveTab('assets');
+      onSessionChange?.(s.id);
+    }
+  };
+
+  /* ===== 渲染：URL 指定 sessionId 但会话不存在 → 明确错误页（不白屏） ===== */
+  if (!session && sessionId && sessionLoadError) {
+    return (
+      <div style={{ padding: 24, maxWidth: 800, margin: '0 auto', textAlign: 'center' }}>
+        <Empty description="融合方案不存在或已被删除" />
+        <Button
+          type="primary"
+          style={{ marginTop: 12 }}
+          onClick={() => {
+            /* 内嵌时没有独立路由可回——关掉错误态回会话列表即可 */
+            if (embedded) {
+              setSessionLoadError(false);
+              void fusionStore.loadSessions();
+            } else {
+              navigate('/fusion');
+            }
+          }}
+        >
+          返回会话列表
+        </Button>
+      </div>
+    );
+  }
+
+  /* ===== 渲染：恢复中（URL 带 sessionId 尚未加载完） ===== */
+  if (!session && sessionId) {
+    return (
+      <div style={{ padding: 48, textAlign: 'center' }}>
+        <Spin size="large" />
+        <div style={{ marginTop: 12, color: 'var(--ds-text-secondary)', fontSize: 13 }}>
+          正在恢复融合工作台...
+        </div>
+      </div>
+    );
+  }
+
+  /* ===== 渲染：无会话（内嵌与独立页面共用清爽入口，不再强制弹遮罩窗） ===== */
+  if (!session) {
+    return (
+      <div style={embedded ? { padding: '4px 0' } : { padding: 24, maxWidth: 1100, margin: '0 auto' }}>
+        {!embedded && (
+          <>
+            <Title level={4} style={{ marginBottom: 4 }}>融合工作台</Title>
+            <Text type="secondary">
+              从多个创作资产中选择、组合、改造、确认，形成原创创作方案。灵感暂存箱中的对标分析、拆书基因、用户灵感都可成为资产。
+            </Text>
+          </>
+        )}
+
+        {embedded ? (
+          <Card size="small" style={{ borderColor: 'var(--ds-border)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ minWidth: 0 }}>
+                <Text strong style={{ fontSize: 14 }}>百书熔炉</Text>
+                <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
+                  选 2-5 本对标书与 Skill，直接唤起右侧 AI 面板实时拆书、讨论方向并生成原创蓝图。
+                </Text>
+              </div>
+              <Space wrap size={8}>
+                <Button type="primary" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
+                  选书开启百书熔炉
+                </Button>
+                <Button onClick={() => void handleCreate()}>
+                  新建空白熔炉
+                </Button>
+              </Space>
+            </div>
+            {sessionsLoaded && sessions.length > 0 && (
+              <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--ds-border-subtle)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <Text type="secondary" style={{ fontSize: 12 }}>继续上次熔炉</Text>
+                  {sessions.length > 3 && (
+                    <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => setShowAllSessions((v) => !v)}>
+                      {showAllSessions ? '收起' : `查看全部 ${sessions.length} 个`}
+                    </Button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {(showAllSessions ? sessions : sessions.slice(0, 3)).map((s) => (
+                    <div
+                      key={s.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '4px 8px',
+                        borderRadius: 6,
+                        background: 'var(--ds-bg-canvas-secondary)',
+                      }}
+                    >
+                      <Space size={6} style={{ minWidth: 0 }}>
+                        <Text ellipsis style={{ fontSize: 12.5, maxWidth: 320 }}>{s.name}</Text>
+                        {s.current_version && <Tag style={{ margin: 0, fontSize: 11 }}>{s.current_version}</Tag>}
+                        {s.status === 'completed' && <Tag color="green" style={{ margin: 0, fontSize: 11 }}>已完成</Tag>}
+                      </Space>
+                      <Space size={4} style={{ flexShrink: 0 }}>
+                        <Button type="link" size="small" onClick={() => void handleOpenSession(s.id)}>打开</Button>
+                        <Popconfirm
+                          title="删除这条熔炉记录？"
+                          description="删除后不可恢复"
+                          okText="删除"
+                          okButtonProps={{ danger: true }}
+                          cancelText="取消"
+                          onConfirm={() => void fusionStore.deleteSession(s.id)}
+                        >
+                          <Button type="link" size="small" danger>删除</Button>
+                        </Popconfirm>
+                      </Space>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
+        ) : (
+          <>
+            <Card style={{ marginTop: 16, borderColor: 'var(--ds-primary)' }}>
+              <Title level={4} style={{ marginTop: 0, marginBottom: 4 }}>百书熔炉</Title>
+              <Text type="secondary">
+                选 2-5 本对标书与 Skill，直接唤起右侧 AI 助手实时拆书、讨论方向并生成原创蓝图。
+              </Text>
+              <div style={{ marginTop: 14 }}>
+                <Space wrap>
+                  <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
+                    选书开启百书熔炉
+                  </Button>
+                  <Button size="large" onClick={() => void handleCreate()}>
+                    新建空白熔炉
+                  </Button>
+                  <Button size="large" onClick={() => navigate('/ranking')}>从 AI 扫榜选书</Button>
+                  <Button size="large" onClick={() => navigate('/melt')}>从熔书库选卡</Button>
+                </Space>
+              </div>
+              <div style={{ marginTop: 12 }}>
+                <Input
+                  style={{ maxWidth: 360 }}
+                  placeholder="可选：给这次熔炉起个名字"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onPressEnter={handleCreate}
+                />
+              </div>
+            </Card>
+
+            <Card
+              title="继续上次熔炉"
+              size="default"
+              extra={sessions.length > 6 ? <Button type="link" size="small" onClick={() => setShowAllSessions((v) => !v)}>{showAllSessions ? '收起' : `查看全部 ${sessions.length} 个`}</Button> : null}
+              style={{ marginTop: 12 }}
+            >
+              {!sessionsLoaded ? (
+                <Spin />
+              ) : sessions.length === 0 ? (
+                <Empty description="暂无熔炉记录，点击上方「选书开启百书熔炉」或「新建空白熔炉」即可开始。" />
+              ) : (
+                <List
+                  size="small"
+                  dataSource={showAllSessions ? sessions : sessions.slice(0, 6)}
+                  renderItem={(s) => (
+                    <List.Item
+                      actions={[
+                        <Button key="open" type="link" size="small" onClick={() => void handleOpenSession(s.id)}>
+                          打开
+                        </Button>,
+                        <Popconfirm
+                          key="delete"
+                          title="删除这条熔炉记录？"
+                          description="删除后不可恢复"
+                          okText="删除"
+                          okButtonProps={{ danger: true }}
+                          cancelText="取消"
+                          onConfirm={() => void fusionStore.deleteSession(s.id)}
+                        >
+                          <Button type="link" size="small" danger>
+                            删除
+                          </Button>
+                        </Popconfirm>,
+                      ]}
+                    >
+                      <List.Item.Meta
+                        title={<Space><Text strong>{s.name}</Text>{s.status === 'completed' && <Tag color="green">已完成</Tag>}</Space>}
+                        description={`最近保存：${s.saved_at || s.updated_at || '-'}${s.current_version ? ` · 当前版本 ${s.current_version}` : ''}`}
+                      />
+                    </List.Item>
+                  )}
+                />
+              )}
+            </Card>
+          </>
+        )}
+
+        <FusionBookPicker
+          open={bookPickerOpen}
+          defaultChannel={classificationContext?.channel}
+          onClose={() => {
+            setBookPickerOpen(false);
+            if (!session) onRequestClose?.();
+          }}
+          onCreated={handleBookPickerCreated}
+        />
+      </div>
+    );
+  }
+
+  /* ===== 渲染：有会话（工作台主体） ===== */
+  return (
+    <div style={embedded ? { padding: '4px 0 8px' } : { padding: 24, maxWidth: 1200, margin: '0 auto' }}>
+      {/* 顶部：紧凑状态与操作栏 */}
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px', marginBottom: 8, minWidth: 0 }}>
+        <Tooltip title={session.name}>
+          <Text strong ellipsis style={{ fontSize: 14, maxWidth: embedded ? 240 : 440 }}>
+            {session.name}
+          </Text>
+        </Tooltip>
+        <Tag color="purple" style={{ margin: 0, flexShrink: 0 }}>
+          {sourceCount} 本源书
+        </Tag>
+        {session.current_version && <Tag style={{ margin: 0, flexShrink: 0 }}>{session.current_version}</Tag>}
+        <span style={{ flexShrink: 0, marginLeft: 'auto' }}>{saveBadge}</span>
+        {saveStatus === 'error' && (
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => void fusionStore.flushSave()}>
+            重试
+          </Button>
+        )}
+        {!embedded && (
+          <Button
+            size="small"
+            type="primary"
+            icon={<RobotOutlined />}
+            onClick={() => triggerOpenAIPanel('smelt', quickPrompt)}
+          >
+            打开 AI 面板熔炼
+          </Button>
+        )}
+        <Button size="small" onClick={() => triggerOpenAIPanel('open')}>
+          继续 AI 对话
+        </Button>
+        {embedded && fusionStore.blueprint && onGenerated && (
+          <Button
+            size="small"
+            onClick={() => onGenerated(fusionStore.blueprint!)}
+          >
+            注入当前孵化项目
+          </Button>
+        )}
+        <Button size="small" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
+          重新选书
+        </Button>
+        <Button size="small" icon={<HistoryOutlined />} onClick={() => setVersionsOpen(true)}>
+          版本
+        </Button>
+        {embedded ? (
+          <Button
+            size="small"
+            onClick={() => {
+              fusionStore.closeSession();
+              onSessionChange?.(null);
+            }}
+          >
+            切换
+          </Button>
+        ) : (
+          <Popconfirm
+            title="关闭工作台？"
+            description="所有改动已自动保存，可随时「继续上次融合」恢复。"
+            onConfirm={() => fusionStore.closeSession()}
+          >
+            <Button size="small">关闭</Button>
+          </Popconfirm>
+        )}
+      </div>
+
+      {/* 生成进度：每一步都来自后端 stage 事件（真实事件，不是前端演的） */}
+      <GenerationRunPanel />
+
+      {embedded ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {/* 1 行紧凑源书芯片条 + 已绑定目标定位提示 */}
+          {(sourceBooks.length > 0 || classificationContext?.genre || (classificationContext?.coreGenres?.length ?? 0) > 0 || (classificationContext?.keyTags?.length ?? 0) > 0) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              {sourceBooks.map((b, i) => (
+                <Tag key={b.title} style={{ margin: 0, fontSize: 12 }}>
+                  {i + 1}. 《{b.title}》
+                </Tag>
+              ))}
+              {(classificationContext?.genre || classificationContext?.category || (classificationContext?.coreGenres?.length ?? 0) > 0 || (classificationContext?.keyTags?.length ?? 0) > 0) && (
+                <Tag color="blue" style={{ margin: 0, fontSize: 11.5 }}>
+                  定位约束：
+                  {[
+                    classificationContext?.genre || classificationContext?.category,
+                    ...(classificationContext?.coreGenres ?? []).slice(0, 2),
+                    ...(classificationContext?.keyTags ?? []).slice(0, 2),
+                  ].filter(Boolean).join(' · ')}
+                </Tag>
+              )}
+            </div>
+          )}
+
+          {/* 1 行快捷指令栏：统一作为内嵌模式唯一的 AI 熔炼/讨论入口 */}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <Input
+              size="small"
+              value={quickPrompt}
+              onChange={(e) => setQuickPrompt(e.target.value)}
+              onPressEnter={() => {
+                triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
+                setQuickPrompt('');
+              }}
+              placeholder="补充融合要求（可选，如：节奏更快、保留升级体系不要后宫），回车或点右侧按钮唤起 AI 熔炼…"
+            />
+            <Button
+              size="small"
+              type="primary"
+              icon={<RobotOutlined />}
+              onClick={() => {
+                triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
+                setQuickPrompt('');
+              }}
+            >
+              {quickPrompt.trim() ? '带要求熔炼' : '开始 AI 熔炼'}
+            </Button>
+          </div>
+
+          {/* 折叠区：仅保留素材池与原创检查，不再堆砌旧版表单 */}
+          <Collapse
+            size="small"
+            ghost
+            items={[
+              {
+                key: 'details',
+                label: (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    查看源书素材与原创检查（素材池 {selectedAssetCount}/{session.assets.length}）
+                  </Text>
+                ),
+                children: (
+                  <Tabs
+                    size="small"
+                    activeKey={activeTab === 'originality' ? 'originality' : 'assets'}
+                    onChange={setActiveTab}
+                    items={[
+                      { key: 'assets', label: '素材池', children: <AssetPoolTab /> },
+                      { key: 'originality', label: '原创检查', children: <OriginalityTab /> },
+                    ]}
+                  />
+                ),
+              },
+            ]}
+          />
+
+          <FusionBookPicker
+            open={bookPickerOpen}
+            defaultChannel={classificationContext?.channel}
+            onClose={() => setBookPickerOpen(false)}
+            onCreated={handleBookPickerCreated}
+          />
+        </div>
+      ) : (
+        <>
+          <Tabs
+            activeKey={activeTab}
+            onChange={setActiveTab}
+            items={[
+              { key: 'assets', label: '素材池', children: <AssetPoolTab /> },
+              { key: 'blueprint', label: '融合方案', children: <BlueprintTab /> },
+              { key: 'originality', label: '原创检查', children: <OriginalityTab /> },
+            ]}
+          />
+          <FusionBookPicker
+            open={bookPickerOpen}
+            defaultChannel={classificationContext?.channel}
+            onClose={() => setBookPickerOpen(false)}
+            onCreated={handleBookPickerCreated}
+          />
+        </>
+      )}
+
+      <Drawer
+        title="版本记录"
+        open={versionsOpen}
+        onClose={() => setVersionsOpen(false)}
+        size={panelWidth(480)}
+        styles={{
+          wrapper: { top: 35, height: 'calc(100vh - 35px)' },
+        }}
+      >
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Alert type="info" showIcon description="每次融合生成/确认都会固化版本快照。支持查看、恢复（复制为新草稿方案，不覆盖旧版本）。" />
+          {versions.length === 0 ? (
+            <Empty description="暂无版本。生成并确认融合方案后会自动保存第一版。" />
+          ) : (
+            <List
+              dataSource={[...versions].reverse()}
+              renderItem={(v) => (
+                <List.Item
+                  actions={[
+                    <Tooltip key="view" title="查看版本详情">
+                      <Button size="small" type="text" icon={<EyeOutlined />} onClick={() => setViewingVersion(v)} />
+                    </Tooltip>,
+                    <Tooltip key="compare" title={`与另一版本比较（共 ${versions.length} 个版本）`}>
+                      <Button size="small" type="text" icon={<DiffOutlined />} disabled={versions.length < 2}
+                        onClick={() => {
+                          const others = versions.filter((x) => x.id !== v.id);
+                          setCompareLeft(v);
+                          setCompareRight(others[0] ?? null);
+                        }} />
+                    </Tooltip>,
+                    <Popconfirm
+                      key="restore"
+                      title="恢复到新草稿方案？"
+                      description="会将此版本复制为新草稿（不覆盖当前版本），可继续编辑。"
+                      onConfirm={() => void fusionStore.restoreVersion(v.id)}
+                    >
+                      <Button size="small" type="text" icon={<CopyOutlined />} />
+                    </Popconfirm>,
+                  ]}
+                >
+                  <List.Item.Meta
+                    title={<Text strong>{v.version}</Text>}
+                    description={`固化于 ${v.created_at || '-'} · ${Array.isArray(v.assets_snapshot) ? v.assets_snapshot.length : 0} 项资产`}
+                  />
+                </List.Item>
+              )}
+            />
+          )}
+        </Space>
+      </Drawer>
+
+      {/* 版本详情 / 版本比较 */}
+      <VersionDetailDrawer version={viewingVersion} onClose={() => setViewingVersion(null)} />
+      {compareLeft && compareRight && (
+        <VersionCompareModal
+          left={compareLeft}
+          right={compareRight}
+          onClose={() => { setCompareLeft(null); setCompareRight(null); }}
+        />
+      )}
+
+      {/* 编辑「我的版本」Drawer */}
+      <Drawer
+        title="编辑我的版本（当前真值）"
+        open={!!editingAsset}
+        onClose={() => setEditingAsset(null)}
+        width="min(520px, 92vw)"
+        footer={
+          <div style={{ textAlign: 'right' }}>
+            <Space>
+              <Button onClick={() => setEditingAsset(null)}>取消</Button>
+              <Button type="primary" onClick={async () => {
+                if (editingAsset) {
+                  await fusionStore.updateAsset(editingAsset.id, { modified_content: editingAsset.modified });
+                }
+                setEditingAsset(null);
+              }}>保存</Button>
+            </Space>
+          </div>
+        }
+      >
+        {editingAsset && (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Text strong>{editingAsset.title}</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              AI 生成的资产内容作为参考，作者在此书写「我的版本」——采用后融合方案以你的版本为准。
+            </Text>
+            <Input.TextArea
+              rows={12}
+              value={editingAsset.modified}
+              onChange={(e) => setEditingAsset({ ...editingAsset, modified: e.target.value })}
+              placeholder="输入你的改造版本..."
+            />
+          </Space>
+        )}
+      </Drawer>
+    </div>
+  );
+}
+
+/* ================= 生成进度：真实步骤面板 + 最小化悬浮条 ================= */
+
+/**
+ * 进度面板的数据全部来自 store 的 run（store 只接受后端 stage 事件与真实墙钟）：
+ * 前端不造阶段名、不跑假进度条、不按时间假装推进。没有事件时就是「等待第一步」。
+ */
+function formatRunElapsed(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  return safe >= 10_000 ? `${Math.round(safe / 1000)}s` : `${(safe / 1000).toFixed(1)}s`;
+}
+
+/** 步骤 detail → 一句人话（只翻译后端给的可核对事实） */
+function describeRunStep(step: FusionRunStep): string {
+  const d = step.detail;
+  const parts: string[] = [];
+  if (typeof d.assets === 'number') parts.push(`${d.assets} 项资产`);
+  if (typeof d.chars === 'number') parts.push(`${d.chars} 字`);
+  if (typeof d.sources === 'number' && d.sources > 0) parts.push(`来自 ${d.sources} 个来源`);
+  if (typeof d.decisions === 'number' && d.decisions > 0) parts.push(`已拍板 ${d.decisions} 条`);
+  if (typeof d.elapsed_ms === 'number') parts.push(`耗时 ${formatRunElapsed(d.elapsed_ms)}`);
+  if (typeof d.modules === 'number' && typeof d.modules_total === 'number' && d.modules_total > 0) {
+    parts.push(`${d.modules}/${d.modules_total} 个模块已填`);
+  }
+  if (d.ai_available === false) parts.push('AI 暂时没返回内容，方案字段留空');
+  if (step.state === 'error') parts.push('这一步失败了');
+  return parts.join(' · ');
+}
+
+function RunStepIcon({ state }: { state: FusionRunStep['state'] }) {
+  if (state === 'running') return <LoadingOutlined />;
+  if (state === 'done') return <Text type="success"><CheckCircleOutlined /></Text>;
+  return <Text type="danger"><CloseCircleOutlined /></Text>;
+}
+
+function GenerationRunPanel() {
+  const run = useFusionStore((s) => s.run);
+  const minimized = useFusionStore((s) => s.runMinimized);
+  const setRunMinimized = useFusionStore((s) => s.setRunMinimized);
+  const abortRun = useFusionStore((s) => s.abortRun);
+
+  if (run.status === 'idle') return null;
+
+  const elapsed = formatRunElapsed(run.elapsedMs);
+  const headline = run.status === 'running'
+    ? `正在生成 · 已用 ${elapsed}`
+    : run.status === 'done'
+      ? `方案已生成 · 用时 ${elapsed}`
+      : `生成未完成 · 用时 ${elapsed}`;
+
+  /* 最小化：收起为悬浮状态条。状态留在 store 里，所以展开回来步骤与计时都是连续的。 */
+  if (minimized) {
+    return (
+      <div
+        data-testid="fusion-run-fab"
+        style={{
+          position: 'fixed',
+          right: 24,
+          bottom: 24,
+          zIndex: DS_Z.fab,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
+          padding: '8px 14px',
+          borderRadius: 'var(--ds-radius-pill)',
+          background: 'var(--ds-bg-surface-elevated)',
+          border: '1px solid var(--ds-border-default)',
+          boxShadow: 'var(--ds-shadow-floating)',
+        }}
+      >
+        {run.status === 'running'
+          ? <Spin size="small" />
+          : run.status === 'done'
+            ? <Text type="success"><CheckCircleOutlined /></Text>
+            : <Text type="danger"><CloseCircleOutlined /></Text>}
+        <Text data-testid="fusion-run-fab-text">{headline}</Text>
+        <Button size="small" data-testid="fusion-run-expand" onClick={() => setRunMinimized(false)}>
+          展开
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div data-testid="fusion-run-panel" style={{ marginBottom: 12 }}>
+      <Card
+        size="small"
+        title={<Space><RobotOutlined />生成进度</Space>}
+        extra={
+          <Space>
+            <Text type="secondary" data-testid="fusion-run-elapsed">已用 {elapsed}</Text>
+            <Button size="small" data-testid="fusion-run-minimize" onClick={() => setRunMinimized(true)}>
+              最小化
+            </Button>
+            {run.status === 'running' && (
+              <Button size="small" danger data-testid="fusion-run-abort" onClick={abortRun}>
+                中止
+              </Button>
+            )}
+          </Space>
+        }
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={6}>
+          {run.steps.length === 0 && (
+            <Text type="secondary">已发出生成请求，等待第一步进度……</Text>
+          )}
+          {run.steps.map((st) => (
+            <div
+              key={st.key}
+              data-testid={`run-step-${st.key}`}
+              data-step-state={st.state}
+              style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}
+            >
+              <RunStepIcon state={st.state} />
+              <Text strong={st.state === 'running'}>{st.label}</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>{describeRunStep(st)}</Text>
+            </div>
+          ))}
+          {run.status === 'error' && run.error && (
+            <Text type="danger" data-testid="fusion-run-error">{run.error}</Text>
+          )}
+        </Space>
+      </Card>
+    </div>
+  );
+}
+
+/* ================= 子 Tab：素材池 ================= */
+
+function AssetPoolTab() {
+  const { session: s, addAsset, updateAsset, removeAsset, toggleAssetSelected } = useFusionStore();
+  const assets = s?.assets ?? [];
+  const [showAddBox, setShowAddBox] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftContent, setDraftContent] = useState('');
+  const [draftType, setDraftType] = useState('other');
+  const [editAsset, setEditAsset] = useState<{ id: string; title: string; modified: string } | null>(null);
+  const [rankingBooks, setRankingBooks] = useState<RankingBook[]>([]);
+  const [rankingLoading, setRankingLoading] = useState(false);
+  const [rankingSelected, setRankingSelected] = useState<string[]>([]);
+
+  const selectedCount = useMemo(() => assets.filter((a) => a.selected).length, [assets]);
+
+  const loadRankingBooks = async () => {
+    setRankingLoading(true);
+    try {
+      const res = await getRanking('fanqie', 'read', undefined, 'male', undefined, 200, 0);
+      setRankingBooks((res?.books || []).filter((b) => b.name));
+    } finally {
+      setRankingLoading(false);
+    }
+  };
+
+  const importRankingBooks = async (books: RankingBook[]) => {
+    for (const b of books) {
+      const content = [b.description, b.tags?.length ? `标签：${b.tags.join('、')}` : '', b.category ? `分类：${b.category}` : '']
+        .filter(Boolean).join('\n\n');
+      if (!content.trim()) continue;
+      await addAsset({
+        source_type: 'ranking',
+        source_work_id: b.bookId || b.id,
+        source_work_title: b.name,
+        asset_type: 'overall_work',
+        title: `《${b.name}》榜单样本`,
+        content,
+        source_excerpt: (b.description || '').slice(0, 200),
+        selected: true,
+      });
+    }
+    setRankingSelected([]);
+  };
+
+  const importRankingAssets = async () => {
+    await importRankingBooks(rankingBooks.filter((b) => rankingSelected.includes(b.id)));
+  };
+
+  const importTopRanking = async () => {
+    if (!rankingBooks.length) await loadRankingBooks();
+    const fresh = rankingBooks.length ? rankingBooks : (await getRanking('fanqie', 'read', undefined, 'male', undefined, 200, 0)).books || [];
+    await importRankingBooks(fresh.slice(0, 5));
+  };
+
+  const handleBatchSelect = async (nextSelected: boolean) => {
+    for (const a of assets) {
+      if (a.selected !== nextSelected) {
+        await toggleAssetSelected(a.id, nextSelected);
+      }
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {/* 紧凑工具栏：统计 + 批量勾选 + 补充素材开关 */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <Space size={8} wrap>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            已选 <Text strong style={{ fontSize: 12 }}>{selectedCount}/{assets.length}</Text> 项参与融合
+          </Text>
+          {assets.length > 0 && (
+            <>
+              <Button size="small" type="link" style={{ padding: 0, height: 'auto', fontSize: 12 }} onClick={() => void handleBatchSelect(true)}>
+                全选
+              </Button>
+              <Button size="small" type="link" style={{ padding: 0, height: 'auto', fontSize: 12 }} onClick={() => void handleBatchSelect(false)}>
+                全不选
+              </Button>
+            </>
+          )}
+        </Space>
+        <Button size="small" icon={<PlusOutlined />} onClick={() => setShowAddBox((v) => !v)}>
+          {showAddBox ? '收起补充素材' : '补充素材'}
+        </Button>
+      </div>
+
+      {/* 按需展开的补充素材区（扫榜导入 + 手动录入） */}
+      {showAddBox && (
+        <div
+          style={{
+            padding: '10px 12px',
+            borderRadius: 8,
+            border: '1px solid var(--ds-border)',
+            background: 'var(--ds-bg-canvas-secondary)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <Space wrap size={6}>
+            <Button size="small" onClick={() => void loadRankingBooks()} loading={rankingLoading}>加载榜单</Button>
+            <Select
+              size="small"
+              mode="multiple"
+              value={rankingSelected}
+              onChange={setRankingSelected}
+              placeholder="从榜单补充源书"
+              style={{ minWidth: 260 }}
+              maxTagCount="responsive"
+              options={rankingBooks.map((b) => ({ value: b.id, label: `《${b.name}》· ${b.category || ''}` }))}
+            />
+            <Button size="small" type="primary" disabled={!rankingSelected.length} onClick={() => void importRankingAssets()}>
+              加入
+            </Button>
+            <Button size="small" onClick={() => void importTopRanking()}>导入前 5 本</Button>
+          </Space>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Space wrap size={6}>
+              <Input
+                size="small"
+                placeholder="手动录入标题（如：核心冲突 / 爽点桥段）"
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                style={{ width: 220 }}
+              />
+              <Select
+                size="small"
+                value={draftType}
+                onChange={setDraftType}
+                style={{ width: 130 }}
+                options={Object.entries(FUSION_ASSET_TYPE_LABELS).map(([k, v]) => ({ value: k, label: v }))}
+              />
+              <Button
+                size="small"
+                type="primary"
+                icon={<PlusOutlined />}
+                disabled={!draftTitle.trim() || !draftContent.trim()}
+                onClick={() => {
+                  addAsset({
+                    source_type: 'manual',
+                    source_work_title: '手动录入',
+                    asset_type: draftType as never,
+                    title: draftTitle.trim(),
+                    content: draftContent.trim(),
+                    selected: true,
+                  });
+                  setDraftTitle('');
+                  setDraftContent('');
+                }}
+              >
+                添加
+              </Button>
+            </Space>
+            <Input.TextArea
+              size="small"
+              placeholder="输入素材内容或创作机制描述…"
+              value={draftContent}
+              onChange={(e) => setDraftContent(e.target.value)}
+              rows={2}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* 紧凑素材列表行（取代旧版双层嵌套大卡片） */}
+      {assets.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无素材，可点击上方「补充素材」或「重新选书」加入。" />
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {assets.map((a) => {
+            const preview = (a.modified_content || a.content || a.source_excerpt || '').replace(/\s+/g, ' ').trim();
+            return (
+              <div
+                key={a.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 10,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: `1px solid ${a.selected ? 'var(--ds-border)' : 'var(--ds-border-subtle)'}`,
+                  background: a.selected ? 'var(--ds-surface)' : 'var(--ds-bg-canvas-secondary)',
+                  opacity: a.selected ? 1 : 0.6,
+                }}
+              >
+                <Button
+                  size="small"
+                  type={a.selected ? 'primary' : 'default'}
+                  icon={<CheckOutlined />}
+                  onClick={() => void toggleAssetSelected(a.id, !a.selected)}
+                  style={{ flexShrink: 0, marginTop: 2 }}
+                  title={a.selected ? '已勾选参与融合，点击排除' : '已排除，点击勾选参与融合'}
+                />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <Text strong ellipsis style={{ fontSize: 13, maxWidth: 320 }}>
+                      {a.title}
+                    </Text>
+                    <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                      {FUSION_ASSET_TYPE_LABELS[a.asset_type] || a.asset_type}
+                    </Tag>
+                    {a.modified_content && (
+                      <Tag color="green" style={{ margin: 0, fontSize: 11 }}>已编辑</Tag>
+                    )}
+                  </div>
+                  {preview && (
+                    <div
+                      style={{
+                        marginTop: 3,
+                        fontSize: 12,
+                        color: 'var(--ds-text-secondary)',
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      {preview}
+                    </div>
+                  )}
+                </div>
+                <Space size={4} style={{ flexShrink: 0 }}>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<EditOutlined />}
+                    onClick={() => setEditAsset({ id: a.id, title: a.title, modified: a.modified_content || a.content })}
+                  >
+                    编辑
+                  </Button>
+                  <Popconfirm
+                    title="移除此素材？"
+                    description="移除后不影响已保存方案。"
+                    onConfirm={() => void removeAsset(a.id)}
+                  >
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                  </Popconfirm>
+                </Space>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 编辑「我的版本」Drawer（使用规范 size 属性） */}
+      <Drawer
+        title="编辑素材内容"
+        open={!!editAsset}
+        onClose={() => setEditAsset(null)}
+        size={panelWidth(520)}
+        footer={
+          <div style={{ textAlign: 'right' }}>
+            <Space>
+              <Button onClick={() => setEditAsset(null)}>取消</Button>
+              <Button
+                type="primary"
+                onClick={async () => {
+                  if (editAsset) {
+                    await updateAsset(editAsset.id, { modified_content: editAsset.modified });
+                  }
+                  setEditAsset(null);
+                }}
+              >
+                保存
+              </Button>
+            </Space>
+          </div>
+        }
+      >
+        {editAsset && (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Text strong>{editAsset.title}</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              可在此改写、精简或补充你的个人化设定，后续融合将以修改后的内容为准。
+            </Text>
+            <Input.TextArea
+              rows={12}
+              value={editAsset.modified}
+              onChange={(e) => setEditAsset({ ...editAsset, modified: e.target.value })}
+              placeholder="输入你的改造版本..."
+            />
+          </Space>
+        )}
+      </Drawer>
+    </div>
+  );
+}
+
+/* ================= 孵化注入工具 =================
+ * 把融合 Blueprint 的 8 个核心字段注入孵化项目上下文（stage_contents + blueprint 缺口填充）。
+ * 只填空缺：作者已在孵化中心写过/改过的内容一律不覆盖（作者内容 = 当前真值）。
+ */
+
+const BLUEPRINT_TO_INCUBATION: Array<{
+  field: keyof FusionBlueprint;
+  stage: IncubationStageKey;
+  blueprintField?: keyof ProjectBlueprint;
+  stageField?: string; // 可选：stage_contents[stage].fields 的键名
+}> = [
+  { field: 'worldview', stage: 'world', blueprintField: 'world_direction' },
+  { field: 'characters', stage: 'characters', blueprintField: 'character_direction' },
+  { field: 'plot_framework', stage: 'outline', blueprintField: 'plot_direction' },
+  { field: 'positioning', stage: 'outline', blueprintField: 'one_liner' },
+  { field: 'selling_points', stage: 'outline', blueprintField: 'selling_point' },
+  { field: 'story_core', stage: 'outline', blueprintField: 'story_core' },
+  { field: 'target_reader', stage: 'outline', blueprintField: 'target_reader' },
+  { field: 'main_conflict', stage: 'outline' },
+  { field: 'opening_hook', stage: 'intro' },
+  { field: 'pleasure_mechanism', stage: 'outline' },
+  { field: 'rhythm', stage: 'outline' },
+  { field: 'commercial_strategy', stage: 'category' },
+  { field: 'writing_rules', stage: 'outline' },
+];
+
+export async function injectBlueprintToProject(
+  project: IncubationProject,
+  blueprint: FusionBlueprint,
+  updateProject: (id: string, patch: Partial<IncubationProject>) => Promise<IncubationProject | null>
+): Promise<void> {
+  const stageContents = { ...(project.stage_contents || {}) } as Record<string, { draft?: string; fields?: Record<string, string> }>;
+  const bpPatch: Partial<ProjectBlueprint> = {};
+  let changedStage = false;
+
+  for (const m of BLUEPRINT_TO_INCUBATION) {
+    const text = (blueprint[m.field] as string | undefined)?.trim();
+    if (!text) continue;
+    // 阶段草稿只填空缺
+    const cur = stageContents[m.stage] ?? {};
+    if (!(cur.draft || '').trim()) {
+      stageContents[m.stage] = { ...cur, draft: text };
+      changedStage = true;
+    }
+    // 蓝图字段只填空缺
+    if (m.blueprintField) {
+      const curVal = project.blueprint?.[m.blueprintField];
+      const curText = typeof curVal === 'string' ? curVal : '';
+      if (!curText.trim()) {
+        (bpPatch as Record<string, unknown>)[m.blueprintField] = text;
+      }
+    }  }
+  if (changedStage || Object.keys(bpPatch).length > 0) {
+    await updateProject(project.project_id, {
+      ...(changedStage ? { stage_contents: stageContents } : {}),
+      ...(Object.keys(bpPatch).length > 0
+        ? { blueprint: { ...project.blueprint, ...bpPatch } }
+        : {}),
+    });
+  }
+}
+
+/* ================= 子 Tab：融合方案 ================= */
+
+/* ================= 子组件：和 AI 讨论（讨论 → 逐条拍板） ================= */
+
+const DECISION_LABEL: Record<string, string> = {
+  adopt: '已采纳',
+  reject: '已否决',
+  revise: '已改成你写的版本',
+};
+
+/**
+ * 和 AI 讨论区块：AI 逐条给出"从哪本借什么 / 为什么借 / 会不会撞车"，作者逐条拍板。
+ *
+ * 这里刻意不出现"每本书占多少"：①作者无法判断「《凡骨》35%」意味着成品里哪几句是谁的；
+ * ②占比把融合退化成加权平均，最容易产出没有作者主张的四不像；
+ * ③真正的决策是逐条、有理由的判断。拍板结果（含否决理由）直接作为生成的硬约束。
+ */
+function DiscussBlock({ operator, need, onNeedChange }: {
+  operator: string;
+  need: string;
+  onNeedChange: (v: string) => void;
+}) {
+  const { session: s, proposals, proposing, propose, decide } = useFusionStore();
+  const decisions = s?.decisions ?? [];
+  const [rejecting, setRejecting] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [revising, setRevising] = useState<string | null>(null);
+  const [reviseText, setReviseText] = useState('');
+
+  const decidedOf = (topic: string) => decisions.find((d) => d.topic === topic) ?? null;
+  const rejectedDecisions = decisions.filter((d) => d.verdict === 'reject');
+
+  const submitReject = async (topic: string, options: string[]) => {
+    if (!rejectReason.trim()) {
+      message.warning('写一句不要它的理由，生成时才会明确避开');
+      return;
+    }
+    await decide({ topic, verdict: 'reject', chosen: '', rationale: rejectReason.trim(), options });
+    setRejecting(null);
+    setRejectReason('');
+  };
+
+  const submitRevise = async (topic: string, options: string[]) => {
+    if (!reviseText.trim()) {
+      message.warning('写下你想要的写法');
+      return;
+    }
+    await decide({ topic, verdict: 'revise', chosen: reviseText.trim(), rationale: '', options });
+    setRevising(null);
+    setReviseText('');
+  };
+
+  return (
+    <Card
+      size="small"
+      title={<Space><RobotOutlined />和 AI 讨论</Space>}
+      extra={<Text type="secondary" style={{ fontSize: 12 }}>逐条拍板：采纳 / 否决 / 让我改</Text>}
+    >
+      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Input.TextArea
+          rows={2}
+          value={need}
+          onChange={(e) => onNeedChange(e.target.value)}
+          placeholder="这次想做成什么样？（如「代价明确的力量体系」「不要无敌流」）—— AI 会据此逐条给主张"
+        />
+        <Space>
+          <Button
+            type="primary"
+            ghost
+            icon={<RobotOutlined />}
+            loading={proposing}
+            data-testid="fusion-propose"
+            onClick={() => void propose(need, operator)}
+          >
+            让 AI 列出融合主张
+          </Button>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            已拍板 {decisions.length} 条{decisions.length > 0 ? `（否决 ${rejectedDecisions.length} 条会写进生成约束）` : ''}
+          </Text>
+        </Space>
+
+        {rejectedDecisions.length > 0 && (
+          <Alert
+            type="info"
+            showIcon
+            description={`生成时会明确告诉 AI 不要用：${rejectedDecisions.map((d) => d.topic).join('、')}`}
+          />
+        )}
+
+        {proposals.length === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="还没有主张。写下你的诉求，让 AI 逐条给建议，再一条条拍板。"
+          />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {proposals.map((p) => {
+              const done = decidedOf(p.topic);
+              return (
+                <div
+                  key={p.topic}
+                  data-testid={`proposal-${p.topic}`}
+                  style={{
+                    border: '1px solid var(--ds-border)',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    background: done ? 'var(--ds-canvas-secondary)' : undefined,
+                  }}
+                >
+                  <Space wrap style={{ marginBottom: 4 }}>
+                    <Text strong>{p.topic}</Text>
+                    {done && (
+                      <Tag color={done.verdict === 'reject' ? 'red' : 'green'}>
+                        <CheckOutlined /> {DECISION_LABEL[done.verdict] || '已拍板'}
+                      </Tag>
+                    )}
+                  </Space>
+                  <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+                    <div>{p.recommendation}</div>
+                    {p.why && <div style={{ color: 'var(--ds-text-secondary)' }}>理由：{p.why}</div>}
+                    {p.risk && <div style={{ color: 'var(--ds-status-warning-fg)' }}>风险：{p.risk}</div>}
+                    {done && (done.chosen || done.rationale) && (
+                      <div style={{ color: 'var(--ds-status-success-fg)' }}>
+                        你的拍板：{done.chosen || done.rationale}
+                      </div>
+                    )}
+                  </div>
+                  {p.options.length > 0 && (
+                    <Space wrap style={{ marginTop: 6 }}>
+                      {p.options.map((o) => <Tag key={o}>{o}</Tag>)}
+                    </Space>
+                  )}
+
+                  {rejecting === p.topic ? (
+                    <Space direction="vertical" style={{ width: '100%', marginTop: 8 }}>
+                      <Input
+                        autoFocus
+                        placeholder="为什么不要它？（会作为「不要用 X」传给生成）"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                      />
+                      <Space>
+                        <Button size="small" danger data-testid="decision-reject-confirm" onClick={() => void submitReject(p.topic, p.options)}>确认否决</Button>
+                        <Button size="small" onClick={() => { setRejecting(null); setRejectReason(''); }}>取消</Button>
+                      </Space>
+                    </Space>
+                  ) : revising === p.topic ? (
+                    <Space direction="vertical" style={{ width: '100%', marginTop: 8 }}>
+                      <Input.TextArea
+                        autoFocus
+                        rows={2}
+                        placeholder="改成你想怎么写（会作为生成约束）"
+                        value={reviseText}
+                        onChange={(e) => setReviseText(e.target.value)}
+                      />
+                      <Space>
+                        <Button size="small" type="primary" data-testid="decision-revise-confirm" onClick={() => void submitRevise(p.topic, p.options)}>确认修改</Button>
+                        <Button size="small" onClick={() => { setRevising(null); setReviseText(''); }}>取消</Button>
+                      </Space>
+                    </Space>
+                  ) : (
+                    <Space wrap style={{ marginTop: 8 }}>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<CheckOutlined />}
+                        data-testid="decision-adopt"
+                        onClick={() => void decide({
+                          topic: p.topic, verdict: 'adopt', chosen: p.recommendation,
+                          rationale: '', options: p.options,
+                        })}
+                      >
+                        采纳
+                      </Button>
+                      <Button size="small" danger icon={<CloseOutlined />} data-testid="decision-reject" onClick={() => setRejecting(p.topic)}>否决</Button>
+                      <Button
+                        size="small"
+                        icon={<EditOutlined />}
+                        data-testid="decision-revise"
+                        onClick={() => { setRevising(p.topic); setReviseText(p.recommendation); }}
+                      >
+                        让我改
+                      </Button>
+                    </Space>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Space>
+    </Card>
+  );
+}
+
+function BlueprintTab() {
+  const {
+    session: s, blueprint: bp, generating, adopting, adopt,
+    generateStream, updateBlueprintFields, incubate, materialize,
+  } = useFusionStore();
+  const navigate = useNavigate();
+  const assets = (s?.assets ?? []).filter((a) => a.selected);
+
+  const [operator, setOperator] = useState('skin_swap');
+  const [customPrompt, setCustomPrompt] = useState('');
+  const [template, setTemplate] = useState('double_deep');
+  const decisions = s?.decisions ?? [];
+
+  // 第一阶段：自动拆书提纯 + 3 套带评分原创方向比选
+  const [candidatesLoading, setCandidatesLoading] = useState(false);
+  const [deconstruction, setDeconstruction] = useState<FusionDeconstructionItem[]>([]);
+  const [candidates, setCandidates] = useState<FusionCandidateDirection[]>([]);
+  const [pickedCandidateId, setPickedCandidateId] = useState<string | null>(null);
+
+  const handleGenerateCandidates = async () => {
+    if (!s?.id || assets.length === 0 || candidatesLoading) return;
+    setCandidatesLoading(true);
+    try {
+      const res = await generateFusionCandidates(s.id, {
+        operator,
+        need: customPrompt.trim(),
+      });
+      if (!res.ai_available || res.candidates.length === 0) {
+        message.warning(res.error || '未能生成候选方向，请稍后再试');
+        return;
+      }
+      setDeconstruction(res.deconstruction);
+      setCandidates(res.candidates);
+      setPickedCandidateId(null);
+      message.success(`已完成源书自动拆解，生成 ${res.candidates.length} 套原创方向供挑选`);
+    } catch (e) {
+      console.error('[百书熔炉] 生成候选方向失败:', e);
+      message.error('自动拆解失败，请稍后再试');
+    } finally {
+      setCandidatesLoading(false);
+    }
+  };
+
+  const handleExpandCandidate = (cand: FusionCandidateDirection) => {
+    setPickedCandidateId(cand.id);
+    const mergedPrompt = [
+      `【已选定原创融合方向】《${cand.title}》— ${cand.tagline}`,
+      `【题材标签】${cand.genre_tags.join(' / ')}`,
+      `【核心机制重构】${cand.core_hook}`,
+      `【融合去重逻辑】${cand.fusion_rationale}`,
+      `【前 10 章主线预览】${cand.opening_10_chapters_preview}`,
+      customPrompt.trim() ? `【作者补充诉求】${customPrompt.trim()}` : '',
+      '请严格围绕此选定方向展开完整 14 模块蓝图，并在 plot_framework / opening_hook 中细化前 10 章章纲骨架与前三章钩子。',
+    ].filter(Boolean).join('\n');
+    void generateStream({
+      operator,
+      anti_trope_intensity: 0.5,
+      prompt: mergedPrompt,
+      template,
+      decisions,
+    });
+  };
+
+  const handleGenerate = () => {
+    // 生成只受"作者逐条拍板的决策"约束；这里没有"每本书占多少"这回事。
+    // 走流式：步骤面板的每一步都来自后端真实 stage 事件（再没有假进度条）。
+    void generateStream({
+      operator,
+      anti_trope_intensity: 0.5,
+      prompt: customPrompt.trim(),
+      template,
+      decisions,
+    });
+  };
+
+  const handleIncubate = async () => {
+    const { isLoaded, loadProjects, createProject, updateProject } = useIncubationStore.getState();
+    if (!isLoaded) await loadProjects();
+    // 每次融合生成的是全新创作方案，必须创建独立孵化项目容器，严禁复用并篡改已有的 active[0] 旧项目
+    const newProject = await createProject();
+    if (!newProject) {
+      message.error('创建孵化项目失败');
+      return;
+    }
+    const projectName = (s?.name && s.name !== '新建融合工作台') ? s.name : `融合方案：${bp?.positioning?.slice(0, 15) || '新作品'}`;
+    // 注入融合方案到孵化蓝图
+    if (bp) {
+      await injectBlueprintToProject(newProject, bp, updateProject);
+    }
+    // 来源血缘：标记 fusion 来源，置 confirmed 即可直入工作区
+    await updateProject(newProject.project_id, {
+      project_name: projectName,
+      selected_sources: ['fusion'],
+      source_selection_status: 'confirmed',
+      source_processing_status: { fusion: 'completed' },
+      current_step: 'workspace',
+      current_stage: 'world',
+      status: 'in_progress',
+    });
+    const ok = await incubate(newProject.project_id, projectName);
+    if (ok) {
+      message.success(`融合方案已立项为全新孵化项目「${projectName}」`);
+      navigate(`/incubate/${newProject.project_id}/workspace`);
+    }
+  };
+
+  const handleMaterialize = async () => {
+    const res = await materialize();
+    if (res?.novel_id) {
+      navigate(`/chapters/${res.novel_id}`);
+    }
+  };
+
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size="middle">
+      {/* 第一阶段：自动拆书提纯 + 3 套带评分原创方向比选 */}
+      <Card
+        size="small"
+        title={
+          <Space size={6}>
+            <ThunderboltOutlined style={{ color: 'var(--ds-accent)' }} />
+            <span>第一步：自动拆书提纯 · 3 套原创方向比选</span>
+          </Space>
+        }
+        extra={
+          <Button
+            type="primary"
+            size="small"
+            icon={<ThunderboltOutlined />}
+            loading={candidatesLoading}
+            disabled={assets.length === 0 || generating}
+            onClick={() => void handleGenerateCandidates()}
+          >
+            {candidates.length > 0 ? '重新拆解 3 套方向' : '自动拆解并生成 3 套方向'}
+          </Button>
+        }
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size="small">
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            无需手工拆书：AI 自动从已选源书中剥离「可借鉴通用技巧」与「必须舍弃的独有设定」，给出 3 套带评分的原创融合方向，点选后即刻展开完整蓝图与前 10 章骨架。
+          </Text>
+
+          {deconstruction.length > 0 && (
+            <Collapse
+              size="small"
+              ghost
+              items={[
+                {
+                  key: 'decon',
+                  label: `已自动拆解 ${deconstruction.length} 本源书（通用技巧 vs 剥离设定）`,
+                  children: (
+                    <Space direction="vertical" style={{ width: '100%' }} size="small">
+                      {deconstruction.map((item, idx) => (
+                        <div
+                          key={`${item.source}-${idx}`}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 6,
+                            border: '1px solid var(--ds-border)',
+                            background: 'var(--ds-surface)',
+                          }}
+                        >
+                          <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                            《{item.source}》
+                          </Text>
+                          {item.reusable_techniques.length > 0 && (
+                            <div style={{ marginBottom: 4, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              <Text type="secondary" style={{ fontSize: 11 }}>可借技巧：</Text>
+                              {item.reusable_techniques.map((t, i) => (
+                                <Tag key={i} color="green" style={{ margin: 0, fontSize: 11 }}>{t}</Tag>
+                              ))}
+                            </div>
+                          )}
+                          {item.avoid_elements.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              <Text type="secondary" style={{ fontSize: 11 }}>已剥离设定：</Text>
+                              {item.avoid_elements.map((t, i) => (
+                                <Tag key={i} color="red" style={{ margin: 0, fontSize: 11 }}>{t}</Tag>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </Space>
+                  ),
+                },
+              ]}
+            />
+          )}
+
+          {candidates.length > 0 && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, marginTop: 4 }}>
+              {candidates.map((cand, idx) => {
+                const isPicked = pickedCandidateId === cand.id;
+                return (
+                  <Card
+                    key={cand.id}
+                    size="small"
+                    style={{
+                      borderColor: isPicked ? 'var(--ds-accent)' : 'var(--ds-border)',
+                      background: 'var(--ds-surface)',
+                    }}
+                    title={
+                      <Space size={6}>
+                        <Tag color={idx === 0 ? 'gold' : 'blue'} style={{ margin: 0, fontWeight: 700 }}>
+                          {cand.score}分
+                        </Tag>
+                        <Text strong ellipsis style={{ maxWidth: 150 }}>《{cand.title}》</Text>
+                      </Space>
+                    }
+                    actions={[
+                      <Button
+                        key="expand"
+                        type={isPicked ? 'default' : 'primary'}
+                        size="small"
+                        loading={generating && isPicked}
+                        disabled={generating}
+                        onClick={() => handleExpandCandidate(cand)}
+                      >
+                        {isPicked ? '已选定 · 重新展开蓝图' : '选定此方向并展开完整蓝图'}
+                      </Button>,
+                    ]}
+                  >
+                    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                      {cand.genre_tags.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                          {cand.genre_tags.map((g, i) => (
+                            <Tag key={i} style={{ margin: 0, fontSize: 11 }}>{g}</Tag>
+                          ))}
+                        </div>
+                      )}
+                      {cand.tagline && (
+                        <Text strong style={{ fontSize: 12, color: 'var(--ds-accent)' }}>
+                          {cand.tagline}
+                        </Text>
+                      )}
+                      {cand.core_hook && (
+                        <Text style={{ fontSize: 12 }}>
+                          <Text type="secondary">核心重构：</Text>{cand.core_hook}
+                        </Text>
+                      )}
+                      {cand.opening_10_chapters_preview && (
+                        <Text style={{ fontSize: 11 }} type="secondary">
+                          前 10 章预览：{cand.opening_10_chapters_preview}
+                        </Text>
+                      )}
+                    </Space>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </Space>
+      </Card>
+
+      {/* 和 AI 讨论 → 逐条拍板（取代"设各书占比"） */}
+      <DiscussBlock operator={operator} need={customPrompt} onNeedChange={setCustomPrompt} />
+
+      {/* 融合配方 */}
+      <Card size="small" title="融合配方">
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Space wrap>
+            <Text>融合算子：</Text>
+            <Select value={operator} onChange={setOperator} style={{ width: 220 }} options={OPERATORS} />
+            <Text>模板：</Text>
+            <Select
+              value={template}
+              onChange={setTemplate}
+              style={{ width: 200 }}
+              options={[
+                { value: 'double_deep', label: '双书深拆' },
+                { value: 'triple_puzzle', label: '三线拼图' },
+                { value: 'one_deep_one_skin', label: '一本深拆·一本换皮' },
+              ]}
+            />
+          </Space>
+          <Space>
+            <Button
+              type="primary"
+              icon={<RobotOutlined />}
+              loading={generating}
+              disabled={assets.length === 0}
+              data-testid="fusion-generate"
+              onClick={handleGenerate}
+            >
+              生成融合方案（AI 建议）
+            </Button>
+            {assets.length === 0 && (
+              <Text type="warning">请先在素材池勾选至少一项资产</Text>
+            )}
+          </Space>
+        </Space>
+      </Card>
+
+      {/* 方案模块（14 个结构化字段） */}
+      {!bp ? (
+        <Empty description="尚未生成方案。先「和 AI 讨论」逐条拍板，再点「生成融合方案」；AI 建议生成后仍需作者逐项确认。" />
+      ) : (
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Alert type="warning" showIcon
+            description="AI 生成的是建议草稿（未确认）。每项可「采用 / 修改 / 重新生成 / 丢弃」；全部确认后点击「确认采用」固化版本。" />
+
+          {/* 操作栏 */}
+          <Card size="small" style={{ background: 'var(--ds-surface-secondary)' }}>
+            <Space wrap>
+              <Text strong>当前方案：{bp.version || '草稿'}</Text>
+              <Tag color={bp.status === 'adopted' ? 'green' : 'orange'}>
+                {bp.status === 'adopted' ? '已确认' : 'AI 草稿'}
+              </Tag>
+              <div style={{ flex: 1 }} />
+              <Button
+                type="primary"
+                icon={<CheckOutlined />}
+                loading={adopting}
+                disabled={bp.status === 'adopted'}
+                onClick={() => void adopt(bp.id)}
+              >
+                确认采用并固化版本
+              </Button>
+              <Button icon={<RocketOutlined />} type="primary" ghost onClick={() => void handleIncubate()}>
+                进入孵化
+              </Button>
+              <Button type="primary" disabled={bp.status !== 'adopted'} onClick={() => void handleMaterialize()}>
+                落地成书
+              </Button>
+            </Space>
+          </Card>
+
+          {BLUEPRINT_MODULES.map((m) => (
+            <BlueprintModuleCard
+              key={m.key}
+              moduleKey={m.key}
+              label={m.label}
+              hint={m.hint}
+              blueprint={bp}
+              updateFields={updateBlueprintFields}
+            />
+          ))}
+        </Space>
+      )}
+    </Space>
+  );
+}
+
+/* ================= 子组件：方案模块卡片 ================= */
+
+const BLUEPRINT_KEY_LABELS: Record<string, string> = {
+  protagonist: '主角',
+  original_male_lead: '原男主',
+  original_female_lead: '原女主',
+  antagonist: '主要反派',
+  supporting: '关键配角',
+  early_stage: '前期铺垫',
+  middle_stage: '中期展开',
+  climax_stage: '高潮爆发',
+  ending_stage: '结局收束',
+  name: '姓名',
+  identity: '身份',
+  personality: '性格',
+  ability: '能力/金手指',
+  role: '定位',
+  goal: '核心目标',
+  conflict: '核心冲突',
+};
+
+function formatDictChunk(dictStr: string): string {
+  const pairs: string[] = [];
+  const kvRe = /['"]([a-zA-Z0-9_]+)['"]\s*:\s*['"]([^'"]*)['"]/g;
+  let m: RegExpExecArray | null;
+  while ((m = kvRe.exec(dictStr)) !== null) {
+    const label = BLUEPRINT_KEY_LABELS[m[1]] || m[1];
+    const val = m[2].trim();
+    if (val) pairs.push(`${label}：${val}`);
+  }
+  return pairs.length > 0 ? pairs.join('；') : dictStr;
+}
+
+/** 兜底清洗历史上后端 str(list) / str(dict) 与英文键名（如 protagonist / early_stage），渲染为清晰中文条目 */
+function formatBlueprintText(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('[') && s.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (Array.isArray(parsed)) {
+        return parsed.map((x) => `· ${String(x).trim()}`).filter((x) => x !== '· ').join('\n');
+      }
+    } catch {
+      const items = s.slice(1, -1).split(/['"]\s*,\s*['"]/).map((x) => x.replace(/^['"]|['"]$/g, '').trim()).filter(Boolean);
+      if (items.length > 0) {
+        return items.map((x) => `· ${x}`).join('\n');
+      }
+    }
+  }
+  return s
+    .split('\n')
+    .map((line) => {
+      const m = line.match(/^\s*([a-zA-Z][a-zA-Z0-9_]*)\s*:\s*(.*)$/);
+      if (!m) return line;
+      const keyLabel = BLUEPRINT_KEY_LABELS[m[1]] || m[1];
+      let val = m[2].trim();
+      if (val.startsWith('{') && val.endsWith('}')) {
+        val = formatDictChunk(val);
+      }
+      return `${keyLabel}：${val}`;
+    })
+    .join('\n');
+}
+
+function BlueprintModuleCard({
+  moduleKey,
+  label,
+  hint,
+  blueprint,
+  updateFields,
+}: {
+  moduleKey: string;
+  label: string;
+  hint: string;
+  blueprint: FusionBlueprint;
+  updateFields: (patch: Partial<FusionBlueprint>) => Promise<void>;
+}) {
+  const rawValue = (blueprint[moduleKey as keyof FusionBlueprint] as string) || '';
+  const value = formatBlueprintText(rawValue);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const isConfirmed = blueprint.status === 'adopted';
+
+  return (
+    <Card
+      size="small"
+      title={
+        <Space>
+          <Text strong>{label}</Text>
+          <Text type="secondary" style={{ fontWeight: 'normal', fontSize: 12 }}>{hint}</Text>
+          {isConfirmed && <Tag color="green">已确认</Tag>}
+        </Space>
+      }
+      extra={
+        !isConfirmed && (
+          <Space size={4}>
+            <Button size="small" type="primary" ghost disabled={!value} onClick={() => {
+              message.success(`「${label}」已确认`);
+            }}>
+              采用
+            </Button>
+            <Button size="small" onClick={() => {
+              setEditing(true);
+              setDraft(value);
+            }}>
+              修改
+            </Button>
+            <Button size="small" disabled={!value} onClick={() => void updateFields({ [moduleKey]: '' } as never)}>
+              丢弃
+            </Button>
+          </Space>
+        )
+      }
+    >
+      {editing ? (
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Input.TextArea
+            rows={4}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="输入你的版本..."
+          />
+          <Space>
+            <Button size="small" type="primary" onClick={() => {
+              void updateFields({ [moduleKey]: draft } as never);
+              setEditing(false);
+            }}>
+              保存我的版本
+            </Button>
+            <Button size="small" onClick={() => setEditing(false)}>取消</Button>
+          </Space>
+        </Space>
+      ) : value ? (
+        <div style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>{value}</div>
+      ) : (
+        <Text type="secondary" style={{ fontSize: 13 }}>（尚未生成。生成方案后自动填充，或点击「修改」手动书写。）</Text>
+      )}
+    </Card>
+  );
+}
+
+/* ================= 版本详情 / 版本比较 ================= */
+
+/** 版本详情抽屉：查看某版本固化时的参与资产 + 方案字段快照 */
+function VersionDetailDrawer({
+  version,
+  onClose,
+}: {
+  version: FusionVersion | null;
+  onClose: () => void;
+}) {
+  const assets = Array.isArray(version?.assets_snapshot) ? version.assets_snapshot : [];
+  const bp = version?.blueprint_snapshot || {};
+  return (
+    <Drawer
+      title={`版本详情${version ? ` · ${version.version}` : ''}`}
+      open={!!version}
+      onClose={onClose}
+      size={panelWidth(560)}
+      styles={{
+        wrapper: { top: 35, height: 'calc(100vh - 35px)' },
+      }}
+    >
+      {!version ? null : (
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Alert type="info" showIcon
+            description={`固化于 ${version.created_at || '-'} · ${assets.length} 项参与资产 · 当前展示为版本固化时的快照，非实时方案。`} />
+          <Card size="small" title={`参与资产（${assets.length} 项）`}>
+            {assets.length === 0 ? (
+              <Text type="secondary">版本未记录参与资产</Text>
+            ) : (
+              <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                {assets.map((a, i) => {
+                  const rec = a as Record<string, unknown>;
+                  return (
+                    <div key={i}>
+                      <Space size={4}>
+                        <Tag color="blue">{String(rec.asset_type_label || '资产')}</Tag>
+                        <Text strong>{String(rec.title || '-')}</Text>
+                        {rec.source_work_title ? (
+                          <Text type="secondary">· {String(rec.source_work_title)}</Text>
+                        ) : null}
+                      </Space>
+                      <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, color: 'var(--ds-text-secondary)', marginTop: 2 }}>
+                        {String(rec.content || '')}
+                      </div>
+                    </div>
+                  );
+                })}
+              </Space>
+            )}
+          </Card>
+          <Card size="small" title="方案字段快照">
+            {BLUEPRINT_MODULES.map((m) => {
+              const v = String(bp[m.key] ?? '');
+              return v ? (
+                <div key={m.key} style={{ marginBottom: 10 }}>
+                  <Text strong style={{ fontSize: 13 }}>{m.label}</Text>
+                  <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, color: 'var(--ds-text-primary)', marginTop: 2 }}>
+                    {v}
+                  </div>
+                </div>
+              ) : null;
+            })}
+            {BLUEPRINT_MODULES.every((m) => !String(bp[m.key] ?? '')) && (
+              <Text type="secondary">（版本方案字段为空）</Text>
+            )}
+          </Card>
+        </Space>
+      )}
+    </Drawer>
+  );
+}
+
+/** 版本比较 Modal：逐字段对比两个版本的方案快照，不同项高亮 */
+function VersionCompareModal({
+  left,
+  right,
+  onClose,
+}: {
+  left: FusionVersion | null;
+  right: FusionVersion | null;
+  onClose: () => void;
+}) {
+  if (!left || !right) return null;
+  const bpA = left.blueprint_snapshot || {};
+  const bpB = right.blueprint_snapshot || {};
+  const assetsA = Array.isArray(left.assets_snapshot) ? left.assets_snapshot : [];
+  const assetsB = Array.isArray(right.assets_snapshot) ? right.assets_snapshot : [];
+  const titleA = (a: Record<string, unknown>) => String(a.title || '');
+  const assetKeysA = new Set(assetsA.map(titleA));
+  const assetKeysB = new Set(assetsB.map(titleA));
+  const onlyA = assetsA.filter((a) => !assetKeysB.has(titleA(a as Record<string, unknown>)));
+  const onlyB = assetsB.filter((a) => !assetKeysA.has(titleA(a as Record<string, unknown>)));
+  return (
+    <Modal
+      title={`版本比较：${left.version} ↔ ${right.version}`}
+      open
+      onCancel={onClose}
+      footer={<Button onClick={onClose}>关闭</Button>}
+      width={panelWidth(860)}
+    >
+      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Alert type="info" showIcon
+          description={`左列 ${left.version}（固化 ${left.created_at || '-'}），右列 ${right.version}（固化 ${right.created_at || '-'}）。红色 = 两版不同；绿色 = 仅出现在该版本。`} />
+        <Card size="small" title="参与资产对比">
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+            <div>
+              <Text strong>{left.version}（{assetsA.length} 项）</Text>
+              <div style={{ marginTop: 6 }}>
+                {assetsA.map((a, i) => (
+                  <Tag key={i} color={onlyA.includes(a) ? 'green' : 'blue'}
+                    style={{ marginBottom: 4 }}>{titleA(a as Record<string, unknown>) || '-'}</Tag>
+                ))}
+                {assetsA.length === 0 && <Text type="secondary">无资产</Text>}
+              </div>
+            </div>
+            <div>
+              <Text strong>{right.version}（{assetsB.length} 项）</Text>
+              <div style={{ marginTop: 6 }}>
+                {assetsB.map((a, i) => (
+                  <Tag key={i} color={onlyB.includes(a) ? 'green' : 'blue'}
+                    style={{ marginBottom: 4 }}>{titleA(a as Record<string, unknown>) || '-'}</Tag>
+                ))}
+                {assetsB.length === 0 && <Text type="secondary">无资产</Text>}
+              </div>
+            </div>
+          </div>
+        </Card>
+        <Card size="small" title="方案字段对比">
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+            {BLUEPRINT_MODULES.map((m) => {
+              const va = String(bpA[m.key] ?? '');
+              const vb = String(bpB[m.key] ?? '');
+              if (!va && !vb) return null;
+              const diff = va !== vb;
+              const color = diff ? 'var(--ds-error)' : 'var(--ds-text-secondary)';
+              return (
+                <div key={m.key} style={{ borderTop: '1px solid var(--ds-border-subtle)', paddingTop: 8 }}>
+                  <Text strong style={{ fontSize: 12 }}>{m.label}</Text>
+                  <div style={{ fontSize: 12, color: diff ? 'var(--ds-error)' : color, whiteSpace: 'pre-wrap', marginTop: 2, minHeight: 30 }}>
+                    {va || '（空）'}
+                  </div>
+                  <div style={{ fontSize: 12, color: color, whiteSpace: 'pre-wrap', marginTop: 2, minHeight: 30 }}>
+                    {vb || '（空）'}
+                  </div>
+                  {diff && <Text type="danger" style={{ fontSize: 11 }}>↑ {left.version} / ↓ {right.version} 不同</Text>}
+                </div>
+              );
+            })}
+            {BLUEPRINT_MODULES.every((m) => !String(bpA[m.key] ?? '') && !String(bpB[m.key] ?? '')) && (
+              <Text type="secondary">两版本方案字段均为空</Text>
+            )}
+          </div>
+        </Card>
+      </Space>
+    </Modal>
+  );
+}
+
+/* ================= 子 Tab：原创检查 ================= */
+
+function OriginalityTab() {
+  const { session, blueprint: bp, originalityChecking, runOriginality } = useFusionStore();
+  const report = bp?.originality_report as
+    | Record<string, unknown> & {
+        overall_score?: number | null;
+        overall_originality?: string;
+        source_dependency?: number | null;
+        source_dependency_note?: string;
+        structure_similarity_risk?: string;
+        character_overlap?: string;
+        plot_overlap?: string;
+        suggestions?: string[];
+        disclaimer?: string;
+        warning?: string;
+      }
+    | undefined;
+
+  const riskColor = (r: string) =>
+    r === 'high' ? 'red' : r === 'medium' ? 'orange' : 'green';
+  const riskLabel = (r?: string) =>
+    r === 'high' ? '高风险' : r === 'medium' ? '中风险' : r === 'low' ? '低风险' : r || '—';
+
+  const openAIOriginalityCheck = (suggestions?: string[]) => {
+    const books = Array.from(
+      new Map(
+        (session?.assets ?? [])
+          .filter((a) => a.selected && (a.source_work_title || a.title))
+          .map((a) => {
+            const title = (a.source_work_title || a.title || '').trim();
+            return [title, { title }];
+          }),
+      ).values(),
+    );
+    const prompt = suggestions && suggestions.length > 0
+      ? `请依据以下原创化建议，帮我逐项改写和去重，彻底剥离与源书重合的专有名词、人物关系与核心桥段：\n${suggestions.map((s, i) => `${i + 1}. ${s}`).join('\n')}`
+      : '请对我当前的融合方案与上述源书进行深度原创度体检：逐项排查核心设定、金手指机制、主角人设与前十章主线是否存在高重合风险，并给出可直接替换的原创改写方案。';
+    window.dispatchEvent(
+      new CustomEvent('global-ai:start-fusion-smelt', {
+        detail: {
+          sessionId: session?.id,
+          mode: 'discuss',
+          books,
+          prompt,
+        },
+      }),
+    );
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <Space size={8} wrap>
+          {bp ? (
+            <Button
+              size="small"
+              type="primary"
+              icon={<SafetyCertificateOutlined />}
+              loading={originalityChecking}
+              onClick={() => void runOriginality(bp.id)}
+            >
+              {report ? '重新检查' : '运行原创检查'}
+            </Button>
+          ) : null}
+          <Button
+            size="small"
+            type={bp ? 'default' : 'primary'}
+            icon={<RobotOutlined />}
+            onClick={() => openAIOriginalityCheck(report?.suggestions)}
+          >
+            {report?.suggestions?.length ? '让 AI 按建议去重改写' : '在右侧 AI 面板做原创度体检'}
+          </Button>
+        </Space>
+        <Text type="secondary" style={{ fontSize: 11.5 }}>
+          辅助评估方案与源书的重合度，供原创化参考
+        </Text>
+      </div>
+
+      {report?.warning ? (
+        <Alert type="warning" showIcon description={report.warning} />
+      ) : report ? (
+        <div
+          style={{
+            padding: '10px 12px',
+            borderRadius: 8,
+            border: '1px solid var(--ds-border)',
+            background: 'var(--ds-surface)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+            <div>
+              <Text type="secondary" style={{ fontSize: 11.5 }}>原创改造度</Text>
+              <div>
+                <Text strong style={{ fontSize: 20 }}>{report.overall_score ?? '—'}</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}> /100</Text>
+              </div>
+            </div>
+            <div>
+              <Text type="secondary" style={{ fontSize: 11.5 }}>来源依赖度</Text>
+              <div>
+                <Text strong style={{ fontSize: 20 }}>{report.source_dependency ?? '—'}</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}> /100</Text>
+              </div>
+            </div>
+            <Space size={6} wrap style={{ marginLeft: 'auto' }}>
+              <Tag color={riskColor(report.structure_similarity_risk || '')} style={{ margin: 0 }}>
+                结构：{riskLabel(report.structure_similarity_risk)}
+              </Tag>
+              <Tag color={riskColor(report.character_overlap || '')} style={{ margin: 0 }}>
+                人物：{riskLabel(report.character_overlap)}
+              </Tag>
+              <Tag color={riskColor(report.plot_overlap || '')} style={{ margin: 0 }}>
+                剧情：{riskLabel(report.plot_overlap)}
+              </Tag>
+            </Space>
+          </div>
+
+          {report.overall_originality && (
+            <Text style={{ whiteSpace: 'pre-wrap', fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
+              {report.overall_originality}
+            </Text>
+          )}
+          {report.source_dependency_note && (
+            <Text type="secondary" style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+              来源依赖：{report.source_dependency_note}
+            </Text>
+          )}
+          {report.suggestions && report.suggestions.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 6, borderTop: '1px solid var(--ds-border-subtle)' }}>
+              <Text strong style={{ fontSize: 12 }}>原创化改进建议</Text>
+              {report.suggestions.map((s, i) => (
+                <Text key={i} style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
+                  {i + 1}. {s}
+                </Text>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div style={{ padding: '12px 0', textAlign: 'center', color: 'var(--ds-text-tertiary)', fontSize: 12 }}>
+          {bp ? '点击上方「运行原创检查」即可生成重合度报告。' : '点击上方「在右侧 AI 面板做原创度体检」，直接结合当前源书排查设定重合风险。'}
+        </div>
+      )}
+    </div>
+  );
+}

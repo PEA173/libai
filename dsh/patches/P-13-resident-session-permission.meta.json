@@ -1,0 +1,57 @@
+{
+  "id": "P-13",
+  "order": 130,
+  "task": "T-456",
+  "title": "headless 常驻请求体：每请求带「本会话的权限档」（sandbox / approval 落该会话日志）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "本体把权限拆成可会话级改写的两个钮（sandbox/mode 与 approval/policy 事件，每次受限调用现读）；可 P-10 的常驻请求体只有 {task, sessionId, op}，权限只能在挂载时定下，于是「一个进程一档」。本补丁给请求体加一个 permission 字段（{sandbox?: 'read-only'|'workspace-write'|'danger-full-access', approval?: 'ask'|'never'}），在转这一轮之前把它写成该 Session 自己的 sandbox/mode 与 approval/policy 事件；不带这个字段的旧请求行为逐字节不变。",
+  "files": [
+    "packages/bundle/headless/src/index.ts",
+    "packages/bundle/headless/lib/index.js"
+  ],
+  "beforeSha256": {
+    "packages/bundle/headless/src/index.ts": "118783688c77aafac0f9047782c5b00befce49fd33adde54d3900e15872bb058",
+    "packages/bundle/headless/lib/index.js": "13a6916a1f92db6a80b5ac02a9b0ead4a9af7adeac298eb883f41ee1fd269f10"
+  },
+  "afterSha256": {
+    "packages/bundle/headless/src/index.ts": "4143bbc7f7a3329893f604b596e97c502593c08587c871a208bd6df812834ae7",
+    "packages/bundle/headless/lib/index.js": "9f4c3f5e9aaa7d92c082b7ee1296610cae3b785279b49a91cd944f1a76fccc3b"
+  },
+  "derived": [
+    {
+      "path": "packages/bundle/headless/lib/index.js",
+      "why": "运行时执行的是 bundler 产物；与源码同步写字面量（P-07/P-10/P-11 同法），不重建"
+    }
+  ],
+  "rebuild": [],
+  "postchecks": [
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/index.js",
+      "timeoutSec": 60
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/src/index.ts",
+      "text": "applyResidentPermission",
+      "minCount": 2
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/lib/index.js",
+      "text": "applyResidentPermission",
+      "minCount": 2
+    }
+  ],
+  "notes": [
+    "写法用本体自己的两条事件（session.append('sandbox/mode') / ('approval/policy')），不另建状态：重开会话时折叠出同一个值，且不绕过本体的权限投影。",
+    "同一 Session 重复下发相同钮值不追加事件（WeakMap 记最后一次写入的键）；进程重启后再补一次——日志尾部被丢时自愈，不会静默宽到部署默认。",
+    "只改常驻驱动；一次性路径与 P-10 协议其余部分逐字节不变。permission 字段形态不对（非对象 / 未知档位）一律当作没传，绝不猜。",
+    "依赖的服务（sandboxPolicy）未挂载时，turn 行为与上游一致：本补丁只追加事件，不读服务。"
+  ],
+  "invalidation": "上游若把 sandbox/mode 或 approval/policy 从会话事件改成进程级配置，或把 runResident 的请求循环换成其它形式（不再逐行处理 stdin），本补丁失效。",
+  "revert": "按 hunk 逆向回退即可（无新增文件、无变更上游其它文件）。"
+}

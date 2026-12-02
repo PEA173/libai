@@ -1,0 +1,446 @@
+diff --git a/packages/bundle/headless/src/index.ts b/packages/bundle/headless/src/index.ts
+--- a/packages/bundle/headless/src/index.ts
++++ b/packages/bundle/headless/src/index.ts
+@@ -438,6 +438,12 @@
+   task?: unknown
+   sessionId?: unknown
+   op?: unknown
++  /** LZH P-15: pending question identity for `op: "answer"`. */
++  callId?: unknown
++  /** LZH P-15: structured answers for `op: "answer"`. */
++  answers?: unknown
++  /** LZH P-15: desired plan-mode state for `op: "plan"`. */
++  active?: unknown
+   /** LZH P-11: per-turn environment overlay (string sets, `null` removes). */
+   env?: unknown
+   /** LZH P-11: per-turn provider/model override for this turn only. */
+@@ -662,10 +668,54 @@
+ }
+ 
+ /**
++ * LZH P-15/P-16 · serial request queue for resident turns.
++ *
++ * The stdin reader must stay live while a turn runs (otherwise cancel/steer
++ * lines are only read after the turn completes — exactly the bug this fixes).
++ * The reader pushes task requests into this queue; cancel/steer are applied
++ * directly to the live Agent in the reader.
++ */
++function createResidentQueue() {
++  const items: ResidentRequest[] = []
++  let wake: (() => void) | undefined
++  let closed = false
++  const notify = (): void => {
++    const resolve = wake
++    wake = undefined
++    resolve?.()
++  }
++  return {
++    push(request: ResidentRequest): void {
++      items.push(request)
++      notify()
++    },
++    close(): void {
++      closed = true
++      notify()
++    },
++    async *[Symbol.asyncIterator](): AsyncGenerator<ResidentRequest> {
++      while (true) {
++        const next = items.shift()
++        if (next !== undefined) {
++          yield next
++          continue
++        }
++        if (closed) return
++        await new Promise<void>((resolve) => { wake = resolve })
++      }
++    },
++  }
++}
++
++/**
+  * LZH P-10 · resident driver: mount once, then serve one JSON request per stdin
+  * line until EOF or an explicit exit request. The process exits only when the
+  * loop ends, so the profile mount (the expensive part of a cold start) is paid
+  * once instead of once per turn.
++ *
++ * LZH P-16: the stdin reader runs concurrently with the turn so `op: "cancel"`
++ * and `op: "steer"` can reach the live Agent while it is generating. Task lines
++ * still serialize through a queue — one resident turn at a time.
+  * @param ctx - plugin context carrying the Agent registry and Session store.
+  * @param agents - the Agent registry.
+  * @param defaultModel - the profile default model selection.
+@@ -690,19 +740,122 @@
+   // remount — the same shape the interactive session-controller uses per turn.
+   const selections = new WeakMap<Agent, ModelSelectionRef>()
+   io.stdout.write(boundJsonLine({ type: 'resident_ready', pid: process.pid }) + '\n')
+-  for await (const line of residentLines()) {
+-    if (line.trim() === '') continue
+-    let request: ResidentRequest
+-    try {
+-      request = JSON.parse(line) as ResidentRequest
+-    } catch (error: unknown) {
+-      const message = error instanceof Error ? error.message : String(error)
++
++  // LZH P-15: headless user-questions answerer. The interactive UI answers via
++  // `op: "answer"`; without this, ask_user_question / exit_plan_mode fail with
++  // "no user-questions answerer accepted the request".
++  const pendingQuestions = new Map<string, {
++    resolve: (value: { answers: unknown }) => void
++    reject: (error: Error) => void
++  }>()
++  ctx.on('user-questions/request', async (request: any) => {
++    const callId = 'q-' + randomUUID()
++    return await new Promise<{ answers: unknown }>((resolve, reject) => {
++      pendingQuestions.set(callId, { resolve, reject })
++      const onAbort = (): void => {
++        pendingQuestions.delete(callId)
++        reject(new Error('question aborted before the user answered'))
++      }
++      request.signal?.addEventListener('abort', onAbort, { once: true })
+       io.stdout.write(boundJsonLine({
+-        type: 'error',
+-        message: 'resident request is not JSON: ' + message,
++        type: 'user_question',
++        callId,
++        questions: request.questions,
++        wait: request.wait,
+       }) + '\n')
+-      continue
+-    }
++    })
++  })
++
++  // LZH P-15/P-16: the reader runs concurrently with the current turn. Task requests
++  // queue; cancel/steer act on the live Agent immediately.
++  let activeAgent: Agent | undefined
++  const queue = createResidentQueue()
++  const reader = (async (): Promise<void> => {
++    for await (const line of residentLines()) {
++      if (line.trim() === '') continue
++      let request: ResidentRequest
++      try {
++        request = JSON.parse(line) as ResidentRequest
++      } catch (error: unknown) {
++        const message = error instanceof Error ? error.message : String(error)
++        io.stdout.write(boundJsonLine({
++          type: 'error',
++          message: 'resident request is not JSON: ' + message,
++        }) + '\n')
++        continue
++      }
++      if (request.op === 'answer') {
++        const callId = typeof request.callId === 'string' ? request.callId : ''
++        const answers = request.answers
++        const pending = pendingQuestions.get(callId)
++        if (pending === undefined || !Array.isArray(answers)) {
++          io.stdout.write(boundJsonLine({
++            type: 'error',
++            message: pending === undefined ? 'unknown pending question' : 'answers must be an array',
++          }) + '\n')
++          continue
++        }
++        pendingQuestions.delete(callId)
++        pending.resolve({ answers })
++        io.stdout.write(boundJsonLine({ type: 'user_question_answered', callId }) + '\n')
++        continue
++      }
++      if (request.op === 'plan') {
++        const planMode = ctx.get('planMode') as { set(agent: Agent, active: boolean): string } | undefined
++        if (planMode === undefined) {
++          io.stdout.write(boundJsonLine({ type: 'error', message: 'plan mode is not composed' }) + '\n')
++          continue
++        }
++        // Plan mode is a Session property: resolve the Agent even before its first turn.
++        let planAgent = activeAgent
++        if (planAgent === undefined) {
++          const requested = typeof request.sessionId === 'string' && request.sessionId.trim() !== ''
++            ? brandString<SessionId>(request.sessionId)
++            : undefined
++          planAgent = requested === undefined ? undefined : agents.get(requested)
++          if (planAgent === undefined) {
++            const sessionId = requested ?? brandString<SessionId>('session-' + randomUUID())
++            const selected: ModelSelectionRef = { current: { ...selection }, assembled: undefined }
++            const setup = (agentCtx: Context): void => { installModelSelection(agentCtx, selected) }
++            if (requested === undefined) {
++              planAgent = (await agents.create({ sessionId, meta: { cwd }, agentOptions, setup })).agent
++            } else {
++              try {
++                planAgent = await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd)
++              } catch {
++                // A brand-new /plan session id is not persisted yet: create it instead of adopting.
++                planAgent = (await agents.create({ sessionId, meta: { cwd }, agentOptions, setup })).agent
++              }
++            }
++            selections.set(planAgent, selected)
++            await planAgent.whenIdle()
++          }
++        }
++        if (planAgent === undefined) {
++          io.stdout.write(boundJsonLine({ type: 'error', message: 'could not resolve the plan-mode agent' }) + '\n')
++          continue
++        }
++        const active = request.active === true
++        const outcome = planMode.set(planAgent, active)
++        io.stdout.write(boundJsonLine({ type: 'plan_mode', active, outcome }) + '\n')
++        continue
++      }
++      if (request.op === 'exit') {
++        queue.push(request)
++        queue.close()
++        return
++      }
++      queue.push(request)
++    }
++    queue.close()
++  })()
++  void reader.catch((error: unknown) => {
++    const message = error instanceof Error ? error.message : String(error)
++    io.stderr.write('dsh: resident reader failed: ' + message + '\n')
++    queue.close()
++  })
++
++  for await (const request of queue) {
+     if (request.op === 'exit') break
+     const task = typeof request.task === 'string' ? request.task : ''
+     if (task.trim() === '') {
+@@ -736,8 +889,19 @@
+     const override = residentModelOverride(request.model)
+     const selected = selections.get(agent)
+     if (override !== undefined && selected !== undefined) selected.current = override
+-    await runResidentTurn(ctx, agent, task, io, config, cwd)
+-  }
++    activeAgent = agent
++    try {
++      await runResidentTurn(ctx, agent, task, io, config, cwd)
++    } finally {
++      if (activeAgent === agent) activeAgent = undefined
++      // A question left open by an aborted/timed-out turn must not leak into the next turn.
++      for (const [callId, pending] of pendingQuestions) {
++        pendingQuestions.delete(callId)
++        pending.reject(new Error('turn ended before the question was answered'))
++      }
++    }
++  }
++  queue.close()
+   io.exit(0)
+ }
+ 
+diff --git a/packages/bundle/headless/lib/index.js b/packages/bundle/headless/lib/index.js
+--- a/packages/bundle/headless/lib/index.js
++++ b/packages/bundle/headless/lib/index.js
+@@ -545,8 +545,49 @@
+ 	residentApplied.set(session, key);
+ }
+ /**
++ * LZH P-15/P-16 · serial request queue for resident turns.
++ * The stdin reader stays live while a turn runs; task requests queue, while
++ * cancel/steer reach the live Agent immediately.
++*/
++function createResidentQueue() {
++	const items = [];
++	let wake;
++	let closed = false;
++	const notify = () => {
++		const resolve = wake;
++		wake = void 0;
++		resolve?.();
++	};
++	return {
++		push(request) {
++			items.push(request);
++			notify();
++		},
++		close() {
++			closed = true;
++			notify();
++		},
++		async *[Symbol.asyncIterator]() {
++			while (true) {
++				const next = items.shift();
++				if (next !== void 0) {
++					yield next;
++					continue;
++				}
++				if (closed) return;
++				await new Promise((resolve) => {
++					wake = resolve;
++				});
++			}
++		}
++	};
++}
++/**
+  * LZH P-10 · resident driver: mount once, then serve one JSON request per stdin
+  * line until EOF or an explicit exit request.
++ *
++ * LZH P-16: the reader runs concurrently with the turn so cancel/steer can
++ * reach the live Agent while it is generating; task lines still serialize.
+ */
+ async function runResident(ctx, agents, defaultModel, sessions, config, io) {
+ 	const fs = ctx.get("fs");
+@@ -564,19 +605,133 @@
+ 		type: "resident_ready",
+ 		pid: process.pid
+ 	}) + "\n");
+-	for await (const line of residentLines()) {
+-		if (line.trim() === "") continue;
+-		let request;
+-		try {
+-			request = JSON.parse(line);
+-		} catch (error) {
+-			const message = error instanceof Error ? error.message : String(error);
++	// LZH P-15: headless user-questions answerer; UI replies via op:"answer".
++	const pendingQuestions = new Map();
++	ctx.on("user-questions/request", async (request) => {
++		const callId = "q-" + randomUUID();
++		return await new Promise((resolve, reject) => {
++			pendingQuestions.set(callId, {
++				resolve,
++				reject
++			});
++			const onAbort = () => {
++				pendingQuestions.delete(callId);
++				reject(new Error("question aborted before the user answered"));
++			};
++			request.signal?.addEventListener("abort", onAbort, { once: true });
+ 			io.stdout.write(boundJsonLine({
+-				type: "error",
+-				message: "resident request is not JSON: " + message
++				type: "user_question",
++				callId,
++				questions: request.questions,
++				wait: request.wait
+ 			}) + "\n");
+-			continue;
+-		}
++		});
++	});
++	// LZH P-16: reader runs concurrently; task requests queue, cancel/steer act on the live Agent.
++	let activeAgent;
++	const queue = createResidentQueue();
++	const reader = (async () => {
++		for await (const line of residentLines()) {
++			if (line.trim() === "") continue;
++			let request;
++			try {
++				request = JSON.parse(line);
++			} catch (error) {
++				const message = error instanceof Error ? error.message : String(error);
++				io.stdout.write(boundJsonLine({
++					type: "error",
++					message: "resident request is not JSON: " + message
++				}) + "\n");
++				continue;
++			}
++			if (request.op === "answer") {
++				const callId = typeof request.callId === "string" ? request.callId : "";
++				const answers = request.answers;
++				const pending = pendingQuestions.get(callId);
++				if (pending === void 0 || !Array.isArray(answers)) {
++					io.stdout.write(boundJsonLine({
++						type: "error",
++						message: pending === void 0 ? "unknown pending question" : "answers must be an array"
++					}) + "\n");
++					continue;
++				}
++				pendingQuestions.delete(callId);
++				pending.resolve({ answers });
++				io.stdout.write(boundJsonLine({
++					type: "user_question_answered",
++					callId
++				}) + "\n");
++				continue;
++			}
++			if (request.op === "plan") {
++				const planMode = ctx.get("planMode");
++				if (planMode === void 0) {
++					io.stdout.write(boundJsonLine({
++						type: "error",
++						message: "plan mode is not composed"
++					}) + "\n");
++					continue;
++				}
++				let planAgent = activeAgent;
++				if (planAgent === void 0) {
++					const requested = typeof request.sessionId === "string" && request.sessionId.trim() !== "" ? brandString(request.sessionId) : void 0;
++					planAgent = requested === void 0 ? void 0 : agents.get(requested);
++					if (planAgent === void 0) {
++						const sessionId = requested ?? brandString("session-" + randomUUID());
++						const selected = {
++							current: { ...selection },
++							assembled: void 0
++						};
++						const setup = (agentCtx) => {
++							installModelSelection(agentCtx, selected);
++						};
++						if (requested === void 0) {
++							planAgent = (await agents.create({
++								sessionId,
++								meta: { cwd },
++								agentOptions,
++								setup
++							})).agent;
++						} else {
++							try {
++								planAgent = await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd);
++							} catch {
++								planAgent = (await agents.create({
++									sessionId,
++									meta: { cwd },
++									agentOptions,
++									setup
++								})).agent;
++							}
++						}
++						selections.set(planAgent, selected);
++						await planAgent.whenIdle();
++					}
++				}
++				const active = request.active === true;
++				const outcome = planMode.set(planAgent, active);
++				io.stdout.write(boundJsonLine({
++					type: "plan_mode",
++					active,
++					outcome
++				}) + "\n");
++				continue;
++			}
++			if (request.op === "exit") {
++				queue.push(request);
++				queue.close();
++				return;
++			}
++			queue.push(request);
++		}
++		queue.close();
++	})();
++	void reader.catch((error) => {
++		const message = error instanceof Error ? error.message : String(error);
++		io.stderr.write("dsh: resident reader failed: " + message + "\n");
++		queue.close();
++	});
++	for await (const request of queue) {
+ 		if (request.op === "exit") break;
+ 		const task = typeof request.task === "string" ? request.task : "";
+ 		if (task.trim() === "") {
+@@ -613,8 +768,18 @@
+ 		const override = residentModelOverride(request.model);
+ 		const selected = selections.get(agent);
+ 		if (override !== void 0 && selected !== void 0) selected.current = override;
+-		await runResidentTurn(ctx, agent, task, io, config, cwd);
+-	}
++		activeAgent = agent;
++		try {
++			await runResidentTurn(ctx, agent, task, io, config, cwd);
++		} finally {
++			if (activeAgent === agent) activeAgent = void 0;
++			for (const [callId, pending] of pendingQuestions) {
++				pendingQuestions.delete(callId);
++				pending.reject(new Error("turn ended before the question was answered"));
++			}
++		}
++	}
++	queue.close();
+ 	io.exit(0);
+ }
+ /**

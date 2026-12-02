@@ -1,0 +1,4 @@
+# 验证 profile 的根配置：空的条目表。
+# 插件树由 patch 层合成：package.json 的 dsh.profile.bundles 逐个展开，然后是本目录的
+# cordis.patch.yml。改配置请改 cordis.patch.yml，不要在这里加条目。
+[]

@@ -1,0 +1,480 @@
+"""插件管理 API（/api/plugins/*）+ 自然语言安装的 Agent 工具。
+
+对标 DeepSeek Harness 的插件页：内置插件配置 / 已安装插件 / 添加插件（npm / GitHub / 本地目录）。
+本路由只做编排与鉴权边界，安装与能力适配全部委托给
+`app.services.plugin_manager`，不重复实现 MCP / 技能 / 工具注册逻辑。
+
+自然语言安装：register_plugin_agent_tools() 把 5 个工具挂到 AgentToolRegistry，
+全局 AI 助手在对话中说「帮我装一下 xxx 插件」即可触发；写操作（装/启/停/卸）
+默认 permission_level=WRITE，走既有确认门，不静默执行。
+"""
+import logging
+
+import asyncio
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+plugins_router = APIRouter(prefix="/plugins", tags=["插件管理"])
+
+
+# --------------------------------------------------------------------------
+# 请求模型
+# --------------------------------------------------------------------------
+
+class InstallPluginRequest(BaseModel):
+    source: str = Field(description="npm 包名 / GitHub 仓库 / 本地目录 / 远程清单 URL")
+    source_type: str = Field(default="", description="npm|github|local|remote，留空自动识别")
+    install_source: str = Field(default="", description="npm registry（留空用默认源）")
+    enable: bool = Field(default=True, description="安装后立即启用")
+
+
+class DetectPluginRequest(BaseModel):
+    path: str = Field(description="本地插件目录（用于安装前预览清单）")
+
+
+class ScaffoldPluginRequest(BaseModel):
+    name: str = Field(description="插件名（同时作为目录名与插件 id）")
+    kind: str = Field(default="skill", description="skill | mcp | tools | openapi")
+    description: str = Field(default="", description="插件描述")
+    when_to_use: str = Field(default="", description="使用场景（技能类插件写入 keywords）")
+    enable: bool = Field(default=True, description="生成后立即安装并启用")
+    overwrite: bool = Field(default=False, description="同名目录已存在时是否覆盖")
+
+
+# --------------------------------------------------------------------------
+# T-021C：真装 DSH 原生插件（PLUGIN_NATIVE 开关控制，默认关闭）
+#
+# 与下面的 /plugins/* 不同：这一组**真的调用 dsh CLI** 往 profile 里装 npm 包，
+# 判定只认脚本回报的三条证据（dump-config 命中 + dependencies + bundles）。
+# 开关关闭时返回 409 并说明原因，不返回任何「看起来可用」的乐观结果。
+# --------------------------------------------------------------------------
+
+@plugins_router.get("/native/status")
+async def native_plugin_status(profile: str = ""):
+    """只读：开关状态 + 该 profile 已声明的插件与 bundles。"""
+    from app.services import dsh_native_plugins as np
+    prof = (profile or "").strip() or np.default_profile()
+    err = np.validate_profile(prof)
+    if err:
+        return JSONResponse(status_code=400,
+                            content={"code": 400, "success": False, "message": err, "data": None})
+    return {"code": 0, "message": "success", "data": np.status(prof)}
+
+
+@plugins_router.post("/native/install")
+async def native_plugin_install(payload: dict):
+    """真装一个 DSH 原生插件到指定 profile（受 PLUGIN_NATIVE 开关保护）。"""
+    from app.services import dsh_native_plugins as np
+    if not np.native_enabled():
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": 409,
+                "success": False,
+                "message": "插件原生安装未开启（PLUGIN_NATIVE）：当前只有旧兼容链路，装不出真正生效的插件。",
+                "data": {"switch": "PLUGIN_NATIVE", "hint": "设置 PLUGIN_NATIVE=dsh 后重启后端再试"},
+            },
+        )
+    package = str(payload.get("package") or payload.get("name") or "").strip()
+    if not package:
+        return JSONResponse(status_code=400,
+                            content={"code": 400, "success": False, "message": "缺少 package", "data": None})
+    prof = str(payload.get("profile") or "").strip() or np.default_profile()
+    err = np.validate_profile(prof)
+    if err:
+        return JSONResponse(status_code=400,
+                            content={"code": 400, "success": False, "message": err, "data": None})
+    result = await asyncio.to_thread(np.install, prof, package, bool(payload.get("check_only")))
+    ok = bool(result.get("ok"))
+    return JSONResponse(
+        status_code=200 if ok else 502,
+        content={
+            "code": 0 if ok else 502,
+            "success": ok,
+            "message": "已安装（三条证据齐全），重启 profile 后生效" if ok else (result.get("error") or "安装失败"),
+            "data": result,
+        },
+    )
+
+
+# --------------------------------------------------------------------------
+# 只读
+# --------------------------------------------------------------------------
+
+@plugins_router.get("")
+async def list_plugins_api():
+    """列出已安装插件 + 内置插件目录 + 统计。"""
+    from app.services import plugin_manager as pm
+    installed = [r.to_dict() for r in await pm.list_plugins()]
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "installed": installed,
+            "builtins": pm.builtin_plugins(),
+            "stats": await pm.plugin_stats(),
+            # 当前权限档是否允许在本机起进程：界面据此在启用前如实提示
+            "spawn_policy": pm.spawn_policy_snapshot(),
+        },
+    }
+
+@plugins_router.get("/widgets")
+async def list_widgets_api():
+    """全局挂件聚合 —— 已下线（T-030 D-2）。
+
+    原实现依赖 dsh_compat 的 Web sidecar（模拟 DSH 宿主 API 来跑插件的 lib/index.js）。
+    该链路是「假件」（getBalance 恒 null 等），已随 dsh_compat 一并移除。
+    这里保留端点只为让老前端不 404：返回空列表 + 明确说明。
+    """
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "widgets": [],
+            "note": "插件挂件链路已下线（dsh_compat 于 T-030 D-2 移除）；如需挂件请用 DSH 桌面端。",
+        },
+    }
+
+@plugins_router.get("/widget-code")
+async def plugin_widget_code(url: str):
+    """同源代理 sidecar 的 widget.js，供宿主页面改写资源为绝对地址后注入。
+
+    只允许 127.0.0.1/localhost 的本地 sidecar，避免变成任意 URL 代理。
+    """
+    import re
+    from urllib.parse import urljoin, urlparse
+    import httpx
+    from fastapi.responses import PlainTextResponse
+
+    parsed = urlparse(url)
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise HTTPException(status_code=400, detail="只允许本地 sidecar URL")
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.get(url)
+        text = resp.text
+        ctype = resp.headers.get("content-type", "")
+    if "html" in ctype or text.lstrip().startswith("<"):
+        m = re.search(r'<script[^>]+src=["\']([^"\']+)["\']', text)
+        if not m:
+            raise HTTPException(status_code=404, detail="插件页面没有脚本入口")
+        script_url = urljoin(url, m.group(1))
+        async with httpx.AsyncClient(timeout=20) as client:
+            resp = await client.get(script_url)
+        text = resp.text
+    return PlainTextResponse(text, media_type="text/javascript")
+
+@plugins_router.get("/builtins")
+async def list_builtin_plugins():
+    from app.services import plugin_manager as pm
+    return {"code": 0, "message": "success", "data": {"builtins": pm.builtin_plugins()}}
+
+
+@plugins_router.get("/{plugin_id}")
+async def get_plugin_api(plugin_id: str):
+    from app.services import plugin_manager as pm
+    rec = await pm.get_plugin(plugin_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"插件不存在: {plugin_id}")
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {"plugin": rec.to_dict(), "spawn_policy": pm.spawn_policy_snapshot()},
+    }
+
+
+# --------------------------------------------------------------------------
+# 安装 / 启停 / 卸载
+# --------------------------------------------------------------------------
+
+@plugins_router.post("/detect")
+async def detect_plugin_api(req: DetectPluginRequest):
+    """安装前预览：只解析本地目录清单，不落库、不激活。"""
+    from pathlib import Path
+    from app.services import plugin_manager as pm
+
+    base = Path(req.path).expanduser()
+    if not base.is_dir():
+        raise HTTPException(status_code=400, detail=f"本地路径不存在或不是目录: {req.path}")
+    manifest = pm.detect_manifest(base, source_ref=req.path)
+    return {
+        "code": 0,
+        "message": "success",
+        # 安装前预览：清单里将会执行的命令 + 当前权限档是否允许（前端直接在确认框里列出）
+        "data": {"manifest": manifest.to_dict(), "spawn_policy": pm.spawn_policy_snapshot()},
+    }
+
+
+@plugins_router.post("/install")
+async def install_plugin_api(req: InstallPluginRequest):
+    from app.services import plugin_manager as pm
+    result = await pm.install_plugin(
+        source=req.source,
+        source_type=req.source_type,
+        install_source=req.install_source,
+        enable=req.enable,
+    )
+    if not result.get("success"):
+        # 安装失败不是 5xx：业务失败用 200 + code!=0，前端按消息展示
+        return {"code": 1, "message": result.get("error") or "安装失败", "data": result}
+    return {"code": 0, "message": "插件安装成功", "data": result}
+
+
+@plugins_router.post("/scaffold")
+async def scaffold_plugin_api(req: ScaffoldPluginRequest):
+    """生成插件骨架并立即按「本地目录」安装 —— 「让 Agent 创建插件」的落地接口。"""
+    from app.services import plugin_manager as pm
+    result = await pm.create_and_install_plugin(
+        name=req.name,
+        kind=req.kind,
+        description=req.description,
+        when_to_use=req.when_to_use,
+        enable=req.enable,
+        overwrite=req.overwrite,
+    )
+    if not result.get("success"):
+        return {"code": 1, "message": result.get("error") or "创建插件失败", "data": result}
+    return {"code": 0, "message": "插件已创建", "data": result}
+
+@plugins_router.get("/{plugin_id}/widget-url")
+async def plugin_widget_url_api(plugin_id: str):
+    """插件挂件地址 —— 已下线（T-030 D-2）：返回 410 而不是假地址。"""
+    return JSONResponse(
+        status_code=410,
+        content={
+            "code": 410,
+            "success": False,
+            "message": "插件挂件链路已下线（dsh_compat 于 T-030 D-2 移除）：挂件需要模拟 DSH 宿主 API，本软件不再提供。",
+            "data": {"plugin_id": plugin_id},
+        },
+    )
+
+@plugins_router.post("/{plugin_id}/enable")
+async def enable_plugin_api(plugin_id: str):
+    from app.services import plugin_manager as pm
+    result = await pm.enable_plugin(plugin_id)
+    if not result.get("success"):
+        if result.get("reason") == "spawn_denied":
+            # 受限权限档：插件声明的本地命令不允许启动。显式 409 + 可读原因，
+            # 绝不回 code=0「已启用」让用户以为它在工作（进程其实一个都没起）。
+            reason_text = result.get("error") or "这个插件需要运行本地命令，当前权限档不允许"
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "code": 409,
+                    "success": False,
+                    "reason": "spawn_denied",
+                    "message": reason_text,
+                    "detail": reason_text,
+                    "data": result,
+                },
+            )
+        # code=2：不是错误，而是「已登记但无可用能力」（原生宿主插件）——前端用 info 提示
+        if result.get("reason") == "no_capability":
+            return {"code": 2, "message": result.get("error") or "该插件未声明可接入的能力", "data": result}
+        return {"code": 1, "message": result.get("error") or "启用失败", "data": result}
+    return {"code": 0, "message": "插件已启用", "data": result}
+
+
+@plugins_router.post("/{plugin_id}/disable")
+async def disable_plugin_api(plugin_id: str):
+    from app.services import plugin_manager as pm
+    result = await pm.disable_plugin(plugin_id)
+    if not result.get("success"):
+        return {"code": 1, "message": result.get("error") or "停用失败", "data": result}
+    return {"code": 0, "message": "插件已停用", "data": result}
+
+
+@plugins_router.post("/{plugin_id}/translate")
+async def translate_plugin_api(plugin_id: str):
+    """把宿主原生插件转换成等效原生插件（可选项 ④）。
+
+    三种结果都用 `data.strategy` 区分，前端据此给不同提示：
+      native-covered —— 能力本软件已有原生实现（data.native_features 给出位置），不生成产物；
+      translated     —— 已生成并注册等效技能（data.created_plugin_id）；
+      unsupported    —— 无法等效（data.error 说明原因），未生成任何产物。
+    """
+    from app.services import plugin_translate as ptr
+    result = await ptr.translate_host_native_plugin(plugin_id)
+    if result.get("strategy") == "native-covered":
+        return {"code": 0, "message": "该能力本软件已有原生实现，无需转换", "data": result}
+    if not result.get("success"):
+        return {"code": 1, "message": result.get("error") or "无法生成等效插件", "data": result}
+    return {"code": 0, "message": "已生成等效插件", "data": result}
+
+
+@plugins_router.delete("/{plugin_id}")
+async def uninstall_plugin_api(plugin_id: str):
+    from app.services import plugin_manager as pm
+    result = await pm.uninstall_plugin(plugin_id)
+    if not result.get("success"):
+        return {"code": 1, "message": result.get("error") or "卸载失败", "data": result}
+    return {"code": 0, "message": "插件已卸载", "data": result}
+
+
+# --------------------------------------------------------------------------
+# 自然语言安装：Agent 工具注册
+# --------------------------------------------------------------------------
+
+_PLUGIN_TOOLS_REGISTERED = False
+
+
+def register_plugin_agent_tools() -> None:
+    """把插件管理能力挂到 Agent 工具总线（幂等）。
+
+    权限边界：list/detect 只读（READ，静默）；install/enable/disable/uninstall
+    都会改变运行时能力，标 WRITE 走确认门。
+    """
+    global _PLUGIN_TOOLS_REGISTERED
+    try:
+        from app.core.agent_tool_registry import AgentToolRegistry
+        if _PLUGIN_TOOLS_REGISTERED and "plugin_list" in AgentToolRegistry.get_tool_names():
+            return
+        from app.services import plugin_manager as pm
+
+        async def _plugin_list() -> dict:
+            installed = [r.to_dict() for r in await pm.list_plugins()]
+            return {
+                "installed": installed,
+                "builtins": pm.builtin_plugins(),
+                "stats": await pm.plugin_stats(),
+            }
+
+        async def _plugin_install(source: str, source_type: str = "", install_source: str = "", enable: bool = True) -> dict:
+            return await pm.install_plugin(
+                source=source, source_type=source_type, install_source=install_source, enable=enable,
+            )
+
+        async def _plugin_enable(plugin_id: str) -> dict:
+            return await pm.enable_plugin(plugin_id)
+
+        async def _plugin_disable(plugin_id: str) -> dict:
+            return await pm.disable_plugin(plugin_id)
+
+        async def _plugin_uninstall(plugin_id: str) -> dict:
+            return await pm.uninstall_plugin(plugin_id)
+
+        async def _plugin_create(
+            name: str,
+            kind: str = "skill",
+            description: str = "",
+            when_to_use: str = "",
+            enable: bool = True,
+        ) -> dict:
+            return await pm.create_and_install_plugin(
+                name=name, kind=kind, description=description,
+                when_to_use=when_to_use, enable=enable,
+            )
+
+        async def _plugin_translate(plugin_id: str) -> dict:
+            from app.services import plugin_translate as ptr
+            return await ptr.translate_host_native_plugin(plugin_id)
+
+        AgentToolRegistry.register_tool(
+            name="plugin_list",
+            description="列出已安装插件与内置插件目录（只读）。",
+            func=_plugin_list,
+            schema={"type": "object", "properties": {}},
+            category="plugin",
+            permission_level="READ",
+        )
+        AgentToolRegistry.register_tool(
+            name="plugin_translate",
+            description=(
+                "把「宿主原生插件」转换成等效原生插件（无副作用只读分析 + 生成一个技能）。"
+                "当某个插件只能登记、无法启用（依赖 @deepseek-ai/* 等其它宿主的私有运行时）时使用。"
+                "返回 strategy："
+                "native-covered=该能力本软件已有原生实现（按 native_features 指路即可，不要造插件）；"
+                "translated=已生成并注册等效技能（回报 created_plugin_id，并说明界面形态无法移植）；"
+                "unsupported=无法等效（如实告知原因，不要假装转换过）。"
+            ),
+            func=_plugin_translate,
+            schema={
+                "type": "object",
+                "properties": {
+                    "plugin_id": {"type": "string", "description": "已安装插件的 id"},
+                },
+                "required": ["plugin_id"],
+            },
+            category="plugin",
+            permission_level="WRITE",
+        )
+        AgentToolRegistry.register_tool(
+            name="plugin_install",
+            description=(
+                "安装插件。source 支持 npm 包名（如 dsh-plugin-foo）、GitHub 仓库"
+                "（owner/repo 或 URL）、本地目录绝对路径、远程清单 URL。"
+                "安装后默认启用；插件可提供 MCP 服务器 / SKILL.md 技能 / 工具清单 / OpenAPI 文档。"
+                "⚠️ 关键：若返回 usable=false（通常是其它 agent 宿主的原生插件 —— 依赖 "
+                "@deepseek-ai/* 等私有运行时、且没有 MCP/Skill/tools 声明），它在本软件里"
+                "**永远无法启用**。此时必须如实告知用户，并用 plugin_create 生成等效的 "
+                "MCP / SKILL 插件来复刻功能；绝不能只说一句「已安装」就当作完成。"
+            ),
+            func=_plugin_install,
+            schema={
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "description": "npm 包名 / GitHub 仓库 / 本地目录 / 远程清单 URL"},
+                    "source_type": {"type": "string", "enum": ["npm", "github", "local", "remote", ""], "description": "留空自动识别"},
+                    "install_source": {"type": "string", "description": "npm registry 地址，留空用默认源"},
+                    "enable": {"type": "boolean", "description": "是否安装后立即启用，默认 true"},
+                },
+                "required": ["source"],
+            },
+            category="plugin",
+            permission_level="WRITE",
+        )
+        AgentToolRegistry.register_tool(
+            name="plugin_enable",
+            description="启用已安装插件（激活其 MCP / 技能 / 工具能力）。",
+            func=_plugin_enable,
+            schema={"type": "object", "properties": {"plugin_id": {"type": "string"}}, "required": ["plugin_id"]},
+            category="plugin",
+            permission_level="WRITE",
+        )
+        AgentToolRegistry.register_tool(
+            name="plugin_disable",
+            description="停用插件（撤销其已激活的能力，保留安装记录）。",
+            func=_plugin_disable,
+            schema={"type": "object", "properties": {"plugin_id": {"type": "string"}}, "required": ["plugin_id"]},
+            category="plugin",
+            permission_level="WRITE",
+        )
+        AgentToolRegistry.register_tool(
+            name="plugin_create",
+            description=(
+                "创建一个新插件骨架并立即安装启用（「造插件」）。"
+                "kind=skill 生成 SKILL.md 技能（助手会自动按场景调用）；"
+                "kind=mcp 生成 MCP 服务器声明骨架；kind=tools 生成 JSON-Schema 工具清单骨架；"
+                "kind=openapi 生成 OpenAPI 文档骨架。生成位置 data/plugins/<name>/，属本地目录安装源。"
+            ),
+            func=_plugin_create,
+            schema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "插件名（同时作为目录名与插件 id）"},
+                    "kind": {"type": "string", "enum": ["skill", "mcp", "tools", "openapi"], "description": "插件形态，默认 skill"},
+                    "description": {"type": "string", "description": "插件描述"},
+                    "when_to_use": {"type": "string", "description": "使用场景（技能类写入 keywords，逗号分隔）"},
+                    "enable": {"type": "boolean", "description": "生成后立即启用，默认 true"},
+                },
+                "required": ["name"],
+            },
+            category="plugin",
+            permission_level="WRITE",
+        )
+        AgentToolRegistry.register_tool(
+            name="plugin_uninstall",
+            description="卸载插件（撤销能力并删除安装记录）。",
+            func=_plugin_uninstall,
+            schema={"type": "object", "properties": {"plugin_id": {"type": "string"}}, "required": ["plugin_id"]},
+            category="plugin",
+            permission_level="WRITE",
+        )
+        _PLUGIN_TOOLS_REGISTERED = True
+        logger.info("[Plugins] 已注册 6 个插件管理 Agent 工具（list/install/create/enable/disable/uninstall）")
+    except Exception as e:
+        logger.warning("[Plugins] 注册 Agent 工具失败（插件页仍可用）: %s", e)

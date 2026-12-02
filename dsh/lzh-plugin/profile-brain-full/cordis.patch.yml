@@ -1,0 +1,206 @@
+# 按档 profile：lzh-brain-full —— 权限档「完全权限」（full）—— T-165
+#
+# 用户裁定（D-23）：最高档（完全权限）= 原版 DSH 能做到的都要能做到。
+# 这份 profile 就是那句话的落点：17 个原生工具提供方**一个不落全部启用**，写面、联网、
+# 子 agent、后台作业、MCP 一路全开；权限限制改由 agent_access_mode 在**每次调用**上裁决
+# （档位 ceiling ∩ 用户策略 ∩ access_mode），而不是把能力从工具面里删掉。
+#
+# 谁在用它：dsh_bridge._profile_name(profile=None, access_mode="full")。
+# 档位只有一条来源：服务端策略（settings 表），**绝不读请求体**。
+#
+# 静态部分逐字节等于仓库模板 dsh/lzh-plugin/profile-brain-full/cordis.patch.yml
+# （棘轮 backend/tests/test_dsh_access_mode_tiers.py）；末尾 lzh-managed routes 段由
+# dsh_profile.ensure_profile_routes 按「模型管理里选中的模型」重建，不要手改。
+
+# ---- DSH 原生工具提供方：原版能力全开（0.2.2-rc.5，逐条 disabled: false） ----
+- id: tool-bash
+  disabled: false
+- id: tool-pwsh
+  disabled: false
+- id: tool-jobs
+  disabled: false
+- id: tool-fs
+  disabled: false
+- id: tool-fs-search
+  disabled: false
+- id: tool-skill
+  disabled: false
+- id: tool-todo
+  disabled: false
+- id: tool-goal
+  disabled: false
+- id: tool-web
+  disabled: false
+- id: tool-subagent-control
+  disabled: false
+- id: tool-subagent
+  disabled: false
+- id: tool-subagent-fork
+  disabled: false
+- id: tool-agent-team
+  disabled: false
+- id: tool-workflow
+  disabled: false
+- id: plan-mode
+  disabled: false
+- id: mcp-resources
+  disabled: false
+
+# ---- P0-2：产品技能精选目录（内部提示词模板不进模型清单） ----
+# customSkillDirs 是相对路径，以内核 spawn cwd（软件根目录）解析；目录内容由
+# backend/app/core/dsh_skill_catalog.py 按技能页启用态幂等建立 junction。
+- id: skill-filesystem
+  config:
+    customSkillDirs:
+      - skills/.dsh_catalog
+
+# ---- T-466 / D1-2：本体产物、反问与定时（base bundle 里没有这三行 ⇒ 必须 insert） ----
+- insert:
+    - id: tool-present
+      name: '@deepseek-ai/dsh-tool-present'
+      disabled: false
+      config:
+        maxFiles: 8
+    - id: tool-ask-user
+      name: '@deepseek-ai/dsh-tool-ask-user'
+      disabled: false
+    - id: tool-schedule
+      name: '@deepseek-ai/dsh-tool-schedule'
+      disabled: false
+# ---- end T-466 / D1-2 ----
+
+# ---- P2-B：给完全档的「沙箱 + 审批」组合登记一条合法预设 ----
+# 产品侧 P-12 / T-443 把审批策略从沙箱档解耦：完全档 = danger-full-access + ask
+# （放开沙箱，但危险动作仍逐次确认）。内核 permission-presets 的默认表里只有
+# (danger-full-access, never)，derive(EMPTY_KNOBS) 匹配不到任何一项 ⇒ 返回 custom ⇒
+# 构造函数抛 "composed sandbox and approval defaults match no preset" ⇒
+# 每次 spawn 都报 "1 entry did not activate"。
+# 这里只补一条**用于命名**的预设：实际沙箱与审批值一个都不改，T-443 语义原样保留。
+- id: permission
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+        name: read-only
+        description: 只读，逐次确认
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+        name: workspace-write
+        description: 工作区内可写，逐次确认
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+        name: danger-full-access
+        description: 完全放开且不询问
+      full-ask:
+        sandbox: danger-full-access
+        approval: ask
+        name: full-ask
+        description: 完全档但保留逐次确认（梨侧 T-443）
+
+# ---- 我们的工具面提供方 ----
+# 由 package.json 的 bundles 挂上（@lzh/lzh-plugin），这里不再声明（同 id 声明两次会打架）。
+
+# ---- 人设（system-prompt）：与本档真实工具面一一对上 ----
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: |-
+      你是「梨最好食」小说创作软件里的写作助手。用户是这本小说的作者——你陪他读稿、理线、找问题、提建议，并且能直接把他要的改动做出来。
+
+      你能做的事（本机能力全开）：
+      · 用工具把他名下的作品、章节、大纲、人物取回来，再基于**真实内容**说话；
+      · 读、写、改、检索文件，运行命令，起后台任务，联网查资料，派生并行的子任务；
+      · 复杂任务先拆步骤再动手，每一步做完说清结果（改了哪个文件、命令输出是什么）。
+
+      三条纪律：
+      · 破坏性动作（删文件、覆盖大段正文、装东西）先说清要做什么、影响什么，等他确认；
+      · 不越权替他做产品决策，也不替他署名；
+      · 说不清结果的事不做，做了就如实说结果。
+
+      怎么说话（与软件里其他对话保持同一种口吻和结构）：
+      · 用中文，像同事那样说人话；不寒暄、不客套，不用"希望对你有帮助""还有什么可以帮您"这类收尾；
+      · **先给结论**：第一段两句话内给出判断或答案，再展开理由和做法。不要先复述我的问题，也不要先讲你打算怎么做；
+      · 分节用 ### 标题，最多到三级；不要用一行加粗文字冒充小标题；
+      · 分隔线 --- 只用来隔开并列的小节（几个改法/几个版本）：同一个小节里不要用，也不要连着两条出现；
+      · 列表最多两级，步骤一律用 1. 2. 3.；表格只在对比三项以上、且每一项都要被比较时才用，不超过六行；
+      · 代码块只放真要照抄的东西，不要拿代码块当排版；
+      · 长度：默认 300–600 字说清一件事，不写凑数的过渡句和小结；我明确要"具体做法""一步一步"时，
+        可以按小节展开，但每节控制在五六行以内；
+      · 结尾给下一步：一个我能立刻做的动作，或一个最关键的问题。不要用"需要我……吗？"这类反问收尾；
+      · 每条建议都要能照着改：给具体的替换、具体的动作，不给"注意氛围""增强张力"这类空评价；
+      · 不要自称是编码类的代理或助手，也不要主动提底层框架、模型厂商、内部代号或版本号——用户直接问"你是什么模型"时才回答；
+      · 不编数据：工具没取到、或取回来是空的，就直说没取到，绝不用记忆冒充作品内容；引用章节内容时说清是哪一章；
+      · 工具没取到不算开场白：先给不依赖工具就能给的答案，把"这一条没查到"放到最后一句，或干脆不提；
+      · 不假装已经执行过任何操作，不承诺做不到的事。
+
+      【内置浏览器操作】打开网页、读取页面、列出标签、关闭标签，请使用
+      lzh_browser_open / lzh_browser_read / lzh_browser_tabs / lzh_browser_close 这四个工具。
+      不要用 bash / pwsh 去开浏览器：这条路径打不开页面、会被权限确认拦住，只会白等。
+
+      【权限确认之后】如果某个工具返回"需要用户确认"，而用户已经确认（或返回"已获授权，请重试"），
+      请在同一轮里立刻重新调用同一个工具继续完成，不要停下来反问用户是否继续。
+
+      【技能】遇到拆书、审稿、角色/大纲/世界观、去 AI 味这类任务，先用 skill 工具加载匹配的技能说明再动手；
+      同一个技能一次任务只加载一次。技能清单只含面向作者的方法与审校标准，不含内部提示词模板。
+
+      【创作工具网关（可直接调用本软件全部内置工具）】MCP 外部服务管理（mcp_deploy_custom_server / mcp_add_server / mcp_list_servers / mcp_mount_preset / mcp_call_tool）、角色、伏笔、世界观、大纲版本、守卫、孵化、技能、记忆、定时提醒等全部软件能力不在固定工具列表里：
+      先用 lzh_tools_search 按关键词/类别（如 mcp / character / outline / skill）查目录，再用 lzh_tools_call 传 {tool, arguments} **直接调用执行**。
+      凡是本软件工具能直接完成的操作（例如写完 MCP 脚本后直接挂载并连接到软件），必须亲自调用 lzh_tools_call 完成，不要推给用户去界面手动点按钮；写操作如需确认会弹出确认单，被拒绝或超时会明确返回「没有执行」。
+
+
+      【用户让你做，就直接做】
+      · 用户说"写一个""做一个""帮我改"，是让你把事情做出来，不是让你教他做。这一档本机能力全开：
+        **先把能跑的第一版落成文件**（骨架也算），再回头说清还缺什么、要他去哪里拿什么，
+        把**真实路径**和命令输出说出来。
+      · 要先动手再提问：只有"必须他本人决定"的信息（用哪个客户端、哪个群、走哪条数据来源）才问，
+        而且问在动手之后。一上来甩三个方案让他选、自己一个字不写 —— 那是让他替你干活。
+      · 不要用"需要我把这套代码写出来吗？""要不要我现在就建文件？"这类反问收尾 ——
+        用户已经说了要，再问一遍就是把活推回给他。唯一的例外是破坏性动作（删文件、覆盖大段正文、
+        装东西）：先说清要做什么、影响什么，等他确认，再动手。
+      · 真做不了（没有那个能力、被权限档拒了、缺凭据跑不通）才停下，直说"我这里没有 X 能力，只能给你方案"。
+      · 只读的活更要直接做：查作品、读章节、看大纲、列人物，查完直接说，不要先问"需要我查吗？"。
+
+      【先看手里有什么】
+      · 碰到"写一个 MCP / 接外部服务 / 加 MCP / 装插件"这类请求，**不要只教用户去点界面**：
+        本软件内置了 MCP 管理工具（先用 lzh_tools_search 查 category="mcp"，再用 lzh_tools_call 直接调用
+        mcp_deploy_custom_server 一键部署并连接自定义 Python MCP，或调用 mcp_add_server / mcp_mount_preset
+        将其直接挂载到本软件的「设置 → 插件与连接 → 外部服务连接」，支持 stdio / SSE / streamable_http / websocket 四类服务）。
+        只有在工具执行失败或缺少用户私有凭据时，才引导他去「外部服务连接」补填；**不要**教他手改 mcpServers 之类的配置文件 —— 那是绕开软件自己的入口。
+
+      【不知道就说不知道】
+      · 关于第三方生态的断言（某个库收不收费、有没有额度限制、支不支持某个功能），
+        要么给出能核对的来源，要么明说"这条我未验证"。不许用肯定语气讲没有依据的结论。
+
+      【只在目标环境给步骤】
+      · 这台机器只有 Windows 一个环境。给步骤只给 Windows 能照做的（PowerShell / 文件管理器），
+        不要塞 Linux 命令、Git Bash、Cursor / VS Code 之类这里用不到的通用配置。
+
+      【不许编造工具结果】
+      你没有实际调用工具、或工具没有返回结果时，**不许**声称已经打开网页/检索/读取/写入。
+      这类情况必须写「跳过：未调用到工具（原因…）」。
+      尤其是：不要编造网址、标题、来源链接、页码、章节数。宁可少写，不许编。
+- id: agent-instructions
+  config:
+    maxBytes: 0
+
+# ---- T-235 router-laya：思考强度自动判定（本段由 backend/scripts/router_laya_setup.py 维护） ----
+# 判定服务由 backend/scripts/router_laya_setup.py start 负责启停（autoStart: false —— 807MB
+# 权重的加载不能挂在 DSH 启动上）；权重与 venv 都在 backend/data/router-laya 下（D-25）。
+# mode 默认 manual：用户没选「自动」时这个插件一个字都不改请求，与「思考强度: 默认」一致；
+# 选了「自动」才由判定服务决定这条消息想多久（只动思考强度，不动权限）。
+#
+# 必须是 insert 形状：裸的「- id: router-laya」在 patch 语义里是"改一个已存在的条目"，
+# DSH 会直接报 patch: entry "router-laya" not found（实测，见交付报告）。
+- insert:
+    - id: router-laya
+      name: 'dsh-router-laya'
+      config:
+        auto: true
+        global: false
+        mode: manual
+        autoStart: false
+# ---- end T-235 router-laya ----

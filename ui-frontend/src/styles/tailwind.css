@@ -1,0 +1,165 @@
+/* ========================================
+ * Tailwind CSS 4 - macOS 风格主题入口
+ * ======================================== */
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@plugin "@tailwindcss/typography";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+
+  --color-background: var(--bg-primary);
+  --color-foreground: var(--text-primary);
+  --color-card: var(--card-bg);
+  --color-card-foreground: var(--text-primary);
+  --color-popover: var(--popover-bg);
+  --color-popover-foreground: var(--text-primary);
+  --color-primary-foreground: var(--ds-text-inverse);
+  --color-secondary: var(--ds-brand-500);
+  --color-secondary-foreground: var(--ds-text-inverse);
+  --color-muted: var(--bg-tertiary);
+  --color-muted-foreground: var(--text-tertiary);
+  --color-accent: var(--bg-hover);
+  --color-accent-foreground: var(--text-primary);
+  --color-destructive: var(--ds-error);
+  --color-destructive-foreground: var(--ds-text-inverse);
+  --color-border: var(--border-primary);
+  --color-input: var(--border-primary);
+  --color-ring: var(--ds-focus-ring);
+  --color-chart-1: var(--ds-info);
+  --color-chart-2: var(--ds-success);
+  --color-chart-3: var(--ds-warning);
+  --color-chart-4: var(--ds-error);
+  --color-chart-5: var(--ds-accent);
+  --color-sidebar: var(--bg-secondary);
+  --color-sidebar-foreground: var(--text-primary);
+  --color-sidebar-primary: var(--ds-accent);
+  --color-sidebar-primary-foreground: var(--ds-text-inverse);
+  --color-sidebar-accent: var(--bg-hover);
+  --color-sidebar-accent-foreground: var(--text-primary);
+  --color-sidebar-border: var(--border-tertiary);
+  --color-sidebar-ring: var(--ds-focus-ring);
+}
+
+@theme {
+  --color-primary: var(--ds-brand-500);
+  --color-primary-50: var(--ds-brand-50);
+  --color-primary-100: var(--ds-brand-100);
+  --color-primary-200: var(--ds-brand-100);
+  --color-primary-300: var(--ds-brand-300);
+  --color-primary-400: var(--ds-brand-300);
+  --color-primary-500: var(--ds-brand-500);
+  --color-primary-600: var(--ds-brand-600);
+  --color-primary-700: var(--ds-brand-700);
+  --color-primary-800: var(--ds-brand-700);
+  --color-primary-900: var(--ds-neutral-900);
+
+  --color-secondary-50: var(--ds-brand-50);
+  --color-secondary-100: var(--ds-brand-100);
+  --color-secondary-200: var(--ds-brand-100);
+  --color-secondary-300: var(--ds-brand-300);
+  --color-secondary-400: var(--ds-brand-300);
+  --color-secondary-500: var(--ds-brand-500);
+  --color-secondary-600: var(--ds-brand-600);
+  --color-secondary-700: var(--ds-brand-700);
+  --color-secondary-800: var(--ds-brand-700);
+  --color-secondary-900: var(--ds-neutral-900);
+
+  --color-accent-50: var(--ds-brand-50);
+  --color-accent-100: var(--ds-brand-100);
+  --color-accent-200: var(--ds-brand-100);
+  --color-accent-300: var(--ds-brand-300);
+  --color-accent-400: var(--ds-brand-300);
+  --color-accent-500: var(--ds-accent);
+  --color-accent-600: var(--ds-accent-hover);
+  --color-accent-700: var(--ds-accent-pressed);
+  --color-accent-800: var(--ds-brand-700);
+  --color-accent-900: var(--ds-neutral-900);
+
+  --color-success-50: var(--ds-success-soft);
+  --color-success-100: var(--ds-success-soft);
+  --color-success-200: var(--ds-success-soft);
+  --color-success-300: var(--ds-success-bright);
+  --color-success-400: var(--ds-success-bright);
+  --color-success-500: var(--ds-success-500);
+  --color-success-600: var(--ds-success);
+  --color-success-700: var(--ds-success);
+  --color-success-800: var(--ds-success);
+  --color-success-900: var(--ds-neutral-900);
+
+  --color-danger-50: var(--ds-error-soft);
+  --color-danger-100: var(--ds-error-soft);
+  --color-danger-200: var(--ds-error-soft);
+  --color-danger-300: var(--ds-error-bright);
+  --color-danger-400: var(--ds-error-bright);
+  --color-danger-500: var(--ds-error-500);
+  --color-danger-600: var(--ds-error);
+  --color-danger-700: var(--ds-error);
+  --color-danger-800: var(--ds-error);
+  --color-danger-900: var(--ds-neutral-900);
+
+  --color-warning-50: var(--ds-warning-soft);
+  --color-warning-100: var(--ds-warning-soft);
+  --color-warning-200: var(--ds-warning-soft);
+  --color-warning-300: var(--ds-warning-bright);
+  --color-warning-400: var(--ds-warning-bright);
+  --color-warning-500: var(--ds-warning-500);
+  --color-warning-600: var(--ds-warning);
+  --color-warning-700: var(--ds-warning);
+  --color-warning-800: var(--ds-warning);
+  --color-warning-900: var(--ds-neutral-900);
+
+  --color-dark: var(--ds-neutral-900);
+  --color-dark-50: var(--ds-neutral-50);
+  --color-dark-100: var(--ds-neutral-100);
+  --color-dark-200: var(--ds-neutral-200);
+  --color-dark-300: var(--ds-neutral-300);
+  --color-dark-400: var(--ds-neutral-400);
+  --color-dark-500: var(--ds-neutral-500);
+  --color-dark-600: var(--ds-neutral-600);
+  --color-dark-700: var(--ds-neutral-700);
+  --color-dark-800: var(--ds-neutral-800);
+  --color-dark-900: var(--ds-neutral-900);
+  --color-dark-950: var(--ds-neutral-1000);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Fira Code", "Consolas", monospace;
+
+  --animate-fade-in: fadeIn 0.3s ease-in-out;
+  --animate-slide-up: slideUp 0.3s ease-out;
+  --animate-slide-down: slideDown 0.3s ease-out;
+  --animate-scale-in: scaleIn 0.2s ease-out;
+
+  @keyframes fadeIn {
+    0% { opacity: 0; }
+    100% { opacity: 1; }
+  }
+  @keyframes slideUp {
+    0% { transform: translateY(10px); opacity: 0; }
+    100% { transform: translateY(0); opacity: 1; }
+  }
+  @keyframes slideDown {
+    0% { transform: translateY(-10px); opacity: 0; }
+    100% { transform: translateY(0); opacity: 1; }
+  }
+  @keyframes scaleIn {
+    0% { transform: scale(0.95); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+}
+
+:root {
+  --radius: 0.625rem;
+}

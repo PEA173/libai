@@ -1,0 +1,148 @@
+// @vitest-environment jsdom
+/**
+ * useWriteStream 单测（P2 复活 /ai/write/stream）
+ *
+ * 用真实 TipTap Editor（jsdom）验证四条契约：
+ * 1. 流式增量按段落边界插入正文末尾，原文前缀分毫不动；
+ * 2. 停止：已插入内容保留、abort 被调用、收尾话术含「已停止」；
+ * 3. 失败：收尾话术含「续写中断」（失败按失败收尾，不许伪装成完成）；
+ * 4. 撤销：整篇恢复开始前快照，编辑态还原。
+ */
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { renderHook, act } from '@testing-library/react';
+import { Editor } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import { useWriteStream } from '../useWriteStream';
+
+const ORIGINAL_HTML = '<p>原文第一段。</p><p>原文第二段。</p>';
+
+let capturedCb: {
+  onDelta: (d: string) => void;
+  onDone: (report?: Record<string, any>) => void;
+  onError: (e: string) => void;
+} | null = null;
+const abortSpy = vi.fn();
+
+vi.mock('../../../../api/ai', () => ({
+  aiWriteStream: vi.fn((_payload, _model, cb) => {
+    capturedCb = cb;
+    return { abort: abortSpy } as unknown as AbortController;
+  }),
+}));
+
+function makeEditor(): Editor {
+  return new Editor({
+    element: document.createElement('div'),
+    extensions: [StarterKit],
+    content: ORIGINAL_HTML,
+  });
+}
+
+function flushTimers(ms = 260) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+describe('useWriteStream', () => {
+  beforeEach(() => {
+    capturedCb = null;
+    abortSpy.mockClear();
+  });
+
+  function setup(backendEditable = true) {
+    const editor = makeEditor();
+    editor.setEditable(backendEditable);
+    const utils = renderHook(() =>
+      useWriteStream({ editor, novelId: 'n1', chapterId: 'c1', chapterNumber: 1, title: '测试章', modelId: 'm1' }),
+    );
+    return { editor, ...utils };
+  }
+
+  it('流式增量按段落插入正文末尾，原文前缀不动', async () => {
+    const { editor, result } = setup();
+    act(() => { result.current.startWrite('续写要求', 300); });
+    expect(editor.isEditable).toBe(false); // 写期间锁定
+
+    act(() => { capturedCb!.onDelta('新增第一段全文。\n\n新增第二段全文。'); });
+    await flushTimers();
+    act(() => { capturedCb!.onDone({ total_words: 16 }); });
+    await flushTimers();
+
+    const html = editor.getHTML();
+    expect(html.startsWith(ORIGINAL_HTML)).toBe(true); // 原文前缀分毫不动
+    expect(html).toContain('<p>新增第一段全文。</p>');
+    expect(html).toContain('<p>新增第二段全文。</p>');
+    expect(result.current.writeState.active).toBe(false);
+    expect(result.current.writeState.finishedLabel).toContain('续写完成');
+    expect(editor.isEditable).toBe(true); // 收尾还原编辑态
+  });
+
+  it('停止：已插入内容保留，abort 被调用，收尾含「已停止」', async () => {
+    const { editor, result } = setup();
+    act(() => { result.current.startWrite('', 600); });
+    act(() => { capturedCb!.onDelta('写到一半的内容。'); });
+    await flushTimers();
+    act(() => { result.current.stopWrite(); });
+
+    expect(abortSpy).toHaveBeenCalled();
+    expect(editor.getHTML()).toContain('写到一半的内容。');
+    expect(result.current.writeState.finishedLabel).toContain('已停止');
+    expect(result.current.writeState.canUndo).toBe(true);
+    expect(editor.isEditable).toBe(true);
+  });
+
+  it('失败按失败收尾：话术含「续写中断」', async () => {
+    const { result } = setup();
+    act(() => { result.current.startWrite('', 600); });
+    act(() => { capturedCb!.onError('API错误 (HTTP 429): 速率限制'); });
+
+    expect(result.current.writeState.finishedLabel).toContain('续写中断');
+    expect(result.current.writeState.finishedLabel).toContain('429');
+    expect(result.current.writeState.active).toBe(false);
+  });
+
+  it('中断后支持从断点继续续写，且撤销能恢复至初始快照', async () => {
+    const { editor, result } = setup();
+    act(() => { result.current.startWrite('描写战斗', 800); });
+    act(() => { capturedCb!.onDelta('前半截战斗激烈。'); });
+    await flushTimers();
+    // 模拟网络异常中断
+    act(() => { capturedCb!.onError('网络抖动连接断开'); });
+    await flushTimers();
+
+    expect(result.current.writeState.finishedLabel).toContain('续写中断');
+    expect(result.current.writeState.canResume).toBe(true);
+    expect(result.current.writeState.canUndo).toBe(true);
+
+    // 从断点继续续写
+    act(() => { result.current.resumeWrite(); });
+    expect(result.current.writeState.active).toBe(true);
+    act(() => { capturedCb!.onDelta('后半截战斗结束。'); });
+    await flushTimers();
+    act(() => { capturedCb!.onDone({ total_words: 30 }); });
+    await flushTimers();
+
+    expect(result.current.writeState.active).toBe(false);
+    expect(result.current.writeState.finishedLabel).toContain('续写完成');
+    expect(editor.getHTML()).toContain('前半截战斗激烈。');
+    expect(editor.getHTML()).toContain('后半截战斗结束。');
+
+    // 撤销能完整恢复到最早的 ORIGINAL_HTML
+    act(() => { result.current.undoWrite(); });
+    expect(editor.getHTML()).toBe(ORIGINAL_HTML);
+    expect(result.current.writeState.canUndo).toBe(false);
+  });
+
+  it('撤销：整篇恢复快照，可撤销态清空', async () => {
+    const { editor, result } = setup();
+    act(() => { result.current.startWrite('', 600); });
+    // 单段无空行的增量按设计在收尾时落盘（流式期只按段落边界刷新）
+    act(() => { capturedCb!.onDelta('一大段AI续写内容。'); });
+    act(() => { capturedCb!.onDone({}); });
+    await flushTimers();
+    expect(editor.getHTML()).not.toBe(ORIGINAL_HTML);
+
+    act(() => { result.current.undoWrite(); });
+    expect(editor.getHTML()).toBe(ORIGINAL_HTML);
+    expect(result.current.writeState.canUndo).toBe(false);
+  });
+});

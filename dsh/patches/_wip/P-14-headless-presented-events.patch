@@ -1,0 +1,72 @@
+diff --git a/packages/bundle/headless/src/json-stream.ts b/packages/bundle/headless/src/json-stream.ts
+--- a/packages/bundle/headless/src/json-stream.ts
++++ b/packages/bundle/headless/src/json-stream.ts
+@@ -395,8 +395,22 @@
+         })
+         return
+       }
+-      default:
+-        return
++      default: {
++        // LZH P-14（T-466）：`present` 工具的成功投递记录。内核只把它写进 Session 日志
++        // （K:packages/deliverables/tool-present/src/index.ts:100-108 的 session.append），
++        // 而本投影器的 switch 没有这一支 ⇒ --json 消费端永远不知道本轮产出了哪些文件
++        // （tool_result 里只有渲染出的 "Presented <path>" 一行，没有结构化 files）。
++        // 这里把它投影成一条 presented 事件：turn + callId + 内核已 fs.stat 过的文件清单。
++        // 放在 default 里而不是独立 case：deliverables/presented 的类型增强只挂在使用方
++        // （tool-present 包的 types.ts），未依赖它的程序里独立 case 会撞 TS2678 不可比。
++        // 认不得 presented 的老消费端按未知类型跳过，与 P-09 同一契约纪律。
++        const foreign = event as unknown as { type: string; data?: Record<string, unknown> }
++        if (foreign.type === 'deliverables/presented') {
++          const delivery = (foreign.data ?? {}) as Record<string, unknown>
++          write({ type: 'presented', turn: delivery.turn, callId: delivery.callId, files: delivery.files })
++        }
++        return
++      }
+     }
+   }
+ 
+diff --git a/packages/bundle/headless/lib/types/json-stream.js b/packages/bundle/headless/lib/types/json-stream.js
+--- a/packages/bundle/headless/lib/types/json-stream.js
++++ b/packages/bundle/headless/lib/types/json-stream.js
+@@ -341,8 +341,14 @@
+                 });
+                 return;
+             }
+-            default:
+-                return;
++            default: {
++                const foreign = event;
++                if (foreign.type === 'deliverables/presented') {
++                    const delivery = (foreign.data ?? {});
++                    write({ type: 'presented', turn: delivery.turn, callId: delivery.callId, files: delivery.files });
++                }
++                return;
++            }
+         }
+     };
+     write({ type: 'session', sessionId: agent.id, cwd: options.cwd ?? process.cwd() });
+diff --git a/packages/bundle/headless/lib/json-stream-BA-F3lfb.js b/packages/bundle/headless/lib/json-stream-BA-F3lfb.js
+--- a/packages/bundle/headless/lib/json-stream-BA-F3lfb.js
++++ b/packages/bundle/headless/lib/json-stream-BA-F3lfb.js
+@@ -347,7 +347,19 @@
+ 				});
+ 				return;
+ 			}
+-			default: return;
++			default: {
++				const foreign = event;
++				if (foreign.type === "deliverables/presented") {
++					const delivery = (foreign.data ?? {});
++					write({
++						type: "presented",
++						turn: delivery.turn,
++						callId: delivery.callId,
++						files: delivery.files
++					});
++				}
++				return;
++			}
+ 		}
+ 	};
+ 	write({

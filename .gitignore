@@ -1,0 +1,346 @@
+# Pytest 缓存和临时文件
+.pytest_cache/
+.pytest_tmp/
+.tmp_e2e/
+
+# ========================
+# 梨最好食小说创作软件 - Git 忽略规则
+# ========================
+
+# Node.js 依赖
+node_modules/
+# P0-2：DSH 技能精选目录由后端按启用态幂等生成（junction/symlink，不入库）
+skills/.dsh_catalog/
+package-lock.json
+
+# Python 虚拟环境与缓存
+venv/
+venv_win/
+__pycache__/
+*.pyc
+*.pyo
+
+# 构建产物
+dist/
+build/
+# 插件构建中间产物（src/generated 由 dsh/lzh-plugin/build.mjs 生成）
+dsh/lzh-plugin/src/generated/
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 数据库（运行时生成，体积大）
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+
+# 环境变量（含 API Key）
+.env
+.env.example
+
+# 日志
+*.log
+
+# Playwright 测试报告
+playwright-report/
+test-results/
+
+# 排行榜历史数据缓存（体积大、可再生）
+cache/
+ranking_history/
+
+# PUA 映射缓存（运行时动态生成）
+pua_mapping_dynamic.json
+pua_mapping_cache.json
+
+# 上传的小说文件（体积大、可再生）
+backend/data/uploads/
+
+# 内置浏览器的浏览数据（登录状态 / Cookie / 本地存储）—— T-192
+# 内含番茄/起点等站点的登录凭据：既不入库，也必须排除在备份与打包之外
+backend/data/browser-profile/
+# DSH 内核 home 搬到软件目录后必须排除（会话记录 / profile / 插件 / 工作区；含用户聊天内容）
+backend/data/dsh-home/
+# router-laya 的权重与 venv（约 1.6GB，属运行时资产不入库）
+backend/data/router-laya/
+
+# 本地模型文件（体积大）
+backend/data/models/
+# Ollama 模型副本（blob 无扩展名，之前漏网，导致每轮 DSH 快照复制数 GB 到 C 盘临时目录）
+backend/data/ollama_ascii/
+
+# 临时测试文件
+backend/test_import.txt
+test_analysis.py
+test_chapter_api.py
+check_chapters.py
+
+# CodeGraph / Trae 索引
+.codegraph/
+.trae/
+
+# 第三方文档
+docs/OpenWrite-v1.2.6-windows-x64/
+docs/Openwrite-main/
+docs/oh-story-claudecode-main/
+docs/project-tech-doc/
+
+# 其他临时文件
+*.bat
+super_author_test/
+redis/
+fanqie_decrypted.json
+novels.db
+
+# ========================
+# 运行时产物与一次性排查脚本（2026-09-15 补充）
+# ========================
+
+# 运行日志与 stderr 分流文件
+*.err
+backend/backend_log.txt
+backend/logs/
+logs/
+
+# Redis 持久化快照
+dump.rdb
+
+# 本地运行时数据（向量库 / 模型 / 上传 / 导出 / 字体缓存 / 地图）
+/data/
+backend/data/chromadb/
+backend/data/reader-chroma/
+backend/data/reader-geonames/
+backend/data/exports/
+backend/data/fonts/
+backend/data/maps/
+backend/data/novels/
+
+# 第三方 vendored 工具链与本地运行时（体积大、可再生）
+vendor/
+runtime/
+
+# 一次性排查 / 探针脚本（非测试资产，不入库）
+_tmp_*.py
+_test_chat.py
+check_*.py
+scan_errors.py
+scan_quick.py
+test_api.py
+backend/scripts/output/
+
+# LLM 调用抓包产物
+backend/chat_*.json
+backend/gen_*.json
+
+# Celery / 环境备份
+backend/celerybeat-schedule.*
+backend/.env.bak-*
+backend/.pytest-tmp/
+*.bak
+*.bak_pua
+*_bak
+
+# 前端 E2E 截图与临时抓图
+ui-frontend/e2e/*.png
+ui-frontend/e2e-*.png
+ui-frontend/screenshot-*.png
+ui-frontend/screenshots/
+ui-frontend/e2e-debug-touch.png
+gui-test-screenshots/
+
+# 用户小说数据与会话（本地私有）
+.novel_assistant/
+.zcode/
+pua_mapping_*.json.*
+backend/data/font_mapping_cache_*.json
+
+# 误写产物
+/null
+/0
+
+# 本地分析产物
+analysis/
+
+# 一次性修复 / 探针脚本（非测试资产）
+backend/fix_*.py
+backend/test_cover_e2e.py
+backend/test_cover_v2.py
+backend/test_get_ranking.py
+backend/test_json_api.py
+backend/test_or_real.py
+backend/test_pw_*.py
+
+# 敏感：本地登录态 cookie（含 passport_mfa_token / csrf token）
+backend/data/fanqie_cookies.json
+backend/data/author_platform_cache.json
+
+# 一次性代码改写脚本（用完即弃，非源码）
+ui-frontend/src/views/bookshelf/swap.js
+
+# 误写产物（任意层级）
+null
+
+# WorkBuddy 工作区记忆（Agent 本地记录，不入库）
+.workbuddy/
+
+# 字体指纹缓存（运行时生成，频繁变化）
+backend/data/font_fingerprint.json
+
+# Ollama + llama.cpp 运行时二进制（29 个文件 / 70 MB）：反复换版本提交进历史是
+# 本仓库 pack 涨到 2.79 GB、推不动远端的主因。文件留在本地，获取方式与逐文件
+# sha256 见 backend/BIN_MANIFEST.md；backup_data.py 已纳入备份范围。
+backend/bin/
+
+# 模型权重绝不进库：清点 .git 时发现 4 个 GGUF（608/379/370/93 MB）以松散对象形式
+# 躺在仓库里，是 .git 涨到 5 GB 的主因（backend/data/models 早被忽略，这几个从别的
+# 路径进来过）。当前无任何被跟踪的 .gguf/.safetensors，所以直接全局挡。
+*.gguf
+*.safetensors
+
+# 运行时配置/数据：含 API 密钥与自动改写内容，永不入库（2026-09-30 止损）
+backend/config/model_config.json
+backend/data/novel_rules.json
+
+# 数据恢复产物（本地抢救出来的项目 JSON，永远不该进库）
+backend/data/incubation_recovery*/
+
+# 调试散件：跑一次测试/构建就生成的临时产物，散在各层目录（2026-10-04 清理后挡回）
+_*.txt
+_*.log
+_*.mjs
+_*.cjs
+_shots/
+_tmp_vitest/
+cleanup_report.txt
+backend/resp*.json
+ui-frontend/_move_brainzone.py
+ui-frontend/_patch_chips.py
+backend/_p6b_real.py
+backend/_incubation_shell_backup_*.json
+
+# pytest 临时库：固定路径会让并行的两次运行互删对方正在用的库（已从 addopts 摘掉）
+.pytest-tmp*/
+.pytest_tmp_*/
+
+# 进程与工具留痕
+*.pid
+*.pid.stale
+.qoder/
+.uploads/
+.trae-html-share-packages/
+# 更彻底：任何 _ 前缀 / logs_ 前缀的散件（已跟踪的不受影响，照常入库）
+_*.py
+_*.json
+_*.png
+logs_*.json
+backend/data/bin/
+
+# 测试运行时生成的技能文件（tests/test_v11_1_evolution.py 每次跑都会写回，不是源码）
+backend/app/evolution/mutated_skills/test_calculate_ratio.py
+
+# 实测探针产物（下载的模型、截图、证据 json）——中间产物一律落这里，不进版本库
+.verify-probe/
+
+# ============================================================
+# 旧会话产物与临时脚本（2026-10-25 整理）：文件保留在磁盘，但不进版本库
+# 判定依据：这些是历史调试/抓取产物，或运行时生成的缓存与数据；
+# 源码与测试不在此列（它们必须进版本库，否则仓库 clone 出来跑不起来）。
+# ============================================================
+/docs/rea-corpus/
+/docs/rea/
+/scripts/rea_corpus/
+/ui-frontend/.tmp_build_fixaudit/
+/backend/backend/
+/backend/data/creation_trend/
+/README_STATUS.txt
+/backend/fanqie_*.png
+/backend/query_novel_db.py
+/backend/sitecustomize.py
+/sitecustomize.py
+/backend/test_chat_stream_del.py
+
+# 根目录一次性调试脚本与抓取输出
+/debug_*.py
+/scan_*.py
+/search_*.py
+/fetch_*.py
+/export_*.py
+/print_*.py
+/list_*.py
+/run_*.py
+/generate_*.py
+/import_*.py
+/ch*.txt
+/*.txt
+/*.html
+/*.json
+# 例外：界面文案棘轮的基线必须入库（否则新克隆里棘轮退化成空转）
+!/verify_ui_copy_baseline.json
+
+# scripts/ 里的历史补丁与探测脚本（patch_*/find_*/inspect_* 等一次性工具）
+/scripts/patch_*.py
+/scripts/debug_*.py
+/scripts/find_*.py
+/scripts/inspect_*.py
+/scripts/test_*.py
+/scripts/verify_*.py
+/scripts/read_*.py
+/scripts/apply_*.py
+/scripts/fast_start_probe.py
+/scripts/generate_bat.py
+/scripts/list_routes.py
+
+# 根目录遗留的一次性测试脚本(与 backend/tests 无关)
+/test_*.py
+/scratch_*.py
+
+# 根目录交付截图(不放版本库)
+/*.png
+
+# 运行时插件安装目录(嵌套 git 仓库, 不应作为挂载点跟踪)
+/backend/data/plugins/
+
+# 运行期产物(推理日志/会话事件), 不进版本库
+/backend/data/inference_journal/
+/backend/data/sessions/
+
+# 二开补丁集的本地快照与状态（派生件可重建，不入库）
+dsh/patches/.snapshots/
+dsh/patches/.state.json
+
+# T-183 数据就地：运行期目录（缓存/临时/第三方 store），不入库
+backend/data/tmp/
+backend/data/backups/
+backend/cache/
+cache/
+
+# T-195 上游供应商目录缓存（5.9MB 派生件，可随时重建，不进版本库）
+/backend/data/provider-upstream.json
+/backend/data/provider-upstream.json.tmp
+# 调试/备份产物（不进库）：执行体的探针脚本、profile 备份、临时截图
+_tmp_probe/
+.tmp/
+# 风格样张的中间产物（原图 jpg / 缩略 webp 缓存；成品在 ui-frontend/public/style-presets/）
+/backend/data/cover_style_thumbs/
+/backend/data/cover_style_samples_raw/
+
+# 运行时备份与 Windows 保留名（git add 会在 venv_wsl_backup 的符号链接上失败）
+venv_wsl_backup/
+venv_win*/
+nul
+
+# 正式版打包产物与本地分发包（严禁推入源码树，统一走 GitHub Releases Assets）
+desktop/release/
+backend/dist_pkg/
+backend/build_pkg/
+*.exe
+*.blockmap
+.env.*
+backend/data/
+exports/
+downloads/
+models/

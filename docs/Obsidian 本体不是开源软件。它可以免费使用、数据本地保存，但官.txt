@@ -1,0 +1,1052 @@
+Obsidian 本体**不是开源软件**。它可以免费使用、数据本地保存，但官方保留应用代码的权利，所以不能复制其源码或直接移植界面；可以借鉴交互与视觉语言。官方说明见 [Obsidian License](https://obsidian.md/license)。
+
+你给的 [Silverfish](https://github.com/xumengke2025-sys/silverfish) 很适合作为“3D 角色关系图谱”的参考甚至功能来源：
+
+| 维度 | Obsidian | Silverfish | 适合你的小说软件 |
+|---|---|---|---|
+| 定位 | 本地知识库、双向链接、笔记网络 | 小说文本的 AI 人物关系解析 | 两者融合 |
+| 图谱 | 原生 Graph View 偏 2D 知识链接 | 原生 3D 人物关系力导向图 | 用 Silverfish 式 3D |
+| 数据 | Markdown 文件与链接 | 上传 TXT 后临时/分析型结构 | 持久化角色、关系、证据、章节 |
+| 界面 | 成熟、克制、清晰的编辑器体验 | 单用途关系分析界面 | 借鉴 Obsidian 布局与层级 |
+| 技术 | 私有应用 | Vue + Flask + Three.js / 3d-force-graph | 你的项目是 React + FastAPI，宜重构整合 |
+| 许可证 | 非开源 | AGPL-3.0 | 直接复用/分发需谨慎处理 AGPL 义务 |
+
+Silverfish 已具备几项核心能力：AI 识别人物、关系类型/权重、原文证据、3D 图、节点和连线详情、搜索定位。[项目 README](https://github.com/xumengke2025-sys/silverfish)；其前端也确实使用 `3d-force-graph`、Three.js、D3。[前端依赖](https://raw.githubusercontent.com/xumengke2025-sys/silverfish/main/frontend/package.json)
+
+我的建议是：
+
+1. 不直接“嵌入 Silverfish 全项目”。它是 Vue + Flask，而你现有系统是 React + FastAPI；直接拼接会形成两套前后端、两套模型调用与两套数据。
+2. 参考或在许可证允许范围内改造它的图谱实现，迁移为 React 组件，接进已有 `CharacterGraph3D.tsx`，并统一走现有 LLM 网关。
+3. 建立真正的“角色数据库”而非一次性图：
+   - `characters`：角色卡、别名、阵营、状态、出场章节；
+   - `character_relations`：角色 A/B、关系类型、强度、情感倾向、起止章节；
+   - `relation_evidence`：对应原文证据与章节定位；
+   - `relationship_events`：关系变化事件，例如“第 32 章由盟友变为敌对”。
+4. 界面采用 Obsidian 的思路，而非照抄：
+   - 左侧：角色库、标签/阵营/章节筛选；
+   - 中央：沉浸式 3D 关系空间；
+   - 右侧：选中角色或关系的资料卡、时间线、证据；
+   - 顶部：搜索、筛选、视图切换（3D / 2D / 时间线 / 表格）。
+5. 3D 是亮点，但必须有 2D 和列表兜底：当角色超过约 50–80 个时，纯 3D 容易变成“星云”，编辑效率下降。可用阵营聚类、章节范围、关系类型、强度筛选来保持清晰。
+
+许可证是关键风险：Silverfish 标注为 **AGPL-3.0**。若把它的代码直接整合进你的产品并通过网络向用户提供功能，通常需要按 AGPL 公开相应衍生作品源码。因此，更稳妥的是借鉴功能设计与使用其底层开源依赖，自己在现有代码库实现；若要复用其代码，应先确认你愿意承担 AGPL 的开源义务。
+
+结论：**可以做，而且方向很对。**最佳方案是“Obsidian 风格的信息架构 + Silverfish 风格的 AI 关系抽取与 3D 图谱 + 你现有小说数据与编辑器深度联动”。这会比直接搬一个独立图谱工具更像真正的创作工作台。
+
+
+
+我已审阅现有创作页的图谱和世界观模块。结论很明确：你已经有不少正确的基础能力，但目前是三套“各自为战”的图谱系统，导致数据不统一、地图关系不可信、界面也难形成 Obsidian 那种清晰的创作工作台感。
+
+## 当前问题定位
+
+| 模块 | 现状 | 关键问题 |
+|---|---|---|
+| 人物 3D 图谱 | [CharacterGraph3D.tsx](G:\梨最好食\梨最好食小说创作软件开发项目\梨最好食小说创作\ui-frontend\src\views\editor\CharacterGraph3D.tsx) | 已经使用 `3d-force-graph + Three.js`，视觉有潜力；但数据主要来自一次性 AI 抽取/缓存，不是可编辑、可追溯的角色数据库。 |
+| 批量图谱抽取 | [batch_graph_pipeline.py](G:\梨最好食\梨最好食小说创作软件开发项目\梨最好食小说创作\backend\app\services\batch_graph_pipeline.py) | 每 5 章抽取一次后，把同一份结果复制到每一章；关系合并只按“起点+终点”，会错误丢失同一对角色的多重关系。 |
+| 世界观中心 | [WorldviewHub.tsx](G:\梨最好食\梨最好食小说创作软件开发项目\梨最好食小说创作\ui-frontend\src\views\editor\worldview\WorldviewHub.tsx) | 有地图、百科、关系图、时间线四个视图，方向正确，但它与人物 3D 图谱完全断开。 |
+| 世界观地图 | [WorldviewMapView.tsx](G:\梨最好食\梨最好食小说创作软件开发项目\梨最好食小说创作\ui-frontend\src\views\editor\worldview\WorldviewMapView.tsx) | 用 React Flow 呈现实体关系，不是真正的地理地图；图层选择目前未实际过滤地图内容。 |
+| 旧世界地图 | [WorldMapVisualization.tsx](G:\梨最好食\梨最好食小说创作软件开发项目\梨最好食小说创作\ui-frontend\src\views\editor\WorldMapVisualization.tsx) | 会按“同类别”和“数组相邻项”造连线，因此连线没有剧情或地理含义。这是“很不如人意”的根因。 |
+| 世界观数据 | [worldview_map.py](G:\梨最好食\梨最好食小说创作软件开发项目\梨最好食小说创作\backend\app\api\worldview_map.py) | 已有实体、关系、时间线、图层表，但缺证据、章节有效期、置信度、人工确认、关系演化和真实 3D 坐标。 |
+
+另一个需要优先修的技术点：人物图谱的完整抽取请求使用了普通 `client`，而不是 AI 专用 `aiClient`，与项目既定的 300 秒 AI 超时规范不一致。
+
+## 推荐目标：一个“小说世界观引擎”，不是三张图
+
+```mermaid
+flowchart LR
+  C["章节编辑器 / AI 提取"] --> D["世界观知识库<br/>实体、关系、证据、事件"]
+  D --> R["人物关系网络<br/>3D / 2D"]
+  D --> M["世界地图<br/>2D 地理空间"]
+  D --> T["故事时间线"]
+  D --> E["百科资料卡 / 写作约束"]
+  R --> P["角色详情与关系演化"]
+  M --> P
+  T --> P
+```
+
+核心原则：
+
+- **一个事实库，多种视图。**
+- 人物 3D 网络、世界关系图、地图、时间线只能读取同一份实体与关系数据。
+- **地图只表现空间关系**：位于、相邻、路线、传送门、区域包含。
+- **关系网络表现叙事关系**：亲属、敌对、师徒、阵营、爱情、雇佣、持有、知情等。
+- 3D 应用于“复杂角色关系”，不要用于“地理地图”。作者编辑地理世界时，二维地图更准确、更高效。
+
+## 前端 UI 设计方案
+
+把目前“图谱 / 地图”改成一个统一入口：**世界观工作台**。
+
+```text
+┌──────────────── 世界观工作台 ──────────────── 搜索 / AI 更新 / 保存 ┐
+│ 关系网络 | 世界地图 | 百科 | 时间线 | 冲突检查                         │
+├──────────────┬───────────────────────────────┬──────────────────────┤
+│ 实体导航     │ 主画布                         │ 上下文检查器          │
+│              │                               │                      │
+│ 人物  42     │   3D 人物关系空间              │ 沈砚                 │
+│ 地点  18     │   或 2D 地理地图               │ 主角 · 第 1–48 章    │
+│ 势力   9     │                               │                      │
+│ 物品  15     │   缩放 / 聚类 / 焦点 / 筛选    │ 当前关系              │
+│              │                               │ - 与陆昭：师徒       │
+│ 标签/搜索    │                               │ - 与玄夜：敌对       │
+│              │                               │ 原文证据 / 编辑      │
+├──────────────┴───────────────────────────────┴──────────────────────┤
+│ 第 1 章 ─────────────────────── ● 第 48 章         关系随章节变化     │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+具体设计：
+
+- 左栏：实体类型、阵营、标签、是否人工确认、是否有冲突；支持搜索和收藏。
+- 中央：
+  - `关系网络`：默认 3D，提供 2D 切换；
+  - `世界地图`：二维地图底图 + 可拖动地点标记；
+  - `百科`：Obsidian 风格卡片、双向链接；
+  - `时间线`：章节和纪元双维度。
+- 右栏：选中对象的资料卡，不是弹窗。
+  - 角色：身份、别名、阵营、出场、人物弧、相关物品、关系变化；
+  - 关系：类型、强度、情感倾向、开始/结束章节、原文证据、AI 置信度、人工确认。
+- 底部时间滑杆：拖到第 20 章时，只显示“截至第 20 章成立”的人物、关系、地点和事件。这会让它真正成为创作辅助工具。
+
+3D 关系图的视觉规范：
+
+- 人物：圆形头像节点；主角有外环，重要程度影响尺寸。
+- 势力：六边形；地点：地图针/方块；物品：菱形。
+- 边：颜色表示关系类别、粗细表示强度、方向箭头表示单向关系。
+- 默认不显示所有边标签；仅在悬停、选中或放大后显示。
+- 节点超过 80 个时，自动按阵营/家族聚类；超过 200 个时默认 2D 与筛选模式。
+- 深色星空可保留为“沉浸模式”，但默认使用更克制的深石墨背景和较高可读性，而不是把所有内容做成发光星球。
+
+## 后端与数据模型改造
+
+不要新建第四套图谱库。以已有 `world_entities`、`world_relationships` 为基础升级，并逐步迁移人物图谱数据。
+
+建议补充：
+
+```text
+world_entities
+- 保留现有字段
+- canonical_name              规范名
+- entity_status               active / retired / hidden
+- provenance                  manual / ai / imported
+- confidence                  0–1
+- last_seen_chapter
+- properties                  按实体类型存扩展字段
+
+world_relationships
+- 保留 source_id / target_id
+- predicate                   机器可读关系，如 parent_of / enemy_of
+- label                       面向作者的自然语言标签
+- polarity                    positive / negative / neutral / mixed
+- weight                      关系强度
+- valid_from_chapter
+- valid_to_chapter
+- confidence
+- provenance
+- user_confirmed
+- status                      proposed / active / superseded / rejected
+
+world_relation_evidence
+- relationship_id
+- chapter_id
+- quote
+- paragraph_index
+- extraction_note
+- confidence
+
+world_entity_positions
+- entity_id
+- view_type                   relation_2d / relation_3d / map
+- x / y / z
+- pinned
+- updated_by                  user / layout_engine
+
+world_map_layers
+- 补 background_image_url、width、height、地图风格
+- 图层用于大陆 / 王国 / 城市 / 地下层 / 异界等真实空间层级
+```
+
+接口应逐步合并到现有业务域，建议最终使用：
+
+- `GET /api/creative/world/graph`
+- `GET /api/creative/world/map`
+- `GET /api/creative/world/timeline`
+- `POST /api/creative/world/entities`
+- `POST /api/creative/world/relationships`
+- `POST /api/creative/world/extract`
+- `POST /api/creative/world/review/apply`
+- `GET /api/creative/world/conflicts`
+
+保留旧 `/worldview-map/*` 接口一段迁移期做兼容，但前端新模块不再继续依赖它。
+
+AI 更新流程也要改：
+
+1. 章节保存后只提取该章节的实体、关系和证据。
+2. 将 AI 结果写入“候选变更”，不直接覆盖人工设定。
+3. 自动对齐别名与已有实体，低置信度进入待确认队列。
+4. 人工确认后才成为世界观事实。
+5. 更新图谱、地图和时间线增量数据。
+6. 全书重建仅作为维护工具，不作为每次打开图谱时的默认行为。
+
+## Silverfish 是否适合改造成世界观引擎
+
+Silverfish 的定位是“长文本 → LLM 人物/关系抽取 → 3D 力导向图”，技术栈是 Vue 3、Flask、`3d-force-graph`、Three.js、D3 和 OpenAI 兼容模型接口。[项目说明](https://github.com/xumengke2025-sys/silverfish) [前端依赖](https://raw.githubusercontent.com/xumengke2025-sys/silverfish/main/frontend/package.json)
+
+它适合借鉴的部分：
+
+- 3D 力导向渲染方案；
+- 节点、边、搜索、聚焦、证据下钻的交互模型；
+- 从长文本抽取“实体—关系—证据”的数据管线。
+
+它不适合直接作为你的世界观引擎的原因：
+
+- 它是分析器，不是持续维护的小说设定数据库；
+- Vue + Flask 与你现有 React + FastAPI 不匹配；
+- 它没有“关系随章节变化”“人工确认”“地图空间语义”“世界观百科”等创作工作流；
+- 它采用 AGPL-3.0，直接整合或修改并网络提供服务会带来相应开源义务。
+
+因此建议：**只借鉴交互和 3D 图谱思路；在当前 React + FastAPI 项目中重建世界观引擎。**你现在的 [CharacterGraph3D.tsx](G:\梨最好食\梨最好食小说创作软件开发项目\梨最好食小说创作\ui-frontend\src\views\editor\CharacterGraph3D.tsx) 实际上已经采用了相近技术，不需要再引入 Silverfish 工程。
+
+## 给 Trae Solo / Qoder 的实施顺序
+
+### 第一阶段：消除错误和重复链路
+
+1. 修正 `CharacterGraph3D`：完整图谱请求改用 `graphApi.getGraph()` / `aiClient`；删除 24 小时前端缓存或按章节更新版本失效。
+2. 修正批处理：按章节保存真实提取结果，不能把 5 章共用结果复制给每一章。
+3. 关系合并键改为：
+   `source + target + relation_type + label`，保留多种关系和证据。
+4. 下线或隐藏旧 `WorldMapVisualization.tsx` 的“同类别/相邻项造边”逻辑。
+5. 只保留一个世界观入口：`CharactersHub → WorldviewHub`。
+
+### 第二阶段：统一数据层
+
+1. 扩展现有世界观表，并新增关系证据、关系历史、视图坐标表。
+2. 将人物图谱抽取结果迁移到世界观实体/关系表。
+3. 建立 `creative/world/*` 新接口，同时提供旧接口兼容适配层。
+4. 统一 Zustand 状态到现有小说领域状态，避免继续扩展独立世界观数据源。
+
+### 第三阶段：重做工作台 UI
+
+1. 重构 `WorldviewHub` 为左导航、中画布、右检查器、底部时间滑杆。
+2. `WorldviewMapView` 只显示真实空间语义关系。
+3. 将 3D 人物图谱嵌入工作台，数据改读统一世界观接口。
+4. 增加关系筛选、章节切片、阵营聚类、关系详情与证据跳章。
+5. 提供 2D 备用视图与性能降级。
+
+### 第四阶段：创作智能化
+
+1. 章节保存时增量抽取世界观变化。
+2. 做“待确认变更”审核栏。
+3. 增加冲突检查：人物已死亡后出场、物品持有者矛盾、地点瞬移、阵营归属冲突、时间线矛盾。
+4. 在章节编辑器侧栏展示“本章涉及角色 / 当前关系 / 世界观警报”。
+
+如果你愿意，我下一步可以把这份方案继续细化成一份**可直接粘贴给 Trae Solo / Qoder 的开发规格**：包含每个文件应如何修改、数据库迁移 SQL、API 请求/响应 JSON 和验收标准。
+
+
+
+下面这份可直接粘贴给 Trae Solo / Qoder。它按“最少模型调用、最大创作价值、统一数据源、Obsidian 风格 UI”约束编写。
+
+# 小说世界观引擎与 3D 人物关系网络：开发规格
+
+## 目标
+
+将现有“人物 3D 图谱、世界观关系图、世界地图”三条重复链路，收敛为一个统一的小说世界观引擎。
+
+最终用户体验：
+
+- Obsidian 式清晰工作台：左侧实体库，中间画布，右侧详情，底部章节时间轴。
+- 人物关系网络默认支持高质量 3D，且有 2D 备用视图。
+- 地图只展示真实空间关系，不再按实体类别或数组顺序伪造连线。
+- 人物、地点、势力、物品、事件、概念共享一套事实数据。
+- AI 仅做增量提取与不确定项确认；不在每次打开页面时全书重跑。
+- 所有 AI 请求必须走 `app.core.llm_helper.call_llm()`；前端 AI 请求必须走 `aiClient`。
+- 不新增独立 Store；世界观状态合入 `useNovelStore`。
+- 新接口统一在 `/api/creative/world/*`，不继续扩展 `/api/worldview-map/*`。
+
+---
+
+## 一、现有文件处理策略
+
+### 保留并重构
+
+| 文件 | 修改要求 |
+|---|---|
+| `backend/app/api/creative.py` | 新增 `/creative/world/*` 路由；旧图谱接口暂时调用新服务作兼容。 |
+| `backend/app/core/database.py` | 新增幂等数据库迁移。 |
+| `backend/app/services/graph_extractor.py` | 保留长文本提取能力，但改为“候选提取 + 规范化 + 增量确认”的辅助服务。 |
+| `ui-frontend/src/views/editor/CharacterGraph3D.tsx` | 改为读取统一世界观图谱 API；不再自行读 localStorage 图谱缓存。 |
+| `ui-frontend/src/views/editor/worldview/WorldviewHub.tsx` | 改造成统一世界观工作台。 |
+| `ui-frontend/src/views/editor/worldview/WorldviewMapView.tsx` | 改为严格使用真实 `located_in / adjacent_to / route / portal` 关系。 |
+| `ui-frontend/src/views/editor/worldview/WorldviewGraph.tsx` | 改为 2D 关系网络备用视图。 |
+| `ui-frontend/src/stores/useNovelStore.ts` | 新增世界观状态和 actions，替代独立 `useWorldviewStore`。 |
+| `ui-frontend/src/api/creative.ts` | 新增 `worldApi`。 |
+
+### 停止使用或删除伪关系逻辑
+
+| 文件 | 处理 |
+|---|---|
+| `ui-frontend/src/views/editor/WorldMapVisualization.tsx` | 停止作为创作页主入口；不得保留“同类别自动连线”和“相邻数组元素自动连线”。可后续删除。 |
+| `ui-frontend/src/views/editor/WorldMap.tsx` | 停止作为正式世界观模块入口。 |
+| `ui-frontend/src/stores/useWorldviewStore.ts` | 完成迁移后删除；不得保留第二份世界观状态源。 |
+| `backend/app/api/worldview_map.py` | 暂留兼容期，但其接口内部转发或逐步废弃；不得再添加功能。 |
+
+---
+
+## 二、数据模型与 SQLite 迁移
+
+### 设计原则
+
+- `world_entities` 是唯一实体表。
+- `world_relationships` 是唯一关系表。
+- 每一条 AI 关系必须可追溯到章节原文。
+- AI 结果先是 `proposed`，人工确认后才是 `active`。
+- 同一对实体可以同时存在多条不同关系，例如“师徒 + 同阵营 + 敌对”。
+
+### 在 `database.py` 增加迁移函数
+
+实现一个安全的 SQLite 列迁移工具：
+
+```python
+async def ensure_column(db, table: str, column: str, definition: str) -> None:
+    cursor = await db.execute(f"PRAGMA table_info({table})")
+    columns = {row[1] for row in await cursor.fetchall()}
+    if column not in columns:
+        await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+```
+
+在数据库初始化时调用 `init_world_engine_schema(db)`。
+
+### 迁移 SQL
+
+```sql
+-- 现有 world_entities 新字段
+ALTER TABLE world_entities ADD COLUMN canonical_name TEXT DEFAULT '';
+ALTER TABLE world_entities ADD COLUMN entity_status TEXT DEFAULT 'active';
+ALTER TABLE world_entities ADD COLUMN provenance TEXT DEFAULT 'manual';
+ALTER TABLE world_entities ADD COLUMN confidence REAL DEFAULT 1.0;
+ALTER TABLE world_entities ADD COLUMN last_seen_chapter INTEGER;
+ALTER TABLE world_entities ADD COLUMN locked_by_user INTEGER DEFAULT 0;
+
+-- 现有 world_relationships 新字段
+ALTER TABLE world_relationships ADD COLUMN predicate TEXT DEFAULT 'related_to';
+ALTER TABLE world_relationships ADD COLUMN polarity TEXT DEFAULT 'neutral';
+ALTER TABLE world_relationships ADD COLUMN valid_from_chapter INTEGER;
+ALTER TABLE world_relationships ADD COLUMN valid_to_chapter INTEGER;
+ALTER TABLE world_relationships ADD COLUMN confidence REAL DEFAULT 1.0;
+ALTER TABLE world_relationships ADD COLUMN provenance TEXT DEFAULT 'manual';
+ALTER TABLE world_relationships ADD COLUMN user_confirmed INTEGER DEFAULT 1;
+ALTER TABLE world_relationships ADD COLUMN status TEXT DEFAULT 'active';
+ALTER TABLE world_relationships ADD COLUMN updated_at TIMESTAMP;
+```
+
+注意：以上 `ALTER TABLE` 必须通过 `ensure_column()` 判断后执行，不能直接在每次启动时盲目运行。
+
+新增表：
+
+```sql
+CREATE TABLE IF NOT EXISTS world_relation_evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    relationship_id INTEGER NOT NULL,
+    chapter_id INTEGER,
+    chapter_no INTEGER,
+    quote TEXT NOT NULL DEFAULT '',
+    paragraph_index INTEGER,
+    char_start INTEGER,
+    char_end INTEGER,
+    extraction_note TEXT DEFAULT '',
+    confidence REAL DEFAULT 1.0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (relationship_id) REFERENCES world_relationships(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS world_entity_positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id INTEGER NOT NULL,
+    view_type TEXT NOT NULL,
+    x REAL,
+    y REAL,
+    z REAL,
+    pinned INTEGER DEFAULT 0,
+    updated_by TEXT DEFAULT 'layout_engine',
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(entity_id, view_type),
+    FOREIGN KEY (entity_id) REFERENCES world_entities(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS world_change_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id TEXT NOT NULL,
+    chapter_id INTEGER,
+    proposal_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    confidence REAL DEFAULT 0.0,
+    status TEXT DEFAULT 'pending',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at TIMESTAMP,
+    reviewed_by TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS world_extraction_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id TEXT NOT NULL,
+    chapter_id INTEGER,
+    content_hash TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'incremental',
+    status TEXT NOT NULL DEFAULT 'pending',
+    progress REAL DEFAULT 0,
+    result_summary_json TEXT DEFAULT '{}',
+    error_message TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(novel_id, chapter_id, content_hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_world_entities_novel_name
+ON world_entities(novel_id, canonical_name);
+
+CREATE INDEX IF NOT EXISTS idx_world_relationships_novel_status
+ON world_relationships(novel_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_world_relationships_endpoints
+ON world_relationships(novel_id, source_id, target_id, predicate);
+
+CREATE INDEX IF NOT EXISTS idx_world_evidence_relation
+ON world_relation_evidence(relationship_id);
+
+CREATE INDEX IF NOT EXISTS idx_world_proposals_novel_status
+ON world_change_proposals(novel_id, status);
+```
+
+### 关系去重规则
+
+禁止使用仅 `(source, target)` 去重。
+
+唯一语义键：
+
+```text
+novel_id + source_id + target_id + predicate + label + valid_from_chapter + status
+```
+
+若同一关系在不同章节重复出现：
+
+- 更新 `weight`、`confidence`、`valid_to_chapter`；
+- 新增 evidence；
+- 不覆盖人工编辑的 `label`、`description`、`locked_by_user` 数据。
+
+---
+
+## 三、后端实现
+
+### 新增服务文件
+
+新增：
+
+```text
+backend/app/services/world_engine.py
+backend/app/services/world_incremental_extractor.py
+backend/app/services/world_conflict_checker.py
+```
+
+### `world_engine.py`
+
+职责：
+
+- 获取统一图谱数据；
+- 创建、编辑、删除实体和关系；
+- 查询指定章节时刻的有效关系；
+- 保存 2D / 3D 视图节点位置；
+- 应用或拒绝 AI 候选变更；
+- 不直接调用 LLM。
+
+核心函数：
+
+```python
+async def get_world_graph(
+    novel_id: int,
+    at_chapter: int | None = None,
+    entity_types: list[str] | None = None,
+    relation_types: list[str] | None = None,
+    include_proposed: bool = False,
+) -> dict: ...
+
+async def upsert_relationship(
+    novel_id: int,
+    source_id: int,
+    target_id: int,
+    predicate: str,
+    label: str,
+    payload: dict,
+    evidence: list[dict],
+) -> int: ...
+
+async def apply_proposal(proposal_id: int) -> dict: ...
+```
+
+### `world_incremental_extractor.py`
+
+必须遵循低 Token 策略：
+
+1. 保存章节时计算 `sha256(content)`。
+2. 相同 `content_hash` 不重复提取。
+3. 先用本地规则提取：
+   - 已知实体名、别名命中；
+   - 角色共现；
+   - 明确关系触发词，如“父亲、师父、加入、背叛、位于、前往、持有”。
+4. 只有满足以下任一条件时才调用 LLM：
+   - 出现未知的高频专名；
+   - 本地规则无法判断关系谓词；
+   - 新关系与已有设定冲突；
+   - 用户手动点击“精细分析”。
+5. LLM 每章最多一次；输入只传：
+   - 本章最多 6,000 字相关片段；
+   - 命中的实体及其别名；
+   - 最多 25 个相关既有实体；
+   - 最多 40 条相关关系摘要。
+6. 输出必须是严格 JSON，禁止生成解释性长文。
+7. AI 新结果写入 `world_change_proposals`，不直接覆盖已确认事实。
+
+LLM 输出格式：
+
+```json
+{
+  "entities": [
+    {
+      "name": "沈砚",
+      "type": "character",
+      "aliases": ["沈公子"],
+      "summary": "主角，玄门弟子",
+      "confidence": 0.96
+    }
+  ],
+  "relationships": [
+    {
+      "source": "沈砚",
+      "target": "陆昭",
+      "predicate": "mentor_of",
+      "label": "师徒",
+      "polarity": "positive",
+      "weight": 8,
+      "valid_from_chapter": 12,
+      "confidence": 0.92,
+      "evidence": {
+        "quote": "沈砚向陆昭行了拜师礼。",
+        "paragraph_index": 14
+      }
+    }
+  ],
+  "timeline_events": [
+    {
+      "title": "沈砚拜师",
+      "chapter_no": 12,
+      "linked_entity_names": ["沈砚", "陆昭"],
+      "confidence": 0.9
+    }
+  ]
+}
+```
+
+调用模型时：
+
+```python
+from app.core.llm_helper import call_llm
+```
+
+禁止直连 OpenAI、DeepSeek、Qwen 或其他模型接口。
+
+### `world_conflict_checker.py`
+
+实现以下确定性检查，不消耗模型 Token：
+
+- 角色已死亡后在后续章节正常行动；
+- 物品同一章节同时被多个持有人持有；
+- 角色没有传送、路线或合理时间跨度却跨越远距离地点；
+- 关系时间区间重叠冲突，例如“已断绝师徒关系后仍为 active”；
+- 地点包含关系形成循环；
+- 同一角色同时属于互斥阵营。
+
+返回：
+
+```json
+{
+  "conflicts": [
+    {
+      "type": "character_after_death",
+      "severity": "high",
+      "entity_ids": [12],
+      "chapter_no": 47,
+      "message": "角色“陆昭”在第 31 章死亡后，于第 47 章仍出现行动描写。",
+      "evidence": []
+    }
+  ]
+}
+```
+
+### 新 API：加入 `backend/app/api/creative.py`
+
+#### 获取关系网络
+
+```http
+GET /api/creative/world/graph?novel_id=1&at_chapter=48&view=relation_3d
+```
+
+响应：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "nodes": [
+      {
+        "id": "entity:12",
+        "entity_id": 12,
+        "name": "沈砚",
+        "type": "character",
+        "role": "protagonist",
+        "importance": 10,
+        "summary": "主角",
+        "image_url": "",
+        "position": { "x": 12, "y": -4, "z": 8, "pinned": false }
+      }
+    ],
+    "links": [
+      {
+        "id": "rel:101",
+        "source": "entity:12",
+        "target": "entity:16",
+        "predicate": "mentor_of",
+        "label": "师徒",
+        "polarity": "positive",
+        "weight": 8,
+        "confidence": 0.92,
+        "evidence_count": 3
+      }
+    ],
+    "meta": {
+      "at_chapter": 48,
+      "total_nodes": 42,
+      "total_links": 65,
+      "layout_version": "1"
+    }
+  }
+}
+```
+
+#### 获取地理地图
+
+```http
+GET /api/creative/world/map?novel_id=1&layer_id=2&at_chapter=48
+```
+
+地图接口只返回以下关系作为边：
+
+```text
+located_in
+contains
+adjacent_to
+route
+portal
+```
+
+#### 创建关系
+
+```http
+POST /api/creative/world/relationships
+```
+
+请求：
+
+```json
+{
+  "novel_id": 1,
+  "source_id": 12,
+  "target_id": 16,
+  "predicate": "mentor_of",
+  "label": "师徒",
+  "polarity": "positive",
+  "weight": 8,
+  "valid_from_chapter": 12,
+  "description": "沈砚正式拜陆昭为师。",
+  "user_confirmed": true
+}
+```
+
+#### 更新关系
+
+```http
+PATCH /api/creative/world/relationships/101
+```
+
+#### 保存节点位置
+
+```http
+PUT /api/creative/world/positions
+```
+
+请求：
+
+```json
+{
+  "view_type": "relation_3d",
+  "positions": [
+    {
+      "entity_id": 12,
+      "x": 12.5,
+      "y": -8.0,
+      "z": 3.2,
+      "pinned": true
+    }
+  ]
+}
+```
+
+#### 发起增量提取
+
+```http
+POST /api/creative/world/extract
+```
+
+请求：
+
+```json
+{
+  "novel_id": 1,
+  "chapter_id": 48,
+  "mode": "incremental"
+}
+```
+
+响应：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "job_id": 88,
+    "status": "queued",
+    "skipped": false
+  }
+}
+```
+
+若章节正文未变：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "status": "skipped",
+    "reason": "unchanged_content"
+  }
+}
+```
+
+#### 获取候选变更
+
+```http
+GET /api/creative/world/proposals?novel_id=1&status=pending
+```
+
+#### 应用候选变更
+
+```http
+POST /api/creative/world/proposals/66/apply
+```
+
+#### 世界观冲突检查
+
+```http
+GET /api/creative/world/conflicts?novel_id=1&at_chapter=48
+```
+
+### 兼容旧接口
+
+- `/api/creative/graph/{novel_id}` 暂时调用 `get_world_graph()`。
+- 保留旧返回字段 `entities / relationships`，同时新接口使用 `nodes / links`。
+- 原 `/api/worldview-map/*` 不新增功能；前端迁移完成后标记废弃。
+
+---
+
+## 四、前端实现
+
+### API：`ui-frontend/src/api/creative.ts`
+
+新增：
+
+```ts
+export const worldApi = {
+  getGraph: (novelId: number, params?: WorldGraphQuery) =>
+    client.get('/creative/world/graph', { params: { novel_id: novelId, ...params } }),
+
+  getMap: (novelId: number, params?: WorldMapQuery) =>
+    client.get('/creative/world/map', { params: { novel_id: novelId, ...params } }),
+
+  createRelationship: (payload: CreateWorldRelationshipPayload) =>
+    client.post('/creative/world/relationships', payload),
+
+  updateRelationship: (id: number, payload: Partial<CreateWorldRelationshipPayload>) =>
+    client.patch(`/creative/world/relationships/${id}`, payload),
+
+  savePositions: (payload: SaveWorldPositionsPayload) =>
+    client.put('/creative/world/positions', payload),
+
+  getProposals: (novelId: number) =>
+    client.get('/creative/world/proposals', { params: { novel_id: novelId } }),
+
+  applyProposal: (proposalId: number) =>
+    client.post(`/creative/world/proposals/${proposalId}/apply`),
+
+  getConflicts: (novelId: number, atChapter?: number) =>
+    client.get('/creative/world/conflicts', {
+      params: { novel_id: novelId, at_chapter: atChapter },
+    }),
+};
+```
+
+提取接口必须使用 `aiClient`：
+
+```ts
+extract: (payload: ExtractWorldPayload) =>
+  aiClient.post('/creative/world/extract', payload)
+```
+
+### Store：合入 `useNovelStore.ts`
+
+不要保留 `useWorldviewStore.ts`。
+
+新增最小状态：
+
+```ts
+worldGraph: WorldGraphData | null;
+worldMap: WorldMapData | null;
+worldSelectedEntityId: number | null;
+worldSelectedRelationId: number | null;
+worldAtChapter: number | null;
+worldView: 'relation3d' | 'relation2d' | 'map' | 'encyclopedia' | 'timeline';
+worldFilters: WorldFilters;
+worldLoading: boolean;
+```
+
+新增 actions：
+
+```ts
+loadWorldGraph(novelId, options?): Promise<void>;
+loadWorldMap(novelId, options?): Promise<void>;
+setWorldAtChapter(chapterNo): void;
+setWorldView(view): void;
+selectWorldEntity(entityId): void;
+selectWorldRelation(relationId): void;
+saveWorldPositions(payload): Promise<void>;
+```
+
+### `WorldviewHub.tsx`：重构为统一工作台
+
+布局要求：
+
+```text
+顶部：视图切换、搜索、AI 更新、待确认数、冲突数
+左侧：实体库、类型筛选、阵营筛选、关系筛选
+中间：当前主画布
+右侧：实体 / 关系详情面板
+底部：章节时间滑杆
+```
+
+必须提供视图：
+
+```text
+relation3d      3D 人物关系网络
+relation2d      2D 关系网络
+map             2D 世界地图
+encyclopedia    Obsidian 风格百科
+timeline        事件时间线
+```
+
+不要再使用大量内联样式。创建：
+
+```text
+ui-frontend/src/views/editor/worldview/worldviewWorkbench.module.css
+```
+
+视觉风格：
+
+- 背景：深石墨灰 `#111318`，避免纯黑。
+- 面板：`#181b22`，边框 `rgba(255,255,255,.08)`。
+- 主色：低饱和蓝紫 `#7c8cff`。
+- 右侧详情面板宽度：320px。
+- 左侧实体栏宽度：240px。
+- 详情字段使用卡片分组，不使用杂乱 Tag 堆叠。
+- 所有面板支持浅色主题。
+- Drawer 使用 `size`，不使用 `width`。
+
+### `CharacterGraph3D.tsx`：改造成统一 3D 引擎
+
+保留 `3d-force-graph + Three.js + three-spritetext`，但进行以下修改：
+
+1. 数据只从 `worldApi.getGraph()` / `useNovelStore` 读取。
+2. 删除 localStorage 图谱缓存。
+3. 完整图谱请求不得使用普通 `client`。
+4. 删除基于“关系度数自动推断主角”的业务逻辑；角色身份使用实体数据。
+5. 节点样式：
+   - `character`：球体 + 可选头像纹理；
+   - `faction`：六边形；
+   - `location`：立方体；
+   - `artifact`：菱形；
+   - `event`：发光环。
+6. 连线样式：
+   - 颜色 = `predicate / polarity`；
+   - 宽度 = `weight`；
+   - 仅选中、悬停或放大时显示标签；
+   - 有 `evidence_count > 0` 的边显示微弱证据标识。
+7. 性能规则：
+   - `<= 80` 节点：完整 3D。
+   - `81–200` 节点：阵营/家族聚类，默认只显示强关系。
+   - `> 200` 节点：默认切换 2D，提示用户筛选后进入 3D。
+8. 节点拖拽结束后仅保存被拖动节点的位置。
+9. 自动旋转默认关闭，避免干扰创作阅读。
+10. 组件卸载时必须调用图实例销毁方法，取消动画帧和观察器。
+
+### `WorldviewGraph.tsx`：2D 备用关系图
+
+- 保留 D3 或换为 React Flow，二选一，不要同时维护两套关系图逻辑。
+- 推荐 React Flow：可复用地图的缩放、小地图、节点详情交互。
+- 2D 视图必须支持：
+  - 关系类型筛选；
+  - 最低强度筛选；
+  - 按阵营聚类；
+  - 焦点模式：只展示选中节点 N 跳关系；
+  - 一键回到全局视图。
+
+### `WorldviewMapView.tsx`：真实地理地图
+
+必须移除任何“同类别连线”“按数组相邻连线”代码。
+
+地图规则：
+
+- 节点仅渲染 `location`。
+- 边仅渲染：
+  `located_in / contains / adjacent_to / route / portal`。
+- `map_layer_id` 必须实际参与过滤。
+- 图层可用于：大陆、国家、城市、地下、异界。
+- 地图底图来自图层配置；没有底图时使用简洁网格，不模拟地理事实。
+- 地点拖拽只保存 `map` 视图的 `x / y` 位置。
+- 点击地点在右侧打开百科详情，而不是弹出临时小卡片。
+
+### `EntityDetailPanel.tsx`
+
+详情面板增加：
+
+```text
+基本资料
+别名与标签
+所属势力 / 所在地点
+关系列表
+关系演化时间线
+原文证据
+待确认 AI 变更
+编辑 / 锁定设定
+```
+
+点击证据时：
+
+- 跳转到对应章节；
+- 若编辑器支持，定位到段落或字符范围；
+- 不能定位时至少打开对应章节。
+
+---
+
+## 五、Token 与成本控制规范
+
+必须遵守：
+
+1. 默认不全书提取。
+2. 默认仅提取新保存且内容哈希变化的章节。
+3. 先规则、后模型：
+   - 已知角色名、别名、地点名的识别不调用 LLM；
+   - 简单共现与明确关系词不调用 LLM；
+   - 仅不确定关系、未知专名、冲突项调用 LLM。
+4. 每章最多一次 LLM 调用。
+5. 输入上下文最多：
+   - 相关正文 6,000 字；
+   - 25 个实体；
+   - 40 条关系摘要。
+6. 输出只允许 JSON；不得生成分析报告、长摘要、重复原文。
+7. 用 `temperature=0.1`，使结构化结果稳定。
+8. 保存 `content_hash`，未改章节永久跳过。
+9. 人工锁定的实体与关系不得重新让模型覆盖。
+10. 全书深度重建仅保留为用户手动触发的维护操作。
+11. 图谱加载只读取数据库，不调用模型。
+12. 世界观冲突检查优先确定性规则；只有用户主动要求“AI 解释冲突原因”时才调用模型。
+
+---
+
+## 六、验收标准
+
+### 数据正确性
+
+- 同一对角色可以并存“师徒”“同阵营”“敌对”等多条关系。
+- 每一条 AI 生成的关系都能查到章节和原文证据。
+- 手工确认后的关系不会被 AI 自动覆盖。
+- 指定 `at_chapter=20` 时，第 21 章后才成立的关系不能显示。
+- 地图不再产生任何基于实体类别或数组顺序的伪连线。
+- 图层筛选会真实过滤地点和空间关系。
+- 世界观实体、关系、时间线、人物 3D 图谱读取同一事实源。
+
+### UI 与交互
+
+- 创作页只有一个正式世界观工作台入口。
+- 工作台具备左导航、中画布、右详情、底部章节滑杆。
+- 3D 网络可点击节点/边、搜索、筛选、聚焦、拖动保存。
+- 2D 网络在 200+ 节点时保持可操作。
+- 节点超过 80 个时，3D 自动进入聚类或强关系模式。
+- 关系细节可查看原文证据并跳转章节。
+- 深色与浅色主题均保持文字、边和标签可读。
+- 不使用 `z-index: 9999`；遵守项目 z-index 规范。
+
+### 性能与成本
+
+- 打开世界观页面不触发 AI 请求。
+- 未修改章节保存后不触发 AI 请求。
+- 修改一个章节时最多发起一次 AI 提取任务。
+- 100 节点、200 边时，2D 图谱初次渲染目标低于 2 秒。
+- 80 节点以内的 3D 图谱操作无明显卡顿。
+- 图谱 API 不返回全文，只返回证据摘要与定位信息。
+
+### 工程验证
+
+执行：
+
+```bash
+cd backend
+python -m pytest tests/ -v
+
+cd ../ui-frontend
+npx tsc --noEmit
+npm run build
+
+cd ..
+python verify_system.py
+python verify_logic.py
+```
+
+额外新增测试：
+
+```text
+backend/tests/test_world_engine.py
+backend/tests/test_world_incremental_extractor.py
+backend/tests/test_world_conflict_checker.py
+```
+
+至少覆盖：
+
+- 关系多重共存；
+- 关系证据写入；
+- 内容哈希重复跳过；
+- 人工锁定不被覆盖；
+- 地图仅返回空间关系；
+- 指定章节的关系时间过滤；
+- 候选变更应用与拒绝。
+
+最后，在 `.trae/rules/project_memory.md` 追加：
+
+- 统一世界观引擎的数据来源；
+- 禁止恢复旧世界地图伪连线；
+- AI 增量提取与 Token 控制规则；
+- 验证命令与关键接口。

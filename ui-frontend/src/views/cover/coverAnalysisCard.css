@@ -1,0 +1,26 @@
+/**
+ * 分析结果卡的高亮（T-265）。
+ *
+ * 分析成功后卡片滚进视野并高亮 2 秒，让用户一眼看到「结果出来了」。
+ * 只允许用设计令牌；打开系统「减少动态效果」时不跑动画，直接给静态描边。
+ */
+.cover-analysis-card--flash {
+  animation: cover-analysis-card-flash 2s ease-out;
+}
+
+@keyframes cover-analysis-card-flash {
+  0% {
+    box-shadow: 0 0 0 3px var(--ds-accent);
+    background: var(--ds-accent-soft);
+  }
+  100% {
+    box-shadow: 0 0 0 0 var(--ds-accent-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cover-analysis-card--flash {
+    animation: none;
+    box-shadow: 0 0 0 2px var(--ds-accent);
+  }
+}

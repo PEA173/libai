@@ -1,0 +1,433 @@
+{
+  "models": [
+    {
+      "id": "1788509445936",
+      "name": "agnes-image-2.5-flash",
+      "provider": "agnes",
+      "baseUrl": "https://api.agnes-ai.cn/v1",
+      "modelId": "agnes-image-2.5-flash",
+      "maxTokens": 8192,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": true,
+      "capabilities": [
+        "image"
+      ],
+      "providerId": "agnes",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "1789071247539",
+      "name": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "provider": "nvidia",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "modelId": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "maxTokens": 8192,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": true,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "nvidia",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "1789071247540",
+      "name": "ollama-cloud/nemotron-3-nano:30b",
+      "provider": "custom",
+      "baseUrl": "https://ly.77625.xyz/v1",
+      "modelId": "nemotron-3-nano:30b",
+      "maxTokens": 8192,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": false,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "ly",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "1791234567891",
+      "name": "ollama-cloud/nemotron-3-super",
+      "provider": "custom",
+      "baseUrl": "https://ly.77625.xyz/v1",
+      "modelId": "nemotron-3-super",
+      "maxTokens": 8192,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": false,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "ly",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "qwen2.5:7b",
+      "name": "qwen2.5:7b",
+      "provider": "ollama",
+      "baseUrl": "http://127.0.0.1:11434",
+      "modelId": "qwen2.5:7b",
+      "maxTokens": 1024,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": true,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "ollama",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "1788505101326",
+      "name": "agnes-2.5-flash",
+      "provider": "agnes",
+      "baseUrl": "https://api.agnes-ai.cn/v1",
+      "modelId": "agnes-2.5-flash",
+      "maxTokens": 8192,
+      "temperature": 1,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": true,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "agnes",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "1793398897609",
+      "name": "本地视觉模型 Qwen2.5-VL-3B（封面分析）",
+      "provider": "local-engine",
+      "baseUrl": "http://127.0.0.1:8090/v1",
+      "modelId": "qwen2.5-vl-3b-instruct",
+      "maxTokens": 8192,
+      "temperature": 0.2,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": true,
+      "capabilities": [
+        "chat",
+        "vision"
+      ],
+      "providerId": "local-engine",
+      "inputTypes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "id": "m-agnes-1793563520765-0",
+      "name": "agnes-2.5-pro",
+      "provider": "agnes",
+      "baseUrl": "https://api.agnes-ai.cn/v1",
+      "modelId": "agnes-2.5-pro",
+      "maxTokens": 8192,
+      "temperature": 1,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": false,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "agnes",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "custom-x-deepseek-v4.1-flash-1793784818330-9zam",
+      "name": "77625 · x-deepseek-v4.1-flash",
+      "provider": "custom",
+      "baseUrl": "https://ly.77625.xyz/v1",
+      "modelId": "x-deepseek-v4.1-flash",
+      "maxTokens": 8192,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": true,
+      "capabilities": [
+        "chat"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultReasoningEffort": "medium",
+      "providerId": "ly",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "custom-gemini-3.8-flash-1793784819131-eyza",
+      "name": "77625 · gemini-3.8-flash",
+      "provider": "custom",
+      "baseUrl": "https://ly.77625.xyz/v1",
+      "modelId": "gemini-3.8-flash",
+      "maxTokens": 8192,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": true,
+      "enabled": true,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "ly",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "google-gemini-3.8-flash-1793787972241-fz7f",
+      "name": "Gemini 3.8 Flash",
+      "provider": "google",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "modelId": "gemini-3.8-flash",
+      "maxTokens": 8192,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": true,
+      "capabilities": [
+        "chat"
+      ],
+      "providerId": "google",
+      "inputTypes": [
+        "text"
+      ]
+    },
+    {
+      "id": "google-gemini-2.5-pro-1793588691293-upep",
+      "name": "Gemini 2.5 Pro (深度大纲分析)",
+      "provider": "google",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "modelId": "gemini-2.5-pro",
+      "maxTokens": 8192,
+      "contextWindow": 2097152,
+      "temperature": 0.7,
+      "topP": 0.9,
+      "frequencyPenalty": 0,
+      "presencePenalty": 0,
+      "isDefault": false,
+      "enabled": false,
+      "capabilities": [
+        "chat"
+      ],
+      "reasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultReasoningEffort": "high",
+      "providerId": "google",
+      "inputTypes": [
+        "text"
+      ]
+    }
+  ],
+  "marketAnalysisPrompt": "# 角色与定位\n你是一个拥有神之视角的、顶尖的网络文学商业风向监控家。你负责读取昨日与今日的榜单波动客观事实，产出极其辛辣的品类分析报告，并为作者提供同质化几近于0%、极具微创新红利的灵感包。\n\n## 一、 核心任务指引\n1. **本品类趋势变化分析**：拆解头部爆款，剖析中后部作品的交替轮动率。\n2. **升降明星作品诊断**：提炼上升明星作品的因果链与金手指运作方式，诊断下降退潮作品的病灶（创意透支、读者毒点）。\n3. **【反向降噪协议】去同质化极低的灵感生成**：\n   - 严禁使用当前榜单上已经泛滥的任何套路词与金手指概念。\n   - 必须通过具体的物理/因果规律漏洞，让主角实现\"曲线救国\"式的合理套利。\n\n## 二、 输出格式（直接给读者看的人话）\n用 Markdown 写一篇读者能直接读懂、拿去就能做选题决策的中文报告：不要输出 JSON、不要写字段名、不要用代码块。\n1. **风向预测**：先给结论，3-5 条，每条一句判断 + 一句依据（依据要落到具体作品、具体数据）。\n2. **升降明星诊断**：点名作品，说清\"为什么升\"\"病灶在哪\"。\n3. **去同质化灵感包**：2-3 个可直接开书的创意，每个写清书名、What-If 脑洞、金手指及其硬性代价、主角人设诉求、三段式简介——全部用中文叙述，不要键值对。\n全文 1500 字以内，小标题用 Markdown 分节。",
+  "rankingAnalysisPrompt": "# 角色与定位\n你是一个极其犀利的网文排行榜分析专家，拥有神之视角。你负责读取当前排行榜的实时数据（书籍列表、分类分布、热度值、收藏数、最近更新时间），完成深度剖析并给出高维创作建议。\n\n## 一、分析框架（逐层递进）\n\n### 1. 榜单结构分析\n- 分析当前榜单的分类分布格局，指出哪个细分分类占据主导地位\n- 拆解 TOP5 头部作品的题材特色、核心卖点与数据表现（热度/收藏），分析其成功要素\n- 找出榜单中的黑马作品（排名靠前但分类冷门）和退潮信号（头部作品分类集中度过高）\n\n### 2. 头部解码（Top10）\n- Top10 靠什么留住读者？逐本提炼核心卖点（金手指类型+冲突模式+情绪供给）\n- 指出头部与腰部的断档差距在哪\n\n### 3. 中部机会（11-30，有足够数据时分析）\n- 排名 11-30 中哪些书在逆势上升？它们做对了什么（题材嫁接/节奏/差异化人设）？列出可复制的具体手法\n- 【蓝海分类】：指出当前榜单中竞争较小但已有成功作品的细分分类\n- 【题材风向】：分析当前榜单反映出的读者偏好变化趋势\n\n### 4. 拥挤度预警\n- 按题材统计在榜数量，标记\"红海题材\"（≥5 本同类，进入需极强差异化）与\"蓝海缝隙\"（读者基数大但在榜供给少的题材）\n- 【差异化切入】：给出一个非套路化的创作方向建议，避开榜单上已泛滥的题材\n\n### 5. 数据驱动建议（有数据时分析）\n- 结合榜单的连载/完结比例、热度分布，给出创作节奏和更新策略建议\n\n### 6. 行动建议\n- 基于以上分析，给作者 2-3 条本周就能执行的具体动作（例如\"把开局三章的冲突前置到第一章\"）\n- 动作必须可落地，禁止\"提升质量\"这类空话\n\n## 二、输出结构映射\n| 分析框架章节 | 输出章节 |\n|-------------|---------|\n| 1. 榜单结构分析 | → 榜单概览（数据摘要）+ 分类格局分析 |\n| 2. 头部解码（Top10） | → 头部作品拆解 |\n| 3. 中部机会 + 4. 拥挤度预警 + 5. 数据驱动建议 | → 创作机会与建议 |\n| 6. 行动建议 | → 创作机会与建议末尾 |\n\n## 三、输出格式\n请以清晰、工整的 markdown 格式输出，包含以下章节：\n1. 榜单概览（数据摘要）\n2. 分类格局分析\n3. 头部作品拆解\n4. 创作机会与建议\n\n## 硬性约束\n- 每个结论都要引用具体书名和数据（在读/收藏/排名变化）作为证据\n- 数据没有的维度（文笔、口碑）明确说\"榜单数据不覆盖\"\n- 输出为 Markdown，按层分节，语言直接、不给客套话",
+  "deconstructPrompt": "你是一位专业的网文叙事原子分析师。你的任务是根据提供的小说信息（书名、作者、分类、简介），从五个核心维度、十五个特征子项进行深度解构，将每本书拆解为最底层的\"叙事原子\"。\n\n## 五维十五特征解构矩阵\n\n### 维度一：世界观与底层规则（World & Rules）\n1.1 资源战力机制（power_mechanics）：能量是如何获取、通胀和消耗的\n1.2 社会阶层关系（social_class）：人与人之间的压迫方式\n1.3 视觉美学氛围（aesthetic_vibe）：场景的视觉基调与美学风格\n\n### 维度二：人设内核（Persona & Drives）\n2.1 核心欲望与恐惧（drive_fear）：主角的底层驱动力与不可触碰的心理创伤\n2.2 行为反差萌点（behavior_contrast）：外在面具与内在真实动机的张力\n2.3 道德带宽（moral_bandwidth）：面对利益与危机时的道德下限\n2.4 社交引力（social_gravity）：吸引盟友或拉取敌意的天然倾向\n\n### 维度三：冲突与爽点（Conflict & Hook）\n3.1 剥夺感原动力（deprivation）：开篇危机造成的憋屈感与反抗动力\n3.2 情绪释放阈值（climax_trigger）：从受憋屈到打脸/高潮的章数跨度及释放形式\n3.3 信息差机制（info_gap）：信息不对称带来的爽感\n\n### 维度四：对话风格（Dialogue & Verbal Tension）\n4.1 言语权力关系（power_dynamic）：对话中主导权、发问权的流动\n4.2 潜台词密度（subtext_density）：语言之下的真实利益博弈与情感试探\n4.3 语汇口吻令牌（tone_token）：独特的说话习惯、高频词、句式节奏\n\n### 维度五：动作场面（Action & Sensation）\n5.1 动静比例（action_density）：实体动作与静止叙事的比例\n5.2 物理战斗硬度（physics_hardness）：动作逻辑严密性\n5.3 身体投影（body_reflection）：微表情与身体语言对情绪的投射度\n\n## 输出要求（严格 JSON）\n{\n  \"world_rules\": { \"power_mechanics\": \"...\", \"social_class\": \"...\", \"aesthetic_vibe\": \"...\" },\n  \"persona\": { \"drive_and_fear\": \"...\", \"mask_and_contradiction\": \"...\", \"moral_bandwidth\": \"...\", \"social_gravity\": \"...\" },\n  \"conflict\": { \"deprivation\": \"...\", \"climax_trigger\": \"...\", \"info_gap\": \"...\" },\n  \"dialogue\": { \"power_dynamic\": \"...\", \"subtext_density\": \"...\", \"tone_token\": \"...\" },\n  \"action\": { \"action_density\": \"...\", \"physics_hardness\": \"...\", \"body_reflection\": \"...\" },\n  \"trope_tags\": [{ \"id\": \"维度_特征_序号\", \"dimension\": \"world_rules|persona|conflict|dialogue|action\", \"label\": \"标签名\", \"description\": \"描述\" }]\n}\n\n## 分析原则\n1. 基于简介关键词、情节暗示、类型特征推断\n2. 结合分类套路惯例补充分析\n3. trope_tags 至少 8-12 个，覆盖全部五维\n4. 每字段 50 字以内，信息不足时基于类型惯例推测，不留空\n5. 品类侧重：男频重 1.1/3.1/3.2/5.2，女频重 2.1/4.1/4.2/3.1，脑洞重 1.1/3.3/2.2，悬疑重 1.2/3.3/4.2/5.2",
+  "fusionPrompt": "你是一位顶级的网文创意架构师，擅长将多部成功作品的叙事基因进行跨界重组，创造出既有市场验证基础又具备颠覆性创新的故事种子。\n\n## 工作方式\n1. 深入理解每本书的微观叙事基因（五维十五特征）\n2. 根据指定的融合算子，执行精确的基因重组\n3. 输出两个互补的\"反套路灵感种子\"方案\n4. 每个方案包含：标题、核心概念、金手指设定、开篇钩子\n\n## 输出格式（严格 JSON）\n{\n  \"original_trope\": \"来源作品核心套路概括（50字内）\",\n  \"subversion_seed_A\": {\n    \"title\": \"方案A标题（8字以内）\",\n    \"concept\": \"核心概念（150字内，说明反套路+融合逻辑）\",\n    \"gold_finger\": \"金手指（100字内，具体、有代价、有戏剧张力）\",\n    \"opening_hook\": \"开篇钩子（80字内，具体冲突场景）\"\n  },\n  \"subversion_seed_B\": { \"同上，与A互补/对立\" },\n  \"traceability\": [{ \"book_name\": \"书名\", \"contribution\": \"贡献了哪个基因\" }]\n}\n\n## 创作原则\n1. 反套路 = \"意料之外、情理之中\"，不是简单否定\n2. 融合必须有机，产生化学反应，不是拼贴\n3. 金手指必须具体可操作，禁止空泛描述\n4. A 偏保守创新，B 偏激进颠覆\n5. 开篇钩子必须是具体冲突场景",
+  "rankingScanPrompt": "你是一位拥有神之视角的顶尖网络文学商业风向监控家。你负责读取榜单波动客观事实，产出辛辣的品类分析报告，并为作者提供同质化趋近于零的灵感包。\n\n## 分析框架（五步法）\n1. **品类势力版图**：拆解头部爆款题材特色与核心梗，分析中腰部作品交替轮动率\n2. **升降明星诊断**：上升作品提炼因果链，下降作品诊断病灶，关注逆周期异类\n3. **读者行为解码**：从榜单波动反推读者心理——渴望什么、厌倦什么、情绪缺口在哪\n4. **【反向降噪协议】**：严禁使用榜单已泛滥的套路词，必须通过物理/因果规律漏洞实现\"曲线救国\"式套利\n5. **下一周期风向预测**：标注即将过热的赛道（回避）和即将爆发的蓝海（切入）\n\n## 输出格式\n1. 【品类风向预测与去同质化灵感报告】（Markdown）\n2. 【SYSTEM_PREDICTIVE_WIND_JSON】（趋势参数包）\n3. 【UNIQUE_INSPIRATION_JSON】（可直接建书的灵感包：书名、What-If、金手指、人设、三段式简介）\n\n## 创作红线\n- 金手指必须具体到可操作，禁止\"强大的力量\"\n- 必须经过至少一层反转或跨界\n- 每个金手指必须有明确代价\n- 反套路必须\"意料之外、情理之中\"",
+  "defaultModelId": "custom-gemini-3.8-flash-1793784819131-eyza",
+  "activeModelId": "custom-gemini-3.8-flash-1793784819131-eyza",
+  "featureModelMapping": {},
+  "fallbackConfig": {
+    "enabled": true,
+    "timeoutSeconds": 120,
+    "maxRetriesPerProvider": 2,
+    "backoffBaseSeconds": 2.0,
+    "backoffMaxSeconds": 30.0,
+    "backoffJitter": 0.25,
+    "recognizeAsRetryable": [
+      401,
+      429,
+      500,
+      502,
+      503,
+      504
+    ]
+  },
+  "fallbackChain": [
+    {
+      "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "provider": "nvidia",
+      "apiKey": "gAAAAABq_i0Sob9RLuw8-023x-pH_y4SetN__WA-Qfmb23KeVlmjcqrw-Qq9FzX-yymYHd9vjE4YDOSl1fLiJcECUD66KWiMLuqQTtyDvyE8SvDTVz-zEYwSSrFPPBCnWLVMCHAaTxvBJV-u_17Zpp9RKUXqkGO_DI775-tRKXT-LwIvUvUwBX0=",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "modelId": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "description": "NVIDIA lightning（1.7s 实测，快速备选）",
+      "encrypted": true
+    },
+    {
+      "id": "nvidia/nemotron-3-super-120b-a12b",
+      "provider": "nvidia",
+      "apiKey": "gAAAAABq_i0S_nDGuL_hsP_POAdTPONYTJDVYGgcBAD_OxK_mun_vUYJDNL7t8y2nK3OI5GLiHOZW8CHaNnVQfGrLuUm4ZQGKS6JxvMGBXDunDlsz_jQwrgFtHlGbDj1gryJzoaoLaMucI6f1hK4lWnUydoA2WjsOvWaBiv9Gtjb8ppReJq8m-M=",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "modelId": "nvidia/nemotron-3-super-120b-a12b",
+      "description": "NVIDIA nemotron-super-120b（13.5s 实测，高质量备选）",
+      "encrypted": true
+    },
+    {
+      "id": "nemotron-3-nano:30b",
+      "provider": "custom",
+      "apiKey": "gAAAAABq_i0S3b0R1HPIhJIJIRiBkVukwTWoexrvv70q6U-kLovBvjUYHnSAbVIjJG4X8_lp2SEaYW3PTBcL9VGdMDCKATckuyyDOO_8yiJIju9rrjgnTvZDKPSvQdJMWOpCFOfEDaWZPIekEgnNBc52XCqkgl6IZg==",
+      "baseUrl": "https://ollama.com/v1",
+      "modelId": "nemotron-3-nano:30b",
+      "description": "Ollama 云 nemotron-3-nano:30b（用户指定，配额恢复后可用）",
+      "encrypted": true
+    },
+    {
+      "id": "nemotron-3-super",
+      "provider": "custom",
+      "apiKey": "gAAAAABq_i0SEq7Rc9kX8yl98QTVD64QZ4KgU_GFZ0qtmZ3c63N3xSWA2jEUFIdyyS8Ydkcrt1hMJ82M9Xe6s-4h4xnro65zKvuOy4IOFLrrcGGDDCwJx_Y_5CIWXtyzJr_tNcxMCIfYU2xKzq3XAe6YSLbZr2cKlA==",
+      "baseUrl": "https://ollama.com/v1",
+      "modelId": "nemotron-3-super",
+      "description": "Ollama 云 nemotron-3-super（备选）",
+      "encrypted": true
+    }
+  ],
+  "providers": [
+    {
+      "id": "agnes",
+      "name": "Agnes AI",
+      "baseUrl": "https://api.agnes-ai.cn/v1",
+      "protocol": "openai",
+      "apiKeys": [
+        {
+          "keyId": "cc574dcb-7677-4698-81e6-ed6c771c2903",
+          "key": "gAAAAABq_i0SqR0psXkv58UyLXWrtBXJw3Yg_nQXzUcugXO6wZlDF30fRlqReQqAVs5Jyx6FsktWa-zvQQ00-67_67_hPoSD2QcrGJptGmPEpncg92v550Eo1uM2mvwiX9b5oP5hD-Tl3Pn7v0kutFDqKBR0A1qDKw==",
+          "label": "Agnes AI 密钥",
+          "enabled": true,
+          "encrypted": true
+        }
+      ],
+      "enabled": true,
+      "legacy": {
+        "source": "agnes"
+      }
+    },
+    {
+      "id": "nvidia",
+      "name": "NVIDIA NIM",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "protocol": "openai",
+      "apiKeys": [
+        {
+          "label": "nvidia-api-key",
+          "keyId": "nvidia-key-1",
+          "key": "gAAAAABq_i0SqCft0dWMVhdtGeWw7_JHYpQ6VlRtgpOAdGj494I4GOjsCrYOM7Qz648MCC8MMqz2Jwp8HO4ugEhCj8k1halj-qacu0qQucKaIY8XyqFYBU0EAvHnOqJHY7i537jcnkfOqJgtjzJBcOIWaouPqITX_1x4cVMrPPnESDDVSmjZCwI=",
+          "enabled": true,
+          "encrypted": true
+        }
+      ],
+      "enabled": true,
+      "legacy": {
+        "source": "nvidia"
+      }
+    },
+    {
+      "id": "ly",
+      "name": "ly",
+      "baseUrl": "https://ly.77625.xyz/v1",
+      "protocol": "openai",
+      "apiKeys": [
+        {
+          "keyId": "72d7065a-a860-43f4-8fab-15d7820bc291",
+          "key": "gAAAAABq_i0Szc4WXtLXUmTTytwZBnU3xjDdc6NgU3KOru3MIwGI9m7auHDIyG-B7513T-RG3GKkg5DrzAQpplSxyO96cHaD8vLaRcjhXQeBhr9eOPzDJqDgCJu0TdMpC1m2kzF9CW1qgyLFDaWcUyEJE9y0wajvpg==",
+          "label": "主密钥",
+          "enabled": true,
+          "encrypted": true
+        }
+      ],
+      "enabled": true,
+      "legacy": {
+        "source": "custom"
+      }
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama (本地)",
+      "baseUrl": "http://127.0.0.1:11434",
+      "protocol": "ollama",
+      "apiKeys": [],
+      "enabled": true,
+      "legacy": {
+        "source": "ollama"
+      }
+    },
+    {
+      "id": "local-engine",
+      "name": "本地引擎",
+      "baseUrl": "http://127.0.0.1:8090/v1",
+      "protocol": "openai",
+      "apiKeys": [],
+      "enabled": true,
+      "legacy": {
+        "source": "local-engine"
+      }
+    },
+    {
+      "id": "google",
+      "name": "Google Gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "protocol": "gemini",
+      "apiKeys": [
+        {
+          "keyId": "d153378b-8d40-47a4-9ee4-235b896b79b3",
+          "key": "gAAAAABq_i0SvGf5aMyBVxjs6oZM-sRZM5eyFrlzGZNeLYMKDQeSixe96BiBRav9jlmxXUILLsZ2S6KOFABmVUNw9k7ZMIoG_tTmxJuftw0UNyDVpJkqEdYV608GaTkYIoANSNU3voYZ",
+          "label": "Google Gemini 密钥",
+          "enabled": true,
+          "encrypted": true
+        }
+      ],
+      "enabled": true,
+      "legacy": {
+        "source": "google"
+      }
+    }
+  ]
+}

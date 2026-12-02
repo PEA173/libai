@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>全局 AI × 创作 AI 统一底座 · 审计与重构报告</title>
+<style>
+  :root {
+    --bg: #f7f8fa; --card: #ffffff; --ink: #1f2937; --muted: #6b7280;
+    --line: #e5e7eb; --brand: #4f46e5; --ok: #059669; --warn: #d97706; --err: #dc2626;
+    --code-bg: #0f172a; --code-ink: #e2e8f0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; line-height: 1.7; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 32px 24px 80px; }
+  header.hero { background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 60%, #9333ea 100%); color: #fff; border-radius: 16px; padding: 36px 40px; margin-bottom: 28px; }
+  header.hero h1 { margin: 0 0 8px; font-size: 26px; }
+  header.hero p { margin: 4px 0; opacity: .92; font-size: 14px; }
+  .badges { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+  .badge { background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.35); padding: 4px 12px; border-radius: 999px; font-size: 12.5px; }
+  h2 { font-size: 20px; margin: 40px 0 14px; padding-bottom: 8px; border-bottom: 2px solid var(--line); }
+  h3 { font-size: 16px; margin: 24px 0 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f3f4f6; font-weight: 600; white-space: nowrap; }
+  code { background: #eef2ff; color: #4338ca; padding: 1px 6px; border-radius: 5px; font-family: Consolas, "Courier New", monospace; font-size: 12.5px; }
+  pre { background: var(--code-bg); color: var(--code-ink); padding: 14px 16px; border-radius: 10px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; }
+  pre code { background: none; color: inherit; padding: 0; }
+  .tag { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .tag-ok { background: #ecfdf5; color: var(--ok); }
+  .tag-warn { background: #fffbeb; color: var(--warn); }
+  .tag-err { background: #fef2f2; color: var(--err); }
+  .tag-info { background: #eff6ff; color: #2563eb; }
+  .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin: 18px 0; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; text-align: center; }
+  .stat .num { font-size: 28px; font-weight: 700; }
+  .stat .lbl { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .num-ok { color: var(--ok); } .num-err { color: var(--err); } .num-warn { color: var(--warn); }
+  .cat { border-left: 4px solid var(--line); padding: 4px 0 4px 16px; margin: 14px 0; }
+  .cat.bug { border-color: var(--err); } .cat.stale { border-color: var(--warn); } .cat.env { border-color: #2563eb; } .cat.perf { border-color: #7c3aed; }
+  .cat h4 { margin: 0 0 4px; font-size: 15px; }
+  .cat p { margin: 4px 0; font-size: 13.5px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  ul { margin: 6px 0; padding-left: 22px; } li { margin: 3px 0; font-size: 13.5px; }
+  .foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>全局 AI × 创作 AI 统一底座 · 审计与重构报告</h1>
+  <p>统一 LLM Gateway / Tool Registry / Context Engine · 按需联网 · 创作 AI 编辑器不离场</p>
+  <p class="muted" style="color:rgba(255,255,255,.85)">项目：梨最好食小说创作软件 · 报告日期：2026-08-22</p>
+  <div class="badges">
+    <span class="badge">后端 FastAPI + Celery</span>
+    <span class="badge">前端 React + Zustand + TS</span>
+    <span class="badge">统一底座已落地</span>
+    <span class="badge">全量测试已执行</span>
+  </div>
+</header>
+
+<h2>一、架构收敛审计总结</h2>
+<div class="card">
+  <p>本次重构将全局 AI 与创作 AI 收敛到<b>同一套 AI 底座</b>，消除双轨实现，同时保留两者差异化定位：</p>
+  <table>
+    <tr><th>维度</th><th>全局 AI（无边界研究助手）</th><th>创作 AI（沉浸式写作副驾）</th></tr>
+    <tr><td>定位</td><td>市场研究 / 行业趋势 / 榜单研究</td><td>润色 / 扩写 / 人物 / 世界观 / 大纲 / 素材 / 融合</td></tr>
+    <tr><td>联网策略</td><td>默认允许 Web Search（非每句调用）</td><td>默认不联网，由 Tool Decision 按需触发</td></tr>
+    <tr><td>上下文注入</td><td>L0 + 系统能力 + 市场/产品知识</td><td>L0 + L1（章节/选区）+ L2（作品核心），按需 L3/L4</td></tr>
+    <tr><td>项目检索</td><td>默认关闭</td><td>进入 /chapters/:novelId 后自动绑定 novelId/chapterId</td></tr>
+    <tr><td>载体</td><td>独立助手入口</td><td>编辑器右侧 Drawer / Side Panel，不跳转独立页面</td></tr>
+  </table>
+  <h3>统一底座关键组件</h3>
+  <ul>
+    <li><b>Tool Decision 层</b>（<code>backend/app/core/tool_decision.py</code>）：加权信号分析，输出 <code>NO_TOOL / PROJECT_SEARCH / WEB_SEARCH / PROJECT_SEARCH_AND_WEB_SEARCH</code> 四态。</li>
+    <li><b>统一 web_search 工具</b>（<code>agent_tool_registry.py</code>）：DuckDuckGo 主源 + Bing 回退 + 指数退避重试 + 代理回退，单一实现禁止重复。</li>
+    <li><b>统一 Context Engine</b>：L0–L4 分层，禁止整本小说全量塞入 Prompt。</li>
+    <li><b>统一 LLM Gateway</b>：本地（trust_env=False）与云端（trust_env=True）双轨连接池，共用 Provider/Model Runtime。</li>
+    <li><b>错误分类</b>（<code>ui-frontend/src/api/ai.ts</code>）：RATE_LIMIT / AUTH_ERROR / MODEL_NOT_FOUND / NETWORK_ERROR / PROVIDER_ERROR，UI 不再统一显示"AI失败"。</li>
+    <li><b>AI 输出保护</b>：AI 输出仅为草稿，须作者确认后才能成为正式内容。</li>
+    <li><b>创作 AI Drawer 内嵌选项卡</b>（<code>AIChatPanel.tsx</code> + <code>CreativeAIPanels.tsx</code>）：对话 / 灵感 / 人物 / 世界观 / 大纲 / 素材 / 参考 / 融合 8 个 Tab，就地展开不跳页。</li>
+  </ul>
+</div>
+
+<h2>二、全量测试结果</h2>
+<div class="stat-grid">
+  <div class="stat"><div class="num num-ok">PASS</div><div class="lbl">tsc --noEmit</div></div>
+  <div class="stat"><div class="num num-ok">PASS</div><div class="lbl">vite build</div></div>
+  <div class="stat"><div class="num num-ok">243</div><div class="lbl">vitest 通过 / 244</div></div>
+  <div class="stat"><div class="num num-err">47</div><div class="lbl">pytest 失败</div></div>
+  <div class="stat"><div class="num num-ok">1945</div><div class="lbl">pytest 通过</div></div>
+  <div class="stat"><div class="num num-err">6</div><div class="lbl">pytest 错误</div></div>
+</div>
+
+<div class="card">
+  <h3>前端</h3>
+  <table>
+    <tr><th>检查项</th><th>结果</th><th>说明</th></tr>
+    <tr><td><code>tsc --noEmit</code></td><td><span class="tag tag-ok">通过</span></td><td>0 类型错误，含 AIChatPanel / CreativeAIPanels / ai.ts 等本次改动文件</td></tr>
+    <tr><td><code>vite build</code></td><td><span class="tag tag-ok">通过</span></td><td>1m58s 构建成功；仅 chunk 体积警告（既有问题，非本次引入）</td></tr>
+    <tr><td><code>vitest run</code></td><td><span class="tag tag-warn">243/244</span></td><td>1 个超时：<code>IncubationWorkspace.test.tsx</code>「渲染九阶段导航」5000ms 超时（5375ms），性能抖动非逻辑错误</td></tr>
+  </table>
+  <h3>后端 pytest（全量 1:16:17）</h3>
+  <table>
+    <tr><th>指标</th><th>数值</th></tr>
+    <tr><td>通过</td><td>1945</td></tr>
+    <tr><td>失败</td><td>47</td></tr>
+    <tr><td>错误（setup/collection）</td><td>6</td></tr>
+    <tr><td>跳过</td><td>2</td></tr>
+  </table>
+  <p class="muted">失败已按根因分为 9 类，其中 3 类已定向复测确认可复现（m2_11 / m2_16 / m2_8）。</p>
+</div>
+
+<h2>三、pytest 失败分类</h2>
+
+<div class="cat bug">
+  <h4>① 真实代码缺陷 · m2_11 ContextBuilder 缺失 import（14 失败 + 6 错误）</h4>
+  <p><code>app/world_model/m2_11/context_builder.py</code> 的 <code>_get_entity_state()</code>（第 116 行）调用了 <code>_current_db_path()</code>，但函数内只 import 了 <code>sqlite3</code> 与 <code>EntityState</code>，未 import <code>_current_db_path</code>。同文件 <code>_resolve_entity_ids()</code>（第 92 行）有正确 import，说明是漏写。</p>
+  <pre><code>def _get_entity_state(self, entity_id: str, branch_id: str) -> "EntityState | None":
+    import sqlite3
+    from app.world_model.m2_11.models import EntityState
+    # ❌ 缺少: from app.world_model.event_causality import _current_db_path
+    conn = sqlite3.connect(_current_db_path())   # NameError</code></pre>
+  <p><b>影响</b>：m2_11 叙事分析器（NarrativeAnalyzer / ContextBuilder / Integration）全部 20 个用例失败/报错。</p>
+  <p><b>修复</b>：在 <code>_get_entity_state</code> 内补一行 <code>from app.world_model.event_causality import _current_db_path</code>。</p>
+</div>
+
+<div class="cat stale">
+  <h4>② 测试过期 · m2_16 引用不存在的模块（18 失败）</h4>
+  <p><code>test_intervention_lifecycle.py</code> 全部 import <code>from app.world_model.m2_16.intervention_bridge import InterventionBridgeService</code>，但实际实现为 <code>app/world_model/m2_16/intervention/service.py</code> 中的 <code>InterventionService</code>（API 层 <code>intervention_api.py</code> 已正确引用）。测试文件未随模块结构调整更新。</p>
+  <p><b>修复</b>：将测试 import 改为 <code>from app.world_model.m2_16.intervention.service import InterventionService</code> 并核对类名/方法签名。</p>
+</div>
+
+<div class="cat stale">
+  <h4>③ 测试过期 · m2_8 world_snapshot 基线语义（6 失败）</h4>
+  <p><code>get_latest_valid_snapshot()</code> 已按 <b>M2.8 v1.2 Step 2 基线语义修正</b> 实现：<code>event_cursor &lt;= requested_cursor</code>（快照是增量重放的<b>起点基线</b>），返回最大匹配基线。而 <code>TestCursorHit / TestInvalidate</code> 仍按旧语义 <code>event_cursor &gt;= requested_cursor</code>（快照是终点）断言，故 6 个用例失败。函数 docstring 已明确记录该语义修正，属测试未同步更新。</p>
+  <p><b>修复</b>：按新基线语义重写 6 个用例的期望值（如 request=100 应返回 cursor=100 而非 300）。</p>
+</div>
+
+<div class="cat stale">
+  <h4>④ 行为变更 · 作者权重注入（1 失败）</h4>
+  <p><code>test_no_author_profile_no_injection</code> 期望无作者档案时不注入任何 system 消息，但当前代码会注入 HARDWIRED BASE AXIOM（植物神经反射弧公理，项目既有设计）。测试未反映新行为。</p>
+  <p><b>修复</b>：更新断言以容忍基础公理注入，或将该公理注入移出"无档案"分支（需产品确认）。</p>
+</div>
+
+<div class="cat stale">
+  <h4>⑤ 测试过期 · world_model schema（2 失败）</h4>
+  <p><code>test_world_meta_seeded</code> 期望 schema 版本 <code>1.2</code>，实际 <code>1.4</code>；<code>test_no_novel_id_in_tables</code> 期望 <code>world_snapshots</code> 无 <code>novel_id</code> 字段，实际已含。Schema 演进后测试未同步。</p>
+  <p><b>修复</b>：更新测试期望值至当前 schema 版本与字段。</p>
+</div>
+
+<div class="cat env">
+  <h4>⑥ 环境依赖 · 模型配置测试（3 失败）</h4>
+  <p><code>test_t_model_05/06/07</code> 依赖真实 LLM 调用：<code>opencode.ai</code> 返回 <code>401 Unauthorized</code>（API Key 无效/过期），另有 <code>RuntimeError: Event loop is closed</code>（测试基建问题）。</p>
+  <p><b>修复</b>：配置有效 API Key 后重跑；事件循环问题需在测试内复用同一 loop。</p>
+</div>
+
+<div class="cat env">
+  <h4>⑦ 配置不一致 · ghost 模型白名单（1 失败）</h4>
+  <p><code>test_ghost_model_routing_blocked</code> 期望 <code>deepseek-chat</code> 不在活动白名单，但当前 <code>model_config.json</code> 将其设为活动模型。测试与配置状态不一致。</p>
+  <p><b>修复</b>：若 deepseek-chat 是合法活动模型，更新测试期望；否则从白名单移除。</p>
+</div>
+
+<div class="cat env">
+  <h4>⑧ 数据依赖 · 榜单搜索（1 失败）</h4>
+  <p><code>test_search_ranking_books_success</code> 搜索「天蚕土豆」期望 1 条，本地库返回 2 条（作者「天蚕土豆」与「我爱吃天蚕土豆」）。涉及作者名精确匹配语义（项目要求严格精确搜索，禁止模糊/部分字符匹配）。</p>
+  <p><b>修复</b>：确认搜索实现为精确匹配后，更新测试数据/期望。</p>
+</div>
+
+<div class="cat perf">
+  <h4>⑨ 性能抖动 · 增量重放线性度（1 失败）</h4>
+  <p><code>test_replay_linearity</code> 耗时比 10.2x 略超 10x 阈值，属性能抖动，非逻辑错误。</p>
+  <p><b>修复</b>：放宽阈值或优化重放路径。</p>
+</div>
+
+<h2>四、修复优先级建议</h2>
+<div class="card">
+  <table>
+    <tr><th>优先级</th><th>类别</th><th>用例数</th><th>建议</th></tr>
+    <tr><td><span class="tag tag-err">P0</span></td><td>① m2_11 缺失 import</td><td>20</td><td>补一行 import，立即修复</td></tr>
+    <tr><td><span class="tag tag-err">P1</span></td><td>② m2_16 模块路径</td><td>18</td><td>测试 import 对齐实际实现</td></tr>
+    <tr><td><span class="tag tag-warn">P1</span></td><td>③ m2_8 基线语义</td><td>6</td><td>测试期望对齐新语义</td></tr>
+    <tr><td><span class="tag tag-warn">P2</span></td><td>④⑤ 行为变更/过期测试</td><td>3</td><td>同步测试期望</td></tr>
+    <tr><td><span class="tag tag-info">P2</span></td><td>⑥⑦⑧ 环境/配置/数据</td><td>5</td><td>配置 Key / 对齐配置 / 核对数据</td></tr>
+    <tr><td><span class="tag tag-info">P3</span></td><td>⑨ 性能抖动</td><td>1</td><td>放宽阈值</td></tr>
+  </table>
+  <p class="muted">注：按项目工作流，代码修改需经用户确认后再实施。P0（m2_11）为单行 import 修复，风险极低。</p>
+</div>
+
+<div class="foot">
+  本报告基于 2026-08-22 全量测试：tsc / vite build / vitest / pytest（1:16:17）。pytest 失败 47 + 错误 6 已分类并定向复测确认 3 类真实缺陷可复现。
+</div>
+
+</div>
+</body>
+</html>

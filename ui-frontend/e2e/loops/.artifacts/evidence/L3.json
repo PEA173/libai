@@ -1,0 +1,66 @@
+{
+  "id": "L3",
+  "title": "L3 联网关闭环：关掉联网 → 回答明说无法联网 → 无来源 → 落库 → 回读",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "把联网开关切到「关闭」并发问",
+      "ms": 13895
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "请求体里真的带着 web_search=false",
+      "ms": 6
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "这句话与回答都落进 app.db.chat_messages",
+      "ms": 6
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新后回答仍在",
+      "ms": 6247
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/components/ai/ComposerWebSearchToggle.tsx",
+      "line": 43,
+      "why": "webSearchPayload：三态 → true/false/undefined 的映射"
+    },
+    {
+      "file": "ui-frontend/src/api/ai.ts",
+      "line": 610,
+      "why": "流式请求体是否真的带上 web_search=false"
+    },
+    {
+      "file": "backend/app/api/ai.py",
+      "line": 2199,
+      "why": "后端 web_flag 分支：False 应剔除联网工具"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:49673 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:52342 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 2,
+    "contentChunks": 5,
+    "gapsMs": [
+      185,
+      190,
+      180,
+      188,
+      182,
+      184
+    ]
+  }
+}

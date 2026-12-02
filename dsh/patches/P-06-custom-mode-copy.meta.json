@@ -1,0 +1,91 @@
+{
+  "id": "P-06",
+  "order": 60,
+  "task": "T-164",
+  "title": "预设「创造模式」改名「定制模式」（同批清掉界面里的 Cordis / DSH 字样）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "预设模式选择处把内置 Codis 预设叫「创造模式 / Creator mode」，帮助文案里还写着「Cordis 插件」「插件为 DSH 增加能力」。用户的界面口径是「定制模式 / Custom mode」，且界面不得出现内核名与第三方框架名。本补丁只改**文案值**：模式名、引导文案、以及上游自测/端到端里写死旧文案的断言行；模式行为、工具集、能力说明的事实部分（包含什么、怎么生效、权限决定可执行操作）一字不动。键名（guideCordis* / presetCordis*）保留——它们是代码标识符，不进界面，改名会牵动 PresetGuideDialog 与 locales 键联合类型，属于功能语义改动，不在本补丁范围内。",
+  "files": [
+    "packages/client/ui-agent-preset/src/client/guide-locales.ts",
+    "packages/client/ui-agent-preset/src/client/locales.ts",
+    "packages/client/ui-agent-preset/tests/components.client.spec.tsx",
+    "apps/web/tests/agent-preset-selection.e2e.ts",
+    "apps/web/tests/developer-tools-settings.e2e.ts"
+  ],
+  "beforeSha256": {
+    "packages/client/ui-agent-preset/src/client/guide-locales.ts": "631c5399a35288cd9006232ca34c0558d888cc8a6e1519950060bf5817f8d14a",
+    "packages/client/ui-agent-preset/src/client/locales.ts": "e9f6ab2f0aabf8cda2ac4ee638604437f12ebba8e0e981bb5d8495e1873be142",
+    "packages/client/ui-agent-preset/tests/components.client.spec.tsx": "5516e22d81ecd3c2d3d805dfc6c1326331b71570279b30b34ca6db3f97167e94",
+    "apps/web/tests/agent-preset-selection.e2e.ts": "96363a6924d42b1b0d83017fead78fbdd4e3636c13532f3ede95018d9f93ab1f",
+    "apps/web/tests/developer-tools-settings.e2e.ts": "b7bb0294bf69ebc6a766db09002331c30fdcbb3e912ff7bbeb8a2aad4167f388"
+  },
+  "derived": [
+    {
+      "path": "packages/client/ui-agent-preset/lib/client.js",
+      "why": "浏览器侧真正执行的是这个 client 插件包产物；由包内 tsdown 构建再生"
+    },
+    {
+      "path": "packages/client/ui-agent-preset/lib/client.js.map",
+      "why": "同一次构建的 sourcemap"
+    },
+    {
+      "path": "packages/client/ui-agent-preset/lib/index.js",
+      "why": "同一次构建的 node 侧入口"
+    }
+  ],
+  "rebuild": [
+    {
+      "cmd": "node -e \"require('fs').rmSync('packages/client/ui-agent-preset/lib/tsconfig.tsbuildinfo',{force:true})\"",
+      "cwd": ".",
+      "env": {},
+      "timeoutSec": 120,
+      "why": "revert 会把源码按快照还原（mtime 变旧），增量缓存会误判为最新而跳过重编 —— 先删缓存，保证 apply 幂等且产物真的换了"
+    },
+    {
+      "cmd": "node {root}/node_modules/tsdown/dist/run.mjs",
+      "cwd": "packages/client/ui-agent-preset",
+      "env": {
+        "DSH_CLIENT_COMMIT_HASH": "0000000",
+        "DSH_CLIENT_VERSION": "0.2.1-rc.3"
+      },
+      "timeoutSec": 600
+    }
+  ],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/client/ui-agent-preset/src/client/locales.ts",
+      "text": "presetCordisName: '定制模式'"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/client/ui-agent-preset/src/client/locales.ts",
+      "text": "presetCordisName: 'Custom mode'"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/client/ui-agent-preset/lib/client.js",
+      "text": "定制模式"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/client/ui-agent-preset/lib/client.js",
+      "text": "Custom mode"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/client/ui-agent-preset/src/client/guide-locales.ts",
+      "text": "「定制模式」"
+    }
+  ],
+  "impact": {
+    "scope": "Agent 预设：模式选择菜单（hero chip / 设置页预设列表 / 新建任务时的预设选择）、「让 Agent 创建插件」菜单项的说明与不可用提示、预设帮助对话框（模式说明 / 如何使用 / 示例任务）。只影响文案，不影响 preset id、工具集、权限与模式行为。",
+    "userVisible": "「创造模式」→「定制模式」，「Creator mode」→「Custom mode」；「Cordis 插件」→「插件」，「插件为 DSH 增加能力」→「插件为本软件增加能力」，「DSH 插件」→「插件」。",
+    "risk": "client 插件包产物会把本机绝对构建路径写进 lib/client.js（\\0dsh-css:<abs>/src/...），本机重建 ≠ 上游发布字节 —— revert 靠 .snapshots 快照按字节还原（与 P-02 同一处理）。上游 e2e（apps/web/tests/*.e2e.ts）与单测里写死了旧文案，已同批改掉；跑上游全量 e2e 仍需真浏览器环境，本轮只做 tsc + 本仓库验收。"
+  },
+  "invalidation": "上游改这个文件就失效：只要 packages/client/ui-agent-preset/src/client/{locales,guide-locales}.ts 的文案行被上游改写（增删字符、换格式、把 copy 挪进 locale/*.json），--check 会在这两个文件报 hunk 上下文冲突；--status 的上游指纹漂移也会点名它们。判据三条：①「创造模式 / Creator mode」是否仍以**字面量**存在于这两个文件；②模式名是否仍是 presetCordisName 这一个键（若上游改成从 locale JSON 读取，本补丁要重写而不是叠加）；③apps/web/tests 与 packages/client/ui-agent-preset/tests 里是否仍在断言旧文案。任一条不成立即重新生成 hunk。",
+  "revert": "逆序逆向打源码 hunk（逐文件核对 sha256）+ 用 .snapshots 快照按字节还原派生件（lib/client.js、lib/client.js.map、lib/index.js）"
+}

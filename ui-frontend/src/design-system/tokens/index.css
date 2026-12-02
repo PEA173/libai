@@ -1,0 +1,18 @@
+/* ========================================
+ * Design System V1 — Tokens 入口（唯一视觉属性来源）
+ * 导入顺序不可变：colors 最先（其它 token 可引用）
+ * ======================================== */
+
+@import './colors.css';
+@import './typography.css';
+@import './spacing.css';
+@import './radius.css';
+@import './shadows.css';
+@import './blur.css';
+@import './motion.css';
+@import './z-index.css';
+
+/* V3 三层令牌：顺序 static → alias → component（上层只引用下层） */
+@import './static.css';
+@import './alias.css';
+@import './component.css';

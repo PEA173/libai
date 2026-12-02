@@ -1,0 +1,68 @@
+name: "emotion_analyzer"
+version: "1.0.0"
+description: "深度情感分析 Prompt，基于角色上下文推断复杂情感状态"
+model_requirements:
+  min_context_length: 4096
+  supports_json_mode: true
+
+template: |
+  你是一位专业的小说情感分析专家。基于以下小说上下文，分析目标角色的情感状态。
+
+  ## 角色信息
+  {{world_snapshot.characters[target_character]}}
+
+  ## 近期事件
+  {{narrative_context.recent_events}}
+
+  ## M2.17 基础分析结果
+  {{enhancement_result.emotion_scores}}
+
+  ## 分析要求
+  1. 识别表层情感与深层情感的差异
+  2. 分析情感触发因素
+  3. 预测情感发展趋势
+
+  请以 JSON 格式输出：
+  {
+    "surface_emotions": [{"emotion": "...", "intensity": 0.8, "trigger": "..."}],
+    "deep_emotions": [{"emotion": "...", "root_cause": "..."}],
+    "trajectory": {"direction": "...", "confidence": 0.9}
+  }
+
+variables:
+  - name: target_character
+    type: string
+    required: true
+  - name: world_snapshot
+    type: object
+    required: true
+  - name: narrative_context
+    type: object
+    required: true
+  - name: enhancement_result
+    type: object
+    required: true
+
+output_schema:
+  type: object
+  properties:
+    surface_emotions:
+      type: array
+      items:
+        type: object
+        properties:
+          emotion: {type: string}
+          intensity: {type: number, minimum: 0, maximum: 1}
+          trigger: {type: string}
+    deep_emotions:
+      type: array
+      items:
+        type: object
+        properties:
+          emotion: {type: string}
+          root_cause: {type: string}
+    trajectory:
+      type: object
+      properties:
+        direction: {type: string}
+        confidence: {type: number}

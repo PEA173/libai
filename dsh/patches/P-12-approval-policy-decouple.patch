@@ -1,0 +1,21 @@
+diff --git a/packages/bundle/base/cordis.patch.yml b/packages/bundle/base/cordis.patch.yml
+--- a/packages/bundle/base/cordis.patch.yml
++++ b/packages/bundle/base/cordis.patch.yml
+@@ -256,10 +256,16 @@
+       name: '@deepseek-ai/dsh-pwsh-sandbox'
+       disabled: !!js process.platform !== 'win32'
+ 
++    # LZH P-12（T-439 · D1-3）：审批策略可**独立于沙箱档**指定。
++    # 上游把两件事绑在同一个环境变量上（沙箱 danger-full-access ⇒ 审批 never），
++    # 于是"放开沙箱"必然等于"连问都不问"。本体不是这样：它的 auto 档就是
++    # (danger-full-access, ask) —— 见 packages/interaction/permission-presets/src/index.ts:81-92。
++    # 这里保留上游缺省表达式不变，只在 LZH_APPROVAL_POLICY 显式给出 ask/never 时覆盖；
++    # 拼错/未设一律回落到上游那一条（绝不因为写错而变成 never 之外的东西）。
+     - id: approval
+       name: '@deepseek-ai/dsh-user-approval'
+       config:
+-        policy: !!js "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
++        policy: !!js "((process.env.LZH_APPROVAL_POLICY === 'ask' || process.env.LZH_APPROVAL_POLICY === 'never') ? process.env.LZH_APPROVAL_POLICY : ((process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'))"
+ 
+     - id: permission
+       name: '@deepseek-ai/dsh-permission-presets'

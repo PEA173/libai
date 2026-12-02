@@ -1,0 +1,393 @@
+/**
+ * IncubationWorkspace - 作品孵化中心（spec 一/二）
+ *
+ * 长期工作区布局（spec 三）：
+ *   顶部项目栏 → 阶段进度导航 → 三栏（来源资料 | 当前阶段工作区 | AI助手）
+ *   → 作品当前蓝图 → 底部操作栏（上一步 / 保存状态 / 下一步）
+ *
+ * 状态规则：
+ * - 自动保存：唯一 autoSave 实例贯穿全局，所有编辑统一防抖落库；
+ * - 恢复（spec 十三）：按 project.current_stage 打开上次有效位置，
+ *   所有阶段内容 / 来源 / AI 内容 / 蓝图均随项目持久化；
+ * - 入口归一化：未确认来源 → 回来源选择；来源处理中直入 → 提升为工作区。
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { App as AntdApp, Spin, Result, Button, Modal, Input, Alert } from 'antd';
+import { Link } from 'react-router-dom';
+import { useSettingsStore } from '@/stores/useSettingsStore';
+import { useIncubationStore } from '@/stores/useIncubationStore';
+import { projectDisplayName } from '@/components/incubation/projectDelete';
+import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
+import { useIncubationProject } from '@/hooks/useIncubationProject';
+import { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
+import type { AiCheckUiState } from '@/components/incubation/AICheckPanel';
+import { stageState } from '@/constants/incubationStages';
+import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
+import IncubationHeader from '@/components/incubation/IncubationHeader';
+import { PageCrumbBar, ToolbarActions } from '@/components/layout/WorkbenchToolbar';
+import ProjectActionMenu from '@/components/incubation/ProjectActionMenu';
+import IncubationProgress from '@/components/incubation/IncubationProgress';
+import CurrentStageWorkspace from '@/components/incubation/CurrentStageWorkspace';
+import { useIncubationAIAdapter } from './hooks/useIncubationAIAdapter';
+import { IncubationStageActions } from '@/components/incubation/IncubationFooter';
+import { checkIncubationCompleteness } from '@/utils/incubationCheck';
+import SourcePositioningCard, { isPositioningComplete } from '@/components/incubation/SourcePositioningCard';
+import { channelName } from '@/constants/creationLexicon';
+import type { ChannelKey } from '@/constants/creationLexicon';
+// 注意：ProjectBlueprint 是底部蓝图条组件，蓝图数据类型用别名引入避免重名
+import type { ProjectBlueprint as BlueprintData } from '@/types/incubation';
+import { KeepAlive } from 'react-activation';
+import SafeErrorBoundary from '@/components/SafeErrorBoundary';
+
+function IncubationWorkspaceInner() {
+  const { projectId } = useParams<{ projectId: string }>();
+  const navigate = useNavigate();
+  const { project, loading } = useIncubationProject(projectId);
+  const { theme } = useSettingsStore();
+  const isDark = theme === 'dark';
+  const { status, schedule, flushNow, retry } = useAutoSaveIncubation(projectId ?? '');
+  const { message: messageApi } = AntdApp.useApp();
+
+  const renameProject = useIncubationStore((s) => s.renameProject);
+  const duplicateProject = useIncubationStore((s) => s.duplicateProject);
+  const archiveProject = useIncubationStore((s) => s.archiveProject);
+  const deleteProject = useIncubationStore((s) => s.deleteProject);
+  const updateProject = useIncubationStore((s) => s.updateProject);
+  // 阶段 3（合三为一）：注册孵化工作区上下文适配器到唯一统一 AI 助手
+  useIncubationAIAdapter({ project, updateProject });
+  const loadError = useIncubationStore((s) => s.loadError);
+  const loadProjects = useIncubationStore((s) => s.loadProjects);
+  const projectCount = useIncubationStore((s) => s.projects.length);
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  /** 补全过程中的本地草稿（落库异步，界面需即时响应） */
+  const [positionDraft, setPositionDraft] = useState<{
+    story_length?: 'long' | 'short';
+    word_count_tier?: 'under_1w' | '1w_3w' | '3w_8w';
+    channel: ChannelKey | '';
+    category: string;
+  }>(() => ({
+    story_length: project?.blueprint?.story_length || 'long',
+    word_count_tier: project?.blueprint?.word_count_tier || '1w_3w',
+    channel: project?.blueprint?.channel || '',
+    category: project?.blueprint?.category || '',
+  }));
+
+  // 切换孵化项目时重置定位草稿
+  useEffect(() => {
+    setPositionDraft({
+      story_length: project?.blueprint?.story_length || 'long',
+      word_count_tier: project?.blueprint?.word_count_tier || '1w_3w',
+      channel: project?.blueprint?.channel || '',
+      category: project?.blueprint?.category || '',
+    });
+  }, [
+    project?.project_id,
+    project?.blueprint?.story_length,
+    project?.blueprint?.word_count_tier,
+    project?.blueprint?.channel,
+    project?.blueprint?.category,
+  ]);
+
+  /**
+   * 孵化定位（频道+分类）是工作区的前置条件：缺失时阻断，先补全。
+   * 旧项目（创建于前置条件上线之前）在此强制补全，保证后续
+   * AI 锚点 / 抽卡 / 扫榜 / 质量检查都有明确的市场定位基准。
+   */
+  const positioningMissing =
+    Boolean(project) &&
+    !isPositioningComplete(project?.blueprint) &&
+    !isPositioningComplete(positionDraft);
+  /* 嵌入式 AI 面板让位安全阀：定位缺失分支不挂载 AICopilotPanel，若用户之前开了面板，
+     embeddedOpen 残留会让壳体让位却没有面板（右侧大片空白）——此处强制收起。
+     组件卸载同样复位，避免跨页残留（进页面默认收起，由悬浮按钮展开）。 */
+  const setEmbeddedOpen = useGlobalAIAssistantStore((s) => s.setEmbeddedOpen);
+  useEffect(() => {
+    if (positioningMissing) setEmbeddedOpen(false);
+  }, [positioningMissing, setEmbeddedOpen]);
+  useEffect(() => () => setEmbeddedOpen(false), [setEmbeddedOpen]);
+  const handlePositioningChange = async (patch: {
+    story_length?: 'long' | 'short';
+    word_count_tier?: 'under_1w' | '1w_3w' | '3w_8w';
+    channel: ChannelKey | '';
+    category: string;
+  }) => {
+    if (!project) return;
+    const nextLength = patch.story_length || 'long';
+    const nextTier = nextLength === 'short' ? (patch.word_count_tier || '1w_3w') : undefined;
+    setPositionDraft({ ...patch, story_length: nextLength, word_count_tier: nextTier });
+    await updateProject(project.project_id, {
+      // 只提交定位键：spread 整份蓝图会在同一防抖窗口里盖掉别的面板刚写入的字段
+      blueprint: {
+        story_length: nextLength,
+        word_count_tier: nextTier,
+        channel: patch.channel,
+        category: patch.category,
+        genre:
+          patch.channel && patch.category
+            ? (nextLength === 'short'
+                ? `短篇-${patch.category}`
+                : `${channelName(patch.channel as ChannelKey)}-${patch.category}`)
+            : '',
+      },
+    });
+  };
+
+  /** 入口归一化：来源与定位在左侧面板内直接管理（来源选择页已删除），工作区始终可停留 */
+  useEffect(() => {
+    if (loading || !project) return;
+    if (project.current_step !== 'workspace' && project.current_step !== 'incubation_complete') {
+      schedule({ current_step: 'workspace', status: 'in_progress' }, { flush: true });
+    }
+  }, [loading, project, navigate, schedule]);
+
+  /** 切换阶段：先保存当前编辑，再记录新位置；未开始阶段自动转为进行中 */
+  const handleNavigate = useCallback(
+    (stage: IncubationStageKey) => {
+      if (!project) return;
+      const targetStage: IncubationStageKey =
+        stage === 'category' ? 'source' : stage === 'intro' ? 'title' : stage;
+      const patch: Partial<IncubationProject> = { current_stage: targetStage };
+      if (stageState(project.stage_progress, targetStage) === 'not_started') {
+        patch.stage_progress = { ...project.stage_progress, [targetStage]: 'in_progress' };
+      }
+      schedule(patch, { flush: true });
+    },
+    [project, schedule]
+  );
+
+  /** 「孵化完成」阶段：标记完成 → 先过质量门（机械检查 + AI 检查），阻断则不执行 */
+  const checkReport = useMemo(
+    () => (project ? checkIncubationCompleteness(project) : null),
+    [project]
+  );
+
+  /** AI 质量检查状态（Phase 7：机械 + AI + 用户确认 = 完成孵化；AI 未执行/不可用不阻断） */
+  const [aiCheckState, setAiCheckState] = useState<AiCheckUiState>('idle');
+  useEffect(() => {
+    setAiCheckState('idle');
+  }, [project?.project_id]);
+  const aiBlocked = aiCheckState === 'failed';
+  const canComplete = Boolean(checkReport?.passed && !aiBlocked);
+
+  const handleMarkComplete = useCallback(() => {
+    if (!project) return;
+    // 总成级置换：移除阻断拦截，作者可随时标记孵化完成
+    if ((checkReport && !checkReport.passed) || aiBlocked) {
+      messageApi.info('已携带当前设定直接标记孵化完成');
+    }
+    schedule(
+      {
+        stage_progress: { ...project.stage_progress, complete: 'completed' },
+        status: 'completed_pending',
+        current_step: 'incubation_complete',
+      },
+      { flush: true }
+    );
+    messageApi.success('孵化完成！可在书架中打开孵化结果继续完善');
+  }, [project, checkReport, aiBlocked, schedule, messageApi]);
+
+  const handleRename = useCallback(() => {
+    setRenameDraft(project?.project_name ?? '');
+    setRenameOpen(true);
+  }, [project]);
+
+  const confirmRename = useCallback(async () => {
+    if (project && renameDraft.trim()) {
+      await renameProject(project.project_id, renameDraft.trim());
+      messageApi.success('项目已重命名');
+    }
+    setRenameOpen(false);
+  }, [project, renameDraft, renameProject, messageApi]);
+
+  const handleDuplicate = useCallback(async () => {
+    if (!project) return;
+    const copy = await duplicateProject(project.project_id);
+    if (copy) messageApi.success(`已复制为「${projectDisplayName(copy)}」`);
+  }, [project, duplicateProject, messageApi]);
+
+  const handleToggleArchive = useCallback(async () => {
+    if (!project) return;
+    await archiveProject(project.project_id, !project.archived);
+    messageApi.success(project.archived ? '已取消归档' : '已归档');
+  }, [project, archiveProject, messageApi]);
+
+  const handleDelete = useCallback(async () => {
+    if (!project) return;
+    await deleteProject(project.project_id);
+    messageApi.success(`已删除孵化项目「${projectDisplayName(project)}」`);
+    navigate('/');
+  }, [project, deleteProject, messageApi, navigate]);
+
+  // 同上：加载态也不该按视口算高度，否则它自己就把内容区撑高、壳开始滚
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
+
+  if (!project) {
+    // 三种情况分开说清楚：读取失败（可重试）/ 库为空（数据可能被浏览器清除）/ 库里有数据但没有这个项目
+    const notFoundTitle = loadError
+      ? '孵化项目读取失败'
+      : projectCount === 0
+        ? '本地项目库为空'
+        : '孵化项目不存在';
+    const notFoundSub = loadError
+      ? `${loadError}（本次加载到 ${projectCount} 个项目）。多为浏览器回收了本地数据库连接，点击重试即可恢复。`
+      : projectCount === 0
+        ? '本地数据库中没有读到任何孵化项目——数据可能已被浏览器清除，请勿清理浏览器站点数据，并到书架页确认'
+        : `本地库中有 ${projectCount} 个项目，但没有当前这个（可能已被删除），请返回书架确认`;
+    return (
+      <div style={{ maxWidth: 720, margin: '0 auto', padding: '48px 16px' }}>
+        <Result
+          status="404"
+          title={notFoundTitle}
+          subTitle={notFoundSub}
+          extra={
+            <>
+              {loadError && (
+                <Button type="primary" onClick={() => loadProjects()}>
+                  重试读取
+                </Button>
+              )}
+              <Link to="/">
+                <Button>返回书架</Button>
+              </Link>
+            </>
+          }
+        />
+      </div>
+    );
+  }
+
+  return (
+    <KeepAlive id={`incubation-${project.project_id}`} when saveScrollPosition>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        // 高度交给壳的内容区给：这里原来写死 calc(100vh - 88px)（顶栏56 + 底栏32），
+        // 壳的尺寸一改（顶栏 35 + 标签行 32 + 面包屑行 32 + 底栏 32 = 131）它就高出 43px，
+        // 于是壳的 main 自己滚起来 → 整页上下滚，而不是只有中间栏滚。
+        // 页面不该知道壳的几何；100% 就是"占满内容区，不多不少"。
+        height: '100%',
+        background: 'var(--ds-canvas)',
+        overflow: 'hidden',
+      }}
+    >
+      {/* 这条 32px 行分两端（与书架页同一套壳语义）：
+          左 = 身份段（返回 / 书名 / 频道·分类 / 状态），桥进面包屑文字那段；
+          右 = 动作段，走壳的右侧工具槽 .ds-toolbar-host。
+          以前两段都塞在左组里：左组是内容宽（实测 968/1128），
+          所以 rightSlot 上的 marginLeft:auto 只在 968 内部生效，
+          动作簇停在 x=427、右端空着 148px 却全挤在左边——这就是"看着难受"的根因。 */}
+      <PageCrumbBar>
+        <IncubationHeader project={project} isDark={isDark} />
+      </PageCrumbBar>
+      <ToolbarActions>
+        <IncubationStageActions project={project} isDark={isDark} autoSave={{ status, schedule, flushNow, retry }} onNavigate={handleNavigate} onMarkComplete={handleMarkComplete} canComplete={canComplete} report={checkReport} />
+        <ProjectActionMenu
+          project={project}
+          isDark={isDark}
+          onResume={() => {
+            /* 顶栏 ⋯ 中的「继续孵化」仅保留在卡片菜单；顶栏操作由按钮承担 */
+          }}
+          onOpenNovel={() => project.linked_novel_id && navigate(`/chapters/${project.linked_novel_id}`)}
+          onViewMaterial={() => {
+            /* 已在孵化资料视图中 */
+          }}
+          onRename={handleRename}
+          onDuplicate={handleDuplicate}
+          onToggleArchive={handleToggleArchive}
+          onDelete={handleDelete}
+        />
+      </ToolbarActions>
+      <IncubationProgress
+        project={project}
+        isDark={isDark}
+        currentStage={project.current_stage}
+        onSelect={handleNavigate}
+      />
+      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+        {/* 孵化定位缺失（旧项目）：阻断工作区，先补全频道与分类 */}
+        {positioningMissing ? (
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              overflowY: 'auto',
+              padding: '28px 24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            <SourcePositioningCard
+              isDark={isDark}
+              blueprint={
+                {
+                  ...(project.blueprint || {}),
+                  story_length: positionDraft.story_length,
+                  word_count_tier: positionDraft.word_count_tier,
+                  channel: positionDraft.channel,
+                  category: positionDraft.category,
+                } as BlueprintData
+              }
+              onChange={handlePositioningChange}
+              showValidation
+            />
+            <Alert
+              type="info"
+              showIcon
+              style={{ borderRadius: 10 }}
+              description="工作区的灵感卡、AI 选题、扫榜与质量检查都以此频道与分类为基准，因此必须先完成定位。设定后立即进入工作区。"
+            />
+          </div>
+        ) : (
+          <CurrentStageWorkspace
+            project={project}
+            isDark={isDark}
+            autoSave={{ status, schedule, flushNow, retry }}
+            onGotoStage={handleNavigate}
+            onAiCheckChange={setAiCheckState}
+            canComplete={canComplete}
+            aiBlocked={aiBlocked}
+          />
+        )}
+      </div>
+
+      <Modal
+        title="重命名孵化项目"
+        open={renameOpen}
+        onOk={confirmRename}
+        onCancel={() => setRenameOpen(false)}
+        okText="保存"
+        cancelText="取消"
+        destroyOnClose
+      >
+        <Input
+          value={renameDraft}
+          onChange={(e) => setRenameDraft(e.target.value)}
+          placeholder="输入新的项目名称"
+          maxLength={40}
+          onPressEnter={confirmRename}
+        />
+      </Modal>
+    </div>
+    </KeepAlive>
+  );
+}
+
+export default function IncubationWorkspace() {
+  return (
+    <SafeErrorBoundary title="作品孵化中心工作区保护">
+      <IncubationWorkspaceInner />
+    </SafeErrorBoundary>
+  );
+}

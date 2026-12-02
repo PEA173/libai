@@ -1,0 +1,84 @@
+{
+  "id": "P-14",
+  "order": 140,
+  "task": "T-466",
+  "title": "内核实 --json 投影转发 deliverables/presented（产物投递真事件）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "上游 `present` 工具（K:packages/deliverables/tool-present/src/index.ts:39-108）把自己登记成果物的结果写进 Session 日志：session.append('deliverables/presented', {turn, callId, files})，files 是逐条 fs.stat 通过的文件清单。但 --json 投影器（packages/bundle/headless/src/json-stream.ts#onSessionEvent）的 switch 只投影 turn/step/assistant/tool 这几类，其余走 default 直接 return ⇒ 任何 --json 消费端都拿不到这条记录，界面于是永远不知道本轮产出了哪些文件（tool_result 里只有渲染出来的 'Presented <path>' 一行文本，没有结构化 files）。本补丁只做一件事：在投影器的 default 分支识别 event.type === 'deliverables/presented'，投影成一条 {type:'presented', turn, callId, files} 事件。不做别的：不改 Session 日志语义、不改 present 工具本身、不改 assistant/tool 既有投影。为什么放 default 而不是独立 case：deliverables/presented 的 SessionEventMap 增强只挂在使用它的包里（packages/deliverables/tool-present/src/types.ts:12-16），headless 包不依赖它，独立 case 在类型上不可比（TS2678）。",
+  "files": [
+    "packages/bundle/headless/src/json-stream.ts",
+    "packages/bundle/headless/lib/types/json-stream.js",
+    "packages/bundle/headless/lib/json-stream-BA-F3lfb.js"
+  ],
+  "beforeSha256": {
+    "packages/bundle/headless/src/json-stream.ts": "ab4adf9b5268a7c0906c09b25c6483ca154b2394022a22416777cff6af00adf3",
+    "packages/bundle/headless/lib/types/json-stream.js": "9a681cd809db3a24d09a683e22beced11bb56c187dac8ed1d90eeeee5a8859dd",
+    "packages/bundle/headless/lib/json-stream-BA-F3lfb.js": "8e792f3f915aca6c61b8eb01afb9f57b22cd68258f03b4c51b136f582bc006b0"
+  },
+  "afterSha256": {
+    "packages/bundle/headless/src/json-stream.ts": "4e66c4837702d83fe8b64896ab1219953a93b5d7d08b95cf39af4983d63f44c3",
+    "packages/bundle/headless/lib/types/json-stream.js": "8e30f018f4cd9b1b51131504135658ae5cc4d21cf2bcf84a6aa2fbcbf74874ea",
+    "packages/bundle/headless/lib/json-stream-BA-F3lfb.js": "61eb71339aca078a987f2a55a6813ea8d696d466160256949e9e8216da7e7dca"
+  },
+  "derived": [
+    {
+      "path": "packages/bundle/headless/lib/types/json-stream.js",
+      "why": "tsc 产出的中间层（bundler 的输入），与 src 逐行对应；直接写字面量，与 P-07/P-08/P-09 同法，不重建"
+    },
+    {
+      "path": "packages/bundle/headless/lib/json-stream-BA-F3lfb.js",
+      "why": "运行时真正被加载的产物：apps/cli/lib/bin.js → @deepseek-ai/dsh-headless 的 main=lib/index.js，index.js 再 import 这个分块；分块名含构建哈希，重建会改名并重写 index.js 的 import，故就地写字面量"
+    }
+  ],
+  "rebuild": [],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/src/json-stream.ts",
+      "text": "deliverables/presented"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/src/json-stream.ts",
+      "text": "type: 'presented'"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/lib/types/json-stream.js",
+      "text": "deliverables/presented"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/lib/json-stream-BA-F3lfb.js",
+      "text": "deliverables/presented"
+    },
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/types/json-stream.js"
+    },
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/json-stream-BA-F3lfb.js"
+    },
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/index.js"
+    }
+  ],
+  "impact": {
+    "scope": "只动 --json 投影器的 onSessionEvent 一个 switch 的 default 分支。不新增订阅、不改既有事件形状、不改 Session 持久日志、不动任何工具/门禁路径。一次性（非 --json）模式不受影响。",
+    "userVisible": "AI 面板「成果画布」从永远的「暂无生成的成果物」变成真有内容：模型把生成的文件登记为成果物时，画布里出现该文件的条目（文件名、描述、来源路径）。",
+    "risk": "1) 未挂 tool-present 的 profile 永远不会产生这条事件（default 分支的 if 为假），行为与打补丁前逐字节一致。2) 认不得 presented 的旧消费端按未知类型处理（梨侧 dsh_bridge 映射成 other，前端折叠成「其它」），不崩、不改既有帧。3) 事件里带的是**绝对路径**：包含用户机器上的目录名，属内部证据，进画布前只用于打开/展示，不写进聊天正文。"
+  },
+  "invalidation": "上游若改这三处结构，--check 会报 hunk 上下文冲突：① packages/bundle/headless/src/json-stream.ts 的 onSessionEvent switch 尾部（case 'tool/result' 之后、default 之前/本身）；② present 工具 append 的事件名与载荷（packages/deliverables/tool-present/src/index.ts:105 的 session.append('deliverables/presented', {turn, callId, files}) 与 types.ts:12-16 的形状）。判据只有一条：**present 工具成功时是否仍 append 一条带 turn/callId/files 的 session 事件，且 --json 投影器是否仍只投影白名单几类**。若上游把这条记录挪进 tool_result 的结构化载荷，本补丁应撤销并改读 tool_result。",
+  "notes": [
+    "投影类型名就叫 presented（与内核 --json 其它事件同一命名风格），帧形状 {type, turn, callId, files}；后端 dsh_bridge.parse_dsh_event 再归一化成 SSE 的 presented（tool_call_id/files）。",
+    "写在 default 分支而不是独立 case：deliverables/presented 的 SessionEventMap 增强只挂在 packages/deliverables/tool-present/src/types.ts，headless 包不依赖它，独立 case 撞 TS2678。",
+    "与 P-09 的位置关系：P-09 的三个 hunk 是整文件替换（@@ -1,332 +1,419 @@），P-14 落在同一文件的 default 分支里 ⇒ 打过 P-14 之后，P-09 的 --status 会显示 冲突/部分、派生件 已漂移。这是状态噪声，不是冲突：重新从上游字节按 order 应用时，P-09 先落（整文件），P-14 的上下文正是 P-09/P-10 之后那一份，可以正常命中（--check 对 P-14 报 3/3 已就位）。",
+    "派生件两行显示 未知：与 P-07/P-08 同法（就地在 bundler 产物上写字面量，不走 rebuild），引擎没有 derivedAfter 记录可对；实测两份产物都含本次改动且 node --check 通过，隔离实例真机也已产出 presented 帧。",
+    "撤销方式：把三个文件的 default 分支各改回 'default: return' 的原形态，再删掉本补丁与其 meta；后端 dsh_bridge / ai.py 的 presented 分支对未知事件无副作用（不再有该类型事件进来 ⇒ 画布自然回到空态）。"
+  ]
+}

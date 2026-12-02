@@ -1,0 +1,19 @@
+{
+  "name": "dsh-profile-lzh-ui",
+  "private": true,
+  "dependencies": {
+    "@kyf-eng/dsh-threads": "0.1.0-rc.8",
+    "@lzh/lzh-plugin": "file:__REPO__/dsh/lzh-plugin"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@kyf-eng/dsh-threads",
+        "@deepseek-ai/dsh-experimental-session-search",
+        "@deepseek-ai/dsh-experimental-tool-worktree"
+      ]
+    }
+  }
+}

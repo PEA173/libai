@@ -1,0 +1,1432 @@
+diff --git a/packages/bundle/headless/src/startup.ts b/packages/bundle/headless/src/startup.ts
+--- a/packages/bundle/headless/src/startup.ts
++++ b/packages/bundle/headless/src/startup.ts
+@@ -1,121 +1,125 @@
+ /**
+  * The one-shot app's command-line provider: it parses the task positional,
+  * `--session-id`, `--json`, and `--help`, then publishes
+  * {@link HEADLESS_STARTUP_SERVICE}. The runner is an ordinary consumer whose
+  * lazy config waits for that service.
+  * @module @deepseek-ai/dsh-headless/startup
+  */
+ 
+ import { Command, CommanderError } from 'commander'
+ import type { Context } from '@deepseek-ai/cordis'
+ import { parseCmdline } from '@deepseek-ai/dsh-cmdline'
+ import { boundJsonLine } from './json-stream.ts'
+ import { internals } from './startup-internals.ts'
+ 
+ /** Stable Cordis plugin name. */
+ export const name = 'headless-startup'
+ 
+ /** Services required before the task can be resolved. */
+ export const inject = ['cmdlineArgs']
+ 
+ /** Service provided by this plugin and injected by the one-shot runner. */
+ export const HEADLESS_STARTUP_SERVICE = 'headlessStartup'
+ 
+ /** What the runner row reads from {@link HEADLESS_STARTUP_SERVICE}. */
+ export interface HeadlessStartupValues {
+   /** The task text this invocation asked for; absent when the runner reads stdin. */
+   task: string | undefined
+   /** Exact Session identity to adopt; absent for a fresh random identity. */
+   sessionId: string | undefined
+   /** Whether stdout carries the machine-readable event stream instead of final text. */
+   json: boolean
++  /** LZH P-10: whether the runner stays resident and serves many turns on stdin from one mounted process. */
++  resident: boolean
+ }
+ 
+ /**
+  * This app's command: the task positional, its options, and its help text.
+  * @returns a fresh program, so one process can parse more than once (tests).
+  */
+ function headlessCommand(): Command {
+   return new Command()
+     .name('dsh --profile headless')
+     .description('Answer one task and exit; the answer goes to stdout and diagnostics to stderr.')
+     .helpOption('-h, --help', 'show this help')
+     .option('--json', 'write newline-delimited run events to stdout instead of the final message')
+     .option('--session-id <id>', 'adopt the persisted Session with this id; an unknown id is an error')
++    .option('--resident', 'LZH P-10: serve many turns on stdin from one mounted process instead of answering one task and exiting')
+     .argument('[task...]', 'the task text; multiple words are joined by spaces, and `-` reads stdin')
+     .addHelpText('after', `
+ Examples:
+   dsh --profile headless "run the tests"          answer one task and exit
+   echo "run the tests" | dsh --profile headless   read the task from stdin
+   dsh --profile headless --json "run the tests"   emit machine-readable run events
+   dsh --profile headless --session-id session-… "continue"   resume an existing Session
+ `)
+ }
+ 
+ /**
+  * Whether the raw invocation asks for the machine-readable stream. The scan
+  * stops at `--` and skips a `--session-id` value, so a literal `--json` used as
+  * an option value or a positional never installs the JSON error override.
+  * @param argv - the invocation's raw arguments.
+  * @returns whether `--json` is a real flag of this invocation.
+  */
+ function jsonRequested(argv: readonly string[]): boolean {
+   for (let index = 0; index < argv.length; index += 1) {
+     const argument = argv[index]
+     if (argument === '--') return false
+     if (argument === '--json') return true
+     if (argument === '--session-id') index += 1
+   }
+   return false
+ }
+ 
+ /**
+  * Parse and provide the one-shot task as an ordinary Cordis service. The
+  * command's action publishes the task; a missing task on an interactive stdin
+  * is a usage error, so on rejection (and on `--help`) nothing is provided.
+  * @param ctx - plugin context carrying the command line.
+  */
+ export function apply(ctx: Context): void {
+   const program = headlessCommand()
+   // The raw snapshot decides the JSON contract: Commander rejects a grammar
+   // error (an unknown option, a missing option value) before the action runs,
+   // and such a rejection still owes a --json caller the error event.
+   if (jsonRequested(ctx.get('cmdlineArgs')?.get() ?? [])) {
+     program.error = (message: string, errorOptions?: Parameters<Command['error']>[1]): never => {
+       // The event message matches the runner's runtime errors, which carry no
+       // commander `error: ` prefix.
+       const payload = boundJsonLine({ type: 'error', message: message.replace(/^error: /, '') })
+       internals.stdout.write(`${payload}\n`)
+       // The JSON contract keeps stderr to `dsh:` diagnostics, so commander's
+       // own print of this message must not run; throwing the same control-flow
+       // error still leaves through the launcher's exit path.
+       throw new CommanderError(1, errorOptions?.code ?? 'commander.error', message)
+     }
+   }
+   program.action(() => {
+     if (program.args.length > 1 && program.args.includes('-')) {
+       program.error('error: `-` must be the only task argument')
+     }
+     const joined = program.args.join(' ')
+     if (program.args.length > 0 && joined.trim() === '') {
+       program.error('error: a task is required, for example: dsh --profile headless "run the tests"')
+     }
+     const task = program.args.length === 0 ? undefined : joined
+     if (task === undefined && internals.stdinIsTty()) {
+       program.error('error: a task is required, for example: dsh --profile headless "run the tests"')
+     }
+-    const options = program.opts<{ json?: boolean; sessionId?: string }>()
++    const options = program.opts<{ json?: boolean; sessionId?: string; resident?: boolean }>()
+     // A SessionId is opaque, so whitespace is part of the identity: validate
+     // emptiness on the trimmed value but hand the runner the exact string.
+     const sessionId = options.sessionId
+     if (sessionId !== undefined && sessionId.trim() === '') {
+       program.error('error: --session-id requires a non-empty session id')
+     }
+     ctx.provide(HEADLESS_STARTUP_SERVICE, {
+       task,
+       sessionId,
+       json: options.json === true,
++      resident: options.resident === true,
+     } satisfies HeadlessStartupValues)
+   })
+   parseCmdline(ctx, program)
+ }
+diff --git a/packages/bundle/headless/src/index.ts b/packages/bundle/headless/src/index.ts
+--- a/packages/bundle/headless/src/index.ts
++++ b/packages/bundle/headless/src/index.ts
+@@ -1,420 +1,606 @@
+ /**
+  * @deepseek-ai/dsh-headless — one-shot direct Agent driver. The bundle patch
+  * rides over dsh-base without Host, HTTP, or browser plugins; this runner
+  * creates one Agent through the core registry (or adopts the exact Session a
+  * `--session-id` names), drives the task to quiescence, streams provider
+  * reasoning to stderr, flushes its Session, prints the final assistant text to
+  * stdout, and exits. With `--json` it projects the run as newline-delimited
+  * events instead of the final text.
+  *
+  * @module @deepseek-ai/dsh-headless
+  */
+ 
+ import { randomUUID } from 'node:crypto'
+ import type { Context } from '@deepseek-ai/cordis'
+ import z from '@deepseek-ai/schemastery'
+ import { brandString } from '@deepseek-ai/dsh-brand'
+ import { installModelSelection } from '@deepseek-ai/dsh-agent'
+ import type { Agent, ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+ import type {} from '@deepseek-ai/dsh-agent-default-model'
+ import type {} from '@deepseek-ai/dsh-fs'
+ import { createUserMessage } from '@deepseek-ai/dsh-llm'
+ import { assertNever } from '@deepseek-ai/dsh-util-values'
+ import { SessionSeq } from '@deepseek-ai/dsh-session'
+ import type { Session, SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+ import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
+ // Empty type imports carry the loader Context merge for the settlement await,
+ // the cmdline Context merge for the appExit host value, and the sessionQuery
+ // Context merge for exact Session adoption.
+ import type {} from '@deepseek-ai/cordis-plugin-loader'
+ import type {} from '@deepseek-ai/dsh-cmdline'
+ import type {} from '@deepseek-ai/dsh-session-query'
+ import type {} from '@deepseek-ai/dsh-subagent'
+ import { internals } from './runner-internals.ts'
+ import { projectJsonRun, boundJsonLine } from './json-stream.ts'
+ 
+ /** Stable Cordis plugin name. */
+ export const name = 'headless-runner'
+ 
+ /** Core services required before the one-shot turn can start. */
+ export const inject = ['agentDefaultModel', 'agents', 'sessions']
+ 
+ /** Plugin config: the task and run options resolved from this app's injected provider service. */
+ export interface Config {
+   /** The prompt text for the single run; absent when the task arrives on stdin. */
+   task?: string
+   /** Exact Session identity to adopt; absent for a fresh random identity. An id with no stored Session fails. */
+   sessionId?: string
+   /** Whether stdout carries the machine-readable event stream instead of final text. */
+   json?: boolean
++  /** LZH P-10: stay resident and serve one turn per stdin line instead of one task per process. */
++  resident?: boolean
+ }
+ 
+ export const Config: z<Config> = z.object({
+   task: z.string(),
+   sessionId: z.string(),
+   json: z.boolean(),
++  resident: z.boolean(),
+ })
+ 
+ /** Outcome of one owned run interval. */
+ interface RunOutcome {
+   text: string
+   reason: SessionEvent<'turn/end'>['data']['reason'] | undefined
+ }
+ 
+ /** Process-facing effects of one run: output streams plus the launcher's bounded exit request. */
+ interface HeadlessIo {
+   stdout: { write(chunk: string): unknown }
+   stderr: { write(chunk: string): unknown }
+   /** Request process exit with `code` after the tree disposes. */
+   exit(code: number): void
+ }
+ 
+ /** Aggregate the last assistant text and turn outcome in one owned interval. */
+ function summarize(session: Session, firstSeq: SessionLogOffset): RunOutcome {
+   let started = false
+   let text = ''
+   let reason: SessionEvent<'turn/end'>['data']['reason'] | undefined
+   const length = session.seq
+   for (let seq = firstSeq; seq < length; seq++) {
+     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+     const event = session.eventAt(SessionSeq(seq))
+     if (event === undefined) {
+       throw new Error(`headless summary cannot read seq ${String(seq)} below captured length ${String(length)}`)
+     }
+     if (event.type === 'turn/start') {
+       started = true
+       continue
+     }
+     if (!started) continue
+     if (event.type === 'assistant/message') {
+       const joined = event.data.message.content
+         .filter(block => block.type === 'text')
+         .map(block => block.text)
+         .join('')
+       if (joined !== '') text = joined
+     }
+     if (event.type === 'turn/end') reason = event.data.reason
+   }
+   return { text, reason }
+ }
+ 
+ /**
+  * Project provider-reported reasoning from one owned run to stderr as it is
+  * streamed, while keeping final outcome derivation on the durable log.
+  * @param ctx - plugin context carrying the live Assistant frame feed.
+  * @param agent - the exact Agent whose reasoning belongs to this invocation.
+  * @param stderr - progress output sink.
+  * @returns a disposer that also terminates an unterminated reasoning line.
+  */
+ function streamReasoning(
+   ctx: Context,
+   agent: Agent,
+   stderr: HeadlessIo['stderr'],
+ ): () => void {
+   let open = false
+   let endsWithNewline = true
+   const close = (): void => {
+     if (!open) return
+     if (!endsWithNewline) stderr.write('\n')
+     open = false
+     endsWithNewline = true
+   }
+   const dispose = ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+     if (subject !== agent) return
+     if (frame.type === 'start') {
+       close()
+       return
+     }
+     if (frame.type === 'end') {
+       close()
+       return
+     }
+     const chunk = frame.chunk
+     switch (chunk.type) {
+       case 'reasoning-delta':
+         if (chunk.text === '') return
+         if (!open) {
+           stderr.write('dsh: reasoning:\n')
+           open = true
+         }
+         stderr.write(chunk.text)
+         endsWithNewline = chunk.text.endsWith('\n')
+         return
+       case 'block-start':
+         if (chunk.blockType !== 'reasoning') close()
+         return
+       case 'block-end':
+         if (chunk.block.type !== 'reasoning') close()
+         return
+       case 'usage':
+         return
+       case 'text-delta':
+       case 'tool-call-delta':
+       case 'finish':
+         close()
+         return
+       /* v8 ignore next -- closed-union exhaustiveness guard */
+       default:
+         return assertNever(chunk, 'headless reasoning stream')
+     }
+   })
+   return () => {
+     dispose()
+     close()
+   }
+ }
+ 
+ /** The Session facts that decide whether the runner may drive it directly. */
+ interface AdoptableHeader {
+   cwd?: string | undefined
+   origin?: 'subagent' | undefined
+   parentSession?: SessionId | undefined
+   agentPreset?: string | undefined
+ }
+ 
+ /** Iterate a live Session's durable events in order. */
+ function* liveEvents(session: Session): Generator<SessionEvent> {
+   const length = session.seq
+   for (let seq = 0; seq < length; seq++) {
+     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+     const event = session.eventAt(SessionSeq(seq))
+     if (event === undefined) {
+       throw new Error(`headless adoption cannot read seq ${String(seq)} below captured length ${String(length)}`)
+     }
+     yield event
+   }
+ }
+ 
+ /**
+  * The preset a Session currently runs under: its creation header advanced by
+  * the last `agent-preset/selected` event. The header is only a creation fact;
+  * the presets plugin reconstructs a session's composition from the projection.
+  */
+ function currentPreset(header: AdoptableHeader, events: Iterable<SessionEvent>, sessionId: SessionId): string | undefined {
+   let preset = header.agentPreset
+   for (const event of events) {
+     // Owned by dsh-agent-preset-registry, which this bundle does not compose, so the
+     // event is read structurally rather than through its module augmentation.
+     const candidate = event as unknown as { type: string; data?: { agentPreset?: unknown } }
+     if (candidate.type !== 'agent-preset/selected') continue
+     const selected = candidate.data?.agentPreset
+     // A corrupt record must not read as "no preset": that would let the run
+     // continue under this bundle's composition instead of the recorded one.
+     if (typeof selected !== 'string' || selected === '') {
+       throw new Error(`session "${sessionId}" records a malformed agent-preset/selected event and cannot be adopted`)
+     }
+     preset = selected
+   }
+   return preset
+ }
+ 
+ /** Reject a Session the one-shot runner must not adopt. */
+ function assertAdoptable(header: AdoptableHeader, events: Iterable<SessionEvent>, sessionId: SessionId, cwd: string): void {
+   const preset = currentPreset(header, events, sessionId)
+   if (preset !== undefined) {
+     // This bundle composes no preset roster, so resuming the session here would
+     // silently run it under the headless tools and prompts instead of the
+     // composition its log records.
+     throw new Error(
+       `session "${sessionId}" runs under agent preset "${preset}", which the one-shot runner does not compose`,
+     )
+   }
+   if (header.origin === 'subagent' || header.parentSession !== undefined) {
+     throw new Error(`session "${sessionId}" is a subagent or forked session and cannot be driven directly`)
+   }
+   if (header.cwd === undefined) {
+     throw new Error(`session "${sessionId}" recorded no working directory, so it cannot be adopted`)
+   }
+   if (header.cwd !== cwd) {
+     throw new Error(`session "${sessionId}" was recorded in "${header.cwd}", not "${cwd}"`)
+   }
+ }
+ 
+ /**
+  * Resolve the Agent for one run: adopt the persisted Session with the requested
+  * id. The identity must already exist, and no Agent may be live under it; a
+  * first round omits the option instead, so a typo cannot pass as a brand-new
+  * conversation.
+  * @param ctx - plugin context carrying the Session query service.
+  * @param agents - the core Agent registry.
+  * @param sessionId - exact Session identity to adopt.
+  * @param agentOptions - provider/model pair for this run.
+  * @param setup - per-Agent scope setup installing the model selection.
+  * @param cwd - working directory resolved in the mounted filesystem.
+  * @returns the resumed Agent.
+  */
+ async function resolveAgent(
+   ctx: Context,
+   agents: Context['agents'],
+   sessionId: SessionId,
+   agentOptions: { provider: string; model: string },
+   setup: (agentCtx: Context) => void,
+   cwd: string,
+ ): Promise<Agent> {
+   // Resuming promises the caller a log a later process can continue. Without a
+   // durable log the run would succeed, print the id, and still lose the whole
+   // history at exit, so a miscomposed profile fails loud before the resume.
+   if (ctx.get('sessionPersistence') === undefined) {
+     throw new Error('headless --session-id requires the sessionPersistence service; the Session would not survive this process')
+   }
+   // A later process holds no live Agent and has to find the id through the
+   // query service, so every --session-id run requires it.
+   const query = ctx.get('sessionQuery')
+   if (query === undefined) {
+     throw new Error('headless --session-id requires the sessionQuery service; dsh-base provides it')
+   }
+   const live = agents.get(sessionId)
+   if (live !== undefined) {
+     // A live Agent already has an owner that may still drive it, and `whenIdle`
+     // is not a single-message signal: folding its next interval into this run
+     // would mix that owner's events — even its final answer — into the stream.
+     // The runner cannot claim an exclusive interval over an Agent it did not
+     // create, so it refuses the identity; the adoptability rules run first so a
+     // real mismatch is named instead of the generic refusal.
+     assertAdoptable(live.session.header, liveEvents(live.session), sessionId, cwd)
+     throw new Error(`session "${sessionId}" is live in this process, so the one-shot runner cannot own an exclusive run interval`)
+   }
+   try {
+     using observation = await query.observeSession(sessionId)
+     assertAdoptable(observation.header, observation.events, sessionId, cwd)
+     const { agent } = await agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
+     // The observation is a snapshot: another writer may have appended a preset
+     // selection before this process took the write lease. Re-check the log
+     // resume actually attached, now that no other process can append.
+     assertAdoptable(agent.session.header, liveEvents(agent.session), sessionId, cwd)
+     return agent
+   } catch (error: unknown) {
+     if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
+     // --session-id resumes a conversation that already exists; starting a new
+     // one is the no-id path, which generates its own identity and reports it in
+     // the `session` event. Creating the requested id here would turn a typo
+     // into a brand-new empty history the caller believes it is continuing.
+     throw new Error(`session "${sessionId}" does not exist; omit --session-id to start a new Session`)
+   }
+ }
+ 
+ /** Report an unexpected direct-driver failure and request a failing exit. */
+ function fail(io: HeadlessIo, error: unknown, json: boolean): void {
+   const message = error instanceof Error ? error.message : String(error)
+   if (json) io.stdout.write(`${boundJsonLine({ type: 'error', message })}\n`)
+   io.stderr.write(`dsh: ${message}\n`)
+   io.exit(1)
+ }
+ 
+ /**
+  * Run one task through one Agent and request process exit.
+  * Live Agent failures require a later durable terminal before a recovered run can succeed.
+  * @param ctx - plugin context carrying the Agent, default model, Session, and launcher IO services.
+  * @param config - task, optional exact Session identity, and output mode.
+  * @param io - process-facing effects.
+  */
+ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> {
+   // Loader siblings mount concurrently. Await the complete application before
+   // creating an Agent so its scoped tools and adapters are not half-composed.
+   await ctx.get('loader')?.await()
+   const agents = ctx.get('agents')
+   const defaultModel = ctx.get('agentDefaultModel')
+   const sessions = ctx.get('sessions')
+   // Early process shutdown can dispose the tree while settlement is pending.
+   if (agents === undefined || defaultModel === undefined || sessions === undefined) return
+ 
++  // LZH P-10 · 常驻：一个挂载好的进程按行服务多轮，冷启动只付一次。
++  // 一次性路径（下面这些代码）逐字节不变 —— 只有 --resident 才走这个分支。
++  if (config.resident === true) {
++    await runResident(ctx, agents, defaultModel, sessions, config, io)
++    return
++  }
++
+   // A Cordis overlay sets the row directly and bypasses the CLI trim check, so
+   // the same public setting must fail here rather than become a blank identity.
+   if (config.sessionId !== undefined && config.sessionId.trim() === '') {
+     throw new Error('headless-runner: sessionId must not be blank')
+   }
+ 
+   const task = config.task === undefined || config.task === '-'
+     ? await internals.readStdin()
+     : config.task
+   if (task.trim() === '') {
+     throw new Error('a task is required, for example: dsh --profile headless "run the tests"')
+   }
+ 
+   const selection = defaultModel.currentSelection()
+   const agentOptions = { provider: selection.provider, model: selection.model }
+   // This bundle composes no preset roster, so the model-facing rows sit in the
+   // host plane and the agent reads them from the global layer. A deployment
+   // that DOES configure one has to join it here first
+   // (@deepseek-ai/dsh-agent-preset-registry README, "Composing a child agent").
+   const setup = (agentCtx: Context): void => {
+     const selected: ModelSelectionRef = { current: selection, assembled: undefined }
+     installModelSelection(agentCtx, selected)
+   }
+   const sessionId = brandString<SessionId>(config.sessionId ?? `session-${randomUUID()}`)
+   const fs = ctx.get('fs')
+   const cwd = fs === undefined ? process.cwd() : fs.processPath(await fs.resolve('.'))
+   const agent = config.sessionId === undefined
+     ? (await agents.create({
+       sessionId,
+       meta: { cwd },
+       agentOptions,
+       setup,
+     })).agent
+     : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd)
+   await agent.whenIdle()
+   if (config.sessionId !== undefined) {
+     // The resume-time check read a snapshot; an overlay can still append a
+     // preset selection between it and the interval this run now owns, so
+     // re-read the log the runner holds before submitting the task.
+     assertAdoptable(agent.session.header, liveEvents(agent.session), sessionId, cwd)
+   }
+   const firstSeq = agent.session.seq
+   const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd }) : undefined
+   const stopReasoning = projection === undefined ? streamReasoning(ctx, agent, io.stderr) : undefined
+   let failure: { error: unknown; atOffset: SessionLogOffset } | undefined
+   const stopErrors = ctx.on('agent/error', ({ agent: subject, error }) => {
+     if (subject === agent) failure = { error, atOffset: agent.session.seq }
+   })
+   const stopTerminals = ctx.on('session/event', (session, event) => {
+     if (session === agent.session && event.type === 'turn/end'
+       && failure !== undefined && event.seq >= failure.atOffset) failure = undefined
+   })
+   try {
+     try {
+       agent.followup(createUserMessage({
+         content: [{ type: 'text', text: task }],
+         source: { kind: 'user' },
+       }))
+       const subagents = ctx.get('subagents')
+       while (true) {
+         await agent.whenIdle()
+         const idleSeq = agent.session.seq
+         // Child settlement can wake the parent before the child wait observes it.
+         if (!await subagents?.waitForChildren(agent)
+           && agent.status === 'idle' && agent.session.seq === idleSeq) break
+       }
+     } finally {
+       stopReasoning?.()
+     }
+     await sessions.flush(agent.session)
+     if (failure !== undefined) throw failure.error
+     const outcome = summarize(agent.session, firstSeq)
+     if (projection === undefined) io.stdout.write(outcome.text + '\n')
+     else projection.finish(outcome.text)
+     if (outcome.reason?.kind === 'error') {
+       io.stderr.write(`dsh: ${outcome.reason.error.code}: ${outcome.reason.error.message}\n`)
+     }
+     io.exit(outcome.reason?.kind === 'completed' ? 0 : 1)
+   } finally {
+     stopErrors()
+     stopTerminals()
+     projection?.dispose()
+   }
+ }
+ 
++
++/**
++ * Read stdin as newline-delimited requests: one resident turn each.
++ * @yields one line without its terminator; also the trailing partial line at EOF.
++ */
++async function* residentLines(): AsyncGenerator<string> {
++  let buffer = ''
++  for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
++    buffer += chunk.toString('utf8')
++    let index = buffer.indexOf('\n')
++    while (index !== -1) {
++      yield buffer.slice(0, index)
++      buffer = buffer.slice(index + 1)
++      index = buffer.indexOf('\n')
++    }
++  }
++  if (buffer !== '') yield buffer
++}
++
++/** One resident request: the task text, the Session identity, or an exit request. */
++interface ResidentRequest {
++  task?: unknown
++  sessionId?: unknown
++  op?: unknown
++}
++
++/** The slice of the Agent registry the resident driver calls. */
++interface ResidentAgents {
++  get(id: SessionId): Agent | undefined
++  create(options: {
++    sessionId: SessionId
++    meta: { cwd: string }
++    agentOptions: { provider: string; model: string }
++    setup: (agentCtx: Context) => void
++  }): Promise<{ agent: Agent }>
++}
++
++/**
++ * LZH P-10 · drive one turn on an already-mounted Agent, without exiting.
++ * The turn body mirrors {@link run} so the one-shot path stays byte-identical.
++ * @param ctx - plugin context carrying services and IO.
++ * @param agent - the live Agent this turn belongs to.
++ * @param task - the user task text.
++ * @param io - process-facing effects.
++ * @param config - output mode.
++ * @param cwd - working directory reported to the projection.
++ */
++async function runResidentTurn(
++  ctx: Context,
++  agent: Agent,
++  task: string,
++  io: HeadlessIo,
++  config: Config,
++  cwd: string,
++): Promise<void> {
++  const sessions = ctx.get('sessions')
++  const firstSeq = agent.session.seq
++  const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd }) : undefined
++  const stopReasoning = projection === undefined ? streamReasoning(ctx, agent, io.stderr) : undefined
++  let failure: { error: unknown; atOffset: SessionLogOffset } | undefined
++  const stopErrors = ctx.on('agent/error', ({ agent: subject, error }) => {
++    if (subject === agent) failure = { error, atOffset: agent.session.seq }
++  })
++  const stopTerminals = ctx.on('session/event', (session, event) => {
++    if (session === agent.session && event.type === 'turn/end'
++      && failure !== undefined && event.seq >= failure.atOffset) failure = undefined
++  })
++  try {
++    try {
++      agent.followup(createUserMessage({
++        content: [{ type: 'text', text: task }],
++        source: { kind: 'user' },
++      }))
++      const subagents = ctx.get('subagents')
++      while (true) {
++        await agent.whenIdle()
++        const idleSeq = agent.session.seq
++        if (!await subagents?.waitForChildren(agent)
++          && agent.status === 'idle' && agent.session.seq === idleSeq) break
++      }
++    } finally {
++      stopReasoning?.()
++    }
++    await sessions?.flush(agent.session)
++    if (failure !== undefined) {
++      const message = failure.error instanceof Error ? failure.error.message : String(failure.error)
++      io.stdout.write(boundJsonLine({ type: 'error', message }) + '\n')
++      io.stderr.write('dsh: ' + message + '\n')
++      io.stdout.write(boundJsonLine({ type: 'turn_end', ok: false, reason: 'error' }) + '\n')
++      return
++    }
++    const outcome = summarize(agent.session, firstSeq)
++    if (projection === undefined) io.stdout.write(outcome.text)
++    else projection.finish(outcome.text)
++    if (outcome.reason?.kind === 'error') {
++      io.stderr.write('dsh: ' + outcome.reason.error.code + ': ' + outcome.reason.error.message + '\n')
++    }
++    io.stdout.write(boundJsonLine({
++      type: 'turn_end',
++      ok: outcome.reason?.kind === 'completed',
++      reason: outcome.reason?.kind ?? 'unknown',
++    }) + '\n')
++  } finally {
++    stopErrors()
++    stopTerminals()
++    projection?.dispose()
++  }
++}
++
++/**
++ * LZH P-10 · resident driver: mount once, then serve one JSON request per stdin
++ * line until EOF or an explicit exit request. The process exits only when the
++ * loop ends, so the profile mount (the expensive part of a cold start) is paid
++ * once instead of once per turn.
++ * @param ctx - plugin context carrying the Agent registry and Session store.
++ * @param agents - the Agent registry.
++ * @param defaultModel - the profile default model selection.
++ * @param sessions - the Session store used to flush each turn.
++ * @param config - output mode (json or final text).
++ * @param io - process-facing effects.
++ */
++async function runResident(
++  ctx: Context,
++  agents: ResidentAgents,
++  defaultModel: { currentSelection(): { provider: string; model: string } },
++  sessions: { flush(session: Session): Promise<void> },
++  config: Config,
++  io: HeadlessIo,
++): Promise<void> {
++  const fs = ctx.get('fs')
++  const cwd = fs === undefined ? process.cwd() : fs.processPath(await fs.resolve('.'))
++  const selection = defaultModel.currentSelection()
++  const agentOptions = { provider: selection.provider, model: selection.model }
++  const setup = (agentCtx: Context): void => {
++    const selected: ModelSelectionRef = { current: selection, assembled: undefined }
++    installModelSelection(agentCtx, selected)
++  }
++  io.stdout.write(boundJsonLine({ type: 'resident_ready', pid: process.pid }) + '\n')
++  for await (const line of residentLines()) {
++    if (line.trim() === '') continue
++    let request: ResidentRequest
++    try {
++      request = JSON.parse(line) as ResidentRequest
++    } catch (error: unknown) {
++      const message = error instanceof Error ? error.message : String(error)
++      io.stdout.write(boundJsonLine({
++        type: 'error',
++        message: 'resident request is not JSON: ' + message,
++      }) + '\n')
++      continue
++    }
++    if (request.op === 'exit') break
++    const task = typeof request.task === 'string' ? request.task : ''
++    if (task.trim() === '') {
++      io.stdout.write(boundJsonLine({
++        type: 'error',
++        message: 'resident request needs a non-empty task',
++      }) + '\n')
++      continue
++    }
++    const requested = typeof request.sessionId === 'string' && request.sessionId.trim() !== ''
++      ? brandString<SessionId>(request.sessionId)
++      : undefined
++    let agent = requested === undefined ? undefined : agents.get(requested)
++    if (agent === undefined) {
++      const sessionId = requested ?? brandString<SessionId>('session-' + randomUUID())
++      agent = requested === undefined
++        ? (await agents.create({ sessionId, meta: { cwd }, agentOptions, setup })).agent
++        : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd)
++      await agent.whenIdle()
++    }
++    await runResidentTurn(ctx, agent, task, io, config, cwd)
++  }
++  io.exit(0)
++}
++
+ /**
+  * Mount the one-shot direct driver.
+  * @param ctx - plugin context carrying core services and the launcher-provided exit request.
+  * @param config - validated task and run options.
+  */
+ export function apply(ctx: Context, config: Config): void {
+   // Read through the global service store, not the property proxy: appExit is
+   // an optional host value, never an injected dependency.
+   const exit = ctx.get('appExit')
+   if (exit === undefined) {
+     throw new Error('headless-runner: the launcher must provide ctx.appExit before the tree mounts')
+   }
+   const io: HeadlessIo = { stdout: internals.stdout, stderr: internals.stderr, exit }
+   void run(ctx, config, io).catch((error: unknown) => { fail(io, error, config.json === true) })
+ }
+diff --git a/packages/bundle/headless/cordis.patch.yml b/packages/bundle/headless/cordis.patch.yml
+--- a/packages/bundle/headless/cordis.patch.yml
++++ b/packages/bundle/headless/cordis.patch.yml
+@@ -1,43 +1,44 @@
+ # The dsh-headless bundle patch: one-shot task mode directly over dsh-base.
+ # It mounts no Host, HTTP server, Web runtime, or browser plugin. An ordinary
+ # provider plugin injects `cmdlineArgs`, parses the task positional
+ # (`dsh --profile headless "<task>"`), the `--session-id` and `--json` options,
+ # and this app's --help, then the direct driver creates a fresh Agent, or adopts
+ # the exact Session the flag names, through the core registry and prints its
+ # durable result.
+ 
+ - id: system-prompt
+   config:
+     personaPrefix: >-
+       You are a coding agent powered by the {{model}} model.
+ 
+ - id: tools
+   config:
+     # Keep the same temporary process-wide PTC mode opt-in as the Web surface.
+     mode: !!js process.env.DSH_TOOLS_MODE
+ 
+ - insert:
+     - id: headless-startup
+       name: '@deepseek-ai/dsh-headless/startup'
+ 
+     # Reads its task and run options from the ordinary headlessStartup provider.
+     - id: headless-runner
+       name: '@deepseek-ai/dsh-headless'
+       inject: [headlessStartup]
+       config:
+         task: !!js ctx.headlessStartup.task
+         sessionId: !!js ctx.headlessStartup.sessionId
+         json: !!js ctx.headlessStartup.json
++        resident: !!js ctx.headlessStartup.resident
+ 
+ - id: hmr
+   disabled: true
+ 
+ # One-shot jobs use launch-time credentials instead of the interactive store.
+ - id: credentials
+   disabled: true
+ 
+ - id: authorization
+   disabled: true
+ 
+ - id: deepseek-account
+   disabled: true
+diff --git a/packages/bundle/headless/lib/startup.js b/packages/bundle/headless/lib/startup.js
+--- a/packages/bundle/headless/lib/startup.js
++++ b/packages/bundle/headless/lib/startup.js
+@@ -1,93 +1,94 @@
+ import { t as boundJsonLine } from "./json-stream-BA-F3lfb.js";
+ import { Command, CommanderError } from "commander";
+ import { parseCmdline } from "@deepseek-ai/dsh-cmdline";
+ //#region lib/types/startup-internals.js
+ /**
+ * Process facts the startup provider reads, kept out of the `./startup` entry
+ * so substituting them in tests adds no public package API.
+ * @module @deepseek-ai/dsh-headless/startup-internals
+ */
+ /** Process facts the provider reads; tests substitute them. */
+ const internals = {
+ 	stdinIsTty: () => process.stdin.isTTY,
+ 	stdout: process.stdout
+ };
+ //#endregion
+ //#region lib/types/startup.js
+ /**
+ * The one-shot app's command-line provider: it parses the task positional,
+ * `--session-id`, `--json`, and `--help`, then publishes
+ * {@link HEADLESS_STARTUP_SERVICE}. The runner is an ordinary consumer whose
+ * lazy config waits for that service.
+ * @module @deepseek-ai/dsh-headless/startup
+ */
+ /** Stable Cordis plugin name. */
+ const name = "headless-startup";
+ /** Services required before the task can be resolved. */
+ const inject = ["cmdlineArgs"];
+ /** Service provided by this plugin and injected by the one-shot runner. */
+ const HEADLESS_STARTUP_SERVICE = "headlessStartup";
+ /**
+ * This app's command: the task positional, its options, and its help text.
+ * @returns a fresh program, so one process can parse more than once (tests).
+ */
+ function headlessCommand() {
+-	return new Command().name("dsh --profile headless").description("Answer one task and exit; the answer goes to stdout and diagnostics to stderr.").helpOption("-h, --help", "show this help").option("--json", "write newline-delimited run events to stdout instead of the final message").option("--session-id <id>", "adopt the persisted Session with this id; an unknown id is an error").argument("[task...]", "the task text; multiple words are joined by spaces, and `-` reads stdin").addHelpText("after", `
++	return new Command().name("dsh --profile headless").description("Answer one task and exit; the answer goes to stdout and diagnostics to stderr.").helpOption("-h, --help", "show this help").option("--json", "write newline-delimited run events to stdout instead of the final message").option("--session-id <id>", "adopt the persisted Session with this id; an unknown id is an error").option("--resident", "LZH P-10: serve many turns on stdin from one mounted process instead of answering one task and exiting").argument("[task...]", "the task text; multiple words are joined by spaces, and `-` reads stdin").addHelpText("after", `
+ Examples:
+   dsh --profile headless "run the tests"          answer one task and exit
+   echo "run the tests" | dsh --profile headless   read the task from stdin
+   dsh --profile headless --json "run the tests"   emit machine-readable run events
+   dsh --profile headless --session-id session-… "continue"   resume an existing Session
+ `);
+ }
+ /**
+ * Whether the raw invocation asks for the machine-readable stream. The scan
+ * stops at `--` and skips a `--session-id` value, so a literal `--json` used as
+ * an option value or a positional never installs the JSON error override.
+ * @param argv - the invocation's raw arguments.
+ * @returns whether `--json` is a real flag of this invocation.
+ */
+ function jsonRequested(argv) {
+ 	for (let index = 0; index < argv.length; index += 1) {
+ 		const argument = argv[index];
+ 		if (argument === "--") return false;
+ 		if (argument === "--json") return true;
+ 		if (argument === "--session-id") index += 1;
+ 	}
+ 	return false;
+ }
+ /**
+ * Parse and provide the one-shot task as an ordinary Cordis service. The
+ * command's action publishes the task; a missing task on an interactive stdin
+ * is a usage error, so on rejection (and on `--help`) nothing is provided.
+ * @param ctx - plugin context carrying the command line.
+ */
+ function apply(ctx) {
+ 	const program = headlessCommand();
+ 	if (jsonRequested(ctx.get("cmdlineArgs")?.get() ?? [])) program.error = (message, errorOptions) => {
+ 		const payload = boundJsonLine({
+ 			type: "error",
+ 			message: message.replace(/^error: /, "")
+ 		});
+ 		internals.stdout.write(`${payload}\n`);
+ 		throw new CommanderError(1, errorOptions?.code ?? "commander.error", message);
+ 	};
+ 	program.action(() => {
+ 		if (program.args.length > 1 && program.args.includes("-")) program.error("error: `-` must be the only task argument");
+ 		const joined = program.args.join(" ");
+ 		if (program.args.length > 0 && joined.trim() === "") program.error("error: a task is required, for example: dsh --profile headless \"run the tests\"");
+ 		const task = program.args.length === 0 ? void 0 : joined;
+ 		if (task === void 0 && internals.stdinIsTty()) program.error("error: a task is required, for example: dsh --profile headless \"run the tests\"");
+ 		const options = program.opts();
+ 		const sessionId = options.sessionId;
+ 		if (sessionId !== void 0 && sessionId.trim() === "") program.error("error: --session-id requires a non-empty session id");
+ 		ctx.provide(HEADLESS_STARTUP_SERVICE, {
+ 			task,
+ 			sessionId,
+-			json: options.json === true
++			json: options.json === true,
++		resident: options.resident === true
+ 		});
+ 	});
+ 	parseCmdline(ctx, program);
+ }
+ //#endregion
+ export { HEADLESS_STARTUP_SERVICE, apply, inject, name };
+diff --git a/packages/bundle/headless/lib/index.js b/packages/bundle/headless/lib/index.js
+--- a/packages/bundle/headless/lib/index.js
++++ b/packages/bundle/headless/lib/index.js
+@@ -1,387 +1,539 @@
+ import { n as projectJsonRun, t as boundJsonLine } from "./json-stream-BA-F3lfb.js";
+ import { randomUUID } from "node:crypto";
+ import z from "@deepseek-ai/schemastery";
+ import { brandString } from "@deepseek-ai/dsh-brand";
+ import { installModelSelection } from "@deepseek-ai/dsh-agent";
+ import { createUserMessage } from "@deepseek-ai/dsh-llm";
+ import { assertNever } from "@deepseek-ai/dsh-util-values";
+ import { SessionSeq } from "@deepseek-ai/dsh-session";
+ import { SessionQueryError } from "@deepseek-ai/dsh-session-query";
+ //#region lib/types/runner-internals.js
+ /**
+ * Process streams the runner reads and writes, kept out of the package entry so
+ * substituting them in tests adds no public package API. The shape matches the
+ * runner's own IO carrier structurally.
+ * @module @deepseek-ai/dsh-headless/runner-internals
+ */
+ /** The process streams the runner reads and writes; tests substitute captures. */
+ const internals = {
+ 	stdout: process.stdout,
+ 	stderr: process.stderr,
+ 	readStdin: async () => {
+ 		const chunks = [];
+ 		for await (const chunk of process.stdin) chunks.push(chunk);
+ 		return Buffer.concat(chunks).toString("utf8");
+ 	}
+ };
+ //#endregion
+ //#region lib/types/index.js
+ /**
+ * @deepseek-ai/dsh-headless — one-shot direct Agent driver. The bundle patch
+ * rides over dsh-base without Host, HTTP, or browser plugins; this runner
+ * creates one Agent through the core registry (or adopts the exact Session a
+ * `--session-id` names), drives the task to quiescence, streams provider
+ * reasoning to stderr, flushes its Session, prints the final assistant text to
+ * stdout, and exits. With `--json` it projects the run as newline-delimited
+ * events instead of the final text.
+ *
+ * @module @deepseek-ai/dsh-headless
+ */
+ var __addDisposableResource = function(env, value, async) {
+ 	if (value !== null && value !== void 0) {
+ 		if (typeof value !== "object" && typeof value !== "function") throw new TypeError("Object expected.");
+ 		var dispose, inner;
+ 		if (async) {
+ 			if (!Symbol.asyncDispose) throw new TypeError("Symbol.asyncDispose is not defined.");
+ 			dispose = value[Symbol.asyncDispose];
+ 		}
+ 		if (dispose === void 0) {
+ 			if (!Symbol.dispose) throw new TypeError("Symbol.dispose is not defined.");
+ 			dispose = value[Symbol.dispose];
+ 			if (async) inner = dispose;
+ 		}
+ 		if (typeof dispose !== "function") throw new TypeError("Object not disposable.");
+ 		if (inner) dispose = function() {
+ 			try {
+ 				inner.call(this);
+ 			} catch (e) {
+ 				return Promise.reject(e);
+ 			}
+ 		};
+ 		env.stack.push({
+ 			value,
+ 			dispose,
+ 			async
+ 		});
+ 	} else if (async) env.stack.push({ async: true });
+ 	return value;
+ };
+ var __disposeResources = (function(SuppressedError) {
+ 	return function(env) {
+ 		function fail(e) {
+ 			env.error = env.hasError ? new SuppressedError(e, env.error, "An error was suppressed during disposal.") : e;
+ 			env.hasError = true;
+ 		}
+ 		var r, s = 0;
+ 		function next() {
+ 			while (r = env.stack.pop()) try {
+ 				if (!r.async && s === 1) return s = 0, env.stack.push(r), Promise.resolve().then(next);
+ 				if (r.dispose) {
+ 					var result = r.dispose.call(r.value);
+ 					if (r.async) return s |= 2, Promise.resolve(result).then(next, function(e) {
+ 						fail(e);
+ 						return next();
+ 					});
+ 				} else s |= 1;
+ 			} catch (e) {
+ 				fail(e);
+ 			}
+ 			if (s === 1) return env.hasError ? Promise.reject(env.error) : Promise.resolve();
+ 			if (env.hasError) throw env.error;
+ 		}
+ 		return next();
+ 	};
+ })(typeof SuppressedError === "function" ? SuppressedError : function(error, suppressed, message) {
+ 	var e = new Error(message);
+ 	return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
+ });
+ /** Stable Cordis plugin name. */
+ const name = "headless-runner";
+ /** Core services required before the one-shot turn can start. */
+ const inject = [
+ 	"agentDefaultModel",
+ 	"agents",
+ 	"sessions"
+ ];
+ const Config = z.object({
+ 	task: z.string(),
+ 	sessionId: z.string(),
+-	json: z.boolean()
++	json: z.boolean(),
++	resident: z.boolean()
+ });
+ /** Aggregate the last assistant text and turn outcome in one owned interval. */
+ function summarize(session, firstSeq) {
+ 	let started = false;
+ 	let text = "";
+ 	let reason;
+ 	const length = session.seq;
+ 	for (let seq = firstSeq; seq < length; seq++) {
+ 		const event = session.eventAt(SessionSeq(seq));
+ 		if (event === void 0) throw new Error(`headless summary cannot read seq ${String(seq)} below captured length ${String(length)}`);
+ 		if (event.type === "turn/start") {
+ 			started = true;
+ 			continue;
+ 		}
+ 		if (!started) continue;
+ 		if (event.type === "assistant/message") {
+ 			const joined = event.data.message.content.filter((block) => block.type === "text").map((block) => block.text).join("");
+ 			if (joined !== "") text = joined;
+ 		}
+ 		if (event.type === "turn/end") reason = event.data.reason;
+ 	}
+ 	return {
+ 		text,
+ 		reason
+ 	};
+ }
+ /**
+ * Project provider-reported reasoning from one owned run to stderr as it is
+ * streamed, while keeping final outcome derivation on the durable log.
+ * @param ctx - plugin context carrying the live Assistant frame feed.
+ * @param agent - the exact Agent whose reasoning belongs to this invocation.
+ * @param stderr - progress output sink.
+ * @returns a disposer that also terminates an unterminated reasoning line.
+ */
+ function streamReasoning(ctx, agent, stderr) {
+ 	let open = false;
+ 	let endsWithNewline = true;
+ 	const close = () => {
+ 		if (!open) return;
+ 		if (!endsWithNewline) stderr.write("\n");
+ 		open = false;
+ 		endsWithNewline = true;
+ 	};
+ 	const dispose = ctx.on("agent/assistant-stream", ({ agent: subject, frame }) => {
+ 		if (subject !== agent) return;
+ 		if (frame.type === "start") {
+ 			close();
+ 			return;
+ 		}
+ 		if (frame.type === "end") {
+ 			close();
+ 			return;
+ 		}
+ 		const chunk = frame.chunk;
+ 		switch (chunk.type) {
+ 			case "reasoning-delta":
+ 				if (chunk.text === "") return;
+ 				if (!open) {
+ 					stderr.write("dsh: reasoning:\n");
+ 					open = true;
+ 				}
+ 				stderr.write(chunk.text);
+ 				endsWithNewline = chunk.text.endsWith("\n");
+ 				return;
+ 			case "block-start":
+ 				if (chunk.blockType !== "reasoning") close();
+ 				return;
+ 			case "block-end":
+ 				if (chunk.block.type !== "reasoning") close();
+ 				return;
+ 			case "usage": return;
+ 			case "text-delta":
+ 			case "tool-call-delta":
+ 			case "finish":
+ 				close();
+ 				return;
+ 			/* v8 ignore next -- closed-union exhaustiveness guard */
+ 			default: return assertNever(chunk, "headless reasoning stream");
+ 		}
+ 	});
+ 	return () => {
+ 		dispose();
+ 		close();
+ 	};
+ }
+ /** Iterate a live Session's durable events in order. */
+ function* liveEvents(session) {
+ 	const length = session.seq;
+ 	for (let seq = 0; seq < length; seq++) {
+ 		const event = session.eventAt(SessionSeq(seq));
+ 		if (event === void 0) throw new Error(`headless adoption cannot read seq ${String(seq)} below captured length ${String(length)}`);
+ 		yield event;
+ 	}
+ }
+ /**
+ * The preset a Session currently runs under: its creation header advanced by
+ * the last `agent-preset/selected` event. The header is only a creation fact;
+ * the presets plugin reconstructs a session's composition from the projection.
+ */
+ function currentPreset(header, events, sessionId) {
+ 	let preset = header.agentPreset;
+ 	for (const event of events) {
+ 		const candidate = event;
+ 		if (candidate.type !== "agent-preset/selected") continue;
+ 		const selected = candidate.data?.agentPreset;
+ 		if (typeof selected !== "string" || selected === "") throw new Error(`session "${sessionId}" records a malformed agent-preset/selected event and cannot be adopted`);
+ 		preset = selected;
+ 	}
+ 	return preset;
+ }
+ /** Reject a Session the one-shot runner must not adopt. */
+ function assertAdoptable(header, events, sessionId, cwd) {
+ 	const preset = currentPreset(header, events, sessionId);
+ 	if (preset !== void 0) throw new Error(`session "${sessionId}" runs under agent preset "${preset}", which the one-shot runner does not compose`);
+ 	if (header.origin === "subagent" || header.parentSession !== void 0) throw new Error(`session "${sessionId}" is a subagent or forked session and cannot be driven directly`);
+ 	if (header.cwd === void 0) throw new Error(`session "${sessionId}" recorded no working directory, so it cannot be adopted`);
+ 	if (header.cwd !== cwd) throw new Error(`session "${sessionId}" was recorded in "${header.cwd}", not "${cwd}"`);
+ }
+ /**
+ * Resolve the Agent for one run: adopt the persisted Session with the requested
+ * id. The identity must already exist, and no Agent may be live under it; a
+ * first round omits the option instead, so a typo cannot pass as a brand-new
+ * conversation.
+ * @param ctx - plugin context carrying the Session query service.
+ * @param agents - the core Agent registry.
+ * @param sessionId - exact Session identity to adopt.
+ * @param agentOptions - provider/model pair for this run.
+ * @param setup - per-Agent scope setup installing the model selection.
+ * @param cwd - working directory resolved in the mounted filesystem.
+ * @returns the resumed Agent.
+ */
+ async function resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd) {
+ 	if (ctx.get("sessionPersistence") === void 0) throw new Error("headless --session-id requires the sessionPersistence service; the Session would not survive this process");
+ 	const query = ctx.get("sessionQuery");
+ 	if (query === void 0) throw new Error("headless --session-id requires the sessionQuery service; dsh-base provides it");
+ 	const live = agents.get(sessionId);
+ 	if (live !== void 0) {
+ 		assertAdoptable(live.session.header, liveEvents(live.session), sessionId, cwd);
+ 		throw new Error(`session "${sessionId}" is live in this process, so the one-shot runner cannot own an exclusive run interval`);
+ 	}
+ 	try {
+ 		const env_1 = {
+ 			stack: [],
+ 			error: void 0,
+ 			hasError: false
+ 		};
+ 		try {
+ 			const observation = __addDisposableResource(env_1, await query.observeSession(sessionId), false);
+ 			assertAdoptable(observation.header, observation.events, sessionId, cwd);
+ 			const { agent } = await agents.resume({
+ 				resumeSessionId: sessionId,
+ 				agentOptions,
+ 				setup
+ 			});
+ 			assertAdoptable(agent.session.header, liveEvents(agent.session), sessionId, cwd);
+ 			return agent;
+ 		} catch (e_1) {
+ 			env_1.error = e_1;
+ 			env_1.hasError = true;
+ 		} finally {
+ 			__disposeResources(env_1);
+ 		}
+ 	} catch (error) {
+ 		if (!(error instanceof SessionQueryError) || error.code !== "SESSION_QUERY_SESSION_NOT_FOUND") throw error;
+ 		throw new Error(`session "${sessionId}" does not exist; omit --session-id to start a new Session`);
+ 	}
+ }
+ /** Report an unexpected direct-driver failure and request a failing exit. */
+ function fail(io, error, json) {
+ 	const message = error instanceof Error ? error.message : String(error);
+ 	if (json) io.stdout.write(`${boundJsonLine({
+ 		type: "error",
+ 		message
+ 	})}\n`);
+ 	io.stderr.write(`dsh: ${message}\n`);
+ 	io.exit(1);
+ }
+ /**
+ * Run one task through one Agent and request process exit.
+ * Live Agent failures require a later durable terminal before a recovered run can succeed.
+ * @param ctx - plugin context carrying the Agent, default model, Session, and launcher IO services.
+ * @param config - task, optional exact Session identity, and output mode.
+ * @param io - process-facing effects.
+ */
+ async function run(ctx, config, io) {
+ 	await ctx.get("loader")?.await();
+ 	const agents = ctx.get("agents");
+ 	const defaultModel = ctx.get("agentDefaultModel");
+ 	const sessions = ctx.get("sessions");
+ 	if (agents === void 0 || defaultModel === void 0 || sessions === void 0) return;
++	if (config.resident === true) {
++		await runResident(ctx, agents, defaultModel, sessions, config, io);
++		return;
++	}
++
+ 	if (config.sessionId !== void 0 && config.sessionId.trim() === "") throw new Error("headless-runner: sessionId must not be blank");
+ 	const task = config.task === void 0 || config.task === "-" ? await internals.readStdin() : config.task;
+ 	if (task.trim() === "") throw new Error("a task is required, for example: dsh --profile headless \"run the tests\"");
+ 	const selection = defaultModel.currentSelection();
+ 	const agentOptions = {
+ 		provider: selection.provider,
+ 		model: selection.model
+ 	};
+ 	const setup = (agentCtx) => {
+ 		installModelSelection(agentCtx, {
+ 			current: selection,
+ 			assembled: void 0
+ 		});
+ 	};
+ 	const sessionId = brandString(config.sessionId ?? `session-${randomUUID()}`);
+ 	const fs = ctx.get("fs");
+ 	const cwd = fs === void 0 ? process.cwd() : fs.processPath(await fs.resolve("."));
+ 	const agent = config.sessionId === void 0 ? (await agents.create({
+ 		sessionId,
+ 		meta: { cwd },
+ 		agentOptions,
+ 		setup
+ 	})).agent : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd);
+ 	await agent.whenIdle();
+ 	if (config.sessionId !== void 0) assertAdoptable(agent.session.header, liveEvents(agent.session), sessionId, cwd);
+ 	const firstSeq = agent.session.seq;
+ 	const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd }) : void 0;
+ 	const stopReasoning = projection === void 0 ? streamReasoning(ctx, agent, io.stderr) : void 0;
+ 	let failure;
+ 	const stopErrors = ctx.on("agent/error", ({ agent: subject, error }) => {
+ 		if (subject === agent) failure = {
+ 			error,
+ 			atOffset: agent.session.seq
+ 		};
+ 	});
+ 	const stopTerminals = ctx.on("session/event", (session, event) => {
+ 		if (session === agent.session && event.type === "turn/end" && failure !== void 0 && event.seq >= failure.atOffset) failure = void 0;
+ 	});
+ 	try {
+ 		try {
+ 			agent.followup(createUserMessage({
+ 				content: [{
+ 					type: "text",
+ 					text: task
+ 				}],
+ 				source: { kind: "user" }
+ 			}));
+ 			const subagents = ctx.get("subagents");
+ 			while (true) {
+ 				await agent.whenIdle();
+ 				const idleSeq = agent.session.seq;
+ 				if (!await subagents?.waitForChildren(agent) && agent.status === "idle" && agent.session.seq === idleSeq) break;
+ 			}
+ 		} finally {
+ 			stopReasoning?.();
+ 		}
+ 		await sessions.flush(agent.session);
+ 		if (failure !== void 0) throw failure.error;
+ 		const outcome = summarize(agent.session, firstSeq);
+ 		if (projection === void 0) io.stdout.write(outcome.text + "\n");
+ 		else projection.finish(outcome.text);
+ 		if (outcome.reason?.kind === "error") io.stderr.write(`dsh: ${outcome.reason.error.code}: ${outcome.reason.error.message}\n`);
+ 		io.exit(outcome.reason?.kind === "completed" ? 0 : 1);
+ 	} finally {
+ 		stopErrors();
+ 		stopTerminals();
+ 		projection?.dispose();
+ 	}
+ }
++
++/**
++ * Read stdin as newline-delimited requests: one resident turn each.
++ * @yields one line without its terminator; also the trailing partial line at EOF.
++*/
++async function* residentLines() {
++	let buffer = "";
++	for await (const chunk of process.stdin) {
++		buffer += chunk.toString("utf8");
++		let index = buffer.indexOf("\n");
++		while (index !== -1) {
++			yield buffer.slice(0, index);
++			buffer = buffer.slice(index + 1);
++			index = buffer.indexOf("\n");
++		}
++	}
++	if (buffer !== "") yield buffer;
++}
++/**
++ * LZH P-10 · drive one turn on an already-mounted Agent, without exiting.
++ * Mirrors run() so the one-shot path stays byte-identical.
++*/
++async function runResidentTurn(ctx, agent, task, io, config, cwd) {
++	const sessions = ctx.get("sessions");
++	const firstSeq = agent.session.seq;
++	const projection = config.json === true ? projectJsonRun(ctx, agent, io.stdout, { cwd }) : void 0;
++	const stopReasoning = projection === void 0 ? streamReasoning(ctx, agent, io.stderr) : void 0;
++	let failure;
++	const stopErrors = ctx.on("agent/error", ({ agent: subject, error }) => {
++		if (subject === agent) failure = {
++			error,
++			atOffset: agent.session.seq
++		};
++	});
++	const stopTerminals = ctx.on("session/event", (session, event) => {
++		if (session === agent.session && event.type === "turn/end" && failure !== void 0 && event.seq >= failure.atOffset) failure = void 0;
++	});
++	try {
++		try {
++			agent.followup(createUserMessage({
++				content: [{
++					type: "text",
++					text: task
++				}],
++				source: { kind: "user" }
++			}));
++			const subagents = ctx.get("subagents");
++			while (true) {
++				await agent.whenIdle();
++				const idleSeq = agent.session.seq;
++				if (!await subagents?.waitForChildren(agent) && agent.status === "idle" && agent.session.seq === idleSeq) break;
++			}
++		} finally {
++			stopReasoning?.();
++		}
++		await sessions?.flush(agent.session);
++		if (failure !== void 0) {
++			const message = failure.error instanceof Error ? failure.error.message : String(failure.error);
++			io.stdout.write(boundJsonLine({
++				type: "error",
++				message
++			}) + "\n");
++			io.stderr.write("dsh: " + message + "\n");
++			io.stdout.write(boundJsonLine({
++				type: "turn_end",
++				ok: false,
++				reason: "error"
++			}) + "\n");
++			return;
++		}
++		const outcome = summarize(agent.session, firstSeq);
++		if (projection === void 0) io.stdout.write(outcome.text);
++		else projection.finish(outcome.text);
++		if (outcome.reason?.kind === "error") io.stderr.write("dsh: " + outcome.reason.error.code + ": " + outcome.reason.error.message + "\n");
++		io.stdout.write(boundJsonLine({
++			type: "turn_end",
++			ok: outcome.reason?.kind === "completed",
++			reason: outcome.reason?.kind ?? "unknown"
++		}) + "\n");
++	} finally {
++		stopErrors();
++		stopTerminals();
++		projection?.dispose();
++	}
++}
++/**
++ * LZH P-10 · resident driver: mount once, then serve one JSON request per stdin
++ * line until EOF or an explicit exit request.
++*/
++async function runResident(ctx, agents, defaultModel, sessions, config, io) {
++	const fs = ctx.get("fs");
++	const cwd = fs === void 0 ? process.cwd() : fs.processPath(await fs.resolve("."));
++	const selection = defaultModel.currentSelection();
++	const agentOptions = {
++		provider: selection.provider,
++		model: selection.model
++	};
++	const setup = (agentCtx) => {
++		const selected = {
++			current: selection,
++			assembled: void 0
++		};
++		installModelSelection(agentCtx, selected);
++	};
++	io.stdout.write(boundJsonLine({
++		type: "resident_ready",
++		pid: process.pid
++	}) + "\n");
++	for await (const line of residentLines()) {
++		if (line.trim() === "") continue;
++		let request;
++		try {
++			request = JSON.parse(line);
++		} catch (error) {
++			const message = error instanceof Error ? error.message : String(error);
++			io.stdout.write(boundJsonLine({
++				type: "error",
++				message: "resident request is not JSON: " + message
++			}) + "\n");
++			continue;
++		}
++		if (request.op === "exit") break;
++		const task = typeof request.task === "string" ? request.task : "";
++		if (task.trim() === "") {
++			io.stdout.write(boundJsonLine({
++				type: "error",
++				message: "resident request needs a non-empty task"
++			}) + "\n");
++			continue;
++		}
++		const requested = typeof request.sessionId === "string" && request.sessionId.trim() !== "" ? brandString(request.sessionId) : void 0;
++		let agent = requested === void 0 ? void 0 : agents.get(requested);
++		if (agent === void 0) {
++			const sessionId = requested ?? brandString("session-" + randomUUID());
++			agent = requested === void 0 ? (await agents.create({
++				sessionId,
++				meta: { cwd },
++				agentOptions,
++				setup
++			})).agent : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd);
++			await agent.whenIdle();
++		}
++		await runResidentTurn(ctx, agent, task, io, config, cwd);
++	}
++	io.exit(0);
++}
+ /**
+ * Mount the one-shot direct driver.
+ * @param ctx - plugin context carrying core services and the launcher-provided exit request.
+ * @param config - validated task and run options.
+ */
+ function apply(ctx, config) {
+ 	const exit = ctx.get("appExit");
+ 	if (exit === void 0) throw new Error("headless-runner: the launcher must provide ctx.appExit before the tree mounts");
+ 	const io = {
+ 		stdout: internals.stdout,
+ 		stderr: internals.stderr,
+ 		exit
+ 	};
+ 	run(ctx, config, io).catch((error) => {
+ 		fail(io, error, config.json === true);
+ 	});
+ }
+ //#endregion
+ export { Config, apply, inject, name };

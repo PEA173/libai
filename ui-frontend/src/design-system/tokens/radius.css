@@ -1,0 +1,14 @@
+/* ========================================
+ * Design System V2 — Radius Tokens
+ * 不是全局统一缩小，而是分级合理
+ * ======================================== */
+
+:root {
+  --ds-radius-small: 4px;
+  --ds-radius-control: 6px;
+  --ds-radius-card: 12px;
+  --ds-radius-panel: 12px;
+  --ds-radius-floating: 12px;
+  --ds-radius-large: 16px;
+  --ds-radius-pill: 999px;
+}

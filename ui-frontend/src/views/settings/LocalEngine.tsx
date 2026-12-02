@@ -1,0 +1,1109 @@
+/**
+ * 本地推理引擎状态页（T-017）
+ *
+ * 把三块「已经存在但用户看不见」的能力做成一个可操作界面：
+ *   1. 两套独立本地运行时 llama_server(:8080) / ollama(:11434) 的状态
+ *      —— 状态灯、端口、PID、运行时长、当前用的是哪套引擎、已加载模型
+ *   2. 显存仪表（vram_detector 的显存水位）
+ *   3. 按显存档位推荐的 GGUF（model_recommend_engine，带体积与下载入口）
+ *
+ * 数据只来自 GET /api/ollama/engines 这一条只读快照；页面本身不启动、不停止引擎。
+ * 唯一的写操作是 ollama 的两个既有端点（拉起引擎 / 卸载已加载模型），点击后需二次确认，
+ * 且 llama-server 目前没有对外启停端点，卡片上如实说明而不是给一个灰按钮。
+ *
+ * 视觉：颜色一律取 design-system 的 alias / component 层令牌（--ds-bg-* / --ds-text-* /
+ * --ds-border-* / --ds-status-*），不写字面量颜色；本页不产生浮层，因此不涉及层级档位。
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Collapse,
+  Empty,
+  Progress,
+  Skeleton,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
+import {
+  CloudDownloadOutlined,
+  PlayCircleOutlined,
+  PoweroffOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons';
+import {
+  fetchLocalEngineSnapshot,
+  installOllamaGpuRuntime,
+  runEngineBenchmark,
+  startOllamaEngine,
+  unloadOllamaModel,
+  type EngineInfo,
+  type LocalEngineSnapshot,
+  type RecommendedModel,
+} from '../../api/localEngine';
+import { EngineTelemetry, accelSummary } from './EngineTelemetry';
+import { StrataEngineSection } from './StrataEngineSection';
+import { SDServerSection } from './SDServerSection';
+import {
+  IDLE_BENCHMARK,
+  benchmarkFailureText,
+  formatBenchmarkSuccess,
+  formatLastBenchmark,
+  type BenchmarkUiState,
+} from './localEngineTelemetry';
+
+const { Text, Paragraph, Title } = Typography;
+
+/* ========== 视觉令牌（只引用，不定义） ========== */
+const C = {
+  textPrimary: 'var(--ds-text-primary)',
+  textSecondary: 'var(--ds-text-secondary)',
+  textTertiary: 'var(--ds-text-tertiary)',
+  surface: 'var(--ds-bg-surface)',
+  surfaceElevated: 'var(--ds-bg-surface-elevated)',
+  borderSubtle: 'var(--ds-border-subtle)',
+  success: 'var(--ds-status-success-fg)',
+  warning: 'var(--ds-status-warning-fg)',
+  error: 'var(--ds-status-error-fg)',
+  info: 'var(--ds-status-info-fg)',
+  mono: 'var(--ds-font-mono)',
+} as const;
+
+type Phase = 'loading' | 'ready' | 'error' | 'timeout';
+
+/** 加载超过 2s 才出现的阶段文案（读显卡/端口是串行阻塞探测，慢的时候得告诉用户在等什么） */
+const SLOW_STAGES: Array<{ after: number; text: string }> = [
+  { after: 2000, text: '正在探测 llama-server 端口 8080…' },
+  { after: 6000, text: '正在读取 Ollama 进程与已下载模型清单…' },
+  { after: 12000, text: '正在汇总显存水位与显卡推荐（GPU 探测最慢，请再等一下）…' },
+];
+
+const formatGb = (value: number): string => (value > 0 ? value.toFixed(1) + ' GB' : '—');
+
+const formatUptime = (seconds: number | null): string => {
+  if (seconds === null || seconds < 0) return '—';
+  if (seconds < 60) return seconds + ' 秒';
+  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours + ' 小时 ' + minutes + ' 分';
+};
+
+/** 预热自动重试：只会在这期间静默刷新，不动用户的输入 */
+const WARMING_MAX_RETRIES = 6;
+const WARMING_RETRY_DELAY_MS = 2500;
+
+const engineDotColor = (engine: EngineInfo): string => {
+  if (engine.running || engine.engineState === 'ready') return C.success;
+  if (engine.engineState === 'warming_up') return C.warning;
+  if (engine.engineState === 'conflict' || engine.portOpen) return C.error;
+  return C.textTertiary;
+};
+
+/** RuntimeManager 的生命周期枚举 → 人话（后端枚举不外露） */
+const RUNTIME_STATE_LABELS: Record<string, string> = {
+  NOT_CONFIGURED: '未配置本地模型',
+  STOPPED: '未启动',
+  STARTING: '启动中',
+  LOADING: '模型加载中',
+  READY: '就绪',
+  RUNNING: '推理中',
+  ERROR: '启动失败',
+  STOPPING: '停止中',
+};
+
+/** 引擎文件来源（后端 binary_source）→ 人话。页面只说事实，不说"内置"这两个字当口号。 */
+const BINARY_SOURCE_LABELS: Record<string, string> = {
+  embedded: '软件自带',
+  system: '系统已安装',
+  missing: '两份都没有',
+  unknown: '未报告',
+};
+
+/** 引擎文件那一行：用的是哪一份必须看得见（内置 / 系统安装），缺失时只说缺失 */
+const engineBinaryText = (engine: EngineInfo): string => {
+  if (!engine.binaryPresent) return '引擎文件缺失';
+  if (engine.binarySource === 'system') return '使用系统已安装的引擎';
+  if (engine.binarySource === 'embedded') return '内置引擎在位';
+  return '引擎文件在位';
+};
+
+/** 「拉起引擎」二次确认文案：说清这次拉的是哪一份，不把"内置"当成永远成立的说法 */
+const startConfirmText = (engine: EngineInfo): string => {
+  const which = engine.binarySource === 'system' ? '系统已安装的 ollama' : '内置 ollama.exe';
+  return '会在本机后台启动' + which + '（端口 ' + engine.port + '），不下载任何模型。';
+};
+
+const engineStateLabel = (engine: EngineInfo): string => {
+  if (engine.running) return '运行中';
+  // 三态：预热中 ≠ 端口冲突（冷启动时端口先开、接口后好）
+  if (engine.engineState === 'warming_up') return '启动中（预热）';
+  if (engine.engineState === 'conflict') return '端口被占用';
+  if (!engine.binaryPresent) return '引擎文件缺失';
+  if (engine.runtimeState && engine.runtimeState !== 'STOPPED') {
+    return RUNTIME_STATE_LABELS[engine.runtimeState] || '未启动';
+  }
+  return '未启动';
+};
+
+const vramColor = (level: string): string => {
+  if (level === 'critical') return C.error;
+  if (level === 'low') return C.warning;
+  if (level === 'medium' || level === 'high') return C.success;
+  return C.textTertiary;
+};
+
+export const LocalEngine: React.FC = () => {
+  const { message, modal } = App.useApp();
+  const [phase, setPhase] = useState<Phase>('loading');
+  const [snapshot, setSnapshot] = useState<LocalEngineSnapshot | null>(null);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [errorDetail, setErrorDetail] = useState('');
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [acting, setActing] = useState('');
+  /** 每套引擎各自的测速 UI 状态（key = engine.name），互不干扰 */
+  const [benchStates, setBenchStates] = useState<Record<string, BenchmarkUiState>>({});
+  const benchAbortRef = useRef<Record<string, AbortController | null>>({});
+  /** 预热自动重试次数（只在 engine_state=warming_up 期间递增，成功就绪后归零） */
+  const [warmRetries, setWarmRetries] = useState(0);
+  const recommendRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
+  const startedAtRef = useRef(Date.now());
+
+  /** silent=true 时不切骨架屏：预热期的自动重试不能把用户眼前的页面刷掉 */
+  const load = useCallback(async (silent = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+    startedAtRef.current = Date.now();
+
+    if (!silent) {
+      setPhase('loading');
+      setElapsedMs(0);
+      setErrorMessage('');
+      setErrorDetail('');
+    }
+
+    try {
+      const data = await fetchLocalEngineSnapshot({ signal: controller.signal });
+      if (requestIdRef.current !== requestId) return;
+      setSnapshot(data);
+      setPhase('ready');
+      const stillWarming = data.engines.some((e) => !e.running && e.engineState === 'warming_up');
+      if (!stillWarming) setWarmRetries(0);
+    } catch (err: any) {
+      if (requestIdRef.current !== requestId) return;
+      if (silent) {
+        // 预热期的自动重试用完就安静收手：不要因为一次探测失败把用户眼前的页面换成错误页
+        setWarmRetries(WARMING_MAX_RETRIES);
+        return;
+      }
+      const detail = String(err?.message ?? err ?? '未知错误');
+      const waited = Math.round((Date.now() - startedAtRef.current) / 1000);
+      const cancelled = err?.code === 'ERR_CANCELED' || err?.name === 'AbortError';
+      const timedOut = cancelled || err?.code === 'ECONNABORTED' || /timeout|超时/i.test(detail);
+      setErrorMessage(
+        timedOut
+          ? '读取引擎状态超时（已等 ' + waited + ' 秒）。'
+          : '没能读到引擎状态。',
+      );
+      setErrorDetail(detail);
+      setPhase(timedOut ? 'timeout' : 'error');
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    return () => abortRef.current?.abort();
+  }, [load]);
+
+  useEffect(() => {
+    if (phase !== 'loading') return undefined;
+    const timer = window.setInterval(() => {
+      setElapsedMs(Date.now() - startedAtRef.current);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  const slowStageText = useMemo(() => {
+    if (phase !== 'loading' || elapsedMs < 2000) return '';
+    let text = SLOW_STAGES[0].text;
+    for (const stage of SLOW_STAGES) {
+      if (elapsedMs >= stage.after) text = stage.text;
+    }
+    return text;
+  }, [phase, elapsedMs]);
+
+  /* 预热中（engine_state=warming_up）：静默自动重试，最多 WARMING_MAX_RETRIES 次 */
+  const warmingCount = useMemo(
+    () => (snapshot?.engines ?? []).filter((e) => !e.running && e.engineState === 'warming_up').length,
+    [snapshot],
+  );
+
+  useEffect(() => {
+    if (phase !== 'ready' || warmingCount === 0) return undefined;
+    if (warmRetries >= WARMING_MAX_RETRIES) return undefined;
+    const timer = window.setTimeout(() => {
+      setWarmRetries((n) => n + 1);
+      load(true);
+    }, WARMING_RETRY_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [phase, warmingCount, warmRetries, load]);
+
+  const runAction = useCallback(
+    async (key: string, action: () => Promise<any>, successText: string) => {
+      setActing(key);
+      try {
+        const res: any = await action();
+        if (res?.success === false) {
+          message.warning(String(res?.message || '操作没有成功：引擎没有响应'));
+        } else {
+          message.success(successText);
+          await load();
+        }
+      } catch (err: any) {
+        message.error(String(err?.message || '操作失败'));
+      } finally {
+        setActing('');
+      }
+    },
+    [load, message],
+  );
+
+  /**
+   * 实测 tok/s：只测已在运行的引擎（后端语义如此，不会为测速启动引擎）。
+   * 未运行时按钮在 EngineTelemetry 里已 disabled，这里再兜一层，绝不"点了才报错"。
+   */
+  const runBenchmark = useCallback(
+    async (engine: EngineInfo) => {
+      if (!engine.running) {
+        setBenchStates((prev) => ({
+          ...prev,
+          [engine.name]: { ...IDLE_BENCHMARK, phase: 'error', errorText: '引擎未运行，测速不会启动引擎' },
+        }));
+        return;
+      }
+      const controller = new AbortController();
+      benchAbortRef.current[engine.name] = controller;
+      const startedAt = Date.now();
+      setBenchStates((prev) => ({ ...prev, [engine.name]: { ...IDLE_BENCHMARK, phase: 'running' } }));
+      const ticker = window.setInterval(() => {
+        const elapsed = Math.round((Date.now() - startedAt) / 1000);
+        setBenchStates((prev) => {
+          const current = prev[engine.name];
+          if (!current || current.phase !== 'running') return prev;
+          return { ...prev, [engine.name]: { ...current, elapsedSeconds: elapsed } };
+        });
+      }, 500);
+      try {
+        const outcome = await runEngineBenchmark({
+          engine: engine.name,
+          model: engine.model,
+          signal: controller.signal,
+        });
+        if (outcome.ok) {
+          setBenchStates((prev) => ({
+            ...prev,
+            [engine.name]: { ...IDLE_BENCHMARK, phase: 'success', successText: formatBenchmarkSuccess(outcome.result) },
+          }));
+          // 成功后静默刷新一次：后端已把本次结果写进 last_benchmark，顺手同步到页面
+          await load(true);
+        } else {
+          setBenchStates((prev) => ({
+            ...prev,
+            [engine.name]: { ...IDLE_BENCHMARK, phase: 'error', errorText: benchmarkFailureText(outcome) },
+          }));
+        }
+      } finally {
+        window.clearInterval(ticker);
+        benchAbortRef.current[engine.name] = null;
+      }
+    },
+    [load],
+  );
+
+  const cancelBenchmark = useCallback((engine: EngineInfo) => {
+    benchAbortRef.current[engine.name]?.abort();
+  }, []);
+
+  const scrollToRecommendations = useCallback(() => {
+    recommendRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+
+  /* ================= 态①：加载（骨架 + >2s 阶段文案） ================= */
+  if (phase === 'loading') {
+    return (
+      <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+        <Title level={3} style={{ marginBottom: 4 }}>
+          本地推理引擎
+        </Title>
+        <Text style={{ color: C.textSecondary }}>
+          正在读取两套本地运行时、显存水位与推荐模型…
+        </Text>
+        <div style={{ marginTop: 20 }}>
+          <Skeleton active title={{ width: 220 }} paragraph={{ rows: 6 }} />
+        </div>
+        {slowStageText ? (
+          <Alert
+            style={{ marginTop: 16 }}
+            type="info"
+            showIcon
+            title={slowStageText}
+            description={
+              '已等待 ' +
+              Math.round(elapsedMs / 1000) +
+              ' 秒。端口探测与显卡探测是串行阻塞调用，通常 2–6 秒完成；引擎离线时会等应答超时。'
+            }
+          />
+        ) : null}
+        <Button style={{ marginTop: 16 }} icon={<ReloadOutlined />} onClick={() => load()}>
+          取消并重试
+        </Button>
+      </div>
+    );
+  }
+
+  /* ================= 态④：错误（人话 + 可操作建议 + 原始详情） ================= */
+  if (phase === 'error') {
+    return (
+      <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+        <Title level={3} style={{ marginBottom: 12 }}>
+          本地推理引擎
+        </Title>
+        <Alert
+          type="error"
+          showIcon
+          title={errorMessage || '没能读到引擎状态'}
+          description={
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              <Text>按下面三步排查，通常就能恢复：</Text>
+              <Text>1. 确认后端在运行：本页数据来自 /api/ollama/engines，后端没起来时整个页面都读不到。</Text>
+              <Text>2. 确认后端版本够新：如果后端启动日志里没有这条路由，重启后端再试。</Text>
+              <Text>3. 还不行就把下面的「原始错误详情」展开，那里面是后端或网络返回的原话。</Text>
+            </Space>
+          }
+        />
+        <div style={{ marginTop: 16 }}>
+          <Collapse
+            ghost
+            items={[
+              {
+                key: 'raw',
+                label: '原始错误详情',
+                children: (
+                  <Paragraph
+                    style={{
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-all',
+                      fontFamily: C.mono,
+                      color: C.textSecondary,
+                      marginBottom: 0,
+                    }}
+                  >
+                    {errorDetail || '（调用方没有拿到异常信息）'}
+                  </Paragraph>
+                ),
+              },
+            ]}
+          />
+        </div>
+        <Button style={{ marginTop: 8 }} type="primary" icon={<ReloadOutlined />} onClick={() => load()}>
+          重试
+        </Button>
+      </div>
+    );
+  }
+
+  /* ================= 态⑥：超时/中断（保留已得信息 + 重试） ================= */
+  if (phase === 'timeout') {
+    const stale = snapshot;
+    return (
+      <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+        <Title level={3} style={{ marginBottom: 12 }}>
+          本地推理引擎
+        </Title>
+        <Alert
+          type="warning"
+          showIcon
+          title={errorMessage || '读取引擎状态超时'}
+          description={
+            stale
+              ? '下面保留的是上一次成功读到的数据，可能已经过时。显卡被别的程序占满、或引擎卡住时会出现这种超时。'
+              : '这次一个字段都没读到。显卡被别的程序占满、或引擎卡住时会出现这种超时；稍等几秒再重试通常就好。'
+          }
+        />
+        <Space style={{ marginTop: 12 }}>
+          <Button type="primary" icon={<ReloadOutlined />} onClick={() => load()}>
+            重试
+          </Button>
+          <Text style={{ color: C.textTertiary }}>原始错误：{errorDetail}</Text>
+        </Space>
+        {stale ? (
+          <div style={{ marginTop: 16 }}>
+            {stale.engines.map((engine) => renderEngineCard(engine, stale, true))}
+            {renderVramCard(stale)}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const data = snapshot;
+  if (!data) {
+    return null;
+  }
+
+  /* 清单只认一个判据来源：同一个数组 + 同一个可信度标记。
+     空态卡与「已下载模型」卡必须共用这两个值，否则会出现「这边说都是空的、那边说读不到」的自相矛盾。 */
+  const hasDownloaded = data.downloadedModels.length > 0;
+  const inventoryTrusted = data.modelsScan.listAuthoritative;
+  /* 态②的判据：清单可信 + 一条都没有。清单不可信时（引擎离线且磁盘也没有 manifests）不能当空态 */
+  const isEmpty = !hasDownloaded && inventoryTrusted;
+
+  return (
+    <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+      <Space align="start" style={{ width: '100%', justifyContent: 'space-between' }} wrap>
+        <div>
+          <Title level={3} style={{ marginBottom: 2 }}>
+            本地推理引擎
+          </Title>
+          <Text style={{ color: C.textSecondary }}>
+            两套独立运行时：llama-server（OpenAI 兼容 /v1）与 Ollama。数据读取于 {data.generatedAt || '刚刚'}。
+          </Text>
+        </div>
+        <Space>
+          <Button icon={<ReloadOutlined />} onClick={() => load()}>
+            刷新
+          </Button>
+          {!isEmpty && (
+            <Button onClick={scrollToRecommendations}>按我的显卡推荐</Button>
+          )}
+        </Space>
+      </Space>
+
+      {/* 态②：空 —— 没有任何已下载模型时，先给「按我的显卡推荐」而不是一排空卡片 */}
+      {isEmpty ? (
+        <Card style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}>
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={
+              <Space direction="vertical" size={4}>
+                <Text strong style={{ color: C.textPrimary }}>
+                  本机还没有任何已下载的本地模型
+                </Text>
+                <Text style={{ color: C.textSecondary }}>
+                  GGUF 目录与 Ollama 清单都查过了，确实都是空的，引擎就算起来也没东西可加载。
+                </Text>
+              </Space>
+            }
+          >
+            <Space direction="vertical" size={8} align="center">
+              <Text style={{ color: C.textSecondary }}>
+                不知道下哪个？按你的显卡显存（{formatGb(data.vram.totalVramGb)}）推荐能跑起来的模型，并给出体积与下载地址。
+              </Text>
+              <Button type="primary" icon={<CloudDownloadOutlined />} onClick={scrollToRecommendations}>
+                按我的显卡推荐
+              </Button>
+            </Space>
+          </Empty>
+        </Card>
+      ) : null}
+
+      {data.warnings.length ? (
+        <Alert
+          style={{ marginTop: 16 }}
+          type="warning"
+          showIcon
+          title="部分状态没读到"
+          description={data.warnings.join('；')}
+        />
+      ) : null}
+
+      {/* 态③：正常 / 态⑤：单套引擎未就绪 */}
+      <div style={{ marginTop: 16 }}>{data.engines.map((engine) => renderEngineCard(engine, data, false))}</div>
+
+      {renderVramCard(data)}
+
+      {/* 可选本地引擎（strata）：没有可用显卡或固定路径里没有引擎文件时，组件自己整块不渲染 */}
+      <StrataEngineSection />
+
+      {/* 本地生图引擎（stable-diffusion.cpp / sd-server，Vulkan GPU 加速） */}
+      <SDServerSection />
+
+      {/* 已下载模型 */}
+      <Card
+        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+        title={<span style={{ color: C.textPrimary }}>已下载模型</span>}
+      >
+        {hasDownloaded ? (
+          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            {data.downloadedModels.map((model) => (
+              <Space key={model.source + ':' + model.filename} size={10} wrap>
+                <Text style={{ color: C.textPrimary }}>{model.filename}</Text>
+                <Tag>{model.source === 'gguf_file' ? 'GGUF 文件' : 'Ollama'}</Tag>
+                <Text style={{ color: C.textTertiary }}>
+                  {model.sizeGb !== null
+                    ? formatGb(model.sizeGb)
+                    : model.source === 'ollama' && !inventoryTrusted
+                      ? '体积未知（引擎离线，Ollama 清单不带宽高）'
+                      : '体积未知（Ollama 清单只给模型名，不带体积）'}
+                </Text>
+              </Space>
+            ))}
+          </Space>
+        ) : (
+          <Text style={{ color: C.textSecondary }}>
+            {inventoryTrusted
+              ? '清单可信地为空：GGUF 目录与 Ollama 清单都查过了，本机还没有任何已下载模型。'
+              : '清单读不到：Ollama 引擎当前离线，磁盘上也没有解析到 manifests，所以「没有模型」这件事还不能确认。启动引擎后这里会列出已下载模型。'}
+          </Text>
+        )}
+      </Card>
+
+      {/* 推荐模型 */}
+      <div ref={recommendRef}>{renderRecommendations(data)}</div>
+    </div>
+  );
+
+  /* ================= 卡片渲染（普通函数，不是组件，避免 Hooks 越界） ================= */
+
+  function renderEngineCard(engine: EngineInfo, data: LocalEngineSnapshot, stale: boolean) {
+    const loaded = engine.loadedModels;
+    return (
+      <Card
+        key={engine.name}
+        style={{ marginTop: 12, background: C.surface, borderColor: C.borderSubtle }}
+        title={
+          <Space size={8} wrap>
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: 'var(--ds-radius-pill)',
+                background: engineDotColor(engine),
+                display: 'inline-block',
+              }}
+            />
+            <Text strong style={{ color: C.textPrimary }}>
+              {engine.label}
+            </Text>
+            <Tag>{engineStateLabel(engine)}</Tag>
+            {data.active.engine === engine.name ? <Tag>当前使用中</Tag> : null}
+            {engine.running ? (
+              <Text style={{ color: C.textTertiary }}>已运行 {formatUptime(engine.uptimeSeconds)}</Text>
+            ) : null}
+          </Space>
+        }
+      >
+        <Space size={16} wrap style={{ color: C.textSecondary }}>
+          <Text style={{ color: C.textSecondary }}>端口 {engine.port || '—'}</Text>
+          <Text style={{ color: C.textSecondary }}>PID {engine.pid ?? '—'}</Text>
+          <Text style={{ color: C.textSecondary }}>
+            {engine.baseUrl || engine.host + ':' + engine.port}
+          </Text>
+          <Text style={{ color: engine.binaryPresent ? C.textSecondary : C.warning }}>
+            {engineBinaryText(engine)}
+          </Text>
+          {/* 模型落点：路径原样取自后端字段，前端不拼接、不猜 */}
+          {engine.name === 'ollama' && data.modelsScan.ollamaModelsDir ? (
+            <Text
+              data-testid="ollama-models-dir"
+              style={{
+                color: data.modelsScan.ollamaModelsDirInAppDir ? C.textSecondary : C.warning,
+                wordBreak: 'break-all',
+              }}
+            >
+              {'模型目录 ' +
+                data.modelsScan.ollamaModelsDir +
+                (data.modelsScan.ollamaModelsDirInAppDir ? '（在软件目录内）' : '（不在软件目录内）')}
+            </Text>
+          ) : null}
+        </Space>
+
+        {/* 这次真正用什么在跑（accel）：与遥测块同一份文案，避免两处口径 */}
+        {engine.accel ? (
+          <Text
+            style={{ display: 'block', marginTop: 6, color: C.textPrimary }}
+            data-testid={'engine-accel-' + engine.name}
+          >
+            {accelSummary(engine.accel)}
+          </Text>
+        ) : null}
+
+        {/* GPU 层卸载 / Flash Attention 真实状态 / 实测 tok/s（T-026b） */}
+        <EngineTelemetry
+          engine={engine}
+          bench={benchStates[engine.name] ?? IDLE_BENCHMARK}
+          lastText={formatLastBenchmark(engine.lastBenchmark)}
+          onRun={() => {
+            void runBenchmark(engine);
+          }}
+          onCancel={() => cancelBenchmark(engine)}
+        />
+
+        {/* 两阶段 GPU 加速库（Vulkan → CUDA）自动补齐进度与手动入口（系统版已满血 CUDA 时不重复展示） */}
+        {engine.name === 'ollama' && data.gpuRuntime && engine.accel?.kind !== 'cuda' && (
+          data.gpuRuntime.state === 'downloading_vulkan' ||
+          data.gpuRuntime.state === 'downloading_cuda' ||
+          data.gpuRuntime.state === 'vulkan_ready' ||
+          data.gpuRuntime.state === 'cuda_ready' ||
+          data.gpuRuntime.state === 'error' ||
+          (engine.accel?.kind === 'cpu' && data.vram.hasGpu && data.gpuRuntime.state !== 'skipped')
+        ) ? (
+          <div
+            style={{
+              marginTop: 10,
+              padding: '8px 12px',
+              borderRadius: 8,
+              border: '1px solid ' + C.borderSubtle,
+              background: C.surfaceElevated,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <Text style={{ fontSize: 12.5, color: C.textPrimary }}>
+                {data.gpuRuntime.message || '检测到独立显卡，可自动补齐 GPU 加速库（保存在软件目录内）'}
+              </Text>
+              <Space size={6}>
+                {(data.gpuRuntime.state === 'error' || (engine.accel?.kind === 'cpu' && data.gpuRuntime.state === 'idle')) ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    icon={<CloudDownloadOutlined />}
+                    loading={acting === 'gpu-runtime:auto'}
+                    onClick={() =>
+                      runAction(
+                        'gpu-runtime:auto',
+                        () => installOllamaGpuRuntime('auto'),
+                        '已启动 GPU 加速库后台补齐',
+                      )
+                    }
+                  >
+                    补齐 GPU 加速库
+                  </Button>
+                ) : null}
+                {data.gpuRuntime.state === 'vulkan_ready' &&
+                data.gpuRuntime.recommendedCudaTier &&
+                !data.gpuRuntime.installedTiers.includes(data.gpuRuntime.recommendedCudaTier) ? (
+                  <Button
+                    size="small"
+                    icon={<CloudDownloadOutlined />}
+                    loading={acting === 'gpu-runtime:cuda'}
+                    onClick={() =>
+                      runAction(
+                        'gpu-runtime:cuda',
+                        () => installOllamaGpuRuntime('cuda'),
+                        '已启动 CUDA 加速库后台升级',
+                      )
+                    }
+                  >
+                    升级满血 CUDA
+                  </Button>
+                ) : null}
+              </Space>
+            </div>
+            {(data.gpuRuntime.state === 'downloading_vulkan' || data.gpuRuntime.state === 'downloading_cuda') ? (
+              <Progress
+                percent={Math.round(data.gpuRuntime.percent || 0)}
+                size="small"
+                status="active"
+                style={{ marginTop: 6, marginBottom: 0 }}
+              />
+            ) : null}
+            {engine.accel?.kind === 'cpu' &&
+            data.engines.some((e) => e.name === 'llama_server' && e.accel?.kind === 'vulkan') ? (
+              <Text style={{ display: 'block', marginTop: 4, fontSize: 12, color: C.textTertiary }}>
+                补齐期间，单文件 GGUF 模型可直接使用上方 llama-server（Vulkan 显卡加速）运行。
+              </Text>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div style={{ marginTop: 10 }}>
+          {loaded.length ? (
+            <Space direction="vertical" size={4}>
+              <Text style={{ color: C.textPrimary }}>已加载模型：</Text>
+              {loaded.map((model) => (
+                <Space key={model} size={8}>
+                  <Tag>{model}</Tag>
+                  {engine.name === 'ollama' ? (
+                    <Button
+                      size="small"
+                      icon={<PoweroffOutlined />}
+                      loading={acting === 'unload:' + model}
+                      onClick={() =>
+                        modal.confirm({
+                          title: '卸载模型 ' + model + '？',
+                          content: '卸载会释放它占用的显存，下次推理需要重新加载（会慢几秒）。',
+                          okText: '卸载',
+                          cancelText: '取消',
+                          onOk: () =>
+                            runAction(
+                              'unload:' + model,
+                              () => unloadOllamaModel(model),
+                              '已请求卸载 ' + model,
+                            ),
+                        })
+                      }
+                    >
+                      卸载释放显存
+                    </Button>
+                  ) : null}
+                </Space>
+              ))}
+            </Space>
+          ) : (
+            <Text style={{ color: C.textTertiary }}>
+              {engine.running ? '当前没有模型驻留在显存里。' : '引擎没在运行，所以没有已加载模型。'}
+            </Text>
+          )}
+        </div>
+
+        {/* 态⑤：这套引擎未就绪的具体原因（人话 + 下一步），不提供灰按钮 */}
+        {!engine.binaryPresent ? (
+          <Alert
+            style={{ marginTop: 12 }}
+            type="warning"
+            showIcon
+            title={'找不到 ' + engine.label + ' 的引擎文件'}
+            description={
+              <Space direction="vertical" size={2}>
+                <Text>这套引擎现在用不了，本地推理暂时不可用；云端模型不受影响。</Text>
+                <Text>
+                  处理建议：重新安装或修复软件本体；如果文件其实在，检查杀毒软件是否把它隔离了，恢复后重启软件。
+                </Text>
+              </Space>
+            }
+          />
+        ) : null}
+
+        {/* 态⑤-预热：端口有监听但接口没就绪 —— 冷启动正常现象，页面对应地自动重试 */}
+        {engine.engineState === 'warming_up' ? (
+          <Alert
+            style={{ marginTop: 12 }}
+            type="info"
+            showIcon
+            title={engine.label + ' 正在启动（预热中），请稍候'}
+            description={
+              <Space direction="vertical" size={2}>
+                <Text>
+                  端口 {engine.port} 已经有监听，但 {engine.baseUrl} 的接口还没就绪。引擎是「先开端口、再加载模型」，
+                  这段时间接口会持续超时，属于正常启动过程，<Text strong>不是端口冲突</Text>。
+                </Text>
+                <Text>
+                  {warmRetries >= WARMING_MAX_RETRIES
+                    ? '自动重试已用完（仍然没就绪）。点右上角「刷新」继续探，或看后端日志里 ' +
+                      engine.label +
+                      ' 的启动输出。'
+                    : '页面已自动重试 ' +
+                      warmRetries +
+                      '/' +
+                      WARMING_MAX_RETRIES +
+                      ' 次（每 ' +
+                      Math.round(WARMING_RETRY_DELAY_MS / 1000) +
+                      ' 秒一次，本次共 HTTP 探测 ' +
+                      engine.probeAttempts +
+                      ' 次），就绪后会自动变成「运行中」。'}
+                </Text>
+                {engine.listenerIsEngine === null ? (
+                  <Text style={{ color: C.textTertiary }}>
+                    暂时读不到监听端口的进程信息，所以还无法确认它就是 {engine.label}；页面会继续重试确认。
+                  </Text>
+                ) : null}
+              </Space>
+            }
+          />
+        ) : null}
+
+        {engine.error ? (
+          <Alert
+            style={{ marginTop: 12 }}
+            type="error"
+            showIcon
+            title={
+              engine.engineState === 'conflict'
+                ? engine.label + ' 的端口被其他程序占用'
+                : engine.label + ' 这套运行时现在不可用'
+            }
+            description={
+              engine.engineState === 'conflict' ? (
+                <Space direction="vertical" size={2}>
+                  <Text>{engine.error}</Text>
+                  <Text>
+                    占用进程：
+                    {engine.processName || '未能识别（可能需要管理员权限）'}
+                    {engine.pid ? '（PID ' + engine.pid + '）' : ''}，已在 {engine.probeAttempts} 次探测里
+                    确认 {engine.baseUrl} 无响应。
+                  </Text>
+                  <Text>
+                    处理建议：先看任务管理器 / 资源监视器里是哪个进程占着 {engine.port} 端口，关掉它再回来重试；
+                    如果是残留的旧引擎进程，直接结束那个 PID 即可。
+                  </Text>
+                </Space>
+              ) : (
+                <Space direction="vertical" size={2}>
+                  <Text>{engine.error}</Text>
+                  <Text>处理建议：稍后点右上角「刷新」重试；一直这样就重启软件。</Text>
+                </Space>
+              )
+            }
+          />
+        ) : null}
+
+        {!stale && engine.running === false && engine.binaryPresent && !engine.error
+        && engine.engineState !== 'warming_up' ? (
+          <Alert
+            style={{ marginTop: 12 }}
+            type={engine.runtimeState === 'ERROR' ? 'warning' : 'info'}
+            showIcon
+            title={
+              engine.runtimeState === 'NOT_CONFIGURED'
+                ? engine.label + ' 还没有指定本地模型'
+                : engine.runtimeState === 'ERROR'
+                  ? engine.label + ' 上次启动失败了'
+                  : engine.label + ' 没有在运行'
+            }
+            description={
+              <Space direction="vertical" size={2}>
+                {engine.runtimeState === 'NOT_CONFIGURED' ? (
+                  <Text>
+                    这套引擎要先在「模型配置」页把某个 GGUF 设为本地模型才会启动。没有模型时它不启动是对的：
+                    省着显存，也不干扰云端模型。
+                  </Text>
+                ) : engine.runtimeState === 'ERROR' ? (
+                  <Text>
+                    启动过程报错了（端口冲突、显存不足、GGUF 路径失效都会这样）。先看后端日志里 {engine.label}{' '}
+                    那几行，再回来重试。
+                  </Text>
+                ) : (
+                  <Text>引擎离线不影响云端模型，但本地推理不可用；此时它占用的显存是 0。</Text>
+                )}
+                <Text style={{ color: C.textTertiary }}>
+                  {engine.label} 采用按需拉起，不常驻后台；本页不主动启动它。
+                </Text>
+              </Space>
+            }
+          />
+        ) : null}
+
+        <Space style={{ marginTop: 12 }} wrap>
+          {engine.name === 'ollama' && engine.binaryPresent && !engine.running ? (
+            <>
+              <Button
+                type="primary"
+                icon={<PlayCircleOutlined />}
+                disabled={stale}
+                loading={acting === 'start:ollama'}
+                onClick={() =>
+                  modal.confirm({
+                    title: '拉起 Ollama 引擎？',
+                    content: startConfirmText(engine),
+                    okText: '拉起',
+                    cancelText: '取消',
+                    onOk: () =>
+                      runAction('start:ollama', () => startOllamaEngine(), 'Ollama 引擎已拉起'),
+                  })
+                }
+              >
+                拉起引擎
+              </Button>
+            </>
+          ) : engine.name === 'ollama' ? null : (
+            <Text style={{ color: C.textTertiary }}>
+              由模型配置页统一托管运行状态。
+            </Text>
+          )}
+        </Space>
+
+        {/* 诊断：引擎文件路径/来源/探测次数原样取自后端快照（失败文案里不放这些内部信息） */}
+        <Collapse
+          ghost
+          size="small"
+          style={{ marginTop: 4 }}
+          items={[
+            {
+              key: 'diag',
+              label: <Text style={{ color: C.textTertiary }}>诊断信息</Text>,
+              children: (
+                <Space direction="vertical" size={2}>
+                  <Text style={{ fontFamily: C.mono, color: C.textSecondary }}>
+                    引擎文件：{engine.binaryPath || '（后端没有返回路径）'}
+                  </Text>
+                  <Text style={{ fontFamily: C.mono, color: C.textSecondary }}>
+                    文件来源：{BINARY_SOURCE_LABELS[engine.binarySource] || BINARY_SOURCE_LABELS.unknown}
+                  </Text>
+                  <Text style={{ fontFamily: C.mono, color: C.textSecondary }}>
+                    HTTP 探测次数：{engine.probeAttempts}
+                  </Text>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </Card>
+    );
+  }
+
+  function renderVramCard(data: LocalEngineSnapshot) {
+    const total = data.vram.totalVramGb;
+    const usedPercent = total > 0 ? Math.min(100, Math.round((data.vram.usedVramGb / total) * 100)) : 0;
+    return (
+      <Card
+        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+        title={<span style={{ color: C.textPrimary }}>显存</span>}
+        extra={<Text style={{ color: C.textTertiary }}>{data.vram.gpuName || '未检测到独立显卡'}</Text>}
+      >
+        {data.vram.hasGpu ? (
+          <>
+            <Progress
+              percent={usedPercent}
+              strokeColor={vramColor(data.vram.level)}
+              showInfo={false}
+            />
+            <Space size={16} wrap style={{ marginTop: 8 }}>
+              <Text style={{ color: C.textSecondary }}>总量 {formatGb(total)}</Text>
+              <Text style={{ color: C.textSecondary }}>已用 {formatGb(data.vram.usedVramGb)}</Text>
+              <Text style={{ color: C.textSecondary }}>空闲 {formatGb(data.vram.freeVramGb)}</Text>
+              <Text style={{ color: C.textPrimary }}>
+                有效可用 {formatGb(data.vram.effectiveFreeVramGb)}
+              </Text>
+              <Tag>{data.vram.text}</Tag>
+            </Space>
+            {data.vram.modelName ? (
+              <Text style={{ display: 'block', marginTop: 8, color: C.textTertiary }}>
+                驻留模型：{data.vram.modelName}（{data.vram.inferenceMode === 'gpu' ? '显存推理' : 'CPU/内存推理'}）
+              </Text>
+            ) : null}
+          </>
+        ) : (
+          <Text style={{ color: C.textSecondary }}>
+            没有检测到独立显卡：本地模型会跑在 CPU 上，速度会慢很多。下面推荐列表仍按 CPU 可用内存给出保守选择，
+            但更建议使用云端模型。
+          </Text>
+        )}
+        <Text style={{ display: 'block', marginTop: 8, color: C.textTertiary }}>
+          Ollama 引擎开关：KV cache {data.ollamaPerf.kvCacheType} ·{' '}
+          {data.ollamaPerf.flashAttentionEnabled
+            ? 'Flash Attention 已开'
+            : data.ollamaPerf.flashAttentionSupported
+              ? 'Flash Attention 可用但未开'
+              : 'Flash Attention 不支持（显卡架构低于 SM7.0）'}
+        </Text>
+      </Card>
+    );
+  }
+
+  function renderRecommendations(data: LocalEngineSnapshot) {
+    const items: RecommendedModel[] = data.recommendations;
+    return (
+      <Card
+        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+        title={<span style={{ color: C.textPrimary }}>按我的显卡推荐</span>}
+        extra={
+          <Text style={{ color: C.textTertiary }}>
+            依据：{data.vram.gpuName || '未检测到显卡'} · {formatGb(data.vram.totalVramGb)} 显存 · 有效可用{' '}
+            {formatGb(data.vram.effectiveFreeVramGb)}
+          </Text>
+        }
+      >
+        {items.length ? (
+          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+            {items.map((model) => (
+              <div
+                key={model.zone + ':' + model.name}
+                style={{
+                  border: '1px solid ' + C.borderSubtle,
+                  borderRadius: 'var(--ds-radius-card)',
+                  padding: '10px 12px',
+                  background: C.surfaceElevated,
+                }}
+              >
+                <Space size={8} wrap>
+                  <Text strong style={{ color: C.textPrimary }}>
+                    {model.name}
+                  </Text>
+                  <Tag>{model.zoneLabel}</Tag>
+                  {model.tag ? <Tag>{model.tag}</Tag> : null}
+                  <Text style={{ color: C.textSecondary }}>
+                    体积 {formatGb(model.sizeGb)} · 预计显存 {formatGb(model.vramEstimateGb)}
+                  </Text>
+                  {model.fitsFreeVram ? null : (
+                    <Tag>显存不足（需 {formatGb(model.vramEstimateGb)}，可用 {formatGb(data.vram.effectiveFreeVramGb)}）</Tag>
+                  )}
+                </Space>
+                {model.description ? (
+                  <Paragraph style={{ margin: '6px 0 0', color: C.textSecondary }}>
+                    {model.description}
+                  </Paragraph>
+                ) : null}
+                {/* 下载入口：分片模型逐片给链接（ModelScope 按 -0000N-of-0000M 发布，单文件 URL 必 404） */}
+                {model.isSharded ? (
+                  <div style={{ marginTop: 6 }}>
+                    <Space size={8} wrap>
+                      <Tag>分片下载（共 {model.shardCount} 片）</Tag>
+                      <Text style={{ color: C.textSecondary }}>
+                        这个量化版本在 ModelScope 是按 {model.shardCount} 片发布的，必须把{' '}
+                        {model.shardCount} 片全部下载到同一目录，再用第 1 片（*00001-of-*）加载。
+                      </Text>
+                    </Space>
+                    <Space direction="vertical" size={2} style={{ width: '100%', marginTop: 4 }}>
+                      {model.files.map((file) => (
+                        <Space key={file.filename} size={8} wrap>
+                          <Text style={{ color: C.textPrimary, fontFamily: C.mono }}>{file.filename}</Text>
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={<CloudDownloadOutlined />}
+                            href={file.downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            下载第 {file.shardIndex ?? '?'} 片
+                          </Button>
+                        </Space>
+                      ))}
+                    </Space>
+                  </div>
+                ) : (
+                  <Space size={8} style={{ marginTop: 6 }} wrap>
+                    {model.downloadUrl ? (
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<CloudDownloadOutlined />}
+                        href={model.downloadUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        下载 GGUF
+                      </Button>
+                    ) : (
+                      <Text style={{ color: C.textTertiary }}>这条推荐没有给出下载地址</Text>
+                    )}
+                  </Space>
+                )}
+                {model.repoPath ? (
+                  <Text style={{ display: 'block', marginTop: 4, color: C.textTertiary }}>
+                    {model.repoPath}
+                  </Text>
+                ) : null}
+              </div>
+            ))}
+          </Space>
+        ) : (
+          <Text style={{ color: C.textSecondary }}>
+            这次没拿到推荐：可能是显存探测失败（没有可用显卡信息）。先修好显存读取再回来看这里。
+          </Text>
+        )}
+      </Card>
+    );
+  }
+};
+
+export default LocalEngine;

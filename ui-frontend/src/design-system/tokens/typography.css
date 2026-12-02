@@ -1,0 +1,38 @@
+/* ========================================
+ * Design System V2 — Typography Tokens
+ * macOS 风格：分级精确，不是全局统一缩小
+ * ======================================== */
+
+:root {
+  --ds-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "SF Pro Display", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  --ds-font-mono: "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
+
+  /* 字号层级（上下文决定，不是全局强制） */
+  --ds-text-display: 28px;
+  --ds-text-title: 22px;
+  --ds-text-headline: 17px;
+  --ds-text-body: 14px;
+  --ds-text-small: 13px;
+  --ds-text-caption: 12px;
+  --ds-text-label: 14px;
+  --ds-text-mono: 13px;
+
+  /* 字重 */
+  --ds-weight-regular: 400;
+  --ds-weight-medium: 500;
+  --ds-weight-semibold: 600;
+
+  /* 行高 */
+  --ds-leading-tight: 1.25;
+  --ds-leading-ui: 1.45;
+  --ds-leading-body: 1.6;
+  --ds-leading-prose: 1.9;
+
+  /* 中文字距 */
+  --ds-tracking-title: 0;
+  --ds-tracking-ui: 0.005em;
+  --ds-tracking-body: 0.01em;
+  --ds-tracking-caption: 0.02em;
+}

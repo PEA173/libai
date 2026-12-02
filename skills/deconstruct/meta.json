@@ -1,0 +1,31 @@
+{
+  "name": "deconstruct",
+  "display_name": "拆书（商业判断 · 逐章拆解）",
+  "version": "2.0.0",
+  "entry": "SKILL.md",
+  "shared": "shared.md",
+  "stages": [
+    {
+      "id": "stage1",
+      "file": "stage1.md",
+      "name": "判断商业结构",
+      "when": "只有书名/分类/简介、还没拿到正文时（早筛、上架前预判）",
+      "input": "书名 + 作者 + 分类 + 平台 + 简介（几百字）",
+      "output": "五维商业解构 JSON（微叙事基因/结构/爽点/钩子/可复用桥段）",
+      "legacy_keys": ["l1_system", "deconstruct_prompt"]
+    },
+    {
+      "id": "stage2",
+      "file": "stage2.md",
+      "name": "拆到章节",
+      "when": "已拿到正文样本（开篇前十章 / 全本）时（深拆、仿写取材）",
+      "input": "正文样本（几万字）+ 真实章头（脚本扫描）",
+      "output": "逐章拆解 JSON + 开篇整体设计总结",
+      "legacy_keys": ["l2_system", "deconstruct_prompt"]
+    }
+  ],
+  "compose_order": ["entry", "shared", "stage"],
+  "precedence": ["stage:新结构", "legacy:旧键", "builtin:代码内置默认"],
+  "legacy_compat_until": "2027-06-30",
+  "note": "本目录成立后，skills/l1_system｜l2_system｜deconstruct_prompt 三份旧配置不再并列注册，仅作读取兼容（旧文件保留不删）。"
+}

@@ -1,0 +1,101 @@
+{
+  "id": "P-05",
+  "order": 50,
+  "task": "T-175",
+  "title": "内核工具调用前置门禁（原生 read/write/bash/MCP 全部回梨侧 authorize，fail-closed）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "T-165 实证：完全权限档下内核用原生 read 工具读到了本机文件，梨侧 tool_audit_log 零新增行 —— 原生工具调用既不进门禁也不进审计。本补丁在 ToolRuntime.prepareExecution（全进程唯一的『真正执行前』阶段：原生提供方 / 梨侧插件 5 个工具 / MCP 注册工具 / run_code 嵌套调用都经过它）插入调用前授权回调：POST LZH_GATE_URL，allowed=false 直接返回人话理由且 handler 零调用；执行后把结果摘要 POST 到 /api/agent/audit。门禁不可达/超时/非 2xx 一律不执行（fail-closed），地址只从 dsh_bridge 注入的 LZH_GATE_URL 取。",
+  "files": [
+    "packages/core/tools/src/types.ts",
+    "packages/core/tools/src/index.ts"
+  ],
+  "beforeSha256": {
+    "packages/core/tools/src/types.ts": "26c2c9ac831526d9bcefe5ee3b9b1a6a8ca313d43efffe579670366790539bb6",
+    "packages/core/tools/src/index.ts": "398bcdeb221e450d088510830b77d99a513e65ab31e40ade71688a19cdf5e6aa"
+  },
+  "derived": [
+    {
+      "path": "packages/core/tools/lib/index.js",
+      "why": "host 运行时执行的是 tsdown 产物；由单包 host 构建再生"
+    },
+    {
+      "path": "packages/core/tools/lib/types/index.js",
+      "why": "tsc 产出的中间层（bundler 的输入），同一次构建会重写"
+    },
+    {
+      "path": "packages/core/tools/lib/types/types.js",
+      "why": "门禁实现所在的叶子模块，tsc 同样会重写"
+    }
+  ],
+  "rebuild": [
+    {
+      "cmd": "node -e \"require('fs').rmSync('packages/core/tools/lib/tsconfig.tsbuildinfo',{force:true})\"",
+      "cwd": ".",
+      "env": {},
+      "timeoutSec": 120,
+      "why": "revert 会把源码按快照还原（mtime 变旧），tsc 的增量缓存会误判为最新而跳过重编 —— 先删本项目缓存，保证 apply 幂等且产物真的换了"
+    },
+    {
+      "cmd": "node node_modules/typescript/bin/tsc -b packages/core/tools/tsconfig.json",
+      "cwd": ".",
+      "env": {},
+      "timeoutSec": 900
+    },
+    {
+      "cmd": "node node_modules/tsdown/dist/run.mjs --config {patches}/tsdown.host-one.mjs",
+      "cwd": ".",
+      "env": {
+        "LZH_BUILD_PKG": "{root}/packages/core/tools"
+      },
+      "timeoutSec": 600
+    }
+  ],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/src/types.ts",
+      "text": "lzhAuthorizeExecution"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/src/index.ts",
+      "text": "lzhGateApplies"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/index.js",
+      "text": "这一步没有通过检查，未执行"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/index.js",
+      "text": "LZH_GATE_URL"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/index.js",
+      "text": "LZH_AUDIT_SUFFIX"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/src/types.ts",
+      "text": "lzhAwaitApproval"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/index.js",
+      "text": "LZH_AWAIT_SUFFIX"
+    }
+  ],
+  "impact": {
+    "scope": "整个内核进程的工具执行面：17 个原生工具提供方（tool-fs 的 read/write/edit、tool-bash/tool-pwsh、tool-fs-search、tool-web、tool-todo、tool-goal、tool-skill、tool-jobs、tool-lsp、tool-subagent(-fork/-control)、tool-workflow、tool-schedule、tool-terminal、tool-ask-user、tool-present、experimental 的 tool-ralph/-session-query/-agent-team/-worktree/-cordis、mcp-resources/mcp-client）+ 梨侧插件 5 个工具 + run_code 嵌套调用",
+    "userVisible": "被门禁拒绝的调用不再发生副作用，模型拿到一句中性理由；放行/拒绝都在梨侧审计留痕",
+    "risk": "默认策略（mutation_gate_mode=always_ask）下内核的 WRITE 类工具（write/edit/bash/pwsh…）会因『需要人工确认、内核侧无法确认』被拒；用户把权限档切到『自动执行档』即可放行。这是本补丁的目的（收敛），不是回归；详见 docs/reports/T-175-kernel-tool-gate.md"
+  },
+  "invalidation": "上游若改 prepareExecution / dispatchScheduledExecution 的结构（重命名、把 pre-execute 阶段挪走、把 tool.execute 移到别的函数、或新增第二条 dispatch 路径），--check 会在 packages/core/tools/src/index.ts 报 hunk 上下文冲突；--status 的上游指纹漂移也会点名该文件。判据只有一条：**是否仍存在唯一的『pre-execute 之后、tool.execute 之前』位置**——若上游把门禁点拆成两处，本补丁必须重写而不是叠第二个补丁。",
+  "revision": "T-461（2026-11-04）：确认等待通道。原实现把梨侧的 pending_approval 当硬拒绝（模型只拿到『等你确认』就收尾，界面上没有任何可点的东西 ⇒ 用户看到的『工具调了却不执行』）。现在门禁返回 pending_approval + 工单号时，内核带工单号回 /api/agent/authorize/await **等**一段（预算由梨侧下发 await_ms，上限 120s，默认 60s；LZH_APPROVAL_WAIT_MS 可覆盖，0=不等）：用户点『允许』⇒ 梨侧当场核销并回 allowed=true ⇒ 同一次调用继续进 dispatch；点『拒绝』⇒ 拿到拒绝理由。等不到退回老口径（fail-closed 不变：通道只影响『什么时候答复』，不影响『答复成不成立』）。postchecks 同步盯 lzhAwaitApproval 与 lib 里的 authorize/await。 | T-351（2026-11-01）：审计地址拼接修正。原写法 gate.replace(/\\/authorize$/, '/api/agent/audit') 会把门禁基址 http://127.0.0.1:8000/api/agent 拼成 /api/agent/api/agent/audit ⇒ 内核审计全部 404（梨侧只有领域工具那 1048 条，内核侧 0 条）。改成『剥掉尾部 /authorize 再直接接 /audit』，常数由 LZH_AUDIT_PATH（整条路径）改为 LZH_AUDIT_SUFFIX（段后缀），postchecks 同步改盯 LZH_AUDIT_SUFFIX；回归测试见 backend/tests/test_t351_audit_path_and_log_file.py（含 api/agent/api/agent 反向断言与真内核路径断言）。",
+  "revert": "逆序逆向打源码 hunk（逐文件核对 sha256）+ 用 .snapshots 快照按字节还原派生件（lib/index.js、lib/types/index.js）"
+}

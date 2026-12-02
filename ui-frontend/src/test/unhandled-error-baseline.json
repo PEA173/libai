@@ -1,0 +1,10 @@
+{
+  "$comment": "T-389 闸门基线：已知（历史）unhandled error 类。signature = `${name}: ${message}`；file 省略表示任何文件都容忍。闸门对不在本名单里的 unhandled error 一律判失败（棘轮：只允许收紧，不允许放宽）。",
+  "allowed": [
+    {
+      "signature": "ReferenceError: window is not defined",
+      "file": "*",
+      "reason": "T-385 记录的两个历史类：React 调度器在 jsdom 环境拆除后才 flush（performWorkOnRootViaSchedulerTask / passive-effect flush 两处都是首行读 window.event）。T-389 已按机制修掉；保留此条只为「修不完全时不要把闸门本身变成第二个红」的兜底，不代表容忍。"
+    }
+  ]
+}

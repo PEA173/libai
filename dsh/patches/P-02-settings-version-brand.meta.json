@@ -1,0 +1,61 @@
+{
+  "id": "P-02",
+  "order": 20,
+  "task": "T-143",
+  "title": "设置页版本行支持品牌注入（梨最好食 1.0.0）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "设置页版本行直接吃 process.env.DSH_CLIENT_VERSION，界面只剩内核版本号 0.2.1-rc.3。补丁把这一行改成呈现本产品版本（梨最好食 1.0.0）：构建有版本元数据才渲染（上游行为保留），元数据在时也不再把内核版本号印到用户界面上。不改构建注入机制、不新增 define、不碰 DOM 事后遮掩。",
+  "files": [
+    "packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx"
+  ],
+  "beforeSha256": {
+    "packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx": "1b363fa12a68958c44871f83f06ad4b321c7a56d5ca33cb2e5ccbbfe2a0afc58"
+  },
+  "derived": [
+    {
+      "path": "packages/client/ui-settings-general/lib/client.js",
+      "why": "浏览器侧真正执行的是这个 client 插件包产物；由包内 tsdown 构建再生"
+    },
+    {
+      "path": "packages/client/ui-settings-general/lib/client.js.map",
+      "why": "同一次构建的 sourcemap"
+    },
+    {
+      "path": "packages/client/ui-settings-general/lib/index.js",
+      "why": "同一次构建的 node 侧入口"
+    }
+  ],
+  "rebuild": [
+    {
+      "cmd": "node {root}/node_modules/tsdown/dist/run.mjs",
+      "cwd": "packages/client/ui-settings-general",
+      "env": {
+        "DSH_CLIENT_COMMIT_HASH": "0000000",
+        "DSH_CLIENT_VERSION": "0.2.1-rc.3"
+      },
+      "timeoutSec": 600
+    }
+  ],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/client/ui-settings-general/lib/client.js",
+      "text": "梨最好食 1.0.0"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx",
+      "text": "梨最好食 1.0.0"
+    }
+  ],
+  "impact": {
+    "scope": "设置-通用设置 的版本行；只影响这一行文案",
+    "userVisible": "「当前版本：梨最好食 1.0.0」（原「当前版本：0.2.1-rc.3」）",
+    "risk": "client 插件包产物会把本机绝对构建路径写进去（\\0dsh-css:<abs>/src/...），所以本机重建≠上游发布字节 → revert 靠 .snapshots 快照还原；产品版本是补丁里的常量，产品版本升级时改这一行（并重生成 hunk）。"
+  },
+  "invalidation": "上游若改 CurrentVersionRow 的取版本方式或加参数：--check 在该 .tsx 报 hunk 冲突，按新上游重生成 hunk。补丁不新增构建期变量，因此不依赖 scripts/client-build-environment.ts 的 define 名单。",
+  "revert": "逆序逆向打源码 hunk（逐文件核对 sha256）+ 用 .snapshots 快照按字节还原派生件"
+}

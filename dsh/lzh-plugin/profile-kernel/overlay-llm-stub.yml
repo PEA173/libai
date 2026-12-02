@@ -1,0 +1,16 @@
+# 只在 T-115 的端到端联调里用：把模型路由指到本机的确定性桩
+# （backend/scripts/lzh_llm_stub.py），目的是让"内核真的调了梨侧工具"可复现。
+# 生产 profile 的路由段由 backend/app/core/dsh_profile.py 生成，**不要**把这个文件拷进去。
+- id: llm-pi-ai
+  config:
+    providers:
+      slice-stub:
+        apiKeyEnv: LZH_SLICE_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:8731/v1
+        models:
+          - id: slice-stub-model
+- id: agent-default-model
+  config:
+    provider: slice-stub
+    model: slice-stub-model

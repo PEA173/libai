@@ -1,0 +1,37 @@
+{
+  "id": "P-15",
+  "order": 150,
+  "task": "T-468",
+  "title": "headless 交互协议：并发 reader + user-questions/plan（源码与运行时同步）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "DSH 本体的 ask_user_question / plan-mode 在 headless 下没有 user-questions answerer；本补丁给 headless 常驻进程注册 answerer，输出 {type:'user_question',callId,questions,wait}，并接受 stdin {op:'answer',callId,answers} 与 {op:'plan',active,sessionId}。同时把 P-16 要用的 stdin 并发 reader/队列基础设施一并落下：否则 turn 运行期间读不到 answer/plan/cancel/steer，提问会死等。",
+  "files": [
+    "packages/bundle/headless/src/index.ts",
+    "packages/bundle/headless/lib/index.js"
+  ],
+  "beforeSha256": {
+    "packages/bundle/headless/src/index.ts": "4143bbc7f7a3329893f604b596e97c502593c08587c871a208bd6df812834ae7",
+    "packages/bundle/headless/lib/index.js": "9f4c3f5e9aaa7d92c082b7ee1296610cae3b785279b49a91cd944f1a76fccc3b"
+  },
+  "afterSha256": {
+    "packages/bundle/headless/src/index.ts": "64f8099d023d8aafd7dd1c4537b52da58157500e8de1d87b5c9eecfeb2c6d746",
+    "packages/bundle/headless/lib/index.js": "65fabb2e110667bb9106893248eb0d6929541c33fb2cd7f64a82c37ed855ebbd"
+  },
+  "derived": [
+    {
+      "path": "packages/bundle/headless/lib/index.js",
+      "why": "运行时执行的是 bundler 产物；与源码同步写字面量（P-07/P-10/P-13 同法），不重建"
+    }
+  ],
+  "rebuild": [],
+  "notes": [
+    "请求体新增：{op:'answer', callId:'q-...', answers:[{id, selected, custom?}]}；{op:'plan', active:true|false, sessionId:'session-...'}。",
+    "plan 不要求已有活跃轮次：按 sessionId 领养/新建 Agent，再把 plan intent 挂到它的下一个 pre-step。",
+    "每轮结束会 reject 所有未回答的 pending question，避免泄漏到下一轮；取消/超时由 answerer 的 AbortSignal 收尾。",
+    "answer 不要求 answers 里的每项都合法由内核负责校验；本补丁只做协议透传。",
+    "lib 与 src 同步字面量，unified diff 同时覆盖两者；next build 前必须保留 P-15。"
+  ]
+}

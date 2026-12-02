@@ -1,0 +1,43 @@
+{
+  "id": "P-10",
+  "order": 100,
+  "task": "T-430",
+  "title": "headless 常驻模式（--resident）：一个挂载好的进程服务多轮对话",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "T-392 实测每轮 spawn headless 都要付 8~13 秒冷启动（本机拆解：node 启动 0.932s、--dump-config 1.108s、--profile --help 真挂载 7.340s ⇒ 约 6.2 秒是 profile/插件挂载）。上游 headless 是一轮一进程；web 那一套（apps/web + packages/host/webserver + packages/api/gateway）是另一份 bundle、另一套 RPC 与鉴权。本补丁只做一件事：给 headless 加 --resident，一个挂载好的进程按 stdin 行服务多轮；一次性路径逐字节不变，仍按 --json 的 NDJSON 契约逐轮投影，每轮另加一条 turn_end 收尾行。",
+  "files": [
+    "packages/bundle/headless/src/startup.ts",
+    "packages/bundle/headless/src/index.ts",
+    "packages/bundle/headless/cordis.patch.yml",
+    "packages/bundle/headless/lib/startup.js",
+    "packages/bundle/headless/lib/index.js"
+  ],
+  "beforeSha256": {
+    "packages/bundle/headless/src/startup.ts": "0edebc16f554a08eb5c141721204065c27a73860d0ab45626df28f97d8e402a4",
+    "packages/bundle/headless/src/index.ts": "95c0f91a38f038aaa600c7e09cbab545d59549336d2635e5fa7a8b1f800ec62a",
+    "packages/bundle/headless/cordis.patch.yml": "f4d5f53f070089a7fc5209bd47c9ae4e85b99d042cbe76be88ab1ed63dfb8fc8",
+    "packages/bundle/headless/lib/startup.js": "66bb82dc445d5852de776401a00c1ad963276c741e39749d187c4c292b86330b",
+    "packages/bundle/headless/lib/index.js": "5402e990dd82d33bccee722e220b518e7f26f82acb79ed707bfebc8eb5c3bead"
+  },
+  "derived": [
+    {
+      "path": "packages/bundle/headless/lib/startup.js",
+      "why": "运行时执行的是 bundler 产物；与源码同步写字面量（P-07/P-09 同法），不重建"
+    },
+    {
+      "path": "packages/bundle/headless/lib/index.js",
+      "why": "同上：runner 的直接运行产物"
+    }
+  ],
+  "rebuild": [],
+  "notes": [
+    "挂载完成即吐一条 {\"type\":\"resident_ready\",\"pid\":<pid>}：后端据此知道「内核已就绪」，前端据此把「正在启动 AI 引擎…」换成「引擎已就绪，等待模型…」（不必等第一轮）。",
+    "常驻协议（stdin 一行一请求 / stdout NDJSON）：{\"task\":\"…\",\"sessionId\":\"session-…\"} 或 {\"op\":\"exit\"}；每轮以 {\"type\":\"turn_end\",\"ok\":true|false,\"reason\":\"…\"} 收尾。",
+    "sessionId 缺失 ⇒ 新建 Session；同进程内已有活 Agent ⇒ 直接复用（不再 resume）；外来的持久 Session ⇒ 走原 resolveAgent 领养。",
+    "--resident 不传 task 位置参数：stdin 非 tty 时现有校验放行（startup.ts 的 stdinIsTty 分支）。",
+    "cordis.patch.yml 必须同步加 resident 一行，否则 Config schema 拿不到值（runner config 由 !!js ctx.headlessStartup.* 注入）。"
+  ]
+}

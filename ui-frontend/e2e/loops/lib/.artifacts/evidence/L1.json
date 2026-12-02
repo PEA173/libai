@@ -1,0 +1,30 @@
+{
+  "id": "L1",
+  "title": "L1 对话闭环：流式到达 → 接口 → 落库 → 刷新回读",
+  "llm": "stub",
+  "phases": [],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/api/ai.ts",
+      "line": 1159,
+      "why": "aiChatStream 的 fetch 端点与 SSE 解析（分片是否真的一片片进 UI）"
+    },
+    {
+      "file": "ui-frontend/src/components/GlobalAIAssistant.tsx",
+      "line": 6384,
+      "why": "助手消息行渲染（正文是否逐片更新）"
+    },
+    {
+      "file": "ui-frontend/src/api/chatThreads.ts",
+      "line": 1,
+      "why": "对话线程落库客户端（消息是否写进 chat_messages）"
+    },
+    {
+      "file": "backend/app/api/chat_threads.py",
+      "line": 0,
+      "why": "线程与消息的后端落库实现（chat_threads / chat_messages）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": []
+}

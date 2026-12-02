@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>梨白 · 笔最好使 · 正在开启创作空间</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #faf9f6;
+      --bg-glow-1: rgba(217, 119, 6, 0.08);
+      --bg-glow-2: rgba(180, 125, 65, 0.05);
+      --grid-dot: rgba(24, 24, 27, 0.055);
+      --ink: #18181b;
+      --ink-soft: #52525b;
+      --muted: #8a8780;
+      --border: rgba(24, 24, 27, 0.08);
+      --border-strong: rgba(24, 24, 27, 0.13);
+      --surface: rgba(255, 255, 255, 0.78);
+      --surface-shadow: 0 12px 40px -12px rgba(24, 20, 14, 0.08), 0 1px 3px rgba(24, 20, 14, 0.04);
+      --emblem-bg: linear-gradient(145deg, #ffffff 0%, #f7f3eb 100%);
+      --emblem-shadow: 0 14px 34px -8px rgba(180, 110, 30, 0.22), 0 2px 6px rgba(24, 20, 14, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      --accent: #c87018;
+      --accent-bright: #e08624;
+      --accent-soft: rgba(200, 112, 24, 0.12);
+      --track: rgba(24, 24, 27, 0.08);
+      --status: #16a34a;
+      --status-soft: rgba(22, 163, 74, 0.16);
+      --pill-bg: rgba(24, 24, 27, 0.045);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --bg: #0e0f12;
+        --bg-glow-1: rgba(234, 152, 58, 0.12);
+        --bg-glow-2: rgba(168, 120, 72, 0.06);
+        --grid-dot: rgba(255, 255, 255, 0.045);
+        --ink: #f4f3ef;
+        --ink-soft: #a8a59e;
+        --muted: #72706b;
+        --border: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.14);
+        --surface: rgba(24, 25, 30, 0.72);
+        --surface-shadow: 0 20px 50px -14px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        --emblem-bg: linear-gradient(145deg, #1f2027 0%, #15161b 100%);
+        --emblem-shadow: 0 16px 40px -8px rgba(0, 0, 0, 0.65), 0 0 28px -6px rgba(234, 152, 58, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+        --accent: #e59a3c;
+        --accent-bright: #f5b35e;
+        --accent-soft: rgba(229, 154, 60, 0.15);
+        --track: rgba(255, 255, 255, 0.1);
+        --status: #4ade80;
+        --status-soft: rgba(74, 222, 128, 0.16);
+        --pill-bg: rgba(255, 255, 255, 0.06);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+    }
+
+    body {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink);
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(640px 420px at 50% 34%, var(--bg-glow-1), transparent 72%),
+        radial-gradient(480px 320px at 50% 62%, var(--bg-glow-2), transparent 75%),
+        radial-gradient(var(--grid-dot) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 26px 26px;
+      background-position: 0 0, 0 0, center center;
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      transform-origin: 50% 50%;
+      transition:
+        opacity 220ms cubic-bezier(.22, 1, .36, 1),
+        transform 220ms cubic-bezier(.22, 1, .36, 1),
+        filter 220ms cubic-bezier(.22, 1, .36, 1);
+    }
+
+    body.leaving {
+      opacity: 0;
+      transform: scale(1.015);
+      filter: blur(2px);
+    }
+
+    .stage {
+      position: relative;
+      z-index: 2;
+      width: min(440px, calc(100% - 48px));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding-bottom: 18px;
+    }
+
+    /* 精致圆角印章徽标 */
+    .emblem-wrap {
+      position: relative;
+      display: grid;
+      place-items: center;
+      margin-bottom: 24px;
+      animation: rise-in 680ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+    .emblem-halo {
+      position: absolute;
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      background: radial-gradient(circle, var(--accent-soft) 0%, transparent 70%);
+      filter: blur(10px);
+      animation: halo-breathe 4.4s ease-in-out infinite;
+    }
+    .emblem {
+      position: relative;
+      width: 68px;
+      height: 68px;
+      border-radius: 20px;
+      border: 1px solid var(--border-strong);
+      background: var(--emblem-bg);
+      box-shadow: var(--emblem-shadow);
+      display: grid;
+      place-items: center;
+    }
+    .emblem svg {
+      width: 34px;
+      height: 34px;
+      display: block;
+    }
+
+    /* 品牌与标题 */
+    .brand-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 14px;
+      animation: rise-in 680ms 70ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--ink);
+    }
+    .brand-pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--pill-bg);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      color: var(--ink-soft);
+    }
+
+    .headline {
+      margin: 0;
+      font-size: clamp(26px, 3vw, 32px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.35;
+      color: var(--ink);
+      animation: rise-in 720ms 130ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+    .headline-accent {
+      color: var(--accent);
+    }
+
+    .tagline {
+      margin: 10px 0 34px;
+      font-size: 13px;
+      font-weight: 450;
+      letter-spacing: 0.14em;
+      color: var(--muted);
+      animation: rise-in 720ms 190ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+
+    /* 启动进度玻璃卡片 */
+    .launch-status {
+      width: 100%;
+      padding: 18px 20px 16px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: var(--surface-shadow);
+      text-align: left;
+      animation: rise-in 740ms 250ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+
+    .status-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 6px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .status-light {
+      position: relative;
+      width: 8px;
+      height: 8px;
+      flex: none;
+      border-radius: 50%;
+      background: var(--status);
+      box-shadow: 0 0 0 3px var(--status-soft);
+    }
+    .status-light::after {
+      content: "";
+      position: absolute;
+      inset: -3px;
+      border: 1px solid var(--status);
+      border-radius: 50%;
+      opacity: 0.5;
+      animation: status-ring 2s ease-out infinite;
+    }
+    .status-light.hidden {
+      visibility: hidden;
+      animation: none;
+    }
+    #status-text {
+      color: var(--ink);
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+    .stage-counter {
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      flex: none;
+    }
+
+    .status-detail {
+      margin: 0 0 14px 17px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .progress-track {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      width: 100%;
+      height: 4px;
+      margin: 0 0 10px;
+    }
+    .progress-segment {
+      position: relative;
+      overflow: hidden;
+      border-radius: 999px;
+      background: var(--track);
+    }
+    .progress-fill {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--accent), var(--accent-bright));
+      transform: scaleX(0);
+      transform-origin: left center;
+      transition: transform 420ms cubic-bezier(.22, 1, .36, 1);
+    }
+    .progress-segment.done .progress-fill,
+    .progress-segment.active .progress-fill {
+      transform: scaleX(1);
+    }
+    .progress-segment.active .progress-fill::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.55) 50%, transparent 100%);
+      transform: translateX(-100%);
+      animation: shimmer 1.6s ease-in-out infinite;
+    }
+
+    .progress-labels {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 500;
+    }
+    .progress-labels span:nth-child(2) { text-align: center; }
+    .progress-labels span:last-child { text-align: right; }
+    .progress-labels .active {
+      color: var(--accent);
+      font-weight: 650;
+    }
+    .progress-labels .done {
+      color: var(--ink-soft);
+    }
+
+    .hint {
+      display: none;
+      margin: 12px 0 0;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    .hint.visible { display: block; }
+
+    .retry {
+      display: none;
+      margin: 10px 0 0;
+      padding: 7px 14px;
+      border: 0;
+      border-radius: 8px;
+      color: #ffffff;
+      background: var(--accent);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 160ms ease, transform 160ms ease;
+    }
+    .retry.show { display: inline-flex; align-items: center; }
+    .retry:hover { background: var(--accent-bright); }
+    .retry:active { transform: scale(0.97); }
+    .retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .local-note {
+      position: fixed;
+      bottom: clamp(18px, 3.6vh, 32px);
+      left: 50%;
+      transform: translateX(-50%);
+      white-space: nowrap;
+      color: var(--muted);
+      font-size: 11.5px;
+      letter-spacing: 0.03em;
+      opacity: 0.78;
+      animation: fade-in 800ms 360ms ease both;
+    }
+    .local-note strong {
+      color: var(--ink-soft);
+      font-weight: 600;
+    }
+
+    #progress-accessible {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    @keyframes rise-in {
+      from { opacity: 0; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes fade-in {
+      from { opacity: 0; }
+      to { opacity: 0.78; }
+    }
+    @keyframes halo-breathe {
+      0%, 100% { transform: scale(0.96); opacity: 0.75; }
+      50% { transform: scale(1.08); opacity: 1; }
+    }
+    @keyframes status-ring {
+      0% { transform: scale(0.75); opacity: 0.55; }
+      100% { transform: scale(1.85); opacity: 0; }
+    }
+    @keyframes shimmer {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(100%); }
+    }
+
+    @media (max-height: 520px) {
+      .emblem-wrap { margin-bottom: 14px; }
+      .tagline { margin: 8px 0 22px; }
+      .local-note { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-delay: 0ms !important;
+        transition-duration: 0.01ms !important;
+      }
+      .status-light::after,
+      .progress-segment.active .progress-fill::after {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="stage" aria-labelledby="headline">
+    <div class="emblem-wrap" aria-hidden="true">
+      <div class="emblem-halo"></div>
+      <div class="emblem">
+        <!-- 极简几何徽标：温润梨形轮廓 + 居中钢笔/书脊折线 -->
+        <svg viewBox="0 0 48 48" fill="none">
+          <defs>
+            <linearGradient id="pear-mark" x1="12" y1="8" x2="36" y2="42" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stop-color="#f5b454" />
+              <stop offset="0.55" stop-color="#d97706" />
+              <stop offset="1" stop-color="#a84e08" />
+            </linearGradient>
+          </defs>
+          <path d="M24 9.5C24 6.8 25.8 5 28.5 4.2" stroke="#c87018" stroke-width="2.4" stroke-linecap="round" />
+          <path d="M27.2 7.4C30.4 4.8 34.4 5.4 36 7.4C33.8 10.2 30.2 10.8 27.2 9.2" fill="#d97706" opacity="0.88" />
+          <path d="M24 11.2C21.2 17.5 14.2 21.8 13.2 29.2C12.2 36.6 17.2 42 24 42C30.8 42 35.8 36.6 34.8 29.2C33.8 21.8 26.8 17.5 24 11.2Z" fill="url(#pear-mark)" />
+          <path d="M18.6 31.8C20.3 30.6 22.1 30.2 24 30.6C25.9 30.2 27.7 30.6 29.4 31.8" stroke="#fff8ec" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.92" />
+          <path d="M24 23.2V30.4" stroke="#fff8ec" stroke-width="1.8" stroke-linecap="round" opacity="0.85" />
+        </svg>
+      </div>
+    </div>
+
+    <div class="brand-row">
+      <span class="brand-name">梨白 · 笔最好使</span>
+      <span class="brand-pill">AI 小说创作工作台</span>
+    </div>
+
+    <h1 class="headline" id="headline">让灵感，<span class="headline-accent">成为自己的世界</span></h1>
+    <p class="tagline">人物 · 世界 · 情节 · 伏笔</p>
+
+    <section class="launch-status" aria-live="polite" aria-label="启动状态">
+      <div class="status-top">
+        <div class="status-row">
+          <span class="status-light" id="status-light"></span>
+          <span id="status-text">正在启动服务…</span>
+        </div>
+        <span class="stage-counter" id="stage-counter">1 / 3</span>
+      </div>
+      <div class="status-detail" id="detail-text">正在准备本地创作环境</div>
+      <div class="progress-track" aria-hidden="true">
+        <span class="progress-segment active" id="step-services"><i class="progress-fill"></i></span>
+        <span class="progress-segment" id="step-ui"><i class="progress-fill"></i></span>
+        <span class="progress-segment" id="step-ready"><i class="progress-fill"></i></span>
+      </div>
+      <div class="progress-labels" aria-hidden="true">
+        <span id="label-services" class="active">服务</span>
+        <span id="label-ui">界面</span>
+        <span id="label-ready">就绪</span>
+      </div>
+      <p class="hint" id="hint">启动时间较长，正在继续检查本地服务与创作界面。</p>
+      <button class="retry" id="retry" type="button">重新尝试</button>
+      <span id="progress-accessible" role="progressbar" aria-label="启动阶段" aria-valuemin="0" aria-valuemax="3" aria-valuenow="1"></span>
+    </section>
+  </main>
+
+  <div class="local-note"><strong>本地运行</strong> · 作品与创作资料保存在此设备</div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    var TEXT = {
+      services: '正在启动服务…',
+      ui: '正在加载界面…',
+      ready: '创作空间已就绪',
+      timeout: '启动时间较长，创作空间仍在准备中',
+    };
+    var DETAIL = {
+      services: '正在准备本地创作环境',
+      ui: '正在打开你的创作工作台',
+      ready: '本地服务与创作界面均已就绪',
+      timeout: '正在继续检查本地服务与创作界面',
+    };
+    var ORDER = ['services', 'ui', 'ready'];
+    var statusEl = document.getElementById('status-text');
+    var detailEl = document.getElementById('detail-text');
+    var counterEl = document.getElementById('stage-counter');
+    var hint = document.getElementById('hint');
+    var retry = document.getElementById('retry');
+    var light = document.getElementById('status-light');
+    var progress = document.getElementById('progress-accessible');
+    var segments = {
+      services: document.getElementById('step-services'),
+      ui: document.getElementById('step-ui'),
+      ready: document.getElementById('step-ready'),
+    };
+    var labels = {
+      services: document.getElementById('label-services'),
+      ui: document.getElementById('label-ui'),
+      ready: document.getElementById('label-ready'),
+    };
+    var reducedQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    var reduced = Boolean(reducedQuery && reducedQuery.matches);
+
+    function setStage(stage, text) {
+      var name = ORDER.indexOf(stage) >= 0 ? stage : 'services';
+      var reached = stage === 'timeout' ? -1 : ORDER.indexOf(name);
+      statusEl.textContent = text || TEXT[name] || TEXT.services;
+      detailEl.textContent = DETAIL[stage] || DETAIL[name] || DETAIL.services;
+      if (counterEl) {
+        counterEl.textContent = stage === 'timeout' ? '等待中' : String(reached + 1) + ' / 3';
+      }
+      ORDER.forEach(function (key, index) {
+        segments[key].classList.toggle('done', stage !== 'timeout' && index < reached);
+        segments[key].classList.toggle('active', stage !== 'timeout' && index === reached);
+        labels[key].classList.toggle('done', stage !== 'timeout' && index < reached);
+        labels[key].classList.toggle('active', stage !== 'timeout' && index === reached);
+      });
+      light.classList.toggle('hidden', stage === 'timeout' || stage === 'ready');
+      hint.classList.toggle('visible', stage === 'timeout');
+      retry.classList.toggle('show', stage === 'timeout');
+      progress.setAttribute('aria-valuenow', String(stage === 'timeout' ? 0 : Math.max(0, reached + 1)));
+    }
+
+    retry.addEventListener('click', function () {
+      window.location.hash = 'retry';
+    });
+
+    function beginExit() {
+      reduced = Boolean(reducedQuery && reducedQuery.matches);
+      document.body.classList.add('leaving');
+      return !reduced;
+    }
+    function cancelExit() {
+      document.body.classList.remove('leaving');
+    }
+    function applyReducedMotion() {
+      reduced = Boolean(reducedQuery && reducedQuery.matches);
+    }
+    if (reducedQuery && reducedQuery.addEventListener) {
+      reducedQuery.addEventListener('change', applyReducedMotion);
+    }
+
+    window.lizuiSplash = {
+      setStage: setStage,
+      beginExit: beginExit,
+      cancelExit: cancelExit,
+      text: TEXT,
+      get minimumVisibleMs() {
+        return 0;
+      },
+    };
+    setStage('services');
+  })();
+  </script>
+</body>
+</html>

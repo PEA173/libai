@@ -1,0 +1,79 @@
+/* ========================================
+ * Design System V2 — Motion Tokens（macOS 精确动效）
+ * ======================================== */
+
+:root {
+  /* Timing 分级（macOS + Bencho 3-Tier Tactile 标准） */
+  --ds-duration-press: 90ms;
+  --ds-duration-micro: 120ms;
+  --ds-duration-control: 180ms;
+  --ds-duration-pill: 190ms;
+  --ds-duration-panel: 240ms;
+  --ds-duration-hover-pop: 260ms;
+  --ds-duration-dialog: 300ms;
+  --ds-duration-large: 360ms;
+
+  /* Easing 分级（标准与文学物理动效） */
+  --ds-ease-standard: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ds-ease-emphasized: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-ease-enter: cubic-bezier(0, 0, 0.2, 1);
+  --ds-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ds-ease-signature-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ds-ease-pill: cubic-bezier(0.32, 0.72, 0.24, 1);
+  --ds-ease-hover-pop: cubic-bezier(0.3, 1.12, 0.4, 1);
+  --ds-ease-spring-out: cubic-bezier(0.34, 1.46, 0.5, 1);
+
+  /* Press 微缩放（90ms 干脆按压反馈） */
+  --ds-press-scale: 0.97;
+}
+
+/* 关键帧 */
+@keyframes ds-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ds-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ds-scale-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes ds-slide-in-right {
+  from { transform: translateX(16px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes ds-slide-in-up {
+  from { transform: translateY(12px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes ds-slide-in-down {
+  from { transform: translateY(-8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes ds-glide-in {
+  from { transform: translateY(6px) scale(0.98); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+/* 统一动画工具类 */
+.ds-anim-fade-in { animation: ds-fade-in var(--ds-duration-control) var(--ds-ease-standard) both; }
+.ds-anim-scale-in { animation: ds-scale-in var(--ds-duration-dialog) var(--ds-ease-emphasized) both; }
+.ds-anim-slide-in-right { animation: ds-slide-in-right var(--ds-duration-panel) var(--ds-ease-emphasized) both; }
+.ds-anim-slide-in-up { animation: ds-slide-in-up var(--ds-duration-panel) var(--ds-ease-emphasized) both; }
+.ds-anim-slide-in-down { animation: ds-slide-in-down var(--ds-duration-control) var(--ds-ease-enter) both; }
+.ds-anim-glide-in { animation: ds-glide-in var(--ds-duration-control) var(--ds-ease-enter) both; }
+
+/* Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  .ds-anim-fade-in,
+  .ds-anim-scale-in,
+  .ds-anim-slide-in-right,
+  .ds-anim-slide-in-up,
+  .ds-anim-slide-in-down,
+  .ds-anim-glide-in {
+    animation-duration: 1ms;
+    animation-delay: 0ms !important;
+  }
+}

@@ -1,0 +1,28 @@
+# 只给 dsh/lzh-plugin/verify-persona.sh 的反向验证用（--revert-check）：
+# 把内核默认人设原样放回去（身份句 + "coding agent powered by ..."），
+# 用来证明闸门真的会红 —— 一个永远不会红的闸门等于没有闸门。
+#
+# 模型路由同样指向录制桩（__STUB_PORT__ 由 tools/persona-capture.py 替换），
+# 所以反向验证不需要真模型、不需要网络。生产 profile 不要拷这个文件。
+- id: llm-pi-ai
+  config:
+    providers:
+      slice-stub:
+        apiKeyEnv: LZH_SLICE_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:__STUB_PORT__/v1
+        models:
+          - id: slice-stub-model
+- id: agent-default-model
+  config:
+    provider: slice-stub
+    model: slice-stub-model
+- id: system-prompt
+  config:
+    includeHarnessIdentity: true
+    includeRuntimeContext: true
+    personaPrefix: >-
+      You are a coding agent powered by the {{model}} model.
+- id: agent-instructions
+  config:
+    maxBytes: 65536

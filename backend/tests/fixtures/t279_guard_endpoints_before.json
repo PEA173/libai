@@ -1,0 +1,1265 @@
+{
+ "_note": "T-279 B4 改前真身：本文件由改动前的进程经 uvicorn 真发 HTTP 抓取（backend/tmp_t279/probe_guard.py），不是改完再抓的自证。after 侧只允许 status/score/guards_run 等业务字段与它一致。",
+ "before": {
+  "check": {
+   "body": {
+    "findings": [],
+    "findings_count": {
+     "error": 0,
+     "info": 0,
+     "warning": 0
+    },
+    "guards_run": 5,
+    "mode": "standard",
+    "score": 20.0,
+    "status": "pass",
+    "summary": "Guard检查: PASS (5个Guard, 平均分20.0/100)"
+   },
+   "status": 200
+  },
+  "list": {
+   "modes": [
+    "draft",
+    "facts_only",
+    "pf_draft",
+    "pf_standard",
+    "pf_submission",
+    "pf_texture",
+    "standard",
+    "submission"
+   ],
+   "n_guards": 19,
+   "raw": null,
+   "status": 200
+  },
+  "run_level": {
+   "body": {
+    "code": 0,
+    "message": "success",
+    "data": {
+     "status": "warning",
+     "mode": "standard",
+     "score": 70.1,
+     "max_score": 100,
+     "total_score": 1262,
+     "guards_run": 18,
+     "results": [
+      {
+       "guard": "anti_ai",
+       "status": "pass",
+       "score": 0,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {},
+       "summary": "反AI腔检测: PASS (得分: 0/100)"
+      },
+      {
+       "guard": "hallucination",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "chapter_no": 1,
+        "status": "PASS",
+        "total_checks": 0,
+        "blocked_items": [],
+        "unsupported_claims": [],
+        "contradictions": [],
+        "new_canon_items": [],
+        "forgotten_state_items": [],
+        "final_decision": "PASS",
+        "claims_checked": 0,
+        "canon_confirmed_count": 0,
+        "allowed_new_canon_count": 0,
+        "inferred_claims_count": 0,
+        "soft_detail_count": 0,
+        "evidence_coverage": 1.0,
+        "hard_claims_without_source": 0,
+        "canon_evidence_map_path": ""
+       },
+       "summary": "幻觉检测覆盖: 100.00%"
+      },
+      {
+       "guard": "padding",
+       "status": "pass",
+       "score": 0,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {},
+       "summary": "水文检测: PASS (得分: 0/100)"
+      },
+      {
+       "guard": "meme_overuse",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [
+        {
+         "level": "info",
+         "category": "meme_overuse",
+         "message": "梗密度正常: 0.0 个/千字，连续无梗章节: 0 章"
+        }
+       ],
+       "metrics": {
+        "density": 0.0,
+        "flat_chapters": 0,
+        "threshold_density": 3.0,
+        "threshold_flat": 5
+       },
+       "summary": "梗过度检测: PASS (密度 0.0/千字, 连续无梗 0 章)"
+      },
+      {
+       "guard": "conflict_delta",
+       "status": "warning",
+       "score": 50,
+       "max_score": 100,
+       "findings": [
+        {
+         "level": "warning",
+         "category": "text_length",
+         "message": "文本仅 30 字（<200），样本过短，判定不可靠",
+         "suggestion": "补足 200 字后重新检查"
+        }
+       ],
+       "metrics": {
+        "delta": {
+         "power": false,
+         "relation": false,
+         "cognition": false,
+         "information": false,
+         "conflict_shape": false
+        },
+        "hit_counts": {},
+        "text_length": 30,
+        "note": "文本过短，跳过启发式判定"
+       },
+       "summary": "文本过短，矛盾推进判定不可靠（语义级判定请运行矛盾分析器）"
+      },
+      {
+       "guard": "micro_aesthetic",
+       "status": "pass",
+       "score": 0,
+       "aesthetic_score": 100.0,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "dialogue_homogeneity_score": 0.0,
+        "syntax_isomorphism_rate": 0.0,
+        "consecutive_echo_count": 0,
+        "abnormal_opener_count": 0,
+        "aesthetic_score": 100.0
+       },
+       "actionable_suggestions": [],
+       "summary": "微观文字美学审读: PASS (美学健康分: 100.0, 发现 0 项优化点)"
+      },
+      {
+       "guard": "continuity_evidence",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "status": "PASS",
+        "final_decision": "PASS",
+        "chapter_no": 1,
+        "previous_chapter_no": null,
+        "previous_tail_used": null,
+        "previous_ending_state": "N/A (第一章)",
+        "hard_required_hooks": [],
+        "soft_required_hooks": [],
+        "hard_missing_hooks": [],
+        "soft_missing_hooks": [],
+        "hard_forgotten_states": [],
+        "soft_forgotten_states": [],
+        "continuity_conflicts": [],
+        "continuity_evidence_score": 1.0,
+        "previous_chapter_link_passed": true,
+        "warnings": []
+       },
+       "summary": "连续性得分: 1.0"
+      },
+      {
+       "guard": "canon_evidence",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "chapter_no": 1,
+        "status": "PASS",
+        "final_decision": "PASS",
+        "claims_checked": 0,
+        "canon_confirmed_count": 0,
+        "allowed_new_canon_count": 0,
+        "inferred_claims_count": 0,
+        "soft_detail_count": 0,
+        "unsupported_claims": [],
+        "contradictions": [],
+        "blocked_items": [],
+        "canon_evidence_map_path": "",
+        "evidence_coverage": 1.0,
+        "hard_claims_without_source": 0
+       },
+       "summary": "设定一致性覆盖: 100.00%"
+      },
+      {
+       "guard": "scene_delta",
+       "status": "warning",
+       "score": 0,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "scenes": [
+         {
+          "scene_no": 1,
+          "scene_role": "continuous",
+          "word_count": 26,
+          "delta": {
+           "plot_delta": "",
+           "location_delta": "",
+           "physical_delta": "",
+           "social_delta": "",
+           "knowledge_delta": "",
+           "character_state": "",
+           "worldbuilding": "",
+           "promise_delta": ""
+          },
+          "delta_count": 0,
+          "scene_passed": false
+         }
+        ],
+        "split_mode": "single_scene_multi_delta",
+        "scene_or_beat_count": 1,
+        "single_scene_but_multi_delta": false,
+        "effective_scene_delta_count": 0,
+        "low_delta_scenes": [
+         1
+        ],
+        "overall_passed": false
+       },
+       "summary": "有效场景变化: 0"
+      },
+      {
+       "guard": "scene_grounding",
+       "status": "warning",
+       "score": 60,
+       "max_score": 100,
+       "findings": [
+        {
+         "level": "WARNING",
+         "type": "MISSING_ANCHOR_TYPES",
+         "message": "章节缺乏以下锚点类型：身体动作。",
+         "source": "concrete_anchor_guard"
+        },
+        {
+         "level": "WARNING",
+         "type": "LOW_CAUSALITY_COVERAGE",
+         "message": "场景因果链覆盖率 0%，仅 0/1 个场景满足 CARCRH（≥4元素）。",
+         "source": "scene_causality_guard"
+        },
+        {
+         "level": "WARNING",
+         "type": "MISSING_COST_ELEMENT",
+         "message": "代价(Cost)元素缺失严重，仅 0/1 场景包含传统代价关键词，且叙事化可见代价仅 0 处。",
+         "source": "scene_causality_guard"
+        },
+        {
+         "level": "WARNING",
+         "type": "MISSING_RESULT_ELEMENT",
+         "message": "结果(Result)元素缺失，仅 0/1 场景有明确结局/结果。",
+         "source": "scene_causality_guard"
+        },
+        {
+         "level": "WARNING",
+         "type": "MISSING_HOOK_ELEMENT",
+         "message": "钩子(Hook)元素缺失，仅 0/1 场景留下悬念/异常。",
+         "source": "scene_causality_guard"
+        }
+       ],
+       "metrics": {
+        "guard": "scene_grounding_guard",
+        "status": "WARNING",
+        "score": 60,
+        "flags": [
+         {
+          "level": "WARNING",
+          "type": "MISSING_ANCHOR_TYPES",
+          "message": "章节缺乏以下锚点类型：身体动作。",
+          "source": "concrete_anchor_guard"
+         },
+         {
+          "level": "WARNING",
+          "type": "LOW_CAUSALITY_COVERAGE",
+          "message": "场景因果链覆盖率 0%，仅 0/1 个场景满足 CARCRH（≥4元素）。",
+          "source": "scene_causality_guard"
+         },
+         {
+          "level": "WARNING",
+          "type": "MISSING_COST_ELEMENT",
+          "message": "代价(Cost)元素缺失严重，仅 0/1 场景包含传统代价关键词，且叙事化可见代价仅 0 处。",
+          "source": "scene_causality_guard"
+         },
+         {
+          "level": "WARNING",
+          "type": "MISSING_RESULT_ELEMENT",
+          "message": "结果(Result)元素缺失，仅 0/1 场景有明确结局/结果。",
+          "source": "scene_causality_guard"
+         },
+         {
+          "level": "WARNING",
+          "type": "MISSING_HOOK_ELEMENT",
+          "message": "钩子(Hook)元素缺失，仅 0/1 场景留下悬念/异常。",
+          "source": "scene_causality_guard"
+         }
+        ],
+        "issues": [
+         {
+          "code": "SENSORY_GAP",
+          "severity": "WARN",
+          "message": "感官描写缺失6个维度(视觉, 听觉, 触觉, 嗅觉, 味觉, 动觉)，读者沉浸感不足",
+          "suggestion": "每章至少覆盖3种感官：视觉+听觉是基础，再加触觉或动觉。用物件和环境传递感官，不要直接说'他感到'",
+          "confidence": 0.7,
+          "details": {
+           "missing": [
+            "视觉",
+            "听觉",
+            "触觉",
+            "嗅觉",
+            "味觉",
+            "动觉"
+           ]
+          },
+          "source": "sensory_detail_guard"
+         }
+        ],
+        "sub_scores": {
+         "concrete_anchor_guard": 60,
+         "sensory_detail_guard": 60,
+         "scene_causality_guard": 60
+        },
+        "sub_statuses": {
+         "concrete_anchor_guard": "WARNING",
+         "sensory_detail_guard": "WARNING",
+         "scene_causality_guard": "WARNING"
+        },
+        "_guards_raw": [
+         {
+          "guard": "concrete_anchor_guard",
+          "version": "v0.4.5",
+          "status": "WARNING",
+          "total_windows": 1,
+          "windows_with_object": 1,
+          "windows_with_body": 0,
+          "windows_with_scene": 1,
+          "window_pass_rate": 1.0,
+          "total_object_anchors": 1,
+          "total_body_actions": 0,
+          "total_scene_anchors": 2,
+          "total_visible_consequences": 0,
+          "missing_types": [
+           "body_actions"
+          ],
+          "metrics": {
+           "visible_consequence_count": 0,
+           "physical_count": 0,
+           "object_count": 0,
+           "social_count": 0,
+           "rule_count": 0
+          },
+          "flags": [
+           {
+            "level": "WARNING",
+            "type": "MISSING_ANCHOR_TYPES",
+            "message": "章节缺乏以下锚点类型：身体动作。"
+           }
+          ],
+          "suggestions": [
+           "增加身体动作相关的具体描写，让场景更有质感。"
+          ],
+          "hard_fail": false
+         },
+         {
+          "guard": "sensory_detail_guard",
+          "status": "WARN",
+          "chapter_no": 1,
+          "issues": [
+           {
+            "code": "SENSORY_GAP",
+            "severity": "WARN",
+            "message": "感官描写缺失6个维度(视觉, 听觉, 触觉, 嗅觉, 味觉, 动觉)，读者沉浸感不足",
+            "suggestion": "每章至少覆盖3种感官：视觉+听觉是基础，再加触觉或动觉。用物件和环境传递感官，不要直接说'他感到'",
+            "confidence": 0.7,
+            "details": {
+             "missing": [
+              "视觉",
+              "听觉",
+              "触觉",
+              "嗅觉",
+              "味觉",
+              "动觉"
+             ]
+            }
+           }
+          ],
+          "warnings": [
+           "感官描写缺失6个维度(视觉, 听觉, 触觉, 嗅觉, 味觉, 动觉)，读者沉浸感不足"
+          ],
+          "scores": {
+           "视觉": 0.0,
+           "听觉": 0.0,
+           "触觉": 0.0,
+           "嗅觉": 0.0,
+           "味觉": 0.0,
+           "动觉": 0.0
+          },
+          "summary": {
+           "dimensions_covered": 0,
+           "total_score": 4
+          }
+         },
+         {
+          "guard": "scene_causality_guard",
+          "version": "v0.4.5",
+          "status": "WARNING",
+          "scene_count": 1,
+          "scenes_with_cause": 1,
+          "scenes_with_cost": 0,
+          "scenes_with_result": 0,
+          "scenes_meeting_threshold": 0,
+          "causality_coverage": 0.0,
+          "metrics": {
+           "legacy_cost_hits": 0,
+           "visible_consequence_count": 0,
+           "physical_count": 0,
+           "object_count": 0,
+           "social_count": 0,
+           "rule_count": 0
+          },
+          "flags": [
+           {
+            "level": "WARNING",
+            "type": "LOW_CAUSALITY_COVERAGE",
+            "message": "场景因果链覆盖率 0%，仅 0/1 个场景满足 CARCRH（≥4元素）。"
+           },
+           {
+            "level": "WARNING",
+            "type": "MISSING_COST_ELEMENT",
+            "message": "代价(Cost)元素缺失严重，仅 0/1 场景包含传统代价关键词，且叙事化可见代价仅 0 处。"
+           },
+           {
+            "level": "WARNING",
+            "type": "MISSING_RESULT_ELEMENT",
+            "message": "结果(Result)元素缺失，仅 0/1 场景有明确结局/结果。"
+           },
+           {
+            "level": "WARNING",
+            "type": "MISSING_HOOK_ELEMENT",
+            "message": "钩子(Hook)元素缺失，仅 0/1 场景留下悬念/异常。"
+           }
+          ],
+          "suggestions": [
+           "加强场景因果链：确保每个重要场景有 Cause→Action→Resistance→Cost→Result→Hook。",
+           "让角色的行动产生代价——受伤、消耗、牺牲、损坏物品、失去机会等。",
+           "每场戏都要有结果——成功/失败/半途而废/意外收获，不能'就那样'结束。",
+           "每场戏结尾留'钩子'——异常细节、未解疑问、下一危机的暗示，驱动翻页欲。"
+          ],
+          "hard_fail": false
+         }
+        ],
+        "chapter_no": 1
+       },
+       "summary": "场景落地感: 60"
+      },
+      {
+       "guard": "narrative_rhythm",
+       "status": "warning",
+       "score": 92,
+       "max_score": 100,
+       "findings": [
+        {
+         "level": "WARNING",
+         "type": "SENTENCE_OPENING_REPETITION",
+         "message": "超过 50% 的句子以他站1/2开头，句式过于单一。",
+         "source": "style_variation_guard"
+        },
+        {
+         "level": "WARNING",
+         "type": "LOW_PARAGRAPH_LENGTH_VARIATION",
+         "message": "段落长度变异系数偏低 (0.000)，段落长度过于均匀。",
+         "source": "style_variation_guard"
+        }
+       ],
+       "metrics": {
+        "guard": "narrative_rhythm_guard",
+        "status": "WARNING",
+        "score": 92,
+        "flags": [
+         {
+          "level": "WARNING",
+          "type": "SENTENCE_OPENING_REPETITION",
+          "message": "超过 50% 的句子以他站1/2开头，句式过于单一。",
+          "source": "style_variation_guard"
+         },
+         {
+          "level": "WARNING",
+          "type": "LOW_PARAGRAPH_LENGTH_VARIATION",
+          "message": "段落长度变异系数偏低 (0.000)，段落长度过于均匀。",
+          "source": "style_variation_guard"
+         }
+        ],
+        "issues": [],
+        "sub_scores": {
+         "style_variation_guard": 60,
+         "pacing_variation_guard": 100,
+         "padding_guard": 100,
+         "punctuation_guard": 100,
+         "editor_revision_guard": 100
+        },
+        "sub_statuses": {
+         "style_variation_guard": "WARNING",
+         "pacing_variation_guard": "PASS",
+         "padding_guard": "PASS",
+         "punctuation_guard": "PASS",
+         "editor_revision_guard": "PASS"
+        },
+        "_guards_raw": [
+         {
+          "guard": "style_variation_guard",
+          "version": "9.2.0",
+          "status": "WARNING",
+          "chapter_no": 1,
+          "sentence_opening_variety": {
+           "opening_repetition_ratio": 0.5,
+           "most_common_opener": "他站",
+           "opener_count": 1,
+           "total_sentences": 2,
+           "top_openings": [
+            [
+             "他站",
+             1
+            ],
+            [
+             "远处",
+             1
+            ]
+           ]
+          },
+          "sentence_len_cv": 0.505,
+          "paragraph_len_cv": 0.0,
+          "abstract_word_count": 0,
+          "transition_word_count": 0,
+          "opening_repetition_ratio": 0.5,
+          "total_sentences": 2,
+          "total_paragraphs": 1,
+          "flags": [
+           {
+            "level": "WARNING",
+            "type": "SENTENCE_OPENING_REPETITION",
+            "message": "超过 50% 的句子以他站1/2开头，句式过于单一。"
+           },
+           {
+            "level": "WARNING",
+            "type": "LOW_PARAGRAPH_LENGTH_VARIATION",
+            "message": "段落长度变异系数偏低 (0.000)，段落长度过于均匀。"
+           }
+          ],
+          "suggestions": [
+           "减少以他站开头的句子，用时间/地点/动作/环境描写开头，打破单调。",
+           "段落长短结合：动作场景用短段落，心理/描写用中长段落。"
+          ],
+          "hard_fail": false
+         },
+         {
+          "guard": "pacing_variation_guard",
+          "status": "PASS",
+          "chapter_no": 1,
+          "issues": [],
+          "warnings": [],
+          "scores": {
+           "rhythm_score": 60,
+           "paragraph_variation": 0,
+           "tension_markers": 0,
+           "rhythm_transitions": 0,
+           "action_ratio": 0.0,
+           "dialogue_ratio": 0.0
+          }
+         },
+         {
+          "padding_detected": false,
+          "padding_score": 0,
+          "padding_level": "none",
+          "padding_evidence": [],
+          "effective_scene_delta_count": 0,
+          "low_delta_paragraph_count": 0,
+          "repeated_explanation_count": 0,
+          "empty_inner_monologue_count": 0,
+          "dialogue_echo_count": 0,
+          "tail_padding_detected": false,
+          "guard": "padding_guard"
+         },
+         {
+          "status": "PASS",
+          "score": 100,
+          "stats": {
+           "chapter_no": 1,
+           "word_count": 26,
+           "total_dashes": 0,
+           "dash_pairs": 0,
+           "dash_single": 0,
+           "ellipsis_count": 0,
+           "exclamation_count": 0,
+           "paragraphs": 1,
+           "dash_classification": {
+            "解释型": 0,
+            "插入型": 0,
+            "悬念型": 0,
+            "对话拖音/喜剧型": 0
+           },
+           "dash_classification_detail": {
+            "解释型": [],
+            "插入型": [],
+            "悬念型": [],
+            "对话拖音/喜剧型": []
+           }
+          },
+          "findings": [],
+          "issues": [],
+          "guard": "punctuation_guard"
+         },
+         {
+          "guard": "editor_revision_guard",
+          "version": "9.2.0",
+          "status": "PASS",
+          "revision_texture_score": 0.5,
+          "over_explained_count": 0,
+          "over_explained_paragraphs": [],
+          "flags": [],
+          "suggestions": [],
+          "hard_fail": false
+         }
+        ],
+        "chapter_no": 1
+       },
+       "summary": "叙事节奏: 92"
+      },
+      {
+       "guard": "dialogue_quality",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "guard": "dialogue_quality_guard",
+        "status": "PASS",
+        "score": 100,
+        "flags": [],
+        "issues": [],
+        "sub_scores": {
+         "dialogue_beat_guard": 100,
+         "dialogue_structure_guard": 100,
+         "character_voice_guard": 100,
+         "meme_pack_guard": 100
+        },
+        "sub_statuses": {
+         "dialogue_beat_guard": "PASS",
+         "dialogue_structure_guard": "PASS",
+         "character_voice_guard": "PASS",
+         "meme_pack_guard": "PASS"
+        },
+        "_guards_raw": [
+         {
+          "status": "PASS",
+          "final_decision": "PASS",
+          "chapter_no": 1,
+          "scenes_analyzed": 0,
+          "scene_reports": [],
+          "scenes_passing": 0,
+          "scenes_failing": 0,
+          "dialogue_beat_pass": true,
+          "violations": [],
+          "warnings": [],
+          "guard": "dialogue_beat_guard"
+         },
+         {
+          "guard": "dialogue_structure_guard",
+          "version": "9.2.0",
+          "status": "PASS",
+          "chapter_no": 1,
+          "dialogue_structure_score": 1.0,
+          "interruption_count": 0,
+          "unfinished_count": 0,
+          "action_beat_count": 0,
+          "address_variation_score": 0.5,
+          "speaker_count": 0,
+          "speaker_length_cv": 0.0,
+          "flags": [],
+          "suggestions": [
+           "本章无对白内容，无需检测。"
+          ],
+          "hard_fail": false
+         },
+         {
+          "guard": "character_voice_guard",
+          "version": "v0.4.5",
+          "status": "PASS",
+          "final_decision": "PASS",
+          "chapter_no": 1,
+          "total_dialogues": 0,
+          "speaker_count": 0,
+          "speaker_reports": [],
+          "narration_report": {
+           "dialect_hits": [],
+           "meme_hits": [],
+           "english_hits": [],
+           "warnings": []
+          },
+          "voice_memory_observations": [],
+          "warnings": [],
+          "violations": [],
+          "character_voice_pass": true
+         },
+         {
+          "guard": "meme_pack_guard",
+          "version": "v0.5.0",
+          "status": "PASS",
+          "final_decision": "PASS",
+          "chapter_no": 1,
+          "meme_packs_loaded": [],
+          "dialect_packs_loaded": [],
+          "scene_seriousness": "none",
+          "issues": [],
+          "warnings": [],
+          "violations": []
+         }
+        ],
+        "chapter_no": 1
+       },
+       "summary": "对话质量: 100"
+      },
+      {
+       "guard": "prose_authenticity",
+       "status": "pass",
+       "score": 80,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "guard": "prose_authenticity_guard",
+        "status": "PASS",
+        "score": 80,
+        "flags": [],
+        "issues": [],
+        "sub_scores": {
+         "anti_ai_guard": 0,
+         "show_dont_tell_guard": 100,
+         "perplexity_quality_guard": 100,
+         "classical_register_guard": 100,
+         "pov_consistency_guard": 100
+        },
+        "sub_statuses": {
+         "anti_ai_guard": "PASS",
+         "show_dont_tell_guard": "PASS",
+         "perplexity_quality_guard": "PASS",
+         "classical_register_guard": "PASS",
+         "pov_consistency_guard": "PASS"
+        },
+        "_guards_raw": [
+         {
+          "guard": "anti_ai_guard",
+          "status": "PASS",
+          "score": 0,
+          "flags": [],
+          "metrics": {
+           "not_a_b_count": 0,
+           "cliche_count": 0,
+           "hard_science_count": 0,
+           "false_agency_count": 0,
+           "throat_clearing_count": 0,
+           "dramatic_frag_count": 0,
+           "narrator_dist_count": 0,
+           "lazy_extreme_count": 0,
+           "ai_explain_count": 0,
+           "total_flags": 0,
+           "weighted_score": 0
+          },
+          "hard_fail": false
+         },
+         {
+          "status": "PASS",
+          "final_decision": "PASS",
+          "chapter_no": 1,
+          "total_matches": 0,
+          "matches": [],
+          "by_type": {},
+          "summary_sentence_count": 0,
+          "emotion_telling_count": 0,
+          "fate_crisis_count": 0,
+          "action_replacement_needed": [],
+          "show_dont_tell_pass": true,
+          "warnings": [],
+          "guard": "show_dont_tell_guard"
+         },
+         {
+          "guard": "perplexity_quality_guard",
+          "status": "PASS",
+          "score": 100,
+          "note": "skipped (no perplexity_config in extra_context)"
+         },
+         {
+          "status": "PASS",
+          "final_decision": "PASS",
+          "chapter_no": 1,
+          "wenyan_density_percent": 0.0,
+          "dense_marker_count": 0,
+          "light_marker_count": 0,
+          "raw_classical_blocks": 0,
+          "blocks_without_reaction": 0,
+          "over_classical_segments": [],
+          "readability_risk": "low",
+          "has_law_text": false,
+          "violations": [],
+          "warnings": [],
+          "classical_register_pass": true,
+          "guard": "classical_register_guard"
+         },
+         {
+          "guard": "pov_consistency_guard",
+          "status": "PASS",
+          "chapter_no": 1,
+          "issues": [],
+          "warnings": [],
+          "scores": {
+           "pov_stability": 10,
+           "interior_density": 0
+          }
+         }
+        ],
+        "chapter_no": 1
+       },
+       "summary": "散文真实性: 80"
+      },
+      {
+       "guard": "reader_engagement",
+       "status": "warning",
+       "score": 80,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "guard": "reader_engagement_guard",
+        "status": "WARNING",
+        "score": 80,
+        "flags": [],
+        "issues": [
+         {
+          "code": "NO_OPENING_ACTION",
+          "severity": "INFO",
+          "message": "开篇以静态描述开始，缺少推动读者继续读的动作或悬念",
+          "suggestion": "试试以角色的一个动作或反常细节开头：'她把第三遍核对完的数字又加了一遍'比'苏晚晴在核对账目'更有力道",
+          "confidence": 0.55,
+          "details": {
+           "first_line": "他站在门口，风很大。远处传来狗叫声，让他想起了小时候的院子。"
+          },
+          "source": "opening_hook_guard"
+         },
+         {
+          "code": "NO_HOOK",
+          "severity": "WARN",
+          "message": "章节结尾缺少悬念/问题/未完成动作，读者可能不会追读下一章",
+          "suggestion": "在结尾处增加：未解答的问题、突然的打断、新威胁的出现、或一个引人好奇的发现",
+          "confidence": 1.0,
+          "source": "reader_pull_guard"
+         },
+         {
+          "code": "NO_MICRO_PAYOFF",
+          "severity": "WARN",
+          "message": "章节缺少微小回报：没有发现/胜利/进步/成长——纯铺垫章节读者容易流失",
+          "suggestion": "每章至少给读者一个'获得感'：小胜利、新发现、能力提升、或关系进展",
+          "confidence": 0.85,
+          "source": "reader_pull_guard"
+         },
+         {
+          "code": "NO_NEW_DEBT",
+          "severity": "WARN",
+          "message": "本章没有引入任何新疑问/线索，剧情可能缺乏推进感",
+          "suggestion": "适当引入新的疑问或伏笔，让读者保持好奇心",
+          "confidence": 0.55,
+          "source": "reader_pull_guard"
+         },
+         {
+          "code": "COOL_POINT_UNGROUNDED",
+          "severity": "WARN",
+          "message": "缺少具体动作/物件锚点的'帅'时刻(0个具体元素)",
+          "suggestion": "用具体动作和物件代替空洞的喊叫——'他一剑劈开石门'比'他大喝一声'更酷",
+          "confidence": 0.7,
+          "source": "reader_pull_guard"
+         },
+         {
+          "code": "WEAK_ENDING",
+          "severity": "WARN",
+          "message": "结尾缺乏追读拉力——读者可能在此放下",
+          "suggestion": "结尾用悬念/问题/突发打断来制造'必须看下一章'的冲动",
+          "confidence": 0.8,
+          "source": "reader_pull_guard"
+         },
+         {
+          "code": "FLAT_EMOTION",
+          "severity": "WARN",
+          "message": "全章情感词汇密度偏低，读者可能难以产生情感共鸣",
+          "suggestion": "增加角色情感反应描写（不仅是'难过''开心'，而是通过动作、物件、环境间接传达）",
+          "confidence": 0.6,
+          "details": {
+           "max_emotion_density": 0.0
+          },
+          "source": "emotional_impact_guard"
+         }
+        ],
+        "sub_scores": {
+         "opening_hook_guard": 100,
+         "reader_pull_guard": 60,
+         "emotional_impact_guard": 60,
+         "character_psychology_guard": 100
+        },
+        "sub_statuses": {
+         "opening_hook_guard": "PASS",
+         "reader_pull_guard": "WARNING",
+         "emotional_impact_guard": "WARNING",
+         "character_psychology_guard": "PASS"
+        },
+        "_guards_raw": [
+         {
+          "guard": "opening_hook_guard",
+          "status": "PASS",
+          "chapter_no": 1,
+          "issues": [
+           {
+            "code": "NO_OPENING_ACTION",
+            "severity": "INFO",
+            "message": "开篇以静态描述开始，缺少推动读者继续读的动作或悬念",
+            "suggestion": "试试以角色的一个动作或反常细节开头：'她把第三遍核对完的数字又加了一遍'比'苏晚晴在核对账目'更有力道",
+            "confidence": 0.55,
+            "details": {
+             "first_line": "他站在门口，风很大。远处传来狗叫声，让他想起了小时候的院子。"
+            }
+           }
+          ],
+          "warnings": [],
+          "scores": {
+           "opening_quality": 10,
+           "weak_openings": 0,
+           "strong_openings": 0,
+           "has_action_start": false
+          }
+         },
+         {
+          "guard": "reader_pull_guard",
+          "version": "v0.5.0",
+          "status": "WARN",
+          "final_decision": "WARN",
+          "chapter_no": 1,
+          "hook_present": {
+           "present": false,
+           "confidence": 0.0,
+           "matched_count": 0
+          },
+          "previous_hook_payoff": {
+           "payoff": true,
+           "reason": "no_previous_hook_data",
+           "confidence": 1.0
+          },
+          "micro_payoff": {
+           "present": false,
+           "matched_count": 0,
+           "confidence": 0.0
+          },
+          "new_debt": {
+           "count": 0,
+           "overloaded": false
+          },
+          "debt_overload": false,
+          "cool_point_grounded": {
+           "grounded": false,
+           "concrete_count": 0,
+           "shout_count": 0,
+           "confidence": 0.0
+          },
+          "ending_pull": {
+           "present": false,
+           "matched_count": 0,
+           "has_conclusion": false,
+           "confidence": 0.0
+          },
+          "issues": [
+           {
+            "code": "NO_HOOK",
+            "severity": "WARN",
+            "message": "章节结尾缺少悬念/问题/未完成动作，读者可能不会追读下一章",
+            "suggestion": "在结尾处增加：未解答的问题、突然的打断、新威胁的出现、或一个引人好奇的发现",
+            "confidence": 1.0
+           },
+           {
+            "code": "NO_MICRO_PAYOFF",
+            "severity": "WARN",
+            "message": "章节缺少微小回报：没有发现/胜利/进步/成长——纯铺垫章节读者容易流失",
+            "suggestion": "每章至少给读者一个'获得感'：小胜利、新发现、能力提升、或关系进展",
+            "confidence": 0.85
+           },
+           {
+            "code": "NO_NEW_DEBT",
+            "severity": "WARN",
+            "message": "本章没有引入任何新疑问/线索，剧情可能缺乏推进感",
+            "suggestion": "适当引入新的疑问或伏笔，让读者保持好奇心",
+            "confidence": 0.55
+           },
+           {
+            "code": "COOL_POINT_UNGROUNDED",
+            "severity": "WARN",
+            "message": "缺少具体动作/物件锚点的'帅'时刻(0个具体元素)",
+            "suggestion": "用具体动作和物件代替空洞的喊叫——'他一剑劈开石门'比'他大喝一声'更酷",
+            "confidence": 0.7
+           },
+           {
+            "code": "WEAK_ENDING",
+            "severity": "WARN",
+            "message": "结尾缺乏追读拉力——读者可能在此放下",
+            "suggestion": "结尾用悬念/问题/突发打断来制造'必须看下一章'的冲动",
+            "confidence": 0.8
+           }
+          ],
+          "warnings": [
+           "章节结尾缺少悬念/问题/未完成动作，读者可能不会追读下一章",
+           "章节缺少微小回报：没有发现/胜利/进步/成长——纯铺垫章节读者容易流失",
+           "本章没有引入任何新疑问/线索，剧情可能缺乏推进感",
+           "缺少具体动作/物件锚点的'帅'时刻(0个具体元素)",
+           "结尾缺乏追读拉力——读者可能在此放下"
+          ],
+          "violations": [
+           "章节结尾缺少悬念/问题/未完成动作，读者可能不会追读下一章",
+           "章节缺少微小回报：没有发现/胜利/进步/成长——纯铺垫章节读者容易流失",
+           "本章没有引入任何新疑问/线索，剧情可能缺乏推进感",
+           "缺少具体动作/物件锚点的'帅'时刻(0个具体元素)",
+           "结尾缺乏追读拉力——读者可能在此放下"
+          ]
+         },
+         {
+          "guard": "emotional_impact_guard",
+          "status": "WARN",
+          "chapter_no": 1,
+          "issues": [
+           {
+            "code": "FLAT_EMOTION",
+            "severity": "WARN",
+            "message": "全章情感词汇密度偏低，读者可能难以产生情感共鸣",
+            "suggestion": "增加角色情感反应描写（不仅是'难过''开心'，而是通过动作、物件、环境间接传达）",
+            "confidence": 0.6,
+            "details": {
+             "max_emotion_density": 0.0
+            }
+           }
+          ],
+          "warnings": [
+           "全章情感词汇密度偏低，读者可能难以产生情感共鸣"
+          ],
+          "scores": {
+           "joy": 0.0,
+           "sadness": 0.0,
+           "anger": 0.0,
+           "fear": 0.0,
+           "calm": 0.0,
+           "highlights": 0
+          }
+         },
+         {
+          "status": "PASS",
+          "issues": [],
+          "guard": "character_psychology_guard"
+         }
+        ],
+        "chapter_no": 1
+       },
+       "summary": "读者卷入度: 80"
+      },
+      {
+       "guard": "texture_cliche_sentence",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "status": "pass",
+        "score": 100,
+        "flags": [],
+        "metrics": {
+         "per_kilo": 0.0,
+         "hits": 0,
+         "by_pattern": {},
+         "warn_threshold": 0.44,
+         "fail_threshold": 0.86,
+         "corpus_p99": 0.44,
+         "chapter_no": 1
+        },
+        "summary": "陈词滥调: pass (0.0/千字)"
+       },
+       "summary": "陈词滥调检测: pass"
+      },
+      {
+       "guard": "texture_emotion_summary",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "status": "pass",
+        "score": 100,
+        "flags": [],
+        "metrics": {
+         "empty_summary_ratio": 0.0,
+         "empty_count": 0,
+         "sentence_count": 2,
+         "warn_threshold": 0.06,
+         "corpus_median": 0.01,
+         "corpus_max": 0.29,
+         "chapter_no": 1
+        },
+        "summary": "情感摘要: pass (0%)"
+       },
+       "summary": "情感摘要检测: pass"
+      },
+      {
+       "guard": "texture_character_psychology",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "status": "PASS",
+        "issues": []
+       },
+       "summary": "角色心理检测: pass"
+      },
+      {
+       "guard": "texture_prompt_specificity",
+       "status": "pass",
+       "score": 100,
+       "max_score": 100,
+       "findings": [],
+       "metrics": {
+        "status": "pass",
+        "score": 100,
+        "flags": [],
+        "metrics": {
+         "abstract_per_kilo": 0.0,
+         "abstract_hits": {},
+         "vs_corpus_p99": 0.0,
+         "warn_threshold": 3.91,
+         "fail_threshold": 7.82,
+         "corpus_median": 0.83,
+         "chapter_no": 1
+        },
+        "summary": "具体度检测: pass (0.0/千字)"
+       },
+       "summary": "具体度检测: pass"
+      }
+     ],
+     "findings": [
+      {
+       "level": "warning",
+       "category": "text_length",
+       "message": "文本仅 30 字（<200），样本过短，判定不可靠",
+       "suggestion": "补足 200 字后重新检查"
+      },
+      {
+       "level": "info",
+       "category": "meme_overuse",
+       "message": "梗密度正常: 0.0 个/千字，连续无梗章节: 0 章"
+      },
+      {
+       "level": "WARNING",
+       "type": "MISSING_ANCHOR_TYPES",
+       "message": "章节缺乏以下锚点类型：身体动作。",
+       "source": "concrete_anchor_guard"
+      },
+      {
+       "level": "WARNING",
+       "type": "LOW_CAUSALITY_COVERAGE",
+       "message": "场景因果链覆盖率 0%，仅 0/1 个场景满足 CARCRH（≥4元素）。",
+       "source": "scene_causality_guard"
+      },
+      {
+       "level": "WARNING",
+       "type": "MISSING_COST_ELEMENT",
+       "message": "代价(Cost)元素缺失严重，仅 0/1 场景包含传统代价关键词，且叙事化可见代价仅 0 处。",
+       "source": "scene_causality_guard"
+      },
+      {
+       "level": "WARNING",
+       "type": "MISSING_RESULT_ELEMENT",
+       "message": "结果(Result)元素缺失，仅 0/1 场景有明确结局/结果。",
+       "source": "scene_causality_guard"
+      },
+      {
+       "level": "WARNING",
+       "type": "MISSING_HOOK_ELEMENT",
+       "message": "钩子(Hook)元素缺失，仅 0/1 场景留下悬念/异常。",
+       "source": "scene_causality_guard"
+      },
+      {
+       "level": "WARNING",
+       "type": "SENTENCE_OPENING_REPETITION",
+       "message": "超过 50% 的句子以他站1/2开头，句式过于单一。",
+       "source": "style_variation_guard"
+      },
+      {
+       "level": "WARNING",
+       "type": "LOW_PARAGRAPH_LENGTH_VARIATION",
+       "message": "段落长度变异系数偏低 (0.000)，段落长度过于均匀。",
+       "source": "style_variation_guard"
+      }
+     ],
+     "findings_count": {
+      "error": 0,
+      "warning": 1,
+      "info": 1
+     },
+     "summary": "Guard检查: WARNING (18个Guard, 平均分70.1/100)"
+    }
+   },
+   "status": 200
+  },
+  "run_single": {
+   "body": {
+    "code": 0,
+    "data": {
+     "findings": [],
+     "guard": "anti_ai",
+     "max_score": 100,
+     "metrics": {},
+     "score": 0,
+     "status": "pass",
+     "summary": "反AI腔检测: PASS (得分: 0/100)"
+    },
+    "message": "success"
+   },
+   "status": 200
+  }
+ },
+ "payloads": {
+  "check": {
+   "chapter_no": 1,
+   "mode": "standard",
+   "text": "他站在门口，风很大。远处传来狗叫声，让他想起了小时候的院子。"
+  },
+  "run_level": {
+   "chapter_no": 1,
+   "level": 2,
+   "text": "他站在门口，风很大。远处传来狗叫声，让他想起了小时候的院子。"
+  },
+  "run_single": {
+   "chapter_no": 1,
+   "guard_names": [
+    "anti_ai"
+   ],
+   "mode": "standard",
+   "text": "他站在门口，风很大。远处传来狗叫声，让他想起了小时候的院子。"
+  }
+ }
+}

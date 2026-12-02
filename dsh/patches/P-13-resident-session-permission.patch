@@ -1,0 +1,207 @@
+diff --git a/packages/bundle/headless/src/index.ts b/packages/bundle/headless/src/index.ts
+--- a/packages/bundle/headless/src/index.ts
++++ b/packages/bundle/headless/src/index.ts
+@@ -437,16 +437,18 @@
+ interface ResidentRequest {
+   task?: unknown
+   sessionId?: unknown
+   op?: unknown
+   /** LZH P-11: per-turn environment overlay (string sets, `null` removes). */
+   env?: unknown
+   /** LZH P-11: per-turn provider/model override for this turn only. */
+   model?: unknown
++  /** LZH P-13: per-Session permission knobs (sandbox mode + approval policy). */
++  permission?: unknown
+ }
+ 
+ /** One per-turn environment assignment: a string value sets it, `null` removes it. */
+ interface ResidentEnvOverlay {
+   name: string
+   value: string | null
+ }
+ 
+@@ -501,16 +503,84 @@
+   const record = raw as Record<string, unknown>
+   const provider = typeof record.provider === 'string' ? record.provider.trim() : ''
+   const model = typeof record.model === 'string' ? record.model.trim() : ''
+   if (provider === '' || model === '') return undefined
+   const effort = typeof record.reasoningEffort === 'string' ? record.reasoningEffort.trim() : ''
+   return effort === ''
+     ? { provider, model }
+     : { provider, model, reasoningEffort: effort as ReasoningEffortId }
++}
++
++
++/** LZH P-13 · the closed sandbox-mode vocabulary of a Session permission override. */
++type ResidentSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
++
++/** LZH P-13 · the closed approval-policy vocabulary of a Session permission override. */
++type ResidentApprovalPolicy = 'ask' | 'never'
++
++/** LZH P-13 · one Session's permission knobs as the resident request states them. */
++interface ResidentPermission {
++  sandbox?: ResidentSandboxMode
++  approval?: ResidentApprovalPolicy
++}
++
++/** LZH P-13 · every sandbox mode a request may pin. */
++const RESIDENT_SANDBOX_MODES: readonly ResidentSandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access']
++
++/** LZH P-13 · the knobs already written per Session (re-appending would only grow the log). */
++const residentApplied = new WeakMap<Session, string>()
++
++/**
++ * LZH P-13 · read the optional per-request `permission` knob.
++ *
++ * Permission is a SESSION property in this Host: the sandbox mode and the approval
++ * policy are folded from `sandbox/mode` / `approval/policy` events, and every
++ * confined call (bash, fs write/edit) resolves them per session. A resident process
++ * therefore serves any number of sessions with DIFFERENT permissions — the knobs have
++ * to arrive with the request, because freezing them into the mount is exactly what
++ * forced one process per permission tier.
++ * @param raw - the request's `permission` field, of unknown shape.
++ * @returns the validated knobs; an unknown value is dropped instead of guessed at.
++ */
++function residentPermission(raw: unknown): ResidentPermission | undefined {
++  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
++  const record = raw as Record<string, unknown>
++  const out: ResidentPermission = {}
++  const sandbox = typeof record.sandbox === 'string' ? record.sandbox.trim() : ''
++  if (sandbox !== '') {
++    if (!RESIDENT_SANDBOX_MODES.includes(sandbox as ResidentSandboxMode)) return undefined
++    out.sandbox = sandbox as ResidentSandboxMode
++  }
++  const approval = typeof record.approval === 'string' ? record.approval.trim() : ''
++  if (approval !== '') {
++    if (approval !== 'ask' && approval !== 'never') return undefined
++    out.approval = approval
++  }
++  return out.sandbox === undefined && out.approval === undefined ? undefined : out
++}
++
++/**
++ * LZH P-13 · stamp one Session's permission knobs into its own log.
++ *
++ * Each knob has exactly one durable representation — the session event the Host's own
++ * permission writer appends (`setSandboxMode` / `setApprovalPolicy`): nothing here
++ * mutates state out of band, so a reloaded session folds the same value. Repeating the
++ * same knobs appends nothing; a fresh process (crash restart) re-stamps once, which is
++ * how a dropped log tail heals instead of silently widening to the deployment default.
++ * @param session - the Session this turn belongs to.
++ * @param want - the knobs the request pinned, if any.
++ */
++function applyResidentPermission(session: Session, want: ResidentPermission | undefined): void {
++  if (want === undefined) return
++  const key = (want.sandbox ?? '') + '|' + (want.approval ?? '')
++  if (residentApplied.get(session) === key) return
++  if (want.sandbox !== undefined) session.append('sandbox/mode', { mode: want.sandbox })
++  if (want.approval !== undefined) session.append('approval/policy', { policy: want.approval })
++  residentApplied.set(session, key)
+ }
+ 
+ /** The slice of the Agent registry the resident driver calls. */
+ interface ResidentAgents {
+   get(id: SessionId): Agent | undefined
+   create(options: {
+     sessionId: SessionId
+     meta: { cwd: string }
+@@ -655,16 +725,19 @@
+         : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd)
+       selections.set(agent, selected)
+       await agent.whenIdle()
+     }
+     // LZH P-11 · per-turn context: the environment overlay and the model this turn
+     // runs with. Both are read once per request here, so one mounted process serves
+     // any workspace / web policy / model instead of one process per combination.
+     applyResidentEnv(residentEnvOverlay(request.env))
++    // LZH P-13 · per-Session permission: applied to THIS session's log before the turn,
++    // so the same process serves sessions whose sandbox/approval differ.
++    applyResidentPermission(agent.session, residentPermission(request.permission))
+     const override = residentModelOverride(request.model)
+     const selected = selections.get(agent)
+     if (override !== undefined && selected !== undefined) selected.current = override
+     await runResidentTurn(ctx, agent, task, io, config, cwd)
+   }
+   io.exit(0)
+ }
+ 
+diff --git a/packages/bundle/headless/lib/index.js b/packages/bundle/headless/lib/index.js
+--- a/packages/bundle/headless/lib/index.js
++++ b/packages/bundle/headless/lib/index.js
+@@ -497,16 +497,58 @@
+ function residentModelOverride(raw) {
+ 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+ 	const provider = typeof raw.provider === "string" ? raw.provider.trim() : "";
+ 	const model = typeof raw.model === "string" ? raw.model.trim() : "";
+ 	if (provider === "" || model === "") return void 0;
+ 	const effort = typeof raw.reasoningEffort === "string" ? raw.reasoningEffort.trim() : "";
+ 	return effort === "" ? { provider, model } : { provider, model, reasoningEffort: effort };
+ }
++
++/** LZH P-13 · the knobs already written per Session (re-appending would only grow the log). */
++const residentApplied = new WeakMap();
++/**
++* LZH P-13 · read the optional per-request `permission` knob (sandbox mode + approval
++* policy). Permission is a SESSION property in this Host — folded from
++* `sandbox/mode` / `approval/policy` events and resolved per confined call — so a
++* resident process can serve sessions with different permissions instead of one
++* process per tier.
++* @param raw - the request's `permission` field, of unknown shape.
++* @returns the validated knobs, or undefined when nothing usable was sent.
++*/
++function residentPermission(raw) {
++	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return void 0;
++	const record = raw;
++	const out = {};
++	const sandbox = typeof record.sandbox === "string" ? record.sandbox.trim() : "";
++	if (sandbox !== "") {
++		if (sandbox !== "read-only" && sandbox !== "workspace-write" && sandbox !== "danger-full-access") return void 0;
++		out.sandbox = sandbox;
++	}
++	const approval = typeof record.approval === "string" ? record.approval.trim() : "";
++	if (approval !== "") {
++		if (approval !== "ask" && approval !== "never") return void 0;
++		out.approval = approval;
++	}
++	return out.sandbox === void 0 && out.approval === void 0 ? void 0 : out;
++}
++/**
++* LZH P-13 · stamp one Session's permission knobs into its own log (the same events the
++* Host's permission writer appends); repeating the same knobs appends nothing.
++* @param session - the Session this turn belongs to.
++* @param want - the knobs the request pinned, if any.
++*/
++function applyResidentPermission(session, want) {
++	if (want === void 0) return;
++	const key = (want.sandbox ?? "") + "|" + (want.approval ?? "");
++	if (residentApplied.get(session) === key) return;
++	if (want.sandbox !== void 0) session.append("sandbox/mode", { mode: want.sandbox });
++	if (want.approval !== void 0) session.append("approval/policy", { policy: want.approval });
++	residentApplied.set(session, key);
++}
+ /**
+  * LZH P-10 · resident driver: mount once, then serve one JSON request per stdin
+  * line until EOF or an explicit exit request.
+ */
+ async function runResident(ctx, agents, defaultModel, sessions, config, io) {
+ 	const fs = ctx.get("fs");
+ 	const cwd = fs === void 0 ? process.cwd() : fs.processPath(await fs.resolve("."));
+ 	const selection = defaultModel.currentSelection();
+@@ -562,16 +604,17 @@
+ 				setup
+ 			})).agent : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd);
+ 			selections.set(agent, selected);
+ 			await agent.whenIdle();
+ 		}
+ 		// LZH P-11 · per-turn context: the environment overlay and the model this turn
+ 		// runs with, both read here once per request instead of once per process.
+ 		applyResidentEnv(residentEnvOverlay(request.env));
++		applyResidentPermission(agent.session, residentPermission(request.permission));
+ 		const override = residentModelOverride(request.model);
+ 		const selected = selections.get(agent);
+ 		if (override !== void 0 && selected !== void 0) selected.current = override;
+ 		await runResidentTurn(ctx, agent, task, io, config, cwd);
+ 	}
+ 	io.exit(0);
+ }
+ /**

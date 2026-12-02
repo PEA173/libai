@@ -1,0 +1,47 @@
+diff --git a/packages/core/tools/src/types.ts b/packages/core/tools/src/types.ts
+--- a/packages/core/tools/src/types.ts
++++ b/packages/core/tools/src/types.ts
+@@ -238,6 +238,18 @@
+   name: string
+   arguments: unknown
+ }
++
++// LZH P-07（T-142 写面）· 让位名单扩展：这 2 个梨侧**写**工具在插件 handler 里
++// 自调门禁（带参数 + await_approval=true，梨侧挂起等人工确认后签发一次性凭据），
++// 内核在这里必须让位 —— 否则 P-05 会把它们判成"需要确认而内核无法确认"，
++// 用户点了确认也执行不了（T-142 实测）。
++// 为什么是 add() 而不是写进上面的字面量：那个字面量属于 P-05 的 hunk。
++// 为什么插在**P-05 那段 hunk 之后**：夹进它的 228 行连续上下文里会让 P-05 立刻变
++// "冲突/部分"（T-189 实测）；而纯末尾追加在本引擎里不幂等（旧形态是新增的真子集，
++// 每次 --apply 都会再插一遍）。这里两侧都有上下文，旧形态打一次就消失。
++for (const lzhWriteTool of ['lzh_save_chapter_content', 'lzh_update_outline']) {
++  (LZH_SELF_GATED_TOOLS as unknown as Set<string>).add(lzhWriteTool)
++}
+ 
+ /** Payload recorded when one nested PTC mode Tool dispatch settles. */
+ export interface PtcDispatchEventData extends PtcDispatchStartEventData {
+diff --git a/packages/core/tools/lib/types/types.js b/packages/core/tools/lib/types/types.js
+--- a/packages/core/tools/lib/types/types.js
++++ b/packages/core/tools/lib/types/types.js
+@@ -42,6 +42,8 @@
+     'lzh_read_chapter',
+     'lzh_read_outline',
+     'lzh_list_characters',
++    'lzh_save_chapter_content',
++    'lzh_update_outline',
+ ]);
+ /** 内核侧留痕一律走 stderr：headless 的 stdout 是模型回复正文，不能掺东西。 */
+ export function lzhGateLog(line) {
+diff --git a/packages/core/tools/lib/index.js b/packages/core/tools/lib/index.js
+--- a/packages/core/tools/lib/index.js
++++ b/packages/core/tools/lib/index.js
+@@ -2586,6 +2586,8 @@
+ 	"lzh_read_chapter",
+ 	"lzh_read_outline",
+-	"lzh_list_characters"
++	"lzh_list_characters",
++	"lzh_save_chapter_content",
++	"lzh_update_outline"
+ ]);
+ /** 内核侧留痕一律走 stderr：headless 的 stdout 是模型回复正文，不能掺东西。 */
+ function lzhGateLog(line) {

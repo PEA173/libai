@@ -1,0 +1,252 @@
+{
+ "AICapsService": {
+  "bases": [],
+  "methods": {
+   "__init__": [
+    "arg:self"
+   ]
+  }
+ },
+ "CreativeService": {
+  "bases": [
+   "CreativeLongTailService"
+  ],
+  "methods": {
+   "_arc_checker": [],
+   "_findings": [
+    "arg:raw_findings"
+   ],
+   "add_outline_version": [
+    "arg:novel_id",
+    "arg:content",
+    "arg=title",
+    "arg=genre",
+    "arg=style",
+    "arg=tags"
+   ],
+   "all_anomalies": [
+    "arg:novel_id"
+   ],
+   "apply_preview_slot": [
+    "arg:novel_id",
+    "arg:chapter_id",
+    "arg=slot_id"
+   ],
+   "arc_check": [
+    "arg:novel_id",
+    "arg=min_chapter",
+    "arg=max_chapter",
+    "arg=check_types"
+   ],
+   "arc_emotional": [
+    "arg:novel_id",
+    "arg=min_chapter",
+    "arg=max_chapter"
+   ],
+   "arc_items": [
+    "arg:novel_id",
+    "arg=min_chapter",
+    "arg=max_chapter"
+   ],
+   "arc_physical": [
+    "arg:novel_id",
+    "arg=min_chapter",
+    "arg=max_chapter"
+   ],
+   "arc_promises": [
+    "arg:novel_id",
+    "arg=min_chapter",
+    "arg=max_chapter"
+   ],
+   "arc_threads": [
+    "arg:novel_id",
+    "arg=min_chapter",
+    "arg=max_chapter"
+   ],
+   "blocking_loop_class": [],
+   "chapter_review": [
+    "arg:chapter_id"
+   ],
+   "create_character": [
+    "arg:data"
+   ],
+   "create_foreshadowing": [
+    "arg:data"
+   ],
+   "create_item": [
+    "arg:data"
+   ],
+   "create_memo": [
+    "arg:data"
+   ],
+   "create_outline": [
+    "arg:data"
+   ],
+   "create_timeline": [
+    "arg:data"
+   ],
+   "create_world_setting": [
+    "arg:data"
+   ],
+   "current_outline_version": [
+    "arg:novel_id"
+   ],
+   "diff_outline_versions": [
+    "arg:novel_id",
+    "arg:outline_id_1",
+    "arg:outline_id_2"
+   ],
+   "get_voice_pack": [
+    "arg:pack_id"
+   ],
+   "list_characters": [
+    "arg:novel_id"
+   ],
+   "list_emotions": [
+    "arg:novel_id"
+   ],
+   "list_foreshadowings": [
+    "arg:novel_id",
+    "arg=is_truth_file"
+   ],
+   "list_items": [
+    "arg:novel_id"
+   ],
+   "list_linkages": [
+    "arg:novel_id",
+    "arg=chapter_id",
+    "arg=element_type"
+   ],
+   "list_memos": [
+    "arg:novel_id"
+   ],
+   "list_outline_versions": [
+    "arg:novel_id"
+   ],
+   "list_outlines": [
+    "arg:novel_id"
+   ],
+   "list_timeline": [
+    "arg:novel_id",
+    "arg=importance"
+   ],
+   "list_voice_packs": [],
+   "list_world_settings": [
+    "arg:novel_id"
+   ],
+   "outline_similarity": [
+    "arg:title1",
+    "arg:title2",
+    "arg:content1",
+    "arg:content2",
+    "arg:genre1",
+    "arg:genre2",
+    "arg:style1",
+    "arg:style2"
+   ],
+   "pipeline_review": [
+    "arg:content",
+    "arg=chapter_no",
+    "arg=mode",
+    "arg=context"
+   ],
+   "pipeline_run_unified": [
+    "arg:text",
+    "arg=chapter_no",
+    "arg=mode",
+    "arg=novel_id"
+   ],
+   "revision_adapt": [
+    "arg:agent_output",
+    "arg:text"
+   ],
+   "revision_execute": [
+    "arg:raw_actions",
+    "arg:text"
+   ],
+   "revision_full_run": [
+    "arg:text",
+    "arg=agent_output",
+    "arg=raw_findings"
+   ],
+   "revision_plan": [
+    "arg:raw_findings",
+    "arg:text"
+   ],
+   "rollback_outline_version": [
+    "arg:novel_id",
+    "arg:outline_id"
+   ],
+   "story_commit": [
+    "arg:novel_id",
+    "arg:chapter_no",
+    "arg:content",
+    "arg=title"
+   ],
+   "story_contract": [
+    "arg:novel_id",
+    "arg:chapter_no",
+    "arg=context_pack"
+   ],
+   "story_health": [
+    "arg:novel_id"
+   ],
+   "switch_outline_version": [
+    "arg:novel_id",
+    "arg:outline_id"
+   ],
+   "update_character": [
+    "arg:character_id",
+    "arg:fields"
+   ],
+   "update_foreshadowing": [
+    "arg:foreshadowing_id",
+    "arg:fields"
+   ],
+   "update_item": [
+    "arg:item_id",
+    "arg:fields"
+   ],
+   "update_memo": [
+    "arg:memo_id",
+    "arg:fields"
+   ],
+   "update_outline": [
+    "arg:outline_id",
+    "arg:fields"
+   ],
+   "update_timeline": [
+    "arg:event_id",
+    "arg:fields"
+   ],
+   "update_world_setting": [
+    "arg:setting_id",
+    "arg:fields"
+   ],
+   "validate_all_voice_packs": [],
+   "validate_voice_pack": [
+    "arg:pack"
+   ]
+  }
+ },
+ "GuardService": {
+  "bases": [],
+  "methods": {
+   "list_guards": [],
+   "modes": [],
+   "registry": [],
+   "run_guard": [
+    "*:args",
+    "**:kwargs"
+   ],
+   "run_guards": [
+    "*:args",
+    "**:kwargs"
+   ],
+   "run_meme_overuse": [
+    "*:args",
+    "**:kwargs"
+   ]
+  }
+ }
+}

@@ -1,0 +1,66 @@
+{
+  "id": "L5",
+  "title": "L5 引用校验闭环：真路径通过 / 假路径被指出 → 落库 → 回读",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "让 AI 同时给出真路径与假路径，界面要指出假的那条",
+      "ms": 13970
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "这条对话真的走了后端流式接口",
+      "ms": 4
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "含假路径的回答落进 chat_messages",
+      "ms": 6
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新后回答与引用提示都还在",
+      "ms": 6203
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/components/ai/CitationHint.tsx",
+      "line": 11,
+      "why": "引用校验提示组件（哪几条没找到）"
+    },
+    {
+      "file": "ui-frontend/src/components/GlobalAIAssistant.tsx",
+      "line": 6384,
+      "why": "助手消息块是否挂上引用提示"
+    },
+    {
+      "file": "backend/app/api/ai.py",
+      "line": 0,
+      "why": "后端对回答里文件路径的真实性校验（引用审计）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:60128 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:59657 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:49673 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:52342 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 2,
+    "contentChunks": 3,
+    "gapsMs": [
+      191,
+      186,
+      183,
+      184
+    ]
+  }
+}

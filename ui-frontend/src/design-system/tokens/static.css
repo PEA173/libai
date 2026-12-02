@@ -1,0 +1,104 @@
+/* ========================================
+ * Design System V3 — Layer 1/3：static（基础层）
+ * 全仓唯一允许写字面量色值的地方：中性阶 / 品牌色 / 语义色 / alpha 遮罩阶。
+ * 亮色采用宣纸暖白阶梯，暗色采用黑曜石深空阶梯；换色只换这一层。
+ * ======================================== */
+
+:root {
+  --ds-neutral-0: #ffffff;
+  --ds-neutral-50: #f8f7f4;
+  --ds-neutral-100: #f1efe9;
+  --ds-neutral-150: #e7e4dc;
+  --ds-neutral-200: #dedad0;
+  --ds-neutral-300: #cbc6bc;
+  --ds-neutral-400: #96918a;
+  --ds-neutral-500: #65625d;
+  --ds-neutral-600: #4a4844;
+  --ds-neutral-700: #26262a;
+  --ds-neutral-800: #18181b;
+  --ds-neutral-850: #111113;
+  --ds-neutral-900: #09090b;
+  --ds-neutral-1000: #000000;
+  --ds-brand-50: #eff6ff;
+  --ds-brand-100: #dbeafe;
+  --ds-brand-300: #93c5fd;
+  --ds-brand-500: #2563eb;
+  --ds-brand-600: #1d4ed8;
+  --ds-brand-700: #1e40af;
+  --ds-brand-ring: rgba(37, 99, 235, 0.22);
+  --ds-brand-a10: rgba(37, 99, 235, 0.08);
+  --ds-brand-a18: rgba(37, 99, 235, 0.14);
+  --ds-success-500: #34c759;
+  --ds-success-bright: #30d158;
+  --ds-success-a10: rgba(52, 199, 89, 0.1);
+  --ds-warning-500: #ff9500;
+  --ds-warning-bright: #ff9f0a;
+  --ds-warning-a10: rgba(255, 149, 0, 0.1);
+  --ds-error-500: #ff3b30;
+  --ds-error-bright: #ff453a;
+  --ds-error-a10: rgba(255, 59, 48, 0.1);
+  --ds-info-500: #5ac8fa;
+  --ds-info-bright: #64d2ff;
+  --ds-info-a10: rgba(90, 200, 250, 0.1);
+  --ds-alpha-black-4: rgba(20, 20, 19, 0.038);
+  --ds-alpha-black-6: rgba(20, 20, 19, 0.058);
+  --ds-alpha-black-9: rgba(20, 20, 19, 0.08);
+  --ds-alpha-black-40: rgba(15, 15, 14, 0.38);
+  --ds-alpha-white-6: rgba(255, 255, 255, 0.06);
+  --ds-alpha-white-8: rgba(255, 255, 255, 0.08);
+  --ds-alpha-white-10: rgba(255, 255, 255, 0.1);
+  --ds-alpha-white-50: rgba(255, 255, 255, 0.5);
+  --ds-alpha-white-78: rgba(248, 247, 244, 0.88);
+  --ds-legacy-blue-1: #e6f7ff;
+  --ds-legacy-blue-6: #1890ff;
+  --ds-legacy-red-5: #ff4d4f;
+  --ds-legacy-gray-100: #f1efe9;
+  --ds-legacy-gray-850: #222328;
+  --ds-legacy-slate-800: #27272a;
+  --ds-alpha-black-3: rgba(20, 20, 19, 0.03);
+  --ds-alpha-black-8: rgba(20, 20, 19, 0.08);
+  --ds-alpha-black-10: rgba(20, 20, 19, 0.1);
+  --ds-alpha-black-12: rgba(20, 20, 19, 0.12);
+  --ds-alpha-white-4: rgba(255, 255, 255, 0.045);
+  --ds-alpha-white-14: rgba(255, 255, 255, 0.14);
+  --ds-alpha-white-15: rgba(255, 255, 255, 0.15);
+  --ds-alpha-white-16: rgba(255, 255, 255, 0.16);
+}
+
+/* 暗色只覆盖真正变化的变量：VVD 纯净 Zinc 黑曜石中性阶 + oklab 感知微光边缘 */
+[data-theme='dark'] {
+  --ds-neutral-50: #fafafa;
+  --ds-neutral-100: #fafafa;
+  --ds-neutral-400: #a1a1aa;
+  --ds-neutral-500: #71717a;
+  --ds-neutral-600: #52525b;
+  --ds-neutral-700: #26262a;
+  --ds-neutral-800: #18181b;
+  --ds-neutral-850: #111113;
+  --ds-neutral-900: #09090b;
+  --ds-neutral-1000: #09090b;
+  --ds-brand-500: #f4f4f5;
+  --ds-brand-600: #ffffff;
+  --ds-brand-700: #e4e4e7;
+  --ds-brand-ring: rgba(138, 150, 216, 0.42);
+  --ds-brand-a10: rgba(250, 250, 250, 0.08);
+  --ds-brand-a18: rgba(250, 250, 250, 0.14);
+  --ds-success-500: #34d399;
+  --ds-success-a10: rgba(52, 211, 153, 0.12);
+  --ds-warning-500: #fbbf24;
+  --ds-warning-a10: rgba(251, 191, 36, 0.12);
+  --ds-error-500: #f87171;
+  --ds-error-a10: rgba(248, 113, 113, 0.12);
+  --ds-info-500: #8a96d8;
+  --ds-info-a10: rgba(138, 150, 216, 0.14);
+  --ds-alpha-black-4: rgba(250, 250, 250, 0.05);
+  --ds-alpha-black-6: rgba(250, 250, 250, 0.07);
+  --ds-alpha-black-9: rgba(250, 250, 250, 0.08);
+  --ds-alpha-black-40: rgba(0, 0, 0, 0.65);
+  --ds-alpha-white-4: rgba(250, 250, 250, 0.05);
+  --ds-alpha-white-6: rgba(250, 250, 250, 0.07);
+  --ds-alpha-white-8: rgba(250, 250, 250, 0.08);
+  --ds-alpha-white-10: rgba(250, 250, 250, 0.14);
+  --ds-alpha-white-50: rgba(250, 250, 250, 0.1);
+  --ds-alpha-white-78: rgba(24, 24, 27, 0.78);
+}

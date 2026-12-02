@@ -1,0 +1,439 @@
+/**
+ * InspirationSelectorDrawer.tsx
+ * 灵感暂存箱选择器 Drawer（编辑器内弹窗，不跳转路由）
+ *
+ * 职责：
+ * - 展示全局灵感列表（搜索 + 多选）
+ * - 两个核心动作：「发给创作AI」/「发起评审团讨论」
+ * - 临时引用：仅在本次会话使用，不改灵感状态、不改作品数据
+ * - 关闭后清空本次选择（下次打开重新选）
+ */
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Drawer,
+  Input,
+  List,
+  Checkbox,
+  Button,
+  Space,
+  Tag,
+  Typography,
+  Empty,
+  Spin,
+  Badge,
+  message,
+} from 'antd';
+import {
+  BulbOutlined,
+  SearchOutlined,
+  RobotOutlined,
+  TeamOutlined,
+} from '@ant-design/icons';
+import { listInspirations, type InspirationObject } from '../../api/inspirationBox';
+import { debateApi } from '../../api/debate';
+import { zhErr } from '../../api/client';
+import { useDebateStore } from '../../stores/useDebateStore';
+import type { ThemeColors } from './editorTypes';
+
+const { Text } = Typography;
+
+const SOURCE_TYPE_LABEL: Record<string, string> = {
+  manual: '手动',
+  imported_work: '作品导入',
+  ai_generated: 'AI 生成',
+  analysis_result: '分析结果',
+  reading: '阅读收藏',
+  ai_reader: 'AI 阅读',
+  ranking: '扫榜对标',
+  book_analysis: '拆书分析',
+  fusion_result: '融合产物',
+  mixed: '混合',
+};
+
+function excerpt(text: string, max = 80): string {
+  const s = (text || '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+interface InspirationSelectorDrawerProps {
+  theme: ThemeColors;
+  isDark: boolean;
+  open: boolean;
+  onClose: () => void;
+  /** 当前作品 ID（自动继承，不要求用户选择） */
+  novelId?: string | number;
+  /** 当前章节标题（用于显示上下文） */
+  chapterTitle?: string;
+  /** 当前章节内容摘要（用于展示上下文） */
+  chapterContent?: string;
+  /** 插入当前编辑器正文回调 */
+  onInsertToEditor?: (text: string) => void;
+  /** 发送完成后回调（传出动作结果，由父组件处理后续逻辑） */
+  onSent?: (result: { type: 'ai'; text: string } | { type: 'debate_started'; debateId: number }) => void;
+}
+
+export default function InspirationSelectorDrawer({
+  theme,
+  isDark,
+  open,
+  onClose,
+  novelId,
+  chapterTitle,
+  chapterContent,
+  onInsertToEditor,
+  onSent,
+}: InspirationSelectorDrawerProps) {
+  const [items, setItems] = useState<InspirationObject[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [keyword, setKeyword] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [sendingAI, setSendingAI] = useState(false);
+  const [startingDebate, setStartingDebate] = useState(false);
+
+  // 打开时重置关键词和选择（每次新开面板都是干净状态）
+  useEffect(() => {
+    if (open) {
+      setKeyword('');
+      setSelectedIds(new Set());
+      void loadList();
+    }
+  }, [open]);
+
+  const loadList = async () => {
+    setLoading(true);
+    try {
+      const res = await listInspirations({ limit: 100 });
+      const list = Array.isArray(res?.items) ? res.items : [];
+      setItems(list);
+    } catch (e) {
+      message.warning(`灵感加载失败：${zhErr(e)}`);
+      setItems([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const filteredItems = useMemo(() => {
+    if (!keyword.trim()) return items;
+    const q = keyword.toLowerCase();
+    return items.filter(
+      (it) =>
+        it.title.toLowerCase().includes(q) ||
+        (it.user_note || '').toLowerCase().includes(q) ||
+        (Array.isArray(it.evidence)
+          ? it.evidence.some((e) => (e.raw_text || '').toLowerCase().includes(q))
+          : false),
+    );
+  }, [items, keyword]);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAll = () => {
+    if (selectedIds.size === filteredItems.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredItems.map((it) => it.id)));
+    }
+  };
+
+  /** 组装灵感引用文本（供 AI / 评审团使用，明确标记为临时引用） */
+  const buildInspirationContext = (): string => {
+    const selected = items.filter((it) => selectedIds.has(it.id));
+    if (selected.length === 0) return '';
+    const lines = selected.map((it, i) => {
+      const evidence = Array.isArray(it.evidence) ? it.evidence : [];
+      const primaryText = evidence[0]?.raw_text || it.user_note || it.title;
+      return [
+        `【灵感 #${i + 1}】${it.title}`,
+        `  来源类型：${SOURCE_TYPE_LABEL[it.source_type] || it.source_type || 'manual'}`,
+        `  原始内容：${excerpt(primaryText, 200)}`,
+        it.user_note ? `  作者备注：${it.user_note}` : '',
+        evidence.length > 1 ? `  （共 ${evidence.length} 条证据）` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    });
+    return lines.join('\n\n');
+  };
+
+  /**
+   * 发给创作 AI
+   * 行为：将灵感作为临时创作上下文，直接提交给创作 AI
+   * 不修改灵感状态，不修改作品数据
+   * 发送完成后清空选择状态，但保持 Drawer 打开以便查看 AI 回复
+   */
+  const handleSendToAI = async () => {
+    if (selectedIds.size === 0) {
+      message.warning('请先选择至少一条灵感');
+      return;
+    }
+    setSendingAI(true);
+    try {
+      const ctx = buildInspirationContext();
+      const prefix = `【灵感暂存箱 · 临时引用】当前 ${selectedIds.size} 条灵感作为本次创作的参考素材，请分析是否适合当前章节并给出使用建议：\n\n${ctx}`;
+      onSent?.({ type: 'ai', text: prefix });
+      // 清空选择状态（防止重复发送同一批灵感）
+      setSelectedIds(new Set());
+    } catch (e) {
+      message.error(`发送失败：${zhErr(e)}`);
+    } finally {
+      setSendingAI(false);
+    }
+  };
+
+  /**
+   * 发起评审团讨论
+   * 行为：以当前作品上下文 + 选中的灵感，创建一场评审团讨论
+   * 讨论主题围绕「如何将这些灵感应用到当前作品/剧情」
+   * 不修改灵感状态，不修改作品数据
+   */
+  const handleStartDebate = async () => {
+    if (selectedIds.size === 0) {
+      message.warning('请先选择至少一条灵感');
+      return;
+    }
+    if (!novelId) {
+      message.warning('请先在上方选择当前作品');
+      return;
+    }
+    setStartingDebate(true);
+    try {
+      const ctx = buildInspirationContext();
+      const chapterCtx = chapterTitle ? `\n【当前章节】${chapterTitle}${chapterContent ? `\n正文（前300字）：${excerpt(chapterContent, 300)}` : ''}` : '';
+      const topic = `【灵感应用讨论】如何将以下灵感应用到当前作品中？\n\n灵感原文（临时引用，非正式设定）：\n${ctx}${chapterCtx}\n\n请讨论：这些灵感是否适合当前作品风格、适合哪个剧情节点、是否有世界观或人设冲突。`;
+      const data = await debateApi.start(novelId, topic, { chapter_content: chapterContent || undefined });
+      if (data?.success && (data as any).debate_id) {
+        useDebateStore.getState().setDebate((data as any).debate_id, topic);
+        if ((data as any).snapshot) {
+          useDebateStore.setState({ snapshot: (data as any).snapshot });
+        }
+        useDebateStore.getState().setHistory([], 'debating', 0, [], (data as any).snapshot || null);
+        message.success(`评审团讨论已发起（${selectedIds.size} 条灵感临时引用，未修改任何作品数据）`);
+        // 清空选择状态
+        setSelectedIds(new Set());
+        onClose();
+        onSent?.({ type: 'debate_started', debateId: (data as any).debate_id });
+      } else {
+        message.error((data as any)?.error || '辩论启动失败，请稍后重试');
+      }
+    } catch (e) {
+      message.error(`发起评审团讨论失败：${zhErr(e)}`);
+    } finally {
+      setStartingDebate(false);
+    }
+  };
+
+  return (
+    <Drawer
+      destroyOnClose={true}
+      title={
+        <Space>
+          <BulbOutlined style={{ color: 'var(--ds-warning-500)' }} />
+          <span>灵感暂存箱</span>
+          {selectedIds.size > 0 && (
+            <Badge count={selectedIds.size} color="var(--ds-warning-500)" />
+          )}
+        </Space>
+      }
+      open={open}
+      onClose={onClose}
+      width={480}
+      placement="right"
+      styles={{
+        body: { padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 },
+      }}
+    >
+      {/* 顶部操作栏：搜索 + 全选 */}
+      <Space.Compact style={{ width: '100%' }}>
+        <Input
+          placeholder="搜索标题 / 备注 / 原文"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          prefix={<SearchOutlined style={{ color: theme.textTertiary }} />}
+        />
+        <Button
+          size="middle"
+          onClick={toggleAll}
+          style={{ color: theme.textSecondary }}
+        >
+          {selectedIds.size === filteredItems.length && filteredItems.length > 0 ? '取消全选' : '全选'}
+        </Button>
+      </Space.Compact>
+
+      {/* 灵感列表 */}
+      <div style={{ flex: 1, overflow: 'auto', minHeight: 0 }}>
+        {loading ? (
+          <div style={{ textAlign: 'center', padding: 32 }}>
+            <Spin />
+          </div>
+        ) : filteredItems.length === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={keyword ? '暂无匹配的灵感' : '灵感暂存箱为空，去「灵感箱」页面收藏灵感'}
+          />
+        ) : (
+          <List
+            dataSource={filteredItems}
+            renderItem={(it) => {
+              const isSelected = selectedIds.has(it.id);
+              return (
+                <List.Item
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: `1px solid ${isSelected ? theme.accent : theme.border}`,
+                    background: isSelected
+                      ? 'var(--ds-brand-50)'
+                      : 'transparent',
+                    cursor: 'pointer',
+                    marginBottom: 6,
+                  }}
+                  onClick={() => toggleSelect(it.id)}
+                  actions={[
+                    <Checkbox
+                      key="cb"
+                      checked={isSelected}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggleSelect(it.id)}
+                    />,
+                  ]}
+                >
+                  <Space direction="vertical" size={2} style={{ width: '100%' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <BulbOutlined style={{ color: 'var(--ds-warning-500)', fontSize: 12 }} />
+                      <Text
+                        strong
+                        style={{
+                          fontSize: 13,
+                          color: theme.textPrimary,
+                          flex: 1,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {it.title}
+                      </Text>
+                      <Tag
+                        style={{
+                          margin: 0,
+                          fontSize: 10,
+                          lineHeight: '16px',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {SOURCE_TYPE_LABEL[it.source_type] || it.source_type || 'manual'}
+                      </Tag>
+                      {it.ai_interpretation && (
+                        <Tag color="purple" style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>
+                          AI已理解
+                        </Tag>
+                      )}
+                    </div>
+                    {it.user_note && (
+                      <Text
+                        type="secondary"
+                        style={{ fontSize: 11, display: 'block' }}
+                      >
+                        {excerpt(it.user_note, 90)}
+                      </Text>
+                    )}
+                    {!it.user_note && Array.isArray(it.evidence) && it.evidence.length > 0 && it.evidence[0]?.raw_text && (
+                      <Text
+                        type="secondary"
+                        style={{ fontSize: 11, display: 'block' }}
+                      >
+                        {excerpt(it.evidence[0].raw_text, 90)}
+                      </Text>
+                    )}
+                  </Space>
+                </List.Item>
+              );
+            }}
+          />
+        )}
+      </div>
+
+      {/* 底部操作栏 */}
+      <div
+        style={{
+          borderTop: `1px solid ${theme.border}`,
+          paddingTop: 12,
+          flexShrink: 0,
+        }}
+      >
+        {/* 上下文摘要 */}
+        {(chapterTitle || novelId) && (
+          <div
+            style={{
+              fontSize: 11,
+              color: theme.textTertiary,
+              marginBottom: 8,
+              padding: '4px 8px',
+              background: isDark ? 'var(--ds-alpha-white-4)' : 'var(--ds-alpha-black-3)',
+              borderRadius: 4,
+            }}
+          >
+            当前上下文：{typeof novelId === 'number' ? `作品 #${novelId}` : novelId || '未选择作品'}
+            {chapterTitle ? ` · 第${chapterTitle}章` : ''}
+          </div>
+        )}
+
+        <Space style={{ width: '100%', justifyContent: 'space-between' }} size={8}>
+          <Text style={{ fontSize: 12, color: theme.textSecondary }}>
+            已选 <Text strong style={{ color: theme.accent }}>{selectedIds.size}</Text> 条
+          </Text>
+          <Space>
+            {onInsertToEditor && (
+              <Button
+                size="small"
+                disabled={selectedIds.size === 0}
+                onClick={() => {
+                  const selected = items.filter((it) => selectedIds.has(it.id));
+                  const combinedText = selected.map(it => {
+                    const evidence = Array.isArray(it.evidence) ? it.evidence : [];
+                    return it.user_note || evidence[0]?.raw_text || it.title;
+                  }).filter(Boolean).join('\n\n');
+                  if (combinedText) {
+                    onInsertToEditor(combinedText);
+                    message.success(`已将 ${selected.length} 条灵感插入正文`);
+                    onClose();
+                  }
+                }}
+              >
+                插入正文
+              </Button>
+            )}
+            <Button
+              size="small"
+              icon={<RobotOutlined />}
+              loading={sendingAI}
+              disabled={selectedIds.size === 0}
+              onClick={() => void handleSendToAI()}
+              style={{ color: theme.textSecondary }}
+            >
+              发给创作AI
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              icon={<TeamOutlined />}
+              loading={startingDebate}
+              disabled={selectedIds.size === 0 || !novelId}
+              onClick={handleStartDebate}
+            >
+              发起评审团讨论
+            </Button>
+          </Space>
+        </Space>
+      </div>
+    </Drawer>
+  );
+}

@@ -1,0 +1,17 @@
+# P0-9 / P1-2：助手内核的额外覆盖层（由 dsh_bridge 通过 CLI 的 --patch 参数挂在
+# profile 层与用户层**之后**，是最后生效的一层）。
+#
+# 为什么需要它：用户级 $DSH_HOME/cordis.patch.yml 里的 `- insert: rea-mcp`
+# 会在 profile 层之后插入一个 MCP 客户端（实测 ~200 个逆向分析工具、9xx KB schema）。
+# 在 profile 的 cordis.patch.yml 里写 `- id: rea-mcp / disabled: true` 无效 ——
+# 实测内核报 `patch: entry "rea-mcp" not found`（那时该条目还没进树）。
+#
+# 2026-11-08 扩展（P1-2 实机发现）：只关只读档不够。auto / full 档挂上 rea-mcp 后
+# 请求头里工具 schema 达 908 KB（278 个工具）≈ 227k tokens，直接把 256k 上下文的
+# 备用模型顶成 CONTEXT_WINDOW_EXCEEDED —— 助手回合「答了两个字就整轮 error」。
+# 因此三份助手 profile（brain / brain-rw / brain-full）统一关掉这条用户级全局 MCP：
+#   · 产品自己配置的外部 MCP 仍会由 dsh_profile 的受管段（mcp-XXX）注入，不受影响；
+#   · 不动用户的全局 DSH 配置；
+#   · 确实需要把全局 MCP 带进助手内核时，设 LZH_DSH_GLOBAL_MCP=1 显式放行。
+- id: rea-mcp
+  disabled: true

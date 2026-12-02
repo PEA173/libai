@@ -1,0 +1,207 @@
+diff --git a/packages/client/ui-agent-preset/src/client/guide-locales.ts b/packages/client/ui-agent-preset/src/client/guide-locales.ts
+--- a/packages/client/ui-agent-preset/src/client/guide-locales.ts
++++ b/packages/client/ui-agent-preset/src/client/guide-locales.ts
+@@ -51,18 +51,18 @@
+     '> Run the tests for this project, find the cause of the failure, and make the smallest fix. Run the relevant tests again and report the result.',
+     'Run the same task separately in Standard and Minimal modes from the same starting state. Compare task completion, tool calls, and the resulting changes. Minimal mode performs the work through terminal commands.',
+   ].join('\n\n'),
+-  guideCordisIntro: 'Choose Creator mode for a new task. Describe the capability you want, where it should appear, and how you will verify it.',
++  guideCordisIntro: 'Choose Custom mode for a new task. Describe the capability you want, where it should appear, and how you will verify it.',
+   guideCordisExplanation: [
+     '### What you can create',
+-    'Creator mode includes the standard task tools plus runtime inspection, persistent plugin management, and guidance for authoring Cordis plugins and agent presets. It can create a plugin that adds a capability or UI, or a preset that combines tools and prompts for a particular job.',
++    'Custom mode includes the standard task tools plus runtime inspection, persistent plugin management, and guidance for authoring plugins and agent presets. It can create a plugin that adds a capability or UI, or a preset that combines tools and prompts for a particular job.',
+     '### Plugins and modes',
+-    'A plugin adds capabilities to DSH, such as a tool, a service connection, or a UI entry. A mode is an agent preset that selects tools and defines how the agent works in a task. A plugin can be included in a custom preset.',
++    'A plugin adds capabilities to this software, such as a tool, a service connection, or a UI entry. A mode is an agent preset that selects tools and defines how the agent works in a task. A plugin can be included in a custom preset.',
+     '### How the result takes effect',
+     'Ask the agent to install and verify the result, not just generate source code. A plugin may load immediately or require a restart, depending on what it changes. A newly created preset is selected when starting a new task.',
+   ].join('\n\n'),
+   guideCordisUsage: [
+     '### Add a UI',
+-    '> Create a DSH plugin that adds a project notes entry to the sidebar. Let me browse the Markdown files in this workspace and preview a selected note. Install it and verify that the page opens.',
++    '> Create a plugin that adds a project notes entry to the sidebar. Let me browse the Markdown files in this workspace and preview a selected note. Install it and verify that the page opens.',
+     'Expected output: an installed plugin with a working entry and preview page, plus any remaining activation steps.',
+     '### Add a tool',
+     '> Create a plugin with a tool that reads this project’s test report and summarizes the failed tests. Register it and verify it with a sample report.',
+@@ -129,18 +129,18 @@
+     '> 运行这个项目的测试，找出失败原因，做最小修复，再运行相关测试并报告结果。',
+     '分别用标准模式和极简模式，从相同的工作区状态执行这条任务，对比完成情况、工具调用和最终修改。极简模式会通过终端命令完成这些操作。',
+   ].join('\n\n'),
+-  guideCordisIntro: '新建任务时选择「创造模式」，说明希望增加什么能力、从哪里使用，以及怎样验证效果。',
++  guideCordisIntro: '新建任务时选择「定制模式」，说明希望增加什么能力、从哪里使用，以及怎样验证效果。',
+   guideCordisExplanation: [
+     '### 可以创造什么',
+-    '创造模式具备标准任务工具，并增加运行时检查、持久化插件管理，以及 Cordis 插件和 Agent 预设的开发指引。可以编写插件来添加功能或界面，也可以组合工具和提示词，创建适合特定任务的模式。',
++    '定制模式具备标准任务工具，并增加运行时检查、持久化插件管理，以及插件和 Agent 预设的开发指引。可以编写插件来添加功能或界面，也可以组合工具和提示词，创建适合特定任务的模式。',
+     '### 插件与模式的关系',
+-    '插件为 DSH 增加能力，例如工具、服务连接或界面入口。模式是一份 Agent 预设，用来选择任务可用的工具，并约定 Agent 的工作方式。自定义模式中也可以使用自己开发的插件。',
++    '插件为本软件增加能力，例如工具、服务连接或界面入口。模式是一份 Agent 预设，用来选择任务可用的工具，并约定 Agent 的工作方式。自定义模式中也可以使用自己开发的插件。',
+     '### 怎样让成果生效',
+     '可以要求 Agent 完成安装并验证实际效果。插件可能即时加载，也可能需要重启，取决于修改内容；新建的模式在创建新任务时选择。',
+   ].join('\n\n'),
+   guideCordisUsage: [
+     '### 添加一个界面',
+-    '> 帮我写一个 DSH 插件，在侧栏增加「项目笔记」入口，列出当前工作区的 Markdown 文件，点击后能预览内容。完成安装并验证页面能打开。',
++    '> 帮我写一个插件，在侧栏增加「项目笔记」入口，列出当前工作区的 Markdown 文件，点击后能预览内容。完成安装并验证页面能打开。',
+     '预期产出：带侧栏入口和预览页的插件，以及仍需完成的生效步骤。',
+     '### 添加一个工具',
+     '> 写一个插件，提供读取项目测试报告、汇总失败用例的工具。注册工具，并用一份示例报告验证调用结果。',
+diff --git a/packages/client/ui-agent-preset/src/client/locales.ts b/packages/client/ui-agent-preset/src/client/locales.ts
+--- a/packages/client/ui-agent-preset/src/client/locales.ts
++++ b/packages/client/ui-agent-preset/src/client/locales.ts
+@@ -38,7 +38,7 @@
+ export const en: Record<AgentPresetSettingsKey, string> = {
+   ...guideEn,
+   builtInGroup: 'Built-in', customGroup: 'Custom',
+-  sectionIntro: 'Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.',
++  sectionIntro: 'Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Custom mode to add capabilities to this software.',
+ 
+   seatHint: 'Choose the agent preset for your new task',
+   headerHint: 'The agent preset chosen when this task started',
+@@ -56,9 +56,9 @@
+   presetMinimalName: 'Minimal mode',
+   presetMinimalDescription:
+     'The agent uses a terminal and image reading, with context compaction. Useful for testing and comparing its basic performance.',
+-  presetCordisName: 'Creator mode',
++  presetCordisName: 'Custom mode',
+   presetCordisDescription:
+-    'Customize DSH through conversation. Let the agent write plugins that add features or UI, or combine tools and prompts to create your own mode.',
++    'Customize this software through conversation. Let the agent write plugins that add features or UI, or combine tools and prompts to create your own mode.',
+ 
+   inUse: 'New task default',
+ 
+@@ -72,10 +72,10 @@
+ 
+   creatorDraft: 'Let the agent help me create a preset',
+   createPlugin: 'Let the agent create a plugin',
+-  createPluginDescription: 'Enter Creator mode and make your own DSH plugin',
+-  createPluginChecking: 'Checking whether Creator mode is available',
++  createPluginDescription: 'Enter Custom mode and make your own plugin',
++  createPluginChecking: 'Checking whether Custom mode is available',
+   createPluginUnavailable: 'Temporarily unavailable. Reopen this menu to retry',
+-  createPluginMissing: 'Creator mode is not included in this configuration',
++  createPluginMissing: 'Custom mode is not included in this configuration',
+ 
+ }
+ 
+@@ -83,7 +83,7 @@
+ export const zh: Record<AgentPresetSettingsKey, string> = {
+   ...guideZh,
+   builtInGroup: '内置', customGroup: '自定义',
+-  sectionIntro: '选择 Agent 的工具和工作方式。日常任务用「标准模式」，扩展 DSH 的能力用「创造模式」。',
++  sectionIntro: '选择 Agent 的工具和工作方式。日常任务用「标准模式」，扩展本软件的能力用「定制模式」。',
+ 
+   seatHint: '选择新任务使用的 Agent 预设',
+   headerHint: '本任务的 Agent 预设，在任务开始时确定',
+@@ -98,8 +98,8 @@
+   presetPtcDescription: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
+   presetMinimalName: '极简模式',
+   presetMinimalDescription: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
+-  presetCordisName: '创造模式',
+-  presetCordisDescription: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
++  presetCordisName: '定制模式',
++  presetCordisDescription: '用对话定制本软件：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
+ 
+   inUse: '新任务默认',
+ 
+@@ -113,10 +113,10 @@
+ 
+   creatorDraft: '让 Agent 帮我创建预设模式',
+   createPlugin: '让 Agent 创建插件',
+-  createPluginDescription: '进入创造模式，制作属于你的 DSH 插件',
+-  createPluginChecking: '正在确认创造模式是否可用',
++  createPluginDescription: '进入定制模式，制作属于你的插件',
++  createPluginChecking: '正在确认定制模式是否可用',
+   createPluginUnavailable: '暂时不可用，请重新打开菜单重试',
+-  createPluginMissing: '当前配置未提供创造模式',
++  createPluginMissing: '当前配置未提供定制模式',
+ 
+ }
+ 
+diff --git a/packages/client/ui-agent-preset/tests/components.client.spec.tsx b/packages/client/ui-agent-preset/tests/components.client.spec.tsx
+--- a/packages/client/ui-agent-preset/tests/components.client.spec.tsx
++++ b/packages/client/ui-agent-preset/tests/components.client.spec.tsx
+@@ -111,7 +111,7 @@
+     expect(screen.getByRole('menuitem', { name: /^mine/ })).toBeTruthy()
+     expect(screen.queryByRole('menuitem', { name: /^PTC mode/ }) !== null).toBe(enabled)
+     expect(screen.queryByRole('menuitem', { name: /^Minimal mode/ }) !== null).toBe(enabled)
+-    fireEvent.click(screen.getByRole('menuitem', { name: /^Creator mode/ }))
++    fireEvent.click(screen.getByRole('menuitem', { name: /^Custom mode/ }))
+     expect(actions.select).toHaveBeenCalledWith('cordis')
+   })
+ 
+@@ -335,7 +335,7 @@
+     vi.useFakeTimers()
+     renderSeat({
+       current: 'creator',
+-      options: [{ id: 'creator', name: '创造模式' }],
++      options: [{ id: 'creator', name: '定制模式' }],
+       introduce: true,
+     })
+ 
+diff --git a/apps/web/tests/agent-preset-selection.e2e.ts b/apps/web/tests/agent-preset-selection.e2e.ts
+--- a/apps/web/tests/agent-preset-selection.e2e.ts
++++ b/apps/web/tests/agent-preset-selection.e2e.ts
+@@ -293,7 +293,7 @@
+     // Every shipped preset, each with the sentence saying what it composes —
+     // the id alone never said what a preset does.
+     expect(snapshot).toContain('Minimal mode')
+-    expect(snapshot).toContain('Creator mode')
++    expect(snapshot).toContain('Custom mode')
+     await page.keyboard.press('Escape')
+   })
+ 
+@@ -377,7 +377,7 @@
+     await page.getByRole('button', { name: 'Minimal mode', exact: true }).click()
+     await page.getByRole('menu').waitFor()
+     expect(await page.getByRole('menuitem', { name: /^PTC mode|^Minimal mode/ }).count()).toBe(0)
+-    expect(await page.getByRole('menuitem', { name: /^Standard mode|^Creator mode/ }).count()).toBe(2)
++    expect(await page.getByRole('menuitem', { name: /^Standard mode|^Custom mode/ }).count()).toBe(2)
+     await page.keyboard.press('Escape')
+     await expect.poll(async () => (await scaffold.ctx.agentPresets.remoteExportList()).presets.find(preset => preset.isDefault)?.id).toBe('standard')
+ 
+@@ -474,7 +474,7 @@
+     const creator = scaffold.ctx.agents.get(creationBody.result.value.sessionId)
+     if (creator === undefined) throw new Error('The Creator entry did not publish its Session')
+     expect(creator.id).not.toBe(standard.id)
+-    const picker = page.getByTitle('Choose the agent preset for your new task', { exact: true }).filter({ hasText: 'Creator mode' })
++    const picker = page.getByTitle('Choose the agent preset for your new task', { exact: true }).filter({ hasText: 'Custom mode' })
+     await picker.waitFor()
+     const creatorComposer = composerOf(creator.id)
+     await creatorComposer.waitFor()
+diff --git a/apps/web/tests/developer-tools-settings.e2e.ts b/apps/web/tests/developer-tools-settings.e2e.ts
+--- a/apps/web/tests/developer-tools-settings.e2e.ts
++++ b/apps/web/tests/developer-tools-settings.e2e.ts
+@@ -57,14 +57,14 @@
+   await expect.poll(() => menu.getByRole('menuitem').count()).toBe(3)
+   expect(await menu.getByRole('menuitem', { name: /^PTC mode|^Minimal mode/ }).count()).toBe(0)
+   expect(await menu.getByRole('menuitem', { name: /^Custom mode/ }).count()).toBe(1)
+-  await menu.getByRole('menuitem', { name: /^Creator mode/ }).click()
++  await menu.getByRole('menuitem', { name: /^Custom mode/ }).click()
+   await expect.poll(livePresets, { timeout: 15_000 }).toEqual(['cordis'])
+ 
+-  await page.getByRole('button', { name: 'Creator mode', exact: true }).click()
++  await page.getByRole('button', { name: 'Custom mode', exact: true }).click()
+   await menu.waitFor()
+   await scaffold.ctx.settings.update('ui-settings', { enabled: true })
+   await menu.waitFor({ state: 'detached' })
+-  await page.getByRole('button', { name: 'Creator mode', exact: true }).click()
++  await page.getByRole('button', { name: 'Custom mode', exact: true }).click()
+   await expect.poll(() => menu.getByRole('menuitem').count()).toBe(5)
+   expect(await menu.getByRole('menuitem', { name: /^PTC mode/ }).count()).toBe(1)
+   expect(await menu.getByRole('menuitem', { name: /^Minimal mode/ }).count()).toBe(1)
+@@ -72,11 +72,11 @@
+   await scaffold.ctx.settings.update('ui-settings', { enabled: false })
+   await menu.waitFor({ state: 'detached' })
+   expect(await livePresets()).toEqual(['cordis'])
+-  await page.getByRole('button', { name: 'Creator mode', exact: true }).click()
++  await page.getByRole('button', { name: 'Custom mode', exact: true }).click()
+   await menu.waitFor()
+   await scaffold.ctx.settings.update('ui-settings', { enabled: true })
+   await menu.waitFor({ state: 'detached' })
+-  await page.getByRole('button', { name: 'Creator mode', exact: true }).click()
++  await page.getByRole('button', { name: 'Custom mode', exact: true }).click()
+   await menu.getByRole('menuitem', { name: /^PTC mode/ }).click()
+   await expect.poll(livePresets, { timeout: 15_000 }).toEqual(['ptc'])
+   await page.getByRole('button', { name: 'PTC mode', exact: true }).click()

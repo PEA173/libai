@@ -1,0 +1,187 @@
+/* ========================================
+ * Design System V2 — Color Tokens（唯一颜色来源）
+ * 典雅工坊风格：宣纸白瓷暖白高阶亮色 + 黑曜石 Obsidian 沉浸深色（VVD 级微光照度）
+ * ======================================== */
+
+:root {
+  color-scheme: light;
+
+  /* 画布层级（宣纸白瓷暖白工作室画布：温润护眼，消除纯白眩光与冷钢蓝） */
+  --ds-canvas: #f8f7f4;
+  --ds-canvas-secondary: #f1efe9;
+  --ds-canvas-tertiary: #e7e4dc;
+
+  /* 表面层级（拉开 L1 卡片 / L2 抬升 / L3 浮层三档微暖景深，解决全 #fff 扁平坍塌） */
+  --ds-surface: #ffffff;
+  --ds-surface-elevated: #fffdf9;
+  --ds-surface-raised: #fcfaf5;
+  --ds-paper-editor: #fdfbf7;
+  --ds-surface-hover: rgba(20, 20, 19, 0.038);
+  --ds-surface-pressed: rgba(20, 20, 19, 0.068);
+  --ds-surface-selected: rgba(20, 20, 19, 0.055);
+
+  /* 文字层级（徽墨暖黑高对比阶梯，适配长篇网文沉浸码字） */
+  --ds-text-primary: #141413;
+  --ds-text-prose: #262523;
+  --ds-text-secondary: #65625d;
+  --ds-text-tertiary: #96918a;
+  --ds-text-disabled: #cbc6bc;
+  --ds-text-inverse: #ffffff;
+
+  /* 边框 / 分隔 / 焦点 */
+  --ds-border: rgba(20, 20, 19, 0.08);
+  --ds-border-hover: rgba(20, 20, 19, 0.15);
+  --ds-separator: rgba(20, 20, 19, 0.055);
+  --ds-focus-ring: rgba(37, 99, 235, 0.22);
+
+  /* 物理内高光体系（白瓷工坊上沿微光） */
+  --ds-edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ds-edge-highlight-hover: inset 0 1px 0 rgba(255, 255, 255, 1);
+
+  /* 输入框 / 胶囊底托 */
+  --ds-field-bg: rgba(20, 20, 19, 0.028);
+  --ds-field-border: rgba(20, 20, 19, 0.08);
+  --ds-pill-bg: rgba(20, 20, 19, 0.04);
+  --ds-pill-active-bg: #ffffff;
+
+  /* 强调色（清爽靛蓝主色 + 金番脆梨品牌点缀色） */
+  --ds-accent: #2563eb;
+  --ds-accent-hover: #1d4ed8;
+  --ds-accent-pressed: #1e40af;
+  --ds-accent-soft: rgba(37, 99, 235, 0.08);
+  --ds-brand-pear: #d97706;
+  --ds-brand-pear-soft: rgba(217, 119, 6, 0.12);
+
+  /* 语义色 */
+  --ds-success: #10b981;
+  --ds-success-soft: rgba(16, 185, 129, 0.1);
+  --ds-warning: #d97706;
+  --ds-warning-soft: rgba(217, 119, 6, 0.1);
+  --ds-error: #ef4444;
+  --ds-error-soft: rgba(239, 68, 68, 0.1);
+  --ds-info: #0ea5e9;
+  --ds-info-soft: rgba(14, 165, 233, 0.1);
+
+  /* 玻璃材质 */
+  --ds-glass-bg: rgba(248, 247, 244, 0.88);
+  --ds-glass-border: rgba(20, 20, 19, 0.075);
+  --ds-scrim: rgba(15, 15, 14, 0.38);
+
+  /* 启动动画（千字归一 · 梨最好食宣纸墨韵浅色场） */
+  --ds-splash-bg: #f5f2eb;
+  --ds-splash-bg-2: #ebe5d9;
+  --ds-splash-ink: #172033;
+  --ds-splash-soft: #667085;
+  --ds-splash-accent: #c87d12;
+  --ds-splash-glow: rgba(200, 125, 18, 0.22);
+  --ds-splash-glyph: 48, 44, 38;
+  --ds-splash-glyph-lit: #b4690e;
+  --ds-splash-edge: 200, 125, 18;
+
+  /* 语义别名兼容层（消除 1096 处跨组件历史 --ds-* 悬空引用） */
+  --ds-primary: var(--ds-accent);
+  --ds-primary-hover: var(--ds-accent-hover);
+  --ds-primary-bg: var(--ds-accent-soft);
+  --ds-accent-bg: var(--ds-accent-soft);
+  --ds-accent-subtle: var(--ds-accent-soft);
+  --ds-surface-secondary: var(--ds-canvas-secondary);
+  --ds-surface-subtle: var(--ds-canvas-secondary);
+  --ds-surface-card: var(--ds-surface);
+  --ds-surface-overlay: var(--ds-surface-elevated);
+  --ds-card-bg: var(--ds-surface);
+  --ds-bg-subtle: var(--ds-canvas-secondary);
+  --ds-bg-container: var(--ds-surface);
+  --ds-bg-container-secondary: var(--ds-canvas-secondary);
+  --ds-bg-elevated: var(--ds-surface-elevated);
+  --ds-bg-layout: var(--ds-canvas);
+  --ds-text-muted: var(--ds-text-tertiary);
+  --ds-error-bg: var(--ds-error-soft);
+  --ds-warning-bg: var(--ds-warning-soft);
+  --ds-success-bg: var(--ds-success-soft);
+  --ds-info-bg: var(--ds-info-soft);
+  --ds-error-border: var(--ds-error);
+  --ds-warning-border: var(--ds-warning);
+  --ds-success-border: var(--ds-success);
+  --ds-info-border: var(--ds-info);
+  --ds-text-on-accent: var(--ds-text-inverse);
+  --ds-text-on-primary: var(--ds-text-inverse);
+  --ds-interactive-fg: var(--ds-text-inverse);
+  --ds-bg-base: var(--ds-canvas);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* 画布层级（VVD 纯净 Zinc 黑曜石：零冷蓝偏色，L0 #09090b → L1 #111113 → L1.5 #18191c） */
+  --ds-canvas: #09090b;
+  --ds-canvas-secondary: #111113;
+  --ds-canvas-tertiary: #18191c;
+
+  /* 表面层级（VVD 实体卡片 → 编辑抬升面 → Popover 浮层：L2 #18181b → L3 #222328 → L4 #26262a） */
+  --ds-surface: #18181b;
+  --ds-surface-elevated: #26262a;
+  --ds-surface-overlay: #26262a;
+  --ds-surface-raised: #222328;
+  --ds-paper-editor: #0e0e11;
+  --ds-surface-hover: rgba(250, 250, 250, 0.06);
+  --ds-surface-pressed: rgba(250, 250, 250, 0.1);
+  --ds-surface-selected: rgba(250, 250, 250, 0.09);
+
+  /* 文字层级（VVD Zinc 纯净高可读阶梯，与 alias 层完全同值对齐） */
+  --ds-text-primary: #fafafa;
+  --ds-text-prose: #e4e4e7;
+  --ds-text-secondary: #a1a1aa;
+  --ds-text-tertiary: #71717a;
+  --ds-text-disabled: #52525b;
+  --ds-text-inverse: #09090b;
+
+  /* 边框 / 分隔 / 焦点（VVD neutral-a2/a3/a5 透明微光边缘 + 暮靛聚焦光环） */
+  --ds-border: rgba(250, 250, 250, 0.07);
+  --ds-border-hover: rgba(250, 250, 250, 0.14);
+  --ds-separator: rgba(250, 250, 250, 0.05);
+  --ds-focus-ring: rgba(138, 150, 216, 0.42);
+
+  /* 物理内高光体系（VVD --shadow-panel / --shadow-raised 标志性 4.5% 上沿微光） */
+  --ds-edge-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.045);
+  --ds-edge-highlight-hover: inset 0 1px 0 0 rgba(255, 255, 255, 0.09);
+
+  /* 输入框 / 胶囊底托（VVD --vvd-edit-field 凹槽 + --btn-default-bg 实体胶囊） */
+  --ds-field-bg: rgba(250, 250, 250, 0.05);
+  --ds-field-border: rgba(250, 250, 250, 0.08);
+  --ds-pill-bg: #27272a;
+  --ds-pill-active-bg: #37373d;
+
+  /* 强调色（VVD #f4f4f5 极简主色 + 梨最好食琥珀金品牌点缀） */
+  --ds-accent: #f4f4f5;
+  --ds-accent-hover: #ffffff;
+  --ds-accent-pressed: #e4e4e7;
+  --ds-accent-soft: rgba(250, 250, 250, 0.08);
+  --ds-brand-pear: #f59e0b;
+  --ds-brand-pear-soft: rgba(245, 158, 11, 0.14);
+
+  /* 语义色（VVD 暗底柔和护眼色阶：翡翠绿 / 琥珀黄 / 柔绯红 / 暮靛蓝） */
+  --ds-success: #34d399;
+  --ds-success-soft: rgba(52, 211, 153, 0.12);
+  --ds-warning: #fbbf24;
+  --ds-warning-soft: rgba(251, 191, 36, 0.12);
+  --ds-error: #f87171;
+  --ds-error-soft: rgba(248, 113, 113, 0.12);
+  --ds-info: #8a96d8;
+  --ds-info-soft: rgba(138, 150, 216, 0.14);
+
+  /* 玻璃材质与遮罩（VVD glass-chrome 暗夜磨砂玻璃） */
+  --ds-glass-bg: rgba(24, 24, 27, 0.78);
+  --ds-glass-border: rgba(250, 250, 250, 0.08);
+  --ds-scrim: rgba(0, 0, 0, 0.65);
+
+  /* 启动动画（千字归一 · 纯黑曜石流光深色场） */
+  --ds-splash-bg: #09090b;
+  --ds-splash-bg-2: #141418;
+  --ds-splash-ink: #fafafa;
+  --ds-splash-soft: #a1a1aa;
+  --ds-splash-accent: #f5b851;
+  --ds-splash-glow: rgba(245, 184, 81, 0.24);
+  --ds-splash-glyph: 161, 161, 170;
+  --ds-splash-glyph-lit: #ffd175;
+  --ds-splash-edge: 245, 184, 81;
+}

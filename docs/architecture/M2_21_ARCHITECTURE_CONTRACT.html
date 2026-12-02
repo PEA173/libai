@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>M2.21 Resource Lifecycle Foundation — Architecture Contract</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --border: #30363d;
+    --text: #c9d1d9;
+    --text-dim: #8b949e;
+    --accent: #58a6ff;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d2991d;
+    --purple: #a371f7;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
+    padding: 2rem;
+    max-width: 960px;
+    margin: 0 auto;
+  }
+  h1 { font-size: 1.8rem; color: #fff; border-bottom: 2px solid var(--accent); padding-bottom: 0.5rem; margin-bottom: 1rem; }
+  h2 { font-size: 1.3rem; color: var(--accent); margin-top: 2rem; margin-bottom: 0.75rem; }
+  h3 { font-size: 1.05rem; color: var(--purple); margin-top: 1.5rem; margin-bottom: 0.5rem; }
+  h4 { font-size: 0.95rem; color: var(--text); margin-top: 1rem; margin-bottom: 0.3rem; }
+  .status-badge {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 12px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    margin-left: 0.5rem;
+  }
+  .status-frozen { background: #1a3a5c; color: var(--accent); }
+  .status-pending { background: #3d2e00; color: var(--yellow); }
+  .status-done { background: #0d3320; color: var(--green); }
+  .status-broken { background: #3d1015; color: var(--red); }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1rem 0;
+    font-size: 0.9rem;
+  }
+  th, td {
+    border: 1px solid var(--border);
+    padding: 8px 12px;
+    text-align: left;
+  }
+  th {
+    background: var(--surface);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  td { background: var(--surface); }
+  .gap { color: var(--red); font-weight: 600; }
+  .ok { color: var(--green); }
+  .warn { color: var(--yellow); }
+  pre {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 1rem;
+    overflow-x: auto;
+    font-size: 0.85rem;
+    margin: 0.75rem 0;
+  }
+  code {
+    font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+    font-size: 0.85em;
+  }
+  .contract-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1.25rem;
+    margin: 1rem 0;
+  }
+  .contract-card h4 {
+    margin-top: 0;
+    color: var(--accent);
+  }
+  .arch-diagram {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1.5rem;
+    margin: 1rem 0;
+    font-family: 'Cascadia Code', 'Fira Code', monospace;
+    font-size: 0.82rem;
+    line-height: 1.8;
+    white-space: pre;
+    overflow-x: auto;
+  }
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 1rem;
+    margin: 1rem 0;
+  }
+  .summary-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem;
+    text-align: center;
+  }
+  .summary-card .num { font-size: 2rem; font-weight: 700; }
+  .summary-card .label { color: var(--text-dim); font-size: 0.85rem; }
+  .num-gap { color: var(--red); }
+  .num-ok { color: var(--green); }
+  .num-plan { color: var(--accent); }
+  hr { border: none; border-top: 1px solid var(--border); margin: 1.5rem 0; }
+</style>
+</head>
+<body>
+
+<h1>M2.21 Resource Lifecycle Foundation <span class="status-badge status-frozen">DRAFT v1.0</span></h1>
+
+<p style="color: var(--text-dim); margin-bottom: 1.5rem;">
+  定位：Foundation Layer — 为本地 AI 创作软件提供统一资源所有权、生命周期管理和存储治理能力。<br>
+  依赖：M2.8 (World Model), M2.20 (Publishing)<br>
+  状态：Contract 冻结阶段，待审核后进入 TDD
+</p>
+
+<!-- ============================================================ -->
+<!-- 现状诊断 -->
+<!-- ============================================================ -->
+<h2>一、现状诊断</h2>
+
+<div class="summary-grid">
+  <div class="summary-card">
+    <div class="num num-gap">0</div>
+    <div class="label">已实现的 Storage 模块</div>
+  </div>
+  <div class="summary-card">
+    <div class="num num-gap">12</div>
+    <div class="label">删除端点未统一调用软删除</div>
+  </div>
+  <div class="summary-card">
+    <div class="num num-gap">3</div>
+    <div class="label">删除端点不同步 world_model.db</div>
+  </div>
+  <div class="summary-card">
+    <div class="num num-plan">6</div>
+    <div class="label">M2.21 计划新增模块</div>
+  </div>
+</div>
+
+<h3>1.1 现有能力 vs 缺失</h3>
+
+<table>
+  <tr><th>能力</th><th>现有实现</th><th>状态</th></tr>
+  <tr><td>软删除 (ACTIVE→TRASH)</td><td><code>storage_service.py</code> 已实现</td><td class="ok">✅ 存在</td></tr>
+  <tr><td>删除端点统一调用</td><td><code>creative.py</code> 12个端点各自内联实现</td><td class="gap">❌ 断裂</td></tr>
+  <tr><td>world_model.db 同步</td><td>仅 9/12 端点同步，3个缺失</td><td class="gap">❌ 不完整</td></tr>
+  <tr><td>文件系统清理</td><td><code>_cleanup_novel_files()</code> 无重试/无告警</td><td class="gap">❌ 脆弱</td></tr>
+  <tr><td>Trash 回收站</td><td>无</td><td class="gap">❌ 缺失</td></tr>
+  <tr><td>GC 垃圾回收</td><td>无</td><td class="gap">❌ 缺失</td></tr>
+  <tr><td>存储对账 (Reconciliation)</td><td>仅 <code>scan_orphans()</code> 扫描 vaults</td><td class="warn">⚠️ 部分</td></tr>
+  <tr><td>缓存 TTL / 清理</td><td>无</td><td class="gap">❌ 缺失</td></tr>
+  <tr><td>日志轮转</td><td>无</td><td class="gap">❌ 缺失</td></tr>
+  <tr><td>模型生命周期管理</td><td><code>ollama_manager.py</code> 仅启动/停止</td><td class="warn">⚠️ 部分</td></tr>
+  <tr><td>磁盘空间可视化</td><td>无</td><td class="gap">❌ 缺失</td></tr>
+  <tr><td>存储迁移</td><td>无</td><td class="gap">❌ 缺失</td></tr>
+</table>
+
+<h3>1.2 资源分散现状</h3>
+
+<div class="arch-diagram">
+当前资源分布（无统一所有权）：
+
+  Ollama 模型 ──→ data/models/ 或 ~/.ollama/models/
+  作品数据   ──→ data/app.db + vaults/{novel_id}/
+  缓存       ──→ cache/ranking_history/, cache/fanqie_*.json
+  日志       ──→ logs/ (空目录，实际日志散落各模块)
+  临时文件   ──→ .pytest_temp/, .pytest_tmp/, .tmp_test/
+  上传文件   ──→ uploads/ (空目录)
+  导出文件   ──→ 无统一目录
+
+问题：删除作品 → 数据库删除 → 模型缓存/临时文件/索引/日志 仍残留
+</div>
+
+<!-- ============================================================ -->
+<!-- 架构设计 -->
+<!-- ============================================================ -->
+<h2>二、目标架构</h2>
+
+<h3>2.1 模块结构</h3>
+
+<div class="arch-diagram">
+backend/app/resource_manager/
+
+├── __init__.py              # 模块入口，导出 ResourceManager 单例
+├── models.py                # C1: ResourceItem, ResourceType, ResourceStatus
+├── registry.py              # C1: ResourceRegistry — 资源注册中心
+├── storage.py               # C2: StorageLayout — 统一存储布局
+├── lifecycle.py             # C3: ResourceLifecycle — 生命周期状态机
+├── cleanup.py               # C4: SafeCleanup — 安全清理引擎
+├── quota.py                 # C4: StorageQuota — 配额监控
+├── model_manager.py         # C5: LocalModelManager — 模型管理
+├── reconciler.py            # C4: StorageReconciler — 存储对账
+├── api.py                   # REST API 端点
+└── dashboard.py             # 前端 Dashboard 数据接口
+</div>
+
+<h3>2.2 统一存储布局</h3>
+
+<div class="arch-diagram">
+{STORAGE_ROOT}/                    ← 可配置，默认 backend/runtime/
+
+├── models/                        ← C5: Ollama 模型存储
+│   └── ollama/
+│
+├── workspace/                     ← C2: 作品数据
+│   └── novels/
+│       └── {novel_id}/
+│           ├── vault/
+│           ├── exports/
+│           └── index/
+│
+├── cache/                         ← C4: 统一缓存
+│   ├── llm/
+│   ├── parser/
+│   ├── graph/
+│   ├── embedding/
+│   └── ranking/
+│
+├── logs/                          ← C4: 统一日志
+│   ├── app/
+│   ├── debug/
+│   └── archive/
+│
+├── uploads/                       ← C2: 用户上传
+│
+├── temp/                          ← C4: 临时文件 (TTL 24h)
+│
+└── exports/                       ← C2: 导出文件
+</div>
+
+<!-- ============================================================ -->
+<!-- C1: Resource Model Contract -->
+<!-- ============================================================ -->
+<h2>三、C1: Resource Model Contract</h2>
+
+<div class="contract-card">
+<h4>C1.1 ResourceItem 数据模型</h4>
+
+<pre><code>class ResourceType(str, Enum):
+    MODEL = "model"           # 本地 AI 模型
+    PROJECT = "project"       # 作品数据 (vault + index + app.db records)
+    CACHE = "cache"           # 计算缓存 (LLM/parser/graph/embedding)
+    LOG = "log"               # 运行日志
+    EXPORT = "export"         # 导出文件 (docx/pdf/markdown)
+    UPLOAD = "upload"         # 用户上传文件
+    TEMP = "temp"             # 临时文件
+
+class ResourceStatus(str, Enum):
+    ACTIVE = "active"         # 正常使用中
+    TRASH = "trash"           # 已删除，可恢复
+    ARCHIVED = "archived"     # 已归档，压缩存储
+    PURGED = "purged"         # 已物理删除，不可恢复
+    ORPHAN = "orphan"         # 孤儿（磁盘存在但 DB 无记录）
+
+class ResourceItem(BaseModel):
+    id: str                   # UUID
+    type: ResourceType
+    owner_type: str           # "novel" | "system" | "model" | "user"
+    owner_id: str             # novel_id / model_name / "system"
+    path: str                 # 相对于 STORAGE_ROOT 的路径
+    size_bytes: int           # 文件大小
+    hash_sha256: Optional[str]
+    status: ResourceStatus = ResourceStatus.ACTIVE
+    created_at: datetime
+    last_used_at: datetime
+    deleted_at: Optional[datetime]
+    metadata: dict = {}       # 扩展元数据</code></pre>
+</div>
+
+<div class="contract-card">
+<h4>C1.2 ResourceRegistry — 资源注册中心</h4>
+
+<pre><code>class ResourceRegistry:
+    """所有资源必须登记。提供 CRUD + 查询 + 统计。"""
+
+    # 存储: app.db 新增 resource_registry 表
+    # 索引: (owner_type, owner_id), (type, status), (status, deleted_at)
+
+    async def register(resource: ResourceItem) -> str
+    async def unregister(resource_id: str) -> None
+    async def get(id: str) -> Optional[ResourceItem]
+    async def list_by_owner(owner_type: str, owner_id: str) -> List[ResourceItem]
+    async def list_by_type(type: ResourceType, status: ResourceStatus) -> List[ResourceItem]
+    async def update_status(id: str, status: ResourceStatus) -> None
+    async def get_storage_stats() -> StorageStats  # 按类型汇总大小</code></pre>
+</div>
+
+<div class="contract-card">
+<h4>C1.3 数据库迁移</h4>
+
+<pre><code>-- M2.21 Migration 001: resource_registry
+CREATE TABLE IF NOT EXISTS resource_registry (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    owner_type TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size_bytes INTEGER DEFAULT 0,
+    hash_sha256 TEXT,
+    status TEXT DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    deleted_at TEXT,
+    metadata TEXT DEFAULT '{}',
+    FOREIGN KEY (owner_id) REFERENCES novels(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_resource_owner ON resource_registry(owner_type, owner_id);
+CREATE INDEX IF NOT EXISTS idx_resource_type_status ON resource_registry(type, status);
+CREATE INDEX IF NOT EXISTS idx_resource_status_deleted ON resource_registry(status, deleted_at);</code></pre>
+</div>
+
+<!-- ============================================================ -->
+<!-- C2: Storage Location Contract -->
+<!-- ============================================================ -->
+<h2>四、C2: Storage Location Contract</h2>
+
+<div class="contract-card">
+<h4>C2.1 存储根路径</h4>
+
+<pre><code>class StorageLayout:
+    """统一存储布局管理器。所有路径通过此类获取，禁止硬编码。"""
+
+    STORAGE_ROOT: Path          # 可配置，默认 backend/runtime/
+    # 通过环境变量 STORAGE_ROOT 覆盖，或 settings 中配置
+
+    @property
+    def models_dir(self) -> Path:       # {root}/models/
+    @property
+    def ollama_dir(self) -> Path:       # {root}/models/ollama/
+    @property
+    def workspace_dir(self) -> Path:    # {root}/workspace/
+    @property
+    def novel_dir(self, id) -> Path:    # {root}/workspace/novels/{id}/
+    @property
+    def vault_dir(self, id) -> Path:    # {root}/workspace/novels/{id}/vault/
+    @property
+    def exports_dir(self, id) -> Path:  # {root}/workspace/novels/{id}/exports/
+    @property
+    def cache_dir(self) -> Path:        # {root}/cache/
+    @property
+    def logs_dir(self) -> Path:         # {root}/logs/
+    @property
+    def uploads_dir(self) -> Path:      # {root}/uploads/
+    @property
+    def temp_dir(self) -> Path:         # {root}/temp/</code></pre>
+</div>
+
+<div class="contract-card">
+<h4>C2.2 迁移策略</h4>
+
+<table>
+  <tr><th>现有路径</th><th>目标路径</th><th>迁移方式</th></tr>
+  <tr><td><code>data/models/</code></td><td><code>runtime/models/ollama/</code></td><td>符号链接 / 配置重定向</td></tr>
+  <tr><td><code>data/app.db</code></td><td><code>runtime/workspace/app.db</code></td><td>配置重定向 (paths.py)</td></tr>
+  <tr><td><code>vaults/{id}/</code></td><td><code>runtime/workspace/novels/{id}/vault/</code></td><td>自动迁移脚本</td></tr>
+  <tr><td><code>cache/</code></td><td><code>runtime/cache/</code></td><td>自动迁移脚本</td></tr>
+  <tr><td><code>logs/</code></td><td><code>runtime/logs/</code></td><td>配置重定向</td></tr>
+  <tr><td><code>uploads/</code></td><td><code>runtime/uploads/</code></td><td>自动迁移脚本</td></tr>
+</table>
+
+<p style="color: var(--yellow); font-size: 0.85rem; margin-top: 0.5rem;">
+  ⚠️ 迁移脚本必须支持 dry-run 模式，且迁移前自动备份路径映射表。
+</p>
+</div>
+
+<!-- ============================================================ -->
+<!-- C3: Lifecycle Contract -->
+<!-- ============================================================ -->
+<h2>五、C3: Lifecycle Contract</h2>
+
+<div class="contract-card">
+<h4>C3.1 资源生命周期状态机</h4>
+
+<div class="arch-diagram">
+                    ┌─────────┐
+                    │  ACTIVE │  ← 创建/注册
+                    └────┬────┘
+                         │ delete()  [用户删除]
+                         ▼
+                    ┌─────────┐
+                    │  TRASH  │  ← 可恢复 (30天保留)
+                    └────┬────┘
+                         │ restore()  [用户恢复]
+                         ▼
+                    ┌─────────┐
+                    │  ACTIVE │  ← 回到活跃
+                    └─────────┘
+
+                    ┌─────────┐
+                    │  TRASH  │
+                    └────┬────┘
+                         │ 30天后  [GC 自动]
+                         ▼
+                    ┌─────────┐
+                    │ PURGED  │  ← 物理删除，不可恢复
+                    └─────────┘
+
+                    ┌─────────┐
+                    │  ACTIVE │
+                    └────┬────┘
+                         │ archive()  [用户归档]
+                         ▼
+                    ┌──────────┐
+                    │ ARCHIVED │  ← 压缩存储，低访问频率
+                    └──────────┘
+</div>
+</div>
+
+<div class="contract-card">
+<h4>C3.2 作品删除流程（修复 creative.py 双轨断裂）</h4>
+
+<pre><code>class ResourceLifecycle:
+    """统一资源生命周期管理。替代 creative.py 中分散的删除逻辑。"""
+
+    async def delete_project(novel_id: str) -> DeleteReport:
+        """
+        原子化作品删除流程：
+        1. 标记所有关联 ResourceItem 为 TRASH
+        2. 同步 world_model.db (entities_index + legacy_id_map)
+        3. 清理 vault 目录
+        4. 清理索引
+        5. 清理缓存
+        6. 清理向量数据
+        7. 释放资源注册
+        8. 生成删除报告
+        """
+
+    async def delete_entity(
+        entity_type: str,      # character/world_setting/foreshadowing/...
+        entity_id: str,
+        novel_id: str,
+    ) -> DeleteReport:
+        """
+        统一实体删除（替代 creative.py 12个端点的内联删除）：
+        1. storage_service.soft_delete_entity() — 软删除
+        2. 同步 world_model.db
+        3. 更新 resource_registry
+        4. 返回操作报告
+        """
+
+    async def restore_entity(entity_type: str, entity_id: str) -> bool:
+        """从 TRASH 恢复实体"""
+
+    async def purge_expired() -> int:
+        """清理超过保留期的 TRASH 资源，返回清理数量"""</code></pre>
+</div>
+
+<div class="contract-card">
+<h4>C3.3 缓存生命周期</h4>
+
+<pre><code>class CachePolicy:
+    """缓存 TTL 策略"""
+
+    POLICIES = {
+        ResourceType.CACHE: {
+            "llm":       TTL(days=30),   # LLM 响应缓存
+            "parser":    TTL(days=7),    # 解析缓存
+            "graph":     TTL(days=14),   # 图谱缓存
+            "embedding": TTL(days=30),   # 向量缓存
+            "ranking":   TTL(days=90),   # 排行榜缓存
+        }
+    }
+
+    async def should_clean(resource: ResourceItem) -> bool:
+        """判断资源是否应被清理"""
+        policy = POLICIES.get(resource.type, {}).get(resource.metadata.get("subtype"))
+        if not policy:
+            return False
+        age = datetime.now() - resource.last_used_at
+        return age > policy.ttl</code></pre>
+</div>
+
+<!-- ============================================================ -->
+<!-- C4: Cleanup Safety Contract -->
+<!-- ============================================================ -->
+<h2>六、C4: Cleanup Safety Contract</h2>
+
+<div class="contract-card">
+<h4>C4.1 安全清理原则</h4>
+
+<pre><code>class SafeCleanup:
+    """
+    安全清理引擎。所有文件删除操作必须通过此类。
+
+    安全原则：
+    1. 引用检查 — 删除前必须确认无其他 ResourceItem 引用
+    2. 事务性 — 删除操作要么全部成功，要么全部回滚
+    3. 可审计 — 每次删除记录到 audit_log
+    4. 可恢复 — TRASH 状态保留 30 天
+    5. 不阻塞 — 大文件删除在后台线程池执行
+    """
+
+    async def safe_delete(resource_id: str) -> bool:
+        """安全删除单个资源（移到 TRASH）"""
+
+    async def safe_delete_batch(resource_ids: List[str]) -> DeleteReport:
+        """批量安全删除（事务性）"""
+
+    async def safe_purge(resource_id: str) -> bool:
+        """物理删除（仅 TRASH 状态资源，不可逆）"""
+
+    async def safe_purge_expired() -> int:
+        """清理过期 TRASH 资源"""</code></pre>
+</div>
+
+<div class="contract-card">
+<h4>C4.2 存储对账 (Reconciliation)</h4>
+
+<pre><code>class StorageReconciler:
+    """
+    存储对账引擎。定期扫描磁盘与 resource_registry 的一致性。
+
+    检测：
+    1. 孤儿文件 — 磁盘存在但 registry 无记录
+    2. 幽灵记录 — registry 有记录但磁盘文件不存在
+    3. 大小不一致 — 记录大小与磁盘实际大小不符
+    """
+
+    async def reconcile() -> ReconciliationReport:
+        """全量对账，返回差异报告"""
+
+    async def reconcile_by_type(type: ResourceType) -> ReconciliationReport:
+        """按资源类型对账"""
+
+    async def fix_orphans(dry_run: bool = True) -> int:
+        """修复孤儿文件（注册或清理）"""</code></pre>
+</div>
+
+<div class="contract-card">
+<h4>C4.3 日志管理</h4>
+
+<pre><code>class LogManager:
+    """统一日志生命周期管理"""
+
+    POLICIES = {
+        "app":   Retention(days=7, compress=True),    # 应用日志
+        "debug": Retention(days=3, compress=False),   # 调试日志
+        "error": Retention(days=90, compress=True),   # 错误日志（永久保留）
+        "audit": Retention(days=365, compress=True),  # 审计日志
+    }
+
+    async def rotate() -> None:
+        """日志轮转（按大小或时间触发）"""
+
+    async def cleanup_expired() -> int:
+        """清理过期日志"""</code></pre>
+</div>
+
+<!-- ============================================================ -->
+<!-- C5: Model Management Contract -->
+<!-- ============================================================ -->
+<h2>七、C5: Model Management Contract</h2>
+
+<div class="contract-card">
+<h4>C5.1 LocalModelManager</h4>
+
+<pre><code>class LocalModelManager:
+    """
+    本地模型生命周期管理。
+    扩展 EmbeddedOllamaManager，增加模型安装/卸载/移动/空间监控能力。
+
+    不替代 EmbeddedOllamaManager（仍负责进程管理），
+    而是在其之上增加模型文件管理。
+    """
+
+    async def list_models() -> List[ModelInfo]:
+        """列出所有已安装模型（含大小、最后使用时间、引用者）"""
+
+    async def get_model_info(name: str) -> ModelInfo:
+        """获取单个模型详情（大小、路径、状态）"""
+
+    async def delete_model(name: str, force: bool = False) -> bool:
+        """
+        删除模型。
+        - force=False: 检查是否有引用者（Silverfish/Discovery），有则拒绝
+        - force=True: 强制删除，警告引用者
+        """
+
+    async def get_models_storage_stats() -> ModelStorageStats:
+        """模型存储统计（总大小、各模型大小、可释放空间）"""
+
+    async def move_models(target_dir: Path) -> MoveReport:
+        """迁移模型存储位置"""</code></pre>
+</div>
+
+<div class="contract-card">
+<h4>C5.2 模型注册集成</h4>
+
+<pre><code># 模型安装时自动注册到 ResourceRegistry
+await registry.register(ResourceItem(
+    type=ResourceType.MODEL,
+    owner_type="system",
+    owner_id="ollama",
+    path=f"models/ollama/{model_name}",
+    size_bytes=model_size,
+    metadata={"provider": "ollama", "format": "gguf"},
+))
+
+# 模型删除时自动注销
+await registry.unregister(model_resource_id)</code></pre>
+</div>
+
+<!-- ============================================================ -->
+<!-- 实施计划 -->
+<!-- ============================================================ -->
+<h2>八、实施计划</h2>
+
+<table>
+  <tr><th>阶段</th><th>内容</th><th>预估工作量</th><th>依赖</th></tr>
+  <tr>
+    <td>Phase 2-A</td>
+    <td>
+      C1 Resource Model + C2 Storage Layout<br>
+      - models.py, registry.py, storage.py<br>
+      - resource_registry 表迁移<br>
+      - StorageLayout 路径统一
+    </td>
+    <td>3-4 天</td>
+    <td>无</td>
+  </tr>
+  <tr>
+    <td>Phase 2-B</td>
+    <td>
+      C3 Lifecycle + C4 Cleanup<br>
+      - lifecycle.py, cleanup.py, reconciler.py<br>
+      - creative.py 12端点重构为统一 lifecycle<br>
+      - _cleanup_novel_files 增强（重试+告警+事务）
+    </td>
+    <td>5-7 天</td>
+    <td>Phase 2-A</td>
+  </tr>
+  <tr>
+    <td>Phase 2-C</td>
+    <td>
+      C5 Model Management<br>
+      - model_manager.py<br>
+      - 模型 CRUD + 空间监控<br>
+      - 与 EmbeddedOllamaManager 集成
+    </td>
+    <td>2-3 天</td>
+    <td>Phase 2-A</td>
+  </tr>
+  <tr>
+    <td>Phase 2-D</td>
+    <td>
+      前端 Dashboard + API<br>
+      - api.py REST 端点<br>
+      - dashboard.py 数据接口<br>
+      - 存储管理页面（设置 → 存储管理）
+    </td>
+    <td>2-3 天</td>
+    <td>Phase 2-B, 2-C</td>
+  </tr>
+  <tr>
+    <td>Phase 2-E</td>
+    <td>
+      迁移 + 回归测试<br>
+      - 路径迁移脚本 (dry-run + 自动备份)<br>
+      - 全量回归测试<br>
+      - 89 测试用例 (project_memory 要求)
+    </td>
+    <td>3-4 天</td>
+    <td>Phase 2-D</td>
+  </tr>
+</table>
+
+<p style="margin-top: 0.5rem; color: var(--text-dim);">总预估: 15-21 天</p>
+
+<!-- ============================================================ -->
+<!-- 冻结范围 -->
+<!-- ============================================================ -->
+<h2>九、冻结范围</h2>
+
+<h3>允许修改</h3>
+
+<table>
+  <tr><th>文件/模块</th><th>修改内容</th><th>风险</th></tr>
+  <tr><td><code>resource_manager/</code> (新建)</td><td>全部 6 个模块</td><td>低</td></tr>
+  <tr><td><code>creative.py</code></td><td>12 端点重构为统一 lifecycle 调用</td><td>中</td></tr>
+  <tr><td><code>paths.py</code></td><td>新增 StorageLayout 路径，兼容旧路径</td><td>低</td></tr>
+  <tr><td><code>novel.py</code></td><td><code>_cleanup_novel_files</code> 增强</td><td>低</td></tr>
+  <tr><td><code>ollama_manager.py</code></td><td>模型路径迁移支持</td><td>低</td></tr>
+  <tr><td><code>前端设置页</code></td><td>新增存储管理页面</td><td>低</td></tr>
+</table>
+
+<h3>禁止修改</h3>
+
+<table>
+  <tr><th>文件/模块</th><th>原因</th></tr>
+  <tr><td><code>text_scanner.py</code></td><td>Silverfish 逻辑不在此范围</td></tr>
+  <tr><td><code>discovery_engine.py</code></td><td>Discovery 逻辑不在此范围</td></tr>
+  <tr><td><code>llm_helper.py</code></td><td>Phase 1-A 已闭环</td></tr>
+  <tr><td><code>model_worker_pool.py</code></td><td>Phase 1-A 已闭环</td></tr>
+  <tr><td>数据库 schema (核心表)</td><td>仅新增 resource_registry，不改现有表</td></tr>
+  <tr><td>items / memos / foreshadowings / timeline_events 表</td><td>Phase 0 已修复，不在此范围</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<!-- 风险与回滚 -->
+<!-- ============================================================ -->
+<h2>十、风险与回滚</h2>
+
+<table>
+  <tr><th>风险</th><th>等级</th><th>缓解措施</th></tr>
+  <tr>
+    <td>creative.py 12端点重构引入回归</td>
+    <td class="warn">中</td>
+    <td>逐端点重构 + 每端点独立测试 + 回归套件</td>
+  </tr>
+  <tr>
+    <td>路径迁移导致数据丢失</td>
+    <td class="gap">高</td>
+    <td>dry-run 模式 + 自动备份 + 符号链接回退</td>
+  </tr>
+  <tr>
+    <td>world_model.db 同步遗漏</td>
+    <td class="warn">中</td>
+    <td>3 个缺失端点一并修复 + 对账验证</td>
+  </tr>
+  <tr>
+    <td>Ollama 模型路径变更导致已安装模型不可用</td>
+    <td class="warn">中</td>
+    <td>OLLAMA_MODELS 环境变量兼容 + 符号链接</td>
+  </tr>
+</table>
+
+<hr>
+
+<p style="text-align: center; color: var(--text-dim); font-size: 0.85rem;">
+  M2.21 Resource Lifecycle Foundation — Architecture Contract v1.0 DRAFT<br>
+  状态: 待审核冻结 | 下一步: Phase 2-A TDD RED
+</p>
+
+</body>
+</html>

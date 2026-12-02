@@ -1,0 +1,20 @@
+# 只给 dsh/lzh-plugin/verify-persona.sh 用：把模型路由指到本机的录制桩
+# （dsh/lzh-plugin/tools/persona-llm-stub.py），目的是把**内核真正下发给模型的
+# system prompt** 原样截下来做确定性断言。
+#
+# __STUB_PORT__ 由 tools/persona-capture.py 换成实际端口（每次挑一个空闲端口，
+# 避免和别的验证脚本抢 8731/8733）。只覆盖路由两行，**不碰 system-prompt**。
+# 生产 profile 不要拷这个文件。
+- id: llm-pi-ai
+  config:
+    providers:
+      slice-stub:
+        apiKeyEnv: LZH_SLICE_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:__STUB_PORT__/v1
+        models:
+          - id: slice-stub-model
+- id: agent-default-model
+  config:
+    provider: slice-stub
+    model: slice-stub-model

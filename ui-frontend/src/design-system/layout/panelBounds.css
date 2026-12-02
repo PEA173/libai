@@ -1,0 +1,181 @@
+/* ========================================
+ * 面板边界（T-388）—— 浮层尺寸 / 内部滚动的全局兜底
+ *
+ * 与 design-system/layout/panelBounds.ts 配对：TS 侧给组件 inline 约束（可被单测断言），
+ * 这里给**所有**浮层同样的兜底（包括还没改成 panelWidth() 的存量弹窗、以及将来新写的）。
+ * 两者是同一套数字，改档位只改这里与 panelBounds.ts 的常量。
+ *
+ * 规则：面板永远 ≤ min(设计尺寸, 视口 - 32px)；窗口 < 640 时留白收成 16px；
+ * 高度不够时**内容区内部滚动**，header / footer 固定不动（footer 永远可点）。
+ * ======================================== */
+
+:root {
+  /* 面板与窗口边缘的合计留白：常规 32px（左右各 16px），窄窗口 16px（左右各 8px） */
+  --ds-panel-gutter: 32px;
+  /* Modal 的顶部偏移：antd v6 的 .ant-modal 是 position:relative; top:100px。
+     高度预算必须把它一起扣掉，否则 top + 高度 = 视口 + 68px，底部按钮掉到窗口外（T-419）。 */
+  --ds-panel-modal-top: 100px;
+  --ds-panel-max-w: calc(100vw - var(--ds-panel-gutter));
+  --ds-panel-max-h: calc(100vh - var(--ds-panel-gutter));
+  /* Modal 专用高度预算：视口高 − 顶部偏移 − 留白 */
+  --ds-panel-modal-max-h: calc(100vh - var(--ds-panel-modal-top) - var(--ds-panel-gutter));
+}
+
+/* 窄窗口档：与 panelBounds.ts 的 PANEL_NARROW_BREAKPOINT = 640 同步 */
+@media (max-width: 639.98px) {
+  :root {
+    --ds-panel-gutter: 16px;
+  }
+}
+
+/* 平板/手机档：与 mobile.css 的 @media screen and (max-width: 1023px) 同步——
+   那边用 top: max(8px, var(--ds-safe-top)) !important 把弹窗贴到顶部，
+   所以这里的高度预算也只扣 8px 偏移（与 panelBounds.ts 的 PANEL_MODAL_TOP_NARROW = 8 一致）。 */
+@media (max-width: 1023.98px) {
+  :root {
+    --ds-panel-modal-top: 8px;
+  }
+}
+
+/* ---------- Modal ----------
+   antd v6 的 DOM 是 .ant-modal-root > .ant-modal-wrap > .ant-modal > .ant-modal-container，
+   视觉上的"那个框"是 .ant-modal-container；v5 的 .ant-modal-content 已经不存在，
+   所以两条都留着（v5/v6 都能兜住，也解释了历史上只写 content 的那条为什么在 v6 失效）。 */
+.ant-modal-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--ds-panel-gutter) / 2);
+  box-sizing: border-box;
+}
+
+.ant-modal-wrap::before {
+  display: none;
+}
+
+.ant-modal-wrap .ant-modal {
+  top: 0 !important;
+  margin: auto !important;
+  padding-bottom: 0 !important;
+  max-width: var(--ds-panel-max-w);
+}
+
+.ant-modal-wrap.ds-modal-fullscreen-wrap {
+  padding: 0;
+}
+
+.ant-modal-wrap.ds-modal-fullscreen-wrap .ant-modal {
+  max-width: 100vw;
+}
+
+.ant-modal {
+  max-width: var(--ds-panel-max-w);
+}
+
+.ant-modal-container,
+.ant-modal-content {
+  max-height: var(--ds-panel-modal-max-h);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+.ant-modal-header,
+.ant-modal-footer,
+.ant-modal-close {
+  flex: 0 0 auto;
+}
+
+/* 内容区内部滚动：弹窗再高也只是这里出现滚动条，标题与按钮不会被推出屏外 */
+.ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* ---------- Drawer ----------
+   antd v6 的 DOM 是 .ant-drawer-content-wrapper > .ant-drawer-section > header/body/footer，
+   v5 是 .ant-drawer-content；两条都覆盖。
+   左右抽屉（默认 / right / left）贴满整个视口高度（100vh），底部不留悬空页边距；
+   仅上下抽屉（top / bottom）才用 --ds-panel-max-h 留出关闭缝隙。 */
+.ant-drawer-content-wrapper {
+  max-width: var(--ds-panel-max-w);
+  max-height: 100vh;
+}
+
+.ant-drawer-top .ant-drawer-content-wrapper,
+.ant-drawer-bottom .ant-drawer-content-wrapper {
+  max-height: var(--ds-panel-max-h);
+}
+
+.ant-drawer-section,
+.ant-drawer-content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100vh;
+  box-sizing: border-box;
+}
+
+.ant-drawer-top .ant-drawer-section,
+.ant-drawer-top .ant-drawer-content,
+.ant-drawer-bottom .ant-drawer-section,
+.ant-drawer-bottom .ant-drawer-content {
+  max-height: var(--ds-panel-max-h);
+}
+
+.ant-drawer-header,
+.ant-drawer-footer {
+  flex: 0 0 auto;
+}
+
+.ant-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* ---------- Popover / Dropdown / Popconfirm / Tooltip ---------- */
+.ant-popover,
+.ant-popover-inner,
+.ant-popconfirm,
+.ant-dropdown,
+.ant-dropdown-menu,
+.ant-tooltip-inner {
+  max-width: var(--ds-panel-max-w);
+}
+
+/* ---------- 自绘 position:fixed 浮层 ----------
+   <div className="ds-panel-bounds"> 即获得与 Modal 同样的边界；
+   内部可再套一层 roll area（或直接用 panelFrameStyle + PANEL_SCROLL_AREA）。 */
+.ds-panel-bounds {
+  max-width: var(--ds-panel-max-w);
+  max-height: var(--ds-panel-max-h);
+  box-sizing: border-box;
+}
+
+.ds-panel-bounds-scroll {
+  min-height: 0;
+  overflow: auto;
+}
+
+/* ---------- 图片 / PDF / 画布类内容 ----------
+   容器受约束，内容按比例缩放，绝不横向撑破面板。 */
+.ant-modal-body img,
+.ant-drawer-body img,
+.ds-panel-bounds img {
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.ant-modal-body canvas,
+.ant-drawer-body canvas,
+.ds-panel-bounds canvas,
+.ant-modal-body video,
+.ant-drawer-body video,
+.ds-panel-bounds video {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}

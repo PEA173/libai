@@ -1,0 +1,60 @@
+{
+  "id": "T452-B",
+  "title": "T452-B 失败轮次也落库：一轮以 error 收尾，库里仍有一条带原因的行",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "发一句话，后端回一帧 error，界面出现失败气泡",
+      "ms": 8898
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "失败轮次仍写进 chat_messages（带失败原因）",
+      "ms": 199
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新后失败那条仍在（用户不会以为没发过）",
+      "ms": 6393
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/components/GlobalAIAssistant.tsx",
+      "line": 1940,
+      "why": "saveSessionInState 的落库过滤（done/error 是否都写进线程表）"
+    },
+    {
+      "file": "ui-frontend/src/components/ai/useChatThread.ts",
+      "line": 108,
+      "why": "persist：msg_key 幂等 + 失败重试"
+    },
+    {
+      "file": "ui-frontend/src/api/chatThreads.ts",
+      "line": 140,
+      "why": "appendMessage 落库客户端"
+    },
+    {
+      "file": "ui-frontend/src/api/ai.ts",
+      "line": 1201,
+      "why": "SSE content 帧解析 → onChunk（是否逐帧回调）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [
+    "失败气泡正文：\"⚙️\\n\\n这一轮失败了：模型服务这一轮没跑完，请稍后再试\\n\\n下一步：再发一次；反复出现就换一个模型\\n\\n约 15 tokens（估算） · 372ms\"",
+    "会话里的失败消息：{\"status\":\"error\",\"content\":\"这一轮失败了：模型服务这一轮没跑完，请稍后再试\\n\\n下一步：再发一次；反复出现就换一个模型\",\"errorKind\":\"unknown\"}",
+    "失败行 meta：\"\"",
+    "用户行 id=21；失败行 id=22",
+    "失败行正文前 80 字：\"这一轮失败了：模型服务这一轮没跑完，请稍后再试\\n\\n下一步：再发一次；反复出现就换一个模型\""
+  ],
+  "stub": {
+    "calls": 1,
+    "contentChunks": 0,
+    "gapsMs": []
+  }
+}

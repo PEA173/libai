@@ -1,0 +1,26 @@
+# D-26 写拒绝探针的 --patch overlay（只给 verify-brain.sh / verify-tools.sh 用）。
+#
+# 两件事：
+#   ① 把模型路由指到本机的确定性桩（与 profile-kernel/overlay-llm-stub.yml 同一段，
+#      端口由脚本 sed 进来：__STUB_PORT__）；
+#   ② insert 一个夹具插件：它只注册一个**写**工具（world_setting.create），
+#      用来在内核里真实地发起一次"孵化档写别的作品"，看门禁怎么答。
+#      产品插件的工具面按契约只有 5 个只读工具（tool-face.json），写工具在真实
+#      内核里发不出来 —— 所以这一格由夹具补，门禁/档位/审计全是真的。
+- id: llm-pi-ai
+  config:
+    providers:
+      slice-stub:
+        apiKeyEnv: LZH_SLICE_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:__STUB_PORT__/v1
+        models:
+          - id: slice-stub-model
+- id: agent-default-model
+  config:
+    provider: slice-stub
+    model: slice-stub-model
+- insert:
+    - id: lzh-write-probe
+      name: '@lzh/lzh-plugin/write-probe'
+      config: {}

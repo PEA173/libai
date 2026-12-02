@@ -1,0 +1,109 @@
+{
+  "id": "L8",
+  "title": "L8 模型配置闭环：加 provider → 拉模型 → 选中 → 对话可用",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "在模型配置页加一个自定义供应商（地址指向本机桩）",
+      "ms": 2528
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "通过真实接口注册自定义供应商并拉取模型（走桩的 /v1/models）",
+      "ms": 947
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "供应商账本里真的落了这个 provider",
+      "ms": 59
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新配置页后供应商仍在，并且选中模型后能对话",
+      "ms": 18310
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/views/ai-tools/ModelConfig.tsx",
+      "line": 1506,
+      "why": "供应商/模型的测试连接与拉取模型入口"
+    },
+    {
+      "file": "ui-frontend/src/api/providers.ts",
+      "line": 0,
+      "why": "供应商目录与自定义供应商提交"
+    },
+    {
+      "file": "backend/app/api/ai.py",
+      "line": 7672,
+      "why": "PUT /api/ai/model-config/providers（提供商账本落库）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [
+    "fetch-remote 返回：{\"code\":0,\"message\":\"成功获取 1 个模型\",\"data\":{\"models\":[{\"id\":\"loops-stub-1\",\"name\":\"loops-stub-1\",\"owned_by\":\"loops\",\"capabilities\":[\"chat\"],\"context_length\":null,\"max_output_tokens\":null}],\"count\":1,\"reason\":null,\"adapter\":\"openai\",\"catalog\":{"
+  ],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:50703 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:50703 - \"PUT /api/ai/model-config/providers HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:64505 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:64504 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:58878 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:55918 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:64372 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:64371 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:57866 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:62511 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:58152 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:52802 - \"POST /api/ai/models/fetch-remote HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 2,
+    "contentChunks": 36,
+    "gapsMs": [
+      180,
+      186,
+      179,
+      183,
+      186,
+      180,
+      195,
+      180,
+      184,
+      181,
+      189,
+      184,
+      183,
+      186,
+      180,
+      186,
+      196,
+      183,
+      182,
+      184,
+      184,
+      185,
+      183,
+      184,
+      184,
+      183,
+      191,
+      187,
+      184,
+      187,
+      191,
+      187,
+      188,
+      196,
+      188,
+      182,
+      181
+    ]
+  }
+}

@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>P0 安全复审 · 多密钥轮换 · 实测证据报告</title>
+<style>
+  :root {
+    --green:#2e7d32; --green-bg:#e8f5e9;
+    --yellow:#e65100; --yellow-bg:#fff3e0;
+    --red:#c62828; --red-bg:#ffebee;
+    --ink:#1a2330; --muted:#5c6b7a; --line:#e4e9f0;
+    --code-bg:#f5f7fa;
+  }
+  * { box-sizing:border-box; }
+  body { font-family:"Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color:var(--ink); margin:0; background:#f0f3f7; line-height:1.6; }
+  .wrap { max-width:980px; margin:0 auto; padding:28px 32px 80px; }
+  header { background:linear-gradient(135deg,#12243c,#1e3a5f); color:#fff; padding:30px 32px; border-radius:14px; margin-bottom:22px; }
+  header h1 { margin:0 0 6px; font-size:22px; letter-spacing:.5px; }
+  header .sub { opacity:.85; font-size:13px; }
+  .verdict { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:18px 0 26px; }
+  .verdict .box { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .verdict .box .lbl { font-size:12px; color:var(--muted); letter-spacing:1px; text-transform:uppercase; }
+  .verdict .box .val { font-size:20px; font-weight:700; margin-top:4px; }
+  .green{color:var(--green);} .yellow{color:var(--yellow);} .red{color:var(--red);}
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .pill.g{background:var(--green-bg);color:var(--green);}
+  .pill.y{background:var(--yellow-bg);color:var(--yellow);}
+  .pill.r{background:var(--red-bg);color:var(--red);}
+  h2 { font-size:17px; margin:34px 0 8px; padding-bottom:8px; border-bottom:2px solid var(--line); }
+  h2 .step { color:var(--muted); font-size:13px; font-weight:500; margin-left:6px; }
+  h3 { font-size:14px; margin:20px 0 6px; }
+  p { margin:8px 0; font-size:13.5px; }
+  .evidence { background:var(--code-bg); border:1px solid var(--line); border-radius:8px; padding:6px 12px; font-family:Consolas, Menlo, monospace; font-size:12px; overflow-x:auto; margin:8px 0; }
+  .evidence .file { color:var(--muted); font-size:11px; display:block; padding:4px 0; font-family:inherit; }
+  .evidence code { white-space:pre; }
+  .qbox { background:#fff; border:1px solid var(--line); border-left:4px solid #1e3a5f; border-radius:8px; padding:14px 16px; margin:12px 0; }
+  .qbox .q { font-weight:700; margin-bottom:6px; font-size:14px; }
+  .leak { background:var(--red-bg); border:1px solid #efd3d3; border-radius:8px; padding:10px 14px; margin:8px 0; }
+  .safe { background:var(--green-bg); border:1px solid #cde5cd; border-radius:8px; padding:10px 14px; margin:8px 0; }
+  .warn { background:var(--yellow-bg); border:1px solid #f0ddc3; border-radius:8px; padding:10px 14px; margin:8px 0; }
+  ul,ol { margin:6px 0; padding-left:22px; }
+  li { margin:4px 0; font-size:13.5px; }
+  table { width:100%; border-collapse:collapse; margin:10px 0; font-size:12.5px; background:#fff; }
+  th,td { border:1px solid var(--line); padding:7px 10px; text-align:left; vertical-align:top; }
+  th { background:#f0f4fa; }
+  .flow { background:#fff; border:1px dashed #93a4b8; border-radius:8px; padding:12px 14px; font-family:Consolas,monospace; font-size:12.5px; margin:10px 0; line-height:1.8; }
+  .badge { display:inline-block; border-radius:4px; padding:1px 7px; font-size:11px; font-weight:700; }
+  .badge.leak{background:var(--red-bg);color:var(--red);}
+  .badge.warn{background:var(--yellow-bg);color:var(--yellow);}
+  .badge.safe{background:var(--green-bg);color:var(--green);}
+  footer { margin-top:40px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+  .toc { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 20px; margin:18px 0; }
+  .toc a { color:#1e3a5f; text-decoration:none; }
+  .toc a:hover { text-decoration:underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>P0 安全复审 · 多密钥轮换</h1>
+  <div class="sub">实测证据报告 · 只读审计（未改代码） · 2026-08-23 · 复审对象：key_rotator / llm_helper / chat / ai.py / useSettingsStore / ModelConfig / ai.ts</div>
+</header>
+
+<div class="verdict">
+  <div class="box"><div class="lbl">总体安全结论</div><div class="val yellow">前端边界安全，落盘不安全</div></div>
+  <div class="box"><div class="lbl">可验收性</div><div class="val green">功能验收可 / 安全验收不可</div></div>
+</div>
+
+<div class="toc">
+  <b>目录</b>
+  <ol>
+    <li><a href="#q1">问题1：明文 Key 在哪里产生/存储/读取/复制/序列化</a></li>
+    <li><a href="#q2">问题2：哪些路径已安全，哪些仍泄漏</a></li>
+    <li><a href="#q3">问题3：localKeyMap → apiKey 前端是否真能触达</a></li>
+    <li><a href="#q4">问题4：Streaming 中途失败实际行为</a></li>
+    <li><a href="#q5">问题5：换 Key 应重放/截断/追加/禁止？适用场景</a></li>
+    <li><a href="#q6">问题6：最终 P0 修复边界 + 绝对不能顺手改的</a></li>
+  </ol>
+</div>
+
+<h2 id="q1">问题1：明文 Key 到底在哪里产生、存储、读取、复制、序列化？</h2>
+<p>对三条链逐一做了代码级取证（只读，未改动任何代码）。结论：<b>明文 Key 存在 4 处持久化/内存点位，且存在多个互相复制的通道。</b></p>
+
+<table>
+  <tr><th>#</th><th>点位</th><th>位置</th><th>状态</th><th>证据</th></tr>
+  <tr><td>1</td><td>后端落盘 · 单 Key 字段</td><td><code>backend/config/model_config.json</code> → <code>models[].apiKey</code></td><td><span class="badge leak">泄漏</span></td><td>前端 <code>syncSettingsToBackend</code> 提交 <code>apiKey: m.apiKey||''</code>；后端 PUT <code>existing["models"]=config["models"]</code> 原样落盘（ai.py:1679,1708）</td></tr>
+  <tr><td>2</td><td>后端落盘 · 多 Key 池</td><td><code>model_config.json</code> → <code>models[].apiKeys[].key</code></td><td><span class="badge warn">设计如此</span></td><td>迁移 <code>_migrate_api_keys</code> 只做格式升级，不入加密；<code>safe_save_json</code> 仅原子写、不加密（llm_helper:817-825）</td></tr>
+  <tr><td>3</td><td>前端 localStorage 持久化</td><td><code>settings-storage-v9.3</code> → <code>models[].apiKey</code></td><td><span class="badge leak">泄漏</span></td><td>zustand <code>persist</code> 的 <code>partialize</code> 无剔除字段，整 state 落 localStorage（useSettingsStore:700-707）</td></tr>
+  <tr><td>4</td><td>前端运行时内存</td><td><code>useSettingsStore.get().models[].apiKey</code> + <code>localKeyMap</code></td><td><span class="badge leak">泄漏</span></td><td><code>toStoreModel</code> 全文透传 <code>apiKey</code>（ModelConfig.tsx:996）；<code>localKeyMap</code> 以本地内存明文覆盖服务端（useSettingsStore:595,614）</td></tr>
+</table>
+
+<div class="flow">明文生命周期（当前真实状态）
+后端 model_config.json ──apiKeys[].key──▶ KeyPool(内存解密态)
+        ▲                                            │
+        │ GET 不返回明文 / apiKey 移除                 │ 调用时读 key
+        │                                            ▼
+前端 store(内存 apiKey) ──persist──▶ localStorage(v9.3, 明文)
+        ▲                                            │
+        └──── localKeyMap 用内存明文覆盖服务端 apiKey ─┘
+</div>
+
+<div class="leak">
+  <b>最关键的发现</b>：本次改造建立的"多密钥 new/keep/delete + GET 脱敏"链路是<b>独立且正确</b>的，但它并<b>没有取代</b>旧的 <code>apiKey</code> 链路，而是<b>并存</b>。两条链都会落明文，互相镜像。真正把明文送进前端的，是旧链的 <code>localKeyMap</code> 与 store 的 <code>apiKey</code> 字段。
+</div>
+
+<h2 id="q2">问题2：哪些路径已经安全，哪些仍然泄漏？</h2>
+
+<div class="safe">
+<b>已安全（本次改造正确生效）：</b>
+<ul>
+  <li>GET <code>/api/ai/model-config</code> 不返回明文：<code>apiKeys[]</code> 只给 <code>keyId/maskedKey/status/cooldownUntil/failCount/lastError/lastUsedAt</code>，且 <code>m.pop("apiKey", None)</code> 移除单字段（ai.py:1556-1588）。</li>
+  <li>PUT 增量合并：已有密钥用 <code>keyId</code> 转 <code>keep</code>，后端 <code>_merge_api_keys</code> 沿存储值，未提交项防御性保留（防误删）（ai.py:1592-1634）。</li>
+  <li>测试连接走 <code>keyId</code> 引用后端存储，不依赖前端明文（ModelConfig.tsx:956-967）。</li>
+  <li>key_rotator 运行时只在内存持有 key，不写盘。</li>
+  <li>诊断导出 <code>exportAgentConfig</code> 仅导出 <code>agent_</code> 前缀键，<code>settings-storage</code> 不在其列（agent.ts:264）。</li>
+</ul>
+</div>
+
+<div class="leak">
+<b>仍泄漏：</b>
+<ul>
+  <li><b>后端文件中两个明文点位</b>：<code>apiKeys[].key</code>（多密钥）+ <code>apiKey</code>（旧单 Key，因前端仍提交它）。备份/同步/Git/诊断导出/异常 traceback 若含 model_config.json，即泄漏。</li>
+  <li><b>前端 localStorage</b>：<code>persist</code> 无选择性剔除，明文 <code>apiKey</code> 常驻浏览器，且跨会话保留（useSettingsStore:700-707）。</li>
+  <li><b>前端内存镜像</b>：<code>localKeyMap</code> 把一个本该被脱敏的 GET 响应，用本地内存明文覆盖回 <code>apiKey</code>（useSettingsStore:595,614）。</li>
+  <li><code>runDiagnose</code>（agent.ts:178）内含对 <code>localStorage</code> 全量枚举逻辑（L262-265），虽当前调用 populate 的是 agent 前缀，但该模式是明文外流的风险形态。</li>
+</ul>
+</div>
+
+<div class="warn">
+<b>边界说明（用户已认可）</b>：多 worker 并发状态不共享、前端明文不落盘但落内存，属于架构边界而非本次实现缺陷，不引入 Redis/DB 锁、不扩大规格范围。
+</div>
+
+<h2 id="q3">问题3：localKeyMap → apiKey 前端是否真能触达，而不仅是代码里存在？</h2>
+<p><b>能。是活链，不是死代码。</b>证据链完整：</p>
+<div class="flow">
+GET model-config（已脱敏）
+   ↓
+useSettingsStore.ts:595  <code>const localKeyMap = new Map(localModels.map(m => [m.id, m.apiKey]))</code>
+   ↓  localModels = get().models（内存中已含明文 apiKey）
+useSettingsStore.ts:614  <code>apiKey: localKeyMap.has(m.id) ? localKey : (m.apiKey || undefined)</code>
+   ↓  用内存明文覆盖服务端脱敏值
+store.models[].apiKey = 明文
+   ↓  并存两处
+① persist → localStorage(v9.3)     ② syncSettingsToBackend → 后端 PUT apiKeys之外还提交 apiKey 明文
+</div>
+
+<div class="safe"><b>结论</b>：后端 GET 已脱敏，但<b>前端被 localKeyMap 把脱敏值"就地换回"明文</b>。只要这条链在，无论后端是否 Fernet 加密 model_config.json，浏览器运行时与 localStorage 仍可能持有历史明文 Key。<b>这正是用户要求第一优先拔除的链。</b></div>
+
+<h2 id="q4">问题4：Streaming 中途失败目前实际行为是什么？</h2>
+<div class="evidence"><span class="file">backend/app/core/llm_helper.py · _stream_with_key_rotation (2341-2397)</span><code># 取第一个块判断是否密钥类错误（不泄漏错误块）
+first_chunk = None
+async for chunk in gen: first_chunk = chunk; break
+code = _extract_http_code(first_chunk)
+if code in (429,401,403): mark_failure(...); continue   # 仅首块轮换
+yield first_chunk
+async for chunk in gen: yield chunk                    # 后续无 try/except
+mark_success(...)</code></div>
+
+<p><b>实际行为分两段：</b></p>
+<ul>
+  <li><b>首块即 429/401/403</b> → <span class="pill g">安全</span>：错误块不 yield，切 Key 重开流，无内容泄漏、无重复。</li>
+  <li><b>已输出多个正常 chunk 后中途失败</b>（连接断开/流式 429）→ <span class="pill r">裸奔</span>：<code>stream_openai_compatible</code> 在 <code>aiter_lines</code> 中途抛 httpx 异常，<b>直接冒泡</b>到调用方（chat.py），当前 Key 不标记失败、<b>不切 Key、不重放</b>。已发 chunk 已送达客户端，前端流被终止。</li>
+</ul>
+
+<div class="warn">
+<b>既有行为是"静默中断"</b>——不会重复内容，但也不会挽救任务。它既不是"重放"也不是"截断续接"，而是<b>放弃</b>。客户端收到不完整内容且无重试语义，这本身是个体验质量缺口，用户在规范中已预判为最大的后续风险。
+</div>
+
+<h2 id="q5">问题5：中途失败换 Key，该"重放/截断/追加/禁止重试"哪一种？适用场景</h2>
+
+<table>
+  <tr><th>策略</th><th>含义</th><th>风险</th><th>适用场景</th><th>建议</th></tr>
+  <tr><td>禁止重试</td><td>中途失败即中断，透传错误</td><td>无重复，但任务失败需用户重建</td><td>交互式创作，内容已可见大部分</td><td><b>当前默认</b></td></tr>
+  <tr><td>重放（restart）</td><td>整请求换 Key 从头再来</td><td class="red"><b>重复内容</b>：已 yield 的前缀 + 新流前缀重叠</td><td>仅当调用方无状态、可整体丢弃</td><td class="yellow">一般不同，除非"已产生=0"</td></tr>
+  <tr><td>截断续接（rewind）</td><td>记录已安全前缀，换 Key 从该前缀之后续</td><td>需幂等游标 + 追加语义，实现复杂</td><td>创作续写、长文本生成</td><td>复杂，投入产出低</td></tr>
+  <tr><td>追加（append-only）</td><td>每个 Key 负责一段，失败后新 Key 只补后续</td><td>需服务端持续会话缓存，超出当前无状态模型</td><td>预留，非本次</td><td class="yellow">当前不建议</td></tr>
+</table>
+
+<div class="safe"><b>推荐</b>：维持"<b>首块失败重放、中途失败禁止重试</b>"的二段语义，作为本次安全复审后的最低正确边界——保证<b>绝不产生重复内容</b>，同时把"中途失败"从静默裸奔提升为<b>带明确错误类型透传给调用方</b>（让前端可展示"请求中途失败，未重复生成"）。完整的截断续接属于下一次迭代，不应在本轮安全修复内做。</div>
+
+<h2 id="q6">问题6：最终 P0 修复边界，哪些绝对不能顺手改？</h2>
+
+<h3>建议的修复分两步（用户拍板：先前端，后端次之）</h3>
+<ol>
+  <li><b>Step A（第一优先）拔掉前端历史明文链</b>：
+    <ul>
+      <li>消灭 <code>localKeyMap</code> 用内存明文覆盖脱敏值的行为（useSettingsStore:595,614）。</li>
+      <li>store 的 <code>ModelConfig.apiKey</code> 停止作为历史明文持有/镜像；新 UI 一律走 <code>keyId + maskedKey</code>。</li>
+      <li>可选但有力：<code>persist.partialize</code> 剥离全量 <code>apiKey</code> 字段，防止 localStorage 明文常驻。</li>
+      <li>前端 <code>syncSettingsToBackend</code> 停止提交 <code>apiKey</code> 明文（仅提交 apiKeys new 明文），从源头消除"后端多一份明文副本"。</li>
+    </ul>
+  </li>
+  <li><b>Step B（第二优先）后端落盘加密</b>：
+    <ul>
+      <li>仅加密 <code>apiKeys[].key</code>（Fernet），<code>keyId/label/enabled/status</code> 保持明文，供 KeyPool 加载时解密。</li>
+      <li>读路径：<code>load_model_config</code> → 需要实际 key 的 <code>get_model_credentials</code>/KeyPool 构建时才解密；写路径：<code>save_model_config</code> 前加密。</li>
+      <li>迁移：老文件无加密标记 → 首次读写时自动加密并原子写回，带失败保留原文的回滚。</li>
+      <li>明确<b>不加密</b>后再回写明文 <code>apiKey</code> 旧字段（配合 Step A 前端不再提交，该字段自然退场）。</li>
+    </ul>
+  </li>
+</ol>
+
+<div class="leak"><b>绝对不能顺手改（本轮红线）</b>：
+<ul>
+  <li><b>不引入 Redis / DB 分布式锁</b>——规格明确多 worker 状态不共享是架构边界，不扩大实现范围。</li>
+  <li><b>不动 <code>_merge_api_keys</code> 的 keep/new/delete 语义</b>——防误删是已验收正确行为，改语义会破坏"未提交即保留"安全网。</li>
+  <li><b>不改 <code>next_key</code> 的 round-robin + asyncio.Lock 并发模型</b>——C1/C2 已验证单进程正确。</li>
+  <li><b>不在 GET 里加回 demonkey 或 tail 明文</b>——脱敏是本次安全成果，只可收紧不可放宽。</li>
+  <li><b>不为此改动扩张 streaming 为完整续接会话</b>——只做"错误类型透传"，不做状态化续写。</li>
+  <li>修改需用户逐项批准后实施；Step A 与 Step B 分两次提交，若出问题可明确归因。</li>
+</ul>
+</div>
+
+<footer>
+  本报告为只读安全复审，未修改任何代码。证据基于对 key_rotator.py / llm_helper.py / chat.py / ai.py / useSettingsStore.ts / ModelConfig.tsx / agent.ts 的静态取证。<br>
+  功能验收：可。 架构验收：基本可。 安全验收：暂仅 PASS 前端 API 边界，未 PASS 完整密钥安全。 项目整体回归：非全绿（既有已知失败不在本轮范围内）。
+</footer>
+
+</div>
+</body>
+</html>

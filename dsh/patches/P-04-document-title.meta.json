@@ -1,0 +1,57 @@
+{
+  "id": "P-04",
+  "order": 40,
+  "task": "T-145",
+  "title": "页面标题改为梨最好食（改构建默认值，不手改 dist）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "apps/web/dist/index.html 的 <title>DSH Local Build</title> 来自 apps/web/vite.config.ts 的 DEFAULT_CLIENT_TITLE（vite 插件把模板里的 <title>DSH Local Build</title> 替换成它）。正确做法是改这个默认值再重建：dist 是 build 产物，不许当补丁改；官方 profile 仍可用 DSH_CLIENT_TITLE 覆盖。",
+  "files": [
+    "apps/web/vite.config.ts"
+  ],
+  "beforeSha256": {
+    "apps/web/vite.config.ts": "121dba28f227a42cb2352ce9650f163ec22144b565e8139f67ff93ea0ed571ae"
+  },
+  "derived": [
+    {
+      "path": "apps/web/dist/index.html",
+      "why": "浏览器标签页标题直接来自这个 build 产物"
+    },
+    {
+      "path": "apps/web/dist/preview.html",
+      "why": "同一次 build 产出的预览页，标题同源"
+    }
+  ],
+  "rebuild": [
+    {
+      "cmd": "node node_modules/vite/bin/vite.js build",
+      "cwd": "apps/web",
+      "env": {
+        "DSH_CLIENT_COMMIT_HASH": "0000000",
+        "DSH_CLIENT_VERSION": "0.2.1-rc.3"
+      },
+      "timeoutSec": 900
+    }
+  ],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "apps/web/dist/index.html",
+      "text": "<title>梨最好食</title>"
+    },
+    {
+      "type": "file-absent",
+      "path": "apps/web/dist/index.html",
+      "text": "<title>DSH Local Build</title>"
+    }
+  ],
+  "impact": {
+    "scope": "浏览器标签页标题 / PWA 窗口标题；apps/web/index.html 里的占位 <title>DSH Local Build</title> 保持不变（它是替换锚点，改它会打断官方 DSH_CLIENT_TITLE 覆盖）",
+    "userVisible": "标签页显示「梨最好食」",
+    "risk": "上游 tests/built-boot.expected.e2e.ts 断言旧标题；那对文件是上游快照测试，我们不跟着改（见 invalidation）"
+  },
+  "invalidation": "上游若改标题注入方式（换插件、换占位串、换 env 名）：--check 在 vite.config.ts 报冲突；若上游把占位串改成别的，则要同步改 hunk 的锚点（apps/web/index.html）——那时是两文件补丁。",
+  "revert": "逆序逆向打源码 hunk（逐文件核对 sha256）+ 用 .snapshots 快照按字节还原派生件"
+}

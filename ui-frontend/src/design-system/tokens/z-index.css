@@ -1,0 +1,19 @@
+/* ========================================
+ * Design System V1 — Z-Index Tokens（层级唯一来源）
+ * 遵守项目红线：FAB 1000 / Drawer 1001 / Modal 1002 / 面板 ≤1003
+ * ======================================== */
+
+:root {
+  --ds-z-base: 1;
+  --ds-z-control: 10;
+  --ds-z-sticky: 50;
+  --ds-z-sidebar: 60;
+  --ds-z-topbar: 80;
+  --ds-z-scrim: 900;
+  --ds-z-fab: 1000;
+  --ds-z-drawer: 1001;
+  --ds-z-modal: 1002;
+  --ds-z-popover: 1003;
+  --ds-z-tooltip: 1004;
+  --ds-z-toast: 1005;
+}

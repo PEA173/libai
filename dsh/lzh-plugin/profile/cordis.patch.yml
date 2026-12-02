@@ -1,0 +1,98 @@
+# 验证 profile（lzh-ui）的补丁层 —— 二开就在这一层做（D-05：不改 packages/** 源码）。
+#
+# 1) 卸载内核自带的侧栏插件。侧栏的 8 个子座位只能有一个声明者
+#    （ui-slots/src/index.ts:1245-1250），不卸载就重复声明 ⇒ 整个 web 白屏
+#    （T-095 实验二）。disabled 是"卸载但保留条目"，不是改配置。
+- id: ui-sidebar
+  disabled: true
+#
+# 2) 插入我们的插件。它占 sidebar（priority:-1）、重新声明那 8 个子座位、
+#    注册 main 座位里我们自己的 key（lzh-works）、并在自己的 <nav> 里渲染它们。
+- insert:
+    - id: lzh-plugin
+      name: '@lzh/lzh-plugin'
+      config: {}
+#
+# 3) 把"预览版说明"当成已读（这一层本身由 ui-settings-models 注册，见第 5 条，
+#    那个包一禁用它就没有了；这行留着是为了将来 models 包回来的也别弹）。
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-09-28.1
+#
+# 4) 账号体系整包下线：本软件不做任何账号登录。
+#    ui-settings-account 提供：设置页「账号与余额」section（order -10，排第一）、
+#    座位 settings.models.sign-in（「开始使用 / 登录 DeepSeek 账号」对话框本体，
+#    AccountOnboarding.tsx:9-18 → SignInDialog.tsx）、账号菜单、充值/余额/配额文案
+#    （locales.ts:54,67-71）。禁用后：没有登录入口、没有余额/充值/配额界面、
+#    没有「开始使用」层。凭据不由它提供 —— 模型 key 由梨最好食后端在 spawn 时
+#    注入环境变量（T-092），所以内核不需要登录。
+- id: ui-settings-account
+  disabled: true
+#
+# 5) 模型设置页整包下线：它是内核"订阅/添加 API Key"那套商业模式的入口，也是首屏
+#    「开始使用 · 登录 / 添加 API Key」引导层的**注册者**：
+#      · settings.section id=models（本包 index.ts:136-146）
+#      · settings.onboarding id=welcome-notice（预览版说明，index.ts:147-152）
+#      · settings.onboarding id=deepseek-official（凭据引导，index.ts:153-159，
+#        弹窗逻辑 DeepSeekOnboardingDialog.tsx:58-92，:136 renderSlot('settings.models.sign-in')）
+#    禁用后：首屏 0 层引导、设置页没有"模型"这一页。
+#    **不影响"选模型"**：模型选择控件属于另一个包 ui-model-selection
+#    （conversation.input.model 座位），本包不提供任何服务（无 reflect.provide），
+#    也没有别的包往 settings.models.* 注册（已 grep 全仓确认）。
+- id: ui-settings-models
+  disabled: true
+#
+# 6) 官方品牌位下线：ui-brand-official 会把 DeepSeek 标志/名称写进
+#    sidebar.brand.mark / sidebar.brand.name（Brand.tsx）。本机构建下它只在
+#    DSH_CLIENT_BUILD_PROFILE==='official' 时才注册（index.ts:21），也就是说现在
+#    它什么也不做 —— 但显式禁掉，防止将来切 official 构建时品牌悄悄回来。
+#    我们自己的品牌在 T-102 已实现（侧栏 mark/name 由我们渲染）。
+- id: ui-brand-official
+  disabled: true
+#
+# 7) 设置页「通用」里那行 Session Log 上传开关下线：
+#    它就是「在使用官方模型 API 时上传 Session Log 帮助改进 DeepSeek 模型与产品」
+#    的出处 —— 客户端插件注册 settings.general.item（order 90）的 UploadRow，
+#    文案在 ui-settings-session-log/src/client/locales.ts:12。
+#    本软件不把用户对话上传给任何第三方，这行既不展示也不该在。
+#    顺带它注册的 shell.overlay「已保存」Toast 一起消失（该 Toast 只属于这行开关）。
+- id: ui-settings-session-log
+  disabled: true
+#
+# 8) 设置页「Agent 预设」整页下线：这一页把内核名当产品说明写进了界面 ——
+#    "扩展 DSH 的能力用「创造模式」"（ui-agent-preset/src/client/locales.ts:86）、
+#    "用对话定制 DSH：让 Agent 编写插件…"（同文件 :102），
+#    加上预设 id 原样露出的 <code title="cordis">（AgentPresetSection.tsx:136）。
+#    为什么只能整页下线、不能改字：语言包是**独占命名空间**，同一个 (ns, locale)
+#    二次注册直接抛错（ui-locale client/index.ts:409-412 "already has locale"），
+#    所以 profile 层改不了别人的词条。
+#    不影响能力：预设注册表（agent-preset-registry / preset-standard / preset-cordis…）
+#    是另外的条目，照旧在；会话按默认预设跑，只是没有这页可翻。
+- id: ui-agent-preset
+  disabled: true
+#
+# 9) 设置页「内置插件」整页下线：这一页把内核包名当标题露出来 ——
+#    <strong title="@deepseek-ai/dsh-persona"> 等 28 条，来自
+#    ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx:161。
+#    包名是内核内部标识，不是产品内容（用户要的是"能用的才展示"）。
+#    桌面应用的「插件」页是另一个东西，不受影响。
+- id: ui-settings-plugins
+  disabled: true
+#
+# 10) 「网页搜索」插件配置卡下线：它是侧栏「插件」面板里唯一带品牌的一句话 ——
+#    卡片的说明文字是 "设置 DeepSeek 的搜索提供方。"
+#    （ui-settings-web-search/src/client/locales.ts:47），而语言包独占命名空间，
+#    profile 层改不了字。本软件的工具面不包含网页搜索，这张卡没有可用的东西可配。
+#
+#    注意**不要**直接禁 ui-plugin-manager（侧栏「插件」面板本体）：disabling 它会让
+#    多个客户端包（ui-plugin-market / ui-entry-customization / ui-settings-agent-loop …，
+#    见各自 package.json 的 dsh.client 段）在客户端解析阶段取不到它的值导出，
+#    整页白屏（T-127 实测：page.waitForSelector('[data-lzh-sidebar]') 超时 60s，
+#    日志只有"就绪"没有报错）。白屏比一行文案严重得多。
+- id: ui-settings-web-search
+  disabled: true
+#
+# 说明（不在本补丁里做，只记在这）：ui-plan **不是**"套餐/计划页"，
+# 它是内核 Agent 的 plan-mode（/plan 命令 + 计划卡片 + 侧栏预览资源），
+# 与商业模式无关，因此不禁用。

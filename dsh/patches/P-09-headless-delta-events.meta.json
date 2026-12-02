@@ -1,0 +1,74 @@
+{
+  "id": "P-09",
+  "order": 90,
+  "task": "T-394",
+  "title": "内核 --json 增量投影：step 提交前就吐 text_delta / thinking_delta（首字 20~72s → 秒级）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "T-392 实测 t_gen 恒为 0.000：--json 只在 step 提交时（assistant/message）投影 thinking/text，整段生成期间（20~72s）用户零字可见，前端只能做渐进呈现假装流式。可行性已按源码核实（不是猜）：provider 层**本来是逐 token 流式**——deepseek 适配器 translate.ts:71/128 产出 text-delta / reasoning-delta；agent-loop 每收到一个 StreamChunk 就 push 一帧 'agent/assistant-stream'（packages/core/agent-loop/src/agent.ts:449，payload 由 dispatch.ts:118 注入 agent），帧里带原始 chunk 与 Date.now() 时间戳；headless 自己已经在别处消费同一事件（packages/bundle/headless/src/index.ts:122 的 streamReasoning，给 stderr 打思考过程）。缺的只是 projectJsonRun 没订阅它。本补丁订阅该实时帧，把分片当场投影成 text_delta / thinking_delta（带 seq/turn/step），并保留原 text / thinking 事件（本步完整文本）不动，只在内容已经被分片逐字投影过时加一个可选 streamed: true 标记；同一步内重试（attempt 换 id）时先发 text_retract 让能识别的消费端作废。契约是纯增量：认不得新 type 的老消费端行为与打补丁前完全一致（它们只按 type 分支，多出来的 type 落进默认分支）。",
+  "files": [
+    "packages/bundle/headless/src/json-stream.ts",
+    "packages/bundle/headless/lib/types/json-stream.js",
+    "packages/bundle/headless/lib/json-stream-BA-F3lfb.js"
+  ],
+  "beforeSha256": {
+    "packages/bundle/headless/src/json-stream.ts": "55e70ef802c57de0659fa769c94ebea447e1604aac2dabf73e7181fd0c9699b6",
+    "packages/bundle/headless/lib/types/json-stream.js": "82ff384e2a08873206646291dc33eb2f547ba632ba26e5cdb6bf0facc85109ae",
+    "packages/bundle/headless/lib/json-stream-BA-F3lfb.js": "b6ede8da01119f5caf4baa8051ce8bcd8b956b5b163cf58af91d583b80028c0c"
+  },
+  "derived": [
+    {
+      "path": "packages/bundle/headless/lib/types/json-stream.js",
+      "why": "tsc 产出的中间层（bundler 的输入），与 src 逐行对应；本补丁直接写字面量，与 P-07/P-08 同法，不重建"
+    },
+    {
+      "path": "packages/bundle/headless/lib/json-stream-BA-F3lfb.js",
+      "why": "运行时真正被加载的产物：apps/cli/lib/bin.js 走 profile → @deepseek-ai/dsh-headless 的 main=lib/index.js，index.js 再 import 这个分块；分块名含构建哈希，重建会改名并重写 index.js 的 import，故直接就地写字面量（同样与 P-07/P-08 同法）"
+    }
+  ],
+  "rebuild": [],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/src/json-stream.ts",
+      "text": "onAssistantFrame"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/src/json-stream.ts",
+      "text": "type: 'text_delta'"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/lib/types/json-stream.js",
+      "text": "type: 'text_delta'"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/lib/json-stream-BA-F3lfb.js",
+      "text": "type: \"text_delta\""
+    },
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/types/json-stream.js"
+    },
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/json-stream-BA-F3lfb.js"
+    },
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/index.js"
+    }
+  ],
+  "impact": {
+    "scope": "只动 --json 投影器一个函数（projectJsonRun）：新增订阅 agent/assistant-stream 帧、新增三类事件 text_delta / thinking_delta / text_retract、assistant/message 投影时给 text/thinking 加可选 streamed 标记。不改 session 持久日志、不改事件提交语义、不改任何工具/门禁路径，非 --json 模式（默认一次性打印答案）不受影响。",
+    "userVisible": "全局助手对话框的第一段字从「20~72 秒后一次性出现」变成「首 token 到达即逐字出现」；整段答案的最终文本与打补丁前逐字相同（final 事件未改）。",
+    "risk": "1) 分片与提交内容重复下发：由消费端用 streamed 标记或逐字比对去重（梨侧 dsh_bridge 已实现，见 backend/app/core/dsh_bridge.py 的 _dsh_delta_dedupe）。2) 同一步内重试会让已下发的分片作废：内核发 text_retract，不识别它的消费端会多看到一段重复文本（不崩、不丢尾，final 兜底）。3) 事件条数从个位数涨到数百条：SSE 每条一帧，前端按 content 拼接的既有逻辑不变。"
+  },
+  "invalidation": "上游若改这两处结构，--check 会报 hunk 上下文冲突：① json-stream.ts 里 projectJsonRun 的 write/onSessionEvent/assistant-message 分支（订阅点与投影点）；② agent-loop 的帧发布（agent.ts:449 的 this.dispatch.emit('agent/assistant-stream', { frame })）与帧形状（runtime-types.ts:128 的 AssistantStreamFrame：start/chunk/end + chunk.text）。判据只有一条：**是否仍有唯一的『进程内逐 chunk 实时帧』事件，且其 chunk 仍带 text-delta / reasoning-delta**。若上游把实时帧删掉或改成只发整块，本补丁必须重写或撤销（那时正确的解法是改上游提交粒度，不是补丁）。另注意 lib/json-stream-BA-F3lfb.js 的分块名带内容哈希：上游重建时文件名会变，届时补丁必须按新名字重新生成，不能沿用。",
+  "revert": "逆序逆向打三个文件的 hunk（源码各 4 处、两份产物各 4 处）；无构建产物需要快照以外的还原手段，--revert 用 .snapshots/P-09 的字节快照还原三份文件。",
+  "verificationDiscipline": "T-189：postchecks 里三条 node-check（两份 JS 产物 + index.js）—— --apply 在后置检查失败时整体回滚。本补丁改的是内核可执行产物，语法错会让整个 headless 起不来，判据必须是 node --check 解析通过，不是「应用完成」。"
+}

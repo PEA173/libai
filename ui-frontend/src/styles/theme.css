@@ -1,0 +1,154 @@
+/* ========================================
+ * 梨最好食 - 主题 CSS 变量
+ * V2：macOS 风格色彩体系
+ * ======================================== */
+@import '../design-system/tokens/index.css';
+
+:root {
+  --bg-primary: var(--ds-canvas);
+  --bg-secondary: var(--ds-canvas-secondary);
+  --bg-tertiary: var(--ds-canvas-tertiary);
+  --bg-elevated: var(--ds-surface-elevated);
+  --bg-card: var(--ds-surface);
+  --bg-hover: var(--ds-surface-hover);
+  --bg-active: var(--ds-surface-pressed);
+  --bg-overlay: var(--ds-scrim);
+
+  --text-primary: var(--ds-text-primary);
+  --text-secondary: var(--ds-text-secondary);
+  --text-tertiary: var(--ds-text-tertiary);
+  --text-disabled: var(--ds-text-disabled);
+  --text-inverse: var(--ds-text-inverse);
+
+  --border-primary: var(--ds-border);
+  --border-secondary: var(--ds-separator);
+  --border-tertiary: var(--ds-separator);
+
+  --shadow-sm: var(--ds-shadow-subtle);
+  --shadow-md: var(--ds-shadow-card);
+  --shadow-lg: var(--ds-shadow-floating);
+
+  --card-bg: var(--ds-surface);
+  --card-bg-hover: var(--ds-canvas-secondary);
+  --panel-bg: var(--ds-canvas-secondary);
+  --input-bg: var(--ds-surface);
+  --modal-bg: var(--ds-surface-elevated);
+  --popover-bg: var(--ds-surface-elevated);
+
+  --glass-bg: var(--ds-glass-bg);
+  --glass-border: var(--ds-glass-border);
+
+  --font-sans: var(--ds-font-sans);
+  --font-mono: var(--ds-font-mono);
+}
+
+[data-theme='dark'] {
+  --bg-primary: var(--ds-canvas);
+  --bg-secondary: var(--ds-canvas-secondary);
+  --bg-tertiary: var(--ds-canvas-tertiary);
+  --bg-elevated: var(--ds-surface-elevated);
+  --bg-card: var(--ds-surface);
+  --bg-hover: var(--ds-surface-hover);
+  --bg-active: var(--ds-surface-pressed);
+  --bg-overlay: var(--ds-scrim);
+
+  --text-primary: var(--ds-text-primary);
+  --text-secondary: var(--ds-text-secondary);
+  --text-tertiary: var(--ds-text-tertiary);
+  --text-disabled: var(--ds-text-disabled);
+  --text-inverse: var(--ds-text-inverse);
+
+  --border-primary: var(--ds-border);
+  --border-secondary: var(--ds-separator);
+  --border-tertiary: var(--ds-separator);
+
+  --shadow-sm: var(--ds-shadow-subtle);
+  --shadow-md: var(--ds-shadow-card);
+  --shadow-lg: var(--ds-shadow-floating);
+
+  --card-bg: var(--ds-surface);
+  --card-bg-hover: var(--ds-surface-raised);
+  --panel-bg: var(--ds-canvas-secondary);
+  --input-bg: var(--ds-field-bg);
+  --modal-bg: var(--ds-surface-elevated);
+  --popover-bg: var(--ds-surface-elevated);
+
+  --glass-bg: var(--ds-glass-bg);
+  --glass-border: var(--ds-glass-border);
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--ds-font-sans);
+}
+
+[data-theme='dark'] ::-webkit-scrollbar-thumb {
+  background: var(--ds-border-hover);
+}
+
+[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+  background: var(--ds-text-tertiary);
+}
+
+[data-theme='dark'] .ant-card {
+  background: var(--card-bg);
+  border-color: var(--border-primary);
+}
+
+[data-theme='dark'] .ant-input,
+[data-theme='dark'] .ant-input-affix-wrapper {
+  background: var(--input-bg);
+  border-color: var(--ds-field-border);
+  color: var(--text-primary);
+}
+
+[data-theme='dark'] .ant-input:hover,
+[data-theme='dark'] .ant-input-affix-wrapper:hover {
+  border-color: var(--ds-border-hover);
+}
+
+[data-theme='dark'] .ant-input:focus,
+[data-theme='dark'] .ant-input-affix-wrapper-focused {
+  border-color: var(--ds-border-hover);
+  box-shadow: 0 0 0 2px var(--ds-focus-ring);
+}
+
+[data-theme='dark'] .ant-select .ant-select-selector {
+  background: var(--input-bg);
+  border-color: var(--ds-field-border);
+  color: var(--text-primary);
+}
+
+[data-theme='dark'] .ant-select:hover .ant-select-selector {
+  border-color: var(--ds-border-hover);
+}
+
+[data-theme='dark'] .ant-btn-default {
+  background: var(--ds-pill-bg);
+  border-color: var(--ds-border);
+  color: var(--text-primary);
+}
+
+[data-theme='dark'] .ant-btn-default:not(:disabled):hover {
+  background: var(--ds-pill-active-bg);
+  border-color: var(--ds-border-hover);
+  color: var(--ds-accent-hover);
+}
+
+[data-theme='dark'] .ant-modal-content,
+[data-theme='dark'] .ant-modal-header {
+  background: var(--modal-bg);
+}
+
+[data-theme='dark'] .ant-dropdown-menu {
+  background: var(--popover-bg);
+}
+
+[data-theme='dark'] .ant-tabs-tab {
+  color: var(--text-secondary);
+}
+
+[data-theme='dark'] .ant-tabs-tab-active {
+  color: var(--ds-text-primary);
+}

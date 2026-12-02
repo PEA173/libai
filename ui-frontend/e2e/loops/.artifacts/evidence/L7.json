@@ -1,0 +1,81 @@
+{
+  "id": "L7",
+  "title": "L7 审批闭环：越界写 → 票据 → 卡片 → 批准放行 / 拒绝拦住",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "把档位切到「自动执行」，让它对越界写开票据；界面要拉起审批卡",
+      "ms": 5235
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "批准走真实接口，票据从 pending 里消失；同一次调用复查被放行",
+      "ms": 513
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "审批决策真的落库（app.db.tool_audit_log，session 标记 ai-write-permission）",
+      "ms": 7
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "再开一张票据 → 拒绝 ⇒ 同一次调用复查仍被拦住",
+      "ms": 10300
+    }
+  ],
+  "suspects": [
+    {
+      "file": "backend/app/core/ai_write_permission.py",
+      "line": 870,
+      "why": "decide_write：票据分支与越界判定（本用例打的就是这一处）"
+    },
+    {
+      "file": "backend/app/api/agent.py",
+      "line": 92,
+      "why": "POST /api/agent/authorize：写权限门的 HTTP 入口"
+    },
+    {
+      "file": "ui-frontend/src/components/ai/AIWriteApprovalHost.tsx",
+      "line": 267,
+      "why": "审批卡与待办清单（拉 /agent/write-permission/pending）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [
+    "改动前的档位：workspace_write",
+    "切档后：\"auto\"",
+    "第一次 authorize：HTTP 200 {\"code\":0,\"success\":false,\"allowed\":false,\"message\":\"它要动工作区之外的位置：写入 'C:\\\\lzh-e2e-approval\\\\loops-probe.txt'。确认单 wt-7ffa2dcf4f3c4b7b 已经弹在界面上，点「允许」就继续执行；不点则保持未执行；若这一轮已经结束，允许之后让我重试这一次写入就行。\",\"verdict\":\"pending_approval\",\"ticket_id\":\"wt-7ffa2dcf4f3c4b7b\",\"await_ms\":60000,\"data\":{\"tool\":\"write\",\"gated_too",
+    "第一次 authorize 返回：{\"code\":0,\"success\":false,\"allowed\":false,\"message\":\"它要动工作区之外的位置：写入 'C:\\\\lzh-e2e-approval\\\\loops-probe.txt'。确认单 wt-7ffa2dcf4f3c4b7b 已经弹在界面上，点「允许」就继续执行；不点则保持未执行；若这一轮已经结束，允许之后让我重试这一次写入就行。\",\"verdict\":\"pending_approval\",\"ticket_id\":\"wt-7ffa2dcf4f3c4b7b\",\"await_ms\":60000,\"data\":{\"tool\":\"write\",\"gated_tool\":\"write\",\"source\":",
+    "pending 清单：{\"code\":0,\"success\":true,\"message\":\"\",\"data\":{\"count\":1,\"items\":[{\"ticket_id\":\"wt-7ffa2dcf4f3c4b7b\",\"tool\":\"write\",\"tool_label\":\"write: file_path: C:\\\\lzh-e2e-approval\\\\loops-probe.txt content: T-450 闭环审批测试\",\"summary\":[\"file_path: C:\\\\lzh-e",
+    "审批卡已出现：AI 想修改一个文件 write 目标 新增 C:\\lzh-e2e-approval\\loops-probe.txt 内容前 3 行 T-450 闭环审批测试 风险 会写入工作区之外的路径 · 只对这一次生效，5 分钟内有效 · 以后都允许",
+    "批准后重试 authorize：{\"code\":0,\"success\":true,\"allowed\":true,\"message\":\"已获授权，操作已放行\",\"verdict\":\"approved_retry_allowed\",\"ticket_id\":\"wt-7ffa2dcf4f3c4b7b\",\"await_ms\":0,\"data\":{\"tool\":\"write\",\"gated_tool\":\"write\",\"source\":\"plugin\",\"profile\":\"lzh-assistant\",\"tier\":\"global\",\"action\":\"A",
+    "tool_audit_log 审计行数：3",
+    "第二次开票：{\"code\":0,\"success\":false,\"allowed\":false,\"message\":\"它要动工作区之外的位置：写入 'C:\\\\lzh-e2e-approval\\\\loops-probe.txt'。确认单 wt-e26a1cbb16c6499a 已经弹在界面上，点「允许」就继续执行；不点则保持未执行；若这一轮已经结束，允许之后让我重试这一次写入就行。\",\"verdict\":\"pending_approval\",\"ticket_id\":\"wt-e26a1cbb",
+    "拒绝后重试 authorize：{\"code\":0,\"success\":false,\"allowed\":false,\"message\":\"它要动工作区之外的位置：写入 'C:\\\\lzh-e2e-approval\\\\loops-probe.txt'。确认单 wt-c744767b4dd845e4 已经弹在界面上，点「允许」就继续执行；不点则保持未执行；若这一轮已经结束，允许之后让我重试这一次写入就行。\",\"verdict\":\"pending_approval\",\"ticket_id\":\"wt-c744767b4dd845e4\",\"await_ms\"",
+    "还原档位：workspace_write → HTTP 200"
+  ],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:58055 - \"POST /api/agent/write-permission/tickets/wt-7ffa2dcf4f3c4b7b/approve HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:61730 - \"GET /api/agent/write-permission/pending HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:51755 - \"GET /api/agent/write-permission HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:63994 - \"GET /api/agent/write-permission/pending HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:52141 - \"GET /api/agent/write-permission/pending HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:52141 - \"POST /api/agent/authorize HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:54073 - \"GET /api/agent/write-permission/pending HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:58240 - \"GET /api/agent/write-permission/pending HTTP/1.1\" 200 OK",
+    "backend.log > 2026-11-19 17:43:15 | INFO    | app.core.dsh_bridge | [dsh] 门禁地址注入子进程：http://127.0.0.1:8103/api/agent/authorize（来源 uvicorn --port）",
+    "backend.log > INFO:     127.0.0.1:59567 - \"GET /api/agent/write-permission/pending HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:61626 - \"GET /api/agent/write-permission/pending HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:57786 - \"GET /api/agent/write-permission HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 1,
+    "contentChunks": 0,
+    "gapsMs": []
+  }
+}

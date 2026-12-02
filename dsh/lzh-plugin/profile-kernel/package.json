@@ -1,0 +1,16 @@
+{
+  "name": "dsh-profile-lzh-kernel",
+  "private": true,
+  "dependencies": {
+    "@lzh/lzh-plugin": "file:__REPO__/dsh/lzh-plugin"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-headless",
+        "@lzh/lzh-plugin"
+      ]
+    }
+  }
+}

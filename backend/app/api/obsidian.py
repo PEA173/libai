@@ -1,0 +1,425 @@
+"""
+Obsidian 知识库集成 API
+
+功能：
+- 配置 Obsidian Vault 路径
+- 连接状态检测
+- 导入/同步 Markdown 笔记
+- Vault 文件浏览
+"""
+import os
+import json
+import sys
+import logging
+from pathlib import Path
+from typing import Optional
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from app.core.database import get_db
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/obsidian", tags=["Obsidian"])
+
+
+# ============================================================
+# Obsidian 自动检测（跨平台）
+# ============================================================
+
+def _candidate_obsidian_json_paths() -> list[Path]:
+    """返回各平台 obsidian.json 的候选路径（Obsidian 官方 vault 注册文件）。"""
+    candidates: list[Path] = []
+    system = sys.platform.lower()
+    try:
+        if system.startswith("win"):
+            appdata = os.environ.get("APPDATA", "")
+            if appdata:
+                candidates.append(Path(appdata) / "obsidian" / "obsidian.json")
+        elif system == "darwin":
+            home = Path.home()
+            candidates.append(home / "Library" / "Application Support" / "obsidian" / "obsidian.json")
+        else:  # linux
+            home = Path.home()
+            candidates.append(home / ".config" / "obsidian" / "obsidian.json")
+            # flatpak 变体
+            candidates.append(home / ".var" / "app" / "md.obsidian.Obsidian" / "config" / "obsidian" / "obsidian.json")
+            # snap 变体
+            candidates.append(home / "snap" / "obsidian" / "current" / ".config" / "obsidian" / "obsidian.json")
+    except Exception as e:
+        logger.warning(f"计算 obsidian.json 候选路径失败: {e}")
+    return candidates
+
+
+def _load_obsidian_vaults() -> list[dict]:
+    """读取 obsidian.json 中的 vault 注册表，返回 [{path, name_frame}]。"""
+    for candidate in _candidate_obsidian_json_paths():
+        if not candidate.is_file():
+            continue
+        try:
+            raw = candidate.read_text(encoding="utf-8-sig", errors="replace")
+            data = json.loads(raw)
+        except Exception as e:
+            logger.warning(f"解析 {candidate} 失败: {e}")
+            continue
+
+        vaults_obj = data.get("vaults") if isinstance(data, dict) else None
+        if not isinstance(vaults_obj, dict):
+            continue
+
+        vaults = []
+        for vid, meta in vaults_obj.items():
+            if not isinstance(meta, dict):
+                continue
+            vpath = meta.get("path")
+            if not isinstance(vpath, str) or not vpath.strip():
+                continue
+            # 用 PATH 环境变量对绝对路径做一次无害兜底（不存在也保留，交给调用方过滤）
+            vaults.append({"id": vid, "path": vpath.strip()})
+        if vaults:
+            return vaults
+    return []
+
+
+@router.get("/detect")
+async def detect_obsidian_vaults():
+    """
+    自动检测本机安装的 Obsidian Vault（不依赖用户手动输入路径）。
+
+    读取 Obsidian 官方 vault 注册文件 obsidian.json：
+      - Windows: %APPDATA%\\obsidian\\obsidian.json
+      - macOS:   ~/Library/Application Support/obsidian/obsidian.json
+      - Linux:   ~/.config/obsidian/obsidian.json（含 flatpak/snap 变体）
+    返回每个注册路径的目录存在性（exists）、是否为合法 Vault（目录含 .obsidian）等信息。
+    若当前已配置的 Vault 出现在检测结果中，标记 is_current=true。
+    """
+    # 读取当前已配置的 vault 路径
+    configured_path = ""
+    async for db in get_db():
+        try:
+            cursor = await db.execute(
+                "SELECT value FROM settings WHERE key = 'obsidian_vault_path'"
+            )
+            row = await cursor.fetchone()
+            configured_path = (row["value"] if row else "") or ""
+        except Exception as e:
+            logger.warning(f"读取已配置 Vault 失败: {e}")
+        break
+
+    candidates = _candidate_obsidian_json_paths()
+    config_file = next((str(p) for p in candidates if p.is_file()), "")
+    raw_vaults = _load_obsidian_vaults()
+
+    vaults = []
+    for v in raw_vaults:
+        vpath = v["path"]
+        exists = os.path.isdir(vpath)
+        real = os.path.realpath(vpath)
+        real_configured = os.path.realpath(configured_path) if configured_path else ""
+        try:
+            is_vault = exists and os.path.isdir(os.path.join(vpath, ".obsidian"))
+        except Exception:
+            is_vault = False
+        vaults.append({
+            "id": v["id"],
+            "path": vpath,
+            "exists": exists,
+            "is_vault": is_vault,
+            "name": os.path.basename(os.path.normpath(vpath)) or vpath,
+            "mtime": os.path.getmtime(vpath) if exists else None,
+            "is_current": bool(real_configured) and real == real_configured,
+        })
+
+    # 排序：当前配置 > 存在的合法 Vault > 仅存在的路径 > 失效路径
+    def sort_key(item: dict):
+        return (
+            0 if item["is_current"] else
+            1 if item["is_vault"] else
+            2 if item["exists"] else 3,
+            item["name"].lower(),
+        )
+    vaults.sort(key=sort_key)
+
+    return {
+        "success": True,
+        "data": {
+            "found": len(vaults) > 0,
+            "obsidian_installed": bool(config_file),
+            "config_file": config_file,
+            "platform": sys.platform,
+            "vaults": vaults,
+        },
+    }
+
+
+# ============================================================
+# Pydantic 模型
+# ============================================================
+
+class VaultConfig(BaseModel):
+    vault_path: str
+    vault_name: str = ""
+
+
+class SyncResult(BaseModel):
+    imported: int = 0
+    updated: int = 0
+    skipped: int = 0
+    errors: list[str] = []
+
+
+# ============================================================
+# Vault 配置
+# ============================================================
+
+@router.get("/vault/config")
+async def get_vault_config():
+    """获取 Obsidian Vault 配置"""
+    async for db in get_db():
+        try:
+            cursor = await db.execute(
+                "SELECT value FROM settings WHERE key = 'obsidian_vault_path'"
+            )
+            row = await cursor.fetchone()
+            vault_path = row["value"] if row else ""
+
+            cursor = await db.execute(
+                "SELECT value FROM settings WHERE key = 'obsidian_vault_name'"
+            )
+            row = await cursor.fetchone()
+            vault_name = row["value"] if row else ""
+
+            # 检测连接状态
+            connected = False
+            file_count = 0
+            if vault_path and os.path.isdir(vault_path):
+                connected = True
+                try:
+                    file_count = len(list(Path(vault_path).rglob("*.md")))
+                except Exception as exc:
+                    logger.debug("[obsidian] Suppressed: %s", exc)
+
+            return {
+                "success": True,
+                "data": {
+                    "vault_path": vault_path,
+                    "vault_name": vault_name,
+                    "connected": connected,
+                    "file_count": file_count,
+                },
+            }
+        except Exception as e:
+            logger.error(f"获取 Vault 配置失败: {e}")
+            return {"success": False, "msg": str(e)}
+        break
+    return {"success": False, "msg": "数据库连接失败"}
+
+
+@router.post("/vault/config")
+async def save_vault_config(config: VaultConfig):
+    """保存 Obsidian Vault 配置"""
+    vault_path = os.path.abspath(os.path.expanduser(config.vault_path))
+
+    # 验证路径
+    if not os.path.isdir(vault_path):
+        raise HTTPException(status_code=400, detail="Vault 路径不存在或不是有效目录")
+
+    # 检查是否为 Obsidian Vault（至少包含 .obsidian 目录）
+    obsidian_dir = os.path.join(vault_path, ".obsidian")
+    if not os.path.isdir(obsidian_dir):
+        # 不强制要求，但给出警告
+        logger.warning(f"路径 {vault_path} 不包含 .obsidian 目录，可能不是有效的 Obsidian Vault")
+
+    vault_name = config.vault_name or os.path.basename(vault_path)
+
+    async for db in get_db():
+        try:
+            # 保存路径
+            await db.execute(
+                """INSERT INTO settings (key, value, category) VALUES ('obsidian_vault_path', ?, 'obsidian')
+                   ON CONFLICT(key) DO UPDATE SET value = ?, updated_at = CURRENT_TIMESTAMP""",
+                (vault_path, vault_path),
+            )
+            # 保存名称
+            await db.execute(
+                """INSERT INTO settings (key, value, category) VALUES ('obsidian_vault_name', ?, 'obsidian')
+                   ON CONFLICT(key) DO UPDATE SET value = ?, updated_at = CURRENT_TIMESTAMP""",
+                (vault_name, vault_name),
+            )
+            await db.commit()
+            logger.info(f"Obsidian Vault 配置已保存: {vault_path}")
+
+            return {
+                "success": True,
+                "data": {
+                    "vault_path": vault_path,
+                    "vault_name": vault_name,
+                    "connected": True,
+                },
+            }
+        except Exception as e:
+            logger.error(f"保存 Vault 配置失败: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+        break
+    raise HTTPException(status_code=500, detail="数据库连接失败")
+
+
+@router.delete("/vault/config")
+async def disconnect_vault():
+    """断开 Obsidian Vault 连接"""
+    async for db in get_db():
+        try:
+            await db.execute("DELETE FROM settings WHERE key LIKE 'obsidian_vault_%'")
+            await db.commit()
+            return {"success": True, "msg": "Vault 已断开连接"}
+        except Exception as e:
+            logger.error(f"断开 Vault 失败: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+        break
+    raise HTTPException(status_code=500, detail="数据库连接失败")
+
+
+# ============================================================
+# Vault 文件浏览
+# ============================================================
+
+@router.get("/vault/files")
+async def list_vault_files(path: str = ""):
+    """列出 Vault 中的 Markdown 文件"""
+    async for db in get_db():
+        try:
+            cursor = await db.execute(
+                "SELECT value FROM settings WHERE key = 'obsidian_vault_path'"
+            )
+            row = await cursor.fetchone()
+            vault_path = row["value"] if row else ""
+
+            if not vault_path:
+                raise HTTPException(status_code=400, detail="Vault 未配置")
+
+            target_path = os.path.join(vault_path, path) if path else vault_path
+            if not os.path.isdir(target_path):
+                raise HTTPException(status_code=400, detail="路径无效")
+
+            files = []
+            for entry in sorted(os.scandir(target_path), key=lambda e: e.name):
+                if entry.name.startswith("."):
+                    continue
+                files.append({
+                    "name": entry.name,
+                    "path": os.path.relpath(entry.path, vault_path).replace("\\", "/"),
+                    "is_dir": entry.is_dir(),
+                    "size": entry.stat().st_size if entry.is_file() else 0,
+                })
+
+            return {"success": True, "data": {"files": files, "current_path": path}}
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"列出 Vault 文件失败: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+        break
+    raise HTTPException(status_code=500, detail="数据库连接失败")
+
+
+@router.get("/vault/file")
+async def get_vault_file(path: str):
+    """读取 Vault 中的 Markdown 文件内容"""
+    async for db in get_db():
+        try:
+            cursor = await db.execute(
+                "SELECT value FROM settings WHERE key = 'obsidian_vault_path'"
+            )
+            row = await cursor.fetchone()
+            vault_path = row["value"] if row else ""
+
+            if not vault_path:
+                raise HTTPException(status_code=400, detail="Vault 未配置")
+
+            file_path = os.path.join(vault_path, path)
+            # 路径遍历保护
+            real_path = os.path.realpath(file_path)
+            real_vault = os.path.realpath(vault_path)
+            if not real_path.startswith(real_vault):
+                raise HTTPException(status_code=403, detail="路径遍历攻击")
+
+            if not os.path.isfile(file_path):
+                raise HTTPException(status_code=404, detail="文件不存在")
+
+            with open(file_path, "r", encoding="utf-8") as f:
+                content = f.read()
+
+            return {"success": True, "data": {"path": path, "content": content}}
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"读取 Vault 文件失败: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+        break
+    raise HTTPException(status_code=500, detail="数据库连接失败")
+
+
+# ============================================================
+# 同步操作
+# ============================================================
+
+@router.post("/sync/import")
+async def import_from_vault(path: str = ""):
+    """素材库功能已移除，导入接口不可用"""
+    raise HTTPException(
+        status_code=501,
+        detail="素材库功能已永久移除，Obsidian 笔记导入功能当前不可用"
+    )
+
+
+@router.post("/sync/export")
+async def export_to_vault(novel_id: str, path: str = ""):
+    """导出小说内容到 Obsidian Vault"""
+    async for db in get_db():
+        try:
+            cursor = await db.execute(
+                "SELECT value FROM settings WHERE key = 'obsidian_vault_path'"
+            )
+            row = await cursor.fetchone()
+            vault_path = row["value"] if row else ""
+
+            if not vault_path:
+                raise HTTPException(status_code=400, detail="Vault 未配置")
+
+            # 获取小说信息
+            cursor = await db.execute("SELECT title FROM novels WHERE id = ?", (novel_id,))
+            novel_row = await cursor.fetchone()
+            if not novel_row:
+                raise HTTPException(status_code=404, detail="小说不存在")
+
+            novel_title = novel_row["title"]
+            export_dir = os.path.join(vault_path, path, novel_title) if path else os.path.join(vault_path, novel_title)
+            os.makedirs(export_dir, exist_ok=True)
+
+            # 导出章节
+            cursor = await db.execute(
+                "SELECT title, content FROM chapters WHERE novel_id = ? ORDER BY chapter_number",
+                (novel_id,),
+            )
+            chapters = await cursor.fetchall()
+
+            result = SyncResult()
+            for ch in chapters:
+                try:
+                    filename = f"{ch['title']}.md" if ch["title"] else f"chapter_{ch['chapter_number']}.md"
+                    filepath = os.path.join(export_dir, filename)
+                    with open(filepath, "w", encoding="utf-8") as f:
+                        f.write(f"# {ch['title']}\n\n{ch['content']}")
+                    result.imported += 1
+                except Exception as e:
+                    result.errors.append(f"{ch['title']}: {str(e)}")
+                    result.skipped += 1
+
+            return {"success": True, "data": result.model_dump()}
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"导出到 Vault 失败: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+        break
+    raise HTTPException(status_code=500, detail="数据库连接失败")

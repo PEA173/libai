@@ -1,0 +1,55 @@
+{
+  "id": "P-11",
+  "order": 110,
+  "task": "T-434",
+  "title": "headless 常驻请求体：每轮 env 覆盖 + 每轮 model 覆盖（切作品/切联网/换同供应商模型不再重建进程）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "P-10 的 --resident 让一个挂载好的进程服务多轮，但请求体只有 {task, sessionId, op}：于是任何'挂载时读一次'的东西（插件在 apply 里读 LZH_NOVEL_ID / LZH_WEB_OFF，runner 在 runResident 里读一次 defaultModel.currentSelection()）都只能靠重建进程来改变。本补丁给请求体加两个字段：env（{名: 字符串|null}，null=删除；每轮开跑前写进 process.env）与 model（{provider, model, reasoningEffort?}，写进该 Agent 的可变模型选择，下一次 prompt 组装时读取）。一次性路径与 P-10 的常驻协议其余部分逐字节不变，旧请求（不带这两个字段）行为也不变。",
+  "files": [
+    "packages/bundle/headless/src/index.ts",
+    "packages/bundle/headless/lib/index.js"
+  ],
+  "beforeSha256": {
+    "packages/bundle/headless/src/index.ts": "3071a6ff33901c2a51785ad7c94519b2ba949a2cf97d54a0aa4c06de7920deec",
+    "packages/bundle/headless/lib/index.js": "29c40c59779c592c4828d49c7d877829fd83b9ebf9aac5084f70ba2fbe43de94"
+  },
+  "afterSha256": {
+    "packages/bundle/headless/src/index.ts": "118783688c77aafac0f9047782c5b00befce49fd33adde54d3900e15872bb058",
+    "packages/bundle/headless/lib/index.js": "13a6916a1f92db6a80b5ac02a9b0ead4a9af7adeac298eb883f41ee1fd269f10"
+  },
+  "derived": [
+    {
+      "path": "packages/bundle/headless/lib/index.js",
+      "why": "运行时执行的是 bundler 产物；与源码同步写字面量（P-07/P-09/P-10 同法），不重建（本机没有可用的 packages/** 全套构建链，重建会引入不可复核的差异）"
+    }
+  ],
+  "rebuild": [],
+  "postchecks": [
+    {
+      "type": "node-check",
+      "path": "packages/bundle/headless/lib/index.js",
+      "timeoutSec": 60
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/src/index.ts",
+      "text": "residentEnvOverlay",
+      "minCount": 2
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/headless/lib/index.js",
+      "text": "applyResidentEnv",
+      "minCount": 2
+    }
+  ],
+  "notes": [
+    "env 覆盖的语义与 _build_env 同一条纪律：字符串=设、null=删。内核不复原上一轮的值 —— 调用方每轮都把整份上下文发全（bridge 的 _resident_turn_context 就是这么做的），这样'这轮没绑作品'不会被上次的残留值伪装成'绑的是上一本'。",
+    "model 覆盖只写 selection.current，不做任何进程级副作用；installModelSelection 的 system-prompt/assemble 会在下一次组装时读它，并自动追加一条 model-switch 通知（内核既有行为，未改）。",
+    "每轮 model 选的 provider 必须已经在挂载时注册的路由里 —— 受管路由段（dsh_profile.render_managed_block）只登记一家供应商。跨供应商换模型仍然要重建一次进程，理由写进 docs/T-434-常驻去重建.md。",
+    "常驻驱动里每个 Agent 一份可变选择（WeakMap<Agent, ModelSelectionRef>），create/resume 时各建一份并交给 setup；请求带来的 model 只改自己那份，不会串到别的会话。"
+  ]
+}

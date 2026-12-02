@@ -1,0 +1,111 @@
+{
+  "id": "L1",
+  "title": "L1 对话闭环：流式到达 → 接口 → 落库 → 刷新回读",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "全局面板输入并发送，统计助手正文的生长次数与间隔",
+      "ms": 26500
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "确认 POST /api/ai/chat/stream 真的发出且载荷合规，线程落库接口返回 2xx",
+      "ms": 13
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "直接查 app.db.chat_messages：用户那句与助手那句都在",
+      "ms": 14
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新页面后重新打开面板，本次那句话仍可见",
+      "ms": 5420
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/api/ai.ts",
+      "line": 1159,
+      "why": "aiChatStream 的 fetch 端点与 SSE 解析（分片是否真的一片片进 UI）"
+    },
+    {
+      "file": "ui-frontend/src/components/GlobalAIAssistant.tsx",
+      "line": 6384,
+      "why": "助手消息行渲染（正文是否逐片更新）"
+    },
+    {
+      "file": "ui-frontend/src/api/chatThreads.ts",
+      "line": 1,
+      "why": "对话线程落库客户端（消息是否写进 chat_messages）"
+    },
+    {
+      "file": "backend/app/api/chat_threads.py",
+      "line": 0,
+      "why": "线程与消息的后端落库实现（chat_threads / chat_messages）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [
+    "正文生长 36 次，间隔 170/3349/162/222/135/196/173/195/187/179/175/196/218/152/170/177/191/184/174/201/174/192/173/211/110/250/216/148/204/242/105/206/166/193/172/187/192/809ms",
+    "界面发出的对话请求：http://127.0.0.1:5303/api/ai/chat/stream",
+    "落库接口调用：/api/chat/threads/resume?scope=global&limit=200&create=false → 200，/api/chat/threads → 200，/api/chat/threads/1/messages → 200，/api/chat/threads/1/messages → 200",
+    "助手消息落库：id=2"
+  ],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:60199 - \"GET /api/chat/threads/resume?scope=global&limit=200&create=false HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:62488 - \"GET /api/chat/threads/resume?scope=global&limit=200&create=false HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:56507 - \"POST /api/chat/threads/1/messages HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:50542 - \"POST /api/chat/threads/1/messages HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:51016 - \"POST /api/chat/threads HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:50422 - \"GET /api/chat/threads/resume?scope=global&limit=200&create=false HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 2,
+    "contentChunks": 36,
+    "gapsMs": [
+      182,
+      184,
+      181,
+      189,
+      186,
+      185,
+      186,
+      186,
+      182,
+      182,
+      181,
+      182,
+      187,
+      180,
+      181,
+      187,
+      180,
+      184,
+      188,
+      182,
+      185,
+      182,
+      187,
+      182,
+      192,
+      189,
+      185,
+      185,
+      183,
+      180,
+      193,
+      180,
+      191,
+      182,
+      184,
+      182,
+      190
+    ]
+  }
+}

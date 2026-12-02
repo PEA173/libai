@@ -1,0 +1,67 @@
+{
+  "id": "P-01",
+  "order": 10,
+  "task": "T-140",
+  "title": "会话标题系统提示词中性化（去掉 AI 编程助手定位）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "base 层 session-title 插件在自动起标题时把系统提示词写成 'AI coding-assistant session'；梨最好食是小说创作软件，这行 sentinel 文案会被模型当成本产品定位。改源码，不用 DOM/文本事后遮掩。",
+  "files": [
+    "packages/session/session-title-first-prompt-llm/src/index.ts"
+  ],
+  "beforeSha256": {
+    "packages/session/session-title-first-prompt-llm/src/index.ts": "84e8a35f6e4036dca1ce3d5ad2b2192109dafa2ec78f7841dc70c7cc3cf7e925"
+  },
+  "derived": [
+    {
+      "path": "packages/session/session-title-first-prompt-llm/lib/index.js",
+      "why": "host 运行时执行的是 bundler 产物；由单包 host 构建再生，实测与本机逐字节可复现"
+    },
+    {
+      "path": "packages/session/session-title-first-prompt-llm/lib/types/index.js",
+      "why": "tsc 产出的中间层（bundler 的输入），同一次构建会重写"
+    }
+  ],
+  "rebuild": [
+    {
+      "cmd": "node node_modules/typescript/bin/tsc -b packages/session/session-title-first-prompt-llm/tsconfig.json --force",
+      "cwd": ".",
+      "env": {},
+      "timeoutSec": 600
+    },
+    {
+      "cmd": "node node_modules/tsdown/dist/run.mjs --config {patches}/tsdown.host-one.mjs",
+      "cwd": ".",
+      "env": {
+        "LZH_BUILD_PKG": "{root}/packages/session/session-title-first-prompt-llm"
+      },
+      "timeoutSec": 300
+    }
+  ],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/session/session-title-first-prompt-llm/lib/index.js",
+      "text": "梨最好食"
+    },
+    {
+      "type": "file-absent",
+      "path": "packages/session/session-title-first-prompt-llm/lib/index.js",
+      "text": "AI coding-assistant"
+    },
+    {
+      "type": "file-absent",
+      "path": "packages/session/session-title-first-prompt-llm/src/index.ts",
+      "text": "AI coding-assistant"
+    }
+  ],
+  "impact": {
+    "scope": "host 侧、base bundle 的 session-title-first-prompt-llm 插件；每次自动起会话标题会发一次 LLM 请求",
+    "userVisible": "不再出现在会话标题请求里的 AI 编程助手定位；标题语言/长度策略不变",
+    "risk": "上游 tests/provider.spec.ts:58 仍断言旧串（我们不改上游测试；跑上游 vitest 会红，闸门不含它）"
+  },
+  "invalidation": "上游若改这行提示词或改 systemPrompt 组装：--check 会在 src/index.ts 报 hunk 上下文冲突；--status 的上游指纹漂移也会点名该文件。届时按新上游重生成 hunk，不要手改 lib。",
+  "revert": "逆序逆向打源码 hunk（逐文件核对 sha256）+ 用 .snapshots 快照按字节还原派生件"
+}

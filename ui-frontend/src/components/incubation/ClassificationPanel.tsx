@@ -1,0 +1,716 @@
+/**
+ * ClassificationPanel - 分类与标签（作品孵化中心选题入口）
+ *
+ * 六项核心信息类之①：频道单选（男频/女频）→ 分类单选（男频 19 / 女频 18）→
+ * 核心流派多选（100+ 词库）→ 关键标签多选（80+ 词库，推荐 3-5 个）。
+ *
+ * 所有变更实时写入作品蓝图（channel/category/core_genres/key_tags/genre），
+ * genre 自动生成「频道-分类」组合串，兼容书架等下游模块展示。
+ */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { App, Radio, Select, Tag, Tooltip, Alert, Button, Modal, Spin, Input, Space, Segmented } from 'antd';
+import { TagsOutlined, LockOutlined, RobotOutlined, ReloadOutlined, CheckOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import type { IncubationProject, ProjectBlueprint } from '@/types/incubation';
+import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
+import { generateStageStrict } from '@/api/incubate';
+import { buildIncubateContext } from '@/utils/incubationContext';
+import {
+  generateCombinations,
+  type ThesisCombination,
+  type ThesisMode,
+} from '@/utils/thesisEngine';
+import { fetchMarketHeat } from '@/api/thesis';
+import {
+  CREATION_CHANNELS,
+  CORE_GENRES,
+  KEY_TAGS,
+  SHORT_STORY_TAGS,
+  channelName,
+  categoriesOfChannel,
+  type ChannelKey,
+} from '@/constants/creationLexicon';
+
+interface ClassificationPanelProps {
+  project: IncubationProject;
+  isDark: boolean;
+  autoSave: ReturnType<typeof useAutoSaveIncubation>;
+}
+
+const inputStyle = {
+  width: '100%',
+  borderRadius: 8,
+  background: 'var(--ds-surface)',
+  borderColor: 'var(--ds-border)',
+};
+
+function parseTagList(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  if (typeof raw !== 'string') return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(/[、，,;/|\n]+/)
+        .map((s) => s.replace(/^[-•·\d.\s]+/, '').trim())
+        .filter((s) => s.length > 0 && s.length <= 20),
+    ),
+  );
+}
+
+export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
+  project,
+  isDark: _isDark,
+  autoSave,
+}) => {
+  const { message } = App.useApp();
+  const bp = project.blueprint;
+  const channel = bp.channel as ChannelKey | '';
+
+  const [recOpen, setRecOpen] = useState(false);
+  const [recTab, setRecTab] = useState<'ai' | 'explore'>('ai');
+  const [recLoading, setRecLoading] = useState(false);
+  const [recHint, setRecHint] = useState('');
+  const [recGenres, setRecGenres] = useState<string[]>([]);
+  const [recTags, setRecTags] = useState<string[]>([]);
+  const [pickedGenres, setPickedGenres] = useState<string[]>([]);
+  const [pickedTags, setPickedTags] = useState<string[]>([]);
+  const [exploreMode, setExploreMode] = useState<ThesisMode>('associated');
+  const [exploreCombos, setExploreCombos] = useState<ThesisCombination[]>([]);
+  const [selectedComboId, setSelectedComboId] = useState<string>('');
+  const [marketHeat, setMarketHeat] = useState<Record<string, number>>({});
+  const [marketSampleCount, setMarketSampleCount] = useState(0);
+  const marketLoadedRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+
+  const ensureMarketHeat = useCallback(async () => {
+    if (marketLoadedRef.current) return;
+    marketLoadedRef.current = true;
+    try {
+      const data = await fetchMarketHeat();
+      if (data && Array.isArray(data.hot_tags)) {
+        const heatMap: Record<string, number> = {};
+        data.hot_tags.forEach((t) => {
+          if (t && typeof t.name === 'string') heatMap[t.name] = t.heat;
+        });
+        setMarketHeat(heatMap);
+        setMarketSampleCount(Number(data.sample_count) || 0);
+      }
+    } catch (err) {
+      console.warn('市场特征关联库加载失败（降级静态权重）:', err);
+    }
+  }, []);
+
+  const rollExploreCombos = useCallback(
+    (nextMode?: ThesisMode) => {
+      const targetMode = nextMode ?? exploreMode;
+      const combos = generateCombinations(
+        {
+          mode: targetMode,
+          channel,
+          category: bp.category,
+          lockedGenres: bp.core_genres,
+          lockedTags: bp.key_tags,
+          genreCount: 3,
+          tagCount: 4,
+          marketHeat,
+          sampleCount: marketSampleCount,
+        },
+        3,
+      );
+      setExploreCombos(combos);
+      if (combos.length > 0) {
+        setSelectedComboId(combos[0].id);
+        setPickedGenres(combos[0].genres);
+        setPickedTags(combos[0].tags);
+      } else {
+        setSelectedComboId('');
+        setPickedGenres([]);
+        setPickedTags([]);
+      }
+    },
+    [exploreMode, channel, bp.category, bp.core_genres, bp.key_tags, marketHeat, marketSampleCount],
+  );
+
+  const cancelPendingRecommend = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  };
+
+  useEffect(() => () => cancelPendingRecommend(), []);
+
+  /** 保存分类与标签（story_length/word_count_tier/channel/category/core_genres/key_tags/genre 联动落库） */
+  const storyLength = bp.story_length === 'short' ? 'short' : 'long';
+  const wordTier = bp.word_count_tier || '1w_3w';
+  const savePatch = (patch: Partial<ProjectBlueprint>) => {
+    const next: Partial<ProjectBlueprint> = { ...patch };
+    const len = next.story_length ?? storyLength;
+    const ch = (next.channel ?? channel) as ChannelKey | '';
+    const cat = next.category !== undefined ? next.category : bp.category;
+    next.genre = ch && cat ? (len === 'short' ? `短篇-${cat}` : `${channelName(ch)}-${cat}`) : '';
+    autoSave.schedule({ blueprint: next as ProjectBlueprint });
+  };
+
+  const handleChannelChange = (value: ChannelKey) => {
+    savePatch({ channel: value, category: '' });
+  };
+
+  const closeRecModal = () => {
+    cancelPendingRecommend();
+    reqSeqRef.current += 1;
+    setRecLoading(false);
+    setRecOpen(false);
+  };
+
+  const fetchRecommendations = async (extraHint?: string, avoidPrevious = false) => {
+    cancelPendingRecommend();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
+
+    setRecTab('ai');
+    setRecOpen(true);
+    setRecLoading(true);
+    try {
+      const ctx = buildIncubateContext(project, 'category');
+      const hintText = (extraHint ?? recHint).trim();
+      const extraNotes: string[] = [];
+      if (hintText) {
+        extraNotes.push(`作者偏好补充：${hintText}`);
+      }
+      if (avoidPrevious && (recGenres.length > 0 || recTags.length > 0)) {
+        extraNotes.push(
+          `请换一批不同角度的组合，尽量避开上一批已推荐项（流派：${recGenres.join('、') || '无'}；标签：${recTags.join('、') || '无'}）`,
+        );
+      }
+      const payload = extraNotes.length > 0
+        ? {
+            ...ctx,
+            sources_text: [ctx.sources_text, ...extraNotes].filter(Boolean).join('\n\n'),
+          }
+        : ctx;
+
+      const res = await generateStageStrict('category', payload, undefined, controller.signal);
+      if (seq !== reqSeqRef.current) return;
+
+      const fields = (res?.fields ?? {}) as Record<string, unknown>;
+      const genres = parseTagList(
+        fields.genres ?? fields.core_genres ?? fields.coreGenres ?? fields['核心流派'],
+      );
+      const tags = parseTagList(
+        fields.tags ?? fields.key_tags ?? fields.keyTags ?? fields['关键标签'],
+      );
+
+      if (genres.length === 0 && tags.length === 0) {
+        message.warning('暂时未能解析出推荐标签，请点击「换一批推荐」重试');
+      }
+      setRecGenres(genres);
+      setRecTags(tags);
+      setPickedGenres(genres);
+      setPickedTags(tags);
+    } catch (err) {
+      if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+      console.error('AI 推荐流派与标签失败:', err);
+      message.error('推荐暂时不可用，请稍后再试');
+    } finally {
+      if (seq === reqSeqRef.current) {
+        setRecLoading(false);
+      }
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
+  };
+
+  const applyRecommendations = (mode: 'replace' | 'append') => {
+    if (pickedGenres.length === 0 && pickedTags.length === 0) {
+      message.warning('请至少勾选 1 个流派或标签');
+      return;
+    }
+    const nextGenres =
+      mode === 'append'
+        ? Array.from(new Set([...(bp.core_genres ?? []), ...pickedGenres]))
+        : pickedGenres;
+    const nextTags =
+      mode === 'append'
+        ? Array.from(new Set([...(bp.key_tags ?? []), ...pickedTags]))
+        : pickedTags;
+    savePatch({
+      core_genres: nextGenres,
+      key_tags: nextTags,
+    });
+    message.success(mode === 'append' ? '已追加选中流派与标签' : '已写入推荐流派与标签');
+    setRecOpen(false);
+  };
+
+  const selectedGenreOptions = CORE_GENRES.filter(
+    (g) => !channel || g.channels.includes(channel)
+  ).map((g) => ({ label: g.name, value: g.name }));
+  const selectedTagOptions = (() => {
+    const base = KEY_TAGS.filter((t) => !channel || t.channels.includes(channel)).map(
+      (t) => ({ label: t.name, value: t.name }),
+    );
+    if (storyLength !== 'short') return base;
+    const seen = new Set<string>();
+    const merged: Array<{ label: string; value: string }> = [];
+    for (const name of SHORT_STORY_TAGS) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        merged.push({ label: name, value: name });
+      }
+    }
+    for (const item of base) {
+      if (!seen.has(item.value)) {
+        seen.add(item.value);
+        merged.push(item);
+      }
+    }
+    return merged;
+  })();
+
+  return (
+    <section
+      style={{
+        borderRadius: 12,
+        border: '1px solid var(--ds-border)',
+        background: 'var(--ds-surface)',
+        padding: '14px 16px 16px',
+      }}
+      aria-label="分类与标签（选题入口）"
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <TagsOutlined style={{ color: 'var(--ds-primary)' }} />
+        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--ds-text-primary)' }}>
+          分类与标签
+        </span>
+        <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+          选题入口
+        </span>
+        {bp.thesis_source && (
+          <Tooltip title={`本方案来源：${bp.thesis_source}`}>
+            <Tag icon={<LockOutlined />} color="purple" style={{ margin: 0 }}>
+              {bp.thesis_source}
+            </Tag>
+          </Tooltip>
+        )}
+        <span style={{ marginLeft: 'auto', flexShrink: 0 }}>
+          <Button
+            size="small"
+            icon={<RobotOutlined />}
+            loading={recLoading}
+            onClick={() => void fetchRecommendations()}
+          >
+            AI 推荐流派与标签
+          </Button>
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* 篇幅 + 字数档位 + 频道 + 分类：直接可编辑，自动同步顶栏定位与百书熔炉 */}
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>篇幅（单选）</span>
+            <Radio.Group
+              value={storyLength}
+              onChange={(e) => {
+                const nextLen = e.target.value as 'long' | 'short';
+                savePatch({
+                  story_length: nextLen,
+                  word_count_tier: nextLen === 'short' ? wordTier : undefined,
+                  category: '',
+                });
+              }}
+              options={[
+                { label: '长篇', value: 'long' },
+                { label: '短篇', value: 'short' },
+              ]}
+              optionType="button"
+              buttonStyle="solid"
+              size="small"
+            />
+          </div>
+          {storyLength === 'short' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>字数档位</span>
+              <Radio.Group
+                value={wordTier}
+                onChange={(e) => savePatch({ story_length: 'short', word_count_tier: e.target.value })}
+                options={[
+                  { label: '1万字内', value: 'under_1w' },
+                  { label: '1~3万字', value: '1w_3w' },
+                  { label: '3~8万字', value: '3w_8w' },
+                ]}
+                optionType="button"
+                buttonStyle="solid"
+                size="small"
+              />
+            </div>
+          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
+            <Radio.Group
+              value={channel}
+              onChange={(e) => handleChannelChange(e.target.value as ChannelKey)}
+              options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
+              optionType="button"
+              buttonStyle="solid"
+              size="small"
+            />
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 220, flex: 1 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+              {storyLength === 'short' ? '短篇题材' : '分类'}（单选
+              {channel ? ` · ${channelName(channel)} ${categoriesOfChannel(channel, storyLength).length} 类` : ''}）
+            </span>
+            <Select
+              size="small"
+              style={inputStyle}
+              placeholder={channel ? (storyLength === 'short' ? '选择短篇题材' : '选择分类（影响流派/标签候选池）') : '请先选择频道'}
+              value={bp.category || undefined}
+              disabled={!channel}
+              showSearch
+              optionFilterProp="label"
+              onChange={(v) => savePatch({ category: v || '' })}
+              options={categoriesOfChannel(channel, storyLength).map((c) => ({ label: c, value: c }))}
+              allowClear
+            />
+          </div>
+        </div>
+
+        {/* 核心流派（多选） */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+            核心流派（多选 · {selectedGenreOptions.length} 可选{channel ? ` · 已按${channelName(channel)}过滤` : ''}）
+          </span>
+          <Select
+            mode="multiple"
+            size="small"
+            style={inputStyle}
+            placeholder="选择创作套路流派，如：系统流、苟道流"
+            value={bp.core_genres}
+            onChange={(v: string[]) => savePatch({ core_genres: v })}
+            options={selectedGenreOptions}
+            showSearch
+            optionFilterProp="label"
+            maxTagCount={6}
+          />
+        </div>
+
+        {/* 关键标签（多选） */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+            关键标签（多选 · 推荐 3-5 个 · {selectedTagOptions.length} 可选）
+          </span>
+          <Select
+            mode="multiple"
+            size="small"
+            style={inputStyle}
+            placeholder="选择题材/设定元素标签，如：金手指、扮猪吃虎"
+            value={bp.key_tags}
+            onChange={(v: string[]) => savePatch({ key_tags: v })}
+            options={selectedTagOptions}
+            showSearch
+            optionFilterProp="label"
+            maxTagCount={8}
+          />
+        </div>
+
+        {/* 当前方案摘要 */}
+        {(bp.category || bp.core_genres.length > 0 || bp.key_tags.length > 0) && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>当前方案：</span>
+            {bp.genre && <Tag color="geekblue">{bp.genre}</Tag>}
+            {bp.core_genres.map((g) => (
+              <Tag key={`g_${g}`} color="blue">
+                {g}
+              </Tag>
+            ))}
+            {bp.key_tags.map((t) => (
+              <Tag key={`t_${t}`} color="cyan">
+                {t}
+              </Tag>
+            ))}
+          </div>
+        )}
+
+        {!bp.channel && (
+          <Alert
+            type="info"
+            showIcon
+            description="先选择频道与分类，AI 推荐与百书熔炉会据此匹配更贴合赛道的组合方案。"
+            style={{ borderRadius: 8, padding: '6px 12px', fontSize: 12 }}
+          />
+        )}
+      </div>
+
+      {/* 统一推荐弹窗：AI 智能推荐 + 榜单随机碰撞（0 token 秒出） */}
+      <Modal
+        title={
+          <Space size={8}>
+            <RobotOutlined style={{ color: 'var(--ds-primary)' }} />
+            <span>AI 推荐流派与标签</span>
+            {bp.genre && <Tag color="geekblue" style={{ margin: 0, fontWeight: 400 }}>{bp.genre}</Tag>}
+          </Space>
+        }
+        open={recOpen}
+        onCancel={closeRecModal}
+        width={560}
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {recTab === 'ai' ? (
+              <Button
+                icon={<ReloadOutlined />}
+                loading={recLoading}
+                onClick={() => void fetchRecommendations(undefined, true)}
+              >
+                换一批推荐
+              </Button>
+            ) : (
+              <Button
+                icon={<ThunderboltOutlined />}
+                onClick={() => rollExploreCombos()}
+              >
+                换一批组合
+              </Button>
+            )}
+            <Space size={8}>
+              <Button onClick={closeRecModal}>取消</Button>
+              {(bp.core_genres.length > 0 || bp.key_tags.length > 0) && (
+                <Button
+                  disabled={(recTab === 'ai' && recLoading) || (pickedGenres.length === 0 && pickedTags.length === 0)}
+                  onClick={() => applyRecommendations('append')}
+                >
+                  追加写入
+                </Button>
+              )}
+              <Button
+                type="primary"
+                icon={<CheckOutlined />}
+                disabled={(recTab === 'ai' && recLoading) || (pickedGenres.length === 0 && pickedTags.length === 0)}
+                onClick={() => applyRecommendations('replace')}
+              >
+                采纳写入
+              </Button>
+            </Space>
+          </div>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <Segmented
+            block
+            size="small"
+            value={recTab}
+            onChange={(val) => {
+              const next = val as 'ai' | 'explore';
+              setRecTab(next);
+              if (next === 'explore') {
+                void ensureMarketHeat();
+                if (exploreCombos.length === 0) {
+                  rollExploreCombos();
+                } else {
+                  const chosen = exploreCombos.find((c) => c.id === selectedComboId) ?? exploreCombos[0];
+                  if (chosen) {
+                    setSelectedComboId(chosen.id);
+                    setPickedGenres(chosen.genres);
+                    setPickedTags(chosen.tags);
+                  }
+                }
+              } else {
+                setPickedGenres(recGenres);
+                setPickedTags(recTags);
+              }
+            }}
+            options={[
+              { label: 'AI 智能推荐', value: 'ai' },
+              { label: '榜单随机碰撞（免等待）', value: 'explore' },
+            ]}
+          />
+
+          {recTab === 'explore' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <Radio.Group
+                  size="small"
+                  optionType="button"
+                  buttonStyle="solid"
+                  value={exploreMode}
+                  onChange={(e) => {
+                    const m = e.target.value as ThesisMode;
+                    setExploreMode(m);
+                    rollExploreCombos(m);
+                  }}
+                  options={[
+                    { label: '关联随机', value: 'associated' },
+                    { label: '完全随机', value: 'pure_random' },
+                    { label: '定向随机', value: 'directed' },
+                  ]}
+                />
+                {marketSampleCount > 0 && (
+                  <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+                    关联图谱 · 榜单样本 {marketSampleCount} 本
+                  </span>
+                )}
+              </div>
+
+              {exploreCombos.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {exploreCombos.map((combo, idx) => {
+                    const active = combo.id === selectedComboId;
+                    return (
+                      <div
+                        key={combo.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          setSelectedComboId(combo.id);
+                          setPickedGenres(combo.genres);
+                          setPickedTags(combo.tags);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedComboId(combo.id);
+                            setPickedGenres(combo.genres);
+                            setPickedTags(combo.tags);
+                          }
+                        }}
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: active ? '1.5px solid var(--ds-primary)' : '1px solid var(--ds-border)',
+                          background: active ? 'var(--ds-surface-hover)' : 'var(--ds-surface)',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+                            组合 {idx + 1}
+                          </span>
+                          <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
+                            市场契合 {combo.metrics.marketAffinity}% · 新颖度 {combo.metrics.novelty}%
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          {combo.genres.map((g) => (
+                            <Tag key={`eg_${g}`} color="blue" style={{ margin: 0 }}>{g}</Tag>
+                          ))}
+                          {combo.tags.map((t) => (
+                            <Tag key={`et_${t}`} color="cyan" style={{ margin: 0 }}>{t}</Tag>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div style={{ padding: '20px 0', textAlign: 'center', fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
+                  请先选择频道与分类，再点击「换一批组合」探索流派与标签搭配
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Input
+                  size="small"
+                  value={recHint}
+                  onChange={(e) => setRecHint(e.target.value)}
+                  onPressEnter={() => void fetchRecommendations()}
+                  placeholder="补充偏好（可选，如：偏暗黑、轻松日常、无女主、快节奏）…"
+                />
+                <Button size="small" loading={recLoading} onClick={() => void fetchRecommendations()}>
+                  按偏好推荐
+                </Button>
+              </div>
+
+              {recLoading ? (
+                <div style={{ padding: '28px 0', textAlign: 'center' }}>
+                  <Spin />
+                  <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
+                    正在结合赛道定位挑选高匹配流派与标签…
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 8 }}>
+                      推荐核心流派（点击可勾选/取消，已选 {pickedGenres.length} 个）
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {recGenres.length > 0 ? (
+                        recGenres.map((g) => {
+                          const checked = pickedGenres.includes(g);
+                          return (
+                            <Tag.CheckableTag
+                              key={g}
+                              checked={checked}
+                              onChange={(next) =>
+                                setPickedGenres((prev) =>
+                                  next ? Array.from(new Set([...prev, g])) : prev.filter((x) => x !== g),
+                                )
+                              }
+                              style={{
+                                border: '1px solid var(--ds-border)',
+                                borderRadius: 6,
+                                padding: '3px 10px',
+                                fontSize: 12.5,
+                              }}
+                            >
+                              {g}
+                            </Tag.CheckableTag>
+                          );
+                        })
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>暂无推荐流派</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 8 }}>
+                      推荐关键标签（点击可勾选/取消，已选 {pickedTags.length} 个）
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {recTags.length > 0 ? (
+                        recTags.map((t) => {
+                          const checked = pickedTags.includes(t);
+                          return (
+                            <Tag.CheckableTag
+                              key={t}
+                              checked={checked}
+                              onChange={(next) =>
+                                setPickedTags((prev) =>
+                                  next ? Array.from(new Set([...prev, t])) : prev.filter((x) => x !== t),
+                                )
+                              }
+                              style={{
+                                border: '1px solid var(--ds-border)',
+                                borderRadius: 6,
+                                padding: '3px 10px',
+                                fontSize: 12.5,
+                              }}
+                            >
+                              {t}
+                            </Tag.CheckableTag>
+                          );
+                        })
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>暂无推荐标签</span>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </Modal>
+    </section>
+  );
+};
+
+export default ClassificationPanel;

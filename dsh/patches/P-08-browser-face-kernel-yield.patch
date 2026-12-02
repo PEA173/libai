@@ -1,0 +1,57 @@
+diff --git a/packages/core/tools/src/types.ts b/packages/core/tools/src/types.ts
+--- a/packages/core/tools/src/types.ts
++++ b/packages/core/tools/src/types.ts
+@@ -250,6 +250,14 @@
+ for (const lzhWriteTool of ['lzh_save_chapter_content', 'lzh_update_outline']) {
+   (LZH_SELF_GATED_TOOLS as unknown as Set<string>).add(lzhWriteTool)
+ }
++
++// LZH P-08（T-338 浏览器动作面）· 让位名单扩展：这些浏览器动作工具与其余梨侧工具
++// 同一形态 —— 插件 handler 里先回门禁（写工具带参数 + await_approval），内核在这里让位。
++// 为什么必须让位：P-05 对未登记的内核工具名一律 DENY，浏览器面会变成「模型看得见、调不动」；
++// 为什么是 add()：上面的字面量属于 P-05 的 hunk，P-07 已经开了这个先例。
++// P1-6 追加 act / extract / observe / screenshot 四条（act 是写面，其余只读）。
++for (const lzhBrowserTool of ['lzh_browser_open', 'lzh_browser_read', 'lzh_browser_tabs', 'lzh_browser_close', 'lzh_browser_act', 'lzh_browser_extract', 'lzh_browser_observe', 'lzh_browser_screenshot']) {
++  (LZH_SELF_GATED_TOOLS as unknown as Set<string>).add(lzhBrowserTool)
++}
+ 
+ /** Payload recorded when one nested PTC mode Tool dispatch settles. */
+ export interface PtcDispatchEventData extends PtcDispatchStartEventData {
+diff --git a/packages/core/tools/lib/types/types.js b/packages/core/tools/lib/types/types.js
+--- a/packages/core/tools/lib/types/types.js
++++ b/packages/core/tools/lib/types/types.js
+@@ -44,6 +44,10 @@
+     'lzh_list_characters',
+     'lzh_save_chapter_content',
+     'lzh_update_outline',
++    'lzh_browser_open',
++    'lzh_browser_read',
++    'lzh_browser_tabs',
++    'lzh_browser_close',
++    'lzh_browser_act',
++    'lzh_browser_extract',
++    'lzh_browser_observe',
++    'lzh_browser_screenshot',
+ ]);
+ /** 内核侧留痕一律走 stderr：headless 的 stdout 是模型回复正文，不能掺东西。 */
+ export function lzhGateLog(line) {
+diff --git a/packages/core/tools/lib/index.js b/packages/core/tools/lib/index.js
+--- a/packages/core/tools/lib/index.js
++++ b/packages/core/tools/lib/index.js
+@@ -2587,7 +2587,11 @@
+ 	"lzh_read_outline",
+ 	"lzh_list_characters",
+ 	"lzh_save_chapter_content",
+-	"lzh_update_outline"
++	"lzh_update_outline",
++	"lzh_browser_open",
++	"lzh_browser_read",
++	"lzh_browser_tabs",
++	"lzh_browser_close",
++	"lzh_browser_act",
++	"lzh_browser_extract",
++	"lzh_browser_observe",
++	"lzh_browser_screenshot"
+ ]);
+ /** 内核侧留痕一律走 stderr：headless 的 stdout 是模型回复正文，不能掺东西。 */
+ function lzhGateLog(line) {

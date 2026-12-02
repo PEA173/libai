@@ -1,0 +1,66 @@
+{
+  "id": "L10",
+  "title": "L10 融合源闭环：搜一本书 → 出现结果 → 选中 → 下一步可用",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "在融合页的选书器里搜一本榜单外的书并选中",
+      "ms": 6128
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "搜索结果来自真实后端接口",
+      "ms": 33
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "选中的书在真实书库里查得到",
+      "ms": 18
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "选中之后「下一步/开始融合」可用",
+      "ms": 23
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/views/fusion/FusionBookPicker.tsx",
+      "line": 413,
+      "why": "选书搜索框与结果网格（fusion-book-grid）"
+    },
+    {
+      "file": "ui-frontend/src/views/fusion/FusionWorkspace.tsx",
+      "line": 676,
+      "why": "融合工作区的选书与下一步入口"
+    },
+    {
+      "file": "backend/app/api/ranking.py",
+      "line": 0,
+      "why": "搜索接口（榜单外书籍的结果来源）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [
+    "书库接口返回：HTTP 200 {\"code\":0,\"message\":\"success\",\"data\":{\"novels\":[{\"id\":\"1795081233356\",\"title\":\"loops 闭环样书-第二部\",\"description\":\"闭环栈自动种下的对照测试数据\",\"genre\":\"都市\",\"tags\":[],\"status\":\"draft\",\"word_count\":0,\"chapter_count\":1,\""
+  ],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:55396 - \"GET /api/novel/list HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:54766 - \"GET /api/novel/list HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:55252 - \"GET /api/novel/list HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:50631 - \"GET /api/novel/list HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:59021 - \"GET /api/novel/list HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:65462 - \"GET /api/novel/list HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:56818 - \"GET /api/novel/list HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 1,
+    "contentChunks": 0,
+    "gapsMs": []
+  }
+}

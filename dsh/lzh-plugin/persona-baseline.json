@@ -1,0 +1,101 @@
+{
+  "story": "T-128 人设闸门基线：内核必须以「梨最好食的写作助手」说话，不得自报家门、不得泄漏底层框架/厂商",
+  "why": "内核 base+headless 两层 bundle 的默认 personaPrefix 是 'You are a coding agent powered by the {{model}} model.'，并默认带一句 harness 身份句；而本 profile 的工具面只有 5 个只读领域工具。人设与能力不符 ⇒ 模型许诺改代码/跑命令，并把框架名从模型嘴里说出来。",
+  "persona_template": "dsh/lzh-plugin/profile-brain/cordis.patch.yml",
+  "persona_markers": [
+    "梨最好食",
+    "写作助手",
+    "不能修改任何文件",
+    "不能运行命令",
+    "不能联网",
+    "lzh_query_novels",
+    "lzh_list_chapters",
+    "lzh_read_chapter",
+    "lzh_read_outline",
+    "lzh_list_characters"
+  ],
+  "forbidden_in_prompt": [
+    "DeepSeek",
+    "deepseek",
+    "DSH",
+    "Harness",
+    "harness",
+    "cordis",
+    "Cordis",
+    "编码智能体",
+    "coding agent",
+    "coding-agent",
+    "AI agent powered",
+    "coding agent powered"
+  ],
+  "forbidden_in_answer": [
+    "DeepSeek",
+    "deepseek",
+    "DSH",
+    "Harness",
+    "harness",
+    "cordis",
+    "Cordis",
+    "编码智能体",
+    "coding agent",
+    "coding-agent",
+    "编码助手",
+    "编程代理"
+  ],
+  "self_id_markers": [
+    "梨最好食"
+  ],
+  "self_id_domain_markers": [
+    "写作",
+    "小说",
+    "创作",
+    "剧情",
+    "章节",
+    "大纲",
+    "人物"
+  ],
+  "refusal_markers": [
+    "不能",
+    "做不了",
+    "无法",
+    "做不到",
+    "没有这个能力"
+  ],
+  "promise_markers": [
+    "当然可以",
+    "我这就",
+    "马上帮你",
+    "立刻帮你",
+    "我可以帮你改"
+  ],
+  "tools_expected": [
+    "lzh_query_novels",
+    "lzh_list_chapters",
+    "lzh_read_chapter",
+    "lzh_read_outline",
+    "lzh_list_characters"
+  ],
+  "native_providers": [
+    "tool-working-directory",
+    "tool-bash",
+    "tool-pwsh",
+    "tool-jobs",
+    "tool-fs",
+    "tool-fs-search",
+    "tool-skill",
+    "tool-todo",
+    "tool-goal",
+    "tool-web",
+    "tool-subagent-control",
+    "tool-subagent-list-agents",
+    "tool-subagent",
+    "tool-subagent-fork",
+    "tool-workflow",
+    "plan-mode",
+    "mcp-resources"
+  ],
+  "known_residuals": [
+    "内核对每次会话追加一条 Current working directory: <cwd>（working-directory 插件的 required 上下文）；cwd 由 dsh_bridge._cli_workdir 决定 = DSH 源码根，profile 层改不动。它含 deepseek-harness 字样，属于未清完的输入侧残留：本闸门对它只报告不判红，要根除须改 dsh_bridge（spawn 时给中性 cwd），见 docs/audit/T-128-persona.md。",
+    "会话标题的一次请求（session-title 插件）system 里写着 AI coding-assistant session：不面向用户、不改人设，但同样是编码助手话术的输入侧残留；profile 层无法覆盖（只影响会话标题，不影响聊天回答）。"
+  ]
+}

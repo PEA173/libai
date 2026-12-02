@@ -1,0 +1,23 @@
+/* ========================================
+ * Design System V2 — Shadow Tokens（高质感细腻多层弥散阴影）
+ * ======================================== */
+
+:root {
+  --ds-shadow-subtle: 0 1px 2px rgba(20, 20, 19, 0.04), 0 0 0 1px rgba(20, 20, 19, 0.05);
+  --ds-shadow-card: 0 1px 3px rgba(20, 20, 19, 0.04), 0 4px 12px -2px rgba(20, 20, 19, 0.05), 0 0 0 1px rgba(20, 20, 19, 0.055);
+  --ds-shadow-floating: 0 4px 16px -2px rgba(20, 20, 19, 0.07), 0 12px 32px -4px rgba(20, 20, 19, 0.06), 0 0 0 1px rgba(20, 20, 19, 0.06);
+  --ds-shadow-dropdown: var(--ds-shadow-floating);
+  --ds-shadow-modal: 0 8px 32px -4px rgba(20, 20, 19, 0.09), 0 24px 64px -8px rgba(20, 20, 19, 0.09), 0 0 0 1px rgba(20, 20, 19, 0.06);
+  --ds-shadow-lg: var(--ds-shadow-modal);
+  --ds-shadow-glow: 0 0 24px rgba(20, 20, 19, 0.06);
+}
+
+[data-theme='dark'] {
+  --ds-shadow-subtle: 0 1px 2px -1px rgba(0, 0, 0, 0.45);
+  --ds-shadow-card: 0 4px 12px -8px rgba(0, 0, 0, 0.6);
+  --ds-shadow-floating: 0 8px 20px -10px rgba(0, 0, 0, 0.65), 0 2px 6px -4px rgba(0, 0, 0, 0.5);
+  --ds-shadow-dropdown: var(--ds-shadow-floating);
+  --ds-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.52), 0 4px 16px -4px rgba(0, 0, 0, 0.45);
+  --ds-shadow-lg: var(--ds-shadow-modal);
+  --ds-shadow-glow: 0 0 20px rgba(138, 150, 216, 0.14);
+}

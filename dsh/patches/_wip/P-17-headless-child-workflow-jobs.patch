@@ -1,0 +1,122 @@
+LZH P-17 · headless 子代理 / 工作流 / 作业事件投影
+====================================================================
+
+目标
+----
+`--json` 投影器此前只订阅主 Agent 的 `session/event` 与 `agent/assistant-stream`，
+上游已有的 `subagent/start|end`、`workflow/*`、`jobs.events` 全部被丢掉，于是
+梨最好食前端看不到子代理、工作流阶段、后台作业。
+
+本补丁在 `packages/bundle/headless/src/json-stream.ts` 与编译产物
+`packages/bundle/headless/lib/json-stream-BA-F3lfb.js` 的 `projectJsonRun` 里：
+
+1. 订阅 8 个内核事件：
+   - `subagent/start` / `subagent/end`
+   - `workflow/start` / `workflow/phase` / `workflow/log`
+   - `workflow/agent-start` / `workflow/agent-end` / `workflow/end`
+2. 通过 `ctx.get('jobs')` 取作业服务（**不能**直接读 `ctx.jobs`：没有 inject 会抛
+   `cannot get property "jobs" without inject`，实测已踩过），订阅
+   `jobs.events.subscribe({ owners: 'scope' }, …)`。
+3. 输出新的 JSON 行类型（字段只做类型收窄，不加工、不猜）：
+   - `agent_child_started`：runId / provider / childSessionId / local
+   - `agent_child_finished`：+ stopReason / lastAssistantMessage
+   - `workflow_started`：workflowId / meta
+   - `workflow_phase`：workflowId / title
+   - `workflow_log`：workflowId / message
+   - `workflow_agent_started`：workflowId / seq / label / phase / childId
+   - `workflow_agent_finished`：+ outcome
+   - `workflow_result`：workflowId / stopReason / error? / agentsStarted
+   - `job_event`：jobType / job
+4. `dispose()` 里逐个释放订阅，避免常驻内核多轮累积监听器。
+
+源文件补丁（src/json-stream.ts）
+--------------------------------
+在 `const stopAssistant = ctx.on('agent/assistant-stream', onAssistantFrame)`
+之后、`return {` 之前插入：
+
+```ts
+  // ---- LZH P-17 · 子代理 / 工作流 / 作业事件投影 ---------------------------
+  const eventCtx = ctx as unknown as {
+    on: (name: string, cb: (...args: unknown[]) => void) => () => void
+    get?: (name: string) => unknown
+  }
+  const jobsService = (eventCtx.get?.('jobs') ?? undefined) as
+    | { events?: { subscribe: (opts: { owners: string }, cb: (event: unknown) => void) => () => void } }
+    | undefined
+  const asRecord = (value: unknown): Record<string, unknown> =>
+    (value !== null && typeof value === 'object' ? value as Record<string, unknown> : {})
+
+  const onChildStarted = (info: unknown): void => { … agent_child_started … }
+  const onChildFinished = (info: unknown): void => { … agent_child_finished … }
+  const workflowRun = (info: unknown) => ({ workflowId: String(asRecord(info).id ?? ''), meta: asRecord(info).meta ?? {} })
+  const onWorkflowStarted = (info: unknown): void => { … }
+  const onWorkflowPhase = (info: unknown, title: unknown): void => { … }
+  const onWorkflowLog = (info: unknown, message: unknown): void => { … }
+  const onWorkflowAgentStart = (info: unknown, agentInfo: unknown): void => { … }
+  const onWorkflowAgentEnd = (info: unknown, agentInfo: unknown): void => { … }
+  const onWorkflowEnd = (info: unknown, result: unknown): void => { … }
+  const onJobEvent = (event: unknown): void => { … }
+
+  const stopChildStarted = eventCtx.on('subagent/start', onChildStarted)
+  const stopChildFinished = eventCtx.on('subagent/end', onChildFinished)
+  const stopWorkflowStarted = eventCtx.on('workflow/start', onWorkflowStarted)
+  const stopWorkflowPhase = eventCtx.on('workflow/phase', onWorkflowPhase)
+  const stopWorkflowLog = eventCtx.on('workflow/log', onWorkflowLog)
+  const stopWorkflowAgentStart = eventCtx.on('workflow/agent-start', onWorkflowAgentStart)
+  const stopWorkflowAgentEnd = eventCtx.on('workflow/agent-end', onWorkflowAgentEnd)
+  const stopWorkflowEnd = eventCtx.on('workflow/end', onWorkflowEnd)
+  const stopJobs = jobsService?.events?.subscribe({ owners: 'scope' }, onJobEvent)
+```
+
+`dispose()` 追加：
+
+```ts
+      stopChildStarted()
+      stopChildFinished()
+      stopWorkflowStarted()
+      stopWorkflowPhase()
+      stopWorkflowLog()
+      stopWorkflowAgentStart()
+      stopWorkflowAgentEnd()
+      stopWorkflowEnd()
+      stopJobs?.()
+```
+
+编译产物补丁（lib/json-stream-BA-F3lfb.js）
+--------------------------------------------
+同一段逻辑以 JS 形式插在 `const stopAssistant = ctx.on("agent/assistant-stream", onAssistantFrame);`
+之后；差异只有：
+- 没有 TypeScript 类型；
+- `const jobsService = ctx.get?.("jobs") ?? undefined;`
+- `const stopJobs = jobsService?.events?.subscribe?.({ owners: "scope" }, onJobEvent);`
+- `dispose()` 同样逐个调用。
+
+实机验证（2026-11-08）
+----------------------
+用已配置的 `custom/x-deepseek-v4.1-flash` 跑全量档，提示模型派生一个子代理：
+
+```
+RAW_TYPES: {"session":1,"status":6,"thinking_delta":58,"thinking":2,
+            "tool_call":2,"agent_child_started":1,"tool_result":2}
+INTERESTING_EVENTS: [{
+  "type": "agent_child_started",
+  "runId": "94b63706-afae-43f6-97be-a0f98fb57499",
+  "provider": "spawn",
+  "childSessionId": "8f93de6a-ccd4-4ef9-9a90-9c3aa8f2d170",
+  "local": true
+}]
+```
+
+说明：
+- 事件确实从内核投影出来；
+- 该轮因子代理运行超过 240s 被超时终止，`agent_child_finished` 未发生（不是投影丢失）；
+- 首次实现直接读 `ctx.jobs` 会让内核在启动期 exits 1（`cannot get property "jobs"
+  without inject`），已改为 `ctx.get('jobs')` 并复测通过。
+
+适用范围与回滚
+--------------
+- 只改 headless 的 `--json` 投影层；不碰 Agent 逻辑、不碰 session 账本、不新增工具。
+- 回滚 = 删掉上述两处插入段与 dispose 追加行，重新用原版
+  `packages/bundle/headless/lib/json-stream-BA-F3lfb.js` 覆盖。
+- 事件名与字段全部来自上游公开类型（`packages/subagent/subagent/src/lifecycle.ts`、
+  `packages/workflow/workflow/src/types.ts`），不是本补丁臆造。

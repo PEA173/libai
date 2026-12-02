@@ -1,0 +1,4 @@
+- insert:
+    - id: lzh-plugin
+      name: '@lzh/lzh-plugin'
+      config: {}

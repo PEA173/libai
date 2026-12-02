@@ -1,0 +1,107 @@
+{
+  "profiles": {
+    "full": [
+      "core"
+    ],
+    "minimal": [
+      "core-runtime"
+    ]
+  },
+  "bundles": {
+    "core": [
+      "core/session",
+      "core/inference-journal",
+      "core/tools",
+      "capability/seams",
+      "core/projections",
+      "core/system-prompt",
+      "core/agent-runtime",
+      "llm/gateway"
+    ],
+    "core-runtime": [
+      "core/session",
+      "core/tools",
+      "core/agent-runtime",
+      "llm/gateway"
+    ]
+  },
+  "patch": [
+    {
+      "id": "session-digest",
+      "plugin": "session-digest",
+      "config": {},
+      "disabled": false
+    },
+    {
+      "id": "dsh-compat:dsh-whale-widget",
+      "plugin": "dsh-compat-dsh-whale-widget",
+      "config": {
+        "plugin_id": "dsh-whale-widget",
+        "display": "dsh-whale-widget",
+        "version": "0.4.2",
+        "description": "DSH Web 界面右下角的 DeepSeek 余额小鲸鱼挂件:余额/今日已用/峰谷定价、自定义泡泡点击序列(文本/余额/今日/峰谷/图片/随机语句与并列加权选择)、逐行样式与字体、悬浮快捷编辑、音效与每轮消耗、自定义角色/动图/音效、吸附与翻转自定义",
+        "install_path": "G:\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\plugins\\github-meteornox-deepseek-balance-whale-widget",
+        "cordis_rows": [
+          {
+            "id": "dsh-whale-widget",
+            "name": "dsh-whale-widget"
+          }
+        ],
+        "cordis_patch": "./cordis.patch.yml",
+        "tools": [
+          "dsh_dsh-whale-widget_check-dead-settings",
+          "dsh_dsh-whale-widget_ci-audit-selftest",
+          "dsh_dsh-whale-widget_ci-audit",
+          "dsh_dsh-whale-widget_z-layer-audit"
+        ],
+        "compat_level": "scripts-only",
+        "compat_tools": [
+          {
+            "name": "dsh_dsh-whale-widget_check-dead-settings",
+            "rel": "tools/check-dead-settings.mjs"
+          },
+          {
+            "name": "dsh_dsh-whale-widget_ci-audit-selftest",
+            "rel": "tools/ci-audit-selftest.mjs"
+          },
+          {
+            "name": "dsh_dsh-whale-widget_ci-audit",
+            "rel": "tools/ci-audit.mjs"
+          },
+          {
+            "name": "dsh_dsh-whale-widget_z-layer-audit",
+            "rel": "tools/z-layer-audit.mjs"
+          }
+        ],
+        "source_ref": "https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget.git"
+      },
+      "disabled": false
+    },
+    {
+      "id": "dsh-compat:whale-girl",
+      "plugin": "dsh-compat-whale-girl",
+      "config": {
+        "plugin_id": "whale-girl",
+        "display": "whale-girl",
+        "version": "0.2.0",
+        "description": "DSH Web GUI 内的桌面宠物（QQ 宠物形态）",
+        "install_path": "G:\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\plugins\\github-vlln-whale-girl",
+        "cordis_rows": [
+          {
+            "id": "whale-girl",
+            "name": "whale-girl"
+          }
+        ],
+        "cordis_patch": "./cordis.patch.yml",
+        "tools": [],
+        "compat_level": "scripts-only",
+        "compat_tools": [],
+        "source_ref": "https://github.com/vlln/whale-girl.git"
+      },
+      "disabled": false
+    }
+  ],
+  "pluginPaths": [
+    "data/plugins/compat"
+  ]
+}

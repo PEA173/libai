@@ -1,0 +1,57 @@
+{
+  "id": "P-08",
+  "order": 80,
+  "task": "T-338",
+  "title": "浏览器动作工具进内核工具面：4 个梨侧工具登记为自带门禁（内核让位）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "梨侧已注册 7 个浏览器动作工具（backend/app/core/browser_action_tools.py 的 initialize_browser_action_tools），但内核工具面里一个都没有 —— 模型看不见浏览器能力，用户说「打开网页看看」时只能答做不到。T-338 在插件工具面新增 4 个浏览器动作工具（lzh_browser_open / read / tabs / close），它们与既有 9 个梨侧工具同一形态：插件 handler 里先回 POST /api/agent/authorize 过门禁（写工具带参数 + await_approval，走 T-332 的只读/需确认/免确认三档），执行端点再复核档位并落审计。内核侧必须对它们让位（P-05 的 LZH_SELF_GATED_TOOLS），否则 P-05 会把未登记的内核工具名一律 DENY ⇒ 工具面「看得见、调不动」。名单与 dsh/lzh-plugin/tool-face.json 由 backend/tests/test_dsh_kernel_tool_gate.py 棘轮逐条比对（双向：漏声明与多声明都红）。 实现沿用 P-07 的形态：src/types.ts 用 add() 追加（不动 P-05 的字面量 hunk），两份产物（lib/types/types.js、lib/index.js）直接写进字面量 —— 与 P-02/P-04/P-07 同法，故无需重建。",
+  "files": [
+    "packages/core/tools/src/types.ts",
+    "packages/core/tools/lib/types/types.js",
+    "packages/core/tools/lib/index.js"
+  ],
+  "beforeSha256": {
+    "packages/core/tools/src/types.ts": "de4c9011904133aca54eeba2b838e7bd5f27f79dfa194d5b97d43241bdddb65d",
+    "packages/core/tools/lib/types/types.js": "ce8caf4cda8444c7a327489d32b76e33f949948fc59a074f1d8ba010338b2c2c",
+    "packages/core/tools/lib/index.js": "60b22a72d1b86c2489df41e8cd7649df04b146d3cfeda5cef3a92227419af635"
+  },
+  "derived": [
+    {
+      "path": "packages/core/tools/lib/types/types.js",
+      "why": "运行时真正加载的 ESM 子入口：让位名单的字面量在这里（与 P-07 同法直接写进产物）"
+    },
+    {
+      "path": "packages/core/tools/lib/index.js",
+      "why": "内核 ToolRuntime 所在产物：让位名单的字面量在这里（同上）"
+    }
+  ],
+  "rebuild": [],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/src/types.ts",
+      "text": "'lzh_browser_close'"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/types/types.js",
+      "text": "'lzh_browser_open',"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/core/tools/lib/index.js",
+      "text": "\"lzh_browser_read\""
+    }
+  ],
+  "impact": {
+    "scope": "内核工具门禁的让位名单新增 4 个梨侧浏览器动作工具名；不改门禁判定逻辑、不改任何原生工具，不新增豁免路径（这 4 个工具在插件 handler 里照样逐条回 /api/agent/authorize）。",
+    "userVisible": "模型侧第一次出现 4 个浏览器动作工具（打开/读页/列标签/关标签）；关标签走确认门。",
+    "risk": "若插件未安装或未启用，这 4 个名字只是让位名单里的空条目，无副作用；let/const 结构或名单常量被上游改写则本补丁 hunk 冲突（见 invalidation）。"
+  },
+  "invalidation": "上游若改 LZH_SELF_GATED_TOOLS 的名字/结构（重命名常量、改成从配置读取、或把 add() 循环挪走），--check 会在三个文件报 hunk 上下文冲突；判据只有一条：内核侧对梨侧自调门禁的工具是否仍然明确让位。若上游把让位改成配置驱动，本补丁要重写（改成改配置），不许叠第二个补丁。另注意：第一个文件 hunk 的落点是 P-07 那段 add() 循环之后 —— P-07 若被 revert，P-08 必须一起 revert。",
+  "revert": "逆序逆向打三个文件的 hunk（源码与两份产物各一处）；本补丁无构建产物快照，纯字面量增删。",
+  "verificationDiscipline": "T-189：postchecks 里两条 node-check（--apply 在 postcheck 失败时整体回滚）。来由：本补丁第一版第三个 hunk 把 lib/index.js 的 Set 字面量写成『元素之间缺逗号』，--apply 只校验 hunk 与 sha256 ⇒ 报应用完成，而内核整个起不来（21 个包 import 失败）。判据：任何补丁落盘后，改动的可执行产物至少 node --check 一遍。"
+}

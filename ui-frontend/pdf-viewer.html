@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>文档</title>
+    <!--
+      PDF 查看器页（vite 的第二个入口，见 vite.config.ts 的 build.rollupOptions.input）。
+      它和主应用是两个独立的文档：pdf.js 只在这个页面里按需加载，
+      首屏 bundle（index.html 那条）永远不带它。
+      配色只在这里声明一次（这是独立文档，不加载主应用的令牌样式表）：
+      下面 :root 的两个块是**唯一**允许出现色值字面量的地方，其余一律 var(--pdfv-*)。
+    -->
+    <style>
+      :root {
+        --pdfv-bg: #f3f4f6;
+        --pdfv-surface: #ffffff;
+        --pdfv-border: rgba(0, 0, 0, 0.12);
+        --pdfv-text: #1f2328;
+        --pdfv-text-muted: #6b7280;
+        --pdfv-accent: #2563eb;
+        --pdfv-shadow: 0 6px 24px rgba(15, 23, 42, 0.14);
+        /* 纸张：PDF 页面本体在两种主题下都是白的，文字层要跟它同色系 */
+        --pdfv-paper: #ffffff;
+        /* 选中高亮与查找命中高亮 */
+        --pdfv-select: rgba(37, 99, 235, 0.28);
+        --pdfv-hit: rgba(250, 204, 21, 0.45);
+        --pdfv-hit-current: rgba(249, 115, 22, 0.55);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --pdfv-bg: #1b1d21;
+          --pdfv-surface: #24262b;
+          --pdfv-border: rgba(255, 255, 255, 0.14);
+          --pdfv-text: #e6e8eb;
+          --pdfv-text-muted: #9aa0a6;
+          --pdfv-accent: #4f8bff;
+          --pdfv-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+          --pdfv-select: rgba(79, 139, 255, 0.35);
+          --pdfv-hit: rgba(250, 204, 21, 0.4);
+          --pdfv-hit-current: rgba(249, 115, 22, 0.5);
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: var(--pdfv-bg);
+        color: var(--pdfv-text);
+        font: 13px/1.5 -apple-system, 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+      }
+      #pdf-viewer-root { display: flex; flex-direction: column; height: 100%; }
+      .pdfv-bar {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 8px 12px; background: var(--pdfv-surface);
+        border-bottom: 1px solid var(--pdfv-border); flex: 0 0 auto;
+      }
+      .pdfv-name {
+        font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        max-width: 38vw;
+      }
+      .pdfv-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .pdfv-btn {
+        appearance: none; border: 1px solid var(--pdfv-border); background: transparent;
+        color: var(--pdfv-text); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+        font: inherit; line-height: 1.2;
+      }
+      .pdfv-btn:hover { border-color: var(--pdfv-accent); color: var(--pdfv-accent); }
+      .pdfv-btn-primary { background: var(--pdfv-accent); border-color: var(--pdfv-accent); color: var(--pdfv-paper); }
+      .pdfv-btn-primary:hover { color: var(--pdfv-paper); opacity: 0.9; }
+      .pdfv-btn-icon { padding: 4px 8px; }
+      .pdfv-pageinfo, .pdfv-zoominfo { color: var(--pdfv-text-muted); min-width: 48px; text-align: center; }
+      /* 页内查找：只在「本页有文字层」时显示（不可用的东西不渲染） */
+      .pdfv-find { display: flex; align-items: center; gap: 4px; }
+      .pdfv-find[hidden] { display: none; }
+      .pdfv-input {
+        appearance: none; border: 1px solid var(--pdfv-border); background: transparent;
+        color: var(--pdfv-text); border-radius: 6px; padding: 4px 8px; font: inherit;
+        line-height: 1.2; width: 148px;
+      }
+      .pdfv-input:focus { outline: none; border-color: var(--pdfv-accent); }
+      .pdfv-findcount { color: var(--pdfv-text-muted); min-width: 92px; text-align: center; }
+      .pdfv-notice { color: var(--pdfv-text-muted); }
+      .pdfv-notice[hidden] { display: none; }
+      .pdfv-stage {
+        flex: 1 1 auto; overflow: auto; display: flex; justify-content: center;
+        align-items: flex-start; padding: 16px; background: var(--pdfv-bg);
+      }
+      /* 页面壳：画布与文本层共用的坐标系，尺寸 = 当前 viewport（由 JS 写死） */
+      .pdfv-page {
+        position: relative; background: var(--pdfv-paper); box-shadow: var(--pdfv-shadow);
+        border-radius: 2px; flex: 0 0 auto;
+      }
+      .pdfv-stage canvas { display: block; background: var(--pdfv-paper); border-radius: 2px; }
+      /*
+        文本层：铺在画布正上方，透明文字（字形由画布给），但可选、可复制、可查找。
+        位置/字号由 pdf.js 写在 span 的内联样式里，这里只提供它依赖的计算骨架：
+        --total-scale-factor（JS 每页写）/ --min-font-size（pdf.js 写）。
+      */
+      .pdfv-textlayer {
+        position: absolute; inset: 0; overflow: hidden; margin: 0; padding: 0;
+        text-align: initial; line-height: 1; letter-spacing: normal; word-spacing: normal;
+        text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0;
+        -webkit-user-select: text; user-select: text; cursor: text;
+        caret-color: var(--pdfv-text);
+      }
+      .pdfv-textlayer > span,
+      .pdfv-textlayer > .markedContent span {
+        position: absolute; white-space: pre; color: transparent; cursor: text;
+        transform-origin: 0% 0%; -webkit-user-select: text; user-select: text;
+        --font-height: 0;
+        --scale-x: 1;
+        --rotate: 0deg;
+        font-size: calc(var(--total-scale-factor) * var(--min-font-size, 1) * var(--font-height));
+        transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size, 1));
+        border-radius: 2px;
+      }
+      /* 查找命中：只画背景色，字形仍然来自下面的画布（文字本身是透明的） */
+      .pdfv-textlayer > span.pdfv-hit,
+      .pdfv-textlayer > .markedContent span.pdfv-hit { background-color: var(--pdfv-hit); }
+      .pdfv-textlayer > span.pdfv-hit-current,
+      .pdfv-textlayer > .markedContent span.pdfv-hit-current { background-color: var(--pdfv-hit-current); }
+      .pdfv-textlayer .markedContent { display: contents; }
+      .pdfv-textlayer ::selection { background: var(--pdfv-select); color: transparent; }
+      .pdfv-textlayer::-moz-selection { background: var(--pdfv-select); color: transparent; }
+      .pdfv-fail {
+        flex: 1 1 auto; display: flex; flex-direction: column; align-items: center;
+        justify-content: center; gap: 14px; padding: 32px; text-align: center;
+      }
+      .pdfv-fail[hidden] { display: none; }
+      .pdfv-fail-text { color: var(--pdfv-text-muted); font-size: 14px; }
+      .pdfv-fail-actions { display: flex; gap: 8px; }
+      /*
+        打印：只印当前这一步显示的页面 —— 画布是真实像素，所以不会出白页。
+        工具栏、查找条、透明文字层与失败块全部收起；页面壳去掉阴影与外边距。
+      */
+      @page { margin: 8mm; }
+      @media print {
+        :root {
+          --pdfv-bg: #ffffff;
+          --pdfv-surface: #ffffff;
+          --pdfv-text: #000000;
+          --pdfv-paper: #ffffff;
+          --pdfv-shadow: none;
+        }
+        .pdfv-bar, .pdfv-find, .pdfv-notice, .pdfv-fail, .pdfv-textlayer { display: none !important; }
+        .pdfv-stage {
+          display: block; padding: 0; overflow: visible; background: var(--pdfv-paper);
+        }
+        .pdfv-page {
+          box-shadow: none; border-radius: 0; margin: 0 auto;
+          break-inside: avoid; page-break-inside: avoid;
+        }
+        .pdfv-stage canvas { box-shadow: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="pdf-viewer-root"></div>
+    <script type="module" src="/src/components/browser/pdf-viewer/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,75 @@
+/**
+ * 全局右键菜单样式
+ *
+ * z-index 1003（设计系统上限）：菜单必须压在 AI 助手面板（1001）与权限层（1002）
+ * 之上，但仍留在悬浮面板类层级的规范内。
+ */
+
+.ctx-menu-container {
+  position: fixed;
+  z-index: var(--ds-z-popover);
+  min-width: 180px;
+  max-width: 260px;
+  padding: 4px;
+  background: var(--ds-surface-elevated);
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  box-shadow: var(--ds-shadow-card);
+}
+
+.ctx-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: var(--ds-text-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-menu-item:hover:not(:disabled),
+.ctx-menu-item:focus-visible:not(:disabled) {
+  background: var(--ds-surface-hover);
+  color: var(--ds-text-primary);
+  outline: none;
+}
+
+.ctx-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ctx-menu-item:disabled:hover {
+  background: transparent;
+  color: var(--ds-text-secondary);
+}
+
+.ctx-menu-item-danger {
+  color: var(--ds-error);
+}
+
+.ctx-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-menu-shortcut {
+  flex-shrink: 0;
+  color: var(--ds-text-tertiary, var(--ds-text-secondary));
+  font-size: 11px;
+}
+
+.ctx-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--ds-separator);
+}

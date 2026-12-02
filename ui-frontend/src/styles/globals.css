@@ -1,0 +1,99 @@
+/* ========================================
+ * 梨最好食小说创作软件 - 全局基础样式
+ * ======================================== */
+
+@reference "./tailwind.css";
+
+@layer base {
+  html {
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-dark-50 text-dark-900 font-sans;
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    line-height: 1.5;
+    overflow-x: hidden;
+  }
+
+  .dark body,
+  body.dark {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+  }
+
+  a {
+    @apply text-primary-600 hover:text-primary-700 transition-colors duration-150;
+    text-decoration: none;
+  }
+
+  .dark a {
+    color: var(--ds-text-primary);
+  }
+
+  .dark a:hover {
+    color: var(--ds-accent-hover);
+  }
+
+  ::selection {
+    @apply bg-primary-100 text-primary-900;
+  }
+
+  .dark ::selection {
+    background-color: var(--ds-info-soft);
+    color: var(--ds-text-primary);
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--ds-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
+@layer base {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    @apply bg-transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    @apply bg-dark-300 rounded-full;
+    transition: background-color 0.15s ease;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-dark-400;
+  }
+
+  ::-webkit-scrollbar-corner {
+    @apply bg-transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ds-border-strong) transparent;
+  }
+
+  .dark ::-webkit-scrollbar-thumb,
+  .dark *::-webkit-scrollbar-thumb {
+    @apply bg-dark-600;
+  }
+
+  .dark ::-webkit-scrollbar-thumb:hover,
+  .dark *::-webkit-scrollbar-thumb:hover {
+    @apply bg-dark-500;
+  }
+
+  .dark * {
+    scrollbar-color: var(--ds-border-strong) transparent;
+  }
+}

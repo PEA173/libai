@@ -1,0 +1,67 @@
+{
+  "id": "L4",
+  "title": "L4 联网开闭环：强制联网 → 有来源链接 → 落库 → 回读",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "把联网开关切到「常开」并发问",
+      "ms": 19649
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "请求体里真的带着 web_search=true",
+      "ms": 13
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "含来源链接的回答落进 app.db.chat_messages",
+      "ms": 7
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新后来源链接仍在",
+      "ms": 6563
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/components/ai/ComposerWebSearchToggle.tsx",
+      "line": 43,
+      "why": "常开态映射成 web_search=true"
+    },
+    {
+      "file": "ui-frontend/src/api/ai.ts",
+      "line": 610,
+      "why": "流式请求体是否真的带上 web_search=true"
+    },
+    {
+      "file": "backend/app/api/ai.py",
+      "line": 2199,
+      "why": "后端 web_flag=True 应强制先检索并标注来源"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:59657 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:49673 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK",
+    "backend.log > INFO:     127.0.0.1:52342 - \"POST /api/ai/chat/stream HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 2,
+    "contentChunks": 5,
+    "gapsMs": [
+      182,
+      182,
+      189,
+      183,
+      182,
+      185
+    ]
+  }
+}

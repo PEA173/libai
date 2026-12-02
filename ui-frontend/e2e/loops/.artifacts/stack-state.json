@@ -1,0 +1,9 @@
+{
+  "runDir": "F:\\Temp\\lzh-e2e\\run-c0xbK8",
+  "dataPath": "F:\\Temp\\lzh-e2e\\run-c0xbK8\\data",
+  "dshHome": "F:\\Temp\\lzh-e2e\\run-c0xbK8\\dsh-home",
+  "cfgPath": "F:\\Temp\\lzh-e2e\\run-c0xbK8\\config\\model_config.json",
+  "startedAt": "2026-11-19T09:40:07.617Z",
+  "backendPort": 8103,
+  "frontPort": 5303
+}

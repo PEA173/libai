@@ -1,0 +1,99 @@
+/* ========================================
+ * Design System V3 — Layer 2/3：alias（语义层）
+ * 只描述用途，不描述颜色：一律 var(--ds-*)，本文件禁止出现字面量色值。
+ * 页面与组件优先引用这一层（--ds-alias-text-primary / --ds-alias-bg-surface …）。
+ * ======================================== */
+
+:root {
+  --ds-bg-canvas: var(--ds-neutral-50);
+  --ds-bg-canvas-secondary: var(--ds-neutral-100);
+  --ds-bg-canvas-tertiary: var(--ds-neutral-150);
+  --ds-bg-surface: var(--ds-neutral-0);
+  --ds-bg-surface-elevated: var(--ds-neutral-0);
+  --ds-bg-surface-hover: var(--ds-alpha-black-4);
+  --ds-bg-surface-pressed: var(--ds-alpha-black-6);
+  --ds-bg-surface-selected: var(--ds-alpha-black-6);
+  --ds-bg-inverse: var(--ds-neutral-900);
+  --ds-bg-scrim: var(--ds-alpha-black-40);
+  --ds-bg-glass: var(--ds-alpha-white-78);
+  --ds-border-default: var(--ds-alpha-black-9);
+  --ds-border-subtle: var(--ds-alpha-black-6);
+  --ds-border-strong: var(--ds-neutral-200);
+  --ds-border-inverse: var(--ds-alpha-white-10);
+  --ds-text-primary: var(--ds-neutral-900);
+  --ds-text-secondary: var(--ds-neutral-500);
+  --ds-text-tertiary: var(--ds-neutral-400);
+  --ds-text-disabled: var(--ds-neutral-300);
+  --ds-text-inverse: var(--ds-neutral-0);
+  --ds-text-on-brand: var(--ds-neutral-0);
+  --ds-interactive-bg: var(--ds-brand-500);
+  --ds-interactive-bg-hover: var(--ds-brand-600);
+  --ds-interactive-bg-pressed: var(--ds-brand-700);
+  --ds-interactive-bg-soft: var(--ds-brand-a10);
+  --ds-interactive-text: var(--ds-brand-500);
+  --ds-focus-ring: var(--ds-brand-ring);
+  --ds-status-success-fg: var(--ds-success-500);
+  --ds-status-success-bg: var(--ds-success-a10);
+  --ds-status-success-border: var(--ds-success-500);
+  --ds-status-warning-fg: var(--ds-warning-500);
+  --ds-status-warning-bg: var(--ds-warning-a10);
+  --ds-status-warning-border: var(--ds-warning-500);
+  --ds-status-error-fg: var(--ds-error-500);
+  --ds-status-error-bg: var(--ds-error-a10);
+  --ds-status-error-border: var(--ds-error-500);
+  --ds-status-info-fg: var(--ds-info-500);
+  --ds-status-info-bg: var(--ds-info-a10);
+  --ds-status-info-border: var(--ds-info-500);
+
+  /* ── T-246：全局面板对话列（搜索框 / 新建 / 会话行 / 宽度把手）的取色 ──────
+   * 为什么成对（-dark 后缀）而不是像上面那样用 [data-theme='dark'] 覆盖：
+   *  1. 这几个组件是按 isDark **形参**取色的，调用方 GlobalAIAssistant.tsx 不在
+   *     T-246 的改动边界内，改成纯主题驱动就得动调用方；
+   *  2. App.tsx 的 data-theme 是在首帧之后的 useEffect 里才写入的，改成主题驱动
+   *     会让暗色主题刷新时先闪一帧浅色。成对令牌让 isDark 继续是唯一取值来源，
+   *     视觉零变化（改的只是「怎么取色」，不是设计）。
+   */
+  --ds-chat-list-selected-bg: var(--ds-legacy-blue-1);
+  --ds-chat-list-selected-bg-dark: var(--ds-legacy-gray-850);
+  --ds-chat-list-accent: var(--ds-legacy-blue-6);
+  --ds-chat-list-row-hover-bg: var(--ds-alpha-black-3);
+  --ds-chat-list-row-hover-bg-dark: var(--ds-alpha-white-4);
+  --ds-chat-list-danger-fg: var(--ds-legacy-red-5);
+  --ds-chat-list-divider: var(--ds-alpha-black-8);
+  --ds-chat-list-divider-dark: var(--ds-alpha-white-8);
+  --ds-chat-list-field-bg: var(--ds-legacy-gray-100);
+  --ds-chat-list-field-bg-dark: var(--ds-legacy-gray-850);
+  --ds-chat-list-dashed-border: var(--ds-alpha-black-12);
+  --ds-chat-list-dashed-border-dark: var(--ds-alpha-white-15);
+  --ds-chat-list-handle-hover-bg: var(--ds-alpha-black-6);
+  --ds-chat-list-handle-hover-bg-dark: var(--ds-alpha-white-10);
+  --ds-chat-list-handle-focus-bg: var(--ds-alpha-black-10);
+  --ds-chat-list-handle-focus-bg-dark: var(--ds-alpha-white-14);
+  --ds-chat-list-collapse-bg: var(--ds-neutral-0);
+  --ds-chat-list-collapse-bg-dark: var(--ds-legacy-slate-800);
+  --ds-chat-list-collapse-border: var(--ds-alpha-black-12);
+  --ds-chat-list-collapse-border-dark: var(--ds-alpha-white-16);
+  --ds-chat-list-collapse-shadow: var(--ds-alpha-black-12);
+}
+
+/* 暗色只覆盖映射发生变化的语义变量（VVD 纯净 Zinc 五层景深 + 透明微光边缘） */
+[data-theme='dark'] {
+  --ds-bg-canvas: var(--ds-neutral-900);
+  --ds-bg-canvas-secondary: var(--ds-neutral-850);
+  --ds-bg-canvas-tertiary: var(--ds-neutral-800);
+  --ds-bg-surface: var(--ds-neutral-800);
+  --ds-bg-surface-elevated: var(--ds-neutral-700);
+  --ds-bg-surface-hover: var(--ds-alpha-white-6);
+  --ds-bg-surface-pressed: var(--ds-alpha-white-10);
+  --ds-bg-surface-selected: var(--ds-brand-a10);
+  --ds-bg-inverse: var(--ds-neutral-50);
+  --ds-border-default: var(--ds-alpha-white-8);
+  --ds-border-subtle: var(--ds-alpha-white-4);
+  --ds-border-strong: var(--ds-alpha-white-10);
+  --ds-text-primary: var(--ds-neutral-100);
+  --ds-text-secondary: var(--ds-neutral-400);
+  --ds-text-tertiary: var(--ds-neutral-500);
+  --ds-text-disabled: var(--ds-neutral-600);
+  --ds-text-inverse: var(--ds-neutral-900);
+  --ds-text-on-brand: var(--ds-neutral-900);
+}

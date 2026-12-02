@@ -1,0 +1,37 @@
+{
+  "id": "P-16",
+  "order": 160,
+  "task": "T-468",
+  "title": "headless 真中断/插话：stdin cancel/steer 打到正在跑的 Agent（源码与运行时同步）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "P-10 的常驻是 for-await 读 stdin：turn 运行期间读不到 cancel/steer，停止只能杀进程/等 turn 结束，插话只能 stop+send。本补丁把 reader 改成与 turn 并发：task 串行入队，{op:'cancel'} 直接 agent.cancel，{op:'steer',message} 直接 agent.steer；cancel/steer 不阻塞当前轮，也不丢已生成前缀。",
+  "files": [
+    "packages/bundle/headless/src/index.ts",
+    "packages/bundle/headless/lib/index.js"
+  ],
+  "beforeSha256": {
+    "packages/bundle/headless/src/index.ts": "64f8099d023d8aafd7dd1c4537b52da58157500e8de1d87b5c9eecfeb2c6d746",
+    "packages/bundle/headless/lib/index.js": "65fabb2e110667bb9106893248eb0d6929541c33fb2cd7f64a82c37ed855ebbd"
+  },
+  "afterSha256": {
+    "packages/bundle/headless/src/index.ts": "eb5ceb738037613e7426d8cc041c452ba694a94d74120ada32f9a68ad2536feb",
+    "packages/bundle/headless/lib/index.js": "ab35220f9e2bf847210a1363da5735f6e8f5f1472a936b5785950695c10c7a5d"
+  },
+  "derived": [
+    {
+      "path": "packages/bundle/headless/lib/index.js",
+      "why": "运行时执行的是 bundler 产物；与源码同步写字面量（P-07/P-10/P-13 同法），不重建"
+    }
+  ],
+  "rebuild": [],
+  "notes": [
+    "请求体新增：{op:'cancel', reason?}；{op:'steer', message:'...'}。",
+    "cancel 由 Agent.cancel({kind:'user'}) 执行，内核照常收尾 turn_end（已产出前缀保留），后端监听 turn_end 后清空活跃轮次。",
+    "steer 由 Agent.steer(createUserMessage(...)) 在当前 step 边界消费；不 stop 当前轮、不丢字。",
+    "无活跃轮次时返回结构化 error（no active turn to cancel/steer），前端据此退回入队。",
+    "lib 与 src 同步字面量，unified diff 同时覆盖两者；next build 前必须保留 P-16。"
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "id": "L9",
+  "title": "L9 题材与封面闭环：选男频都市高武 → 生成或可执行提示 → 刷新后仍在",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "在封面页选中男频「都市高武」",
+      "ms": 5183
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "点生成 → 真的发出封面生成请求（成功或给可执行提示）",
+      "ms": 543
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "生成记录接口可用（成功时记录真的落库）",
+      "ms": 26
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新后题材选择仍在",
+      "ms": 4175
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/views/cover/blocks/CoverTextStyleBlock.tsx",
+      "line": 246,
+      "why": "题材胶囊（选中态 aria-pressed 与 onChange）"
+    },
+    {
+      "file": "ui-frontend/src/views/cover/CoverStudio.tsx",
+      "line": 2130,
+      "why": "生成按钮与 handleGenerate（端点由 generateRoute 决定）"
+    },
+    {
+      "file": "backend/app/api/cover.py",
+      "line": 0,
+      "why": "封面生成端点与生成记录落库"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [
+    "题材选中：男频 / 都市高武（aria-pressed=true）",
+    "生成按钮声明的路由：v1",
+    "生成接口：HTTP 400 /api/cover/generate {\"success\":false,\"msg\":\"封面生成暂时失败，请稍后再试\",\"message\":\"封面生成暂时失败，请稍后再试\",\"detail\":\"封面生成暂时失败，请稍后再试\",\"data\":[],\"status_code\":400}",
+    "上游拒绝（HTTP 400）：界面给了可执行提示，符合本用例的允许分支",
+    "生成记录接口返回长度 30：{\"code\":0,\"data\":[],\"total\":0}"
+  ],
+  "backendLog": [
+    "backend.log > INFO:     127.0.0.1:51442 - \"POST /api/cover/generate HTTP/1.1\" 400 Bad Request",
+    "backend.log > 2026-11-19 17:44:04 | WARNING | app.main | [HTTP异常] [POST /api/cover/generate]: 400 - 封面生成暂时失败，请稍后再试",
+    "backend.log > INFO:     127.0.0.1:54412 - \"GET /api/cover/records HTTP/1.1\" 200 OK"
+  ],
+  "stub": {
+    "calls": 1,
+    "contentChunks": 0,
+    "gapsMs": []
+  }
+}

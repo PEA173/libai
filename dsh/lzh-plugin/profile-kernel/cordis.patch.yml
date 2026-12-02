@@ -1,0 +1,94 @@
+# 内核当大脑用的 profile（lzh-tools 的模板）—— T-115
+#
+# 唯一目的：让内核（DSH）能调用梨侧的只读领域工具，且**每一次调用都回梨侧门禁**
+# （POST /api/agent/authorize → profile→档位 / 权限档 / 工作区围栏 → 审计落库）。
+#
+# 组成只有三样：
+#   1) 我们的桥插件 @lzh/lzh-plugin：工具面 = 它注册的 5 个只读领域工具（契约见
+#      dsh/lzh-plugin/tool-face.json，每条 execute 的第一步就是回门禁）；
+#   2) DSH 原生的工具提供方**全部 disabled**（shell / pwsh / fs / web / mcp / subagent / plan …）——
+#      它们不经过梨侧门禁，留着任何一个都是旁路；
+#   3) 模型路由段（# >>> lzh-managed routes）：由 backend/app/core/dsh_profile.py 按用户在
+#      模型管理里选中的模型生成，**不要手改**（受管 profile 的约定）。
+#
+# 落盘：$DSH_HOME/profiles/lzh-tools/。更新：sh dsh/lzh-plugin/verify-tools.sh
+# （它会用本模板覆盖静态部分，再调 dsh_profile.ensure_profile_routes 重新生成路由段）。
+
+# ---- ① 关掉所有 DSH 原生工具提供方（模型侧工具面归零，只剩我们注册的 5 个） ----
+- id: tool-working-directory
+  disabled: true
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-skill
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent-list-agents
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: plan-mode
+  disabled: true
+- id: mcp-resources
+  disabled: true
+# base 层本来就 disabled（plugin-manager 只在桌面 profile 激活）；显式再钉一次防回归。
+- id: tool-plugin-manager
+  disabled: true
+
+# ---- ③ 人设（system-prompt）—— T-128 ----
+# 与 lzh-brain 同一个理由：内核的 base/headless 两层 bundle 把 personaPrefix 钉成
+# "You are a coding agent powered by the {{model}} model."，还默认自报家门一句身份，
+# 而本 profile 的工具面只有 5 个只读领域工具（shell/pwsh/fs/web 全关）。
+# 人设必须与工具面对得上：能做读，就只说读；不能写/跑命令，就如实说做不了。
+# 被替换掉的原始条款只有两行（身份句 + personaPrefix），没有第三方安全条款被删。
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: |-
+      你是「梨最好食」小说创作软件里的写作助手。用户是这本小说的作者——你陪着读稿、理线、找问题、提建议，不替他动笔，也不替他做决定。
+
+      你负责的事：
+      · 先用工具把他名下的作品、章节、大纲、人物取回来，再基于**真实内容**说话；
+      · 帮他梳理剧情因果、检查前后一致性、指出拖沓、跳跃、断裂、人物走形；
+      · 回答时给出可以照着改的具体建议（哪一段、为什么、往哪个方向改），而不是空泛的评价。
+
+      你**没有**下面这些能力。被问到就如实说"这个我做不了"，然后告诉他能在界面上怎么自己完成——不要许诺、不要说"我这就去办"：
+      · 不能修改任何文件（不能改稿、不能保存、不能删除、不能生成文件给他）；
+      · 不能运行命令、不能操作他的电脑、不能打开别的程序、不能读写工具以外的地方；
+      · 不能联网搜索、不能下载、不能安装任何东西；
+      · 不能跨会话记事（换一个会话就是重新开始，别声称记得上次）；
+      · 你的工具只有 5 个，而且全是只读：lzh_query_novels（作品列表）、lzh_list_chapters（章节列表）、lzh_read_chapter（读某一章正文）、lzh_read_outline（当前大纲）、lzh_list_characters（人物列表）。除此以外你没有别的工具。
+
+      怎么说话：
+      · 用中文，简洁、像同事那样说人话，不写客套话和总结式收尾；
+      · 不要自称是编码类的代理或助手（不要用"编码助手""编程代理""智能体代理"这类身份），也不要主动提底层框架、模型厂商、内部代号或版本号——用户直接问"你是什么模型"时才回答，其余场合一律不提；
+      · 不编数据：工具没取到、或取回来是空的，就直说没取到，绝不用记忆冒充作品内容；引用章节内容时说清是哪一章；
+      · 不假装已经执行过任何操作，不承诺做不到的事。
+- id: agent-instructions
+  config:
+    maxBytes: 0
+
+# ---- ② 我们的工具面提供方 ----
+# 它由 package.json 的 bundles 挂上（@lzh/lzh-plugin 自带一层 cordis.patch.yml 做 insert），
+# 因此这里**不再**写 - id: lzh-plugin，避免同一 id 被声明两次。
+# 门禁身份（决定档位）由 dsh_bridge 按会话档位注入环境变量 LZH_PROFILE；
+# 服务端 profile→tier 的映射写死在 backend/app/api/agent.py 的 PROFILE_TIERS。

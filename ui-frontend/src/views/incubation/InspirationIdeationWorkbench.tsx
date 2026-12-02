@@ -1,0 +1,1758 @@
+import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import {
+  Card, Button, Spin, List, Input, Tag, Typography, Empty, Modal,
+  Space, Divider, message, Select, Checkbox, Dropdown, Alert, Slider, Collapse, Steps, Switch, Tooltip, Segmented,
+} from 'antd';
+/* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
+import { panelWidth } from '@/design-system/layout/panelBounds';
+import {
+  SearchOutlined, PlusOutlined, EyeOutlined, CopyOutlined,
+  FileTextOutlined, ReloadOutlined, BulbOutlined, RobotOutlined,
+  LinkOutlined, HistoryOutlined, ThunderboltOutlined,
+} from '@ant-design/icons';
+import { useParams } from 'react-router-dom';
+import { inspirationApi, streamPoolSource, runAssistant, autoSelectMaterials, describeAssistantFailure } from '@/api/incubate';
+import { zhErr } from '@/api/client';
+import { buildStageDiagnosisText } from '@/utils/incubationContext';
+import { useIncubationStore, type IncubationProject } from '@/stores/useIncubationStore';
+import { useInspirationBoxStore } from '@/stores/useInspirationBoxStore';
+import { injectBlueprintToProject } from '@/views/fusion/FusionWorkspace';
+import type { PoolSourceCard } from '@/api/incubate';
+import type { SourceCardItem } from '@/types/incubation';
+
+const FusionWorkspace = lazy(() => import('../fusion/FusionWorkspace'));
+const { Title, Text, Paragraph } = Typography;
+
+interface InspirationObject {
+  id: string;
+  title: string;
+  source_type: string;
+  user_note: string;
+  evidence: string;
+  usage: 'reference' | 'core' | 'contrast';
+  source_work: string;
+  created_at: string;
+  project_id?: string; // 关联的项目ID（可选）
+}
+
+
+
+interface InspirationIdeationWorkbenchProps {
+  sourceKey: 'inspiration_ideation';
+  onComplete: () => void;
+  project: IncubationProject;
+}
+
+/** 我的灵感 Tab - 仅显示已关联到当前项目的灵感，支持从全局导入 */
+function InspirationTab({ project, projectId }: {
+  project: IncubationProject;
+  projectId?: string;
+}) {
+  const updateProject = useIncubationStore((s) => s.updateProject);
+  const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
+  const [inspirations, setInspirations] = useState<InspirationObject[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<InspirationObject[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [selectedInspiration, setSelectedInspiration] = useState<InspirationObject | null>(null);
+  const [showDetailModal, setShowDetailModal] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [globalInspirations, setGlobalInspirations] = useState<InspirationObject[]>([]);
+  const [importLoading, setImportLoading] = useState(false);
+  const [selectedForImport, setSelectedForImport] = useState<string[]>([]);
+  const [creating] = useState(false);
+  const [newInspiration, setNewInspiration] = useState({
+    title: '', source_type: 'manual' as const, user_note: '', evidence: '',
+    usage: 'reference' as const, source_work: '',
+  });
+  /* 内联快速记录：用户直接写下自己的灵感要点，保存到素材库 */
+  const [quickNote, setQuickNote] = useState('');
+  /* AI 起草/续写：基于定位与已有素材给出候选，点一条填回输入框（用户仍可改后再存） */
+  const [aiDrafting, setAiDrafting] = useState(false);
+  const [aiSuggestions, setAiSuggestions] = useState<string[]>([]);
+  /* 起草失败要留在脸上：一次生成要等几分钟，3 秒就消失的 toast 等于没告知 */
+  const [aiDraftError, setAiDraftError] = useState('');
+
+  const bpAny = (project.blueprint ?? {}) as Record<string, any>;
+  const ideaAnchors = useMemo(
+    () => ({
+      channel: bpAny.channel === 'male' ? '男频' : bpAny.channel === 'female' ? '女频' : String(bpAny.channel ?? ''),
+      category: bpAny.category ?? '',
+      genres: Array.isArray(bpAny.core_genres) ? bpAny.core_genres : String(bpAny.core_genres ?? '').split(/[,，、]/).filter(Boolean),
+      tags: Array.isArray(bpAny.key_tags) ? bpAny.key_tags : String(bpAny.key_tags ?? '').split(/[,，、]/).filter(Boolean),
+    }),
+    [bpAny.channel, bpAny.category, bpAny.core_genres, bpAny.key_tags]
+  );
+  const ideaContextText = useMemo(() => buildStageDiagnosisText(project, 'source'), [project]);
+
+  /** AI 帮我写：输入框为空 → 依据定位/素材直接起草；已有文字 → 在其基础上扩展 */
+  const handleAiWrite = async () => {
+    const base = quickNote.trim();
+    setAiDrafting(true);
+    setAiSuggestions([]);
+    setAiDraftError('');
+    try {
+      const res = await runAssistant('source', base, 'draft', ideaAnchors, { contextText: ideaContextText });
+      const cands = (res?.candidates ?? []).filter((c: string) => c && c.trim());
+      if (cands.length === 0) throw new Error(describeAssistantFailure(res));
+      setAiSuggestions(cands);
+      message.success(base ? 'AI 已基于你的想法给出扩展版本，点一条替换输入框' : 'AI 给出了几个方案，点一条填入输入框，可继续修改');
+    } catch (e: unknown) {
+      const msg = zhErr(e instanceof Error ? e.message : String(e));
+      setAiDraftError(msg);
+      message.error(msg);
+    } finally {
+      setAiDrafting(false);
+    }
+  };
+
+  /** 轻量随机构思脑洞（替代原沉重抽卡引擎：内置默认词库、0 token 秒出、永不报 0 张卡） */
+  const handleRandomBrainstorm = () => {
+    const bp = project.blueprint;
+    const isFemale = bp.channel === 'female';
+    const catHint = bp.category ? `【${bp.category}】` : '';
+    const roles = isFemale
+      ? ['被退婚的炮灰真千金', '穿成反派白月光的社畜', '表面温顺实则疯批的庶女', '拥有读心术的冷宫弃妃', '末世囤货归来的落魄千金', '替嫁给病娇权臣的小医女']
+      : ['被宗门当作废柴弃子的杂役', '背负巨额天道债务的底层散修', '卧底魔教十年的正道大师兄', '唯一保留旧时代记忆的拾荒者', '开局被夺气运的落魄世子', '在诡异副本里打工的摆渡人'];
+    const cheats = [
+      '能把世间万物的「失败记录/负面状态」反向提纯成修为与词条',
+      '绑定「因果赊账簿」，可预支未来十年的巅峰战力，但必须用同等戏剧冲突偿还',
+      '所有对他撒过的谎都会在 24 小时后反向成真，逼得敌人越陷越深',
+      '能看见每个人头顶隐藏的「机缘倒计时」与「致命弱点标签」',
+      '每天午夜可进入「历史切片」复刻已陨落强者的绝学并带回现实',
+      '将废品、残阵或死敌遗物投入「逆序熔炉」，合成违背常识的异变底牌',
+    ];
+    const twists = [
+      '表面装弱低调发育，暗中操纵正邪两派互相消耗，坐收渔利',
+      '开局就被全城通缉，不得不用反派马甲一边救世一边收割声望',
+      '原本的「天命主角」察觉异常开始反猎杀，双雄博弈不断升级',
+      '世界底层规则正在崩塌，每一次升级都在加速暴露幕后黑手的真相',
+      '每解决一次危机就会解锁更庞大的势力棋盘，爽点从个人逆袭一路滚雪球到颠覆旧秩序',
+      '昔日轻视他的权贵与宗门求上门来，却发现他早已另立新规',
+    ];
+    const pick = <T,>(arr: T[], used: Set<number>): T => {
+      const candidates = arr.map((_, i) => i).filter((i) => !used.has(i));
+      const idx = candidates.length > 0
+        ? candidates[Math.floor(Math.random() * candidates.length)]
+        : Math.floor(Math.random() * arr.length);
+      used.add(idx);
+      return arr[idx];
+    };
+    const usedR = new Set<number>();
+    const usedC = new Set<number>();
+    const usedT = new Set<number>();
+    const ideas = [0, 1, 2].map(() => {
+      const r = pick(roles, usedR);
+      const c = pick(cheats, usedC);
+      const t = pick(twists, usedT);
+      return `${catHint}主角是${r}，意外获得「${c}」的能力；${t}。`;
+    });
+    setAiDraftError('');
+    setAiSuggestions(ideas);
+    message.success('已随机碰撞 3 条脑洞，点任意一条填入输入框可继续修改或让 AI 续写');
+  };
+
+  const handleQuickAdd = async () => {
+    const note = quickNote.trim();
+    if (!note) { message.warning('请先写下灵感要点'); return; }
+    const sourceCard: SourceCardItem = {
+      type: 'inspiration',
+      id: `insp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      title: note.slice(0, 24),
+      content: note,
+      metadata: { source_type: 'manual' },
+      added_at: new Date().toISOString(),
+    };
+    try {
+      const res = await appendSourceCards(projectId!, [sourceCard as unknown as Record<string, unknown>]);
+      // 没写进去就不能清空输入框、更不能报成功：用户看到的「已存入」必须是事实
+      if (!res.ok) { message.error(`记录失败：${res.reason ?? '素材未写入项目'}`); return; }
+      setQuickNote('');
+      message.success(res.added > 0 ? '灵感已存入素材库' : '这条灵感已在素材库中，未重复添加');
+      loadProjectInspirations();
+    } catch (e: unknown) {
+      message.error(`记录失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  // 获取当前项目已关联的灵感ID集合
+  const projectSourceCards = useMemo(() => 
+    (project.ai_content?.source_cards || []).filter((c: SourceCardItem) => c.type === 'inspiration'),
+    [project.ai_content?.source_cards]
+  );
+  const projectInspirationIds = useMemo(() => 
+    new Set(projectSourceCards.map((c: SourceCardItem) => c.id)),
+    [projectSourceCards]
+  );
+
+  // 加载全局灵感箱（用于导入）
+  const loadGlobalInspirations = useCallback(async () => {
+    setImportLoading(true);
+    try {
+      const res = await inspirationApi.list({ limit: 200, status: 'active' });
+      const data = res?.data ?? res;
+      setGlobalInspirations(Array.isArray(data) ? data : (data?.items || []));
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } }; message?: string };
+      message.error(`加载全局灵感失败: ${err?.response?.data?.detail || err?.message || String(e)}`);
+    } finally {
+      setImportLoading(false);
+    }
+  }, []);
+
+  // 加载项目关联的灵感
+  const loadProjectInspirations = useCallback(async () => {
+    if (projectSourceCards.length === 0) {
+      setInspirations([]);
+      return;
+    }
+    // 如果项目有关联的灵感，从全局加载详情（或直接用source_cards中的数据）
+    // 这里为了简单，直接从source_cards构建显示数据
+    const mapped: InspirationObject[] = projectSourceCards.map((card: SourceCardItem) => ({
+      id: card.id,
+      title: card.title,
+      source_type: 'manual',
+      user_note: card.content,
+      evidence: '',
+      usage: 'reference' as const,
+      source_work: '',
+      created_at: card.added_at,
+      project_id: projectId,
+    }));
+    setInspirations(mapped);
+  }, [projectSourceCards, projectId]);
+
+  useEffect(() => {
+    loadProjectInspirations();
+  }, [loadProjectInspirations]);
+
+  const handleSearch = async () => {
+    if (!searchQuery.trim()) return;
+    setSearching(true);
+    try {
+      const res = await inspirationApi.search({ query: searchQuery, limit: 20 });
+      const data = res?.data ?? res;
+      setSearchResults(Array.isArray(data) ? data : (data?.items || []));
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } }; message?: string };
+      message.error(`搜索失败: ${err?.response?.data?.detail || err?.message || String(e)}`);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleCreate = async () => {
+    if (!newInspiration.title.trim()) { message.warning('请填写标题'); return; }
+    setShowCreateModal(false);
+    try {
+      await inspirationApi.create(newInspiration);
+      message.success('灵感已创建到全局灵感箱');
+      setNewInspiration({ title: '', source_type: 'manual', user_note: '', evidence: '', usage: 'reference', source_work: '' });
+      // 创建后自动关联到当前项目
+      const createdRes = await inspirationApi.search({ query: newInspiration.title, limit: 1 });
+      const created = (createdRes?.data ?? createdRes)?.items?.[0];
+      if (created) {
+        await handleAddToProject(created);
+      }
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } }; message?: string };
+      message.error(`创建失败: ${err?.response?.data?.detail || err?.message || String(e)}`);
+    }
+  };
+
+  // 将灵感关联到当前项目（加入source_cards）；返回是否真的写进了素材库
+  const handleAddToProject = async (item: InspirationObject): Promise<boolean> => {
+    try {
+      const sourceCard: SourceCardItem = {
+        type: 'inspiration',
+        id: item.id,
+        title: item.title,
+        content: item.user_note || item.evidence || '无备注',
+        metadata: { source_type: item.source_type, usage: item.usage, source_work: item.source_work },
+        added_at: new Date().toISOString(),
+      };
+      const res = await appendSourceCards(projectId!, [sourceCard as unknown as Record<string, unknown>]);
+      if (!res.ok) {
+        message.error(`关联失败：${res.reason ?? '素材未写入项目'}`);
+        return false;
+      }
+      message.success(res.added > 0 ? '已关联到素材库' : '该灵感已在素材库中');
+      loadProjectInspirations(); // 刷新
+      return true;
+    } catch (e: unknown) {
+      message.error(`关联失败: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  };
+
+  // 批量从全局导入
+  const handleBatchImport = async () => {
+    if (selectedForImport.length === 0) {
+      message.warning('请选择要导入的灵感');
+      return;
+    }
+    const toImport = globalInspirations.filter(i => selectedForImport.includes(i.id));
+    let imported = 0;
+    for (const item of toImport) {
+      if (await handleAddToProject(item)) imported += 1;
+    }
+    setSelectedForImport([]);
+    setShowImportModal(false);
+    // 逐条失败原因已由 handleAddToProject 报出，这里只把「实际导入几笔」说准，不拿勾选数当结果
+    if (imported === toImport.length) message.success(`已导入 ${imported} 条灵感`);
+    else if (imported > 0) message.warning(`只导入了 ${imported}/${toImport.length} 条，其余未写入`);
+    else message.error('一条都没写进素材库');
+  };
+
+  const handleAddToPool = async (item: InspirationObject) => {
+    // 这里是追加素材文本（供后续 AI 参考）
+    try {
+      const updated = await updateProject(projectId!, {
+        ai_content: {
+          ...project.ai_content,
+          sources_text: (project.ai_content?.sources_text || '') + `\n\n[灵感] ${item.title}: ${item.evidence || item.user_note}`.slice(0, 2000),
+        },
+      });
+      if (!updated) {
+        message.error('未保存：当前项目不在数据源中（页面可能已切换），请刷新后重试');
+        return;
+      }
+      message.success('已存为素材文本');
+    } catch (e: unknown) {
+      message.error(`加入失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleDeconstruct = async (_workId: string) => {
+    setLoading(true);
+    try {
+      // 导航到拆书分析页面，预填书籍ID
+      // 这里简化处理：直接提示用户
+      message.info('请前往「拆书分析」页面输入书籍 ID 进行解构');
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } }; message?: string };
+      message.error(`解构失败: ${err?.response?.data?.detail || err?.message || String(e)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 过滤：搜索时显示搜索结果，否则显示项目关联的灵感
+  const displayInspirations = searchQuery.trim() ? searchResults : inspirations;
+
+  return (
+    <div>
+      <Card style={{ marginBottom: 16 }}>
+        {/* 内联用户输入框：写下自己的灵感 */}
+        <div
+          style={{
+            marginBottom: 12,
+            padding: 12,
+            borderRadius: 10,
+            border: '1px dashed var(--ds-border-default)',
+            background: 'var(--ds-surface-subtle)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
+            <BulbOutlined style={{ color: 'var(--ds-accent)', fontSize: 13 }} />
+            <Text strong style={{ fontSize: 13 }}>写下你已有的想法</Text>
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              自己写、或让 AI 先起草再改——都行；写一条存一条，后面 AI 会参考它
+            </Text>
+          </div>
+          <Input.TextArea
+            value={quickNote}
+            onChange={e => setQuickNote(e.target.value)}
+            placeholder="例：主角是唯一免疫灵气毒性的人，靠给人试毒赚钱升级（一句也行，也可以让 AI 先起草）"
+            rows={2}
+            style={{ fontSize: 13, lineHeight: 1.7, marginBottom: 8 }}
+          />
+          <Space style={{ marginBottom: quickNote.trim() ? 8 : 0 }} wrap>
+            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={handleQuickAdd} disabled={!quickNote.trim()}>
+              记下这个想法
+            </Button>
+            <Button
+              size="small"
+              icon={aiDrafting ? <Spin size="small" /> : <RobotOutlined />}
+              onClick={handleAiWrite}
+              loading={aiDrafting}
+            >
+              {quickNote.trim() ? 'AI 在此基础上续写' : 'AI 帮我先写几条'}
+            </Button>
+            <Button
+              size="small"
+              icon={<ThunderboltOutlined />}
+              onClick={handleRandomBrainstorm}
+            >
+              随机构思脑洞
+            </Button>
+          </Space>
+
+          {/* AI 起草失败：留在输入框下方，直到下次生成或被成功结果替换 */}
+          {aiDraftError && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 8, fontSize: 12 }}
+              description={aiDraftError}
+            />
+          )}
+
+          {/* AI 起草/续写候选：点一条填回输入框，用户确认后再保存 */}
+          {aiSuggestions.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {aiSuggestions.map((s, i) => (
+                <div
+                  key={i}
+                  onClick={() => { setQuickNote(s); setAiSuggestions([]); }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setQuickNote(s);
+                      setAiSuggestions([]);
+                    }
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 10,
+                    border: '1px solid var(--ds-border-default)',
+                    background: 'var(--ds-surface-subtle)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Tag color="geekblue" style={{ margin: 0, flexShrink: 0 }}>方案 {i + 1}</Tag>
+                  <Text style={{ fontSize: 12.5, lineHeight: 1.7, flex: 1 }}>{s}</Text>
+                  <Button size="small" type="link">用这条</Button>
+                </div>
+              ))}
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                点任意一条填回上方输入框，可继续修改后再保存；不满意可再点「AI 帮我写」换一批
+              </Text>
+            </div>
+          )}
+        </div>
+
+        <Space style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }}>
+          <Space>
+            <Input
+              placeholder="搜索全局灵感箱（语义搜索）"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              onPressEnter={handleSearch}
+              allowClear
+              style={{ width: 300, minWidth: 160, maxWidth: '100%' }}
+              prefix={<SearchOutlined />}
+            />
+            <Button type="primary" onClick={handleSearch} loading={searching} icon={<SearchOutlined />}>搜索</Button>
+            <Button icon={<ReloadOutlined />} onClick={loadProjectInspirations} disabled={loading}>刷新项目灵感</Button>
+          </Space>
+          <Space>
+            <Button type="dashed" icon={<PlusOutlined />} onClick={() => setShowCreateModal(true)}>新建到全局</Button>
+            <Button icon={<LinkOutlined />} onClick={() => { loadGlobalInspirations(); setShowImportModal(true); }}>从全局导入</Button>
+          </Space>
+        </Space>
+
+        {searchResults.length > 0 && searchQuery.trim() && (
+          <Divider style={{ margin: '8px 0' }}>全局搜索结果 ({searchResults.length})</Divider>
+        )}
+
+        <List
+          dataSource={displayInspirations}
+          renderItem={item => {
+            const isInProject = projectInspirationIds.has(item.id);
+            return (
+              <List.Item
+                actions={[
+                  <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => { setSelectedInspiration(item); setShowDetailModal(true); }}>查看</Button>,
+                  !isInProject ? (
+                    <Button type="link" size="small" icon={<LinkOutlined />} onClick={() => handleAddToProject(item)}>关联到项目</Button>
+                  ) : (
+                    <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => handleAddToPool(item)}>存为素材文本</Button>
+                  ),
+                  item.source_type !== 'manual' && item.source_work
+                    ? <Button type="link" size="small" icon={<FileTextOutlined />} onClick={() => handleDeconstruct(item.source_work)}>深度解构</Button>
+                    : null,
+                ].filter(Boolean)}
+              >
+                <List.Item.Meta
+                  title={
+                    <Space>
+                      <Text strong>{item.title}</Text>
+                      {isInProject && <Tag color="green">已关联</Tag>}
+                      <Tag color={item.source_type === 'ranking' ? 'gold' : item.source_type === 'book_analysis' ? 'cyan' : item.source_type === 'ai_reader' ? 'purple' : 'blue'}>
+                        {item.source_type}
+                      </Tag>
+                    </Space>
+                  }
+                  description={
+                    <Space direction="vertical" style={{ width: '100%' }}>
+                      <Text type="secondary" style={{ fontSize: 12 }}>{item.user_note || item.evidence || '无备注'}</Text>
+                      {item.source_work && <Text type="secondary" style={{ fontSize: 11 }}>来源作品: {item.source_work}</Text>}
+                    </Space>
+                  }
+                />
+              </List.Item>
+            );
+          }}
+          locale={{
+            emptyText: (
+              <div
+                style={{
+                  padding: '14px 0',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <SearchOutlined style={{ fontSize: 22, color: 'var(--ds-text-tertiary)' }} />
+                <span style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
+                  {searchQuery.trim() ? '无搜索结果' : '项目暂无关联灵感'}
+                </span>
+                {!searchQuery.trim() && (
+                  <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+                    点击「从全局导入」或「新建到全局」
+                  </span>
+                )}
+              </div>
+            ),
+          }}
+        />
+      </Card>
+
+      <Card>
+        <Space>
+          <Button type="dashed" icon={<PlusOutlined />} onClick={() => setShowCreateModal(true)}>新建灵感到全局</Button>
+        </Space>
+      </Card>
+
+      {/* 详情弹窗 */}
+      <Modal
+        title={selectedInspiration?.title}
+        open={showDetailModal}
+        onCancel={() => { setShowDetailModal(false); setSelectedInspiration(null); }}
+        width={600}
+        footer={null}
+      >
+        {selectedInspiration && (
+          <div style={{ padding: 16 }}>
+            <Space direction="vertical" style={{ width: '100%' }}>
+              <Tag color={selectedInspiration.source_type === 'ranking' ? 'gold' : selectedInspiration.source_type === 'book_analysis' ? 'cyan' : 'blue'}>
+                {selectedInspiration.source_type}
+              </Tag>
+              <Divider>你的想法/备注</Divider>
+              <Paragraph>{selectedInspiration.user_note || '—'}</Paragraph>
+              {selectedInspiration.evidence && <>
+                <Divider>证据/原文片段</Divider>
+                <Paragraph style={{ background: 'var(--ds-surface-subtle)', padding: 12, borderRadius: 6 }}>{selectedInspiration.evidence}</Paragraph>
+              </>}
+              {selectedInspiration.source_work && <>
+                <Divider>来源作品</Divider>
+                <Text>{selectedInspiration.source_work}</Text>
+              </>}
+              <Divider>用途</Divider>
+              <Tag color={selectedInspiration.usage === 'core' ? 'red' : selectedInspiration.usage === 'contrast' ? 'orange' : 'blue'}>
+                {selectedInspiration.usage}
+              </Tag>
+            </Space>
+          </div>
+        )}
+      </Modal>
+
+      {/* 新建弹窗 */}
+      <Modal
+        title="新建灵感（将保存到全局灵感箱）"
+        open={showCreateModal}
+        onCancel={() => setShowCreateModal(false)}
+        onOk={handleCreate}
+        okButtonProps={{ loading: creating }}
+        width={600}
+      >
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Input placeholder="标题" value={newInspiration.title} onChange={e => setNewInspiration({ ...newInspiration, title: e.target.value })} />
+          <Input.TextArea placeholder="你的想法/备注" rows={3} value={newInspiration.user_note} onChange={e => setNewInspiration({ ...newInspiration, user_note: e.target.value })} />
+          <Input.TextArea placeholder="证据/原文片段" rows={2} value={newInspiration.evidence} onChange={e => setNewInspiration({ ...newInspiration, evidence: e.target.value })} />
+          <Space>
+            <Input placeholder="来源作品" value={newInspiration.source_work} onChange={e => setNewInspiration({ ...newInspiration, source_work: e.target.value })} style={{ width: 200 }} />
+            <Select value={newInspiration.usage} onChange={v => setNewInspiration({ ...newInspiration, usage: v })} style={{ width: 140 }}>
+              <Select.Option value="reference">参考</Select.Option>
+              <Select.Option value="core">核心</Select.Option>
+              <Select.Option value="contrast">对比</Select.Option>
+            </Select>
+          </Space>
+        </Space>
+      </Modal>
+
+      {/* 从全局导入弹窗 */}
+      <Modal
+        title="从全局灵感箱导入到当前项目"
+        open={showImportModal}
+        onCancel={() => { setShowImportModal(false); setSelectedForImport([]); }}
+        width={panelWidth(800)}
+        footer={[
+          <Button key="cancel" onClick={() => { setShowImportModal(false); setSelectedForImport([]); }}>取消</Button>,
+          <Button key="confirm" type="primary" onClick={handleBatchImport} loading={importLoading} disabled={selectedForImport.length === 0}>
+            导入选中 ({selectedForImport.length})
+          </Button>,
+        ]}
+      >
+        <div style={{ maxHeight: 400, overflow: 'auto' }}>
+          <List
+            dataSource={globalInspirations}
+            renderItem={item => (
+              <List.Item
+                actions={[
+                  <Checkbox
+                    checked={selectedForImport.includes(item.id)}
+                    onChange={e => setSelectedForImport(prev => 
+                      e.target.checked ? [...prev, item.id] : prev.filter(id => id !== item.id)
+                    )}
+                  />,
+                ]}
+              >
+                <List.Item.Meta
+                  title={<Text strong>{item.title}</Text>}
+                  description={
+                    <Space direction="vertical" style={{ width: '100%' }}>
+                      <Tag color={item.source_type === 'ranking' ? 'gold' : item.source_type === 'book_analysis' ? 'cyan' : 'blue'}>
+                        {item.source_type}
+                      </Tag>
+                      <Text type="secondary" style={{ fontSize: 12 }}>{item.user_note || item.evidence || '无备注'}</Text>
+                    </Space>
+                  }
+                />
+              </List.Item>
+            )}
+            locale={{ emptyText: <Empty description="全局灵感箱为空" /> }}
+          />
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+/** AI构思 Tab - 增加预览确认流程 */
+function AIIdeationTab({ project, projectId }: {
+  project: IncubationProject;
+  projectId?: string;
+}) {
+  const [previewCards, setPreviewCards] = useState<PoolSourceCard[]>([]);
+  const [confirmedCards, setConfirmedCards] = useState<PoolSourceCard[]>([]);
+  const [generating, setGenerating] = useState(false);
+  const [genError, setGenError] = useState<string>('');
+  const [count, setCount] = useState(6);
+  /** 生成已耗时（秒）：双路并行后整组约 40-90 秒，仍需给等待预期 */
+  const [genElapsed, setGenElapsed] = useState(0);
+  /** 25 秒内没有任何流式增量 = 后端可能失联，明示而不是让页面假装活着 */
+  const [genStale, setGenStale] = useState(false);
+  const genLastDeltaRef = useRef(0);
+  /** 双路并行生成的实时流：思考（reasoning）与草稿（content）增量 */
+  interface GenStreamPart { label: string; reasoning: string; draft: string; chars: number; err: string; }
+  const [genStreams, setGenStreams] = useState<GenStreamPart[]>([]);
+  const streamBoxRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  // 思考/草稿面板自动滚底：始终看到最新输出
+  useEffect(() => {
+    streamBoxRefs.current.forEach((el) => { if (el) el.scrollTop = el.scrollHeight; });
+  }, [genStreams]);
+  const [temperature, setTemperature] = useState(0.8);
+  const [customPrompt, setCustomPrompt] = useState('');
+  // 固定脑洞：用户强制指定的创作要素（如「末世」「国家」「学姐」「多子多福」），
+  // 会作为硬性前提写进 prompt，AI 必须真实落到每个方案里。
+  const [mustInclude, setMustInclude] = useState<string[]>([]);
+  const [mustExclude, setMustExclude] = useState<string[]>([]);
+  const [selectedPreview, setSelectedPreview] = useState<string[]>([]);
+  const [showDetailModal, setShowDetailModal] = useState(false);
+  const [selectedCard, setSelectedCard] = useState<PoolSourceCard | null>(null);
+  const [generationHistory, setGenerationHistory] = useState<{cards: PoolSourceCard[], timestamp: string}[]>([]);
+  /** 后端约束自检返回的偏差（排除词命中 / 必含要素未覆盖） */
+  const [constraintWarnings, setConstraintWarnings] = useState<string[]>([]);
+
+  const blueprint = project.blueprint || {};
+  // 蓝图字段兼容：分类与标签面板按 string[] 写入 core_genres/key_tags，
+  // 历史数据可能是逗号字符串；统一归一化为 string[]，避免 .split 崩溃导致 AI构思 Tab 白屏。
+  const toList = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v.map(String).map((s) => s.trim()).filter(Boolean)
+      : typeof v === 'string'
+        ? v.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+  const anchors = useMemo(() => ({
+    channel: blueprint.channel || '',
+    category: blueprint.category || '',
+    genres: toList(blueprint.core_genres),
+    tags: toList(blueprint.key_tags),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [blueprint]);
+
+  // ===== 流程关联：把前面流程素材库中的素材作为真实参考传给 AI 生成 =====
+  // V26.5: 优先级重排 + 拆书卡改喂结构化提炼（可复用手法/金手指/爽点公式）——
+  // 原实现喂 genes 的 JSON 截断片段（模型读不出东西），且旧测试卡挤占窗口
+  const poolEntries = useMemo((): Array<{ id: string; selfDesc: string; content: string }> => {
+    // V26.5b: 素材跟随「处理来源」勾选；V26.5c: 附稳定 id 与一句话自述（自动选材索引用）
+    const selected: string[] = (project.selected_sources ?? []) as string[];
+    const allowRanking = selected.includes('ranking');
+    const allowBook = selected.includes('book_analysis');
+    const allowIdea = selected.includes('inspiration_ideation');
+    const cards = (project.ai_content?.source_cards ?? []) as Record<string, any>[];
+    const entries: Array<{ id: string; selfDesc: string; content: string }> = [];
+    for (const c of cards) {
+      if (c?.type === 'ranking') {
+        if (!allowRanking) continue;
+        entries.push({
+          id: `rk:${c.id ?? c.book_id}`,
+          selfDesc: `《${c.book_title ?? ''}》${c.category || ''} 热度${c.heat ?? '?'}｜简介：${String(c.description || '').slice(0, 60)}`,
+          content: `【扫榜选中的书·用户钦点】《${c.book_title ?? ''}》(作者:${c.book_author || '未知'}, 分类:${c.category || ''}, 热度:${c.heat ?? '未知'}) 简介:${String(c.description || '').slice(0, 120)}`,
+        });
+      } else if (c?.type === 'book_analysis') {
+        // 扫榜拆书（origin=ranking）跟随「AI 扫榜」来源；上传拆书跟随「拆书分析」来源
+        const belongsToRanking = c.origin === 'ranking';
+        if (belongsToRanking ? !allowRanking : !allowBook) continue;
+        // 结构化提炼：coverage 里的可复用手法/金手指/爽点公式才是创意阶段的真金白银
+        const cov = c.coverage || {};
+        const report = cov.report || {};
+        const techniques = (report.reusable_techniques || report.reusableTechniques || [])
+          .map((t: unknown) => (typeof t === 'string' ? t : (t as { label?: string })?.label))
+          .filter(Boolean)
+          .slice(0, 8);
+        const gf = report.golden_finger || report.goldenFinger;
+        const cpf = report.cool_point_formula || report.coolPointFormula;
+        const parts: string[] = [];
+        if (techniques.length) parts.push(`可复用手法: ${techniques.join(' / ')}`);
+        if (gf && gf.name && gf.name !== '无') {
+          parts.push(`金手指: ${gf.name}（机制: ${gf.mechanism || '未写'}；代价: ${gf.cost_limit || gf.costLimit || '未写'}）`);
+        }
+        if (cpf && (cpf.trigger_pattern || cpf.triggerPattern)) {
+          parts.push(`爽点公式: ${cpf.trigger_pattern || cpf.triggerPattern}`);
+        }
+        // V26.6: 剧情事件卡——桥段级借鉴素材
+        const eventCards = cov.eventCards ?? cov.event_cards ?? [];
+        if (Array.isArray(eventCards) && eventCards.length) {
+          parts.push(
+            '剧情事件: ' +
+              eventCards.slice(0, 5).map((ev: { stage?: string; title?: string; storyline?: string }) => (
+                `${ev.stage || ''}「${ev.title}」${ev.storyline ? `（${String(ev.storyline).slice(0, 70)}…）` : ''}`
+              )).join(' / '),
+          );
+        }
+        const originLabel = c.origin === 'ranking' ? '扫榜拆书' : '用户上传拆书';
+        const head = parts.length ? parts.join('；').slice(0, 90) : `拆书基因摘要：${JSON.stringify(c.genes ?? {}).slice(0, 60)}`;
+        entries.push({
+          id: `bk:${c.id ?? c.book_id}`,
+          selfDesc: `《${c.book_title ?? c.book_id ?? ''}》${originLabel}｜${head}`,
+          content: parts.length
+            ? `【拆书手法·${originLabel}】《${c.book_title ?? c.book_id ?? ''}》: ${parts.join('；')}`
+            : `【拆书结果·${originLabel}】《${c.book_title ?? c.book_id ?? ''}》:${JSON.stringify(c.genes ?? {}).slice(0, 300)}`,
+        });
+      } else if (c?.type === 'inspiration' || c?.type === 'ai_ideation') {
+        if (!allowIdea) continue;
+        entries.push({
+          id: `idea:${c.id ?? String(c.title ?? '').slice(0, 12)}`,
+          selfDesc: `灵感「${c.title ?? ''}」：${String(c.content || '').slice(0, 60)}`,
+          content: `【素材库灵感】${c.title ?? ''}：${String(c.content || '').slice(0, 200)}`,
+        });
+      } else if (c?.type === 'user_upload') {
+        if (!allowBook) continue;
+        entries.push({
+          id: `up:${c.id ?? String(c.title ?? '').slice(0, 12)}`,
+          selfDesc: `上传素材「${c.title ?? ''}」：${String(c.content || '').slice(0, 60)}`,
+          content: `【作者上传素材】${c.title ?? ''}：${String(c.content || '').slice(0, 300)}`,
+        });
+      }
+    }
+    // 顺序即优先级：用户钦点的扫榜书 > 拆书手法 > 灵感 > 上传素材
+    return entries;
+  }, [project.ai_content, project.selected_sources]);
+  // V26.5c: 自动选材开关（默认开）——AI 按自述索引挑最相关的卡再生成
+  const [autoSelectOn, setAutoSelectOn] = useState(true);
+  const [autoSelectInfo, setAutoSelectInfo] = useState('');
+  // V28: 缝合模式——把 2 本以上「毫不相关」的书缝成一个脑洞。脑洞只到概念层
+  // （一句话概念+核心冲突+首个钩子），世界观/力量体系的实体搭建留给后续孵化阶段
+  const [stitchMode, setStitchMode] = useState(false);
+  const [stitchIds, setStitchIds] = useState<string[]>([]);
+  /** 本次缝合生成实际用到的书名（采纳时写进卡片标注，如「缝合自：《A》 × 《B》」） */
+  const stitchBooksRef = useRef<string[]>([]);
+  // 书类素材（扫榜/拆书卡）：缝合模式的原料。id 前缀 rk:/bk: 来自 poolEntries
+  const bookEntries = useMemo(
+    () => poolEntries.filter((e) => e.id.startsWith('rk:') || e.id.startsWith('bk:')),
+    [poolEntries],
+  );
+  const effStitchIds = useMemo(
+    () => (stitchIds.length ? stitchIds : bookEntries.slice(0, 2).map((e) => e.id)),
+    [stitchIds, bookEntries],
+  );
+  /** 缝合工序提示词：抽象功能 → 缝合点（三模式）→ 概念层脑洞卡。随 custom_prompt 注入 */
+  const stitchPrompt = [
+    '【缝合模式】下面提供 2 本以上拆书资料，请严格执行缝合工序，产出「缝合脑洞」：',
+    '1. 分别提炼每本书的「抽象功能」——它给读者什么体验、核心机制起什么作用；禁止出现任何原书专有名词（书名/人名/招式/地名）；',
+    '2. 产 3 个「缝合点」，三种模式各一：目标置换（A 的外壳装 B 的内核）/ 身份错位（把 B 的主角身份扔进 A 的世界规则）/ 设定缝合（找两套规则共同争夺的稀缺变量）；每个缝合点必须说明「两个元素交互后产生了什么第三样东西」（1+1>2，不是物理拼贴）；',
+    '3. 每个缝合点生成 1 张脑洞卡，只到概念层：一句话概念 + 核心冲突 + 首个钩子。不要展开世界观细节/力量体系/人设（那些由后续孵化阶段按各自路由注入拆书情报后再搭建）。',
+    '底盘规则取自其中一本书的世界（指明用哪本的哪条规则），外来元素必须给出「它在本地世界的存在理由」，否则宁可不用。',
+  ].join('\n');
+  const poolCounts = useMemo(() => {
+    // 与 poolMaterials 同一套来源过滤：流程关联数字 = 实际会传给 AI 的素材数
+    const selected: string[] = (project.selected_sources ?? []) as string[];
+    const allowRanking = selected.includes('ranking');
+    const allowBook = selected.includes('book_analysis');
+    const allowIdea = selected.includes('inspiration_ideation');
+    const cards = (project.ai_content?.source_cards ?? []) as Record<string, any>[];
+    let ranking = 0;
+    let book = 0;
+    let idea = 0;
+    let upload = 0;
+    for (const c of cards) {
+      if (c?.type === 'ranking') {
+        if (allowRanking) ranking += 1;
+      } else if (c?.type === 'book_analysis') {
+        if (c.origin === 'ranking' ? allowRanking : allowBook) book += 1;
+      } else if (c?.type === 'inspiration' || c?.type === 'ai_ideation') {
+        if (allowIdea) idea += 1;
+      } else if (c?.type === 'user_upload') {
+        if (allowBook) upload += 1;
+      }
+    }
+    return { total: ranking + book + idea + upload, ranking, book, idea, upload };
+  }, [project.ai_content, project.selected_sources]);
+
+  // 不自动生成：打开页面时锚点可能为空或后端未就绪，避免一进入来源就弹「生成失败」。
+  // AI 生成只由用户显式点击「生成创意方案」触发。
+  // 生成期间每秒更新耗时提示
+  useEffect(() => {
+    if (!generating) return;
+    setGenElapsed(0);
+    const timer = setInterval(() => setGenElapsed((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [generating]);
+
+  // 失联检测：流式增量断了 25 秒 = 后端可能掉线/卡死，明示用户，不再让页面假装活着
+  useEffect(() => {
+    if (!generating) return;
+    const timer = setInterval(() => {
+      if (Date.now() - genLastDeltaRef.current > 25000) setGenStale(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [generating]);
+
+  const generateCards = useCallback(async () => {
+    setGenerating(true);
+    setGenError('');
+    setGenStale(false);
+    setConstraintWarnings([]);
+    genLastDeltaRef.current = Date.now();
+    setGenStreams([
+      { label: 'AI 构思', reasoning: '', draft: '', chars: 0, err: '' },
+    ]);
+    try {
+      // V28: 缝合模式——只用勾选的书类卡，绕过「挑最相关」的自动选材（缝合要的
+      // 恰恰是最不相关的组合），并注入缝合工序提示词；产出固定 3 张（三模式各一）
+      let effCustom = customPrompt;
+      let effCount = count || 12;
+      let pickedEntries = poolEntries.slice(0, effCount);
+      stitchBooksRef.current = [];
+      if (stitchMode) {
+        const chosen = bookEntries.filter((e) => effStitchIds.includes(e.id));
+        if (chosen.length < 2) {
+          message.warning('缝合模式需要至少勾选 2 本书（扫榜/拆书卡）。请先在「AI 扫榜/拆书分析」加入书籍，或在下方选择框里多选');
+          setGenerating(false);
+          return;
+        }
+        pickedEntries = chosen;
+        effCustom = [customPrompt, stitchPrompt].filter(Boolean).join('\n\n');
+        effCount = 3;
+        // 记录缝合来源书名（采纳时写进卡片，素材库与下游投喂都能看到出处）
+        stitchBooksRef.current = chosen
+          .map((e) => /《([^》]+)》/.exec(e.selfDesc)?.[1] || /《([^》]+)》/.exec(e.content)?.[1] || '')
+          .filter(Boolean);
+        setAutoSelectInfo(`缝合模式：强制使用勾选的 ${chosen.length} 本书（绕过自动选材），产 3 个缝合脑洞`);
+      }
+      // V26.5c: 自动选材（默认开）——AI 读一句话自述索引挑出最相关的 ≤N 张；
+      // 失败/空结果回退为「按优先级取前 N 张」，绝不因此中断生成
+      let pickNote = '';
+      if (!stitchMode && autoSelectOn && poolEntries.length > 0) {
+        try {
+          const picked = await autoSelectMaterials(
+            anchors,
+            poolEntries.map((e) => ({ id: e.id, self_desc: e.selfDesc })),
+            count || 12,
+          );
+          if (picked.length > 0) {
+            const byId = new Map(poolEntries.map((e) => [e.id, e]));
+            pickedEntries = picked.map((p) => byId.get(p.id)).filter(Boolean) as typeof poolEntries;
+            const reasons = picked.map((p) => p.reason).filter(Boolean).slice(0, 2).join('；');
+            pickNote = `AI 自动选材：从 ${poolEntries.length} 张中挑出 ${pickedEntries.length} 张` + (reasons ? `（${reasons}）` : '');
+          } else {
+            pickNote = '自动选材未命中（候选与定位均不相关），按优先级取前 ' + pickedEntries.length + ' 张';
+          }
+        } catch {
+          pickNote = '自动选材失败，已按优先级取前 ' + pickedEntries.length + ' 张';
+        }
+      }
+      setAutoSelectInfo(pickNote);
+      // 流式双路并行：设定侧/剧情侧同时生成，思考与草稿增量实时上屏（约 40-90 秒出整组结果）
+      const result = await streamPoolSource(
+        'ai', anchors, {}, pickedEntries.map((e) => e.content),
+        {
+          must_include: mustInclude,
+          must_exclude: mustExclude,
+          custom_prompt: effCustom,
+          temperature,
+          count: effCount,
+        },
+        {
+          onDelta: (part, _label, kind, content) => {
+            genLastDeltaRef.current = Date.now();
+            setGenStale(false);
+            setGenStreams((prev) => prev.map((p, i) => i === part ? {
+              ...p,
+              // 思考/草稿各保留尾部 4000 字防 DOM 无限膨胀；chars 累计真实字数（两类都算）
+              reasoning: kind === 'reasoning' ? (p.reasoning + content).slice(-4000) : p.reasoning,
+              draft: kind === 'content' ? (p.draft + content).slice(-4000) : p.draft,
+              chars: p.chars + content.length,
+            } : p));
+          },
+          onSideError: (part, detail) => {
+            setGenStreams((prev) => prev.map((p, i) => i === part ? { ...p, err: detail } : p));
+          },
+        },
+      );
+      if (result?.cards?.length) {
+        setPreviewCards(result.cards);
+        setGenerationHistory(prev => [{ cards: result.cards, timestamp: new Date().toISOString() }, ...prev.slice(0, 9)]);
+        setGenError('');
+        if (result.violations?.length) {
+          // 如实反馈约束偏差：不假装完全满足用户硬性要求
+          setConstraintWarnings(result.violations);
+          message.warning(`生成了 ${result.cards.length} 个方案，但有 ${result.violations.length} 项固定脑洞要求未完全满足`);
+        } else {
+          setConstraintWarnings([]);
+          message.success(`生成了 ${result.cards.length} 个创意方案，勾选后采纳到素材库`);
+        }
+      } else {
+        setGenError(
+          result?.degraded
+            ? 'AI 未返回足够的创意方案（降级响应）。请确认后端已启动、并已正确配置 AI 模型供应商（LongCat-2.0），再点击重新生成。'
+            : 'AI 未返回方案，请点击「重新生成」再试，或先在「我的灵感」记录你的想法。'
+        );
+      }
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } }; message?: string };
+      const detail = err?.response?.data?.detail || err?.message || String(e);
+      setGenError(`生成失败：${detail}\n可能原因：后端未启动 / 未配置模型供应商 / 模型 KEY 无效。请检查后在「模型设置」中配置后重试。`);
+      console.error('AI 构思生成失败:', e);
+    } finally {
+      setGenStreams([]);
+      setGenStale(false);
+      setGenerating(false);
+    }
+  }, [anchors, mustInclude, mustExclude, customPrompt, temperature, count, poolEntries, autoSelectOn, stitchMode, bookEntries, effStitchIds, stitchPrompt]);
+
+  // 素材库写入统一走 store 的原子追加（批量/并发不丢卡）
+  const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
+
+  const toSourceCard = (card: PoolSourceCard) => {
+    // V28: 缝合卡带来源标注——内容首行「〔缝合自：…〕」随卡入库，
+    // 素材库列表与下游投喂（【素材库灵感】title：content）都能看到出处
+    const books = stitchBooksRef.current;
+    const stitchTag = stitchMode && books.length >= 2
+      ? `〔缝合自：${books.join(' × ')}〕`
+      : '';
+    return {
+      type: 'ai_ideation' as const,
+      id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: card.title,
+      content: stitchTag ? `${stitchTag}\n${card.content}` : card.content,
+      metadata: {
+        category: card.category,
+        temperature,
+        customPrompt,
+        ...(stitchTag ? { stitch_books: books } : {}),
+      },
+      added_at: new Date().toISOString(),
+    };
+  };
+
+  const handleAddToPool = async (card: PoolSourceCard) => {
+    try {
+      const res = await appendSourceCards(projectId!, [toSourceCard(card)]);
+      if (!res.ok) { message.error(`加入失败：${res.reason ?? '素材未写入项目'}`); return; }
+      message.success('已采纳，已存入素材库');
+    } catch (e: unknown) {
+      message.error(`加入失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleConfirmSelected = async () => {
+    const selected = previewCards.filter(c => selectedPreview.includes(c.title));
+    if (selected.length === 0) {
+      message.warning('请先勾选要采用的方案');
+      return;
+    }
+    // 批量一次性原子追加（不再逐张循环——旧写法基于过期快照会互相覆盖丢方案）
+    try {
+      const res = await appendSourceCards(projectId!, selected.map(toSourceCard));
+      if (!res.ok) { message.error(`采纳失败：${res.reason ?? '素材未写入项目'}`); return; }
+      setPreviewCards(prev => prev.filter(c => !selectedPreview.includes(c.title)));
+      setConfirmedCards(prev => [...prev, ...selected]);
+      setSelectedPreview([]);
+      message.success(`已采纳 ${res.added} 个方案`);
+    } catch (e: unknown) {
+      message.error(`采纳失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleAddAllPreview = async () => {
+    if (previewCards.length === 0) return;
+    try {
+      const res = await appendSourceCards(projectId!, previewCards.map(toSourceCard));
+      if (!res.ok) { message.error(`采纳失败：${res.reason ?? '素材未写入项目'}`); return; }
+      setConfirmedCards(prev => [...prev, ...previewCards]);
+      setPreviewCards([]);
+      message.success(`已全部采纳 ${res.added} 个方案`);
+    } catch (e: unknown) {
+      message.error(`采纳失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const categoryColors: Record<string, string> = {
+    world_variable: 'blue', gold_finger: 'purple', character: 'cyan',
+    conflict: 'red', plot: 'green', satisfaction: 'gold', genre: 'geekblue', tag: 'orange',
+  };
+  /** 后端返回英文维度 key，直接展示用户看不懂，统一翻译成中文维度名 */
+  const categoryLabels: Record<string, string> = {
+    world_variable: '世界设定', world: '世界观', gold_finger: '金手指',
+    character: '人物', conflict: '冲突', plot: '剧情', satisfaction: '爽点',
+    trope: '桥段', genre: '题材', tag: '标签',
+  };
+  const categoryLabel = (c?: string) => categoryLabels[c ?? ''] ?? '创意维度';
+
+  const renderCardList = (cards: PoolSourceCard[], title: string, isPreview: boolean) => {
+    if (cards.length === 0) return null;
+    return (
+      <Card style={{ marginBottom: 16 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <Title level={5} style={{ margin: 0 }}>{title} ({cards.length})</Title>
+          {isPreview && selectedPreview.length > 0 && (
+            <Space>
+              <Text type="secondary">已选 {selectedPreview.length} 个</Text>
+              <Button type="primary" size="small" icon={<CopyOutlined />} onClick={handleConfirmSelected}>
+                采用选中方案
+              </Button>
+            </Space>
+          )}
+        </div>
+
+        <List
+          dataSource={cards}
+          renderItem={card => (
+            <List.Item
+              actions={[
+                isPreview ? (
+                  <Checkbox
+                    checked={selectedPreview.includes(card.title)}
+                    onChange={e => setSelectedPreview(prev => 
+                      e.target.checked ? [...prev, card.title] : prev.filter(t => t !== card.title)
+                    )}
+                  />
+                ) : (
+                  <Tag color="green">已采用</Tag>
+                ),
+                <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => { setSelectedCard(card); setShowDetailModal(true); }}>详情</Button>,
+              ]}
+            >
+              <List.Item.Meta
+                title={<Space><Text strong>{card.title}</Text><Tag color={categoryColors[card.category] || 'blue'}>{categoryLabel(card.category)}</Tag></Space>}
+                description={<Paragraph style={{ margin: 0, fontSize: 13 }}>{card.content}</Paragraph>}
+              />
+            </List.Item>
+          )}
+          locale={{ emptyText: <Empty description="暂无创意方案" /> }}
+        />
+        {isPreview && previewCards.length > 0 && (
+          <Space style={{ marginTop: 8 }}>
+            <Button type="primary" icon={<CopyOutlined />} onClick={handleAddAllPreview}>
+              全部采用
+            </Button>
+          </Space>
+        )}
+      </Card>
+    );
+  };
+
+  return (
+    <div>
+      <Card style={{ marginBottom: 16 }}>
+        <Space direction="vertical" style={{ width: '100%' }}>
+          {/* 定位一行带过（完整锚点标签移入高级设置，避免首屏信息过载） */}
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            当前定位：{anchors.channel || '未选频道'} · {anchors.category || '未选分类'}
+            {anchors.genres.length > 0 ? ` · 流派 ${anchors.genres.join('、')}` : ''}
+            {anchors.tags.length > 0 ? ` · 标签 ${anchors.tags.join('、')}` : ''}
+          </Text>
+          <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.7 }}>
+            AI 会围绕你的定位发散一批<b>创意方案</b>（世界设定 / 金手指 / 人物 / 冲突 等不同角度），
+            挑中哪个就点「采纳」，它成为素材库里的一条素材。
+          </Text>
+          {poolCounts.total > 0 ? (
+            <Text type="secondary" style={{ fontSize: 12, color: 'var(--ds-status-success-fg)' }}>
+              ✦ 流程关联（跟随处理来源）：生成时会把素材库里的 {poolCounts.total} 份素材
+              （扫榜书 {poolCounts.ranking} · 拆书 {poolCounts.book} · 灵感 {poolCounts.idea} · 上传 {poolCounts.upload}）
+              作为真实参考传给 AI，而不是凭空发散；移除处理来源后对应素材自动退出参考
+              <Switch
+                size="small"
+                checked={autoSelectOn}
+                onChange={setAutoSelectOn}
+                checkedChildren="AI 自动选材"
+                unCheckedChildren="手动全量"
+                style={{ marginLeft: 8 }}
+              />
+            </Text>
+          ) : (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              💡 先在「AI 扫榜」「拆书分析」加入书籍素材后，这里的生成会参考它们
+            </Text>
+          )}
+          {autoSelectInfo ? (
+            <Text type="secondary" style={{ fontSize: 11.5, color: 'var(--ds-accent)', display: 'block' }}>
+              ✧ {autoSelectInfo}
+            </Text>
+          ) : null}
+          {/* V28: 缝合模式——把 2 本以上毫不相关的书缝成一个脑洞（只到概念层）。
+              与自动选材互斥：缝合要的恰恰是「最不相关」的组合，相关性挑选正好反作用 */}
+          {bookEntries.length >= 2 && (
+            <div style={{ marginTop: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Switch
+                  size="small"
+                  checked={stitchMode}
+                  onChange={(v) => {
+                    setStitchMode(v);
+                    if (v && stitchIds.length === 0) {
+                      setStitchIds(bookEntries.slice(0, 2).map((e) => e.id));
+                    }
+                  }}
+                  checkedChildren="缝合模式"
+                  unCheckedChildren="缝合模式"
+                />
+                <Text type="secondary" style={{ fontSize: 11.5 }}>
+                  勾 2 本以上不相关的书 → AI 先产「缝合点」（目标置换/身份错位/设定缝合各一）再出 3 张脑洞卡（只到概念层，世界观/力量体系留给后续阶段）
+                </Text>
+              </div>
+              {stitchMode && (
+                <Select
+                  mode="multiple"
+                  size="small"
+                  allowClear
+                  placeholder="选择要缝合的书（至少 2 本）"
+                  value={effStitchIds}
+                  onChange={(v: string[]) => setStitchIds(v)}
+                  options={bookEntries.map((e) => ({ value: e.id, label: e.selfDesc.slice(0, 60) }))}
+                  style={{ width: '100%', marginTop: 6 }}
+                  maxTagCount={4}
+                />
+              )}
+            </div>
+          )}
+        </Space>
+
+        <Divider style={{ margin: '12px 0' }} />
+
+        {/* 高级设置（可选）默认折叠：数量/发散度/必含/排除，首屏只留核心动作，避免信息过载 */}
+        <Collapse
+          ghost
+          style={{ marginBottom: 12 }}
+          items={[
+            {
+              key: 'advanced',
+              label: (
+                <span style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
+                  高级设置（可选）：生成数量 · 发散度 · 必须包含的要素 · 禁止出现的要素
+                </span>
+              ),
+              children: (
+                <>
+        <Space wrap style={{ marginBottom: 12 }} align="center">
+          <Text type="secondary">生成数量</Text>
+          <Select
+            value={count}
+            onChange={setCount}
+            options={[
+              { value: 3, label: '3 个' }, { value: 6, label: '6 个' },
+              { value: 8, label: '8 个' }, { value: 10, label: '10 个' },
+            ]}
+            style={{ width: 100 }}
+          />
+          <Tooltip
+            title={
+              <div style={{ lineHeight: 1.8 }}>
+                <div>模型温度：控制方案的「发散程度」，只影响本页的脑洞生成。</div>
+                <div>· <b>0.8（默认）</b>＝发散与贴定位的折中，脑洞场景的建议值</div>
+                <div>· 调高（0.9+）：组合更意外，但容易跑偏定位、输出格式不稳</div>
+                <div>· 调低（0.5-）：方案趋同、模板味重</div>
+                <div>· 与其他链路无关：来源提炼摘要 0.2、拆书 0.3 各自独立</div>
+              </div>
+            }
+          >
+            <Text type="secondary" style={{ marginLeft: 8, cursor: 'help' }}>创造性</Text>
+          </Tooltip>
+          <Tooltip
+            title={
+              <div style={{ lineHeight: 1.8 }}>
+                <div>当前 {temperature.toFixed(1)}{temperature >= 0.9 ? '：偏发散，注意方案可能跑偏' : temperature <= 0.5 ? '：偏保守，方案可能趋同' : '：发散与可控的平衡区'}</div>
+                <div>范围 0~1，步进 0.1；点「重置」回到 0.8</div>
+              </div>
+            }
+          >
+            <Slider
+              min={0} max={1} step={0.1}
+              value={temperature}
+              onChange={setTemperature}
+              style={{ width: 140 }}
+              tooltip={{ formatter: (v) => `${v}` }}
+            />
+          </Tooltip>
+          <Text>{temperature.toFixed(1)}</Text>
+          <Button size="small" onClick={() => setTemperature(0.8)}>重置</Button>
+        </Space>
+        {/* 常显小字：悬浮详情看不见的兜底（悬停「创造性」/滑条可看完整说明） */}
+        <Text type="secondary" style={{ fontSize: 11.5, display: 'block', marginTop: -6, marginBottom: 12 }}>
+          创造性 = 模型发散度：0.8 是发散与贴定位的平衡区；调高更意外但易跑偏，调低方案趋同。当前链路专用，不影响来源提炼与拆书
+        </Text>
+
+        <div style={{ marginBottom: 12 }}>
+          <Space align="center" style={{ marginBottom: 6 }}>
+            <Text strong>固定脑洞（必须包含）</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              写下必须出现的创作要素，回车确认；AI 会把它们真实落到每个方案里
+            </Text>
+          </Space>
+          <Select
+            mode="tags"
+            value={mustInclude}
+            onChange={(v) => setMustInclude(v as string[])}
+            placeholder="如：末世、国家、开局、学姐、多子多福（回车添加）"
+            style={{ width: '100%' }}
+            tokenSeparators={[',', '，', '、', ' ']}
+            open={false}
+            suffixIcon={null}
+            maxTagCount="responsive"
+          />
+        </div>
+
+        <div style={{ marginBottom: 12 }}>
+          <Space align="center" style={{ marginBottom: 6 }}>
+            <Text strong>排除要素（禁止出现）</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>出现即为不合格，如：系统、金手指</Text>
+          </Space>
+          <Select
+            mode="tags"
+            value={mustExclude}
+            onChange={(v) => setMustExclude(v as string[])}
+            placeholder="如：系统、重生、金手指（回车添加）"
+            style={{ width: '100%' }}
+            tokenSeparators={[',', '，', '、', ' ']}
+            open={false}
+            suffixIcon={null}
+            maxTagCount="responsive"
+          />
+        </div>
+                </>
+              ),
+            },
+          ]}
+        />
+
+        <div style={{ marginBottom: 12 }}>
+          <Space align="center" style={{ marginBottom: 6 }}>
+            <Text strong>你想让 AI 围绕什么发散？</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>用大白话写一句方向，留空则按当前定位自由发散</Text>
+          </Space>
+          <Input.TextArea
+            placeholder="如：主角开局在末世的高中学姐宿舍，国家层面因资源管制介入；整体基调轻松爽快，节奏抓人。"
+            value={customPrompt}
+            onChange={e => setCustomPrompt(e.target.value)}
+            autoSize={{ minRows: 2, maxRows: 5 }}
+          />
+        </div>
+
+        <Space>
+          <Button
+            type="primary"
+            icon={generating ? <Spin size="small" /> : <RobotOutlined />}
+            onClick={generateCards}
+            loading={generating}
+          >
+            {generating ? `生成中…已进行 ${genElapsed} 秒` : 'AI 生成创意方案'}
+          </Button>
+          {generating && (
+            <span
+              style={{
+                fontSize: 12,
+                alignSelf: 'center',
+                color: genStale ? 'var(--ds-status-error-fg)' : 'var(--ds-text-secondary)',
+              }}
+            >
+              {genStale
+                ? '⚠ 已 25 秒没有任何输出——后端可能已掉线，请检查后端后点击「重新生成」'
+                : `生成中（思考+草稿已输出 ${genStreams[0]?.chars ?? 0} 字），整组完成约 60-90 秒，下方实时显示 AI 思考与草稿`}
+            </span>
+          )}
+          <Button icon={<ReloadOutlined />} onClick={async () => { setPreviewCards([]); await generateCards(); }} disabled={generating}>重新生成</Button>
+          {generationHistory.length > 0 && (
+            <Dropdown
+              menu={{
+                items: generationHistory.slice(0, 5).map((h, idx) => ({
+                  label: `历史 ${idx + 1} - ${new Date(h.timestamp).toLocaleTimeString()} (${h.cards.length}个)`,
+                  key: `hist_${idx}`,
+                  onClick: () => setPreviewCards(h.cards),
+                })),
+              }}
+            >
+              <Button icon={<HistoryOutlined />} size="small">查看历史</Button>
+            </Dropdown>
+          )}
+        </Space>
+
+        {generating && genStreams.length > 0 && (
+          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+            {genStreams.map((p, i) => (
+              <div
+                key={i}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  border: '1px solid var(--ds-border-default)',
+                  borderRadius: 6,
+                  background: 'var(--ds-surface-subtle)',
+                  padding: '6px 10px',
+                  maxHeight: 230,
+                  overflow: 'auto',
+                }}
+              >
+                <div style={{ fontSize: 12, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Tag color={p.err ? 'red' : 'blue'} style={{ marginRight: 0 }}>{p.err ? '调用失败' : p.label}</Tag>
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    {p.err ? p.err.slice(0, 60) : p.chars > 0 ? `已输出 ${p.chars} 字` : '正在连接模型…'}
+                  </Text>
+                </div>
+                <div
+                  ref={(el) => { streamBoxRefs.current[i] = el; }}
+                  style={{ fontSize: 12, lineHeight: '19px', color: 'var(--ds-text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                >
+                  {[
+                    p.reasoning ? `【思考】${p.reasoning}` : '',
+                    p.draft ? `【草稿】${p.draft}` : '',
+                  ].filter(Boolean).join('\n') || '等待首个思考字节…'}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {constraintWarnings.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="固定脑洞要求未完全满足"
+          description={
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 12.5 }}>
+              {constraintWarnings.map((w, i) => <li key={i}>{w}</li>)}
+              <li style={{ color: 'var(--ds-text-secondary)' }}>
+                可点「重新生成」再试；若反复不达标，建议减少必含要素数量，或把最重要的 1-2 个写进「额外要求」。
+              </li>
+            </ul>
+          }
+          closable
+          onClose={() => setConstraintWarnings([])}
+        />
+      )}
+
+      {renderCardList(previewCards, 'AI 生成的创意方案（勾选后采纳）', true)}
+      {renderCardList(confirmedCards, '已采纳（在素材库）', false)}
+
+      {/* 生成中不渲染空态占位卡：上方思考/草稿直播面板已在实时反馈，再摆一个「还没有创意方案」大框纯属占地方 */}
+      {!generating && previewCards.length === 0 && confirmedCards.length === 0 && (
+        <Card style={{ background: genError ? 'transparent' : 'var(--ds-surface)' }}>
+          {genError ? (
+            <Alert
+              type="error"
+              showIcon
+              message="AI 构思生成失败"
+              description={
+                <span style={{ whiteSpace: 'pre-wrap', fontSize: 12.5 }}>{genError}</span>
+              }
+              action={
+                <Button type="primary" size="small" icon={<ReloadOutlined />} onClick={generateCards} disabled={generating}>
+                  重新生成
+                </Button>
+              }
+            />
+          ) : (
+            <Empty description={
+              <span style={{ fontSize: 12.5 }}>
+                还没有创意方案。在上方<b>自定义提示词</b>（AI 输入框）写下你的构思方向，点「AI 生成创意方案」开始。
+              </span>
+            }>
+              <Button type="primary" icon={<RobotOutlined />} onClick={generateCards} disabled={generating}>
+                {generating ? '生成中...' : 'AI 生成创意方案'}
+              </Button>
+            </Empty>
+          )}
+        </Card>
+      )}
+
+      <Modal
+        title={selectedCard?.title}
+        open={showDetailModal}
+        onCancel={() => { setShowDetailModal(false); setSelectedCard(null); }}
+        width={600}
+        footer={null}
+      >
+        {selectedCard && (
+          <div style={{ padding: 16 }}>
+            <Space direction="vertical" style={{ width: '100%' }}>
+              <Tag color={categoryColors[selectedCard.category] || 'blue'}>{categoryLabel(selectedCard.category)}</Tag>
+              <Divider>内容</Divider>
+              <Paragraph>{selectedCard.content}</Paragraph>
+              <Divider>操作</Divider>
+              <Button type="primary" onClick={() => { handleAddToPool(selectedCard); setShowDetailModal(false); }}>采用此方案</Button>
+            </Space>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbenchProps> = ({ 
+  onComplete, 
+  project 
+}) => {
+  const { projectId } = useParams<{ projectId: string }>();
+  const savedFusionSessionId = (project.ai_content as Record<string, any> | undefined)?.fusion_session_id as string | undefined;
+  const [workbenchMode, setWorkbenchMode] = useState<'furnace' | 'ideation'>('furnace');
+  const updateProject = useIncubationStore((s) => s.updateProject);
+  const [linkInspOpen, setLinkInspOpen] = useState(false);
+  const [linkInspChecked, setLinkInspChecked] = useState<Set<string>>(new Set());
+  const boxInspirations = useInspirationBoxStore((s) => s.items);
+  const boxLoading = useInspirationBoxStore((s) => s.loading);
+  const fetchBoxInspirations = useInspirationBoxStore((s) => s.fetchList);
+
+  const linkedInspirationCount = useMemo(() => {
+    const raw = project.stage_contents?.source?.fields?.inspiration_refs;
+    if (!raw) return 0;
+    try {
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.length : 0;
+    } catch {
+      return 0;
+    }
+  }, [project.stage_contents?.source?.fields?.inspiration_refs]);
+
+  const handleConfirmLinkInspirations = async () => {
+    const selectedIds = Array.from(linkInspChecked);
+    if (selectedIds.length === 0) {
+      message.warning('请至少选择 1 条灵感');
+      return;
+    }
+    const selectedObjs = boxInspirations.filter((it: any) => selectedIds.includes(it.id));
+    const inspirationRefs = selectedObjs.map((it: any) => ({
+      id: it.id,
+      title: it.title,
+      source_type: it.source_type,
+      user_note: it.user_note,
+    }));
+    const currentSourceContent = project.stage_contents?.source || {};
+    const currentFields = currentSourceContent.fields || {};
+    let existingRefs: Array<{ id: string; title: string; source_type: string; user_note: string }> = [];
+    if (currentFields.inspiration_refs) {
+      try {
+        const parsed = JSON.parse(currentFields.inspiration_refs);
+        if (Array.isArray(parsed)) existingRefs = parsed;
+      } catch (err) {
+        console.warn('解析已关联灵感失败，重置列表:', err);
+      }
+    }
+    const mergedRefs = [...existingRefs];
+    for (const ref of inspirationRefs) {
+      if (!mergedRefs.some((r) => r.id === ref.id)) mergedRefs.push(ref);
+    }
+    const existingCards = Array.isArray(project.ai_content?.source_cards)
+      ? [...project.ai_content.source_cards]
+      : [];
+    const nowIso = new Date().toISOString();
+    for (const ref of inspirationRefs) {
+      const cardId = `insp_box_${ref.id}`;
+      if (!existingCards.some((c) => c.id === cardId || (c.type === 'inspiration' && c.title === ref.title))) {
+        existingCards.push({
+          type: 'inspiration',
+          id: cardId,
+          title: ref.title || '未命名灵感',
+          content: ref.user_note || ref.title || '',
+          added_at: nowIso,
+        });
+      }
+    }
+    try {
+      await updateProject(project.project_id, {
+        stage_contents: {
+          ...project.stage_contents,
+          source: {
+            ...currentSourceContent,
+            fields: {
+              ...currentFields,
+              inspiration_refs: JSON.stringify(mergedRefs),
+            },
+          },
+        },
+        ai_content: {
+          ...project.ai_content,
+          source_cards: existingCards,
+        },
+      });
+      message.success(`已关联 ${inspirationRefs.length} 条灵感到当前孵化项目`);
+      setLinkInspOpen(false);
+      setLinkInspChecked(new Set());
+    } catch (e: any) {
+      message.error(`关联失败: ${e?.message || String(e)}`);
+    }
+  };
+  useEffect(() => {
+    if (!(project.selected_sources ?? []).includes('fusion')) return;
+    const nextSources = (project.selected_sources ?? []).filter((s: string) => s !== 'fusion');
+    if (!nextSources.includes('inspiration_ideation')) {
+      nextSources.push('inspiration_ideation');
+    }
+    const nextStatus = { ...(project.source_processing_status ?? {}) };
+    if (nextStatus.fusion === 'completed' && nextStatus.inspiration_ideation !== 'completed') {
+      nextStatus.inspiration_ideation = 'completed';
+    }
+    delete nextStatus.fusion;
+    void updateProject(project.project_id, {
+      selected_sources: nextSources,
+      source_processing_status: nextStatus,
+    });
+  }, [project.project_id, project.selected_sources, project.source_processing_status, updateProject]);
+  /** 两步引导：0=写下我的想法，1=AI 帮我扩展（替代原「我的灵感/AI构思」标签页） */
+  const [activeStep, setActiveStep] = useState<0 | 1>(0);
+
+  // 完成校验：要求至少有 3 个创意方案或 500 字素材文本
+  const handleComplete = () => {
+    const sourceCards = project.ai_content?.source_cards || [];
+    const inspirationCards = sourceCards.filter((c: SourceCardItem) => c.type === 'inspiration' || c.type === 'ai_ideation');
+    const sourcesText = project.ai_content?.sources_text || '';
+
+    const hasEnoughCards = inspirationCards.length >= 3;
+    const hasEnoughText = sourcesText.length >= 500;
+
+    if (!hasEnoughCards && !hasEnoughText) {
+      // 注意：不能用 window.confirm——内嵌 WebView 会静默拦截导致「点了没反应」
+      Modal.confirm({
+        title: '当前素材较少，确定要完成吗？',
+        content: (
+          <div style={{ fontSize: 12.5, lineHeight: 1.8 }}>
+            <div>创意方案 {inspirationCards.length}/3 个，素材文本 {sourcesText.length}/500 字。</div>
+            <div>建议至少 3 个创意方案（我的灵感/AI构思）或 500 字以上素材文本，否则后续阶段可能因素材不足效果不佳。</div>
+          </div>
+        ),
+        okText: '仍然完成',
+        cancelText: '返回补充',
+        onOk: () => onComplete(),
+      });
+      return;
+    }
+    onComplete();
+  };
+
+  return (
+    <div style={{ padding: '4px 0' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+        <Segmented
+          value={workbenchMode}
+          onChange={(v) => setWorkbenchMode(v as 'furnace' | 'ideation')}
+          options={[
+            { label: '百书熔炉', value: 'furnace' },
+            { label: '我的灵感 & AI 扩展', value: 'ideation' },
+          ]}
+        />
+        <Button
+          size="small"
+          type="primary"
+          ghost
+          icon={<BulbOutlined />}
+          onClick={() => {
+            setLinkInspOpen(true);
+            setLinkInspChecked(new Set());
+            void fetchBoxInspirations();
+          }}
+        >
+          {linkedInspirationCount > 0 ? `关联灵感 (${linkedInspirationCount})` : '关联灵感'}
+        </Button>
+      </div>
+
+      {workbenchMode === 'furnace' ? (
+        <Suspense fallback={<div style={{ padding: 40, textAlign: 'center' }}><Spin /></div>}>
+          <FusionWorkspace
+            embedded
+            initialSessionId={savedFusionSessionId}
+            classificationContext={{
+              channel: project.blueprint.channel,
+              category: project.blueprint.category,
+              genre: project.blueprint.genre,
+              coreGenres: project.blueprint.core_genres ?? [],
+              keyTags: project.blueprint.key_tags ?? [],
+            }}
+            onSessionChange={(sid) => {
+              void updateProject(project.project_id, {
+                ai_content: {
+                  ...(project.ai_content ?? {}),
+                  fusion_session_id: sid || undefined,
+                } as typeof project.ai_content,
+              });
+            }}
+            onGenerated={async (bp) => {
+              try {
+                await injectBlueprintToProject(project, bp, updateProject);
+                await updateProject(project.project_id, {
+                  source_selection_status: 'confirmed',
+                  source_processing_status: {
+                    ...(project.source_processing_status ?? {}),
+                    inspiration_ideation: 'completed',
+                  },
+                  current_step: 'workspace',
+                  status: project.status === 'not_started' ? 'in_progress' : project.status,
+                });
+                message.success('融合方案已注入当前孵化项目，可在后续阶段继续打磨');
+              } catch (e: unknown) {
+                message.error(e instanceof Error ? e.message : '融合方案写回失败');
+              }
+            }}
+          />
+        </Suspense>
+      ) : (
+        <>
+          <Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginBottom: 12, lineHeight: 1.7 }}>
+            把你脑子里的想法或 AI 扩展方案攒进<b>素材库</b>，也可以随时切回「百书熔炉工作台」与拆书资产一起熔炼。
+          </Text>
+          <Steps
+            size="small"
+            current={activeStep}
+            onChange={(c) => setActiveStep(c === 1 ? 1 : 0)}
+            style={{ margin: '4px 0 14px' }}
+            items={[
+              {
+                title: '① 写下我的想法',
+                description: '把你脑子里已有的点子记下来（一句也行）',
+              },
+              {
+                title: '② AI 帮我扩展',
+                description: '还没想清楚？让 AI 围绕定位发散一批可挑的方案',
+              },
+            ]}
+          />
+
+          {activeStep === 0 ? (
+            <InspirationTab
+              project={project}
+              projectId={projectId}
+            />
+          ) : (
+            <AIIdeationTab
+              project={project}
+              projectId={projectId}
+            />
+          )}
+        </>
+      )}
+
+      <Divider style={{ margin: '16px 0 8px' }} />
+      <Button
+        type="primary"
+        onClick={handleComplete}
+        style={{ background: 'var(--ds-accent)', borderColor: 'var(--ds-accent)' }}
+      >
+        完成「百书熔炉 · 灵感」处理
+      </Button>
+
+      <Modal
+        title="选择灵感关联到当前孵化项目"
+        open={linkInspOpen}
+        onCancel={() => setLinkInspOpen(false)}
+        footer={[
+          <Button key="cancel" onClick={() => setLinkInspOpen(false)}>取消</Button>,
+          <Button
+            key="submit"
+            type="primary"
+            disabled={linkInspChecked.size === 0}
+            onClick={() => void handleConfirmLinkInspirations()}
+          >
+            关联选中灵感
+          </Button>,
+        ]}
+        width={560}
+        destroyOnClose
+      >
+        <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginBottom: 8 }}>
+          从全局灵感暂存箱选择一条或多条灵感建立引用，关联后自动进入创作来源上下文。
+        </div>
+        {boxInspirations.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 24, color: 'var(--ds-text-tertiary)' }}>
+            {boxLoading && <Spin spinning />}
+            <div style={{ marginTop: 8, fontSize: 12 }}>
+              {boxLoading ? '正在加载灵感箱…' : '暂无灵感卡片，请先去灵感箱收藏'}
+            </div>
+          </div>
+        ) : (
+          <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {boxInspirations.slice(0, 20).map((it: any) => (
+              <label
+                key={it.id}
+                style={{
+                  display: 'flex',
+                  gap: 8,
+                  padding: '8px 10px',
+                  border: `1px solid ${linkInspChecked.has(it.id) ? 'var(--ds-accent)' : 'var(--ds-border)'}`,
+                  borderRadius: 8,
+                  background: linkInspChecked.has(it.id) ? 'var(--ds-surface-selected)' : 'var(--ds-surface)',
+                  cursor: 'pointer',
+                }}
+              >
+                <Checkbox
+                  checked={linkInspChecked.has(it.id)}
+                  onChange={(e) => {
+                    const next = new Set(linkInspChecked);
+                    if (e.target.checked) next.add(it.id);
+                    else next.delete(it.id);
+                    setLinkInspChecked(next);
+                  }}
+                />
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--ds-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {it.title || '未命名灵感'}
+                  </span>
+                  <span style={{ display: 'block', fontSize: 11, color: 'var(--ds-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {(it.user_note || '').slice(0, 60) || '—'}
+                  </span>
+                </span>
+                <Tag style={{ fontSize: 10, margin: 0 }}>{it.source_type || '灵感'}</Tag>
+              </label>
+            ))}
+          </div>
+        )}
+        <div style={{ marginTop: 8, fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
+          已选 {linkInspChecked.size} 条
+        </div>
+      </Modal>
+    </div>
+  );
+};
+
+export default InspirationIdeationWorkbench;

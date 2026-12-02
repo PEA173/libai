@@ -1,0 +1,151 @@
+/* ========================================
+ * Design System V2 — Motion Glyph 关键帧（过程式 SVG 动画来源）
+ * 仅使用 transform / opacity，避免 layout/reflow（§81）
+ * prefers-reduced-motion 下降级为静态终态（§62）
+ * 命名注意：本文件动画是 SVG+CSS，非 Lottie（见 Glyph.tsx 命名说明）
+ * ======================================== */
+
+@keyframes ds-lt-rotate {
+  to { transform: rotate(360deg); }
+}
+@keyframes ds-lt-arc {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes ds-lt-draw {
+  from { stroke-dashoffset: 60; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes ds-lt-pop {
+  0% { transform: scale(0.6); opacity: 0; }
+  70% { transform: scale(1.04); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes ds-lt-dot-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30% { transform: translateY(-7px); opacity: 1; }
+}
+@keyframes ds-lt-orbit {
+  to { transform: rotate(360deg); }
+}
+@keyframes ds-lt-spark {
+  0%, 100% { transform: scale(0.8); opacity: 0.5; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+@keyframes ds-lt-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.7; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+@keyframes ds-lt-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+@keyframes ds-lt-arrow {
+  0%, 100% { transform: translateY(0); opacity: 1; }
+  50% { transform: translateY(2px); opacity: 0.6; }
+}
+
+.ds-lottie {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ds-text-primary);
+}
+
+.ds-lottie svg {
+  display: block;
+  transform-origin: center;
+}
+
+/* loading：旋转弧环 */
+.ds-lottie-loading .ds-lt-arc {
+  transform-origin: 24px 24px;
+  animation: ds-lt-arc 0.9s linear infinite;
+}
+
+/* success / error / warning：弹出 + 描线 */
+.ds-lottie-success .ds-lt-pop,
+.ds-lottie-error .ds-lt-pop,
+.ds-lottie-warning .ds-lt-pop,
+.ds-lottie-saved .ds-lt-pop {
+  transform-origin: 24px 24px;
+  animation: ds-lt-pop 0.35s var(--ds-ease-emphasized) both;
+}
+.ds-lottie-success .ds-lt-draw,
+.ds-lottie-saved .ds-lt-draw {
+  stroke-dasharray: 60;
+  stroke-dashoffset: 60;
+  animation: ds-lt-draw 0.4s 0.18s var(--ds-ease-standard) forwards;
+}
+.ds-lottie-error .ds-lt-draw,
+.ds-lottie-warning .ds-lt-draw {
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+  animation: ds-lt-draw 0.3s 0.15s var(--ds-ease-standard) forwards;
+}
+
+/* thinking：三连点 */
+.ds-lottie-thinking .ds-lt-dot {
+  transform-origin: center;
+  animation: ds-lt-dot-bounce 0.9s ease-in-out infinite;
+}
+.ds-lottie-thinking .ds-lt-dot-2 { animation-delay: 0.12s; }
+.ds-lottie-thinking .ds-lt-dot-3 { animation-delay: 0.24s; }
+
+/* generating：轨道 + 呼吸光点 */
+.ds-lottie-generating .ds-lt-orbit-1 {
+  transform-origin: 24px 24px;
+  animation: ds-lt-orbit 2.4s linear infinite;
+}
+.ds-lottie-generating .ds-lt-orbit-2 {
+  transform-origin: 24px 24px;
+  animation: ds-lt-orbit 1.6s linear infinite reverse;
+}
+.ds-lottie-generating .ds-lt-spark {
+  transform-origin: center;
+  animation: ds-lt-spark 0.8s ease-in-out infinite;
+}
+.ds-lottie-generating .ds-lt-spark-2 { animation-delay: 0.26s; }
+.ds-lottie-generating .ds-lt-spark-3 { animation-delay: 0.53s; }
+
+/* sync：旋转箭头 */
+.ds-lottie-sync .ds-lt-rotate {
+  transform-origin: 24px 24px;
+  animation: ds-lt-rotate 1s var(--ds-ease-standard) infinite;
+}
+.ds-lottie-sync .ds-lt-arrow {
+  animation: ds-lt-arrow 1s var(--ds-ease-standard) infinite;
+}
+
+/* unsaved / offline：脉冲 */
+.ds-lottie-unsaved .ds-lt-pulse,
+.ds-lottie-offline .ds-lt-pulse {
+  transform-origin: 24px 24px;
+  animation: ds-lt-pulse 1.4s ease-in-out infinite;
+}
+
+/* empty：漂浮 */
+.ds-lottie-empty .ds-lt-float {
+  animation: ds-lt-float 1.6s ease-in-out infinite;
+}
+
+/* 一次性动画播完后保持终态 */
+.ds-lottie-once .ds-lt-pop,
+.ds-lottie-once .ds-lt-draw {
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+
+/* Reduced Motion：关闭所有循环动画，保留一次性状态反馈 */
+@media (prefers-reduced-motion: reduce) {
+  .ds-lottie * {
+    animation: none !important;
+  }
+  .ds-lottie .ds-lt-draw {
+    stroke-dashoffset: 0;
+  }
+  .ds-lottie .ds-lt-pop {
+    transform: scale(1);
+    opacity: 1;
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "id": "P-12",
+  "order": 120,
+  "task": "T-443",
+  "title": "审批策略与沙箱档解耦：danger-full-access 不再等于审批 never（LZH_APPROVAL_POLICY）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "上游把『沙箱档』和『审批策略』绑在同一个环境变量上：packages/bundle/base/cordis.patch.yml 的 approval.policy = DSH_PERMISSION_MODE === 'danger-full-access' ? 'never' : 'ask'。于是『放开沙箱』必然等于『连问都不问』，而本体同名 auto 档是 (danger-full-access, 审批 ask)（packages/interaction/permission-presets/src/index.ts:81-92）。本补丁只加一条显式覆盖：LZH_APPROVAL_POLICY ∈ {ask, never} 时以它为准，未设 / 拼错一律回落到上游原表达式（绝不因为写错而变成 never 之外的东西）。梨侧 dsh_bridge._build_env 四档一律下发 ask（越界写与危险命令的『问』由梨侧审批卡承担），工作区内写仍免确认（那是 auto 的定义）。",
+  "files": [
+    "packages/bundle/base/cordis.patch.yml"
+  ],
+  "derived": [],
+  "rebuild": [],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/base/cordis.patch.yml",
+      "text": "LZH_APPROVAL_POLICY"
+    },
+    {
+      "type": "file-contains",
+      "path": "packages/bundle/base/cordis.patch.yml",
+      "text": "'danger-full-access' ? 'never' : 'ask'"
+    }
+  ],
+  "notes": [
+    "该 checkout 里本补丁已生效，所以 --check / --status 会报『already』而不是『applied』——这是台账的正常形态（与 P-07/P-08/P-10 一致）。",
+    "旧行（old_block 里那条 policy）是按 docs/audit/parity-domainB-kernel.md:262 的引用与本补丁的回落分支逐字重建的：检出已被打过补丁，无法再取到上游原文。换新 checkout 重放时请先跑 --check：若该 hunk 报上下文冲突，说明上游这一行改过，按新原文改 old_block 即可（新形态那半边不用动）。",
+    "为什么改 yml 而不是改 permission-presets：前者是部署期配置（每个进程一次），后者是会话级切换命令（/permission），headless 没有那条入口；而我们要修的正是『headless 内核在危险档下不问』。"
+  ],
+  "revert": "逆打本 hunk 即回到上游原表达式（单文件单 hunk，无派生件）。"
+}

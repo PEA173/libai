@@ -1,0 +1,241 @@
+{
+  "plugin": "@lzh/lzh-plugin",
+  "purpose": "内核（DSH）侧唯一的工具面：全部来自梨最好食的桥插件，每条调用先回梨侧门禁",
+  "gate": {
+    "endpoint": "/api/agent/authorize",
+    "method": "POST",
+    "fail_closed": true,
+    "enforced_in": "dsh/lzh-plugin/lib/index.js#defineTool",
+    "identity_env": "LZH_PROFILE",
+    "note": "profile→档位的映射写死在 backend/app/api/agent.py 的 PROFILE_TIERS，请求体里的 tier 一律不读",
+    "kernel_native_gate": {
+      "patch": "dsh/patches/P-05-kernel-tool-gate.patch",
+      "enforced_in": "packages/core/tools/src/index.ts#ToolRuntime.prepareExecution",
+      "covers": "17 个 DSH 原生工具提供方的工具名 + MCP 注册工具 + run_code 嵌套调用（run_code 传输层本身让位）",
+      "self_gated_tools": [
+        "lzh_query_novels",
+        "lzh_list_chapters",
+        "lzh_read_chapter",
+        "lzh_read_outline",
+        "lzh_list_characters",
+        "lzh_rules",
+        "lzh_save_chapter_content",
+        "lzh_update_outline",
+        "lzh_browser_open",
+        "lzh_browser_read",
+        "lzh_browser_tabs",
+        "lzh_browser_close",
+        "lzh_browser_act",
+        "lzh_browser_extract",
+        "lzh_browser_observe",
+        "lzh_browser_screenshot"
+      ],
+      "note": "内核侧对 self_gated_tools 明确让位：它们在本文件的 defineTool 里执行前自调 authorize，端点再服务端二次判定 —— 两次往返是设计要避免的，所以覆盖集不相交。P0-1 的两个网关元工具**故意不在**这份名单里：它们是 READ 外壳（内核先按 READ 放行），真正的权限裁决发生在 /api/agent/tools/execute 的内层工具名上。"
+    }
+  },
+  "tools_endpoint": "/api/agent/tools",
+  "tools": [
+    {
+      "kernel": "lzh_query_novels",
+      "domain": "novels.list",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_list_chapters",
+      "domain": "chapters.list",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_read_chapter",
+      "domain": "chapter.read",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_read_outline",
+      "domain": "outline.current",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_list_characters",
+      "domain": "characters.list",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_rules",
+      "domain": "author_rules.current",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_session_ledger",
+      "domain": "session_ledger.query",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_worktree_list",
+      "domain": "worktree.list",
+      "mode": "read"
+    },
+    {
+      "kernel": "lzh_save_chapter_content",
+      "domain": "save_chapter_content",
+      "mode": "write"
+    },
+    {
+      "kernel": "lzh_update_outline",
+      "domain": "outline.update",
+      "mode": "write"
+    }
+  ],
+  "write_tools": [
+    "save_chapter_content",
+    "outline.update"
+  ],
+  "write_confirmation": {
+    "approach": "甲",
+    "channel": "hold-until-confirmed",
+    "why": "模型一轮拿到真结果；确认与那一次调用是同一条链路（没有可被复放到别处的凭据）；挂起等的是事件循环里的一次等待，不占线程池。乙（needs_approval + 两轮带 token）依赖模型下一轮把 token 带回来 —— 模型漏带是常态，用户看到的是「说好要改却没改」",
+    "request_flag": "await_approval",
+    "gate_endpoint": "/api/agent/authorize",
+    "execute_endpoint": "/api/agent/write-tools/{domain}",
+    "audit_endpoint": "/api/agent/approvals",
+    "fail_closed": true,
+    "timeout_env": "LZH_APPROVAL_TIMEOUT_S",
+    "timeout_default_seconds": 60,
+    "timeout_result": "拒绝（记录留 timeout，可在界面上回看/重试/丢弃）",
+    "no_approver_result": "立即按需要确认拒绝，不空转等待",
+    "read_only": "只读档写面必须为空（T-165 的断言不放宽）",
+    "undo": "执行前存 pre-image，保留最近 5 次，可撤回",
+    "note": "write_tools 是**领域工具名**（与 backend/app/api/agent.py 的 DOMAIN_WRITE_TOOLS 逐条一致）；内核让位名单由 dsh/patches/P-07 扩展，两边由 backend/tests/test_dsh_kernel_tool_gate.py 棘轮比对"
+  },
+  "browser_tools": {
+    "endpoint": "/api/agent/browser-tools",
+    "executor": "backend/app/core/browser_action_tools.py#execute_browser_action_tool",
+    "session_owner": "梨侧 Playwright 会话（app.services.web_browser_service）",
+    "why_separate": "浏览器的 8 个动作工具**不写进 tools**：dsh_bridge 的三项能力闸门把 tools 当「领域只读面 + 领域写面」判（只读档要求写面为空），混进去会让闸门把「关标签／点击」读成领域写面。它们同一形态（先回门禁、再过执行端点），只是端点与权限来源不同。",
+    "note": "先回 /api/agent/authorize 过门禁再调执行端点；插件里没有浏览器业务逻辑（薄转发）。权限口径 = 梨侧注册表：browser.act 与 browser.close_tab 是 WRITE，所以只读档被拒、需确认档生成工单、免确认档放行并落审计；extract / observe / screenshot 是 READ。",
+    "items": [
+      {
+        "kernel": "lzh_browser_open",
+        "domain": "browser.open_url",
+        "mode": "read",
+        "channel": "browser"
+      },
+      {
+        "kernel": "lzh_browser_read",
+        "domain": "browser.read_page",
+        "mode": "read",
+        "channel": "browser"
+      },
+      {
+        "kernel": "lzh_browser_tabs",
+        "domain": "browser.list_tabs",
+        "mode": "read",
+        "channel": "browser"
+      },
+      {
+        "kernel": "lzh_browser_close",
+        "domain": "browser.close_tab",
+        "mode": "write",
+        "channel": "browser"
+      },
+      {
+        "kernel": "lzh_browser_act",
+        "domain": "browser.act",
+        "mode": "write",
+        "channel": "browser"
+      },
+      {
+        "kernel": "lzh_browser_extract",
+        "domain": "browser.extract",
+        "mode": "read",
+        "channel": "browser"
+      },
+      {
+        "kernel": "lzh_browser_observe",
+        "domain": "browser.observe",
+        "mode": "read",
+        "channel": "browser"
+      },
+      {
+        "kernel": "lzh_browser_screenshot",
+        "domain": "browser.screenshot",
+        "mode": "read",
+        "channel": "browser"
+      }
+    ]
+  },
+  "gateway_tools": {
+    "purpose": "P0-1：让内核发现并调用梨侧注册表里的**全部**工具（不再只看见本插件声明的 11 个领域工具）",
+    "endpoints": {
+      "catalog": "/api/agent/tools/catalog",
+      "execute": "/api/agent/tools/execute"
+    },
+    "gate": {
+      "shell": "lzh_tools_search / lzh_tools_call 只按 READ 过门禁；它们不是权限判定对象",
+      "inner": "execute 端点用**内层工具名 + 真实参数**再走一次 /api/agent/authorize，写/删/系统级工具走 T-332 的同一套工单",
+      "fail_closed": true,
+      "note": "外壳名绝不代替内层工具名做裁决；内核 P-05 先按 READ 放行外壳（未加入让位名单），插件再回门禁一次，内层再判一次 —— 多一次 READ 往返，不改变任何权限结论"
+    },
+    "approval": {
+      "channel": "hold-until-confirmed",
+      "wait_ms": 45000,
+      "why": "需确认档生成工单后，execute 端点当场等用户裁决；批准即同一轮继续执行，拒绝/超时返回「没有执行」",
+      "timeout_result": "未执行（模型下一次仍可重新发起）"
+    },
+    "filtering": {
+      "exclude": "MODEL_UNCALLABLE_TOOLS（自我提权工具）与两个网关元工具本身",
+      "result_limit": 120000,
+      "note": "结果超限转 preview 并标 truncated；失败结果保留 success/error"
+    },
+    "items": [
+      {
+        "kernel": "lzh_tools_search",
+        "domain": "lzh_tools_search",
+        "mode": "read",
+        "channel": "gateway",
+        "endpoint": "/api/agent/tools/catalog"
+      },
+      {
+        "kernel": "lzh_tools_call",
+        "domain": "lzh_tools_call",
+        "mode": "read",
+        "channel": "gateway",
+        "endpoint": "/api/agent/tools/execute"
+      }
+    ]
+  },
+  "web_off": {
+    "env": "LZH_WEB_OFF",
+    "scope": "本轮级：由 dsh_bridge 在 spawn 时按本轮 web_search=False 注入；未设 / 0 ⇒ 工具面与改动前逐条一致",
+    "enforced_in": "dsh/lzh-plugin/lib/index.js#installFace + #installWebOffGuard",
+    "two_branches": {
+      "not_registered": {
+        "applies_to": [
+          "lzh_browser_open",
+          "lzh_browser_read",
+          "lzh_browser_tabs",
+          "lzh_browser_close",
+          "lzh_browser_act",
+          "lzh_browser_extract",
+          "lzh_browser_observe",
+          "lzh_browser_screenshot"
+        ],
+        "why": "这八个是本插件自己注册的（tools.register 的返回值就是它们的 disposer），联网关时干脆不注册 —— 模型侧 schema 根本不出现，不会浪费一轮去尝试",
+        "model_view": "看不到工具"
+      },
+      "guard_denied": {
+        "applies_to": [
+          "web_search",
+          "web_fetch",
+          "reach_*",
+          "任何名字含 web_search / web_fetch 的工具"
+        ],
+        "why": "它们由内核原生提供方 tool-web 注册（packages/web/tool-web/src/search.ts:326、fetch.ts:457），开关在 profile 的静态配置里（- id: tool-web disabled:）。插件拿不到别人的 disposer，也不该改别人的 profile，于是用内核公开的 tools.guard 在 prepareExecution 里拦在 dispatch 之前",
+        "model_view": "看得到工具、调不动：每次调用得到一条中性拒绝语，handler 零调用、也不回梨侧门禁"
+      }
+    },
+    "fail_closed": true,
+    "stderr_line": "[lzh-plugin] 本轮 web 工具已禁用（LZH_WEB_OFF=1）：…",
+    "note": "既有工具语义不改：TOOL_FACE / WRITE_FACE 的 7 条与注册顺序逐字节不动"
+  }
+}

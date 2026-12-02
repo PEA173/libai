@@ -1,0 +1,55 @@
+{
+  "id": "P-03",
+  "order": 30,
+  "task": "T-144",
+  "title": "PWA 名单名称改为梨最好食（含 e2e 断言同步）",
+  "upstream": {
+    "name": "deepseek-harness-dsh",
+    "version": "0.2.1-rc.3"
+  },
+  "purpose": "apps/web/public/manifest.webmanifest 的 name/short_name 是安装到桌面后的应用名，仍是 DeepSeek Harness / DSH。改源名单，并同步 apps/web/tests/pwa-manifest.e2e.ts 的期望，避免上游 e2e 与我们打架。",
+  "files": [
+    "apps/web/public/manifest.webmanifest",
+    "apps/web/tests/pwa-manifest.e2e.ts"
+  ],
+  "beforeSha256": {
+    "apps/web/public/manifest.webmanifest": "39d993c8e94ab4ce3d2c112fd4eec8c1d91ba32a11b974fdf2fd21d5e596a98b",
+    "apps/web/tests/pwa-manifest.e2e.ts": "4ee5562f29d5e1ce586c5a16b1613778f2c781b2b48c3cd7ed5f6c2058e8dc35"
+  },
+  "derived": [
+    {
+      "path": "apps/web/dist/manifest.webmanifest",
+      "why": "vite build 把 public/ 原样拷进 dist；实测两者逐字节相同"
+    }
+  ],
+  "rebuild": [
+    {
+      "cmd": "node node_modules/vite/bin/vite.js build",
+      "cwd": "apps/web",
+      "env": {
+        "DSH_CLIENT_COMMIT_HASH": "0000000",
+        "DSH_CLIENT_VERSION": "0.2.1-rc.3"
+      },
+      "timeoutSec": 900
+    }
+  ],
+  "postchecks": [
+    {
+      "type": "file-contains",
+      "path": "apps/web/dist/manifest.webmanifest",
+      "text": "梨最好食"
+    },
+    {
+      "type": "file-absent",
+      "path": "apps/web/dist/manifest.webmanifest",
+      "text": "DeepSeek Harness"
+    }
+  ],
+  "impact": {
+    "scope": "PWA 安装名（桌面/移动端安装后的图标名）、浏览器应用名",
+    "userVisible": "安装后叫「梨最好食」",
+    "risk": "vite build 会重写整个 dist；本机实测确定性（dist/index.html sha256 前后一致）"
+  },
+  "invalidation": "上游若改 manifest 结构（加 id / 换图标）或改 pwa-manifest.e2e.ts 的 toEqual 形状：--check 在对应文件报冲突；改法是把新上游整块读出来重生成 hunk。",
+  "revert": "逆序逆向打源码 hunk（逐文件核对 sha256）+ 用 .snapshots 快照按字节还原派生件"
+}

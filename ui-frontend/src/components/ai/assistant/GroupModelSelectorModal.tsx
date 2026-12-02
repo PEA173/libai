@@ -1,0 +1,223 @@
+import React from 'react';
+import { createPortal } from 'react-dom';
+import { DS_Z } from '@/design-system/tokens/layers';
+import { ProviderAvatar } from '@/components/ProviderAvatar';
+import type { GroupModelOption } from '@/api/ai';
+
+export interface GroupModelSelectorModalProps {
+  open: boolean;
+  isGroupMode?: boolean;
+  models: Array<{ id: string; provider?: string; name?: string; model?: string }>;
+  selectedGroupModels: GroupModelOption[];
+  groupRounds: number;
+  accent: string;
+  textSecondary: string;
+  onClose: () => void;
+  onExitGroupChat?: () => void;
+  onSelectGroupRounds: (rounds: number) => void;
+  onToggleModel: (model: { id: string; provider?: string; name?: string; model?: string }) => void;
+  onConfirmGroupChat: () => void;
+}
+
+export const GroupModelSelectorModal: React.FC<GroupModelSelectorModalProps> = ({
+  open,
+  isGroupMode = false,
+  models,
+  selectedGroupModels,
+  groupRounds,
+  accent,
+  textSecondary,
+  onClose,
+  onExitGroupChat,
+  onSelectGroupRounds,
+  onToggleModel,
+  onConfirmGroupChat,
+}) => {
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      className="ai-slash-menu-portal"
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        background: 'var(--ds-bg-scrim)',
+        zIndex: DS_Z.topmost,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        style={{
+          width: 460,
+          maxWidth: '90vw',
+          maxHeight: '70vh',
+          overflow: 'auto',
+          background: 'var(--ds-surface)',
+          borderRadius: 12,
+          padding: 20,
+          boxShadow: 'var(--ds-shadow-lg)',
+        }}
+      >
+        <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4, color: 'var(--ds-text-primary)' }}>
+          🔥 多模型群聊
+        </div>
+        <div style={{ fontSize: 12, color: textSecondary, marginBottom: 16 }}>
+          选择 2-5 个模型参与串行接力讨论，后一个模型能看到前面所有模型的发言
+        </div>
+
+        {/* 轮次设置 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+          <span style={{ fontSize: 13, color: textSecondary }}>讨论轮次：</span>
+          {[1, 2, 3].map((r) => (
+            <button
+              key={r}
+              onClick={() => onSelectGroupRounds(r)}
+              style={{
+                padding: '4px 12px',
+                borderRadius: 6,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+                border: 'none',
+                background: groupRounds === r ? accent : 'var(--ds-surface-hover)',
+                color: groupRounds === r ? 'var(--ds-text-inverse)' : textSecondary,
+              }}
+            >
+              {r} 轮
+            </button>
+          ))}
+          <span style={{ fontSize: 11, color: textSecondary, marginLeft: 4 }}>
+            ({selectedGroupModels.length * groupRounds} 次调用)
+          </span>
+        </div>
+
+        {/* 模型列表 */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 16 }}>
+          {models.map((m) => {
+            const isSelected = selectedGroupModels.some((sm) => sm.id === m.id);
+            const isLocal = m.provider === 'ollama';
+            return (
+              <div
+                key={m.id}
+                onClick={() => onToggleModel(m)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  cursor: 'pointer',
+                  border: `1px solid ${isSelected ? accent : 'var(--ds-border)'}`,
+                  background: isSelected ? 'var(--ds-surface-selected)' : 'var(--ds-surface-hover)',
+                }}
+              >
+                <div
+                  style={{
+                    width: 18,
+                    height: 18,
+                    borderRadius: 4,
+                    border: `2px solid ${isSelected ? accent : 'var(--ds-border)'}`,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  {isSelected && (
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke={accent} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  )}
+                </div>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ds-text-primary)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <ProviderAvatar provider={m.provider || 'default'} size={16} /> {m.name || m.model || m.id}
+                </span>
+                <span
+                  style={{
+                    fontSize: 10,
+                    padding: '1px 6px',
+                    borderRadius: 3,
+                    background: 'var(--ds-surface-selected)',
+                    color: isLocal ? 'var(--ds-success)' : 'var(--ds-info)',
+                    fontWeight: 600,
+                  }}
+                >
+                  {isLocal ? '本地' : '云端'} · {m.provider}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 操作按钮 */}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            {isGroupMode && onExitGroupChat && (
+              <button
+                type="button"
+                data-testid="group-chat-exit-btn"
+                onClick={onExitGroupChat}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: 8,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  border: '1px solid var(--ds-error)',
+                  background: 'var(--ds-error-soft)',
+                  color: 'var(--ds-error)',
+                }}
+              >
+                退出群聊
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                padding: '8px 16px',
+                borderRadius: 8,
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+                border: 'none',
+                background: 'var(--ds-surface-hover)',
+                color: textSecondary,
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={onConfirmGroupChat}
+              disabled={selectedGroupModels.length < 2}
+              style={{
+                padding: '8px 16px',
+                borderRadius: 8,
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: selectedGroupModels.length < 2 ? 'not-allowed' : 'pointer',
+                border: 'none',
+                background: selectedGroupModels.length < 2 ? 'var(--ds-border)' : accent,
+                color: 'var(--ds-text-inverse)',
+              }}
+            >
+              {isGroupMode ? `保存设置 (${selectedGroupModels.length})` : `开启群聊 (${selectedGroupModels.length})`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+};

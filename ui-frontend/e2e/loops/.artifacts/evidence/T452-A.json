@@ -1,0 +1,108 @@
+{
+  "id": "T452-A",
+  "title": "T452-A 流式按帧进 DOM + 一轮结束助手消息落库 + 刷新可读回",
+  "llm": "real",
+  "phases": [
+    {
+      "phase": "ui",
+      "ok": true,
+      "detail": "发一句话，统计助手正文的生长次数与间隔",
+      "ms": 17715
+    },
+    {
+      "phase": "api",
+      "ok": true,
+      "detail": "后端发出的 content 帧数 vs 前端 DOM 增长次数",
+      "ms": 2
+    },
+    {
+      "phase": "ratio",
+      "ok": true,
+      "detail": "增长次数与帧数同量级（1:1 ~ 1:3），且 ≥8 次",
+      "ms": 2
+    },
+    {
+      "phase": "db",
+      "ok": true,
+      "detail": "直接查 app.db.chat_messages：用户那句与助手那句各一行",
+      "ms": 11
+    },
+    {
+      "phase": "reload",
+      "ok": true,
+      "detail": "刷新后本次问答仍在",
+      "ms": 6837
+    }
+  ],
+  "suspects": [
+    {
+      "file": "ui-frontend/src/components/GlobalAIAssistant.tsx",
+      "line": 1940,
+      "why": "saveSessionInState 的落库过滤（done/error 是否都写进线程表）"
+    },
+    {
+      "file": "ui-frontend/src/components/ai/useChatThread.ts",
+      "line": 108,
+      "why": "persist：msg_key 幂等 + 失败重试"
+    },
+    {
+      "file": "ui-frontend/src/api/chatThreads.ts",
+      "line": 140,
+      "why": "appendMessage 落库客户端"
+    },
+    {
+      "file": "ui-frontend/src/api/ai.ts",
+      "line": 1201,
+      "why": "SSE content 帧解析 → onChunk（是否逐帧回调）"
+    }
+  ],
+  "brokenPhase": null,
+  "notes": [
+    "DOM 长度序列=[4,36,5,6,8,9,11,12,13,15,16,17,18,19,20,22,23,24,26,27,28,29,30,31,32,33,34,35,36,37,38,39,36]；生长间隔=239/932/261/296/272/221/205/300/272/274/103/164/283/192/282/174/290/281/284/92/182/258/202/231/194/96/217/183/190/171/101/541ms",
+    "后端 content 帧数=36；前端 DOM 增长次数=30",
+    "用户行 id=19；助手行 id=20,18,12,2"
+  ],
+  "stub": {
+    "calls": 2,
+    "contentChunks": 36,
+    "gapsMs": [
+      180,
+      188,
+      187,
+      180,
+      182,
+      187,
+      187,
+      180,
+      184,
+      186,
+      184,
+      184,
+      186,
+      182,
+      180,
+      198,
+      181,
+      180,
+      186,
+      186,
+      187,
+      188,
+      186,
+      195,
+      184,
+      180,
+      187,
+      196,
+      185,
+      181,
+      192,
+      192,
+      184,
+      184,
+      180,
+      182,
+      188
+    ]
+  }
+}

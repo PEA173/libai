@@ -1,0 +1,16 @@
+diff --git a/packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx b/packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx
+--- a/packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx
++++ b/packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx
+@@ -8,7 +8,9 @@
+  * @returns the current release label, or nothing when build metadata is absent.
+  */
+ export function CurrentVersionRow({ t }: PropsRuntime<'settings.general.item'> & PropsLocale<'settings'>) {
+-  const version = process.env.DSH_CLIENT_VERSION
+-  if (version === undefined) return null
+-  return <div className={css.row}>{t('general.currentVersion', { version })}</div>
++  // 梨最好食 二开：版本行只呈现本产品版本（1.0.0），不再把内核版本号暴露到界面；
++  // 构建没有注入版本元数据时仍整行不渲染 —— 与上游行为一致。
++  const buildVersion = process.env.DSH_CLIENT_VERSION
++  if (buildVersion === undefined) return null
++  return <div className={css.row}>{t('general.currentVersion', { version: '梨最好食 1.0.0' })}</div>
+ }

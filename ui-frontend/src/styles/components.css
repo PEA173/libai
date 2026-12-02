@@ -1,0 +1,437 @@
+/* ========================================
+ * 梨最好食小说创作软件 - 组件级样式类
+ * （迁移自旧 global.css 的工具类/组件类；Naive UI 覆盖已随依赖移除而删除）
+ * ======================================== */
+
+/* 引用 Tailwind 上下文以解析 @apply（不重复输出） */
+@reference "./tailwind.css";
+
+/* 文本截断 */
+.text-clamp-1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.text-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.text-clamp-3 {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 玻璃态效果 */
+.glass {
+  @apply bg-white/80 backdrop-blur-md border border-white/20;
+}
+
+.dark .glass {
+  @apply bg-dark-900/80 backdrop-blur-md border border-dark-700/20;
+}
+
+/* 渐变文字 */
+.gradient-text {
+  @apply bg-clip-text text-transparent bg-gradient-to-r from-primary-500 to-secondary-500;
+}
+
+/* 渐变背景 */
+.gradient-bg {
+  @apply bg-gradient-to-br from-primary-500 to-secondary-500;
+}
+
+/* 动画延迟工具 */
+.animation-delay-100 { animation-delay: 100ms; }
+.animation-delay-200 { animation-delay: 200ms; }
+.animation-delay-300 { animation-delay: 300ms; }
+.animation-delay-500 { animation-delay: 500ms; }
+
+/* 隐藏滚动条但保留滚动功能 */
+.scrollbar-hidden {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-hidden::-webkit-scrollbar {
+  display: none;
+}
+
+/* ========================================
+ * 模型配置页 - 模型卡片自适应优化
+ * ======================================== */
+.model-config-card {
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s ease;
+  display: flex;
+  flex-direction: column;
+}
+.model-config-card.ant-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--ds-shadow-card, 0 8px 24px var(--ds-shadow-color));
+  border-color: var(--ds-interactive-bg);
+}
+[data-theme='dark'] .model-config-card.ant-card:hover {
+  box-shadow: var(--ds-shadow-lg, 0 10px 28px var(--ds-shadow-color));
+}
+
+/* 小屏幕下卡片操作按钮紧凑布局 */
+@media (max-width: 576px) {
+  .model-config-card.ant-card .ant-card-body {
+    padding: 10px 12px;
+  }
+  .model-config-card.ant-card .ant-tag {
+    font-size: 9px;
+    line-height: 1.3;
+  }
+}
+
+/* 中等屏幕下标签显示优化 */
+@media (min-width: 577px) and (max-width: 768px) {
+  .model-config-card.ant-card .ant-space {
+    gap: 4px;
+  }
+}
+
+/* ========================================
+ * API 密钥掩码样式 - 编辑弹窗 & 卡片
+ * ======================================== */
+/* 掩码徽章芯片风格 */
+.api-key-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  background: var(--ds-accent-subtle);
+  border: 1px solid var(--ds-border-default);
+  color: var(--ds-accent);
+}
+[data-theme='dark'] .api-key-chip {
+  background: var(--ds-accent-subtle);
+  border-color: var(--ds-border-default);
+  color: var(--ds-accent);
+}
+
+/* 密码输入框掩码态视觉增强 */
+.ant-input-affix-wrapper.ant-input-password.api-key-input[data-state='masked'] {
+  background: var(--ds-surface-subtle);
+  letter-spacing: 0.12em;
+}
+[data-theme='dark'] .ant-input-affix-wrapper.ant-input-password.api-key-input[data-state='masked'] {
+  background: var(--ds-surface-subtle);
+}
+
+/* ========================================
+ * 编辑器侧边栏快速导航按钮 - 纯 CSS hover
+ * 替代 JS onMouseEnter/onMouseLeave，减少事件开销
+ * ======================================== */
+.quick-nav-btn {
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.quick-nav-btn:hover {
+  background: var(--ds-surface-subtle);
+  color: var(--ds-text-primary);
+}
+[data-theme="dark"] .quick-nav-btn:hover {
+  background: var(--ds-surface-subtle);
+  color: var(--ds-text-primary);
+}
+
+/* ========================================
+ * 侧边栏拖拽分割线 - 纯 CSS 激活态
+ * 通过 JS classList.toggle('sidebar-resizer-active') 控制
+ * 不触发 React 重渲染
+ * ======================================== */
+.sidebar-resizer {
+  transition: background 0.15s ease;
+}
+.sidebar-resizer .sidebar-resizer-handle {
+  transition: all 0.15s ease;
+}
+.sidebar-resizer.sidebar-resizer-active {
+  background: var(--ds-accent-subtle);
+}
+.sidebar-resizer.sidebar-resizer-active .sidebar-resizer-handle {
+  background: var(--ds-accent);
+  opacity: 1;
+}
+[data-theme="dark"] .sidebar-resizer.sidebar-resizer-active {
+  background: var(--ds-accent-subtle);
+}
+
+/* ========================================
+ * 章节目录折叠 - 纯 CSS 过渡，不销毁 DOM
+ * ======================================== */
+.dir-list-expanded {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  opacity: 1;
+  transition: flex 0.3s ease-in-out, opacity 0.2s ease;
+}
+.dir-list-collapsed {
+  flex: 0 0 0;
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: flex 0.3s ease-in-out, opacity 0.15s ease;
+}
+.dir-collapse-icon-expanded {
+  font-size: 12px;
+  transition: transform 0.3s ease;
+  transform: rotate(0deg);
+}
+.dir-collapse-icon-collapsed {
+  font-size: 12px;
+  transition: transform 0.3s ease;
+  transform: rotate(-90deg);
+}
+/* ========================================
+ * 窗口模式自适应修复（系统性）
+ * antd Space 横向排列默认 flex-wrap: nowrap，
+ * 窄窗口下整行按钮会横向溢出（出现横向滚动条、右侧按钮被挤出视口）。
+ * 允许横向 Space 换行：窗口变窄时按钮折行而不是溢出。
+ * 只作用于水平方向，垂直 Space 不受影响。
+ * ======================================== */
+.ant-space.ant-space-horizontal {
+  flex-wrap: wrap;
+}
+
+/* ========================================
+ * 应用根 = 一条 100vh 的列；壳吃剩余高度。
+ * 为什么要抽到根上：MainLayout 之外还有整块级提示（模型配置加载失败的 Alert
+ * 实测 112px 高），而壳以前自己写死 height:100vh —— 两者一叠加就是
+ * document = 100vh + 112px，整页上下滚、状态栏被顶出窗口下沿。
+ * 现在壳是 flex:1 + min-height:0，外面多出一条什么都只能挤压它，滚不动 document。
+ * ======================================== */
+#root,
+.ant-app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  /* document 永不可滚：正文再长也由 main(.ds-workspace overflow-y:auto) 自己滚。
+     没有这一条，任何一处越出壳盒的内容仍会把 document 顶高（壳本身 overflow:visible）。 */
+  overflow: hidden;
+}
+
+/* ========================================
+ * 上面那条的例外：壳的固定高度行一律不许换行。
+ * 标题栏(35) / 标签行(32) / 面包屑行(32) / 状态栏(32) 的高度是写死的，
+ * 而且它们默认 overflow:visible —— 折出来的第二行不会被裁掉，而是加进
+ * document 的 scrollHeight，用户看到的症状是「整页上下滚，而不是只有中间栏滚」。
+ * 实测：1051px 宽时状态栏折成 65.6px 高 → document 溢出 17px（每条路由都中）。
+ * 这几行的窄窗口退化是「整项消失」，不是折行、也不是把文字挤成半截。
+ * ======================================== */
+.ant-layout-header .ant-space.ant-space-horizontal,
+.ant-layout-footer .ant-space.ant-space-horizontal,
+.ds-editor-tabrow .ant-space.ant-space-horizontal,
+.ds-editor-breadcrumb .ant-space.ant-space-horizontal {
+  flex-wrap: nowrap;
+}
+
+/* 状态栏：唯一的裁切边界是这一行本身；条目永不折行、也永不缩小。
+   为什么是「整项消失」而不是「文字挤压省略」：条目是嵌套的
+   （.ant-space-item › .ant-space › Badge + Text），给外层加 text-overflow 只会让
+   Badge 和文字互相重叠（实测 1100px 宽 + 打开章节时，左组每项被压掉 14px，
+   文字画到邻居身上）。所以退化只能是整项在不在，具体阈值见下面的阶梯。
+   右组 flex-shrink:0 = 编辑器级（本章字数/总字数/最后修改/AI 用量）永不参与让位，
+   让位的是全局遥测而不是你正在写的那一章。 */
+.ant-layout-footer {
+  overflow: hidden;
+}
+
+.ant-layout-footer > .ant-space {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ant-layout-footer > .ant-space[data-status-group='right'] {
+  flex-shrink: 0;
+}
+
+/* 状态栏窄到放不下时的退化阶梯：整项消失，绝不留半截字。
+   实测在 820/830/840 三档上「v0.1.0」分别只露 2/12/22px，750-770 上「GPU」露
+   5/15/25px，700-720 上测速灯「已连接」被切；打开章节后更糟——右组多了
+   「本章字数/总字数/最后修改」约 360px，980 视口下左组只分到 402px，
+   「agnes-2.0-flash」被切成 115/128px。overflow:hidden 的裁切线落在哪一项是随机的，
+   所以必须有显式阈值，而不是指望裁切刚好落在项与项之间。
+
+   容器为什么挂在左组而不是 footer 上：真正决定会不会切字的不是状态栏总宽，
+   而是「左组实际分到多少」——它随右组内容（有没有开章节）变几千像素。
+   配 flex-grow:1 让左组的盒子等于它的实际份额，容器查询才量得准。
+
+   让位顺序 = 环境遥测从最不重要开始掉：版本 → 显存 → 下载 → 测速灯 → 模型名 → 分隔线。
+   连接状态（本地 Ollama / 后端服务）活到最后：它掉了就是"软件在骗我"。
+   右组（Token 用量 + 编辑器级）永不参与让位（上面 flex-shrink:0）。
+   用 :has() 命中 .ant-space-item 本体而不是里面的 [data-status-id]：
+   只藏内层会在原位留一个 0 宽条目 + 一份 20px gap，越藏越空。 */
+.ant-layout-footer > .ant-space[data-status-group='left'] {
+  flex-grow: 1;
+  container-type: inline-size;
+  container-name: statusleft;
+}
+
+@container statusleft (max-width: 760px) {
+  .ant-layout-footer .ant-space-item:has([data-status-id='status.version']) { display: none; }
+}
+
+
+@container statusleft (max-width: 640px) {
+  .ant-layout-footer .ant-space-item:has([data-status-id='status.download']) { display: none; }
+}
+
+@container statusleft (max-width: 545px) {
+  .ant-layout-footer .ant-space-item:has([data-status-id='status.model.speed']) { display: none; }
+}
+
+@container statusleft (max-width: 445px) {
+  /* 模型名连同它左边那条「|」一起掉（第 4 个条目就是那条分隔线）：
+     只掉模型名会留下一根指向空气的竖线 */
+  .ant-layout-footer [data-status-group='left'] > .ant-space-item:nth-child(4),
+  .ant-layout-footer .ant-space-item:has([data-status-id='status.model.current']) { display: none; }
+}
+
+@container statusleft (max-width: 275px) {
+  .ant-layout-footer [data-status-group='left'] > .ant-space-item:nth-child(2) { display: none; }
+}
+
+/* 最后一档：AI 面板默认就有 800px 宽（上限 1200），1051 视口下状态栏只剩 251px，
+   连「本地 Ollama / 后端服务」两项都放不下（需要 248px + 内边距）。
+   这一档把左组整体收掉，只留右组（Token 用量/编辑器级）——
+   与其留半根进度条半截字，不如明说"这里现在放不下环境状态"。
+   面板拖回窄于 ~760px 时左组会自己回来（上面各档是反向逐级恢复的）。 */
+@container statusleft (max-width: 250px) {
+  .ant-layout-footer [data-status-group='left'] > .ant-space-item { display: none; }
+}
+
+/* 面板 800px 默认宽 + 1051 视口 = 状态栏只剩 251px；再窄下去连右组（Token 用量 158px）
+   都放不进整条行（实测 vw 900 时 footer 100px、右组仍要 158px → 顶出行外被裁）。
+   这两档按**整条状态栏**的宽度收：先收左组，再收右组，最后是一条空行——
+   空行不撒谎，半截「AI 用量：94.0k」才撒谎。 */
+.ant-layout-footer { container-type: inline-size; container-name: statusbar; }
+
+@container statusbar (max-width: 230px) {
+  .ant-layout-footer [data-status-group='left'] > .ant-space-item { display: none; }
+}
+
+@container statusbar (max-width: 200px) {
+  .ant-layout-footer [data-status-group='right'] > .ant-space-item { display: none; }
+}
+
+.ant-layout-footer .ant-space-item {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* ===== 插件页（/plugins）：内置插件行整行可点（对标 DSH，不额外放按钮） ===== */
+.ds-plugin-row { border-radius: 8px; transition: background 0.12s ease; }
+.ds-plugin-row-clickable { cursor: pointer; }
+.ds-plugin-row-clickable:hover { background: var(--ds-canvas-secondary); }
+.ds-plugin-row-clickable:focus-visible { outline: 2px solid var(--ds-accent); outline-offset: -2px; }
+
+/* ===== 弹出类面板自适应主窗口（2026-10-20）=====
+   问题：antd 的 centered Modal 用 flex 垂直居中，内容一旦高于可视区，溢出量会被
+   上下**同时**裁掉（标题和按钮一起看不见）；自定义 overlay 弹窗也会顶出窗口。
+   统一策略：面板本身限高 → 内部滚动；居中弹窗改成顶部对齐 + 整体可滚；
+   这样任何尺寸的窗口下标题、正文、底部按钮都在可视范围内。 */
+.ant-modal {
+  max-width: calc(100vw - 32px);
+}
+.ant-modal-content {
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  display: flex;
+  flex-direction: column;
+}
+.ant-modal-header,
+.ant-modal-footer {
+  flex-shrink: 0;
+}
+.ant-modal-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+/* 居中弹窗：内容高于视口时 margin:auto 保证上下均不裁切，正常高度严格水平垂直居中 */
+.ant-modal-wrap.ant-modal-centered {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow-y: auto;
+}
+.ant-modal-wrap.ant-modal-centered::before {
+  display: none;
+}
+.ant-drawer-content-wrapper {
+  max-width: 100vw;
+}
+
+/* 应用内自绘弹窗（.ai-modal-* / .modal-*）同样不得溢出主窗口 */
+.ai-modal-overlay {
+  padding: 24px 16px;
+  overflow-y: auto;
+}
+.ai-modal,
+.modal-content,
+.modal-panel,
+.modal-card {
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+}
+
+/* ===== 上下文容量与用量大盘 Tooltip（2026-10-20）=====
+   问题：内容 div 写了 minWidth:260，而 antd 默认 .ant-tooltip-inner{max-width:250px}，
+   子元素比容器宽 → 文字溢出到深色面板之外（用户截图「文字都出去了，不在面板里」）。
+   这里把容器宽度放开，并强制换行，保证长句/长 token 串都收在面板内。 */
+.ctx-budget-tip .ant-tooltip-inner {
+  max-width: min(460px, calc(100vw - 32px));
+  white-space: normal;
+  word-break: break-word;
+  padding: 10px 12px;
+}
+.ctx-budget-tip .ant-tooltip-inner > div {
+  max-width: 100%;
+}
+
+/* ===== 上下文容量与用量大盘：内容/布局/风格（2026-10-21）=====
+   原来是「? 标签: 值」的长列表，扫读困难。改为：顶部大字占比 + 进度条，
+   下面按分组用「左标签 / 右数值」对齐网格 + 带图标的段标题 + 彩色标签。 */
+.ctx-budget-tip .cb-body { font-size: 12px; line-height: 1.6; }
+.ctx-budget-tip .cb-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.ctx-budget-tip .cb-pct { font-size: 20px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.ctx-budget-tip .cb-pct small { font-size: 10px; font-weight: 500; opacity: 0.7; margin-left: 5px; }
+.ctx-budget-tip .cb-sub { font-size: 11px; text-align: right; opacity: 0.9; }
+.ctx-budget-tip .cb-sub-src { font-size: 10px; opacity: 0.6; margin-top: 2px; }
+.ctx-budget-tip .cb-bar {
+  height: 4px; border-radius: 999px; background: var(--ds-border-subtle);
+  margin: 7px 0 2px; overflow: hidden;
+}
+.ctx-budget-tip .cb-bar > i { display: block; height: 100%; border-radius: 999px; transition: width 0.2s ease; }
+.ctx-budget-tip .cb-sec { margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--ds-border-subtle); }
+.ctx-budget-tip .cb-sec-title {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-weight: 600; margin-bottom: 4px; opacity: 0.95;
+}
+.ctx-budget-tip .cb-tag {
+  font-size: 9.5px; font-weight: 500; line-height: 14px; padding: 0 5px;
+  border-radius: 999px; border: 1px solid currentColor; opacity: 0.8;
+}
+.ctx-budget-tip .cb-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px; align-items: baseline; font-size: 11px; padding: 1px 0;
+}
+.ctx-budget-tip .cb-row > span:first-child { opacity: 0.78; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-budget-tip .cb-row > span:last-child { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ctx-budget-tip .cb-dim { font-weight: 400; opacity: 0.6; font-style: italic; }
+.ctx-budget-tip .cb-hint { font-size: 10px; opacity: 0.55; font-style: italic; margin-top: 4px; }
+.ctx-budget-tip .cb-empty { font-size: 10.5px; opacity: 0.6; font-style: italic; }

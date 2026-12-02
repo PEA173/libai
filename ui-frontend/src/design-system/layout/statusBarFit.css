@@ -1,0 +1,50 @@
+/* ========================================
+ * 状态栏：模型名是唯一「可压缩」的条目（T-414 ②）
+ *
+ * 症状：章节编辑器 @1100 视口，左组实分 528px，组内条目要 621px——
+ *   模型芯片硬上限 180px（MainLayout 里那条 maxWidth:180）＋同排其余条目全是
+ *   flex-shrink:0（src/styles/components.css 的 .ant-layout-footer .ant-space-item），
+ *   多出来的 93px 只能由 `overflow:hidden` 硬裁：模型名右沿被切 9px、
+ *   顺手把「控制台」整条推到组外（实测 right 640.8 vs 组右沿 548）。
+ *   名字短一点（agnes-2.0-flash ≈ 110px）就刚好放得下 ⇒ 同一个视口时红时绿。
+ *
+ * 为什么不是「把 180 调小」：180 是「名字最长长到什么程度」的上限，
+ *   跟「这一行此刻有多少空间」无关；调小只是把红绿互换，换一台 1440 的机器又反过来。
+ * 为什么不是「整组都允许 shrink」：条目是嵌套的（.ant-space-item › .ant-space › 图标+文字），
+ *   外层被压时会先和内层互相重叠（src/styles/components.css:242 记着这次实测）。
+ *   所以只让**模型芯片这一条**可压：图标固定、只有文字变窄走省略号，
+ *   其余条目继续刚性，整项消失仍由容器查询阶梯负责（那档不受本文件影响）。
+ * ======================================== */
+
+/* ① 外层条目（左组的直接子项）允许被压缩，并解除 min-width:auto 的自动下限 */
+footer.ant-layout-footer
+  .ant-space[data-status-group='left']
+  > .ant-space-item:has(> .ant-space[data-status-id='status.model.current']) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* ② 芯片本体铺满这个条目：内联盒的 width:auto 是 shrink-to-fit，
+   它按 max-content 定宽，永远不会小于 180 —— 必须让宽度从父级来 */
+footer.ant-layout-footer .ant-space[data-status-id='status.model.current'] {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ③ 芯片里的文字项可压：图标项仍然刚性（不 shrink），所以只有文字变窄，不会重叠 */
+footer.ant-layout-footer
+  .ant-space[data-status-id='status.model.current']
+  > .ant-space-item:last-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ④ 文字本体按条目宽度画省略号（max-width:180 的 inline 上限继续生效，
+   它只封顶、不再决定宽度） */
+footer.ant-layout-footer .ant-space[data-status-id='status.model.current'] .ant-typography {
+  width: 100%;
+  min-width: 0;
+}

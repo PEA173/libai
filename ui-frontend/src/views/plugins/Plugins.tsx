@@ -1,0 +1,1268 @@
+/**
+ * 插件（Plugins）页 —— 梨最好食的插件管理。
+ *
+ * 页面只呈现能用的东西：不可用的入口不渲染，也不在页面上解释为什么不可用。
+ *
+ * 结构：
+ *   1) 工具行：刷新 + 「添加插件」（安装第三方插件 / 新建骨架 / 让 Agent 创建插件）
+ *   2) 原生安装：开关开启时才渲染；输入包名 → 安装 / 校验
+ *   3) 内置插件配置：软件自带子系统的「状态 + 配置入口」（不可卸载，只做诚实映射）
+ *   4) 已安装插件：只列能用的三类（可用 / 自带界面 / 需转换）+ 「为什么」展开可核实依据
+ *   5) 实验性插件：实验性内置能力（可配置的给入口，不可配置的不放假的开关）
+ *   6) 钩子插件：V16 进程内钩子的只读汇总 + 入口
+ *   7) 添加插件弹窗 / 新建骨架弹窗
+ *
+ * 说明：页面同时以「独立路由 /plugins」与「设置页 ?tab=plugins」两种方式挂载，
+ * 内容抽成 PluginsSettingsSection，避免两套实现。
+ */
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Alert, App, Button, Card, Dropdown, Empty, Input, Modal, Popconfirm,
+  Select, Space, Spin, Switch, Tag, Tooltip, Typography,
+} from 'antd';
+import { Icon, type IconName } from '../../design-system/icons';
+import { usePageCapability } from '../../hooks/usePageCapability';
+import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
+import {
+  NPM_REGISTRY_PRESETS, pluginsApi, buildPluginEntries, filterDisplayableEntries,
+  PLUGIN_SCOPE_TAG,
+  formatSpawnCommand, isSpawnBlocked, pluginSpawnCommands,
+  type BuiltinPlugin, type FactState, type NativePluginInstallResult, type NativePluginStatus,
+  type PluginInstallStep, type PluginKind, type PluginListData, type PluginRecord,
+  type PluginSpawnCommand, type PluginUsabilityEntry,
+} from '../../api/plugins';
+import { getRegisteredHooks, type HookInfo } from '../../api/agent';
+
+const { Text, Title } = Typography;
+
+const EMPTY_DATA: PluginListData = {
+  installed: [],
+  builtins: [],
+  stats: { total: 0, enabled: 0, error: 0, byKind: {} },
+};
+
+const KIND_LABEL: Record<PluginKind, string> = {
+  mcp: 'MCP 服务器',
+  skill: 'Agent 技能',
+  tools: '工具清单',
+  openapi: 'OpenAPI',
+  package: '普通包',
+};
+
+const KIND_ICON: Record<PluginKind, IconName> = {
+  mcp: 'layers',
+  skill: 'sparkles',
+  tools: 'wrench',
+  openapi: 'globe',
+  package: 'package',
+};
+
+const SOURCE_LABEL: Record<string, string> = {
+  npm: 'npm',
+  github: 'GitHub',
+  local: '本地目录',
+  remote: '远程清单',
+};
+
+/** 内置插件图标的底色轮换（不同子系统给不同色相，视觉可区分） */
+const TONES = [
+  { color: 'var(--ds-accent)', soft: 'var(--ds-accent-soft)' },
+  { color: 'var(--ds-success)', soft: 'var(--ds-success-soft)' },
+  { color: 'var(--ds-warning)', soft: 'var(--ds-warning-soft)' },
+  { color: 'var(--ds-primary)', soft: 'var(--ds-brand-50)' },
+  { color: 'var(--ds-info)', soft: 'var(--ds-info-soft)' },
+];
+
+const RowIcon: React.FC<{ name: string; toneIndex: number }> = ({ name, toneIndex }) => {
+  const tone = TONES[toneIndex % TONES.length];
+  const iconName = (name || 'package') as IconName;
+  return (
+    <div style={{
+      width: 38, height: 38, borderRadius: 10, flexShrink: 0,
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: tone.soft, color: tone.color, border: `1px solid ${tone.color}22`,
+    }}>
+      <Icon name={iconName} size={18} />
+    </div>
+  );
+};
+
+/** 一段「图标 + 标题 + 描述 + 右侧控件」的插件行；给 onClick 时整行可点 */
+const PluginRow: React.FC<{
+  icon: string;
+  toneIndex: number;
+  title: React.ReactNode;
+  description: React.ReactNode;
+  control?: React.ReactNode;
+  onClick?: () => void;
+  last?: boolean;
+}> = ({ icon, toneIndex, title, description, control, onClick, last }) => (
+  <div
+    className={`ds-plugin-row${onClick ? ' ds-plugin-row-clickable' : ''}`}
+    role={onClick ? 'button' : undefined}
+    tabIndex={onClick ? 0 : undefined}
+    onClick={onClick}
+    onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
+    style={{
+      display: 'flex', alignItems: 'center', gap: 12, padding: '12px 6px',
+      borderBottom: last ? 'none' : '1px solid var(--ds-separator)',
+    }}
+  >
+    <RowIcon name={icon} toneIndex={toneIndex} />
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ds-text-primary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        {title}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginTop: 2, lineHeight: 1.5 }}>
+        {description}
+      </div>
+    </div>
+    {control && <div style={{ flexShrink: 0 }}>{control}</div>}
+  </div>
+);
+
+const SectionCard: React.FC<{ title: React.ReactNode; extra?: React.ReactNode; children: React.ReactNode }> = ({ title, extra, children }) => (
+  <Card
+    size="small"
+    style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}
+    styles={{ body: { padding: '4px 16px 8px' } }}
+    title={<span style={{ fontSize: 13.5, fontWeight: 650 }}>{title}</span>}
+    extra={extra}
+  >
+    {children}
+  </Card>
+);
+
+/** 一行本机命令：等宽、可换行 —— 用户要能一眼看清这个插件到底跑什么 */
+const CommandLine: React.FC<{ text: string }> = ({ text }) => (
+  <pre
+    data-testid="spawn-command-line"
+    style={{
+      margin: '4px 0 0', padding: '6px 8px', borderRadius: 6, overflowX: 'auto',
+      background: 'var(--ds-canvas)', border: '1px solid var(--ds-separator)',
+      fontFamily: 'var(--ds-font-mono)', fontSize: 11, lineHeight: 1.5,
+      color: 'var(--ds-text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+    }}
+  >
+    {text}
+  </pre>
+);
+
+// --------------------------------------------------------------------------
+// 主体（可嵌入设置页 / 独立页）
+// --------------------------------------------------------------------------
+
+export const PluginsSettingsSection: React.FC = () => {
+  const navigate = useNavigate();
+  const { message } = App.useApp();
+  const setAssistantOpen = useGlobalAIAssistantStore((s) => s.setOpen);
+
+  const [data, setData] = useState<PluginListData>(EMPTY_DATA);
+  const [hooks, setHooks] = useState<HookInfo[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+
+  // 添加插件表单
+  const [source, setSource] = useState('');
+  const [sourceType, setSourceType] = useState('');
+  const [registryPreset, setRegistryPreset] = useState<string>('mirror');
+  const [customRegistry, setCustomRegistry] = useState('');
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  /** 原生安装（T-021C）：开关状态 + 待装包名 + 进行中 */
+  const [nativeStatus, setNativeStatus] = useState<NativePluginStatus | null>(null);
+  const [nativePkg, setNativePkg] = useState('');
+  const [nativeBusy, setNativeBusy] = useState(false);
+  /** 正在执行「转换成等效插件」的插件 id（用于行内 loading） */
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  /** 安装详情（成功/失败都保留，让用户看到装到哪、跑了什么命令、输出是什么） */
+  const [installDetail, setInstallDetail] = useState<{
+    steps: PluginInstallStep[];
+    ok: boolean;
+    name: string;
+    path?: string;
+    /** 这个插件会在本机执行哪条命令（安装结果给出，确认框里原样列出） */
+    spawnCommands?: PluginSpawnCommand[];
+  } | null>(null);
+
+  /** 安装前预览（仅本地目录）：这份清单会执行哪些命令、当前权限档允不允许 */
+  const [spawnPreview, setSpawnPreview] = useState<{
+    commands: PluginSpawnCommand[];
+    allowed: boolean;
+  } | null>(null);
+
+  // 新建插件骨架（「造插件」）
+  const [scaffoldOpen, setScaffoldOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [scName, setScName] = useState('');
+  const [scKind, setScKind] = useState('skill');
+  const [scDesc, setScDesc] = useState('');
+  const [scWhen, setScWhen] = useState('');
+  const [scEnable, setScEnable] = useState(true);
+
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const res = await pluginsApi.list();
+      const payload = res?.data;
+      setData({
+        installed: Array.isArray(payload?.installed) ? payload.installed : [],
+        builtins: Array.isArray(payload?.builtins) ? payload.builtins : [],
+        stats: payload?.stats ?? EMPTY_DATA.stats,
+        spawnPolicy: payload?.spawnPolicy,
+      });
+    } catch (err: any) {
+      message.error(`插件列表加载失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [message]);
+
+  useEffect(() => { load(); }, [load]);
+
+  // 钩子插件（V16 进程内 handler）与安装式插件是两套体系，这里只做只读汇总 + 入口
+  useEffect(() => {
+    getRegisteredHooks()
+      .then((res) => setHooks(Array.isArray(res?.hooks) ? res.hooks : []))
+      .catch((err) => {
+        // 钩子接口不可用不影响插件页主体
+        console.warn('[Plugins] 钩子插件列表加载失败:', err);
+      });
+  }, []);
+
+  const builtinPrimary = useMemo(() => data.builtins.filter((b) => !b.experimental), [data.builtins]);
+  const builtinExperimental = useMemo(() => data.builtins.filter((b) => b.experimental), [data.builtins]);
+
+  /** 当前权限档是否允许在本机起进程（后端没给就按默认的全权处理，不擅自收紧） */
+  const spawnAllowed = data.spawnPolicy?.allowed !== false;
+
+  /**
+   * 插件清单 = 登记表里的每个插件，再过掉「当前没有可用能力」的条目：
+   * 页面不广告用不了的东西。
+   */
+  const pluginEntries = useMemo<PluginUsabilityEntry[]>(
+    () => filterDisplayableEntries(buildPluginEntries(data.installed, spawnAllowed)),
+    [data.installed, spawnAllowed],
+  );
+
+  const handleToggle = useCallback(async (rec: PluginRecord, next: boolean) => {
+    // 拒绝在界面上装成功：受限权限档下它起不了命令，就别让它显示成「已启用」
+    if (next && isSpawnBlocked(rec, spawnAllowed)) {
+      message.warning(`「${rec.displayName || rec.name}」需要在本机运行命令，当前权限档不允许，因此无法启用。`);
+      return;
+    }
+    setBusyId(rec.id);
+    try {
+      const res = next ? await pluginsApi.enable(rec.id) : await pluginsApi.disable(rec.id);
+      if (res?.code !== 0) {
+        message.error(res?.message || '操作失败');
+      } else {
+        message.success(next ? `已启用「${rec.displayName || rec.name}」` : `已停用「${rec.displayName || rec.name}」`);
+      }
+      await load(true);
+    } catch (err: any) {
+      const body = err?.response?.data;
+      // 后端对受限权限档返回 409 + 可读原因：如实展示，不吞成「未知错误」
+      const text = typeof body?.message === 'string' ? body.message
+        : typeof body?.detail === 'string' ? body.detail
+          : err?.message || '未知错误';
+      message.error(text);
+      await load(true);
+    } finally {
+      setBusyId('');
+    }
+  }, [load, message, spawnAllowed]);
+
+  const handleUninstall = useCallback(async (rec: PluginRecord) => {
+    setBusyId(rec.id);
+    try {
+      const res = await pluginsApi.uninstall(rec.id);
+      if (res?.code !== 0) {
+        message.error(res?.message || '卸载失败');
+      } else {
+        message.success(`已卸载「${rec.displayName || rec.name}」`);
+      }
+      await load(true);
+    } catch (err: any) {
+      message.error(`卸载失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
+    } finally {
+      setBusyId('');
+    }
+  }, [load, message]);
+
+  const installSource = registryPreset === 'custom'
+    ? customRegistry.trim()
+    : (NPM_REGISTRY_PRESETS.find((p) => p.key === registryPreset)?.value || '');
+
+  const handleInstall = useCallback(async () => {
+    const value = source.trim();
+    if (!value) {
+      message.warning('请输入插件的包名、GitHub 仓库地址或本地目录路径');
+      return;
+    }
+    setInstalling(true);
+    try {
+      const res = await pluginsApi.install({
+        source: value,
+        sourceType: sourceType || undefined,
+        installSource: installSource || undefined,
+        enable: true,
+      });
+      const payload = res?.data;
+      if (res?.code !== 0 || payload?.success === false) {
+        message.error(res?.message || payload?.error || '安装失败');
+        // 失败的步骤同样要能看到（哪一步挂了、命令是什么、输出是什么）
+        setInstallDetail({
+          steps: payload?.steps || [],
+          ok: false,
+          name: value,
+          path: payload?.installPath,
+          spawnCommands: payload?.spawnCommands,
+        });
+      } else {
+        const activation = payload?.activation;
+        const name = payload?.manifest?.displayName || payload?.manifest?.name || value;
+        if (activation && activation.success === false) {
+          if (activation.reason === 'no_capability') {
+            // 原生宿主插件（只有 JS 入口）无法直接执行：是「已登记」而不是失败
+            message.info(`插件「${name}」已登记。${activation.error || ''}`);
+          } else if (activation.reason === 'spawn_denied') {
+            // 受限权限档：装上了但没启用 —— 必须说清楚，不能让用户以为它在工作
+            message.warning(
+              `插件「${name}」已安装，但它需要在本机运行命令，当前权限档不允许，因此没有启用。`,
+            );
+          } else {
+            message.warning(`插件「${name}」已安装，但启用失败：${activation.error || '未知原因'}`);
+          }
+        } else {
+          message.success(`插件「${name}」安装成功`);
+        }
+        // 不再立刻关窗：先把安装详情摊开给用户看（装到哪 / 跑了什么 / 输出是什么）
+        setInstallDetail({
+          steps: payload?.steps || [],
+          ok: true,
+          name,
+          path: payload?.installPath,
+          spawnCommands: payload?.spawnCommands,
+        });
+        setSource('');
+        setSourceType('');
+      }
+      await load(true);
+    } catch (err: any) {
+      message.error(`安装失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
+    } finally {
+      setInstalling(false);
+    }
+  }, [installSource, load, message, source, sourceType]);
+
+  /**
+   * 安装前预览（只对本地目录生效）：边输入边解析清单，把「将会执行的命令」摊在确认框里。
+   * npm / GitHub / 远程清单要先下载才知道清单内容 —— 那几个源不预览，安装结果里照样会列出来。
+   */
+  useEffect(() => {
+    const value = source.trim();
+    const isLocalPath = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(value);
+    if (!addOpen || !isLocalPath) {
+      setSpawnPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      pluginsApi.detect(value)
+        .then((res) => {
+          if (cancelled) return;
+          const list = res?.data?.manifest?.spawnCommands;
+          setSpawnPreview({
+            commands: Array.isArray(list) ? list : [],
+            allowed: res?.data?.spawnPolicy?.allowed !== false,
+          });
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setSpawnPreview(null);
+          console.warn('[Plugins] 安装前预览失败:', err);
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [addOpen, source]);
+
+  /**
+   * 宿主原生插件 → 等效原生插件（可选项 ④）。
+   * 三种结果必须给不同措辞：能力已有原生实现 / 已生成等效技能 / 无法等效 —— 绝不混为一谈。
+   */
+  /** 原生安装：读开关与本机插件包现状（只读，失败不清空已有状态） */
+  const loadNativeStatus = useCallback(async () => {
+    try {
+      const res = await pluginsApi.nativeStatus();
+      setNativeStatus((res?.data as NativePluginStatus) ?? null);
+    } catch {
+      setNativeStatus(null);
+    }
+  }, []);
+
+  useEffect(() => { void loadNativeStatus(); }, [loadNativeStatus]);
+
+  /** 原生安装：成功只报包名，失败一律中性文案（不暴露内部开关名与实现细节） */
+  const handleNativeInstall = useCallback(async (checkOnly: boolean) => {
+    const pkg = nativePkg.trim();
+    if (!pkg) {
+      message.warning('请先填写要安装的包名');
+      return;
+    }
+    setNativeBusy(true);
+    try {
+      const res = await pluginsApi.nativeInstall({ package: pkg, check_only: checkOnly });
+      const d = res?.data as NativePluginInstallResult | undefined;
+      if (d?.ok) {
+        message.success(`${checkOnly ? '校验通过' : '已安装'}：${pkg}`);
+      } else {
+        message.error(`${checkOnly ? '校验失败' : '安装失败'}，请稍后再试`);
+      }
+      void loadNativeStatus();
+    } catch {
+      message.error(`${checkOnly ? '校验失败' : '安装失败'}，请稍后再试`);
+    } finally {
+      setNativeBusy(false);
+    }
+  }, [nativePkg, loadNativeStatus, message]);
+
+  const handleTranslate = useCallback(async (rec: PluginRecord) => {
+    const label = rec.displayName || rec.name;
+    setTranslatingId(rec.id);
+    try {
+      const res = await pluginsApi.translate(rec.id);
+      const d = res?.data;
+      if (d?.strategy === 'native-covered') {
+        const where = (d.native_features || []).join('、') || '原生功能';
+        message.info(`无需转换：「${label}」的能力本软件已有原生实现 —— ${where}`);
+      } else if (d?.strategy === 'translated') {
+        message.success(
+          `已生成等效插件「${d.created_plugin_id}」并注册可用；注意原插件的界面形态无法移植，保留的是能力语义。`,
+        );
+      } else {
+        message.warning(d?.error || res?.message || `无法为「${label}」生成等效插件`);
+      }
+      await load(true);
+    } catch (err: any) {
+      message.error(`转换失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
+    } finally {
+      setTranslatingId(null);
+    }
+  }, [load, message]);
+
+  const handleAskAgent = useCallback(() => {
+    setAssistantOpen(true);
+    window.dispatchEvent(new CustomEvent('ai-assistant-prefill', {
+      detail: { text: '帮我创建一个插件：' },
+    }));
+  }, [setAssistantOpen]);
+
+  const handleScaffold = useCallback(async () => {
+    const name = scName.trim();
+    if (!name) {
+      message.warning('请输入插件名称');
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await pluginsApi.scaffold({
+        name,
+        kind: scKind,
+        description: scDesc.trim(),
+        whenToUse: scWhen.trim(),
+        enable: scEnable,
+      });
+      if (res?.code !== 0 || res?.data?.success === false) {
+        message.error(res?.message || res?.data?.error || '创建插件失败');
+      } else {
+        const activation = res?.data?.installation?.activation;
+        if (activation && activation.success === false) {
+          message.info(`插件「${name}」骨架已生成，但未启用：${activation.error || ''}`);
+        } else {
+          message.success(`插件「${name}」已创建${scEnable ? '并启用' : ''}`);
+        }
+        setScaffoldOpen(false);
+        setScName('');
+        setScDesc('');
+        setScWhen('');
+      }
+      await load(true);
+    } catch (err: any) {
+      message.error(`创建插件失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
+    } finally {
+      setCreating(false);
+    }
+  }, [load, message, scDesc, scEnable, scKind, scName, scWhen]);
+
+  const addMenuItems = [
+    {
+      key: 'install',
+      label: (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '4px 0', minWidth: 250 }}>
+          <Icon name="package" size={16} style={{ marginTop: 2, flexShrink: 0 }} />
+          <div>
+            <div style={{ fontSize: 13 }}>安装第三方插件</div>
+            <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 1 }}>
+              支持 npm 包、Git 仓库和本地目录
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'scaffold',
+      label: (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '4px 0', minWidth: 250 }}>
+          <Icon name="wrench" size={16} style={{ marginTop: 2, flexShrink: 0 }} />
+          <div>
+            <div style={{ fontSize: 13 }}>新建插件骨架</div>
+            <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 1 }}>
+              生成插件清单与技能说明等骨架并立即登记
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'agent',
+      label: (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '4px 0', minWidth: 250 }}>
+          <Icon name="sparkles" size={16} style={{ marginTop: 2, flexShrink: 0 }} />
+          <div>
+            <div style={{ fontSize: 13 }}>让 Agent 创建插件</div>
+            <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 1 }}>
+              进入创造模式，用自然语言制作属于你的插件
+            </div>
+          </div>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div>
+      {/* 工具行：刷新 + 添加插件 */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginBottom: 12 }}>
+        <Tooltip title="刷新插件列表">
+          <Button size="small" type="text" onClick={() => load()} aria-label="刷新插件列表">
+            <Icon name="refresh" size={15} />
+          </Button>
+        </Tooltip>
+        <Dropdown
+          menu={{
+            items: addMenuItems,
+            onClick: ({ key }) => {
+              if (key === 'install') { setInstallDetail(null); setAddOpen(true); }
+              else if (key === 'scaffold') setScaffoldOpen(true);
+              else handleAskAgent();
+            },
+          }}
+          trigger={['click']}
+        >
+          <Button type="primary" size="small">
+            <Space size={4}>
+              <span style={{ fontSize: 14, lineHeight: 1 }}>+</span>
+              添加插件
+              <Icon name="chevron-down" size={12} />
+            </Space>
+          </Button>
+        </Dropdown>
+      </div>
+
+      {loading ? (
+        <div style={{ padding: '48px 0', textAlign: 'center' }}>
+          <Spin />
+        </div>
+      ) : (
+        <>
+
+          {/* 0. 原生安装：开关开启时才渲染（关着就整块不出现，不解释） */}
+          {nativeStatus?.enabled ? (
+            <SectionCard
+              title="高级安装"
+              extra={
+                <Button size="small" onClick={() => void loadNativeStatus()}>
+                  刷新状态
+                </Button>
+              }
+            >
+              <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                <Text style={{ fontSize: 12 }}>
+                  已安装 {Array.isArray(nativeStatus.dependencies) ? nativeStatus.dependencies.length : 0} 个插件包
+                </Text>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Input
+                    value={nativePkg}
+                    onChange={(e) => setNativePkg(e.target.value)}
+                    placeholder="npm 包名或 github:owner/repo"
+                  />
+                  <Button
+                    type="primary"
+                    loading={nativeBusy}
+                    onClick={() => void handleNativeInstall(false)}
+                  >
+                    安装
+                  </Button>
+                  <Button
+                    loading={nativeBusy}
+                    onClick={() => void handleNativeInstall(true)}
+                  >
+                    校验
+                  </Button>
+                </Space.Compact>
+              </Space>
+            </SectionCard>
+          ) : null}
+
+          {/* 1. 内置插件配置 */}
+          <SectionCard title="梨白内置能力">
+            {builtinPrimary.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无内置插件" />
+            ) : (
+              builtinPrimary.map((item, idx) => (
+                <BuiltinRowView
+                  key={item.id}
+                  item={item}
+                  toneIndex={idx}
+                  last={idx === builtinPrimary.length - 1}
+                  onConfig={() => navigate(item.route)}
+                />
+              ))
+            )}
+          </SectionCard>
+
+          {/* 2. 已安装插件（T-044：每一项都标使用范围 + 一句原因 + 「为什么」判定依据） */}
+          <SectionCard
+            title="已安装插件"
+            extra={<Text type="secondary" style={{ fontSize: 12 }}>{pluginEntries.length} 个 · 已启用 {data.stats.enabled}</Text>}
+          >
+            {pluginEntries.length === 0 ? (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="还没有安装任何插件，点击右上角「添加插件」开始"
+              />
+            ) : (
+              pluginEntries.map((entry, idx) => (
+                <InstalledPluginRow
+                  key={entry.key}
+                  entry={entry}
+                  toneIndex={idx}
+                  last={idx === pluginEntries.length - 1}
+                  busy={Boolean(entry.record && busyId === entry.record.id)}
+                  translating={Boolean(entry.record && translatingId === entry.record.id)}
+                  spawnAllowed={spawnAllowed}
+                  onToggle={handleToggle}
+                  onUninstall={handleUninstall}
+                  onTranslate={handleTranslate}
+                />
+              ))
+            )}
+          </SectionCard>
+
+
+          {/* 3. 实验性插件：仅当确实存在实验性项时才展示 */}
+          {builtinExperimental.length > 0 ? (
+            <SectionCard
+              title="实验性插件"
+              extra={<Text type="secondary" style={{ fontSize: 12 }}>实验性能力，行为可能随版本调整</Text>}
+            >
+              {builtinExperimental.map((item, idx) => (
+                <ExperimentalRowView
+                  key={item.id}
+                  item={item}
+                  toneIndex={idx + 2}
+                  last={idx === builtinExperimental.length - 1}
+                />
+              ))}
+            </SectionCard>
+          ) : null}
+
+          {/* 4. 钩子插件：本软件既有的 V16 插件钩子体系（进程内 Python handler） */}
+          <SectionCard
+            title="钩子插件"
+            extra={<Text type="secondary" style={{ fontSize: 12 }}>{hooks.length} 个钩子事件</Text>}
+          >
+            {hooks.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已注册的钩子插件" />
+            ) : (
+              hooks.slice(0, 8).map((hook, idx) => (
+                <PluginRow
+                  key={hook.hook_name}
+                  icon="wrench"
+                  toneIndex={idx + 1}
+                  last={idx === Math.min(hooks.length, 8) - 1}
+                  title={<span>{hook.hook_name}</span>}
+                  description={`已挂载 ${Array.isArray(hook.handlers) ? hook.handlers.length : 0} 个处理器（进程内事件钩子）`}
+                />
+              ))
+            )}
+          </SectionCard>
+        </>
+      )}
+
+      {/* 添加插件弹窗 */}
+      <Modal
+        open={addOpen}
+        onCancel={() => { setAddOpen(false); setInstallDetail(null); }}
+        title={installDetail ? '安装详情' : '添加插件'}
+        width={620}
+        footer={installDetail ? (
+          <Button
+            type="primary"
+            size="large"
+            block
+            onClick={() => { setAddOpen(false); setInstallDetail(null); }}
+            style={{ height: 40, borderRadius: 10, fontWeight: 600 }}
+          >
+            完成
+          </Button>
+        ) : (
+          <Button
+            type="primary"
+            size="large"
+            block
+            loading={installing}
+            disabled={!source.trim()}
+            onClick={handleInstall}
+            style={{ height: 40, borderRadius: 10, fontWeight: 600 }}
+          >
+            安装
+          </Button>
+        )}
+      >
+        {/* 安装详情：装到哪 / 跑了什么命令 / 输出是什么（成功失败都展示） */}
+        {installDetail && (
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+              <Icon name={installDetail.ok ? 'check-circle' : 'close'} size={14}
+                style={{ color: installDetail.ok ? 'var(--ds-success)' : 'var(--ds-error)' }} />
+              <span style={{ fontSize: 13, fontWeight: 600 }}>
+                {installDetail.ok ? `「${installDetail.name}」安装完成` : `「${installDetail.name}」安装失败`}
+              </span>
+            </div>
+            {installDetail.path && (
+              <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 8, wordBreak: 'break-all' }}>
+                安装位置：<code style={{ fontFamily: 'var(--ds-font-mono)' }}>{installDetail.path}</code>
+              </div>
+            )}
+            {(installDetail.spawnCommands?.length ?? 0) > 0 && (
+              <div data-testid="install-detail-spawn" style={{ marginBottom: 10 }}>
+                <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 2 }}>
+                  这个插件会在本机运行：
+                </div>
+                {(installDetail.spawnCommands || []).map((c, i) => (
+                  <CommandLine key={`${c.command}-${i}`} text={formatSpawnCommand(c)} />
+                ))}
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {installDetail.steps.length === 0 && (
+                <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>本次安装没有返回步骤详情。</div>
+              )}
+              {installDetail.steps.map((s, idx) => (
+                <div
+                  key={`${s.step}-${idx}`}
+                  style={{
+                    border: '1px solid var(--ds-separator)', borderRadius: 8, padding: '8px 10px',
+                    background: 'var(--ds-canvas-secondary)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <Icon name={s.ok ? 'check-circle' : 'close'} size={12}
+                      style={{ color: s.ok ? 'var(--ds-success)' : 'var(--ds-error)', flexShrink: 0 }} />
+                    <span style={{ fontWeight: 600 }}>{s.label}</span>
+                  </div>
+                  {s.command && (
+                    <pre style={{
+                      margin: '6px 0 0', padding: '6px 8px', borderRadius: 6, overflowX: 'auto',
+                      background: 'var(--ds-canvas)', border: '1px solid var(--ds-separator)',
+                      fontFamily: 'var(--ds-font-mono)', fontSize: 11, lineHeight: 1.5,
+                      color: 'var(--ds-text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+                    }}>
+                      $ {s.command}
+                    </pre>
+                  )}
+                  {s.output && (
+                    <pre style={{
+                      margin: '6px 0 0', padding: '6px 8px', borderRadius: 6, maxHeight: 140, overflow: 'auto',
+                      background: 'var(--ds-canvas)', border: '1px solid var(--ds-separator)',
+                      fontFamily: 'var(--ds-font-mono)', fontSize: 11, lineHeight: 1.5,
+                      color: 'var(--ds-text-tertiary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                    }}>
+                      {s.output}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div style={{ fontSize: 13, color: 'var(--ds-text-secondary)', marginBottom: 10 }}>
+          输入插件的包名、GitHub 仓库地址或本地目录路径。
+        </div>
+        <Input
+          value={source}
+          onChange={(e) => setSource(e.target.value)}
+          placeholder="例如 story-rhythm"
+          onPressEnter={handleInstall}
+          allowClear
+        />
+
+        {/* 安装前授权可见：本地目录能直接解析清单，就把会跑的命令摊开；其余源安装后列出 */}
+        {spawnPreview && spawnPreview.commands.length > 0 && (
+          <div
+            data-testid="install-spawn-preview"
+            style={{
+              marginTop: 10, padding: '8px 10px', borderRadius: 8,
+              border: '1px solid var(--ds-border)', background: 'var(--ds-canvas-secondary)',
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+              这个插件会在本机运行以下命令
+            </div>
+            {spawnPreview.commands.map((c, i) => (
+              <CommandLine key={`${c.command}-${i}`} text={formatSpawnCommand(c)} />
+            ))}
+            {!spawnPreview.allowed && (
+              <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--ds-warning)' }}>
+                当前权限档不允许运行本地命令，安装后它不会被启用。
+              </div>
+            )}
+          </div>
+        )}
+        <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--ds-text-tertiary)', lineHeight: 1.6 }}>
+          插件通过在本机运行一条命令来提供能力；它会跑哪条命令，安装完成后列在插件条目上，启用前你就能看到。
+        </div>
+
+        <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Button type="link" size="small" style={{ paddingLeft: 0 }} onClick={() => setGuideOpen((v) => !v)}>
+            <Space size={4}>
+              <Icon name={guideOpen ? 'chevron-down' : 'chevron-right'} size={12} />
+              插件安装引导和示例
+            </Space>
+          </Button>
+          <Space size={6}>
+            <Text type="secondary" style={{ fontSize: 12 }}>安装源</Text>
+            <Select
+              size="small"
+              value={registryPreset}
+              style={{ width: 170 }}
+              onChange={setRegistryPreset}
+              options={NPM_REGISTRY_PRESETS.map((p) => ({ value: p.key, label: p.label }))}
+            />
+          </Space>
+        </div>
+
+        {guideOpen && (
+          <div style={{
+            marginTop: 8, padding: '10px 12px', borderRadius: 8,
+            border: '1px solid var(--ds-border)', background: 'var(--ds-canvas-secondary)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)' }}>填入插件 npm 包名</div>
+                <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginTop: 4, lineHeight: 1.6 }}>
+                  插件包名即 npm 包名（如 story-rhythm 或 @作者/插件名）；社区插件的 README
+                  给出安装命令时，取 <Text code>npm install</Text> 或 <Text code>pnpm add</Text> 后面的包名。
+                  <br />
+                  示例：<Text code>story-rhythm</Text>
+                </div>
+              </div>
+              <Button size="small" onClick={() => setSource('story-rhythm')}>填入示例</Button>
+            </div>
+
+            {registryPreset === 'custom' && (
+              <div style={{ marginTop: 10 }}>
+                <Input
+                  size="small"
+                  value={customRegistry}
+                  onChange={(e) => setCustomRegistry(e.target.value)}
+                  placeholder="https://npm.example.com/"
+                />
+                <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 4, lineHeight: 1.6 }}>
+                  填写内网或私有 npm 源地址，以 http:// 或 https:// 开头。若为需要登录的源，请把凭据放在本机的 ~/.npmrc 里。
+                </div>
+              </div>
+            )}
+            {registryPreset !== 'custom' && (
+              <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 8 }}>
+                当前安装源：{NPM_REGISTRY_PRESETS.find((p) => p.key === registryPreset)?.value || '默认'}
+              </div>
+            )}
+          </div>
+        )}
+
+        <Alert
+          style={{ marginTop: 12 }}
+          type="warning"
+          showIcon
+          description={(
+            <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+              请确认插件来源可信。插件在本机以你的权限运行，来源不明的插件可能损坏梨最好食，或读取及泄露你的数据。
+              插件的写入与外呼能力默认需要你在对话中确认后才会执行；其他插件请在更新时先卸载再安装新版。
+            </div>
+          )}
+        />
+      </Modal>
+
+      {/* 新建插件骨架弹窗（「造插件」：生成 plugin.json + SKILL.md/能力声明并立即入库） */}
+      <Modal
+        open={scaffoldOpen}
+        onCancel={() => setScaffoldOpen(false)}
+        title="新建插件骨架"
+        width={560}
+        footer={[
+          <Button key="cancel" onClick={() => setScaffoldOpen(false)}>取消</Button>,
+          <Button key="create" type="primary" loading={creating} disabled={!scName.trim()} onClick={handleScaffold}>
+            创建
+          </Button>,
+        ]}
+      >
+        <div style={{ fontSize: 13, color: 'var(--ds-text-secondary)', marginBottom: 12 }}>
+          在本机 <Text code>data/plugins/</Text> 生成一个可用的插件骨架，并立即登记为「本地目录」插件。
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>插件名称</div>
+            <Input
+              value={scName}
+              onChange={(e) => setScName(e.target.value)}
+              placeholder="例如 章节节奏顾问"
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>插件形态</div>
+            <Select
+              value={scKind}
+              style={{ width: '100%' }}
+              onChange={setScKind}
+              options={[
+                { value: 'skill', label: '技能包（生成技能说明，助手自动按场景调用）' },
+                { value: 'mcp', label: '外部服务（生成启动命令声明骨架）' },
+                { value: 'tools', label: '工具清单（生成工具参数说明骨架）' },
+                { value: 'openapi', label: '接口文档（生成接口描述骨架）' },
+              ]}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, marginBottom: 4 }}>描述</div>
+            <Input value={scDesc} onChange={(e) => setScDesc(e.target.value)} placeholder="这个插件做什么" />
+          </div>
+          {scKind === 'skill' && (
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 4 }}>使用场景（逗号分隔，写入 keywords）</div>
+              <Input
+                value={scWhen}
+                onChange={(e) => setScWhen(e.target.value)}
+                placeholder="检查节奏，评估章末钩子"
+              />
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Switch size="small" checked={scEnable} onChange={setScEnable} aria-label="创建后立即启用" />
+            <span style={{ fontSize: 12 }}>创建后立即启用</span>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};
+
+/** 判定依据的一行：✓ / ✗ / — + 事实描述（只陈述事实，不写主观结论） */
+const FactLine: React.FC<{ fact: string; state: FactState; text: string }> = ({ fact, state, text }) => (
+  <div
+    data-fact={fact}
+    data-state={state}
+    style={{ display: 'flex', gap: 6, fontSize: 11.5, lineHeight: 1.7 }}
+  >
+    <span
+      aria-hidden
+      style={{
+        fontWeight: 700,
+        color: state === 'yes'
+          ? 'var(--ds-success)'
+          : state === 'no' ? 'var(--ds-error)' : 'var(--ds-text-tertiary)',
+      }}
+    >
+      {state === 'yes' ? '✓' : state === 'no' ? '✗' : '—'}
+    </span>
+    <span style={{ color: 'var(--ds-text-secondary)' }}>{text}</span>
+  </div>
+);
+
+/**
+ * 已安装插件行：
+ *   - 使用范围标签只三档（可用 / 自带界面 / 需转换）+ 一句中性原因
+ *   - 「为什么」展开可核实依据（✓ / ✗ / —）
+ *   - 用不了的条目不渲染（「不可用」在上层就被过滤掉，这里拿到的都是能用的）
+ *   - 需转换的条目不放开开关（它跑不起来），只给「转换成等效插件」这一个动作
+ */
+const InstalledPluginRow: React.FC<{
+  entry: PluginUsabilityEntry;
+  toneIndex: number;
+  last: boolean;
+  busy: boolean;
+  translating: boolean;
+  /** 当前权限档是否允许在本机起进程 */
+  spawnAllowed: boolean;
+  onToggle: (rec: PluginRecord, next: boolean) => void;
+  onUninstall: (rec: PluginRecord) => void;
+  onTranslate: (rec: PluginRecord) => void;
+}> = ({ entry, toneIndex, last, busy, translating, spawnAllowed, onToggle, onUninstall, onTranslate }) => {
+  const [whyOpen, setWhyOpen] = useState(false);
+  const rec = entry.record;
+  const { usability } = entry;
+  const name = rec ? (rec.displayName || rec.name) : entry.packageName;
+  /** 授权可见性：它会在本机跑哪条命令 / 这个权限档允不允许跑 */
+  const spawnCommands = pluginSpawnCommands(rec);
+  const spawnBlocked = isSpawnBlocked(rec, spawnAllowed);
+
+  /** 后端原文只进控制台：界面统一说「请稍后再试」，不回显内部开关名与命令 */
+  useEffect(() => {
+    if (rec?.status === 'error' && rec.lastError) {
+      console.warn('[Plugins] 插件失败原因:', rec.name, rec.lastError);
+    }
+  }, [rec?.status, rec?.name, rec?.lastError]);
+
+  return (
+    <PluginRow
+      icon={rec ? (KIND_ICON[rec.kind] || 'package') : 'package'}
+      toneIndex={toneIndex}
+      last={last}
+      title={(
+        <>
+          <Tooltip
+            title={
+              rec
+                ? '包名：' + (rec.name || rec.sourceRef || rec.id) + (rec.sourceRef ? ' · 来源：' + rec.sourceRef : '')
+                : '包名：' + entry.packageName
+            }
+          >
+            <span data-testid={'plugin-package-' + entry.key}>{name}</span>
+          </Tooltip>
+          <Tag color={PLUGIN_SCOPE_TAG[usability.scope]} style={{ margin: 0, fontSize: 10 }}>
+            {usability.label}
+          </Tag>
+          {rec?.version && <Tag style={{ margin: 0, fontSize: 10 }}>{rec.version}</Tag>}
+          {rec && <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>{KIND_LABEL[rec.kind] || rec.kind}</Tag>}
+          {rec && <Tag style={{ margin: 0, fontSize: 10 }}>{SOURCE_LABEL[rec.sourceType] || rec.sourceType}</Tag>}
+          {rec?.status === 'registered' && <Tag style={{ margin: 0, fontSize: 10 }}>仅登记</Tag>}
+          {rec?.status === 'error' && (
+            <Tag color={spawnBlocked ? 'orange' : 'red'} style={{ margin: 0, fontSize: 10 }}>
+              {spawnBlocked ? '需要本地命令' : '启用失败'}
+            </Tag>
+          )}
+        </>
+      )}
+      description={(
+        <>
+          <div>{rec ? (rec.description || rec.sourceRef || '—') : '—'}</div>
+          <div style={{ marginTop: 2, color: 'var(--ds-text-secondary)' }}>{usability.reason}</div>
+          {spawnCommands.length > 0 && (
+            <div data-testid={`spawn-cmd-${entry.key}`} style={{ marginTop: 4 }}>
+              <span style={{ color: 'var(--ds-text-secondary)' }}>会在本机运行：</span>
+              {spawnCommands.map((c, i) => (
+                <CommandLine key={`${c.command}-${i}`} text={formatSpawnCommand(c)} />
+              ))}
+            </div>
+          )}
+          {spawnBlocked && (
+            <div
+              data-testid={`spawn-blocked-${entry.key}`}
+              style={{ marginTop: 4, color: 'var(--ds-warning)' }}
+            >
+              需要在本机运行命令，当前权限档不允许，所以它没有运行。
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setWhyOpen((v) => !v)}
+            aria-expanded={whyOpen}
+            aria-label={`为什么：${name}`}
+            style={{
+              marginTop: 4, padding: '0 6px', fontSize: 11, lineHeight: 1.7,
+              background: 'transparent', color: 'var(--ds-accent)',
+              border: '1px solid var(--ds-border)', borderRadius: 6, cursor: 'pointer',
+            }}
+          >
+            为什么{whyOpen ? ' ▴' : ' ▾'}
+          </button>
+          {whyOpen && (
+            <div
+              data-testid={`facts-${entry.key}`}
+              style={{
+                marginTop: 6, padding: '8px 10px', borderRadius: 8,
+                background: 'var(--ds-canvas-secondary)', border: '1px solid var(--ds-separator)',
+              }}
+            >
+              <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}>
+                判定依据（只列可核实的事实）
+              </div>
+              <FactLine fact="tools" state={usability.facts.serverTools} text="有工具注册 —— 助手可以直接调用它" />
+              <FactLine fact="client" state={usability.facts.clientUi} text="自带界面 —— 装好后重启生效" />
+            </div>
+          )}
+          {rec && rec.capabilities.length > 0 && (
+            <div style={{ marginTop: 2, opacity: 0.85 }}>
+              已启用 {rec.capabilities.length} 项能力
+            </div>
+          )}
+          {usability.scope === 'convertible' && (
+            <div style={{ marginTop: 2, color: 'var(--ds-text-tertiary)' }}>
+              {'本软件不能直接运行它 ——'}
+              <Button
+                type="link"
+                size="small"
+                loading={translating}
+                style={{ padding: '0 4px', fontSize: 11, height: 'auto' }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTranslate(rec as PluginRecord);
+                }}
+              >
+                转换成等效插件
+              </Button>
+            </div>
+          )}
+          {rec?.status === 'error' && rec.lastError && !spawnBlocked && (
+            <div style={{ marginTop: 2, color: 'var(--ds-error)' }}>
+              安装或启用失败，请稍后再试
+            </div>
+          )}
+        </>
+      )}
+      control={rec ? (
+        <Space size={8}>
+          {usability.scope === 'convertible' ? null : (
+            <Switch
+              size="small"
+              checked={rec.enabled}
+              loading={busy}
+              disabled={spawnBlocked && !rec.enabled}
+              onChange={(v) => onToggle(rec, v)}
+              aria-label={`启用或停用 ${rec.displayName || rec.name}`}
+            />
+          )}
+          <Popconfirm
+            title="卸载插件"
+            description={`确定卸载「${rec.displayName || rec.name}」？其已激活的能力会被撤销。`}
+            okText="卸载"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => onUninstall(rec)}
+          >
+            <Button size="small" danger type="text" loading={busy} aria-label="卸载插件">
+              <Icon name="trash" size={14} />
+            </Button>
+          </Popconfirm>
+        </Space>
+      ) : null}
+    />
+  );
+};
+
+/**
+ * 内置能力行的统一口径（T-163 乙案）：标题「梨白内置能力 · 中文名」，
+ * 内部标识收进 tooltip（界面上不出现任何第三方包名前缀）。
+ */
+function builtinTitle(item: BuiltinPlugin): string {
+  return '梨白内置能力 · ' + item.name;
+}
+
+/** 内置能力标识（tooltip 用；真实来源是登记表里的 id，不编造包名） */
+const builtinIdentity = (item: BuiltinPlugin) => '能力标识：' + item.id + ' · 随软件内置';
+
+/** 内置插件行：整行可点即进入配置（不放按钮）；无配置入口的只读 */
+const BuiltinRowView: React.FC<{
+  item: BuiltinPlugin;
+  toneIndex: number;
+  last: boolean;
+  onConfig: () => void;
+}> = ({ item, toneIndex, last, onConfig }) => (
+  <PluginRow
+    icon={item.icon}
+    toneIndex={toneIndex}
+    last={last}
+    onClick={item.route ? onConfig : undefined}
+    title={(
+      <>
+        <Tooltip title={builtinIdentity(item)}>
+          <span data-testid={'builtin-name-' + item.id}>{builtinTitle(item)}</span>
+        </Tooltip>
+        {item.experimental && <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>实验性</Tag>}
+      </>
+    )}
+    description={item.description}
+    control={
+      item.route
+        ? <Icon name="chevron-right" size={14} style={{ color: 'var(--ds-text-tertiary)' }} />
+        : item.hint
+          ? <Text type="secondary" style={{ fontSize: 12 }}>{item.hint}</Text>
+          : null
+    }
+  />
+);
+
+/**
+ * 实验性插件行：右侧放开关。
+ * 这些能力目前没有全局开关（在 AI 面板中按需开启），所以开关是 **disabled** 的，
+ * 并用 tooltip 说明去哪里开 —— 宁可给一个说明清楚的禁用开关，也不放一个点了没反应的假开关。
+ */
+const ExperimentalRowView: React.FC<{
+  item: BuiltinPlugin;
+  toneIndex: number;
+  last: boolean;
+}> = ({ item, toneIndex, last }) => (
+  <PluginRow
+    icon={item.icon}
+    toneIndex={toneIndex}
+    last={last}
+    title={(
+      <>
+        <Tooltip title={builtinIdentity(item)}>
+          <span data-testid={'builtin-name-' + item.id}>{builtinTitle(item)}</span>
+        </Tooltip>
+        <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>实验性</Tag>
+      </>
+    )}
+    description={item.description}
+    control={item.route ? <Icon name="chevron-right" size={14} style={{ color: 'var(--ds-text-tertiary)' }} /> : null}
+  />
+);
+
+/** 独立页面（/plugins）：页头 + 主体 */
+export default function Plugins() {
+  usePageCapability('/plugins', 'Plugins', 'ai-tools', [
+    { id: 'plugins.view', description: '查看插件列表', type: 'query', permission: 'auto' },
+    { id: 'plugins.install', description: '安装插件', type: 'mutation', permission: 'confirm' },
+    { id: 'plugins.toggle', description: '启用或停用插件', type: 'mutation', permission: 'confirm' },
+    { id: 'plugins.uninstall', description: '卸载插件', type: 'mutation', permission: 'confirm' },
+  ], () => [
+    // 插件数据由 PluginsSettingsSection 持有；这里不复制一份状态，避免两个真源
+    { name: 'page', type: 'string', description: '当前页面', value: 'plugins' },
+  ]);
+
+  return (
+    <div style={{ maxWidth: 980, margin: '0 auto', padding: '20px 24px 40px' }}>
+      <div style={{ marginBottom: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Title level={4} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>插件</Title>
+          <Tooltip title="插件用来扩展软件能力：可接入外部服务、技能包、工具清单或自定义工具">
+            <span style={{ color: 'var(--ds-text-tertiary)', cursor: 'help', display: 'inline-flex' }}>
+              <Icon name="info" size={14} />
+            </span>
+          </Tooltip>
+        </div>
+        <Text type="secondary" style={{ fontSize: 13 }}>安装、启用和配置插件</Text>
+      </div>
+      <PluginsSettingsSection />
+    </div>
+  );
+}

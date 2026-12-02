@@ -1,0 +1,88 @@
+diff --git a/packages/bundle/headless/src/index.ts b/packages/bundle/headless/src/index.ts
+--- a/packages/bundle/headless/src/index.ts
++++ b/packages/bundle/headless/src/index.ts
+@@ -438,6 +438,8 @@
+   task?: unknown
+   sessionId?: unknown
+   op?: unknown
++  /** LZH P-16: steering text for `op: "steer"`. */
++  message?: unknown
+   /** LZH P-15: pending question identity for `op: "answer"`. */
+   callId?: unknown
+   /** LZH P-15: structured answers for `op: "answer"`. */
+@@ -840,6 +842,34 @@
+         io.stdout.write(boundJsonLine({ type: 'plan_mode', active, outcome }) + '\n')
+         continue
+       }
++      if (request.op === 'cancel') {
++        if (activeAgent === undefined) {
++          io.stdout.write(boundJsonLine({
++            type: 'error',
++            message: 'no active turn to cancel',
++          }) + '\n')
++          continue
++        }
++        activeAgent.cancel({ kind: 'user' })
++        io.stdout.write(boundJsonLine({ type: 'turn_cancelled' }) + '\n')
++        continue
++      }
++      if (request.op === 'steer') {
++        const text = typeof request.message === 'string' ? request.message : ''
++        if (activeAgent === undefined || text.trim() === '') {
++          io.stdout.write(boundJsonLine({
++            type: 'error',
++            message: activeAgent === undefined ? 'no active turn to steer' : 'steer message is empty',
++          }) + '\n')
++          continue
++        }
++        activeAgent.steer(createUserMessage({
++          content: [{ type: 'text', text }],
++          source: { kind: 'user' },
++        }))
++        io.stdout.write(boundJsonLine({ type: 'steer_applied' }) + '\n')
++        continue
++      }
+       if (request.op === 'exit') {
+         queue.push(request)
+         queue.close()
+diff --git a/packages/bundle/headless/lib/index.js b/packages/bundle/headless/lib/index.js
+--- a/packages/bundle/headless/lib/index.js
++++ b/packages/bundle/headless/lib/index.js
+@@ -717,6 +717,37 @@
+ 				}) + "\n");
+ 				continue;
+ 			}
++			if (request.op === "cancel") {
++				if (activeAgent === void 0) {
++					io.stdout.write(boundJsonLine({
++						type: "error",
++						message: "no active turn to cancel"
++					}) + "\n");
++					continue;
++				}
++				activeAgent.cancel({ kind: "user" });
++				io.stdout.write(boundJsonLine({ type: "turn_cancelled" }) + "\n");
++				continue;
++			}
++			if (request.op === "steer") {
++				const text = typeof request.message === "string" ? request.message : "";
++				if (activeAgent === void 0 || text.trim() === "") {
++					io.stdout.write(boundJsonLine({
++						type: "error",
++						message: activeAgent === void 0 ? "no active turn to steer" : "steer message is empty"
++					}) + "\n");
++					continue;
++				}
++				activeAgent.steer(createUserMessage({
++					content: [{
++						type: "text",
++						text
++					}],
++					source: { kind: "user" }
++				}));
++				io.stdout.write(boundJsonLine({ type: "steer_applied" }) + "\n");
++				continue;
++			}
+ 			if (request.op === "exit") {
+ 				queue.push(request);
+ 				queue.close();
