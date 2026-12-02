@@ -119,21 +119,37 @@ function reportPackagedStartupFailure(detail) {
   app.exit(1);
 }
 
-function findFreePort(preferred = 18765) {
+function findFreePort(preferred = 18765, timeoutMs = 5000) {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (port) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(port);
+    };
+    const timer = setTimeout(() => {
+      log('探测空闲端口超时，回退默认端口:', preferred);
+      finish(preferred);
+    }, timeoutMs);
+
     const srv = net.createServer();
     srv.unref();
     srv.on('error', () => {
       const srv2 = net.createServer();
       srv2.unref();
+      srv2.on('error', (err) => {
+        log('随机端口探测失败，回退默认端口:', err?.message ?? String(err));
+        finish(preferred);
+      });
       srv2.listen(0, '127.0.0.1', () => {
         const addr = srv2.address();
-        const port = typeof addr === 'object' && addr ? addr.port : 18765;
-        srv2.close(() => resolve(port));
+        const port = typeof addr === 'object' && addr ? addr.port : preferred;
+        srv2.close(() => finish(port));
       });
     });
     srv.listen(preferred, '127.0.0.1', () => {
-      srv.close(() => resolve(preferred));
+      srv.close(() => finish(preferred));
     });
   });
 }
@@ -259,7 +275,7 @@ function probeBackendHealth(timeoutMs = 4000) {
     try {
       const req = http.get(`${BACKEND_BASE}/api/health`, { timeout: timeoutMs }, (res) => {
         res.resume();
-        resolve(res.statusCode >= 200 && res.statusCode < 500);
+        resolve(res.statusCode >= 200 && res.statusCode < 400);
       });
       req.on('timeout', () => {
         req.destroy();

@@ -179,13 +179,25 @@ export const MandatoryUpdateGuard: React.FC = () => {
     if (manual) {
       setStatus({ stage: 'checking' });
     }
-    const res = await shell.updaterCheck();
-    if (manual && res && !res.ok) {
+    try {
+      const res = await shell.updaterCheck();
+      if (res && !res.ok) {
+        manualCheckRef.current = false;
+        const errMsg = res.error || '检查更新失败，请稍后重试';
+        setStatus(hasUpdate ? { stage: 'error', message: errMsg } : { stage: 'idle' });
+        if (manual) {
+          message.warning(errMsg);
+        }
+      }
+    } catch (err) {
+      console.warn('[AutoUpdate] 检查更新调用异常:', err);
       manualCheckRef.current = false;
-      setStatus({ stage: 'idle' });
-      message.warning(res.error || '检查更新失败，请稍后重试');
+      setStatus(hasUpdate ? { stage: 'error', message: '检查更新失败，请稍后重试' } : { stage: 'idle' });
+      if (manual) {
+        message.warning('检查更新失败，请稍后重试');
+      }
     }
-  }, [message]);
+  }, [hasUpdate, message]);
 
   useEffect(() => {
     const shell = getUpdaterShell();
@@ -339,7 +351,18 @@ export const MandatoryUpdateGuard: React.FC = () => {
           onClick={() => {
             if (installing) return;
             setInstalling(true);
-            void getUpdaterShell()?.updaterInstall?.();
+            void Promise.resolve(getUpdaterShell()?.updaterInstall?.())
+              .then((res) => {
+                if (res && !res.ok) {
+                  setInstalling(false);
+                  message.warning(res.error || '启动安装失败，请稍后重试');
+                }
+              })
+              .catch((err) => {
+                console.warn('[AutoUpdate] 启动安装异常:', err);
+                setInstalling(false);
+                message.warning('启动安装失败，请稍后重试');
+              });
           }}
           style={{
             display: 'inline-flex',
@@ -366,8 +389,17 @@ export const MandatoryUpdateGuard: React.FC = () => {
     );
   }
 
-  // 2. 下载失败：允许用户手动点一次重试（绝不向用户裸露 net::ERR_* 等底层英文码）
-  if (isError) {
+  // 2. 下载失败或重试检查未进入下载：允许用户手动点一次重试（绝不向用户裸露 net::ERR_* 等底层英文码）
+  if (isError || (status.stage !== 'downloading' && status.stage !== 'available')) {
+    if (status.stage === 'checking') {
+      return (
+        <Tooltip title="正在重新检查更新..." placement="bottomRight">
+          <button type="button" className="ds-topbar-icon-btn" disabled aria-label="正在重新检查更新...">
+            <SyncOutlined spin style={{ fontSize: 15 }} />
+          </button>
+        </Tooltip>
+      );
+    }
     const rawMsg = String(status.message || '').trim();
     const lowerMsg = rawMsg.toLowerCase();
     let friendlyError = '更新下载失败，请检查网络后点击重试';

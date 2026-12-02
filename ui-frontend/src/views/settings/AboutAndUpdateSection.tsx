@@ -55,13 +55,23 @@ function formatBytes(bytes: number): string {
 }
 
 function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] || 0) - (pb[i] || 0);
+  const splitParts = (v: string) => {
+    const cleaned = v.replace(/^v/i, '').split('+')[0];
+    const [core, pre = ''] = cleaned.split('-', 2);
+    return {
+      nums: core.split('.').map((n) => parseInt(n, 10) || 0),
+      pre,
+    };
+  };
+  const va = splitParts(a);
+  const vb = splitParts(b);
+  for (let i = 0; i < Math.max(va.nums.length, vb.nums.length, 3); i++) {
+    const diff = (va.nums[i] || 0) - (vb.nums[i] || 0);
     if (diff !== 0) return diff;
   }
-  return 0;
+  if (!va.pre && vb.pre) return 1;
+  if (va.pre && !vb.pre) return -1;
+  return va.pre.localeCompare(vb.pre);
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -79,6 +89,7 @@ export const AboutAndUpdateSection: React.FC = () => {
   const [isPackaged, setIsPackaged] = useState(false);
   const [updater, setUpdater] = useState<UpdaterState>({ stage: 'idle' });
   const [downloadingRequested, setDownloadingRequested] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   // 反馈表单状态
   const [feedbackText, setFeedbackText] = useState('');
@@ -120,9 +131,14 @@ export const AboutAndUpdateSection: React.FC = () => {
     const shell = getShellBridge();
     if (shell?.updaterCheck && isPackaged) {
       setUpdater({ stage: 'checking' });
-      const res = await shell.updaterCheck();
-      if (!res.ok && res.error) {
-        setUpdater({ stage: 'error', message: res.error });
+      try {
+        const res = await shell.updaterCheck();
+        if (!res?.ok) {
+          setUpdater({ stage: 'error', message: res?.error || '检查更新失败，请稍后再试' });
+        }
+      } catch (err) {
+        console.warn('检查更新异常:', err);
+        setUpdater({ stage: 'error', message: '检查更新失败，请稍后再试' });
       }
       return;
     }
@@ -130,11 +146,7 @@ export const AboutAndUpdateSection: React.FC = () => {
     // 非打包运行环境：走更新代理接口检查最新版本（同时兼容私有与公开仓库）
     setUpdater({ stage: 'checking' });
     try {
-      const resp = await fetch(`${UPDATE_PROXY_BASE}/latest-meta`);
-      if (resp.status === 404) {
-        setUpdater({ stage: 'up-to-date', version: appVersion });
-        return;
-      }
+      const resp = await fetch(`${UPDATE_PROXY_BASE}/latest-meta`, { cache: 'no-store' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as { version?: string; releaseNotes?: string };
       const latest = String(data.version || '').replace(/^v/i, '') || appVersion;
@@ -365,9 +377,15 @@ export const AboutAndUpdateSection: React.FC = () => {
                       disabled={downloadingRequested}
                       onClick={() => {
                         setDownloadingRequested(true);
-                        void getShellBridge()?.updaterDownload?.().then((res) => {
-                          if (res && !res.ok) setDownloadingRequested(false);
-                        });
+                        void Promise.resolve(getShellBridge()?.updaterDownload?.())
+                          .then((res) => {
+                            if (!res || !res.ok) setDownloadingRequested(false);
+                          })
+                          .catch((err) => {
+                            console.warn('启动更新下载异常:', err);
+                            setDownloadingRequested(false);
+                            setUpdater({ stage: 'error', message: '下载更新失败，请稍后再试' });
+                          });
                       }}
                     >
                       {downloadingRequested ? '正在启动下载...' : '立即下载'}
@@ -396,13 +414,39 @@ export const AboutAndUpdateSection: React.FC = () => {
             {updater.stage === 'downloaded' && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <Text strong>新版本 v{updater.version} 已下载完成，重启即可生效。</Text>
-                <Button type="primary" size="small" onClick={() => void getShellBridge()?.updaterInstall?.()}>
-                  立即重启并更新
+                <Button
+                  type="primary"
+                  size="small"
+                  loading={installingUpdate}
+                  disabled={installingUpdate}
+                  onClick={() => {
+                    if (installingUpdate) return;
+                    setInstallingUpdate(true);
+                    void Promise.resolve(getShellBridge()?.updaterInstall?.())
+                      .then((res) => {
+                        if (res && !res.ok) {
+                          setInstallingUpdate(false);
+                          setUpdater({ stage: 'error', message: res.error || '启动安装失败，请稍后再试' });
+                        }
+                      })
+                      .catch((err) => {
+                        console.warn('启动安装异常:', err);
+                        setInstallingUpdate(false);
+                        setUpdater({ stage: 'error', message: '启动安装失败，请稍后再试' });
+                      });
+                  }}
+                >
+                  {installingUpdate ? '正在重启...' : '立即重启并更新'}
                 </Button>
               </div>
             )}
             {updater.stage === 'error' && (
-              <Text type="danger">{updater.message || '检查更新失败，请稍后再试'}</Text>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <Text type="danger">{updater.message || '检查更新失败，请稍后再试'}</Text>
+                <Button size="small" onClick={() => void handleCheckUpdate()}>
+                  重试
+                </Button>
+              </div>
             )}
           </div>
         )}

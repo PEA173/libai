@@ -340,6 +340,10 @@ backend/build_pkg/
 *.exe
 *.blockmap
 .env.*
+*.pem
+*.key
+*.p12
+id_rsa*
 backend/data/
 exports/
 downloads/

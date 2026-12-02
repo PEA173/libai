@@ -13,8 +13,45 @@
  *   FEEDBACK_TO       : 915376513@qq.com（可选）
  */
 const MAX_BODY_BYTES = 46 * 1024 * 1024;
+const MAX_CONTENT_CHARS = 20000;
+const MAX_ATTACHMENTS = 5;
+const MAX_SINGLE_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const BLOCKED_ATTACHMENT_EXTS = new Set([
+  '.exe', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.mjs', '.cjs',
+  '.msi', '.scr', '.com', '.pif', '.html', '.htm', '.hta',
+]);
 const GITHUB_OWNER = 'PEA173';
 const GITHUB_REPO = 'libai';
+
+function sanitizeSensitiveText(input) {
+  return String(input || '')
+    .replace(/\b(sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,})\b/g, '[REDACTED_KEY]')
+    .replace(/\b(github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g, '[REDACTED_TOKEN]')
+    .replace(/\b(re_[A-Za-z0-9_]{20,})\b/g, '[REDACTED_KEY]')
+    .replace(/[A-Za-z]:\\Users\\[^\\\s"'<>]+/g, '[USER_PATH]');
+}
+
+async function checkRateLimit(request, env) {
+  const kv = env.RATE_LIMIT_KV;
+  if (!kv) return { allowed: true };
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const hourBucket = Math.floor(Date.now() / 3600000);
+  const dayBucket = Math.floor(Date.now() / 86400000);
+  const hourKey = `rl:h:${ip}:${hourBucket}`;
+  const dayKey = `rl:d:${ip}:${dayBucket}`;
+  const [hCount, dCount] = await Promise.all([
+    kv.get(hourKey).then((v) => Number(v || 0)),
+    kv.get(dayKey).then((v) => Number(v || 0)),
+  ]);
+  if (hCount >= 5 || dCount >= 20) {
+    return { allowed: false };
+  }
+  await Promise.all([
+    kv.put(hourKey, String(hCount + 1), { expirationTtl: 3700 }),
+    kv.put(dayKey, String(dCount + 1), { expirationTtl: 86500 }),
+  ]);
+  return { allowed: true };
+}
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -137,6 +174,14 @@ export default {
       });
     }
 
+    const rl = await checkRateLimit(request, env);
+    if (!rl.allowed) {
+      return new Response(JSON.stringify({ ok: false, error: 'Too many requests' }), {
+        status: 429,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+
     const contentLength = Number(request.headers.get('content-length') || 0);
     if (contentLength > MAX_BODY_BYTES) {
       return new Response(JSON.stringify({ ok: false, error: 'Payload too large' }), {
@@ -145,10 +190,35 @@ export default {
       });
     }
 
+    let rawBody = '';
     try {
-      const data = await request.json();
-      const content = String(data?.content || '').trim();
-      const contact = String(data?.contact || '').trim();
+      rawBody = await request.text();
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: 'Failed to read request body' }), {
+        status: 400,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
+      return new Response(JSON.stringify({ ok: false, error: 'Payload too large' }), {
+        status: 413,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+
+    let data;
+    try {
+      data = JSON.parse(rawBody);
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON payload' }), {
+        status: 400,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+
+    try {
+      const content = sanitizeSensitiveText(String(data?.content || '').trim().slice(0, MAX_CONTENT_CHARS));
+      const contact = sanitizeSensitiveText(String(data?.contact || '').trim().slice(0, 200));
       const envMeta = data?.env && typeof data.env === 'object' ? data.env : null;
       const rawFiles =
         Array.isArray(data?.attachments) && data.attachments.length > 0
@@ -156,6 +226,13 @@ export default {
           : Array.isArray(data?.images)
             ? data.images
             : [];
+
+      if (rawFiles.length > MAX_ATTACHMENTS) {
+        return new Response(JSON.stringify({ ok: false, error: `Too many attachments (max ${MAX_ATTACHMENTS})` }), {
+          status: 400,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
 
       if (!content && rawFiles.length === 0) {
         return new Response(JSON.stringify({ ok: false, error: 'Empty feedback' }), {
@@ -170,10 +247,25 @@ export default {
         const dataUrl = String(item?.dataUrl || '');
         const match = dataUrl.match(/^data:([^;]*);base64,(.+)$/);
         if (!match) continue;
+        const estimatedBytes = Math.ceil((match[2].length * 3) / 4);
+        if (estimatedBytes > MAX_SINGLE_ATTACHMENT_BYTES) {
+          return new Response(JSON.stringify({ ok: false, error: 'Single attachment exceeds 5MB limit' }), {
+            status: 413,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
         const safeName = String(item?.name || `attachment-${i + 1}`).replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g, '_');
+        const extMatch = safeName.toLowerCase().match(/(\.[a-z0-9]+)$/);
+        if (extMatch && BLOCKED_ATTACHMENT_EXTS.has(extMatch[1])) {
+          return new Response(JSON.stringify({ ok: false, error: 'Unsupported attachment file type' }), {
+            status: 400,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
         attachments.push({
           filename: safeName,
           content: match[2],
+          ...(match[1] ? { content_type: match[1] } : {}),
         });
       }
 
@@ -205,24 +297,31 @@ export default {
         });
       }
 
-      const resendResp = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: env.FEEDBACK_FROM || '梨白反馈 <onboarding@resend.dev>',
-          to: [env.FEEDBACK_TO || '915376513@qq.com'],
-          subject: `[梨白 · 笔最好使 ${versionTag}] 用户反馈${attachments.length > 0 ? `（含 ${attachments.length} 个附件）` : ''}`,
-          html,
-          ...(attachments.length > 0 ? { attachments } : {}),
-        }),
-      });
+      const resendController = new AbortController();
+      const resendTimer = setTimeout(() => resendController.abort(), 15000);
+      let resendResp;
+      try {
+        resendResp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          signal: resendController.signal,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: env.FEEDBACK_FROM || '梨白反馈 <onboarding@resend.dev>',
+            to: [env.FEEDBACK_TO || '915376513@qq.com'],
+            subject: `[梨白 · 笔最好使 ${versionTag}] 用户反馈${attachments.length > 0 ? `（含 ${attachments.length} 个附件）` : ''}`,
+            html,
+            ...(attachments.length > 0 ? { attachments } : {}),
+          }),
+        });
+      } finally {
+        clearTimeout(resendTimer);
+      }
 
       if (!resendResp.ok) {
-        const errText = await resendResp.text();
-        return new Response(JSON.stringify({ ok: false, error: `Upstream ${resendResp.status}: ${errText.slice(0, 200)}` }), {
+        return new Response(JSON.stringify({ ok: false, error: 'Mail relay temporarily unavailable' }), {
           status: 502,
           headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
         });
