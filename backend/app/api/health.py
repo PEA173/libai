@@ -1703,11 +1703,18 @@ _REPAIR_ACTIONS = {
 
 
 @router.get("/api/health/diagnose")
-async def health_diagnose():
+async def health_diagnose(mode: str = "fast"):
     """
-    中文问题诊断：检查软件各核心服务，只返回用户看得懂的中文问题清单。
-    每个问题带级别（error/warning）、中文描述、原因，以及可执行的修复动作。
+    系统健康诊断 2.0（四态诚实模型 + L0 秒级快检 / L1 深度探针）：
+    - mode=fast：并发运行 L0 8 项秒级快检（默认，打开页面秒出结果）
+    - mode=deep：并发运行 L0 + L1 12 项全量深度探针（密钥池/近24h错误/备份校验/更新通道/技能体检）
     """
+    from app.services.health_diagnostics_v2 import run_health_diagnostics_v2
+    return await run_health_diagnostics_v2(mode=mode)
+
+
+async def _health_diagnose_legacy_unused():
+    """旧版 7 项诊断已下线（不再注册为 HTTP 端点）。"""
     issues: list[dict] = []
     summary = {"error": 0, "warning": 0, "ok": 0}
 
@@ -2019,25 +2026,52 @@ class _RepairRequest(BaseModel):
 @router.post("/api/health/repair")
 async def health_repair(payload: _RepairRequest):
     """
-    执行一键修复。
-    请求体: { "action": "start_redis" }
-    动作列表：start_redis / restart_redis / init_db / repair_db /
-              rebuild_fts / cleanup_cache / start_ollama / repair_model_config
+    执行安全分层修复 + 按目标问题精准复核（不轻信处理函数自报成功，也不被同组无关历史告警误伤）。
+    已下线高危破坏性旧动作（repair_db / repair_model_config / restart_redis），防止误删用户数据或误杀进程。
     """
+    from app.services.health_diagnostics_v2 import (
+        V2_REPAIR_HANDLERS,
+        REPAIR_VERIFY_CHECK,
+        _run_probe,
+    )
+
+    _BLOCKED_UNSAFE_ACTIONS = {"repair_db", "repair_model_config", "restart_redis"}
     action = (payload.action or "").strip()
-    handler = _REPAIR_ACTIONS.get(action)
+    if action in _BLOCKED_UNSAFE_ACTIONS:
+        return {
+            "success": False,
+            "verified": False,
+            "message": "为保护您的创作数据与系统进程，该高风险操作已下线，请按诊断指引手动确认处理",
+        }
+    handler = V2_REPAIR_HANDLERS.get(action) or _REPAIR_ACTIONS.get(action)
     if not handler:
-        return {"success": False, "message": "无法识别的修复动作，请刷新页面后重试"}
+        return {"success": False, "verified": False, "message": "无法识别的修复动作，请刷新页面后重试"}
     try:
         result = await handler()
+        action_ok = bool(result.get("success", False))
+        verified = action_ok
+        after_status = None
+        verify_summary = ""
+        if action_ok and action in REPAIR_VERIFY_CHECK:
+            check_id, verify_fn, target_issue_ids = REPAIR_VERIFY_CHECK[action]
+            check_rec, remaining_issues = await _run_probe(check_id, check_id, "L0", verify_fn, 4.0)
+            after_status = check_rec.get("status")
+            verify_summary = str(check_rec.get("summary") or "")
+            remaining_ids = {str(i.get("id") or "") for i in remaining_issues}
+            verified = (after_status != "incomplete") and len(target_issue_ids & remaining_ids) == 0
+        msg = result.get("message", "修复已完成")
+        if action_ok and after_status and not verified:
+            msg = f"{msg}（复查仍未完全消除：{verify_summary or after_status}）"
         return {
-            "success": result.get("success", False),
-            "message": result.get("message", "修复已完成"),
+            "success": bool(action_ok and verified),
+            "verified": verified,
+            "after_status": after_status,
+            "message": msg,
             "action": action,
         }
     except Exception as e:
         logger.error(f"[健康修复] 动作 {action} 执行异常: {e}")
-        return {"success": False, "message": f"修复过程中出现异常：{e}"}
+        return {"success": False, "verified": False, "message": "修复过程中出现异常，请稍后重试"}
 
 
 @router.get("/api/health/backup")

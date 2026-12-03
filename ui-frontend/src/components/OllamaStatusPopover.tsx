@@ -136,7 +136,13 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
         message.warning(res?.message || '未能自动拉起服务，请确认是否已安装 Ollama');
       }
     } catch (e: any) {
-      message.error('启动服务失败: ' + (e?.message || '网络连接异常'));
+      const raw = String(e?.message || '');
+      const friendly = raw.includes('503')
+        ? '本地服务暂未就绪，请稍候片刻重试；若尚未安装离线引擎，可直接使用云端模型。'
+        : raw.includes('Request failed') || raw.includes('Network')
+          ? '无法连接到本地模型服务，请确认软件后台正常后重试。'
+          : (raw || '启动失败，请确认本机已安装离线模型引擎');
+      message.warning(friendly);
     } finally {
       setStarting(false);
     }
@@ -616,7 +622,7 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
                 🚀 一键启动内置本地模型
               </Button>
               <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 11 }}>
-                引擎已内置于软件中，点击上方即可一键启动，无需任何额外安装。
+                若本机尚未安装离线引擎，可点击上方「配置」直接使用云端模型，或前往模型配置查看离线引擎状态。
               </div>
             </div>
           )}

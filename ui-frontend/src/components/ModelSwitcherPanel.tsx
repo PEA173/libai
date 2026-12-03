@@ -270,7 +270,27 @@ const ModelSwitcherPanel: React.FC<ModelSwitcherPanelProps> = ({ isDark: _isDark
     }
     if (st === 'error') {
       const errMsg = modelConnectionErrors[m.id] || '';
-      return { key: 'error', node: <span style={{ fontSize: 10.5, color: C.error }} title={errMsg}>🔴 {diagnoseError(errMsg).category}</span> };
+      const diag = diagnoseError(errMsg);
+      const fixTip = `${diag.category}${diag.suggestion ? `：${diag.suggestion}` : ''}（点击前往模型配置修复）`;
+      return {
+        key: 'error',
+        node: (
+          <Tooltip title={fixTip} placement="topRight">
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                navigate('/ai/models');
+              }}
+              style={{ fontSize: 10.5, color: C.error, cursor: 'pointer', textDecoration: 'underline dotted' }}
+            >
+              🔴 {diag.category}
+            </span>
+          </Tooltip>
+        ),
+      };
     }
     return { key: 'idle', node: <span style={{ fontSize: 10.5, color: C.idle }}>未检测</span> };
   };

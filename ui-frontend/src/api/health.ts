@@ -30,30 +30,48 @@ export interface HealthStatus {
   disk: DiskHealthInfo;
 }
 
-/** 诊断问题条目（后端 /api/health/diagnose 返回，title/detail/cause 均为中文） */
+/** 诊断问题条目（健康诊断 2.0：支持四态、分层与三档修复） */
 export interface HealthIssue {
   id: string;
-  level: 'error' | 'warning';
+  level: 'error' | 'warning' | 'incomplete';
+  layer?: 'L0' | 'L1' | 'CLIENT';
+  tier?: 'L1' | 'L2' | 'L3';
   title: string;
   detail: string;
   cause: string;
+  impact?: string;
+  evidence?: string;
   fixable: boolean;
   fix_action: string | null;
+  fix_label?: string;
   needs_input: boolean;
   goto: string | null;
   guide?: string;
 }
 
+export interface HealthCheckRecord {
+  id: string;
+  title: string;
+  layer: 'L0' | 'L1' | 'CLIENT';
+  status: 'ok' | 'warning' | 'error' | 'incomplete';
+  elapsed_ms: number;
+  summary: string;
+}
+
 export interface DiagnoseResult {
   success: boolean;
+  mode?: 'fast' | 'deep';
   healthy: boolean;
   checked_at: string;
-  summary: { error: number; warning: number; ok: number };
+  summary: { error: number; warning: number; ok: number; incomplete?: number };
+  checks?: HealthCheckRecord[];
   issues: HealthIssue[];
 }
 
 export interface RepairResult {
   success: boolean;
+  verified?: boolean;
+  after_status?: string | null;
   message: string;
   action?: string;
 }
@@ -85,8 +103,9 @@ export interface HardwareDiagnostic {
 
 export const healthApi = {
   getStatus: () => client.get('/health/status') as any,
-  /** 运行完整诊断：返回中文问题清单（每项带中文描述与修复动作） */
-  diagnose: () => client.get('/health/diagnose') as any,
+  /** 运行分层诊断：fast（L0 秒级快检）或 deep（L0 + L1 深度探针） */
+  diagnose: (mode: 'fast' | 'deep' = 'fast') =>
+    client.get('/health/diagnose', { params: { mode } }) as any,
   /** 执行一键修复：传入后端 fix_action 中的动作标识 */
   repair: (action: string) => client.post('/health/repair', { action }) as any,
   rebuildFts: () => client.post('/health/rebuild-fts') as any,
