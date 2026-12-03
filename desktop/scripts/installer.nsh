@@ -27,14 +27,43 @@
 
 !macro customPageAfterChangeDir
   !ifndef BUILD_UNINSTALLER
+    Function EnsureInstallSubfolder
+      ; 自动更新时严格沿用原安装路径；首次安装若选中磁盘根目录（如 D:\ / E:\）或已有非梨白父目录，自动新建「梨白」子文件夹
+      ${ifNot} ${isUpdated}
+        IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" _libai_dir_ok 0
+        IfFileExists "$INSTDIR\data\*.*" _libai_dir_ok 0
+        StrCpy $0 "$INSTDIR" 1 -1
+        ${if} $0 == "\"
+          StrCpy $INSTDIR "$INSTDIR" -1
+        ${endif}
+        StrLen $1 "$INSTDIR"
+        ${if} $1 <= 2
+          StrCpy $INSTDIR "$INSTDIR\梨白"
+        ${else}
+          IfFileExists "$INSTDIR\*.*" 0 _libai_dir_ok
+          StrCpy $2 "$INSTDIR" 3 -3
+          ${if} $2 != "\梨白"
+            StrCpy $INSTDIR "$INSTDIR\梨白"
+          ${endif}
+        ${endif}
+        CreateDirectory "$INSTDIR"
+        _libai_dir_ok:
+      ${endif}
+    FunctionEnd
+
+    !pragma warning disable 6010
+    !ifdef MUI_PAGE_CUSTOMFUNCTION_PRE
+      !undef MUI_PAGE_CUSTOMFUNCTION_PRE
+    !endif
+    !define MUI_PAGE_CUSTOMFUNCTION_PRE EnsureInstallSubfolder
     !define MUI_INSTFILESPAGE_HEADER_TEXT "正在安装 v${VERSION}"
     !define MUI_INSTFILESPAGE_HEADER_SUBTEXT "${PRODUCT_NAME} v${VERSION} 正在安装，请等候。"
   !endif
 !macroend
 
 !macro KillPackagedBackend
-  ; 仅精准终止位于当前安装目录 ($INSTDIR) 内的内置后端与边车进程，绝不误杀用户独立运行的外部 Ollama
-  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$root = '$INSTDIR'.TrimEnd('\').ToLower(); $$targets = @('libai-backend.exe','llama-server.exe','ollama.exe','sd-server.exe'); for ($$i=0; $$i -lt 10; $$i++) { $$procs = Get-CimInstance Win32_Process | Where-Object { $$targets -contains $$_.Name.ToLower() -and $$_.ExecutablePath -and $$_.ExecutablePath.ToLower().StartsWith($$root) }; if (-not $$procs) { break }; foreach ($$p in $$procs) { try { Stop-Process -Id $$p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }; Start-Sleep -Milliseconds 500 }"`
+  ; 使用原生 Get-Process（比 WMI 快 50 倍）按安装目录末尾反斜杠边界精准终止内置进程，绝不误杀外部 Ollama
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$root = '$INSTDIR'.TrimEnd('\').ToLower() + '\'; $$names = @('libai-backend','llama-server','ollama','sd-server'); for ($$i=0; $$i -lt 8; $$i++) { $$procs = Get-Process -Name $$names -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.ToLower().StartsWith($$root) }; if (-not $$procs) { break }; $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300 }"`
   Pop $0
 !macroend
 

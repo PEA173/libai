@@ -35,7 +35,13 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['pytest', 'tkinter', 'matplotlib'],
+    excludes=[
+        'pytest', 'tkinter', 'matplotlib',
+        # 以下巨型依赖在 backend/app 中零引用（合计约 160MB+），排除以大幅缩小安装包并提速安装/更新
+        'cv2', 'onnxruntime', 'pandas', 'pyarrow',
+        'IPython', 'jupyter', 'notebook', 'sphinx', 'docutils',
+        'torch', 'tensorflow', 'keras', 'sympy', 'numba',
+    ],
     noarchive=False,
     optimize=0,
 )

@@ -1044,7 +1044,7 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                   setProviderAlphaFilter(null);
                   handlePickProvider(val);
                 }}
-                getPopupContainer={(trigger) => trigger.closest('.ant-modal-content, .ant-modal-container') || document.body}
+                getPopupContainer={() => document.body}
                 styles={{ popup: { root: { zIndex: DS_Z.topmost } } }}
                 options={displayedProviderOptions}
                 loading={catalogLoading}

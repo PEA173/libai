@@ -80,6 +80,7 @@ import { FanqieNovelDetailModal } from '../../components/downloader/FanqieNovelD
 import { getScrollContainer } from '../../lib/scroll';
 import { KeepAlive } from 'react-activation';
 import CreationTrendPanel from '../../components/ranking/CreationTrendPanel';
+import TopicHotspotRadarPanel from '../../components/ranking/TopicHotspotRadarPanel';
 import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
 import { useIncubationStore } from '../../stores/useIncubationStore';
 import SyncProgressPanel from '../../components/ranking/SyncProgressPanel';
@@ -1876,6 +1877,19 @@ export default function MarketRadar() {
         dataAsOf={dataAsOf || undefined}
         modelId={currentModelId || undefined}
         onOpenFullInsight={openInsightTab}
+      />
+
+      {/* ===== 题材潜力差额雷达：网文蓝海挖掘 + 全网热点研究双视角 ===== */}
+      <TopicHotspotRadarPanel
+        books={filteredBooks}
+        modelId={currentModelId || undefined}
+        onSendToIncubation={(card) => {
+          navigate('/incubation', {
+            state: {
+              seedPrompt: `围绕潜力题材「${card.topic}」（${card.stage}，潜力差额 ${card.gapScore}）构思一本差异化新书：${card.opportunity}`,
+            },
+          });
+        }}
       />
 
       {/* ===== 作品卡片网格 ===== */}

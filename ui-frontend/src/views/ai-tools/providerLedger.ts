@@ -101,7 +101,9 @@ export function matchLedgerRow(
 ): ProviderLedgerRow | null {
   if (!rows) return null;
   const base = normalizeBaseUrl(group.baseUrl);
+  const provLower = String(group.provider || '').trim().toLowerCase();
   return rows.find(r => r.id === group.provider)
+    || (provLower ? rows.find(r => r.id.toLowerCase() === provLower || r.name.toLowerCase() === provLower) : undefined)
     || (base ? rows.find(r => r.baseUrl && r.baseUrl === base) : undefined)
     || null;
 }

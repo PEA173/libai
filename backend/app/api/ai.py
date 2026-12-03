@@ -9898,26 +9898,42 @@ async def delete_model_provider(provider_id: str):
     target_pid = str(provider_id or "").strip()
     if not target_pid:
         raise HTTPException(status_code=400, detail="provider_id 不能为空")
+    target_pid_lower = target_pid.lower()
 
     config = load_model_config()
 
-    # 1. 查找待删除的提供商条目
+    def _matches_provider_entry(entry: dict) -> bool:
+        eid = str(entry.get("id") or "").strip()
+        ename = str(entry.get("name") or "").strip()
+        return (
+            eid == target_pid
+            or eid.lower() == target_pid_lower
+            or (ename != "" and ename.lower() == target_pid_lower)
+        )
+
+    # 1. 查找待删除的提供商条目（兼容大小写与名称回退，避免如 DeepSeek vs deepseek 漏删）
     existing_providers = _provider_store.provider_list(config)
-    target_provider = next(
-        (p for p in existing_providers if str(p.get("id") or "").strip() == target_pid),
-        None,
-    )
+    matched_providers = [p for p in existing_providers if isinstance(p, dict) and _matches_provider_entry(p)]
+    target_provider = matched_providers[0] if matched_providers else None
+    matched_ids_lower = {target_pid_lower}
+    for p in matched_providers:
+        pid_val = str(p.get("id") or "").strip().lower()
+        if pid_val:
+            matched_ids_lower.add(pid_val)
+        pname_val = str(p.get("name") or "").strip().lower()
+        if pname_val:
+            matched_ids_lower.add(pname_val)
 
     # 2. 找到属于该 provider 的所有模型条目
     original_models = config.get("models", [])
     models_to_remove = []
     retained_models = []
     for m in original_models:
-        pid = str(m.get("providerId") or "").strip()
-        pname = str(m.get("provider") or "").strip()
+        pid = str(m.get("providerId") or "").strip().lower()
+        pname = str(m.get("provider") or "").strip().lower()
         base = str(m.get("baseUrl") or "").strip()
-        canon_pid = _provider_store.canonical_provider_id(pname, base)
-        if pid == target_pid or pname == target_pid or canon_pid == target_pid:
+        canon_pid = str(_provider_store.canonical_provider_id(m.get("provider") or "", base) or "").strip().lower()
+        if pid in matched_ids_lower or pname in matched_ids_lower or canon_pid in matched_ids_lower:
             models_to_remove.append(m)
         else:
             retained_models.append(m)
@@ -9930,30 +9946,22 @@ async def delete_model_provider(provider_id: str):
     if isinstance(raw_providers, list):
         config[_provider_store.PROVIDERS_KEY] = [
             p for p in raw_providers
-            if isinstance(p, dict) and str(p.get("id") or "").strip() != target_pid
+            if isinstance(p, dict) and not _matches_provider_entry(p)
         ]
     elif isinstance(raw_providers, dict):
         config[_provider_store.PROVIDERS_KEY] = {
             k: v for k, v in raw_providers.items()
-            if str(k).strip() != target_pid
+            if str(k).strip().lower() not in matched_ids_lower
+            and not (isinstance(v, dict) and _matches_provider_entry(v))
         }
 
     # 4. 从 models 列表中剔除属于该提供商的模型
     config["models"] = retained_models
 
-    # 5. 对 local/ollama 模型执行物理清理
-    local_removed = [m for m in models_to_remove if m.get("provider", "") in ("ollama", "local")]
-    physical_cleanup_msg = ""
-    if local_removed:
-        try:
-            physical_cleanup_msg = await _physical_cleanup_removed_models(local_removed)
-        except Exception as e:
-            logger.warning(f"[DeleteProvider] 物理清理异常（非致命，配置仍会删除）: {e}")
-
-    # 6. 级联净化残留
+    # 5. 级联净化残留
     config = _cascade_sanitize_config(config)
 
-    # 7. 原子落盘保存（显式放行人工删除缩水）
+    # 6. 原子落盘保存（先落盘再做物理文件清理，避免落盘失败却误删文件）
     try:
         save_model_config(config, allow_shrink=True)
     except ConfigShrinkRefused as exc:
@@ -9962,6 +9970,15 @@ async def delete_model_provider(provider_id: str):
             status_code=409,
             content={"code": 1, "message": "这次删除会被阻止", "detail": _shrink_refusal_detail(exc)},
         )
+
+    # 7. 对 local/ollama 模型执行物理清理
+    local_removed = [m for m in models_to_remove if m.get("provider", "") in ("ollama", "local")]
+    physical_cleanup_msg = ""
+    if local_removed:
+        try:
+            physical_cleanup_msg = await _physical_cleanup_removed_models(local_removed)
+        except Exception as e:
+            logger.warning(f"[DeleteProvider] 物理清理异常（非致命，配置仍会删除）: {e}")
 
     cleanup_info = f"；{physical_cleanup_msg}" if physical_cleanup_msg else ""
     logger.info(f"[DeleteProvider] 提供商 '{target_pid}' 及其下属 {len(models_to_remove)} 个模型已成功删除{cleanup_info}")

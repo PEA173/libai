@@ -589,10 +589,11 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
     <Popover
       content={popoverContent}
       title={null}
-      trigger="hover"
+      trigger="click"
       placement="topRight"
-      overlayStyle={{ maxWidth: '95vw' }}
-      overlayInnerStyle={{ padding: 0, background: 'transparent' }}
+      getPopupContainer={() => document.body}
+      zIndex={DS_Z.slashMenu}
+      styles={{ root: { maxWidth: '95vw' }, container: { padding: 0, background: 'transparent' } }}
       open={isResizing ? true : popoverOpen}
       onOpenChange={(visible) => {
         if (isResizing) return;

@@ -79,7 +79,78 @@ function githubHeaders(env, accept = 'application/vnd.github+json') {
   return headers;
 }
 
+function parseLatestYml(ymlText) {
+  const text = String(ymlText || '');
+  const verMatch = text.match(/^version:\s*['"]?([^\s'"]+)['"]?/m);
+  const pathMatch = text.match(/^path:\s*['"]?([^\s'"]+)['"]?/m);
+  const dateMatch = text.match(/^releaseDate:\s*['"]?([^\r\n'"]+)['"]?/m);
+  let notes = '';
+  const notesMatch = text.match(/^releaseNotes:\s*\|\s*\r?\n([\s\S]*)$/m);
+  if (notesMatch) {
+    notes = notesMatch[1]
+      .split(/\r?\n/)
+      .map((ln) => ln.replace(/^  /, ''))
+      .join('\n')
+      .trim();
+  }
+  return {
+    version: verMatch ? verMatch[1].trim() : '',
+    path: pathMatch ? pathMatch[1].trim() : '',
+    publishedAt: dateMatch ? dateMatch[1].trim() : '',
+    releaseNotes: notes,
+  };
+}
+
 async function handleUpdates(pathname, env) {
+  const publicBase = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download`;
+
+  // 公开仓库直走 releases/latest/download（不消耗 api.github.com 60次/小时匿名配额，彻底告别共享 IP 403）
+  if (!env.GITHUB_READ_TOKEN) {
+    if (pathname === '/updates/latest-meta') {
+      const ymlResp = await fetch(`${publicBase}/latest.yml`, {
+        headers: { 'User-Agent': 'libai-update-proxy', 'Cache-Control': 'no-cache' },
+        redirect: 'follow',
+      });
+      if (!ymlResp.ok) {
+        return new Response(JSON.stringify({ ok: false, error: `Upstream ${ymlResp.status}` }), {
+          status: ymlResp.status === 404 ? 404 : 502,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+      const parsed = parseLatestYml(await ymlResp.text());
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          version: parsed.version,
+          releaseNotes: parsed.releaseNotes,
+          publishedAt: parsed.publishedAt,
+          downloadUrl: parsed.path ? `/updates/${encodeURIComponent(parsed.path)}` : '',
+        }),
+        {
+          status: 200,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+        },
+      );
+    }
+
+    const requestedFile = decodeURIComponent(pathname.replace(/^\/updates\//, '')).trim();
+    if (!requestedFile || requestedFile.includes('/') || requestedFile.includes('..')) {
+      return new Response('Asset not found', { status: 404, headers: CORS_HEADERS });
+    }
+    const directUrl = `${publicBase}/${encodeURIComponent(requestedFile)}`;
+    if (requestedFile.endsWith('.yml') || requestedFile.endsWith('.yaml')) {
+      const ymlResp = await fetch(directUrl, {
+        headers: { 'User-Agent': 'libai-update-proxy', 'Cache-Control': 'no-cache' },
+        redirect: 'follow',
+      });
+      return new Response(ymlResp.body, {
+        status: ymlResp.status,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'text/yaml; charset=utf-8', 'Cache-Control': 'no-cache' },
+      });
+    }
+    return Response.redirect(directUrl, 302);
+  }
+
   const relResp = await fetch(
     `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
     { headers: githubHeaders(env) },

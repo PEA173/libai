@@ -105,8 +105,8 @@ export const healthApi = {
   getOllamaStatus: () => client.get('/ollama/status') as any,
   /** 卸载 Ollama 模型，释放显存 */
   unloadOllamaModel: (modelName: string) => client.post('/ollama/unload', { model_name: modelName }) as any,
-  /** 手动拉起本地 Ollama 服务 */
-  startOllamaService: () => client.post('/ollama/start') as any,
+  /** 手动拉起本地 Ollama 服务（调用方自行提示，避免 axios 拦截器重复弹窗） */
+  startOllamaService: () => client.post('/ollama/start', undefined, { headers: { 'X-Silent-Error': '1' } }) as any,
   /** 测试 Ollama 模型连通性与单次延迟 */
   testOllamaModel: (modelName: string) => client.post('/ollama/test', { model_name: modelName }) as any,
 };

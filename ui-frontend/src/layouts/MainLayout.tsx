@@ -396,7 +396,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
       <div className="ds-topbar-side">
         <MandatoryUpdateGuard />
 
-        <Tooltip title={isDark ? '切换亮色主题' : '切换深色主题'}>
+        <Tooltip title={isDark ? '切换亮色主题' : '切换深色主题'} placement="bottomRight" mouseEnterDelay={0.35}>
           <button
             type="button"
             className="ds-topbar-icon-btn"
@@ -407,7 +407,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
           </button>
         </Tooltip>
 
-        <Tooltip title="灵感暂存箱">
+        <Tooltip title="灵感暂存箱" placement="bottomRight" mouseEnterDelay={0.35}>
           <Badge count={inspTotal} size="small" offset={[-3, 8]}>
             <button
               type="button"
@@ -422,7 +422,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
 
         <DownloadManagerHeader />
 
-        <Tooltip title="AI 助手">
+        <Tooltip title="AI 助手" placement="bottomRight" mouseEnterDelay={0.35}>
           <button
             type="button"
             className="ds-ai-avatar"
@@ -555,6 +555,8 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
             borderTop: '1px solid var(--ds-separator)',
             background: 'var(--ds-surface)',
             fontSize: 12,
+            position: 'relative',
+            overflow: 'visible',
           }}
         >
           {/* 状态栏分左/右两组（实测语义：左 = 工作区级：连接、模型、显存、下载、版本；
@@ -665,10 +667,18 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                 );
               })()
             ) : (
-              <Space size={4} data-status-id="status.model.current">
-                <Badge status="default" />
-                <Text type="secondary" style={{ fontSize: 12 }}>AI 尚未就绪 (未设置默认模型)</Text>
-              </Space>
+              <ModelSwitcherPanel isDark={isDark}>
+                <span
+                  data-status-id="status.model.current"
+                  role="button"
+                  tabIndex={0}
+                  className="status-item-interactive"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', padding: '2px 6px', borderRadius: 6 }}
+                >
+                  <Badge status="default" />
+                  <Text type="secondary" style={{ fontSize: 12 }}>AI 尚未就绪 (未设置默认模型)</Text>
+                </span>
+              </ModelSwitcherPanel>
             )}
             {/* T-117：显存/GPU 指示器已按用户要求整体删除（曾挂在 status.vram 槽位） */}
             <span className="ds-status-slot" data-status-id="status.download">

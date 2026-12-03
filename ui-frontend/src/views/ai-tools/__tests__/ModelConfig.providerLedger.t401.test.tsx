@@ -332,7 +332,7 @@ describe('T-401 e · 删除要二次确认，下面还有模型时说清楚', ()
     expect(deleteMock).not.toHaveBeenCalled();
   });
 
-  it('e2. 确认后：逐条删模型 + 提供商层清空密钥并停用', async () => {
+  it('e2. 确认后：调用原子删除端点删除提供商及下属模型', async () => {
     await renderPage();
     await waitFor(() => expect(cardOf('agnes')).not.toBeNull());
 
@@ -344,13 +344,7 @@ describe('T-401 e · 删除要二次确认，下面还有模型时说清楚', ()
     await settle();
 
     const deleted = deleteMock.mock.calls.map(c => String(c[0]));
-    expect(deleted).toContain('/ai/config/models/ag-1');
-    expect(deleted).toContain('/ai/config/models/ag-2');
-    expect(deleted).not.toContain('/ai/config/models/nv-1');
-
-    const putCall = putMock.mock.calls.find(c => String(c[0]).includes('/ai/model-config/providers'));
-    expect(putCall).toBeTruthy();
-    expect((putCall as any[])[1]).toEqual({ providers: [{ id: 'agnes', enabled: false, apiKeys: [] }] });
+    expect(deleted).toContain('/ai/model-config/providers/agnes');
   });
 });
 

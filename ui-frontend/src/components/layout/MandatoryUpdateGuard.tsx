@@ -272,7 +272,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
     const isChecking = status.stage === 'checking';
     const idleTip = isChecking ? '正在检查更新...' : `检查更新（当前 v${currentVersion}）`;
     return (
-      <Tooltip title={idleTip} placement="bottomRight">
+      <Tooltip title={idleTip} placement="bottomRight" mouseEnterDelay={0.35}>
         <button
           type="button"
           className="ds-topbar-icon-btn"
@@ -393,7 +393,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
   if (isError || (status.stage !== 'downloading' && status.stage !== 'available')) {
     if (status.stage === 'checking') {
       return (
-        <Tooltip title="正在重新检查更新..." placement="bottomRight">
+        <Tooltip title="正在重新检查更新..." placement="bottomRight" mouseEnterDelay={0.35}>
           <button type="button" className="ds-topbar-icon-btn" disabled aria-label="正在重新检查更新...">
             <SyncOutlined spin style={{ fontSize: 15 }} />
           </button>

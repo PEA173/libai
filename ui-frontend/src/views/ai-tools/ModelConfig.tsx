@@ -235,8 +235,9 @@ export default function ModelConfig() {
         await fetchLocalModels();
         setStartingOllama(false);
       }, 1200);
-    } catch {
-      messageApi.error('启动服务请求异常，请检查后台日志');
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error && err.message ? err.message : '启动本地引擎失败，请检查是否已安装 Ollama';
+      messageApi.warning(errMsg);
       setStartingOllama(false);
     }
   };
@@ -305,16 +306,7 @@ export default function ModelConfig() {
   };
 
   const [deletingProvider, setDeletingProvider] = useState<string | null>(null);
-  /**
-   * 删除一家提供商。
-   *
-   * 后端没有「删 provider」的接口（账本条目由模型行派生，删不干净 —— 见
-   * docs/T-401-提供商分组.md），所以这里只做**真能做成**的两件事：
-   *   ① 逐条删掉它下面的模型（DELETE /ai/config/models/{id}）；
-   *   ② 把它的密钥清空并停用（PUT /ai/model-config/providers）。
-   * 之后账本里剩下的那条空壳（0 模型 · 0 密钥 · 已停用）不再作为卡片出现 —— 见 isRemovedProvider。
-   * 按钮上绝不假装「已从磁盘删掉一家提供商」。
-   */
+  /** 原子化删除一家提供商（调用后端 DELETE /ai/model-config/providers/{id} 并刷新账本与模型列表）。 */
   const handleDeleteProvider = async (group: GroupedProvider) => {
     const providerId = String(group.ledgerId || group.provider);
     setDeletingProvider(group.provider);
@@ -1954,6 +1946,7 @@ export default function ModelConfig() {
                         description={deleteProviderConfirmText(modelCount)}
                         okText={MODEL_PROVIDER_DELETE}
                         cancelText="取消"
+                        getPopupContainer={() => document.body}
                         okButtonProps={{ danger: true, 'data-testid': 'provider-delete-ok' } as unknown as import('antd').ButtonProps}
                         onConfirm={() => handleDeleteProvider(group)}
                       >
@@ -2556,7 +2549,7 @@ export default function ModelConfig() {
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <Text strong style={{ fontSize: 13, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{model.filename.replace('.gguf', '')}</Text>
-                    <Text type="secondary" style={{ fontSize: 11 }}>{model.size_human} · 端口: {ollamaStatus.port || 11435}</Text>
+                    <Text type="secondary" style={{ fontSize: 11 }}>{model.size_human} · 端口: {ollamaStatus.port || 11434}</Text>
                   </div>
                   <Tag color="success" style={{ fontSize: 10, margin: 0 }}>Ollama</Tag>
                 </div>

@@ -2028,6 +2028,7 @@ html.ds-resizing *::after {
   -webkit-app-region: drag;
   user-select: none;
 }
+.ds-integrated-titlebar .ds-topbar-side,
 .ds-integrated-titlebar button,
 .ds-integrated-titlebar input,
 .ds-integrated-titlebar a,

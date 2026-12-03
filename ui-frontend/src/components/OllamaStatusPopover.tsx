@@ -679,6 +679,7 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
       placement="topLeft"
       open={open}
       onOpenChange={setOpen}
+      getPopupContainer={() => document.body}
       zIndex={DS_Z.slashMenu}
     >
       {children}

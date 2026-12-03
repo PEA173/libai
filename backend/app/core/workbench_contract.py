@@ -13,6 +13,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -62,7 +63,15 @@ def load_assistant_contract() -> dict[str, Any]:
     global _CACHED_KEY, _CACHED_TEXT
 
     override_path = get_override_contract_path()
+    use_override = False
     if override_path.is_file():
+        try:
+            if override_path.stat().st_size > 0 and override_path.read_text(encoding="utf-8", errors="replace").strip():
+                use_override = True
+        except OSError:
+            use_override = False
+
+    if use_override:
         target = override_path
         source = "override"
     else:
@@ -115,6 +124,27 @@ def _rotate_if_needed(log_path: Path, max_bytes: int = AUDIT_MAX_BYTES, backups:
             prev.replace(older)
 
 
+_SECRET_PATTERNS = (
+    re.compile(r"\b(?:sk|ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{10,}\b"),
+    re.compile(r"[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)+[^\\/:*?\"<>|\r\n]*"),
+)
+
+
+def _redact_value(value: Any) -> Any:
+    if isinstance(value, str):
+        text = value
+        for pat in _SECRET_PATTERNS:
+            text = pat.sub("[REDACTED]", text)
+        return text
+    if isinstance(value, dict):
+        return {str(k): _redact_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_value(v) for v in value]
+    return value
+
+
 def append_audit_event(
     event_type: str,
     *,
@@ -131,7 +161,7 @@ def append_audit_event(
         "event": str(event_type or "unknown"),
         "actor": str(actor or "assistant"),
         "scope": str(scope or "global"),
-        "detail": detail or {},
+        "detail": _redact_value(detail or {}),
     }
     line = json.dumps(record, ensure_ascii=False) + "\n"
 

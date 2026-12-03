@@ -436,7 +436,7 @@ export default function DownloadManagerHeader() {
         placement="bottomRight"
         arrow={false}
       >
-        <Tooltip title="下载管理" open={open ? false : undefined}>
+        <Tooltip title="下载管理" placement="bottomRight" mouseEnterDelay={0.35} open={open ? false : undefined}>
           {/* 与顶栏其余图标按钮同一个 .ds-topbar-icon-btn 盒子（32px）。
               原来用 antd 的 circle+small（28px），在同排里矮 4px、图标中心高 2.8px，
               且角标锚点跟着上移会顶出 35px 的头部。offset 的 y=8 与灵感角标同值。 */}

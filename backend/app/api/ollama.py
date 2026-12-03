@@ -241,8 +241,23 @@ async def unload_ollama_model_endpoint(req: UnloadModelRequest):
 @router.post("/ollama/start")
 async def start_ollama_service():
     """手动拉起本地 Ollama 服务"""
-    from app.core.ollama_manager import get_manager
+    import os
+    from app.core.ollama_manager import BINARY_SOURCE_MISSING, get_manager
     mgr = get_manager()
+    if await mgr.is_ollama_responding(use_cache=False):
+        return {
+            "code": 0,
+            "success": True,
+            "binary_source": mgr.binary_source,
+            "message": "本地模型引擎已就绪",
+        }
+    if mgr.binary_source == BINARY_SOURCE_MISSING or not os.path.isfile(mgr.binary_path):
+        return {
+            "code": 0,
+            "success": False,
+            "binary_source": BINARY_SOURCE_MISSING,
+            "message": "未检测到本地 Ollama 引擎，请先安装 Ollama 后再启动",
+        }
     started = await mgr.start_service()
     is_up = False
     if started:
@@ -254,6 +269,7 @@ async def start_ollama_service():
     return {
         "code": 0,
         "success": is_up,
+        "binary_source": mgr.binary_source,
         "message": "本地模型引擎已就绪" if is_up else "拉起超时：本地引擎未就绪，请稍后再试",
     }
 

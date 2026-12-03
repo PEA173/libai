@@ -228,6 +228,7 @@ export const BackendStatusPopover: React.FC<BackendStatusPopoverProps> = ({
       placement="topLeft"
       open={open}
       onOpenChange={setOpen}
+      getPopupContainer={() => document.body}
       zIndex={DS_Z.slashMenu}
     >
       {children}

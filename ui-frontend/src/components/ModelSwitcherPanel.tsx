@@ -523,6 +523,7 @@ const ModelSwitcherPanel: React.FC<ModelSwitcherPanelProps> = ({ isDark: _isDark
         placement="topLeft"
         open={open}
         onOpenChange={setOpen}
+        getPopupContainer={() => document.body}
         popupRender={() => panel}
         styles={{ root: { padding: 0, background: 'transparent', boxShadow: 'none', zIndex: DS_Z.slashMenu } }}
       >

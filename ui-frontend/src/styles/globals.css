@@ -7,6 +7,8 @@
 @layer base {
   html {
     font-size: 16px;
+    height: 100%;
+    overflow: hidden;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -16,9 +18,14 @@
     @apply bg-dark-50 text-dark-900 font-sans;
     margin: 0;
     padding: 0;
+    height: 100%;
     min-height: 100vh;
     line-height: 1.5;
-    overflow-x: hidden;
+    overflow: hidden;
+  }
+
+  #root {
+    height: 100%;
   }
 
   .dark body,
