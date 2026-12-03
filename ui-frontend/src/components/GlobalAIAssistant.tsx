@@ -65,6 +65,7 @@ import { sessionUsageStats } from './ai/sessionUsageStats';
 import { SessionUsageStatsCard } from './ai/SessionUsageStatsCard';
 // T-364：「联网」是三面板共用的输入卡底行控件（不再挂顶部工具区，也不再各写一份）
 import { ComposerWebSearchToggle, useWebSearchMode, webSearchPayload } from './ai/ComposerWebSearchToggle';
+import { ComposerLeaderModeToggle } from './ai/ComposerLeaderModeToggle';
 // P1-7：「规则」开关与联网同一颗家族（三面板共用一份 store，弹层显示本轮注入的规则全文）
 import {
   ComposerAuthorRulesToggle,
@@ -369,6 +370,8 @@ const AIAssistant: React.FC = () => {
   /* T-364：联网三态（自判 / 强制 / 关）不再存本面板 state —— 三处面板共用一个存储键、
      一份模块级真值（components/ai/ComposerWebSearchToggle.tsx），切换即刻三处同值。 */
   const [webSearchMode, setWebSearchMode] = useWebSearchMode();
+  // 会话级指挥模式开关：严格按 sessionId 隔离、默认关闭，绝不全局常开浪费 Token
+  const [leaderModeBySession, setLeaderModeBySession] = useState<Record<string, boolean>>({});
 
   /* P1-7：作者规则两态（开/关）—— 三处共用一个存储键、一份模块级真值（同联网口径）。 */
   const [authorRulesMode, setAuthorRulesMode] = useAuthorRulesMode();
@@ -2615,6 +2618,7 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
+        ...(leaderModeBySession[state.currentSessionId || '__default__'] ? { leaderMode: true } : {}),
       };
 
       // ===== 多模态路由：根据检测到的模式分发到不同端点 =====
@@ -3891,6 +3895,7 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
+        ...(leaderModeBySession[state.currentSessionId || '__default__'] ? { leaderMode: true } : {}),
       };
 
       // 多模态路由：从用户消息检测意图
@@ -4149,6 +4154,7 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
+        ...(leaderModeBySession[state.currentSessionId || '__default__'] ? { leaderMode: true } : {}),
       };
 
       // 使用 aiChatStream 进行真正的流式传输
@@ -6866,6 +6872,14 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                       onChange={setAuthorRulesMode}
                       disabled={state.isStreaming}
                       novelId={currentNovel?.id}
+                    />
+                    <ComposerLeaderModeToggle
+                      enabled={Boolean(leaderModeBySession[state.currentSessionId || '__default__'])}
+                      onChange={(next) => {
+                        const key = state.currentSessionId || '__default__';
+                        setLeaderModeBySession((prev) => ({ ...prev, [key]: next }));
+                      }}
+                      disabled={state.isStreaming}
                     />
                   </>
                 }

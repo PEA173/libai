@@ -97,7 +97,7 @@ if (-not $UploadOnly) {
         Write-Host "[release] 1/4 构建前端 (ui-frontend)..." -ForegroundColor Cyan
         Push-Location (Join-Path $RepoRoot "ui-frontend")
         try {
-            npm run build
+            npm.cmd run build
             if ($LASTEXITCODE -ne 0) { throw "前端构建失败 (exit $LASTEXITCODE)" }
         } finally { Pop-Location }
     } else {
@@ -120,7 +120,7 @@ if (-not $UploadOnly) {
     Write-Host "[release] 3/4 封装 Windows 安装包 (electron-builder)..." -ForegroundColor Cyan
     Push-Location (Join-Path $RepoRoot "desktop")
     try {
-        npx electron-builder --win --publish never
+        npx.cmd electron-builder --win --publish never
         if ($LASTEXITCODE -ne 0) { throw "electron-builder 打包失败 (exit $LASTEXITCODE)" }
     } finally { Pop-Location }
 } else {

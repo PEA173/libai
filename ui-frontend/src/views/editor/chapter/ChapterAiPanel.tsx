@@ -9,7 +9,7 @@ import { ChatSessionList, toChatSessionRows } from '@/components/ai/ChatSessionL
 import { MAX_NOVEL_CHAT_SESSIONS, type NovelChatSession } from '@/stores/useChatHistoryStore';
 import AIChatPanel from '../AIChatPanel';
 import CreativeToolsPanel from '../components/CreativeToolsPanel';
-import { CREATIVE_BODY_COMMANDS } from '@/components/ai/QuickCommandRow';
+import { CREATIVE_BODY_COMMANDS, CREATIVE_SCENE_MODES } from '@/components/ai/QuickCommandRow';
 import type { ThemeColors } from '../editorTypes';
 import type { Novel, Chapter } from '@/stores/useNovelStore';
 import type { WebSearchMode } from '@/components/ai/ComposerWebSearchToggle';
@@ -230,7 +230,7 @@ export const ChapterAiPanel: React.FC<ChapterAiPanelProps> = ({
             disabled: aiLoading,
             onClick: () => setAiInput(cmd.prompt),
           }))}
-          more={CREATIVE_BODY_COMMANDS.slice(3).map((cmd: any) => ({
+          more={[...CREATIVE_BODY_COMMANDS.slice(3), ...CREATIVE_SCENE_MODES].map((cmd: any) => ({
             key: cmd.key,
             label: cmd.short,
             hint: cmd.prompt,

@@ -34,7 +34,7 @@
 
 !macro KillPackagedBackend
   ; 仅精准终止位于当前安装目录 ($INSTDIR) 内的内置后端与边车进程，绝不误杀用户独立运行的外部 Ollama
-  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$root = '$INSTDIR'.TrimEnd('\').ToLower(); $targets = @('libai-backend.exe','llama-server.exe','ollama.exe','sd-server.exe'); for ($i=0; $i -lt 10; $i++) { $procs = Get-CimInstance Win32_Process | Where-Object { $targets -contains $_.Name.ToLower() -and $_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($root) }; if (-not $procs) { break }; foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }; Start-Sleep -Milliseconds 500 }"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$root = '$INSTDIR'.TrimEnd('\').ToLower(); $$targets = @('libai-backend.exe','llama-server.exe','ollama.exe','sd-server.exe'); for ($$i=0; $$i -lt 10; $$i++) { $$procs = Get-CimInstance Win32_Process | Where-Object { $$targets -contains $$_.Name.ToLower() -and $$_.ExecutablePath -and $$_.ExecutablePath.ToLower().StartsWith($$root) }; if (-not $$procs) { break }; foreach ($$p in $$procs) { try { Stop-Process -Id $$p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }; Start-Sleep -Milliseconds 500 }"`
   Pop $0
 !macroend
 

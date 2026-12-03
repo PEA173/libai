@@ -2560,7 +2560,14 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
     run_chat_loop 只作为入口名标记参与 _entry_key_for_blocking_loop，一次都不执行。
     """
     try:
-        messages = request.get("messages", [])
+        from app.core.workbench_contract import inject_workbench_contract
+        _leader_mode = bool(request.get("leader_mode") or request.get("leaderMode"))
+        messages = inject_workbench_contract(
+            request.get("messages", []),
+            leader_mode=_leader_mode,
+            session_id=str(request.get("session_id") or request.get("sessionId") or ""),
+            scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
+        )
         model = _resolve_model_alias(request.get("model", ""))
         provider = request.get("provider", "")
         api_key = request.get("apiKey", "")
@@ -4113,7 +4120,14 @@ async def _ai_chat_stream_core(
     import json as _json
     from fastapi.responses import StreamingResponse
 
-    messages = request.get("messages", [])
+    from app.core.workbench_contract import inject_workbench_contract
+    _leader_mode = bool(request.get("leader_mode") or request.get("leaderMode"))
+    messages = inject_workbench_contract(
+        request.get("messages", []),
+        leader_mode=_leader_mode,
+        session_id=str(request.get("session_id") or request.get("sessionId") or ""),
+        scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
+    )
     model = _resolve_model_alias(request.get("model", ""))
     provider = request.get("provider", "")
     api_key = request.get("apiKey", "")

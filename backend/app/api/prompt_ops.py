@@ -340,3 +340,25 @@ async def get_audit(
     except Exception as e:
         raise _map_error(e)
 
+
+@router.get("/skills/audit")
+async def get_skills_audit():
+    """本地静态技能体检 + 多技能触发词重叠检测（零外部依赖）。"""
+    try:
+        from app.services.skill_auditor import audit_skills
+        report = audit_skills()
+        return {"success": True, **report}
+    except Exception as e:
+        raise _map_error(e)
+
+
+@router.get("/contract")
+async def get_assistant_contract():
+    """读取当前热加载的通用与创作双栖底座合同。"""
+    try:
+        from app.core.workbench_contract import load_assistant_contract
+        data = load_assistant_contract()
+        return {"success": True, "contract": data}
+    except Exception as e:
+        raise _map_error(e)
+

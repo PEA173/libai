@@ -721,6 +721,7 @@ export async function aiChatWithUsage(
     referenceNovelIds?: number[];
     webSearch?: boolean;
     authorRules?: boolean;
+    leaderMode?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<{ content: string; usage: ChatUsage | null; sources: ChatSource[]; toolDecision?: ToolDecisionInfo | null }> {
@@ -763,6 +764,9 @@ export async function aiChatWithUsage(
   // 与 ComposerAuthorRulesToggle.authorRulesPayload 同一份映射，不许两条口径。
   if (options?.authorRules === false) {
     payload.author_rules = false;
+  }
+  if (options?.leaderMode === true) {
+    payload.leader_mode = true;
   }
 
   // 深度思考 / 推理强度（T-355）：选「自动」就先按规则表现场判一次，
@@ -1108,6 +1112,7 @@ export function aiChatStream(
     referenceNovelIds?: number[];
     webSearch?: boolean;
     authorRules?: boolean;
+    leaderMode?: boolean;
     sessionId?: string;
     signal?: AbortSignal;
     /**
@@ -1193,6 +1198,7 @@ export function aiChatStream(
   if (options.webSearch !== undefined) payload.web_search = options.webSearch;
   // P1-7：作者规则两态 —— 只有「关」显式携带 author_rules=false（后端默认开），口径同上
   if (options.authorRules === false) payload.author_rules = false;
+  if (options.leaderMode === true) payload.leader_mode = true;
   // P1 服务端会话收编：带 session_id 的轮次由后端写入 SQLite（旁路）
   if (options.sessionId) payload.session_id = options.sessionId;
   // 深度思考 / 推理强度：与一次性调用同一处口径（applyThinkingPlan，两条路径不分叉）
