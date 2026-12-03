@@ -129,7 +129,11 @@ _SECRET_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{10,}\b"),
     re.compile(r"[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)+[^\\/:*?\"<>|\r\n]*"),
+    re.compile(r"[A-Za-z]:/(?:[^\\/:*?\"<>|\r\n]+/)+[^\\/:*?\"<>|\r\n]*"),
+    re.compile(r"\\\\[A-Za-z0-9_.-]+\\[^\s\"'<>|]+"),
+    re.compile(r"(?:^|(?<=[\s\"'(]))/(?:Users|home)/[^\s\"'<>|]+"),
 )
+_SENSITIVE_KEY_RE = re.compile(r"(?i)(?:password|passwd|api[_-]?key|secret|token|authorization)")
 
 
 def _redact_value(value: Any) -> Any:
@@ -139,7 +143,10 @@ def _redact_value(value: Any) -> Any:
             text = pat.sub("[REDACTED]", text)
         return text
     if isinstance(value, dict):
-        return {str(k): _redact_value(v) for k, v in value.items()}
+        return {
+            str(k): ("[REDACTED]" if _SENSITIVE_KEY_RE.search(str(k)) and v else _redact_value(v))
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_redact_value(v) for v in value]
     return value

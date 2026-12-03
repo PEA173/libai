@@ -1630,7 +1630,9 @@ def save_model_config(config: dict, *, allow_shrink: bool = False) -> None:
     _encrypt_api_keys_inplace(disk_config)
     _encrypt_fallback_keys_inplace(disk_config)
     guard_model_config_shrink(disk_config, allow_shrink=allow_shrink)
-    safe_save_json(model_config_file(), disk_config)
+    saved_ok = safe_save_json(model_config_file(), disk_config)
+    if saved_ok is False:
+        raise RuntimeError("模型配置落盘失败，请检查磁盘空间或文件写入权限")
     # ===== 多密钥：配置变更后使密钥池缓存失效 =====
     try:
         from app.core.key_rotator import get_key_pool_manager

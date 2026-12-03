@@ -931,16 +931,10 @@ async def skill_list() -> dict:
     return res
 
 
-async def skill_load(name: str = "", skill_id: str = "") -> dict:
+async def skill_load(name: str = "", skill_id: str = "", reference_file: str = "") -> dict:
     """
-    加载指定技能的完整 Prompt 内容（停用技能拒绝加载）
-
-    参数:
-        name: 技能名称
-        skill_id: 技能 ID（兼容别名）
-
-    返回:
-        技能完整内容
+    加载指定技能的完整 Prompt 内容（停用技能拒绝加载）；
+    支持通过 reference_file 按需读取同技能包下的 references/*.md 等配套参考文档。
     """
     target = name or skill_id
     if not target:
@@ -960,7 +954,34 @@ async def skill_load(name: str = "", skill_id: str = "") -> dict:
             await db.close()
     except Exception as e:
         logger.debug(f"[SkillCurator] 检查技能激活状态异常: {e}")
-    return _skill_curator.load_skill(target)
+
+    skill_dir = _skill_curator._skills_dir / target
+    if reference_file:
+        rel = str(reference_file).strip().replace("\\", "/").lstrip("/")
+        if ".." in rel or not skill_dir.is_dir():
+            return {"success": False, "error": f"非法的参考文档路径或技能目录不存在: {reference_file}"}
+        ref_path = (skill_dir / rel).resolve()
+        if skill_dir.resolve() not in ref_path.parents or not ref_path.is_file():
+            return {"success": False, "error": f"未找到技能 '{target}' 的参考文档: {reference_file}"}
+        return {
+            "success": True,
+            "skill_id": target,
+            "reference_file": rel,
+            "content": ref_path.read_text(encoding="utf-8", errors="replace"),
+        }
+
+    result = _skill_curator.load_skill(target)
+    if isinstance(result, dict) and skill_dir.is_dir():
+        refs: list[str] = []
+        for sub in ("references", "reference", "examples", "resources", "prompts"):
+            sub_dir = skill_dir / sub
+            if sub_dir.is_dir():
+                for f in sorted(sub_dir.rglob("*")):
+                    if f.is_file() and f.suffix.lower() in {".md", ".txt", ".json", ".yaml", ".yml"}:
+                        refs.append(f.relative_to(skill_dir).as_posix())
+        if refs:
+            result["available_references"] = refs
+    return result
 
 
 async def skill_lookup(skill_id: str = "", name: str = "") -> dict:
@@ -1019,13 +1040,14 @@ def initialize_skill_tools() -> None:
         for name in ("skill_load", "skill.load"):
             AgentToolRegistry.register_tool(
                 name=name,
-                description="加载指定技能的完整 Prompt 内容与文档",
+                description="加载指定技能的完整 Prompt 内容与文档；也可传 reference_file 按需读取同技能包下的 references/*.md 参考公式库",
                 func=skill_load,
                 schema={
                     "type": "object",
                     "properties": {
                         "name": {"type": "string", "description": "技能名称"},
-                        "skill_id": {"type": "string", "description": "技能名称或ID（兼容别名）"}
+                        "skill_id": {"type": "string", "description": "技能名称或ID（兼容别名）"},
+                        "reference_file": {"type": "string", "description": "可选：按需读取该技能包内的参考文档相对路径（如 references/gongshiku.md）"},
                     },
                 },
                 category="skill",
@@ -1086,6 +1108,31 @@ def initialize_skill_tools() -> None:
                 permission_level="WRITE",
             )
 
-        logger.info("[SkillCurator] 创作技能工具 (skill_list/load/lookup/save/update) 已成功注册入总线")
+        async def skill_install_github(repo_url: str, skill_id: str = "", force: bool = False) -> dict:
+            from app.services.github_skill_installer import install_skill_from_github
+            return await install_skill_from_github(repo_url=repo_url, skill_id=skill_id, force=bool(force))
+
+        for name in ("skill_install_github", "skill.install_github"):
+            AgentToolRegistry.register_tool(
+                name=name,
+                description=(
+                    "从 GitHub 开源仓库一键安装 SKILL.md 技能包（含 references 参考文档）到用户本地自定义技能库。"
+                    "当用户发来 GitHub 链接或截图并说「我要这个能力/帮自己装上这个技能」时调用，需作者确认。"
+                ),
+                func=skill_install_github,
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "repo_url": {"type": "string", "description": "GitHub 仓库 URL 或 owner/repo，例如 https://github.com/owner/repo"},
+                        "skill_id": {"type": "string", "description": "可选：自定义技能标识，不填则自动从 SKILL.md 或仓库名提取"},
+                        "force": {"type": "boolean", "description": "若同名自定义技能已存在是否覆盖，默认 false"},
+                    },
+                    "required": ["repo_url"],
+                },
+                category="skill",
+                permission_level="WRITE",
+            )
+
+        logger.info("[SkillCurator] 创作技能工具 (skill_list/load/lookup/save/update/install_github) 已成功注册入总线")
     except Exception as e:
         logger.warning(f"[SkillCurator] 注册技能工具异常: {e}")

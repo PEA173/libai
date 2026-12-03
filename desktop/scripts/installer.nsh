@@ -32,9 +32,11 @@
       ${ifNot} ${isUpdated}
         IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" _libai_dir_ok 0
         IfFileExists "$INSTDIR\data\*.*" _libai_dir_ok 0
+        _libai_strip_slash:
         StrCpy $0 "$INSTDIR" 1 -1
         ${if} $0 == "\"
           StrCpy $INSTDIR "$INSTDIR" -1
+          Goto _libai_strip_slash
         ${endif}
         StrLen $1 "$INSTDIR"
         ${if} $1 <= 2
@@ -134,16 +136,7 @@
 
 !macro customInstall
   !ifndef BUILD_UNINSTALLER
-    ; 不使用增量 blockmap，清理 electron-builder 默认备份到 LOCALAPPDATA 的冗余安装包副本（约 335MB）
-    !ifdef APP_INSTALLER_STORE_FILE
-      ${if} $installMode == "all"
-        SetShellVarContext current
-      ${endif}
-      Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
-      ${if} $installMode == "all"
-        SetShellVarContext all
-      ${endif}
-    !endif
+    ; 已开启 differentialPackage 增量 blockmap 更新：保留 $LOCALAPPDATA\${APP_INSTALLER_STORE_FILE} 作为下次差分更新的本地基准包
 
     ${if} ${isUpdated}
       SetAutoClose true

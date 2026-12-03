@@ -603,6 +603,18 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
     >
       <div
         className="ds-token-usage-trigger"
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setPopoverOpen((prev) => {
+              const next = !prev;
+              if (next) fetchUsage();
+              return next;
+            });
+          }
+        }}
         style={{
           display: 'inline-flex',
           alignItems: 'center',

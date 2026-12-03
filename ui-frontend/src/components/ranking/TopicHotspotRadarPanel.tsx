@@ -27,12 +27,29 @@ export interface TopicGapCard {
   crowdingScore: number;
   gapScore: number;
   bookCount?: number;
+  over10kCount?: number;
+  headRatio?: number | null;
   bestRank?: number;
   avgRank?: number;
   trend: number[];
   samples: string[];
   opportunity: string;
   risk: string;
+}
+
+interface BoardKpiSummary {
+  totalBooks: number;
+  over10kCount: number;
+  over10kRate: number;
+  topBook?: { title: string; readers: number; rank: number } | null;
+  headConcentrationRatio?: number | null;
+  topOver10kBooks?: Array<{ title: string; readers: number; rank: number }>;
+}
+
+function formatReaders(val?: number): string {
+  if (!val || val <= 0) return '—';
+  if (val >= 10000) return `${(val / 10000).toFixed(1)}万`;
+  return String(val);
 }
 
 interface TopicHotspotRadarPanelProps {
@@ -91,6 +108,7 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
   const [novelLoading, setNovelLoading] = useState(false);
   const [novelSummary, setNovelSummary] = useState('');
   const [novelTopics, setNovelTopics] = useState<TopicGapCard[]>([]);
+  const [novelKpi, setNovelKpi] = useState<BoardKpiSummary | null>(null);
 
   // 通用热点研究态
   const [generalQuery, setGeneralQuery] = useState('');
@@ -107,13 +125,17 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
     }
     let cancelled = false;
     setNovelLoading(true);
-    const slimBooks = books.slice(0, 80).map((b, idx) => ({
-      title: b.name,
-      author: b.author,
-      rank: b.rank || idx + 1,
-      category: b.category,
-      tags: Array.isArray(b.tags) ? b.tags : [],
-    }));
+    const slimBooks = books.slice(0, 80).map((b, idx) => {
+      const raw = b as unknown as Record<string, unknown>;
+      return {
+        title: b.name,
+        author: b.author,
+        rank: b.rank || idx + 1,
+        category: b.category,
+        tags: Array.isArray(b.tags) ? b.tags : [],
+        readCount: raw.readCount ?? raw.read_count ?? raw.readers ?? raw.hot ?? raw.score ?? 0,
+      };
+    });
     client
       .post('/market/topic-radar/novel', { books: slimBooks, topN: 12 })
       .then((res: any) => {
@@ -122,6 +144,7 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
         const list = Array.isArray(payload?.topics) ? payload.topics : [];
         setNovelTopics(list);
         setNovelSummary(String(payload?.summary || ''));
+        setNovelKpi(payload?.boardKpi || null);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -255,6 +278,62 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
             </div>
           )}
 
+          {mode === 'novel' && novelKpi && novelKpi.totalBooks > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 12,
+                padding: '8px 12px',
+                marginBottom: 10,
+                borderRadius: 8,
+                border: '1px solid var(--ds-border)',
+                background: 'var(--ds-surface)',
+                fontSize: 12,
+              }}
+            >
+              <span>
+                <Text type="secondary">榜单样本：</Text>
+                <Text strong>{novelKpi.totalBooks} 本</Text>
+              </span>
+              {novelKpi.over10kCount > 0 && (
+                <span>
+                  <Text type="secondary">破万在读：</Text>
+                  <Text strong style={{ color: 'var(--ds-accent)' }}>
+                    {novelKpi.over10kCount} 本（{novelKpi.over10kRate}%）
+                  </Text>
+                </span>
+              )}
+              {novelKpi.headConcentrationRatio != null && (
+                <Tooltip title="榜首与第 5 名在读数比值；≥ 5x 说明头部赢家通吃明显，中后排需强差异化突围">
+                  <span>
+                    <Text type="secondary">头部集中度：</Text>
+                    <Text
+                      strong
+                      style={{
+                        color: novelKpi.headConcentrationRatio >= 5
+                          ? 'var(--ds-danger)'
+                          : 'var(--ds-success)',
+                      }}
+                    >
+                      {novelKpi.headConcentrationRatio}x
+                    </Text>
+                  </span>
+                </Tooltip>
+              )}
+              {novelKpi.topBook?.title && (
+                <span>
+                  <Text type="secondary">榜首领跑：</Text>
+                  <Text strong>《{novelKpi.topBook.title}》</Text>
+                  {novelKpi.topBook.readers > 0 && (
+                    <Text type="secondary">（{formatReaders(novelKpi.topBook.readers)}在读）</Text>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
+
           {activeSummary && (
             <div style={{ marginBottom: 10, fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
               {activeSummary}
@@ -303,6 +382,16 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
                           <Tag color={stageTagColor(item.stage)} style={{ margin: 0, fontSize: 10.5 }}>
                             {item.stage}
                           </Tag>
+                          {typeof item.over10kCount === 'number' && item.over10kCount > 0 && (
+                            <Tag color="gold" style={{ margin: 0, fontSize: 10.5 }}>
+                              破万 {item.over10kCount}
+                            </Tag>
+                          )}
+                          {typeof item.headRatio === 'number' && item.headRatio >= 5 && (
+                            <Tag color="volcano" style={{ margin: 0, fontSize: 10.5 }}>
+                              头部 {item.headRatio}x
+                            </Tag>
+                          )}
                         </Space>
                         <MiniSparkline points={item.trend} highlight={isBlue} />
                       </div>

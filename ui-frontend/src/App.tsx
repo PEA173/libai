@@ -16,6 +16,7 @@ import './components/context-menu/context-menu.css';
 import { useSettingsStore, UI_DENSITY_SCALE } from './stores/useSettingsStore';
 import { dsJsTokens, dsJsTokensDark } from './design-system/tokens';
 import { DS_Z } from './design-system/tokens/layers';
+import { useReducedMotion } from './design-system/motion/useReducedMotion';
 import { Button } from './design-system/primitives';
 import SafeErrorBoundary from './components/SafeErrorBoundary';
 
@@ -41,6 +42,7 @@ function App() {
   const currentTheme = useSettingsStore((s) => s.theme);
   const uiDensity = useSettingsStore((s) => s.uiDensity);
   const isDark = currentTheme === 'dark';
+  const reducedMotion = useReducedMotion();
 
   const antdTheme = useMemo(() => ({
     algorithm: uiDensity === 'compact'
@@ -49,6 +51,7 @@ function App() {
     token: {
       ...(isDark ? dsJsTokensDark : dsJsTokens),
       ...(uiDensity === 'relaxed' ? { fontSize: 15, controlHeight: 38 } : {}),
+      motion: !reducedMotion,
       /* 弹窗/遮罩必须整体高于停靠的浮动面板（≤1003），
          否则 AI 面板会盖住弹窗，弹窗看起来「不随主窗口自适应」（档位见 DS_Z） */
       zIndexPopupBase: DS_Z.antdPopupBase,
@@ -64,7 +67,7 @@ function App() {
       Segmented: { borderRadius: 999, borderRadiusSM: 999, borderRadiusLG: 999, controlHeight: 30 },
       Tabs: { borderRadius: 8 },
     },
-  }), [isDark, uiDensity]);
+  }), [isDark, uiDensity, reducedMotion]);
 
   // 唯一主题与密度开关：同步 data-theme / .dark 与 data-ui-density / --ui-scale
   useEffect(() => {

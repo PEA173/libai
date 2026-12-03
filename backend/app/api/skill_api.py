@@ -957,6 +957,30 @@ async def import_skill(file: UploadFile = File(...), force: bool = Query(False))
         return {"code": 1, "message": f"导入失败: {result.get('error', '未知错误')}"}
 
 
+class InstallGitHubSkillRequest(BaseModel):
+    """从 GitHub 仓库安装开源技能请求"""
+    repo_url: str = Field(description="GitHub 仓库地址或 owner/repo")
+    skill_id: str = Field(default="", description="可选：自定义技能标识")
+    force: bool = Field(default=False, description="是否覆盖已存在的同名自定义技能")
+
+
+@router.post("/install-from-github")
+async def install_skill_from_github_endpoint(request: InstallGitHubSkillRequest):
+    """从 GitHub 公开仓库拉取 SKILL.md 及 references 参考文档并安装到自定义技能目录"""
+    from app.services.github_skill_installer import install_skill_from_github
+    res = await install_skill_from_github(
+        repo_url=request.repo_url,
+        skill_id=request.skill_id,
+        force=request.force,
+    )
+    return {
+        "code": 0 if res.get("success") else 1,
+        "success": bool(res.get("success")),
+        "message": res.get("message", ""),
+        "data": res,
+    }
+
+
 # ============================================================
 # 创建/更新技能
 # ============================================================

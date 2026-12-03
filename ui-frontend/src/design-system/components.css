@@ -1869,14 +1869,17 @@ html.ds-resizing *::after {
 
 /* ========================================
  * Reduced Motion
+ * 严禁对全局 `*` 写 `animation-duration: 1ms !important`：
+ * Windows 关闭系统动画（prefers-reduced-motion: reduce）时，该通配符会打断
+ * antd v6 (@rc-component/trigger + rc-motion) 的对齐生命周期，导致全部
+ * Popover / Popconfirm / Dropdown / Select 弹层永久卡在 -1000vw/-1000vh 屏外。
+ * antd 侧动效已改由 App.tsx ConfigProvider `token.motion = !reducedMotion` 原生关闭。
  * ======================================== */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 1ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 1ms !important;
-  }
   .ds-sidebar { transition: none !important; }
+  .ds-topbar-icon-btn,
+  .ds-sidebar-item,
+  .ds-ai-avatar { transition: none !important; }
 }
 
 /* ========================================

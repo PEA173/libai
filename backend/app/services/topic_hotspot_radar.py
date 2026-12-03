@@ -59,6 +59,37 @@ def _classify_stage(heat: int, crowding: int, gap: int) -> str:
     return "细分观察"
 
 
+def _parse_reader_count(val: Any) -> float:
+    """解析在读数/热度值，支持数字及中文单位（如 '5.8万'、'3.2w'、'1,250'）。"""
+    if isinstance(val, (int, float)):
+        return max(0.0, float(val))
+    text = str(val or "").strip().lower().replace(",", "").replace(" ", "")
+    if not text:
+        return 0.0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*([万w亿]?)", text)
+    if not m:
+        return 0.0
+    num = float(m.group(1))
+    unit = m.group(2)
+    if unit in ("万", "w"):
+        return num * 10000.0
+    if unit == "亿":
+        return num * 100000000.0
+    return num
+
+
+def _compute_head_ratio(hot_values: list[float]) -> float | None:
+    """计算头部集中度倍数（#1 ÷ #5；样本不足 5 本但 ≥ 2 本时用 #1 ÷ 末位）。"""
+    positives = sorted((v for v in hot_values if v > 0), reverse=True)
+    if len(positives) < 2:
+        return None
+    anchor_idx = 4 if len(positives) >= 5 else (len(positives) - 1)
+    denom = positives[anchor_idx]
+    if denom <= 0:
+        return None
+    return round(positives[0] / denom, 1)
+
+
 def mine_novel_topic_gaps(books: list[dict[str, Any]], top_n: int = 12) -> dict[str, Any]:
     """对榜单作品执行纯本地题材聚类与潜力差额评分（毫秒级、零 LLM Token 消耗）。"""
     valid_books = [b for b in (books or []) if isinstance(b, dict)]
@@ -67,21 +98,59 @@ def mine_novel_topic_gaps(books: list[dict[str, Any]], top_n: int = 12) -> dict[
         return {
             "mode": "novel",
             "total_books": 0,
+            "board_kpi": None,
             "topics": [],
             "summary": "当前榜单暂无可分析作品，请先选择或同步榜单。",
         }
 
     buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    all_entries: list[dict[str, Any]] = []
     for idx, b in enumerate(valid_books):
         rank = int(b.get("rank") or (idx + 1))
+        raw_hot = (
+            b.get("readCount")
+            if b.get("readCount") is not None
+            else b.get("read_count")
+            if b.get("read_count") is not None
+            else b.get("readers")
+            if b.get("readers") is not None
+            else b.get("hot")
+            if b.get("hot") is not None
+            else b.get("score")
+        )
         entry = {
             "title": str(b.get("title") or b.get("name") or "").strip(),
             "author": str(b.get("author") or "").strip(),
             "rank": max(1, rank),
-            "hot": float(b.get("readCount") or b.get("hot") or b.get("score") or 0),
+            "hot": _parse_reader_count(raw_hot),
         }
+        all_entries.append(entry)
         for topic in _extract_book_topics(b):
             buckets[topic].append(entry)
+
+    # 榜单级实时解读 KPI（参考首秀日报口径：破万本数/破万率/最高在读/#1÷#5 头部集中度倍数）
+    over_10k_entries = sorted(
+        [e for e in all_entries if e["hot"] >= 10000.0],
+        key=lambda x: (-x["hot"], x["rank"]),
+    )
+    top_by_hot = max(all_entries, key=lambda x: (x["hot"], -x["rank"]))
+    board_head_ratio = _compute_head_ratio([e["hot"] for e in all_entries])
+    board_kpi = {
+        "total_books": total_books,
+        "over_10k_count": len(over_10k_entries),
+        "over_10k_rate": round(len(over_10k_entries) * 100.0 / total_books, 1),
+        "top_book": {
+            "title": top_by_hot["title"],
+            "readers": int(round(top_by_hot["hot"])),
+            "rank": top_by_hot["rank"],
+        } if top_by_hot["title"] else None,
+        "head_concentration_ratio": board_head_ratio,
+        "top_over_10k_books": [
+            {"title": e["title"], "readers": int(round(e["hot"])), "rank": e["rank"]}
+            for e in over_10k_entries[:6]
+            if e["title"]
+        ],
+    }
 
     max_count = max((len(v) for v in buckets.values()), default=1)
     scored: list[dict[str, Any]] = []
@@ -113,6 +182,13 @@ def mine_novel_topic_gaps(books: list[dict[str, Any]], top_n: int = 12) -> dict[
         ]
 
         sorted_samples = sorted(items, key=lambda x: x["rank"])[:3]
+        topic_over_10k = sum(1 for x in items if x["hot"] >= 10000.0)
+        topic_head_ratio = _compute_head_ratio([x["hot"] for x in items])
+        risk_text = (
+            f"头部集中度高达 {topic_head_ratio}x（#1 与后排差距悬殊），赢家通吃明显，中后排需强差异化突围。"
+            if (topic_head_ratio is not None and topic_head_ratio >= 5.0)
+            else "注意避免同质化开篇，前 3 章需快速立住核心卖点。"
+        )
         scored.append({
             "topic": topic,
             "stage": stage,
@@ -120,17 +196,21 @@ def mine_novel_topic_gaps(books: list[dict[str, Any]], top_n: int = 12) -> dict[
             "crowding_score": crowding_score,
             "gap_score": gap_score,
             "book_count": count,
+            "over_10k_count": topic_over_10k,
+            "head_ratio": topic_head_ratio,
             "best_rank": best_rank,
             "avg_rank": round(avg_rank, 1),
             "trend": trend,
             "samples": [s["title"] for s in sorted_samples if s["title"]],
             "opportunity": (
-                f"均值排名第 {round(avg_rank, 1)} 位、在榜 {count} 本，"
+                f"均值排名第 {round(avg_rank, 1)} 位、在榜 {count} 本"
+                + (f"（破万 {topic_over_10k} 本）" if topic_over_10k > 0 else "")
+                + "，"
                 + ("竞争尚不拥挤，适合切入差异化新书。" if stage == "蓝海起势"
                    else "头部扎堆竞争激烈，需强反套路微创新。" if stage == "红海拥挤"
                    else "受众稳定，适合结合复合标签提升辨识度。")
             ),
-            "risk": "注意避免同质化开篇，前 3 章需快速立住核心卖点。",
+            "risk": risk_text,
         })
 
     scored.sort(key=lambda x: (-x["gap_score"], -x["heat_score"], x["avg_rank"]))
@@ -139,6 +219,7 @@ def mine_novel_topic_gaps(books: list[dict[str, Any]], top_n: int = 12) -> dict[
     return {
         "mode": "novel",
         "total_books": total_books,
+        "board_kpi": board_kpi,
         "topics": top_items,
         "summary": f"已聚类 {len(buckets)} 个题材，识别出 {blue_count} 个「蓝海起势」高潜力差额方向。",
     }

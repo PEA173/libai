@@ -254,6 +254,8 @@ ASSISTANT_WRITE_TOOL_NAMES = [
     "plugin_disable",
     "plugin_uninstall",
     "plugin_translate",
+    # Agent 自武装开源 Skill：用户给 GitHub 链接/截图说「我要这个能力」，经确认门拉取并安装到本地自定义技能库
+    "skill_install_github",
     # P0-5：dsh Cordis 插件工具（SYSTEM；danger-full-access 下自动执行）
 ]
 

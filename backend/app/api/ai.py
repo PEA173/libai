@@ -9902,27 +9902,42 @@ async def delete_model_provider(provider_id: str):
 
     config = load_model_config()
 
-    def _matches_provider_entry(entry: dict) -> bool:
-        eid = str(entry.get("id") or "").strip()
-        ename = str(entry.get("name") or "").strip()
-        return (
-            eid == target_pid
-            or eid.lower() == target_pid_lower
-            or (ename != "" and ename.lower() == target_pid_lower)
-        )
-
-    # 1. 查找待删除的提供商条目（兼容大小写与名称回退，避免如 DeepSeek vs deepseek 漏删）
+    # 1. 查找待删除的提供商条目：优先精确 ID（含大小写兼容），仅查无 ID 时才回退按名称匹配；若同名命中多家则拒绝误删
     existing_providers = _provider_store.provider_list(config)
-    matched_providers = [p for p in existing_providers if isinstance(p, dict) and _matches_provider_entry(p)]
+    id_matched = [
+        p for p in existing_providers
+        if isinstance(p, dict) and str(p.get("id") or "").strip().lower() == target_pid_lower
+    ]
+    if id_matched:
+        matched_providers = id_matched
+    else:
+        name_matched = [
+            p for p in existing_providers
+            if isinstance(p, dict) and str(p.get("name") or "").strip().lower() == target_pid_lower
+        ]
+        if len(name_matched) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="存在多个同名提供商，请使用精确提供商标识删除",
+            )
+        matched_providers = name_matched
+
     target_provider = matched_providers[0] if matched_providers else None
     matched_ids_lower = {target_pid_lower}
     for p in matched_providers:
         pid_val = str(p.get("id") or "").strip().lower()
         if pid_val:
             matched_ids_lower.add(pid_val)
-        pname_val = str(p.get("name") or "").strip().lower()
-        if pname_val:
-            matched_ids_lower.add(pname_val)
+
+    def _is_target_provider_entry(entry: dict) -> bool:
+        eid = str(entry.get("id") or "").strip().lower()
+        if eid and eid in matched_ids_lower:
+            return True
+        if not id_matched and target_provider is not None:
+            ename = str(entry.get("name") or "").strip().lower()
+            if ename and ename == target_pid_lower:
+                return True
+        return False
 
     # 2. 找到属于该 provider 的所有模型条目
     original_models = config.get("models", [])
@@ -9946,13 +9961,13 @@ async def delete_model_provider(provider_id: str):
     if isinstance(raw_providers, list):
         config[_provider_store.PROVIDERS_KEY] = [
             p for p in raw_providers
-            if isinstance(p, dict) and not _matches_provider_entry(p)
+            if isinstance(p, dict) and not _is_target_provider_entry(p)
         ]
     elif isinstance(raw_providers, dict):
         config[_provider_store.PROVIDERS_KEY] = {
             k: v for k, v in raw_providers.items()
             if str(k).strip().lower() not in matched_ids_lower
-            and not (isinstance(v, dict) and _matches_provider_entry(v))
+            and not (isinstance(v, dict) and _is_target_provider_entry(v))
         }
 
     # 4. 从 models 列表中剔除属于该提供商的模型

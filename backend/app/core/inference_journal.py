@@ -193,8 +193,11 @@ async def log_inference(
     if not _ENABLED:
         return
     try:
+        from app.core.workbench_contract import _redact_value
         msgs, msg_truncated = _serialize_messages(messages)
-        resp, resp_truncated = _truncate(response or "")
+        msgs = _redact_value(msgs)
+        resp, resp_truncated = _truncate(str(_redact_value(response or "")))
+        error = str(_redact_value(error or ""))
         # 工具 schema 只记「名字 + 描述 + 参数名」，避免日志被超长 JSON Schema 灌爆
         tool_digest = []
         for tool in (tools or []):
