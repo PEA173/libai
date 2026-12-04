@@ -76,18 +76,18 @@ ACCESS_MODES: Tuple[str, ...] = ACCESS_MODE_ORDER
 ACCESS_MODE_RANK: Dict[str, int] = {m: i for i, m in enumerate(ACCESS_MODE_ORDER)}
 
 ACCESS_MODE_LABELS: Dict[str, str] = {
-    ACCESS_MODE_READ_ONLY: "仅可查看",
-    ACCESS_MODE_WORKSPACE_WRITE: "工作区内修改",
+    ACCESS_MODE_READ_ONLY: "只看不改",
+    ACCESS_MODE_WORKSPACE_WRITE: "先问我",
     ACCESS_MODE_AUTO: "自动执行",
-    ACCESS_MODE_FULL: "完全权限",
+    ACCESS_MODE_FULL: "直接干",
 }
 
-# 四档各一句人话（中性、无内部术语；前端 plainCopy.PERMISSION_TIER_DESCRIPTIONS 与此逐字一致）
+# 各档一句人话（中性、无内部术语；前端 plainCopy.PERMISSION_TIER_DESCRIPTIONS 与此逐字一致）
 ACCESS_MODE_DESCRIPTIONS: Dict[str, str] = {
-    ACCESS_MODE_READ_ONLY: "只能查看与检索，不改动任何内容",
-    ACCESS_MODE_WORKSPACE_WRITE: "可以改项目内容，每次改动前先问你；项目外只读",
+    ACCESS_MODE_READ_ONLY: "只查看与检索，不改动任何文件或设定",
+    ACCESS_MODE_WORKSPACE_WRITE: "写文件、跑命令或联网前先向你确认，同意后再执行",
     ACCESS_MODE_AUTO: "项目内改动直接执行，每次都有记录；项目外只读",
-    ACCESS_MODE_FULL: "项目内外都能改，执行前会再次确认",
+    ACCESS_MODE_FULL: "能力全开自动执行；危险与系统级操作由安全保护层拦截并确认",
 }
 
 # 旧值 → 四档（旧三档 ai_write_permission：read_only / confirm / auto）
@@ -356,7 +356,7 @@ def resolve_stored_access_mode(
         if stored_mode:
             candidates.append(stored_mode)
     if not candidates:
-        return ACCESS_MODE_WORKSPACE_WRITE
+        return ACCESS_MODE_FULL
     return min(candidates, key=lambda m: ACCESS_MODE_RANK[m])
 
 

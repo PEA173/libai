@@ -65,6 +65,38 @@ class Settings(BaseSettings):
         if not self.CELERY_RESULT_BACKEND:
             self.CELERY_RESULT_BACKEND = f"{base}/1"
 
+        # 安全边界：只要实际有效绑定地址是 0.0.0.0 / ::（含 HOST / LIZUI_HOST），默认强制开启鉴权，
+        # 并持久化 AUTH_SECRET_KEY 供本机前端回环引导，防止重启失效或局域网裸奔。
+        effective_host = (os.getenv("LIZUI_HOST") or self.HOST or "127.0.0.1").strip()
+        auth_env = os.getenv("AUTH_ENABLED")
+        if effective_host in ("0.0.0.0", "::"):
+            if auth_env is None or auth_env.strip().lower() not in ("0", "false", "no"):
+                self.AUTH_ENABLED = True
+            else:
+                import logging
+                logging.getLogger(__name__).warning("[Security] 已显式禁用 AUTH_ENABLED 且绑定 %s，局域网设备可直接访问！", effective_host)
+
+        if self.AUTH_ENABLED and not self.AUTH_SECRET_KEY:
+            import secrets
+            key_file = Path(__file__).resolve().parents[2] / "data" / ".auth_secret_key"
+            try:
+                if key_file.is_file():
+                    loaded = key_file.read_text(encoding="utf-8").strip()
+                    if len(loaded) >= 20:
+                        self.AUTH_SECRET_KEY = loaded
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).debug("[PipelineConfig] 读取持久化鉴权密钥跳过: %s", exc)
+            if not self.AUTH_SECRET_KEY:
+                self.AUTH_SECRET_KEY = secrets.token_urlsafe(32)
+                try:
+                    key_file.parent.mkdir(parents=True, exist_ok=True)
+                    key_file.write_text(self.AUTH_SECRET_KEY, encoding="utf-8")
+                    os.chmod(key_file, 0o600)
+                except Exception as exc:
+                    import logging
+                    logging.getLogger(__name__).debug("[PipelineConfig] 持久化鉴权密钥跳过: %s", exc)
+
     # 文件存储
     UPLOAD_DIR: str = "./data/uploads"
     MAX_FILE_SIZE: int = 100 * 1024 * 1024  # 100MB
@@ -107,7 +139,7 @@ class Settings(BaseSettings):
     # 安全配置
     AUTH_ENABLED: bool = False
     AUTH_SECRET_KEY: str = ""
-    AUTH_SKIP_PATHS: list = ["/health", "/api/health", "/api/health/vram-status", "/docs", "/redoc", "/openapi.json", "/ws/notifications"]
+    AUTH_SKIP_PATHS: list = ["/health", "/api/health", "/api/health/vram-status", "/api/auth/local-bootstrap", "/docs", "/redoc", "/openapi.json", "/ws/notifications"]
 
     # 加密密钥（用于 API Key 加密存储）
     SECRET_KEY: str = ""

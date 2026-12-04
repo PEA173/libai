@@ -67,15 +67,8 @@ export interface CustomSlashCommand {
   prompt: string;
 }
 
-export const DEFAULT_CUSTOM_SLASH_COMMANDS: CustomSlashCommand[] = [
-  { key: 'plan', label: '自主规划', desc: '进入结构化自主任务规划模式，将长目标拆解为可执行里程碑并一键运行', prompt: '/plan ' },
-  { key: 'continue', label: '正文续写', desc: '基于前文逻辑，自动续写下一段爽点剧情', prompt: '请基于以下前文，续写一段节奏紧凑、符合人物语气、逻辑严密的网文剧情（全流程必须100%使用简体中文，内部思考与输出严禁使用英文，禁止输出自检清单）：\n\n' },
-  { key: 'polish', label: '文笔润色', desc: '提升修辞感，增强画笔感与行文节奏，去除平铺直叙', prompt: '请帮我润色以下段落，要求保留核心情节，提升文笔修辞、画笔感与行文节奏，去除机械感平铺直叙（全流程必须100%使用简体中文，严禁使用英文思考或输出）：\n\n' },
-  { key: 'humanize', label: '去AI味', desc: '进行 24 类痕迹审计，改写注水废话，让行文更像人类手书', prompt: '请对以下文本执行去AI腔净化，去除常见的机械化痕迹、过度空套的修辞与词汇（必须100%使用简体中文输出）：\n\n' },
-  { key: 'outline', label: '黄金三章大纲', desc: '梳理大纲，按情绪曲线和爽点重新编排节奏', prompt: '请帮我梳理以下剧情梗概，并按照网文「黄金三章」及情绪爽点律进行剧情大纲重排（全流程必须100%使用简体中文）：\n\n' },
-  { key: 'character', label: '高质量人设卡', desc: '根据输入快速构建 3D 饱满人设、动机和身世背景', prompt: '请根据以下输入，为我生成一个包含人物性格、核心动机、身世背景和特殊金手指的高质量立体人设卡（全流程必须100%使用简体中文）：\n\n' },
-  { key: 'audit', label: '33维剧情质检', desc: '审计逻辑漏洞、战斗力崩溃、憋屈毒点和时间线', prompt: '请对以下剧情段落执行 33 维质量审计，指出其是否存在逻辑冲突、憋屈毒点、战斗力崩溃或拖沓水文（全流程必须100%使用简体中文分析回复）：\n\n' },
-];
+/** 默认不预置写作指令：创作需求直接自然语言交给 Agent，用户可按需保存自己的复用模板 */
+export const DEFAULT_CUSTOM_SLASH_COMMANDS: CustomSlashCommand[] = [];
 
 export interface ModelConfig {
   id: string;
@@ -1093,10 +1086,9 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: SETTINGS_STORAGE_KEY,
-      // P0-A：version 升级触发 migrate，一次性清除历史持久化中残留的 models[].apiKey 明文与
-      // apiKeys[].key 明文/增量标记，使 zustand 以清洗后的数据重写 localStorage。
-      version: 3,
-      migrate: (persistedState: unknown) => {
+      // P0-A + v4：清洗历史持久化明文 apiKey，并移除已下线的 7 条旧默认写作指令
+      version: 4,
+      migrate: (persistedState: unknown, version: number) => {
         if (!persistedState || typeof persistedState !== 'object') return persistedState;
         const stateObj = persistedState as Record<string, unknown>;
         const stripKeyDeep = (models: unknown): unknown => {
@@ -1121,9 +1113,17 @@ export const useSettingsStore = create<SettingsState>()(
             return m;
           });
         };
+        let nextCustomCmds = stateObj.customSlashCommands;
+        if (version < 4 && Array.isArray(nextCustomCmds)) {
+          const legacyKeys = new Set(['plan', 'continue', 'polish', 'humanize', 'outline', 'character', 'audit']);
+          nextCustomCmds = nextCustomCmds.filter(
+            (c: unknown) => !(c && typeof c === 'object' && legacyKeys.has(String((c as Record<string, unknown>).key || ''))),
+          );
+        }
         return {
           ...stateObj,
           models: stripKeyDeep(stateObj.models),
+          customSlashCommands: nextCustomCmds,
         };
       },
       partialize: (state: SettingsState) => {

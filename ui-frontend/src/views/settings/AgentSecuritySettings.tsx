@@ -566,17 +566,16 @@ export const AgentSecuritySettings: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* 权限档只读回显（T-346）：切换它的控件全软件只有对话面板顶部那一颗，
-          这里不再挂第二个开关 —— 同一件事不允许有两个入口。 */}
+      {/* 执行方式与只读保护（新方案一）：顶栏切「直接干 / 先问我」，这里可开启「只看不改」 */}
       <Card
         size="small"
         title={
           <Space>
             <LockOutlined style={{ color: 'var(--ds-accent)' }} />
-            <span>AI 权限</span>
+            <span>AI 执行方式</span>
             <Tag
               data-testid="permission-level-readonly"
-              color={policy.accessMode === 'full' ? 'warning' : 'processing'}
+              color={policy.accessMode === 'read_only' ? 'default' : policy.accessMode === 'full' ? 'success' : 'processing'}
             >
               {PERMISSION_SETTINGS_CURRENT}{permissionTierLabel(policy.accessMode)}
             </Tag>
@@ -585,9 +584,48 @@ export const AgentSecuritySettings: React.FC = () => {
         loading={loadingPolicy && !tierMeta}
         style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}
       >
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {PERMISSION_SETTINGS_READONLY}
-        </Text>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {PERMISSION_SETTINGS_READONLY}
+          </Text>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4, borderTop: '1px solid var(--ds-border)' }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 500 }}>只看不改（只读防误改）</div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                开启后 AI 只能查看与检索，不改动任何文件或设定；关闭后恢复开启前的执行方式。
+              </Text>
+            </div>
+            <Switch
+              data-testid="permission-readonly-switch"
+              checked={policy.accessMode === 'read_only'}
+              onChange={async (checked) => {
+                const prevKey = 'libai_prev_non_readonly_mode';
+                if (checked && policy.accessMode !== 'read_only') {
+                  try { localStorage.setItem(prevKey, policy.accessMode); } catch { /* ignore storage error */ }
+                }
+                let restoredMode: 'full' | 'workspace_write' | 'auto' = 'full';
+                if (!checked) {
+                  try {
+                    const saved = localStorage.getItem(prevKey);
+                    if (saved === 'workspace_write' || saved === 'auto' || saved === 'full') {
+                      restoredMode = saved;
+                    }
+                  } catch { /* ignore storage error */ }
+                }
+                const nextMode = checked ? 'read_only' : restoredMode;
+                try {
+                  await client.post('/settings/ai-write-permission', { mode: nextMode });
+                  setPolicy((prev) => ({ ...prev, accessMode: nextMode }));
+                  window.dispatchEvent(new CustomEvent('agent-permission-changed', { detail: { mode: nextMode } }));
+                  message.success(checked ? '已开启只看不改模式' : `已恢复「${permissionTierLabel(nextMode)}」模式`);
+                } catch (err) {
+                  console.error('[AgentSecuritySettings] 切换只读模式失败:', err);
+                  message.error('切换失败，请稍后再试');
+                }
+              }}
+            />
+          </div>
+        </div>
       </Card>
 
       {/* 工作区目录（T-346）：独立设置项，任何权限档下都在。

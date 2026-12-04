@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { message as antdMessage, Modal } from 'antd';
+import { Dropdown, message as antdMessage, Modal } from 'antd';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { rankCustomSlashCommands, rankSlashCommands } from '@/utils/commandRanking';
 import { AssistantShell } from './ai/AssistantShell';
@@ -59,13 +59,10 @@ import {
 } from './ai/sessionTitle';
 import { useAutoSummaryTitle } from './ai/useAutoSummaryTitle';
 import { AssistantHeaderTools } from './ai/AssistantHeaderTools';
-// T-458：复制只有一份实现（纯函数取原文 + 诚实回退），统计只有一份口径
+// T-458：复制只有一份实现（纯函数取原文 + 诚实回退）
 import { copyTextOf, copyConversationText, writeClipboardText } from './ai/messageClipboard';
-import { sessionUsageStats } from './ai/sessionUsageStats';
-import { SessionUsageStatsCard } from './ai/SessionUsageStatsCard';
 // T-364：「联网」是三面板共用的输入卡底行控件（不再挂顶部工具区，也不再各写一份）
 import { ComposerWebSearchToggle, useWebSearchMode, webSearchPayload } from './ai/ComposerWebSearchToggle';
-import { ComposerLeaderModeToggle } from './ai/ComposerLeaderModeToggle';
 // P1-7：「规则」开关与联网同一颗家族（三面板共用一份 store，弹层显示本轮注入的规则全文）
 import {
   ComposerAuthorRulesToggle,
@@ -96,7 +93,6 @@ import {
   AI_PANEL_GROUP,
   AI_PANEL_GROUP_HINT,
   AI_MSG_EDIT_EMPTY,
-  MESSAGE_QUEUE_ADDED,
   COPY_MSG_DONE,
   COPY_MSG_FAILED,
   COPY_ALL_EMPTY,
@@ -199,7 +195,7 @@ export {
 
 import { getCSS } from './GlobalAIAssistant.css';
 import {
-  type PermissionRequest, type Message, type ChatSession,
+  type Message, type ChatSession,
   type MessageActionCard, type TargetNovelItem,
   type SelectionAction, type PageRecommendation,
   type ToolProgressEvent, mergeToolProgress,
@@ -214,12 +210,9 @@ import {
 } from './GlobalAIAssistant.types';
 import { getActiveBrowserPage } from './browser/browserEvents';
 import { openSkillPanel } from './skill/skillPanelEvents';
-import {
-  PERMISSION_COLORS,
-} from './GlobalAIAssistant.components';
 import { AgentPlanModePanel, type PlanStepItem } from './ai/AgentPlanModePanel';
 import { type ArtifactDeliverable } from './ai/AgentArtifactCanvasDrawer';
-import { usePresentedArtifacts } from './ai/presentedArtifacts';
+import { usePresentedArtifacts, presentedFilesFrom } from './ai/presentedArtifacts';
 import { resolveUnverifiedClaims } from './ai/unverifiedClaimBadge';
 import { useTraceStore } from '../stores/useTraceStore';
 import { useViewportWidth } from '../hooks/useViewportWidth';
@@ -370,8 +363,6 @@ const AIAssistant: React.FC = () => {
   /* T-364：联网三态（自判 / 强制 / 关）不再存本面板 state —— 三处面板共用一个存储键、
      一份模块级真值（components/ai/ComposerWebSearchToggle.tsx），切换即刻三处同值。 */
   const [webSearchMode, setWebSearchMode] = useWebSearchMode();
-  // 会话级指挥模式开关：严格按 sessionId 隔离、默认关闭，绝不全局常开浪费 Token
-  const [leaderModeBySession, setLeaderModeBySession] = useState<Record<string, boolean>>({});
 
   /* P1-7：作者规则两态（开/关）—— 三处共用一个存储键、一份模块级真值（同联网口径）。 */
   const [authorRulesMode, setAuthorRulesMode] = useAuthorRulesMode();
@@ -386,8 +377,6 @@ const AIAssistant: React.FC = () => {
   const editingMsgId = editingMessage?.id ?? null;
 
   const [showStyleMenu, setShowStyleMenu] = useState(false);
-  // V16.0 权限确认弹窗状态
-  const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
   // Agent 操作确认弹窗显示状态
   const [actionModalOpen, setActionModalOpen] = useState(false);
 
@@ -407,9 +396,6 @@ const AIAssistant: React.FC = () => {
   const [planSteps, setPlanSteps] = useState<PlanStepItem[]>([]);
   const [isPlanExecuting, setIsPlanExecuting] = useState(false);
   const [planTaskId, setPlanTaskId] = useState<string>('');
-
-  // T-458：本会话用量弹层（头部「统计」）
-  const [sessionStatsOpen, setSessionStatsOpen] = useState(false);
 
   // 成果物画布 (Artifact Canvas) 状态，真实动态，初始从 localStorage 或空列表加载
   const [artifactCanvasOpen, setArtifactCanvasOpen] = useState(false);
@@ -2361,7 +2347,6 @@ ${JSON.stringify(topBooks, null, 2)}
       enqueueMessage(content);
       // 入队后清空输入框（否则排队的那句一直留在框里，用户以为没发出去）
       setState((s) => ({ ...s, inputText: '' }));
-      antdMessage.success(MESSAGE_QUEUE_ADDED);
       return;
     }
     // 这一轮真的要开始了：解除「已停止」的暂停，队列在本轮回复结束后继续 FIFO 往下发
@@ -2618,7 +2603,6 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
-        ...(leaderModeBySession[state.currentSessionId || '__default__'] ? { leaderMode: true } : {}),
       };
 
       // ===== 多模态路由：根据检测到的模式分发到不同端点 =====
@@ -2868,7 +2852,28 @@ ${JSON.stringify(topBooks, null, 2)}
                 ),
               }));
             },
-            onPresented: onPresentedArtifacts,
+            onPresented: (frame: unknown) => {
+              onPresentedArtifacts(frame);
+              const files = presentedFilesFrom(frame);
+              if (files.length > 0) {
+                setState((s) => ({
+                  ...s,
+                  messages: s.messages.map((m) => {
+                    if (m.id !== assistantMsg.id) return m;
+                    const existing = m.deliverables || [];
+                    const seen = new Set(existing.map((e) => e.path.toLowerCase()));
+                    const next = [...existing];
+                    for (const f of files) {
+                      if (!seen.has(f.path.toLowerCase())) {
+                        seen.add(f.path.toLowerCase());
+                        next.push({ path: f.path, description: f.description });
+                      }
+                    }
+                    return { ...m, deliverables: next };
+                  }),
+                }));
+              }
+            },
             // P0-7：内核 todo/goal/schedule 的真实状态投影（三个流式入口共用）
             onTodo: onTodoEvent,
             onGoal: onGoalEvent,
@@ -3895,7 +3900,6 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
-        ...(leaderModeBySession[state.currentSessionId || '__default__'] ? { leaderMode: true } : {}),
       };
 
       // 多模态路由：从用户消息检测意图
@@ -4154,7 +4158,6 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
-        ...(leaderModeBySession[state.currentSessionId || '__default__'] ? { leaderMode: true } : {}),
       };
 
       // 使用 aiChatStream 进行真正的流式传输
@@ -5215,24 +5218,80 @@ ${JSON.stringify(topBooks, null, 2)}
 
     switch (commandName) {
       case 'help': {
-        const helpText = SLASH_COMMANDS.map((c) => `• /${c.name} - ${c.description}`).join('\n');
-        const msg: Message = {
+        const helpText = SLASH_COMMANDS.map((c) => `• /${c.name} — ${c.description}`).join('\n');
+        Modal.info({
+          title: '可用控制指令',
+          width: 420,
+          okText: '知道了',
+          content: (
+            <div style={{ fontSize: 12.5, lineHeight: 1.9, whiteSpace: 'pre-line', marginTop: 8 }}>
+              {helpText}
+              {'\n\n日常写作、润色、查设定等需求直接自然语言告诉 AI 即可。'}
+            </div>
+          ),
+        });
+        break;
+      }
+      case 'new':
+      case 'clear': {
+        clearMessages();
+        break;
+      }
+      case 'stop': {
+        if (state.isStreaming) {
+          handleStopClick();
+          antdMessage.info('已停止当前生成');
+        } else {
+          antdMessage.info('当前没有正在进行的回复');
+        }
+        break;
+      }
+      case 'compact': {
+        if (state.messages.length <= 4) {
+          antdMessage.info('当前对话较短，暂无需清理历史上下文');
+          break;
+        }
+        const recent = state.messages.slice(-4);
+        const archivedCount = state.messages.length - recent.length;
+        const summaryNote: Message = {
           id: uuidv4(),
           role: 'assistant',
-          content: `## 🤖 可用命令\n\n${helpText}\n\n💡 也可以直接输入问题，我会尽力帮助您！`,
+          content: `（已清理前 ${archivedCount} 条较早历史，保留最近 4 条上下文继续对话）`,
           timestamp: new Date().toISOString(),
           status: 'done',
         };
-        setState((s) => ({ ...s, messages: [...s.messages, msg] }));
+        setState((s) => ({ ...s, messages: [summaryNote, ...recent] }));
+        antdMessage.success(`已清理前 ${archivedCount} 条较早历史`);
+        break;
+      }
+      case 'export': {
+        const exportBtn = document.querySelector<HTMLButtonElement>('[data-testid="conversation-export-trigger"], button[aria-label*="导出"]');
+        if (exportBtn) {
+          exportBtn.click();
+        } else {
+          antdMessage.info('请点击顶部「导出对话」按钮导出当前记录');
+        }
+        break;
+      }
+      case 'copy': {
+        void handleCopyConversation();
+        break;
+      }
+      case 'canvas': {
+        setArtifactCanvasOpen((v) => !v);
+        break;
+      }
+      case 'search': {
+        setShowSearchBar(true);
+        setTimeout(() => searchInputRef.current?.focus(), 50);
         break;
       }
       case 'plan': {
-        setIsPlanMode(true);
-        const editorContent = getSelectedOrEditorContent();
-        const defaultGoal = editorContent
-          ? `分析并优化当前内容：${editorContent.slice(0, 40)}...`
-          : '制定当前作品创作或技术开发执行方案';
-        handleRegeneratePlan(defaultGoal);
+        setIsPlanMode((v) => {
+          const next = !v;
+          antdMessage.info(next ? '已开启任务规划模式' : '已关闭任务规划模式');
+          return next;
+        });
         break;
       }
       case 'summarize': {
@@ -5362,43 +5421,7 @@ ${JSON.stringify(topBooks, null, 2)}
         break;
       }
       case 'memory': {
-        // P3 记忆可见性：作者有权随时查看 AI 记住了什么（只读）
-        (async () => {
-          const pushMsg = (content: string) => setState((s) => ({
-            ...s,
-            messages: [...s.messages, {
-              id: uuidv4(), role: 'assistant' as const, content,
-              timestamp: new Date().toISOString(), status: 'done' as const,
-            }],
-          }));
-          try {
-            const [statsRes, listRes] = await Promise.all([
-              memoryApi.stats(), memoryApi.list(20),
-            ]);
-            const stats = statsRes?.data || {};
-            const items: any[] = Array.isArray(listRes?.data) ? listRes.data : [];
-            if (items.length === 0) {
-              pushMsg('## 🧠 跨会话记忆\n\n目前还没有记住任何内容。\n\n💡 与 AI 的每轮对话会按重要性自动沉淀：重复出现的设定、决策与纠错会被优先记住，寒暄不记。');
-              return;
-            }
-            const rows = items.map((m) => {
-              const ts = Number(m?.timestamp);
-              const t = ts > 0 ? new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-              const who = m?.role === 'user' ? '作者' : 'AI';
-              const text = String(m?.content || '').slice(0, 80);
-              return `| ${t} | ${who} | ${text} |`;
-            }).join('\n');
-            pushMsg(
-              `## 🧠 跨会话记忆\n\n` +
-              `- 记忆条数：**${stats.total_episodes ?? items.length}**\n` +
-              `- 覆盖会话：**${stats.total_sessions ?? '-'}**\n` +
-              `- 平均重要性：**${stats.avg_importance ?? '-'}**\n\n` +
-              `| 时间 | 来源 | 内容（截断 80 字） |\n|---|---|---|\n${rows}\n\n` +
-              `💡 输入 /memory-clear 可清空全部记忆。`);
-          } catch (e: any) {
-            pushMsg(`## 🧠 跨会话记忆\n\n❌ 读取失败：${e?.message || '后端不可达'}。你的正文与对话不受影响。`);
-          }
-        })();
+        handleOpenMemory();
         break;
       }
       case 'memory-clear': {
@@ -6306,46 +6329,72 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
             />
           </>
         }
-        /* ===== 头部工具：共享目录（T-329）=====
-            原来这里是四颗手写图标：任务规划 / 成果画布 / 新对话 / 清空对话。
-            其中「新对话」画的是铅笔、「清空对话」画的是垃圾桶，点下去却是同一个动作
-            （clearMessages = 把当前对话归档再另起一条）—— 图标与功能对不上，同一个动作
-            还给了两个名字。现在只剩目录里那一份：技能按钮带状态、新对话带文字标签和二次确认，
-            重复的删掉，工具区不再自己发明图标。 */
+        /* ===== 头部工具：大瘦身（仅留高频：记忆 / 搜索 / 导出 / ⋯ 更多 / + 新对话；已删除会话统计）===== */
         headerActions={
-          <AssistantHeaderTools
-            testId="global-header-tools"
-            /* T-458：用户点名的三件事（复制全部 / 统计 / 刷新）补齐成真按钮；
-               计划模式、成果画布、新对话保持原样（不删已在用的入口）。 */
-            tools={['plan', 'artifacts', 'copyAll', 'stats', 'refresh', 'newChat']}
-            handlers={{
-              plan: () => setIsPlanMode((v) => !v),
-              artifacts: () => setArtifactCanvasOpen((v) => !v),
-              copyAll: () => { void handleCopyConversation(); },
-              stats: () => setSessionStatsOpen((v) => !v),
-              refresh: () => { void handleRefreshSession(); },
-              newChat: clearMessages,
-            }}
-            state={{
-              plan: { active: isPlanMode },
-              artifacts: { active: artifactCanvasOpen },
-              stats: { active: sessionStatsOpen },
-              refresh: { disabled: state.isStreaming },
-              newChat: { disabled: state.isStreaming },
-            }}
-            wrap={{
-              stats: (button) => (
-                <div style={{ position: 'relative', display: 'inline-flex' }}>
-                  {button}
-                  <SessionUsageStatsCard
-                    stats={sessionUsageStats(state.messages)}
-                    open={sessionStatsOpen}
-                    onClose={() => setSessionStatsOpen(false)}
-                  />
-                </div>
-              ),
-            }}
-          />
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Dropdown
+              trigger={['click']}
+              placement="bottomRight"
+              menu={{
+                items: [
+                  {
+                    key: 'plan',
+                    label: isPlanMode ? '关闭任务规划模式' : '开启任务规划模式',
+                    onClick: () => setIsPlanMode((v) => !v),
+                  },
+                  {
+                    key: 'artifacts',
+                    label: artifactCanvasOpen ? '收起成果画布' : '打开成果画布',
+                    onClick: () => setArtifactCanvasOpen((v) => !v),
+                  },
+                  {
+                    key: 'copyAll',
+                    label: '复制对话全文',
+                    onClick: () => { void handleCopyConversation(); },
+                  },
+                  {
+                    key: 'refresh',
+                    label: '刷新当前会话',
+                    disabled: state.isStreaming,
+                    onClick: () => { void handleRefreshSession(); },
+                  },
+                ],
+              }}
+            >
+              <button
+                type="button"
+                data-testid="global-header-more"
+                aria-label="更多操作"
+                title="更多操作（计划模式 / 成果画布 / 复制全文 / 刷新）"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 26,
+                  height: 26,
+                  borderRadius: 6,
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--ds-text-secondary)',
+                  cursor: 'pointer',
+                  fontSize: 15,
+                  lineHeight: 1,
+                }}
+              >
+                ⋯
+              </button>
+            </Dropdown>
+            <AssistantHeaderTools
+              testId="global-header-tools"
+              tools={['newChat']}
+              handlers={{
+                newChat: clearMessages,
+              }}
+              state={{
+                newChat: { disabled: state.isStreaming },
+              }}
+            />
+          </div>
         }
 
         /* ===== 工具区（T-329 ②）：主操作带文案，其余收进「更多」=====
@@ -6853,7 +6902,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                 onInterrupt={interruptFromComposer}
                 onStop={handleStopClick}
                 busy={state.isStreaming}
-                placeholder="发消息，输入 @ 添加标签页或提及专家，/ 唤起指令..."
+                placeholder="直接说出你的需求，输入 @ 添加标签页或提及专家..."
                 isDark={isDark}
                 modelId={currentModelId || undefined}
                 onModelChange={handleChatModelChange}
@@ -6872,14 +6921,6 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                       onChange={setAuthorRulesMode}
                       disabled={state.isStreaming}
                       novelId={currentNovel?.id}
-                    />
-                    <ComposerLeaderModeToggle
-                      enabled={Boolean(leaderModeBySession[state.currentSessionId || '__default__'])}
-                      onChange={(next) => {
-                        const key = state.currentSessionId || '__default__';
-                        setLeaderModeBySession((prev) => ({ ...prev, [key]: next }));
-                      }}
-                      disabled={state.isStreaming}
                     />
                   </>
                 }
@@ -7440,71 +7481,6 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
               </div>
             ))}
           </div>
-        )}
-
-        {/* V16.0: 权限确认弹窗 */}
-        {pendingPermission && createPortal(
-          <div style={{
-            position: 'fixed', inset: 0, zIndex: DS_Z.topmost,
-            background: 'var(--ds-bg-scrim)', display: 'flex',
-            alignItems: 'center', justifyContent: 'center',
-          }} onClick={() => setPendingPermission(null)}>
-            <div style={{
-              background: 'var(--ds-surface)',
-              borderRadius: 12, padding: '20px 24px', maxWidth: 420, width: '90%',
-              boxShadow: 'var(--ds-shadow-lg)',
-            }} onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                <span style={{ fontSize: 20 }}>
-                  {pendingPermission.level === 'DELETE' ? '🗑️' : pendingPermission.level === 'SYSTEM' ? '⚙️' : '✏️'}
-                </span>
-                <span style={{ fontWeight: 700, fontSize: 15, color: 'var(--ds-text-primary)' }}>
-                  工具权限确认
-                </span>
-                <span style={{
-                  fontSize: 11, padding: '2px 8px', borderRadius: 4, fontWeight: 600,
-                  background: `${PERMISSION_COLORS[pendingPermission.level]}22`,
-                  color: PERMISSION_COLORS[pendingPermission.level],
-                }}>{pendingPermission.level}</span>
-              </div>
-              <div style={{ fontSize: 13, color: textSecondary, marginBottom: 12, lineHeight: 1.6 }}>
-                AI 助手请求执行工具 <strong style={{ color: 'var(--ds-text-primary)' }}>{pendingPermission.tool_name}</strong>
-                {pendingPermission.level === 'DELETE' && '，此操作不可恢复。'}
-                {pendingPermission.level === 'SYSTEM' && '，此操作涉及系统级变更。'}
-                {pendingPermission.level === 'WRITE' && '，此操作将修改创作数据。'}
-              </div>
-              <div style={{
-                background: 'var(--ds-surface-hover)',
-                borderRadius: 6, padding: '8px 12px', marginBottom: 16,
-                fontSize: 11, fontFamily: 'monospace', color: textTertiary,
-                maxHeight: 120, overflow: 'auto', wordBreak: 'break-all',
-              }}>
-                {JSON.stringify(pendingPermission.arguments, null, 2)}
-              </div>
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                <button
-                  onClick={() => setPendingPermission(null)}
-                  style={{
-                    padding: '6px 16px', borderRadius: 6, border: '1px solid var(--ds-border)',
-                    background: 'transparent', color: textSecondary, cursor: 'pointer', fontSize: 13,
-                  }}
-                >拒绝</button>
-                <button
-                  onClick={() => {
-                    // 批准：发送确认消息
-                    sendMessage(`[权限已批准] 请执行 ${pendingPermission.tool_name} 工具，参数：${JSON.stringify(pendingPermission.arguments)}`);
-                    setPendingPermission(null);
-                  }}
-                  style={{
-                    padding: '6px 16px', borderRadius: 6, border: 'none',
-                    background: PERMISSION_COLORS[pendingPermission.level],
-                    color: 'var(--ds-text-inverse)', cursor: 'pointer', fontSize: 13, fontWeight: 600,
-                  }}
-                >批准执行</button>
-              </div>
-            </div>
-          </div>,
-          document.body,
         )}
 
         {/* 斜杠命令、# 上下文选择器、@ 专家提及菜单 */}

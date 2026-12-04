@@ -192,7 +192,7 @@ async function startPackagedBackendIfNeeded() {
       LIZUI_PACKAGED: '1',
       LIZUI_PORT: String(port),
       PORT: String(port),
-      LIZUI_HOST: '0.0.0.0',
+      LIZUI_HOST: process.env.LIZUI_LAN_SHARE === '1' ? '0.0.0.0' : '127.0.0.1',
       LIZUI_OLLAMA_PORT: '11435',
       LIZUI_LLAMA_SERVER_PORT: '18080',
       LIZUI_DATA_DIR: dataDir,

@@ -19,7 +19,7 @@ def main() -> None:
     os.environ.setdefault("LZH_WEB_STATIC", "on")
 
     port = int(os.environ.get("LIZUI_PORT") or os.environ.get("PORT") or "18765")
-    host = os.environ.get("LIZUI_HOST") or "0.0.0.0"
+    host = os.environ.get("LIZUI_HOST") or "127.0.0.1"
 
     import uvicorn
     from app.main import app

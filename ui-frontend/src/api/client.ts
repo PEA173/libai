@@ -35,6 +35,19 @@ export const aiClient: AxiosInstance = axios.create({
 
 // 请求拦截器
 const requestInterceptor = (config: InternalAxiosRequestConfig) => {
+  // 支持局域网客户端通过 URL 参数/hash ?authToken=... 一次写入后自动清除
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const qTok = params.get('authToken');
+    if (qTok && qTok.trim()) {
+      localStorage.setItem('token', qTok.trim());
+      params.delete('authToken');
+      const nextUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '') + window.location.hash;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  } catch (err) {
+    console.warn('[API] 解析 URL 鉴权参数失败:', err);
+  }
   const token = localStorage.getItem('token');
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -277,6 +290,37 @@ export const errorInterceptor = async (error: AxiosError<any>, retryClient: Axio
   // 后端把重型路由放到后台线程挂载，首页与核心 API 已同步就绪。用户在这几秒内
   // 点进某个页面时，旧实现拿到 404「功能不存在」；现在后端明确回 503 warming_up，
   // 这里静默退避重试（只重试幂等 GET），路由挂上后请求自己成功，用户无感。
+  const authConfig = error.config as (InternalAxiosRequestConfig & { __authRetry?: boolean }) | undefined;
+  if ((status === 401 || status === 403) && authConfig && !authConfig.__authRetry) {
+    authConfig.__authRetry = true;
+    if (!isRemoteAccess()) {
+      try {
+        const bootResp = await axios.get('/api/auth/local-bootstrap', { timeout: 3000 });
+        const tok = String(bootResp?.data?.token || '').trim();
+        if (tok) {
+          localStorage.setItem('token', tok);
+          if (authConfig.headers) {
+            authConfig.headers.Authorization = `Bearer ${tok}`;
+          }
+          return retryClient.request(authConfig);
+        }
+      } catch (bootErr) {
+        console.warn('[API] 本机鉴权引导失败:', bootErr);
+      }
+    } else if (!localStorage.getItem('token') && typeof window.prompt === 'function') {
+      // 局域网/远程客户端：提示输入本机授权密钥并重放
+      const manual = window.prompt('请输入电脑端访问密钥（可在本机浏览器打开任意页面，从开发者工具 localStorage["token"] 或数据目录 .auth_secret_key 获取）：');
+      if (manual && manual.trim()) {
+        const tok = manual.trim();
+        localStorage.setItem('token', tok);
+        if (authConfig.headers) {
+          authConfig.headers.Authorization = `Bearer ${tok}`;
+        }
+        return retryClient.request(authConfig);
+      }
+    }
+  }
+
   const warming = status === 503 && (data as any)?.detail === 'warming_up';
   if (warming) {
     const config = error.config as

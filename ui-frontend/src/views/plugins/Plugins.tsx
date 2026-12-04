@@ -19,8 +19,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert, App, Button, Card, Dropdown, Empty, Input, Modal, Popconfirm,
-  Select, Space, Spin, Switch, Tag, Tooltip, Typography,
+  Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Typography,
 } from 'antd';
+import { PluginWorkbench } from './PluginWorkbench';
 import { Icon, type IconName } from '../../design-system/icons';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
@@ -154,6 +155,8 @@ const CommandLine: React.FC<{ text: string }> = ({ text }) => (
 // --------------------------------------------------------------------------
 
 export const PluginsSettingsSection: React.FC = () => {
+  const [sectionTab, setSectionTab] = useState<'list' | 'workbench'>('list');
+  const [workbenchMounted, setWorkbenchMounted] = useState(false);
   const navigate = useNavigate();
   const { message } = App.useApp();
   const setAssistantOpen = useGlobalAIAssistantStore((s) => s.setOpen);
@@ -547,33 +550,57 @@ export const PluginsSettingsSection: React.FC = () => {
 
   return (
     <div>
-      {/* 工具行：刷新 + 添加插件 */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginBottom: 12 }}>
-        <Tooltip title="刷新插件列表">
-          <Button size="small" type="text" onClick={() => load()} aria-label="刷新插件列表">
-            <Icon name="refresh" size={15} />
-          </Button>
-        </Tooltip>
-        <Dropdown
-          menu={{
-            items: addMenuItems,
-            onClick: ({ key }) => {
-              if (key === 'install') { setInstallDetail(null); setAddOpen(true); }
-              else if (key === 'scaffold') setScaffoldOpen(true);
-              else handleAskAgent();
-            },
+      {/* 顶部模式切换 + 工具行 */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <Segmented
+          size="small"
+          value={sectionTab}
+          onChange={(v) => {
+            const next = v as 'list' | 'workbench';
+            if (next === 'workbench') setWorkbenchMounted(true);
+            setSectionTab(next);
           }}
-          trigger={['click']}
-        >
-          <Button type="primary" size="small">
-            <Space size={4}>
-              <span style={{ fontSize: 14, lineHeight: 1 }}>+</span>
-              添加插件
-              <Icon name="chevron-down" size={12} />
-            </Space>
-          </Button>
-        </Dropdown>
+          options={[
+            { label: '已装与内置插件', value: 'list' },
+            { label: '微插件工作台', value: 'workbench' },
+          ]}
+        />
+        {sectionTab === 'list' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Tooltip title="刷新插件列表">
+              <Button size="small" type="text" onClick={() => load()} aria-label="刷新插件列表">
+                <Icon name="refresh" size={15} />
+              </Button>
+            </Tooltip>
+            <Dropdown
+              menu={{
+                items: addMenuItems,
+                onClick: ({ key }) => {
+                  if (key === 'install') { setInstallDetail(null); setAddOpen(true); }
+                  else if (key === 'scaffold') setScaffoldOpen(true);
+                  else handleAskAgent();
+                },
+              }}
+              trigger={['click']}
+            >
+              <Button type="primary" size="small">
+                <Space size={4}>
+                  <span style={{ fontSize: 14, lineHeight: 1 }}>+</span>
+                  添加插件
+                  <Icon name="chevron-down" size={12} />
+                </Space>
+              </Button>
+            </Dropdown>
+          </div>
+        )}
       </div>
+
+      {workbenchMounted && (
+        <div style={{ display: sectionTab === 'workbench' ? 'block' : 'none' }}>
+          <PluginWorkbench onInstalled={() => void load()} />
+        </div>
+      )}
+      <div style={{ display: sectionTab === 'list' ? 'block' : 'none' }}>
 
       {loading ? (
         <div style={{ padding: '48px 0', textAlign: 'center' }}>
@@ -971,6 +998,7 @@ export const PluginsSettingsSection: React.FC = () => {
           </div>
         </div>
       </Modal>
+      </div>
     </div>
   );
 };
@@ -1250,7 +1278,7 @@ export default function Plugins() {
   ]);
 
   return (
-    <div style={{ maxWidth: 980, margin: '0 auto', padding: '20px 24px 40px' }}>
+    <div style={{ maxWidth: 1320, margin: '0 auto', padding: '20px 24px 40px' }}>
       <div style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Title level={4} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>插件</Title>

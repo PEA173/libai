@@ -9,7 +9,7 @@ import {
   PERMISSION_SWITCH_FAILED,
   PERMISSION_TIER_DESCRIPTIONS,
   PERMISSION_TIER_LABELS,
-  PERMISSION_TIER_ORDER,
+  PERMISSION_PICKER_ORDER,
   PERMISSION_TITLE,
   permissionSwitched,
   normalizePermissionTier,
@@ -17,14 +17,13 @@ import {
 } from '../../design-system/copy/plainCopy';
 
 /**
- * 权限选择器（T-346）—— 全软件**唯一**的权限控件，四档：
- *   read_only       仅可查看     读可以；写 / 命令 / 网络一律拒
- *   workspace_write 工作区内修改 工作区内写与命令逐次确认；工作区外写拒
- *   auto            自动执行     工作区内写与命令免确认（每次留痕）；工作区外写拒
- *   full            完全权限     连工作区外写也放行（进档前二次确认，逐次留痕）
+ * 放手程度选择器（新方案一）—— 能力默认全开（由系统强制保护层 + 工单确认兜底），
+ * 顶栏只控制“干活前问不问”：
+ *   full            直接干   能力全开自动执行，仅危险/系统级操作由安全保护层拦截确认（默认）
+ *   workspace_write 先问我   写文件、跑命令或联网前先向你确认
  *
- * 真源只有一处：后端 settings.access_mode（agent_access_mode.judge_action 是唯一判定）。
- * 读写都走这一个端点，别处不允许再挂第二个权限开关（设置页那颗已删，见 T-346）。
+ * 「只看不改（read_only）」收进「设置 → 智能体安全与权限」作为刻意开启的只读锁；
+ * 旧用户已选 auto/read_only 时原样回显当前状态，点选顶栏可随时切回两档。
  */
 export type AgentPermissionMode = PermissionTier;
 
@@ -36,7 +35,7 @@ interface AgentPermissionPickerProps {
 const API_PATH = '/agent/write-permission';
 const SAVE_PATH = '/settings/ai-write-permission';
 
-const PERMISSION_OPTIONS = PERMISSION_TIER_ORDER.map((key) => ({
+const PERMISSION_OPTIONS = PERMISSION_PICKER_ORDER.map((key) => ({
   key,
   label: PERMISSION_TIER_LABELS[key],
   desc: PERMISSION_TIER_DESCRIPTIONS[key],
@@ -46,8 +45,8 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
   isDark: _isDark = false,
   onModeChange,
 }) => {
-  const { message: antdMessage, modal } = App.useApp();
-  const [mode, setMode] = useState<PermissionTier>('workspace_write');
+  const { message: antdMessage } = App.useApp();
+  const [mode, setMode] = useState<PermissionTier>('full');
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -172,44 +171,14 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
       setOpen(false);
       return;
     }
-    if (targetMode === 'full') {
-      // 完全权限是唯一能写到项目外的档：进档前强制二次确认
-      modal.confirm({
-        title: '⚠️ 开启完全权限',
-        okText: '我已知悉风险，开启',
-        cancelText: '取消',
-        okButtonProps: { danger: true },
-        width: 460,
-        content: (
-          <div style={{ fontSize: 12.5, lineHeight: 1.9, paddingTop: 4 }}>
-            <div>开启后，AI 将<strong>不受项目目录限制</strong>，自主执行操作：</div>
-            <ul style={{ paddingLeft: 18, margin: '6px 0' }}>
-              <li>可以改动项目目录以外的文件，误操作可能影响别处的文件</li>
-              <li>建议只在信任这次任务（如批量重构、自动化脚本）时开启</li>
-            </ul>
-            <div
-              style={{
-                padding: '6px 10px',
-                borderRadius: 6,
-                background: 'var(--ds-warning-bg)',
-                border: '1px solid var(--ds-warning-border)',
-                color: 'var(--ds-warning)',
-              }}
-            >
-              系统关键目录（Windows / Program Files 等）、凭据文件（.env、SSH 密钥等）与破坏性命令
-              <strong>仍被系统强制保护层拦截，不可通过任何权限关闭</strong>。
-            </div>
-          </div>
-        ),
-        onOk: () => { void submitMode('full'); },
-        onCancel: () => { setOpen(false); },
-      });
-      return;
-    }
     void submitMode(targetMode);
   };
 
-  const currentOption = PERMISSION_OPTIONS.find((o) => o.key === mode) || PERMISSION_OPTIONS[1];
+  const currentOption = PERMISSION_OPTIONS.find((o) => o.key === mode) || {
+    key: mode,
+    label: PERMISSION_TIER_LABELS[mode] || PERMISSION_TIER_LABELS.full,
+    desc: PERMISSION_TIER_DESCRIPTIONS[mode] || PERMISSION_TIER_DESCRIPTIONS.full,
+  };
 
   // 各档位主色：full 金黄警示 / auto 青绿 / workspace_write 默认 / read_only 灰
   const modeAccentColor = (optKey: PermissionTier): string | undefined => {

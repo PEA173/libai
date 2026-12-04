@@ -1774,16 +1774,26 @@ export function getCSS(isDark: boolean): string {
       display: flex;
       flex-direction: column;
       gap: 2px;
+      flex: 1;
+      min-width: 0;
+      margin-right: 12px;
     }
     .ai-modal-list-item-info strong {
       font-size: 13px;
       color: ${textPrimary};
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .ai-modal-list-item-info span {
       font-size: 11px;
       color: ${textSecondary};
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
     }
-    .ai-modal-list-item-actions { display: flex; gap: 6px; }
+    .ai-modal-list-item-actions { display: flex; gap: 6px; flex-shrink: 0; }
     .ai-modal-action-btn {
       padding: 4px 10px;
       border: 1px solid ${border};
@@ -1792,6 +1802,8 @@ export function getCSS(isDark: boolean): string {
       color: ${textSecondary};
       font-size: 11px;
       cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
       transition: all 0.15s;
     }
     .ai-modal-action-edit:hover { color: ${accent}; border-color: ${accent}; }

@@ -127,6 +127,10 @@ interface EditorToolbarProps {
   onOpenSnapshots?: () => void;
   // 打开正文查找与替换栏 (Ctrl+F)
   onOpenFindReplace?: () => void;
+  // 打开划段批注三改法红绿 Diff 弹窗
+  onOpenThreeWays?: () => void;
+  // 打开「人物和账」写后结算确认单
+  onOpenLedgerSettle?: () => void;
   // 打字机垂直居中模式
   typewriterMode?: boolean;
   onToggleTypewriterMode?: () => void;
@@ -171,6 +175,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     onOpenWorldTimeline,
     onOpenSnapshots,
     onOpenFindReplace,
+    onOpenThreeWays,
+    onOpenLedgerSettle,
     contextEnabled,
     setContextEnabled,
     contextCharCount,
@@ -697,6 +703,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               { key: 'bullet', label: '无序列表', icon: <ListIcon />, onClick: () => editor?.chain().focus().toggleBulletList().run() },
               { type: 'divider' },
               { key: 'find_replace', label: '查找与替换 (Ctrl+F)', icon: <SearchOutlined />, onClick: () => onOpenFindReplace?.() },
+              { key: 'three_ways', label: '划段批注 · 三改法 Diff', icon: <FormatPainterOutlined />, onClick: () => onOpenThreeWays?.() },
+              { key: 'ledger_settle', label: '人物和账 · 写后结算', icon: <FileTextOutlined />, onClick: () => onOpenLedgerSettle?.() },
               { key: 'format', label: '一键排版', icon: <FormatPainterOutlined />, onClick: () => onFormatOneClick?.() },
               { type: 'divider' },
               { key: 'export_chapter_txt', label: '导出本章 TXT', icon: <FileTextOutlined />, onClick: handleExportCurrentChapterTxt },

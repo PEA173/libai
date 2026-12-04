@@ -9,7 +9,7 @@
  *
  * 严格区分：模型窗口上限、本轮输入装配估算、服务商真实返回消耗，绝不把估算伪装成精确计费。
  */
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Progress, Tooltip, Tag, Space } from 'antd';
 import { Icon } from '../design-system/icons';
 import client from '../api/client';
@@ -257,6 +257,7 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
   // 四态：读取中 / 拿到真实上限 / 窗口没识别到 / 压根没取到。
   // T-210 缺陷①：拿不到时绝不允许画成 0%（旧实现 catch 之后 budget 仍为 null，界面永远停在"读取中"）。
   const [status, setStatus] = useState<MeterStatus>('loading');
+  const retryCountRef = useRef(0);
 
   const fetchBudget = useCallback(async () => {
     // 已在「已就绪」时不退回读取中，避免同一份数字闪一下（换模型由新荷载覆盖）
@@ -267,10 +268,12 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
       const res: any = await withTimeout(
         client.get('/context/budget', {
           params: { novel_id: novelId, chapter_id: chapterId, model_id: modelId },
+          headers: { 'X-Silent-Error': '1' },
         }),
         BUDGET_TIMEOUT_MS,
       );
       const payload = pickBudgetPayload(res);
+      retryCountRef.current = 0;
       if (payload && isWindowKnown(payload)) {
         setBudget(payload);
         setStatus('ready');
@@ -288,8 +291,22 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
   }, [novelId, chapterId, modelId]);
 
   useEffect(() => {
+    retryCountRef.current = 0;
     fetchBudget();
   }, [fetchBudget]);
+
+  // 后端冷启动预热期（前 2~5 秒）可能返回 503，自动退避重试最多 3 次，避免永久卡在「读取失败」
+  useEffect(() => {
+    if (status !== 'unreachable') return;
+    if (retryCountRef.current >= 3) return;
+    const delays = [2500, 5000, 10000];
+    const delay = delays[retryCountRef.current] ?? 10000;
+    const timer = globalThis.setTimeout(() => {
+      retryCountRef.current += 1;
+      void fetchBudget();
+    }, delay);
+    return () => globalThis.clearTimeout(timer);
+  }, [status, fetchBudget]);
 
   const actualTokens = actualUsageTokens(actualProviderUsage);
 

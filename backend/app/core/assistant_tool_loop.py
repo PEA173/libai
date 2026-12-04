@@ -528,9 +528,10 @@ def _estimate_prompt_tokens(messages: list, tools: list) -> int:
 
 # 纯寒暄 / 能力自述类轻问题快速直通正则：无需耗时 12~20s 跑 16 工具规划，直接进入流式回复
 _PURE_CHITCHAT_RE = re.compile(
-    r"^(?:你好|您好|嗨|哈喽|hello|hi|hey|早上好|下午好|晚上好|在吗|在不在|"
-    r"你是谁|你叫什么|你会做什么|你能做什么|你会干什么|你能干什么|你有什么功能|"
-    r"介绍一下你(?:自己)?|自我介绍|谢谢|感谢|多谢|好的|明白|收到|ok|测试|test)[？?！!。.~～\s]*$",
+    r"^(?:你好|您好|嗨|哈喽|hello|hi|hey|早安|晚安|早上好|下午好|晚上好|在吗|在不在|"
+    r"你是谁|你叫什么|你会做什么|你能做什么|你会干什么|你能干什么|你做什么|你干什么|"
+    r"你有什么功能|你有什么能力|介绍一下你(?:自己)?|自我介绍|怎么用|怎么使用|有什么能力|"
+    r"谢谢|感谢|多谢|好的|明白|收到|嗯|ok|测试|test|ping|help)$",
     re.IGNORECASE,
 )
 
@@ -551,7 +552,12 @@ def _should_skip_tool_loop_for_chitchat(user_message: str) -> bool:
                 text = tail
     if not text or len(text) > 40:
         return False
-    return bool(_PURE_CHITCHAT_RE.match(text))
+    # 轻量归一化：去标点、句末语气词、礼貌前缀及“都/可以/能帮我”等副词，防单字差异打穿快轨
+    norm = re.sub(r"[？?！!。.~～\s]+$", "", text)
+    norm = re.sub(r"(?:吗|呢|呀|啊|哦|喔|吧|哈)$", "", norm).strip()
+    norm = re.sub(r"^(?:请问|麻烦问下|问一下|问下|我想问|帮我看看)\s*", "", norm).strip()
+    norm_cap = re.sub(r"^(你)(?:都|可以|能够|能帮我|可以帮我|都能|都会|都可以|总能|主要)+", r"\1", norm)
+    return bool(_PURE_CHITCHAT_RE.match(norm) or _PURE_CHITCHAT_RE.match(norm_cap))
 
 
 async def run_assistant_tool_loop(
@@ -842,8 +848,74 @@ async def run_assistant_tool_loop(
         if not picked:
             return
 
-        # 动态工具裁剪（Dynamic Scoping）：小模型聚焦 6~8 个核心工具，避免注意力涣散
-        picked = filter_tools_dynamically(picked, user_message, max_tools=8 if not is_native_fc else 16)
+        # 9 面孔精简工具面（T-011 接入）：全局助手默认暴露 7 原语 + 2 元工具（domain_help 按需拉取），
+        # 避免把 16 份大 Schema 塞进首轮规划；孵化/创作显式白名单或 ASSISTANT_PRIMITIVE_TOOLS=0 时回落原裁剪路径。
+        _use_primitives = (
+            tool_names is None
+            and write_tool_names is None
+            and tier in (None, "global")
+            and (os.getenv("ASSISTANT_PRIMITIVE_TOOLS", "1") or "1").strip() != "0"
+        )
+        if _use_primitives:
+            try:
+                from app.core.tool_primitives import PRIMITIVES as _TP_PRIMITIVES, META_TOOLS as _TP_META
+                _compact_picked: List[dict] = []
+                for _pname, _pdecl in _TP_PRIMITIVES.items():
+                    if not allow_web and _pname == "novel_search":
+                        _desc = _pdecl["summary"] + "（当前已关闭联网，仅可用站内检索）"
+                    else:
+                        _desc = _pdecl["summary"]
+                    _compact_picked.append({
+                        "type": "function",
+                        "function": {
+                            "name": _pname,
+                            "description": _desc,
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "op": {"type": "string", "description": f"本原语内命令名，不确定时先调 domain_help(query='{_pname}')"},
+                                    "args": {"type": "object", "description": "命令参数对象"},
+                                },
+                                "required": ["op"],
+                            },
+                        },
+                    })
+                _compact_picked.append({
+                    "type": "function",
+                    "function": {
+                        "name": "domain_help",
+                        "description": _TP_META["domain_help"]["summary"],
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string", "description": "关键词/原语名/命令名；留空返回概览"},
+                                "limit": {"type": "integer", "description": "最多返回条数（默认 20）"},
+                            },
+                        },
+                    },
+                })
+                _compact_picked.append({
+                    "type": "function",
+                    "function": {
+                        "name": "domain_run",
+                        "description": _TP_META["domain_run"]["summary"],
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "tool": {"type": "string", "description": "完整命令名"},
+                                "args": {"type": "object", "description": "命令参数对象"},
+                            },
+                            "required": ["tool"],
+                        },
+                    },
+                })
+                picked = _compact_picked
+            except Exception as _tp_err:
+                logger.warning("[AssistantToolLoop] 9 面孔装配失败，回落传统裁剪: %s", _tp_err)
+                picked = filter_tools_dynamically(picked, user_message, max_tools=8 if not is_native_fc else 16)
+        else:
+            # 动态工具裁剪（Dynamic Scoping）：小模型聚焦 6~8 个核心工具，避免注意力涣散
+            picked = filter_tools_dynamically(picked, user_message, max_tools=8 if not is_native_fc else 16)
 
         # ---- 统一 Agent Runtime（状态机 / 预算 / hooks 取自内核）----
         # token 预算按模型真实 contextWindow 解析；0 表示未知，退回 1M 默认。
@@ -1106,6 +1178,26 @@ async def run_assistant_tool_loop(
             outcome.took_over = True
             # Hook: on_tool_calls（与 BLOCKING 通道同名同形，可改写调用列表）
             tool_calls = await rt.fire("on_tool_calls", actx, tool_calls)
+            # 9 面孔拆包：把原语/domain_run 还原为底层真实命令名与参数，100% 复用既有门禁、确认门与审计链
+            if _use_primitives and tool_calls:
+                try:
+                    from app.core.tool_primitives import PRIMITIVES as _TP_PRIMS
+                    _unwrapped_calls: List[dict] = []
+                    for _tc in tool_calls:
+                        _tn = (_tc.get("name") or "").strip()
+                        _ta = _tc.get("arguments") if isinstance(_tc.get("arguments"), dict) else {}
+                        if _tn in _TP_PRIMS or _tn == "domain_run":
+                            _op = str(_ta.get("op") or _ta.get("tool") or "").strip()
+                            if _op:
+                                _inner = {k: v for k, v in _ta.items() if k not in ("op", "tool", "args")}
+                                if isinstance(_ta.get("args"), dict):
+                                    _inner.update(_ta["args"])
+                                _unwrapped_calls.append({**_tc, "name": _op, "arguments": _inner})
+                                continue
+                        _unwrapped_calls.append(_tc)
+                    tool_calls = _unwrapped_calls
+                except Exception as _uw_err:
+                    logger.debug("[AssistantToolLoop] 原语拆包跳过: %s", _uw_err)
             rt.transition(LoopState.TOOL_CALL, TransitionReason.TOOL_REQUESTED)
 
             # 同轮只读工具并行预取：
@@ -1173,6 +1265,38 @@ async def run_assistant_tool_loop(
                 args = args if isinstance(args, dict) else {}
                 tool_call_id = str(tc.get("id") or f"call_{uuid.uuid4().hex[:10]}")
                 call_t0 = time.monotonic()
+
+                # 元工具 domain_help：纯只读按需查命令目录，直接返回不触碰业务执行链
+                if name == "domain_help":
+                    try:
+                        from app.core.tool_primitives import domain_help as _tp_domain_help
+                        _help_res = _tp_domain_help(
+                            query=args.get("query"),
+                            limit=args.get("limit", 20),
+                        )
+                        _help_text = json.dumps(_help_res, ensure_ascii=False)
+                        _dur_ms = round((time.monotonic() - call_t0) * 1000, 1)
+                        async for evt in emit("tool_result", {
+                            "tool": "domain_help", "tool_call_id": tool_call_id,
+                            "status": "done", "message": "已按需查询命令目录",
+                            "result": _help_text[:1200], "arguments": args, "duration_ms": _dur_ms,
+                        }):
+                            yield evt
+                        convo.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "name": "domain_help",
+                            "content": _help_text[:4000],
+                        })
+                        fold_lines.append(f"- domain_help({args.get('query') or 'overview'})：返回 {_help_res.get('returned', len(_help_res.get('primitives', [])))} 项")
+                    except Exception as _dh_err:
+                        convo.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "name": "domain_help",
+                            "content": json.dumps({"success": False, "error": str(_dh_err)}, ensure_ascii=False),
+                        })
+                    continue
 
                 # 防打转：与此前轮次完全相同的「工具+参数」直接拦截，不进确认门、不执行
                 try:

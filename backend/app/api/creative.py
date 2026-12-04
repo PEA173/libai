@@ -4319,3 +4319,120 @@ async def remove_evolution_asset(asset_id: str):
     deleted = evo_svc.delete_asset(asset_id)
     return {"code": 0, "message": "success", "data": {"deleted": deleted}}
 
+
+# ============================================================
+# 划段批注三改法 + 写后「人物和账」结算（规则 A 合入 /api/creative/*）
+# ============================================================
+
+class ThreeWayRevisionRequest(BaseModel):
+    selected_text: str
+    annotation: str = ""
+    context_before: str = ""
+    context_after: str = ""
+    novel_id: Optional[str] = None
+
+
+@router.post("/revision/three-ways")
+async def generate_three_way_revisions(req: ThreeWayRevisionRequest):
+    """根据作者对选中段落的一句话批注，并行产出 3 种不同方向的网文改法供红绿 Diff 选优。"""
+    from app.core.llm_helper import call_llm
+
+    text = (req.selected_text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="选中正文不能为空")
+    note = (req.annotation or "").strip() or "增强画面感与网文节奏，去掉僵硬表达"
+
+    sys_prompt = (
+        "你是资深网文精修编辑。作者选中了一段正文并写了一句修改批注。"
+        "请严格围绕作者批注，提供 3 个**风格方向明显不同**的改写版本：\n"
+        "1. 动作拆解版（拉慢镜头，用动作、细节与物理反馈替代空洞概括）\n"
+        "2. 心理与张力版（强化情绪反差、潜台词与对手戏压迫感）\n"
+        "3. 自然口语网文版（更利落、有网感、彻底去掉翻译腔与说教感）\n"
+        "严格输出纯 JSON，不要任何 Markdown 代码块以外的解释，格式如下：\n"
+        '{"variants":[{"style":"动作拆解版","summary":"一句话说明改动点","revised_text":"完整改写段落"},'
+        '{"style":"心理与张力版","summary":"...","revised_text":"..."},'
+        '{"style":"自然口语网文版","summary":"...","revised_text":"..."}]}'
+    )
+    user_parts = []
+    if req.context_before.strip():
+        user_parts.append(f"【前文参考】\n{req.context_before.strip()[-400:]}")
+    user_parts.append(f"【需要改写的选中正文】\n{text}")
+    if req.context_after.strip():
+        user_parts.append(f"【后文参考】\n{req.context_after.strip()[:400]}")
+    user_parts.append(f"【作者批注】\n{note}")
+
+    raw = await call_llm(
+        [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "\n\n".join(user_parts)}],
+        temperature=0.7,
+        max_tokens=2400,
+    )
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", str(raw or ""), flags=re.IGNORECASE).strip()
+    m = re.search(r"\{[\s\S]*\}", cleaned)
+    variants = []
+    if m:
+        try:
+            parsed = json.loads(m.group(0))
+            if isinstance(parsed.get("variants"), list):
+                for item in parsed["variants"][:3]:
+                    if isinstance(item, dict) and str(item.get("revised_text") or "").strip():
+                        variants.append({
+                            "style": str(item.get("style") or "改法"),
+                            "summary": str(item.get("summary") or ""),
+                            "revised_text": str(item.get("revised_text") or "").strip(),
+                        })
+        except Exception as parse_err:
+            logger.warning("[ThreeWayRevision] JSON 解析回落: %s", parse_err)
+    if not variants and cleaned:
+        variants.append({"style": "精修版", "summary": "按批注精修", "revised_text": cleaned})
+    return {"code": 0, "message": "success", "data": {"variants": variants}}
+
+
+class ChapterLedgerSettleRequest(BaseModel):
+    chapter_content: str
+    chapter_title: str = ""
+    novel_id: Optional[str] = None
+
+
+@router.post("/chapter/ledger-settle")
+async def settle_chapter_ledger(req: ChapterLedgerSettleRequest):
+    """「人物和账」写后自动结算：提取本章人物状态、金钱道具流水、关系变动与伏笔清单。"""
+    from app.core.llm_helper import call_llm
+
+    content = (req.chapter_content or "").strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="章节正文不能为空")
+
+    sys_prompt = (
+        "你是网文长篇防穿帮记账员。请阅读本章正文，精准提炼写完本章后的客观变动账单，防止后续章节吃设定或算错账。\n"
+        "只记录正文里**真实发生**的变化，绝不脑补。分类限定为以下 4 种：\n"
+        "- characters（新出场人物、伤势、境界、立场或位置变化）\n"
+        "- items_and_assets（金钱/积分收支、关键道具/功法获得、损毁或消耗）\n"
+        "- relationships（角色间结盟、反目、好感或仇恨变动）\n"
+        "- foreshadowings（本章新埋下的悬念/伏笔，或已回收的旧伏笔）\n"
+        "严格输出纯 JSON：\n"
+        '{"entries":[{"category":"characters|items_and_assets|relationships|foreshadowings","title":"简短条目名","detail":"具体变化事实（含数值/状态）"}]}'
+    )
+    user_msg = f"章节：{req.chapter_title or '当前章节'}\n\n正文：\n{content[:8000]}"
+    raw = await call_llm(
+        [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
+        temperature=0.2,
+        max_tokens=1600,
+    )
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", str(raw or ""), flags=re.IGNORECASE).strip()
+    m = re.search(r"\{[\s\S]*\}", cleaned)
+    entries = []
+    if m:
+        try:
+            parsed = json.loads(m.group(0))
+            if isinstance(parsed.get("entries"), list):
+                for item in parsed["entries"][:30]:
+                    if isinstance(item, dict) and str(item.get("title") or "").strip():
+                        entries.append({
+                            "category": str(item.get("category") or "characters"),
+                            "title": str(item.get("title") or "").strip(),
+                            "detail": str(item.get("detail") or "").strip(),
+                        })
+        except Exception as parse_err:
+            logger.warning("[ChapterLedgerSettle] JSON 解析回落: %s", parse_err)
+    return {"code": 0, "message": "success", "data": {"entries": entries}}
+

@@ -2620,7 +2620,7 @@ async def trigger_live_sync_all_platforms(
     返回各平台的同步成果、记录数及最新的物理时间戳。
     """
     results = {}
-    sync_platforms = ["fanqie", "qimao", "qidian", "faloo", "jjwxc", "zhihu_yanyan"]
+    sync_platforms = ["fanqie", "qimao", "qidian", "faloo", "jjwxc", "zhihu_yanyan", "hongguo"]
 
     async def _sync_single(plat: str):
         try:

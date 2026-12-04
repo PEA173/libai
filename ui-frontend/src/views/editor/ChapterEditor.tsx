@@ -93,6 +93,7 @@ import { useWebSearchMode, webSearchPayload } from '@/components/ai/ComposerWebS
 import { useAuthorRulesMode, authorRulesPayload } from '@/components/ai/ComposerAuthorRulesToggle';
 import { useGlobalAIAssistantStore, computeEffectivePanelWidth } from '@/stores/useGlobalAIAssistantStore';
 import InlineAIPopup from './InlineAIPopup';
+import { AnnotationThreeWaysModal, ChapterLedgerSettleModal } from './AnnotationThreeWaysModal';
 import AiChangeBar from './AiChangeBar';
 import EntityWritebackCard from './EntityWritebackCard';
 import EditorMemoPanel from './EditorMemoPanel';
@@ -270,6 +271,10 @@ function ChapterEditorInner() {
 
   /* ---- 纯净沉浸心流模式 (Zen Mode, 阶段 L.2) ---- */
   const [isZenMode, setIsZenMode] = useState<boolean>(false);
+  /* ---- 划段批注三改法 Diff 与写后「人物和账」结算弹窗 ---- */
+  const [threeWaysOpen, setThreeWaysOpen] = useState(false);
+  const [threeWaysTarget, setThreeWaysTarget] = useState<{ text: string; from: number; to: number }>({ text: '', from: 0, to: 0 });
+  const [ledgerSettleOpen, setLedgerSettleOpen] = useState(false);
 
   useEffect(() => {
     const handleGlobalZenKey = (e: KeyboardEvent) => {
@@ -3355,6 +3360,18 @@ function ChapterEditorInner() {
           onOpenSwarmWarRoom={() => setSwarmWarRoomOpen(true)}
           onOpenSnapshots={() => setSnapshotDrawerOpen(true)}
           onOpenFindReplace={() => setFindReplaceOpen(true)}
+          onOpenThreeWays={() => {
+            if (!editor) return;
+            const { from, to } = editor.state.selection;
+            const selected = from !== to ? editor.state.doc.textBetween(from, to, '\n') : '';
+            if (!selected.trim()) {
+              message.info('请先在正文中拖选一段文字，再打开「划段批注 · 三改法 Diff」');
+              return;
+            }
+            setThreeWaysTarget({ text: selected, from, to });
+            setThreeWaysOpen(true);
+          }}
+          onOpenLedgerSettle={() => setLedgerSettleOpen(true)}
           typewriterMode={typewriterMode}
           onToggleTypewriterMode={handleToggleTypewriterMode}
           contextEnabled={contextEnabled}
@@ -3969,6 +3986,54 @@ function ChapterEditorInner() {
             message.success('🎉 已一键应用评审团定稿润色，并生成正文红绿差异审查条！');
           }
         }}
+      />
+
+      {/* 划段批注 · 三改法红绿 Diff 选优弹窗 */}
+      <AnnotationThreeWaysModal
+        open={threeWaysOpen}
+        selectedText={threeWaysTarget.text}
+        novelId={currentNovel?.id || novelId}
+        onCancel={() => setThreeWaysOpen(false)}
+        onApply={(revisedText) => {
+          if (!editor) return;
+          // 写回前校验原选区正文是否被修改过，避免跨选区或错位覆盖
+          let currentSlice = '';
+          try {
+            currentSlice = editor.state.doc.textBetween(threeWaysTarget.from, threeWaysTarget.to, '\n');
+          } catch {
+            message.error('原选区范围已失效，请重新选中段落后再替换');
+            return;
+          }
+          if (currentSlice.trim() !== threeWaysTarget.text.trim()) {
+            message.warning('正文已被修改，原选区内容不再一致，请重新选中段落后再替换');
+            return;
+          }
+          // 对模型输出强制转义为纯文本段落，不透传原始 HTML 标签
+          const escaped = revisedText
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          const safeHtml = escaped
+            .split(/\r?\n/)
+            .filter((p) => p.trim().length > 0)
+            .map((p) => `<p>${p}</p>`)
+            .join('') || '<p></p>';
+          editor
+            .chain()
+            .focus()
+            .insertContentAt({ from: threeWaysTarget.from, to: threeWaysTarget.to }, safeHtml)
+            .run();
+          debouncedSetUnsaved();
+        }}
+      />
+
+      {/* 「人物和账」写后自动结算确认单 */}
+      <ChapterLedgerSettleModal
+        open={ledgerSettleOpen}
+        chapterTitle={chapterTitle}
+        chapterContent={editor?.getText?.() || ''}
+        novelId={currentNovel?.id || novelId}
+        onCancel={() => setLedgerSettleOpen(false)}
       />
 
       </div>

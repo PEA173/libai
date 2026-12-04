@@ -1,0 +1,192 @@
+"""全类型对话内嵌交付物安全预览端点（MD / HTML / 图片 / 视频 / 音频 / 代码文本）。
+
+路由合入 /api/ai/*（规则 A）：
+  - GET /api/ai/artifact-preview?path=...&mode=preview  返回文件元信息 + 文本预览片段 + rawUrl
+  - GET /api/ai/artifact-preview?path=...&mode=raw      安全返回原始文件流（支持视频 Range 拖动与图片/HTML 渲染）
+
+安全边界：
+  - 严格校验绝对路径，阻断敏感凭据（.env / .ssh / id_rsa / secrets）与系统关键目录（Windows / Program Files）；
+  - 仅放行工作区 / 软件数据目录 / 导出目录 / 用户配置工作区根下的真实存在普通文件。
+"""
+from __future__ import annotations
+
+import logging
+import mimetypes
+import os
+from pathlib import Path
+from typing import Any, Dict, List
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from app.middleware.auth import require_auth
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+_MD_EXTS = {".md", ".markdown", ".mdx"}
+_HTML_EXTS = {".html", ".htm"}
+_IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp", ".ico", ".avif"}
+_VIDEO_EXTS = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
+_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".flac"}
+_TEXT_EXTS = {
+    ".txt", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".csv", ".tsv",
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".css", ".scss", ".sql", ".sh", ".ps1",
+    ".xml", ".log",
+}
+
+_SENSITIVE_NAMES = {
+    ".env", ".env.local", ".env.production", "id_rsa", "id_ed25519", ".secret_key",
+    "model_config.json", "mcp_servers.json", "provider_keys.json",
+}
+_SENSITIVE_SUFFIXES = {".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".log", ".key", ".pem"}
+_SENSITIVE_PARTS = {".ssh", ".aws", ".gnupg", "windows", "program files", "program files (x86)", "system32"}
+_MAX_RAW_BYTES = 200 * 1024 * 1024  # 200 MB
+
+
+def _classify_kind(ext: str) -> str:
+    e = ext.lower()
+    if e in _MD_EXTS:
+        return "markdown"
+    if e in _HTML_EXTS:
+        return "html"
+    if e in _IMG_EXTS:
+        return "image"
+    if e in _VIDEO_EXTS:
+        return "video"
+    if e in _AUDIO_EXTS:
+        return "audio"
+    if e in _TEXT_EXTS:
+        return "text"
+    return "file"
+
+
+def _is_within_root(target: Path, root: Path) -> bool:
+    """带路径段边界校验的目录归属判断（Windows 下大小写不敏感，防兄弟目录前缀穿透）。"""
+    try:
+        t_parts = tuple(part.lower() for part in target.resolve().parts)
+        r_parts = tuple(part.lower() for part in root.resolve().parts)
+        return len(t_parts) >= len(r_parts) and t_parts[: len(r_parts)] == r_parts
+    except Exception as err:
+        logger.debug("[artifact_preview] 路径归属校验异常: %s", err)
+        return False
+
+
+def _allowed_roots() -> List[Path]:
+    roots: List[Path] = []
+    try:
+        from app.core.paths import DATA_DIR, EXPORTS_DIR
+        data_root = Path(DATA_DIR).resolve()
+        for sub in ("artifacts", "exports", "covers", "uploads", "micro_plugins", "workspace", "reports"):
+            roots.append(data_root / sub)
+        if EXPORTS_DIR:
+            roots.append(Path(EXPORTS_DIR).resolve())
+    except Exception as err:
+        logger.debug("[artifact_preview] 读取内置目录跳过: %s", err)
+    try:
+        from app.core.agent_access_mode import get_configured_workspace_root
+        ws = get_configured_workspace_root()
+        if ws:
+            roots.append(Path(ws).resolve())
+    except Exception as err:
+        logger.debug("[artifact_preview] 读取工作区根跳过: %s", err)
+    # 去重
+    uniq: List[Path] = []
+    seen = set()
+    for r in roots:
+        s = str(r).lower()
+        if s not in seen:
+            seen.add(s)
+            uniq.append(r)
+    return uniq
+
+
+def _resolve_safe_file(raw_path: str) -> Path:
+    text = (raw_path or "").strip().strip('"').strip("'")
+    if not text:
+        raise HTTPException(status_code=400, detail="缺少文件路径")
+    p = Path(text)
+    if not p.is_absolute():
+        # 优先在交付物/导出/工作区根中解析相对路径
+        for root in _allowed_roots():
+            cand = (root / p).resolve()
+            if cand.is_file():
+                p = cand
+                break
+        else:
+            p = p.resolve()
+    else:
+        p = p.resolve()
+
+    if not p.exists() or not p.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    lower_name = p.name.lower()
+    if lower_name in _SENSITIVE_NAMES or lower_name.startswith(".env.") or p.suffix.lower() in _SENSITIVE_SUFFIXES:
+        raise HTTPException(status_code=403, detail="受保护的应用数据或凭据文件不可预览")
+    lower_parts = {part.lower() for part in p.parts}
+    if lower_parts & _SENSITIVE_PARTS:
+        raise HTTPException(status_code=403, detail="受保护的系统目录不可预览")
+
+    roots = _allowed_roots()
+    if not any(_is_within_root(p, r) for r in roots):
+        raise HTTPException(status_code=403, detail="仅支持预览工作区或交付物目录内的文件")
+    return p
+
+
+@router.get("/artifact-preview")
+async def get_artifact_preview(
+    path: str = Query(..., description="本地交付物文件路径"),
+    mode: str = Query("preview", description="preview 返回元信息与文本摘要；raw 返回原始文件流"),
+    _auth: None = Depends(require_auth),
+) -> Any:
+    target = _resolve_safe_file(path)
+    ext = target.suffix.lower()
+    kind = _classify_kind(ext)
+    size = target.stat().st_size
+    mime, _ = mimetypes.guess_type(str(target))
+    if not mime:
+        mime = {
+            "markdown": "text/markdown; charset=utf-8",
+            "html": "text/html; charset=utf-8",
+            "text": "text/plain; charset=utf-8",
+            "image": "image/png",
+            "video": "video/mp4",
+            "audio": "audio/mpeg",
+        }.get(kind, "application/octet-stream")
+
+    if mode == "raw":
+        if size > _MAX_RAW_BYTES:
+            raise HTTPException(status_code=413, detail="文件超过 200MB 预览上限，请直接在本地目录打开")
+        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        # HTML/SVG 强制附件下载 + sandbox CSP，杜绝同源脚本执行
+        if kind == "html" or ext == ".svg":
+            headers["Content-Security-Policy"] = "sandbox"
+            headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(target.name)}"
+        return FileResponse(path=str(target), media_type=mime, filename=target.name, headers=headers)
+
+    text_preview = ""
+    truncated = False
+    if kind in ("markdown", "html", "text"):
+        max_bytes = 64 * 1024
+        try:
+            with target.open("rb") as fh:
+                chunk = fh.read(max_bytes + 1)
+            truncated = len(chunk) > max_bytes
+            text_preview = chunk[:max_bytes].decode("utf-8", errors="replace")
+        except Exception as err:
+            raise HTTPException(status_code=500, detail=f"读取预览失败: {err}")
+
+    encoded = quote(str(target), safe="")
+    payload: Dict[str, Any] = {
+        "kind": kind,
+        "name": target.name,
+        "ext": ext.lstrip(".").upper() or "FILE",
+        "path": str(target),
+        "size": size,
+        "mime": mime,
+        "truncated": truncated,
+        "text_preview": text_preview,
+        "raw_url": f"/api/ai/artifact-preview?path={encoded}&mode=raw",
+    }
+    return {"code": 0, "data": payload}

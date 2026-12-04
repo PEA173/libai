@@ -51,5 +51,57 @@ def test_fast_mode_returns_four_state_summary():
     assert res["success"] is True
     assert res["mode"] == "fast"
     assert set(res["summary"].keys()) == {"ok", "warning", "error", "incomplete"}
-    assert len(res["checks"]) == 8
+    assert len(res["checks"]) == 13
     assert all(c["layer"] == "L0" for c in res["checks"])
+
+
+def test_startup_routes_canary_degraded_and_stuck():
+    with patch("app.core.startup_state.snapshot", return_value={"phase": "degraded", "routes_ready": False, "elapsed_seconds": 12.0}):
+        status, _, issues = asyncio.run(hv2._check_startup_routes_canary())
+        assert status == "error"
+        assert len(issues) == 1 and issues[0]["id"] == "startup_routes_degraded"
+        assert issues[0]["level"] == "error"
+
+    with patch("app.core.startup_state.snapshot", return_value={"phase": "warming", "routes_ready": False, "elapsed_seconds": 75.0}):
+        status2, _, issues2 = asyncio.run(hv2._check_startup_routes_canary())
+        assert status2 == "error"
+        assert len(issues2) == 1 and issues2[0]["id"] == "startup_routes_stuck"
+        assert issues2[0]["level"] == "error"
+
+
+def test_secondary_databases_corrupt_returns_warning(tmp_path):
+    bad_db = tmp_path / "novel_assistant.db"
+    bad_db.write_bytes(b"not-a-valid-sqlite-database")
+    with patch("app.core.paths.DATA_DIR", tmp_path):
+        status, _, issues = asyncio.run(hv2._check_secondary_databases())
+        assert status == "warning"
+        assert len(issues) == 1 and issues[0]["id"] == "secondary_db_corrupt"
+        assert issues[0]["level"] == "warning"
+
+
+def test_embedded_ollama_missing_respects_local_model_config():
+    with patch("pathlib.Path.is_file", return_value=False):
+        with patch("app.core.llm_helper.load_model_config", return_value={"models": [{"id": "ds", "provider": "deepseek", "enabled": True}]}):
+            st_cloud, _, issues_cloud = asyncio.run(hv2._check_embedded_ollama_binary())
+            assert st_cloud == "ok" and issues_cloud == []
+
+        with patch("app.core.llm_helper.load_model_config", return_value={"models": [{"id": "qwen", "provider": "ollama", "enabled": True}]}):
+            st_local, _, issues_local = asyncio.run(hv2._check_embedded_ollama_binary())
+            assert st_local == "error"
+            assert len(issues_local) == 1 and issues_local[0]["id"] == "embedded_ollama_missing"
+
+
+def test_mcp_probe_reads_dataclass_server_status():
+    from types import SimpleNamespace
+
+    fake_servers = [
+        SimpleNamespace(name="ok-srv", state="connected", last_error=""),
+        SimpleNamespace(name="bad-srv", state="error", last_error="handshake timeout"),
+    ]
+    fake_mgr = SimpleNamespace(list_servers=lambda: fake_servers)
+    with patch("app.core.mcp_manager.mcp_manager", fake_mgr):
+        status, summary, issues = asyncio.run(hv2._check_mcp_and_plugins())
+        assert status == "warning"
+        assert "bad-srv" in summary
+        assert len(issues) == 1 and issues[0]["id"] == "mcp_servers_error"
+        assert "handshake timeout" in issues[0]["evidence"]

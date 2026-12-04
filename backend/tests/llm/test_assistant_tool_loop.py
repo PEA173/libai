@@ -182,6 +182,7 @@ async def test_allow_web_false_excludes_web_tools(monkeypatch):
         captured["tool_names"] = [t["function"]["name"] for t in (kwargs.get("tools") or [])]
         return {"content": "<DONE>", "tool_calls": [], "finish_reason": "stop"}
 
+    monkeypatch.setenv("ASSISTANT_PRIMITIVE_TOOLS", "0")
     _patch_registry(monkeypatch)
     monkeypatch.setattr("app.core.llm_helper.call_llm_structured", fake_llm)
     outcome = AssistantToolOutcome()
@@ -198,6 +199,38 @@ async def test_allow_web_false_excludes_web_tools(monkeypatch):
     assert "web_search" not in captured["tool_names"]
     assert "query_characters" in captured["tool_names"]
     assert "hybrid_search" not in captured["tool_names"]  # 白名单里有，但假注册表没注册 → 不出现
+
+
+@pytest.mark.asyncio
+async def test_primitive_mode_exposes_9_compact_tools_and_skips_chitchat_with_dou(monkeypatch):
+    from app.core.assistant_tool_loop import _should_skip_tool_loop_for_chitchat
+
+    assert _should_skip_tool_loop_for_chitchat("你都会做什么？") is True
+    assert _should_skip_tool_loop_for_chitchat("你都可以干什么呢") is True
+    assert _should_skip_tool_loop_for_chitchat("帮我查一下第3章的角色") is False
+
+    captured = {}
+
+    async def fake_llm(messages, **kwargs):
+        captured["tool_names"] = [t["function"]["name"] for t in (kwargs.get("tools") or [])]
+        return {"content": "<DONE>", "tool_calls": [], "finish_reason": "stop"}
+
+    monkeypatch.setenv("ASSISTANT_PRIMITIVE_TOOLS", "1")
+    _patch_registry(monkeypatch)
+    monkeypatch.setattr("app.core.llm_helper.call_llm_structured", fake_llm)
+    outcome = AssistantToolOutcome()
+
+    async for evt in run_assistant_tool_loop(
+        user_message="查一下角色", history_messages=[], novel_id="123",
+        emit=_make_emit([]), outcome=outcome,
+        provider="deepseek", api_key="k", base_url="https://api.test/v1", model="test-model",
+        allow_web=False,
+    ):
+        pass
+
+    assert len(captured["tool_names"]) == 9
+    assert "novel_read" in captured["tool_names"]
+    assert "domain_help" in captured["tool_names"]
 
 
 @pytest.mark.asyncio

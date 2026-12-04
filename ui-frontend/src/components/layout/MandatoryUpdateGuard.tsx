@@ -153,6 +153,9 @@ export const MandatoryUpdateGuard: React.FC = () => {
   const [releaseDate, setReleaseDate] = useState('');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const hasUpdateRef = useRef(false);
+  const stageRef = useRef<UpdaterStatusPayload['stage']>('idle');
+  const lastAutoCheckAtRef = useRef(0);
   const metaFetchedRef = useRef(false);
   const manualCheckRef = useRef(false);
 
@@ -175,8 +178,16 @@ export const MandatoryUpdateGuard: React.FC = () => {
   const triggerCheck = useCallback(async (manual = false) => {
     const shell = getUpdaterShell();
     if (!shell?.updaterCheck) return;
+    if (!manual) {
+      const curStage = stageRef.current;
+      if (hasUpdateRef.current || curStage === 'checking' || curStage === 'downloading' || curStage === 'downloaded') {
+        return;
+      }
+      lastAutoCheckAtRef.current = Date.now();
+    }
     manualCheckRef.current = manual;
     if (manual) {
+      stageRef.current = 'checking';
       setStatus({ stage: 'checking' });
     }
     try {
@@ -184,7 +195,9 @@ export const MandatoryUpdateGuard: React.FC = () => {
       if (res && !res.ok) {
         manualCheckRef.current = false;
         const errMsg = res.error || '检查更新失败，请稍后重试';
-        setStatus(hasUpdate ? { stage: 'error', message: errMsg } : { stage: 'idle' });
+        const nextStage: UpdaterStatusPayload['stage'] = hasUpdateRef.current ? 'error' : 'idle';
+        stageRef.current = nextStage;
+        setStatus(hasUpdateRef.current ? { stage: 'error', message: errMsg } : { stage: 'idle' });
         if (manual) {
           message.warning(errMsg);
         }
@@ -192,12 +205,14 @@ export const MandatoryUpdateGuard: React.FC = () => {
     } catch (err) {
       console.warn('[AutoUpdate] 检查更新调用异常:', err);
       manualCheckRef.current = false;
-      setStatus(hasUpdate ? { stage: 'error', message: '检查更新失败，请稍后重试' } : { stage: 'idle' });
+      const nextStage: UpdaterStatusPayload['stage'] = hasUpdateRef.current ? 'error' : 'idle';
+      stageRef.current = nextStage;
+      setStatus(hasUpdateRef.current ? { stage: 'error', message: '检查更新失败，请稍后重试' } : { stage: 'idle' });
       if (manual) {
         message.warning('检查更新失败，请稍后重试');
       }
     }
-  }, [hasUpdate, message]);
+  }, [message]);
 
   useEffect(() => {
     const shell = getUpdaterShell();
@@ -206,9 +221,17 @@ export const MandatoryUpdateGuard: React.FC = () => {
     let cancelled = false;
     let pollTimer: number | null = null;
     let bootTimer: number | null = null;
+    let listenersAttached = false;
+
+    const handleResumeCheck = () => {
+      if (cancelled || document.hidden) return;
+      if (Date.now() - lastAutoCheckAtRef.current < 60 * 1000) return;
+      void triggerCheck(false);
+    };
 
     const unsub = shell.onUpdaterStatus?.((payload) => {
       if (cancelled) return;
+      stageRef.current = payload.stage;
       setStatus(payload);
       if (payload.version) setLatestVersion(payload.version);
       if (payload.releaseNotes) setReleaseNotes(payload.releaseNotes);
@@ -219,6 +242,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
         payload.stage === 'downloaded'
       ) {
         manualCheckRef.current = false;
+        hasUpdateRef.current = true;
         setHasUpdate(true);
         void fetchReleaseMeta();
       } else if (payload.stage === 'up-to-date') {
@@ -244,12 +268,16 @@ export const MandatoryUpdateGuard: React.FC = () => {
         setIsPackaged(true);
         bootTimer = window.setTimeout(() => {
           void triggerCheck(false);
-        }, 2500);
+        }, 2000);
+        // 每 2 分钟静默轮询 + 窗口切回前台（60s 冷却）自动检测，发现新版由 electron-updater 立即后台下载
         pollTimer = window.setInterval(() => {
           if (!document.hidden) {
             void triggerCheck(false);
           }
-        }, 30 * 60 * 1000);
+        }, 2 * 60 * 1000);
+        window.addEventListener('focus', handleResumeCheck);
+        document.addEventListener('visibilitychange', handleResumeCheck);
+        listenersAttached = true;
       }
     }).catch((err) => {
       console.warn('[AutoUpdate] 读取应用信息失败:', err);
@@ -260,6 +288,10 @@ export const MandatoryUpdateGuard: React.FC = () => {
       unsub?.();
       if (bootTimer !== null) window.clearTimeout(bootTimer);
       if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (listenersAttached) {
+        window.removeEventListener('focus', handleResumeCheck);
+        document.removeEventListener('visibilitychange', handleResumeCheck);
+      }
     };
   }, [triggerCheck, fetchReleaseMeta, message]);
 

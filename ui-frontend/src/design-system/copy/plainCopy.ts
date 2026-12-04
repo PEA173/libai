@@ -1305,8 +1305,8 @@ export const AI_MSG_EDIT_EMPTY = '消息不能为空';
 // ============================================================
 export type PermissionTier = 'read_only' | 'workspace_write' | 'auto' | 'full';
 
-export const PERMISSION_TITLE = '权限';
-export const PERMISSION_HINT = '决定 AI 能替你做多少事';
+export const PERMISSION_TITLE = '放手程度';
+export const PERMISSION_HINT = '选择 AI 执行前的确认方式';
 
 export const PERMISSION_TIER_ORDER: PermissionTier[] = [
   'read_only',
@@ -1314,21 +1314,26 @@ export const PERMISSION_TIER_ORDER: PermissionTier[] = [
   'auto',
   'full',
 ];
-export const PERMISSION_DEFAULT_TIER: PermissionTier = 'workspace_write';
+/** 顶栏控件仅展示日常两档（能力全开，控制打扰程度）；只看不改放进设置页 */
+export const PERMISSION_PICKER_ORDER: PermissionTier[] = [
+  'full',
+  'workspace_write',
+];
+export const PERMISSION_DEFAULT_TIER: PermissionTier = 'full';
 
 export const PERMISSION_TIER_LABELS: Record<PermissionTier, string> = {
-  read_only: '仅可查看',
-  workspace_write: '工作区内修改',
+  read_only: '只看不改',
+  workspace_write: '先问我',
   auto: '自动执行',
-  full: '完全权限',
+  full: '直接干',
 };
 
-/** 四档各一句：中性、不出现内部术语（与后端 ACCESS_MODE_DESCRIPTIONS 逐字一致） */
+/** 各档一句：中性、不出现内部术语（与后端 ACCESS_MODE_DESCRIPTIONS 逐字一致） */
 export const PERMISSION_TIER_DESCRIPTIONS: Record<PermissionTier, string> = {
-  read_only: '只能查看与检索，不改动任何内容',
-  workspace_write: '可以改项目内容，每次改动前先问你；项目外只读',
+  read_only: '只查看与检索，不改动任何文件或设定',
+  workspace_write: '写文件、跑命令或联网前先向你确认，同意后再执行',
   auto: '项目内改动直接执行，每次都有记录；项目外只读',
-  full: '项目内外都能改，执行前会再次确认',
+  full: '能力全开自动执行；危险与系统级操作由安全保护层拦截并确认',
 };
 
 /** 旧值 → 四档（老库里的 read_only / confirm / auto / workspace 都要认） */
@@ -1361,9 +1366,9 @@ export function permissionSwitched(label: string): string {
 export const PERMISSION_SWITCH_FAILED = '切换失败，请稍后再试';
 export const PERMISSION_LOAD_FAILED = '读取失败，请稍后再试';
 
-/** 设置页只做只读回显：切换入口只有一个（对话面板顶部），这句话说明去哪儿改 */
+/** 设置页说明：顶栏切换「直接干 / 先问我」，这里可开启「只看不改」只读保护 */
 export const PERMISSION_SETTINGS_READONLY =
-  '权限在对话面板顶部切换（仅可查看 / 工作区内修改 / 自动执行 / 完全权限），这里只显示当前档位。';
+  '对话面板顶部可随时切换「直接干 / 先问我」；如需临时锁死只读，可在下方开启「只看不改」。';
 export const PERMISSION_SETTINGS_CURRENT = '当前：';
 
 // ============================================================

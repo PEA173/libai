@@ -7,7 +7,7 @@ import {
 import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   SearchOutlined, PlusOutlined, EyeOutlined, CopyOutlined,
-  FileTextOutlined, ReloadOutlined, BulbOutlined, RobotOutlined,
+  ReloadOutlined, BulbOutlined, RobotOutlined,
   LinkOutlined, HistoryOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useParams } from 'react-router-dom';
@@ -44,17 +44,19 @@ interface InspirationIdeationWorkbenchProps {
 }
 
 /** 我的灵感 Tab - 仅显示已关联到当前项目的灵感，支持从全局导入 */
-function InspirationTab({ project, projectId }: {
+function InspirationTab({ project, projectId, onNextStep }: {
   project: IncubationProject;
   projectId?: string;
+  onNextStep?: () => void;
 }) {
   const updateProject = useIncubationStore((s) => s.updateProject);
   const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
   const [inspirations, setInspirations] = useState<InspirationObject[]>([]);
-  const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [hasSubmittedSearch, setHasSubmittedSearch] = useState(false);
   const [searchResults, setSearchResults] = useState<InspirationObject[]>([]);
   const [searching, setSearching] = useState(false);
+  const [alsoSaveGlobal, setAlsoSaveGlobal] = useState(false);
   const [selectedInspiration, setSelectedInspiration] = useState<InspirationObject | null>(null);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -169,8 +171,30 @@ function InspirationTab({ project, projectId }: {
       const res = await appendSourceCards(projectId!, [sourceCard as unknown as Record<string, unknown>]);
       // 没写进去就不能清空输入框、更不能报成功：用户看到的「已存入」必须是事实
       if (!res.ok) { message.error(`记录失败：${res.reason ?? '素材未写入项目'}`); return; }
+      let globalSyncFailed = false;
+      if (alsoSaveGlobal) {
+        try {
+          await inspirationApi.create({
+            title: sourceCard.title,
+            source_type: 'manual',
+            user_note: note,
+            usage: 'reference',
+          });
+        } catch (err) {
+          globalSyncFailed = true;
+          console.warn('[InspirationTab] 同步存入全局灵感箱失败:', err);
+        }
+      }
       setQuickNote('');
-      message.success(res.added > 0 ? '灵感已存入素材库' : '这条灵感已在素材库中，未重复添加');
+      if (res.added > 0) {
+        if (alsoSaveGlobal && globalSyncFailed) {
+          message.warning('灵感已存入当前项目，但同步到全局灵感箱失败');
+        } else {
+          message.success(alsoSaveGlobal ? '灵感已存入项目与全局灵感箱' : '灵感已存入素材库');
+        }
+      } else {
+        message.success('这条灵感已在素材库中，未重复添加');
+      }
       loadProjectInspirations();
     } catch (e: unknown) {
       message.error(`记录失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -325,22 +349,8 @@ function InspirationTab({ project, projectId }: {
     }
   };
 
-  const handleDeconstruct = async (_workId: string) => {
-    setLoading(true);
-    try {
-      // 导航到拆书分析页面，预填书籍ID
-      // 这里简化处理：直接提示用户
-      message.info('请前往「拆书分析」页面输入书籍 ID 进行解构');
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string };
-      message.error(`解构失败: ${err?.response?.data?.detail || err?.message || String(e)}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // 过滤：搜索时显示搜索结果，否则显示项目关联的灵感
-  const displayInspirations = searchQuery.trim() ? searchResults : inspirations;
+  // 过滤：仅在主动提交搜索后切换到全局搜索结果，输入过程保持当前项目灵感列表可见
+  const displayInspirations = hasSubmittedSearch && searchQuery.trim() ? searchResults : inspirations;
 
   return (
     <div>
@@ -373,6 +383,13 @@ function InspirationTab({ project, projectId }: {
             <Button type="primary" size="small" icon={<PlusOutlined />} onClick={handleQuickAdd} disabled={!quickNote.trim()}>
               记下这个想法
             </Button>
+            <Checkbox
+              checked={alsoSaveGlobal}
+              onChange={(e) => setAlsoSaveGlobal(e.target.checked)}
+              style={{ fontSize: 12 }}
+            >
+              同时存入全局灵感箱
+            </Checkbox>
             <Button
               size="small"
               icon={aiDrafting ? <Spin size="small" /> : <RobotOutlined />}
@@ -386,7 +403,7 @@ function InspirationTab({ project, projectId }: {
               icon={<ThunderboltOutlined />}
               onClick={handleRandomBrainstorm}
             >
-              随机构思脑洞
+              随机模板脑洞
             </Button>
           </Space>
 
@@ -439,27 +456,41 @@ function InspirationTab({ project, projectId }: {
           )}
         </div>
 
-        <Space style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }}>
+        <Space style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }} wrap>
           <Space>
             <Input
-              placeholder="搜索全局灵感箱（语义搜索）"
+              placeholder="搜索全局灵感箱（回车搜索）"
               value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              onPressEnter={handleSearch}
+              onChange={e => {
+                const val = e.target.value;
+                setSearchQuery(val);
+                if (!val.trim()) {
+                  setHasSubmittedSearch(false);
+                  setSearchResults([]);
+                }
+              }}
+              onPressEnter={() => { setHasSubmittedSearch(true); void handleSearch(); }}
               allowClear
-              style={{ width: 300, minWidth: 160, maxWidth: '100%' }}
+              style={{ width: 280, minWidth: 160, maxWidth: '100%' }}
               prefix={<SearchOutlined />}
             />
-            <Button type="primary" onClick={handleSearch} loading={searching} icon={<SearchOutlined />}>搜索</Button>
-            <Button icon={<ReloadOutlined />} onClick={loadProjectInspirations} disabled={loading}>刷新项目灵感</Button>
+            <Button type="primary" onClick={() => { setHasSubmittedSearch(true); void handleSearch(); }} loading={searching} icon={<SearchOutlined />}>搜索</Button>
           </Space>
           <Space>
-            <Button type="dashed" icon={<PlusOutlined />} onClick={() => setShowCreateModal(true)}>新建到全局</Button>
-            <Button icon={<LinkOutlined />} onClick={() => { loadGlobalInspirations(); setShowImportModal(true); }}>从全局导入</Button>
+            <Button icon={<LinkOutlined />} onClick={() => { loadGlobalInspirations(); setShowImportModal(true); }}>从全局灵感箱导入</Button>
+            {onNextStep && (
+              <Button
+                type="primary"
+                ghost
+                onClick={onNextStep}
+              >
+                {projectSourceCards.length > 0 ? `已记 ${projectSourceCards.length} 条 · 去 AI 扩展 →` : '跳过 · 直接去 AI 扩展 →'}
+              </Button>
+            )}
           </Space>
         </Space>
 
-        {searchResults.length > 0 && searchQuery.trim() && (
+        {hasSubmittedSearch && searchResults.length > 0 && searchQuery.trim() && (
           <Divider style={{ margin: '8px 0' }}>全局搜索结果 ({searchResults.length})</Divider>
         )}
 
@@ -476,9 +507,6 @@ function InspirationTab({ project, projectId }: {
                   ) : (
                     <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => handleAddToPool(item)}>存为素材文本</Button>
                   ),
-                  item.source_type !== 'manual' && item.source_work
-                    ? <Button type="link" size="small" icon={<FileTextOutlined />} onClick={() => handleDeconstruct(item.source_work)}>深度解构</Button>
-                    : null,
                 ].filter(Boolean)}
               >
                 <List.Item.Meta
@@ -514,23 +542,17 @@ function InspirationTab({ project, projectId }: {
               >
                 <SearchOutlined style={{ fontSize: 22, color: 'var(--ds-text-tertiary)' }} />
                 <span style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
-                  {searchQuery.trim() ? '无搜索结果' : '项目暂无关联灵感'}
+                  {hasSubmittedSearch && searchQuery.trim() ? '无搜索结果' : '项目暂无关联灵感'}
                 </span>
-                {!searchQuery.trim() && (
+                {(!hasSubmittedSearch || !searchQuery.trim()) && (
                   <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-                    点击「从全局导入」或「新建到全局」
+                    在上方写下第一条想法（一句也行），或点击「从全局灵感箱导入」
                   </span>
                 )}
               </div>
             ),
           }}
         />
-      </Card>
-
-      <Card>
-        <Space>
-          <Button type="dashed" icon={<PlusOutlined />} onClick={() => setShowCreateModal(true)}>新建灵感到全局</Button>
-        </Space>
       </Card>
 
       {/* 详情弹窗 */}
@@ -1444,18 +1466,6 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
   const [linkInspChecked, setLinkInspChecked] = useState<Set<string>>(new Set());
   const boxInspirations = useInspirationBoxStore((s) => s.items);
   const boxLoading = useInspirationBoxStore((s) => s.loading);
-  const fetchBoxInspirations = useInspirationBoxStore((s) => s.fetchList);
-
-  const linkedInspirationCount = useMemo(() => {
-    const raw = project.stage_contents?.source?.fields?.inspiration_refs;
-    if (!raw) return 0;
-    try {
-      const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? arr.length : 0;
-    } catch {
-      return 0;
-    }
-  }, [project.stage_contents?.source?.fields?.inspiration_refs]);
 
   const handleConfirmLinkInspirations = async () => {
     const selectedIds = Array.from(linkInspChecked);
@@ -1543,6 +1553,69 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
   }, [project.project_id, project.selected_sources, project.source_processing_status, updateProject]);
   /** 两步引导：0=写下我的想法，1=AI 帮我扩展（替代原「我的灵感/AI构思」标签页） */
   const [activeStep, setActiveStep] = useState<0 | 1>(0);
+  /** 极速 7 行起点卡开书弹窗（借鉴写域“最小锚点直开第一章”思路） */
+  const [starterCardOpen, setStarterCardOpen] = useState(false);
+  const [starterSaving, setStarterSaving] = useState(false);
+  const [starterCard, setStarterCard] = useState({
+    title: '',
+    protagonist: '',
+    desire: '',
+    goldenFinger: '',
+    hook: '',
+    openingScene: '',
+    avoidPitfalls: '',
+  });
+  const appendSourceCardsTop = useIncubationStore((s) => s.appendSourceCards);
+
+  const handleSaveStarterCard = async () => {
+    if (!starterCard.protagonist.trim() && !starterCard.hook.trim() && !starterCard.openingScene.trim()) {
+      message.warning('请至少填写主角、核心卖点或第一章开局中的一项');
+      return;
+    }
+    setStarterSaving(true);
+    try {
+      const lines = [
+        starterCard.title.trim() ? `【暂定书名】${starterCard.title.trim()}` : '',
+        starterCard.protagonist.trim() ? `【主角身份】${starterCard.protagonist.trim()}` : '',
+        starterCard.desire.trim() ? `【想要什么】${starterCard.desire.trim()}` : '',
+        starterCard.goldenFinger.trim() ? `【底牌/金手指】${starterCard.goldenFinger.trim()}` : '',
+        starterCard.hook.trim() ? `【核心卖点】${starterCard.hook.trim()}` : '',
+        starterCard.openingScene.trim() ? `【第一章从哪开始】${starterCard.openingScene.trim()}` : '',
+        starterCard.avoidPitfalls.trim() ? `【绝不碰的雷点】${starterCard.avoidPitfalls.trim()}` : '',
+      ].filter(Boolean);
+      const cardItem = {
+        type: 'inspiration',
+        id: `starter_${Date.now().toString(36)}`,
+        title: starterCard.title.trim() ? `起点卡 · ${starterCard.title.trim()}` : '7 行起点卡',
+        content: lines.join('\n'),
+        metadata: { source_type: 'starter_card' },
+        added_at: new Date().toISOString(),
+      };
+      const appendRes = await appendSourceCardsTop(project.project_id, [cardItem]);
+      if (!appendRes?.ok) {
+        message.error(`保存起点卡失败：${appendRes?.reason ?? '素材未能写入当前项目'}`);
+        return;
+      }
+      await updateProject(project.project_id, {
+        ...(starterCard.title.trim() ? { name: starterCard.title.trim() } : {}),
+        source_processing_status: {
+          ...(project.source_processing_status ?? {}),
+          inspiration_ideation: 'completed',
+        },
+      });
+      message.success(
+        starterCard.title.trim()
+          ? `7 行起点卡已写入当前项目（项目名已同步为「${starterCard.title.trim()}」）`
+          : '7 行起点卡已写入当前项目，已标记本步完成'
+      );
+      setStarterCardOpen(false);
+      onComplete();
+    } catch (err) {
+      message.error(`保存起点卡失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setStarterSaving(false);
+    }
+  };
 
   // 完成校验：要求至少有 3 个创意方案或 500 字素材文本
   const handleComplete = () => {
@@ -1579,22 +1652,18 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
           value={workbenchMode}
           onChange={(v) => setWorkbenchMode(v as 'furnace' | 'ideation')}
           options={[
-            { label: '百书熔炉', value: 'furnace' },
-            { label: '我的灵感 & AI 扩展', value: 'ideation' },
+            { label: '参考书熔炼（百书熔炉）', value: 'furnace' },
+            { label: '原创灵感 & AI 扩展', value: 'ideation' },
           ]}
         />
         <Button
           size="small"
           type="primary"
           ghost
-          icon={<BulbOutlined />}
-          onClick={() => {
-            setLinkInspOpen(true);
-            setLinkInspChecked(new Set());
-            void fetchBoxInspirations();
-          }}
+          icon={<ThunderboltOutlined />}
+          onClick={() => setStarterCardOpen(true)}
         >
-          {linkedInspirationCount > 0 ? `关联灵感 (${linkedInspirationCount})` : '关联灵感'}
+          7 行起点卡极速开书
         </Button>
       </div>
 
@@ -1663,24 +1732,50 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
             <InspirationTab
               project={project}
               projectId={projectId}
+              onNextStep={() => setActiveStep(1)}
             />
           ) : (
-            <AIIdeationTab
-              project={project}
-              projectId={projectId}
-            />
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <Button size="small" onClick={() => setActiveStep(0)}>
+                  ← 返回修改想法
+                </Button>
+                <Button size="small" type="primary" onClick={handleComplete}>
+                  完成本步并继续 →
+                </Button>
+              </div>
+              <AIIdeationTab
+                project={project}
+                projectId={projectId}
+              />
+            </div>
           )}
         </>
       )}
 
-      <Divider style={{ margin: '16px 0 8px' }} />
-      <Button
-        type="primary"
-        onClick={handleComplete}
-        style={{ background: 'var(--ds-accent)', borderColor: 'var(--ds-accent)' }}
+      <Modal
+        title="7 行起点卡 · 极速开书"
+        open={starterCardOpen}
+        onCancel={() => setStarterCardOpen(false)}
+        onOk={() => void handleSaveStarterCard()}
+        okText="写入起点卡并进入下一步"
+        cancelText="取消"
+        confirmLoading={starterSaving}
+        width={560}
       >
-        完成「百书熔炉 · 灵感」处理
-      </Button>
+        <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginBottom: 12 }}>
+          不用先憋几万字大纲，填清下面 7 个最小锚点就能直接开写第一章（可只填你已想好的项）：
+        </div>
+        <Space direction="vertical" style={{ width: '100%' }} size={8}>
+          <Input placeholder="1. 暂定书名（可留空）" value={starterCard.title} onChange={(e) => setStarterCard((s) => ({ ...s, title: e.target.value }))} />
+          <Input placeholder="2. 主角身份与当前处境" value={starterCard.protagonist} onChange={(e) => setStarterCard((s) => ({ ...s, protagonist: e.target.value }))} />
+          <Input placeholder="3. 主角最想要什么 / 核心驱动力" value={starterCard.desire} onChange={(e) => setStarterCard((s) => ({ ...s, desire: e.target.value }))} />
+          <Input placeholder="4. 底牌 / 金手指（含触发条件与限制代价）" value={starterCard.goldenFinger} onChange={(e) => setStarterCard((s) => ({ ...s, goldenFinger: e.target.value }))} />
+          <Input placeholder="5. 核心爽点与一句话卖点" value={starterCard.hook} onChange={(e) => setStarterCard((s) => ({ ...s, hook: e.target.value }))} />
+          <Input.TextArea rows={2} placeholder="6. 第一章从哪一幕直接开写" value={starterCard.openingScene} onChange={(e) => setStarterCard((s) => ({ ...s, openingScene: e.target.value }))} />
+          <Input placeholder="7. 绝不碰的雷点/毒点（如：不虐主、不圣母、不注水）" value={starterCard.avoidPitfalls} onChange={(e) => setStarterCard((s) => ({ ...s, avoidPitfalls: e.target.value }))} />
+        </Space>
+      </Modal>
 
       <Modal
         title="选择灵感关联到当前孵化项目"

@@ -892,18 +892,239 @@ async def _check_skill_library() -> Tuple[str, str, List[Dict[str, Any]]]:
 
 # ==================== 分层诊断总入口 ====================
 
+async def _check_startup_routes_canary() -> Tuple[str, str, List[Dict[str, Any]]]:
+    """3.0 L0：启动状态与延迟路由金丝雀（拦截 routes_ready=False / phase=degraded 整站 503）。"""
+    from app.core import startup_state
+
+    snap = startup_state.snapshot()
+    phase = str(snap.get("phase") or "unknown")
+    routes_ready = bool(snap.get("routes_ready"))
+    elapsed = float(snap.get("elapsed_seconds") or 0.0)
+
+    if phase == "degraded":
+        return "error", "部分功能模块启动异常（路由挂载降级）", [
+            _make_issue(
+                issue_id="startup_routes_degraded",
+                level="error",
+                layer="L0",
+                tier="L3",
+                title="部分后端功能模块未能正常启动",
+                detail="启动阶段有功能模块挂载失败，可能导致部分页面提示服务不可用。",
+                cause="后台路由挂载过程中出现未恢复异常，启动状态停留在降级态。",
+                impact="受影响的页面（如本地引擎、灵感箱、上下文计量等）可能持续返回 503。",
+                goto="/settings/health",
+                guide="请前往系统健康页查看日志并重启软件。",
+            )
+        ]
+    if not routes_ready:
+        if elapsed > 60.0:
+            return "error", f"功能路由长时间未就绪（已耗时 {int(elapsed)}s）", [
+                _make_issue(
+                    issue_id="startup_routes_stuck",
+                    level="error",
+                    layer="L0",
+                    tier="L3",
+                    title="功能路由长时间未就绪",
+                    detail=f"软件已启动 {int(elapsed)} 秒，但延迟功能路由仍未完成加载。",
+                    cause="某个扩展模块初始化卡顿或异常退出。",
+                    impact="依赖扩展路由的界面可能持续报错或加载失败。",
+                    goto="/settings/health",
+                    guide="请尝试重启软件以重新挂载扩展路由。",
+                )
+            ]
+        return "warning", f"功能路由仍在后台加载中（{int(elapsed)}s）", []
+    return "ok", f"全部核心与扩展路由已就绪（阶段：{phase}）", []
+
+
+async def _check_secondary_databases() -> Tuple[str, str, List[Dict[str, Any]]]:
+    """3.0 L0：检查辅助业务库（novel_assistant.db / crawler.db）只读完整性。"""
+    from app.core.paths import DATA_DIR
+
+    checked: List[str] = []
+    broken: List[str] = []
+    for fname in ("novel_assistant.db", "crawler.db"):
+        db_path = Path(DATA_DIR) / fname
+        if not db_path.is_file():
+            continue
+        checked.append(fname)
+        try:
+            uri = f"file:{db_path.as_posix()}?mode=ro"
+            async with aiosqlite.connect(uri, uri=True, timeout=3.0) as conn:
+                async with conn.execute("PRAGMA quick_check") as cur:
+                    row = await cur.fetchone()
+                    if not row or str(row[0]).lower() != "ok":
+                        broken.append(fname)
+        except Exception as exc:
+            logger.debug("[HealthV3] 辅助库 %s 检查异常: %s", fname, exc)
+            broken.append(fname)
+
+    if broken:
+        return "warning", f"发现异常辅助库：{', '.join(broken)}", [
+            _make_issue(
+                issue_id="secondary_db_corrupt",
+                level="warning",
+                layer="L0",
+                tier="L3",
+                title="辅助数据库完整性异常",
+                detail=f"检测到 {', '.join(broken)} 存在读写或校验异常。",
+                cause="异常断电或磁盘写入中断。",
+                impact="对应功能（对话记忆或榜单缓存）可能读取异常，不影响主作品正文。",
+                goto="/settings/health",
+                guide="可备份后移走损坏的辅助库文件，重启软件自动重建。",
+            )
+        ]
+    if not checked:
+        return "ok", "辅助库按需初始化（当前尚未生成）", []
+    return "ok", f"辅助库校验正常（{', '.join(checked)}）", []
+
+
+async def _check_embedded_ollama_binary() -> Tuple[str, str, List[Dict[str, Any]]]:
+    """3.0 L0：校验内置本地推理程序（ollama.exe）完整性，杜绝打包漏带。"""
+    import sys
+
+    candidates: List[Path] = [
+        Path(__file__).resolve().parents[2] / "bin" / "ollama.exe",
+    ]
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([
+            exe_dir / "bin" / "ollama.exe",
+            exe_dir.parent / "backend" / "bin" / "ollama.exe",
+        ])
+    found = next((c for c in candidates if c.is_file() and c.stat().st_size > 1024 * 1024), None)
+    if found:
+        size_mb = round(found.stat().st_size / (1024 * 1024), 1)
+        return "ok", f"内置本地推理程序在位（{size_mb} MB）", []
+
+    # 区分“未配置本地模型（纯云端，缺失可接受）”与“已配置本地模型（缺失为 error）”
+    has_local_model = False
+    try:
+        from app.core.llm_helper import load_model_config
+
+        cfg = load_model_config() or {}
+        for m in cfg.get("models") or []:
+            if not isinstance(m, dict) or m.get("enabled") is False:
+                continue
+            prov = str(m.get("provider") or m.get("providerId") or "").lower()
+            base_url = str(m.get("baseUrl") or m.get("base_url") or "").lower()
+            if "ollama" in prov or "11434" in base_url or m.get("isLocal"):
+                has_local_model = True
+                break
+    except Exception as exc:
+        logger.debug("[HealthV3] 读取本地模型配置失败: %s", exc)
+
+    if not has_local_model:
+        return "ok", "未检测到内置本地推理程序（当前仅使用云端模型）", []
+
+    return "error", "已配置本地模型，但未检测到内置推理程序文件", [
+        _make_issue(
+            issue_id="embedded_ollama_missing",
+            level="error",
+            layer="L0",
+            tier="L3",
+            title="未检测到内置离线推理程序",
+            detail="已启用本地模型配置，但软件目录中未找到内置离线模型运行程序，一键启动本地模型将无法工作。",
+            cause="安装包精简或杀毒软件误隔离了本地运行程序。",
+            impact="离线本地模型无法启动，云端模型仍可正常使用。",
+            goto="/ai/models",
+            guide="请重新安装完整安装包或检查杀毒软件隔离区。",
+        )
+    ]
+
+
+async def _check_sd_image_engine() -> Tuple[str, str, List[Dict[str, Any]]]:
+    """3.0 L0：封面工坊本地生图服务二进制检查。"""
+    try:
+        from app.core.sd_server_runtime import find_sd_server_binary
+        bin_path = find_sd_server_binary()
+        if bin_path is not None:
+            return "ok", f"本地生图服务程序在位（{bin_path.name}）", []
+        return "warning", "未检测到本地生图服务程序（云端生图不受影响）", []
+    except Exception as exc:
+        logger.debug("[HealthV3] SD 生图引擎检查跳过: %s", exc)
+        return "incomplete", "本地生图引擎状态暂未能读取", []
+
+
+async def _check_dsh_kernel_templates() -> Tuple[str, str, List[Dict[str, Any]]]:
+    """3.0 L0：检查智能体常驻内核配置模板是否完整。"""
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[3]
+    candidates = [
+        repo_root / "dsh" / "lzh-plugin" / "profile-brain-full" / "cordis.patch.yml",
+    ]
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([
+            exe_dir / "dsh" / "lzh-plugin" / "profile-brain-full" / "cordis.patch.yml",
+            exe_dir / "_internal" / "dsh" / "lzh-plugin" / "profile-brain-full" / "cordis.patch.yml",
+        ])
+    if any(c.is_file() for c in candidates):
+        return "ok", "智能体常驻内核配置模板完整", []
+    return "warning", "智能体常驻内核配置模板缺失（已自动回落兼容模式）", []
+
+
+async def _check_mcp_and_plugins() -> Tuple[str, str, List[Dict[str, Any]]]:
+    """3.0 L1：汇总已配置的外部扩展服务（MCP）连接状态。"""
+    try:
+        from app.core.mcp_manager import mcp_manager
+        servers = mcp_manager.list_servers() if hasattr(mcp_manager, "list_servers") else []
+        if not servers:
+            return "ok", "未配置外部扩展服务（按需添加）", []
+        errored: List[str] = []
+        evidence_parts: List[str] = []
+        for s in servers:
+            if isinstance(s, dict):
+                name = str(s.get("name") or s.get("id") or "未命名服务")
+                state = str(s.get("status") or s.get("state") or "").lower()
+                last_err = str(s.get("last_error") or "").strip()
+            else:
+                name = str(getattr(s, "name", None) or getattr(s, "id", None) or "未命名服务")
+                state = str(getattr(s, "state", None) or getattr(s, "status", None) or "").lower()
+                last_err = str(getattr(s, "last_error", None) or "").strip()
+            if state == "error" or last_err:
+                errored.append(name)
+                if last_err:
+                    evidence_parts.append(f"{name}: {last_err[:80]}")
+        if errored:
+            return "warning", f"{len(errored)} 个外部扩展服务连接异常：{', '.join(errored[:3])}", [
+                _make_issue(
+                    issue_id="mcp_servers_error",
+                    level="warning",
+                    layer="L1",
+                    tier="L3",
+                    title="部分外部扩展服务连接异常",
+                    detail=f"以下服务当前处于异常状态：{', '.join(errored[:5])}。",
+                    cause="目标服务未启动、配置参数有误或网络不可达。",
+                    impact="这些服务提供的扩展工具暂不可用，不影响核心写作功能。",
+                    evidence="; ".join(evidence_parts[:3]),
+                    goto="/settings/mcp",
+                    guide="请前往扩展服务设置检查连接参数或重启对应服务。",
+                )
+            ]
+        return "ok", f"已配置 {len(servers)} 个外部扩展服务，状态正常", []
+    except Exception as exc:
+        logger.debug("[HealthV3] MCP 状态检查跳过: %s", exc)
+        return "incomplete", "外部扩展服务状态暂未能读取", []
+
+
 async def run_health_diagnostics_v2(mode: str = "fast") -> Dict[str, Any]:
-    """执行健康诊断 2.0：mode='fast' 仅跑 L0；mode='deep' 并发跑 L0 + L1。"""
+    """执行健康诊断（2.0 + 3.0 第一批全角落核心探针）：mode='fast' 跑 L0；mode='deep' 并发跑 L0 + L1。"""
     normalized_mode = "deep" if str(mode or "").strip().lower() == "deep" else "fast"
     tasks = [
+        _run_probe("startup_routes_canary", "启动与功能路由金丝雀", "L0", _check_startup_routes_canary, 2.0),
         _run_probe("data_dir_writable", "数据目录写权限", "L0", _check_data_dir_writable, 2.0),
         _run_probe("core_database", "核心作品库完整性", "L0", _check_core_database, 3.0),
+        _run_probe("secondary_databases", "辅助业务库完整性", "L0", _check_secondary_databases, 2.5),
         _run_probe("fts_consistency", "全文搜索索引一致性", "L0", _check_fts_consistency, 2.5),
         _run_probe("disk_space", "磁盘剩余空间", "L0", _check_disk_space, 2.0),
         _run_probe("model_default_and_mapping", "默认模型与功能路由", "L0", _check_model_default_and_mapping, 2.5),
         _run_probe("provider_ledger_consistency", "模型提供商账本一致性", "L0", _check_provider_ledger_consistency, 2.5),
         _run_probe("cache_service", "本地缓存状态", "L0", _check_cache_service, 2.0),
-        _run_probe("local_engine", "本地模型引擎", "L0", _check_local_engine, 2.5),
+        _run_probe("local_engine", "本地模型运行状态", "L0", _check_local_engine, 2.5),
+        _run_probe("embedded_ollama_binary", "内置离线推理程序", "L0", _check_embedded_ollama_binary, 2.0),
+        _run_probe("sd_image_engine", "封面本地生图引擎", "L0", _check_sd_image_engine, 2.0),
+        _run_probe("dsh_kernel_templates", "智能体常驻内核模板", "L0", _check_dsh_kernel_templates, 2.0),
     ]
     if normalized_mode == "deep":
         tasks.extend([
@@ -911,6 +1132,7 @@ async def run_health_diagnostics_v2(mode: str = "fast") -> Dict[str, Any]:
             _run_probe("backup_integrity", "本地备份完整性", "L1", _check_backup_integrity, 4.0),
             _run_probe("update_service", "在线更新通道", "L1", _check_update_service, 5.0),
             _run_probe("skill_library", "创作技能库体检", "L1", _check_skill_library, 4.5),
+            _run_probe("mcp_and_plugins", "外部扩展服务状态", "L1", _check_mcp_and_plugins, 3.5),
         ])
 
     results = await asyncio.gather(*tasks)

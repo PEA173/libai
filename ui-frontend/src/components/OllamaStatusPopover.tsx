@@ -650,7 +650,11 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span>运行模式:</span>
                       <Tag style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>
-                        {ollamaData?.is_embedded ? '内置托管（无需安装）' : '系统外部（Ollama 独立安装）'}
+                        {!isOnline
+                          ? '未连接'
+                          : ollamaData?.is_embedded
+                            ? '内置托管'
+                            : '外部本地服务'}
                       </Tag>
                     </div>
                     {ollamaData?.models_dir && (

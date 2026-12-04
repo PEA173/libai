@@ -247,6 +247,8 @@ export interface Message {
   title?: string;
   // 交互式确认选择卡片（内联于对话流中）
   actionCard?: MessageActionCard;
+  // 本轮对话内嵌交付物预览卡片（MD / HTML / 图片 / 视频 / 音频 / 代码）
+  deliverables?: Array<{ path: string; description?: string }>;
   // V22.3: 本次对话真实 token 消耗（后端从 API usage 字段捕获，含 Agent 多轮累加）
   usage?: {
     promptTokens: number;
@@ -407,63 +409,23 @@ export const SESSIONS_KEY = 'global_chat_sessions';       // v2: 多会话存储
 export const CURRENT_SESSION_KEY = 'global_chat_current_session'; // 当前会话 ID
 export const DRAFT_KEY = 'global_ai_assistant_draft';
 
+/**
+ * Agent-First 极简控制面指令：
+ * 写作/分析/CRUD 需求一律由自然语言直接交给 Agent（选中文本走划词菜单）；
+ * `/` 只保留确定性的会话控制与面板本地操作，点选即生效。
+ */
 export const SLASH_COMMANDS: SlashCommand[] = [
-  // === 原有命令 ===
-  { name: 'help', description: '查看所有可用命令', icon: '❓' },
-  { name: 'summarize', description: '总结当前页面内容', icon: '📝' },
-  { name: 'translate', description: '翻译选中的文本', icon: '🌐' },
-  { name: 'explain', description: '解释选中的文本', icon: '💡' },
-  { name: 'improve', description: '优化/润色选中的文本', icon: '✨' },
-  { name: 'continue', description: '续写当前内容', icon: '✍️' },
-  { name: 'clear', description: '清空当前对话', icon: '🗑️' },
-  // === 新增：第一批 ===
-  { name: 'audit', description: '33维质量审计（当前章节）', icon: '🔍' },
-  { name: 'character-check', description: '角色语气一致性检查', icon: '👤' },
-  // === 新增：第二批 ===
-  { name: 'foreshadow', description: '伏笔追踪与提醒', icon: '🔗' },
-  { name: 'emotion', description: '情绪曲线分析与建议', icon: '📊' },
-  { name: 'versions', description: '多版本续写（2-3个方向）', icon: '🔄' },
-  // === 新增：第三批 ===
-  { name: 'reader', description: '读者视角模拟反馈', icon: '👥' },
-  { name: 'market', description: '竞品对标分析', icon: '📈' },
-  { name: 'outline', description: '智能生成下一章大纲', icon: '📋' },
-  // === 新增：附加 ===
-  { name: 'style', description: '切换AI回复风格（武侠/言情/科幻...）', icon: '🎨' },
-  { name: 'brainstorm', description: '多角度创意发散', icon: '💡' },
-  { name: 'worldcheck', description: '世界观设定一致性检查', icon: '🌍' },
-  { name: 'stats', description: '查看写作统计数据', icon: '📊' },
-  { name: 'pacing', description: '节奏分析与调整建议', icon: '⏱️' },
-  { name: 'dialogue', description: '对话生成与优化', icon: '💬' },
-  // === V16.0 新增：创作 CRUD 全覆盖命令 ===
-  { name: 'char-add', description: '创建新角色', icon: '🧑' },
-  { name: 'char-list', description: '查看角色列表', icon: '👥' },
-  { name: 'outline-add', description: '创建大纲条目', icon: '📑' },
-  { name: 'outline-list', description: '查看大纲列表', icon: '📋' },
-  { name: 'foreshadow-add', description: '创建新伏笔', icon: '🔖' },
-  { name: 'foreshadow-list', description: '查看伏笔追踪表', icon: '🗺️' },
-  { name: 'world-add', description: '添加世界观设定', icon: '🌐' },
-  { name: 'world-list', description: '查看世界观设定', icon: '🗂️' },
-  { name: 'timeline', description: '查看/创建时间线事件', icon: '📅' },
-  { name: 'relation', description: '查看/创建角色关系', icon: '🔗' },
-  { name: 'arc-check', description: '跨章节弧线一致性检查', icon: '🔬' },
-  { name: 'revise', description: '生成章节修订计划', icon: '🛠️' },
-  { name: 'meme', description: '智能推荐热梗', icon: '😂' },
-  { name: 'yagni', description: 'YAGNI 设定剪枝检查', icon: '✂️' },
-  { name: 'style-analyze', description: '文风特征分析', icon: '🔎' },
-  { name: 'goal', description: '设置/查看创作策略目标', icon: '🎯' },
-  // === P3 跨会话记忆管理 ===
-  { name: 'memory', description: '查看跨会话记忆（AI 记住了什么）', icon: '🧠' },
-  { name: 'memory-clear', description: '清空全部跨会话记忆', icon: '🧹' },
-  // === P4 创作技能可见性 ===
-  { name: 'skills', description: '查看已沉淀的创作技能', icon: '📚' },
-  // === 系统级终端指令 ===
-  { name: 'terminal', description: '执行系统终端指令（例如 /terminal dir 或 /terminal git status）', icon: '💻' },
-  // === Agent 任务规划与拆解 ===
-  { name: 'plan', description: 'Agent 智能任务规划（拆解多步执行蓝图）', icon: '📋' },
-  // === MCP 拓展服务与代码开发 ===
-  { name: 'mcp-list', description: '查看已连接/已添加的外部服务列表', icon: '🔌' },
-  { name: 'mcp-template', description: '获取外部服务模板（例如 /mcp-template wechat）', icon: '📄' },
-  { name: 'mcp-deploy', description: '部署自定义外部服务', icon: '🚀' },
+  { name: 'new', description: '新建一段对话', icon: '➕' },
+  { name: 'clear', description: '清空当前对话内容', icon: '🧹' },
+  { name: 'compact', description: '压缩当前对话上下文', icon: '🗜️' },
+  { name: 'stop', description: '停止当前回复生成', icon: '⏹️' },
+  { name: 'plan', description: '切换任务规划模式', icon: '📋' },
+  { name: 'export', description: '导出当前对话记录', icon: '📥' },
+  { name: 'copy', description: '复制当前对话全文', icon: '📄' },
+  { name: 'canvas', description: '打开或收起成果画布', icon: '🖼️' },
+  { name: 'memory', description: '打开跨会话记忆抽屉', icon: '🧠' },
+  { name: 'search', description: '搜索当前对话消息', icon: '🔍' },
+  { name: 'help', description: '查看可用控制指令', icon: '❓' },
 ];
 
 export const SELECTION_ACTIONS: SelectionAction[] = [

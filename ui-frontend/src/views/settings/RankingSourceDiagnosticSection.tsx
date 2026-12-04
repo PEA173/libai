@@ -164,7 +164,11 @@ export const RankingSourceDiagnosticSection: React.FC = () => {
         }
         return (
           <Space direction="vertical" size={2}>
-            <Text style={{ fontSize: 12 }}>已同步 {rec.ok_streak ?? 0} 次</Text>
+            <Text style={{ fontSize: 12 }}>
+              {(rec.ok_streak ?? 0) > 0
+                ? `定时自动同步 · 已同步 ${rec.ok_streak} 次`
+                : '定时自动同步 · 待首轮同步'}
+            </Text>
             {rec.last_dryrun_at && (
               <Text type="secondary" style={{ fontSize: 11 }}>
                 最近：{rec.last_dryrun_at.replace('T', ' ').slice(0, 19)}

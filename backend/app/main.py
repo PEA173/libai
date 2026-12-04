@@ -1004,6 +1004,18 @@ async def startup_warming_guard(request: Request, call_next):
 
     ):
 
+        _snap = startup_state.snapshot()
+        _is_degraded = _snap.get("phase") == "degraded" or float(_snap.get("elapsed_seconds") or 0) > 120.0
+        if _is_degraded:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "route_mount_degraded",
+                    "message": "部分功能模块启动异常，请前往「系统健康诊断」查看详情",
+                    "retry_after": 0,
+                },
+            )
+
         return JSONResponse(
 
             status_code=503,
@@ -1700,7 +1712,11 @@ async def _mount_deferred_routers() -> None:
     from app.api.ollama import router as ollama_router
 
     from app.api.cover import router as cover_router
-    from app.api.sd_engine import router as sd_engine_router
+    try:
+        from app.api.sd_engine import router as sd_engine_router
+    except Exception as _sd_err:
+        sd_engine_router = None
+        logger.warning(f"⚠️ sd_engine 路由跳过（不影响主业务与其余路由挂载）: {_sd_err}")
 
     from app.api.group_chat import router as group_chat_router
 
@@ -1729,7 +1745,12 @@ async def _mount_deferred_routers() -> None:
 
     from app.api.learning_methods import router as learning_methods_router
 
-    from app.api.m2_17 import enhancement_router, summary_router
+    try:
+        from app.api.m2_17 import enhancement_router, summary_router
+    except Exception as _m217_err:
+        enhancement_router = None
+        summary_router = None
+        logger.warning(f"⚠️ m2_17 路由跳过（不影响主业务与数据库初始化）: {_m217_err}")
 
     try:
         from app.services.m2_18.api.routes import router as m2_18_router
@@ -1737,17 +1758,21 @@ async def _mount_deferred_routers() -> None:
         m2_18_router = None
         logger.warning(f"⚠️ m2_18 路由跳过（不影响主业务与数据库初始化）: {_m218_err}")
 
-    from app.m2_19.api.routes import router as m2_19_router
+    def _safe_import_router(mod_path: str, attr: str = "router", label: str = ""):
+        try:
+            import importlib
+            mod = importlib.import_module(mod_path)
+            return getattr(mod, attr, None)
+        except Exception as _mod_err:
+            logger.warning(f"⚠️ {label or mod_path} 路由跳过（不影响主业务与数据库初始化）: {_mod_err}")
+            return None
 
-    from app.world_model.m2_15.simulation_api import router as m2_15_router
-
-    from app.world_model.m2_10.causality_api import router as m2_10_router
-
-    from app.world_model.m2_11.narrative_api import router as m2_11_router
-
-    from app.world_model.m2_16.intervention_api import router as m2_16_router
-
-    from app.m2_20.api.routes import router as m2_20_router
+    m2_19_router = _safe_import_router("app.m2_19.api.routes", "router", "m2_19")
+    m2_15_router = _safe_import_router("app.world_model.m2_15.simulation_api", "router", "m2_15")
+    m2_10_router = _safe_import_router("app.world_model.m2_10.causality_api", "router", "m2_10")
+    m2_11_router = _safe_import_router("app.world_model.m2_11.narrative_api", "router", "m2_11")
+    m2_16_router = _safe_import_router("app.world_model.m2_16.intervention_api", "router", "m2_16")
+    m2_20_router = _safe_import_router("app.m2_20.api.routes", "router", "m2_20")
 
     from app.api.obsidian import router as obsidian_router
 
@@ -1804,7 +1829,8 @@ async def _mount_deferred_routers() -> None:
     app.include_router(ollama_router, prefix="/api")
 
     app.include_router(cover_router, prefix="/api")
-    app.include_router(sd_engine_router, prefix="/api")
+    if sd_engine_router is not None:
+        app.include_router(sd_engine_router, prefix="/api")
 
     app.include_router(group_chat_router, prefix="/api")
 
@@ -1837,9 +1863,11 @@ async def _mount_deferred_routers() -> None:
     app.include_router(mobile_sync_router, prefix="/api/settings/mobile")
     await asyncio.sleep(0)
 
-    app.include_router(enhancement_router)
+    if enhancement_router is not None:
+        app.include_router(enhancement_router)
 
-    app.include_router(summary_router)
+    if summary_router is not None:
+        app.include_router(summary_router)
 
 
     app.include_router(domain_router)
@@ -1849,20 +1877,9 @@ async def _mount_deferred_routers() -> None:
     if _creation_pipeline_enabled():
         app.include_router(creation_pipeline_router, prefix="/api/creation")
 
-    if m2_18_router is not None:
-        app.include_router(m2_18_router)
-
-    app.include_router(m2_19_router)
-
-    app.include_router(m2_15_router)
-
-    app.include_router(m2_10_router)
-
-    app.include_router(m2_11_router)
-
-    app.include_router(m2_16_router)
-
-    app.include_router(m2_20_router)
+    for _opt_router in (m2_18_router, m2_19_router, m2_15_router, m2_10_router, m2_11_router, m2_16_router, m2_20_router):
+        if _opt_router is not None:
+            app.include_router(_opt_router)
 
     app.include_router(obsidian_router)
 
@@ -2018,6 +2035,12 @@ async def startup_event():
     _bg_startup_tasks.add(_resident_task)
 
     _resident_task.add_done_callback(_bg_startup_tasks.discard)
+
+    # ===== 7 平台榜单低频后台定时自动同步（延迟 45s 启动，每 6 小时增量刷新，不阻塞冷启动）=====
+    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("TESTING") == "1" or os.environ.get("DISABLE_RANKING_AUTO_SYNC") == "1"):
+        _ranking_sync_task = asyncio.create_task(_auto_sync_all_rankings_silently())
+        _bg_startup_tasks.add(_ranking_sync_task)
+        _ranking_sync_task.add_done_callback(_bg_startup_tasks.discard)
 
 
 
@@ -3249,6 +3272,43 @@ async def startup_event():
 
 
 
+async def _auto_sync_all_rankings_silently() -> None:
+    """后台低频定时自动同步全部 7 个榜单平台（启动后延迟 45s 跑首轮，此后每 6 小时静默刷新）。"""
+    await asyncio.sleep(45)
+    while True:
+        try:
+            from app.services.ranking_sources.registry import PLATFORM_SOURCES
+            from app.services.ranking_sources import sync_source_list
+
+            sem = asyncio.Semaphore(2)
+
+            async def _sync_one(src: dict) -> None:
+                pid = src.get("id", "")
+                lists = src.get("lists") or []
+                if not pid or pid == "fanqie" or not lists or src.get("declared_status") == "planned":
+                    return
+                default_list = lists[0].get("list_key", "")
+                default_gender = "female" if pid == "jjwxc" else "male"
+                if not default_list:
+                    return
+                async with sem:
+                    try:
+                        await asyncio.wait_for(
+                            sync_source_list(platform=pid, list_key=default_list, gender=default_gender),
+                            timeout=35.0,
+                        )
+                    except Exception as _sync_err:
+                        logger.debug("[RankingAutoSync] 平台 %s 静默同步跳过: %s", pid, _sync_err)
+
+            await asyncio.gather(*(_sync_one(s) for s in PLATFORM_SOURCES), return_exceptions=True)
+            logger.info("[RankingAutoSync] 多平台榜单后台定时同步一轮完成")
+        except asyncio.CancelledError:
+            raise
+        except Exception as _loop_err:
+            logger.debug("[RankingAutoSync] 定时同步循环异常（下轮重试）: %s", _loop_err)
+        await asyncio.sleep(6 * 3600)
+
+
 async def _prewarm_resident_kernel_silently() -> None:
     """预热常驻内核（T-430）。启动阶段后端自己可能还没开始监听 ⇒ 小幅重试几次。
 
@@ -3444,6 +3504,25 @@ async def api_health_check():
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.services.proactive_conversation import proactive_system
+
+
+@app.get("/api/auth/local-bootstrap", tags=["安全鉴权"])
+async def auth_local_bootstrap(request: Request):
+    """仅限本机直连回环（127.0.0.1 / ::1）前端自动获取设备鉴权凭据，严禁公网隧道或代理来源。"""
+    client_host = (request.client.host if request.client else "") or ""
+    if client_host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="仅允许本机前端获取鉴权凭据")
+    # 阻断 Cloudflare Quick Tunnel / 反向代理经 127.0.0.1 转发来的远程请求
+    for hdr in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+        val = (request.headers.get(hdr) or "").strip()
+        if val:
+            first_ip = val.split(",")[0].strip()
+            if first_ip not in ("127.0.0.1", "::1", "localhost"):
+                raise HTTPException(status_code=403, detail="拒绝通过隧道或代理获取本机鉴权凭据")
+    return {
+        "auth_enabled": bool(settings.AUTH_ENABLED),
+        "token": settings.AUTH_SECRET_KEY if settings.AUTH_ENABLED else "",
+    }
 
 
 @app.get("/api/health/ws-connections")

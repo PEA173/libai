@@ -12,9 +12,11 @@ import logging
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Optional
+from app.middleware.auth import require_auth
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,176 @@ async def plugin_widget_code(url: str):
 async def list_builtin_plugins():
     from app.services import plugin_manager as pm
     return {"code": 0, "message": "success", "data": {"builtins": pm.builtin_plugins()}}
+
+
+# --------------------------------------------------------------------------
+# 微插件工作台（manifest.json + index.html 轻量可视化微应用）
+# 注意：静态前缀 /workbench/* 必须挂在 /{plugin_id} 通配之前
+# --------------------------------------------------------------------------
+
+class MicroPluginCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    description: str = Field(default="", max_length=500)
+    category: str = Field(default="自定义工具", max_length=40)
+    template_id: str = Field(default="", max_length=64)
+    permissions: Optional[List[str]] = None
+
+
+class MicroPluginGenerateRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=8000)
+    novel_context: Optional[Dict[str, Any]] = None
+    reference_images: List[str] = Field(default_factory=list, max_length=2)
+
+
+class MicroPluginSourceSaveRequest(BaseModel):
+    html: str = Field(..., min_length=1, max_length=2_000_000)
+    summary: str = Field(default="手动编辑源码", max_length=120)
+
+
+class MicroPluginFileSaveRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=64)
+    content: str = Field(..., max_length=2_000_000)
+
+
+class MicroPluginRollbackRequest(BaseModel):
+    version: str = Field(..., min_length=1, max_length=32)
+
+
+class MicroPluginBridgeAiRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=8000)
+    temperature: Optional[float] = Field(default=0.7, ge=0.0, le=2.0)
+
+
+def _raise_workbench_error(err: Exception) -> None:
+    if isinstance(err, RuntimeError) and str(err).startswith("BUSY:"):
+        raise HTTPException(status_code=409, detail=str(err)[5:])
+    if isinstance(err, (ValueError, FileNotFoundError)):
+        raise HTTPException(status_code=400, detail=str(err))
+    raise err
+
+
+@plugins_router.get("/workbench/list")
+async def list_micro_plugins_api():
+    from app.services import micro_plugin_workbench as mpw
+    return {"code": 0, "data": mpw.list_micro_plugins()}
+
+
+@plugins_router.post("/workbench/create")
+async def create_micro_plugin_api(req: MicroPluginCreateRequest, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        item = mpw.create_micro_plugin(
+            name=req.name,
+            description=req.description,
+            category=req.category,
+            template_id=req.template_id,
+            permissions=req.permissions,
+        )
+        return {"code": 0, "message": "已创建微插件", "data": item}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.get("/workbench/{slug}")
+async def get_micro_plugin_api(slug: str):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        return {"code": 0, "data": mpw.get_micro_plugin(slug)}
+    except (ValueError, FileNotFoundError) as err:
+        raise HTTPException(status_code=404, detail=str(err))
+
+
+@plugins_router.post("/workbench/{slug}/generate")
+async def generate_micro_plugin_api(slug: str, req: MicroPluginGenerateRequest, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        res = await mpw.ai_generate_micro_plugin(
+            slug=slug,
+            prompt=req.prompt,
+            novel_context=req.novel_context,
+            reference_images=req.reference_images[:2],
+        )
+        return {"code": 0, "message": "微插件生成完成并通过安全与结构自检", "data": res}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.put("/workbench/{slug}/source")
+async def save_micro_plugin_source_api(slug: str, req: MicroPluginSourceSaveRequest, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        item = await mpw.save_micro_plugin_source(slug=slug, html_text=req.html, summary=req.summary)
+        return {"code": 0, "message": "源码已保存并通过安全自检", "data": item}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.put("/workbench/{slug}/file")
+async def save_micro_plugin_file_api(slug: str, req: MicroPluginFileSaveRequest, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        item = await mpw.save_micro_plugin_file(slug=slug, filename=req.filename, content=req.content)
+        return {"code": 0, "message": f"文件 {req.filename} 已保存", "data": item}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.post("/workbench/{slug}/rollback")
+async def rollback_micro_plugin_api(slug: str, req: MicroPluginRollbackRequest, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        item = await mpw.rollback_micro_plugin(slug=slug, target_version=req.version)
+        return {"code": 0, "message": f"已回滚至快照 v{req.version}（当前 v{item['version']}）", "data": item}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.post("/workbench/{slug}/restore")
+async def restore_builtin_plugin_api(slug: str, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        item = await mpw.restore_builtin_plugin(slug=slug)
+        return {"code": 0, "message": "已恢复内置模板默认版本", "data": item}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.post("/workbench/{slug}/install")
+async def install_micro_plugin_api(slug: str, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        info = await mpw.install_micro_plugin_to_libai(slug=slug)
+        return {"code": 0, "message": f"已登记到梨白插件库（{info['name']} v{info['version']}，可在工作台继续预览、编辑或导出）", "data": info}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.post("/workbench/{slug}/bridge/ai")
+async def micro_plugin_bridge_ai_api(slug: str, req: MicroPluginBridgeAiRequest, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    from app.core.llm_helper import call_llm
+    try:
+        plugin = mpw.get_micro_plugin(slug)
+    except (ValueError, FileNotFoundError) as err:
+        raise HTTPException(status_code=404, detail=str(err))
+    if "ai.chat" not in (plugin.get("permissions") or []):
+        raise HTTPException(status_code=403, detail="当前插件未在 manifest.json 中声明 ai.chat 权限")
+    text = await call_llm(
+        messages=[{"role": "user", "content": req.prompt}],
+        temperature=req.temperature if req.temperature is not None else 0.7,
+        max_tokens=1500,
+    )
+    return {"code": 0, "data": {"text": text if isinstance(text, str) else str(text)}}
+
+
+@plugins_router.delete("/workbench/{slug}")
+async def delete_micro_plugin_api(slug: str, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        deleted = await mpw.delete_micro_plugin(slug)
+        return {"code": 0, "message": "已删除" if deleted else "不存在", "data": {"deleted": deleted}}
+    except Exception as err:
+        _raise_workbench_error(err)
 
 
 @plugins_router.get("/{plugin_id}")

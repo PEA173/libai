@@ -474,8 +474,9 @@ def detect_manifest(base_dir: Path, source_ref: str = "") -> PluginManifest:
     merged.update(raw)  # 专用清单覆盖 package.json
 
     name = str(merged.get("name") or base_dir.name or "plugin")
+    raw_id = str(merged.get("id") or "").strip()
     manifest = PluginManifest(
-        id=slugify(name),
+        id=slugify(raw_id) if raw_id else slugify(name),
         name=name,
         display_name=str(merged.get("displayName") or merged.get("display_name") or merged.get("title") or name),
         version=str(merged.get("version") or ""),

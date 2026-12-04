@@ -1316,11 +1316,16 @@ def _is_minimal_context_request(query: str) -> bool:
     lower = q.lower()
 
     # 0. 寒暄、能力询问、简单测试：无需触发全书知识库检索，走极简快通道秒回
+    # 先对常见语气词/副词做轻量归一化（如“你都会做什么？”→“你会做什么”），避免单字差异击穿快轨
+    _norm_q = re.sub(r"[？?！!。.~～\s]+$", "", q)
+    _norm_q = re.sub(r"(?:吗|呢|呀|啊|哦|喔|吧|哈)$", "", _norm_q).strip()
+    _norm_q = re.sub(r"^(?:请问|麻烦问下|问一下|问下|我想问|帮我看看)\s*", "", _norm_q).strip()
+    _norm_cap = re.sub(r"^(你)(?:都|可以|能够|能帮我|可以帮我|都能|都会|都可以|总能|主要)+", r"\1", _norm_q)
     chitchat_patterns = (
-        r'^(?:你好|您好|嗨|哈喽|hello|hi|hey|在吗|在不在|测试|test|ping|早安|晚安|早上好|晚上好|谢谢|感谢|好的|嗯|ok)[!！?？。.\s]*$',
-        r'^(?:你是谁|你叫什么|你会做什么|你能做什么|你能帮我做什么|你有什么功能|介绍一下你自己|怎么用|怎么使用|有什么能力|help)[!！?？。.\s]*$',
+        r'^(?:你好|您好|嗨|哈喽|hello|hi|hey|在吗|在不在|测试|test|ping|早安|晚安|早上好|下午好|晚上好|谢谢|感谢|多谢|好的|明白|收到|嗯|ok)$',
+        r'^(?:你是谁|你叫什么|你会做什么|你能做什么|你会干什么|你能干什么|你做什么|你干什么|你能帮我做什么|你有什么功能|你有什么能力|介绍一下你(?:自己)?|自我介绍|怎么用|怎么使用|有什么能力|help)$',
     )
-    if any(re.match(pat, q, re.IGNORECASE) for pat in chitchat_patterns):
+    if any(re.match(pat, _norm_q, re.IGNORECASE) or re.match(pat, _norm_cap, re.IGNORECASE) for pat in chitchat_patterns):
         return True
 
     # 1. 创意写作白名单：涉及小说创作、章节、角色、人设、剧情等，绝不走极简
@@ -4301,7 +4306,16 @@ async def _ai_chat_stream_core(
         _is_global_stream = (stream_tool_loop is _iter_stream_tool_loop_global)
         _is_creative_stream = (getattr(stream_tool_loop, "__name__", "") == "_iter_stream_tool_loop_creative")
 
-        if _is_global_stream or _is_creative_stream:
+        # 纯寒暄/能力自述快轨：在进入 DSH 重链路前直接截断，跳过 110s 内核规划/联网/记忆，直通真流式
+        _skip_dsh_for_chitchat = False
+        if _is_minimal_context_request(user_message):
+            try:
+                from app.core.assistant_tool_loop import _should_skip_tool_loop_for_chitchat
+                _skip_dsh_for_chitchat = _should_skip_tool_loop_for_chitchat(user_message)
+            except Exception as _cc_early_err:
+                logger.debug("[AI Stream] 寒暄前置检测跳过: %s", _cc_early_err)
+
+        if (_is_global_stream or _is_creative_stream) and not _skip_dsh_for_chitchat:
             from app.core import dsh_bridge
 
             _stream_entry_key = _entry_key_for_stream_loop(stream_tool_loop)
@@ -6282,6 +6296,22 @@ async def _ai_chat_stream_core(
         # ============================================================
         # 5. 启动 LLM 流式调用
         # ============================================================
+        # 纯寒暄 / 能力自述快轨：限制输出长度并注入简短指令，避免 6 字提问生成 800+ 字耗时 40s
+        _is_pure_chitchat_stream = False
+        if _is_minimal:
+            try:
+                from app.core.assistant_tool_loop import _should_skip_tool_loop_for_chitchat
+                _is_pure_chitchat_stream = _should_skip_tool_loop_for_chitchat(user_message)
+            except Exception as _cc_err:
+                logger.debug("[AI Stream] 寒暄检测跳过: %s", _cc_err)
+        _effective_max_tokens = max_tokens if max_tokens > 0 else 4096
+        if _is_pure_chitchat_stream:
+            _effective_max_tokens = min(_effective_max_tokens, 600)
+            if msgs and msgs[0].get("role") == "system":
+                msgs = [
+                    {**msgs[0], "content": str(msgs[0].get("content", "")) + "\n\n【简短回复要求】当前为寒暄或能力简介提问，请直接用 3~6 条简明要点作答（总字数控制在 260 字以内），不要长篇展开。"},
+                    *msgs[1:],
+                ]
         async for evt in emit("tool_progress", {"tool": "llm", "status": "generating", "message": "AI 正在生成回复…"}):
             yield evt
         # TTFT（首 token 延迟）：从「开始请求模型」到「收到第一个正文分片」的真实耗时。
@@ -6292,6 +6322,7 @@ async def _ai_chat_stream_core(
             async for chunk in stream_ollama_native(
                 actual_url, actual_model, msgs, temperature,
                 enable_thinking=enable_thinking or (reasoning_effort not in ("", "off")),
+                max_tokens=_effective_max_tokens,
             ):
                 if chunk.startswith("data: "):
                     try:
@@ -6318,7 +6349,7 @@ async def _ai_chat_stream_core(
                 actual_key, _stream_url, actual_model, msgs, temperature,
                 enable_thinking=enable_thinking,
                 reasoning_effort=reasoning_effort,
-                max_tokens=max_tokens if max_tokens > 0 else 4096,
+                max_tokens=_effective_max_tokens,
                 provider=provider,
             ):
                 if chunk.startswith("data: "):
@@ -9013,15 +9044,42 @@ def _summary_title_material(raw_messages: Any) -> str:
     return "\n".join(lines[-SUMMARY_TITLE_MATERIAL_LIMIT:])
 
 
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<think>[\s\S]*$", re.IGNORECASE)
+_REASONING_LEAK_RE = re.compile(
+    r"^(?:用户要求|根据用户|硬性要求|让我|我需要|首先|思考|分析|好的[，,。]|规则|注意|要求[:：]|总结如下)"
+)
+
+
 def _normalize_summary_title(raw: str, limit: int = SUMMARY_TITLE_MAX_CHARS) -> str:
-    """把模型输出压成一行 ≤limit 字的标题（超长直接截断，不补省略号：列表那边自己省略）。"""
+    """把模型输出压成一行 ≤limit 字的标题（剥离推理标签并拦截思考泄露）。"""
     text = (raw or "").strip()
-    first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if not text:
+        return ""
+    # 推理模型（DeepSeek-R1/v4 等）可能带 <think>...</think> 或被截断的未闭合 <think>
+    text = _THINK_BLOCK_RE.sub("", text)
+    text = _UNCLOSED_THINK_RE.sub("", text).strip()
+    if not text:
+        return ""
+    # 过滤掉泄露的系统提示词复述或思考草稿行，取第一行有效标题
+    first = ""
+    for ln in text.splitlines():
+        cand = ln.strip()
+        if not cand:
+            continue
+        if _REASONING_LEAK_RE.match(cand) or "硬性要求" in cand or "一句话标题" in cand:
+            continue
+        first = cand
+        break
+    if not first:
+        return ""
     first = re.sub(r"^(?:标题|对话标题|摘要标题)\s*[:：]\s*", "", first)
     # 装饰与句末标点会互相挡着（“……”），交替剥两轮就干净了 —— 只剥一轮会留下半个引号
     for _ in range(2):
         first = first.strip(_TITLE_TRIM_CHARS)
         first = first.rstrip("。．.！!？?，,、；;：:…").strip(_TITLE_TRIM_CHARS)
+    if not first or _REASONING_LEAK_RE.match(first):
+        return ""
     if len(first) > limit:
         first = first[:limit]
     return first.strip()
@@ -9046,8 +9104,8 @@ async def generate_chat_summary_title(request: Request):
     ]
     try:
         raw = await asyncio.wait_for(
-            # 复用当前活动模型（凭证由 llm_helper 统一解析，不在这里碰密钥）
-            _call_llm_resolved(prompt, temperature=0.2, max_tokens=60),
+            # 复用当前活动模型；给推理模型留足思考+正文预算（256），避免 60 token 被 <think> 吃光
+            _call_llm_resolved(prompt, temperature=0.2, max_tokens=256),
             timeout=SUMMARY_TITLE_TIMEOUT_S,
         )
     except asyncio.TimeoutError:
@@ -10609,6 +10667,7 @@ async def detect_model_architecture(request: dict):
 # 多模态媒体与 Agent 运维/记忆/规划子路由
 # ============================================================
 from app.api.ai_subroutes.media import router as media_router
+from app.api.ai_subroutes.artifact_preview import router as artifact_preview_router
 from app.api.ai_subroutes.agent_ops import (
     router as agent_ops_router,
     ai_memory_stats,
@@ -10623,4 +10682,5 @@ from app.api.ai_subroutes.agent_ops import (
 )
 
 router.include_router(media_router)
+router.include_router(artifact_preview_router)
 router.include_router(agent_ops_router)

@@ -194,17 +194,17 @@ describe('Plugins 插件页', () => {
     expect(screen.getByText('after_write')).toBeInTheDocument();
   });
 
-  it('内置插件行整行可点（无按钮），实验性插件给禁用开关而非假开关', async () => {
+  it('内置插件行整行可点（无按钮），实验性插件不放用不了的开关', async () => {
     renderPage();
     await screen.findByText('梨白内置能力 · MCP 协议');
-    // 可见的已安装 1 行（灰档不渲染）+ 实验性 1 行 = 2 个开关
-    expect(screen.getAllByRole('switch')).toHaveLength(2);
+    // 可见的已安装 1 行有开关（灰档不渲染）；实验性行按「能用的才展示」不再放禁用开关
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
     expect(screen.queryByText('已内置')).not.toBeInTheDocument();
     // 内置可配置行整行是 button 角色（不放「配置」按钮）
     expect(screen.getByRole('button', { name: /MCP 协议/ })).toBeInTheDocument();
-    // 实验性开关必须是禁用的（该能力在 AI 面板里开，插件页不提供全局开关）
+    // 界面上不出现任何禁用的假开关
     const switches = screen.getAllByRole('switch');
-    expect(switches.filter((s) => (s as HTMLButtonElement).disabled)).toHaveLength(1);
+    expect(switches.filter((s) => (s as HTMLButtonElement).disabled)).toHaveLength(0);
   });
 
   it('「添加插件 → 安装第三方插件」打开弹窗，展开引导后填入示例可用', async () => {

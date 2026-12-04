@@ -379,13 +379,11 @@ export const LocalEngine: React.FC = () => {
         <Alert
           type="error"
           showIcon
-          title={errorMessage || '没能读到引擎状态'}
+          title={errorMessage || '暂时无法读取本地引擎状态'}
           description={
             <Space direction="vertical" size={4} style={{ width: '100%' }}>
-              <Text>按下面三步排查，通常就能恢复：</Text>
-              <Text>1. 确认后端在运行：本页数据来自 /api/ollama/engines，后端没起来时整个页面都读不到。</Text>
-              <Text>2. 确认后端版本够新：如果后端启动日志里没有这条路由，重启后端再试。</Text>
-              <Text>3. 还不行就把下面的「原始错误详情」展开，那里面是后端或网络返回的原话。</Text>
+              <Text>本地推理服务可能仍在启动中或尚未安装离线引擎，请稍后点击下方「重试」。</Text>
+              <Text type="secondary">如暂不使用本地离线模型，可直接前往「模型配置」使用云端模型。</Text>
             </Space>
           }
         />

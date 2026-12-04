@@ -46,7 +46,7 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
   slashSelectedIdx,
   filteredCommands,
   filteredCustomCmds,
-  onOpenManageCommands,
+  onOpenManageCommands: _onOpenManageCommands,
   onSelectSlashIdx,
   onExecuteSlashCommand,
   onSelectCustomCommand,
@@ -81,19 +81,10 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
             <div className="ai-slash-menu">
               <div className="ai-slash-menu-title">
                 <span>
-                  快捷命令{' '}
+                  控制指令{' '}
                   <span style={{ fontWeight: 400, opacity: 0.5 }}>
-                    ↑↓ 导航 · Enter 选择 · Esc 关闭
+                    ↑↓ 选择 · Enter 执行 · Esc 关闭
                   </span>
-                </span>
-                <span
-                  className="ai-slash-manage-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenManageCommands();
-                  }}
-                >
-                  ⚙️ 管理指令
                 </span>
               </div>
               {filteredCommands.map(({ item: cmd, ranges, field }, idx) => (
@@ -114,8 +105,13 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
                   </div>
                 </div>
               ))}
-              {filteredCustomCmds.length > 0 && filteredCommands.length > 0 && (
-                <div className="ai-slash-menu-divider" />
+              {filteredCustomCmds.length > 0 && (
+                <>
+                  {filteredCommands.length > 0 && <div className="ai-slash-menu-divider" />}
+                  <div className="ai-slash-menu-title" style={{ paddingTop: 4, paddingBottom: 2, fontSize: 11, opacity: 0.7 }}>
+                    <span>我的模板</span>
+                  </div>
+                </>
               )}
               {filteredCustomCmds.map(({ item: cmd, ranges, field }, idx) => {
                 const globalIdx = filteredCommands.length + idx;

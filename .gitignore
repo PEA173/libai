@@ -348,3 +348,4 @@ backend/data/
 exports/
 downloads/
 models/
+**/.auth_secret_key

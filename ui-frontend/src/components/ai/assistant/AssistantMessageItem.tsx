@@ -15,6 +15,37 @@ import { InlineActionConfirmCard } from '../InlineActionConfirmCard';
 import { MessageSteps } from '../MessageSteps';
 import { UnverifiedAnswerHint } from '../UnverifiedAnswerHint';
 import { CitationHint } from '../CitationHint';
+import { InlineDeliverableList, type InlineDeliverableItem } from '../InlineDeliverableCard';
+
+const PREVIEWABLE_FILE_RE = /\.(?:md|markdown|html|htm|png|jpe?g|webp|gif|svg|bmp|mp4|webm|mov|mp3|wav|ogg|txt|json|csv|py|tsx?|jsx?|css|ya?ml)$/i;
+
+function extractMessageDeliverables(msg: Message): InlineDeliverableItem[] {
+  const out: InlineDeliverableItem[] = [];
+  const seen = new Set<string>();
+  const push = (path: string, description?: string) => {
+    const clean = String(path || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ path: clean, description });
+  };
+  for (const d of msg.deliverables || []) {
+    push(d.path, d.description);
+  }
+  for (const tc of msg.toolCalls || []) {
+    if (tc.status && tc.status !== 'success') continue;
+    const args = (tc.arguments || {}) as Record<string, any>;
+    const cand = args.path || args.file_path || args.filePath || args.output_path || args.outputPath;
+    if (typeof cand === 'string' && PREVIEWABLE_FILE_RE.test(cand.trim())) {
+      const name = String(tc.name || '').toLowerCase();
+      if (name.includes('write') || name.includes('save') || name.includes('export') || name.includes('cover') || name.includes('image') || name.includes('video') || name.includes('present')) {
+        push(cand, tc.message);
+      }
+    }
+  }
+  return out;
+}
 import {
   resolveWebBadgeState,
   isWebBadgeActive,
@@ -331,6 +362,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
               </>
             );
           })()}
+          <InlineDeliverableList items={extractMessageDeliverables(msg)} />
           <UnverifiedAnswerHint show={Boolean(msg.unverifiedClaims)} />
           <CitationHint report={msg.citations} />
           {(() => {

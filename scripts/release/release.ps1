@@ -38,6 +38,14 @@ if (-not $env:GH_TOKEN) {
     throw "未检测到环境变量 GH_TOKEN。请先在当前会话设置 `$env:GH_TOKEN='...' 或配置 Windows 用户环境变量 GH_TOKEN。"
 }
 
+# 0. 内置引擎完整性前置门禁（非 -UploadOnly 且非 -SkipBackend 时，严禁静默打出缺 ollama.exe 的包）
+if (-not $UploadOnly -and -not $SkipBackend) {
+    $EmbeddedOllama = Join-Path $RepoRoot "backend\bin\ollama.exe"
+    if (-not (Test-Path $EmbeddedOllama) -or ((Get-Item $EmbeddedOllama).Length -lt 10MB)) {
+        throw "内置引擎门禁拦截：缺少有效的 backend\bin\ollama.exe（预期内置 Ollama 绿色边车）。请先补齐 backend\bin\ollama.exe 后再打包。"
+    }
+}
+
 # 1. 读取并严格校验版本号（必须为纯 X.Y.Z，禁止带 v 前缀）
 $rawPkgOrig = Get-Content $DesktopPkgPath -Raw -Encoding UTF8
 $pkgJson = $rawPkgOrig | ConvertFrom-Json
