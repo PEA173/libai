@@ -113,12 +113,16 @@ def find_sd_server_binary() -> Optional[Path]:
     candidates.append(repo_backend / "bin" / "sd-server" / exe_name)
     candidates.append(repo_backend / "bin" / exe_name)
 
-    # 2. 打包目录：resources/backend/bin/sd-server/sd-server.exe
+    # 2. 打包目录：resources/backend/bin/sd-server/sd-server.exe（含 PyInstaller 6 _internal 目录）
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         candidates.append(exe_dir / "bin" / "sd-server" / exe_name)
+        candidates.append(exe_dir / "_internal" / "bin" / "sd-server" / exe_name)
         candidates.append(exe_dir.parent / "backend" / "bin" / "sd-server" / exe_name)
         candidates.append(exe_dir.parent / "bin" / "sd-server" / exe_name)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "bin" / "sd-server" / exe_name)
 
     for c in candidates:
         try:

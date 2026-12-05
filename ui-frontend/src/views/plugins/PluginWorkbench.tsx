@@ -15,6 +15,7 @@ import {
   message as antdMessage,
 } from 'antd';
 import client, { aiClient } from '@/api/client';
+import { MicroPluginHost, inlineMicroPluginAssets, type MicroPluginRuntimeLog } from '@/components/plugins/MicroPluginHost';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { useNovelStore } from '@/stores/useNovelStore';
 
@@ -82,114 +83,10 @@ const QUICK_PROMPTS = [
   '适配 390px 手机端单列流畅交互，防止文字溢出截断',
 ];
 
-const CSP_META =
-  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data: blob:; font-src data:;" />';
-
-/** 将工程内相对引用的 CSS/JS 内联进预览沙盒，保证多文件工程直接可预览 */
-function inlineLocalAssets(html: string, filesMap: Record<string, string>): string {
-  let out = html;
-  for (const [fname, content] of Object.entries(filesMap)) {
-    if (fname === 'index.html' || fname === 'manifest.json') continue;
-    const escapedName = fname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (fname.endsWith('.css')) {
-      const linkRe = new RegExp(`<link\\b[^>]*href=["'](?:\\.\\/)?${escapedName}["'][^>]*>`, 'gi');
-      out = out.replace(linkRe, `<style>\n${content}\n</style>`);
-    } else if (fname.endsWith('.js')) {
-      const scriptRe = new RegExp(`<script\\b[^>]*src=["'](?:\\.\\/)?${escapedName}["'][^>]*>\\s*</script>`, 'gi');
-      out = out.replace(scriptRe, `<script>\n${content}\n</script>`);
-    }
-  }
-  return out;
-}
-
-/** 向预览 srcDoc 注入严格离线 CSP、只读作品上下文、`window.libai` 宿主能力桥与报错采集 */
-function buildSandboxedSrcDoc(
-  rawHtml: string,
-  filesMap: Record<string, string>,
-  nonce: string,
-  novelContext: Record<string, unknown> | null,
-): string {
-  const mergedHtml = inlineLocalAssets(rawHtml, filesMap);
-  const safeCtxJson = JSON.stringify(novelContext || null)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-  const safeNonce = JSON.stringify(nonce);
-  const bootstrap = `${CSP_META}<script>
-(function(){
-  try { Object.defineProperty(window, '__LIBAI_CONTEXT__', { value: Object.freeze(${safeCtxJson}), writable: false, configurable: false }); } catch (e) { console.warn('[sandbox] ctx failed', e); }
-  var NONCE = ${safeNonce};
-  var _pending = {};
-  var _seq = 0;
-  var origErr = console.error;
-  function report(level, msg) {
-    try { window.parent.postMessage({ __libaiPluginRuntime: true, nonce: NONCE, level: level, message: String(msg || '') }, '*'); } catch (e) { if (origErr) origErr.call(console, e); }
-  }
-  function rpc(method, args) {
-    return new Promise(function(resolve, reject) {
-      var reqId = 'r_' + (++_seq) + '_' + Date.now();
-      _pending[reqId] = { resolve: resolve, reject: reject };
-      try {
-        window.parent.postMessage({ __libaiPluginRpc: true, nonce: NONCE, reqId: reqId, method: method, args: args || {} }, '*');
-      } catch (e) {
-        delete _pending[reqId];
-        reject(new Error('宿主桥接通信失败'));
-      }
-    });
-  }
-  window.addEventListener('message', function(ev) {
-    var d = ev.data;
-    if (!d || d.__libaiPluginRpcReply !== true || d.nonce !== NONCE) return;
-    var p = _pending[d.reqId];
-    if (!p) return;
-    delete _pending[d.reqId];
-    if (d.error) p.reject(new Error(d.error));
-    else p.resolve(d.result);
-  });
-  window.libai = Object.freeze({
-    version: 1,
-    preview: true,
-    novels: {
-      list: function() { return rpc('novels.list', {}); }
-    },
-    ai: {
-      chat: function(params) { return rpc('ai.chat', params || {}); }
-    },
-    storage: {
-      get: function(key) { return rpc('storage.get', { key: key }); },
-      set: function(key, value) { return rpc('storage.set', { key: key, value: value }); },
-      remove: function(key) { return rpc('storage.remove', { key: key }); }
-    },
-    clipboard: {
-      write: function(text) { return rpc('clipboard.write', { text: text }); }
-    },
-    ui: {
-      toast: function(message) { return rpc('ui.toast', { message: message }); },
-      theme: function() { return rpc('ui.theme', {}); }
-    }
-  });
-  window.addEventListener('error', function(ev) {
-    report('error', (ev && ev.message ? ev.message : '脚本运行异常') + (ev && ev.lineno ? ' (行 ' + ev.lineno + ')' : ''));
-  });
-  window.addEventListener('unhandledrejection', function(ev) {
-    var reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : '未处理的 Promise 异常';
-    report('error', reason);
-  });
-  console.error = function() {
-    report('error', Array.prototype.slice.call(arguments).map(String).join(' '));
-    if (origErr) return origErr.apply(console, arguments);
-  };
-})();
-</script>`;
-  if (/<head\b[^>]*>/i.test(mergedHtml)) {
-    return mergedHtml.replace(/<head\b[^>]*>/i, (m) => `${m}\n${bootstrap}`);
-  }
-  return `${bootstrap}\n${mergedHtml}`;
-}
-
-export const PluginWorkbench: React.FC<{ onInstalled?: () => void }> = ({ onInstalled }) => {
-  const novels = useNovelStore((s) => s.novels);
+export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: boolean }> = ({
+  onInstalled,
+  active = true,
+}) => {
   const currentNovel = useNovelStore((s) => s.currentNovel);
   const chapters = useNovelStore((s) => s.chapters);
   const currentChapter = useNovelStore((s) => s.currentChapter);
@@ -230,7 +127,6 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void }> = ({ onInst
   const selectedIdRef = useRef('');
   const deletedIdsRef = useRef<Set<string>>(new Set());
   const abortCtrlRef = useRef<AbortController | null>(null);
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -255,108 +151,9 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void }> = ({ onInst
   const isDirty = Boolean(detail && codeDraft !== savedActiveContent);
   const checksPassed = Boolean(detail?.checks?.passed);
 
-  // 监听沙盒 iframe 上报的运行时错误与 window.libai 宿主 RPC 调用
-  useEffect(() => {
-    const replyRpc = (reqId: string, result: unknown, error?: string) => {
-      try {
-        iframeRef.current?.contentWindow?.postMessage(
-          { __libaiPluginRpcReply: true, nonce: previewNonce, reqId, result, error },
-          '*',
-        );
-      } catch (err) {
-        console.warn('[PluginWorkbench] RPC 回包失败:', err);
-      }
-    };
-
-    const appendLog = (level: 'error' | 'warn' | 'info', msg: string) => {
-      const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-      setRuntimeLogs((prev) => [...prev.slice(-29), { level, message: msg, time: now }]);
-    };
-
-    const onMsg = async (ev: MessageEvent) => {
-      if (!iframeRef.current || ev.source !== iframeRef.current.contentWindow) return;
-      const d = ev.data;
-      if (!d || d.nonce !== previewNonce) return;
-
-      if (d.__libaiPluginRuntime === true) {
-        appendLog(d.level === 'warn' ? 'warn' : 'error', String(d.message || ''));
-        return;
-      }
-
-      if (d.__libaiPluginRpc === true && detail) {
-        const method = String(d.method || '');
-        const args = d.args || {};
-        const reqId = String(d.reqId || '');
-        const perms = new Set(detail.permissions || []);
-
-        const requirePerm = (perm: string): boolean => {
-          if (perms.has(perm)) return true;
-          const errMsg = `插件未在 manifest.json 声明 ${perm} 权限，已拒绝调用 ${method}`;
-          appendLog('warn', errMsg);
-          replyRpc(reqId, null, errMsg);
-          return false;
-        };
-
-        try {
-          if (method === 'novels.list') {
-            if (!requirePerm('fs.read')) return;
-            const list = (novels || []).map((n) => ({
-              id: n.id,
-              title: n.title,
-              description: n.description || '',
-            }));
-            appendLog('info', `window.libai.novels.list() -> ${list.length} 部作品`);
-            replyRpc(reqId, { novels: list });
-          } else if (method === 'storage.get') {
-            if (!requirePerm('storage')) return;
-            const key = `libai_plugin_preview:${detail.id}:${String(args.key || '')}`;
-            const raw = localStorage.getItem(key);
-            replyRpc(reqId, raw ? JSON.parse(raw) : null);
-          } else if (method === 'storage.set') {
-            if (!requirePerm('storage')) return;
-            const key = `libai_plugin_preview:${detail.id}:${String(args.key || '')}`;
-            localStorage.setItem(key, JSON.stringify(args.value ?? null));
-            appendLog('info', `storage.set(${String(args.key || '')})`);
-            replyRpc(reqId, { ok: true });
-          } else if (method === 'storage.remove') {
-            if (!requirePerm('storage')) return;
-            const key = `libai_plugin_preview:${detail.id}:${String(args.key || '')}`;
-            localStorage.removeItem(key);
-            replyRpc(reqId, { ok: true });
-          } else if (method === 'ui.toast') {
-            if (!requirePerm('ui.toast')) return;
-            antdMessage.info(String(args.message || '').slice(0, 120));
-            replyRpc(reqId, { ok: true });
-          } else if (method === 'ui.theme') {
-            const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-            replyRpc(reqId, { dark: isDark });
-          } else if (method === 'clipboard.write') {
-            if (!requirePerm('clipboard.write')) return;
-            await navigator.clipboard.writeText(String(args.text || ''));
-            replyRpc(reqId, { ok: true });
-          } else if (method === 'ai.chat') {
-            if (!requirePerm('ai.chat')) return;
-            const resp: any = await aiClient.post(`/plugins/workbench/${encodeURIComponent(detail.id)}/bridge/ai`, {
-              prompt: String(args.prompt || ''),
-              temperature: typeof args.temperature === 'number' ? args.temperature : 0.7,
-            });
-            const text = resp?.data?.data?.text ?? '';
-            appendLog('info', `window.libai.ai.chat() -> ${text.length} 字符`);
-            replyRpc(reqId, { text });
-          } else {
-            replyRpc(reqId, null, `未知宿主能力：${method}`);
-          }
-        } catch (err: any) {
-          const msg = err?.response?.data?.detail || err?.message || '宿主能力调用失败';
-          appendLog('error', `${method} 失败: ${msg}`);
-          replyRpc(reqId, null, msg);
-        }
-      }
-    };
-
-    window.addEventListener('message', onMsg);
-    return () => window.removeEventListener('message', onMsg);
-  }, [previewNonce, detail, novels]);
+  const handleRuntimeLog = useCallback((entry: MicroPluginRuntimeLog) => {
+    setRuntimeLogs((prev) => [...prev.slice(-29), entry]);
+  }, []);
 
   const novelContextPayload = useMemo(() => {
     if (!bindNovel || !currentNovel) return null;
@@ -369,12 +166,6 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void }> = ({ onInst
       firstChapterExcerpt: plainExcerpt,
     };
   }, [bindNovel, currentNovel, chapters, currentChapter]);
-
-  const sandboxedSrcDoc = useMemo(() => {
-    const htmlEntry = detailFileContents['index.html'] || detail?.html || '';
-    if (!htmlEntry) return '';
-    return buildSandboxedSrcDoc(htmlEntry, detailFileContents, previewNonce, novelContextPayload);
-  }, [detailFileContents, detail?.html, previewNonce, novelContextPayload]);
 
   const loadList = useCallback(async (preferId?: string) => {
     setLoadingList(true);
@@ -733,7 +524,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void }> = ({ onInst
       antdMessage.error('当前版本未通过安全/结构自检，禁止导出');
       return;
     }
-    const merged = inlineLocalAssets(detail.html, detailFileContents);
+    const merged = inlineMicroPluginAssets(detail.html, detailFileContents);
     const blob = new Blob([merged], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1242,19 +1033,22 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void }> = ({ onInst
           {!detail ? (
             <div style={{ margin: 'auto' }}><Empty description="选择微插件即可实时预览" /></div>
           ) : rightTab === 'preview' ? (
-            <iframe
-              ref={iframeRef}
-              key={`${detail.id}-${previewNonce}`}
+            <MicroPluginHost
+              pluginId={detail.id}
               title={detail.name}
-              srcDoc={sandboxedSrcDoc}
-              sandbox="allow-scripts"
-              referrerPolicy="no-referrer"
+              html={detailFileContents['index.html'] || detail.html || ''}
+              fileContents={detailFileContents}
+              permissions={detail.permissions || []}
+              novelContext={novelContextPayload}
+              mode="preview"
+              nonce={previewNonce}
+              paused={!active}
+              onRuntimeLog={handleRuntimeLog}
               style={{
                 width: viewport === 'mobile' ? 390 : '100%',
                 height: '100%',
                 border: viewport === 'mobile' ? '1px solid var(--ds-border)' : 'none',
                 borderRadius: viewport === 'mobile' ? 18 : 0,
-                background: 'var(--ds-surface)',
               }}
             />
           ) : rightTab === 'code' ? (

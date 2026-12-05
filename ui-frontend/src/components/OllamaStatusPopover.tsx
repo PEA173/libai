@@ -535,7 +535,7 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
 
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginTop: 4 }}>
               <span>显存已用: <Text strong>{usedVram.toFixed(1)} GB</Text></span>
-              <span>显存可用: <Text strong style={{ color: 'var(--ds-success)' }}>{freeVram.toFixed(1)} GB</Text></span>
+              <span>物理空闲: <Text strong style={{ color: 'var(--ds-success)' }}>{freeVram.toFixed(1)} GB</Text></span>
               <span style={{ color: 'var(--ds-text-tertiary)' }}>显存总量: {totalVram.toFixed(1)} GB</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 6, fontSize: 11, color: 'var(--ds-text-tertiary)' }}>

@@ -48,6 +48,7 @@ const ToolsLayout = React.lazy(routeLoaders.toolsLayout);
 /* ========== AI工具箱 ========== */
 const ModelConfig = React.lazy(routeLoaders.modelConfig);
 const Plugins = React.lazy(routeLoaders.plugins);
+const MicroPluginRunner = React.lazy(routeLoaders.microPluginRunner);
 /* 历史对话（T-181）：列出 / 搜索 / 继续对话 / 改名 / 删除，数据在本软件自己的会话库 */
 const HistoryConsole = React.lazy(routeLoaders.historyConsole);
 /* 技能管理 Pro（2026-10-23）：行列表 + 目录管理 + 内置技能编辑/留痕/恢复默认 */
@@ -228,6 +229,7 @@ const routeConfig = [
   { path: '/mcp', element: <Navigate to="/settings?tab=mcp" replace /> },
   /* 插件页（2026-10-19）：独立页承载管理面，同时支持设置页 ?tab= 深链 */
   { path: '/plugins', element: <KeepAliveRoute cacheKey="route:plugins"><Plugins /></KeepAliveRoute> },
+  { path: '/plugins/run/:slug', element: <MicroPluginRunner /> },
   { path: '/settings/plugins', element: <Navigate to="/settings?tab=plugins" replace /> },
   /* 历史对话（T-181）：独立页；设置页「通用」里有快捷入口 */
   { path: '/history', element: <KeepAliveRoute cacheKey="route:history"><HistoryConsole /></KeepAliveRoute> },

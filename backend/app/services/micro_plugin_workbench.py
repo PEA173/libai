@@ -33,6 +33,14 @@ _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
 _SAFE_REL_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _ALLOWED_FILE_EXTS = {".html", ".htm", ".css", ".js", ".json", ".md", ".txt"}
 
+VALID_SLOTS = (
+    "nav_page",
+    "editor_panel",
+    "incubation_widget",
+)
+_VALID_SLOT_SET = set(VALID_SLOTS)
+DEFAULT_SLOTS = ["nav_page"]
+
 VALID_PERMISSIONS = (
     "fs.read",
     "fs.write",
@@ -41,6 +49,10 @@ VALID_PERMISSIONS = (
     "ui.toast",
     "clipboard.write",
     "net.fetch",
+    "context.book.read",
+    "context.chapter.read",
+    "context.selection.read",
+    "context.chapter.write",
 )
 _VALID_PERM_SET = set(VALID_PERMISSIONS)
 
@@ -234,6 +246,58 @@ def _normalize_permissions(perms: Any) -> List[str]:
     return out
 
 
+def _normalize_slots(slots: Any) -> List[str]:
+    if isinstance(slots, str):
+        slots = [slots]
+    if not isinstance(slots, list):
+        return list(DEFAULT_SLOTS)
+    out: List[str] = []
+    for s in slots:
+        val = str(s or "").strip()
+        if val in _VALID_SLOT_SET and val not in out:
+            out.append(val)
+    return out or list(DEFAULT_SLOTS)
+
+
+def _normalize_nav_order(raw_order: Any) -> int:
+    try:
+        val = int(raw_order)
+    except (TypeError, ValueError):
+        return 100
+    return max(0, min(9999, val))
+
+
+def _normalize_icon(raw_icon: Any) -> str:
+    val = str(raw_icon or "").strip()[:64]
+    if not val or "<" in val or ">" in val or "javascript:" in val.lower() or "data:text/html" in val.lower():
+        return ""
+    return val
+
+
+_PERMISSION_CODE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("fs.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?(?:novels\s*\.\s*list|fs\s*\.\s*(?:read|list|pick))\s*\(")),
+    ("fs.write", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?fs\s*\.\s*write\s*\(")),
+    ("ai.chat", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?ai\s*\.\s*chat\s*\(")),
+    ("storage", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?storage\s*\.\s*(?:get|set|remove)\s*\(")),
+    ("ui.toast", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?ui\s*\.\s*toast\s*\(")),
+    ("clipboard.write", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?clipboard\s*\.\s*write\s*\(")),
+    ("net.fetch", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?net\s*\.\s*fetch\s*\(")),
+    ("context.book.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*book\s*\.\s*read\s*\(")),
+    ("context.chapter.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*chapter\s*\.\s*read\s*\(")),
+    ("context.selection.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*selection\s*\.\s*read\s*\(")),
+    ("context.chapter.write", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*chapter\s*\.\s*write\s*\(")),
+)
+
+
+def _infer_required_permissions(code_text: str) -> List[str]:
+    text = code_text or ""
+    inferred: List[str] = []
+    for perm, pat in _PERMISSION_CODE_PATTERNS:
+        if pat.search(text) and perm not in inferred:
+            inferred.append(perm)
+    return inferred
+
+
 def _static_self_check(html_text: str) -> Dict[str, Any]:
     """HTMLParser + JS 规则双层安全与结构自检（落盘、回滚、导出前强制执行）。"""
     checks: List[Dict[str, Any]] = []
@@ -344,6 +408,9 @@ def _safe_load_manifest(mpath: Path, slug: str) -> Tuple[Dict[str, Any], bool]:
         "category": "自定义工具",
         "version": "1.0.0",
         "entry": "index.html",
+        "slots": list(DEFAULT_SLOTS),
+        "nav_order": 100,
+        "icon": "",
         "permissions": [],
         "builtin": slug in _STARTER_MAP,
         "updated_at": "",
@@ -384,6 +451,9 @@ def _safe_load_manifest(mpath: Path, slug: str) -> Tuple[Dict[str, Any], bool]:
         "category": str(raw.get("category") or "自定义工具")[:40],
         "version": str(raw.get("version") or "1.0.0")[:24],
         "entry": entry,
+        "slots": _normalize_slots(raw.get("slots")),
+        "nav_order": _normalize_nav_order(raw.get("nav_order")),
+        "icon": _normalize_icon(raw.get("icon")),
         "permissions": _normalize_permissions(raw.get("permissions")),
         "builtin": bool(raw.get("builtin", slug in _STARTER_MAP)),
         "updated_at": str(raw.get("updated_at") or ""),
@@ -1014,6 +1084,9 @@ def create_micro_plugin(
         "category": clean_cat,
         "version": "1.0.0",
         "entry": "index.html",
+        "slots": list(DEFAULT_SLOTS),
+        "nav_order": 100,
+        "icon": "",
         "permissions": perms,
         "builtin": False,
         "updated_at": now,
@@ -1211,7 +1284,7 @@ async def delete_micro_plugin(slug: str) -> bool:
         return True
 
 
-async def install_micro_plugin_to_libai(slug: str) -> Dict[str, Any]:
+async def install_micro_plugin_to_libai(slug: str, *, enable: bool = False) -> Dict[str, Any]:
     """将工作台通过自检的微插件正式安装到梨白插件目录（`DATA_DIR/plugins/<slug>`）。"""
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("非法的微插件标识")
@@ -1268,6 +1341,9 @@ async def install_micro_plugin_to_libai(slug: str) -> Dict[str, Any]:
                 shutil.copy2(str(src_file), str(install_dir / fname))
 
         # 使用 plugin_manager 支持的合法 kind="package" 写入 plugin.json，并严格校验入库结果
+        slots = _normalize_slots(plugin.get("slots"))
+        nav_order = _normalize_nav_order(plugin.get("nav_order"))
+        icon = _normalize_icon(plugin.get("icon"))
         libai_manifest = {
             "id": slug,
             "name": plugin.get("name") or slug,
@@ -1276,12 +1352,15 @@ async def install_micro_plugin_to_libai(slug: str) -> Dict[str, Any]:
             "description": plugin.get("description") or "工作台自制微应用插件",
             "kind": "package",
             "entry": plugin.get("entry") or "index.html",
+            "slots": slots,
+            "nav_order": nav_order,
+            "icon": icon,
             "permissions": plugin.get("permissions") or [],
             "micro_workbench_slug": slug,
         }
         _atomic_write_text(existing_pj, json.dumps(libai_manifest, ensure_ascii=False, indent=2))
         from app.services import plugin_manager as pm
-        reg = await pm.install_plugin(source=str(install_dir), source_type=pm.SOURCE_LOCAL, enable=False)
+        reg = await pm.install_plugin(source=str(install_dir), source_type=pm.SOURCE_LOCAL, enable=enable)
         if not isinstance(reg, dict) or not reg.get("success"):
             raise ValueError(str((reg or {}).get("message") or "微插件入库登记失败"))
         return {
@@ -1290,8 +1369,83 @@ async def install_micro_plugin_to_libai(slug: str) -> Dict[str, Any]:
             "version": libai_manifest["version"],
             "status": "registered",
             "install_path": str(install_dir),
+            "slots": slots,
+            "nav_order": nav_order,
+            "icon": icon,
             "permissions": libai_manifest["permissions"],
         }
+
+
+async def list_installed_micro_plugins(slot: Optional[str] = None) -> List[Dict[str, Any]]:
+    """查询已登记并启用的微应用插件列表（可选按槽位过滤），按 (nav_order, installed_at) 排序。"""
+    from app.services import plugin_manager as pm
+
+    records = await pm.list_plugins()
+    clean_slot = (slot or "").strip()
+    items: List[Dict[str, Any]] = []
+    for rec in records:
+        manifest = rec.manifest if isinstance(rec.manifest, dict) else {}
+        slug = str(manifest.get("micro_workbench_slug") or "").strip()
+        if not slug or not _SLUG_RE.match(slug):
+            continue
+        if not rec.enabled:
+            continue
+        slots = _normalize_slots(manifest.get("slots"))
+        if clean_slot and clean_slot not in slots:
+            continue
+        items.append({
+            "plugin_id": rec.id,
+            "slug": slug,
+            "name": rec.display_name or manifest.get("displayName") or manifest.get("name") or slug,
+            "description": str(manifest.get("description") or ""),
+            "version": rec.version or str(manifest.get("version") or "1.0.0"),
+            "entry": str(manifest.get("entry") or "index.html"),
+            "slots": slots,
+            "nav_order": _normalize_nav_order(manifest.get("nav_order")),
+            "icon": _normalize_icon(manifest.get("icon")),
+            "permissions": _normalize_permissions(manifest.get("permissions")),
+            "installed_at": rec.installed_at or "",
+        })
+    items.sort(key=lambda x: (x["nav_order"], x["installed_at"], x["slug"]))
+    return items
+
+
+def get_micro_plugin_runtime(slug: str) -> Dict[str, Any]:
+    """加载已安装（优先）或工作台中的微插件运行时产物与清单（供公共宿主安全渲染）。"""
+    if not _SLUG_RE.match(slug or ""):
+        raise ValueError("非法的微插件标识")
+    from app.core.paths import DATA_DIR
+
+    install_dir = Path(DATA_DIR) / "plugins" / slug
+    pj = install_dir / "plugin.json"
+    if install_dir.is_dir() and pj.is_file():
+        try:
+            raw_pj = json.loads(pj.read_text(encoding="utf-8"))
+            if isinstance(raw_pj, dict) and raw_pj.get("micro_workbench_slug") == slug:
+                entry = str(raw_pj.get("entry") or "index.html").strip()
+                if not _SAFE_REL_FILE_RE.match(entry):
+                    entry = "index.html"
+                file_contents: Dict[str, str] = {}
+                for child in sorted(install_dir.iterdir()):
+                    if child.is_file() and _SAFE_REL_FILE_RE.match(child.name):
+                        file_contents[child.name] = child.read_text(encoding="utf-8", errors="replace")
+                html = file_contents.get(entry) or file_contents.get("index.html") or ""
+                return {
+                    "slug": slug,
+                    "name": str(raw_pj.get("displayName") or raw_pj.get("name") or slug),
+                    "description": str(raw_pj.get("description") or ""),
+                    "version": str(raw_pj.get("version") or "1.0.0"),
+                    "entry": entry,
+                    "slots": _normalize_slots(raw_pj.get("slots")),
+                    "nav_order": _normalize_nav_order(raw_pj.get("nav_order")),
+                    "icon": _normalize_icon(raw_pj.get("icon")),
+                    "permissions": _normalize_permissions(raw_pj.get("permissions")),
+                    "html": html,
+                    "file_contents": file_contents,
+                }
+        except Exception as err:
+            logger.debug("[MicroPluginWorkbench] 读取已安装运行时失败，回退工作台目录: %s", err)
+    return get_micro_plugin(slug)
 
 
 def _extract_html_from_llm(raw_text: str) -> str:
@@ -1345,7 +1499,8 @@ async def ai_generate_micro_plugin(
             "3. 禁止使用 fetch / XMLHttpRequest / WebSocket / navigator.sendBeacon / import() / eval / Function() / on* 内联事件 / javascript: 协议。\n"
             "4. 优先使用 addEventListener 与 textContent 安全渲染，避免 innerHTML 拼接原始用户输入。\n"
             "5. 可调用宿主注入的 Promise 接口 window.libai（含 novels.list(), storage.get/set(), ai.chat({prompt}), ui.toast(msg), clipboard.write(txt)）与只读 window.__LIBAI_CONTEXT__。\n"
-            "6. 页面需适配桌面宽屏与 390px 手机端预览，确保零 JS 报错且交互顺滑。"
+            "6. 页面需适配桌面宽屏与 390px 手机端预览，确保零 JS 报错且交互顺滑。\n"
+            "7. 严禁在 setInterval / setTimeout / requestAnimationFrame 或页面加载时循环自动调用 window.libai.ai.chat()；所有 AI 调用必须由用户明确点击按钮触发，并展示进度、支持停止与报错提示。"
         )
 
         ctx_block = ""
@@ -1412,13 +1567,20 @@ async def ai_generate_micro_plugin(
             "version": "1.0.0", "entry": "index.html", "permissions": [],
             "builtin": slug in _STARTER_MAP, "updated_at": "", "history": [],
         }, True)
+        existing_perms = _normalize_permissions(meta.get("permissions"))
+        inferred_perms = _infer_required_permissions(new_html)
+        added_perms = [p for p in inferred_perms if p not in existing_perms]
+        merged_perms = existing_perms + added_perms
+        meta["permissions"] = merged_perms
+
         now = datetime.now().isoformat(timespec="seconds")
         new_ver = _bump_patch_version(meta.get("version", "1.0.0"))
         history = list(meta.get("history") or [])
+        perm_note = f"；自动补全权限：{', '.join(added_perms)}" if added_perms else ""
         history.append({
             "version": new_ver,
             "prompt": clean_prompt[:300],
-            "summary": f"AI 迭代升级（{len(new_html)} 字符，全部安全与结构自检通过）",
+            "summary": f"AI 迭代升级（{len(new_html)} 字符，全部安全与结构自检通过{perm_note}）",
             "checks": check_res["checks"],
             "passed": True,
             "has_snapshot": True,

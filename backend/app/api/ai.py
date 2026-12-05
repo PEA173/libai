@@ -4223,6 +4223,9 @@ async def _ai_chat_stream_core(
         actual_key = api_key
     if base_url:
         actual_url = base_url
+    if provider in ("ollama", "local"):
+        from app.core.model_worker_pool import ModelWorkerPool
+        actual_url = ModelWorkerPool._resolve_ollama_base_url(actual_url)
 
     if not actual_key and provider not in ("ollama", "local-engine", "local", "lmstudio", "llama_server"):
         _key_error_frames = [
@@ -7262,6 +7265,9 @@ async def ai_write_stream(request: dict):
         actual_key = api_key
     if base_url:
         actual_url = base_url
+    if provider in ("ollama", "local"):
+        from app.core.model_worker_pool import ModelWorkerPool
+        actual_url = ModelWorkerPool._resolve_ollama_base_url(actual_url)
 
     if not actual_key and provider not in ("ollama", "local-engine", "local", "lmstudio", "llama_server"):
         return _error_stream(f"未找到 {provider}/{model} 的 API Key")

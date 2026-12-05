@@ -22,10 +22,14 @@ import {
   Card,
   Collapse,
   Empty,
+  Input,
   Progress,
+  Select,
   Skeleton,
   Space,
+  Switch,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import {
@@ -169,6 +173,13 @@ export const LocalEngine: React.FC = () => {
   const benchAbortRef = useRef<Record<string, AbortController | null>>({});
   /** 预热自动重试次数（只在 engine_state=warming_up 期间递增，成功就绪后归零） */
   const [warmRetries, setWarmRetries] = useState(0);
+  const [recommendZone, setRecommendZone] = useState<string>('all');
+  const [recommendFitOnly, setRecommendFitOnly] = useState<boolean>(false);
+  const [recommendSort, setRecommendSort] = useState<
+    'default' | 'vram_asc' | 'vram_desc' | 'size_asc' | 'size_desc'
+  >('default');
+  const [recommendQuery, setRecommendQuery] = useState<string>('');
+  const [recommendBatch, setRecommendBatch] = useState<number>(0);
   const recommendRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
@@ -967,10 +978,12 @@ export const LocalEngine: React.FC = () => {
             <Space size={16} wrap style={{ marginTop: 8 }}>
               <Text style={{ color: C.textSecondary }}>总量 {formatGb(total)}</Text>
               <Text style={{ color: C.textSecondary }}>已用 {formatGb(data.vram.usedVramGb)}</Text>
-              <Text style={{ color: C.textSecondary }}>空闲 {formatGb(data.vram.freeVramGb)}</Text>
-              <Text style={{ color: C.textPrimary }}>
-                有效可用 {formatGb(data.vram.effectiveFreeVramGb)}
-              </Text>
+              <Text style={{ color: C.textSecondary }}>物理空闲 {formatGb(data.vram.freeVramGb)}</Text>
+              <Tooltip title="已扣除系统桌面与驱动安全预留，本地模型推荐按此上限匹配">
+                <Text style={{ color: C.textPrimary, cursor: 'help' }}>
+                  模型可用上限 {formatGb(data.vram.effectiveFreeVramGb)}
+                </Text>
+              </Tooltip>
               <Tag>{data.vram.text}</Tag>
             </Space>
             {data.vram.modelName ? (
@@ -998,21 +1011,149 @@ export const LocalEngine: React.FC = () => {
   }
 
   function renderRecommendations(data: LocalEngineSnapshot) {
-    const items: RecommendedModel[] = data.recommendations;
+    const rawItems: RecommendedModel[] = Array.isArray(data.recommendations)
+      ? data.recommendations
+      : [];
+    const zoneOptions = Array.from(
+      new Map(
+        rawItems
+          .filter((m) => m.zone && m.zoneLabel)
+          .map((m) => [m.zone, m.zoneLabel]),
+      ).entries(),
+    );
+    const q = recommendQuery.trim().toLowerCase();
+    const filteredItems = rawItems.filter((m) => {
+      if (recommendZone !== 'all' && m.zone !== recommendZone) return false;
+      if (recommendFitOnly && !m.fitsFreeVram) return false;
+      if (q) {
+        const haystack = [m.name, m.tag, m.description, m.zoneLabel]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+    const items =
+      recommendSort === 'default'
+        ? filteredItems
+        : [...filteredItems].sort((a, b) => {
+            switch (recommendSort) {
+              case 'vram_asc':
+                return a.vramEstimateGb - b.vramEstimateGb;
+              case 'vram_desc':
+                return b.vramEstimateGb - a.vramEstimateGb;
+              case 'size_asc':
+                return a.sizeGb - b.sizeGb;
+              case 'size_desc':
+                return b.sizeGb - a.sizeGb;
+              default:
+                return 0;
+            }
+          });
+    const BATCH_SIZE = 4;
+    const totalBatches = Math.max(1, Math.ceil(items.length / BATCH_SIZE));
+    const safeBatch = recommendBatch % totalBatches;
+    const visibleItems = items.slice(safeBatch * BATCH_SIZE, (safeBatch + 1) * BATCH_SIZE);
     return (
       <Card
         style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
         title={<span style={{ color: C.textPrimary }}>按我的显卡推荐</span>}
         extra={
           <Text style={{ color: C.textTertiary }}>
-            依据：{data.vram.gpuName || '未检测到显卡'} · {formatGb(data.vram.totalVramGb)} 显存 · 有效可用{' '}
+            依据：{data.vram.gpuName || '未检测到显卡'} · {formatGb(data.vram.totalVramGb)} 显存 · 模型可用上限{' '}
             {formatGb(data.vram.effectiveFreeVramGb)}
           </Text>
         }
       >
-        {items.length ? (
+        {rawItems.length > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 10,
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 12,
+              paddingBottom: 10,
+              borderBottom: '1px solid ' + C.borderSubtle,
+            }}
+          >
+            <Space size={8} wrap>
+              <Select
+                size="small"
+                value={recommendZone}
+                onChange={(v) => {
+                  setRecommendZone(v);
+                  setRecommendBatch(0);
+                }}
+                style={{ minWidth: 120 }}
+                options={[
+                  { value: 'all', label: `全部用途 (${rawItems.length})` },
+                  ...zoneOptions.map(([value, label]) => ({
+                    value,
+                    label: `${label} (${rawItems.filter((m) => m.zone === value).length})`,
+                  })),
+                ]}
+              />
+              <Select
+                size="small"
+                value={recommendSort}
+                onChange={(v) => {
+                  setRecommendSort(v);
+                  setRecommendBatch(0);
+                }}
+                style={{ minWidth: 160 }}
+                options={[
+                  { value: 'default', label: '排序：默认推荐' },
+                  { value: 'vram_asc', label: '显存需求：从低到高' },
+                  { value: 'vram_desc', label: '显存需求：从高到低' },
+                  { value: 'size_asc', label: '文件体积：从小到大' },
+                  { value: 'size_desc', label: '文件体积：从大到小' },
+                ]}
+              />
+              <Space size={6}>
+                <Switch
+                  size="small"
+                  checked={recommendFitOnly}
+                  onChange={(checked) => {
+                    setRecommendFitOnly(checked);
+                    setRecommendBatch(0);
+                  }}
+                />
+                <Text style={{ fontSize: 12, color: C.textSecondary }}>仅看当前显存可跑</Text>
+              </Space>
+            </Space>
+            <Space size={8} wrap>
+              <Input
+                size="small"
+                allowClear
+                placeholder="筛选模型名/标签…"
+                value={recommendQuery}
+                onChange={(e) => {
+                  setRecommendQuery(e.target.value);
+                  setRecommendBatch(0);
+                }}
+                style={{ width: 180 }}
+              />
+              <Text style={{ fontSize: 12, color: C.textTertiary }}>
+                共 {items.length}/{rawItems.length}
+              </Text>
+              {totalBatches > 1 && (
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  onClick={() => setRecommendBatch((b) => (b + 1) % totalBatches)}
+                >
+                  换一批 ({safeBatch + 1}/{totalBatches})
+                </Button>
+              )}
+            </Space>
+          </div>
+        )}
+        {visibleItems.length ? (
           <Space direction="vertical" size={10} style={{ width: '100%' }}>
-            {items.map((model) => (
+            {visibleItems.map((model) => (
               <div
                 key={model.zone + ':' + model.name}
                 style={{

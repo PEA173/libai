@@ -211,6 +211,22 @@ class MicroPluginRollbackRequest(BaseModel):
 class MicroPluginBridgeAiRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=8000)
     temperature: Optional[float] = Field(default=0.7, ge=0.0, le=2.0)
+    session_key: Optional[str] = Field(default=None, max_length=128)
+
+
+_BRIDGE_AI_BUDGET_LIMIT = 20
+_BRIDGE_AI_TIMEOUT_SEC = 90.0
+_BRIDGE_AI_MAX_FAILURES = 3
+_BRIDGE_AI_SESSIONS: Dict[str, Dict[str, Any]] = {}
+
+
+def _get_bridge_ai_state(slug: str, session_key: Optional[str]) -> Dict[str, Any]:
+    key = f"{slug}:{(session_key or 'default').strip() or 'default'}"
+    state = _BRIDGE_AI_SESSIONS.get(key)
+    if state is None:
+        state = {"active": False, "calls": 0, "failures": 0}
+        _BRIDGE_AI_SESSIONS[key] = state
+    return state
 
 
 def _raise_workbench_error(err: Exception) -> None:
@@ -225,6 +241,22 @@ def _raise_workbench_error(err: Exception) -> None:
 async def list_micro_plugins_api():
     from app.services import micro_plugin_workbench as mpw
     return {"code": 0, "data": mpw.list_micro_plugins()}
+
+
+@plugins_router.get("/workbench/installed")
+async def list_installed_micro_plugins_api(slot: Optional[str] = None):
+    from app.services import micro_plugin_workbench as mpw
+    items = await mpw.list_installed_micro_plugins(slot=slot)
+    return {"code": 0, "data": items}
+
+
+@plugins_router.get("/workbench/{slug}/runtime")
+async def get_micro_plugin_runtime_api(slug: str, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        return {"code": 0, "data": mpw.get_micro_plugin_runtime(slug)}
+    except (ValueError, FileNotFoundError) as err:
+        raise HTTPException(status_code=404, detail=str(err))
 
 
 @plugins_router.post("/workbench/create")
@@ -311,7 +343,7 @@ async def restore_builtin_plugin_api(slug: str, _auth: None = Depends(require_au
 async def install_micro_plugin_api(slug: str, _auth: None = Depends(require_auth)):
     from app.services import micro_plugin_workbench as mpw
     try:
-        info = await mpw.install_micro_plugin_to_libai(slug=slug)
+        info = await mpw.install_micro_plugin_to_libai(slug=slug, enable=True)
         return {"code": 0, "message": f"已登记到梨白插件库（{info['name']} v{info['version']}，可在工作台继续预览、编辑或导出）", "data": info}
     except Exception as err:
         _raise_workbench_error(err)
@@ -319,20 +351,52 @@ async def install_micro_plugin_api(slug: str, _auth: None = Depends(require_auth
 
 @plugins_router.post("/workbench/{slug}/bridge/ai")
 async def micro_plugin_bridge_ai_api(slug: str, req: MicroPluginBridgeAiRequest, _auth: None = Depends(require_auth)):
+    import asyncio
     from app.services import micro_plugin_workbench as mpw
     from app.core.llm_helper import call_llm
     try:
-        plugin = mpw.get_micro_plugin(slug)
+        plugin = mpw.get_micro_plugin_runtime(slug)
     except (ValueError, FileNotFoundError) as err:
         raise HTTPException(status_code=404, detail=str(err))
     if "ai.chat" not in (plugin.get("permissions") or []):
         raise HTTPException(status_code=403, detail="当前插件未在 manifest.json 中声明 ai.chat 权限")
-    text = await call_llm(
-        messages=[{"role": "user", "content": req.prompt}],
-        temperature=req.temperature if req.temperature is not None else 0.7,
-        max_tokens=1500,
-    )
-    return {"code": 0, "data": {"text": text if isinstance(text, str) else str(text)}}
+
+    state = _get_bridge_ai_state(slug, req.session_key)
+    if state["active"]:
+        raise HTTPException(status_code=429, detail="当前插件已有 AI 请求正在运行，请等待完成")
+    if state["failures"] >= _BRIDGE_AI_MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="AI 调用连续失败 3 次已自动熔断，请检查模型配置后重新挂载")
+    if state["calls"] >= _BRIDGE_AI_BUDGET_LIMIT:
+        raise HTTPException(status_code=429, detail=f"已达到单次挂载 AI 调用预算上限（{_BRIDGE_AI_BUDGET_LIMIT} 次）")
+
+    state["active"] = True
+    state["calls"] += 1
+    try:
+        text = await asyncio.wait_for(
+            call_llm(
+                messages=[{"role": "user", "content": req.prompt}],
+                temperature=req.temperature if req.temperature is not None else 0.7,
+                max_tokens=1500,
+            ),
+            timeout=_BRIDGE_AI_TIMEOUT_SEC,
+        )
+        state["failures"] = 0
+        return {
+            "code": 0,
+            "data": {
+                "text": text if isinstance(text, str) else str(text),
+                "budget_used": state["calls"],
+                "budget_limit": _BRIDGE_AI_BUDGET_LIMIT,
+            },
+        }
+    except asyncio.TimeoutError:
+        state["failures"] += 1
+        raise HTTPException(status_code=504, detail="插件 AI 调用超时（90s），已中止以保护额度")
+    except Exception:
+        state["failures"] += 1
+        raise
+    finally:
+        state["active"] = False
 
 
 @plugins_router.delete("/workbench/{slug}")
@@ -341,6 +405,27 @@ async def delete_micro_plugin_api(slug: str, _auth: None = Depends(require_auth)
     try:
         deleted = await mpw.delete_micro_plugin(slug)
         return {"code": 0, "message": "已删除" if deleted else "不存在", "data": {"deleted": deleted}}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+class CliSyncSkillRequest(BaseModel):
+    cli_id: str = Field(..., min_length=1, max_length=64)
+
+
+@plugins_router.get("/cli/status")
+async def get_cli_tools_status_api():
+    from app.services import cli_connector
+    items = await asyncio.to_thread(cli_connector.discover_local_clis)
+    return {"code": 0, "data": items}
+
+
+@plugins_router.post("/cli/sync-skill")
+async def sync_cli_skill_api(req: CliSyncSkillRequest, _auth: None = Depends(require_auth)):
+    from app.services import cli_connector
+    try:
+        res = await asyncio.to_thread(cli_connector.sync_cli_skill, req.cli_id)
+        return {"code": 0, "message": "已同步配套技能到梨白", "data": res}
     except Exception as err:
         _raise_workbench_error(err)
 

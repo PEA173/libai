@@ -17,6 +17,7 @@ export const routeLoaders = {
   toolsLayout: () => import('../reader/ToolsLayout'),
   modelConfig: () => import('../views/ai-tools/ModelConfig'),
   plugins: () => import('../views/plugins/Plugins'),
+  microPluginRunner: () => import('../views/plugins/MicroPluginRunner'),
   historyConsole: () => import('../views/history/HistoryConsole'),
   skillManagerPro: () => import('../views/ai-tools/SkillManagerPro'),
   learningEngine: () => import('../views/ai-tools/LearningEngine'),

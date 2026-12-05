@@ -518,3 +518,72 @@ def test_api_auth_401_403_409_422(wb_root, monkeypatch):
             headers={"Authorization": "Bearer top-secret-key"},
         )
         assert r409.status_code == 409
+
+
+def test_batch0_slots_and_infer_permissions(wb_root, monkeypatch):
+    item = mpw.create_micro_plugin("slot-app", "desc")
+    assert item["slots"] == ["nav_page"]
+    assert item["nav_order"] == 100
+    assert "context.book.read" in mpw.VALID_PERMISSIONS
+
+    inferred = mpw._infer_required_permissions(
+        "window.libai.novels.list(); window.libai.ai.chat({prompt:'x'}); window.libai.context.book.read();"
+    )
+    assert inferred == ["fs.read", "ai.chat", "context.book.read"]
+
+
+def test_batch1_bridge_ai_budget_and_circuit_breaker(wb_root, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from app.api.plugins import plugins_router, _BRIDGE_AI_SESSIONS
+
+    _BRIDGE_AI_SESSIONS.clear()
+    app = FastAPI()
+    app.include_router(plugins_router, prefix="/api")
+    client = TestClient(app)
+
+    fake_settings = SimpleNamespace(AUTH_ENABLED=False, AUTH_SECRET_KEY="")
+    monkeypatch.setattr("app.middleware.auth.settings", fake_settings)
+
+    item = mpw.create_micro_plugin("ai-budget-app", "d", permissions=["ai.chat"])
+    slug = item["id"]
+
+    async def _fail_llm(*args, **kwargs):
+        raise RuntimeError("upstream down")
+
+    monkeypatch.setattr("app.core.llm_helper.call_llm", _fail_llm)
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            client.post(
+                f"/api/plugins/workbench/{slug}/bridge/ai",
+                json={"prompt": "hi", "session_key": "s1"},
+            )
+
+    # 第 4 次应触发 3 连败自动熔断 -> 429
+    r_tripped = client.post(
+        f"/api/plugins/workbench/{slug}/bridge/ai",
+        json={"prompt": "hi", "session_key": "s1"},
+    )
+    assert r_tripped.status_code == 429
+    assert "熔断" in r_tripped.json()["detail"]
+
+    # 新会话不受上一会话熔断影响，且预算上限为 20 次
+    async def _ok_llm(*args, **kwargs):
+        return "ok"
+
+    monkeypatch.setattr("app.core.llm_helper.call_llm", _ok_llm)
+    for i in range(20):
+        r_ok = client.post(
+            f"/api/plugins/workbench/{slug}/bridge/ai",
+            json={"prompt": "hi", "session_key": "s2"},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["data"]["budget_used"] == i + 1
+
+    r_over = client.post(
+        f"/api/plugins/workbench/{slug}/bridge/ai",
+        json={"prompt": "hi", "session_key": "s2"},
+    )
+    assert r_over.status_code == 429
+    assert "预算上限" in r_over.json()["detail"]

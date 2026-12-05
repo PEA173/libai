@@ -95,7 +95,7 @@ export const SDServerSection: React.FC = () => {
     }
   };
 
-  if (!status && loading) return null;
+  if (!status || !status.available) return null;
 
   return (
     <Card

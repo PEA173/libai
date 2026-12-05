@@ -393,19 +393,19 @@ def get_vram_status_bar() -> Dict:
     elif effective_free < 1.0:
         level = "critical"
         color = "red"
-        text = f"显存严重不足 ({effective_free:.1f}GB 可用)"
+        text = f"显存严重不足 (模型可用上限 {effective_free:.1f}GB)"
     elif effective_free < 3.0:
         level = "low"
         color = "orange"
-        text = f"显存较低 ({effective_free:.1f}GB 可用)"
+        text = f"显存较低 (模型可用上限 {effective_free:.1f}GB)"
     elif effective_free < 6.0:
         level = "medium"
         color = "blue"
-        text = f"显存充足 ({effective_free:.1f}GB 可用)"
+        text = f"显存充足 (模型可用上限 {effective_free:.1f}GB)"
     else:
         level = "high"
         color = "green"
-        text = f"显存充裕 ({effective_free:.1f}GB 可用)"
+        text = f"显存充裕 (模型可用上限 {effective_free:.1f}GB)"
 
     return {
         "gpu_name": gpu.name,

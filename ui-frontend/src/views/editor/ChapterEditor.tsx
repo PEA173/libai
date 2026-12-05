@@ -48,6 +48,7 @@ import client from '../../api/client';
 import { charactersApi, foreshadowingsApi, worldApi, entitiesApi, causalityApi } from '../../api/creative';
 /* ========== 模块化组件 ========== */
 import EditorDrawerCluster from './components/EditorDrawerCluster';
+import EditorPluginDrawer from './components/EditorPluginDrawer';
 import FloatingOutlinePanel from './components/FloatingOutlinePanel';
 import OutlineManagementPanel from './OutlineManagementPanel';
 import { AssistantHeaderTools } from '@/components/ai/AssistantHeaderTools';
@@ -544,6 +545,7 @@ function ChapterEditorInner() {
   const [stateDeltaDrawerOpen, setStateDeltaDrawerOpen] = useState(false);
   const [snapshotDrawerOpen, setSnapshotDrawerOpen] = useState(false);
   const [worldTimelineDrawerOpen, setWorldTimelineDrawerOpen] = useState(false);
+  const [pluginDrawerOpen, setPluginDrawerOpen] = useState(false);
   const [findReplaceOpen, setFindReplaceOpen] = useState(false);
 
   // Ctrl+F / Cmd+F 快捷键唤起正文查找与替换栏
@@ -3185,6 +3187,14 @@ function ChapterEditorInner() {
           <Button
             size="small"
             type="text"
+            onClick={() => setPluginDrawerOpen(true)}
+            style={{ fontSize: 12, color: THEME.textPrimary, padding: '0 6px' }}
+          >
+            扩展
+          </Button>
+          <Button
+            size="small"
+            type="text"
             onClick={() => {
               const order = ['compact', 'comfortable', 'relaxed'] as const;
               const next = order[(order.indexOf(uiDensity) + 1) % order.length];
@@ -3945,6 +3955,19 @@ function ChapterEditorInner() {
 
       {/* TipTap 编辑器样式 */}
       <ChapterEditorStyles theme={THEME} />
+
+      <EditorPluginDrawer
+        open={pluginDrawerOpen}
+        onClose={() => setPluginDrawerOpen(false)}
+        editor={editor}
+        novelId={String(currentNovel?.id || novelId || '')}
+        novelTitle={currentNovel?.title || ''}
+        novelSummary={currentNovel?.description || ''}
+        chapterId={String(localChapterId || '')}
+        chapterTitle={chapterTitle}
+        onAfterApply={() => debouncedSetUnsaved()}
+        plainTextToHtml={plainTextToHtml}
+      />
 
       {/* V10.7 多智能体圆桌辩论触发按钮 — 已迁移至 AIChatPanel 内联模式，旧入口已移除 */}
 

@@ -3909,7 +3909,9 @@ async def stream_ollama_native(
     normalized_model = _re.sub(r'[^a-z0-9./:-]', '', _m)
     normalized_model = _re.sub(r'-{2,}', '-', normalized_model).rstrip('-')
 
-    url = f"{base_url.rstrip('/')}/api/chat"
+    from app.core.model_worker_pool import ModelWorkerPool
+    ollama_base = ModelWorkerPool._resolve_ollama_base_url(base_url)
+    url = f"{ollama_base.rstrip('/')}/api/chat"
     payload = {
         "model": normalized_model,
         "messages": messages,

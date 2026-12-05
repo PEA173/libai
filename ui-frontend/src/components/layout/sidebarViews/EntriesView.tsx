@@ -9,17 +9,47 @@
  * 设置/素材有高亮、子入口没有（审计 S-02）。行是「页面」，所以用
  * aria-current="page"（本体 SidebarRoot.tsx:73-76 同值）。
  * ======================================== */
-import { startTransition } from 'react';
+import { startTransition, useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import client from '@/api/client';
 import { prefetchRoute } from '@/router/routePrefetch';
 import { navigationItems } from '@/navigation/navigationRegistry';
 import { Icon } from '@/design-system/icons';
 import { navIconName } from '@/design-system/navigation/navIcons';
 import { SideNavRow } from './SideNavRow';
 
+interface InstalledNavPlugin {
+  slug: string;
+  name: string;
+  description?: string;
+  version?: string;
+}
+
 export default function EntriesView({ itemIds }: { itemIds: string[] }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const showNavPlugins = itemIds.includes('plugins');
+  const [navPlugins, setNavPlugins] = useState<InstalledNavPlugin[]>([]);
+
+  const loadNavPlugins = useCallback(async () => {
+    if (!showNavPlugins) return;
+    try {
+      const resp: any = await client.get('/plugins/workbench/installed', { params: { slot: 'nav_page' } });
+      const arr = Array.isArray(resp?.data?.data) ? resp.data.data : [];
+      setNavPlugins(arr);
+    } catch {
+      // 静默兜底：不影响内置导航项渲染
+    }
+  }, [showNavPlugins]);
+
+  useEffect(() => {
+    void loadNavPlugins();
+    if (!showNavPlugins) return;
+    const onChanged = () => void loadNavPlugins();
+    window.addEventListener('libai:micro-plugins-changed', onChanged);
+    return () => window.removeEventListener('libai:micro-plugins-changed', onChanged);
+  }, [loadNavPlugins, showNavPlugins]);
+
   const missing: string[] = [];
 
   const rows = itemIds.map((id) => {
@@ -56,6 +86,24 @@ export default function EntriesView({ itemIds }: { itemIds: string[] }) {
           }
         />
       ))}
+      {showNavPlugins && navPlugins.map((p) => {
+        const targetPath = `/plugins/run/${encodeURIComponent(p.slug)}`;
+        return (
+          <SideNavRow
+            key={`micro:${p.slug}`}
+            navId={`micro-plugin-${p.slug}`}
+            title={p.name}
+            icon={<Icon name={navIconName('plugins')} size={14} />}
+            active={location.pathname === targetPath}
+            onClick={() => startTransition(() => navigate(targetPath))}
+            meta={
+              <span className="ds-side-row-meta">
+                {p.description || `扩展插件 v${p.version || '1.0.0'}`}
+              </span>
+            }
+          />
+        );
+      })}
       </nav>
 
       {missing.length > 0 && (

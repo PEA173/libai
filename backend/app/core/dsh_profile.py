@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -121,8 +122,22 @@ def is_tier_profile(profile_name: str) -> bool:
 
 
 def _repo_plugin_dir() -> Path:
-    """仓库里的 dsh/lzh-plugin 目录（dsh_profile.py -> core -> app -> backend -> 仓库根）。"""
-    return Path(__file__).resolve().parents[3] / "dsh" / "lzh-plugin"
+    """定位 dsh/lzh-plugin 目录（兼容源码开发态与 PyInstaller 6 打包态 _internal/dsh/lzh-plugin）。"""
+    here = Path(__file__).resolve()
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "dsh" / "lzh-plugin")
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "_internal" / "dsh" / "lzh-plugin")
+        candidates.append(exe_dir / "dsh" / "lzh-plugin")
+    candidates.append(here.parents[2] / "dsh" / "lzh-plugin")
+    candidates.append(here.parents[3] / "dsh" / "lzh-plugin")
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return here.parents[3] / "dsh" / "lzh-plugin"
 
 
 PLUGIN_PACKAGE = "@lzh/lzh-plugin"
@@ -383,6 +398,13 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
     base_url = str(model.get("baseUrl") or "").strip()
     if not base_url.startswith(("http://", "https://")):
         base_url = _provider_base_urls().get(provider, "")
+    if provider in ("ollama", "local"):
+        try:
+            from app.core.model_worker_pool import ModelWorkerPool
+
+            base_url = ModelWorkerPool._resolve_ollama_base_url(base_url)
+        except Exception as exc:
+            logger.debug("[dsh_profile] 解析 Ollama 运行时端口失败，沿用原地址: %s", exc)
     if not base_url.startswith(("http://", "https://")):
         return None, (
             f"provider={provider!r} 缺 baseURL：模型配置里没填，PROVIDER_BASE_URLS 也没有默认端点"

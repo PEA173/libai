@@ -22,6 +22,7 @@ import {
   Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Typography,
 } from 'antd';
 import { PluginWorkbench } from './PluginWorkbench';
+import client from '../../api/client';
 import { Icon, type IconName } from '../../design-system/icons';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
@@ -163,6 +164,8 @@ export const PluginsSettingsSection: React.FC = () => {
 
   const [data, setData] = useState<PluginListData>(EMPTY_DATA);
   const [hooks, setHooks] = useState<HookInfo[]>([]);
+  const [cliTools, setCliTools] = useState<any[]>([]);
+  const [syncingCliId, setSyncingCliId] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
   const [addOpen, setAddOpen] = useState(false);
@@ -233,6 +236,11 @@ export const PluginsSettingsSection: React.FC = () => {
         // 钩子接口不可用不影响插件页主体
         console.warn('[Plugins] 钩子插件列表加载失败:', err);
       });
+    client.get('/plugins/cli/status')
+      .then((resp: any) => setCliTools(Array.isArray(resp?.data?.data) ? resp.data.data : []))
+      .catch((err: unknown) => {
+        console.warn('[Plugins] 本机 CLI 工具探测失败:', err);
+      });
   }, []);
 
   const builtinPrimary = useMemo(() => data.builtins.filter((b) => !b.experimental), [data.builtins]);
@@ -265,6 +273,7 @@ export const PluginsSettingsSection: React.FC = () => {
         message.success(next ? `已启用「${rec.displayName || rec.name}」` : `已停用「${rec.displayName || rec.name}」`);
       }
       await load(true);
+      window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
     } catch (err: any) {
       const body = err?.response?.data;
       // 后端对受限权限档返回 409 + 可读原因：如实展示，不吞成「未知错误」
@@ -288,6 +297,7 @@ export const PluginsSettingsSection: React.FC = () => {
         message.success(`已卸载「${rec.displayName || rec.name}」`);
       }
       await load(true);
+      window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
     } catch (err: any) {
       message.error(`卸载失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
     } finally {
@@ -354,6 +364,7 @@ export const PluginsSettingsSection: React.FC = () => {
         setSourceType('');
       }
       await load(true);
+      window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
     } catch (err: any) {
       message.error(`安装失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
     } finally {
@@ -452,6 +463,7 @@ export const PluginsSettingsSection: React.FC = () => {
         message.warning(d?.error || res?.message || `无法为「${label}」生成等效插件`);
       }
       await load(true);
+      window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
     } catch (err: any) {
       message.error(`转换失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
     } finally {
@@ -496,6 +508,7 @@ export const PluginsSettingsSection: React.FC = () => {
         setScWhen('');
       }
       await load(true);
+      window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
     } catch (err: any) {
       message.error(`创建插件失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
     } finally {
@@ -597,7 +610,13 @@ export const PluginsSettingsSection: React.FC = () => {
 
       {workbenchMounted && (
         <div style={{ display: sectionTab === 'workbench' ? 'block' : 'none' }}>
-          <PluginWorkbench onInstalled={() => void load()} />
+          <PluginWorkbench
+            active={sectionTab === 'workbench'}
+            onInstalled={() => {
+              void load();
+              window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
+            }}
+          />
         </div>
       )}
       <div style={{ display: sectionTab === 'list' ? 'block' : 'none' }}>
@@ -687,6 +706,7 @@ export const PluginsSettingsSection: React.FC = () => {
                   onToggle={handleToggle}
                   onUninstall={handleUninstall}
                   onTranslate={handleTranslate}
+                  onOpenMicro={(slug) => navigate(`/plugins/run/${encodeURIComponent(slug)}`)}
                 />
               ))
             )}
@@ -709,6 +729,56 @@ export const PluginsSettingsSection: React.FC = () => {
               ))}
             </SectionCard>
           ) : null}
+
+          {cliTools.length > 0 && (
+            <SectionCard
+              title="本机 CLI 工具"
+              extra={<Text type="secondary" style={{ fontSize: 12 }}>{cliTools.length} 个已就绪</Text>}
+            >
+              {cliTools.map((cli, idx) => (
+                <PluginRow
+                  key={cli.id}
+                  icon="terminal"
+                  toneIndex={idx + 1}
+                  last={idx === cliTools.length - 1}
+                  title={
+                    <>
+                      <span>{cli.name}</span>
+                      {cli.version ? <Tag style={{ margin: 0, fontSize: 10 }}>{cli.version}</Tag> : null}
+                      {cli.skill_synced ? (
+                        <Tag color="green" style={{ margin: 0, fontSize: 10 }}>技能已接入</Tag>
+                      ) : null}
+                    </>
+                  }
+                  description={`${cli.description || ''}（${cli.binary_path || ''}）`}
+                  control={
+                    cli.skill_id && cli.skill_source_available && !cli.skill_synced ? (
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={syncingCliId === cli.id}
+                        onClick={async () => {
+                          setSyncingCliId(cli.id);
+                          try {
+                            await client.post('/plugins/cli/sync-skill', { cli_id: cli.id });
+                            message.success(`已将 ${cli.name} 技能同步到梨白`);
+                            const resp: any = await client.get('/plugins/cli/status');
+                            setCliTools(Array.isArray(resp?.data?.data) ? resp.data.data : []);
+                          } catch {
+                            message.error('同步失败，请稍后再试');
+                          } finally {
+                            setSyncingCliId('');
+                          }
+                        }}
+                      >
+                        同步技能
+                      </Button>
+                    ) : null
+                  }
+                />
+              ))}
+            </SectionCard>
+          )}
 
           {/* 4. 钩子插件：本软件既有的 V16 插件钩子体系（进程内 Python handler） */}
           <SectionCard
@@ -1043,7 +1113,8 @@ const InstalledPluginRow: React.FC<{
   onToggle: (rec: PluginRecord, next: boolean) => void;
   onUninstall: (rec: PluginRecord) => void;
   onTranslate: (rec: PluginRecord) => void;
-}> = ({ entry, toneIndex, last, busy, translating, spawnAllowed, onToggle, onUninstall, onTranslate }) => {
+  onOpenMicro?: (slug: string) => void;
+}> = ({ entry, toneIndex, last, busy, translating, spawnAllowed, onToggle, onUninstall, onTranslate, onOpenMicro }) => {
   const [whyOpen, setWhyOpen] = useState(false);
   const rec = entry.record;
   const { usability } = entry;
@@ -1168,6 +1239,16 @@ const InstalledPluginRow: React.FC<{
       )}
       control={rec ? (
         <Space size={8}>
+          {rec.enabled && (rec.manifest as any)?.micro_workbench_slug && onOpenMicro && (
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              onClick={() => onOpenMicro(String((rec.manifest as any).micro_workbench_slug))}
+            >
+              打开
+            </Button>
+          )}
           {usability.scope === 'convertible' ? null : (
             <Switch
               size="small"
