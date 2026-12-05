@@ -40,6 +40,7 @@ import {
 } from '@ant-design/icons';
 import {
   fetchLocalEngineSnapshot,
+  fetchMoreRecommendations,
   installOllamaGpuRuntime,
   runEngineBenchmark,
   startOllamaEngine,
@@ -89,11 +90,16 @@ const formatGb = (value: number): string => (value > 0 ? value.toFixed(1) + ' GB
 
 const formatUptime = (seconds: number | null): string => {
   if (seconds === null || seconds < 0) return '—';
-  if (seconds < 60) return seconds + ' 秒';
-  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟';
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return hours + ' 小时 ' + minutes + ' 分';
+  const total = Math.floor(seconds);
+  if (total < 60) return total + ' 秒';
+  const secs = total % 60;
+  if (total < 3600) {
+    const minutes = Math.floor(total / 60);
+    return minutes + ' 分 ' + secs + ' 秒';
+  }
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  return hours + ' 小时 ' + minutes + ' 分 ' + secs + ' 秒';
 };
 
 /** 预热自动重试：只会在这期间静默刷新，不动用户的输入 */
@@ -180,6 +186,9 @@ export const LocalEngine: React.FC = () => {
   >('default');
   const [recommendQuery, setRecommendQuery] = useState<string>('');
   const [recommendBatch, setRecommendBatch] = useState<number>(0);
+  const [extraRecommendations, setExtraRecommendations] = useState<RecommendedModel[]>([]);
+  const [liveRecPage, setLiveRecPage] = useState<number>(1);
+  const [loadingMoreRecs, setLoadingMoreRecs] = useState<boolean>(false);
   const [uptimeOffsetSec, setUptimeOffsetSec] = useState<number>(0);
   const recommendRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -1031,9 +1040,17 @@ export const LocalEngine: React.FC = () => {
   }
 
   function renderRecommendations(data: LocalEngineSnapshot) {
-    const rawItems: RecommendedModel[] = Array.isArray(data.recommendations)
+    const baseItems: RecommendedModel[] = Array.isArray(data.recommendations)
       ? data.recommendations
       : [];
+    const seenRepos = new Set<string>();
+    const rawItems: RecommendedModel[] = [];
+    for (const item of [...baseItems, ...extraRecommendations]) {
+      const key = (item.repoPath || item.name).toLowerCase();
+      if (!key || seenRepos.has(key)) continue;
+      seenRepos.add(key);
+      rawItems.push(item);
+    }
     const getModelZones = (m: RecommendedModel) =>
       m.useCases?.length
         ? m.useCases
@@ -1088,6 +1105,42 @@ export const LocalEngine: React.FC = () => {
     const totalBatches = Math.max(1, Math.ceil(items.length / BATCH_SIZE));
     const safeBatch = recommendBatch % totalBatches;
     const visibleItems = items.slice(safeBatch * BATCH_SIZE, (safeBatch + 1) * BATCH_SIZE);
+    const handleNextBatch = async () => {
+      if (safeBatch + 1 < totalBatches) {
+        setRecommendBatch(safeBatch + 1);
+        return;
+      }
+      if (loadingMoreRecs) return;
+      setLoadingMoreRecs(true);
+      try {
+        const fetched = await fetchMoreRecommendations({
+          query: recommendQuery,
+          zone: recommendZone,
+          page: liveRecPage,
+          limit: 8,
+          fitOnly: recommendFitOnly,
+          exclude: rawItems.map((m) => m.repoPath).filter(Boolean),
+        });
+        setLiveRecPage((p) => p + 1);
+        const existingKeys = new Set(rawItems.map((m) => (m.repoPath || m.name).toLowerCase()));
+        const added = fetched.filter((m) => {
+          const k = (m.repoPath || m.name).toLowerCase();
+          return k && !existingKeys.has(k);
+        });
+        if (added.length > 0) {
+          setExtraRecommendations((prev) => [...prev, ...added]);
+          setRecommendBatch(totalBatches);
+        } else {
+          setRecommendBatch(0);
+          message.info('已拉取当前全部匹配模型，已回到第 1 批');
+        }
+      } catch {
+        setRecommendBatch(0);
+        message.warning('暂时无法连接模型库，已回到第 1 批');
+      } finally {
+        setLoadingMoreRecs(false);
+      }
+    };
     return (
       <Card
         style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
@@ -1172,11 +1225,12 @@ export const LocalEngine: React.FC = () => {
               <Text style={{ fontSize: 12, color: C.textTertiary }}>
                 共 {items.length}/{rawItems.length}
               </Text>
-              {totalBatches > 1 && (
+              {rawItems.length > 0 && (
                 <Button
                   size="small"
                   icon={<ReloadOutlined />}
-                  onClick={() => setRecommendBatch((b) => (b + 1) % totalBatches)}
+                  loading={loadingMoreRecs}
+                  onClick={handleNextBatch}
                 >
                   换一批 ({safeBatch + 1}/{totalBatches})
                 </Button>

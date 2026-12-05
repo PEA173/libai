@@ -2196,6 +2196,42 @@ def _engine_recommendations(total_vram_gb: float, free_vram_gb: Optional[float])
     return items
 
 
+@router.get("/ollama/recommendations/more")
+async def get_more_recommendations(
+    query: str = "",
+    zone: str = "all",
+    page: int = 1,
+    limit: int = 8,
+    fit_only: bool = False,
+    exclude: str = "",
+):
+    """点击「换一批」时实时从 ModelScope 拉取更多最新 GGUF 模型并按显存过滤。"""
+    from app.services.model_recommend_engine import fetch_live_gguf_recommendations
+    from app.core.vram_detector import get_vram_status_bar_cached
+
+    free_vram_gb: Optional[float] = None
+    try:
+        vram = await asyncio.to_thread(get_vram_status_bar_cached)
+        total_vram_gb = float(vram.get("total_vram_gb") or 0)
+        raw_free = vram.get("effective_free_vram_gb")
+        if raw_free is not None and (float(raw_free) > 0 or total_vram_gb > 0):
+            free_vram_gb = float(raw_free)
+    except Exception as e:
+        logger.debug(f"[RecommendationsMore] 显存探测跳过: {e}")
+
+    exclude_repos = [r.strip() for r in (exclude or "").split(",") if r.strip()]
+    items = await fetch_live_gguf_recommendations(
+        query=query,
+        zone=zone,
+        page=max(1, page),
+        limit=min(max(1, limit), 16),
+        free_vram_gb=free_vram_gb,
+        fit_only=fit_only,
+        exclude_repos=exclude_repos,
+    )
+    return {"code": 0, "data": {"items": items}}
+
+
 def _active_runtime() -> Dict:
     """当前 activeModel 落在哪套运行时上（决定页面「正在使用」角标）。"""
     try:

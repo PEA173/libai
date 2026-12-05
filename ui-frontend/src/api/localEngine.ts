@@ -458,6 +458,31 @@ export async function fetchLocalEngineSnapshot(options?: {
   return mapLocalEngineSnapshot(payload as Record<string, any>);
 }
 
+/** 点击「换一批」时实时从 ModelScope 拉取更多最新 GGUF 模型 */
+export async function fetchMoreRecommendations(params: {
+  query?: string;
+  zone?: string;
+  page?: number;
+  limit?: number;
+  fitOnly?: boolean;
+  exclude?: string[];
+}): Promise<RecommendedModel[]> {
+  const res = await client.get('/ollama/recommendations/more', {
+    params: {
+      query: params.query || '',
+      zone: params.zone || 'all',
+      page: params.page ?? 1,
+      limit: params.limit ?? 8,
+      fit_only: params.fitOnly ?? false,
+      exclude: (params.exclude || []).join(','),
+    },
+    timeout: 20000,
+  });
+  const payload = unwrapPayload(res);
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  return items.map(mapRecommendation);
+}
+
 /** ollama 的写操作复用既有 healthApi（不另造端点）：拉起引擎 */
 export const startOllamaEngine = () => healthApi.startOllamaService();
 /** ollama 的写操作复用既有 healthApi：卸载已加载模型以释放显存 */

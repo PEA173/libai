@@ -1054,27 +1054,33 @@ class ModelSearchEngine:
 
     @classmethod
     async def _search_modelscope(cls, query: str, limit: int, hw: Dict[str, float]) -> List[Dict[str, Any]]:
-        """ModelScope 检索：优先调用真实 API（自动补 gguf 提升命中），兼容嵌套 Data 结构"""
+        """ModelScope 检索：使用真实 dolphin/models API（自动补 gguf 提升命中）。"""
         models_data: List[Dict[str, Any]] = []
         ms_query = query.strip()
         if ms_query and "gguf" not in ms_query.lower():
-            ms_query = f"{ms_query} gguf"
+            ms_query = f"{ms_query} GGUF"
+        elif not ms_query:
+            ms_query = "GGUF"
 
-        # 优先：尝试 ModelScope API 搜索
         try:
+            payload = {
+                "PageSize": max(limit * 2, 20),
+                "PageNumber": 1,
+                "SortBy": "Default",
+                "Name": ms_query,
+                "Criterion": [{"Category": "models", "Predicate": "contains", "Values": ["gguf"]}],
+            }
             async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-                resp = await client.get(
-                    "https://modelscope.cn/api/v1/models",
-                    params={"Query": ms_query, "PageSize": max(limit, 20), "SortBy": "Downloads"},
-                    headers={"User-Agent": "Mozilla/5.0"},
+                resp = await client.put(
+                    "https://modelscope.cn/api/v1/dolphin/models",
+                    json=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
                 )
                 if resp.status_code == 200:
                     data = resp.json()
                     raw_data = data.get("Data") if isinstance(data, dict) else None
                     items: List[Dict[str, Any]] = []
-                    if isinstance(raw_data, list):
-                        items = raw_data
-                    elif isinstance(raw_data, dict):
+                    if isinstance(raw_data, dict):
                         model_obj = raw_data.get("Model")
                         if isinstance(model_obj, dict) and isinstance(model_obj.get("Models"), list):
                             items = model_obj["Models"]
@@ -1082,18 +1088,15 @@ class ModelSearchEngine:
                             items = raw_data["Models"]
                         elif isinstance(raw_data.get("List"), list):
                             items = raw_data["List"]
-                    elif isinstance(data, dict) and isinstance(data.get("data"), list):
-                        items = data["data"]
+                    elif isinstance(raw_data, list):
+                        items = raw_data
 
                     for item in items:
                         if not isinstance(item, dict):
                             continue
                         path = str(item.get("Path") or item.get("path") or "").strip()
                         name = str(item.get("Name") or item.get("name") or "").strip()
-                        if path and name and "/" not in name:
-                            repo_id = f"{path}/{name}"
-                        else:
-                            repo_id = name or str(item.get("ModelId") or "").strip()
+                        repo_id = f"{path}/{name}" if (path and name and "/" not in name) else (name or str(item.get("ModelId") or "").strip())
                         if not repo_id or "gguf" not in repo_id.lower():
                             continue
                         models_data.append({
@@ -1104,7 +1107,7 @@ class ModelSearchEngine:
                             "url": f"https://modelscope.cn/models/{repo_id}",
                             "downloads": item.get("Downloads", 0) or item.get("downloads", 0) or 0,
                             "description": str(item.get("ChineseName") or item.get("Description") or "").strip(),
-                            "gguf_files": [],  # API 不返回文件详情，前端按需获取
+                            "gguf_files": [],
                         })
                         if len(models_data) >= limit:
                             break
@@ -1114,3 +1117,162 @@ class ModelSearchEngine:
             logger.debug(f"ModelScope API 搜索失败: {e}")
 
         return models_data
+
+
+def _pick_preferred_gguf_files(raw_files: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
+    """从 ModelScope /repo/files 列表中挑出首选 GGUF 量化（优先 Q4_K_M / UD-Q4_K_XL / Q8_0）。"""
+    ggufs = [
+        f for f in raw_files
+        if isinstance(f, dict)
+        and str(f.get("Name") or "").lower().endswith(".gguf")
+        and "mmproj" not in str(f.get("Name") or "").lower()
+    ]
+    if not ggufs:
+        return [], 0
+
+    single_files = [f for f in ggufs if not parse_shard(str(f.get("Name") or ""))]
+    if single_files:
+        for pat in ("q4_k_m", "ud-q4_k_xl", "q4_k_s", "q4_k", "q5_k_m", "q8_0"):
+            for f in single_files:
+                if pat in str(f.get("Name") or "").lower():
+                    return [f], int(f.get("Size") or 0)
+        chosen = single_files[0]
+        return [chosen], int(chosen.get("Size") or 0)
+
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for f in ggufs:
+        fn = str(f.get("Name") or "")
+        stem = re.sub(r"-\d{5}-of-\d{5}\.gguf$", "", fn, flags=re.IGNORECASE)
+        groups.setdefault(stem, []).append(f)
+    for pat in ("q4_k_m", "ud-q4_k_xl", "q4_k_s", "q8_0", ""):
+        for stem, group in groups.items():
+            if not pat or pat in stem.lower():
+                total_bytes = sum(int(x.get("Size") or 0) for x in group)
+                return group, total_bytes
+    return [], 0
+
+
+async def fetch_live_gguf_recommendations(
+    *,
+    query: str = "",
+    zone: str = "all",
+    page: int = 1,
+    limit: int = 8,
+    free_vram_gb: Optional[float] = None,
+    fit_only: bool = False,
+    exclude_repos: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """实时向 ModelScope 拉取最新 GGUF 仓库与文件体积，并按显存可用上限过滤/标记。"""
+    import asyncio as _asyncio
+
+    excluded = {r.strip().lower() for r in (exclude_repos or []) if r and r.strip()}
+    q = (query or "").strip()
+    if not q:
+        zone_queries = {
+            "writing": ["Qwen3.5 GGUF", "Qwen3 GGUF", "Gemma-4 GGUF"],
+            "polish": ["Gemma-4 GGUF", "Gemma-3 GGUF", "Qwen3.5 GGUF"],
+            "reasoning": ["DeepSeek-R1 GGUF", "Qwen3 GGUF", "QwQ GGUF"],
+            "analysis": ["DeepSeek-R1 GGUF", "Qwen3 GGUF", "Qwen3.5 GGUF"],
+            "long_context": ["Qwen3.5 GGUF", "Gemma-4 GGUF", "Qwen3 GGUF"],
+            "lightweight": ["Qwen3-4B GGUF", "Qwen3.5-4B GGUF", "Gemma-4-E2B GGUF"],
+            "general": ["Qwen3.5 GGUF", "Qwen3 GGUF", "Gemma-4 GGUF"],
+        }
+        pool = zone_queries.get(zone, ["Qwen3.5 GGUF", "Qwen3 GGUF", "Gemma-4 GGUF", "DeepSeek-R1 GGUF"])
+        q = pool[(max(1, page) - 1) % len(pool)]
+    elif "gguf" not in q.lower():
+        q = f"{q} GGUF"
+
+    payload = {
+        "PageSize": 20,
+        "PageNumber": max(1, page),
+        "SortBy": "Default",
+        "Name": q,
+        "Criterion": [{"Category": "models", "Predicate": "contains", "Values": ["gguf"]}],
+    }
+
+    candidates: List[Dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            resp = await client.put(
+                "https://modelscope.cn/api/v1/dolphin/models",
+                json=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+            )
+            if resp.status_code != 200:
+                return []
+            data = resp.json()
+            raw_models = (((data.get("Data") or {}).get("Model") or {}).get("Models")) or []
+            for item in raw_models:
+                if not isinstance(item, dict):
+                    continue
+                path = str(item.get("Path") or "").strip()
+                name = str(item.get("Name") or "").strip()
+                repo_id = f"{path}/{name}" if (path and name and "/" not in name) else name
+                if not repo_id or "gguf" not in repo_id.lower():
+                    continue
+                if repo_id.lower() in excluded:
+                    continue
+                candidates.append({
+                    "repo_id": repo_id,
+                    "name": name or repo_id.split("/")[-1],
+                    "downloads": int(item.get("Downloads") or 0),
+                    "desc": str(item.get("ChineseName") or item.get("Description") or "").strip(),
+                })
+                if len(candidates) >= limit * 2:
+                    break
+
+            async def _resolve_repo(cand: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+                rid = cand["repo_id"]
+                try:
+                    fr = await client.get(
+                        f"https://modelscope.cn/api/v1/models/{rid}/repo/files",
+                        params={"Revision": "master"},
+                        headers={"User-Agent": "Mozilla/5.0"},
+                        timeout=6.0,
+                    )
+                    if fr.status_code != 200:
+                        return None
+                    raw_files = ((fr.json().get("Data") or {}).get("Files")) or []
+                    picked, total_bytes = _pick_preferred_gguf_files(raw_files)
+                    if not picked or total_bytes <= 0:
+                        return None
+                    filenames = [str(f.get("Name") or "") for f in picked if f.get("Name")]
+                    files = build_download_files(rid, filenames)
+                    if not files:
+                        return None
+                    size_gb = round(total_bytes / (1024 ** 3), 1)
+                    vram_est = round(size_gb * 1.15, 1)
+                    fits = None if free_vram_gb is None else (free_vram_gb > 0 and vram_est <= free_vram_gb)
+                    if fit_only and fits is False:
+                        return None
+                    params_match = re.search(r"(\d+(?:\.\d+)?[BM])", cand["name"], re.IGNORECASE)
+                    params_str = params_match.group(1).upper() if params_match else ""
+                    use_cases = _uc(zone) if zone and zone != "all" else _uc("general", "writing")
+                    return {
+                        "name": cand["name"].removesuffix("-GGUF").removesuffix("-gguf"),
+                        "zone": zone if zone and zone != "all" else "general",
+                        "zone_label": use_cases[0]["label"] if use_cases else "全能助手",
+                        "use_cases": use_cases,
+                        "tag": f"ModelScope · {cand['downloads']:,} 下载" if cand["downloads"] else "ModelScope 实时发现",
+                        "params": params_str,
+                        "size_gb": size_gb,
+                        "vram_estimate_gb": vram_est,
+                        "fits_free_vram": fits,
+                        "download_url": files[0]["download_url"],
+                        "repo_path": rid,
+                        "is_sharded": len(files) > 1,
+                        "shard_count": files[0]["shard_count"],
+                        "files": files,
+                        "description": cand["desc"] or f"来自 ModelScope 实时检索（{rid}）",
+                    }
+                except Exception as exc:
+                    logger.debug("fetch_live_gguf_recommendations 解析 %s 跳过: %s", rid, exc)
+                    return None
+
+            resolved = await _asyncio.gather(*(_resolve_repo(c) for c in candidates))
+            items = [r for r in resolved if r is not None]
+            items.sort(key=lambda it: (it["fits_free_vram"] is False, -it["size_gb"]))
+            return items[:limit]
+    except Exception as e:
+        logger.debug("fetch_live_gguf_recommendations 失败: %s", e)
+        return []
