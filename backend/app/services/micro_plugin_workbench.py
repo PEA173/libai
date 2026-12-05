@@ -1418,33 +1418,41 @@ def get_micro_plugin_runtime(slug: str) -> Dict[str, Any]:
 
     install_dir = Path(DATA_DIR) / "plugins" / slug
     pj = install_dir / "plugin.json"
-    if install_dir.is_dir() and pj.is_file():
-        try:
-            raw_pj = json.loads(pj.read_text(encoding="utf-8"))
-            if isinstance(raw_pj, dict) and raw_pj.get("micro_workbench_slug") == slug:
-                entry = str(raw_pj.get("entry") or "index.html").strip()
-                if not _SAFE_REL_FILE_RE.match(entry):
-                    entry = "index.html"
-                file_contents: Dict[str, str] = {}
-                for child in sorted(install_dir.iterdir()):
-                    if child.is_file() and _SAFE_REL_FILE_RE.match(child.name):
-                        file_contents[child.name] = child.read_text(encoding="utf-8", errors="replace")
-                html = file_contents.get(entry) or file_contents.get("index.html") or ""
-                return {
-                    "slug": slug,
-                    "name": str(raw_pj.get("displayName") or raw_pj.get("name") or slug),
-                    "description": str(raw_pj.get("description") or ""),
-                    "version": str(raw_pj.get("version") or "1.0.0"),
-                    "entry": entry,
-                    "slots": _normalize_slots(raw_pj.get("slots")),
-                    "nav_order": _normalize_nav_order(raw_pj.get("nav_order")),
-                    "icon": _normalize_icon(raw_pj.get("icon")),
-                    "permissions": _normalize_permissions(raw_pj.get("permissions")),
-                    "html": html,
-                    "file_contents": file_contents,
-                }
-        except Exception as err:
-            logger.debug("[MicroPluginWorkbench] 读取已安装运行时失败，回退工作台目录: %s", err)
+    if install_dir.is_dir():
+        if not pj.is_file():
+            raise ValueError(f"已安装微插件 {slug} 缺少 plugin.json")
+        raw_pj = json.loads(pj.read_text(encoding="utf-8"))
+        if not isinstance(raw_pj, dict) or raw_pj.get("micro_workbench_slug") != slug:
+            raise ValueError(f"已安装微插件 {slug} 的 plugin.json 清单无效")
+        entry = str(raw_pj.get("entry") or "index.html").strip()
+        if not _SAFE_REL_FILE_RE.match(entry):
+            entry = "index.html"
+        file_contents: Dict[str, str] = {}
+        for child in sorted(install_dir.iterdir()):
+            if (
+                child.is_file()
+                and child.name != "plugin.json"
+                and child.suffix.lower() in _ALLOWED_FILE_EXTS
+                and _SAFE_REL_FILE_RE.match(child.name)
+                and child.stat().st_size <= _MAX_HTML_BYTES
+            ):
+                file_contents[child.name] = child.read_text(encoding="utf-8", errors="replace")
+        html = file_contents.get(entry) or file_contents.get("index.html") or ""
+        if not html:
+            raise ValueError(f"已安装微插件 {slug} 缺少有效入口文件")
+        return {
+            "slug": slug,
+            "name": str(raw_pj.get("displayName") or raw_pj.get("name") or slug),
+            "description": str(raw_pj.get("description") or ""),
+            "version": str(raw_pj.get("version") or "1.0.0"),
+            "entry": entry,
+            "slots": _normalize_slots(raw_pj.get("slots")),
+            "nav_order": _normalize_nav_order(raw_pj.get("nav_order")),
+            "icon": _normalize_icon(raw_pj.get("icon")),
+            "permissions": _normalize_permissions(raw_pj.get("permissions")),
+            "html": html,
+            "file_contents": file_contents,
+        }
     return get_micro_plugin(slug)
 
 

@@ -180,6 +180,7 @@ export const LocalEngine: React.FC = () => {
   >('default');
   const [recommendQuery, setRecommendQuery] = useState<string>('');
   const [recommendBatch, setRecommendBatch] = useState<number>(0);
+  const [uptimeOffsetSec, setUptimeOffsetSec] = useState<number>(0);
   const recommendRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
@@ -205,6 +206,7 @@ export const LocalEngine: React.FC = () => {
       const data = await fetchLocalEngineSnapshot({ signal: controller.signal });
       if (requestIdRef.current !== requestId) return;
       setSnapshot(data);
+      setUptimeOffsetSec(0);
       setPhase('ready');
       const stillWarming = data.engines.some((e) => !e.running && e.engineState === 'warming_up');
       if (!stillWarming) setWarmRetries(0);
@@ -233,6 +235,22 @@ export const LocalEngine: React.FC = () => {
     load();
     return () => abortRef.current?.abort();
   }, [load]);
+
+  const anyEngineRunning = Boolean(snapshot?.engines.some((e) => e.running));
+  useEffect(() => {
+    if (phase !== 'ready' || !anyEngineRunning) return;
+    const timer = window.setInterval(() => {
+      setUptimeOffsetSec((s) => s + 1);
+    }, 1000);
+    // 每 10 秒静默同步一次后端真实状态，避免引擎停止或重启后前端继续误计时
+    const syncTimer = window.setInterval(() => {
+      load(true);
+    }, 10000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(syncTimer);
+    };
+  }, [phase, anyEngineRunning, load]);
 
   useEffect(() => {
     if (phase !== 'loading') return undefined;
@@ -605,7 +623,9 @@ export const LocalEngine: React.FC = () => {
             <Tag>{engineStateLabel(engine)}</Tag>
             {data.active.engine === engine.name ? <Tag>当前使用中</Tag> : null}
             {engine.running ? (
-              <Text style={{ color: C.textTertiary }}>已运行 {formatUptime(engine.uptimeSeconds)}</Text>
+              <Text style={{ color: C.textTertiary }}>
+                已运行 {formatUptime((engine.uptimeSeconds ?? 0) + uptimeOffsetSec)}
+              </Text>
             ) : null}
           </Space>
         }
@@ -1014,19 +1034,32 @@ export const LocalEngine: React.FC = () => {
     const rawItems: RecommendedModel[] = Array.isArray(data.recommendations)
       ? data.recommendations
       : [];
+    const getModelZones = (m: RecommendedModel) =>
+      m.useCases?.length
+        ? m.useCases
+        : m.zone && m.zoneLabel
+          ? [{ key: m.zone, label: m.zoneLabel }]
+          : [];
     const zoneOptions = Array.from(
       new Map(
-        rawItems
-          .filter((m) => m.zone && m.zoneLabel)
-          .map((m) => [m.zone, m.zoneLabel]),
+        rawItems.flatMap((m) => getModelZones(m).map((u) => [u.key, u.label] as [string, string])),
       ).entries(),
     );
     const q = recommendQuery.trim().toLowerCase();
     const filteredItems = rawItems.filter((m) => {
-      if (recommendZone !== 'all' && m.zone !== recommendZone) return false;
+      if (recommendZone !== 'all') {
+        const keys = getModelZones(m).map((u) => u.key);
+        if (!keys.includes(recommendZone)) return false;
+      }
       if (recommendFitOnly && !m.fitsFreeVram) return false;
       if (q) {
-        const haystack = [m.name, m.tag, m.description, m.zoneLabel]
+        const haystack = [
+          m.name,
+          m.tag,
+          m.description,
+          m.zoneLabel,
+          ...getModelZones(m).map((u) => u.label),
+        ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -1092,7 +1125,7 @@ export const LocalEngine: React.FC = () => {
                   { value: 'all', label: `全部用途 (${rawItems.length})` },
                   ...zoneOptions.map(([value, label]) => ({
                     value,
-                    label: `${label} (${rawItems.filter((m) => m.zone === value).length})`,
+                    label: `${label} (${rawItems.filter((m) => getModelZones(m).some((u) => u.key === value)).length})`,
                   })),
                 ]}
               />

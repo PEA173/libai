@@ -3,7 +3,7 @@ import { App, Button, Drawer, Empty, Select, Space, Spin, Tag, Typography } from
 import { ReloadOutlined, ToolOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import type { Editor } from '@tiptap/react';
-import client from '@/api/client';
+import client, { unwrapData } from '@/api/client';
 import { DS_Z } from '@/design-system/tokens/layers';
 import {
   MicroPluginHost,
@@ -45,6 +45,26 @@ export interface EditorPluginDrawerProps {
 
 const MAX_CHAPTER_READ_CHARS = 300_000;
 
+/** 在 ProseMirror 文档中定位精确纯文本片段对应的 [from, to] 位置 */
+function findTextRangeInDoc(editor: Editor, targetText: string): { from: number; to: number } | null {
+  const needle = targetText;
+  if (!needle) return null;
+  let result: { from: number; to: number } | null = null;
+  editor.state.doc.descendants((node, pos) => {
+    if (result) return false;
+    if (node.isTextblock) {
+      const blockText = node.textContent;
+      const idx = blockText.indexOf(needle);
+      if (idx !== -1) {
+        result = { from: pos + 1 + idx, to: pos + 1 + idx + needle.length };
+        return false;
+      }
+    }
+    return true;
+  });
+  return result;
+}
+
 export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
   open,
   onClose,
@@ -69,7 +89,8 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
   const loadList = useCallback(async () => {
     try {
       const resp: any = await client.get('/plugins/workbench/installed', { params: { slot: 'editor_panel' } });
-      const arr: InstalledEditorPlugin[] = Array.isArray(resp?.data?.data) ? resp.data.data : [];
+      const raw = unwrapData(resp);
+      const arr: InstalledEditorPlugin[] = Array.isArray(raw) ? raw : [];
       setPlugins(arr);
       if (arr.length > 0 && (!selectedSlug || !arr.some((x) => x.slug === selectedSlug))) {
         setSelectedSlug(arr[0].slug);
@@ -97,7 +118,7 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
     setLoading(true);
     try {
       const resp: any = await client.get(`/plugins/workbench/${encodeURIComponent(slug)}/runtime`);
-      setRuntime(resp?.data?.data || null);
+      setRuntime(unwrapData<EditorPluginRuntimeData>(resp) || null);
     } catch {
       setRuntime(null);
     } finally {
@@ -204,11 +225,20 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
               if (proposal.mode === 'append') {
                 const endPos = editor.state.doc.content.size;
                 editor.chain().focus().insertContentAt(endPos, htmlChunk).run();
+              } else if (proposal.mode === 'replace_text' && proposal.targetText) {
+                const range = findTextRangeInDoc(editor, proposal.targetText);
+                if (!range) {
+                  message.warning('未在正文中找到待替换的原片段，已取消写入');
+                  resolve({ applied: false, reason: '未在正文中找到待替换的原片段' });
+                  return;
+                }
+                editor.chain().focus().insertContentAt(range, htmlChunk).run();
               } else {
-                editor.chain().focus().insertContent(htmlChunk).run();
+                // 使用弹窗发起时捕获的选区/光标位置 { from, to }，避免弹窗抢焦点后写偏位置
+                editor.chain().focus().insertContentAt({ from, to }, htmlChunk).run();
               }
               onAfterApply?.();
-              message.success('已按确认内容写入正文（可通过历史快照回滚）');
+              message.success('已按确认内容写入正文（可通过撤销或历史快照回滚）');
               resolve({ applied: true });
             },
             onCancel: () => {

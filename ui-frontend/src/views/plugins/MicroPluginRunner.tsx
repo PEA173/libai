@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Empty, Select, Space, Spin, Tag, Typography } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, ToolOutlined } from '@ant-design/icons';
-import client from '@/api/client';
+import client, { unwrapData } from '@/api/client';
 import { MicroPluginHost } from '@/components/plugins/MicroPluginHost';
 import { useNovelStore } from '@/stores/useNovelStore';
 
@@ -43,7 +43,7 @@ export const MicroPluginRunner: React.FC = () => {
     setErrorText('');
     try {
       const resp: any = await client.get(`/plugins/workbench/${encodeURIComponent(slug)}/runtime`);
-      const data: MicroPluginRuntimeData | undefined = resp?.data?.data;
+      const data = unwrapData<MicroPluginRuntimeData>(resp);
       if (!data || !data.html) {
         setErrorText('未能加载该微插件页面，请检查是否已安装');
         setRuntime(null);

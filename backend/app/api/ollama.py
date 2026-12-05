@@ -2109,7 +2109,7 @@ def _ollama_manifest_models(models_dir: str) -> list:
     return sorted(set(names))
 
 
-def _engine_recommendations(total_vram_gb: float, free_vram_gb: float) -> list:
+def _engine_recommendations(total_vram_gb: float, free_vram_gb: Optional[float]) -> list:
     """按显存档位推荐 GGUF（复用 model_recommend_engine，不另造推荐表）。"""
     from app.services.model_recommend_engine import get_recommendations
 
@@ -2128,7 +2128,7 @@ def _engine_recommendations(total_vram_gb: float, free_vram_gb: float) -> list:
                 continue
             seen.add(name)
             model_size_gb = _parse_gb(entry.get("vram_required"))
-            vram_estimate_gb = round(model_size_gb + _KV_OVERHEAD_GB, 1)
+            vram_estimate_gb = round(model_size_gb * 1.15, 1)
             files = []
             for item in entry.get("files") or []:
                 filename = str(item.get("filename") or "")
@@ -2153,11 +2153,12 @@ def _engine_recommendations(total_vram_gb: float, free_vram_gb: float) -> list:
                 "name": name,
                 "zone": zone_key,
                 "zone_label": zone_label,
+                "use_cases": entry.get("use_cases") or [{"key": zone_key, "label": zone_label}],
                 "tag": entry.get("tag", ""),
                 "params": entry.get("size", ""),
                 "size_gb": round(model_size_gb, 1),
                 "vram_estimate_gb": vram_estimate_gb,
-                "fits_free_vram": free_vram_gb <= 0 or vram_estimate_gb <= free_vram_gb,
+                "fits_free_vram": None if free_vram_gb is None else (free_vram_gb > 0 and vram_estimate_gb <= free_vram_gb),
                 "download_url": entry.get("download_url", ""),
                 "repo_path": entry.get("repo_path", ""),
                 # 分片模型（modelscope 上按 -0000N-of-0000M 发布）必须逐片下发，
@@ -2178,7 +2179,7 @@ def _engine_recommendations(total_vram_gb: float, free_vram_gb: float) -> list:
         except ValueError:
             return 202409
 
-    items.sort(key=lambda it: (not it["fits_free_vram"], -_release_rank(it), -it["size_gb"]))
+    items.sort(key=lambda it: (it["fits_free_vram"] is False, -_release_rank(it), -it["size_gb"]))
 
     if total_vram_gb >= 12.0:
         min_size_gb = 2.5
@@ -2295,7 +2296,7 @@ async def get_local_engines(with_recommendations: bool = True):
             "total_vram_gb": 0,
             "used_vram_gb": 0,
             "free_vram_gb": 0,
-            "effective_free_vram_gb": 0,
+            "effective_free_vram_gb": None,
             "level": "unknown",
             "text": "显存探测失败",
             "has_gpu": False,
@@ -2306,7 +2307,13 @@ async def get_local_engines(with_recommendations: bool = True):
         }
 
     total_vram_gb = float(vram.get("total_vram_gb") or 0)
-    free_vram_gb = float(vram.get("effective_free_vram_gb") or 0)
+    raw_free = vram.get("effective_free_vram_gb")
+    # 区分「未知/无独立显卡（None）」与「已识别显卡但可用显存 <= 0（真满了）」
+    free_vram_gb: Optional[float] = (
+        float(raw_free)
+        if raw_free is not None and (float(raw_free) > 0 or total_vram_gb > 0)
+        else None
+    )
 
     # 新增遥测字段（只增字段，不改既有字段语义）：
     #   gpu_layers / flash_attn / last_benchmark
@@ -2317,7 +2324,7 @@ async def get_local_engines(with_recommendations: bool = True):
             _engine_telemetry,
             engine["name"],
             engine.get("binary_path") or "",
-            free_vram_gb,
+            float(free_vram_gb or 0),
             llama_cfg,
             bool(engine.get("running")),
         )

@@ -11,7 +11,7 @@
  * ======================================== */
 import { startTransition, useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import client from '@/api/client';
+import client, { unwrapData } from '@/api/client';
 import { prefetchRoute } from '@/router/routePrefetch';
 import { navigationItems } from '@/navigation/navigationRegistry';
 import { Icon } from '@/design-system/icons';
@@ -35,7 +35,8 @@ export default function EntriesView({ itemIds }: { itemIds: string[] }) {
     if (!showNavPlugins) return;
     try {
       const resp: any = await client.get('/plugins/workbench/installed', { params: { slot: 'nav_page' } });
-      const arr = Array.isArray(resp?.data?.data) ? resp.data.data : [];
+      const raw = unwrapData(resp);
+      const arr = Array.isArray(raw) ? raw : [];
       setNavPlugins(arr);
     } catch {
       // 静默兜底：不影响内置导航项渲染

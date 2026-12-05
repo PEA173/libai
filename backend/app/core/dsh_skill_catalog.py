@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -47,8 +48,22 @@ _GENERATED_MARKER = GENERATED_KEY + ":"
 
 
 def repo_root() -> Path:
-    """仓库根目录（本模块 -> core -> app -> backend -> 仓库根）。"""
-    return Path(__file__).resolve().parents[3]
+    """仓库根目录（兼容源码开发态与 PyInstaller 6 打包态 _internal 目录）。"""
+    here = Path(__file__).resolve()
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass))
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "_internal")
+        candidates.append(exe_dir)
+    candidates.append(here.parents[2])
+    candidates.append(here.parents[3])
+    for candidate in candidates:
+        if (candidate / "skills").is_dir():
+            return candidate
+    return here.parents[3]
 
 
 def skills_root() -> Path:

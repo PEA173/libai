@@ -101,7 +101,16 @@ def test_shard_structure_is_explicit():
             stems.add(match.group("stem").lower())
         assert len(stems) == 1, f"{entry['name']} 分片 stem 不一致：{sorted(stems)}"
 
-    assert sharded >= 1, "至少应有一个分片模型（modelscope 上 7B/14B 的 q4_k_m 是分片发布）"
+    # 2025/2026 新一代推荐模型多为单文件发布；同时显式校验分片构建器对多片文件的排序与序号识别
+    sample_sharded = build_download_files(
+        "qwen/Qwen2.5-7B-Instruct-GGUF",
+        [
+            "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf",
+            "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf",
+        ],
+    )
+    assert len(sample_sharded) == 2
+    assert [f["shard_index"] for f in sample_sharded] == [1, 2]
 
 
 def test_default_recommendation_list_is_complete():

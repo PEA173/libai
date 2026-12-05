@@ -20,6 +20,9 @@ def main() -> None:
 
     port = int(os.environ.get("LIZUI_PORT") or os.environ.get("PORT") or "18765")
     host = os.environ.get("LIZUI_HOST") or "127.0.0.1"
+    os.environ["API_PORT"] = str(port)
+    # 内部网关回调（dsh_bridge 等）始终走本机回环，即使开启局域网共享（LIZUI_HOST=0.0.0.0）也不改变
+    os.environ["API_HOST"] = "127.0.0.1" if host in ("0.0.0.0", "::", "") else str(host)
 
     import uvicorn
     from app.main import app

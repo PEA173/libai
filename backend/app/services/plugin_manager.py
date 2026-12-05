@@ -1260,6 +1260,13 @@ async def enable_plugin(plugin_id: str) -> Dict[str, Any]:
             caps = _activate_skill(rec)
         elif rec.kind in (KIND_TOOLS, KIND_OPENAPI):
             caps = _activate_tools(rec)
+        elif rec.kind == KIND_PACKAGE and (rec.manifest or {}).get("micro_workbench_slug"):
+            slug = str((rec.manifest or {}).get("micro_workbench_slug") or rec.id)
+            entry = str((rec.manifest or {}).get("entry") or "index.html")
+            entry_file = Path(rec.install_path) / entry
+            if not entry_file.is_file():
+                raise FileNotFoundError(f"微应用入口文件缺失: {entry}")
+            caps = [f"micro_app:{slug}"]
         else:
             reasons = list((rec.manifest or {}).get("host_native_reasons") or [])
             manifest = rec.manifest or {}

@@ -9,7 +9,7 @@
  */
 import React, { useEffect, useMemo, useRef } from 'react';
 import { App } from 'antd';
-import { aiClient } from '../../api/client';
+import { aiClient, unwrapData } from '../../api/client';
 import { useNovelStore } from '../../stores/useNovelStore';
 
 export interface MicroPluginRuntimeLog {
@@ -376,7 +376,7 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
                 { signal: controller.signal, timeout: 95000 },
               );
               st.failures = 0;
-              const text = resp?.data?.data?.text ?? '';
+              const text = unwrapData(resp)?.text ?? '';
               appendLog('info', `window.libai.ai.chat() -> ${text.length} 字符（${st.calls}/${MAX_AI_BUDGET_PER_SESSION}）`);
               replyRpc(reqId, { text });
             } catch (aiErr: any) {

@@ -142,11 +142,17 @@ export interface RecommendationFile {
   shardCount: number;
 }
 
+export interface RecommendationUseCase {
+  key: string;
+  label: string;
+}
+
 /** 按显存档位推荐的 GGUF（来自 model_recommend_engine.get_recommendations） */
 export interface RecommendedModel {
   name: string;
   zone: string;
   zoneLabel: string;
+  useCases?: RecommendationUseCase[];
   tag: string;
   params: string;
   /** 模型体积近似（GB） */
@@ -337,6 +343,11 @@ function mapRecommendation(raw: Record<string, any> | null | undefined): Recomme
     name: str(raw?.name),
     zone: str(raw?.zone),
     zoneLabel: str(raw?.zone_label),
+    useCases: Array.isArray(raw?.use_cases)
+      ? raw.use_cases
+          .filter((u: any) => typeof u?.key === 'string' && typeof u?.label === 'string')
+          .map((u: any) => ({ key: u.key, label: u.label }))
+      : undefined,
     tag: str(raw?.tag),
     params: str(raw?.params),
     sizeGb: num(raw?.size_gb),

@@ -22,7 +22,7 @@ import {
   Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Typography,
 } from 'antd';
 import { PluginWorkbench } from './PluginWorkbench';
-import client from '../../api/client';
+import client, { unwrapData } from '../../api/client';
 import { Icon, type IconName } from '../../design-system/icons';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
@@ -237,7 +237,10 @@ export const PluginsSettingsSection: React.FC = () => {
         console.warn('[Plugins] 钩子插件列表加载失败:', err);
       });
     client.get('/plugins/cli/status')
-      .then((resp: any) => setCliTools(Array.isArray(resp?.data?.data) ? resp.data.data : []))
+      .then((resp: any) => {
+        const raw = unwrapData(resp);
+        setCliTools(Array.isArray(raw) ? raw : []);
+      })
       .catch((err: unknown) => {
         console.warn('[Plugins] 本机 CLI 工具探测失败:', err);
       });
@@ -763,7 +766,8 @@ export const PluginsSettingsSection: React.FC = () => {
                             await client.post('/plugins/cli/sync-skill', { cli_id: cli.id });
                             message.success(`已将 ${cli.name} 技能同步到梨白`);
                             const resp: any = await client.get('/plugins/cli/status');
-                            setCliTools(Array.isArray(resp?.data?.data) ? resp.data.data : []);
+                            const raw = unwrapData(resp);
+                            setCliTools(Array.isArray(raw) ? raw : []);
                           } catch {
                             message.error('同步失败，请稍后再试');
                           } finally {

@@ -28,6 +28,8 @@ for _prof_dir in ('profile', 'profile-brain', 'profile-brain-full', 'profile-bra
     _full_dir = os.path.join('..', 'dsh', 'lzh-plugin', _prof_dir)
     if os.path.isdir(_full_dir):
         datas.append((_full_dir, f'dsh/lzh-plugin/{_prof_dir}'))
+if os.path.isdir('../skills'):
+    datas.append(('../skills', 'skills'))
 for _cache_file in glob.glob('data/font_mapping_cache_*.json'):
     datas.append((_cache_file, 'bundled_data'))
 

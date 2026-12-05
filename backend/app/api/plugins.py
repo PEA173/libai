@@ -238,13 +238,13 @@ def _raise_workbench_error(err: Exception) -> None:
 
 
 @plugins_router.get("/workbench/list")
-async def list_micro_plugins_api():
+async def list_micro_plugins_api(_auth: None = Depends(require_auth)):
     from app.services import micro_plugin_workbench as mpw
     return {"code": 0, "data": mpw.list_micro_plugins()}
 
 
 @plugins_router.get("/workbench/installed")
-async def list_installed_micro_plugins_api(slot: Optional[str] = None):
+async def list_installed_micro_plugins_api(slot: Optional[str] = None, _auth: None = Depends(require_auth)):
     from app.services import micro_plugin_workbench as mpw
     items = await mpw.list_installed_micro_plugins(slot=slot)
     return {"code": 0, "data": items}
@@ -414,7 +414,7 @@ class CliSyncSkillRequest(BaseModel):
 
 
 @plugins_router.get("/cli/status")
-async def get_cli_tools_status_api():
+async def get_cli_tools_status_api(_auth: None = Depends(require_auth)):
     from app.services import cli_connector
     items = await asyncio.to_thread(cli_connector.discover_local_clis)
     return {"code": 0, "data": items}

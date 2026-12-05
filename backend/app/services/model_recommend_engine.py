@@ -94,8 +94,9 @@ def _gguf_entry(
     size: str,
     vram_required: str,
     desc: str,
-    release_date: str = "2024-09",
+    release_date: str = "2025-05",
     source: str = "ModelScope",
+    use_cases: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """推荐条目构造器：download_url 由 files[0] 派生，永不手写。"""
     files = build_download_files(repo_path, filenames)
@@ -107,6 +108,7 @@ def _gguf_entry(
         "vram_required": vram_required,
         "desc": desc,
         "release_date": release_date,
+        "use_cases": use_cases or [],
         "repo_path": repo_path,
         "download_url": files[0]["download_url"],
         "files": files,
@@ -114,42 +116,43 @@ def _gguf_entry(
         "shard_count": files[0]["shard_count"],
     }
 
+
+def _uc(*keys: str) -> List[Dict[str, str]]:
+    """把用途键映射为前端展示的多用途标签列表。"""
+    labels = {
+        "writing": "写作续写",
+        "polish": "润色改写",
+        "reasoning": "深度推理",
+        "analysis": "拆书分析",
+        "long_context": "长篇设定",
+        "general": "全能助手",
+        "lightweight": "极速轻量",
+    }
+    return [{"key": k, "label": labels[k]} for k in keys if k in labels]
+
+
 WRITING_ZONE: List[Dict] = [
     _gguf_entry(
-        name="Qwen2.5-0.5B-Instruct",
-        repo_path="qwen/Qwen2.5-0.5B-Instruct-GGUF",
-        filenames=["qwen2.5-0.5b-instruct-q4_k_m.gguf"],
-        tag="极速续写",
-        size="0.5B",
-        vram_required="0.5GB",
-        desc="千问超轻量版，中文理解极佳，打字延迟极低，最适合实时续写辅助。",
+        name="Qwen3-0.6B (Q8_0)",
+        repo_path="Qwen/Qwen3-0.6B-GGUF",
+        filenames=["Qwen3-0.6B-Q8_0.gguf"],
+        tag="超轻量极速",
+        size="0.6B",
+        vram_required="0.6GB",
+        release_date="2025-05",
+        use_cases=_uc("lightweight", "writing", "general"),
+        desc="千问 3 极致轻量版（Q8_0 高精度量化），几乎不占显存，适合 2G~4G 显卡或低配本机秒出草稿与日常问答。",
     ),
     _gguf_entry(
-        name="Llama-3.2-1B-Instruct",
-        repo_path="unsloth/Llama-3.2-1B-Instruct-GGUF",
-        filenames=["Llama-3.2-1B-Instruct-Q4_K_M.gguf"],
-        tag="极速草稿",
-        size="1B",
-        vram_required="0.8GB",
-        desc="Meta 小尺寸模型，英文续写极佳，中文流畅度良好，响应极快。",
-    ),
-    _gguf_entry(
-        name="Qwen2.5-1.5B-Instruct",
-        repo_path="qwen/Qwen2.5-1.5B-Instruct-GGUF",
-        filenames=["qwen2.5-1.5b-instruct-q4_k_m.gguf"],
-        tag="极速续写",
-        size="1.5B",
-        vram_required="1.2GB",
-        desc="千问 1.5B 核心指令模型，中文文本创作能力极佳，作者实时写作首推。",
-    ),
-    _gguf_entry(
-        name="Llama-3.2-3B-Instruct",
-        repo_path="unsloth/Llama-3.2-3B-Instruct-GGUF",
-        filenames=["Llama-3.2-3B-Instruct-Q4_K_M.gguf"],
-        tag="极速草稿",
-        size="3B",
-        vram_required="2.0GB",
-        desc="Meta 3B 王牌模型，中英文续写流畅，适合快速草稿与头脑风暴。",
+        name="Qwen3-1.7B (Q8_0)",
+        repo_path="Qwen/Qwen3-1.7B-GGUF",
+        filenames=["Qwen3-1.7B-Q8_0.gguf"],
+        tag="4G显卡轻量首选",
+        size="1.7B",
+        vram_required="1.7GB",
+        release_date="2025-05",
+        use_cases=_uc("lightweight", "writing", "polish", "general"),
+        desc="千问 3 1.7B 高精度 Q8_0 版本，中文语感远超旧代小模型，4GB 显卡可全速显卡推理，兼顾续写、润色与轻量对话。",
     ),
     _gguf_entry(
         name="Qwen3-4B (Q4_K_M)",
@@ -159,17 +162,8 @@ WRITING_ZONE: List[Dict] = [
         size="4B",
         vram_required="2.3GB",
         release_date="2025-05",
-        desc="新一代千问 3 4B 模型，支持思考与直出双模式，6GB 显存即可 100% 显卡加速流畅写作。",
-    ),
-    _gguf_entry(
-        name="Qwen3.5-4B (Q4_K_M)",
-        repo_path="unsloth/Qwen3.5-4B-GGUF",
-        filenames=["Qwen3.5-4B-Q4_K_M.gguf"],
-        tag="新一代轻量写作",
-        size="4B",
-        vram_required="2.6GB",
-        release_date="2026-03",
-        desc="千问 3.5 新一代 4B 小钢炮，中文文笔与指令遵循显著提升，6GB 显存黄金规格。",
+        use_cases=_uc("writing", "polish", "general", "lightweight"),
+        desc="新一代千问 3 4B 模型，支持思考与直出双模式，6GB 显存即可 100% 显卡加速流畅写作与日常辅助。",
     ),
     _gguf_entry(
         name="Gemma-3-4B-IT (Q4_K_M)",
@@ -179,7 +173,30 @@ WRITING_ZONE: List[Dict] = [
         size="4B",
         vram_required="2.3GB",
         release_date="2025-03",
-        desc="Google Gemma 3 4B 指令版，行文自然、节奏轻快，适合 6GB 显卡日常续写与润色。",
+        use_cases=_uc("writing", "polish", "general"),
+        desc="Google Gemma 3 4B 指令版，行文自然、节奏轻快，适合 6GB 显卡日常续写、润色与多语言对话。",
+    ),
+    _gguf_entry(
+        name="Qwen3.5-4B (Q4_K_M)",
+        repo_path="unsloth/Qwen3.5-4B-GGUF",
+        filenames=["Qwen3.5-4B-Q4_K_M.gguf"],
+        tag="新一代轻量全能",
+        size="4B",
+        vram_required="2.6GB",
+        release_date="2026-03",
+        use_cases=_uc("writing", "polish", "general", "analysis"),
+        desc="千问 3.5 新一代 4B 小钢炮，中文文笔、润色改写与指令遵循显著提升，6GB 显存黄金规格。",
+    ),
+    _gguf_entry(
+        name="Gemma-4-E2B-IT (Q4_K_M)",
+        repo_path="unsloth/gemma-4-E2B-it-GGUF",
+        filenames=["gemma-4-E2B-it-Q4_K_M.gguf"],
+        tag="2026端侧新秀",
+        size="2B",
+        vram_required="2.9GB",
+        release_date="2026-04",
+        use_cases=_uc("writing", "general", "lightweight"),
+        desc="Google 2026 年 Gemma 4 端侧轻量版，响应快、叙事自然，适合 6GB 显卡轻量创作与日常问答。",
     ),
     _gguf_entry(
         name="Gemma-4-E4B-IT (Q4_K_M)",
@@ -189,7 +206,8 @@ WRITING_ZONE: List[Dict] = [
         size="4B",
         vram_required="4.6GB",
         release_date="2026-04",
-        desc="Google 最新 Gemma 4 端侧主力模型，长文语感与创意表现优异，适合 8GB 显卡。",
+        use_cases=_uc("writing", "polish", "general", "long_context"),
+        desc="Google 最新 Gemma 4 端侧主力模型，长文语感与创意表现优异，适合 8GB 显卡创作与润色。",
     ),
     _gguf_entry(
         name="Qwen3-8B (Q4_K_M)",
@@ -199,7 +217,8 @@ WRITING_ZONE: List[Dict] = [
         size="8B",
         vram_required="4.7GB",
         release_date="2025-05",
-        desc="千问 3 8B 黄金尺寸，中文网文剧情推进与对话刻画均衡，8GB 显卡首选。",
+        use_cases=_uc("writing", "polish", "general", "analysis"),
+        desc="千问 3 8B 黄金尺寸，中文网文剧情推进、对话刻画与通用分析均衡，8GB 显卡首选。",
     ),
     _gguf_entry(
         name="Qwen3.5-9B (Q4_K_M)",
@@ -209,20 +228,22 @@ WRITING_ZONE: List[Dict] = [
         size="9B",
         vram_required="5.3GB",
         release_date="2026-03",
-        desc="千问 3.5 9B 热门创作模型，文风细腻且逻辑稳定，8GB~12GB 显卡强烈推荐。",
+        use_cases=_uc("writing", "polish", "general", "long_context", "analysis"),
+        desc="千问 3.5 9B 热门主力模型，文风细腻、逻辑稳定，写作、润色、通用助手与设定梳理全能胜任。",
     ),
 ]
 
 ANALYSIS_ZONE: List[Dict] = [
     _gguf_entry(
-        name="Qwen2.5-3B-Instruct",
-        repo_path="qwen/Qwen2.5-3B-Instruct-GGUF",
-        filenames=["qwen2.5-3b-instruct-q4_k_m.gguf"],
-        tag="轻量分析",
-        size="3B",
-        vram_required="2.1GB",
-        release_date="2024-09",
-        desc="中等尺寸数据处理模型，适合低显存环境下的轻量数据处理与题材脑暴。",
+        name="DeepSeek-R1-Distill-Qwen-1.5B (Q4_K_M)",
+        repo_path="bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
+        filenames=["DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"],
+        tag="4G轻量推理",
+        size="1.5B",
+        vram_required="1.0GB",
+        release_date="2025-01",
+        use_cases=_uc("reasoning", "analysis", "lightweight"),
+        desc="DeepSeek R1 1.5B 轻量推理模型，极低显存即可跑思维链大纲推演与结构分析。",
     ),
     _gguf_entry(
         name="DeepSeek-R1-Distill-Qwen-7B (Q4_K_M)",
@@ -232,21 +253,8 @@ ANALYSIS_ZONE: List[Dict] = [
         size="7B",
         vram_required="4.4GB",
         release_date="2025-01",
+        use_cases=_uc("reasoning", "analysis", "long_context"),
         desc="DeepSeek R1 蒸馏 7B 推理模型，擅长复杂剧情逻辑推演、伏笔排布与大纲结构分析。",
-    ),
-    _gguf_entry(
-        name="Qwen2.5-7B-Instruct (Q4_K_M)",
-        # 7B 的 q4_k_m 在 modelscope 是两片发布（官方仓库无单文件），必须逐片列出
-        repo_path="qwen/Qwen2.5-7B-Instruct-GGUF",
-        filenames=[
-            "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf",
-            "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf",
-        ],
-        tag="AI 扫榜推荐",
-        size="7B",
-        vram_required="4.8GB",
-        release_date="2024-09",
-        desc="千问 7B 核心指令模型，极强的数据归纳与趋势预测能力，适合小说扫榜、品类分析。",
     ),
     _gguf_entry(
         name="Gemma-3-12B-IT (Q4_K_M)",
@@ -256,31 +264,12 @@ ANALYSIS_ZONE: List[Dict] = [
         size="12B",
         vram_required="6.8GB",
         release_date="2025-03",
+        use_cases=_uc("polish", "writing", "analysis", "general"),
         desc="Google Gemma 3 12B 中大尺寸模型，叙事表现力与审稿润色质量出众，适配 12GB 显卡。",
     ),
 ]
 
 LEARNING_ZONE: List[Dict] = [
-    _gguf_entry(
-        name="GLM-4-9B-Chat-1M-GGUF",
-        repo_path="LLM-Research/glm-4-9b-chat-1m-GGUF",
-        filenames=["glm-4-9b-chat-1m.Q4_K.gguf"],
-        tag="学习引擎首选/百万上下文",
-        size="9B",
-        vram_required="5.8GB",
-        release_date="2024-06",
-        desc="智谱官方超长上下文王牌。原生支持 100 万字上下文输入！具有行业顶级的中文长篇剧情实体检索与因果逻辑抽取能力，100% 杜绝学习过程中的信息丧失。",
-    ),
-    _gguf_entry(
-        name="MiniCPM3-4B-GGUF",
-        repo_path="QuantFactory/MiniCPM3-4B-GGUF",
-        filenames=["MiniCPM3-4B.Q4_K_M.gguf"],
-        tag="高性价比/32K上下文",
-        size="4B",
-        vram_required="2.6GB",
-        release_date="2024-09",
-        desc="面壁智能小钢炮。原生 32k 上下文，在 4B 的极小身躯下爆发出了堪比 7B 的逻辑与多步指令遵循能力。极省显存，完美适配中低端显卡环境。",
-    ),
     _gguf_entry(
         name="Qwen3-14B (Q4_K_M)",
         repo_path="Qwen/Qwen3-14B-GGUF",
@@ -289,7 +278,8 @@ LEARNING_ZONE: List[Dict] = [
         size="14B",
         vram_required="8.4GB",
         release_date="2025-05",
-        desc="千问 3 14B 旗舰规格，兼具深度思考与高质量中文文学创作，12GB~16GB 显卡主力首选。",
+        use_cases=_uc("writing", "polish", "analysis", "long_context", "general"),
+        desc="千问 3 14B 旗舰规格，兼具深度思考与高质量中文文学创作，12GB~16GB 显卡全能主力。",
     ),
     _gguf_entry(
         name="DeepSeek-R1-Distill-Qwen-14B (Q4_K_M)",
@@ -299,23 +289,8 @@ LEARNING_ZONE: List[Dict] = [
         size="14B",
         vram_required="8.4GB",
         release_date="2025-01",
+        use_cases=_uc("reasoning", "analysis", "long_context"),
         desc="DeepSeek R1 14B 蒸馏强推理模型，适合长篇拆书、剧情冲突审计与复杂设定推演。",
-    ),
-    _gguf_entry(
-        name="Qwen2.5-14B-Instruct-GGUF",
-        # LLM-Research/Qwen2.5-14B-Instruct-GGUF 在 modelscope 是 404；
-        # 官方仓库 qwen/Qwen2.5-14B-Instruct-GGUF 的 q4_k_m 是三片发布
-        repo_path="qwen/Qwen2.5-14B-Instruct-GGUF",
-        filenames=[
-            "qwen2.5-14b-instruct-q4_k_m-00001-of-00003.gguf",
-            "qwen2.5-14b-instruct-q4_k_m-00002-of-00003.gguf",
-            "qwen2.5-14b-instruct-q4_k_m-00003-of-00003.gguf",
-        ],
-        tag="经典14B总编辑",
-        size="14B",
-        vram_required="9.2GB",
-        release_date="2024-09",
-        desc="千问 2.5 14B 中大规格模型，稳定输出结构化大纲与拆书报告，适合 12G/16G 显存。",
     ),
     _gguf_entry(
         name="Qwen3.5-27B (Q4_K_M)",
@@ -325,7 +300,30 @@ LEARNING_ZONE: List[Dict] = [
         size="27B",
         vram_required="15.6GB",
         release_date="2026-03",
+        use_cases=_uc("writing", "polish", "long_context", "general"),
         desc="千问 3.5 27B 高阶大模型，长篇文笔与人物塑造接近云端旗舰，专为 24GB 显存打造。",
+    ),
+    _gguf_entry(
+        name="Gemma-4-26B-A4B-IT (UD-Q4_K_XL)",
+        repo_path="unsloth/gemma-4-26B-A4B-it-GGUF",
+        filenames=["gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"],
+        tag="MoE高速长文",
+        size="26B",
+        vram_required="15.8GB",
+        release_date="2026-04",
+        use_cases=_uc("writing", "reasoning", "general", "long_context"),
+        desc="Google Gemma 4 26B MoE 架构（仅激活 4B 参数），兼顾大模型智商与极高生成速度。",
+    ),
+    _gguf_entry(
+        name="Qwen3-30B-A3B (Q4_K_M)",
+        repo_path="Qwen/Qwen3-30B-A3B-GGUF",
+        filenames=["Qwen3-30B-A3B-Q4_K_M.gguf"],
+        tag="30B MoE极速全能",
+        size="30B",
+        vram_required="17.3GB",
+        release_date="2025-05",
+        use_cases=_uc("writing", "reasoning", "analysis", "long_context", "general"),
+        desc="千问 3 30B MoE 稀疏激活架构（每次仅激活 3B），24G 显存可高速跑出旗舰级长篇与推理效果。",
     ),
     _gguf_entry(
         name="Qwen3-32B (Q4_K_M)",
@@ -335,7 +333,19 @@ LEARNING_ZONE: List[Dict] = [
         size="32B",
         vram_required="18.4GB",
         release_date="2025-05",
+        use_cases=_uc("writing", "polish", "reasoning", "analysis", "long_context", "general"),
         desc="千问 3 32B 端侧天花板级模型，适合 RTX 3090/4090 或 32GB 统一内存主机进行深度创作与全书级拆书。",
+    ),
+    _gguf_entry(
+        name="Qwen3.5-35B-A3B (Q4_K_M)",
+        repo_path="unsloth/Qwen3.5-35B-A3B-GGUF",
+        filenames=["Qwen3.5-35B-A3B-Q4_K_M.gguf"],
+        tag="2026 MoE旗舰",
+        size="35B",
+        vram_required="20.5GB",
+        release_date="2026-03",
+        use_cases=_uc("writing", "reasoning", "analysis", "long_context", "general"),
+        desc="千问 3.5 35B MoE 稀疏激活旗舰（仅激活 3B），24G+ 显存或大统一内存下的最新高速全能之选。",
     ),
 ]
 
@@ -354,7 +364,7 @@ def get_recommendations(vram_gb: float = 6.0) -> Dict:
     if not analysis:
         analysis = [ANALYSIS_ZONE[0]]
     if not learning:
-        learning = [LEARNING_ZONE[1]]  # MiniCPM3-4B 作为兜底
+        learning = [LEARNING_ZONE[0]]
 
     return {
         "vram_gb": vram_gb,

@@ -14,7 +14,7 @@ import {
   Typography,
   message as antdMessage,
 } from 'antd';
-import client, { aiClient } from '@/api/client';
+import client, { aiClient, unwrapData } from '@/api/client';
 import { MicroPluginHost, inlineMicroPluginAssets, type MicroPluginRuntimeLog } from '@/components/plugins/MicroPluginHost';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { useNovelStore } from '@/stores/useNovelStore';
@@ -171,7 +171,8 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
     setLoadingList(true);
     try {
       const resp: any = await client.get('/plugins/workbench/list');
-      const arr: MicroPluginSummary[] = Array.isArray(resp?.data?.data) ? resp.data.data : [];
+      const rawList = unwrapData(resp);
+      const arr: MicroPluginSummary[] = Array.isArray(rawList) ? rawList : [];
       // 清除列表中现存（或同名重建）的 ID，避免删除守卫误伤后续生成
       arr.forEach((x) => deletedIdsRef.current.delete(x.id));
       setItems(arr);
@@ -200,7 +201,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
     try {
       const resp: any = await client.get(`/plugins/workbench/${encodeURIComponent(slug)}`);
       if (seq !== loadSeqRef.current) return;
-      const d: MicroPluginDetail | null = resp?.data?.data ?? null;
+      const d: MicroPluginDetail | null = unwrapData<MicroPluginDetail>(resp) ?? null;
       if (d) {
         setDetail(d);
         setActiveFile('index.html');
@@ -275,7 +276,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         description: newDesc.trim(),
         category: newCategory.trim() || '自定义工具',
       });
-      const created = resp?.data?.data;
+      const created = unwrapData(resp);
       setCreateOpen(false);
       setNewName('');
       setNewDesc('');
@@ -312,16 +313,36 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
   };
 
   const handleGenerate = async (overridePrompt?: string) => {
-    const targetSlug = selectedId;
-    if (!targetSlug) {
-      antdMessage.warning('请先在左侧选择或新建一个微插件');
-      return;
-    }
     const q = (overridePrompt ?? prompt).trim();
     if (!q) {
       antdMessage.warning('请输入你想要 AI 实现或优化的功能描述');
       return;
     }
+
+    let targetSlug = selectedId;
+    if (!targetSlug) {
+      try {
+        const autoName = q.replace(/\s+/g, ' ').slice(0, 18);
+        const createResp: any = await client.post('/plugins/workbench/create', {
+          name: autoName || '新建微插件',
+          description: q.slice(0, 120),
+          category: '自定义工具',
+        });
+        const created = unwrapData<MicroPluginSummary>(createResp);
+        if (!created?.id) {
+          antdMessage.error('自动创建微插件失败，请手动点击左侧新建');
+          return;
+        }
+        targetSlug = created.id;
+        selectedIdRef.current = targetSlug;
+        setSelectedId(targetSlug);
+        await loadList(targetSlug);
+      } catch (err: any) {
+        antdMessage.error(err?.response?.data?.detail || err?.message || '自动创建微插件失败');
+        return;
+      }
+    }
+
     abortCtrlRef.current?.abort();
     const ctrl = new AbortController();
     abortCtrlRef.current = ctrl;
@@ -340,7 +361,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
       if (deletedIdsRef.current.has(targetSlug) || selectedIdRef.current !== targetSlug) {
         return;
       }
-      const payload = resp?.data?.data;
+      const payload = unwrapData(resp);
       if (payload?.plugin) {
         const passed = Boolean(payload?.checks?.passed ?? payload.plugin?.checks?.passed);
         setDetail(payload.plugin);
@@ -387,7 +408,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
             filename: activeFile,
             content: codeDraft,
           });
-      const updated: MicroPluginDetail | undefined = resp?.data?.data;
+      const updated: MicroPluginDetail | undefined = unwrapData<MicroPluginDetail>(resp);
       if (updated) {
         setDetail(updated);
         const contents = updated.fileContents ?? updated.file_contents ?? {};
@@ -421,7 +442,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         filename: fname,
         content: starter,
       });
-      const updated: MicroPluginDetail | undefined = resp?.data?.data;
+      const updated: MicroPluginDetail | undefined = unwrapData<MicroPluginDetail>(resp);
       if (updated) {
         setDetail(updated);
         setActiveFile(fname);
@@ -448,7 +469,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
     setInstalling(true);
     try {
       const resp: any = await client.post(`/plugins/workbench/${encodeURIComponent(selectedId)}/install`);
-      antdMessage.success(resp?.data?.message || `已安装 ${detail.name} 到梨白插件库`);
+      antdMessage.success(resp?.message || resp?.data?.message || `已安装 ${detail.name} 到梨白插件库`);
       onInstalled?.();
     } catch (err: any) {
       antdMessage.error(err?.response?.data?.detail || '安装失败，请稍后再试');
@@ -463,7 +484,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
       const resp: any = await client.post(`/plugins/workbench/${encodeURIComponent(selectedId)}/rollback`, {
         version: targetVersion,
       });
-      const updated: MicroPluginDetail | undefined = resp?.data?.data;
+      const updated: MicroPluginDetail | undefined = unwrapData<MicroPluginDetail>(resp);
       if (updated) {
         setDetail(updated);
         setActiveFile('index.html');
@@ -482,7 +503,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
     if (!selectedId) return;
     try {
       const resp: any = await client.post(`/plugins/workbench/${encodeURIComponent(selectedId)}/restore`);
-      const updated: MicroPluginDetail | undefined = resp?.data?.data;
+      const updated: MicroPluginDetail | undefined = unwrapData<MicroPluginDetail>(resp);
       if (updated) {
         setDetail(updated);
         setActiveFile('index.html');
@@ -872,7 +893,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
                 type="primary"
                 size="small"
                 loading={generating}
-                disabled={!selectedId}
+                disabled={!prompt.trim()}
                 onClick={() => void handleGenerate()}
               >
                 让 AI 生成 / 迭代
