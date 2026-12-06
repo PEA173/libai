@@ -3670,6 +3670,7 @@ async def run_assistant_stream(
             # P0-7：每轮 spawn 也要投影 todo / goal / schedule 状态
             state_tracker = DshStateTracker()
             answer_parts: list[str] = []
+            step_answer_start = 0
             last_text = ""
             saw_final = False
             # T-394：本 attempt 的增量账本（每次 spawn 重新开始，重试不串账）
@@ -3733,6 +3734,9 @@ async def run_assistant_stream(
                             if info is not None:
                                 evt["tool"] = info[0]
                                 evt["duration_ms"] = round((time.monotonic() - info[1]) * 1000, 1)
+                        elif et == "status":
+                            if evt.get("phase") == "step_start":
+                                step_answer_start = len(answer_parts)
                         elif et == "content":
                             # T-394：增量分片原样转 content；整段事件按账本判重（可能整条丢掉）
                             evt = _assemble_stream_event(evt, delta_asm)
@@ -3741,15 +3745,22 @@ async def run_assistant_stream(
                                 last_text = evt.get("content") or ""
                         elif et == "thinking":
                             evt = _assemble_stream_event(evt, delta_asm)
+                        elif et == "text_retract":
+                            # 同一步内重试撤回：复位增量账本、回滚本步未提交正文，并透传给上层/前端回撤已渲染分片
+                            _assemble_stream_event(evt, delta_asm)
+                            del answer_parts[step_answer_start:]
+                            last_text = answer_parts[-1] if answer_parts else ""
+                            evt = {"type": "text_retract", "step": evt.get("step")}
                         elif et == "final":
                             saw_final = True
-                            # final 是「最终回答」整段；已经用 text 事件流出去过就不重复下发
+                            # final 是「最终回答」整段；若与已流式输出的前缀重合则只补发差量，避免整篇从头重拼
                             final_text = evt.get("content") or ""
                             joined = "".join(answer_parts)
-                            if final_text and final_text != last_text and not joined.endswith(final_text):
-                                evt = {"type": "content", "content": final_text}
-                                answer_parts.append(final_text)
-                                last_text = final_text
+                            delta = _compute_final_delta(joined, final_text, last_text)
+                            if delta:
+                                evt = {"type": "content", "content": delta}
+                                answer_parts.append(delta)
+                                last_text = delta
                             else:
                                 evt = None
                         elif et == "error":
@@ -3972,3 +3983,24 @@ async def run_assistant_stream(
     payload["elapsed_s"] = round(time.monotonic() - started, 3)
     payload["session_id"] = session_id
     yield payload
+
+
+def _compute_final_delta(joined: str, final_text: str, last_text: str = "") -> str:
+    """计算 final 整段事件相对于已流式下发内容 joined 的增量，杜绝长文从头重拼。"""
+    if not final_text:
+        return ""
+    if final_text == last_text or (joined and joined.endswith(final_text)):
+        return ""
+    if not joined:
+        return final_text
+    if final_text.startswith(joined):
+        return final_text[len(joined):]
+    if joined.startswith(final_text):
+        return ""
+    limit = min(len(joined), len(final_text))
+    lcp = 0
+    while lcp < limit and joined[lcp] == final_text[lcp]:
+        lcp += 1
+    if lcp >= 20 or (lcp >= 12 and lcp * 2 >= limit):
+        return final_text[lcp:]
+    return final_text

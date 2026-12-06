@@ -315,43 +315,59 @@ AUTO_WEB_SEARCH_MAX_RESULTS = 4
 
 
 def _auto_web_wanted(query: str, has_project_context: bool = False) -> bool:
-    """自动档要不要先查一次：本地规则判，0 成本、不联网；判不了就不查（交给模型）。"""
+    """自动档要不要先查一次：仅在明确联网意图、含 URL 或明确查实时新闻/行情时触发，避免日常写作/编程误触发乱搜。"""
     text = (query or "").strip()
     if not text:
         return False
-    # 百书熔炉 / 孵化工作台 / 长篇结构化设定指令是纯内部创作任务：
-    # 除非首行明确要求联网搜索，否则绝不把上千字小说设定送进搜索引擎（避免 0 结果标红失败）。
     first_line = text.splitlines()[0].strip() if text else ""
-    explicit_web_first_line = bool(
-        re.search(r"(?:联网|上网|搜一下|搜索一下|查一下网页|查网页|百度一下|谷歌一下)", first_line)
+    explicit_web_re = re.compile(
+        r"(?:联网|上网|搜一下|搜索一下|搜一搜|查一下网页|查网页|百度一下|谷歌一下|网络搜索|网上查|网上搜|查一下最新|查最新|look\s+up|web\s+search)",
+        re.IGNORECASE,
     )
-    if not explicit_web_first_line:
-        _internal_workbench_markers = (
-            "百书熔炉", "原创融合方案", "原创蓝图", "孵化项目", "【作品蓝图】",
-            "【创作来源】", "'protagonist':", '"protagonist":', "源作品",
-        )
-        if any(m in text for m in _internal_workbench_markers):
-            return False
-        if len(text) > 280 and ("\n" in text or "{" in text):
-            return False
-    try:
-        from app.core.tool_decision import decide_tools, wants_project, wants_web
+    has_explicit_web = bool(explicit_web_re.search(first_line) or explicit_web_re.search(text[:160]))
+    has_url = bool(re.search(r"https?://\S+", text, re.IGNORECASE))
 
-        decision = decide_tools(text, has_project_context=bool(has_project_context))
-    except Exception as exc:  # noqa: BLE001 - 判定层坏了不该拖死对话，按不联网走
-        logger.warning("[AI Chat] 自动联网判定失败（按不联网走）: %s", exc)
-        return False
-    signals = [str(sig) for sig in (decision.signals or [])]
-    # 「帮我写一段关于今天下雨的散文」命中 current_event，但它是创作任务，不是查事实。
-    if "style:style_edit" in signals:
-        return False
-    # 问的是这本书内部的事（主角/本章/伏笔）⇒ 该查作品库，不该拿用户的小说去喂搜索引擎。
-    if wants_project(decision) and not wants_web(decision):
-        return False
-    # 用户嘴上说「搜一下 / 联网查」= 明确要联网：信号分没到阈值也照查（这就是「能查」的体感）。
-    if "web:web_intent" in signals:
+    # 显式联网或直接给出网址：放行
+    if has_explicit_web or has_url:
         return True
-    return wants_web(decision)
+
+    # 内部工作台/结构化设定/长文本指令：绝不自动联网
+    _internal_workbench_markers = (
+        "百书熔炉", "原创融合方案", "原创蓝图", "孵化项目", "【作品蓝图】",
+        "【创作来源】", "'protagonist':", '"protagonist":', "源作品",
+    )
+    if any(m in text for m in _internal_workbench_markers):
+        return False
+    if len(text) > 180 or ("\n" in text and len(text) > 120) or "{" in text:
+        return False
+
+    # 明确的小说创作/改写/编程开发类请求：除非显式说要联网，否则绝不把创作需求送去乱搜
+    creative_or_coding_re = re.compile(
+        r"(?:写个|写一个|写一篇|写一段|帮我写|给我写|创作|续写|润色|改写|扩写|缩写|大纲|剧情|人设|章节|"
+        r"写代码|写脚本|写函数|写.{0,8}(?:mcp|插件|脚本|工具|接口|程序)|重构|修bug|修复|调试)",
+        re.IGNORECASE,
+    )
+    if creative_or_coding_re.search(text):
+        return False
+
+    # 明确需要实时外部信息的查询（实时天气/新闻/热搜/最新价格/最新发布/今日事件）
+    realtime_query_re = re.compile(
+        r"(?:(?:今天|今日|最新|刚刚|实时|现在).{0,8}(?:新闻|消息|热搜|热点|天气|股价|汇率|油价|金价|比分|发布|版本|价格|公告)"
+        r"|(?:热搜榜|今日热点|实时天气|最新新闻|最新消息|最新财报))",
+        re.IGNORECASE,
+    )
+    if realtime_query_re.search(text):
+        return True
+
+    # 明确要求读取外部平台或网页内容
+    explicit_page_re = re.compile(
+        r"(?:读一下这个网页|看一下这个网站|读取这个链接|打开这个网址|查看这个网页|网页内容)",
+        re.IGNORECASE,
+    )
+    if explicit_page_re.search(text):
+        return True
+
+    return False
 
 
 def _optional_web_evidence_block(results: list[dict]) -> str:
@@ -4543,6 +4559,7 @@ async def _ai_chat_stream_core(
             _dsh_answer_parts: list[str] = []
             _dsh_tool_calls = 0
             _dsh_exec_tool_calls = 0
+            _dsh_step_answer_start = 0
             # T-407：本轮联网三态（同一次请求 body 的 web_search 字段，与非流式入口
             # 的 web_flag 同一水源）：None=自判 / True=强制 / False=关。
             # 这里单独取一次，是因为 web_flag 在下面的旧流式链路里才赋值（那时内核
@@ -4811,6 +4828,12 @@ async def _ai_chat_stream_core(
                         async for _evt in emit("thinking", {"content": _dsh_evt.get("content") or ""}):
                             yield _evt
                         continue
+                    if _etype == "text_retract":
+                        # 同一步内重试撤回：回滚后端本步未提交正文并透传给前端撤回已渲染分片
+                        del _dsh_answer_parts[_dsh_step_answer_start:]
+                        async for _evt in emit("text_retract", {"step": _dsh_evt.get("step")}):
+                            yield _evt
+                        continue
                     if _etype == "content":
                         _dsh_answer_parts.append(_dsh_evt.get("content") or "")
                         async for _evt in emit("content", {"content": _dsh_evt.get("content") or ""}):
@@ -4880,6 +4903,8 @@ async def _ai_chat_stream_core(
                         continue
                     if _etype == "status":
                         _phase = str(_dsh_evt.get("phase") or "")
+                        if _phase == "step_start":
+                            _dsh_step_answer_start = len(_dsh_answer_parts)
                         _step_usage = _dsh_evt.get("usage")
                         if _phase == "step_end" and isinstance(_step_usage, dict):
                             try:

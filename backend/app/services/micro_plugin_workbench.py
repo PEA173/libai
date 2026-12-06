@@ -565,7 +565,7 @@ _STARTER_FANQIE_HTML = """<!DOCTYPE html>
     const bar = document.getElementById("ctxBar");
     bar.style.display = "flex";
     document.getElementById("ctxText").textContent = "已实时绑定当前作品：《" + ctx.novelTitle + "》（共 " + (ctx.chaptersCount || 0) + " 章）";
-    const paras = String(ctx.firstChapterExcerpt || "").split(/\r?\n/).filter(Boolean);
+    const paras = String(ctx.firstChapterExcerpt || "").split(/\\r?\\n/).filter(Boolean);
     books[0] = {
       title: ctx.novelTitle,
       tag: "我的新书 · 实测",
@@ -880,7 +880,7 @@ STARTER_TEMPLATES: List[Dict[str, Any]] = [
     {
         "slug": "fanqie-feed-sim",
         "name": "番茄风向标推荐模拟器",
-        "description": "将书名、标签与第一章投射到移动端书城 2×4 推荐流，支持绑定当前作品与调用 window.libai 实时预演。",
+        "description": "将书名、标签与第一章投射到移动端书城 2×4 推荐流，支持绑定当前作品实时预演。",
         "category": "发布预演",
         "permissions": ["fs.read", "ui.toast"],
         "html": _STARTER_FANQIE_HTML,
@@ -888,7 +888,7 @@ STARTER_TEMPLATES: List[Dict[str, Any]] = [
     {
         "slug": "world-map-sandbox",
         "name": "互动世界地图与势力沙盘",
-        "description": "可视化拖拽据点、展示势力关系连线与节点剧情，支持通过 window.libai.storage 持久保存布局。",
+        "description": "可视化拖拽据点、展示势力关系连线与节点剧情，支持本地持久保存布局。",
         "category": "世界观工具",
         "permissions": ["storage", "ui.toast"],
         "html": _STARTER_WORLD_MAP_HTML,

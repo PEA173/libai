@@ -72,7 +72,7 @@ describe('d. 保活上限：纯函数 pickEvictionVictim', () => {
 });
 
 describe('c. 切标签保活：webview 常驻层', () => {
-  it('两个标签各自的 webview 同时存在，切走只是 display:none，实例一个不少', async () => {
+  it('两个标签各自的 webview 同时存在，切走保持 display:block 且通过 visibility/opacity/transform 隐藏', async () => {
     const pool = getWebviewPool();
     pool.acquire('tab-a', { onState: noop }, 'https://a.example/');
     await tick();
@@ -90,16 +90,24 @@ describe('c. 切标签保活：webview 常驻层', () => {
     const beforeA = hostA.querySelector('webview');
     expect(beforeA).not.toBeNull();
 
-    // 切走 tab-a：只是藏起来
+    // 切走 tab-a：保持 display:block（防 Electron <webview> 合成层丢失白屏），用 visibility/opacity/pointerEvents/transform 隐藏
     pool.setVisible('tab-a', false);
-    expect(hostA.style.display).toBe('none');
+    expect(hostA.style.display).toBe('block');
+    expect(hostA.style.visibility).toBe('hidden');
+    expect(hostA.style.opacity).toBe('0');
+    expect(hostA.style.pointerEvents).toBe('none');
+    expect(hostA.style.transform).toContain('-200vw');
     expect(webviews()).toHaveLength(2);
     expect(hostA.querySelector('webview')).toBe(beforeA);
     expect((beforeA as Element).isConnected).toBe(true);
 
-    // 切回 tab-a：还是同一个元素，没有重新加载
+    // 切回 tab-a：还是同一个元素，恢复可见
     pool.setVisible('tab-a', true);
     expect(hostA.style.display).toBe('block');
+    expect(hostA.style.visibility).toBe('visible');
+    expect(hostA.style.opacity).toBe('1');
+    expect(hostA.style.pointerEvents).toBe('auto');
+    expect(hostA.style.transform).toBe('none');
     expect(hostA.querySelector('webview')).toBe(beforeA);
     expect(pool.liveCount()).toBe(2);
   });

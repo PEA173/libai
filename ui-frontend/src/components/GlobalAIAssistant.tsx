@@ -2501,25 +2501,29 @@ ${JSON.stringify(topBooks, null, 2)}
 
     const newMessages = [...(opts?.baseMessages ?? state.messages), userMsg];
 
-    // 本地模型冷启动提示：检测是否需要唤醒
+    // 本地模型冷启动提示：仅在当前模型确实未常驻显存时给出轻量瞬时提示（不写入永久聊天记录）
     const settingsState = useSettingsStore.getState();
     const currentModel = settingsState.getCurrentModel();
     const isLocalModel = currentModel?.provider === 'ollama' || (currentModel as any)?.provider === 'local';
     if (isLocalModel && currentModel) {
       const runningModels = settingsState.runningModels ?? [];
-      const modelBaseName = currentModel.model?.split(':')[0] ?? '';
-      const isSleeping = !runningModels.some(
-        (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '') === modelBaseName.toLowerCase().replace(/[^a-z0-9]/g, '')
-      );
-      if (isSleeping) {
-        const wakeHint: Message = {
-          id: uuidv4(),
-          role: 'system',
-          content: '🤖 本地创作大脑正在从硬盘唤醒并载入显卡，首次约需 1 分钟，之后将实现秒级响应，请稍候...',
-          timestamp: new Date().toISOString(),
-          status: 'done',
-        };
-        newMessages.push(wakeHint);
+      const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const fullTarget = norm(currentModel.model ?? '');
+      const baseTarget = norm((currentModel.model ?? '').split(':')[0] ?? '');
+      const isRunning = runningModels.some((name: string) => {
+        const normName = norm(name);
+        const normNameBase = norm(name.split(':')[0] ?? '');
+        return (
+          (fullTarget && normName === fullTarget) ||
+          (baseTarget && (normName === baseTarget || normNameBase === baseTarget))
+        );
+      });
+      if (!isRunning) {
+        antdMessage.info({
+          key: 'local-model-wake-hint',
+          content: '正在载入本地模型到显卡，首次约需 1 分钟，之后将秒级响应…',
+          duration: 5,
+        });
       }
     }
 

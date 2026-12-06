@@ -26,6 +26,7 @@ import {
 
 import type { ThemeColors, AIMessage, ChatAnchor } from './editorTypes';
 import ModelStatusIndicator from '../../components/ModelStatusIndicator';
+import { buildConversationMarkdown } from '../../components/ai/ConversationExport';
 // P1-9：Ctrl+F 迁入快捷键注册表（chat.find）
 import { useRegisterShortcutHandler } from '../../hooks/useKeyboardShortcuts';
 // 同步自全局 AI 助手的能力（2026-10-22 判据：安全权限类必同步、会话内容类按需同步）
@@ -521,14 +522,11 @@ export default function AIChatPanel(props: AIChatPanelProps) {
       message.warning('当前对话为空，暂无可导出的内容');
       return;
     }
-    const lines = msgs.map((m) => {
-      const who = m.role === 'user' ? '作者' : 'AI';
-      const toolPart = (m.toolCalls && m.toolCalls.length > 0)
-        ? `\n\n> 工具调用：${m.toolCalls.map((t) => `${t.name}(${t.status})`).join('、')}`
-        : '';
-      return `### ${who}\n\n${m.content || ''}${toolPart}`;
+    const md = buildConversationMarkdown(msgs as any, {
+      title: '创作AI对话记录',
+      subtitleLines: [`所属作品：${currentNovel?.title || '未命名'}`],
+      roleLabels: { user: '作者', assistant: 'AI', system: '系统' },
     });
-    const md = `# 创作AI对话记录\n\n> 所属作品：${currentNovel?.title || '未命名'}\n> 导出时间：${new Date().toLocaleString('zh-CN')}\n\n---\n\n${lines.join('\n\n---\n\n')}`;
     try {
       const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);

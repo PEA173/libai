@@ -10,7 +10,7 @@ import { bookCoverSrc } from '../../utils/cover';
 import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import {
   App, Typography, Select, Segmented, Input, InputNumber, Slider, Button, Spin, Empty, Tooltip, Popover,
-  Tag, Modal, Checkbox, Switch,
+  Tag, Modal, Checkbox, Switch, Progress,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
@@ -31,8 +31,8 @@ import { getRanking } from '../../services/rankingApi';
 import type { Book } from '../../services/rankingApi';
 import { coverFailureCopy, coverFailureLine } from '../../design-system/copy/plainCopy';
 import { coverFailureKindFromError } from './coverFailureKind';
-import { generateText2Image, analyzeCoverStyle, generateCoverV2, generateCoverPrompt, getCoverStylePresets, trainCoverStylePreset } from '../../api/cover';
-import type { CoverRatio, CoverQuality, CreationMode, CoverConcept, StyleData, CompositionData, CoverStylePreset } from '../../api/cover';
+import { generateText2Image, analyzeCoverStyle, generateCoverV2, generateCoverPrompt, coverDirector, getCoverStylePresets, trainCoverStylePreset } from '../../api/cover';
+import type { CoverRatio, CoverQuality, CreationMode, CoverConcept, StyleData, CompositionData, CoverStylePreset, CoverTitleZoneCheck } from '../../api/cover';
 import { sdEngineApi, type SDEngineStatus } from '../../api/sdEngine';
 import {
   renderProceduralCoverDataUrl,
@@ -99,9 +99,9 @@ import {
   ratioFromSize,
   resolveGenerationSize,
 } from './coverCanvasOptions';
-import { humanBytes, pickCanvasSize, planExports, type CoverPlatformId } from './coverPlatformSpecs';
+import { COVER_PLATFORMS, humanBytes, pickCanvasSize, planExports, type CoverPlatformId } from './coverPlatformSpecs';
 import { autoTitleFontPx, readTitleReadability } from './coverTitleReadability';
-import { browserCoverExportIo, runCoverExport } from './coverExportDownload';
+import { browserCoverExportIo, runCoverExport, runMultiPlatformCoverExport } from './coverExportDownload';
 import CoverPlatformTargetsBlock from './blocks/CoverPlatformTargetsBlock';
 import CoverExportPlanBlock from './blocks/CoverExportPlanBlock';
 import { CoverTextStyleBlock } from './blocks/CoverTextStyleBlock';
@@ -170,10 +170,23 @@ const PICKER_TABS: Record<string, { label: string; gender: string; rankType: str
 /* ===== 生成记录持久化（后端数据库） ===== */
 interface CoverRecord {
   id: string;
+  novelId?: string;
   engine: 'text2img' | 'img2img';
   imageUrl: string;
   prompt: string;
+  negativePrompt?: string;
+  modelId?: string;
+  quality?: CoverQuality;
   ratio: CoverRatio;
+  seed?: number | null;
+  stylePreset?: string;
+  conceptId?: string;
+  conceptType?: string;
+  conceptTitle?: string;
+  creationMode?: string;
+  titleText?: string;
+  authorText?: string;
+  labelText?: string;
   createdAt: number;
 }
 
@@ -406,7 +419,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const [labelBgColor, setLabelBgColor] = useState(DEFAULT_COVER_TEXT_STYLE.labelBgColor);
   const [labelFgColor, setLabelFgColor] = useState(DEFAULT_COVER_TEXT_STYLE.labelFgColor);
   const [authorColor, setAuthorColor] = useState(DEFAULT_COVER_TEXT_STYLE.authorColor);
-  const labelText = '';
+  const [labelText, setLabelText] = useState('');
+  const [verticalLayout, setVerticalLayout] = useState(false);
+  const [texturePreset, setTexturePreset] = useState<'none' | 'paper' | 'grain' | 'bokeh'>('none');
   const [textPlatform, setTextPlatform] = useState<CoverTextPlatformId>(() => {
     try {
       return (localStorage.getItem('cover_text_platform') as CoverTextPlatformId) || DEFAULT_COVER_PLATFORM;
@@ -580,6 +595,20 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
 
   /* ===== 生成状态 ===== */
   const [generating, setGenerating] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
+  const [titleZoneCheck, setTitleZoneCheck] = useState<CoverTitleZoneCheck | null>(null);
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!generating) {
+      setGenElapsedSec(0);
+      return undefined;
+    }
+    const startMs = Date.now();
+    const timer = window.setInterval(() => {
+      setGenElapsedSec(Math.floor((Date.now() - startMs) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [generating]);
   const [aiWritingPrompt, setAiWritingPrompt] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const baseCoverInputRef = useRef<HTMLInputElement | null>(null);
@@ -672,7 +701,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const [creationMode, setCreationMode] = useState<CreationMode>(() => resolveInitialMode(initialMode));
   /** 参考图形态上次用过的子模式：不落盘、不进请求，只服务「清空最后一个槽后再切走切回」 */
   const referenceModeMemory = useRef<CreationMode>('style_and_comp');
-  const [, setConcepts] = useState<CoverConcept[]>([]);
+  const [concepts, setConcepts] = useState<CoverConcept[]>([]);
+  const [directorLoading, setDirectorLoading] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
   const [selectedConcept, setSelectedConcept] = useState<CoverConcept | null>(null);
   const [styleAnalysisLoading, setStyleAnalysisLoading] = useState(false);
   const [v2Style, setV2Style] = useState<StyleData | null>(null);
@@ -758,20 +789,35 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     persistCreationMode(nextMode);
   }, [creationMode]);
 
-  /* ===== 加载后端封面记录 ===== */
+  /* ===== 加载后端封面记录（按当前作品隔离，未选作品时展示全部） ===== */
   useEffect(() => {
-    apiListRecords().then((dbRecords) => {
+    apiListRecords(selectedNovel || undefined).then((dbRecords) => {
       const mapped: CoverRecord[] = dbRecords.map((r: any) => ({
         id: r.id,
+        novelId: r.novel_id || '',
         engine: r.engine || 'text2img',
         imageUrl: r.image_url,
         prompt: r.prompt || '',
+        negativePrompt: r.negative_prompt || '',
+        modelId: r.model_id || '',
+        quality: (r.quality || '') as CoverQuality,
         ratio: (r.ratio || '3:4') as CoverRatio,
+        seed: typeof r.seed === 'number' ? r.seed : null,
+        stylePreset: r.style_preset || '',
+        conceptId: r.concept_id || '',
+        conceptType: r.concept_type || '',
+        conceptTitle: r.concept_title || '',
+        creationMode: r.creation_mode || '',
+        titleText: r.title_text || '',
+        authorText: r.author_text || '',
+        labelText: r.label_text || '',
         createdAt: r.created_at,
       }));
       setRecords(mapped);
-    }).catch(() => {});
-  }, []);
+    }).catch((err) => {
+      console.warn('[CoverStudio] 加载历史生成记录失败:', err);
+    });
+  }, [selectedNovel]);
 
   /* ===== 封面收藏 ===== */
   const [favorites, setFavorites] = useState<CoverRefItem[]>(() => loadRefItems(FAVORITES_KEY));
@@ -934,12 +980,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   }, [analysisModel, canAnalyzeImage, refImages, toAnalysisDataUrl]);
 
   /* ===== 用参考图形态：V2 /cover/generate-v2（请求体由 builder 拼，形态之外没有第二条判断） ===== */
-  const generateWithReference = useCallback(async () => {
+  const generateWithReference = useCallback(async (overrideSeed?: number): Promise<boolean> => {
     const styleSlot = refImages[0] || '';
     const compSlot = refImages[1] || '';
     if (!styleSlot && !compSlot) {
       message.warning(COVER_NEED_REFERENCE);
-      return;
+      return false;
     }
     let activeConcept = selectedConcept;
     // 使用参考图后不再强制要求 AI Director 生成概念：优先用用户提示词，否则按当前作品/题材自动组装基础概念
@@ -1007,19 +1053,21 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     }
     if (styleSlot && !effectiveStyle) {
       message.warning(COVER_NEED_STYLE_ANALYSIS);
-      return;
+      return false;
     }
     if (compSlot && !effectiveComp) {
       message.warning(COVER_NEED_COMP_ANALYSIS);
-      return;
+      return false;
     }
     /* 子模式由槽位实际内容推导（单槽 / 双槽），不再让用户先选模式 */
     const referenceMode = deriveReferenceMode(styleSlot, compSlot, referenceModeMemory.current);
     referenceModeMemory.current = referenceMode;
     // 选了目标平台就按画布出图；没选则按手动比例 + 分辨率（resolveGenerationSize 统一算）
     const preset = generationSize;
-    const actualSeed = lockSeed && seed != null ? seed : Math.floor(Math.random() * 2147483647);
-    if (!lockSeed) setSeed(actualSeed);
+    const actualSeed = typeof overrideSeed === 'number'
+      ? overrideSeed
+      : (lockSeed && seed != null ? seed : Math.floor(Math.random() * 2147483647));
+    if (typeof overrideSeed === 'number' || !lockSeed) setSeed(actualSeed);
     setGenerating(true);
     setGenFailure(null);
     try {
@@ -1042,6 +1090,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         showTitle,
         titleText,
         authorText,
+        labelText,
         seed: actualSeed,
       }));
       const imageUrl = res?.data?.image_url;
@@ -1052,51 +1101,84 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       setPromptUsed((res?.data?.prompt_used || '').trim());
       setPromptUsedZh((res?.data?.prompt_used_zh || '').trim());
       setPromptUsedOpen(false);
-      const saved = await apiSaveRecord({
-        novel_id: selectedNovel || '',
-        engine: 'text2img',
-        image_url: imageUrl,
-        prompt: res?.data?.prompt_used || '',
-        negative_prompt: res?.data?.negative_prompt_used || '',
-        model_id: selectedModel || '',
-        model_name: imageModels.find((m) => m.id === selectedModel)?.name || '',
-        quality,
-        width: preset.width,
-        height: preset.height,
-        ratio: effectiveRatio,
-        concept_id: activeConcept.concept_id,
-        concept_type: activeConcept.concept_type,
-        concept_title: activeConcept.title,
-        creation_mode: referenceMode,
-      });
+      // 后端 /generate-v2 已自动落库并返回 record_id；仅当未返回 record_id 时才回退调 POST /records，避免重复记录
+      const backendRecordId = res?.data?.record_id || '';
+      const saved = backendRecordId
+        ? { id: backendRecordId }
+        : await apiSaveRecord({
+            novel_id: selectedNovel || '',
+            engine: 'text2img',
+            image_url: imageUrl,
+            prompt: res?.data?.prompt_used || '',
+            negative_prompt: res?.data?.negative_prompt_used || '',
+            model_id: selectedModel || '',
+            model_name: imageModels.find((m) => m.id === selectedModel)?.name || '',
+            quality,
+            width: preset.width,
+            height: preset.height,
+            ratio: effectiveRatio,
+            concept_id: activeConcept.concept_id,
+            concept_type: activeConcept.concept_type,
+            concept_title: activeConcept.title,
+            creation_mode: referenceMode,
+            seed: typeof res?.data?.seed === 'number' ? res.data.seed : (lockSeed && seed != null ? seed : null),
+            style_preset: stylePreset || '',
+            title_text: titleText,
+            author_text: authorText,
+            label_text: labelText,
+          });
+      const zoneCheck = res?.data?.title_zone_check ?? null;
+      setTitleZoneCheck(zoneCheck);
+      if (zoneCheck) {
+        setTitleScrim(Boolean(zoneCheck.suggest_scrim));
+      }
       const rec: CoverRecord = {
         id: saved?.id || String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8),
+        novelId: selectedNovel || '',
         engine: 'text2img',
         imageUrl,
         prompt: res?.data?.prompt_used || '',
+        negativePrompt: res?.data?.negative_prompt_used || negativePrompt.trim() || '',
+        modelId: selectedModel || '',
+        quality,
         ratio: effectiveRatio,
+        seed: typeof res?.data?.seed === 'number' ? res.data.seed : actualSeed,
+        stylePreset: stylePreset || '',
+        conceptId: activeConcept.concept_id || '',
+        conceptType: activeConcept.concept_type || '',
+        conceptTitle: activeConcept.title || '',
+        creationMode: referenceMode,
+        titleText,
+        authorText,
+        labelText,
         createdAt: Date.now(),
       };
       setRecords(prev => [rec, ...prev]);
       setPreviewRecord(rec);
-      message.success('封面生成成功');
+      if (typeof overrideSeed !== 'number') {
+        message.success('封面生成成功');
+      }
+      return true;
     } catch (err) {
       console.warn('[cover] 封面生成失败', err);
       // T-451：不许只留一句「请稍后再试」——要说清哪一步不行 + 下一步做什么
       const kind = coverFailureKindFromError(err);
       setGenFailure(coverFailureCopy(kind));
       message.error(coverFailureLine(kind));
+      return false;
     } finally {
       setGenerating(false);
     }
-  }, [selectedConcept, prompt, shelfNovels, textCategory, v2Style, v2Composition, refImages, generationSize, effectiveRatio, quality, selectedModel, selectedNovel, negativePrompt, stylePreset, styleStrength, refWeight, titleText, authorText, showTitle, seed, lockSeed, imageModels, toAnalysisDataUrl]);
+  }, [selectedConcept, prompt, shelfNovels, textCategory, v2Style, v2Composition, refImages, generationSize, effectiveRatio, quality, selectedModel, selectedNovel, negativePrompt, stylePreset, styleStrength, refWeight, titleText, authorText, labelText, showTitle, seed, lockSeed, imageModels, toAnalysisDataUrl]);
 
   /* ===== 写描述形态：V1 /cover/generate ===== */
-  const generateWithPrompt = useCallback(async () => {
+  const generateWithPrompt = useCallback(async (overrideSeed?: number): Promise<boolean> => {
     // 选了目标平台就按画布出图；没选则按手动比例 + 分辨率（resolveGenerationSize 统一算）
     const preset = generationSize;
-    const actualSeed = lockSeed && seed != null ? seed : Math.floor(Math.random() * 2147483647);
-    if (!lockSeed) setSeed(actualSeed);
+    const actualSeed = typeof overrideSeed === 'number'
+      ? overrideSeed
+      : (lockSeed && seed != null ? seed : Math.floor(Math.random() * 2147483647));
+    if (typeof overrideSeed === 'number' || !lockSeed) setSeed(actualSeed);
     setGenerating(true);
     setGenFailure(null);
     try {
@@ -1137,27 +1219,57 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         height: preset.height,
         ratio: effectiveRatio,
         creation_mode: 'full_creation',
+        seed: typeof res?.data?.seed === 'number' ? res.data.seed : (lockSeed && seed != null ? seed : null),
+        style_preset: stylePreset || '',
+        concept_id: selectedConcept?.concept_id || '',
+        concept_type: selectedConcept?.concept_type || '',
+        concept_title: selectedConcept?.title || '',
+        title_text: titleText,
+        author_text: authorText,
+        label_text: labelText,
       });
+      const zoneCheck = res?.data?.title_zone_check ?? null;
+      setTitleZoneCheck(zoneCheck);
+      if (zoneCheck) {
+        setTitleScrim(Boolean(zoneCheck.suggest_scrim));
+      }
       const rec: CoverRecord = {
         id: saved?.id || String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8),
+        novelId: selectedNovel || '',
         engine,
         imageUrl,
         prompt: usedPrompt || prompt.trim(),
+        negativePrompt: negativePrompt.trim() || '',
+        modelId: selectedModel || '',
+        quality,
         ratio: effectiveRatio,
+        seed: typeof res?.data?.seed === 'number' ? res.data.seed : actualSeed,
+        stylePreset: stylePreset || '',
+        conceptId: selectedConcept?.concept_id || '',
+        conceptType: selectedConcept?.concept_type || '',
+        conceptTitle: selectedConcept?.title || '',
+        creationMode: 'full_creation',
+        titleText,
+        authorText,
+        labelText,
         createdAt: Date.now(),
       };
       setRecords(prev => [rec, ...prev]);
       setPreviewRecord(rec);
-      message.success('封面生成成功');
+      if (typeof overrideSeed !== 'number') {
+        message.success('封面生成成功');
+      }
+      return true;
     } catch (err) {
       console.warn('[cover] 封面生成失败', err);
       const kind = coverFailureKindFromError(err);
       setGenFailure(coverFailureCopy(kind));
       message.error(coverFailureLine(kind));
+      return false;
     } finally {
       setGenerating(false);
     }
-  }, [prompt, negativePrompt, engine, quality, generationSize, effectiveRatio, selectedModel, selectedNovel, stylePreset, styleStrength, titleText, authorText, showTitle, seed, lockSeed, imageModels]);
+  }, [prompt, negativePrompt, engine, quality, generationSize, effectiveRatio, selectedModel, selectedNovel, stylePreset, styleStrength, selectedConcept, titleText, authorText, labelText, showTitle, seed, lockSeed, imageModels]);
 
   /* ===== 晋江零 AI 纯矢量程序化排版封面（完全不调用 AI 生图） ===== */
   const generateProceduralCover = useCallback(async () => {
@@ -1217,12 +1329,46 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   }, [activeStylePreset, shelfNovels, selectedNovel, titleText, authorText, quality, message]);
 
   /* ===== 生成：晋江零 AI 预设直出程序化画布；其余形态按写描述/用参考图分流 ===== */
-  const handleGenerate = useCallback(() => {
+  const handleGenerate = useCallback(async (overrideSeed?: number): Promise<boolean> => {
     if (isZeroAiPreset && activeStylePreset) {
-      return generateProceduralCover();
+      await generateProceduralCover();
+      return true;
     }
-    return approach === 'prompt' ? generateWithPrompt() : generateWithReference();
+    return approach === 'prompt'
+      ? generateWithPrompt(overrideSeed)
+      : generateWithReference(overrideSeed);
   }, [isZeroAiPreset, activeStylePreset, generateProceduralCover, approach, generateWithPrompt, generateWithReference]);
+
+  /* ===== 一键出 4 张候选（将每轮随机种子作为参数直接透传，避免固定种子闭包复现同一张） ===== */
+  const handleGenerateBatch4 = useCallback(async () => {
+    if (generating) return;
+    const total = 4;
+    let succeeded = 0;
+    const usedSeeds = new Set<number>();
+    try {
+      for (let i = 0; i < total; i += 1) {
+        setBatchProgress({ current: i + 1, total });
+        let nextSeed = Math.floor(Math.random() * 2147483646) + 1;
+        while (usedSeeds.has(nextSeed)) {
+          nextSeed = Math.floor(Math.random() * 2147483646) + 1;
+        }
+        usedSeeds.add(nextSeed);
+        const ok = await handleGenerate(nextSeed);
+        if (ok) succeeded += 1;
+      }
+      if (succeeded === total) {
+        message.success(`已完成 ${succeeded}/${total} 张候选封面生成，可在左侧记录栏点选切换`);
+      } else if (succeeded > 0) {
+        message.warning(`已生成 ${succeeded}/${total} 张候选封面，其余生成失败请查看上方提示`);
+      } else {
+        message.error('本次批量生成未能成功出图，请检查模型配置后重试');
+      }
+    } catch (err) {
+      console.warn('[CoverStudio] 批量生成候选封面中断:', err);
+    } finally {
+      setBatchProgress(null);
+    }
+  }, [generating, handleGenerate, message]);
 
   /* 清空只清当前形态的输入：另一形态的东西、封面文字、风格与尺寸一概不动 */
   const clearCurrentForm = useCallback(() => {
@@ -1377,6 +1523,51 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         ctx.globalAlpha = 1;
       }
 
+      // P2-5：三档轻量质感叠加（纸纹 / 颗粒 / 光斑），在底图与文字之间绘制
+      if (texturePreset === 'paper') {
+        ctx.save();
+        ctx.globalAlpha = 0.08;
+        ctx.strokeStyle = hexColor('F5EFE6');
+        ctx.lineWidth = 1;
+        const step = Math.max(4, Math.round(h / 120));
+        for (let y = 0; y < h; y += step) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else if (texturePreset === 'grain') {
+        ctx.save();
+        ctx.fillStyle = hexColor('FFFFFF');
+        for (let i = 0; i < 420; i += 1) {
+          const gx = ((i * 733) % 997) / 997 * w;
+          const gy = ((i * 419) % 991) / 991 * h;
+          ctx.globalAlpha = (i % 3 === 0) ? 0.09 : 0.04;
+          ctx.fillRect(gx, gy, 2, 2);
+        }
+        ctx.restore();
+      } else if (texturePreset === 'bokeh') {
+        ctx.save();
+        const spots = [
+          [0.18, 0.22, 0.14],
+          [0.82, 0.28, 0.11],
+          [0.25, 0.78, 0.16],
+          [0.76, 0.72, 0.12],
+        ];
+        for (const [rx, ry, rr] of spots) {
+          const cx = w * rx;
+          const cy = h * ry;
+          const rad = Math.min(w, h) * rr;
+          ctx.globalAlpha = 0.16;
+          ctx.fillStyle = hexColor('FFF0C8');
+          ctx.beginPath();
+          ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
       if (labelText) {
         const labelY = titleY - titleSize * 0.95;
         ctx.font = `bold ${labelSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
@@ -1390,23 +1581,82 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       }
 
       if (titleText) {
-        ctx.font = `bold ${titleSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        if (titleStroke) {
-          ctx.strokeStyle = blackInk;
-          ctx.globalAlpha = 0.8;
-          ctx.lineWidth = Math.max(1, Math.round(titleSize * strokeWidth));
-          ctx.strokeText(titleText, w / 2, titleY);
-          ctx.globalAlpha = 1;
+        const fontFamily = '"PingFang SC", "Microsoft YaHei", sans-serif';
+        if (verticalLayout) {
+          // 竖排书名（晋江/古风常用）：逐字从上到下排列在右侧视觉重心
+          const chars = Array.from(titleText);
+          const maxColH = h * 0.68;
+          let vSize = titleSize;
+          while (vSize > 16 && chars.length * vSize * 1.15 > maxColH) {
+            vSize -= 2;
+          }
+          const colX = w * 0.78;
+          const stepY = vSize * 1.12;
+          const startY = Math.max(h * 0.14, (h - chars.length * stepY) / 2 + vSize * 0.5);
+          ctx.font = `bold ${vSize}px ${fontFamily}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          chars.forEach((ch, idx) => {
+            const cy = startY + idx * stepY;
+            if (titleStroke) {
+              ctx.strokeStyle = blackInk;
+              ctx.globalAlpha = 0.8;
+              ctx.lineWidth = Math.max(1, Math.round(vSize * strokeWidth));
+              ctx.strokeText(ch, colX, cy);
+              ctx.globalAlpha = 1;
+            }
+            if (titleGlow) {
+              ctx.shadowColor = titleColor;
+              ctx.shadowBlur = Math.round(vSize * 0.35);
+            }
+            ctx.fillStyle = titleColor;
+            ctx.fillText(ch, colX, cy);
+            ctx.shadowBlur = 0;
+          });
+        } else {
+          // 横排书名：自动缩字 + 多行折行测宽（与 DOM 预览换行一致）
+          const maxLineWidth = w * 0.84;
+          let drawSize = titleSize;
+          const minShrink = Math.max(16, Math.round(titleSize * 0.62));
+          ctx.font = `bold ${drawSize}px ${fontFamily}`;
+          while (drawSize > minShrink && ctx.measureText(titleText).width > maxLineWidth * 1.9) {
+            drawSize -= 2;
+            ctx.font = `bold ${drawSize}px ${fontFamily}`;
+          }
+          const lines: string[] = [];
+          let cur = '';
+          for (const ch of Array.from(titleText)) {
+            const test = cur + ch;
+            if (cur && ctx.measureText(test).width > maxLineWidth) {
+              lines.push(cur);
+              cur = ch;
+            } else {
+              cur = test;
+            }
+          }
+          if (cur) lines.push(cur);
+          const lineHeight = drawSize * 1.26;
+          const firstY = titleY - ((lines.length - 1) * lineHeight) / 2;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          lines.forEach((line, idx) => {
+            const ly = firstY + idx * lineHeight;
+            if (titleStroke) {
+              ctx.strokeStyle = blackInk;
+              ctx.globalAlpha = 0.8;
+              ctx.lineWidth = Math.max(1, Math.round(drawSize * strokeWidth));
+              ctx.strokeText(line, w / 2, ly);
+              ctx.globalAlpha = 1;
+            }
+            if (titleGlow) {
+              ctx.shadowColor = titleColor;
+              ctx.shadowBlur = Math.round(drawSize * 0.35);
+            }
+            ctx.fillStyle = titleColor;
+            ctx.fillText(line, w / 2, ly);
+            ctx.shadowBlur = 0;
+          });
         }
-        if (titleGlow) {
-          ctx.shadowColor = titleColor;
-          ctx.shadowBlur = Math.round(titleSize * 0.35);
-        }
-        ctx.fillStyle = titleColor;
-        ctx.fillText(titleText, w / 2, titleY);
-        ctx.shadowBlur = 0;
       }
 
       if (authorText) {
@@ -1431,6 +1681,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       textBaked,
       showTitle,
       titleText,
+      labelText,
+      verticalLayout,
+      texturePreset,
       authorText,
       labelText,
       generationSize.width,
@@ -1471,6 +1724,88 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const displayImage = currentImage || livePresetImage;
   const isLivePresetMode = !currentImage && Boolean(livePresetImage);
 
+  /* ===== P2-1：AI 艺术总监（调用 /cover/director 生成 4 个视觉方向） ===== */
+  const handleRunDirector = useCallback(async () => {
+    const targetNovel = shelfNovels.find((n) => String(n.id) === String(selectedNovel));
+    const novelTitle = titleText.trim() || cleanNovelTitle(targetNovel?.title || '') || '未命名作品';
+    setDirectorLoading(true);
+    try {
+      const res = await coverDirector(
+        selectedNovel
+          ? { novel_id: selectedNovel, num_concepts: 4 }
+          : {
+              num_concepts: 4,
+              incubation: {
+                title: novelTitle,
+                genres: [textCategory || (Array.isArray(targetNovel?.genre) ? targetNovel.genre[0] : targetNovel?.genre) || '玄幻'],
+                intro: targetNovel?.description || prompt.trim() || novelTitle,
+              },
+            },
+      );
+      const list = Array.isArray(res?.data?.concepts) ? res.data.concepts : [];
+      if (list.length === 0) {
+        message.warning('未生成有效视觉方案，请补充作品简介后重试');
+        return;
+      }
+      setConcepts(list);
+      setSelectedConcept(list[0]);
+      message.success(`AI 艺术总监已规划 ${list.length} 个视觉方向，点击任一方案填入提示词后再点生成封面`);
+    } catch (err) {
+      console.warn('[CoverStudio] AI 艺术总监规划失败:', err);
+      message.error('视觉方向规划失败，请稍后再试');
+    } finally {
+      setDirectorLoading(false);
+    }
+  }, [shelfNovels, selectedNovel, titleText, textCategory, prompt, v2Style, v2Composition, message]);
+
+  const handleApplyConcept = useCallback((c: CoverConcept) => {
+    setSelectedConcept(c);
+    const composed = [
+      c.visual_story,
+      c.subject,
+      c.environment,
+      c.composition,
+      c.lighting,
+      c.mood,
+      'clean darkened negative space at top 30% for book title, no text, no watermark',
+    ].filter(Boolean).join(', ');
+    if (composed) setPrompt(composed);
+    if (c.negative_constraints) setNegativePrompt(c.negative_constraints);
+    message.info(`已应用方案「${c.title}」`);
+  }, [message]);
+
+  /* ===== P2-4：按每个平台规范尺寸与体积上限一键导出 ===== */
+  const handleExportAllPlatforms = useCallback(async (allSeven = false) => {
+    if (!displayImage || exportingAll) return;
+    const platforms: CoverPlatformId[] = allSeven || targetPlatforms.length === 0
+      ? COVER_PLATFORMS.map((p) => p.id)
+      : [...targetPlatforms];
+    setExportingAll(true);
+    try {
+      const base = (titleText.trim() || 'cover').replace(/[\\/:*?"<>|]+/g, '_') + '-' + Date.now();
+      const results = await runMultiPlatformCoverExport(
+        {
+          imageUrl: displayImage,
+          fileBaseName: base,
+          platforms,
+          paint: isLivePresetMode ? undefined : paintOverlayToCanvas,
+        },
+        browserCoverExportIo,
+      );
+      const overList = results.filter((r) => r.stillOver);
+      if (overList.length === 0) {
+        message.success(`已按各平台尺寸与体积上限导出 ${results.length} 套封面`);
+      } else {
+        message.warning(`已导出 ${results.length} 套封面（其中 ${overList.length} 套仍超过体积上限，建议适当精简画面细节）`);
+      }
+    } catch (err) {
+      console.warn('[CoverStudio] 多平台一键导出失败:', err);
+      message.error(COVER_EXPORT_FAILED);
+    } finally {
+      setExportingAll(false);
+    }
+  }, [displayImage, exportingAll, targetPlatforms, titleText, isLivePresetMode, paintOverlayToCanvas, message]);
+
   const handleDownload = useCallback(async () => {
     if (!displayImage) return;
     try {
@@ -1510,8 +1845,41 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   };
 
   const handleRefUploadAt = (slot: 0 | 1) => (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      message.warning('请上传图片格式文件（PNG / JPG / WebP）');
+      return false;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      message.warning('参考图不能超过 15 MB，请压缩后再上传');
+      return false;
+    }
     const reader = new FileReader();
-    reader.onload = () => setRefSlot(slot, String(reader.result || ''));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1024;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const tw = Math.max(1, Math.round(img.width * scale));
+        const th = Math.max(1, Math.round(img.height * scale));
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, tw, th);
+            setRefSlot(slot, canvas.toDataURL('image/jpeg', 0.85));
+            return;
+          }
+        } catch (err) {
+          console.warn('[CoverStudio] 参考图压缩回退原图:', err);
+        }
+        setRefSlot(slot, rawUrl);
+      };
+      img.onerror = () => setRefSlot(slot, rawUrl);
+      img.src = rawUrl;
+    };
     reader.readAsDataURL(file);
     return false;
   };
@@ -1607,11 +1975,17 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     setPickerSelected(book);
   };
 
-  /* 使用收藏夹中勾选的封面（多选） */
+  /* 使用收藏夹中勾选的封面（真多选：选 1 张填当前槽位，选 ≥2 张同时填入风格与构图槽位） */
   const handleUseFavorites = () => {
     const selected = favorites.filter((f) => selectedFavIds.includes(f.id));
     if (selected.length === 0) {
       message.warning('请先勾选要使用的封面');
+      return;
+    }
+    if (selected.length >= 2) {
+      setRefImages([selected[0].imageUrl, selected[1].imageUrl]);
+      setPickerOpen(false);
+      message.success('已分别放入风格与构图参考槽位');
       return;
     }
     setRefSlot(pickerTarget, selected[0].imageUrl);
@@ -1700,13 +2074,75 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         )}
         <div style={{ flex: 1, overflowY: 'auto', padding: 10 }}>
           {records.length === 0 ? (
-            <Empty description="暂无生成记录" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ marginTop: 40 }} />
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, paddingTop: 24 }}>
+              <Empty description="暂无生成记录" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              <Button
+                type="primary"
+                size="small"
+                icon={<ThunderboltOutlined />}
+                loading={generating}
+                onClick={() => void handleGenerate()}
+              >
+                一键生成首张
+              </Button>
+            </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {records.map((rec) => (
                 <div
                   key={rec.id}
-                  onClick={() => { setCurrentImage(rec.imageUrl); setPreviewRecord(rec); setIsCover(false); setTextBaked(false); }}
+                  onClick={() => {
+                    setCurrentImage(rec.imageUrl);
+                    setPreviewRecord(rec);
+                    setIsCover(false);
+                    setTextBaked(false);
+                    if (rec.prompt) setPrompt(rec.prompt);
+                    if (rec.negativePrompt !== undefined) setNegativePrompt(rec.negativePrompt);
+                    if (rec.modelId && imageModels.some((m) => m.id === rec.modelId)) {
+                      setSelectedModel(rec.modelId);
+                    }
+                    if (rec.quality && (rec.quality === 'standard' || rec.quality === 'high')) {
+                      setQuality(rec.quality);
+                    }
+                    if (rec.ratio) setRatio(rec.ratio);
+                    if (typeof rec.seed === 'number') setSeed(rec.seed);
+                    if (rec.stylePreset) setStylePreset(rec.stylePreset);
+                    if (rec.titleText !== undefined && rec.titleText !== '') setTitleText(rec.titleText);
+                    if (rec.authorText !== undefined && rec.authorText !== '') setAuthorText(rec.authorText);
+                    if (rec.labelText !== undefined) setLabelText(rec.labelText);
+                    if (
+                      rec.creationMode === 'full_creation'
+                      || rec.creationMode === 'style_reference'
+                      || rec.creationMode === 'comp_reference'
+                      || rec.creationMode === 'style_and_comp'
+                    ) {
+                      setCreationMode(rec.creationMode);
+                    }
+                    if (rec.conceptId) {
+                      const matched = concepts.find((c) => c.concept_id === rec.conceptId);
+                      setSelectedConcept(
+                        matched || {
+                          concept_id: rec.conceptId,
+                          concept_type: (rec.conceptType || 'concept') as CoverConcept['concept_type'],
+                          title: rec.conceptTitle || '历史视觉方案',
+                          visual_story: rec.prompt || '',
+                          subject: '',
+                          character: '',
+                          environment: '',
+                          action: '',
+                          composition: '',
+                          camera: '',
+                          focal_point: '',
+                          color_palette: [],
+                          lighting: '',
+                          mood: '',
+                          negative_constraints: rec.negativePrompt || '',
+                          key_elements: [],
+                          rationale: '',
+                        },
+                      );
+                    }
+                  }}
                   onMouseEnter={() => setHoveredRecId(rec.id)}
                   onMouseLeave={() => setHoveredRecId(null)}
                   style={{
@@ -1800,6 +2236,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                       <div
                         style={{
+                          position: 'relative',
                           width: activeStylePreset?.platform_spec?.canvas?.thumb_width || 160,
                           height: activeStylePreset?.platform_spec?.canvas?.thumb_height || 213,
                           borderRadius: 6,
@@ -1813,6 +2250,60 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                           alt="缩略图压测"
                           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                         />
+                        {!isLivePresetMode && !textBaked && showTitle && (titleText || authorText || labelText) && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              inset: 0,
+                              pointerEvents: 'none',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              alignItems: 'center',
+                              justifyContent: titlePosition === 'top' ? 'flex-start' : titlePosition === 'bottom' ? 'flex-end' : 'center',
+                              padding: '10% 8%',
+                              background: titleScrim ? `rgba(0, 0, 0, ${scrimOpacity})` : 'transparent',
+                              textAlign: 'center',
+                            }}
+                          >
+                            {labelText && (
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  padding: '1px 5px',
+                                  marginBottom: 3,
+                                  borderRadius: 3,
+                                  background: labelBgColor,
+                                  color: labelFgColor,
+                                  fontSize: 8,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {labelText}
+                              </span>
+                            )}
+                            {titleText && (
+                              <div
+                                style={{
+                                  fontSize: 15,
+                                  fontWeight: 800,
+                                  lineHeight: 1.2,
+                                  color: titleColor,
+                                  writingMode: verticalLayout ? 'vertical-rl' : undefined,
+                                  WebkitTextStroke: titleStroke ? '0.6px ' + hexColor('000000') : undefined,
+                                  textShadow: titleGlow ? '0 0 4px ' + titleColor : undefined,
+                                  wordBreak: 'break-word',
+                                }}
+                              >
+                                {titleText}
+                              </div>
+                            )}
+                            {authorText && (
+                              <div style={{ fontSize: 9, color: authorColor, opacity: 0.88, marginTop: 2 }}>
+                                {authorText}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <Text style={{ fontSize: 11, color: s.textSecondary }}>
                         按真实榜单小图尺寸渲染，1 秒内看清书名即合格
@@ -1826,6 +2317,11 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 </Button>
               </Popover>
               <Button size="small" icon={<DownloadOutlined />} disabled={!displayImage} onClick={() => void handleDownload()}>下载</Button>
+              <Tooltip title="按 7 大平台各自规范尺寸（起点/番茄/七猫 600×800、晋江 200×280、飞卢 500×700、17K 188×270、纵横 210×280）与体积上限一键裁切导出">
+                <Button size="small" icon={<DownloadOutlined />} loading={exportingAll} disabled={!displayImage} onClick={() => void handleExportAllPlatforms(true)}>
+                  7平台导出
+                </Button>
+              </Tooltip>
               <Button
                 size="small" type="primary" icon={<CheckOutlined />}
                 disabled={!displayImage || !selectedNovel || savingCover}
@@ -1929,9 +2425,23 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           backgroundSize: '20px 20px',
         }}>
           {generating ? (
-            <div style={{ margin: 'auto', textAlign: 'center' }}>
+            <div style={{ margin: 'auto', textAlign: 'center', width: 280, maxWidth: '90%' }}>
               <Spin size="large" />
-              <div style={{ marginTop: 12, color: s.textSecondary }}>正在生成封面，请稍候…</div>
+              <div style={{ marginTop: 12, color: s.textPrimary, fontWeight: 500 }}>
+                {batchProgress
+                  ? `正在生成第 ${batchProgress.current}/${batchProgress.total} 张候选封面…（已耗时 ${genElapsedSec} 秒）`
+                  : `正在生成封面…（已耗时 ${genElapsedSec} 秒）`}
+              </div>
+              <Progress
+                percent={Math.min(95, Math.round((1 - Math.exp(-genElapsedSec / 35)) * 96))}
+                status="active"
+                showInfo={false}
+                size="small"
+                style={{ marginTop: 10 }}
+              />
+              <div style={{ marginTop: 6, fontSize: 11.5, color: s.textSecondary }}>
+                本地生图约需 20~90 秒，显存不足时将自动降档重试
+              </div>
             </div>
           ) : displayImage ? (
             <div style={{ margin: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, width: '100%' }}>
@@ -2060,6 +2570,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                         filter: titleGlow ? 'drop-shadow(0 0 6px ' + titleColor + ')' : undefined,
                         letterSpacing: '0.08em',
                         lineHeight: 1.3,
+                        writingMode: verticalLayout ? 'vertical-rl' : undefined,
                         whiteSpace: 'normal',
                         wordBreak: 'break-word',
                         fontFamily: '"PingFang SC", "Microsoft YaHei", sans-serif',
@@ -2570,6 +3081,56 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   allowClear
                 />
               </div>
+              <div style={{ marginBottom: 10, display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+                <div style={{ flex: 1 }}>
+                  <Text style={labelStyle}>书名角标 / 标签（可选）</Text>
+                  <Input
+                    size="small"
+                    placeholder="如：热推 / 完结 / 精品"
+                    maxLength={12}
+                    data-testid="cover-label-input"
+                    value={labelText}
+                    onChange={(e) => setLabelText(e.target.value)}
+                    allowClear
+                  />
+                </div>
+                <Tooltip title="晋江/古风常用竖排书名排版">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, paddingBottom: 3 }}>
+                    <Switch size="small" checked={verticalLayout} onChange={setVerticalLayout} />
+                    <Text style={{ fontSize: 11, color: s.textSecondary }}>竖排</Text>
+                  </div>
+                </Tooltip>
+              </div>
+              <div style={{ marginBottom: 10 }}>
+                <Text style={labelStyle}>画面质感叠加</Text>
+                <Segmented
+                  size="small"
+                  block
+                  value={texturePreset}
+                  onChange={(v) => setTexturePreset(v as 'none' | 'paper' | 'grain' | 'bokeh')}
+                  options={[
+                    { label: '无', value: 'none' },
+                    { label: '纸纹', value: 'paper' },
+                    { label: '颗粒', value: 'grain' },
+                    { label: '光斑', value: 'bokeh' },
+                  ]}
+                />
+              </div>
+              {titleZoneCheck && titleZoneCheck.legibility !== 'good' && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    fontSize: 11,
+                    background: s.softBg,
+                    border: `1px solid ${s.panelBorder}`,
+                    color: s.textSecondary,
+                  }}
+                >
+                  {titleZoneCheck.hint}
+                </div>
+              )}
               <div style={{ marginBottom: 10 }}>
                 <Text style={labelStyle}>位置</Text>
                 <div data-testid="cover-title-position">
@@ -2809,29 +3370,122 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             </>
           )}
 
-          {/* 导出面板（T-278）：逐平台尺寸 / 裁切像素 / 缩放倍数 + 避坑说明 */}
+          {/* P2-1：AI 艺术总监（一键规划 4 个差异化视觉方向） */}
+          <div
+            style={{
+              background: s.groupBg,
+              borderRadius: 8,
+              padding: '10px 12px',
+              marginBottom: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <Text strong style={{ fontSize: 11.5, color: s.textPrimary }}>AI 艺术总监（4 方案）</Text>
+              <Button
+                size="small"
+                icon={<RobotOutlined />}
+                loading={directorLoading}
+                data-testid="cover-director-button"
+                onClick={() => void handleRunDirector()}
+              >
+                {concepts.length > 0 ? '重新规划' : '规划 4 个方向'}
+              </Button>
+            </div>
+            {concepts.length === 0 ? (
+              <Text style={{ fontSize: 10.5, color: s.textSecondary, display: 'block', lineHeight: 1.5 }}>
+                根据作品简介自动生成人物 / 场景 / 冲突 / 概念 4 套差异化视觉方案，点选即可填入提示词与负向约束，再点下方生成封面。
+              </Text>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                {concepts.slice(0, 4).map((c) => {
+                  const active = selectedConcept?.concept_id === c.concept_id;
+                  return (
+                    <button
+                      key={c.concept_id}
+                      type="button"
+                      onClick={() => handleApplyConcept(c)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        cursor: 'pointer',
+                        border: active ? `1.5px solid ${s.accent}` : `1px solid ${s.panelBorder}`,
+                        background: active ? 'var(--ds-accent-subtle)' : s.panelBg,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                        <Text strong style={{ fontSize: 11, color: s.textPrimary }} ellipsis>
+                          {c.title}
+                        </Text>
+                        <Tag style={{ margin: 0, fontSize: 9.5 }}>{c.concept_type}</Tag>
+                      </div>
+                      <Text style={{ fontSize: 10, color: s.textSecondary, lineHeight: 1.35 }} ellipsis={{ tooltip: c.visual_story }}>
+                        {c.visual_story}
+                      </Text>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 导出面板（T-278）：逐平台尺寸 / 裁切像素 / 缩放倍数 + 一键按各平台规范导出 */}
           <CoverExportPlanBlock
             plans={exportPlans}
             theme={s}
             verdict={exportOutcome ? { bytesLabel: humanBytes(exportOutcome.bytes), quality: exportOutcome.quality, stillOver: exportOutcome.stillOver } : null}
+            onExportAll={() => void handleExportAllPlatforms(false)}
+            exportingAll={exportingAll}
+            canExport={Boolean(displayImage)}
           />
 
-        {/* 生成按钮 */}
-        <Button
-          type="primary" block icon={<ThunderboltOutlined />} loading={generating}
-          data-testid="cover-generate-button"
-          data-generate-route={generateRoute}
-          onClick={() => void handleGenerate()}
-          style={{ background: s.accent, borderColor: s.accent }}
+        {/* 吸底操作栏：生成封面 + 一键出 4 张候选，首屏常驻可见 */}
+        <div
+          style={{
+            position: 'sticky',
+            bottom: 0,
+            marginTop: 8,
+            paddingTop: 10,
+            paddingBottom: 6,
+            background: s.panelBg,
+            borderTop: `1px solid ${s.panelBorder}`,
+          }}
         >
-          {generating
-            ? COVER_GENERATING
-            : isZeroAiPreset
-              ? '生成零 AI 排版封面'
-              : approach === 'reference' && selectedConcept
-                ? COVER_GENERATE_WITH_CONCEPT(selectedConcept.title)
-                : COVER_GENERATE_BUTTON}
-        </Button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Button
+              type="primary" block icon={<ThunderboltOutlined />} loading={generating && !batchProgress}
+              disabled={generating}
+              data-testid="cover-generate-button"
+              data-generate-route={generateRoute}
+              onClick={() => void handleGenerate()}
+              style={{ flex: 1, background: s.accent, borderColor: s.accent }}
+            >
+              {generating && !batchProgress
+                ? COVER_GENERATING
+                : isZeroAiPreset
+                  ? '生成零 AI 排版封面'
+                  : approach === 'reference' && selectedConcept
+                    ? COVER_GENERATE_WITH_CONCEPT(selectedConcept.title)
+                    : COVER_GENERATE_BUTTON}
+            </Button>
+            {!isZeroAiPreset && (
+              <Tooltip title="按 4 个不同随机种子依次生成 4 张候选封面，便于对比挑选">
+                <Button
+                  icon={<PictureOutlined />}
+                  loading={Boolean(batchProgress)}
+                  disabled={generating}
+                  data-testid="cover-generate-batch4-button"
+                  onClick={() => void handleGenerateBatch4()}
+                >
+                  {batchProgress ? `${batchProgress.current}/${batchProgress.total}` : '出 4 张'}
+                </Button>
+              </Tooltip>
+            )}
+          </div>
+        </div>
         {/* T-451：失败常驻一行（toast 会消失，这一行不会）——哪一步不行 + 下一步做什么 */}
         {genFailure && (
           <div

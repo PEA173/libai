@@ -1251,6 +1251,10 @@ export function aiChatStream(
   (async () => {
     let accumulated = '';
     let accumulatedThinking = '';
+    let stepAccumulatedStart = 0;
+    let stepThinkingStart = 0;
+    let stepTimelineStart = 0;
+    let stepTailTextLen = 0;
     // 消息时间线：按 SSE 事件真实到达顺序归并（穿插渲染的单一数据源）。
     // lastKind 跟踪上一个事件的段类型：工具事件按原位归并后数组末项可能仍是 text，
     // 必须靠它决定 content/thinking 是并段还是新开段。
@@ -1445,6 +1449,24 @@ export function aiChatStream(
               timeline = appendTimelineEvent(timeline, { type: 'content', content: data.content || '' }, lastKind);
               lastKind = kindOfEvent(data.type);
               callbacks.onChunk(accumulated);
+              pushTimeline();
+              resetIdleTimer();
+            } else if (data.type === 'text_retract') {
+              // 同一步内模型重试撤回：回滚本步已渲染的未提交正文/思考分片（含合并进占位段/尾段的文本），防止重复
+              accumulated = accumulated.slice(0, stepAccumulatedStart);
+              accumulatedThinking = accumulatedThinking.slice(0, stepThinkingStart);
+              timeline = timeline.slice(0, stepTimelineStart);
+              if (stepTimelineStart > 0 && timeline.length === stepTimelineStart) {
+                const tail = timeline[timeline.length - 1];
+                if (tail && (tail.kind === 'thinking' || tail.kind === 'text') && tail.text.length > stepTailTextLen) {
+                  timeline = [...timeline.slice(0, -1), { ...tail, text: tail.text.slice(0, stepTailTextLen) }];
+                }
+              }
+              itemSeq = itemSeq.slice(0, stepTimelineStart);
+              itemAt = itemAt.slice(0, stepTimelineStart);
+              lastKind = timeline.length ? timeline[timeline.length - 1].kind : null;
+              callbacks.onChunk(accumulated);
+              callbacks.onThinking?.(accumulatedThinking);
               pushTimeline();
               resetIdleTimer();
             } else if (data.type === 'thinking' || data.type === 'reasoning') {
@@ -1838,6 +1860,13 @@ export function aiChatStream(
               reportEngineReady();
               resetIdleTimer();
             } else if (data.type === 'status') {
+              if (String(data.phase || '') === 'step_start') {
+                stepAccumulatedStart = accumulated.length;
+                stepThinkingStart = accumulatedThinking.length;
+                stepTimelineStart = timeline.length;
+                const tail = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+                stepTailTextLen = tail && (tail.kind === 'thinking' || tail.kind === 'text') ? tail.text.length : 0;
+              }
               // T-360：内核的轮/步生命周期（对话侧不消费；轨迹用它定「轮次 / 步 / token 用量」）
               // T-430：收到轮/步生命周期同样说明引擎已在跑（session 帧缺失时的兜底）
               // T-451：换候选的进度帧（phase=model_retry）也是一条活性 —— 不能算空闲

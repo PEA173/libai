@@ -9,7 +9,8 @@
  * 4. 点击柱状图单日：下方表格仅展示该日期下有模型用量的模型明细（过滤用量为0的模型）
  */
 import { useEffect, useState, memo, useCallback, useMemo, useRef } from 'react';
-import { Popover, Table, Tag, Progress } from 'antd';
+import { Popover, Table, Tag, Progress, Button, Tooltip } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
 import {
   Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip,
   Legend, ResponsiveContainer, ComposedChart,
@@ -475,7 +476,25 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
       <div style={{ flex: 1, overflow: 'auto', padding: '8px 8px 8px 12px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, paddingBottom: 8, borderBottom: '1px solid var(--ds-border-subtle)', flexWrap: 'wrap', gap: 4 }}>
         <span style={{ fontSize: fs(14), fontWeight: 'bold', color: 'var(--ds-text-primary)' }}>⚡ 今日大模型 Token 结算大盘</span>
-        <span style={{ fontSize: fs(12), color: 'var(--ds-text-secondary)', fontFamily: 'monospace' }}>日期 (北京时间)：{beijingTime}</span>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: fs(12), color: 'var(--ds-text-secondary)', fontFamily: 'monospace' }}>日期 (北京时间)：{beijingTime}</span>
+          <Tooltip title="刷新 Token 用量数据">
+            <Button
+              type="text"
+              size="small"
+              icon={<ReloadOutlined spin={loading} />}
+              loading={loading}
+              onClick={(e) => {
+                e.stopPropagation();
+                void fetchUsage();
+              }}
+              aria-label="刷新 Token 用量数据"
+              style={{ fontSize: fs(12), color: 'var(--ds-text-secondary)' }}
+            >
+              刷新
+            </Button>
+          </Tooltip>
+        </div>
       </div>
 
       {/* 近 7 天 Token 消耗概览柱状图 */}

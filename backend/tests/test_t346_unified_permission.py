@@ -220,8 +220,8 @@ def test_c_旧值映射到四档(legacy, expected):
     ("read_only", "read_only"),
     ("confirm", "workspace_write"),
     ("auto", "auto"),
-    ("", "workspace_write"),
-    ("不认识的值", "workspace_write"),
+    ("", "full"),
+    ("不认识的值", "full"),
     ("full", "full"),
 ])
 def test_c_写门禁的归一(legacy, expected):
@@ -263,8 +263,8 @@ def test_c_冲突取更窄且不影响无冲突的宽档():
     ) == "workspace_write"
     assert am.resolve_stored_access_mode({}, "confirm") == "workspace_write"
     assert am.resolve_stored_access_mode({}, "auto") == "auto"
-    # 一点痕迹都没有 ⇒ 工作区内修改（保守默认）
-    assert am.resolve_stored_access_mode({}) == "workspace_write"
+    # 一点痕迹都没有 ⇒ 按产品默认档 full（直接干）
+    assert am.resolve_stored_access_mode({}) == "full"
 
 
 # ------------------------------------------------------------

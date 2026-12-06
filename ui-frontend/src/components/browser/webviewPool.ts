@@ -10,7 +10,7 @@
  * appendChild，guest 进程就重来一次（等同刷新）。所以这里反着来——
  *   · 每个标签的宿主 div 从创建起就常驻在 body 下的一层固定覆盖层（#lizui-webview-layer）；
  *   · 标签页只提供一个「槽位」，把宿主 div 的矩形同步到槽位矩形上；
- *   · 切走 = 宿主 div display:none（guest 照活），切回 = 显示回来（状态原样）。
+ *   · 切走 = 保持 display:block，通过 visibility:hidden + opacity:0 + pointer-events:none + 移出视口隐藏（guest 合成层不断层），切回 = 恢复可见（状态原样）。
  *   · 只有标签被关掉（useEditorTabsStore 里没了这个 key）才真的销毁。
  *
  * 内存上限：同时存活的 webview 最多 MAX_LIVE_WEBVIEWS 个，超出按「最久未用且当前不可见」
@@ -205,7 +205,9 @@ export class BrowserWebviewPool {
     const layer = this.ensureLayer(doc);
     const host = doc.createElement('div');
     host.setAttribute('data-lizui-webview-slot', sessionId);
-    host.style.cssText = 'position:absolute;pointer-events:auto;display:none;';
+    // Electron <webview> 不可用 display:none 隐藏（会销毁/丢失 Chromium guest 合成表面导致切回白屏）；
+    // 始终保持 display:block，隐藏时通过 visibility + opacity + pointerEvents + 移出视口实现保活。
+    host.style.cssText = 'position:absolute;display:block;visibility:hidden;opacity:0;pointer-events:none;transform:translate3d(-200vw,0,0);';
     layer.appendChild(host);
     const entry: PoolEntry = {
       sessionId,
@@ -452,13 +454,22 @@ export class BrowserWebviewPool {
     return entry.controller;
   }
 
-  /** 显示/隐藏：切走只 display:none，webview 照活（保活的核心一步） */
+  /** 统一更新宿主可见性（严禁对 Electron <webview> 使用 display:none，避免切换标签后白屏） */
+  private applyHostVisibility(entry: PoolEntry, show: boolean): void {
+    entry.host.style.display = 'block';
+    entry.host.style.visibility = show ? 'visible' : 'hidden';
+    entry.host.style.opacity = show ? '1' : '0';
+    entry.host.style.pointerEvents = show ? 'auto' : 'none';
+    entry.host.style.transform = show ? 'none' : 'translate3d(-200vw,0,0)';
+  }
+
+  /** 显示/隐藏：保持 display:block + visibility 切换，webview guest 合成层不断层不白屏 */
   setVisible(sessionId: string, visible: boolean): void {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
     entry.visible = visible;
     if (visible) entry.lastUsedAt = Date.now();
-    entry.host.style.display = visible ? 'block' : 'none';
+    this.applyHostVisibility(entry, visible);
   }
 
   /** 把常驻宿主 div 摆到标签页槽位的矩形上（槽位随布局变，这里跟着同步） */
@@ -466,14 +477,14 @@ export class BrowserWebviewPool {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
     if (!frame || frame.width < 1 || frame.height < 1) {
-      entry.host.style.display = 'none';
+      this.applyHostVisibility(entry, false);
       return;
     }
-    if (entry.visible) entry.host.style.display = 'block';
     entry.host.style.left = `${Math.round(frame.left)}px`;
     entry.host.style.top = `${Math.round(frame.top)}px`;
     entry.host.style.width = `${Math.round(frame.width)}px`;
     entry.host.style.height = `${Math.round(frame.height)}px`;
+    if (entry.visible) this.applyHostVisibility(entry, true);
   }
 
   /** 真销毁（标签关闭 / 超过保活上限 / 退出） */

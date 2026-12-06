@@ -106,15 +106,18 @@ def generate_cover_prompt(book: Dict[str, Any]) -> Dict[str, Any]:
     }.get(genre_key, "deep blue and antique gold palette, mystical rim light")
 
     prompt = (
-        f"{genre_label} novel cover art. A {gender} protagonist {('sitting casually' if genre_key != 'scifi' else 'standing')} "
-        f"in the center, wearing {costume}. "
+        f"{genre_label} novel cover art, vertical 3:4 book cover composition. "
+        f"A {gender} protagonist {('sitting casually' if genre_key != 'scifi' else 'standing')} "
+        f"as focal subject centered-lower, wearing {costume}. "
         f"{'; '.join(objects[:4])}. "
         f"Background: {scene}. {palette}. "
+        "clean darkened negative space at top 30% for book title, "
         "god-ray lighting, cinematic composition, dramatic depth of field, hyper-detailed, "
-        "8k, Unreal Engine 5 render style, professional book cover, no text."
+        "8k, Unreal Engine 5 render style, professional book cover, no text, no letters, no watermark."
     )
     negative = (
-        "text, watermark, logo, signature, low quality, blurry, deformed hands, extra fingers, "
+        "text, letters, Chinese characters, book title, watermark, logo, signature, "
+        "subject blocking top title area, low quality, blurry, deformed hands, extra fingers, "
         "bad anatomy, oversaturated, flat lighting, cartoon, anime, duplicate character"
     )
     return {
@@ -187,9 +190,10 @@ async def generate_cover_prompt_async(book: Dict[str, Any]) -> Dict[str, Any]:
         tags = "、".join(str(x) for x in tags)
     default_system = (
         "【小说创作辅助任务：提升小说艺术质量与剧情视觉连贯性】"
-        "You are an AI art director for Chinese web-novel creation, designing cover prompts that reflect the novel's plot coherence and artistic quality. "
+        "You are an AI art director for Chinese web-novel creation, designing vertical 3:4 cover prompts that reflect the novel's plot coherence and artistic quality. "
+        "Always place the focal subject centered-lower and preserve clean darkened negative space at top 30% for book title. "
         "Return strict JSON: {\"prompt\":\"...\",\"negative_prompt\":\"...\"}. "
-        "No markdown fences, no explanation. The image must contain no text/watermark."
+        "No markdown fences, no explanation. The image must contain no text, no letters, and no watermark."
     )
     try:
         from app.core.prompt_registry import get_prompt
@@ -206,7 +210,7 @@ Description: {desc}
 Baseline prompt (improve it, keep the genre and key objects):
 {base['prompt']}
 
-Write a richer cinematic cover prompt (<=180 words) with concrete character action, key objects, background, palette, lighting, camera, quality. Negative prompt <=60 words. Return ONLY JSON: {{"prompt":"...","negative_prompt":"..."}}"""
+Write a richer cinematic vertical 3:4 cover prompt (<=180 words) with concrete character action (focal subject centered-lower), key objects, background, palette, lighting, camera, quality, and clean darkened negative space at top 30% for book title (no text, no letters, no watermark). Negative prompt <=60 words (must ban text, watermark, and subject blocking top title area). Return ONLY JSON: {{"prompt":"...","negative_prompt":"..."}}"""
     try:
         from app.core.llm_helper import call_llm
         model, provider = _llm_model()

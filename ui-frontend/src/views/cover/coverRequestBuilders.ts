@@ -50,6 +50,7 @@ export interface ReferenceRequestInput extends CoverRequestCommon {
   styleSlot: string;
   compSlot: string;
   referenceWeight: number;
+  labelText?: string;
 }
 
 const BANNED_REFERENCE_KEYS = [
@@ -122,6 +123,7 @@ export function buildReferenceRequest(input: ReferenceRequestInput): GenerateV2R
     style_reference_image: compSlot ? (styleSlot || undefined) : undefined,
     title: input.showTitle ? input.titleText.trim() : undefined,
     author: input.showTitle ? input.authorText.trim() : undefined,
+    label: input.showTitle && input.labelText?.trim() ? input.labelText.trim() : undefined,
     seed: input.seed,
   };
   assertAbsent(body, ['prompt'], '用参考图');

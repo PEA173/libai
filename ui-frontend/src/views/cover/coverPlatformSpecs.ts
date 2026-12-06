@@ -46,9 +46,8 @@ export interface CoverPlatformSpec {
 const KB = 1024;
 const MB = 1024 * 1024;
 
-/** 3:4 是主流平台的主构图比例（起点 / 纵横 / 飞卢都落在 3:4 上） */
+/** 3:4 是主流平台的主构图比例（起点 / 番茄 / 七猫 / 纵横落在 3:4；晋江 / 飞卢落在 5:7） */
 const A34: CoverAspect = { label: '3:4', ratio: 3 / 4 };
-const A23: CoverAspect = { label: '2:3', ratio: 2 / 3 };
 const A57: CoverAspect = { label: '5:7', ratio: 5 / 7 };
 
 /**
@@ -70,15 +69,15 @@ export const COVER_PLATFORMS: readonly CoverPlatformSpec[] = [
     id: 'fanqie',
     name: '番茄小说',
     sizes: [
-      { width: 1400, height: 2100 },
       { width: 600, height: 800 },
+      { width: 1400, height: 2100 },
       { width: 1920, height: 1080 },
       { width: 180, height: 240 },
     ],
-    aspect: A23,
+    aspect: A34,
     maxBytes: 5 * MB,
     notes:
-      '首选 1400×2100（2:3），≤5MB、72dpi；也接受 600×800(3:4)、1920×1080(16:9)、180×240。1920×1080 是多封面功能曾经的要求，不是主封面首选。',
+      '首选 600×800（3:4，与榜单展示与后端预设一致），≤5MB、72dpi；也接受 1400×2100(2:3)、1920×1080(16:9)、180×240。',
   },
   {
     id: 'qimao',
@@ -120,10 +119,10 @@ export const COVER_PLATFORMS: readonly CoverPlatformSpec[] = [
   {
     id: 'feilu',
     name: '飞卢小说',
-    sizes: [{ width: 120, height: 160 }],
-    aspect: A34,
+    sizes: [{ width: 500, height: 700 }, { width: 167, height: 235 }],
+    aspect: A57,
     maxBytes: 100 * KB,
-    notes: '120×160（3:4），<100KB；通常要求封面带平台 Logo，导出后别把 Logo 位置压掉。',
+    notes: '500×700（5:7，实测原图约 498×705、缩略图 167×235），<100KB；导出不自带水印，标题与重要元素需避开左上角平台 Logo 区。',
   },
 ];
 

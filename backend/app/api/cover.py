@@ -2,12 +2,12 @@
 封面创作 V2 API — Cover Engine
 架构：novel_info → AI Cover Director → CoverConcept ×4 → StyleAnalysis → Prompt Builder → text2img → pure illustration
 
-V2 硬性原则：
-  1. 所有最终图像生成 MUST 为 text-to-image（不走 img2img/reference）
-  2. 参考图 NEVER 传入生图模型，仅用于 StyleAnalysis 提取
-  3. CoverConcept 的每个字段独立驱动生成，不合并为单一 prompt 字符串
-  4. AI 不生成中文文字，全部由前端 Canvas 叠加
-  5. 生成历史显示概念标题，不显示 prompt
+V2 设计原则：
+  1. 本地 sd-server 始终走 text-to-image（参考图仅用于 StyleAnalysis/CompositionAnalysis 提取）；
+     云端支持图生图的通道在提供参考图且 reference_weight >= 0.5 时可选 img2img，失败自动回退 text2img
+  2. CoverConcept 的每个字段独立驱动生成，不合并为单一 prompt 字符串
+  3. AI 不生成中文文字，全部由前端 Canvas 叠加
+  4. 生成历史持久化概念与参数，支持按作品隔离与参数回填
 
 四种创作模式（对齐批准设计）：
   Mode 1: full_creation     — 全新创作：AI Director → 4 concepts → select → text2img
@@ -251,6 +251,7 @@ class GenerateV2Request(BaseModel):
     style_reference_image: Optional[str] = Field(None, description="风格参考图（与构图参考分开；img2img 时一并传入）")
     title: Optional[str] = Field(None, description="小说书名（生成后叠加到封面）")
     author: Optional[str] = Field(None, description="作者名（生成后叠加到封面）")
+    label: Optional[str] = Field(None, description="书名角标/标签（生成后叠加到封面）")
     seed: Optional[int] = Field(None, ge=0, le=2_147_483_647, description="固定种子（模型支持时）")
 
 
@@ -280,6 +281,10 @@ class GenerateV2Response(BaseModel):
     # 真实来源（只可能是本次实际调用的自家模型，不存在第三方兜底）
     provider: str = ""
     model_id: Optional[str] = None
+    # P1-2：生成后标题安全区轻量亮度/杂乱度检测（辅助前端自动调暗压底或提示重生成）
+    title_zone_check: Optional[dict] = None
+    # 后端自动落库的 cover_records 主键（前端拿到后无需再 POST /records，避免重复记录）
+    record_id: Optional[str] = None
 
 
 # ==================== 通用常量与工具 ====================
@@ -367,6 +372,11 @@ class CoverRecordCreate(BaseModel):
     concept_type: Optional[str] = ""
     concept_title: Optional[str] = ""
     creation_mode: Optional[str] = ""
+    seed: Optional[int] = None
+    style_preset: Optional[str] = ""
+    title_text: Optional[str] = ""
+    author_text: Optional[str] = ""
+    label_text: Optional[str] = ""
 
 
 # ==================== 核心工具函数 ====================
@@ -752,14 +762,55 @@ def _is_agnes_image_model(model: dict) -> bool:
 
 
 def _v2_sends_negative(model: dict) -> bool:
-    """V2 真正会把负向约束发给上游的通道：SD WebUI 与 Agnes。
+    """V2 真正会把负向约束发给上游的通道：SD WebUI、本地 sd-server 与 Agnes。
 
     OpenAI 兼容图片接口没有负向提示词入参 —— 这类通道不许回显 negative_prompt_used，
     否则界面显示"用了负向约束"而实际没发，属于假装。
     """
-    if model.get("provider") == "sdwebui":
+    if model.get("provider") in ("sdwebui", "sd_server"):
         return True
     return _is_agnes_image_model(model)
+
+
+def _check_cover_title_zone_legibility(data: bytes) -> Optional[dict]:
+    """P1-2 轻量标题区可读性检测：分析顶部 6%~36% 标题安全区的平均亮度与杂乱度。"""
+    if not data:
+        return None
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageStat
+
+        with Image.open(BytesIO(data)) as img:
+            gray = img.convert("L")
+            w, h = gray.size
+            if w < 16 or h < 16:
+                return None
+            box = (int(w * 0.08), int(h * 0.06), max(int(w * 0.92), 1), max(int(h * 0.36), 1))
+            crop = gray.crop(box)
+            stat = ImageStat.Stat(crop)
+            mean_luma = float(stat.mean[0]) if stat.mean else 0.0
+            std_luma = float(stat.stddev[0]) if stat.stddev else 0.0
+
+        if mean_luma > 165.0:
+            legibility = "bright"
+            hint = "顶部标题区偏亮，建议加深压暗遮罩或使用深色描边字效"
+        elif std_luma > 68.0:
+            legibility = "busy"
+            hint = "顶部标题区细节较多，建议开启压暗遮罩或换一张构图更简洁的底图"
+        else:
+            legibility = "good"
+            hint = "顶部标题区留白与明暗适中，适合直接叠字排版"
+
+        return {
+            "title_zone_luma": round(mean_luma, 1),
+            "title_zone_std": round(std_luma, 1),
+            "legibility": legibility,
+            "suggest_scrim": bool(mean_luma > 150.0 or std_luma > 62.0),
+            "hint": hint,
+        }
+    except Exception as exc:  # noqa: BLE001 - 辅助检测失败不阻断封面返回
+        logger.debug("[封面质检] 标题区亮度检测跳过: %s", exc)
+        return None
 
 
 def _normalize_cover_image(data: bytes, width: int, height: int) -> bytes:
@@ -1152,7 +1203,7 @@ def _fallback_director_concepts(title: str, genre: str, synopsis: str) -> list[C
             color_palette=list(pal),
             lighting=light_d,
             mood=mood_d,
-            negative_constraints="no text, no watermark, no letters, no logo, no border",
+            negative_constraints="no text, no watermark, no letters, no logo, no border, subject blocking top title area",
             key_elements=[genre_label, primary_obj, scene_desc],
             rationale=rat_zh,
         ))
@@ -2378,7 +2429,11 @@ Generate {req.num_concepts} visually distinct cover concept proposals (return ON
                     color_palette=c.get("color_palette", []),
                     lighting=c.get("lighting", ""),
                     mood=c.get("mood", ""),
-                    negative_constraints=c.get("negative_constraints", ""),
+                    negative_constraints=(
+                        c.get("negative_constraints", "")
+                        if "subject blocking" in str(c.get("negative_constraints", "")).lower()
+                        else f"{str(c.get('negative_constraints', '')).rstrip(', ')}, subject blocking top title area".lstrip(", ")
+                    ),
                     key_elements=c.get("key_elements", []),
                     rationale=c.get("rationale", ""),
                 ))
@@ -2604,13 +2659,11 @@ Output EXACTLY this JSON (no other text):
 @router.post("/generate-v2")
 async def generate_cover_v2(req: GenerateV2Request):
     """
-    V2 封面生成（P0 硬性约束）：
-    - 所有模式最终走 text2img
-    - 绝不接收 reference image
-    - 必须通过 CoverConcept 驱动生成
-    - Prompt Builder 使用 CoverConcept 的每个字段
+    V2 封面生成：
+    - 本地 sd-server 始终走 text2img（参考图仅用于风格/构图分析，不直传底图）
+    - 云端支持图生图的通道在提供参考图且 reference_weight >= 0.5 时可选 img2img，失败自动回退 text2img
+    - 必须通过 CoverConcept 驱动生成，Prompt Builder 使用 CoverConcept 的每个字段
     """
-    # ===== P0 运行时断言：V2 生成绝不允许携带参考图 =====
     logger.info(
         f"[V2 Assert] generate-v2 called: concept_id={req.concept.concept_id}, "
         f"mode={req.creation_mode}, has_style={req.style is not None}, "
@@ -2619,15 +2672,12 @@ async def generate_cover_v2(req: GenerateV2Request):
 
     model = _resolve_model(req.model_id)
 
-    # 1. 构建 prompt（V2 Prompt Builder — 使用 CoverConcept 字段 + 用户自定义补充 + 风格预设）
+    # 1. 构建 prompt（V2 Prompt Builder — 使用 CoverConcept 字段 + 风格预设）
     prompt = _build_v2_prompt(
         req.concept, req.style, req.composition,
         style_preset=req.style_preset, style_strength=req.style_strength,
         reference_weight=req.reference_weight,
     )
-    if getattr(req, 'prompt', None) and req.prompt.strip():
-        # 用户在前端编辑/提供的提示词必须生效，坚决不得丢弃！
-        prompt = f"{req.prompt.strip()}, {prompt}"
     # 中文对照：同一批参数确定性拼接，绝不调 LLM（本地模型一次 60 秒，界面等不起）
     try:
         prompt_zh = _build_v2_prompt_zh(
@@ -2771,7 +2821,8 @@ async def generate_cover_v2(req: GenerateV2Request):
         f"seed={req.seed if seed_applied else '-'}, quality={req.quality if quality_applied else '-'})"
     )
 
-    # 5. 自动写入创作记录（V2 字段：concept_id/concept_type/concept_title/creation_mode）
+    # 5. 自动写入创作记录（V2 字段：concept_id/concept_type/concept_title/creation_mode + 标题/作者/角标）
+    saved_record_id: Optional[str] = None
     try:
         from app.core.database import get_db
         record_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
@@ -2780,17 +2831,22 @@ async def generate_cover_v2(req: GenerateV2Request):
                 """INSERT INTO cover_records
                    (id, novel_id, engine, image_url, prompt, negative_prompt,
                     model_id, model_name, quality, width, height, ratio, created_at,
-                    concept_id, concept_type, concept_title, creation_mode)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    concept_id, concept_type, concept_title, creation_mode, seed, style_preset,
+                    title_text, author_text, label_text)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (record_id, req.novel_id or "", engine_used, image_url,
                  prompt_used, neg_used, model.get("id", ""),
                  model.get("name", ""), req.quality if quality_applied else "", width, height,
                  req.ratio if hasattr(req, "ratio") and req.ratio else f"{width}:{height}",
                  int(time.time() * 1000),
                  req.concept.concept_id or "", req.concept.concept_type or "",
-                 req.concept.title or "", req.creation_mode or ""),
+                 req.concept.title or "", req.creation_mode or "",
+                 req.seed if seed_applied else None,
+                 req.style_preset if style_preset_applied else "",
+                 req.title or "", req.author or "", req.label or ""),
             )
             await db.commit()
+            saved_record_id = record_id
             logger.info(f"[封面V2] 记录已保存: {record_id}")
             break
     except Exception as rec_err:
@@ -2817,18 +2873,16 @@ async def generate_cover_v2(req: GenerateV2Request):
             style_preset_applied=style_preset_applied,
             provider=str(model.get("provider", "") or ""),
             model_id=model.get("id"),
+            title_zone_check=_check_cover_title_zone_legibility(_normalize_cover_image(img_bytes, width, height)),
+            record_id=saved_record_id,
         ).model_dump(),
     }
 
 
 # ==================== V1 兼容端点 ====================
 
-async def _auto_cover_prompt(novel_id: Optional[str]) -> str:
-    """V1 留空提示词时的后端兜底：按作品信息用确定性模板拼一条（与扫榜详情同源）。
-
-    只读作品元数据、不调 LLM —— 点一下生成不该先等一次聊天模型；查不到作品也不
-    假装个性化，仍给通用竖版封面模板（模板里本来就保证有主体与无文字约束）。
-    """
+async def _auto_cover_prompt_with_negative(novel_id: Optional[str]) -> tuple[str, str]:
+    """V1 留空提示词时的后端自动补全：优先走 LLM 增强，超时/异常时确定性回退模板，同时返回负向约束。"""
     book: dict = {}
     if novel_id:
         try:
@@ -2856,9 +2910,22 @@ async def _auto_cover_prompt(novel_id: Optional[str]) -> str:
                 break
         except Exception as exc:  # noqa: BLE001 - 读作品失败不挡生成，退到通用模板
             logger.warning(f"[封面创作] 自动提示词读作品失败，退到通用模板: {exc}")
-    from app.services.cover_prompt_service import generate_cover_prompt
+    from app.services.cover_prompt_service import generate_cover_prompt, generate_cover_prompt_async
 
-    return generate_cover_prompt(book)["prompt"]
+    try:
+        res = await generate_cover_prompt_async(book)
+        if res and (res.get("prompt") or "").strip():
+            return str(res["prompt"]).strip(), str(res.get("negative_prompt") or "").strip()
+    except Exception as exc:  # noqa: BLE001 - LLM 增强超时/异常时确定性回退模板
+        logger.warning(f"[封面创作] 自动提示词 LLM 增强回退模板: {exc}")
+    tpl = generate_cover_prompt(book)
+    return str(tpl.get("prompt") or "").strip(), str(tpl.get("negative_prompt") or "").strip()
+
+
+async def _auto_cover_prompt(novel_id: Optional[str]) -> str:
+    """兼容既有调用：仅返回自动生成的正向提示词。"""
+    prompt, _ = await _auto_cover_prompt_with_negative(novel_id)
+    return prompt
 
 
 @router.post("/generate")
@@ -2870,9 +2937,12 @@ async def generate_cover(req: CoverGenerateRequest):
     # 用户自己写的就是用户自己的话：中文行只如实标注，不做机器翻译
     handwritten_prompt = bool((req.prompt or "").strip())
 
-    # 留空提示词 ⇒ 按作品信息自动生成（用户写了就一个字都不改：下面只并风格预设）
+    # 留空提示词 ⇒ 按作品信息自动生成（并同步补全负向约束，避免丢弃模板 negative）
     if not (req.prompt or "").strip():
-        req.prompt = await _auto_cover_prompt(req.novel_id)
+        auto_p, auto_neg = await _auto_cover_prompt_with_negative(req.novel_id)
+        req.prompt = auto_p
+        if not (req.negative_prompt or "").strip() and auto_neg:
+            req.negative_prompt = auto_neg
         logger.info(f"[封面创作] 提示词留空，已按作品信息自动生成: length={len(req.prompt)}")
 
     # V1 没有 CoverConcept；把风格预设直接并入 prompt/negative，保证控件生效。
@@ -2942,6 +3012,7 @@ async def generate_cover(req: CoverGenerateRequest):
             # 中文对照：手写/自动生成都如实标注，不编假翻译
             "prompt_used_zh": _build_v1_prompt_zh(handwritten_prompt),
             "negative_prompt_used": req.negative_prompt or "",
+            "title_zone_check": _check_cover_title_zone_legibility(_normalize_cover_image(img_bytes, req.width, req.height)),
         },
     }
 
@@ -2983,13 +3054,13 @@ async def generate_cover_prompt(req: CoverPromptRequest):
     tags = ", ".join(novel.get("tags", [])) if isinstance(novel.get("tags"), list) else str(novel.get("tags", ""))
     synopsis = novel.get("synopsis", "") or novel.get("description", "") or ""
 
-    system_prompt = get_prompt("cover_prompt_designer", """你是一位资深的网文爆款封面视觉导演。根据作品信息生成高质量、稳定出图的 AI 绘画提示词。
-必须严格遵守以下结构：
-1. 输出英文提示词，以画质关键词开头（masterpiece, best quality, ultra-detailed, cinematic lighting）；
-2. 按「主体人物/核心意象 + 服装与关键道具细节 + 环境背景与光影氛围 + 3:4 竖版书籍封面构图」展开；
-3. 必须强调顶部 30% 干净留白以方便后期排版书名（clean negative space at top 30% for book title）；
-4. 末尾必须强制包含禁止画面内出现文字的约束（no text, no letters, no title, no typography, no watermark, no signature）。
-只输出最终提示词，不要输出任何中文解释或多余前缀。""")
+    # 唯一事实源见 skills/cover_prompt_designer/SKILL.md；此处仅作技能文件缺失时的兜底
+    system_prompt = get_prompt(
+        "cover_prompt_designer",
+        "Generate an English 3:4 vertical book cover prompt with focal subject centered-lower, "
+        "clean darkened negative space at top 30% for book title, and strictly no text, no letters, no watermark. "
+        "Output only the prompt.",
+    )
 
     user_prompt = f"""作品信息：
 - 标题：{title}
@@ -2999,6 +3070,12 @@ async def generate_cover_prompt(req: CoverPromptRequest):
 
 请生成封面提示词："""
 
+    book_for_fallback = {
+        "title": title,
+        "description": synopsis,
+        "category": genre,
+        "tags": novel.get("tags", []),
+    }
     try:
         from app.core.llm_helper import get_default_model_from_config
         _def_prov, _def_model, _def_key, _def_url = get_default_model_from_config()
@@ -3015,17 +3092,21 @@ async def generate_cover_prompt(req: CoverPromptRequest):
             max_tokens=500,
         )
         prompt = (raw_response or "").strip()
-        if not prompt:
-            raise HTTPException(status_code=500, detail="提示词生成失败：LLM 返回为空")
-        return {
-            "code": 0, "message": "提示词生成成功",
-            "data": {"prompt": prompt, "novel_title": title, "novel_id": req.novel_id},
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"[封面创作] 提示词生成失败: {e}")
-        raise HTTPException(status_code=500, detail=f"提示词生成失败: {str(e)[:200]}")
+        if prompt:
+            return {
+                "code": 0, "message": "提示词生成成功",
+                "data": {"prompt": prompt, "novel_title": title, "novel_id": req.novel_id},
+            }
+        logger.warning("[封面创作] /generate-prompt LLM 返回为空，回退确定性模板")
+    except Exception as e:  # noqa: BLE001 - LLM 不可用时回退确定性模板，避免直接 500
+        logger.warning(f"[封面创作] /generate-prompt LLM 调用失败，回退确定性模板: {e}")
+
+    from app.services.cover_prompt_service import generate_cover_prompt as _tpl_cover_prompt
+    fallback_prompt = _tpl_cover_prompt(book_for_fallback)["prompt"]
+    return {
+        "code": 0, "message": "已使用内置视觉模板生成提示词",
+        "data": {"prompt": fallback_prompt, "novel_title": title, "novel_id": req.novel_id, "fallback": True},
+    }
 
 
 # ==================== 封面创作记录 CRUD ====================
@@ -3064,14 +3145,17 @@ async def create_cover_record(record: CoverRecordCreate):
                     """INSERT INTO cover_records
                        (id, novel_id, engine, image_url, prompt, negative_prompt,
                         model_id, model_name, quality, width, height, ratio, created_at,
-                        concept_id, concept_type, concept_title, creation_mode)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        concept_id, concept_type, concept_title, creation_mode, seed, style_preset,
+                        title_text, author_text, label_text)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (record_id, record.novel_id, record.engine, record.image_url,
                      record.prompt, record.negative_prompt, record.model_id,
                      record.model_name, record.quality, record.width, record.height,
                      record.ratio, int(time.time() * 1000),
                      record.concept_id or "", record.concept_type or "",
-                     record.concept_title or "", record.creation_mode or ""),
+                     record.concept_title or "", record.creation_mode or "",
+                     record.seed, record.style_preset or "",
+                     record.title_text or "", record.author_text or "", record.label_text or ""),
                 )
             except Exception:
                 await db.execute(

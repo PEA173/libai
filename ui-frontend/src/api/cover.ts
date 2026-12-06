@@ -149,6 +149,7 @@ export interface GenerateV2Request {
   style_reference_image?: string;
   title?: string;
   author?: string;
+  label?: string;
   seed?: number;
 }
 
@@ -232,6 +233,15 @@ export interface CoverStylePreset {
   source_count?: number;
 }
 
+/** 标题安全区轻量亮度/杂乱度检测结果 */
+export interface CoverTitleZoneCheck {
+  title_zone_luma: number;
+  title_zone_std: number;
+  legibility: 'good' | 'bright' | 'busy';
+  suggest_scrim: boolean;
+  hint: string;
+}
+
 /** V2 生成响应 */
 export interface GenerateV2Response {
   image_url: string;
@@ -245,6 +255,8 @@ export interface GenerateV2Response {
   created_at: number;
   seed?: number;
   style_preset?: string;
+  title_zone_check?: CoverTitleZoneCheck | null;
+  record_id?: string | null;
 }
 
 // ==================== V2 API 端点 ====================
@@ -306,7 +318,7 @@ export async function generateCoverV2(req: GenerateV2Request): Promise<{
   message: string;
   data: GenerateV2Response;
 }> {
-  const res = await aiClient.post<any>('/cover/generate-v2', req);
+  const res = await aiClient.post<any>('/cover/generate-v2', req, { timeout: 300000 });
   // 同上（T-265）：拦截器已解包，不许再取一层 .data
   const body = res?.data?.data !== undefined ? res.data : res;
   const payload = (body?.data ?? {}) as Partial<GenerateV2Response>;
@@ -324,6 +336,8 @@ export async function generateCoverV2(req: GenerateV2Request): Promise<{
       created_at: payload.created_at ?? 0,
       seed: payload.seed,
       style_preset: payload.style_preset,
+      title_zone_check: payload.title_zone_check ?? null,
+      record_id: payload.record_id ?? null,
     },
   };
 }
@@ -355,6 +369,7 @@ export interface Text2ImageRequest {
   style_reference_image?: string;
   title?: string;
   author?: string;
+  label?: string;
   seed?: number;
 }
 
@@ -385,16 +400,17 @@ export interface CoverGenerateResponse {
     /** 中文对照（T-280）；手写场景后端只回「（你手写的描述，未做翻译）」 */
     prompt_used_zh?: string;
     negative_prompt_used?: string;
+    title_zone_check?: CoverTitleZoneCheck | null;
   };
 }
 
 export async function generateText2Image(req: Text2ImageRequest): Promise<CoverGenerateResponse> {
-  const res = await aiClient.post<any, CoverGenerateResponse>('/cover/generate', { engine: 'text2img', ...req });
+  const res = await aiClient.post<any, CoverGenerateResponse>('/cover/generate', { engine: 'text2img', ...req }, { timeout: 300000 });
   return res;
 }
 
 export async function generateImage2Image(req: Image2ImageRequest): Promise<CoverGenerateResponse> {
-  const res = await aiClient.post<any, CoverGenerateResponse>('/cover/generate', { engine: 'img2img', ...req });
+  const res = await aiClient.post<any, CoverGenerateResponse>('/cover/generate', { engine: 'img2img', ...req }, { timeout: 300000 });
   return res;
 }
 
@@ -436,6 +452,11 @@ export interface CoverRecord {
   concept_type?: string;
   concept_title?: string;
   creation_mode?: string;
+  seed?: number | null;
+  style_preset?: string;
+  title_text?: string;
+  author_text?: string;
+  label_text?: string;
 }
 
 export async function listCoverRecords(novelId?: string): Promise<CoverRecord[]> {
@@ -449,6 +470,8 @@ export async function saveCoverRecord(record: {
   negative_prompt?: string; model_id?: string; model_name?: string;
   quality?: string; width?: number; height?: number; ratio?: string;
   concept_id?: string; concept_type?: string; concept_title?: string; creation_mode?: string;
+  seed?: number | null; style_preset?: string;
+  title_text?: string; author_text?: string; label_text?: string;
 }): Promise<{ id: string } | null> {
   const res = await client.post<any>('/cover/records', record);
   return res?.data ?? null;

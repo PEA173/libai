@@ -12,6 +12,39 @@ import React from 'react';
 import { AssistantHeaderIconButton } from './MemoryCapsule';
 import { getDownloadSettings, saveExportTextFile } from '@/api/downloader';
 
+export interface ExportableToolCall {
+  id?: string;
+  name?: string;
+  tool?: string;
+  arguments?: unknown;
+  args?: unknown;
+  input?: unknown;
+  status?: string;
+  result?: unknown;
+  output?: unknown;
+  summary?: string;
+  error?: string;
+  durationMs?: number;
+  duration_ms?: number;
+}
+
+export interface ExportableStep {
+  id?: string;
+  kind?: string;
+  title?: string;
+  tool?: string;
+  name?: string;
+  arguments?: unknown;
+  input?: unknown;
+  status?: string;
+  result?: unknown;
+  summary?: string;
+  error?: string;
+  durationMs?: number;
+  duration_ms?: number;
+  toolCalls?: readonly ExportableToolCall[];
+}
+
 export interface ExportableMessage {
   id?: string;
   role?: string;
@@ -19,6 +52,11 @@ export interface ExportableMessage {
   /** 预置任务生成的显示文案（有则优先导出它，和气泡上看到的一致） */
   display?: string;
   timestamp?: string | number;
+  thinking?: string;
+  reasoning?: string;
+  toolCalls?: readonly ExportableToolCall[];
+  steps?: readonly ExportableStep[];
+  sources?: ReadonlyArray<{ title?: string; url?: string }>;
 }
 
 export interface ConversationExportOptions {
@@ -52,6 +90,90 @@ function formatTime(timestamp?: string | number): string {
   return timestamp;
 }
 
+function formatExportValue(val: unknown, maxLen = 1500): string {
+  if (val == null || val === '') return '';
+  let text = '';
+  if (typeof val === 'string') {
+    text = val.trim();
+  } else {
+    try {
+      text = JSON.stringify(val, null, 2);
+    } catch {
+      text = String(val);
+    }
+  }
+  if (text.length > maxLen) {
+    return `${text.slice(0, maxLen)}\n...（已截断，共 ${text.length} 字）`;
+  }
+  return text;
+}
+
+function collectExportToolCalls(m: ExportableMessage): ExportableToolCall[] {
+  const out: ExportableToolCall[] = [];
+  const seen = new Set<string>();
+  const pushOne = (tc: ExportableToolCall) => {
+    const name = String(tc.tool || tc.name || '').trim();
+    if (!name) return;
+    const key = tc.id ? `id:${tc.id}` : `${name}:${formatExportValue(tc.arguments ?? tc.args ?? tc.input, 120)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(tc);
+  };
+  if (Array.isArray(m.toolCalls)) {
+    for (const tc of m.toolCalls) {
+      if (tc && typeof tc === 'object') pushOne(tc);
+    }
+  }
+  if (Array.isArray(m.steps)) {
+    for (const st of m.steps) {
+      if (!st || typeof st !== 'object') continue;
+      if (Array.isArray(st.toolCalls)) {
+        for (const tc of st.toolCalls) {
+          if (tc && typeof tc === 'object') pushOne(tc);
+        }
+      }
+      if (st.tool || st.kind === 'tool' || st.kind === 'code') {
+        pushOne({
+          id: st.id,
+          tool: st.tool || st.name || st.title,
+          arguments: st.arguments ?? st.input,
+          status: st.status,
+          result: st.result,
+          summary: st.summary,
+          error: st.error,
+          durationMs: st.durationMs ?? st.duration_ms,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function formatToolCallsMarkdown(calls: readonly ExportableToolCall[]): string {
+  if (!calls.length) return '';
+  const blocks = calls.map((tc, idx) => {
+    const name = String(tc.tool || tc.name || '未知工具').trim();
+    const status = tc.status ? ` · 状态：${tc.status}` : '';
+    const dur = tc.durationMs ?? tc.duration_ms;
+    const durText = typeof dur === 'number' && Number.isFinite(dur) ? ` · 耗时：${Math.round(dur)}ms` : '';
+    const lines: string[] = [`${idx + 1}. **\`${name}\`**${status}${durText}`];
+    const argsStr = formatExportValue(tc.arguments ?? tc.args ?? tc.input, 1200);
+    if (argsStr && argsStr !== '{}') {
+      lines.push(`   - 参数：\n\`\`\`json\n${argsStr}\n\`\`\``);
+    }
+    const errStr = formatExportValue(tc.error, 800);
+    if (errStr) {
+      lines.push(`   - 错误：${errStr}`);
+    }
+    const resStr = formatExportValue(tc.result ?? tc.output ?? tc.summary, 1500);
+    if (resStr) {
+      lines.push(`   - 结果：\n\`\`\`text\n${resStr}\n\`\`\``);
+    }
+    return lines.join('\n');
+  });
+  return `### 工具调用记录（共 ${calls.length} 次）\n\n${blocks.join('\n\n')}`;
+}
+
 export function buildConversationMarkdown(
   messages: readonly ExportableMessage[] | null | undefined,
   options: ConversationExportOptions = {},
@@ -73,7 +195,27 @@ export function buildConversationMarkdown(
       const label = m.role === 'assistant' ? labels.assistant : m.role === 'user' ? labels.user : labels.system;
       const time = formatTime(m.timestamp);
       const text = preferDisplay && m.display ? m.display : (m.content ?? '');
-      return `## ${label}${time ? ` (${time})` : ''}\n\n${text}\n`;
+      const sections: string[] = [`## ${label}${time ? ` (${time})` : ''}`];
+      const thought = String(m.thinking || m.reasoning || '').trim();
+      if (m.role === 'assistant' && thought) {
+        sections.push(`### 思考过程\n\n${thought}`);
+      }
+      const calls = m.role === 'assistant' ? collectExportToolCalls(m) : [];
+      if (calls.length > 0) {
+        sections.push(formatToolCallsMarkdown(calls));
+      }
+      if (text) {
+        sections.push(text);
+      }
+      if (m.role === 'assistant' && Array.isArray(m.sources) && m.sources.length > 0) {
+        const srcLines = m.sources
+          .filter((s: { title?: string; url?: string }) => Boolean(s && (s.url || s.title)))
+          .map((s: { title?: string; url?: string }, i: number) => `${i + 1}. ${s.title ? `[${s.title}](${s.url || ''})` : s.url}`);
+        if (srcLines.length > 0) {
+          sections.push(`### 参考来源\n\n${srcLines.join('\n')}`);
+        }
+      }
+      return `${sections.join('\n\n')}\n`;
     });
 
   const head = subtitleLines.length > 0 ? `${subtitleLines.join('\n')}\n` : '';

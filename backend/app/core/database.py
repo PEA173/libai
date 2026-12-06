@@ -2244,21 +2244,31 @@ async def _init_cover_records_table(db) -> None:
             concept_id TEXT DEFAULT '',
             concept_type TEXT DEFAULT '',
             concept_title TEXT DEFAULT '',
-            creation_mode TEXT DEFAULT ''
+            creation_mode TEXT DEFAULT '',
+            seed INTEGER,
+            style_preset TEXT DEFAULT '',
+            title_text TEXT DEFAULT '',
+            author_text TEXT DEFAULT '',
+            label_text TEXT DEFAULT ''
         )
     """)
     await db.execute("CREATE INDEX IF NOT EXISTS idx_cover_records_novel ON cover_records(novel_id)")
     await db.execute("CREATE INDEX IF NOT EXISTS idx_cover_records_created ON cover_records(created_at DESC)")
 
     # V2 增量迁移：为已有表添加新字段（如果不存在则静默跳过）
-    for col, default in [
-        ("concept_id", "''"),
-        ("concept_type", "''"),
-        ("concept_title", "''"),
-        ("creation_mode", "''"),
+    for col, col_def in [
+        ("concept_id", "TEXT DEFAULT ''"),
+        ("concept_type", "TEXT DEFAULT ''"),
+        ("concept_title", "TEXT DEFAULT ''"),
+        ("creation_mode", "TEXT DEFAULT ''"),
+        ("seed", "INTEGER"),
+        ("style_preset", "TEXT DEFAULT ''"),
+        ("title_text", "TEXT DEFAULT ''"),
+        ("author_text", "TEXT DEFAULT ''"),
+        ("label_text", "TEXT DEFAULT ''"),
     ]:
         try:
-            await db.execute(f"ALTER TABLE cover_records ADD COLUMN {col} TEXT DEFAULT {default}")
+            await db.execute(f"ALTER TABLE cover_records ADD COLUMN {col} {col_def}")
         except Exception as exc:
             logger.debug("[数据库自愈] cover_records.%s 列已存在，跳过: %s", col, exc)  # 列已存在
 

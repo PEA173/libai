@@ -78,8 +78,8 @@ interface RuntimeLogEntry {
 
 const QUICK_PROMPTS = [
   '优化视觉排版与卡片间距，支持暗色与浅色切换按钮',
-  '使用 window.libai.storage 持久保存用户输入的数据，支持重置和导出 JSON',
-  '调用 window.libai.novels.list() 读取书架作品并生成联动面板',
+  '自动保存用户输入的数据，支持一键重置和导出 JSON',
+  '自动读取书架里的作品列表并生成联动展示面板',
   '适配 390px 手机端单列流畅交互，防止文字溢出截断',
 ];
 
@@ -705,7 +705,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
               {detail?.name || 'AI 插件研发工作台'}
             </div>
             <Text type="secondary" style={{ fontSize: 11 }}>
-              离线安全沙盒 · 注入 window.libai 宿主能力桥
+              离线安全沙盒 · 支持读写本地作品与保存数据
             </Text>
           </div>
           <Space size={4}>
@@ -857,7 +857,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
             onChange={(e) => setPrompt(e.target.value)}
             autoSize={{ minRows: 2, maxRows: 4 }}
             maxLength={8000}
-            placeholder="描述你要让 AI 做什么（支持附带 1~2 张参考图；可调用 window.libai.novels/storage/ai）"
+            placeholder="描述你要让 AI 做什么（支持附带 1~2 张参考图，可联动书架作品、本地存档与 AI 能力）"
             onPressEnter={(e) => {
               if (!e.shiftKey) {
                 e.preventDefault();
@@ -1092,7 +1092,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
               {runtimeLogs.length === 0 ? (
                 <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--ds-text-secondary)', fontSize: 12.5 }}>
                   <Tag color="green">运行健康</Tag>
-                  <div style={{ marginTop: 6 }}>当前沙盒预览零 JS 报错，已注入 window.libai 能力桥并开启离线 CSP。</div>
+                  <div style={{ marginTop: 6 }}>当前沙盒预览零运行报错，已启用离线安全隔离保护。</div>
                 </div>
               ) : (
                 runtimeLogs.map((l, idx) => (

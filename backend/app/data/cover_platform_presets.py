@@ -170,7 +170,7 @@ PLATFORM_GROUPS: Dict[str, Dict[str, Any]] = {
             "bottom_pct": 10,
             "left_pct": 6,
             "right_pct": 6,
-            "title_area_desc": "顶部30%或底部28%高对比文字区",
+            "title_area_desc": "底部/居中/右侧竖排高对比文字区（按预设版式匹配）",
         },
     },
     "qimao": {
@@ -198,7 +198,7 @@ PLATFORM_GROUPS: Dict[str, Dict[str, Any]] = {
             "bottom_pct": 10,
             "left_pct": 6,
             "right_pct": 6,
-            "title_area_desc": "顶部或底部深色短剧海报文字带",
+            "title_area_desc": "底部三分之一深色短剧海报文字区（主体居中偏上）",
         },
     },
     "qidian": {
@@ -235,9 +235,9 @@ PLATFORM_GROUPS: Dict[str, Dict[str, Any]] = {
         "short_name": "飞卢",
         "tagline": "二次元高燃与超长标题安全区架构",
         "canvas": {
-            "width": 600,
-            "height": 800,
-            "aspect_ratio": "3:4",
+            "width": 500,
+            "height": 700,
+            "aspect_ratio": "5:7",
             "thumb_width": 167,
             "thumb_height": 235,
             "thumb_label": "飞卢小缩略图压测",
@@ -364,6 +364,64 @@ def _make_preset(
         if not group["allow_ai"]
         else f"推荐字体：{font['name']}（免费可商）· {group['safe_zone']['title_area_desc']}"
     )
+    # P1-1 / P1-4 / P1-5：严格按版式 layout（再叠加平台特例）注入安全留白区、主体重心与负向保护，避免标题落点与留白区相反
+    final_prompt_en = (prompt_en or "").strip()
+    final_negative = (negative or "").strip()
+    if group.get("allow_ai") and final_prompt_en:
+        low_en = final_prompt_en.lower()
+        is_light_doodle = bg_style in ("white_doodle", "macaron_doodle")
+        safe_additions: List[str] = []
+        if layout == "bottom_center":
+            if "bottom" not in low_en or ("negative space" not in low_en and "title zone" not in low_en and "clean space" not in low_en):
+                space_tone = "clean light negative space" if is_light_doodle else "clean darkened negative space"
+                safe_additions.append(f"{space_tone} at bottom 30% for book title")
+            if "center-upper" not in low_en and "upper half" not in low_en:
+                safe_additions.append("focal subject in center-upper area")
+            title_ban = "subject blocking bottom title area"
+        elif layout in ("vertical_right", "vertical_center"):
+            if "right" not in low_en or "negative space" not in low_en:
+                safe_additions.append("clean negative space on right 28% for vertical book title")
+            if "center-left" not in low_en and "left" not in low_en:
+                safe_additions.append("focal subject balanced on center-left")
+            title_ban = "subject blocking right title area"
+        elif platform_id == "feilu":
+            if "negative space" not in low_en and "clean space" not in low_en:
+                safe_additions.append("clean darkened negative space at top 40% for book title")
+            if "center-lower" not in low_en and "centered-lower" not in low_en:
+                safe_additions.append("focal subject in center-lower area")
+            title_ban = "subject blocking top title area"
+        elif platform_id == "yanyan":
+            if "negative space" not in low_en and "clean space" not in low_en:
+                safe_additions.append("clean negative space at top 28% for title")
+            if "center-lower" not in low_en and "centered-lower" not in low_en:
+                safe_additions.append("focal subject in center-lower area")
+            title_ban = "subject blocking top title area"
+        else:
+            if "negative space" not in low_en and "clean space" not in low_en:
+                space_tone = "clean light negative space" if is_light_doodle else "clean darkened negative space"
+                safe_additions.append(f"{space_tone} at top 30% for book title")
+            if "center-lower" not in low_en and "centered-lower" not in low_en and "lower half" not in low_en:
+                safe_additions.append("focal subject in center-lower area")
+            title_ban = "subject blocking top title area"
+
+        if platform_id == "yanyan" and "bottom 22%" not in low_en:
+            safe_additions.append("clean bottom 22% margin")
+
+        if "no text" not in low_en:
+            safe_additions.append("no text, no letters")
+        if "no watermark" not in low_en:
+            safe_additions.append("no watermark")
+        if safe_additions:
+            final_prompt_en = f"{final_prompt_en.rstrip(',. ')}, {', '.join(safe_additions)}"
+
+        low_neg = final_negative.lower()
+        neg_additions: List[str] = []
+        for token in ("text", "letters", "chinese characters", "book title", "watermark", title_ban):
+            if token not in low_neg:
+                neg_additions.append(token)
+        if neg_additions:
+            final_negative = f"{final_negative.rstrip(', ')}, {', '.join(neg_additions)}" if final_negative else ", ".join(neg_additions)
+
     return {
         "id": preset_id,
         "platform_id": platform_id,
@@ -376,10 +434,10 @@ def _make_preset(
         "description": description,
         "usage": usage,
         "asset_mode": asset_mode,
-        "prompt": prompt_en,
+        "prompt": final_prompt_en,
         "prompt_zh": prompt_zh,
         "manual_design_spec": manual_design_spec,
-        "negative": negative,
+        "negative": final_negative,
         "palette": [primary_color, secondary_color, accent_color],
         "background": {
             "style_type": bg_style,
@@ -654,6 +712,66 @@ _ALL_PRESETS_LIST: List[Dict[str, Any]] = [
         sample_title="八零小甜妻：带着*空间发家致富*",
         sample_subtitle="全家团宠，日子越过越红火",
         sample_author="糖醋小排",
+    ),
+    _make_preset(
+        preset_id="fanqie_09",
+        platform_id="fanqie",
+        label="古风玄幻·右侧竖排留白",
+        genres=["玄幻仙侠", "传统玄幻", "古言", "悬疑灵异"],
+        visual="新中式水墨金箔 · 左侧主体 · 右侧竖排大字",
+        description="左侧古风仙侠人物或苍茫剑影，右侧留出 28% 素雅墨晕竖排区；适合番茄国风与古言爆款竖排封面。",
+        asset_mode="ai_bg_plus_typo",
+        prompt_zh="新中式古风仙侠封面底图，3:4竖版，左侧身姿挺拔的白衣剑修与流动金箔山岚，右侧28%大面积干净深墨色留白适合竖排书名，无文字。",
+        prompt_en="Modern Chinese xianxia book cover art, 3:4 vertical, heroic swordsman in flowing white robe on center-left with misty mountains and subtle gold leaf aura, clean negative space on right 28% for vertical book title, no text, no watermark",
+        negative="cluttered right side, neon cyberpunk, text, letters, watermark",
+        bg_style="ink_wash",
+        primary_color="#151B24",
+        secondary_color="#2A3442",
+        accent_color="#E5B95C",
+        layout="vertical_right",
+        font_id="alimama_dongfangdakai",
+        sub_font_id="siyuan_songti",
+        title_color="#F6E8C8",
+        highlight_color="#E5B95C",
+        stroke_color="#0D1219",
+        stroke_width=4,
+        glow_color="#E5B95C",
+        glow_blur=6,
+        title_scale=1.08,
+        decoration="seal_stamp",
+        sample_title="青冥剑主",
+        sample_subtitle="一剑开天门，万古独尊",
+        sample_author="松风听雪",
+    ),
+    _make_preset(
+        preset_id="fanqie_10",
+        platform_id="fanqie",
+        label="脑洞轻喜·白底手绘涂鸦",
+        genres=["都市脑洞", "系统", "日常轻喜", "沙雕搞笑", "种田"],
+        visual="干净白底彩铅涂鸦 · 搞怪Q版道具 · 底部高反差大字",
+        description="番茄热门白底手绘涂鸦流派：留白极干净、辨识度极高，小图列表一眼抓眼球；底部粗体黑红撞色排版。",
+        asset_mode="ai_bg_plus_typo",
+        prompt_zh="番茄热门白底手绘涂鸦风格小说封面底图，3:4竖版，纯净米白纸面底色，中上部可爱搞怪的手绘彩铅小角色与趣味道具涂鸦，底部30%纯净浅色留白，无文字。",
+        prompt_en="Clean off-white paper background hand-drawn colored pencil doodle illustration for lighthearted web novel cover, 3:4 vertical, quirky cute character and playful props in center-upper area, minimalist clean light negative space at bottom 30% for book title, no text, no watermark",
+        negative="dark background, realistic 3d, horror, gloomy shadows, cluttered bottom, text, letters, watermark",
+        bg_style="white_doodle",
+        primary_color="#FAF8F3",
+        secondary_color="#F0ECE1",
+        accent_color="#FF4D4F",
+        layout="bottom_center",
+        font_id="zcool_kuaile",
+        sub_font_id="siyuan_heiti",
+        title_color="#1F1F1F",
+        highlight_color="#E63946",
+        stroke_color="#FFFFFF",
+        stroke_width=4,
+        glow_color="transparent",
+        glow_blur=0,
+        title_scale=1.08,
+        decoration="doodle_shapes",
+        sample_title="糟糕！我的*系统*好像不太正经",
+        sample_subtitle="全网爆笑脑洞日更中",
+        sample_author="开心果仁",
     ),
 
     # ==================== 二、七猫免费小说组（7套） ====================

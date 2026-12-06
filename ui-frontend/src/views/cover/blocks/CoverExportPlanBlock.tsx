@@ -9,7 +9,8 @@
  *    这两条是平台审核与法律风险，不是优化建议。
  */
 import React from 'react';
-import { Typography } from 'antd';
+import { Button, Typography } from 'antd';
+import { DownloadOutlined } from '@ant-design/icons';
 import {
   COVER_EXPORT_DPI_TITLE,
   COVER_EXPORT_FORBIDDEN_TITLE,
@@ -46,9 +47,20 @@ export interface CoverExportPlanBlockProps {
   theme: CoverBlockTheme;
   /** 上次下载的实际结算（有才显示，没有不摆空壳） */
   verdict?: CoverExportVerdict | null;
+  /** P2-4：按每个平台规范尺寸与体积上限一键导出 */
+  onExportAll?: () => void;
+  exportingAll?: boolean;
+  canExport?: boolean;
 }
 
-export const CoverExportPlanBlock: React.FC<CoverExportPlanBlockProps> = ({ plans, theme, verdict }) => {
+export const CoverExportPlanBlock: React.FC<CoverExportPlanBlockProps> = ({
+  plans,
+  theme,
+  verdict,
+  onExportAll,
+  exportingAll,
+  canExport,
+}) => {
   if (plans.length === 0) return null;
 
   return (
@@ -114,6 +126,21 @@ export const CoverExportPlanBlock: React.FC<CoverExportPlanBlockProps> = ({ plan
           );
         })}
       </div>
+
+      {onExportAll && (
+        <Button
+          size="small"
+          block
+          icon={<DownloadOutlined />}
+          loading={Boolean(exportingAll)}
+          disabled={!canExport}
+          data-testid="cover-export-all-platforms-button"
+          onClick={onExportAll}
+          style={{ marginTop: 8 }}
+        >
+          按各平台规范一键导出（{plans.length} 套）
+        </Button>
+      )}
 
       {verdict && (
         <Text

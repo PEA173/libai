@@ -297,7 +297,9 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
       >
         <Space size={6} align="center">
           <DesktopOutlined style={{ color: 'var(--ds-info)', fontSize: 16 }} />
-          <Text strong style={{ fontSize: 14 }}>本地模型（内置）</Text>
+          <Text strong style={{ fontSize: 14 }}>
+            {isOnline && ollamaData?.is_embedded === false ? '本地模型（外部服务）' : '本地模型（内置）'}
+          </Text>
           <Tag color={isOnline ? 'success' : 'default'} style={{ margin: 0, fontSize: 11 }}>
             {isOnline ? '运行中' : '未连接'}
           </Tag>
@@ -365,12 +367,13 @@ export const OllamaStatusPopover: React.FC<OllamaStatusPopoverProps> = ({
                   const isInstalled = installedModels.some(
                     (m) => m === targetName || m === currentModelId || normalizeName(m) === normalizeName(targetName),
                   );
+                  const isExternalLocal = isOnline && ollamaData?.is_embedded === false;
                   if (!ollamaData || isInstalled) {
-                    return '⚡ 正在用内置本地模型加速';
+                    return isExternalLocal ? '⚡ 正在用外部本地模型加速' : '⚡ 正在用内置本地模型加速';
                   }
                   return (
                     <span style={{ color: 'var(--ds-warning)' }}>
-                      ⚠ 未在内置引擎中检测到该本地模型，请先下载或切换其他模型
+                      ⚠ 未在{isExternalLocal ? '外部本地' : '内置'}引擎中检测到该本地模型，请先下载或切换其他模型
                     </span>
                   );
                 })()}

@@ -85,6 +85,15 @@ def _safe_text(v: Any, limit: int = 240) -> str:
     return s[:limit]
 
 
+def _clamp_title_15(title: Any) -> str:
+    """将所有灵感推荐书名严格控制在 15 字以内（去书名号与尾部多余标点）。"""
+    s = _safe_text(title, 60).strip("《》「」『』\"'“”‘’ ")
+    if len(s) <= 15:
+        return s
+    cut = s[:15].rstrip("：:，,、；;—-· ")
+    return cut or s[:15]
+
+
 def _as_list(v: Any, limit: int = 8) -> List[str]:
     if isinstance(v, list):
         return [_safe_text(x, 200) for x in v if _safe_text(x, 200)][:limit]
@@ -187,7 +196,7 @@ _CONCEPT_CARDS = {
         "keywords": ["废土", "手搓", "军火"],
     },
     "错位降临": {
-        "title": "错位降临：别人求生，我在80年代进货",
+        "title": "错位降临：我在80年代进货",
         "hook": "全民被投放求生，只有我落在了物资过剩的年代。",
         "coreSetting": "全民求生游戏把宿主投放到荒野，主角却被错投到 80 年代；他用年代差价囤货，再反向卖回求生区。",
         "protagonist": "在 80 年代街头长大的倒爷，鼻子比狗灵，最会看供需。",
@@ -365,7 +374,7 @@ def _heuristic(books: List[Dict[str, Any]], tag_names: List[str], category: str 
         b = btags[1] if len(btags) > 1 else tags[(i + 1) % len(tags)]
         genre_label = cat_prefix or a
         inspirations.append({
-            "title": title_tpls[i].format(a=genre_label, b=b),
+            "title": _clamp_title_15(title_tpls[i].format(a=genre_label, b=b)),
             "hook": hook_tpls[i].format(n=n or f"{genre_label}热榜样本", b=b),
             "coreSetting": f"围绕「{genre_label}」赛道高频卖点「{a} × {b}」，把核心代价转嫁给对手、收益即时兑现。",
             "protagonist": protagonists[i],
@@ -457,7 +466,7 @@ def _normalize_inspirations(obj: dict, fallback: list) -> list:
     for item in raw:
         if not isinstance(item, dict):
             continue
-        title = _safe_text(item.get("title"), 50)
+        title = _clamp_title_15(item.get("title"))
         if not title or title in seen_titles:
             continue
         # 宁缺毋滥：标题、卖点、主角、金手指至少 3 项成立才算“可写灵感”。
@@ -696,8 +705,8 @@ async def generate_creation_trend(
     latest = data_as_of or datetime.now().strftime("%Y-%m-%d")
     fp = _fingerprint(books)
     # 缓存版本号随契约升级：v10 的旧缓存没有 available/sample_count，不能再拿来当"没问题"
-    # v12：新增 ai_unavailable_reason，v11 的旧缓存没有这个字段，不能当"AI 正常"复用
-    key = f"v12_{latest}_{platform}_{rank_type}_{gender}_{category}_{fp}".replace("/", "_").replace("\\", "_")
+    # v13：静默 AI 解读增强 + 所有灵感推荐书名严格 <=15 字
+    key = f"v13_{latest}_{platform}_{rank_type}_{gender}_{category}_{fp}".replace("/", "_").replace("\\", "_")
     if not force:
         cached = _read_cache(key)
         if cached and "available" in cached:
@@ -724,7 +733,7 @@ async def generate_creation_trend(
         "tags": ["7个题材标签"],
         "sentimentKeywords": ["6个读者情绪词"],
         "inspirations": [{
-            "title": "新书标题，<=22字",
+            "title": "新书标题，严格<=15字",
             "hook": "一句话卖点，<=40字",
             "coreSetting": "世界/核心设定，80-160字",
             "protagonist": "主角身份/性格/处境，60-120字",
@@ -763,7 +772,7 @@ async def generate_creation_trend(
 生成“今日创作风向标”，面向正在决定下一本书写什么的作者。要求：
 1. report.headline 一句话总判断；overview 说明市场主叙事，必须写出“哪两类/三类分流”，不要空泛。
 2. 提炼 6 个 hotWords：必须是 3-6 字的**市场概念**（如“数值贬值/降维养老/手搓工业/阵营搅局/规则侵蚀/错位降临”），不要用“玄幻/穿越/系统”这种题材标签。每个给 reason（为什么现在有效）与 usage（具体怎么写）。
-3. 只给真正达到可写标准的原创灵感，1-5 个即可；宁缺毋滥，不要为了凑数编造。不要直接抄榜单书名；每个含 title/hook/coreSetting/protagonist/conflict/goldenFinger/sellingPoints/keywords；**不要写开局/前三章，不要生成 openingScene**。
+3. 只给真正达到可写标准的原创灵感，1-5 个即可；宁缺毋滥，不要为了凑数编造。不要直接抄榜单书名；**每条灵感的书名 title 必须严格控制在 15 字以内**；每个含 title/hook/coreSetting/protagonist/conflict/goldenFinger/sellingPoints/keywords；**不要写开局/前三章，不要生成 openingScene**。
    - protagonist 必须是具体职业/身份（如“基层法官助理/退役军工工匠/刚转正的实习调查员”），不能只写“底层少年”。
    - goldenFinger 必须有代价或限制，不能无脑无敌。
    - sellingPoints 是 3 条读者爽点，不是标签堆砌。
@@ -788,21 +797,49 @@ async def generate_creation_trend(
             ai_unavailable_reason = "ai_not_configured"
             data = _normalize({}, books, source="heuristic", category=category)
         else:
+            # 静默走当前榜单 AI 解读并直接生成今日创作风向标（不写入 trend_reports 分析记录表）
+            eff_timeout = max(float(_llm_timeout()), 120.0)
             raw = await asyncio.wait_for(
                 call_llm(
                     messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                     model=eff_model,
                     provider=eff_provider,
                     temperature=0.55,
-                    max_tokens=2600,
+                    max_tokens=4096,
                     novel_id="system_market_radar",
                     feature_domain="market_radar",
                     skip_auto_injection=True,
                     use_cache=False,
                 ),
-                timeout=_llm_timeout(),
+                timeout=eff_timeout,
             )
             obj = _extract_json(str(raw or ""))
+            if not obj and str(raw or "").strip():
+                # 首次 AI 解读返回了自然语言分析时，静默补跑一次结构化整理成风向标 JSON（不落 AI 解读历史表）
+                reformat_raw = await asyncio.wait_for(
+                    call_llm(
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": "你是结构化整理助手。请把用户提供的榜单 AI 解读文本严格整理成指定的 JSON 对象，不要输出任何解释或 Markdown 围栏；所有 inspirations[].title 必须严格控制在 15 字以内。",
+                            },
+                            {
+                                "role": "user",
+                                "content": f"【榜单解读原文】\n{str(raw)[:6000]}\n\n【目标 JSON 结构】\n{json.dumps(schema, ensure_ascii=False)}",
+                            },
+                        ],
+                        model=eff_model,
+                        provider=eff_provider,
+                        temperature=0.2,
+                        max_tokens=3600,
+                        novel_id="system_market_radar",
+                        feature_domain="market_radar",
+                        skip_auto_injection=True,
+                        use_cache=False,
+                    ),
+                    timeout=eff_timeout,
+                )
+                obj = _extract_json(str(reformat_raw or ""))
             if obj:
                 data = _normalize(obj, books, source="llm", category=category)
             else:
@@ -810,7 +847,7 @@ async def generate_creation_trend(
                 ai_unavailable_reason = "ai_error"
                 data = _normalize({}, books, source="heuristic", category=category)
     except asyncio.TimeoutError:
-        logger.warning("[CreationTrend] LLM 超时（%ss），回退启发式", _llm_timeout())
+        logger.warning("[CreationTrend] LLM 超时（%ss），回退启发式", max(float(_llm_timeout()), 120.0))
         ai_unavailable_reason = "ai_timeout"
         data = _normalize({}, books, source="heuristic", category=category)
     except Exception as exc:

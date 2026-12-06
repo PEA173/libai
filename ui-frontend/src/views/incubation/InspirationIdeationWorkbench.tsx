@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import {
   Card, Button, Spin, List, Input, Tag, Typography, Empty, Modal,
-  Space, Divider, message, Select, Checkbox, Dropdown, Alert, Slider, Collapse, Steps, Switch, Tooltip, Segmented,
+  Space, Divider, message, Select, Checkbox, Dropdown, Alert, Slider, Collapse, Switch, Tooltip, Segmented,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
@@ -1551,8 +1551,6 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
       source_processing_status: nextStatus,
     });
   }, [project.project_id, project.selected_sources, project.source_processing_status, updateProject]);
-  /** 两步引导：0=写下我的想法，1=AI 帮我扩展（替代原「我的灵感/AI构思」标签页） */
-  const [activeStep, setActiveStep] = useState<0 | 1>(0);
   /** 极速 7 行起点卡开书弹窗（借鉴写域“最小锚点直开第一章”思路） */
   const [starterCardOpen, setStarterCardOpen] = useState(false);
   const [starterSaving, setStarterSaving] = useState(false);
@@ -1656,15 +1654,17 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
             { label: '原创灵感 & AI 扩展', value: 'ideation' },
           ]}
         />
-        <Button
-          size="small"
-          type="primary"
-          ghost
-          icon={<ThunderboltOutlined />}
-          onClick={() => setStarterCardOpen(true)}
-        >
-          7 行起点卡极速开书
-        </Button>
+        {workbenchMode === 'ideation' && (
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            icon={<ThunderboltOutlined />}
+            onClick={() => setStarterCardOpen(true)}
+          >
+            7 行起点卡极速开书
+          </Button>
+        )}
       </div>
 
       {workbenchMode === 'furnace' ? (
@@ -1709,37 +1709,17 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
       ) : (
         <>
           <Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginBottom: 12, lineHeight: 1.7 }}>
-            把你脑子里的想法或 AI 扩展方案攒进<b>素材库</b>，也可以随时切回「百书熔炉工作台」与拆书资产一起熔炼。
+            把你脑子里的想法记下来，或直接用下方 AI 围绕定位发散一批可挑方案，统一沉淀到<b>素材库</b>；也可以随时切回「百书熔炉工作台」与拆书资产一起熔炼。
           </Text>
-          <Steps
-            size="small"
-            current={activeStep}
-            onChange={(c) => setActiveStep(c === 1 ? 1 : 0)}
-            style={{ margin: '4px 0 14px' }}
-            items={[
-              {
-                title: '① 写下我的想法',
-                description: '把你脑子里已有的点子记下来（一句也行）',
-              },
-              {
-                title: '② AI 帮我扩展',
-                description: '还没想清楚？让 AI 围绕定位发散一批可挑的方案',
-              },
-            ]}
-          />
 
-          {activeStep === 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <InspirationTab
               project={project}
               projectId={projectId}
-              onNextStep={() => setActiveStep(1)}
             />
-          ) : (
-            <div>
+            <div style={{ borderTop: '1px solid var(--ds-border-subtle)', paddingTop: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <Button size="small" onClick={() => setActiveStep(0)}>
-                  ← 返回修改想法
-                </Button>
+                <Text strong style={{ fontSize: 13.5 }}>AI 帮我扩展</Text>
                 <Button size="small" type="primary" onClick={handleComplete}>
                   完成本步并继续 →
                 </Button>
@@ -1749,7 +1729,7 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
                 projectId={projectId}
               />
             </div>
-          )}
+          </div>
         </>
       )}
 

@@ -2416,7 +2416,7 @@ export function MessageTimelineBlock({
       {/* T-441：运行中只有一行（本体 RunningStatus.tsx:20-40 同形）——
           呼吸点 + 「正在回复，已用时 N 秒」。没有阶段名、没有剩余时间预报，
           在跑工具时只在后面补一句调用状态（文案由调用方给）。 */}
-      {isStreaming && (
+      {isStreaming && !stalled && (
         <div
           className="ai-breath"
           role="status"

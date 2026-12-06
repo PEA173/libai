@@ -9,7 +9,7 @@
  *      → 超限就按建议质量档转 JPEG 重编码（最多 3 档，每档降 12）
  *      → 仍然超限也只提示，不拦人（用户要的就是能下载下来）
  */
-import { estimateFileSize, type CoverPlatformId } from './coverPlatformSpecs';
+import { estimateFileSize, planExports, type CoverPlatformId } from './coverPlatformSpecs';
 import { dataUrlBytes, planExportEncoding, strictestLimitBytes } from './coverExportGate';
 
 export interface CoverExportCanvas {
@@ -99,6 +99,84 @@ export async function runCoverExport(
   const fileName = request.fileBaseName + (mime === 'image/jpeg' ? '.jpg' : '.png');
   io.save(dataUrl, fileName);
   return { bytes, mime, quality, fileName, notice, stillOver };
+}
+
+export interface MultiPlatformExportItem {
+  readonly platform: CoverPlatformId;
+  readonly width: number;
+  readonly height: number;
+  readonly bytes: number;
+  readonly maxBytes: number;
+  readonly fileName: string;
+  readonly stillOver: boolean;
+}
+
+const PLATFORM_JPEG_LADDER = [0.9, 0.82, 0.74, 0.65, 0.56, 0.46, 0.36, 0.26] as const;
+
+/**
+ * P2-4：按每个平台的尺寸、比例中心裁切与体积上限（5MB / 500KB / 100KB / 40KB）逐一导出。
+ */
+export async function runMultiPlatformCoverExport(
+  request: {
+    imageUrl: string;
+    fileBaseName: string;
+    platforms: readonly CoverPlatformId[];
+    paint?: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
+  },
+  io: CoverExportIo,
+): Promise<MultiPlatformExportItem[]> {
+  if (request.platforms.length === 0) return [];
+  const image = await io.load(request.imageUrl);
+  const plans = planExports({ width: image.width, height: image.height }, request.platforms);
+  const results: MultiPlatformExportItem[] = [];
+
+  for (const plan of plans) {
+    try {
+      const sx = Math.max(0, (image.width - plan.cropWidth) / 2);
+      const sy = Math.max(0, (image.height - plan.cropHeight) / 2);
+      const { ctx, toDataUrl } = io.createCanvas(plan.width, plan.height);
+      ctx.drawImage(
+        image.element,
+        sx,
+        sy,
+        plan.cropWidth,
+        plan.cropHeight,
+        0,
+        0,
+        plan.width,
+        plan.height,
+      );
+      request.paint?.(ctx, plan.width, plan.height);
+
+      let dataUrl = toDataUrl('image/png');
+      let ext = '.png';
+      let bytes = dataUrlBytes(dataUrl);
+      if (bytes > plan.maxBytes) {
+        ext = '.jpg';
+        for (const q of PLATFORM_JPEG_LADDER) {
+          dataUrl = toDataUrl('image/jpeg', q);
+          bytes = dataUrlBytes(dataUrl);
+          if (bytes <= plan.maxBytes) break;
+        }
+      }
+
+      const fileName = `${request.fileBaseName}-${plan.platform}-${plan.width}x${plan.height}${ext}`;
+      io.save(dataUrl, fileName);
+      results.push({
+        platform: plan.platform,
+        width: plan.width,
+        height: plan.height,
+        bytes,
+        maxBytes: plan.maxBytes,
+        fileName,
+        stillOver: bytes > plan.maxBytes,
+      });
+    } catch (err) {
+      console.warn(`[coverExport] 平台 ${plan.platform} 导出失败，已跳过继续其余平台:`, err);
+    }
+  }
+
+  return results;
 }
 
 /** 浏览器里的默认实现（jsdom 下由测试注入桩，不走这里） */

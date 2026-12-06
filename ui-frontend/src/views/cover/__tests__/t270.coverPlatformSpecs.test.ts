@@ -54,9 +54,9 @@ describe('a 七个平台数据完整性', () => {
     const expected: Record<CoverPlatformId, { sizes: [number, number][]; maxBytes: number }> = {
       // 起点：600×800 首选；120×150 是后台旧尺寸，只能排后面
       qidian: { sizes: [[600, 800], [120, 150]], maxBytes: 5 * MB },
-      // 番茄：1400×2100 首选（2:3），另有 600×800 / 1920×1080 / 180×240
+      // 番茄：600×800 首选（3:4，与榜单及后端一致），另有 1400×2100 / 1920×1080 / 180×240
       fanqie: {
-        sizes: [[1400, 2100], [600, 800], [1920, 1080], [180, 240]],
+        sizes: [[600, 800], [1400, 2100], [1920, 1080], [180, 240]],
         maxBytes: 5 * MB,
       },
       // 七猫：600×800 首选（3:4），≤5MB
@@ -65,7 +65,7 @@ describe('a 七个平台数据完整性', () => {
       jinjiang: { sizes: [[200, 280], [500, 700], [280, 200]], maxBytes: 500 * KB },
       '17k': { sizes: [[188, 270]], maxBytes: 40 * KB },
       zongheng: { sizes: [[210, 280]], maxBytes: 100 * KB },
-      feilu: { sizes: [[120, 160]], maxBytes: 100 * KB },
+      feilu: { sizes: [[500, 700], [167, 235]], maxBytes: 100 * KB },
     };
 
     for (const spec of COVER_PLATFORMS) {
@@ -84,17 +84,18 @@ describe('a 七个平台数据完整性', () => {
       expect(first.width / first.height).toBeCloseTo(spec.aspect.ratio, 6);
       expect(spec.aspect.label).toMatch(/^\d+:\d+$/);
     }
-    // 主流平台锁 3:4，晋江 5:7 是唯一例外，番茄 2:3
+    // 主流平台锁 3:4（起点/番茄/七猫/纵横），晋江与飞卢为 5:7
     expect(getPlatform('qidian').aspect.label).toBe('3:4');
+    expect(getPlatform('fanqie').aspect.label).toBe('3:4');
     expect(getPlatform('qimao').aspect.label).toBe('3:4');
     expect(getPlatform('zongheng').aspect.label).toBe('3:4');
-    expect(getPlatform('feilu').aspect.label).toBe('3:4');
-    expect(getPlatform('fanqie').aspect.label).toBe('2:3');
+    expect(getPlatform('feilu').aspect.label).toBe('5:7');
     expect(getPlatform('jinjiang').aspect.label).toBe('5:7');
   });
 
   it('a4 preferredSize 就是 sizes[0]；getPlatform 认 id，getPlatform 拿名字', () => {
-    expect(preferredSize('fanqie')).toEqual({ width: 1400, height: 2100 });
+    expect(preferredSize('fanqie')).toEqual({ width: 600, height: 800 });
+    expect(preferredSize('feilu')).toEqual({ width: 500, height: 700 });
     expect(preferredSize('jinjiang')).toEqual({ width: 200, height: 280 });
     expect(getPlatform('qidian').name).toBe('起点中文网');
   });
@@ -117,10 +118,10 @@ describe('a 七个平台数据完整性', () => {
 });
 
 describe('b pickCanvasSize 取目标里要求最高的尺寸', () => {
-  it('b1 只投番茄 ⇒ 1400×2100', () => {
+  it('b1 只投番茄 ⇒ 600×800', () => {
     const canvas = pickCanvasSize(['fanqie']);
-    expect(canvas.width).toBe(1400);
-    expect(canvas.height).toBe(2100);
+    expect(canvas.width).toBe(600);
+    expect(canvas.height).toBe(800);
     expect(canvas.platform).toBe('fanqie');
     expect(canvas.reason).toContain('番茄');
   });
@@ -132,14 +133,14 @@ describe('b pickCanvasSize 取目标里要求最高的尺寸', () => {
     expect(canvas.reason).toContain('起点中文网');
   });
 
-  it('b3 番茄 + 晋江 ⇒ 仍是 1400×2100，且 reason 点名番茄', () => {
+  it('b3 番茄 + 晋江 ⇒ 仍是 600×800，且 reason 点名番茄', () => {
     const canvas = pickCanvasSize(['fanqie', 'jinjiang']);
-    expect(canvas.width).toBe(1400);
-    expect(canvas.height).toBe(2100);
+    expect(canvas.width).toBe(600);
+    expect(canvas.height).toBe(800);
     expect(canvas.platform).toBe('fanqie');
     expect(canvas.reason).toContain('番茄');
     // 人话：说清为什么，以及其它平台是往下缩
-    expect(canvas.reason).toContain('1400×2100');
+    expect(canvas.reason).toContain('600×800');
     expect(canvas.reason).toContain('晋江文学城');
   });
 
@@ -151,11 +152,11 @@ describe('b pickCanvasSize 取目标里要求最高的尺寸', () => {
     expect(canvas.reason).not.toContain('番茄');
   });
 
-  it('b5 六个平台全投 ⇒ 1400×2100；重复 id 不影响结果', () => {
+  it('b5 七个平台全投 ⇒ 600×800；重复 id 不影响结果', () => {
     const all = pickCanvasSize(COVER_PLATFORMS.map((p) => p.id));
-    expect([all.width, all.height]).toEqual([1400, 2100]);
+    expect([all.width, all.height]).toEqual([600, 800]);
     const dup = pickCanvasSize(['fanqie', 'fanqie', 'qidian']);
-    expect([dup.width, dup.height]).toEqual([1400, 2100]);
+    expect([dup.width, dup.height]).toEqual([600, 800]);
   });
 });
 
@@ -204,8 +205,8 @@ describe('c planExports 每目标一份导出方案', () => {
     }
   });
 
-  it('c4 画布与目标比例一致时不下刀（起点画布 → 起点导出）', () => {
-    const same = planExports({ width: 600, height: 800 }, ['qidian', 'zongheng', 'feilu']);
+  it('c4 画布与目标比例一致时不下刀（起点画布 → 3:4 平台导出）', () => {
+    const same = planExports({ width: 600, height: 800 }, ['qidian', 'zongheng', 'fanqie']);
     for (const plan of same) {
       expect(plan.cropFrom).toContain('无需裁切');
       expect(plan.cropWidth).toBe(600);
@@ -216,7 +217,7 @@ describe('c planExports 每目标一份导出方案', () => {
   });
 
   it('c5 画布选小了会被标成 upscaled（不许假装清晰）', () => {
-    const small = planExports({ width: 600, height: 800 }, ['fanqie']);
+    const small = planExports({ width: 300, height: 400 }, ['fanqie']);
     expect(small[0].scaleFactor).toBeGreaterThan(1);
     expect(small[0].upscaled).toBe(true);
   });
@@ -252,11 +253,11 @@ describe('d 比例不一致：cropFrom 必须说清裁哪条边、裁多少', ()
     expect(b.cropFrom).toContain('上下各裁 117px');
     expect(b.cropFrom).toContain('3:4');
 
-    // 反过来：16:9 画布导番茄首选 2:3 ⇒ 画布偏宽，左右各裁 (1920-720)/2 = 600px
+    // 反过来：16:9 画布导番茄首选 3:4 ⇒ 画布偏宽，左右各裁 (1920-810)/2 = 555px
     const [c] = planExports({ width: 1920, height: 1080 }, ['fanqie']);
     expect(c.cropFrom).toContain('画布偏宽');
-    expect(c.cropFrom).toContain('左右各裁 600px');
-    expect(c.cropWidth).toBe((1080 * 2) / 3);
+    expect(c.cropFrom).toContain('左右各裁 555px');
+    expect(c.cropWidth).toBe((1080 * 3) / 4);
   });
 });
 

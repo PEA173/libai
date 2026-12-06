@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Empty, Input, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
 import { ArrowLeftOutlined, BookOutlined, CheckCircleFilled, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { getRanking, type Book } from '@/services/rankingApi';
+import { getPlatforms, getRanking, type Book, type PlatformInfo } from '@/services/rankingApi';
 import { searchFanqieBooks } from '@/api/fanqieSiteSearch';
 import {
   FUSION_SEARCH_NO_RESULT,
@@ -40,6 +40,14 @@ let _pickerSelectionMemory: { selected: string[]; data: Record<string, PickerBoo
   data: {},
 };
 
+const DEFAULT_PLATFORMS: PlatformInfo[] = [
+  { id: 'fanqie', name: '番茄小说', rankTypes: ['阅读榜', '新书榜'] },
+  { id: 'qidian', name: '起点中文网', rankTypes: ['畅销榜', '月票榜', '推荐榜'] },
+  { id: 'jjwxc', name: '晋江文学城', rankTypes: ['总分榜', '季榜', '新晋作者榜'] },
+  { id: 'qimao', name: '七猫中文网', rankTypes: ['大热榜', '新书榜', '完结榜'] },
+  { id: 'faloo', name: '飞卢小说', rankTypes: ['鲜花榜', '月票榜', '新书榜'] },
+];
+
 const RANK_TABS = [
   { key: 'male-read', label: '男频阅读榜', rankType: '阅读榜', gender: 'male' },
   { key: 'male-new', label: '男频新书榜', rankType: '新书榜', gender: 'male' },
@@ -72,9 +80,12 @@ export default function FusionBookPicker({
   const loadNovels = useNovelStore((s) => s.loadNovels);
   const [step, setStep] = useState<0 | 1>(0);
   const [tab, setTab] = useState<'ranking' | 'mine'>('ranking');
+  const [platforms, setPlatforms] = useState<PlatformInfo[]>(DEFAULT_PLATFORMS);
+  const [platform, setPlatform] = useState<string>('fanqie');
   const [rankTab, setRankTab] = useState<(typeof RANK_TABS)[number]['key']>(
     defaultChannel === 'female' ? 'female-read' : 'male-read'
   );
+  const [otherRankType, setOtherRankType] = useState<string>('');
   const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
   const [books, setBooks] = useState<PickerBook[]>([]);
@@ -95,12 +106,48 @@ export default function FusionBookPicker({
   const searchKeywordRef = useRef('');
 
   const activeRank = RANK_TABS.find((x) => x.key === rankTab) ?? RANK_TABS[0];
+  const activePlatformInfo = useMemo(
+    () => platforms.find((p) => p.id === platform) ?? platforms[0],
+    [platforms, platform],
+  );
+  const activePlatformRankTypes = useMemo(
+    () => (Array.isArray(activePlatformInfo?.rankTypes) && activePlatformInfo.rankTypes.length > 0 ? activePlatformInfo.rankTypes : ['热榜']),
+    [activePlatformInfo],
+  );
+  const effectiveOtherRankType = activePlatformRankTypes.includes(otherRankType)
+    ? otherRankType
+    : activePlatformRankTypes[0];
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void getPlatforms()
+      .then((list) => {
+        if (!alive || !Array.isArray(list) || list.length === 0) return;
+        // 后端 PLATFORMS 含兼容别名（如 faloo/feilu、zhihu_yanyan/yanyue），按展示名去重避免重名按钮
+        const seenNames = new Set<string>();
+        const deduped = list.filter((p) => {
+          const label = String(p?.name || p?.id || '').trim();
+          if (!label || seenNames.has(label)) return false;
+          seenNames.add(label);
+          return true;
+        });
+        if (deduped.length > 0) setPlatforms(deduped);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   const loadRanking = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await getRanking('fanqie', activeRank.rankType, undefined, activeRank.gender, undefined, 200, 0);
+      const res =
+        platform === 'fanqie'
+          ? await getRanking('fanqie', activeRank.rankType, undefined, activeRank.gender, undefined, 200, 0)
+          : await getRanking(platform, effectiveOtherRankType, undefined, undefined, undefined, 200, 0);
       const list: PickerBook[] = (res?.books ?? []).map((b: Book) => ({
         id: b.bookId || b.id,
         title: b.name,
@@ -117,7 +164,7 @@ export default function FusionBookPicker({
     } finally {
       setLoading(false);
     }
-  }, [activeRank.gender, activeRank.rankType]);
+  }, [platform, activeRank.gender, activeRank.rankType, effectiveOtherRankType]);
 
   useEffect(() => {
     _pickerSelectionMemory = { selected, data: selectedData };
@@ -499,9 +546,51 @@ export default function FusionBookPicker({
             {tab === 'ranking' && !searching && (
               <>
                 <Space wrap style={{ marginBottom: 8 }}>
-                  {RANK_TABS.map((x) => (
-                    <Button key={x.key} size="small" type={rankTab === x.key ? 'primary' : 'default'} onClick={() => { setRankTab(x.key); setCategory(''); }}>{x.label}</Button>
+                  {platforms.map((p) => (
+                    <Button
+                      key={p.id}
+                      size="small"
+                      type={platform === p.id ? 'primary' : 'default'}
+                      onClick={() => {
+                        setPlatform(p.id);
+                        setCategory('');
+                        if (p.id !== 'fanqie' && Array.isArray(p.rankTypes) && p.rankTypes.length > 0) {
+                          setOtherRankType(p.rankTypes[0]);
+                        }
+                      }}
+                    >
+                      {p.name}
+                    </Button>
                   ))}
+                </Space>
+                <Space wrap style={{ marginBottom: 8 }}>
+                  {platform === 'fanqie'
+                    ? RANK_TABS.map((x) => (
+                        <Button
+                          key={x.key}
+                          size="small"
+                          type={rankTab === x.key ? 'primary' : 'default'}
+                          onClick={() => {
+                            setRankTab(x.key);
+                            setCategory('');
+                          }}
+                        >
+                          {x.label}
+                        </Button>
+                      ))
+                    : activePlatformRankTypes.map((rt) => (
+                        <Button
+                          key={rt}
+                          size="small"
+                          type={effectiveOtherRankType === rt ? 'primary' : 'default'}
+                          onClick={() => {
+                            setOtherRankType(rt);
+                            setCategory('');
+                          }}
+                        >
+                          {rt}
+                        </Button>
+                      ))}
                 </Space>
                 <Space wrap style={{ marginBottom: 10 }}>
                   <Button size="small" type={!category ? 'primary' : 'default'} onClick={() => setCategory('')}>全部分类</Button>

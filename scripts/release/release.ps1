@@ -114,6 +114,9 @@ if (-not $UploadOnly) {
 
     # 3. 打包后端 PyInstaller 可执行文件
     if (-not $SkipBackend) {
+        Write-Host "[release] 2/4 校验并应用 DSH P-09 实时流式补丁..." -ForegroundColor Cyan
+        & $PythonExe (Join-Path $RepoRoot "scripts\release\patch_dsh_json_stream.py")
+        if ($LASTEXITCODE -ne 0) { throw "DSH P-09 实时流式补丁校验失败 (exit $LASTEXITCODE)" }
         Write-Host "[release] 2/4 打包后端 (PyInstaller libai-backend.exe)..." -ForegroundColor Cyan
         Push-Location (Join-Path $RepoRoot "backend")
         try {

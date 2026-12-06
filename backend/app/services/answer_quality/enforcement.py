@@ -213,8 +213,8 @@ def merge_guard_result(result: EnforcementResult, guard: Optional[Dict[str, Any]
             if msg:
                 bits += f"；{str(msg)[:80]}"
     note = (
-        f"\n\n[质量门禁备注] 本轮文本未通过 ProseForge 事实层守卫"
-        f"（{count} 项检查{bits}），可能包含与设定库不符的陈述，请核对后再采用。"
+        f"\n\n[质量提醒] 本轮文本未通过事实与写作规范检查"
+        f"（{count} 项检查{bits}），可能存在细节或表述偏差，请核对后再采用。"
     )
     return EnforcementResult(
         decision="PARTIAL",

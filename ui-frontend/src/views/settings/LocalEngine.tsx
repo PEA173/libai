@@ -1232,7 +1232,7 @@ export const LocalEngine: React.FC = () => {
                   loading={loadingMoreRecs}
                   onClick={handleNextBatch}
                 >
-                  换一批 ({safeBatch + 1}/{totalBatches})
+                  换一批
                 </Button>
               )}
             </Space>

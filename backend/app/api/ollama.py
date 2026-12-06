@@ -154,6 +154,11 @@ class RegisterRequest(BaseModel):
     model_name: Optional[str] = None
 
 
+class TestModelRequest(BaseModel):
+    model_name: Optional[str] = None
+    gguf_path: Optional[str] = None
+
+
 class ScanRequest(BaseModel):
     models_dir: Optional[str] = None
 
@@ -869,7 +874,7 @@ async def scan_and_register(request: ScanRequest = None):
 
 
 @router.post("/ollama/test")
-async def test_ollama_model(request: RegisterRequest):
+async def test_ollama_model(request: TestModelRequest):
     """测试 Ollama 中的模型是否可用"""
     import time
     from app.core.ollama_manager import get_manager
@@ -877,9 +882,16 @@ async def test_ollama_model(request: RegisterRequest):
     mgr = get_manager()
     await mgr.start_service()
 
-    model_name = request.model_name
-    if not model_name:
+    model_name = (request.model_name or "").strip()
+    if not model_name and request.gguf_path:
         model_name = os.path.splitext(os.path.basename(request.gguf_path))[0]
+    if not model_name:
+        return {
+            "code": 400,
+            "success": False,
+            "message": "请提供需要测试的模型名称",
+            "data": {},
+        }
 
     try:
         start_time = time.perf_counter()
