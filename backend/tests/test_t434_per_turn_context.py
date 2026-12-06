@@ -178,6 +178,10 @@ def test_插件每次调用现读env而不是挂载时定死():
     # 挂载期常量必须已经消失（回归：const NOVEL_ID / const WEB_OFF 会把值冻在进程上）
     assert "const NOVEL_ID = process.env.LZH_NOVEL_ID" not in src
     assert "const WEB_OFF = /^(1|true|yes|on)$/i.test" not in src
+    # SESSION_ID 同属每轮事实：常驻进程跨会话复用，加载期常量会让只读检索
+    # 记进空会话，随后写文件被 read-before-write 误拒。
+    assert "process.env.LZH_SESSION_ID" in src
+    assert "const SESSION_ID = process.env.LZH_SESSION_ID" not in src
 
 
 # ============================================================
@@ -277,7 +281,7 @@ AGNES = {"provider": "agnes", "modelId": "agnes-2.5-flash", "baseUrl": "https://
 AGNES2 = {"provider": "agnes", "modelId": "agnes-3.0-flash", "baseUrl": "https://a/v1"}
 
 
-async def _round(candidates, *, novel_id=None, web_search=None):
+async def _round(candidates, *, novel_id=None, web_search=None, chat_session_id=""):
     timings: dict = {}
     attempts: list = []
     events = []
@@ -296,6 +300,7 @@ async def _round(candidates, *, novel_id=None, web_search=None):
         gate_probe=_Probe(),
         novel_id=novel_id,
         web_search=web_search,
+        chat_session_id=chat_session_id,
     ):
         events.append(evt)
     return events
@@ -360,11 +365,66 @@ def test_同供应商换模型不重建进程(monkeypatch, fake_cmd):
 
 
 def test_turn_context把未绑作品写成删除而不是空串():
-    payload = dsh_bridge._resident_turn_context(novel_id=None, web_search=True, cand=AGNES)
-    assert payload["env"] == {"LZH_NOVEL_ID": None, "LZH_WEB_OFF": None}
-    payload = dsh_bridge._resident_turn_context(novel_id="42", web_search=False, cand=AGNES)
-    assert payload["env"] == {"LZH_NOVEL_ID": "42", "LZH_WEB_OFF": "1"}
+    payload = dsh_bridge._resident_turn_context(
+        novel_id=None, web_search=True, cand=AGNES, chat_session_id="chat-a"
+    )
+    assert payload["env"] == {
+        "LZH_NOVEL_ID": None, "LZH_WEB_OFF": None,
+        "LZH_SESSION_ID": "chat-a", "LZH_AUTHOR_RULES": None,
+    }
+    payload = dsh_bridge._resident_turn_context(
+        novel_id="42", web_search=False, cand=AGNES, chat_session_id="chat-b"
+    )
+    assert payload["env"] == {
+        "LZH_NOVEL_ID": "42", "LZH_WEB_OFF": "1",
+        "LZH_SESSION_ID": "chat-b", "LZH_AUTHOR_RULES": None,
+    }
     assert payload["model"] == {"provider": "agnes", "model": "agnes-2.5-flash"}
+
+
+def test_resident_factory_rebuild_uses_current_turn_session(monkeypatch, fake_cmd):
+    """常驻崩溃重建时，工厂 env 也必须是当前轮 sid，不能冻结成空值或首轮会话。"""
+    cmd, _log_path = fake_cmd
+    captured_env_sids: list[str] = []
+
+    monkeypatch.setattr(dsh_bridge, "_sync_profile_routes", lambda name, cand=None: (True, "test"))
+
+    def _build_env(*args, **kwargs):
+        captured_env_sids.append(str(kwargs.get("session_id") or ""))
+        return {"PYTHONIOENCODING": "utf-8"}, "test"
+
+    monkeypatch.setattr(dsh_bridge, "_build_env", _build_env)
+    monkeypatch.setattr(dsh_bridge, "_resident_kernel", _fake_kernel_for_factory(cmd))
+
+    async def _no_kernel(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(dsh_resident, "kernel_for", _no_kernel)
+
+    async def scenario():
+        # kernel_for 返回 None 时 _resident_stream 会在注册 factory 后直接返回；
+        # 取出刚注册的 factory 并执行，即模拟崩溃后的真实重建路径。
+        events = await _round([AGNES], chat_session_id="chat-current-turn")
+        assert events == []
+        signature = dsh_bridge.resident_signature("lzh-brain-rw", "auto")
+        factory = dsh_resident._FACTORIES[signature]
+        await factory()
+
+    asyncio.run(scenario())
+    assert captured_env_sids == ["chat-current-turn"]
+
+
+def _fake_kernel_for_factory(cmd):
+    async def _fake_kernel(name, env, signature, label=""):
+        return dsh_resident.ResidentKernel(
+            key=signature,
+            cmd=cmd,
+            env=env or {"PYTHONIOENCODING": "utf-8"},
+            cwd=os.getcwd(),
+            label=label or name,
+        )
+
+    return _fake_kernel
 
 
 # ============================================================

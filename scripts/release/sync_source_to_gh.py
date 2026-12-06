@@ -49,6 +49,7 @@ ALLOWED_TOP_FILES = {
 EXCLUDED_DIR_NAMES = {
     ".git",
     "node_modules",
+    "dsh-runtime",
     "venv",
     "venv_win",
     "venv_win.bak_corrupted",

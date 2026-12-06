@@ -16,7 +16,9 @@ import threading
 import time
 import uuid
 import httpx
-from fastapi import APIRouter, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+
+from app.middleware.auth import require_destructive_auth
 from fastapi.responses import JSONResponse, StreamingResponse
 from app.core.prompt_registry import get_prompt
 
@@ -27,7 +29,7 @@ from typing import Optional, List, Any, Dict, Union
 from app.core.llm_helper import (
     ConfigShrinkRefused,
     PROVIDER_BASE_URLS, PROVIDER_DEFAULT_MODELS, DEFAULT_MODEL,
-    load_model_config, save_model_config, get_model_credentials,
+    load_model_config, save_model_config, get_model_credentials, get_active_model_id,
     get_default_model_from_config, call_llm, serialize_pydantic_model,
     OPENAI_COMPATIBLE_PROVIDERS, refresh_credentials,
     _ENV_KEY_MAP, env_key_name, _resolve_model_alias, _is_image_model_name,
@@ -45,6 +47,7 @@ from app.services import vision_engine
 from app.core.narrative_engine import NarrativeEngine, STAGE_SETS
 # T-013c: 入口 → 档位「水源」。开关关闭（默认）时恒返回 None = global，行为逐位不变。
 from app.core.agent_tier import tier_for_entry
+from app.core.session_journal import new_session_id
 
 router = APIRouter(prefix="/ai", tags=["AI功能"])
 
@@ -3429,6 +3432,12 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
             web_search=web_flag,
             author_rules=_author_rules_flag,
             reasoning_effort=reasoning_effort,
+            model_id=(model or None),
+            provider=(provider or None),
+            chat_session_id=(
+                str(request.get("session_id") or request.get("sessionId") or "").strip()
+                or new_session_id("chat")
+            ),
         )
         if not (
             _dsh_result.ok
@@ -3452,6 +3461,11 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 gate=_gate_payload(_dsh_result),
             )
         raw_response = _dsh_result.text.strip()
+        # 若本轮实际由备用候选应答，响应里的 model/provider 必须如实回填，
+        # 不能继续显示用户请求但并未服务的模型（Muse 第三轮 P1）。
+        _fb_meta = getattr(_dsh_result, "model_fallback", None) or {}
+        _actual_provider = str(_fb_meta.get("to_provider") or provider)
+        _actual_model = str(_fb_meta.get("to_model") or model)
         logger.info("[AI Chat] 回复来源=内核 DSH（%.1fs）", _dsh_result.elapsed_s)
 
         # P1-A：非流式入口接入回答质量门禁（enforce，对齐流式）
@@ -3490,7 +3504,7 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 asyncio.create_task(persist_chat_turn(
                     _session_id, user_message, response,
                     novel_id=str(novel_id) if novel_id else None,
-                    model=f"{provider}/{model}",
+                    model=f"{_actual_provider}/{_actual_model}",
                 ))
             except Exception as _persist_err:
                 logger.warning(f"[AI Chat] 会话收编调度失败（旁路）: {_persist_err}")
@@ -3516,8 +3530,8 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
             "message": "success",
             "data": {
                 "response": response,
-                "model": model,
-                "provider": provider,
+                "model": _actual_model,
+                "provider": _actual_provider,
                 # T-215：context.state = ok | compressed | degraded + 人话原因，
                 # 前端据此提示「已自动整理早期对话」或「没能整理，请精简材料」
                 "context": context_payload,
@@ -3540,6 +3554,12 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 "memory_recall": _mem_recall,
                 # 与流式 done.memory_written 同义：本轮是否真的落库（不是"应该写了"）
                 "memory_written": _mem_written,
+                # 仅在实际使用备用候选时出现；未切换不新增字段，保持既有响应契约。
+                **(
+                    {"model_fallback": _dsh_result.model_fallback}
+                    if getattr(_dsh_result, "model_fallback", None)
+                    else {}
+                ),
             }
         }
     except Exception as e:
@@ -3630,6 +3650,12 @@ def issue_tool_confirm_credential(
         "tool_call_id": str(tool_call_id or ""),
         "tool_name": str(tool_name or ""),
         "args_fingerprint": tool_args_fingerprint(arguments),
+        # 删除提案需要在核销后读取候选全集做子集校验；其他工具不保存完整参数。
+        **(
+            {"proposal_ids": list((arguments or {}).get("proposal_ids") or [])}
+            if str(tool_name or "") == "confirm_delete_novels" and isinstance(arguments, dict)
+            else {}
+        ),
         "issued_at": now,
         "expires_at": now + ttl,
         "used": False,
@@ -3652,7 +3678,7 @@ def issue_tool_confirm_credential(
 
 
 def consume_tool_confirm_credential(
-    token: str, *, tool_name: str, arguments: Any,
+    token: str, *, tool_name: str, arguments: Any, verify_arguments: bool = True,
 ) -> "tuple[Optional[Dict[str, Any]], str]":
     """核销凭据：通过 → (record, "")；拒绝 → (None, 拒绝原因)。
 
@@ -3675,11 +3701,39 @@ def consume_tool_confirm_credential(
             return None, "确认凭据已过期，请重新确认"
         if record["tool_name"] != str(tool_name or ""):
             return None, "确认凭据与工具名不一致，已拒绝，请重新确认"
-        if record["args_fingerprint"] != tool_args_fingerprint(arguments):
+        if verify_arguments and record["args_fingerprint"] != tool_args_fingerprint(arguments):
             return None, "参数在确认后被改动，已拒绝，请重新确认"
         record["used"] = True
         record["used_at"] = now
         return dict(record), ""
+
+
+def _issue_delete_proposal(
+    payload: dict, *, session_id: str, session_tier: Optional[str], novel_id: int,
+) -> dict:
+    """给删除确认卡签发服务端提案凭据，绑定候选 ID 集合而非模型自报参数。"""
+    if payload.get("a2ui_type") != "confirm_delete_novels" or payload.get("confirm_token"):
+        return payload
+    novels = payload.get("novels")
+    proposal_ids = [
+        str(item.get("id")) for item in novels
+        if isinstance(item, dict) and item.get("id") is not None
+    ] if isinstance(novels, list) else []
+    if not proposal_ids:
+        return payload
+    token_info = issue_tool_confirm_credential(
+        tool_name="confirm_delete_novels",
+        # 提案凭据使用独立核销规则（允许候选子集），不能按普通工具完整参数指纹。
+        arguments={"proposal_ids": proposal_ids, "selection_mode": "subset"},
+        tool_call_id="delete-proposal",
+        session_id=session_id,
+        novel_id=novel_id,
+        session_tier=session_tier,
+    )
+    enriched = dict(payload)
+    enriched["proposal_ids"] = proposal_ids
+    enriched.update(token_info)
+    return enriched
 
 
 def _issuing_emit(emit, *, session_tier: Optional[str], session_id: str, novel_id: int):
@@ -3697,6 +3751,10 @@ def _issuing_emit(emit, *, session_tier: Optional[str], session_id: str, novel_i
                 session_tier=session_tier,
             ))
             data = payload
+        elif event_type == "a2ui" and isinstance(data, dict):
+            data = _issue_delete_proposal(
+                data, session_id=session_id, session_tier=session_tier, novel_id=novel_id,
+            )
         async for evt in emit(event_type, data):
             yield evt
 
@@ -3738,6 +3796,7 @@ async def agent_tool_execute(request: dict):
         execute_and_audit,
     )
     from app.core.agent_tool_registry import AgentToolRegistry
+    from app.core import ai_write_permission
 
     name = str(request.get("name") or request.get("tool_name") or request.get("tool") or "").strip()
     args = request.get("arguments")
@@ -3758,18 +3817,48 @@ async def agent_tool_execute(request: dict):
         )
         raise HTTPException(status_code=status_code, detail=message)
 
-    # 1. 核销一次性凭据（存在 / 未过期 / 未使用 / 工具名一致 / 参数指纹一致）
+    # 1. 核销一次性凭据。删除提案允许选择候选子集，其余工具必须完整参数一致。
     token = str(request.get("confirm_token") or request.get("confirmToken") or "").strip()
-    record, denial = consume_tool_confirm_credential(token, tool_name=name, arguments=exec_args)
+    if name == "confirm_delete_novels":
+        token = str(request.get("proposal_token") or token).strip()
+        record, denial = consume_tool_confirm_credential(
+            token, tool_name=name, arguments=exec_args, verify_arguments=False,
+        )
+        if record is not None:
+            signed_ids = {
+                str(nid) for nid in record.get("proposal_ids") or []
+                if str(nid).strip()
+            }
+            submitted_ids = {
+                str(nid) for nid in exec_args.get("proposal_ids") or [] if str(nid).strip()
+            }
+            selected_ids = [
+                str(nid) for nid in exec_args.get("novel_ids") or [] if str(nid).strip()
+            ]
+            if submitted_ids != signed_ids:
+                denial = "删除提案清单与确认时不一致，已拒绝执行"
+                record = None
+            elif not selected_ids or any(nid not in signed_ids for nid in selected_ids):
+                denial = "删除选择超出了本次确认的作品清单，已拒绝执行"
+                record = None
+            else:
+                # 以服务端签名的候选全集为准，拒绝前端篡改 proposal_ids。
+                exec_args = {**exec_args, "proposal_ids": sorted(signed_ids)}
+    else:
+        record, denial = consume_tool_confirm_credential(token, tool_name=name, arguments=exec_args)
     if record is None:
         await _deny(403, denial)
 
-    # 2. 白名单（保留纵深）：确认门只对 WRITE/SYSTEM 工具留下可执行凭据
+    # 2. 白名单（保留纵深）：普通确认门只对 WRITE/SYSTEM 开放；删除执行器
+    #    是唯一例外，因为它只接受服务端签发的删除提案，不开放任意 DELETE 工具。
     allowed_write_tools = {
         m["name"] for m in AgentToolRegistry.get_tools_metadata_by_permission("WRITE")
     } | {
         m["name"] for m in AgentToolRegistry.get_tools_metadata_by_permission("SYSTEM")
     }
+    if name == "confirm_delete_novels":
+        # 唯一获准进入对话确认执行链的 DELETE 工具；它还必须持有服务端提案 token。
+        allowed_write_tools.add("confirm_delete_novels")
     if name not in allowed_write_tools:
         await _deny(
             403,
@@ -3791,14 +3880,82 @@ async def agent_tool_execute(request: dict):
     auth = authorize_tool(
         name, ctx, channel=Channel.STREAM,
         registry=AgentToolRegistry, stream_write=allowed_write_tools,
+        arguments=exec_args,
     )
-    if auth.action not in (AuthAction.CONFIRM_SSE, AuthAction.EXECUTE):
-        _auth_msg = ""
-        if isinstance(auth.error, dict):
-            _auth_msg = str(auth.error.get("message") or "")
+    _auth_allows_execution = auth.action in (AuthAction.CONFIRM_SSE, AuthAction.EXECUTE)
+    if not _auth_allows_execution and isinstance(auth.error, dict):
+        _auth_msg = str(auth.error.get("message") or "")
         await _deny(
             403,
             _auth_msg or f"工具 {name} 未通过运行时权限门禁（{auth.reason or auth.action.value}），禁止执行",
+            novel_id=record["novel_id"],
+            permission_level=auth.permission_level,
+        )
+
+    # 3.4 写权限统一裁决（与 /api/agent/authorize 同顺序）：运行时门禁之后、
+    # 扩展能力开启与真实执行之前。只读档等无结构化 error 的 DENY 也先落裁决审计；
+    # T-142 两个领域写工具仍走自己的快照确认通道。
+    if not isinstance(auth.error, dict) and ai_write_permission.is_write_level(auth.permission_level):
+        from app.api.agent import DOMAIN_WRITE_TOOLS
+
+        mode_now = await ai_write_permission.get_mode()
+        keep_t142 = name in DOMAIN_WRITE_TOOLS and mode_now != ai_write_permission.MODE_READ_ONLY
+        if not keep_t142:
+            # 与 /api/agent/authorize 同顺序：full 档的“短路”发生在 decide_write
+            # 内部（免确认直接放行），但写决策审计不能因此缺失。
+            decision = await ai_write_permission.decide_write(
+                tool=name,
+                arguments=exec_args,
+                profile="",
+                session_id=record["session_id"] or session_id,
+                tier=str(record.get("session_tier") or ""),
+            )
+            # 本端点的一次性凭据已经是用户对“工具 + 真实参数”的明确批准。
+            # 若 decide_write 只是因工作区档位生成工单，直接核销这张同源工单，
+            # 不能让用户在同一次点击之后再批一遍；硬拒绝仍不得执行。
+            if (
+                decision.get("allowed") is not True
+                and decision.get("code") == ai_write_permission.CODE_PENDING_APPROVAL
+            ):
+                ticket = ((decision.get("data") or {}).get("ticket") or {})
+                ticket_id = str(ticket.get("ticket_id") or "") if isinstance(ticket, dict) else ""
+                approved, approval_error = ai_write_permission.write_tickets.approve(
+                    ticket_id, by="stream_confirm_credential"
+                )
+                if approved is not None:
+                    decision = await ai_write_permission.decide_write(
+                        tool=name,
+                        arguments=exec_args,
+                        profile="",
+                        session_id=record["session_id"] or session_id,
+                        tier=str(record.get("session_tier") or ""),
+                    )
+                else:
+                    logger.warning(
+                        "[AgentToolExecute] 已确认凭据对应工单核销失败 tool=%s ticket=%s: %s",
+                        name, ticket_id, approval_error,
+                    )
+            if decision.get("allowed") is not True:
+                _decision_message = str(
+                    decision.get("message") or "这一步没有通过检查，未执行"
+                )
+                logger.warning(
+                    "[AgentToolExecute] 写权限裁决拒绝 tool=%s code=%s",
+                    name, decision.get("code"),
+                )
+                await _deny(
+                    403,
+                    _decision_message,
+                    novel_id=record["novel_id"],
+                    permission_level=auth.permission_level,
+                )
+
+    if not _auth_allows_execution:
+        # decide_write 可能在另一档位下给出允许，但不能覆盖运行时门禁已经作出的
+        # 常规 DENY（例如工具不在本轮写白名单）。此时仍必须零执行。
+        await _deny(
+            403,
+            f"工具 {name} 未通过运行时权限门禁（{auth.reason or auth.action.value}），禁止执行",
             novel_id=record["novel_id"],
             permission_level=auth.permission_level,
         )
@@ -4133,8 +4290,14 @@ async def _ai_chat_stream_core(
         session_id=str(request.get("session_id") or request.get("sessionId") or ""),
         scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
     )
-    model = _resolve_model_alias(request.get("model", ""))
+    raw_requested_model = request.get("model", "")
+    model = _resolve_model_alias(raw_requested_model)
     provider = request.get("provider", "")
+    # 默认模型选择与别名转换都会改写 model；原始请求值先保存，供解析日志与
+    # 配置条目精确匹配（请求里的 model 可能是配置 id，而不是真实 modelId）。
+    original_requested_model = raw_requested_model
+    alias_resolved_requested_model = model
+    original_requested_provider = provider
     api_key = request.get("apiKey", "")
     base_url = request.get("baseUrl", "")
     enable_thinking = request.get("enable_thinking", False)
@@ -4152,13 +4315,8 @@ async def _ai_chat_stream_core(
     except (TypeError, ValueError):
         top_p = 0.9
 
-    logger.info(
-        "[AI Stream 入口] model=%r provider=%r baseUrl=%r has_apiKey=%s enable_thinking=%r "
-        "novel_id=%r novelId=%r web_search=%r msgs=%d",
-        model, provider, base_url, bool(api_key), enable_thinking,
-        request.get("novel_id"), request.get("novelId"), request.get("web_search"),
-        len(request.get("messages", [])),
-    )
+    # 入口原始模型只在解析完成后统一打印（见下方 [AI Stream 模型解析]），
+    # 避免配置 id 被误当成真实 modelId 误导排障。
 
     refresh_credentials()
 
@@ -4192,11 +4350,8 @@ async def _ai_chat_stream_core(
                     continue
                 matched = m
                 break
-            if matched is None:
-                for m in config.get("models", []):
-                    if m.get("id") == model or m.get("modelId") == model:
-                        matched = m
-                        break
+            # 显式 provider 下不做跨商兜底：否则命中的 B 供应商 key/baseUrl 会
+            # 覆盖 A 的凭据，而账本仍记录 A。找不到就走该 provider 默认模型。
         if not matched:
             # 前端仅传 provider（如 agnes）而未传 model/apiKey：回退到该 provider 的默认模型
             default_id = config.get("defaultModelId", "")
@@ -4209,7 +4364,11 @@ async def _ai_chat_stream_core(
                     if m.get("provider") == provider:
                         matched = m
                         break
-        if matched:
+        if matched and (
+            not provider
+            or str(matched.get("provider") or "") == str(provider)
+            or str(matched.get("providerId") or "") == str(provider)
+        ):
             m = matched
             if not model:
                 model = m.get("modelId") or m.get("id") or model
@@ -4217,6 +4376,40 @@ async def _ai_chat_stream_core(
                 api_key = m.get("apiKey", "") or ""
             if not base_url:
                 base_url = m.get("baseUrl", "") or ""
+
+    requested_model = original_requested_model
+    requested_provider = original_requested_provider
+    requested_candidates = tuple(dict.fromkeys(
+        str(candidate) for candidate in (requested_model, alias_resolved_requested_model) if candidate
+    ))
+
+    def _requested_provider_matches(m: dict) -> bool:
+        return (
+            not requested_provider
+            or str(m.get("provider") or "") == requested_provider
+            or str(m.get("providerId") or "") == requested_provider
+        )
+
+    model_entries = [m for m in config.get("models", []) if isinstance(m, dict)]
+    # 配置 id 全局唯一：先只按 id 精确匹配，避免同名 modelId 跨供应商时仅凭
+    # providerId/协议名匹配到另一条。只有 id 对不上才退回 modelId + provider。
+    resolved_entry = next((
+        m for m in model_entries
+        if requested_model and m.get("id") == requested_model and _requested_provider_matches(m)
+    ), None)
+    if resolved_entry is None and requested_provider:
+        # 显式 provider 是路由边界：找不到该供应商下的模型就保持原值，
+        # 绝不跨商同名顶替（否则凭据/URL 与账本 provider 会不一致）。
+        resolved_entry = None
+    elif resolved_entry is None:
+        resolved_entry = next((
+            m for m in model_entries
+            if any(m.get("modelId") == candidate for candidate in requested_candidates)
+        ), None)
+    if resolved_entry is not None:
+        # providerId 是供应商标识，provider 才是 DSH/LLM 路由使用的协议名。
+        provider = str(resolved_entry.get("provider") or provider or "").strip()
+        model = str(resolved_entry.get("modelId") or resolved_entry.get("id") or model or "").strip()
 
     actual_key, actual_url, actual_model = get_model_credentials(provider, model)
     if api_key:
@@ -4226,6 +4419,15 @@ async def _ai_chat_stream_core(
     if provider in ("ollama", "local"):
         from app.core.model_worker_pool import ModelWorkerPool
         actual_url = ModelWorkerPool._resolve_ollama_base_url(actual_url)
+
+    # 入口日志与后续路由/推理账本必须使用同一个真实模型 ID。请求里的 model 可能是
+    # 配置条目 id（如 custom-grok-...），不能再原样传给 DSH 或 inference_journal。
+    model = str(actual_model or model or "").strip()
+    logger.info(
+        "[AI Stream 模型解析] provider=%r modelId=%r requestedProvider=%r requestedModel=%r "
+        "baseUrl=%r has_apiKey=%s（入口 / 凭据注入 / 路由同步 / inference_journal 统一口径）",
+        provider, model, requested_provider, requested_model, actual_url, bool(actual_key),
+    )
 
     if not actual_key and provider not in ("ollama", "local-engine", "local", "lmstudio", "llama_server"):
         _key_error_frames = [
@@ -4301,6 +4503,13 @@ async def _ai_chat_stream_core(
 
         async def emit(event_type: str, data: dict):
             logger.debug(f"[AI Stream] Emitting event: {event_type}")
+            if event_type == "a2ui" and isinstance(data, dict):
+                data = _issue_delete_proposal(
+                    data,
+                    session_id=_chat_sid,
+                    session_tier=_stream_confirm_tier(stream_tool_loop),
+                    novel_id=int(novel_id) if str(novel_id or "").isdigit() else 0,
+                )
             yield (None, {'type': event_type, **data})
 
         # ---- T-113 / T-137：引擎选择点（流式主线：全局助手与创作助手统一走 DSH）----
@@ -4895,9 +5104,10 @@ async def _ai_chat_stream_core(
             _err_suggestion = str(
                 (_err_payload or {}).get("suggestion") or dsh_bridge.failure_suggestion(_err_kind)
             )
-            # 决策 1A：可控降级通道——当非 pytest 测试环境（或显式开启 LZH_LLM_FALLBACK_ON_DSH_ERROR=1）
-            # 且本轮尚未吐出任何正文、同时当前模型具备有效凭据时，自动回退到下方 llm_helper 基础流式对话。
+            # 方案 B（附录 A-C）：DSH CLI 缺失或启动失败时安全回落原生循环（AssistantToolLoop），
+            # 触发范围严格限于 DSH 自身启动/进程故障，不兜单轮模型报错（模型报错由任务四熔断/备用处理）。
             from app.core.paths import is_test_environment as _is_test_env
+            from app.core import dsh_resident as _dsh_res
             _fallback_env = (os.environ.get("LZH_LLM_FALLBACK_ON_DSH_ERROR") or "").strip().lower()
             _allow_llm_fallback = (
                 _fallback_env in ("1", "true", "yes")
@@ -4907,24 +5117,34 @@ async def _ai_chat_stream_core(
             _has_valid_model_cred = bool(actual_key) or (
                 provider in ("ollama", "local-engine", "local", "lmstudio", "llama_server")
             )
+            _is_dsh_boot_failure = _err_status in (
+                dsh_bridge.STATUS_SPAWN_ERROR,
+                dsh_bridge.STATUS_CAPABILITY_GAP,
+                dsh_bridge.STATUS_NONZERO_EXIT,
+            ) or (
+                _err_status == dsh_bridge.STATUS_NOT_CONFIGURED
+                and any(k in _err_reason for k in ("CLI", "不存在", "bin.js"))
+            )
             if (
                 _allow_llm_fallback
                 and not _dsh_answer_parts
                 and _has_valid_model_cred
-                and _err_status in (
-                    dsh_bridge.STATUS_SPAWN_ERROR,
-                    dsh_bridge.STATUS_CAPABILITY_GAP,
-                    dsh_bridge.STATUS_NONZERO_EXIT,
-                )
+                and _is_dsh_boot_failure
             ):
+                _dsh_res.record_engine_switch(
+                    "dsh",
+                    "native_fallback",
+                    f"{_err_status}:{_err_kind}",
+                )
                 logger.warning(
-                    "[AI Stream] DSH 内核异常 (status=%s kind=%s)，触发可控降级通道回退 llm_helper 基础对话",
+                    "[AI Stream] DSH 不可用 (status=%s kind=%s)，已显性回落原生循环（受同一套权限与写前检索门禁约束）",
                     _err_status,
                     _err_kind,
                 )
                 async for _evt in emit("status", {
                     "phase": "engine_fallback",
-                    "message": "当前处于基础对话模式（工具调用暂不可用）",
+                    "engine": "native_fallback",
+                    "message": "DSH 不可用，已回落原生循环，工具能力受限",
                     "reason_kind": _err_kind,
                 }):
                     yield _evt
@@ -5012,6 +5232,69 @@ async def _ai_chat_stream_core(
                 yield evt
 
             from app.core.agent_tool_registry import AgentToolRegistry
+            from app.core.agent_runtime import (
+                AuthAction, Channel, RuntimeContext, SessionType, authorize_tool,
+            )
+
+            _fast_ctx = RuntimeContext(
+                session_type=SessionType.CONVERSATIONAL,
+                novel_id=int(novel_id) if str(novel_id or "").isdigit() else 0,
+            )
+            _fast_ctx.session_id = _chat_sid
+            if _is_global_stream or _is_creative_stream:
+                _fast_ctx.tier = _stream_entry_tier
+            _fast_auth = authorize_tool(
+                _fast_route.tool_name,
+                _fast_ctx,
+                channel=Channel.STREAM,
+                registry=AgentToolRegistry,
+                stream_read={
+                    m["name"] for m in AgentToolRegistry.get_tools_metadata_by_permission("READ")
+                },
+                stream_write={
+                    m["name"] for m in AgentToolRegistry.get_tools_metadata_by_permission("WRITE")
+                } | {
+                    m["name"] for m in AgentToolRegistry.get_tools_metadata_by_permission("SYSTEM")
+                } | {"terminal"},
+                proposal_panel_tools={"delete_novel", "cleanup_test_novels"},
+                arguments=_fast_route.arguments,
+            )
+            if _fast_auth.action == AuthAction.DENY:
+                _deny_msg = "当前权限设置不允许执行该操作"
+                if isinstance(_fast_auth.error, dict):
+                    _deny_msg = str(_fast_auth.error.get("message") or _deny_msg)
+                async for evt in emit("tool_result", {
+                    "tool": _fast_route.tool_name,
+                    "status": "error",
+                    "message": _deny_msg,
+                    "result": _deny_msg,
+                }):
+                    yield evt
+                yield (None, {"type": "content", "content": _deny_msg})
+                yield (None, {"type": "done"})
+                return
+            if _fast_auth.action not in (AuthAction.EXECUTE, AuthAction.MOCK):
+                _confirm_args = _fast_route.arguments if isinstance(_fast_route.arguments, dict) else {}
+                _cred = issue_tool_confirm_credential(
+                    tool_name=_fast_route.tool_name,
+                    arguments=_confirm_args,
+                    tool_call_id=f"fast-{_request_id}",
+                    session_id=_chat_sid,
+                    novel_id=int(novel_id) if str(novel_id or "").isdigit() else 0,
+                    session_tier=_stream_confirm_tier(stream_tool_loop),
+                )
+                async for evt in emit("tool_confirm", {
+                    "tool": _fast_route.tool_name,
+                    "tool_call_id": f"fast-{_request_id}",
+                    "arguments": _confirm_args,
+                    "command_preview": _confirm_args.get("command") or "",
+                    **_cred,
+                }):
+                    yield evt
+                yield (None, {"type": "content", "content": "这一步需要你确认后才能执行。"})
+                yield (None, {"type": "done"})
+                return
+
             try:
                 _tr_res = await AgentToolRegistry.execute_tool(
                     _fast_route.tool_name,
@@ -6479,13 +6762,13 @@ async def _ai_chat_stream_core(
                 async for evt in emit("quality_gate", _qg_observe):
                     yield evt
                 # AI 后台静默自动沉淀创作经验（不阻塞回答、无需用户手动点按钮）
-                if req.novel_id:
+                if novel_id:
                     try:
                         from app.services.creative_evolution_service import auto_distill_from_turn
                         asyncio.get_running_loop().run_in_executor(
                             None,
                             lambda: auto_distill_from_turn(
-                                novel_id=req.novel_id,
+                                novel_id=novel_id,
                                 user_message=pure_user_query,
                                 assistant_reply=_full_answer,
                             ),
@@ -7243,14 +7526,20 @@ async def ai_write_stream(request: dict):
         config = load_model_config()
         matched = False
         for m in config.get("models", []):
-            if m.get("id") == model or m.get("modelId") == model:
-                provider = m.get("provider", provider)
-                if not api_key:
-                    api_key = m.get("apiKey", "")
-                if not base_url:
-                    base_url = m.get("baseUrl", "")
-                matched = True
-                break
+            if m.get("id") != model and m.get("modelId") != model:
+                continue
+            # 显式 provider 是路由边界，不允许被其他供应商的同 id/modelId 改写。
+            if (
+                str(m.get("provider") or "") != str(provider)
+                and str(m.get("providerId") or "") != str(provider)
+            ):
+                continue
+            if not api_key:
+                api_key = m.get("apiKey", "")
+            if not base_url:
+                base_url = m.get("baseUrl", "")
+            matched = True
+            break
         # provider 显式指定但模型未命中远程配置：ollama 风格 id 同样还原到本地
         if not matched and model and (model.startswith("ollama-") or ":" in model):
             ollama_name = await _resolve_ollama_model_name(model)
@@ -10122,7 +10411,7 @@ async def get_key_pools():
     return {"code": 0, "data": pools}
 
 
-@router.post("/model-config/key-pools/reset")
+@router.post("/model-config/key-pools/reset", dependencies=[Depends(require_destructive_auth)])
 async def reset_key_pool(request: dict):
     """手动解除指定密钥的冷却/标记（用户点击"重试/解除标记"）"""
     from app.core.key_rotator import get_key_pool_manager

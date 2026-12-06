@@ -8,7 +8,9 @@ Ollama 集成 API 路由
 - /benchmark: 对**已在运行**的引擎实测 tokens/s（不会为测速启动引擎）
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel
 from typing import Dict, Optional
 import os
@@ -1414,7 +1416,7 @@ def _cleanup_ollama_storage(model_name: str, name_variants: list) -> dict:
     return {"deleted_blobs": deleted_blobs, "freed_size": freed_size}
 
 
-@router.post("/ollama/local-models/delete")
+@router.post("/ollama/local-models/delete", dependencies=[Depends(require_destructive_auth)])
 async def delete_local_model(payload: DeleteLocalModelRequest):
     """删除指定本地 GGUF 文件（含 Ollama 注销 + 文件清理 + blob 清理 + 重试）
 
@@ -1559,7 +1561,7 @@ async def delete_local_model(payload: DeleteLocalModelRequest):
     return {"code": 1, "success": False, "message": f"文件被占用，请关闭相关程序后重试: {str(last_err)[:100]}"}
 
 
-@router.post("/ollama/local-models/cleanup")
+@router.post("/ollama/local-models/cleanup", dependencies=[Depends(require_destructive_auth)])
 async def cleanup_local_models():
     """清理未注册的 GGUF 文件和孤立 blobs"""
     from app.core.ollama_manager import get_manager

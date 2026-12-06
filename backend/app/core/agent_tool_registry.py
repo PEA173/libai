@@ -1968,6 +1968,43 @@ def initialize_v10_tools():
             # T-350：删除单部作品（不可逆），此前登记 READ ⇒ 只读档静默执行；改 DELETE。
             permission_level="DELETE",
         )
+        async def _confirm_delete_novels(novel_ids: list[str], proposal_ids: list[str] | None = None):
+            """AI 删除卡的唯一真实执行器。
+
+            proposal_ids 是生成卡片时的候选清单；实际选择必须是它的子集，
+            防止确认请求被篡改后删除清单外作品。授权/工单/一次性凭据由
+            agent_tool_execute 与 decide_write 在调用前完成。
+            """
+            from app.api.novel import _cascade_delete_novels
+
+            requested = [str(nid).strip() for nid in (novel_ids or []) if str(nid).strip()]
+            if not requested:
+                return {"success": False, "error": "请至少选择一部要删除的作品"}
+            allowed = {
+                str(nid).strip() for nid in (proposal_ids or []) if str(nid).strip()
+            }
+            if not allowed:
+                return {"success": False, "error": "删除提案已失效，请重新生成确认卡片"}
+            if any(nid not in allowed for nid in requested):
+                return {"success": False, "error": "选择包含提案之外的作品，已拒绝执行"}
+            data = await _cascade_delete_novels(requested)
+            return {"success": True, "data": data}
+
+        AgentToolRegistry.register_tool(
+            name="confirm_delete_novels",
+            description="执行用户已在 AI 确认卡中勾选并确认的小说物理删除；只能删除提案清单内的作品。",
+            func=_confirm_delete_novels,
+            schema={
+                "type": "object",
+                "properties": {
+                    "novel_ids": {"type": "array", "items": {"type": "string"}},
+                    "proposal_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["novel_ids", "proposal_ids"],
+            },
+            category="narrative",
+            permission_level="DELETE",
+        )
     except Exception as e:
         logger.warning(f"[ToolRegistry] cleanup_test_novels / delete_novel 注册失败: {e}")
 

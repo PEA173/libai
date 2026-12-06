@@ -76,7 +76,9 @@ class Settings(BaseSettings):
                 import logging
                 logging.getLogger(__name__).warning("[Security] 已显式禁用 AUTH_ENABLED 且绑定 %s，局域网设备可直接访问！", effective_host)
 
-        if self.AUTH_ENABLED and not self.AUTH_SECRET_KEY:
+        # 破坏性 REST 删除始终校验设备密钥；默认关闭全局鉴权时也要有稳定密钥，
+        # 否则重启后旧 token 全部失效。密钥文件与全局鉴权共用。
+        if not self.AUTH_SECRET_KEY:
             import secrets
             key_file = Path(__file__).resolve().parents[2] / "data" / ".auth_secret_key"
             try:

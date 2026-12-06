@@ -23,6 +23,8 @@ export interface MessageActionCard {
   novels?: TargetNovelItem[];
   tool?: string;
   arguments?: Record<string, unknown>;
+  proposalToken?: string;
+  proposalIds?: string[];
   status: 'pending' | 'submitting' | 'confirmed' | 'cancelled';
   executedAt?: string;
 }

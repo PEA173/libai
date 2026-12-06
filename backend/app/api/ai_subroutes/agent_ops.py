@@ -1,7 +1,9 @@
 """Agent 运维、记忆、技能、偏好与规划子路由"""
 from pathlib import Path
 from typing import Optional, Union, Dict, Any, List
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel
 
 router = APIRouter()
@@ -78,7 +80,7 @@ async def ai_memory_search(query: str = "", limit: int = 40):
     }
 
 
-@router.post("/memory/clear")
+@router.post("/memory/clear", dependencies=[Depends(require_destructive_auth)])
 async def ai_memory_clear():
     """清空全部情节记忆（作者控制权兜底；前端须经确认门调用）"""
     from app.core.episodic_memory import get_episodic_memory

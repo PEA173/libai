@@ -6,7 +6,7 @@ import { DS_Z } from '@/design-system/tokens/layers';
 import { rankCustomSlashCommands, rankSlashCommands } from '@/utils/commandRanking';
 import { AssistantShell } from './ai/AssistantShell';
 import { buildFailureText, pickFailureReason } from './ai/failureCopy';
-import { memoryApi, skillsApi, agentPlanApi } from '../api/ai';
+import { memoryApi, skillsApi, agentPlanApi, executeAgentTool } from '../api/ai';
 import { methodCardsApi } from '../api/learningMethods';
 import { useSettingsStore, DEFAULT_CUSTOM_SLASH_COMMANDS } from '../stores/useSettingsStore';
 // P1-9：快捷键迁入注册表（Ctrl+K / Ctrl+F / Esc 的键位定义与改键都在 useKeyboardShortcuts）
@@ -930,6 +930,10 @@ const AIAssistant: React.FC = () => {
         const customEvent = e as CustomEvent;
         const novels = (customEvent.detail?.novels as TargetNovelItem[]) || [];
         const message = customEvent.detail?.message || '';
+        const proposalToken = String(customEvent.detail?.proposalToken || '');
+        const proposalIds = Array.isArray(customEvent.detail?.proposalIds)
+          ? customEvent.detail.proposalIds.map(String)
+          : novels.map((n) => String(n.id));
         if (!Array.isArray(novels) || novels.length === 0) return;
 
         const newCard: MessageActionCard = {
@@ -941,6 +945,8 @@ const AIAssistant: React.FC = () => {
           description:
             '此操作将永久级联删除作品正文、目录与关联设定，物理数据库记录将彻底抹除，不可撤销。',
           novels,
+          proposalToken,
+          proposalIds,
           status: 'pending',
         };
 
@@ -1058,8 +1064,21 @@ const AIAssistant: React.FC = () => {
         }
 
         try {
-          // 3. 调用后端物理级联删除接口
-          await client.post('/novel/batch-delete', { novel_ids: targetIds });
+          // 3. 经一次性确认凭据 + 统一写裁决执行；提案清单参与签名，不能追加外部 ID。
+          const proposalIds = card.proposalIds?.length
+            ? card.proposalIds
+            : ((card.novels || []) as TargetNovelItem[]).map((n) => String(n.id));
+          if (!card.proposalToken) {
+            throw new Error('确认已失效，请重新生成删除卡片');
+          }
+          const deleteRes: any = await executeAgentTool(
+            'confirm_delete_novels',
+            { novel_ids: targetIds, proposal_ids: proposalIds },
+            card.proposalToken,
+          );
+          if (deleteRes?.success === false) {
+            throw new Error(deleteRes.error || deleteRes.message || '删除失败，请稍后重试');
+          }
 
           // 4. 原地变更卡片状态为已确认
           const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });

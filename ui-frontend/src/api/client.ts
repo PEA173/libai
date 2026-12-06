@@ -33,8 +33,38 @@ export const aiClient: AxiosInstance = axios.create({
   },
 });
 
-// 请求拦截器
-const requestInterceptor = (config: InternalAxiosRequestConfig) => {
+let localDeviceTokenPromise: Promise<string> | null = null;
+
+/** 本机前端自动领取设备密钥；并发删除/首请求共用同一次引导。 */
+async function ensureLocalDeviceToken(): Promise<string> {
+  if (localDeviceTokenPromise) return localDeviceTokenPromise;
+  localDeviceTokenPromise = (async () => {
+    try {
+      const resp = await axios.get('/api/auth/local-bootstrap', { timeout: 3000 });
+      const token = String(resp?.data?.token || '').trim();
+      if (token) localStorage.setItem('token', token);
+      return token;
+    } catch (err) {
+      console.warn('[API] 本机设备密钥引导失败:', err);
+      return '';
+    } finally {
+      localDeviceTokenPromise = null;
+    }
+  })();
+  return localDeviceTokenPromise;
+}
+
+/** 破坏性请求（所有 DELETE 与清空/批量删除类 POST）需携带设备密钥。 */
+function isDestructiveRequest(config: InternalAxiosRequestConfig): boolean {
+  const method = String(config.method || 'get').toLowerCase();
+  const url = String(config.url || '');
+  if (method === 'delete') return true;
+  if (method !== 'post') return false;
+  return /(?:batch-delete|audit-clear|audit\/clear|memory\/clear|data\/clear|gene-blocks\/clear|preferences\/settings\/reset|key-pools\/reset|local-models\/(?:delete|cleanup)|import\/delete-document|import-file|cleanup-failed|\/remove\/)(?:\?|$)/.test(url);
+}
+
+// 请求拦截器（async：删除请求首次发出前可能需要先取本机设备密钥）
+const requestInterceptor = async (config: InternalAxiosRequestConfig) => {
   // 支持局域网客户端通过 URL 参数/hash ?authToken=... 一次写入后自动清除
   try {
     const params = new URLSearchParams(window.location.search);
@@ -48,7 +78,10 @@ const requestInterceptor = (config: InternalAxiosRequestConfig) => {
   } catch (err) {
     console.warn('[API] 解析 URL 鉴权参数失败:', err);
   }
-  const token = localStorage.getItem('token');
+  let token = localStorage.getItem('token');
+  if (!token && isDestructiveRequest(config) && !isRemoteAccess()) {
+    token = await ensureLocalDeviceToken();
+  }
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }

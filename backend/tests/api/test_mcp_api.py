@@ -6,6 +6,10 @@ import pytest
 from httpx import AsyncClient, ASGITransport
 from app.main import app
 from app.core.mcp_storage import get_mcp_config_path
+from app.core.pipeline_config import settings as _auth_settings
+
+# 删除类操作必须携带设备密钥（即使全局 AUTH_ENABLED=False）。
+_DELETE_HEADERS = {"Authorization": f"Bearer {_auth_settings.AUTH_SECRET_KEY}"}
 
 
 @pytest.mark.asyncio
@@ -56,7 +60,7 @@ async def test_mcp_servers_lifecycle(tmp_path, monkeypatch):
         assert "tools" in res_tools.json()["data"]
 
         # 5. 删除服务器
-        res_del = await ac.delete("/api/mcp/servers/test_echo_server")
+        res_del = await ac.delete("/api/mcp/servers/test_echo_server", headers=_DELETE_HEADERS)
         assert res_del.status_code == 200
 
         # 6. 验证已被移除

@@ -128,17 +128,15 @@ async def test_全局助手非流式入口的三态落成spawn_env(
 
     real_run_dsh_task = dsh_bridge.run_dsh_task
 
-    async def _passthrough(prompt, *, tier=None, timeout_s=110.0, profile=None,
-                           model_fallback=True, novel_id=None, web_search=None):
+    async def _passthrough(prompt, **kwargs):
         # 把 ai.py 交下来的 kwargs 原样转给真桥：这一行是"实测下来的现场"，不是复述。
-        captured["web_search"] = web_search
-        captured["tier"] = tier
+        captured.update(kwargs)
         return await real_run_dsh_task(
             prompt,
             profile="lzh-brain",
             gate_profile="lzh-assistant",
             timeout_s=5.0,
-            web_search=web_search,
+            web_search=kwargs.get("web_search"),
         )
 
     monkeypatch.setattr(dsh_bridge, "run_assistant_task", _passthrough)
@@ -148,7 +146,10 @@ async def test_全局助手非流式入口的三态落成spawn_env(
 
     monkeypatch.setattr(ai_mod, "_ddg_search", _no_web)
 
-    request = {"messages": [{"role": "user", "content": "你好"}]}
+    request = {
+        "messages": [{"role": "user", "content": "请分析这段剧情结构并给出修改建议"}],
+        "session_id": "chat-web-off-nonstream",
+    }
     if flag is not None:
         request["web_search"] = flag
     await ai_mod._ai_chat_core(request)
@@ -157,6 +158,7 @@ async def test_全局助手非流式入口的三态落成spawn_env(
     assert captured["web_search"] is flag, (
         f"请求体 web_search={flag!r} 传成 {captured['web_search']!r}"
     )
+    assert captured["chat_session_id"] == "chat-web-off-nonstream"
     _assert_web_off_env(captured, expect_off)
 
 
@@ -176,24 +178,24 @@ async def test_全局助手流式入口的三态落成spawn_env(
 
     real_run_dsh_task = dsh_bridge.run_dsh_task
 
-    async def _fake_stream(prompt, *, tier=None, timeout_s=110.0, profile=None,
-                           novel_id=None, session_id="", debug_events=False,
-                           web_search=None, chat_session_id=""):
-        captured["web_search"] = web_search
-        captured["tier"] = tier
+    async def _fake_stream(prompt, **kwargs):
+        captured.update(kwargs)
         await real_run_dsh_task(
             prompt,
             profile="lzh-brain",
             gate_profile="lzh-assistant",
             timeout_s=5.0,
-            web_search=web_search,
+            web_search=kwargs.get("web_search"),
         )
         yield {"type": "content", "content": "答案"}
         yield {"type": "done", "elapsed_s": 0.1}
 
     monkeypatch.setattr(dsh_bridge, "run_assistant_stream", _fake_stream)
 
-    request = {"messages": [{"role": "user", "content": "你好"}]}
+    request = {
+        "messages": [{"role": "user", "content": "请分析这段剧情结构并给出修改建议"}],
+        "session_id": "chat-web-off-stream",
+    }
     if flag is not None:
         request["web_search"] = flag
     response = await ai_mod._ai_chat_stream_core(request)
@@ -209,6 +211,7 @@ async def test_全局助手流式入口的三态落成spawn_env(
     assert captured["web_search"] is flag, (
         f"请求体 web_search={flag!r} 传成 {captured['web_search']!r}"
     )
+    assert captured["chat_session_id"] == "chat-web-off-stream"
     _assert_web_off_env(captured, expect_off)
 
 

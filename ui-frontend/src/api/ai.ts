@@ -1924,6 +1924,8 @@ export function aiChatStream(
                     detail: {
                       novels: Array.isArray(data.novels) ? data.novels : [],
                       message: data.message || '',
+                      proposalToken: typeof data.confirm_token === 'string' ? data.confirm_token : '',
+                      proposalIds: Array.isArray(data.proposal_ids) ? data.proposal_ids : [],
                     },
                   })
                 );

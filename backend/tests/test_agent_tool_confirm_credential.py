@@ -130,7 +130,7 @@ def _write_policy_row(db_file: Path, policy: dict, tier_key: str = "agent_securi
 async def _audit_rows(db_file: Path, tool_name: str) -> list:
     async with aiosqlite.connect(str(db_file)) as db:
         cursor = await db.execute(
-            "SELECT tool_name, arguments, success, error FROM tool_audit_log WHERE tool_name = ?",
+            "SELECT tool_name, arguments, success, error, result FROM tool_audit_log WHERE tool_name = ?",
             (tool_name,),
         )
         return list(await cursor.fetchall())
@@ -166,9 +166,201 @@ async def test_confirm_credential_executes_with_same_args_and_audits(
     assert _executions(marker) == 1, "参数一致时应当真执行一次"
     assert r["verified"] is True
     rows = await _audit_rows(audit_db, MARKER_TOOL)
-    assert len(rows) == 1, "放行必须留下审计记录"
-    assert rows[0][2] == 1
-    assert "允许的那一次" in rows[0][1]
+    # 一条 decide_write 决策审计（session=ai-write-permission）+ 一条执行审计。
+    assert len(rows) == 2, f"放行必须同时留下决策与执行审计，实际 {len(rows)} 条"
+    assert all(row[2] == 1 for row in rows)
+    assert any("允许的那一次" in row[1] for row in rows)
+    assert any("auto_allowed" in (row[4] or "") for row in rows)
+
+
+async def test_non_full_mode_calls_decide_write_before_execution(
+    monkeypatch, marker, audit_db
+):
+    """非 full 档不能只凭确认凭据绕过统一写裁决；裁决放行后才执行。"""
+    from app.core import ai_write_permission
+
+    monkeypatch.setitem(AgentToolRegistry._registry, MARKER_TOOL, _tool_meta(MARKER_TOOL))
+    monkeypatch.setattr(AgentToolRegistry, "execute_tool", classmethod(_fake_execute))
+
+    async def _mode_auto():
+        return ai_write_permission.MODE_AUTO
+
+    calls = []
+
+    async def _decide(**kwargs):
+        calls.append(kwargs)
+        return {"allowed": True, "code": "auto_allowed", "message": "按当前设置直接放行", "data": {}}
+
+    monkeypatch.setattr(ai_write_permission, "get_mode", _mode_auto)
+    monkeypatch.setattr(ai_write_permission, "decide_write", _decide)
+    args = {"novel_id": 7, "tag": "自动档裁决"}
+    cred = issue_tool_confirm_credential(
+        tool_name=MARKER_TOOL, arguments=args, tool_call_id="call-decide-ok",
+        session_id="sess-decide", novel_id=7,
+    )
+    result = await agent_tool_execute({
+        "name": MARKER_TOOL, "arguments": args, "confirm_token": cred["confirm_token"],
+    })
+    assert result["code"] == 0
+    assert _executions(marker) == 1
+    assert len(calls) == 1 and calls[0]["tool"] == MARKER_TOOL
+    assert calls[0]["arguments"] == args
+
+
+def test_delete_proposal_requires_signed_candidate_subset(monkeypatch):
+    from app.api import ai as ai_api
+
+    executed = []
+
+    async def fake_cascade(ids):
+        executed.append(list(ids))
+        return {"deleted_ids": list(ids), "deleted_count": len(ids)}
+
+    monkeypatch.setattr("app.api.novel._cascade_delete_novels", fake_cascade)
+    payload = ai_api._issue_delete_proposal(
+        {
+            "a2ui_type": "confirm_delete_novels",
+            "novels": [{"id": "n1", "title": "一"}, {"id": "n2", "title": "二"}],
+        },
+        session_id="chat-delete", session_tier=None, novel_id=0,
+    )
+    assert payload["proposal_ids"] == ["n1", "n2"]
+    assert payload["confirm_token"]
+
+    record, why = ai_api.consume_tool_confirm_credential(
+        payload["confirm_token"],
+        tool_name="confirm_delete_novels",
+        arguments={},
+        verify_arguments=False,
+    )
+    assert record is not None and why == ""
+    assert record["proposal_ids"] == ["n1", "n2"]
+
+
+async def test_delete_execute_allows_signed_subset_once(monkeypatch, audit_db, tmp_path):
+    """真实执行器 + 真实 SQLite：只删除勾选的 n1，候选 n2 保留，token 不可重放。"""
+    import aiosqlite
+    from app.api import ai as ai_api
+    from app.api import novel as novel_api
+    from app.core import ai_write_permission
+
+    db_file = tmp_path / "delete_subset.db"
+    async with aiosqlite.connect(str(db_file)) as db:
+        await db.execute("CREATE TABLE novels (id TEXT PRIMARY KEY, title TEXT)")
+        await db.executemany(
+            "INSERT INTO novels (id, title) VALUES (?, ?)",
+            [("n1", "一"), ("n2", "二")],
+        )
+        await db.commit()
+
+    async def _delete_db():
+        conn = await aiosqlite.connect(str(db_file))
+        conn.row_factory = aiosqlite.Row
+        return conn
+
+    monkeypatch.setattr(novel_api, "get_db", _delete_db)
+
+    def _no_file_cleanup(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(novel_api, "_cleanup_novel_files", _no_file_cleanup)
+
+    # 必须使用生产注册表里的真实 _confirm_delete_novels，而不是测试重写一份
+    # 子集校验；否则“删的是所选子集”仍然可能只是 mock 的自我证明。
+    from app.core.agent_tool_registry import initialize_v10_tools
+
+    initialize_v10_tools()
+    real_meta = AgentToolRegistry.get_tool_metadata("confirm_delete_novels")
+    assert real_meta is not None and callable(real_meta.get("func"))
+    monkeypatch.setitem(AgentToolRegistry._registry, "confirm_delete_novels", real_meta)
+
+    async def _allow(**kwargs):
+        return {"allowed": True, "code": "auto_allowed", "message": "ok", "data": {}}
+
+    monkeypatch.setattr(ai_write_permission, "decide_write", _allow)
+    payload = ai_api._issue_delete_proposal(
+        {
+            "a2ui_type": "confirm_delete_novels",
+            "novels": [{"id": "n1", "title": "一"}, {"id": "n2", "title": "二"}],
+        },
+        session_id="chat-delete", session_tier=None, novel_id=0,
+    )
+    body = {
+        "name": "confirm_delete_novels",
+        "arguments": {"novel_ids": ["n1"], "proposal_ids": ["n1", "n2"]},
+        "proposal_token": payload["confirm_token"],
+    }
+    result = await ai_api.agent_tool_execute(body)
+    assert result["code"] == 0, result
+    assert result["data"]["data"]["deleted_ids"] == ["n1"]
+
+    async with aiosqlite.connect(str(db_file)) as db:
+        rows = await db.execute_fetchall("SELECT id FROM novels ORDER BY id")
+    assert [row[0] for row in rows] == ["n2"], "实际删除集必须严格等于用户勾选子集"
+
+    with pytest.raises(HTTPException) as ei:
+        await ai_api.agent_tool_execute(body)
+    assert ei.value.status_code == 403
+    assert "一次性" in ei.value.detail
+    async with aiosqlite.connect(str(db_file)) as db:
+        rows_after_replay = await db.execute_fetchall("SELECT id FROM novels ORDER BY id")
+    assert [row[0] for row in rows_after_replay] == ["n2"]
+
+
+async def test_delete_execute_rejects_outside_proposal_before_execution(
+    monkeypatch, audit_db
+):
+    from app.api import ai as ai_api
+
+    executed = []
+
+    async def fake_cascade(ids):
+        executed.append(list(ids))
+        return {"deleted_ids": list(ids), "deleted_count": len(ids)}
+
+    monkeypatch.setattr("app.api.novel._cascade_delete_novels", fake_cascade)
+    payload = ai_api._issue_delete_proposal(
+        {
+            "a2ui_type": "confirm_delete_novels",
+            "novels": [{"id": "n1", "title": "一"}, {"id": "n2", "title": "二"}],
+        },
+        session_id="chat-delete", session_tier=None, novel_id=0,
+    )
+    with pytest.raises(HTTPException) as ei:
+        await ai_api.agent_tool_execute({
+            "name": "confirm_delete_novels",
+            "arguments": {"novel_ids": ["n1", "n3"], "proposal_ids": ["n1", "n2"]},
+            "proposal_token": payload["confirm_token"],
+        })
+    assert ei.value.status_code == 403
+    assert executed == [], "提案清单外的 ID 不得触发删除"
+
+
+async def test_decide_write_denial_has_zero_side_effect(monkeypatch, marker, audit_db):
+    from app.core import ai_write_permission
+
+    monkeypatch.setitem(AgentToolRegistry._registry, MARKER_TOOL, _tool_meta(MARKER_TOOL))
+    monkeypatch.setattr(AgentToolRegistry, "execute_tool", classmethod(_fake_execute))
+
+    async def _mode_auto():
+        return ai_write_permission.MODE_AUTO
+
+    async def _deny(**kwargs):
+        return {"allowed": False, "code": "workspace_denied", "message": "这一步没有通过检查，未执行", "data": {}}
+
+    monkeypatch.setattr(ai_write_permission, "get_mode", _mode_auto)
+    monkeypatch.setattr(ai_write_permission, "decide_write", _deny)
+    args = {"novel_id": 7, "tag": "裁决拒绝"}
+    cred = issue_tool_confirm_credential(
+        tool_name=MARKER_TOOL, arguments=args, tool_call_id="call-decide-no",
+        session_id="sess-decide", novel_id=7,
+    )
+    with pytest.raises(HTTPException) as ei:
+        await agent_tool_execute({
+            "name": MARKER_TOOL, "arguments": args, "confirm_token": cred["confirm_token"],
+        })
+    assert ei.value.status_code == 403
+    assert _executions(marker) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +473,33 @@ async def test_access_mode_read_only_denies_even_with_valid_credential(
     assert len(rows) == 1 and rows[0][2] == 0
 
 
+async def test_legacy_read_only_deny_still_records_write_decision(
+    monkeypatch, marker, audit_db
+):
+    """mutation_gate_mode=read_only 的 DENY 无 auth.error：仍须先落 decide_write 审计。"""
+    monkeypatch.setitem(AgentToolRegistry._registry, MARKER_TOOL, _tool_meta(MARKER_TOOL))
+    monkeypatch.setattr(AgentToolRegistry, "execute_tool", classmethod(_fake_execute))
+    _write_policy_row(audit_db, {
+        "access_mode": "full",
+        "mutation_gate_mode": "read_only",
+        "allow_terminal": False,
+    })
+
+    args = {"novel_id": 7, "tag": "旧只读档"}
+    cred = issue_tool_confirm_credential(
+        tool_name=MARKER_TOOL, arguments=args, tool_call_id="call-e1b", novel_id=7,
+    )
+    with pytest.raises(HTTPException) as ei:
+        await agent_tool_execute({
+            "name": MARKER_TOOL, "arguments": args, "confirm_token": cred["confirm_token"],
+        })
+    assert ei.value.status_code == 403
+    assert _executions(marker) == 0
+    rows = await _audit_rows(audit_db, MARKER_TOOL)
+    assert len(rows) == 2 and all(row[2] == 0 for row in rows)
+    assert any("read_only_denied" in (row[4] or "") for row in rows)
+
+
 # ---------------------------------------------------------------------------
 # e2. 档位绕过：创作档 ceiling ⇒ tier_denied（同样发生在执行之前）
 # ---------------------------------------------------------------------------
@@ -325,7 +544,10 @@ async def test_workspace_fence_denies_without_execution(monkeypatch, marker, aud
     assert "越界" in (r["message"] or ""), r["message"]
     assert _executions(marker) == 0, "围栏拒绝时工具函数从未被调用"
     rows = await _audit_rows(audit_db, FILE_TOOL)
-    assert len(rows) == 1 and rows[0][2] == 0
+    # full 档写决策允许越界并留成功审计；随后执行层围栏仍独立拒绝，且 handler 零调用。
+    assert len(rows) == 2
+    assert any(row[2] == 1 and "outside_workspace_allowed" in (row[4] or "") for row in rows)
+    assert any(row[2] == 0 and "越界" in (row[3] or "") for row in rows)
 
 
 # ---------------------------------------------------------------------------

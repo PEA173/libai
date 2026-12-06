@@ -14,7 +14,9 @@ import time
 import uuid
 from datetime import datetime
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.middleware.auth import require_destructive_auth
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from loguru import logger as loguru_logger
@@ -2181,7 +2183,7 @@ async def remove_gene_block(block_id: str):
     return {"status": "success", "removed_id": block_id}
 
 
-@router.post("/gene-blocks/clear")
+@router.post("/gene-blocks/clear", dependencies=[Depends(require_destructive_auth)])
 async def clear_gene_blocks():
     """清空积木箱"""
     service = get_gene_block_service()
@@ -2525,7 +2527,7 @@ async def inspiration_delete(object_id: str):
     return {"code": 0, "data": {"id": object_id, "deleted": True}}
 
 
-@router.post("/objects/batch-delete")
+@router.post("/objects/batch-delete", dependencies=[Depends(require_destructive_auth)])
 async def inspiration_batch_delete(payload: dict):
     """批量删除灵感对象。body: {object_ids: [...]}；返回 {deleted, not_found}。"""
     from app.services.inspiration_box_service import delete_inspirations_batch

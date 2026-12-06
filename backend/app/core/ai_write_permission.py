@@ -426,6 +426,7 @@ TOOL_ACTION_KINDS: Dict[str, str] = {
     "remove_file": ACTION_DELETE,
     "unlink": ACTION_DELETE,
     "delete_novel": ACTION_DELETE,
+    "confirm_delete_novels": ACTION_DELETE,
     "delete_chapter": ACTION_DELETE,
     "cleanup_test_novels": ACTION_DELETE,
     "character.delete": ACTION_DELETE,
@@ -765,16 +766,20 @@ class WriteTicketRegistry:
                 ticket.status = STATUS_EXPIRED
             return ticket.status, ticket
 
-    def claim(self, tool: str, arguments: Any) -> Optional[WriteTicket]:
-        """核销：命中已允许且未过期、未消费的同名同参工单 → 标记消费并返回。
+    def claim(self, tool: str, arguments: Any, session_id: str = "") -> Optional[WriteTicket]:
+        """核销：同名同参 + 同会话 + 已批准未消费的工单，单次有效。
 
-        单次有效：同一条工单只能被 claim 一次（第二次调用返回 None，回到 DENY 流程）。
+        会话绑定不能省：只按工具名/参数匹配时，另一个会话可以冒领已批准工单。
+        历史工单若没有 session_id（旧进程内数据），只允许同样未提供会话的内部调用。
         """
         fingerprint = args_fingerprint(tool, arguments)
+        sid = str(session_id or "").strip()
         now = _now()
         with self._lock:
             for ticket in self._items.values():
                 if ticket.fingerprint != fingerprint:
+                    continue
+                if str(ticket.session_id or "").strip() != sid:
                     continue
                 if ticket.status != STATUS_APPROVED or ticket.consumed_at:
                     continue
@@ -1143,7 +1148,7 @@ async def decide_write(*, tool: str, arguments: Any, profile: str = "", tier: st
                          mode=mode, outcome="auto_allowed")
 
     # ---- 需确认档（工作区内修改）：走工单 ----
-    claimed = write_tickets.claim(tool, args)
+    claimed = write_tickets.claim(tool, args, session_id=session_id)
     if claimed is not None:
         await audit_write_decision(
             tool=tool, arguments=args, mode=mode, outcome="approved_retry_allowed",

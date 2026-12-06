@@ -16,7 +16,9 @@ import time
 import httpx
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query, BackgroundTasks, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+
+from app.middleware.auth import require_destructive_auth
 from loguru import logger
 from pydantic import BaseModel, Field
 
@@ -2419,7 +2421,7 @@ async def check_all_rules():
     }
 
 
-@router.post("/rules/cleanup-failed")
+@router.post("/rules/cleanup-failed", dependencies=[Depends(require_destructive_auth)])
 async def cleanup_failed_rules():
     """
     删除所有检测失败的书源。
@@ -2731,7 +2733,7 @@ async def list_exported_txt_files(auth: None = Depends(require_auth)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/library/cleanup-failed")
+@router.post("/library/cleanup-failed", dependencies=[Depends(require_destructive_auth)])
 async def cleanup_failed_novels(auth: None = Depends(require_auth)):
     """
     V26.8: 一键清理全部失败下载记录（批量单请求 ≤3 秒）。
@@ -2938,7 +2940,7 @@ async def update_download_export_settings(payload: DownloadExportSettingsUpdate)
     return {"success": True, "settings": updated.model_dump()}
 
 
-@router.post("/preferences/settings/reset")
+@router.post("/preferences/settings/reset", dependencies=[Depends(require_destructive_auth)])
 async def reset_download_export_settings():
     """恢复全部下载与导出全局设置为默认值。"""
     defaults = reset_download_settings()

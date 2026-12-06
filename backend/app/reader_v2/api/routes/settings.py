@@ -14,8 +14,10 @@ import subprocess
 import time
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel
 
 from app.reader_v2.infra.config import (
@@ -511,7 +513,7 @@ async def get_cloud_config():
     return config
 
 
-@router.post("/cloud/config")
+@router.post("/cloud/config", dependencies=[Depends(require_destructive_auth)])
 async def save_cloud_config(req: CloudConfigRequest):
     """Save cloud LLM configuration and update runtime config."""
     from app.reader_v2.db.sqlite_db import get_connection
@@ -709,7 +711,7 @@ async def get_running_tasks():
     return {"running_count": len(service._active_loops)}
 
 
-@router.post("/restore-defaults")
+@router.post("/restore-defaults", dependencies=[Depends(require_destructive_auth)])
 async def restore_defaults():
     """Restore LLM config to defaults: local Ollama + qwen3:8b."""
     from app.reader_v2.db.sqlite_db import get_connection

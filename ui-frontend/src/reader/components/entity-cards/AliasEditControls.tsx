@@ -59,6 +59,8 @@ export function AliasEditControls({ novelId, profile }: Props) {
   // ── Split state ──
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [splitDest, setSplitDest] = useState<string>("") // "" => new independent entity
+  // 撤销从下拉菜单触发、当时没有对话框承载错误：单独一行提示，避免静默失败。
+  const [undoError, setUndoError] = useState<string | null>(null)
 
   const reset = useCallback(() => {
     setError(null)
@@ -153,6 +155,7 @@ export function AliasEditControls({ novelId, profile }: Props) {
 
   async function doUndo() {
     setBusy(true)
+    setUndoError(null)
     try {
       const { overrides } = await listEntityOverrides(novelId)
       const mine = overrides.filter((o) => {
@@ -164,9 +167,20 @@ export function AliasEditControls({ novelId, profile }: Props) {
           j.source === profile.name
         )
       })
-      for (const o of mine) await deleteEntityOverride(novelId, o.id)
+      // 逐个撤销；中途失败时已删的保持已删，但必须刷新并报错，不能静默半截状态。
+      for (const o of mine) {
+        try {
+          await deleteEntityOverride(novelId, o.id)
+        } catch (e) {
+          setUndoError(e instanceof Error ? e.message : "撤销修正失败")
+          break
+        }
+      }
       refresh()
-    } catch {
+    } catch (e) {
+      setUndoError(e instanceof Error ? e.message : "撤销修正失败")
+      refresh()
+    } finally {
       setBusy(false)
     }
   }
@@ -190,6 +204,15 @@ export function AliasEditControls({ novelId, profile }: Props) {
           <PencilIcon className="size-3" />
           已修正
         </Badge>
+      )}
+      {undoError && (
+        <span
+          role="alert"
+          className="text-destructive max-w-40 truncate text-xs"
+          title={undoError}
+        >
+          撤销失败
+        </span>
       )}
 
       <DropdownMenu>

@@ -20,6 +20,8 @@ export const GlobalAgentActionHost: React.FC = () => {
             tool: ce.detail.tool,
             arguments: ce.detail.arguments || {},
             novels: ce.detail.novels,
+            proposalToken: ce.detail.proposalToken || ce.detail.confirm_token,
+            proposalIds: ce.detail.proposalIds,
             title: ce.detail.title,
             description: ce.detail.description,
           });

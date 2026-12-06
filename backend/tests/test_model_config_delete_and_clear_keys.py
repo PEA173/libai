@@ -12,6 +12,10 @@ from fastapi.testclient import TestClient
 
 from app.api import ai as ai_module
 from app.core import llm_helper, paths, model_provider_store as store
+from app.core.pipeline_config import settings as _auth_settings
+
+# 删除类操作必须携带设备密钥（即使全局 AUTH_ENABLED=False）。
+_DELETE_HEADERS = {"Authorization": f"Bearer {_auth_settings.AUTH_SECRET_KEY}"}
 
 
 @pytest.fixture()
@@ -106,7 +110,16 @@ def client(tmp_path, monkeypatch):
 
     app = FastAPI()
     app.include_router(ai_module.router, prefix="/api")
+    # 与生产一致：删除请求先过设备密钥中间件，否则测试里的鉴权头从未被校验。
+    from app.middleware.auth import AuthMiddleware
+
+    app.add_middleware(AuthMiddleware, skip_paths=[])
     return TestClient(app)
+
+
+def test_provider_delete_requires_device_token(client):
+    resp = client.delete("/api/ai/model-config/providers/prov1")
+    assert resp.status_code == 401
 
 
 def test_atomic_delete_provider_success(client, tmp_path):
@@ -114,7 +127,7 @@ def test_atomic_delete_provider_success(client, tmp_path):
     prov1 占 3 个模型（总计 5 个模型，删除后剩 2 个，缩水 60% > 50%），
     必须成功放行（allow_shrink=True），返回 200，且级联清洗默认模型和功能域映射。
     """
-    resp = client.delete("/api/ai/model-config/providers/prov1")
+    resp = client.delete("/api/ai/model-config/providers/prov1", headers=_DELETE_HEADERS)
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["code"] == 0
@@ -140,7 +153,7 @@ def test_atomic_delete_provider_success(client, tmp_path):
 
 def test_atomic_delete_orphan_provider(client, tmp_path):
     """测试删除没有下属模型的孤立提供商"""
-    resp = client.delete("/api/ai/model-config/providers/orphan-prov")
+    resp = client.delete("/api/ai/model-config/providers/orphan-prov", headers=_DELETE_HEADERS)
     assert resp.status_code == 200
     assert resp.json()["code"] == 0
 

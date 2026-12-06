@@ -95,9 +95,10 @@ async def test_execute_whitelisted_write_tool(monkeypatch, setup_isolated_audit_
     async with aiosqlite.connect(str(setup_isolated_audit_db)) as db:
         cursor = await db.execute("SELECT tool_name, arguments, success FROM tool_audit_log WHERE tool_name = 'character.create'")
         rows = await cursor.fetchall()
-        assert len(rows) == 1
-        assert "神秘老者" in rows[0][1]
-        assert rows[0][2] == 1
+        # decide_write 决策审计 + execute_and_audit 执行审计，二者都必须成功。
+        assert len(rows) == 2
+        assert any("神秘老者" in row[1] for row in rows)
+        assert all(row[2] == 1 for row in rows)
 
 
 @pytest.mark.asyncio
@@ -147,9 +148,15 @@ def test_whitelist_tools_registered_as_write_in_real_registry():
     from app.core.assistant_tool_loop import ASSISTANT_WRITE_TOOL_NAMES
     from app.core.creative_crud_tools import initialize_creative_crud_tools
     from app.core.agent_tool_registry import initialize_v10_tools
+    from app.core.browser_action_tools import initialize_browser_action_tools
+    from app.api.plugins import register_plugin_agent_tools
 
     initialize_creative_crud_tools()
     initialize_v10_tools()
+    # 与 main.py 生产启动顺序一致：浏览器动作与插件管理工具也在助手写面常量里，
+    # 不初始化就会把“测试没注册”误报成“元数据权限标错”。
+    initialize_browser_action_tools()
+    register_plugin_agent_tools()
     write_names = {
         m["name"] for m in AgentToolRegistry.get_tools_metadata_by_permission("WRITE")
     } | {

@@ -81,9 +81,11 @@ class Lab:
             ok=False, status=status, text="", exit_code=1, reason=reason, stderr_tail=reason
         )
 
-    def run(self, prompt="同一问题"):
+    def run(self, prompt="同一问题", **kwargs):
         self.calls.clear()
-        result = asyncio.run(dsh_bridge.run_assistant_task(prompt, tier="global", timeout_s=30.0))
+        result = asyncio.run(dsh_bridge.run_assistant_task(
+            prompt, tier="global", timeout_s=30.0, **kwargs
+        ))
         return result, list(self.calls)
 
 
@@ -131,6 +133,133 @@ def test_c_429候选在下一轮被排到最后(lab):
     )
     # 尝试顺序（engine.attempts）也必须是新的那条在最前
     assert [a.provider for a in second.attempts] == ["gemini"]
+
+
+def test_非流式显式模型进入候选且备用应答有元数据(lab):
+    lab.plan((True, dsh_bridge.STATUS_OK, "", 0.0))
+    result, calls = lab.run(model_id="gem-3", provider="gemini")
+    assert result.ok
+    assert calls == [("gemini", "gem-3")], "显式 provider/model 必须成为首选，而非全局 agnes"
+    assert result.model_fallback is None, "首选成功不应谎报发生了 fallback"
+
+    # 首选失败后由另一条候选应答：结果必须带实际路由，不许静默换模型。
+    lab.plan(
+        (False, dsh_bridge.STATUS_NONZERO_EXIT, RATE_LIMITED, 0.0),
+        (True, dsh_bridge.STATUS_OK, "", 0.0),
+    )
+    result2, calls2 = lab.run()
+    assert result2.ok
+    assert calls2 == [("agnes", "agnes-xl"), ("gemini", "gem-3")]
+    assert result2.model_fallback is not None
+    assert result2.model_fallback["to"] == "gemini/gem-3"
+    assert result2.model_fallback["attempt_index"] == 2
+
+
+def test_首选被冷却沉底时即使首试成功也披露fallback(lab):
+    """请求 agnes-xl 但它冷却中、首条换成 gem；index==1 成功也必须披露。"""
+    dsh_bridge.record_candidate_failure(
+        _cand("agnes", "agnes-xl"), kind="rate_limited", reason=RATE_LIMITED
+    )
+    lab.plan((True, dsh_bridge.STATUS_OK, "", 0.0))
+    result, calls = lab.run(model_id="agnes-xl", provider="agnes")
+    assert result.ok
+    assert calls == [("gemini", "gem-3")], "冷却候选应沉底，首条是 gem"
+    assert result.model_fallback is not None, "首条不是请求模型时必须披露"
+    assert result.model_fallback["from"] == "agnes/agnes-xl"
+    assert result.model_fallback["to"] == "gemini/gem-3"
+    assert result.model_fallback["reason_kind"] == "selected_model_unavailable"
+    assert result.model_fallback["attempt_index"] == 1
+
+
+def test_请求模型完全不在配置时披露fallback(lab):
+    """点名 provider 查无此条 ⇒ requested_candidate 为 None，仍须披露换成了谁。"""
+    lab.plan((True, dsh_bridge.STATUS_OK, "", 0.0))
+    result, calls = lab.run(model_id="ghost-model", provider="nope")
+    assert result.ok
+    assert calls == [("gemini", "gem-3")]
+    assert result.model_fallback is not None
+    assert result.model_fallback["from"] == "nope/ghost-model"
+    assert result.model_fallback["to"] == "gemini/gem-3"
+    assert result.model_fallback["reason_kind"] == "selected_model_unavailable"
+
+
+def test_流式首选不可用先发model_switching再继续(monkeypatch):
+    """流式入口在“请求模型没解析到”时必须先发可见切换帧，再继续用可用候选。"""
+    import json
+    from pathlib import Path
+
+    cfg = {
+        "models": [
+            {"provider": "agnes", "modelId": "agnes-xl", "baseUrl": ""},
+            {"provider": "gemini", "modelId": "gem-3", "baseUrl": ""},
+        ],
+        "fallbackChain": [{"provider": "gemini", "modelId": "gem-3", "baseUrl": ""}],
+        "activeModelId": "agnes-xl",
+    }
+    monkeypatch.setattr(dsh_bridge, "assess_assistant_capabilities", lambda **kw: CAPS)
+    monkeypatch.setattr(dsh_bridge, "assistant_capability_gap", lambda caps: None)
+    monkeypatch.setattr(dsh_bridge, "kernel_run_profile", lambda profile, mode: "lzh-brain-rw")
+    monkeypatch.setattr(dsh_bridge, "_prepare_tier_profile", lambda name: (True, "桩"))
+    monkeypatch.setattr(dsh_bridge, "_access_mode_for_gate", lambda tier, mode: ("auto", "桩"))
+    monkeypatch.setattr(dsh_bridge, "probe_gate_url", _reached_probe)
+    monkeypatch.setattr(dsh_bridge, "_read_model_config", lambda: cfg)
+    monkeypatch.setattr(dsh_bridge, "_sync_profile_routes", lambda name, cand=None: (True, "桩"))
+    monkeypatch.setattr(
+        dsh_bridge, "_build_env", lambda *a, **kw: ({"PYTHONIOENCODING": "utf-8"}, "桩")
+    )
+    monkeypatch.setattr(dsh_bridge, "_cli_entry", lambda: Path(__file__))
+
+    class _FakeStream:
+        def __init__(self, lines):
+            self._lines = list(lines)
+
+        async def readline(self):
+            if self._lines:
+                return (self._lines.pop(0) + "\n").encode("utf-8")
+            return b""
+
+    class _FakeProc:
+        returncode = 0
+        pid = 4242
+
+        def __init__(self):
+            self.stdout = _FakeStream([
+                json.dumps({"type": "session", "sessionId": "session-t396"}),
+                json.dumps({"type": "text", "text": "答完了"}),
+                json.dumps({"type": "final", "text": "答完了"}),
+            ])
+            self.stderr = _FakeStream([])
+
+        async def wait(self):
+            return 0
+
+        def kill(self):
+            return None
+
+    async def _fake_spawn(*_cmd, **_kwargs):
+        return _FakeProc()
+
+    monkeypatch.setattr(dsh_bridge.asyncio, "create_subprocess_exec", _fake_spawn)
+
+    async def scenario():
+        events = []
+        async for evt in dsh_bridge.run_assistant_stream(
+            "问题", tier="global", timeout_s=5.0,
+            model_id="ghost-model", model_provider="nope",
+        ):
+            events.append(evt)
+        return events
+
+    events = asyncio.run(scenario())
+    switching = [
+        e for e in events
+        if e.get("type") == "status" and e.get("phase") == dsh_bridge.MODEL_SWITCH_PHASE
+    ]
+    assert switching, [e.get("type") for e in events]
+    assert switching[0]["reason_kind"] == "selected_model_unavailable"
+    assert switching[0]["from_model"] == "nope/ghost-model"
+    assert switching[0]["to_model"] == "gemini/gem-3"
+    assert events[-1]["type"] == "done"
 
 
 def test_c2_冷却到期后自动恢复_假时钟():

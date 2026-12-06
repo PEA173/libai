@@ -66,7 +66,75 @@ DEFAULT_IDLE_S = 3600.0
 DEFAULT_READY_S = 180.0         # 挂载等待上限（冷缓存实测 13s，留足余量）
 READY_EVENT = "resident_ready"
 TURN_END_EVENT = "turn_end"
-_STDERR_KEEP = 20               # 只留最后几条 stderr 供排障，不无限吃内存
+_STDERR_KEEP = 50               # 保留最后 50 行 stderr 供排障（任务一硬性要求）
+_RESIDENT_DEGRADED = False
+_RESIDENT_DEGRADED_REASON = ""
+_CURRENT_ENGINE_MODE = "dsh"
+_LAST_ENGINE_SWITCH: dict | None = None
+
+
+def record_engine_switch(
+    from_layer: str, to_layer: str, reason: str, *, waited_s: float = 0.0,
+) -> dict:
+    """附录 A/C：记录每次引擎层级切换（切到哪层、为什么切、已等时长），供日志与健康诊断读取。"""
+    global _CURRENT_ENGINE_MODE, _LAST_ENGINE_SWITCH
+    _CURRENT_ENGINE_MODE = str(to_layer or "dsh")
+    rec = {
+        "from_layer": str(from_layer or ""),
+        "to_layer": _CURRENT_ENGINE_MODE,
+        "reason": str(reason or ""),
+        "waited_s": round(float(waited_s or 0.0), 2),
+        "ts": time.time(),
+    }
+    _LAST_ENGINE_SWITCH = rec
+    logger.warning(
+        "[dsh-switch] 引擎层级切换：%s -> %s（原因=%s，前层已等=%.2fs）",
+        rec["from_layer"], rec["to_layer"], rec["reason"], rec["waited_s"],
+    )
+    return rec
+
+
+def current_engine_status() -> dict:
+    return {
+        "engine": _CURRENT_ENGINE_MODE,
+        "degraded": _RESIDENT_DEGRADED,
+        "degraded_reason": _RESIDENT_DEGRADED_REASON,
+        "last_switch": _LAST_ENGINE_SWITCH,
+    }
+
+
+def mark_degraded(reason: str) -> None:
+    """标记常驻内核已降级为每轮 spawn，供健康诊断与界面读取。"""
+    global _RESIDENT_DEGRADED, _RESIDENT_DEGRADED_REASON
+    _RESIDENT_DEGRADED = True
+    _RESIDENT_DEGRADED_REASON = str(reason or "")
+
+
+def clear_degraded() -> None:
+    global _RESIDENT_DEGRADED, _RESIDENT_DEGRADED_REASON
+    _RESIDENT_DEGRADED = False
+    _RESIDENT_DEGRADED_REASON = ""
+
+
+def resident_degraded_state() -> dict:
+    return {
+        "degraded": _RESIDENT_DEGRADED,
+        "reason": _RESIDENT_DEGRADED_REASON,
+    }
+
+
+def _classify_boot_failure(code: int | None, stderr_lines: list[str], timed_out: bool) -> str:
+    """将常驻内核启动失败归类：port_in_use / missing_dependency / gate_rejected / ready_timeout / early_exit。"""
+    if timed_out:
+        return "ready_timeout"
+    joined = "\n".join(stderr_lines).lower()
+    if any(k in joined for k in ("eaddrinuse", "address already in use", "port", "占用")):
+        return "port_in_use"
+    if any(k in joined for k in ("err_module_not_found", "cannot find module", "cannot find package", "enoent", "not found")):
+        return "missing_dependency"
+    if any(k in joined for k in ("gate_unreachable", "authorize", "401", "403", "winerror 10061")):
+        return "gate_rejected"
+    return "early_exit"
 
 # ---- P1-2：profile 内容变更（MCP 段 / 路由段）后的「下一轮重建」标记 ----
 # 常驻内核只在启动时读一次 profile。设置页保存/删除 MCP 后，新段必须等进程重建
@@ -233,6 +301,7 @@ class ResidentKernel:
         self._cwd = cwd
         self._proc: asyncio.subprocess.Process | None = None
         self._ready = asyncio.Event()
+        self._dead_event = asyncio.Event()
         self._queue: asyncio.Queue[dict] = asyncio.Queue()
         self._lock = asyncio.Lock()
         # P0-6：轮流 write 与 cancel/steer 都写同一条 stdin，必须串行，避免两行粘在一起。
@@ -342,6 +411,8 @@ class ResidentKernel:
         if self.alive:
             return True, "已在运行"
         t0 = time.monotonic()
+        import uuid as _uuid
+        boot_id = _uuid.uuid4().hex[:12]
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 *self._cmd,
@@ -355,24 +426,77 @@ class ResidentKernel:
             )
         except (OSError, ValueError) as exc:
             self._dead = True
+            logger.error(
+                "[dsh] 常驻内核启动失败（结构化）boot_id=%s kind=missing_dependency cmd=%s cwd=%s error=%s",
+                boot_id, self._cmd[:4], self._cwd, f"{type(exc).__name__}: {exc}",
+            )
             return False, "常驻内核启动失败：" + type(exc).__name__
         self._dead = False
         self._pid = int(getattr(self._proc, "pid", 0) or 0)
         self._started_at = time.monotonic()
         self._last_used = self._started_at
         self._ready = asyncio.Event()
+        self._dead_event = asyncio.Event()
         self._queue = asyncio.Queue()
         self._stderr_tail = []
         self._generation += 1
         generation = self._generation
         self._reader = asyncio.create_task(self._read_stdout(generation))
         self._stderr_task = asyncio.create_task(self._read_stderr(generation))
+        ready_wait = asyncio.create_task(self._ready.wait())
+        dead_wait = asyncio.create_task(self._dead_event.wait())
         try:
-            await asyncio.wait_for(self._ready.wait(), ready_timeout_s())
-        except asyncio.TimeoutError:
-            await self.stop(reason="就绪超时")
-            return False, "常驻内核就绪超时"
+            done, pending = await asyncio.wait(
+                [ready_wait, dead_wait],
+                timeout=ready_timeout_s(),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for p in pending:
+                p.cancel()
+            if self._ready.is_set():
+                pass
+            elif self._dead_event.is_set() or not done:
+                # 若进程已提前退出，等极短片刻让 stderr_task 刷完最后一行报错并收回 returncode
+                if self._dead_event.is_set():
+                    if self._stderr_task is not None:
+                        try:
+                            await asyncio.wait_for(asyncio.shield(self._stderr_task), timeout=0.15)
+                        except Exception as exc:
+                            logger.debug("[dsh] 等待 stderr 收尾异常：%s", exc)
+                    if self._proc is not None and self._proc.returncode is None:
+                        try:
+                            await asyncio.wait_for(self._proc.wait(), timeout=0.5)
+                        except Exception as exc:
+                            logger.debug("[dsh] 等待退出码异常：%s", exc)
+                code = self._proc.returncode if self._proc is not None else None
+                waited_s = round(time.monotonic() - t0, 2)
+                timed_out = not self._dead_event.is_set()
+                proc_alive = self._proc is not None and self._proc.returncode is None
+                failure_kind = _classify_boot_failure(code, self._stderr_tail, timed_out)
+                tail = " | ".join(self._stderr_tail[-50:])
+                if timed_out:
+                    reason = (
+                        f"常驻内核就绪超时（boot_id={boot_id} waited={waited_s}s "
+                        f"alive={proc_alive} kind={failure_kind} stderr={tail or '无'}）"
+                    )
+                else:
+                    reason = (
+                        f"常驻内核启动即退出（boot_id={boot_id} code={code} "
+                        f"kind={failure_kind} waited={waited_s}s）：{tail or '无 stderr 输出'}"
+                    )
+                logger.error(
+                    "[dsh] 常驻内核启动异常（结构化）boot_id=%s kind=%s code=%s waited_s=%s alive=%s cmd=%s cwd=%s stderr_tail=%s",
+                    boot_id, failure_kind, code, waited_s, proc_alive, self._cmd[:4], self._cwd, tail or "(空)",
+                )
+                await self.stop(reason=reason)
+                return False, reason
+        except Exception:
+            for t in (ready_wait, dead_wait):
+                if not t.done():
+                    t.cancel()
+            raise
         self._boot_s = round(time.monotonic() - t0, 3)
+        clear_degraded()
         self._profile_generation = _PROFILE_GENERATION
         self._idle_task = asyncio.create_task(self._watch_idle(generation))
         logger.info(
@@ -718,10 +842,14 @@ class ResidentKernel:
                 return
             self._dead = True
             self._ready.clear()
+            self._dead_event.set()
             self._queue.put_nowait({"type": "__eof__"})
             code = proc.returncode
+            tail = " | ".join(self._stderr_tail[-8:])
             if code is not None and code != 0:
-                logger.warning("[dsh] 常驻内核退出码=%s（下一轮自动重启）", code)
+                logger.warning("[dsh] 常驻内核退出码=%s（下一轮自动重启）；stderr=%s", code, tail or "(空)")
+            elif tail:
+                logger.info("[dsh] 常驻内核结束（code=%s）；stderr=%s", code, tail)
 
     async def _read_stderr(self, generation: int) -> None:
         proc = self._proc
@@ -737,7 +865,10 @@ class ResidentKernel:
                     continue
                 self._stderr_tail.append(text[:400])
                 del self._stderr_tail[:-_STDERR_KEEP]
-                logger.debug("[dsh] 常驻内核 stderr：%s", text[:200])
+                if not self._ready.is_set():
+                    logger.info("[dsh] 常驻内核启动 stderr：%s", text[:300])
+                else:
+                    logger.debug("[dsh] 常驻内核 stderr：%s", text[:200])
         except (asyncio.CancelledError, OSError, ValueError):
             return
 
@@ -766,7 +897,30 @@ class ResidentKernel:
 
 _FACTORIES: dict[str, Callable[[], Awaitable[ResidentKernel]]] = {}
 _KERNELS: dict[str, ResidentKernel] = {}
+_FAILED_START_UNTIL: dict[str, float] = {}
+# 官方 npm CLI 没有 --resident：这是 CLI 全局能力缺失而非某个 profile 的临时故障。
+# 进程内永久记住，直到重启或显式调用 reset_resident_support()。
+_RESIDENT_UNSUPPORTED = False
 _MANAGER_LOCK = asyncio.Lock()
+
+
+def reset_resident_support() -> None:
+    """清除“CLI 不支持 --resident”的进程级标记（测试/更换 CLI 后使用）。"""
+    global _RESIDENT_UNSUPPORTED
+    _RESIDENT_UNSUPPORTED = False
+    _FAILED_START_UNTIL.clear()
+
+
+def resident_supported() -> bool:
+    """开关允许且尚未证实当前 CLI 缺少 --resident。"""
+    return residency_enabled() and not _RESIDENT_UNSUPPORTED
+
+
+def mark_resident_unsupported() -> None:
+    global _RESIDENT_UNSUPPORTED
+    _RESIDENT_UNSUPPORTED = True
+    _FAILED_START_UNTIL.clear()
+    logger.warning("[dsh] 已确认当前 CLI 不支持 --resident，后续零探测走每轮 spawn")
 
 
 def _registry() -> tuple[dict[str, Callable[[], Awaitable[ResidentKernel]]], dict[str, ResidentKernel]]:
@@ -788,6 +942,13 @@ async def kernel_for(key: str) -> ResidentKernel | None:
     """
     factory = _FACTORIES.get(key)
     if factory is None:
+        return None
+    if _RESIDENT_UNSUPPORTED:
+        logger.info("[dsh] 当前 CLI 不支持常驻模式，本轮直接使用每轮 spawn（key=%s）", key)
+        return None
+    cooldown_until = _FAILED_START_UNTIL.get(key, 0.0)
+    if cooldown_until > time.monotonic():
+        logger.info("[dsh] 常驻内核处于启动冷却期（剩余 %.0fs），本轮直接退回每轮 spawn", cooldown_until - time.monotonic())
         return None
     async with _MANAGER_LOCK:
         kernel = _KERNELS.get(key)
@@ -843,8 +1004,13 @@ async def kernel_for(key: str) -> ResidentKernel | None:
             kernel.carry_restart_count(dead.restarts + 1)
         ok, why = await kernel.start()
         if not ok:
+            if "unknown option '--resident'" in why or 'unknown option "--resident"' in why:
+                mark_resident_unsupported()
+            else:
+                _FAILED_START_UNTIL[key] = time.monotonic() + 60.0
             logger.warning("[dsh] 常驻内核起不来，本轮退回每轮 spawn：%s", why)
             return None
+        _FAILED_START_UNTIL.pop(key, None)
         if dead is not None:
             logger.warning(
                 "[dsh] 常驻内核已自动重启（第 %d 次）：pid=%s；上一代 pid=%s 已不在，本轮照常回答",
@@ -906,6 +1072,10 @@ async def check_and_heal_all() -> dict[str, bool]:
                             _KERNELS[key] = new_kernel
                             results[key] = True
                             continue
+                        if "unknown option '--resident'" in why or 'unknown option "--resident"' in why:
+                            mark_resident_unsupported()
+                            _KERNELS.pop(key, None)
+                            return results
                         logger.warning("[dsh] 心跳自愈启动新内核失败：%s", why)
                 results[key] = False
             else:

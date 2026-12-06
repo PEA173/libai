@@ -1622,7 +1622,16 @@ async def _add_llm_learn_skills_generated_column() -> None:
 
 
 
+# 幂等 guard：测试里每个 `with TestClient(app)` 都会重跑 lifespan，而 include_router
+# 每跑一次就往 app.routes 追加一份；不设防会让路由表成倍膨胀。
+_deferred_routers_mounted = False
+
+
 async def _mount_deferred_routers() -> None:
+    global _deferred_routers_mounted
+    if _deferred_routers_mounted:
+        return
+
     from app.api.creative import router as creative_router
     app.include_router(creative_router, prefix="/api")
     await asyncio.sleep(0)
@@ -1901,6 +1910,7 @@ async def _mount_deferred_routers() -> None:
         logger.error(f"⚠️ 下载器路由挂载失败（跳过以保障工具总线与其余服务就绪）: {_dl_err}", exc_info=True)
 
     logger.info("✅ 深度领域与扩展 API 路由已全部流式就绪")
+    _deferred_routers_mounted = True
 
 
 
@@ -2031,10 +2041,13 @@ async def startup_event():
     # 用户要求「从打开软件那一刻内核就应该启动」：启动阶段就把内核挂载好（约 8~13s CPU），
     # 之后每轮对话复用同一个进程，不再付冷启动。启不来只留中性日志，绝不影响启动。
     _resident_task = asyncio.create_task(_prewarm_resident_kernel_silently())
+    _resident_watchdog_task = asyncio.create_task(_watch_resident_kernels_loop())
 
     _bg_startup_tasks.add(_resident_task)
+    _bg_startup_tasks.add(_resident_watchdog_task)
 
     _resident_task.add_done_callback(_bg_startup_tasks.discard)
+    _resident_watchdog_task.add_done_callback(_bg_startup_tasks.discard)
 
     # ===== 7 平台榜单低频后台定时自动同步（延迟 45s 启动，每 6 小时增量刷新，不阻塞冷启动）=====
     if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("TESTING") == "1" or os.environ.get("DISABLE_RANKING_AUTO_SYNC") == "1"):
@@ -3309,12 +3322,31 @@ async def _auto_sync_all_rankings_silently() -> None:
         await asyncio.sleep(6 * 3600)
 
 
+async def _watch_resident_kernels_loop() -> None:
+    """后台看门狗（任务一）：每 30 秒巡检常驻内核存活态，运行期崩溃 1 分钟内发现并尝试重启。"""
+    interval = max(10.0, float(os.environ.get("LZH_KERNEL_WATCHDOG_INTERVAL_S", "30") or "30"))
+    await asyncio.sleep(interval)
+    while True:
+        try:
+            from app.core import dsh_resident
+            if dsh_resident.resident_supported() and dsh_resident.running_kernels():
+                res = await dsh_resident.check_and_heal_all()
+                if any(not ok for ok in res.values()):
+                    logger.warning("[dsh-watchdog] 巡检发现常驻内核异常，自愈结果=%s", res)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("[dsh-watchdog] 巡检异常：%s", exc)
+        await asyncio.sleep(interval)
+
+
 async def _prewarm_resident_kernel_silently() -> None:
     """预热常驻内核（T-430）。启动阶段后端自己可能还没开始监听 ⇒ 小幅重试几次。
 
     全部失败也不报错：下一轮提问会自然触发启动（走同一条 ensure/restart 路径）。
     """
     await asyncio.sleep(1.5)
+    last_reason = ""
     for attempt in range(1, 7):
         try:
             from app.core.dsh_bridge import prewarm_resident_kernel
@@ -3323,10 +3355,23 @@ async def _prewarm_resident_kernel_silently() -> None:
             if result.get("ok"):
                 logger.info(f"✅ 常驻内核已就绪（第 {attempt} 次尝试）：{result.get('stats')}")
                 return
-            logger.info(f"常驻内核暂未就绪（第 {attempt} 次）：{result.get('reason')}")
+            last_reason = str(result.get("reason") or "")
+            logger.info(f"常驻内核暂未就绪（第 {attempt} 次）：{last_reason}")
+            if any(tok in last_reason for tok in ("启动即退出", "不存在", "未启用", "不支持")):
+                break
+            from app.core import dsh_resident as _resident_state
+            if not _resident_state.resident_supported():
+                break
         except Exception as exc:  # noqa: BLE001 - 预热失败不许影响启动
-            logger.warning(f"常驻内核预热异常（第 {attempt} 次）：{type(exc).__name__}: {exc}")
+            last_reason = f"{type(exc).__name__}: {exc}"
+            logger.warning(f"常驻内核预热异常（第 {attempt} 次）：{last_reason}")
         await asyncio.sleep(min(30, 3 * attempt))
+    try:
+        from app.core import dsh_resident
+        dsh_resident.mark_degraded(last_reason or "预热达到上限")
+        logger.warning("[dsh] 常驻内核不可用、已降级为每轮 spawn：%s", last_reason or "预热达到上限")
+    except Exception as exc:
+        logger.debug("[dsh] 记录降级状态失败：%s", exc)
 
 
 @app.on_event("shutdown")
@@ -3349,7 +3394,16 @@ async def shutdown_event():
 
 
 
-    # T-430：先关常驻内核（发 exit 请求再终止），避免留孤儿 node 进程
+    # T-430：先取消看门狗，避免停机过程中又把内核拉起来；再关常驻进程。
+    for _task in list(_bg_startup_tasks):
+        if _task.get_coro().__qualname__ == "_watch_resident_kernels_loop":
+            _task.cancel()
+            try:
+                await _task
+            except asyncio.CancelledError:
+                logger.debug("[dsh-watchdog] 看门狗已随 shutdown 取消")
+            except Exception as exc:
+                logger.warning("[dsh-watchdog] 停止看门狗异常: %s", exc)
     try:
         from app.core import dsh_resident
 
@@ -3519,9 +3573,15 @@ async def auth_local_bootstrap(request: Request):
             first_ip = val.split(",")[0].strip()
             if first_ip not in ("127.0.0.1", "::1", "localhost"):
                 raise HTTPException(status_code=403, detail="拒绝通过隧道或代理获取本机鉴权凭据")
+    # 即使全局 AUTH_ENABLED=False，破坏性 REST 端点仍使用同一把设备密钥，
+    # 因此本机引导始终返回它；全局开关只决定其余 API 是否也要 Bearer。
+    if not settings.AUTH_SECRET_KEY:
+        import secrets
+
+        settings.AUTH_SECRET_KEY = secrets.token_urlsafe(32)
     return {
         "auth_enabled": bool(settings.AUTH_ENABLED),
-        "token": settings.AUTH_SECRET_KEY if settings.AUTH_ENABLED else "",
+        "token": settings.AUTH_SECRET_KEY,
     }
 
 

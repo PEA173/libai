@@ -34,9 +34,9 @@ from app.core import paths as lzh_paths
 logger = logging.getLogger(__name__)
 
 # ---------- 默认配置（均可用环境变量覆盖） ----------
-DEFAULT_CLI_ENTRY = r"G:\梨最好食\.dsh-probe\deepseek-harness-dsh-v0.2.2-rc.5\apps\cli\lib\bin.js"
-# T-194（T-171 阶段 2，审计 A14 / D-25）：DSH home 默认落在**软件目录内**，
-# 旧值（软件目录之外，已弃用）是 r"G:\梨最好食\.dsh-probe\dsh-home"。
+DEFAULT_CLI_ENTRY = ""
+# T-194（T-171 阶段 2，审计 A14 / D-25）：DSH home 默认落在**软件目录内**。
+# 历史开发机的外部 DSH_HOME 路径已移除，避免换机器后仍依赖他人目录。
 # 解析顺序：DSH_HOME 环境变量 > paths.dsh_home_dir()（= DATA_DIR/dsh-home）。
 # 读写一律用 _dsh_home() / default_dsh_home()：它们在**调用时**取 paths 的 module 属性，
 # 于是 LIZUI_DATA_DIR 改道与 monkeypatch.setattr(paths, "DATA_DIR", ...) 都跟着变。
@@ -204,7 +204,32 @@ from app.core.dsh.protocols import (
 
 
 def _cli_entry() -> Path:
-    return Path(os.environ.get("DSH_CLI_ENTRY") or DEFAULT_CLI_ENTRY)
+    env_cli = (os.environ.get("DSH_CLI_ENTRY") or "").strip()
+    if env_cli:
+        return Path(env_cli)
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[2] / "dsh-runtime" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js",
+        here.parents[2] / "dsh-runtime" / "lib" / "bin.js",
+        here.parents[3] / "dsh" / "cli" / "lib" / "bin.js",
+        here.parents[4] / ".dsh-probe" / "deepseek-harness-dsh-v0.2.2-rc.5" / "apps" / "cli" / "lib" / "bin.js",
+        here.parents[4] / ".dsh-probe" / "deepseek-harness-dsh-v0.2.1-rc.3" / "apps" / "cli" / "lib" / "bin.js",
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "dsh" / "cli" / "lib" / "bin.js")
+        candidates.insert(0, Path(meipass) / "dsh" / "cli" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js")
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
+    return (
+        Path(meipass) / "dsh" / "cli" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+        if meipass
+        else (here.parents[2] / "dsh-runtime" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js")
+    )
 
 
 def default_dsh_home() -> Path:
@@ -233,7 +258,19 @@ def __getattr__(name: str):
 
 
 def _node_bin() -> str:
-    return os.environ.get("DSH_NODE") or DEFAULT_NODE
+    env_node = (os.environ.get("DSH_NODE") or "").strip()
+    if env_node:
+        return env_node
+    import shutil
+    found = shutil.which(DEFAULT_NODE)
+    if found:
+        return found
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "playwright" / "driver" / ("node.exe" if sys.platform == "win32" else "node")
+        if bundled.is_file():
+            return str(bundled)
+    return DEFAULT_NODE
 
 
 #: 只读档 profile（与 dsh_profile.TIER_PROFILES["read_only"] 同值；不 import 以免环）
@@ -532,6 +569,7 @@ def _read_model_key(model: dict) -> tuple[str, str]:
     api_keys = model.get("apiKeys") or []
     if not api_keys:
         return "", f"模型 {model_id} 没有 apiKeys"
+    last_decrypt_error = ""
     for index, entry in enumerate(api_keys):
         if isinstance(entry, dict):
             if entry.get("enabled", True) is False:
@@ -548,8 +586,10 @@ def _read_model_key(model: dict) -> tuple[str, str]:
         plain, why = _decrypt_with_backend_cwd(blob)
         if plain:
             return plain, ""
+        last_decrypt_error = str(why or "")
         logger.warning("[dsh] 模型 %s 的 apiKeys[%d] 解密失败（%s），继续尝试下一把", model_id, index, why)
-    return "", f"模型 {model_id} 没有启用且可用的 apiKeys（key 为空或已禁用）"
+    suffix = f"；最后一次解密失败：{last_decrypt_error}" if last_decrypt_error else ""
+    return "", f"模型 {model_id} 没有启用且可用的 apiKeys（key 为空或已禁用）{suffix}"
 
 
 def _mask(key: str) -> str:
@@ -1040,6 +1080,7 @@ def _build_env(
     web_search: bool | None = None,
     author_rules: bool = True,
     reasoning_effort: str | None = None,
+    session_id: str | None = None,
 ) -> tuple[dict[str, str] | None, str]:
     """构造子进程 env；失败返回 (None, 原因)，原因里不含 key 本身。
 
@@ -1059,6 +1100,14 @@ def _build_env(
     env["DSH_HOME"] = str(_dsh_home())
     env["DSH_CLIENT_COMMIT_HASH"] = os.environ.get("DSH_CLIENT_COMMIT_HASH") or "0000000"
     env["PYTHONIOENCODING"] = "utf-8"
+    # 任务三：运行时读取工作区 AGENTS.md 并记录日志
+    try:
+        from app.core.agent_guardrails import load_workspace_agents_md
+        _agents_text, _agents_path = load_workspace_agents_md()
+        if _agents_text:
+            env["LZH_WORKSPACE_AGENTS_MD"] = _agents_text
+    except Exception as _ag_exc:
+        logger.debug("[dsh] 读取工作区 AGENTS.md 跳过：%s", _ag_exc)
     _inject_system_proxy_env(env)
     # T-326：护栏由 DSH 自己的沙箱承担（沙箱档位 + 审批策略都在 base bundle 里读这个变量）。
     # 显式覆盖而不是"没有就不设"：父进程 env 里的旧值（例如 danger-full-access）不能
@@ -1108,6 +1157,13 @@ def _build_env(
         logger.info("[dsh] 当前作品注入子进程：%s=%s", NOVEL_ID_ENV, scope_novel)
     else:
         env.pop(NOVEL_ID_ENV, None)
+    # 写前检索门禁按会话记录“已读过什么”。spawn 每轮都是新进程，不能继承父进程
+    # 上一轮残留的 LZH_SESSION_ID；没有可信会话时显式删除，授权端会 fail-closed。
+    gate_session = str(session_id or "").strip()
+    if gate_session:
+        env["LZH_SESSION_ID"] = gate_session
+    else:
+        env.pop("LZH_SESSION_ID", None)
     # P1-7：作者规则块（作品定位 + 声纹约束）随本轮 env 交给内核，插件把它挂成 system 段。
     # author_rules=False（本轮显式关闭）⇒ 只清残留不注入，纪律见 _apply_author_rules_env。
     _apply_author_rules_env(env, scope_novel, author_rules)
@@ -1253,6 +1309,7 @@ async def run_dsh_task(
     web_search: bool | None = None,
     author_rules: bool = True,
     reasoning_effort: str | None = None,
+    chat_session_id: str = "",
 ) -> DshResult:
     """跑一次 DSH headless。配置缺失 / 起不来都返回 DshResult，不抛异常。
 
@@ -1302,6 +1359,7 @@ async def run_dsh_task(
         web_search=web_search,
         author_rules=author_rules,
         reasoning_effort=reasoning_effort,
+        session_id=chat_session_id,
     )
     if env is None:
         return _fail(STATUS_NOT_CONFIGURED, env_why)
@@ -1804,10 +1862,13 @@ async def run_assistant_task(
     timeout_s: float = 110.0,
     profile: str | None = None,
     model_fallback: bool = True,
+    model_id: str | None = None,
+    provider: str | None = None,
     novel_id: str | int | None = None,
     web_search: bool | None = None,
     author_rules: bool = True,
     reasoning_effort: str | None = None,
+    chat_session_id: str = "",
 ) -> DshResult:
     """全局助手走内核的唯一入口：先过能力闸门，再按回退链 spawn。
 
@@ -1928,13 +1989,24 @@ async def run_assistant_task(
 
     cfg = _read_model_config()
     policy = fallback_policy(cfg)
+    # P1-4：非流式入口同样要按请求选择模型；此前只认全局 activeModel，
+    # 与流式/模型选择器分叉。显式 provider 查无此条时由 _pick_model 返回 None，
+    # 后续只能尝试明确配置的 fallbackChain，并在结果里标记，绝不跨商冒名顶替。
+    requested_candidate = _pick_model(cfg, model_id=model_id, provider=provider)
+    if (model_id or provider) and requested_candidate is None:
+        logger.warning(
+            "[dsh] 请求的模型未在 provider=%s 下解析到，首选不冒充已选模型：model=%s",
+            provider or "(未指定)", model_id or "(未指定)",
+        )
     if not model_fallback:
         policy = DshFallbackPolicy(
             enabled=False, max_candidates=1, total_budget_s=policy.total_budget_s
         )
     # T-396：最近明确失败过的候选沉到最后（一条都不删）。同一问题连发两次时，
     # 第二次就不会再拿已经 429 / 410 / 超时的那几条打头白等。
-    candidates = order_candidates_for_attempt(fallback_candidates(cfg, policy))
+    candidates = order_candidates_for_attempt(
+        fallback_candidates(cfg, policy, model_id=model_id, provider=provider)
+    )
 
     # 一条候选都算不出来（模型配置读不到 / 一条 model 都没有）：不许假装试过，
     # 按既有单次 spawn 语义把「配置缺失」如实交给 run_dsh_task 去报。
@@ -1949,6 +2021,7 @@ async def run_assistant_task(
             web_search=web_search,
             author_rules=author_rules,
             reasoning_effort=reasoning_effort,
+            chat_session_id=chat_session_id,
         )
         return _with_gate(replace(result, capabilities=capabilities))
 
@@ -2010,6 +2083,7 @@ async def run_assistant_task(
                 web_search=web_search,
                 author_rules=author_rules,
                 reasoning_effort=reasoning_effort,
+                chat_session_id=chat_session_id,
             )
         except asyncio.CancelledError:
             # 用户主动 abort：路由段必须还原，而且**绝不**换下一条
@@ -2061,12 +2135,57 @@ async def run_assistant_task(
                 cand["source"],
             )
             # elapsed_s 报**总时长**（用户等的那段时间），每一条自己的耗时在 attempts 里
+            _fallback_info = None
+            _requested_key = (
+                (
+                    str((requested_candidate or {}).get("provider") or ""),
+                    str((requested_candidate or {}).get("modelId") or ""),
+                )
+                if requested_candidate
+                else None
+            )
+            _success_key = (str(cand.get("provider") or ""), str(cand.get("modelId") or ""))
+            _requested_missing = bool(model_id or provider) and requested_candidate is None
+            _switched = (
+                index > 1
+                or _requested_missing
+                or (_requested_key is not None and _requested_key != _success_key)
+            )
+            if _switched:
+                _first = candidates[0] if candidates else {}
+                _requested_label = (
+                    _resident_cand_label(requested_candidate)
+                    if requested_candidate
+                    else "/".join(
+                        part for part in (str(provider or ""), str(model_id or "")) if part
+                    )
+                    or _resident_cand_label(_first)
+                )
+                _fallback_info = {
+                    "from": _requested_label,
+                    "to": _resident_cand_label(cand),
+                    "attempt_index": index,
+                    "attempts_total": len(candidates),
+                    # 首选无法解析 / 首条就不是请求的模型：这属于“你要的模型不可用”，
+                    # 不能记成“它自己失败了”；index>1 则是真实失败后切换，保留 kind。
+                    "reason_kind": (
+                        "selected_model_unavailable"
+                        if (_requested_missing or index == 1)
+                        else kind
+                    ),
+                    # 只放路由标签，不含 key/baseUrl；供响应如实回填实际模型。
+                    "from_provider": str((requested_candidate or {}).get("provider") or provider or ""),
+                    "from_model": str((requested_candidate or {}).get("modelId") or model_id or ""),
+                    "to_provider": str(cand.get("provider") or ""),
+                    "to_model": str(cand.get("modelId") or ""),
+                }
             return _with_gate(
                 replace(
                     result,
                     elapsed_s=round(time.monotonic() - started, 3),
                     capabilities=capabilities,
                     attempts=tuple(attempts),
+                    model_fallback=_fallback_info,
                 )
             )
 
@@ -2229,7 +2348,7 @@ def resident_mode_enabled() -> bool:
     """这一轮走不走「会话级权限」这条路（常驻开着且没打开降级开关）。"""
     from app.core import dsh_resident
 
-    return dsh_resident.residency_enabled() and not tier_per_process_enabled()
+    return dsh_resident.resident_supported() and not tier_per_process_enabled()
 
 
 def kernel_run_profile(profile: str | None, access_mode: str | None) -> str:
@@ -2631,8 +2750,8 @@ async def prewarm_resident_kernel(
     """
     from app.core import dsh_resident
 
-    if not dsh_resident.residency_enabled():
-        return {"ok": False, "reason": "常驻未启用"}
+    if not dsh_resident.resident_supported():
+        return {"ok": False, "reason": "常驻未启用或当前 CLI 不支持"}
     access_mode, _access_why = _access_mode_for_gate(tier, None)
     name = kernel_run_profile(None, access_mode)
     prepared, prepare_why = _prepare_tier_profile(name)
@@ -2699,6 +2818,7 @@ def _resident_turn_context(
     permission: dict | None = None,
     author_rules: bool = True,
     reasoning_effort: str | None = None,
+    chat_session_id: str = "",
 ) -> dict:
     """P-11 的每轮请求附加项：环境覆盖（作品 / 联网 / 作者规则）+ 这一轮的模型。
 
@@ -2732,6 +2852,8 @@ def _resident_turn_context(
             NOVEL_ID_ENV: scope or None,
             WEB_OFF_ENV: "1" if web_search is False else None,
             AUTHOR_RULES_ENV: rules_block,
+            # 常驻进程服务多个会话：只能走每轮 env 覆盖，不能在建厂时冻结首个 sid。
+            "LZH_SESSION_ID": str(chat_session_id or "").strip() or None,
         },
     }
     provider, model_id = _resident_cand_key(cand)
@@ -2790,7 +2912,7 @@ async def _resident_stream(
     """
     from app.core import dsh_resident
 
-    if not dsh_resident.residency_enabled():
+    if not dsh_resident.resident_supported():
         return
     signature = resident_signature(name, access_mode)
     # T-456：会话级权限模式下，进程挂载时的沙箱只当"没下发过档的兜底"，取最窄的
@@ -2832,6 +2954,7 @@ async def _resident_stream(
                 access_mode=mount_access_mode,
                 novel_id=novel_id,
                 web_search=web_search,
+                session_id=chat_session_id,
             )
             if env2 is None:
                 logger.warning("[dsh] 常驻内核重建时 env 构造失败：%s", env_why2)
@@ -2855,6 +2978,7 @@ async def _resident_stream(
             permission=session_permission,
             author_rules=author_rules,
             reasoning_effort=reasoning_effort,
+            chat_session_id=chat_session_id,
         )
 
         turns_before = kernel.turns
@@ -3341,6 +3465,30 @@ async def run_assistant_stream(
         not model_provider
         or str(_resident_selected.get("provider") or "").lower() == str(model_provider).lower()
     )
+    # 首选未解析或已因冷却沉底时，不能等用户发现回答风格变了才知道换了模型。
+    _requested_cand = _req_picked if (model_id or model_provider) else _resident_selected
+    if not _req_picked and (model_id or model_provider):
+        # 请求点名了 provider/model 但配置里没有：用请求值做展示标签（不带 key/baseUrl），
+        # 让切换帧如实说明“你要的那条没有解析到”，而不是显示 "?/?"。
+        _requested_cand = {
+            "provider": str(model_provider or "").strip(),
+            "modelId": str(model_id or "").strip(),
+        }
+    _first_cand = candidates[0] if candidates else None
+    _requested_key = _candidate_key(_requested_cand) if _requested_cand else None
+    _first_key = _candidate_key(_first_cand) if _first_cand else None
+    if _first_cand and (
+        (_requested_key is None and bool(model_id or model_provider))
+        or (_requested_key is not None and _requested_key != _first_key)
+    ):
+        yield model_switch_frame(
+            from_cand=_requested_cand,
+            to_cand=_first_cand,
+            attempt_index=1,
+            attempts_total=len(candidates),
+            reason_kind="selected_model_unavailable",
+            elapsed_s=round(time.monotonic() - started, 3),
+        )
     if _resident_same_model:
         resident_stream = _resident_stream(
             prompt,
@@ -3373,6 +3521,12 @@ async def run_assistant_stream(
             async for _resident_evt in resident_stream:
                 yield _resident_evt
             return
+        logger.info(
+            "[dsh] 常驻内核不可用，本轮已切换至每轮 spawn（候选数=%d，首候选=%s/%s）",
+            len(candidates),
+            (candidates[0] or {}).get("provider", "?"),
+            (candidates[0] or {}).get("modelId", "?"),
+        )
 
     for index, cand in enumerate(candidates, start=1):
         attempt_started = time.monotonic()
@@ -3414,6 +3568,7 @@ async def run_assistant_stream(
             web_search=web_search,
             author_rules=author_rules,
             reasoning_effort=reasoning_effort,
+            session_id=chat_session_id,
         )
         if env is None:
             last_error = {
@@ -3425,6 +3580,16 @@ async def run_assistant_stream(
             break
 
         entry = _cli_entry()
+        if not entry.is_file():
+            reason = f"DSH CLI 入口不存在：{entry}"
+            logger.error("[dsh] %s", reason)
+            last_error = {
+                "type": "error",
+                "status": STATUS_SPAWN_ERROR,
+                "reason": reason,
+                "capabilities": capabilities,
+            }
+            break
         base_cmd = [
             _node_bin(), str(entry), "--profile", name,
             *_assistant_overlay_args(name),
@@ -3777,6 +3942,14 @@ async def run_assistant_stream(
                 interim=True,
                 attempt_index=index,
                 attempts_total=len(candidates),
+                elapsed_s=round(time.monotonic() - started, 3),
+            )
+            yield model_switch_frame(
+                from_cand=cand,
+                to_cand=candidates[index] if index < len(candidates) else None,
+                attempt_index=index,
+                attempts_total=len(candidates),
+                reason_kind=_refined_kind,
                 elapsed_s=round(time.monotonic() - started, 3),
             )
 

@@ -28,25 +28,92 @@ import type {
   WorldStructureOverride,
 } from "./types"
 import { sidecarAuthHeaders } from "./sidecarBridge"
+import { isRemoteAccess } from "../../utils/netEnv"
 
 function getBase(): string {
   // 融合后走创作软件后端挂载的 /api/reader 前缀
   return "/api/reader"
 }
 
+function deviceToken(): string {
+  try {
+    return String(localStorage.getItem("token") || "")
+  } catch {
+    return ""
+  }
+}
+
+/** 本机前端领取设备密钥；删除类请求即使全局鉴权关闭也必须携带。 */
+async function ensureDeviceToken(force = false): Promise<string> {
+  if (!force) {
+    const existing = deviceToken()
+    if (existing) return existing
+  }
+  try {
+    const boot = await fetch("/api/auth/local-bootstrap", {
+      headers: { Accept: "application/json" },
+    })
+    if (!boot.ok) return ""
+    const data = await boot.json()
+    const token = String(data?.token || "").trim()
+    if (token) localStorage.setItem("token", token)
+    return token
+  } catch {
+    return ""
+  }
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${getBase()}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...sidecarAuthHeaders(),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
-  })
+  const res = await requestWithDeviceAuth(path, init)
   if (!res.ok) {
     throw new Error(`API error: ${res.status} ${res.statusText}`)
   }
   return res.json() as Promise<T>
+}
+
+/** 统一发送：带设备密钥；本机 401/403 自动引导重放，远程 401/403 给手动粘贴入口。 */
+async function requestWithDeviceAuth(path: string, init?: RequestInit): Promise<Response> {
+  const send = async (token: string) =>
+    fetch(`${getBase()}${path}`, {
+      ...init,
+      headers: {
+        // FormData 必须让浏览器自己带 multipart boundary，不能写死 JSON。
+        ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+        ...sidecarAuthHeaders(),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers as Record<string, string> | undefined),
+      },
+    })
+
+  let token = deviceToken() || (await ensureDeviceToken())
+  const res = await send(token)
+  // 403 与 401 同路：错密钥一旦写进 localStorage，只认 401 会让每次请求都 403 且永不重新引导。
+  if (res.status !== 401 && res.status !== 403) return res
+
+  if (isRemoteAccess()) {
+    // 远程客户端没有本机回环引导权限：先丢弃失效密钥，避免下一次继续拿坏密钥重试。
+    try {
+      localStorage.removeItem("token")
+    } catch {
+      /* 隐私模式 */
+    }
+    // 给出可操作的粘贴入口（与主 client 同口径）。
+    const manual = typeof window.prompt === "function"
+      ? window.prompt("请输入电脑端访问密钥（可在本机设置页查看，或从数据目录 .auth_secret_key 获取）：")
+      : ""
+    const next = String(manual || "").trim()
+    if (!next) return res
+    try {
+      localStorage.setItem("token", next)
+    } catch {
+      /* 隐私模式 */
+    }
+    return send(next)
+  }
+
+  const fresh = await ensureDeviceToken(true)
+  // 密钥未变化时重放只会再吃一次同样的 403；直接交回调用方。
+  return fresh && fresh !== token ? send(fresh) : res
 }
 
 export function fetchNovels(): Promise<NovelsListResponse> {
@@ -492,14 +559,7 @@ export function fetchEntityProfile(
 
 /** POST/DELETE that surfaces the backend's Chinese `detail` message on failure. */
 async function overrideRequest<T>(path: string, init: RequestInit): Promise<T> {
-  const res = await fetch(`${getBase()}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...sidecarAuthHeaders(),
-      ...(init.headers as Record<string, string> | undefined),
-    },
-  })
+  const res = await requestWithDeviceAuth(path, init)
   if (!res.ok) {
     let detail = `${res.status}`
     try {
@@ -1071,8 +1131,8 @@ export async function confirmDataImport(
 ): Promise<Record<string, unknown>> {
   const form = new FormData()
   form.append("file", file)
-  const res = await fetch(
-    `${getBase()}/novels/import/confirm?overwrite=${overwrite}`,
+  const res = await requestWithDeviceAuth(
+    `/novels/import/confirm?overwrite=${overwrite}`,
     { method: "POST", headers: { ...sidecarAuthHeaders() }, body: form },
   )
   if (!res.ok) {
@@ -1127,8 +1187,8 @@ export async function confirmBackupImport(
 ): Promise<import("./types").BackupImportResult> {
   const form = new FormData()
   form.append("file", file)
-  const res = await fetch(
-    `${getBase()}/backup/import/confirm?conflict_mode=${conflictMode}`,
+  const res = await requestWithDeviceAuth(
+    `/backup/import/confirm?conflict_mode=${conflictMode}`,
     { method: "POST", headers: { ...sidecarAuthHeaders() }, body: form },
   )
   if (!res.ok) {

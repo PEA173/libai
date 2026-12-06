@@ -238,11 +238,23 @@ async def test_a_默认态_全局入口走内核(default_engine, kernel, endpoin
 
 
 @pytest.mark.asyncio
+async def test_a2_非流式缺失会话时合成sid(default_engine, kernel, endpoint_isolation):
+    body = await _drive_global({
+        **_REQUEST,
+        "messages": [{"role": "user", "content": "请分析这段剧情结构并给出修改建议"}],
+    })
+    assert body["code"] == 0
+    sid = kernel.calls[0]["chat_session_id"]
+    assert isinstance(sid, str) and sid.startswith("chat-")
+
+
+@pytest.mark.asyncio
 async def test_b_默认态_孵化入口走内核(default_engine, kernel, no_spawn):
     body = await _drive_incubate(novel_id=NOVEL)
     assert len(kernel.calls) == 1, "孵化入口没有走内核（run_assistant_task 未被调用）"
     call = kernel.calls[0]
     assert call["tier"] == resolve_entry_tier("incubate_assistant").value == "incubation"
+    assert str(call.get("chat_session_id") or "").startswith("incubate-")
     assert call["novel_id"] == NOVEL, "当前作品必须随会话进内核"
     assert body["code"] == 0 and body["data"]["engine"] == "dsh"
     assert body["data"]["reply"] == _REPLY

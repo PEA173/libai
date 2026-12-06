@@ -30,6 +30,11 @@ for _prof_dir in ('profile', 'profile-brain', 'profile-brain-full', 'profile-bra
         datas.append((_full_dir, f'dsh/lzh-plugin/{_prof_dir}'))
 if os.path.isdir('../skills'):
     datas.append(('../skills', 'skills'))
+if os.path.isdir('dsh-runtime') and (
+    os.path.isfile('dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js')
+    or os.path.isfile('dsh-runtime/lib/bin.js')
+):
+    datas.append(('dsh-runtime', 'dsh/cli'))
 for _cache_file in glob.glob('data/font_mapping_cache_*.json'):
     datas.append((_cache_file, 'bundled_data'))
 

@@ -22,7 +22,9 @@ import re
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.middleware.auth import require_destructive_auth
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -33,6 +35,7 @@ from app.core.llm_helper import (
     _stream_with_key_rotation,
 )
 from app.core.paths import CRAWLER_DB_PATH, DATA_DIR
+from app.core.session_journal import new_session_id
 from app.services.llm_result_cache import cache_get, cache_put, normalize_novel_text, sha1_text
 from app.services.incubate_prose_quality import assess_prose_quality
 from app.services.guards.human_texture_quality import CLICHE_FIX_HINTS, CLICHE_PATTERNS
@@ -2812,7 +2815,10 @@ async def assistant_stream(request: AssistantRequest):
                 novel_id=(request.novel_id or "").strip() or None,
                 web_search=request.web_search,
                 author_rules=(request.author_rules is not False),
-                chat_session_id=(request.chat_session_id or "").strip(),
+                chat_session_id=(
+                    (request.chat_session_id or "").strip()
+                    or new_session_id("incubate")
+                ),
                 model_id=(request.model_id or "").strip() or None,
             ):
                 evt_type = (evt or {}).get("type") if isinstance(evt, dict) else ""
@@ -3011,13 +3017,17 @@ async def assistant(request: AssistantRequest):
                 # 档位按入口（incubation），不写死、不读请求体
                 tier=_incubate_entry_tier(),
                 timeout_s=110.0,
-                model_fallback=[_req_model] if _req_model else None,
+                model_id=(_req_model or None),
                 # T-132：当前作品随会话进内核（插件以控制字段 scope_novel_id 回门禁）
                 novel_id=(request.novel_id or "").strip() or None,
                 # T-404：把「关」从提示词级变成工具面级。三态原样交下去，只有 False 会真禁网
                 # （None 自判 / True 强制都不改 spawn env，行为与改动前一致）。
                 web_search=request.web_search,
                 author_rules=(request.author_rules is not False),
+                chat_session_id=(
+                    (request.chat_session_id or "").strip()
+                    or new_session_id("incubate")
+                ),
             )
             if not (
                 _dsh_res.ok
@@ -4260,7 +4270,7 @@ async def incubation_sync_version():
             await db.close()
 
 
-@router.get("/sync/projects")
+@router.get("/sync/projects", dependencies=[Depends(require_destructive_auth)])
 async def incubation_sync_projects():
     """全量拉取所有未删除孵化项目（projects 为 JSON 字符串数组，前端自行解析）
 
@@ -4292,7 +4302,7 @@ async def incubation_sync_projects():
             await db.close()
 
 
-@router.put("/sync/projects/{project_id}")
+@router.put("/sync/projects/{project_id}", dependencies=[Depends(require_destructive_auth)])
 async def incubation_sync_put(project_id: str, body: IncubationSyncPutBody):
     """upsert 单个项目（整对象覆盖，last-write-wins）；data 必须是合法 JSON 且 project_id 一致"""
     try:

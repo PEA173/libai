@@ -32,6 +32,8 @@ export interface AgentActionRequest {
   title?: string;
   description?: string;
   novels?: TargetNovelItem[]; // 针对批量清理/删除
+  proposalToken?: string;
+  proposalIds?: string[];
 }
 
 interface AgentActionConfirmModalProps {
@@ -260,7 +262,20 @@ export const AgentActionConfirmModal: React.FC<AgentActionConfirmModalProps> = (
           setSubmitting(false);
           return;
         }
-        await client.post('/novel/batch-delete', { novel_ids: idsToDelete });
+        const proposalIds = request.proposalIds?.length
+          ? request.proposalIds
+          : novelsList.map((n) => String(n.id));
+        if (!request.proposalToken) {
+          throw new Error('确认已失效，请重新生成删除卡片');
+        }
+        const res: any = await executeAgentTool(
+          'confirm_delete_novels',
+          { novel_ids: idsToDelete.map(String), proposal_ids: proposalIds },
+          request.proposalToken,
+        );
+        if (res && res.success === false) {
+          throw new Error(res.error || res.message || '删除失败，请稍后重试');
+        }
         resultData = { deleted_ids: idsToDelete };
         antdMessage.success(`已成功彻底删除 ${idsToDelete.length} 部小说作品`);
         try {

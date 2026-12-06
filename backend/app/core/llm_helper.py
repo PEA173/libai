@@ -2676,6 +2676,136 @@ async def stream_llm(
                 yield str(content)
 
 
+# P0-4：供应商级连续失败/超时熔断器（可配置阈值与冷却时长）
+import time as _circuit_time
+
+_LLM_CIRCUIT_FAILS: Dict[Tuple[str, str], int] = {}
+_LLM_CIRCUIT_UNTIL: Dict[Tuple[str, str], float] = {}
+_LLM_RECOVERY_LOCKS: Dict[Tuple[str, str], asyncio.Lock] = {}
+
+
+def _recovery_lock(key: Tuple[str, str]) -> asyncio.Lock:
+    lock = _LLM_RECOVERY_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LLM_RECOVERY_LOCKS[key] = lock
+    return lock
+
+
+def _circuit_threshold() -> int:
+    try:
+        return max(1, int(os.environ.get("LZH_LLM_CIRCUIT_FAILS", "2") or "2"))
+    except ValueError:
+        return 2
+
+
+def _circuit_cooldown_s() -> float:
+    try:
+        return max(5.0, float(os.environ.get("LZH_LLM_CIRCUIT_COOLDOWN_S", "90") or "90"))
+    except ValueError:
+        return 90.0
+
+
+def _first_token_timeout_s() -> float:
+    try:
+        return max(3.0, float(os.environ.get("LZH_LLM_FIRST_TOKEN_TIMEOUT_S", "30") or "30"))
+    except ValueError:
+        return 30.0
+
+
+def _total_timeout_s(default: float = 120.0) -> float:
+    try:
+        return max(5.0, float(os.environ.get("LZH_LLM_TOTAL_TIMEOUT_S", str(default)) or str(default)))
+    except ValueError:
+        return default
+
+
+def _is_circuit_open(provider_name: str, model_name: str) -> bool:
+    """冷却期内为 True；到期后保留失败计数，由调用方先做真实探活再恢复。"""
+    key = (str(provider_name or "").lower(), str(model_name or "").lower())
+    until = _LLM_CIRCUIT_UNTIL.get(key, 0.0)
+    return until > 0.0 and _circuit_time.monotonic() < until
+
+
+def _circuit_recovery_due(provider_name: str, model_name: str) -> bool:
+    key = (str(provider_name or "").lower(), str(model_name or "").lower())
+    until = _LLM_CIRCUIT_UNTIL.get(key, 0.0)
+    if until > 0.0 and _circuit_time.monotonic() >= until:
+        logger.info("[LLM Circuit] 供应商 %s/%s 冷却到期，进入半开探活恢复", provider_name, model_name)
+        return True
+    return False
+
+
+async def recover_circuit_if_due(
+    provider_name: str, api_key: str, base_url: str, model_name: str,
+) -> str:
+    """冷却到期时的 single-flight 恢复门。
+
+    返回 ``"open"``（其他请求已重新熔断）、``"recovered"``（本请求探活成功
+    或等锁期间已由另一请求恢复）、``"failed"``（本次探活失败）或 ``"not_due"``。
+    锁内必须重查：等待期间状态可能已被其他协程改变。
+    """
+    if _is_circuit_open(provider_name, model_name):
+        return "open"
+    if not _circuit_recovery_due(provider_name, model_name):
+        return "not_due"
+    key = (str(provider_name or "").lower(), str(model_name or "").lower())
+    async with _recovery_lock(key):
+        if _is_circuit_open(provider_name, model_name):
+            return "open"
+        if not _circuit_recovery_due(provider_name, model_name):
+            return "recovered"
+        recovered = await probe_provider_for_recovery(
+            provider_name, api_key, base_url, model_name,
+        )
+        return "recovered" if recovered else "failed"
+
+
+async def probe_provider_for_recovery(
+    provider_name: str, api_key: str, base_url: str, model_name: str, timeout_s: float = 10.0,
+) -> bool:
+    """冷却到期后的真实最小探活（发 '.' / max_tokens=1），成功才恢复主流量并落日志。"""
+    try:
+        await asyncio.wait_for(
+            _call_llm_inner(
+                provider_name, api_key, base_url, model_name,
+                [{"role": "user", "content": "."}],
+                0.0, 1, None, 0.0, 0.0, False, {},
+            ),
+            timeout=timeout_s,
+        )
+        _record_circuit_success(provider_name, model_name)
+        logger.info("[LLM Circuit] 真实探活成功，已恢复主供应商 %s/%s 流量", provider_name, model_name)
+        return True
+    except Exception as exc:
+        # 半开探活失败继续累计失败次数，并重新给一个完整冷却窗口；不能因运行时
+        # 阈值变化让下一轮立即再次探活，更不能直接放行主流量。
+        _record_circuit_failure(provider_name, model_name)
+        key = (str(provider_name or "").lower(), str(model_name or "").lower())
+        _LLM_CIRCUIT_UNTIL[key] = _circuit_time.monotonic() + _circuit_cooldown_s()
+        logger.warning("[LLM Circuit] 真实探活失败，保持冷却 %s/%s：%s", provider_name, model_name, exc)
+        return False
+
+
+def _record_circuit_success(provider_name: str, model_name: str) -> None:
+    key = (str(provider_name or "").lower(), str(model_name or "").lower())
+    _LLM_CIRCUIT_FAILS.pop(key, None)
+    _LLM_CIRCUIT_UNTIL.pop(key, None)
+
+
+def _record_circuit_failure(provider_name: str, model_name: str) -> None:
+    key = (str(provider_name or "").lower(), str(model_name or "").lower())
+    fails = _LLM_CIRCUIT_FAILS.get(key, 0) + 1
+    _LLM_CIRCUIT_FAILS[key] = fails
+    if fails >= _circuit_threshold():
+        cd = _circuit_cooldown_s()
+        _LLM_CIRCUIT_UNTIL[key] = _circuit_time.monotonic() + cd
+        logger.warning(
+            "[LLM Circuit] 供应商 %s/%s 连续失败 %d 次，已熔断冷却 %.0fs",
+            provider_name, model_name, fails, cd,
+        )
+
+
 async def call_llm(
     messages: List[dict],
     model: str = DEFAULT_MODEL,
@@ -3033,7 +3163,10 @@ async def call_llm(
         backoff_base = fallback_config.get("backoffBaseSeconds", 2.0)
         backoff_max = fallback_config.get("backoffMaxSeconds", 30.0)
         backoff_jitter = fallback_config.get("backoffJitter", 0.25)
-        provider_timeout = fallback_config.get("timeoutSeconds", 120.0)
+        provider_timeout = max(
+            float(fallback_config.get("timeoutSeconds", 120.0)),
+            _total_timeout_s(float(fallback_config.get("timeoutSeconds", 120.0))),
+        )
         retryable_codes = set(fallback_config.get("recognizeAsRetryable", [401, 429, 500, 502, 503, 504]))
         # V26.5: 调用方可显式抬高单模型超时（如池源 6 卡生成、推理模型思考时间长）
         if timeout_seconds:
@@ -3092,6 +3225,23 @@ async def call_llm(
             attempt_base_url = attempt["base_url"]
             attempt_model = attempt["model"]
             is_primary = attempt.get("is_primary", False)
+
+            if _is_circuit_open(attempt_provider, attempt_model):
+                logger.info(
+                    "[LLM Circuit] 跳过冷却中的供应商 %s/%s，切换下一候选（如有）",
+                    attempt_provider, attempt_model,
+                )
+                continue
+            if _circuit_recovery_due(attempt_provider, attempt_model):
+                recovery_state = await recover_circuit_if_due(
+                    attempt_provider, attempt_api_key, attempt_base_url, attempt_model,
+                )
+                if recovery_state in ("open", "failed"):
+                    logger.info(
+                        "[LLM Circuit] 探活未恢复（%s），跳过供应商 %s/%s，切换下一候选（如有）",
+                        recovery_state, attempt_provider, attempt_model,
+                    )
+                    continue
 
             # ===== 多 Key 轮换：获取该 baseUrl 的密钥池（仅多密钥时启用） =====
             key_pool = None
@@ -3224,7 +3374,9 @@ async def call_llm(
             # 如果成功，跳出外层循环
             if result is not None:
                 _used_provider, _used_model = attempt_provider, attempt_model
+                _record_circuit_success(attempt_provider, attempt_model)
                 break
+            _record_circuit_failure(attempt_provider, attempt_model)
         
         # 全部失败 → 优雅降级
         if result is None:
@@ -4089,6 +4241,7 @@ async def stream_openai_compatible(
             url, model, provider, _thinking_on, len(messages),
         )
         client = get_http_client()
+        _first_token_deadline = _time.monotonic() + _first_token_timeout_s()
         async with client.stream("POST", url, headers=headers, json=payload) as resp:
             logger.info(
                 "[stream_openai_compatible] HTTP %d (%dms) model=%s",
@@ -4103,7 +4256,22 @@ async def stream_openai_compatible(
                 return
             _last_usage = {}
             _done_emitted = False
-            async for raw_line in resp.aiter_lines():
+            _first_token_received = False
+            _lines = resp.aiter_lines()
+            while True:
+                # 首个 reasoning/content 必须在独立阈值内到达；之后是持续生成，
+                # 不能拿首字阈值误杀长正文。
+                _wait_s = (
+                    max(0.1, _first_token_deadline - _time.monotonic())
+                    if not _first_token_received else None
+                )
+                try:
+                    raw_line = await (
+                        asyncio.wait_for(_lines.__anext__(), timeout=_wait_s)
+                        if _wait_s is not None else _lines.__anext__()
+                    )
+                except StopAsyncIteration:
+                    break
                 line = raw_line.strip()
                 if not line or not line.startswith("data:"):
                     continue
@@ -4145,8 +4313,10 @@ async def stream_openai_compatible(
                     if reasoning:
                         clean_reasoning = ThinkingNormalizer.normalize_chunk(reasoning)
                         if clean_reasoning:
+                            _first_token_received = True
                             yield f"data: {_json.dumps({'type': 'thinking', 'content': clean_reasoning}, ensure_ascii=False)}\n\n"
                     if content:
+                        _first_token_received = True
                         yield f"data: {_json.dumps({'type': 'content', 'content': content}, ensure_ascii=False)}\n\n"
                 except _json.JSONDecodeError:
                     continue
@@ -4266,6 +4436,7 @@ async def _stream_with_key_rotation(
             return
         code = _extract_http_code(first_chunk)
         if code in (429, 401, 403):
+            await gen.aclose()
             await get_key_pool_manager().mark_failure(key_pool, key_state.key_id, code, first_chunk)
             logger.warning(
                 f"[KeyRotate] 流式 key {key_state.masked_key} 失败(HTTP {code})，切换下一个"

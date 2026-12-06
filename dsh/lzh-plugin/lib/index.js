@@ -72,7 +72,6 @@ const TOOLS_URL = trimUrl(process.env.LZH_TOOLS_URL)
 // 两处地址必须同源，不另设环境变量（T-130 的教训：多一个可猜的地址 = 多一种"猜错就全拒"）。
 const BROWSER_TOOLS_URL = TOOLS_URL ? TOOLS_URL.replace(/\/tools$/, '') + '/browser-tools' : ''
 const PROFILE = process.env.LZH_PROFILE || 'lzh-assistant'
-const SESSION_ID = process.env.LZH_SESSION_ID || ''
 
 /**
  * T-434 · 当前作品：**每个调用点现读**，不在挂载时定死。
@@ -164,7 +163,9 @@ function log(line) {
  */
 function gateContext(extra) {
   const ctx = { profile: PROFILE }
-  if (SESSION_ID) ctx.session_id = SESSION_ID
+  // 常驻进程跨会话复用：session 与 novel 一样是每轮事实，不能在加载时冻结。
+  const sessionId = String(process.env.LZH_SESSION_ID || '').trim()
+  if (sessionId) ctx.session_id = sessionId
   const novel = novelId()
   if (novel) ctx.scope_novel_id = novel
   return Object.assign(ctx, extra || {})
@@ -193,9 +194,13 @@ async function gate(tool, args, needsApproval) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(
-        needsApproval
-          ? gateContext({ tool, arguments: args || {}, await_approval: true })
-          : gateContext({ tool }),
+        // 非确认调用同样要带真实参数：写前检索门禁（read-before-write）与
+        // decide_write 的路径/命令判定都依赖它；只传工具名等于让门禁盲判。
+        gateContext(
+          needsApproval
+            ? { tool, arguments: args || {}, await_approval: true }
+            : { tool, arguments: args || {} },
+        ),
       ),
     })
     const body = await res.json().catch(() => null)

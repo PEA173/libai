@@ -10,12 +10,13 @@ import re
 import shutil
 import logging
 from datetime import datetime
-from fastapi import APIRouter, HTTPException, UploadFile, File, BackgroundTasks, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, UploadFile, File, BackgroundTasks, Query, Depends
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict
 from app.services.knowledge_engine import calculate_notepad_length
 from app.services import chapter_versions
 from app.core.prompt_registry import get_prompt
+from app.middleware.auth import require_destructive_auth
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +33,8 @@ def safe_json_loads(value: str, default=None):
 
 
 class BatchDeleteRequest(BaseModel):
-    """批量删除请求体"""
-    novel_ids: List[str]
+    """批量删除请求体；空集合直接拒绝，避免无意义事务与误导文案。"""
+    novel_ids: List[str] = Field(..., min_length=1)
 
 from app.core.config import settings
 import aiosqlite
@@ -1309,16 +1310,26 @@ async def update_novel(novel_id: str, request: UpdateNovelRequest):
         await db.close()
 
 
-@router.post("/batch-delete")
-async def batch_delete_novels(request: BatchDeleteRequest):
-    """
-    批量三层级联物理删除作品（性能优化版）。
-    - 合并为单条 SQL 脚本执行
-    - 文件清理放入后台
-    """
-    if not request.novel_ids:
-        return {"code": 0, "message": "无需删除", "data": {"deleted_count": 0, "deleted_ids": []}}
+_NOVEL_CASCADE_TABLES = (
+    "chapters", "characters", "outlines", "world_settings",
+    "foreshadowings", "timeline_events", "memos", "items",
+    "enhancement_policies", "narrative_terms", "story_refactor_plans",
+    "narrative_pruning_log", "novel_analysis_cache", "creative_linkages",
+    "chapter_graphs", "meme_usage_log", "chat_sessions",
+    "pf_workspace_slots", "pf_chapter_versions", "pf_chapter_briefs",
+    "pf_guard_results", "pf_agent_reviews", "pf_story_contracts",
+    "pf_story_commits", "pf_writing_rules", "pf_outline_versions",
+    "pf_volume_plans", "pf_chapter_plans",
+)
 
+
+async def _cascade_delete_novels(novel_ids: List[str]) -> dict:
+    """共享的物理级联删除实现；调用方必须先完成用户/Agent 授权。
+
+    多表删除在同一个事务中执行，任何失败都 ROLLBACK；成功后才安排文件清理。
+    """
+    if not novel_ids:
+        return {"deleted_count": 0, "deleted_ids": [], "cleaned_tables": []}
     db = await get_db()
     try:
         # 获取实际存在的表名
@@ -1329,22 +1340,11 @@ async def batch_delete_novels(request: BatchDeleteRequest):
             async for row in cursor:
                 existing_tables.add(row[0])
 
-        cascade_tables = [
-            "chapters", "characters", "outlines", "world_settings",
-            "foreshadowings", "timeline_events", "memos", "items",
-            "enhancement_policies", "narrative_terms", "story_refactor_plans",
-            "narrative_pruning_log", "novel_analysis_cache", "creative_linkages",
-            "chapter_graphs", "meme_usage_log", "chat_sessions",
-            "pf_workspace_slots", "pf_chapter_versions", "pf_chapter_briefs",
-            "pf_guard_results", "pf_agent_reviews", "pf_story_contracts",
-            "pf_story_commits", "pf_writing_rules", "pf_outline_versions",
-            "pf_volume_plans", "pf_chapter_plans",
-        ]
-        existing_cascade = [t for t in cascade_tables if t in existing_tables]
+        existing_cascade = [t for t in _NOVEL_CASCADE_TABLES if t in existing_tables]
 
         # 安全修复：使用参数化查询防止 SQL 注入（替代原 f-string 拼接）
-        id_params = ",".join("?" for _ in request.novel_ids)
-        id_values = [str(nid) for nid in request.novel_ids]
+        id_params = ",".join("?" for _ in novel_ids)
+        id_values = [str(nid) for nid in novel_ids]
 
         sql_stmts = []
         for table in existing_cascade:
@@ -1357,103 +1357,72 @@ async def batch_delete_novels(request: BatchDeleteRequest):
         sql_stmts.append(f"DELETE FROM novels WHERE id IN ({id_params})")
 
         # 显式事务（isolation_level=None 下需手动 BEGIN/COMMIT）
-        await db.execute("BEGIN")
+        await _retry_on_db_locked(lambda: db.execute("BEGIN IMMEDIATE"))
         try:
             for sql in sql_stmts:
-                await db.execute(sql, id_values)
-            await db.execute("COMMIT")
+                await _retry_on_db_locked(lambda s=sql: db.execute(s, id_values))
+            await _retry_on_db_locked(lambda: db.execute("COMMIT"))
         except Exception:
-            await db.execute("ROLLBACK")
+            try:
+                await db.execute("ROLLBACK")
+            except aiosqlite.Error as rollback_err:
+                logger.warning("级联删除失败后的 ROLLBACK 失败: %s", type(rollback_err).__name__)
             raise
 
         # 文件清理放入后台
-        for nid in request.novel_ids:
+        for nid in novel_ids:
             asyncio.get_event_loop().run_in_executor(
                 None, _cleanup_novel_files, str(nid)
             )
 
-        logger.info(f"批量级联删除成功: {len(request.novel_ids)} 部作品")
+        logger.info("批量级联删除成功: %d 部作品", len(novel_ids))
+        return {
+            "deleted_count": len(novel_ids),
+            "deleted_ids": list(novel_ids),
+            "cleaned_tables": existing_cascade,
+        }
+    except Exception as e:
+        logger.error(f"批量删除失败: {e}")
+        raise
+    finally:
+        await db.close()
+
+
+@router.post("/batch-delete", dependencies=[Depends(require_destructive_auth)])
+async def batch_delete_novels(request: BatchDeleteRequest):
+    """用户在书架/设置页明确确认后的批量删除入口（必须持设备密钥）。"""
+    try:
+        novel_ids = list(dict.fromkeys(str(nid).strip() for nid in request.novel_ids if str(nid).strip()))
+        if not novel_ids:
+            raise HTTPException(status_code=422, detail="请至少选择一部要删除的作品")
+        data = await _cascade_delete_novels(novel_ids)
+        return {"code": 0, "message": "success", "data": data}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"批量删除失败: {e}")
+        raise HTTPException(status_code=500, detail=f"批量删除失败: {type(e).__name__}")
+
+
+@router.delete("/{novel_id}", dependencies=[Depends(require_destructive_auth)])
+async def delete_novel(novel_id: str):
+    """单本物理删除；与批量入口共用同一套原子级联实现。"""
+    clean_id = str(novel_id or "").strip()
+    if not clean_id:
+        raise HTTPException(status_code=422, detail="作品 ID 不能为空")
+    try:
+        data = await _cascade_delete_novels([clean_id])
         return {
             "code": 0,
             "message": "success",
             "data": {
-                "deleted_count": len(request.novel_ids),
-                "deleted_ids": request.novel_ids,
+                "deleted_id": clean_id,
+                "cleaned_tables": data.get("cleaned_tables") or [],
             },
         }
     except Exception as e:
-        logger.error(f"批量删除失败: {e}")
-        raise HTTPException(status_code=500, detail=f"批量删除失败: {type(e).__name__}")
-    finally:
-        await db.close()
-
-
-@router.delete("/{novel_id}")
-async def delete_novel(novel_id: str):
-    """
-    三层级联物理删除小说（性能优化版）：
-    - 将所有 DELETE 合并为单条 SQL 脚本，一次 executescript 完成
-    - 文件清理放入后台任务，不阻塞 API 响应
-    """
-    db = await get_db()
-    try:
-        # 一次性获取数据库中实际存在的表名（避免对不存在的表执行 DELETE 报错）
-        existing_tables = set()
-        async with db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ) as cursor:
-            async for row in cursor:
-                existing_tables.add(row[0])
-
-        # 构建级联删除的表列表（只包含实际存在的表）
-        cascade_tables = [
-            "chapters", "characters", "outlines", "world_settings",
-            "foreshadowings", "timeline_events", "memos", "items",
-            "enhancement_policies", "narrative_terms", "story_refactor_plans",
-            "narrative_pruning_log", "novel_analysis_cache", "creative_linkages",
-            "chapter_graphs", "meme_usage_log", "chat_sessions",
-            "pf_workspace_slots", "pf_chapter_versions", "pf_chapter_briefs",
-            "pf_guard_results", "pf_agent_reviews", "pf_story_contracts",
-            "pf_story_commits", "pf_writing_rules", "pf_outline_versions",
-            "pf_volume_plans", "pf_chapter_plans",
-        ]
-        existing_cascade = [t for t in cascade_tables if t in existing_tables]
-
-        # 安全修复：使用参数化查询防止 SQL 注入（替代原 f-string 拼接）
-        sql_stmts = []
-        for table in existing_cascade:
-            sql_stmts.append(f"DELETE FROM [{table}] WHERE novel_id=?")
-        # FTS5 索引清洗
-        if "chapters_fts" in existing_tables:
-            sql_stmts.append(
-                "DELETE FROM chapters_fts WHERE rowid IN "
-                "(SELECT rowid FROM chapters WHERE novel_id=?)"
-            )
-        # 主表删除
-        sql_stmts.append("DELETE FROM novels WHERE id=?")
-
-        # 显式事务（isolation_level=None 下需手动 BEGIN/COMMIT）
-        await _retry_on_db_locked(lambda: db.execute("BEGIN IMMEDIATE"))
-        try:
-            for sql in sql_stmts:
-                await _retry_on_db_locked(lambda s=sql: db.execute(s, (novel_id,)))
-            await _retry_on_db_locked(lambda: db.execute("COMMIT"))
-        except Exception:
-            await db.execute("ROLLBACK")
-            raise
-
-        # 文件清理放入后台，不阻塞响应
-        asyncio.get_event_loop().run_in_executor(
-            None, _cleanup_novel_files, novel_id
-        )
-
-        logger.info(f"[级联删除] 小说 {novel_id} 已彻底删除，清理了 {len(existing_cascade)} 张关联表")
-        return {"code": 0, "message": "success", "data": {"deleted_id": novel_id, "cleaned_tables": existing_cascade}}
-    except Exception as e:
         logger.error(f"删除小说失败: {e}")
         raise HTTPException(status_code=500, detail=f"删除小说失败: {type(e).__name__}")
-    finally:
-        await db.close()
 
 
 # ---------- 全文搜索（FTS5） ----------
@@ -3220,7 +3189,7 @@ async def create_novel_from_file(
 
 # ---------- 文件导入到已有作品（高兼容性分章解析） ----------
 
-@router.post("/{novel_id}/import-file")
+@router.post("/{novel_id}/import-file", dependencies=[Depends(require_destructive_auth)])
 async def import_file_to_novel(
     novel_id: str,
     file: UploadFile = File(...),

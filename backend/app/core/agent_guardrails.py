@@ -14,7 +14,10 @@
 """
 from __future__ import annotations
 
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -278,3 +281,107 @@ def sanitize_tool_output(tool_name: str, result: Any) -> Any:
         )
         cleaned["_prompt_injection_signals"] = injection_hits
     return cleaned
+
+
+# ============================================================
+# 4. 写前检索硬门禁（Read-Before-Write Guard，P0-3）
+# ============================================================
+
+_DISCOVERY_TOOL_TOKENS = (
+    "read", "list", "search", "find", "grep", "glob", "inspect",
+    "get", "status", "detect", "ls", "cat", "view", "scan", "query",
+)
+_WRITE_CREATE_TOOLS = frozenset({
+    "write_file", "edit_file", "create_file", "save_file", "fs_write",
+    "mcp_deploy_custom_server", "mcp_create_server", "create_mcp_server",
+    "plugin_create", "write", "edit", "patch",
+})
+_SESSION_DISCOVERY: Dict[str, set] = {}
+_MAX_DISCOVERY_SESSIONS = 512
+
+
+def _is_discovery_tool(tool_name: str) -> bool:
+    t = str(tool_name or "").strip().lower()
+    if not t:
+        return False
+    if t in _WRITE_CREATE_TOOLS:
+        return False
+    return any(tok in t for tok in _DISCOVERY_TOOL_TOKENS)
+
+
+def record_session_discovery(session_id: str, tool_name: str) -> None:
+    """记录本会话已完成过检索/读取工具调用，放行后续写/建文件操作。"""
+    sid = str(session_id or "").strip()
+    if not sid or not _is_discovery_tool(tool_name):
+        return
+    if sid not in _SESSION_DISCOVERY and len(_SESSION_DISCOVERY) >= _MAX_DISCOVERY_SESSIONS:
+        oldest = next(iter(_SESSION_DISCOVERY), None)
+        if oldest is not None:
+            _SESSION_DISCOVERY.pop(oldest, None)
+    _SESSION_DISCOVERY.setdefault(sid, set()).add(str(tool_name or "").strip().lower())
+
+
+def check_read_before_write(
+    session_id: str, tool_name: str, arguments: Any = None,
+) -> Optional[HardVetoHit]:
+    """写前检索硬门禁：同一会话内尚未执行过任何检索/读取时，禁止直接写文件或新建 MCP。"""
+    import os
+    if str(os.environ.get("LZH_READ_BEFORE_WRITE_GUARD") or "1").strip() == "0":
+        return None
+    sid = str(session_id or "").strip()
+    tname = str(tool_name or "").strip().lower()
+    if tname not in _WRITE_CREATE_TOOLS:
+        return None
+    args = arguments if isinstance(arguments, dict) else {}
+    if not sid:
+        logger.warning("[ReadBeforeWrite] 拦截缺少会话标识的写操作 tool=%s", tname)
+        return HardVetoHit(
+            rule_id="veto_write_without_session",
+            category="read_before_write",
+            message=(
+                "写前检索门禁拦截：本次调用缺少会话标识，无法核对是否已完成先检索；"
+                "请在同一会话中先检索现有实现后再写入。"
+            ),
+        )
+    # 明确豁免情形（列明并落日志）：用户明确要求新建文件
+    if args.get("explicit_new_file") is True or args.get("create_new") is True:
+        logger.info("[ReadBeforeWrite] 豁免放行 session=%s tool=%s reason=explicit_new_file", sid, tname)
+        return None
+    if _SESSION_DISCOVERY.get(sid):
+        return None
+    logger.warning("[ReadBeforeWrite] 拦截未先检索的写操作 session=%s tool=%s", sid, tname)
+    return HardVetoHit(
+        rule_id="veto_write_without_discovery",
+        category="read_before_write",
+        message=(
+            "写前检索门禁拦截：在写代码、建文件或部署自定义 MCP 前，"
+            "必须先检索仓库已有实现与注册表（如代码搜索、lzh_tools_search、"
+            "查看 backend/data/mcp_adapters/ 或 mcp_list_servers），确认可复用或无现成实现后再写。"
+        ),
+    )
+
+
+def load_workspace_agents_md(workspace_dir: Optional[Any] = None, max_chars: int = 8000) -> Tuple[str, str]:
+    """运行时读取工作目录 AGENTS.md 并明确落日志（有则记路径与字数，无则明确记为无）。"""
+    candidates: List[Path] = []
+    if workspace_dir:
+        candidates.append(Path(str(workspace_dir)) / "AGENTS.md")
+    try:
+        candidates.append(Path(__file__).resolve().parents[3] / "AGENTS.md")
+    except Exception as exc:
+        logger.debug("[AGENTS.md] 计算仓库根路径失败: %s", exc)
+    checked: List[str] = []
+    for p in candidates:
+        p_str = str(p)
+        if p_str in checked:
+            continue
+        checked.append(p_str)
+        try:
+            if p.is_file():
+                text = p.read_text(encoding="utf-8", errors="replace").strip()[:max_chars]
+                logger.info("[AGENTS.md] 已读取工作区约定：%s（%d 字符）", p_str, len(text))
+                return text, p_str
+        except Exception as exc:
+            logger.warning("[AGENTS.md] 读取失败 %s: %s", p_str, exc)
+    logger.info("[AGENTS.md] 未找到工作区约定文件（已查：%s）", ", ".join(checked) or "无")
+    return "", ""

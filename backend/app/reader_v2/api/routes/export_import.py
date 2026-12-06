@@ -4,8 +4,10 @@ import gzip
 import json
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
+
+from app.middleware.auth import require_destructive_auth
 
 from app.reader_v2.db import novel_store
 from app.reader_v2.services import export_service
@@ -152,7 +154,7 @@ async def preview_import(file: UploadFile):
     return preview
 
 
-@router.post("/novels/import/confirm")
+@router.post("/novels/import/confirm", dependencies=[Depends(require_destructive_auth)])
 async def confirm_import(file: UploadFile, overwrite: bool = False):
     """Import a novel from an exported file (.air or .json)."""
     content = await file.read()

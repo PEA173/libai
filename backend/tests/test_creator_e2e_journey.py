@@ -17,6 +17,10 @@ from httpx import AsyncClient, ASGITransport
 
 from app.main import app, _mount_deferred_routers
 from app.core import startup_state
+from app.core.pipeline_config import settings as _auth_settings
+
+# 删除作品是破坏性操作：即使全局 AUTH_ENABLED=False，也必须携带设备密钥。
+_DELETE_HEADERS = {"Authorization": f"Bearer {_auth_settings.AUTH_SECRET_KEY}"}
 
 
 @pytest.fixture(autouse=True)
@@ -131,7 +135,7 @@ async def test_creator_end_to_end_journey():
         finally:
             # 8. 净室清理：级联物理删除测试小说
             if novel_id:
-                del_resp = await client.delete(f"/api/novel/{novel_id}")
+                del_resp = await client.delete(f"/api/novel/{novel_id}", headers=_DELETE_HEADERS)
                 assert del_resp.status_code == 200
                 del_res = del_resp.json()
                 assert del_res.get("code") == 0

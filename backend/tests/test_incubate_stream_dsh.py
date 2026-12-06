@@ -84,3 +84,30 @@ async def test_incubate_assistant_stream_endpoint(monkeypatch):
     assert len(recorded) == 1
     assert recorded[0]["tier"] == "incubation"
     assert recorded[0]["novel_id"] == "novel-inc-100"
+    # 流式孵化同样必须兜底合成 sid：前端漏传时当轮写操作不能被 fail-closed 误拒。
+    assert str(recorded[0].get("chat_session_id") or "").startswith("incubate-")
+
+
+@pytest.mark.asyncio
+async def test_incubate_assistant_stream_keeps_explicit_session(monkeypatch):
+    from app.api.incubate import assistant_stream
+
+    recorded = []
+
+    async def fake_stream(prompt, **kwargs):
+        recorded.append({"prompt": prompt, **kwargs})
+        yield {"type": "done", "elapsed_s": 0.1}
+
+    monkeypatch.setattr(dsh_bridge, "run_assistant_stream", fake_stream)
+    req = AssistantRequest(
+        action="chat",
+        stage="core_梗",
+        content="测试流式会话",
+        novel_id="novel-inc-100",
+        chat_session_id="incubate-explicit-1",
+    )
+    response = await assistant_stream(req)
+    async for _chunk in response.body_iterator:
+        pass
+
+    assert recorded[0]["chat_session_id"] == "incubate-explicit-1", "显式会话不得被覆盖"

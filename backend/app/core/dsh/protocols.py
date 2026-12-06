@@ -177,6 +177,8 @@ class DshResult:
     gate_url: str = ""
     gate_reached: bool | None = None
     gate_detail: str = ""
+    # 实际应答候选与请求首选不一致时给出可展示、可审计的路由信息；未切换为 None。
+    model_fallback: dict | None = None
 
     def __bool__(self) -> bool:
         return self.ok

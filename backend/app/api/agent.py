@@ -139,9 +139,11 @@ async def authorize_tool_call(payload: dict):
     )
     ctx.tier = AgentTier.parse(tier_name)
     try:
+        gate_arguments = payload.get("arguments")
         result = await asyncio.to_thread(
             authorize_tool, tool_for_gate, ctx,
             channel=Channel.BLOCKING, registry=_gate_registry_view(),
+            arguments=gate_arguments if isinstance(gate_arguments, dict) else {},
         )
     except Exception as exc:  # noqa: BLE001 - 门禁本身出错必须 fail-closed
         # T-180：异常原文只进日志与结构化字段（exception），不回显给使用者/模型
@@ -183,7 +185,6 @@ async def authorize_tool_call(payload: dict):
         keep_t142 = (tool_for_gate in DOMAIN_WRITE_TOOLS
                      and mode_now != ai_write_permission.MODE_READ_ONLY)
         if not keep_t142:
-            gate_arguments = payload.get("arguments")
             decision = await ai_write_permission.decide_write(
                 tool=tool_for_gate,
                 arguments=gate_arguments if isinstance(gate_arguments, dict) else {},

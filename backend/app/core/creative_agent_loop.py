@@ -42,6 +42,7 @@ from app.core.agent_runtime import (
     transition,
 )
 from app.core.prompt_registry import get_prompt
+from app.core.session_journal import new_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -323,6 +324,10 @@ class CreativeAgentLoop:
             tier=tier_value,
             timeout_s=110.0,
             novel_id=ctx.novel_id,
+            chat_session_id=(
+                str(getattr(ctx, "session_id", "") or "").strip()
+                or new_session_id("creative")
+            ),
         )
         if result.ok and result.status == dsh_bridge.STATUS_OK and result.text.strip():
             ctx.final_response = result.text.strip()

@@ -96,6 +96,29 @@ def test_门禁自身异常时fail_closed(client, monkeypatch):
     assert "gate exploded" in body["data"]["exception"]
 
 
+def test_authorize_receives_real_arguments(client, monkeypatch):
+    captured = {}
+
+    def _capture(tool_name, ctx, **kwargs):
+        captured["tool"] = tool_name
+        captured["session_id"] = ctx.session_id
+        captured["arguments"] = kwargs.get("arguments")
+        return ar.AuthResult(action=ar.AuthAction.EXECUTE, reason="ok")
+
+    monkeypatch.setattr(ar, "authorize_tool", _capture)
+    response = client.post("/api/agent/authorize", json={
+        "tool": "file_write",
+        "profile": "lzh-assistant",
+        "session_id": "chat-real-args",
+        "arguments": {"path": "chapter.md", "content": "正文", "create_new": True},
+    })
+    assert response.status_code == 200, response.text
+    assert captured["session_id"] == "chat-real-args"
+    assert captured["arguments"] == {
+        "path": "chapter.md", "content": "正文", "create_new": True,
+    }
+
+
 def test_三个profile各自映射到正确档位(client, monkeypatch):
     monkeypatch.setattr(ar, "authorize_tool", _fake("EXECUTE"))
     for profile, tier in (("lzh-assistant", "global"), ("lzh-incubate", "incubation"),

@@ -25,7 +25,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel, Field
 
 from app.core.llm_helper import call_llm
@@ -670,7 +672,7 @@ async def delete_card(card_id: str):
     return {"code": 0}
 
 
-@router.post("/cards/batch-delete")
+@router.post("/cards/batch-delete", dependencies=[Depends(require_destructive_auth)])
 async def batch_delete_cards(payload: BatchDeleteIn):
     if not payload.ids:
         return {"code": 0, "data": {"deleted": 0}}

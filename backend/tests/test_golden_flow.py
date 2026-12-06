@@ -15,6 +15,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.core.pipeline_config import settings as _auth_settings
+
+# 删除作品是破坏性操作：即使全局 AUTH_ENABLED=False，也必须携带设备密钥。
+_DELETE_HEADERS = {"Authorization": f"Bearer {_auth_settings.AUTH_SECRET_KEY}"}
 
 
 @pytest.fixture(scope="module")
@@ -50,7 +54,7 @@ def golden_novel(golden_client):
     }
 
     # 测试结束后物理清理
-    golden_client.delete(f"/api/novel/{novel_id}")
+    golden_client.delete(f"/api/novel/{novel_id}", headers=_DELETE_HEADERS)
 
 
 def test_01_novel_creation(golden_novel):

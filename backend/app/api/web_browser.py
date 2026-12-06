@@ -27,7 +27,9 @@ import struct
 import httpx
 
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Response, WebSocket, WebSocketDisconnect
+
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel, Field
 
 from app.services.web_browser_service import (
@@ -629,7 +631,7 @@ async def get_browser_data():
     }
 
 
-@router.post("/data/clear")
+@router.post("/data/clear", dependencies=[Depends(require_destructive_auth)])
 async def clear_browser_data():
     """一键清除：先收内核再删目录，返回真实清掉的处数与释放的 MB。"""
     svc = get_web_browser_service()

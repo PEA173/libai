@@ -14,6 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.core.pipeline_config import settings as _auth_settings
+
+# 删除作品是破坏性操作：即使全局 AUTH_ENABLED=False，也必须携带设备密钥。
+_DELETE_HEADERS = {"Authorization": f"Bearer {_auth_settings.AUTH_SECRET_KEY}"}
 
 client = TestClient(app)
 
@@ -94,11 +98,11 @@ def novel_ctx():
 
     # 清理：删除测试小说（CASCADE 清关联数据）+ reader 库
     try:
-        client.delete(f"/api/novel/{novel_id}")
+        client.delete(f"/api/novel/{novel_id}", headers=_DELETE_HEADERS)
     except Exception:
         pass
     try:
-        client.delete(f"/api/reader/novels/bridge-{novel_id}")
+        client.delete(f"/api/reader/novels/bridge-{novel_id}", headers=_DELETE_HEADERS)
     except Exception:
         pass
 

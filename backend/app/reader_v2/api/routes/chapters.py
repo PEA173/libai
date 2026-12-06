@@ -2,7 +2,9 @@
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel
 
 from app.reader_v2.db import chapter_store, novel_store
@@ -59,7 +61,7 @@ class ChapterExcludeRequest(BaseModel):
     excluded: bool  # True=排除, False=恢复
 
 
-@router.patch("/chapters/exclude")
+@router.patch("/chapters/exclude", dependencies=[Depends(require_destructive_auth)])
 async def exclude_chapters(novel_id: str, req: ChapterExcludeRequest):
     """Batch exclude or restore chapters.
 

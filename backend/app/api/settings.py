@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from app.core.paths import ROOT_DIR
 from app.core.database import get_standalone_db
-from app.middleware.auth import require_auth
+from app.middleware.auth import require_auth, require_destructive_auth
 from app.core import agent_tier
 from app.core import agent_access_mode
 
@@ -833,7 +833,7 @@ async def get_audit_stats():
         return {"code": 1, "success": False, "message": "审计统计读取失败", "data": None}
 
 
-@router.post("/api/settings/audit-clear")
+@router.post("/api/settings/audit-clear", dependencies=[Depends(require_destructive_auth)])
 async def clear_audit_logs():
     """清空工具调用审计日志"""
     try:

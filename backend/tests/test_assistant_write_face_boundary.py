@@ -73,6 +73,9 @@ async def _visible(monkeypatch, *, rebuild=True, **kwargs) -> list:
     # 单轮 16 项裁剪会按话术决定“谁留在清单里”，对装配结论是噪声：本文件只测装配。
     monkeypatch.setattr(rap, "filter_tools_dynamically",
                         lambda tools, message, max_tools=8: list(tools))
+    # 默认 9 面孔会把完整工具面替换成原语，写工具自然不在首层 tools 里；
+    # 本文件验证的是传统完整写面 × 白名单，必须固定走该分支。
+    monkeypatch.setenv("ASSISTANT_PRIMITIVE_TOOLS", "0")
 
     seen = []
 

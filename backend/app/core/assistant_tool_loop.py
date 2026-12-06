@@ -942,6 +942,9 @@ async def run_assistant_tool_loop(
             # workspace_scope_required 拒 —— 孵化助手读不到本作品的大纲与章节。
             novel_id_is_session_context=True,
         )
+        # RuntimeContext 的会话字段是动态属性（与 api/agent.py 同一写法），
+        # 不能作为构造参数传入，否则 dataclass 会在循环装配阶段直接 TypeError。
+        actx.session_id = str(session_id or "")
         await rt.fire("on_session_start", actx)
         rt.transition(LoopState.THINKING, TransitionReason.USER_INPUT)
 
@@ -1223,6 +1226,7 @@ async def run_assistant_tool_loop(
                         _n, actx, channel=Channel.STREAM,
                         registry=AgentToolRegistry,
                         stream_read=read_names, stream_write=write_names,
+                        arguments=_a,
                     )
                     if _auth.action != AuthAction.EXECUTE or _n not in read_names:
                         continue
@@ -1352,6 +1356,7 @@ async def run_assistant_tool_loop(
                         name, actx, channel=Channel.STREAM,
                         registry=AgentToolRegistry,
                         stream_read=read_names, stream_write=write_names,
+                        arguments=args,
                     )
                     if auth.action == AuthAction.DENY and auth.error:
                         # 档位门禁（T-013b）：结构化 tier_denied 原样下发，执行从未发生

@@ -3,8 +3,10 @@
 import urllib.parse
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
+
+from app.middleware.auth import require_destructive_auth
 
 from app.reader_v2.services import backup_service
 
@@ -52,7 +54,7 @@ async def preview_backup(file: UploadFile):
     return preview
 
 
-@router.post("/import/confirm")
+@router.post("/import/confirm", dependencies=[Depends(require_destructive_auth)])
 async def confirm_backup_import(
     file: UploadFile, conflict_mode: str = "skip"
 ):

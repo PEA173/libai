@@ -1007,6 +1007,7 @@ def authorize_tool(tool_name: str, ctx: Any, *,
                    registry: Any,
                    stream_read: Optional[Set[str]] = None,
                    stream_write: Optional[Set[str]] = None,
+                   proposal_panel_tools: Optional[Set[str]] = None,
                    arguments: Optional[Dict[str, Any]] = None) -> AuthResult:
     """确认门 + 权限的单一决策点（内核七维之四之六）。
 
@@ -1041,7 +1042,11 @@ def authorize_tool(tool_name: str, ctx: Any, *,
 
     # -1. 横切硬否决底线（Layer 0）：不参与权衡、短路终止、不可被任何权限档/白名单豁免。
     from app.core import agent_guardrails as _guardrails
+    _sid_for_guard = str(getattr(ctx, "session_id", "") or "").strip()
+    _guardrails.record_session_discovery(_sid_for_guard, tool_name)
     _veto = _guardrails.hard_veto_check(tool_name, arguments)
+    if _veto is None:
+        _veto = _guardrails.check_read_before_write(_sid_for_guard, tool_name, arguments)
     if _veto is not None:
         logger.warning(
             "[AgentRuntime] 硬否决底线拦截 tool=%s rule=%s category=%s",
@@ -1308,11 +1313,17 @@ def authorize_tool(tool_name: str, ctx: Any, *,
         # 静默执行。现在调用方显式传入分域集合时，白名单是唯一放行依据。
         stream_read_set = stream_read if isinstance(stream_read, (set, frozenset)) else None
         stream_write_set = stream_write if isinstance(stream_write, (set, frozenset)) else None
+        proposal_panel_set = proposal_panel_tools if isinstance(proposal_panel_tools, (set, frozenset)) else None
         normalized_names = {tool_name, tool_name.replace('_', '.'), tool_name.replace('.', '_')}
-        has_scoping = stream_read_set is not None or stream_write_set is not None
+        has_scoping = (
+            stream_read_set is not None
+            or stream_write_set is not None
+            or proposal_panel_set is not None
+        )
         in_read = bool(stream_read_set and normalized_names & stream_read_set)
         in_write = bool(stream_write_set and normalized_names & stream_write_set)
-        if has_scoping and not in_read and not in_write:
+        in_proposal_panel = bool(proposal_panel_set and normalized_names & proposal_panel_set)
+        if has_scoping and not in_read and not in_write and not in_proposal_panel:
             return AuthResult(
                 action=AuthAction.DENY,
                 reason="stream_not_in_session_whitelist",
@@ -1338,6 +1349,15 @@ def authorize_tool(tool_name: str, ctx: Any, *,
                 permission={"level": reg_level, "needs_confirmation": True},
             )
 
+        # 只生成“待确认提案卡片”的工具（如删除候选扫描）可以直接执行：
+        # 它们本身零 mutation，真实写操作必须由另一个持一次性提案 token
+        # 的执行器完成。该集合由调用方按入口显式传入，不按工具名自行推断。
+        if in_proposal_panel:
+            return AuthResult(
+                action=AuthAction.EXECUTE,
+                reason="stream_proposal_panel_only",
+                permission={"level": reg_level, "needs_confirmation": True},
+            )
         if reg_level == "READ":
             return AuthResult(action=AuthAction.EXECUTE,
                               reason="stream_permission_ok")
@@ -2225,6 +2245,7 @@ async def execute_tool_call(
         tool_name, ctx,
         channel=Channel.BLOCKING,
         registry=registry,
+        arguments=arguments if isinstance(arguments, dict) else {},
     )
 
     # 阶段 2a：沙箱 Mock 拦截 — 写入工具返回伪造成功（不打断 LLM 思维链）

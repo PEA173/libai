@@ -390,6 +390,28 @@ async def test_g_自动执行档真实写工作区外要先问一次且不落盘
     assert not outside.exists()
 
 
+async def test_h_工单不能被其他会话冒领(clean_store, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    await _set_raw_setting(
+        am.POLICY_STORAGE_KEY, json.dumps({"workspace_root": str(workspace)})
+    )
+    await awp.set_mode("workspace_write")
+    args = {"file_path": str(workspace / "same.txt"), "content": "x"}
+    first = await awp.decide_write(tool="write", arguments=args, session_id="session-a")
+    ticket_id = first["data"]["ticket"]["ticket_id"]
+    approved, error = awp.write_tickets.approve(ticket_id)
+    assert approved is not None and not error
+
+    other = await awp.decide_write(tool="write", arguments=args, session_id="session-b")
+    assert other["allowed"] is False
+    assert other["data"]["reason_code"] == "pending_approval"
+    # 原会话仍可核销一次，证明不是工单被错误作废。
+    owner = await awp.decide_write(tool="write", arguments=args, session_id="session-a")
+    assert owner["allowed"] is True
+    assert owner["data"]["outcome"] == "approved_retry_allowed"
+
+
 async def test_g_完全权限下工作区外写入放行且留审计(clean_store, tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
