@@ -2339,9 +2339,4 @@ html.ds-resizing *::after {
   padding-right: 6px;
   flex-shrink: 0;
 }
-@media (prefers-reduced-motion: reduce) {
-  .ds-cover-marquee-track {
-    animation: none;
-  }
-}
 

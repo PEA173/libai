@@ -112,11 +112,14 @@ if (-not $UploadOnly) {
         Write-Host "[release] 1/4 跳过前端构建 (-SkipFrontend)" -ForegroundColor Yellow
     }
 
-    # 3. 打包后端 PyInstaller 可执行文件
+    # 3. 打包后端 PyInstaller 可执行文件 + DSH 瘦身单包
     if (-not $SkipBackend) {
         Write-Host "[release] 2/4 校验并应用 DSH P-09 实时流式补丁..." -ForegroundColor Cyan
         & $PythonExe (Join-Path $RepoRoot "scripts\release\patch_dsh_json_stream.py")
         if ($LASTEXITCODE -ne 0) { throw "DSH P-09 实时流式补丁校验失败 (exit $LASTEXITCODE)" }
+        Write-Host "[release] 2/4 打包 DSH 瘦身单包 (dsh-runtime.tar + sha256)..." -ForegroundColor Cyan
+        & $PythonExe (Join-Path $RepoRoot "scripts\release\pack_dsh_runtime.py")
+        if ($LASTEXITCODE -ne 0) { throw "DSH 单包生成失败 (exit $LASTEXITCODE)" }
         Write-Host "[release] 2/4 打包后端 (PyInstaller libai-backend.exe)..." -ForegroundColor Cyan
         Push-Location (Join-Path $RepoRoot "backend")
         try {
@@ -127,7 +130,11 @@ if (-not $UploadOnly) {
         Write-Host "[release] 2/4 跳过后端构建 (-SkipBackend)" -ForegroundColor Yellow
     }
 
-    # 4. 封装 Electron NSIS 安装包
+    # 4. 封装 Electron NSIS 安装包（前置门禁：确保 DSH 单包与校验文件就绪）
+    $DshBundleDir = Join-Path $RepoRoot "backend\dist_dsh_bundle"
+    if (-not (Test-Path (Join-Path $DshBundleDir "dsh-runtime.tar")) -or -not (Test-Path (Join-Path $DshBundleDir "dsh-runtime.sha256"))) {
+        throw "缺少 DSH 瘦身单包 ($DshBundleDir\dsh-runtime.tar/.sha256)，请先不带 -SkipBackend 生成后再打包！"
+    }
     Write-Host "[release] 3/4 封装 Windows 安装包 (electron-builder)..." -ForegroundColor Cyan
     Push-Location (Join-Path $RepoRoot "desktop")
     try {

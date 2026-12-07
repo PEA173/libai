@@ -6,7 +6,7 @@
  * （ToolbarActions → .ds-toolbar-host），与书架页同一套壳语义。
  */
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Typography, Divider, Tooltip, Tag, Popover, Radio, Select } from 'antd';
 import { ArrowLeftOutlined, AimOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
@@ -24,6 +24,10 @@ interface IncubationHeaderProps {
 
 export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isDark: _isDark }) => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const navState = (location.state || {}) as { returnTo?: string; returnLabel?: string };
+  const backTarget = navState.returnTo || '/';
+  const backLabel = navState.returnLabel || '返回书架';
   const updateProject = useIncubationStore((s) => s.updateProject);
   const bpChannel = (project.blueprint?.channel || '') as ChannelKey | '';
   const bpCategory = project.blueprint?.category || '';
@@ -53,11 +57,11 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
         type="text"
         size="small"
         icon={<ArrowLeftOutlined />}
-        onClick={() => navigate('/')}
-        aria-label="返回书架"
+        onClick={() => navigate(backTarget)}
+        aria-label={backLabel}
         style={{ color: 'var(--ds-text-tertiary)', flexShrink: 0 }}
       >
-        返回书架
+        {backLabel}
       </Button>
 
       <Divider type="vertical" style={{ height: 20, flexShrink: 0 }} />

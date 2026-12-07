@@ -174,7 +174,9 @@ BUILTIN_CONTEXT_WINDOWS: Dict[str, Dict[str, int]] = {
         "mimo-v2.5-pro": 65536,
     },
     "agnes": {
+        "agnes-3.0-flash": 512000,
         "agnes-2.5-flash": 512000,
+        "agnes-2.0-flash": 512000,
         "agnes-image-2.5-flash": 8192,
     },
     "nvidia": {
@@ -255,6 +257,9 @@ _KNOWN_FAMILY_WINDOWS: tuple[tuple[str, int], ...] = (
     ("doubao-seed", 128_000),
     ("grok-4", 256_000),
     ("grok-3", 131_072),
+    ("agnes-image-", 8_192),
+    ("agnes-", 512_000),
+    ("mimo-", 65_536),
 )
 
 

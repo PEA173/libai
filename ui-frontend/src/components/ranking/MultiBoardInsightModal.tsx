@@ -6,6 +6,7 @@ import {
   Empty,
   Input,
   Popconfirm,
+  Popover,
   Segmented,
   Select,
   Space,
@@ -20,6 +21,7 @@ import {
   CheckCircleFilled,
   CopyOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   DownOutlined,
   FileTextOutlined,
   LoadingOutlined,
@@ -30,6 +32,7 @@ import {
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
+import { saveMarkdownFile } from '../ai/ConversationExport';
 import { useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -38,6 +41,8 @@ import { inspirationApi } from '@/api/inspiration';
 import { useRankingStore } from '@/stores/useRankingStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useIncubationStore } from '@/stores/useIncubationStore';
+import { categoriesOfChannel, type ChannelKey } from '@/constants/creationLexicon';
+import type { StoryLength } from '@/types/incubation';
 import { bookCoverSrc } from '@/utils/cover';
 
 const { Text } = Typography;
@@ -214,6 +219,7 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
   );
   const [savingInspiration, setSavingInspiration] = useState(false);
   const [creatingIncubation, setCreatingIncubation] = useState(false);
+  const [rerunPopoverOpen, setRerunPopoverOpen] = useState(false);
 
   // 左侧历史解读记录
   const [records, setRecords] = useState<InsightRecordSummary[]>([]);
@@ -645,6 +651,24 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       .catch(() => message.warning('复制失败，请手动选择文本复制'));
   };
 
+  const handleDownloadReport = async () => {
+    if (!reportMd) return;
+    const safeTitle = (currentTitle || '多榜AI解读报告')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .slice(0, 48)
+      .trim() || '多榜AI解读报告';
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `${safeTitle}_${stamp}.md`;
+    const content = `# ${currentTitle}\n\n${reportMd}\n`;
+    const res = await saveMarkdownFile(filename, content);
+    if (res.canceled) return;
+    if (res.ok) {
+      message.success(res.savedPath ? `已保存报告到 ${res.savedPath}` : '已下载解读报告');
+    } else {
+      message.warning('下载报告失败，请稍后重试');
+    }
+  };
+
   /** 将当前解读报告存入全局灵感箱 */
   const handleSaveToInspiration = async () => {
     if (!reportMd || savingInspiration) return;
@@ -678,8 +702,64 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       const store = useIncubationStore.getState();
       const proj = await store.createProject();
       const lead = boardCards[0];
-      const channel = lead?.gender === 'female' ? 'female' : lead?.gender === 'male' ? 'male' : '';
-      const category = lead?.category && lead.category !== '全部' && lead.category !== '全部分类' ? lead.category : '';
+      const channel: ChannelKey = lead?.gender === 'male' ? 'male' : 'female';
+      const isShortBoard =
+        boardCards.some((c) => c.platform === 'zhihu_yanyan' || c.rank_type?.includes('短篇'));
+      const storyLength: StoryLength = isShortBoard ? 'short' : 'long';
+      const validCats = categoriesOfChannel(channel, storyLength);
+
+      const pickMatchingCategory = (): string => {
+        const candidates: string[] = [];
+        if (lead?.category && lead.category !== '全部' && lead.category !== '全部分类') {
+          candidates.push(lead.category);
+        }
+        for (const card of boardCards) {
+          for (const gd of card.genre_distribution || []) {
+            if (gd?.name) candidates.push(gd.name);
+          }
+          for (const el of card.top_elements || []) {
+            if (el) candidates.push(el);
+          }
+        }
+        // 1) 精确命中或子串命中当前合法分类池
+        for (const raw of candidates) {
+          const exact = validCats.find((c) => c === raw);
+          if (exact) return exact;
+          const partial = validCats.find((c) => c.includes(raw) || raw.includes(c));
+          if (partial) return partial;
+        }
+        // 2) 常见榜单大类关键词语义映射
+        const joined = candidates.join(' ');
+        const keywordMap: Array<[RegExp, string[]]> = storyLength === 'short'
+          ? [
+              [/悬疑|推理|惊悚|灵异/, ['悬疑反转']],
+              [/脑洞|系统|弹幕|规则/, ['脑洞规则']],
+              [/现实|世情|家庭/, ['现实情感']],
+              [/古言|古风|宫斗|宅斗|权谋/, ['古言宅斗', '古风权谋']],
+              [/爽文|大女主|打脸|逆袭/, ['爽文打脸', '都市逆袭']],
+              [/年代|重生/, ['年代重生']],
+              [/言情|虐恋|白月光|追妻/, ['现言虐恋']],
+            ]
+          : [
+              [/悬疑|推理|灵异/, ['女频悬疑', '悬疑脑洞', '悬疑灵异']],
+              [/宫斗|宅斗|权谋/, ['宫斗宅斗', '历史古代']],
+              [/古言|古风/, ['古风世情', '古言脑洞']],
+              [/玄幻|仙侠/, ['玄幻言情', '东方仙侠', '传统玄幻']],
+              [/脑洞|系统|快穿/, ['现言脑洞', '都市脑洞', '快穿']],
+              [/科幻|末世/, ['科幻末世']],
+              [/年代|种田/, ['年代', '种田', '都市种田']],
+              [/言情|霸总|豪门|甜宠/, ['豪门总裁', '青春甜宠', '职场婚恋']],
+            ];
+        for (const [re, targets] of keywordMap) {
+          if (re.test(joined)) {
+            const hit = targets.find((t) => validCats.includes(t));
+            if (hit) return hit;
+          }
+        }
+        return validCats[0] || '';
+      };
+
+      const category = pickMatchingCategory();
       const genre = channel && category ? `${channel === 'female' ? '女频' : '男频'}-${category}` : '';
       const shortTitle = (currentTitle || '榜单解读孵化').slice(0, 28);
       const reportFullText = `【榜单 AI 解读报告：${currentTitle || '多榜趋势'}（样本 ${totalBooks} 本）】\n\n${reportMd}`;
@@ -699,7 +779,9 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
         project_name: `选题 · ${shortTitle}`,
         blueprint: {
           ...proj.blueprint,
-          ...(channel ? { channel } : {}),
+          story_length: storyLength,
+          ...(storyLength === 'short' ? { word_count_tier: '1w_3w' as const } : {}),
+          channel,
           ...(category ? { category } : {}),
           ...(genre ? { genre } : {}),
         },
@@ -711,7 +793,12 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       await store.appendSourceCards(proj.project_id, [sourceCard]);
       message.success('已带着这份解读报告新建孵化项目，正在进入工作区');
       onClose();
-      navigate(`/incubate/${encodeURIComponent(proj.project_id)}/workspace`);
+      navigate(`/incubate/${encodeURIComponent(proj.project_id)}/workspace`, {
+        state: {
+          returnTo: window.location.pathname + window.location.search,
+          returnLabel: '返回 AI 解读',
+        },
+      });
     } catch (err) {
       console.error('[MultiBoardInsight] 新建孵化项目失败:', err);
       message.error('新建孵化项目失败，请稍后再试');
@@ -1300,27 +1387,88 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
                       <Button size="small" icon={<CopyOutlined />} disabled={!reportMd} onClick={handleCopyReport}>
                         复制报告
                       </Button>
-                      <Button
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        onClick={() => {
-                          if (boardCards.length > 0) {
-                            const replay: SelectedBoardItem[] = boardCards.map((c) => ({
-                              key: makeBoardKey(c.platform, c.rank_type, c.gender, c.category),
-                              platform: c.platform,
-                              platformName: c.platform_name,
-                              rankType: c.rank_type,
-                              gender: c.gender,
-                              category: c.category === '全部' ? '全部分类' : c.category,
-                              label: c.label,
-                              checked: true,
-                            }));
-                            void handleStartInsight(replay);
-                          }
-                        }}
-                      >
-                        重新解读
+                      <Button size="small" icon={<DownloadOutlined />} disabled={!reportMd} onClick={() => void handleDownloadReport()}>
+                        下载报告
                       </Button>
+                      <Popover
+                        open={rerunPopoverOpen}
+                        onOpenChange={setRerunPopoverOpen}
+                        trigger="click"
+                        placement="bottomRight"
+                        content={(
+                          <div style={{ width: 340, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+                              选择解读模型（支持 2~4 个模型联合共创）
+                            </div>
+                            <Select
+                              mode="multiple"
+                              maxCount={4}
+                              maxTagCount="responsive"
+                              size="small"
+                              style={{ width: '100%' }}
+                              value={selectedModels}
+                              placeholder="默认使用当前模型（可多选最多 4 个联合共创）"
+                              allowClear
+                              onChange={(vals) => setSelectedModels(Array.isArray(vals) ? vals.slice(0, 4) : [])}
+                              options={(Array.isArray(models) ? models : []).map((m) => ({
+                                label: m.name,
+                                value: m.id,
+                              }))}
+                            />
+                            {selectedModels.length > 1 && (
+                              <Text type="secondary" style={{ fontSize: 11.5 }}>
+                                已选 {selectedModels.length} 个模型联合共创（融合共识生成一份报告）
+                              </Text>
+                            )}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                              <Text type="secondary" style={{ fontSize: 12 }}>深度：</Text>
+                              <Segmented
+                                size="small"
+                                value={insightDepth}
+                                onChange={(v) => setInsightDepth(v as 'standard' | 'deep')}
+                                options={[
+                                  { label: '标准', value: 'standard' },
+                                  { label: '深度精读', value: 'deep' },
+                                ]}
+                              />
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                              <Button size="small" onClick={() => setRerunPopoverOpen(false)}>
+                                取消
+                              </Button>
+                              <Button
+                                type="primary"
+                                size="small"
+                                icon={<ThunderboltOutlined />}
+                                onClick={() => {
+                                  if (boardCards.length > 0) {
+                                    const replay: SelectedBoardItem[] = boardCards.map((c) => ({
+                                      key: makeBoardKey(c.platform, c.rank_type, c.gender, c.category),
+                                      platform: c.platform,
+                                      platformName: c.platform_name,
+                                      rankType: c.rank_type,
+                                      gender: c.gender,
+                                      category: c.category === '全部' ? '全部分类' : c.category,
+                                      label: c.label,
+                                      checked: true,
+                                    }));
+                                    setRerunPopoverOpen(false);
+                                    void handleStartInsight(replay);
+                                  }
+                                }}
+                              >
+                                {selectedModels.length > 1
+                                  ? `多模型联合重新解读（${selectedModels.length} 个）`
+                                  : '立即重新解读'}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      >
+                        <Button size="small" icon={<ReloadOutlined />}>
+                          重新解读
+                        </Button>
+                      </Popover>
                     </>
                   )}
                 </Space>

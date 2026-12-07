@@ -203,10 +203,127 @@ from app.core.dsh.protocols import (
 )
 
 
+def _packaged_app_root() -> Optional[Path]:
+    """打包态定位应用安装根目录（$INSTDIR，即 resources/backend/libai-backend.exe 向上 3 级）。"""
+    env_root = (os.environ.get("LIBAI_APP_ROOT") or "").strip()
+    if env_root:
+        return Path(env_root)
+    if getattr(sys, "frozen", False) or getattr(sys, "_MEIPASS", None):
+        try:
+            exe = Path(sys.executable).resolve()
+            # <INSTDIR>/resources/backend/libai-backend.exe -> parents[2] == <INSTDIR>
+            if len(exe.parents) >= 3 and exe.parents[1].name.lower() == "resources":
+                return exe.parents[2]
+        except OSError as exc:
+            logger.debug("[DSH] 解析打包应用根目录失败: %s", exc)
+    return None
+
+
+def _ensure_persistent_dsh_runtime(app_root: Path) -> Optional[Path]:
+    """优先命中 $INSTDIR/runtime/dsh；若安装器阶段未解压（或存在待升级 tar）则原子兜底解压。"""
+    runtime_parent = app_root / "runtime"
+    runtime_dir = runtime_parent / "dsh"
+    entry = runtime_dir / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+    bundle_dir = app_root / "resources" / "dsh-bundle"
+    tar_path = bundle_dir / "dsh-runtime.tar"
+    sha_path = bundle_dir / "dsh-runtime.sha256"
+    sha_marker = runtime_dir / ".sha256"
+
+    need_extract = not entry.is_file()
+    if not need_extract and tar_path.is_file() and sha_path.is_file():
+        try:
+            expected_sha = sha_path.read_text(encoding="ascii").strip()
+            installed_sha = sha_marker.read_text(encoding="ascii").strip() if sha_marker.is_file() else ""
+            if expected_sha and expected_sha != installed_sha:
+                need_extract = True
+        except OSError as exc:
+            logger.debug("[DSH] 读取 dsh sha256 校验标记失败: %s", exc)
+
+    if not need_extract:
+        return entry
+
+    if tar_path.is_file():
+        import shutil
+        import tarfile
+        import uuid
+
+        runtime_parent.mkdir(parents=True, exist_ok=True)
+        lock_path = runtime_parent / ".dsh_extract.lock"
+        lock_fd = None
+        try:
+            # 进程间排他锁：防止双后端并发兜底解压互相写坏 runtime/dsh
+            try:
+                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            except FileExistsError:
+                # 另一个进程正在解压，等待最多 30s 后复查结果
+                deadline = time.monotonic() + 30.0
+                while lock_path.exists() and time.monotonic() < deadline:
+                    time.sleep(0.25)
+                if entry.is_file():
+                    return entry
+                return None
+
+            # 拿锁后二次确认（可能刚被前一进程解完）
+            if entry.is_file() and not tar_path.is_file():
+                return entry
+
+            staging_dir = runtime_parent / f"_dsh_staging_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+            backup_dir = runtime_parent / f"_dsh_backup_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+            try:
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(tar_path, "r") as tf:
+                    tf.extractall(staging_dir, filter="data")
+                staging_entry = staging_dir / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+                if not staging_entry.is_file():
+                    raise RuntimeError("解压后的 staging 目录缺少 bin.js")
+                if sha_path.is_file():
+                    (staging_dir / ".sha256").write_text(
+                        sha_path.read_text(encoding="ascii").strip(),
+                        encoding="ascii",
+                    )
+                # 原子切换：先挪走旧 runtime/dsh，再把完整 staging 改名到位；失败即回滚
+                moved_old = False
+                if runtime_dir.exists():
+                    os.replace(runtime_dir, backup_dir)
+                    moved_old = True
+                try:
+                    os.replace(staging_dir, runtime_dir)
+                except Exception:
+                    if moved_old and backup_dir.exists() and not runtime_dir.exists():
+                        os.replace(backup_dir, runtime_dir)
+                    raise
+                if moved_old and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                try:
+                    tar_path.unlink()
+                except OSError as exc:
+                    logger.debug("[DSH] 清理临时 dsh-runtime.tar 失败: %s", exc)
+                return entry
+            except Exception as exc:
+                logger.warning("[DSH] 自动兜底解压 dsh-runtime.tar 失败: %s", exc)
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        finally:
+            if lock_fd is not None:
+                try:
+                    os.close(lock_fd)
+                except OSError as exc:
+                    logger.debug("[DSH] 关闭解压锁句柄失败: %s", exc)
+                try:
+                    lock_path.unlink()
+                except OSError as exc:
+                    logger.debug("[DSH] 移除解压锁文件失败: %s", exc)
+    return entry if entry.is_file() else None
+
+
 def _cli_entry() -> Path:
     env_cli = (os.environ.get("DSH_CLI_ENTRY") or "").strip()
     if env_cli:
         return Path(env_cli)
+    app_root = _packaged_app_root()
+    if app_root is not None:
+        persistent_entry = _ensure_persistent_dsh_runtime(app_root)
+        if persistent_entry is not None:
+            return persistent_entry
     here = Path(__file__).resolve()
     candidates = [
         here.parents[2] / "dsh-runtime" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js",
@@ -223,6 +340,8 @@ def _cli_entry() -> Path:
                 return p
         except OSError:
             continue
+    if app_root is not None:
+        return app_root / "runtime" / "dsh" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
     return (
         Path(meipass) / "dsh" / "cli" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
         if meipass

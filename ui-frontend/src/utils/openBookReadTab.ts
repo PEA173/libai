@@ -91,19 +91,22 @@ export function openBookReadTab(
     return openPlatformInBrowserTab(navigate, `browser-${safeTabSuffix}`, targetUrl, `晋江 · ${title}`, returnTo);
   }
 
-  // 知乎盐言故事 → 新格式 (col_sec / col_xxx) 精确直达专栏/章节页；旧缓存单 ID 回落盐选搜索直达该书
+  // 知乎盐言故事 → 精确直达原文/专栏/章节页（含中长篇 manuscript?business_id=... 与短篇 paid_column/section）
   if (/^(yanyan|zhihu_yanyan)_/i.test(cleanId)) {
     const rawId = cleanId.replace(/^(yanyan|zhihu_yanyan)_/i, '').trim();
     const q = title && title !== '在线阅读' ? encodeURIComponent(title) : '';
     const secMatch = rawId.match(/^(\d+)_(\d+)$/);
     const colMatch = rawId.match(/^col_(\d+)$/);
+    const msMatch = rawId.match(/^ms_(\d+)$/) || rawId.match(/^(\d{10,})$/);
     const targetUrl = secMatch
       ? `https://www.zhihu.com/market/paid_column/${secMatch[1]}/section/${secMatch[2]}`
       : colMatch
         ? `https://www.zhihu.com/market/paid_column/${colMatch[1]}`
-        : q
-          ? `https://www.zhihu.com/search?type=km_general&q=${q}`
-          : 'https://story.zhihu.com/';
+        : msMatch
+          ? `https://www.zhihu.com/market/manuscript?business_id=${msMatch[1]}&is_mid_long=true&sku_type=paid_column`
+          : q
+            ? `https://www.zhihu.com/search?type=km_general&q=${q}`
+            : 'https://story.zhihu.com/';
     return openPlatformInBrowserTab(navigate, `browser-${safeTabSuffix}`, targetUrl, `盐言 · ${title}`, returnTo);
   }
 

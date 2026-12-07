@@ -439,6 +439,8 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
     # OpenAI 兼容商（如 AgnesAI）默认下发 >65536 触发上游 HTTP 400 max_tokens 超限。
     _DEFAULT_SAFE_MAX_TOKENS = 16384
     _HARD_MAX_TOKENS_CAP = 65536
+    _VALID_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+    _NON_CHAT_HINTS = ("image", "embedding", "embed", "tts", "whisper", "rerank", "audio")
 
     def _safe_max_tokens(item_dict: dict, mid_str: str) -> int:
         raw_mt = (
@@ -457,8 +459,34 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
             return 8192
         return _DEFAULT_SAFE_MAX_TOKENS
 
+    def _model_reasoning_efforts(item_dict: dict, mid_str: str) -> list[str]:
+        """解析该模型可透传给 llm-pi-ai 的 reasoningEfforts 档位列表（空列表表示不声明）。"""
+        raw = item_dict.get("reasoningEfforts")
+        if raw is False:
+            return []
+        if isinstance(raw, dict):
+            parsed = [str(k).strip().lower() for k in raw.keys() if str(k).strip().lower() in _VALID_EFFORTS]
+            if parsed:
+                return parsed
+        elif isinstance(raw, (list, tuple)):
+            parsed = []
+            for v in raw:
+                lv = str(v or "").strip().lower()
+                if lv in _VALID_EFFORTS and lv not in parsed:
+                    parsed.append(lv)
+            if parsed:
+                return parsed
+        # 非对话/生图/向量类模型不附加 reasoningEfforts
+        low_id = mid_str.lower()
+        mtype = str(item_dict.get("type") or item_dict.get("category") or "").strip().lower()
+        if mtype in ("image", "embedding", "audio", "tts", "rerank") or any(h in low_id for h in _NON_CHAT_HINTS):
+            return []
+        # 其余自定义对话模型默认开放通用三档（含 off 留空，选关时不发送 reasoning_effort）
+        return ["low", "medium", "high"]
+
     ids: list[str] = []
     model_max_tokens: dict[str, int] = {}
+    model_reasoning_efforts: dict[str, list[str]] = {}
     for item in all_models:
         if not isinstance(item, dict):
             continue
@@ -468,10 +496,17 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
         if mid and mid not in ids:
             ids.append(mid)
             model_max_tokens[mid] = _safe_max_tokens(item, mid)
+            effs = _model_reasoning_efforts(item, mid)
+            if effs:
+                model_reasoning_efforts[mid] = effs
     if model_id not in ids:
         ids.insert(0, model_id)
     if model_id not in model_max_tokens:
         model_max_tokens[model_id] = _safe_max_tokens(model, model_id)
+    if model_id not in model_reasoning_efforts:
+        effs = _model_reasoning_efforts(model, model_id)
+        if effs:
+            model_reasoning_efforts[model_id] = effs
 
     reasoning_effort = str(
         model.get("reasoningEffort")
@@ -491,6 +526,7 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
             "baseURL": base_url,
             "models": ids,
             "modelMaxTokens": model_max_tokens,
+            "modelReasoningEfforts": model_reasoning_efforts,
         },
         "",
     )
@@ -580,11 +616,20 @@ def render_managed_block(route: dict, mcp_servers: dict | None = None, newline: 
     lines.append(f"        baseURL: {_scalar(route['baseURL'])}")
     lines.append("        models:")
     model_max_tokens = route.get("modelMaxTokens") if isinstance(route.get("modelMaxTokens"), dict) else {}
+    model_reasoning_efforts = (
+        route.get("modelReasoningEfforts") if isinstance(route.get("modelReasoningEfforts"), dict) else {}
+    )
     for mid in route["models"]:
         lines.append(f"          - id: {_scalar(mid)}")
         mt = model_max_tokens.get(mid)
         if isinstance(mt, int) and mt > 0:
             lines.append(f"            maxTokens: {mt}")
+        effs = model_reasoning_efforts.get(mid)
+        if isinstance(effs, (list, tuple)) and effs:
+            lines.append("            reasoningEfforts:")
+            lines.append("              off:")
+            for lv in effs:
+                lines.append(f"              {lv}: {lv}")
     lines.append("- id: agent-default-model")
     lines.append("  config:")
     lines.append(f"    provider: {_scalar(route['route'])}")

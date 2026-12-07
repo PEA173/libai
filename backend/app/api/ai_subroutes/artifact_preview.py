@@ -77,10 +77,24 @@ def _allowed_roots() -> List[Path]:
     try:
         from app.core.paths import DATA_DIR, EXPORTS_DIR
         data_root = Path(DATA_DIR).resolve()
-        for sub in ("artifacts", "exports", "covers", "uploads", "micro_plugins", "workspace", "reports"):
+        for sub in (
+            "artifacts",
+            "exports",
+            "covers",
+            "uploads",
+            "micro_plugins",
+            "mcp_adapters",
+            "workspace",
+            "reports",
+        ):
             roots.append(data_root / sub)
         if EXPORTS_DIR:
             roots.append(Path(EXPORTS_DIR).resolve())
+        # 打包态兼容：AI 若把自定义 MCP 脚本写到 resources/backend/data/mcp_adapters 同样允许安全预览
+        import sys as _sys
+        if getattr(_sys, "frozen", False):
+            roots.append((Path(_sys.executable).resolve().parent / "data" / "mcp_adapters").resolve())
+        roots.append((Path(__file__).resolve().parents[3] / "data" / "mcp_adapters").resolve())
     except Exception as err:
         logger.debug("[artifact_preview] 读取内置目录跳过: %s", err)
     try:

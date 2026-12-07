@@ -302,16 +302,27 @@ def _extract_json(text: str) -> Optional[dict]:
     s = text.strip()
     # 剥离思考模型可能输出的 <think>...</think> 推理块，避免内部花括号干扰 JSON 定位
     s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.I).strip()
-    s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
-    s = re.sub(r"\s*```$", "", s)
-    start, end = s.find("{"), s.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        obj = json.loads(s[start:end + 1])
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+    candidates: List[str] = []
+    # 优先尝试 markdown ```json ... ``` 围栏块
+    for m in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", s, flags=re.I):
+        candidates.append(m.group(1).strip())
+    s_unfenced = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
+    s_unfenced = re.sub(r"\s*```$", "", s_unfenced)
+    start, end = s_unfenced.find("{"), s_unfenced.rfind("}")
+    if start >= 0 and end > start:
+        candidates.append(s_unfenced[start:end + 1])
+
+    for raw_json in candidates:
+        if not raw_json:
+            continue
+        for attempt in (raw_json, re.sub(r",\s*([}\]])", r"\1", raw_json)):
+            try:
+                obj = json.loads(attempt)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                continue
+    return None
 
 
 def _heuristic(books: List[Dict[str, Any]], tag_names: List[str], category: str = "") -> dict:
@@ -805,7 +816,7 @@ async def generate_creation_trend(
                     model=eff_model,
                     provider=eff_provider,
                     temperature=0.55,
-                    max_tokens=4096,
+                    max_tokens=8192,
                     novel_id="system_market_radar",
                     feature_domain="market_radar",
                     skip_auto_injection=True,
@@ -831,7 +842,7 @@ async def generate_creation_trend(
                         model=eff_model,
                         provider=eff_provider,
                         temperature=0.2,
-                        max_tokens=3600,
+                        max_tokens=6000,
                         novel_id="system_market_radar",
                         feature_domain="market_radar",
                         skip_auto_injection=True,

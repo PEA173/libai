@@ -64,9 +64,9 @@
 !macroend
 
 !macro KillPackagedBackend
-  ; 兜底终止仍被本安装目录锁定的内置进程（若主进程已提前终止则 1 轮快速跳过），绝不误杀外部 Ollama
+  ; 兜底终止仍被本安装目录锁定的内置进程（若主进程已提前终止则 1 轮快速跳过），绝不误杀外部 Ollama/Node
   DetailPrint "正在检查后台服务进程..."
-  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$root = '$INSTDIR'.TrimEnd('\').ToLower() + '\'; $$names = @('libai-backend','llama-server','ollama','sd-server'); for ($$i=0; $$i -lt 4; $$i++) { $$procs = Get-Process -Name $$names -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.ToLower().StartsWith($$root) }; if (-not $$procs) { break }; $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200 }"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$root = '$INSTDIR'.TrimEnd('\').ToLower() + '\'; $$names = @('libai-backend','llama-server','ollama','sd-server','node'); for ($$i=0; $$i -lt 4; $$i++) { $$procs = Get-Process -Name $$names -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.ToLower().StartsWith($$root) }; if (-not $$procs) { break }; $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200 }"`
   Pop $0
 !macroend
 
@@ -132,6 +132,7 @@
   _libai_res_done:
   ${ifNot} ${isUpdated}
     RMDir /r "$INSTDIR\_old_resources"
+    RMDir /r "$INSTDIR\runtime"
   ${endif}
   RMDir /r "$INSTDIR\locales"
   RMDir /r "$INSTDIR\swiftshader"
@@ -181,6 +182,62 @@
         ExecShell "open" "$SYSDIR\cmd.exe" '/c ping -n 4 127.0.0.1 >nul & rd /s /q "$INSTDIR\_old_resources"' SW_HIDE
       _libai_no_bg_clean:
     ${endif}
+
+    ; DSH 持久化运行时按 SHA-256 按需部署（常规更新哈希未变时 0 解压、0 删除，压进 10-15 秒）
+    IfFileExists "$INSTDIR\resources\dsh-bundle\dsh-runtime.sha256" 0 _libai_dsh_done
+    IfFileExists "$INSTDIR\resources\dsh-bundle\dsh-runtime.tar" 0 _libai_dsh_done
+      StrCpy $R0 ""
+      StrCpy $R1 ""
+      FileOpen $R3 "$INSTDIR\resources\dsh-bundle\dsh-runtime.sha256" r
+      IfErrors _libai_dsh_skip_read_new
+        FileRead $R3 $R0
+        FileClose $R3
+      _libai_dsh_skip_read_new:
+
+      IfFileExists "$INSTDIR\runtime\dsh\node_modules\@deepseek-ai\dsh\lib\bin.js" 0 _libai_dsh_need_unpack
+      IfFileExists "$INSTDIR\runtime\dsh\.sha256" 0 _libai_dsh_need_unpack
+        FileOpen $R3 "$INSTDIR\runtime\dsh\.sha256" r
+        IfErrors _libai_dsh_need_unpack
+          FileRead $R3 $R1
+          FileClose $R3
+        ${if} $R0 != ""
+        ${andIf} $R0 == $R1
+          ; 哈希一致且入口完好：跳过解压并删除临时 tar 释放空间
+          Delete "$INSTDIR\resources\dsh-bundle\dsh-runtime.tar"
+          Goto _libai_dsh_done
+        ${endif}
+
+      _libai_dsh_need_unpack:
+      DetailPrint "正在部署内置运行时..."
+      CreateDirectory "$INSTDIR\runtime"
+      RMDir "$INSTDIR\runtime\_old_dsh"
+      IfFileExists "$INSTDIR\runtime\_old_dsh\*.*" 0 _libai_old_dsh_clear
+        RMDir /r "$INSTDIR\runtime\_old_dsh"
+      _libai_old_dsh_clear:
+      IfFileExists "$INSTDIR\runtime\dsh\*.*" 0 _libai_dsh_moved
+        ClearErrors
+        Rename "$INSTDIR\runtime\dsh" "$INSTDIR\runtime\_old_dsh"
+        IfErrors 0 _libai_dsh_moved
+          RMDir /r "$INSTDIR\runtime\dsh"
+      _libai_dsh_moved:
+      CreateDirectory "$INSTDIR\runtime\dsh"
+      nsExec::Exec `"$SYSDIR\tar.exe" -xf "$INSTDIR\resources\dsh-bundle\dsh-runtime.tar" -C "$INSTDIR\runtime\dsh"`
+      Pop $R2
+      ${if} $R2 == "0"
+        IfFileExists "$INSTDIR\runtime\dsh\node_modules\@deepseek-ai\dsh\lib\bin.js" 0 _libai_dsh_rollback
+          CopyFiles /SILENT "$INSTDIR\resources\dsh-bundle\dsh-runtime.sha256" "$INSTDIR\runtime\dsh\.sha256"
+          Delete "$INSTDIR\resources\dsh-bundle\dsh-runtime.tar"
+          RMDir "$INSTDIR\runtime\_old_dsh"
+          IfFileExists "$INSTDIR\runtime\_old_dsh\*.*" 0 _libai_dsh_done
+            ExecShell "open" "$SYSDIR\cmd.exe" '/c ping -n 4 127.0.0.1 >nul & rd /s /q "$INSTDIR\runtime\_old_dsh"' SW_HIDE
+          Goto _libai_dsh_done
+      ${endif}
+      _libai_dsh_rollback:
+      ; 解压失败或入口缺失时清理残缺目录并回滚到 _old_dsh（保留 tar 供后端兜底重试）
+      RMDir /r "$INSTDIR\runtime\dsh"
+      IfFileExists "$INSTDIR\runtime\_old_dsh\*.*" 0 _libai_dsh_done
+        Rename "$INSTDIR\runtime\_old_dsh" "$INSTDIR\runtime\dsh"
+    _libai_dsh_done:
 
     ; 清理跨作用域（公共桌面 ↔ 当前用户桌面）残留的重复快捷方式，避免更新后桌面出现两个图标
     ${if} $installMode == "all"

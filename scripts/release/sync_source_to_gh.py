@@ -63,6 +63,7 @@ EXCLUDED_DIR_NAMES = {
     "dist",
     "build",
     "dist_pkg",
+    "dist_dsh_bundle",
     "build_pkg",
     "logs",
     "cache",

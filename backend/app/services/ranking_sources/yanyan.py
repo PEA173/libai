@@ -152,13 +152,17 @@ def fetch_list(
         if not title:
             continue
         raw_id = str(item.get("id") or idx)
-        raw_url = str(item.get("url") or "").split("?", 1)[0].strip()
+        full_url = str(item.get("url") or "").strip()
+        raw_url = full_url.split("?", 1)[0].strip()
         sec_m = re.search(r"paid_column/(\d+)/section/(\d+)", raw_url)
         col_m = re.search(r"paid_column/(\d+)", raw_url)
+        ms_m = re.search(r"market/manuscript\b.*[?&]business_id=(\d+)", full_url)
         if sec_m:
             encoded_id = f"yanyan_{sec_m.group(1)}_{sec_m.group(2)}"
         elif col_m:
             encoded_id = f"yanyan_col_{col_m.group(1)}"
+        elif ms_m:
+            encoded_id = f"yanyan_ms_{ms_m.group(1)}"
         else:
             encoded_id = f"yanyan_{raw_id}"
         labels = [str(x).strip() for x in (item.get("labels") or []) if str(x).strip()]

@@ -11,6 +11,7 @@
 node_modules/
 # Plan A：打包态精简 DSH 运行时（构建产物，不入源码库）
 backend/dsh-runtime/
+backend/dist_dsh_bundle/
 # P0-2：DSH 技能精选目录由后端按启用态幂等生成（junction/symlink，不入库）
 skills/.dsh_catalog/
 package-lock.json

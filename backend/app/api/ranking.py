@@ -227,6 +227,8 @@ class RankingResponse(BaseModel):
     age_seconds: Optional[int] = None
     # T-225：调度器同步状态读不到时带出原因；为 None 表示这次确实读到了
     state_error: Optional[str] = None
+    # 面向用户的可读提示（例如需要登录红果短剧创作者中心）
+    errorHint: Optional[str] = None
 
 
 class PlatformInfo(BaseModel):
@@ -3839,6 +3841,7 @@ async def get_ranking(
             or (offset_val == 0 and (not history_books or not fresh_flag))
         )
         sync_failed = False
+        sync_err_msg = ""
         if need_live_fetch:
             try:
                 await sync_source_list(norm_platform, resolved_list_key, eff_gender)
@@ -3846,14 +3849,22 @@ async def get_ranking(
                 fresh_flag, fresh_as_of = _freshness_of(history_books)
             except Exception as sync_err:
                 sync_failed = True
+                sync_err_msg = str(sync_err)
                 logger.warning(f"[实时采集] {norm_platform}/{resolved_list_key} 实时拉取失败，回退本地缓存: {sync_err}")
 
         if sync_failed and not history_books:
+            error_hint = None
+            if "Cookie" in sync_err_msg or "登录" in sync_err_msg:
+                if norm_platform == "hongguo":
+                    error_hint = "需要先登录红果短剧创作者中心，请先完成登录后再刷新重试"
+                else:
+                    error_hint = "该榜单需要先登录对应平台账号后再刷新重试"
             return RankingResponse(
                 platform=platform,
                 rankType=rank_type,
                 books=[],
                 total=0,
+                errorHint=error_hint,
                 **_freshness(None, source="empty"),
             )
         if history_books and fresh_flag:

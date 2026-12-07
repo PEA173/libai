@@ -698,6 +698,7 @@ export const useRankingStore = create<RankingState>()(
 
         // T-203：后端回报的 stale 要能带出 try 作用域（空响应分支也要用）
         let backendStaleFlag = false;
+        let backendHintFromApi: string | null = null;
         let backendStaleWhy: string | null = null;
 
         try {
@@ -722,6 +723,12 @@ export const useRankingStore = create<RankingState>()(
 
               // V10 竞态防护：如果请求已被取消（用户切到了其他分类），丢弃响应
               if (controller.signal.aborted) return;
+
+              const backendErrorHint: string | null =
+                (response as any)?.errorHint || (response as any)?.error_hint || null;
+              if (backendErrorHint) {
+                backendHintFromApi = backendErrorHint;
+              }
 
               if (response && response.books && response.books.length > 0) {
                 // V27.0：数据时间只认后端回报的 dataAsOf。
@@ -836,11 +843,12 @@ export const useRankingStore = create<RankingState>()(
               backendStaleReason: backendStaleWhy,
               consecutiveFetchFailures: s.consecutiveFetchFailures + 1,
               lastFetchFailedAt: new Date().toISOString(),
-              lastError: platformId === 'fanqie'
-                ? (backendStaleFlag
-                  ? '暂未获取到榜单数据，请稍后刷新重试'
-                  : `「${subCategory || '全局'}」榜暂无数据，请稍后刷新重试`)
-                : '该榜单暂无数据，请稍后刷新重试',
+              lastError: backendHintFromApi
+                || (platformId === 'fanqie'
+                  ? (backendStaleFlag
+                    ? '暂未获取到榜单数据，请稍后刷新重试'
+                    : `「${subCategory || '全局'}」榜暂无数据，请稍后刷新重试`)
+                  : '该榜单暂无数据，请稍后刷新重试'),
               isLoading: false,
               isBackgroundRefreshing: false,
               loadingStates: { ...s.loadingStates, [cacheKey]: false },

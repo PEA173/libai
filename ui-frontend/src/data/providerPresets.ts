@@ -157,7 +157,9 @@ export const MODEL_PRESETS: Record<string, PresetModelItem[]> = {
     { id: 'mimo-v2.5-pro', name: 'MiMo V2.5 Pro (网文创作推荐)', capabilities: ['chat'], inputTypes: ['文本'], contextWindow: 65536, tag: '推荐', enabledByDefault: true },
   ],
   'agnes': [
+    { id: 'agnes-3.0-flash', name: 'Agnes 3.0 Flash', capabilities: ['chat'], inputTypes: ['文本'], contextWindow: 512000, reasoningEfforts: ['low', 'medium', 'high', 'max'], defaultReasoningEffort: 'medium', tag: '推理', enabledByDefault: true },
     { id: 'agnes-2.5-flash', name: 'Agnes 2.5 Flash', capabilities: ['chat'], inputTypes: ['文本'], contextWindow: 512000, reasoningEfforts: ['max'], defaultReasoningEffort: 'max', tag: '推理', enabledByDefault: true },
+    { id: 'agnes-2.0-flash', name: 'Agnes 2.0 Flash', capabilities: ['chat'], inputTypes: ['文本'], contextWindow: 512000, tag: '推荐', enabledByDefault: false },
     { id: 'agnes-image-2.5-flash', name: 'Agnes 图像生成', capabilities: ['image'], inputTypes: ['文本'], contextWindow: 8192, tag: '生图', enabledByDefault: true },
   ],
   'nvidia': [
