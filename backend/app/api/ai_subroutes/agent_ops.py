@@ -158,10 +158,18 @@ async def preferences_status(user_id: str = "default"):
     """偏好状态展示：长期偏好 / 待确认候选 / 质量状态（只读，不改 Ranking）。"""
     from app.services.preference_memory import get_active_preferences, get_candidate_display
     from app.services.preference_memory.quality import quality_label
+    from app.services.preference_memory.control import get_control
     from app.services.recommendation.proactive import pending_asks
     active = get_active_preferences(user_id)
     candidates = get_candidate_display(user_id)
-    asks = pending_asks(user_id)
+    pending = pending_asks(user_id)
+    ask_item = pending.get("ask") if isinstance(pending, dict) else None
+    asks_list = [ask_item] if isinstance(ask_item, dict) else []
+    understanding_list = (
+        pending.get("understanding", [])
+        if isinstance(pending, dict) and isinstance(pending.get("understanding"), list)
+        else []
+    )
     active_items = []
     candidate_items = []
     items = []
@@ -170,12 +178,14 @@ async def preferences_status(user_id: str = "default"):
         q_label = quality_label(a)
         if "stale" in q_label:
             stale_count += 1
+        display_label = _pref_display_label(a.get("source", ""), "active")
         row = {
             "key": a.get("key"),
             "value": a.get("value"),
             "source": a.get("source"),
             "status": "active",
-            "display_label": _pref_display_label(a.get("source", ""), "active"),
+            "display": display_label,
+            "display_label": display_label,
             "quality": q_label,
             "provenance": a.get("provenance", []),
             "scope": a.get("scope", "global"),
@@ -184,12 +194,14 @@ async def preferences_status(user_id: str = "default"):
         items.append(row)
     for c in candidates:
         src = c.get("source", "")
+        display_label = _pref_display_label(src, "candidate")
         row = {
             "key": c.get("key"),
             "value": c.get("value"),
             "source": src,
             "status": "candidate",
-            "display_label": _pref_display_label(src, "candidate"),
+            "display": display_label,
+            "display_label": display_label,
             "provenance": c.get("provenance", []),
             "scope": c.get("scope", "global"),
             "confidence": c.get("confidence", 0.0),
@@ -204,25 +216,26 @@ async def preferences_status(user_id: str = "default"):
         "user_id": user_id,
         "active": active_items,
         "candidates": candidate_items,
-        "asks": asks,
-        "understanding": [],
+        "asks": asks_list,
+        "understanding": understanding_list,
         "items": items,
         "total_active": len(active_items),
         "total_candidates": len(candidate_items),
-        "pending_asks": asks,
+        "pending_asks": pending,
+        "control": get_control(user_id),
         "quality_status": overall_quality,
     }
 
 
 def _control_status(user_id: str = "default"):
-    from app.services.preference_memory.control import (
-        is_proactive_enabled,
-        is_autonomous_evolution_enabled,
-    )
+    from app.services.preference_memory.control import get_control
+    ctrl = get_control(user_id)
     return {
+        "success": True,
         "user_id": user_id,
-        "proactive_enabled": is_proactive_enabled(),
-        "autonomous_evolution_enabled": is_autonomous_evolution_enabled(),
+        "control": ctrl,
+        "proactive_enabled": ctrl.get("proactive_enabled", True),
+        "ask_enabled": ctrl.get("ask_enabled", True),
     }
 
 
@@ -234,39 +247,45 @@ async def preferences_control_get(user_id: str = "default"):
 
 @router.post("/preferences/control")
 async def preferences_control_set(request: dict):
-    """设置主动推荐总开关 / 自主进化开关。"""
-    from app.services.preference_memory.control import (
-        set_proactive_enabled,
-        set_autonomous_evolution_enabled,
-    )
+    """设置主动推荐总开关 / 主动询问开关。"""
+    from app.services.preference_memory.control import set_control
     user_id = request.get("user_id", "default")
-    if "proactive_enabled" in request:
-        set_proactive_enabled(bool(request["proactive_enabled"]))
-    if "autonomous_evolution_enabled" in request:
-        set_autonomous_evolution_enabled(bool(request["autonomous_evolution_enabled"]))
-    return _control_status(user_id)
+    proactive_enabled = request.get("proactive_enabled") if "proactive_enabled" in request else None
+    ask_enabled = request.get("ask_enabled") if "ask_enabled" in request else None
+    ctrl = set_control(
+        user_id=user_id,
+        proactive_enabled=proactive_enabled,
+        ask_enabled=ask_enabled,
+    )
+    return {
+        "success": True,
+        "user_id": user_id,
+        "control": ctrl,
+        "proactive_enabled": ctrl.get("proactive_enabled", True),
+        "ask_enabled": ctrl.get("ask_enabled", True),
+    }
 
 
 @router.get("/preferences/transparency")
 async def preferences_transparency(user_id: str = "default", query: str = "", peek: int = 5):
     """透明度接口：按用户当前 query 预览哪些偏好/任务约束会被注入，以及注入的依据。"""
-    from app.services.preference_memory import build_preference_context
-    result = build_preference_context(query=query, user_id=user_id, peek=peek)
-    return result
+    from app.services.recommendation.transparency import build_transparency
+    result = build_transparency(user_id=user_id, query=query)
+    return {"success": True, **result}
 
 
 @router.post("/preferences/proactive")
 async def preferences_proactive(request: dict):
     """触发一次主动推荐机会探测（供前端显式拉取推荐或巡检用）。"""
-    from app.services.recommendation.proactive import probe_proactive_opportunity
+    from app.services.recommendation.proactive import decide_proactive
     user_id = request.get("user_id", "default")
-    novel_id = request.get("novel_id")
-    scene = request.get("scene", "idle")
-    current_state = request.get("current_state") or {}
-    result = probe_proactive_opportunity(
-        user_id=user_id, novel_id=novel_id, scene=scene, current_state=current_state,
+    query = request.get("query", "")
+    request_id = request.get("request_id")
+    persona = request.get("persona", "neutral")
+    result = decide_proactive(
+        user_id=user_id, query=query, request_id=request_id, persona=persona,
     )
-    return result
+    return {"success": True, **result}
 
 
 @router.post("/preferences/confirm")
@@ -275,8 +294,11 @@ async def preferences_confirm(request: dict):
     from app.services.preference_memory import confirm_candidate
     user_id = request.get("user_id", "default")
     key = request.get("key", "")
-    ok = confirm_candidate(user_id=user_id, key=key)
-    return {"success": ok, "key": key}
+    value = request.get("value", "")
+    res = confirm_candidate(user_id=user_id, key=key, value=value)
+    if isinstance(res, dict):
+        return {"success": bool(res.get("ok", True)), **res, "key": key}
+    return {"success": bool(res), "key": key}
 
 
 @router.post("/preferences/reject")
@@ -285,8 +307,11 @@ async def preferences_reject(request: dict):
     from app.services.preference_memory import reject_candidate
     user_id = request.get("user_id", "default")
     key = request.get("key", "")
-    ok = reject_candidate(user_id=user_id, key=key)
-    return {"success": ok, "key": key}
+    value = request.get("value", "")
+    res = reject_candidate(user_id=user_id, key=key, value=value)
+    if isinstance(res, dict):
+        return {"success": bool(res.get("ok", True)), **res, "key": key}
+    return {"success": bool(res), "key": key}
 
 
 @router.post("/preferences/update")

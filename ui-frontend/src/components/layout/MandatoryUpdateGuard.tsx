@@ -23,6 +23,7 @@ interface UpdaterStatusPayload {
   transferred?: number;
   total?: number;
   message?: string;
+  persistent?: boolean;
 }
 
 interface UpdaterShellBridge {
@@ -251,7 +252,11 @@ export const MandatoryUpdateGuard: React.FC = () => {
           message.success(`当前已是最新版本 v${payload.version || currentVersionRef.current}`);
         }
       } else if (payload.stage === 'error') {
-        if (manualCheckRef.current) {
+        if (payload.persistent) {
+          hasUpdateRef.current = true;
+          setHasUpdate(true);
+          message.error(payload.message || '上次自动更新未能完成，请点击重试重新安装', 6);
+        } else if (manualCheckRef.current) {
           manualCheckRef.current = false;
           message.warning('检查更新失败，请稍后重试');
         }
@@ -364,7 +369,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
             color: 'var(--ds-text-tertiary)',
           }}
         >
-          点击「更新」立即重启安装，或退出软件时自动安装
+          点击「更新」立即静默重启安装，或退出软件时自动安装（下次打开即为新版）
         </div>
       </div>
     );

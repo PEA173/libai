@@ -2379,13 +2379,25 @@ export async function fetchPreferenceStatus(): Promise<{
   understanding: PreferenceUnderstanding[];
 }> {
   const resp = await aiClient.get<any, any>('/ai/preferences/status');
-  const data = unwrapPayload(resp);
+  const data = unwrapPayload(resp) || {};
+  const rawAsks = data.asks;
+  const asks: PreferenceAsk[] = Array.isArray(rawAsks)
+    ? rawAsks
+    : rawAsks && typeof rawAsks === 'object' && rawAsks.ask
+      ? [rawAsks.ask]
+      : [];
+  const rawUnderstanding =
+    Array.isArray(data.understanding)
+      ? data.understanding
+      : rawAsks && typeof rawAsks === 'object' && Array.isArray(rawAsks.understanding)
+        ? rawAsks.understanding
+        : [];
   return {
     success: data.success !== false,
-    active: data.active || [],
-    candidates: data.candidates || [],
-    asks: data.asks || [],
-    understanding: data.understanding || [],
+    active: Array.isArray(data.active) ? data.active : [],
+    candidates: Array.isArray(data.candidates) ? data.candidates : [],
+    asks,
+    understanding: rawUnderstanding,
   };
 }
 
@@ -2401,16 +2413,18 @@ export interface PreferenceTransparency {
 
 export async function fetchTransparency(query = ''): Promise<{ success: boolean } & PreferenceTransparency> {
   const resp = await aiClient.get<any, any>(`/ai/preferences/transparency?query=${encodeURIComponent(query)}`);
-  const data = unwrapPayload(resp);
+  const data = unwrapPayload(resp) || {};
+  const notApplied = data.not_applied ?? data.notApplied;
+  const notAsked = data.not_asked ?? data.notAsked;
   return {
     success: data.success !== false,
-    applied: data.applied || [],
-    not_applied: data.not_applied || [],
+    applied: Array.isArray(data.applied) ? data.applied : [],
+    not_applied: Array.isArray(notApplied) ? notApplied : [],
     ask: data.ask || null,
-    not_asked: data.not_asked || [],
-    understanding: data.understanding || [],
+    not_asked: Array.isArray(notAsked) ? notAsked : [],
+    understanding: Array.isArray(data.understanding) ? data.understanding : [],
     control: data.control || { proactive_enabled: true, ask_enabled: true, updated_at: null },
-    control_note: data.control_note || '',
+    control_note: data.control_note ?? data.controlNote ?? '',
   };
 }
 
@@ -2426,13 +2440,14 @@ export async function fetchProactiveDecision(params: {
   suppressed: Array<{ key: string; value: string; reason: string }>;
 }> {
   const resp = await aiClient.post<any, any>('/ai/preferences/proactive', params);
-  const data = unwrapPayload(resp);
+  const data = unwrapPayload(resp) || {};
+  const autoApplied = data.auto_applied ?? data.autoApplied;
   return {
     success: data.success !== false,
-    auto_applied: data.auto_applied || [],
+    auto_applied: Array.isArray(autoApplied) ? autoApplied : [],
     ask: data.ask || null,
-    understanding: data.understanding || [],
-    suppressed: data.suppressed || [],
+    understanding: Array.isArray(data.understanding) ? data.understanding : [],
+    suppressed: Array.isArray(data.suppressed) ? data.suppressed : [],
   };
 }
 
@@ -2472,16 +2487,25 @@ export interface PreferenceControl {
   updated_at: number | null;
 }
 
+function normalizePreferenceControl(raw: any): PreferenceControl {
+  const src = raw && typeof raw.control === 'object' && raw.control !== null ? raw.control : raw || {};
+  return {
+    proactive_enabled: (src.proactive_enabled ?? src.proactiveEnabled) !== false,
+    ask_enabled: (src.ask_enabled ?? src.askEnabled) !== false,
+    updated_at: src.updated_at ?? src.updatedAt ?? null,
+  };
+}
+
 export async function fetchPreferenceControl(): Promise<{ success: boolean; control: PreferenceControl }> {
   const resp = await aiClient.get<any, any>('/ai/preferences/control');
-  const data = unwrapPayload(resp);
-  return { success: data.success !== false, control: data.control };
+  const data = unwrapPayload(resp) || {};
+  return { success: data.success !== false, control: normalizePreferenceControl(data) };
 }
 
 export async function setPreferenceControl(params: { proactive_enabled?: boolean; ask_enabled?: boolean }): Promise<{ success: boolean; control: PreferenceControl }> {
   const resp = await aiClient.post<any, any>('/ai/preferences/control', params);
-  const data = unwrapPayload(resp);
-  return { success: data.success !== false, control: data.control };
+  const data = unwrapPayload(resp) || {};
+  return { success: data.success !== false, control: normalizePreferenceControl(data) };
 }
 
 

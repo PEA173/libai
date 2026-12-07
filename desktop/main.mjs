@@ -899,7 +899,16 @@ function createMainWindow() {
     log('窗口已关闭');
     mainWindow = null;
   });
-  win.webContents.on('did-finish-load', () => log('渲染层加载完成（did-finish-load）'));
+  win.webContents.on('did-finish-load', () => {
+    log('渲染层加载完成（did-finish-load）');
+    if (_pendingUpdateFailureMessage) {
+      const msg = _pendingUpdateFailureMessage;
+      _pendingUpdateFailureMessage = '';
+      setTimeout(() => {
+        emitUpdaterStatus({ stage: 'error', persistent: true, message: msg });
+      }, 1500);
+    }
+  });
   win.webContents.on('did-fail-load', (_e, code, desc, url) =>
     log('渲染层加载失败', code, desc, url),
   );
@@ -1378,14 +1387,15 @@ async function getAutoUpdater() {
       total: Number(prog?.total || 0),
     }),
   );
-  updater.on('update-downloaded', (info) =>
+  updater.on('update-downloaded', (info) => {
+    _downloadedUpdateVersion = info?.version || '';
     emitUpdaterStatus({
       stage: 'downloaded',
-      version: info?.version || '',
+      version: _downloadedUpdateVersion,
       releaseDate: info?.releaseDate || '',
       releaseNotes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : '',
-    }),
-  );
+    });
+  });
   const humanizeUpdaterError = (err) => {
     const raw = String(err?.message || err || '').trim();
     const lower = raw.toLowerCase();
@@ -1479,18 +1489,69 @@ async function flushWebviewPersistence() {
   }
 }
 
+let _downloadedUpdateVersion = '';
+let _pendingUpdateFailureMessage = '';
+let _updateInstallRequested = false;
+
+function getPendingUpdateMarkerPath() {
+  return path.join(app.getPath('userData'), 'pending-update.json');
+}
+
+function writePendingUpdateMarker(targetVersion) {
+  if (!targetVersion) return;
+  try {
+    fs.writeFileSync(
+      getPendingUpdateMarkerPath(),
+      JSON.stringify({
+        targetVersion,
+        fromVersion: app.getVersion(),
+        requestedAt: Date.now(),
+      }),
+      'utf8',
+    );
+  } catch (e) {
+    log('写入待验证更新标记失败:', e?.message ?? String(e));
+  }
+}
+
+function verifyPendingUpdateOnLaunch() {
+  if (!app.isPackaged) return;
+  const markerPath = getPendingUpdateMarkerPath();
+  if (!fs.existsSync(markerPath)) return;
+  try {
+    const raw = fs.readFileSync(markerPath, 'utf8');
+    fs.unlinkSync(markerPath);
+    const data = JSON.parse(raw);
+    const target = String(data?.targetVersion || '').trim();
+    const current = app.getVersion();
+    const ageMs = Date.now() - Number(data?.requestedAt || 0);
+    if (!target || ageMs > 24 * 60 * 60 * 1000) return;
+    if (current === target) {
+      log(`静默更新验证通过: v${data?.fromVersion || '?'} -> v${current}`);
+    } else {
+      log(`静默更新未生效（期望 v${target}，当前 v${current}），将在窗口就绪后通知前端重试`);
+      _pendingUpdateFailureMessage = `上次自动更新到 v${target} 未能完成，请点击重试重新安装`;
+    }
+  } catch (e) {
+    log('校验更新标记失败:', e?.message ?? String(e));
+    try { fs.unlinkSync(markerPath); } catch {}
+  }
+}
+
 ipcMain.handle('lizui:updater-install', async () => {
   if (!app.isPackaged) return { ok: false, reason: 'dev' };
   try {
     const updater = await getAutoUpdater();
-    // 对标 Trae / VS Code 更新体验：先同步终止内置后端与子进程释放 DLL/EXE 文件锁，
-    // 再以非完全静默模式（isSilent=false）拉起 NSIS —— 配合 scripts/installer.nsh
-    // 在 --updated 下自动跳过向导页、仅显示解压进度条，并在 100% 完成后自动重启新版。
+    // 方案 A 极速静默更新：先终止内置后端释放文件锁，写入下次启动校验标记，
+    // 再以完全静默模式（isSilent=true, isForceRunAfter=true）触发 NSIS，
+    // 消除第二个安装进度窗；配合 installer.nsh 同盘原子切换 resources 极速重启新版。
     await flushWebviewPersistence();
     stopPackagedBackend();
+    _updateInstallRequested = true;
+    writePendingUpdateMarker(_downloadedUpdateVersion);
     setImmediate(() => {
       try {
-        updater.quitAndInstall(false, true);
+        updater.quitAndInstall(true, true);
       } catch (err) {
         log('quitAndInstall 执行失败:', err?.message ?? String(err));
       }
@@ -1504,6 +1565,9 @@ ipcMain.handle('lizui:updater-install', async () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  if (_downloadedUpdateVersion && !_updateInstallRequested) {
+    writePendingUpdateMarker(_downloadedUpdateVersion);
+  }
   if (appTray && !appTray.isDestroyed()) {
     try { appTray.destroy(); } catch {}
     appTray = null;
@@ -1527,6 +1591,7 @@ app.on('window-all-closed', () => {
 app.whenReady().then(async () => {
   loadCloseToTrayPref();
   createSystemTray();
+  verifyPendingUpdateOnLaunch();
   await startPackagedBackendIfNeeded();
   log('electron', process.versions.electron, '| chrome', process.versions.chrome);
   /**

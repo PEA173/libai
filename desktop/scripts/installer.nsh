@@ -8,9 +8,9 @@
 ; 2. 仅当前用户安装（customInstallMode）：
 ;    首次安装跳过「所有用户/仅当前用户」选择页，避免误装入 Program Files 导致无写权限。
 ;    已存在全体安装的旧版本在 --updated 自动更新时仍兼容复用原模式。
-; 3. 被动进度窗自动更新（customInstall + customFinishPage）：
-;    自动更新（--updated）跳过向导页，仅展示解压进度条；清理 LOCALAPPDATA 冗余安装包副本；
-;    解压 100% 完成后自动重启新版（静默退出更新除外）。
+; 3. 极速静默自动更新（customRemoveFiles + customInstall + customFinishPage）：
+;    自动更新（--updated）优先同盘原子 Rename 旧 resources（<5ms）并在安装后后台隐藏清理，
+;    彻底消除同步删除 7 万+ 文件的长时间卡顿；静默模式下无第二个进度弹窗，完成后自动重启新版。
 ; 4. 兜底清理后端与本地 AI 边车子进程（KillPackagedBackend）：
 ;    覆盖安装/卸载前强制结束残余 libai-backend.exe 及内置 llama-server / ollama / sd-server，
 ;    防止 resources/backend/bin/ 文件锁死导致升级覆盖失败。
@@ -64,17 +64,14 @@
 !macroend
 
 !macro KillPackagedBackend
-  ; 使用原生 Get-Process（比 WMI 快 50 倍）按安装目录末尾反斜杠边界精准终止内置进程，绝不误杀外部 Ollama
-  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$root = '$INSTDIR'.TrimEnd('\').ToLower() + '\'; $$names = @('libai-backend','llama-server','ollama','sd-server'); for ($$i=0; $$i -lt 8; $$i++) { $$procs = Get-Process -Name $$names -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.ToLower().StartsWith($$root) }; if (-not $$procs) { break }; $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300 }"`
+  ; 兜底终止仍被本安装目录锁定的内置进程（若主进程已提前终止则 1 轮快速跳过），绝不误杀外部 Ollama
+  DetailPrint "正在检查后台服务进程..."
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$$root = '$INSTDIR'.TrimEnd('\').ToLower() + '\'; $$names = @('libai-backend','llama-server','ollama','sd-server'); for ($$i=0; $$i -lt 4; $$i++) { $$procs = Get-Process -Name $$names -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.ToLower().StartsWith($$root) }; if (-not $$procs) { break }; $$procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 200 }"`
   Pop $0
 !macroend
 
-; 注意：不在 customInit 阶段杀进程，避免用户点开安装包又取消时误杀正在运行软件的后端；
-; 真正开始覆盖文件（customRemoveFiles）或卸载初始化（customUnInit）时再统一清理。
-
-!macro customUnInit
-  !insertmacro KillPackagedBackend
-!macroend
+; 注意：不在 customInit / customUnInit 重复杀进程，统一在 customRemoveFiles 阶段执行一次，
+; 避免用户取消安装时误杀正在运行软件的后端，也避免自动更新时重复启动 PowerShell 拖慢速度。
 
 !macro customInstallMode
   !ifndef BUILD_UNINSTALLER
@@ -92,12 +89,50 @@
   !endif
 !macroend
 
-!macro customRemoveFiles
-  !insertmacro KillPackagedBackend
+!macro customInit
+  !ifndef BUILD_UNINSTALLER
+    ; 自动更新（--updated）：在新安装器调用旧版 Uninstall.exe 之前，先同盘原子切换旧 resources（<5ms），
+    ; 让旧版卸载程序的 RMDir /r "$INSTDIR\resources" 立即空跑跳过，首版升级即可享受极速更新！
+    ${if} ${isUpdated}
+      IfFileExists "$INSTDIR\resources\*.*" 0 _libai_init_done
+        !insertmacro KillPackagedBackend
+        ; 先移除可能残留的空 _old_resources（防空目录毒化导致 Rename 失败）
+        RMDir "$INSTDIR\_old_resources"
+        IfFileExists "$INSTDIR\_old_resources\*.*" 0 _libai_init_old_clear
+          RMDir /r "$INSTDIR\_old_resources"
+        _libai_init_old_clear:
+        ClearErrors
+        Rename "$INSTDIR\resources" "$INSTDIR\_old_resources"
+      _libai_init_done:
+    ${endif}
+  !endif
+!macroend
 
+!macro customRemoveFiles
   ; 仅清理程序本体，严禁触碰 data/、models/、downloads/、exports/、mcp/、plugins/
   SetOutPath $TEMP
-  RMDir /r "$INSTDIR\resources"
+  IfFileExists "$INSTDIR\resources\*.*" 0 _libai_res_done
+    !insertmacro KillPackagedBackend
+    ${if} ${isUpdated}
+      DetailPrint "正在切换旧版运行文件..."
+      RMDir "$INSTDIR\_old_resources"
+      IfFileExists "$INSTDIR\_old_resources\*.*" 0 _libai_old_clean_done
+        RMDir /r "$INSTDIR\_old_resources"
+      _libai_old_clean_done:
+      ClearErrors
+      Rename "$INSTDIR\resources" "$INSTDIR\_old_resources"
+      IfErrors 0 _libai_res_done
+        DetailPrint "正在清理旧版运行文件..."
+        RMDir /r "$INSTDIR\resources"
+    ${else}
+      DetailPrint "正在清理旧版运行文件..."
+      RMDir /r "$INSTDIR\resources"
+      RMDir /r "$INSTDIR\_old_resources"
+    ${endif}
+  _libai_res_done:
+  ${ifNot} ${isUpdated}
+    RMDir /r "$INSTDIR\_old_resources"
+  ${endif}
   RMDir /r "$INSTDIR\locales"
   RMDir /r "$INSTDIR\swiftshader"
 
@@ -140,6 +175,11 @@
 
     ${if} ${isUpdated}
       SetAutoClose true
+      ; 延迟 3 秒后后台无窗清理旧版 resources，避开新版首次启动磁盘 I/O 高峰
+      RMDir "$INSTDIR\_old_resources"
+      IfFileExists "$INSTDIR\_old_resources\*.*" 0 _libai_no_bg_clean
+        ExecShell "open" "$SYSDIR\cmd.exe" '/c ping -n 4 127.0.0.1 >nul & rd /s /q "$INSTDIR\_old_resources"' SW_HIDE
+      _libai_no_bg_clean:
     ${endif}
 
     ; 清理跨作用域（公共桌面 ↔ 当前用户桌面）残留的重复快捷方式，避免更新后桌面出现两个图标

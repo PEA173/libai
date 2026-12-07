@@ -305,6 +305,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
                     <>
                       {errorIndicator}
                       {actionCardNode}
+                      <InlineDeliverableList items={extractMessageDeliverables(msg)} />
                     </>
                   }
                 />
@@ -362,7 +363,9 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
               </>
             );
           })()}
-          <InlineDeliverableList items={extractMessageDeliverables(msg)} />
+          {!(Array.isArray(msg.timeline) && msg.timeline.length > 0) && (
+            <InlineDeliverableList items={extractMessageDeliverables(msg)} />
+          )}
           <UnverifiedAnswerHint show={Boolean(msg.unverifiedClaims)} />
           <CitationHint report={msg.citations} />
           {(() => {
@@ -510,6 +513,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
           })()}
         </>
       )}
+      {msg.status !== 'streaming' && msg.status !== 'tool-running' && (
       <div className="ai-message-footer">
         <span className="ai-message-time">
           {new Date(msg.timestamp).toLocaleTimeString('zh-CN', {
@@ -667,7 +671,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>
                 </button>
               )}
-              {msg.role === 'assistant' && msg.status !== 'streaming' && (
+              {msg.role === 'assistant' && (
                 <button
                   className="ai-msg-action-btn"
                   title="重新生成"
@@ -758,6 +762,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
           </>
         )}
       </div>
+      )}
       {contextMessageActions}
     </div>
   );

@@ -2413,47 +2413,6 @@ export function MessageTimelineBlock({
           {failedSteps > 0 ? '操作未能成功完成，您可以查看上方执行步骤或稍后重试。' : '本轮对话已完成，未产生文本输出。'}
         </div>
       ) : null}
-      {/* T-441：运行中只有一行（本体 RunningStatus.tsx:20-40 同形）——
-          呼吸点 + 「正在回复，已用时 N 秒」。没有阶段名、没有剩余时间预报，
-          在跑工具时只在后面补一句调用状态（文案由调用方给）。 */}
-      {isStreaming && !stalled && (
-        <div
-          className="ai-breath"
-          role="status"
-          aria-live="polite"
-          data-testid="assistant-live-status"
-        >
-          <span className="ai-breath-dot" />
-          <span className="ai-breath-text">
-            {liveText}
-            {liveHint ? ` · ${liveHint}` : ''}
-          </span>
-        </div>
-      )}
-      {/* T-451：15 秒没有新内容 ⇒ 说清楚在等模型 + 一句能做的事。
-          不解释内部原因（换没换模型、网关通不通都是内部过程），也不放假按钮：
-          真能重试的入口是这条消息结束后就在的「重新生成」，30 秒传输层会自动收尾。 */}
-      {stalled && (
-        <div
-          data-testid="assistant-stall-notice"
-          role="status"
-          aria-live="polite"
-          data-stall-seconds={stallSecs}
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'baseline',
-            gap: 6,
-            fontSize: 12,
-            color: 'var(--ds-text-secondary)',
-          }}
-        >
-          <span style={{ fontWeight: 600 }}>{assistantWaitingElapsed(stallSecs)}</span>
-          <span style={{ color: 'var(--ds-text-tertiary)' }}>
-            {stallSecs >= 45 ? '正在等待模型返回长内容，若耗时过长可稍后重试或更换模型' : ASSISTANT_WAITING_HINT}
-          </span>
-        </div>
-      )}
       {/* T-395：轮级结算。有失败步骤就在轮级标出来（不许整轮只显示"完成"）；
           「用时」只在这轮正常结束时给 —— 停止/失败没有实测秒数，就不显示。 */}
       {(failedSteps > 0 || (!isStreaming && turnElapsed !== null)) && (
@@ -2484,6 +2443,45 @@ export function MessageTimelineBlock({
         </div>
       )}
       {trailer}
+      {/* T-441：运行中状态行固定在整条消息最底部（置于失败步数、文件卡片与附加内容之后） */}
+      {isStreaming && !stalled && (
+        <div
+          className="ai-breath"
+          role="status"
+          aria-live="polite"
+          data-testid="assistant-live-status"
+          style={{ marginTop: 6 }}
+        >
+          <span className="ai-breath-dot" />
+          <span className="ai-breath-text">
+            {liveText}
+            {liveHint ? ` · ${liveHint}` : ''}
+          </span>
+        </div>
+      )}
+      {/* T-451：15 秒没有新内容 ⇒ 说清楚在等模型 + 一句能做的事。 */}
+      {stalled && (
+        <div
+          data-testid="assistant-stall-notice"
+          role="status"
+          aria-live="polite"
+          data-stall-seconds={stallSecs}
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'baseline',
+            gap: 6,
+            marginTop: 6,
+            fontSize: 12,
+            color: 'var(--ds-text-secondary)',
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>{assistantWaitingElapsed(stallSecs)}</span>
+          <span style={{ color: 'var(--ds-text-tertiary)' }}>
+            {stallSecs >= 45 ? '正在等待模型返回长内容，若耗时过长可稍后重试或更换模型' : ASSISTANT_WAITING_HINT}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

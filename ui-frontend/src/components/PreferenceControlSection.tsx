@@ -42,10 +42,10 @@ const PreferenceControlSection: React.FC<Props> = ({ isDark: _isDark, textSecond
     try {
       const data = await fetchPreferenceStatus();
       if (data.success) {
-        setActive(data.active);
-        setCandidates(data.candidates);
-        setAsks(data.asks);
-        setUnderstanding(data.understanding);
+        setActive(Array.isArray(data.active) ? data.active : []);
+        setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
+        setAsks(Array.isArray(data.asks) ? data.asks : []);
+        setUnderstanding(Array.isArray(data.understanding) ? data.understanding : []);
       }
       const ctrl = await fetchPreferenceControl();
       if (ctrl.success && ctrl.control) {
@@ -102,10 +102,11 @@ const PreferenceControlSection: React.FC<Props> = ({ isDark: _isDark, textSecond
         setPreviewText('匹配预览失败');
         return;
       }
-      const applied = res.auto_applied.map((a) => `已使用你的长期偏好：${a.key}=${a.value}`).join('；');
+      const autoApplied = Array.isArray(res.auto_applied) ? res.auto_applied : [];
+      const applied = autoApplied.map((a) => `已使用你的长期偏好：${a.key}=${a.value}`).join('；');
       setPreviewText(applied || '本次问题未匹配长期偏好，未套用');
       const tr = await fetchTransparency(previewQuery.trim());
-      if (tr.success) setTransparency(tr.not_applied);
+      if (tr.success) setTransparency(Array.isArray(tr.not_applied) ? tr.not_applied : []);
     } catch {
       setPreviewText('匹配预览失败');
     }

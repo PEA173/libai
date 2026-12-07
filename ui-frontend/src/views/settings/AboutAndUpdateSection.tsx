@@ -32,6 +32,8 @@ interface UpdaterState {
   version?: string;
   releaseNotes?: string;
   percent?: number;
+  transferred?: number;
+  total?: number;
   message?: string;
 }
 
@@ -406,14 +408,22 @@ export const AboutAndUpdateSection: React.FC = () => {
             {updater.stage === 'downloading' && (
               <div>
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  正在下载更新包... {updater.percent ?? 0}%
+                  正在后台下载更新包... {updater.percent ?? 0}%
+                  {updater.total && updater.total > 0
+                    ? `（${formatBytes(updater.transferred ?? 0)} / ${formatBytes(updater.total)}）`
+                    : ''}
                 </Text>
                 <Progress percent={updater.percent ?? 0} size="small" style={{ marginTop: 4 }} />
               </div>
             )}
             {updater.stage === 'downloaded' && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <Text strong>新版本 v{updater.version} 已下载完成，重启即可生效。</Text>
+                <div>
+                  <Text strong>新版本 v{updater.version} 已下载完成，重启即可生效。</Text>
+                  <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginTop: 2 }}>
+                    点击右侧立即静默更新并重启，或退出软件时自动安装
+                  </div>
+                </div>
                 <Button
                   type="primary"
                   size="small"
