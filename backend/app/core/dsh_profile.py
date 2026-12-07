@@ -435,7 +435,30 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
                     base_url = base_url.rstrip("/") + "/openai"
 
     # 该 provider 下可见的模型（保持配置顺序、去重），选中的那个必须在里面
+    # 同时记录每个模型的安全 maxTokens 上限（<=65536），防止 DSH llm-pi-ai 对自定义
+    # OpenAI 兼容商（如 AgnesAI）默认下发 >65536 触发上游 HTTP 400 max_tokens 超限。
+    _DEFAULT_SAFE_MAX_TOKENS = 16384
+    _HARD_MAX_TOKENS_CAP = 65536
+
+    def _safe_max_tokens(item_dict: dict, mid_str: str) -> int:
+        raw_mt = (
+            item_dict.get("maxTokens")
+            or item_dict.get("max_tokens")
+            or item_dict.get("maxOutputTokens")
+            or item_dict.get("max_output_tokens")
+        )
+        try:
+            mt = int(raw_mt) if raw_mt is not None else 0
+        except (TypeError, ValueError):
+            mt = 0
+        if mt > 0:
+            return max(1024, min(mt, _HARD_MAX_TOKENS_CAP))
+        if mid_str.lower() == "deepseek-chat":
+            return 8192
+        return _DEFAULT_SAFE_MAX_TOKENS
+
     ids: list[str] = []
+    model_max_tokens: dict[str, int] = {}
     for item in all_models:
         if not isinstance(item, dict):
             continue
@@ -444,8 +467,11 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
         mid = str(item.get("modelId") or item.get("id") or "").strip()
         if mid and mid not in ids:
             ids.append(mid)
+            model_max_tokens[mid] = _safe_max_tokens(item, mid)
     if model_id not in ids:
         ids.insert(0, model_id)
+    if model_id not in model_max_tokens:
+        model_max_tokens[model_id] = _safe_max_tokens(model, model_id)
 
     reasoning_effort = str(
         model.get("reasoningEffort")
@@ -464,6 +490,7 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
             "api": api,
             "baseURL": base_url,
             "models": ids,
+            "modelMaxTokens": model_max_tokens,
         },
         "",
     )
@@ -552,8 +579,12 @@ def render_managed_block(route: dict, mcp_servers: dict | None = None, newline: 
     lines.append(f"        api: {_scalar(route['api'])}")
     lines.append(f"        baseURL: {_scalar(route['baseURL'])}")
     lines.append("        models:")
+    model_max_tokens = route.get("modelMaxTokens") if isinstance(route.get("modelMaxTokens"), dict) else {}
     for mid in route["models"]:
         lines.append(f"          - id: {_scalar(mid)}")
+        mt = model_max_tokens.get(mid)
+        if isinstance(mt, int) and mt > 0:
+            lines.append(f"            maxTokens: {mt}")
     lines.append("- id: agent-default-model")
     lines.append("  config:")
     lines.append(f"    provider: {_scalar(route['route'])}")

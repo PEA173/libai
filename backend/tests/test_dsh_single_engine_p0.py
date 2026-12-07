@@ -218,3 +218,21 @@ async def test_p1_deploy_non_timeout_connect_failure_rolls_back(tmp_path: Path):
     mock_save.assert_not_called()
     mock_del.assert_called_once_with("bad_exit_srv")
     fake_mgr.remove_server.assert_awaited()
+
+
+def test_dsh_profile_emits_safe_max_tokens_capped_at_65536():
+    """防止 AgnesAI 等 OpenAI 兼容商因 DSH 默认 max_tokens > 65536 报 HTTP 400 INVALID_REQUEST。"""
+    from app.core.dsh_profile import _route_for, render_managed_block
+
+    models = [
+        {"provider": "agnes", "modelId": "agnes-3.0-flash", "baseUrl": "https://api.agnes-ai.cn/v1"},
+        {"provider": "agnes", "modelId": "agnes-pro", "baseUrl": "https://api.agnes-ai.cn/v1", "maxTokens": 131072},
+    ]
+    route, why = _route_for(models[0], models)
+    assert route is not None and why == ""
+    assert route["modelMaxTokens"]["agnes-3.0-flash"] == 16384
+    assert route["modelMaxTokens"]["agnes-pro"] == 65536
+
+    rendered = render_managed_block(route)
+    assert "maxTokens: 16384" in rendered
+    assert "maxTokens: 65536" in rendered
