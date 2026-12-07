@@ -25,6 +25,10 @@ export interface BackendSkill {
   slug?: string;
   display_name?: string;
   keywords?: string[];
+  /** P0-1 分层：product=面向作者的创作技能 / system=底层系统规则（只读保护） */
+  tier?: 'product' | 'system';
+  /** 业务分组标签（封面创作 / 扫榜与市场 / 拆书与熔书等） */
+  category?: string;
   agent_visible?: boolean;
   confidence?: number;
   success_rate?: number;
@@ -55,6 +59,11 @@ export interface BuiltinSkillDetail {
   path: string;
   original_path?: string;
   original_sha256?: string;
+  /** P0-1 分层：product / system */
+  tier?: 'product' | 'system';
+  category?: string;
+  /** P0-3：含结构化 JSON 输出契约时的必填字段名清单 */
+  contract_fields?: string[];
   editable: boolean;
   edits: number;
   has_default: boolean;

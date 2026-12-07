@@ -1,7 +1,7 @@
 ---
 name: default_market_analysis
 display_name: 市场风向监控默认稿
-description: # 角色与定位
+description: 分析当前网文榜单趋势与市场机会，输出结构化风向报告与创作灵感。
 keywords:
 agent_visible: true
 source: migrated

@@ -1,7 +1,7 @@
 ---
 name: incubate_system_2
 display_name: 灵感抽卡引擎
-description: 你是网文灵感抽卡引擎。从给定卡池中挑选卡片组成一组创作方案。输出 JSON：{cards: [{category, title, conte
+description: 根据题材与卖点生成差异化的灵感抽卡方案。
 keywords:
 agent_visible: true
 source: migrated

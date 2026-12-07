@@ -1,7 +1,7 @@
 ---
 name: detection_instructions
 display_name: 认知事件检测器
-description: 你是人物认知事件检测器。请依据「角色当前信条」检查本章正文，
+description: 检测文本中的设定冲突与结构问题，输出结构化诊断结果。
 keywords:
 agent_visible: true
 source: migrated

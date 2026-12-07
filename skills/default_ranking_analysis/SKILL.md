@@ -1,7 +1,7 @@
 ---
 name: default_ranking_analysis
 display_name: 榜单分析默认稿
-description: # 角色与定位
+description: 拆解榜单头部作品特征与蓝海分类，给出面向作者的开书与创作建议。
 keywords:
 agent_visible: true
 source: migrated

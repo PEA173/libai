@@ -1,7 +1,7 @@
 ---
 name: melt_fuse_fallback
 display_name: 熔卡融合提示词（降级）
-description: 你是资深网文创作助手，擅长把多张创作素材卡片融合为一张结构清晰、可直接复用的新卡片。只输出严格的 JSON 对象，字段：type（沿用锁定类
+description: 将多张熔书素材卡融合为新设定方案的精简规则。
 keywords:
 agent_visible: true
 source: migrated

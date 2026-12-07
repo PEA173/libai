@@ -1,7 +1,7 @@
 ---
 name: auto_select_system
 display_name: 素材卡自动选材官
-description: 你是素材选材官。创作者即将基于一批候选素材卡生成网文创意方案/来源提炼结论，
+description: 根据当前写作需求从素材库中自动筛选最相关的参考素材卡。
 keywords:
 agent_visible: true
 source: migrated

@@ -1,7 +1,7 @@
 ---
 name: plot_system
 display_name: 情节分析系统提示词
-description: 你是一位资深网文策划，擅长把章节梗概细化为结构紧凑、可执行性强的剧情大纲。你的核心能力：
+description: 将章节梗概细化为包含场景、冲突与节拍的详细剧情大纲。
 keywords:
 agent_visible: true
 source: migrated

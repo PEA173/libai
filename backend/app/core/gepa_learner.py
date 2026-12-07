@@ -825,6 +825,33 @@ class SkillRepository:
             except (KeyError, TypeError) as e:
                 logger.warning(f"[SkillRepository] 加载 Skill 失败 ({skill_id}): {e}")
         logger.info(f"[SkillRepository] 加载 {len(self._skills)} 个已有 Skill")
+        # P0-6 自愈：若索引缺失/为空，但 skills/_learned/*.md 存在，则从磁盘 md 自动重建索引，
+        # 避免打包环境 gepa/ 为空时出现「标题学习 0 vs 目录卡片学习 2」计数打架。
+        if not self._skills and SKILLS_DIR.is_dir():
+            healed = 0
+            for md_file in sorted(SKILLS_DIR.glob("*.md")):
+                try:
+                    content = md_file.read_text(encoding="utf-8")
+                    if '"data": "test"' in content:
+                        continue  # 跳过历史测试残留
+                    sid = md_file.stem
+                    title_line = next(
+                        (ln.lstrip("#").strip() for ln in content.splitlines() if ln.strip().startswith("#")),
+                        sid,
+                    )
+                    self._skills[sid] = LearnedSkill(
+                        id=sid,
+                        name=title_line or sid,
+                        description=f"从本地学习记录恢复：{title_line or sid}",
+                        trigger_pattern=title_line or sid,
+                        tool_sequence=[],
+                        markdown_content=content,
+                    )
+                    healed += 1
+                except Exception as exc:
+                    logger.warning(f"[SkillRepository] 从磁盘恢复 Skill 失败 ({md_file.name}): {exc}")
+            if healed:
+                logger.info(f"[SkillRepository] 已从 {SKILLS_DIR} 自愈重建 {healed} 个学习技能索引")
 
     def _save_index(self):
         """保存 Skill 索引到 JSON 文件"""

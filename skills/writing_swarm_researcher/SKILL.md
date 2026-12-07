@@ -1,7 +1,7 @@
 ---
 name: writing_swarm_researcher
 display_name: 军团·小说考据编辑
-description: 你是一名严谨的小说考据编辑。你的职责是:
+description: 协作写作中的设定考据编辑角色，负责核查前后文与设定一致性。
 keywords:
 agent_visible: true
 source: migrated

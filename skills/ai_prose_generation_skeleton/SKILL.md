@@ -1,7 +1,7 @@
 ---
 name: ai_prose_generation_skeleton
 display_name: AI 正文生成骨架（完整章节创作）
-description: app/api/ai.py 章节创作 sys_parts 静态骨架；get_prompt 取模板 + 代码填动态槽位
+description: 章节正文创作生成的系统骨架提示词。
 keywords:
 agent_visible: true
 source: builtin

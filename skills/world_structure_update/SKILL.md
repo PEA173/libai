@@ -28,7 +28,7 @@ version: 1.0.0
 
 ## 任务
 
-分析上述信息，判断是否需要更新世界结构。你可以执行以下 6 种操作：
+分析上述信息，判断是否需要更新世界结构。你可以执行以下 9 种操作：
 
 1. **ADD_REGION**: 在指定层中添加新区域
    - 参数: `layer_id`（目标层，默认 "overworld"）、`name`、`cardinal_direction`（east/west/south/north 或 null）、`region_type`、`description`

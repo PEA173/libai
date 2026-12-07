@@ -1,12 +1,11 @@
 ---
 name: cover_prompt_json
 display_name: AI 封面词（JSON 正/负向）
-description: 根据书名/简介/标签/分类，输出可直接投喂 agnes-image-2.5-flash 的英文封面 prompt 与 negative_prompt（严格 JSON）。
+description: 根据书名/简介/标签/分类，输出可直接投喂 封面生图引擎 的英文封面 prompt 与 negative_prompt（严格 JSON）。
 keywords:
   - 封面
   - 生图
   - prompt
-  - agnes
 agent_visible: true
 source: builtin
 version: 1.0.0

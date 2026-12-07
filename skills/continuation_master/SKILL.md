@@ -1,6 +1,6 @@
 ---
 name: continuation_master
-description: 智能续写后续剧情内容，深度延续上下文文风、角色性格与冲突节奏
+description: 承接前文剧情、文风与冲突节奏，智能续写下一段精彩正文。
 type: custom
 version: 1.0.0
 enabled: true

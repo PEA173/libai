@@ -1,7 +1,7 @@
 ---
 name: ai_helper_system
 display_name: 章节创作要素抽取助手
-description: 你是一个精通网络文学解构的 AI 助手。请从用户给出的章节正文中，抽取出出现的人物、他们之间的关系、以及出现的地理位置（势力、地图节点）。你
+description: 从章节正文中抽取关键角色、事件与设定要素，输出结构化结果。
 keywords:
 agent_visible: true
 source: migrated

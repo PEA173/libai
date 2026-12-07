@@ -1,6 +1,6 @@
 ---
 name: character_advisor
-description: 角色人设一致性审视与动机弧光建模，杜绝人设崩坏
+description: 审视角色人设一致性、行为动机与成长弧光，提供人物塑造建议。
 type: custom
 version: 1.0.0
 enabled: true

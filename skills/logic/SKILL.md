@@ -1,7 +1,7 @@
 ---
 name: logic
 display_name: 逻辑审计官
-description: 作为【逻辑审计官】，你的职责是找出本章中逻辑无法闭环、伏笔断链、战斗力崩溃、时间线混乱或人物动机极其不合理的地方。请严格按照以下 JSON 
+description: 审计章节内部因果链与情节逻辑漏洞，输出结构化问题清单。
 keywords:
 agent_visible: true
 source: migrated

@@ -1,7 +1,7 @@
 ---
 name: entity_pre_scanner_system
 display_name: 实体预扫描分类器
-description: 你是小说实体分类器。对给定名称列表, 判断每个名称的实体类型: character(人物)/location(地点)/faction(势力)
+description: 预扫描章节文本，快速识别角色、地点、势力与道具等核心实体。
 keywords:
 agent_visible: true
 source: migrated

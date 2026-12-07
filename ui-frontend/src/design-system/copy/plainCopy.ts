@@ -687,7 +687,7 @@ export const SKILL_PANEL_WHEN_LABEL = '什么时候用';
 export const SKILL_PANEL_TECH_LABEL = '原名';
 export const SKILL_PANEL_STAGE_LABEL = '这一步';
 export function skillPanelShowAll(count: number): string {
-  return `查看全部（${count} 项）`;
+  return `查看全部（${count} 张卡片）`;
 }
 export const SKILL_PANEL_SHOW_PAGE_ONLY = '只看本页相关的';
 

@@ -81,8 +81,24 @@ async def get_active_skills():
 
 @router.put("/active")
 async def set_active_skills(request: ActiveSkillsRequest):
-    """设置激活的技能 ID 列表"""
-    value = json.dumps(request.skill_ids, ensure_ascii=False)
+    """设置激活的技能 ID 列表（P1-1 纵深保护：强制保留所有 system 底层规则，不允许通过批量接口关闭）。"""
+    effective_ids = list(dict.fromkeys(request.skill_ids or []))
+    try:
+        root = _skills_root()
+        if root.is_dir():
+            existing = set(effective_ids)
+            for p in sorted(root.iterdir()):
+                if not p.is_dir() or p.name.startswith(".") or p.name == "_learned":
+                    continue
+                if not (p / "SKILL.md").is_file():
+                    continue
+                sid = p.name
+                if _classify_skill_tier(sid, is_builtin=_is_builtin_skill(sid)) == "system" and sid not in existing:
+                    effective_ids.append(sid)
+                    existing.add(sid)
+    except Exception as _sys_err:
+        logger.debug("[SkillApi] 保留 system 底层规则列表跳过: %s", _sys_err)
+    value = json.dumps(effective_ids, ensure_ascii=False)
     try:
         from app.core.database import get_standalone_db
         db = await get_standalone_db("app")
@@ -98,11 +114,11 @@ async def set_active_skills(request: ActiveSkillsRequest):
         # P0-2：启用态同时决定 DSH 技能目录里挂哪些技能（下一轮内核快照即生效）
         from app.core import dsh_skill_catalog
 
-        sync_ok, sync_why = await asyncio.to_thread(dsh_skill_catalog.sync, request.skill_ids)
+        sync_ok, sync_why = await asyncio.to_thread(dsh_skill_catalog.sync, effective_ids)
         if not sync_ok:
             logger.warning("[SkillApi] DSH 技能目录同步未完成：%s", sync_why)
         return {"code": 0, "message": "激活技能列表已更新",
-                "data": {"active_skill_ids": request.skill_ids, "is_configured": True,
+                "data": {"active_skill_ids": effective_ids, "is_configured": True,
                          "dsh_catalog": sync_why}}
     except Exception as e:
         logger.error(f"设置激活技能列表失败: {e}")
@@ -112,6 +128,9 @@ async def set_active_skills(request: ActiveSkillsRequest):
 @router.put("/active/{skill_id}")
 async def toggle_skill_active(skill_id: str, active: bool = Query(...)):
     """切换单个技能的激活状态（未配置时默认全启用，禁用单个不意外禁用其他）"""
+    # P1-1：系统底层规则（tier == system）只读保护，禁止关闭
+    if not active and _classify_skill_tier(skill_id, is_builtin=_is_builtin_skill(skill_id)) == "system":
+        return {"code": 403, "message": "该项属于系统底层规则，为保障软件稳定运行不支持关闭。"}
     try:
         from app.core.database import get_standalone_db
         db = await get_standalone_db("app")
@@ -541,6 +560,160 @@ def _merge_skill_rows(rows: list) -> list:
     return [merged[sid] for sid in order]
 
 
+# P0-1：面向作者的创作技能白名单（与 Muse 全量 154 技能审查一致；其余内置项一律归为 system 底层规则）
+_PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
+    "adapt",
+    "ai_audit_reviewer",
+    "ai_polish_editor",
+    "benchmark_analysis",
+    "card_instructions",
+    "chapter_summary_editor",
+    "character_advisor",
+    "cognition_instructions",
+    "continuation_master",
+    "contract",
+    "contradiction_instructions",
+    "cover_concept_art_director",
+    "cover_prompt_designer",
+    "cover_prompt_json",
+    "cover_style_analyst",
+    "decon_outline_borrow",
+    "deconstruct",
+    "default_market_analysis",
+    "default_ranking_analysis",
+    "dialogue_generator",
+    "douyin-open-cli",
+    "humanizer_de_ai_audit",
+    "incubate_stage_intro",
+    "incubate_stage_title",
+    "market_analysis_prompt",
+    "melt_fuse_cards",
+    "melt_split_book",
+    "method_card_1",
+    "method_cognition_cycle",
+    "method_contradiction_mapping",
+    "method_social_stratigraphy",
+    "method_stakeholder_profiling",
+    "originality_check",
+    "plot_analyst",
+    "plot_detail_planner",
+    "polishing_expert",
+    "ranking_analysis_prompt",
+    "ranking_scan_prompt",
+    "rhythm_pacing",
+    "trend_wind_vane",
+    "world_architect",
+})
+
+_CONTRACT_DOT_FIELD_RE = re.compile(r"^\s*[-*]\s*([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*[:：]", re.MULTILINE)
+_CONTRACT_JSON_KEY_RE = re.compile(r'"([a-zA-Z_][a-zA-Z0-9_]{2,})"\s*:')
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"(?<!\{)\{([a-zA-Z_][a-zA-Z0-9_]*)\}(?!\})")
+
+
+def _classify_skill_tier(skill_id: str, *, is_builtin: bool, is_gepa: bool = False) -> str:
+    """P0-1 分层：自定义/学习技能与 39+ 个创作技能归 product；其余内置底层模板归 system（只读保护）。"""
+    if is_gepa or not is_builtin:
+        return "product"
+    sid = str(skill_id or "").strip()
+    return "product" if sid in _PRODUCT_SKILL_IDS else "system"
+
+
+def _classify_skill_category(skill_id: str, tier: str) -> str:
+    """按业务领域归类，便于前端分组展示。"""
+    if tier == "system":
+        return "系统规则"
+    s = str(skill_id or "").lower()
+    if s.startswith("cover"):
+        return "封面创作"
+    if s.startswith(("ranking", "trend", "default_ranking", "default_market", "market", "benchmark")):
+        return "扫榜与市场"
+    if s.startswith(("decon", "melt", "originality")):
+        return "拆书与熔书"
+    if s.startswith(("incubate", "contract")):
+        return "孵化与书名"
+    if s.startswith(("character", "world", "method_", "cognition", "contradiction", "card_")):
+        return "角色与方法论"
+    if s.startswith(("plot", "continuation", "chapter_summary", "adapt")):
+        return "剧情与改编"
+    if s.startswith(("ai_polish", "polishing", "dialogue", "humanizer", "ai_audit")):
+        return "润色与审校"
+    return "扩展与自定义"
+
+
+def _extract_json_contract_fields(body: str) -> list[str]:
+    """P0-3/P1-2：从含中英文严格 JSON 输出协议的技能正文中提取必需字段名，防止作者误删导致静默降级。"""
+    text = str(body or "")
+    if not re.search(
+        r"(?:严格\s*JSON|纯\s*JSON|JSON\s*格式|输出\s*JSON|strict\s*JSON|valid\s*JSON|JSON\s*object|return\s*(?:only\s*)?JSON|output\s*(?:only\s*)?JSON)",
+        text,
+        re.IGNORECASE,
+    ):
+        return []
+    fields: list[str] = []
+    seen: set[str] = set()
+    for m in _CONTRACT_DOT_FIELD_RE.finditer(text):
+        key = m.group(1).strip()
+        if key and key not in seen:
+            seen.add(key)
+            fields.append(key)
+    if not fields:
+        for m in _CONTRACT_JSON_KEY_RE.finditer(text):
+            key = m.group(1).strip()
+            if key and key not in seen:
+                seen.add(key)
+                fields.append(key)
+    return fields[:24]
+
+
+def _validate_json_contract_preserved(original_body: str, new_body: str) -> list[str]:
+    """返回在 new_body 中缺失的必填契约字段列表（空列表表示通过）。"""
+    required = _extract_json_contract_fields(original_body)
+    if not required:
+        return []
+    return [f for f in required if f not in new_body]
+
+
+def _extract_template_placeholders(body: str) -> set[str]:
+    """P1-2：提取正文中的单花括号模板占位符（跳过代码块内 JSON 示例）。"""
+    no_code = re.sub(r"```[\s\S]*?```", "", str(body or ""))
+    return set(_TEMPLATE_PLACEHOLDER_RE.findall(no_code))
+
+
+def _validate_placeholders_preserved(original_body: str, new_body: str) -> tuple[list[str], list[str]]:
+    """返回 (缺失的占位符, 新增的未知占位符)；两者均为空表示通过。"""
+    orig_phs = _extract_template_placeholders(original_body)
+    if not orig_phs:
+        return [], []
+    new_phs = _extract_template_placeholders(new_body)
+    missing = sorted(orig_phs - new_phs)
+    added = sorted(new_phs - orig_phs)
+    return missing, added
+
+
+def _check_body_contracts(original_body: str, new_body: str) -> Optional[dict]:
+    """统一执行 JSON 契约字段校验 + 模板占位符集合比对；通过返回 None，不通过返回错误响应字典。"""
+    missing_fields = _validate_json_contract_preserved(original_body, new_body)
+    if missing_fields:
+        return {
+            "code": 400,
+            "message": f"保存被拦截：正文缺少必需的输出字段（{', '.join(missing_fields[:8])}），修改后会导致功能解析降级，请保留这些字段名。",
+            "data": {"missing_fields": missing_fields},
+        }
+    missing_phs, added_phs = _validate_placeholders_preserved(original_body, new_body)
+    if missing_phs or added_phs:
+        parts = []
+        if missing_phs:
+            parts.append("缺少变量 " + "、".join(f"{{{p}}}" for p in missing_phs))
+        if added_phs:
+            parts.append("存在未知变量 " + "、".join(f"{{{p}}}" for p in added_phs))
+        return {
+            "code": 400,
+            "message": f"保存被拦截：模板占位符已变动（{'；'.join(parts)}），请保持原有占位符不变。",
+            "data": {"missing_placeholders": missing_phs, "added_placeholders": added_phs},
+        }
+    return None
+
+
 @router.get("/list")
 async def list_all_skills():
     """列出所有可用技能（合并 skill_curator 和 GEPA 两个数据源，准确标注激活态）"""
@@ -618,6 +791,7 @@ async def list_all_skills():
                 "origin": "builtin" if is_builtin else "mine",
                 "source": "内置" if is_builtin else "我的",
                 "modified": _has_override(skill_dir.name),
+                "contract_fields": _extract_json_contract_fields(_split_skill_body(text)),
                 "agent_visible": bool(meta.get("agent_visible", True)),
                 "path": str(skill_md),
             })
@@ -636,19 +810,24 @@ async def list_all_skills():
         if not on_disk and s.get("type") == "gepa":
             s["origin"] = "learned"
             s["source"] = "自动学习"
+            s["tier"] = "product"
+            s["category"] = "自动学习"
             s["modified"] = False
             s["deletable"] = True
-            s["editable"] = True
+            s["editable"] = False
             s["restorable"] = False
             continue
         s["slug"] = slug
         is_builtin = _is_builtin_skill(slug) or _is_builtin_skill(sid)
+        tier = _classify_skill_tier(slug or sid, is_builtin=is_builtin)
         s["type"] = "builtin" if is_builtin else "curator"
         s["origin"] = "builtin" if is_builtin else "mine"
         s["source"] = "内置" if is_builtin else "我的"
+        s["tier"] = tier
+        s["category"] = _classify_skill_category(slug or sid, tier)
         s["modified"] = _has_override(sid) or _has_override(slug)
-        # 内置：能改（存覆盖层）、能恢复默认、能停用，但删不掉；我的：能改、能真删
-        s["editable"] = True
+        # P0-2 选项 A：创作技能（product）可改正文；系统底层规则（system）只读保护
+        s["editable"] = (tier != "system")
         s["deletable"] = not is_builtin
         s["restorable"] = is_builtin and s["modified"]
         s["archived"] = False
@@ -730,9 +909,11 @@ async def list_all_skills():
     stats.update({
         "total": len(skills),
         "active": sum(1 for x in skills if x.get("active")),
-        "custom_total": stats["custom"],
-        "builtin_total": stats["builtin"],
-        "learned_total": stats["learned"],
+        "product_total": sum(1 for x in skills if x.get("tier") == "product"),
+        "system_total": sum(1 for x in skills if x.get("tier") == "system"),
+        "custom_total": sum(1 for x in skills if x.get("type") == "curator"),
+        "builtin_total": sum(1 for x in skills if x.get("type") == "builtin"),
+        "learned_total": sum(1 for x in skills if x.get("type") == "gepa"),
         "archived_total": len(archived),
         "modified_total": sum(1 for x in skills if x.get("modified")),
     })
@@ -1098,11 +1279,10 @@ class SkillActionRequest(BaseModel):
 
 @router.post("/builtin/{skill_id}/disable")
 async def disable_builtin_skill(skill_id: str, request: Optional[SkillActionRequest] = None):
-    """停用一个内置技能：搬进 skills/.archived/，不进列表、不进 get_prompt 的选集。
-
-    停用后消费该技能的端点不会 500：get_prompt 读不到会回落代码内置默认
-    （中性兜底，见 prompt_registry 的解析顺序）。
-    """
+    """停用一个内置技能：搬进 skills/.archived/，不进列表、不进 get_prompt 的选集。"""
+    # P1-1：系统底层规则（tier == system）只读保护，禁止停用
+    if _classify_skill_tier(skill_id, is_builtin=True) == "system":
+        return {"code": 403, "message": "该项属于系统底层规则，为保障软件稳定运行不支持停用。"}
     from app.core.skill_curator import archive_skill
     actor = (request.actor if request else "") or "settings_user"
     reason = (request.reason if request else "") or ""
@@ -1256,6 +1436,8 @@ async def get_skill_detail(skill_id: str):
     meta = _parse_skill_frontmatter(text) if text else {}
     original_body = _split_skill_body(text) if text else ""
     is_builtin = _is_builtin_skill(safe)
+    tier = _classify_skill_tier(safe, is_builtin=is_builtin)
+    contract_fields = _extract_json_contract_fields(original_body)
     override_meta = (override or {}).get("meta") or {}
     content = (override or {}).get("body") or original_body
     db = await _skill_db()
@@ -1273,11 +1455,14 @@ async def get_skill_detail(skill_id: str):
     return {"code": 0, "data": {
         "id": safe,
         "kind": "builtin" if is_builtin else "mine",
+        "tier": tier,
+        "category": _classify_skill_category(safe, tier),
+        "contract_fields": contract_fields,
         "meta": meta,
         "content": content,
         "original_content": original_body,
         "path": str(path) if path is not None else "",
-        "editable": True,
+        "editable": tier != "system",
         "edits": edits,
         "has_default": has_default,
         "modified": bool(override),
@@ -1286,7 +1471,7 @@ async def get_skill_detail(skill_id: str):
         "original_sha256": hashlib.sha256(original_body.encode("utf-8")).hexdigest() if text else "",
         "archived": False,
         "can_delete": not is_builtin,
-        "can_disable": is_builtin,
+        "can_disable": is_builtin and tier != "system",
         "can_restore": is_builtin and bool(override),
     }}
 
@@ -1345,6 +1530,17 @@ async def save_skill_body(skill_id: str, request: BuiltinSkillSaveRequest):
     ))[:8000]
 
     builtin = is_builtin_skill(safe, _skills_root())
+    # P0-2 选项 A：底层系统规则（tier == system）只读保护，禁止通过界面误改
+    if _classify_skill_tier(safe, is_builtin=builtin) == "system":
+        return {"code": 403, "message": "该项属于系统底层规则，为保障软件稳定运行已设为只读保护，不支持修改。"}
+    # P0-3/P1-2：JSON 结构化契约字段保护 + 模板占位符集合保护
+    if path is not None:
+        orig_text = path.read_text(encoding="utf-8")
+        orig_body = _split_skill_body(orig_text)
+        contract_err = _check_body_contracts(orig_body, new_body)
+        if contract_err is not None:
+            return contract_err
+
     override_meta: dict = {}
     if builtin:
         if path is None:
@@ -1609,6 +1805,8 @@ async def set_history_default(skill_id: str, edit_id: int):
     path = _builtin_path(safe)
     if path is None and not read_override(safe, _skills_root()):
         return {"code": 1, "message": "技能不存在"}
+    if _classify_skill_tier(safe, is_builtin=is_builtin_skill(safe, _skills_root())) == "system":
+        return {"code": 403, "message": "该项属于系统底层规则，为保障软件稳定运行已设为只读保护，不支持修改。"}
     skill_id = safe
     db = await _skill_db()
     try:
@@ -1620,6 +1818,10 @@ async def set_history_default(skill_id: str, edit_id: int):
         if not row or not (row[0] or "").strip():
             return {"code": 1, "message": "修改记录不存在或无可用版本"}
         target_body = row[0].strip()
+        if path is not None:
+            contract_err = _check_body_contracts(_split_skill_body(path.read_text(encoding="utf-8")), target_body)
+            if contract_err is not None:
+                return contract_err
         current_body = _effective_skill_body(skill_id)
         from datetime import datetime
         now = datetime.now().isoformat()
@@ -1702,6 +1904,8 @@ async def rollback_skill_version(skill_id: str, version: str, request: SkillRoll
     path = _builtin_path(skill_id)
     if path is None:
         return {"code": 1, "message": "技能不存在"}
+    if _classify_skill_tier(skill_id, is_builtin=is_builtin_skill(skill_id, _skills_root())) == "system":
+        return {"code": 403, "message": "该项属于系统底层规则，为保障软件稳定运行已设为只读保护，不支持回滚修改。"}
     current_body = _current_skill_body(skill_id)
     try:
         result = await skill_versioning.rollback(
@@ -1850,8 +2054,8 @@ SKILL_USAGE_MAP = [
         "key": "agent",
         "page": "全局 AI 助手（Aris · 工具规划）",
         "path": "/agent",
-        "skills": ["aris_identity", "aris_identity_default", "agent_grounding_hard_constraint",
-                    "assistant_tool_planner", "layer1_output_format", "plan_system_template"],
+        "skills": ["aris_identity", "agent_grounding_hard_constraint",
+                    "assistant_tool_planner", "layer1_output_format"],
     },
     {
         "key": "review",

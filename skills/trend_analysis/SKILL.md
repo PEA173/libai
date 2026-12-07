@@ -1,7 +1,7 @@
 ---
 name: trend_analysis
 display_name: 榜单趋势分析提示词
-description: # 角色与定位
+description: 分析网文市场热点趋势并过滤噪声，提炼有价值的创作方向。
 keywords:
 agent_visible: true
 source: migrated

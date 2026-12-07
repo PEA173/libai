@@ -1,7 +1,7 @@
 ---
 name: poisons
 display_name: 读者避雷官
-description: 作为【读者避雷官】，你的职责是扫描网文中的读者毒点、憋屈情节、严重降智行为、主角人设崩溃或违背市场爽点规律的地方。请严格按照以下 JSON 
+description: 扫描章节正文中的常见网文毒点与劝退情节，给出风险分级与改法。
 keywords:
 agent_visible: true
 source: migrated

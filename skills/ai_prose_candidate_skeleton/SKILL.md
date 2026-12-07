@@ -1,7 +1,7 @@
 ---
 name: ai_prose_candidate_skeleton
 display_name: AI 正文生成骨架（候选卡）
-description: app/api/ai.py 候选卡生成 sys_parts 静态骨架；get_prompt 取模板 + 代码填动态槽位
+description: 章节候选方案生成的系统骨架提示词。
 keywords:
 agent_visible: true
 source: builtin

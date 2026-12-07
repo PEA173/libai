@@ -1,7 +1,7 @@
 ---
 name: extract_system
 display_name: 设定档案管理员（实体抽取）
-description: 你是小说设定档案管理员。通读正文，提取两类结构化实体，只输出 JSON：
+description: 从章节文本中抽取角色与关键道具实体及其状态变化。
 keywords:
 agent_visible: true
 source: migrated

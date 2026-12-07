@@ -1,7 +1,7 @@
 ---
 name: ai_helper_system_3
 display_name: 章节局部修改终审编辑
-description: 你是【终审总编辑】。章节进行了局部修改。你需要：
+description: 对章节局部修改进行增量终审，检查一致性与衔接问题。
 keywords:
 agent_visible: true
 source: migrated

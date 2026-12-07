@@ -1,7 +1,7 @@
 ---
 name: assistant_map
 display_name: 素材保真压缩提炼助理
-description: 你是网文素材提炼助理。任务：把给定素材片段压缩为结构化要点清单，供后续统一分析。硬性要求：
+description: 将长篇参考素材保真压缩为关键要点清单，供后续统一分析。
 keywords:
 agent_visible: true
 source: migrated

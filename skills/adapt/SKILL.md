@@ -1,7 +1,7 @@
 ---
 name: adapt
 display_name: 竖屏漫剧改编编剧
-description: 你是竖屏漫剧改编编剧。改编只有五种动作，必须显式声明用了哪一种：
+description: 将小说内容改编为竖屏漫剧剧本，明确区分五种改编动作与分镜规则。
 keywords:
 agent_visible: true
 source: migrated

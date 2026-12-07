@@ -1,7 +1,7 @@
 ---
 name: judge
 display_name: Prompt 评测裁判
-description: 你是严格的 Prompt 效果评测员。你会看到：System Prompt、任务输入、模型输出、以及评分标准(rubric)。请只输出 JS
+description: 对照评测标准评估提示词与模型输出质量，给出量化打分与理由。
 keywords:
 agent_visible: true
 source: migrated

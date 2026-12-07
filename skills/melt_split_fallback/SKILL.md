@@ -1,7 +1,7 @@
 ---
 name: melt_split_fallback
 display_name: 拆书熔卡提示词（降级）
-description: 你是资深网文拆书专家，擅长把小说内容分解为结构化创作卡片，供作者直接复用与仿写。复用已有阶段标题的卡片必须填写 appendTo 指明迭代归
+description: 将参考文本拆解为结构化创作素材卡的精简规则。
 keywords:
 agent_visible: true
 source: migrated

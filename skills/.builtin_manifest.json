@@ -1,6 +1,6 @@
 {
   "note": "Product-shipped skills. These can never be deleted (only disabled and restored); user-created skills are not listed here and can be deleted.",
-  "count": 152,
+  "count": 151,
   "ids": [
     "adapt",
     "agent_grounding_hard_constraint",
@@ -18,7 +18,6 @@
     "ai_prose_candidate_skeleton",
     "ai_prose_generation_skeleton",
     "aris_identity",
-    "aris_identity_default",
     "assistant_map",
     "assistant_tool_planner",
     "auto_select_system",
@@ -55,6 +54,7 @@
     "extractor_system",
     "fork_system",
     "fusion_blueprint",
+    "fusion_candidates",
     "fusion_propose",
     "fusion_system",
     "fusion_write",
@@ -107,7 +107,6 @@
     "opening_system",
     "originality_check",
     "outline_system",
-    "plan_system_template",
     "plot_analyst",
     "plot_detail_planner",
     "plot_system",
@@ -116,6 +115,7 @@
     "prescan_prompts_system",
     "qa_system",
     "ranking_analysis_prompt",
+    "ranking_board_insight",
     "ranking_scan_prompt",
     "remix_system",
     "review_character",
@@ -150,7 +150,6 @@
     "world_architect",
     "world_incremental_extractor_system",
     "world_structure_update",
-    "worldview_analyst",
     "writing_swarm_polisher",
     "writing_swarm_researcher",
     "writing_swarm_reviewer"

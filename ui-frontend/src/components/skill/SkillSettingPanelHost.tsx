@@ -201,8 +201,13 @@ export default function SkillSettingPanelHost() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [dirty]);
 
-  /** 全部技能 > 本页相关：从「查看全部」里点进来的项也要能找到 */
-  const pool = allSkills.length > 0 ? allSkills : skills;
+  /** 全部技能 > 本页相关：P0-1 过滤掉底层 system 规则（除非当前业务页显式指定），只展示面向作者的创作技能卡片 */
+  const rawPool = allSkills.length > 0 ? allSkills : skills;
+  const pageIdSet = useMemo(() => new Set(skillIds || []), [skillIds]);
+  const pool = useMemo(
+    () => rawPool.filter((s) => s.tier !== 'system' || pageIdSet.has(s.id)),
+    [rawPool, pageIdSet],
+  );
   const activeSkill = pool.find((s) => s.id === activeId) || null;
   /** T-337：任何技能都能改正文（内置改出来存覆盖层，原版保留）；自动学习的只读 */
   const canEdit = !!detail?.editable;
@@ -221,7 +226,10 @@ export default function SkillSettingPanelHost() {
     try {
       const res = await skillApi.saveBuiltin(activeId, content, 'settings_panel');
       const code = (res as any)?.code ?? (res as any)?.data?.code;
-      if (code !== undefined && code !== 0) throw new Error((res as any)?.message || '保存失败');
+      if (code !== undefined && code !== 0) {
+        const msg = (res as any)?.message || '';
+        throw new Error(msg.includes('保存被拦截') || msg.includes('只读保护') ? msg : SKILL_PANEL_SAVE_ERROR);
+      }
       message.success(SKILL_SAVE_OK);
       setDirty(false);
       try {
@@ -230,8 +238,11 @@ export default function SkillSettingPanelHost() {
         console.warn('[SkillSettingPanelHost] sessionStorage cleanup failed:', err);
       }
       await loadDetail(activeId);
-    } catch {
-      message.error(SKILL_PANEL_SAVE_ERROR);
+    } catch (err: unknown) {
+      const msg = err instanceof Error && (err.message.includes('保存被拦截') || err.message.includes('只读保护'))
+        ? err.message
+        : SKILL_PANEL_SAVE_ERROR;
+      message.error(msg);
     } finally {
       setSaving(false);
     }
@@ -381,6 +392,26 @@ export default function SkillSettingPanelHost() {
                     <Text>{history.length} 条{modified ? ' · 已改为你的版本' : ''}</Text>
                   </div>
                 </details>
+
+                {canEdit && Array.isArray(detail?.contract_fields) && detail.contract_fields.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: '6px 10px',
+                      borderRadius: 6,
+                      background: 'var(--ds-canvas-secondary)',
+                      border: '1px solid var(--ds-border)',
+                      fontSize: 11,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <Text type="warning" strong>格式保护提示：</Text>
+                    <Text type="secondary">
+                      本项包含结构化输出字段（{detail.contract_fields.slice(0, 5).join('、')}
+                      {detail.contract_fields.length > 5 ? ' 等' : ''}），请保留字段名不变，仅修改分析角度与写作要求。
+                    </Text>
+                  </div>
+                )}
 
                 <Input.TextArea
                   ref={editorRef}

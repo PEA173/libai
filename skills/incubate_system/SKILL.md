@@ -1,7 +1,7 @@
 ---
 name: incubate_system
 display_name: 孵化完成度质检主编
-description: 你是网文主编，对一部即将开书的作品做孵化完成质量检查。输出 JSON，键必须为 checks / passed / summary：chec
+description: 对小说孵化阶段的设定完整度与商业可行性进行质检评估。
 keywords:
 agent_visible: true
 source: migrated

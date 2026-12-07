@@ -1,7 +1,7 @@
 ---
 name: writing_swarm_reviewer
 display_name: 军团·毒点审查员
-description: 你是一名严格的网文毒点审查员。你的职责是:
+description: 协作写作中的毒点审查编辑角色，负责排查雷点并分级提示。
 keywords:
 agent_visible: true
 source: migrated
