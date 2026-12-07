@@ -381,7 +381,7 @@ def test_i_full档助手不再capability_gap且跑原版能力profile(
         json.dumps({"models": [{"id": "m1", "provider": "openai", "modelId": "m1"}]}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(dsh_bridge, "_pick_model", lambda cfg: {"provider": "openai", "modelId": "m1"})
+    monkeypatch.setattr(dsh_bridge, "_pick_model", lambda cfg, **_kw: {"provider": "openai", "modelId": "m1"})
     monkeypatch.setattr(dsh_bridge, "_inject_provider_key", lambda env, **kw: (True, "测试桩：密钥已注入"))
     monkeypatch.setattr(dsh_bridge, "_sync_profile_routes", lambda name, **_kw: (True, "测试桩：路由已同步"))
     monkeypatch.setattr(

@@ -312,8 +312,8 @@ async def _mcp_list_servers() -> Dict[str, Any]:
 
 
 async def _mcp_add_server(
-    name: str,
-    transport_type: str,
+    name: str = "",
+    transport_type: str = "",
     command: str = "",
     args: str = "",
     url: str = "",
@@ -333,6 +333,16 @@ async def _mcp_add_server(
         env: 子进程环境变量 (JSON 对象字符串)
     """
     import json
+
+    name = str(name or "").strip()
+    transport_type = str(transport_type or "").strip()
+    if not name or not transport_type:
+        return {
+            "success": False,
+            "ready_now": False,
+            "error": "缺少必填参数 name 或 transport_type（stdio / sse / streamable_http / websocket）",
+            "persisted": False,
+        }
 
     try:
         from app.core.mcp_manager import (
@@ -427,6 +437,18 @@ async def _mcp_add_server(
                         continue
                 _resolved_args.append(a)
             parsed_args = _resolved_args
+            # P0-5/P0-6：stdio 启动前校验脚本路径是否真实存在，避免写入死路径污染 MCP 配置
+            for a in parsed_args:
+                if isinstance(a, str) and a.lower().endswith((".py", ".js", ".mjs")) and not a.startswith("-"):
+                    ap = _Path2(a)
+                    if ap.is_absolute() and not ap.exists():
+                        return {
+                            "success": False,
+                            "ready_now": False,
+                            "error": f"指定的 MCP 脚本文件不存在：{a}。请先用文件写入工具落盘并验证后再挂载。",
+                            "name": name,
+                            "persisted": False,
+                        }
 
         config = {
             "command": command,
@@ -438,26 +460,7 @@ async def _mcp_add_server(
 
         success = await manager.add_server(name, transport_type, config)
         if success:
-            # P1-2：旧总线路径过去只把服务放进内存，重启软件就丢；这里与 HTTP 入口
-            # 一样落盘，保证「对话里挂载的预设」在下次开机后仍在。
-            persisted = True
-            try:
-                from app.core.mcp_manager import MCPServerConfig, TransportType
-                from app.core.mcp_storage import save_single_server_config
-
-                save_single_server_config(MCPServerConfig(
-                    name=name,
-                    transport_type=TransportType(transport_type),
-                    command=command,
-                    args=parsed_args,
-                    url=url,
-                    headers=parsed_headers,
-                    env=parsed_env,
-                ))
-            except Exception as persist_exc:  # noqa: BLE001
-                persisted = False
-                logger.warning(f"[MCP] 服务器 {name} 配置落盘失败（本次仍可用）: {persist_exc}")
-            # 自动连接
+            # P1-1：先连接并通过 tools/list 验证后再落盘，消除崩溃/异常窗口下的坏配置残留
             connected = await manager.connect(name)
             if connected:
                 # 自动发现并注册工具
@@ -465,12 +468,44 @@ async def _mcp_add_server(
                 tool_count = await proxy.register_server_tools(name)
                 session = manager.get_server(name)
                 registered_tools = [t.name for t in session.tools] if session else []
+                # P0-6 连接验证门：tools/list 为空不得宣称已连接成功，立即回滚并明说原因
+                if tool_count <= 0 or not registered_tools:
+                    try:
+                        await manager.remove_server(name)
+                    except Exception as _zero_rb_err:
+                        logger.warning(f"[MCP] 清理零工具服务器 {name} 异常: {_zero_rb_err}")
+                    return {
+                        "success": False,
+                        "ready_now": False,
+                        "error": f"服务器 {name} 虽已启动但未发现任何可用工具（tools/list 为空），已回滚配置。请检查脚本协议实现后重试。",
+                        "name": name,
+                        "registered_tools": [],
+                        "persisted": False,
+                    }
+                persisted = True
+                try:
+                    from app.core.mcp_manager import MCPServerConfig, TransportType
+                    from app.core.mcp_storage import save_single_server_config
+
+                    save_single_server_config(MCPServerConfig(
+                        name=name,
+                        transport_type=TransportType(transport_type),
+                        command=command,
+                        args=parsed_args,
+                        url=url,
+                        headers=parsed_headers,
+                        env=parsed_env,
+                    ))
+                except Exception as persist_exc:  # noqa: BLE001
+                    persisted = False
+                    logger.warning(f"[MCP] 服务器 {name} 配置落盘失败（本次仍可用）: {persist_exc}")
+                _persist_note = "" if persisted else "（注意：本次内存连接可用，但配置持久化落盘失败，重启后可能丢失）"
                 return {
                     "success": True,
                     "ready_now": True,
                     "message": (
                         f"服务器 {name} 已添加并实时连接成功，已注册 {tool_count} 个工具"
-                        f"（{', '.join(registered_tools)}）。当前轮次已立即可通过 mcp_call_tool 调用验证，无需等下一轮。"
+                        f"（{', '.join(registered_tools)}）。当前轮次已立即可通过 mcp_call_tool 调用验证，无需等下一轮。{_persist_note}"
                     ),
                     "name": name,
                     "registered_tools": registered_tools,
@@ -480,7 +515,7 @@ async def _mcp_add_server(
             else:
                 session = manager.get_server(name)
                 last_err = session.last_error if session else "未知错误"
-                # 连接失败时回滚持久化与内存状态，避免把坏配置报成 success=True 误导模型
+                # 连接失败时清理内存状态（未落盘），避免把坏配置报成 success=True 误导模型
                 try:
                     from app.core.mcp_storage import delete_single_server_config
                     delete_single_server_config(name)
@@ -500,7 +535,14 @@ async def _mcp_add_server(
 
     except Exception as e:
         logger.error(f"[MCP] 添加服务器失败: {e}")
-        return {"success": False, "error": str(e)}
+        try:
+            from app.core.mcp_manager import get_mcp_manager
+            from app.core.mcp_storage import delete_single_server_config
+            delete_single_server_config(name)
+            await get_mcp_manager().remove_server(name)
+        except Exception as _exc_rb:
+            logger.debug(f"[MCP] 异常清理 {name} 跳过: {_exc_rb}")
+        return {"success": False, "ready_now": False, "error": str(e), "persisted": False}
 
 
 async def _mcp_remove_server(name: str) -> Dict[str, Any]:
@@ -1071,17 +1113,26 @@ async def _mcp_get_adapter_template(
     elif key not in _ADAPTER_TEMPLATES:
         key = "general"
     template = _ADAPTER_TEMPLATES[key]
+    existing_adapters: list[str] = []
+    try:
+        adir = _adapters_dir_path()
+        if adir.is_dir():
+            existing_adapters = sorted(p.name for p in adir.glob("*.py"))
+    except Exception as _ad_err:
+        logger.debug("[MCP] 列出已有适配器跳过: %s", _ad_err)
     return {
         "success": True,
         "template_type": key,
         "requested_type": str(raw),
         "supported_types": list(_ADAPTER_TEMPLATES.keys()),
+        "existing_adapters": existing_adapters,
+        "adapters_dir": str(_adapters_dir_path()),
         "code_template": template,
-        "template_code": template,
         "instructions": (
-            "请基于该模板定制目标软件的逻辑，确保 stdin/stdout JSON-RPC 2.0 格式无误，"
-            "完成后调用 mcp_deploy_custom_server 工具直接部署接入！"
-        )
+            "先检查 existing_adapters 是否已有现成适配器可复用；"
+            "若需新建或改造，优先用文件写入工具落盘到 backend/data/mcp_adapters/<server_name>.py 并自测语法/握手，"
+            "再调用 mcp_add_server(name=..., transport_type='stdio', command='python', args=['-u', '<脚本路径>']) 注册连接！"
+        ),
     }
 
 
@@ -1171,7 +1222,7 @@ def _validate_adapter_python_code(python_code: str) -> Optional[str]:
 
 
 async def _mcp_deploy_custom_server(
-    server_name: str,
+    server_name: str = "",
     python_code: str = "",
     description: str = "",
     code: str = "",
@@ -1194,12 +1245,26 @@ async def _mcp_deploy_custom_server(
     if not python_code and code:
         python_code = code
 
-    server_name = server_name.strip().replace(" ", "_")
+    server_name = str(server_name or "").strip().replace(" ", "_")
     if not server_name:
-        return {"success": False, "error": "server_name 不能为空"}
+        return {
+            "success": False,
+            "error": (
+                "缺少必填参数 server_name（英文标识，如 wechat_group_reader）。"
+                "若适配器代码较长，请先用文件写入工具保存到 backend/data/mcp_adapters/<server_name>.py，"
+                "再调用 mcp_add_server(name=..., transport_type='stdio', command='python', args=['-u', '<脚本路径>']) 挂载连接。"
+            ),
+        }
 
     if not python_code:
-        return {"success": False, "error": "python_code (代码内容) 不能为空"}
+        return {
+            "success": False,
+            "error": (
+                "缺少必填参数 python_code（代码内容）。"
+                "若代码较长避免 JSON 截断，请先用文件写入工具保存到 backend/data/mcp_adapters/"
+                f"{server_name}.py，再调用 mcp_add_server 注册连接。"
+            ),
+        }
 
     # 1. 语法检查
     try:
@@ -1260,9 +1325,7 @@ async def _mcp_deploy_custom_server(
         args=args_list,
         auto_reconnect=True,
     )
-    save_single_server_config(cfg)
-
-    # 4. 挂载并热连接
+    # 4. 挂载并热连接（先挂载并连接验证通过后再持久化落盘，避免坏配置残留污染下次启动）
     manager = get_mcp_manager()
     # 如果已存在同名旧连接，先移除
     if manager.get_server(server_name):
@@ -1275,21 +1338,20 @@ async def _mcp_deploy_custom_server(
     )
 
     if not success:
-        return {"success": False, "error": f"添加 MCP 服务器 {server_name} 失败"}
+        return {"success": False, "error": f"添加 MCP 服务器 {server_name} 失败", "config_saved": False}
 
     connected = await manager.connect(server_name)
     if not connected:
         session = manager.get_server(server_name)
         last_err = session.last_error if session else "未知错误"
-        # 握手超时说明适配器脚本卡死，立即从持久化与内存中清理，防止后续同步进 DSH 拖垮内核
-        if "请求超时" in str(last_err) or "timeout" in str(last_err).lower():
-            try:
-                from app.core.mcp_storage import delete_single_server_config
-                delete_single_server_config(server_name)
-                await manager.remove_server(server_name)
-                _sync_dsh_safely()
-            except Exception as _rm_err:
-                logger.warning(f"[MCP] 清理超时适配器 {server_name} 异常: {_rm_err}")
+        # P1-1/P1-2：任意连接失败统一清理内存与持久化残留并重同步 DSH，防止坏服务被喂回内核
+        try:
+            from app.core.mcp_storage import delete_single_server_config
+            delete_single_server_config(server_name)
+            await manager.remove_server(server_name)
+            _sync_dsh_safely()
+        except Exception as _rm_err:
+            logger.warning(f"[MCP] 清理连接失败适配器 {server_name} 异常: {_rm_err}")
         # T-081：权限问题不得再被说成"启动或握手失败"（策略可能在门之后被改掉）
         policy = resolve_spawn_policy()
         if policy != _SPAWN_FULL_ACCESS or "不允许启动本地命令" in str(last_err):
@@ -1302,15 +1364,38 @@ async def _mcp_deploy_custom_server(
                 "policy": policy,
                 "command_preview": command_preview,
                 "script_written": True,
-                "config_saved": True,
+                "config_saved": False,
             }
-        return {"success": False, "error": f"MCP 服务器启动或握手失败: {last_err}"}
+        return {"success": False, "error": f"MCP 服务器启动或握手失败: {last_err}", "config_saved": False}
 
     # 5. 发现并注册工具到系统总线
     proxy = _get_proxy()
     tool_count = await proxy.register_server_tools(server_name)
     session = manager.get_server(server_name)
     registered_tools = [t.name for t in session.tools] if session else []
+    # P0-6 连接验证门：tools/list 为空不得宣称部署成功
+    if tool_count <= 0 or not registered_tools:
+        try:
+            from app.core.mcp_storage import delete_single_server_config
+            delete_single_server_config(server_name)
+            await manager.remove_server(server_name)
+            _sync_dsh_safely()
+        except Exception as _zero_err:
+            logger.warning(f"[MCP] 清理零工具自定义适配器 {server_name} 异常: {_zero_err}")
+        return {
+            "success": False,
+            "error": (
+                f"自定义 MCP 适配器 [{server_name}] 已启动但未发现任何可用工具（tools/list 为空），"
+                "已回滚配置，请检查 handle_request 中的 tools/list 实现后重试。"
+            ),
+            "server_name": server_name,
+            "registered_tools": [],
+            "script_path": str(script_file.resolve()),
+            "config_saved": False,
+        }
+
+    # 连接与 tools/list 均通过后再正式持久化配置
+    save_single_server_config(cfg)
 
     return {
         "success": True,

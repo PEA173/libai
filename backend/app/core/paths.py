@@ -108,8 +108,6 @@ LEGACY_AI_READER_DIR = Path.home() / ".ai-reader-v2"
 # （from-import 会把路径钉死在 import 时刻，monkeypatch.setattr(paths, "DATA_DIR") 就失效）。
 # ============================================================
 DSH_HOME_DIR = DATA_DIR / "dsh-home"          # A14 DSH 内核 home（默认值）
-# 旧位置：**只作为一次性迁移的只读源**（软件目录之外），任何写入路径都不得引用。
-LEGACY_DSH_HOME_DIR = REPO_ROOT.parent.parent / ".dsh-probe" / "dsh-home"
 
 
 def dsh_home_dir() -> Path:

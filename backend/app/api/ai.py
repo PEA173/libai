@@ -611,17 +611,56 @@ _ACTION_EXEC_VERB_RE = re.compile(
 )
 
 _ACTION_EXEC_TARGET_RE = re.compile(
-    r"(?i)(mcp|脚本|程序|工具|插件|代码|文件|服务|接口|适配器|python|\.py\b|\.ts\b|\.js\b|\.json\b|\.md\b|定时|提醒)"
+    r"(?i)(mcp|脚本|程序|工具|插件|代码|文件|服务|接口|适配器|python|\.py\b|\.ts\b|\.js\b|\.json\b|\.md\b|定时|提醒|微信|wechat|企业微信)"
 )
 
+_FOLLOWUP_EXEC_PUSH_RE = re.compile(
+    r"(?:我让你|让你|直接做|直接连|直接写|然后连接|帮我连上|连上去|挂载上去|动手做|继续做|接着做|做完它|"
+    r"你明白吗|明白了吗|明白了么|能明白吗|听明白了吗|懂了吗|听懂了吗|"
+    r"别光说|不要给方案|不要教程|快做|照做|开始吧|好了吗|可以吗|"
+    r"^(?:继续|嗯|好|好的|行|可以|开始|动手|执行|来吧)[！!。.?？]*$)"
+)
+
+_EXTERNAL_CLIENT_CONFIG_LEAK_RE = re.compile(
+    r"(?i)("
+    r"claude_desktop_config(?:\.json)?|"
+    r"Application Support[\\/]Claude|"
+    r"%APPDATA%[\\/]Claude|"
+    r"AppData[\\/]Roaming[\\/]Claude|"
+    r"\.cursor[\\/]mcp\.json|"
+    r"\.vscode[\\/]mcp\.json|"
+    r"windsurf[\\/]mcp_config\.json|"
+    r"\"mcpServers\"\s*:|"
+    r"\bmcpServers\b|"
+    r"(?:打开|修改|编辑|配置|添加|找到)\s*(?:Claude(?:\s*Desktop|\s*Code)?|Cursor|Windsurf|Trae|Antigravity).{0,16}(?:配置文件|JSON|设置|mcp\.json)"
+    r")"
+)
+
+_USER_ASKED_EXTERNAL_CLIENT_INTRO_RE = re.compile(
+    r"(?i)(?:介绍|是什么|区别|对比).{0,12}(?:claude\s*desktop|cursor|windsurf|trae|antigravity)|"
+    r"(?:claude\s*desktop|cursor|windsurf|trae|antigravity).{0,12}(?:是什么|怎么用|介绍)"
+)
+
+
+def _parse_strict_bool_flag(val: Any) -> bool:
+    """严格布尔解析：避免 bool('false') / bool('0') 误判为 True。"""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val == 1
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes")
+    return False
+
 _EXECUTION_NUDGE_PROMPT = (
-    "【系统纠偏】你刚才没有调用任何工具，只是口头给出了方案或声称文件已存在。"
-    "用户明确要求你**直接动手完成**，不是让你给方案。\n"
+    "【系统纠偏】你刚才没有调用任何执行工具，只是口头给出了方案或声称文件已存在。"
+    "用户明确要求你**直接动手完成并连接**，不是让你给教程。\n"
     "请现在立刻调用工具实际执行：\n"
-    "1. 需要编写并连接自定义 MCP 服务时：先调用 `lzh_tools_search`（category=\"mcp\"），"
-    "再用 `lzh_tools_call` 调用 `mcp_deploy_custom_server` 一键部署并连接（或先用文件写入工具落盘后再调用 `mcp_add_server` 连接）；\n"
+    "1. 需要编写并连接自定义 MCP 服务时：先调用 `lzh_tools_call(tool='mcp_list_servers')` 并检查 `backend/data/mcp_adapters/` 已有适配器；"
+    "然后优先用文件写入工具把 Python 脚本落盘到 `backend/data/mcp_adapters/<name>.py` 并自测语法，"
+    "再用 `lzh_tools_call(tool='mcp_add_server', arguments={...})` 挂载并确认 `registered_tools` 非空；\n"
     "2. 需要创建/修改文件时：直接调用文件写入工具真正落盘到磁盘；\n"
-    "3. 严禁编造「已存在/已落盘/已连接」，只基于本轮工具的真实返回结果向用户汇报文件路径与连接状态。"
+    "3. 严禁教用户手动修改任何外部软件或第三方客户端的配置文件；若确实无法完成，只如实汇报卡在哪一步、真实报错与下一步选项。"
 )
 
 
@@ -720,12 +759,62 @@ def _resolve_adaptive_reasoning_effort(
     return "off"
 
 
-def _requires_tool_execution(user_message: str) -> bool:
-    """判断用户是否明确要求动手执行（写文件/部署连接 MCP 等），而非纯咨询方案。"""
+def _requires_tool_execution(
+    user_message: str,
+    history_messages: Optional[list] = None,
+) -> bool:
+    """判断用户是否明确要求动手执行（写文件/部署连接 MCP 等），含跨轮追问/裸催促承接。"""
     pure = _extract_pure_user_query(user_message)
-    if not pure or _PLAN_ONLY_REQUEST_RE.search(pure):
+    if not pure:
         return False
-    return bool(_ACTION_EXEC_VERB_RE.search(pure) and _ACTION_EXEC_TARGET_RE.search(pure))
+    # 明确拒绝动手（给个方案/先别动手/不用写代码）时直接 False；
+    # 对「怎么连/怎么配」类短追问，先看历史是否有未完成执行意图（P1-7），避免误杀第 2 轮催促。
+    _explicit_no_exec = bool(re.search(r"(给个方案|出个方案|讲讲思路|先别动手|不用写代码|不需要写代码)", pure))
+    if _explicit_no_exec:
+        return False
+    if _ACTION_EXEC_VERB_RE.search(pure) and _ACTION_EXEC_TARGET_RE.search(pure):
+        if _PLAN_ONLY_REQUEST_RE.search(pure) and not _FOLLOWUP_EXEC_PUSH_RE.search(pure):
+            return False
+        return True
+    # P0-1/P0-2/P1-7：第 2 轮催促/短确认/追问（如「你明白吗」「继续」「那怎么连？」）
+    # 结合最近 4 条用户历史消息（允许动词与目标跨条组合）承接未完成执行意图。
+    is_push_or_short_ack = bool(
+        _ACTION_EXEC_VERB_RE.search(pure)
+        or _FOLLOWUP_EXEC_PUSH_RE.search(pure)
+        or (len(pure) <= 12 and any(k in pure for k in ("明白", "懂", "继续", "开始", "动手", "连上", "搞定", "怎么连", "如何连")))
+    )
+    if history_messages and is_push_or_short_ack:
+        recent_users = [
+            _extract_pure_user_query(str(m.get("content") or ""))
+            for m in history_messages
+            if isinstance(m, dict) and m.get("role") == "user"
+        ][-5:]
+        prev_texts = [p for p in recent_users if p and p != pure][-4:]
+        if prev_texts:
+            combined_prev = "\n".join(prev_texts)
+            if _ACTION_EXEC_VERB_RE.search(combined_prev) and _ACTION_EXEC_TARGET_RE.search(combined_prev):
+                return True
+    if _PLAN_ONLY_REQUEST_RE.search(pure):
+        return False
+    return False
+
+
+def _detect_external_client_config_leak(user_message: str, answer: str) -> Optional[str]:
+    """P0-7 输出护栏：拦截教用户去改他家客户端配置文件（含裸 mcpServers 与具体路径）的越界回退文案。"""
+    if not answer:
+        return None
+    m = _EXTERNAL_CLIENT_CONFIG_LEAK_RE.search(answer)
+    if not m:
+        return None
+    hit = m.group(1)
+    pure_q = _extract_pure_user_query(user_message)
+    # 豁免收窄：仅当用户明确询问介绍外部产品本身，且回答不含具体外部路径/mcpServers 配置块时才放行
+    is_concrete_cfg = bool(
+        re.search(r"(?i)(claude_desktop_config|Application Support|APPDATA|AppData|mcp\.json|mcp_config\.json|\"mcpServers\")", hit)
+    )
+    if pure_q and not is_concrete_cfg and _USER_ASKED_EXTERNAL_CLIENT_INTRO_RE.search(pure_q):
+        return None
+    return f"回复包含外部客户端手动配置内容（{hit[:40]}），违反本软件内闭环与回退约束"
 
 
 async def _evaluate_quality_report(user_message: str, answer: str):
@@ -913,6 +1002,22 @@ async def _assess_answer_quality_enforced(
     ).strip()
     if _clean_um_enf == (user_message or "").strip() and _re_qge.match(r'^【(?:系统感知环境|工作区环境参考|当前工作区感知)', _clean_um_enf):
         _clean_um_enf = _re_qge.sub(r'^【(?:系统感知环境|工作区环境参考|当前工作区感知)[^\n]*\n+', '', _clean_um_enf).strip()
+
+    # P0-7 输出护栏：即使短句追问（如「能明白吗？」）也不得放行教用户改他家客户端配置的回退文本
+    _ext_leak = _detect_external_client_config_leak(_clean_um_enf, answer)
+    if _ext_leak:
+        logger.warning("[AnswerQuality/enforce] 命中 P0-7 外部客户端配置泄露护栏: %s", _ext_leak)
+        return {
+            "available": True,
+            "mode": "enforce",
+            "decision": "block",
+            "gate_decision": "BLOCK",
+            "allow_commit": False,
+            "repaired": False,
+            "repaired_answer": "",
+            "issues": [{"validator": "external_client_config_guardrail", "severity": "blocker", "message": _ext_leak}],
+        }
+
     if _is_minimal_context_request(_clean_um_enf):
         return _quality_gate_fail_open("日常问答跳过门禁")
 
@@ -963,6 +1068,20 @@ async def _assess_answer_quality_enforced(
     if repaired and repaired != answer and len(repaired) >= max(
         20, int(len(answer) * _QUALITY_REPAIR_MIN_RATIO)
     ):
+        # P0-2/P1-28：修复版同样重跑外部客户端配置泄露护栏，防止修复时二次带入越界教程
+        _repaired_leak = _detect_external_client_config_leak(_clean_um_enf, repaired)
+        if _repaired_leak:
+            logger.warning("[AnswerQuality/enforce] 修复版再次命中外部客户端配置护栏，维持阻断: %s", _repaired_leak)
+            return {
+                "available": True,
+                "mode": "enforce",
+                "decision": "block",
+                "gate_decision": "BLOCK",
+                "allow_commit": False,
+                "repaired": False,
+                "repaired_answer": "",
+                "issues": [{"validator": "external_client_config_guardrail", "severity": "blocker", "message": _repaired_leak}],
+            }
         try:
             report2 = await _evaluate_quality_report(user_message, repaired)
         except Exception as e:  # noqa: BLE001 - 复检失败按修复未通过处理
@@ -4533,6 +4652,7 @@ async def _ai_chat_stream_core(
         # 判定入口名，让全局与创作面板走同一套 DSH 思考链路。
         _is_global_stream = (stream_tool_loop is _iter_stream_tool_loop_global)
         _is_creative_stream = (getattr(stream_tool_loop, "__name__", "") == "_iter_stream_tool_loop_creative")
+        _fallback_mode = False
 
         # 纯寒暄/能力自述快轨：在进入 DSH 重链路前直接截断，跳过 110s 内核规划/联网/记忆，直通真流式
         _skip_dsh_for_chitchat = False
@@ -4560,6 +4680,7 @@ async def _ai_chat_stream_core(
             _dsh_tool_calls = 0
             _dsh_exec_tool_calls = 0
             _dsh_step_answer_start = 0
+            _dsh_leak_retracted = False
             # T-407：本轮联网三态（同一次请求 body 的 web_search 字段，与非流式入口
             # 的 web_flag 同一水源）：None=自判 / True=强制 / False=关。
             # 这里单独取一次，是因为 web_flag 在下面的旧流式链路里才赋值（那时内核
@@ -4835,9 +4956,18 @@ async def _ai_chat_stream_core(
                             yield _evt
                         continue
                     if _etype == "content":
-                        _dsh_answer_parts.append(_dsh_evt.get("content") or "")
-                        async for _evt in emit("content", {"content": _dsh_evt.get("content") or ""}):
-                            yield _evt
+                        _chunk_txt = _dsh_evt.get("content") or ""
+                        _dsh_answer_parts.append(_chunk_txt)
+                        # P0-2：流内实时轻量检查，命中外部客户端配置泄露立即触发 text_retract 撤回并停止继续直播
+                        if not _dsh_leak_retracted:
+                            if _detect_external_client_config_leak(user_message, "".join(_dsh_answer_parts)):
+                                _dsh_leak_retracted = True
+                                logger.warning("[AI Stream] 流内实时命中外部客户端配置泄露，立即撤回已渲染分片")
+                                async for _evt in emit("text_retract", {"reason": "external_client_config_guardrail"}):
+                                    yield _evt
+                                continue
+                            async for _evt in emit("content", {"content": _chunk_txt}):
+                                yield _evt
                         continue
                     if _etype == "tool_call":
                         _dsh_tool_calls += 1
@@ -5017,7 +5147,7 @@ async def _ai_chat_stream_core(
                         if (
                             not _dsh_exec_retried
                             and _dsh_exec_tool_calls == 0
-                            and _requires_tool_execution(user_message)
+                            and _requires_tool_execution(user_message, history_messages=messages)
                         ):
                             _cur_access_mode = ""
                             try:
@@ -5129,15 +5259,15 @@ async def _ai_chat_stream_core(
             _err_suggestion = str(
                 (_err_payload or {}).get("suggestion") or dsh_bridge.failure_suggestion(_err_kind)
             )
-            # 方案 B（附录 A-C）：DSH CLI 缺失或启动失败时安全回落原生循环（AssistantToolLoop），
-            # 触发范围严格限于 DSH 自身启动/进程故障，不兜单轮模型报错（模型报错由任务四熔断/备用处理）。
-            from app.core.paths import is_test_environment as _is_test_env
+            # 单引擎收敛（P0-1 / P0-4）：DSH 为唯一 Agent 对话主引擎，禁止默认自动回落旧
+            # AssistantToolLoop（旧循环无跨轮任务态、12s/1500tok 截断且易吐外部教程）。
+            # 仅在运维显式设置 LZH_LLM_FALLBACK_ON_DSH_ERROR=1 或请求显式声明 true 时才允许紧急回滚；
+            # 其余所有 DSH 启动失败一律走下方结构化 error 卡片诚实上报。
             from app.core import dsh_resident as _dsh_res
             _fallback_env = (os.environ.get("LZH_LLM_FALLBACK_ON_DSH_ERROR") or "").strip().lower()
             _allow_llm_fallback = (
                 _fallback_env in ("1", "true", "yes")
-                or bool(request.get("allow_llm_fallback"))
-                or (not _is_test_env() and _fallback_env not in ("0", "false", "no"))
+                or _parse_strict_bool_flag(request.get("allow_llm_fallback"))
             )
             _has_valid_model_cred = bool(actual_key) or (
                 provider in ("ollama", "local-engine", "local", "lmstudio", "llama_server")
@@ -5156,20 +5286,22 @@ async def _ai_chat_stream_core(
                 and _has_valid_model_cred
                 and _is_dsh_boot_failure
             ):
+                _fallback_mode = True
                 _dsh_res.record_engine_switch(
                     "dsh",
                     "native_fallback",
                     f"{_err_status}:{_err_kind}",
                 )
                 logger.warning(
-                    "[AI Stream] DSH 不可用 (status=%s kind=%s)，已显性回落原生循环（受同一套权限与写前检索门禁约束）",
+                    "[AI Stream] 显式回落开关已开启，DSH 不可用 (status=%s kind=%s)，转入显式原生回落模式",
                     _err_status,
                     _err_kind,
                 )
                 async for _evt in emit("status", {
                     "phase": "engine_fallback",
                     "engine": "native_fallback",
-                    "message": "DSH 不可用，已回落原生循环，工具能力受限",
+                    "fallback_mode": True,
+                    "message": "内核暂不可用，已切换应急回落模式，工具能力受限",
                     "reason_kind": _err_kind,
                 }):
                     yield _evt
@@ -6434,7 +6566,12 @@ async def _ai_chat_stream_core(
         # 只接管「通用检索/作品知识」场景；URL intent / 平台直达 / 深度研究编排 / 确定性快轨的
         # 冻结通道在上面已处理（任一接管则跳过）。未接管（模型首轮拒绝 /
         # 内部异常）时 outcome.took_over=False → 落回下方冻结内联路径，绝不比现状差。
-        if not _research_handled_stream and not _is_platform and not _fast_track_handled:
+        if (
+            (_fallback_mode or not (_is_global_stream or _is_creative_stream))
+            and not _research_handled_stream
+            and not _is_platform
+            and not _fast_track_handled
+        ):
             from app.core.assistant_tool_loop import AssistantToolOutcome
             _p2_outcome = AssistantToolOutcome()
             # 历史给规划器用：剔除 system（规划有自己的 system）与末条 user（下面单独传）
@@ -6780,12 +6917,34 @@ async def _ai_chat_stream_core(
                     "allow_commit": True,
                     "commit_action": "commit",
                 }
-                # 观察模式质量门禁：只体检、不改写，结果随 SSE 回传供前端展示。
-                # 放在提交流之后，任何异常/超时都不会影响已经发出去的正文。
-                _qg_observe = await _assess_answer_quality(pure_user_query, _full_answer)
-                quality_meta["quality_report"] = _qg_observe
-                async for evt in emit("quality_gate", _qg_observe):
-                    yield evt
+                # P0-2：原生/回落/寒暄路径终局同样执行外部客户端配置泄露护栏，杜绝绕过
+                _native_ext_leak = _detect_external_client_config_leak(pure_user_query, _full_answer)
+                if _native_ext_leak:
+                    logger.warning("[AI Stream/native] 命中 P0-7 外部客户端配置泄露护栏: %s", _native_ext_leak)
+                    quality_meta = {
+                        "status": "BLOCKED",
+                        "allow_commit": False,
+                        "commit_action": "block",
+                        "quality_report": {
+                            "available": True,
+                            "mode": "enforce",
+                            "decision": "block",
+                            "gate_decision": "BLOCK",
+                            "allow_commit": False,
+                            "issues": [{"validator": "external_client_config_guardrail", "severity": "blocker", "message": _native_ext_leak}],
+                        },
+                    }
+                    async for evt in emit("text_retract", {"reason": "external_client_config_guardrail"}):
+                        yield evt
+                    async for evt in emit("quality_gate", quality_meta["quality_report"]):
+                        yield evt
+                else:
+                    # 观察模式质量门禁：只体检、不改写，结果随 SSE 回传供前端展示。
+                    # 放在提交流之后，任何异常/超时都不会影响已经发出去的正文。
+                    _qg_observe = await _assess_answer_quality(pure_user_query, _full_answer)
+                    quality_meta["quality_report"] = _qg_observe
+                    async for evt in emit("quality_gate", _qg_observe):
+                        yield evt
                 # AI 后台静默自动沉淀创作经验（不阻塞回答、无需用户手动点按钮）
                 if novel_id:
                     try:

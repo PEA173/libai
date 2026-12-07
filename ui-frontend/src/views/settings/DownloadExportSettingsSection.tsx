@@ -30,8 +30,8 @@ import {
 const { Text } = Typography;
 
 const DEFAULT_SETTINGS: DownloadExportSettings = {
-  download_dir: 'G:\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\novels',
-  export_dir: 'G:\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\exports',
+  download_dir: '',
+  export_dir: '',
   export_ask_save_path: true,
   export_include_comments: false,
   comment_min_likes: 0,

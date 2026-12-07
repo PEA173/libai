@@ -212,8 +212,6 @@ def _cli_entry() -> Path:
         here.parents[2] / "dsh-runtime" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js",
         here.parents[2] / "dsh-runtime" / "lib" / "bin.js",
         here.parents[3] / "dsh" / "cli" / "lib" / "bin.js",
-        here.parents[4] / ".dsh-probe" / "deepseek-harness-dsh-v0.2.2-rc.5" / "apps" / "cli" / "lib" / "bin.js",
-        here.parents[4] / ".dsh-probe" / "deepseek-harness-dsh-v0.2.1-rc.3" / "apps" / "cli" / "lib" / "bin.js",
     ]
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:

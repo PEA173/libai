@@ -24,8 +24,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-DSH_SRC = Path(os.environ.get("DSH_SRC") or r"G:\梨最好食\.dsh-probe\deepseek-harness-dsh-v0.2.1-rc.3")
-DSH_RUNTIME = Path(os.environ.get("DSH_RUNTIME") or r"F:\deepseek harness\resources\app\dsh")
+DSH_SRC = Path(os.environ.get("DSH_SRC") or str(REPO / "backend" / "dsh-runtime"))
+DSH_RUNTIME = Path(os.environ.get("DSH_RUNTIME") or str(REPO / "backend" / "dsh-runtime"))
 REPORT_PATH = REPO / "docs" / "audit" / "parity-report.json"
 MATRIX_PATH = REPO / "docs" / "audit" / "dsh-parity-matrix-v2.md"
 

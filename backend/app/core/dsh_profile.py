@@ -469,6 +469,37 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
     )
 
 
+def _is_valid_stdio_mcp_entry(sname: str, scfg: object) -> bool:
+    """校验 stdio MCP 条目的可执行文件与绝对脚本路径是否仍存在于本机，防止历史死路径拖垮 DSH。"""
+    tt = getattr(scfg, "transport_type", None)
+    tt_str = (
+        tt.value
+        if hasattr(tt, "value")
+        else str(tt or (scfg.get("transport_type") if isinstance(scfg, dict) else "stdio"))
+    ).lower()
+    if tt_str != "stdio":
+        return True
+    cmd = str(getattr(scfg, "command", None) or (scfg.get("command") if isinstance(scfg, dict) else "") or "").strip()
+    if not cmd:
+        logger.warning("[dsh_profile] 跳过无效 stdio MCP %r：缺少 command", sname)
+        return False
+    # 绝对路径形式的 command 必须真实存在（裸命令名如 python/node/npx 放行由 PATH 解析）
+    if ("/" in cmd or "\\" in cmd or (len(cmd) >= 2 and cmd[1] == ":")) and not Path(cmd).exists():
+        logger.warning("[dsh_profile] 跳过失效 stdio MCP %r：command 路径不存在 (%s)", sname, cmd)
+        return False
+    args = getattr(scfg, "args", None) or (scfg.get("args") if isinstance(scfg, dict) else []) or []
+    for raw_arg in args:
+        arg_str = str(raw_arg or "").strip()
+        if not arg_str or arg_str.startswith("-"):
+            continue
+        is_abs = Path(arg_str).is_absolute() or (len(arg_str) >= 3 and arg_str[1] == ":" and arg_str[2] in ("\\", "/"))
+        if is_abs and arg_str.lower().endswith((".py", ".js", ".mjs", ".cjs", ".exe", ".cmd", ".bat")):
+            if not Path(arg_str).exists():
+                logger.warning("[dsh_profile] 跳过失效 stdio MCP %r：脚本路径不存在 (%s)", sname, arg_str)
+                return False
+    return True
+
+
 def _render_mcp_entry(sname: str, scfg: object) -> list[str]:
     """将一台用户配置的外部 MCP 服务器渲染为 DSH 原生 @deepseek-ai/dsh-mcp-client 条目。"""
     lines = [
@@ -533,6 +564,8 @@ def render_managed_block(route: dict, mcp_servers: dict | None = None, newline: 
     # D1-6：外部 MCP 服务器双轨打通（让内核模型直接原生调用已配置的 MCP 外部工具）
     if mcp_servers:
         for sname, scfg in sorted(mcp_servers.items()):
+            if not _is_valid_stdio_mcp_entry(sname, scfg):
+                continue
             lines.extend(_render_mcp_entry(sname, scfg))
 
     lines.append(MARK_END)

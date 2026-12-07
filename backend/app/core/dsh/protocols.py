@@ -17,7 +17,9 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 # ---------- 默认配置（均可用环境变量覆盖） ----------
-DEFAULT_CLI_ENTRY = r"G:\梨最好食\.dsh-probe\deepseek-harness-dsh-v0.2.2-rc.5\apps\cli\lib\bin.js"
+# 与 dsh_bridge.DEFAULT_CLI_ENTRY 保持一致：严禁硬编码开发机 G: 绝对路径，
+# 运行时统一由 _cli_entry() 自动探测打包内 _internal/dsh/cli 或 backend/dsh-runtime。
+DEFAULT_CLI_ENTRY = ""
 DEFAULT_PROFILE = "lzh-brain-full"
 DEFAULT_NODE = "node"
 DEFAULT_MODEL_ID = "agnes-2.5-flash"

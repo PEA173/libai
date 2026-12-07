@@ -1685,49 +1685,65 @@ class KanbanTaskRequest(BaseModel):
 @agent_router.post("/agent/run")
 async def agent_run(request: AgentRunRequest):
     """
-    统一 Agent Loop 入口 — 单一内核，多形态出口
+    统一 Agent Loop 入口 — 单引擎 DSH 收敛（P0-3）
 
-    session_type=creative: 深度创作/改写模式（高预算、多工具调用）
-    session_type=chat: 陪伴聊天/全局答疑模式（预算=2、仅只读工具）
+    所有 /agent/run 请求统一经 dsh_bridge.run_assistant_task 执行，不再绕过 DSH 调用旧 CreativeAgentLoop。
     """
     try:
-        from app.core.creative_agent_loop import get_agent_loop, SessionType
-        # T-013c: 会话档位「水源」——开关关闭时返回 None（= global，行为与今天逐位一致）
+        from app.core import dsh_bridge
         from app.core.agent_tier import tier_for_entry
+        from app.api.ai import _detect_external_client_config_leak
 
-        loop = get_agent_loop()
+        session_type_str = "conversational" if request.session_type == "chat" else "creative"
+        prompt_parts: list[str] = []
+        if request.active_goal:
+            prompt_parts.append(f"【当前目标】\n{request.active_goal}")
+        if request.context_messages:
+            ctx_lines = []
+            for m in request.context_messages[-10:]:
+                if isinstance(m, dict):
+                    role = str(m.get("role") or "user")
+                    content = str(m.get("content") or "").strip()
+                    if content:
+                        ctx_lines.append(f"[{role}] {content}")
+            if ctx_lines:
+                prompt_parts.append("【上下文历史】\n" + "\n".join(ctx_lines))
+        prompt_parts.append(str(request.message or "").strip())
+        full_prompt = "\n\n".join(p for p in prompt_parts if p)
 
-        # 检查是否已有运行中的 Agent
-        if loop.is_running:
+        dsh_res = await dsh_bridge.run_assistant_task(
+            full_prompt,
+            tier=tier_for_entry("agent_run") or ("global" if request.session_type == "chat" else "creative"),
+            novel_id=request.novel_id,
+            chat_session_id=str(request.session_id or ""),
+        )
+        if not dsh_res.ok:
             return AgentRunResponse(
                 success=False,
-                error="Agent 正在运行中，请先取消或等待完成",
+                error=str(dsh_res.reason or dsh_res.status or "内核执行失败"),
+                goal_status="failed",
+                session_type=session_type_str,
             )
 
-        # 解析会话类型
-        session_type = SessionType.CREATIVE
-        if request.session_type == "chat":
-            session_type = SessionType.CONVERSATIONAL
-
-        # 运行 Agent Loop — 单一内核，通过 session_type 区分模式
-        result = await loop.run(
-            user_message=request.message,
-            novel_id=request.novel_id,
-            context_messages=request.context_messages,
-            active_goal=request.active_goal,
-            session_type=session_type,
-            # 创作域活入口：/api/agent/run → creative（开关关闭时恒 None）
-            tier=tier_for_entry("agent_run"),
-        )
+        reply = str(dsh_res.text or "").strip()
+        leak = _detect_external_client_config_leak(str(request.message or ""), reply)
+        if leak:
+            logger.warning("[Agent API] /agent/run 命中 P0-7 外部客户端配置泄露护栏: %s", leak)
+            return AgentRunResponse(
+                success=False,
+                error="当前回复包含外部客户端手动配置内容，已拦截；请在软件内完成配置或重试。",
+                goal_status="blocked",
+                session_type=session_type_str,
+            )
 
         return AgentRunResponse(
             success=True,
-            response=result.final_response,
-            turn_count=result.turn_count,
-            tool_calls=result.tool_calls_made,
-            tokens_used=result.total_tokens_used,
-            goal_status=result.state.value,
-            session_type=session_type.value,
+            response=reply,
+            turn_count=max(1, len(dsh_res.attempts or ())),
+            tool_calls=0,
+            tokens_used=0,
+            goal_status="completed",
+            session_type=session_type_str,
         )
 
     except Exception as e:

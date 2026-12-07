@@ -71,7 +71,7 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
   const [loading, setLoading] = useState(false);
 
   // 下载偏好（默认保存在软件根目录中专门保存下载小说的 novels 文件夹）
-  const [saveDir, setSaveDir] = useState('G:\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\novels');
+  const [saveDir, setSaveDir] = useState('');
   const [exportFormat, setExportFormat] = useState<'TXT' | 'EPUB'>('TXT');
   const [filenameTemplate, setFilenameTemplate] = useState('');
   const [includeComments, setIncludeComments] = useState<boolean>(() => {
