@@ -14,6 +14,8 @@ export interface AIQuickPrompt {
   id: string;
   label: string;
   prompt: string;
+  /** true = 该指令需要正文选区；无选区时先弹「引用本章最后一段 / 去选中」确认 */
+  requiresSelection?: boolean;
 }
 
 export interface AIMessageAction {

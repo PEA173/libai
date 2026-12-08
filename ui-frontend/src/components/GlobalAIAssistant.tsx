@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Dropdown, message as antdMessage, Modal } from 'antd';
+import { Dropdown, message as antdMessage, Modal, Switch } from 'antd';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { rankCustomSlashCommands, rankSlashCommands } from '@/utils/commandRanking';
 import { AssistantShell } from './ai/AssistantShell';
@@ -30,7 +30,7 @@ import {
 import { useWorkbenchConsoleStore } from '../stores/useWorkbenchConsoleStore';
 import PanelSidebarToggleIcon from './icons/PanelSidebarToggleIcon';
 import { aiChat, aiChatWithUsage, aiChatStream, groupChatSingleRetry, groupChatStream, generateChatSummaryTitle, listMemories, deleteMemory, aiApi, steerChat, answerChatQuestion, setChatPlanMode, forkChatSession } from '@/api/ai';
-import type { ChatUsage, ToolDecisionInfo, ChatSource, QualityGateInfo, ChatTodoItem, ChatTodoCounts, ChatGoalState, ChatScheduleItem, ChatScheduleEvent, ChatSubagentInfo, ChatWorkflowState, ChatWorkflowEvent, ChatJobEvent } from '@/api/ai';
+import type { ChatUsage, ToolDecisionInfo, ChatSource, ChatContextManifest, ChatContextManifestItem, QualityGateInfo, ChatTodoItem, ChatTodoCounts, ChatGoalState, ChatScheduleItem, ChatScheduleEvent, ChatSubagentInfo, ChatWorkflowState, ChatWorkflowEvent, ChatJobEvent } from '@/api/ai';
 import type { MessageTimelineItem } from '@/api/ai';
 import { charactersApi, worldApi } from '@/api/creative';
 import { chatApi } from '@/api/chat';
@@ -205,7 +205,8 @@ import {
   setAssistantMethodUsageReporter, reportAssistantMethodUsage, ensureAssistantMethodBlock,
   ruleBasedCritic, isMinimalContextRequest, cleanThinkingText,
   clearHistory, loadSessions, saveSessions, generateSimpleTitle, getPageTitle,
-  getEditorContent, getSelectedOrEditorContent, getPageRecommendationPool, shufflePick, RECOMMENDATION_DISPLAY_COUNT,
+  getSelectedOrEditorContent, getPageRecommendationPool, shufflePick, RECOMMENDATION_DISPLAY_COUNT,
+  assistantMethodCardCount, assistantMethodBlockText,
   type LivePageContext, type CitationReport,
 } from './GlobalAIAssistant.types';
 import { getActiveBrowserPage } from './browser/browserEvents';
@@ -227,6 +228,10 @@ import { useViewportWidth } from '../hooks/useViewportWidth';
 
 /* ==================== 主组件 ==================== */
 
+/** 附件进模型前的硬上限（单个 / 本轮合计）：防止超大文件撑爆上下文 */
+const ATTACHMENT_MAX_CHARS = 40000;
+const ATTACHMENT_TOTAL_MAX_CHARS = 80000;
+
 const AIAssistant: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -245,6 +250,12 @@ const AIAssistant: React.FC = () => {
   const rankingTopBookTitle = useRankingStore((s) => s.rankedBooks[0]?.name || '');
   // Chrome Gemini 风格：默认自动分享当前活动标签页，可点 × 暂停，也可通过 @ 额外挂载多个打开的标签页
   const [shareCurrentTab, setShareCurrentTab] = useState(true);
+  // 认知 L4：本轮 AI 实际收到的上下文（前端注入项 + 后端 context_manifest）+ 明细弹层
+  const [lastContextManifest, setLastContextManifest] = useState<ChatContextManifest | null>(null);
+  const [lastFrontendContextItems, setLastFrontendContextItems] = useState<ChatContextManifestItem[]>([]);
+  const [contextManifestOpen, setContextManifestOpen] = useState(false);
+  // 清单里展开查看的输入侧片段（null = 全部收起）
+  const [expandedContextItemId, setExpandedContextItemId] = useState<string | null>(null);
   const [extraSharedTabKeys, setExtraSharedTabKeys] = useState<string[]>([]);
   const activeTabKeyOrPath = activeEditorTab?.key || location.pathname;
   useEffect(() => {
@@ -271,6 +282,12 @@ const AIAssistant: React.FC = () => {
   const customSlashCommands = useSettingsStore((s) => s.customSlashCommands);
   const setCustomSlashCommands = useSettingsStore((s) => s.setCustomSlashCommands);
   const setCurrentModel = useSettingsStore((s) => s.setCurrentModel);
+  const aiContextEvolutionEnabled = useSettingsStore((s) => s.aiContextEvolutionEnabled);
+  const setAiContextEvolutionEnabled = useSettingsStore((s) => s.setAiContextEvolutionEnabled);
+  const aiMemoryRecallEnabled = useSettingsStore((s) => s.aiMemoryRecallEnabled);
+  const setAiMemoryRecallEnabled = useSettingsStore((s) => s.setAiMemoryRecallEnabled);
+  const aiWorkbenchContractEnabled = useSettingsStore((s) => s.aiWorkbenchContractEnabled);
+  const setAiWorkbenchContractEnabled = useSettingsStore((s) => s.setAiWorkbenchContractEnabled);
   // 同屏展开状态：细粒度订阅，避免无关字段触发 6800 行组件重渲染
   const isOpen = useGlobalAIAssistantStore((s) => s.isOpen);
   const setOpen = useGlobalAIAssistantStore((s) => s.setOpen);
@@ -1863,40 +1880,30 @@ const AIAssistant: React.FC = () => {
       contextInfo += `\n- 用户当前处于书架主页，书架目前共有 ${novels.length} 部小说。如果用户需要查询、统计或操作书架作品，可通过小说工具精准获取。`;
     }
 
-    // 2. 章节编辑器 / 作品详情：仅在正式作品页面注入小说元数据与正文，
+    // 2. 章节编辑器 / 作品详情：只注入作品与章节的轻量元数据，**正文一律不进模型输入**。
+    //    正文只在用户显式引用（@当前章节 / 选中文本）时进入上下文；否则编辑器里的文字
+    //    （包括误写入的模型自述、拒绝文案）会反过来影响下一次回答。
     //    孵化项目（/incubate）、百书熔炉（/fusion）等非正式作品页面严禁带入其他已打开小说的上下文（防跨书污染）
     const inFormalNovelPage = currentPath.startsWith('/chapters/') || currentPath.startsWith('/books/');
-    if (!aiContextDetached && inFormalNovelPage && currentChapter && currentChapter.content) {
-      const rawText = currentChapter.content.replace(/<[^>]+>/g, ''); // 剥离 HTML 标签
-      let contentSnippet = '';
-      if (rawText.length <= 3000) {
-        contentSnippet = `当前章节完整正文（共 ${rawText.length} 字）：\n"""\n${rawText}\n"""`;
-      } else {
-        const head = rawText.substring(0, 1200);
-        const tail = rawText.substring(rawText.length - 1000);
-        contentSnippet = `当前章节开篇（前1200字）：\n"""\n${head}\n"""\n\n...（正文中间略去 ${rawText.length - 2200} 字）...\n\n当前章节最新进展（末尾1000字）：\n"""\n${tail}\n"""`;
+    if (!aiContextDetached && inFormalNovelPage && (currentChapter || currentNovel)) {
+      const rawText = currentChapter?.content ? currentChapter.content.replace(/<[^>]+>/g, '') : '';
+      const metaLines = [
+        '## 当前创作上下文（真实数据，仅元数据）',
+        `- 小说标题：《${currentNovel?.title || '未命名'}》`,
+        `- 小说类型：${Array.isArray(currentNovel?.genre) ? currentNovel.genre.join('/') : (currentNovel as any)?.type || '未分类'}`,
+      ];
+      if (currentChapter) {
+        metaLines.push(`- 当前章节：《${currentChapter.title || '未命名'}》`);
+        if (rawText) metaLines.push(`- 章节字数：${rawText.length}`);
+      } else if (currentNovel) {
+        metaLines.push(`- 作品简介：${currentNovel.synopsis?.substring(0, 300) || '暂无简介'}`);
+        metaLines.push(`- 总字数：${currentNovel.wordCount || 0}`);
+        metaLines.push(`- 章节数：${currentNovel.chapterCount || 0}`);
       }
 
       contextInfo += `
 
-## 当前创作上下文（真实数据）
-- 小说标题：《${currentNovel?.title || '未命名'}》
-- 小说类型：${Array.isArray(currentNovel?.genre) ? currentNovel.genre.join('/') : (currentNovel as any)?.type || '未分类'}
-- 当前章节：《${currentChapter.title || '未命名'}》
-- 章节字数：${rawText.length}
-- 正文内容：
-${contentSnippet}
-      `;
-    } else if (!aiContextDetached && inFormalNovelPage && currentNovel) {
-      // 即使没有当前章节内容，也提供小说基本信息
-      contextInfo += `
-
-## 当前创作上下文（真实数据）
-- 小说标题：《${currentNovel.title || '未命名'}》
-- 小说类型：${Array.isArray(currentNovel.genre) ? currentNovel.genre.join('/') : '未分类'}
-- 作品简介：${currentNovel.synopsis?.substring(0, 300) || '暂无简介'}
-- 总字数：${currentNovel.wordCount || 0}
-- 章节数：${currentNovel.chapterCount || 0}
+${metaLines.join('\n')}
       `;
     }
 
@@ -2466,12 +2473,22 @@ ${JSON.stringify(topBooks, null, 2)}
       finalContent = `${anchorText}\n\n${finalContent}`;
     }
 
-    // 手动添加的文本附件（回形针 / 拖拽 / 选文件）：与正文共存，一起进请求体
+    // 手动添加的文本附件（回形针 / 拖拽 / 选文件）：与正文共存，一起进请求体。
+    // 附件必须有硬上限：单个大文件能把整轮上下文撑爆（这里只截附件，不动正文）。
     if (state.attachments.length > 0) {
-      const attachText = state.attachments
-        .map(a => `【文本附件 - ${a.name} (${a.size})】\n${a.content}`)
-        .join('\n\n');
-      finalContent = `${attachText}\n\n${finalContent}`;
+      let remaining = ATTACHMENT_TOTAL_MAX_CHARS;
+      const attachBlocks: string[] = [];
+      for (const a of state.attachments) {
+        const raw = String(a.content || '');
+        const cap = Math.max(0, Math.min(ATTACHMENT_MAX_CHARS, remaining));
+        if (cap <= 0) break;
+        const body = raw.length > cap
+          ? `${raw.slice(0, cap)}\n…（附件过长，已截断；原长 ${raw.length} 字）`
+          : raw;
+        remaining -= Math.min(raw.length, cap);
+        attachBlocks.push(`【文本附件 - ${a.name} (${a.size})】\n${body}`);
+      }
+      finalContent = `${attachBlocks.join('\n\n')}\n\n${finalContent}`;
     }
 
     // 图片/视频模式不需要上下文感知，直接使用原始内容
@@ -2543,12 +2560,46 @@ ${JSON.stringify(topBooks, null, 2)}
     // 必须用 finalContent（引用+锚定+附件拼好的完整内容）而不是原始 content：
     // 之前 UI 气泡里看得见附件、发给模型的请求体里却没有——模型根本收不到这些材料
     // （2026-10-02 浏览器抓包实测：气泡含附件、wire body 不含）。
+    // 认知 L4：前端注入项也要进「本轮上下文」清单（页面环境/锚点/附件/经验块/选中片段）。
+    const frontendContextItems: ChatContextManifestItem[] = [];
+    if (shareCurrentTab) {
+      frontendContextItems.push({ id: 'page_env', label: '页面环境（元数据）', kind: 'auto' });
+    }
+    if (state.contextAnchors.length > 0) {
+      frontendContextItems.push({
+        id: 'anchors',
+        label: `引用锚点 ${state.contextAnchors.length} 项`,
+        kind: 'explicit',
+      });
+    }
+    if (state.attachments.length > 0) {
+      const attachChars = state.attachments.reduce((n, a) => n + String(a.content || '').length, 0);
+      frontendContextItems.push({
+        id: 'attachments',
+        label: `文本附件 ${state.attachments.length} 个`,
+        kind: 'explicit',
+        chars: attachChars,
+      });
+    }
+    // 方法卡（前端注入进 system 的块）：必须在清单里可见，不再隐形
+    const methodBlock = assistantMethodBlockText();
+    if (methodBlock) {
+      frontendContextItems.push({
+        id: 'method_cards',
+        label: `方法卡（${assistantMethodCardCount()} 张）`,
+        kind: 'auto',
+        chars: methodBlock.length,
+        preview: methodBlock.slice(0, 160),
+      });
+    }
     const contextAwareContent = isMultimodalMode ? content.trim() : (() => {
       const base = buildContextAwarePrompt(finalContent);
       if (activeAIContext && !aiContextDetached && activeAIContext.buildExtraContext) {
         try {
           const extra = activeAIContext.buildExtraContext();
           const extraBlock = typeof extra?.extraPromptBlock === 'string' ? extra.extraPromptBlock.trim() : '';
+          const extraItems = (extra as { extraItems?: ChatContextManifestItem[] })?.extraItems;
+          if (Array.isArray(extraItems)) frontendContextItems.push(...extraItems);
           if (extraBlock) {
             return `${extraBlock}\n\n${base}`;
           }
@@ -2558,6 +2609,7 @@ ${JSON.stringify(topBooks, null, 2)}
       }
       return base;
     })();
+    setLastFrontendContextItems(frontendContextItems);
 
     // 剥离历史消息中可能残留的旧上下文前缀，防止 AI 混淆不同页面的感知信息
     const stripContextPrefix = (text: string): string => {
@@ -2626,6 +2678,9 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
+        // 认知 L4：记忆召回 / 工作台契约走两态开关（默认开；在「本轮上下文」里可关）
+        memoryRecall: useSettingsStore.getState().aiMemoryRecallEnabled !== false,
+        workbenchContract: useSettingsStore.getState().aiWorkbenchContractEnabled !== false,
       };
 
       // ===== 多模态路由：根据检测到的模式分发到不同端点 =====
@@ -2875,6 +2930,8 @@ ${JSON.stringify(topBooks, null, 2)}
                 ),
               }));
             },
+            // 认知 L4：后端如实上报本轮注入项（只展示，不改变行为）
+            onContextManifest: (manifest: ChatContextManifest) => setLastContextManifest(manifest),
             onPresented: (frame: unknown) => {
               onPresentedArtifacts(frame);
               const files = presentedFilesFrom(frame);
@@ -3923,6 +3980,9 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
+        // 认知 L4：记忆召回 / 工作台契约走两态开关（默认开；在「本轮上下文」里可关）
+        memoryRecall: useSettingsStore.getState().aiMemoryRecallEnabled !== false,
+        workbenchContract: useSettingsStore.getState().aiWorkbenchContractEnabled !== false,
       };
 
       // 多模态路由：从用户消息检测意图
@@ -3991,6 +4051,7 @@ ${JSON.stringify(topBooks, null, 2)}
           onEngineReady: () => { setState((s) => ({ ...s, messages: s.messages.map((m) => m.id === newAssistantMsg.id ? { ...m, engineReady: true } : m) })); },
           onToolDecision: (td: ToolDecisionInfo) => { streamToolDecision = td; setState((s) => ({ ...s, messages: s.messages.map((m) => m.id === newAssistantMsg.id ? { ...m, toolDecision: td } : m) })); },
           onSources: (src: ChatSource[]) => { streamSources = src; setState((s) => ({ ...s, messages: s.messages.map((m) => m.id === newAssistantMsg.id ? { ...m, sources: src } : m) })); },
+          onContextManifest: (manifest: ChatContextManifest) => setLastContextManifest(manifest),
           onPresented: onPresentedArtifacts,
           onToolProgress: (progress: ToolProgressEvent) => {
             if (progress.tool === 'llm') return;
@@ -4181,6 +4242,9 @@ ${JSON.stringify(topBooks, null, 2)}
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
         authorRules: authorRulesPayload(authorRulesMode),
+        // 认知 L4：记忆召回 / 工作台契约走两态开关（默认开；在「本轮上下文」里可关）
+        memoryRecall: useSettingsStore.getState().aiMemoryRecallEnabled !== false,
+        workbenchContract: useSettingsStore.getState().aiWorkbenchContractEnabled !== false,
       };
 
       // 使用 aiChatStream 进行真正的流式传输
@@ -4239,6 +4303,7 @@ ${JSON.stringify(topBooks, null, 2)}
                 ),
               }));
             },
+            onContextManifest: (manifest: ChatContextManifest) => setLastContextManifest(manifest),
             onPresented: onPresentedArtifacts,
             // P0-7：内核 todo/goal/schedule 的真实状态投影（三个流式入口共用）
             onTodo: onTodoEvent,
@@ -5071,16 +5136,12 @@ ${JSON.stringify(topBooks, null, 2)}
         label = `世界观词条 (${list.length}个)`;
       } catch { antdMessage.warning('获取世界观设定失败'); return; }
     } else if (type === 'page') {
-      // 获取当前页面内容：优先选中文本，其次编辑器内容，最后页面标题
+      // 只引用用户显式选中的文本；没有选中就只给页面标题（绝不静默抓整章正文）
       const selected = window.getSelection()?.toString().trim() || '';
-      const editor = getEditorContent();
       const pageTitle = getPageTitle(location.pathname);
       if (selected) {
         content = selected.slice(0, 3000);
         label = `当前选中文本（${pageTitle}）`;
-      } else if (editor) {
-        content = editor.slice(0, 3000);
-        label = `当前页面内容（${pageTitle}）`;
       } else {
         content = `[当前页面：${pageTitle}]`;
         label = `当前页面标题（${pageTitle}）`;
@@ -5363,11 +5424,11 @@ ${JSON.stringify(topBooks, null, 2)}
         break;
       }
       case 'audit': {
-        const editorContent = getEditorContent();
-        if (editorContent) {
-          sendMessage(`请对以下章节内容进行全面的33维质量审计，包括：可读性、一致性、节奏、对话质量、去AI味、情节逻辑、角色塑造、环境描写、情感表达等维度。给出每个维度的评分（1-10）和具体改进建议。\n\n当前章节内容：\n${editorContent}`);
+        const selectedContent = getSelectedOrEditorContent();
+        if (selectedContent) {
+          sendMessage(`请对以下章节内容进行全面的33维质量审计，包括：可读性、一致性、节奏、对话质量、去AI味、情节逻辑、角色塑造、环境描写、情感表达等维度。给出每个维度的评分（1-10）和具体改进建议。\n\n当前章节内容：\n${selectedContent}`);
         } else {
-          sendMessage('请先在编辑器中打开一个章节，然后使用此命令进行质量审计。');
+          sendMessage('请先在正文中选中要审计的段落（整章审计请先全选），再使用此命令。');
         }
         break;
       }
@@ -5640,11 +5701,11 @@ ${JSON.stringify(topBooks, null, 2)}
         break;
       }
       case 'revise': {
-        const editorContent = getEditorContent();
-        if (editorContent) {
-          sendMessage(`请使用 revision.plan 工具为当前章节生成修订计划。\n\n当前章节内容：\n${editorContent}`);
+        const selectedContent = getSelectedOrEditorContent();
+        if (selectedContent) {
+          sendMessage(`请使用 revision.plan 工具为当前章节生成修订计划。\n\n当前章节内容：\n${selectedContent}`);
         } else {
-          sendMessage('请先在编辑器中打开需要修订的章节。');
+          sendMessage('请先在正文中选中要修订的段落（整章修订请先全选），再使用此命令。');
         }
         break;
       }
@@ -5704,8 +5765,8 @@ ${JSON.stringify(topBooks, null, 2)}
 
     const activeNovel = novelState.currentNovel;
     const activeChapter = novelState.currentChapter;
-    const editorContent = getEditorContent();
-    const contentSnippet = editorContent ? editorContent.slice(-400) : undefined;
+    // 只带章节元数据；正文不进入页面感知/推荐上下文（需要正文时由用户显式选中）
+    const chapterWordCount = typeof activeChapter?.wordCount === 'number' ? activeChapter.wordCount : undefined;
 
     const currentIncProject = incubationState.projects[0];
     const incubationCtx = incubationState.incubationContext;
@@ -5720,8 +5781,7 @@ ${JSON.stringify(topBooks, null, 2)}
       chapter: (activeChapter || activeNovel || (activeAIContext?.scope === 'editor' && activeAIContext.targetTitle)) ? {
         novelTitle: activeNovel?.title || (activeAIContext?.scope === 'editor' ? activeAIContext.targetTitle : undefined),
         chapterTitle: activeChapter?.title || (activeAIContext?.scope === 'editor' ? activeAIContext.subLabel : undefined),
-        contentSnippet,
-        wordCount: editorContent ? editorContent.length : undefined,
+        wordCount: chapterWordCount,
       } : undefined,
       incubation: (currentIncProject || incubationCtx) ? {
         projectId: currentIncProject?.project_id,
@@ -5789,8 +5849,7 @@ ${JSON.stringify(topBooks, null, 2)}
       // 精简聚焦的提示词结构，确保大模型零废话直接输出纯 JSON，极大压缩推理与传输时延
       const prompt = `你是小说创作AI助手。基于当前用户屏幕，定制4条高价值灵感指令。
 当前页面: ${getPageTitle(ctx.pathname)} (${ctx.pathname})
-${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.url})` : ''}${ctx.chapter ? `正在写小说《${ctx.chapter.novelTitle || '当前小说'}》，当前章节《${ctx.chapter.chapterTitle || '当前章节'}》
-章节末尾草稿片段: ${ctx.chapter.contentSnippet ? ctx.chapter.contentSnippet.slice(-200) : '（暂无草稿）'}` : ''}${ctx.incubation ? `故事孵化器: 作品《${ctx.incubation.blueprintTitle || ctx.incubation.projectName || '新项目'}》，阶段: ${ctx.incubation.stage}` : ''}${ctx.ranking ? `全网榜单: ${ctx.ranking.platform || ''} - ${ctx.ranking.category || ''}` : ''}
+${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.url})` : ''}${ctx.chapter ? `正在写小说《${ctx.chapter.novelTitle || '当前小说'}》，当前章节《${ctx.chapter.chapterTitle || '当前章节'}》` : ''}${ctx.incubation ? `故事孵化器: 作品《${ctx.incubation.blueprintTitle || ctx.incubation.projectName || '新项目'}》，阶段: ${ctx.incubation.stage}` : ''}${ctx.ranking ? `全网榜单: ${ctx.ranking.platform || ''} - ${ctx.ranking.category || ''}` : ''}
 
 要求：必须紧扣上述具体实体！直接输出纯JSON数组，严禁任何思考分析或markdown标记：
 [{"icon":"emoji","label":"10字内标题","prompt":"详细创作指令"}]`;
@@ -6639,7 +6698,31 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                       type="button"
                       onClick={() => {
                         setQuickPromptsExpanded(false);
-                        void sendMessage(qp.prompt);
+                        const hasSelection = Boolean(window.getSelection()?.toString().trim());
+                        if (!qp.requiresSelection || hasSelection) {
+                          void sendMessage(qp.prompt);
+                          return;
+                        }
+                        Modal.confirm({
+                          title: '没有选中正文',
+                          content: '要以本章最后一段为处理对象吗？也可以先选中正文，再点这个指令。',
+                          okText: '引用最后一段',
+                          cancelText: '去选中',
+                          onOk: () => {
+                            const editorEl = document.querySelector('.tiptap [contenteditable]') as HTMLElement | null;
+                            const paragraphs = editorEl?.querySelectorAll('p');
+                            const last = paragraphs && paragraphs.length ? paragraphs[paragraphs.length - 1] : null;
+                            if (last) {
+                              const range = document.createRange();
+                              range.selectNodeContents(last);
+                              const selection = window.getSelection();
+                              selection?.removeAllRanges();
+                              selection?.addRange(range);
+                            }
+                            // 等 DOM 选区同步一拍再发送，确保适配器读到选区
+                            window.setTimeout(() => { void sendMessage(qp.prompt); }, 0);
+                          },
+                        });
                       }}
                       style={{
                         flexShrink: 0,
@@ -6792,7 +6875,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                       fontSize: 12,
                       color: 'var(--ds-text-primary)',
                     }}
-                    title="本次提问将自动带上当前标签页的实时内容；点击右侧 × 可暂停分享"
+                    title="本次提问将自动带上当前页面的环境信息（不含章节正文）；点击右侧 × 可暂停分享"
                   >
                     <span style={{ flexShrink: 0 }}>{activeTabShareIcon}</span>
                     <span
@@ -6909,6 +6992,30 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                   >
                     <span>+</span>
                     <span>@标签页</span>
+                  </button>
+                )}
+
+                {(lastFrontendContextItems.length + (lastContextManifest?.items.length || 0)) > 0 && (
+                  <button
+                    type="button"
+                    data-testid="global-context-manifest-trigger"
+                    onClick={() => setContextManifestOpen(true)}
+                    title="查看本轮 AI 实际收到的上下文清单"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '3px 8px',
+                      borderRadius: 999,
+                      background: 'transparent',
+                      border: '1px solid var(--ds-border)',
+                      fontSize: 11,
+                      color: 'var(--ds-text-secondary)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>本轮上下文</span>
+                    <span>{lastFrontendContextItems.length + (lastContextManifest?.items.length || 0)} 项</span>
                   </button>
                 )}
               </div>
@@ -7620,6 +7727,112 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
         modelManagerOpen={modelManagerOpen}
         setModelManagerOpen={setModelManagerOpen}
       />
+
+      {/* 认知 L4：本轮上下文清单（后端 context_manifest 如实上报，正文不会静默出现） */}
+      <Modal
+        open={contextManifestOpen}
+        onCancel={() => setContextManifestOpen(false)}
+        footer={null}
+        title="本轮上下文（AI 实际收到的内容）"
+        width={520}
+      >
+        {(() => {
+          const items = [...lastFrontendContextItems, ...(lastContextManifest?.items || [])];
+          if (!items.length) {
+            return <div style={{ fontSize: 13, color: 'var(--ds-text-tertiary)' }}>本轮还没有上下文清单。</div>;
+          }
+          return (
+            <div data-testid="global-context-manifest">
+              <div style={{ marginBottom: 10, fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
+                引擎：{lastContextManifest?.engine || '未知'} · 共 {items.length} 项
+              </div>
+              {items.map((it) => {
+                const expanded = expandedContextItemId === it.id;
+                return (
+                  <div key={it.id} style={{ padding: '7px 0', borderBottom: '1px solid var(--ds-border)', fontSize: 13 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                      <button
+                        type="button"
+                        onClick={() => { if (it.preview || it.detail) setExpandedContextItemId(expanded ? null : it.id); }}
+                        title={it.preview || it.detail ? (expanded ? '收起明细' : '展开查看明细') : undefined}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          textAlign: 'left',
+                          color: 'var(--ds-text-primary)',
+                          fontSize: 13,
+                          cursor: it.preview || it.detail ? 'pointer' : 'default',
+                        }}
+                      >
+                        {it.label}{(it.preview || it.detail) ? (expanded ? ' ▾' : ' ▸') : ''}
+                      </button>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ds-text-tertiary)', fontSize: 12 }}>
+                        <span>
+                          {typeof it.chars === 'number' && it.chars > 0
+                            ? `${it.chars} 字`
+                            : it.kind === 'always' ? '每轮固定' : '自动'}
+                        </span>
+                        {it.id === 'evolution' && (
+                          <Switch
+                            size="small"
+                            checked={aiContextEvolutionEnabled}
+                            onChange={setAiContextEvolutionEnabled}
+                            aria-label="四维创作经验注入开关"
+                          />
+                        )}
+                        {it.id === 'memory' && (
+                          <Switch
+                            size="small"
+                            checked={aiMemoryRecallEnabled}
+                            onChange={setAiMemoryRecallEnabled}
+                            aria-label="跨会话记忆注入开关"
+                          />
+                        )}
+                        {it.id === 'workbench_contract' && (
+                          <Switch
+                            size="small"
+                            checked={aiWorkbenchContractEnabled}
+                            onChange={setAiWorkbenchContractEnabled}
+                            aria-label="工作台契约注入开关"
+                          />
+                        )}
+                      </span>
+                    </div>
+                    {expanded && (it.preview || it.detail) && (
+                      <div style={{
+                        marginTop: 6,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--ds-surface-hover)',
+                        color: 'var(--ds-text-secondary)',
+                        fontSize: 12,
+                        lineHeight: 1.6,
+                        whiteSpace: 'pre-wrap',
+                      }}>
+                        {it.detail && (
+                          <div style={{ color: 'var(--ds-text-tertiary)', marginBottom: it.preview ? 6 : 0 }}>
+                            {it.detail}
+                          </div>
+                        )}
+                        {it.preview ? `${it.preview}…` : null}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {items.some((it) => it.id === 'evolution' || it.id === 'memory' || it.id === 'workbench_contract') && (
+                <div style={{ marginTop: 10, fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
+                  开关对下一轮生效；正文与你的输入不受影响。
+                </div>
+              )}
+              <div style={{ marginTop: 12, fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
+                正文不会自动出现在这里；需要时请在左侧正文中选中，或用 # 引用章节/设定。
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
     </>,
     document.body,
   );

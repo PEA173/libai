@@ -48,10 +48,30 @@ type CitationReportWire = {
  * 字段缺省 = 这个后端还没给（旧后端 / 非内核链路），调用方必须能分清「false」和「没给」，
  * 所以这里用可选字段、缺省时不补默认值。
  */
+/** 认知 L4：后端 context_manifest 事件（本轮实际注入的上下文清单，只报告不改变行为）。 */
+export interface ChatContextManifestItem {
+  id: string;
+  label: string;
+  /** always=每轮固定；auto=自动注入；explicit=用户显式引用 */
+  kind?: string;
+  chars?: number;
+  removable?: boolean;
+  /** 输入侧片段预览（点击可展开；没有预览表示该项只有元数据） */
+  preview?: string;
+  /** 明细说明（如记忆命中条数/通道/id），点击展开查看 */
+  detail?: string;
+}
+export interface ChatContextManifest {
+  engine?: string;
+  items: ChatContextManifestItem[];
+}
+
 export interface ChatStreamFinalData {
   thinking?: string;
   toolDecision?: ToolDecisionInfo;
   sources?: ChatSource[];
+  /** 本轮上下文清单（后端 context_manifest） */
+  contextManifest?: ChatContextManifest;
   aborted?: boolean;
   hasToolActivity?: boolean;
   qualityGate?: QualityGateInfo;
@@ -721,6 +741,10 @@ export async function aiChatWithUsage(
     referenceNovelIds?: number[];
     webSearch?: boolean;
     authorRules?: boolean;
+    /** 认知 L4：false = 本轮不召回跨会话记忆（后端默认开） */
+    memoryRecall?: boolean;
+    /** 认知 L4：false = 本轮不注入工作台契约（后端默认开） */
+    workbenchContract?: boolean;
     leaderMode?: boolean;
     signal?: AbortSignal;
   },
@@ -764,6 +788,13 @@ export async function aiChatWithUsage(
   // 与 ComposerAuthorRulesToggle.authorRulesPayload 同一份映射，不许两条口径。
   if (options?.authorRules === false) {
     payload.author_rules = false;
+  }
+  // 认知 L4：记忆召回 / 工作台契约同样只有显式 false 才关
+  if (options?.memoryRecall === false) {
+    payload.include_memory = false;
+  }
+  if (options?.workbenchContract === false) {
+    payload.include_workbench_contract = false;
   }
   if (options?.leaderMode === true) {
     payload.leader_mode = true;
@@ -1112,6 +1143,10 @@ export function aiChatStream(
     referenceNovelIds?: number[];
     webSearch?: boolean;
     authorRules?: boolean;
+    /** 认知 L4：false = 本轮不召回跨会话记忆（后端默认开） */
+    memoryRecall?: boolean;
+    /** 认知 L4：false = 本轮不注入工作台契约（后端默认开） */
+    workbenchContract?: boolean;
     leaderMode?: boolean;
     sessionId?: string;
     signal?: AbortSignal;
@@ -1127,6 +1162,8 @@ export function aiChatStream(
     onThinking?: (thinking: string) => void;
     onToolDecision?: (toolDecision: ToolDecisionInfo) => void;
     onSources?: (sources: ChatSource[]) => void;
+    /** 认知 L4：本轮上下文清单（后端在 done 前下发） */
+    onContextManifest?: (manifest: ChatContextManifest) => void;
     onToolProgress?: (progress: { tool: string; tool_call_id?: string; status: string; message: string; arguments?: Record<string, unknown>; result?: string; duration_ms?: number; error?: string }) => void;
     /**
      * T-466：内核 `present` 的成功投递（成果画布的唯一数据源）。
@@ -1198,6 +1235,9 @@ export function aiChatStream(
   if (options.webSearch !== undefined) payload.web_search = options.webSearch;
   // P1-7：作者规则两态 —— 只有「关」显式携带 author_rules=false（后端默认开），口径同上
   if (options.authorRules === false) payload.author_rules = false;
+  // 认知 L4：记忆召回 / 工作台契约也走两态（只有显式 false 才关）
+  if (options.memoryRecall === false) payload.include_memory = false;
+  if (options.workbenchContract === false) payload.include_workbench_contract = false;
   if (options.leaderMode === true) payload.leader_mode = true;
   // P1 服务端会话收编：带 session_id 的轮次由后端写入 SQLite（旁路）
   if (options.sessionId) payload.session_id = options.sessionId;
@@ -1374,6 +1414,8 @@ export function aiChatStream(
     let usage: ChatUsage | null = null;
     let finalToolDecision: ToolDecisionInfo | null = null;
     let finalSources: ChatSource[] = [];
+    // 认知 L4：本轮上下文清单（拿不到就是 undefined，界面不假装有）
+    let finalContextManifest: ChatContextManifest | null = null;
     // C-12：后端 done.citations（引用回查结论）。拿不到就是 null —— 界面就不显示那一行
     let finalCitations: CitationReportWire | null = null;
     // C-13：后端 done 的「本轮证据」（unverified_claims / tool_calls / memory_written）。
@@ -1489,6 +1531,16 @@ export function aiChatStream(
               const srcs: ChatSource[] = Array.isArray(data.sources) ? data.sources : [];
               finalSources = srcs;
               callbacks.onSources?.(srcs);
+              resetIdleTimer();
+            } else if (data.type === 'context_manifest') {
+              const manifest: ChatContextManifest = {
+                engine: typeof data.engine === 'string' ? data.engine : undefined,
+                items: Array.isArray(data.items)
+                  ? data.items.filter((it: any) => it && typeof it.id === 'string' && typeof it.label === 'string')
+                  : [],
+              };
+              finalContextManifest = manifest;
+              callbacks.onContextManifest?.(manifest);
               resetIdleTimer();
             } else if (data.type === 'tool_progress') {
               // 工具进度事件：重置空闲定时器，防止搜索/生图期间超时
@@ -1994,6 +2046,7 @@ export function aiChatStream(
         researchStatus: finalResearchStatus ?? undefined,
         timeline: settledTimeline(),
         ...(finalCitations ? { citations: finalCitations } : {}),
+        ...(finalContextManifest ? { contextManifest: finalContextManifest } : {}),
         // C-13：只透传后端真给了的字段（null 一律不出现 ⇒ 组件回落本地判定）
         ...(finalUnverifiedClaims !== null ? { unverifiedClaims: finalUnverifiedClaims } : {}),
         ...(finalToolCalls !== null ? { toolCalls: finalToolCalls } : {}),
@@ -2017,6 +2070,7 @@ export function aiChatStream(
         protocolGuard: finalProtocolGuard ?? undefined,
         researchStatus: finalResearchStatus ?? 'CANCELLED',
         timeline: settledTimeline(),
+        ...(finalContextManifest ? { contextManifest: finalContextManifest } : {}),
       });
       } else {
         // T-360：异常路径也要把轨迹收尾（失败），否则面板永远"进行中"

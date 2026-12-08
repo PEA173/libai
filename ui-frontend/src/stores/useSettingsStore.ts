@@ -478,6 +478,12 @@ interface SettingsState {
   autoAnalyzeUpTo: number;
   // autoAnalyzeCloud: 允许自动分析使用云端模型（涉及云端 token 用量）；关闭则自动分析仅用本地模型
   autoAnalyzeCloud: boolean;
+  /** 编辑器「四维创作经验」是否自动随对话注入（默认开启；可在「本轮上下文」清单里关掉） */
+  aiContextEvolutionEnabled: boolean;
+  /** 是否允许跨会话记忆自动注入（默认开启；关掉后本轮不召回旧对话） */
+  aiMemoryRecallEnabled: boolean;
+  /** 是否注入工作台契约（默认开启；关掉后不再注入默认合同，节省每轮约 3k 字） */
+  aiWorkbenchContractEnabled: boolean;
 
   // 模型连接状态（持久化存储）
   modelConnectionStatus: Record<string, 'connected' | 'disconnected' | 'error'>;
@@ -563,6 +569,9 @@ interface SettingsState {
   // 分析策略操作
   setAutoAnalyzeUpTo: (chapters: number) => void;
   setAutoAnalyzeCloud: (enabled: boolean) => void;
+  setAiContextEvolutionEnabled: (enabled: boolean) => void;
+  setAiMemoryRecallEnabled: (enabled: boolean) => void;
+  setAiWorkbenchContractEnabled: (enabled: boolean) => void;
 
   // Prompt 操作
   setMarketAnalysisPrompt: (prompt: string) => void;
@@ -655,6 +664,9 @@ export const useSettingsStore = create<SettingsState>()(
       // ===== 创作作品分析策略默认值 =====
       autoAnalyzeUpTo: 50,
       autoAnalyzeCloud: true,
+      aiContextEvolutionEnabled: true,
+      aiMemoryRecallEnabled: true,
+      aiWorkbenchContractEnabled: true,
 
       // ===== AI 分析自定义 Prompt 初始值 =====
       marketAnalysisPrompt: DEFAULT_MARKET_ANALYSIS_PROMPT,
@@ -860,6 +872,9 @@ export const useSettingsStore = create<SettingsState>()(
       // 分析策略操作
       setAutoAnalyzeUpTo: (autoAnalyzeUpTo) => set({ autoAnalyzeUpTo: Math.max(1, Math.min(autoAnalyzeUpTo || 50, 999)) }),
       setAutoAnalyzeCloud: (autoAnalyzeCloud) => set({ autoAnalyzeCloud }),
+      setAiContextEvolutionEnabled: (aiContextEvolutionEnabled) => set({ aiContextEvolutionEnabled }),
+      setAiMemoryRecallEnabled: (aiMemoryRecallEnabled) => set({ aiMemoryRecallEnabled }),
+      setAiWorkbenchContractEnabled: (aiWorkbenchContractEnabled) => set({ aiWorkbenchContractEnabled }),
 
       // 功能域-模型映射操作
       // V26.8: 只允许多模态域（封面设计/视频生成）——文本域已删除（跟随全局默认模型），

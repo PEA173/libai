@@ -239,7 +239,8 @@ class TokenTrackerService:
         beijing_date = cls.get_beijing_date()
 
         cursor = await db.execute(
-            "SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens, COALESCE(provider_name, '') FROM llm_token_logs WHERE date_utc=?",
+            "SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens, "
+            "COALESCE(provider_name, ''), COALESCE(updated_at, '') FROM llm_token_logs WHERE date_utc=?",
             (beijing_date,)
         )
         rows = await cursor.fetchall()
@@ -255,6 +256,8 @@ class TokenTrackerService:
             "input_cached": r[3],
             "input_uncached": r[4],
             "output_tokens": r[5],
+            # 最近一次真实调用时间（UTC ISO）：大盘据此把「新调用的模型」排在上方
+            "last_used_at": r[7] or "",
             "cache_hit_ratio": f"{(r[3] / max(1, r[3] + r[4]) * 100):.1f}%"
         } for r in rows]
 
@@ -269,7 +272,8 @@ class TokenTrackerService:
         """获取指定日期所有模型的用量汇总"""
         await cls._ensure_provider_column(db)
         cursor = await db.execute(
-            "SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens, COALESCE(provider_name, '') FROM llm_token_logs WHERE date_utc=?",
+            "SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens, "
+            "COALESCE(provider_name, ''), COALESCE(updated_at, '') FROM llm_token_logs WHERE date_utc=?",
             (target_date,)
         )
         rows = await cursor.fetchall()
@@ -285,6 +289,7 @@ class TokenTrackerService:
             "input_cached": r[3],
             "input_uncached": r[4],
             "output_tokens": r[5],
+            "last_used_at": r[7] or "",
             "cache_hit_ratio": f"{(r[3] / max(1, r[3] + r[4]) * 100):.1f}%"
         } for r in rows]
 
@@ -300,7 +305,8 @@ class TokenTrackerService:
         start_date = (beijing_now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
         if model_name:
             cursor = await db.execute(
-                """SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens, COALESCE(provider_name, '')
+                """SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens,
+                          COALESCE(provider_name, ''), COALESCE(updated_at, '')
                    FROM llm_token_logs
                    WHERE date_utc >= ? AND model_name = ?
                    ORDER BY date_utc ASC, model_name ASC""",
@@ -308,7 +314,8 @@ class TokenTrackerService:
             )
         else:
             cursor = await db.execute(
-                """SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens, COALESCE(provider_name, '')
+                """SELECT date_utc, model_name, request_count, input_cached, input_uncached, output_tokens,
+                          COALESCE(provider_name, ''), COALESCE(updated_at, '')
                    FROM llm_token_logs
                    WHERE date_utc >= ?
                    ORDER BY date_utc ASC, model_name ASC""",
@@ -326,6 +333,7 @@ class TokenTrackerService:
             "input_cached": r[3] or 0,
             "input_uncached": r[4] or 0,
             "output_tokens": r[5] or 0,
+            "last_used_at": r[7] or "",
             "cache_hit_ratio": f"{((r[3] or 0) / max(1, (r[3] or 0) + (r[4] or 0)) * 100):.1f}%"
         } for r in rows]
 

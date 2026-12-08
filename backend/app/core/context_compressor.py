@@ -19,6 +19,31 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# 显式引用保护：这些标记来自用户主动操作（#锚点 / 选中片段 / 附件 / 引用回复）。
+# 压缩时即使落在旧消息里也必须保留，不能被摘要掉（2026-12-08 认知 P1-8）。
+_EXPLICIT_CONTEXT_MARKERS = (
+    "【上下文引用 - ",
+    "【作者当前在编辑器选中的正文片段",
+    "【文本附件 - ",
+    "【引用 ",
+)
+
+
+def _is_explicit_context_message(msg: Any) -> bool:
+    if not isinstance(msg, dict) or msg.get("role") != "user":
+        return False
+    content = str(msg.get("content") or "")
+    return any(marker in content for marker in _EXPLICIT_CONTEXT_MARKERS)
+
+
+def _keep_with_explicit_refs(messages: List[Dict]) -> List[Dict]:
+    """最近 4 条 + 任何带显式引用标记的旧消息（按原顺序）。"""
+    keep = set(range(max(0, len(messages) - 4), len(messages)))
+    for idx, msg in enumerate(messages):
+        if _is_explicit_context_message(msg):
+            keep.add(idx)
+    return [messages[i] for i in sorted(keep)]
+
 
 @dataclass
 class CompressionStats:
@@ -328,9 +353,9 @@ class FourLayerCompressor:
                 feature_domain="writing",
             )
 
-            # 保留 system 消息 + 最近消息
+            # 保留 system 消息 + 最近消息（显式引用的旧消息必须保留，不能被摘要掉）
             system_msgs = [m for m in messages if m.get("role") == "system"]
-            recent_msgs = messages[-4:]
+            recent_msgs = _keep_with_explicit_refs(messages)
 
             summary_msg = {
                 "role": "system",
@@ -343,9 +368,9 @@ class FourLayerCompressor:
             return None
 
     def _aggressive_compress(self, messages: List[Dict]) -> List[Dict]:
-        """激进压缩: 只保留 system + 最后 4 条"""
+        """激进压缩: 只保留 system + 最后 4 条（显式引用的旧消息仍保留）"""
         system_msgs = [m for m in messages if m.get("role") == "system"]
-        recent_msgs = messages[-4:]
+        recent_msgs = _keep_with_explicit_refs(messages)
 
         removed = len(messages) - len(system_msgs) - len(recent_msgs)
         if removed <= 0:

@@ -13,6 +13,8 @@ export interface TokenLogResponse {
   input_cached: number;
   input_uncached: number;
   output_tokens: number;
+  /** 最近一次真实调用时间（UTC ISO）；用于「新调用的模型排上方」 */
+  last_used_at?: string;
   cache_hit_ratio: string;
 }
 

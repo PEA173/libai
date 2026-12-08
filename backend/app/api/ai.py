@@ -469,6 +469,38 @@ def _with_web_evidence(messages: list, block: str) -> list:
     return [*messages, {"role": "system", "content": block}]
 
 
+def _dedupe_system_blocks(messages: list) -> tuple[list, int]:
+    """同一条 system 消息里逐字重复的段落只留一份（跨通道去重的最小实现）。
+
+    多源注入（前端系统提示 / 工作台契约 / 联网证据 / 记忆）各自追加块，跨通道没有去重。
+    这里只处理**完全相同的文本**，不做语义合并，避免误删不同来源的相近表述。
+    """
+    total_removed = 0
+    out: list = []
+    for m in messages:
+        if isinstance(m, dict) and m.get("role") == "system":
+            content = str(m.get("content") or "")
+            if content:
+                parts = content.split("\n\n")
+                seen: set = set()
+                kept: list = []
+                removed_here = 0
+                for p in parts:
+                    key = p.strip()
+                    if not key:
+                        continue
+                    if key in seen:
+                        removed_here += 1
+                        continue
+                    seen.add(key)
+                    kept.append(p)
+                if removed_here:
+                    total_removed += removed_here
+                    m = {**m, "content": "\n\n".join(kept)}
+        out.append(m)
+    return out, total_removed
+
+
 async def _noop_repair(answer: str, contract=None, defect_type: str = "") -> str:
     """观察模式专用：明确表示「不改写」。
 
@@ -1475,11 +1507,13 @@ def _is_minimal_context_request(query: str) -> bool:
         return True
 
     # 1. 创意写作白名单：涉及小说创作、章节、角色、人设、剧情等，绝不走极简
+    # 注意：不能用单字「第」做判定（「第一次用…」会被误判成创作请求，导致过度注入）；
+    # 用「章 / 卷」这类小说语境明确的单字替代。
     creative_terms = [
         "分析我的小说", "结合当前榜单", "根据这本书", "比较当前作品", "分析我这本", "当前作品分析",
         "小说", "章节", "角色", "大纲", "伏笔", "世界观", "主角", "反派", "剧情", "人设",
         "设定", "正文", "段落", "创作", "润色", "续写", "改写", "因果", "前文", "后文",
-        "分卷", "第"
+        "分卷", "章", "卷"
     ]
     if any(t in lower for t in creative_terms):
         return False
@@ -1501,6 +1535,12 @@ def _is_minimal_context_request(query: str) -> bool:
         "agent reach", "agent-reach", "渠道体检", "渠道诊断", "渠道连通性"
     ]
     if any(t in lower for t in platform_terms):
+        return True
+    # 3.1 外部榜单查询：有明确搜索意图时走极简（应用内「结合当前榜单分析」已在创意白名单前置）
+    if re.search(
+        r'(?:搜一下|搜索一下|查一下|帮我搜|帮我查|扫一下|扫榜).{0,12}(?:番茄|起点|晋江|七猫|纵横|榜单|排行|排名)',
+        q,
+    ):
         return True
     if re.search(r'\bdoctor\b', lower) or q in ["doctor", "诊断一下", "健康检查", "渠道体检"]:
         return True
@@ -2713,11 +2753,16 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
     try:
         from app.core.workbench_contract import inject_workbench_contract
         _leader_mode = bool(request.get("leader_mode") or request.get("leaderMode"))
-        messages = inject_workbench_contract(
-            request.get("messages", []),
-            leader_mode=_leader_mode,
-            session_id=str(request.get("session_id") or request.get("sessionId") or ""),
-            scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
+        _include_contract = request.get("include_workbench_contract") is not False
+        messages = (
+            inject_workbench_contract(
+                request.get("messages", []),
+                leader_mode=_leader_mode,
+                session_id=str(request.get("session_id") or request.get("sessionId") or ""),
+                scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
+            )
+            if _include_contract
+            else list(request.get("messages") or [])
         )
         model = _resolve_model_alias(request.get("model", ""))
         provider = request.get("provider", "")
@@ -2943,8 +2988,9 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 "chapters": _normalized_chapters,
             })
 
-        if novel_id and not _is_platform_ns and not _is_minimal_ns:
-            await _enrich_kb(novel_id, "current")
+        # 正文口径（2026-12-08 认知 P0）：当前作品正文不自动进模型。
+        # 需要正文时由用户显式引用（#章节/选中文本），或由模型经工具按需读取；
+        # 这里不再按 novel_id 自动检索并注入正文片段。
 
         # 显式参考作品（前端「参考来源」选择器勾选的其他作品）— 最小上下文通道不注入
         if not _is_platform_ns and not _is_minimal_ns:
@@ -2953,34 +2999,8 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 if ref_id and ref_id != str(novel_id):
                     await _enrich_kb(ref_id, "explicit")
 
-        # 语言自动识别：提问中出现其他作品的标题 → 自动注入并标注来源（sources 可审计）— 最小上下文不注入
-        if not _is_platform_ns and not _is_minimal_ns:
-            try:
-                from app.core.database import get_standalone_db
-                src_db = await get_standalone_db()
-                try:
-                    async with src_db.execute("SELECT id, title FROM novels") as cur:
-                        all_novels = await cur.fetchall()
-                finally:
-                    await src_db.close()
-                for n in all_novels:
-                    n_title = (n["title"] or "").strip()
-                    if len(n_title) < 2:
-                        continue
-                    n_id = str(n["id"]).strip()
-                    if n_id == str(novel_id):
-                        continue
-                    # 严禁在全量感知环境/书架JSON中盲搜，必须是用户真实输入中明确带书名号引用《书名》或显式指示参考
-                    if "【用户指令】" in user_message:
-                        _clean_user_q = user_message.split("【用户指令】")[-1].strip()
-                    elif "根据上述上下文，请回答用户的指令：" in user_message:
-                        _clean_user_q = user_message.split("根据上述上下文，请回答用户的指令：")[-1].strip()
-                    else:
-                        _clean_user_q = user_message
-                    if (f"《{n_title}》" in _clean_user_q) or (f"参考{n_title}" in _clean_user_q) or (f"对比{n_title}" in _clean_user_q):
-                        await _enrich_kb(n_id, "detected")
-            except Exception as e:
-                logger.warning("[AI Chat] 参考作品自动识别跳过: %s", e)
+        # 正文口径：提问里提到别的书名也不自动检索正文（旧「自动识别注入」已移除）。
+        # 需要对照参考时，由用户在对话框里显式勾选参考作品或 @引用。
 
         # 联网搜索通道（DuckDuckGo 免费，标注网络来源链接）
         # V统一底座：未显式传 web_search 时，由 ToolDecision 层自动条件联网
@@ -3532,7 +3552,9 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
         # 位置与流式臂那一处**一一对应**：组 prompt 之前，把召回块作为本轮最后一条
         # system 指令挂上去，再整体摊平进内核。复用 _memory_recall_for_turn（流式那
         # 一路的同一份实现），这里不另写一套召回口径，否则两个入口迟早各说各话。
-        _mem_block, _mem_recall = await _memory_recall_for_turn(user_message)
+        _mem_block, _mem_recall = "", {"injected": 0, "lexical": 0, "explicit": 0, "ids": [], "chars": 0}
+        if request.get("include_memory") is not False:
+            _mem_block, _mem_recall = await _memory_recall_for_turn(user_message)
         if _mem_block:
             messages = _with_web_evidence(messages, _mem_block)
 
@@ -3561,6 +3583,10 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
         # P1-7：作者规则本轮开关 —— 两态，只有显式 False 才关（None/true 都开）。
         # 值域与流式入口的 _author_rules_flag 同一口径（authorRulesPayload 只在 off 带 false）。
         _author_rules_flag = request.get("author_rules") is not False
+        # 跨通道去重：多源注入的完全重复段落只留一份（优先级：系统提示 > 契约 > 证据 > 记忆）
+        messages, _deduped_blocks = _dedupe_system_blocks(messages)
+        if _deduped_blocks:
+            logger.info("[AI Chat] 跨通道上下文去重：移除 %d 个重复块", _deduped_blocks)
         _dsh_result = await dsh_bridge.run_assistant_task(
             _flatten_messages_for_dsh(messages),
             tier=tier_for_entry(_entry_key),
@@ -4427,11 +4453,16 @@ async def _ai_chat_stream_core(
 
     from app.core.workbench_contract import inject_workbench_contract
     _leader_mode = bool(request.get("leader_mode") or request.get("leaderMode"))
-    messages = inject_workbench_contract(
-        request.get("messages", []),
-        leader_mode=_leader_mode,
-        session_id=str(request.get("session_id") or request.get("sessionId") or ""),
-        scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
+    _include_contract = request.get("include_workbench_contract") is not False
+    messages = (
+        inject_workbench_contract(
+            request.get("messages", []),
+            leader_mode=_leader_mode,
+            session_id=str(request.get("session_id") or request.get("sessionId") or ""),
+            scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
+        )
+        if _include_contract
+        else list(request.get("messages") or [])
     )
     raw_requested_model = request.get("model", "")
     model = _resolve_model_alias(raw_requested_model)
@@ -4774,7 +4805,9 @@ async def _ai_chat_stream_core(
             # 旧流式尾部那一处（recall_episodic_block）在这一臂之后才执行，本臂在
             # done 处就 return，所以那条注入对全局助手恒等于不存在。这里与联网证据
             # 同一位置：把召回块作为本轮最后一条 system 指令挂上去，再整体摊平进内核。
-            _mem_block, _mem_recall = await _memory_recall_for_turn(user_message)
+            _mem_block, _mem_recall = "", {"injected": 0, "lexical": 0, "explicit": 0, "ids": [], "chars": 0}
+            if request.get("include_memory") is not False:
+                _mem_block, _mem_recall = await _memory_recall_for_turn(user_message)
             if _mem_block:
                 msgs = _with_web_evidence(msgs, _mem_block)
 
@@ -4817,6 +4850,10 @@ async def _ai_chat_stream_core(
             # 第 3 层：无会话种子（首次 / 会话丢失）才需要把整段历史压进 prompt。
             # 复用统一上下文压缩器（T-215），避免跨天长历史/超大工具结果把内核 prompt 撑爆；
             # 有会话时历史在内核 session log 里，这里不重复注入。
+            # 跨通道去重：多源注入的完全重复段落只留一份（优先级：系统提示 > 契约 > 证据 > 记忆）
+            msgs, _deduped_blocks = _dedupe_system_blocks(msgs)
+            if _deduped_blocks:
+                logger.info("[AI Stream] 跨通道上下文去重：移除 %d 个重复块", _deduped_blocks)
             _dsh_seed_msgs = msgs
             if not str(_dsh_sid or "").strip() and msgs:
                 try:
@@ -5291,6 +5328,86 @@ async def _ai_chat_stream_core(
                             )
                         else:
                             _mem_written = False
+                        # 认知 L4 骨架：如实上报本轮实际注入的上下文（只报告，不改行为）。
+                        # 前端用它在「本轮上下文」抽屉里展示来源与字数；后续批次再加逐项开关。
+                        try:
+                            _ctx_items = []
+                            # 只统计第一条 system（前端系统提示 + 契约），
+                            # 记忆/联网各自有独立清单项，避免重复计数
+                            _first_sys = next(
+                                (
+                                    str(_m.get("content") or "")
+                                    for _m in (msgs or [])
+                                    if isinstance(_m, dict) and _m.get("role") == "system"
+                                ),
+                                "",
+                            )
+                            _sys_chars = len(_first_sys)
+                            _sys_preview = ""
+                            for _m in (msgs or []):
+                                if isinstance(_m, dict) and _m.get("role") == "system":
+                                    _sys_preview = str(_m.get("content") or "")[:160]
+                                    break
+                            _sys_all = "".join(
+                                str(_m.get("content") or "")
+                                for _m in (msgs or [])
+                                if isinstance(_m, dict) and _m.get("role") == "system"
+                            )
+                            if _sys_chars:
+                                _ctx_items.append({
+                                    "id": "system", "label": "系统提示词",
+                                    "kind": "always", "chars": _sys_chars,
+                                    "preview": _sys_preview,
+                                })
+                            # 工作台契约（可关）：从系统消息里按标记切出实际注入的合同长度
+                            _contract_marker = "[LIZUI_WORKBENCH_CONTRACT]"
+                            if _contract_marker in _sys_all:
+                                _c_start = _sys_all.index(_contract_marker)
+                                _c_end = _sys_all.find("\n\n", _c_start)
+                                _c_chars = (
+                                    (_c_end - _c_start) if _c_end > _c_start
+                                    else (len(_sys_all) - _c_start)
+                                )
+                                _ctx_items.append({
+                                    "id": "workbench_contract", "label": "工作台契约",
+                                    "kind": "always", "chars": _c_chars,
+                                    "removable": True,
+                                    "preview": _sys_all[_c_start:_c_start + 160],
+                                })
+                            if _mem_block:
+                                _recall_detail = ""
+                                if isinstance(_mem_recall, dict):
+                                    _ids = [str(i) for i in (_mem_recall.get("ids") or [])[:5]]
+                                    _recall_detail = (
+                                        f"命中 {int(_mem_recall.get('injected') or 0)} 条"
+                                        f"（词面 {int(_mem_recall.get('lexical') or 0)} / "
+                                        f"显式 {int(_mem_recall.get('explicit') or 0)}）"
+                                        + (f"：{', '.join(_ids)}" if _ids else "")
+                                    )
+                                _ctx_items.append({
+                                    "id": "memory", "label": "跨会话记忆",
+                                    "kind": "auto", "chars": len(str(_mem_block)),
+                                    "removable": True,
+                                    "preview": str(_mem_block)[:160],
+                                    "detail": _recall_detail,
+                                })
+                            _web_srcs = (_evidence or {}).get("sources") if isinstance(_evidence, dict) else None
+                            if _web_srcs:
+                                _ctx_items.append({
+                                    "id": "web", "label": f"联网检索 {len(_web_srcs)} 条",
+                                    "kind": "auto",
+                                })
+                            if _author_rules_flag:
+                                _ctx_items.append({
+                                    "id": "author_rules", "label": "作者规则", "kind": "auto",
+                                })
+                            async for _evt in emit("context_manifest", {
+                                "engine": _engine_value,
+                                "items": _ctx_items,
+                            }):
+                                yield _evt
+                        except Exception as _manifest_err:  # noqa: BLE001
+                            logger.debug("[AI Stream] context_manifest 组装跳过: %s", _manifest_err)
                         async for _evt in emit("quality_gate", _dsh_quality):
                             yield _evt
                         async for _evt in emit("done", {
@@ -5652,37 +5769,14 @@ async def _ai_chat_stream_core(
                     yield evt
 
         # 并行执行所有 KB 检索（最小上下文通道或确定性快轨已命中时不重复检索）
+        # 正文口径（2026-12-08 认知 P0）：当前作品正文不自动检索注入；
+        # 仅保留用户显式勾选的参考作品。
         kb_tasks = []
-        if novel_id and not _is_platform and not _is_minimal and not _fast_track_handled:
-            kb_tasks.append(enrich_kb(novel_id, "current"))
         if not _is_platform and not _is_minimal and not _fast_track_handled:
             for ref_raw in (request.get("reference_novel_ids") or request.get("referenceNovelIds") or []):
                 ref_id = str(ref_raw).replace("bridge-", "").strip()
                 if ref_id and ref_id != str(novel_id):
                     kb_tasks.append(enrich_kb(ref_id, "explicit"))
-        # 语言自动识别参考作品（互联网平台/最小上下文/确定性快轨均跳过）
-        if not _is_platform and not _is_minimal and not _fast_track_handled:
-            try:
-                from app.core.database import get_standalone_db
-                src_db = await get_standalone_db()
-                try:
-                    async with src_db.execute("SELECT id, title FROM novels") as cur:
-                        all_novels = await cur.fetchall()
-                finally:
-                    await src_db.close()
-                for n in all_novels:
-                    n_title = (n["title"] or "").strip()
-                    if len(n_title) < 2:
-                        continue
-                    n_id = str(n["id"]).strip()
-                    if n_id == str(novel_id):
-                        continue
-                    # 严禁在全量感知环境/书架JSON中盲搜，必须是用户真实输入中明确带书名号引用《书名》或显式指示参考
-                    clean_query = pure_user_query.strip()
-                    if (f"《{n_title}》" in clean_query) or (f"参考{n_title}" in clean_query) or (f"对比{n_title}" in clean_query):
-                        kb_tasks.append(enrich_kb(n_id, "detected"))
-            except Exception as e:
-                logger.warning("[AI Chat Stream] 参考作品自动识别跳过: %s", e)
 
         # 依次执行 KB 任务并实时 yield 事件
         for task in kb_tasks:
@@ -6718,24 +6812,16 @@ async def _ai_chat_stream_core(
                 # 空结果兜底：注入可审计的空结果提示，避免 LLM 无上下文幻觉
                 kb_extra_context.append(f"【网络参考】搜索“{_web_q}”暂无相关结果（已尝试联网检索，请据此诚实告知用户）。")
 
-        # ===== P3: 推模式上下文——跨会话记忆 + 作品长记忆（旁路，失败静默跳过） =====
-        # 情节记忆：FTS 召回与提问相关的历史对话片段（服务此前完备但全后端零接线）；
-        # 作品长记忆：novel 绑定会话复用 /ai/write/stream 的 G-009 RAG 桥——
-        # 对话路径此前只有 hybrid_search 拉模式，正文级检索从未进入上下文。
-        # 只加 kb 块不拦路：与工具循环结果在第 4 节合并注入 system，绝不比现状差。
+        # ===== P3: 推模式上下文——仅跨会话对话记忆（旁路，失败静默跳过） =====
+        # 情节记忆：FTS 召回与提问相关的历史对话片段（服务此前完备但全后端零接线）。
+        # 正文口径（2026-12-08 认知 P0）：作品长记忆（正文 RAG）不再自动注入，
+        # 需要正文时由用户显式引用，或由模型经工具按需读取。
         if not _research_handled_stream:
             try:
-                from app.services.assistant_context import (
-                    recall_episodic_block, recall_novel_memory_block)
+                from app.services.assistant_context import recall_episodic_block
                 _mem_blk = await recall_episodic_block(_canonical_stream)
                 if _mem_blk:
                     kb_extra_context.append(_mem_blk)
-                if novel_id and not _is_tech_or_code_request(user_message):
-                    _rag_blk, _rag_srcs = await recall_novel_memory_block(
-                        novel_id, user_message, ensure_bridge=_ensure_reader_bridge)
-                    if _rag_blk:
-                        kb_extra_context.append(_rag_blk)
-                        kb_sources.extend(_rag_srcs)
             except Exception as _ctx_e:
                 logger.debug(f"[AI Stream] P3 上下文注入跳过: {_ctx_e}")
 

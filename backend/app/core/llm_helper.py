@@ -4166,7 +4166,11 @@ def _record_stream_token_usage(model: str, usage: Any, provider: str) -> None:
     导致"流式成功时 Token 大盘记 0"（2026-12-08 Muse 复核 P0）。
     记账放在这个唯一出口，所有流式调用方共享，不依赖各调用方自行上报。
     """
-    if not isinstance(usage, dict):
+    if not isinstance(usage, dict) or not usage:
+        logger.warning(
+            "[stream_openai_compatible] 上游未回传 usage，本次不记账（model=%s provider=%s）",
+            model, provider,
+        )
         return
     try:
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
@@ -4174,6 +4178,10 @@ def _record_stream_token_usage(model: str, usage: Any, provider: str) -> None:
     except (TypeError, ValueError):
         return
     if prompt_tokens <= 0 and completion_tokens <= 0:
+        logger.warning(
+            "[stream_openai_compatible] 上游 usage 全为 0，本次不记账（model=%s provider=%s）",
+            model, provider,
+        )
         return
     asyncio.create_task(
         _record_token_usage(
@@ -4184,6 +4192,37 @@ def _record_stream_token_usage(model: str, usage: Any, provider: str) -> None:
             provider_name=provider,
         )
     )
+
+
+@contextlib.asynccontextmanager
+async def _open_chat_stream(client, url: str, headers: dict, payload: dict):
+    """打开流式请求；仅当上游明确拒绝 stream_options 时去掉该字段重试一次。
+
+    为什么需要降级：include_usage 是 OpenAI 兼容协议的标准字段，但个别旧网关会
+    以 400/422 拒绝未知参数。降级只针对「错误体点名 stream_options/include_usage」，
+    其他 4xx/5xx 仍走原有错误帧路径（上游错误文本不被吞掉）。
+    """
+    resp_cm = client.stream("POST", url, headers=headers, json=payload)
+    resp = await resp_cm.__aenter__()
+    if resp.status_code in (400, 422):
+        try:
+            _err_body = (await resp.aread()).decode("utf-8", "ignore")
+        except Exception:
+            _err_body = ""
+        _lower = _err_body.lower()
+        await resp_cm.__aexit__(None, None, None)
+        if "stream_options" in _lower or "include_usage" in _lower:
+            _payload = {k: v for k, v in payload.items() if k != "stream_options"}
+            logger.info("[stream_openai_compatible] 上游不支持 stream_options，已降级重试")
+        else:
+            # 错误体已被读走：重发一次，保持原有「读取上游错误文本」的路径不变
+            _payload = payload
+        resp_cm = client.stream("POST", url, headers=headers, json=_payload)
+        resp = await resp_cm.__aenter__()
+    try:
+        yield resp
+    finally:
+        await resp_cm.__aexit__(None, None, None)
 
 
 async def stream_openai_compatible(
@@ -4212,6 +4251,11 @@ async def stream_openai_compatible(
         "top_p": top_p,
         "max_tokens": max_tokens,
         "stream": True,
+        # 流式 usage 的唯一来源：OpenAI 兼容协议要求显式 include_usage 才会在流末尾
+        # 回传真实 prompt/completion（不少代理/网关默认不下发）。
+        # 不请求时主审模型会在 Token 大盘整段记 0（多榜洞察终稿 2026-12-08 复现）。
+        # 上游明确拒绝该字段时由 _open_chat_stream 自动去掉并重试一次。
+        "stream_options": {"include_usage": True},
     }
     if frequency_penalty:
         payload["frequency_penalty"] = frequency_penalty
@@ -4280,7 +4324,7 @@ async def stream_openai_compatible(
         )
         client = get_http_client()
         _first_token_deadline = _time.monotonic() + _first_token_timeout_s()
-        async with client.stream("POST", url, headers=headers, json=payload) as resp:
+        async with _open_chat_stream(client, url, headers, payload) as resp:
             logger.info(
                 "[stream_openai_compatible] HTTP %d (%dms) model=%s",
                 resp.status_code, int((_time.monotonic() - _t_req) * 1000), model,

@@ -5,11 +5,12 @@
  * - 在 ChapterEditor 挂载期间向 useAIContextStore 注册当前作品/章节上下文；
  * - 向统一 AI 助手注入编辑器专属快捷指令芯片（续写、润色、逻辑检查、章末钩子）；
  * - 向统一 AI 助手每条回复注入一键写回动作（「追加到正文」「替换选区」）；
- * - 实时把当前选区与最新草稿尾段提供给统一 AI 助手的上下文装配器。
+ * - 只把用户**显式选中**的文本提供给统一 AI 助手；正文不会被自动送进模型输入。
  */
 import { useEffect, useRef } from 'react';
 import { message } from 'antd';
 import { useAIContextStore } from '@/stores/useAIContextStore';
+import { useSettingsStore } from '@/stores/useSettingsStore';
 import { creativeEvolutionApi } from '@/api/creative';
 
 export interface UseEditorAIAdapterParams {
@@ -36,14 +37,11 @@ export function useEditorAIAdapter({
   currentChapter,
   chapterNumber,
   chapterTitle,
-  chapterContent,
   editor,
   debouncedSetUnsaved,
 }: UseEditorAIAdapterParams) {
   const editorRef = useRef(editor);
   editorRef.current = editor;
-  const contentRef = useRef(chapterContent);
-  contentRef.current = chapterContent;
   const unsavedRef = useRef(debouncedSetUnsaved);
   unsavedRef.current = debouncedSetUnsaved;
   const evolutionBlockRef = useRef<string>('');
@@ -76,7 +74,10 @@ export function useEditorAIAdapter({
       const ed = editorRef.current;
       if (!ed?.state?.selection) return '';
       const { from, to } = ed.state.selection;
-      if (from === to) return '';
+      if (from === to) {
+        // 编辑器状态还没同步时以 DOM 选区兜底（快捷指令「引用最后一段」会在发送前设 DOM 选区）
+        return (window.getSelection()?.toString().trim() || '').slice(0, 2000);
+      }
       return ed.state.doc.textBetween(from, to, '\n').trim();
     };
 
@@ -140,22 +141,26 @@ export function useEditorAIAdapter({
         {
           id: 'editor-continue',
           label: '续写下一段',
-          prompt: `请紧接《${novelTitle}》${subLabel}${chapterTitle ? `（${chapterTitle}）` : ''}当前结尾，自然续写 500 字左右正文，保持文风一致、画面感强、无多余解释。`,
+          requiresSelection: true,
+          prompt: `请紧接我在左侧正文中选中的段落，自然续写 500 字左右正文（若我没有选中，请先提示我选中要衔接的段落），保持文风一致、画面感强、无多余解释。`,
         },
         {
           id: 'editor-polish',
           label: '润色去AI味',
-          prompt: '请润色我当前选中的段落（若未选中则润色本章末尾 3 段），消除翻译腔与机械句式，增强动作细节与对白张力，直接输出润色后的正文。',
+          requiresSelection: true,
+          prompt: '请润色我在左侧正文中选中的段落（若我没有选中，请先提示我选中要润色的段落），消除翻译腔与机械句式，增强动作细节与对白张力，直接输出润色后的正文。',
         },
         {
           id: 'editor-audit',
           label: '检查节奏与人设',
-          prompt: `请审读《${novelTitle}》${subLabel}当前正文，指出人物动机、节奏拖沓点或设定冲突，并给出具体修改建议。`,
+          requiresSelection: true,
+          prompt: `请审读我在左侧正文中选中的段落，指出人物动机、节奏拖沓点或设定冲突，并给出具体修改建议（若我没有选中，请先提示我选中要检查的段落）。`,
         },
         {
           id: 'editor-hook',
           label: '推演章末钩子',
-          prompt: `基于${subLabel}当前剧情进展，给出 3 个强悬念的章末钩子设计方案，方便我挑选推进下一章。`,
+          requiresSelection: true,
+          prompt: `请基于我在左侧正文中选中的剧情片段，给出 3 个强悬念的章末钩子设计方案（若我没有选中，请先提示我选中要参考的段落）。`,
         },
       ],
       messageActions: [
@@ -174,19 +179,33 @@ export function useEditorAIAdapter({
       ],
       buildExtraContext: () => {
         const selectedText = getSelectionText();
-        const ed = editorRef.current;
-        const liveText = typeof ed?.getText === 'function' ? ed.getText() : '';
-        const plainDraft = (liveText || contentRef.current || '').replace(/<[^>]+>/g, '').trim();
         const extraLines: string[] = [];
-        if (evolutionBlockRef.current) {
+        const extraItems: Array<{
+          id: string; label: string; kind: string; chars?: number; removable?: boolean; preview?: string;
+        }> = [];
+        // 四维创作经验默认注入，但必须可见、可关（设置里可关，也在「本轮上下文」里列出来）
+        const evolutionEnabled = useSettingsStore.getState().aiContextEvolutionEnabled !== false;
+        if (evolutionEnabled && evolutionBlockRef.current) {
           extraLines.push(evolutionBlockRef.current);
+          extraItems.push({
+            id: 'evolution',
+            label: '四维创作经验',
+            kind: 'auto',
+            chars: evolutionBlockRef.current.length,
+            removable: true,
+            preview: evolutionBlockRef.current.slice(0, 160),
+          });
         }
         if (selectedText) {
           extraLines.push(`【作者当前在编辑器选中的正文片段（优先针对此片段处理）】\n"""\n${selectedText.slice(0, 2000)}\n"""`);
-        }
-        if (plainDraft) {
-          const tail = plainDraft.length > 1500 ? plainDraft.slice(-1500) : plainDraft;
-          extraLines.push(`【编辑器最新实时草稿尾段（共 ${plainDraft.length} 字）】\n"""\n${tail}\n"""`);
+          extraItems.push({
+            id: 'selection',
+            label: '选中片段',
+            kind: 'explicit',
+            chars: selectedText.length,
+            removable: false,
+            preview: selectedText.slice(0, 160),
+          });
         }
         return {
           scope: 'editor',
@@ -194,6 +213,7 @@ export function useEditorAIAdapter({
           chapterId,
           selectedText,
           extraPromptBlock: extraLines.join('\n\n'),
+          extraItems,
         };
       },
     });

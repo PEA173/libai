@@ -265,12 +265,20 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
   const filteredHistoryDetails = useMemo(() => historyDetails.filter(d => hasUsage(d as any)), [historyDetails, hasUsage]);
 
   // 未点击单日：展示近7天全部「日期×模型」明细（已过滤无用量）；点击单日：仅该日期模型明细
-  // 排序：日期最新在顶（用户要求）；同日期内按总 token 降序（用量大的模型在前）
+  // 排序：日期最新在顶（用户要求）；同一天内「新调用的模型」排上方（按最近调用时间倒序），
+  // 没有时间戳的历史行再按总 token 降序。
   const tableData = useMemo(() => {
     const rows = selectedDate ? filteredDateDetail : filteredHistoryDetails;
     return [...rows].sort((a: any, b: any) => {
-      if (!selectedDate) {
-        if (a.date_utc !== b.date_utc) return a.date_utc < b.date_utc ? 1 : -1;
+      if (!selectedDate && a.date_utc !== b.date_utc) {
+        return a.date_utc < b.date_utc ? 1 : -1;
+      }
+      const la = String(a.last_used_at || '');
+      const lb = String(b.last_used_at || '');
+      if (la !== lb) {
+        if (!la) return 1;
+        if (!lb) return -1;
+        return la < lb ? 1 : -1;
       }
       const ta = (a.input_cached || 0) + (a.input_uncached || 0) + (a.output_tokens || 0);
       const tb = (b.input_cached || 0) + (b.input_uncached || 0) + (b.output_tokens || 0);

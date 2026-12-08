@@ -17,6 +17,11 @@ describe('Context Scope Gate - frontend minimal', () => {
     expect(isMinimalContextRequest('根据这本书帮我续写')).toBe(false);
     expect(isMinimalContextRequest('比较当前作品的人设')).toBe(false);
   });
+  it('外部榜单查询应极简（单字「第」不再误伤）', () => {
+    expect(isMinimalContextRequest('搜一下番茄榜单')).toBe(true);
+    expect(isMinimalContextRequest('帮我扫一下起点排行')).toBe(true);
+    expect(isMinimalContextRequest('查一下第 3 名的番茄排行')).toBe(true);
+  });
   it('润色等创作操作不应极简', () => {
     expect(isMinimalContextRequest('帮我润色这一段')).toBe(false);
   });

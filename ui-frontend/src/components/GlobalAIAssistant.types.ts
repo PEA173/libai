@@ -1295,6 +1295,11 @@ export function assistantMethodCardCount(): number {
   return _assistantMethodIds.length;
 }
 
+/** 本轮方法卡块原文（供「本轮上下文」清单显示；空串 = 本轮没有方法卡） */
+export function assistantMethodBlockText(): string {
+  return _assistantMethodBlock.trim();
+}
+
 export function buildAssistantSystemPrompt(): string {
   return `${GROUNDED_SYSTEM_PROMPT}${_assistantMethodBlock}`;
 }
@@ -1306,11 +1311,13 @@ export function isMinimalContextRequest(query: string): boolean {
   const lower = q.toLowerCase();
 
   // 1. 创意写作白名单：涉及小说创作、章节、角色、人设、剧情等，绝不走极简
+  // 注意：不能用单字「第」做判定（「第一次用…」会被误判成创作请求，导致过度注入）；
+  // 用「章 / 卷」这类小说语境明确的单字替代。
   const creativeTerms = [
     "分析我的小说", "结合当前榜单", "根据这本书", "比较当前作品", "分析我这本", "当前作品分析",
     "小说", "章节", "角色", "大纲", "伏笔", "世界观", "主角", "反派", "剧情", "人设",
     "设定", "正文", "段落", "创作", "润色", "续写", "改写", "因果", "前文", "后文",
-    "分卷", "第"
+    "分卷", "章", "卷"
   ];
   if (creativeTerms.some(t => lower.includes(t.toLowerCase()))) return false;
 
@@ -1328,6 +1335,8 @@ export function isMinimalContextRequest(query: string): boolean {
     "agent reach", "agent-reach", "渠道体检", "渠道诊断", "渠道连通性"
   ];
   if (platformTerms.some(t => lower.includes(t))) return true;
+  // 3.1 外部榜单查询：有明确搜索意图时走极简（应用内「结合当前榜单分析」已在创意白名单前置）
+  if (/(?:搜一下|搜索一下|查一下|帮我搜|帮我查|扫一下|扫榜).{0,12}(?:番茄|起点|晋江|七猫|纵横|榜单|排行|排名)/.test(q)) return true;
   if (/\bdoctor\b/.test(lower) || ["doctor", "诊断一下", "健康检查", "渠道体检"].includes(q)) return true;
   if (/\bexa\b/.test(lower)) return true;
   if ((q.includes("雪球") || lower.includes("xueqiu")) && (
@@ -1495,21 +1504,11 @@ export function generateSimpleTitle(messages: Message[]): string {
  */
 export { getPageTitle } from '@/layouts/pageTitle';
 
-// Get content from the TipTap editor if user is on the editor page
-export function getEditorContent(): string {
-  try {
-    const editorEl = document.querySelector('.tiptap [contenteditable]') as HTMLElement | null;
-    if (editorEl) return editorEl.innerText?.slice(0, 3000) || '';
-  } catch (e) {
-    console.warn('[AIAssistant] read editor text failed:', e);
-  }
-  return '';
-}
-
-// Get selected text, fallback to editor content
+// Get selected text only — never fall back to the whole editor content.
+// 正文自动进模型会让编辑器里的文字（包括误写入的模型自述/拒绝文案）反过来影响
+// 下一次回答（2026-12-08 认知 P0）。需要正文时必须由用户在页面上显式选中。
 export function getSelectedOrEditorContent(): string {
   const selection = window.getSelection();
   const text = selection?.toString().trim();
-  if (text && text.length > 0) return text.slice(0, 3000);
-  return getEditorContent();
+  return text ? text.slice(0, 3000) : '';
 }
