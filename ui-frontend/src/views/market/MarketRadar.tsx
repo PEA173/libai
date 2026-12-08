@@ -353,11 +353,16 @@ export default function MarketRadar() {
 
   // 打开独立「AI 解读」工作区标签页（带入当前平台/榜单/分类上下文）
   const openInsightTab = () => {
+    const isShortChannel =
+      selectedPlatform === 'fanqie'
+      && (currentChannelData?.rankType === '短故事' || currentChannelData?.gender === 'short');
     const rankType =
       selectedPlatform === 'fanqie'
-        ? (currentChannelData?.rankType === 'new' ? '新书榜' : '阅读榜')
+        ? (isShortChannel ? '短故事' : (currentChannelData?.rankType === 'new' ? '新书榜' : '阅读榜'))
         : (currentChannelData?.rankType || currentChannelData?.name || '月票榜');
-    const gender = String((currentChannelData as any)?.key || currentChannelData?.gender || 'male');
+    const gender = isShortChannel
+      ? 'short'
+      : String((currentChannelData as any)?.key || currentChannelData?.gender || 'male');
     const category = selectedSubCategory === '全部分类' ? '' : selectedSubCategory;
     const qs = new URLSearchParams({
       platform: selectedPlatform || 'fanqie',
@@ -414,7 +419,8 @@ export default function MarketRadar() {
       }
       // 直接打开独立阅读标签页，不再先弹下载弹窗再点阅读
       setSelectedBook(null);
-      openBookReadTab(navigate, { bookId: cleanId, title: bookName });
+      const isShortChannel = useRankingStore.getState().selectedChannel.includes('-short');
+      openBookReadTab(navigate, { bookId: cleanId, title: bookName, preferWebPage: isShortChannel });
     },
     [message, navigate]
   );
@@ -599,7 +605,9 @@ export default function MarketRadar() {
     setBookAnalysis(null);
     try {
       const bookId = (book as any).bookId || book.id || '';
-      const gender = (currentChannelData as any)?.key || currentChannelData?.gender || 'male';
+      const gender = currentChannelData?.gender === 'short'
+        ? 'short'
+        : ((currentChannelData as any)?.key || currentChannelData?.gender || 'male');
       try { useDownloadStore.getState().registerTask(bookId, (book as any).title || book.name || ''); } catch { /* 忽略 */ }
       // V26.8: 使用弹窗内选择的拆书范围档位（选定后下载也仅下选定章节数）
       const depth = findDeconstructDepth(depthMode);
@@ -1770,8 +1778,9 @@ export default function MarketRadar() {
         <Space size={4} wrap>
           {currentChannels.map(ch => {
             const rankTypeMap: Record<string, string> = { read: '阅读榜', new: '新书榜' };
+            const statRankType = ch.rankType === '短故事' ? '短故事' : rankTypeMap[ch.rankType];
             const chStat = readerStats.channels.find(
-              c => c.gender === ch.gender && c.rank_type === rankTypeMap[ch.rankType]
+              c => c.gender === ch.gender && c.rank_type === statRankType
             );
             return (
               <Button
@@ -1869,10 +1878,14 @@ export default function MarketRadar() {
         platform={selectedPlatform}
         rankType={
           selectedPlatform === 'fanqie'
-            ? (currentChannelData?.rankType === 'new' ? '新书榜' : '阅读榜')
+            ? ((currentChannelData?.rankType === '短故事' || currentChannelData?.gender === 'short')
+                ? '短故事'
+                : (currentChannelData?.rankType === 'new' ? '新书榜' : '阅读榜'))
             : (currentChannelData?.rankType || currentChannelData?.name || '月票榜')
         }
-        gender={(currentChannelData as any)?.key || currentChannelData?.gender || 'male'}
+        gender={currentChannelData?.gender === 'short'
+          ? 'short'
+          : String((currentChannelData as any)?.key || currentChannelData?.gender || 'male')}
         category={selectedSubCategory === '全部分类' ? '' : selectedSubCategory}
         dataAsOf={dataAsOf || undefined}
         modelId={currentModelId || undefined}

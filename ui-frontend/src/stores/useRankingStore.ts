@@ -206,6 +206,77 @@ export interface TrendReportItem {
 }
 
 // ===== 番茄小说分类（从真实数据提取） =====
+// 短故事频道：App 端 new_category/book_list（gender=1）实测可用的真实标签。
+// 只收录当前上游确有 genre=8 短故事的分类，避免出现点进去永远空白的假标签。
+const fanqieShortStorySubCategories = [
+  { name: '婚姻家庭' },
+  { name: '女生生活' },
+  { name: '男生生活' },
+  { name: '青春虐恋' },
+  { name: '虐心婚恋' },
+  { name: '男生情感' },
+  { name: '悬疑惊悚' },
+  { name: '养崽文' },
+  { name: '追夫火葬场' },
+  { name: '打脸逆袭' },
+  { name: '沙雕搞笑' },
+  { name: '爽文' },
+  { name: '现代' },
+  { name: '大女主' },
+  { name: '家庭' },
+  { name: '虐文' },
+  { name: '救赎' },
+  { name: '古代' },
+  { name: '现实情感' },
+  { name: '甜宠' },
+  { name: '白月光' },
+  { name: '追妻火葬场' },
+  { name: '霸总' },
+  { name: '玄幻仙侠' },
+  { name: '现代言情' },
+  { name: '职场' },
+  { name: '励志' },
+  { name: '先虐后甜' },
+  { name: '婚恋' },
+  { name: '现言甜宠' },
+  { name: '校园' },
+  { name: '豪门世家' },
+  { name: '逆袭' },
+  { name: '古代言情' },
+  { name: '脑洞' },
+  { name: '金手指' },
+  { name: '暗恋' },
+  { name: '女配' },
+  { name: '复仇' },
+  { name: '婆媳' },
+  { name: '纯爱' },
+  { name: '民间奇闻' },
+  { name: '豪门总裁' },
+  { name: '宫斗宅斗' },
+  { name: '其他' },
+  { name: '青梅竹马' },
+  { name: '年代' },
+  { name: '先婚后爱' },
+  { name: '替身' },
+  { name: '破镜重圆' },
+  { name: '古风世情' },
+  { name: '真假千金' },
+  { name: '追妻' },
+  { name: '病娇' },
+  { name: '萌宝' },
+  { name: '科幻' },
+  { name: '女性成长' },
+  { name: '医生' },
+  { name: '犯罪' },
+  { name: '万人迷' },
+  { name: '女频衍生' },
+  { name: '姐弟恋' },
+  { name: '团宠' },
+  { name: '玄学' },
+  { name: '奇妙物语' },
+  { name: '豪门' },
+];
+
 const fanqieChannels: PlatformChannel[] = [
   {
     id: 'fanqie-female-read',
@@ -312,6 +383,13 @@ const fanqieChannels: PlatformChannel[] = [
       { name: '动漫衍生' },
       { name: '男频衍生' },
     ],
+  },
+  {
+    id: 'fanqie-short-story',
+    name: '短故事',
+    gender: 'short',
+    rankType: '短故事',
+    subCategories: fanqieShortStorySubCategories,
   },
 ];
 
@@ -707,15 +785,18 @@ export const useRankingStore = create<RankingState>()(
             try {
               const platObj = state.platforms.find((p) => p.id === platformId);
               const chanObj = platObj?.channels?.find((c) => c.id === channelId) || platObj?.channels?.[0];
+              const isFanqieShort =
+                platformId === 'fanqie'
+                && (channelId.includes('-short') || chanObj?.rankType === '短故事' || chanObj?.gender === 'short');
               const rankType =
                 platformId === 'fanqie'
-                  ? (channelId.includes('-new') ? '新书榜' : '阅读榜')
+                  ? (isFanqieShort ? '短故事' : (channelId.includes('-new') ? '新书榜' : '阅读榜'))
                   : (chanObj?.rankType || chanObj?.name || '月票榜');
               const gender =
                 platformId === 'hongguo'
                   ? 'all'
                   : platformId === 'fanqie'
-                    ? (channelId.includes('-female-') ? 'female' : 'male')
+                    ? (isFanqieShort ? 'short' : (channelId.includes('-female-') ? 'female' : 'male'))
                     : (chanObj?.gender || (platformId === 'jjwxc' || platformId === 'zhihu_yanyan' ? 'female' : 'male'));
               const catParam = subCategory === '全部分类' ? '' : subCategory;
 

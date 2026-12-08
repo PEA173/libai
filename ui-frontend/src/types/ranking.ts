@@ -49,7 +49,8 @@ export interface PlatformData {
 export interface PlatformChannel {
   id: string;
   name: string;
-  gender: 'male' | 'female' | 'all';
+  /** short = 番茄短故事频道（App gender=1 口径），与长篇 male/female 并列 */
+  gender: 'male' | 'female' | 'all' | 'short';
   rankType: 'read' | 'new' | string;
   subCategories: SubCategory[];
 }

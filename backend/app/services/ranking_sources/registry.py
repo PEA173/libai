@@ -26,6 +26,7 @@ PLATFORM_SOURCES: List[Dict[str, Any]] = [
             {"list_key": "阅读榜|female", "name": "女频阅读榜", "rank_type": "阅读榜", "gender": "female"},
             {"list_key": "新书榜|male", "name": "男频新书榜", "rank_type": "新书榜", "gender": "male"},
             {"list_key": "新书榜|female", "name": "女频新书榜", "rank_type": "新书榜", "gender": "female"},
+            {"list_key": "短故事|short", "name": "短故事", "rank_type": "短故事", "gender": "short"},
         ],
     },
     {

@@ -315,6 +315,26 @@ async def sync_source_list(
 ) -> Dict[str, Any]:
     """同步单个平台的单个榜单（通过 asyncio.to_thread 在后台线程执行，不阻塞主事件循环）。"""
     import asyncio
+
+    # 番茄短故事：真实上游在 App 协议侧（fanqie_short_story），不走外部适配器线程
+    if normalize_platform_id(platform) == "fanqie" and (
+        str(list_key) in ("短故事|short", "短故事") or str(gender) == "short"
+    ):
+        from app.services.fanqie_short_story import sync_short_story_channel
+
+        res = await sync_short_story_channel("婚姻家庭", limit=100)
+        return {
+            "success": bool(res.get("success")),
+            "platform": "fanqie",
+            "list_key": "短故事|short",
+            "board_name": "短故事",
+            "channel": "short",
+            "inserted": int(res.get("total") or 0),
+            "books": [],
+            "snapshot_date": datetime.now().strftime("%Y-%m-%d"),
+            "ok_streak": 0,
+        }
+
     return await asyncio.to_thread(_sync_source_list_blocking, platform, list_key, gender)
 
 

@@ -6,6 +6,8 @@ export interface OpenBookReadOptions {
   bookId: string;
   title?: string;
   chapter?: number;
+  /** 番茄短故事没有网页阅读器章节通道，直接打开官方作品页（含“开始阅读”入口） */
+  preferWebPage?: boolean;
 }
 
 /**
@@ -108,6 +110,17 @@ export function openBookReadTab(
             ? `https://www.zhihu.com/search?type=km_general&q=${q}`
             : 'https://story.zhihu.com/';
     return openPlatformInBrowserTab(navigate, `browser-${safeTabSuffix}`, targetUrl, `盐言 · ${title}`, returnTo);
+  }
+
+  // 番茄短故事 → 官方作品页（网页端 /reader/<bookId> 对短故事没有目录，作品页可直达阅读）
+  if (options.preferWebPage && /^\d{10,}$/.test(cleanId)) {
+    return openPlatformInBrowserTab(
+      navigate,
+      `browser-${safeTabSuffix}`,
+      `https://fanqienovel.com/page/${cleanId}`,
+      `番茄 · ${title}`,
+      returnTo,
+    );
   }
 
   // 番茄小说 & 七猫小说 → 走应用内阅读标签页（/read/:bookId）

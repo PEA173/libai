@@ -39,10 +39,10 @@ def _resolve_cache_dir() -> Path:
 def _llm_timeout() -> float:
     import os
     try:
-        v = float(os.getenv("CREATION_TREND_LLM_TIMEOUT", "90") or "90")
+        v = float(os.getenv("CREATION_TREND_LLM_TIMEOUT", "180") or "180")
     except (TypeError, ValueError):
-        v = 90.0
-    return max(15.0, min(v, 180.0))
+        v = 180.0
+    return max(15.0, min(v, 300.0))
 
 
 def _llm_model() -> tuple[str, str]:
@@ -606,17 +606,20 @@ UNAVAILABLE_REASONS = (
 AI_UNAVAILABLE_REASONS = ("ai_not_configured", "ai_timeout", "ai_error")
 
 
-def _ai_channel_ready(model: str, provider: str) -> Optional[bool]:
+def _ai_channel_ready(model: str, provider: str, feature_domain: Optional[str] = "market_radar") -> Optional[bool]:
     """这台机器有没有可用的 AI 凭据——只回答有无，读不到就返回 None（不猜）。
 
     问的是 call_llm 自己用的那条解析路径（白名单 + 凭据），所以答案与真正
     调用时一致；换成"看环境变量"会漏掉模型配置里存的 key。
+
+    feature_domain=None 时不做功能域映射，确保用户显式选择的模型不会被
+    featureModelMapping 静默顶替。
     """
     try:
         from app.core.llm_helper import validate_and_resolve_model
 
         r_provider, _r_model, api_key, base_url, _cid = validate_and_resolve_model(
-            model_id=model, provider=provider, feature_domain="market_radar",
+            model_id=model, provider=provider, feature_domain=feature_domain,
         )
     except ValueError as exc:
         # 白名单里一个可用模型都没有：这就是"没配置 AI"，不是未知
@@ -797,19 +800,24 @@ async def generate_creation_trend(
     # 三种都仍然给本地兜底内容（source=heuristic），但原因必须能分开读。
     source = "llm"
     ai_unavailable_reason: Optional[str] = None
+    eff_model = model or ""
+    eff_provider = provider or None
     try:
         from app.core.llm_helper import call_llm
         cfg_model, cfg_provider = _llm_model()
         eff_model = model or cfg_model
         # 当调用方显式传了 model 但未传 provider 时，交由 call_llm 按 model 自动解析对应 provider，避免错配
         eff_provider = provider if provider else (None if model else cfg_provider)
-        if _ai_channel_ready(eff_model, eff_provider or cfg_provider) is False:
+        # 用户显式选了模型时，禁止功能域映射把它顶替成别的模型（Token 大盘也按真实模型记账）
+        domain = None if model else "market_radar"
+        if _ai_channel_ready(eff_model, eff_provider or cfg_provider, feature_domain=domain) is False:
             logger.info("[CreationTrend] AI 通道未配置，直接用本地兜底")
             ai_unavailable_reason = "ai_not_configured"
             data = _normalize({}, books, source="heuristic", category=category)
         else:
             # 静默走当前榜单 AI 解读并直接生成今日创作风向标（不写入 trend_reports 分析记录表）
-            eff_timeout = max(float(_llm_timeout()), 120.0)
+            # 与 llm_helper 的 300s 读超时对齐；原来 120s 上限会让慢模型在后台被提前判死
+            eff_timeout = max(float(_llm_timeout()), 240.0)
             raw = await asyncio.wait_for(
                 call_llm(
                     messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -818,7 +826,7 @@ async def generate_creation_trend(
                     temperature=0.55,
                     max_tokens=8192,
                     novel_id="system_market_radar",
-                    feature_domain="market_radar",
+                    feature_domain=domain,
                     skip_auto_injection=True,
                     use_cache=False,
                 ),
@@ -844,11 +852,11 @@ async def generate_creation_trend(
                         temperature=0.2,
                         max_tokens=6000,
                         novel_id="system_market_radar",
-                        feature_domain="market_radar",
+                        feature_domain=domain,
                         skip_auto_injection=True,
                         use_cache=False,
                     ),
-                    timeout=eff_timeout,
+                    timeout=min(eff_timeout, 120.0),
                 )
                 obj = _extract_json(str(reformat_raw or ""))
             if obj:
@@ -858,11 +866,17 @@ async def generate_creation_trend(
                 ai_unavailable_reason = "ai_error"
                 data = _normalize({}, books, source="heuristic", category=category)
     except asyncio.TimeoutError:
-        logger.warning("[CreationTrend] LLM 超时（%ss），回退启发式", max(float(_llm_timeout()), 120.0))
+        logger.warning(
+            "[CreationTrend] LLM 超时（model=%s provider=%s timeout=%.0fs），回退启发式",
+            eff_model, eff_provider, max(float(_llm_timeout()), 240.0),
+        )
         ai_unavailable_reason = "ai_timeout"
         data = _normalize({}, books, source="heuristic", category=category)
     except Exception as exc:
-        logger.warning("[CreationTrend] LLM 失败，回退启发式: %s", exc)
+        logger.warning(
+            "[CreationTrend] LLM 失败（model=%s provider=%s，%s: %s），回退启发式",
+            eff_model, eff_provider, type(exc).__name__, exc,
+        )
         ai_unavailable_reason = "ai_error"
         data = _normalize({}, books, source="heuristic", category=category)
 

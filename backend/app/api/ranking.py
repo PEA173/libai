@@ -262,7 +262,7 @@ class SyncResponse(BaseModel):
 # 是源码里写死的书单，已整块下线——平台清单里不再出现它们，/rankings/{platform}
 # 也走不进那条通道（404 而不是编一份书单）。
 PLATFORMS = {
-    "fanqie": {"name": "番茄小说", "rankTypes": ["阅读榜", "新书榜", "完本榜"]},
+    "fanqie": {"name": "番茄小说", "rankTypes": ["阅读榜", "新书榜", "完本榜", "短故事"]},
     "qidian": {"name": "起点中文网", "rankTypes": ["月票榜", "畅销榜", "阅读指数榜", "推荐榜", "书友榜", "新书榜", "签约新作榜", "新人榜"]},
     "faloo": {"name": "飞卢小说", "rankTypes": ["月票榜", "新书PK榜", "点击榜", "打赏榜", "鲜花榜", "收藏榜", "催更榜", "完本榜"]},
     "feilu": {"name": "飞卢小说", "rankTypes": ["月票榜", "新书PK榜", "点击榜", "打赏榜", "鲜花榜", "收藏榜", "催更榜", "完本榜"]},
@@ -1297,13 +1297,30 @@ async def get_fanqie_reader_stats():
 
 @router.get("/fanqie/categories", response_model=FanqieCategoriesResponse)
 async def get_fanqie_categories(
-    gender: str = Query("male", description="性别频道: male=男频, female=女频"),
+    gender: str = Query("male", description="性别频道: male=男频, female=女频, short=短故事"),
 ):
     """
     获取番茄小说分类列表
 
-    - gender: male=男频, female=女频
+    - gender: male=男频, female=女频, short=短故事
     """
+    if gender == "short":
+        from app.services.fanqie_short_story import SHORT_STORY_CATEGORY_IDS
+
+        # 别名去重：同一 catId 只保留第一个规范名，避免前端出现重复标签
+        seen_ids: set[int] = set()
+        categories = []
+        for name, cat_id in SHORT_STORY_CATEGORY_IDS.items():
+            if cat_id in seen_ids:
+                continue
+            seen_ids.add(cat_id)
+            categories.append(CategoryInfo(name=name, catId=cat_id))
+        return FanqieCategoriesResponse(
+            gender=gender,
+            categories=categories,
+            total=len(categories),
+        )
+
     categories = FanqieCrawler.get_categories(gender)
     return FanqieCategoriesResponse(
         gender=gender,
@@ -1328,6 +1345,16 @@ async def sync_fanqie_ranking(
     import logging
     logger = logging.getLogger(__name__)
     try:
+        if rank_type == "短故事" or gender == "short":
+            from app.services.fanqie_short_story import sync_short_story_channel
+
+            res = await sync_short_story_channel(category, limit=100)
+            return SyncResponse(
+                success=bool(res.get("success")),
+                message=str(res.get("message") or ""),
+                total=int(res.get("total") or 0),
+            )
+
         books_data = await crawler_manager.get_ranking(
             "fanqie", rank_type, gender=gender, category=category
         )
@@ -1483,10 +1510,86 @@ async def _import_fallback_to_db(rank_type: str, gender: str, category: str) -> 
         return 0
 
 
+async def _get_fanqie_short_story_ranking(
+    category: Optional[str], limit: int, offset: int
+) -> RankingResponse:
+    """番茄 App 短故事频道（真实上游 new_category/book_list，gender=1、genre=8）。"""
+    from app.services.fanqie_short_story import (
+        DEFAULT_SHORT_STORY_CATEGORY,
+        SHORT_STORY_CATEGORY_IDS,
+        SHORT_STORY_GENDER,
+        SHORT_STORY_RANK_TYPE,
+        sync_short_story_channel,
+    )
+
+    cat = str(category or "").strip()
+    if cat in ("", "全部分类", "全部"):
+        cat = DEFAULT_SHORT_STORY_CATEGORY
+    if cat not in SHORT_STORY_CATEGORY_IDS:
+        return RankingResponse(
+            platform="fanqie",
+            rankType=SHORT_STORY_RANK_TYPE,
+            books=[],
+            total=0,
+            errorHint="该短故事分类暂时没有数据，请切换其他分类",
+            **_freshness(None, source="empty"),
+        )
+
+    # 首访（offset=0）实时拉上游；分页只读库，避免每次翻页都打上游
+    if offset == 0:
+        try:
+            await sync_short_story_channel(cat, limit=100)
+        except Exception as exc:
+            logger.warning(f"[短故事] 实时同步失败: {exc}")
+
+    try:
+        books = await RankingService.get_books(
+            platform="fanqie",
+            rank_type=SHORT_STORY_RANK_TYPE,
+            gender=SHORT_STORY_GENDER,
+            category=cat,
+            limit=limit,
+            offset=offset,
+        )
+    except Exception as exc:
+        logger.warning(f"[短故事] 查询失败: {exc}")
+        books = []
+
+    if books:
+        book_responses = _safe_convert_books(books)
+        fresh_flag, fresh_as_of = _freshness_of(books)
+        # 分页需要真实总数：若只回传本页长度，前端「加载更多」永远判定没有下一页
+        try:
+            total_count = await RankingService.get_books_global_count(
+                "fanqie", SHORT_STORY_RANK_TYPE, SHORT_STORY_GENDER, cat
+            )
+        except Exception as exc:
+            logger.warning(f"[短故事] 统计分类总数失败: {exc}")
+            total_count = 0
+        return RankingResponse(
+            platform="fanqie",
+            rankType=SHORT_STORY_RANK_TYPE,
+            books=book_responses,
+            total=total_count or len(book_responses),
+            isFresh=fresh_flag,
+            dataAsOf=fresh_as_of,
+            **build_freshness(fresh_as_of, source="fanqie_app_short"),
+        )
+
+    return RankingResponse(
+        platform="fanqie",
+        rankType=SHORT_STORY_RANK_TYPE,
+        books=[],
+        total=0,
+        errorHint="短故事频道暂时没有数据，请稍后再试",
+        **_freshness(None, source="empty"),
+    )
+
+
 @router.get("/fanqie", response_model=RankingResponse)
 async def get_fanqie_ranking(
-    rank_type: str = Query("阅读榜", description="榜单类型: 阅读榜, 新书榜"),
-    gender: str = Query("male", description="性别频道: male=男频, female=女频"),
+    rank_type: str = Query("阅读榜", description="榜单类型: 阅读榜, 新书榜, 短故事"),
+    gender: str = Query("male", description="性别频道: male=男频, female=女频, short=短故事"),
     category: Optional[str] = Query(None, description="分类名称，为空时返回跨分类全局混合排行"),
     limit: int = Query(30, ge=1, le=600, description="每页数量"),
     offset: int = Query(0, ge=0, description="偏移量"),
@@ -1498,6 +1601,9 @@ async def get_fanqie_ranking(
     category 为空时 → 跨分类全局混合排行（按热度 DESC 排序）
     category 有值时 → 按分类精确查询
 
+    短故事频道（rank_type=短故事 / gender=short）走 App 端
+    new_category/book_list 真实接口，category 为空时默认「婚姻家庭」。
+
     实时管线：
     1. SQLite 新鲜数据 (< 24h) → 毫秒级返回
     2. 库为空或已过期 → 实时抓取平台最新榜单并入库返回
@@ -1505,6 +1611,9 @@ async def get_fanqie_ranking(
     """
     import logging
     logger = logging.getLogger(__name__)
+
+    if rank_type == "短故事" or gender == "short":
+        return await _get_fanqie_short_story_ranking(category, limit, offset)
 
     # ===== 参数规范化 =====
     if rank_type not in ("阅读榜", "新书榜", "完本榜"):
@@ -1877,13 +1986,19 @@ def _normalize_snapshot_category(category: Optional[str]) -> str:
 
 
 def _normalize_snapshot_gender(platform: str, gender: Optional[str]) -> str:
-    """与 sync_service 落表口径对齐：晋江固定 female，未知频道按平台默认值回落。"""
+    """与 sync_service 落表口径对齐：晋江固定 female，短故事映射 mixed，未知频道按平台默认值回落。"""
     from app.services.ranking_sources.registry import normalize_platform_id
 
     norm_plat = normalize_platform_id(platform)
+    g = str(gender or "").strip().lower()
+    # 短故事：ranking_books 用 gender='short'，但 daily_ranking_snapshots 的
+    # channel CHECK 只允许 male/female/all/mixed，落库时统一写 mixed。
+    if g == "short":
+        return "mixed"
+    if g in ("mixed", "all"):
+        return g
     if norm_plat == "jjwxc":
         return "female"
-    g = str(gender or "").strip().lower()
     if g in ("male", "female"):
         return g
     return "female" if norm_plat in ("zhihu_yanyan",) else "male"
@@ -1895,7 +2010,7 @@ _SNAPSHOT_DB_BOOKS_SQL = """
     FROM daily_ranking_snapshots s
     LEFT JOIN ranking_books rb
       ON rb.book_id = s.book_id AND rb.platform = s.platform
-     AND rb.gender = s.channel AND rb.rank_type = s.board_name
+     AND rb.gender = CASE WHEN s.board_name = '短故事' THEN 'short' ELSE s.channel END AND rb.rank_type = s.board_name
      AND rb.category = s.category_name
     WHERE s.snapshot_date = ? AND s.platform = ? AND s.channel = ?
       AND s.board_name = ? AND s.category_name = ?
@@ -1909,7 +2024,7 @@ _SNAPSHOT_DB_BOOKS_GLOBAL_SQL = """
     FROM daily_ranking_snapshots s
     LEFT JOIN ranking_books rb
       ON rb.book_id = s.book_id AND rb.platform = s.platform
-     AND rb.gender = s.channel AND rb.rank_type = s.board_name
+     AND rb.gender = CASE WHEN s.board_name = '短故事' THEN 'short' ELSE s.channel END AND rb.rank_type = s.board_name
      AND (rb.category = s.category_name OR (s.category_name = '未分类' AND rb.category = ''))
     WHERE s.snapshot_date = ? AND s.platform = ? AND s.channel = ?
       AND s.board_name = ?
@@ -2093,6 +2208,8 @@ async def get_history_dates(
     days: int = Query(30, description="查询最近多少天的历史"),
 ):
     """获取有历史存档的日期列表"""
+    gender = _normalize_snapshot_gender(platform, gender)
+    category = _normalize_snapshot_category(category)
     dates = _list_history_dates(platform, rank_type, gender, category, days)
     return {"dates": dates, "total": len(dates)}
 
@@ -2106,6 +2223,8 @@ async def get_history_ranking(
     category: str = Query("传统玄幻"),
 ):
     """获取指定日期的历史榜单数据"""
+    gender = _normalize_snapshot_gender(platform, gender)
+    category = _normalize_snapshot_category(category)
     data = _read_history(platform, rank_type, gender, category, date_str)
     if data is None:
         raise HTTPException(status_code=404, detail=f"未找到 {date_str} 的历史数据")
@@ -2138,6 +2257,8 @@ async def get_trend_analysis(
     import logging
     logger = logging.getLogger(__name__)
 
+    gender = _normalize_snapshot_gender(platform, gender)
+    category = _normalize_snapshot_category(category)
     dates = _list_history_dates(platform, rank_type, gender, category, period)
     _newest_snapshot = None
     if dates:
@@ -2679,6 +2800,17 @@ async def trigger_live_sync_endpoint(
     try:
         if norm_platform == "fanqie":
             from app.services.ranking_service import RankingService
+            if rank_type_str == "短故事" or str(gender or "").strip().lower() == "short":
+                from app.services.fanqie_short_story import sync_short_story_channel
+
+                res = await sync_short_story_channel(cat_str or "婚姻家庭", limit=100)
+                return {
+                    "success": bool(res.get("success")),
+                    "platform": platform,
+                    "message": res.get("message", "短故事频道已完成同步"),
+                    "total": int(res.get("total") or 0),
+                    "source": "fanqie_app_short",
+                }
             result = await RankingService.sync_with_playwright(
                 platform="fanqie",
                 rank_type="阅读榜" if "阅读" in rank_type_str else "新书榜",
@@ -2741,6 +2873,11 @@ async def _ensure_board_snapshot_synced(
     plat = (platform or "fanqie").strip().lower()
     try:
         if plat == "fanqie":
+            if rank_type == "短故事":
+                from app.services.fanqie_short_story import sync_short_story_channel
+
+                await sync_short_story_channel(category or "婚姻家庭", limit=100)
+                return
             target_cat = category or "传统玄幻"
             await RankingService.sync_with_playwright(
                 platform="fanqie", rank_type=rank_type, gender=gender, category=target_cat,
@@ -3272,7 +3409,8 @@ def _load_board_pair_global(platform: str, rank_type: str, gender: str, date_str
             "rb.heat, rb.words, rb.collection_count, s.category_name "
             "FROM daily_ranking_snapshots s "
             "LEFT JOIN ranking_books rb ON rb.book_id = s.book_id AND rb.platform = s.platform "
-            "AND rb.gender = s.channel AND rb.rank_type = s.board_name AND rb.category = s.category_name "
+            "AND rb.gender = CASE WHEN s.board_name = '短故事' THEN 'short' ELSE s.channel END "
+            "AND rb.rank_type = s.board_name AND rb.category = s.category_name "
             "WHERE s.snapshot_date = ? AND s.platform = ? AND s.channel = ? AND s.board_name = ? "
             # 每分类截断 20 是为番茄 34 分类设计的；晋江等"一书一分类"的榜会误杀
             # 高名次书 → 放宽到 100（快照单分类本就 ≤60 行，总行数可控）
@@ -3362,6 +3500,8 @@ async def get_board_stats(
     """
     from app.services.ranking_stats_service import compute_board_stats
 
+    gender = _normalize_snapshot_gender(platform, gender)
+    category = _normalize_snapshot_category(category)
     books, prev_books, latest_date, prev_date, cached_at = _load_board_pair(
         platform, rank_type, gender, category, date_str
     )
@@ -3413,6 +3553,8 @@ async def create_board_insight(req: BoardInsightRequest):
     from app.services.ranking_insight_service import generate_board_insight
     from app.services.ranking_stats_service import compute_board_stats
 
+    req.gender = _normalize_snapshot_gender(req.platform, req.gender)
+    req.category = _normalize_snapshot_category(req.category)
     books, prev_books, latest_date, prev_date, cached_at = _load_board_pair(
         req.platform, req.rank_type, req.gender, req.category, req.date_str
     )

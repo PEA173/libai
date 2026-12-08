@@ -569,6 +569,67 @@ class FanqieAppClient:
         return list(seen.values())
 
     # ──────────────────────────────────────────────────────────────────────────
+    # 3.6 App 端短故事频道（真实上游：new_category/book_list，gender=1）
+    # ──────────────────────────────────────────────────────────────────────────
+
+    SHORT_STORY_LIST_ENDPOINTS = (
+        "https://novel.snssdk.com/api/novel/channel/homepage/new_category/book_list/v1/",
+        "https://api-lf.fanqiesdk.com/api/novel/channel/homepage/new_category/book_list/v1/",
+    )
+
+    async def fetch_short_story_page(
+        self, category_id: int, offset: int = 0, limit: int = 30
+    ) -> Dict[str, Any]:
+        """拉取短故事频道一页（只返回 genre=8 的短故事）。
+
+        实测事实（2026-12-08）：
+        - App 短故事频道走 `new_category/book_list/v1`，`gender=1` 是短故事口径，
+          与长篇的男/女频（1/0）不是同一套枚举；
+        - `category_id` 为短故事真实标签 ID（如 1379 婚姻家庭、1381 男生生活）；
+        - 返回条目 `genre=8`，`read_count` 通常为空（平台未下发），不能拿 0 冒充在读；
+        - 单页 `limit` 最大实测可到 100。
+        """
+        params = {
+            **self._get_app_query_params(),
+            "gender": "1",
+            "category_id": str(int(category_id)),
+            "offset": str(max(int(offset or 0), 0)),
+            "limit": str(max(min(int(limit or 30), 100), 1)),
+        }
+        headers = self._get_headers()
+        last_error: Optional[Exception] = None
+        for endpoint in self.SHORT_STORY_LIST_ENDPOINTS:
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
+                    resp = await client.get(endpoint, params=params, headers=headers)
+                if resp.status_code != 200:
+                    last_error = RuntimeError(f"HTTP {resp.status_code}")
+                    continue
+                payload = resp.json() or {}
+                if payload.get("code") not in (0, None):
+                    last_error = RuntimeError(str(payload.get("message") or "upstream_error"))
+                    continue
+                data = payload.get("data") or {}
+                raw_items = data.get("data") or []
+                items = [
+                    it for it in raw_items
+                    if isinstance(it, dict) and str(it.get("genre", "")) == "8"
+                ]
+                return {
+                    "items": items,
+                    "has_more": bool(data.get("has_more")),
+                    "category_desc": str(data.get("category_desc") or ""),
+                    "raw_count": len(raw_items),
+                }
+            except Exception as exc:
+                last_error = exc
+                logger.warning(f"[FanqieAppClient] 短故事端点 {endpoint} 异常: {exc}")
+        logger.warning(
+            f"[FanqieAppClient] 短故事频道拉取失败 (category_id={category_id}): {last_error}"
+        )
+        return {"items": [], "has_more": False, "category_desc": "", "raw_count": 0}
+
+    # ──────────────────────────────────────────────────────────────────────────
     # 4. 正文获取与段落提取
     # ──────────────────────────────────────────────────────────────────────────
 

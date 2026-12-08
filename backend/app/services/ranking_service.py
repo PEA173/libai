@@ -459,6 +459,9 @@ async def record_snapshot(
 
     snap_at = snapshot_at or datetime.now()
     fetched_at = datetime.now()
+    # daily_ranking_snapshots.channel 的 CHECK 只允许 male/female/all/mixed；
+    # 短故事用 gender='short' 写 ranking_books，快照侧统一映射为 mixed（board_name='短故事' 已可区分）。
+    channel = gender if gender in ("male", "female", "all", "mixed") else "mixed"
     db = None
     try:
         db = await get_db_connection()
@@ -487,7 +490,7 @@ async def record_snapshot(
         snapshot_date = snap_at.date().isoformat()
         rows = [
             (
-                snapshot_date, platform, gender, rank_type, category,
+                snapshot_date, platform, channel, rank_type, category,
                 book.book_id, book.name, book.author,
                 (book.description or "")[:500], book.tags or "[]",
                 int(book.rank or 0), None, int(book.rank_pos_diff or 0), 0,
@@ -501,7 +504,7 @@ async def record_snapshot(
         await db.execute(
             "DELETE FROM daily_ranking_snapshots WHERE snapshot_date=? AND platform=? "
             "AND channel=? AND board_name=? AND category_name=?",
-            (snapshot_date, platform, gender, rank_type, category),
+            (snapshot_date, platform, channel, rank_type, category),
         )
         await db.executemany(
             """
@@ -1252,7 +1255,8 @@ class RankingService:
         rank_type: str,
         gender: str,
         category: str,
-        limit: int = 30
+        limit: int = 30,
+        offset: int = 0,
     ) -> List[RankingBook]:
         """
         从数据库获取书籍列表
@@ -1268,9 +1272,9 @@ class RankingService:
                 SELECT * FROM ranking_books 
                 WHERE platform=? AND rank_type=? AND gender=? AND category=?
                 ORDER BY rank ASC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (platform, rank_type, gender, category, limit)
+                (platform, rank_type, gender, category, limit, max(int(offset or 0), 0))
             ) as cursor:
                 rows = await cursor.fetchall()
                 books = []
@@ -1316,15 +1320,18 @@ class RankingService:
         platform: str,
         rank_type: str,
         gender: str,
+        category: Optional[str] = None,
     ) -> int:
-        """跨分类全局排行总数"""
+        """跨分类全局排行总数；传 category 时按分类精确计数（短故事分页需要真实总数）。"""
         db = None
         try:
             db = await get_db_connection()
-            async with db.execute(
-                "SELECT COUNT(*) FROM ranking_books WHERE platform=? AND rank_type=? AND gender=?",
-                (platform, rank_type, gender)
-            ) as cursor:
+            sql = "SELECT COUNT(*) FROM ranking_books WHERE platform=? AND rank_type=? AND gender=?"
+            params: List[str] = [platform, rank_type, gender]
+            if category:
+                sql += " AND category=?"
+                params.append(category)
+            async with db.execute(sql, params) as cursor:
                 row = await cursor.fetchone()
                 return row[0] if row else 0
         except Exception as e:

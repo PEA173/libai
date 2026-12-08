@@ -442,7 +442,8 @@ export async function getCreationTrend(params: {
       date_str: params.date || '',
       model: params.model || '',
     },
-    timeout: 120000,
+    // 风向标是 AI 端点：后端主跑 240s + 结构化补跑 120s，前端超时必须高于两者之和
+    timeout: 400000,
   });
 }
 

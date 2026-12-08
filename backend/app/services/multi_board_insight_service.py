@@ -176,12 +176,18 @@ def _query_db_books(
                 placeholders = ", ".join(["?"] * len(rank_candidates))
                 where.append(f"rank_type IN ({placeholders})")
                 params.extend(rank_candidates)
-            if gender in ("male", "female"):
+            if gender in ("male", "female", "short"):
                 where.append("gender = ?")
                 params.append(gender)
             if cat:
-                where.append("(category = ? OR sub_category = ?)")
-                params.extend([cat, cat])
+                if gender == "short":
+                    # 短故事的 category 是用户选中的频道标签，sub_category 才是书真实主分类。
+                    # 只按频道标签匹配，否则「婚姻家庭」榜会混入其它标签下同主分类的书。
+                    where.append("category = ?")
+                    params.append(cat)
+                else:
+                    where.append("(category = ? OR sub_category = ?)")
+                    params.extend([cat, cat])
             sql = f"SELECT * FROM ranking_books WHERE {' AND '.join(where)} ORDER BY rank ASC LIMIT ?"
             params.append(eff_limit)
             rows = conn.execute(sql, params).fetchall()
@@ -245,12 +251,17 @@ def get_candidate_board_stats(boards: List[Dict[str, Any]]) -> List[Dict[str, An
                 placeholders = ", ".join(["?"] * len(rank_candidates))
                 where.append(f"rank_type IN ({placeholders})")
                 params.extend(rank_candidates)
-            if gender in ("male", "female"):
+            if gender in ("male", "female", "short"):
                 where.append("gender = ?")
                 params.append(gender)
             if cat:
-                where.append("(category = ? OR sub_category = ?)")
-                params.extend([cat, cat])
+                if gender == "short":
+                    # 同 _query_db_books：短故事只按频道标签统计，避免分类串榜虚增本数
+                    where.append("category = ?")
+                    params.append(cat)
+                else:
+                    where.append("(category = ? OR sub_category = ?)")
+                    params.extend([cat, cat])
             sql = f"SELECT COUNT(*) AS cnt, MAX(updated_at) AS max_ts FROM ranking_books WHERE {' AND '.join(where)}"
             try:
                 row = conn.execute(sql, params).fetchone()
@@ -272,6 +283,27 @@ async def _fetch_single_board_books(board: Dict[str, Any], limit: int = 0) -> Li
     category = str(board.get("category") or "").strip()
     if category in ("全部分类", "全部"):
         category = ""
+
+    # 0. 番茄短故事：先实时拉一次 App 短故事频道，再读本地库
+    if platform == "fanqie" and (rank_type == "短故事" or gender == "short"):
+        from app.services.fanqie_short_story import sync_short_story_channel
+
+        short_category = category or "婚姻家庭"
+        sync_failed = False
+        try:
+            sync_res = await sync_short_story_channel(short_category, limit=100)
+            sync_failed = not bool((sync_res or {}).get("success"))
+        except Exception as exc:
+            sync_failed = True
+            logger.warning("[MultiBoardInsight] 番茄短故事实时同步失败 (%s): %s", short_category, exc)
+        books = await asyncio.to_thread(
+            _query_db_books, platform, "短故事", "short", short_category, limit
+        )
+        if sync_failed and books:
+            # 同步失败仍回退本地最近数据，但打标记让上层在阶段消息里如实提示，不冒充最新
+            for b in books:
+                b["_sync_failed"] = True
+        return books or []
 
     # 1. 七猫 / 起点 / 飞卢 / 盐言 具体分类直接按分类 URL 拉取真实榜单
     if platform == "qimao" and category:
@@ -351,6 +383,7 @@ def _build_board_card(
     completed_count = sum(1 for b in books if any(k in str(b.get("status") or "") for k in ("完结", "完本")))
 
     # 题材分布（同时累计书量与在读热度；多分类等额抓样榜按热度占比展示真实头部赛道）
+    is_short_board = gender == "short" or rank_type == "短故事"
     genre_counter: Counter[str] = Counter()
     genre_heat: Dict[str, float] = {}
     elem_counter: Counter[str] = Counter()
@@ -358,7 +391,12 @@ def _build_board_card(
         cat = str(b.get("category") or "").strip()
         sub = str(b.get("sub_category") or "").strip()
         heat_val = _parse_heat(b.get("heat"))
-        if cat and cat not in _STOP_TAGS:
+        if is_short_board:
+            # 短故事整榜 category 都是同一个频道标签，真实题材主分类在 sub_category
+            if sub and sub not in _STOP_TAGS:
+                genre_counter[sub] += 1
+                genre_heat[sub] = genre_heat.get(sub, 0.0) + heat_val
+        elif cat and cat not in _STOP_TAGS:
             # 晋江类如 "原创-言情-近代现代-爱情" 取有效段
             if "-" in cat:
                 segs = [s.strip() for s in cat.split("-") if s.strip() and s.strip() not in _STOP_TAGS]
@@ -370,7 +408,7 @@ def _build_board_card(
             else:
                 genre_counter[cat] += 1
                 genre_heat[cat] = genre_heat.get(cat, 0.0) + heat_val
-        if sub and sub not in _STOP_TAGS:
+        if (not is_short_board) and sub and sub not in _STOP_TAGS:
             elem_counter[sub] += 1
         for t in _parse_tags(b.get("tags")):
             if t and t not in _STOP_TAGS and len(t) <= 10:
@@ -730,6 +768,12 @@ async def stream_multi_board_insight(
         yield _sse("error", {"message": "所选榜单暂未拉取到有效书籍数据，请先同步榜单后重试"})
         return
 
+    stale_labels = [
+        card["label"]
+        for card in board_cards
+        if any(b.get("_sync_failed") for b in board_books_map.get(card["code"], []))
+    ]
+
     # Stage 2: 立即回传封面墙 + 多榜对比统计卡片
     yield _sse("boards_ready", {
         "stage": "reading",
@@ -739,6 +783,10 @@ async def stream_multi_board_insight(
         "total_books": total_books,
         "covers": covers,
         "board_cards": board_cards,
+        "notice": (
+            f"{'、'.join(stale_labels)} 实时同步失败，已使用本地最近一次数据"
+            if stale_labels else ""
+        ),
     })
 
     # Stage 3 & 4: 调用统一 AI 网关真流式输出（思考 + 正文实时推送）
@@ -847,6 +895,8 @@ async def stream_multi_board_insight(
                                 provider=cand_provider,
                                 temperature=0.3,
                                 max_tokens=1100,
+                                # 显式模型：关掉功能域映射，避免被 featureModelMapping 顶替
+                                feature_domain=None,
                             ),
                             timeout=60.0,
                         )
@@ -951,10 +1001,11 @@ async def stream_multi_board_insight(
                             {"role": "user", "content": collab_user_prompt},
                         ],
                         model=mid,
+                        provider=None,
                         temperature=0.45,
                         max_tokens=1400,
                         novel_id="system_market_radar",
-                        feature_domain="market_radar",
+                        feature_domain=None,
                         skip_auto_injection=True,
                         use_cache=False,
                     ),
@@ -1197,7 +1248,7 @@ async def stream_multi_board_insight(
                     temperature=0.45,
                     max_tokens=16384,
                     novel_id="system_market_radar",
-                    feature_domain="market_radar",
+                    feature_domain=None,
                     skip_auto_injection=True,
                     use_cache=False,
                 )
@@ -1249,7 +1300,7 @@ async def stream_multi_board_insight(
                     temperature=0.45,
                     max_tokens=16384,
                     novel_id="system_market_radar",
-                    feature_domain="market_radar",
+                    feature_domain=None,
                     skip_auto_injection=True,
                     use_cache=False,
                 )
@@ -1297,7 +1348,7 @@ async def stream_multi_board_insight(
                         temperature=0.45,
                         max_tokens=16384,
                         novel_id="system_market_radar",
-                        feature_domain="market_radar",
+                        feature_domain=None,
                         skip_auto_injection=True,
                         use_cache=False,
                     ),

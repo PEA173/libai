@@ -87,7 +87,7 @@ function saveScrollPos(rec: Record<string, { top: number; loadedCount: number }>
 
 // ===== 上次浏览的榜单(tab)持久化：进入排行榜页面时自动恢复 =====
 const ACTIVE_TAB_KEY = 'ranking-active-tab';
-const RANKING_TAB_KEYS = ['male_reading', 'male_new', 'male_completed', 'female_reading', 'female_new', 'female_completed'];
+const RANKING_TAB_KEYS = ['male_reading', 'male_new', 'male_completed', 'female_reading', 'female_new', 'female_completed', 'short_story'];
 
 /**
  * 拆书深度档位：统一引用 constants/deconstructDepth（单一事实来源），
@@ -298,6 +298,7 @@ export default function Ranking() {
         male_completed: { label: '男频完本榜', gender: 'male', rankType: '完本榜' },
         female_reading: { label: '女频阅读榜', gender: 'female', rankType: '阅读榜' },
         female_new: { label: '女频新书榜', gender: 'female', rankType: '新书榜' },
+        short_story: { label: '短故事', gender: 'short', rankType: '短故事' },
       },
     },
     {
@@ -520,9 +521,10 @@ export default function Ranking() {
         return;
       }
       setSelectedBook(null);
-      openBookReadTab(navigate, { bookId: cleanId, title: bookName });
+      const isShortTab = RANKING_TABS[selectedTab]?.rankType === '短故事';
+      openBookReadTab(navigate, { bookId: cleanId, title: bookName, preferWebPage: isShortTab });
     },
-    [message, navigate, selectedPlatformId]
+    [message, navigate, selectedPlatformId, selectedTab]
   );
 
   /** 试读抽屉的 TXT 导出（简化版：无缺失直接导出，缺失则后台补齐并提示） */
@@ -647,7 +649,8 @@ export default function Ranking() {
     try {
       const tab = RANKING_TABS[selectedTab] || Object.values(RANKING_TABS)[0];
       if (!tab) return;
-      const data = await getRanking(selectedPlatformId, tab.rankType, undefined, tab.gender, undefined, PAGE_SIZE, 0);
+      const category = tab.rankType === '短故事' ? '婚姻家庭' : undefined;
+      const data = await getRanking(selectedPlatformId, tab.rankType, category, tab.gender, undefined, PAGE_SIZE, 0);
       const rawBooks = Array.isArray(data?.books) ? data.books : [];
       const converted = rawBooks.map((b) => convertToFrontendBook(b, data?.dataAsOf));
       const nextTotal = data?.total || rawBooks.length;
@@ -679,7 +682,8 @@ export default function Ranking() {
     try {
       const tab = RANKING_TABS[selectedTab] || Object.values(RANKING_TABS)[0];
       if (!tab) return;
-      const data = await getRanking(selectedPlatformId, tab.rankType, undefined, tab.gender, undefined, PAGE_SIZE, books.length);
+      const category = tab.rankType === '短故事' ? '婚姻家庭' : undefined;
+      const data = await getRanking(selectedPlatformId, tab.rankType, category, tab.gender, undefined, PAGE_SIZE, books.length);
       const rawBooks = Array.isArray(data?.books) ? data.books : [];
       const newBooks = rawBooks.map((b) => convertToFrontendBook(b, data?.dataAsOf));
       setBooks(prev => [...prev, ...newBooks]);
@@ -741,11 +745,13 @@ export default function Ranking() {
   };
 
   const openInsightDrawer = () => {
+    const tab = RANKING_TABS[selectedTab];
+    const isShortStory = tab?.rankType === '短故事';
     const qs = new URLSearchParams({
       platform: selectedPlatformId || 'fanqie',
-      rankType: RANKING_TABS[selectedTab]?.rankType || '阅读榜',
-      gender: RANKING_TABS[selectedTab]?.gender || 'male',
-      category: '',
+      rankType: tab?.rankType || '阅读榜',
+      gender: tab?.gender || 'male',
+      category: isShortStory ? '婚姻家庭' : '',
     });
     openWorkspaceTab(navigate, `/ranking/insight?${qs.toString()}`, 'AI 解读', 'page:/ranking/insight');
   };

@@ -354,12 +354,12 @@ async def _llm_timeout() -> float:
     return max(10.0, min(v, 180.0))
 
 
-def _ai_channel_ready(model: str, provider: str) -> Optional[bool]:
+def _ai_channel_ready(model: str, provider: str, feature_domain: Optional[str] = "market_radar") -> Optional[bool]:
     try:
         from app.core.llm_helper import validate_and_resolve_model
 
         r_provider, _m, api_key, base_url, _cid = validate_and_resolve_model(
-            model_id=model, provider=provider, feature_domain="market_radar",
+            model_id=model, provider=provider, feature_domain=feature_domain,
         )
     except ValueError:
         return False
@@ -491,8 +491,10 @@ async def generate_board_insight(
 
     ai_unavailable_reason: Optional[str] = None
     raw_text = ""
+    # 用户显式选模型时，禁止功能域映射把它顶替（否则 Token 大盘会出现“选 A 记 B”）
+    domain = None if model else "market_radar"
     try:
-        if _ai_channel_ready(eff_model, eff_provider) is False:
+        if _ai_channel_ready(eff_model, eff_provider, feature_domain=domain) is False:
             ai_unavailable_reason = "ai_not_configured"
         else:
             from app.core.llm_helper import call_llm
@@ -505,7 +507,7 @@ async def generate_board_insight(
                     temperature=0.5,
                     max_tokens=3000,
                     novel_id="system_market_radar",
-                    feature_domain="market_radar",
+                    feature_domain=domain,
                     use_cache=False,
                 ),
                 timeout=await _llm_timeout(),
@@ -514,7 +516,7 @@ async def generate_board_insight(
         logger.warning("[RankingInsight] LLM 超时")
         ai_unavailable_reason = "ai_timeout"
     except Exception as exc:
-        logger.warning("[RankingInsight] LLM 失败: %s", exc)
+        logger.warning("[RankingInsight] LLM 失败（model=%s provider=%s）: %s", eff_model, eff_provider, exc)
         ai_unavailable_reason = "ai_error"
 
     insight: Optional[Dict[str, Any]] = None

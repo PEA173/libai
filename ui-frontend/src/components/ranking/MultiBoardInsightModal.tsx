@@ -407,7 +407,9 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
 
   const handleConfirmAddBoard = () => {
     if (!addPlatformObj || !addChannelObj) return;
-    const cat = addCategory || '全部分类';
+    const rawCat = addCategory || '全部分类';
+    // 番茄短故事没有“全部”频道；未选分类时与后端默认口径对齐为「婚姻家庭」
+    const cat = addChannelObj.gender === 'short' && rawCat === '全部分类' ? '婚姻家庭' : rawCat;
     const normRank = normalizeRankTypeLabel(addChannelObj.rankType, addChannelObj.name);
     const key = makeBoardKey(addPlatformObj.id, normRank, addChannelObj.gender, cat);
     setBoardList((prev) => {
@@ -533,7 +535,7 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
         } else if (evName === 'boards_ready') {
           setStage('reading');
           setPercent(payload.percent ?? 32);
-          setStageMsg(`正在读榜 ${payload.board_cards?.length || targetBoards.length} 个榜 · ${payload.total_books || 0} 本`);
+          setStageMsg(`正在读榜 ${payload.board_cards?.length || targetBoards.length} 个榜 · ${payload.total_books || 0} 本${payload.notice ? ` · ${payload.notice}` : ''}`);
           if (payload.title) setCurrentTitle(payload.title);
           setTotalBooks(Number(payload.total_books || 0));
           setCovers(Array.isArray(payload.covers) ? payload.covers : []);
@@ -702,9 +704,18 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       const store = useIncubationStore.getState();
       const proj = await store.createProject();
       const lead = boardCards[0];
-      const channel: ChannelKey = lead?.gender === 'male' ? 'male' : 'female';
       const isShortBoard =
-        boardCards.some((c) => c.platform === 'zhihu_yanyan' || c.rank_type?.includes('短篇'));
+        boardCards.some(
+          (c) =>
+            c.platform === 'zhihu_yanyan'
+            || c.gender === 'short'
+            || c.rank_type?.includes('短篇')
+            || c.rank_type?.includes('短故事')
+        );
+      // 短故事频道不区分男女频；按主分类名推断孵化频道（男生生活/男生情感 → 男频）
+      const leadCategory = String(lead?.category || '');
+      const channel: ChannelKey =
+        lead?.gender === 'male' || (isShortBoard && /男生/.test(leadCategory)) ? 'male' : 'female';
       const storyLength: StoryLength = isShortBoard ? 'short' : 'long';
       const validCats = categoriesOfChannel(channel, storyLength);
 
@@ -760,7 +771,9 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       };
 
       const category = pickMatchingCategory();
-      const genre = channel && category ? `${channel === 'female' ? '女频' : '男频'}-${category}` : '';
+      // 短故事的题材前缀是「短篇-」（与孵化工作区一致），不能写男女频
+      const genrePrefix = storyLength === 'short' ? '短篇' : (channel === 'female' ? '女频' : '男频');
+      const genre = channel && category ? `${genrePrefix}-${category}` : '';
       const shortTitle = (currentTitle || '榜单解读孵化').slice(0, 28);
       const reportFullText = `【榜单 AI 解读报告：${currentTitle || '多榜趋势'}（样本 ${totalBooks} 本）】\n\n${reportMd}`;
       const sourceCard = {

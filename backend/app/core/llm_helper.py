@@ -20,6 +20,7 @@
 import os
 import json
 import asyncio
+import contextlib
 import contextvars
 import logging
 import uuid
@@ -2868,6 +2869,11 @@ async def call_llm(
     requested_model = model
     model = _resolve_model_alias(model)
 
+    # 调用方是否显式点名了模型（排除默认占位值）。Ollama 的显存自动选模只应兜底
+    # “没点名”的调用；否则用户在多模型面板里选中的本地模型会被自动替换成显存最优模型
+    #（2026-12-08 Muse 复核 P1）。
+    explicit_model_requested = bool(requested_model) and requested_model != DEFAULT_MODEL
+
     # ===== 功能域采样画像：调用方未显式指定时按场景取参 =====
     # 必须早于缓存 key 计算，保证 key 反映真实采样参数，避免串味命中。
     if temperature is None or top_p is None:
@@ -2982,15 +2988,15 @@ async def call_llm(
             feature_domain_bound = True
 
     # ===== v10.0 自动降级：本地模型根据显存自动选择最优模型 =====
-    # 仅在未绑定 feature_domain 时启用 VRAM 自动选模
-    if provider == "ollama" and not feature_domain_bound:
+    # 仅在未绑定 feature_domain 且调用方没有显式点名模型时启用 VRAM 自动选模
+    if provider == "ollama" and not feature_domain_bound and not explicit_model_requested:
         task_type = feature_domain if feature_domain else "chat"
         auto_model = await _auto_select_local_model(task_type, max_tokens)
         if auto_model:
             model = auto_model
             logger.info(f"[VRAM] 自动降级选择: {model} (任务: {task_type})")
-    elif provider == "ollama" and feature_domain_bound:
-        logger.info(f"[VRAM] 功能域 {feature_domain} 已绑定模型 {model}，跳过自动选模")
+    elif provider == "ollama" and (feature_domain_bound or explicit_model_requested):
+        logger.info(f"[VRAM] 已指定模型 {model}（feature_domain={feature_domain}），跳过自动选模")
 
     # 使用已通过白名单校验的凭据
     actual_api_key = api_key
@@ -3051,8 +3057,12 @@ async def call_llm(
             messages = _inject_author_weight_to_messages(messages, weight_prompt)
 
     # ===== v9.7 并发信号量隔离：防止单 Provider 超时阻塞全系统 =====
+    # 注意：fallback 循环内还会按 attempt_provider 再取一次信号量。云端并发槽 > 1，
+    # 双层获取只是多占一个槽；但 Ollama 是 Semaphore(1)，同一对象再取一次会自锁
+    #（2026-12-08 单测实测：provider='ollama' 的非流式 call_llm 永不返回）。
+    # 因此 Ollama 不在外层获取，由循环内按 attempt 获取负责串行化。
     semaphore = _get_provider_semaphore(provider)
-    async with semaphore:
+    async with (contextlib.nullcontext() if provider == "ollama" else semaphore):
 
         # ===== V18 缓存控制注入 =====
         # 沙箱模式（session_type='sandbox'）虽需要 skip_auto_injection=True
@@ -4148,6 +4158,34 @@ class ThinkingNormalizer:
         return res
 
 
+def _record_stream_token_usage(model: str, usage: Any, provider: str) -> None:
+    """流式 done 帧带回 usage 时记账。
+
+    非流式路径各自在解析完响应后记账；流式路径过去只把 token 数塞进 done 帧，
+    调用方（如多榜解读主审流）又只消费 content/thinking，token 数被整段丢弃，
+    导致"流式成功时 Token 大盘记 0"（2026-12-08 Muse 复核 P0）。
+    记账放在这个唯一出口，所有流式调用方共享，不依赖各调用方自行上报。
+    """
+    if not isinstance(usage, dict):
+        return
+    try:
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+    except (TypeError, ValueError):
+        return
+    if prompt_tokens <= 0 and completion_tokens <= 0:
+        return
+    asyncio.create_task(
+        _record_token_usage(
+            model or DEFAULT_MODEL,
+            prompt_tokens,
+            completion_tokens,
+            _extract_cached_tokens(usage),
+            provider_name=provider,
+        )
+    )
+
+
 async def stream_openai_compatible(
     api_key: str,
     base_url: str,
@@ -4284,6 +4322,7 @@ async def stream_openai_compatible(
                         done_data["prompt_tokens"] = _last_usage.get("prompt_tokens", 0)
                         done_data["completion_tokens"] = _last_usage.get("completion_tokens", 0)
                         done_data["cached_tokens"] = _extract_cached_tokens(_last_usage)
+                    _record_stream_token_usage(model, _last_usage, provider)
                     yield f"data: {_json.dumps(done_data, ensure_ascii=False)}\n\n"
                     _done_emitted = True
                     return
@@ -4326,6 +4365,7 @@ async def stream_openai_compatible(
                     done_data["prompt_tokens"] = _last_usage.get("prompt_tokens", 0)
                     done_data["completion_tokens"] = _last_usage.get("completion_tokens", 0)
                     done_data["cached_tokens"] = _extract_cached_tokens(_last_usage)
+                _record_stream_token_usage(model, _last_usage, provider)
                 yield f"data: {_json.dumps(done_data, ensure_ascii=False)}\n\n"
     except (httpx.TimeoutException, asyncio.TimeoutError) as te:
         logger.error(f"[stream_openai_compatible] 请求超时: {te}")
