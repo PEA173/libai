@@ -13,6 +13,14 @@ import { bingSearchUrl } from '@/api/webBrowser';
 
 export const SHELL_GLOBAL_KEY = '__LIZUI_SHELL__';
 
+/** 壳读取站点登录态的结果（只有白名单站点才可能 ok=true） */
+export interface SiteCookieResult {
+  ok?: boolean;
+  cookie?: string;
+  count?: number;
+  error?: string;
+}
+
 export interface LizuiShellBridge {
   kind: 'electron';
   /** Electron 版本号（preload 从 process.versions 读，页面拿不到 process） */
@@ -23,6 +31,8 @@ export interface LizuiShellBridge {
   onBrowserShortcut?: (
     handler: (payload: { action: string; keys?: string }) => void,
   ) => (() => void) | void;
+  /** 读取指定站点的登录 Cookie（仅壳内白名单站点；扫码登录自动保存用） */
+  getSiteCookie?: (url: string) => Promise<SiteCookieResult>;
 }
 
 /** 读出壳注入的桥对象；不是 Electron 就是 null（web 模式必须拿到 null） */

@@ -37,7 +37,7 @@ vi.mock('@/api/client', () => ({
   default: { get: (...args: unknown[]) => getMock(...(args as [])) },
 }));
 
-import { ContextMeter, sumMessageUsageTokens } from '../ContextMeter';
+import { ContextMeter, sumInflightOutputTokens, sumMessageUsageTokens } from '../ContextMeter';
 import { computeContextUsage } from '@/components/ContextBudgetBar';
 
 /** 与 UI 真实消息同形：服务商 usage 落在每条消息上（editorTypes.AIMessage.usage） */
@@ -77,6 +77,33 @@ describe('T-210 ① 上下文计量与真实用量一致', () => {
       .toEqual({ used: 77_900, pct: 8 });
     // 估算大于真实（罕见）时仍取两者最大，不吃掉任何一份已发生的消耗
     expect(computeContextUsage({ serverUsed: 0, activeTokenCount: 40_000, actualTokens: 1000, contextLimit: 1_000_000 }).pct).toBe(4);
+  });
+
+  it('a3) 模型还在输出时：流式正文计入已用，读数随输出增长而不是等 done 才跳', async () => {
+    // 只估「还没进任何已完成 usage」的消息：streaming / tool-running 才算
+    expect(sumInflightOutputTokens([
+      { content: '甲'.repeat(300), status: 'streaming' },
+      { content: '乙'.repeat(300), status: 'tool-running' },
+      { content: '丙'.repeat(300), status: 'done' },
+      { content: '丁'.repeat(300) },
+    ])).toBe(200);
+
+    const doneMsg = {
+      content: '已完成的一轮',
+      usage: { promptTokens: 51_000, completionTokens: 12_400, totalTokens: 63_400 },
+    };
+    const { rerender } = render(
+      <ContextMeter messages={[{ ...doneMsg, content: '甲'.repeat(3_000), status: 'streaming' }]} />,
+    );
+    const meter = await screen.findByTestId('context-meter');
+    // 63400 已完成 + 3000 字流式 ≈ 1000 tok ⇒ 64400/992000 ≈ 6%
+    await waitFor(() => expect(meter.textContent).toContain('6%'));
+
+    rerender(
+      <ContextMeter messages={[{ ...doneMsg, content: '甲'.repeat(300_000), status: 'streaming' }]} />,
+    );
+    // 流式涨到 300000 字 ≈ 100000 tok ⇒ ~163400/992000 ≈ 16%，读数不再冻住
+    await waitFor(() => expect(meter.textContent).toContain('16%'));
   });
 
   it('b) /context/budget 失败 ⇒ 不显示 0%，显示「用量未知」', async () => {

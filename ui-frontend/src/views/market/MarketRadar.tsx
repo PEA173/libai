@@ -56,6 +56,7 @@ import {
   DownloadOutlined,
   PictureOutlined,
   DeleteOutlined,
+  QrcodeOutlined,
 } from '@ant-design/icons';
 import {
   getFanqieSearchHistory,
@@ -71,11 +72,12 @@ import remarkGfm from 'remark-gfm';
 import { aiChat } from '@/api/ai';
 import { deconstructFull } from '@/api/inspiration';
 import { downloadWithProgress, exportNovelTxt } from '@/api/downloader';
-import { clientV1 } from '@/api/client';
-import { getCoverPrompt, type CoverPromptResult } from '../../services/rankingApi';
+import { client, clientV1 } from '@/api/client';
+import { getCoverPrompt, clearRankingCache, type CoverPromptResult } from '../../services/rankingApi';
 import type { RankedBook } from '../../stores/useRankingStore';
 import { ensureModelReady, withTimeout } from '../../lib/modelReadyGuard';
 import DownloadedNovelDrawer from '../../views/bookshelf/DownloadedNovelDrawer';
+import HongguoAuthModal from '../../components/ranking/HongguoAuthModal';
 import { FanqieNovelDetailModal } from '../../components/downloader/FanqieNovelDetailModal';
 import { getScrollContainer } from '../../lib/scroll';
 import { KeepAlive } from 'react-activation';
@@ -347,9 +349,12 @@ export default function MarketRadar() {
   const [onlyDarkHorse, setOnlyDarkHorse] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [isManualRefreshing] = useState(false);
-  // V10 搜索结果 Drawer 状态 + 搜索历史记录
+  // 搜索抽屉状态 + 搜索历史记录
   const [searchDrawerOpen, setSearchDrawerOpen] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>(() => getFanqieSearchHistory());
+  // 红果短剧创作者中心扫码登录（选中红果平台时给出入口）
+  const [hongguoLoggedIn, setHongguoLoggedIn] = useState(false);
+  const [hongguoAuthOpen, setHongguoAuthOpen] = useState(false);
 
   // 打开独立「AI 解读」工作区标签页（带入当前平台/榜单/分类上下文）
   const openInsightTab = () => {
@@ -519,6 +524,23 @@ export default function MarketRadar() {
     syncProgress,
     lastSyncError,
   } = useRankingStore();
+
+  // 红果平台：进来就查一次创作者中心登录态（决定按钮文案；登录后数据才同步得下来）
+  useEffect(() => {
+    if (selectedPlatform !== 'hongguo') return;
+    let alive = true;
+    client
+      .get('/ranking/hongguo-auth/status', { headers: { 'X-Silent-Error': '1' } })
+      .then((res: any) => {
+        if (alive) setHongguoLoggedIn(Boolean(res?.loggedIn ?? res?.logged_in));
+      })
+      .catch(() => {
+        if (alive) setHongguoLoggedIn(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedPlatform]);
 
   // 获取当前平台数据
   const currentPlatform = platforms.find(p => p.id === selectedPlatform) || platforms[0];
@@ -1605,6 +1627,16 @@ export default function MarketRadar() {
             AI 解读
           </Button>
           <PlatformSourceBar />
+          {selectedPlatform === 'hongguo' && (
+            <Button
+              size="small"
+              type={hongguoLoggedIn ? 'default' : 'primary'}
+              icon={<QrcodeOutlined />}
+              onClick={() => setHongguoAuthOpen(true)}
+            >
+              {hongguoLoggedIn ? '✓ 短剧创作者已连接' : '扫码连接短剧创作者'}
+            </Button>
+          )}
         </Space>
 
         {/* AI 模型选择器 */}
@@ -2229,13 +2261,25 @@ export default function MarketRadar() {
                 message="榜单数据加载失败"
                 description={lastError}
                 action={(
-                  <Button
-                    size="small"
-                    icon={<ReloadOutlined />}
-                    onClick={() => fetchRankingData(selectedPlatform, selectedChannel)}
-                  >
-                    重试
-                  </Button>
+                  <Space direction="vertical" size={6}>
+                    {selectedPlatform === 'hongguo' && /登录|创作者|Cookie/i.test(String(lastError || '')) && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<QrcodeOutlined />}
+                        onClick={() => setHongguoAuthOpen(true)}
+                      >
+                        扫码连接账号
+                      </Button>
+                    )}
+                    <Button
+                      size="small"
+                      icon={<ReloadOutlined />}
+                      onClick={() => fetchRankingData(selectedPlatform, selectedChannel)}
+                    >
+                      重试
+                    </Button>
+                  </Space>
                 )}
               />
             ) : rankedBooks.length === 0 ? (
@@ -2979,6 +3023,20 @@ export default function MarketRadar() {
         initialAuthor={detailBookAuthor}
         initialCover={detailBookCover}
         onClose={() => setDetailModalOpen(false)}
+      />
+
+      {/* 红果短剧扫码登录：连上后刷新当前榜并触发一次同步，把红果数据入库 */}
+      <HongguoAuthModal
+        open={hongguoAuthOpen}
+        onClose={() => setHongguoAuthOpen(false)}
+        onStatusChange={(loggedIn) => {
+          setHongguoLoggedIn(loggedIn);
+          if (loggedIn) {
+            clearRankingCache();
+            void fetchRankingData(selectedPlatform, selectedChannel, true);
+            void handleTriggerSync();
+          }
+        }}
       />
     </div>
     </KeepAlive>

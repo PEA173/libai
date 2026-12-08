@@ -496,16 +496,27 @@ export function EditorTabRow() {
   const currentName = useObjectName(ctx);
 
   // 当前 URL 有对象 → 自动开/聚焦标签（effect：opening 由渲染期副作用退化为提交期）
+  // 返回目标也一并记到标签上：location.state 只活一次导航，切标签回来就没了，
+  // 不记的话「返回 AI 解读」会退回默认的「返回书架」（2026-12-08 用户实测）。
+  const prevPathRef = useRef(location.pathname);
   useEffect(() => {
     if (ctx.kind === 'none' || !ctx.id || !currentName) return;
+    const samePath = prevPathRef.current === location.pathname;
+    prevPathRef.current = location.pathname;
+    const navState = (location.state || {}) as { returnTo?: string; returnLabel?: string };
     openTab({
       key: `${ctx.kind}:${ctx.id}`,
       kind: ctx.kind,
       id: ctx.id,
       path: location.pathname,
       title: currentName,
+      // 同页重渲染（改名等）不重写来源；真正跳进来时带 state 就记下，
+      // 不带 state 说明是从别的页面新进入，清掉过期来源。
+      ...(samePath
+        ? {}
+        : { returnTo: navState.returnTo || '', returnLabel: navState.returnLabel || '' }),
     });
-  }, [ctx.kind, ctx.id, currentName, location.pathname, openTab]);
+  }, [ctx.kind, ctx.id, currentName, location.pathname, location.state, openTab]);
 
   // 功能页（素材与灵感 / AI 扫榜/排行榜 / AI 能力 / 模型与设置）不是对象，但同样
   // 要有自己的标签：点活动栏打开 = 单独开一个标签页，原来开着的对象标签保留，
@@ -650,10 +661,21 @@ export function EditorTabRow() {
     fn();
   };
 
+  /**
+   * 切到某个标签：把该标签记录里的来源页一并带进路由状态。
+   * 不带的话，切回来时 location.state 已丢失，孵化工作区的返回按钮
+   * 会从「返回 AI 解读」退回默认的「返回书架」。
+   */
+  const goTab = (t: EditorTab) => {
+    const state = t.returnTo ? { returnTo: t.returnTo, returnLabel: t.returnLabel } : undefined;
+    if (state) navigate(t.path, { state });
+    else navigate(t.path);
+  };
+
   const closeOthersOf = (t: EditorTab) =>
     runMenuAction(() => {
       closeOthers(t.key);
-      if (t.key !== activeKey) navigate(t.path);
+      if (t.key !== activeKey) goTab(t);
     });
 
   const closeRightOf = (t: EditorTab) =>
@@ -662,7 +684,7 @@ export function EditorTabRow() {
       const activeIdx = tabs.findIndex((x) => x.key === activeKey);
       closeToRight(t.key);
       // 当前页在被砍的那一段里 → 落回锚点标签，否则用户会看见地址栏和标签不一致
-      if (activeIdx > idx) navigate(t.path);
+      if (activeIdx > idx) goTab(t);
     });
 
   const closeAllTabs = () =>
@@ -672,10 +694,11 @@ export function EditorTabRow() {
       if (unpinnedKeys.length === 0) return;
       const next = closeTabs(unpinnedKeys, activeKey ?? undefined);
       if (next?.path) {
-        navigate(next.path);
+        goTab(next);
       } else {
         const pinnedFirst = tabs.find((t) => t.pinned);
-        navigate(pinnedFirst?.path || '/');
+        if (pinnedFirst) goTab(pinnedFirst);
+        else navigate('/');
       }
     });
 
@@ -684,7 +707,7 @@ export function EditorTabRow() {
   const handleReopenLastClosed = () =>
     runMenuAction(() => {
       const restored = reopenLastClosedTab();
-      if (restored?.path) navigate(restored.path);
+      if (restored?.path) goTab(restored);
     });
 
   /**
@@ -790,7 +813,7 @@ export function EditorTabRow() {
               title={t.pinned ? `${label} (已固定)` : label}
               draggable={!t.pinned}
               onMouseEnter={() => { if (!active) prefetchRoute(t.path); }}
-              onClick={() => { if (!active) startTransition(() => navigate(t.path)); }}
+              onClick={() => { if (!active) startTransition(() => goTab(t)); }}
               onAuxClick={(e) => { if (e.button === 1 && !t.pinned) handleClose(t); }}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -877,7 +900,7 @@ export function EditorTabRow() {
                       onMouseEnter={() => { if (!active) prefetchRoute(t.path); }}
                       onClick={() => {
                         setListOpen(false);
-                        if (!active) startTransition(() => navigate(t.path));
+                        if (!active) startTransition(() => goTab(t));
                       }}
                     >
                       <Icon name={tabIconFor(t.kind, t.id)} size={12} />

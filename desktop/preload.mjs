@@ -72,6 +72,10 @@ const shell = {
   clearSiteCookies(domainOrUrl) {
     return ipcRenderer.invoke('lizui:browser-clear-site-cookies', domainOrUrl);
   },
+  /** 读取指定站点的登录 Cookie（壳内白名单站点，供扫码登录自动保存，不暴露其他站点） */
+  getSiteCookie(url) {
+    return ipcRenderer.invoke('lizui:browser-site-cookie', url);
+  },
   /** 用系统默认浏览器打开外部链接（仅允许 https:// 与 mailto:） */
   openExternal(url) {
     return ipcRenderer.invoke('lizui:open-external', url);

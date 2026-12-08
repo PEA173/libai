@@ -76,6 +76,20 @@ def assert_spawn_allowed(command: str) -> None:
         )
 
 
+def normalize_mcp_endpoint(url: str, suffix: str) -> str:
+    """把用户填写的 MCP 端点归一化为「基地址」，避免传输层重复拼接路径。
+
+    用户既可能填基地址（http://host:8765），也可能直接填完整端点
+    （http://host:8765/mcp 或 http://host:8765/sse）。传输层固定会追加
+    `/mcp` / `/sse`，所以这里先把已经存在的同后缀去掉，防止出现
+    `/mcp/mcp`、`/sse/sse` 这类 404（2026-12-08 实测）。
+    """
+    base = (url or "").strip().rstrip("/")
+    if suffix and base.lower().endswith(suffix.lower()):
+        base = base[: -len(suffix)].rstrip("/")
+    return base
+
+
 # ============================================================
 # 枚举与数据类
 # ============================================================
@@ -330,7 +344,7 @@ class SSETransport(MCPTransport):
     """
 
     def __init__(self, url: str, headers: Dict[str, str] = None, timeout: float = 30.0):
-        self._url = url.rstrip("/")
+        self._url = normalize_mcp_endpoint(url, "/sse")
         self._headers = headers or {}
         self._timeout = timeout
         self._connected = False
@@ -464,7 +478,7 @@ class StreamableHTTPTransport(MCPTransport):
     """
 
     def __init__(self, url: str, headers: Dict[str, str] = None, timeout: float = 30.0):
-        self._url = url.rstrip("/")
+        self._url = normalize_mcp_endpoint(url, "/mcp")
         self._headers = headers or {}
         self._timeout = timeout
         self._connected = False

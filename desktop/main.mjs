@@ -1225,6 +1225,37 @@ ipcMain.handle('lizui:browser-clear-site-cookies', async (_event, domainOrUrl) =
   }
 });
 
+/**
+ * 站点登录态导出（扫码登录用）。
+ *
+ * 内置浏览器里用户扫码登录后，页面需要把该站点的 Cookie 交给后端校验并保存 ——
+ * 原来靠用户 F12 复制粘贴，这里改为壳直接读分区里的登录态。
+ * 安全边界：**只允许白名单站点**，绝不把任意网站（网银/邮箱）的 Cookie 值交给页面。
+ */
+const SITE_COOKIE_ALLOWLIST = ['shortdramas.com'];
+
+ipcMain.handle('lizui:browser-site-cookie', async (_event, targetUrl) => {
+  try {
+    const origin = normalizeOrigin(targetUrl);
+    if (!origin) return { ok: false, cookie: '', count: 0, error: '网址无效' };
+    const host = new URL(origin).hostname.toLowerCase();
+    const allowed = SITE_COOKIE_ALLOWLIST.some((d) => host === d || host.endsWith(`.${d}`));
+    if (!allowed) {
+      return { ok: false, cookie: '', count: 0, error: '该站点不在允许读取登录态的名单内' };
+    }
+    const webviewSession = session.fromPartition(WEBVIEW_PARTITION);
+    const cookies = await webviewSession.cookies.get({ url: origin });
+    const cookie = cookies
+      .filter((c) => c && c.name)
+      .map((c) => `${c.name}=${c.value ?? ''}`)
+      .join('; ');
+    return { ok: true, cookie, count: cookies.length };
+  } catch (e) {
+    log('读取站点登录态失败:', e?.message ?? String(e));
+    return { ok: false, cookie: '', count: 0, error: '读取登录态失败' };
+  }
+});
+
 ipcMain.handle('lizui:open-external', async (_event, rawUrl) => {
   try {
     const url = String(rawUrl || '').trim();

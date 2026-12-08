@@ -1972,6 +1972,17 @@ def _assistant_timeout(timeout_s: float) -> float:
     return max(value, ASSISTANT_TOOL_LOOP_TIMEOUT_S)
 
 
+def _turn_hard_cap_s() -> float:
+    """单轮绝对上限（秒）：与常驻内核同一口径（LZH_DSH_TURN_HARD_CAP_S）。
+
+    超时的第一语义是「空闲」：只要内核还在吐事件（工具循环 / 长命令），本轮就重置
+    空闲计时、不掐断；这个硬上限只兜住「永远不收尾」的病态回合。
+    """
+    from app.core.dsh_resident import turn_hard_cap_s
+
+    return turn_hard_cap_s()
+
+
 async def run_assistant_task(
     prompt: str,
     *,
@@ -3725,6 +3736,7 @@ async def run_assistant_stream(
         sid_attempts = [session_id, ""] if session_id else [""]
         exit_code: int | None = None
         timed_out = False
+        timed_out_capped = False
         provider_error: tuple[str, str] | None = None
         saw_visible = 0
         error_event: dict | None = None
@@ -3792,12 +3804,20 @@ async def run_assistant_stream(
             saw_final = False
             # T-394：本 attempt 的增量账本（每次 spawn 重新开始，重试不串账）
             delta_asm = DshDeltaAssembler()
-            deadline = time.monotonic() + timeout_s
+            # 2026-12-08：超时按「空闲」判，不按「总时长」判 —— 长工具循环只要还在
+            # 出事件就不掐断；硬上限只兜「永远不收尾」（默认 30 分钟，可经
+            # LZH_DSH_TURN_HARD_CAP_S 覆盖）。
+            idle_s = max(1.0, timeout_s)
+            cap_s = _turn_hard_cap_s()
+            idle_deadline = time.monotonic() + idle_s
+            hard_deadline = time.monotonic() + max(idle_s, cap_s)
             try:
                 while True:
-                    remaining = deadline - time.monotonic()
+                    now_mono = time.monotonic()
+                    remaining = min(idle_deadline, hard_deadline) - now_mono
                     if remaining <= 0:
                         timed_out = True
+                        timed_out_capped = now_mono >= hard_deadline
                         break
                     # 收到 final 之后只再等 FINAL_GRACE_S：内核收尾（MCP 子进程退出）
                     # 实测要几十秒，干等会把 done 拖到用户以为卡死。
@@ -3807,12 +3827,15 @@ async def run_assistant_stream(
                     except asyncio.TimeoutError:
                         if not saw_final:
                             timed_out = True
+                            timed_out_capped = min(idle_deadline, hard_deadline) >= hard_deadline
                         break
                     except (OSError, ValueError) as exc:
                         logger.warning("[dsh] 读事件流出错：%s", type(exc).__name__)
                         break
                     if not raw:
                         break
+                    # 有事件到达 ⇒ 空闲计时重置（工具执行 / 思考期间的长静默只受硬上限约束）
+                    idle_deadline = time.monotonic() + idle_s
                     line = raw.decode("utf-8", "replace").strip()
                     if not line:
                         continue
@@ -3961,7 +3984,10 @@ async def run_assistant_stream(
         elapsed = round(time.monotonic() - attempt_started, 3)
         if timed_out:
             status, kind = STATUS_TIMEOUT, "timeout"
-            reason = "超时 " + str(timeout_s) + "s，已终止子进程"
+            if timed_out_capped:
+                reason = f"达到单轮总时长上限 {int(max(idle_s, cap_s))}s，已终止子进程"
+            else:
+                reason = f"连续 {int(idle_s)}s 没有新事件，已终止子进程"
         elif exit_code not in (0, None) and provider_error is not None:
             # 上游模型自己报的错（额度/密钥/限流/模型不存在）：内核只是把它转成退出码 1，
             # 真正的处置办法在 stderr 里 —— 这里把它翻成人话再上抛。

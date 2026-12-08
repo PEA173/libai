@@ -894,11 +894,14 @@ async def stream_multi_board_insight(
                                 model=cand_model or None,
                                 provider=cand_provider,
                                 temperature=0.3,
-                                max_tokens=1100,
+                                # 2026-12-08：原 1100 太小——模型先写一段思考再列条目，
+                                # 输出到一半就被截断（用户实测：第 2/3 批要点停在半句）。
+                                # 这里按「思考 + 350~500 字要点 + 5~8 本清单」给足预算。
+                                max_tokens=2600,
                                 # 显式模型：关掉功能域映射，避免被 featureModelMapping 顶替
                                 feature_domain=None,
                             ),
-                            timeout=60.0,
+                            timeout=90.0,
                         )
                         cleaned = str(txt or "").strip()
                         if cleaned and not (len(cleaned) < 120 and _bad_digest_re.search(cleaned)):
@@ -1003,20 +1006,23 @@ async def stream_multi_board_insight(
                         model=mid,
                         provider=None,
                         temperature=0.45,
-                        max_tokens=1400,
+                        # 2026-12-08：原 1400 会把独立研判截断在半句（用户实测）；
+                        # 500~750 字研判 + 推理前缀按 2600 给足。
+                        max_tokens=2600,
                         novel_id="system_market_radar",
                         feature_domain=None,
                         skip_auto_injection=True,
                         use_cache=False,
                     ),
-                    timeout=90.0,
+                    timeout=120.0,
                 )
                 raw_t = reply if isinstance(reply, str) else str((reply or {}).get("content", ""))
                 _, clean_md = _split_thinking_and_report(raw_t)
                 clean_md = clean_md.strip()
                 if not clean_md or (len(clean_md) < 120 and _bad_collab_re.search(clean_md)):
                     return (m_idx, mid, "")
-                return (m_idx, mid, clean_md[:1800])
+                # 字符兜底同步放宽：研判本体就要求 500~750 字，1800 字会在结尾处截断条目
+                return (m_idx, mid, clean_md[:3000])
             except Exception as exc:
                 logger.warning("[MultiBoardInsight] 协同模型 %s 研判失败: %s", mid, exc)
                 return (m_idx, mid, "")

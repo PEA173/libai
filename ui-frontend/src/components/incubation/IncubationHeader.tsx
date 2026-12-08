@@ -12,6 +12,7 @@ import { ArrowLeftOutlined, AimOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
 import { channelName, categoriesOfChannel, CREATION_CHANNELS, type ChannelKey } from '@/constants/creationLexicon';
 import { useIncubationStore } from '@/stores/useIncubationStore';
+import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
 import ProjectStatusBadge from './ProjectStatusBadge';
 import { projectDisplayName } from './projectDelete';
 
@@ -26,8 +27,14 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
   const navigate = useNavigate();
   const location = useLocation();
   const navState = (location.state || {}) as { returnTo?: string; returnLabel?: string };
-  const backTarget = navState.returnTo || '/';
-  const backLabel = navState.returnLabel || '返回书架';
+  // location.state 只活一次导航：在标签页之间来回切之后会丢。
+  // 来源页与文案同时记在项目标签上，这里做兜底，避免「返回 AI 解读」退化成「返回书架」。
+  const tabs = useEditorTabsStore((s) => s.tabs);
+  const ownTab = tabs.find(
+    (t) => t.kind === 'project' && location.pathname.startsWith(`/incubate/${t.id}/`),
+  );
+  const backTarget = navState.returnTo || ownTab?.returnTo || '/';
+  const backLabel = navState.returnLabel || ownTab?.returnLabel || '返回书架';
   const updateProject = useIncubationStore((s) => s.updateProject);
   const bpChannel = (project.blueprint?.channel || '') as ChannelKey | '';
   const bpCategory = project.blueprint?.category || '';

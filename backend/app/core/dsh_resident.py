@@ -64,6 +64,24 @@ DEFAULT_KERNEL_CAP = 4
 # 排障/验收可用 ASSISTANT_RESIDENT_IDLE_S 缩短（见 tests/test_t433_resident_reuse.py）。
 DEFAULT_IDLE_S = 3600.0
 DEFAULT_READY_S = 180.0         # 挂载等待上限（冷缓存实测 13s，留足余量）
+# 单轮绝对上限（2026-12-08）：超时的第一语义是「空闲」——只要内核还在持续吐事件
+# （工具循环 / 长命令 / 多步写文件），这一轮就不该被总时长掐断；老实现按总时长 240s
+# 一刀切，用户实测长任务必断。这个值只兜住「永远不收尾」的病态回合。
+TURN_HARD_CAP_ENV = "LZH_DSH_TURN_HARD_CAP_S"
+DEFAULT_TURN_HARD_CAP_S = 1800.0
+
+
+def turn_hard_cap_s() -> float:
+    """单轮绝对上限（秒）：只防「永远不收尾」，不限制长工具循环。非法值回默认。"""
+    raw = (os.environ.get(TURN_HARD_CAP_ENV) or "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            return value
+    return DEFAULT_TURN_HARD_CAP_S
 READY_EVENT = "resident_ready"
 TURN_END_EVENT = "turn_end"
 _STDERR_KEEP = 50               # 保留最后 50 行 stderr 供排障（任务一硬性要求）
@@ -770,22 +788,36 @@ class ResidentKernel:
                 except (OSError, ConnectionError, ValueError, RuntimeError) as exc2:
                     self._dead = True
                     raise ResidentTurnTimeout("常驻内核自愈后重试写请求仍失败：" + type(exc2).__name__) from exc2
-            deadline = time.monotonic() + max(1.0, timeout_s)
+            idle_s = max(1.0, timeout_s)
+            idle_deadline = time.monotonic() + idle_s
+            hard_deadline = time.monotonic() + max(idle_s, turn_hard_cap_s())
             self._turns += 1
             seen_first_event = False
             retried_after_eof = False
             try:
                 while True:
-                    remaining = deadline - time.monotonic()
+                    now_mono = time.monotonic()
+                    remaining = min(idle_deadline, hard_deadline) - now_mono
                     if remaining <= 0:
                         # 卡死的内核不能留：杀掉，下一轮重启（否则后续每一轮都跟着卡）
-                        await self.stop(reason="这一轮超时未收尾")
-                        raise ResidentTurnTimeout("常驻内核超时未收尾")
+                        capped = now_mono >= hard_deadline
+                        await self.stop(
+                            reason="达到单轮总时长上限" if capped else "这一轮超时未收尾"
+                        )
+                        raise ResidentTurnTimeout(
+                            "常驻内核达到单轮总时长上限" if capped else "常驻内核超时未收尾"
+                        )
                     try:
                         item = await asyncio.wait_for(self._queue.get(), remaining)
                     except asyncio.TimeoutError:
-                        await self.stop(reason="这一轮超时未收尾")
-                        raise ResidentTurnTimeout("常驻内核超时未收尾")
+                        # 谁先到期就是谁：硬上限比空闲窗口更早 ⇒ 记成「达到单轮总时长上限」
+                        capped = hard_deadline <= idle_deadline
+                        await self.stop(
+                            reason="达到单轮总时长上限" if capped else "这一轮超时未收尾"
+                        )
+                        raise ResidentTurnTimeout(
+                            "常驻内核达到单轮总时长上限" if capped else "常驻内核超时未收尾"
+                        )
                     if item.get("type") == "__eof__":
                         self._dead = True
                         if not seen_first_event and not retried_after_eof:
@@ -797,12 +829,15 @@ class ResidentKernel:
                                 try:
                                     proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
                                     await proc.stdin.drain()
-                                    deadline = time.monotonic() + max(1.0, timeout_s)
+                                    idle_deadline = time.monotonic() + idle_s
                                     continue
                                 except (OSError, ConnectionError, ValueError, RuntimeError) as write_err:
                                     logger.warning("[dsh] 自愈重启后重写请求失败：%s", write_err)
                         raise ResidentTurnTimeout("常驻内核进程已退出")
                     seen_first_event = True
+                    # 空闲语义：只要还在吐事件（思考 / 工具 / 正文），计时就重置，
+                    # 长工具循环不会被「总时长」误杀；只有真正长时间没动静才算卡死。
+                    idle_deadline = time.monotonic() + idle_s
                     yield item
                     if item.get("type") == TURN_END_EVENT:
                         break

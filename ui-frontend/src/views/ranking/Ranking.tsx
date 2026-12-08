@@ -6,7 +6,7 @@ import { openBookReadTab } from '@/utils/openBookReadTab';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import {
   Typography, Card, Row, Col, Tag, Space, Button, Spin, Empty,
-  Segmented, Select, Tooltip, Modal, Statistic, message, Alert, Input,
+  Segmented, Select, Tooltip, Modal, Statistic, message, Alert,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
@@ -39,11 +39,11 @@ import { ensureModelReady } from '../../lib/modelReadyGuard';
 import DownloadedNovelDrawer from '../bookshelf/DownloadedNovelDrawer';
 import { FanqieNovelDetailModal } from '../../components/downloader/FanqieNovelDetailModal';
 import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
-import { openBrowserTabInApp } from '@/components/browser/shellNewTab';
 
 import { getScrollContainer, scrollPageToTop } from '../../lib/scroll';
 import BookCoverPrompt from '../../components/ranking/BookCoverPrompt';
 import { PlatformLogo } from '../../components/ranking/PlatformLogo';
+import HongguoAuthModal from '../../components/ranking/HongguoAuthModal';
 import SyncProgressPanel from '../../components/ranking/SyncProgressPanel';
 
 const { Title, Text } = Typography;
@@ -401,8 +401,6 @@ export default function Ranking() {
   // 红果短剧创作者中心 Cookie 连接状态
   const [hongguoLoggedIn, setHongguoLoggedIn] = useState(false);
   const [hongguoAuthOpen, setHongguoAuthOpen] = useState(false);
-  const [hongguoCookieInput, setHongguoCookieInput] = useState('');
-  const [hongguoAuthSaving, setHongguoAuthSaving] = useState(false);
 
   useEffect(() => {
     if (selectedPlatformId !== 'hongguo') return;
@@ -1995,90 +1993,18 @@ export default function Ranking() {
         </div>
       )}
 
-      {/* 红果短剧（短剧创作者中心 shortdramas.com）Cookie 连接弹窗 */}
-      <Modal
+      {/* 红果短剧（短剧创作者中心 shortdramas.com）扫码登录弹窗 */}
+      <HongguoAuthModal
         open={hongguoAuthOpen}
-        title="连接短剧创作者中心（红果短剧）"
-        onCancel={() => setHongguoAuthOpen(false)}
-        footer={null}
-        destroyOnHidden
-        width={520}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <Alert
-            type="info"
-            showIcon
-            description="红果短剧题材榜（综合/供需/飙升）、作品热播/好评/预约榜以及番茄短剧 IP 池需要你的短剧创作者中心登录态。登录一次后即可自动同步入库并参与「AI 解读」双榜对照。"
-          />
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              第 1 步：在浏览器登录短剧创作者中心，F12 → Network 复制任意接口请求头里的 Cookie：
-            </Text>
-            <Button
-              size="small"
-              onClick={() => openBrowserTabInApp('https://www.shortdramas.com/page/datacenter/ranking?rank=5')}
-            >
-              打开短剧创作者中心 ↗
-            </Button>
-          </div>
-          <Input.TextArea
-            rows={4}
-            value={hongguoCookieInput}
-            onChange={(e) => setHongguoCookieInput(e.target.value)}
-            placeholder="第 2 步：粘贴 shortdramas.com 的完整 Cookie 字符串..."
-          />
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            {hongguoLoggedIn ? (
-              <Button
-                danger
-                size="small"
-                onClick={async () => {
-                  try {
-                    await client.delete('/ranking/hongguo-auth/cookie');
-                    setHongguoLoggedIn(false);
-                    setHongguoCookieInput('');
-                    message.success('已清除红果短剧登录态');
-                  } catch {
-                    message.error('清除失败，请稍后再试');
-                  }
-                }}
-              >
-                清除已保存登录态
-              </Button>
-            ) : <span />}
-            <Space>
-              <Button onClick={() => setHongguoAuthOpen(false)}>取消</Button>
-              <Button
-                type="primary"
-                loading={hongguoAuthSaving}
-                onClick={async () => {
-                  const ck = hongguoCookieInput.trim();
-                  if (!ck) {
-                    message.warning('请先粘贴 Cookie');
-                    return;
-                  }
-                  setHongguoAuthSaving(true);
-                  try {
-                    const res: any = await client.post('/ranking/hongguo-auth/cookie', { cookie: ck });
-                    setHongguoLoggedIn(true);
-                    setHongguoAuthOpen(false);
-                    setHongguoCookieInput('');
-                    clearRankingCache();
-                    message.success(res?.message || '红果短剧创作者账号已连接，正在同步榜单');
-                    void fetchBooks(true);
-                  } catch (err: any) {
-                    message.error(err?.response?.data?.detail || err?.message || 'Cookie 校验失败，请确认已登录短剧创作者中心');
-                  } finally {
-                    setHongguoAuthSaving(false);
-                  }
-                }}
-              >
-                验证并同步
-              </Button>
-            </Space>
-          </div>
-        </div>
-      </Modal>
+        onClose={() => setHongguoAuthOpen(false)}
+        onStatusChange={(loggedIn) => {
+          setHongguoLoggedIn(loggedIn);
+          if (loggedIn) {
+            clearRankingCache();
+            void fetchBooks(true);
+          }
+        }}
+      />
     </div>
   );
 }

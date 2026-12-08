@@ -51,6 +51,8 @@ export interface MessageUsageLike {
 
 export interface UsageBearingMessage {
   usage?: MessageUsageLike | null;
+  /** 消息状态：streaming / tool-running 表示正文还在产出，尚未落入任何一条已完成 usage */
+  status?: string;
 }
 
 export function sumMessageUsageTokens(messages?: readonly UsageBearingMessage[] | null): number {
@@ -70,6 +72,25 @@ export function sumMessageUsageTokens(messages?: readonly UsageBearingMessage[] 
 export function estimateTokensFromText(text?: string | null): number {
   if (!text) return 0;
   return Math.ceil(text.length / 3);
+}
+
+/**
+ * 正在流式产出（streaming / tool-running）的正文 token 估算。
+ *
+ * 这些字已经出现在会话里，但还没有被任何一条**已完成**消息的 usage 计入；
+ * 上下文用量若只读已完成 usage，模型输出的过程中读数会一直冻住，直到 done 帧
+ * 到达才跳一下（用户 2026-12-08 实测：模型输出时上下文用量没同步）。
+ * 这里把它们单独估出来叠加到真实用量上，让读数随输出走。
+ */
+export function sumInflightOutputTokens(
+  messages?: readonly (UsageBearingMessage & { content?: string })[] | null,
+): number {
+  if (!Array.isArray(messages)) return 0;
+  return messages.reduce((sum, m) => {
+    const status = m?.status;
+    if (status !== 'streaming' && status !== 'tool-running') return sum;
+    return sum + estimateTokensFromText(m.content);
+  }, 0);
 }
 
 export function estimateTokensFromMessages(
@@ -153,8 +174,10 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
   const estimated = activeTokenCount ?? historyTokens + draftTokens + anchorTokens;
 
   // 真实用量（服务商 usage 累计）优先于估算：估算只能抬高下限，不能把已发生的消耗说成 0。
+  // 正在流式产出的正文还没进任何已完成 usage，单独估出来叠加，读数才会随输出同步增长。
   const realUsageTokens = sumMessageUsageTokens(messages);
-  const used = Math.max(estimated, realUsageTokens);
+  const inflightTokens = sumInflightOutputTokens(messages);
+  const used = Math.max(estimated, realUsageTokens + inflightTokens);
 
   const providerUsage = actualProviderUsage ?? (realUsageTokens > 0
     ? { totalTokens: realUsageTokens }

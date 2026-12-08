@@ -59,6 +59,14 @@ export const EVENT_GAP_TIMEOUT_MS = 20000;
  */
 export const STALL_NOTICE_MS = 15000;
 export const STALL_ABORT_MS = 75000;
+/**
+ * 工具执行期间的零帧上限（2026-12-08）。
+ *
+ * 一次工具调用（写文件 / 跑命令 / 抓网页）可能几分钟没有任何业务帧 —— tool_call
+ * 之后要等 tool_result，这期间按 75 秒掐断就是「任务执行时间一长就中断」。
+ * 后端单轮已有自己的兜底上限（空闲 + 硬上限），这里只防连接彻底失联，给足 15 分钟。
+ */
+export const TOOL_RUNNING_ABORT_MS = 15 * 60 * 1000;
 /** 看门狗通知帧的类型名（下游 ai.ts 只当读数，不当正文） */
 export const CHAT_WAITING_FRAME_TYPE = 'waiting';
 
@@ -312,6 +320,13 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
    * 30 秒没有 ⇒ 自动中止 + 给结论（不是用户的「停止」，所以不当 AbortError）
    * 看门狗在整轮结束时停掉，绝不在结束后继续塞帧。 */
   const stall = { lastAliveAt: now(), noticedSecs: -1, aborted: false };
+  // 工具在飞计数：tool_call 之后等 tool_result 期间没有业务帧是正常的，
+  // 这期间不按 75 秒判死（上限放宽到 TOOL_RUNNING_ABORT_MS），见其注释。
+  let pendingToolCalls = 0;
+  const noteToolFrame = (type: string) => {
+    if (type === 'tool_call') pendingToolCalls += 1;
+    else if (type === 'tool_result') pendingToolCalls = Math.max(0, pendingToolCalls - 1);
+  };
   let stallTimer: ReturnType<typeof setInterval> | null = null;
   const stopWatchdog = () => {
     if (stallTimer) {
@@ -356,7 +371,9 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     stallTimer = setInterval(() => {
       if (stopped || closed || stall.aborted) return;
       const silence = now() - stall.lastAliveAt;
-      if (silence >= abortMs) {
+      // 工具执行中：只有连续 15 分钟零帧才判死；平时沿用 75 秒预算
+      const abortBudget = pendingToolCalls > 0 ? TOOL_RUNNING_ABORT_MS : abortMs;
+      if (silence >= abortBudget) {
         stall.aborted = true;
         stopWatchdog();
         log('[chat-transport] 零帧 ' + Math.round(silence / 1000) + 's ⇒ 自动中止并给结论');
@@ -470,6 +487,7 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
             else if (typeName === 'thinking' || typeName === 'reasoning') shown.thinking += String(parsed.content ?? '');
           }
           if (isBusinessType(typeName)) {
+            noteToolFrame(typeName);
             sawBusiness = true;
             noteAlive();
             state.businessFrames += 1;
@@ -551,7 +569,10 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
         if (!typeName) return;
         state.frames += 1;
         if (typeName === 'ping') return; // 保活帧只算活性，不进业务流
-        if (isBusinessType(typeName)) noteAlive();
+        if (isBusinessType(typeName)) {
+          noteToolFrame(typeName);
+          noteAlive();
+        }
         if (eventName) {
           // 带名帧：还原成 SSE 的 event: 行（下游解析器对两条通道一视同仁）
           push('event: ' + eventName + '\ndata: ' + JSON.stringify(parsed) + '\n\n');

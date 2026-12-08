@@ -28,6 +28,8 @@ export interface EditorTab {
   muted?: boolean;
   /** 关闭该标签时优先返回的来源页面路径（如从扫榜/排行榜点击阅读进入阅读页） */
   returnTo?: string;
+  /** 来源页面的按钮文案（如「返回 AI 解读」）；缺省按「返回书架」展示 */
+  returnLabel?: string;
 }
 
 export const TABS_CAP = 20;
@@ -130,9 +132,14 @@ export const useEditorTabsStore = create<EditorTabsState>((set, get) => ({
     let next: EditorTab[];
     if (idx >= 0) {
       const old = current[idx];
-      const nextReturnTo = tab.returnTo ?? old.returnTo;
-      if (old.path === tab.path && old.title === tab.title && old.returnTo === nextReturnTo) return; // 无变化不触发订阅
-      next = current.map((t, i) => (i === idx ? { ...t, path: tab.path, title: tab.title, pinned: tab.pinned ?? t.pinned, muted: tab.muted ?? t.muted, returnTo: nextReturnTo } : t));
+      // 用 !== undefined 判断：显式传 '' 表示「清空来源」（从别处新进入该页时），不能当成没传
+      const nextReturnTo = tab.returnTo !== undefined ? tab.returnTo : old.returnTo;
+      const nextReturnLabel = tab.returnLabel !== undefined ? tab.returnLabel : old.returnLabel;
+      if (
+        old.path === tab.path && old.title === tab.title &&
+        old.returnTo === nextReturnTo && old.returnLabel === nextReturnLabel
+      ) return; // 无变化不触发订阅
+      next = current.map((t, i) => (i === idx ? { ...t, path: tab.path, title: tab.title, pinned: tab.pinned ?? t.pinned, muted: tab.muted ?? t.muted, returnTo: nextReturnTo, returnLabel: nextReturnLabel } : t));
     } else {
       const normalizedTab: EditorTab = {
         ...tab,

@@ -792,6 +792,8 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
         project_name: `选题 · ${shortTitle}`,
         blueprint: {
           ...proj.blueprint,
+          // 来源标记：孵化工作区据此把第一步做成「按报告自动填」，与手动新建区分
+          thesis_source: `多榜 AI 解读 · ${shortTitle}`,
           story_length: storyLength,
           ...(storyLength === 'short' ? { word_count_tier: '1w_3w' as const } : {}),
           channel,

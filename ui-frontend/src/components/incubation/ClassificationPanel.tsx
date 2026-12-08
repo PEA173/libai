@@ -66,6 +66,21 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   const bp = project.blueprint;
   const channel = bp.channel as ChannelKey | '';
 
+  // ── 来源识别：从「多榜 AI 解读」创建的项目，第一步不是空白表单 ──
+  // 判据只认结构化来源卡（source_type=multi_board_insight）或报告抬头，
+  // 手动新建的项目命中不了，因此两边的第一步天然不同。
+  const aiContentAny = project.ai_content as Record<string, any> | undefined;
+  const insightCard = (aiContentAny?.source_cards ?? []).find(
+    (c: any) => c?.type === 'ai_ideation' && c?.metadata?.source_type === 'multi_board_insight',
+  ) as Record<string, any> | undefined;
+  const insightReport = String(aiContentAny?.sources_text ?? '').trim();
+  const insightSourced =
+    Boolean(insightCard) || insightReport.startsWith('【榜单 AI 解读报告');
+  const insightBooks = Number(insightCard?.metadata?.total_books) || 0;
+  const insightBoards: string[] = Array.isArray(insightCard?.metadata?.boards)
+    ? (insightCard?.metadata?.boards as string[])
+    : [];
+
   const [recOpen, setRecOpen] = useState(false);
   const [recTab, setRecTab] = useState<'ai' | 'explore'>('ai');
   const [recLoading, setRecLoading] = useState(false);
@@ -82,6 +97,10 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   const marketLoadedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
+  // 解读来源项目：首次进入自动按报告填充流派/标签（每个项目只自动跑一次）
+  const [insightFilling, setInsightFilling] = useState(false);
+  const [insightFilled, setInsightFilled] = useState(false);
+  const insightFillRef = useRef('');
 
   const ensureMarketHeat = useCallback(async () => {
     if (marketLoadedRef.current) return;
@@ -150,6 +169,60 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     next.genre = ch && cat ? (len === 'short' ? cat : `${channelName(ch)}-${cat}`) : '';
     autoSave.schedule({ blueprint: next as ProjectBlueprint });
   };
+
+  /**
+   * 从「多榜 AI 解读」报告直接生成并写入核心流派 / 关键标签。
+   * 与普通推荐的区别：上下文里带的是**报告正文**（截 8000 字），
+   * 而不是通用来源摘要——第一步的结论真正来自用户刚看的那份解读。
+   */
+  const fillFromInsightReport = async (silent = false) => {
+    if (!insightSourced || !insightReport) return;
+    setInsightFilling(true);
+    try {
+      const ctx = buildIncubateContext(project, 'category');
+      const payload = {
+        ...ctx,
+        sources_text: [
+          `【多榜 AI 解读报告（本项目创作来源）】\n${insightReport.slice(0, 8000)}`,
+          '请只基于这份解读报告里的真实结论，为这个项目挑选最贴合的「核心流派」与「关键标签」；'
+            + '不要编造报告里没有的题材，也不要写客套话。',
+        ].join('\n\n'),
+      };
+      const res = await generateStageStrict('category', payload);
+      const fields = (res?.fields ?? {}) as Record<string, unknown>;
+      const genres = parseTagList(
+        fields.genres ?? fields.core_genres ?? fields.coreGenres ?? fields['核心流派'],
+      );
+      const tags = parseTagList(
+        fields.tags ?? fields.key_tags ?? fields.keyTags ?? fields['关键标签'],
+      );
+      if (genres.length === 0 && tags.length === 0) {
+        if (!silent) message.warning('这次没解析出流派/标签，可换个模型或点「AI 推荐流派与标签」再试');
+        return;
+      }
+      savePatch({ core_genres: genres, key_tags: tags });
+      setInsightFilled(true);
+      if (!silent) message.success('已按解读报告重新填入流派与标签');
+    } catch (err) {
+      if (!silent) {
+        console.error('按解读报告填充失败:', err);
+        message.error('按解读报告填充暂时不可用，请稍后再试');
+      }
+    } finally {
+      setInsightFilling(false);
+    }
+  };
+
+  // 解读来源项目首次进入：流派/标签为空 ⇒ 自动按报告填一次（不弹窗、不要求手填）
+  useEffect(() => {
+    if (!insightSourced || !insightReport) return;
+    if (insightFillRef.current === project.project_id) return;
+    if ((bp.core_genres?.length ?? 0) > 0 || (bp.key_tags?.length ?? 0) > 0) return;
+    insightFillRef.current = project.project_id;
+    void fillFromInsightReport(true);
+    // 只在项目切换或首次进入时触发；fill 内部随渲染更新不影响本次语义
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [insightSourced, project.project_id, bp.core_genres?.length, bp.key_tags?.length]);
 
   const handleChannelChange = (value: ChannelKey) => {
     savePatch({ channel: value, category: '' });
@@ -288,6 +361,34 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
           </Button>
         </span>
       </div>
+
+      {/* 解读来源项目：第一步与手动新建不同 —— 流派/标签由报告自动填入 */}
+      {insightSourced && (
+        <Alert
+          type="success"
+          showIcon
+          icon={<ThunderboltOutlined />}
+          style={{ borderRadius: 8, padding: '6px 12px', fontSize: 12, marginBottom: 10 }}
+          description={
+            insightFilling
+              ? '正在按「多榜 AI 解读」报告生成核心流派与关键标签…'
+              : `本项目由「多榜 AI 解读」创建${
+                  insightBooks > 0
+                    ? `（${insightBooks} 本样本${insightBoards.length ? ` · ${insightBoards.length} 个榜` : ''}）`
+                    : ''
+                }：流派与标签${
+                  insightFilled || bp.core_genres.length > 0 || bp.key_tags.length > 0
+                    ? '已按报告结论填入'
+                    : '会按报告结论自动填入'
+                }，可直接修改，不必从零手填。`
+          }
+          action={
+            <Button size="small" loading={insightFilling} onClick={() => void fillFromInsightReport()}>
+              按报告重填
+            </Button>
+          }
+        />
+      )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {/* 篇幅 + 字数档位 + 频道 + 分类：直接可编辑，自动同步顶栏定位与百书熔炉 */}
