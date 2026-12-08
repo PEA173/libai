@@ -1124,6 +1124,8 @@ class MCPClientManager:
         self._sessions: Dict[str, MCPSession] = {}
         self._configs: Dict[str, MCPServerConfig] = {}
         self._lock = asyncio.Lock()
+        # 连接失败的真实原因：失败会话不会进 _sessions，调用方不能再退化回「未知错误」
+        self._last_connect_errors: Dict[str, str] = {}
 
     def _create_transport(self, config: MCPServerConfig) -> MCPTransport:
         """根据配置创建对应的传输层实例"""
@@ -1246,11 +1248,17 @@ class MCPClientManager:
                 session = MCPSession(config, transport)
                 await session.connect()
                 self._sessions[name] = session
+                self._last_connect_errors.pop(name, None)
                 logger.info(f"[MCPManager] 服务器 {name} 连接成功")
                 return True
             except Exception as e:
+                self._last_connect_errors[name] = str(e) or e.__class__.__name__
                 logger.error(f"[MCPManager] 连接服务器 {name} 失败: {e}")
                 return False
+
+    def get_last_connect_error(self, name: str) -> str:
+        """最近一次连接失败的真实原因（成功连接后清空）。"""
+        return self._last_connect_errors.get(str(name), "")
 
     async def disconnect(self, name: str) -> bool:
         """断开指定 MCP 服务器的连接"""

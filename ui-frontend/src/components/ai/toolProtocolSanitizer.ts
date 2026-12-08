@@ -55,6 +55,16 @@ const PARTIAL_MARKER_TAIL_RE = (() => {
 /** 一条消息里的工具标记超过这个数即视为异常输出（防退化断言，见 T-117） */
 export const TOOL_MARKER_ANOMALY_THRESHOLD = 20;
 
+/**
+ * 推理模型偶尔把思考标签当正文吐出来（用户截图：正文里漏出孤立的 `</thinking>`）。
+ * 成对块整段丢弃（思考只应出现在思考卡里）；孤立的闭标签说明模型把思考残片写进了正文，
+ * 它之前的内容一并丢弃；剩下的零散标签直接删掉。
+ */
+const THINK_BLOCK_RE = /<think(?:ing)?\b[^>]*>[\s\S]*?<\/think(?:ing)?\s*>/gi;
+const ORPHAN_THINK_CLOSE_RE = /^[\s\S]*?<\/think(?:ing)?\s*>/i;
+const THINK_TAG_RE = /<\/?think(?:ing)?\b[^>]*>/gi;
+const PARTIAL_THINK_TAG_RE = /<\/?think(?:ing)?[^>]*$/i;
+
 /** 清完一字不剩时的中性提示；只在"确实出现过工具标记"时才给，普通空消息不给 */
 export const TOOL_PROTOCOL_EMPTY_HINT = '这一步没有产生可执行的操作，请再说一次。';
 
@@ -87,10 +97,17 @@ export function stripToolProtocolArtifactsDetailed(
   let out = source;
   for (let pass = 0; pass < 6; pass++) {
     const before = out;
+    // 先清思考标签，再清工具标记：两类都是"内部语法不该出现在正文"
+    out = out.replace(THINK_BLOCK_RE, '');
+    out = out.replace(ORPHAN_THINK_CLOSE_RE, '');
+    out = out.replace(THINK_TAG_RE, '');
     for (const re of TOOL_BLOCK_RES) out = out.replace(re, '');
     out = out.replace(TOOL_OPEN_TAIL_RE, '');
     out = out.replace(TOOL_MARKER_RE, '');
-    if (options.partialTail) out = out.replace(PARTIAL_MARKER_TAIL_RE, '');
+    if (options.partialTail) {
+      out = out.replace(PARTIAL_MARKER_TAIL_RE, '');
+      out = out.replace(PARTIAL_THINK_TAG_RE, '');
+    }
     if (out === before) break;
   }
   return { text: out.trim(), markers };

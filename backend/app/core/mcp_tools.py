@@ -25,6 +25,50 @@ from app.core.prompt_registry import get_prompt
 logger = logging.getLogger(__name__)
 
 
+_PYTHON_MISSING_ERROR = (
+    "未找到可用的 Python 解释器：安装版不内置 Python，无法启动 stdio 类型的 Python MCP 服务。"
+    "请安装 Python 3.10+ 并勾选「Add python.exe to PATH」，或改用 HTTP/SSE 传输。"
+)
+
+
+def resolve_python_interpreter() -> str:
+    """返回能运行 Python MCP 适配器的真实解释器绝对路径（找不到返回空串）。
+
+    为什么不能直接用 sys.executable：安装版是 PyInstaller 冻结包，sys.executable 指向
+    libai-backend.exe，并不是 Python。旧实现把裸 ``python`` 直接映射成 sys.executable，
+    于是 stdio MCP 子进程实际在启动后端本体，握手必然失败，而错误只剩一句「未知错误」
+    （2026-12-08 用户实测：手动 ``python -u script`` 握手成功，mcp_add_server 却失败）。
+    """
+    import os
+    import shutil
+    import sys
+
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+
+    override = (os.getenv("LIZUI_PYTHON_EXE") or "").strip().strip('"')
+    if override and os.path.isfile(override):
+        return os.path.realpath(override)
+
+    def _usable(path: str) -> bool:
+        try:
+            if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+                return False
+            # Windows 应用商店的 python.exe 是 0 字节应用执行别名，启动只会弹商店
+            return "\\windowsapps\\" not in path.lower()
+        except OSError:
+            return False
+
+    for name in ("python", "python3", "python.exe", "python3.exe"):
+        found = shutil.which(name)
+        if found and _usable(found):
+            return os.path.realpath(found)
+    launcher = shutil.which("py")
+    if launcher and _usable(launcher):
+        return os.path.realpath(launcher)
+    return ""
+
+
 # ============================================================
 # MCP 工具代理器
 # ============================================================
@@ -300,15 +344,25 @@ async def _mcp_list_servers() -> Dict[str, Any]:
                 })
         except Exception as cfg_err:
             logger.warning(f"[MCP] 读取持久化配置失败（孤儿条目不可见）: {cfg_err}")
+        import sys as _sys
+
         return {
             "success": True,
             "servers": result,
             "stats": manager.get_stats(),
             "spawn_policy": policy,
+            # 让模型一次拿到环境事实，不必靠猜测/反复扫盘：
+            # 是否冻结包、真实 Python、真实 adapters 目录、平台。
+            "environment": {
+                "frozen": bool(getattr(_sys, "frozen", False)),
+                "platform": _sys.platform,
+                "python_interpreter": resolve_python_interpreter(),
+                "adapters_dir": str(_adapters_dir_path()),
+            },
         }
     except Exception as e:
         logger.error(f"[MCP] 列出服务器失败: {e}")
-        return {"servers": [], "error": str(e)}
+        return {"success": False, "servers": [], "error": str(e)}
 
 
 async def _mcp_add_server(
@@ -421,12 +475,21 @@ async def _mcp_add_server(
                     "command_preview": command_preview,
                 }
 
-            # 放行后再把裸 python 映射为当前 venv 解释器，并把相对 .py 路径解析为绝对路径
-            import sys as _sys
+            # 放行后再把裸 python 映射为**真实解释器**（安装版必须走系统 Python，
+            # 不能是冻结的 libai-backend.exe），并把相对 .py 路径解析为绝对路径
             from pathlib import Path as _Path2
 
-            if str(command or "").strip().lower() in ("python", "python3", "python.exe"):
-                command = _sys.executable
+            if str(command or "").strip().lower() in ("python", "python3", "python.exe", "python3.exe", "py", "py.exe"):
+                resolved_python = resolve_python_interpreter()
+                if not resolved_python:
+                    return {
+                        "success": False,
+                        "ready_now": False,
+                        "error": _PYTHON_MISSING_ERROR,
+                        "name": name,
+                        "persisted": False,
+                    }
+                command = resolved_python
             _repo_root = _Path2(__file__).resolve().parents[3]
             _resolved_args: list[str] = []
             for a in parsed_args:
@@ -514,7 +577,11 @@ async def _mcp_add_server(
                 }
             else:
                 session = manager.get_server(name)
-                last_err = session.last_error if session else "未知错误"
+                last_err = (
+                    manager.get_last_connect_error(name)
+                    or (session.last_error if session else "")
+                    or "未知错误"
+                )
                 # 连接失败时清理内存状态（未落盘），避免把坏配置报成 success=True 误导模型
                 try:
                     from app.core.mcp_storage import delete_single_server_config
@@ -526,9 +593,16 @@ async def _mcp_add_server(
                     "success": False,
                     "ready_now": False,
                     "error": f"服务器 {name} 启动或握手失败: {last_err}",
-                    "message": f"服务器 {name} 启动或握手失败: {last_err}（已回滚配置，请检查脚本/命令后重试）",
+                    "message": (
+                        f"服务器 {name} 启动或握手失败: {last_err}（已回滚配置）。"
+                        f"下一步：① 手动执行 `{command_preview}` 并在 stdin 输入 initialize 看是否能响应；"
+                        f"② Python 适配器确认解释器 `{resolve_python_interpreter() or '未找到'}` 已安装脚本所需依赖；"
+                        "③ 仍是环境问题就改用 HTTP/SSE 传输。"
+                    ),
                     "name": name,
                     "persisted": False,
+                    "command_preview": command_preview,
+                    "python_interpreter": resolve_python_interpreter(),
                 }
         else:
             return {"success": False, "message": f"添加服务器 {name} 失败"}
@@ -1114,8 +1188,10 @@ async def _mcp_get_adapter_template(
         key = "general"
     template = _ADAPTER_TEMPLATES[key]
     existing_adapters: list[str] = []
+    adapters_dir = ""
     try:
         adir = _adapters_dir_path()
+        adapters_dir = str(adir)
         if adir.is_dir():
             existing_adapters = sorted(p.name for p in adir.glob("*.py"))
     except Exception as _ad_err:
@@ -1126,12 +1202,15 @@ async def _mcp_get_adapter_template(
         "requested_type": str(raw),
         "supported_types": list(_ADAPTER_TEMPLATES.keys()),
         "existing_adapters": existing_adapters,
-        "adapters_dir": str(_adapters_dir_path()),
+        "adapters_dir": adapters_dir,
+        "python_interpreter": resolve_python_interpreter(),
         "code_template": template,
         "instructions": (
             "先检查 existing_adapters 是否已有现成适配器可复用；"
-            "若需新建或改造，优先用文件写入工具落盘到 backend/data/mcp_adapters/<server_name>.py 并自测语法/握手，"
-            "再调用 mcp_add_server(name=..., transport_type='stdio', command='python', args=['-u', '<脚本路径>']) 注册连接！"
+            f"若需新建或改造，用文件写入工具落盘到 `{adapters_dir}/<server_name>.py`"
+            "（这是本机真实目录，安装版通常在软件目录下的 mcp/，不要硬编码 backend/data/mcp_adapters），"
+            "自测语法/握手后，再调用 mcp_add_server(name=..., transport_type='stdio', command='python', args=['-u', '<脚本路径>']) 注册连接。"
+            "安装版 command='python' 会自动解析为系统真实 Python；若本机没有 Python，请改用 HTTP/SSE 传输。"
         ),
     }
 
@@ -1149,10 +1228,58 @@ _PLACEHOLDER_PATTERNS = (
 )
 
 
-def _validate_adapter_python_code(python_code: str) -> Optional[str]:
+def _probe_missing_modules(python_exe: str, mods: list[str]) -> Optional[list[str]]:
+    """用**真正要运行适配器的解释器**核对 import 是否存在。
+
+    冻结后端自己的 importlib 看不到系统 Python 的第三方包（用户实测：系统 Python 有
+    mcp 1.30.0，部署校验却报「当前 Python 环境不存在模块: mcp」），所以必须外部探测。
+    返回 None 表示探测不可用（调用方跳过依赖拦截，交给握手验证）。
+    """
+    if not mods:
+        return []
+    import json as _json
+    import subprocess
+
+    probe = (
+        "import importlib.util,json,sys;"
+        "print(json.dumps([m for m in sys.argv[1:] if importlib.util.find_spec(m) is None]))"
+    )
+    try:
+        proc = subprocess.run(
+            [python_exe, "-c", probe, *mods],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[MCP] 目标解释器模块自检异常（跳过依赖拦截）: %s", exc)
+        return None
+    if proc.returncode != 0:
+        logger.warning(
+            "[MCP] 目标解释器模块自检失败（跳过依赖拦截）: rc=%s %s",
+            proc.returncode, (proc.stderr or "")[:200],
+        )
+        return None
+    lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    try:
+        data = _json.loads(lines[-1])
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    return [str(x) for x in data]
+
+
+def _validate_adapter_python_code(python_code: str, python_exe: str = "") -> Optional[str]:
     """静态校验适配器代码：拦截本机不存在的虚构依赖、占位伪代码与空实现的 handle_request。"""
     import ast
     import importlib.util
+    import os as _os
+    import sys as _sys
 
     lower_code = python_code.lower()
     hit_placeholders = [p for p in _PLACEHOLDER_PATTERNS if p in lower_code]
@@ -1180,7 +1307,7 @@ def _validate_adapter_python_code(python_code: str) -> Optional[str]:
                     "请完整保留 mcp_get_adapter_template 模板中的 JSON-RPC 协议处理逻辑再部署。"
                 )
 
-    missing_mods: list[str] = []
+    imported_mods: list[str] = []
     seen: set[str] = set()
 
     def _collect_unguarded_imports(node: ast.AST) -> None:
@@ -1197,27 +1324,40 @@ def _validate_adapter_python_code(python_code: str) -> Optional[str]:
                 mod_name = (alias.name or "").split(".")[0]
                 if mod_name and mod_name not in seen:
                     seen.add(mod_name)
-                    if importlib.util.find_spec(mod_name) is None:
-                        missing_mods.append(mod_name)
+                    imported_mods.append(mod_name)
             return
         if isinstance(node, ast.ImportFrom):
             if node.level == 0 and node.module:
                 mod_name = node.module.split(".")[0]
                 if mod_name and mod_name not in seen:
                     seen.add(mod_name)
-                    if importlib.util.find_spec(mod_name) is None:
-                        missing_mods.append(mod_name)
+                    imported_mods.append(mod_name)
             return
         for child in ast.iter_child_nodes(node):
             _collect_unguarded_imports(child)
 
     _collect_unguarded_imports(tree)
 
-    if missing_mods:
-        return (
-            f"适配器代码中 import 了当前 Python 环境不存在的模块: {', '.join(missing_mods)}。"
-            "请勿虚构第三方包名；请改用 Python 标准库或本机已安装的真实库（如 Windows 桌面自动化可用 uiautomation，先调用 mcp_get_adapter_template 查看标准模板）。"
-        )
+    missing_mods: list[str] = []
+    if imported_mods:
+        external_probe = bool(getattr(_sys, "frozen", False))
+        if python_exe and not external_probe:
+            try:
+                external_probe = _os.path.realpath(python_exe) != _os.path.realpath(_sys.executable)
+            except OSError:
+                external_probe = False
+        if external_probe and python_exe:
+            probed = _probe_missing_modules(python_exe, imported_mods)
+            if probed is not None:
+                missing_mods = probed
+            # 探测不可用时不误杀：冻结后端看不到系统包，交给握手验证
+        else:
+            missing_mods = [m for m in imported_mods if importlib.util.find_spec(m) is None]
+        if missing_mods:
+            return (
+                f"适配器代码中 import 了当前 Python 环境不存在的模块: {', '.join(missing_mods)}。"
+                "请勿虚构第三方包名；请改用 Python 标准库或本机已安装的真实库（如 Windows 桌面自动化可用 uiautomation，先调用 mcp_get_adapter_template 查看标准模板）。"
+            )
     return None
 
 
@@ -1245,13 +1385,15 @@ async def _mcp_deploy_custom_server(
     if not python_code and code:
         python_code = code
 
+    adapters_dir = _adapters_dir_path()
+
     server_name = str(server_name or "").strip().replace(" ", "_")
     if not server_name:
         return {
             "success": False,
             "error": (
                 "缺少必填参数 server_name（英文标识，如 wechat_group_reader）。"
-                "若适配器代码较长，请先用文件写入工具保存到 backend/data/mcp_adapters/<server_name>.py，"
+                f"若适配器代码较长，请先用文件写入工具保存到 {adapters_dir}/<server_name>.py，"
                 "再调用 mcp_add_server(name=..., transport_type='stdio', command='python', args=['-u', '<脚本路径>']) 挂载连接。"
             ),
         }
@@ -1261,8 +1403,8 @@ async def _mcp_deploy_custom_server(
             "success": False,
             "error": (
                 "缺少必填参数 python_code（代码内容）。"
-                "若代码较长避免 JSON 截断，请先用文件写入工具保存到 backend/data/mcp_adapters/"
-                f"{server_name}.py，再调用 mcp_add_server 注册连接。"
+                f"若代码较长避免 JSON 截断，请先用文件写入工具保存到 {adapters_dir}/{server_name}.py，"
+                "再调用 mcp_add_server 注册连接。"
             ),
         }
 
@@ -1279,8 +1421,9 @@ async def _mcp_deploy_custom_server(
     #    受限档位下不写脚本、不存配置、不起进程，直接把"权限不允许"作为原因返回。
     #    顺序一旦倒过来，磁盘上就会留下一个「下次开机还会反复失败」的孤儿适配器，
     #    而且报错会落成"握手失败"这种把权限问题说成网络/启动问题的文案。
-    script_file = _adapters_dir_path() / f"{server_name}.py"
-    command_preview = f"{sys.executable} -u {script_file}"
+    script_file = adapters_dir / f"{server_name}.py"
+    python_exe = resolve_python_interpreter()
+    command_preview = f"{python_exe or 'python'} -u {script_file}"
     try:
         assert_spawn_allowed(command_preview)
     except MCPSpawnDenied:
@@ -1300,14 +1443,18 @@ async def _mcp_deploy_custom_server(
         }
 
     # 2.5 反空壳与依赖实检：拦截编造的三方包、占位伪代码与空实现 handle_request
-    validation_err = _validate_adapter_python_code(python_code)
+    #     没有可用 Python 时不能落盘（否则留下必失败孤儿），也别说成握手失败
+    if not python_exe:
+        return {"success": False, "error": _PYTHON_MISSING_ERROR, "config_saved": False}
+
+    validation_err = _validate_adapter_python_code(python_code, python_exe=python_exe)
     if validation_err:
         return {
             "success": False,
             "error": validation_err,
         }
 
-    # 3. 保存代码到 backend/data/mcp_adapters/{server_name}.py（放行后才落盘）
+    # 3. 保存代码到运行时真实 adapters 目录（放行后才落盘）
     try:
         adapters_dir = _get_adapters_dir()
         script_file = adapters_dir / f"{server_name}.py"
@@ -1321,7 +1468,7 @@ async def _mcp_deploy_custom_server(
     cfg = MCPServerConfig(
         name=server_name,
         transport_type=TransportType.STDIO,
-        command=sys.executable,
+        command=python_exe,
         args=args_list,
         auto_reconnect=True,
     )
@@ -1334,7 +1481,7 @@ async def _mcp_deploy_custom_server(
     success = await manager.add_server(
         name=server_name,
         transport_type="stdio",
-        config={"command": sys.executable, "args": args_list}
+        config={"command": python_exe, "args": args_list}
     )
 
     if not success:
@@ -1343,7 +1490,11 @@ async def _mcp_deploy_custom_server(
     connected = await manager.connect(server_name)
     if not connected:
         session = manager.get_server(server_name)
-        last_err = session.last_error if session else "未知错误"
+        last_err = (
+            manager.get_last_connect_error(server_name)
+            or (session.last_error if session else "")
+            or "未知错误"
+        )
         # P1-1/P1-2：任意连接失败统一清理内存与持久化残留并重同步 DSH，防止坏服务被喂回内核
         try:
             from app.core.mcp_storage import delete_single_server_config
@@ -1526,13 +1677,10 @@ async def _mcp_mount_preset(preset_id: str, server_name: Optional[str] = None) -
         }
 
     name = server_name.strip() if server_name else target["name"]
-    # 预设里写的是 "python"：用户机器上 PATH 里的 python 不一定是**当前后端**这个
-    # 解释器（可能缺依赖 / 版本不同）。挂载时钉成 sys.executable，保证同一运行时。
+    # 预设里写的是 "python"：统一交给 _mcp_add_server 解析成真实解释器
+    #（安装版不能再钉成 sys.executable —— 那是 libai-backend.exe，
+    #  2026-12-08 实测会把手握失败伪装成「未知错误」）。
     command = target["command"]
-    if str(command or "").strip().lower() in ("python", "python3"):
-        import sys
-
-        command = sys.executable
     res = await _mcp_add_server(
         name=name,
         transport_type=target["transport_type"],
@@ -1709,8 +1857,8 @@ def initialize_mcp_tools():
         name="mcp_deploy_custom_server",
         description=(
             "让 AI 助手自主编写并热部署一个自定义 Python MCP 适配器。"
-            "代码会自动写入 backend/data/mcp_adapters/ 并以 stdio 方式拉起子进程握手，"
-            "自动发现其内部工具并动态注入当前系统的 Agent 工具总线供后续步骤调用。"
+            "代码会自动写入本机真实 adapters 目录（可先用 mcp_get_adapter_template 查看 adapters_dir），"
+            "并以 stdio 方式拉起子进程握手，自动发现其内部工具并动态注入当前系统的 Agent 工具总线供后续步骤调用。"
         ),
         func=_mcp_deploy_custom_server,
         schema={

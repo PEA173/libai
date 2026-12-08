@@ -1048,7 +1048,12 @@ async def execute_agent_plan_step(
                 code_text = code_match.group(1) if code_match else generated_content
                 target_path = "backend/data/generated_artifacts/artifact.py"
                 if "mcp" in goal.lower():
-                    target_path = "backend/data/mcp_adapters/custom_server.py"
+                    try:
+                        from app.core.mcp_tools import _adapters_dir_path
+
+                        target_path = str(_adapters_dir_path() / "custom_server.py")
+                    except Exception:
+                        target_path = "mcp_adapters/custom_server.py"
                 write_args = {
                     "path": target_path,
                     "content": code_text,

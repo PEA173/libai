@@ -652,13 +652,21 @@ def _parse_strict_bool_flag(val: Any) -> bool:
         return val.strip().lower() in ("1", "true", "yes")
     return False
 
+_EMPTY_REPLY_NUDGE_PROMPT = (
+    "【系统纠偏】上一步的工具已经执行完成，但你还没有输出任何正文。"
+    "请基于已经拿到的工具结果，直接用中文给出最终答复；"
+    "如果任务没有完成，请如实说明卡在哪一步、真实报错和下一步可执行方案。"
+    "不要重复调用刚刚已经成功执行过的工具。"
+)
+
 _EXECUTION_NUDGE_PROMPT = (
     "【系统纠偏】你刚才没有调用任何执行工具，只是口头给出了方案或声称文件已存在。"
     "用户明确要求你**直接动手完成并连接**，不是让你给教程。\n"
     "请现在立刻调用工具实际执行：\n"
-    "1. 需要编写并连接自定义 MCP 服务时：先调用 `lzh_tools_call(tool='mcp_list_servers')` 并检查 `backend/data/mcp_adapters/` 已有适配器；"
-    "然后优先用文件写入工具把 Python 脚本落盘到 `backend/data/mcp_adapters/<name>.py` 并自测语法，"
-    "再用 `lzh_tools_call(tool='mcp_add_server', arguments={...})` 挂载并确认 `registered_tools` 非空；\n"
+    "1. 需要编写并连接自定义 MCP 服务时：先调用 `lzh_tools_call(tool='mcp_list_servers')` 查看环境与已有服务；"
+    "再调用 `lzh_tools_call(tool='mcp_get_adapter_template')` 拿到真实的 `adapters_dir` 与 `python_interpreter`，"
+    "把 Python 脚本写到该 `adapters_dir` 下（不要硬编码 backend/data/mcp_adapters），"
+    "然后用 `lzh_tools_call(tool='mcp_add_server', arguments={...})` 挂载并确认 `registered_tools` 非空；\n"
     "2. 需要创建/修改文件时：直接调用文件写入工具真正落盘到磁盘；\n"
     "3. 严禁教用户手动修改任何外部软件或第三方客户端的配置文件；若确实无法完成，只如实汇报卡在哪一步、真实报错与下一步选项。"
 )
@@ -4806,8 +4814,36 @@ async def _ai_chat_stream_core(
             except Exception as _rem_err:  # noqa: BLE001 - 提醒投递失败不得反噬本轮回答
                 logger.warning("[AI Stream] 定时提醒投递失败 session=%s: %s", _chat_sid, _rem_err)
 
+            # 第 3 层：无会话种子（首次 / 会话丢失）才需要把整段历史压进 prompt。
+            # 复用统一上下文压缩器（T-215），避免跨天长历史/超大工具结果把内核 prompt 撑爆；
+            # 有会话时历史在内核 session log 里，这里不重复注入。
+            _dsh_seed_msgs = msgs
+            if not str(_dsh_sid or "").strip() and msgs:
+                try:
+                    from app.services.context_compressor import compress_if_needed
+
+                    _seed_outcome = await compress_if_needed(
+                        msgs,
+                        session_id=_chat_sid or "",
+                        model=model or "",
+                        provider=provider or "",
+                    )
+                    if _seed_outcome.compressed or _seed_outcome.degraded:
+                        _dsh_seed_msgs = _seed_outcome.messages
+                    if _seed_outcome.compressed or _seed_outcome.degraded:
+                        logger.info(
+                            "[AI Stream] 新会话种子上下文已处理：tokens %s→%s（%s）",
+                            _seed_outcome.original_tokens,
+                            _seed_outcome.compressed_tokens,
+                            _seed_outcome.reason or "",
+                        )
+                    async for _ctx_evt in emit("context_state", _seed_outcome.to_response()):
+                        yield _ctx_evt
+                except Exception as _seed_err:  # noqa: BLE001
+                    logger.warning("[AI Stream] 新会话种子上下文整理跳过（旁路）: %s", _seed_err)
+
             _dsh_prompt = _dsh_turn_prompt(
-                msgs, session_id=_dsh_sid, user_message=user_message
+                _dsh_seed_msgs, session_id=_dsh_sid, user_message=user_message
             )
             logger.info(
                 "[AI Stream] 内核 prompt 组装：session=%s 全量=%d 条 -> 本轮=%d 字（%s）",
@@ -4856,6 +4892,7 @@ async def _ai_chat_stream_core(
 
             _cur_dsh_prompt = _dsh_prompt
             _dsh_exec_retried = False
+            _dsh_empty_retried = False
             while True:
                 _need_exec_retry = False
                 async for _dsh_evt in dsh_bridge.run_assistant_stream(
@@ -5176,6 +5213,30 @@ async def _ai_chat_stream_core(
                                     async for _evt in emit("content", {"content": "\n\n---\n\n"}):
                                         yield _evt
                                     _dsh_answer_parts.clear()
+                                break
+                        # 工具执行完但零正文：模型只做了动作、没给结论。同会话补发一次
+                        # 「基于结果直接答复」的纠偏续轮，避免用户只看到「未产生文本回复」。
+                        if (
+                            not _dsh_empty_retried
+                            and _dsh_tool_calls > 0
+                            and not "".join(_dsh_answer_parts).strip()
+                        ):
+                            _resume_sid = str(_dsh_evt.get("session_id") or _dsh_sid or "").strip()
+                            if _resume_sid:
+                                _dsh_empty_retried = True
+                                _need_exec_retry = True
+                                _dsh_sid = _resume_sid
+                                _cur_dsh_prompt = _EMPTY_REPLY_NUDGE_PROMPT
+                                logger.warning(
+                                    "[AI Stream] 工具已执行但零正文（tools=%d），触发同会话补答续轮 session=%s",
+                                    _dsh_tool_calls,
+                                    _resume_sid,
+                                )
+                                async for _evt in emit("status", {
+                                    "phase": "empty_reply_retry",
+                                    "message": "工具已执行完成，正在补写最终答复…",
+                                }):
+                                    yield _evt
                                 break
                         _done_sent = True
                         # T-390：答复正文 + 本轮工具调用数 ⇒ 未验证声明标记（前端一行中性提示）

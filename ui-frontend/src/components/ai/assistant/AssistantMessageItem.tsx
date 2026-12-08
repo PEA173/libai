@@ -328,7 +328,11 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
                   {errorIndicator}
                   {msg.content && msg.content.trim() ? (
                     renderMessageContent(msg.content)
-                  ) : !isStreaming && msg.status !== 'tool-running' ? (
+                  ) : !isStreaming &&
+                    msg.status !== 'tool-running' &&
+                    !msg.thinking?.trim() &&
+                    !(msg.toolCalls?.length) &&
+                    !msg.toolProgress ? (
                     <div
                       className="ai-md-root ai-empty-fallback-text"
                       style={{ color: 'var(--ds-text-secondary)', fontSize: 13, lineHeight: 1.6 }}

@@ -356,7 +356,7 @@ def check_read_before_write(
         message=(
             "写前检索门禁拦截：在写代码、建文件或部署自定义 MCP 前，"
             "必须先检索仓库已有实现与注册表（如代码搜索、lzh_tools_search、"
-            "查看 backend/data/mcp_adapters/ 或 mcp_list_servers），确认可复用或无现成实现后再写。"
+            "mcp_list_servers / mcp_get_adapter_template 查看真实 adapters_dir），确认可复用或无现成实现后再写。"
         ),
     )
 

@@ -324,3 +324,114 @@ async def test_ai_stream_surfaces_switch_line_and_ledger(tmp_path, monkeypatch):
     assert switched and switched[0]["metadata"]["to_model"] == "nvidia/nvidia/nemotron"
     # 正文照常到达
     assert any(f.get("type") == "content" and f.get("content") == "梨" for f in frames)
+
+
+@pytest.mark.asyncio
+async def test_empty_reply_after_tools_triggers_summary_retry(tmp_path, monkeypatch):
+    """工具执行完但零正文 ⇒ 同会话补发一次「基于结果直接答复」，正文正常下发。"""
+    from app.api import ai as ai_module
+
+    monkeypatch.setenv(dsh_bridge.DSH_SESSION_STORE_ENV, str(tmp_path / "s.json"))
+    calls: list[str] = []
+
+    async def fake_stream(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            yield {"type": "session", "session_id": "s-empty-reply"}
+            yield {"type": "tool_call", "tool": "mcp_add_server", "tool_call_id": "t1", "arguments": {}}
+            yield {
+                "type": "tool_result", "tool": "mcp_add_server", "tool_call_id": "t1",
+                "status": "done", "result": "connected",
+            }
+            yield {"type": "done", "engine": "dsh", "elapsed_s": 3.0,
+                   "session_id": "s-empty-reply", "attempts": ()}
+            return
+        yield {"type": "session", "session_id": "s-empty-reply"}
+        yield {"type": "content", "content": "工具已经执行完成，最终答复在这里。"}
+        yield {"type": "done", "engine": "dsh", "elapsed_s": 1.0,
+               "session_id": "s-empty-reply", "attempts": ()}
+
+    monkeypatch.setattr(dsh_bridge, "run_assistant_stream", fake_stream)
+
+    response = await ai_module._ai_chat_stream_core(
+        {"messages": [{"role": "user", "content": "帮我把 MCP 接上"}], "session_id": ""}
+    )
+    body = ""
+    async for chunk in response.body_iterator:
+        body += chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+
+    frames = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        try:
+            parsed = json.loads(line[5:].strip())
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            frames.append(parsed)
+
+    retry_frames = [
+        f for f in frames
+        if f.get("type") == "status" and f.get("phase") == "empty_reply_retry"
+    ]
+    assert retry_frames, [f.get("type") for f in frames]
+    assert "补写最终答复" in retry_frames[0].get("message", "")
+    assert len(calls) == 2
+    assert calls[1] == ai_module._EMPTY_REPLY_NUDGE_PROMPT
+    assert any(
+        f.get("type") == "content" and "最终答复在这里" in (f.get("content") or "")
+        for f in frames
+    )
+    assert any(f.get("type") == "done" for f in frames)
+
+
+@pytest.mark.asyncio
+async def test_new_session_seed_uses_context_compressor(tmp_path, monkeypatch):
+    """无会话种子：长历史必须先过统一上下文压缩器，再交给内核 prompt。"""
+    from types import SimpleNamespace
+
+    from app.api import ai as ai_module
+    import app.services.context_compressor as cc
+
+    captured: dict = {}
+
+    async def fake_compress(messages, **kwargs):
+        return SimpleNamespace(
+            compressed=True,
+            degraded=False,
+            messages=[
+                {"role": "system", "content": "SUMMARY-MARK"},
+                {"role": "user", "content": "最新问题"},
+            ],
+            original_tokens=90000,
+            compressed_tokens=3000,
+            reason="test",
+            to_response=lambda: {"state": "compressed", "reason": "test"},
+        )
+
+    monkeypatch.setattr(cc, "compress_if_needed", fake_compress)
+
+    async def fake_stream(prompt, **kwargs):
+        captured["prompt"] = prompt
+        yield {"type": "content", "content": "好"}
+        yield {"type": "done", "engine": "dsh", "session_id": "s-seed", "elapsed_s": 1.0, "attempts": ()}
+
+    monkeypatch.setattr(dsh_bridge, "run_assistant_stream", fake_stream)
+    monkeypatch.setenv(dsh_bridge.DSH_SESSION_STORE_ENV, str(tmp_path / "s.json"))
+
+    response = await ai_module._ai_chat_stream_core({
+        "messages": [
+            {"role": "system", "content": "SYS"},
+            {"role": "user", "content": "OLD-HISTORY-MARK"},
+            {"role": "assistant", "content": "OLD-REPLY"},
+            {"role": "user", "content": "最新问题"},
+        ],
+        "session_id": "",
+    })
+    async for _chunk in response.body_iterator:
+        pass
+
+    assert "SUMMARY-MARK" in captured["prompt"]
+    assert "OLD-HISTORY-MARK" not in captured["prompt"]

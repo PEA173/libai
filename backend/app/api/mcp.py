@@ -466,17 +466,16 @@ class MCPResourceReadRequest(BaseModel):
 @mcp_router.get("/presets")
 async def list_mcp_presets(category: Optional[str] = None, query: Optional[str] = None):
     """官方预设目录（含 available / unavailable_reason，界面据此如实展示可挂载性）。"""
-    import sys
+    from app.core.mcp_tools import resolve_python_interpreter
 
     result = await _mcp_discover_catalog(category=category, query=query)
-    # 可用预设若写的是 "python"，回给界面的应是**当前后端这个解释器**：
-    # 用户点「一键填入」保存后，起进程用的就是同一运行时（不会因 PATH 里另一个
-    # python 缺依赖而握手失败）。
+    # 可用预设若写的是 "python"，回给界面的应是**真实解释器**：
+    # 安装版 sys.executable 是 libai-backend.exe，不能拿去跑 Python 脚本。
     presets = []
     for preset in result.get("presets", []):
         item = dict(preset)
         if item.get("available") and str(item.get("command") or "").strip().lower() in ("python", "python3"):
-            item["command"] = sys.executable
+            item["command"] = resolve_python_interpreter() or item["command"]
         presets.append(item)
     result["presets"] = presets
     return {"code": 0, "message": "success", "data": result}

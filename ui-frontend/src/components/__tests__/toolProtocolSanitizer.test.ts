@@ -53,4 +53,22 @@ describe('工具协议标记剥离（T-117）', () => {
     expect(TOOL_PROTOCOL_EMPTY_HINT).not.toMatch(/tool_call|协议|protocol/i);
     expect(TOOL_PROTOCOL_EMPTY_HINT.length).toBeGreaterThan(4);
   });
+
+  it('思考标签不得漏进正文（用户截图 </thinking> 回归）', () => {
+    const r = stripToolProtocolArtifactsDetailed('先看末尾。 </thinking>要点如下：');
+    expect(r.text).toBe('要点如下：');
+    expect(r.text).not.toMatch(/think/i);
+  });
+
+  it('成对 <thinking> 块整段丢弃；孤立闭标签前的思考残片也丢弃', () => {
+    const paired = stripToolProtocolArtifactsDetailed('<thinking>内部推理</thinking>正式回答');
+    expect(paired.text).toBe('正式回答');
+    const orphan = stripToolProtocolArtifactsDetailed('内部推理残片</thinking>正式回答');
+    expect(orphan.text).toBe('正式回答');
+  });
+
+  it('流式半截思考标签不闪现在正文里', () => {
+    const r = stripToolProtocolArtifactsDetailed('正式回答</think', { partialTail: true });
+    expect(r.text).toBe('正式回答');
+  });
 });

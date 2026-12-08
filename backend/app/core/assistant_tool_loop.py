@@ -350,16 +350,20 @@ def confirm_command_preview(name: str, args: dict) -> str:
     if name == "terminal":
         return str(args.get("command") or "").strip()
     if name == "mcp_deploy_custom_server":
-        import sys
-
         raw = str(args.get("server_name") or "").strip().replace(" ", "_")
         try:
             from app.core.mcp_tools import _adapters_dir_path
 
             script = _adapters_dir_path() / f"{raw}.py"
         except Exception:
-            script = f"backend/data/mcp_adapters/{raw}.py"
-        return f"{sys.executable} -u {script}"
+            script = f"mcp_adapters/{raw}.py"
+        try:
+            from app.core.mcp_tools import resolve_python_interpreter
+
+            python_exe = resolve_python_interpreter() or "python"
+        except Exception:
+            python_exe = "python"
+        return f"{python_exe} -u {script}"
     if name == "mcp_add_server":
         raw_args = args.get("args")
         if isinstance(raw_args, str):

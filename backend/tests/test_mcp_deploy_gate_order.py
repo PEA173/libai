@@ -11,6 +11,8 @@
 
 import asyncio
 import json
+import os
+import sys
 
 import pytest
 
@@ -21,7 +23,7 @@ from app.core.assistant_tool_loop import (
     run_assistant_tool_loop,
 )
 from app.core.mcp_manager import MCPServerConfig, TransportType
-from app.core.mcp_tools import _mcp_add_server, _mcp_deploy_custom_server
+from app.core.mcp_tools import _mcp_add_server, _mcp_deploy_custom_server, _mcp_get_adapter_template
 
 READ_ONLY = "read-only"
 
@@ -52,6 +54,58 @@ def _redirect_data_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("LIZUI_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("app.core.mcp_storage.get_mcp_config_path", lambda: cfg_file)
     return cfg_file
+
+
+def test_frozen_backend_maps_python_to_real_interpreter(monkeypatch, tmp_path):
+    """安装版冻结后端：裸 python 必须解析成真实解释器，不能是 libai-backend.exe。"""
+    from app.core import mcp_tools
+
+    fake_backend = tmp_path / "libai-backend.exe"
+    fake_backend.write_bytes(b"exe")
+    fake_python = tmp_path / "python.exe"
+    fake_python.write_bytes(b"python")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_backend))
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name: str(fake_python) if name in ("python", "python3") else None,
+    )
+
+    resolved = mcp_tools.resolve_python_interpreter()
+    assert os.path.normcase(os.path.realpath(resolved)) == os.path.normcase(os.path.realpath(str(fake_python)))
+
+
+@pytest.mark.asyncio
+async def test_frozen_backend_without_python_reports_clear_error(monkeypatch, forbid_spawn):
+    """找不到真实 Python 时，必须明说原因，不能起进程、不能落成「未知错误」。"""
+    from app.core import mcp_tools
+
+    monkeypatch.delenv("TERMINAL_CONFINE_POLICY", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\fake\libai-backend.exe")
+    monkeypatch.setattr("shutil.which", lambda name: None)
+
+    res = await mcp_tools._mcp_add_server(
+        name="t_frozen_no_python",
+        transport_type="stdio",
+        command="python",
+        args='["-u", "whatever.py"]',
+    )
+
+    assert res["success"] is False
+    assert "未找到可用的 Python 解释器" in res["error"]
+    assert forbid_spawn == []
+
+
+@pytest.mark.asyncio
+async def test_adapter_template_returns_runtime_adapters_dir(monkeypatch, tmp_path):
+    """模板指引必须给运行时真实目录，不能再写死 backend/data/mcp_adapters。"""
+    monkeypatch.setenv("LIZUI_DATA_DIR", str(tmp_path))
+    res = await _mcp_get_adapter_template("general")
+
+    assert res["adapters_dir"] == str(tmp_path / "mcp_adapters")
+    assert res["adapters_dir"] in res["instructions"]
+    assert "落盘到 backend/data/mcp_adapters" not in res["instructions"]
 
 
 @pytest.mark.asyncio
