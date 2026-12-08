@@ -23,7 +23,7 @@ import {
   FileDoneOutlined,
 } from '@ant-design/icons';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
-import { INCUBATION_STAGE_MAP, stageLabel, stageState } from '@/constants/incubationStages';
+import { stageMetaForProject, stageLabel, stageState } from '@/constants/incubationStages';
 import { LINKAGE_CHECK_MAP, moduleLayerName } from '@/constants/incubationRelations';
 import { checkIncubationCompleteness } from '@/utils/incubationCheck';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
@@ -39,6 +39,7 @@ import WorldViewPanel from '@/components/incubation/WorldViewPanel';
 import GoldFingerPanel from '@/components/incubation/GoldFingerPanel';
 import CharactersPanel from '@/components/incubation/CharactersPanel';
 import OutlinePanel from '@/components/incubation/OutlinePanel';
+import ShortDraftPanel from '@/components/incubation/ShortDraftPanel';
 import SourceStagePanel from '@/components/incubation/SourceStagePanel';
 import AICheckPanel, { type AiCheckUiState } from '@/components/incubation/AICheckPanel';
 import ProseQualityPanel from '@/components/incubation/ProseQualityPanel';
@@ -83,7 +84,8 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
   activeSourceKey,
 }) => {
   const stage = project.current_stage;
-  const meta = INCUBATION_STAGE_MAP[stage];
+  const isShort = project.blueprint?.story_length === 'short';
+  const meta = stageMetaForProject(stage, project);
   const state = stageState(project.stage_progress, stage);
   const navigate = useNavigate();
   const updateProject = useIncubationStore((s) => s.updateProject);
@@ -98,10 +100,6 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
 
   /** 孵化完成 → 创建正式作品（携带全部孵化成果，后端事务写入各领域表） */
   const [creating, setCreating] = useState(false);
-  /** 短篇一键生成全稿状态 */
-  const [generatingShortDraft, setGeneratingShortDraft] = useState(false);
-  const [shortDraftStatus, setShortDraftStatus] = useState<{ percent: number; message: string } | null>(null);
-  const shortDraftAbortRef = React.useRef<AbortController | null>(null);
   /** 创作来源阶段：已选来源数量（由 SourceStagePanel 上抛，用于外层阶段标题旁展示） */
   const [sourceCount, setSourceCount] = useState(project.selected_sources?.length ?? 0);
   const ensureFormalNovel = async (forceCreate = false): Promise<string> => {
@@ -179,97 +177,6 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
     }
   };
 
-  /** 短篇一键生成全稿：自动创建/关联短篇作品 → 逐节流式生成完整正文并落库 → 直接进入编辑器 */
-  const handleGenerateFullShortDraft = async () => {
-    if (!project || generatingShortDraft) return;
-    setGeneratingShortDraft(true);
-    setShortDraftStatus({ percent: 3, message: '正在创建短篇作品并初始化写作上下文...' });
-    const controller = new AbortController();
-    shortDraftAbortRef.current = controller;
-    try {
-      const novelId = await ensureFormalNovel(false);
-      const bp = project.blueprint || ({} as any);
-      const resp = await fetch('/api/incubate/generate-short-draft', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          novel_id: novelId,
-          title: bp.title || project.project_name || '未命名短篇',
-          genre: bp.genre || `短篇-${bp.category || '短篇'}`,
-          word_count_tier: bp.word_count_tier || '1w_3w',
-          intro: bp.intro || stageContentText(project, 'intro') || '',
-          characters: stageContentText(project, 'characters') || bp.character_direction || '',
-          outline: stageContentText(project, 'outline') || bp.plot_direction || '',
-        }),
-      });
-      if (!resp.ok || !resp.body) {
-        throw new Error(`服务响应异常 (${resp.status})`);
-      }
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buf = '';
-      let finalWords = 0;
-      let finalChapters = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const blocks = buf.split('\n\n');
-        buf = blocks.pop() || '';
-        for (const blk of blocks) {
-          const lines = blk.split('\n');
-          let ev = 'message';
-          const dataLines: string[] = [];
-          for (const ln of lines) {
-            if (ln.startsWith('event:')) ev = ln.slice(6).trim();
-            else if (ln.startsWith('data:')) dataLines.push(ln.slice(5).trim());
-          }
-          if (!dataLines.length) continue;
-          let payload: any;
-          try {
-            payload = JSON.parse(dataLines.join('\n'));
-          } catch {
-            continue;
-          }
-          if (ev === 'progress') {
-            setShortDraftStatus({
-              percent: Number(payload.percent || 10),
-              message: String(payload.message || '正在生成短篇正文...'),
-            });
-          } else if (ev === 'done') {
-            finalWords = Number(payload.word_count || 0);
-            finalChapters = Number(payload.chapters || 0);
-            setShortDraftStatus({ percent: 100, message: String(payload.message || '短篇全稿生成完成') });
-          } else if (ev === 'error') {
-            throw new Error(String(payload.message || '生成失败，请稍后重试'));
-          }
-        }
-      }
-      // 刷新书架作品字数与章节数
-      const curNovels = useNovelStore.getState().novels;
-      useNovelStore.getState().setNovels(
-        curNovels.map((n) =>
-          String(n.id) === novelId
-            ? { ...n, wordCount: finalWords || n.wordCount, chapterCount: finalChapters || n.chapterCount }
-            : n,
-        ),
-      );
-      messageApi.success(`短篇全稿已生成（${finalChapters} 节，约 ${finalWords} 字），正在进入创作中心`);
-      navigate(`/chapters/${novelId}`);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
-        messageApi.info('已停止生成短篇全稿（已生成章节已自动保存）');
-      } else {
-        console.error('一键生成短篇全稿失败:', err);
-        messageApi.error(err instanceof Error ? err.message : '短篇全稿生成失败，请稍后重试');
-      }
-    } finally {
-      setGeneratingShortDraft(false);
-      shortDraftAbortRef.current = null;
-    }
-  };
-
   const blueprintField = meta.blueprintKey;
   const synced =
     blueprintField && draft.trim().length > 0
@@ -330,6 +237,15 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
         .map((v) => (v.length > 40 ? `${v.slice(0, 40)}…` : v))
         .join('；');
     const wv = project.stage_contents.world?.fields ?? {};
+    if (bp.story_length === 'short') {
+      return [
+        { label: '短篇定位与标签', value: genreText },
+        { label: '短篇标题', value: bp.title },
+        { label: '开篇导语', value: bp.lead || bp.intro },
+        { label: '核心人设与冲突', value: fieldSummary(ch) },
+        { label: '节拍与反转大纲', value: fieldSummary(ol) },
+      ];
+    }
     const rows: Array<{ label: string; value: string }> = [
       { label: '分类与标签', value: genreText },
       { label: '书名', value: bp.title },
@@ -428,7 +344,11 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
           <Alert
             type="success"
             showIcon
-            description="各阶段内容已汇总为完整创作蓝图。完成下方质量检查后，可一键创建正式作品并直接进入创作中心。"
+            description={
+              isShort
+                ? '短篇核心设定已就绪。可在下方直接流式生成完整短篇成稿，并在线阅读、手动修改、单节重写或导出，无需转为正式作品。'
+                : '各阶段内容已汇总为完整创作蓝图。完成下方质量检查后，可一键创建正式作品并直接进入创作中心。'
+            }
             style={{ borderRadius: 10 }}
           />
           <div
@@ -544,12 +464,17 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
               </div>
             )}
           </div>
-          {/* AI 质量检查（完成质量门第二道门：跨模块一致性/商业潜力/创新度/冲突检测） */}
-          <AICheckPanel project={project} isDark={isDark} onStateChange={onAiCheckChange} />
-          {/* 第三道门：质感黄牌。前两道门查"填没填"和"自不自洽"，这一条查"新不新、实不实"，
-              只提示不阻断（0 token 本地算，所以随时可以重跑） */}
-          <ProseQualityPanel project={project} isDark={isDark} title="成品质感检查" />
-          {/* 孵化完成 → 创建正式作品（闭环出口：孵化成果一次性落地为正式作品） */}
+          {/* 长篇专属：AI 质量检查与成品质感检查（短篇在下方直接出成稿，不挂长篇质检） */}
+          {!isShort && (
+            <>
+              <AICheckPanel project={project} isDark={isDark} onStateChange={onAiCheckChange} />
+              <ProseQualityPanel project={project} isDark={isDark} title="成品质感检查" />
+            </>
+          )}
+          {/* 短篇第 5 步：直接在孵化工作区内生成、阅读、修改与导出完整短篇成稿（不转正式作品）；长篇保留创建正式作品卡片 */}
+          {isShort ? (
+            <ShortDraftPanel project={project} isDark={isDark} autoSave={autoSave} />
+          ) : (
           <div
             style={{
               borderRadius: 12,
@@ -573,61 +498,28 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
               孵化项目保留，可随时返回修改后重新创建。
             </div>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-              {project.blueprint?.story_length === 'short' && (
-                <Button
-                  type="primary"
-                  icon={<RocketOutlined />}
-                  loading={generatingShortDraft}
-                  disabled={creating}
-                  onClick={() => void handleGenerateFullShortDraft()}
-                  style={{ background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}
-                >
-                  {generatingShortDraft ? '正在生成短篇全稿...' : '一键生成短篇全稿'}
-                </Button>
-              )}
-              {generatingShortDraft && (
-                <Button size="small" onClick={() => shortDraftAbortRef.current?.abort()}>
-                  停止生成
-                </Button>
-              )}
               {(() => {
                 const linked = project.status === 'completed_linked' && Boolean(project.linked_novel_id);
-                const isShort = project.blueprint?.story_length === 'short';
                 return (
                   <Button
-                    type={isShort ? 'default' : 'primary'}
+                    type="primary"
                     icon={<RocketOutlined />}
                     loading={creating}
-                    disabled={generatingShortDraft}
                     onClick={() => void handleCreateNovel()}
-                    style={isShort ? undefined : { background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}
+                    style={{ background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}
                   >
-                    {linked ? '进入创作中心' : (isShort ? '仅创建空白短篇作品' : '创建正式作品并进入创作中心')}
+                    {linked ? '进入创作中心' : '创建正式作品并进入创作中心'}
                   </Button>
                 );
               })()}
               {project.status === 'completed_linked' && project.linked_novel_id && (
-                <Button loading={creating} disabled={generatingShortDraft} onClick={() => void handleCreateNovel(true)}>
+                <Button loading={creating} onClick={() => void handleCreateNovel(true)}>
                   以最新孵化内容重新创建作品
                 </Button>
               )}
             </div>
-            {shortDraftStatus && (
-              <div style={{ marginTop: 10, fontSize: 12, color: 'var(--ds-text-secondary)' }}>
-                <div style={{ marginBottom: 4 }}>{shortDraftStatus.message}（{shortDraftStatus.percent}%）</div>
-                <div style={{ height: 6, borderRadius: 99, background: 'var(--ds-border)', overflow: 'hidden' }}>
-                  <div
-                    style={{
-                      width: `${shortDraftStatus.percent}%`,
-                      height: '100%',
-                      background: 'var(--ds-primary)',
-                      transition: 'width 0.3s ease',
-                    }}
-                  />
-                </div>
-              </div>
-            )}
           </div>
+          )}
         </>
       ) : (
         <>
@@ -645,12 +537,12 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
               />
             </>
           )}
-          {/* 书名与简介（合并阶段）：两个面板同屏，商业承诺一起定；封面制作挂尾部（前置：书名+作者名） */}
+          {/* 书名与简介 / 短篇标题与导语（短篇不捆绑长篇封面制作面板） */}
           {stage === 'title' && (
             <>
               <TitlePanel project={project} isDark={isDark} autoSave={autoSave} />
               <IntroPanel project={project} isDark={isDark} autoSave={autoSave} />
-              <CoverPanel project={project} isDark={isDark} autoSave={autoSave} />
+              {!isShort && <CoverPanel project={project} isDark={isDark} autoSave={autoSave} />}
             </>
           )}
           {/* 世界观：九项结构框架（世界认知与叙事系统设计） */}

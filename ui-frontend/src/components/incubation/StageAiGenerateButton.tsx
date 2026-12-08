@@ -469,11 +469,12 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
   // V28: 原采纳写入逻辑（由带撞梗守卫的 handleAdopt 在放行后调用）
   const performAdopt = () => {
     if (!result) return;
+    const isShort = project.blueprint?.story_length === 'short';
     if (stage === 'title') {
       // v2：优先取选中的候选；降级/旧格式回退 result.text
       const picked = result.candidates?.[selCand]?.title ?? result.text ?? '';
       if (!picked) return;
-      const next = truncateTitle(picked.replace(/[《》]/g, ''), 15);
+      const next = truncateTitle(picked.replace(/[《》]/g, ''), isShort ? 25 : 15);
       autoSave.schedule(
         {
           blueprint: { title: next },
@@ -484,10 +485,10 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
         { flush: true }
       );
     } else if (stage === 'intro' && result.text) {
-      const next = result.text.slice(0, 500);
+      const next = result.text.slice(0, isShort ? 300 : 500);
       autoSave.schedule(
         {
-          blueprint: { intro: next },
+          blueprint: isShort ? { lead: next, intro: next } : { intro: next },
           stage_contents: {
             intro: { ...project.stage_contents.intro, draft: next },
           },

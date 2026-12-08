@@ -82,16 +82,50 @@ export const SECTIONS: FieldSection[] = [
   },
 ];
 
-export const CharactersPanel: React.FC<CharactersPanelProps> = ({ project, isDark, autoSave }) => (
-  <FrameworkFieldsPanel
-    project={project}
-    isDark={isDark}
-    autoSave={autoSave}
-    stage="characters"
-    note="核心人设 = 有了金手指以后，为什么偏偏这个人能把它变成这个故事。主角负责读者情绪兑现，配角各有生态位，对手提供持续压迫感，关系动态变化而非静止。金手指-人设绑定检查：把这个金手指换给另一个主角，故事是否仍完全成立？完全一样 → 绑定不足。后续补充：呼吸场景、对话风格模板 与 人物关系网（为正式创作的知识图谱提供基础）。"
-    sections={SECTIONS}
-    aiGenerate
-  />
-);
+const SHORT_SECTIONS: FieldSection[] = [
+  {
+    key: 'protagonist',
+    label: '主角人设（第一人称视角 / 核心困境与底牌）',
+    hint: '短篇主角要一眼立住：写清身份、当前遭受的极端委屈/算计，以及性格底色（清醒反杀 / 冷静设局 / 发疯文学 / 钝感破局）。',
+    placeholder: '写清「我」是谁、正面临什么不公或危机、手里藏着什么底牌…',
+  },
+  {
+    key: 'antagonist',
+    label: '核心对手与压迫源（1~2 人）',
+    hint: '短篇不需要庞大反派阵营：写清最直接的施压者（如偏心亲戚、出轨未婚夫、绿茶学妹、无良老板）的虚伪逻辑与致命弱点。',
+    placeholder: '对手是谁、凭什么拿捏主角、最怕失去什么…',
+  },
+  {
+    key: 'relationships',
+    label: '2~4 人利益与情感对立网',
+    hint: '精简聚焦 2~4 个核心人物：谁和谁结盟、谁在装好人、谁是破局盟友或摇摆者。',
+    placeholder: '列出 2~4 个人的利益纠葛与站队变化…',
+  },
+  {
+    key: 'growth_path',
+    label: '隐藏秘密与信息差（反转抓手）',
+    hint: '短篇最核心的爽感来自信息差：主角知道什么别人不知道的真相（如弹幕剧透 / 重生记忆 / 录音证据 / 真实身份）？何时亮牌？',
+    placeholder: '主角握有哪些信息差与暗手、在什么节点当众揭底…',
+  },
+];
+
+export const CharactersPanel: React.FC<CharactersPanelProps> = ({ project, isDark, autoSave }) => {
+  const isShort = project.blueprint?.story_length === 'short';
+  return (
+    <FrameworkFieldsPanel
+      project={project}
+      isDark={isDark}
+      autoSave={autoSave}
+      stage="characters"
+      note={
+        isShort
+          ? '短篇核心人设 = 精简聚焦 2~4 个核心人物，不铺长篇群像与金手指绑定。重点写清主角困境与底牌、对手压迫逻辑，以及决定反转的隐藏秘密与信息差。'
+          : '核心人设 = 有了金手指以后，为什么偏偏这个人能把它变成这个故事。主角负责读者情绪兑现，配角各有生态位，对手提供持续压迫感，关系动态变化而非静止。金手指-人设绑定检查：把这个金手指换给另一个主角，故事是否仍完全成立？完全一样 → 绑定不足。后续补充：呼吸场景、对话风格模板 与 人物关系网（为正式创作的知识图谱提供基础）。'
+      }
+      sections={isShort ? SHORT_SECTIONS : SECTIONS}
+      aiGenerate
+    />
+  );
+};
 
 export default CharactersPanel;

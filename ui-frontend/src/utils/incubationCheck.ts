@@ -94,30 +94,57 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
     okMap.set('分类与标签', true);
   }
 
-  // ── 3.2 书名与简介（合并模块）：书名必须 ≤15 字、简介必须 ≤500 字 ──
+  // ── 3.2 标题与导语（短篇）/ 书名与简介（长篇） ──
+  const isShort = bp.story_length === 'short';
+  const maxTitleLen = isShort ? 25 : 15;
+  const maxIntroLen = isShort ? 300 : 500;
+  const titleModLabel = isShort ? '标题与导语' : '书名与简介';
+  const introText = (isShort ? (bp.lead || bp.intro || '') : bp.intro).trim();
   let titleIntroOk = true;
   if (!bp.title.trim()) {
-    blocking.push(issue('title', '书名与简介', '书名未填写', '前往「书名与简介」拟定书名（最大 15 字，书名号不计入）。'));
-    titleIntroOk = false;
-  } else if (countTitleChars(bp.title) > 15) {
-    // 信息类 P0：硬限制违规（输入侧已截断，历史数据兜底）
     blocking.push(
-      issue('title', '书名与简介', `书名超长：${countTitleChars(bp.title)}/15 字`, '前往「书名与简介」缩短到 15 字以内。')
+      issue('title', titleModLabel, isShort ? '短篇标题未填写' : '书名未填写', `前往「${titleModLabel}」拟定标题（最大 ${maxTitleLen} 字）。`)
+    );
+    titleIntroOk = false;
+  } else if (countTitleChars(bp.title) > maxTitleLen) {
+    blocking.push(
+      issue('title', titleModLabel, `标题超长：${countTitleChars(bp.title)}/${maxTitleLen} 字`, `前往「${titleModLabel}」缩短到 ${maxTitleLen} 字以内。`)
     );
     titleIntroOk = false;
   }
-  if (!bp.intro.trim()) {
-    blocking.push(issue('title', '书名与简介', '作品简介未填写', '前往「书名与简介」撰写简介（最大 500 字）。'));
-    titleIntroOk = false;
-  } else if (bp.intro.trim().length > 500) {
+  if (!introText) {
     blocking.push(
-      issue('title', '书名与简介', `简介超长：${bp.intro.trim().length}/500 字`, '前往「书名与简介」压缩到 500 字以内。')
+      issue('title', titleModLabel, isShort ? '开篇导语未填写' : '作品简介未填写', `前往「${titleModLabel}」撰写${isShort ? '开篇导语（100~300 字）' : '简介（最大 500 字）'}。`)
     );
     titleIntroOk = false;
+  } else if (introText.length > maxIntroLen) {
+    blocking.push(
+      issue('title', titleModLabel, `${isShort ? '导语' : '简介'}超长：${introText.length}/${maxIntroLen} 字`, `前往「${titleModLabel}」压缩到 ${maxIntroLen} 字以内。`)
+    );
+    titleIntroOk = false;
+  } else if (isShort && introText.length < 100) {
+    blocking.push(
+      issue('title', titleModLabel, `开篇导语偏短：${introText.length}/100 字起`, '短篇开篇导语建议 100~300 字，请补足第一人称现场冲突与悬念钩子。')
+    );
+    titleIntroOk = false;
+  } else if (isShort) {
+    const bannedTerms = ['金手指', '系统流', '苟道流', '无毒不慢热', '世界观', '百万字'];
+    const hitTerm = bannedTerms.find((t) => introText.includes(t));
+    if (hitTerm) {
+      suggestions.push(
+        issue('title', titleModLabel, `导语包含长篇套话「${hitTerm}」`, '短篇导语直接用第一人称抛出现场冲突与反转钩子，不要写长篇网文套话。')
+      );
+    }
+    if (!introText.includes('我')) {
+      suggestions.push(
+        issue('title', titleModLabel, '导语建议使用第一人称「我」', '知乎盐选/番茄短篇开篇用第一人称切入代入感更强。')
+      );
+    }
   }
-  okMap.set('书名与简介', titleIntroOk);
+  okMap.set(titleModLabel, titleIntroOk);
 
-  // ── 3.4 世界观：核心层必须完成（认知核心/差异变量/铁则/核心层） ──
+  // ── 3.4 世界观 & 3.5 金手指：仅长篇校验，短篇直接跳过 ──
+  if (!isShort) {
   const wv = fieldsOf(project, 'world');
   const worldRequired: Array<[string, string, string]> = [
     ['cognition', '世界认知核心', '世界认知核心未填写'],
@@ -168,38 +195,65 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
   } else {
     okMap.set('金手指', true);
   }
+  } // end if (!isShort)
 
-  // ── 3.6 核心人设：身份起点/核心性格/核心目标/成长方向（protagonist + growth_path） ──
+  // ── 3.6 核心人设 / 核心人设与冲突 ──
   const ch = fieldsOf(project, 'characters');
+  const chModLabel = isShort ? '核心人设与冲突' : '核心人设';
   const chMissing: string[] = [];
-  if (!nonEmpty(ch.protagonist ?? '')) chMissing.push('主角人设（身份/起点/价值观/核心性格/核心欲望）');
-  if (!nonEmpty(ch.growth_path ?? '')) chMissing.push('成长路线');
+  if (!nonEmpty(ch.protagonist ?? '')) {
+    chMissing.push(isShort ? '主角人设（第一人称困境与底牌）' : '主角人设（身份/起点/价值观/核心性格/核心欲望）');
+  }
+  if (isShort && !nonEmpty(ch.antagonist ?? '')) {
+    chMissing.push('核心对手与压迫源');
+  }
+  if (!nonEmpty(ch.growth_path ?? '')) {
+    chMissing.push(isShort ? '隐藏秘密与信息差' : '成长路线');
+  }
   if (chMissing.length > 0) {
     blocking.push(
-      issue('characters', '核心人设', `核心人设未完成：${chMissing.join('、')}`, '前往「核心人设」完成主角人设与成长路线。')
+      issue(
+        'characters',
+        chModLabel,
+        `${chModLabel}未完成：${chMissing.join('、')}`,
+        isShort
+          ? '前往「核心人设与冲突」补全主角人设、核心对手与隐藏信息差（2~4 人聚焦即可）。'
+          : '前往「核心人设」完成主角人设与成长路线。',
+      )
     );
     okMap.set('核心人设', false);
   } else {
     okMap.set('核心人设', true);
   }
 
-  // ── 3.7 主线大纲：起点/冲突/目标/发展方向/结局方向 ──
+  // ── 3.7 主线大纲 / 节拍与反转大纲 ──
   const ol = fieldsOf(project, 'outline');
-  const outlineRequired: Array<[string, string]> = [
-    ['starting_point', '故事起点'],
-    ['core_conflict', '核心冲突'],
-    ['main_goal', '主线目标'],
-    ['development_stages', '主要发展方向（故事阶段）'],
-    ['final_direction', '结局方向'],
-  ];
+  const olModLabel = isShort ? '节拍与反转大纲' : '主线大纲';
+  const outlineRequired: Array<[string, string]> = isShort
+    ? [
+        ['starting_point', '开篇切入与导语承接'],
+        ['core_conflict', '核心矛盾与情绪拉扯'],
+        ['main_goal', '中段付费卡点与核心反转'],
+        ['development_stages', '纯数字分节节拍表'],
+        ['final_direction', '高潮清算与情绪闭环结局'],
+      ]
+    : [
+        ['starting_point', '故事起点'],
+        ['core_conflict', '核心冲突'],
+        ['main_goal', '主线目标'],
+        ['development_stages', '主要发展方向（故事阶段）'],
+        ['final_direction', '结局方向'],
+      ];
   const outlineMissing = outlineRequired.filter(([key]) => !nonEmpty(ol[key] ?? ''));
   if (outlineMissing.length > 0) {
     blocking.push(
       issue(
         'outline',
-        '主线大纲',
-        `主线大纲未完成：${outlineMissing.map(([, label]) => label).join('、')}`,
-        '前往「主线大纲」完成故事起点 / 核心冲突 / 主线目标 / 主要发展方向 / 结局方向；卷、章与具体事件可在正式创作阶段展开。'
+        olModLabel,
+        `${olModLabel}未完成：${outlineMissing.map(([, label]) => label).join('、')}`,
+        isShort
+          ? '前往「节拍与反转大纲」补全开篇承接、核心矛盾、付费卡点反转、纯数字分节节拍与情绪闭环结局。'
+          : '前往「主线大纲」完成故事起点 / 核心冲突 / 主线目标 / 主要发展方向 / 结局方向；卷、章与具体事件可在正式创作阶段展开。',
       )
     );
     okMap.set('主线大纲', false);
@@ -207,7 +261,13 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
     okMap.set('主线大纲', true);
   }
 
-  const summary = MODULE_ORDER.map(({ module }) => ({ module, ok: okMap.get(module) ?? true }));
+  const activeModules = isShort
+    ? ['分类与标签', '标题与导语', '核心人设', '主线大纲']
+    : MODULE_ORDER.map(({ module }) => module);
+  const summary = activeModules.map((module) => ({
+    module: isShort && module === '主线大纲' ? '节拍与反转大纲' : isShort && module === '核心人设' ? '核心人设与冲突' : module,
+    ok: okMap.get(module) ?? true,
+  }));
   return {
     passed: blocking.length === 0,
     blocking,

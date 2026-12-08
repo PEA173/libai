@@ -74,6 +74,7 @@ export interface DiagnosePayload {
   category: string;
   genres: string[];
   tags: string[];
+  story_length?: 'long' | 'short';
 }
 
 export interface DiagnoseCheck {

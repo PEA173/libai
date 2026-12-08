@@ -22,7 +22,7 @@ import re
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.middleware.auth import require_destructive_auth
 from fastapi.responses import StreamingResponse
@@ -1023,24 +1023,24 @@ def _missing_prereqs(ctx: IncubateContext, stage: str) -> List[str]:
 
 
 def _short_story_directive(ctx: IncubateContext, stage: str) -> str:
-    """短篇/中短篇孵化模式的专属阶段约束（按目标字数档位注入强情绪/强反转短篇节奏）。"""
+    """短篇/中短篇孵化模式的专属阶段约束（对齐知乎盐选/番茄短篇真实爆款格式）。"""
     bp = ctx.blueprint or {}
     if bp.get("story_length") != "short":
         return ""
     tier_map = {
-        "under_1w": "1万字内（快节奏高反转短篇，约 4 节）",
-        "1w_3w": "1~3万字（知乎盐言/番茄主流短篇，约 6 节）",
-        "3w_8w": "3~8万字（中短篇多反转结构，约 10 节）",
+        "under_1w": "1万字内（快节奏高反转短篇，约 8 节 × 1000 字）",
+        "1w_3w": "1~3万字（知乎盐选/番茄主流黄金短篇，约 12 节 × 1050 字 ≈ 1.2 万字）",
+        "3w_8w": "3~8万字（中短篇多反转结构，约 18 节 × 1800 字）",
     }
     tier_desc = tier_map.get(str(bp.get("word_count_tier") or "1w_3w"), tier_map["1w_3w"])
     stage_focus = {
-        "category": "请优先推荐贴合短篇市场的强情绪/强反转题材标签（如现言虐恋、古言宅斗、悬疑反转、脑洞规则、现实情感、爽文打脸）。",
-        "title": "请按知乎盐言/番茄短篇爆款公式拟定高点击标题（强悬念、强反差、第一人称/强情绪切口），不要写长篇慢热书名。",
-        "intro": "请写成 200~350 字的「短篇开篇导语/强冲突引子」，前三句必须直接抛出现实痛点或致命反转钩子。",
-        "characters": "短篇人物必须精简（聚焦 2~4 个核心人物），重点突出人物之间的利益/情感对立、隐藏秘密与信息差，不要堆砌庞大配角群。",
-        "outline": f"请按短篇节拍表（起承转合 + 至少 2 次核心反转 + 情绪闭环结局）规划大纲，适配目标体量「{tier_desc}」，不要写百章长篇卷纲。",
+        "category": "严禁推荐长篇网文流派/标签（禁止系统流、苟道流、凡人流、金手指、扮猪吃虎等）。请严格推荐短篇专属流派（如弹幕剧透文、第一人称虐恋、追妻火葬场、极品亲戚反杀、重生不拦放任、悬疑拼图、规则怪谈、发疯文学等）与短篇标签。",
+        "title": "【最高优先级覆盖长篇 15 字规则】短篇标题上限为 25 字（推荐 12~22 字），请按知乎盐选/番茄短篇爆款公式生成强冲突/强悬念/第一人称直给标题（如《火灾时，邻居妹妹要坐电梯逃命》《男友失忆那天，重力系系统消失了》），完全允许且鼓励使用第一人称「我」，不要写长篇慢热书名。",
+        "intro": "【最高优先级覆盖长篇 500 字简介规则】这不是长篇作品简介！请写 100~300 字的「短篇开篇导语」（将直接作为完整短篇的开头引子）：必须用第一人称、短句高频换行，前三句直接抛出极端委屈/背叛/荒诞冲突或弹幕/重生反转，最后一句死卡在悬念/反杀动作上，严禁写世界观/金手指/无毒不慢热等长篇套话。",
+        "characters": "短篇人物必须极度精简（仅聚焦 2~4 个核心人物），不写长篇多线成长弧与金手指绑定。重点写清主角（第一人称）的困境与底牌、对手的压迫逻辑，以及决定反转的隐藏秘密与信息差。",
+        "outline": f"严禁按长篇卷/章结构写大纲！请按纯数字节号（1、2、3…）规划短篇节拍骨架（适配目标体量「{tier_desc}」），标注开篇导语承接、每 2~3 节一个小反转、全文 35%~45% 处的付费卡点大反转，以及干脆利落的情绪闭环结局。",
     }.get(stage, "请严格按短篇快节奏、强情绪、高反转密度构思，避免长篇注水。")
-    return f"【短篇创作模式约束】\n- 目标篇幅：{tier_desc}\n- 本阶段要求：{stage_focus}"
+    return f"【短篇创作模式硬约束（优先级高于上方长篇规则）】\n- 目标篇幅：{tier_desc}\n- 本阶段要求：{stage_focus}"
 
 
 class _RegistryStagePrompts(dict):
@@ -1300,7 +1300,12 @@ def _field_prompt(
     stage: str, target: FieldTarget, ctx: IncubateContext, directive: str = ""
 ) -> str:
     label = (target.label or "").strip() or target.key.strip()
+    is_short = (ctx.blueprint or {}).get("story_length") == "short"
+    short_dir = _short_story_directive(ctx, stage) if is_short else ""
     bits: List[str] = [SOURCE_RULES_FOR_MODEL, ""]
+    if short_dir:
+        bits.append(short_dir)
+        bits.append("")
     bits.append(
         f"你是中文网文策划。请只为这部作品补写「{_stage_label(stage)}」模块中的「{label}」这一项，不要动其它维度。"
     )
@@ -1308,6 +1313,11 @@ def _field_prompt(
         bits.append(f"这一项要回答什么：{target.hint.strip()}")
     if (target.placeholder or "").strip():
         bits.append(f"落笔方向：{target.placeholder.strip()}")
+    cadence_rule = (
+        "- 刻度用短篇纯数字分节与具体事件表达（如第 1 节承接导语、每 2~3 节一次反转、中段付费卡点），禁止写长篇卷/章体系；\n"
+        if is_short
+        else "- 刻度用代价与后果表达（第几章、每几章一次、违反则失去什么），不许用 +9999、百分之五十这类游戏数值冒充精确；\n"
+    )
     bits.append(
         "硬性要求：\n"
         f"- 只输出「{label}」这一项：不要 JSON、不要键名/标题/序号，也不要输出其它维度或任何解释；\n"
@@ -1318,9 +1328,8 @@ def _field_prompt(
         # 否则就是"我们教它这么写、再判它这么写不合格"
         "- 不许把提示词里的小标题抄进正文（如「推演A：」「核心变量：」「落点观察：」「具体表现为：」）；\n"
         "- 不许与「已确定的内容」里任何一句逐字重复，需要引用就换成新信息或指明因果；\n"
-        "- 刻度用代价与后果表达（第几章、每几章一次、违反则失去什么），"
-        "不许用 +9999、百分之五十这类游戏数值冒充精确；\n"
-        "- 少用引号造概念：一段里「」或“”包起来的词不超过 3 个，能直接写进句子就别加引号。\n"
+        + cadence_rule
+        + "- 少用引号造概念：一段里「」或“”包起来的词不超过 3 个，能直接写进句子就别加引号。\n"
     )
     if directive.strip():
         # 下一轮：只补缺的那几件。以前这里在**一个请求里**自动重打最多 5 次模型，
@@ -1357,10 +1366,17 @@ async def _generate_one_field(request: GenerateStageRequest) -> Dict[str, Any]:
         if k != key and isinstance(v, str)
     }
     # 上一版正文的缺项由后端用同一套 0-token 判据现算——不信前端回传的结论
+    # 短篇模式字段语义与长篇不同（如 growth_path=隐藏秘密与信息差、main_goal=付费卡点反转），跳过长篇形状判据
+    is_short = (request.context.blueprint or {}).get("story_length") == "short"
     prev = (target.current or "").strip()
     prev_directive = (
-        rewrite_directive(key, check_field(key, prev, sibling_fields), label)
-        if (prev and target.revise) else ""
+        ""
+        if is_short
+        else (
+            rewrite_directive(key, check_field(key, prev, sibling_fields), label)
+            if (prev and target.revise)
+            else ""
+        )
     )
     messages = [
         {"role": "system", "content": get_prompt("novel_creation_output_only", "你是专业的中文网文创作助手，只输出要求的内容，不要解释。")},
@@ -1379,9 +1395,9 @@ async def _generate_one_field(request: GenerateStageRequest) -> Dict[str, Any]:
             status_code=502,
             detail=f"AI 这次给的「{label}」只有 {len(text)} 字，太短，不能当设定用。请重试。",
         )
-    # 形状验收：一次请求只出一轮，缺项编译成 directive 随响应带回，由调用方决定要不要再来一轮
-    missing = check_field(key, text, sibling_fields)
-    criteria = has_criteria(key)
+    # 形状验收：短篇跳过长篇字段形状判据（避免将短篇信息差/付费卡点误判成长篇成长弧）
+    missing = [] if is_short else check_field(key, text, sibling_fields)
+    criteria = False if is_short else has_criteria(key)
     return {
         "code": 0,
         "message": "success",
@@ -1409,9 +1425,12 @@ def _module_prompt(
     complaints: Optional[List[str]] = None,
     drafts: Optional[Dict[str, str]] = None,
 ) -> str:
+    is_short = (ctx.blueprint or {}).get("story_length") == "short"
+    short_dir = _short_story_directive(ctx, stage) if is_short else ""
     lines = [
         SOURCE_RULES_FOR_MODEL,
         "",
+        *([short_dir, ""] if short_dir else []),
         f"你是中文网文策划。请为这部作品一次性写出「{_stage_label(stage)}」模块的完整设定，"
         f"共 {len(targets)} 节，写成一篇前后连贯、彼此不重复的文稿。",
         "",
@@ -1420,14 +1439,19 @@ def _module_prompt(
     for t in targets:
         hint = (t.hint or t.placeholder or "").strip()
         lines.append(f"- 【{t.label}】{('：' + hint) if hint else ''}")
+    cadence_line = (
+        "- 落到可观察的人物、动作、现场冲突与短篇纯数字分节节奏（1/2/3…，每 2~3 节一次反转），禁止出现长篇卷/章结构；"
+        if is_short
+        else "- 落到可观察的人物、动作、物件与可验证的刻度（第几章、每几章一次、违反则失去什么），"
+             "不许用 +9999 这类游戏数值冒充精确，也不要用「某种/神秘/种种」占位；"
+    )
     lines += [
         "",
         "硬性要求：",
         f"- 每一节以【节名】单独起行，节名必须与上面完全一致；每节 40-{FIELD_MAX_CHARS} 字；",
         "- 同一个机制、同一条代价只在一个节里讲透，其它节需要时改写成"
         "它带来的新后果或新场景，禁止出现与其它节连续的 12 字以上相同片段；",
-        "- 落到可观察的人物、动作、物件与可验证的刻度（第几章、每几章一次、违反则失去什么），"
-        "不许用 +9999 这类游戏数值冒充精确，也不要用「某种/神秘/种种」占位；",
+        cadence_line,
         "- 少用引号造概念，一节里「」或“”包起来的词不超过 3 个；",
         "- 只输出这篇文稿：不要 JSON、不要序号、不要任何解释或寒暄。",
     ]
@@ -1476,11 +1500,13 @@ async def _generate_module(request: GenerateStageRequest):
     prior = {t.key: (t.current or "").strip() for t in targets}
     filled = {k: v for k, v in prior.items() if v}
     drafts = {by_key[k]: v for k, v in filled.items()} if any(t.revise for t in targets) else {}
+    is_short = (request.context.blueprint or {}).get("story_length") == "short"
     complaints: List[str] = []
-    for k, v in filled.items():
-        miss = check_field(k, v, filled)
-        if miss:
-            complaints.append(f"【{by_key[k]}】" + "；".join(miss))
+    if not is_short:
+        for k, v in filled.items():
+            miss = check_field(k, v, filled)
+            if miss:
+                complaints.append(f"【{by_key[k]}】" + "；".join(miss))
     messages = [{"role": "user", "content": _module_prompt(stage, targets, request.context, complaints, drafts)}]
     try:
         raw = await _call_incubate_generation(
@@ -1506,10 +1532,11 @@ async def _generate_module(request: GenerateStageRequest):
         text = fields.get(s["key"], "")
         if not text:
             continue
-        miss = check_field(s["key"], text, fields)
+        miss = [] if is_short else check_field(s["key"], text, fields)
+        crit = False if is_short else has_criteria(s["key"])
         shapes[s["key"]] = {
-            "criteria": has_criteria(s["key"]),
-            "passed": not miss if has_criteria(s["key"]) else None,
+            "criteria": crit,
+            "passed": (not miss) if crit else None,
             "missing": miss,
             "rounds": 1,
         }
@@ -1959,6 +1986,12 @@ async def generate_stage(request: GenerateStageRequest):
     prompt = STAGE_PROMPTS.get(stage)
     if not prompt:
         raise HTTPException(status_code=400, detail=f"未知阶段: {stage}")
+    is_short_req = (request.context.blueprint or {}).get("story_length") == "short"
+    if is_short_req and stage in ("world", "gold_finger"):
+        raise HTTPException(
+            status_code=400,
+            detail="短篇创作模式不包含世界观与金手指阶段，请直接进行人设与节拍大纲孵化。",
+        )
     # 前置门禁：宁可不生成，也不基于空上下文产出垃圾
     missing = _missing_prereqs(request.context, stage)
     if missing:
@@ -2026,10 +2059,9 @@ async def generate_stage(request: GenerateStageRequest):
                     if any(m in t for m in _META_OUTPUT_MARKERS):
                         continue
                     raw_len = len(t)
-                    # 15 字是番茄硬上限，超了只能截——但截完是半句话，不能当合格候选卖给用户。
-                    # 实测模型写「七天内资产归零？我反手买下整条街」被切成《…我反手买下整条》，
-                    # 形状分照样 5/7 并被采纳。所以照旧截断兜底，同时打标剔除。
-                    t = t[:15]
+                    is_short_title = (request.context.blueprint or {}).get("story_length") == "short"
+                    max_title_len = 25 if is_short_title else 15
+                    t = t[:max_title_len]
                     if t in seen:
                         continue
                     seen.add(t)
@@ -2039,13 +2071,11 @@ async def generate_stage(request: GenerateStageRequest):
                             "formula": str(c.get("formula", "")).strip()[:30],
                             "hook": str(c.get("hook", "")).strip()[:60],
                             "image": str(c.get("image", "")).strip()[:12],
-                            "truncated": raw_len > 15,
-                            # 原样带上真实长度：处方与界面都要报"模型写了几字"，
-                            # 用截断后的 15+1 编一个数是假数字
+                            "truncated": raw_len > max_title_len,
                             "raw_len": raw_len,
                             "truncated_detail": (
-                                f"模型写的书名 {raw_len} 字，超 15 字上限，截断后不成句"
-                                if raw_len > 15 else ""
+                                f"模型写的标题 {raw_len} 字，超 {max_title_len} 字上限，截断后不成句"
+                                if raw_len > max_title_len else ""
                             ),
                         }
                     )
@@ -2103,16 +2133,17 @@ async def generate_stage(request: GenerateStageRequest):
                         status_code=502,
                         detail=f"AI 未返回有效书名（输出中含「{hit}」，疑似把解释文字当内容）。请补全前置阶段内容后重新生成。",
                     )
-                # 把整段散文砍到 15 字当书名，等于往用户书名框里塞半句话——
+                # 把整段散文砍到上限字数当书名，等于往用户书名框里塞半句话——
                 # 不像书名的（带句读/换行/超长）一律报出来，让界面说清而不是演成功
-                if len(title) > 15 or re.search(r"[。！？!?；;\n]", title):
+                max_title_len = 25 if is_short_req else 15
+                if len(title) > max_title_len or re.search(r"[。！？!?；;\n]", title):
                     raise HTTPException(
                         status_code=502,
                         detail="AI 这次没有按候选结构返回书名，输出的是一段说明文字"
                         f"（{len(title)} 字，开头「{title[:18]}」）。请点「重新生成」；"
                         "若反复出现，多为输出被截断或模型未接上，请换模型再试。",
                     )
-                data["text"] = title[:15]
+                data["text"] = title[:max_title_len]
                 data["degraded"] = True
         elif stage == "intro":
             # v2：模型按三段式输出 {text, self_check}，自检结果如实返回前端展示
@@ -2154,7 +2185,9 @@ async def generate_stage(request: GenerateStageRequest):
             # 不解码就会原样渲染进简介。解码一次（真实的 "\n" 字面量在本阶段不该出现）。
             if "\\n" in intro_text:
                 intro_text = intro_text.replace("\\n", "\n")
-            data["text"] = intro_text[:500]  # 简介 500 字硬限制（后端兜底，规则 10）
+            is_short_intro = (request.context.blueprint or {}).get("story_length") == "short"
+            max_intro_len = 300 if is_short_intro else 500
+            data["text"] = intro_text[:max_intro_len]  # 短篇导语 300 字 / 长篇简介 500 字硬限制
             bp = request.context.blueprint or {}
             data.update(
                 _intro_verdict(
@@ -2256,15 +2289,18 @@ async def title_rename(request: TitleRenameRequest):
     }
     refs = normalize_reference_titles(request.reference_titles)
     fp_block = fingerprint_block(reference_fingerprint(refs))
+    is_short_rename = bp.get("story_length") == "short"
+    max_rename_len = 25 if is_short_rename else 15
     messages = [
-        {"role": "system", "content": "你是番茄小说爆款书名专家，只输出 JSON，不要追问、不要解释。"},
+        {"role": "system", "content": "你是中文爆款标题专家，只输出 JSON，不要追问、不要解释。"},
         {"role": "user", "content": (
             "用户说：「%s」。若这句话没说清要改成什么（例如只说「改书名」），**不要反问**，"
-            "综合下列设定自己拟定一个更有网文点击钩子的新书名（保留核心爽点，15 字以内）：\n"
-            "- 类型：%s\n- 主题/核心对立：%s\n- 全书卖点：%s\n- 金手指/钩子：%s\n- 现有书名：%s\n%s\n"
-            '只输出 JSON：{"title": "新书名（不要书名号）", "basis": "1-2 句依据，说明用了哪些设定"}'
+            "综合下列设定自己拟定一个更有点击钩子的新标题（保留核心冲突与爽点，%d 字以内）：\n"
+            "- 类型：%s\n- 主题/核心对立：%s\n- 卖点：%s\n- 核心钩子：%s\n- 现有标题：%s\n%s\n"
+            '只输出 JSON：{"title": "新标题（不要书名号）", "basis": "1-2 句依据，说明用了哪些设定"}'
             % (
                 (request.instruction or "改书名").strip()[:120],
+                max_rename_len,
                 fields["category"] or "未定", fields["core_conflict"] or "未定",
                 fields["sell_point"] or "未定", fields["hook"] or "未定",
                 current or "未定", (fp_block + "\n") if fp_block else "",
@@ -2280,8 +2316,8 @@ async def title_rename(request: TitleRenameRequest):
         hit = next((m for m in _META_OUTPUT_MARKERS if m in title), None)
         if hit:
             title = ""
-        if len(title) > 15:
-            title = title[:15]
+        if len(title) > max_rename_len:
+            title = title[:max_rename_len]
         if title:
             source = "model"
     except Exception as exc:  # noqa: BLE001 - 模型不可用也要给出可用值，绝不空手
@@ -4851,6 +4887,206 @@ async def generate_short_draft(body: GenerateShortDraftRequest):
             "chapters": generated_count,
             "word_count": total_words,
             "message": f"短篇全稿生成完成：共 {generated_count} 节，约 {total_words} 字",
+        })
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+class ShortDraftWorkspaceRequest(BaseModel):
+    """孵化工作区内直接产出完整短篇成稿（不建正式作品、不写 chapters 表，支持续写与单节重写）。"""
+    title: str = ""
+    lead: str = ""
+    genre: str = ""
+    core_genres: List[str] = []
+    key_tags: List[str] = []
+    word_count_tier: str = "1w_3w"
+    characters: str = ""
+    outline: str = ""
+    model: str = ""
+    start_section: int = 1
+    only_section: Optional[int] = None
+    existing_sections: List[Dict[str, Any]] = []
+    instruction: str = ""
+
+
+@router.post("/short-draft/stream")
+async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_request: Request):
+    """短篇孵化第 5 步专属：按知乎盐选/番茄短篇真实格式（无章节标题、纯数字分节 1/2/3…）流式生成完整短篇，支持断点续写与单节重写。"""
+    from fastapi.responses import StreamingResponse
+    from app.core.llm_helper import call_llm
+
+    tier_cfg = {
+        "under_1w": (
+            8,
+            1000,
+            [
+                "承接导语·现场矛盾爆发", "对手步步紧逼·极致委屈", "主角暗中留手·初次试探",
+                "第一重反转·信息差揭露", "局势升级·反派反扑", "绝境设局·关键证据到位",
+                "终极高潮·当众清算打脸", "彻底抽身·情绪闭环余韵",
+            ],
+        ),
+        "1w_3w": (
+            12,
+            1050,
+            [
+                "承接导语·现场冲突落地", "对手施压·荒诞/偏心升级", "隐藏细节·主角冷静观察",
+                "初次交锋·小反杀立威", "第一重核心反转（付费卡点）", "阵营裂痕·对手察觉危机",
+                "反派联手反扑·局势紧绷", "暗线伏笔回收·铁证成型", "第二重高能反转·身份/真相掉马",
+                "彻底撕破脸·当众社死清算", "反派自食恶果·无圣母原谅", "余韵收束·完整情感闭环",
+            ],
+        ),
+        "3w_8w": (
+            18,
+            1800,
+            [
+                "承接导语·极端冲突入局", "利益格局·压迫源全貌", "初次试探·隐藏秘密露角",
+                "矛盾升级·第一次小高潮", "暗中布局·盟友/证据浮现", "中段第一重反转（付费卡点）",
+                "反派反击·主角陷入危机", "信息差博弈·借力打力", "真相裂口·关键人动摇",
+                "第二重核心反转·阵营洗牌", "绝境反杀·抢回主动权", "旧账翻出·情绪全面爆发",
+                "对手困兽犹斗·终极陷阱", "第三重高能反转·底牌揭晓", "当众对质·铁证如山",
+                "全面清算·恶有恶报", "尘埃落定·主角新生", "情绪余韵·首尾呼应闭环",
+            ],
+        ),
+    }
+    total_sections, words_per_sec, beat_names = tier_cfg.get(
+        str(body.word_count_tier or "1w_3w"),
+        tier_cfg["1w_3w"],
+    )
+
+    existing_map: Dict[int, str] = {}
+    for item in body.existing_sections or []:
+        if isinstance(item, dict) and item.get("index"):
+            try:
+                idx_num = int(item["index"])
+                txt = str(item.get("content") or "").strip()
+                if txt:
+                    existing_map[idx_num] = txt
+            except (TypeError, ValueError):
+                continue
+
+    if body.only_section is not None:
+        sec_num = max(1, min(total_sections, int(body.only_section)))
+        target_indices = [sec_num]
+    else:
+        start_num = max(1, min(total_sections, int(body.start_section or 1)))
+        target_indices = list(range(start_num, total_sections + 1))
+
+    def _ev(name: str, data: Dict[str, Any]) -> str:
+        return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    async def _stream():
+        total_words = sum(
+            len(re.sub(r"\s+", "", txt))
+            for idx_k, txt in existing_map.items()
+            if idx_k not in target_indices
+        )
+        done_count = 0
+        total_todo = len(target_indices)
+
+        for pos, sec_idx in enumerate(target_indices, start=1):
+            if await http_request.is_disconnected():
+                logger.info("[ShortDraftWorkspace] 客户端已断开连接，停止后续分节生成（止于第 %d 节）", sec_idx)
+                return
+            beat = beat_names[sec_idx - 1] if sec_idx - 1 < len(beat_names) else f"第 {sec_idx} 节推进"
+            yield _ev("progress", {
+                "section": sec_idx,
+                "total": total_sections,
+                "beat": beat,
+                "percent": min(95, int(((pos - 1) / max(1, total_todo)) * 90) + 5),
+                "message": f"正在撰写第 {sec_idx}/{total_sections} 节（{beat}）...",
+            })
+
+            prev_text = existing_map.get(sec_idx - 1, "")
+            prev_tail = prev_text[-650:] if prev_text else ""
+            next_text = existing_map.get(sec_idx + 1, "")
+            next_head = next_text[:400] if next_text else ""
+
+            prompt_parts = [
+                f"【短篇标题】{body.title or '未命名短篇'}",
+                f"【短篇定位】{body.genre or '短篇'}"
+                + (f"｜流派：{'、'.join(body.core_genres)}" if body.core_genres else "")
+                + (f"｜标签：{'、'.join(body.key_tags)}" if body.key_tags else ""),
+                f"【开篇导语（已位于第 1 节之前，请无缝承接，不要重复导语原句）】\n{body.lead or '（无）'}",
+                f"【核心人设与冲突】\n{(body.characters or '')[:1600]}",
+                f"【节拍与反转大纲】\n{(body.outline or '')[:2200]}",
+                f"【当前写作任务】撰写纯数字第 {sec_idx} 节（共 {total_sections} 节），本节节拍目标：{beat}，目标净字数约 {words_per_sec} 字。",
+            ]
+            if prev_tail:
+                prompt_parts.append(f"【上一节（第 {sec_idx - 1} 节）结尾承接】\n{prev_tail}")
+            if next_head and body.only_section is not None:
+                prompt_parts.append(f"【下一节（第 {sec_idx + 1} 节）开头衔接】\n{next_head}")
+            if body.instruction and body.instruction.strip():
+                prompt_parts.append(f"【作者本节修改要求】\n{body.instruction.strip()}")
+            prompt_parts.append(
+                "【严格排版与文风要求】\n"
+                "1. 知乎盐选 / 番茄爆款短篇标准：第一人称强代入、短句高频换行（每 1~2 句单独成段）、高密度对话、具体动作与细节。\n"
+                "2. 严禁输出「第X章」「第X节」「标题：」等任何章节头或元解释，只输出本节纯小说正文。\n"
+                "3. 杜绝注水说教与圣母原谅；每节结尾留一个情绪钩子或小反转悬念（末节除外，末节必须干脆清算并给出余韵闭环）。"
+            )
+
+            try:
+                reply = await call_llm(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "你是知乎盐选与番茄短篇一线爆款作者。擅长第一人称强冲突叙事、竖屏短句高频换行排版、高密度对话与多反转节奏，只输出纯小说正文。",
+                        },
+                        {"role": "user", "content": "\n\n".join(prompt_parts)},
+                    ],
+                    model=body.model or None,
+                    temperature=0.72,
+                    max_tokens=4500,
+                    novel_id="incubation_short_draft",
+                    feature_domain="short_draft",
+                    skip_auto_injection=True,
+                    use_cache=False,
+                )
+                content = (reply if isinstance(reply, str) else str((reply or {}).get("content", ""))).strip()
+                content = re.sub(r"^(?:第\s*\d+\s*[章节][^\n]*|#+\s*[^\n]*|\d+)\s*\n+", "", content).strip()
+            except Exception as exc:
+                logger.warning("[ShortDraftWorkspace] 第 %d 节生成失败: %s", sec_idx, exc)
+                yield _ev("error", {
+                    "section": sec_idx,
+                    "message": f"第 {sec_idx} 节生成失败（已保留前序已成稿节，可点击继续生成）",
+                })
+                return
+
+            if not content:
+                yield _ev("error", {
+                    "section": sec_idx,
+                    "message": f"第 {sec_idx} 节返回为空，请点击重试",
+                })
+                return
+
+            wc = len(re.sub(r"\s+", "", content))
+            existing_map[sec_idx] = content
+            total_words += wc
+            done_count += 1
+
+            yield _ev("section", {
+                "section": sec_idx,
+                "total": total_sections,
+                "beat": beat,
+                "content": content,
+                "words": wc,
+                "total_words": total_words,
+                "percent": min(99, int((pos / max(1, total_todo)) * 95) + 4),
+                "message": f"已完成第 {sec_idx}/{total_sections} 节（本节 {wc} 字，累计 {total_words} 字）",
+            })
+
+        yield _ev("done", {
+            "completed_sections": done_count,
+            "total_sections": total_sections,
+            "total_words": total_words,
+            "message": f"短篇成稿已完成（共 {total_words} 字）",
         })
 
     return StreamingResponse(

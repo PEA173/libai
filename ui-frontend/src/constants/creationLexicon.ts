@@ -33,9 +33,9 @@ export const SHORT_WORD_TIERS: Array<{
   sections: number;
   wordsPerSection: number;
 }> = [
-  { id: 'under_1w', label: '1万字内', desc: '快节奏高反转短篇（约 4 节）', sections: 4, wordsPerSection: 2200 },
-  { id: '1w_3w', label: '1~3万字', desc: '盐言/番茄主流短篇（约 6 节）', sections: 6, wordsPerSection: 3200 },
-  { id: '3w_8w', label: '3~8万字', desc: '中短篇多反转结构（约 10 节）', sections: 10, wordsPerSection: 4200 },
+  { id: 'under_1w', label: '1万字内', desc: '快节奏高反转短篇（8 节 · 约 8 千字）', sections: 8, wordsPerSection: 1000 },
+  { id: '1w_3w', label: '1~3万字', desc: '盐选/番茄主流黄金短篇（12 节 · 约 1.2 万字）', sections: 12, wordsPerSection: 1050 },
+  { id: '3w_8w', label: '3~8万字', desc: '中短篇多反转结构（18 节 · 约 3.2 万字）', sections: 18, wordsPerSection: 1800 },
 ];
 
 export function shortWordTierLabel(tier?: string): string {
@@ -617,6 +617,121 @@ export const TAG_BY_NAME: Record<string, LexiconTag> = Object.fromEntries(
 );
 
 /**
+ * 短篇专属核心流派（36 个，分 6 大类：情感虐恋 / 悬疑反转 / 脑洞规则 / 现实讽刺 / 甜宠治愈 / 恐怖志怪）
+ * 对齐知乎盐选与番茄爆款短篇，与长篇 170 流派彻底隔离。
+ */
+export const SHORT_CORE_GENRES: LexiconGenre[] = [
+  // 1. 情感虐恋（6）
+  { id: 'sg_first_person_angst', name: '第一人称虐恋', channels: ['female', 'male'], categories: ['现言虐恋', '古言宅斗'], novelty: 78, weight: 95, desc: '第一人称直击背叛与错付，高情绪拉扯' },
+  { id: 'sg_zhuqi_short', name: '追妻火葬场', channels: ['female'], categories: ['现言虐恋', '古言宅斗'], novelty: 72, weight: 94, desc: '先极致委屈后彻底抽身，渣男后悔莫及' },
+  { id: 'sg_tishen_short', name: '替身白月光', channels: ['female'], categories: ['现言虐恋', '古言宅斗'], novelty: 74, weight: 90, desc: '被当替身或错认白月光，真相揭开后反杀' },
+  { id: 'sg_pojing_short', name: '破镜不重圆', channels: ['female', 'male'], categories: ['现言虐恋', '现实情感'], novelty: 84, weight: 88, desc: '拒绝原谅与内耗，清醒断舍离' },
+  { id: 'sg_divorce_counter', name: '婚内出轨反杀', channels: ['female', 'male'], categories: ['现言虐恋', '爽文打脸', '现实情感'], novelty: 80, weight: 92, desc: '抓包出轨后冷静搜证，一击清算净身出户' },
+  { id: 'sg_fake_death', name: '假死跑路', channels: ['female'], categories: ['现言虐恋', '古言宅斗', '爽文打脸'], novelty: 85, weight: 86, desc: '大婚或绝境下假死脱身，留下烂摊子打脸' },
+  // 2. 悬疑反转（6）
+  { id: 'sg_suspense_puzzle', name: '悬疑拼图', channels: ['female', 'male'], categories: ['悬疑反转'], novelty: 88, weight: 92, desc: '碎片线索逐节拼合，结尾颠覆全部认知' },
+  { id: 'sg_all_villains', name: '全员恶人', channels: ['female', 'male'], categories: ['悬疑反转', '爽文打脸'], novelty: 86, weight: 90, desc: '无圣母纯博弈，人人各怀鬼胎互相算计' },
+  { id: 'sg_narrative_trick', name: '叙述性诡计', channels: ['female', 'male'], categories: ['悬疑反转'], novelty: 92, weight: 84, desc: '利用视角盲区误导读者，终章一瞬揭底' },
+  { id: 'sg_crime_witness', name: '日常犯罪目击', channels: ['female', 'male'], categories: ['悬疑反转', '现实情感'], novelty: 85, weight: 86, desc: '出租屋/婚内/校园等日常空间暗藏致命危机' },
+  { id: 'sg_time_loop_short', name: '死亡循环破局', channels: ['female', 'male'], categories: ['悬疑反转', '脑洞规则'], novelty: 83, weight: 85, desc: '在有限次循环中排查真凶并反杀' },
+  { id: 'sg_identity_swap', name: '身份错位反转', channels: ['female', 'male'], categories: ['悬疑反转', '古言宅斗', '爽文打脸'], novelty: 84, weight: 88, desc: '真假千金/替嫁/冒名顶替，掉马瞬间逆转' },
+  // 3. 脑洞规则（6）
+  { id: 'sg_danmu', name: '弹幕剧透文', channels: ['female', 'male'], categories: ['脑洞规则', '现言虐恋', '爽文打脸'], novelty: 90, weight: 96, desc: '眼前飘过剧透弹幕，主角提前看破算计反杀' },
+  { id: 'sg_rule_horror', name: '规则怪谈', channels: ['female', 'male'], categories: ['脑洞规则', '悬疑反转', '奇幻志怪'], novelty: 86, weight: 92, desc: '遵守/利用诡异规则求生，抓住规则漏洞破局' },
+  { id: 'sg_mind_reading', name: '读心术反杀', channels: ['female', 'male'], categories: ['脑洞规则', '爽文打脸', '古言宅斗'], novelty: 82, weight: 89, desc: '听见绿茶/反派心声，表面装傻实则精准拆招' },
+  { id: 'sg_rebirth_revenge', name: '重生不拦放任', channels: ['female', 'male'], categories: ['脑洞规则', '爽文打脸', '年代重生'], novelty: 80, weight: 95, desc: '上辈子好心救人反被坑，重生后笑看对方作死' },
+  { id: 'sg_nonhuman_pov', name: '动物/非人视角', channels: ['female', 'male'], categories: ['脑洞规则', '奇幻志怪'], novelty: 93, weight: 82, desc: '猫狗/神兽/昆虫视角旁观或介入人类闹剧' },
+  { id: 'sg_book_transmigrate', name: '觉醒女配反杀', channels: ['female'], categories: ['脑洞规则', '现言虐恋', '爽文打脸'], novelty: 84, weight: 91, desc: '女配觉醒拒绝当男女主垫脚石，抢先改写结局' },
+  // 4. 现实讽刺（6）
+  { id: 'sg_toxic_family', name: '极品亲戚反杀', channels: ['female', 'male'], categories: ['现实情感', '爽文打脸'], novelty: 82, weight: 95, desc: '没苦硬吃/孝心外包/吸血亲戚，主角干脆反制' },
+  { id: 'sg_workplace_counter', name: '职场压榨反杀', channels: ['female', 'male'], categories: ['职场逆袭', '职场博弈', '爽文打脸'], novelty: 84, weight: 91, desc: '面对无良老板与甩锅同事，用规则与证据一击必杀' },
+  { id: 'sg_school_counter', name: '校园/室友反杀', channels: ['female', 'male'], categories: ['校园甜虐', '爽文打脸', '现实情感'], novelty: 80, weight: 88, desc: '奇葩室友/助学金/保研算计，当场反转打脸' },
+  { id: 'sg_property_dispute', name: '学位/房产维权爽文', channels: ['female', 'male'], categories: ['现实情感', '爽文打脸', '都市逆袭'], novelty: 87, weight: 90, desc: '切中真实生活痛点，以彼之道还施彼身' },
+  { id: 'sg_low_energy', name: '低精力/钝感力破局', channels: ['female', 'male'], categories: ['现实情感', '现言虐恋'], novelty: 91, weight: 84, desc: '不争不吵不内耗，极度松弛反而让算计者破防' },
+  { id: 'sg_women_help', name: '女性互助觉醒', channels: ['female'], categories: ['现实情感', '古言宅斗'], novelty: 86, weight: 85, desc: '打破雌竞，女性联手对抗原生家庭与婚姻压迫' },
+  // 5. 甜宠治愈（6）
+  { id: 'sg_wrong_msg_love', name: '发错消息/乌龙甜宠', channels: ['female', 'male'], categories: ['校园甜虐', '现言虐恋'], novelty: 82, weight: 88, desc: '一次乌龙互动拉近距离，轻喜拉扯双向奔赴' },
+  { id: 'sg_hidden_crush', name: '蓄谋已久暗恋', channels: ['female'], categories: ['校园甜虐', '现言虐恋'], novelty: 78, weight: 90, desc: '以为是偶遇，实则对方暗恋多年步步为营' },
+  { id: 'sg_marriage_first', name: '先婚后爱甜拉扯', channels: ['female'], categories: ['现言虐恋', '古言宅斗'], novelty: 75, weight: 87, desc: '契约婚姻里细节动心，表面克制实则偏爱' },
+  { id: 'sg_contrast_cute', name: '高冷反差萌', channels: ['female', 'male'], categories: ['校园甜虐', '现言虐恋'], novelty: 79, weight: 85, desc: '外人面前禁欲高冷，主角面前秒变粘人精' },
+  { id: 'sg_healing_redemption', name: '互相救赎治愈', channels: ['female', 'male'], categories: ['现言虐恋', '现实情感'], novelty: 81, weight: 84, desc: '两个伤痕累累的灵魂在短篇幅内完成双向托举' },
+  { id: 'sg_comedy_romance', name: '沙雕轻喜恋爱', channels: ['female', 'male'], categories: ['校园甜虐', '脑洞规则'], novelty: 85, weight: 86, desc: '反套路爆笑吐槽，笑点与糖点高频交替' },
+  // 6. 恐怖志怪（6）
+  { id: 'sg_folk_horror', name: '中式民俗惊悚', channels: ['female', 'male'], categories: ['奇幻志怪', '悬疑反转'], novelty: 89, weight: 92, desc: '冥婚/守村人/纸人/老宅禁忌，氛围拉满后反转' },
+  { id: 'sg_urban_ghost', name: '都市怪谈灵异', channels: ['female', 'male'], categories: ['奇幻志怪', '脑洞规则'], novelty: 85, weight: 86, desc: '电梯/外卖/合租房里的细思极恐异变' },
+  { id: 'sg_karma_horror', name: '恶有恶报因果志怪', channels: ['female', 'male'], categories: ['奇幻志怪', '爽文打脸'], novelty: 84, weight: 87, desc: '借志怪外衣清算人间恶行，恐怖中带着解气' },
+  { id: 'sg_palace_scheme', name: '宫斗宅斗速杀', channels: ['female'], categories: ['古言宅斗'], novelty: 80, weight: 91, desc: '不拖沓的短篇宫宅博弈，3 节内设局 10 节内封神' },
+  { id: 'sg_court_intrigue', name: '古风权谋反转', channels: ['male', 'female'], categories: ['古风权谋', '古言宅斗'], novelty: 86, weight: 85, desc: '朝堂/科举/边关短篇智斗，局中局层层反转' },
+  { id: 'sg_scifi_twist', name: '微科幻/赛博反转', channels: ['male', 'female'], categories: ['科幻脑洞', '悬疑反转'], novelty: 90, weight: 82, desc: '记忆篡改/仿生人/AI 替身，高概念强余韵' },
+];
+
+/**
+ * 短篇专属关键标签（60 个题材标签 + 写法/情绪风格标签，与长篇 159 标签彻底隔离）
+ */
+export const SHORT_KEY_TAGS: LexiconTag[] = [
+  { id: 'st_first_person', name: '第一人称', channels: ['female', 'male'], novelty: 70, weight: 96 },
+  { id: 'st_crazy_lit', name: '发疯文学', channels: ['female', 'male'], novelty: 88, weight: 92 },
+  { id: 'st_high_emotion', name: '高情绪拉扯', channels: ['female', 'male'], novelty: 80, weight: 95 },
+  { id: 'st_extreme_twist', name: '极限反转', channels: ['female', 'male'], novelty: 85, weight: 96 },
+  { id: 'st_calm_revenge', name: '冷静复仇', channels: ['female', 'male'], novelty: 84, weight: 93 },
+  { id: 'st_no_forgive', name: '绝不原谅', channels: ['female', 'male'], novelty: 86, weight: 94 },
+  { id: 'st_fast_paced', name: '快节奏爽感', channels: ['female', 'male'], novelty: 75, weight: 92 },
+  { id: 'st_bittersweet_be', name: 'BE美学', channels: ['female', 'male'], novelty: 82, weight: 84 },
+  { id: 'st_he_closure', name: 'HE治愈闭环', channels: ['female', 'male'], novelty: 76, weight: 86 },
+  { id: 'st_dark_humor', name: '黑色幽默', channels: ['female', 'male'], novelty: 88, weight: 85 },
+  { id: 'st_danmu_spoiler', name: '弹幕剧透', channels: ['female', 'male'], novelty: 90, weight: 96 },
+  { id: 'st_self_inflicted_hardship', name: '没苦硬吃', channels: ['female', 'male'], novelty: 92, weight: 94 },
+  { id: 'st_outsourced_filial', name: '孝心外包', channels: ['female', 'male'], novelty: 91, weight: 93 },
+  { id: 'st_identity_reveal', name: '身份掉马', channels: ['female', 'male'], novelty: 80, weight: 92 },
+  { id: 'st_all_villains_tag', name: '全员恶人', channels: ['female', 'male'], novelty: 86, weight: 90 },
+  { id: 'st_real_fake_heiress', name: '真假千金', channels: ['female'], novelty: 76, weight: 91 },
+  { id: 'st_substitute_moon', name: '替身白月光', channels: ['female'], novelty: 74, weight: 90 },
+  { id: 'st_crematorium', name: '追妻火葬场', channels: ['female'], novelty: 72, weight: 94 },
+  { id: 'st_cheating_karma', name: '渣男/渣女清算', channels: ['female', 'male'], novelty: 78, weight: 92 },
+  { id: 'st_green_tea_slap', name: '手撕绿茶', channels: ['female'], novelty: 75, weight: 91 },
+  { id: 'st_let_them_fail', name: '重生不拦看戏', channels: ['female', 'male'], novelty: 85, weight: 95 },
+  { id: 'st_fake_death_escape', name: '假死跑路', channels: ['female'], novelty: 85, weight: 87 },
+  { id: 'st_no_saint', name: '拒绝圣母', channels: ['female', 'male'], novelty: 82, weight: 93 },
+  { id: 'st_anti_neihao', name: '反内耗清醒', channels: ['female', 'male'], novelty: 87, weight: 90 },
+  { id: 'st_info_gap', name: '信息差博弈', channels: ['female', 'male'], novelty: 86, weight: 89 },
+  { id: 'st_public_exposure', name: '当众社死打脸', channels: ['female', 'male'], novelty: 80, weight: 91 },
+  { id: 'st_evidence_trap', name: '设局录音取证', channels: ['female', 'male'], novelty: 83, weight: 89 },
+  { id: 'st_karma_backfire', name: '自食恶果', channels: ['female', 'male'], novelty: 78, weight: 90 },
+  { id: 'st_toxic_relatives', name: '极品亲戚', channels: ['female', 'male'], novelty: 78, weight: 92 },
+  { id: 'st_original_family', name: '原生家庭', channels: ['female', 'male'], novelty: 76, weight: 89 },
+  { id: 'st_mother_in_law', name: '婆媳博弈', channels: ['female'], novelty: 74, weight: 87 },
+  { id: 'st_bad_roommate', name: '奇葩室友', channels: ['female', 'male'], novelty: 80, weight: 88 },
+  { id: 'st_bad_boss', name: '无良老板', channels: ['female', 'male'], novelty: 82, weight: 90 },
+  { id: 'st_childhood_sweetheart', name: '青梅竹马', channels: ['female', 'male'], novelty: 74, weight: 86 },
+  { id: 'st_wrong_message', name: '发错消息', channels: ['female', 'male'], novelty: 83, weight: 85 },
+  { id: 'st_secret_crush', name: '双向暗恋', channels: ['female', 'male'], novelty: 76, weight: 87 },
+  { id: 'st_contract_marriage', name: '先婚后爱', channels: ['female'], novelty: 74, weight: 88 },
+  { id: 'st_wealthy_family', name: '豪门恩怨', channels: ['female', 'male'], novelty: 72, weight: 86 },
+  { id: 'st_yandere', name: '病娇偏执', channels: ['female'], novelty: 82, weight: 87 },
+  { id: 'st_low_energy_lead', name: '低精力主角', channels: ['female', 'male'], novelty: 92, weight: 85 },
+  { id: 'st_female_lead_strong', name: '清醒大女主', channels: ['female'], novelty: 80, weight: 92 },
+  { id: 'st_female_alliance', name: '女性互助', channels: ['female'], novelty: 85, weight: 86 },
+  { id: 'st_rule_taboo', name: '规则禁忌', channels: ['female', 'male'], novelty: 86, weight: 91 },
+  { id: 'st_read_mind', name: '偷听心声', channels: ['female', 'male'], novelty: 82, weight: 89 },
+  { id: 'st_awaken_sidechar', name: '女配觉醒', channels: ['female'], novelty: 84, weight: 91 },
+  { id: 'st_rebirth_fix', name: '重生改命', channels: ['female', 'male'], novelty: 76, weight: 92 },
+  { id: 'st_time_loop', name: '时间循环', channels: ['female', 'male'], novelty: 84, weight: 85 },
+  { id: 'st_folk_taboo', name: '中式民俗', channels: ['female', 'male'], novelty: 88, weight: 90 },
+  { id: 'st_creepy_detail', name: '细思极恐', channels: ['female', 'male'], novelty: 86, weight: 91 },
+  { id: 'st_palace_fight', name: '宫斗宅斗', channels: ['female'], novelty: 76, weight: 89 },
+  { id: 'st_substitute_bride', name: '替嫁反转', channels: ['female'], novelty: 79, weight: 87 },
+  { id: 'st_imperial_decree', name: '赐婚破局', channels: ['female'], novelty: 81, weight: 85 },
+  { id: 'st_ancient_scheme', name: '古风权谋', channels: ['male', 'female'], novelty: 84, weight: 86 },
+  { id: 'st_nonhuman_cute', name: '动物主角', channels: ['female', 'male'], novelty: 93, weight: 83 },
+  { id: 'st_era_80s', name: '八零九零年代', channels: ['female', 'male'], novelty: 80, weight: 86 },
+  { id: 'st_school_district', name: '学位房/户口', channels: ['female', 'male'], novelty: 89, weight: 88 },
+  { id: 'st_wedding_drama', name: '婚礼现场翻盘', channels: ['female', 'male'], novelty: 82, weight: 90 },
+  { id: 'st_inheritance_fight', name: '遗产争夺', channels: ['female', 'male'], novelty: 81, weight: 87 },
+  { id: 'st_ai_cyber', name: 'AI/记忆篡改', channels: ['male', 'female'], novelty: 90, weight: 82 },
+  { id: 'st_short_drama_fit', name: '适合改短剧', channels: ['female', 'male'], novelty: 85, weight: 88 },
+];
+
+/**
  * 频道名 → 分类列表（UI 选项；短篇自动切换至短篇专属题材分类）
  */
 export function categoriesOfChannel(
@@ -625,6 +740,30 @@ export function categoriesOfChannel(
 ): string[] {
   if (!channel) return [];
   return storyLength === 'short' ? SHORT_STORY_CATEGORIES[channel] : CREATION_CATEGORIES[channel];
+}
+
+/**
+ * 频道名 → 核心流派列表（短篇彻底隔离至 SHORT_CORE_GENRES，绝不混入长篇 170 流派）
+ */
+export function genresOfChannel(
+  channel: ChannelKey | '',
+  storyLength: 'long' | 'short' = 'long',
+): LexiconGenre[] {
+  const pool = storyLength === 'short' ? SHORT_CORE_GENRES : CORE_GENRES;
+  if (!channel) return pool;
+  return pool.filter((g) => g.channels.includes(channel));
+}
+
+/**
+ * 频道名 → 关键标签列表（短篇彻底隔离至 SHORT_KEY_TAGS，绝不混入长篇 159 标签）
+ */
+export function tagsOfChannel(
+  channel: ChannelKey | '',
+  storyLength: 'long' | 'short' = 'long',
+): LexiconTag[] {
+  const pool = storyLength === 'short' ? SHORT_KEY_TAGS : KEY_TAGS;
+  if (!channel) return pool;
+  return pool.filter((t) => t.channels.includes(channel));
 }
 
 /** 频道中文名 */

@@ -20,7 +20,7 @@ import {
 } from '@ant-design/icons';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
-import { useAutoIncubation, AUTO_STEP_ORDER, formatStageResult } from '@/hooks/useAutoIncubation';
+import { useAutoIncubation, AUTO_STEP_ORDER, SHORT_AUTO_STEP_ORDER, formatStageResult } from '@/hooks/useAutoIncubation';
 import { adoptAiResult } from '@/utils/incubationAdopt';
 import { stageLabel } from '@/constants/incubationStages';
 import { useFusionStore } from '@/stores/useFusionStore';
@@ -36,13 +36,21 @@ interface AutoIncubationPanelProps {
  * 不能直接读 INCUBATION_STAGE_MAP['intro']（不存在，会崩）；统一走 stageLabel 兜底，
  * 并给两步加子标签区分。
  */
-function stepLabel(stage: IncubationStageKey): string {
+function stepLabel(stage: IncubationStageKey, isShort = false): string {
+  if (isShort) {
+    if (stage === 'title') return '标题与导语 · 标题';
+    if (stage === 'intro') return '标题与导语 · 开篇导语';
+    if (stage === 'characters') return '核心人设与冲突';
+    if (stage === 'outline') return '节拍与反转大纲';
+  }
   if (stage === 'title') return '书名与简介 · 书名';
   if (stage === 'intro') return '书名与简介 · 简介';
   return stageLabel(stage);
 }
 
 export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ project, isDark, autoSave }) => {
+  const isShort = project.blueprint?.story_length === 'short';
+  const activeStepOrder = isShort ? SHORT_AUTO_STEP_ORDER : AUTO_STEP_ORDER;
   const { state, start, pause, resume, regenerate } = useAutoIncubation({ project, autoSave });
   const { status, currentIndex, results, error } = state;
   const running = status === 'running';
@@ -107,11 +115,11 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
 
       {/* 步骤进度条 */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
-        {AUTO_STEP_ORDER.map((stage, i) => {
+        {activeStepOrder.map((stage, i) => {
           const done = stepDone(stage);
           const isRunning = stepRunning(i);
           return (
-            <Tooltip key={stage} title={stepLabel(stage)}>
+            <Tooltip key={stage} title={stepLabel(stage, isShort)}>
               <div
                 style={{
                   display: 'flex',
@@ -162,11 +170,11 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
             继续生成
           </Button>
         )}
-        {AUTO_STEP_ORDER.some(stepDone) && !running && (
+        {activeStepOrder.some(stepDone) && !running && (
           <Button
             onClick={() => {
               let count = 0;
-              for (const st of AUTO_STEP_ORDER) {
+              for (const st of activeStepOrder) {
                 const r = getStepResult(st);
                 if (!r) continue;
                 const content = formatStageResult(st, r);
@@ -185,9 +193,9 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
       </div>
 
       {/* 单步操作：查看/修改 / 采纳 / 重新生成 */}
-      {AUTO_STEP_ORDER.some(stepDone) && (
+      {activeStepOrder.some(stepDone) && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-          {AUTO_STEP_ORDER.filter(stepDone).map((stage) => {
+          {activeStepOrder.filter(stepDone).map((stage) => {
             const r = getStepResult(stage);
             const preview = r ? formatStageResult(stage, r).slice(0, 60) : '';
             return (

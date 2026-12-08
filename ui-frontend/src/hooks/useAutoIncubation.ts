@@ -21,13 +21,22 @@ import type { RoutedStage } from '@/lib/deconDimensions';
 import { useCardPoolStore } from '@/stores/useCardPoolStore';
 import { useFusionStore } from '@/stores/useFusionStore';
 
-/** 全自动孵化流水线顺序（v2：分类与标签 → 书名与简介 → 世界观 → 金手指 → 核心人设 → 主线大纲） */
+/** 全自动孵化流水线顺序（长篇：分类与标签 → 书名与简介 → 世界观 → 金手指 → 核心人设 → 主线大纲） */
 export const AUTO_STEP_ORDER: IncubationStageKey[] = [
   'category',
   'title',
   'intro',
   'world',
   'gold_finger',
+  'characters',
+  'outline',
+];
+
+/** 短篇全自动孵化顺序（跳过世界观与金手指，聚焦短篇 5 步） */
+export const SHORT_AUTO_STEP_ORDER: IncubationStageKey[] = [
+  'category',
+  'title',
+  'intro',
   'characters',
   'outline',
 ];
@@ -208,14 +217,18 @@ export function useAutoIncubation({ project, autoSave }: UseAutoIncubationOption
     [project, autoSave, addGenerationRecord]
   );
 
+  const activeStepOrder = project.blueprint?.story_length === 'short'
+    ? SHORT_AUTO_STEP_ORDER
+    : AUTO_STEP_ORDER;
+
   /** 顺序执行到结束（pause 后由 resume 从断点继续） */
   const runFrom = useCallback(
     async (startIndex: number) => {
       if (runningRef.current) return;
       runningRef.current = true;
       try {
-        for (let i = startIndex; i < AUTO_STEP_ORDER.length; i++) {
-          const stage = AUTO_STEP_ORDER[i];
+        for (let i = startIndex; i < activeStepOrder.length; i++) {
+          const stage = activeStepOrder[i];
           const ok = await runStep(stage, i);
           if (!ok || cancelRef.current) {
             setState((s) => ({ ...s, status: 'paused' }));
@@ -227,14 +240,14 @@ export function useAutoIncubation({ project, autoSave }: UseAutoIncubationOption
         runningRef.current = false;
       }
     },
-    [runStep]
+    [runStep, activeStepOrder]
   );
 
   /** 开始：跳过已有结果的步骤，从未生成处继续；若全部已生成则从头重新跑完 */
   const start = useCallback(() => {
     let idx = 0;
-    while (idx < AUTO_STEP_ORDER.length && hasResult(AUTO_STEP_ORDER[idx])) idx++;
-    if (idx >= AUTO_STEP_ORDER.length) {
+    while (idx < activeStepOrder.length && hasResult(activeStepOrder[idx])) idx++;
+    if (idx >= activeStepOrder.length) {
       stepResultsRef.current = {};
       setState((s) => ({ ...s, results: {}, error: null }));
       void runFrom(0);

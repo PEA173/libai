@@ -22,11 +22,10 @@ import {
 import { fetchMarketHeat } from '@/api/thesis';
 import {
   CREATION_CHANNELS,
-  CORE_GENRES,
-  KEY_TAGS,
-  SHORT_STORY_TAGS,
   channelName,
   categoriesOfChannel,
+  genresOfChannel,
+  tagsOfChannel,
   type ChannelKey,
 } from '@/constants/creationLexicon';
 
@@ -148,7 +147,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     const len = next.story_length ?? storyLength;
     const ch = (next.channel ?? channel) as ChannelKey | '';
     const cat = next.category !== undefined ? next.category : bp.category;
-    next.genre = ch && cat ? (len === 'short' ? `短篇-${cat}` : `${channelName(ch)}-${cat}`) : '';
+    next.genre = ch && cat ? (len === 'short' ? cat : `${channelName(ch)}-${cat}`) : '';
     autoSave.schedule({ blueprint: next as ProjectBlueprint });
   };
 
@@ -244,30 +243,14 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     setRecOpen(false);
   };
 
-  const selectedGenreOptions = CORE_GENRES.filter(
-    (g) => !channel || g.channels.includes(channel)
-  ).map((g) => ({ label: g.name, value: g.name }));
-  const selectedTagOptions = (() => {
-    const base = KEY_TAGS.filter((t) => !channel || t.channels.includes(channel)).map(
-      (t) => ({ label: t.name, value: t.name }),
-    );
-    if (storyLength !== 'short') return base;
-    const seen = new Set<string>();
-    const merged: Array<{ label: string; value: string }> = [];
-    for (const name of SHORT_STORY_TAGS) {
-      if (!seen.has(name)) {
-        seen.add(name);
-        merged.push({ label: name, value: name });
-      }
-    }
-    for (const item of base) {
-      if (!seen.has(item.value)) {
-        seen.add(item.value);
-        merged.push(item);
-      }
-    }
-    return merged;
-  })();
+  const selectedGenreOptions = genresOfChannel(channel, storyLength).map((g) => ({
+    label: g.name,
+    value: g.name,
+  }));
+  const selectedTagOptions = tagsOfChannel(channel, storyLength).map((t) => ({
+    label: t.name,
+    value: t.name,
+  }));
 
   return (
     <section
@@ -319,6 +302,8 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
                   story_length: nextLen,
                   word_count_tier: nextLen === 'short' ? wordTier : undefined,
                   category: '',
+                  core_genres: [],
+                  key_tags: [],
                 });
               }}
               options={[
@@ -387,7 +372,11 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
             mode="multiple"
             size="small"
             style={inputStyle}
-            placeholder="选择创作套路流派，如：系统流、苟道流"
+            placeholder={
+              storyLength === 'short'
+                ? '选择短篇流派，如：弹幕剧透文、追妻火葬场、极品亲戚反杀'
+                : '选择创作套路流派，如：系统流、苟道流'
+            }
             value={bp.core_genres}
             onChange={(v: string[]) => savePatch({ core_genres: v })}
             options={selectedGenreOptions}
@@ -406,7 +395,11 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
             mode="multiple"
             size="small"
             style={inputStyle}
-            placeholder="选择题材/设定元素标签，如：金手指、扮猪吃虎"
+            placeholder={
+              storyLength === 'short'
+                ? '选择短篇标签，如：第一人称、没苦硬吃、极限反转、发疯文学'
+                : '选择题材/设定元素标签，如：金手指、扮猪吃虎'
+            }
             value={bp.key_tags}
             onChange={(v: string[]) => savePatch({ key_tags: v })}
             options={selectedTagOptions}
@@ -505,7 +498,9 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
               const next = val as 'ai' | 'explore';
               setRecTab(next);
               if (next === 'explore') {
-                void ensureMarketHeat();
+                if (storyLength !== 'short') {
+                  void ensureMarketHeat();
+                }
                 if (exploreCombos.length === 0) {
                   rollExploreCombos();
                 } else {
@@ -546,7 +541,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
                     { label: '定向随机', value: 'directed' },
                   ]}
                 />
-                {marketSampleCount > 0 && (
+                {storyLength !== 'short' && marketSampleCount > 0 && (
                   <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
                     关联图谱 · 榜单样本 {marketSampleCount} 本
                   </span>

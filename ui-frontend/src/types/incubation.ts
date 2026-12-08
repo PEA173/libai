@@ -70,8 +70,10 @@ export interface ProjectBlueprint {
   story_length?: StoryLength;
   /** 短篇目标字数档位（仅 story_length==='short' 时生效） */
   word_count_tier?: ShortWordTier;
-  /** 作品简介（最大 500 字硬限制） */
+  /** 作品简介（长篇最大 500 字硬限制） */
   intro: string;
+  /** 短篇开篇导语（100~300 字第一人称强冲突开篇钩子，仅短篇模式使用） */
+  lead?: string;
   /** 一句话概念 */
   one_liner: string;
   /** 类型（频道-分类 组合串，如「男频-东方仙侠」，兼容书架 genre 展示） */
@@ -145,6 +147,29 @@ export const MAX_STAGE_CHAT_SESSIONS = 10;
 /** 单条会话的消息上限（沿用旧 chat_history 的 cap 40，不放宽） */
 export const MAX_STAGE_CHAT_MESSAGES = 40;
 
+/** 短篇完整成稿的单节数据 */
+export interface ShortDraftSection {
+  /** 节号（1 起，正文按纯数字 1 / 2 / 3… 排版） */
+  index: number;
+  /** 本节节拍要点 */
+  beat: string;
+  /** 本节正文内容（用户可直接修改或单节重写） */
+  content: string;
+  /** 本节净字数 */
+  words: number;
+}
+
+/** 短篇完整成稿数据（直接存于孵化项目 ai_content.short_draft，零 DB 迁移） */
+export interface ShortDraftData {
+  title: string;
+  lead: string;
+  word_count_tier: ShortWordTier;
+  sections: ShortDraftSection[];
+  total_words: number;
+  updated_at: string;
+  model?: string;
+}
+
 /** AI 助手内容（spec 七：AI生成内容与用户内容必须分离，不能互相覆盖） */
 export interface AICopilotContent {
   /** AI 生成的建议内容 */
@@ -171,6 +196,8 @@ export interface AICopilotContent {
   source_card_dims?: Record<string, unknown>;
   source_inject_scale?: string;
   source_materials?: unknown[];
+  /** 短篇孵化第 5 步完整短篇成稿（支持在线阅读、手动修改、单节重写与导出） */
+  short_draft?: ShortDraftData;
 }
 
 /** AI 生成版本记录（Phase 9：AI生成版本表，随项目持久化，永久可追溯） */
@@ -221,6 +248,7 @@ export type ProjectAiContent = Partial<Record<IncubationStageKey, AICopilotConte
   source_card_dims?: Record<string, unknown>;
   source_inject_scale?: string;
   source_materials?: unknown[];
+  short_draft?: ShortDraftData;
 };
 
 export interface IncubationProject {

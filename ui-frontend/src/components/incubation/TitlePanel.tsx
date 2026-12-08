@@ -23,9 +23,12 @@ interface TitlePanelProps {
   autoSave: ReturnType<typeof useAutoSaveIncubation>;
 }
 
-const MAX_TITLE = 15;
+const MAX_TITLE_LONG = 15;
+const MAX_TITLE_SHORT = 25;
 
 export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark, autoSave }) => {
+  const isShort = project.blueprint?.story_length === 'short';
+  const maxTitle = isShort ? MAX_TITLE_SHORT : MAX_TITLE_LONG;
   const [title, setTitle] = useState(project.blueprint.title);
   const [diagnosing, setDiagnosing] = useState(false);
   const [result, setResult] = useState<DiagnoseResult | null>(null);
@@ -59,7 +62,7 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
   }, [project.stage_contents.title?.fields?.diagnosis, result, diagError]);
 
   const handleChange = (v: string) => {
-    const next = truncateTitle(v, MAX_TITLE); // 硬限制：超过 15 字的部分丢弃
+    const next = truncateTitle(v, maxTitle); // 硬限制：短篇 25 字 / 长篇 15 字
     setTitle(next);
     const bp = { title: next };
     autoSave.schedule({
@@ -87,11 +90,12 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
       const res = await diagnoseThesis({
         scope: 'title',
         title: currentTitle,
-        intro: project.blueprint.intro,
+        intro: isShort ? (project.blueprint.lead || project.blueprint.intro) : project.blueprint.intro,
         channel: project.blueprint.channel,
         category: project.blueprint.category,
         genres: project.blueprint.core_genres,
         tags: project.blueprint.key_tags,
+        story_length: isShort ? 'short' : 'long',
       });
       setResult(res);
       // 持久化诊断结果（刷新不丢）+ 卖点写回作品蓝图（仅原字段为空，不覆盖用户内容）
@@ -125,9 +129,9 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
     }
   };
 
-  /** 采用优化候选：写入书名（候选已由后端校验 ≤15 字，仍做前端兜底） */
+  /** 采用优化候选：写入书名/标题（短篇 ≤25 字 / 长篇 ≤15 字，前端兜底） */
   const handleAdopt = (candidate: string) => {
-    const next = truncateTitle(candidate.replace(/[《》]/g, ''), MAX_TITLE);
+    const next = truncateTitle(candidate.replace(/[《》]/g, ''), maxTitle);
     setTitle(next);
     setResult(null);
     // 采用后清除持久化诊断（避免挂载恢复旧结果）
@@ -159,25 +163,29 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
           <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-            书名（最大 15 字）
+            {isShort ? `短篇标题（最大 ${maxTitle} 字）` : `书名（最大 ${maxTitle} 字）`}
           </span>
           <span
             style={{
               fontSize: 12.5,
               fontWeight: 600,
-              color: count >= MAX_TITLE ? 'var(--ds-error)' : 'var(--ds-text-secondary)',
+              color: count >= maxTitle ? 'var(--ds-error)' : 'var(--ds-text-secondary)',
             }}
           >
-            {count} / {MAX_TITLE}
+            {count} / {maxTitle}
           </span>
           <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-            书名号《》不计入
+            {isShort ? '推荐 12~22 字，支持第一人称与强冲突直给长标题' : '书名号《》不计入'}
           </span>
         </div>
         <Input
           size="large"
           value={title}
-          placeholder="输入作品书名，如《黑暗西游》"
+          placeholder={
+            isShort
+              ? '输入短篇爆款标题，如：火灾时，邻居妹妹要坐电梯逃命'
+              : '输入作品书名，如《黑暗西游》'
+          }
           onChange={(e) => handleChange(e.target.value)}
           onPressEnter={handleDiagnose}
           style={{
@@ -190,7 +198,9 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
           }}
         />
         <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 8 }}>
-          书名可以手动输入，也可以先用 AI 生成候选再从中选择（见下方「商业化诊断」的优化候选）。
+          {isShort
+            ? '短篇标题可手动输入，或先用 AI 按盐选/番茄短篇爆款公式生成候选后一键采纳。'
+            : '书名可以手动输入，也可以先用 AI 生成候选再从中选择（见下方「商业化诊断」的优化候选）。'}
         </div>
       </div>
 
@@ -205,10 +215,12 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
           disabled={!project.blueprint.title.trim()}
           style={{ borderRadius: 8 }}
         >
-          AI 商业诊断书名
+          {isShort ? 'AI 诊断短篇标题' : 'AI 商业诊断书名'}
         </Button>
         <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-          生成基于前面流程（来源/定位/分类/世界观/金手指等）；诊断评级：不合格 / 合格 / 优秀，可一键采用优化候选
+          {isShort
+            ? '基于短篇题材、流派与标签生成（不依赖长篇世界观/金手指）；诊断后可一键采纳优化候选'
+            : '生成基于前面流程（来源/定位/分类/世界观/金手指等）；诊断评级：不合格 / 合格 / 优秀，可一键采用优化候选'}
         </span>
       </div>
 

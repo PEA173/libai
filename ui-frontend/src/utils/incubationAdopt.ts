@@ -10,8 +10,10 @@ import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import { countTitleChars, truncateTitle } from '@/utils/textCount';
 
-const MAX_TITLE = 15;
-const MAX_INTRO = 500;
+const MAX_TITLE_LONG = 15;
+const MAX_TITLE_SHORT = 25;
+const MAX_INTRO_LONG = 500;
+const MAX_INTRO_SHORT = 300;
 
 function genVersionId(): string {
   return `uv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -48,16 +50,19 @@ export function adoptAiResult({ project, stage, content, fields, source, autoSav
     },
   };
 
+  const isShort = project.blueprint?.story_length === 'short';
   if (stage === 'title') {
-    const next = truncateTitle(content.replace(/[《》]/g, ''), MAX_TITLE);
+    const next = truncateTitle(content.replace(/[《》]/g, ''), isShort ? MAX_TITLE_SHORT : MAX_TITLE_LONG);
     patch.blueprint = { ...project.blueprint, title: next };
     patch.stage_contents = {
       ...project.stage_contents,
       title: { ...project.stage_contents.title, draft: next },
     };
   } else if (stage === 'intro') {
-    const next = content.slice(0, MAX_INTRO);
-    patch.blueprint = { ...project.blueprint, intro: next };
+    const next = content.slice(0, isShort ? MAX_INTRO_SHORT : MAX_INTRO_LONG);
+    patch.blueprint = isShort
+      ? { ...project.blueprint, lead: next, intro: next }
+      : { ...project.blueprint, intro: next };
     patch.stage_contents = {
       ...project.stage_contents,
       intro: { ...project.stage_contents.intro, draft: next },

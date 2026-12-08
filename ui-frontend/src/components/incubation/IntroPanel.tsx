@@ -23,17 +23,21 @@ interface IntroPanelProps {
   autoSave: ReturnType<typeof useAutoSaveIncubation>;
 }
 
-const MAX_INTRO = 500;
+const MAX_INTRO_LONG = 500;
+const MAX_LEAD_SHORT = 300;
 
 export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSave }) => {
-  const [intro, setIntro] = useState(project.blueprint.intro);
+  const isShort = project.blueprint?.story_length === 'short';
+  const maxLen = isShort ? MAX_LEAD_SHORT : MAX_INTRO_LONG;
+  const initialText = isShort ? (project.blueprint.lead || project.blueprint.intro || '') : project.blueprint.intro;
+  const [intro, setIntro] = useState(initialText);
   const [diagnosing, setDiagnosing] = useState<'intro' | 'linkage' | null>(null);
   const [result, setResult] = useState<DiagnoseResult | null>(null);
   const [diagError, setDiagError] = useState('');
 
   useEffect(() => {
-    setIntro(project.blueprint.intro);
-  }, [project.blueprint.intro]);
+    setIntro(isShort ? (project.blueprint.lead || project.blueprint.intro || '') : project.blueprint.intro);
+  }, [isShort, project.blueprint.lead, project.blueprint.intro]);
 
   /** 恢复上次持久化的诊断结果（刷新不丢；用户重新诊断后覆盖；本次诊断失败时不得翻旧结果盖掉报错） */
   useEffect(() => {
@@ -58,10 +62,10 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
   }, [project.stage_contents.intro?.fields?.diagnosis, result, diagError]);
 
   const handleChange = (v: string) => {
-    const next = v.slice(0, MAX_INTRO); // 硬限制：超过 500 字丢弃
+    const next = v.slice(0, maxLen); // 硬限制：短篇导语 300 字 / 长篇简介 500 字
     setIntro(next);
     autoSave.schedule({
-      blueprint: { intro: next },
+      blueprint: isShort ? { lead: next, intro: next } : { intro: next },
       stage_contents: {
         intro: { ...project.stage_contents.intro, draft: next },
       },
@@ -69,9 +73,9 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
   };
 
   const handleDiagnose = async (scope: 'intro' | 'linkage') => {
-    const currentIntro = (intro || project.blueprint.intro || '').trim();
+    const currentIntro = (intro || (isShort ? project.blueprint.lead : '') || project.blueprint.intro || '').trim();
     if (!currentIntro) {
-      setDiagError('请先输入作品简介再执行商业化诊断');
+      setDiagError(isShort ? '请先输入开篇导语再执行诊断' : '请先输入作品简介再执行商业化诊断');
       return;
     }
     setDiagnosing(scope);
@@ -87,6 +91,7 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
         category: project.blueprint.category,
         genres: project.blueprint.core_genres,
         tags: project.blueprint.key_tags,
+        story_length: isShort ? 'short' : 'long',
       });
       setResult(res);
       // 持久化诊断结果（刷新不丢）+ 故事核心写回作品蓝图（仅原字段为空，不覆盖用户内容）
@@ -121,17 +126,16 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
     }
   };
 
-  /** 采用优化候选：写入简介（候选已由后端校验 ≤500 字，前端兜底截断） */
+  /** 采用优化候选：写入导语/简介 */
   const handleAdopt = (candidate: string) => {
-    const next = candidate.slice(0, MAX_INTRO);
+    const next = candidate.slice(0, maxLen);
     setIntro(next);
     setResult(null);
-    // 采用后清除持久化诊断（避免挂载恢复旧结果）
     const fields = { ...(project.stage_contents.intro?.fields ?? {}) };
     delete fields.diagnosis;
     autoSave.schedule(
       {
-        blueprint: { intro: next },
+        blueprint: isShort ? { lead: next, intro: next } : { intro: next },
         stage_contents: {
           intro: { ...project.stage_contents.intro, draft: next, fields },
         },
@@ -144,7 +148,7 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* 简介输入 + 实时计数 */}
+      {/* 导语 / 简介输入 + 实时计数 */}
       <div
         style={{
           borderRadius: 12,
@@ -155,25 +159,27 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
           <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-            作品简介（最大 500 字）
+            {isShort ? `开篇导语（建议 100~${maxLen} 字）` : `作品简介（最大 ${maxLen} 字）`}
           </span>
           <span
             style={{
               fontSize: 12.5,
               fontWeight: 600,
-              color: count >= MAX_INTRO ? 'var(--ds-error)' : 'var(--ds-text-tertiary)',
+              color: count >= maxLen ? 'var(--ds-error)' : 'var(--ds-text-tertiary)',
             }}
           >
-            {count} / {MAX_INTRO}
+            {count} / {maxLen}
           </span>
         </div>
         <Input.TextArea
           value={intro}
           onChange={(e) => handleChange(e.target.value)}
           placeholder={
-            '用 500 字内讲清楚：这本书讲什么、主角是谁、最吸引人的卖点是什么。\n可参考书名/分类/流派/标签生成，内容自动保存。'
+            isShort
+              ? '用第一人称直接抛极端冲突与悬念钩子（作为完整短篇的开篇引子，不是长篇简介）：\n例：楼房起火，邻居妹妹要坐电梯逃命……再睁眼，看着她往电梯跑过去时，我没再拦她。'
+              : '用 500 字内讲清楚：这本书讲什么、主角是谁、最吸引人的卖点是什么。\n可参考书名/分类/流派/标签生成，内容自动保存。'
           }
-          autoSize={{ minRows: 8, maxRows: 20 }}
+          autoSize={{ minRows: isShort ? 6 : 8, maxRows: 20 }}
           style={{
             borderRadius: 10,
             fontSize: 13.5,
@@ -184,7 +190,9 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
           }}
         />
         <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 8 }}>
-          AI 生成超长时会自动压缩/重写至 500 字内再展示。
+          {isShort
+            ? '导语直接作为短篇正文开篇（无编号），前三句直给极端冲突，最后一句卡死悬念/反转点。'
+            : 'AI 生成超长时会自动压缩/重写至 500 字内再展示。'}
         </div>
       </div>
 
@@ -196,22 +204,24 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
           icon={<ThunderboltOutlined />}
           loading={diagnosing === 'intro'}
           onClick={() => handleDiagnose('intro')}
-          disabled={!project.blueprint.intro.trim()}
+          disabled={!intro.trim()}
           style={{ borderRadius: 8 }}
         >
-          AI 商业诊断简介
+          {isShort ? 'AI 诊断开篇导语' : 'AI 商业诊断简介'}
         </Button>
         <Button
           icon={<LinkOutlined />}
           loading={diagnosing === 'linkage'}
           onClick={() => handleDiagnose('linkage')}
-          disabled={!project.blueprint.intro.trim() || !project.blueprint.title.trim()}
+          disabled={!intro.trim() || !project.blueprint.title.trim()}
           style={{ borderRadius: 8 }}
         >
-          书名—简介一致性诊断
+          {isShort ? '标题—导语一致性诊断' : '书名—简介一致性诊断'}
         </Button>
         <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-          检查书名承诺 → 简介兑现 → 期待是否符合实际故事
+          {isShort
+            ? '检查标题悬念 → 导语开篇钩子是否立刻拉满第一人称冲突'
+            : '检查书名承诺 → 简介兑现 → 期待是否符合实际故事'}
         </span>
       </div>
 
@@ -220,7 +230,11 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
         <BusinessDiagnosis
           result={result}
           isDark={isDark}
-          title={result.scope === 'linkage' ? '书名—简介联动诊断' : '简介商业化诊断'}
+          title={
+            result.scope === 'linkage'
+              ? (isShort ? '标题—导语联动诊断' : '书名—简介联动诊断')
+              : (isShort ? '开篇导语诊断' : '简介商业化诊断')
+          }
           onAdopt={handleAdopt}
         />
       )}

@@ -90,7 +90,7 @@ export const SHORT_STORY_STAGES: StageMeta[] = [
   {
     key: 'title',
     label: '标题与导语',
-    hint: '打造短篇核心吸睛标题与前 300 字强冲突开篇导语（决定点击与留存）。',
+    hint: '打造短篇核心吸睛标题（≤25 字）与 100~300 字强冲突开篇导语（决定点击与完读）。',
     icon: <FontSizeOutlined />,
     blueprintKey: 'title',
   },
@@ -104,14 +104,14 @@ export const SHORT_STORY_STAGES: StageMeta[] = [
   {
     key: 'outline',
     label: '节拍与反转大纲',
-    hint: '按起承转合与多反转节拍规划 4~10 节短篇骨架，确保每节有情绪钩子与收束。',
+    hint: '按纯数字分节（1/2/3…）与多反转节拍规划短篇骨架，确保每 2~3 节有反转与情绪收束。',
     icon: <DeploymentUnitOutlined />,
     blueprintKey: 'plot_direction',
   },
   {
     key: 'complete',
-    label: '孵化完成',
-    hint: '确认短篇蓝图，可直接创建作品或「一键生成短篇全稿」进入创作中心。',
+    label: '完整短篇成稿',
+    hint: '直接在孵化工作区内生成、阅读、修改与导出完整短篇成稿，无需转入长篇正式作品。',
     icon: <CheckCircleOutlined />,
   },
 ];
@@ -121,6 +121,28 @@ export function stagesForProject(
   project?: { blueprint?: { story_length?: string } } | null,
 ): StageMeta[] {
   return project?.blueprint?.story_length === 'short' ? SHORT_STORY_STAGES : INCUBATION_STAGES;
+}
+
+export const SHORT_STORY_STAGE_MAP: Partial<Record<IncubationStageKey, StageMeta>> = SHORT_STORY_STAGES.reduce(
+  (acc, meta) => {
+    acc[meta.key] = meta;
+    return acc;
+  },
+  {} as Partial<Record<IncubationStageKey, StageMeta>>
+);
+
+/** 按项目篇幅取当前阶段元信息（短篇优先走 SHORT_STORY_STAGE_MAP，彻底消除标题区长短篇自相矛盾） */
+export function stageMetaForProject(
+  stage: IncubationStageKey,
+  project?: { blueprint?: { story_length?: string } } | null,
+): StageMeta {
+  const normalized: IncubationStageKey =
+    stage === 'category' ? 'source' : stage === 'intro' ? 'title' : stage;
+  if (project?.blueprint?.story_length === 'short') {
+    const shortMeta = SHORT_STORY_STAGE_MAP[normalized];
+    if (shortMeta) return shortMeta;
+  }
+  return INCUBATION_STAGE_MAP[normalized] || INCUBATION_STAGES[0];
 }
 
 export const INCUBATION_STAGE_MAP: Record<IncubationStageKey, StageMeta> = INCUBATION_STAGES.reduce(

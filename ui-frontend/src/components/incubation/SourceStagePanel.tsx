@@ -530,7 +530,9 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
               key: 'advanced',
               label: (
                 <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ds-text-secondary)' }}>
-                  AI 全自动孵化（一键生成后续 7 步 · 支持手动修改）
+                  {project.blueprint?.story_length === 'short'
+                    ? 'AI 全自动孵化（一键生成短篇骨架：定位 → 标题与导语 → 人设 → 节拍大纲）'
+                    : 'AI 全自动孵化（一键生成后续 7 步 · 支持手动修改）'}
                 </span>
               ),
               children: <AutoIncubationPanel project={project} isDark={isDark} autoSave={autoSave} />,

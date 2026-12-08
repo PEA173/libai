@@ -88,16 +88,56 @@ export const SECTIONS: FieldSection[] = [
   },
 ];
 
-export const OutlinePanel: React.FC<OutlinePanelProps> = ({ project, isDark, autoSave }) => (
-  <FrameworkFieldsPanel
-    project={project}
-    isDark={isDark}
-    autoSave={autoSave}
-    stage="outline"
-    note="主线大纲 = 这个故事如何持续向前发展：起点、目标、冲突、驱动力、阶段、节点、因果链与最终方向。最重要的原则是因果推动而非作者推动。后续正式创作时再逐级拆解：主线 → 卷 → 篇章 → 事件 → 章节 → 正文。"
-    sections={SECTIONS}
-    aiGenerate
-  />
-);
+const SHORT_SECTIONS: FieldSection[] = [
+  {
+    key: 'starting_point',
+    label: '开篇切入与导语承接',
+    hint: '第 1 节紧接开篇导语：如何用 600~1000 字把极端冲突落地成具体对话与现场动作，绝不水背景介绍。',
+    placeholder: '承接导语后的第一个现场画面与正面交锋…',
+  },
+  {
+    key: 'core_conflict',
+    label: '核心矛盾与情绪拉扯',
+    hint: '整篇短篇围绕的单一主冲突：主角被逼到什么绝境、准备怎么反制或脱身。',
+    placeholder: '写清核心矛盾与每 2~3 节递进一次的情绪张力…',
+  },
+  {
+    key: 'main_goal',
+    label: '中段付费卡点与核心反转',
+    hint: '知乎盐选/番茄短篇的黄金卡点在全文 35%~45%：这里必须有一次颠覆认知的揭秘或初次反杀，把读者死死勾住。',
+    placeholder: '第 1 次大反转（付费卡点）+ 第 2 次终局底牌反转…',
+  },
+  {
+    key: 'development_stages',
+    label: '纯数字分节节拍表（1 / 2 / 3…）',
+    hint: '按目标字数档位列出每节推进要点（无章节标题，纯数字节号 1、2、3…，每节 600~1000 字，高密度对话 + 短句节奏）。',
+    placeholder: '1：现场矛盾爆发\n2：对手步步紧逼\n3：主角暗中取证/设局\n4：初次反杀与反转…',
+  },
+  {
+    key: 'final_direction',
+    label: '高潮清算与情绪闭环结局',
+    hint: '短篇结局必须干脆利落：反派自食恶果/当众社死，主角彻底抽身或完成情感闭环，拒绝圣母原谅与仓促烂尾。',
+    placeholder: '终局清算场面 + 收尾余韵一句…',
+  },
+];
+
+export const OutlinePanel: React.FC<OutlinePanelProps> = ({ project, isDark, autoSave }) => {
+  const isShort = project.blueprint?.story_length === 'short';
+  return (
+    <FrameworkFieldsPanel
+      project={project}
+      isDark={isDark}
+      autoSave={autoSave}
+      stage="outline"
+      note={
+        isShort
+          ? '短篇节拍大纲 = 直接服务于第 5 步完整短篇成稿（不拆卷、不拆长篇章节）。按纯数字节号 1、2、3… 排清每节的事件推进、信息差反转与情绪落点。'
+          : '主线大纲 = 这个故事如何持续向前发展：起点、目标、冲突、驱动力、阶段、节点、因果链与最终方向。最重要的原则是因果推动而非作者推动。后续正式创作时再逐级拆解：主线 → 卷 → 篇章 → 事件 → 章节 → 正文。'
+      }
+      sections={isShort ? SHORT_SECTIONS : SECTIONS}
+      aiGenerate
+    />
+  );
+};
 
 export default OutlinePanel;
