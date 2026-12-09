@@ -1,6 +1,6 @@
 {
   "name": "libai-desktop",
-  "version": "1.0.58",
+  "version": "1.0.59",
   "private": true,
   "description": "梨白 · 笔最好使 — AI 小说创作工作台桌面端",
   "type": "module",

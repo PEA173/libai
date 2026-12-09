@@ -49,6 +49,11 @@ def test_402_识别为额度不足且给人话():
     ('dsh: PI_AI_ERROR: 401: {"message":"invalid api key"}', FAILURE_KIND_INVALID_KEY),
     ("Error: Incorrect API key provided", FAILURE_KIND_INVALID_KEY),
     ('dsh: PI_AI_ERROR: 429: {"message":"rate limit exceeded"}', "rate_limited"),
+    (
+        'dsh: RATE_LIMIT: 429: {"message":"The daily usage limit for default has been reached.",'
+        '"type":"group_daily_usage_limit","code":"group_daily_usage_limit_reached"}',
+        "rate_limited",
+    ),
     ("Error: model `foo` does not exist", "invalid_model"),
     ('{"error":{"code":"model_not_found"}}', "invalid_model"),
 ])
@@ -100,6 +105,25 @@ def test_额度不足候选要进短冷却():
     from app.core.dsh_bridge import cooldown_class
 
     assert cooldown_class(FAILURE_KIND_QUOTA) == "rate_limited"
+
+
+def test_dsh_rate_limit_daily_usage_必须继续回退链():
+    """2026-12-09 实机：内核 stderr 写 `dsh: RATE_LIMIT: 429 ... daily usage limit`，
+    原分类只认 `PI_AI_ERROR: 429`，落成 other 后直接放弃换模型，用户看到「模型检测可用
+    但对话失败」。这里钉住：必须识别为 rate_limited 且 retryable=True。"""
+    from app.core.dsh_bridge import classify_dsh_failure
+
+    stderr = (
+        'dsh: RATE_LIMIT: 429: {"message":"The daily usage limit for default has been reached.",'
+        '"type":"group_daily_usage_limit","code":"group_daily_usage_limit_reached"}'
+    )
+    hit = classify_provider_error(stderr)
+    assert hit is not None and hit[0] == "rate_limited"
+    retryable, kind = classify_dsh_failure(
+        "nonzero_exit", reason="子进程退出码 1", stderr_tail=stderr
+    )
+    assert retryable is True
+    assert kind == "rate_limited"
 
 
 def test_偶发402毫秒日志不许被误判成额度不足():

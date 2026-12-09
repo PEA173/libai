@@ -1356,7 +1356,16 @@ def classify_provider_error(stderr_text: str) -> tuple[str, str] | None:
             or ("unauthorized" in low and "401" in low):
         return FAILURE_KIND_INVALID_KEY, "当前模型的密钥无效或已过期，请到模型设置里重新填写"
     # ③ 限流（复用既有 rate_limited：建议文案「等一分钟再试」已经写好了）
-    if re.search(r"pi_ai_error:\s*429", low) or "rate limit" in low or "too many requests" in low:
+    # 内核实际写法既有 PI_AI_ERROR: 429，也有 dsh: RATE_LIMIT: 429: {"code":"group_daily_usage_limit_reached"}；
+    # 只认前者会让后者落进 other，回退链直接放弃换模型。
+    if (
+        re.search(r"pi_ai_error:\s*429", low)
+        or "rate limit" in low
+        or "rate_limit" in low
+        or "too many requests" in low
+        or "daily usage limit" in low
+        or "group_daily_usage_limit" in low
+    ):
         return "rate_limited", "模型请求太频繁，请稍后再试"
     # ④ 模型不存在 / 无权限访问该模型（复用既有 invalid_model）
     if ("model" in low and ("not found" in low or "does not exist" in low)) \
