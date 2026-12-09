@@ -2299,17 +2299,18 @@ export function MessageTimelineBlock({
   const failedSteps = countFailedSteps(items);
   if (items.length === 0 && !trailer && failedSteps === 0 && turnElapsed === null) return null;
 
-  // T-342：形态对齐 DSH 本体 —— 步骤卡（思考 / 工具调用 / 代码 / 结果）在正文**上方**，
-  // 正文按到达序接在后面。步骤顺序 = 事件到达顺序，不重排。
-  // T-359：空文本的思考段是「流已开始、内核还没吐字」的占位标记（见 api/ai.ts），
-  // 它不是一步——渲染成下面那行「正在准备…」，也不进步骤计数。
+  // T-342 → Trae 形态：步骤不再统一堆在正文上方。
+  // 时间线按 SSE 到达序穿插渲染：思考 / 工具 / 正文各段谁先到谁在前；
+  // 整体折叠只隐藏「过程」（思考与工具），正文段始终保留。
   const isPlaceholder = (it: MessageTimelineItem): boolean =>
     it.kind === 'thinking' && it.text.trim() === '';
-  const steps = items.filter((it) => it.kind !== 'text' && !isPlaceholder(it));
-  const texts = items.filter(
+  const visibleItems = items.filter((it) => !isPlaceholder(it));
+  const steps = visibleItems.filter((it) => it.kind !== 'text');
+  const textItems = visibleItems.filter(
     (it): it is Extract<MessageTimelineItem, { kind: 'text' }> => it.kind === 'text',
   );
-  const lastIdx = items.length - 1;
+  const lastVisibleIdx = visibleItems.length - 1;
+  const lastTextItem = textItems.length > 0 ? textItems[textItems.length - 1] : null;
   const lastStep = steps.length > 0 ? steps[steps.length - 1] : null;
   const runningStep = lastStep !== null
     && lastStep.kind === 'tool'
@@ -2325,12 +2326,49 @@ export function MessageTimelineBlock({
   const stallSecs = useStallSeconds(isStreaming, timeline);
   const stalled = isStreaming && stallSecs >= STALL_NOTICE_AFTER_S;
 
+  /** 时间线本体：按真实顺序穿插；折叠时只藏过程，正文照常显示。 */
+  const timelineFlow = visibleItems.map((item, idx) => {
+    if (item.kind === 'text') {
+      return (
+        <StreamTextSegment
+          key={`tl-text-${idx}`}
+          text={item.text}
+          active={isStreaming && item === lastTextItem}
+          className={contentClassName}
+          style={contentStyle}
+        />
+      );
+    }
+    if (!stepsOpen) return null;
+    if (item.kind === 'thinking') {
+      return (
+        <ThinkingBlock
+          key={`tl-think-${idx}`}
+          thinking={item.text}
+          isDark={isDark}
+          isStreaming={isStreaming && idx === lastVisibleIdx}
+        />
+      );
+    }
+    if (item.kind === 'tool') {
+      return (
+        <TimelineToolRow
+          key={`tl-tool-${item.call.id}-${idx}`}
+          call={item.call}
+          isDark={isDark}
+          isLast={isStreaming && idx === lastVisibleIdx}
+        />
+      );
+    }
+    return null;
+  });
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0, width: '100%' }}>
-      {steps.length > 0 && (
+      {steps.length > 0 ? (
         <div
           data-testid="assistant-steps"
-          style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
         >
           <div
             data-testid="assistant-steps-toggle"
@@ -2364,38 +2402,14 @@ export function MessageTimelineBlock({
               {stepsOpen ? ASSISTANT_STEPS_HIDE : ASSISTANT_STEPS_SHOW}
             </span>
           </div>
-          {stepsOpen && steps.map((item, idx) => {
-            const isLast = items.indexOf(item) === lastIdx;
-            if (item.kind === 'thinking') {
-              return (
-                <ThinkingBlock
-                  key={`tl-think-${idx}`}
-                  thinking={item.text}
-                  isDark={isDark}
-                  isStreaming={isStreaming && isLast}
-                />
-              );
-            }
-            if (item.kind === 'tool') {
-              return (
-                <TimelineToolRow
-                  key={`tl-tool-${item.call.id}-${idx}`}
-                  call={item.call}
-                  isDark={isDark}
-                  isLast={isLast && isStreaming}
-                />
-              );
-            }
-            return null;
-          })}
+          {timelineFlow}
         </div>
-      )}
-      {texts.length > 0 ? (
-        texts.map((item, idx) => (
+      ) : textItems.length > 0 ? (
+        textItems.map((item, idx) => (
           <StreamTextSegment
             key={`tl-text-${idx}`}
             text={item.text}
-            active={isStreaming && idx === texts.length - 1}
+            active={isStreaming && item === lastTextItem}
             className={contentClassName}
             style={contentStyle}
           />

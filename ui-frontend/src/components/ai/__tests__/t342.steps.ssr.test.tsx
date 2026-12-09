@@ -11,7 +11,7 @@
  * 2. 思考卡：标题「思考过程」、默认折叠（正文不在 HTML 里）；
  * 3. 工具卡：工具名 + 参数摘要 + ✓（T-442 起不再显示耗时）；代码卡（kind=code）单独一类；
  *    失败一步给中性文案 + ✗（错误原文不进卡片头）；
- * 4. 形态：步骤容器在正文**上方**（对齐 DSH 本体）。
+ * 4. 形态：时间线与 Trae 一致，按到达序把思考 / 工具 / 正文穿插；折叠只藏过程。
  */
 import { describe, it, expect } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -173,15 +173,21 @@ describe('T-342 工具调用 / 代码执行卡片', () => {
   });
 });
 
-describe('T-342 形态：步骤在正文上方 + 整体可折叠入口', () => {
-  it('步骤容器出现在正文之前（DOM 顺序）', () => {
+describe('T-342 形态：时间线按到达序穿插 + 整体可折叠入口', () => {
+  it('文本、思考、文本按真实顺序穿插，不再把步骤全堆在正文前', () => {
     const markup = html([
       { kind: 'text', text: '先说话。' },
       { kind: 'thinking', text: '然后想。' },
       { kind: 'text', text: '最后答。' },
     ]);
-    expect(markup.indexOf('assistant-steps')).toBeGreaterThan(-1);
-    expect(markup.indexOf('assistant-steps')).toBeLessThan(markup.indexOf('ai-message-content'));
+    const firstText = markup.indexOf('先说话');
+    const thinking = markup.indexOf('assistant-step-thinking');
+    const lastText = markup.indexOf('最后答');
+    expect(firstText).toBeGreaterThan(-1);
+    expect(thinking).toBeGreaterThan(firstText);
+    expect(lastText).toBeGreaterThan(thinking);
+    // 折叠入口仍在外层，可在不丢正文的前提下收起过程
+    expect(markup.indexOf('assistant-steps')).toBeLessThan(firstText);
   });
 
   it('步骤头有步骤数与收起入口（默认展开）', () => {
