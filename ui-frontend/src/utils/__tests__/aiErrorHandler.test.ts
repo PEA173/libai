@@ -36,6 +36,13 @@ describe('classifyAIError：归因必须指对地方', () => {
     expect(c.short).not.toContain('模型配置');
   });
 
+  it('中文「AI 服务暂时不可用」→ 归到服务商暂时不可用', () => {
+    const c = classifyAIError(new Error('AI 服务暂时不可用，请稍后再试'));
+    expect(c.kind).toBe('unavailable');
+    expect(c.transportFailure).toBe(true);
+    expect(c.short).toContain('暂时不可用');
+  });
+
   it('axios 超时 → 归到超时', () => {
     const c = classifyAIError(new Error('timeout of 300000ms exceeded'));
     expect(c.kind).toBe('timeout');

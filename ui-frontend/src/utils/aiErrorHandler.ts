@@ -85,7 +85,8 @@ export function classifyAIError(error: any, opts?: { backendUnreachable?: boolea
       detail: '⏳ 请求过于频繁，已被服务商限流 (429)\n\n可能原因：\n• 短时间内发送了过多请求\n• API 账户的调用配额已用尽\n\n建议：等待 1-5 分钟后重试，或减少请求频率。本次未产生回复。',
     };
   }
-  if (m.includes('503') || m.includes('high demand') || m.includes('unavailable') || m.includes('繁忙')) {
+  if (m.includes('503') || m.includes('high demand') || m.includes('unavailable') || m.includes('繁忙')
+    || m.includes('暂时不可用') || m.includes('服务不可用') || m.includes('模型不可用')) {
     return {
       kind: 'unavailable',
       transportFailure: true,

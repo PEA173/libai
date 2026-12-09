@@ -27,6 +27,30 @@ import { openChatStreamTransport } from './aiWs';
 // 批次 H：所有 AI 对话入口按 novel_id 自动携带作者创作策略（锁定内容/边界/去AI味/补充要求）。
 // enhancementTypes 是纯函数模块，不反向依赖 UI，这里只读 localStorage。
 import { readStoredGenerationStrategy } from '../views/editor/enhancementTypes';
+import { classifyAIError } from '../utils/aiErrorHandler';
+
+/**
+ * 对话结果即模型状态的最新证据：
+ * - 成功 → 立即刷新为在线（不再依赖用户手动「重新检查」）
+ * - 失败 → 若是模型不可用类错误，立即标记连接失败（面板与聊天错误同步）
+ */
+function markChatModelHealthy(model: { id?: string } | null | undefined): void {
+  const id = String(model?.id || '').trim();
+  if (!id) return;
+  useSettingsStore.getState().setModelConnectionStatus(id, 'connected');
+}
+
+function markChatModelFailure(
+  model: { id?: string } | null | undefined,
+  error: unknown,
+): void {
+  const id = String(model?.id || '').trim();
+  if (!id) return;
+  const classified = classifyAIError(error);
+  // 工具/业务类 unknown 不误伤模型的在线状态；连接、鉴权、限流、超时、服务异常都要落状态。
+  if (classified.kind === 'unknown') return;
+  useSettingsStore.getState().setModelConnectionStatus(id, 'error', classified.short);
+}
 
 /**
  * C-12（T-400）：后端 done.citations 的形状（引用逐条回查的结论）。
@@ -830,9 +854,13 @@ export async function aiChatWithUsage(
   } catch (err) {
     // 上一条没成功：下一条按「重来」处理（规则表 R1 的输入之一）
     noteRetrySignal();
+    // 对话失败即模型状态的最新证据：立即把在线改成连接失败，不再等用户重新检查。
+    markChatModelFailure(model, err);
     throw err;
   }
   clearRetrySignal();
+  // 成功一次就证明模型可用：同步刷新面板状态（含此前被标失败的情况）。
+  markChatModelHealthy(model);
 
   // 兼容多种响应格式
   // axios 拦截器已返回 response.data，所以 resp 就是 { code, data, message }
@@ -1280,6 +1308,8 @@ export function aiChatStream(
       if (settled) return;
       settled = true;
       clearTimeout(idleTimer);
+      // 成功完成一轮 = 模型当前可用，面板状态立即回到在线。
+      markChatModelHealthy(model);
       // 会话信号（规则表要的输入）：这一轮用过工具 ⇒ 之后按多步任务；本轮成功 ⇒ 清掉「重来」
       if (hasToolActivity) noteToolActivity();
       clearRetrySignal();
@@ -1289,6 +1319,8 @@ export function aiChatStream(
     if (settled) return;
     settled = true;
     clearTimeout(idleTimer);
+    // 失败即模型状态的最新证据：连接/鉴权/限流/超时类错误立即标记为连接失败。
+    markChatModelFailure(model, err);
     // 这一轮失败/中断 ⇒ 下一条按「重来」处理（规则表 R1）
     noteRetrySignal();
     callbacks.onError(err);
@@ -1301,6 +1333,7 @@ export function aiChatStream(
       if (settled) return;
       settled = true;
       controller.abort();
+      markChatModelFailure(model, new Error('AI 响应超时（长时间无新内容）'));
       callbacks.onError('AI 响应超时（长时间无新内容），请重试');
     }, 300 * 1000); // 300s 空闲超时（遵守规则 D：AI 统一 300s 超时，涵盖本地模型加载显卡冷启动与推理时延）
   };

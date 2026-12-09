@@ -74,3 +74,31 @@ describe('AI 对话入口自动携带创作策略', () => {
     expect(payload.strategy).toBeUndefined();
   });
 });
+
+describe('对话结果同步模型连接状态', () => {
+  it('对话失败立即把当前模型标为连接失败，不再等手动重新检查', async () => {
+    hoisted.post.mockRejectedValue(new Error('AI 服务暂时不可用，请稍后再试'));
+
+    await expect(
+      aiChatWithUsage([{ role: 'user', content: '写一段' }]),
+    ).rejects.toThrow();
+
+    const state = useSettingsStore.getState();
+    expect(state.modelConnectionStatus.m1).toBe('error');
+    expect(state.modelConnectionErrors.m1).toContain('暂时不可用');
+  });
+
+  it('对话成功立即恢复在线，并清掉旧错误', async () => {
+    useSettingsStore.setState({
+      modelConnectionStatus: { m1: 'error' },
+      modelConnectionErrors: { m1: '旧错误' },
+    });
+    hoisted.post.mockResolvedValue({ data: { response: 'ok', usage: null, sources: [] } });
+
+    await aiChatWithUsage([{ role: 'user', content: '再试一次' }]);
+
+    const state = useSettingsStore.getState();
+    expect(state.modelConnectionStatus.m1).toBe('connected');
+    expect(state.modelConnectionErrors.m1).toBe('');
+  });
+});

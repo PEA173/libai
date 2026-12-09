@@ -3386,6 +3386,15 @@ ${JSON.stringify(topBooks, null, 2)}
     const classified = classifyAIError(error, {
       backendUnreachable: useConnectionStore.getState().isOnline === false,
     });
+    // 对话失败即模型状态的最新证据：模型不可用类错误立即落回连接失败，
+    // 不再让「模型与配置」/模型切换面板停留在上一次的「在线」。
+    if (classified.kind !== 'unknown') {
+      const settings = useSettingsStore.getState();
+      const failedModelId = resolveChatModel()?.id || settings.currentModelId || '';
+      if (failedModelId) {
+        settings.setModelConnectionStatus(failedModelId, 'error', classified.short);
+      }
+    }
     const start = messageStartTimeRef.current.get(msgId);
     const durationMs = start ? Date.now() - start : undefined;
     if (start) messageStartTimeRef.current.delete(msgId);
@@ -3433,7 +3442,7 @@ ${JSON.stringify(topBooks, null, 2)}
       void useConnectionStore.getState().recheckBackend?.();
     }
     return classified;
-  }, [saveSessionInState, flushAssistantMessageUpdates]);
+  }, [saveSessionInState, flushAssistantMessageUpdates, resolveChatModel]);
 
   /* ---------- 停止生成 ---------- */
   const stopGeneration = useCallback(() => {
