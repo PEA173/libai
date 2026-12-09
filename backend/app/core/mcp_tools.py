@@ -351,6 +351,14 @@ async def _mcp_list_servers() -> Dict[str, Any]:
             "servers": result,
             "stats": manager.get_stats(),
             "spawn_policy": policy,
+            # 连接状态的唯一真源与传输语义：防止模型把“stdio 没有 HTTP 端点”的 404
+            # 误判成连接失败，或无视 state=connected 反复重装。
+            "connection_semantics": {
+                "truth_source": "本工具的 state / tools_count / last_error 与 mcp_call_tool 的返回值",
+                "stdio": "stdio 通过标准输入输出通信，没有 HTTP 端点；HTTP 404 不代表连接失败",
+                "http_like": "sse / streamable_http / websocket 才使用 URL",
+                "failure_rule": "只有 state=error/disconnected/orphaned 或 mcp_call_tool 返回 success=false 才算失败",
+            },
             # 让模型一次拿到环境事实，不必靠猜测/反复扫盘：
             # 是否冻结包、真实 Python、真实 adapters 目录、平台。
             "environment": {
@@ -566,6 +574,8 @@ async def _mcp_add_server(
                 return {
                     "success": True,
                     "ready_now": True,
+                    "connection_state": "connected",
+                    "transport_type": transport_type,
                     "message": (
                         f"服务器 {name} 已添加并实时连接成功，已注册 {tool_count} 个工具"
                         f"（{', '.join(registered_tools)}）。当前轮次已立即可通过 mcp_call_tool 调用验证，无需等下一轮。{_persist_note}"
@@ -629,16 +639,24 @@ async def _mcp_remove_server(name: str) -> Dict[str, Any]:
         proxy = _get_proxy()
         await proxy.unregister_server_tools(name)
 
-        # 移除服务器
+        # 移除服务器（内存 + 持久化配置都要删；否则重启后孤儿条目会再次出现）
         success = await manager.remove_server(name)
-        if success:
-            return {
-                "success": True,
-                "message": f"服务器 {name} 已移除",
-                "dsh_sync": _sync_dsh_safely(),
-            }
-        else:
+        if not success:
             return {"success": False, "message": f"移除服务器 {name} 失败"}
+        persisted = True
+        try:
+            from app.core.mcp_storage import delete_single_server_config
+
+            persisted = delete_single_server_config(name)
+        except Exception as persist_exc:  # noqa: BLE001
+            persisted = False
+            logger.warning(f"[MCP] 删除服务器 {name} 持久化配置失败: {persist_exc}")
+        return {
+            "success": True,
+            "persisted": persisted,
+            "message": f"服务器 {name} 已移除",
+            "dsh_sync": _sync_dsh_safely(),
+        }
 
     except Exception as e:
         logger.error(f"[MCP] 移除服务器失败: {e}")
@@ -832,7 +850,13 @@ async def _mcp_call_tool(
                 logger.debug("[MCPTools] Suppressed: %s", exc)
 
         result = await session.call_tool(tool_name, parsed_args)
-        return {"success": True, "data": result}
+        _transport = session.config.transport_type
+        return {
+            "success": True,
+            "connection_ok": True,
+            "transport_type": getattr(_transport, "value", str(_transport)),
+            "data": result,
+        }
 
     except Exception as e:
         logger.error(f"[MCP] 调用工具失败: {e}")
@@ -1725,7 +1749,11 @@ def initialize_mcp_tools():
 
     AgentToolRegistry.register_tool(
         name="mcp_list_servers",
-        description="列出所有已连接的 MCP 服务器及其状态 (工具数/资源数/Prompt数/连接状态)",
+        description=(
+            "列出所有已连接的 MCP 服务器及其状态 (工具数/资源数/Prompt数/连接状态)。"
+            "这是判断 MCP 是否可用的唯一真源：看 state / tools_count / last_error；"
+            "stdio 服务没有 HTTP 端点，用 HTTP 探测得到 404 不代表连接失败。"
+        ),
         func=_mcp_list_servers,
         schema={"type": "object", "properties": {}},
         category="mcp",
@@ -1769,6 +1797,8 @@ def initialize_mcp_tools():
             "添加并连接一个 MCP 服务器。"
             "transport_type 可选: stdio / sse / streamable_http / websocket。"
             "stdio 模式需提供 command; 其他模式需提供 url。"
+            "stdio 通过标准输入输出通信，不要用 HTTP 404 判断成败；"
+            "成功返回 connection_state=connected 或 registered_tools 即已可用。"
         ),
         func=_mcp_add_server,
         schema={
@@ -1805,7 +1835,7 @@ def initialize_mcp_tools():
 
     AgentToolRegistry.register_tool(
         name="mcp_remove_server",
-        description="移除一个 MCP 服务器 (自动注销其注册的工具并断开连接)",
+        description="移除一个 MCP 服务器 (自动注销其注册的工具、断开连接并删除持久化配置)",
         func=_mcp_remove_server,
         schema={
             "type": "object",
@@ -1979,6 +2009,8 @@ def initialize_mcp_tools():
         description=(
             "直接调用指定 MCP 服务器上的工具。"
             "适用于未自动注册的服务器工具，或需要精确控制调用参数的场景。"
+            "返回 success=true / connection_ok=true 即证明连接正常，"
+            "不要再用 stdio 启动或 HTTP 探测重复判断连接。"
         ),
         func=_mcp_call_tool,
         schema={

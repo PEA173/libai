@@ -166,7 +166,9 @@ def parse_dsh_event(obj: dict) -> list[dict]:
             "type": "tool_result",
             "tool_call_id": str(obj.get("callId") or ""),
             "status": "done" if ok else "error",
-            "result": result[:_TOOL_RESULT_PREVIEW_LIMIT],
+            # 不截断工具结果：完整结果必须到达前端与后续判断（UI 自己滚动/折叠）。
+            # result_chars 仍保留原始长度，便于核对是否真的被上游截断。
+            "result": result,
             "result_chars": len(result),
         }
         if "error" in obj and obj["error"] is not None:

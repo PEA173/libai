@@ -125,7 +125,8 @@ def test_tool_result_error_status_maps_to_error():
     assert result["result"].startswith("Error:")
 
 
-def test_tool_result_preview_is_truncated():
+def test_tool_result_is_not_truncated_for_ui():
+    """工具结果不许在事件映射层截断：完整结果必须到达前端（UI 自己折叠/滚动）。"""
     line = json.dumps({
         "type": "tool_result",
         "callId": "call-4",
@@ -133,7 +134,7 @@ def test_tool_result_preview_is_truncated():
         "result": "x" * 5000,
     })
     result = dsh_bridge.map_dsh_ndjson(line)[0]
-    assert len(result["result"]) == dsh_bridge._TOOL_RESULT_PREVIEW_LIMIT
+    assert len(result["result"]) == 5000
     assert result["result_chars"] == 5000
 
 

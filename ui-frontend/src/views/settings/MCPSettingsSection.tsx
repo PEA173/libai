@@ -604,11 +604,23 @@ export const MCPSettingsSection: React.FC = () => {
                   </Space>
                 }
               >
-                <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 8 }}>
+                <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 8, minWidth: 0 }}>
                   {(server.transportType || server.transport_type) === 'stdio' ? (
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <Text type="secondary">启动命令：</Text>
-                      <code>{server.command} {(server.args || []).join(' ')}</code>
+                      <code
+                        style={{
+                          display: 'block',
+                          maxWidth: '100%',
+                          marginTop: 2,
+                          wordBreak: 'break-all',
+                          overflowWrap: 'anywhere',
+                          whiteSpace: 'pre-wrap',
+                          lineHeight: 1.6,
+                        }}
+                      >
+                        {server.command} {(server.args || []).join(' ')}
+                      </code>
                     </div>
                   ) : (
                     <div>
@@ -780,7 +792,10 @@ export const MCPSettingsSection: React.FC = () => {
               {composedCommand && (
                 <div style={{ marginTop: -8, marginBottom: 12 }}>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    将启动：<code>{composedCommand}</code>
+                    将启动：
+                    <code style={{ display: 'block', maxWidth: '100%', marginTop: 2, wordBreak: 'break-all', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+                      {composedCommand}
+                    </code>
                   </Text>
                 </div>
               )}

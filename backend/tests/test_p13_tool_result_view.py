@@ -79,12 +79,21 @@ def test_成功结果不许伪造错误字段():
     assert view["truncated"] is False
 
 
-def test_超长结果标记_truncated_但保留预览():
+def test_超长结果不再按长度误标_truncated_但保留预览():
     text = "x" * 20000
     view = build_tool_result_view("read", "done", text)
-    assert view["truncated"] is True
+    assert view["truncated"] is False
     assert len(view["result_preview"]) == 800
     assert view["result_chars"] == 20000
+
+
+def test_mcp_长结果里的_truncated_字样不算截断():
+    """MCP tools/list 等 JSON 自带 truncated 字段，不能因此给用户/模型标“截断”。"""
+    text = '{"tools":[{"name":"read","inputSchema":{"properties":{"truncated":{"type":"boolean"}}}}]}' * 200
+    view = build_tool_result_view("mcp_wechat-chat_wechat_get_messages", "done", text)
+    assert view["kind"] == "generic"
+    assert view["truncated"] is False
+    assert view["result_chars"] > 12000
 
 
 def test_未知工具只给通用视图():

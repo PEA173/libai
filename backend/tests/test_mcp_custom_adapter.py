@@ -124,3 +124,39 @@ while True:
     # 6. 清理断开
     manager = get_mcp_manager()
     await manager.remove_server("test_auto_adapter")
+
+
+@pytest.mark.asyncio
+async def test_mcp_remove_server_deletes_persisted_config(tmp_path, monkeypatch):
+    """AI 调 mcp_remove_server 必须同时删持久化配置，否则重启后孤儿条目复活。"""
+    from app.core import mcp_tools
+    from app.core.mcp_manager import MCPServerConfig, TransportType
+    from app.core.mcp_storage import load_mcp_configs, save_mcp_configs
+
+    monkeypatch.setenv("LIZUI_DATA_DIR", str(tmp_path))
+    save_mcp_configs({
+        "wechat-chat": MCPServerConfig(
+            name="wechat-chat",
+            transport_type=TransportType.STDIO,
+            command="python",
+            args=["-u", "wechat-chat.py"],
+        )
+    })
+    assert "wechat-chat" in load_mcp_configs()
+
+    class _FakeManager:
+        async def remove_server(self, name: str) -> bool:
+            return True
+
+    class _FakeProxy:
+        async def unregister_server_tools(self, name: str) -> None:
+            return None
+
+    monkeypatch.setattr("app.core.mcp_manager.get_mcp_manager", lambda: _FakeManager())
+    monkeypatch.setattr(mcp_tools, "_get_proxy", lambda: _FakeProxy())
+    monkeypatch.setattr(mcp_tools, "_sync_dsh_safely", lambda: {})
+
+    res = await mcp_tools._mcp_remove_server("wechat-chat")
+    assert res["success"] is True
+    assert res["persisted"] is True
+    assert "wechat-chat" not in load_mcp_configs()

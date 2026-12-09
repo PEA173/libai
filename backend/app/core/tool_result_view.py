@@ -17,8 +17,9 @@ from typing import Any, Dict, Optional
 
 #: 预览长度（界面折叠态只显示这一小段；展开态仍用原 result）
 RESULT_PREVIEW_CHARS = 800
-#: 超过这个长度就标 truncated（即使内核没给显式标记，界面也要提示"内容很长"）
-RESULT_LONG_CHARS = 12000
+#: 只有这些“可能大量输出”的工具才需要检查上游截断标记；
+#: MCP/通用工具的 JSON 里出现 truncated 字样不代表结果被截断，不能误标。
+_TRUNCATION_AWARE_KINDS = frozenset({"shell", "file_read", "search"})
 
 _EXIT_CODE_RE = re.compile(
     r"(?:exit\s*code|exitCode|退出码|process\s+exited\s+with\s+(?:code|status))"
@@ -160,7 +161,9 @@ def build_tool_result_view(
     if ms:
         signal = ms.group(1).upper()
 
-    truncated = bool(_TRUNCATED_RE.search(text)) or len(text) > RESULT_LONG_CHARS
+    # 只认结果文本里的显式截断标记；不再用长度阈值猜测。
+    # 长结果本身不是错误，MCP 的 tools/list 等 JSON 经常上万字符，误标“截断”会误导模型。
+    truncated = kind in _TRUNCATION_AWARE_KINDS and bool(_TRUNCATED_RE.search(text))
     error_kind = _error_kind(status, text, exit_code)
 
     view: Dict[str, Any] = {
