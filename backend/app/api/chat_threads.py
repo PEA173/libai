@@ -229,6 +229,35 @@ async def auto_title(thread_id: int, request: RenameRequest):
         await db.close()
 
 
+class DeleteMessagesByKeysRequest(BaseModel):
+    msg_keys: List[str] = Field(..., min_length=1, max_length=2000, description="要删除的完整 msg_key 列表")
+
+
+@router.post("/threads/{thread_id}/messages/delete-by-keys")
+async def delete_thread_messages_by_keys(thread_id: int, request: DeleteMessagesByKeysRequest):
+    """按完整 msg_key 精确删除，禁止用宽前缀清空共享线程。"""
+    keys = list(dict.fromkeys(k for k in request.msg_keys if isinstance(k, str) and k.strip()))
+    if not keys:
+        return {"code": 0, "message": "success",
+                "data": {"thread_id": thread_id, "deleted": 0}}
+    db = await get_standalone_db()
+    try:
+        placeholders = ",".join("?" for _ in keys)
+        cursor = await db.execute(
+            f"DELETE FROM chat_messages WHERE thread_id=? AND msg_key IN ({placeholders})",
+            (thread_id, *keys),
+        )
+        deleted = max(0, int(cursor.rowcount or 0))
+        await db.commit()
+        return {"code": 0, "message": "success",
+                "data": {"thread_id": thread_id, "deleted": deleted}}
+    except Exception as e:
+        logger.error(f"[ChatThreads] 按消息键删除失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        await db.close()
+
+
 @router.delete("/threads/{thread_id}")
 async def delete_thread(thread_id: int):
     """软删：archived=1，消息与线程行都留在库里。"""

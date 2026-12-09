@@ -418,6 +418,13 @@ export default function Ranking() {
     };
   }, [selectedPlatformId]);
 
+  // 其它位置（榜单同步条）的「去连接」入口 → 打开本页的扫码登录弹窗
+  useEffect(() => {
+    const openAuth = () => setHongguoAuthOpen(true);
+    window.addEventListener('ranking:open-hongguo-auth', openAuth as EventListener);
+    return () => window.removeEventListener('ranking:open-hongguo-auth', openAuth as EventListener);
+  }, []);
+
   const currentPlatform = SUPPORTED_PLATFORMS.find(p => p.id === selectedPlatformId) || SUPPORTED_PLATFORMS[0];
   const RANKING_TABS = currentPlatform.tabs;
 

@@ -283,7 +283,7 @@ def delete_task(id: str, session_id: str = "") -> Dict[str, Any]:
 # 到期投递（下一轮对话开跑前领取）
 # ============================================================
 
-def claim_due(session_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+def claim_due(session_id: str, limit: int = 10, include_all_sessions: bool = False) -> List[Dict[str, Any]]:
     """领取本会话已经到点的提醒。
 
     - 一次性：状态改 delivered，记 deliveredAt；
@@ -300,14 +300,17 @@ def claim_due(session_id: str, limit: int = 10) -> List[Dict[str, Any]]:
             if len(claimed) >= max(1, limit):
                 break
             owner = str(task.get("session_id") or "")
-            if owner != sid and owner != "":
+            if not include_all_sessions and owner != sid and owner != "":
                 continue
             if str(task.get("state") or "") != "pending":
                 continue
             when = _parse_time(task.get("scheduledAt"))
             if when is None or when > now:
                 continue
-            claimed.append(_view(task))
+            view = _view(task)
+            # 通知中心需要知道点哪条会话；空 owner 是所有会话共享的全局桶。
+            view["session_id"] = owner
+            claimed.append(view)
             task["deliveredAt"] = _iso(now)
             task["deliveryCount"] = int(task.get("deliveryCount") or 0) + 1
             interval = _as_positive_int(task.get("everySeconds"))

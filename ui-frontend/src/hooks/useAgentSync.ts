@@ -27,6 +27,7 @@ import { message } from 'antd';
 import { agentCommandDispatcher } from '../services/agentCommandDispatcher';
 import { pageCapabilityRegistry } from '../services/pageCapabilityRegistry';
 import { useFlowStore } from '../stores/useFlowStore';
+import { webviewAgentBridge } from '@/components/browser/webviewAgentBridge';
 
 // WebSocket 重连间隔
 const RECONNECT_INTERVAL = 5000;
@@ -135,6 +136,14 @@ export function useAgentSync() {
     'ui_click',
     'ui_type',
     'ui_finish',
+    'webview_open_url',
+    'webview_list_tabs',
+    'webview_read_page',
+    'webview_snapshot',
+    'webview_observe',
+    'webview_interact',
+    'webview_extract',
+    'webview_screenshot',
   ]);
 
   // ============================================================
@@ -250,6 +259,8 @@ export function useAgentSync() {
               duration_ms,
               notification_type,
               notification_message,
+              target_url,
+              browser_session_id,
             } = cmd.data;
 
             switch (a2ui_type) {
@@ -291,7 +302,12 @@ export function useAgentSync() {
                 if (view_path) {
                   window.dispatchEvent(
                     new CustomEvent('agent-a2ui', {
-                      detail: { type: 'navigate', path: view_path },
+                      detail: {
+                      type: 'navigate',
+                      path: view_path,
+                      target_url: typeof target_url === 'string' ? target_url : '',
+                      browser_session_id: typeof browser_session_id === 'string' ? browser_session_id : '',
+                    },
                     })
                   );
                 }
@@ -498,6 +514,8 @@ export function useAgentSync() {
         blocker_index: flowState.blockerIndex,
         typing_speed: flowState.typingSpeed,
         pause_duration: flowState.pauseDuration,
+        // 只报桌面桥是否可用与标签元数据，不传 URL、正文、Cookie 或截图。
+        webview_bridge: webviewAgentBridge.status(),
       },
     };
     ws.send(JSON.stringify(sensoryPayload));

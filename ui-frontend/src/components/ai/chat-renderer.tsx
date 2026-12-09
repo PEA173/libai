@@ -24,10 +24,8 @@ import {
   ASSISTANT_STEPS_HIDE,
   ASSISTANT_STEPS_SHOW,
   ASSISTANT_STEP_ARGS,
-  ASSISTANT_STEP_CODE,
   ASSISTANT_STEP_RUNNING,
   ASSISTANT_STEP_THINKING,
-  ASSISTANT_STEP_TOOL,
   ASSISTANT_STEP_FAILURE_DETAIL,
   assistantThinkingElapsed,
   assistantFailedSteps,
@@ -1974,7 +1972,6 @@ function TimelineToolRow({
   const info = getToolSemanticInfo(call.name);
   // T-342：代码执行（内核按工具名归类为 kind=code）渲染成「代码」卡片，其余是工具卡
   const isCode = call.kind === 'code';
-  const kindLabel = isCode ? ASSISTANT_STEP_CODE : ASSISTANT_STEP_TOOL;
   const summary = getFriendlySummary(info, {
     arguments: call.arguments,
     message: call.message,
@@ -2059,11 +2056,17 @@ function TimelineToolRow({
         onClick={() => setExpanded((v) => !v)}
         title={expanded ? '点击收起' : '点击查看调用详情'}
       >
-        <span style={{ fontSize: 12, flexShrink: 0 }}>{isCode ? '#' : info.emoji}</span>
-        <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', flexShrink: 0 }}>{kindLabel}</span>
+        <span className="ai-step-tool-icon" style={{ flexShrink: 0 }}>
+          <Icon name={(info.iconName as IconName) || (isCode ? 'cpu' : 'settings')} size={13} />
+        </span>
+        <span className="ai-step-tool-label" style={{ fontSize: 12, color: 'var(--ds-text-secondary)', flexShrink: 0 }}>
+          {info.label}
+        </span>
+        {/* 原始工具名保留为数据锚点：展开详情里可读，界面上不再直接暴露 snake_case */}
         <span
           data-testid="assistant-step-tool-name"
-          style={{ fontSize: 12, color: 'var(--ds-text-secondary)', flexShrink: 0, fontFamily: 'ui-monospace, monospace' }}
+          data-tool-name={call.name}
+          className="ai-step-tool-raw-name"
         >
           {call.name}
         </span>
@@ -2165,7 +2168,9 @@ function TimelineToolRow({
             wordBreak: 'break-all',
           }}
         >
-          <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>{info.label}</div>
+          <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
+            {info.label} · <span style={{ fontFamily: 'ui-monospace, monospace' }}>{call.name}</span>
+          </div>
           {detailMeta.length > 0 && (
             <div
               data-testid="assistant-step-detail-meta"
@@ -2343,10 +2348,13 @@ export function MessageTimelineBlock({
             }}
             title={stepsOpen ? ASSISTANT_STEPS_HIDE : ASSISTANT_STEPS_SHOW}
           >
-            <Icon name={stepsOpen ? 'chevron-down' : 'chevron-up'} size={11} style={{ flexShrink: 0 }} />
+            <Icon name={stepsOpen ? 'chevron-down' : 'chevron-right'} size={12} style={{ flexShrink: 0 }} />
             <span style={{ fontSize: 12, color: 'var(--ds-text-secondary)', flexShrink: 0 }}>
               {ASSISTANT_STEPS} · {steps.length}
             </span>
+            {!isStreaming && failedSteps === 0 && (
+              <span className="ai-process-summary-done">已完成</span>
+            )}
             {isStreaming && runningStep && (
               <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', flexShrink: 0 }}>
                 {ASSISTANT_STEP_RUNNING}

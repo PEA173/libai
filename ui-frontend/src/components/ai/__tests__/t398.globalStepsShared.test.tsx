@@ -65,6 +65,10 @@ import {
 import type { MessageTimelineItem } from '@/api/ai';
 import type { IncubationProject } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
+import {
+  SKILL_PANEL_OPEN_EVENT,
+  type SkillPanelOpenDetail,
+} from '@/components/skill/skillPanelEvents';
 
 if (typeof window !== 'undefined' && !(window as any).ResizeObserver) {
   (window as any).ResizeObserver = class {
@@ -248,6 +252,8 @@ const mountCreative = (messages: Message[]) =>
 
 /** 孵化面板：挂载后按回车把「正在推演」块叫出来（通道悬着不返回） */
 const mountIncubationThinking = async () => {
+  // 面板收起时整块不渲染；该用例只验证消息步骤，先明确展开，避免把入口状态误当成消息缺陷。
+  useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
   const r = render(
     <MemoryRouter>
       <App>
@@ -582,6 +588,56 @@ describe('c) 全局面板的能力核对表（每条一个断言，全部在真�
     expect(document.body.querySelector('[data-testid="assistant-step"]')).toBeNull();
     fireEvent.click(toggle);
     expect(document.body.querySelector('[data-testid="assistant-step"]')).not.toBeNull();
+  });
+
+  it('⑧ 技能调用入口打开技能面板，并带上本轮真实技能 ID', () => {
+    mountGlobal([
+      userMsg('u'),
+      assistantMsg({
+        id: 'm1',
+        timeline: [
+          ...okTimeline(),
+          {
+            kind: 'tool',
+            call: {
+              id: 'skill-1',
+              name: 'skill_load',
+              status: 'success',
+              arguments: { skill_id: 'rhythm_pacing' },
+            },
+          },
+          {
+            kind: 'tool',
+            call: { id: 'skill-list', name: 'skill_list', status: 'success', arguments: {} },
+          },
+        ],
+        // 与 timeline 中同一 id 的调用重复，另加一次保存：都不能让计数变成 3。
+        toolCalls: [
+          {
+            id: 'skill-1',
+            name: 'skill_load',
+            status: 'success',
+            arguments: { skill_id: 'rhythm_pacing' },
+          },
+          { id: 'skill-save', name: 'skill_save', status: 'success', arguments: { skill_id: 'other' } },
+        ],
+      }),
+    ]);
+    const onOpenSkillPanel = vi.fn();
+    window.addEventListener(SKILL_PANEL_OPEN_EVENT, onOpenSkillPanel);
+    try {
+      const chip = document.body.querySelector('[data-testid="ai-skill-reference-chip"]') as HTMLElement;
+      expect(chip).not.toBeNull();
+      expect(normalizeText(chip.textContent)).toContain('已调用 1 次技能');
+      expect(normalizeText(chip.textContent)).not.toContain('3 次技能');
+      fireEvent.click(chip);
+      expect(onOpenSkillPanel).toHaveBeenCalledTimes(1);
+      const detail = (onOpenSkillPanel.mock.calls[0][0] as CustomEvent<SkillPanelOpenDetail>).detail;
+      expect(detail.skillIds).toEqual(['rhythm_pacing']);
+      expect(detail.skillId).toBe('rhythm_pacing');
+    } finally {
+      window.removeEventListener(SKILL_PANEL_OPEN_EVENT, onOpenSkillPanel);
+    }
   });
 });
 

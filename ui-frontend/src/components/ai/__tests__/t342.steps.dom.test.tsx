@@ -5,14 +5,20 @@
  * 与 t342.steps.ssr.test.tsx 分工：那边锁结构与文案（node 环境、毫秒级），
  * 这边锁交互：思考卡点开有全文、工具卡参数可展开、步骤可整体收起。
  */
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { MessageTimelineItem } from '../../../api/ai';
+import client from '../../../api/client';
 import { MessageTimelineBlock } from '../chat-renderer';
+import { InlineDeliverableList } from '../InlineDeliverableCard';
 // 文案按字面断言：交互用例只负责「点开/收起」，文案真源由 SSR 用例锁
 const THINKING_TITLE = '思考过程';
 const STEPS_HIDE = '收起步骤';
 const STEPS_SHOW = '展开步骤';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('T-342 交互：思考卡默认折叠、点开有全文', () => {
   it('点一下展开，再点一下收起', () => {
@@ -110,5 +116,45 @@ describe('T-342 交互：步骤整体收起后只剩最终回答', () => {
     expect(screen.queryByTestId('assistant-step-tool')).toBeNull();
     expect(container.textContent).toContain('最终回答在这里');
     expect(screen.getByTestId('assistant-steps-toggle').textContent).toContain(STEPS_SHOW);
+  });
+
+  it('收起步骤后，文件预览卡片仍独立显示', async () => {
+    // 只隔离预览请求；卡片外壳、文件名与加载态仍走真实组件，避免用假节点替代验收对象。
+    vi.spyOn(client, 'get').mockResolvedValue({
+      data: {
+        kind: 'markdown',
+        name: '选题报告.md',
+        ext: 'MD',
+        path: 'output/选题报告.md',
+        size: 128,
+        mime: 'text/markdown',
+        truncated: false,
+        textPreview: '# 选题报告',
+        rawUrl: '',
+      },
+    });
+    const timeline: MessageTimelineItem[] = [
+      { kind: 'tool', call: { id: 't1', name: 'lzh_write_file', status: 'success' } },
+      { kind: 'text', text: '报告已生成。' },
+    ];
+    render(
+      <MessageTimelineBlock
+        timeline={timeline}
+        isDark={false}
+        contentClassName="ai-message-content"
+        trailer={<InlineDeliverableList items={[{ path: 'output/选题报告.md' }]} />}
+      />,
+    );
+
+    expect(await screen.findByText('选题报告.md')).toBeTruthy();
+    expect(screen.getAllByTestId('inline-deliverable-card')).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId('assistant-steps-toggle'));
+
+    expect(screen.queryByTestId('assistant-step-tool')).toBeNull();
+    expect(screen.getByTestId('assistant-steps-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('inline-deliverable-card')).toBeTruthy();
+    expect(screen.getByText('选题报告.md')).toBeTruthy();
+    expect(screen.getByText('报告已生成。')).toBeTruthy();
   });
 });

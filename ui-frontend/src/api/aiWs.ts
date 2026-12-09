@@ -242,6 +242,28 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
   const log = (line: string) => options.onLog?.(line);
   const requestBody = options.body ?? JSON.stringify(options.payload);
 
+  // 批次 D：可恢复回合。payload 同时带 session_id + turn_id 时，后端把同一轮的
+  // 重复请求「附着」到原回合（回放+续传，不重复执行工具），断连也不再杀回合；
+  // 因此这类回合允许在工具活动后切 WS 续传；显式停止/放弃则单独通知服务端取消。
+  const payloadSessionId = String((options.payload as Record<string, unknown>)?.session_id ?? '');
+  const payloadTurnId = String((options.payload as Record<string, unknown>)?.turn_id ?? '');
+  const canResumeTurn = !!payloadSessionId && !!payloadTurnId;
+  const cancelServerTurn = () => {
+    if (!payloadTurnId) return;
+    try {
+      void fetch('/api/ai/chat/turn/cancel', {
+        method: 'POST',
+        headers: options.authHeaders,
+        body: JSON.stringify({ session_id: payloadSessionId, turn_id: payloadTurnId }),
+        keepalive: true,
+      }).catch(() => {
+        // 取消是尽力而为：服务端没收到时，最迟在本轮自然收尾
+      });
+    } catch {
+      // fetch 同步异常（旧运行环境）：忽略
+    }
+  };
+
   const state: ChatStreamTransportState = {
     transport: mode === 'ws' ? 'ws' : 'sse',
     mode,
@@ -279,6 +301,8 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
   const abort = () => {
     if (stopped || closed) return;
     stopped = true;
+    // 显式停止：先通知服务端真正取消回合（断连本身只停止接收，回合会继续跑完）
+    cancelServerTurn();
     try {
       sseAbort.abort();
     } catch {
@@ -323,9 +347,17 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
   // 工具在飞计数：tool_call 之后等 tool_result 期间没有业务帧是正常的，
   // 这期间不按 75 秒判死（上限放宽到 TOOL_RUNNING_ABORT_MS），见其注释。
   let pendingToolCalls = 0;
+  // 只要本轮出现过工具调用，就不能把完整用户请求重新提交一遍。
+  // 工具结果可能已经写文件/执行命令，正文前缀去重无法消除副作用重复。
+  let sawToolActivity = false;
   const noteToolFrame = (type: string) => {
-    if (type === 'tool_call') pendingToolCalls += 1;
-    else if (type === 'tool_result') pendingToolCalls = Math.max(0, pendingToolCalls - 1);
+    if (type === 'tool_call') {
+      pendingToolCalls += 1;
+      sawToolActivity = true;
+    } else if (type === 'tool_result') {
+      pendingToolCalls = Math.max(0, pendingToolCalls - 1);
+      sawToolActivity = true;
+    }
   };
   let stallTimer: ReturnType<typeof setInterval> | null = null;
   const stopWatchdog = () => {
@@ -342,6 +374,8 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     if (closed) return;
     stopped = true;
     closed = true;
+    // 看门狗放弃本轮：和用户点停止一样，必须让服务端真正取消，不能留它空跑
+    cancelServerTurn();
     try {
       sseAbort.abort();
     } catch {
@@ -398,8 +432,31 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     }, 1000);
   };
 
+  /** 工具已执行/正在执行时，重连只能查询原回合，不能重新提交同一请求。 */
+  const refuseReplayAfterToolActivity = (reason: 'gap' | 'sse-error') => {
+    // 批次 D：带 session_id + turn_id 的回合在后端可「附着」续传（同一回合只跑一份生产者），
+    // 工具后的断流不再等于重放副作用 —— 直接切 WS 附着原回合，不重复执行、也不丢结果。
+    if (canResumeTurn && mode !== 'sse') {
+      log('[chat-transport] 已出现工具活动，按 turn_id 附着原回合（不重跑）');
+      return { fallback: true, reason };
+    }
+    log('[chat-transport] 已出现工具活动，禁止整轮重放；保留现有结果并提示核对');
+    pushFrame({
+      type: 'error',
+      reason_kind: 'turn_connection_lost_after_tool',
+      content: '连接中断，已完成的操作和文件结果可能已保留',
+      suggestion: '请先核对执行结果，再决定是否重试',
+      transport_replay_blocked: true,
+    });
+    return { fallback: false, reason, replayBlocked: true };
+  };
+
   /** SSE 分支：返回 fallback=true 表示「判定被缓冲，应该切 WS」 */
-  async function runSse(): Promise<{ fallback: boolean; reason: 'first-event' | 'gap' | 'sse-error' }> {
+  async function runSse(): Promise<{
+    fallback: boolean;
+    reason: 'first-event' | 'gap' | 'sse-error';
+    replayBlocked?: boolean;
+  }> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stallReason: 'first-event' | 'gap' | null = null;
     let sawBusiness = false;
@@ -498,15 +555,24 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
         push(text);
       }
       clear();
-      if (stallReason) return { fallback: mode !== 'sse', reason: stallReason };
+      if (stallReason) {
+        if (sawToolActivity) return refuseReplayAfterToolActivity('gap');
+        return { fallback: mode !== 'sse', reason: stallReason };
+      }
       return { fallback: false, reason: 'sse-error' };
     } catch (err: any) {
       clear();
       if (stopped) return { fallback: false, reason: 'sse-error' };
-      if (stallReason) return { fallback: mode !== 'sse', reason: stallReason };
+      if (stallReason) {
+        if (sawToolActivity) return refuseReplayAfterToolActivity('gap');
+        return { fallback: mode !== 'sse', reason: stallReason };
+      }
       log('[chat-transport] SSE 读流异常: ' + (err?.name || 'Error') + ' ' + (err?.message || ''));
-      // 建连/读流自身出错（网络断、代理 502）：自动档同样交给 WS 兜底
-      if (mode === 'auto') return { fallback: true, reason: 'sse-error' };
+      // 建连/读流自身出错（网络断、代理 502）：自动档可换 WS；已有工具活动则先核对结果。
+      if (mode === 'auto') {
+        if (sawToolActivity) return refuseReplayAfterToolActivity('sse-error');
+        return { fallback: true, reason: 'sse-error' };
+      }
       pushFrame({ type: 'error', content: '流式请求失败: ' + String(err?.message || err).slice(0, 120) });
       return { fallback: false, reason: 'sse-error' };
     }

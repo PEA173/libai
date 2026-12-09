@@ -315,8 +315,12 @@ async def _host_open_system_browser(url: str) -> Dict[str, Any]:
     }
 
 
-async def _host_capture_screen(save_name: str = "") -> Dict[str, Any]:
-    """截取当前桌面画面并保存为 PNG。"""
+async def _host_capture_screen(
+    save_name: str = "",
+    analyze: bool = True,
+    question: str = "",
+) -> Dict[str, Any]:
+    """截取当前桌面画面并保存为 PNG；有视觉模型时同时返回客观画面描述。"""
     def _grab() -> Dict[str, Any]:
         from PIL import ImageGrab
 
@@ -325,19 +329,39 @@ async def _host_capture_screen(save_name: str = "") -> Dict[str, Any]:
         safe = "".join(ch for ch in (save_name or "") if ch.isalnum() or ch in ("-", "_"))[:40]
         fname = f"{safe or 'screen'}_{int(time.time())}.png"
         out_path = out_dir / fname
+        # 与鼠标工具的 GetSystemMetrics(0/1) 保持同一主屏坐标系；
+        # 多显示器虚拟桌面需另带 origin/offset 后才能改 all_screens。
         img = ImageGrab.grab(all_screens=False)
         img.save(out_path, format="PNG")
         return {
-            "success": True,
             "path": str(out_path),
             "width": img.width,
             "height": img.height,
             "bytes": out_path.stat().st_size,
-            "message": f"已截取桌面画面（{img.width}×{img.height}）",
+            "png": out_path.read_bytes(),
         }
 
     try:
-        return await asyncio.to_thread(_grab)
+        captured = await asyncio.to_thread(_grab)
+        png = captured.pop("png")
+        vision = {"available": False, "reason": "disabled", "description": ""}
+        if analyze:
+            # 复用网页截图的多模态网关：只增加“桌面”场景元数据，不另写模型调用。
+            from app.core.browser_action_tools import _describe_browser_screenshot
+            vision = await _describe_browser_screenshot(
+                png,
+                "desktop://screen",
+                "当前桌面",
+                question=question,
+            )
+        return {
+            "success": True,
+            **captured,
+            "vision_available": bool(vision.get("available")),
+            "vision_reason": str(vision.get("reason") or ""),
+            "visual_summary": str(vision.get("description") or ""),
+            "message": f"已截取桌面画面（{captured['width']}×{captured['height']}）",
+        }
     except Exception as exc:
         return {"success": False, "error": f"截屏失败：{exc}"}
 
@@ -507,6 +531,123 @@ async def _host_keyboard_action(text: str = "", hotkey: str = "") -> Dict[str, A
         return await asyncio.to_thread(_do_keys)
     except Exception as exc:
         return {"success": False, "error": f"键盘操作失败：{exc}"}
+
+
+def _clipboard_read_win() -> str:
+    """读取 Windows Unicode 剪贴板；显式设置 64 位指针签名，避免句柄截断。"""
+    CF_UNICODETEXT = 13
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.wintypes.HWND]
+    user32.OpenClipboard.restype = ctypes.wintypes.BOOL
+    user32.GetClipboardData.argtypes = [ctypes.wintypes.UINT]
+    user32.GetClipboardData.restype = ctypes.wintypes.HANDLE
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.wintypes.BOOL
+    kernel32.GlobalLock.argtypes = [ctypes.wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = ctypes.wintypes.BOOL
+
+    if not user32.OpenClipboard(None):
+        raise OSError("剪贴板正被其他程序占用")
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            raise OSError("无法读取剪贴板文本")
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def _clipboard_write_win(text: str) -> None:
+    """写入 Windows Unicode 剪贴板；成功后内存句柄归系统所有。"""
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.wintypes.HWND]
+    user32.OpenClipboard.restype = ctypes.wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = ctypes.wintypes.BOOL
+    user32.SetClipboardData.argtypes = [ctypes.wintypes.UINT, ctypes.wintypes.HANDLE]
+    user32.SetClipboardData.restype = ctypes.wintypes.HANDLE
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.wintypes.BOOL
+    kernel32.GlobalAlloc.argtypes = [ctypes.wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [ctypes.wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = ctypes.wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [ctypes.wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = ctypes.wintypes.HGLOBAL
+
+    encoded = (text + "\0").encode("utf-16-le")
+    if not user32.OpenClipboard(None):
+        raise OSError("剪贴板正被其他程序占用")
+    handle = None
+    try:
+        if not user32.EmptyClipboard():
+            raise OSError("无法清空剪贴板")
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+        if not handle:
+            raise OSError("无法分配剪贴板内存")
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            raise OSError("无法锁定剪贴板内存")
+        try:
+            ctypes.memmove(ptr, encoded, len(encoded))
+        finally:
+            kernel32.GlobalUnlock(handle)
+        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+            raise OSError("无法写入剪贴板")
+        handle = None  # SetClipboardData 成功后不得由调用方释放
+    finally:
+        if handle:
+            kernel32.GlobalFree(handle)
+        user32.CloseClipboard()
+
+
+async def _host_clipboard_read(max_chars: int = 12000) -> Dict[str, Any]:
+    """读取当前剪贴板文本；剪贴板可能含密码等敏感信息，必须逐次授权。"""
+    if not _IS_WINDOWS:
+        return {"success": False, "error": "剪贴板读取目前仅支持 Windows"}
+    cap = max(1, min(int(max_chars or 12000), 30000))
+    try:
+        text = await asyncio.to_thread(_clipboard_read_win)
+        truncated = len(text) > cap
+        return {
+            "success": True,
+            "text": text[:cap],
+            "length": len(text),
+            "truncated": truncated,
+            "message": "已读取剪贴板文本",
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"读取剪贴板失败：{exc}"}
+
+
+async def _host_clipboard_write(text: str) -> Dict[str, Any]:
+    """把文本写入系统剪贴板；不自动粘贴，避免在错误窗口产生输入。"""
+    if not _IS_WINDOWS:
+        return {"success": False, "error": "剪贴板写入目前仅支持 Windows"}
+    value = str(text or "")
+    if not value:
+        return {"success": False, "error": "写入内容不能为空"}
+    if len(value) > 30000:
+        return {"success": False, "error": "单次写入不能超过 30000 个字符"}
+    try:
+        await asyncio.to_thread(_clipboard_write_win, value)
+        return {"success": True, "length": len(value), "message": "已写入剪贴板（未自动粘贴）"}
+    except Exception as exc:
+        return {"success": False, "error": f"写入剪贴板失败：{exc}"}
 
 
 _SENSITIVE_FILE_NAMES = frozenset({
@@ -778,12 +919,18 @@ def initialize_host_control_tools() -> None:
 
     AgentToolRegistry.register_tool(
         name="host.capture_screen",
-        description="截取当前桌面画面并保存为 PNG，返回分辨率与文件路径，用于协助查看和操作电脑软件。",
+        description=(
+            "截取当前主显示器的桌面画面并保存 PNG（坐标与 host.mouse_action 一致）；默认同时调用视觉模型返回 "
+            "visual_summary（应用、可见文字、按钮、弹窗与阻碍）。视觉不可用时仍返回 path，"
+            "但 vision_available=false，禁止凭空描述画面。可针对某个错误或弹窗传 question。"
+        ),
         func=_host_capture_screen,
         schema={
             "type": "object",
             "properties": {
                 "save_name": {"type": "string", "description": "可选文件名前缀", "default": "screen"},
+                "analyze": {"type": "boolean", "description": "是否进行视觉理解，默认 true", "default": True},
+                "question": {"type": "string", "description": "可选：本次重点查看的问题，例如错误提示或按钮位置"},
             },
             "required": [],
         },
@@ -838,6 +985,38 @@ def initialize_host_control_tools() -> None:
                 "hotkey": {"type": "string", "description": "快捷键组合，如 ctrl+s、ctrl+c、enter"},
             },
             "required": [],
+        },
+        category="host",
+        permission_level="SYSTEM",
+        capability="computer_use",
+    )
+
+    AgentToolRegistry.register_tool(
+        name="host.clipboard_read",
+        description="读取当前 Windows 剪贴板中的文本（最多返回 30000 字，默认 12000 字）。可能包含账号、验证码等敏感内容，每次执行都需要用户确认；不得写入日志或向无关站点转发。",
+        func=_host_clipboard_read,
+        schema={
+            "type": "object",
+            "properties": {
+                "max_chars": {"type": "integer", "description": "最多返回字符数（1-30000，默认 12000）", "default": 12000},
+            },
+            "required": [],
+        },
+        category="host",
+        permission_level="SYSTEM",
+        capability="computer_use",
+    )
+
+    AgentToolRegistry.register_tool(
+        name="host.clipboard_write",
+        description="把文本写入当前 Windows 剪贴板，但不会自动粘贴或发送；适合把生成内容交给用户自行粘贴。每次执行均需用户确认。",
+        func=_host_clipboard_write,
+        schema={
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "要写入剪贴板的文本（最多 30000 字）"},
+            },
+            "required": ["text"],
         },
         category="host",
         permission_level="SYSTEM",
@@ -911,4 +1090,4 @@ def initialize_host_control_tools() -> None:
         permission_level="SYSTEM",
     )
 
-    logger.info("[HostControlTools] 已注册 11 项宿主机与本机工作区操控工具 (list_dir / read_file / write_file / run_command / app_launch / browser_control / computer_use)")
+    logger.info("[HostControlTools] 已注册 13 项宿主机与本机工作区操控工具 (list_dir / read_file / write_file / run_command / app_launch / browser_control / computer_use / clipboard)")

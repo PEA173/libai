@@ -1134,7 +1134,7 @@ function takeToolConfirmToken(tool: string, args: Record<string, unknown> | unde
  * @returns AbortController 用于取消流
  */
 export function aiChatStream(
-  messages: Array<{ role: string; content: string }>,
+  messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>,
   options: {
     temperature?: number;
     maxTokens?: number;
@@ -1241,6 +1241,15 @@ export function aiChatStream(
   if (options.leaderMode === true) payload.leader_mode = true;
   // P1 服务端会话收编：带 session_id 的轮次由后端写入 SQLite（旁路）
   if (options.sessionId) payload.session_id = options.sessionId;
+  // 批次 D：客户端回合号。同一轮的 SSE→WS 重放 / 断线重连复用同一个 turn_id，
+  // 后端据此附着到原回合（回放+续传），绝不重复执行工具；新发送 = 新的 turn_id。
+  payload.turn_id = (() => {
+    try {
+      return crypto.randomUUID();
+    } catch {
+      return `turn_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    }
+  })();
   // 深度思考 / 推理强度：与一次性调用同一处口径（applyThinkingPlan，两条路径不分叉）
   applyThinkingPlan(payload, messages as Array<Record<string, any>>, model, settingsState.reasoningEffort);
   if (model) {
@@ -2596,6 +2605,8 @@ export async function generateChatSummaryTitle(
 }
 
 // ===== 群聊相关类型 =====
+export type GroupCollaborationMode = 'auto' | 'serial' | 'parallel' | 'hybrid';
+
 export interface GroupModelOption {
   id: string;
   provider: string;
@@ -2619,6 +2630,8 @@ export interface GroupConversationEntry {
   truncated?: boolean;      // 发言是否被截断（超过500字）
   duplicate_warning?: string; // 观点重复警告（被重复的模型名）
   is_agent_initiated?: boolean; // 主动性引擎触发：该消息包含 AI 主动发起的新话题
+  /** 混合模式的评审聚合条目（role_label=评审）。 */
+  is_aggregator?: boolean;
 }
 
 export interface GroupChatResponse {
@@ -2685,6 +2698,9 @@ export async function groupChatSingleRetry(
 export interface GroupSSEStatus {
   event: 'status' | 'response' | 'complete';
   phase?: string;        // start|loading|thinking|unloading|error|vram_insufficient|quota_insufficient|timeout|abort
+  mode?: GroupCollaborationMode;          // 协作模式（批次 F）
+  requested_mode?: GroupCollaborationMode;
+  is_aggregator?: boolean;                // response 事件：混合模式的评审聚合条目
   model_name?: string;
   model_id?: string;
   role_label?: string;
@@ -2722,18 +2738,27 @@ export async function groupChatStream(
   options?: {
     temperature?: number;
     maxTokens?: number;
+    /** 批次 F：协作模式（auto=按任务结构自动选择）。 */
+    mode?: GroupCollaborationMode;
+    /** 混合模式的评审模型 id（必须是群聊已选模型；空=默认第一个）。 */
+    reviewerModelId?: string;
+    /** 旧字段：仅在后端不支持 mode 时兜底（parallel=true 等价 mode=parallel）。 */
+    parallel?: boolean;
     onEvent?: (data: GroupSSEStatus) => void;
     signal?: AbortSignal;
   },
 ): Promise<GroupChatResponse> {
   const url = '/api/ai/group/chat/stream';
-  const body = {
+  const body: Record<string, unknown> = {
     models,
     messages,
     rounds,
     temperature: options?.temperature ?? 1,
     max_tokens: options?.maxTokens ?? 2000,
+    parallel: options?.mode ? options.mode === 'parallel' : options?.parallel === true,
   };
+  if (options?.mode) body.mode = options.mode;
+  if (options?.reviewerModelId) body.reviewer_model_id = options.reviewerModelId;
 
   const resp = await fetch(url, {
     method: 'POST',

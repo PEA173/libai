@@ -67,6 +67,8 @@ export interface WebviewController {
   setAudioMuted?(muted: boolean): void;
   isAudioMuted?(): boolean;
   executeJavaScript?<T = unknown>(code: string): Promise<T>;
+  /** 真实 Chromium 输入事件（Enter/Tab 等默认行为不能靠合成 KeyboardEvent 替代） */
+  sendInputEvent?(event: Record<string, unknown>): Promise<void> | void;
   getSelectedText?(): Promise<SelectedTextResult>;
 }
 
@@ -396,6 +398,9 @@ export class BrowserWebviewPool {
         } catch {
           return null as unknown as T;
         }
+      },
+      sendInputEvent: async (event: Record<string, unknown>) => {
+        await callOn(el, 'sendInputEvent', [event]);
       },
       getSelectedText: async (): Promise<SelectedTextResult> => {
         try {

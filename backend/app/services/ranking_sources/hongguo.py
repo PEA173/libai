@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -104,12 +105,30 @@ def _request_json(path: str, params: Dict[str, Any], cookie: Optional[str] = Non
         raise HongguoAuthRequiredError("请先在「红果短剧」面板配置短剧创作者中心（shortdramas.com）登录 Cookie")
     headers = {**_BASE_HEADERS, "Cookie": ck}
     url = f"{BASE_ORIGIN}{path}"
-    with httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0), trust_env=False) as client:
-        resp = client.get(url, params=params, headers=headers)
-        resp.raise_for_status()
-        data = resp.json()
+    # 上游偶发 code=-100「服务器开小差了」/网络抖动：重试一次再判失败，
+    # 避免一个榜单的瞬时抖动把整轮同步记成失败（2026-12-09 实测 dy_hot）。
+    data: Any = None
+    last_error: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0), trust_env=False) as client:
+                resp = client.get(url, params=params, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception as exc:  # noqa: BLE001 - 统一在下面按重试次数判失败
+            last_error = exc
+            data = None
+        if isinstance(data, dict):
+            if data.get("code") == -100 and attempt == 0:
+                time.sleep(0.8)
+                continue
+            break
+        if attempt == 0:
+            time.sleep(0.8)
+            continue
+        break
     if not isinstance(data, dict):
-        raise RuntimeError("短剧创作者中心返回格式异常")
+        raise RuntimeError(f"短剧创作者中心请求失败: {last_error}")
     code = data.get("code")
     if code in (-3, -2, 401, 403, 10001):
         msg = str(data.get("message") or "登录态已过期")

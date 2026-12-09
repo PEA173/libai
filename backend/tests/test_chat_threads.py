@@ -367,6 +367,29 @@ def test_g_database_path_is_backend_data_app_db():
     assert printed.parent.parent == BACKEND_DIR
 
 
+async def test_h_delete_messages_by_keys_only_removes_listed_messages(fresh_db, monkeypatch):
+    _path, db = fresh_db
+    from app.api import chat_threads as api
+
+    async def fake_standalone():
+        # 与生产一致：每次调用独立开连接；fixture 的连接继续负责断言查询。
+        return await _connect(_path)
+
+    monkeypatch.setattr(api, "get_standalone_db", fake_standalone)
+    thread = await svc.ensure_thread(db, "global")
+    await svc.append_message(db, thread["id"], "user", "A 会话问题", msg_key="global|::msg-a1")
+    await svc.append_message(db, thread["id"], "assistant", "A 会话回答", msg_key="global|::msg-a2")
+    await svc.append_message(db, thread["id"], "user", "B 会话必须保留", msg_key="global|::msg-b1")
+
+    result = await api.delete_thread_messages_by_keys(
+        thread["id"],
+        api.DeleteMessagesByKeysRequest(msg_keys=["global|::msg-a1", "global|::msg-a2"]),
+    )
+    assert result["data"]["deleted"] == 2
+    rows = await (await db.execute("SELECT msg_key FROM chat_messages WHERE thread_id=?", (thread["id"],))).fetchall()
+    assert [r[0] for r in rows] == ["global|::msg-b1"]
+
+
 # ---------- h. 软删 ----------
 
 async def test_h_delete_is_soft(fresh_db):

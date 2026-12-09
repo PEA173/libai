@@ -28,6 +28,8 @@ import {
   tagsOfChannel,
   type ChannelKey,
 } from '@/constants/creationLexicon';
+import { readInsightSource } from '@/utils/insightSource';
+import InsightReportDrawer from './InsightReportDrawer';
 
 interface ClassificationPanelProps {
   project: IncubationProject;
@@ -57,6 +59,61 @@ function parseTagList(raw: unknown): string[] {
   );
 }
 
+/**
+ * 词库名与报告正文的确定性匹配分值（0 token、毫秒级）。
+ *
+ * 全名命中权重最高；再退一步认「去掉常见后缀后的核心词」（如
+ * 「女性互助觉醒」→「女性互助」、「第一人称虐恋」→「第一人称」），
+ * 让报告里的自然表述也能对上词库条目，而不是非得逐字一致。
+ */
+export function scoreLexiconName(text: string, name: string): number {
+  if (!text || !name) return 0;
+  let score = 0;
+  if (text.includes(name)) score += name.length * 2;
+  const suffixes = ['觉醒', '反杀', '破局', '甜宠', '反转', '爽文', '虐恋', '共情', '叙事', '主角', '文', '流'];
+  const cores = new Set<string>();
+  for (const suf of suffixes) {
+    if (name.endsWith(suf) && name.length - suf.length >= 3) {
+      cores.add(name.slice(0, -suf.length));
+    }
+  }
+  for (const seg of name.split(/[·/、（）()]/)) {
+    if (seg.length >= 3) cores.add(seg);
+  }
+  for (const core of cores) {
+    if (text.includes(core)) score += core.length;
+  }
+  return score;
+}
+
+/**
+ * 报告正文 → 当前频道/篇幅词库内的流派与标签（确定性、即时）。
+ * 只返回真实存在于词库里的名字，避免像模型那样产出「词库里没有的选项」。
+ */
+export function matchReportToLexicon(
+  text: string,
+  channel: ChannelKey | '',
+  storyLength: 'long' | 'short',
+  limits: { genres?: number; tags?: number } = {},
+): { genres: string[]; tags: string[] } {
+  const genreLimit = limits.genres ?? 3;
+  const tagLimit = limits.tags ?? 5;
+  const pick = (
+    pool: Array<{ name: string; weight: number }>,
+    limit: number,
+  ): string[] =>
+    pool
+      .map((item) => ({ name: item.name, score: scoreLexiconName(text, item.name), weight: item.weight }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || b.weight - a.weight)
+      .slice(0, limit)
+      .map((x) => x.name);
+  return {
+    genres: pick(genresOfChannel(channel, storyLength), genreLimit),
+    tags: pick(tagsOfChannel(channel, storyLength), tagLimit),
+  };
+}
+
 export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   project,
   isDark: _isDark,
@@ -67,19 +124,12 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   const channel = bp.channel as ChannelKey | '';
 
   // ── 来源识别：从「多榜 AI 解读」创建的项目，第一步不是空白表单 ──
-  // 判据只认结构化来源卡（source_type=multi_board_insight）或报告抬头，
-  // 手动新建的项目命中不了，因此两边的第一步天然不同。
-  const aiContentAny = project.ai_content as Record<string, any> | undefined;
-  const insightCard = (aiContentAny?.source_cards ?? []).find(
-    (c: any) => c?.type === 'ai_ideation' && c?.metadata?.source_type === 'multi_board_insight',
-  ) as Record<string, any> | undefined;
-  const insightReport = String(aiContentAny?.sources_text ?? '').trim();
-  const insightSourced =
-    Boolean(insightCard) || insightReport.startsWith('【榜单 AI 解读报告');
-  const insightBooks = Number(insightCard?.metadata?.total_books) || 0;
-  const insightBoards: string[] = Array.isArray(insightCard?.metadata?.boards)
-    ? (insightCard?.metadata?.boards as string[])
-    : [];
+  // 判据集中在 utils/insightSource（手动新建的项目命中不了），因此两边第一步天然不同。
+  const insight = readInsightSource(project);
+  const insightSourced = insight.sourced;
+  const insightReport = insight.report;
+  const insightBooks = insight.totalBooks;
+  const insightBoards = insight.boards;
 
   const [recOpen, setRecOpen] = useState(false);
   const [recTab, setRecTab] = useState<'ai' | 'explore'>('ai');
@@ -100,6 +150,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   // 解读来源项目：首次进入自动按报告填充流派/标签（每个项目只自动跑一次）
   const [insightFilling, setInsightFilling] = useState(false);
   const [insightFilled, setInsightFilled] = useState(false);
+  const [insightReportOpen, setInsightReportOpen] = useState(false);
   const insightFillRef = useRef('');
 
   const ensureMarketHeat = useCallback(async () => {
@@ -213,16 +264,20 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     }
   };
 
-  // 解读来源项目首次进入：流派/标签为空 ⇒ 自动按报告填一次（不弹窗、不要求手填）
+  // 解读来源项目首次进入：流派/标签为空 ⇒ 用报告正文做**确定性匹配**秒填
+  // （不调模型、不等待；「按报告重填」才是显式的 AI 深挖）
   useEffect(() => {
     if (!insightSourced || !insightReport) return;
     if (insightFillRef.current === project.project_id) return;
     if ((bp.core_genres?.length ?? 0) > 0 || (bp.key_tags?.length ?? 0) > 0) return;
     insightFillRef.current = project.project_id;
-    void fillFromInsightReport(true);
-    // 只在项目切换或首次进入时触发；fill 内部随渲染更新不影响本次语义
+    const matched = matchReportToLexicon(insightReport, channel, storyLength);
+    if (matched.genres.length === 0 && matched.tags.length === 0) return;
+    savePatch({ core_genres: matched.genres, key_tags: matched.tags });
+    setInsightFilled(true);
+    // 只在项目切换或首次进入时触发；savePatch 随渲染更新不影响本次语义
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insightSourced, project.project_id, bp.core_genres?.length, bp.key_tags?.length]);
+  }, [insightSourced, project.project_id, insightReport.length, bp.core_genres?.length, bp.key_tags?.length]);
 
   const handleChannelChange = (value: ChannelKey) => {
     savePatch({ channel: value, category: '' });
@@ -371,21 +426,26 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
           style={{ borderRadius: 8, padding: '6px 12px', fontSize: 12, marginBottom: 10 }}
           description={
             insightFilling
-              ? '正在按「多榜 AI 解读」报告生成核心流派与关键标签…'
+              ? '正在用 AI 按「多榜 AI 解读」报告重新提炼核心流派与关键标签…'
               : `本项目由「多榜 AI 解读」创建${
                   insightBooks > 0
                     ? `（${insightBooks} 本样本${insightBoards.length ? ` · ${insightBoards.length} 个榜` : ''}）`
                     : ''
                 }：流派与标签${
                   insightFilled || bp.core_genres.length > 0 || bp.key_tags.length > 0
-                    ? '已按报告结论填入'
-                    : '会按报告结论自动填入'
-                }，可直接修改，不必从零手填。`
+                    ? '已按报告结论秒填（规则匹配）'
+                    : '会按报告结论秒填（规则匹配）'
+                }，可直接修改；需要更深提炼可点「按报告重填」。`
           }
           action={
-            <Button size="small" loading={insightFilling} onClick={() => void fillFromInsightReport()}>
-              按报告重填
-            </Button>
+            <Space size={6} wrap>
+              <Button size="small" onClick={() => setInsightReportOpen(true)}>
+                查看完整报告
+              </Button>
+              <Button size="small" loading={insightFilling} onClick={() => void fillFromInsightReport()}>
+                按报告重填
+              </Button>
+            </Space>
           }
         />
       )}
@@ -805,6 +865,18 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
           )}
         </div>
       </Modal>
+
+      {/* 报告随时可看：不离开孵化工作区，也不用切回「AI 解读」标签页 */}
+      {insightSourced && (
+        <InsightReportDrawer
+          open={insightReportOpen}
+          onClose={() => setInsightReportOpen(false)}
+          report={insightReport}
+          title={project.project_name || '多榜 AI 解读报告'}
+          totalBooks={insightBooks}
+          boards={insightBoards}
+        />
+      )}
     </section>
   );
 };

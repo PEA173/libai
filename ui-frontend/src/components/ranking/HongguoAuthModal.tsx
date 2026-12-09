@@ -10,16 +10,20 @@
  * （见 desktop/main.mjs 的 SITE_COOKIE_ALLOWLIST），不暴露其他网站的 Cookie。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Alert, Button, message, Modal, Space, Tag, Typography } from 'antd';
-import { QrcodeOutlined, ReloadOutlined } from '@ant-design/icons';
+import { LoginOutlined, ReloadOutlined } from '@ant-design/icons';
 import client from '@/api/client';
-import { openBrowserTabInApp } from '@/components/browser/shellNewTab';
+import { registerPendingBrowserTabUrl } from '@/components/browser/shellNewTab';
 import { readShellBridge } from '@/components/browser/shellBridge';
+import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
 
 const { Text } = Typography;
 
 /** 短剧创作者中心：未登录时会自动跳到扫码登录页 */
 export const HONGGUO_LOGIN_URL = 'https://www.shortdramas.com/page/datacenter/ranking?rank=5';
+/** 登录页固定占用一个浏览器标签：重复点击只回到它，不再一次开一个新标签 */
+const HONGGUO_LOGIN_TAB_ID = 'browser-hongguo-auth';
 const SHORTDRAMAS_ORIGIN = 'https://www.shortdramas.com';
 /** 自动检测间隔与最长等待：扫码通常十几秒，给足 5 分钟 */
 const POLL_INTERVAL_MS = 2500;
@@ -40,12 +44,18 @@ export default function HongguoAuthModal({ open, onClose, onStatusChange }: Hong
   const [scanNonce, setScanNonce] = useState(0);
 
   const canAutoCapture = Boolean(readShellBridge()?.getSiteCookie);
+  const navigate = useNavigate();
 
   // 回调放进 ref：父组件用内联箭头函数也不会反复重启轮询
   const statusCbRef = useRef(onStatusChange);
   useEffect(() => {
     statusCbRef.current = onStatusChange;
   }, [onStatusChange]);
+  // 连上后自动关窗（用户反馈：登录成功弹窗还杵着不关）
+  const closeCbRef = useRef(onClose);
+  useEffect(() => {
+    closeCbRef.current = onClose;
+  }, [onClose]);
 
   // 打开时读一次当前登录态（只用于弹窗自己的显示）
   useEffect(() => {
@@ -81,11 +91,13 @@ export default function HongguoAuthModal({ open, onClose, onStatusChange }: Hong
       setScanning(false);
       message.success(resp?.message || '红果短剧创作者账号已连接，正在同步榜单');
       statusCbRef.current?.(true);
+      // 连上即收工：弹窗自动关闭，用户回到榜单就能看到同步进度
+      closeCbRef.current?.();
       return true;
     } catch (err: any) {
       if (!silent) {
         const detail = err?.response?.data?.detail || '';
-        message.warning(detail || '还没检测到登录，完成扫码后再等几秒');
+        message.warning(detail || '还没检测到登录，完成登录后再等几秒');
       }
       return false;
     }
@@ -120,7 +132,18 @@ export default function HongguoAuthModal({ open, onClose, onStatusChange }: Hong
   }, [open, loggedIn, scanNonce, capture]);
 
   const openLoginPage = () => {
-    openBrowserTabInApp(HONGGUO_LOGIN_URL);
+    // 固定一个登录标签页并**切过去**（重复点击只回到它，不再开一串后台新标签）。
+    // 站点只有「手机号验证码 / 密码」两种登录方式，没有二维码；这里只负责把登录页放到眼前，
+    // 登录态仍由下方轮询自动检测并保存。
+    registerPendingBrowserTabUrl(HONGGUO_LOGIN_TAB_ID, HONGGUO_LOGIN_URL);
+    useEditorTabsStore.getState().openTab({
+      key: HONGGUO_LOGIN_TAB_ID,
+      kind: 'browser',
+      id: HONGGUO_LOGIN_TAB_ID,
+      path: `/browser/${HONGGUO_LOGIN_TAB_ID}`,
+      title: '红果短剧创作者中心',
+    });
+    navigate(`/browser/${HONGGUO_LOGIN_TAB_ID}`);
     setScanNonce((n) => n + 1);
   };
 
@@ -147,7 +170,7 @@ export default function HongguoAuthModal({ open, onClose, onStatusChange }: Hong
   return (
     <Modal
       open={open}
-      title="扫码连接短剧创作者中心（红果短剧）"
+      title="连接短剧创作者中心（红果短剧）"
       onCancel={onClose}
       footer={null}
       destroyOnHidden
@@ -160,8 +183,8 @@ export default function HongguoAuthModal({ open, onClose, onStatusChange }: Hong
           description="红果短剧题材榜（综合/供需/飙升）、作品热播/好评/预约榜以及番茄短剧 IP 池需要短剧创作者中心的登录态。登录一次后榜单会自动同步入库，并参与「AI 解读」双榜对照。"
         />
         <Space wrap>
-          <Button type="primary" icon={<QrcodeOutlined />} onClick={openLoginPage}>
-            {loggedIn ? '重新打开登录页' : '打开登录页扫码'}
+          <Button type="primary" icon={<LoginOutlined />} onClick={openLoginPage}>
+            {loggedIn ? '重新打开登录页' : '打开创作者中心登录'}
           </Button>
           <Button
             icon={<ReloadOutlined />}
@@ -169,24 +192,24 @@ export default function HongguoAuthModal({ open, onClose, onStatusChange }: Hong
             disabled={!canAutoCapture}
             onClick={() => void manualCheck()}
           >
-            我已扫码，立即检测
+            我已登录，立即检测
           </Button>
           {loggedIn && <Tag color="success">已连接</Tag>}
         </Space>
         <Text type="secondary" style={{ fontSize: 12 }}>
-          第 1 步：点上面按钮打开创作者中心；第 2 步：用手机扫码登录；第 3 步：本窗口会自动检测并保存登录态，
-          不需要再粘贴 Cookie。
+          第 1 步：点上面按钮打开创作者中心（会自动切到浏览器标签）；第 2 步：用手机号验证码或密码登录；
+          第 3 步：登录成功后回到这里，本窗口会自动检测并保存登录态，不需要再粘贴 Cookie。
         </Text>
         {!loggedIn && scanning && (
           <Text type="secondary" style={{ fontSize: 12 }}>
-            等待扫码…检测到登录后会自动保存（最多等 5 分钟，也可随时点「我已扫码，立即检测」）。
+            等待登录…检测到登录后会自动保存（最多等 5 分钟，也可随时点「我已登录，立即检测」）。
           </Text>
         )}
         {!canAutoCapture && (
           <Alert
             type="warning"
             showIcon
-            description="当前环境无法自动读取登录态，扫码登录请在桌面客户端中完成。"
+            description="当前环境无法自动读取登录态，登录连接请在桌面客户端中完成。"
           />
         )}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

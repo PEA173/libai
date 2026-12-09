@@ -122,6 +122,10 @@ async def export_manuscript_endpoint(req: ManuscriptExportRequest):
             "message": "success",
             "data": result,
         }
+    except ImportError as e:
+        # 依赖缺失（如 python-docx/openpyxl/reportlab）时不得把包名透给用户
+        logger.error(f"[ManuscriptExport] 导出依赖缺失: {e}")
+        raise HTTPException(status_code=503, detail="该导出格式暂不可用，请稍后再试")
     except ValueError as e:
         logger.warning(f"[ManuscriptExport] 参数校验失败: {e}")
         raise HTTPException(status_code=400, detail=str(e))

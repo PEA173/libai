@@ -2,6 +2,7 @@ import React from 'react';
 import { message as antdMessage } from 'antd';
 import { Icon } from '@/design-system/icons';
 import type { Message } from '../../GlobalAIAssistant.types';
+import type { MessageTimelineItem } from '../../../api/ai';
 import type { ProactiveAction } from '../../../stores/useGlobalAIStore';
 import {
   AI_MSG_EDIT,
@@ -98,6 +99,11 @@ export interface AssistantMessageItemProps {
   /** 最新已完成回复下方的 1~3 个上下文追问气泡 */
   followUpSuggestions?: FollowUpSuggestion[];
   onFollowUpClick?: (prompt: string) => void;
+  /** 本轮实际注入的上下文/技能数：显示为 Trae 风格「参考内容」入口，不含正文内容 */
+  contextItemCount?: number;
+  onOpenContext?: () => void;
+  /** 打开本轮实际调用的技能；参数为去重后的技能 ID（可能为空，由面板展示全部） */
+  onOpenSkills?: (skillIds: string[]) => void;
 }
 
 export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
@@ -135,7 +141,31 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
   contextMessageActions,
   followUpSuggestions,
   onFollowUpClick,
+  contextItemCount = 0,
+  onOpenContext,
+  onOpenSkills,
 }) => {
+  // 同一调用可能同时存在于 toolCalls 与 timeline；按 id 合并，避免入口计数翻倍。
+  // 只统计真正加载/读取技能的动作，skill_list / skill_save / skill_update 不算「已调用」。
+  const skillCallMap = new Map<string, { id?: string; name: string; arguments?: Record<string, unknown> }>();
+  const timelineCalls = (msg.timeline || [])
+    .filter((item): item is Extract<MessageTimelineItem, { kind: 'tool' }> => item.kind === 'tool')
+    .map((item) => item.call);
+  for (const tc of [...(msg.toolCalls || []), ...timelineCalls]) {
+    const name = String(tc.name || '').toLowerCase().replace(/\./g, '_');
+    if (!name.includes('skill') || !/(?:^|_)(?:load|read|get)(?:_|$)/.test(name)) continue;
+    if (tc.status !== 'success' && tc.status !== 'running') continue;
+    const key = String(tc.id || `${name}:${JSON.stringify(tc.arguments || {})}`);
+    skillCallMap.set(key, tc);
+  }
+  const skillCalls = Array.from(skillCallMap.values());
+  const skillCallCount = skillCalls.length;
+  const skillIds = Array.from(new Set(skillCalls.map((tc) => {
+    const args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {};
+    return String(args.skill_id || args.skillId || args.name || '').trim();
+  }).filter(Boolean)));
+  const showReferenceRow = msg.role === 'assistant'
+    && ((contextItemCount > 0 && !!onOpenContext) || (skillCallCount > 0 && !!onOpenSkills));
   return (
     <div className="ai-message-body">
       {/* T-357 就地编辑：这条用户消息直接在气泡里变输入框（不删消息、不动输入栏） */}
@@ -173,6 +203,37 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
         </div>
       ) : (
         <>
+          {/* Trae 风格：参考内容 / 技能调用是轻量入口，不把上下文或技能正文摊在对话里 */}
+          {showReferenceRow && (
+            <div className="ai-reference-row" data-testid="ai-message-reference-row">
+              {contextItemCount > 0 && onOpenContext && (
+                <button
+                  type="button"
+                  className="ai-reference-chip"
+                  onClick={onOpenContext}
+                  title="查看本轮 AI 实际收到的上下文"
+                >
+                  <Icon name="link" size={12} />
+                  <span>参考内容</span>
+                  <span className="ai-reference-count">{contextItemCount}</span>
+                  <Icon name="chevron-right" size={11} />
+                </button>
+              )}
+              {skillCallCount > 0 && onOpenSkills && (
+                <button
+                  type="button"
+                  className="ai-reference-chip"
+                  data-testid="ai-skill-reference-chip"
+                  onClick={() => onOpenSkills(skillIds)}
+                  title={skillIds.length > 0 ? `查看本轮调用的技能：${skillIds.join('、')}` : '查看技能库'}
+                >
+                  <Icon name="sparkles" size={12} />
+                  <span>已调用 {skillCallCount} 次技能</span>
+                  <Icon name="chevron-right" size={11} />
+                </button>
+              )}
+            </div>
+          )}
           {/* 引用块（用户消息引用了其他消息时显示） */}
           {msg.replyToId && msg.replyToSnippet && (
             <div

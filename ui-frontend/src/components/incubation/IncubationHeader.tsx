@@ -8,11 +8,13 @@
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Typography, Divider, Tooltip, Tag, Popover, Radio, Select } from 'antd';
-import { ArrowLeftOutlined, AimOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, AimOutlined, FileTextOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
 import { channelName, categoriesOfChannel, CREATION_CHANNELS, type ChannelKey } from '@/constants/creationLexicon';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
+import { readInsightSource } from '@/utils/insightSource';
+import InsightReportDrawer from './InsightReportDrawer';
 import ProjectStatusBadge from './ProjectStatusBadge';
 import { projectDisplayName } from './projectDelete';
 
@@ -36,6 +38,9 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
   const backTarget = navState.returnTo || ownTab?.returnTo || '/';
   const backLabel = navState.returnLabel || ownTab?.returnLabel || '返回书架';
   const updateProject = useIncubationStore((s) => s.updateProject);
+  // 解读来源项目：任意阶段都能直接打开报告，不用切回「AI 解读」标签页
+  const insight = readInsightSource(project);
+  const [reportOpen, setReportOpen] = React.useState(false);
   const bpChannel = (project.blueprint?.channel || '') as ChannelKey | '';
   const bpCategory = project.blueprint?.category || '';
   const posLabel =
@@ -72,6 +77,20 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
       </Button>
 
       <Divider type="vertical" style={{ height: 20, flexShrink: 0 }} />
+
+      {insight.sourced && (
+        <Tooltip title="查看本项目的多榜 AI 解读报告（不用切换标签页）">
+          <Button
+            type="text"
+            size="small"
+            icon={<FileTextOutlined />}
+            onClick={() => setReportOpen(true)}
+            style={{ color: 'var(--ds-text-tertiary)', flexShrink: 0 }}
+          >
+            查看解读报告
+          </Button>
+        </Tooltip>
+      )}
 
       {/* 蓝图行已删除（用户要求）：书名/简介/类型融入顶栏——
           书名与简介阶段保存后顶栏自动显示创作的书名；悬停书名看简介；类型总览跟在书名后。
@@ -183,6 +202,17 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
       <span className="ds-crumb-optional">
         <ProjectStatusBadge status={project.status} />
       </span>
+
+      {insight.sourced && (
+        <InsightReportDrawer
+          open={reportOpen}
+          onClose={() => setReportOpen(false)}
+          report={insight.report}
+          title={project.project_name || '多榜 AI 解读报告'}
+          totalBooks={insight.totalBooks}
+          boards={insight.boards}
+        />
+      )}
     </div>
   );
 };

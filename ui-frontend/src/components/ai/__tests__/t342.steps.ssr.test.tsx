@@ -22,10 +22,8 @@ import { MessageTimelineBlock } from '../chat-renderer';
 import {
   ASSISTANT_STEPS,
   ASSISTANT_STEPS_HIDE,
-  ASSISTANT_STEP_CODE,
   ASSISTANT_STEP_FAILED,
   ASSISTANT_STEP_THINKING,
-  ASSISTANT_STEP_TOOL,
 } from '../../../design-system/copy/plainCopy';
 
 function feeder() {
@@ -122,7 +120,10 @@ describe('T-342 工具调用 / 代码执行卡片', () => {
       },
     }]);
     expect(markup).toContain(`data-testid="assistant-step-tool"`);
-    expect(markup).toContain(ASSISTANT_STEP_TOOL);
+    // Trae 风格：头部显示「打开网页」这类人话操作名；原始工具名仅作隐藏数据锚点。
+    expect(markup).toContain('ai-step-tool-label');
+    expect(markup).toContain('>打开网页</span>');
+    expect(markup).toContain('ai-step-tool-raw-name');
     expect(markup).toContain('lzh_browser_open');
     expect(markup).toContain('http://127.0.0.1:5200');
     expect(markup).toContain('✓');
@@ -147,7 +148,7 @@ describe('T-342 工具调用 / 代码执行卡片', () => {
       },
     }]);
     expect(markup).toContain(`data-testid="assistant-step-code"`);
-    expect(markup).toContain(ASSISTANT_STEP_CODE);
+    expect(markup).toContain('data-step-kind="code"');
     expect(markup).toContain('win_bash');
     expect(markup).not.toContain(`data-testid="assistant-step-tool"`);
   });

@@ -232,7 +232,10 @@ describe('焦点在内嵌页面里时的快捷键（主进程截 → IPC → 渲
     // 切走：webview 还在保活层里，只是隐藏
     expect(document.querySelector('webview')).toBe(before);
     const host = before?.closest('[data-lizui-webview-slot]') as HTMLElement | null;
-    expect(host?.style.display).toBe('none');
+    // Electron <webview> 不能用 display:none（会丢合成表面/白屏）；现行保活是 visibility 隐藏。
+    expect(host?.style.display).toBe('block');
+    expect(host?.style.visibility).toBe('hidden');
+    expect(host?.style.pointerEvents).toBe('none');
     // 切回：还是同一个实例
     render(<BrowserEngine sessionId="shell-keep" />);
     expect(document.querySelector('webview')).toBe(before);

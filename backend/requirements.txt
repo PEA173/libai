@@ -1,0 +1,13 @@
+# libai-backend 运行时依赖清单
+# 说明：仅列出导出/导入等功能链路需要的直接第三方依赖，版本固定以保证安装版可复现。
+# 安装：backend\venv_win\Scripts\python.exe -m pip install -r backend\requirements.txt
+# 打包：libai-backend.spec 已为下列模块补充 hiddenimports / datas（reportlab 需数据文件）。
+
+# 正文导出 docx / 设定集 docx 导出 / DOCX 章节导入
+python-docx==1.1.2
+
+# 设定集 xlsx 导出
+openpyxl==3.1.5
+
+# 设定集 pdf 导出（含中文 CID 字体）
+reportlab==4.2.5

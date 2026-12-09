@@ -3800,6 +3800,11 @@ async def notification_websocket(websocket: WebSocket):
 
                         _fsc.update_active_context(active_page=active_page, novel_id=novel_id)
 
+                        bridge_status = data.get("webview_bridge")
+                        if isinstance(bridge_status, dict) and bridge_status.get("available") is True:
+                            from app.core import webview_bridge
+                            webview_bridge.mark_online(bridge_status)
+
                     except (TypeError, ValueError) as e:
 
                         logger.warning(f"[WebSocket] 活跃上下文更新失败: {e}")

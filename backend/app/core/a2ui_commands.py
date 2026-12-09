@@ -34,6 +34,8 @@ class A2UICommand(BaseModel):
     view_path: str = Field(default="", description="导航目标路径: /canvas /chapters /characters")
     notification_type: str = Field(default="info", description="通知类型: info / warning / error / success")
     notification_message: str = Field(default="", description="通知内容")
+    target_url: str = Field(default="", description="浏览器随动时要同步到可见标签的真实 http(s) URL")
+    browser_session_id: str = Field(default="", description="浏览器会话/标签 ID")
     color: str = Field(default="#f85149", description="高亮/连线颜色")
     duration_ms: int = Field(default=3000, description="高亮持续时间（毫秒）")
 
@@ -72,6 +74,8 @@ async def a2ui_emit(
     view_path: str = "",
     notification_type: str = "info",
     notification_message: str = "",
+    target_url: str = "",
+    browser_session_id: str = "",
     color: str = "#f85149",
     duration_ms: int = 3000,
 ) -> dict:
@@ -111,6 +115,8 @@ async def a2ui_emit(
         view_path=view_path,
         notification_type=notification_type,
         notification_message=notification_message,
+        target_url=target_url,
+        browser_session_id=browser_session_id,
         color=color,
         duration_ms=duration_ms,
     )

@@ -174,6 +174,31 @@ function buildBoardLabel(
   return parts.join(' · ');
 }
 
+/**
+ * 从解读报告的「可切入的选题」段里取第一条选题的书名与简介（规则解析，0 token）。
+ *
+ * 报告结构由 total-merge prompt 约束（严格保留 7 个二级标题），选题段通常长这样：
+ *   ## 可切入的选题
+ *   **选题一（真人剧导向）：《她头顶的名字是别人的》**
+ *   核心卖点：… 情绪钩子：…
+ * 解析失败一律返回空串——创建流程绝不因为解析而失败。
+ */
+export function extractFirstTopicFromReport(reportMd: string): { title: string; intro: string } {
+  const md = String(reportMd || '');
+  if (!md) return { title: '', intro: '' };
+  const secMatch = md.match(/^##\s*可切入的选题[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m);
+  const source = (secMatch?.[1] || md).trim();
+  const titleMatch = source.match(/[《「]([^》」\n]{2,40})[》」]/);
+  const title = titleMatch?.[1]?.trim() ?? '';
+  if (!title) return { title: '', intro: '' };
+  const tail = source.slice(source.indexOf(titleMatch![0]) + titleMatch![0].length);
+  const para = tail
+    .split(/\n{2,}/)
+    .map((p) => p.replace(/[*_`>#]/g, '').replace(/\s+/g, ' ').trim())
+    .find((p) => p.length >= 20);
+  return { title, intro: para ? para.slice(0, 220) : '' };
+}
+
 export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
   open,
   onClose,
@@ -704,6 +729,9 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       const store = useIncubationStore.getState();
       const proj = await store.createProject();
       const lead = boardCards[0];
+      // 报告里的第一条「可切入的选题」→ 项目名 / 书名 / 简介（规则解析，失败不影响创建）
+      const topic = extractFirstTopicFromReport(reportMd);
+      const shortTitle = (topic.title || currentTitle || '榜单解读孵化').slice(0, 28);
       const isShortBoard =
         boardCards.some(
           (c) =>
@@ -774,7 +802,6 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       // 短故事的题材前缀是「短篇-」（与孵化工作区一致），不能写男女频
       const genrePrefix = storyLength === 'short' ? '短篇' : (channel === 'female' ? '女频' : '男频');
       const genre = channel && category ? `${genrePrefix}-${category}` : '';
-      const shortTitle = (currentTitle || '榜单解读孵化').slice(0, 28);
       const reportFullText = `【榜单 AI 解读报告：${currentTitle || '多榜趋势'}（样本 ${totalBooks} 本）】\n\n${reportMd}`;
       const sourceCard = {
         type: 'ai_ideation',
@@ -799,6 +826,9 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
           channel,
           ...(category ? { category } : {}),
           ...(genre ? { genre } : {}),
+          // 报告里的推荐选题 → 书名与简介（第二步不再空白）；解析不到就不写
+          ...(topic.title ? { title: topic.title } : {}),
+          ...(topic.intro ? { intro: topic.intro } : {}),
         },
         ai_content: {
           ...proj.ai_content,

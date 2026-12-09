@@ -32,6 +32,7 @@ import {
   performVisualType,
   scanInteractiveUI,
 } from './aiUiAutomation';
+import { webviewAgentBridge } from '@/components/browser/webviewAgentBridge';
 
 // ============================================================
 // 安全策略配置
@@ -48,6 +49,7 @@ const SECURITY_POLICY: Record<string, PermissionLevel> = {
   'ui_click': 'auto',
   'ui_type': 'auto',
   'ui_finish': 'auto',
+  'webview_': 'auto',
   'ui_control.drawer.open': 'auto',
   'ui_control.drawer.close': 'auto',
   'ui_control.immersive': 'auto',
@@ -80,6 +82,7 @@ const FOCUS_LOCK_PROTECTED: Record<string, boolean> = {
   'ui_click': false,
   'ui_type': false,
   'ui_finish': false,
+  'webview_': false,
   'text_insert': true,
   'form_fill': true,
   'page_action': true,
@@ -137,6 +140,11 @@ class AgentCommandDispatcher {
   async dispatch(command: AgentDownstreamCommand): Promise<void> {
     const startTime = Date.now();
     const commandId = (command as any).commandId || this._generateCommandId();
+
+    // 手机/普通网页没有这个 <webview>，必须静默忽略，不能抢先回失败导致桌面端结果被丢弃。
+    if (String(command.action || '').startsWith('webview_') && !webviewAgentBridge.available()) {
+      return;
+    }
 
     try {
       // Step 1: 权限校验
@@ -314,6 +322,32 @@ class AgentCommandDispatcher {
       case 'ui_finish': {
         useAIOperatorStore.getState().finish();
         return { success: true, finished: true };
+      }
+
+      case 'webview_open_url':
+      case 'webview_list_tabs':
+      case 'webview_read_page':
+      case 'webview_snapshot':
+      case 'webview_observe':
+      case 'webview_interact':
+      case 'webview_extract':
+      case 'webview_screenshot': {
+        const bridgeMethods: Record<string, string> = {
+          webview_open_url: 'openUrl',
+          webview_list_tabs: 'listTabs',
+          webview_read_page: 'readPage',
+          webview_snapshot: 'snapshot',
+          webview_observe: 'observe',
+          webview_interact: 'interact',
+          webview_extract: 'extract',
+          webview_screenshot: 'screenshot',
+        };
+        const bridgeMethod = bridgeMethods[action];
+        const runner = (webviewAgentBridge as unknown as Record<string, (p: Record<string, unknown>) => Promise<any>>)[bridgeMethod];
+        if (typeof runner !== 'function') throw new Error('内置浏览器操作不受支持');
+        const outcome = await runner.call(webviewAgentBridge, command as unknown as Record<string, unknown>);
+        if (!outcome?.success) throw new Error(String(outcome?.error || '内置浏览器操作失败'));
+        return outcome.data || {};
       }
 
       case 'page_query':

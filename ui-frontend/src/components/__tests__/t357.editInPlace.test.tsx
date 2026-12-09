@@ -23,7 +23,7 @@ import { App } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 
 /** 发出的对话请求（每个元素是一次 aiChatStream 的 messages 内容数组），以及"卡住不返回"开关 */
-const h = vi.hoisted(() => ({ sends: [] as string[][], hang: false }));
+const h = vi.hoisted(() => ({ sends: [] as string[][], options: [] as any[], hang: false }));
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -43,8 +43,9 @@ vi.mock('@/api/ai', async (importOriginal) => {
   const actual: any = await importOriginal();
   return {
     ...actual,
-    aiChatStream: vi.fn((messages: Array<{ role: string; content: string }>, _options: unknown, cb: any) => {
+    aiChatStream: vi.fn((messages: Array<{ role: string; content: string }>, options: any, cb: any) => {
       h.sends.push(messages.map((m) => String(m?.content ?? '')));
+      h.options.push(options);
       if (h.hang) return new AbortController();
       cb.onChunk?.('好的，已经按你说的改好了。');
       // 带工具决策的收尾：跳过 Critic 重写回路，测试不碰第二路网络
@@ -56,7 +57,11 @@ vi.mock('@/api/ai', async (importOriginal) => {
 
 import GlobalAIAssistant from '../GlobalAIAssistant';
 import { getCSS } from '../GlobalAIAssistant.css';
-import { SESSIONS_KEY, CURRENT_SESSION_KEY } from '../GlobalAIAssistant.types';
+import {
+  SESSIONS_KEY,
+  CURRENT_SESSION_KEY,
+  setAssistantMethodBlockLoader,
+} from '../GlobalAIAssistant.types';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import {
@@ -130,6 +135,7 @@ beforeEach(() => {
   cleanup();
   localStorage.clear();
   h.sends = [];
+  h.options = [];
   h.hang = false;
   useSettingsStore.setState({
     models: [MODEL] as never,
@@ -141,7 +147,11 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  // 避免本文件注入的可控 loader 污染后续测试；挂载后的真实组件会重新注册。
+  setAssistantMethodBlockLoader(async () => {});
+});
 
 /* ==================== a. 点铅笔 ⇒ 就地出现编辑框 ==================== */
 
@@ -397,6 +407,42 @@ describe('h 编辑态下该条其它操作按钮隐藏', () => {
   });
 });
 
+describe('h 首轮会话键与停止窗口', () => {
+  it('新会话首条请求携带与本地会话一致的 sessionId', async () => {
+    localStorage.clear();
+    mountPanel();
+    const input = document.querySelector('[data-testid="global-input"]') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '第一条消息' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(h.options).toHaveLength(1));
+    const requestSid = h.options[0].sessionId;
+    expect(typeof requestSid).toBe('string');
+    expect(requestSid.length).toBeGreaterThan(0);
+    expect(localStorage.getItem(CURRENT_SESSION_KEY)).toBe(requestSid);
+  });
+
+  it('方法卡加载期间点停止，loader 完成后不再发请求', async () => {
+    const loaderControl: { release: (() => void) | null } = { release: null };
+    setAssistantMethodBlockLoader(() => new Promise<void>((resolve) => {
+      loaderControl.release = resolve;
+    }));
+    localStorage.clear();
+    mountPanel();
+    const input = document.querySelector('[data-testid="global-input"]') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '等待方法卡时停止' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    const stop = document.querySelector('button[data-action="stop"], button[aria-label="停止生成"]') as HTMLElement | null;
+    expect(stop).toBeTruthy();
+    fireEvent.click(stop!);
+    loaderControl.release?.();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.sends).toHaveLength(0);
+  });
+});
+
 /* ==================== 源码：旧链路已清 ==================== */
 
 describe('i 死代码已清：确认气泡那条链路整条不在了', () => {
@@ -408,9 +454,11 @@ describe('i 死代码已清：确认气泡那条链路整条不在了', () => {
     expect(src).not.toContain('handleCancelRollback');
     expect(src).not.toContain('pendingRollback');
     expect(src).not.toContain('ai-rollback-bubble');
-    // 新链路在：铅笔接的是就地编辑
+    // 新链路在：全局只传回调，铅笔按钮由 AssistantMessageItem 渲染。
     expect(src).toContain('const handleStartEditMessage = useCallback(');
-    expect(src).toContain('onClick={() => handleStartEditMessage(msg.id)}');
+    expect(src).toContain('onStartEditMessage={(msgId) => handleStartEditMessage(msgId)}');
+    const itemSrc = read('components/ai/assistant/AssistantMessageItem.tsx');
+    expect(itemSrc).toContain('onStartEditMessage(msg.id)');
     // 输入栏回填（把文字塞回输入框）这条路也没了
     expect(src).not.toContain('inputText: target.content');
   });

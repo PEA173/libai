@@ -143,6 +143,30 @@ export function getMarkdownCSS(isDark: boolean): string {
     .ai-md-root > blockquote { margin: 0; }
     .ai-md-root > .ai-md-codeblock { margin: 0; }
     .ai-md-root > .ai-md-table-wrap { margin: 0; }
+    /* ===== 共享执行步骤：图标 + 人话名称，原始工具名只进展开详情 ===== */
+    .ai-step-tool-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      border: 1px solid var(--ds-border);
+      background: var(--ds-surface-hover);
+      color: var(--ds-text-tertiary);
+    }
+    .ai-step-tool-raw-name { display: none; }
+    .ai-process-summary-done {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+      font-size: 11px;
+      color: var(--ds-success);
+    }
+    .ai-message-assistant [data-testid="assistant-steps-toggle"]:hover {
+      color: var(--ds-text-secondary);
+    }
   `;
 }
 
@@ -881,6 +905,43 @@ export function getCSS(isDark: boolean): string {
       flex-direction: column;
       gap: 8px;
       min-width: 0;
+    }
+    /* ===== Trae 风格：参考内容 / 技能轻入口 ===== */
+    .ai-reference-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      margin-bottom: 2px;
+    }
+    .ai-reference-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 7px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ds-text-tertiary);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .ai-reference-chip:hover {
+      color: var(--ds-text-secondary);
+      background: var(--ds-surface-hover);
+      border-color: var(--ds-border);
+    }
+    .ai-reference-count {
+      min-width: 16px;
+      padding: 1px 4px;
+      border-radius: 5px;
+      background: var(--ds-surface-hover);
+      color: var(--ds-text-tertiary);
+      font-size: 10px;
+      text-align: center;
     }
     .ai-message-user .ai-message-body { flex: 0 1 auto; align-items: flex-end; max-width: 88%; }
     .ai-message-content {

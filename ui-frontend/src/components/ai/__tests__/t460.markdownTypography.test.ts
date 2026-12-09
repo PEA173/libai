@@ -3,9 +3,8 @@
  * T-460 · Markdown 排版对齐层（components/ai/markdown-typography.ts）
  *
  * 锁住三件事：
- * a. 取值与 DSH 本体逐条对齐（改哪个数字都要先想清楚是不是又不一致了）：
- *    ui-theme/src/styles/gradient-shadow-text.css 的 --dsw-font-markdown-* 与
- *    ui-primitives/src/markdown/MarkdownText.module.css 的间距；
+ * a. 标题/列表/表格沿用 DSH 本体排版；正文段间距按 Trae 式紧凑阅读节奏收口为 14px
+ *    （改哪个数字都要同步更新对应断言）；
  * b. 这一层只负责尺寸 —— 颜色/背景/圆角仍归 design-system，写进来就是越界；
  * c. 幂等挂载：多次调用只留一个 <style>。
  */
@@ -25,8 +24,8 @@ describe('T-460 markdown 排版：与 DSH 本体对齐', () => {
     expect(css).toContain('.ai-md-root.ai-md-root > h4 { font-size: 14px; line-height: 24px; font-weight: 600; }');
   });
 
-  it('正文基准 14px/24px，段间距 16px', () => {
-    expect(css).toContain('gap: 16px; line-height: 24px;');
+  it('正文基准 14px/24px，段间距 14px，字距 0.01em', () => {
+    expect(css).toContain('gap: 14px; line-height: 24px; letter-spacing: 0.01em;');
   });
 
   it('列表缩进 18px、项间距 6px', () => {

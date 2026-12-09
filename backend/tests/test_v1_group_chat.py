@@ -12,6 +12,20 @@ from app.api.group_chat import (
     resolve_model_credentials,
 )
 
+
+@pytest.fixture(autouse=True)
+def _isolate_cross_session_memory(monkeypatch):
+    """核心执行器收尾会提取/保存跨会话记忆（真实 LLM + 网络）。
+
+    单测必须打桩：否则跑完一轮要等真实请求，本机实测 >180s 甚至挂住。
+    """
+    async def _none(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("app.api.group_chat.extract_session_memory", _none)
+    monkeypatch.setattr("app.api.group_chat.save_memory", _none)
+
+
 def test_role_rotation_1_model():
     assert get_role_by_turn(0)["name"] == "发起者"
 

@@ -21,6 +21,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useInRouterContext } from 'react-router-dom';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { Button, Dropdown, Input, Popover, Spin, Tooltip, message, type MenuProps } from 'antd';
 import {
@@ -207,6 +208,8 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
    * 壳标记是 preload 在页面脚本之前注入的常量，不会在生命周期里变，所以用普通常量。
    */
   const shellMode = isElectronShell();
+  // 独立浏览器测试/悬浮预览可能不挂 Router；此时不能渲染依赖 useLocation 的面包屑宿主。
+  const inRouter = useInRouterContext();
   const webviewCtl = useRef<WebviewController | null>(null);
 
   const [state, setState] = useState<BrowserPageState | null>(null);
@@ -2234,7 +2237,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
         </Tooltip>
           </div>
         );
-        return isFullscreen ? toolbarEl : <PageCrumbBar>{toolbarEl}</PageCrumbBar>;
+        return isFullscreen || !inRouter ? toolbarEl : <PageCrumbBar>{toolbarEl}</PageCrumbBar>;
       })()}
 
       {/* Chrome 风格顶部动态进度条：从 0 起，宽度跟着真实进度走 */}

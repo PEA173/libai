@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 import glob
 import os
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 hiddenimports = []
 hiddenimports += collect_submodules('app')
@@ -13,8 +13,19 @@ hiddenimports += collect_submodules('aiosqlite')
 hiddenimports += collect_submodules('httpx')
 hiddenimports += ['fontTools', 'fontTools.ttLib', 'fontTools.pens.recordingPen', 'brotli']
 
+# Office / PDF 导出运行时依赖（正文 docx、设定集 docx/xlsx/pdf）。
+# 这些模块只在导出分支内延迟 import，PyInstaller 静态分析扫不到，必须显式收集；
+# reportlab 还需 CID 字体/模板等数据文件。
+hiddenimports += collect_submodules('docx')
+hiddenimports += collect_submodules('openpyxl')
+hiddenimports += collect_submodules('reportlab')
+
 # 随包内置番茄 PUA 字体解密种子字典与完整 DSH lzh-plugin 模板（含全部 profile-* 的 cordis.patch.yml）
 datas = []
+try:
+    datas += collect_data_files('reportlab')
+except Exception:
+    pass
 for _src, _dst in [
     ('data/glyph_coordinate_hash_map.json', 'bundled_data'),
     ('../pua_mapping_dynamic.json', 'bundled_data'),

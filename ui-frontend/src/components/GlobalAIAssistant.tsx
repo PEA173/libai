@@ -47,7 +47,9 @@ import { CrossSessionSearchDropdown } from './ai/CrossSessionSearchDropdown';
 import { AIContextMenu } from './ai/AIContextMenu';
 // T-217 统一对话落库（全局入口 scope=global，与孵化/创作面板同一套表）
 import { useChatThread } from './ai/useChatThread';
+import chatThreads from '../api/chatThreads';
 import { ExportConversationButton } from './ai/ConversationExport';
+import { notifyDesktop, summarizeReplyForNotify } from '@/lib/desktopNotify';
 import { AssistantTrajectoryView, TrajectoryTabLabel } from './ai/AssistantTrajectory';
 import { ContextMeter } from './ai/ContextMeter';
 // T-349：会话摘要标题（手动「生成 AI 摘要」按钮已删，改为自动生成、显示在列表里）
@@ -253,6 +255,8 @@ const AIAssistant: React.FC = () => {
   // 认知 L4：本轮 AI 实际收到的上下文（前端注入项 + 后端 context_manifest）+ 明细弹层
   const [lastContextManifest, setLastContextManifest] = useState<ChatContextManifest | null>(null);
   const [lastFrontendContextItems, setLastFrontendContextItems] = useState<ChatContextManifestItem[]>([]);
+  // 清单必须能回答“哪一会话、哪条助手消息实际收到了这些上下文”，否则切会话会串显。
+  const [contextManifestOwner, setContextManifestOwner] = useState<{ sessionId: string; messageId: string } | null>(null);
   const [contextManifestOpen, setContextManifestOpen] = useState(false);
   // 清单里展开查看的输入侧片段（null = 全部收起）
   const [expandedContextItemId, setExpandedContextItemId] = useState<string | null>(null);
@@ -352,6 +356,8 @@ const AIAssistant: React.FC = () => {
       selectedGroupModels: [],
       showGroupSelector: false,
       groupRounds: 2,
+      groupMode: 'auto',
+      groupReviewerModelId: '',
       groupProgress: null,
       replyDraft: null,
       showMemoryDrawer: false,
@@ -439,6 +445,71 @@ const AIAssistant: React.FC = () => {
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeState>(EMPTY_AGENT_RUNTIME);
   const agentStateLoadedRef = useRef('');
   const agentStateKey = `lzh:agent-state:${state.currentSessionId || 'draft'}`;
+
+  // 主动提醒：不依赖用户再发一句话。轮询只领取通知，不自动发起 LLM 回合。
+  useEffect(() => {
+    let disposed = false;
+    let checking = false;
+    const checkDue = async () => {
+      if (disposed || checking || document.visibilityState === 'hidden') return;
+      const sid = String(stateRef.current.currentSessionId || '').trim();
+      if (!sid) return;
+      checking = true;
+      try {
+        const resp = await client.post<any, any>('/agent/schedule/due', { session_id: sid, limit: 10 });
+        const payload = resp?.data?.data ?? resp?.data ?? {};
+        const items = Array.isArray(payload.items) ? payload.items : [];
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const title = String(item.title || '定时提醒');
+          const prompt = String(item.prompt || '').trim();
+          const ownerSid = String(item.session_id || '').trim();
+          const content = prompt ? `${title}：${prompt}` : title;
+          antdMessage.info({
+            key: `schedule-due-${String(item.id || title)}`,
+            content: ownerSid && ownerSid !== sid ? (
+              <button
+                type="button"
+                className="ai-reference-chip"
+                style={{ height: 'auto', minHeight: 22, textAlign: 'left' }}
+                onClick={() => switchToSession(ownerSid)}
+              >
+                {content}（点击回到会话）
+              </button>
+            ) : content,
+            duration: 10,
+          });
+        }
+        if (items.length > 0) {
+          try {
+            const listResp = await client.post<any, any>('/agent/tools/execute', {
+              tool: 'lzh_schedule_list', arguments: {}, session_id: sid,
+            });
+            const result = listResp?.data?.data?.result ?? listResp?.data?.result;
+            const nextItems = Array.isArray(result?.items) ? result.items : [];
+            setAgentSchedule(nextItems);
+          } catch {
+            // 通知已成功，列表刷新失败不重复领取/重复弹窗。
+          }
+        }
+      } catch {
+        // 后端暂不可用时静默等待下一轮；不能用重复弹窗打扰用户。
+      } finally {
+        checking = false;
+      }
+    };
+    const timer = window.setInterval(() => { void checkDue(); }, 30_000);
+    const onVisible = () => { if (document.visibilityState === 'visible') void checkDue(); };
+    document.addEventListener('visibilitychange', onVisible);
+    void checkDue();
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+    // switchToSession 是稳定回调；只让轮询读取最新 stateRef，避免整段重建定时器。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 按会话恢复；新会话从 draft 接棒时把正在跑的状态带过去，避免首轮中途清空
   useEffect(() => {
@@ -1221,6 +1292,10 @@ const AIAssistant: React.FC = () => {
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  // 回合代际：旧请求的迟到 done/error 不得清理新回合，也不得覆盖新会话状态。
+  const turnEpochRef = useRef(0);
+  // 已发出但尚未收尾的消息：停止不等于内核已经退出，删除会话必须等它真正结束。
+  const pendingTurnMsgIdsRef = useRef<Set<string>>(new Set());
   const panelRef = useRef<HTMLDivElement>(null);
   const messageStartTimeRef = useRef<Map<string, number>>(new Map());
   const userHasScrolledUpRef = useRef(false);
@@ -2068,7 +2143,7 @@ ${JSON.stringify(topBooks, null, 2)}
 
   /* ---------- T-217：全局入口的对话也进统一线程表 ---------- */
   const globalChatTarget = useMemo(() => ({ scope: 'global' as const }), []);
-  const { persist: persistGlobalTurn } = useChatThread(globalChatTarget, {
+  const { persist: persistGlobalTurn, threadId: globalThreadId } = useChatThread(globalChatTarget, {
     onRestore: (restored, thread) => {
       if (!Array.isArray(restored) || restored.length === 0) return;
       setState((s) => {
@@ -2103,11 +2178,12 @@ ${JSON.stringify(topBooks, null, 2)}
   });
 
   /* ---------- 保存当前会话到 localStorage（纯函数，在 setState 内调用） ---------- */
-  const saveSessionInState = useCallback((s: AIAssistantState, messages: Message[]): Partial<AIAssistantState> => {
+  const saveSessionInState = useCallback((s: AIAssistantState, messages: Message[], sessionIdOverride?: string): Partial<AIAssistantState> => {
     if (messages.length === 0) return { messages };
 
-    // T-229：有占位就用占位的 id —— 列表里那一条原地转正，不会变成两条
-    const sessionId = newChatSessionId(draftSessionRef.current, s.currentSessionId, () => uuidv4());
+    // T-229：有占位就用占位的 id —— 列表里那一条原地转正，不会变成两条。
+    // 本轮请求已预先确定 id 时必须复用，否则首条请求与本地会话会是两个键。
+    const sessionId = sessionIdOverride || newChatSessionId(draftSessionRef.current, s.currentSessionId, () => uuidv4());
     const now = new Date().toISOString();
     const existingIdx = s.sessions.findIndex(sess => sess.id === sessionId);
     // T-349：已存在的会话整条继承（summaryTitle / summaryUpdatedAt / summaryMessageCount /
@@ -2479,6 +2555,7 @@ ${JSON.stringify(topBooks, null, 2)}
       let remaining = ATTACHMENT_TOTAL_MAX_CHARS;
       const attachBlocks: string[] = [];
       for (const a of state.attachments) {
+        if (a.isImage) continue; // 图片走独立 content block，不把 base64 当文本
         const raw = String(a.content || '');
         const cap = Math.max(0, Math.min(ATTACHMENT_MAX_CHARS, remaining));
         if (cap <= 0) break;
@@ -2488,8 +2565,9 @@ ${JSON.stringify(topBooks, null, 2)}
         remaining -= Math.min(raw.length, cap);
         attachBlocks.push(`【文本附件 - ${a.name} (${a.size})】\n${body}`);
       }
-      finalContent = `${attachBlocks.join('\n\n')}\n\n${finalContent}`;
+      if (attachBlocks.length > 0) finalContent = `${attachBlocks.join('\n\n')}\n\n${finalContent}`;
     }
+    const imageAttachments = state.attachments.filter((a) => a.isImage && /^data:image\//.test(a.content));
 
     // 图片/视频模式不需要上下文感知，直接使用原始内容
     const isMultimodalMode = effectiveMode === 'image' || effectiveMode === 'video';
@@ -2497,7 +2575,10 @@ ${JSON.stringify(topBooks, null, 2)}
     const userMsg: Message = {
       id: opts?.userMessageId ?? uuidv4(),
       role: 'user',
-      content: finalContent,
+      // 历史只保留可读占位与图片名；data URL 仅随本次请求发送，避免 localStorage 膨胀。
+      content: imageAttachments.length > 0
+        ? `${finalContent}\n\n${imageAttachments.map((a) => `[图片：${a.name}]`).join('\n')}`
+        : finalContent,
       timestamp: new Date().toISOString(),
       status: 'done',
       replyToId,
@@ -2517,6 +2598,15 @@ ${JSON.stringify(topBooks, null, 2)}
     messageStartTimeRef.current.set(assistantMsg.id, Date.now());
 
     const newMessages = [...(opts?.baseMessages ?? state.messages), userMsg];
+    // 必须在任何 await / setState 之前确定：首条消息不能拿旧闭包的 null 作为 session_id。
+    const chatSessionId = newChatSessionId(
+      draftSessionRef.current,
+      stateRef.current.currentSessionId,
+      () => uuidv4(),
+    );
+    const turnEpoch = ++turnEpochRef.current;
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
 
     // 本地模型冷启动提示：仅在当前模型确实未常驻显存时给出轻量瞬时提示（不写入永久聊天记录）
     const settingsState = useSettingsStore.getState();
@@ -2547,7 +2637,7 @@ ${JSON.stringify(topBooks, null, 2)}
     newMessages.push(assistantMsg);
     setState((s) => ({
       ...s,
-      ...saveSessionInState(s, newMessages),
+      ...saveSessionInState(s, newMessages, chatSessionId),
       inputText: '',
       showSlashMenu: false,
       replyDraft: null, // 清除引用状态
@@ -2609,7 +2699,10 @@ ${JSON.stringify(topBooks, null, 2)}
       }
       return base;
     })();
+    if (abortController.signal.aborted || turnEpochRef.current !== turnEpoch) return;
     setLastFrontendContextItems(frontendContextItems);
+    setLastContextManifest(null);
+    setContextManifestOwner({ sessionId: chatSessionId, messageId: assistantMsg.id });
 
     // 剥离历史消息中可能残留的旧上下文前缀，防止 AI 混淆不同页面的感知信息
     const stripContextPrefix = (text: string): string => {
@@ -2626,12 +2719,27 @@ ${JSON.stringify(topBooks, null, 2)}
 
     // 构建发送给 API 的完整消息数组（System Prompt + 上下文感知历史）
     await ensureAssistantMethodBlock();
+    if (abortController.signal.aborted || turnEpochRef.current !== turnEpoch) return;
     reportAssistantMethodUsage();  // 发出去了才算"用上过一次"
-    const historyForApi: Array<{ role: string; content: string }> = [
+    const historyForApi: Array<{
+      role: string;
+      content: string | Array<Record<string, unknown>>;
+    }> = [
       { role: 'system', content: buildAssistantSystemPrompt() },
       ...conversationHistory.map((m, index, arr) => {
         // 最后一条用户消息使用上下文感知的版本
         if (m.role === 'user' && index === arr.length - 1) {
+          if (imageAttachments.length > 0 && effectiveMode === 'chat') {
+            return {
+              role: m.role,
+              content: [
+                { type: 'text', text: contextAwareContent },
+                ...imageAttachments.slice(0, 4).map((a) => ({
+                  type: 'image_url', image_url: { url: a.content },
+                })),
+              ],
+            };
+          }
           return { role: m.role, content: contextAwareContent };
         }
         // 历史消息剥离旧上下文前缀，仅保留用户原始指令
@@ -2639,9 +2747,8 @@ ${JSON.stringify(topBooks, null, 2)}
       }),
     ];
 
-    // 创建 AbortController 以支持停止生成
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
+    // 控制器在回合开始时已创建，确保等待方法卡期间也能停止。
+    pendingTurnMsgIdsRef.current.add(assistantMsg.id);
 
     // 使用真正的 SSE 流式 API
     let accumulatedContent = '';
@@ -2673,7 +2780,7 @@ ${JSON.stringify(topBooks, null, 2)}
       const chatOptions = {
         ...(inFormalNovelScope && currentNovel?.id ? { novelId: Number(currentNovel.id) } : {}),
         // P1 会话收编：带上当前会话键，后端把本轮对话写入 SQLite（旁路）
-        ...(state.currentSessionId ? { sessionId: state.currentSessionId } : {}),
+        sessionId: chatSessionId,
         signal: abortController.signal,
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
@@ -2931,7 +3038,10 @@ ${JSON.stringify(topBooks, null, 2)}
               }));
             },
             // 认知 L4：后端如实上报本轮注入项（只展示，不改变行为）
-            onContextManifest: (manifest: ChatContextManifest) => setLastContextManifest(manifest),
+            onContextManifest: (manifest: ChatContextManifest) => {
+              setLastContextManifest(manifest);
+              setContextManifestOwner({ sessionId: chatSessionId, messageId: assistantMsg.id });
+            },
             onPresented: (frame: unknown) => {
               onPresentedArtifacts(frame);
               const files = presentedFilesFrom(frame);
@@ -3072,8 +3182,21 @@ ${JSON.stringify(topBooks, null, 2)}
 
       while (!criticResult.passed && retryCount < 2) {
         console.warn(`[AIAssistant] Critic 检测到问题 (第${retryCount + 1}次)，触发重写:`, criticResult.issues);
+        // Critic 只重写文字，不重复上传本轮图片；图片块转成说明，避免非流式接口收到多模态数组。
+        const critiqueHistory: Array<{ role: string; content: string }> = historyForApi.map((m) => {
+          if (typeof m.content === 'string') return { role: m.role, content: m.content };
+          const text = m.content
+            .filter((block) => block.type === 'text' && typeof block.text === 'string')
+            .map((block) => String(block.text))
+            .join('\n');
+          const hasImage = m.content.some((block) => block.type === 'image_url');
+          return {
+            role: m.role,
+            content: hasImage ? `${text}\n\n[用户本轮附带了图片；重写时沿用已读取的图片信息，无需再次请求图片。]` : text,
+          };
+        });
         const critiqueMessages: Array<{ role: string; content: string }> = [
-          ...historyForApi,
+          ...critiqueHistory,
           { role: 'assistant', content: accumulatedContent },
           { role: 'user', content: `你的上一条回复存在以下问题：\n${criticResult.issues.map((i: string) => `• ${i}`).join('\n')}\n\n请重新回复，确保：\n1. 去除所有夸张修饰词\n2. 保持冷静理性的编辑语气\n3. 用具体分析替代空洞赞美` },
         ];
@@ -3106,7 +3229,15 @@ ${JSON.stringify(topBooks, null, 2)}
 
       // 最终完成消息（Answer Integrity V1：按门禁决策提交，FAIL 阻止原文入库）
       const usageWithTtft = streamTtftMs != null ? { ...(streamUsage || {} as ChatUsage), ttftMs: streamTtftMs } : streamUsage;
-      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls);
+      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls, abortController);
+      // 批次 D：页面在后台时用系统通知告知本轮完成（无权限/前台一律静默）
+      if (!streamAborted) {
+        notifyDesktop({
+          title: 'AI 回复已完成',
+          body: summarizeReplyForNotify(accumulatedContent),
+          tag: `lzh-turn-${assistantMsg.id}`,
+        });
+      }
     } catch (error: any) {
       if (error.name === 'AbortError') {
         // 用流式期间累积的内容收尾。原来这里读闭包里的 state.messages——那是
@@ -3116,7 +3247,7 @@ ${JSON.stringify(topBooks, null, 2)}
       } else {
         // 归因与文案统一走 aiErrorHandler（原来这里有一份 12 分支的副本，
         // 其余四条失败路径都没用上，于是同一个面板里失败会长成四种样子）
-        finalizeAsError(assistantMsg.id, error);
+        finalizeAsError(assistantMsg.id, error, abortController);
       }
     }
   // replyDraft/attachments/contextAnchors 必须在依赖里：函数体直接读它们，
@@ -3164,8 +3295,9 @@ ${JSON.stringify(topBooks, null, 2)}
   }, [scheduleStreamPatch]);
 
   /* ---------- 完成消息 ---------- */
-  const finalizeMessage = useCallback((msgId: string, content: string, usage?: ChatUsage, sources?: Message['sources'], toolDecision?: Message['toolDecision'], qualityGate?: QualityGateInfo | null, userQuestions?: ChatUserQuestion[] | null, protocolGuard?: ProtocolGuardInfo | null, hasToolActivity?: boolean, turnElapsedSecs?: number, citations?: CitationReport | null, backendUnverifiedClaims?: boolean | null, backendToolCalls?: number | null) => {
+  const finalizeMessage = useCallback((msgId: string, content: string, usage?: ChatUsage, sources?: Message['sources'], toolDecision?: Message['toolDecision'], qualityGate?: QualityGateInfo | null, userQuestions?: ChatUserQuestion[] | null, protocolGuard?: ProtocolGuardInfo | null, hasToolActivity?: boolean, turnElapsedSecs?: number, citations?: CitationReport | null, backendUnverifiedClaims?: boolean | null, backendToolCalls?: number | null, controller?: AbortController) => {
     flushAssistantMessageUpdates();
+    pendingTurnMsgIdsRef.current.delete(msgId);
     const start = messageStartTimeRef.current.get(msgId);
     const durationMs = start ? Date.now() - start : undefined;
     if (start) messageStartTimeRef.current.delete(msgId);
@@ -3230,7 +3362,9 @@ ${JSON.stringify(topBooks, null, 2)}
       );
       return { ...s, ...sessionUpdate, isStreaming: otherStillStreaming };
     });
-    abortControllerRef.current = null;
+    if (!controller || abortControllerRef.current === controller) {
+      abortControllerRef.current = null;
+    }
     // T-349：摘要标题不在这里生成 —— 触发时机（首轮成功 / 每 4 条刷新 / 手动改名后不再覆盖）
     // 统一由 useAutoSummaryTitle 判定，避免两条路径各算一次而互相打架。
   }, [saveSessionInState]);
@@ -3244,7 +3378,7 @@ ${JSON.stringify(topBooks, null, 2)}
    * 被计上 token 估算与耗时、被拿去派生会话标题、还会作为 assistant 轮次
    * 重新发给后续每一次请求（模型会以为它自己说过这句话）。
    */
-  const finalizeAsError = useCallback((msgId: string, error: any) => {
+  const finalizeAsError = useCallback((msgId: string, error: any, controller?: AbortController) => {
     // 连接层每 2s 探一次 /api/health：它说离线时，就以"本地后端没起"归因，
     // 而不是把 vite 代理吐回来的空 body 500 说成服务商故障。
     // 先落下最后一帧缓存，防止延迟 RAF 在错误状态落地后再覆盖错误消息。
@@ -3286,7 +3420,9 @@ ${JSON.stringify(topBooks, null, 2)}
       );
       return { ...s, ...sessionUpdate, isStreaming: otherStillStreaming };
     });
-    abortControllerRef.current = null;
+    if (!controller || abortControllerRef.current === controller) {
+      abortControllerRef.current = null;
+    }
 
     // 传输层失败说明"根本没打通"，此时顶栏那颗绿色「已连接」是假信号：
     // 流式通道走的是原生 fetch，不经过 axios 拦截器，offlineMode 永远不会被置位。
@@ -3652,6 +3788,20 @@ ${JSON.stringify(topBooks, null, 2)}
 
   /* ---------- 删除指定会话（同步清理后端归档 + SQLite + localStorage） ---------- */
   const deleteSessionById = useCallback(async (sessionId: string) => {
+    // 删除当前会话前先终止在途回合；turn epoch 同时阻止等待中的请求继续发出。
+    const deletingCurrent = stateRef.current.currentSessionId === sessionId;
+    if (deletingCurrent && (stateRef.current.isStreaming || pendingTurnMsgIdsRef.current.size > 0)) {
+      stopGeneration();
+      turnEpochRef.current += 1;
+      // abort 只代表前端断流；等请求收尾后再删，避免服务端在 DELETE 后又写回一轮。
+      for (let i = 0; i < 100 && pendingTurnMsgIdsRef.current.size > 0; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (pendingTurnMsgIdsRef.current.size > 0) {
+        antdMessage.warning('当前任务还没有完全停止，请稍后再删除会话');
+        return;
+      }
+    }
     // 1. 删除后端归档文件（JSON + MD + index 条目）
     try {
       await chatApi.deleteArchivedSession(sessionId, currentNovelIdRef.current);
@@ -3663,6 +3813,19 @@ ${JSON.stringify(topBooks, null, 2)}
       await client.delete(`/chat/sessions/${sessionId}`);
     } catch (e) {
       console.warn('[GlobalAIAssistant] 后端 SQLite 删除失败（非致命）:', e);
+    }
+    // 2b. 统一线程是 global 范围共享的，只删这个会话里每条消息的完整 msg_key。
+    const sessionMessages = stateRef.current.sessions.find((sess) => sess.id === sessionId)?.messages
+      ?? (stateRef.current.currentSessionId === sessionId ? stateRef.current.messages : []);
+    const threadMsgKeys = sessionMessages
+      .map((m) => `global|::${m.id}`)
+      .filter((key) => key !== 'global|::');
+    if (globalThreadId !== null && threadMsgKeys.length > 0) {
+      try {
+        await chatThreads.deleteMessagesByKeys(globalThreadId, threadMsgKeys);
+      } catch (e) {
+        console.warn('[GlobalAIAssistant] 统一线程消息删除失败（非致命）:', e);
+      }
     }
     // 3. 删除前端 localStorage
     setState((s) => {
@@ -3827,9 +3990,15 @@ ${JSON.stringify(topBooks, null, 2)}
       handleCancelEditMessage();
       return;
     }
+    const targetUser = cur.messages[idx];
     const nextText = editing.draft.trim();
     if (!nextText) {
       antdMessage.warning(AI_MSG_EDIT_EMPTY);
+      return;
+    }
+    if (nextText === String(targetUser?.content ?? '').trim()) {
+      // 没有实际修改：只退出编辑态，不删除后续回答、不重新执行有副作用的工具。
+      handleCancelEditMessage();
       return;
     }
     handleCancelEditMessage();
@@ -3841,7 +4010,6 @@ ${JSON.stringify(topBooks, null, 2)}
     // 只把「这条之前」的历史交出去：改完的正文由 sendMessage 作为新一轮用户消息落位，
     // 这条之后的所有回复（旧上下文的产物）随之整段作废 —— 这就是「移除后续回复 + 重发」
     // P1-3: 归档旧提问与回答版本到 alternatives 池中
-    const targetUser = cur.messages[idx];
     const userPool = targetUser.alternatives || [targetUser.content];
     const newUserPool = userPool.includes(nextText) ? userPool : [...userPool, nextText];
     const newAltIdx = newUserPool.indexOf(nextText);
@@ -3914,6 +4082,10 @@ ${JSON.stringify(topBooks, null, 2)}
       alternativeIndex: regenPool.length, // 新版本将占据的池尾位置
     };
     messageStartTimeRef.current.set(newAssistantMsg.id, Date.now());
+    const chatSessionId = cur.currentSessionId || newChatSessionId(draftSessionRef.current, null, () => uuidv4());
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+    pendingTurnMsgIdsRef.current.add(newAssistantMsg.id);
 
     const newMessages = [...preserved, newAssistantMsg];
     setState((s) => ({
@@ -3934,6 +4106,7 @@ ${JSON.stringify(topBooks, null, 2)}
       .filter((m) => m.role !== 'system' && m.content.trim() !== '')
       .slice(-20);
     await ensureAssistantMethodBlock();
+    if (abortController.signal.aborted) return;
     reportAssistantMethodUsage();  // 发出去了才算"用上过一次"
     const historyForApi: Array<{ role: string; content: string }> = [
       { role: 'system', content: buildAssistantSystemPrompt() },
@@ -3944,9 +4117,6 @@ ${JSON.stringify(topBooks, null, 2)}
         return { role: m.role, content: stripContextPrefix(m.content) };
       }),
     ];
-
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
 
     let accumulatedContent = '';
     let streamToolDecision: ToolDecisionInfo | null = null;
@@ -3975,7 +4145,7 @@ ${JSON.stringify(topBooks, null, 2)}
       const chatOptions = {
         ...(inFormalNovelScope && currentNovel?.id ? { novelId: Number(currentNovel.id) } : {}),
         // P1 会话收编：带上当前会话键，后端把本轮对话写入 SQLite（旁路）
-        ...(state.currentSessionId ? { sessionId: state.currentSessionId } : {}),
+        sessionId: chatSessionId,
         signal: abortController.signal,
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
@@ -4078,7 +4248,7 @@ ${JSON.stringify(topBooks, null, 2)}
       const finalContentRegen = accumulatedContent || (streamAborted ? '⚠️ 生成已取消' : '');
       // Answer Integrity V1：按门禁决策提交，FAIL 阻止原文入库
       const usageWithTtft2 = streamTtftMs != null ? { ...(streamUsage || {} as ChatUsage), ttftMs: streamTtftMs } : streamUsage;
-      finalizeMessage(newAssistantMsg.id, finalContentRegen, usageWithTtft2 || undefined, streamSources.length > 0 ? streamSources : undefined, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, regenHasToolActivity, streamTurnElapsed ?? undefined, regenCitations, regenUnverifiedClaims, regenToolCalls);
+      finalizeMessage(newAssistantMsg.id, finalContentRegen, usageWithTtft2 || undefined, streamSources.length > 0 ? streamSources : undefined, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, regenHasToolActivity, streamTurnElapsed ?? undefined, regenCitations, regenUnverifiedClaims, regenToolCalls, abortController);
       // 新版本落位：把最终内容追加进版本池池尾，保持「池含全部版本」不变式。
       // 失败/取消文案不入池（那不是模型给出的版本，finalizeAsError 路径同理直接跳过）。
       if (finalContentRegen && finalContentRegen !== '⚠️ 生成已取消') {
@@ -4097,7 +4267,7 @@ ${JSON.stringify(topBooks, null, 2)}
         const abortContent = accumulatedContent || '⚠️ 生成已取消';
         finalizeMessage(newAssistantMsg.id, abortContent, undefined, undefined, undefined, null, null, null, regenHasToolActivity);
       } else {
-        finalizeAsError(newAssistantMsg.id, err);
+        finalizeAsError(newAssistantMsg.id, err, abortController);
       }
     }
   }, [state.isStreaming, state.messages, currentNovel, resolveChatModel, aiMode, saveSessionInState, updateAssistantMessage, finalizeMessage]);
@@ -4175,6 +4345,10 @@ ${JSON.stringify(topBooks, null, 2)}
       engineReady: false,
     };
     messageStartTimeRef.current.set(assistantMsg.id, Date.now());
+    const chatSessionId = cur.currentSessionId || newChatSessionId(draftSessionRef.current, null, () => uuidv4());
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+    pendingTurnMsgIdsRef.current.add(assistantMsg.id);
     const newMessages = [...preserved, assistantMsg];
 
     setState((s) => ({
@@ -4195,6 +4369,7 @@ ${JSON.stringify(topBooks, null, 2)}
       .slice(-20);
 
     await ensureAssistantMethodBlock();
+    if (abortController.signal.aborted) return;
     reportAssistantMethodUsage();  // 发出去了才算"用上过一次"
     const historyForApi: Array<{ role: string; content: string }> = [
       { role: 'system', content: buildAssistantSystemPrompt() },
@@ -4205,9 +4380,6 @@ ${JSON.stringify(topBooks, null, 2)}
         return { role: m.role, content: stripContextPrefix(m.content) };
       }),
     ];
-
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
 
     let accumulatedContent = '';
     let accumulatedThinking = '';
@@ -4237,7 +4409,7 @@ ${JSON.stringify(topBooks, null, 2)}
       const chatOptions = {
         ...(inFormalNovelScope && currentNovel?.id ? { novelId: Number(currentNovel.id) } : {}),
         // P1 会话收编：带上当前会话键，后端把本轮对话写入 SQLite（旁路）
-        ...(state.currentSessionId ? { sessionId: state.currentSessionId } : {}),
+        sessionId: chatSessionId,
         signal: abortController.signal,
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
@@ -4303,7 +4475,10 @@ ${JSON.stringify(topBooks, null, 2)}
                 ),
               }));
             },
-            onContextManifest: (manifest: ChatContextManifest) => setLastContextManifest(manifest),
+            onContextManifest: (manifest: ChatContextManifest) => {
+              setLastContextManifest(manifest);
+              setContextManifestOwner({ sessionId: chatSessionId, messageId: assistantMsg.id });
+            },
             onPresented: onPresentedArtifacts,
             // P0-7：内核 todo/goal/schedule 的真实状态投影（三个流式入口共用）
             onTodo: onTodoEvent,
@@ -4408,7 +4583,15 @@ ${JSON.stringify(topBooks, null, 2)}
 
       // Answer Integrity V1：按门禁决策提交，FAIL 阻止原文入库
       const usageWithTtft = streamTtftMs != null ? { ...(streamUsage || {} as ChatUsage), ttftMs: streamTtftMs } : streamUsage;
-      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls);
+      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls, abortController);
+      // 批次 D：页面在后台时用系统通知告知本轮完成（无权限/前台一律静默）
+      if (!streamAborted) {
+        notifyDesktop({
+          title: 'AI 回复已完成',
+          body: summarizeReplyForNotify(accumulatedContent),
+          tag: `lzh-turn-${assistantMsg.id}`,
+        });
+      }
     } catch (error: any) {
       if (error.name === 'AbortError') {
         // 同 sendMessage 的中止收尾：读流式累积值，不读旧闭包（会查不到、置空）
@@ -4416,7 +4599,7 @@ ${JSON.stringify(topBooks, null, 2)}
       } else {
         // 截图里那条「Failed to fetch」就是从这里来的：异常原文被当成回答内容
         // 交给 finalizeMessage，而它一律写 status:'done'，于是失败被存成"AI 答的"。
-        finalizeAsError(assistantMsg.id, error);
+        finalizeAsError(assistantMsg.id, error, abortController);
       }
     }
   }, [state.messages, state.isStreaming, buildContextAwarePrompt, currentNovel, saveSessionInState, updateAssistantMessage, finalizeMessage, state.currentSessionId]);
@@ -4523,6 +4706,9 @@ ${JSON.stringify(topBooks, null, 2)}
           state.groupRounds,
           {
             signal: abortController.signal,
+            // 批次 F：协作模式（auto 由后端按任务结构动态选择；含本地模型会自动回退串行）
+            mode: state.groupMode || 'auto',
+            reviewerModelId: state.groupReviewerModelId || undefined,
             onEvent: (data: GroupSSEStatus) => {
               // 更新进度条
               if (data.event === 'status') {
@@ -4531,6 +4717,9 @@ ${JSON.stringify(topBooks, null, 2)}
                   unloading: 'var(--ds-text-tertiary)', error: 'var(--ds-error)', vram_insufficient: 'var(--ds-error)',
                   quota_insufficient: 'var(--ds-error)', timeout: 'var(--ds-warning)', abort: 'var(--ds-error)',
                   topic_initiation: 'var(--ds-accent)', memory_saving: 'var(--ds-info)',
+                  parallel: 'var(--ds-success)', parallel_fallback: 'var(--ds-warning)',
+                  collaboration_mode: 'var(--ds-success)', aggregator: 'var(--ds-accent)',
+                  aggregator_error: 'var(--ds-error)', aggregator_skipped: 'var(--ds-warning)',
                 };
                 setState((s) => ({
                   ...s,
@@ -4562,6 +4751,7 @@ ${JSON.stringify(topBooks, null, 2)}
                   truncated: data.truncated,
                   duplicate_warning: data.duplicate_warning,
                   is_agent_initiated: data.is_agent_initiated,
+                  is_aggregator: data.is_aggregator,
                 };
                 responses.push(entry);
                 setState((s) => ({
@@ -4639,7 +4829,7 @@ ${JSON.stringify(topBooks, null, 2)}
       });
     }
   // attachments/contextAnchors 同 sendMessage：函数体直接读，缺依赖 = 群聊第一条丢附件
-  }, [state.messages, state.isStreaming, state.attachments, state.contextAnchors, state.selectedGroupModels, state.groupRounds, state.currentSessionId, models, buildContextAwarePrompt, saveSessionInState]);
+  }, [state.messages, state.isStreaming, state.attachments, state.contextAnchors, state.selectedGroupModels, state.groupRounds, state.groupMode, state.groupReviewerModelId, state.currentSessionId, models, buildContextAwarePrompt, saveSessionInState]);
 
   // 群聊中单模型重试
   const handleGroupSingleRetry = useCallback(async (groupMsgId: string, entry: GroupConversationEntry) => {
@@ -5016,12 +5206,20 @@ ${JSON.stringify(topBooks, null, 2)}
     if (!files || files.length === 0) return;
 
     Array.from(files).forEach(file => {
-      // 对话通道以纯文本与模型通信（/api/ai/chat 的 messages.content 是字符串，
-      // Anthropic/Ollama 路由也不做 image_url 转换）。过去收下图片后只是把 base64
-      // dataURL 当正文拼进消息：模型读不到，历史里每轮都拖着几 MB base64。
-      // 多模态通道落地前，诚实拒绝而不是收下没用的附件。
       if (file.type.startsWith('image/')) {
-        antdMessage.warning('目前支持文本及代码文档，可直接粘贴文字发送。');
+        if (file.size > 12 * 1024 * 1024) {
+          antdMessage.warning('单张图片不能超过 12MB');
+          return;
+        }
+        const imageReader = new FileReader();
+        imageReader.onload = (event) => {
+          const content = String(event.target?.result || '');
+          setState((s) => ({ ...s, attachments: [...s.attachments, {
+            id: uuidv4(), name: file.name, size: `${(file.size / 1024).toFixed(1)}KB`,
+            content, mimeType: file.type, isImage: true,
+          }] }));
+        };
+        imageReader.readAsDataURL(file);
         return;
       }
 
@@ -5068,9 +5266,20 @@ ${JSON.stringify(topBooks, null, 2)}
     if (!files || files.length === 0) return;
 
     Array.from(files).forEach(file => {
-      // 与 handleFileSelect 同一口径：图片在纯文本对话通道里到不了模型，诚实拒绝
       if (file.type.startsWith('image/')) {
-        antdMessage.warning('目前支持文本及代码文档，可直接粘贴文字发送。');
+        if (file.size > 12 * 1024 * 1024) {
+          antdMessage.warning('单张图片不能超过 12MB');
+          return;
+        }
+        const imageReader = new FileReader();
+        imageReader.onload = (event) => {
+          const content = String(event.target?.result || '');
+          setState((s) => ({ ...s, attachments: [...s.attachments, {
+            id: uuidv4(), name: file.name, size: `${(file.size / 1024).toFixed(1)}KB`,
+            content, mimeType: file.type, isImage: true,
+          }] }));
+        };
+        imageReader.readAsDataURL(file);
         return;
       }
 
@@ -5417,10 +5626,6 @@ ${JSON.stringify(topBooks, null, 2)}
         } else {
           sendMessage('请根据上下文，帮我续写接下来的内容。保持风格和语调的一致性。');
         }
-        break;
-      }
-      case 'clear': {
-        clearMessages();
         break;
       }
       case 'audit': {
@@ -6812,7 +7017,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".txt,.md,.json,.csv,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.css,.html,.xml,.yaml,.yml,.log"
+                accept=".txt,.md,.json,.csv,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.css,.html,.xml,.yaml,.yml,.log,.png,.jpg,.jpeg,.webp,.gif"
                 style={{ display: 'none' }}
                 onChange={handleFileSelect}
               />
@@ -6995,7 +7200,8 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                   </button>
                 )}
 
-                {(lastFrontendContextItems.length + (lastContextManifest?.items.length || 0)) > 0 && (
+                {contextManifestOwner?.sessionId === state.currentSessionId
+                  && (lastFrontendContextItems.length + (lastContextManifest?.items.length || 0)) > 0 && (
                   <button
                     type="button"
                     data-testid="global-context-manifest-trigger"
@@ -7295,6 +7501,12 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
             {state.messages.map((msg, msgIdx) => {
               // 判断是否是最后一条非 system 消息
               const lastNonSystemMsg = [...state.messages].reverse().find((m) => m.role !== 'system');
+              const manifestForThisMessage = contextManifestOwner?.sessionId === state.currentSessionId
+                && contextManifestOwner.messageId === msg.id;
+              const contextItemsForMessage = manifestForThisMessage ? lastFrontendContextItems : [];
+              const contextManifestForMessage = manifestForThisMessage ? lastContextManifest : null;
+              const contextItemCountForMessage = contextItemsForMessage.length
+                + (contextManifestForMessage?.items.length || 0);
               const isLastNonSystem = lastNonSystemMsg?.id === msg.id;
               const isStreaming = msg.status === 'streaming';
               // 重试按钮：仅最新助手消息，非流式，非全局流式
@@ -7449,6 +7661,19 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                   onSwitchUserAlternative={handleSwitchUserAlternative}
                   onSwitchAlternative={handleSwitchAlternative}
                   onAnswerQuestion={(text) => { void sendMessage(text); }}
+                  contextItemCount={msg.role === 'assistant' && msg.id === lastNonSystemMsg?.id
+                    ? contextItemCountForMessage
+                    : 0}
+                  onOpenContext={msg.role === 'assistant' && msg.id === lastNonSystemMsg?.id && contextItemCountForMessage > 0
+                    ? () => setContextManifestOpen(true)
+                    : undefined}
+                  onOpenSkills={msg.role === 'assistant' && msg.id === lastNonSystemMsg?.id
+                    ? (skillIds) => openSkillPanel(
+                      skillIds.length > 0 ? skillIds : undefined,
+                      skillIds.length === 1 ? skillIds[0] : undefined,
+                      '本轮调用的技能',
+                    )
+                    : undefined}
                   isStreaming={isStreaming}
                   followUpSuggestions={
                     !state.isStreaming &&
@@ -7646,19 +7871,28 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
           models={models}
           selectedGroupModels={state.selectedGroupModels}
           groupRounds={state.groupRounds}
+          groupMode={state.groupMode || 'auto'}
+          groupReviewerModelId={state.groupReviewerModelId || ''}
           accent={accent}
           textSecondary={textSecondary}
           onClose={() => setState((s) => ({ ...s, showGroupSelector: false }))}
           onExitGroupChat={() => {
-            setState((s) => ({ ...s, showGroupSelector: false, isGroupMode: false, selectedGroupModels: [] }));
+            setState((s) => ({ ...s, showGroupSelector: false, isGroupMode: false, selectedGroupModels: [], groupReviewerModelId: '' }));
             antdMessage.info('已退出多模型群聊');
           }}
           onSelectGroupRounds={(r) => setState((s) => ({ ...s, groupRounds: r }))}
+          onSelectGroupMode={(m) => setState((s) => ({ ...s, groupMode: m }))}
+          onSelectReviewerModel={(id) => setState((s) => ({ ...s, groupReviewerModelId: id }))}
           onToggleModel={(m) => {
             const isSelected = state.selectedGroupModels.some((sm) => sm.id === m.id);
             setState((s) => {
               if (isSelected) {
-                return { ...s, selectedGroupModels: s.selectedGroupModels.filter((sm) => sm.id !== m.id) };
+                return {
+                  ...s,
+                  selectedGroupModels: s.selectedGroupModels.filter((sm) => sm.id !== m.id),
+                  // 评审模型被移出群聊 ⇒ 回到默认（第一个模型），避免留一个失效 id
+                  groupReviewerModelId: s.groupReviewerModelId === m.id ? '' : s.groupReviewerModelId,
+                };
               }
               if (s.selectedGroupModels.length >= 5) {
                 antdMessage.warning('最多选择 5 个模型');
@@ -7737,7 +7971,9 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
         width={520}
       >
         {(() => {
-          const items = [...lastFrontendContextItems, ...(lastContextManifest?.items || [])];
+          const items = contextManifestOwner?.sessionId === state.currentSessionId
+            ? [...lastFrontendContextItems, ...(lastContextManifest?.items || [])]
+            : [];
           if (!items.length) {
             return <div style={{ fontSize: 13, color: 'var(--ds-text-tertiary)' }}>本轮还没有上下文清单。</div>;
           }

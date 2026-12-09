@@ -3410,6 +3410,10 @@ async def export_novel_manuscript(novel_id: str, req: NovelManuscriptExportReque
             "message": "success",
             "data": result,
         }
+    except ImportError as e:
+        # 依赖缺失（如 python-docx）时不得把包名透给用户
+        logger.error(f"[ManuscriptExport] 导出依赖缺失: {e}")
+        raise HTTPException(status_code=503, detail="该导出格式暂不可用，请稍后再试")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

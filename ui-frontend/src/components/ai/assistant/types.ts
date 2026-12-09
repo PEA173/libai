@@ -1,5 +1,5 @@
 import type { Message, ChatSession } from '@/components/GlobalAIAssistant.types';
-import type { GroupModelOption, SessionMemory } from '@/api/ai';
+import type { GroupModelOption, GroupCollaborationMode, SessionMemory } from '@/api/ai';
 
 export interface AIAssistantState {
   messages: Message[];
@@ -14,6 +14,10 @@ export interface AIAssistantState {
   selectedGroupModels: GroupModelOption[];
   showGroupSelector: boolean;
   groupRounds: number;
+  /** 批次 F：协作模式。auto=按任务结构自动选择；serial/parallel/hybrid=手动。 */
+  groupMode: GroupCollaborationMode;
+  /** 混合模式评审模型 id（空=默认第一个模型）。 */
+  groupReviewerModelId: string;
   // SSE 实时进度
   groupProgress: {
     visible: boolean;

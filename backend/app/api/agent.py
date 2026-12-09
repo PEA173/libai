@@ -1040,6 +1040,21 @@ def _ensure_agent_tool_registry_ready() -> None:
         logger.warning("[Gateway] 兜底初始化 MCP 工具失败: %s", _mcp_err)
 
 
+@agent_router.post("/agent/schedule/due")
+async def claim_due_schedule(payload: Optional[dict] = None):
+    """前端通知中心轮询到期提醒；领取是原子的，重复轮询不会重复通知。"""
+    body = payload if isinstance(payload, dict) else {}
+    session_id = str(body.get("session_id") or "").strip()
+    if not session_id:
+        return JSONResponse(status_code=400, content={
+            "code": 0, "success": False, "message": "缺少 session_id", "data": {"items": []},
+        })
+    limit = _as_bounded_int(body.get("limit"), default=10, low=1, high=20)
+    from app.core import schedule_tools
+    items = await asyncio.to_thread(schedule_tools.claim_due, session_id, limit, True)
+    return {"code": 0, "message": "success", "data": {"items": items, "count": len(items)}}
+
+
 @agent_router.post("/agent/tools/catalog")
 async def agent_tools_catalog(payload: Optional[dict] = None):
     """工具目录：让模型发现「自己有哪些工具可用」，而不是只看见 11 个外壳。"""

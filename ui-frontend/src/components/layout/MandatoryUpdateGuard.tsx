@@ -159,6 +159,8 @@ export const MandatoryUpdateGuard: React.FC = () => {
   const lastAutoCheckAtRef = useRef(0);
   const metaFetchedRef = useRef(false);
   const manualCheckRef = useRef(false);
+  /** 已下载待安装状态快照：复核「有没有更新的版本」时用它把界面恢复回「更新」按钮 */
+  const downloadedStageRef = useRef<UpdaterStatusPayload | null>(null);
 
   const fetchReleaseMeta = useCallback(async () => {
     if (metaFetchedRef.current) return;
@@ -181,7 +183,10 @@ export const MandatoryUpdateGuard: React.FC = () => {
     if (!shell?.updaterCheck) return;
     if (!manual) {
       const curStage = stageRef.current;
-      if (hasUpdateRef.current || curStage === 'checking' || curStage === 'downloading' || curStage === 'downloaded') {
+      // 2026-12-09：已下载但还没重启时也要继续检查——期间可能又发了新版本，
+      // 只装旧待装包会表现为「一次只前进一个版本」。下载中/检查中仍不重复触发。
+      const canRefreshDownloaded = curStage === 'downloaded';
+      if ((hasUpdateRef.current && !canRefreshDownloaded) || curStage === 'checking' || curStage === 'downloading') {
         return;
       }
       lastAutoCheckAtRef.current = Date.now();
@@ -232,11 +237,18 @@ export const MandatoryUpdateGuard: React.FC = () => {
 
     const unsub = shell.onUpdaterStatus?.((payload) => {
       if (cancelled) return;
+      const prevStage = stageRef.current;
       stageRef.current = payload.stage;
       setStatus(payload);
       if (payload.version) setLatestVersion(payload.version);
       if (payload.releaseNotes) setReleaseNotes(payload.releaseNotes);
       if (payload.releaseDate) setReleaseDate(payload.releaseDate);
+      if (payload.stage === 'downloaded') {
+        downloadedStageRef.current = payload;
+      } else if (payload.stage === 'available' || payload.stage === 'downloading') {
+        // 开始下载新包：旧的待装包快照作废
+        downloadedStageRef.current = null;
+      }
       if (
         payload.stage === 'available' ||
         payload.stage === 'downloading' ||
@@ -247,6 +259,12 @@ export const MandatoryUpdateGuard: React.FC = () => {
         setHasUpdate(true);
         void fetchReleaseMeta();
       } else if (payload.stage === 'up-to-date') {
+        // 待装包还在，只是复核后没有更新的版本：恢复「下载完成」态。
+        // 不恢复的话界面会被降级成「重试更新」，已下载的更新被藏起来。
+        if (hasUpdateRef.current && prevStage === 'downloaded' && downloadedStageRef.current) {
+          stageRef.current = 'downloaded';
+          setStatus(downloadedStageRef.current);
+        }
         if (manualCheckRef.current) {
           manualCheckRef.current = false;
           message.success(`当前已是最新版本 v${payload.version || currentVersionRef.current}`);

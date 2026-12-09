@@ -227,6 +227,19 @@ def _sync_source_list_blocking(
             (platform, board_name, channel),
         )
 
+        # 去重：分页/榜单偶发重复行会让 snapshot 的唯一键冲突，整榜被判失败
+        # （2026-12-09 实测：hongguo/ip_pool、dy_hot 因此每次同步都失败）。
+        # 按 (book_id, category) 去重，配合 INSERT OR REPLACE 兜住跨批重复。
+        seen_rows = set()
+        unique_books = []
+        for b in books:
+            dedup_key = (str(b.get("book_id") or ""), str(b.get("category") or ""))
+            if dedup_key in seen_rows:
+                continue
+            seen_rows.add(dedup_key)
+            unique_books.append(b)
+        books = unique_books
+
         for b in books:
             source_tag = b.get("source") or f"{platform}_html"
             tags_val = b.get("tags")
@@ -238,7 +251,7 @@ def _sync_source_list_blocking(
                 tags_json = "[]"
             cover_url = str(b.get("cover_url") or "")
             cur.execute(
-                """INSERT INTO daily_ranking_snapshots
+                """INSERT OR REPLACE INTO daily_ranking_snapshots
                    (snapshot_date, platform, channel, board_name, category_name, book_id,
                     title, author_name, synopsis, tags, current_rank, fetched_at, source, list_key, param_signature)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')""",

@@ -12,10 +12,17 @@ import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { messageBus } from '../utils/messageBus';
 import { useEditorTabsStore } from '../stores/useEditorTabsStore';
+import { dispatchBrowserNavigate } from './browser/browserEvents';
+import { registerWebviewBridgeNavigate } from './browser/webviewAgentBridge';
 
 function GlobalMessageListener() {
   const { message, notification } = App.useApp();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    registerWebviewBridgeNavigate((path) => navigate(path));
+    return () => registerWebviewBridgeNavigate(null);
+  }, [navigate]);
 
   useEffect(() => {
     const unsubscribe = messageBus.subscribe((event) => {
@@ -46,13 +53,23 @@ function GlobalMessageListener() {
         const detail = customEvent?.detail;
         if (!detail || typeof detail !== 'object') return;
 
-        if (detail.type === 'navigate' && typeof detail.path === 'string' && detail.path.trim().startsWith('/')) {
-          const targetPath = detail.path.trim();
+        const navigatePath = detail.type === 'navigate'
+          ? detail.path
+          : detail.a2ui_type === 'navigate_view' ? detail.view_path : '';
+        if ((detail.type === 'navigate' || detail.a2ui_type === 'navigate_view')
+          && typeof navigatePath === 'string' && navigatePath.trim().startsWith('/')) {
+          const targetPath = navigatePath.trim();
+          const pathSid = targetPath.startsWith('/browser/')
+            ? targetPath.replace('/browser/', '').split('?')[0]
+            : '';
+          const sid = typeof detail.browser_session_id === 'string' && detail.browser_session_id
+            ? detail.browser_session_id
+            : pathSid;
           if (targetPath.startsWith('/browser/')) {
-            const sid = targetPath.replace('/browser/', '').split('?')[0];
             if (sid) {
               useEditorTabsStore.getState().openTab({
-                key: `browser:${sid}`,
+                // BrowserTab / WorkbenchToolbar 的既有 key 就是裸 tabId，不能再加 browser: 前缀。
+                key: sid,
                 kind: 'browser',
                 id: sid,
                 path: targetPath,
@@ -61,6 +78,10 @@ function GlobalMessageListener() {
             }
           }
           navigate(targetPath);
+          // 已挂载的同 ID 标签不会因 query 变化而重新拿 initialUrl；显式发导航事件。
+          if (sid && typeof detail.target_url === 'string' && /^https?:\/\//i.test(detail.target_url)) {
+            dispatchBrowserNavigate(sid, detail.target_url);
+          }
         } else if (detail.type === 'notification' && typeof detail.message === 'string' && detail.message.trim()) {
           const nType = (detail.notificationType || 'info') as 'info' | 'success' | 'warning' | 'error';
           if (typeof message[nType] === 'function') {

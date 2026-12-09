@@ -2,7 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { ProviderAvatar } from '@/components/ProviderAvatar';
-import type { GroupModelOption } from '@/api/ai';
+import type { GroupModelOption, GroupCollaborationMode } from '@/api/ai';
 
 export interface GroupModelSelectorModalProps {
   open: boolean;
@@ -10,11 +10,17 @@ export interface GroupModelSelectorModalProps {
   models: Array<{ id: string; provider?: string; name?: string; model?: string }>;
   selectedGroupModels: GroupModelOption[];
   groupRounds: number;
+  /** 批次 F：协作模式。auto=按任务结构自动选择。 */
+  groupMode?: GroupCollaborationMode;
+  /** 混合模式评审模型 id（空=默认第一个模型）。 */
+  groupReviewerModelId?: string;
   accent: string;
   textSecondary: string;
   onClose: () => void;
   onExitGroupChat?: () => void;
   onSelectGroupRounds: (rounds: number) => void;
+  onSelectGroupMode?: (mode: GroupCollaborationMode) => void;
+  onSelectReviewerModel?: (modelId: string) => void;
   onToggleModel: (model: { id: string; provider?: string; name?: string; model?: string }) => void;
   onConfirmGroupChat: () => void;
 }
@@ -25,14 +31,20 @@ export const GroupModelSelectorModal: React.FC<GroupModelSelectorModalProps> = (
   models,
   selectedGroupModels,
   groupRounds,
+  groupMode = 'auto',
+  groupReviewerModelId = '',
   accent,
   textSecondary,
   onClose,
   onExitGroupChat,
   onSelectGroupRounds,
+  onSelectGroupMode,
+  onSelectReviewerModel,
   onToggleModel,
   onConfirmGroupChat,
 }) => {
+  // 评审模型只在 auto/hybrid 生效；其余模式仍显示（置灰），避免用户误以为没有该设置。
+  const reviewerEnabled = groupMode === 'hybrid' || groupMode === 'auto';
   if (!open) return null;
 
   return createPortal(
@@ -70,7 +82,13 @@ export const GroupModelSelectorModal: React.FC<GroupModelSelectorModalProps> = (
           🔥 多模型群聊
         </div>
         <div style={{ fontSize: 12, color: textSecondary, marginBottom: 16 }}>
-          选择 2-5 个模型参与串行接力讨论，后一个模型能看到前面所有模型的发言
+          {groupMode === 'auto'
+            ? '自动：按任务结构选择——有前后依赖走串行接力，可独立多视角走并行，需要结论/评审走混合（并行征询→评审聚合）'
+            : groupMode === 'parallel'
+              ? '并行：同一轮云端模型同时作答（同轮互不可见，下一轮才互相可见）；含本地模型时自动按顺序执行'
+              : groupMode === 'hybrid'
+                ? '混合：先并行征询各模型，再由评审模型汇总共识、分歧与结论；每轮多 1 次调用'
+                : '串行接力：后一个模型能看到前面所有模型的发言'}
         </div>
 
         {/* 轮次设置 */}
@@ -97,6 +115,75 @@ export const GroupModelSelectorModal: React.FC<GroupModelSelectorModalProps> = (
           <span style={{ fontSize: 11, color: textSecondary, marginLeft: 4 }}>
             ({selectedGroupModels.length * groupRounds} 次调用)
           </span>
+        </div>
+
+        {/* 协作模式（批次 F）：自动 / 并行 / 串行 / 混合 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 13, color: textSecondary }}>协作模式：</span>
+          {([
+            { key: 'auto', label: '自动（推荐）' },
+            { key: 'parallel', label: '并行' },
+            { key: 'serial', label: '串行接力' },
+            { key: 'hybrid', label: '混合评审' },
+          ] as const).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              data-testid={`group-chat-mode-${item.key}`}
+              onClick={() => onSelectGroupMode?.(item.key)}
+              style={{
+                padding: '4px 12px',
+                borderRadius: 6,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+                border: 'none',
+                background: groupMode === item.key ? accent : 'var(--ds-surface-hover)',
+                color: groupMode === item.key ? 'var(--ds-text-inverse)' : textSecondary,
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {/* 评审模型（仅自动/混合生效；其余模式置灰但保持可见） */}
+        <div
+          style={{
+            display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16,
+            opacity: reviewerEnabled ? 1 : 0.55,
+          }}
+        >
+          <span style={{ fontSize: 13, color: textSecondary }}>评审模型：</span>
+          <select
+            data-testid="group-chat-reviewer-select"
+            disabled={!reviewerEnabled}
+            value={
+              selectedGroupModels.some((sm) => sm.id === groupReviewerModelId)
+                ? groupReviewerModelId
+                : ''
+            }
+            onChange={(e) => onSelectReviewerModel?.(e.target.value)}
+            style={{
+              flex: 1,
+              padding: '6px 10px',
+              borderRadius: 6,
+              fontSize: 12,
+              color: 'var(--ds-text-primary)',
+              background: 'var(--ds-surface-hover)',
+              border: '1px solid var(--ds-border)',
+            }}
+          >
+            <option value="">默认（第一个模型）</option>
+            {selectedGroupModels.map((sm) => (
+              <option key={sm.id} value={sm.id}>
+                {sm.name || sm.modelId || sm.id}
+              </option>
+            ))}
+          </select>
+          {!reviewerEnabled && (
+            <span style={{ fontSize: 11, color: textSecondary }}>仅自动 / 混合模式使用</span>
+          )}
         </div>
 
         {/* 模型列表 */}

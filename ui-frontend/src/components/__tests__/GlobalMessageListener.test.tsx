@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BrowserRouter } from 'react-router-dom';
 import { App as AntdApp } from 'antd';
 import GlobalMessageListener from '../GlobalMessageListener';
+import { BROWSER_NAVIGATE_EVENT, type BrowserNavigateDetail } from '../browser/browserEvents';
 
 // Mock useNavigate
 const mockNavigate = vi.fn();
@@ -72,6 +73,37 @@ describe('GlobalMessageListener A2UI 随动与自然语言驱动路由', () => {
     });
 
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('AI 浏览器导航携带真实 URL 时，向同 ID 标签发送可见导航事件', () => {
+    render(
+      <BrowserRouter>
+        <AntdApp>
+          <GlobalMessageListener />
+        </AntdApp>
+      </BrowserRouter>
+    );
+    const onNavigate = vi.fn();
+    window.addEventListener(BROWSER_NAVIGATE_EVENT, onNavigate);
+    try {
+      act(() => {
+        window.dispatchEvent(new CustomEvent('agent-a2ui', {
+          detail: {
+            a2ui_type: 'navigate_view',
+            view_path: '/browser/ai_tab_1?url=https%3A%2F%2Fexample.com%2F',
+            target_url: 'https://example.com/',
+          },
+        }));
+      });
+      expect(mockNavigate).toHaveBeenCalledWith('/browser/ai_tab_1?url=https%3A%2F%2Fexample.com%2F');
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      expect((onNavigate.mock.calls[0][0] as CustomEvent<BrowserNavigateDetail>).detail).toEqual({
+        sessionId: 'ai_tab_1',
+        url: 'https://example.com/',
+      });
+    } finally {
+      window.removeEventListener(BROWSER_NAVIGATE_EVENT, onNavigate);
+    }
   });
 
   it('组件卸载后，事件监听器被妥善清理，不再响应后续导航事件', () => {

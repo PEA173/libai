@@ -306,8 +306,9 @@ async def test_no_tier_call_behaves_exactly_like_before(policy_store):
 # 注册点用「名字列表 / 循环」注册、源码字面正则看不见的键（T-013f 披露，逐个可核）：
 #   · reach_*（15 个）+ system_install → app/services/agent_reach_bridge.py 的 REACH_TOOLS
 #     列表（"name": "..."），由 main.py startup 循环注册；
-#   · skill_list / skill_load / skill_lookup / skill_save / skill_update / skill.update
-#     → app/core/skill_curator.py 的 for name in ("skill_list", "skill.list") 循环注册。
+#   · skill_list / skill_load / skill_lookup / skill_save / skill_update / skill.update /
+#     skill_install_github / skill.install_github
+#     → app/core/skill_curator.py 的 for name in (...) 循环注册。
 # 本表只豁免「源码正则看不见」，不豁免「必须真实注册」：
 # test_循环注册豁免表只包含真实注册工具 会逐个回注册表核对。
 LOOP_REGISTERED_KEYS = frozenset({
@@ -317,6 +318,7 @@ LOOP_REGISTERED_KEYS = frozenset({
     "reach_web_read", "reach_xueqiu_stock", "reach_youtube_transcript",
     "system_install",
     "skill_list", "skill_load", "skill_lookup", "skill_save", "skill_update", "skill.update",
+    "skill_install_github", "skill.install_github",
 })
 
 

@@ -1573,6 +1573,32 @@ ipcMain.handle('lizui:updater-install', async () => {
   if (!app.isPackaged) return { ok: false, reason: 'dev' };
   try {
     const updater = await getAutoUpdater();
+    // 2026-12-09：装之前复核「待装包是不是最新」。
+    // 待装包可能是较早下载的，期间又发了新版本；直接装旧包会让用户感觉
+    // 「不会一次更到最新，而是一个版本一个版本往前挪」。
+    if (_downloadedUpdateVersion) {
+      try {
+        const feedUrl = await resolveFastestUpdateFeed();
+        const probe = await probeUpdateFeed(feedUrl);
+        if (probe && compareSemver(probe.version, _downloadedUpdateVersion) > 0) {
+          log(
+            `安装前发现更新的版本 v${probe.version}（待装包 v${_downloadedUpdateVersion}），先重新下载`,
+          );
+          emitUpdaterStatus({ stage: 'available', version: probe.version });
+          updater.setFeedURL({ provider: 'generic', url: feedUrl });
+          void updater.checkForUpdates().catch((err) => {
+            log('复核后触发下载失败:', err?.message ?? String(err));
+          });
+          return {
+            ok: false,
+            error: `发现更新的版本 v${probe.version}，正在后台下载，请稍候再点更新`,
+          };
+        }
+      } catch (probeErr) {
+        // 复核失败不阻断安装：装待装包仍比不更新好
+        log('安装前复核最新版本失败（继续安装待装包）:', probeErr?.message ?? String(probeErr));
+      }
+    }
     // 方案 A 极速静默更新：先终止内置后端释放文件锁，写入下次启动校验标记，
     // 再以完全静默模式（isSilent=true, isForceRunAfter=true）触发 NSIS，
     // 消除第二个安装进度窗；配合 installer.nsh 同盘原子切换 resources 极速重启新版。

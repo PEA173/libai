@@ -23,7 +23,7 @@ import { App, message } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 
 /** 发出的对话请求（每个元素是一次 aiChatStream 的 messages 内容数组） */
-const h = vi.hoisted(() => ({ sends: [] as string[][] }));
+const h = vi.hoisted(() => ({ sends: [] as string[][], rawMessages: [] as any[][] }));
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -43,8 +43,9 @@ vi.mock('@/api/ai', async (importOriginal) => {
   const actual: any = await importOriginal();
   return {
     ...actual,
-    aiChatStream: vi.fn((messages: Array<{ role: string; content: string }>, _options: unknown, cb: any) => {
-      h.sends.push(messages.map((m) => String(m?.content ?? '')));
+    aiChatStream: vi.fn((messages: Array<{ role: string; content: string | unknown[] }>, _options: unknown, cb: any) => {
+      h.rawMessages.push(messages as any[]);
+      h.sends.push(messages.map((m) => typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? '')));
       cb.onChunk?.('收到。');
       cb.onDone?.(null, { toolDecision: { mode: 'PROJECT_SEARCH' } });
       return new AbortController();
@@ -130,6 +131,7 @@ beforeEach(() => {
   localStorage.clear();
   document.body.innerHTML = '';
   h.sends = [];
+  h.rawMessages = [];
   useSettingsStore.setState({
     models: [MODEL] as never,
     currentModelId: MODEL.id,
@@ -269,6 +271,43 @@ describe('d 手动加附件 + 输入文本：两者共存，发送时都带上',
     const lastUser = h.sends[h.sends.length - 1].slice(-1)[0];
     expect(lastUser).toContain('附件正文：这是一份资料。');
     expect(lastUser).toContain('按附件里的资料整理提纲');
+  });
+});
+
+/* ==================== d2. 图片：data URL 只随本轮请求发送，不写入会话历史 ==================== */
+
+describe('d2 聊天图片：走多模态请求体，历史只保留文件名占位', () => {
+  it('选择图片后请求含 image_url；用户气泡/本地历史不含 base64', async () => {
+    mountPanel();
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const image = new File([pngBytes], 'shot.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [image] } });
+
+    await waitFor(() => expect(attachGrid()).not.toBeNull());
+    expect(attachGrid()!.textContent).toContain('shot.png');
+
+    fireEvent.change(inputEl()!, { target: { value: '请说明图里的内容' } });
+    await waitFor(() => expect(inputEl()!.value).toBe('请说明图里的内容'));
+    fireEvent.keyDown(inputEl()!, { key: 'Enter' });
+
+    await waitFor(() => expect(h.rawMessages.length).toBeGreaterThan(0));
+    const sent = h.rawMessages[h.rawMessages.length - 1];
+    const lastUser = [...sent].reverse().find((m) => m.role === 'user');
+    expect(Array.isArray(lastUser.content)).toBe(true);
+    const textBlock = lastUser.content.find((b: any) => b.type === 'text');
+    const imageBlock = lastUser.content.find((b: any) => b.type === 'image_url');
+    expect(textBlock.text).toContain('请说明图里的内容');
+    expect(imageBlock.image_url.url).toMatch(/^data:image\/png;base64,/);
+
+    await waitFor(() => {
+      const persisted = Object.keys(localStorage)
+        .map((key) => localStorage.getItem(key) || '')
+        .join('\n');
+      expect(persisted).toContain('[图片：shot.png]');
+      expect(persisted).not.toContain('data:image/png;base64,');
+    });
   });
 });
 

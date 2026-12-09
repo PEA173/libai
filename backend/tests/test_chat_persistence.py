@@ -129,3 +129,52 @@ async def test_persist_turn_swallows_db_errors(monkeypatch):
 
     ok = await chat_archive_service.persist_chat_turn("uuid-1", "问", "答")
     assert ok is False
+
+
+@pytest.mark.asyncio
+async def test_delete_session_by_uuid_key_removes_internal_messages(monkeypatch, chat_db):
+    _patch_standalone(monkeypatch, chat_db)
+    from app.api import chat as chat_api
+
+    async def fake_standalone():
+        return await aiosqlite.connect(chat_db)
+
+    # chat.py 在导入时持有自己的 get_standalone_db 引用，必须 patch 使用点。
+    monkeypatch.setattr(chat_api, "get_standalone_db", fake_standalone)
+    assert await chat_archive_service.persist_chat_turn("uuid-delete-me", "问", "答") is True
+
+    result = await chat_api.delete_session("uuid-delete-me")
+    assert result["data"]["deleted"] is True
+    internal_id = result["data"]["internal_id"]
+
+    db = await aiosqlite.connect(chat_db)
+    cur = await db.execute("SELECT COUNT(*) FROM chat_sessions WHERE id=?", (internal_id,))
+    assert (await cur.fetchone())[0] == 0
+    cur = await db.execute("SELECT COUNT(*) FROM chat_messages WHERE session_id=?", (internal_id,))
+    assert (await cur.fetchone())[0] == 0
+    await db.close()
+
+    # 再删一次保持幂等，但不能谎报 deleted=true。
+    again = await chat_api.delete_session("uuid-delete-me")
+    assert again["data"]["deleted"] is False
+
+
+@pytest.mark.asyncio
+async def test_delete_session_supports_legacy_numeric_internal_id(monkeypatch, chat_db):
+    _patch_standalone(monkeypatch, chat_db)
+    from app.api import chat as chat_api
+
+    async def fake_standalone():
+        return await aiosqlite.connect(chat_db)
+
+    monkeypatch.setattr(chat_api, "get_standalone_db", fake_standalone)
+    assert await chat_archive_service.persist_chat_turn("uuid-numeric", "问", "答") is True
+
+    db = await aiosqlite.connect(chat_db)
+    cur = await db.execute("SELECT id FROM chat_sessions WHERE session_key='uuid-numeric'")
+    internal_id = (await cur.fetchone())[0]
+    await db.close()
+
+    result = await chat_api.delete_session(str(internal_id))
+    assert result["data"]["deleted"] is True
+    assert result["data"]["internal_id"] == internal_id

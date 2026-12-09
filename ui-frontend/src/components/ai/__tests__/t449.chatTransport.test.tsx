@@ -247,6 +247,108 @@ describe('卡顿判定与自动回退（验收 d / e / g）', () => {
     expect(acc).toBe('A');
   });
 
+  it('工具调用后断流不重放 WS：不再次提交请求，明确提示先核对副作用', async () => {
+    const fetchStub = hangingSseFetch([
+      { type: 'tool_call', tool: 'lzh_save_chapter_content', status: 'running' },
+      { type: 'tool_result', tool: 'lzh_save_chapter_content', status: 'success' },
+    ]);
+    vi.stubGlobal('fetch', fetchStub);
+    const wsFactory = vi.fn(() => new FakeSocket('ws://test/api/ai/chat/ws', [
+      { type: 'done' },
+    ]) as unknown as WebSocket);
+    __setWebSocketFactoryForTest(wsFactory);
+    const switches: unknown[] = [];
+
+    const t = openChatStreamTransport({
+      payload: { messages: [] },
+      sseEndpoint: '/api/ai/chat/stream',
+      authHeaders: {},
+      wsUrl: 'ws://test/api/ai/chat/ws',
+      firstEventTimeoutMs: 2000,
+      eventGapTimeoutMs: 40,
+      onSwitch: (info) => switches.push(info),
+    });
+
+    const { raw } = await collect(t.stream);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    expect(wsFactory).not.toHaveBeenCalled();
+    expect(switches).toHaveLength(0);
+    expect(raw).toContain('"reason_kind":"turn_connection_lost_after_tool"');
+    expect(raw).toContain('请先核对执行结果，再决定是否重试');
+  });
+
+  it('带 turn_id 的回合在工具活动后仍切 WS 附着原回合（不重跑、不阻断）', async () => {
+    const fetchStub = hangingSseFetch([
+      { type: 'tool_call', tool: 'lzh_save_chapter_content', status: 'running' },
+      { type: 'tool_result', tool: 'lzh_save_chapter_content', status: 'success' },
+    ]);
+    vi.stubGlobal('fetch', fetchStub);
+    const wsFactory = vi.fn(() => new FakeSocket('ws://test/api/ai/chat/ws', [
+      { type: 'content', content: '续传结果' },
+      { type: 'done' },
+    ]) as unknown as WebSocket);
+    __setWebSocketFactoryForTest(wsFactory);
+    const switches: unknown[] = [];
+
+    const t = openChatStreamTransport({
+      payload: { messages: [], session_id: 's-1', turn_id: 'turn-1' },
+      sseEndpoint: '/api/ai/chat/stream',
+      authHeaders: {},
+      wsUrl: 'ws://test/api/ai/chat/ws',
+      firstEventTimeoutMs: 2000,
+      eventGapTimeoutMs: 40,
+      onSwitch: (info) => switches.push(info),
+    });
+
+    const { raw, acc } = await collect(t.stream);
+    expect(wsFactory).toHaveBeenCalledTimes(1);
+    expect(switches).toHaveLength(1);
+    expect(acc).toBe('续传结果');
+    expect(raw).not.toContain('turn_connection_lost_after_tool');
+    // 重放请求体与原请求一致：同一个 turn_id 才能附着原回合
+    const socket = wsFactory.mock.results[0].value as unknown as FakeSocket;
+    expect(JSON.parse(socket.sent[0]).turn_id).toBe('turn-1');
+  });
+
+  it('显式停止（abort）向服务端发回合取消；旧请求体（无 turn_id）不发', async () => {
+    const cancelCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchStub = vi.fn((url: string, init?: { body?: string; signal?: AbortSignal }) => {
+      if (String(url).includes('/chat/turn/cancel')) {
+        cancelCalls.push({ url: String(url), body: JSON.parse(init?.body || '{}') });
+        return Promise.resolve({ ok: true, status: 200, statusText: 'OK' } as unknown as Response);
+      }
+      return hangingSseFetch([])(url, init as { signal?: AbortSignal });
+    });
+    vi.stubGlobal('fetch', fetchStub);
+    __setWebSocketFactoryForTest(null);
+
+    const t = openChatStreamTransport({
+      payload: { messages: [], session_id: 's-2', turn_id: 'turn-2' },
+      sseEndpoint: '/api/ai/chat/stream',
+      authHeaders: { 'Content-Type': 'application/json' },
+      wsUrl: 'ws://test/api/ai/chat/ws',
+      firstEventTimeoutMs: 2000,
+    });
+    await new Promise((r) => setTimeout(r, 10)); // 等 SSE 建连
+    t.abort();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cancelCalls).toHaveLength(1);
+    expect(cancelCalls[0].url).toBe('/api/ai/chat/turn/cancel');
+    expect(cancelCalls[0].body).toEqual({ session_id: 's-2', turn_id: 'turn-2' });
+
+    const legacy = openChatStreamTransport({
+      payload: { messages: [] },
+      sseEndpoint: '/api/ai/chat/stream',
+      authHeaders: {},
+      wsUrl: 'ws://test/api/ai/chat/ws',
+      firstEventTimeoutMs: 2000,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    legacy.abort();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cancelCalls).toHaveLength(1); // 没有 turn_id ⇒ 不打取消接口
+  });
+
   it('切换前后文本是追加不是替换（逐次快照做前缀断言）', async () => {
     const fetchStub = hangingSseFetch([{ type: 'content', content: '开头' }]);
     vi.stubGlobal('fetch', fetchStub);
@@ -343,8 +445,8 @@ describe('设置项三态', () => {
     expect(window.localStorage.getItem('ai_panel_chat_transport')).toBe('ws');
   });
 
-  it('判定阈值：首事件 3s / 首个业务帧 25s / 业务帧间隔 20s', () => {
-    expect(FIRST_EVENT_TIMEOUT_MS).toBe(3000);
+  it('判定阈值：首字节 15s / 首个业务帧 25s / 业务帧间隔 20s', () => {
+    expect(FIRST_EVENT_TIMEOUT_MS).toBe(15000);
     expect(FIRST_BUSINESS_TIMEOUT_MS).toBe(25000);
     expect(EVENT_GAP_TIMEOUT_MS).toBe(20000);
   });

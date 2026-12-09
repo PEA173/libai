@@ -24,6 +24,8 @@ import BookAnalysisSourceProcessor from '@/views/incubation/BookAnalysisSourcePr
 import InspirationSourceProcessor from '@/views/incubation/InspirationSourceProcessor';
 import AIIdeationSourceProcessor from '@/views/incubation/AIIdeationSourceProcessor';
 import AutoIncubationPanel from '@/components/incubation/AutoIncubationPanel';
+import { readInsightSource } from '@/utils/insightSource';
+import InsightReportSourcePanel from './InsightReportSourcePanel';
 
 const { Text, Paragraph } = Typography;
 
@@ -312,6 +314,9 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
   /** 「来源提炼与自动孵化」折叠区是否展开（交接卡「去生成」会自动展开并定位） */
   const [advOpen, setAdvOpen] = useState(false);
+  // 解读来源项目：创作来源就是那份报告 —— 不再默认渲染百书熔炉 / 灵感工作台，
+  // 换成「报告来源」面板（可查看完整报告；百书熔炉折叠为「改用」入口）。
+  const insightSourced = readInsightSource(project).sourced;
   /**
    * 各来源工作台的展开状态：默认只展开第一个未完成的来源。
    * 三个工作台全铺开会让来源页信息过载（每个都带自己的控件与列表），
@@ -487,7 +492,12 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
                   </span>
                 }
               >
-                {open && (Processor ? (
+                {open && (insightSourced && sourceKey === 'inspiration_ideation' ? (
+                  <InsightReportSourcePanel
+                    project={project}
+                    onComplete={() => handleSourceComplete(sourceKey)}
+                  />
+                ) : Processor ? (
                   <Processor
                     sourceKey={sourceKey}
                     onComplete={() => handleSourceComplete(sourceKey)}

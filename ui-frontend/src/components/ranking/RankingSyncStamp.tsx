@@ -90,6 +90,7 @@ export default function RankingSyncStamp() {
   const consecutiveSyncFailures = useRankingStore((s) => s.consecutiveSyncFailures);
   const consecutiveFetchFailures = useRankingStore((s) => s.consecutiveFetchFailures);
   const isBackgroundRefreshing = useRankingStore((s) => s.isBackgroundRefreshing);
+  const lastError = useRankingStore((s) => s.lastError);
   const selectedPlatform = useRankingStore((s) => s.selectedPlatform);
   const selectedChannel = useRankingStore((s) => s.selectedChannel);
   const fetchRankingData = useRankingStore((s) => s.fetchRankingData);
@@ -110,6 +111,11 @@ export default function RankingSyncStamp() {
   const syncAgeLabel = syncAgeDisplay(syncStatusPhase, syncAgeInfo);
   // 读不到的时候，"连续失败 N 次"是上一轮的旧账，和"暂时读不到"摆一起会自相矛盾
   const showSyncFailureCount = consecutiveSyncFailures > 0 && syncStatusPhase !== 'error';
+  /**
+   * 「需要登录」不是「更新失败」：红果短剧这类需要创作者账号的榜单，
+   * 未连接时拉不到数据是预期状态。此时给中性提示 + 去连接入口，不挂红字失败。
+   */
+  const authHintRequired = /登录|创作者|Cookie/i.test(String(lastError || ''));
 
   return (
     <Space direction="vertical" size={6} style={{ width: '100%', marginTop: 8 }}>
@@ -137,7 +143,22 @@ export default function RankingSyncStamp() {
       )}
 
       {dataTier !== 'expired' && consecutiveFetchFailures > 0 && (
-        consecutiveFetchFailures >= 3 ? (
+        authHintRequired ? (
+          <Space size={8} wrap>
+            <Tag color="blue">需要连接账号</Tag>
+            <Text type="secondary">
+              连接红果短剧创作者账号后会自动同步；当前显示的是{dataAge ? ` ${dataAge} ` : '上次'}取到的数据
+            </Text>
+            <Button
+              size="small"
+              type="link"
+              onClick={() => window.dispatchEvent(new CustomEvent('ranking:open-hongguo-auth'))}
+            >
+              去连接
+            </Button>
+            <Button size="small" type="link" onClick={retry}>重试</Button>
+          </Space>
+        ) : consecutiveFetchFailures >= 3 ? (
           <Alert
             type="warning"
             showIcon

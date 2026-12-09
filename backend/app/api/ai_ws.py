@@ -16,7 +16,8 @@
     连上 → 发一帧 JSON 请求体（messages / sessionId / web_search / 模型参数…）
     ← 逐帧 {"type": "thinking"|"content"|"status"|..., ...}
     ← 空闲时每 15s 一帧 {"type": "ping"}（保活，不参与业务）
-    发 {"type": "cancel"} 或直接 close ⇒ 本轮取消
+    发 {"type": "cancel"} ⇒ 显式取消本轮（on_cancel 回调真正终止服务端回合）
+    直接 close ⇒ 仅断开订阅；带 turn_id 的可恢复回合会在服务端继续跑完并归档
 """
 
 import asyncio
@@ -65,11 +66,20 @@ async def _safe_close(websocket) -> None:
         logger.debug("[AI WS] 关闭连接时已断开: %s", _err)
 
 
-async def serve_chat_websocket(websocket, producer_factory, *, heartbeat_s: float = WS_PING_INTERVAL_S) -> None:
+async def serve_chat_websocket(
+    websocket,
+    producer_factory,
+    *,
+    heartbeat_s: float = WS_PING_INTERVAL_S,
+    on_cancel=None,
+) -> None:
     """一条 WS 连接 = 一轮对话。
 
     producer_factory(request) 返回异步帧迭代器（(event_name, payload) 序列），
     与 SSE 端点是同一个生产者 —— 取消/清理路径也走同一处 finally。
+
+    on_cancel(request)：显式取消回调（批次 D 的可恢复回合）。
+    只有客户端发 {"type":"cancel"} 才调用；普通断连只注销订阅，不终止服务端回合。
     """
     from starlette.websockets import WebSocketDisconnect
 
@@ -151,8 +161,13 @@ async def serve_chat_websocket(websocket, producer_factory, *, heartbeat_s: floa
         await asyncio.gather(_pump_task, _watch_task, _hb_task, return_exceptions=True)
         _cancelled = _reason != "finished"
         if _cancelled:
-            # 取消本轮：关掉生产者 ⇒ 内部 finally / 日志 / 记忆旁路照常收尾。
-            # 这与 SSE 客户端断连（StreamingResponse 被取消、生成器被 close）是同一条路径。
+            # 显式 cancel：先真正终止服务端回合（可恢复回合的生产者不在本连接里）。
+            if _reason == "cancel" and on_cancel is not None:
+                try:
+                    on_cancel(request)
+                except Exception as _cancel_err:
+                    logger.warning("[AI WS] on_cancel 回调失败: %s", _cancel_err)
+            # 关掉生产者：可恢复回合这里是「注销订阅」，普通回合与旧行为一致（取消本轮）。
             _aclose = getattr(producer, "aclose", None)
             if _aclose is not None:
                 try:

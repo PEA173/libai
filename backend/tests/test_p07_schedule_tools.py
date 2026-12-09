@@ -167,6 +167,22 @@ def test_到期领取一次性标记delivered_重复推进下一次(store):
     assert schedule_tools.claim_due("chat-b") == [], "别的会话领不到"
 
 
+def test_通知轮询可领取全部会话且不重复(store):
+    a = schedule_tools.create_task(prompt="A 的提醒", scheduled_at=_iso_after(60), session_id="chat-a")
+    b = schedule_tools.create_task(prompt="B 的提醒", scheduled_at=_iso_after(60), session_id="chat-b")
+    assert a["success"] and b["success"]
+    saved = json.loads(store.read_text(encoding="utf-8"))
+    for task in saved["tasks"]:
+        task["scheduledAt"] = _iso_after(-1)
+    store.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+
+    claimed = schedule_tools.claim_due("chat-a", include_all_sessions=True)
+    assert {item["id"] for item in claimed} == {a["item"]["id"], b["item"]["id"]}
+    by_id = {item["id"]: item for item in claimed}
+    assert by_id[b["item"]["id"]]["session_id"] == "chat-b"
+    assert schedule_tools.claim_due("chat-a", include_all_sessions=True) == []
+
+
 def test_tracker_识别网关内层schedule调用():
     tracker = DshStateTracker()
     pending = tracker.feed(_call("lzh_schedule_create", "c1", {

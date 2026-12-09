@@ -156,4 +156,80 @@ describe('多模型群聊就绪检查与选择器回归', () => {
     fireEvent.click(screen.getByTestId('group-chat-exit-btn'));
     expect(onExitGroupChat).toHaveBeenCalledTimes(1);
   });
+
+  it('GroupModelSelectorModal 提供自动/并行/串行/混合四种协作模式与评审模型选择（批次 F）', () => {
+    const onSelectGroupMode = vi.fn();
+    const onSelectReviewerModel = vi.fn();
+
+    render(
+      <GroupModelSelectorModal
+        open={true}
+        isGroupMode={true}
+        models={[
+          { id: 'm-google', provider: 'google', name: 'Gemini', model: 'gemini' },
+          { id: 'm-multi-key', provider: 'deepseek', name: 'DeepSeek', model: 'deepseek-chat' },
+        ]}
+        selectedGroupModels={[
+          { id: 'm-google', provider: 'google', name: 'Gemini', modelId: 'gemini' },
+          { id: 'm-multi-key', provider: 'deepseek', name: 'DeepSeek', modelId: 'deepseek-chat' },
+        ]}
+        groupRounds={2}
+        groupMode="hybrid"
+        groupReviewerModelId="m-multi-key"
+        accent="var(--ds-accent)"
+        textSecondary="var(--ds-text-secondary)"
+        onClose={vi.fn()}
+        onSelectGroupRounds={vi.fn()}
+        onSelectGroupMode={onSelectGroupMode}
+        onSelectReviewerModel={onSelectReviewerModel}
+        onToggleModel={vi.fn()}
+        onConfirmGroupChat={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('group-chat-mode-serial'));
+    expect(onSelectGroupMode).toHaveBeenCalledWith('serial');
+    fireEvent.click(screen.getByTestId('group-chat-mode-auto'));
+    expect(onSelectGroupMode).toHaveBeenCalledWith('auto');
+
+    const reviewer = screen.getByTestId('group-chat-reviewer-select') as HTMLSelectElement;
+    expect(reviewer.value).toBe('m-multi-key');
+    expect(Array.from(reviewer.options).map((o) => o.value)).toEqual(['', 'm-google', 'm-multi-key']);
+    fireEvent.change(reviewer, { target: { value: 'm-google' } });
+    expect(onSelectReviewerModel).toHaveBeenCalledWith('m-google');
+    fireEvent.change(reviewer, { target: { value: '' } });
+    expect(onSelectReviewerModel).toHaveBeenCalledWith('');
+  });
+
+  it('评审模型在串行/并行模式下仍可见但置灰（避免误以为没有该设置）', () => {
+    render(
+      <GroupModelSelectorModal
+        open={true}
+        isGroupMode={true}
+        models={[
+          { id: 'm-google', provider: 'google', name: 'Gemini', model: 'gemini' },
+          { id: 'm-multi-key', provider: 'deepseek', name: 'DeepSeek', model: 'deepseek-chat' },
+        ]}
+        selectedGroupModels={[
+          { id: 'm-google', provider: 'google', name: 'Gemini', modelId: 'gemini' },
+          { id: 'm-multi-key', provider: 'deepseek', name: 'DeepSeek', modelId: 'deepseek-chat' },
+        ]}
+        groupRounds={2}
+        groupMode="serial"
+        accent="var(--ds-accent)"
+        textSecondary="var(--ds-text-secondary)"
+        onClose={vi.fn()}
+        onSelectGroupRounds={vi.fn()}
+        onSelectGroupMode={vi.fn()}
+        onSelectReviewerModel={vi.fn()}
+        onToggleModel={vi.fn()}
+        onConfirmGroupChat={vi.fn()}
+      />,
+    );
+
+    const reviewer = screen.getByTestId('group-chat-reviewer-select') as HTMLSelectElement;
+    expect(reviewer).toBeTruthy();
+    expect(reviewer.disabled).toBe(true);
+    expect(screen.queryByText('仅自动 / 混合模式使用')).not.toBeNull();
+  });
 });

@@ -711,13 +711,14 @@ const BROWSER_FACE = [
     name: 'lzh_browser_screenshot',
     domainTool: 'browser.screenshot',
     channel: 'browser',
-    description: '给内置浏览器当前页面截一张图（只读，经权限门禁）：返回图片的绝对路径、字节数和当前网址/标题。'
-      + '默认截用户眼前这一屏；full_page=true 截整页（长页面可能超过上限而被拒）。',
+    description: '给内置浏览器当前页面截图（只读）：返回图片路径；有视觉模型时还返回 '
+      + 'visual_summary（可见区域、按钮、弹窗和操作阻碍），用于截图后的纠错与点击决策。',
     parameters: {
       type: 'object',
       properties: {
         session_id: { type: 'string', description: '可选：标签页标识；留空截当前标签页' },
         full_page: { type: 'boolean', description: '可选：是否整页截图（默认 false=当前视口）' },
+        analyze: { type: 'boolean', description: '可选：是否进行视觉解读（默认 true）' },
       },
       required: [],
     },
@@ -725,6 +726,7 @@ const BROWSER_FACE = [
       const out = {}
       if (a.session_id) out.tab_id = a.session_id
       if (a.full_page !== undefined) out.full_page = a.full_page
+      if (a.analyze !== undefined) out.analyze = a.analyze
       return out
     },
   },

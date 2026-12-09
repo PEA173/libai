@@ -1,5 +1,6 @@
 """Series Bible export endpoint."""
 
+import logging
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
@@ -7,6 +8,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/novels", tags=["series-bible"])
+
+logger = logging.getLogger(__name__)
 
 
 class SeriesBibleRequest(BaseModel):
@@ -51,43 +54,48 @@ async def export_series_bible(novel_id: str, req: SeriesBibleRequest | None = No
         ce = body.chapter_end or data.chapter_range[1]
         range_suffix = f"_Ch{cs}-{ce}"
 
-    if body.format == "docx":
-        from app.reader_v2.services.docx_renderer import render_docx
+    try:
+        if body.format == "docx":
+            from app.reader_v2.services.docx_renderer import render_docx
 
-        buf = render_docx(data, template=template, export_all=body.export_all)
-        filename = f"{data.novel_title}_{tpl_name}{range_suffix}.docx"
-        content = buf.read()
-        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    elif body.format == "xlsx":
-        from app.reader_v2.services.xlsx_renderer import render_xlsx
+            buf = render_docx(data, template=template, export_all=body.export_all)
+            filename = f"{data.novel_title}_{tpl_name}{range_suffix}.docx"
+            content = buf.read()
+            media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif body.format == "xlsx":
+            from app.reader_v2.services.xlsx_renderer import render_xlsx
 
-        buf = render_xlsx(data, template=template, export_all=body.export_all)
-        filename = f"{data.novel_title}_{tpl_name}{range_suffix}.xlsx"
-        content = buf.read()
-        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    elif body.format == "pdf":
-        from app.reader_v2.services.pdf_renderer import render_pdf
+            buf = render_xlsx(data, template=template, export_all=body.export_all)
+            filename = f"{data.novel_title}_{tpl_name}{range_suffix}.xlsx"
+            content = buf.read()
+            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        elif body.format == "pdf":
+            from app.reader_v2.services.pdf_renderer import render_pdf
 
-        buf = render_pdf(data, template=template, export_all=body.export_all)
-        filename = f"{data.novel_title}_{tpl_name}{range_suffix}.pdf"
-        content = buf.read()
-        media_type = "application/pdf"
-    elif body.format == "json":
-        import json
-        from app.services.production_bible_service import ProductionBibleService
-        prod_data = ProductionBibleService.compile_bible(novel_id=novel_id)
-        filename = f"{data.novel_title}_{tpl_name}{range_suffix}.json"
-        content = json.dumps(prod_data, ensure_ascii=False, indent=2).encode("utf-8")
-        media_type = "application/json; charset=utf-8"
-    else:
-        filename = f"{data.novel_title}_{tpl_name}{range_suffix}.md"
-        if template == "production":
+            buf = render_pdf(data, template=template, export_all=body.export_all)
+            filename = f"{data.novel_title}_{tpl_name}{range_suffix}.pdf"
+            content = buf.read()
+            media_type = "application/pdf"
+        elif body.format == "json":
+            import json
             from app.services.production_bible_service import ProductionBibleService
             prod_data = ProductionBibleService.compile_bible(novel_id=novel_id)
-            content = ProductionBibleService.render_markdown(prod_data).encode("utf-8")
+            filename = f"{data.novel_title}_{tpl_name}{range_suffix}.json"
+            content = json.dumps(prod_data, ensure_ascii=False, indent=2).encode("utf-8")
+            media_type = "application/json; charset=utf-8"
         else:
-            content = render_markdown(data, template=template, export_all=body.export_all).encode("utf-8")
-        media_type = "text/markdown; charset=utf-8"
+            filename = f"{data.novel_title}_{tpl_name}{range_suffix}.md"
+            if template == "production":
+                from app.services.production_bible_service import ProductionBibleService
+                prod_data = ProductionBibleService.compile_bible(novel_id=novel_id)
+                content = ProductionBibleService.render_markdown(prod_data).encode("utf-8")
+            else:
+                content = render_markdown(data, template=template, export_all=body.export_all).encode("utf-8")
+            media_type = "text/markdown; charset=utf-8"
+    except ImportError as e:
+        # 依赖缺失（python-docx/openpyxl/reportlab）时不得把包名透给用户
+        logger.error("SeriesBible 导出依赖缺失: %s", e)
+        raise HTTPException(status_code=503, detail="该导出格式暂不可用，请稍后再试")
 
     # V23: 写入本地导出目录 + 落 export_records 记录，返回文件列表供路径管理面板展示
     if body.save_to_disk:

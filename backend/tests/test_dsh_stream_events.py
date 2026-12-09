@@ -179,6 +179,9 @@ def test_one_line_preview_collapses_whitespace_and_truncates():
 # ============================================================
 # T-342：流式入口的接线（不需要真模型/真 CLI）
 # ============================================================
+# 注：下面这些用例的 user 消息不能用「你好」——它会命中寒暄快轨
+# （_is_minimal_context_request + _should_skip_tool_loop_for_chitchat），
+# 根本不会进 DSH，测不到本文件要覆盖的 run_assistant_stream 链路。
 
 @pytest.mark.asyncio
 async def test_stream_entry_passes_stored_session_and_persists_new_one(tmp_path, monkeypatch):
@@ -223,7 +226,7 @@ async def test_stream_entry_passes_stored_session_and_persists_new_one(tmp_path,
     monkeypatch.setattr(dsh_bridge, "run_assistant_stream", fake_stream)
 
     response = await _ai_chat_stream_core({
-        "messages": [{"role": "user", "content": "你好"}],
+        "messages": [{"role": "user", "content": "帮我分析第一章的冲突设计是否合理"}],
         "session_id": "chat-wire-1",
     })
     body = ""
@@ -261,7 +264,7 @@ async def test_stream_entry_error_path_is_neutral(tmp_path, monkeypatch):
     monkeypatch.setattr(dsh_bridge, "run_assistant_stream", fake_stream)
 
     response = await _ai_chat_stream_core({
-        "messages": [{"role": "user", "content": "你好"}],
+        "messages": [{"role": "user", "content": "帮我分析第一章的冲突设计是否合理"}],
         "session_id": "",
     })
     body = ""
@@ -312,7 +315,7 @@ async def test_debug_events_channel_emits_raw_sse(tmp_path, monkeypatch):
     monkeypatch.setattr(dsh_bridge, "run_assistant_stream", fake_stream)
 
     response = await _ai_chat_stream_core({
-        "messages": [{"role": "user", "content": "你好"}],
+        "messages": [{"role": "user", "content": "帮我分析第一章的冲突设计是否合理"}],
         "debug_events": True,
     })
     body = ""

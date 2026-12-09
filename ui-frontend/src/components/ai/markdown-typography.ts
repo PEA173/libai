@@ -6,11 +6,12 @@
  * `components/ai/**`。因此这里放一层**只改排版、不改颜色**的覆盖表：选择器多带一个
  * `.ai-md-root` 提高特指度（0,2,x > 0,1,x），不依赖 <style> 的插入顺序，也不动原文件。
  *
- * 取值全部来自 DSH 本体（deepseek-harness v0.2.1-rc.3）的真实排版真源：
+ * 标题/列表/表格等取值来自 DSH 本体（deepseek-harness v0.2.1-rc.3）的真实排版真源：
  *   · 字号/行高/字重：packages/client/ui-theme/src/styles/gradient-shadow-text.css:65-105
  *     （--dsw-font-markdown-h1..h4 / base，默认正文 14px 时 h1 21/30、h2 19/28、h3 18/26、h4 14/24、正文 14/24）
- *   · 段间距 16px、列表缩进 18px、li 间隔 6px、引用左边框 2px+缩进 14px：
+ *   · 列表缩进 18px、li 间隔 6px、引用左边框 2px+缩进 14px：
  *     packages/client/ui-primitives/src/markdown/MarkdownText.module.css:102-155
+ *   · 正文段间距按 Trae 式阅读节奏收紧为 14px，不沿用本体的 16px；标题/列表/表格不变。
  *   · 表格 13px/22px、单元格 padding 10px 16px、只有行下边框：
  *     同上 :244-262 与 --dsw-font-markdown-table（gradient-shadow-text.css:121）
  *   · 行内代码 0.875em / padding 0 5px：同上 :163-174
@@ -24,8 +25,16 @@ const STYLE_ID = 'ai-md-typography-t460';
 /** 对齐 DSH 本体的 markdown 排版覆盖表（纯尺寸，无颜色）。 */
 export function getMarkdownTypographyCSS(): string {
   return `
-    /* 正文基准：DSH 是 14px/24px；原来是 14px/1.75(=24.5px)，行距略微收紧 */
-    .ai-md-root.ai-md-root { gap: 16px; line-height: 24px; }
+    /* 正文基准：Trae 式长文阅读 —— 14px/24px，段落之间留清楚呼吸感 */
+    .ai-md-root.ai-md-root { gap: 14px; line-height: 24px; letter-spacing: 0.01em; }
+    .ai-md-root.ai-md-root > p { margin: 0; }
+    .ai-md-root.ai-md-root > h1,
+    .ai-md-root.ai-md-root > h2,
+    .ai-md-root.ai-md-root > h3,
+    .ai-md-root.ai-md-root > h4 { letter-spacing: -0.01em; }
+    .ai-md-root.ai-md-root > h1:not(:first-child),
+    .ai-md-root.ai-md-root > h2:not(:first-child),
+    .ai-md-root.ai-md-root > h3:not(:first-child) { margin-top: 8px; }
     .ai-md-root.ai-md-root > h1 { font-size: 21px; line-height: 30px; font-weight: 700; }
     .ai-md-root.ai-md-root > h2 { font-size: 19px; line-height: 28px; font-weight: 700; }
     .ai-md-root.ai-md-root > h3 { font-size: 18px; line-height: 26px; font-weight: 700; }

@@ -164,18 +164,42 @@ async def get_session_messages(session_id: str, limit: int = Query(100, ge=1, le
         await db.close()
 
 
-@router.delete("/sessions/{session_id}")
-async def delete_session(session_id: str):
-    """删除会话及其所有消息"""
+@router.delete("/sessions/{session_key}")
+async def delete_session(session_key: str):
+    """删除会话及其所有消息。
+
+    前端传的是 UUID 形态的 chat_sessions.session_key；旧调用方可能传整数主键。
+    chat_messages.session_id 始终引用整数主键，不能直接拿 UUID 去删。
+    """
     db = await get_standalone_db()
     try:
-        await db.execute("DELETE FROM chat_messages WHERE session_id=?", (session_id,))
-        await db.execute("DELETE FROM chat_sessions WHERE id=?", (session_id,))
+        row = None
+        if session_key.isdigit():
+            cursor = await db.execute(
+                "SELECT id FROM chat_sessions WHERE id=?", (int(session_key),)
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            cursor = await db.execute(
+                "SELECT id FROM chat_sessions WHERE session_key=?", (session_key,)
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            # 删除是幂等操作：记录已不存在时明确返回 0，不能谎报删掉了现有会话。
+            return {
+                "code": 0,
+                "message": "success",
+                "data": {"deleted_id": session_key, "deleted": False},
+            }
+
+        internal_id = int(row[0])
+        await db.execute("DELETE FROM chat_messages WHERE session_id=?", (internal_id,))
+        await db.execute("DELETE FROM chat_sessions WHERE id=?", (internal_id,))
         await db.commit()
         return {
             "code": 0,
             "message": "success",
-            "data": {"deleted_id": session_id}
+            "data": {"deleted_id": session_key, "internal_id": internal_id, "deleted": True},
         }
     except Exception as e:
         logger.error(f"[Chat] 删除会话失败: {e}")

@@ -479,6 +479,14 @@ class StreamableHTTPTransport(MCPTransport):
 
     def __init__(self, url: str, headers: Dict[str, str] = None, timeout: float = 30.0):
         self._url = normalize_mcp_endpoint(url, "/mcp")
+        # 连接时依次尝试：用户填的完整地址 → 基地址 + /mcp。
+        # 有的服务（如自建 HTTP MCP）就挂在根路径 `/`，有的按规范挂在 `/mcp`；
+        # 只拼后缀会把根路径服务判成 404（2026-12-09 实测）。
+        self._candidates: List[str] = []
+        for cand in ((url or "").strip(), f"{self._url}/mcp"):
+            if cand and cand not in self._candidates:
+                self._candidates.append(cand)
+        self._endpoint_used = ""
         self._headers = headers or {}
         self._timeout = timeout
         self._connected = False
@@ -509,16 +517,25 @@ class StreamableHTTPTransport(MCPTransport):
                     "clientInfo": {"name": "li-zui-hao-shi-mcp-client", "version": "1.0.0"},
                 },
             }
-            resp = await self._session.post(f"{self._url}/mcp", json=init_request)
-            if resp.status_code == 200:
-                # 提取会话 ID (如果服务器返回)
-                session_header = resp.headers.get("mcp-session-id", "")
-                if session_header:
-                    self._session_id = session_header
-                self._connected = True
-                logger.info(f"[MCP/http] 已连接: {self._url}")
-            else:
-                raise ConnectionError(f"初始化失败: HTTP {resp.status_code}")
+            last_error = ""
+            for endpoint in self._candidates:
+                try:
+                    resp = await self._session.post(endpoint, json=init_request)
+                except Exception as exc:  # noqa: BLE001 - 换下一条候选继续试
+                    last_error = f"{endpoint}: {exc}"
+                    continue
+                if resp.status_code == 200:
+                    self._endpoint_used = endpoint
+                    # 提取会话 ID (如果服务器返回)
+                    session_header = resp.headers.get("mcp-session-id", "")
+                    if session_header:
+                        self._session_id = session_header
+                    self._connected = True
+                    logger.info(f"[MCP/http] 已连接: {endpoint}")
+                    break
+                last_error = f"{endpoint}: HTTP {resp.status_code}"
+            if not self._connected:
+                raise ConnectionError(f"初始化失败: {last_error or '所有候选地址均不可用'}")
         except ImportError:
             raise ConnectionError("需要安装 httpx: pip install httpx")
         except Exception as e:
@@ -549,7 +566,7 @@ class StreamableHTTPTransport(MCPTransport):
                 headers["mcp-session-id"] = self._session_id
 
             resp = await self._session.post(
-                f"{self._url}/mcp",
+                self._endpoint_used or f"{self._url}/mcp",
                 json=message,
                 headers=headers,
             )

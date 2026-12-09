@@ -4615,12 +4615,42 @@ async def _ai_chat_stream_core(
             media_type="text/event-stream",
         )
 
-    # 提取最后一条 user 消息
+    # 提取最后一条 user 消息；图片先经视觉模型转写，再以文本观察进入 DSH。
     user_message = ""
+    _user_content_blocks = None
     for i in range(len(messages) - 1, -1, -1):
         if messages[i].get("role") == "user":
-            user_message = messages[i].get("content", "")
+            _content_value = messages[i].get("content", "")
+            if isinstance(_content_value, list):
+                _user_content_blocks = _content_value
+                user_message = "\n".join(
+                    str(part.get("text") or "")
+                    for part in _content_value
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ).strip()
+            else:
+                user_message = str(_content_value or "")
             break
+    if _user_content_blocks is not None:
+        try:
+            from app.services.chat_vision import describe_user_images, extract_user_images
+            _images = extract_user_images(messages)
+            _vision_block = await describe_user_images(_images)
+            if _vision_block:
+                user_message = (user_message + "\n\n" + _vision_block).strip()
+                # 同步最后一条消息：后续 msgs 构造与记忆/归档不能再把数组当文本。
+                for j in range(len(messages) - 1, -1, -1):
+                    if messages[j].get("role") == "user":
+                        messages[j] = {**messages[j], "content": user_message}
+                        break
+        except ValueError as _vision_err:
+            return StreamingResponse(
+                _frames_of([
+                    (None, {"type": "error", "content": str(_vision_err)}),
+                    (None, {"type": "done"}),
+                ], _sse_encode_frame),
+                media_type="text/event-stream",
+            )
 
     # 提取 novel_id
     novel_id_raw = request.get("novel_id") or request.get("novelId")
@@ -7289,7 +7319,7 @@ async def _ai_chat_stream_core(
 
     async def _stream_safe():
         try:
-            async for frame in _stream_with_heartbeat():
+            async for frame in _open_frames():
                 yield _sse_encode_frame(frame)
         except Exception as _stream_err:
             logger.error(f"[AI Stream] 流式执行发生未捕获异常: {_stream_err}", exc_info=True)
@@ -7307,8 +7337,20 @@ async def _ai_chat_stream_core(
         finally:
             logger.info("[AI Stream] 事件生产者已关闭（本轮结束或客户端断连）")
 
-    if as_frames:
+    # 批次 D：请求同时带 session_id + turn_id 时启用可恢复回合注册表。
+    # 同一回合的重复请求（SSE→WS 重放 / 断线重连）只附着回放，不重复执行模型/工具；
+    # 客户端断连只注销订阅者，回合在服务端继续跑完并照常归档。旧前端（无 turn_id）行为不变。
+    _turn_session_id = str(request.get("session_id") or request.get("sessionId") or "").strip()
+    _turn_id = str(request.get("turn_id") or request.get("turnId") or "").strip()
+
+    def _open_frames():
+        if _turn_session_id and _turn_id:
+            from app.services.turn_registry import attach_or_start_turn
+            return attach_or_start_turn(_turn_session_id, _turn_id, _frames_safe)
         return _frames_safe()
+
+    if as_frames:
+        return _open_frames()
     return StreamingResponse(_stream_safe(), media_type="text/event-stream")
 
 
@@ -7332,6 +7374,35 @@ async def iter_chat_frames(request: dict, stream_tool_loop=None):
             await inner.aclose()
         except (RuntimeError, GeneratorExit) as _suppressed_err:
             logger.debug('[AI] Suppressed (RuntimeError, GeneratorExit): %s', _suppressed_err)
+
+
+def _cancel_turn_from_request(request: dict) -> bool:
+    """显式取消一个可恢复回合（用户停止 / 看门狗放弃 / WS cancel 帧）。"""
+    session_id = str(request.get("session_id") or request.get("sessionId") or "").strip()
+    turn_id = str(request.get("turn_id") or request.get("turnId") or "").strip()
+    if not session_id or not turn_id:
+        return False
+    from app.services.turn_registry import cancel_turn
+    return cancel_turn(session_id, turn_id)
+
+
+@router.post("/chat/turn/cancel")
+async def ai_chat_turn_cancel(request: dict):
+    """批次 D：显式取消仍在服务端跑的回合。
+
+    与「断开连接」区分开：断连只停止接收（回合继续跑完并归档），
+    只有本端点/WS cancel 帧才会真正终止模型与工具执行。
+    """
+    session_id = str(request.get("session_id") or request.get("sessionId") or "").strip()
+    turn_id = str(request.get("turn_id") or request.get("turnId") or "").strip()
+    if not session_id or not turn_id:
+        raise HTTPException(status_code=400, detail="缺少 session_id 或 turn_id")
+    cancelled = _cancel_turn_from_request(request)
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {"cancelled": bool(cancelled)},
+    }
 
 
 @router.post("/chat/steer")
@@ -7475,7 +7546,11 @@ async def ai_chat_ws(websocket: WebSocket):
     """
     from app.api.ai_ws import serve_chat_websocket
 
-    await serve_chat_websocket(websocket, iter_chat_frames)
+    await serve_chat_websocket(
+        websocket,
+        iter_chat_frames,
+        on_cancel=_cancel_turn_from_request,
+    )
 
 
 async def _consume_llm(gen):

@@ -170,6 +170,17 @@ export const chatThreads = {
     return Boolean(unwrapData<{ applied: boolean }>(resp)?.applied);
   },
 
+  /** 按完整 msg_key 删除共享线程中的指定消息，禁止宽前缀误删其他会话 */
+  deleteMessagesByKeys: async (threadId: number, msgKeys: string[]): Promise<number> => {
+    const keys = Array.from(new Set((msgKeys || []).filter((k) => typeof k === 'string' && k)));
+    if (keys.length === 0) return 0;
+    const resp = await client.post<any, any>(
+      '/chat/threads/' + threadId + '/messages/delete-by-keys',
+      { msg_keys: keys },
+    );
+    return Number(unwrapData<{ deleted: number }>(resp)?.deleted || 0);
+  },
+
   /** 软删线程（archived=1，数据库行保留） */
   deleteThread: async (threadId: number): Promise<boolean> => {
     const resp = await client.delete<any, any>('/chat/threads/' + threadId);

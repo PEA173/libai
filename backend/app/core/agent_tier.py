@@ -123,6 +123,7 @@ REGISTRATION_HOOKS: Tuple[Tuple[str, str], ...] = (
     ("app.core.mcp_resources", "initialize_mcp_resources_tools"),
     ("app.core.mcp_tools", "initialize_mcp_tools"),
     ("app.core.browser_action_tools", "initialize_browser_action_tools"),
+    ("app.core.research_tools", "initialize_research_tools"),
     ("app.core.host_control_tools", "initialize_host_control_tools"),
 )
 

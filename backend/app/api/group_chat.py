@@ -641,21 +641,389 @@ async def check_vram_available(model_id: str) -> Tuple[bool, str]:
 
 # ========== 核心执行器 V1 ==========
 
+def _all_remote_models(models: List[Dict], config: Dict) -> bool:
+    """并行只支持云端模型：本地 ollama 单卡无法并发装多模型。"""
+    try:
+        for model_conf in models:
+            _, _, _, provider = resolve_model_credentials(model_conf, config)
+            if provider == "ollama":
+                return False
+        return True
+    except Exception:
+        return False
+
+
+# ---- 批次 F：协作模式（serial / parallel / hybrid / auto）----
+_MODE_CHOICES = ("serial", "parallel", "hybrid", "auto")
+
+_PIPELINE_PATTERNS = (
+    r"先.{0,12}(再|然后|接着)",
+    r"基于(上述|以上|前面|上一步)",
+    r"(根据|按照)(上述|以上|前面)",
+    r"在.{0,10}基础上",
+    r"(续写|接着写|润色|改写|扩写|缩写|精简|定稿)",
+    r"(总结|归纳|提炼)(上述|以上|前面)",
+)
+_CONVERGE_PATTERNS = (
+    r"(给出|得出|形成|输出).{0,6}(结论|判断|建议)",
+    r"(结论|裁决|定稿|最终方案)",
+    r"(综合|汇总|评审).{0,6}(各|所有|以上|上面|回答)",
+    r"(投票|共识|拍板)",
+)
+_MULTI_VIEW_PATTERNS = (
+    r"(多角度|多个角度|不同视角|多视角)",
+    r"(分别|各自).{0,10}(分析|回答|评估|方案)",
+    r"(对比|比较|权衡).{0,10}(利弊|优缺点|方案)",
+    r"(头脑风暴|灵感|备选方案|多项方案)",
+    r"(评估|审核).{0,10}(风险|可行性)",
+)
+
+
+def _matches(patterns, text: str) -> bool:
+    return any(re.search(p, text or "") for p in patterns)
+
+
+def resolve_collaboration_mode(
+    requested: str,
+    user_question: str,
+    models: List[Dict],
+    config: Dict,
+) -> Tuple[str, str]:
+    """按任务结构解析协作模式（动态策略），返回 (effective_mode, reason)。
+
+    优先级：
+    1. 少于 2 个模型 / 含本地模型 ⇒ 串行（物理约束，不允许并发）；
+    2. 显式选择（serial / parallel / hybrid）直接生效；
+    3. auto：需要结论/评审 ⇒ hybrid；有前后依赖 ⇒ serial；
+       可独立多视角 ⇒ parallel；其余默认 parallel（群聊的价值是广度）。
+    """
+    requested = str(requested or "").strip().lower()
+    if requested not in _MODE_CHOICES:
+        requested = "serial"
+    if len(models) < 2:
+        return "serial", "只有 1 个模型，无需协作"
+    if not _all_remote_models(models, config):
+        return "serial", "含本地模型，按顺序执行（单卡显存无法并发）"
+
+    labels = {
+        "serial": "手动选择串行接力",
+        "parallel": "手动选择并行（同轮同时作答）",
+        "hybrid": "手动选择混合（并行征询→评审聚合）",
+    }
+    if requested in labels:
+        return requested, labels[requested]
+
+    question = str(user_question or "")
+    if _matches(_CONVERGE_PATTERNS, question):
+        return "hybrid", "任务需要结论/评审 → 混合：先并行征询，再聚合评审"
+    if _matches(_PIPELINE_PATTERNS, question) and not _matches(_MULTI_VIEW_PATTERNS, question):
+        return "serial", "任务有前后依赖 → 串行接力（后一个基于前一个的结果）"
+    if _matches(_MULTI_VIEW_PATTERNS, question):
+        return "parallel", "任务可独立多视角处理 → 并行（延迟取最慢一路）"
+    return "parallel", "未发现强依赖 → 默认并行（可在群聊设置里切换）"
+
+
+_AGGREGATOR_SYSTEM_PROMPT = (
+    "你是多模型讨论的评审与聚合者。下面是同一轮中多个模型的独立回答。"
+    "请：1) 提炼共识；2) 标出分歧及各自理由；3) 给出一个明确结论或下一步建议。"
+    "不要复述全文，不要编造未出现的信息；有冲突时说明你采纳哪一方及原因。"
+)
+
+
+async def _aggregate_round_turns(
+    *,
+    models: List[Dict],
+    round_idx: int,
+    user_question: str,
+    temperature: float,
+    max_tokens: int,
+    config: Dict,
+    total_calls: int,
+    stats: Dict,
+    reviewer_model_id: str = "",
+) -> AsyncGenerator[Dict, None]:
+    """混合模式的收敛步：把本轮并行回答交给评审模型聚合为结论。
+
+    评审模型由 `reviewer_model_id` 指定（必须是群聊已选模型）；
+    未指定或指定值不可用时回退到群聊第一个模型，并如实提示。
+    """
+    answers = [e for e in stats["entries"] if e and e.get("status") == "success"]
+    if not answers:
+        yield {"type": "status", "phase": "aggregator_skipped", "message": "本轮没有成功回答，跳过聚合"}
+        return
+
+    requested_reviewer = str(reviewer_model_id or "").strip()
+    reviewer_conf = None
+    if requested_reviewer:
+        reviewer_conf = next(
+            (m for m in models if str(m.get("id") or "") == requested_reviewer), None
+        )
+        if reviewer_conf is None:
+            fallback_name = models[0].get("name") or models[0].get("id") or "模型"
+            yield {
+                "type": "status", "phase": "reviewer_fallback",
+                "message": f"指定的评审模型不在本轮群聊中，改用 {fallback_name} 评审",
+            }
+    model_conf = reviewer_conf or models[0]
+    model_display_name = model_conf.get("name") or model_conf.get("id") or "模型"
+    api_key, base_url, model_id, provider = resolve_model_credentials(model_conf, config)
+    transcript = "\n\n".join(
+        f"【{e.get('model_name') or '模型'}（{e.get('role_label') or ''}）】\n{e.get('content') or ''}"
+        for e in answers
+    )
+    context_messages = [
+        {"role": "system", "content": _AGGREGATOR_SYSTEM_PROMPT},
+        {"role": "user", "content": user_question},
+        {"role": "user", "content": f"以下是本轮各模型的独立回答，请汇总评审：\n\n{transcript}"},
+    ]
+    done_before = len([e for e in stats["entries"] if e])
+    yield {
+        "type": "status", "phase": "aggregator", "model_name": model_display_name,
+        "round": round_idx + 1, "completed": done_before, "total_calls": total_calls,
+        "message": f"🧩 {model_display_name} 正在汇总本轮回答（评审聚合）...",
+    }
+    yield {
+        "type": "model_started", "model_id": model_conf.get("id", ""),
+        "model_name": model_display_name, "provider": provider,
+        "round": round_idx + 1, "role_label": "评审", "role_color": "purple",
+    }
+
+    content, latency_ms, error_msg, _error_type = await call_llm_with_retry(
+        context_messages=context_messages, model_id=model_id, provider=provider,
+        temperature=temperature, max_tokens=max_tokens, api_key=api_key, base_url=base_url,
+    )
+    if error_msg:
+        stats["error_count"] += 1
+        yield {
+            "type": "status", "phase": "aggregator_error",
+            "model_name": model_display_name,
+            "message": f"❌ 评审聚合失败：{error_msg}（保留各模型独立回答）",
+        }
+        return
+
+    truncated_content = False
+    if len(content) > MAX_RESPONSE_CHARS:
+        content = content[:MAX_RESPONSE_CHARS] + "..."
+        truncated_content = True
+    entry = {
+        "role": "assistant", "model_id": model_conf.get("id", ""),
+        "model_name": model_display_name, "provider": provider,
+        "role_label": "评审", "role_color": "purple",
+        "round": round_idx + 1, "content": content, "status": "success",
+        "latency_ms": latency_ms,
+        "fragments": None,
+        "truncated": truncated_content,
+        "duplicate_warning": None,
+        "duplicate_level": "VALID_DIFFERENT",
+        "duplicate_similarity": 0.0,
+        "is_agent_initiated": False,
+        "is_aggregator": True,
+        "error_type": None,
+        "input_tokens": estimate_input_budget(context_messages),
+        "output_tokens": len(content),
+    }
+    stats["entries"].append(entry)  # 评审条目排在模型条目之后，随轮末一起入史
+    yield {
+        "type": "model_completed", "entry": entry, "phase": "completed",
+        "model_name": model_display_name,
+        "message": f"🧩 {model_display_name} 评审完成（{latency_ms}ms）",
+        "completed": len([e for e in stats["entries"] if e]),
+    }
+
+
+async def _parallel_round_turns(
+    *,
+    models: List[Dict],
+    round_idx: int,
+    rounds: int,
+    history_snapshot: List[Dict],
+    user_question: str,
+    temperature: float,
+    max_tokens: int,
+    config: Dict,
+    inherited_memory,
+    total_calls: int,
+    stats: Dict,
+) -> AsyncGenerator[Dict, None]:
+    """并行回合：本轮所有云端模型共享「轮首上下文」同时作答。
+
+    与串行接力（后一个能看到前一个）的语义差异：同一轮内互不可见，
+    轮末按模型顺序写入 history，下一轮才互相可见 —— 界面文案必须写清楚。
+    """
+    total_models = len(models)
+    prepared: List[Dict] = []
+    done_count = 0
+
+    for model_idx, model_conf in enumerate(models):
+        turn_index = round_idx * total_models + model_idx
+        role = get_role_by_turn(turn_index)
+        model_display_name = model_conf.get("name") or model_conf.get("id") or "模型"
+        memory_prompt = (
+            build_memory_prompt(inherited_memory)
+            if (inherited_memory and round_idx == 0) else ""
+        )
+        system_prompt = build_system_prompt(model_display_name, role, round_idx, rounds)
+        if memory_prompt:
+            system_prompt = memory_prompt + "\n\n" + system_prompt
+        context_messages = await build_context_with_summary(
+            history_snapshot, system_prompt, user_question
+        )
+        api_key, base_url, model_id, provider = resolve_model_credentials(model_conf, config)
+
+        yield {
+            "type": "status", "phase": "loading",
+            "model_id": model_conf.get("id", ""), "model_name": model_display_name,
+            "provider": provider, "round": round_idx + 1,
+            "role_label": role["name"], "role_color": role["color"],
+            "completed": done_count, "total_calls": total_calls,
+            "message": f"🔄 {model_display_name} 准备中...",
+        }
+        yield {
+            "type": "model_started", "model_id": model_conf.get("id", ""),
+            "model_name": model_display_name, "provider": provider,
+            "round": round_idx + 1, "role_label": role["name"], "role_color": role["color"],
+        }
+
+        if provider != "ollama":
+            quota = await check_api_quota(provider, api_key)
+            if not quota["has_quota"]:
+                stats["error_count"] += 1
+                entry = {
+                    "role": "assistant", "model_id": model_conf.get("id", ""),
+                    "model_name": model_display_name, "provider": provider,
+                    "role_label": role["name"], "role_color": role["color"],
+                    "round": round_idx + 1, "content": "", "status": "error",
+                    "error_msg": quota["msg"], "latency_ms": 0, "error_type": "QUOTA",
+                }
+                stats["entries"][model_idx] = entry
+                done_count += 1
+                yield {
+                    "type": "model_error", "entry": entry, "phase": "quota_insufficient",
+                    "model_name": model_display_name,
+                    "message": f"💰 {model_display_name} {quota['msg']}，已跳过",
+                    "completed": done_count,
+                }
+                continue
+
+        prepared.append({
+            "model_idx": model_idx, "model_conf": model_conf, "role": role,
+            "model_name": model_display_name, "provider": provider,
+            "api_key": api_key, "base_url": base_url, "model_id": model_id,
+            "context_messages": context_messages,
+        })
+
+    async def _one(p: Dict):
+        try:
+            content, latency_ms, error_msg, error_type = await call_llm_with_retry(
+                context_messages=p["context_messages"], model_id=p["model_id"],
+                provider=p["provider"], temperature=temperature,
+                max_tokens=max_tokens, api_key=p["api_key"], base_url=p["base_url"],
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # 单模型异常不得拖垮整轮
+            return p, "", 0, str(exc), "EXCEPTION"
+        return p, content, latency_ms, error_msg, error_type
+
+    tasks = [asyncio.create_task(_one(p)) for p in prepared]
+    try:
+        for fut in asyncio.as_completed(tasks):
+            p, content, latency_ms, error_msg, error_type = await fut
+            model_idx = p["model_idx"]
+            role = p["role"]
+            model_display_name = p["model_name"]
+            provider = p["provider"]
+            if error_msg:
+                stats["error_count"] += 1
+                entry = {
+                    "role": "assistant", "model_id": p["model_conf"].get("id", ""),
+                    "model_name": model_display_name, "provider": provider,
+                    "role_label": role["name"], "role_color": role["color"],
+                    "round": round_idx + 1, "content": "", "status": "error",
+                    "error_msg": error_msg, "latency_ms": latency_ms,
+                    "error_type": error_type or classify_error(error_msg),
+                }
+                stats["entries"][model_idx] = entry
+                done_count += 1
+                yield {
+                    "type": "model_error", "entry": entry, "phase": "error",
+                    "model_name": model_display_name,
+                    "message": f"❌ {model_display_name} 失败：{error_msg}",
+                    "completed": done_count,
+                }
+            else:
+                stats["success_count"] += 1
+                truncated_content = False
+                if len(content) > MAX_RESPONSE_CHARS:
+                    content = content[:MAX_RESPONSE_CHARS] + "..."
+                    truncated_content = True
+                dup_res = check_duplicate_level(content, history_snapshot)
+                duplicate_warning = (
+                    dup_res["duplicate_of"]
+                    if dup_res["level"] in ("EXACT_DUPLICATE", "HIGH_OVERLAP") else None
+                )
+                fragments = split_into_fragments(content)
+                entry = {
+                    "role": "assistant", "model_id": p["model_conf"].get("id", ""),
+                    "model_name": model_display_name, "provider": provider,
+                    "role_label": role["name"], "role_color": role["color"],
+                    "round": round_idx + 1, "content": content, "status": "success",
+                    "latency_ms": latency_ms,
+                    "fragments": fragments if len(fragments) > 1 else None,
+                    "truncated": truncated_content,
+                    "duplicate_warning": duplicate_warning,
+                    "duplicate_level": dup_res["level"],
+                    "duplicate_similarity": round(dup_res["similarity"], 3),
+                    "is_agent_initiated": False,
+                    "error_type": None,
+                    "input_tokens": estimate_input_budget(p["context_messages"]),
+                    "output_tokens": len(content),
+                }
+                stats["entries"][model_idx] = entry
+                done_count += 1
+                yield {
+                    "type": "model_completed", "entry": entry, "phase": "completed",
+                    "model_name": model_display_name,
+                    "message": f"✅ {model_display_name} 完成（{latency_ms}ms）",
+                    "completed": done_count,
+                }
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def _run_group_chat_core(
     models: List[Dict],
     user_question: str,
     rounds: int,
     temperature: float,
     max_tokens: int,
+    parallel: bool = False,
+    collaboration_mode: str = "",
+    reviewer_model_id: str = "",
 ) -> AsyncGenerator[Dict, None]:
     """
     唯一核心执行器：产出统一内部事件
     事件类型: status / round_started / model_started / model_completed / model_error / round_completed / complete / cancelled
     上层 SSE/JSON 适配器消费此生成器
+
+    批次 F：协作模式 serial / parallel / hybrid / auto。
+    `parallel` 为旧参数（True=parallel / False=serial），`collaboration_mode` 优先；
+    两者都为空时保持旧行为（serial）。
     """
     config = load_model_config()
     total_models = len(models)
-    total_calls = rounds * total_models
+    _requested_mode = str(collaboration_mode or "").strip().lower()
+    if not _requested_mode:
+        _requested_mode = "parallel" if parallel else "serial"
+    _effective_mode, _mode_reason = resolve_collaboration_mode(
+        _requested_mode, user_question, models, config
+    )
+    _per_round_calls = total_models + (1 if _effective_mode == "hybrid" else 0)
+    total_calls = rounds * _per_round_calls
     overall_start = time.perf_counter()
     rounds_completed = 0
     error_count = 0
@@ -685,6 +1053,18 @@ async def _run_group_chat_core(
     # 初始状态
     yield {"type": "status", "phase": "start", "total_calls": total_calls, "completed": 0, "message": f"群聊开始：{total_models} 个模型，{rounds} 轮讨论"}
 
+    # 批次 F：协作模式（动态策略）。物理约束 / 显式选择 / auto 依赖判断统一在这里落定。
+    _mode_label = {"serial": "串行接力", "parallel": "并行作答", "hybrid": "混合（并行+评审）"}.get(
+        _effective_mode, _effective_mode
+    )
+    yield {
+        "type": "status", "phase": "collaboration_mode",
+        "mode": _effective_mode, "requested_mode": _requested_mode,
+        "message": f"协作模式：{_mode_label} · {_mode_reason}",
+    }
+    if _requested_mode in ("parallel", "hybrid", "auto") and _effective_mode == "serial":
+        yield {"type": "status", "phase": "parallel_fallback", "message": _mode_reason}
+
     try:
         for round_idx in range(rounds):
             # 整体超时
@@ -694,6 +1074,62 @@ async def _run_group_chat_core(
                 break
 
             yield {"type": "round_started", "round": round_idx + 1}
+
+            if _effective_mode in ("parallel", "hybrid"):
+                stats = {
+                    "entries": [None] * total_models,
+                    "error_count": 0,
+                    "success_count": 0,
+                }
+                async for _ev in _parallel_round_turns(
+                    models=models,
+                    round_idx=round_idx,
+                    rounds=rounds,
+                    history_snapshot=list(history),
+                    user_question=user_question,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    config=config,
+                    inherited_memory=inherited_memory,
+                    total_calls=total_calls,
+                    stats=stats,
+                ):
+                    yield _ev
+                # 轮末按模型顺序入史：下一轮所有模型才看得到本轮其他人的发言
+                for _entry in stats["entries"]:
+                    if _entry is not None:
+                        history.append(_entry)
+                error_count += stats["error_count"]
+                success_count += stats["success_count"]
+                topic_initiator.update_history(history)
+
+                # 混合模式收敛步：并行征询 → 评审聚合（结论随本轮一起入史）
+                if _effective_mode == "hybrid" and not truncated and not cancelled:
+                    async for _ev in _aggregate_round_turns(
+                        models=models,
+                        round_idx=round_idx,
+                        user_question=user_question,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        config=config,
+                        total_calls=total_calls,
+                        stats=stats,
+                        reviewer_model_id=reviewer_model_id,
+                    ):
+                        yield _ev
+                    for _extra in stats["entries"][total_models:]:
+                        if _extra is not None:
+                            history.append(_extra)
+
+                if truncated or cancelled:
+                    break
+                if error_count / max(1, (round_idx + 1) * _per_round_calls) > 0.5:
+                    truncated = True
+                    yield {"type": "status", "phase": "abort", "message": f"失败率超过 50%（{error_count} 次），终止讨论"}
+                    break
+                yield {"type": "round_completed", "round": round_idx + 1}
+                rounds_completed = round_idx + 1
+                continue
 
             for model_idx, model_conf in enumerate(models):
                 turn_index = round_idx * total_models + model_idx
@@ -918,14 +1354,21 @@ async def _run_group_chat_with_sse(
     temperature: float,
     max_tokens: int,
     messages: List[Dict],
+    parallel: bool = False,
+    collaboration_mode: str = "",
+    reviewer_model_id: str = "",
 ):
     def sse(data: dict) -> str:
         return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
-    async for ev in _run_group_chat_core(models, user_question, rounds, temperature, max_tokens):
+    async for ev in _run_group_chat_core(
+        models, user_question, rounds, temperature, max_tokens,
+        parallel=parallel, collaboration_mode=collaboration_mode,
+        reviewer_model_id=reviewer_model_id,
+    ):
         t = ev.get("type")
         if t == "status":
-            yield sse({"event": "status", "phase": ev.get("phase"), "model_name": ev.get("model_name"), "model_id": ev.get("model_id"), "provider": ev.get("provider"), "role_label": ev.get("role_label"), "role_color": ev.get("role_color"), "round": ev.get("round"), "completed": ev.get("completed"), "total_calls": ev.get("total_calls"), "message": ev.get("message")})
+            yield sse({"event": "status", "phase": ev.get("phase"), "mode": ev.get("mode"), "requested_mode": ev.get("requested_mode"), "model_name": ev.get("model_name"), "model_id": ev.get("model_id"), "provider": ev.get("provider"), "role_label": ev.get("role_label"), "role_color": ev.get("role_color"), "round": ev.get("round"), "completed": ev.get("completed"), "total_calls": ev.get("total_calls"), "message": ev.get("message")})
         elif t == "model_started":
             yield sse({"event": "status", "phase": "thinking", "model_name": ev.get("model_name"), "role_label": ev.get("role_label"), "message": f"💭 {ev.get('model_name')}（{ev.get('role_label')}）正在思考..."})
         elif t == "model_completed":
@@ -943,6 +1386,7 @@ async def _run_group_chat_with_sse(
                 "duplicate_warning": entry.get("duplicate_warning"),
                 "duplicate_level": entry.get("duplicate_level"),
                 "is_agent_initiated": entry.get("is_agent_initiated"),
+                "is_aggregator": entry.get("is_aggregator"),
                 "latency_ms": entry.get("latency_ms"),
                 "completed": ev.get("completed"),
                 "message": ev.get("message"),
@@ -1006,8 +1450,14 @@ async def group_chat_stream(request: dict):
     if not user_question:
         return {"success": False, "msg": "未找到用户提问内容"}
 
+    tmp_dir = None
     return StreamingResponse(
-        _run_group_chat_with_sse(models, user_question, rounds, temperature, max_tokens, messages),
+        _run_group_chat_with_sse(
+            models, user_question, rounds, temperature, max_tokens, messages,
+            parallel=bool(request.get("parallel")),
+            collaboration_mode=str(request.get("mode") or ""),
+            reviewer_model_id=str(request.get("reviewer_model_id") or ""),
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -1039,7 +1489,12 @@ async def group_chat(request: dict):
 
     # 消费核心执行器，聚合为最终 JSON 响应（与SSE语义一致）
     final_ev = None
-    async for ev in _run_group_chat_core(models, user_question, rounds, temperature, max_tokens):
+    async for ev in _run_group_chat_core(
+        models, user_question, rounds, temperature, max_tokens,
+        parallel=bool(request.get("parallel")),
+        collaboration_mode=str(request.get("mode") or ""),
+        reviewer_model_id=str(request.get("reviewer_model_id") or ""),
+    ):
         if ev.get("type") == "complete":
             final_ev = ev
 

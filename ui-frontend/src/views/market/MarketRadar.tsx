@@ -56,7 +56,7 @@ import {
   DownloadOutlined,
   PictureOutlined,
   DeleteOutlined,
-  QrcodeOutlined,
+  LoginOutlined,
 } from '@ant-design/icons';
 import {
   getFanqieSearchHistory,
@@ -541,6 +541,17 @@ export default function MarketRadar() {
       alive = false;
     };
   }, [selectedPlatform]);
+
+  // 其它位置（榜单同步条）的「去连接」入口 → 打开本页的扫码登录弹窗
+  useEffect(() => {
+    const openAuth = () => setHongguoAuthOpen(true);
+    window.addEventListener('ranking:open-hongguo-auth', openAuth as EventListener);
+    return () => window.removeEventListener('ranking:open-hongguo-auth', openAuth as EventListener);
+  }, []);
+
+  // 「需要登录」是预期状态，不是加载失败：这类提示不挂红字
+  const authRequiredHint =
+    selectedPlatform === 'hongguo' && /登录|创作者|Cookie/i.test(String(lastError || ''));
 
   // 获取当前平台数据
   const currentPlatform = platforms.find(p => p.id === selectedPlatform) || platforms[0];
@@ -1631,10 +1642,10 @@ export default function MarketRadar() {
             <Button
               size="small"
               type={hongguoLoggedIn ? 'default' : 'primary'}
-              icon={<QrcodeOutlined />}
+              icon={<LoginOutlined />}
               onClick={() => setHongguoAuthOpen(true)}
             >
-              {hongguoLoggedIn ? '✓ 短剧创作者已连接' : '扫码连接短剧创作者'}
+              {hongguoLoggedIn ? '✓ 短剧创作者已连接' : '连接短剧创作者'}
             </Button>
           )}
         </Space>
@@ -2254,24 +2265,43 @@ export default function MarketRadar() {
             {/* V27.0：三种"空"分开说。原来一律「暂无数据」，
                 后端挂了、这个榜确实没书、搜索没匹配上，看起来是同一件事。 */}
             {lastError ? (
-              <Alert
-                type="error"
-                showIcon
-                style={{ maxWidth: 560, margin: '0 auto', textAlign: 'left' }}
-                message="榜单数据加载失败"
-                description={lastError}
-                action={(
-                  <Space direction="vertical" size={6}>
-                    {selectedPlatform === 'hongguo' && /登录|创作者|Cookie/i.test(String(lastError || '')) && (
+              authRequiredHint ? (
+                // 「需要登录」是预期状态，不是加载失败：用提示卡 + 连接入口，不挂红字
+                <Alert
+                  type="info"
+                  showIcon
+                  icon={<LoginOutlined />}
+                  style={{ maxWidth: 560, margin: '0 auto', textAlign: 'left' }}
+                  message="还没有连接红果短剧创作者中心"
+                  description="登录一次创作者账号，榜单会自动同步到这里；当前显示的是上次取到的数据。"
+                  action={(
+                    <Space direction="vertical" size={6}>
                       <Button
                         size="small"
                         type="primary"
-                        icon={<QrcodeOutlined />}
+                        icon={<LoginOutlined />}
                         onClick={() => setHongguoAuthOpen(true)}
                       >
-                        扫码连接账号
+                        登录连接账号
                       </Button>
-                    )}
+                      <Button
+                        size="small"
+                        icon={<ReloadOutlined />}
+                        onClick={() => fetchRankingData(selectedPlatform, selectedChannel)}
+                      >
+                        重试
+                      </Button>
+                    </Space>
+                  )}
+                />
+              ) : (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ maxWidth: 560, margin: '0 auto', textAlign: 'left' }}
+                  message="榜单数据加载失败"
+                  description={lastError}
+                  action={(
                     <Button
                       size="small"
                       icon={<ReloadOutlined />}
@@ -2279,9 +2309,9 @@ export default function MarketRadar() {
                     >
                       重试
                     </Button>
-                  </Space>
-                )}
-              />
+                  )}
+                />
+              )
             ) : rankedBooks.length === 0 ? (
               <Empty description={`「${selectedSubCategory || '当前'}」这个榜后端没有返回任何书目——通常是还没同步过，可直接发起一次同步`} >
                 <Button type="primary" size="small" icon={<SyncOutlined />} onClick={handleTriggerSync}>
