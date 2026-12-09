@@ -5,6 +5,7 @@ import {
   Drawer,
   Empty,
   Input,
+  Modal,
   Popconfirm,
   Popover,
   Segmented,
@@ -44,6 +45,8 @@ import { useIncubationStore } from '@/stores/useIncubationStore';
 import { categoriesOfChannel, type ChannelKey } from '@/constants/creationLexicon';
 import type { StoryLength } from '@/types/incubation';
 import { bookCoverSrc } from '@/utils/cover';
+import { panelModalProps } from '@/design-system/layout/panelBounds';
+import { DS_Z } from '@/design-system/tokens/layers';
 
 const { Text } = Typography;
 
@@ -130,9 +133,9 @@ const TOC_SECTIONS = [
   '题材风向',
   '高频卖点与设定',
   '书名与简介',
-  '可切入的选题',
   '短剧改编分析',
   '提醒',
+  '可切入的选题',
 ];
 
 const BAR_TOKENS = [
@@ -175,17 +178,107 @@ function buildBoardLabel(
 }
 
 /**
+ * 报告「可切入的选题」里的一个脑洞（结构化解析结果）。
+ * prompt 约定每个脑洞用 `### 脑洞一｜类型：…` 起头，后面逐行给字段；
+ * 解析失败不抛错，返回空数组，调用方回退旧的第一条选题逻辑。
+ */
+export interface InsightIdea {
+  index: number;
+  type: string;
+  title: string;
+  oneLiner: string;
+  coreConflict: string;
+  openingHook: string;
+  worldDirection: string;
+  goldenFinger: string;
+  characterDirection: string;
+  plotDirection: string;
+  targetReader: string;
+  keyTags: string[];
+  differentiation: string;
+}
+
+function cleanInsightLine(line: string): string {
+  return String(line || '')
+    .replace(/^\s*[-*+>]\s*/, '')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .trim();
+}
+
+function pickInsightField(block: string, labels: string[]): string {
+  const pattern = new RegExp(`^(?:${labels.join('|')})\\s*[：:]\\s*(.+)$`);
+  for (const line of block.split('\n')) {
+    const clean = cleanInsightLine(line);
+    const matched = clean.match(pattern);
+    if (matched?.[1]?.trim()) return matched[1].trim();
+  }
+  return '';
+}
+
+/** 从解读报告中解析 3~5 个结构化脑洞；老报告/格式不符时返回空数组。 */
+export function extractInsightIdeas(reportMd: string): InsightIdea[] {
+  const md = String(reportMd || '');
+  if (!md) return [];
+  const secMatch = md.match(/^##\s*可切入的选题[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m);
+  if (!secMatch?.[1]) return [];
+  const blocks = secMatch[1].split(/^#{3,4}\s+/m).slice(1);
+  const ideas: InsightIdea[] = [];
+  for (const rawBlock of blocks) {
+    const rawFirstLine = rawBlock.split('\n', 1)[0]?.trim() || '';
+    const firstLine = cleanInsightLine(rawFirstLine);
+    if (!/^(脑洞|选题)/.test(firstLine)) continue;
+    const body = rawBlock.slice(rawFirstLine.length);
+    const headingType = firstLine.match(/[｜|]\s*(?:类型|赛道)\s*[：:]\s*(.+)$/)?.[1]?.trim() || '';
+    const type = headingType || pickInsightField(body, ['类型', '赛道']);
+    const titleRaw =
+      pickInsightField(body, ['暂定书名', '书名', '作品名'])
+      || body.match(/《([^》\n]{2,40})》/)?.[1]
+      || '';
+    const title = titleRaw.replace(/[《》]/g, '').trim();
+    if (!title) continue;
+    const keyTagsRaw = pickInsightField(body, ['关键标签', '核心标签', '标签']);
+    const keyTags = keyTagsRaw
+      .split(/[、，,/\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    ideas.push({
+      index: ideas.length + 1,
+      type,
+      title,
+      oneLiner: pickInsightField(body, ['一句话梗概', '一句话简介', '一句话概念', '梗概']),
+      coreConflict: pickInsightField(body, ['核心冲突', '核心矛盾']),
+      openingHook: pickInsightField(body, ['开篇钩子', '开篇', '前三章钩子', '前3集钩子']),
+      worldDirection: pickInsightField(body, ['世界观方向', '世界观']),
+      goldenFinger: pickInsightField(body, ['金手指/核心爽点', '金手指', '核心爽点', '核心卖点']),
+      characterDirection: pickInsightField(body, ['核心人设方向', '人设方向', '核心人设']),
+      plotDirection: pickInsightField(body, ['主线走向', '主线方向', '主线大纲']),
+      targetReader: pickInsightField(body, ['目标读者/平台适配', '目标读者', '平台适配', '受众']),
+      keyTags,
+      differentiation: pickInsightField(body, ['差异化理由', '差异化', '差异点']),
+    });
+    if (ideas.length >= 5) break;
+  }
+  return ideas;
+}
+
+/**
  * 从解读报告的「可切入的选题」段里取第一条选题的书名与简介（规则解析，0 token）。
  *
- * 报告结构由 total-merge prompt 约束（严格保留 7 个二级标题），选题段通常长这样：
- *   ## 可切入的选题
- *   **选题一（真人剧导向）：《她头顶的名字是别人的》**
- *   核心卖点：… 情绪钩子：…
+ * 优先用新版结构化脑洞（3~5 个）；老报告没有 `### 脑洞` 小标题时回退到旧解析。
  * 解析失败一律返回空串——创建流程绝不因为解析而失败。
  */
 export function extractFirstTopicFromReport(reportMd: string): { title: string; intro: string } {
   const md = String(reportMd || '');
   if (!md) return { title: '', intro: '' };
+  const firstIdea = extractInsightIdeas(md)[0];
+  if (firstIdea) {
+    return {
+      title: firstIdea.title,
+      intro: firstIdea.oneLiner || firstIdea.coreConflict || firstIdea.openingHook || '',
+    };
+  }
   const secMatch = md.match(/^##\s*可切入的选题[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m);
   const source = (secMatch?.[1] || md).trim();
   const titleMatch = source.match(/[《「]([^》」\n]{2,40})[》」]/);
@@ -244,6 +337,10 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
   );
   const [savingInspiration, setSavingInspiration] = useState(false);
   const [creatingIncubation, setCreatingIncubation] = useState(false);
+  // 新版报告有 3~5 个脑洞：先选一个，再按它完整填写孵化项目
+  const [ideaPickerOpen, setIdeaPickerOpen] = useState(false);
+  const [ideaOptions, setIdeaOptions] = useState<InsightIdea[]>([]);
+  const [selectedIdeaIndex, setSelectedIdeaIndex] = useState(1);
   const [rerunPopoverOpen, setRerunPopoverOpen] = useState(false);
 
   // 左侧历史解读记录
@@ -722,15 +819,33 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
   };
 
   /** 以当前解读报告作为创作来源新建孵化项目并跳转进入工作区 */
+  /** 点「以此新建孵化项目」：新版报告先让作者选一个脑洞，老报告直接走原逻辑。 */
   const handleCreateIncubationProject = async () => {
+    if (!reportMd || creatingIncubation) return;
+    const ideas = extractInsightIdeas(reportMd);
+    if (ideas.length > 0) {
+      setIdeaOptions(ideas);
+      setSelectedIdeaIndex(ideas[0].index);
+      setIdeaPickerOpen(true);
+      return;
+    }
+    await createIncubationFromIdea(null);
+  };
+
+  /**
+   * 用选中的脑洞（或老报告的第一条选题）新建孵化项目。
+   * 选中脑洞时把报告里的方向性字段写满蓝图与各阶段草稿，避免项目建完仍是空壳。
+   */
+  const createIncubationFromIdea = async (idea: InsightIdea | null) => {
     if (!reportMd || creatingIncubation) return;
     setCreatingIncubation(true);
     try {
       const store = useIncubationStore.getState();
       const proj = await store.createProject();
       const lead = boardCards[0];
-      // 报告里的第一条「可切入的选题」→ 项目名 / 书名 / 简介（规则解析，失败不影响创建）
-      const topic = extractFirstTopicFromReport(reportMd);
+      const topic = idea
+        ? { title: idea.title, intro: idea.oneLiner || idea.coreConflict || idea.openingHook || '' }
+        : extractFirstTopicFromReport(reportMd);
       const shortTitle = (topic.title || currentTitle || '榜单解读孵化').slice(0, 28);
       const isShortBoard =
         boardCards.some(
@@ -752,6 +867,9 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
         if (lead?.category && lead.category !== '全部' && lead.category !== '全部分类') {
           candidates.push(lead.category);
         }
+        // 选中的脑洞类型/标签优先参与分类匹配（选哪个脑洞就尽量落哪个题材）
+        if (idea?.type) candidates.push(idea.type);
+        if (idea?.keyTags?.length) candidates.push(...idea.keyTags);
         for (const card of boardCards) {
           for (const gd of card.genre_distribution || []) {
             if (gd?.name) candidates.push(gd.name);
@@ -802,6 +920,13 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
       // 短故事的题材前缀是「短篇-」（与孵化工作区一致），不能写男女频
       const genrePrefix = storyLength === 'short' ? '短篇' : (channel === 'female' ? '女频' : '男频');
       const genre = channel && category ? `${genrePrefix}-${category}` : '';
+      const maxIntro = storyLength === 'short' ? 300 : 500;
+      const composedIntro = idea
+        ? [idea.oneLiner, idea.openingHook ? `开篇钩子：${idea.openingHook}` : '', idea.coreConflict ? `核心冲突：${idea.coreConflict}` : '']
+          .filter(Boolean)
+          .join('\n')
+        : '';
+      const introText = (composedIntro || topic.intro || '').slice(0, maxIntro);
       const reportFullText = `【榜单 AI 解读报告：${currentTitle || '多榜趋势'}（样本 ${totalBooks} 本）】\n\n${reportMd}`;
       const sourceCard = {
         type: 'ai_ideation',
@@ -812,6 +937,7 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
           source_type: 'multi_board_insight',
           total_books: totalBooks,
           boards: boardCards.map((c) => c.label),
+          ...(idea ? { idea_type: idea.type, idea_title: idea.title } : {}),
         },
         added_at: new Date().toISOString(),
       };
@@ -820,7 +946,9 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
         blueprint: {
           ...proj.blueprint,
           // 来源标记：孵化工作区据此把第一步做成「按报告自动填」，与手动新建区分
-          thesis_source: `多榜 AI 解读 · ${shortTitle}`,
+          thesis_source: idea?.type
+            ? `多榜 AI 解读 · ${idea.type} · ${shortTitle}`
+            : `多榜 AI 解读 · ${shortTitle}`,
           story_length: storyLength,
           ...(storyLength === 'short' ? { word_count_tier: '1w_3w' as const } : {}),
           channel,
@@ -828,7 +956,70 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
           ...(genre ? { genre } : {}),
           // 报告里的推荐选题 → 书名与简介（第二步不再空白）；解析不到就不写
           ...(topic.title ? { title: topic.title } : {}),
-          ...(topic.intro ? { intro: topic.intro } : {}),
+          ...(introText ? { intro: introText } : {}),
+          // 选中的脑洞：把完整方向写进蓝图，孵化各阶段不再从零开始
+          ...(idea ? {
+            ...(idea.oneLiner ? { one_liner: idea.oneLiner } : {}),
+            ...(idea.goldenFinger ? { selling_point: idea.goldenFinger } : {}),
+            ...(idea.coreConflict ? { story_core: idea.coreConflict } : {}),
+            ...(idea.targetReader ? { target_reader: idea.targetReader } : {}),
+            ...(idea.worldDirection ? { world_direction: idea.worldDirection } : {}),
+            ...(idea.characterDirection ? { character_direction: idea.characterDirection } : {}),
+            ...(idea.plotDirection ? { plot_direction: idea.plotDirection } : {}),
+            ...(idea.keyTags.length > 0 ? { key_tags: idea.keyTags } : {}),
+            ...(idea.type ? { core_genres: [idea.type] } : {}),
+          } : {}),
+        },
+        stage_contents: {
+          ...proj.stage_contents,
+          ...(topic.title ? { title: { ...proj.stage_contents.title, draft: topic.title } } : {}),
+          ...(introText ? { intro: { ...proj.stage_contents.intro, draft: introText } } : {}),
+          ...(idea ? {
+            ...(idea.worldDirection ? {
+              world: {
+                ...proj.stage_contents.world,
+                draft: idea.worldDirection,
+                fields: {
+                  ...(proj.stage_contents.world?.fields ?? {}),
+                  cognition: idea.worldDirection,
+                  ...(idea.differentiation ? { core_variable: idea.differentiation } : {}),
+                },
+              },
+            } : {}),
+            ...(idea.goldenFinger ? {
+              gold_finger: {
+                ...proj.stage_contents.gold_finger,
+                draft: idea.goldenFinger,
+                fields: {
+                  ...(proj.stage_contents.gold_finger?.fields ?? {}),
+                  mechanism: idea.goldenFinger,
+                },
+              },
+            } : {}),
+            ...(idea.characterDirection ? {
+              characters: {
+                ...proj.stage_contents.characters,
+                draft: idea.characterDirection,
+                fields: {
+                  ...(proj.stage_contents.characters?.fields ?? {}),
+                  protagonist: idea.characterDirection,
+                },
+              },
+            } : {}),
+            ...((idea.plotDirection || idea.openingHook || idea.coreConflict) ? {
+              outline: {
+                ...proj.stage_contents.outline,
+                draft: idea.plotDirection,
+                fields: {
+                  ...(proj.stage_contents.outline?.fields ?? {}),
+                  ...(idea.openingHook ? { starting_point: idea.openingHook } : {}),
+                  ...(idea.coreConflict ? { core_conflict: idea.coreConflict } : {}),
+                  ...(idea.oneLiner ? { main_goal: idea.oneLiner } : {}),
+                  ...(idea.plotDirection ? { final_direction: idea.plotDirection } : {}),
+                },
+              },
+            } : {}),
+          } : {}),
         },
         ai_content: {
           ...proj.ai_content,
@@ -836,7 +1027,12 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
         },
       });
       await store.appendSourceCards(proj.project_id, [sourceCard]);
-      message.success('已带着这份解读报告新建孵化项目，正在进入工作区');
+      message.success(
+        idea
+          ? `已用「${idea.title}」新建孵化项目，书名/简介/世界观/人设/大纲已按脑洞填入`
+          : '已带着这份解读报告新建孵化项目，正在进入工作区',
+      );
+      setIdeaPickerOpen(false);
       onClose();
       navigate(`/incubate/${encodeURIComponent(proj.project_id)}/workspace`, {
         state: {
@@ -2121,6 +2317,95 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
           </div>
         )}
       </div>
+
+      <Modal
+        {...panelModalProps(720, 560)}
+        zIndex={DS_Z.modal}
+        open={ideaPickerOpen}
+        onCancel={() => setIdeaPickerOpen(false)}
+        title="选择一个脑洞作为孵化项目"
+        okText={creatingIncubation ? '正在创建…' : '用这个脑洞创建项目'}
+        cancelText="取消"
+        okButtonProps={{ loading: creatingIncubation }}
+        onOk={() => {
+          const idea = ideaOptions.find((item) => item.index === selectedIdeaIndex) || ideaOptions[0] || null;
+          void createIncubationFromIdea(idea);
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', lineHeight: 1.6 }}>
+            报告给出 {ideaOptions.length} 个不同类型脑洞。选中的脑洞会写入书名、简介、世界观、金手指、
+            核心人设与主线大纲，并作为该孵化项目的创作来源。
+          </div>
+          {ideaOptions.map((idea) => {
+            const active = idea.index === selectedIdeaIndex;
+            return (
+              <div
+                key={`${idea.index}-${idea.title}`}
+                role="button"
+                tabIndex={0}
+                data-testid={`insight-idea-option-${idea.index}`}
+                onClick={() => setSelectedIdeaIndex(idea.index)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') setSelectedIdeaIndex(idea.index);
+                }}
+                style={{
+                  border: `1px solid ${active ? 'var(--ds-accent)' : 'var(--ds-border)'}`,
+                  background: active ? 'var(--ds-accent-soft)' : 'var(--ds-surface)',
+                  borderRadius: 10,
+                  padding: '12px 14px',
+                  cursor: 'pointer',
+                  outline: 'none',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: 10,
+                      flexShrink: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: active ? 'var(--ds-text-inverse)' : 'var(--ds-text-secondary)',
+                      background: active ? 'var(--ds-accent)' : 'var(--ds-surface-hover)',
+                    }}
+                  >
+                    {active ? '✓' : idea.index}
+                  </span>
+                  {idea.type ? <Tag color="blue" style={{ margin: 0 }}>{idea.type}</Tag> : null}
+                  <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ds-text-primary)' }}>
+                    《{idea.title}》
+                  </span>
+                </div>
+                {idea.oneLiner ? (
+                  <div style={{ fontSize: 12.5, color: 'var(--ds-text-primary)', marginTop: 8, lineHeight: 1.55 }}>
+                    {idea.oneLiner}
+                  </div>
+                ) : null}
+                {idea.coreConflict ? (
+                  <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginTop: 4, lineHeight: 1.55 }}>
+                    核心冲突：{idea.coreConflict}
+                  </div>
+                ) : null}
+                {idea.targetReader ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 4, lineHeight: 1.5 }}>
+                    目标读者 / 平台：{idea.targetReader}
+                  </div>
+                ) : null}
+                {idea.differentiation ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 4, lineHeight: 1.5 }}>
+                    差异化：{idea.differentiation}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
     </>
   );
 

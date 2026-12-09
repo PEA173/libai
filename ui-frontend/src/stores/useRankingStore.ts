@@ -7,6 +7,7 @@ import type { RankedBook, CategoryTrend, PlatformData, PlatformChannel } from '.
 import { clientV1, API_CONFIG } from '../api/client';
 import { isAlreadyRunningSyncMessage, progressAdvanceKey } from '../components/ranking/syncProgressModel';
 import { SYNC_ALREADY_RUNNING, SYNC_LAST_FAILED } from '../design-system/copy/plainCopy';
+import { isPlatformAvailable, normalizeAvailablePlatform } from '../lib/platformAvailability';
 
 // ===== 类型定义（从独立类型文件重新导出，保持向后兼容） =====
 export type { RankedBook, CategoryTrend, PlatformData, PlatformChannel, SubCategory } from '../types/ranking';
@@ -588,7 +589,7 @@ const generatePlatforms = (): PlatformData[] => [
     name: '红果短剧',
     channels: hongguoChannels,
   },
-];
+].filter((platform) => isPlatformAvailable(platform.id));
 
 // ===== 自动同步定时器 =====
 let syncTimer: ReturnType<typeof setInterval> | null = null;
@@ -676,22 +677,26 @@ export const useRankingStore = create<RankingState>()(
       // Actions
       setRankedBooks: (books) => set({ rankedBooks: books }),
       setCategoryTrends: (trends) => set({ categoryTrends: trends }),
-      setPlatforms: (platforms) => set({ platforms }),
+      setPlatforms: (platforms) => set({
+        platforms: (Array.isArray(platforms) ? platforms : []).filter((p) => isPlatformAvailable(p.id)),
+      }),
       setHotTags: (tags) => set({ hotTags: tags }),
       setBestsellerPatterns: (patterns) => set({ bestsellerPatterns: patterns }),
 
       setSelectedPlatform: (platform) => {
-        const platObj = get().platforms.find((p) => p.id === platform);
+        // 已暂时下架的平台不允许被选中（外部事件/旧缓存仍可能传进来）
+        const nextPlatformId = normalizeAvailablePlatform(platform);
+        const platObj = get().platforms.find((p) => p.id === nextPlatformId);
         const firstChan = platObj?.channels?.[0];
-        const nextChannel = firstChan?.id || (platform === 'fanqie' ? 'fanqie-male-read' : '');
+        const nextChannel = firstChan?.id || (nextPlatformId === 'fanqie' ? 'fanqie-male-read' : '');
         const nextSubCat = firstChan?.subCategories?.[0]?.name || '';
         set({
-          selectedPlatform: platform,
+          selectedPlatform: nextPlatformId,
           selectedChannel: nextChannel,
           selectedSubCategory: nextSubCat,
         });
         if (nextChannel) {
-          get().fetchRankingData(platform, nextChannel);
+          get().fetchRankingData(nextPlatformId, nextChannel);
         }
       },
       setSelectedChannel: (channel) => set({ selectedChannel: channel }),
@@ -712,6 +717,12 @@ export const useRankingStore = create<RankingState>()(
         // v9.7 Hydration 防护：如果 localStorage 尚未恢复，跳过（防止空值覆盖正确数据）
         if (!state._hasHydrated) {
           console.warn('[useRankingStore] Hydration 未完成，跳过 fetchRankingData');
+          return;
+        }
+
+        // 暂时下架的平台不再发起请求（入口已隐藏，这里兜底旧缓存/外部调用）
+        if (!isPlatformAvailable(platformId)) {
+          console.warn('[useRankingStore] 平台已暂时下架，跳过请求:', platformId);
           return;
         }
 
@@ -1246,7 +1257,20 @@ export const useRankingStore = create<RankingState>()(
         // v9.7 标记 Hydration 完成，防止 fetchRankingData 在 localStorage 恢复前执行
         if (state) {
           state._hasHydrated = true;
-          const { selectedPlatform, selectedChannel } = state;
+          let selectedPlatform = state.selectedPlatform;
+          let selectedChannel = state.selectedChannel;
+
+          // 暂时下架的平台不能作为恢复目标：旧 localStorage 里可能还留着红果，
+          // 直接回退到番茄，否则选择器是空值、榜单接口也会一直报错。
+          if (!isPlatformAvailable(selectedPlatform)) {
+            selectedPlatform = normalizeAvailablePlatform(selectedPlatform);
+            selectedChannel = 'fanqie-male-read';
+            useRankingStore.setState({
+              selectedPlatform,
+              selectedChannel,
+              selectedSubCategory: '',
+            });
+          }
 
           // V21.0: 分类自动进入 + 历史分类校验
           // 1) 首次进入（无 localStorage 历史）时 selectedSubCategory 为空
@@ -1254,7 +1278,12 @@ export const useRankingStore = create<RankingState>()(
           // 2) 从 localStorage 恢复的分类若不属于当前频道子分类（频道结构变更/平台切换）
           //    → 回退到第一个分类，避免"选中一个不存在的分类"
           const platform = (state.platforms || []).find(p => p.id === selectedPlatform);
-          const channel = platform?.channels?.find((ch) => ch.id === selectedChannel);
+          const channel = platform?.channels?.find((ch) => ch.id === selectedChannel)
+            || platform?.channels?.[0];
+          if (channel && channel.id !== selectedChannel) {
+            selectedChannel = channel.id;
+            useRankingStore.setState({ selectedChannel });
+          }
           const validCategories = channel?.subCategories?.map((c) => c.name) || [];
           let category = state.selectedSubCategory;
           if (!category || (validCategories.length > 0 && !validCategories.includes(category))) {

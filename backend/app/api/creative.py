@@ -883,6 +883,9 @@ class PersonaReviewRequest(BaseModel):
     chapter_no: int = 0
     novel_id: str = ""
     use_ai: bool = True
+    # 批次 H：作者在编辑器配置的创作策略（锁定内容/边界/去AI味/补充要求），
+    # 由前端按 novel_id 自动携带；审稿按同一份策略判定。
+    strategy: Optional[dict] = None
 
 
 @router.post("/persona-review")
@@ -897,6 +900,7 @@ async def persona_review(request: PersonaReviewRequest):
         chapter_no=request.chapter_no,
         novel_id=request.novel_id,
         use_ai=request.use_ai,
+        strategy=request.strategy,
     )
     return {
         "code": 0,

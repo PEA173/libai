@@ -191,6 +191,7 @@ class UnifiedReviewService:
         chapter_no: int = 1,
         novel_id: str = "",
         use_ai: bool = True,
+        strategy: Optional[Dict[str, Any]] = None,
         **kwargs
     ) -> Dict[str, Any]:
         """统一审稿入口：优先融合 AI 智能，超时或无模型时无缝切换三维确定性诊断"""
@@ -237,6 +238,29 @@ class UnifiedReviewService:
             "请围绕「因果连续性」「人物对白质感」「行文节奏美学」三大维度输出审稿报告。\n"
             "务必引用原文短句作为证据，给出具体的改写建议，言辞专业、客观、直击痛点。不要改写整章，不要输出闲聊。"
         )
+
+        # 批次 H：审稿也必须按作者在编辑器里配置的创作策略来判，不能只按通用偏好。
+        # 锁定内容不得建议改写；创作边界只提示风险，不要求越界修改；de_ai 目标按去AI味标准判定。
+        try:
+            from app.core.generation_strategy import (
+                normalize_generation_strategy,
+                strategy_prompt_blocks,
+            )
+
+            normalized = normalize_generation_strategy(strategy)
+            blocks = strategy_prompt_blocks(normalized)
+            if blocks:
+                system_prompt += (
+                    "\n\n【作者创作策略（本作品，审稿必须以此为准）】\n"
+                    + "\n".join(blocks)
+                    + "\n\n【审稿标尺】\n"
+                    "1. 作者锁定内容不得建议改写或删除，只能围绕它给衔接/呈现建议；\n"
+                    "2. 创作边界内的问题只提示风险与代价，不得要求作者越界修改；\n"
+                    "3. 若策略目标包含 de_ai（去AI味），按去AI味标准判定并给出可执行改法；\n"
+                    "4. 不要用通用网文偏好覆盖作者明确声明的创作意图。"
+                )
+        except Exception as exc:  # 策略注入失败不阻断审稿
+            logger.warning(f"[UnifiedReview] 创作策略注入失败（不阻断审稿）: {exc}")
 
         user_content = f"第 {chapter_no} 章正文样本：\n{content[:12000]}"
 

@@ -33,6 +33,7 @@ import { panelWidth } from '@/design-system/layout/panelBounds';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { ToolbarActions } from '../../components/layout/WorkbenchToolbar';
 import { runPersonaReview } from '@/api/creative';
+import { readStoredGenerationStrategy } from './enhancementTypes';
 import {
   ArrowLeftOutlined,
   SaveOutlined,
@@ -350,6 +351,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         persona,
         chapter_no: currentChapterIndex + 1,
         novel_id: novelId || '',
+        strategy: readStoredGenerationStrategy(String(novelId || '')),
       });
       setReviewReport(res.report || '审稿完成，但模型没有返回内容。');
     } catch (e: any) {

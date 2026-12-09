@@ -2764,6 +2764,18 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
             if _include_contract
             else list(request.get("messages") or [])
         )
+        # 批次 H：作者在编辑器配置的创作策略（锁定内容/边界/去AI味/补充要求）同样约束
+        # 全局助手、编辑器助手、孵化对话等所有聊天入口。前端按 novel_id 自动携带，
+        # 后端在这里统一注入 system，避免每条入口各拼一套。
+        _chat_strategy = _normalize_generation_strategy(request.get("strategy"))
+        if _chat_strategy:
+            messages = _inject_strategy_into_messages(messages, _chat_strategy)
+            logger.info(
+                "[AI Chat] 创作策略已注入: locked=%d boundaries=%d goals=%s",
+                len(_chat_strategy.get("locked_spans") or []),
+                len(_chat_strategy.get("boundaries") or []),
+                _chat_strategy.get("goals") or [],
+            )
         model = _resolve_model_alias(request.get("model", ""))
         provider = request.get("provider", "")
         api_key = request.get("apiKey", "")
@@ -4464,6 +4476,16 @@ async def _ai_chat_stream_core(
         if _include_contract
         else list(request.get("messages") or [])
     )
+    # 批次 H：所有聊天入口（全局助手/编辑器助手/孵化对话）统一注入作者创作策略。
+    _chat_strategy = _normalize_generation_strategy(request.get("strategy"))
+    if _chat_strategy:
+        messages = _inject_strategy_into_messages(messages, _chat_strategy)
+        logger.info(
+            "[AI Stream] 创作策略已注入: locked=%d boundaries=%d goals=%s",
+            len(_chat_strategy.get("locked_spans") or []),
+            len(_chat_strategy.get("boundaries") or []),
+            _chat_strategy.get("goals") or [],
+        )
     raw_requested_model = request.get("model", "")
     model = _resolve_model_alias(raw_requested_model)
     provider = request.get("provider", "")
@@ -7589,6 +7611,21 @@ async def _merge_streams(llm_task, event_task):
 # 前端把每个增量块直接插入当前编辑器（无需复制粘贴）。
 # ============================================================
 
+# 创作策略（锁定内容 / 9 条边界 / 去AI味 / 补充要求）唯一真源已移到
+# app/core/generation_strategy.py：正文生成、卡片生成、AI 对话与审稿共用同一份归一口径。
+# 这里保留旧私有名做别名，避免既有调用方与回归测试改 import。
+from app.core.generation_strategy import (  # noqa: E402
+    STRATEGY_BOUNDARY_LABELS as _STRATEGY_BOUNDARY_LABELS,
+    STRATEGY_MAX_LOCKED as _STRATEGY_MAX_LOCKED,
+    STRATEGY_MAX_LOCKED_CHARS as _STRATEGY_MAX_LOCKED_CHARS,
+    STRATEGY_MAX_CUSTOM_CHARS as _STRATEGY_MAX_CUSTOM_CHARS,
+    normalize_generation_strategy as _normalize_generation_strategy,
+    strategy_prompt_blocks as _strategy_prompt_blocks,
+    inject_strategy_into_messages as _inject_strategy_into_messages,
+    check_locked_content as _check_locked_content,
+)
+
+
 async def _build_write_context(request: dict) -> Optional[dict]:
     """
     P0-2 Chapter-Context 装配契约（验收硬门 Chapter-Context Generation）。
@@ -7879,6 +7916,8 @@ async def ai_write_stream(request: dict):
     ctx: Optional[dict] = await _build_write_context(request)
     if not ctx:
         return _error_stream("缺少作品信息，请切换回当前章节后重试。")
+    # 批次 G：创作策略（作者锁定内容 / 9 条边界 / 去 AI 味 / 补充要求）接入直写链路
+    _strategy = _normalize_generation_strategy(request.get("strategy"))
 
     model = _resolve_model_alias(request.get("model", ""))
     provider = request.get("provider", "")
@@ -8046,6 +8085,8 @@ async def ai_write_stream(request: dict):
         sys_parts.append(ctx["conflict_text"])
     if ctx.get("long_memory_text"):
         sys_parts.append("# 长记忆检索（向量 RAG Top-K，历史相关片段）\n" + ctx["long_memory_text"])
+    # 创作策略块（与抽卡/增强同一份文案；策略为空时零变化，旧调用方行为不变）
+    sys_parts.extend(_strategy_prompt_blocks(_strategy))
     # 动态 ctx 段 → {ctx_block}（非空时前导 \n，与原 "\n".join 输出逐字节等价；
     # 「文风禁令」尾段由 Registry 模板提供，此处不再 extend）
     _ctx_block = ("\n" + "\n".join(sys_parts)) if sys_parts else ""
@@ -8241,9 +8282,28 @@ async def ai_write_stream(request: dict):
                 report: Dict[str, Any] = dict(audit)
                 if ai_audit:
                     report["ai"] = ai_audit
+                # 策略执行证据：锁定内容/边界/去AI味是否真的进入本轮
+                _strategy_defect = None
+                if _strategy:
+                    report["strategy_applied"] = {
+                        "locked_spans": len(_strategy.get("locked_spans") or []),
+                        "boundaries": list(_strategy.get("boundaries") or []),
+                        "goals": list(_strategy.get("goals") or []),
+                    }
+                    lock_fail = _check_locked_content(existing_text, accumulated, _strategy)
+                    if lock_fail:
+                        report["locked_violation"] = lock_fail
+                        _strategy_defect = "locked_content_violated"
+                        logger.warning(
+                            "[WriteStream] 生成内容破坏了作者锁定内容: %s",
+                            [i.get("text") for i in lock_fail.get("items", []) if not i.get("preserved")],
+                        )
                 if defects:
                     report["defects"] = [d[0] for d in defects]
-                    report["note"] = "以下门禁未通过：" + "、".join(d[0] for d in defects)
+                if _strategy_defect:
+                    report.setdefault("defects", []).append(_strategy_defect)
+                if report.get("defects"):
+                    report["note"] = "以下门禁未通过：" + "、".join(report["defects"])
 
                 # ===== 统一 Card 终态：Continuity + Transition + Persist =====
                 if card is not None:
@@ -8426,6 +8486,11 @@ async def draw_card_compare(request: DrawCardCompareRequest):
         except Exception as e:
             logger.warning(f"[抽卡对比] Agent 工具增强失败，回退到普通模式: {e}")
 
+    # 批次 G：创作策略接入（此前 strategy 字段声明了但完全没使用）
+    _strategy = _normalize_generation_strategy(request.strategy)
+    _strategy_blocks = _strategy_prompt_blocks(_strategy)
+    _strategy_suffix = ("\n\n" + "\n\n".join(_strategy_blocks)) if _strategy_blocks else ""
+
     async def _generate_one(idx: int) -> dict:
         """生成单个候选版本"""
         try:
@@ -8435,6 +8500,7 @@ async def draw_card_compare(request: DrawCardCompareRequest):
                     "content": (
                         "你是一位专业的小说作家。请根据用户的提示创作内容。"
                         "直接输出创作内容，不要添加解释或说明。"
+                        + _strategy_suffix
                     ),
                 },
                 {
@@ -8571,6 +8637,8 @@ async def generate_cards(request: GenerateCardsRequest):
         raise HTTPException(status_code=400, detail="缺少作品或正文信息，请切换回当前章节后重试。")
 
     existing_text = request.existing_text or ctx.get("existing_text", "")
+    # 批次 G：创作策略统一规整（作者锁定内容 / 9 条边界 / 去 AI 味 / 补充要求）
+    _strategy = _normalize_generation_strategy(request.strategy)
     # P0 纠偏：空正文允许抽卡（NEW_CHAPTER_GENERATION 模式）
 
     enable_thinking = request.enable_thinking or False
@@ -8734,33 +8802,8 @@ async def generate_cards(request: GenerateCardsRequest):
     if ctx.get("long_memory_text"):
         sys_parts.append("# 长记忆检索\n" + ctx["long_memory_text"])
 
-    # 注入 AI 安全策略（作者锁定内容 + 9大创作边界 + 去AI味）
-    strategy = request.strategy or {}
-    locked_spans = strategy.get("locked_spans") or []
-    if locked_spans:
-        locked_texts = [s.get("text", "") for s in locked_spans if isinstance(s, dict) and s.get("text")]
-        if locked_texts:
-            sys_parts.append("# 【作者绝对锁定内容（P0 逐字保护，严禁违背或篡改）】\n" + "\n".join(f"- {t}" for t in locked_texts))
-
-    boundaries = strategy.get("boundaries") or []
-    if boundaries:
-        boundary_labels = {
-            "plot_facts": "不改变已发生剧情事实",
-            "no_new_settings": "不擅自引入未经确认的新设定或新人物",
-            "character_core": "不修改角色核心性格与人设",
-            "pov": "不改变叙事视角（第三人称/第一人称保持绝对一致）",
-            "timeline": "不打乱时间线与因果先后",
-            "preserve_foreshadow": "不破坏已有伏笔与线索",
-            "keep_goal": "不偏离本章既定剧情目标",
-            "preserve_author_intent": "严格尊重作者表达意图",
-            "preserve_narrative_voice": "保持本书叙事文风声线",
-        }
-        b_lines = [boundary_labels.get(b, b) for b in boundaries]
-        sys_parts.append("# 【创作边界硬性纪律（严禁跨越）】\n" + "\n".join(f"- {l}" for l in b_lines))
-
-    goals = strategy.get("goals") or []
-    if "de_ai" in goals:
-        sys_parts.append("# 【去AI味高阶禁令】\n- 严禁章末空洞哲理升华\n- 严禁机械三排比短句\n- 严禁滥用破折号（——）\n- 消除「不是…而是…」转折变体\n- 剔除无意义感官堆砌与虚浮内心戏")
+    # 创作策略块（与直写/增强同一份文案；策略为空时零变化）
+    sys_parts.extend(_strategy_prompt_blocks(_strategy))
 
     # 动态 ctx 段 → {ctx_block}；「文风禁令」尾段由 Registry 模板提供
     _ctx_block = ("\n" + "\n".join(sys_parts)) if sys_parts else ""
@@ -8820,6 +8863,10 @@ async def generate_cards(request: GenerateCardsRequest):
             content = result_text.strip() if result_text else ""
             if not content:
                 raise ValueError("LLM 返回空内容")
+
+            # 锁定内容事后校验：最终章节文本必须逐字保留锁定 span；违反即丢弃该候选
+            if _check_locked_content(existing_text, content, _strategy):
+                raise ValueError("AI 输出破坏了作者锁定内容，候选已丢弃")
 
             # 连续性格守预检
             continuity_result = {"status": "PASS", "issues": []}

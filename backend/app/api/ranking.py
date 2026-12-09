@@ -273,6 +273,15 @@ PLATFORMS = {
     "hongguo": {"name": "红果短剧", "rankTypes": ["题材综合榜", "题材供需榜", "题材飙升榜", "红果热播榜", "红果好评榜", "红果预约榜", "抖音热播榜", "番茄短剧IP池"]},
 }
 
+# 暂时下架红果短剧：只在对外入口过滤，采集适配器 / 登录接口 / 历史数据全部保留。
+# 恢复时把这里改回 True 即可，前端同步改 ui-frontend/src/lib/platformAvailability.ts。
+HONGGUO_PLATFORM_ENABLED = False
+
+
+def _is_platform_visible(platform_id: str) -> bool:
+    """对外平台列表是否可见（当前仅用于暂时下架红果）。"""
+    return HONGGUO_PLATFORM_ENABLED or platform_id != "hongguo"
+
 
 
 def book_info_to_response(book) -> Optional[BookResponse]:
@@ -1230,6 +1239,7 @@ async def get_platforms():
     return [
         PlatformInfo(id=k, name=v["name"], rankTypes=v["rankTypes"])
         for k, v in PLATFORMS.items()
+        if _is_platform_visible(k)
     ]
 
 
@@ -2743,7 +2753,10 @@ async def trigger_live_sync_all_platforms(
     返回各平台的同步成果、记录数及最新的物理时间戳。
     """
     results = {}
-    sync_platforms = ["fanqie", "qimao", "qidian", "faloo", "jjwxc", "zhihu_yanyan", "hongguo"]
+    sync_platforms = [
+        p for p in ["fanqie", "qimao", "qidian", "faloo", "jjwxc", "zhihu_yanyan", "hongguo"]
+        if _is_platform_visible(p)
+    ]
 
     async def _sync_single(plat: str):
         try:
@@ -3318,6 +3331,8 @@ async def get_ranking_sources():
     status = load_status()
     sources = []
     for s in PLATFORM_SOURCES:
+        if not _is_platform_visible(s["id"]):
+            continue
         ev = status.get(s["id"]) or {}
         sources.append({
             "id": s["id"],

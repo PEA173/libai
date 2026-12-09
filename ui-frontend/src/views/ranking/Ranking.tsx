@@ -44,6 +44,7 @@ import { getScrollContainer, scrollPageToTop } from '../../lib/scroll';
 import BookCoverPrompt from '../../components/ranking/BookCoverPrompt';
 import { PlatformLogo } from '../../components/ranking/PlatformLogo';
 import HongguoAuthModal from '../../components/ranking/HongguoAuthModal';
+import { isPlatformAvailable, normalizeAvailablePlatform } from '@/lib/platformAvailability';
 import SyncProgressPanel from '../../components/ranking/SyncProgressPanel';
 
 const { Title, Text } = Typography;
@@ -287,7 +288,7 @@ export default function Ranking() {
   const PAGE_SIZE = 30;
 
   const PLATFORM_KEY = 'ranking-active-platform';
-  const SUPPORTED_PLATFORMS: Array<{ id: string; label: string; emoji: string; tabs: Record<string, { label: string; gender?: string; rankType: string }> }> = [
+  const ALL_SUPPORTED_PLATFORMS: Array<{ id: string; label: string; emoji: string; tabs: Record<string, { label: string; gender?: string; rankType: string }> }> = [
     {
       id: 'fanqie',
       label: '番茄小说',
@@ -394,9 +395,10 @@ export default function Ranking() {
       },
     },
   ];
+  const SUPPORTED_PLATFORMS = ALL_SUPPORTED_PLATFORMS.filter((p) => isPlatformAvailable(p.id));
 
   const [selectedPlatformId, setSelectedPlatformId] = useState<string>(() => {
-    try { return localStorage.getItem(PLATFORM_KEY) || 'fanqie'; } catch { return 'fanqie'; }
+    try { return normalizeAvailablePlatform(localStorage.getItem(PLATFORM_KEY) || 'fanqie'); } catch { return 'fanqie'; }
   });
   // 红果短剧创作者中心 Cookie 连接状态
   const [hongguoLoggedIn, setHongguoLoggedIn] = useState(false);

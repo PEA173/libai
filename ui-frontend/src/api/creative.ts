@@ -591,6 +591,8 @@ export async function runPersonaReview(params: {
   persona: string;
   chapter_no?: number;
   novel_id?: string;
+  /** 批次 H：作者创作策略（锁定内容/边界/去AI味/补充要求），审稿按同一份策略判定 */
+  strategy?: Record<string, any>;
 }): Promise<{ persona: string; report: string }> {
   const res: any = await aiClient.post('/creative/persona-review', params);
   const data = unwrapPayload(res);

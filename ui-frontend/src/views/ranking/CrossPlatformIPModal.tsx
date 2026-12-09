@@ -16,6 +16,7 @@ import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { panelWidth } from '@/design-system/layout/panelBounds';
 import { bookCoverSrc } from '@/utils/cover';
+import { isPlatformAvailable } from '@/lib/platformAvailability';
 
 interface PlatformItem {
   platform: string;
@@ -147,7 +148,7 @@ const MIGRATION_PLATFORM_OPTIONS = [
   { label: '晋江文学城', value: 'jjwxc' },
   { label: '盐言故事', value: 'zhihu_yanyan' },
   { label: '红果短剧', value: 'hongguo' },
-];
+].filter((opt) => !opt.value || isPlatformAvailable(opt.value));
 
 interface Props {
   open: boolean;

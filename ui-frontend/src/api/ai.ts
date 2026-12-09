@@ -24,6 +24,9 @@ import {
 import { pushBootSample } from '../components/ai/bootEstimate';
 // T-449：传输层（默认 SSE；判定被边缘缓冲就自动切 WS，输出对下游完全同形的字节流）
 import { openChatStreamTransport } from './aiWs';
+// 批次 H：所有 AI 对话入口按 novel_id 自动携带作者创作策略（锁定内容/边界/去AI味/补充要求）。
+// enhancementTypes 是纯函数模块，不反向依赖 UI，这里只读 localStorage。
+import { readStoredGenerationStrategy } from '../views/editor/enhancementTypes';
 
 /**
  * C-12（T-400）：后端 done.citations 的形状（引用逐条回查的结论）。
@@ -768,6 +771,8 @@ export async function aiChatWithUsage(
   // V19: 传递 novel_id 以启用 CreativeAgentLoop 的创作语境自动注入
   if (options?.novelId) {
     payload.novel_id = options.novelId;
+    const strategy = readStoredGenerationStrategy(String(options.novelId));
+    if (strategy) payload.strategy = strategy;
   }
 
   // V27: 跨书参考通道（AI 助手勾选的其他作品，后端经 build_knowledge_context 检索并标注来源）
@@ -1229,7 +1234,11 @@ export function aiChatStream(
     temperature: options.temperature ?? model?.temperature ?? 1,
     max_tokens: options.maxTokens ?? model?.maxTokens ?? 0,
   };
-  if (options.novelId) payload.novel_id = options.novelId;
+  if (options.novelId) {
+    payload.novel_id = options.novelId;
+    const strategy = readStoredGenerationStrategy(String(options.novelId));
+    if (strategy) payload.strategy = strategy;
+  }
   if (options.referenceNovelIds?.length) payload.reference_novel_ids = options.referenceNovelIds;
   // 与 aiChatWithUsage 同款三态语义：true=强制联网 / false=明确关闭 / 不传=后端 ToolDecision 自动
   if (options.webSearch !== undefined) payload.web_search = options.webSearch;
@@ -2111,6 +2120,8 @@ export function aiWriteStream(
     contextEnabled?: boolean;
     contextCharCount?: number;
     contextChapterCount?: number | null;
+    /** 批次 G：创作策略（作者锁定内容/边界/去AI味/补充要求），随正文生成一并下发。 */
+    strategy?: Record<string, any>;
   },
   model: { modelId?: string; temperature?: number },
   callbacks: {
@@ -2139,6 +2150,7 @@ export function aiWriteStream(
     context_chapter_count: payload.contextChapterCount,
     temperature: model.temperature ?? resolved?.temperature ?? 1,
   };
+  if (payload.strategy) body.strategy = payload.strategy;
   if (resolved) {
     body.provider = resolved.provider;
     body.model = resolved.model;

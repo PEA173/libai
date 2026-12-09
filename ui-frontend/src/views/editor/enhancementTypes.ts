@@ -161,6 +161,59 @@ export interface DiffResult {
 export const POLICY_STORAGE_KEY_PREFIX = 'enhancement_policy_v2_';
 export const LOCKED_SPANS_UPDATED_EVENT = 'enhancement:locked-spans-updated';
 
+/** 生成链路（直写/抽卡）可用的策略子集：localStorage 原文 → 后端 strategy 字段。 */
+export interface StoredGenerationStrategy {
+  goals: string[];
+  boundaries: string[];
+  locked_spans: LockedSpan[];
+  custom_prompt?: string;
+  pacing?: number;
+  intensity?: string;
+  context_sources?: string[];
+  paragraph_policy?: string;
+}
+
+/**
+ * 读取本作品的创作策略（作者锁定内容 / 9 条边界 / 去 AI 味 / 治理补充要求）。
+ *
+ * 兼容历史数据：PolicySettingsPanel 写的是 camelCase（lockedSpans），
+ * 生成链路需要 snake_case（locked_spans）——在这里统一归一，避免两边再各写一套。
+ */
+export function readStoredGenerationStrategy(novelId: string): StoredGenerationStrategy | undefined {
+  if (!novelId) return undefined;
+  try {
+    const raw = localStorage.getItem(POLICY_STORAGE_KEY_PREFIX + novelId);
+    if (!raw) return undefined;
+    const p = JSON.parse(raw) || {};
+    const spansRaw = Array.isArray(p.locked_spans)
+      ? p.locked_spans
+      : (Array.isArray(p.lockedSpans) ? p.lockedSpans : []);
+    const locked: LockedSpan[] = spansRaw
+      .filter((s: any) => s && String(s.text || '').trim())
+      .map((s: any, i: number) => ({ index: i, text: String(s.text).trim() }));
+    const goals: string[] = Array.isArray(p.goals) ? p.goals.filter((g: any) => typeof g === 'string') : [];
+    const boundaries: string[] = Array.isArray(p.boundaries)
+      ? p.boundaries.filter((b: any) => typeof b === 'string')
+      : [];
+    const custom = String(p.customPrompt || p.custom_prompt || '').trim();
+    if (!locked.length && !boundaries.length && !goals.length && !custom) {
+      return undefined;
+    }
+    return {
+      goals,
+      boundaries,
+      locked_spans: locked,
+      custom_prompt: custom || undefined,
+      pacing: typeof p.pacing === 'number' ? p.pacing : undefined,
+      intensity: typeof p.intensity === 'string' ? p.intensity : undefined,
+      context_sources: Array.isArray(p.contextSources) ? p.contextSources : p.context_sources,
+      paragraph_policy: p.paragraphPolicy || p.paragraph_policy,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 将指定文本添加到作者锁定内容中（不可修改 · 逐字保留）
  * 供划词智能浮层与右键菜单直接调用

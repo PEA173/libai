@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import { message } from 'antd';
 import { aiWriteStream } from '../../../api/ai';
+import { readStoredGenerationStrategy } from '../enhancementTypes';
 
 export interface WriteStreamState {
   /** 正在流式写入 */
@@ -164,6 +165,9 @@ export function useWriteStream(params: {
         contextEnabled,
         contextCharCount,
         contextChapterCount,
+        // 批次 G：把作者策略（锁定内容/边界/去AI味/补充要求）带进直写链路；
+        // 每次开始/继续都重新读，确保刚在策略面板里的修改立刻生效。
+        strategy: readStoredGenerationStrategy(novelId),
       },
       { modelId: modelId || undefined, temperature: 0.7 },
       {

@@ -13,6 +13,7 @@ import { renderHook, act } from '@testing-library/react';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { useWriteStream } from '../useWriteStream';
+import { aiWriteStream } from '../../../../api/ai';
 
 const ORIGINAL_HTML = '<p>原文第一段。</p><p>原文第二段。</p>';
 
@@ -46,6 +47,7 @@ describe('useWriteStream', () => {
   beforeEach(() => {
     capturedCb = null;
     abortSpy.mockClear();
+    localStorage.clear();
   });
 
   function setup(backendEditable = true) {
@@ -57,8 +59,7 @@ describe('useWriteStream', () => {
     return { editor, ...utils };
   }
 
-  it('流式增量按段落插入正文末尾，原文前缀不动', async () => {
-    const { editor, result } = setup();
+  it('流式增量按段落插入正文末尾，原文前缀不动', async () => {    const { editor, result } = setup();
     act(() => { result.current.startWrite('续写要求', 300); });
     expect(editor.isEditable).toBe(false); // 写期间锁定
 
@@ -144,5 +145,23 @@ describe('useWriteStream', () => {
     act(() => { result.current.undoWrite(); });
     expect(editor.getHTML()).toBe(ORIGINAL_HTML);
     expect(result.current.writeState.canUndo).toBe(false);
+  });
+
+  it('直写请求携带本地创作策略（lockedSpans → locked_spans 归一）', () => {
+    localStorage.setItem('enhancement_policy_v2_n1', JSON.stringify({
+      goals: ['de_ai'],
+      boundaries: ['pov'],
+      lockedSpans: [{ index: 0, text: ' 锁定句。 ' }],
+      customPrompt: '别写雨夜',
+    }));
+    const { result } = setup();
+
+    act(() => { result.current.startWrite('继续写', 100); });
+
+    const payload = vi.mocked(aiWriteStream).mock.calls.at(-1)![0] as any;
+    expect(payload.strategy.goals).toEqual(['de_ai']);
+    expect(payload.strategy.boundaries).toEqual(['pov']);
+    expect(payload.strategy.locked_spans).toEqual([{ index: 0, text: '锁定句。' }]);
+    expect(payload.strategy.custom_prompt).toBe('别写雨夜');
   });
 });

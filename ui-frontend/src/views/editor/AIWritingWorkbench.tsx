@@ -46,6 +46,7 @@ import type {
   GenerationCard, GenerationTask, CommitResult,
   CardStatus, RiskLevel, GenerationMode,
 } from './generationTaskTypes';
+import { readStoredGenerationStrategy } from './enhancementTypes';
 
 const { Text, Paragraph } = Typography;
 
@@ -341,21 +342,16 @@ export default function AIWritingWorkbench({
   }>({ lockedCount: 0, boundaryCount: 0, rawPolicy: null });
 
   const loadPolicy = useCallback(() => {
-    try {
-      const raw = localStorage.getItem(`enhancement_policy_v2_${novelId}`);
-      if (raw) {
-        const p = JSON.parse(raw);
-        const locked = (p.locked_spans || []).filter((s: any) => s?.text?.trim());
-        const boundaries = p.boundaries || [];
-        setPolicySummary({
-          lockedCount: locked.length,
-          boundaryCount: boundaries.length,
-          rawPolicy: p,
-        });
-        return;
-      }
-    } catch (e) {
-      console.error('[AIWritingWorkbench] 加载安全策略异常:', e);
+    // 统一从 localStorage 归一读取：历史数据里锁定内容存的是 lockedSpans（camel），
+    // 生成链路需要 locked_spans（snake）——不归一的话锁定内容会永远读成 0 条。
+    const policy = readStoredGenerationStrategy(novelId);
+    if (policy) {
+      setPolicySummary({
+        lockedCount: policy.locked_spans.length,
+        boundaryCount: policy.boundaries.length,
+        rawPolicy: policy,
+      });
+      return;
     }
     setPolicySummary({ lockedCount: 0, boundaryCount: 0, rawPolicy: null });
   }, [novelId]);
@@ -403,6 +399,7 @@ export default function AIWritingWorkbench({
       locked_spans: policySummary.rawPolicy.locked_spans,
       pacing: policySummary.rawPolicy.pacing,
       intensity: policySummary.rawPolicy.intensity,
+      custom_prompt: policySummary.rawPolicy.custom_prompt,
     } : undefined;
 
     // 多模型分屏同写：立即渲染 N 列生成态卡片，各模型独立并发请求、谁先写完谁先出稿，互不阻塞
@@ -621,6 +618,7 @@ export default function AIWritingWorkbench({
             locked_spans: policySummary.rawPolicy.locked_spans,
             pacing: policySummary.rawPolicy.pacing,
             intensity: policySummary.rawPolicy.intensity,
+            custom_prompt: policySummary.rawPolicy.custom_prompt,
           } : undefined,
         });
         const newData = res?.data;
@@ -767,6 +765,7 @@ export default function AIWritingWorkbench({
         persona: 'review_de_ai',
         chapter_no: chapterNumber,
         novel_id: novelId,
+        strategy: readStoredGenerationStrategy(String(novelId || '')),
       });
       setCardReviewModal(prev => ({
         ...prev,
