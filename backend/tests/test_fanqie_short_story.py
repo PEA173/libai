@@ -43,6 +43,9 @@ def test_parse_short_story_item_maps_genre8_fields():
     assert book.gender == "short"
     assert book.words == 15006
     assert book.rating == 9.8
+    assert book.cover_url.startswith("https://p6-novel.byteimg.com/")
+    assert "bytecdn.cn" not in book.cover_url
+    assert "~tplv-noop.image" in book.cover_url
     assert book.status == "已完结"
     assert book.heat == 0                       # 平台未下发在读，不伪造
     tags = json.loads(book.tags)

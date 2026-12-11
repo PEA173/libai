@@ -11,10 +11,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SHELL_GLOBAL_KEY,
+  __resetShellSubscriptionsForTest,
   isElectronShell,
   readShellBridge,
   shellAddressTarget,
   subscribeShellOpenInNewTab,
+  subscribeShellOpenInNewTabFallback,
 } from '../shellBridge';
 
 function installShell(extra: Record<string, unknown> = {}) {
@@ -26,6 +28,7 @@ function installShell(extra: Record<string, unknown> = {}) {
 }
 
 afterEach(() => {
+  __resetShellSubscriptionsForTest();
   delete (window as unknown as Record<string, unknown>)[SHELL_GLOBAL_KEY];
 });
 
@@ -50,7 +53,9 @@ describe('壳标记（preload → 页面）', () => {
   });
 
   it('新窗口订阅：web 模式是空订阅（返回可调用的取消函数），壳模式能收到 url 且能退订', () => {
-    expect(typeof subscribeShellOpenInNewTab(() => undefined)).toBe('function');
+    const emptyOff = subscribeShellOpenInNewTab(() => undefined);
+    expect(typeof emptyOff).toBe('function');
+    emptyOff();
 
     const handler = vi.fn();
     const holder: { handler?: (url: string) => void } = {};
@@ -68,6 +73,43 @@ describe('壳标记（preload → 页面）', () => {
     expect(handler).toHaveBeenCalledWith('https://example.com/x');
     unsubscribe();
     expect(off).toHaveBeenCalled();
+  });
+
+  /**
+   * 2026-12-11 现场（设置页点「下载 GGUF」毫无反应）：
+   * 主进程 deny 掉 target=_blank 后只发一条 IPC，而只有内置浏览器标签在订阅。
+   * 用户不在浏览器页 → 没有承接方 → 链接静默死掉。这里钉住兜底：
+   * 无人承接时交给系统浏览器，绝不静默。
+   */
+  it('没有内置浏览器承接时，新窗口请求落到兜底（系统浏览器），且兜底只吃「无人接」的那一份', () => {
+    const holder: { handler?: (url: string) => void } = {};
+    installShell({
+      onOpenInNewTab: (cb: (url: string) => void) => {
+        holder.handler = cb;
+        return () => undefined;
+      },
+    });
+
+    const push = (url: string) => (holder.handler as unknown as (u: string) => void)(url);
+    const fallback = vi.fn();
+    const offFallback = subscribeShellOpenInNewTabFallback(fallback);
+
+    push('https://modelscope.cn/api/v1/models/x/y/repo?FilePath=a.gguf');
+    expect(fallback).toHaveBeenCalledTimes(1);
+
+    // 内置浏览器标签一挂上，链接就该回到应用内新标签，不再打扰系统浏览器
+    const inApp = vi.fn();
+    const offInApp = subscribeShellOpenInNewTab(inApp);
+    push('https://example.com/in-app');
+    expect(inApp).toHaveBeenCalledWith('https://example.com/in-app');
+    expect(fallback).toHaveBeenCalledTimes(1);
+
+    // 标签卸载后，兜底重新接管
+    offInApp();
+    push('https://example.com/after-unmount');
+    expect(fallback).toHaveBeenCalledTimes(2);
+
+    offFallback();
   });
 });
 

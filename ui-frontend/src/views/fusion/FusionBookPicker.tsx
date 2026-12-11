@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Empty, Input, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
-import { ArrowLeftOutlined, BookOutlined, CheckCircleFilled, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import { bookCoverSrc } from '@/utils/cover';
+import { Alert, Button, Checkbox, Empty, Input, InputNumber, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
+import { ArrowLeftOutlined, BookOutlined, CheckCircleFilled, EyeOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { getPlatforms, getRanking, type Book, type PlatformInfo } from '@/services/rankingApi';
+import { RANKING_PLATFORMS, findRankingPlatform, defaultRankingTabKey } from '@/constants/rankingBoards';
 import { searchFanqieBooks } from '@/api/fanqieSiteSearch';
 import {
   FUSION_SEARCH_NO_RESULT,
@@ -13,8 +15,19 @@ import {
 import { useNovelStore } from '@/stores/useNovelStore';
 import { useFusionStore } from '@/stores/useFusionStore';
 import { skillApi, type BackendSkill } from '@/api/skill';
+import { platformAuthApi, type PlatformIdentity } from '@/api/platformAuth';
+import { openPlatformAuth } from '@/components/platform/PlatformAuthModal';
+import { getChapterContent, getNovelChapters } from '@/api/downloader';
 import type { FusionAssetPayload } from '@/api/fusion';
 import { splitBookText, type BookSegment } from './splitBookText';
+import {
+  FUSION_DEFAULT_CHAPTERS,
+  FUSION_MAX_CHAPTERS,
+  buildFusionChapterAttachments,
+  fusionNovelId,
+  isFusionCreationSkill,
+  normalizeChapterRange,
+} from './fusionSourceScope';
 
 const { Text, Title } = Typography;
 
@@ -25,6 +38,8 @@ type PickerBook = {
   category: string;
   description: string;
   cover?: string;
+  /** 榜单内排名（搜索/本地/我的书籍没有，界面不编） */
+  rank?: number;
   source: 'ranking' | 'mine' | 'local';
   /** 全站搜索结果才有：章节数（番茄没给就是 null，界面不编） */
   chapterCount?: number | null;
@@ -32,7 +47,30 @@ type PickerBook = {
   statusText?: string;
   text?: string;
   segments?: BookSegment[];
+  platform?: string;
 };
+
+interface BookChapterScope {
+  start: number;
+  end: number;
+  total?: number;
+  loadingCatalog?: boolean;
+  loadingText?: boolean;
+  error?: string;
+  loadedChars?: number;
+  missing?: number[];
+  truncated?: number[];
+}
+
+export interface FusionChapterAttachment {
+  bookId: string;
+  title: string;
+  start: number;
+  end: number;
+  text: string;
+  missing: number[];
+  truncated: number[];
+}
 
 // 跨孵化项目/组件重挂载保留当前选书；只有用户点“清空已选”才重置。
 let _pickerSelectionMemory: { selected: string[]; data: Record<string, PickerBook> } = {
@@ -48,18 +86,26 @@ const DEFAULT_PLATFORMS: PlatformInfo[] = [
   { id: 'faloo', name: '飞卢小说', rankTypes: ['鲜花榜', '月票榜', '新书榜'] },
 ];
 
-const RANK_TABS = [
-  { key: 'male-read', label: '男频阅读榜', rankType: '阅读榜', gender: 'male' },
-  { key: 'male-new', label: '男频新书榜', rankType: '新书榜', gender: 'male' },
-  { key: 'female-read', label: '女频阅读榜', rankType: '阅读榜', gender: 'female' },
-  { key: 'female-new', label: '女频新书榜', rankType: '新书榜', gender: 'female' },
-] as const;
+/**
+ * 榜单页签不再在熔炉里另写一套。
+ *
+ * 2026-12-11 用户要求「对齐成扫榜的完整页签」：七猫的女频五个榜、番茄的男频完本榜
+ * 这些次级频道，扫榜一直有，熔炉以前只显示后端 rankTypes（各平台自己那一列），
+ * 于是两边永远差几个榜。现在直接用 `@/constants/rankingBoards` 的同一张表：
+ * 扫榜有什么，熔炉就有什么，请求参数（rank_type / gender）也逐字一致。
+ *
+ * 表外平台（后端以后新增、前端还没登记的）仍回落到 rankTypes，不会变成空白。
+ */
+/** 每页条数：与后端 le=600 的上限留余量，一屏 200 本足够，滚到底继续续页 */
+const RANK_PAGE_SIZE = 200;
 
 export interface FusionStartMeta {
   books: Array<{ id: string; title: string; author: string; category?: string }>;
   skillId?: string;
   skillTitle?: string;
+  skillContent?: string;
   prompt: string;
+  chapterAttachments?: FusionChapterAttachment[];
 }
 
 export default function FusionBookPicker({
@@ -82,14 +128,19 @@ export default function FusionBookPicker({
   const [tab, setTab] = useState<'ranking' | 'mine'>('ranking');
   const [platforms, setPlatforms] = useState<PlatformInfo[]>(DEFAULT_PLATFORMS);
   const [platform, setPlatform] = useState<string>('fanqie');
-  const [rankTab, setRankTab] = useState<(typeof RANK_TABS)[number]['key']>(
-    defaultChannel === 'female' ? 'female-read' : 'male-read'
+  const [rankTab, setRankTab] = useState<string>(
+    defaultRankingTabKey('fanqie', defaultChannel === 'female' ? 'female' : 'male') || 'male_reading'
   );
   const [otherRankType, setOtherRankType] = useState<string>('');
   const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
   const [books, setBooks] = useState<PickerBook[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  /** 榜单总条数（后端 total）；用来判断「还有没有下一页」，也用来对照 AI 扫榜的同一榜单 */
+  const [boardTotal, setBoardTotal] = useState(0);
+  const boardReqSeq = useRef(0);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const [selected, setSelected] = useState<string[]>(_pickerSelectionMemory.selected);
   const [selectedData, setSelectedData] = useState<Record<string, PickerBook>>(_pickerSelectionMemory.data);
   const [creating, setCreating] = useState(false);
@@ -105,7 +156,19 @@ export default function FusionBookPicker({
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchKeywordRef = useRef('');
 
-  const activeRank = RANK_TABS.find((x) => x.key === rankTab) ?? RANK_TABS[0];
+  /** 当前平台在扫榜页签表里的完整榜单；表外平台为 undefined（回落到后端 rankTypes） */
+  const activePlatformTabs = useMemo(() => findRankingPlatform(platform)?.tabs, [platform]);
+  const activeRank = useMemo(() => {
+    if (!activePlatformTabs) return null;
+    return activePlatformTabs[rankTab] ?? Object.values(activePlatformTabs)[0] ?? null;
+  }, [activePlatformTabs, rankTab]);
+  /** 当前看的是哪个频道：切平台时按它挑新平台同频道的榜（女频用户切到七猫仍是女频） */
+  const activeChannel = activeRank?.gender === 'female' || activeRank?.gender === 'male' ? activeRank.gender : undefined;
+  /** 平台按钮顺序与扫榜一致：表内平台按表序，表外平台（后端新加）排后面 */
+  const orderedPlatforms = useMemo(() => {
+    const order = new Map(RANKING_PLATFORMS.map((p, i) => [p.id, i]));
+    return [...platforms].sort((a, b) => (order.get(a.id) ?? 999) - (order.get(b.id) ?? 999));
+  }, [platforms]);
   const activePlatformInfo = useMemo(
     () => platforms.find((p) => p.id === platform) ?? platforms[0],
     [platforms, platform],
@@ -140,14 +203,25 @@ export default function FusionBookPicker({
     };
   }, [open]);
 
-  const loadRanking = useCallback(async () => {
-    setLoading(true);
+  /** 短故事没有「全部」频道，与 AI 扫榜同口径落「婚姻家庭」 */
+  const rankCategory = platform === 'fanqie' && activeRank?.rankType === '短故事' ? '婚姻家庭' : undefined;
+
+  /**
+   * 分页取榜单。此前固定只取 200 条、界面还只渲染前 80 条，
+   * 而 AI 扫榜是「滚到底继续续页到 total」—— 同一张番茄男频阅读榜（total 570）
+   * 就在这里被砍成 80 本，用户看到的两处数量自然对不上。
+   */
+  const fetchRanking = useCallback(async (offset: number, append: boolean) => {
+    const seq = ++boardReqSeq.current;
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     setError('');
     try {
-      const res =
-        platform === 'fanqie'
-          ? await getRanking('fanqie', activeRank.rankType, undefined, activeRank.gender, undefined, 200, 0)
-          : await getRanking(platform, effectiveOtherRankType, undefined, undefined, undefined, 200, 0);
+      // 表内平台：rank_type / gender 与扫榜逐字一致；表外平台：回落到后端 rankTypes
+      const res = activeRank
+        ? await getRanking(platform, activeRank.rankType, rankCategory, activeRank.gender, undefined, RANK_PAGE_SIZE, offset)
+        : await getRanking(platform, effectiveOtherRankType, undefined, undefined, undefined, RANK_PAGE_SIZE, offset);
+      if (seq !== boardReqSeq.current) return; // 已切平台/切榜，旧页别再写入
       const list: PickerBook[] = (res?.books ?? []).map((b: Book) => ({
         id: b.bookId || b.id,
         title: b.name,
@@ -155,30 +229,59 @@ export default function FusionBookPicker({
         category: b.category || '',
         description: b.description || '',
         cover: b.coverUrl,
+        rank: Number(b.rank) || undefined,
         source: 'ranking',
+        platform: b.platform || platform,
       }));
-      setBooks(list);
+      setBooks((prev) => {
+        if (!append) return list;
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...list.filter((x) => !seen.has(x.id))];
+      });
+      const total = Number(res?.total);
+      setBoardTotal(Number.isFinite(total) && total > 0 ? total : offset + list.length);
     } catch (e: any) {
+      if (seq !== boardReqSeq.current) return;
       setError(e?.message || '榜单加载失败');
-      setBooks([]);
+      if (!append) {
+        setBooks([]);
+        setBoardTotal(0);
+      }
     } finally {
-      setLoading(false);
+      if (seq === boardReqSeq.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
-  }, [platform, activeRank.gender, activeRank.rankType, effectiveOtherRankType]);
+  }, [platform, activeRank, rankCategory, effectiveOtherRankType]);
+
+  const loadRanking = useCallback(() => fetchRanking(0, false), [fetchRanking]);
+
+  const loadMoreRanking = useCallback(() => {
+    if (loading || loadingMore) return;
+    if (books.length === 0 || books.length >= boardTotal) return;
+    void fetchRanking(books.length, true);
+  }, [fetchRanking, loading, loadingMore, books.length, boardTotal]);
+
+  // 平台切换后不能沿用前一平台的 ID/能力；已选书按各自 platform 保留。
 
   useEffect(() => {
     _pickerSelectionMemory = { selected, data: selectedData };
   }, [selected, selectedData]);
 
+  /**
+   * 从孵化项目进来时按项目频道校准一次页签（女频项目不该落在男频榜）。
+   * 不依赖 platform：用户自己切过频道后再换平台，按「当前频道」走（见平台按钮）。
+   */
   useEffect(() => {
-    if (!open) return;
-    if (defaultChannel === 'female' && rankTab.startsWith('male-')) {
-      setRankTab('female-read');
-      setCategory('');
-    } else if (defaultChannel === 'male' && rankTab.startsWith('female-')) {
-      setRankTab('male-read');
-      setCategory('');
-    }
+    if (!open || !defaultChannel) return;
+    setRankTab((cur) => {
+      const tabs = findRankingPlatform(platform)?.tabs;
+      if (tabs && tabs[cur]?.gender === defaultChannel) return cur;
+      return defaultRankingTabKey(platform, defaultChannel) || cur;
+    });
+    setCategory('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, defaultChannel]);
 
   useEffect(() => {
@@ -186,6 +289,11 @@ export default function FusionBookPicker({
     if (tab === 'ranking') void loadRanking();
     else if (novels.length === 0) void loadNovels();
   }, [open, tab, loadRanking, loadNovels, novels.length]);
+
+  // 换平台/换榜/换频道/切到搜索时列表回顶：否则会停在上一次的滚动位置，像是书「没了」
+  useEffect(() => {
+    if (gridRef.current) gridRef.current.scrollTop = 0;
+  }, [platform, rankTab, effectiveOtherRankType, tab, category, query.trim().length > 0]);
 
   /** 关键词非空 = 全站搜索模式（榜单浏览只在关键词为空时出现） */
   const searching = tab === 'ranking' && query.trim().length > 0;
@@ -218,6 +326,7 @@ export default function FusionBookPicker({
         chapterCount: b.chapterCount,
         statusText: b.status,
         source: 'ranking' as const,
+        platform: 'fanqie',
       }));
       setSearchItems((prev) => {
         if (!append) return mapped;
@@ -283,7 +392,8 @@ export default function FusionBookPicker({
   const categories = useMemo(() => {
     const set = new Set<string>();
     sourceBooks.forEach((b) => b.category && set.add(b.category));
-    return Array.from(set).slice(0, 14);
+    // 不再截断到 14 个：之前多出来的分类点不到，那些分类里的书就等于「消失」了
+    return Array.from(set);
   }, [sourceBooks]);
   // 搜索模式直接用全站搜索的结果（番茄已经匹配过，别再拿本地榜单过滤一遍）
   const visible = useMemo(() => {
@@ -356,7 +466,14 @@ export default function FusionBookPicker({
   const [skills, setSkills] = useState<BackendSkill[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [selectedSkillId, setSelectedSkillId] = useState<string | undefined>(undefined);
+  const [skillDetailOpen, setSkillDetailOpen] = useState(false);
+  const [skillDetailLoading, setSkillDetailLoading] = useState(false);
+  const [skillDetailContent, setSkillDetailContent] = useState('');
   const [customPrompt, setCustomPrompt] = useState('');
+  const [chapterScopes, setChapterScopes] = useState<Record<string, BookChapterScope>>({});
+  const [introOnly, setIntroOnly] = useState<Record<string, boolean>>({});
+  const [platformIdentities, setPlatformIdentities] = useState<Record<string, PlatformIdentity | null>>({});
+  const catalogRequestedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!open || step !== 1 || skills.length > 0) return;
@@ -366,21 +483,7 @@ export default function FusionBookPicker({
       .list()
       .then((res) => {
         if (cancelled) return;
-        const isInternalSystemSkill = (s: BackendSkill) =>
-          s.origin !== 'mine' &&
-          s.type !== 'curator' &&
-          /cover|封面|知识库|关系网络|关系数据|归纳|抽取|评审|终审|校验|检测|audit|detection|contradiction|cognition|系统提示词|agent_system|helper_system|tool_planner|identity|watermark/i.test(
-            `${s.id} ${s.name} ${s.display_name || ''} ${s.description || ''}`,
-          );
-        const isCreationSkill = (s: BackendSkill) =>
-          s.origin === 'mine' ||
-          s.type === 'curator' ||
-          /fusion|熔|构思|孵化|大纲|设定|世界观|题材|卖点|文风|拆书|仿写|创作|开篇|人物|人设|爽点|金手指|情节|剧情|outline|world|style|writing|character|decon|story/i.test(
-            `${s.id} ${s.name} ${s.display_name || ''} ${s.description || ''} ${(s.keywords || []).join(' ')}`,
-          );
-        const list = (res?.data?.skills ?? []).filter(
-          (s) => !s.archived && s.active && !isInternalSystemSkill(s) && isCreationSkill(s),
-        );
+        const list = (Array.isArray(res?.data?.skills) ? res.data.skills : []).filter(isFusionCreationSkill);
         setSkills(list);
         const preferred = list.find((s) => /fusion|熔|构思|孵化|大纲|拆书/i.test(`${s.id} ${s.name} ${s.display_name || ''} ${s.description || ''}`));
         if (preferred) setSelectedSkillId((cur) => cur ?? preferred.id);
@@ -396,12 +499,192 @@ export default function FusionBookPicker({
     };
   }, [open, step, skills.length]);
 
+  const openSkillDetail = useCallback(async () => {
+    if (!selectedSkillId) return;
+    setSkillDetailOpen(true);
+    setSkillDetailLoading(true);
+    setSkillDetailContent('');
+    try {
+      const res = await skillApi.builtinDetail(selectedSkillId);
+      setSkillDetailContent(String(res?.data?.content || '（该技能没有可展示的正文）'));
+    } catch (err: any) {
+      setSkillDetailContent(`技能全文读取失败：${err?.message || '请稍后重试'}`);
+    } finally {
+      setSkillDetailLoading(false);
+    }
+  }, [selectedSkillId]);
+
+  const novelIdForBook = useCallback((b: PickerBook) => fusionNovelId(b.id, b.platform), []);
+
+  /** 已选书涉及的需要登录/会员的平台（去重）；熔炼前先让用户看到身份事实。 */
+  const authPlatforms = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of selectedBooks) {
+      const p = String(b.platform || '').toLowerCase();
+      if (p === 'zhihu_yanyan' || /^yanyan_|^zhihu_yanyan_/i.test(b.id)) set.add('zhihu_yanyan');
+      else if (p === 'jjwxc' || /^jjwxc_/i.test(b.id)) set.add('jjwxc');
+      else if (p === 'qidian' || /^qidian_/i.test(b.id)) set.add('qidian');
+      else if (p === 'qimao' || /^qimao_/i.test(b.id)) set.add('qimao');
+      else if (p === 'faloo' || /^faloo_/i.test(b.id)) set.add('faloo');
+    }
+    return Array.from(set);
+  }, [selectedBooks]);
+
+  useEffect(() => {
+    if (!open || step !== 1 || authPlatforms.length === 0) return;
+    let alive = true;
+    void Promise.all(
+      authPlatforms.map((p) =>
+        platformAuthApi
+          .status(p, true)
+          .then((res) => [p, res?.identity ?? null] as const)
+          .catch(() => [p, null] as const),
+      ),
+    ).then((pairs) => {
+      if (!alive) return;
+      setPlatformIdentities((prev) => ({ ...prev, ...Object.fromEntries(pairs) }));
+    });
+    return () => { alive = false; };
+  }, [open, step, authPlatforms]);
+
+  // 进入确认页后逐本读取官方目录；失败不阻塞“仅用简介”，但必须明确显示原因。
+  useEffect(() => {
+    if (!open || step !== 1) return;
+    for (const b of selectedBooks) {
+      if (b.source === 'local' || b.text || catalogRequestedRef.current.has(b.id)) continue;
+      catalogRequestedRef.current.add(b.id);
+      const novelId = novelIdForBook(b);
+      setChapterScopes((prev) => ({
+        ...prev,
+        [b.id]: { start: 1, end: FUSION_DEFAULT_CHAPTERS, loadingCatalog: true },
+      }));
+      void getNovelChapters(novelId, 1, 2000)
+        .then((res: any) => {
+          const data = res?.data ?? res;
+          const chapters = Array.isArray(data?.chapters) ? data.chapters : [];
+          const total = Number(data?.total || chapters.length || 0) || undefined;
+          setChapterScopes((prev) => {
+            const cur = prev[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
+            const end = Math.max(cur.start, Math.min(cur.end, total || cur.end));
+            return { ...prev, [b.id]: { ...cur, end, total, loadingCatalog: false } };
+          });
+        })
+        .catch((err: any) => {
+          setChapterScopes((prev) => ({
+            ...prev,
+            [b.id]: {
+              ...(prev[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS }),
+              loadingCatalog: false,
+              error: err?.response?.data?.detail || '目录暂不可用，可直接输入章节号重试读取',
+            },
+          }));
+        });
+    }
+  }, [open, step, selectedBooks, novelIdForBook]);
+
+  const updateScope = (bookId: string, patch: Partial<BookChapterScope>) => {
+    setChapterScopes((prev) => {
+      const cur = prev[bookId] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
+      return { ...prev, [bookId]: { ...cur, ...patch, error: undefined } };
+    });
+  };
+
+  const loadChapterRange = useCallback(async (b: PickerBook): Promise<FusionChapterAttachment | null> => {
+    const cur = chapterScopes[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
+    const range = normalizeChapterRange(cur.start, cur.end, cur.total);
+    if (range.invalid) {
+      updateScope(b.id, { error: `每段最多选择 ${FUSION_MAX_CHAPTERS} 章，请缩小范围` });
+      return null;
+    }
+    const novelId = novelIdForBook(b);
+    updateScope(b.id, { loadingText: true, error: undefined });
+    try {
+      const paragraphs: string[] = [];
+      const missing: number[] = [];
+      const truncated: number[] = [];
+      for (let n = range.start; n <= range.end; n += 1) {
+        try {
+          const res: any = await getChapterContent(novelId, n);
+          const data = res?.data ?? res;
+          const items = Array.isArray(data?.paragraphs) ? data.paragraphs : [];
+          const text = items.length > 0
+            ? items.map((p: any) => String(p?.text || '')).filter(Boolean).join('\n\n')
+            : String(data?.content || '').trim();
+          if (!text) {
+            missing.push(n);
+            continue;
+          }
+          paragraphs.push(`第 ${n} 章 ${String(data?.title || '').replace(/^第\s*\d+\s*章\s*/, '')}\n\n${text}`);
+          if (data?.is_truncated === true || data?.source === 'yanyan_protected') truncated.push(n);
+        } catch {
+          missing.push(n);
+        }
+      }
+      if (paragraphs.length === 0) throw new Error('所选章节没有获取到正文，可能需要登录、购买或尚未下载');
+      const attachment: FusionChapterAttachment = {
+        bookId: b.id,
+        title: b.title,
+        start: range.start,
+        end: range.end,
+        text: paragraphs.join('\n\n'),
+        missing,
+        truncated,
+      };
+      updateScope(b.id, { loadingText: false, loadedChars: attachment.text.length, missing, truncated });
+      return attachment;
+    } catch (err: any) {
+      updateScope(b.id, { loadingText: false, error: err?.response?.data?.detail || err?.message || '正文读取失败' });
+      return null;
+    }
+  }, [chapterScopes, novelIdForBook]);
+
   const create = async () => {
     if (selectedBooks.length < 2) return;
     setCreating(true);
     setError('');
     try {
+      // 先取用户确认的章节范围；任何一本失败都停止创建，避免又退化成“只看书名”。
+      const chapterAttachments: FusionChapterAttachment[] = [];
+      for (const b of selectedBooks) {
+        if (b.source === 'local' || b.text || introOnly[b.id]) continue;
+        const loaded = await loadChapterRange(b);
+        if (!loaded) {
+          setError(`《${b.title}》的选定章节未就绪。请缩小/调整范围，或勾选“仅使用简介与已有样本”。`);
+          return;
+        }
+        chapterAttachments.push(loaded);
+      }
+      const budget = buildFusionChapterAttachments(chapterAttachments);
+      if (budget.overBudget) {
+        setError('所选章节超出本次阅读预算，或存在未获取章节。请减少章数；残章/缺章需先补齐后再熔炼。');
+        return;
+      }
+      let skillContent = '';
+      if (selectedSkillId) {
+        try {
+          const detailRes = await skillApi.builtinDetail(selectedSkillId);
+          skillContent = String(detailRes?.data?.content || '');
+        } catch (err) {
+          console.warn('[FusionBookPicker] load skill detail failed:', err);
+          setError('所选 Skill 全文读取失败，请重试或取消挂载后再开始。');
+          return;
+        }
+      }
       const assets: FusionAssetPayload[] = selectedBooks.flatMap((b) => {
+        const chapter = chapterAttachments.find((item) => item.bookId === b.id);
+        if (chapter) {
+          return [{
+            source_type: 'book' as const,
+            source_work_id: b.id,
+            source_work_title: b.title,
+            asset_type: 'overall_work' as const,
+            title: `《${b.title}》第 ${chapter.start}-${chapter.end} 章`,
+            content: chapter.text,
+            source_excerpt: chapter.text.slice(0, 200),
+            source_ref: `chapters:${chapter.start}-${chapter.end}`,
+            selected: true,
+          }];
+        }
         if (b.segments?.length) {
           return b.segments.map((seg, idx) => ({
             source_type: 'book' as const,
@@ -437,22 +720,15 @@ export default function FusionBookPicker({
         })),
         skillId: pickedSkill?.id,
         skillTitle: pickedSkill ? (pickedSkill.display_name || pickedSkill.name) : undefined,
+        skillContent,
         prompt: customPrompt.trim(),
+        chapterAttachments,
       };
       onClose();
       if (onCreated) {
         onCreated(session.id, meta);
       } else {
         navigate(`/fusion/${session.id}`);
-        let skillContent = '';
-        if (meta.skillId) {
-          try {
-            const detailRes = await skillApi.builtinDetail(meta.skillId);
-            skillContent = detailRes?.data?.content || '';
-          } catch (err) {
-            console.warn('[FusionBookPicker] load skill detail failed:', err);
-          }
-        }
         window.dispatchEvent(
           new CustomEvent('global-ai:start-fusion-smelt', {
             detail: {
@@ -461,7 +737,8 @@ export default function FusionBookPicker({
               books: meta.books,
               skillId: meta.skillId,
               skillTitle: meta.skillTitle,
-              skillContent,
+              skillContent: meta.skillContent,
+              chapterAttachments: meta.chapterAttachments,
               prompt: meta.prompt,
             },
           }),
@@ -475,6 +752,7 @@ export default function FusionBookPicker({
   };
 
   return (
+    <>
     <Modal
       open={open}
       onCancel={onClose}
@@ -546,7 +824,7 @@ export default function FusionBookPicker({
             {tab === 'ranking' && !searching && (
               <>
                 <Space wrap style={{ marginBottom: 8 }}>
-                  {platforms.map((p) => (
+                  {orderedPlatforms.map((p) => (
                     <Button
                       key={p.id}
                       size="small"
@@ -554,7 +832,11 @@ export default function FusionBookPicker({
                       onClick={() => {
                         setPlatform(p.id);
                         setCategory('');
-                        if (p.id !== 'fanqie' && Array.isArray(p.rankTypes) && p.rankTypes.length > 0) {
+                        // 新平台若有同频道（男频/女频）的榜，就跟过去；否则落到该平台第一个榜
+                        const sameChannelKey = defaultRankingTabKey(p.id, activeChannel);
+                        if (sameChannelKey) {
+                          setRankTab(sameChannelKey);
+                        } else if (Array.isArray(p.rankTypes) && p.rankTypes.length > 0) {
                           setOtherRankType(p.rankTypes[0]);
                         }
                       }}
@@ -564,14 +846,14 @@ export default function FusionBookPicker({
                   ))}
                 </Space>
                 <Space wrap style={{ marginBottom: 8 }}>
-                  {platform === 'fanqie'
-                    ? RANK_TABS.map((x) => (
+                  {activePlatformTabs
+                    ? Object.entries(activePlatformTabs).map(([key, x]) => (
                         <Button
-                          key={x.key}
+                          key={key}
                           size="small"
-                          type={rankTab === x.key ? 'primary' : 'default'}
+                          type={rankTab === key ? 'primary' : 'default'}
                           onClick={() => {
-                            setRankTab(x.key);
+                            setRankTab(key);
                             setCategory('');
                           }}
                         >
@@ -598,6 +880,12 @@ export default function FusionBookPicker({
                     <Button key={c} size="small" type={category === c ? 'primary' : 'default'} onClick={() => setCategory(c)}>{c}</Button>
                   ))}
                 </Space>
+                {/* 数量口径与 AI 扫榜对齐：说清「整张榜多少本 / 已经取到多少本」 */}
+                <div data-testid="fusion-board-count" style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 6 }}>
+                  {boardTotal > 0
+                    ? `当前榜单共 ${boardTotal} 本${books.length < boardTotal ? `，已载入 ${books.length} 本（滚到底自动继续）` : '，已全部载入'}`
+                    : '榜单条数未知'}
+                </div>
               </>
             )}
             <Input
@@ -640,16 +928,18 @@ export default function FusionBookPicker({
               />
             ) : (
               <div
+                ref={gridRef}
                 data-testid="fusion-book-grid"
                 onScroll={(e) => {
-                  if (!searching) return;
                   const el = e.currentTarget;
-                  // 滚到底部自动续下一页（不加新控件，弹窗布局不变）
-                  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80) loadMoreResults();
+                  if (el.scrollTop + el.clientHeight < el.scrollHeight - 80) return;
+                  // 滚到底部自动续下一页（搜索续搜索结果，榜单续榜单，不加新控件）
+                  if (searching) loadMoreResults();
+                  else loadMoreRanking();
                 }}
                 style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4 }}
               >
-                {visible.slice(0, searching ? visible.length : 80).map((b) => {
+                {visible.map((b) => {
                   const checked = selected.includes(b.id);
                   const num = selected.indexOf(b.id) + 1;
                   return (
@@ -664,8 +954,34 @@ export default function FusionBookPicker({
                         position: 'relative',
                       }}
                     >
-                      <div style={{ width: 58, height: 78, borderRadius: 6, overflow: 'hidden', flexShrink: 0, background: 'var(--ds-bg-subtle)' }}>
-                        {b.cover ? <img src={b.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : null}
+                      <div style={{ width: 58, height: 78, borderRadius: 6, overflow: 'hidden', flexShrink: 0, background: 'var(--ds-bg-subtle)', position: 'relative' }}>
+                        {b.cover ? (
+                          <img
+                            src={bookCoverSrc(b.cover)}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                          />
+                        ) : null}
+                        {/* 榜单排名角标：搜索/本地/我的书籍没有名次，不编一个出来 */}
+                        {b.source === 'ranking' && Number(b.rank) > 0 && (
+                          <span
+                            data-testid={`fusion-rank-${b.id}`}
+                            title={`榜单第 ${b.rank} 名`}
+                            style={{
+                              position: 'absolute', top: 0, left: 0,
+                              minWidth: 20, height: 15, padding: '0 4px',
+                              borderBottomRightRadius: 6,
+                              background: Number(b.rank) <= 3 ? 'var(--ds-primary)' : 'var(--ds-bg-scrim)',
+                              color: 'var(--ds-text-on-brand)',
+                              fontSize: 10, fontWeight: 700, lineHeight: '15px',
+                              textAlign: 'center', letterSpacing: -0.2,
+                            }}
+                          >
+                            #{b.rank}
+                          </span>
+                        )}
                       </div>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -694,40 +1010,138 @@ export default function FusionBookPicker({
         <div style={{ padding: '16px 24px 8px', flex: 1, minHeight: 0, overflowY: 'auto' }}>
           <Text type="secondary">已选 {selectedBooks.length} 本源作品，可挂载梨白 Skill 并补充要求；点击「开始熔炼」将直接调用右侧统一 AI 助手执行。</Text>
           <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {selectedBooks.map((b, i) => (
-              <div key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', border: '1px solid var(--ds-border)', borderRadius: 8 }}>
-                <Tag color="blue" style={{ margin: 0 }}>{i + 1}</Tag>
-                <Text strong>{b.title}</Text>
-                <Text type="secondary" style={{ fontSize: 12 }}>{b.author} · {b.category || '未分类'}</Text>
-                <div style={{ flex: 1 }} />
-                <Button size="small" type="text" danger onClick={() => { setSelected((prev) => prev.filter((x) => x !== b.id)); setSelectedData((prev) => { const next = { ...prev }; delete next[b.id]; return next; }); }}>移除</Button>
-              </div>
-            ))}
+            {selectedBooks.map((b, i) => {
+              const scope = chapterScopes[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
+              const localFullText = b.source === 'local' || Boolean(b.text);
+              return (
+                <div key={b.id} style={{ padding: '9px 12px', border: '1px solid var(--ds-border)', borderRadius: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <Tag color="blue" style={{ margin: 0 }}>{i + 1}</Tag>
+                    <Text strong>{b.title}</Text>
+                    <Text type="secondary" style={{ fontSize: 12 }}>{b.author} · {b.category || '未分类'}</Text>
+                    <div style={{ flex: 1 }} />
+                    <Button size="small" type="text" danger onClick={() => { setSelected((prev) => prev.filter((x) => x !== b.id)); setSelectedData((prev) => { const next = { ...prev }; delete next[b.id]; return next; }); }}>移除</Button>
+                  </div>
+                  {localFullText ? (
+                    <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 5 }}>
+                      已导入全文/分段样本，熔炼时使用已有文本。
+                    </Text>
+                  ) : (
+                    <div data-testid={`fusion-scope-${b.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
+                      <Text type="secondary" style={{ fontSize: 12 }}>AI 读取章节</Text>
+                      <InputNumber
+                        size="small"
+                        min={1}
+                        max={scope.total || undefined}
+                        precision={0}
+                        value={scope.start}
+                        disabled={introOnly[b.id] || scope.loadingText}
+                        style={{ width: 68 }}
+                        aria-label={`${b.title}起始章`}
+                        onChange={(v) => updateScope(b.id, { start: Number(v) || 1 })}
+                      />
+                      <Text type="secondary" style={{ fontSize: 12 }}>至</Text>
+                      <InputNumber
+                        size="small"
+                        min={scope.start}
+                        max={scope.total || undefined}
+                        precision={0}
+                        value={scope.end}
+                        disabled={introOnly[b.id] || scope.loadingText}
+                        style={{ width: 68 }}
+                        aria-label={`${b.title}结束章`}
+                        onChange={(v) => updateScope(b.id, { end: Number(v) || scope.start + FUSION_DEFAULT_CHAPTERS - 1 })}
+                      />
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        章{scope.total ? ` · 目录 ${scope.total} 章` : ''} · 每段≤{FUSION_MAX_CHAPTERS}章
+                      </Text>
+                      {scope.loadingCatalog && <Spin size="small" />}
+                      {scope.loadedChars ? <Tag color="green" style={{ margin: 0 }}>已读约 {scope.loadedChars} 字</Tag> : null}
+                      {scope.missing?.length ? <Tag color="orange" style={{ margin: 0 }}>缺 {scope.missing.length} 章</Tag> : null}
+                      {scope.truncated?.length ? <Tag color="red" style={{ margin: 0 }}>残章/摘要 {scope.truncated.length}</Tag> : null}
+                      <Checkbox
+                        checked={Boolean(introOnly[b.id])}
+                        onChange={(e) => setIntroOnly((prev) => ({ ...prev, [b.id]: e.target.checked }))}
+                      >
+                        <Text style={{ fontSize: 11 }}>仅简介/已有样本</Text>
+                      </Checkbox>
+                      {scope.error ? <Text type="danger" style={{ fontSize: 11, flexBasis: '100%' }}>{scope.error}</Text> : null}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
+          {authPlatforms.length > 0 && (
+            <div data-testid="fusion-auth-row" style={{ marginTop: 12 }}>
+              <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
+                账号与会员身份
+              </Text>
+              <Space size={8} wrap>
+                {authPlatforms.map((p) => {
+                  const identity = platformIdentities[p];
+                  const label = identity?.label
+                    || ({ zhihu_yanyan: '知乎盐言故事', jjwxc: '晋江文学城', qidian: '起点中文网', qimao: '七猫中文网', faloo: '飞卢小说' } as Record<string, string>)[p]
+                    || p;
+                  return (
+                    <Space key={p} size={4}>
+                      <Text style={{ fontSize: 12 }}>{label}</Text>
+                      {identity?.loggedIn
+                        ? <Tag color="success" style={{ margin: 0 }}>{identity.nickname || '已登录'}</Tag>
+                        : <Tag style={{ margin: 0 }}>未连接</Tag>}
+                      <Button
+                        size="small"
+                        type="link"
+                        style={{ padding: 0, fontSize: 12 }}
+                        onClick={() =>
+                          openPlatformAuth(
+                            p,
+                            '需要登录或会员的章节，只有在平台官方确认已购买后才可读取；本机只检测身份，不绕过购买校验。',
+                          )
+                        }
+                      >
+                        {identity?.loggedIn ? '重新登录' : '登录 / 检测'}
+                      </Button>
+                    </Space>
+                  );
+                })}
+              </Space>
+              <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 4 }}>
+                登录成功只代表身份已确认；是否有会员或已购买某章，以平台页面为准。
+              </Text>
+            </div>
+          )}
           <div style={{ marginTop: 14 }}>
             <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
               挂载创作 Skill（可选{skills.length > 0 ? ` · 已筛选 ${skills.length} 个创作技能` : ''}）
             </Text>
-            <Select
-              allowClear
-              showSearch
-              loading={skillsLoading}
-              value={selectedSkillId}
-              onChange={(v) => setSelectedSkillId(v)}
-              placeholder="选择要挂载的梨白 Skill（不选则按默认熔炉规范执行）"
-              filterOption={(input, option) => {
-                const q = input.trim().toLowerCase();
-                if (!q) return true;
-                const s = skills.find((it) => it.id === option?.value);
-                const hay = `${option?.label || ''} ${s?.description || ''} ${(s?.keywords || []).join(' ')}`.toLowerCase();
-                return hay.includes(q);
-              }}
-              style={{ width: '100%' }}
-              options={skills.map((s) => ({
-                value: s.id,
-                label: s.display_name || s.name,
-              }))}
-            />
+            <Space.Compact style={{ width: '100%' }}>
+              <Select
+                allowClear
+                showSearch
+                loading={skillsLoading}
+                value={selectedSkillId}
+                onChange={(v) => setSelectedSkillId(v)}
+                placeholder="选择拆书/熔书、人物世界观、剧情改编技能"
+                filterOption={(input, option) => {
+                  const q = input.trim().toLowerCase();
+                  if (!q) return true;
+                  const s = skills.find((it) => it.id === option?.value);
+                  const hay = `${option?.label || ''} ${s?.description || ''} ${s?.category || ''} ${(s?.keywords || []).join(' ')}`.toLowerCase();
+                  return hay.includes(q);
+                }}
+                style={{ flex: 1, minWidth: 0 }}
+                options={skills.map((s) => ({
+                  value: s.id,
+                  label: `${s.display_name || s.name}${s.category ? ` · ${s.category}` : ''}`,
+                }))}
+              />
+              <Tooltip title="查看完整 Skill 正文">
+                <Button icon={<EyeOutlined />} disabled={!selectedSkillId} onClick={() => void openSkillDetail()}>
+                  全文
+                </Button>
+              </Tooltip>
+            </Space.Compact>
           </div>
           <div style={{ marginTop: 12 }}>
             <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>补充要求（可选）</Text>
@@ -830,8 +1244,9 @@ export default function FusionBookPicker({
                   </div>
                   {b.cover ? (
                     <img
-                      src={b.cover}
+                      src={bookCoverSrc(b.cover)}
                       alt={b.title}
+                      referrerPolicy="no-referrer"
                       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }}
                       onError={(e) => {
                         e.currentTarget.style.display = 'none';
@@ -899,5 +1314,25 @@ export default function FusionBookPicker({
         )}
       </div>
     </Modal>
+      <Modal
+        title="Skill 完整内容（只读）"
+        open={skillDetailOpen}
+        onCancel={() => setSkillDetailOpen(false)}
+        footer={<Button onClick={() => setSkillDetailOpen(false)}>关闭</Button>}
+        width={760}
+        styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
+      >
+        {skillDetailLoading ? (
+          <div style={{ textAlign: 'center', padding: 36 }}><Spin /></div>
+        ) : (
+          <pre
+            data-testid="fusion-skill-full-content"
+            style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12.5, lineHeight: 1.75, margin: 0, fontFamily: 'inherit' }}
+          >
+            {skillDetailContent}
+          </pre>
+        )}
+      </Modal>
+    </>
   );
 }

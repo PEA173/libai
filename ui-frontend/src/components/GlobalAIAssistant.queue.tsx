@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   MESSAGE_QUEUE_TITLE,
   MESSAGE_QUEUE_NEXT_HINT,
@@ -12,7 +12,14 @@ import {
   MESSAGE_QUEUE_EDIT_LABEL,
   MESSAGE_QUEUE_SEND_NOW_LABEL,
   MESSAGE_QUEUE_DELETE_LABEL,
+  MESSAGE_QUEUE_COUNT,
+  MESSAGE_QUEUE_EXPAND,
+  MESSAGE_QUEUE_COLLAPSE,
+  MESSAGE_QUEUE_FOLDED_PAUSED,
+  MESSAGE_QUEUE_PEEK,
+  MESSAGE_QUEUE_TOGGLE_LABEL,
 } from '@/design-system/copy/plainCopy';
+
 
 /**
  * T-354 —— 消息排队（对齐 DSH 本体的排队手感）
@@ -31,7 +38,13 @@ import {
  *   3. 队列按会话隔离（内存级即可）：切会话看到的是那个会话自己的队列。
  */
 
-export interface MessageQueueItem {
+export interface MessageQueueSendOptions {
+  /** 仅本轮请求使用的长上下文，随队列项保存在内存，不持久化。 */
+  ephemeralContext?: string;
+  displayContent?: string;
+}
+
+export interface MessageQueueItem extends MessageQueueSendOptions {
   /** 稳定唯一值，见 createQueueId */
   id: string;
   content: string;
@@ -122,7 +135,7 @@ export interface UseMessageQueueOptions {
   sessionKey: string;
   isStreaming: boolean;
   /** 真正把一条内容发出去（组件传 sendMessage） */
-  send: (content: string) => unknown;
+  send: (content: string, options?: MessageQueueSendOptions) => unknown;
 }
 
 export interface MessageQueueApi {
@@ -130,11 +143,13 @@ export interface MessageQueueApi {
   items: MessageQueueItem[];
   /** 当前会话的队列被手动停止过：保留但不再自动发 */
   paused: boolean;
-  enqueue: (content: string) => MessageQueueItem | null;
+  enqueue: (content: string, options?: MessageQueueSendOptions) => MessageQueueItem | null;
   update: (id: string, content: string) => void;
   remove: (id: string) => void;
   /** 取出某一条（用于「立即发送」），取出即出队 */
   takeForSendNow: (id: string) => MessageQueueItem | null;
+  /** 生成中「立即发送」：插到队首、不打断在跑的这一轮（返回是否找到） */
+  promoteToFront: (id: string) => boolean;
   /** 点了停止：队列保留，但不再自动发下一条 */
   markStopped: () => void;
   /** 用户继续说话（直接发送 / 插话）：恢复自动发送 */
@@ -218,7 +233,10 @@ export function useMessageQueue({
 
       let pending: unknown;
       try {
-        pending = sendRef.current(head.content);
+        pending = sendRef.current(head.content, {
+          ephemeralContext: head.ephemeralContext,
+          displayContent: head.displayContent,
+        });
       } catch (err) {
         console.warn('[MessageQueue] 排队消息没能发出去', err);
         releaseSend(key, head.id);
@@ -261,10 +279,10 @@ export function useMessageQueue({
   }, [isStreaming, sessionKey, queueLength, drain]);
 
   const enqueue = useCallback(
-    (raw: string): MessageQueueItem | null => {
+    (raw: string, options?: MessageQueueSendOptions): MessageQueueItem | null => {
       const content = raw.trim();
       if (!content) return null;
-      const item: MessageQueueItem = { id: createQueueId(), content };
+      const item: MessageQueueItem = { id: createQueueId(), content, ...options };
       const key = sessionKeyRef.current;
       setPaused(key, false);
       applyQueue(key, (list) => [...list, item]);
@@ -303,6 +321,33 @@ export function useMessageQueue({
     [applyQueue, setPaused],
   );
 
+  /**
+   * 插到队首（「立即发送」在**生成中**的去向）。
+   *
+   * 用户口径（2026-12-11）：「排队任务立即发送后不要打断原有任务」。
+   * 所以这里只调顺序、不停止、不出队：当前这一轮照常写完整，
+   * 本轮结束后队列按 FIFO 从队首取出——这一条就是下一条。
+   * 真正停止只由停止按钮负责。
+   *
+   * @returns 是否找到并前移了（找不到返回 false，调用方据此提示）
+   */
+  const promoteToFront = useCallback(
+    (id: string): boolean => {
+      const key = sessionKeyRef.current;
+      const found = (queuesRef.current[key] ?? []).find((it) => it.id === id);
+      if (!found) return false;
+      applyQueue(key, (list) => {
+        const idx = list.findIndex((it) => it.id === id);
+        if (idx <= 0) return list;
+        return [list[idx], ...list.slice(0, idx), ...list.slice(idx + 1)];
+      });
+      // 被停止过（paused）时点「立即发送」也是明确的继续意图
+      setPaused(key, false);
+      return true;
+    },
+    [applyQueue, setPaused],
+  );
+
   const markStopped = useCallback(() => {
     setPaused(sessionKeyRef.current, true);
   }, [setPaused]);
@@ -318,6 +363,7 @@ export function useMessageQueue({
     update,
     remove,
     takeForSendNow,
+    promoteToFront,
     markStopped,
     resume,
   };
@@ -335,11 +381,28 @@ export interface MessageQueuePanelProps {
  * 排队区：在输入框外部正上方，走布局流、不做绝对定位
  * （只有绝对定位才会跟审批卡片叠在一起；这里靠 DOM 顺序 + flex 列排开）。
  * 层级（从下往上）：输入框 → 排队区 → 审批卡片。空队列时整块不渲染。
+ *
+ * 折叠（2026-12-11 用户反馈：「排队任务面板增加折叠功能，避免大量排队任务遮挡对话页面」）：
+ *   · 条数 ≥ 4 时自动收起一次，只留一行摘要；用户自己点过「展开/收起」之后，
+ *     就完全按用户的选择来（不因为又排进一条就自己弹开）。
+ *   · 收起只是隐藏列表，队列本身、暂停态、正在发送的那条都不受影响。
+ *   · 展开时列表限高 + 内部滚动，避免几十条把页面顶穿。
  */
+const QUEUE_AUTO_COLLAPSE_AT = 4;
+
 export function MessageQueuePanel({ items, paused, onEdit, onSendNow, onDelete }: MessageQueuePanelProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [collapsed, setCollapsed] = useState(() => items.length >= QUEUE_AUTO_COLLAPSE_AT);
   const cancelRef = useRef(false);
+  /** 用户手动点过折叠按钮之后，就不再自动展开/收起 */
+  const userToggledRef = useRef(false);
+  const listId = useId();
+
+  useEffect(() => {
+    if (userToggledRef.current) return;
+    setCollapsed(items.length >= QUEUE_AUTO_COLLAPSE_AT);
+  }, [items.length]);
 
   useEffect(() => {
     if (editingId && !items.some((it) => it.id === editingId)) setEditingId(null);
@@ -366,6 +429,13 @@ export function MessageQueuePanel({ items, paused, onEdit, onSendNow, onDelete }
     setEditingId(null);
   };
 
+  /** 收起前先把正在编辑的草稿落盘：input 一旦卸载，那份修改就再也没机会保存 */
+  const toggleCollapsed = () => {
+    userToggledRef.current = true;
+    if (editingId) commitEdit(editingId);
+    setCollapsed((prev) => !prev);
+  };
+
   if (items.length === 0) return null;
 
   return (
@@ -374,6 +444,7 @@ export function MessageQueuePanel({ items, paused, onEdit, onSendNow, onDelete }
       data-ai-capability="queue"
       data-placement="above-input"
       data-queue-length={items.length}
+      data-collapsed={collapsed ? '1' : '0'}
       role="group"
       aria-label={MESSAGE_QUEUE_TITLE}
       style={{
@@ -387,45 +458,104 @@ export function MessageQueuePanel({ items, paused, onEdit, onSendNow, onDelete }
         position: 'relative',
       }}
     >
-      <div
-        data-testid="message-queue-hint"
+      <button
+        type="button"
+        data-testid="message-queue-toggle"
+        aria-expanded={!collapsed}
+        aria-controls={collapsed ? undefined : listId}
+        aria-label={MESSAGE_QUEUE_TOGGLE_LABEL(items.length, collapsed)}
+        title={MESSAGE_QUEUE_TOGGLE_LABEL(items.length, collapsed)}
+        onClick={toggleCollapsed}
         style={{
           display: 'flex',
           alignItems: 'center',
           gap: 'var(--ds-space-2)',
+          width: '100%',
+          margin: 0,
+          padding: 0,
+          border: 'none',
+          background: 'transparent',
+          cursor: 'pointer',
+          font: 'inherit',
           fontSize: 11,
+          textAlign: 'left',
           color: 'var(--ds-text-secondary)',
         }}
       >
         <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>{MESSAGE_QUEUE_TITLE}</span>
-        <span>{paused ? MESSAGE_QUEUE_PAUSED_HINT : MESSAGE_QUEUE_NEXT_HINT}</span>
-      </div>
-      <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 'var(--ds-space-1)' }}>
-        {items.map((item, idx) => (
-          <li
-            key={item.id}
-            tabIndex={0}
-            data-testid={'message-queue-item-' + idx}
-            data-sending={item.sending ? '1' : '0'}
-            aria-label={MESSAGE_QUEUE_ROW_LABEL(idx + 1)}
-            onKeyDown={(e) => {
-              if (editingId === item.id) return;
-              if (e.key === 'Delete' || e.key === 'Backspace') {
-                e.preventDefault();
-                onDelete(item.id);
-              }
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 'var(--ds-space-2)',
-              padding: 'var(--ds-space-1) var(--ds-space-2)',
-              borderRadius: 'var(--ds-radius-control)',
-              background: 'var(--ds-bg-surface)',
-              fontSize: 12,
-              color: 'var(--ds-text-primary)',
-            }}
-          >
+        <span data-testid="message-queue-count" style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+          {MESSAGE_QUEUE_COUNT(items.length)}
+        </span>
+        <span
+          data-testid="message-queue-hint"
+          style={{
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {collapsed
+            ? paused
+              ? MESSAGE_QUEUE_FOLDED_PAUSED
+              : MESSAGE_QUEUE_PEEK(items[0].content)
+            : paused
+              ? MESSAGE_QUEUE_PAUSED_HINT
+              : MESSAGE_QUEUE_NEXT_HINT}
+        </span>
+        <span
+          style={{
+            marginLeft: 'auto',
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 'var(--ds-space-1)',
+            color: 'var(--ds-text-primary)',
+          }}
+        >
+          {collapsed ? MESSAGE_QUEUE_EXPAND : MESSAGE_QUEUE_COLLAPSE}
+          <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+        </span>
+      </button>
+      {!collapsed && (
+        <ul
+          id={listId}
+          style={{
+            listStyle: 'none',
+            margin: 0,
+            padding: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--ds-space-1)',
+            maxHeight: '30vh',
+            overflowY: 'auto',
+          }}
+        >
+          {items.map((item, idx) => (
+            <li
+              key={item.id}
+              tabIndex={0}
+              data-testid={'message-queue-item-' + idx}
+              data-sending={item.sending ? '1' : '0'}
+              aria-label={MESSAGE_QUEUE_ROW_LABEL(idx + 1)}
+              onKeyDown={(e) => {
+                if (editingId === item.id) return;
+                if (e.key === 'Delete' || e.key === 'Backspace') {
+                  e.preventDefault();
+                  onDelete(item.id);
+                }
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 'var(--ds-space-2)',
+                padding: 'var(--ds-space-1) var(--ds-space-2)',
+                borderRadius: 'var(--ds-radius-control)',
+                background: 'var(--ds-bg-surface)',
+                fontSize: 12,
+                color: 'var(--ds-text-primary)',
+              }}
+            >
             <span aria-hidden="true" style={{ flexShrink: 0, color: 'var(--ds-text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>
               {'#' + (idx + 1)}
             </span>
@@ -506,8 +636,9 @@ export function MessageQueuePanel({ items, paused, onEdit, onSendNow, onDelete }
             )}
           </li>
         ))}
-      </ul>
-      {editingId !== null && (
+        </ul>
+      )}
+      {!collapsed && editingId !== null && (
         <div data-testid="message-queue-edit-hint" style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
           {MESSAGE_QUEUE_EDIT_HINT}
         </div>

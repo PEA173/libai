@@ -125,6 +125,7 @@ import {
 const InspirationSelectorDrawer = lazy(() => import('./InspirationSelectorDrawer'));
 import { createInspiration } from '../../api/inspirationBox';
 import { classifyAIError } from '@/utils/aiErrorHandler';
+import { buildFailureInfo } from '@/components/ai/failureCopy';
 import { useConnectionStore } from '@/stores/useConnectionStore';
 import { useEditorAIAdapter } from './hooks/useEditorAIAdapter';
 
@@ -1640,9 +1641,17 @@ function ChapterEditorInner() {
         backendUnreachable: useConnectionStore.getState().isOnline === false,
       });
       // 失败按失败收尾进对话流（红字 ❌），不再只弹一条 toast 让对话区毫无痕迹
+      const errObj = err as { response?: { data?: { detail?: unknown } }; message?: unknown };
+      const rawText = String(errObj?.response?.data?.detail || errObj?.message || '');
+      const info = buildFailureInfo(classified.short, classified.kind, { rawReason: rawText });
       setAiMessages(prev => prev.map(m => m.id === pendingMsg.id ? {
         ...m,
-        content: classified.detail,
+        content: m.content || '',
+        partialContent: m.content || undefined,
+        failureReason: info.reason,
+        failureNextStep: info.nextStep,
+        failureDetail: info.detail,
+        failureRaw: info.raw,
         isStreaming: false,
         status: 'error',
         errorType: classified.kind,
@@ -2494,10 +2503,14 @@ function ChapterEditorInner() {
               const classified = classifyAIError(errText, {
                 backendUnreachable: useConnectionStore.getState().isOnline === false,
               });
+              const info = buildFailureInfo(errText, classified.kind, { rawReason: errText });
               patchPending({
-                content: accumulated
-                  ? `${accumulated}\n\n❌ 生成中断：${classified.short}`
-                  : classified.detail,
+                content: accumulated,
+                partialContent: accumulated || undefined,
+                failureReason: info.reason,
+                failureNextStep: info.nextStep,
+                failureDetail: info.detail,
+                failureRaw: info.raw,
                 isStreaming: false,
                 status: 'error',
                 errorType: classified.kind,
@@ -2516,9 +2529,17 @@ function ChapterEditorInner() {
       });
       // 失败按失败收尾（status:'error'）：不再是"一条已完成的 AI 回复"，
       // 不会被派生进历史、不会被模型看见自己说过这句话。占位就地转失败态。
+      const errObj = err as { response?: { data?: { detail?: unknown } }; message?: unknown };
+      const rawText = String(errObj?.response?.data?.detail || errObj?.message || '');
+      const info = buildFailureInfo(classified.short, classified.kind, { rawReason: rawText });
       setAiMessages(prev => prev.map(m => m.id === pendingMsg.id ? {
         ...m,
-        content: classified.detail,
+        content: m.content || '',
+        partialContent: m.content || undefined,
+        failureReason: info.reason,
+        failureNextStep: info.nextStep,
+        failureDetail: info.detail,
+        failureRaw: info.raw,
         isStreaming: false,
         status: 'error',
         errorType: classified.kind,

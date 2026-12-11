@@ -85,6 +85,8 @@ import CreationTrendPanel from '../../components/ranking/CreationTrendPanel';
 import TopicHotspotRadarPanel from '../../components/ranking/TopicHotspotRadarPanel';
 import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
 import { useIncubationStore } from '../../stores/useIncubationStore';
+import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
+import { buildTopicProjectPatch, buildTopicSeedPrompt, buildTopicSourceCard } from './topicIncubation';
 import SyncProgressPanel from '../../components/ranking/SyncProgressPanel';
 import SyncOutcomeNotice from '../../components/ranking/SyncOutcomeNotice';
 import { resolveNextSyncAt, formatNextSyncLabel, judgeSyncNotice, describeSyncFinish } from '../../components/ranking/syncProgressModel';
@@ -424,8 +426,7 @@ export default function MarketRadar() {
       }
       // 直接打开独立阅读标签页，不再先弹下载弹窗再点阅读
       setSelectedBook(null);
-      const isShortChannel = useRankingStore.getState().selectedChannel.includes('-short');
-      openBookReadTab(navigate, { bookId: cleanId, title: bookName, preferWebPage: isShortChannel });
+      openBookReadTab(navigate, { bookId: cleanId, title: bookName });
     },
     [message, navigate]
   );
@@ -1939,12 +1940,23 @@ export default function MarketRadar() {
       <TopicHotspotRadarPanel
         books={filteredBooks}
         modelId={currentModelId || undefined}
-        onSendToIncubation={(card) => {
-          navigate('/incubation', {
-            state: {
-              seedPrompt: `围绕潜力题材「${card.topic}」（${card.stage}，潜力差额 ${card.gapScore}）构思一本差异化新书：${card.opportunity}`,
-            },
-          });
+        onSendToIncubation={async (card) => {
+          // 旧实现跳 /incubation（不存在）且 seedPrompt 没有任何接收方 ⇒ 404 + 上下文丢失。
+          // 现在真实创建项目、保存题材卡，再进入 /incubate/:id/workspace，
+          // 同时把完整需求放进统一 AI 助手的 pendingPrompt。
+          try {
+            const project = await createProject();
+            await updateProject(project.project_id, buildTopicProjectPatch(card));
+            const sourceResult = await appendSourceCards(project.project_id, [buildTopicSourceCard(card)]);
+            if (sourceResult && sourceResult.ok === false) {
+              message.warning('项目已创建，但题材卡保存失败；请在 AI 对话中重新发送题材信息');
+            }
+            useGlobalAIAssistantStore.getState().setPendingPrompt(buildTopicSeedPrompt(card));
+            message.success(`已将「${card.topic}」送入孵化项目`);
+            navigate(`/incubate/${project.project_id}/workspace`);
+          } catch (e: any) {
+            message.error(`送入孵化失败：${e?.message || '请稍后重试'}`);
+          }
         }}
       />
 

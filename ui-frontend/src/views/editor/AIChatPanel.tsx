@@ -27,6 +27,7 @@ import {
 import type { ThemeColors, AIMessage, ChatAnchor } from './editorTypes';
 import ModelStatusIndicator from '../../components/ModelStatusIndicator';
 import { buildConversationMarkdown } from '../../components/ai/ConversationExport';
+import { AssistantFailureNotice } from '@/components/ai/AssistantFailureNotice';
 // P1-9：Ctrl+F 迁入快捷键注册表（chat.find）
 import { useRegisterShortcutHandler } from '../../hooks/useKeyboardShortcuts';
 // 同步自全局 AI 助手的能力（2026-10-22 判据：安全权限类必同步、会话内容类按需同步）
@@ -600,11 +601,14 @@ export default function AIChatPanel(props: AIChatPanelProps) {
     },
   });
 
-  /** 排队项的「立即发送」：取出即出队（插话语义：先停当前这轮再发） */
+  /** 排队项的「立即发送」：生成中只插到队首、不打断当前这一轮（2026-12-11 用户改口径） */
   const handleSendQueuedNow = (id: string) => {
+    if (aiLoading) {
+      queue.promoteToFront(id);
+      return;
+    }
     const item = queue.takeForSendNow(id);
     if (!item) return;
-    onStopStreaming?.();
     void handleSendMessage(item.content);
   };
 
@@ -1060,12 +1064,17 @@ export default function AIChatPanel(props: AIChatPanelProps) {
                     )}
                     <div style={bubbleStyle}>
                 {(() => {
-                  // 失败占位：红字 + 明示"未产生回复"，不与正常回答混排成一个样子
+                  // 失败提示独立成卡：原因 / 下一步 / 详细错误；已生成正文在下方继续显示。
                   if (msg.role === 'assistant' && msg.status === 'error') {
                     return (
-                      <span title={msg.errorType ? `错误分类：${msg.errorType}` : undefined}>
-                        ❌ {msg.content}
-                      </span>
+                      <AssistantFailureNotice
+                        reason={msg.failureReason || '模型这一轮没有完成'}
+                        kind={msg.errorType}
+                        suggestion={msg.failureNextStep}
+                        detail={msg.failureDetail}
+                        raw={msg.failureRaw}
+                        isDark={isDark}
+                      />
                     );
                   }
                   // 生图消息：content 为 ![alt](src)，渲染为可插入正文的图片卡片
@@ -1107,11 +1116,11 @@ export default function AIChatPanel(props: AIChatPanelProps) {
                 {(() => {
                   const imgM = (msg.content || '').match(/^!\[.*\]\(.+\)$/);
                   if (imgM) return null;
-                  // 失败占位已在上面第一个 IIFE 里以 ❌ 红字渲染，这里不再重复出正文
-                  if (msg.status === 'error') return null;
-                  // P1：AI 正文走共享 Markdown 渲染（代码高亮/表格/链接），与全局面板同源；
-                  // 用户消息保持纯文本
-                  if (msg.role === 'assistant') return renderMessageContent(msg.content);
+                  // 失败前已生成的正文照常渲染；错误卡只负责说明失败，不覆盖正文。
+                  if (msg.role === 'assistant') {
+                    const body = msg.content || msg.partialContent || '';
+                    return body.trim() ? renderMessageContent(body) : null;
+                  }
                   return msg.content || (msg.isStreaming ? '' : '');
                 })()}
                 {msg.isStreaming && !msg.content && (
@@ -1332,6 +1341,7 @@ export default function AIChatPanel(props: AIChatPanelProps) {
                 }}
                 onStop={onStopStreaming}
                 busy={aiLoading}
+                enableVoice
                 placeholder="输入你的问题或指令..."
                 isDark={isDark}
                 afterAttach={

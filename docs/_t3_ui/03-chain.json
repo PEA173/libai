@@ -1,0 +1,82 @@
+[
+  {
+    "tag": "P",
+    "tid": "",
+    "w": 442,
+    "h": 72,
+    "x": 1104,
+    "y": 7403,
+    "disp": "block",
+    "vis": "visible"
+  },
+  {
+    "tag": "DIV",
+    "tid": "",
+    "w": 442,
+    "h": 72,
+    "x": 1104,
+    "y": 7403,
+    "disp": "flex",
+    "vis": "visible"
+  },
+  {
+    "tag": "DIV",
+    "tid": "",
+    "w": 442,
+    "h": 72,
+    "x": 1104,
+    "y": 7403,
+    "disp": "block",
+    "vis": "visible"
+  },
+  {
+    "tag": "DIV",
+    "tid": "",
+    "w": 442,
+    "h": 0,
+    "x": 1104,
+    "y": 7403,
+    "disp": "flex",
+    "vis": "visible"
+  },
+  {
+    "tag": "DIV",
+    "tid": "",
+    "w": 474,
+    "h": 0,
+    "x": 1072,
+    "y": 7403,
+    "disp": "flex",
+    "vis": "visible"
+  },
+  {
+    "tag": "DIV",
+    "tid": "",
+    "w": 508,
+    "h": 638,
+    "x": 1060,
+    "y": 121,
+    "disp": "flex",
+    "vis": "visible"
+  },
+  {
+    "tag": "DIV",
+    "tid": "",
+    "w": 540,
+    "h": 638,
+    "x": 1060,
+    "y": 121,
+    "disp": "flex",
+    "vis": "visible"
+  },
+  {
+    "tag": "DIV",
+    "tid": "assistant-shell-body",
+    "w": 540,
+    "h": 638,
+    "x": 1060,
+    "y": 121,
+    "disp": "flex",
+    "vis": "visible"
+  }
+]

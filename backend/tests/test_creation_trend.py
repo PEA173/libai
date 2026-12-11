@@ -113,3 +113,147 @@ async def test_empty_books_returns_honest_failure(monkeypatch):
     )
     assert out["success"] is False
     assert out["source"] == "empty"
+
+
+def test_repair_truncated_json_keeps_complete_prefix():
+    """T-427：截断修复只丢尾部不完整元素，前面的完整成员要保住。"""
+    raw = '{"a": 1, "b": [{"c": 2}, {"c": 3'
+    fixed = svc._repair_truncated_json(raw)
+    assert fixed == {"a": 1, "b": [{"c": 2}]}
+    assert svc._extract_json(raw) == {"a": 1, "b": [{"c": 2}]}
+    # 完全不是 JSON 的文本仍然返回 None（不猜）
+    assert svc._repair_truncated_json("完全不是 JSON") is None
+
+
+@pytest.mark.asyncio
+async def test_truncated_llm_json_still_counts_as_llm(tmp_path, monkeypatch):
+    """输出被 max_tokens 硬切时，救回已完整段落，不整份降级成启发式。
+
+    实测事故（2026-12-11）：agnes-3.0-flash 输出正好 8192 token，
+    JSON 缺尾部括号 → 旧逻辑整份丢弃 → 所有平台的风向标都只剩「本地兜底」。
+    """
+    monkeypatch.setattr(svc, "CACHE_DIR", tmp_path)
+    payload = json.dumps({
+        "report": {"headline": "截断测试下的主判断", "overview": "先输出的这一段必须保住。"},
+        "hotWords": [
+            {"word": "数值贬值", "reason": "榜单高频", "usage": "写成账本"},
+            {"word": "降维养老", "reason": "反差强", "usage": "开局即兑现"},
+        ],
+        "tags": ["废土", "面板"],
+        "inspirations": [{
+            "title": "被截断的灵感", "hook": "半句",
+            "coreSetting": "这里开始被硬切",
+        }],
+    }, ensure_ascii=False)
+    cut = payload[: payload.index('"coreSetting"') + 20]
+    assert not cut.rstrip().endswith("}")
+
+    async def fake_llm(**kwargs):
+        return cut
+
+    monkeypatch.setattr("app.core.llm_helper.call_llm", fake_llm)
+    out = await svc.generate_creation_trend(
+        BOOKS, platform="fanqie", rank_type="阅读榜", gender="male",
+        category="玄幻", data_as_of="2026-10-24", force=True,
+    )
+    assert out["source"] == "llm", "截断不等于没生成，不能降级成启发式"
+    assert out["report"]["headline"] == "截断测试下的主判断"
+    assert out["hot_terms"][0]["term"] == "数值贬值"
+
+
+def test_repair_truncated_json_keeps_complete_prefix():
+    """T-427：截断修复只丢尾部不完整元素，前面的完整成员要保住。"""
+    raw = '{"a": 1, "b": [{"c": 2}, {"c": 3'
+    fixed = svc._repair_truncated_json(raw)
+    assert fixed == {"a": 1, "b": [{"c": 2}]}
+    assert svc._extract_json(raw) == {"a": 1, "b": [{"c": 2}]}
+    # 完全不是 JSON 的文本仍然返回 None（不猜）
+    assert svc._repair_truncated_json("完全不是 JSON") is None
+
+
+@pytest.mark.asyncio
+async def test_truncated_llm_json_still_counts_as_llm(tmp_path, monkeypatch):
+    """输出被 max_tokens 硬切时，救回已完整段落，不整份降级成启发式。
+
+    实测事故（2026-12-11）：agnes-3.0-flash 输出正好 8192 token，
+    JSON 缺尾部括号 → 旧逻辑整份丢弃 → 所有平台的风向标都只剩「本地兜底」。
+    """
+    monkeypatch.setattr(svc, "CACHE_DIR", tmp_path)
+    payload = json.dumps({
+        "report": {"headline": "截断测试下的主判断", "overview": "先输出的这一段必须保住。"},
+        "hotWords": [
+            {"word": "数值贬值", "reason": "榜单高频", "usage": "写成账本"},
+            {"word": "降维养老", "reason": "反差强", "usage": "开局即兑现"},
+        ],
+        "tags": ["废土", "面板"],
+        "inspirations": [{
+            "title": "被截断的灵感", "hook": "半句",
+            "coreSetting": "这里开始被硬切",
+        }],
+    }, ensure_ascii=False)
+    cut = payload[: payload.index('"coreSetting"') + 20]
+    assert not cut.rstrip().endswith("}")
+
+    async def fake_llm(**kwargs):
+        return cut
+
+    monkeypatch.setattr("app.core.llm_helper.call_llm", fake_llm)
+    out = await svc.generate_creation_trend(
+        BOOKS, platform="fanqie", rank_type="阅读榜", gender="male",
+        category="玄幻", data_as_of="2026-10-24", force=True,
+    )
+    assert out["source"] == "llm", "截断不等于没生成，不能降级成启发式"
+    assert out["report"]["headline"] == "截断测试下的主判断"
+    assert out["hot_terms"][0]["term"] == "数值贬值"
+
+
+@pytest.mark.asyncio
+async def test_default_model_failure_retries_with_backup(tmp_path, monkeypatch):
+    """默认模型失败后换一次备胎（只在用户没显式指定模型时），别直接躺平给兜底。"""
+    monkeypatch.setattr(svc, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(svc, "_trend_backup_model", lambda exclude="": ("backup-model", "backup-prov"))
+    payload = json.dumps({
+        "report": {"headline": "备胎跑出来的判断", "overview": "第二模型成功。"},
+        "hotWords": [{"word": "数值贬值", "reason": "高频", "usage": "写成账本"}],
+        "tags": ["废土"], "inspirations": [],
+        "writingToolkit": {"titlePatterns": ["从A开始"], "openingHooks": ["开局被罚"],
+                           "characterArcs": ["从被动到主动"], "plotDevices": ["账本机制"],
+                           "avoidPitfalls": ["不要长铺垫"]},
+    }, ensure_ascii=False)
+    seen = []
+
+    async def fake_llm(**kw):
+        seen.append(kw.get("model"))
+        if len(seen) == 1:
+            raise RuntimeError("primary down")
+        return payload
+
+    monkeypatch.setattr("app.core.llm_helper.call_llm", fake_llm)
+    out = await svc.generate_creation_trend(
+        BOOKS, platform="fanqie", rank_type="阅读榜", gender="male",
+        category="玄幻", data_as_of="2026-10-25", force=True,
+    )
+    assert out["source"] == "llm"
+    assert out["report"]["headline"] == "备胎跑出来的判断"
+    assert len(seen) >= 2 and seen[0] != seen[1]
+
+
+@pytest.mark.asyncio
+async def test_explicit_model_does_not_switch_to_backup(tmp_path, monkeypatch):
+    """用户显式指定模型时不换：结论必须可复现。"""
+    monkeypatch.setattr(svc, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(svc, "_trend_backup_model", lambda exclude="": ("backup-model", "backup-prov"))
+    seen = []
+
+    async def boom(**kw):
+        seen.append(kw.get("model"))
+        raise RuntimeError("model down")
+
+    monkeypatch.setattr("app.core.llm_helper.call_llm", boom)
+    out = await svc.generate_creation_trend(
+        BOOKS, platform="fanqie", rank_type="阅读榜", gender="male",
+        category="玄幻", data_as_of="2026-10-26", force=True,
+        model="my-explicit-model", provider="my-prov",
+    )
+    assert out["source"] == "heuristic"
+    assert seen and set(seen) == {"my-explicit-model"}

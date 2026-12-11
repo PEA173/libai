@@ -186,7 +186,18 @@ class BackupHealthService:
         except Exception as e:
             return {"success": False, "error": str(e), "message": f"创建备份目录失败: {e}"}
 
-        source_data = Path(data_dir) if data_dir else Path(__file__).resolve().parent.parent.parent / "data"
+        # 批次 S / P1-5：业务库真源是 app.core.paths.DATA_DIR（尊重 LIZUI_DATA_DIR 改道）。
+        # 旧写法 Path(__file__).parent.parent.parent / "data" 指向代码目录 backend/data，
+        # 安装版那里只有 gepa/models，导致备份"成功"但一个业务库都没拷到。
+        if data_dir:
+            source_data = Path(data_dir)
+        else:
+            try:
+                from app.core.paths import DATA_DIR as _DATA_DIR
+                source_data = Path(_DATA_DIR)
+            except Exception as _paths_err:  # noqa: BLE001 -  paths 不可用退回代码目录，如实记录
+                logger.warning(f"[备份触发] 无法读取 DATA_DIR，退回代码目录: {_paths_err}")
+                source_data = Path(__file__).resolve().parent.parent.parent / "data"
         total_bytes = 0
         t0 = time.monotonic()
         items = {}
@@ -198,20 +209,59 @@ class BackupHealthService:
             "incubation.db",
             "llm_result_cache.db",
         ]
+        verification: Dict[str, dict] = {}
         for db_name in dbs_to_backup:
             src_file = source_data / db_name
             if src_file.exists():
                 try:
                     rows, size = cls.backup_single_sqlite(src_file, dest / "data" / db_name)
                     total_bytes += size
-                    items[f"data/{db_name}"] = {"bytes": size, "rows": rows}
+                    # 批次 S / P1-5：备份文件校验——副本必须能打开且行数与原库一致，
+                    # 否则「备份成功」只是拷了个坏文件，用户要恢复时才发现。
+                    backup_file = dest / "data" / db_name
+                    src_rows, dst_rows = 0, 0
+                    integrity_ok = False
+                    try:
+                        src_conn = sqlite3.connect(f"file:{src_file}?mode=ro", uri=True)
+                        dst_conn = sqlite3.connect(f"file:{backup_file}?mode=ro", uri=True)
+                        try:
+                            src_rows = src_conn.execute(
+                                "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
+                            ).fetchone()[0]
+                            dst_rows = dst_conn.execute(
+                                "SELECT COUNT(*) FROM sqlite_master WHERE type='table'"
+                            ).fetchone()[0]
+                            integrity_ok = (
+                                dst_conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                                and src_rows == dst_rows
+                            )
+                        finally:
+                            src_conn.close()
+                            dst_conn.close()
+                    except sqlite3.Error as verify_err:
+                        logger.warning(f"[备份校验] {db_name} 校验失败: {verify_err}")
+                    verification[db_name] = {
+                        "verified": integrity_ok,
+                        "source_tables": src_rows,
+                        "backup_tables": dst_rows,
+                    }
+                    items[f"data/{db_name}"] = {
+                        "bytes": size, "rows": rows, "verified": integrity_ok,
+                    }
                 except Exception as db_err:
                     logger.warning(f"[备份触发] 数据库 {db_name} 备份遇到异常: {db_err}")
+                    verification[db_name] = {"verified": False, "error": str(db_err)}
 
         # 写入清单与 latest.txt
+        all_verified = bool(verification) and all(
+            v.get("verified") for v in verification.values()
+        )
         manifest = {
             "started": stamp,
             "items": items,
+            "verification": verification,
+            "all_verified": all_verified,
+            "source_data": str(source_data),
             "total_bytes": total_bytes,
             "seconds": round(time.monotonic() - t0, 1),
         }
@@ -228,5 +278,11 @@ class BackupHealthService:
             "total_bytes": total_bytes,
             "size_mb": round(total_bytes / 1048576, 1),
             "seconds": manifest["seconds"],
-            "message": "备份成功完成",
+            "verified": all_verified,
+            "source_data": str(source_data),
+            "message": (
+                "备份完成，文件已校验"
+                if all_verified else
+                "备份文件已生成，但校验未通过，请检查备份完整性"
+            ),
         }

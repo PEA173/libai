@@ -3,6 +3,7 @@ import { Button } from 'antd';
 import { CheckOutlined } from '@ant-design/icons';
 import { ThinkingBlock, renderMessageContent } from '@/components/ai/chat-renderer';
 import { MessageSteps } from '@/components/ai/MessageSteps';
+import { AssistantFailureNotice } from '@/components/ai/AssistantFailureNotice';
 import type { StageChatMessage } from '@/types/incubation';
 
 export type AiAction = 'analyze' | 'problems' | 'suggest' | 'improve' | 'regenerate' | 'draft';
@@ -140,22 +141,31 @@ export const CopilotMessageList: React.FC<CopilotMessageListProps> = ({
                     }
                   : {
                       background: 'var(--ds-surface)',
-                      color: m.kind === 'error' ? 'var(--ds-error)' : 'var(--ds-text-primary)',
-                      border:
-                        m.kind === 'error' ? '1px solid var(--ds-error)' : '1px solid var(--ds-border-light)',
+                      color: 'var(--ds-text-primary)',
+                      border: '1px solid var(--ds-border-light)',
                       ...(m.kind === 'stage_gen'
                         ? { borderLeft: '3px solid var(--ds-accent)', borderRadius: '4px 10px 10px 4px' }
                         : {}),
                     }),
               }}
             >
-              {m.kind === 'error' ? (
-                `❌ ${m.content}`
-              ) : m.role === 'user' ? (
+              {m.role === 'user' ? (
                 m.display ?? m.content
               ) : (
                 <>
-                  {renderMessageContent(m.display ?? m.content)}
+                  {String(m.display ?? m.content ?? m.partialContent ?? '').trim()
+                    ? renderMessageContent(m.display ?? m.content ?? m.partialContent ?? '')
+                    : null}
+                  {m.kind === 'error' && (
+                    <AssistantFailureNotice
+                      reason={m.failureReason || '模型这一轮没有完成'}
+                      kind={m.errorKind}
+                      suggestion={m.failureNextStep}
+                      detail={m.failureDetail}
+                      raw={m.failureRaw}
+                      isDark={isDark}
+                    />
+                  )}
                   {isLastStreaming && !m.content && !m.thinking && (
                     <span style={{ color: 'var(--ds-text-secondary)', fontSize: 12 }}>
                       正在准备构思…

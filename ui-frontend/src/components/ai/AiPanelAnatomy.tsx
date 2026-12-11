@@ -311,7 +311,8 @@ export const AiPanelComposerRow: React.FC<{
     style={{
       display: 'flex',
       alignItems: 'center',
-      flexWrap: 'nowrap',
+      // 正常宽度保持一行；极端窄宽度且右组本身放不下时，允许右组整组换行，避免按钮重叠。
+      flexWrap: 'wrap',
       gap: AI_COMPOSER_METRICS.rowGap,
       paddingTop: AI_COMPOSER_METRICS.rowPaddingTop,
       flexShrink: 0,
@@ -326,12 +327,14 @@ export const AiPanelComposerRow: React.FC<{
         alignItems: 'center',
         gap: AI_COMPOSER_METRICS.itemGap,
         minWidth: 0,
-        flexShrink: 0,
+        // 窄面板先让左侧辅助按钮区让位，保证模型选择与发送按钮不被挤出/裁掉。
+        flex: '1 1 auto',
+        overflow: 'hidden',
       }}
     >
       {left}
     </div>
-    <div data-composer-spacer="1" aria-hidden="true" style={{ flex: '1 1 auto', minWidth: 4 }} />
+    <div data-composer-spacer="1" aria-hidden="true" style={{ flex: '1 1 auto', minWidth: 0 }} />
     {/* 右组：模型选择 + 发送按钮，同一行右对齐，模型名过长时内部省略号裁切而不折成两行 */}
     <div
       data-composer-right="1"
@@ -340,8 +343,7 @@ export const AiPanelComposerRow: React.FC<{
         alignItems: 'center',
         gap: AI_COMPOSER_METRICS.itemGap,
         minWidth: 0,
-        flexShrink: 1,
-        overflow: 'hidden',
+        flexShrink: 0,
         marginLeft: 'auto',
       }}
     >

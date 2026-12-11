@@ -5,7 +5,7 @@ import { Dropdown, message as antdMessage, Modal, Switch } from 'antd';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { rankCustomSlashCommands, rankSlashCommands } from '@/utils/commandRanking';
 import { AssistantShell } from './ai/AssistantShell';
-import { buildFailureText, pickFailureReason } from './ai/failureCopy';
+import { buildFailureInfo, pickFailureReason, preservePartialAssistantText } from './ai/failureCopy';
 import { memoryApi, skillsApi, agentPlanApi, executeAgentTool } from '../api/ai';
 import { methodCardsApi } from '../api/learningMethods';
 import { useSettingsStore, DEFAULT_CUSTOM_SLASH_COMMANDS } from '../stores/useSettingsStore';
@@ -30,7 +30,7 @@ import {
 import { useWorkbenchConsoleStore } from '../stores/useWorkbenchConsoleStore';
 import PanelSidebarToggleIcon from './icons/PanelSidebarToggleIcon';
 import { aiChat, aiChatWithUsage, aiChatStream, groupChatSingleRetry, groupChatStream, generateChatSummaryTitle, listMemories, deleteMemory, aiApi, steerChat, answerChatQuestion, setChatPlanMode, forkChatSession } from '@/api/ai';
-import type { ChatUsage, ToolDecisionInfo, ChatSource, ChatContextManifest, ChatContextManifestItem, QualityGateInfo, ChatTodoItem, ChatTodoCounts, ChatGoalState, ChatScheduleItem, ChatScheduleEvent, ChatSubagentInfo, ChatWorkflowState, ChatWorkflowEvent, ChatJobEvent } from '@/api/ai';
+import type { ChatUsage, ChatFailureDetails, ToolDecisionInfo, ChatSource, ChatContextManifest, ChatContextManifestItem, QualityGateInfo, ChatTodoItem, ChatTodoCounts, ChatGoalState, ChatScheduleItem, ChatScheduleEvent, ChatSubagentInfo, ChatWorkflowState, ChatWorkflowEvent, ChatJobEvent } from '@/api/ai';
 import type { MessageTimelineItem } from '@/api/ai';
 import { charactersApi, worldApi } from '@/api/creative';
 import { chatApi } from '@/api/chat';
@@ -1495,7 +1495,7 @@ const AIAssistant: React.FC = () => {
   }, [searchMatchIds, searchMatchIdx]);
 
   /* ---------- Phase 6 / T-354: 消息排队（对齐 DSH 本体） ----------
-     生成中 Enter = 排队；Ctrl + Enter = 插话（打断当前回复并立刻发出）。
+     生成中 Enter = 排队；Ctrl + Enter = 插话（把这句话塞进仍在跑的这一轮，不打断）。
      顺序、并发重入、按会话隔离这些规则全在 useMessageQueue 里；
      这里只负责把「发出去」接到 sendMessage。
      会话键用草稿占位值，保证还没落库的新对话也有自己一份队列。 */
@@ -1506,6 +1506,7 @@ const AIAssistant: React.FC = () => {
     update: updateQueuedMessage,
     remove: removeFromQueue,
     takeForSendNow: takeQueuedMessage,
+    promoteToFront: promoteQueuedMessage,
     markStopped: markQueueStopped,
     resume: resumeQueue,
   } = useMessageQueue({
@@ -1513,7 +1514,7 @@ const AIAssistant: React.FC = () => {
     isStreaming: state.isStreaming,
     // 走队列的发送必须绕过排队判断：不然后续 effect 一拍里 isStreaming 还没落地，
     // 这条会被再塞回队尾（顺序就乱了）。
-    send: (content: string) => sendMessage(content, undefined, { bypassQueue: true }),
+    send: (content: string, options) => sendMessage(content, undefined, { bypassQueue: true, ...options }),
   });
 
   /* ---------- stateRef：镜像最新 state，供回调函数同步读取（消除 useState updater 延迟执行问题） ---------- */
@@ -2245,14 +2246,17 @@ ${JSON.stringify(topBooks, null, 2)}
       for (const m of messages) {
         if (!m || !m.id) continue;
         if (m.status !== 'done' && m.status !== 'error') continue;
-        if (!m.content || !m.content.trim()) continue;
+        // 失败轮次只归档真正生成过的正文；失败原因留在本地会话的独立字段里。
+        const persistedContent = m.status === 'error' ? (m.partialContent || '') : m.content;
+        if (!persistedContent.trim()) continue;
         const asUser = m.role === 'user';
         const meta: Record<string, unknown> = { status: m.status };
         if (typeof m.durationMs === 'number') meta.durationMs = m.durationMs;
         if (m.errorKind) meta.errorKind = m.errorKind;
+        if (m.status === 'error' && m.failureReason) meta.failureReason = m.failureReason;
         void persistGlobalTurn({
           role: asUser ? 'user' : 'assistant',
-          content: m.content,
+          content: persistedContent,
           key: m.id,
           ...(asUser || !modelLabel ? {} : { model: modelLabel }),
           ...(asUser ? {} : { meta }),
@@ -2437,6 +2441,10 @@ ${JSON.stringify(topBooks, null, 2)}
     baseMessages?: Message[];
     /** T-357 就地编辑：沿用被编辑那条消息的 id，改完后仍是同一个气泡（DOM 节点不换） */
     userMessageId?: string;
+    /** 百书熔炉：仅随本轮请求发送的长文本，不写入聊天历史/localStorage。 */
+    ephemeralContext?: string;
+    /** 历史气泡中显示的轻量说明，避免把 ephemeralContext 持久化。 */
+    displayContent?: string;
   }) => {
     if (!content.trim()) return;
     // 模型守卫：在进入任何 UI 状态/队列逻辑前先检查，防止无意义 loading
@@ -2446,7 +2454,10 @@ ${JSON.stringify(topBooks, null, 2)}
     nudgeApprovalPull();
     // T-354：生成中 Enter ⇒ 排队；Ctrl/Cmd + Enter 与「立即发送」走 bypassQueue（插话，不排队）
     if (state.isStreaming && !opts?.bypassQueue) {
-      enqueueMessage(content);
+      enqueueMessage(content, {
+        ephemeralContext: opts?.ephemeralContext,
+        displayContent: opts?.displayContent,
+      });
       // 入队后清空输入框（否则排队的那句一直留在框里，用户以为没发出去）
       setState((s) => ({ ...s, inputText: '' }));
       return;
@@ -2531,6 +2542,9 @@ ${JSON.stringify(topBooks, null, 2)}
 
     // 处理引用：将引用内容附加到消息前面
     let finalContent = content.trim();
+    if (opts?.ephemeralContext?.trim()) {
+      finalContent = `${opts.ephemeralContext.trim()}\n\n${finalContent}`;
+    }
     let replyToId: string | undefined;
     let replyToSnippet: string | undefined;
     let replyToAuthor: string | undefined;
@@ -2576,9 +2590,9 @@ ${JSON.stringify(topBooks, null, 2)}
       id: opts?.userMessageId ?? uuidv4(),
       role: 'user',
       // 历史只保留可读占位与图片名；data URL 仅随本次请求发送，避免 localStorage 膨胀。
-      content: imageAttachments.length > 0
-        ? `${finalContent}\n\n${imageAttachments.map((a) => `[图片：${a.name}]`).join('\n')}`
-        : finalContent,
+      content: (opts?.displayContent || finalContent) + (imageAttachments.length > 0
+        ? `\n\n${imageAttachments.map((a) => `[图片：${a.name}]`).join('\n')}`
+        : ''),
       timestamp: new Date().toISOString(),
       status: 'done',
       replyToId,
@@ -3089,7 +3103,7 @@ ${JSON.stringify(topBooks, null, 2)}
                 }),
               }));
               // 技能被 AI 修改后，自动打开面板让作者确认（面板会避开 AI 侧栏）。
-              if (progress.tool === 'skill_update' && (progress.status === 'success' || progress.status === 'done')) {
+              if ((progress.tool === 'skill_update' || progress.tool === 'skill.update') && (progress.status === 'success' || progress.status === 'done')) {
                 const argSid = (progress.arguments as any)?.skill_id;
                 let sid = typeof argSid === 'string' ? argSid : '';
                 if (!sid && progress.result) {
@@ -3163,8 +3177,10 @@ ${JSON.stringify(topBooks, null, 2)}
               }));
               resolve();
             },
-            onError: (error: string) => {
-              reject(new Error(error));
+            onError: (error: string, failure?: ChatFailureDetails) => {
+              const wrapped = new Error(error) as Error & { failure?: ChatFailureDetails };
+              wrapped.failure = failure;
+              reject(wrapped);
             },
           },
         );
@@ -3247,7 +3263,7 @@ ${JSON.stringify(topBooks, null, 2)}
       } else {
         // 归因与文案统一走 aiErrorHandler（原来这里有一份 12 分支的副本，
         // 其余四条失败路径都没用上，于是同一个面板里失败会长成四种样子）
-        finalizeAsError(assistantMsg.id, error, abortController);
+        finalizeAsError(assistantMsg.id, error, abortController, error?.failure);
       }
     }
   // replyDraft/attachments/contextAnchors 必须在依赖里：函数体直接读它们，
@@ -3378,7 +3394,7 @@ ${JSON.stringify(topBooks, null, 2)}
    * 被计上 token 估算与耗时、被拿去派生会话标题、还会作为 assistant 轮次
    * 重新发给后续每一次请求（模型会以为它自己说过这句话）。
    */
-  const finalizeAsError = useCallback((msgId: string, error: any, controller?: AbortController) => {
+  const finalizeAsError = useCallback((msgId: string, error: any, controller?: AbortController, failure?: ChatFailureDetails) => {
     // 连接层每 2s 探一次 /api/health：它说离线时，就以"本地后端没起"归因，
     // 而不是把 vite 代理吐回来的空 body 500 说成服务商故障。
     // 先落下最后一帧缓存，防止延迟 RAF 在错误状态落地后再覆盖错误消息。
@@ -3405,20 +3421,36 @@ ${JSON.stringify(topBooks, null, 2)}
     const failureReason = backendReason && /[\u4e00-\u9fa5]/.test(backendReason)
       ? backendReason
       : classified.short;
+    // 原始原因优先用 error 帧单独携带的 reason（后端中性 content 常常只有“不可用”）。
+    const rawReason = failure?.rawReason || rawAIErrorText(error);
+    const failureInfo = buildFailureInfo(failureReason, failure?.reasonKind || classified.kind, {
+      suggestion: failure?.suggestion,
+      rawReason,
+      attempts: failure?.attempts,
+    });
 
     setState((s) => {
       const updated = s.messages.map((m) => {
         if (m.id !== msgId) return m;
-        // 清理时间线中残留的旧正文段，防止屏幕显示旧正文、正文/复制/token 统计却是失败文案的错位
-        const nonTextTimeline = Array.isArray(m.timeline)
-          ? m.timeline.filter((item: any) => item && item.kind !== 'text' && item.type !== 'text')
-          : undefined;
+        // 失败前已经到达的正文/思考/工具全部保留。旧实现删掉所有 text 段并用失败文案
+        // 覆盖 content，用户看到的就是“已经生成的内容被吞了”。失败信息作为独立字段展示，
+        // 不再混进正文 content（content 只保存模型真正说过的话）。
+        const partialContent = preservePartialAssistantText({
+          content: m.content,
+          timeline: m.timeline,
+        });
         return {
           ...m,
-          content: buildFailureText(failureReason, classified.kind),
-          timeline: nonTextTimeline && nonTextTimeline.length > 0 ? nonTextTimeline : undefined,
+          content: partialContent,
+          partialContent: partialContent || undefined,
           status: 'error' as const,
           errorKind: classified.kind,
+          failureReason: failureInfo.reason,
+          failureNextStep: failureInfo.nextStep,
+          failureReasonKind: failure?.reasonKind || undefined,
+          failureDetail: failureInfo.detail || undefined,
+          failureRaw: failureInfo.raw || undefined,
+          failureAttempts: failureInfo.attempts,
           ...(durationMs !== undefined ? { durationMs } : {}),
         };
       });
@@ -3494,15 +3526,9 @@ ${JSON.stringify(topBooks, null, 2)}
     return () => window.removeEventListener('global-ai:abort-stream', onAbortFromOverlay);
   }, [handleStopClick]);
 
-  /**
-   * 队列项上的「立即发送」（按钮读屏名已写明「打断当前回复」）：取出这一条 →
-   * 显式打断当前这轮 → 立刻发出。这是**用户明确要求打断**的一颗按钮，
-   * 与 Ctrl+Enter（T-441：只入队、不打断）不是同一件事，别把两者合成一条路。
-   */
-  const stopAndSendNow = useCallback((content: string) => {
-    stopGeneration();
-    void sendMessage(content, undefined, { bypassQueue: true });
-  }, [stopGeneration, sendMessage]);
+  /* 「立即发送」旧的 stopAndSendNow 已删除（2026-12-11）：
+     它会先 stopGeneration 再发，等于把在写的那段回答丢掉。
+     现在「立即发送」只插到队首、不打断当前这一轮（见 handleSendQueuedNow）。 */
 
   /**
    * Ctrl/Cmd + Enter（P0-6）：优先走 DSH steer —— 把这句话塞进仍在跑的这一轮，
@@ -3588,11 +3614,32 @@ ${JSON.stringify(topBooks, null, 2)}
     });
   }, [setCurrentModel]);
 
+  /**
+   * 队列项上的「立即发送」。
+   *
+   * 用户口径（2026-12-11）：「排队任务立即发送后不要打断原有任务」。
+   * 所以这里**不再**先 stopGeneration 再发（那是把已经写出来的回答丢掉）：
+   *   - 空闲：直接发出去（不需要停谁）；
+   *   - 生成中：只把这一条插到队首，当前这一轮继续写完整，结束后立刻发它。
+   * 想主动中断当前回复，用停止按钮 —— 「立即发送」不再兼任打断。
+   */
   const handleSendQueuedNow = useCallback((id: string) => {
+    const cur = stateRef.current;
+    if (cur.isStreaming) {
+      const moved = promoteQueuedMessage(id);
+      if (moved) {
+        antdMessage.info('已排到下一条，当前回复不会中断');
+      }
+      return;
+    }
     const item = takeQueuedMessage(id);
     if (!item) return;
-    stopAndSendNow(item.content);
-  }, [takeQueuedMessage, stopAndSendNow]);
+    void sendMessage(item.content, undefined, {
+      bypassQueue: true,
+      ephemeralContext: item.ephemeralContext,
+      displayContent: item.displayContent,
+    });
+  }, [promoteQueuedMessage, takeQueuedMessage, sendMessage]);
 
 
   /* ---------- 新建对话：保存当前会话到历史列表 + 开始新会话 ---------- */
@@ -4276,7 +4323,7 @@ ${JSON.stringify(topBooks, null, 2)}
         const abortContent = accumulatedContent || '⚠️ 生成已取消';
         finalizeMessage(newAssistantMsg.id, abortContent, undefined, undefined, undefined, null, null, null, regenHasToolActivity);
       } else {
-        finalizeAsError(newAssistantMsg.id, err, abortController);
+        finalizeAsError(newAssistantMsg.id, err, abortController, err?.failure);
       }
     }
   }, [state.isStreaming, state.messages, currentNovel, resolveChatModel, aiMode, saveSessionInState, updateAssistantMessage, finalizeMessage]);
@@ -4514,7 +4561,7 @@ ${JSON.stringify(topBooks, null, 2)}
                 }),
               }));
               // 技能被 AI 修改后，自动打开面板让作者确认（面板会避开 AI 侧栏）。
-              if (progress.tool === 'skill_update' && (progress.status === 'success' || progress.status === 'done')) {
+              if ((progress.tool === 'skill_update' || progress.tool === 'skill.update') && (progress.status === 'success' || progress.status === 'done')) {
                 const argSid = (progress.arguments as any)?.skill_id;
                 let sid = typeof argSid === 'string' ? argSid : '';
                 if (!sid && progress.result) {
@@ -4549,8 +4596,10 @@ ${JSON.stringify(topBooks, null, 2)}
               if (finalData?.protocolGuard) streamProtocolGuard = finalData.protocolGuard;
               resolve();
             },
-            onError: (error: string) => {
-              reject(new Error(error));
+            onError: (error: string, failure?: ChatFailureDetails) => {
+              const wrapped = new Error(error) as Error & { failure?: ChatFailureDetails };
+              wrapped.failure = failure;
+              reject(wrapped);
             },
           },
         );
@@ -4608,7 +4657,7 @@ ${JSON.stringify(topBooks, null, 2)}
       } else {
         // 截图里那条「Failed to fetch」就是从这里来的：异常原文被当成回答内容
         // 交给 finalizeMessage，而它一律写 status:'done'，于是失败被存成"AI 答的"。
-        finalizeAsError(assistantMsg.id, error, abortController);
+        finalizeAsError(assistantMsg.id, error, abortController, error?.failure);
       }
     }
   }, [state.messages, state.isStreaming, buildContextAwarePrompt, currentNovel, saveSessionInState, updateAssistantMessage, finalizeMessage, state.currentSessionId]);
@@ -4816,10 +4865,23 @@ ${JSON.stringify(topBooks, null, 2)}
       } else {
         const durGroupErr = messageStartTimeRef.current.get(groupMsg.id) ? Date.now() - (messageStartTimeRef.current.get(groupMsg.id) as number) : undefined;
         if (durGroupErr !== undefined) messageStartTimeRef.current.delete(groupMsg.id);
+        const classifiedGroup = classifyAIError(result.msg || '');
+        const groupFailure = buildFailureInfo(result.msg || '群聊没有完成', classifiedGroup.kind, {
+          rawReason: String(result.msg || ''),
+        });
         setState((s) => {
           const updated = s.messages.map((m) =>
             m.id === groupMsg.id
-              ? { ...m, status: 'error' as const, ...(durGroupErr !== undefined ? { durationMs: durGroupErr } : {}), content: `群聊失败：${result.msg || '未知错误'}` }
+              ? {
+                ...m,
+                status: 'error' as const,
+                errorKind: classifiedGroup.kind,
+                failureReason: groupFailure.reason,
+                failureNextStep: groupFailure.nextStep,
+                failureDetail: groupFailure.detail,
+                failureRaw: groupFailure.raw,
+                ...(durGroupErr !== undefined ? { durationMs: durGroupErr } : {}),
+              }
               : m
           );
           return { ...s, ...saveSessionInState(s, updated), isStreaming: false, groupProgress: null };
@@ -4828,10 +4890,23 @@ ${JSON.stringify(topBooks, null, 2)}
     } catch (error: any) {
       const durGroupCatch = messageStartTimeRef.current.get(groupMsg.id) ? Date.now() - (messageStartTimeRef.current.get(groupMsg.id) as number) : undefined;
       if (durGroupCatch !== undefined) messageStartTimeRef.current.delete(groupMsg.id);
+      const classifiedGroup = classifyAIError(error);
+      const groupFailure = buildFailureInfo(classifiedGroup.short, classifiedGroup.kind, {
+        rawReason: rawAIErrorText(error),
+      });
       setState((s) => {
         const updated = s.messages.map((m) =>
           m.id === groupMsg.id
-            ? { ...m, status: 'error' as const, errorKind: classifyAIError(error).kind, ...(durGroupCatch !== undefined ? { durationMs: durGroupCatch } : {}), content: `群聊失败：${classifyAIError(error).short}` }
+            ? {
+              ...m,
+              status: 'error' as const,
+              errorKind: classifiedGroup.kind,
+              failureReason: groupFailure.reason,
+              failureNextStep: groupFailure.nextStep,
+              failureDetail: groupFailure.detail,
+              failureRaw: groupFailure.raw,
+              ...(durGroupCatch !== undefined ? { durationMs: durGroupCatch } : {}),
+            }
             : m
         );
         return { ...s, ...saveSessionInState(s, updated), isStreaming: false, groupProgress: null };
@@ -5126,7 +5201,11 @@ ${JSON.stringify(topBooks, null, 2)}
           ),
         }));
       } catch (error) {
-        // 网络错误
+        // 操作失败：保留原回答正文，失败原因走独立卡片，不再把错误拼进模型正文。
+        const classified = classifyAIError(error);
+        const info = buildFailureInfo(classified.short, classified.kind, {
+          rawReason: rawAIErrorText(error),
+        });
         setState((s) => ({
           ...s,
           messages: s.messages.map((m) =>
@@ -5134,9 +5213,12 @@ ${JSON.stringify(topBooks, null, 2)}
               ? {
                   ...m,
                   actions: [],
-                  content: m.content + `\n\n❌ 该操作未完成：${classifyAIError(error).short}`,
                   status: 'error' as const,
-                  errorKind: classifyAIError(error).kind,
+                  errorKind: classified.kind,
+                  failureReason: info.reason,
+                  failureNextStep: info.nextStep,
+                  failureDetail: info.detail,
+                  failureRaw: info.raw,
                 }
               : m
           ),
@@ -6256,6 +6338,15 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
         skillTitle?: string;
         skillContent?: string;
         prompt?: string;
+        chapterAttachments?: Array<{
+          bookId: string;
+          title: string;
+          start: number;
+          end: number;
+          text: string;
+          missing?: number[];
+          truncated?: number[];
+        }>;
       }>).detail;
       setMainViewTab('chat');
       setOpen(true);
@@ -6289,7 +6380,19 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
         ? `【目标赛道与标签定位（请严格按此赛道与读者预期进行融书）】\n${clsParts.join('\n')}`
         : '';
       const skillBlock = detail?.skillContent
-        ? `【挂载梨白 Skill：${detail.skillTitle || detail.skillId}】\n${String(detail.skillContent).slice(0, 4000)}`
+        ? `【挂载梨白 Skill：${detail.skillTitle || detail.skillId}（完整正文，必须遵循其中的工作流与输出契约）】\n${String(detail.skillContent)}`
+        : '';
+      const chapterBlocks = (Array.isArray(detail?.chapterAttachments) ? detail.chapterAttachments : [])
+        .map((item) => {
+          const missing = Array.isArray(item.missing) && item.missing.length ? `\n未获取章节：${item.missing.join(',')}` : '';
+          const truncated = Array.isArray(item.truncated) && item.truncated.length ? `\n残章/仅摘要章节：${item.truncated.join(',')}，禁止当作完整正文` : '';
+          return `【本段为用户明确选择的小说正文：《${item.title}》第 ${item.start}-${item.end} 章】${missing}${truncated}\n${item.text}`;
+        });
+      const chapterContext = chapterBlocks.length > 0
+        ? `以下是用户为本轮熔炼明确选择的章节正文。只能依据这些正文与上方书籍信息分析，禁止声称读过未选择的章节或全书：\n\n${chapterBlocks.join('\n\n')}`
+        : '';
+      const chapterSummary = chapterBlocks.length > 0
+        ? `\n\n【本次已附带 ${chapterBlocks.length} 本书的选定章节正文；AI 只能依据这些章节分析，未选章节不在本轮阅读范围。】`
         : '';
       const smeltPrompt = [
         detail?.mode === 'discuss'
@@ -6304,7 +6407,10 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
         .filter(Boolean)
         .join('\n\n');
       window.setTimeout(() => {
-        void sendMessage(smeltPrompt);
+        void sendMessage(smeltPrompt, undefined, {
+          ephemeralContext: [skillBlock, chapterContext].filter(Boolean).join('\n\n'),
+          displayContent: smeltPrompt + chapterSummary,
+        });
       }, 80);
     };
     window.addEventListener('global-ai:start-fusion-smelt', onStartFusionSmelt);
@@ -7252,6 +7358,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                 modelId={currentModelId || undefined}
                 onModelChange={handleChatModelChange}
                 showCount
+                enableVoice
                 onAttach={() => fileInputRef.current?.click()}
                 attachDisabled={state.isStreaming}
                 afterAttach={
@@ -7631,7 +7738,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                   currentSessionId={state.currentSessionId}
                   onCopyMessage={handleCopyMessage}
                   onSendToCanvas={(targetMsg) => {
-                    const text = (targetMsg.content || '').trim();
+                    const text = (targetMsg.content || targetMsg.partialContent || '').trim();
                     if (!text) return;
                     const firstLine = text.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').trim() || 'AI 创作成果';
                     const title = firstLine.length > 24 ? `${firstLine.slice(0, 24)}…` : firstLine;
@@ -7692,6 +7799,9 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                       ? deriveFollowUpSuggestions(msg.content || '', {
                           pathname: location.pathname,
                           tabTitle: activeTabShareLabel,
+                          lastUserMessage: [...state.messages.slice(0, msgIdx)]
+                            .reverse()
+                            .find((m) => m.role === 'user')?.content || '',
                         })
                       : undefined
                   }

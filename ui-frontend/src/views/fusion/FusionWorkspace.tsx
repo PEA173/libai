@@ -59,7 +59,6 @@ import {
 import { DS_Z } from '@/design-system/tokens/layers';
 import { getRanking, type Book as RankingBook } from '@/services/rankingApi';
 import { useFusionStore, type FusionRunStep } from '@/stores/useFusionStore';
-import { skillApi } from '@/api/skill';
 import FusionBookPicker from './FusionBookPicker';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -200,22 +199,24 @@ export default function FusionWorkspace({
     books?: Array<{ id: string; title: string; author?: string; category?: string }>;
     skillId?: string;
     skillTitle?: string;
+    skillContent?: string;
     prompt?: string;
+    chapterAttachments?: Array<{
+      bookId: string;
+      title: string;
+      start: number;
+      end: number;
+      text: string;
+      missing?: number[];
+      truncated?: number[];
+    }>;
   }) => {
     setBookPickerOpen(false);
     void (async () => {
       await fusionStore.openSession(id);
       onSessionChange?.(id);
       setActiveTab('blueprint');
-      let skillContent = '';
-      if (meta?.skillId) {
-        try {
-          const detailRes = await skillApi.builtinDetail(meta.skillId);
-          skillContent = detailRes?.data?.content || '';
-        } catch (err) {
-          console.warn('[FusionWorkspace] load skill detail failed:', err);
-        }
-      }
+      const skillContent = String(meta?.skillContent || '');
       window.dispatchEvent(
         new CustomEvent('global-ai:start-fusion-smelt', {
           detail: {
@@ -226,6 +227,7 @@ export default function FusionWorkspace({
             skillId: meta?.skillId,
             skillTitle: meta?.skillTitle,
             skillContent,
+            chapterAttachments: meta?.chapterAttachments,
             prompt: meta?.prompt ?? '',
           },
         }),

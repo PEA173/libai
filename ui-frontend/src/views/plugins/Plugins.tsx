@@ -28,7 +28,7 @@ import { usePageCapability } from '../../hooks/usePageCapability';
 import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
 import {
   NPM_REGISTRY_PRESETS, pluginsApi, buildPluginEntries, filterDisplayableEntries,
-  PLUGIN_SCOPE_TAG,
+  PLUGIN_SCOPE_TAG, prettifyPluginName,
   formatSpawnCommand, isSpawnBlocked, pluginSpawnCommands,
   type BuiltinPlugin, type FactState, type NativePluginInstallResult, type NativePluginStatus,
   type PluginInstallStep, type PluginKind, type PluginListData, type PluginRecord,
@@ -67,6 +67,9 @@ const SOURCE_LABEL: Record<string, string> = {
   remote: '远程清单',
 };
 
+/** 插件显示名：行标题、消息、卸载确认共用一份口径（历史重复前缀在显示层收干净） */
+const pluginLabel = (rec: PluginRecord): string => prettifyPluginName(rec.displayName || rec.name);
+
 /** 内置插件图标的底色轮换（不同子系统给不同色相，视觉可区分） */
 const TONES = [
   { color: 'var(--ds-accent)', soft: 'var(--ds-accent-soft)' },
@@ -76,21 +79,25 @@ const TONES = [
   { color: 'var(--ds-info)', soft: 'var(--ds-info-soft)' },
 ];
 
-const RowIcon: React.FC<{ name: string; toneIndex: number }> = ({ name, toneIndex }) => {
+const RowIcon: React.FC<{ name: string; toneIndex: number; size?: number }> = ({ name, toneIndex, size = 38 }) => {
   const tone = TONES[toneIndex % TONES.length];
   const iconName = (name || 'package') as IconName;
   return (
     <div style={{
-      width: 38, height: 38, borderRadius: 10, flexShrink: 0,
+      width: size, height: size, borderRadius: size >= 34 ? 10 : 8, flexShrink: 0,
       display: 'flex', alignItems: 'center', justifyContent: 'center',
       background: tone.soft, color: tone.color, border: `1px solid ${tone.color}22`,
     }}>
-      <Icon name={iconName} size={18} />
+      <Icon name={iconName} size={size >= 34 ? 18 : 15} />
     </div>
   );
 };
 
-/** 一段「图标 + 标题 + 描述 + 右侧控件」的插件行；给 onClick 时整行可点 */
+/**
+ * 一段「图标 + 标题 + 描述 + 右侧控件」的插件行；给 onClick 时整行可点。
+ * dense=true → 内置能力区专用的紧凑行（图标 28、行高 ~44）：这些行只是入口，
+ * 不需要按「插件卡」的体量占位（用户实拍反馈：八行把首屏吃掉了）。
+ */
 const PluginRow: React.FC<{
   icon: string;
   toneIndex: number;
@@ -99,7 +106,8 @@ const PluginRow: React.FC<{
   control?: React.ReactNode;
   onClick?: () => void;
   last?: boolean;
-}> = ({ icon, toneIndex, title, description, control, onClick, last }) => (
+  dense?: boolean;
+}> = ({ icon, toneIndex, title, description, control, onClick, last, dense }) => (
   <div
     className={`ds-plugin-row${onClick ? ' ds-plugin-row-clickable' : ''}`}
     role={onClick ? 'button' : undefined}
@@ -107,16 +115,16 @@ const PluginRow: React.FC<{
     onClick={onClick}
     onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
     style={{
-      display: 'flex', alignItems: 'center', gap: 12, padding: '12px 6px',
+      display: 'flex', alignItems: 'center', gap: dense ? 10 : 12, padding: dense ? '7px 6px' : '12px 6px',
       borderBottom: last ? 'none' : '1px solid var(--ds-separator)',
     }}
   >
-    <RowIcon name={icon} toneIndex={toneIndex} />
+    <RowIcon name={icon} toneIndex={toneIndex} size={dense ? 28 : undefined} />
     <div style={{ flex: 1, minWidth: 0 }}>
-      <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ds-text-primary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <div style={{ fontSize: dense ? 13 : 13.5, fontWeight: 600, color: 'var(--ds-text-primary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         {title}
       </div>
-      <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginTop: 2, lineHeight: 1.5 }}>
+      <div style={{ fontSize: dense ? 11.5 : 12, color: 'var(--ds-text-tertiary)', marginTop: dense ? 1 : 2, lineHeight: 1.5 }}>
         {description}
       </div>
     </div>
@@ -246,7 +254,12 @@ export const PluginsSettingsSection: React.FC = () => {
       });
   }, []);
 
-  const builtinPrimary = useMemo(() => data.builtins.filter((b) => !b.experimental), [data.builtins]);
+  const builtinPrimary = useMemo(
+    // 只留有配置入口的能力：route 为空的（记忆胶囊 / 群聊协作 / 成果画布）没有独立设置页，
+    // 右侧只能挂一句「去 AI 助手某处用」，纯说明白占行高 —— 直接不列（用户实拍反馈太占地方）。
+    () => data.builtins.filter((b) => !b.experimental && Boolean(b.route)),
+    [data.builtins],
+  );
   const builtinExperimental = useMemo(() => data.builtins.filter((b) => b.experimental), [data.builtins]);
 
   /** 当前权限档是否允许在本机起进程（后端没给就按默认的全权处理，不擅自收紧） */
@@ -264,7 +277,7 @@ export const PluginsSettingsSection: React.FC = () => {
   const handleToggle = useCallback(async (rec: PluginRecord, next: boolean) => {
     // 拒绝在界面上装成功：受限权限档下它起不了命令，就别让它显示成「已启用」
     if (next && isSpawnBlocked(rec, spawnAllowed)) {
-      message.warning(`「${rec.displayName || rec.name}」需要在本机运行命令，当前权限档不允许，因此无法启用。`);
+      message.warning(`「${pluginLabel(rec)}」需要在本机运行命令，当前权限档不允许，因此无法启用。`);
       return;
     }
     setBusyId(rec.id);
@@ -273,7 +286,7 @@ export const PluginsSettingsSection: React.FC = () => {
       if (res?.code !== 0) {
         message.error(res?.message || '操作失败');
       } else {
-        message.success(next ? `已启用「${rec.displayName || rec.name}」` : `已停用「${rec.displayName || rec.name}」`);
+        message.success(next ? `已启用「${pluginLabel(rec)}」` : `已停用「${pluginLabel(rec)}」`);
       }
       await load(true);
       window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
@@ -297,7 +310,7 @@ export const PluginsSettingsSection: React.FC = () => {
       if (res?.code !== 0) {
         message.error(res?.message || '卸载失败');
       } else {
-        message.success(`已卸载「${rec.displayName || rec.name}」`);
+        message.success(`已卸载「${pluginLabel(rec)}」`);
       }
       await load(true);
       window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
@@ -450,7 +463,7 @@ export const PluginsSettingsSection: React.FC = () => {
   }, [nativePkg, loadNativeStatus, message]);
 
   const handleTranslate = useCallback(async (rec: PluginRecord) => {
-    const label = rec.displayName || rec.name;
+    const label = pluginLabel(rec);
     setTranslatingId(rec.id);
     try {
       const res = await pluginsApi.translate(rec.id);
@@ -710,6 +723,7 @@ export const PluginsSettingsSection: React.FC = () => {
                   onUninstall={handleUninstall}
                   onTranslate={handleTranslate}
                   onOpenMicro={(slug) => navigate(`/plugins/run/${encodeURIComponent(slug)}`)}
+                  onGotoSkills={() => navigate('/ai/skills')}
                 />
               ))
             )}
@@ -1118,11 +1132,12 @@ const InstalledPluginRow: React.FC<{
   onUninstall: (rec: PluginRecord) => void;
   onTranslate: (rec: PluginRecord) => void;
   onOpenMicro?: (slug: string) => void;
-}> = ({ entry, toneIndex, last, busy, translating, spawnAllowed, onToggle, onUninstall, onTranslate, onOpenMicro }) => {
+  onGotoSkills?: () => void;
+}> = ({ entry, toneIndex, last, busy, translating, spawnAllowed, onToggle, onUninstall, onTranslate, onOpenMicro, onGotoSkills }) => {
   const [whyOpen, setWhyOpen] = useState(false);
   const rec = entry.record;
   const { usability } = entry;
-  const name = rec ? (rec.displayName || rec.name) : entry.packageName;
+  const name = prettifyPluginName(rec ? (rec.displayName || rec.name) : entry.packageName);
   /** 授权可见性：它会在本机跑哪条命令 / 这个权限档允不允许跑 */
   const spawnCommands = pluginSpawnCommands(rec);
   const spawnBlocked = isSpawnBlocked(rec, spawnAllowed);
@@ -1208,6 +1223,15 @@ const InstalledPluginRow: React.FC<{
               <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}>
                 判定依据（只列可核实的事实）
               </div>
+              {/* 技能插件：先把「为什么算可用」那条事实摆出来。
+                  只列工具/界面两行时，纯技能插件会变成「可用 + 两个 ✗」，判定与依据互相打架。 */}
+              {usability.facts.skillCount > 0 && (
+                <FactLine
+                  fact="skills"
+                  state="yes"
+                  text={`已登记 ${usability.facts.skillCount} 项 Agent 技能 —— 到技能库查看与使用`}
+                />
+              )}
               <FactLine fact="tools" state={usability.facts.serverTools} text="有工具注册 —— 助手可以直接调用它" />
               <FactLine fact="client" state={usability.facts.clientUi} text="自带界面 —— 装好后重启生效" />
             </div>
@@ -1216,6 +1240,18 @@ const InstalledPluginRow: React.FC<{
             <div style={{ marginTop: 2, opacity: 0.85 }}>
               已启用 {rec.capabilities.length} 项能力
             </div>
+          )}
+          {/* 批次 S / P0-2：技能插件给「去技能库」入口，不让它装好了却只能在这看见名字 */}
+          {rec?.kind === 'skill' && onGotoSkills && (
+            <Button
+              type="link"
+              size="small"
+              data-testid={`goto-skills-${entry.key}`}
+              style={{ padding: '0 4px', fontSize: 11, height: 'auto' }}
+              onClick={(e) => { e.stopPropagation(); onGotoSkills(); }}
+            >
+              去技能库
+            </Button>
           )}
           {usability.scope === 'convertible' && (
             <div style={{ marginTop: 2, color: 'var(--ds-text-tertiary)' }}>
@@ -1260,12 +1296,12 @@ const InstalledPluginRow: React.FC<{
               loading={busy}
               disabled={spawnBlocked && !rec.enabled}
               onChange={(v) => onToggle(rec, v)}
-              aria-label={`启用或停用 ${rec.displayName || rec.name}`}
+              aria-label={`启用或停用 ${name}`}
             />
           )}
           <Popconfirm
             title="卸载插件"
-            description={`确定卸载「${rec.displayName || rec.name}」？其已激活的能力会被撤销。`}
+            description={`确定卸载「${name}」？其已激活的能力会被撤销。`}
             okText="卸载"
             cancelText="取消"
             okButtonProps={{ danger: true }}
@@ -1303,6 +1339,7 @@ const BuiltinRowView: React.FC<{
     icon={item.icon}
     toneIndex={toneIndex}
     last={last}
+    dense
     onClick={item.route ? onConfig : undefined}
     title={(
       <>

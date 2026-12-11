@@ -54,6 +54,20 @@ def test_slugify_归一化非法字符():
     assert pm.slugify("") .startswith("plugin-")
 
 
+def test_github_安装目录名_不叠出来源前缀():
+    """回归（用户截图 2026-12-11）：github/github-mcp-server 被装成
+    `github-github-github-mcp-server`（来源前缀 + owner + 仓库名各带一个 github），
+    目录名、登记 id、界面标题全跟着重复。"""
+    # 仓库名已以 owner 开头：不再重复 owner
+    assert pm._github_dir_name("github", "github-mcp-server") == "github-mcp-server"
+    # owner 与仓库名不同：仍按 owner 命名空间化，并保留来源前缀
+    assert pm._github_dir_name("acme", "foo") == "github-acme-foo"
+    # 空 owner 不许生成 plugin-<时间戳> 那种兜底段
+    assert pm._github_dir_name("", "bar") == "github-bar"
+    # 大小写 / 非法字符照旧归一化
+    assert pm._github_dir_name("Acme Inc", "Acme-Tools") == "github-acme-inc-acme-tools"
+
+
 def test_run_command_用utf8解码_不吞掉非ASCII报错():
     """回归：text=True 走 locale(GBK) 会让读取线程抛 UnicodeDecodeError 而静默丢输出，
     表现为「命令退出码 128: 」没有原因。必须显式 encoding='utf-8' + errors='replace'。"""

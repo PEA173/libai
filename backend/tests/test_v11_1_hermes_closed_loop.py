@@ -118,3 +118,37 @@ async def test_anomalies_broker_static_method():
     assert "status" in result or "success" in result
     assert "score" in result
     assert isinstance(result.get("score", 100), int)
+
+
+@pytest.mark.asyncio
+async def test_anomalies_empty_novel_blocked(monkeypatch):
+    """批次 S / P2-7：0 字空书不得得 100 分，应 BLOCKED + 无内容可诊断。"""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from app.services import anomalies_broker
+
+    class _Row(dict):
+        pass
+
+    mock_db = AsyncMock()
+    mock_cursor = AsyncMock()
+    # 预检查询返回 wc=0/cnt=1（有一章但 0 字）
+    mock_cursor.fetchone = AsyncMock(return_value=_Row(wc=0, cnt=1))
+    mock_cursor.__aenter__ = AsyncMock(return_value=mock_cursor)
+    mock_cursor.__aexit__ = AsyncMock(return_value=None)
+    from unittest.mock import MagicMock
+    mock_db.execute = MagicMock(return_value=mock_cursor)
+    mock_db.close = AsyncMock()
+
+    async def _get_db(*args, **kwargs):
+        return mock_db
+
+    with patch.object(anomalies_broker, "get_standalone_db", side_effect=_get_db):
+        result = await anomalies_broker.AnomaliesBroker.collect_all_anomalies(novel_id=123)
+
+    assert result["status"] == "BLOCKED"
+    assert result["score"] == 0
+    assert result["diagnosable"] is False
+    assert result["total_anomalies"] == 1
+    assert any(a["title"] == "无内容可诊断" for a in result["anomalies"])

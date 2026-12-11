@@ -26,16 +26,24 @@ export const FEEDBACK_ENDPOINT = (
 /** 自动更新代理基址（同时兼容 GitHub 私有仓库与公开仓库，客户端零密钥） */
 export const UPDATE_PROXY_BASE = `${FEEDBACK_ENDPOINT.replace(/\/+$/, '')}/updates`;
 
-/** 统一打开外部链接：桌面壳走系统默认浏览器（shell.openExternal），浏览器环境走新标签 */
-export function openExternalUrl(url: string): void {
+/**
+ * 统一打开外部链接：桌面壳走系统默认浏览器（shell.openExternal），浏览器环境走新标签。
+ *
+ * 返回「到底有没有交出去」：桌面壳那边只放行 https/mailto，其它协议会回 false；
+ * 调用方要据此给反馈，否则界面会替一个没发生的动作说「已开始下载」。
+ */
+export function openExternalUrl(url: string): Promise<boolean> {
   const safe = String(url || '').trim();
-  if (!safe) return;
+  if (!safe) return Promise.resolve(false);
   const shell = (window as unknown as {
-    __LIZUI_SHELL__?: { openExternal?: (target: string) => Promise<boolean> };
+    __LIZUI_SHELL__?: { openExternal?: (target: string) => Promise<boolean | void> };
   }).__LIZUI_SHELL__;
   if (shell?.openExternal) {
-    void shell.openExternal(safe);
-    return;
+    return Promise.resolve(shell.openExternal(safe))
+      .then((ok) => ok !== false)
+      .catch(() => false);
   }
-  window.open(safe, '_blank', 'noopener,noreferrer');
+  // 浏览器环境：拿不到句柄只可能是弹窗被拦（多数浏览器仍允许用户手势里的 open）
+  const win = window.open(safe, '_blank', 'noopener,noreferrer');
+  return Promise.resolve(Boolean(win));
 }

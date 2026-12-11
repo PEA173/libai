@@ -64,6 +64,16 @@ export default function ElectronWebview({
   const slotRef = useRef<HTMLDivElement | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  /**
+   * 初始地址只记「本标签第一次拿到的那个」。
+   * 它是 BrowserTab 每次渲染现算的（pending → ?url= → 已保存地址），浏览过程中会跟着变；
+   * 若直接进 effect 依赖，每变一次就要把 guest 藏起来再亮一次（页面闪一下），
+   * 而 acquire 只在 guest 不存在时才用这个值 —— 运行时更新它没有任何意义。
+   */
+  const initialUrlRef = useRef<{ sessionId: string; url: string }>({ sessionId, url: initialUrl });
+  if (initialUrlRef.current.sessionId !== sessionId) {
+    initialUrlRef.current = { sessionId, url: initialUrl };
+  }
   const stateCb = useRef(onState);
   stateCb.current = onState;
   const failCb = useRef(onLoadFail);
@@ -78,7 +88,7 @@ export default function ElectronWebview({
         onState: (next) => stateCb.current(next),
         onLoadFail: (message) => failCb.current?.(message),
       },
-      initialUrl,
+      initialUrlRef.current.url,
     );
     controller.current = acquired;
     pool.setVisible(sessionId, visibleRef.current);
@@ -113,10 +123,11 @@ export default function ElectronWebview({
       document.removeEventListener('scroll', sync, true);
       controller.current = null;
       // 关键：**不销毁** webview，只是藏起来 —— 切回来时页面还在，状态没丢。
-      // 真销毁只发生在「标签被关掉」（webviewPool 订阅 useEditorTabsStore）或超保活上限。
+      // 真销毁只发生在「标签被关掉」这一条路上（webviewPool 订阅 useEditorTabsStore）；
+      // 没有「超上限回收」，开多少标签都不重载。
       pool.setVisible(sessionId, false);
     };
-  }, [controller, initialUrl, sessionId]);
+  }, [controller, sessionId]);
 
   /* 可见性单独一条：起始页 ↔ 网页之间的切换不改槽位几何，只改 guest 的显隐 */
   useEffect(() => {

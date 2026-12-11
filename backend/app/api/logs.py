@@ -19,13 +19,32 @@ logger = logging.getLogger(__name__)
 
 @router.get("/logs/info")
 async def log_info():
-    """日志落点（不存在也如实返回 exists=False，不编路径）。"""
+    """日志落点（不存在也如实返回 exists=False，不编路径）。
+
+    批次 S / P0-1：除 app.log 外，同时返回启动期兜底日志 startup.log 与
+    退出记录 exit.log 的真实落点，供诊断页展示；文件不存在时 exists=False。
+    """
     directory = app_logging.log_dir()
     path = app_logging.log_file_path()
+
+    def _describe(name: str) -> dict:
+        candidate = directory / name
+        return {"path": str(candidate), "exists": candidate.exists()}
+
     return {
         "code": 0,
         "success": True,
-        "data": {"dir": str(directory), "file": str(path), "exists": path.exists()},
+        "data": {
+            "dir": str(directory),
+            "file": str(path),
+            "exists": path.exists(),
+            "files": {
+                "app": _describe(app_logging.LOG_FILE_NAME),
+                "startup": _describe("startup.log"),
+                "exit": _describe("exit.log"),
+                "backend": _describe("backend.log"),
+            },
+        },
     }
 
 

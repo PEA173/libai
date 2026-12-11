@@ -56,6 +56,7 @@ import { MessageQueuePanel } from '@/components/ai/MessageQueue';
 import { ComposerWebSearchToggle } from '@/components/ai/ComposerWebSearchToggle';
 import { ComposerAuthorRulesToggle } from '@/components/ai/ComposerAuthorRulesToggle';
 import { MessageSteps } from '@/components/ai/MessageSteps';
+import { buildFailureInfo } from '@/components/ai/failureCopy';
 
 export function renderCopilotMessageSteps(timeline: any[], isDark = false) {
   return <MessageSteps timeline={timeline} isDark={isDark} />;
@@ -648,6 +649,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
     setError(null);
 
     let accumulatedThinking = '';
+    let accumulated = '';
 
     // 失败占位（kind:'error'）不进后续请求的历史——模型不该看见"自己说过这句话"
 
@@ -683,9 +685,11 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
 
       {
 
-        onChunk: (accumulated: string) => {
+        onChunk: (text: string) => {
 
           if (genRef.current !== myGen) return;
+
+          accumulated = text;
 
           setChatLocal((prev) => {
 
@@ -761,7 +765,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
 
         },
 
-        onError: (err: string) => {
+        onError: (err: string, failure) => {
 
           if (genRef.current !== myGen) return;
 
@@ -769,7 +773,25 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
 
           setSending(false);
 
-          const failed: ChatMsg[] = [...next, { role: 'assistant', content: zhErr(err), kind: 'error' }];
+          // 已经流出的正文必须保留：错误提示是独立卡片，不能覆盖用户刚看到的内容。
+          const partial = accumulated;
+          const info = buildFailureInfo(zhErr(err), failure?.reasonKind, {
+            suggestion: failure?.suggestion,
+            rawReason: failure?.rawReason,
+            attempts: failure?.attempts as any,
+          });
+          const failed: ChatMsg[] = [...next, {
+            role: 'assistant',
+            content: partial,
+            partialContent: partial || undefined,
+            kind: 'error',
+            errorKind: failure?.reasonKind || 'unknown',
+            failureReason: info.reason,
+            failureNextStep: info.nextStep,
+            failureDetail: info.detail,
+            failureRaw: info.raw,
+            thinking: accumulatedThinking || undefined,
+          }];
 
           setChatLocal(failed);
 
@@ -808,6 +830,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
     setError(null);
 
     let accumulatedThinking = '';
+    let accumulated = '';
 
 
 
@@ -888,9 +911,11 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
 
       {
 
-        onChunk: (accumulated: string) => {
+        onChunk: (text: string) => {
 
           if (genRef.current !== myGen) return;
+
+          accumulated = text;
 
           setChatLocal((prev) => {
 
@@ -1022,7 +1047,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
 
         },
 
-        onError: (err: string) => {
+        onError: (err: string, failure) => {
 
           if (genRef.current !== myGen) return;
 
@@ -1032,7 +1057,24 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
 
           setActing(null);
 
-          const failed: ChatMsg[] = [...next, { role: 'assistant', content: zhErr(err), kind: 'error' }];
+          const partial = accumulated;
+          const info = buildFailureInfo(zhErr(err), failure?.reasonKind, {
+            suggestion: failure?.suggestion,
+            rawReason: failure?.rawReason,
+            attempts: failure?.attempts as any,
+          });
+          const failed: ChatMsg[] = [...next, {
+            role: 'assistant',
+            content: partial,
+            partialContent: partial || undefined,
+            kind: 'error',
+            action,
+            errorKind: failure?.reasonKind || 'unknown',
+            failureReason: info.reason,
+            failureNextStep: info.nextStep,
+            failureDetail: info.detail,
+            failureRaw: info.raw,
+          }];
 
           setChatLocal(failed);
 
@@ -1209,9 +1251,17 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
 
 
 
-  /** 排队项的「立即发送」：取出即出队，插话语义（作废当前这轮） */
+  /** 排队项的「立即发送」：生成中只插到队首、不打断当前这一轮（2026-12-11 用户改口径） */
 
   const handleSendQueuedNow = (id: string) => {
+
+    if (busy) {
+
+      queue.promoteToFront(id);
+
+      return;
+
+    }
 
     const item = queue.takeForSendNow(id);
 
@@ -1635,6 +1685,7 @@ export const AICopilotPanel: React.FC<AICopilotPanelProps> = ({ project, isDark,
         }}
         onStop={stopCurrent}
         busy={busy}
+        enableVoice
         modelId={currentModelId}
         onModelChange={(id) => setCurrentModel(id)}
         afterAttach={

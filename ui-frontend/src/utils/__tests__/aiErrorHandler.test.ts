@@ -36,6 +36,13 @@ describe('classifyAIError：归因必须指对地方', () => {
     expect(c.short).not.toContain('模型配置');
   });
 
+  it('RATE_LIMIT + daily usage limit → 当日额度用尽（billing），不是普通限流', () => {
+    const c = classifyAIError(new Error('dsh: RATE_LIMIT: 429 group_daily_usage_limit'));
+    expect(c.kind).toBe('billing');
+    expect(c.short).toContain('额度');
+    expect(c.short).not.toContain('429');
+  });
+
   it('中文「AI 服务暂时不可用」→ 归到服务商暂时不可用', () => {
     const c = classifyAIError(new Error('AI 服务暂时不可用，请稍后再试'));
     expect(c.kind).toBe('unavailable');
@@ -78,10 +85,14 @@ describe('守卫：失败不许被伪装成回复', () => {
     expect(panel).toContain('finalizeAsError');
   });
 
-  it('元数据渲染门要看 status（错误不计 token）', () => {
-    expect(panel).toMatch(/msg\.status === 'error'/);
-    // 契约变化（T-459）：失败正文统一由 failureCopy 生成（「这一轮失败了：<原因>」+ 下一步），
-    // 界面不再硬编码「请求失败，未产生回复」。旧断言要求那句话紧跟在门后面，已作废。
+  it('失败状态与模型正文分开保存（错误文案不计入正文/token/历史）', () => {
+    // 新契约：status:'error'，原因放 failureReason/failureDetail；
+    // 失败前已生成的正文放 content/partialContent，不再用失败文案覆盖。
+    expect(panel).toMatch(/status: 'error' as const/);
+    expect(panel).toMatch(/failureReason: failureInfo\.reason/);
+    expect(panel).toMatch(/partialContent: partialContent \|\| undefined/);
+    expect(panel).toContain('preservePartialAssistantText');
+    expect(panel).not.toMatch(/content: buildFailureText/);
     expect(panel).not.toMatch(/['"`]请求失败，未产生回复['"`]/);
   });
 

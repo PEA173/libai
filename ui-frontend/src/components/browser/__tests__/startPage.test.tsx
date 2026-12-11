@@ -70,7 +70,12 @@ function webviewEl(): WvStub {
   return el as unknown as WvStub;
 }
 
-/** 常驻覆盖层里那个真正的宿主 div（pool 的 host），起始页能不能露出来取决于它的 display */
+/** 常驻覆盖层里那个真正的宿主 div（pool 的 host），起始页能不能露出来取决于它藏没藏 */
+/**
+ * 不变量（T-331 之后的实现）：Electron 的 <webview> **不能**用 display:none 隐藏
+ * （合成层会断开，切回白屏），所以「藏起来」= display 保持 block + visibility:hidden
+ * + pointer-events:none + 移出视口。断言按这条真实口径写，不再要求 display:none。
+ */
 function poolHost(): HTMLElement {
   const el = document.querySelector('[data-lizui-webview-slot]');
   if (!el) throw new Error('webview 保活层里没有宿主 div');
@@ -128,25 +133,32 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function expectGuestHidden(host: HTMLElement) {
+  expect(host.style.visibility, '起始页显示时 guest 必须藏起来').toBe('hidden');
+  expect(host.style.pointerEvents).toBe('none');
+  expect(host.style.display, '不能用 display:none 藏（Electron 会断开合成层）').toBe('block');
+}
+
 describe('a. 新标签渲染起始页，标签名不再是 about:blank', () => {
   it('壳里开新标签 → 起始页在，常驻 guest 被藏起来（否则起始页会被整块盖住）', () => {
     installShell();
     render(<BrowserEngine sessionId="t341-a" />);
     expect(screen.getByTestId('browser-start-page')).toBeInTheDocument();
     forceLayout();
-    expect(poolHost().style.display, '起始页显示时 guest 必须藏起来').toBe('none');
+    expectGuestHidden(poolHost());
   });
 
   it('导航到真网页后 guest 才显示（藏起来不是永久的）', async () => {
     installShell();
     render(<BrowserEngine sessionId="t341-a1" />);
     forceLayout();
-    expect(poolHost().style.display).toBe('none');
+    expectGuestHidden(poolHost());
 
     stubPage('https://www.baidu.com/', '百度一下');
     await waitFor(() => expect(screen.queryByTestId('browser-start-page')).toBeNull());
     forceLayout();
-    expect(poolHost().style.display).toBe('block');
+    expect(poolHost().style.display, '不能 display:none，否则 guest 合成层断开').toBe('block');
+    expect(poolHost().style.visibility).toBe('visible');
   });
 
   it('Chromium 给的 about:blank 标题不会被当成标签名', () => {
@@ -220,6 +232,6 @@ describe('c. 起始页搜索框回车 = 地址栏回车', () => {
     stubPage('about:blank', 'about:blank');
     await waitFor(() => expect(screen.getByTestId('browser-start-page')).toBeInTheDocument());
     forceLayout();
-    expect(poolHost().style.display).toBe('none');
+    expectGuestHidden(poolHost());
   });
 });

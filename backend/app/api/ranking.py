@@ -357,6 +357,40 @@ def book_info_to_response(book) -> Optional[BookResponse]:
         return None
 
 
+def _enrich_jjwxc_missing_meta(items: list, platform: str) -> list:
+    """晋江榜单表格页没有简介；老库里还留着被误当简介的 rel 短值。
+
+    读榜时对缺失/明显过短的行做一次进程级缓存的补齐（封面 + 文案），
+    只填空值或短值，不覆盖真实长文案；失败不影响榜单返回。
+    """
+    if str(platform or "").lower() != "jjwxc" or not items:
+        return items
+    try:
+        from app.services.ranking_sources import jjwxc as _jjwxc
+
+        payload = [
+            {
+                "book_id": getattr(b, "book_id", "") or "",
+                "description": getattr(b, "description", "") or "",
+                "cover_url": getattr(b, "cover_url", "") or "",
+                "author": getattr(b, "author", "") or "",
+                "tags": [],
+            }
+            for b in items
+        ]
+        _jjwxc._hydrate_jjwxc_meta(payload)
+        for book, fixed in zip(items, payload):
+            if fixed.get("description") and _jjwxc._looks_like_junk_desc(book.description or ""):
+                book.description = fixed["description"]
+            if fixed.get("cover_url") and not str(book.cover_url or "").strip():
+                book.cover_url = fixed["cover_url"]
+            if fixed.get("author") and not str(book.author or "").strip():
+                book.author = fixed["author"]
+    except Exception as exc:
+        logger.debug(f"[ranking] 晋江简介补齐跳过: {exc}")
+    return items
+
+
 def _safe_convert_books(books) -> list:
     """
     v9.7 安全批量转换：过滤掉解析失败的 None 值。
@@ -1774,6 +1808,11 @@ async def proxy_image(url: str = Query(..., description="要代理的图片URL")
     clean_url = (url or "").strip()
     if clean_url.startswith("//"):
         clean_url = "https:" + clean_url
+    # 旧榜单/旧缓存里的 p6-tt.bytecdn.cn 封面实测 403，统一换成可直连的 byteimg。
+    if "bytecdn.cn" in clean_url:
+        clean_url = re.sub(r"^https?://[^/]*bytecdn\.cn", "https://p6-novel.byteimg.com", clean_url)
+        if "~tplv-" in clean_url:
+            clean_url = clean_url.split("~tplv-")[0] + "~tplv-noop.image"
 
     if not re.match(
         r'^https?://[a-z0-9.-]*(?:'
@@ -3984,7 +4023,7 @@ async def get_ranking(
 
         # 优先读 SQLite 新鲜缓存（毫秒级秒切）：切平台来回切不再重复实时抓取；
         # 仅当无本地数据、快照已过期、盐言缓存仍含旧版单 ID（无法直达阅读页），或显式 force_refresh=true 时才触发实时抓取。
-        history_books = await _query_external_books()
+        history_books = _enrich_jjwxc_missing_meta(await _query_external_books(), norm_platform)
         fresh_flag, fresh_as_of = _freshness_of(history_books)
         legacy_yanyan_cache = norm_platform == "zhihu_yanyan" and any(
             (lambda s: any(s.startswith(p) and s[len(p):].isdigit() for p in ("yanyan_", "zhihu_yanyan_")))(
@@ -4002,7 +4041,7 @@ async def get_ranking(
         if need_live_fetch:
             try:
                 await sync_source_list(norm_platform, resolved_list_key, eff_gender)
-                history_books = await _query_external_books()
+                history_books = _enrich_jjwxc_missing_meta(await _query_external_books(), norm_platform)
                 fresh_flag, fresh_as_of = _freshness_of(history_books)
             except Exception as sync_err:
                 sync_failed = True

@@ -34,9 +34,11 @@ import {
 } from 'antd';
 import {
   CloudDownloadOutlined,
+  PauseCircleOutlined,
   PlayCircleOutlined,
   PoweroffOutlined,
   ReloadOutlined,
+  StopOutlined,
 } from '@ant-design/icons';
 import {
   fetchLocalEngineSnapshot,
@@ -52,6 +54,14 @@ import {
 import { EngineTelemetry, accelSummary } from './EngineTelemetry';
 import { StrataEngineSection } from './StrataEngineSection';
 import { SDServerSection } from './SDServerSection';
+import { openExternalUrl } from '../../config/appMeta';
+import { useDownloadStore } from '../../stores/useDownloadStore';
+import { LocalModelManager } from '../ai-tools/LocalModelManager';
+import {
+  GgufSearchCard,
+  GgufZoneRecommendCard,
+  HardwareDiagnosticCard,
+} from '../ai-tools/localModelPanels';
 import {
   IDLE_BENCHMARK,
   benchmarkFailureText,
@@ -194,6 +204,66 @@ export const LocalEngine: React.FC = () => {
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const startedAtRef = useRef(Date.now());
+
+  /**
+   * 推荐模型的「下载」走应用内下载器（与「模型市场」同一套 useDownloadStore）。
+   *
+   * 为什么不是 <Button href target="_blank">：桌面壳会把 target=_blank/window.open 一律
+   * deny 掉、改成「让渲染层开内置标签」，而设置页没有浏览器标签承接 —— 用户点了彻底没反应
+   * （2026-12-11 现场）。为什么也不是「交给系统浏览器」：那样文件落在浏览器下载目录，
+   * 软件不会自动入库，用户下载完回来仍然看到「没有已下载模型」，等于又白点一次。
+   * 应用内下载有进度、可暂停、完成后自动注册，才是这一页该有的行为。
+   */
+  const {
+    downloads: downloadStates,
+    startDownload,
+    pauseDownload,
+    resumeDownload,
+    cancelDownload,
+    syncFromBackend,
+  } = useDownloadStore();
+
+  /** 进页面先对一次后端任务表：刷新后仍能看到「正在下载的那几个」，也不会重复启动 */
+  useEffect(() => {
+    void syncFromBackend();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** 备选通道：镜像慢或文件太大时，用户可能想用自己的下载器 —— 保留一个显式入口 */
+  const handleOpenInBrowser = useCallback(
+    async (url: string, filename?: string) => {
+      const safe = String(url || '').trim();
+      if (!safe) {
+        message.warning('这条推荐没有给出下载地址，换一条试试');
+        return;
+      }
+      const opened = await openExternalUrl(safe);
+      if (!opened) {
+        message.error(`没能唤起系统浏览器，请手动复制这个地址下载：${safe}`);
+        return;
+      }
+      message.success(filename ? `已在系统浏览器中开始下载：${filename}` : '已在系统浏览器中打开下载链接');
+    },
+    [message],
+  );
+
+  /**
+   * 下载完成后自动静默刷新一次快照：后端会把文件登记进「已下载模型」，
+   * 不刷新的话用户刚下完就看见「还没有任何已下载模型」，又是一轮「是不是没下成」。
+   */
+  const finishedDownloadsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const finished = Object.entries(downloadStates)
+      .filter(([, state]) => state?.status === 'success')
+      .map(([key]) => key);
+    if (!finished.length) return;
+    const fresh = finished.filter((key) => !finishedDownloadsRef.current.has(key));
+    if (!fresh.length) return;
+    finished.forEach((key) => finishedDownloadsRef.current.add(key));
+    void load(true);
+    // load 是 useCallback([]) 里定义的稳定引用，这里故意只跟下载状态走
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [downloadStates]);
 
   /** silent=true 时不切骨架屏：预热期的自动重试不能把用户眼前的页面刷掉 */
   const load = useCallback(async (silent = false) => {
@@ -523,6 +593,16 @@ export const LocalEngine: React.FC = () => {
         </Space>
       </Space>
 
+      {/* 本机变压器（硬件 → 引擎 → 模型 → 文件），顺序按用户的实际动作走：
+          先确认机器能不能跑，再看引擎在不在，然后选模型、看已下载的文件，
+          最后才是「网上还有没有别的」。硬件检测与推荐从「模型配置」迁到这里，
+          本地模型相关的东西只在这一页出现，不再两处各半套。 */}
+      <HardwareDiagnosticCard
+        onModelChanged={() => {
+          void load(true);
+        }}
+      />
+
       {/* 态②：空 —— 没有任何已下载模型时，先给「按我的显卡推荐」而不是一排空卡片 */}
       {isEmpty ? (
         <Card style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}>
@@ -600,10 +680,37 @@ export const LocalEngine: React.FC = () => {
               : '清单读不到：Ollama 引擎当前离线，磁盘上也没有解析到 manifests，所以「没有模型」这件事还不能确认。启动引擎后这里会列出已下载模型。'}
           </Text>
         )}
+        {/* 本地模型文件管理（存储路径 / 打开文件夹 / 更改路径 / 注册 / 删除） */}
+        <div style={{ borderTop: '1px solid ' + C.borderSubtle, marginTop: 12, paddingTop: 12 }}>
+          <LocalModelManager
+            isDark={false}
+            onRegisterSuccess={() => {
+              void load(true);
+            }}
+            onDeleteSuccess={() => {
+              void load(true);
+            }}
+          />
+        </div>
       </Card>
 
-      {/* 推荐模型 */}
+      {/* 推荐模型：先给「按显存分级」的三个功能区（写作用 / 扫榜分析 / 学习），
+          再给可筛选、可分页的完整清单；两块共用同一个下载状态，不会各下一份。 */}
+      <GgufZoneRecommendCard
+        onModelChanged={() => {
+          void load(true);
+        }}
+      />
+
+      {/* 推荐模型（完整清单：可筛选/排序/换一批） */}
       <div ref={recommendRef}>{renderRecommendations(data)}</div>
+
+      {/* 全网 GGUF 模型检索（HuggingFace + 魔搭）：本地推荐里没有的，从这里找 */}
+      <GgufSearchCard
+        onModelChanged={() => {
+          void load(true);
+        }}
+      />
     </div>
   );
 
@@ -1039,6 +1146,138 @@ export const LocalEngine: React.FC = () => {
     );
   }
 
+  /** 下载进度用的二进制体积（GB 用「G」会和「预计显存」混淆，这里只在进度里用） */
+  function formatDownloadBytes(bytes: number): string {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value <= 0) return '0 MB';
+    const mb = value / 1024 / 1024;
+    return mb < 1024 ? `${mb.toFixed(0)} MB` : `${(mb / 1024).toFixed(2)} GB`;
+  }
+
+  /**
+   * 一个下载位（单文件模型或某一分片）的状态化入口。
+   *
+   * 未开始 → 下载；下载中 → 进度 + 暂停/取消；暂停 → 继续/取消；
+   * 完成 → 已下载；失败 → 重试。点下去必须立刻出现进度 ——
+   * 「有反应」是这一页的硬要求，不能只发一个请求就完事（那就是用户说的「点了没反应」）。
+   */
+  function renderDownloadControl(key: string, url: string, label: string) {
+    const ds = downloadStates[key];
+    if (!ds || ds.status === 'idle') {
+      return (
+        <Space size={6} wrap>
+          <Button
+            size="small"
+            type="primary"
+            icon={<CloudDownloadOutlined />}
+            onClick={() => {
+              void startDownload(key, url);
+            }}
+          >
+            {label}
+          </Button>
+          <Button
+            size="small"
+            type="link"
+            onClick={() => {
+              void handleOpenInBrowser(url, key);
+            }}
+          >
+            用浏览器下载
+          </Button>
+        </Space>
+      );
+    }
+    if (ds.status === 'downloading') {
+      const speedText = ds.speed > 0 ? `${(ds.speed / 1024 / 1024).toFixed(1)} MB/s` : '连接中…';
+      return (
+        <Space size={8} wrap>
+          <Progress percent={ds.progress} size="small" style={{ width: 150, margin: 0 }} />
+          <Text style={{ fontSize: 12, color: C.textSecondary, fontFamily: C.mono }}>
+            {formatDownloadBytes(ds.bytes)} / {ds.total > 0 ? formatDownloadBytes(ds.total) : '?'} · {speedText}
+          </Text>
+          <Button
+            size="small"
+            type="link"
+            icon={<PauseCircleOutlined />}
+            onClick={() => {
+              void pauseDownload(key);
+            }}
+          >
+            暂停
+          </Button>
+          <Button
+            size="small"
+            type="link"
+            danger
+            icon={<StopOutlined />}
+            onClick={() => {
+              void cancelDownload(key);
+            }}
+          >
+            取消
+          </Button>
+        </Space>
+      );
+    }
+    if (ds.status === 'paused') {
+      return (
+        <Space size={8} wrap>
+          <Progress percent={ds.progress} size="small" status="exception" style={{ width: 150, margin: 0 }} />
+          <Text style={{ fontSize: 12, color: C.textSecondary }}>已暂停 {ds.progress}%</Text>
+          <Button
+            size="small"
+            type="link"
+            icon={<PlayCircleOutlined />}
+            onClick={() => {
+              void resumeDownload(key, url);
+            }}
+          >
+            继续
+          </Button>
+          <Button
+            size="small"
+            type="link"
+            danger
+            icon={<StopOutlined />}
+            onClick={() => {
+              void cancelDownload(key);
+            }}
+          >
+            取消
+          </Button>
+        </Space>
+      );
+    }
+    if (ds.status === 'success') {
+      return <Tag color="success">已下载，点右上角「刷新」可看到它</Tag>;
+    }
+    // failed / cancelled
+    return (
+      <Space size={6} wrap>
+        <Button
+          size="small"
+          danger
+          icon={<ReloadOutlined />}
+          onClick={() => {
+            void startDownload(key, url);
+          }}
+        >
+          重试
+        </Button>
+        <Button
+          size="small"
+          type="link"
+          onClick={() => {
+            void handleOpenInBrowser(url, key);
+          }}
+        >
+          用浏览器下载
+        </Button>
+      </Space>
+    );
+  }
+
   function renderRecommendations(data: LocalEngineSnapshot) {
     const baseItems: RecommendedModel[] = Array.isArray(data.recommendations)
       ? data.recommendations
@@ -1144,7 +1383,7 @@ export const LocalEngine: React.FC = () => {
     return (
       <Card
         style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
-        title={<span style={{ color: C.textPrimary }}>按我的显卡推荐</span>}
+        title={<span style={{ color: C.textPrimary }}>更多可选模型 · 按我的显卡推荐</span>}
         extra={
           <Text style={{ color: C.textTertiary }}>
             依据：{data.vram.gpuName || '未检测到显卡'} · {formatGb(data.vram.totalVramGb)} 显存 · 模型可用上限{' '}
@@ -1268,7 +1507,7 @@ export const LocalEngine: React.FC = () => {
                     {model.description}
                   </Paragraph>
                 ) : null}
-                {/* 下载入口：分片模型逐片给链接（ModelScope 按 -0000N-of-0000M 发布，单文件 URL 必 404） */}
+                {/* 下载入口：分片模型逐片给入口（ModelScope 按 -0000N-of-0000M 发布，单文件 URL 必 404） */}
                 {model.isSharded ? (
                   <div style={{ marginTop: 6 }}>
                     <Space size={8} wrap>
@@ -1278,41 +1517,31 @@ export const LocalEngine: React.FC = () => {
                         {model.shardCount} 片全部下载到同一目录，再用第 1 片（*00001-of-*）加载。
                       </Text>
                     </Space>
-                    <Space direction="vertical" size={2} style={{ width: '100%', marginTop: 4 }}>
+                    <Space direction="vertical" size={6} style={{ width: '100%', marginTop: 6 }}>
                       {model.files.map((file) => (
                         <Space key={file.filename} size={8} wrap>
                           <Text style={{ color: C.textPrimary, fontFamily: C.mono }}>{file.filename}</Text>
-                          <Button
-                            size="small"
-                            type="link"
-                            icon={<CloudDownloadOutlined />}
-                            href={file.downloadUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            下载第 {file.shardIndex ?? '?'} 片
-                          </Button>
+                          {renderDownloadControl(
+                            file.filename,
+                            file.downloadUrl,
+                            `下载第 ${file.shardIndex ?? '?'} 片`,
+                          )}
                         </Space>
                       ))}
                     </Space>
                   </div>
                 ) : (
-                  <Space size={8} style={{ marginTop: 6 }} wrap>
+                  <div style={{ marginTop: 6 }}>
                     {model.downloadUrl ? (
-                      <Button
-                        size="small"
-                        type="link"
-                        icon={<CloudDownloadOutlined />}
-                        href={model.downloadUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        下载 GGUF
-                      </Button>
+                      renderDownloadControl(
+                        model.files?.[0]?.filename || model.name,
+                        model.downloadUrl,
+                        '下载 GGUF',
+                      )
                     ) : (
                       <Text style={{ color: C.textTertiary }}>这条推荐没有给出下载地址</Text>
                     )}
-                  </Space>
+                  </div>
                 )}
                 {model.repoPath ? (
                   <Text style={{ display: 'block', marginTop: 4, color: C.textTertiary }}>

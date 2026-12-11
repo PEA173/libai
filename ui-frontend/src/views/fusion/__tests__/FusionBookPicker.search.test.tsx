@@ -31,11 +31,27 @@ vi.mock('react-router-dom', () => ({
 const getRanking = vi.fn();
 vi.mock('@/services/rankingApi', () => ({
   getRanking: (...args: unknown[]) => getRanking(...args),
+  getPlatforms: vi.fn().mockResolvedValue([]),
 }));
 
 const searchFanqieBooks = vi.fn();
 vi.mock('@/api/fanqieSiteSearch', () => ({
   searchFanqieBooks: (...args: unknown[]) => searchFanqieBooks(...args),
+}));
+
+vi.mock('@/api/downloader', () => ({
+  getNovelChapters: vi.fn().mockResolvedValue({ chapters: [{ chapter_number: 1, title: '第一章' }], total: 1 }),
+  getChapterContent: vi.fn(),
+}));
+
+vi.mock('@/api/skill', () => ({
+  skillApi: {
+    list: vi.fn().mockResolvedValue({ data: { skills: [{
+      id: 'melt_fuse_cards', name: 'melt_fuse_cards', display_name: '熔书技能', description: '熔书',
+      when_to_use: '', type: 'builtin', source: 'builtin', active: true, tier: 'product', category: '拆书与熔书',
+    }] } }),
+    builtinDetail: vi.fn().mockResolvedValue({ data: { content: '完整技能正文' } }),
+  },
 }));
 
 vi.mock('@/stores/useNovelStore', () => {
@@ -192,5 +208,32 @@ describe('T-421 融合源选书全站搜索', () => {
     // 重复的"第一页第二本"只出现一次，总数 3 条
     expect(screen.getAllByText('第一页第二本')).toHaveLength(1);
     expect(screen.getByText('第一页书')).toBeInTheDocument();
+  });
+});
+
+describe('百书熔炉确认页的章节范围', () => {
+  it('选中两本后可进入确认页，看到章节范围控件', async () => {
+    getRanking.mockResolvedValue({
+      books: [
+        { ...RANK_BOOK, id: '101', bookId: '101', name: '第一本' },
+        { ...RANK_BOOK, id: '102', bookId: '102', name: '第二本' },
+      ],
+      total: 2,
+    });
+    renderPicker();
+    await waitFor(() => expect(screen.getByText('第一本')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('第一本'));
+    fireEvent.click(screen.getByText('第二本'));
+    fireEvent.click(screen.getByRole('button', { name: /下一步：确认融合源/ }));
+
+    expect((await screen.findAllByText('AI 读取章节')).length).toBeGreaterThanOrEqual(2);
+    await waitFor(() => expect(screen.getByLabelText('第一本结束章')).toHaveValue('1'));
+    expect(screen.getByLabelText('第一本起始章')).toHaveValue('1');
+    expect(screen.getAllByText(/目录 1 章/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/每段≤50章/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('仅简介/已有样本').length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(screen.getByRole('button', { name: /全\s*文/ }));
+    expect(await screen.findByTestId('fusion-skill-full-content')).toHaveTextContent('完整技能正文');
   });
 });

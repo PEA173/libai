@@ -65,6 +65,37 @@ def _llm_model() -> tuple[str, str]:
         "nvidia",
     )
 
+def _trend_backup_model(exclude: str = "") -> Optional[tuple]:
+    """默认模型失败时的「备胎」：配置里第一个已启用、非图像、与失败模型不同的模型。
+
+    只在调用方**没有显式指定模型**时启用（显式指定 = 就想用它，换掉会失去可复现性）。
+    实测价值：默认 nvidia/glm-5.3-flash 生成大 JSON 常超时熔断，而 agnes-3.0-flash
+    在同机握手只要 1.4s，一直是空着的。
+    """
+    try:
+        from app.core.llm_helper import load_model_config
+
+        cfg = load_model_config() or {}
+        for m in cfg.get("models") or []:
+            if not isinstance(m, dict):
+                continue
+            mid = str(m.get("id") or "").strip()
+            if not mid or mid == exclude or not m.get("enabled", True):
+                continue
+            prov = str(m.get("provider") or m.get("providerId") or "").strip()
+            if not prov:
+                continue
+            caps = [str(c).lower() for c in (m.get("capabilities") or [])]
+            inputs = [str(c).lower() for c in (m.get("inputTypes") or [])]
+            name = str(m.get("name") or "").lower()
+            if "image" in name or any("image" in c for c in caps + inputs):
+                continue
+            return (mid, prov)
+    except Exception as exc:
+        logger.debug("[CreationTrend] 选备胎模型失败: %s", exc)
+    return None
+
+
 _GENERIC_TAGS = {
     "小说", "作品", "男生", "女生", "男频", "女频", "连载", "完本", "免费",
     "热门", "推荐", "精品", "签约", "VIP", "都市", "玄幻",
@@ -296,32 +327,107 @@ def _fingerprint(books: List[Dict[str, Any]]) -> str:
     return h.hexdigest()[:16]
 
 
+def _close_json_tail(head: str) -> Optional[str]:
+    """把一段被截断的 JSON 头补成可解析文本：补未闭合字符串 + 逆序补齐括号。"""
+    stack: List[str] = []
+    in_str = False
+    esc = False
+    for ch in head:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in "}]":
+            if not stack or stack[-1] != ch:
+                return None
+            stack.pop()
+    if in_str:
+        # 截断在字符串中间：先闭合引号（去掉悬挂的反斜杠，避免把转义引号当成真引号）
+        if esc:
+            head = head[:-1]
+        head += '"'
+    if not stack:
+        return None
+    return head + "".join(reversed(stack))
+
+
+def _repair_truncated_json(raw: str) -> Optional[dict]:
+    """截断修复：模型在 max_tokens 处被硬切时，尽量救回已经完整输出的部分。
+
+    实测（2026-12-11，本机 agnes-3.0-flash）：输出正好吃满 8192 token 被截断，
+    JSON 缺尾部括号 → 整份丢掉、降级成启发式。这里按「先丢尾部不完整元素、
+    再原位补括号」的顺序尝试，至少保住 report / hotWords 这些先输出的段落。
+    """
+    s = raw[raw.find("{"):] if "{" in raw else raw
+    if not s.startswith("{"):
+        return None
+    marks: List[int] = []
+    for token in (",", "}", "]"):
+        idx = s.rfind(token)
+        while idx > 0 and len(marks) < 60:
+            marks.append(idx)
+            idx = s.rfind(token, 0, idx)
+    for idx in sorted(marks, reverse=True):
+        head = re.sub(r",\s*$", "", s[:idx].rstrip())
+        repaired = _close_json_tail(head)
+        if not repaired:
+            continue
+        try:
+            obj = json.loads(repaired)
+        except Exception:
+            continue
+        if isinstance(obj, dict) and obj:
+            return obj
+    return None
+
+
 def _extract_json(text: str) -> Optional[dict]:
     if not text:
         return None
     s = text.strip()
-    # 剥离思考模型可能输出的 <think>...</think> 推理块，避免内部花括号干扰 JSON 定位
+    # 剥离思考模型可能输出的推理块，避免内部花括号干扰 JSON 定位
     s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.I).strip()
     candidates: List[str] = []
     # 优先尝试 markdown ```json ... ``` 围栏块
-    for m in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", s, flags=re.I):
+    for m in re.finditer(r"```(?:json)?\\s*([\\s\\S]*?)```", s, flags=re.I):
         candidates.append(m.group(1).strip())
-    s_unfenced = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
-    s_unfenced = re.sub(r"\s*```$", "", s_unfenced)
+    s_unfenced = re.sub(r"^```(?:json)?\\s*", "", s, flags=re.I)
+    s_unfenced = re.sub(r"\\s*```$", "", s_unfenced)
     start, end = s_unfenced.find("{"), s_unfenced.rfind("}")
     if start >= 0 and end > start:
         candidates.append(s_unfenced[start:end + 1])
+    # 被 max_tokens 硬切的输出没有收尾 }，上面的切片不会产生候选；从起始 { 截到末尾仍可修
+    if start >= 0:
+        candidates.append(s_unfenced[start:])
 
     for raw_json in candidates:
         if not raw_json:
             continue
-        for attempt in (raw_json, re.sub(r",\s*([}\]])", r"\1", raw_json)):
+        for attempt in (raw_json, re.sub(r",\\s*([}\\]])", r"\\1", raw_json)):
             try:
                 obj = json.loads(attempt)
                 if isinstance(obj, dict):
                     return obj
             except Exception:
                 continue
+        # T-427：解析不了 ≠ 没内容 —— 截断的 JSON 先做截断修复，别整份丢成启发式
+        repaired = _repair_truncated_json(raw_json)
+        if repaired:
+            logger.info(
+                "[CreationTrend] LLM 输出被截断，已修复尾部并保留 %d 个顶层键: %s",
+                len(repaired), "、".join(list(repaired)[:6]),
+            )
+            return repaired
     return None
 
 
@@ -783,10 +889,12 @@ async def generate_creation_trend(
 {prompt_tags}
 
 【任务】
-生成“今日创作风向标”，面向正在决定下一本书写什么的作者。要求：
+生成“今日创作风向标”，面向正在决定下一本书写什么的作者。
+0. **硬性体积约束**：整份 JSON 总字数（含键名）控制在 4200 字以内。宁可少写一条灵感、少一条工具条目，也不要把输出堆到被 max_tokens 截断 —— 截断一次，整份报告就作废。
+   要求：
 1. report.headline 一句话总判断；overview 说明市场主叙事，必须写出“哪两类/三类分流”，不要空泛。
 2. 提炼 6 个 hotWords：必须是 3-6 字的**市场概念**（如“数值贬值/降维养老/手搓工业/阵营搅局/规则侵蚀/错位降临”），不要用“玄幻/穿越/系统”这种题材标签。每个给 reason（为什么现在有效）与 usage（具体怎么写）。
-3. 只给真正达到可写标准的原创灵感，1-5 个即可；宁缺毋滥，不要为了凑数编造。不要直接抄榜单书名；**每条灵感的书名 title 必须严格控制在 15 字以内**；每个含 title/hook/coreSetting/protagonist/conflict/goldenFinger/sellingPoints/keywords；**不要写开局/前三章，不要生成 openingScene**。
+3. 只给真正达到可写标准的原创灵感，1-3 个即可；宁缺毋滥，不要为了凑数编造。不要直接抄榜单书名；**每条灵感的书名 title 必须严格控制在 15 字以内**；每个含 title/hook/coreSetting/protagonist/conflict/goldenFinger/sellingPoints/keywords；**不要写开局/前三章，不要生成 openingScene**。
    - protagonist 必须是具体职业/身份（如“基层法官助理/退役军工工匠/刚转正的实习调查员”），不能只写“底层少年”。
    - goldenFinger 必须有代价或限制，不能无脑无敌。
    - sellingPoints 是 3 条读者爽点，不是标签堆砌。
@@ -798,10 +906,14 @@ async def generate_creation_trend(
 """
     # T-225：AI 这一环没成，也得说清是哪一种没成（未配置 / 超时 / 模型报错）。
     # 三种都仍然给本地兜底内容（source=heuristic），但原因必须能分开读。
+    # T-427：默认模型失败后允许换一次「备胎」（仅限用户没显式指定模型时）——
+    # 实测默认模型 nvidia/glm-5.3-flash 在生成长 JSON 时经常 120s 超时并熔断，
+    # 而配置里同时启用着 agnes-3.0-flash（握手 1.4s），却没人用它。
     source = "llm"
     ai_unavailable_reason: Optional[str] = None
     eff_model = model or ""
     eff_provider = provider or None
+    used_model = ""
     try:
         from app.core.llm_helper import call_llm
         cfg_model, cfg_provider = _llm_model()
@@ -815,63 +927,78 @@ async def generate_creation_trend(
             ai_unavailable_reason = "ai_not_configured"
             data = _normalize({}, books, source="heuristic", category=category)
         else:
-            # 静默走当前榜单 AI 解读并直接生成今日创作风向标（不写入 trend_reports 分析记录表）
-            # 与 llm_helper 的 300s 读超时对齐；原来 120s 上限会让慢模型在后台被提前判死
+            # 与 llm_helper 的读超时对齐；原来 120s 上限会让慢模型在后台被提前判死
             eff_timeout = max(float(_llm_timeout()), 240.0)
-            raw = await asyncio.wait_for(
-                call_llm(
-                    messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                    model=eff_model,
-                    provider=eff_provider,
-                    temperature=0.55,
-                    max_tokens=8192,
-                    novel_id="system_market_radar",
-                    feature_domain=domain,
-                    skip_auto_injection=True,
-                    use_cache=False,
-                ),
-                timeout=eff_timeout,
-            )
-            obj = _extract_json(str(raw or ""))
-            if not obj and str(raw or "").strip():
-                # 首次 AI 解读返回了自然语言分析时，静默补跑一次结构化整理成风向标 JSON（不落 AI 解读历史表）
-                reformat_raw = await asyncio.wait_for(
-                    call_llm(
-                        messages=[
-                            {
-                                "role": "system",
-                                "content": "你是结构化整理助手。请把用户提供的榜单 AI 解读文本严格整理成指定的 JSON 对象，不要输出任何解释或 Markdown 围栏；所有 inspirations[].title 必须严格控制在 15 字以内。",
-                            },
-                            {
-                                "role": "user",
-                                "content": f"【榜单解读原文】\n{str(raw)[:6000]}\n\n【目标 JSON 结构】\n{json.dumps(schema, ensure_ascii=False)}",
-                            },
-                        ],
-                        model=eff_model,
-                        provider=eff_provider,
-                        temperature=0.2,
-                        max_tokens=6000,
-                        novel_id="system_market_radar",
-                        feature_domain=domain,
-                        skip_auto_injection=True,
-                        use_cache=False,
-                    ),
-                    timeout=min(eff_timeout, 120.0),
+            # 候选链：显式指定模型 → 只打它（尊重调用方，结论可复现）；
+            # 走系统默认 → 失败后可以换一个已启用的其它文本模型再试一次。
+            attempts: List[tuple] = [(eff_model, eff_provider)]
+            if not model:
+                _backup = _trend_backup_model(exclude=eff_model)
+                if _backup:
+                    attempts.append(_backup)
+            obj = None
+            last_error = ""
+            for idx, (try_model, try_provider) in enumerate(attempts):
+                try:
+                    raw = await asyncio.wait_for(
+                        call_llm(
+                            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                            model=try_model,
+                            provider=try_provider,
+                            temperature=0.55,
+                            max_tokens=6144,
+                            novel_id="system_market_radar",
+                            feature_domain=domain,
+                            skip_auto_injection=True,
+                            use_cache=False,
+                        ),
+                        timeout=eff_timeout,
+                    )
+                    obj = _extract_json(str(raw or ""))
+                    if not obj and str(raw or "").strip():
+                        # 首次返回自然语言分析时，静默补跑一次结构化整理（不落 AI 解读历史表）
+                        reformat_raw = await asyncio.wait_for(
+                            call_llm(
+                                messages=[
+                                    {
+                                        "role": "system",
+                                        "content": "你是结构化整理助手。请把用户提供的榜单 AI 解读文本严格整理成指定的 JSON 对象，不要输出任何解释或 Markdown 围栏；所有 inspirations[].title 必须严格控制在 15 字以内。",
+                                    },
+                                    {
+                                        "role": "user",
+                                        "content": f"【榜单解读原文】\n{str(raw)[:6000]}\n\n【目标 JSON 结构】\n{json.dumps(schema, ensure_ascii=False)}",
+                                    },
+                                ],
+                                model=try_model,
+                                provider=try_provider,
+                                temperature=0.2,
+                                max_tokens=4096,
+                                novel_id="system_market_radar",
+                                feature_domain=domain,
+                                skip_auto_injection=True,
+                                use_cache=False,
+                            ),
+                            timeout=min(eff_timeout, 120.0),
+                        )
+                        obj = _extract_json(str(reformat_raw or ""))
+                    if obj:
+                        used_model = try_model
+                        break
+                    last_error = "非 JSON"
+                except asyncio.TimeoutError:
+                    last_error = "超时"
+                except Exception as exc:
+                    last_error = "%s: %s" % (type(exc).__name__, exc)
+                logger.warning(
+                    "[CreationTrend] 第 %d/%d 个模型 %s 未成（%s），%s",
+                    idx + 1, len(attempts), try_model, last_error,
+                    "换备胎重试" if idx + 1 < len(attempts) else "回退启发式",
                 )
-                obj = _extract_json(str(reformat_raw or ""))
             if obj:
                 data = _normalize(obj, books, source="llm", category=category)
             else:
-                logger.warning("[CreationTrend] LLM 返回非 JSON，回退启发式")
-                ai_unavailable_reason = "ai_error"
+                ai_unavailable_reason = "ai_timeout" if last_error == "超时" else "ai_error"
                 data = _normalize({}, books, source="heuristic", category=category)
-    except asyncio.TimeoutError:
-        logger.warning(
-            "[CreationTrend] LLM 超时（model=%s provider=%s timeout=%.0fs），回退启发式",
-            eff_model, eff_provider, max(float(_llm_timeout()), 240.0),
-        )
-        ai_unavailable_reason = "ai_timeout"
-        data = _normalize({}, books, source="heuristic", category=category)
     except Exception as exc:
         logger.warning(
             "[CreationTrend] LLM 失败（model=%s provider=%s，%s: %s），回退启发式",

@@ -125,6 +125,13 @@ export interface StageChatMessage {
   /** action = 快捷指令产出（带候选采纳）；stage_gen = 阶段面板「AI 生成」的注入消息；
    *  error = 请求失败的占位（进对话流落库，但不进后续请求的历史） */
   kind?: 'chat' | 'action' | 'stage_gen' | 'error';
+  /** 失败前已经生成的正文；kind=error 时与失败提示分开渲染，不被错误文案覆盖 */
+  partialContent?: string;
+  errorKind?: string;
+  failureReason?: string;
+  failureNextStep?: string;
+  failureDetail?: string;
+  failureRaw?: string;
   action?: string;
   candidates?: string[];
   thinking?: string;

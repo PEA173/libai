@@ -138,3 +138,43 @@ async def test_基础字段与第一章(tmp_db):
     assert "核心卖点：开局杀" in (novel["positioning"] or "")
     chapters = _rows(tmp_db, "SELECT * FROM chapters WHERE novel_id=?", (data["id"],))
     assert len(chapters) == 1 and chapters[0]["title"] == "第一章"
+
+
+@pytest.mark.asyncio
+async def test_空白孵化项目转正式作品被拦截(tmp_db):
+    """批次 S / P0-3：默认名 + 全空成果 ⇒ 422，不再落空壳书。"""
+    from fastapi import HTTPException
+
+    req = FromIncubationRequest(
+        title="新建孵化项目", description="", genre="男频-西方奇幻",
+        tags=[], source_incubation_id="ip_empty_project",
+    )
+    with pytest.raises(HTTPException) as exc:
+        await create_novel_from_incubation(req)
+    assert exc.value.status_code == 422
+    assert "孵化项目还没有可落地的内容" in str(exc.value.detail)
+    assert _rows(tmp_db, "SELECT * FROM novels") == [], "拦截时不应写任何书"
+
+
+@pytest.mark.asyncio
+async def test_填了简介的默认名项目仍可创建(tmp_db):
+    """不误伤先建后写：默认名但填了简介 ⇒ 正常创建。"""
+    req = FromIncubationRequest(
+        title="新建孵化项目", description="一个关于海边的故事",
+        source_incubation_id="ip_with_intro",
+    )
+    res = await create_novel_from_incubation(req)
+    assert res["data"]["id"]
+    assert len(_rows(tmp_db, "SELECT * FROM novels")) == 1
+
+
+@pytest.mark.asyncio
+async def test_同一孵化项目重复转换只返回已有作品(tmp_db):
+    """批次 S / P0-3：旧前端不传 idempotency_key，仅凭 source_incubation_id 也不能落第二本。"""
+    req = FromIncubationRequest(title="正式书名", description="简介", source_incubation_id="ip_same")
+    first = await create_novel_from_incubation(req)
+    second = await create_novel_from_incubation(req)
+    assert second["data"]["id"] == first["data"]["id"]
+    assert second["data"].get("idempotent_reused") is True
+    assert len(_rows(tmp_db, "SELECT * FROM novels")) == 1
+    assert len(_rows(tmp_db, "SELECT * FROM chapters")) == 1

@@ -76,8 +76,17 @@ export function classifyAIError(error: any, opts?: { backendUnreachable?: boolea
       detail: '🌐 后端服务未启动或网络中断\n\n可能原因：\n• 后端进程未运行，请执行 start-all.ps1 启动\n• 防火墙拦住了本地端口\n• 后端已崩溃，请查看控制台日志\n\n本次请求没有到达模型，未产生任何回复。',
     };
   }
+  // 当日额度耗尽不是“等一分钟就好”的普通限频：归到 billing，引导换有额度的模型。
+  if (/daily usage limit|group_daily_usage_limit|daily quota|今日额度|当天额度|当日.*(?:用尽|上限)|额度已用尽/.test(m)) {
+    return {
+      kind: 'billing',
+      transportFailure: false,
+      short: '当前模型今日调用额度已用尽',
+      detail: '💰 当前模型今天的调用额度已经用完\n\n这不是密钥或网络故障，等待到额度恢复，或换一个仍有额度的模型/密钥账户后再试。已经生成的正文和执行记录会保留。',
+    };
+  }
   if (m.includes('429') || m.includes('限频') || m.includes('频繁')
-    || m.includes('rate limit') || m.includes('too many requests')) {
+    || m.includes('rate limit') || m.includes('rate_limit') || m.includes('too many requests')) {
     return {
       kind: 'rateLimited',
       transportFailure: true,
@@ -111,7 +120,8 @@ export function classifyAIError(error: any, opts?: { backendUnreachable?: boolea
       detail: '🔑 API 密钥验证失败 (401)\n\n可能原因：\n• API 密钥输入错误或已过期\n• API 密钥与所选模型不匹配\n\n建议：前往「AI工具箱 → 模型配置」检查并更新密钥。',
     };
   }
-  if (m.includes('402') || m.includes('余额') || m.includes('balance') || m.includes('insufficient') || m.includes('欠费')) {
+  if (m.includes('402') || m.includes('余额') || m.includes('balance') || m.includes('insufficient') || m.includes('欠费')
+    || m.includes('额度不足') || m.includes('配额不足')) {
     return {
       kind: 'billing',
       transportFailure: false,

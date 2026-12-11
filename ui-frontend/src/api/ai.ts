@@ -93,6 +93,23 @@ export interface ChatContextManifest {
   items: ChatContextManifestItem[];
 }
 
+/** 后端 error 帧里可展示/可诊断的结构化字段（缺失即无）。 */
+export interface ChatFailureDetails {
+  reasonKind?: string;
+  /** 服务方原始原因（可能是英文；只进“查看原始错误信息”，不直接当主文案） */
+  rawReason?: string;
+  status?: string;
+  attempts?: Array<{
+    provider?: string;
+    model_id?: string;
+    model?: string;
+    kind?: string;
+    status?: string;
+    reason?: string;
+  }>;
+  suggestion?: string;
+}
+
 export interface ChatStreamFinalData {
   thinking?: string;
   toolDecision?: ToolDecisionInfo;
@@ -1238,7 +1255,7 @@ export function aiChatStream(
      */
     onEngineReady?: () => void;
     onDone: (usage: ChatUsage | null, finalData?: ChatStreamFinalData) => void;
-    onError: (error: string) => void;
+    onError: (error: string, failure?: ChatFailureDetails) => void;
     onTraceEvent?: (event: { trace_id: string; request_id: string; generation_id: string; event_type: string; summary: string; status: string; duration_ms?: number; stage?: string; metadata?: Record<string, any> }) => void;
   },
 ): AbortController {
@@ -1315,7 +1332,7 @@ export function aiChatStream(
       clearRetrySignal();
       callbacks.onDone(usage, { ...finalData, hasToolActivity });
     };
-  const settleError = (err: string) => {
+  const settleError = (err: string, failure?: ChatFailureDetails) => {
     if (settled) return;
     settled = true;
     clearTimeout(idleTimer);
@@ -1323,7 +1340,7 @@ export function aiChatStream(
     markChatModelFailure(model, err);
     // 这一轮失败/中断 ⇒ 下一条按「重来」处理（规则表 R1）
     noteRetrySignal();
-    callbacks.onError(err);
+    callbacks.onError(err, failure);
   };
   // 兜底：流长时间无新内容时强制结束，避免 UI 永久卡在「正在检索/生成」
   // tool_progress/search_query 事件会重置此定时器，搜索/生图期间不会超时
@@ -2037,15 +2054,24 @@ export function aiChatStream(
               // 「多久没有新内容」计时（两条通道都适用），这里只把空闲兜底往后推。
               resetIdleTimer();
             } else if (data.type === 'error') {
-              // T-360：出错同样收尾（否则轨迹永远"进行中"）
-              // T-451：后端给的是「哪一步不行」（content）+「下一步做什么」（suggestion）
-              // 两句话，这里拼成一句可执行的人话；机器可判的 reason_kind 只进轨迹账本。
-              const failText = [String(data.content || ''), String(data.suggestion || '')]
-                .map((s) => s.trim())
-                .filter(Boolean)
-                .join('，');
-              finalizeTrace('failed', failText || '流式响应错误');
-              settleError(failText || '流式响应错误');
+              // T-360：出错同样收尾（否则轨迹永远"进行中"）。
+              // 后端把「哪一步不行」(content) 与「下一步」(suggestion) 分开发，
+              // 这里不再拼成一句带逗号的重复建议：原样交给 failureCopy 去重、分行。
+              const failReason = String(data.content || data.message || '').trim();
+              const failSuggestion = String(data.suggestion || '').trim();
+              const failText = failReason || failSuggestion || '流式响应错误';
+              const attempts = Array.isArray(data.attempts)
+                ? data.attempts.filter((a: unknown) => a && typeof a === 'object').slice(0, 8)
+                : undefined;
+              const failure: ChatFailureDetails = {
+                reasonKind: String(data.reason_kind || ''),
+                rawReason: String(data.reason || data.error || '').slice(0, 2000),
+                status: String(data.status || ''),
+                ...(failSuggestion ? { suggestion: failSuggestion } : {}),
+                ...(attempts && attempts.length > 0 ? { attempts } : {}),
+              };
+              finalizeTrace('failed', [failReason, failSuggestion].filter(Boolean).join('；') || '流式响应错误');
+              settleError(failText, failure);
               return;
             } else if (data.type === 'a2ui') {
               resetIdleTimer();

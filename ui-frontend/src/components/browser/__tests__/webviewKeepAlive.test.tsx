@@ -1,75 +1,46 @@
 // @vitest-environment jsdom
 /**
- * 切标签保活 + 保活上限（T-331 缺口② · 测试 c / d）
+ * 切标签保活（T-331 缺口②）+ 「开多少标签都不重载」（2026-12-12 用户要求）
  *
  * c. 两个 webview 常驻：切走不销毁（实例数不变、元素还是同一个），切回内容仍在
- * d. 开到第 7 个：最久未用且当前不可见的那个被销毁（纯函数 + 池行为各测一遍）
+ * d. 开 12 个 / 16 个以上也不回收任何一个 —— 以前超过 6 个就按 LRU 卸掉一个，
+ *    用户切回来等于重新加载（滚动位置、填了一半的表单、播放进度全丢）。
+ *    现在只有「标签被关掉」才会真销毁。
  *
  * 为什么钉「元素是同一个」：Electron 的 <webview> 一旦被重新 appendChild 或离开文档，
  * guest 进程就重来一次（等同刷新）。所以「保活」的判据只能是元素身份不变，
  * 而不是「重新加载后又出现了内容」。
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  MAX_LIVE_WEBVIEWS,
   WEBVIEW_LAYER_ID,
+  WEBVIEW_MEMORY_WARN_AT,
   getWebviewPool,
-  pickEvictionVictim,
   resetWebviewPool,
-  type EvictionCandidate,
 } from '../webviewPool';
 import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
 
 const noop = () => undefined;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 2));
 const webviews = () => Array.from(document.querySelectorAll('webview'));
+const slot = (id: string) => document.querySelector(`[data-lizui-webview-slot="${id}"]`) as HTMLElement | null;
 
 afterEach(() => {
   resetWebviewPool();
   document.body.innerHTML = '';
   useEditorTabsStore.getState().resetTabs();
+  vi.restoreAllMocks();
 });
 
-describe('d. 保活上限：纯函数 pickEvictionVictim', () => {
-  const base = (over: Partial<EvictionCandidate> & { sessionId: string }): EvictionCandidate => ({
-    lastUsedAt: 0,
-    visible: false,
-    live: true,
-    ...over,
-  });
-
-  it('没到上限就不销毁任何人', () => {
-    const entries = [base({ sessionId: 'a', lastUsedAt: 1 }), base({ sessionId: 'b', lastUsedAt: 2 })];
-    expect(pickEvictionVictim(entries, 6, 'c')).toBeNull();
-  });
-
-  it('到上限后销毁「最久未用且不可见」的那个', () => {
-    const entries = Array.from({ length: MAX_LIVE_WEBVIEWS }, (_v, i) =>
-      base({ sessionId: 's' + (i + 1), lastUsedAt: i + 1 }),
-    );
-    expect(pickEvictionVictim(entries, MAX_LIVE_WEBVIEWS, 'new')).toBe('s1');
-  });
-
-  it('当前可见的那个不动，退而销毁第二久未用的', () => {
-    const entries = Array.from({ length: MAX_LIVE_WEBVIEWS }, (_v, i) =>
-      base({ sessionId: 's' + (i + 1), lastUsedAt: i + 1, visible: i === 0 }),
-    );
-    expect(pickEvictionVictim(entries, MAX_LIVE_WEBVIEWS, 'new')).toBe('s2');
-  });
-
-  it('已经被销毁（live:false）的条目不参与计数', () => {
-    const entries = Array.from({ length: MAX_LIVE_WEBVIEWS }, (_v, i) =>
-      base({ sessionId: 's' + (i + 1), lastUsedAt: i + 1 }),
-    );
-    entries[0] = base({ sessionId: 's1', lastUsedAt: 1, live: false });
-    expect(pickEvictionVictim(entries, MAX_LIVE_WEBVIEWS, 'new')).toBeNull();
-  });
-
-  it('正被创建的那个（exclude）不参与候选', () => {
-    const entries = [base({ sessionId: 'a', lastUsedAt: 1 })];
-    expect(pickEvictionVictim(entries, 1, 'a')).toBeNull();
-  });
-});
+/** 开 N 个标签，返回每个标签的 webview 元素（顺序同 tab-1…tab-N） */
+async function openTabs(count: number): Promise<Array<Element | null>> {
+  const pool = getWebviewPool();
+  for (let i = 1; i <= count; i += 1) {
+    pool.acquire('tab-' + i, { onState: noop }, `https://${i}.example/`);
+    await tick();
+  }
+  return Array.from({ length: count }, (_v, i) => slot('tab-' + (i + 1))?.querySelector('webview') ?? null);
+}
 
 describe('c. 切标签保活：webview 常驻层', () => {
   it('两个标签各自的 webview 同时存在，切走保持 display:block 且通过 visibility/opacity/transform 隐藏', async () => {
@@ -86,7 +57,7 @@ describe('c. 切标签保活：webview 常驻层', () => {
     // 常驻层挂在 body 上：不在任何路由组件里，切路由动不到它
     expect(layer?.parentElement).toBe(document.body);
 
-    const hostA = document.querySelector('[data-lizui-webview-slot="tab-a"]') as HTMLElement;
+    const hostA = slot('tab-a') as HTMLElement;
     const beforeA = hostA.querySelector('webview');
     expect(beforeA).not.toBeNull();
 
@@ -156,24 +127,6 @@ describe('c. 切标签保活：webview 常驻层', () => {
     expect(pool.has('tab-x')).toBe(false);
   });
 
-  it('开到第 7 个：最久未用的那个 webview 被销毁，宿主槽位保留', async () => {
-    const pool = getWebviewPool();
-    for (let i = 1; i <= MAX_LIVE_WEBVIEWS + 1; i += 1) {
-      pool.acquire('tab-' + i, { onState: noop }, 'https://' + i + '.example/');
-      await tick();
-    }
-    expect(pool.liveCount()).toBe(MAX_LIVE_WEBVIEWS);
-    expect(webviews()).toHaveLength(MAX_LIVE_WEBVIEWS);
-    const slot1 = document.querySelector('[data-lizui-webview-slot="tab-1"]');
-    const slot7 = document.querySelector('[data-lizui-webview-slot="tab-7"]');
-    expect(slot1?.querySelector('webview')).toBeNull();
-    expect(slot7?.querySelector('webview')).not.toBeNull();
-    // 被销毁的标签切回来时能重建（不是永久失去）
-    pool.acquire('tab-1', { onState: noop });
-    expect(document.querySelector('[data-lizui-webview-slot="tab-1"] webview')).not.toBeNull();
-    expect(pool.liveCount()).toBe(MAX_LIVE_WEBVIEWS);
-  });
-
   it('PDF 目标不会把 webview 导航到裸 PDF（换成本应用的查看器页）', async () => {
     const pool = getWebviewPool();
     pool.acquire('tab-pdf', { onState: noop });
@@ -190,5 +143,60 @@ describe('c. 切标签保活：webview 常驻层', () => {
     pool.acquire('tab-pdf', { onState: noop })?.loadURL('https://a.example/report.pdf');
     expect(loaded).toContain('/pdf-viewer.html?');
     expect(loaded).toContain('lizui-pdf%3A%2F%2Ffetch%2F');
+  });
+});
+
+describe('d. 开多少标签都不回收（切回来不重载）', () => {
+  it('连续开 12 个标签：12 个 webview 同时存活，最早那个没被销毁', async () => {
+    const els = await openTabs(12);
+    const pool = getWebviewPool();
+    expect(els.every(Boolean)).toBe(true);
+    expect(webviews()).toHaveLength(12);
+    expect(pool.liveCount()).toBe(12);
+    // 第一个标签的 webview 仍是创建时那个元素（没有被回收后重建）
+    expect(slot('tab-1')?.querySelector('webview')).toBe(els[0]);
+  });
+
+  it('开满之后再切回第一个标签：同一个元素、地址和滚动位置都还在', async () => {
+    const els = await openTabs(12);
+    const pool = getWebviewPool();
+    const first = els[0] as HTMLElement & Record<string, unknown>;
+    let scrollTop = 0;
+    first.getURL = () => 'https://1.example/chapter-88';
+    first.executeJavaScript = () => Promise.resolve(scrollTop);
+
+    pool.setVisible('tab-1', true);
+    first.dispatchEvent(new Event('did-navigate'));
+    scrollTop = 1234;
+    pool.setVisible('tab-1', false);
+    await tick();
+    pool.setVisible('tab-1', true);
+
+    expect(slot('tab-1')?.querySelector('webview')).toBe(first);
+    await expect((first.executeJavaScript as () => Promise<unknown>)()).resolves.toBe(1234);
+    expect(pool.liveCount()).toBe(12);
+  });
+
+  it('只有关掉标签才让存活数下降', async () => {
+    await openTabs(10);
+    const pool = getWebviewPool();
+    expect(pool.liveCount()).toBe(10);
+    pool.setVisible('tab-3', false);
+    pool.setVisible('tab-4', false);
+    expect(pool.liveCount()).toBe(10);
+    pool.release('tab-3');
+    expect(pool.liveCount()).toBe(9);
+    expect(webviews()).toHaveLength(9);
+  });
+
+  it('超过软阈值只在控制台提示一次，照样不卸载任何 webview', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    await openTabs(WEBVIEW_MEMORY_WARN_AT + 1);
+    const pool = getWebviewPool();
+    expect(pool.liveCount()).toBe(WEBVIEW_MEMORY_WARN_AT + 1);
+    expect(webviews()).toHaveLength(WEBVIEW_MEMORY_WARN_AT + 1);
+    const notices = info.mock.calls.filter((c) => String(c[0]).includes('同时存活'));
+    expect(notices.length).toBe(1);
+    expect(String(notices[0][0])).toContain('不会自动重载');
   });
 });

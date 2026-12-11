@@ -17,6 +17,8 @@ export interface FromIncubationPayload {
   genre: string;
   tags: string[];
   source_incubation_id: string;
+  /** 幂等键：按孵化项目 id 稳定派生，防连点/重试把同一项目转成多本书（批次 S / P0-3） */
+  idempotency_key?: string;
   one_liner: string;
   selling_point: string;
   story_core: string;
@@ -158,6 +160,7 @@ export function incubationToNovelPayload(
     genre,
     tags,
     source_incubation_id: project.project_id,
+    idempotency_key: `incubate:${project.project_id}`,
     one_liner: bp.one_liner.trim(),
     selling_point: bp.selling_point.trim(),
     story_core: bp.story_core.trim(),

@@ -245,7 +245,7 @@ describe('T-228 AI 面板布局与页边距', () => {
     expect(screen.getByTestId('assistant-shell-footer-meta').style.flexShrink).toBe('0');
   });
 
-  it('h) 窄面板用量降级成短文案，全文放 title 悬浮', async () => {
+  it('h) 窄面板用量降级成短文案，但明细面板仍可悬浮/点击打开', async () => {
     render(
       <AssistantShell
         {...shellProps}
@@ -263,8 +263,12 @@ describe('T-228 AI 面板布局与页边距', () => {
 
     const meter = screen.getByTestId('context-meter');
     expect(meter.getAttribute('data-density')).toBe('narrow');
-    // 长句不丢：全文挂在 title 上
-    await waitFor(() => expect(meter.getAttribute('title')).toContain('未识别到模型窗口'));
+    // 窄面板不再把计量条 display:none 掉（那样只剩一行死文字，点不出「上下文用量」面板）。
+    // 同一份计量条覆盖在短文案上作为热区，悬浮/点击都能打开完整明细。
+    const trigger = screen.getByTestId('context-meter-panel-trigger');
+    expect(meter).toContainElement(trigger);
+    expect(trigger.getAttribute('style') || '').not.toContain('display: none');
+    await waitFor(() => expect(trigger.textContent).toContain('未识别到模型窗口'));
   });
 
   it('h2) 宽面板不降级：完整读数照旧，不出现短文案、不挂 title', async () => {

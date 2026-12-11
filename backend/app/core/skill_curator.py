@@ -1024,7 +1024,7 @@ def initialize_skill_tools() -> None:
     try:
         from app.core.agent_tool_registry import AgentToolRegistry
 
-        for name in ("skill_list", "skill.list"):
+        for name in ("skill.list",):
             AgentToolRegistry.register_tool(
                 name=name,
                 description="列出所有已保存或学习的创作技能元数据（名称、描述、使用场景、来源）",
@@ -1037,7 +1037,7 @@ def initialize_skill_tools() -> None:
                 permission_level="READ",
             )
 
-        for name in ("skill_load", "skill.load"):
+        for name in ("skill.load",):
             AgentToolRegistry.register_tool(
                 name=name,
                 description="加载指定技能的完整 Prompt 内容与文档；也可传 reference_file 按需读取同技能包下的 references/*.md 参考公式库",
@@ -1054,7 +1054,7 @@ def initialize_skill_tools() -> None:
                 permission_level="READ",
             )
 
-        for name in ("skill_lookup", "skill.lookup"):
+        for name in ("skill.lookup",):
             AgentToolRegistry.register_tool(
                 name=name,
                 description="查阅指定已学习技能的 Level 2 完整 SKILL.md 规则文档（与提示词中的已学习技能推荐配套）",
@@ -1071,7 +1071,7 @@ def initialize_skill_tools() -> None:
                 permission_level="READ",
             )
 
-        for name in ("skill_save", "skill.save"):
+        for name in ("skill.save",):
             AgentToolRegistry.register_tool(
                 name=name,
                 description="保存一个成功的创作技能模式为 SKILL.md 文件（将优秀创作方法固化沉淀，需作者确认）",
@@ -1090,7 +1090,7 @@ def initialize_skill_tools() -> None:
                 category="skill",
                 permission_level="WRITE",
             )
-        for name in ("skill_update", "skill.update"):
+        for name in ("skill.update",):
             AgentToolRegistry.register_tool(
                 name=name,
                 description="修改内置技能正文（SKILL.md）。保存后写修改记录，并让前端自动打开技能面板供作者确认。",
@@ -1112,7 +1112,7 @@ def initialize_skill_tools() -> None:
             from app.services.github_skill_installer import install_skill_from_github
             return await install_skill_from_github(repo_url=repo_url, skill_id=skill_id, force=bool(force))
 
-        for name in ("skill_install_github", "skill.install_github"):
+        for name in ("skill.install_github",):
             AgentToolRegistry.register_tool(
                 name=name,
                 description=(

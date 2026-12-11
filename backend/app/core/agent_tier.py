@@ -385,7 +385,6 @@ CREATIVE_WRITE_ALLOW: Dict[str, str] = {
     "strategy.set_goal": "创作流程：设定创作目标",
     "strategy.update_progress": "创作流程：更新创作进度",
     "skill.save": "创作知识沉淀：保存技能",
-    "skill_save": "创作知识沉淀：保存技能（下划线同义注册）",
 }
 
 # 孵化域允许的写工具：只看「立项/前期策划真要落库的东西」。
@@ -395,7 +394,6 @@ INCUBATION_WRITE_ALLOW: Dict[str, str] = {
     "world_setting.create": "孵化域：录入世界观设定（立项期把设定落库）",
     "world_setting.update": "孵化域：修订世界观设定",
     "skill.save": "孵化域：方法论沉淀为技能",
-    "skill_save": "孵化域：方法论沉淀为技能（下划线同义注册）",
 }
 
 
@@ -473,17 +471,26 @@ def _registry_is_complete(index: Dict[str, str]) -> bool:
 
 
 def _assert_rule_sources_exist(
-    index: Dict[str, str], rules: Dict[str, str], rule_name: str
+    index: Dict[str, str], rules: Dict[str, str], rule_name: str, strict: bool = True
 ) -> List[str]:
     """规则表只许引用注册表里真实存在的工具 —— 返回查不到的键（空 = 全部可解析）。
 
-    T-013g 容错：只在注册表**已完整引导**时才把偏差当配置错误抛出。
-    注册表未填满（单测把注册表 stub 成少量工具、某个注册模块在缺依赖环境下注册失败、
-    startup 尚未跑完就有人问 ceiling）时，校验退化为 warning 并继续派生：
-      · 键源齐全性是 tests/test_agent_tier_registry_alignment.py 的覆盖率棘轮的责任
-        （它按生产 startup 全量注册后逐表核对，缺一项就红）；
-      · 生产路径**不允许**因此抛 TierKeyConfigError —— 建 ceiling 是门禁的前置依赖，
-        抛出去会顺着 agent_runtime.authorize_tool → 工具循环一路冒泡，把整条对话打挂。
+    两张口径，按规则的**安全语义**分（不是按表名随手分）：
+
+      · strict=True（收紧 / 禁止类：SUBTIER_DENY_TOOLS、*_ONLY_TOOL_KEYS）：
+        引用了不存在的工具 = 本该拦住的东西没拦住（工具改名后旧禁名失效），
+        注册表完整时**必须**抛 TierKeyConfigError，不许静默。
+      · strict=False（放开类：*_WRITE_ALLOW、SHARED_CAPABILITY_TOOL_KEYS）：
+        引用了不存在的工具只是一个「死条目」—— 该工具根本不在注册表里，
+        放也放不出越权；注册表完整时降级为 warning 并继续派生。
+        实测事故（v1.0.62）：CREATIVE_WRITE_ALLOW 留了历史别名 skill_save
+        （现役名只有 skill.save），一条死键让 GET /api/settings/agent-policy
+        整页 500，「模型与设置」打不开 —— 放开类表不该有这种杀伤力。
+
+    T-013g 容错：注册表**未完整引导**时（单测 stub、某注册模块缺依赖、startup 未跑完），
+    两类都退化为 warning 并继续派生：建 ceiling 是门禁的前置依赖，抛出去会顺着
+    agent_runtime.authorize_tool → 工具循环一路冒泡，把整条对话打挂。
+    键源齐全性由 tests/test_agent_tier_registry_alignment.py 的覆盖率棘轮负责。
     """
     unknown = sorted(name for name in rules if name not in index)
     if not unknown:
@@ -491,12 +498,16 @@ def _assert_rule_sources_exist(
     message = "%s 引用了注册表里不存在的工具：%s（注册表 %d 个工具）" % (
         rule_name, "、".join(unknown), len(index),
     )
-    if _registry_is_complete(index):
+    if strict and _registry_is_complete(index):
         raise TierKeyConfigError(message)
     logger.warning(
-        "[AgentTier] %s；注册表未完整引导（缺锚点工具），本次跳过该校验，"
-        "键源齐全性由 tests/test_agent_tier_registry_alignment.py 覆盖度棘轮负责",
+        "[AgentTier] %s；%s",
         message,
+        "注册表未完整引导（缺锚点工具），本次跳过该校验，键源齐全性由 "
+        "tests/test_agent_tier_registry_alignment.py 覆盖度棘轮负责"
+        if strict
+        else "放开类表中的死条目已忽略（该工具不存在，放不出越权）；"
+        "请顺手从表里删掉，覆盖率棘轮会盯着",
     )
     return unknown
 
@@ -571,12 +582,16 @@ def _build_tier_tool_keys(force: bool = False) -> Dict[AgentTier, FrozenSet[str]
       d. 危险工具（含 main.py 内联的系统面）保持 global-only，域专属表不得覆盖
     """
     index = registry_tool_index(force=force)
+    # 收紧 / 禁止类引用了不存在的工具 → 报错（本该拦住的能力可能漏了）。
     for rule_name in (
-        "SUBTIER_DENY_TOOLS", "CREATIVE_WRITE_ALLOW", "INCUBATION_WRITE_ALLOW",
-        "INCUBATION_ONLY_TOOL_KEYS", "CREATIVE_ONLY_TOOL_KEYS",
-        "SHARED_CAPABILITY_TOOL_KEYS",
+        "SUBTIER_DENY_TOOLS", "INCUBATION_ONLY_TOOL_KEYS", "CREATIVE_ONLY_TOOL_KEYS",
     ):
         _assert_rule_sources_exist(index, globals()[rule_name], rule_name)
+    # 放开类引用了不存在的工具 → 只记警告（死条目，放不出越权；不因此打挂设置页/对话）。
+    for rule_name in (
+        "CREATIVE_WRITE_ALLOW", "INCUBATION_WRITE_ALLOW", "SHARED_CAPABILITY_TOOL_KEYS",
+    ):
+        _assert_rule_sources_exist(index, globals()[rule_name], rule_name, strict=False)
     conflicts = _domain_rule_conflicts(index)
     if conflicts:
         raise TierKeyConfigError("域专属表配置冲突：%s" % "；".join(conflicts))

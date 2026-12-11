@@ -379,7 +379,12 @@ export interface AssistantChatStreamCallbacks {
   onChunk: (accumulated: string) => void;
   onThinking?: (thinking: string) => void;
   onDone: (finalText: string) => void;
-  onError: (error: string) => void;
+  onError: (error: string, failure?: {
+    reasonKind?: string;
+    rawReason?: string;
+    suggestion?: string;
+    attempts?: Array<Record<string, unknown>>;
+  }) => void;
 }
 
 /**
@@ -439,10 +444,15 @@ export function runAssistantChatStream(
       callbacks?.onDone(text);
     };
 
-    const settleError = (err: string) => {
+    const settleError = (err: string, failure?: {
+      reasonKind?: string;
+      rawReason?: string;
+      suggestion?: string;
+      attempts?: Array<Record<string, unknown>>;
+    }) => {
       if (settled) return;
       settled = true;
-      callbacks?.onError(err);
+      callbacks?.onError(err, failure);
     };
 
     try {
@@ -489,7 +499,14 @@ export function runAssistantChatStream(
               if (data.interim) {
                 continue;
               }
-              settleError(data.content || data.reason || data.message || 'AI 对话异常');
+              const reason = String(data.content || data.message || '').trim();
+              const suggestion = String(data.suggestion || '').trim();
+              settleError(reason || suggestion || 'AI 对话异常', {
+                reasonKind: String(data.reason_kind || ''),
+                rawReason: String(data.reason || data.error || ''),
+                ...(suggestion ? { suggestion } : {}),
+                ...(Array.isArray(data.attempts) ? { attempts: data.attempts.slice(0, 8) } : {}),
+              });
               return;
             } else if (data.type === 'done') {
               settleDone(accumulated);

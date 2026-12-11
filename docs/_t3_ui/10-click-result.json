@@ -1,0 +1,35 @@
+{
+  "before": {
+    "label": "语音输入",
+    "pressed": "false"
+  },
+  "afterClick": {
+    "label": "停止语音输入",
+    "pressed": "true",
+    "disabled": true,
+    "liveVisible": true,
+    "liveText": "正在打开麦克风"
+  },
+  "afterStop": {
+    "label": "语音输入",
+    "pressed": "false",
+    "inputValue": "",
+    "liveStillThere": false
+  },
+  "logs": [
+    "[ws-open] ws://127.0.0.1:18765/ws/notifications",
+    "[warning] [AgentSync] WebSocket 已连接",
+    "[info] [CommandDispatcher] 已初始化",
+    "[ws-recv] {\"action\": \"pong\", \"timestamp\": 1796929898.2761822}",
+    "[info] [PageRegistry] 注册页面: Bookshelf (/) 能力=4 状态字段=3",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[error] Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "[ws-recv] {\"action\": \"pong\", \"timestamp\": 1796929898.9380643}",
+    "[ws-recv] {\"action\": \"pong\", \"timestamp\": 1796929908.9465702}",
+    "[warning] The ScriptProcessorNode is deprecated. Use AudioWorkletNode instead. (https://bit.ly/audio-worklet)",
+    "[ws-open] ws://127.0.0.1:18765/api/asr/stream",
+    "[ws-recv] {\"type\":\"ready\"}",
+    "[ws-recv] {\"type\":\"final\",\"text\":\"\"}",
+    "[ws-close]"
+  ]
+}

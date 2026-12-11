@@ -49,12 +49,90 @@ export function isElectronShell(): boolean {
   return readShellBridge() !== null;
 }
 
-/** 订阅「主进程要求开应用内新标签」；web 模式下是无副作用的空订阅 */
-export function subscribeShellOpenInNewTab(handler: (url: string) => void): () => void {
+type ShellUrlHandler = (url: string) => void;
+
+/**
+ * 主进程只发**一条** IPC，但承接方有两类：
+ *   1. 内置浏览器标签（BrowserTab）在页面上 → 进应用内新标签（用户要的「和真浏览器一样」）
+ *   2. 用户不在浏览器页（设置页、编辑器、书架…）→ 一类承接方都没有
+ *
+ * 从前是「每个订阅各自 bridge.onOpenInNewTab(...)」，等于把链接的生死绑在「用户当时在哪个页面」：
+ * 在设置页点一个 target=_blank 的下载按钮，主进程 deny 掉原生窗口、发出 IPC，
+ * 却没有监听者 → 点了彻底没反应。所以这里只装一个监听，按优先级分发：
+ * 有内置浏览器承接就给它，没有就交给「系统浏览器兜底」（App 根部注册）。
+ */
+const inAppHandlers = new Set<ShellUrlHandler>();
+let fallbackHandler: ShellUrlHandler | null = null;
+let listeningBridge: LizuiShellBridge | null = null;
+let detachShellListener: (() => void) | null = null;
+
+function dispatchShellUrl(url: string): void {
+  if (inAppHandlers.size > 0) {
+    // 多个浏览器标签可能同时被保活挂载；各自会在回调里核对「当前路由是不是我」，
+    // 因此这里全部通知，真正动手的只有当前那一个。
+    for (const handler of inAppHandlers) handler(url);
+    return;
+  }
+  if (fallbackHandler) {
+    fallbackHandler(url);
+    return;
+  }
+  // 一个承接方都没有：宁可什么都不做也不弹系统窗口？不 —— 静默就是用户看到的「点了没反应」。
+  // App 根部一定会注册兜底，走到这里说明是极早的启动窗口，留日志便于定位。
+  console.warn('[shellBridge] 新窗口请求没有承接方，已丢弃：', url);
+}
+
+function ensureShellListener(): void {
   const bridge = readShellBridge();
-  if (!bridge?.onOpenInNewTab) return () => undefined;
-  const off = bridge.onOpenInNewTab(handler);
-  return typeof off === 'function' ? off : () => undefined;
+  if (bridge === listeningBridge) return;
+  detachShellListener?.();
+  detachShellListener = null;
+  listeningBridge = bridge;
+  if (!bridge?.onOpenInNewTab) return;
+  const off = bridge.onOpenInNewTab(dispatchShellUrl);
+  detachShellListener = typeof off === 'function' ? off : null;
+}
+
+function releaseShellListenerIfIdle(): void {
+  if (inAppHandlers.size > 0 || fallbackHandler) return;
+  detachShellListener?.();
+  detachShellListener = null;
+  listeningBridge = null;
+}
+
+/** 订阅「主进程要求开应用内新标签」（内置浏览器承接）；web 模式下是无副作用的空订阅 */
+export function subscribeShellOpenInNewTab(handler: (url: string) => void): () => void {
+  if (typeof handler !== 'function') return () => undefined;
+  inAppHandlers.add(handler);
+  ensureShellListener();
+  return () => {
+    inAppHandlers.delete(handler);
+    releaseShellListenerIfIdle();
+  };
+}
+
+/**
+ * 订阅「新窗口兜底」：内置浏览器标签不在页面上时，由这里决定怎么办
+ * （App 根部注册成 openExternalUrl —— 打开系统默认浏览器，绝不静默）。
+ */
+export function subscribeShellOpenInNewTabFallback(handler: (url: string) => void): () => void {
+  if (typeof handler !== 'function') return () => undefined;
+  const previous = fallbackHandler;
+  fallbackHandler = handler;
+  ensureShellListener();
+  return () => {
+    if (fallbackHandler === handler) fallbackHandler = previous;
+    releaseShellListenerIfIdle();
+  };
+}
+
+/** 仅测试用：清掉订阅与监听，避免单例状态跨用例残留 */
+export function __resetShellSubscriptionsForTest(): void {
+  inAppHandlers.clear();
+  fallbackHandler = null;
+  detachShellListener?.();
+  detachShellListener = null;
+  listeningBridge = null;
 }
 
 /** 订阅「主进程截到浏览器快捷键」；web 模式下是无副作用的空订阅 */

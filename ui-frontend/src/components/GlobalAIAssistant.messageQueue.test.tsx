@@ -17,7 +17,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { useCallback, useState } from 'react';
-import { render, cleanup, act, fireEvent, screen } from '@testing-library/react';
+import { render, cleanup, act, fireEvent, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -49,6 +49,7 @@ afterEach(async () => {
 interface Harness {
   queue: MessageQueueApi | null;
   sends: string[];
+  sendOptions: Array<{ ephemeralContext?: string; displayContent?: string } | undefined>;
   endTurn: () => void;
   startTurn: () => void;
   switchSession: (key: string) => void;
@@ -64,6 +65,7 @@ function renderQueueHarness(opts?: {
   const harness: Harness = {
     queue: null,
     sends: [],
+    sendOptions: [],
     endTurn: () => {},
     startTurn: () => {},
     switchSession: () => {},
@@ -77,8 +79,9 @@ function renderQueueHarness(opts?: {
     harness.switchSession = (key: string) => setSessionKey(key);
     const streamOnSend = opts?.streamOnSend !== false;
     const settleImmediately = opts?.settleImmediately === true;
-    const send = useCallback((content: string) => {
+    const send = useCallback((content: string, options?: { ephemeralContext?: string; displayContent?: string }) => {
       harness.sends.push(content);
+      harness.sendOptions.push(options);
       if (streamOnSend) setStreaming(true);
       // 真实的这一轮会一直跑到结束；这里用永不 resolve 的 Promise 表示「还在生成」
       if (settleImmediately) return Promise.resolve();
@@ -93,6 +96,22 @@ function renderQueueHarness(opts?: {
 }
 
 const contents = (api: MessageQueueApi | null) => (api?.items ?? []).map((it) => it.content);
+
+describe('百书熔炉长上下文排队', () => {
+  it('章节正文与展示文案随队列保留，自动发送时不丢', async () => {
+    const h = renderQueueHarness({ streaming: true, streamOnSend: false });
+    act(() => {
+      h.queue!.enqueue('开始熔炼', { ephemeralContext: '第一章完整正文', displayContent: '开始熔炼（已附章节）' });
+    });
+    expect(h.sends).toEqual([]);
+    act(() => { h.endTurn(); });
+    await waitFor(() => expect(h.sends).toEqual(['开始熔炼']));
+    expect(h.sendOptions[0]).toMatchObject({
+      ephemeralContext: '第一章完整正文',
+      displayContent: '开始熔炼（已附章节）',
+    });
+  });
+});
 
 describe('a 生成中入队：不立即发送', () => {
   it('生成中按 Enter ⇒ 进队列、send 一次都没调用', () => {
@@ -351,6 +370,25 @@ describe('g 单条「立即发送」', () => {
     });
     expect((taken as MessageQueueItem | null)!.content).toBe('B');
     expect(contents(h.queue)).toEqual(['A', 'C']);
+  });
+
+  it('hook：promoteToFront 插到队首但不丢、不打断当前这一轮（2026-12-11 口径）', () => {
+    const h = renderQueueHarness({ streaming: true });
+    act(() => {
+      h.queue!.enqueue('A');
+      h.queue!.enqueue('B');
+      h.queue!.enqueue('C');
+    });
+    const target = h.queue!.items[2];
+    let moved = false;
+    act(() => {
+      moved = h.queue!.promoteToFront(target.id);
+    });
+    expect(moved).toBe(true);
+    // 三条都还在，只是 C 排到了最前
+    expect(contents(h.queue)).toEqual(['C', 'A', 'B']);
+    // 关键：没有把任何一条发出去（生成中不发 == 不打断）
+    expect(h.sends).toEqual([]);
   });
 
   it('Delete 键删除当前焦点那条', () => {

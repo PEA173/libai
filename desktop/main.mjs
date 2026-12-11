@@ -214,6 +214,45 @@ async function startPackagedBackendIfNeeded() {
   spawnPackagedBackendProcess();
 }
 
+/**
+ * 批次 S / P1-4：后端退出原因持久化。
+ * 单条 JSONL 写入 data/logs/exit.log，含时间、pid、code、sig、原因分类与
+ * backend.log 最后 40 行。原因只按可观测事实判定，不猜用户的操作意图：
+ *   normal_shutdown = 应用主动停止（stopping=true）
+ *   normal          = 进程自然退出（code=0）
+ *   crash           = 非主动停止且非 0 退出码（含 taskkill /F 强杀）
+ */
+function recordBackendExit(code, sig, childPid) {
+  try {
+    const logsDir = path.join(SOFTWARE_ROOT_DIR, 'data', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const reason = packagedBackendStopping ? 'normal_shutdown' : (code === 0 ? 'normal' : 'crash');
+    let tail = [];
+    const backendLog = path.join(logsDir, 'backend.log');
+    try {
+      if (fs.existsSync(backendLog)) {
+        const content = fs.readFileSync(backendLog, 'utf8');
+        tail = content.split(/\r?\n/).filter(Boolean).slice(-40);
+      }
+    } catch (e) {
+      tail = [`[读取最后日志失败] ${e?.message ?? String(e)}`];
+    }
+    const record = {
+      at: new Date().toISOString(),
+      pid: childPid ?? null,
+      code: code ?? null,
+      sig: sig ?? null,
+      reason,
+      stopping: Boolean(packagedBackendStopping),
+      appReady: Boolean(packagedAppReady),
+      tail,
+    };
+    fs.appendFileSync(path.join(logsDir, 'exit.log'), JSON.stringify(record) + '\n', 'utf8');
+  } catch (e) {
+    log('写入后端退出记录失败:', e?.message ?? String(e));
+  }
+}
+
 function spawnPackagedBackendProcess() {
   if (!packagedBackendSpawnSpec || packagedBackendStopping) return;
   const { exe, cwd, env } = packagedBackendSpawnSpec;
@@ -244,6 +283,7 @@ function spawnPackagedBackendProcess() {
   }
   child.on('exit', (code, sig) => {
     log('内置后端退出:', { code, sig, stopping: packagedBackendStopping, ready: packagedAppReady });
+    recordBackendExit(code, sig, child.pid);
     if (packagedBackendProc === child) packagedBackendProc = null;
     if (packagedBackendStopping) return;
     if (!packagedAppReady && code !== 0) {
@@ -1232,7 +1272,18 @@ ipcMain.handle('lizui:browser-clear-site-cookies', async (_event, domainOrUrl) =
  * 原来靠用户 F12 复制粘贴，这里改为壳直接读分区里的登录态。
  * 安全边界：**只允许白名单站点**，绝不把任意网站（网银/邮箱）的 Cookie 值交给页面。
  */
-const SITE_COOKIE_ALLOWLIST = ['shortdramas.com'];
+const SITE_COOKIE_ALLOWLIST = [
+  'shortdramas.com',
+  // 需要登录/会员才能读正文的平台：只允许读取这些站点自己的登录态，
+  // 用于本机身份检测与已购内容读取；不做跨站导出。
+  'fanqienovel.com',
+  'zhihu.com',
+  'jjwxc.net',
+  'jjwxc.com',
+  'qidian.com',
+  'qimao.com',
+  'faloo.com',
+];
 
 ipcMain.handle('lizui:browser-site-cookie', async (_event, targetUrl) => {
   try {
@@ -1670,6 +1721,45 @@ app.whenReady().then(async () => {
   log('应用菜单已移除（Menu.getApplicationMenu() === null）');
   wireDownloads(session.defaultSession, 'default');
   registerPdfProxy(session.defaultSession, 'default');
+
+  /**
+   * 语音输入的麦克风授权。
+   *
+   * 为什么必须显式放行：Electron 默认拒绝 permission request，`getUserMedia` 会直接抛
+   * NotAllowedError —— 前端只能看到「没有麦克风权限」。这里只放行**本机前端页面**的
+   * 音频采集，其余权限（摄像头录像、通知、地理位置…）维持默认拒绝，不给任意页面开口子。
+   */
+  try {
+    const isLocalPage = (webContents, details) => {
+      try {
+        const raw = details?.requestingUrl || webContents?.getURL?.() || '';
+        const parsed = new URL(raw);
+        return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+      } catch {
+        return false;
+      }
+    };
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      if (permission === 'media' && isLocalPage(webContents, details)) {
+        const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
+        // 只放音频（语音输入）；请求里带 video 的一律拒绝
+        callback(types.length === 0 || types.includes('audio'));
+        return;
+      }
+      callback(false);
+    });
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+      if (permission !== 'media') return false;
+      try {
+        const host = new URL(requestingOrigin || details?.securityOrigin || '').hostname;
+        return host === '127.0.0.1' || host === 'localhost';
+      } catch {
+        return false;
+      }
+    });
+  } catch (e) {
+    log('[权限] 麦克风授权注册失败（语音输入将不可用）:', e?.message ?? String(e));
+  }
 
 function configureWebviewChromeIdentity(webviewSession) {
   const chromeVer = process.versions.chrome || '136.0.0.0';

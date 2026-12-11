@@ -324,6 +324,8 @@ class FanqieAppClient:
                             "chapter_number": idx,
                             "title": ch.get("title") or f"第{idx}章",
                             "word_count": int(ch.get("chapterWordNumber") or 0),
+                            "need_pay": bool(ch.get("needPay") or ch.get("isChapterLock")),
+                            "is_locked": bool(ch.get("isChapterLock")),
                         })
                 if chapters:
                     self._dir_cache[clean_id] = chapters

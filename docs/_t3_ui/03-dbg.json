@@ -1,0 +1,53 @@
+{
+  "stepsCount": 1,
+  "steps": [
+    {
+      "mode": "timeline",
+      "n": "8",
+      "text": ""
+    }
+  ],
+  "testids": [
+    "topbar-command-search",
+    "assistant-shell-resizer",
+    "assistant-shell-sidebar",
+    "assistant-shell-main",
+    "assistant-shell-header",
+    "assistant-shell-header-row",
+    "ai-panel-title",
+    "assistant-shell-tabs",
+    "assistant-shell-tab-chat",
+    "assistant-shell-tab-trace",
+    "assistant-trajectory-count",
+    "assistant-shell-close",
+    "assistant-shell-header-tools-row",
+    "memory-capsule-trigger",
+    "message-search-trigger",
+    "conversation-export-trigger",
+    "global-header-more",
+    "global-header-tools",
+    "assistant-shell-tools",
+    "global-tool-group",
+    "global-context-anchor",
+    "permission-trigger",
+    "permission-current-label",
+    "assistant-shell-body",
+    "ai-message-reference-row",
+    "ai-message-steps",
+    "assistant-steps",
+    "assistant-steps-toggle",
+    "assistant-step",
+    "assistant-step-thinking",
+    "assistant-step-tool",
+    "assistant-step-tool-name",
+    "assistant-step-summary",
+    "assistant-step-result",
+    "ai-turn-meta",
+    "ai-turn-elapsed",
+    "ai-scroll-latest",
+    "assistant-shell-composer",
+    "global-composer-dropzone",
+    "global-agent-task-strip"
+  ],
+  "bodyTail": "s\":} 能看到 RoomID 列表就说明通了。 四、注意事项 解密步骤只做一次，后续 MCP 直接读明文 SQLite，不需要每次取密钥。 微信 4.0+ 把消息拆成了多个 .sqlite 文件（按时间段分片），脚本默认取文件名排序第一个。如果你的群消息在后面的文件里，把 _connect 改成遍历所有文件，或者加个 db_file 参数。 Content 字段里图片/语音等是 base64 或二进制，上面截断到 500 字符，文本消息没问题。 群名（备注）存在另一张表或 Contact 表里，如果 RoomID 看着是 xxxx@chat 不知道哪个群，后续可以加一个 resolve_group_name 工具，需要告诉我你库里群名存哪张表，我帮你补上。 有问题直接说，我改。 约 2698 tokens（估算） 定时提醒 📑 正在分享“书架主页”标签页 ✕ 本轮上下文 1 项 联网 · 自判 规则 · 开 z-ai/glm-5.3 · 自动 Ctrl + Enter 立即发送 上下文 14% 上下文用量 14% 已用 1.7 万 / 当前模型窗口 12.8 万（扣除预留 8 千）"
+}

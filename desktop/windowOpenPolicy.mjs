@@ -60,6 +60,10 @@ export function sanitizeWebviewPreferences(webPreferences = {}, params = {}) {
   next.allowRunningInsecureContent = false;
   // PDF：Chromium 的内置阅读器是插件，不开这一项打开 PDF 会变成下载或空白
   next.plugins = true;
+  // 隐藏标签的计时器 / rAF 降频。2026-12-12 起内置浏览器不再回收 guest（开多少标签都保活），
+  // 靠这条让「挂在后台的十几个标签」不各跑一份满速定时器；页面本身不卸载、不重载，
+  // 声音也照常播（节流不打断媒体管线）。显式钉 true：渲染层的 webpreferences 属性改不动它。
+  next.backgroundThrottling = true;
   next.partition =
     typeof next.partition === 'string' && next.partition.startsWith('persist:')
       ? next.partition

@@ -1,5 +1,5 @@
 /**
- * webviewPool.ts — 内置浏览器标签的「常驻层 + 保活上限」
+ * webviewPool.ts — 内置浏览器标签的「常驻层 + 全量保活」
  *
  * 为什么要有这一层（T-328 实测缺口）：标签原来是路由，切走就卸载 BrowserEngine，
  * <webview> 跟着被销毁，切回来是重新加载——滚动位置、表单内容、正在播的视频、
@@ -13,8 +13,13 @@
  *   · 切走 = 保持 display:block，通过 visibility:hidden + opacity:0 + pointer-events:none + 移出视口隐藏（guest 合成层不断层），切回 = 恢复可见（状态原样）。
  *   · 只有标签被关掉（useEditorTabsStore 里没了这个 key）才真的销毁。
  *
- * 内存上限：同时存活的 webview 最多 MAX_LIVE_WEBVIEWS 个，超出按「最久未用且当前不可见」
- * 销毁（只销毁 webview，宿主 div 留着；切回来重新加载那一个标签）。
+ * 不设存活上限（2026-12-12 用户要求「无论开多少标签都不重载」）：
+ * 以前超过 6 个就按「最久未用且不可见」销毁一个，用户切回那个标签等于重新加载 ——
+ * 滚动位置、填了一半的表单、正在播的视频、页面里的 JS 状态全丢，这跟真浏览器不一样，
+ * 也不符合「标签还开着，页面就该还在」。现在**没有任何回收路径**：
+ *   · 存活数只增不减，直到对应标签被关掉（store 里没了这个 key）才真销毁；
+ *   · 代价是内存（每个 webview 一个 Chromium guest），由用户自己关标签来收；
+ *   · 超过 WEBVIEW_MEMORY_WARN_AT 只在控制台提示一次，不拦、不卸、不重载。
  */
 import type { BrowserPageState } from '@/api/webBrowser';
 import { DS_Z } from '@/design-system/tokens/layers';
@@ -29,8 +34,11 @@ import {
 
 /** 固定分区：cookie / localStorage 跟着它持久化，「关掉标签再开仍登录」靠这条 */
 export const WEBVIEW_PARTITION = 'persist:lizui-browser';
-/** 同时存活的 webview 上限（超出的按最久未用销毁，见 pickEvictionVictim） */
-export const MAX_LIVE_WEBVIEWS = 6;
+/**
+ * 只在控制台提示的软阈值：存活 webview 超过这个数，说明内存压力不小。
+ * **不触发任何回收**——用户要求「开多少标签都不重载」，这里仅做诊断可见性。
+ */
+export const WEBVIEW_MEMORY_WARN_AT = 16;
 /** 常驻层 id：调试与冒烟可据此确认 webview 不在路由树里 */
 export const WEBVIEW_LAYER_ID = 'lizui-webview-layer';
 
@@ -95,7 +103,7 @@ interface PoolEntry {
   callbacks: PoolCallbacks;
   lastUsedAt: number;
   visible: boolean;
-  /** 最近一次真实 URL（被 LRU 销毁后切回来靠它重建） */
+  /** 最近一次真实 URL（只在常驻层异常重建时用来恢复，正常切换标签不会用到） */
   lastUrl: string;
   /** 从查看器页反查出来的原始 PDF 地址：地址栏显示它，而不是查看器页地址 */
   pdfSource: string;
@@ -103,29 +111,13 @@ interface PoolEntry {
   sniffToken: number;
 }
 
-export interface EvictionCandidate {
+/** 调试/测试用的池内条目快照（不含 DOM 引用，避免被外部持有） */
+export interface WebviewPoolEntrySnapshot {
   sessionId: string;
   lastUsedAt: number;
   visible: boolean;
   /** 当前是否真的挂着一个 webview */
   live: boolean;
-}
-
-/**
- * 纯决策：要不要销毁一个 webview，销毁谁。
- * 规则：除 exclude（正要被创建的那个）之外，存活数已经到上限 → 销毁「最久未用且不可见」的；
- * 全都可见（理论上单标签页不会发生）时退化为最久未用。
- */
-export function pickEvictionVictim(
-  entries: EvictionCandidate[],
-  max: number = MAX_LIVE_WEBVIEWS,
-  exclude?: string,
-): string | null {
-  const live = entries.filter((e) => e.live && e.sessionId !== exclude);
-  if (live.length < max) return null;
-  const ordered = [...live].sort((a, b) => a.lastUsedAt - b.lastUsedAt);
-  const idle = ordered.find((e) => !e.visible);
-  return (idle ?? ordered[0]).sessionId;
 }
 
 /**
@@ -149,6 +141,8 @@ export class BrowserWebviewPool {
   private seenTabs = new Set<string>();
   private layer: HTMLDivElement | null = null;
   private tabUnsub: (() => void) | null = null;
+  /** 是否已经提示过内存压力（只提示一次，之后开更多标签也不再刷控制台） */
+  private warnedMemory = false;
 
   /** 常驻层：body 直属的固定覆盖层，切路由不会动它 */
   private ensureLayer(doc: Document): HTMLDivElement {
@@ -232,7 +226,7 @@ export class BrowserWebviewPool {
     return entry;
   }
 
-  private snapshot(): EvictionCandidate[] {
+  private snapshot(): WebviewPoolEntrySnapshot[] {
     return Array.from(this.entries.values()).map((e) => ({
       sessionId: e.sessionId,
       lastUsedAt: e.lastUsedAt,
@@ -279,13 +273,35 @@ export class BrowserWebviewPool {
 
     const readUrl = () => String(callOn(el, 'getURL') ?? '');
     const readTitle = () => String(callOn(el, 'getTitle') ?? '');
+    /**
+     * 静默读 URL：dom-ready 之前 Electron 的 getURL() 会抛
+     * 「The WebView must be attached to the DOM and the dom-ready event emitted」。
+     * 上层判定「空白页」用的就是这个值，所以这里不能抛、也不能瞎猜，只如实返回 ''。
+     */
+    const readUrlQuiet = () => {
+      const fn = el['getURL'];
+      if (typeof fn !== 'function') return '';
+      try {
+        const u = (fn as () => unknown).call(el);
+        return typeof u === 'string' ? u : '';
+      } catch {
+        return '';
+      }
+    };
 
     let loading = false;
+    let domReady = false;
+    /** 最近一次真实地址（entry.lastUrl 的本地别名，便于 emit 内部兜底） */
     const emit = () => {
-      const rawUrl = readUrl();
-      entry.lastUrl = rawUrl || entry.lastUrl;
-      const showingViewer = isPdfViewerUrl(rawUrl);
-      const displayUrl = showingViewer && entry.pdfSource ? entry.pdfSource : rawUrl;
+      const rawUrl = readUrlQuiet();
+      // 还没 dom-ready 就读不到地址（日志里那串 getURL 调用失败就是它）。
+      // 此时**不许**推「空页面」：上层会把正在看的网页判成空白页，把起始页盖回来。
+      if (!domReady && !rawUrl) return;
+      // 极端情况（崩溃/中止）读不到地址：沿用上一次真实地址，不把画面打回空白
+      const effectiveUrl = rawUrl || entry.lastUrl;
+      entry.lastUrl = effectiveUrl || entry.lastUrl;
+      const showingViewer = isPdfViewerUrl(effectiveUrl);
+      const displayUrl = showingViewer && entry.pdfSource ? entry.pdfSource : effectiveUrl;
       const title = readTitle();
       entry.callbacks.onState({
         session_id: entry.sessionId,
@@ -334,6 +350,11 @@ export class BrowserWebviewPool {
       loading = false;
       emit();
     };
+    const onDomReady = () => {
+      domReady = true;
+      emit();
+      sniffPdf();
+    };
     const onNavigate = () => {
       emit();
       sniffPdf();
@@ -352,7 +373,7 @@ export class BrowserWebviewPool {
     };
 
     const listeners: Array<[string, EventListener]> = [
-      ['dom-ready', onNavigate as EventListener],
+      ['dom-ready', onDomReady as EventListener],
       ['did-start-loading', onStartLoading as EventListener],
       ['did-stop-loading', onStopLoading as EventListener],
       ['did-navigate', onNavigate as EventListener],
@@ -442,21 +463,54 @@ export class BrowserWebviewPool {
   /**
    * 取一个标签的 webview（没有就建）。第一次给 initialUrl；后续再取一律不动页面 ——
    * 「切回来还是原来那一页」就是靠这条，而不是靠 store 里存网址再重新加载。
+   *
+   * 2026-12-12：这里**不再销毁任何别的标签**。以前到 6 个就按 LRU 卸一个，
+   * 用户切回来等于重新加载（滚动位置、表单、播放进度全丢）。现在开到第 N 个也只是
+   * 再建一个 guest，已有的一个都不动；只有标签被关掉才走 release() 真销毁。
    */
   acquire(sessionId: string, callbacks: PoolCallbacks, initialUrl = ''): WebviewController | null {
     const doc = typeof document === 'undefined' ? null : document;
     if (!doc || !doc.body) return null;
     const entry = this.ensureEntry(sessionId, doc, callbacks);
+    const layer = this.ensureLayer(doc);
+    /**
+     * 自愈：常驻层被重建过（HMR / 渲染层重载 / 有人清了 body 子节点）时，老宿主是游离节点，
+     * 挂在它上面的 <webview> 等于脱了文档 —— getURL 一直抛、画面也回不来，
+     * 用户看到的就是「标签切回来变成一片空白/起始页」，而且永远不会自恢复。
+     * 这里把宿主挂回当前层，并把 guest 重建到**最近一次真实地址**（不是最初的地址）。
+     *
+     * 注意：这条重建只针对「宿主已经不在文档里」这一种异常，且用的是最近地址；
+     * 正常切换标签不会走到这里（宿主一直挂在常驻层上）。
+     */
+    if (entry.host.parentElement !== layer) {
+      layer.appendChild(entry.host);
+      console.info(
+        '[webviewPool] 常驻层重建，宿主已挂回，按最近地址重建 guest:',
+        sessionId,
+        entry.lastUrl || initialUrl || 'about:blank',
+      );
+      if (entry.webview) this.destroyWebview(entry);
+    }
     if (!entry.webview) {
-      const victim = pickEvictionVictim(this.snapshot(), MAX_LIVE_WEBVIEWS, sessionId);
-      if (victim) {
-        const target = this.entries.get(victim);
-        if (target) this.destroyWebview(target);
-      }
       this.createWebview(entry, entry.lastUrl || initialUrl || 'about:blank');
+      this.noticeMemoryIfCrowded();
     }
     entry.lastUsedAt = Date.now();
     return entry.controller;
+  }
+
+  /**
+   * 标签开很多时的诊断提示：只说事实，不做任何卸载。
+   * 整个池生命周期只提示一次，之后开更多标签也不再刷控制台。
+   */
+  private noticeMemoryIfCrowded(): void {
+    const live = this.liveCount();
+    if (live < WEBVIEW_MEMORY_WARN_AT || this.warnedMemory) return;
+    this.warnedMemory = true;
+    console.info(
+      `[webviewPool] 当前有 ${live} 个内置浏览器标签同时存活（不会自动重载，也不回收）；` +
+        '内存占用会随标签数上升，关掉不用的标签即可释放。',
+    );
   }
 
   /** 统一更新宿主可见性（严禁对 Electron <webview> 使用 display:none，避免切换标签后白屏） */
@@ -492,7 +546,7 @@ export class BrowserWebviewPool {
     if (entry.visible) this.applyHostVisibility(entry, true);
   }
 
-  /** 真销毁（标签关闭 / 超过保活上限 / 退出） */
+  /** 真销毁：只有标签被关掉（或退出、Reset）才会走到这里，没有「超限回收」这条路 */
   release(sessionId: string): void {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
@@ -512,12 +566,13 @@ export class BrowserWebviewPool {
   }
 
   /** 只给测试/调试看的快照 */
-  inspect(): EvictionCandidate[] {
+  inspect(): WebviewPoolEntrySnapshot[] {
     return this.snapshot();
   }
 
   reset(): void {
     for (const id of Array.from(this.entries.keys())) this.release(id);
+    this.warnedMemory = false;
     if (this.tabUnsub) {
       this.tabUnsub();
       this.tabUnsub = null;

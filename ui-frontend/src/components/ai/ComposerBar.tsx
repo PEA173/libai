@@ -25,6 +25,10 @@
  *   底行从左到右 = 附件 → 联网 →（弹性空隙）→ 模型 · 强度 → 发送，
  *   模型贴着发送放在**右侧**，与本体 InputBar.tsx:471-518 一致。
  *
+ * 语音按钮**不在底行**（用户 2026-12-11 截图口径）：它贴在输入框内部右下角，
+ * 识别文本边说边写进同一个输入框 —— 底行只放「发消息时会用到」的工具，
+ * 麦克风属于输入行为本身，所以回到框里。
+ *
  * 视觉纪律：颜色 / 间距 / 字号全走 var(--ds-*)；尺寸只读 AI_COMPOSER_METRICS 那一组
  * （附件 28 / 发送 32 / 图标 14·16 / 圆角胶囊），本文件不写第二份像素值。
  * 附件、联网、模型、发送是 AiPanelAnatomy 里的同一组零件，所以三处长得一模一样。
@@ -50,9 +54,12 @@ import {
   COMPOSER_HINT_QUEUE_ONLY,
   COMPOSER_HINT_QUEUED,
 } from '@/design-system/copy/plainCopy';
+import { VoiceInputButton } from './VoiceInputButton';
 
 /** 输入卡容器（三处同一个 testid，测试用它找整块） */
 export const AI_COMPOSER_TESTID = 'ai-composer';
+/** 输入框外壳（包住 textarea + 内嵌的语音按钮），语音按钮据此贴右下角 */
+export const AI_COMPOSER_INPUT_SHELL_TESTID = 'ai-composer-input-shell';
 /** 输入框本体 */
 export const AI_COMPOSER_INPUT_TESTID = 'ai-composer-input';
 /** 底部提示行 */
@@ -119,6 +126,21 @@ export function resolveComposerKey(
   return busy ? resolveBusyEnterAction(opts?.busyEnterAction) : 'send';
 }
 
+/**
+ * 把一段识别文本接到已有草稿后面。
+ *
+ * 前缀已经以空白或标点结尾时直接接上（「。今天继续」不再多一个空格）；
+ * 否则补一个空格 —— 否则两段话会粘成一串（`旧稿` + `今天写第二章` 变成
+ * `旧稿今天写第二章`，读起来像同一个词）。空草稿则原样返回。
+ */
+export function joinDictation(base: string, spoken: string): string {
+  if (!base) return spoken;
+  if (!spoken) return base;
+  if (/\s$/.test(base)) return base + spoken;
+  if (/[，。！？；：、,.!?;:）)】」』"'”’]$/.test(base)) return base + spoken;
+  return `${base} ${spoken}`;
+}
+
 export interface ComposerBarProps {
   /** 输入内容（受控） */
   value: string;
@@ -161,6 +183,14 @@ export interface ComposerBarProps {
   extras?: React.ReactNode;
   /** 显示字数（全局面板有，另外两处不需要） */
   showCount?: boolean;
+  /**
+   * 语音输入（本地流式识别）。不传或后端不具备能力时**不渲染按钮**，不占位不解释。
+   *
+   * 位置口径（用户 2026-12-11 截图）：按钮**嵌在输入框内部右下角**，不进底行工具条；
+   * 识别出的文字边说边写进同一个输入框（部分结果 + 最终结果都走同一个 onChange，
+   * 不绕过受控、不另存一份文本）。起录时记下当时的草稿当前缀，最终文本替换掉部分结果。
+   */
+  enableVoice?: boolean;
   /** 覆盖默认提示行；不传按当前状态自动给 */
   hint?: string;
   /** 提示行右侧附属内容（如上下文用量），与提示语合并为同一紧凑底行，避免底部多占一行空白 */
@@ -207,6 +237,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   afterAttach,
   extras,
   showCount = false,
+  enableVoice = false,
   hint,
   footerRight,
   minRows = 1,
@@ -241,6 +272,39 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const notifyIfLong = (text: string) => {
     if (text.length > LONG_INPUT_HINT_THRESHOLD) message.info(COMPOSER_HINT_LONG_TEXT);
   };
+
+  /**
+   * 语音输入：识别文本直接写回输入框（边说边出）。
+   *
+   *  - `voiceBaseRef` = 起录那一刻的草稿，识别结果接在它后面；
+   *  - 外部把草稿清掉/改写（发送后清空）时，旧前缀不能把文字「变回来」，
+   *    所以一旦发现当前值不再以前缀开头，就以前缀之后的当前值为准；
+   *  - 每次都走同一份受控 onChange，不维护第二份文本。
+   */
+  const voiceBaseRef = React.useRef('');
+  const valueRef = React.useRef(value);
+  valueRef.current = value;
+  /** 后端有语音能力才给输入框留出按钮的位置（不可用时不占位） */
+  const [voiceOn, setVoiceOn] = React.useState(false);
+
+  const applyDictation = React.useCallback(
+    (spokenRaw: string) => {
+      const spoken = spokenRaw.trim();
+      const current = valueRef.current;
+      let base = voiceBaseRef.current;
+      if (base && !current.startsWith(base)) {
+        voiceBaseRef.current = current;
+        base = current;
+      }
+      const next = joinDictation(base, spoken);
+      if (next !== current) onChange(next);
+    },
+    [onChange],
+  );
+
+  const takeVoiceBase = React.useCallback(() => {
+    voiceBaseRef.current = valueRef.current;
+  }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 面板私有按键优先（菜单导航）；IME 合成中一律不拦，交回输入法
@@ -300,29 +364,61 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
         minWidth: 0,
       }}
     >
-      <Input.TextArea
-        ref={attachTextArea}
-        data-testid={inputTestId}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleKeyDown}
-        onContextMenu={onInputContextMenu}
-        placeholder={placeholder}
-        disabled={disabled}
-        autoSize={{ minRows, maxRows }}
-        data-composer-input="1"
-        className="ds-composer-textarea"
-        style={{
-          fontSize: AI_COMPOSER_METRICS.inputFont,
-          background: 'var(--ds-surface)',
-          borderColor: 'var(--ds-border)',
-          color: 'var(--ds-text-primary)',
-          borderRadius: 10,
-          padding: '8px 12px',
-          lineHeight: 1.6,
-          boxShadow: 'var(--ds-shadow-xs)',
-        }}
-      />
+      {/* 输入框外壳：语音按钮贴在**框内右下角**（用户 2026-12-11 口径：
+          不要挪进底行工具条，识别出的字直接写进这个框）。 */}
+      <div
+        data-testid={AI_COMPOSER_INPUT_SHELL_TESTID}
+        data-composer-input-shell="1"
+        style={{ position: 'relative', display: 'block', minWidth: 0 }}
+      >
+        <Input.TextArea
+          ref={attachTextArea}
+          data-testid={inputTestId}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onContextMenu={onInputContextMenu}
+          placeholder={placeholder}
+          disabled={disabled}
+          autoSize={{ minRows, maxRows }}
+          data-composer-input="1"
+          className="ds-composer-textarea"
+          style={{
+            fontSize: AI_COMPOSER_METRICS.inputFont,
+            background: 'var(--ds-surface)',
+            borderColor: 'var(--ds-border)',
+            color: 'var(--ds-text-primary)',
+            borderRadius: 10,
+            padding: '8px 12px',
+            // 有语音按钮时右侧留出它的位置：最后一行文字不许被按钮压住
+            paddingRight: 12 + (enableVoice && voiceOn ? AI_COMPOSER_METRICS.controlSize + 8 : 0),
+            lineHeight: 1.6,
+            boxShadow: 'var(--ds-shadow-xs)',
+          }}
+        />
+        {enableVoice && (
+          <div
+            data-composer-voice-slot="1"
+            style={{
+              position: 'absolute',
+              right: 4,
+              bottom: 4,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <VoiceInputButton
+              disabled={disabled}
+              onAvailabilityChange={setVoiceOn}
+              onRecordingStart={takeVoiceBase}
+              onPartial={applyDictation}
+              onText={applyDictation}
+              onError={(msg) => message.warning(msg)}
+            />
+          </div>
+        )}
+      </div>
       <AiPanelComposerRow
         left={
           <>

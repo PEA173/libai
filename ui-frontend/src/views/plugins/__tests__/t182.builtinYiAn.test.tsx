@@ -118,8 +118,22 @@ describe('T-163 乙案：内置能力 = 「梨白内置能力 · 中文名」', 
     expect(screen.getByText('梨白内置能力')).toBeInTheDocument();
   });
 
-  it('e2. 内置能力行里不出现内部标识（builtin.xxx 只进 tooltip）', async () => {
-    renderPage();
+  it('e3. 无配置入口的内置能力不再占行（纯说明行删掉）', async () => {
+    renderPage((p) => {
+      p.data.builtins.push({
+        id: 'builtin.memory_plain', name: '记忆胶囊', icon: 'brain',
+        description: '跨会话情节记忆。', route: '', experimental: false,
+        configurable: false, hint: '在 AI 助手顶部「记忆胶囊」入口中直接使用',
+      });
+    });
+    await screen.findByTestId('builtin-name-builtin.web_search');
+    // route 为空 = 没有独立设置页 → 不占列表
+    expect(screen.queryByTestId('builtin-name-builtin.memory_plain')).toBeNull();
+    // 那句「在某入口直接用」也不再出现（否则行删了、话还悬着）
+    expect(document.body.textContent || '').not.toContain('「记忆胶囊」入口中直接使用');
+  });
+
+  it('e2. 内置能力行里不出现内部标识（builtin.xxx 只进 tooltip）', async () => {    renderPage();
     await screen.findByTestId('builtin-name-builtin.web_search');
     expect(document.body.textContent || '').not.toContain('builtin.web_search');
   });

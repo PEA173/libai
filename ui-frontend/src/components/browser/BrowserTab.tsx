@@ -8,8 +8,8 @@
  * X-Frame-Options 的站点，详见 services/web_browser_service.py 顶部说明。
  */
 
-import { useCallback, useEffect } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo } from 'react';
+import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
 import BrowserEngine from './BrowserEngine';
 import { subscribeShellOpenInNewTab } from './shellBridge';
@@ -21,6 +21,7 @@ export default function BrowserTab() {
   const [searchParams] = useSearchParams();
   const openTab = useEditorTabsStore((s) => s.openTab);
   const navigate = useNavigate();
+  const location = useLocation();
 
   // 标签页是「文档」而不是路由页：仅在未登记时补登记，避免覆盖调用方传入的标题与 returnTo
   useEffect(() => {
@@ -51,13 +52,17 @@ export default function BrowserTab() {
    * 桌面壳把 target=_blank / window.open 拦下来后只发一个 url 回来，
    * 落点是**本应用的新内置标签**（复用标签条、地址栏、前进后退、同一个登录分区），
    * 不弹系统窗口 —— 用户要的「和真正的浏览器一样」就是这条。
+   *
+   * 保活（AliveScope）会让多个浏览器标签同时挂载、同时订阅同一条 IPC；
+   * 只有「当前路由正是我」的那一个才承接，否则一次点击会开出好几条新标签。
    */
   useEffect(
     () =>
       subscribeShellOpenInNewTab((url) => {
+        if (location.pathname !== `/browser/${tabId}`) return;
         navigate(openBrowserTabInApp(url));
       }),
-    [navigate],
+    [navigate, location.pathname, tabId],
   );
 
   /**
@@ -81,15 +86,21 @@ export default function BrowserTab() {
   );
 
   if (!tabId) return null;
-  const resolvedInitialUrl =
-    peekPendingBrowserTabUrl(tabId) ||
-    searchParams.get('url') ||
-    getSavedBrowserTabUrl(tabId) ||
-    '';
+  /**
+   * 初始地址只在**换标签时**算一次（pending → ?url= → 已保存地址）。
+   * 已保存地址会随浏览不断更新；若每次渲染都重算，initialUrl 就一直在变，
+   * 下游会把 guest 藏起来再亮一次（页面闪一下），甚至在被 LRU 回收后
+   * 用「刚刚那一页」当新标签的初始页去重开。
+   */
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const initialUrl = useMemo(
+    () => peekPendingBrowserTabUrl(tabId) || searchParams.get('url') || getSavedBrowserTabUrl(tabId) || '',
+    [tabId],
+  );
   return (
     <BrowserEngine
       sessionId={tabId}
-      initialUrl={resolvedInitialUrl}
+      initialUrl={initialUrl}
       onTitleChange={handleTitleChange}
     />
   );

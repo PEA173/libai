@@ -27,6 +27,54 @@ class AnomaliesBroker:
         """
         anomalies: list[dict] = []
 
+        # 0. 批次 S / P2-7：空书不得得满分。
+        # 没有正文时 story_health / foreshadowing 都查不出东西，原逻辑会算出 score=100/status=OK，
+        # 把「一本书都没写」误报成「健康度为满分」。这里先查正文，为空就阻断评分并给明确提示。
+        try:
+            db = await get_standalone_db("app")
+            try:
+                async with db.execute(
+                    "SELECT COALESCE(SUM(word_count), 0) AS wc, COUNT(*) AS cnt "
+                    "FROM chapters WHERE novel_id = ?",
+                    (novel_id,),
+                ) as cursor:
+                    row = await cursor.fetchone()
+            finally:
+                await db.close()
+            # 真库返回 aiosqlite.Row（可 dict）；测试 mock 可能返回未配置的 AsyncMock，
+            # 那种情况视为「无法判断」，继续走原有诊断，不误判成空书。
+            try:
+                row_dict = dict(row) if row else {}
+                total_words = int(row_dict.get("wc") or 0)
+                chapter_count = int(row_dict.get("cnt") or 0)
+            except (TypeError, ValueError):
+                total_words, chapter_count = -1, 0
+        except Exception as e:
+            # 查询失败同样视为「无法判断」，不擅自阻断既有诊断链路。
+            logger.warning(f"[AnomaliesBroker] 正文为空检测跳过: {e}")
+            total_words, chapter_count = -1, 0
+
+        if total_words == 0:
+            no_content = {
+                "source": "content_preflight",
+                "severity": "error",
+                "title": "无内容可诊断",
+                "detail": (
+                    "这本书还没有正文（章节数 %d，累计 0 字），当前没有可供诊断的内容。"
+                    % chapter_count
+                ),
+                "suggestion": "请先完成至少一章正文，再运行故事健康诊断。",
+            }
+            return {
+                "status": "BLOCKED",
+                "score": 0,
+                "total_anomalies": 1,
+                "error_count": 1,
+                "warning_count": 0,
+                "anomalies": [no_content],
+                "diagnosable": False,
+            }
+
         # 1. Story Health（复用 V9）
         try:
             from app.services.proseforge.story.story_health import check_story_health
@@ -96,6 +144,7 @@ class AnomaliesBroker:
             "error_count": error_count,
             "warning_count": warn_count,
             "anomalies": anomalies,
+            "diagnosable": True,
         }
 
         # 5. V10 异常主动推送：当检测到 error 级别异常时，联动 ProactiveConversation 触发 WebSocket 通知

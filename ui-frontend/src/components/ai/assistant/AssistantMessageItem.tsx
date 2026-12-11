@@ -11,7 +11,9 @@ import {
   AI_MSG_EDIT_CANCEL,
   AI_MSG_EDIT_KEYS_HINT,
 } from '@/design-system/copy/plainCopy';
-import { FAILURE_HEADLINE_PREFIX, hasFailureHeadline } from '../failureCopy';
+import { hasFailureHeadline, preservePartialAssistantText } from '../failureCopy';
+import { AssistantFailureNotice } from '../AssistantFailureNotice';
+import { writeClipboardText } from '../messageClipboard';
 import { InlineActionConfirmCard } from '../InlineActionConfirmCard';
 import { MessageSteps } from '../MessageSteps';
 import { UnverifiedAnswerHint } from '../UnverifiedAnswerHint';
@@ -317,22 +319,29 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
           {(() => {
             const msgHasTimeline = Array.isArray(msg.timeline) && msg.timeline.length > 0;
             const msgStreaming = msg.status === 'streaming' || msg.status === 'tool-running';
+            // 旧失败消息的 content 是“这一轮失败了…”罐头文案，不能当模型正文重复渲染。
+            const displayBody = msg.status === 'error'
+              ? preservePartialAssistantText({ content: msg.content, timeline: msg.timeline })
+              : String(msg.content || msg.partialContent || '');
             const errorIndicator =
-              msg.status === 'error' && !hasFailureHeadline(msg.content) ? (
-                <div
-                  role="alert"
-                  className="ai-message-error-indicator"
-                  style={{
-                    marginBottom: 6,
-                    padding: '6px 9px',
-                    borderRadius: 6,
-                    border: '1px solid var(--ds-border)',
-                    color: 'var(--ds-error)',
-                    background: 'var(--ds-surface-hover)',
+              msg.status === 'error' ? (
+                <AssistantFailureNotice
+                  reason={msg.failureReason || (hasFailureHeadline(msg.content)
+                    ? msg.content.replace(/^这一轮失败了[：:]\s*/, '').split(/\n\n下一步[：:]/)[0]
+                    : msg.content) || '模型这一轮没有完成'}
+                  kind={msg.failureReasonKind || msg.errorKind}
+                  suggestion={msg.failureNextStep}
+                  detail={msg.failureDetail}
+                  raw={msg.failureRaw}
+                  attempts={msg.failureAttempts}
+                  isDark={isDark}
+                  onCopyDiagnostics={(text) => {
+                    void writeClipboardText(text).then((ok) => {
+                      if (ok) antdMessage.success('诊断信息已复制');
+                      else antdMessage.warning('复制失败，请展开详细错误后手动选择');
+                    });
                   }}
-                >
-                  <strong>{FAILURE_HEADLINE_PREFIX}</strong>
-                </div>
+                />
               ) : null;
             const actionCardNode = msg.actionCard ? (
               <InlineActionConfirmCard
@@ -350,7 +359,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
               return (
                 <MessageSteps
                   timeline={msg.timeline!}
-                  content={msg.content}
+                  content={displayBody}
                   isDark={isDark}
                   isStreaming={msgStreaming}
                   statusHint={
@@ -386,10 +395,10 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
                   isStreaming={msg.status === 'streaming' || msg.status === 'tool-running'}
                 />
                 <div className="ai-message-content">
+                  {displayBody.trim() ? renderMessageContent(displayBody) : null}
                   {errorIndicator}
-                  {msg.content && msg.content.trim() ? (
-                    renderMessageContent(msg.content)
-                  ) : !isStreaming &&
+                  {!displayBody.trim() && !isStreaming &&
+                    msg.status !== 'error' &&
                     msg.status !== 'tool-running' &&
                     !msg.thinking?.trim() &&
                     !(msg.toolCalls?.length) &&
@@ -398,9 +407,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
                       className="ai-md-root ai-empty-fallback-text"
                       style={{ color: 'var(--ds-text-secondary)', fontSize: 13, lineHeight: 1.6 }}
                     >
-                      {msg.status === 'error'
-                        ? '操作未能成功完成，您可以查看上方执行步骤或点击下方重试。'
-                        : '未产生文本回复，请点击下方重试。'}
+                      未产生文本回复，请点击下方重试。
                     </div>
                   ) : null}
                   {(isStreaming || msg.status === 'tool-running') && !msg.content && (
@@ -589,7 +596,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
         {!isStreaming &&
           msg.role === 'assistant' &&
           ((msg.usage?.totalTokens ?? 0) > 0 ||
-            ((msg.content?.length ?? 0) > 0 &&
+            (String(msg.content || msg.partialContent || '').length > 0 &&
               msg.content !== '（无回复内容）' &&
               msg.content !== '（已完成思考）')) && (
             <span
@@ -602,7 +609,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
             >
               {msg.usage && msg.usage.totalTokens > 0
                 ? `实耗 ${msg.usage.totalTokens} tokens`
-                : `约 ${Math.ceil((msg.content?.length || 0) / 3)} tokens（估算）`}
+                : `约 ${Math.ceil(String(msg.content || msg.partialContent || '').length / 3)} tokens（估算）`}
               {msg.durationMs !== undefined && formatMsgDuration(msg.durationMs)}
             </span>
           )}
@@ -711,7 +718,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
               >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
-              {msg.role === 'assistant' && onSendToCanvas && (msg.content || '').trim().length > 0 && (
+              {msg.role === 'assistant' && onSendToCanvas && String(msg.content || msg.partialContent || '').trim().length > 0 && (
                 <button
                   className="ai-msg-action-btn"
                   title="放入成果画布（分屏精修、版本对比、一键写入作品）"

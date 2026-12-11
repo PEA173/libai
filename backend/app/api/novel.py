@@ -476,7 +476,7 @@ async def create_novel_from_incubation(request: FromIncubationRequest):
     """
     db = await get_db()
     try:
-        # 幂等检查：若提供了 source_incubation_final_id 或 idempotency_key + source_incubation_id，
+        # 幂等检查：若提供了 source_incubation_final_id 或 source_incubation_id（批次 S 放宽），
         # 且数据库中已存在对应作品，直接返回已有作品，防止重试/连点创建重复小说
         existing_row = None
         if (request.source_incubation_final_id or "").strip():
@@ -485,7 +485,10 @@ async def create_novel_from_incubation(request: FromIncubationRequest):
                 (request.source_incubation_final_id.strip(),),
             ) as cur:
                 existing_row = await cur.fetchone()
-        elif (request.idempotency_key or "").strip() and (request.source_incubation_id or "").strip():
+        elif (request.source_incubation_id or "").strip():
+            # 批次 S / P0-3：一个孵化项目只对应一本正式作品。
+            # 旧版前端不传 idempotency_key，仅凭 source_incubation_id 也要复用已有作品，
+            # 否则连点/重试/跨入口（工作区与蓝图 Dock）会各自落一本空壳。
             async with db.execute(
                 "SELECT id, title, description, genre, tags, status, word_count, created_at, updated_at FROM novels WHERE source_incubation_id = ? LIMIT 1",
                 (request.source_incubation_id.strip(),),
@@ -508,6 +511,39 @@ async def create_novel_from_incubation(request: FromIncubationRequest):
                     "idempotent_reused": True,
                 },
             }
+
+        # 批次 S / P0-3：空白孵化项目不得落成正式作品。
+        # 现场：两个 project 的 blueprint.title/intro 全空、stages 空、status=completed_linked，
+        # 转成书后是两本 0 字、无简介、各 1 空章的《新建孵化项目》空壳。
+        # 只在「默认名 + 没有任何孵化成果 + 没有任何创作资料」时拦截；
+        # 用户填了其中任一项（哪怕只写了简介）就正常创建，不阻断先建后写的习惯。
+        def _has_text(value: object) -> bool:
+            return isinstance(value, str) and bool(value.strip())
+
+        stage_buckets = (
+            request.world_fields, request.gold_finger_fields,
+            request.characters_fields, request.outline_fields,
+        )
+        any_stage_content = any(
+            _has_text(v)
+            for bucket in stage_buckets
+            for v in (bucket or {}).values()
+        )
+        any_positioning = any(
+            _has_text(v)
+            for v in (
+                request.description, request.one_liner, request.selling_point,
+                request.story_core, request.target_reader, request.diagnosis_summary,
+            )
+        )
+        any_source = any(_has_text(v) for v in (request.source_texts or []))
+        is_default_title = (request.title or "").strip() in ("", "新建孵化项目", "未命名作品")
+        if is_default_title and not any_stage_content and not any_positioning and not any_source:
+            from fastapi import HTTPException
+            raise HTTPException(
+                status_code=422,
+                detail="孵化项目还没有可落地的内容：请先完成书名、简介或任一阶段（世界观/金手指/人设/大纲），再转为正式作品。",
+            )
 
         await db.execute("BEGIN")
         now = datetime.now().isoformat()
@@ -863,6 +899,9 @@ async def create_novel_from_incubation(request: FromIncubationRequest):
                 "incubation_summary": summary,
             },
         }
+    except HTTPException:
+        # 批次 S / P0-3：空白项目的 422 是明确业务拒绝，不能被外层兜底吞成 500。
+        raise
     except Exception as e:
         try:
             await db.execute("ROLLBACK")

@@ -66,6 +66,11 @@ describe('will-attach-webview 的安全收窄', () => {
     expect(webPreferences.partition).toBe(WEBVIEW_PARTITION);
     // PDF 需要插件位：Chromium 的 PDF 阅读器是插件（本机实测仍无内嵌阅读器，见 docs）
     expect(webPreferences.plugins).toBe(true);
+    // 标签全量保活之后，隐藏标签一律降频（页面不卸载，只是计时器/rAF 变慢）
+    expect(webPreferences.backgroundThrottling).toBe(true);
+    expect(
+      sanitizeWebviewPreferences({ backgroundThrottling: false }, {}).webPreferences.backgroundThrottling,
+    ).toBe(true);
   });
 
   it('分区固定成 persist 那个（登录态要能跨标签保留）', () => {
@@ -148,14 +153,17 @@ describe('装配检查（main.mjs / preload.mjs / package.json）', () => {
     expect(preload).not.toMatch(/exposeInMainWorld\(\s*['"]ipc/);
   });
 
-  it('desktop/package.json 只有 electron / electron-builder 两个 devDependency，且有 dev / build 脚本', () => {
+  it('desktop/package.json 依赖保持最小集（打包必需 + 自动更新），且有 dev / build 脚本', () => {
     const pkg = JSON.parse(read('package.json')) as {
       scripts: Record<string, string>;
       devDependencies: Record<string, string>;
       dependencies?: Record<string, string>;
     };
-    expect(Object.keys(pkg.devDependencies).sort()).toEqual(['electron', 'electron-builder']);
-    expect(pkg.dependencies).toBeUndefined();
+    // 允许清单，不是「随便加」：Electron 运行时要的东西越少越好。
+    //   @electron/fuses —— 打包后关掉 RunAsNode / 打开 ASAR 完整性（scripts/afterPackFuses.mjs）
+    //   electron-updater —— 应用内检查更新
+    expect(Object.keys(pkg.devDependencies).sort()).toEqual(['@electron/fuses', 'electron', 'electron-builder']);
+    expect(Object.keys(pkg.dependencies ?? {}).sort()).toEqual(['electron-updater']);
     expect(pkg.scripts.dev).toBeTruthy();
     expect(pkg.scripts.build).toBeTruthy();
   });

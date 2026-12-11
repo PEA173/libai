@@ -59,6 +59,21 @@ _CATALOG_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _CATALOG_TTL = 600.0
 
 
+def _platform_auth_headers(platform: str) -> Dict[str, str]:
+    """本机保存了该平台登录态时才附带 Cookie；没有就返回空，绝不伪造身份。
+
+    登录只决定平台是否把已购章节下发给这个请求；是否已购买仍由平台判定。
+    """
+    try:
+        from app.services import platform_auth
+
+        cookie = platform_auth.get_cookie(platform)
+        return {"Cookie": cookie} if cookie else {}
+    except Exception as exc:
+        logger.debug("[MultiPlatformReader] 读取平台登录态跳过 ({}): {}", platform, exc)
+        return {}
+
+
 def parse_platform_book_id(book_id: str) -> Tuple[str, str]:
     """解析平台前缀，返回 (platform, raw_id)。"""
     s = str(book_id or "").strip()
@@ -94,6 +109,19 @@ def get_platform_book_url(book_id: str, title: str = "") -> str:
         meta = _lookup_ranking_book_meta(book_id)
         if meta and meta.get("url"):
             return str(meta["url"])
+        # 与前端 buildYanyanSourceUrl 同口径：section / column / manuscript 精确直达。
+        sec = re.match(r"^(\d+)_(\d+)$", raw_id)
+        col = re.match(r"^col_(\d+)$", raw_id, re.IGNORECASE)
+        ms = re.match(r"^ms_(\d+)$", raw_id, re.IGNORECASE)
+        if sec:
+            return f"https://www.zhihu.com/market/paid_column/{sec.group(1)}/section/{sec.group(2)}"
+        if col:
+            return f"https://www.zhihu.com/market/paid_column/{col.group(1)}"
+        if ms:
+            return (
+                "https://www.zhihu.com/market/manuscript"
+                f"?business_id={ms.group(1)}&is_mid_long=true&sku_type=paid_column"
+            )
         return f"https://www.zhihu.com/search?type=content&q={title}" if title else "https://story.zhihu.com/"
     return f"https://fanqienovel.com/page/{raw_id}"
 
@@ -146,13 +174,193 @@ def _text_to_paragraphs(text: str) -> List[Dict[str, Any]]:
     return paras
 
 
+# ─── 盐言移动端目录（api.zhihu.com） ───────────────────────────────────────────
+
+_YANYAN_SECTION_API = "https://api.zhihu.com/pluton/products/{column_id}/paid_column/section"
+_YANYAN_PAGE_SIZE = 50
+_YANYAN_MAX_PAGES = 100
+
+
+def _plain_excerpt(value: Any) -> str:
+    """把接口摘要清理成纯文本；摘要本身不是正文，不做任何扩写。"""
+    raw = html_lib.unescape(re.sub(r"<[^>]+>", "", str(value or "")))
+    return re.sub(r"[ \t\r\f\v]+", " ", raw).strip()
+
+
+def _yanyan_column_id(raw_id: str) -> str:
+    """从 col_<id> / <col>_<section> / 兼容纯数字 ID 中取专栏 ID。"""
+    col = re.match(r"^col_(\d+)$", raw_id, re.IGNORECASE)
+    if col:
+        return col.group(1)
+    sec = re.match(r"^(\d+)_(\d+)$", raw_id)
+    if sec:
+        return sec.group(1)
+    return raw_id if raw_id.isdigit() else ""
+
+
+def _yanyan_section_url(column_id: str, section_id: str) -> str:
+    return (
+        f"https://www.zhihu.com/market/paid_column/"
+        f"{column_id}/section/{section_id}"
+    )
+
+
+def _parse_yanyan_catalog_items(
+    book_id: str,
+    column_id: str,
+    rows: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """把移动端节目录归一化为统一章节结构，保留摘要与权限事实。"""
+    chapters: List[Dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        section_id = str(item.get("id") or "").strip()
+        if not section_id:
+            continue
+        resource = item.get("resource") if isinstance(item.get("resource"), dict) else {}
+        resource_data = resource.get("data") if isinstance(resource.get("data"), dict) else {}
+        abstract = _plain_excerpt(
+            resource_data.get("content_abstract")
+            or resource_data.get("excerpt")
+            or resource_data.get("summary")
+        )
+        right = item.get("right") if isinstance(item.get("right"), dict) else {}
+        owned = bool(right.get("ownership") or right.get("purchased"))
+        locked = bool(item.get("is_locked")) and not owned
+        if not owned and str(item.get("ownership_type") or "") == "pay":
+            locked = True
+        title = _plain_excerpt(item.get("title")) or f"第 {len(chapters) + 1} 节"
+        source_url = str(resource.get("url") or "").split("?", 1)[0].strip()
+        if not source_url.startswith("https://www.zhihu.com/"):
+            source_url = _yanyan_section_url(column_id, section_id)
+        chapter_meta = item.get("chapter") if isinstance(item.get("chapter"), dict) else {}
+        chapters.append({
+            "id": section_id,
+            "novel_id": book_id,
+            "item_id": section_id,
+            "chapter_id": str(chapter_meta.get("id") or ""),
+            "chapter_number": len(chapters) + 1,
+            "title": title,
+            "word_count": 0,
+            "is_vip": locked,
+            "is_locked": locked,
+            "is_owned": owned,
+            "abstract": abstract,
+            "source_url": source_url,
+            "catalog_source": "zhihu_mobile_api",
+        })
+    return chapters
+
+
+async def _fetch_yanyan_catalog(raw_id: str, book_id: str) -> Optional[List[Dict[str, Any]]]:
+    """拉取真实节目录。
+
+    返回 None 表示该 ID 不是 paid_column 或移动端目录不可用，由调用方降级到
+    本地榜单简介；返回 [] 表示官方明确没有节目录。这里不获取、也不伪造付费正文。
+    """
+    column_id = _yanyan_column_id(raw_id)
+    if not column_id:
+        return None
+
+    headers = {
+        **_MOBILE_HEADERS,
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.zhihu.com/",
+        "X-Requested-With": "Fetch",
+    }
+    # 用户在本机登录知乎后，目录接口才能返回真实的购买状态（right.ownership）。
+    # 只在本地有登录态时附带；没有就按未登录请求，不伪造身份。
+    try:
+        from app.services import platform_auth as _platform_auth
+
+        _cookie = _platform_auth.get_cookie("zhihu_yanyan")
+        if _cookie:
+            headers["Cookie"] = _cookie
+    except Exception as exc:
+        logger.debug("[MultiPlatformReader] 读取知乎登录态跳过: {}", exc)
+    rows: List[Dict[str, Any]] = []
+    offset = 0
+    totals = 0
+    async with httpx.AsyncClient(
+        trust_env=True, http2=False, timeout=20.0, follow_redirects=True, headers=headers
+    ) as client:
+        for page_index in range(_YANYAN_MAX_PAGES):
+            try:
+                resp = await client.get(
+                    _YANYAN_SECTION_API.format(column_id=column_id),
+                    params={
+                        "offset": offset,
+                        "limit": _YANYAN_PAGE_SIZE,
+                        "order_by": "global_idx",
+                    },
+                )
+            except httpx.HTTPError as exc:
+                logger.info("[MultiPlatformReader] 盐言目录请求失败 ({}): {}", book_id, exc)
+                return None
+            if resp.status_code != 200:
+                logger.info(
+                    "[MultiPlatformReader] 盐言目录返回 {} ({}, offset={})",
+                    resp.status_code, book_id, offset,
+                )
+                return None
+            try:
+                payload = resp.json()
+            except Exception:
+                logger.info("[MultiPlatformReader] 盐言目录不是 JSON ({})", book_id)
+                return None
+            page_rows = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(page_rows, list):
+                return None
+            rows.extend(row for row in page_rows if isinstance(row, dict))
+            paging = payload.get("paging") if isinstance(payload.get("paging"), dict) else {}
+            try:
+                totals = int(paging.get("totals") or totals or 0)
+            except (TypeError, ValueError):
+                totals = totals
+            if not page_rows or bool(paging.get("is_end")):
+                break
+            if totals > 0 and len(rows) >= totals:
+                break
+            offset += len(page_rows)
+            if len(page_rows) < _YANYAN_PAGE_SIZE and not paging.get("next"):
+                break
+            await asyncio.sleep(0.08)
+        else:
+            logger.warning("[MultiPlatformReader] 盐言目录达到分页上限 ({})", book_id)
+            return None
+
+    return _parse_yanyan_catalog_items(book_id, column_id, rows)
+
+
+def _yanyan_cached_intro_catalog(book_id: str) -> List[Dict[str, Any]]:
+    """移动端目录不可用时的明确降级：只有一条本地榜单简介，不是真实章节。"""
+    meta = _lookup_ranking_book_meta(book_id) or {}
+    title = str(meta.get("name") or meta.get("title") or "盐言故事").strip()
+    return [{
+        "id": "ranking_intro",
+        "novel_id": book_id,
+        "item_id": "ranking_intro",
+        "chapter_number": 1,
+        "title": f"作品简介 · {title}",
+        "word_count": 0,
+        "is_vip": False,
+        "is_locked": True,
+        "is_owned": False,
+        "abstract": str(meta.get("description") or "").strip(),
+        "source_url": get_platform_book_url(book_id, title),
+        "catalog_source": "ranking_cache",
+    }]
+
+
 # ─── 各平台目录抓取 ─────────────────────────────────────────────────────────────
 
 
 async def _fetch_qidian_catalog(raw_id: str) -> List[Dict[str, Any]]:
     url = f"https://m.qidian.com/book/{raw_id}/catalog/"
+    headers = {**_MOBILE_HEADERS, **_platform_auth_headers("qidian")}
     async with httpx.AsyncClient(
-        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=_MOBILE_HEADERS
+        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
         resp = await client.get(url)
     if resp.status_code != 200:
@@ -205,8 +413,9 @@ async def _fetch_qidian_catalog(raw_id: str) -> List[Dict[str, Any]]:
 
 async def _fetch_faloo_catalog(raw_id: str) -> List[Dict[str, Any]]:
     url = f"https://b.faloo.com/{raw_id}.html"
+    headers = {**_DESKTOP_HEADERS, **_platform_auth_headers("faloo")}
     async with httpx.AsyncClient(
-        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=_DESKTOP_HEADERS
+        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
         resp = await client.get(url)
     if resp.status_code != 200:
@@ -243,8 +452,9 @@ async def _fetch_faloo_catalog(raw_id: str) -> List[Dict[str, Any]]:
 
 async def _fetch_jjwxc_catalog(raw_id: str) -> List[Dict[str, Any]]:
     url = f"https://app-cdn.jjwxc.net/androidapi/chapterList?novelId={raw_id}&more=0&whole=1"
+    headers = {**_MOBILE_HEADERS, **_platform_auth_headers("jjwxc")}
     async with httpx.AsyncClient(
-        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=_MOBILE_HEADERS
+        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
         resp = await client.get(url)
     if resp.status_code != 200:
@@ -300,7 +510,11 @@ async def _fetch_jjwxc_catalog(raw_id: str) -> List[Dict[str, Any]]:
 async def _fetch_qimao_catalog(raw_id: str) -> List[Dict[str, Any]]:
     """拉取七猫中文网官方目录 API（JSON，免登录）。"""
     url = f"https://www.qimao.com/api/book/chapter-list?book_id={raw_id}"
-    headers = {**_DESKTOP_HEADERS, "Referer": f"https://www.qimao.com/shuku/{raw_id}/"}
+    headers = {
+        **_DESKTOP_HEADERS,
+        "Referer": f"https://www.qimao.com/shuku/{raw_id}/",
+        **_platform_auth_headers("qimao"),
+    }
     async with httpx.AsyncClient(
         trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
@@ -358,18 +572,9 @@ async def get_platform_catalog(book_id: str, force_refresh: bool = False) -> Lis
         elif platform == "jjwxc":
             chapters = await _fetch_jjwxc_catalog(raw_id)
         elif platform == "yanyan":
-            meta = _lookup_ranking_book_meta(book_id) or {}
-            title = str(meta.get("name") or meta.get("title") or "盐言故事").strip()
-            wc = int(meta.get("words") or meta.get("word_count") or 0)
-            chapters = [{
-                "id": "1",
-                "novel_id": book_id,
-                "item_id": "1",
-                "chapter_number": 1,
-                "title": f"作品导读 · {title}",
-                "word_count": wc,
-                "is_vip": False,
-            }]
+            chapters = await _fetch_yanyan_catalog(raw_id, book_id)
+            if chapters is None:
+                chapters = _yanyan_cached_intro_catalog(book_id)
     except Exception as exc:
         logger.warning("[MultiPlatformReader] 拉取目录异常 (%s): %s", book_id, exc)
         chapters = []
@@ -387,8 +592,9 @@ async def _fetch_qidian_chapter(raw_id: str, ch_meta: Dict[str, Any]) -> Tuple[s
     if not ch_id:
         return "", ""
     url = f"https://m.qidian.com/chapter/{raw_id}/{ch_id}/"
+    headers = {**_MOBILE_HEADERS, **_platform_auth_headers("qidian")}
     async with httpx.AsyncClient(
-        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=_MOBILE_HEADERS
+        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
         resp = await client.get(url)
     if resp.status_code != 200:
@@ -426,8 +632,9 @@ _FALOO_AD_RE = re.compile(
 async def _fetch_faloo_chapter(raw_id: str, ch_meta: Dict[str, Any]) -> Tuple[str, str]:
     idx_str = str(ch_meta.get("item_id") or ch_meta.get("chapter_number") or "1")
     url = f"https://b.faloo.com/{raw_id}_{idx_str}.html"
+    headers = {**_DESKTOP_HEADERS, **_platform_auth_headers("faloo")}
     async with httpx.AsyncClient(
-        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=_DESKTOP_HEADERS
+        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
         resp = await client.get(url)
     if resp.status_code != 200:
@@ -460,8 +667,9 @@ async def _fetch_faloo_chapter(raw_id: str, ch_meta: Dict[str, Any]) -> Tuple[st
 async def _fetch_jjwxc_chapter(raw_id: str, ch_meta: Dict[str, Any]) -> Tuple[str, str, str]:
     ch_id = str(ch_meta.get("item_id") or ch_meta.get("id") or ch_meta.get("chapter_number") or "1")
     url = f"https://app-cdn.jjwxc.net/androidapi/chapterContent?novelId={raw_id}&chapterId={ch_id}"
+    headers = {**_MOBILE_HEADERS, **_platform_auth_headers("jjwxc")}
     async with httpx.AsyncClient(
-        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=_MOBILE_HEADERS
+        trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
         resp = await client.get(url)
     if resp.status_code != 200:
@@ -496,7 +704,11 @@ async def _fetch_qimao_chapter(raw_id: str, ch_meta: Dict[str, Any]) -> Tuple[st
     if not ch_id:
         return "", ""
     url = f"https://www.qimao.com/shuku/{raw_id}-{ch_id}/"
-    headers = {**_DESKTOP_HEADERS, "Referer": f"https://www.qimao.com/shuku/{raw_id}/"}
+    headers = {
+        **_DESKTOP_HEADERS,
+        "Referer": f"https://www.qimao.com/shuku/{raw_id}/",
+        **_platform_auth_headers("qimao"),
+    }
     async with httpx.AsyncClient(
         trust_env=True, http2=False, timeout=22.0, follow_redirects=True, headers=headers
     ) as client:
@@ -519,29 +731,155 @@ async def _fetch_qimao_chapter(raw_id: str, ch_meta: Dict[str, Any]) -> Tuple[st
     return text, ""
 
 
+async def _fetch_yanyan_section_content(section_id: str, column_id: str = "") -> str:
+    """已登录且已购买时，向官方节目录接口要 content 字段。
+
+    返回空串表示上游没有下发正文（没买/没登录/接口不提供），调用方必须
+    继续展示摘要并说明“不是正文”，不得补写。
+    """
+    if not section_id or not column_id:
+        return ""
+    try:
+        from app.services import platform_auth as _platform_auth
+
+        cookie = _platform_auth.get_cookie("zhihu_yanyan")
+    except Exception as exc:
+        logger.debug("[MultiPlatformReader] 盐言正文探测读取登录态失败: {}", exc)
+        cookie = ""
+    if not cookie:
+        return ""
+    headers = {
+        **_MOBILE_HEADERS,
+        "Accept": "application/json, text/plain, */*",
+        "Referer": f"https://www.zhihu.com/market/paid_column/{column_id}/section/{section_id}",
+        "X-Requested-With": "Fetch",
+        "Cookie": cookie,
+    }
+    try:
+        async with httpx.AsyncClient(
+            trust_env=True, http2=False, timeout=20.0, follow_redirects=True, headers=headers
+        ) as client:
+            resp = await client.get(
+                f"{_YANYAN_SECTION_API.format(column_id=column_id)}/{section_id}",
+                params={"include": "content,detail"},
+            )
+        if resp.status_code != 200:
+            return ""
+        payload = resp.json()
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+        if not row:
+            return ""
+        resource = row.get("resource") if isinstance(row.get("resource"), dict) else {}
+        data = resource.get("data") if isinstance(resource.get("data"), dict) else {}
+        raw = data.get("content") or data.get("content_html") or ""
+        if not raw:
+            return ""
+        text = html_lib.unescape(re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", str(raw)))
+        text = re.sub(r"(?i)</\s*p\s*>", "\n", text)
+        text = re.sub(r"<[^>]+>", "", text)
+        return "\n".join(ln.strip() for ln in text.split("\n") if ln.strip()).strip()
+    except Exception as exc:
+        logger.info("[MultiPlatformReader] 盐言正文探测跳过 ({}): {}", section_id, type(exc).__name__)
+        return ""
+
+
 async def get_platform_chapter_content(book_id: str, chapter_number: int) -> Optional[Dict[str, Any]]:
     """在线直拉非番茄平台单章正文，返回与 downloader.py 同构的章节字典。"""
     platform, raw_id = parse_platform_book_id(book_id)
     if platform == "yanyan":
-        meta = _lookup_ranking_book_meta(book_id) or {}
-        title = str(meta.get("name") or meta.get("title") or "盐言故事").strip()
-        desc = str(meta.get("description") or "").strip()
-        notice = (
-            f"《{title}》为知乎盐言故事会员专享内容，受原平台版权与登录鉴权保护，暂不支持直接拉取全文。\n\n"
-            + (f"作品简介：{desc}\n\n" if desc else "")
-            + "请点击上方「前往原平台阅读」按钮在内置浏览器中登录您的账号阅读正版全文。"
-        )
+        catalog = await get_platform_catalog(book_id)
+        if not catalog or chapter_number < 1 or chapter_number > len(catalog):
+            return None
+        ch_meta = catalog[chapter_number - 1]
+        ch_title = str(ch_meta.get("title") or f"第{chapter_number}节")
+        abstract = str(ch_meta.get("abstract") or "").strip()
+        from_ranking = ch_meta.get("catalog_source") == "ranking_cache"
+        owned = bool(ch_meta.get("is_owned"))
+        locked = bool(ch_meta.get("is_locked") or ch_meta.get("is_vip"))
+
+        # 已购 + 本机有知乎登录态：只尝试官方接口是否下发 content 字段；
+        # 上游不给就如实回到摘要，绝不补写或破解。
+        if owned and not from_ranking:
+            official = await _fetch_yanyan_section_content(
+                str(ch_meta.get("item_id") or ""),
+                column_id=_yanyan_column_id(raw_id),
+            )
+            if official:
+                return {
+                    "id": str(ch_meta.get("item_id") or chapter_number),
+                    "novel_id": book_id,
+                    "item_id": str(ch_meta.get("item_id") or chapter_number),
+                    "chapter_number": chapter_number,
+                    "title": ch_title,
+                    "content": official,
+                    "paragraphs": _text_to_paragraphs(official),
+                    "word_count": len(official),
+                    "author_say": "",
+                    "source": "yanyan_official",
+                    "preview_kind": "section_content",
+                    "access_state": "owned",
+                    "is_full_content": True,
+                    "expected_word_count": None,
+                    "content_chars": len(re.sub(r"\s+", "", official)),
+                    "completeness_ratio": None,
+                    "is_truncated": False,
+                    "integrity_notice": "",
+                    "source_url": str(ch_meta.get("source_url") or get_platform_book_url(book_id, ch_title)),
+                }
+
+        if from_ranking and not abstract:
+            notice = (
+                "盐言移动端节目录暂未收录该作品，本地榜单也没有可展示的简介。"
+                "当前没有获取到任何正文；请前往原平台查看。"
+            )
+            preview_kind = "ranking_description_empty"
+        elif from_ranking:
+            notice = (
+                "盐言移动端节目录暂时不可用，这里展示的是本地榜单缓存中的作品简介，"
+                "不是官方章节正文，也不能据此判断完整章节数量。"
+            )
+            preview_kind = "ranking_description"
+        elif owned:
+            notice = (
+                "已确认该节在当前知乎账号下可阅读，但当前版本尚未接入盐言正文下发通道；"
+                "以下仅为官方摘要，不是完整正文。请前往知乎盐言官方页面阅读。"
+            )
+            preview_kind = "owned_without_content_adapter"
+        elif locked:
+            notice = (
+                "该节为盐言会员/付费内容，当前请求未携带已购买的登录态，"
+                "只能展示官方摘要；摘要不是正文，未做补写或破解。"
+                "请前往原平台登录或购买后阅读正版全文。"
+            )
+            preview_kind = "section_abstract"
+        else:
+            notice = (
+                "已获取该节真实目录，但知乎移动端目录接口未下发正文；"
+                "以下仅为官方摘要，不是完整章节。请前往原平台阅读。"
+            )
+            preview_kind = "content_not_delivered"
+
         return {
-            "id": "1",
+            "id": str(ch_meta.get("item_id") or chapter_number),
             "novel_id": book_id,
-            "item_id": "1",
-            "chapter_number": 1,
-            "title": title,
-            "content": notice,
-            "paragraphs": _text_to_paragraphs(notice),
-            "word_count": len(notice),
+            "item_id": str(ch_meta.get("item_id") or chapter_number),
+            "chapter_number": chapter_number,
+            "title": ch_title,
+            "content": abstract,
+            "paragraphs": _text_to_paragraphs(abstract),
+            "word_count": len(abstract),
             "author_say": "",
             "source": "yanyan_protected",
+            "preview_kind": preview_kind,
+            "access_state": "owned" if owned else ("locked" if locked else "unavailable"),
+            "is_full_content": False,
+            "expected_word_count": None,
+            "content_chars": len(re.sub(r"\s+", "", abstract)),
+            "completeness_ratio": None,
+            "is_truncated": True,
+            "integrity_notice": notice,
+            "source_url": str(ch_meta.get("source_url") or get_platform_book_url(book_id, ch_title)),
         }
 
     catalog = await get_platform_catalog(book_id)
@@ -569,7 +907,17 @@ async def get_platform_chapter_content(book_id: str, chapter_number: int) -> Opt
 
     if not content and lock_reason == "vip_locked":
         p_label = PLATFORM_LABELS.get(platform, platform)
-        notice = f"本章为 {p_label} 付费/VIP 章节，无法免登直读。可点击「下载全本」尝试从开放书源获取，或前往原平台订阅阅读。"
+        if _platform_auth_headers(platform):
+            notice = (
+                f"已带上本机 {p_label} 登录态请求本章，但平台仍未下发正文："
+                "可能该账号未购买/未订阅本章，或该平台只允许在官方客户端内阅读。"
+                "请到原平台确认购买状态后重试。"
+            )
+        else:
+            notice = (
+                f"本章为 {p_label} 付费/VIP 章节，当前未连接该平台账号，无法直读。"
+                "请先登录已购买/已订阅的账号，或前往原平台阅读。"
+            )
         return {
             "id": item_id,
             "novel_id": book_id,
@@ -607,14 +955,26 @@ async def get_platform_book_detail(book_id: str) -> Dict[str, Any]:
     meta = _lookup_ranking_book_meta(book_id) or {}
     catalog = await get_platform_catalog(book_id)
 
-    title = str(meta.get("name") or meta.get("title") or "").strip() or f"{p_label}作品 ({raw_id})"
+    title = str(meta.get("name") or meta.get("title") or "").strip()
+    if not title and platform == "yanyan" and len(catalog) == 1:
+        # 单节短篇的节标题通常就是书名；多节合集不能拿第一节冒充整本书名。
+        title = str(catalog[0].get("title") or "").strip()
+    title = title or f"{p_label}作品 ({raw_id})"
     author = str(meta.get("author") or "").strip() or "未知作者"
     cover = str(meta.get("cover_url") or "").strip()
     desc = str(meta.get("description") or "").strip()
+    if not desc and platform == "yanyan" and catalog:
+        desc = str(catalog[0].get("abstract") or "").strip()
     category = str(meta.get("category") or "").strip()
     status_str = str(meta.get("status") or "连载中").strip()
-    read_count = int(meta.get("read_count") or 0)
-    word_count = int(meta.get("word_count") or 0)
+    try:
+        read_count = int(meta.get("read_count") or 0)
+    except (TypeError, ValueError):
+        read_count = 0
+    try:
+        word_count = int(meta.get("word_count") or meta.get("words") or 0)
+    except (TypeError, ValueError):
+        word_count = 0
 
     tags: List[str] = [p_label]
     if category and category not in tags:

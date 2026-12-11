@@ -5,7 +5,7 @@ import { Card, Button, Space, Tag, Spin, Typography, App, Alert, Empty, Divider,
 import {
   ReloadOutlined, ClearOutlined, CheckCircleOutlined, WarningOutlined,
   CloseCircleOutlined, ToolOutlined, ThunderboltOutlined, MedicineBoxOutlined,
-  FolderOpenOutlined, RadarChartOutlined, QuestionCircleOutlined,
+  FolderOpenOutlined, RadarChartOutlined, QuestionCircleOutlined, CloudUploadOutlined,
 } from '@ant-design/icons';
 import client from '@/api/client';
 import { healthApi, type HealthIssue, type HealthCheckRecord, type DiagnoseResult } from '@/api/health';
@@ -185,6 +185,9 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const [diagFailed, setDiagFailed] = useState(false);
   const [result, setResult] = useState<DiagnoseResult | null>(null);
   const [repairingId, setRepairingId] = useState<string | null>(null);
+  const [logInfo, setLogInfo] = useState<{ dir: string; files: Record<string, { path: string; exists: boolean }> } | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
+  const [backupResult, setBackupResult] = useState<{ size_mb: number; verified: boolean } | null>(null);
 
   usePageCapability('/settings/health', 'HealthDiagnostic', 'settings', [
     { id: 'health.diagnose', description: '运行系统健康诊断', type: 'query', permission: 'auto' },
@@ -236,6 +239,38 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
   }, [msg]);
 
   useEffect(() => { void fetchAll('fast'); }, [fetchAll]);
+
+  // 批次 S / P0-1：诊断页打开即读真实日志落点，不编路径。
+  useEffect(() => {
+    let cancelled = false;
+    void client.get('/logs/info').then((res: any) => {
+      if (!cancelled && res?.success && res?.data?.dir) {
+        setLogInfo({ dir: res.data.dir, files: res.data.files ?? {} });
+      }
+    }).catch(() => { /* 诊断页不因日志信息不可用而报错 */ });
+    return () => { cancelled = true; };
+  }, []);
+
+  /** 批次 S / P1-5：一键备份业务库（路径由后端唯一真源定位，结果如实回报） */
+  const triggerBackup = async () => {
+    setBackingUp(true);
+    setBackupResult(null);
+    try {
+      const res: any = await client.post('/health/backup/trigger', { light: true });
+      if (res?.success && res?.data) {
+        const ok = Boolean(res.data.verified);
+        setBackupResult({ size_mb: Number(res.data.size_mb) || 0, verified: ok });
+        if (ok) msg.success(`备份完成（${Number(res.data.size_mb || 0).toFixed(1)} MB），文件已校验`);
+        else msg.warning('备份已生成，但校验未通过，建议检查备份文件');
+      } else {
+        msg.error('备份未完成，请稍后再试');
+      }
+    } catch {
+      msg.error('备份未完成，请稍后再试');
+    } finally {
+      setBackingUp(false);
+    }
+  };
 
   const executeSingleRepair = async (issue: HealthIssue) => {
     const action = issue.fix_action;
@@ -398,6 +433,9 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
           </Text>
         </div>
         <Space wrap>
+          <Button onClick={() => void triggerBackup()} loading={backingUp} icon={<CloudUploadOutlined />}>
+            立即备份数据
+          </Button>
           <Button onClick={openLogDir} icon={<FolderOpenOutlined />}>
             打开日志目录
           </Button>
@@ -420,6 +458,30 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
           )}
         </Space>
       </div>
+
+      {/* 批次 S / P0-1：真实日志落点展示，路径来自后端，不编造 */}
+      {logInfo && (
+        <div style={{ marginBottom: 20, padding: '8px 12px', border: '1px solid var(--ds-border)', borderRadius: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+            <Text type="secondary" style={{ fontSize: 12 }}>日志目录</Text>
+            <Text copyable style={{ fontSize: 12, wordBreak: 'break-all' }}>{logInfo.dir}</Text>
+          </div>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 4 }}>
+            {Object.entries(logInfo.files).map(([key, f]) => (
+              <Text key={key} type="secondary" style={{ fontSize: 11 }}>
+                {key}：{f.exists ? '已生成' : '尚未生成'}
+              </Text>
+            ))}
+          </div>
+          {backupResult && (
+            <div style={{ marginTop: 4 }}>
+              <Text type={backupResult.verified ? 'success' : 'warning'} style={{ fontSize: 11 }}>
+                最近一次备份：{backupResult.size_mb.toFixed(1)} MB · {backupResult.verified ? '已校验' : '未通过校验'}
+              </Text>
+            </div>
+          )}
+        </div>
+      )}
 
       {diagFailed && (
         <Alert

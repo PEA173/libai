@@ -72,6 +72,12 @@ export interface AIMessage {
   };
   /** 本条回答的错误分类（RATE_LIMIT/USAGE_LIMIT/AUTH_ERROR/PROVIDER_ERROR/NETWORK_ERROR 等），供气泡差异化提示 */
   errorType?: string;
+  /** 失败前已生成的正文；错误提示独立展示，不再覆盖这段内容 */
+  partialContent?: string;
+  failureReason?: string;
+  failureNextStep?: string;
+  failureDetail?: string;
+  failureRaw?: string;
   /** done=正常回复；error=请求失败占位。失败轮次不进历史、不回灌给模型（与全局面板口径一致） */
   status?: 'done' | 'error';
   /** 是否正在流式输出中 */

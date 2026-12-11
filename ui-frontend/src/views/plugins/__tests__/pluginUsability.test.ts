@@ -29,6 +29,18 @@ const OTHER_SOFTWARE_PLUGIN = record({
 });
 /** 什么都没有 */
 const EMPTY_PLUGIN = record({ id: 'empty', name: 'empty' });
+/** GitHub 技能插件：capabilities 全是 skill: 前缀，无工具、无界面、无本机命令（批次 S / P0-2 现场） */
+const SKILL_PLUGIN = record({
+  id: 'github-github-github-mcp-server',
+  name: 'github-github-github-mcp-server',
+  kind: 'skill',
+  displayName: '',
+  description: '',
+  status: 'active',
+  enabled: true,
+  capabilities: Array.from({ length: 18 }, (_, i) =>
+    `skill:github-github-github-mcp-server${i ? '#' + (i + 1) : ''}`),
+});
 
 const usabilityOf = (rec: PluginRecord) => resolvePluginUsability(buildPluginFacts(rec));
 
@@ -64,6 +76,16 @@ describe('插件可用性判定（事实驱动，T-093）', () => {
     expect(u.scope).toBe('unusable');
     expect(u.label).toBe(PLUGIN_SCOPE_LABEL.unusable);
     expect(filterDisplayableEntries(buildPluginEntries([EMPTY_PLUGIN]))).toEqual([]);
+  });
+
+  it('纯技能插件必须可见：已安装 active、18 条 skill 能力不得被当成「不可用」过滤', () => {
+    const u = usabilityOf(SKILL_PLUGIN);
+    expect(u.scope).toBe('usable');
+    expect(buildPluginFacts(SKILL_PLUGIN).skillCount).toBe(18);
+    expect(u.reason).toContain('18 项 Agent 技能');
+    expect(u.reason).toContain('技能库');
+    expect(filterDisplayableEntries(buildPluginEntries([SKILL_PLUGIN])).map((e) => e.key))
+      .toEqual(['github-github-github-mcp-server']);
   });
 
   it('读不到包内声明的条目：两项标 unknown，不当成「有」', () => {

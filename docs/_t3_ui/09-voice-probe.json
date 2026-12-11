@@ -1,0 +1,37 @@
+{
+  "status": {
+    "available": true,
+    "sample_rate": 16000,
+    "model": "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20"
+  },
+  "probe": {
+    "hasFab": true,
+    "hasVoiceButton": true,
+    "voiceButtonVisible": true,
+    "voiceButtonLabel": "语音输入",
+    "voiceButtonDisabled": false,
+    "voiceButtonRect": {
+      "x": 1304,
+      "y": 893,
+      "w": 26,
+      "h": 26
+    },
+    "voiceButtonDisplay": "flex",
+    "hasLiveTextNode": false,
+    "textareas": [
+      {
+        "ph": "直接说出你的需求，输入 @ 添加标签页或提及专家...",
+        "tid": "global-input",
+        "y": 838,
+        "h": 39
+      },
+      {
+        "ph": "",
+        "tid": "",
+        "y": 0,
+        "h": 18
+      }
+    ],
+    "bodyTextTail": "范围 19:20 这一轮失败了：模型网关连不上，稍后再试或换一个模型 下一步：再发一次；反复出现就换一个模型 约 16 tokens（估算） 这一轮失败了：模型网关连不上，稍后再试或换一个模型 下一步：再发一次；反复出现就换一个模型 约 16 tokens（估算） 定时提醒 📑 正在分享“书架主页”标签页 ✕ 联网 · 自判 规则 · 开 z-ai/glm-5.3 · 自动 Ctrl + Enter 立即发送 上下文 14% 上下文用量 14% 已用 1.7 万 / 当前模型窗口 12.8 万（扣除预留 8 千）"
+  }
+}

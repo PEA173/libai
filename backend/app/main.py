@@ -107,6 +107,9 @@ from app.core import startup_state
 from app.api.health import router as health_router
 
 from app.api.logs import router as logs_router
+# 语音输入：本地流式 ASR（sherpa-onnx）。模块本身只 import fastapi/starlette，
+# sherpa_onnx 在 asr_engine 内延迟 import，所以不拖慢启动。
+from app.api.asr import router as asr_router
 
 from app.api.v1.pipeline import router as pipeline_router
 
@@ -1383,6 +1386,9 @@ app.include_router(health_router)
 # T-351：日志入口（设置页「打开日志目录」）随首屏就绪，跟着延迟挂载会先 404
 app.include_router(logs_router, prefix="/api")
 
+# 语音输入：/api/asr/status + /api/asr/stream（WebSocket 流式识别）
+app.include_router(asr_router, prefix="/api")
+
 app.include_router(pipeline_router, prefix="/api/v1", include_in_schema=False)
 
 app.include_router(novel_router, prefix="/api")
@@ -1842,6 +1848,10 @@ async def _mount_deferred_routers() -> None:
         app.include_router(sd_engine_router, prefix="/api")
 
     app.include_router(group_chat_router, prefix="/api")
+
+    from app.api.platform_auth import router as platform_auth_router
+
+    app.include_router(platform_auth_router, prefix="/api")
 
     app.include_router(v13_features_router)
 

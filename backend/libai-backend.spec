@@ -12,6 +12,8 @@ hiddenimports += collect_submodules('pydantic')
 hiddenimports += collect_submodules('aiosqlite')
 hiddenimports += collect_submodules('httpx')
 hiddenimports += ['fontTools', 'fontTools.ttLib', 'fontTools.pens.recordingPen', 'brotli']
+# 本地流式语音识别：extension 在 sherpa_onnx/lib 子包里，静态分析扫不到子模块
+hiddenimports += ['sherpa_onnx']
 
 # Office / PDF 导出运行时依赖（正文 docx、设定集 docx/xlsx/pdf）。
 # 这些模块只在导出分支内延迟 import，PyInstaller 静态分析扫不到，必须显式收集；
@@ -46,11 +48,44 @@ if os.path.isdir('../skills'):
 for _cache_file in glob.glob('data/font_mapping_cache_*.json'):
     datas.append((_cache_file, 'bundled_data'))
 
+# ---- 本地流式语音识别（sherpa-onnx）----
+# 模型随包下发到 `_internal/asr/<模型名>/`，与 app/services/asr_engine.py 的
+# `sys._MEIPASS/asr/<模型名>` 查找口径一致。只带 int8 三件 + tokens（约 198MB）；
+# 测试音频与 fp32 版权重一律不进包。
+_ASR_MODEL_NAME = 'sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20'
+_asr_src = os.path.join('data', 'asr', _ASR_MODEL_NAME)
+if os.path.isdir(_asr_src):
+    for _asr_file in (
+        'encoder-epoch-99-avg-1.int8.onnx',
+        'decoder-epoch-99-avg-1.onnx',
+        'joiner-epoch-99-avg-1.int8.onnx',
+        'tokens.txt',
+    ):
+        _asr_path = os.path.join(_asr_src, _asr_file)
+        if os.path.isfile(_asr_path):
+            datas.append((_asr_path, 'asr/' + _ASR_MODEL_NAME))
+
+# sherpa_onnx 的 extension module 在 `sherpa_onnx/lib/` 子包里（`import sherpa_onnx.lib._sherpa_onnx`），
+# 目录结构必须原样保留；它依赖的 onnxruntime.dll 等同时在 `_internal` 根放一份，
+# 确保 Windows 的 DLL 搜索在冻结环境里也能命中。
+_extra_binaries = []
+_sherpa_lib_dir = os.path.join('venv_win', 'Lib', 'site-packages', 'sherpa_onnx', 'lib')
+if os.path.isdir(_sherpa_lib_dir):
+    for _name in sorted(os.listdir(_sherpa_lib_dir)):
+        _p = os.path.join(_sherpa_lib_dir, _name)
+        if not os.path.isfile(_p):
+            continue
+        if _name.endswith('.pyd'):
+            _extra_binaries.append((_p, os.path.join('sherpa_onnx', 'lib')))
+        elif _name.endswith('.dll'):
+            _extra_binaries.append((_p, os.path.join('sherpa_onnx', 'lib')))
+            _extra_binaries.append((_p, '.'))
+
 
 a = Analysis(
     ['run_packaged.py'],
     pathex=['.'],
-    binaries=[],
+    binaries=_extra_binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

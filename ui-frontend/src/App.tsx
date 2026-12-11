@@ -9,9 +9,12 @@ import { scheduleCoreRoutesWarmup } from './router/routePrefetch';
 import MainLayout from './layouts/MainLayout';
 import GlobalMessageListener from './components/GlobalMessageListener';
 import GlobalAgentActionHost from './components/ai/GlobalAgentActionHost';
+import PlatformAuthHost from './components/platform/PlatformAuthHost';
 import { GlobalContextMenu, __setContextMenuActions } from './components/context-menu/GlobalContextMenu';
 import { useContextMenuActions } from './components/context-menu/actions';
 import BrowserScreenReporter from './components/browser/BrowserScreenReporter';
+import { subscribeShellOpenInNewTabFallback } from './components/browser/shellBridge';
+import { openExternalUrl } from './config/appMeta';
 import './components/context-menu/context-menu.css';
 import { useSettingsStore, UI_DENSITY_SCALE } from './stores/useSettingsStore';
 import { dsJsTokens, dsJsTokensDark } from './design-system/tokens';
@@ -162,6 +165,20 @@ function AppContent({
   onRetryModelConfig: () => void;
 }) {
   const location = useLocation();
+
+  /**
+   * 新窗口兜底：桌面壳拦下 target=_blank / window.open 后只发一条 IPC。
+   * 内置浏览器标签在页面上时由它承接；不在时（设置页、编辑器、书架…）如果没有承接方，
+   * 链接就是「点了没反应」—— 这里统一交给系统默认浏览器，保证任何外链都点得动。
+   */
+  useEffect(
+    () =>
+      subscribeShellOpenInNewTabFallback((url) => {
+        openExternalUrl(url);
+      }),
+    [],
+  );
+
   if (location.pathname.startsWith('/mobile')) {
     return (
       <SafeErrorBoundary title="移动端视图渲染异常">
@@ -196,6 +213,7 @@ function AppContent({
           </SafeErrorBoundary>
         </MainLayout>
         <ContextMenuHost />
+        <PlatformAuthHost />
       </AliveScope>
     </>
   );

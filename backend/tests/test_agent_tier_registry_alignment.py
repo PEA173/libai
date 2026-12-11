@@ -65,7 +65,7 @@ GLOBAL_ONLY_TOOLS_SNAPSHOT = frozenset({
     "publish_prompt_version", "reject_prompt_proposal", "rollback_prompt_version",
     # 待裁决：方法论/诊断写入与技能改写（判定不准 → 保守留 global-only）
     "analyze_contradiction", "profile_stakeholder", "slice_society",
-    "trace_cognition", "skill.update", "skill_update",
+    "trace_cognition", "skill.update",
     # 删除类
     "character.delete", "foreshadowing.delete", "outline.delete",
     "timeline.delete", "world_setting.delete",
@@ -539,3 +539,42 @@ def test_作业入口的只读过滤不是门禁_故必须留global():
             "%s 必须显式留在 SUBTIER_DENY_TOOLS（不得只靠 READ 规则侥幸）" % name
         )
 
+
+
+# ============================================================
+# 放开类表的死条目：不许把设置页/对话整条打挂（v1.0.62 实测事故回归）
+# ============================================================
+
+def test_生产注册表下三档都能生成():
+    """bootstrap 后三档 ceiling 必须都能建出来 —— 任一条规则表残留旧名都算事故。
+
+    实测（v1.0.62）：CREATIVE_WRITE_ALLOW 留着历史别名 skill_save（现役只有
+    skill.save），GET /api/settings/agent-policy 直接 500，「模型与设置」打不开。
+    """
+    from app.core.agent_tier import bootstrap_registry, refresh_ceilings
+
+    bootstrap_registry()
+    ceilings = refresh_ceilings(force=True)
+    for tier in AgentTier:
+        assert ceilings[tier].tools, "%s 档没有派生到任何工具" % tier.value
+    assert ceilings[AgentTier.CREATIVE].tools < ceilings[AgentTier.GLOBAL].tools
+    assert ceilings[AgentTier.INCUBATION].tools < ceilings[AgentTier.GLOBAL].tools
+
+
+def test_放开类表的死条目只警告不抛错(monkeypatch):
+    """CREATIVE_WRITE_ALLOW 出现不存在的键 → 继续派生（该工具不存在，放不出越权）。"""
+    from app.core.agent_tier import bootstrap_registry, refresh_ceilings
+
+    bootstrap_registry()
+    monkeypatch.setitem(agent_tier.CREATIVE_WRITE_ALLOW, "__dead_key__", "回归用死条目")
+    ceilings = refresh_ceilings(force=True)  # 不抛 = 通过
+    assert ceilings[AgentTier.CREATIVE].tools
+
+
+def test_收紧类表的死条目仍必须抛错():
+    """SUBTIER_DENY_TOOLS 出现不存在的键 → 报配置错误（本该拦住的可能漏了）。"""
+    from app.core.agent_tier import _assert_rule_sources_exist, registry_tool_index
+
+    index = registry_tool_index()
+    with pytest.raises(agent_tier.TierKeyConfigError):
+        _assert_rule_sources_exist(index, {"__dead_key__": "回归用"}, "SUBTIER_DENY_TOOLS")

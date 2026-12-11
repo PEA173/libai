@@ -1685,13 +1685,34 @@ export function pendingActionMore(count: number): string {
 
 /* ── 22. 消息排队（T-354：对齐 DSH 本体的排队手感）─────────────────
  * 用户原话：「优化全局的任务排队，我发现与dsh本体的完全不同」。
- * 生成中 Enter = 排队；Ctrl + Enter = 插话（打断当前回复并立刻发出）。
+ * 生成中 Enter = 排队；Ctrl + Enter = 插话（不打断当前回复）。
  * 队列在输入框**外部正上方**，每条可编辑 / 立即发送 / 删除；空队列整块不渲染。
  * 用词纪律：不出现「队列引擎」「abort」「SSE」这类内部叫法。
+ *
+ * 2026-12-11 用户改口径：「排队任务立即发送后不要打断原有任务」。
+ * 所以「立即发送」在生成中只是插到队首，当前这一轮继续写完；不再兼任打断。
  */
 export const MESSAGE_QUEUE_TITLE = '排队中';
 export const MESSAGE_QUEUE_NEXT_HINT = '下一条将在当前回复结束后发送';
 export const MESSAGE_QUEUE_PAUSED_HINT = '已停止生成，点「立即发送」才发出';
+/**
+ * 2026-12-11 用户反馈：「排队任务面板增加折叠功能，避免大量排队任务遮挡对话页面」。
+ * 折叠后只留一条摘要（标题 + 条数 + 展开），把对话区让出来；
+ * 条数超过阈值时自动收一次，用户自己点过之后就按用户的选择来。
+ */
+export function MESSAGE_QUEUE_COUNT(total: number): string {
+  return total + ' 条';
+}
+/** 收起时的一行预览：让用户不用展开也知道下一条是什么（超长交给 CSS 省略） */
+export function MESSAGE_QUEUE_PEEK(content: string): string {
+  return '下一条：' + String(content || '').replace(/\s+/g, ' ').trim();
+}
+export const MESSAGE_QUEUE_EXPAND = '展开';
+export const MESSAGE_QUEUE_COLLAPSE = '收起';
+export const MESSAGE_QUEUE_FOLDED_PAUSED = '已暂停';
+export function MESSAGE_QUEUE_TOGGLE_LABEL(total: number, collapsed: boolean): string {
+  return collapsed ? '展开 ' + total + ' 条排队消息' : '收起排队消息（共 ' + total + ' 条）';
+}
 export const MESSAGE_QUEUE_SENDING = '发送中';
 export const MESSAGE_QUEUE_EDIT = '编辑';
 export const MESSAGE_QUEUE_SEND_NOW = '立即发送';
@@ -1703,7 +1724,7 @@ export function MESSAGE_QUEUE_ROW_LABEL(index: number): string {
   return '第 ' + index + ' 条排队消息';
 }
 export const MESSAGE_QUEUE_EDIT_LABEL = '编辑这条排队消息';
-export const MESSAGE_QUEUE_SEND_NOW_LABEL = '立即发送这条（打断当前回复）';
+export const MESSAGE_QUEUE_SEND_NOW_LABEL = '立即发送这条（排到下一条，不打断当前回复）';
 export const MESSAGE_QUEUE_DELETE_LABEL = '删除这条排队消息';
 /** 输入框下角那一行：平时讲换行，生成中讲排队（T-441：Ctrl+Enter 也排队，不打断） */
 export const COMPOSER_HINT_NEWLINE = 'Shift + Enter 换行';

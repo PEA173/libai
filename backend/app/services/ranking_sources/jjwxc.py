@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import html as html_lib
 import logging
 import re
 from typing import Any, Dict, List, Optional
@@ -42,13 +43,24 @@ _LIST_ROUTES: Dict[str, int] = {
 }
 
 _MAX_ROWS = 100  # 完结全订榜 590 行含多段，取前 100 名
-_COVER_CACHE: Dict[str, str] = {}
-_COVER_HYDRATE_LIMIT = 100  # 为全榜前 100 本并发补齐高清封面（带进程级缓存）
+_META_CACHE: Dict[str, Dict[str, str]] = {}
+_META_HYDRATE_LIMIT = 100  # 为全榜前 100 本并发补齐封面/文案（带进程级缓存）
 
 
-def _fetch_jjwxc_cover_one(novelid: str) -> str:
-    if novelid in _COVER_CACHE:
-        return _COVER_CACHE[novelid]
+def _plain_intro(raw: Any) -> str:
+    """晋江文案是转义过的富文本（&lt;br/&gt;），统一还原成纯文本段落。"""
+    text = html_lib.unescape(str(raw or ""))
+    text = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", text)
+    text = re.sub(r"(?i)</\s*p\s*>", "\n", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    lines = [re.sub(r"[ \t\u3000]+", " ", ln).strip() for ln in text.split("\n")]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def _fetch_jjwxc_meta_one(novelid: str) -> Dict[str, str]:
+    """一次请求拿齐封面 + 文案（榜单表格页本身没有简介，只有 rel 属性）。"""
+    if novelid in _META_CACHE:
+        return _META_CACHE[novelid]
     try:
         resp = httpx.get(
             f"https://app-cdn.jjwxc.net/androidapi/novelbasicinfo?novelId={novelid}",
@@ -57,29 +69,65 @@ def _fetch_jjwxc_cover_one(novelid: str) -> str:
             follow_redirects=True,
         )
         if resp.status_code == 200:
-            data = resp.json()
+            data = resp.json() if isinstance(resp.json(), dict) else {}
             cover = str(data.get("novelCover") or data.get("cover") or "").strip()
             if cover.startswith("//"):
                 cover = "https:" + cover
             elif cover.startswith("http://"):
                 cover = "https://" + cover[7:]
-            _COVER_CACHE[novelid] = cover
-            return cover
+            meta = {
+                "cover": cover,
+                "intro": _plain_intro(data.get("novelIntro") or data.get("novelIntroShort")),
+                "author": str(data.get("authorName") or "").strip(),
+                "tags": str(data.get("novelTags") or "").strip(),
+            }
+            _META_CACHE[novelid] = meta
+            return meta
     except Exception:
-        logger.debug("[jjwxc] 获取封面失败 novelId=%s", novelid)
-    return ""
+        logger.debug("[jjwxc] 获取详情失败 novelId=%s", novelid)
+    return {}
 
 
-def _hydrate_jjwxc_covers(books: List[Dict[str, Any]]) -> None:
-    targets = books[:_COVER_HYDRATE_LIMIT]
+_JUNK_DESC_RE = re.compile(
+    r"^(nofollow|external|noopener|noreferrer|_blank|self|next|prev|"
+    r"连载中?|已完结|完结|完本|vip|收费|免费)$",
+    re.I,
+)
+
+
+def _looks_like_junk_desc(value: str) -> bool:
+    """判断旧 description 是不是被误写进来的标记词（不是文案）。"""
+    text = str(value or "").strip()
+    if not text:
+        return True
+    if _JUNK_DESC_RE.match(text):
+        return True
+    # 很短且没有任何句子标点，基本不是简介
+    return len(text) < 12 and not re.search(r"[，。！？；：,.!?;:]", text)
+
+
+def _hydrate_jjwxc_meta(books: List[Dict[str, Any]]) -> None:
+    """为榜单前 N 本补齐封面与真实文案；只填空值，不覆盖已解析到的字段。"""
+    targets = books[:_META_HYDRATE_LIMIT]
     if not targets:
         return
     ids = [str(b.get("book_id") or "").replace("jjwxc_", "") for b in targets]
     with ThreadPoolExecutor(max_workers=16) as pool:
-        covers = list(pool.map(_fetch_jjwxc_cover_one, ids))
-    for book, cov in zip(targets, covers):
-        if cov:
-            book["cover_url"] = cov
+        metas = list(pool.map(_fetch_jjwxc_meta_one, ids))
+    for book, meta in zip(targets, metas):
+        if not meta:
+            continue
+        if meta.get("cover"):
+            book["cover_url"] = meta["cover"]
+        # 旧解析把 rel 属性当简介写进库（nofollow/状态词之类），会挡住真实文案；
+        # 只替换“空值或明显是标记词”的旧值，真实简介保持不动。
+        old_desc = str(book.get("description") or "").strip()
+        if meta.get("intro") and _looks_like_junk_desc(old_desc):
+            book["description"] = meta["intro"]
+        if meta.get("author") and not str(book.get("author") or "").strip():
+            book["author"] = meta["author"]
+        if meta.get("tags") and not book.get("tags"):
+            book["tags"] = [t for t in re.split(r"[,，、]", meta["tags"]) if t]
 
 
 class AdapterError(RuntimeError):
@@ -113,7 +161,7 @@ def fetch_list(list_key: str, *, timeout: float = 25.0) -> List[Dict[str, Any]]:
         raise AdapterError(
             f"晋江解析仅得 {len(books)} 本（<10，可能页面结构变化）——fail closed"
         )
-    _hydrate_jjwxc_covers(books)
+    _hydrate_jjwxc_meta(books)
     return books
 
 
@@ -159,8 +207,9 @@ def _parse_rank_html(html: str) -> List[Dict[str, Any]]:
         title = title_m.group(1).strip() if title_m else _clean(cells[2])
         if not title:
             continue  # 无书名不计入（宁缺毋假）
-        rel_m = re.search(r'rel="([^"]+)"', anchor.group(0))
-        description = _clean(rel_m.group(1)) if rel_m else ""
+        # 榜单表格页没有简介：rel 属性只是关系标记，不能当文案。
+        # 真实文案由 _hydrate_jjwxc_meta 从 novelbasicinfo 的 novelIntro 补齐。
+        description = ""
 
         words = int(words_txt) if words_txt.isdigit() else None
         points = int(points_txt) if points_txt.isdigit() else None

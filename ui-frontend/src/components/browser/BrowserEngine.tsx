@@ -233,6 +233,14 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
 
   /** 记录用户是否主动回到了主页 */
   const [hasNavigatedHome, setHasNavigatedHome] = useState(false);
+  /**
+   * 本标签是否**真的打开过网页**（拿到过非空白地址）。
+   *
+   * 起始页只在「新标签还没访问过任何页面」和「用户点了主页」两种情况下出现。
+   * 之前只看 state 是否空白，而 webview 在 dom-ready 前、崩溃/中止时读不到 URL，
+   * 会推一次空状态 —— 正在看的网页就被起始页盖回去，这正是「经常自动返回初始页」。
+   */
+  const hasRealUrlRef = useRef(Boolean(initialUrl && !initialUrl.startsWith('about:')));
   /** 手动「重试」的计数器 */
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
@@ -422,6 +430,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
       }
       const blank = !next.url || next.url === 'about:blank' || next.url.startsWith('about:');
       if (!blank) {
+        hasRealUrlRef.current = true;
         saveBrowserTabUrl(sessionId, next.url);
         if (!next.loading) recordHistory(next.url, next.title);
       }
@@ -614,6 +623,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
             const next = toBrowserPageState(msg);
             setState(next);
             if (!next.loading && next.url && next.url !== 'about:blank' && !next.url.startsWith('about:')) {
+              hasRealUrlRef.current = true;
               isNavigatingRef.current = false;
               recordHistory(next.url, next.title);
             }
@@ -1517,9 +1527,13 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
     }
   }, [applyTranslationsToDom, pageTranslateMode, pageTranslateState]);
 
-  // 新标签页展示判定：只要会话当前为空白页且未触发实际导航，平稳展示新标签页（避免用户在地址栏打字时提前卸载导致白屏）
+  // 新标签页展示判定：
+  //   ① 用户主动点了主页（hasNavigatedHome）→ 一定显示；
+  //   ② 本标签还没打开过任何网页（hasNoInitialUrl && !hasRealUrlRef）→ 显示；
+  //   ③ 打开过网页之后再遇到一次「空状态」，**不显示** —— webview 未就绪/中止时读不到
+  //      URL 只代表「这一瞬间读不到」，不代表页面没了；拿它当空白页就会把网页盖成起始页。
   const showInstantNewTab =
-    (hasNoInitialUrl || hasNavigatedHome) &&
+    (hasNavigatedHome || (hasNoInitialUrl && !hasRealUrlRef.current)) &&
     isStateBlank &&
     isTitleBlank &&
     !state?.loading &&

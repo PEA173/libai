@@ -18,6 +18,8 @@
 export interface CopyableMessageLike {
   role?: string;
   content?: string;
+  /** 失败前已生成的部分正文：content 为空时仍可完整复制 */
+  partialContent?: string;
   /** 预置任务消息的显示文案：只有在 content 为空时才顶上（不覆盖原文） */
   display?: string;
   /** 流式时间线里的正文段兜底（当 content 为空但 timeline 已有正文时提取完整原文） */
@@ -30,6 +32,8 @@ export function copyTextOf(message: CopyableMessageLike | null | undefined): str
   if (!message) return '';
   const content = typeof message.content === 'string' ? message.content : '';
   if (content.length > 0) return content;
+  const partial = typeof message.partialContent === 'string' ? message.partialContent : '';
+  if (partial.length > 0) return partial;
   if (Array.isArray(message.timeline) && message.timeline.length > 0) {
     const timelineText = message.timeline
       .map((item) => {

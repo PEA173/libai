@@ -264,6 +264,8 @@ export interface PluginUsabilityFacts {
   serverTools: FactState;
   /** 清单是别的软件的原生插件格式（本软件不能直接跑，但有转换引擎） */
   hostNative: boolean;
+  /** 登记的技能条数（capabilities 里的 skill: 前缀；批次 S / P0-2） */
+  skillCount: number;
 }
 
 /**
@@ -332,6 +334,22 @@ export const PLUGIN_SCOPE_LABEL: Record<PluginScope, string> = {
   unusable: '不可用',
 };
 
+/**
+ * 插件显示名：把历史安装留下的重复来源前缀收干净。
+ *
+ * 旧安装器按「来源 + owner + 仓库」拼目录名，遇到仓库本身就带 github 前缀时会叠成
+ * `github-github-github-mcp-server`（真实案例：github/github-mcp-server）。目录名与登记
+ * id 已经落盘，改名要动数据和已注册能力，所以只在**显示**这一层收成一个前缀；
+ * 悬停里的「包名」仍是原样，排查时不会认错。
+ */
+export function prettifyPluginName(name: string): string {
+  const raw = (name || '').trim();
+  if (!raw) return raw;
+  // 只收开头连续重复的同一来源前缀：github-github-github-x → github-x；
+  // 正常名（github-mcp-server）只有一段前缀，不会被改。
+  return raw.replace(/^(?:github-){2,}/i, 'github-');
+}
+
 /** 四类标签的语义色（antd Tag 预设名，不写死颜色值） */
 export const PLUGIN_SCOPE_TAG: Record<PluginScope, string> = {
   usable: 'green',
@@ -343,19 +361,25 @@ export const PLUGIN_SCOPE_TAG: Record<PluginScope, string> = {
 /** 收集判定依据；读不到的写 unknown，不做乐观假设 */
 export function buildPluginFacts(record: PluginRecord | null): PluginUsabilityFacts {
   // 只拿到包名、没有登记记录 = 读不到包内声明，两项都标 unknown（不猜成「没有」）
-  if (!record) return { clientUi: 'unknown', serverTools: 'unknown', hostNative: false };
+  if (!record) return { clientUi: 'unknown', serverTools: 'unknown', hostNative: false, skillCount: 0 };
 
   const capabilities = Array.isArray(record.capabilities) ? record.capabilities : [];
   const hasWebCapability = capabilities.some((c) => typeof c === 'string' && c.startsWith('web:'));
   const hasToolCapability = capabilities.some(
     (c) => typeof c === 'string' && (c.startsWith('tool:') || c.startsWith('mcp:')),
   );
+  // 批次 S / P0-2：GitHub 技能插件的 capabilities 全是 skill: 前缀（18 条）。
+  // 技能是本软件能真实调用的 Agent 能力，不能当成「没有可用能力」过滤掉。
+  const skillCount = capabilities.filter(
+    (c) => typeof c === 'string' && c.startsWith('skill:'),
+  ).length;
   const hostNative = Boolean(record.manifest?.hostNative);
 
   return {
     clientUi: record.hasWebWidget || hasWebCapability || hostNative ? 'yes' : 'no',
     serverTools: hasToolCapability ? 'yes' : 'no',
     hostNative,
+    skillCount,
   };
 }
 
@@ -377,6 +401,17 @@ export function resolvePluginUsability(facts: PluginUsabilityFacts): PluginUsabi
       reason: facts.clientUi === 'yes'
         ? '已安装；助手可以直接调用它的工具，它也带有自己的界面。'
         : '已安装；助手可以直接调用它的工具。',
+      facts,
+    };
+  }
+  // 批次 S / P0-2：纯技能插件（capabilities 全是 skill:）必须可见，
+  // 否则「已安装、active、18 个技能」的插件在插件管理里凭空消失。
+  // 说清真实形态：这是 Agent 技能，到技能库查看与启用，不谎称「助手已能直接调用」。
+  if (facts.skillCount > 0) {
+    return {
+      scope: 'usable',
+      label: label('usable'),
+      reason: `已安装；包含 ${facts.skillCount} 项 Agent 技能，可到技能库查看与使用。`,
       facts,
     };
   }

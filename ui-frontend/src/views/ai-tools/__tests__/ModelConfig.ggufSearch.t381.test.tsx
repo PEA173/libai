@@ -10,7 +10,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { MemoryRouter } from 'react-router-dom';
 
 const getMock = vi.fn();
 const postMock = vi.fn();
@@ -47,12 +46,14 @@ vi.mock('@/stores/useDownloadStore', () => {
   return { useDownloadStore: Object.assign(() => state, { getState: () => state }) };
 });
 
-import ModelConfig, {
+import { App } from 'antd';
+import {
   HighlightedText,
   splitSearchTerms,
   highlightSegments,
   parseGgufQuant,
-} from '../ModelConfig';
+} from '../modelConfigHelpers';
+import { GgufSearchCard } from '../localModelPanels';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { catalogSnapshot } from '@/test/providerCatalogMock';
 import {
@@ -126,8 +127,12 @@ const seedModels = () => {
   } as never);
 };
 
+/**
+ * 2026-12-11：这块从「模型配置」迁到「本地推理引擎」，测试改成直接渲染该面板。
+ * 断言仍然只针对面板本身（高亮 / 结果可判断 / 空态），不依赖宿主页面。
+ */
 const renderPage = async () => {
-  const view = render(<MemoryRouter><ModelConfig /></MemoryRouter>);
+  const view = render(<App><GgufSearchCard /></App>);
   await settle();
   return view;
 };

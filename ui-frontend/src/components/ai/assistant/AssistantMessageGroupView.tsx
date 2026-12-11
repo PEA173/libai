@@ -3,8 +3,8 @@ import { Spin, message as antdMessage } from 'antd';
 import type { Message } from '@/components/GlobalAIAssistant.types';
 import { computeProposalMetrics } from '@/components/GlobalAIAssistant.types';
 import { renderMessageContent } from '@/components/GlobalAIAssistant.components';
-import { sanitizeForRender, TOOL_CALLING_HINT } from '@/components/ai/toolProtocolSanitizer';
 import { GroupChatConsensusCard } from '@/components/ai/GroupChatConsensusCard';
+import { AssistantFailureNotice } from '@/components/ai/AssistantFailureNotice';
 
 export interface AssistantMessageGroupViewProps {
   msg: Message;
@@ -35,11 +35,18 @@ export const AssistantMessageGroupView: React.FC<AssistantMessageGroupViewProps>
 }) => {
   return (
     <div className="ai-message-body" style={{ width: '100%' }}>
-      {msg.status === 'error' && msg.content ? (
-        <div className="ai-message-content" style={{ color: 'var(--ds-error)' }}>
-          {sanitizeForRender(msg.content).text || TOOL_CALLING_HINT}
-        </div>
-      ) : (
+      {msg.status === 'error' && (
+        <AssistantFailureNotice
+          reason={msg.failureReason || '群聊这一轮没有完成'}
+          kind={msg.failureReasonKind || msg.errorKind}
+          suggestion={msg.failureNextStep}
+          detail={msg.failureDetail}
+          raw={msg.failureRaw}
+          attempts={msg.failureAttempts}
+          isDark={isDark}
+        />
+      )}
+      {(
         <div className="ai-group-timeline">
           {msg.groupResponses && msg.groupResponses.length > 0 ? (
             msg.groupResponses.map((resp, rIdx) => (

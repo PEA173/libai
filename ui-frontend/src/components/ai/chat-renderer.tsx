@@ -2403,6 +2403,17 @@ export function MessageTimelineBlock({
             </span>
           </div>
           {timelineFlow}
+          {/* 时间线只有过程、没有 text 段时，调用方传入的 content 仍是已生成正文。
+              旧实现在这里直接丢掉 fallback，失败收尾后会表现为“正文被吞”。 */}
+          {textItems.length === 0 && fallbackContent && fallbackContent.trim() ? (
+            <StreamTextSegment
+              key="tl-fallback-text"
+              text={fallbackContent}
+              active={isStreaming}
+              className={contentClassName}
+              style={contentStyle}
+            />
+          ) : null}
         </div>
       ) : textItems.length > 0 ? (
         textItems.map((item, idx) => (

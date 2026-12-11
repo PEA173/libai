@@ -1,7 +1,7 @@
 // Extracted from GlobalAIAssistant.tsx — Types, constants, and helper functions
 
 import { v4 as uuidv4 } from 'uuid';
-import type { ChatUserQuestion, GroupConversationEntry, GroupModelOption, ProtocolGuardInfo, MessageTimelineItem } from '@/api/ai';
+import type { ChatUserQuestion, ChatFailureDetails, GroupConversationEntry, GroupModelOption, ProtocolGuardInfo, MessageTimelineItem } from '@/api/ai';
 import type { ProactiveAction } from '../stores/useGlobalAIStore';
 // 会话标题规则三面板同源
 import { deriveChatTitle } from './ai/chatSessionModel';
@@ -205,6 +205,16 @@ export interface Message {
    * 历史回放也才能把失败轮次剔出去。
    */
   errorKind?: string;
+  /** 失败的一句人话原因与下一步（独立于模型正文） */
+  failureReason?: string;
+  failureNextStep?: string;
+  /** 失败的具体解释 / 候选模型尝试记录 / 脱敏原始原因（可展开查看） */
+  failureDetail?: string;
+  failureRaw?: string;
+  failureAttempts?: ChatFailureDetails['attempts'];
+  failureReasonKind?: string;
+  /** 失败前已经流式生成的正文（与 failureText 分开存，刷新后仍能找回） */
+  partialContent?: string;
   // 图片生成状态（独立于 content）
   imageState?: {
     status: 'queued' | 'image-processing' | 'completed' | 'cancelled' | 'error';

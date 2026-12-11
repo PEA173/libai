@@ -223,10 +223,14 @@ export const AboutAndUpdateSection: React.FC = () => {
     return `${body}\n\n--- 环境信息 ---\n应用：${APP_FULL_NAME}\n版本：v${appVersion}\n系统：${navigator.platform}`;
   };
 
-  const handleOpenMailFallback = () => {
+  const handleOpenMailFallback = async () => {
     const subject = encodeURIComponent(`[${APP_FULL_NAME} v${appVersion}] 用户问题反馈`);
     const body = encodeURIComponent(buildPlainFeedbackText());
-    openExternalUrl(`mailto:${FEEDBACK_EMAIL}?subject=${subject}&body=${body}`);
+    const opened = await openExternalUrl(`mailto:${FEEDBACK_EMAIL}?subject=${subject}&body=${body}`);
+    if (!opened) {
+      message.error(`没能唤起邮件客户端，请手动发送到 ${FEEDBACK_EMAIL}`);
+      return;
+    }
     message.info(
       `已唤起本地邮件客户端${attachments.length > 0 ? '，请在邮件中拖入已选附件' : ''}`,
     );
@@ -393,7 +397,7 @@ export const AboutAndUpdateSection: React.FC = () => {
                       {downloadingRequested ? '正在启动下载...' : '立即下载'}
                     </Button>
                   ) : (
-                    <Button type="primary" size="small" onClick={() => openExternalUrl(GITHUB_RELEASES_URL)}>
+                    <Button type="primary" size="small" onClick={() => { void openExternalUrl(GITHUB_RELEASES_URL); }}>
                       前往下载
                     </Button>
                   )}

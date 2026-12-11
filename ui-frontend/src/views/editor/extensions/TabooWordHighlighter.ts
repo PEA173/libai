@@ -113,21 +113,27 @@ function showTabooCard(
     const tagBg = isHigh ? 'var(--ds-error)' : 'var(--ds-warning)';
     const tagText = isHigh ? '违禁避讳' : '慎用词汇';
 
+    // 动态文本（词/原因/替换词）先用空占位，随后 textContent 填充——
+    // 它们可能来自用户导入的避讳词表，直接进 innerHTML 会造成 HTML 注入（safe-anything P2）。
     card.innerHTML = `
       <div class="taboo-card-header">
         <span class="taboo-card-badge" style="background:${tagBg}">${tagText}</span>
-        <span class="taboo-card-word">${item.word}</span>
+        <span class="taboo-card-word"></span>
       </div>
-      ${item.reason ? `<div class="taboo-card-reason">原因：${item.reason}</div>` : ''}
+      ${item.reason ? '<div class="taboo-card-reason"></div>' : ''}
       <div class="taboo-card-actions">
-        ${
-          item.replacement
-            ? `<button class="taboo-card-btn taboo-card-replace-btn">一键替换为「${item.replacement}」</button>`
-            : ''
-        }
+        ${item.replacement ? '<button class="taboo-card-btn taboo-card-replace-btn"></button>' : ''}
         <button class="taboo-card-btn taboo-card-remove-btn">移出避讳</button>
       </div>
     `;
+    const wordEl = card.querySelector('.taboo-card-word') as HTMLElement | null;
+    if (wordEl) wordEl.textContent = item.word;
+    const reasonEl = card.querySelector('.taboo-card-reason') as HTMLElement | null;
+    if (reasonEl) reasonEl.textContent = `原因：${item.reason}`;
+    const replaceLabelEl = item.replacement
+      ? (card.querySelector('.taboo-card-replace-btn') as HTMLElement | null)
+      : null;
+    if (replaceLabelEl) replaceLabelEl.textContent = `一键替换为「${item.replacement}」`;
 
     // 绑定交互按钮
     const replaceBtn = card.querySelector('.taboo-card-replace-btn') as HTMLButtonElement | null;

@@ -204,9 +204,8 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
     <div
       data-testid="context-meter"
       data-density={effectiveDensity}
-      // 悬浮看全文：窄面板只显示短文案，整句话不丢，放在 title 上（T-228 ⑦）
-      title={narrow && fullLabel ? fullLabel : undefined}
       style={{
+        position: 'relative',
         display: 'flex',
         alignItems: 'center',
         minWidth: 0,
@@ -227,9 +226,22 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
         </span>
       )}
       {/* 宽面板：计量条原样是第一个子节点（悬浮/点击详情都走它自己）；
-          窄面板：同一份计量条照旧挂载（读数、颜色、点击详情全由它算），只是不占位 */}
+          窄面板：同一份计量条照旧挂载（读数、颜色、点击详情全由它算），
+          但视觉上不占位 —— 覆盖在短文案上作为悬浮/点击热区，
+          这样窄面板也能打开同一份「上下文用量」明细，不再只有一行死文字。 */}
       {narrow ? (
-        <div ref={barRef} aria-hidden style={{ display: 'none' }}>
+        <div
+          ref={barRef}
+          data-testid="context-meter-panel-trigger"
+          aria-hidden
+          style={{
+            position: 'absolute',
+            inset: 0,
+            opacity: 0,
+            overflow: 'hidden',
+            cursor: 'pointer',
+          }}
+        >
           {bar}
         </div>
       ) : (

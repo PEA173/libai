@@ -32,6 +32,9 @@ import { ParagraphCommentDrawer } from './ParagraphCommentDrawer';
 import { DS_Z } from '../../design-system/tokens/layers';
 import { useNavigate } from 'react-router-dom';
 import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
+import { buildYanyanSourceUrl, shouldOpenInSystemBrowser } from '@/utils/openBookReadTab';
+import { openExternalUrl } from '@/config/appMeta';
+import { openPlatformAuth } from '@/components/platform/PlatformAuthModal';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -107,6 +110,14 @@ interface CachedChapterData {
   itemId: string;
   paragraphs: Array<{ index: number; text: string }>;
   authorSay: string;
+  expectedWordCount?: number;
+  contentChars?: number;
+  isTruncated?: boolean | null;
+  integrityNotice?: string;
+  source?: string;
+  previewKind?: string;
+  accessState?: string;
+  sourceUrl?: string;
 }
 
 const CHAPTER_CACHE_MAX = 30;
@@ -172,6 +183,14 @@ function fetchChapterDeduplicated(
         itemId: fetchedItemId,
         paragraphs: paras,
         authorSay: data?.author_say || '',
+        expectedWordCount: Number(data?.expected_word_count || 0) || undefined,
+        contentChars: Number(data?.content_chars || 0) || undefined,
+        isTruncated: typeof data?.is_truncated === 'boolean' ? data.is_truncated : null,
+        integrityNotice: String(data?.integrity_notice || ''),
+        source: String(data?.source || ''),
+        previewKind: String(data?.preview_kind || ''),
+        accessState: String(data?.access_state || ''),
+        sourceUrl: String(data?.source_url || ''),
       };
       putCachedChapter(novelId, chapNum, normalized);
       return normalized;
@@ -197,6 +216,15 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
   const [chapterTitle, setChapterTitle] = useState('');
   const [paragraphs, setParagraphs] = useState<Array<{ index: number; text: string }>>([]);
   const [authorSay, setAuthorSay] = useState('');
+  const [chapterIntegrity, setChapterIntegrity] = useState<{
+    expected?: number;
+    actual?: number;
+    truncated?: boolean | null;
+    notice?: string;
+    previewKind?: string;
+    accessState?: string;
+    sourceUrl?: string;
+  }>({});
   const [loading, setLoading] = useState(false);
   const [bookDetailMeta, setBookDetailMeta] = useState<{
     status?: string;
@@ -253,9 +281,8 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
       return { sourceUrl: `https://www.qimao.com/shuku/${raw}/`, platformLabel: '七猫中文网' };
     }
     if (/^(yanyan|zhihu_yanyan)_/i.test(s)) {
-      const q = title && title !== '在线阅读' ? encodeURIComponent(title) : '';
       return {
-        sourceUrl: q ? `https://www.zhihu.com/search?type=content&q=${q}` : 'https://story.zhihu.com/',
+        sourceUrl: buildYanyanSourceUrl(s, title),
         platformLabel: '知乎盐言故事',
       };
     }
@@ -290,10 +317,18 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
     }
   }, [novelId, bookTitle, resolveFallbackPlatformMeta]);
 
-  const openOriginalInBrowser = useCallback(() => {
+  const openOriginalSource = useCallback((sectionUrl?: string) => {
     const fallback = resolveFallbackPlatformMeta(novelId, bookTitle);
-    const url = bookDetailMeta?.sourceUrl || fallback.sourceUrl;
+    const url = (typeof sectionUrl === 'string' && sectionUrl)
+      || bookDetailMeta?.sourceUrl
+      || fallback.sourceUrl;
     if (!url) return;
+    // 知乎 / 盐言：交给系统默认浏览器。应用内标签既没有用户的知乎登录态，
+    // 也常常落到移动版半截页 —— 正文和购买按钮都点不完整，等于「点了个假知乎」。
+    if (shouldOpenInSystemBrowser(url)) {
+      void openExternalUrl(url);
+      return;
+    }
     const pLabel = bookDetailMeta?.platformLabel || fallback.platformLabel || '原平台';
     const tabId = `browser-orig-${String(novelId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     const path = `/browser/${tabId}?url=${encodeURIComponent(url)}`;
@@ -332,6 +367,15 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
         setCurrentItemId(ch.itemId);
         setParagraphs(ch.paragraphs);
         setAuthorSay(ch.authorSay);
+        setChapterIntegrity({
+          expected: ch.expectedWordCount,
+          actual: ch.contentChars,
+          truncated: ch.isTruncated,
+          notice: ch.integrityNotice,
+          previewKind: ch.previewKind,
+          accessState: ch.accessState,
+          sourceUrl: ch.sourceUrl,
+        });
         setLoading(false);
 
         // 若目录项缺少字数，加载正文后实时回填精确字数，确保各平台目录均能展示字数
@@ -746,7 +790,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
                       <Button
                         type="link"
                         size="small"
-                        onClick={openOriginalInBrowser}
+                        onClick={() => openOriginalSource()}
                         style={{ padding: 0, height: 'auto', fontSize: 11.5, marginTop: 4 }}
                       >
                         前往{bookDetailMeta.platformLabel || '原平台'}阅读
@@ -818,7 +862,27 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
                       }}
                     >
                       {item.title || `第 ${chapNum} 章`}
+                      {(item.is_locked || item.is_vip) && (
+                        <Tag color="orange" style={{ marginInlineStart: 6, fontSize: 10, lineHeight: '16px' }}>
+                          付费
+                        </Tag>
+                      )}
                     </div>
+                    {item.abstract ? (
+                      <div
+                        style={{
+                          fontSize: 11,
+                          color: 'var(--ds-text-tertiary)',
+                          marginTop: 3,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={String(item.abstract)}
+                      >
+                        官方摘要 · {String(item.abstract).slice(0, 42)}…
+                      </div>
+                    ) : null}
                     {(() => {
                       const wc = Number(item.wordCount ?? item.word_count ?? 0);
                       return wc > 0 ? (
@@ -862,6 +926,68 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
               >
                 {chapterTitle}
               </Title>
+
+              {chapterIntegrity.truncated === true && (
+                <div
+                  role="status"
+                  data-testid="chapter-integrity-notice"
+                  style={{
+                    margin: '0 0 20px',
+                    padding: '9px 12px',
+                    borderRadius: 8,
+                    border: '1px solid var(--ds-warning-border, var(--ds-border))',
+                    background: 'var(--ds-warning-bg, var(--ds-surface-hover))',
+                    color: 'var(--ds-text-secondary)',
+                    fontSize: 13,
+                    lineHeight: 1.7,
+                  }}
+                >
+                  <strong style={{ color: 'var(--ds-warning)', display: 'block', marginBottom: 2 }}>
+                    {chapterIntegrity.previewKind === 'ranking_description'
+                      ? '当前展示的是作品简介，不是章节正文'
+                      : chapterIntegrity.previewKind === 'ranking_description_empty'
+                        ? '当前没有获取到正文'
+                        : chapterIntegrity.sourceUrl?.includes('zhihu.com')
+                        ? '当前展示的是盐言官方摘要，不是完整正文'
+                        : '当前不是完整章节'}
+                  </strong>
+                  {chapterIntegrity.notice
+                    || `当前获取到约 ${chapterIntegrity.actual || 0} 字，平台标注 ${chapterIntegrity.expected || 0} 字，可能只是试读片段。`}
+                  {(chapterIntegrity.sourceUrl || bookDetailMeta?.sourceUrl) && (
+                    <>
+                      {' '}
+                      <Button
+                        type="link"
+                        size="small"
+                        data-testid="yanyan-open-section"
+                        style={{ padding: 0, height: 'auto', fontSize: 13 }}
+                        onClick={() => openOriginalSource(chapterIntegrity.sourceUrl)}
+                      >
+                        前往原平台查看
+                      </Button>
+                    </>
+                  )}
+                  {/^yanyan_|^zhihu_yanyan_/i.test(novelId) && (
+                    <>
+                      {' '}
+                      <Button
+                        type="link"
+                        size="small"
+                        data-testid="yanyan-connect-account"
+                        style={{ padding: 0, height: 'auto', fontSize: 13 }}
+                        onClick={() =>
+                          openPlatformAuth(
+                            'zhihu_yanyan',
+                            '盐言会员正文需要知乎账号登录且已购买对应章节；登录后本机只检测身份，不会绕过购买校验。',
+                          )
+                        }
+                      >
+                        登录知乎账号
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
 
               {paragraphs.map((para) => {
                 const count = commentCounts[para.index] || 0;

@@ -309,6 +309,9 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
   }, [status, fetchBudget]);
 
   const actualTokens = actualUsageTokens(actualProviderUsage);
+  // 系统提示词目前没有可靠的客户端计数；有调用方给了才计入总量，没给就如实显示「未统计」，
+  // 绝不再用 850 这种写死的默认值冒充真实装配（用户 2026-12-10 截图：分项与总数对不上）。
+  const systemPromptTokens = Math.max(0, inputBreakdown?.systemPromptTokens ?? 0);
 
   if (status !== 'ready' || !budget) {
     // 拿不到上限/用量时如实说清楚是哪一种：既不是 0%，也不编数字；点击重试，宽度与正常态同位不跳动。
@@ -331,7 +334,12 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
             : CONTEXT_METER_UNREADABLE_NOTE;
     // 窗口未知时仍可展示「已用」这一侧的实测值（真实拿到的），但绝不出现百分比与上限数字。
     const measuredUsed = budget
-      ? computeContextUsage({ serverUsed: budget.used, activeTokenCount, actualTokens, contextLimit: 0 }).used
+      ? computeContextUsage({
+        serverUsed: budget.used,
+        activeTokenCount: activeTokenCount + systemPromptTokens,
+        actualTokens,
+        contextLimit: 0,
+      }).used
       : 0;
     return (
       <div style={{ fontSize: 11, color: 'var(--ds-text-secondary)', ...style }} className={className}>
@@ -372,7 +380,7 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
   // 这样「AI 用量 77.9k」时上下文不会再显示 0%。
   const { used: effectiveUsed } = computeContextUsage({
     serverUsed: used,
-    activeTokenCount,
+    activeTokenCount: activeTokenCount + systemPromptTokens,
     actualTokens: actualTokens,
     contextLimit: limit,
   });
@@ -394,6 +402,9 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
   return (
     <Tooltip
       placement="top"
+      // 每次打开明细都重新取一次服务端装配数据：面板里的窗口/挂载区块随作品/章节变化，
+      // 只在 mount 时取一次会让打开的面板停在旧值（用户反馈「数据不是实时同步」）。
+      onOpenChange={(nextOpen) => { if (nextOpen) void fetchBudget(); }}
       // 宽度必须由外层容器给：antd 默认 .ant-tooltip-inner{max-width:250px}，
       // 而这里原来给内容写了 minWidth:260 —— 比自己的容器还宽，文字就溢出到面板外了。
       overlayClassName="ctx-budget-tip"
@@ -438,9 +449,17 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
             </div>
             {inputBreakdown ? (
               <>
-                <div className="cb-row"><span>系统核心设定提示词</span><span>~{inputBreakdown.systemPromptTokens ?? 850} tok</span></div>
+                <div className="cb-row">
+                  <span>系统核心设定提示词</span>
+                  <span>
+                    {inputBreakdown.systemPromptTokens != null
+                      ? `~${inputBreakdown.systemPromptTokens} tok`
+                      : '未统计'}
+                  </span>
+                </div>
                 <div className="cb-row"><span>对话历史累计</span><span>~{inputBreakdown.historyTokens ?? 0} tok</span></div>
-                <div className="cb-row"><span>作品 / 章节 / 设定锚点</span><span>~{used + (inputBreakdown.contextAnchorTokens ?? 0)} tok</span></div>
+                <div className="cb-row"><span>作品 / 章节 / 设定锚点（服务端）</span><span>~{used} tok</span></div>
+                <div className="cb-row"><span>前端引用锚点</span><span>~{inputBreakdown.contextAnchorTokens ?? 0} tok</span></div>
                 <div className="cb-row"><span>当前输入框草稿</span><span>~{inputBreakdown.inputDraftTokens ?? 0} tok</span></div>
               </>
             ) : (

@@ -1042,6 +1042,13 @@ async def get_chapter_content(novel_id: str, chapter_number: int):
                                 logger.warning(f"[Downloader API] 在线单章字体哈希解密跳过: {de}")
                         paras = fanqie_app_client.parse_chapter_paragraphs(raw_html)
                         clean_text = "\n\n".join(p["text"] for p in paras) if paras else raw_html
+                        from app.services.chapter_integrity import build_chapter_integrity
+                        integrity = build_chapter_integrity(
+                            clean_text,
+                            ch_data.get("word_count"),
+                            source="online_live",
+                            locked=bool(ch_meta.get("is_locked") or ch_meta.get("need_pay")),
+                        )
                         live_payload = {
                             "id": item_id,
                             "novel_id": clean_id,
@@ -1052,7 +1059,7 @@ async def get_chapter_content(novel_id: str, chapter_number: int):
                             "paragraphs": paras,
                             "word_count": len(clean_text),
                             "author_say": "",
-                            "source": "online_live",
+                            **integrity,
                         }
                         _hot_cache_put(cache_key, live_payload)
                         return live_payload

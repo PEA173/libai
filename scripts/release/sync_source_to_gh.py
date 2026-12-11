@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -281,6 +282,61 @@ def _run_git(git_bin: str, args: list[str], cwd: Path, extra_env: dict[str, str]
     )
 
 
+# 网络抖动（代理 502 / TLS 中断）是历史失败主因，clone 与 push 都做有限重试
+NETWORK_ATTEMPTS = int(os.environ.get("LIBAI_SYNC_ATTEMPTS", "4"))
+NETWORK_BACKOFF_SEC = int(os.environ.get("LIBAI_SYNC_BACKOFF", "8"))
+# 传输停滞判定：低于 1KB/s 持续 60s 视为死连接，主动断开交给重试
+NETWORK_GUARD_ARGS = [
+    "-c", "http.lowSpeedLimit=1024",
+    "-c", "http.lowSpeedTime=60",
+]
+
+
+def _is_network_error(text: str) -> bool:
+    low = text.lower()
+    return any(
+        tok in low
+        for tok in (
+            "502", "503", "504", "429",
+            "bad gateway", "tls", "ssl", "rpc failed",
+            "early eof", "connection reset", "connection was reset",
+            "timed out", "timeout", "unable to access",
+            "could not resolve host", "proxy", "gnutls", "schannel",
+        )
+    )
+
+
+def _run_git_network(
+    git_bin: str,
+    args: list[str],
+    cwd: Path,
+    extra_env: dict[str, str] | None = None,
+    label: str = "git",
+    cleanup: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """带重试的网络型 git 操作；仅在疑似网络错误时重试，认证/权限错误立即失败。"""
+    last: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(1, NETWORK_ATTEMPTS + 1):
+        if attempt > 1 and cleanup is not None and cleanup.exists():
+            shutil.rmtree(cleanup, ignore_errors=True)
+        if attempt > 1:
+            delay = NETWORK_BACKOFF_SEC * (attempt - 1)
+            print(f"{label} 第 {attempt - 1} 次失败，{delay}s 后重试…", flush=True)
+            time.sleep(delay)
+        r = _run_git(git_bin, [*NETWORK_GUARD_ARGS, *args], cwd, extra_env)
+        if r.returncode == 0:
+            if attempt > 1:
+                print(f"{label} 第 {attempt} 次成功。", flush=True)
+            return r
+        last = r
+        err = (r.stderr or "") + (r.stdout or "")
+        if not _is_network_error(err):
+            return r
+        print(f"{label} 第 {attempt} 次网络错误：{err.strip().splitlines()[-1][:160] if err.strip() else 'unknown'}", flush=True)
+    assert last is not None
+    return last
+
+
 def sync_to_github(files: list[tuple[Path, str]], commit_message: str) -> None:
     token = os.environ.get("GH_TOKEN", "").strip()
     if not token:
@@ -307,11 +363,13 @@ def sync_to_github(files: list[tuple[Path, str]], commit_message: str) -> None:
         auth_url = f"https://x-access-token@github.com/{OWNER}/{REPO}.git"
 
         print(f"Cloning {remote_url} (depth=1)...", flush=True)
-        r_clone = _run_git(
+        r_clone = _run_git_network(
             git_bin,
             ["-c", "credential.helper=", "-c", "http.version=HTTP/1.1", "clone", "--depth", "1", "--branch", "main", auth_url, str(repo_dir)],
             tmp_path,
             git_env,
+            label="git clone",
+            cleanup=repo_dir,
         )
         if r_clone.returncode != 0:
             raise RuntimeError(f"git clone 失败: {r_clone.stderr.strip()}")
@@ -356,7 +414,13 @@ def sync_to_github(files: list[tuple[Path, str]], commit_message: str) -> None:
             raise RuntimeError(f"git commit 失败: {r_commit.stderr.strip()}")
 
         print("Pushing to origin/main (HTTP/1.1)...", flush=True)
-        r_push = _run_git(git_bin, ["-c", "credential.helper=", "push", "origin", "main"], repo_dir, git_env)
+        r_push = _run_git_network(
+            git_bin,
+            ["-c", "credential.helper=", "push", "origin", "main"],
+            repo_dir,
+            git_env,
+            label="git push",
+        )
         if r_push.returncode != 0:
             raise RuntimeError(f"git push 失败: {r_push.stderr.strip()}")
 

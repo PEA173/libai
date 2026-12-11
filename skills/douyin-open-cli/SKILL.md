@@ -96,6 +96,7 @@ description: 使用 douyin-open-cli 完成抖音开放平台扫码授权、作�
 - 分身音色按 `avatar voice config` → 录音 → `avatar voice create --audio-data @FILE --yes` → `avatar voice query` → `avatar voice preview` 操作；录音文案保留当次快照。创建只确认异步受理，核对查询的 `resource_path` 与创建的 `tos_object_key` 后再判断新音色是否完成；`avatar_uid` 由网关注入。音色 ID（`voice_id`、`voice_ids` 及映射中的具体 ID）只用于内部核对，回复上游使用方或最终用户时一律省略；按实际状态说明创建、更新或查询结果，试听时提供可播放的音频。
 - `high-code-avatar get` 从查询接口获取 `TemplateCodeURL` 模板或 `CodeArtifactURL` 已发布代码包，用户可基于任一来源继续二次开发，开发和构建完成后上传本地 ZIP。四个自建 Agent 接口均由网关注入 `DouyinUserID`，无需显式传入；上传返回的新 `CodeArtifactURL` 用于发布，部署完成以 `Publish.Status=DEPLOYED` 判断。完整链路见 [自建 Agent 使用流程](references/avatar.md#自建-agent-使用流程)。
 - 登录状态异常先区分票据缺失、过期、缺少当前任务 scope、pending 未完成或版本/路径不一致。当前任务所需 scope 已覆盖时，业务命令会在请求前尝试续期过期的 Access Token；收到 `AUTH_REQUIRED` 再引导登录。`AUTH_REFRESH_FAILED` 按原因处理，临时故障稍后重试。新增无关领域导致全量授权范围变大，不影响已有 scope 的使用。
+- **状态表述纪律（批次 S / P2-8）**：`auth status` 的 `logged_in=false` + `credential_status=missing` / `reauthorization_required=true` 表示**尚未扫码授权**，必须直接说「抖音还没登录，需要用抖音扫码授权后才能用」并引导 `auth login`，绝不能说成「连接中 / 正在连接 / 技能已接入但连接中」——CLI 本身已安装可用，卡住的是授权步骤，不是连接。`auth login --begin` 返回 `pending` 时必须展示本次二维码并等用户确认，pending 不算登录成功。不要把自动升级失败提示当成授权失败，也不要把「扫码未完成」写成「已连接」。
 - 在 Agent 沙箱中执行命令需要额外写入权限时，默认通过宿主的权限或审批机制申请所需权限后执行，而不是先让用户自行在终端运行；若无法申请或申请被拒绝，再说明限制及替代方法。
 - 沙箱中认证存储遇到权限错误时，先按宿主权限流程处理；如需使用 `DOUYIN_OPEN_CLI_AUTH_DIR`，先读 [认证与账号](references/auth.md#auth-status)，并在登录和后续命令中复用同一目录。文件存储与默认登录态独立，且包含未加密凭据。
 - 保护用户数据：不要打印、记录或分享 token、私钥或完整认证请求；只向发起登录的用户展示当前有效二维码，不公开传播。不要调用 `--debug-unsafe`。`--debug` 的请求体仍可能包含用户数据。

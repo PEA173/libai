@@ -572,6 +572,23 @@ def _run_command(cmd: List[str], cwd: Optional[Path] = None, env_extra: Optional
     return True, (proc.stdout or "").strip()
 
 
+def _github_dir_name(owner: str, repo: str) -> str:
+    """GitHub 安装目录名：`github-<owner>-<repo>`，但与来源前缀重复的部分不叠。
+
+    真实案例 github/github-mcp-server：原实现拼出 `github-github-github-mcp-server`
+    （来源前缀 + owner + 仓库名各带一个 github），目录名、登记 id、界面标题全是三段重复。
+    规则：仓库名已经以 owner 开头时不再重复 owner；结果仍以 `github-` 开头（保持来源命名空间，
+    不与同名 npm 包落到同一个目录）。
+    """
+    # slugify("") 会生成 plugin-<时间戳> 这种兜底名，空 owner 必须保持为空
+    o = slugify(owner) if (owner or "").strip() else ""
+    r = slugify(repo or "")
+    if not r:
+        return o or "github-plugin"
+    name = r if (o and (r == o or r.startswith(o + "-"))) else (f"{o}-{r}" if o else r)
+    return name if name.startswith("github") else f"github-{name}"
+
+
 def classify_source(source: str, source_type: str = "") -> str:
     """把用户输入归一化为安装源类型。"""
     s = (source or "").strip()
@@ -666,9 +683,10 @@ async def _materialize(
             repo = f"https://github.com/{repo}"
         # 目录按「来源 + 仓库」命名空间化：否则同名 npm 包与 GitHub 仓库会落到同一个
         # data/plugins/<name>/，安装其中一个会把另一个的目录 rmtree 掉（实测数据丢失）。
-        tail = repo.rstrip("/").split("/")[-1].replace(".git", "")
-        owner = repo.rstrip("/").split("/")[-2] if len(repo.rstrip("/").split("/")) >= 2 else ""
-        target = PLUGIN_DIR / slugify(f"github-{owner}-{tail}" if owner else f"github-{tail}")
+        parts = repo.rstrip("/").split("/")
+        tail = parts[-1].replace(".git", "")
+        owner = parts[-2] if len(parts) >= 2 else ""
+        target = PLUGIN_DIR / slugify(_github_dir_name(owner, tail))
         if target.exists() and not _force_rmtree(target):
             # 删不掉（被占用）就换一个唯一目录；git 拒绝向非空目录克隆（退出码 128）
             target = PLUGIN_DIR / f"{target.name}-{int(time.time())}"

@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Card, Button, Typography, Space, Tag, Form, Input, Select,
-  Tooltip, Popover, App as AntdApp, message, Popconfirm, Row, Col, Collapse,
-  Spin, Badge, Progress, Switch,
+  Tooltip, Popover, App as AntdApp, Popconfirm,
+  Badge, Switch,
 } from 'antd';
 import {
   PlusOutlined, QuestionCircleOutlined,
@@ -10,8 +10,7 @@ import {
   ApiOutlined,
   ThunderboltOutlined,
   CloudDownloadOutlined,
-  DownloadOutlined, PauseCircleOutlined, PlayCircleOutlined, StopOutlined,
-  ReloadOutlined, CheckCircleOutlined, WarningOutlined,
+  ReloadOutlined,
   ArrowLeftOutlined, FolderOpenOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
@@ -28,8 +27,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import { Icon } from '../../design-system/icons';
 import { useSettingsStore } from '@/stores/useSettingsStore';
-import { useDownloadStore } from '@/stores/useDownloadStore';
-import { healthApi, type HardwareDiagnostic } from '@/api/health';
+import { healthApi } from '@/api/health';
 import client, { aiClient } from '@/api/client';
 import { lookupPresetContextWindow } from '@/data/providerPresets';
 import { ensureContextCatalog, lookupModelsDevContext } from '@/lib/contextCatalog';
@@ -40,10 +38,6 @@ import { isLocalEndpoint } from './localEndpoint';
 import { diagnosisStep } from './diagnosisView';
 import {
   MODEL_FETCH_EMPTY_ONE,
-  GGUF_SEARCH_EMPTY,
-  GGUF_SEARCH_EMPTY_HINT,
-  GGUF_SEARCH_RELAXED,
-  GGUF_SEARCH_RELAXED_EMPTY,
   MODEL_DIALOG_NEED_PROVIDER_KEY,
   MODEL_PROVIDER_START_HERE,
   MODEL_PROVIDER_EDIT,
@@ -70,11 +64,6 @@ const { Title, Text } = Typography;
 
 export * from './modelConfigHelpers';
 import {
-  getModelParamSize,
-  getVramRange,
-  splitSearchTerms,
-  parseGgufQuant,
-  HighlightedText,
   describeDeclaredWindowSource,
   LOCAL_ENGINE_PROVIDER,
   LOCAL_ENGINE_GROUP_NAME,
@@ -92,7 +81,6 @@ import {
   normalizeModelName,
   getThemedStyles,
 } from './modelConfigHelpers';
-import { LocalModelManager } from './LocalModelManager';
 import { DiagnosisResultModal } from './DiagnosisResultModal';
 import { LocalModelEditModal } from './LocalModelEditModal';
 
@@ -219,29 +207,6 @@ export default function ModelConfig() {
   const [activeProviderLetter, setActiveProviderLetter] = useState<string | null>(null);
   const providerCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const [startingOllama, setStartingOllama] = useState(false);
-
-  const handleStartOllama = async () => {
-    setStartingOllama(true);
-    try {
-      const res = await healthApi.startOllamaService();
-      if (res?.success) {
-        messageApi.success('本地内置引擎已成功拉起！');
-      } else {
-        messageApi.info(res?.message || '已发送启动指令，正在唤醒内置引擎...');
-      }
-      setTimeout(async () => {
-        await checkOllamaStatus();
-        await fetchLocalModels();
-        setStartingOllama(false);
-      }, 1200);
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error && err.message ? err.message : '启动本地引擎失败，请检查是否已安装 Ollama';
-      messageApi.warning(errMsg);
-      setStartingOllama(false);
-    }
-  };
-  
   // 诊断相关状态
   const [diagnosingModel, setDiagnosingModel] = useState<string | null>(null);
   const [diagnosisResult, setDiagnosisResult] = useState<DiagnosisResult | null>(null);
@@ -368,81 +333,6 @@ export default function ModelConfig() {
   }, []);
   const [localModels, setLocalModels] = useState<Array<{ filename: string; size: number; size_human: string; registered: boolean }>>([]);
 
-  // 远程模型检索
-  const [remoteSearchQuery, setRemoteSearchQuery] = useState('');
-  const [remoteSearchLoading, setRemoteSearchLoading] = useState(false);
-  const [remoteSearchResults, setRemoteSearchResults] = useState<Array<Record<string, any>>>([]);
-  // T-381：放宽标记 + 本次命中词（后端带回，前端据此高亮；带不回就按查询词自己切）
-  const [remoteSearchRelaxed, setRemoteSearchRelaxed] = useState(false);
-  const [remoteSearchTerms, setRemoteSearchTerms] = useState<string[]>([]);
-  const [expandedModels, setExpandedModels] = useState<Set<number>>(new Set());
-
-  // 搜索历史（localStorage 持久化）
-  const SEARCH_HISTORY_KEY = 'ollama_search_history';
-  const MAX_HISTORY = 20;
-  const [searchHistory, setSearchHistory] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) || '[]'); } catch { return []; }
-  });
-  const saveSearchHistory = useCallback((query: string) => {
-    const trimmed = query.trim();
-    if (!trimmed) return;
-    setSearchHistory(prev => {
-      const next = [trimmed, ...prev.filter(h => h !== trimmed)].slice(0, MAX_HISTORY);
-      localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, []);
-  const deleteSearchHistory = useCallback((query: string) => {
-    setSearchHistory(prev => {
-      const next = prev.filter(h => h !== query);
-      localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, []);
-
-  // 硬件检测与模型推荐
-  const [hwLoading, setHwLoading] = useState(true);
-  const [hwData, setHwData] = useState<HardwareDiagnostic | null>(null);
-  const [recsLoading, setRecsLoading] = useState(true);
-  const [recsData, setRecsData] = useState<{
-    writing_zone?: RecModelItem[];
-    analysis_zone?: RecModelItem[];
-    learning_zone?: RecModelItem[];
-    [key: string]: unknown;
-  } | null>(null);
-  const [diskSpace, setDiskSpace] = useState<{ free_gb: number; total_gb: number; used_gb: number; used_percent: number; path: string } | null>(null);
-  const { downloads: downloadStates, startDownload, pauseDownload, resumeDownload, cancelDownload, syncFromBackend } = useDownloadStore();
-  const _hwCache = useRef<HardwareDiagnostic | null>(null);
-
-  const fetchHardware = useCallback(async (forceRefresh = false) => {
-    if (!forceRefresh && _hwCache.current) { setHwData(_hwCache.current); setHwLoading(false); return; }
-    setHwLoading(true);
-    try {
-      const res = await healthApi.getHardwareDiagnostic(forceRefresh);
-      if (res.success && res.data) { setHwData(res.data); _hwCache.current = res.data; }
-    } catch { /* ignore */ }
-    finally { setHwLoading(false); }
-  }, []);
-
-  const fetchRecs = useCallback(async (forceRefresh = false) => {
-    setRecsLoading(true);
-    try {
-      const res = await client.get<{ success?: boolean; data?: unknown }>('/health/local-model-recs', { params: { force_refresh: forceRefresh } });
-      const body = res as { success?: boolean; data?: any };
-      if (body?.success && body.data) setRecsData(body.data);
-    } catch { /* ignore */ }
-    finally { setRecsLoading(false); }
-  }, []);
-
-  const fetchDiskSpace = useCallback(async () => {
-    try {
-      const res = await healthApi.getDiskSpace();
-      if (res.success && res.data) setDiskSpace(res.data);
-    } catch { /* ignore */ }
-  }, []);
-
-  useEffect(() => { fetchHardware(); fetchRecs(); syncFromBackend(); fetchDiskSpace(); fetchLocalModels(); }, [fetchHardware, fetchRecs, syncFromBackend]);
-
   // 获取本地模型文件列表
   const fetchLocalModels = useCallback(async () => {
     try {
@@ -463,26 +353,6 @@ export default function ModelConfig() {
     return { downloaded: true, registered: local.registered };
   }, [localModels]);
 
-  const renderDownloadButton = useCallback((model: { name: string; download_url?: string; [key: string]: unknown }) => {
-    const ds = downloadStates[model.name];
-    if (!ds || ds.status === 'idle') {
-      // 检查文件是否已存在于本地（页面刷新后 downloadStates 会丢失）
-      const fileStatus = getFileStatus(model.name);
-      if (fileStatus?.downloaded) {
-        return <Tag color={fileStatus.registered ? 'success' : 'blue'} icon={<CheckCircleOutlined />} style={{ margin: 0 }}>{fileStatus.registered ? '已安装' : '已下载'}</Tag>;
-      }
-      return <Button type="primary" size="small" icon={<DownloadOutlined />} onClick={() => startDownload(model.name, model.download_url || '')} style={{ background: 'var(--ds-success)', borderColor: 'var(--ds-success)', flexShrink: 0 }}>一键下载</Button>;
-    }
-    if (ds.status === 'downloading') {
-      return <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseDownload(model.name)} style={{ fontSize: 11, color: 'var(--ds-warning)', flexShrink: 0 }}>下载中 {ds.progress}%</Button>;
-    }
-    if (ds.status === 'paused') {
-      return <Button size="small" icon={<PlayCircleOutlined />} onClick={() => resumeDownload(model.name, model.download_url || '')} style={{ fontSize: 11, color: 'var(--ds-success)', flexShrink: 0 }}>继续 {ds.progress}%</Button>;
-    }
-    if (ds.status === 'success') return <Tag color="success" icon={<CheckCircleOutlined />}>已安装</Tag>;
-    return <Button size="small" icon={<DownloadOutlined />} danger onClick={() => startDownload(model.name, model.download_url || '')}>重试</Button>;
-  }, [downloadStates, startDownload, pauseDownload, resumeDownload, cancelDownload, getFileStatus]);
-  
   // 通用模型列表相关状态（替代原 OpenRouter 专用状态）
   /** 一键拉取全部提供商模型的进行中标记（逐家串行拉取，避免触发限流） */
   const [batchFetchLoading, setBatchFetchLoading] = useState(false);
@@ -1287,38 +1157,6 @@ export default function ModelConfig() {
       `这次取到 ${remotePickerTotal.current} 个模型，已添加 ${added.length} 个`
       + (empty.length ? `；${empty.join('、')}没有返回模型列表` : ''),
     );
-  };
-
-  // 远程 GGUF 模型检索
-  const handleRemoteSearch = async (query?: string) => {
-    const q = (query || remoteSearchQuery).trim();
-    if (!q) return;
-    if (!query) setRemoteSearchQuery(q);
-    setRemoteSearchLoading(true);
-    setRemoteSearchResults([]);
-    setRemoteSearchRelaxed(false);
-    setRemoteSearchTerms(splitSearchTerms(q));
-    try {
-      const resp = await aiClient.post('/ollama/remote-search', { query: q, limit: 5 });
-      const payload: any = (resp && typeof resp === 'object' && 'status' in resp && 'headers' in resp && resp.data)
-        ? resp.data
-        : resp;
-      const list: any[] = Array.isArray(payload)
-        ? payload
-        : (Array.isArray(payload?.data) ? payload.data : []);
-      setRemoteSearchResults(list);
-      setRemoteSearchRelaxed(Boolean(payload?.relaxed ?? payload?.data?.relaxed));
-      const rawTerms = payload?.terms ?? payload?.data?.terms;
-      if (Array.isArray(rawTerms) && rawTerms.length > 0) {
-        setRemoteSearchTerms(rawTerms.map((term: any) => String(term)));
-      }
-      saveSearchHistory(q);
-    } catch (e: unknown) {
-      const err = e as { message?: string };
-      messageApi.error('检索失败: ' + (err.message || '网络连接异常，请检查网络'));
-    } finally {
-      setRemoteSearchLoading(false);
-    }
   };
 
   // 组件挂载时检查 Ollama 状态（带延迟重试 + 周期性刷新 runningModels）
@@ -2238,631 +2076,29 @@ export default function ModelConfig() {
       </Card>
 
       {/* 硬件检测与模型推荐 */}
-      <Card
-        title={<span style={{ fontSize: 14, fontWeight: 600, color: 'var(--ds-text-primary)' }}><ThunderboltOutlined style={{ marginRight: 6, color: 'var(--ds-warning)' }} />硬件检测与模型推荐</span>}
-        extra={<Button size="small" onClick={() => { fetchHardware(true); fetchRecs(true); }} icon={<ReloadOutlined />}>刷新全部</Button>}
-        style={{
-          marginTop: 16,
-          background: 'var(--ds-surface)',
-          borderRadius: 12,
-          border: '1px solid var(--ds-border)',
-        }}
-        styles={{ body: { padding: 16 } }}
-      >
-        {hwLoading ? <Spin size="small" /> : hwData ? (
-          <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12 }}>
-              <div>
-                <Text type="secondary" style={{ fontSize: 12 }}>系统内存</Text><br />
-                <Text strong style={{ color: 'var(--ds-text-primary)' }}>{hwData.ram_gb} GB</Text>
-              </div>
-              <div>
-                <Text type="secondary" style={{ fontSize: 12 }}>GPU</Text><br />
-                <Text strong style={{ color: 'var(--ds-text-primary)' }}>{hwData.gpu_name || '未检测到'}</Text>
-              </div>
-              <div>
-                <Text type="secondary" style={{ fontSize: 12 }}>显存</Text><br />
-                <Text strong style={{ color: 'var(--ds-text-primary)' }}>{hwData.vram_gb > 0 ? `${hwData.vram_gb} GB` : '无'}</Text>
-              </div>
-              <div>
-                <Text type="secondary" style={{ fontSize: 12 }}>磁盘可用{diskSpace?.path ? ` (${diskSpace.path.charAt(0)}:)` : ''}</Text><br />
-                {diskSpace ? (
-                  <Text strong style={{ color: diskSpace.free_gb < 10 ? 'var(--ds-error)' : diskSpace.free_gb < 30 ? 'var(--ds-warning)' : 'var(--ds-text-primary)' }}>
-                    {diskSpace.free_gb} GB
-                    <Text type="secondary" style={{ fontSize: 11, marginLeft: 4 }}>/ {diskSpace.total_gb} GB</Text>
-                  </Text>
-                ) : (
-                  <Text type="secondary">检测中...</Text>
-                )}
-              </div>
-            </div>
-            {diskSpace && diskSpace.free_gb < 10 && (
-              <div style={{
-                padding: '8px 12px', borderRadius: 6,
-                background: 'var(--ds-surface-hover)',
-                border: '1px solid var(--ds-border)',
-                fontSize: 12, color: 'var(--ds-error)',
-              }}>
-                磁盘剩余空间不足 {diskSpace.free_gb} GB，部分大模型可能无法下载。建议清理磁盘空间后再下载。
-              </div>
-            )}
-            {hwData.recommendations.length > 0 && (
-              <Collapse ghost
-                items={[
-                  hwData.recommendations.some((m) => m.status === 'perfect') ? {
-                    key: 'perfect',
-                    label: <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)', fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <Icon name="check-circle" size={13} tone="success" /> 极速续写区（100% 显卡加速）
-                    </span>,
-                    children: <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                      {hwData.recommendations.filter((m) => m.status === 'perfect').map((m) => (
-                        <div key={m.ollama_tag} style={{ padding: '10px 12px', borderRadius: 8, border: `1px solid var(--ds-success)`, background: 'var(--ds-surface-hover)', marginBottom: 8 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div>
-                              <Text strong style={{ color: 'var(--ds-text-primary)' }}>{m.name}</Text>
-                              <Tag color="success" style={{ marginLeft: 8, fontSize: 11 }}>{m.category}</Tag>
-                              <Text type="secondary" style={{ fontSize: 11, marginLeft: 4 }}>{m.params_b}B · {m.required_vram_gb}GB 显存</Text>
-                            </div>
-                            {m.download_url ? renderDownloadButton(m) : <Button size="small" icon={<DownloadOutlined />} disabled>暂无下载</Button>}
-                          </div>
-                          <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', display: 'block', marginTop: 4 }}>{m.reason}</Text>
-                        </div>
-                      ))}
-                    </Space>,
-                  } : null,
-                  hwData.recommendations.some((m) => m.status === 'standard') ? {
-                    key: 'standard',
-                    label: <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)', fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <Icon name="circle-dot" size={13} tone="warning" /> 深度大纲规划区（CPU+GPU 混合动力）
-                    </span>,
-                    children: <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                      {hwData.recommendations.filter((m) => m.status === 'standard').map((m) => (
-                        <div key={m.ollama_tag} style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--ds-warning)', background: 'var(--ds-surface-hover)', marginBottom: 8 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div>
-                              <Text strong style={{ color: 'var(--ds-text-primary)' }}>{m.name}</Text>
-                              <Tag color="warning" style={{ marginLeft: 8, fontSize: 11 }}>{m.category}</Tag>
-                              <Text type="secondary" style={{ fontSize: 11, marginLeft: 4 }}>{m.params_b}B · {m.required_vram_gb}GB 显存</Text>
-                            </div>
-                            {m.download_url ? renderDownloadButton(m) : <Button size="small" icon={<DownloadOutlined />} disabled>暂无下载</Button>}
-                          </div>
-                          <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', display: 'block', marginTop: 4 }}>{m.reason}</Text>
-                        </div>
-                      ))}
-                    </Space>,
-                  } : null,
-                  hwData.recommendations.some((m) => m.tag_type === 'deconstruction') ? {
-                    key: 'deconstruction',
-                    label: <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)', fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <Icon name="scroll" size={13} tone="secondary" /> 爆款拆书 / 长文分析专家模型
-                    </span>,
-                    children: <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                      {hwData.recommendations.filter((m) => m.tag_type === 'deconstruction').map((m) => (
-                         <div key={m.ollama_tag} style={{ padding: '10px 12px', borderRadius: 8, border: `1px solid var(--ds-accent)`, background: 'var(--ds-surface-hover)', marginBottom: 8 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div>
-                              <Text strong style={{ color: 'var(--ds-text-primary)' }}>{m.name}</Text>
-                              <Tag color="purple" style={{ marginLeft: 8, fontSize: 11 }}>{m.category}</Tag>
-                              <Text type="secondary" style={{ fontSize: 11, marginLeft: 4 }}>{m.params_b}B · {m.required_vram_gb}GB 显存</Text>
-                            </div>
-                            {m.download_url ? renderDownloadButton(m) : <Button size="small" icon={<DownloadOutlined />} disabled>暂无下载</Button>}
-                          </div>
-                          <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', display: 'block', marginTop: 4 }}>{m.reason}</Text>
-                        </div>
-                      ))}
-                    </Space>,
-                  } : null,
-                ].filter((x): x is NonNullable<typeof x> => x != null)}
-              />
-            )}
-          </Space>
-        ) : <Text type="secondary">无法获取硬件信息</Text>}
-      </Card>
-
-      {/* GGUF 端侧模型推荐 */}
-      {recsData && (
-        <Card
-          title={<span style={{ fontSize: 14, color: 'var(--ds-text-primary)' }}>GGUF 端侧模型推荐（按显存分级）</span>}
-          extra={<Button size="small" onClick={() => fetchRecs(true)} icon={<ReloadOutlined />}>刷新推荐</Button>}
-          style={{
-            marginTop: 16,
-            background: 'var(--ds-surface)',
-            borderRadius: 8,
-            border: '1px solid var(--ds-border)',
-          }}
-          styles={{ body: { padding: 16 } }}
-        >
-          {recsLoading ? <Spin size="small" /> : (
-            <Collapse ghost
-              items={[
-                {
-                  key: 'writing',
-                  label: <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Icon name="edit" size={13} tone="success" /> 极速续写区（低延迟，100% 显卡加速）
-                  </span>,
-                  children: <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                    {(recsData.writing_zone || []).map((model) => (
-                      <div key={model.name} style={{ padding: '12px 16px', borderRadius: 8, border: '1px solid var(--ds-success)', background: 'var(--ds-surface-hover)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                          <div style={{ flex: 1, minWidth: 200 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <Text strong style={{ color: 'var(--ds-text-primary)' }}>{model.name}</Text>
-                              <Tag color="success" style={{ fontSize: 11 }}>{model.tag}</Tag>
-                              <Tag style={{ fontSize: 11 }}>{model.size}</Tag>
-                              <Text type="secondary" style={{ fontSize: 11 }}>显存需求: {model.vram_required}</Text>
-                            </div>
-                            <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', display: 'block', marginTop: 4 }}>{model.desc}</Text>
-                          </div>
-                          {renderDownloadButton(model as { name: string; download_url?: string; [key: string]: unknown })}
-                        </div>
-                      </div>
-                    ))}
-                  </Space>,
-                },
-                {
-                  key: 'analysis',
-                  label: <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Icon name="trending" size={13} tone="accent" /> AI 扫榜与数据分析推荐区
-                  </span>,
-                  children: <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                    {(recsData.analysis_zone || []).map((model) => (
-                      <div key={model.name} style={{ padding: '12px 16px', borderRadius: 8, border: '1px solid var(--ds-accent)', background: 'var(--ds-surface-hover)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                          <div style={{ flex: 1, minWidth: 200 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <Text strong style={{ color: 'var(--ds-text-primary)' }}>{model.name}</Text>
-                              <Tag color="purple" style={{ fontSize: 11 }}>{model.tag}</Tag>
-                              <Tag style={{ fontSize: 11 }}>{model.size}</Tag>
-                              <Text type="secondary" style={{ fontSize: 11 }}>显存需求: {model.vram_required}</Text>
-                            </div>
-                            <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', display: 'block', marginTop: 4 }}>{model.desc}</Text>
-                          </div>
-                          {renderDownloadButton(model as { name: string; download_url?: string; [key: string]: unknown })}
-                        </div>
-                      </div>
-                    ))}
-                  </Space>,
-                },
-                {
-                  key: 'learning',
-                  label: <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <Icon name="brain" size={13} tone="secondary" /> 学习引擎专属分析区
-                  </span>,
-                  children: <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                    {(recsData.learning_zone || []).map((model) => (
-                      <div key={model.name} style={{ padding: '12px 16px', borderRadius: 8, border: '1px solid var(--ds-warning)', background: 'var(--ds-surface-hover)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                          <div style={{ flex: 1, minWidth: 200 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <Text strong style={{ color: 'var(--ds-text-primary)' }}>{model.name}</Text>
-                              <Tag color="orange" style={{ fontSize: 11 }}>{model.tag}</Tag>
-                              <Tag style={{ fontSize: 11 }}>{model.size}</Tag>
-                              <Text type="secondary" style={{ fontSize: 11 }}>显存需求: {model.vram_required}</Text>
-                            </div>
-                            <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', display: 'block', marginTop: 4 }}>{model.desc}</Text>
-                          </div>
-                          {renderDownloadButton(model as { name: string; download_url?: string; [key: string]: unknown })}
-                        </div>
-                      </div>
-                    ))}
-                  </Space>,
-                },
-              ]}
-            />
-          )}
-        </Card>
-      )}
-
-      {/* Ollama 本地引擎 + 本地模型文件管理（合并） */}
-      <Card
-        style={{
-          marginTop: 16,
-          background: 'var(--ds-surface)',
-          borderRadius: 12,
-          border: '1px solid var(--ds-border)',
-        }}
-        styles={{ body: { padding: 16 } }}
-      >
-        {/* 引擎状态头部 */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-          <Space size={12}>
-            <div style={{ width: 34, height: 34, borderRadius: 9, background: 'var(--ds-surface-selected)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Icon name="bot" size={17} tone="accent" />
-            </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <Text strong style={styles.textWhite}>Ollama 本地引擎</Text>
-                {ollamaStatus.isRunning && (
-                  <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
-                    {ollamaStatus.isEmbedded ? '内置嵌入服务' : '系统服务'}
-                  </Tag>
-                )}
-                <Tag color={ollamaStatus.isRunning ? 'success' : 'default'} style={{ margin: 0, fontSize: 11 }}>
-                  端口: {ollamaStatus.port || 11434}
-                </Tag>
-                {ollamaStatus.runningModels && ollamaStatus.runningModels.length > 0 && (
-                  <Tag color="processing" style={{ margin: 0, fontSize: 11 }}>
-                    {ollamaStatus.runningModels.length} 个模型显存驻留
-                  </Tag>
-                )}
-              </div>
-              <div style={{ marginTop: 4 }}>
-                <Badge status={ollamaStatus.isRunning ? 'success' : 'warning'} />
-                <Text style={{ ...styles.textMuted, marginLeft: 6, fontSize: 12 }}>
-                  {ollamaStatus.isRunning 
-                    ? `内置服务运行中 · 端口 ${ollamaStatus.port || 11434}（已注册 ${localModels.filter(m => m.registered).length} 个本地模型）` 
-                    : '本地内置服务待命中 · 点击右侧「一键拉起服务」即可直接激活'}
-                </Text>
-              </div>
-            </div>
-          </Space>
-          <Space size={8}>
-            {!ollamaStatus.isRunning && (
-              <Button
-                type="primary"
-                size="small"
-                icon={<PlayCircleOutlined />}
-                loading={startingOllama}
-                onClick={handleStartOllama}
-              >
-                一键拉起内置服务
-              </Button>
-            )}
-            <Button
-              size="small"
-              icon={<FolderOpenOutlined />}
-              onClick={async () => {
-                try {
-                  const res = await client.post<{ success?: boolean; message?: string }>('/ollama/open-folder');
-                  const body = res as { success?: boolean; message?: string };
-                  if (body.success) message.success(body.message || '已打开本地模型文件夹');
-                  else message.warning(body.message || '打开模型文件夹失败');
-                } catch {
-                  message.error('打开模型文件夹请求失败');
-                }
-              }}
-            >
-              打开模型文件夹
-            </Button>
-            <Tooltip title="刷新 Ollama 状态并按需唤醒内置服务">
-              <Button size="small" icon={<ReloadOutlined />} onClick={() => { checkOllamaStatus(); fetchLocalModels(); }}>刷新</Button>
-            </Tooltip>
-          </Space>
-        </div>
-
-        {/* 已注册模型列表 */}
-        {localModels.filter(m => m.registered).length > 0 && (
-          <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
-            {localModels.filter(m => m.registered).map((model) => (
-              <Col xs={24} sm={12} md={8} key={model.filename}>
-                <div style={{
-                  padding: '10px 12px',
-                  borderRadius: 6,
-                  background: 'var(--ds-surface-hover)',
-                  border: '1px solid var(--ds-border)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                }}>
-                  <span style={{ display: 'inline-flex', flexShrink: 0 }}>
-                    <Icon name="cpu" size={18} tone="tertiary" />
-                  </span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <Text strong style={{ fontSize: 13, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{model.filename.replace('.gguf', '')}</Text>
-                    <Text type="secondary" style={{ fontSize: 11 }}>{model.size_human} · 端口: {ollamaStatus.port || 11434}</Text>
-                  </div>
-                  <Tag color="success" style={{ fontSize: 10, margin: 0 }}>Ollama</Tag>
-                </div>
-              </Col>
-            ))}
-          </Row>
-        )}
-
-        {/* 分割线 + 本地模型文件管理 */}
-        <div style={{ borderTop: '1px solid var(--ds-border)', paddingTop: 12 }}>
-          <LocalModelManager isDark={isDark} onRegisterSuccess={() => { checkOllamaStatus(); fetchLocalModels(); useSettingsStore.getState().fetchModels(); }} onDeleteSuccess={() => { checkOllamaStatus(); fetchLocalModels(); useSettingsStore.getState().fetchModels(); }} />
-        </div>
-      </Card>
-
-      {/* LM Studio 兼容互联提示 */}
-      <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Icon name="info" size={13} tone="tertiary" />
-        <Text type="secondary" style={{ fontSize: 11 }}>
-          本地生态联动：除内置引擎外，亦支持在上方添加模型时选择「Local/OpenAI 兼容」直连本机 LM Studio 服务（默认端口 1234）。
-        </Text>
-      </div>
-
-      {/* 全网 GGUF 模型远程检索 */}
-      <Card
-        style={{
-          marginTop: 16,
-          background: 'var(--ds-surface)',
-          borderRadius: 12,
-          border: '1px solid var(--ds-border)',
-        }}
-        styles={{ body: { padding: 16 } }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-          <div style={{ width: 34, height: 34, borderRadius: 9, background: 'var(--ds-surface-selected)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Icon name="search" size={17} tone="accent" />
+      {/*
+        本地模型相关（硬件检测、按显存分级推荐、模型文件管理、全网 GGUF 检索）
+        已整块迁到「设置 → 本地推理引擎」：它们在那一页才真正被用起来（下载、注册、
+        换目录、看显存），留在模型配置页只会让用户以为「软件里有两套下载」。
+        这里保留一条明确入口，避免功能看起来凭空消失。
+      */}
+      <Card style={{ marginTop: 16, background: 'var(--ds-surface)', borderRadius: 12, border: '1px solid var(--ds-border)' }} styles={{ body: { padding: 16 } }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ width: 34, height: 34, borderRadius: 9, background: 'var(--ds-surface-selected)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <Icon name="cpu" size={17} tone="accent" />
           </div>
-          <Text strong style={styles.textWhite}>全网 GGUF 模型检索</Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>（HuggingFace + 魔搭社区）</Text>
-          <Tooltip
-            title={
-              <div style={{ fontSize: 11, lineHeight: 1.8, padding: 4 }}>
-                <strong>模型参数量 (B) 与标准显存对照表：</strong><br />
-                <span style={{ color: 'var(--ds-success)' }}>1.5B ~ 2B</span>：约需 <strong>1.5G - 2.5G</strong> 显存（轻量级）<br />
-                <span style={{ color: 'var(--ds-info)' }}>7B ~ 8B</span>：约需 <strong>5G - 8G</strong> 显存（网文黄金规格）<br />
-                <span style={{ color: 'var(--ds-info)' }}>12B ~ 14B</span>：约需 <strong>8G - 12G</strong> 显存（中重度）<br />
-                <span style={{ color: 'var(--ds-error)' }}>26B ~ 32B</span>：约需 <strong>16G - 24G</strong> 显存（推荐 3090/4090）<br />
-                <span style={{ color: 'var(--ds-error)' }}>70B ~ 72B</span>：约需 <strong>40G - 48G</strong> 显存（多卡运行）<br />
-                <em style={{ fontSize: 10, color: 'var(--ds-text-tertiary)' }}>※ 基于 Q4_K_M 量化规格，含 KV Cache 预留。</em>
-              </div>
-            }
-            styles={{ container: { maxWidth: 350 } }}
-          >
-            <QuestionCircleOutlined style={{ color: 'var(--ds-text-tertiary)', cursor: 'pointer', fontSize: 14 }} />
-          </Tooltip>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Input
-            placeholder="输入模型关键词，如 gemma、qwen、llama..."
-            value={remoteSearchQuery}
-            onChange={(e) => setRemoteSearchQuery(e.target.value)}
-            onPressEnter={() => handleRemoteSearch()}
-            style={{ flex: 1 }}
-          />
-          <Button
-            type="primary"
-            icon={<CloudDownloadOutlined />}
-            loading={remoteSearchLoading}
-            onClick={() => handleRemoteSearch()}
-          >
-            检索
+          <div style={{ flex: 1, minWidth: 240 }}>
+            <Text strong style={styles.textWhite}>本地模型已合并到「本地推理引擎」</Text>
+            <div style={{ marginTop: 2 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                硬件检测、按显存推荐、模型文件管理与全网 GGUF 检索，现在都在那一页（按「先看机器 → 再看引擎 → 选模型 → 管文件」的顺序）。
+              </Text>
+            </div>
+          </div>
+          <Button size="small" icon={<ThunderboltOutlined />} onClick={() => navigate('/settings/local-engine')}>
+            去本地推理引擎
           </Button>
         </div>
-        {searchHistory.length > 0 && remoteSearchResults.length === 0 && !remoteSearchLoading && (
-          <div style={{ marginTop: 8 }}>
-            <Text type="secondary" style={{ fontSize: 11 }}>搜索记录</Text>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-              {searchHistory.map(h => (
-                <Tag
-                  key={h}
-                  style={{ cursor: 'pointer', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  onClick={() => { setRemoteSearchQuery(h); handleRemoteSearch(h); }}
-                  closable
-                  onClose={(e) => { e.preventDefault(); e.stopPropagation(); deleteSearchHistory(h); }}
-                  color={h === remoteSearchQuery ? 'blue' : undefined}
-                >
-                  {h}
-                </Tag>
-              ))}
-            </div>
-          </div>
-        )}
-        {remoteSearchResults.length > 0 && (
-          <div style={{ marginTop: 12 }}>
-            {remoteSearchRelaxed && (
-              <div data-testid="gguf-search-relaxed" style={{ marginBottom: 8, fontSize: 11, color: 'var(--ds-text-secondary)' }}>
-                {GGUF_SEARCH_RELAXED}
-              </div>
-            )}
-            {remoteSearchResults.map((model, idx: number) => {
-              const files = (model.gguf_files || []) as Array<Record<string, any>>;
-              const recommended = files.find((f) => f.is_recommended);
-              const advanced = files.filter((f) => !f.is_recommended);
-              const isExpanded = expandedModels.has(idx);
-              const getDownloadUrl = (repoId: string, filename: string) => {
-                if (model.provider === 'ModelScope') {
-                  return `https://modelscope.cn/api/v1/models/${repoId}/repo?Revision=master&FilePath=${filename}`;
-                }
-                return `https://huggingface.co/${repoId}/resolve/main/${filename}`;
-              };
-
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: '1px solid var(--ds-border)',
-                    background: 'var(--ds-surface-hover)',
-                    marginBottom: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
-                    <Space size={8} wrap>
-                      <Tag color={model.provider === 'ModelScope' ? 'orange' : 'blue'} style={{ fontSize: 10, margin: 0 }}>{model.provider}</Tag>
-                      <Text strong style={{ fontSize: 13 }} data-testid="gguf-result-name">
-                        <HighlightedText text={model.name || model.repo_id} terms={remoteSearchTerms} />
-                      </Text>
-                      {(() => {
-                        const quant = parseGgufQuant(recommended?.filename || model.name || model.repo_id);
-                        if (!quant) return null;
-                        return <Tag color="geekblue" style={{ margin: 0, fontSize: 10 }}>{quant}</Tag>;
-                      })()}
-                      {(() => {
-                        const fileStatus = getFileStatus(model.repo_id);
-                        if (fileStatus?.downloaded && fileStatus.registered) {
-                          return <Tag color="success" style={{ margin: 0, fontSize: 10 }}>已下载并注册</Tag>;
-                        }
-                        if (fileStatus?.downloaded) {
-                          return <Tag color="warning" style={{ margin: 0, fontSize: 10 }}>已下载未注册</Tag>;
-                        }
-                        return null;
-                      })()}
-                      {(() => {
-                        const ps = getModelParamSize(model.repo_id);
-                        if (!ps) return null;
-                        const vr = getVramRange(ps);
-                        const userVram = hwData?.vram_gb || 6;
-                        const overloaded = vr.minVram > userVram;
-                        return (
-                          <Space size={4} style={{ marginLeft: 4 }}>
-                            <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>{ps} 规格</Tag>
-                            <span style={{ fontSize: 10, color: 'var(--ds-text-tertiary)' }}>(显存: {vr.range})</span>
-                            {overloaded && (
-                              <Tag color="orange" icon={<WarningOutlined />} style={{ margin: 0, fontSize: 10 }}>
-                                超出您显存 ({userVram}G)
-                              </Tag>
-                            )}
-                          </Space>
-                        );
-                      })()}
-                    </Space>
-                    <Text type="secondary" style={{ fontSize: 11 }}>
-                      {model.likes
-                        ? `星标 ${Number(model.likes).toLocaleString()} · 下载量 ${Number(model.downloads || 0).toLocaleString()}`
-                        : `下载量: ${Number(model.downloads || 0).toLocaleString()}`}
-                    </Text>
-                  </div>
-
-                  {/* 作者/简介同样高亮：命中词落在哪个字段，用户都要看得见 */}
-                  {(model.author || model.description) && (
-                    <div data-testid="gguf-result-meta" style={{ marginTop: 4, fontSize: 11, color: 'var(--ds-text-secondary)', lineHeight: 1.7 }}>
-                      {model.author ? (
-                        <span style={{ marginRight: 10 }}>作者：<HighlightedText text={model.author} terms={remoteSearchTerms} /></span>
-                      ) : null}
-                      {model.description ? (
-                        <span>简介：<HighlightedText text={model.description} terms={remoteSearchTerms} /></span>
-                      ) : null}
-                    </div>
-                  )}
-
-                  {/* 黄金推荐文件 */}
-                  {recommended && (
-                    <div style={{
-                      marginTop: 8,
-                      background: 'var(--ds-surface-hover)',
-                      border: '1px solid var(--ds-success)',
-                      borderRadius: 8,
-                      padding: '10px 14px',
-                    }}>
-                      <div style={{ fontSize: 11, color: 'var(--ds-success)', fontWeight: 600, marginBottom: 4 }}>
-                        ⭐ 针对您当前配置的黄金首选推荐（直接下载此文件即可）
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        {(() => {
-                          const dlKey = model.repo_id;
-                          const ds = downloadStates[dlKey];
-                          const dlUrl = getDownloadUrl(model.repo_id, recommended.filename);
-                          const fileName = recommended.filename.split('/').pop();
-                          const fileLabel = `${fileName} (${recommended.size_gb} GB)`;
-                          const fileStatus = getFileStatus(model.repo_id);
-                          if (fileStatus?.downloaded && fileStatus.registered) {
-                            return <Tag color="success" icon={<CheckCircleOutlined />} style={{ fontSize: 12 }}>已安装</Tag>;
-                          }
-                          if (fileStatus?.downloaded) {
-                            return <Tag color="warning" style={{ fontSize: 12 }}>已下载未注册</Tag>;
-                          }
-                          if (!ds) {
-                            return (
-                               <Button type="primary" size="small" icon={<ThunderboltOutlined />} style={{ background: 'var(--ds-success)', border: 'none', fontSize: 12 }} onClick={() => startDownload(dlKey, dlUrl)}>
-                                {fileLabel}
-                              </Button>
-                            );
-                          }
-                          if (ds.status === 'downloading') {
-                            const speedMB = ds.speed ? (ds.speed / 1024 / 1024).toFixed(1) : '0.0';
-                            const mb = ds.bytes ? (ds.bytes / 1024 / 1024).toFixed(0) : '0';
-                            const totalMB = ds.total ? (ds.total / 1024 / 1024).toFixed(0) : '?';
-                            return (
-                              <div style={{ width: 280 }}>
-                                <Text strong style={{ fontSize: 12, color: 'var(--ds-success)' }}>{fileName}</Text>
-                                <Progress percent={ds.progress} size="small" status="active" strokeColor="var(--ds-success)" />
-                                <div style={{ fontSize: 10, color: 'var(--ds-text-tertiary)', fontFamily: 'monospace', display: 'flex', justifyContent: 'space-between' }}>
-                                  <span>{mb}/{totalMB} MB · {speedMB} MB/s</span>
-                                  <Space size={2}>
-                                    <Button type="text" size="small" icon={<PauseCircleOutlined />} onClick={() => pauseDownload(dlKey)} style={{ fontSize: 11, color: 'var(--ds-warning)' }} />
-                                    <Button type="text" size="small" icon={<StopOutlined />} onClick={() => cancelDownload(dlKey)} style={{ fontSize: 11, color: 'var(--ds-error)' }} />
-                                  </Space>
-                                </div>
-                              </div>
-                            );
-                          }
-                          if (ds.status === 'paused') {
-                            return (
-                              <div style={{ width: 280 }}>
-                                <Text strong style={{ fontSize: 12, color: 'var(--ds-warning)' }}>{fileName}</Text>
-                                <Progress percent={ds.progress} size="small" status="exception" strokeColor="var(--ds-warning)" />
-                                <div style={{ fontSize: 10, color: 'var(--ds-warning)', display: 'flex', justifyContent: 'space-between' }}>
-                                  <span>已暂停</span>
-                                  <Space size={2}>
-                                    <Button type="text" size="small" icon={<PlayCircleOutlined />} onClick={() => resumeDownload(dlKey, dlUrl)} style={{ fontSize: 11, color: 'var(--ds-success)' }}>继续</Button>
-                                    <Button type="text" size="small" icon={<StopOutlined />} onClick={() => cancelDownload(dlKey)} style={{ fontSize: 11, color: 'var(--ds-error)' }} />
-                                  </Space>
-                                </div>
-                              </div>
-                            );
-                          }
-                          if (ds.status === 'success') return <Tag color="success" icon={<CheckCircleOutlined />}>已安装</Tag>;
-                          return <Button size="small" icon={<DownloadOutlined />} danger onClick={() => startDownload(dlKey, dlUrl)}>重试</Button>;
-                        })()}
-                        <span style={{ fontSize: 12, color: 'var(--ds-text-secondary)' }}>
-                          {recommended.suitability?.mode_label || ''} {recommended.suitability?.reason ? `- ${recommended.suitability.reason}` : ''}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 进阶规格折叠 */}
-                  {advanced.length > 0 && (
-                    <div style={{ marginTop: 8 }}>
-                      <Button
-                        type="text"
-                        size="small"
-                        onClick={() => {
-                          const next = new Set(expandedModels);
-                          if (next.has(idx)) next.delete(idx); else next.add(idx);
-                          setExpandedModels(next);
-                        }}
-                        style={{ padding: 0, fontSize: 11, color: 'var(--ds-accent)' }}
-                      >
-                        {isExpanded ? '收起其他进阶规格 ▲' : `展开其他 ${advanced.length} 个进阶规格... ▼`}
-                      </Button>
-                      {isExpanded && (
-                        <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6, background: 'var(--ds-surface-hover)', padding: 10, borderRadius: 6 }}>
-                          {advanced.map((file, fi: number) => (
-                              <Tooltip key={fi} title={file.suitability?.reason || ''}>
-                                {(() => {
-                                  const fileStatus = getFileStatus(model.repo_id);
-                                  if (fileStatus?.downloaded && fileStatus.registered) {
-                                    return <Tag color="success" style={{ fontSize: 10 }}>已安装</Tag>;
-                                  }
-                                  if (fileStatus?.downloaded) {
-                                    return <Tag color="warning" style={{ fontSize: 10 }}>已下载</Tag>;
-                                  }
-                                  return (
-                                    <Button
-                                      size="small"
-                                      style={{ fontSize: 11, height: 24 }}
-                                      onClick={() => startDownload(model.repo_id, getDownloadUrl(model.repo_id, file.filename))}
-                                    >
-                                      {file.filename.split('/').pop()} · {file.size_gb}GB
-                                    </Button>
-                                  );
-                                })()}
-                            </Tooltip>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {remoteSearchResults.length === 0 && !remoteSearchLoading && remoteSearchQuery && (
-          <div data-testid="gguf-search-empty" style={{ marginTop: 12, textAlign: 'center', padding: '16px 0' }}>
-            <Text type="secondary" style={{ fontSize: 13 }}>{GGUF_SEARCH_EMPTY}</Text>
-            <br />
-            <Text type="secondary" style={{ fontSize: 11, marginTop: 4, display: 'block' }}>
-              {remoteSearchRelaxed ? GGUF_SEARCH_RELAXED_EMPTY : GGUF_SEARCH_EMPTY_HINT}
-            </Text>
-          </div>
-        )}
       </Card>
 
       {/* 本机模型设置（已抽取到独立子组件 LocalModelEditModal） */}
