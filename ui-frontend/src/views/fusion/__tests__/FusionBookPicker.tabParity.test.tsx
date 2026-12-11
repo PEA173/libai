@@ -2,8 +2,9 @@
 /**
  * 熔炉榜单页签 == AI 扫榜页签（用户要求「对齐成扫榜的完整页签」）。
  *
- * 以前熔炉只看后端 rankTypes：七猫只给 6 个榜（没有女频那五个）、番茄没有男频完本、
- * 起点没有 8 个榜。扫榜有、熔炉没有，同一平台点进去看到的是残缺的一套。
+ * 以前熔炉只看后端 rankTypes：七猫只给 6 个榜（没有女频那五个）、起点没有 8 个榜。
+ * 扫榜有、熔炉没有，同一平台点进去看到的是残缺的一套。后来为「对齐」又凭印象
+ * 多加了番茄「男频完本榜」——扫榜频道表里根本没有这个榜，2026-12-11 已删掉。
  * 现在两边读同一张 `@/constants/rankingBoards` 表，这里逐项比对：
  *   1) 每个平台的页签文字 / 顺序与表完全一致；
  *   2) 点下去发出的 rank_type / gender 就是表里写的；
@@ -115,12 +116,12 @@ afterEach(() => {
 });
 
 describe('页签与 AI 扫榜逐项一致', () => {
-  it('番茄：6 个页签，含男频完本榜与短故事', async () => {
+  it('番茄：5 个页签与扫榜一致，不再多出「男频完本榜」', async () => {
     await renderPicker();
     const expected = tabLabelsOf('fanqie');
     await waitFor(() => expect(tabLabels()).toEqual(expected));
-    expect(expected).toHaveLength(6);
-    expect(expected).toContain('男频完本榜');
+    expect(expected).toHaveLength(5);
+    expect(expected).not.toContain('男频完本榜');
     expect(expected).toContain('短故事');
   });
 

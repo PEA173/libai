@@ -111,6 +111,23 @@ describe('番茄短故事频道', () => {
       expect(call?.[3]).toBe('short');
     });
   });
+
+  it('短故事分类与扫榜同源：不止婚姻家庭，选「女生生活」就按它取数', async () => {
+    await renderPicker();
+    fireEvent.click(screen.getByRole('button', { name: '短故事' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '女生生活' })).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /玄\s*学/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '男生生活' })).toBeInTheDocument();
+
+    getRanking.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '女生生活' }));
+    await waitFor(() => {
+      const call = getRanking.mock.calls.at(-1);
+      expect(call?.[1]).toBe('短故事');
+      expect(call?.[2]).toBe('女生生活');
+      expect(call?.[3]).toBe('short');
+    });
+  });
 });
 
 describe('书籍数量与 AI 扫榜对齐', () => {

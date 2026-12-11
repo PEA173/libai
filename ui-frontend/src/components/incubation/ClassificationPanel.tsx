@@ -280,7 +280,9 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   }, [insightSourced, project.project_id, insightReport.length, bp.core_genres?.length, bp.key_tags?.length]);
 
   const handleChannelChange = (value: ChannelKey) => {
-    savePatch({ channel: value, category: '' });
+    // 通用题材两边都有：换频道时留着；只有频道专属题材失效才清空
+    const keep = bp.category && categoriesOfChannel(value, storyLength).includes(bp.category);
+    savePatch({ channel: value, category: keep ? bp.category : '' });
   };
 
   const closeRecModal = () => {

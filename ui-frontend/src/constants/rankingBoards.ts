@@ -12,7 +12,13 @@
  *   · tabs     key → { label, gender, rankType }；key 只在本平台内唯一
  *   · gender   male / female / short / all，直接进请求的 gender 参数
  *   · rankType 直接进请求的 rank_type 参数（后端按 name 或 list_key 解析）
+ *
+ * 2026-12-11 复核：页签与分类必须与扫榜的频道表（constants/rankingChannels.ts）
+ * 一一对应，不能凭印象多写一个榜。番茄原先多出的「男频完本榜」在扫榜根本没有频道，
+ * 已删除；rankingTabCategories 也从同一份频道表取分类，避免短故事只剩「婚姻家庭」。
  */
+import { findRankingChannel, rankingChannelCategories, RANKING_CHANNEL_PLATFORMS } from './rankingChannels';
+
 export interface RankingBoardTab {
   label: string;
   gender?: 'male' | 'female' | 'short' | 'all';
@@ -32,11 +38,10 @@ export const RANKING_PLATFORMS: RankingPlatform[] = [
     label: '番茄小说',
     emoji: '🍅',
     tabs: {
-      male_reading: { label: '男频阅读榜', gender: 'male', rankType: '阅读榜' },
-      male_new: { label: '男频新书榜', gender: 'male', rankType: '新书榜' },
-      male_completed: { label: '男频完本榜', gender: 'male', rankType: '完本榜' },
       female_reading: { label: '女频阅读榜', gender: 'female', rankType: '阅读榜' },
       female_new: { label: '女频新书榜', gender: 'female', rankType: '新书榜' },
+      male_reading: { label: '男频阅读榜', gender: 'male', rankType: '阅读榜' },
+      male_new: { label: '男频新书榜', gender: 'male', rankType: '新书榜' },
       short_story: { label: '短故事', gender: 'short', rankType: '短故事' },
     },
   },
@@ -153,4 +158,43 @@ export function defaultRankingTabKey(platformId: string, channel?: string): stri
     if (matched) return matched;
   }
   return keys[0];
+}
+
+/** 某个页签下应该出现的分类：直接读扫榜频道表，不在熔炉里另抄一份 */
+export function rankingTabCategories(platformId: string, tabKey: string): string[] {
+  const tab = findRankingPlatform(platformId)?.tabs[tabKey];
+  if (!tab) return [];
+  const channel = findRankingChannel(platformId, tab);
+  return channel ? rankingChannelCategories(channel) : [];
+}
+
+/**
+ * 页签表 ↔ 扫榜频道表的一致性核对：多一个榜、少一个榜、多一个平台都会列出来。
+ * 供回归测试钉死，避免「对齐过一次」之后又各写一套。
+ */
+export function rankingBoardParityIssues(): string[] {
+  const issues: string[] = [];
+  for (const platform of RANKING_CHANNEL_PLATFORMS) {
+    const board = findRankingPlatform(platform.id);
+    if (!board) {
+      issues.push(`${platform.id}: 扫榜有频道，但页签表没有这个平台`);
+      continue;
+    }
+    for (const channel of platform.channels) {
+      if (!Object.values(board.tabs).some((t) => t.label === channel.name && t.gender === channel.gender)) {
+        issues.push(`${platform.id}: 扫榜有「${channel.name}」(${channel.gender})，页签表缺`);
+      }
+    }
+    for (const [key, tab] of Object.entries(board.tabs)) {
+      if (!platform.channels.some((c) => c.name === tab.label && c.gender === tab.gender)) {
+        issues.push(`${platform.id}: 页签表多了「${tab.label}」(${key})，扫榜没有这个频道`);
+      }
+    }
+  }
+  for (const board of RANKING_PLATFORMS) {
+    if (!RANKING_CHANNEL_PLATFORMS.some((p) => p.id === board.id)) {
+      issues.push(`${board.id}: 页签表有平台，扫榜频道表没有`);
+    }
+  }
+  return issues;
 }

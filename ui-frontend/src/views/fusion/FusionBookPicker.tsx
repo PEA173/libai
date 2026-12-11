@@ -4,7 +4,7 @@ import { Alert, Button, Checkbox, Empty, Input, InputNumber, Modal, Select, Spac
 import { ArrowLeftOutlined, BookOutlined, CheckCircleFilled, EyeOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { getPlatforms, getRanking, type Book, type PlatformInfo } from '@/services/rankingApi';
-import { RANKING_PLATFORMS, findRankingPlatform, defaultRankingTabKey } from '@/constants/rankingBoards';
+import { RANKING_PLATFORMS, findRankingPlatform, defaultRankingTabKey, rankingTabCategories } from '@/constants/rankingBoards';
 import { searchFanqieBooks } from '@/api/fanqieSiteSearch';
 import {
   FUSION_SEARCH_NO_RESULT,
@@ -203,8 +203,9 @@ export default function FusionBookPicker({
     };
   }, [open]);
 
-  /** 短故事没有「全部」频道，与 AI 扫榜同口径落「婚姻家庭」 */
-  const rankCategory = platform === 'fanqie' && activeRank?.rankType === '短故事' ? '婚姻家庭' : undefined;
+  /** 短故事没有「全部分类」频道：未选分类时与 AI 扫榜同口径落「婚姻家庭」；选了分类就按它取 */
+  const isShortStoryBoard = platform === 'fanqie' && activeRank?.rankType === '短故事';
+  const rankCategory = isShortStoryBoard ? (category || '婚姻家庭') : undefined;
 
   /**
    * 分页取榜单。此前固定只取 200 条、界面还只渲染前 80 条，
@@ -389,21 +390,33 @@ export default function FusionBookPicker({
   }))], [localBooks, novels]);
 
   const sourceBooks = tab === 'ranking' ? books : mineBooks;
-  const categories = useMemo(() => {
+  const bookCategories = useMemo(() => {
     const set = new Set<string>();
     sourceBooks.forEach((b) => b.category && set.add(b.category));
     // 不再截断到 14 个：之前多出来的分类点不到，那些分类里的书就等于「消失」了
     return Array.from(set);
   }, [sourceBooks]);
+  /**
+   * 分类与 AI 扫榜同源：直接读扫榜频道表，而不是「从这一页已经取到的书里反推」。
+   * 反推会自锁：短故事默认只取「婚姻家庭」的书 → 只剩婚姻家庭一个分类 → 永远点不到别的。
+   * 表外平台（后端新接入、前端没登记频道）仍回落到书里反推的分类，不会变空白。
+   */
+  const canonicalCategories = useMemo(
+    () => (activePlatformTabs ? rankingTabCategories(platform, rankTab) : []),
+    [activePlatformTabs, platform, rankTab],
+  );
+  const categories = tab === 'ranking' && canonicalCategories.length > 0 ? canonicalCategories : bookCategories;
   // 搜索模式直接用全站搜索的结果（番茄已经匹配过，别再拿本地榜单过滤一遍）
   const visible = useMemo(() => {
     if (searching) return searchItems;
+    // 短故事选了分类后由后端按分类取数，别再拿书上的分类二次过滤（后端回声可能不带该字段）
+    const clientCategory = isShortStoryBoard ? '' : category;
     return sourceBooks.filter((b) => {
-      if (category && b.category !== category) return false;
+      if (clientCategory && b.category !== clientCategory) return false;
       const q = query.trim().toLowerCase();
       return !q || [b.title, b.author, b.category, b.description].some((x) => String(x).toLowerCase().includes(q));
     });
-  }, [searching, searchItems, sourceBooks, category, query]);
+  }, [searching, searchItems, sourceBooks, category, query, isShortStoryBoard]);
 
   const importLocalTxt = async (files: FileList | null) => {
     if (!files || files.length === 0) return;

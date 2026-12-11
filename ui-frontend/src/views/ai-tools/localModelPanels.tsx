@@ -27,6 +27,7 @@ import { Icon } from '../../design-system/icons';
 import type { IconName } from '../../design-system/icons/Icon';
 import client, { aiClient } from '../../api/client';
 import { healthApi, type HardwareDiagnostic } from '../../api/health';
+import type { VramInfo } from '../../api/localEngine';
 import { useDownloadStore } from '../../stores/useDownloadStore';
 import { getModelParamSize, getVramRange, HighlightedText, parseGgufQuant, splitSearchTerms } from './modelConfigHelpers';
 import {
@@ -54,6 +55,91 @@ const CARD_STYLE: React.CSSProperties = {
   borderRadius: 'var(--ds-radius-card)',
   border: '1px solid var(--ds-border)',
 };
+
+/* ============================ 显存水位（硬件卡内嵌） ============================ */
+
+/** 显存数值统一格式：<=0 视为没有读数，用短横线而不是 0.0 GB */
+export const formatGb = (value: number): string => (value > 0 ? value.toFixed(1) + ' GB' : '—');
+
+/** 水位档位 → 颜色；未知档位不猜，用三级文字色 */
+export const vramLevelColor = (level: string): string => {
+  if (level === 'critical') return C.error;
+  if (level === 'low') return C.warning;
+  if (level === 'medium' || level === 'high') return C.success;
+  return C.textTertiary;
+};
+
+export interface OllamaPerfInfo {
+  kvCacheType: string;
+  flashAttentionEnabled: boolean;
+  flashAttentionSupported: boolean;
+}
+
+/**
+ * 显存水位条 + 四项读数 + Ollama 引擎开关说明。
+ *
+ * 曾经是独立一张「显存」卡片，跟在硬件卡后面 —— 同一件事（本机显卡还能吃多少）
+ * 被拆成两张卡，用户要上下对照。现在作为硬件卡的一个区块渲染，不再单独成卡。
+ * 不包 Card：外层可能是硬件卡，也可能是超时态里的兜底卡片。
+ */
+export function VramWaterline({
+  vram,
+  ollamaPerf,
+  showLabel = true,
+}: {
+  vram: VramInfo;
+  ollamaPerf?: OllamaPerfInfo | null;
+  showLabel?: boolean;
+}) {
+  const total = vram.totalVramGb;
+  const usedPercent = total > 0 ? Math.min(100, Math.round((vram.usedVramGb / total) * 100)) : 0;
+
+  return (
+    <div>
+      {showLabel ? (
+        <Text style={{ display: 'block', fontSize: 12, color: C.textSecondary, marginBottom: 6 }}>
+          显存水位
+        </Text>
+      ) : null}
+      {vram.hasGpu ? (
+        <>
+          <Progress percent={usedPercent} strokeColor={vramLevelColor(vram.level)} showInfo={false} />
+          <Space size={16} wrap style={{ marginTop: 6 }}>
+            <Text style={{ color: C.textSecondary }}>总量 {formatGb(total)}</Text>
+            <Text style={{ color: C.textSecondary }}>已用 {formatGb(vram.usedVramGb)}</Text>
+            <Text style={{ color: C.textSecondary }}>物理空闲 {formatGb(vram.freeVramGb)}</Text>
+            <Tooltip title="已扣除系统桌面与驱动安全预留，本地模型推荐按此上限匹配">
+              <Text style={{ color: C.textPrimary, cursor: 'help' }}>
+                模型可用上限 {formatGb(vram.effectiveFreeVramGb)}
+              </Text>
+            </Tooltip>
+            <Tag>{vram.text}</Tag>
+          </Space>
+          {vram.modelName ? (
+            <Text style={{ display: 'block', marginTop: 8, color: C.textTertiary }}>
+              驻留模型：{vram.modelName}（{vram.inferenceMode === 'gpu' ? '显存推理' : 'CPU/内存推理'}）
+            </Text>
+          ) : null}
+        </>
+      ) : (
+        <Text style={{ color: C.textSecondary }}>
+          没有检测到独立显卡：本地模型会跑在 CPU 上，速度会慢很多。下面推荐列表仍按 CPU 可用内存给出保守选择，
+          但更建议使用云端模型。
+        </Text>
+      )}
+      {ollamaPerf ? (
+        <Text style={{ display: 'block', marginTop: 8, color: C.textTertiary }}>
+          Ollama 引擎开关：KV cache {ollamaPerf.kvCacheType} ·{' '}
+          {ollamaPerf.flashAttentionEnabled
+            ? 'Flash Attention 已开'
+            : ollamaPerf.flashAttentionSupported
+              ? 'Flash Attention 可用但未开'
+              : 'Flash Attention 不支持（显卡架构低于 SM7.0）'}
+        </Text>
+      ) : null}
+    </div>
+  );
+}
 
 /* ============================ 本地模型文件 ============================ */
 
@@ -280,9 +366,15 @@ export function ModelDownloadAction({
 interface HardwareDiagnosticCardProps {
   /** 下载成功后让外层刷新（例如「已下载模型」列表） */
   onModelChanged?: () => void;
+  /** 显存水位明细（来自引擎快照）：有值就并进本卡，不再单独出一张「显存」卡 */
+  vram?: VramInfo | null;
+  /** Ollama 引擎开关（KV cache / Flash Attention），并进本卡页脚 */
+  ollamaPerf?: OllamaPerfInfo | null;
+  /** 「刷新全部」时顺带刷新外层的引擎快照 */
+  onRefresh?: () => void;
 }
 
-export function HardwareDiagnosticCard({ onModelChanged }: HardwareDiagnosticCardProps) {
+export function HardwareDiagnosticCard({ onModelChanged, vram, ollamaPerf, onRefresh }: HardwareDiagnosticCardProps) {
   const [hw, setHw] = useState<HardwareDiagnostic | null>(null);
   const [loading, setLoading] = useState(true);
   const [disk, setDisk] = useState<{ free_gb: number; total_gb: number; path: string } | null>(null);
@@ -427,6 +519,7 @@ export function HardwareDiagnosticCard({ onModelChanged }: HardwareDiagnosticCar
             void load(true);
             void loadDisk();
             setRefreshKey((key) => key + 1);
+            onRefresh?.();
           }}
         >
           刷新全部
@@ -464,8 +557,15 @@ export function HardwareDiagnosticCard({ onModelChanged }: HardwareDiagnosticCar
               </Text>
               <br />
               <Text strong style={{ color: C.textPrimary }}>
-                {hw.vram_gb > 0 ? `${hw.vram_gb} GB` : '无'}
+                {(vram?.hasGpu ? vram.totalVramGb : hw.vram_gb) > 0
+                  ? `${vram?.hasGpu ? vram.totalVramGb : hw.vram_gb} GB`
+                  : '无'}
               </Text>
+              {vram?.hasGpu ? (
+                <Text style={{ display: 'block', fontSize: 11, color: C.textSecondary }}>
+                  模型可用 <Text style={{ fontSize: 11, color: C.textPrimary }}>{formatGb(vram.effectiveFreeVramGb)}</Text>
+                </Text>
+              ) : null}
             </div>
             <div>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -484,6 +584,11 @@ export function HardwareDiagnosticCard({ onModelChanged }: HardwareDiagnosticCar
               )}
             </div>
           </div>
+          {vram ? (
+            <div style={{ borderTop: '1px solid var(--ds-border)', paddingTop: 12 }}>
+              <VramWaterline vram={vram} ollamaPerf={ollamaPerf} />
+            </div>
+          ) : null}
           {disk && disk.free_gb < 10 ? (
             <div
               style={{
@@ -530,7 +635,14 @@ const ZONE_META: Record<
   learning: { label: '学习引擎专属分析区', icon: 'brain', tone: 'secondary', border: C.warning, tagColor: 'orange' },
 };
 
-export function GgufZoneRecommendCard({ onModelChanged }: { onModelChanged?: () => void }) {
+export function GgufZoneRecommendCard({
+  onModelChanged,
+  embed = false,
+}: {
+  onModelChanged?: () => void;
+  /** true = 只渲染内容，不套 Card —— 给合并后的「GGUF 模型推荐与检索」卡当分段面板用 */
+  embed?: boolean;
+}) {
   const [data, setData] = useState<Record<string, RecZoneModel[]> | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -566,7 +678,15 @@ export function GgufZoneRecommendCard({ onModelChanged }: { onModelChanged?: () 
     }
   }, [successCount, onModelChanged]);
 
-  if (!loading && !data) return null;
+  /* 推荐读不到：独立成卡时整块不渲染（空折叠会让人以为「就是没有」）；
+     并进「模型推荐与检索」卡之后必须给一句实话，否则这一档看着像坏了 */
+  if (!loading && !data) {
+    return embed ? (
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        这次没拿到按显存分级的推荐（显存探测失败或模型库暂时不可达），点右上「刷新推荐」再试。
+      </Text>
+    ) : null;
+  }
 
   const items = (Object.keys(ZONE_META) as RecZone[]).map((zone) => {
     const meta = ZONE_META[zone];
@@ -633,25 +753,56 @@ export function GgufZoneRecommendCard({ onModelChanged }: { onModelChanged?: () 
     };
   });
 
+  const body = loading ? (
+    <Spin size="small" />
+  ) : (
+    <Collapse ghost items={items} defaultActiveKey={['writing']} />
+  );
+
+  const refreshButton = (
+    <Button
+      size="small"
+      icon={<ReloadOutlined />}
+      onClick={() => {
+        void load(true);
+        setRefreshKey((key) => key + 1);
+      }}
+    >
+      刷新推荐
+    </Button>
+  );
+
+  if (embed) {
+    return (
+      <div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            marginBottom: 8,
+          }}
+        >
+          <Text style={{ fontSize: 12, color: C.textSecondary }}>
+            按用途分三档（续写 / 扫榜分析 / 学习），只收当前显存跑得动的模型，点开哪档看哪档。
+          </Text>
+          {refreshButton}
+        </div>
+        {body}
+      </div>
+    );
+  }
+
   return (
     <Card
       title={<span style={{ fontSize: 14, color: C.textPrimary }}>GGUF 端侧模型推荐（按显存分级）</span>}
-      extra={
-        <Button
-          size="small"
-          icon={<ReloadOutlined />}
-          onClick={() => {
-            void load(true);
-            setRefreshKey((key) => key + 1);
-          }}
-        >
-          刷新推荐
-        </Button>
-      }
+      extra={refreshButton}
       style={CARD_STYLE}
       styles={{ body: { padding: 16 } }}
     >
-      {loading ? <Spin size="small" /> : <Collapse ghost items={items} defaultActiveKey={['writing']} />}
+      {body}
     </Card>
   );
 }
@@ -669,7 +820,14 @@ function readSearchHistory(): string[] {
   }
 }
 
-export function GgufSearchCard({ onModelChanged }: { onModelChanged?: () => void }) {
+export function GgufSearchCard({
+  onModelChanged,
+  embed = false,
+}: {
+  onModelChanged?: () => void;
+  /** true = 只渲染内容，不套 Card —— 给合并后的「GGUF 模型推荐与检索」卡当分段面板用 */
+  embed?: boolean;
+}) {
   const { message } = AntdApp.useApp();
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -765,28 +923,38 @@ export function GgufSearchCard({ onModelChanged }: { onModelChanged?: () => void
       ? `https://modelscope.cn/api/v1/models/${repoId}/repo?Revision=master&FilePath=${filename}`
       : `https://huggingface.co/${repoId}/resolve/main/${filename}`;
 
-  return (
-    <Card style={CARD_STYLE} styles={{ body: { padding: 16 } }}>
+  const content = (
+      <div data-testid="gguf-search-body">
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-        <div
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 9,
-            background: 'var(--ds-surface-selected)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Icon name="search" size={17} tone="accent" />
-        </div>
-        <Text strong style={{ color: C.textPrimary }}>
-          全网 GGUF 模型检索
-        </Text>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          （HuggingFace + 魔搭社区）
-        </Text>
+        {embed ? null : (
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 9,
+              background: 'var(--ds-surface-selected)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Icon name="search" size={17} tone="accent" />
+          </div>
+        )}
+        {embed ? (
+          <Text style={{ fontSize: 12, color: C.textSecondary }}>
+            本地清单里没有的，从 HuggingFace 与魔搭社区现找
+          </Text>
+        ) : (
+          <>
+            <Text strong style={{ color: C.textPrimary }}>
+              全网 GGUF 模型检索
+            </Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              （HuggingFace + 魔搭社区）
+            </Text>
+          </>
+        )}
         <Tooltip
           title={
             <div style={{ fontSize: 11, lineHeight: 1.8, padding: 4 }}>
@@ -1053,6 +1221,14 @@ export function GgufSearchCard({ onModelChanged }: { onModelChanged?: () => void
           </Text>
         </div>
       ) : null}
+      </div>
+  );
+
+  if (embed) return content;
+
+  return (
+    <Card style={CARD_STYLE} styles={{ body: { padding: 16 } }}>
+      {content}
     </Card>
   );
 }

@@ -14,8 +14,7 @@
  *  4. 不再出现 <a target="_blank">，那正是原来那条静默路径。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import '@testing-library/jest-dom/vitest';
 import type { LocalEngineSnapshot, RecommendedModel } from '../../../api/localEngine';
@@ -159,15 +158,23 @@ afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__LIZUI_SHELL__;
 });
 
-const renderPage = () => render(<App><LocalEngine /></App>);
+/** 下载入口在「完整模型库」那一档里 —— 三块已并成一张卡，默认落在「按显存分级」 */
+const renderPage = async () => {
+  const view = render(<App><LocalEngine /></App>);
+  await screen.findByText('完整模型库');
+  /* 分段用 fireEvent 点：userEvent 的 pointer 序列在本页（三条长清单 + 轮询）上单次要十几秒，
+     而这几个用例要证的是「点下去真的发起下载」，不是指针事件的真实时序 */
+  fireEvent.click(screen.getByRole('radio', { name: '完整模型库' }));
+  return view;
+};
 
 describe('推荐模型下载入口', () => {
   it('单文件：点「下载 GGUF」立刻开始下载，key 用仓库里的真实文件名', async () => {
     mockFetchSnapshot.mockResolvedValue(makeSnapshot([singleModel]));
-    renderPage();
+    await renderPage();
 
     const button = await screen.findByRole('button', { name: /下载 GGUF/ });
-    await userEvent.click(button);
+    fireEvent.click(button);
 
     await waitFor(() => expect(mockPost).toHaveBeenCalled());
     expect(mockPost.mock.calls[0]?.[0]).toBe('/health/download-model');
@@ -183,16 +190,16 @@ describe('推荐模型下载入口', () => {
 
   it('分片：每片独立发起，两片各有自己的状态位（不互相覆盖）', async () => {
     mockFetchSnapshot.mockResolvedValue(makeSnapshot([shardedModel]));
-    renderPage();
+    await renderPage();
 
     const first = await screen.findByRole('button', { name: /下载第 1 片/ });
-    await userEvent.click(first);
+    fireEvent.click(first);
     await waitFor(() =>
       expect(useDownloadStore.getState().downloads[SHARD_1_FILE]?.status).toBe('downloading'),
     );
 
     const second = screen.getByRole('button', { name: /下载第 2 片/ });
-    await userEvent.click(second);
+    fireEvent.click(second);
     await waitFor(() =>
       expect(useDownloadStore.getState().downloads[SHARD_2_FILE]?.status).toBe('downloading'),
     );
@@ -201,7 +208,7 @@ describe('推荐模型下载入口', () => {
       SHARD_1,
       SHARD_2,
     ]);
-  });
+  }, 90000); // 两条分片各带一个 1s 轮询，jsdom 上 waitFor 的单次 flush 会被拖到十几秒，语义断言不放宽
 
   it('下载中要看得见进度：百分比、体积、暂停与取消都在卡片上', async () => {
     useDownloadStore.setState({
@@ -220,7 +227,7 @@ describe('推荐模型下载入口', () => {
       timers: {},
     });
     mockFetchSnapshot.mockResolvedValue(makeSnapshot([singleModel]));
-    renderPage();
+    await renderPage();
 
     await screen.findByText(/42%/);
     expect(screen.getByText(/512 MB \/ 1\.00 GB/)).toBeInTheDocument();
@@ -230,17 +237,17 @@ describe('推荐模型下载入口', () => {
 
   it('「用浏览器下载」仍然可用：交给系统浏览器，参数就是那条直链', async () => {
     mockFetchSnapshot.mockResolvedValue(makeSnapshot([singleModel]));
-    renderPage();
+    await renderPage();
 
     const browserLink = await screen.findByRole('button', { name: /用浏览器下载/ });
-    await userEvent.click(browserLink);
+    fireEvent.click(browserLink);
 
     await waitFor(() => expect(openExternal).toHaveBeenCalledWith(SINGLE_URL));
   });
 
   it('下载入口不是 <a target="_blank">：那条路在桌面壳里会被拦成「没反应」', async () => {
     mockFetchSnapshot.mockResolvedValue(makeSnapshot([singleModel, shardedModel]));
-    const { container } = renderPage();
+    const { container } = await renderPage();
 
     await screen.findByRole('button', { name: /下载 GGUF/ });
     expect(container.querySelectorAll('a[target="_blank"]')).toHaveLength(0);

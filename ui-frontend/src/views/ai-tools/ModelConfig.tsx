@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
-  Card, Button, Typography, Space, Tag, Form, Input, Select,
+  Card, Button, Typography, Space, Tag, Form, Input,
   Tooltip, Popover, App as AntdApp, Popconfirm,
   Badge, Switch,
 } from 'antd';
@@ -75,9 +75,6 @@ import {
   type DiagnosisResult,
   type DeclaredWindowSource,
   PRESET_MODEL_DEFAULTS,
-  providerColorMap,
-  FEATURE_DOMAINS,
-  FEATURE_DOMAIN_CAPABILITY,
   normalizeModelName,
   getThemedStyles,
 } from './modelConfigHelpers';
@@ -154,8 +151,6 @@ export default function ModelConfig() {
   const setCurrentModel = useSettingsStore(state => state.setCurrentModel);
   const currentModelId = useSettingsStore(state => state.currentModelId);
   const fetchModels = useSettingsStore(state => state.fetchModels);
-  const featureModelMapping = useSettingsStore(state => state.featureModelMapping) || {};
-  const setFeatureModelMapping = useSettingsStore(state => state.setFeatureModelMapping);
   const modelConnectionStatus = useSettingsStore(state => state.modelConnectionStatus);
   const isDark = theme === 'dark';
   const styles = getThemedStyles(isDark);
@@ -1980,126 +1975,6 @@ export default function ModelConfig() {
             })()
           )}
         </div>
-
-            {/* 功能域-模型智能路由面板 */}
-      <Card
-        style={{
-          marginTop: 20,
-          background: 'var(--ds-surface)',
-          borderRadius: 12,
-          border: '1px solid var(--ds-border)',
-        }}
-        styles={{ body: { padding: 20 } }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-          <div style={{ width: 34, height: 34, borderRadius: 9, background: 'var(--ds-surface-selected)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Icon name="brain" size={17} tone="accent" />
-          </div>
-          <Title level={5} style={{ margin: 0, ...styles.textWhite }}>功能域智能路由</Title>
-          <Text style={styles.textMuted}>为不同功能绑定最适合的模型，实现多轨并行</Text>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 }}>
-          {FEATURE_DOMAINS.map((domain) => (
-            <div
-              key={domain.key}
-              style={{
-                padding: '12px 16px',
-                borderRadius: 10,
-                border: '1px solid var(--ds-border)',
-                background: 'var(--ds-surface-hover)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <Space size={8}>
-                  <Icon name={domain.icon} size={16} tone="tertiary" />
-                  <Text strong style={styles.textWhite}>{domain.label}</Text>
-                </Space>
-                {featureModelMapping[domain.key] && (
-                  <Tag color="success" style={{ fontSize: 11 }}>已绑定</Tag>
-                )}
-              </div>
-              <Text style={{ ...styles.textMuted, fontSize: 11, display: 'block', marginBottom: 8 }}>
-                {domain.description}
-              </Text>
-              <Select
-                style={{ width: '100%' }}
-                placeholder="选择模型（默认使用全局模型）"
-                allowClear
-                value={featureModelMapping[domain.key] || undefined}
-                onChange={async (value) => {
-                  setFeatureModelMapping(domain.key, value || null);
-                  if (value) {
-                    const isLocalBinding = value.toLowerCase().includes('ollama') || value.toLowerCase().includes('gguf')
-                      || value.toLowerCase().includes('qwen') || value.toLowerCase().includes('glm')
-                      || value.toLowerCase().includes('llama') || value.toLowerCase().includes('minicpm');
-                    if (isLocalBinding) {
-                      messageApi.success(`${domain.label} 已绑定 ${value}`);
-                    } else {
-                      try {
-                        const resp = await aiClient.post('/health/test-llm', { model_name: value });
-                        const data = resp?.data ?? resp;
-                        if (data.success) {
-                          messageApi.success(`${domain.label} 已绑定 ${value} (${data.latency_ms}ms)`);
-                        } else {
-                          messageApi.warning(`${domain.label} 绑定的模型连接异常: ${data.error_msg || '未知错误'}`);
-                        }
-                      } catch (e: unknown) {
-                        const err = e as { message?: string };
-                        messageApi.error(`测速失败: ${err.message || '未知错误'}`);
-                      }
-                    }
-                  }
-                }}
-                size="small"
-              >
-                {visibleModelInfos
-                  .filter((m) => {
-                    const requiredCap = FEATURE_DOMAIN_CAPABILITY[domain.key];
-                    if (!requiredCap) return true; // 不限能力
-                    return m.capabilities?.includes(requiredCap);
-                  })
-                  .map((m) => (
-                  <Select.Option key={m.id} value={m.modelId}>
-                    <Space size={4}>
-                      <ProviderAvatar provider={m.provider} size={16} />
-                      <span style={{ fontSize: 10, color: providerColorMap[m.provider] || 'var(--ds-text-tertiary)', fontWeight: 600 }}>
-                        {providerOptions.find(p => p.value === m.provider)?.label || m.provider}
-                      </span>
-                      {m.modelId}
-                    </Space>
-                  </Select.Option>
-                ))}
-              </Select>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      {/* 硬件检测与模型推荐 */}
-      {/*
-        本地模型相关（硬件检测、按显存分级推荐、模型文件管理、全网 GGUF 检索）
-        已整块迁到「设置 → 本地推理引擎」：它们在那一页才真正被用起来（下载、注册、
-        换目录、看显存），留在模型配置页只会让用户以为「软件里有两套下载」。
-        这里保留一条明确入口，避免功能看起来凭空消失。
-      */}
-      <Card style={{ marginTop: 16, background: 'var(--ds-surface)', borderRadius: 12, border: '1px solid var(--ds-border)' }} styles={{ body: { padding: 16 } }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <div style={{ width: 34, height: 34, borderRadius: 9, background: 'var(--ds-surface-selected)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            <Icon name="cpu" size={17} tone="accent" />
-          </div>
-          <div style={{ flex: 1, minWidth: 240 }}>
-            <Text strong style={styles.textWhite}>本地模型已合并到「本地推理引擎」</Text>
-            <div style={{ marginTop: 2 }}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                硬件检测、按显存推荐、模型文件管理与全网 GGUF 检索，现在都在那一页（按「先看机器 → 再看引擎 → 选模型 → 管文件」的顺序）。
-              </Text>
-            </div>
-          </div>
-          <Button size="small" icon={<ThunderboltOutlined />} onClick={() => navigate('/settings/local-engine')}>
-            去本地推理引擎
-          </Button>
-        </div>
-      </Card>
 
       {/* 本机模型设置（已抽取到独立子组件 LocalModelEditModal） */}
       <LocalModelEditModal

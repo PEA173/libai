@@ -72,12 +72,13 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
   };
 
   const handleChannelChange = (next: ChannelKey) => {
-    // 切换频道时清空分类：分类池随频道变化，旧值必然失效
+    // 短篇题材绝大多数男女通用：新频道仍收录当前题材就保留，只有频道专属项才清空
+    const keep = category && categoriesOfChannel(next, storyLength).includes(category);
     onChange({
       story_length: storyLength,
       word_count_tier: storyLength === 'short' ? wordTier : undefined,
       channel: next,
-      category: '',
+      category: keep ? category : '',
     });
   };
 

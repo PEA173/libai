@@ -10,7 +10,7 @@
  * 具体内容与行为由各自组件的测试负责。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import '@testing-library/jest-dom/vitest';
 import type { LocalEngineSnapshot } from '../../../api/localEngine';
@@ -172,7 +172,7 @@ beforeEach(() => {
 });
 
 describe('本地推理引擎：分区顺序', () => {
-  it('硬件 → 已下载模型 → 分级推荐 → 更多可选 → 全网检索，顺序固定', async () => {
+  it('硬件 → 已下载模型 → 模型推荐与检索，顺序固定', async () => {
     const { container } = render(
       <App>
         <LocalEngine />
@@ -182,13 +182,7 @@ describe('本地推理引擎：分区顺序', () => {
     await waitFor(() => expect(container.textContent || '').toContain('硬件检测与可用模型'));
 
     const text = container.textContent || '';
-    const order = [
-      '硬件检测与可用模型',
-      '已下载模型',
-      'GGUF 端侧模型推荐（按显存分级）',
-      '更多可选模型 · 按我的显卡推荐',
-      '全网 GGUF 模型检索',
-    ];
+    const order = ['硬件检测与可用模型', '已下载模型', 'GGUF 模型推荐与检索'];
     const positions = order.map((label) => text.indexOf(label));
     positions.forEach((pos, index) => {
       expect(pos, `「${order[index]}」没找到`).toBeGreaterThanOrEqual(0);
@@ -196,6 +190,16 @@ describe('本地推理引擎：分区顺序', () => {
     for (let i = 1; i < positions.length; i += 1) {
       expect(positions[i], `「${order[i]}」应排在「${order[i - 1]}」之后`).toBeGreaterThan(positions[i - 1]);
     }
+
+    // 三个分段同在一张卡里，且面板内容按 zone → all → search 排下来（都属于这张卡内部）
+    ['按显存分级', '完整模型库', '全网检索'].forEach((label) => expect(text).toContain(label));
+    const cardAt = text.indexOf('GGUF 模型推荐与检索');
+    const zoneAt = text.indexOf('按用途分三档');
+    const allAt = text.indexOf('完整清单：可按用途筛选');
+    const searchAt = text.indexOf('本地清单里没有的');
+    [zoneAt, allAt, searchAt].forEach((at) => expect(at).toBeGreaterThan(cardAt));
+    expect(allAt).toBeGreaterThan(zoneAt);
+    expect(searchAt).toBeGreaterThan(allAt);
   });
 
   it('本地模型文件管理在「已下载模型」卡里，不再单独占一块', async () => {
@@ -209,9 +213,109 @@ describe('本地推理引擎：分区顺序', () => {
     await waitFor(() => expect(container.textContent || '').toContain('存储路径'));
     const text = container.textContent || '';
     const downloadedAt = text.indexOf('已下载模型');
-    const recommendAt = text.indexOf('GGUF 端侧模型推荐');
+    const recommendAt = text.indexOf('GGUF 模型推荐与检索');
     // 文件管理（存储路径 / 打开文件夹）必须落在这两个标题之间
     expect(text.indexOf('存储路径')).toBeGreaterThan(downloadedAt);
     expect(text.indexOf('存储路径')).toBeLessThan(recommendAt);
+  });
+
+  /**
+   * 显存水位并进硬件卡（2026-12-11 用户要求「把这两个整合在一起」）。
+   * 原先「显存」是硬件卡后面独立一张卡，同一件事要上下对照；现在它是硬件卡内部的一个区块。
+   */
+  it('显存水位与 Ollama 开关并在「硬件检测与可用模型」卡内，不再单独成卡', async () => {
+    const { container } = render(
+      <App>
+        <LocalEngine />
+      </App>,
+    );
+    await waitFor(() => expect(container.textContent || '').toContain('硬件检测与可用模型'));
+    await waitFor(() => expect(container.textContent || '').toContain('显存水位'));
+
+    const text = container.textContent || '';
+    const hwAt = text.indexOf('硬件检测与可用模型');
+    const waterlineAt = text.indexOf('显存水位');
+    const downloadedAt = text.indexOf('已下载模型');
+
+    // 区块必须落在硬件卡标题之后、「已下载模型」之前 → 说明它在硬件卡内部，没有跑到下一段
+    expect(waterlineAt).toBeGreaterThan(hwAt);
+    expect(waterlineAt).toBeLessThan(downloadedAt);
+
+    // 四项读数与页脚开关都还在，整合不丢信息
+    expect(text).toContain('模型可用上限');
+    expect(text).toContain('物理空闲');
+    expect(text).toContain('Ollama 引擎开关');
+    expect(text).toContain('KV cache q8_0');
+  });
+
+  /**
+   * 空态并进「已下载模型」卡（2026-12-11 用户要求「把这两个整合在一起」）。
+   * 原先没有模型时，页面先来一张「本机还没有任何已下载的本地模型」，紧跟着
+   * 「已下载模型」卡又说一遍「清单可信地为空」——同一件事两处说，用户要多扫一遍。
+   */
+  it('没有已下载模型时只有一张卡：空态、推荐入口、文件管理都在「已下载模型」里', async () => {
+    mockFetchSnapshot.mockResolvedValue({
+      ...snapshot,
+      downloadedModels: [],
+      hasDownloadedModels: false,
+      modelsScan: { ...snapshot.modelsScan, ggufCount: 0, ollamaModelsFromTags: 0, ollamaModelsFromFiles: 0 },
+    });
+
+    const { container } = render(
+      <App>
+        <LocalEngine />
+      </App>,
+    );
+    await waitFor(() => expect(container.textContent || '').toContain('本机还没有任何已下载的本地模型'));
+    // 文件管理自己的接口是异步的，等它落地再取文本，否则下标会是 -1
+    await waitFor(() => expect(container.textContent || '').toContain('存储路径'));
+
+    const text = container.textContent || '';
+    const titleAt = text.indexOf('已下载模型');
+    const emptyAt = text.indexOf('本机还没有任何已下载的本地模型');
+    const ctaHintAt = text.indexOf('不知道下哪个');
+    const pathAt = text.indexOf('存储路径');
+
+    // 标题 → 空态 → 推荐入口 → 文件管理，全在同一张卡里首尾相接
+    expect(emptyAt).toBeGreaterThan(titleAt);
+    expect(ctaHintAt).toBeGreaterThan(emptyAt);
+    expect(pathAt).toBeGreaterThan(ctaHintAt);
+
+    // 空态只出现一次；旧卡的重复文案不应再出现
+    expect(text.split('本机还没有任何已下载的本地模型').length - 1).toBe(1);
+    expect(text).not.toContain('清单可信地为空');
+
+    // 推荐按钮就在空态里，用户不用自己去找（按钮的可访问名带图标标签，按可见文案判定）
+    const buttons = screen.getAllByRole('button').map((b) => b.textContent || '');
+    expect(buttons.filter((label) => label.includes('按我的显卡推荐')).length).toBe(1);
+  });
+
+  /**
+   * 推荐与检索并在同一张卡（2026-12-11 用户要求「把这三个整合在一起」）。
+   * 原先「按显存分级」「更多可选模型」「全网检索」是三张独立卡，各有一个标题，
+   * 用户得一路往下滚才能发现还有别的入口；现在是一张卡 + 三个分段。
+   */
+  it('推荐与检索并在同一张卡，分段切换显示对应面板', async () => {
+    const { container } = render(
+      <App>
+        <LocalEngine />
+      </App>,
+    );
+    await waitFor(() => expect(container.textContent || '').toContain('GGUF 模型推荐与检索'));
+
+    // 一张卡只出现一次标题，旧的三张卡标题不再出现
+    expect((container.textContent || '').split('GGUF 模型推荐与检索').length - 1).toBe(1);
+    expect(container.textContent).not.toContain('更多可选模型 · 按我的显卡推荐');
+
+    // 默认落在「按显存分级」：检索框被收在「全网检索」那一档里，现在不可见
+    const searchInput = screen.getByPlaceholderText('输入模型关键词，如 gemma、qwen、llama...');
+    expect(searchInput).not.toBeVisible();
+
+    fireEvent.click(screen.getByText('全网检索'));
+    await waitFor(() => expect(searchInput).toBeVisible());
+
+    // 切回来还在，不是重新挂载
+    fireEvent.click(screen.getByText('按显存分级'));
+    await waitFor(() => expect(searchInput).not.toBeVisible());
   });
 });

@@ -24,21 +24,23 @@ import {
   Empty,
   Input,
   Progress,
+  Segmented,
   Select,
   Skeleton,
   Space,
   Switch,
   Tag,
-  Tooltip,
   Typography,
 } from 'antd';
 import {
   CloudDownloadOutlined,
+  DownOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   PoweroffOutlined,
   ReloadOutlined,
   StopOutlined,
+  UpOutlined,
 } from '@ant-design/icons';
 import {
   fetchLocalEngineSnapshot,
@@ -61,6 +63,8 @@ import {
   GgufSearchCard,
   GgufZoneRecommendCard,
   HardwareDiagnosticCard,
+  VramWaterline,
+  formatGb,
 } from '../ai-tools/localModelPanels';
 import {
   IDLE_BENCHMARK,
@@ -95,8 +99,6 @@ const SLOW_STAGES: Array<{ after: number; text: string }> = [
   { after: 6000, text: '正在读取 Ollama 进程与已下载模型清单…' },
   { after: 12000, text: '正在汇总显存水位与显卡推荐（GPU 探测最慢，请再等一下）…' },
 ];
-
-const formatGb = (value: number): string => (value > 0 ? value.toFixed(1) + ' GB' : '—');
 
 const formatUptime = (seconds: number | null): string => {
   if (seconds === null || seconds < 0) return '—';
@@ -169,12 +171,15 @@ const engineStateLabel = (engine: EngineInfo): string => {
   return '未启动';
 };
 
-const vramColor = (level: string): string => {
-  if (level === 'critical') return C.error;
-  if (level === 'low') return C.warning;
-  if (level === 'medium' || level === 'high') return C.success;
-  return C.textTertiary;
-};
+/** 排序档位：正在跑的 > 已就绪的 > 其余；同档保持后端给的原始顺序 */
+const engineRank = (engine: EngineInfo): number =>
+  engine.running ? 0 : engine.engineState === 'ready' ? 1 : 2;
+
+const orderEngines = (engines: EngineInfo[]): EngineInfo[] =>
+  engines
+    .map((engine, index) => ({ engine, index }))
+    .sort((a, b) => engineRank(a.engine) - engineRank(b.engine) || a.index - b.index)
+    .map(({ engine }) => engine);
 
 export const LocalEngine: React.FC = () => {
   const { message, modal } = App.useApp();
@@ -199,6 +204,10 @@ export const LocalEngine: React.FC = () => {
   const [extraRecommendations, setExtraRecommendations] = useState<RecommendedModel[]>([]);
   const [liveRecPage, setLiveRecPage] = useState<number>(1);
   const [loadingMoreRecs, setLoadingMoreRecs] = useState<boolean>(false);
+  /** 模型池分段：按显存分级（精选）/ 完整模型库（可筛可选）/ 全网检索（站外） */
+  const [poolTab, setPoolTab] = useState<'zone' | 'all' | 'search'>('zone');
+  /** 引擎卡各自的收起状态（key = engine.name），默认全展开；运行中卡排到上面不改用户收起的选择 */
+  const [collapsedEngines, setCollapsedEngines] = useState<Record<string, boolean>>({});
   const [uptimeOffsetSec, setUptimeOffsetSec] = useState<number>(0);
   const recommendRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -440,7 +449,9 @@ export const LocalEngine: React.FC = () => {
     benchAbortRef.current[engine.name]?.abort();
   }, []);
 
+  /* 「按我的显卡推荐」跳的就是模型池那张卡：先落到精选档（按显存分级），再滚过去 */
   const scrollToRecommendations = useCallback(() => {
+    setPoolTab('zone');
     recommendRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, []);
 
@@ -552,8 +563,15 @@ export const LocalEngine: React.FC = () => {
         </Space>
         {stale ? (
           <div style={{ marginTop: 16 }}>
-            {stale.engines.map((engine) => renderEngineCard(engine, stale, true))}
-            {renderVramCard(stale)}
+            {orderEngines(stale.engines).map((engine) => renderEngineCard(engine, stale, true))}
+            {/* 超时态不挂硬件卡（它会再打一次接口），只把上次读到的显存水位贴出来 */}
+            <Card
+              style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+              title={<span style={{ color: C.textPrimary }}>显存水位</span>}
+              extra={<Text style={{ color: C.textTertiary }}>{stale.vram.gpuName || '未检测到独立显卡'}</Text>}
+            >
+              <VramWaterline vram={stale.vram} ollamaPerf={stale.ollamaPerf} showLabel={false} />
+            </Card>
           </div>
         ) : null}
       </div>
@@ -598,14 +616,59 @@ export const LocalEngine: React.FC = () => {
           最后才是「网上还有没有别的」。硬件检测与推荐从「模型配置」迁到这里，
           本地模型相关的东西只在这一页出现，不再两处各半套。 */}
       <HardwareDiagnosticCard
+        vram={data.vram}
+        ollamaPerf={data.ollamaPerf}
+        onRefresh={() => {
+          void load(true);
+        }}
         onModelChanged={() => {
           void load(true);
         }}
       />
 
-      {/* 态②：空 —— 没有任何已下载模型时，先给「按我的显卡推荐」而不是一排空卡片 */}
-      {isEmpty ? (
-        <Card style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}>
+      {data.warnings.length ? (
+        <Alert
+          style={{ marginTop: 16 }}
+          type="warning"
+          showIcon
+          title="部分状态没读到"
+          description={data.warnings.join('；')}
+        />
+      ) : null}
+
+      {/* 态③：正常 / 态⑤：单套引擎未就绪 */}
+      <div style={{ marginTop: 16 }}>{orderEngines(data.engines).map((engine) => renderEngineCard(engine, data, false))}</div>
+
+      {/* 可选本地引擎（strata）：没有可用显卡或固定路径里没有引擎文件时，组件自己整块不渲染 */}
+      <StrataEngineSection />
+
+      {/* 本地生图引擎（stable-diffusion.cpp / sd-server，Vulkan GPU 加速） */}
+      <SDServerSection />
+
+      {/* 已下载模型：列表、空态与文件管理同在一张卡
+          —— 空的时候不再另起一张「本机还没有任何模型」，两处说同一件事只会让人多扫一遍。 */}
+      <Card
+        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+        title={<span style={{ color: C.textPrimary }}>已下载模型</span>}
+      >
+        {hasDownloaded ? (
+          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            {data.downloadedModels.map((model) => (
+              <Space key={model.source + ':' + model.filename} size={10} wrap>
+                <Text style={{ color: C.textPrimary }}>{model.filename}</Text>
+                <Tag>{model.source === 'gguf_file' ? 'GGUF 文件' : 'Ollama'}</Tag>
+                <Text style={{ color: C.textTertiary }}>
+                  {model.sizeGb !== null
+                    ? formatGb(model.sizeGb)
+                    : model.source === 'ollama' && !inventoryTrusted
+                      ? '体积未知（引擎离线，Ollama 清单不带宽高）'
+                      : '体积未知（Ollama 清单只给模型名，不带体积）'}
+                </Text>
+              </Space>
+            ))}
+          </Space>
+        ) : inventoryTrusted ? (
+          /* 态②：空 —— 一个模型都没有，直接把「按我的显卡推荐」放在这里，而不是让用户自己找按钮 */
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
@@ -628,56 +691,9 @@ export const LocalEngine: React.FC = () => {
               </Button>
             </Space>
           </Empty>
-        </Card>
-      ) : null}
-
-      {data.warnings.length ? (
-        <Alert
-          style={{ marginTop: 16 }}
-          type="warning"
-          showIcon
-          title="部分状态没读到"
-          description={data.warnings.join('；')}
-        />
-      ) : null}
-
-      {/* 态③：正常 / 态⑤：单套引擎未就绪 */}
-      <div style={{ marginTop: 16 }}>{data.engines.map((engine) => renderEngineCard(engine, data, false))}</div>
-
-      {renderVramCard(data)}
-
-      {/* 可选本地引擎（strata）：没有可用显卡或固定路径里没有引擎文件时，组件自己整块不渲染 */}
-      <StrataEngineSection />
-
-      {/* 本地生图引擎（stable-diffusion.cpp / sd-server，Vulkan GPU 加速） */}
-      <SDServerSection />
-
-      {/* 已下载模型 */}
-      <Card
-        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
-        title={<span style={{ color: C.textPrimary }}>已下载模型</span>}
-      >
-        {hasDownloaded ? (
-          <Space direction="vertical" size={6} style={{ width: '100%' }}>
-            {data.downloadedModels.map((model) => (
-              <Space key={model.source + ':' + model.filename} size={10} wrap>
-                <Text style={{ color: C.textPrimary }}>{model.filename}</Text>
-                <Tag>{model.source === 'gguf_file' ? 'GGUF 文件' : 'Ollama'}</Tag>
-                <Text style={{ color: C.textTertiary }}>
-                  {model.sizeGb !== null
-                    ? formatGb(model.sizeGb)
-                    : model.source === 'ollama' && !inventoryTrusted
-                      ? '体积未知（引擎离线，Ollama 清单不带宽高）'
-                      : '体积未知（Ollama 清单只给模型名，不带体积）'}
-                </Text>
-              </Space>
-            ))}
-          </Space>
         ) : (
           <Text style={{ color: C.textSecondary }}>
-            {inventoryTrusted
-              ? '清单可信地为空：GGUF 目录与 Ollama 清单都查过了，本机还没有任何已下载模型。'
-              : '清单读不到：Ollama 引擎当前离线，磁盘上也没有解析到 manifests，所以「没有模型」这件事还不能确认。启动引擎后这里会列出已下载模型。'}
+            清单读不到：Ollama 引擎当前离线，磁盘上也没有解析到 manifests，所以「没有模型」这件事还不能确认。启动引擎后这里会列出已下载模型。
           </Text>
         )}
         {/* 本地模型文件管理（存储路径 / 打开文件夹 / 更改路径 / 注册 / 删除） */}
@@ -694,23 +710,50 @@ export const LocalEngine: React.FC = () => {
         </div>
       </Card>
 
-      {/* 推荐模型：先给「按显存分级」的三个功能区（写作用 / 扫榜分析 / 学习），
-          再给可筛选、可分页的完整清单；两块共用同一个下载状态，不会各下一份。 */}
-      <GgufZoneRecommendCard
-        onModelChanged={() => {
-          void load(true);
-        }}
-      />
-
-      {/* 推荐模型（完整清单：可筛选/排序/换一批） */}
-      <div ref={recommendRef}>{renderRecommendations(data)}</div>
-
-      {/* 全网 GGUF 模型检索（HuggingFace + 魔搭）：本地推荐里没有的，从这里找 */}
-      <GgufSearchCard
-        onModelChanged={() => {
-          void load(true);
-        }}
-      />
+      {/* 模型池：这三块原本是三张卡（按显存分级 / 完整清单 / 全网检索），
+          说的都是同一件事「下一个什么模型」，合并成一张卡用分段切换。
+          三个面板都保持挂载（只切显示），切走的检索结果与筛选条件不会丢。 */}
+      <div ref={recommendRef}>
+        <Card
+          style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+          title={<span style={{ color: C.textPrimary }}>GGUF 模型推荐与检索</span>}
+          extra={
+            <Text style={{ color: C.textTertiary }}>
+              依据：{data.vram.gpuName || '未检测到显卡'} · {formatGb(data.vram.totalVramGb)} 显存 · 模型可用上限{' '}
+              {formatGb(data.vram.effectiveFreeVramGb)}
+            </Text>
+          }
+        >
+          <Segmented
+            value={poolTab}
+            onChange={(value) => setPoolTab(value as 'zone' | 'all' | 'search')}
+            options={[
+              { value: 'zone', label: '按显存分级' },
+              { value: 'all', label: '完整模型库' },
+              { value: 'search', label: '全网检索' },
+            ]}
+          />
+          <div style={{ marginTop: 12, borderTop: '1px solid ' + C.borderSubtle, paddingTop: 12 }}>
+            <div style={{ display: poolTab === 'zone' ? 'block' : 'none' }}>
+              <GgufZoneRecommendCard
+                embed
+                onModelChanged={() => {
+                  void load(true);
+                }}
+              />
+            </div>
+            <div style={{ display: poolTab === 'all' ? 'block' : 'none' }}>{renderRecommendations(data)}</div>
+            <div style={{ display: poolTab === 'search' ? 'block' : 'none' }}>
+              <GgufSearchCard
+                embed
+                onModelChanged={() => {
+                  void load(true);
+                }}
+              />
+            </div>
+          </div>
+        </Card>
+      </div>
     </div>
   );
 
@@ -718,6 +761,8 @@ export const LocalEngine: React.FC = () => {
 
   function renderEngineCard(engine: EngineInfo, data: LocalEngineSnapshot, stale: boolean) {
     const loaded = engine.loadedModels;
+    const collapsed = Boolean(collapsedEngines[engine.name]);
+    const bodyId = 'engine-body-' + engine.name;
     return (
       <Card
         key={engine.name}
@@ -743,9 +788,32 @@ export const LocalEngine: React.FC = () => {
                 已运行 {formatUptime((engine.uptimeSeconds ?? 0) + uptimeOffsetSec)}
               </Text>
             ) : null}
+            {/* 收起时标题栏仍要能看出是哪套进程、有没有异常，不必展开才知道 */}
+            {collapsed ? (
+              <Text style={{ color: C.textTertiary, fontSize: 12 }}>
+                端口 {engine.port || '—'} · PID {engine.pid ?? '—'} · {loaded.length} 个已加载模型
+              </Text>
+            ) : null}
+            {collapsed && engine.error ? <Tag color="error">有异常</Tag> : null}
           </Space>
         }
+        extra={
+          <Button
+            type="text"
+            size="small"
+            icon={collapsed ? <DownOutlined /> : <UpOutlined />}
+            aria-expanded={!collapsed}
+            aria-controls={bodyId}
+            onClick={() =>
+              setCollapsedEngines((prev) => ({ ...prev, [engine.name]: !prev[engine.name] }))
+            }
+          >
+            {collapsed ? '展开' : '收起'}
+          </Button>
+        }
       >
+        {/* 保持挂载、只切显示：测速与遥测状态不会因为收起而丢 */}
+        <div id={bodyId} style={{ display: collapsed ? 'none' : undefined }}>
         <Space size={16} wrap style={{ color: C.textSecondary }}>
           <Text style={{ color: C.textSecondary }}>端口 {engine.port || '—'}</Text>
           <Text style={{ color: C.textSecondary }}>PID {engine.pid ?? '—'}</Text>
@@ -1091,57 +1159,7 @@ export const LocalEngine: React.FC = () => {
             },
           ]}
         />
-      </Card>
-    );
-  }
-
-  function renderVramCard(data: LocalEngineSnapshot) {
-    const total = data.vram.totalVramGb;
-    const usedPercent = total > 0 ? Math.min(100, Math.round((data.vram.usedVramGb / total) * 100)) : 0;
-    return (
-      <Card
-        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
-        title={<span style={{ color: C.textPrimary }}>显存</span>}
-        extra={<Text style={{ color: C.textTertiary }}>{data.vram.gpuName || '未检测到独立显卡'}</Text>}
-      >
-        {data.vram.hasGpu ? (
-          <>
-            <Progress
-              percent={usedPercent}
-              strokeColor={vramColor(data.vram.level)}
-              showInfo={false}
-            />
-            <Space size={16} wrap style={{ marginTop: 8 }}>
-              <Text style={{ color: C.textSecondary }}>总量 {formatGb(total)}</Text>
-              <Text style={{ color: C.textSecondary }}>已用 {formatGb(data.vram.usedVramGb)}</Text>
-              <Text style={{ color: C.textSecondary }}>物理空闲 {formatGb(data.vram.freeVramGb)}</Text>
-              <Tooltip title="已扣除系统桌面与驱动安全预留，本地模型推荐按此上限匹配">
-                <Text style={{ color: C.textPrimary, cursor: 'help' }}>
-                  模型可用上限 {formatGb(data.vram.effectiveFreeVramGb)}
-                </Text>
-              </Tooltip>
-              <Tag>{data.vram.text}</Tag>
-            </Space>
-            {data.vram.modelName ? (
-              <Text style={{ display: 'block', marginTop: 8, color: C.textTertiary }}>
-                驻留模型：{data.vram.modelName}（{data.vram.inferenceMode === 'gpu' ? '显存推理' : 'CPU/内存推理'}）
-              </Text>
-            ) : null}
-          </>
-        ) : (
-          <Text style={{ color: C.textSecondary }}>
-            没有检测到独立显卡：本地模型会跑在 CPU 上，速度会慢很多。下面推荐列表仍按 CPU 可用内存给出保守选择，
-            但更建议使用云端模型。
-          </Text>
-        )}
-        <Text style={{ display: 'block', marginTop: 8, color: C.textTertiary }}>
-          Ollama 引擎开关：KV cache {data.ollamaPerf.kvCacheType} ·{' '}
-          {data.ollamaPerf.flashAttentionEnabled
-            ? 'Flash Attention 已开'
-            : data.ollamaPerf.flashAttentionSupported
-              ? 'Flash Attention 可用但未开'
-              : 'Flash Attention 不支持（显卡架构低于 SM7.0）'}
-        </Text>
+        </div>
       </Card>
     );
   }
@@ -1381,16 +1399,10 @@ export const LocalEngine: React.FC = () => {
       }
     };
     return (
-      <Card
-        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
-        title={<span style={{ color: C.textPrimary }}>更多可选模型 · 按我的显卡推荐</span>}
-        extra={
-          <Text style={{ color: C.textTertiary }}>
-            依据：{data.vram.gpuName || '未检测到显卡'} · {formatGb(data.vram.totalVramGb)} 显存 · 模型可用上限{' '}
-            {formatGb(data.vram.effectiveFreeVramGb)}
-          </Text>
-        }
-      >
+      <div>
+        <div style={{ fontSize: 12, color: C.textSecondary, marginBottom: 8 }}>
+          完整清单：可按用途筛选、按显存或体积排序，「换一批」往后翻；一条都不满意就切到「全网检索」。
+        </div>
         {rawItems.length > 0 && (
           <div
             style={{
@@ -1556,7 +1568,7 @@ export const LocalEngine: React.FC = () => {
             这次没拿到推荐：可能是显存探测失败（没有可用显卡信息）。先修好显存读取再回来看这里。
           </Text>
         )}
-      </Card>
+      </div>
     );
   }
 };
