@@ -157,7 +157,28 @@ EXCLUDED_FILE_NAMES = {
     "nul",
     "null",
     "dump.rdb",
+    # 环境相关/运行时生成的散件：不随源码外发
+    "sitecustomize.py",
+    "pua_mapping_dynamic.json",
 }
+
+# 运行时生成的散件前缀（celerybeat-schedule.dat/.dir 等）
+EXCLUDED_FILE_PREFIXES = (
+    "celerybeat-schedule.",
+)
+
+# 构建/打包残留目录：同名不断增（dist.old-1.0.62、win-unpacked.partial-091822、
+# libai-backend.keep-1.0.62…）曾因目录名精确匹配漏网，这里改按前缀特征识别
+ARTIFACT_DIR_RE = re.compile(
+    r"^(dist|build|dist_pkg|win-unpacked|libai-backend|release)[._-](old|keep|partial|failed|bak|corrupt|broken)",
+)
+
+
+def _is_excluded_dir(name: str) -> bool:
+    low = name.lower()
+    if low in EXCLUDED_DIR_NAMES or low.startswith(".pytest"):
+        return True
+    return bool(ARTIFACT_DIR_RE.match(low))
 
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 单文件上限 2MB
 
@@ -188,6 +209,8 @@ def _should_skip_rel(rel_posix: str, path: Path) -> bool:
     name_low = path.name.lower()
     if name_low in EXCLUDED_FILE_NAMES or name_low.startswith(".env."):
         return True
+    if any(name_low.startswith(pref) for pref in EXCLUDED_FILE_PREFIXES):
+        return True
     if path.suffix.lower() in EXCLUDED_FILE_EXTS:
         return True
     try:
@@ -214,7 +237,7 @@ def collect_source_files() -> list[tuple[Path, str]]:
             # 原地裁剪排除目录
             kept_dirs = []
             for dn in sorted(dirnames):
-                if dn.lower() in EXCLUDED_DIR_NAMES or dn.startswith(".pytest"):
+                if _is_excluded_dir(dn):
                     continue
                 rel_d = (cur_path / dn).relative_to(REPO_ROOT).as_posix().lower() + "/"
                 if any(rel_d.startswith(pref) for pref in EXCLUDED_PREFIXES):
@@ -400,7 +423,10 @@ def sync_to_github(files: list[tuple[Path, str]], commit_message: str) -> None:
         _run_git(git_bin, ["config", "http.postBuffer", "524288000"], repo_dir, git_env)
 
         print("Staging & committing...", flush=True)
-        r_add = _run_git(git_bin, ["add", "-A"], repo_dir, git_env)
+        # 强制入库（-f）：源仓库 .gitignore 里有几条会误伤源码的宽规则
+        # （`_*.py` 命中全部 __init__.py、`*.bat` 命中 start.bat、`/*.json` 命中 verify_baseline.json）。
+        # 安全性由脚本自身保证：能进到这里的一定是 collect_source_files() 白名单 + 已过密钥扫描的文件。
+        r_add = _run_git(git_bin, ["add", "-A", "-f"], repo_dir, git_env)
         if r_add.returncode != 0:
             raise RuntimeError(f"git add 失败: {r_add.stderr.strip()}")
 

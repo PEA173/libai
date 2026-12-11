@@ -1,1 +1,0 @@
-.cover-analysis-card--flash{animation:cover-analysis-card-flash 2s ease-out}@keyframes cover-analysis-card-flash{0%{box-shadow:0 0 0 3px var(--ds-accent);background:var(--ds-accent-soft)}to{box-shadow:0 0 0 0 var(--ds-accent-soft)}}@media(prefers-reduced-motion:reduce){.cover-analysis-card--flash{animation:none;box-shadow:0 0 0 2px var(--ds-accent)}}

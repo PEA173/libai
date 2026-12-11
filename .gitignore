@@ -240,6 +240,9 @@ _*.py
 _*.json
 _*.png
 logs_*.json
+# 例外：`_*.py` 会连包初始化文件一起吞掉（__init__.py 以 _ 开头），
+# 导致新包在 git add 时被静默跳过、源码同步遗漏。__init__.py 必须入库。
+!__init__.py
 backend/data/bin/
 
 # 测试运行时生成的技能文件（tests/test_v11_1_evolution.py 每次跑都会写回，不是源码）

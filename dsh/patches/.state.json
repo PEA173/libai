@@ -1,0 +1,269 @@
+{
+  "formatVersion": 1,
+  "patches": {
+    "P-07": {
+      "createdAt": "2026-10-29T04:19:26",
+      "sourceBefore": {
+        "packages/core/tools/src/types.ts": "566ebc6f1fb9c0ba2c001a97d899f6dbe2a176fa451a39b1c06e979fddbbc01a",
+        "packages/core/tools/lib/types/types.js": "d316a9c789f3a6849d1547338bc8c14890a36a552e2a0f9b44eee3e17ca1afa5",
+        "packages/core/tools/lib/index.js": "f7b8a1149a5010370181ce81b7b48de9bde96e74507203af34a55c94745f9037"
+      },
+      "derivedBefore": {
+        "packages/core/tools/lib/index.js": "f7b8a1149a5010370181ce81b7b48de9bde96e74507203af34a55c94745f9037",
+        "packages/core/tools/lib/types/types.js": "d316a9c789f3a6849d1547338bc8c14890a36a552e2a0f9b44eee3e17ca1afa5"
+      },
+      "sourceAfter": {
+        "packages/core/tools/src/types.ts": "de4c9011904133aca54eeba2b838e7bd5f27f79dfa194d5b97d43241bdddb65d",
+        "packages/core/tools/lib/types/types.js": "ce8caf4cda8444c7a327489d32b76e33f949948fc59a074f1d8ba010338b2c2c",
+        "packages/core/tools/lib/index.js": "60b22a72d1b86c2489df41e8cd7649df04b146d3cfeda5cef3a92227419af635"
+      },
+      "derivedAfter": {
+        "packages/core/tools/lib/index.js": "60b22a72d1b86c2489df41e8cd7649df04b146d3cfeda5cef3a92227419af635",
+        "packages/core/tools/lib/types/types.js": "ce8caf4cda8444c7a327489d32b76e33f949948fc59a074f1d8ba010338b2c2c"
+      },
+      "appliedAt": "2026-10-29T04:19:26"
+    },
+    "P-08": {
+      "createdAt": "2026-11-01T13:02:59",
+      "sourceBefore": {
+        "packages/core/tools/src/types.ts": "de4c9011904133aca54eeba2b838e7bd5f27f79dfa194d5b97d43241bdddb65d",
+        "packages/core/tools/lib/types/types.js": "ce8caf4cda8444c7a327489d32b76e33f949948fc59a074f1d8ba010338b2c2c",
+        "packages/core/tools/lib/index.js": "60b22a72d1b86c2489df41e8cd7649df04b146d3cfeda5cef3a92227419af635"
+      },
+      "derivedBefore": {
+        "packages/core/tools/lib/types/types.js": "ce8caf4cda8444c7a327489d32b76e33f949948fc59a074f1d8ba010338b2c2c",
+        "packages/core/tools/lib/index.js": "60b22a72d1b86c2489df41e8cd7649df04b146d3cfeda5cef3a92227419af635"
+      },
+      "sourceAfter": {
+        "packages/core/tools/src/types.ts": "c507e9d77d0fa261d07a222fbe17a18cf05300b3f51148bf34ca1b654d882f08",
+        "packages/core/tools/lib/types/types.js": "d0017d71ccfcfb998bcf19504c4e2ef546590b4dff3751f5fcb160131087ce84",
+        "packages/core/tools/lib/index.js": "20033c1ce876d1bd4f4c0a345dcd458bdce5f34e092489c0cefc159653a79a9e"
+      },
+      "derivedAfter": {
+        "packages/core/tools/lib/types/types.js": "d0017d71ccfcfb998bcf19504c4e2ef546590b4dff3751f5fcb160131087ce84",
+        "packages/core/tools/lib/index.js": "20033c1ce876d1bd4f4c0a345dcd458bdce5f34e092489c0cefc159653a79a9e"
+      },
+      "appliedAt": "2026-11-01T13:03:00"
+    },
+    "P-09": {
+      "createdAt": "2026-11-02T23:06:51",
+      "sourceBefore": {
+        "packages/bundle/headless/src/json-stream.ts": "55e70ef802c57de0659fa769c94ebea447e1604aac2dabf73e7181fd0c9699b6",
+        "packages/bundle/headless/lib/types/json-stream.js": "82ff384e2a08873206646291dc33eb2f547ba632ba26e5cdb6bf0facc85109ae",
+        "packages/bundle/headless/lib/json-stream-BA-F3lfb.js": "b6ede8da01119f5caf4baa8051ce8bcd8b956b5b163cf58af91d583b80028c0c"
+      },
+      "derivedBefore": {
+        "packages/bundle/headless/lib/types/json-stream.js": "82ff384e2a08873206646291dc33eb2f547ba632ba26e5cdb6bf0facc85109ae",
+        "packages/bundle/headless/lib/json-stream-BA-F3lfb.js": "b6ede8da01119f5caf4baa8051ce8bcd8b956b5b163cf58af91d583b80028c0c"
+      },
+      "sourceAfter": {
+        "packages/bundle/headless/src/json-stream.ts": "ab4adf9b5268a7c0906c09b25c6483ca154b2394022a22416777cff6af00adf3",
+        "packages/bundle/headless/lib/types/json-stream.js": "9a681cd809db3a24d09a683e22beced11bb56c187dac8ed1d90eeeee5a8859dd",
+        "packages/bundle/headless/lib/json-stream-BA-F3lfb.js": "8e792f3f915aca6c61b8eb01afb9f57b22cd68258f03b4c51b136f582bc006b0"
+      },
+      "derivedAfter": {
+        "packages/bundle/headless/lib/types/json-stream.js": "9a681cd809db3a24d09a683e22beced11bb56c187dac8ed1d90eeeee5a8859dd",
+        "packages/bundle/headless/lib/json-stream-BA-F3lfb.js": "8e792f3f915aca6c61b8eb01afb9f57b22cd68258f03b4c51b136f582bc006b0"
+      },
+      "appliedAt": "2026-11-02T23:06:51"
+    },
+    "P-10": {
+      "createdAt": "2026-11-04T04:13:00",
+      "sourceBefore": {
+        "packages/bundle/headless/src/startup.ts": "0edebc16f554a08eb5c141721204065c27a73860d0ab45626df28f97d8e402a4",
+        "packages/bundle/headless/src/index.ts": "95c0f91a38f038aaa600c7e09cbab545d59549336d2635e5fa7a8b1f800ec62a",
+        "packages/bundle/headless/cordis.patch.yml": "f4d5f53f070089a7fc5209bd47c9ae4e85b99d042cbe76be88ab1ed63dfb8fc8",
+        "packages/bundle/headless/lib/startup.js": "66bb82dc445d5852de776401a00c1ad963276c741e39749d187c4c292b86330b",
+        "packages/bundle/headless/lib/index.js": "5402e990dd82d33bccee722e220b518e7f26f82acb79ed707bfebc8eb5c3bead"
+      },
+      "derivedBefore": {
+        "packages/bundle/headless/lib/startup.js": "66bb82dc445d5852de776401a00c1ad963276c741e39749d187c4c292b86330b",
+        "packages/bundle/headless/lib/index.js": "5402e990dd82d33bccee722e220b518e7f26f82acb79ed707bfebc8eb5c3bead"
+      },
+      "sourceAfter": {
+        "packages/bundle/headless/src/startup.ts": "b2b91b940073eed983bedab0c7fd6e94d2658bb2e4bda9d74eccbd82229126fa",
+        "packages/bundle/headless/src/index.ts": "3071a6ff33901c2a51785ad7c94519b2ba949a2cf97d54a0aa4c06de7920deec",
+        "packages/bundle/headless/cordis.patch.yml": "d35d2aed80ad98da6aa96cd40edce17676d0e6af25f2dfc02ec125d172fbe77b",
+        "packages/bundle/headless/lib/startup.js": "69175827ec22aa93804eb9d220047038315b9f7b99e262b994daf8d89e77c574",
+        "packages/bundle/headless/lib/index.js": "29c40c59779c592c4828d49c7d877829fd83b9ebf9aac5084f70ba2fbe43de94"
+      },
+      "derivedAfter": {
+        "packages/bundle/headless/lib/startup.js": "69175827ec22aa93804eb9d220047038315b9f7b99e262b994daf8d89e77c574",
+        "packages/bundle/headless/lib/index.js": "29c40c59779c592c4828d49c7d877829fd83b9ebf9aac5084f70ba2fbe43de94"
+      },
+      "appliedAt": "2026-11-04T04:13:00"
+    },
+    "P-11": {
+      "createdAt": "2026-11-04T05:44:52",
+      "sourceBefore": {
+        "packages/bundle/headless/src/index.ts": "3071a6ff33901c2a51785ad7c94519b2ba949a2cf97d54a0aa4c06de7920deec",
+        "packages/bundle/headless/lib/index.js": "29c40c59779c592c4828d49c7d877829fd83b9ebf9aac5084f70ba2fbe43de94"
+      },
+      "derivedBefore": {
+        "packages/bundle/headless/lib/index.js": "29c40c59779c592c4828d49c7d877829fd83b9ebf9aac5084f70ba2fbe43de94"
+      },
+      "sourceAfter": {
+        "packages/bundle/headless/src/index.ts": "118783688c77aafac0f9047782c5b00befce49fd33adde54d3900e15872bb058",
+        "packages/bundle/headless/lib/index.js": "13a6916a1f92db6a80b5ac02a9b0ead4a9af7adeac298eb883f41ee1fd269f10"
+      },
+      "derivedAfter": {
+        "packages/bundle/headless/lib/index.js": "13a6916a1f92db6a80b5ac02a9b0ead4a9af7adeac298eb883f41ee1fd269f10"
+      },
+      "appliedAt": "2026-11-04T05:44:53"
+    },
+    "P-13": {
+      "createdAt": "2026-11-04T18:45:29",
+      "sourceBefore": {
+        "packages/bundle/headless/src/index.ts": "118783688c77aafac0f9047782c5b00befce49fd33adde54d3900e15872bb058",
+        "packages/bundle/headless/lib/index.js": "13a6916a1f92db6a80b5ac02a9b0ead4a9af7adeac298eb883f41ee1fd269f10"
+      },
+      "derivedBefore": {
+        "packages/bundle/headless/lib/index.js": "13a6916a1f92db6a80b5ac02a9b0ead4a9af7adeac298eb883f41ee1fd269f10"
+      },
+      "sourceAfter": {
+        "packages/bundle/headless/src/index.ts": "4143bbc7f7a3329893f604b596e97c502593c08587c871a208bd6df812834ae7",
+        "packages/bundle/headless/lib/index.js": "9f4c3f5e9aaa7d92c082b7ee1296610cae3b785279b49a91cd944f1a76fccc3b"
+      },
+      "derivedAfter": {
+        "packages/bundle/headless/lib/index.js": "9f4c3f5e9aaa7d92c082b7ee1296610cae3b785279b49a91cd944f1a76fccc3b"
+      },
+      "appliedAt": "2026-11-04T18:45:30"
+    },
+    "P-05": {
+      "createdAt": "2026-11-04T21:11:29",
+      "sourceBefore": {
+        "packages/core/tools/src/types.ts": "758da3d7edc40907a3963d2e7f6534ecd3258c48a562757a0d681090302c413b",
+        "packages/core/tools/src/index.ts": "398bcdeb221e450d088510830b77d99a513e65ab31e40ade71688a19cdf5e6aa"
+      },
+      "derivedBefore": {
+        "packages/core/tools/lib/index.js": "1e53932e7c4213ea24a7d87f06960b7a7702cb21f8a5741c97242b4a470a442a",
+        "packages/core/tools/lib/types/index.js": "d8cf8e1400e1b923684324546e46d6408bec140002430150b34099ae95a365c8",
+        "packages/core/tools/lib/types/types.js": "d53c54d32353419ece121f485a5534ee054842b74ebab7b4a4d3325545d0179a"
+      },
+      "sourceAfter": {
+        "packages/core/tools/src/types.ts": "68ab1944cd51523d20dadb8ac742f5b740e5f5759ed26bd54df8792380509524",
+        "packages/core/tools/src/index.ts": "40454cb0d3715a7dd9b3e2bf5dbb9c4b9daf9da4014cc56671b60467fc368519"
+      },
+      "derivedAfter": {
+        "packages/core/tools/lib/index.js": "73b63e22d1f65bc002b1f6ab20f868efd31ed3f67c7e61b71e89ee209e985b6e",
+        "packages/core/tools/lib/types/index.js": "4f2308d0be0f13ff61914b6c8d9aa6301fc46c3577ca17099cac7ca34345a343",
+        "packages/core/tools/lib/types/types.js": "3618a9afd1a6f4b75a3624ca914469b683a13c2f6d6d54ed16f4ab7b5b14c2fa"
+      },
+      "appliedAt": "2026-11-04T21:11:34"
+    },
+    "P-01": {
+      "createdAt": "2026-11-10T23:26:49",
+      "sourceBefore": {
+        "packages/session/session-title-first-prompt-llm/src/index.ts": "84e8a35f6e4036dca1ce3d5ad2b2192109dafa2ec78f7841dc70c7cc3cf7e925"
+      },
+      "derivedBefore": {
+        "packages/session/session-title-first-prompt-llm/lib/index.js": "ba92e9e6bf2cae9aad6b24eeaeca7150a2d0a48a2036147f6c79d26074a8947a",
+        "packages/session/session-title-first-prompt-llm/lib/types/index.js": "05d9a8ba75f5de12894338edd947250abf91ec6d3245bf8513a04229bfe946fe"
+      },
+      "sourceAfter": {
+        "packages/session/session-title-first-prompt-llm/src/index.ts": "99bade503b7c590c5d8d04a59359230433e71f46a91bc0fe047e97d2aeead2b8"
+      },
+      "derivedAfter": {
+        "packages/session/session-title-first-prompt-llm/lib/index.js": "3880080982d211c53edca8a61296d0235947947dc070335a5670493f47b53012",
+        "packages/session/session-title-first-prompt-llm/lib/types/index.js": "41c46a39f6ebb410343982652a62b1f11175eba6b5a271f8a09929a99de75f72"
+      },
+      "appliedAt": "2026-11-10T23:27:00"
+    },
+    "P-02": {
+      "createdAt": "2026-11-10T23:27:01",
+      "sourceBefore": {
+        "packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx": "1b363fa12a68958c44871f83f06ad4b321c7a56d5ca33cb2e5ccbbfe2a0afc58"
+      },
+      "derivedBefore": {
+        "packages/client/ui-settings-general/lib/client.js": "a5dcdf2763be3c678ee196a0430c8632f6943aeab0a0855206546ae7b52e4491",
+        "packages/client/ui-settings-general/lib/client.js.map": "c5b433450f6006ed7ce8aedf3c161670445118411b7b90cfa2ec725cf68bfe9a",
+        "packages/client/ui-settings-general/lib/index.js": "b91129388489ef64d7d372b3eaf1d83166135f1039406dc6ea698262471c3eaa"
+      },
+      "sourceAfter": {
+        "packages/client/ui-settings-general/src/client/CurrentVersionRow.tsx": "460af5d56b659bb3fa796a45398c427675a896d0627ec7a3cd92361af92c9810"
+      },
+      "derivedAfter": {
+        "packages/client/ui-settings-general/lib/client.js": "6ec94e268b73e4603984d89ff7b5d2bf0288ddcc397d60919bbdd3971f5c2c39",
+        "packages/client/ui-settings-general/lib/client.js.map": "311140e8ced04bd2d1e33d7a24e94c952bc43fc215a4ee205dc9bd43469613e1",
+        "packages/client/ui-settings-general/lib/index.js": "b91129388489ef64d7d372b3eaf1d83166135f1039406dc6ea698262471c3eaa"
+      },
+      "appliedAt": "2026-11-10T23:27:02"
+    },
+    "P-03": {
+      "createdAt": "2026-11-10T23:27:02",
+      "sourceBefore": {
+        "apps/web/public/manifest.webmanifest": "39d993c8e94ab4ce3d2c112fd4eec8c1d91ba32a11b974fdf2fd21d5e596a98b",
+        "apps/web/tests/pwa-manifest.e2e.ts": "4ee5562f29d5e1ce586c5a16b1613778f2c781b2b48c3cd7ed5f6c2058e8dc35"
+      },
+      "derivedBefore": {
+        "apps/web/dist/manifest.webmanifest": "39d993c8e94ab4ce3d2c112fd4eec8c1d91ba32a11b974fdf2fd21d5e596a98b"
+      },
+      "sourceAfter": {
+        "apps/web/public/manifest.webmanifest": "86b244a0aefef50d28df05169e93d46d496fa8de73b78ae4690e735a59510157",
+        "apps/web/tests/pwa-manifest.e2e.ts": "d3206eada02abd0c5a8933b78c3ef88c657622dced20ec7656bad384ce665a72"
+      },
+      "derivedAfter": {
+        "apps/web/dist/manifest.webmanifest": "86b244a0aefef50d28df05169e93d46d496fa8de73b78ae4690e735a59510157"
+      },
+      "appliedAt": "2026-11-10T23:27:18"
+    },
+    "P-04": {
+      "createdAt": "2026-11-10T23:27:18",
+      "sourceBefore": {
+        "apps/web/vite.config.ts": "121dba28f227a42cb2352ce9650f163ec22144b565e8139f67ff93ea0ed571ae"
+      },
+      "derivedBefore": {
+        "apps/web/dist/index.html": "8b01e3866f63eba6df1fd2cb78922fb80817d4e8927b247e8464c0a8bedd2806",
+        "apps/web/dist/preview.html": "75ae46b8604affe3cd245f031b05035fc35afab8fecf111411449de59c7a34f3"
+      },
+      "sourceAfter": {
+        "apps/web/vite.config.ts": "7d9ab51c11f22faf4b7d215b6febdd97d6c834a905658d3bcc325d8f56f3045b"
+      },
+      "derivedAfter": {
+        "apps/web/dist/index.html": "63a47b389462b9509be2bdc86a5997f07f73e3cce969a30894582981cd0001ad",
+        "apps/web/dist/preview.html": "d8202bd82d632f3ba9495302d8df71a971d68ad1d4f96d7a9defdb8f16a2e020"
+      },
+      "appliedAt": "2026-11-10T23:27:34"
+    },
+    "P-06": {
+      "createdAt": "2026-11-10T23:27:35",
+      "sourceBefore": {
+        "packages/client/ui-agent-preset/src/client/guide-locales.ts": "631c5399a35288cd9006232ca34c0558d888cc8a6e1519950060bf5817f8d14a",
+        "packages/client/ui-agent-preset/src/client/locales.ts": "e9f6ab2f0aabf8cda2ac4ee638604437f12ebba8e0e981bb5d8495e1873be142",
+        "packages/client/ui-agent-preset/tests/components.client.spec.tsx": "5516e22d81ecd3c2d3d805dfc6c1326331b71570279b30b34ca6db3f97167e94",
+        "apps/web/tests/agent-preset-selection.e2e.ts": "96363a6924d42b1b0d83017fead78fbdd4e3636c13532f3ede95018d9f93ab1f",
+        "apps/web/tests/developer-tools-settings.e2e.ts": "b7bb0294bf69ebc6a766db09002331c30fdcbb3e912ff7bbeb8a2aad4167f388"
+      },
+      "derivedBefore": {
+        "packages/client/ui-agent-preset/lib/client.js": "2b764187b95a829cca2bca24f4be086d612d210aa7e1bce2125e8a0d9af55d38",
+        "packages/client/ui-agent-preset/lib/client.js.map": "fea41d35698e942c49cb2bdf946342425e8b6dfeb9c041f7fe951395f828dbf6",
+        "packages/client/ui-agent-preset/lib/index.js": "dce7253b3bbe793a121b969751a25ebcb2d3eef480bd025a1f20a5ac9890b544"
+      },
+      "sourceAfter": {
+        "packages/client/ui-agent-preset/src/client/guide-locales.ts": "e986429ca152df0a36b17e8dd63e89ba56b847aa854a33c923812c39dd640a41",
+        "packages/client/ui-agent-preset/src/client/locales.ts": "09158e12c378bbdae26e4ff8a4719f0242699810d1610286be9128a009a1cfc0",
+        "packages/client/ui-agent-preset/tests/components.client.spec.tsx": "25a7882dfbe8a8d90c3a4548b24351204cc597535370c5f93869d52e6a579285",
+        "apps/web/tests/agent-preset-selection.e2e.ts": "4883046ad880f2288f34ef77343c18c6f3e2caf4dfa1f033732352a823ab9d4d",
+        "apps/web/tests/developer-tools-settings.e2e.ts": "f6c0795829931c96376c3e85f0bc13ee674d7492b4b78eeb6bb9003133a4348c"
+      },
+      "derivedAfter": {
+        "packages/client/ui-agent-preset/lib/client.js": "da739935180ca0c08c2c8e83d81eecd74ff139d79a19a089a4088ef74867937d",
+        "packages/client/ui-agent-preset/lib/client.js.map": "bdbb68a36b7f8559230d04804c7852ed302faff20aabebea3dc43e4f98fa7378",
+        "packages/client/ui-agent-preset/lib/index.js": "dce7253b3bbe793a121b969751a25ebcb2d3eef480bd025a1f20a5ac9890b544"
+      },
+      "appliedAt": "2026-11-10T23:27:36"
+    },
+    "P-12": {
+      "createdAt": "2026-11-10T23:27:36",
+      "sourceBefore": {
+        "packages/bundle/base/cordis.patch.yml": "3359275523dfb766c144d94078fa27df454cad7d011caf853a0fc115d526ad53"
+      },
+      "derivedBefore": {},
+      "sourceAfter": {
+        "packages/bundle/base/cordis.patch.yml": "6e4e7f002c64b590dadc520768cefee333595ebb01791fbb331935868f76d0b2"
+      },
+      "derivedAfter": {},
+      "appliedAt": "2026-11-10T23:27:36"
+    }
+  }
+}

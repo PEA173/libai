@@ -1,1 +1,0 @@
-const n=new Set;function o(e){n.forEach(s=>{try{s(e)}catch(t){console.error("[analysisBus] 订阅者处理失败:",t)}})}function r(e){return n.add(e),()=>{n.delete(e)}}function a(){n.clear()}export{a as clearAnalysisListeners,o as emitAnalysisDone,r as onAnalysisDone};
