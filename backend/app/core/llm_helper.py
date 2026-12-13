@@ -3789,8 +3789,12 @@ async def _call_llm_inner(
         )
         _thinking_on = bool(_effort) or enable_thinking
         # chat_template_kwargs 是 llama.cpp 系的模板开关（ollama / llama-server 认识）；
-        # 可选本地引擎 strata 以及用户自定义中转（custom）可能不识别私有字段，绝不强行注入。
-        _supports_template_kwargs = provider not in (STRATA_PROVIDER, "custom")
+        # 可选本地引擎 strata、用户自定义中转（custom）以及 Google/Anthropic/OpenAI 官方协议不识别私有字段，绝不强行注入。
+        _prov_lower = (provider or "").strip().lower()
+        _supports_template_kwargs = (
+            _prov_lower not in (STRATA_PROVIDER, "custom", "google", "gemini", "anthropic", "openai")
+            and "googleapis.com" not in (url or "").lower()
+        )
         if _thinking_on:
             if _supports_template_kwargs:
                 payload["chat_template_kwargs"] = {"thinking": True}
@@ -4294,7 +4298,11 @@ async def stream_openai_compatible(
         reasoning_effort, provider, get_model_declared_reasoning_efforts(model, provider)
     )
     _thinking_on = bool(_effort) or enable_thinking
-    _supports_template_kwargs = provider not in (STRATA_PROVIDER, "custom")
+    _prov_lower = (provider or "").strip().lower()
+    _supports_template_kwargs = (
+        _prov_lower not in (STRATA_PROVIDER, "custom", "google", "gemini", "anthropic", "openai")
+        and "googleapis.com" not in (url or "").lower()
+    )
     if _thinking_on:
         if _supports_template_kwargs:
             payload["chat_template_kwargs"] = {"thinking": True}

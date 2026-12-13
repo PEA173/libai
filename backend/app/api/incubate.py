@@ -4212,34 +4212,51 @@ async def pool_source_stream(request: PoolSourceRequest):
     async def event_gen():
         try:
             gen = (
-                _stream_with_key_rotation(api_key, base_url, model_id, _pool_source_messages(ctx), llm_temperature, 0.9, 0.0, 0.0, False, STREAM_MAX_TOKENS)
+                _stream_with_key_rotation(api_key, base_url, model_id, _pool_source_messages(ctx), llm_temperature, 0.9, 0.0, 0.0, False, STREAM_MAX_TOKENS, provider=_prov)
                 if llm_temperature is not None
-                else _stream_with_key_rotation(api_key, base_url, model_id, _pool_source_messages(ctx), 0.7, 0.9, 0.0, 0.0, False, STREAM_MAX_TOKENS)
+                else _stream_with_key_rotation(api_key, base_url, model_id, _pool_source_messages(ctx), 0.7, 0.9, 0.0, 0.0, False, STREAM_MAX_TOKENS, provider=_prov)
             )
-            async for chunk in gen:
-                if not chunk.startswith("data: "):
-                    continue
-                try:
-                    evt = json.loads(chunk[6:])
-                except Exception:
-                    continue
-                etype = evt.get("type")
-                if etype == "error":
-                    raise RuntimeError(str(evt.get("content", "流式调用失败")))
-                if etype == "reasoning":
-                    yield "data: " + json.dumps({
-                        "type": "delta", "part": 0, "label": label,
-                        "kind": "reasoning", "content": evt.get("content", ""),
-                    }, ensure_ascii=False) + "\n\n"
-                elif etype == "content":
-                    piece = evt.get("content", "")
-                    buffer.append(piece)
-                    yield "data: " + json.dumps({
-                        "type": "delta", "part": 0, "label": label,
-                        "kind": "content", "content": piece,
-                    }, ensure_ascii=False) + "\n\n"
-                elif etype == "done":
-                    break
+            try:
+                async for chunk in gen:
+                    if not chunk.startswith("data: "):
+                        continue
+                    try:
+                        evt = json.loads(chunk[6:])
+                    except Exception:
+                        continue
+                    etype = evt.get("type")
+                    if etype == "error":
+                        raise RuntimeError(str(evt.get("content", "流式调用失败")))
+                    if etype == "reasoning":
+                        yield "data: " + json.dumps({
+                            "type": "delta", "part": 0, "label": label,
+                            "kind": "reasoning", "content": evt.get("content", ""),
+                        }, ensure_ascii=False) + "\n\n"
+                    elif etype == "content":
+                        piece = evt.get("content", "")
+                        buffer.append(piece)
+                        yield "data: " + json.dumps({
+                            "type": "delta", "part": 0, "label": label,
+                            "kind": "content", "content": piece,
+                        }, ensure_ascii=False) + "\n\n"
+                    elif etype == "done":
+                        break
+            except Exception as stream_err:
+                if buffer:
+                    raise
+                logger.warning("pool-source/stream 主模型流式失败，按 fallbackChain 切至统一网关重试: %s", stream_err)
+                fallback_raw = await _call_llm_active(
+                    _pool_source_messages(ctx),
+                    max_tokens=STREAM_MAX_TOKENS,
+                    temperature=llm_temperature if llm_temperature is not None else 0.7,
+                )
+                if not fallback_raw:
+                    raise stream_err
+                buffer.append(fallback_raw)
+                yield "data: " + json.dumps({
+                    "type": "delta", "part": 0, "label": label,
+                    "kind": "content", "content": fallback_raw,
+                }, ensure_ascii=False) + "\n\n"
 
             # 结束后解析：与 /pool-source 共享同一套清洗/查重/约束自检
             full_text = "".join(buffer)

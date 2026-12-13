@@ -80,7 +80,8 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
   onComplete,
   project,
 }) => {
-  const { projectId } = useParams<{ projectId: string }>();
+  const { projectId: routeProjectId } = useParams<{ projectId: string }>();
+  const projectId = routeProjectId || project?.project_id;
   const { modal } = App.useApp();
   const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
   const [books, setBooks] = useState<DeconstructBook[]>([]);

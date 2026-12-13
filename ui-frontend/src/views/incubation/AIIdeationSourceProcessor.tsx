@@ -43,7 +43,8 @@ export const AIIdeationSourceProcessor: React.FC<AIIdeationSourceProcessorProps>
   onComplete,
   project,
 }) => {
-  const { projectId } = useParams<{ projectId: string }>();
+  const { projectId: routeProjectId } = useParams<{ projectId: string }>();
+  const projectId = routeProjectId || project?.project_id;
   const updateProject = useIncubationStore((s) => s.updateProject);
   const [cards, setCards] = useState<PoolSourceCard[]>([]);
   const [generating, setGenerating] = useState(false);

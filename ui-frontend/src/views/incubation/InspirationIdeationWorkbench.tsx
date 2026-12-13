@@ -1129,14 +1129,19 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
       } else {
         setGenError(
           result?.degraded
-            ? 'AI 未返回足够的创意方案（降级响应）。请确认后端已启动、并已正确配置 AI 模型供应商（LongCat-2.0），再点击重新生成。'
-            : 'AI 未返回方案，请点击「重新生成」再试，或先在「我的灵感」记录你的想法。'
+            ? 'AI 未返回足够的创意方案，请在「模型与设置」中确认可用模型后点击「重新生成」再试。'
+            : 'AI 未返回方案，请点击「重新生成」再试，或先在上方记录你的想法。'
         );
       }
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } }; message?: string };
-      const detail = err?.response?.data?.detail || err?.message || String(e);
-      setGenError(`生成失败：${detail}\n可能原因：后端未启动 / 未配置模型供应商 / 模型 KEY 无效。请检查后在「模型设置」中配置后重试。`);
+      const rawDetail = String(err?.response?.data?.detail || err?.message || '').trim();
+      const isTechnical = !rawDetail || /HTTP\s+\d{3}|[{}\[\]]|INVALID_ARGUMENT|Traceback|Error:/i.test(rawDetail) || rawDetail.length > 100;
+      setGenError(
+        isTechnical
+          ? '本次生成未能完成，请稍后再试；若多次失败，请在「模型与设置」中检查当前所选模型。'
+          : `${rawDetail}，请稍后再试。`
+      );
       console.error('AI 构思生成失败:', e);
     } finally {
       setGenStreams([]);
@@ -1292,7 +1297,7 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
           </Space>
           {/* 定位一行带过（完整锚点标签移入高级设置，避免首屏信息过载） */}
           <Text type="secondary" style={{ fontSize: 12 }}>
-            当前定位：{anchors.channel || '未选频道'} · {anchors.category || '未选分类'}
+            当前定位：{anchors.channel === 'female' ? '女频' : anchors.channel === 'male' ? '男频' : (anchors.channel || '未选频道')} · {anchors.category || '未选分类'}
             {anchors.genres.length > 0 ? ` · 流派 ${anchors.genres.join('、')}` : ''}
             {anchors.tags.length > 0 ? ` · 标签 ${anchors.tags.join('、')}` : ''}
           </Text>
@@ -1642,7 +1647,8 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
   onComplete, 
   project 
 }) => {
-  const { projectId } = useParams<{ projectId: string }>();
+  const { projectId: routeProjectId } = useParams<{ projectId: string }>();
+  const projectId = routeProjectId || project?.project_id;
   const savedFusionSessionId = (project.ai_content as Record<string, any> | undefined)?.fusion_session_id as string | undefined;
   const [workbenchMode, setWorkbenchMode] = useState<'furnace' | 'ideation'>('furnace');
   const updateProject = useIncubationStore((s) => s.updateProject);

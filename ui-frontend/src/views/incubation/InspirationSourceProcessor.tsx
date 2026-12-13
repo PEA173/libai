@@ -51,7 +51,8 @@ export const InspirationSourceProcessor: React.FC<InspirationSourceProcessorProp
   onComplete,
   project,
 }) => {
-  const { projectId } = useParams<{ projectId: string }>();
+  const { projectId: routeProjectId } = useParams<{ projectId: string }>();
+  const projectId = routeProjectId || project?.project_id;
   const { modal } = App.useApp();
   const updateProject = useIncubationStore((s) => s.updateProject);
   const [inspirations, setInspirations] = useState<InspirationObject[]>([]);
