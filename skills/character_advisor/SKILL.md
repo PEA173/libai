@@ -1,5 +1,6 @@
 ---
 name: character_advisor
+display_name: 角色人设审视
 description: 审视角色人设一致性、行为动机与成长弧光，提供人物塑造建议。
 type: custom
 version: 1.0.0

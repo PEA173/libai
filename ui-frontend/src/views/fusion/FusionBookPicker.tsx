@@ -48,6 +48,23 @@ type PickerBook = {
   text?: string;
   segments?: BookSegment[];
   platform?: string;
+  /** 榜单在读数（后端口径；对标卡片要用，不在界面当跨平台可比指标） */
+  heat?: number;
+  /** 榜单标签（对标时用来抽题材胶囊） */
+  tags?: string[];
+};
+
+/** 对标模式回调出去的书：只要挑书要用的字段，不带章节正文与分段 */
+export type PickedBenchmarkBook = {
+  id: string;
+  title: string;
+  author: string;
+  category: string;
+  description: string;
+  platform?: string;
+  rank?: number;
+  heat?: number;
+  tags?: string[];
 };
 
 interface BookChapterScope {
@@ -113,13 +130,22 @@ export default function FusionBookPicker({
   defaultChannel,
   onClose,
   onCreated,
+  mode = 'fusion',
+  onPick,
 }: {
   open: boolean;
   defaultChannel?: '' | 'male' | 'female';
   onClose: () => void;
   /** 内嵌在孵化项目时只打开当前会话，不跳独立 /fusion 路由。 */
   onCreated?: (sessionId: string, meta?: FusionStartMeta) => void;
+  /**
+   * benchmark：同一套榜单/搜索/选书面板，但只挑 1–5 本当「对标书」，
+   * 不创建融合会话、不进章节范围与 Skill 那一步。
+   */
+  mode?: 'fusion' | 'benchmark';
+  onPick?: (books: PickedBenchmarkBook[]) => void;
 }) {
+  const isBenchmark = mode === 'benchmark';
   const navigate = useNavigate();
   const createSession = useFusionStore((s) => s.createSession);
   const novels = useNovelStore((s) => s.novels);
@@ -233,6 +259,8 @@ export default function FusionBookPicker({
         rank: Number(b.rank) || undefined,
         source: 'ranking',
         platform: b.platform || platform,
+        heat: Number(b.heat) || undefined,
+        tags: Array.isArray(b.tags) ? b.tags : [],
       }));
       setBooks((prev) => {
         if (!append) return list;
@@ -788,12 +816,12 @@ export default function FusionBookPicker({
       <div style={{ padding: '16px 20px 12px', borderBottom: '1px solid var(--ds-border)' }}>
         <Space align="center" style={{ width: '100%' }}>
           <Button type="text" icon={<ArrowLeftOutlined />} onClick={step === 1 ? () => setStep(0) : onClose} />
-          <Title level={4} style={{ margin: 0 }}>选择融合源作品</Title>
+          <Title level={4} style={{ margin: 0 }}>{isBenchmark ? '选择对标作品' : '选择融合源作品'}</Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {searching ? FUSION_SEARCH_SCOPE_HINT : '榜单作品信息由智能体实时采集自网络公开信息'}
           </Text>
           <div style={{ flex: 1 }} />
-          <Text type="secondary" style={{ fontSize: 12 }}>第 {step + 1}/2 步</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>{isBenchmark ? '选 1–5 本' : `第 ${step + 1}/2 步`}</Text>
         </Space>
       </div>
 
@@ -1172,7 +1200,9 @@ export default function FusionBookPicker({
       <div style={{ borderTop: '1px solid var(--ds-border)', padding: '10px 20px', display: 'flex', alignItems: 'center', gap: 12, minHeight: 64 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            {step === 0 ? `点选 2–5 本作为融合源（已选 ${selected.length} 本）` : `已选 ${selectedBooks.length} 本`}
+            {isBenchmark
+              ? `点选 1–5 本作为对标（已选 ${selected.length} 本）`
+              : step === 0 ? `点选 2–5 本作为融合源（已选 ${selected.length} 本）` : `已选 ${selectedBooks.length} 本`}
           </Text>
           {selected.length > 0 && (
             <Button
@@ -1316,7 +1346,23 @@ export default function FusionBookPicker({
           </div>
         )}
         <div style={{ flex: 1 }} />
-        {step === 0 ? (
+        {isBenchmark ? (
+          <Button
+            type="primary"
+            size="large"
+            disabled={selected.length < 1 || selected.length > 5}
+            onClick={() => {
+              onPick?.(selectedBooks.map((b) => ({
+                id: b.id, title: b.title, author: b.author, category: b.category,
+                description: b.description, platform: b.platform, rank: b.rank,
+                heat: b.heat, tags: b.tags,
+              })));
+              onClose();
+            }}
+          >
+            用这 {selected.length} 本做对标
+          </Button>
+        ) : step === 0 ? (
           <Button type="primary" size="large" disabled={selected.length < 2 || selected.length > 5} onClick={() => setStep(1)}>
             下一步：确认融合源
           </Button>

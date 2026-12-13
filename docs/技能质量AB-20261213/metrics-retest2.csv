@@ -1,0 +1,5 @@
+case_id,skill,version,elapsed_s,prompt_tokens,completion_tokens,out_chars,system_chars,META_LEAK,INVALID_JSON,FIELD_DRIFT,PLACEHOLDER_LEFT,META_OUTPUT,OVER_REPORT,UNGROUNDED,findings_count,ERROR
+ai_optimize_editor__c2,ai_optimize_editor,B,4.8,693,254,279,656,False,False,[],False,False,False,[],,
+agent_plan_expert_persona__c1,agent_plan_expert_persona,B,7.83,743,1500,1730,769,False,False,[],False,False,False,[],,
+agent_plan_expert_persona__c2,agent_plan_expert_persona,B,5.53,713,787,824,769,False,False,[],False,False,False,[],,
+group_chat_summary__c1,group_chat_summary,B,0.72,635,50,48,512,False,False,[],False,False,False,[],,

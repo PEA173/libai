@@ -15,8 +15,9 @@ prompt_registry.py — P4 助手提示词配置化：出代码进文件，改提
   SkillContextLoader 消费；本模块只负责「取正文」）。
 """
 import logging
+import re
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, FrozenSet, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -28,23 +29,81 @@ SKILLS_DIR = SKILLS_ROOT
 # T-337：内置技能的「我的覆盖版」层（原版 SKILL.md 一个字节都不动）
 OVERRIDES_DIRNAME = ".overrides"
 
-# name -> (mtime, text)
-_cache: Dict[str, Tuple[float, str]] = {}
+# name -> (cache signature, text)；signature 为 mtime，别名桩为 (桩 mtime, 目标 mtime)
+_cache: Dict[str, Tuple[object, str]] = {}
+
+_ALIAS_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_ALIAS_FIELD_RE = re.compile(r"^alias_of\s*:\s*([^\s#]+)", re.MULTILINE)
 
 
-def _read_skill_body(path: Path) -> str:
-    """解析 SKILL.md：frontmatter（--- 包裹）之后的正文即为提示词文本。
-
-    无 frontmatter 的文件按全文处理（容错）。frontmatter 解析失败不影响正文提取。
-    """
-    text = path.read_text(encoding="utf-8").strip()
+def _split_frontmatter(text: str) -> Tuple[str, str]:
+    """返回 (frontmatter 原文, 正文)；无 frontmatter 时 frontmatter 为空、正文为全文。"""
     if not text.startswith("---"):
-        return text
+        return "", text
     end = text.find("\n---", 3)
     if end < 0:
-        # 只有 frontmatter 没有正文：视为空技能，交由调用方回落
+        return "", ""
+    return text[3:end], text[end + 4:].strip()
+
+
+def _alias_target(path: Path, frontmatter: str) -> Tuple[bool, Optional[Path]]:
+    """解析 alias_of：返回 (是否别名技能, 目标路径)。
+
+    只允许安全 id 字符，禁止 ../ 与绝对路径；目标路径可能尚不存在，由调用方判空。
+    """
+    match = _ALIAS_FIELD_RE.search(frontmatter)
+    if not match:
+        return False, None
+    alias = match.group(1).strip().strip("\"'")
+    if not _ALIAS_ID_RE.fullmatch(alias):
+        logger.warning(f"[PromptRegistry] 技能 {path.parent.name} 的 alias_of 不是安全 id: {alias}")
+        return True, None
+    return True, path.parent.parent / alias / "SKILL.md"
+
+
+def _read_skill_body(path: Path, _seen: Optional[FrozenSet[Path]] = None) -> str:
+    """解析 SKILL.md：frontmatter 之后的正文即为提示词文本。
+
+    无 frontmatter 的文件按全文处理（容错）；带 ``alias_of`` 的桩返回目标技能正文，
+    环引用/断链返回空串交由调用方回落。生产读取与漂移测试共用这个函数做单一口径。
+    """
+    seen = frozenset() if _seen is None else _seen
+    try:
+        key = path.resolve()
+    except OSError:
+        key = path
+    if key in seen:
+        logger.warning(f"[PromptRegistry] 检测到技能别名环: {path}")
         return ""
-    return text[end + 4:].strip()
+    seen = seen | {key}
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        logger.warning(f"[PromptRegistry] 读取技能文件失败 {path}: {e}")
+        return ""
+    if not text.startswith("---"):
+        return text
+    frontmatter, body = _split_frontmatter(text)
+    is_alias, target = _alias_target(path, frontmatter)
+    if is_alias:
+        if target is None or not target.exists():
+            logger.warning(f"[PromptRegistry] 技能 {path.parent.name} 的 alias_of 目标无效: {target}")
+            return ""
+        return _read_skill_body(target, seen)
+    return body
+
+
+def _skill_body_signature(path: Path) -> object:
+    """缓存签名：普通技能用 mtime；别名桩把目标 mtime 一起纳入，主正文改了立即失效。"""
+    mtime = path.stat().st_mtime
+    try:
+        frontmatter, _ = _split_frontmatter(path.read_text(encoding="utf-8").strip())
+    except OSError:
+        return mtime
+    is_alias, target = _alias_target(path, frontmatter)
+    if is_alias and target is not None and target.exists():
+        return (mtime, target.stat().st_mtime)
+    return mtime
 
 
 def get_override_body(name: str, skills_dir: Optional[Path] = None) -> Optional[str]:
@@ -147,13 +206,13 @@ def get_prompt(name: str, default: str, prompts_dir: Optional[Path] = None) -> s
         try:
             skill_path = SKILLS_DIR / name / "SKILL.md"
             if skill_path.exists():
-                mtime = skill_path.stat().st_mtime
+                signature = _skill_body_signature(skill_path)
                 cached = _cache.get(f"skill::{name}")
-                if cached and cached[0] == mtime:
+                if cached and cached[0] == signature:
                     return cached[1]
                 body = _read_skill_body(skill_path)
                 if body:
-                    _cache[f"skill::{name}"] = (mtime, body)
+                    _cache[f"skill::{name}"] = (signature, body)
                     return body
                 logger.debug(f"[PromptRegistry] 技能 {name}/SKILL.md 正文为空，继续回落")
         except Exception as e:

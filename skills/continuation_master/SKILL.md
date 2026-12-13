@@ -1,5 +1,6 @@
 ---
 name: continuation_master
+display_name: 续写衔接
 description: 承接前文剧情、文风与冲突节奏，智能续写下一段精彩正文。
 type: custom
 version: 1.0.0

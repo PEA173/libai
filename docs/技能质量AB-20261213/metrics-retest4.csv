@@ -1,0 +1,2 @@
+case_id,skill,version,elapsed_s,prompt_tokens,completion_tokens,out_chars,system_chars,META_LEAK,INVALID_JSON,FIELD_DRIFT,PLACEHOLDER_LEFT,META_OUTPUT,OVER_REPORT,UNGROUNDED,findings_count,ERROR
+ai_optimize_editor__c2,ai_optimize_editor,B,5.41,740,377,411,712,False,False,[],False,False,False,[],,

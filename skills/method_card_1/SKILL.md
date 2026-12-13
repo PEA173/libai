@@ -1,5 +1,6 @@
 ---
 name: method_card_1
+display_name: 方法论卡片
 description: 信息分流降问答 — 将原本需要通过对话回答的信息，转化为旁白、心理描写、环境细节或动作描写，减少对话的信息承载压力
 type: custom
 version: 1.0.0

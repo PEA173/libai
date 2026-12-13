@@ -1,0 +1,10 @@
+{
+  "entities": [],
+  "scene": "",
+  "mechanisms": [],
+  "narrative_functions": [],
+  "relationship_patterns": [],
+  "development_pattern": "",
+  "possible_value": [],
+  "confidence": 0.0
+}

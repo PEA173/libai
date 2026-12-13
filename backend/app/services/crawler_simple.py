@@ -3556,7 +3556,10 @@ class FanqieCrawler(NovelCrawler):
                             # 这条通道的输出也可能被直接塞进 RankingBook（rating 列非空），
                             # 所以未知在这里落成 0.0（界面显示「平台未提供」，不是 0 分）。
                             rating=_rating_from_raw(item.get("score")) or 0.0,
-                            tags=[],
+                            # 番茄这条通道不给标签，但 category 本身就是平台真实分类。
+                            # 早先写 []，导致库里 1080/1110 本阅读榜标签为空，
+                            # 题材胶囊只能回退到分类——从源头补上，别让下游猜。
+                            tags=[category] if category else [],
                             description=self._decrypt_text(item.get("abstract") or item.get("description") or ""),
                             cover_url=cover,
                         ))

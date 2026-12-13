@@ -42,7 +42,14 @@ export interface SkillStorageInfo {
   exists: boolean;
   writable: boolean;
   env_override: boolean;
-  stats: { builtin: number; custom: number; learned: number; total_bytes: number };
+  stats: {
+    builtin: number;
+    custom: number;
+    learned: number;
+    total_bytes: number;
+    product_bytes?: number;
+    system_bytes?: number;
+  };
   layout: Array<{ pattern: string; desc: string; count: number }>;
 }
 

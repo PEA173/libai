@@ -31,6 +31,7 @@ from app.services.ranking_service import (
     STALE_FETCH_FAILED,
 )
 from app.services.ranking_scheduler import ranking_scheduler, get_platform_total_categories
+from app.services.ranking_sources.heat_labels import heat_label_of
 from app.models.ranking import (
     RankingSyncStatus, SyncConfigResponse, SyncFrequencyOption, SYNC_FREQUENCY_OPTIONS,
     split_sub_category_and_last_chapter,
@@ -188,6 +189,9 @@ class BookResponse(BaseModel):
     status: str
     platform: str
     heat: int
+    # heat 的单位（在读 / 月票 / 积分 / 热度…）。六个平台口径不同，取不到就是空串，
+    # 前端据此显示，不许自己按平台名猜一个（T-100 起就禁止把积分当在读）。
+    heatLabel: Optional[str] = None
     heatTrend: str
     # V22.10: 榜单涨跌**幅度**（接口 rankPosDiff）。heatTrend 只有方向。
     rankPosDiff: int = 0
@@ -316,6 +320,17 @@ def book_info_to_response(book) -> Optional[BookResponse]:
         # 确保列表中所有元素都是字符串 + PUA 解密
         tags = [_decrypt_pua_text(str(t)) for t in tags if t]
 
+        # 番茄两个主榜的解析通道没写 tags（库里 1080/1110 行为空），但 category 是平台
+        # 真实分类（古风世情/科幻末世…）。标签空时用分类补一位：这是已有事实的搬运，
+        # 不是编标签；题材胶囊、题材分布都靠它，缺了就只能看一堆"未分类"。
+        category_text = _decrypt_pua_text(book.category or "")
+        if not tags and category_text:
+            tags = [category_text]
+
+        # 热度口径：同一列 heat 在六个平台是六种东西（番茄=在读，晋江=总积分，
+        # 起点/飞卢按榜单是月票或点击）。必须随书返回，前端不许替它猜。
+        heat_label = heat_label_of(book.platform or "", getattr(book, "rank_type", None))
+
         # ===== 历史排位时序与动量解析 =====
         # 用户裁定（2026-11-11）：严格禁止模拟/测试假数据 —— 种子库与确定性推算已删，
         # 没有真实物理快照（<7 天）就不展示历史时序，宁缺毋假；冷启动问题另想办法。
@@ -330,13 +345,14 @@ def book_info_to_response(book) -> Optional[BookResponse]:
             rank=book.rank or 0,
             name=_decrypt_pua_text(book.name or ""),
             author=_decrypt_pua_text(book.author or ""),
-            category=_decrypt_pua_text(book.category or ""),
+            category=category_text,
             subCategory=_decrypt_pua_text(book.sub_category or ""),
             lastChapter=_decrypt_pua_text(getattr(book, "last_chapter_title", "") or ""),
             words=book.words or 0,
             status=_decrypt_pua_text(book.status or "连载中"),
             platform=book.platform or "",
             heat=book.heat or 0,
+            heatLabel=heat_label,
             heatTrend=book.heat_trend or "stable",
             rankPosDiff=getattr(book, "rank_pos_diff", 0) or 0,
             weeklyClicks=None,

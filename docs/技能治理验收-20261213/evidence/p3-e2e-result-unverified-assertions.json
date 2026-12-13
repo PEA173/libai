@@ -1,0 +1,37 @@
+{
+  "started": "2026-12-12T20:09:00.905Z",
+  "finished": "2026-12-12T20:09:15.539Z",
+  "url": "http://127.0.0.1:5300/ai/skills",
+  "checks": {
+    "defaultHasVolumeSplit": true,
+    "defaultHasNoSystemRows": false,
+    "noTruncatedNames": false,
+    "drawerHasUsage": true,
+    "drawerNo施工词": true,
+    "drawerSwitchesDisabled": true,
+    "drawerUnmountedAfterClose": true
+  },
+  "counts": {
+    "switches": 112,
+    "drawerAfterClose": 0
+  },
+  "console": [
+    {
+      "type": "error",
+      "text": "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead."
+    },
+    {
+      "type": "error",
+      "text": "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead."
+    },
+    {
+      "type": "warning",
+      "text": "[AgentSync] WebSocket 已连接"
+    },
+    {
+      "type": "error",
+      "text": "Warning: [antd: List] The `List` component is deprecated. And will be removed in next major version."
+    }
+  ],
+  "networkFailures": []
+}

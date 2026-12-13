@@ -459,25 +459,45 @@ def _dir_stats(root: Path) -> dict:
     """
     builtin = custom = learned = 0
     total_bytes = 0
+    product_bytes = system_bytes = 0
     if root.exists():
         for child in root.iterdir():
             if child.name == "_learned":
-                learned += len(list(child.glob("*.md")))
-                for f in child.glob("*.md"):
-                    total_bytes += f.stat().st_size
+                files = list(child.glob("*.md"))
+                learned += len(files)
+                for f in files:
+                    size = f.stat().st_size
+                    total_bytes += size
+                    product_bytes += size
                 continue
             if child.is_dir():
                 md = child / "SKILL.md"
                 if md.exists():
-                    if _is_builtin_skill(child.name):
+                    is_builtin = _is_builtin_skill(child.name)
+                    if is_builtin:
                         builtin += 1
                     else:
                         custom += 1
-                    total_bytes += md.stat().st_size
+                    size = md.stat().st_size
+                    total_bytes += size
+                    # 与前端分区同口径：product = 作者能改能关的技能；system = 只读规则
+                    if _classify_skill_tier(child.name, is_builtin=is_builtin) == "product":
+                        product_bytes += size
+                    else:
+                        system_bytes += size
             elif child.suffix == ".md":
                 custom += 1
-                total_bytes += child.stat().st_size
-    return {"builtin": builtin, "custom": custom, "learned": learned, "total_bytes": total_bytes}
+                size = child.stat().st_size
+                total_bytes += size
+                product_bytes += size
+    return {
+        "builtin": builtin,
+        "custom": custom,
+        "learned": learned,
+        "total_bytes": total_bytes,
+        "product_bytes": product_bytes,
+        "system_bytes": system_bytes,
+    }
 
 
 def _is_custom_skill(skill_md: Path) -> bool:
@@ -771,7 +791,8 @@ async def list_all_skills():
             skill_md = skill_dir / "SKILL.md"
             if not skill_md.exists():
                 continue
-            meta = _parse_skill_frontmatter(skill_md.read_text(encoding="utf-8"))
+            text = skill_md.read_text(encoding="utf-8")
+            meta = _parse_skill_frontmatter(text)
             keywords = meta.get("keywords") if isinstance(meta.get("keywords"), list) else []
             zh_name = _zh_display_name(meta, skill_dir.name)
             # frontmatter type: custom 是「用户技能资产」（_dir_stats 同口径统计）；
@@ -1432,9 +1453,12 @@ async def get_skill_detail(skill_id: str):
             }}
         return {"code": 1, "message": "技能不存在"}
 
+    from app.core.prompt_registry import _read_skill_body
+
     text = path.read_text(encoding="utf-8") if path is not None else ""
     meta = _parse_skill_frontmatter(text) if text else {}
-    original_body = _split_skill_body(text) if text else ""
+    # 别名桩（alias_of）的「原版正文」取目标技能正文，详情面板不会看到桩引用说明。
+    original_body = _read_skill_body(path) if path is not None else ""
     is_builtin = _is_builtin_skill(safe)
     tier = _classify_skill_tier(safe, is_builtin=is_builtin)
     contract_fields = _extract_json_contract_fields(original_body)
@@ -1459,6 +1483,7 @@ async def get_skill_detail(skill_id: str):
         "category": _classify_skill_category(safe, tier),
         "contract_fields": contract_fields,
         "meta": meta,
+        "alias_of": str(meta.get("alias_of") or ""),
         "content": content,
         "original_content": original_body,
         "path": str(path) if path is not None else "",

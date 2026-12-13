@@ -18,6 +18,7 @@ import {
   generateStageStrict,
   type BenchmarkMeta,
   type GenerateStageResult,
+  type StageGenExtra,
   type StageRevisePayload,
 } from '@/api/incubate';
 import { buildIncubateContext, checkStagePrereqs, describeStageInjection } from '@/utils/incubationContext';
@@ -232,10 +233,15 @@ interface StageAiGenerateButtonProps {
   label?: string;
   /** 采纳写入成功后回调（携带写入的 fields，供宿主面板同步本地受控值） */
   onAdopted?: (fields?: Record<string, string>) => void;
+  /**
+   * 书名阶段的生成选项（熔炉 + 本轮条数），由标题面板的开关控制。
+   * 不在这里自己放开关：同一排按钮里既要有开关又要显示「会熔哪几本」，只有面板知道。
+   */
+  titleOptions?: StageGenExtra;
 }
 
 export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
-  project, autoSave, stage, label, onAdopted,
+  project, autoSave, stage, label, onAdopted, titleOptions,
 }) => {
   const [open, setOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -303,7 +309,13 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
     setResult(null);
     const t0 = Date.now();
     try {
-      const res = await generateStageStrict(stage, buildIncubateContext(project, stage as RoutedStage));
+      const res = await generateStageStrict(
+        stage,
+        buildIncubateContext(project, stage as RoutedStage),
+        undefined,
+        undefined,
+        stage === 'title' ? titleOptions : undefined
+      );
       if (!aliveRef.current) {
         // 人已经离开这个页面：这份付费结果不丢（进对话流），但不往已卸载的树上写状态
         injectStageGenToChat(res, 1);
@@ -349,7 +361,13 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
       for (let r = 1; r <= maxRounds; r += 1) {
         finalRound = r;
         setRound(r);
-        last = await generateStageStrict(stage, ctx, revise);
+        last = await generateStageStrict(
+          stage,
+          ctx,
+          revise,
+          undefined,
+          stage === 'title' ? titleOptions : undefined
+        );
         if (!aliveRef.current) break; // 人走了：这一轮的结果留给对话流，但不再烧下一轮、也不写状态
         setResult(last);
         setSelCand(0);
@@ -732,6 +750,34 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
             {stage === 'title' && result.candidates && result.candidates.length > 0 ? (
               // v2：3 个公式化候选，点选一个采纳；v3：每条带本分类榜上结构分与撞梗判定
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {/* 熔炉实况：熔了哪几本、每本带了什么料。只写"已熔合"，用户没法核对熔的是不是他要的那几本 */}
+                {result.fusion && (result.fusion.enabled || result.fusion.reason) && (
+                  <div
+                    data-testid="stage-fusion-line"
+                    style={{
+                      fontSize: 11.5,
+                      lineHeight: 1.7,
+                      color: 'var(--ds-text-secondary)',
+                      padding: '6px 10px',
+                      borderRadius: 8,
+                      background: 'var(--ds-surface-subtle)',
+                      border: '1px solid var(--ds-border-soft)',
+                    }}
+                  >
+                    {result.fusion.enabled ? (
+                      <>
+                        <b style={{ color: 'var(--ds-accent)' }}>爆款熔炉</b>
+                        {'：'}
+                        {result.fusion.books
+                          .map((b) => `《${b.title}》${b.materials.length > 0 ? `（${b.materials.join('、')}）` : '（仅书名/简介）'}`)
+                          .join(' + ')}
+                        {' —— 每条候选下方注明熔的是哪几味料，拼接换皮的不算熔'}
+                      </>
+                    ) : (
+                      <>未熔合：{result.fusion.reason}</>
+                    )}
+                  </div>
+                )}
                 <BenchmarkLine bm={result.benchmark} kind="书名" total={result.candidates?.[0]?.max_score ?? 7} />
                 {/* 换名不许换得更差：分数没跌不代表钩子变强，实测就为此把一条更有画面感的书名换空了。
                     现名自己就不进推荐时后端会把话术换成「这条得你拍」，不许套同一句「不比现在这条更好」 */}
@@ -775,6 +821,11 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
                           {c.formula || '公式未标注'}
                         </Tag>
                         <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>{c.title.length} 字</Tag>
+                        {c.fusion && (
+                          <Tag style={{ fontSize: 11, marginInlineEnd: 0 }} color="orange">
+                            熔：{c.fusion}
+                          </Tag>
+                        )}
                         {typeof c.score === 'number' && (
                           <Tag style={{ fontSize: 11, marginInlineEnd: 0 }} color={LINE_COLOR[c.line ?? ''] ?? 'default'}>
                             {`榜上结构分 ${c.score}/${c.max_score} · P${c.percentile}`}

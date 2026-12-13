@@ -1,5 +1,6 @@
 ---
 name: method_social_stratigraphy
+display_name: 社会分层法
 description: 社会结构切片 — 把一个组织/世界切成层级，逐层分析资源权力利益恐惧，让宏大设定落到具体的人身上
 type: methodology
 version: 1.0.0

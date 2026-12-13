@@ -1,0 +1,10 @@
+{
+  "entities": ["铜铃", "女人", "阿辰"],
+  "scene": "旧货摊角落",
+  "mechanisms": ["触发回忆/时间错位"],
+  "narrative_functions": ["道具介入", "情感钩子"],
+  "relationship_patterns": ["主角-铃铛-女声", "主角-阿辰"],
+  "development_pattern": "出现→声音召唤→放回静音",
+  "possible_value": ["情感共鸣", "悬念铺垫"],
+  "confidence": 0.8
+}

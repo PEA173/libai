@@ -1,5 +1,6 @@
 ---
 name: method_stakeholder_profiling
+display_name: 利益相关者画像
 description: 立场-利益-资源人物建模 — 用处境推导行为，替代「腹黑/高冷/聪明」式的标签人设
 type: methodology
 version: 1.0.0

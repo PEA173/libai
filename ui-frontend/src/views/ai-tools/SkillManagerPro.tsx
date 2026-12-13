@@ -55,6 +55,49 @@ function sourceMeta(type: string) {
   return SOURCE_META[type] ?? { label: SKILL_SOURCE_LABEL_MINE, color: 'default' };
 }
 
+/**
+ * 系统提示词的真实使用场景：只登记能从调用点证实的项目，其余在抽屉里只显示描述。
+ * 这里写「什么时候用 / 开始前往哪读什么 / 写完后记什么 / 哪些不能改」，不写施工说明。
+ */
+const SYSTEM_SKILL_USAGE: Record<string, { when: string; reads: string; writes: string; fixed: string }> = {
+  humanizer_de_ai_audit: {
+    when: '正文去 AI 味审计时',
+    reads: '当前章节正文与本次创作策略',
+    writes: '审计结论与改写建议，不直接改正文',
+    fixed: '输出字段与痕迹模式库',
+  },
+  plot_detail_planner: {
+    when: '把章节梗概细化为剧情大纲时',
+    reads: '章节上下文、全书大纲与上章结尾',
+    writes: '剧情大纲草案，采纳后才进正式设定',
+    fixed: '四段节奏与章末钩子要求',
+  },
+  review_chief_editor: {
+    when: '多位审读编辑给出结论后做终审',
+    reads: '各审读结果',
+    writes: '终审报告里的必改与建议改项',
+    fixed: '必改 / 建议改的字段结构',
+  },
+  review_de_ai: {
+    when: '去 AI 味与毒点专项质检时',
+    reads: '当前章节正文',
+    writes: '质检结论与可引用的原文证据',
+    fixed: '毒点分类与输出字段',
+  },
+  ai_optimize_editor: {
+    when: '按指定维度优化已有文本时',
+    reads: '待优化文本与本次维度',
+    writes: '优化后文本与简要改动理由',
+    fixed: '原文事实与维度占位符',
+  },
+  narrative_chapter_evaluator: {
+    when: '新章节生成后做章末语义评估',
+    reads: '章节阶段、字数、重复率与正文节选',
+    writes: '七项评估结论',
+    fixed: '评估字段名与布尔取值',
+  },
+};
+
 /** 内置技能不能删除：唯一的收起方式是「停用」（可恢复） */
 function isBuiltinSkill(s: { type?: string; origin?: string } | null | undefined): boolean {
   if (!s) return false;
@@ -104,7 +147,7 @@ export default function SkillManagerPro() {
   const [detailModified, setDetailModified] = useState(false);
   const [detailEditable, setDetailEditable] = useState(true);
   const [detailContractFields, setDetailContractFields] = useState<string[]>([]);
-  const [showSystemRules, setShowSystemRules] = useState(false);
+  const [systemDrawerOpen, setSystemDrawerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   /** 「已停用」区：停用的内置技能，随时能恢复 */
   const [archived, setArchived] = useState<ArchivedSkill[]>([]);
@@ -495,9 +538,7 @@ export default function SkillManagerPro() {
             </div>
           )}
         </div>
-        <Tooltip title={s.tier === 'system' ? '系统底层规则不可关闭' : undefined}>
-          <Switch size="small" checked={active} disabled={s.tier === 'system'} onChange={(v) => void toggle(s, v)} />
-        </Tooltip>
+        <Switch size="small" checked={active} disabled={s.tier === 'system'} onChange={(v) => void toggle(s, v)} />
         <Space size={2}>
           <Tooltip title="详情">
             <Button size="small" type="text" aria-label="详情" icon={<EyeOutlined />} onClick={() => void openDetail(s)} />
@@ -544,12 +585,13 @@ export default function SkillManagerPro() {
             {storage?.exists ? '已就绪' : '目录缺失'}
           </Tag>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            共占用 {fmtBytes(storage?.stats.total_bytes ?? 0)}，所有修改均保留历史记录，可随时恢复默认
+            创作技能占用 {fmtBytes(storage?.stats.product_bytes ?? 0)} · 系统提示词 {fmtBytes(storage?.stats.system_bytes ?? 0)}，所有修改均保留历史记录，可随时恢复默认
           </Text>
           <div style={{ flex: 1 }} />
           <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void openStorage()}>打开目录</Button>
           <Button size="small" icon={<ReloadOutlined />} onClick={() => void rescan()}>重新扫描</Button>
           <Button size="small" onClick={() => void copyRoot()}>复制路径</Button>
+          <Button size="small" onClick={() => setSystemDrawerOpen(true)}>系统提示词</Button>
         </div>
       </Card>
 
@@ -641,25 +683,46 @@ export default function SkillManagerPro() {
         )}
       </Spin>
 
-      {/* P0-1：底层系统规则默认折叠收起，不与作者创作技能混排 */}
-      {systemFiltered.length > 0 && (
-        <Card
-          size="small"
-          style={{ marginTop: 14, borderRadius: 10 }}
-          title={
-            <Space size={8}>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                系统底层规则（{systemFiltered.length} 项 · 只读保护）
-              </Text>
-              <Button size="small" type="link" onClick={() => setShowSystemRules((v) => !v)}>
-                {showSystemRules ? '收起' : '展开查看'}
-              </Button>
-            </Space>
-          }
-          styles={{ body: { padding: showSystemRules ? 0 : '0 12px' } }}
+      {/* 系统提示词按需打开；默认视图只呈现作者能改能关的技能 */}
+      {systemDrawerOpen && (
+        <Drawer
+          title={`系统提示词（${systemFiltered.length}）`}
+          open
+          size="large"
+          onClose={() => setSystemDrawerOpen(false)}
         >
-          {showSystemRules && systemFiltered.map(renderRow)}
-        </Card>
+          <List
+            size="small"
+            dataSource={systemFiltered}
+            locale={{ emptyText: '没有匹配的提示词' }}
+            renderItem={(s) => {
+              const usage = SYSTEM_SKILL_USAGE[s.id];
+              return (
+                <List.Item
+                  key={`${s.type}:${s.id}`}
+                  actions={[<Switch key="switch" size="small" checked disabled aria-label={`${s.name}开关`} />]}
+                >
+                  <List.Item.Meta
+                    title={<span style={{ fontSize: 13 }}>{s.name}</span>}
+                    description={
+                      <div style={{ fontSize: 11 }}>
+                        <div>{s.description}</div>
+                        {usage ? (
+                          <>
+                            <div>何时用：{usage.when}</div>
+                            <div>开始前读：{usage.reads}</div>
+                            <div>完成后记：{usage.writes}</div>
+                            <div>不可改：{usage.fixed}</div>
+                          </>
+                        ) : null}
+                      </div>
+                    }
+                  />
+                </List.Item>
+              );
+            }}
+          />
+        </Drawer>
       )}
 
       {/* 已停用：内置技能收起来的地方（随时能恢复，原文件不丢） */}

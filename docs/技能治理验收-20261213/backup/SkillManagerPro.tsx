@@ -1,0 +1,885 @@
+/**
+ * 技能管理 Pro（2026-10-23 重构）
+ *
+ * 设计口径（用户拍板）：
+ * - 技能真源 = 软件根目录 skills/（内置 <id>/SKILL.md + 自定义 <name>.md + 学习 _learned/*.md）
+ * - 内置技能纳入本页；仅当「全局 AI = 完全权限」时允许改正文，改动留痕（修改记录）
+ * - 内置技能支持「恢复默认」（首次编辑前的快照）
+ * - 默认视图 = 行列表（密度高、百余条不臃肿），可切卡片
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Alert, App, Button, Card, Drawer, Empty, Form, Input, List, Modal, Segmented,
+  Select, Space, Spin, Switch, Tag, Tooltip, Typography,
+} from 'antd';
+import {
+  DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined,
+  FolderOpenOutlined, HistoryOutlined, ImportOutlined, PlusOutlined, ReloadOutlined,
+  CheckOutlined, RollbackOutlined, SearchOutlined, StopOutlined, ThunderboltOutlined,
+} from '@ant-design/icons';
+import {
+  skillApi, type ArchivedSkill, type BackendSkill, type BuiltinSkillEdit,
+  type SkillStorageInfo, type SkillUsageEntry,
+} from '@/api/skill';
+import {
+  SKILL_ACTION_DELETE, SKILL_ACTION_DISABLE, SKILL_ACTION_DISCARD, SKILL_ACTION_EDIT_BODY,
+  SKILL_ACTION_ENABLE, SKILL_ACTION_RESTORE_DEFAULT, SKILL_ACTION_SAVE_BODY,
+  SKILL_ARCHIVED_EMPTY, SKILL_ARCHIVED_HINT, SKILL_ARCHIVED_SECTION,
+  SKILL_BUILTIN_UNDELETABLE, SKILL_DELETE_CONFIRM_BODY, SKILL_DELETE_CONFIRM_OK, SKILL_DELETE_OK,
+  SKILL_DISABLE_CONFIRM_BODY, SKILL_DISABLE_CONFIRM_TITLE, SKILL_DISABLE_OK, SKILL_ENABLE_OK,
+  SKILL_MODIFIED_HINT, SKILL_MODIFIED_TAG, SKILL_ORIGINAL_KEPT_HINT,
+  SKILL_PANEL_DETAIL_ERROR, SKILL_PANEL_RESTORE_ERROR, SKILL_PANEL_SAVE_ERROR, SKILL_RESTORE_OK,
+  SKILL_SAVE_OK, SKILL_SOURCE_LABEL_BUILTIN, SKILL_SOURCE_LABEL_LEARNED,
+  SKILL_SOURCE_LABEL_MINE, skillDeleteConfirmTitle,
+} from '@/design-system/copy/plainCopy';
+import { usePageCapability } from '../../hooks/usePageCapability';
+import SkillVersionHistoryPanel from '../../components/skill/SkillVersionHistoryPanel';
+
+const { Text, Paragraph } = Typography;
+const { TextArea } = Input;
+
+type SourceKey = 'all' | 'builtin' | 'curator' | 'gepa';
+
+/**
+ * 来源标签（T-337：只认「内置 / 我的 / 自动学习」三档）。
+ * 内置技能不能删除，只能停用——标签要让人一眼看出这不是自己的东西。
+ */
+const SOURCE_META: Record<string, { label: string; color: string }> = {
+  builtin: { label: SKILL_SOURCE_LABEL_BUILTIN, color: 'blue' },
+  curator: { label: SKILL_SOURCE_LABEL_MINE, color: 'purple' },
+  gepa: { label: SKILL_SOURCE_LABEL_LEARNED, color: 'green' },
+};
+
+function sourceMeta(type: string) {
+  return SOURCE_META[type] ?? { label: SKILL_SOURCE_LABEL_MINE, color: 'default' };
+}
+
+/** 内置技能不能删除：唯一的收起方式是「停用」（可恢复） */
+function isBuiltinSkill(s: { type?: string; origin?: string } | null | undefined): boolean {
+  if (!s) return false;
+  return s.type === 'builtin' || s.origin === 'builtin';
+}
+
+function fmtBytes(n: number): string {
+  if (!n) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+export default function SkillManagerPro() {
+  usePageCapability('/ai/skills', 'SkillManager', 'ai-tools', [
+    { id: 'skills.list', description: '列出所有技能', type: 'query', permission: 'auto' },
+    { id: 'skills.toggle', description: '启用/禁用技能', type: 'mutation', permission: 'confirm' },
+    { id: 'skills.edit_builtin', description: '修改创作技能正文', type: 'mutation', permission: 'confirm' },
+  ], () => []);
+
+  const { message, modal } = App.useApp();
+  const [loading, setLoading] = useState(false);
+  const [skills, setSkills] = useState<BackendSkill[]>([]);
+  const [activeIds, setActiveIds] = useState<string[]>([]);
+  const [configured, setConfigured] = useState(false);
+  const [storage, setStorage] = useState<SkillStorageInfo | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [source, setSource] = useState<SourceKey>('all');
+  const [keyword, setKeyword] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'on' | 'off'>('all');
+  const [sortBy, setSortBy] = useState<'default' | 'name' | 'source'>('default');
+  const [view, setView] = useState<'rows' | 'cards'>('rows');
+
+  // 创建
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm] = Form.useForm();
+  const [importing, setImporting] = useState(false);
+
+  // 详情 / 编辑
+  const [detail, setDetail] = useState<BackendSkill | null>(null);
+  const [detailContent, setDetailContent] = useState('');
+  const [detailEdits, setDetailEdits] = useState<BuiltinSkillEdit[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  /** 详情抽屉的三态：内置能改/能恢复/能停用，我的能改/能删，学习只读 */
+  const [detailKind, setDetailKind] = useState<'builtin' | 'mine' | 'learned'>('builtin');
+  const [detailModified, setDetailModified] = useState(false);
+  const [detailEditable, setDetailEditable] = useState(true);
+  const [detailContractFields, setDetailContractFields] = useState<string[]>([]);
+  const [showSystemRules, setShowSystemRules] = useState(false);
+  const [saving, setSaving] = useState(false);
+  /** 「已停用」区：停用的内置技能，随时能恢复 */
+  const [archived, setArchived] = useState<ArchivedSkill[]>([]);
+  /** 正文有没有未保存的改动（按钮禁用状态要跟着变，所以用 state 不是 ref） */
+  const [dirty, setDirty] = useState(false);
+
+  // 技能使用地图（功能 → 技能）：详情抽屉展示「被使用于」
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [usage, setUsage] = useState<SkillUsageEntry[]>([]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [res, activeRes, storageRes, archivedRes] = await Promise.all([
+        skillApi.list(),
+        skillApi.getActive().catch(() => null),
+        skillApi.storage().catch(() => null),
+        skillApi.archived().catch(() => null),
+      ]);
+      const data = res?.data;
+      const list = data?.skills ?? [];
+      setSkills(list);
+      // 停用列表以后端为准；老后端没有这个字段时按空处理（不谎报）
+      setArchived(archivedRes?.data?.items ?? data?.archived ?? []);
+      if (storageRes?.data) setStorage(storageRes.data);
+      const configuredNow = Boolean(activeRes?.data?.is_configured);
+      setConfigured(configuredNow);
+      setActiveIds(activeRes?.data?.active_skill_ids ?? []);
+      if (res?.code !== 0) {
+        setLoadError(res?.message || '技能列表读取失败');
+      }
+    } catch (e: unknown) {
+      setLoadError(e instanceof Error ? e.message : '技能列表读取失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  // 使用地图加载失败不阻塞页面（降级为空，仅少一个「被使用于」标签）
+  useEffect(() => {
+    let alive = true;
+    skillApi.usage().catch(() => null).then((r) => {
+      if (alive && r?.code === 0) setUsage(r.data?.usage ?? []);
+    });
+    return () => { alive = false; };
+  }, []);
+
+  const isActive = useCallback((s: BackendSkill) => {
+    if (!configured) return true; // 未配置 = 默认全开（与后端一致）
+    return activeIds.includes(s.id) || activeIds.includes(s.name);
+  }, [configured, activeIds]);
+
+  const toggle = useCallback(async (s: BackendSkill, next: boolean) => {
+    const all = skills.map((x) => x.id);
+    const current = configured ? [...activeIds] : all;
+    const nextIds = next
+      ? Array.from(new Set([...current, s.id]))
+      : current.filter((id) => id !== s.id && id !== s.name);
+    try {
+      const r = await skillApi.setActive(nextIds);
+      if (r?.code === 0) {
+        setConfigured(true);
+        setActiveIds(nextIds);
+      } else {
+        message.error(r?.message || '切换失败');
+      }
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '切换失败');
+    }
+  }, [skills, configured, activeIds, message]);
+
+  const filtered = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    let list = skills.filter((s) => {
+      if (source !== 'all' && s.type !== source) return false;
+      if (statusFilter === 'on' && !isActive(s)) return false;
+      if (statusFilter === 'off' && isActive(s)) return false;
+      if (!kw) return true;
+      return [s.name, s.id, s.description, s.when_to_use, s.category]
+        .filter(Boolean).some((v) => String(v).toLowerCase().includes(kw));
+    });
+    if (sortBy === 'name') list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    if (sortBy === 'source') list = [...list].sort((a, b) => a.type.localeCompare(b.type));
+    return list;
+  }, [skills, source, keyword, statusFilter, sortBy, isActive]);
+
+  const productFiltered = useMemo(() => filtered.filter((s) => s.tier !== 'system'), [filtered]);
+  const systemFiltered = useMemo(() => filtered.filter((s) => s.tier === 'system'), [filtered]);
+
+  const stats = useMemo(() => {
+    const productList = skills.filter((s) => s.tier !== 'system');
+    const systemList = skills.filter((s) => s.tier === 'system');
+    const active = productList.filter((s) => isActive(s)).length;
+    const builtin = productList.filter((s) => s.type === 'builtin').length;
+    const custom = skills.filter((s) => s.type === 'curator').length;
+    const learned = skills.filter((s) => s.type === 'gepa').length;
+    return {
+      total: productList.length,
+      systemTotal: systemList.length,
+      active,
+      builtin,
+      custom,
+      learned,
+    };
+  }, [skills, isActive]);
+
+  /** 应用某条历史版本（内置技能写覆盖层，原文件不动） */
+  const applyHistoryVersion = useCallback(async (it: BuiltinSkillEdit) => {
+    if (!detail) return;
+    modal.confirm({
+      title: '用这一版的正文？',
+      content: '会把技能正文切回这条记录的版本（操作留痕，随时可以再换）。',
+      okText: '用这一版', cancelText: '取消',
+      onOk: async () => {
+        const r = await skillApi.setHistoryDefault(detail.id, it.id);
+        if (r?.code === 0) {
+          message.success(SKILL_SAVE_OK);
+          const [d, h] = await Promise.all([
+            skillApi.builtinDetail(detail.id),
+            skillApi.builtinHistory(detail.id),
+          ]);
+          if (d?.code === 0 && d.data) {
+            setDetailContent(d.data.content ?? '');
+            setDetailModified(Boolean(d.data.modified));
+            setDirty(false);
+          }
+          if (h?.code === 0 && h.data) setDetailEdits(h.data.items ?? []);
+          await load();
+        } else {
+          message.error(SKILL_PANEL_SAVE_ERROR);
+        }
+      },
+    });
+  }, [detail, modal, message, load]);
+
+  const openDetail = useCallback(async (s: BackendSkill) => {
+    setDetail(s); setDetailContent(''); setDetailEdits([]); setDetailModified(false);
+    setDetailEditable(s.tier !== 'system' && s.type !== 'gepa');
+    setDetailContractFields([]);
+    setDetailKind(isBuiltinSkill(s) ? 'builtin' : s.type === 'gepa' ? 'learned' : 'mine');
+    setDetailLoading(true);
+    try {
+      const [d, h] = await Promise.all([
+        skillApi.builtinDetail(s.id),
+        skillApi.builtinHistory(s.id),
+      ]);
+      if (d?.code === 0 && d.data) {
+        const data = d.data;
+        setDetailContent(data.content ?? '');
+        setDetailModified(Boolean(data.modified));
+        setDetailEditable(Boolean(data.editable));
+        setDetailContractFields(Array.isArray(data.contract_fields) ? data.contract_fields : []);
+        if (data.kind) setDetailKind(data.kind);
+        setDirty(false);
+      } else {
+        message.error(SKILL_PANEL_DETAIL_ERROR);
+      }
+      if (h?.code === 0 && h.data) setDetailEdits(h.data.items ?? []);
+    } finally {
+      setDetailLoading(false);
+    }
+  }, [message]);
+
+  /** 放弃未保存的改动：把编辑器内容读回当前生效正文 */
+  const discardDraft = useCallback(async () => {
+    if (!detail) return;
+    const d = await skillApi.builtinDetail(detail.id);
+    if (d?.code === 0 && d.data) {
+      setDetailContent(d.data.content ?? '');
+      setDirty(false);
+    }
+  }, [detail]);
+
+  // 当前技能被哪些功能使用（用于详情抽屉「被使用于」标签）
+  const usedBy = useMemo(() => {
+    if (!detail) return [];
+    return usage.filter((e) => e.skills.some((sk) => sk.id === detail.id));
+  }, [detail, usage]);
+
+  // 支持外部功能页跳入：/ai/skills?focus=<skill_id> 自动打开对应技能详情
+  useEffect(() => {
+    const focusId = searchParams.get('focus');
+    if (!focusId || !skills.length) return;
+    const target = skills.find((s) => s.id === focusId || s.slug === focusId || s.name === focusId);
+    if (target) {
+      void openDetail(target);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, skills, openDetail, setSearchParams]);
+
+  const saveBuiltin = useCallback(async () => {
+    if (!detail) return;
+    setSaving(true);
+    try {
+      const r = await skillApi.saveBuiltin(detail.id, detailContent);
+      if (r?.code === 0) {
+        message.success(r.data?.changed ? SKILL_SAVE_OK : '内容没变，不用保存');
+        const [d, h] = await Promise.all([
+          skillApi.builtinDetail(detail.id),
+          skillApi.builtinHistory(detail.id),
+        ]);
+        if (d?.code === 0 && d.data) {
+          setDetailContent(d.data.content ?? '');
+          setDetailModified(Boolean(d.data.modified));
+          setDirty(false);
+        }
+        if (h?.code === 0 && h.data) setDetailEdits(h.data.items ?? []);
+        await load();
+      } else {
+        const errMsg = typeof r?.message === 'string' && (r.message.includes('保存被拦截') || r.message.includes('只读保护'))
+          ? r.message
+          : SKILL_PANEL_SAVE_ERROR;
+        message.error(errMsg);
+      }
+    } catch {
+      message.error(SKILL_PANEL_SAVE_ERROR);
+    } finally {
+      setSaving(false);
+    }
+  }, [detail, detailContent, message, load]);
+
+  /** 恢复默认：丢掉覆盖版，回到内置原版（原版一直在，所以这一步一定成） */
+  const restoreBuiltin = useCallback(() => {
+    if (!detail) return;
+    modal.confirm({
+      title: `${SKILL_ACTION_RESTORE_DEFAULT}？`,
+      content: '会丢掉你的覆盖版，正文回到内置原版（内置原版一直没被改过）。',
+      okText: SKILL_ACTION_RESTORE_DEFAULT, cancelText: '取消',
+      onOk: async () => {
+        const r = await skillApi.restoreBuiltin(detail.id);
+        if (r?.code === 0) {
+          message.success(SKILL_RESTORE_OK);
+          const d = await skillApi.builtinDetail(detail.id);
+          if (d?.code === 0 && d.data) {
+            setDetailContent(d.data.content ?? '');
+            setDetailModified(Boolean(d.data.modified));
+          }
+          const h = await skillApi.builtinHistory(detail.id);
+          if (h?.code === 0 && h.data) setDetailEdits(h.data.items ?? []);
+          await load();
+        } else {
+          message.error(SKILL_PANEL_RESTORE_ERROR);
+        }
+      },
+    });
+  }, [detail, modal, message, load]);
+
+  /** 停用（只对内置技能）：收起来，随时能恢复，原文件不丢 */
+  const disableSkill = useCallback((s: { id: string; name: string }) => {
+    modal.confirm({
+      title: SKILL_DISABLE_CONFIRM_TITLE,
+      content: SKILL_DISABLE_CONFIRM_BODY,
+      okText: SKILL_ACTION_DISABLE, cancelText: '取消',
+      onOk: async () => {
+        try {
+          const r = await skillApi.disableBuiltin(s.id);
+          if (r?.code === 0) {
+            message.success(SKILL_DISABLE_OK);
+            setDetail(null);
+            await load();
+          } else {
+            message.error('没停用成功，请稍后再试');
+          }
+        } catch {
+          message.error('没停用成功，请稍后再试');
+        }
+      },
+    });
+  }, [modal, message, load]);
+
+  /** 恢复启用（「已停用」区） */
+  const enableSkill = useCallback(async (s: { id: string }) => {
+    try {
+      const r = await skillApi.enableBuiltin(s.id);
+      if (r?.code === 0) { message.success(SKILL_ENABLE_OK); await load(); }
+      else message.error('没恢复成功，请稍后再试');
+    } catch {
+      message.error('没恢复成功，请稍后再试');
+    }
+  }, [message, load]);
+
+  /** 删除（只对「我的」技能；内置技能后端会拒，这里连入口都不给） */
+  const removeSkill = useCallback((s: BackendSkill) => {
+    modal.confirm({
+      title: skillDeleteConfirmTitle(s.name),
+      content: SKILL_DELETE_CONFIRM_BODY,
+      okText: SKILL_DELETE_CONFIRM_OK, okButtonProps: { danger: true }, cancelText: '取消',
+      onOk: async () => {
+        try {
+          const r = await skillApi.delete(s.id);
+          if (r?.code === 0) {
+            message.success(SKILL_DELETE_OK);
+            setDetail(null);
+            await load();
+          } else {
+            message.error(SKILL_BUILTIN_UNDELETABLE);
+          }
+        } catch (e: unknown) {
+          // 后端硬拒内置技能删除（400）：回显中性原因，不回显端点/错误码
+          const detailMsg = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+          message.error(typeof detailMsg === 'string' && detailMsg ? detailMsg : SKILL_BUILTIN_UNDELETABLE);
+        }
+      },
+    });
+  }, [modal, message, load]);
+
+  const openStorage = useCallback(async () => {
+    const r = await skillApi.openStorage();
+    if (r?.code !== 0) message.error(r?.message || '打开目录失败');
+  }, [message]);
+
+  const rescan = useCallback(async () => {
+    const r = await skillApi.rescanStorage();
+    if (r?.code === 0) { message.success('已重新扫描技能目录'); await load(); }
+    else message.error(r?.message || '扫描失败');
+  }, [message, load]);
+
+  const copyRoot = useCallback(async () => {
+    const root = storage?.root || '';
+    if (!root) return;
+    try { await navigator.clipboard.writeText(root); message.success('路径已复制'); }
+    catch { message.warning('复制失败，请手动选择路径'); }
+  }, [storage, message]);
+
+  const submitCreate = useCallback(async () => {
+    const v = await createForm.validateFields();
+    const r = await skillApi.save({ name: v.name, description: v.description, when_to_use: v.when_to_use, prompt: v.prompt });
+    if (r?.code === 0) { message.success('技能已创建'); setCreateOpen(false); createForm.resetFields(); await load(); }
+    else message.error(r?.message || '创建失败');
+  }, [createForm, message, load]);
+
+  const pickImport = useCallback(() => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = '.zip';
+    input.onchange = async (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      setImporting(true);
+      try {
+        const r = await skillApi.import(file);
+        if (r?.code === 0) { message.success('导入成功'); await load(); }
+        else message.error(r?.message || '导入失败');
+      } finally { setImporting(false); }
+    };
+    input.click();
+  }, [message, load]);
+
+  const renderRow = (s: BackendSkill) => {
+    const meta = sourceMeta(s.type);
+    const active = isActive(s);
+    const builtin = isBuiltinSkill(s);
+    return (
+      <div
+        key={`${s.type}:${s.id}`}
+        data-skill-row={s.id}
+        data-skill-source={s.type}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px',
+          borderBottom: '1px solid var(--ds-border-subtle)',
+          opacity: active ? 1 : 0.55,
+        }}
+      >
+        <span style={{
+          width: 7, height: 7, borderRadius: '50%', flex: '0 0 7px',
+          background: active ? 'var(--ds-success-500)' : 'var(--ds-neutral-400)',
+        }} />
+        <div style={{ width: 210, minWidth: 140 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {s.name}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {s.slug || s.id}
+          </div>
+        </div>
+        <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.label}</Tag>
+        {s.modified && <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>{SKILL_MODIFIED_TAG}</Tag>}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {s.description || '（无描述）'}
+          </div>
+          {s.when_to_use && (
+            <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              时机：{s.when_to_use}
+            </div>
+          )}
+        </div>
+        <Tooltip title={s.tier === 'system' ? '系统底层规则不可关闭' : undefined}>
+          <Switch size="small" checked={active} disabled={s.tier === 'system'} onChange={(v) => void toggle(s, v)} />
+        </Tooltip>
+        <Space size={2}>
+          <Tooltip title="详情">
+            <Button size="small" type="text" aria-label="详情" icon={<EyeOutlined />} onClick={() => void openDetail(s)} />
+          </Tooltip>
+          <Tooltip title="导出">
+            <Button size="small" type="text" aria-label="导出" icon={<ExportOutlined />} onClick={() => window.open(skillApi.exportUrl(s.id))} />
+          </Tooltip>
+          {/* 创作内置：可停用（可恢复）；系统底层规则与自动学习：只读；我的：真删 */}
+          {s.tier === 'system' || s.type === 'gepa' ? null : builtin ? (
+            <Tooltip title={SKILL_ACTION_DISABLE}>
+              <Button size="small" type="text" aria-label={SKILL_ACTION_DISABLE} icon={<StopOutlined />} onClick={() => disableSkill(s)} />
+            </Tooltip>
+          ) : (
+            <Tooltip title={SKILL_ACTION_DELETE}>
+              <Button size="small" type="text" danger aria-label={SKILL_ACTION_DELETE} icon={<DeleteOutlined />} onClick={() => removeSkill(s)} />
+            </Tooltip>
+          )}
+        </Space>
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ padding: '18px 22px', maxWidth: 1280, margin: '0 auto' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 4 }}>
+        <ThunderboltOutlined style={{ color: 'var(--ds-primary)' }} />
+        <Text strong style={{ fontSize: 17 }}>技能管理</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          创作技能 {stats.total} 项（已开启 {stats.active}）· 我的 {stats.custom} · 自动学习 {stats.learned}
+        </Text>
+      </div>
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        开启的创作技能会在写作、拆书、扫榜和封面创作时自动生效；内置技能可以改正文并随时恢复默认，自定义技能支持新建与删除。
+      </Text>
+
+      {loadError && <Alert type="error" showIcon description={loadError} style={{ marginTop: 12 }} />}
+
+      {/* 本地技能目录快捷操作（去除技术实现细节与重复冲突统计） */}
+      <Card size="small" style={{ marginTop: 12, borderRadius: 10 }} styles={{ body: { padding: '10px 14px' } }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <FolderOpenOutlined style={{ color: 'var(--ds-warning-500)' }} />
+          <Text strong style={{ fontSize: 13 }}>技能文件夹</Text>
+          <Tag color={storage?.exists ? 'green' : 'red'} style={{ margin: 0 }}>
+            {storage?.exists ? '已就绪' : '目录缺失'}
+          </Tag>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            共占用 {fmtBytes(storage?.stats.total_bytes ?? 0)}，所有修改均保留历史记录，可随时恢复默认
+          </Text>
+          <div style={{ flex: 1 }} />
+          <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void openStorage()}>打开目录</Button>
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => void rescan()}>重新扫描</Button>
+          <Button size="small" onClick={() => void copyRoot()}>复制路径</Button>
+        </div>
+      </Card>
+
+      {/* 筛选条 */}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '14px 0 10px' }}>
+        <Input
+          prefix={<SearchOutlined />} allowClear placeholder="搜索技能名称 / 分类 / 用途"
+          style={{ width: 260 }} value={keyword} onChange={(e) => setKeyword(e.target.value)}
+        />
+        <Segmented
+          value={source}
+          onChange={(v) => setSource(v as SourceKey)}
+          options={[
+            { label: `创作技能 ${stats.total}`, value: 'all' },
+            { label: `内置 ${stats.builtin}`, value: 'builtin' },
+            { label: `我的 ${stats.custom}`, value: 'curator' },
+            { label: `学习 ${stats.learned}`, value: 'gepa' },
+          ]}
+        />
+        <Select
+          value={statusFilter} style={{ width: 120 }}
+          onChange={(v) => setStatusFilter(v)}
+          options={[{ value: 'all', label: '全部状态' }, { value: 'on', label: '已开启' }, { value: 'off', label: '未开启' }]}
+        />
+        <Select
+          value={sortBy} style={{ width: 120 }}
+          onChange={(v) => setSortBy(v)}
+          options={[{ value: 'default', label: '默认排序' }, { value: 'name', label: '按名称' }, { value: 'source', label: '按来源' }]}
+        />
+        <Segmented
+          value={view} onChange={(v) => setView(v as 'rows' | 'cards')}
+          options={[{ label: '行列表', value: 'rows' }, { label: '卡片', value: 'cards' }]}
+        />
+        <div style={{ flex: 1 }} />
+        <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>刷新</Button>
+        <Button icon={<ImportOutlined />} onClick={pickImport} loading={importing}>导入</Button>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建技能</Button>
+      </div>
+
+      <Spin spinning={loading}>
+        {productFiltered.length === 0 ? (
+          <Empty description="没有匹配的创作技能" />
+        ) : view === 'rows' ? (
+          <Card size="small" style={{ borderRadius: 10 }} styles={{ body: { padding: 0 } }}>
+            <div style={{
+              display: 'flex', gap: 10, padding: '7px 12px', fontSize: 11,
+              color: 'var(--ds-text-tertiary)', borderBottom: '1px solid var(--ds-border-subtle)',
+            }}>
+              <span style={{ width: 7 }} />
+              <span style={{ width: 210 }}>技能名称</span>
+              <span style={{ width: 60 }}>来源</span>
+              <span style={{ flex: 1 }}>用途说明</span>
+              <span style={{ width: 44 }}>开关</span>
+              <span style={{ width: 96 }}>操作</span>
+            </div>
+            {productFiltered.map(renderRow)}
+          </Card>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 12 }}>
+            {productFiltered.map((s) => {
+              const meta = sourceMeta(s.type);
+              const builtin = isBuiltinSkill(s);
+              return (
+                <Card
+                  key={`${s.type}:${s.id}`} size="small" style={{ borderRadius: 10, opacity: isActive(s) ? 1 : 0.55 }}
+                  title={<span style={{ fontSize: 13 }}>{s.name}</span>}
+                  extra={<Switch size="small" checked={isActive(s)} onChange={(v) => void toggle(s, v)} />}
+                >
+                  <Space size={4} style={{ marginBottom: 6 }}>
+                    <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.label}</Tag>
+                    {s.category && <Tag style={{ margin: 0, fontSize: 11 }}>{s.category}</Tag>}
+                    {s.modified && <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>{SKILL_MODIFIED_TAG}</Tag>}
+                  </Space>
+                  <Paragraph ellipsis={{ rows: 2 }} style={{ fontSize: 12, marginBottom: 4 }}>{s.description}</Paragraph>
+                  {s.when_to_use && <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>时机：{s.when_to_use}</div>}
+                  <div style={{ marginTop: 8, display: 'flex', gap: 4 }}>
+                    <Button size="small" icon={<EyeOutlined />} onClick={() => void openDetail(s)}>详情</Button>
+                    <Button size="small" icon={<ExportOutlined />} onClick={() => window.open(skillApi.exportUrl(s.id))}>导出</Button>
+                    {builtin ? (
+                      <Button size="small" icon={<StopOutlined />} onClick={() => disableSkill(s)}>{SKILL_ACTION_DISABLE}</Button>
+                    ) : s.type === 'gepa' ? null : (
+                      <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeSkill(s)}>{SKILL_ACTION_DELETE}</Button>
+                    )}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </Spin>
+
+      {/* P0-1：底层系统规则默认折叠收起，不与作者创作技能混排 */}
+      {systemFiltered.length > 0 && (
+        <Card
+          size="small"
+          style={{ marginTop: 14, borderRadius: 10 }}
+          title={
+            <Space size={8}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                系统底层规则（{systemFiltered.length} 项 · 只读保护）
+              </Text>
+              <Button size="small" type="link" onClick={() => setShowSystemRules((v) => !v)}>
+                {showSystemRules ? '收起' : '展开查看'}
+              </Button>
+            </Space>
+          }
+          styles={{ body: { padding: showSystemRules ? 0 : '0 12px' } }}
+        >
+          {showSystemRules && systemFiltered.map(renderRow)}
+        </Card>
+      )}
+
+      {/* 已停用：内置技能收起来的地方（随时能恢复，原文件不丢） */}
+      {archived.length > 0 && (
+        <Card
+          size="small"
+          style={{ marginTop: 12, borderRadius: 10 }}
+          title={<Space size={6}><StopOutlined /><Text strong style={{ fontSize: 13 }}>{SKILL_ARCHIVED_SECTION}（{archived.length}）</Text></Space>}
+          extra={<Text type="secondary" style={{ fontSize: 11 }}>{SKILL_ARCHIVED_HINT}</Text>}
+        >
+          {archived.length === 0 ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>{SKILL_ARCHIVED_EMPTY}</Text>
+          ) : (
+            <List
+              size="small"
+              dataSource={archived}
+              renderItem={(it) => (
+                <List.Item
+                  actions={[
+                    <Button key="enable" size="small" icon={<RollbackOutlined />} onClick={() => void enableSkill(it)}>
+                      {SKILL_ACTION_ENABLE}
+                    </Button>,
+                  ]}
+                >
+                  <div style={{ width: '100%' }}>
+                    <Space size={6} wrap>
+                      <Text strong style={{ fontSize: 12.5 }}>{it.display_name || it.name}</Text>
+                      <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>{SKILL_SOURCE_LABEL_BUILTIN}</Tag>
+                      <Text type="secondary" style={{ fontSize: 11 }}>{it.id}</Text>
+                    </Space>
+                    <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
+                      {it.archived_at}{it.actor ? ` · ${it.actor}` : ''}
+                    </div>
+                  </div>
+                </List.Item>
+              )}
+            />
+          )}
+        </Card>
+      )}
+
+      {/* 详情 / 编辑抽屉 */}
+      <Drawer
+        open={Boolean(detail)}
+        onClose={() => setDetail(null)}
+        size={620}
+        title={detail ? `${detail.name}${isBuiltinSkill(detail) ? '（内置）' : ''}` : ''}
+      >
+        {detail && (
+          <div data-skill-drawer={detail.id}>
+          <Spin spinning={detailLoading}>
+            <Space size={6} wrap style={{ marginBottom: 10 }}>
+              <Tag color={sourceMeta(detail.type).color}>{sourceMeta(detail.type).label}</Tag>
+              {detailModified && <Tag color="gold">{SKILL_MODIFIED_TAG}</Tag>}
+              <Text type="secondary" style={{ fontSize: 12 }}>{detail.slug || detail.id}</Text>
+              {detailKind !== 'learned' && <Tag color="green">{SKILL_ACTION_EDIT_BODY}</Tag>}
+            </Space>
+            <Paragraph style={{ fontSize: 12, marginBottom: 4 }}>{detail.description}</Paragraph>
+            {detail.when_to_use && <div style={{ fontSize: 12, marginBottom: 8 }}>触发时机：{detail.when_to_use}</div>}
+            <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 8 }}>{detail.path}</div>
+            {usedBy.length > 0 && (
+              <div style={{ fontSize: 12, marginBottom: 8 }}>
+                <span style={{ color: 'var(--ds-text-tertiary)', marginRight: 6 }}>被使用于：</span>
+                {usedBy.map((e) => (
+                  <Tag
+                    key={e.key}
+                    color="geekblue"
+                    style={{ cursor: 'pointer', marginInlineEnd: 6, marginBottom: 4 }}
+                    onClick={() => { setDetail(null); navigate(e.path); }}
+                    title={`前往 ${e.page}`}
+                  >
+                    {e.page}
+                  </Tag>
+                ))}
+              </div>
+            )}
+
+            {detailKind === 'learned' ? (
+              <Alert type="info" showIcon description="自动学习到的技能为只读记录，不支持手动编辑。" />
+            ) : !detailEditable ? (
+              <>
+                <Alert
+                  type="info"
+                  showIcon
+                  description="该项属于系统底层规则，为保障软件稳定运行已设为只读保护。"
+                  style={{ marginBottom: 8 }}
+                />
+                <TextArea
+                  value={detailContent}
+                  readOnly
+                  rows={16}
+                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+                />
+              </>
+            ) : (
+              <>
+                {detailContractFields.length > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    description={`本技能包含结构化输出字段（${detailContractFields.slice(0, 5).join('、')}${detailContractFields.length > 5 ? ' 等' : ''}），请保留字段名不变，仅调整风格与写作要求。`}
+                    style={{ marginBottom: 8 }}
+                  />
+                )}
+                {detailKind === 'builtin' && (
+                  <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 6 }}>
+                    {detailModified ? SKILL_MODIFIED_HINT : SKILL_ORIGINAL_KEPT_HINT}
+                  </Text>
+                )}
+                <TextArea
+                  value={detailContent}
+                  onChange={(e) => { setDetailContent(e.target.value); setDirty(true); }}
+                  rows={16}
+                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+                />
+                <Space style={{ marginTop: 10 }} wrap>
+                  <Button type="primary" icon={<EditOutlined />} loading={saving} onClick={() => void saveBuiltin()}>
+                    {SKILL_ACTION_SAVE_BODY}
+                  </Button>
+                  <Button icon={<CheckOutlined />} disabled={!dirty} onClick={() => void discardDraft()}>
+                    {SKILL_ACTION_DISCARD}
+                  </Button>
+                  {detailKind === 'builtin' ? (
+                    <>
+                      <Button icon={<RollbackOutlined />} disabled={!detailModified} onClick={restoreBuiltin}>
+                        {SKILL_ACTION_RESTORE_DEFAULT}
+                      </Button>
+                      <Button icon={<StopOutlined />} danger onClick={() => disableSkill(detail)}>
+                        {SKILL_ACTION_DISABLE}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button icon={<DeleteOutlined />} danger onClick={() => removeSkill(detail)}>
+                      {SKILL_ACTION_DELETE}
+                    </Button>
+                  )}
+                  <Text type="secondary" style={{ fontSize: 11 }}>修改记录 {detailEdits.length} 条</Text>
+                </Space>
+
+                <div style={{ marginTop: 16 }}>
+                  <Space size={6}><HistoryOutlined /><Text strong style={{ fontSize: 13 }}>修改记录</Text></Space>
+                  {detailEdits.length === 0 ? (
+                    <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ds-text-tertiary)' }}>暂无修改记录</div>
+                  ) : (
+                    <List
+                      size="small"
+                      dataSource={detailEdits}
+                      style={{ marginTop: 6 }}
+                      renderItem={(it) => (
+                        <List.Item
+                          actions={[
+                            <Button
+                              key="setdef" size="small" icon={<CheckOutlined />}
+                              onClick={() => void applyHistoryVersion(it)}
+                            >
+                              设为默认
+                            </Button>,
+                          ]}
+                        >
+                          <div style={{ width: '100%' }}>
+                            <Space size={6} wrap>
+                              <Tag color={it.action === 'restore' ? 'orange' : (it.action === 'set_default' ? 'green' : 'blue')} style={{ margin: 0 }}>
+                                {it.action === 'restore'
+                                  ? '恢复默认'
+                                  : it.action === 'set_default'
+                                    ? '设为默认'
+                                    : it.action === 'override_edit'
+                                      ? '改正文（覆盖版）'
+                                      : it.action === 'disable'
+                                        ? '停用'
+                                        : it.action === 'enable'
+                                          ? '恢复启用'
+                                          : '编辑'}
+                              </Tag>
+                              <Text type="secondary" style={{ fontSize: 11 }}>{it.created_at} · {it.actor} · {it.before_len}→{it.after_len} 字</Text>
+                            </Space>
+                            {it.diff && (
+                              <pre style={{
+                                marginTop: 6, maxHeight: 120, overflow: 'auto', fontSize: 11,
+                                background: 'var(--ds-bg-subtle)', padding: 8, borderRadius: 6,
+                              }}>{it.diff}</pre>
+                            )}
+                          </div>
+                        </List.Item>
+                      )}
+                    />
+                  )}
+                </div>
+
+                <SkillVersionHistoryPanel
+                  skillId={detail.id}
+                  onRolledBack={() => void openDetail(detail)}
+                />
+              </>
+            )}
+          </Spin>
+          </div>
+        )}
+      </Drawer>
+
+      {/* 创建技能 */}
+      <Modal
+        title="创建技能" open={createOpen} onCancel={() => setCreateOpen(false)}
+        onOk={() => void submitCreate()} okText="创建" width={640} destroyOnClose
+      >
+        <Form form={createForm} layout="vertical">
+          <Form.Item name="name" label="技能名称（英文 id，小写连字符）" rules={[{ required: true, message: '请输入技能名称' }]}>
+            <Input placeholder="例如：climax_scene_pacer" />
+          </Form.Item>
+          <Form.Item name="description" label="描述">
+            <Input placeholder="一句话说明这个技能做什么" />
+          </Form.Item>
+          <Form.Item name="when_to_use" label="触发时机（关键词）">
+            <Input placeholder="例如：高潮设计，伏笔回收" />
+          </Form.Item>
+          <Form.Item name="prompt" label="技能正文" rules={[{ required: true, message: '请输入正文' }]}>
+            <TextArea rows={10} placeholder="输入技能说明与写作要求" />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  );
+}

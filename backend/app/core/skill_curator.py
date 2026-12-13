@@ -844,14 +844,19 @@ def unarchive_skill(name: str, actor: str = "settings_user",
 
 
 def effective_skill_body(name: str, skills_dir: Optional[Path] = None) -> str:
-    """技能当前生效正文：覆盖层优先，其次技能包本身；都没有返回空串。"""
+    """技能当前生效正文：覆盖层优先，其次技能包本身；都没有返回空串。
+
+    技能包正文统一交给 prompt_registry._read_skill_body 解析：frontmatter 带
+    alias_of 的别名桩会返回目标技能正文，避免同一提示词在两处各存一份。
+    """
     ov = read_override(name, skills_dir)
     if ov and ov.get("body"):
         return ov["body"]
     path = _skills_dir(skills_dir) / _sanitize_skill_id(name) / "SKILL.md"
     try:
         if path.exists():
-            return skill_body(path.read_text(encoding="utf-8"))
+            from app.core.prompt_registry import _read_skill_body
+            return _read_skill_body(path)
     except Exception as e:
         logger.warning(f"[SkillCurator] 读取技能正文失败 {path}: {e}")
     return ""

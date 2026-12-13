@@ -1,0 +1,18 @@
+{
+  "usage": {
+    "prompt_tokens": 98,
+    "completion_tokens": 265,
+    "total_tokens": 363,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  },
+  "elapsed_s": 2.88,
+  "system_sha256": "aa7954a084428c16aa7d5b91bbaeb55fe6549dbfcc9c2c4bafaaddbca7342024",
+  "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "provider": "nvidia",
+  "seed": 20261213
+}

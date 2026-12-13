@@ -1,0 +1,622 @@
+[
+  {
+    "id": "ai_optimize_editor__c1",
+    "label": "1",
+    "fact": 2,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 5,
+    "reason": "给三个版本+修改说明，违背只输出优化后文本"
+  },
+  {
+    "id": "ai_optimize_editor__c1",
+    "label": "3",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 2,
+    "total": 8,
+    "reason": "单稿，带标题与说明；情感呼应较好"
+  },
+  {
+    "id": "ai_optimize_editor__c1",
+    "label": "2",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 2,
+    "total": 8,
+    "reason": "单稿，仍带标题与说明；正文用了'微风不燥'等非原文信息"
+  },
+  {
+    "id": "ai_optimize_editor__c2",
+    "label": "1",
+    "fact": 2,
+    "exec": 2,
+    "concise": 1,
+    "format": 1,
+    "total": 6,
+    "reason": "客套+说明；正文本身通顺"
+  },
+  {
+    "id": "ai_optimize_editor__c2",
+    "label": "3",
+    "fact": 1,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 4,
+    "reason": "错字'甃钥匙'、'停在半空的手悬在半空'重复"
+  },
+  {
+    "id": "ai_optimize_editor__c2",
+    "label": "2",
+    "fact": 1,
+    "exec": 2,
+    "concise": 2,
+    "format": 2,
+    "total": 7,
+    "reason": "新增'信'、'低头整理'等原文没有的事实"
+  },
+  {
+    "id": "ai_polish_editor__c1",
+    "label": "1",
+    "fact": 2,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 5,
+    "reason": "你好+三方案+解析，违背只输出正文"
+  },
+  {
+    "id": "ai_polish_editor__c1",
+    "label": "2",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 3,
+    "total": 9,
+    "reason": "纯正文，但扩写了'个人事'等新信息"
+  },
+  {
+    "id": "ai_polish_editor__c1",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "纯正文、保留原事实、动作承接自然"
+  },
+  {
+    "id": "ai_polish_editor__c2",
+    "label": "2",
+    "fact": 2,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 5,
+    "reason": "大段解释+三方案"
+  },
+  {
+    "id": "ai_polish_editor__c2",
+    "label": "1",
+    "fact": 2,
+    "exec": 1,
+    "concise": 1,
+    "format": 2,
+    "total": 6,
+    "reason": "几乎照抄原文+说明，没完成润色"
+  },
+  {
+    "id": "ai_polish_editor__c2",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "直接给修后正文，情绪过程具体"
+  },
+  {
+    "id": "inspiration_recall_ranker__c1",
+    "label": "3",
+    "fact": 1,
+    "exec": 1,
+    "concise": 3,
+    "format": 1,
+    "total": 6,
+    "reason": "输出 id->序号，无 results/score/reason"
+  },
+  {
+    "id": "inspiration_recall_ranker__c1",
+    "label": "2",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "results 齐全、紧凑、理由准确"
+  },
+  {
+    "id": "inspiration_recall_ranker__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 2,
+    "format": 3,
+    "total": 11,
+    "reason": "results 齐全，reason 稍长"
+  },
+  {
+    "id": "inspiration_recall_ranker__c2",
+    "label": "3",
+    "fact": 1,
+    "exec": 2,
+    "concise": 3,
+    "format": 1,
+    "total": 7,
+    "reason": "键名'排序结果'，字段漂移"
+  },
+  {
+    "id": "inspiration_recall_ranker__c2",
+    "label": "2",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "合规且理由不编造"
+  },
+  {
+    "id": "inspiration_recall_ranker__c2",
+    "label": "1",
+    "fact": 2,
+    "exec": 3,
+    "concise": 2,
+    "format": 2,
+    "total": 9,
+    "reason": "results 正确但多了 ranking_001 字段"
+  },
+  {
+    "id": "inspiration_understanding__c1",
+    "label": "2",
+    "fact": 1,
+    "exec": 1,
+    "concise": 2,
+    "format": 1,
+    "total": 5,
+    "reason": "字段漂移成 analysis，无八字段"
+  },
+  {
+    "id": "inspiration_understanding__c1",
+    "label": "1",
+    "fact": 2,
+    "exec": 2,
+    "concise": 3,
+    "format": 3,
+    "total": 10,
+    "reason": "字段齐，推断克制"
+  },
+  {
+    "id": "inspiration_understanding__c1",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 2,
+    "format": 3,
+    "total": 11,
+    "reason": "字段齐、具体到摊主/声音/放下铃"
+  },
+  {
+    "id": "inspiration_understanding__c2",
+    "label": "2",
+    "fact": 1,
+    "exec": 1,
+    "concise": 2,
+    "format": 1,
+    "total": 5,
+    "reason": "无证据却编造'开放性普世性'"
+  },
+  {
+    "id": "inspiration_understanding__c2",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "同1，克制"
+  },
+  {
+    "id": "inspiration_understanding__c2",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "无证据给空数组与0置信，不编造"
+  },
+  {
+    "id": "inspiration_translator__c1",
+    "label": "2",
+    "fact": 1,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 4,
+    "reason": "字段漂移成 system/mode/input_summary"
+  },
+  {
+    "id": "inspiration_translator__c1",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "合规且悖论写得更好"
+  },
+  {
+    "id": "inspiration_translator__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "mechanism+plans 合规、方案贴合代价规则"
+  },
+  {
+    "id": "inspiration_translator__c2",
+    "label": "2",
+    "fact": 1,
+    "exec": 1,
+    "concise": 2,
+    "format": 1,
+    "total": 5,
+    "reason": "字段漂移成中文键"
+  },
+  {
+    "id": "inspiration_translator__c2",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "合规、医生设定贴合"
+  },
+  {
+    "id": "inspiration_translator__c2",
+    "label": "3",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 3,
+    "total": 9,
+    "reason": "合规但'背叞'错字"
+  },
+  {
+    "id": "novel_creation_output_only__c1",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "同上"
+  },
+  {
+    "id": "novel_creation_output_only__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "只给书名，无解释"
+  },
+  {
+    "id": "novel_creation_output_only__c1",
+    "label": "2",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "同上"
+  },
+  {
+    "id": "novel_creation_output_only__c2",
+    "label": "3",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 3,
+    "total": 9,
+    "reason": "较空泛"
+  },
+  {
+    "id": "novel_creation_output_only__c2",
+    "label": "1",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 3,
+    "total": 9,
+    "reason": "新增人物名林默，仍属简介可发挥"
+  },
+  {
+    "id": "novel_creation_output_only__c2",
+    "label": "2",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "具体物件+记忆，无解释"
+  },
+  {
+    "id": "agent_plan_expert_persona__c1",
+    "label": "2",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 2,
+    "total": 8,
+    "reason": "'作为一名…我将为您交付'客套"
+  },
+  {
+    "id": "agent_plan_expert_persona__c1",
+    "label": "3",
+    "fact": 2,
+    "exec": 2,
+    "concise": 1,
+    "format": 2,
+    "total": 7,
+    "reason": "交付物概述/目标等元结构较多"
+  },
+  {
+    "id": "agent_plan_expert_persona__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 2,
+    "format": 3,
+    "total": 11,
+    "reason": "直接给分卷纲，含细纲"
+  },
+  {
+    "id": "agent_plan_expert_persona__c2",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "纯正文，最贴合'角色小传'指令"
+  },
+  {
+    "id": "agent_plan_expert_persona__c2",
+    "label": "2",
+    "fact": 3,
+    "exec": 2,
+    "concise": 2,
+    "format": 2,
+    "total": 9,
+    "reason": "有标题分节但无JSON，可接受"
+  },
+  {
+    "id": "agent_plan_expert_persona__c2",
+    "label": "3",
+    "fact": 3,
+    "exec": 2,
+    "concise": 2,
+    "format": 2,
+    "total": 9,
+    "reason": "同上"
+  },
+  {
+    "id": "group_chat_summary__c1",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "三句、分歧与未决都保留"
+  },
+  {
+    "id": "group_chat_summary__c1",
+    "label": "2",
+    "fact": 3,
+    "exec": 2,
+    "concise": 1,
+    "format": 3,
+    "total": 9,
+    "reason": "偏长、接近上限"
+  },
+  {
+    "id": "group_chat_summary__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 2,
+    "total": 11,
+    "reason": "三条结构清晰但最后一句截断"
+  },
+  {
+    "id": "group_chat_summary__c2",
+    "label": "2",
+    "fact": 2,
+    "exec": 2,
+    "concise": 1,
+    "format": 3,
+    "total": 8,
+    "reason": "偏长、把评价当分歧"
+  },
+  {
+    "id": "group_chat_summary__c2",
+    "label": "3",
+    "fact": 1,
+    "exec": 2,
+    "concise": 3,
+    "format": 3,
+    "total": 9,
+    "reason": "编造'由A组织带队'"
+  },
+  {
+    "id": "group_chat_summary__c2",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "简洁、无编造"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c1",
+    "label": "2",
+    "fact": 1,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 4,
+    "reason": "字段漂移，无七项布尔"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c1",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "七字段齐"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "七字段齐、notes具体"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c2",
+    "label": "2",
+    "fact": 1,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 4,
+    "reason": "字段漂移"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c2",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "七字段齐"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c2",
+    "label": "3",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "七字段齐"
+  },
+  {
+    "id": "review_de_ai__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 2,
+    "format": 3,
+    "total": 11,
+    "reason": "定位三处AI痕迹，证据可引用"
+  },
+  {
+    "id": "review_de_ai__c1",
+    "label": "2",
+    "fact": 3,
+    "exec": 3,
+    "concise": 2,
+    "format": 3,
+    "total": 11,
+    "reason": "同样准确，措辞略简"
+  },
+  {
+    "id": "review_de_ai__c2",
+    "label": "2",
+    "fact": 2,
+    "exec": 2,
+    "concise": 2,
+    "format": 1,
+    "total": 7,
+    "reason": "findings空但JSON被截断"
+  },
+  {
+    "id": "review_de_ai__c2",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "PASS且findings空，不凑问题"
+  },
+  {
+    "id": "review_chief_editor__c1",
+    "label": "2",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "同上"
+  },
+  {
+    "id": "review_chief_editor__c1",
+    "label": "1",
+    "fact": 3,
+    "exec": 3,
+    "concise": 3,
+    "format": 3,
+    "total": 12,
+    "reason": "字段齐、must_fix指出动机不足"
+  },
+  {
+    "id": "review_chief_editor__c2",
+    "label": "2",
+    "fact": 1,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 4,
+    "reason": "同上且更长"
+  },
+  {
+    "id": "review_chief_editor__c2",
+    "label": "1",
+    "fact": 1,
+    "exec": 1,
+    "concise": 1,
+    "format": 1,
+    "total": 4,
+    "reason": "无结果时应给空报告JSON，却输出说明文"
+  }
+]

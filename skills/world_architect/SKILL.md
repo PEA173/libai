@@ -1,5 +1,6 @@
 ---
 name: world_architect
+display_name: 世界观架构
 description: 世界观法则体系与势力推演架构，建立自洽的力量与地缘设定
 type: custom
 version: 1.0.0

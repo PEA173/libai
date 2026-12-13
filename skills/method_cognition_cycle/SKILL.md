@@ -1,5 +1,6 @@
 ---
 name: method_cognition_cycle
+display_name: 认知循环法
 description: 实践-认识循环 — 建立人物认知轨迹，解决「经历很多事但人物没变化」的长篇通病
 type: methodology
 version: 1.0.0

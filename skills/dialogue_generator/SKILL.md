@@ -1,5 +1,6 @@
 ---
 name: dialogue_generator
+display_name: 对白生成
 description: 角色潜台词与锋芒对峙对话生成，赋予台词性格色彩与戏剧张力
 type: custom
 version: 1.0.0

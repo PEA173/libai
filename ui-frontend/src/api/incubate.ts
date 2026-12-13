@@ -60,6 +60,8 @@ export interface TitleCandidate {
   duplicate_of?: string | null;
   /** 达标且既不撞梗也不与同批重复：只有它进「推荐采纳」。null = 无基准可判 */
   recommended?: boolean | null;
+  /** 熔炉：这条熔的是哪几味料（如「A 的机制 + B 的反差」）。没熔时为空，界面不显示 */
+  fusion?: string;
 }
 
 export interface GenerateStageResult {
@@ -88,12 +90,33 @@ export interface GenerateStageResult {
   downgrade_note?: string;
   max_rounds?: number;
   degraded?: boolean;
+  /** 书名：熔炉实况（熔了哪几本、每本带什么料；书不够时给 reason） */
+  fusion?: StageFusionMeta;
+  /** 书名：本轮要了几条（3/6/12）；未指定时后端按默认 12 */
+  title_count_target?: number;
 }
 
 /** 重写轮带回的上一版结论（后端把它拼进提示词，而不是让模型再赌一次） */
 export interface StageRevisePayload {
   directive: string;
   rejected: string[];
+}
+
+/** 书名阶段的「爆款熔炉融合」实况：熔了哪几本、每本带了什么料；书不够时给 reason，不假装熔过 */
+export interface StageFusionMeta {
+  enabled: boolean;
+  books: { title: string; has_intel: boolean; materials: string[] }[];
+  reason?: string;
+}
+
+/** 阶段生成的附加选项（目前只有书名用得上：熔炉 + 本轮条数） */
+export interface StageGenExtra {
+  /** 爆款熔炉融合：把多本对标书拆开重熔（A 机制 + B 反差 + C 开篇），不是拼书名 */
+  fuse?: boolean;
+  /** 熔炉参与的书名（≤3）；空 = 后端按素材卡自动挑 */
+  fuseBooks?: string[];
+  /** 本轮要几条：3 / 6 / 12；0/未传 = 后端默认 12 */
+  titleCount?: number;
 }
 
 /** 单步生成（AI 全自动孵化流水线） */
@@ -133,12 +156,23 @@ export async function generateStageStrict(
   stage: IncubationStageKey,
   context: IncubateContextPayload,
   revise?: StageRevisePayload,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  extra?: StageGenExtra
 ): Promise<GenerateStageResult> {
+  const body: Record<string, unknown> = { stage, context, revise };
+  // 只在真要的时候带字段：连「没勾熔炉」都写成 fuse:false 混进请求体，
+  // 事后查日志就分不清「用户没勾」还是「勾了没料可熔」。
+  if (extra?.fuse) {
+    body.fuse = true;
+    if (extra.fuseBooks?.length) body.fuse_books = extra.fuseBooks.slice(0, 3);
+  }
+  if (typeof extra?.titleCount === 'number' && extra.titleCount > 0) {
+    body.title_count = extra.titleCount;
+  }
   try {
     const res = await aiClient.post(
       '/incubate/generate-stage',
-      { stage, context, revise },
+      body,
       signal ? { signal } : undefined
     );
     const d = unwrapData<any>(res);

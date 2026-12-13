@@ -1,5 +1,6 @@
 ---
 name: polishing_expert
+display_name: 精修润色
 description: 深度润色正文文本，提升画面感、动作细节与文字张力
 type: custom
 version: 1.0.0

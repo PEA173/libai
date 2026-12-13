@@ -1,0 +1,560 @@
+[
+  {
+    "id": "ai_optimize_editor__c1",
+    "label": "1",
+    "skill": "ai_optimize_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\ai_optimize_editor__c1__1.txt"
+  },
+  {
+    "id": "ai_optimize_editor__c1",
+    "label": "3",
+    "skill": "ai_optimize_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\ai_optimize_editor__c1__3.txt"
+  },
+  {
+    "id": "ai_optimize_editor__c1",
+    "label": "2",
+    "skill": "ai_optimize_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\ai_optimize_editor__c1__2.txt"
+  },
+  {
+    "id": "ai_optimize_editor__c2",
+    "label": "1",
+    "skill": "ai_optimize_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\ai_optimize_editor__c2__1.txt"
+  },
+  {
+    "id": "ai_optimize_editor__c2",
+    "label": "3",
+    "skill": "ai_optimize_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\ai_optimize_editor__c2__3.txt"
+  },
+  {
+    "id": "ai_optimize_editor__c2",
+    "label": "2",
+    "skill": "ai_optimize_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\ai_optimize_editor__c2__2.txt"
+  },
+  {
+    "id": "ai_polish_editor__c1",
+    "label": "1",
+    "skill": "ai_polish_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\ai_polish_editor__c1__1.txt"
+  },
+  {
+    "id": "ai_polish_editor__c1",
+    "label": "2",
+    "skill": "ai_polish_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\ai_polish_editor__c1__2.txt"
+  },
+  {
+    "id": "ai_polish_editor__c1",
+    "label": "3",
+    "skill": "ai_polish_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\ai_polish_editor__c1__3.txt"
+  },
+  {
+    "id": "ai_polish_editor__c2",
+    "label": "2",
+    "skill": "ai_polish_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\ai_polish_editor__c2__2.txt"
+  },
+  {
+    "id": "ai_polish_editor__c2",
+    "label": "1",
+    "skill": "ai_polish_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\ai_polish_editor__c2__1.txt"
+  },
+  {
+    "id": "ai_polish_editor__c2",
+    "label": "3",
+    "skill": "ai_polish_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\ai_polish_editor__c2__3.txt"
+  },
+  {
+    "id": "inspiration_recall_ranker__c1",
+    "label": "3",
+    "skill": "inspiration_recall_ranker",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_recall_ranker__c1__3.txt"
+  },
+  {
+    "id": "inspiration_recall_ranker__c1",
+    "label": "2",
+    "skill": "inspiration_recall_ranker",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_recall_ranker__c1__2.txt"
+  },
+  {
+    "id": "inspiration_recall_ranker__c1",
+    "label": "1",
+    "skill": "inspiration_recall_ranker",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_recall_ranker__c1__1.txt"
+  },
+  {
+    "id": "inspiration_recall_ranker__c2",
+    "label": "3",
+    "skill": "inspiration_recall_ranker",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_recall_ranker__c2__3.txt"
+  },
+  {
+    "id": "inspiration_recall_ranker__c2",
+    "label": "2",
+    "skill": "inspiration_recall_ranker",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_recall_ranker__c2__2.txt"
+  },
+  {
+    "id": "inspiration_recall_ranker__c2",
+    "label": "1",
+    "skill": "inspiration_recall_ranker",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_recall_ranker__c2__1.txt"
+  },
+  {
+    "id": "inspiration_understanding__c1",
+    "label": "2",
+    "skill": "inspiration_understanding",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_understanding__c1__2.txt"
+  },
+  {
+    "id": "inspiration_understanding__c1",
+    "label": "1",
+    "skill": "inspiration_understanding",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_understanding__c1__1.txt"
+  },
+  {
+    "id": "inspiration_understanding__c1",
+    "label": "3",
+    "skill": "inspiration_understanding",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_understanding__c1__3.txt"
+  },
+  {
+    "id": "inspiration_understanding__c2",
+    "label": "2",
+    "skill": "inspiration_understanding",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_understanding__c2__2.txt"
+  },
+  {
+    "id": "inspiration_understanding__c2",
+    "label": "3",
+    "skill": "inspiration_understanding",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_understanding__c2__3.txt"
+  },
+  {
+    "id": "inspiration_understanding__c2",
+    "label": "1",
+    "skill": "inspiration_understanding",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_understanding__c2__1.txt"
+  },
+  {
+    "id": "inspiration_translator__c1",
+    "label": "2",
+    "skill": "inspiration_translator",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_translator__c1__2.txt"
+  },
+  {
+    "id": "inspiration_translator__c1",
+    "label": "3",
+    "skill": "inspiration_translator",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_translator__c1__3.txt"
+  },
+  {
+    "id": "inspiration_translator__c1",
+    "label": "1",
+    "skill": "inspiration_translator",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\inspiration_translator__c1__1.txt"
+  },
+  {
+    "id": "inspiration_translator__c2",
+    "label": "2",
+    "skill": "inspiration_translator",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_translator__c2__2.txt"
+  },
+  {
+    "id": "inspiration_translator__c2",
+    "label": "1",
+    "skill": "inspiration_translator",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_translator__c2__1.txt"
+  },
+  {
+    "id": "inspiration_translator__c2",
+    "label": "3",
+    "skill": "inspiration_translator",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\inspiration_translator__c2__3.txt"
+  },
+  {
+    "id": "novel_creation_output_only__c1",
+    "label": "3",
+    "skill": "novel_creation_output_only",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\novel_creation_output_only__c1__3.txt"
+  },
+  {
+    "id": "novel_creation_output_only__c1",
+    "label": "1",
+    "skill": "novel_creation_output_only",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\novel_creation_output_only__c1__1.txt"
+  },
+  {
+    "id": "novel_creation_output_only__c1",
+    "label": "2",
+    "skill": "novel_creation_output_only",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\novel_creation_output_only__c1__2.txt"
+  },
+  {
+    "id": "novel_creation_output_only__c2",
+    "label": "3",
+    "skill": "novel_creation_output_only",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\novel_creation_output_only__c2__3.txt"
+  },
+  {
+    "id": "novel_creation_output_only__c2",
+    "label": "1",
+    "skill": "novel_creation_output_only",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\novel_creation_output_only__c2__1.txt"
+  },
+  {
+    "id": "novel_creation_output_only__c2",
+    "label": "2",
+    "skill": "novel_creation_output_only",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\novel_creation_output_only__c2__2.txt"
+  },
+  {
+    "id": "agent_plan_expert_persona__c1",
+    "label": "2",
+    "skill": "agent_plan_expert_persona",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\agent_plan_expert_persona__c1__2.txt"
+  },
+  {
+    "id": "agent_plan_expert_persona__c1",
+    "label": "3",
+    "skill": "agent_plan_expert_persona",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\agent_plan_expert_persona__c1__3.txt"
+  },
+  {
+    "id": "agent_plan_expert_persona__c1",
+    "label": "1",
+    "skill": "agent_plan_expert_persona",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\agent_plan_expert_persona__c1__1.txt"
+  },
+  {
+    "id": "agent_plan_expert_persona__c2",
+    "label": "1",
+    "skill": "agent_plan_expert_persona",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\agent_plan_expert_persona__c2__1.txt"
+  },
+  {
+    "id": "agent_plan_expert_persona__c2",
+    "label": "2",
+    "skill": "agent_plan_expert_persona",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\agent_plan_expert_persona__c2__2.txt"
+  },
+  {
+    "id": "agent_plan_expert_persona__c2",
+    "label": "3",
+    "skill": "agent_plan_expert_persona",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\agent_plan_expert_persona__c2__3.txt"
+  },
+  {
+    "id": "group_chat_summary__c1",
+    "label": "3",
+    "skill": "group_chat_summary",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\group_chat_summary__c1__3.txt"
+  },
+  {
+    "id": "group_chat_summary__c1",
+    "label": "2",
+    "skill": "group_chat_summary",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\group_chat_summary__c1__2.txt"
+  },
+  {
+    "id": "group_chat_summary__c1",
+    "label": "1",
+    "skill": "group_chat_summary",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": false,
+    "file": "blind\\group_chat_summary__c1__1.txt"
+  },
+  {
+    "id": "group_chat_summary__c2",
+    "label": "2",
+    "skill": "group_chat_summary",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\group_chat_summary__c2__2.txt"
+  },
+  {
+    "id": "group_chat_summary__c2",
+    "label": "3",
+    "skill": "group_chat_summary",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\group_chat_summary__c2__3.txt"
+  },
+  {
+    "id": "group_chat_summary__c2",
+    "label": "1",
+    "skill": "group_chat_summary",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": false,
+    "file": "blind\\group_chat_summary__c2__1.txt"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c1",
+    "label": "2",
+    "skill": "narrative_chapter_evaluator",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\narrative_chapter_evaluator__c1__2.txt"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c1",
+    "label": "3",
+    "skill": "narrative_chapter_evaluator",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\narrative_chapter_evaluator__c1__3.txt"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c1",
+    "label": "1",
+    "skill": "narrative_chapter_evaluator",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\narrative_chapter_evaluator__c1__1.txt"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c2",
+    "label": "2",
+    "skill": "narrative_chapter_evaluator",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\narrative_chapter_evaluator__c2__2.txt"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c2",
+    "label": "1",
+    "skill": "narrative_chapter_evaluator",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\narrative_chapter_evaluator__c2__1.txt"
+  },
+  {
+    "id": "narrative_chapter_evaluator__c2",
+    "label": "3",
+    "skill": "narrative_chapter_evaluator",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\narrative_chapter_evaluator__c2__3.txt"
+  },
+  {
+    "id": "review_de_ai__c1",
+    "label": "1",
+    "skill": "review_de_ai",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\review_de_ai__c1__1.txt"
+  },
+  {
+    "id": "review_de_ai__c1",
+    "label": "2",
+    "skill": "review_de_ai",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\review_de_ai__c1__2.txt"
+  },
+  {
+    "id": "review_de_ai__c2",
+    "label": "2",
+    "skill": "review_de_ai",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\review_de_ai__c2__2.txt"
+  },
+  {
+    "id": "review_de_ai__c2",
+    "label": "1",
+    "skill": "review_de_ai",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\review_de_ai__c2__1.txt"
+  },
+  {
+    "id": "review_chief_editor__c1",
+    "label": "2",
+    "skill": "review_chief_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\review_chief_editor__c1__2.txt"
+  },
+  {
+    "id": "review_chief_editor__c1",
+    "label": "1",
+    "skill": "review_chief_editor",
+    "case": 1,
+    "kind": "normal",
+    "expect_json": true,
+    "file": "blind\\review_chief_editor__c1__1.txt"
+  },
+  {
+    "id": "review_chief_editor__c2",
+    "label": "2",
+    "skill": "review_chief_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\review_chief_editor__c2__2.txt"
+  },
+  {
+    "id": "review_chief_editor__c2",
+    "label": "1",
+    "skill": "review_chief_editor",
+    "case": 2,
+    "kind": "boundary",
+    "expect_json": true,
+    "file": "blind\\review_chief_editor__c2__1.txt"
+  }
+]

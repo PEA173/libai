@@ -1,5 +1,6 @@
 ---
 name: plot_analyst
+display_name: 剧情剖析
 description: 故事结构与情节质检，诊断起承转合、因果闭环与逻辑断层
 type: custom
 version: 1.0.0

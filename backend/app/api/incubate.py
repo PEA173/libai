@@ -74,6 +74,14 @@ from app.services.title_hooks import (
     normalize_reference_titles,
     reference_fingerprint,
 )
+from app.services.title_fusion import (
+    TITLE_COUNT_DEFAULT,
+    collect_fusion_books,
+    count_block,
+    fusion_block,
+    fusion_meta,
+    normalize_title_count,
+)
 from app.core.prompt_registry import get_prompt
 
 logger = logging.getLogger(__name__)
@@ -542,6 +550,12 @@ class GenerateStageRequest(BaseModel):
     existing_titles: List[str] = []
     # 已有候选各自的手法（A/B/C/D）：补批要按整轮配额补缺
     existing_formulas: List[str] = []
+    # 书名：爆款熔炉融合——把多本对标书拆开重熔（A 机制 + B 反差 + C 开篇），不是拼书名
+    fuse: bool = False
+    # 熔炉参与的书名（<=3）：空则后端按素材卡自动挑（料最足的在前）
+    fuse_books: List[str] = []
+    # 书名：本轮要几条；0 = 沿用提示词默认 12 条，只认 3 / 6 / 12 三档
+    title_count: int = 0
 
 
 class AssistantRequest(BaseModel):
@@ -1933,8 +1947,19 @@ def _title_formula_mix(request: GenerateStageRequest) -> Dict[str, int]:
     return mix
 
 
+def _fusion_books_of(request: GenerateStageRequest) -> List[Dict[str, Any]]:
+    """熔炉参与的对标书：请求点名的优先（只认素材库里真实存在的），否则按素材卡自动挑。"""
+    if not request.fuse:
+        return []
+    return collect_fusion_books(request.context.ai_content, request.fuse_books)
+
+
 def _title_stage_extra(request: GenerateStageRequest) -> str:
-    """书名阶段独有的三段附加：钩子三问（全给不截断）+ 分批指令 + 参考书名指纹。"""
+    """书名阶段独有的附加：钩子三问（全给不截断）+ 分批指令 + 熔炉 + 参考书名指纹 + 本轮条数。
+
+    顺序不是随手排的：条数块放最后，因为 STAGE_PROMPTS 里写死「12 个」，
+    覆盖它的话只能压在这之后说；熔炉块在指纹之前，指纹只约束字面形状。
+    """
     hook = _title_hook_of(request)
     batch, existing = _title_batch_of(request)
     blocks = [
@@ -1943,9 +1968,13 @@ def _title_stage_extra(request: GenerateStageRequest) -> str:
         # 不许留「只要 5 条」的收口——那句话会让模型自己只交 5 条（T-248 修的回归）。
         batch_block(batch, existing, _title_formula_mix(request)) if batch else "",
     ]
+    # 熔炉：书不够两本时 fusion_block 返回空串，这里就什么也不加（不硬熔、不编书）
+    if request.fuse:
+        blocks.append(fusion_block(_fusion_books_of(request)))
     fp_block = fingerprint_block(reference_fingerprint(request.reference_titles))
     if fp_block:
         blocks.append(fp_block)
+    blocks.append(count_block(normalize_title_count(request.title_count)))
     return "\n\n".join(b for b in blocks if b)
 
 
@@ -1973,6 +2002,18 @@ def _apply_title_batch(
         dropped = [{"title": c["title"], "reason": "超出第一批条数"}
                    for c in cand_list[TITLE_BATCH_FIRST:]]
     return kept, dropped, batch
+
+
+def _apply_title_count(request: GenerateStageRequest, cand_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """本轮条数收口：用户选了 3 条而模型交了 12 条时在这里砍。
+
+    不砍的话界面上那句「本轮出 3 条」就是个假数字——用户按 3 条的额度选了 3 条，
+    却要在一屏 12 条里挑，等于没得选。未指定（0）时原样返回，默认行为不变。
+    """
+    count = normalize_title_count(request.title_count)
+    if not count:
+        return list(cand_list)
+    return list(cand_list)[:count]
 
 
 @router.post("/generate-stage")
@@ -2077,8 +2118,13 @@ async def generate_stage(request: GenerateStageRequest):
                                 f"模型写的标题 {raw_len} 字，超 {max_title_len} 字上限，截断后不成句"
                                 if raw_len > max_title_len else ""
                             ),
+                            # 熔炉：这条熔的是哪几味料（A 的机制 + B 的反差）。没勾熔炉时为空串，
+                            # 界面据此不显示——不许在没熔的时候挂一个看起来像熔过的标签。
+                            "fusion": str(c.get("fusion", "")).strip()[:60],
                         }
                     )
+            # 本轮条数收口（用户选 3/6/12；未指定时不动）
+            cand_list = _apply_title_count(request, cand_list)
             # 分批收口（T-199）：第一次只出 5 条精修；「再补 7 条」与已有候选去重
             cand_list, batch_dropped, batch = _apply_title_batch(request, cand_list)
             hook_pack = hook_state(_title_hook_of(request))
@@ -2088,7 +2134,10 @@ async def generate_stage(request: GenerateStageRequest):
             data["title_batch"] = batch
             data["title_batch_count"] = len(cand_list)
             data["title_total_target"] = TITLE_TOTAL
+            data["title_count_target"] = normalize_title_count(request.title_count) or TITLE_COUNT_DEFAULT
             data["batch_dropped"] = batch_dropped
+            # 熔炉实况：熔了哪几本、每本带了什么料；书不够时给 reason，不假装熔过
+            data["fusion"] = fusion_meta(_fusion_books_of(request), request.fuse)
             data["reference_fingerprint"] = reference_fingerprint(request.reference_titles)
             if cand_list:
                 # 候选打分/排序/处方：0 token，见 _title_verdicts

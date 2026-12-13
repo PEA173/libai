@@ -1,5 +1,6 @@
 ---
 name: method_contradiction_mapping
+display_name: 矛盾映射法
 description: 矛盾结构分析法 — 把作品/卷/章节的冲突拆成主要矛盾、次要矛盾、矛盾主要方面与转化条件，判定本章是否真正推进了矛盾
 type: methodology
 version: 1.0.0
