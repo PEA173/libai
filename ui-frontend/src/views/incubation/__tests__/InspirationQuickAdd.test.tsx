@@ -125,9 +125,20 @@ if (!window.matchMedia) {
 
 /* ---------- 测试夹具 ---------- */
 function noteBox(): HTMLTextAreaElement {
-  const box = document.querySelector('textarea');
+  const box = document.querySelector('[data-testid="inspiration-note"]') as HTMLTextAreaElement | null;
   if (!box) throw new Error('未找到「写下我的想法」输入框');
   return box;
+}
+
+/** 默认页签是「参考书熔炼」，记想法要先切到「原创灵感 & AI 扩展」 */
+async function openIdeationTab() {
+  const tab = [...document.querySelectorAll('.ant-segmented-item-label')]
+    .find((el) => (el.textContent ?? '').includes('原创灵感'));
+  if (!tab) throw new Error('未找到「原创灵感 & AI 扩展」页签');
+  fireEvent.click(tab);
+  await waitFor(() => {
+    if (!document.querySelector('[data-testid="inspiration-note"]')) throw new Error('输入框还没渲染');
+  });
 }
 
 /**
@@ -259,6 +270,7 @@ describe('灵感构思 ①「写下我的想法」→ 记下这个想法', () =>
 
     const before = cardsOf(useIncubationStore.getState().getProject(seeded.project_id)).length;
     expect(before).toBe(0);
+    await openIdeationTab();
     const notices = await writeNote('主角唯一免疫灵气毒性，靠给人试毒赚钱升级');
 
     await waitFor(
@@ -297,6 +309,7 @@ describe('灵感构思 ①「写下我的想法」→ 记下这个想法', () =>
     const staleSnapshot = useIncubationStore.getState().getProject(seeded.project_id)!;
     expect(cardsOf(staleSnapshot)).toHaveLength(1);
     render(<Harness project={staleSnapshot} projectId={seeded.project_id} />);
+    await openIdeationTab();
 
     await writeNote('试毒赚钱升级');
     await waitFor(
@@ -336,6 +349,7 @@ describe('灵感构思 ①「写下我的想法」→ 记下这个想法', () =>
       </MemoryRouter>
     );
 
+    await openIdeationTab();
     const notices = await writeNote('这条想法不该在存不上的时候被悄悄丢掉');
 
     await waitFor(() => expect(toastNodesAfter(notices)).toMatch(/记录失败|未存入|未保存/), { timeout: 4000 });

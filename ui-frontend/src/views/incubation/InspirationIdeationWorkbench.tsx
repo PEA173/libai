@@ -55,10 +55,11 @@ interface InspirationIdeationWorkbenchProps {
 }
 
 /** 我的灵感 Tab - 仅显示已关联到当前项目的灵感，支持从全局导入 */
-function InspirationTab({ project, projectId, onNextStep }: {
+function InspirationTab({ project, projectId, onComplete }: {
   project: IncubationProject;
   projectId?: string;
-  onNextStep?: () => void;
+  /** 整页「完成本步并继续」：原先挂在第二张卡标题栏，合并后落到同一张卡底部 */
+  onComplete?: () => void;
 }) {
   const updateProject = useIncubationStore((s) => s.updateProject);
   const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
@@ -426,7 +427,7 @@ function InspirationTab({ project, projectId, onNextStep }: {
             <BulbOutlined style={{ color: 'var(--ds-accent)', fontSize: 13 }} />
             <Text strong style={{ fontSize: 13 }}>写下你已有的想法</Text>
             <Text type="secondary" style={{ fontSize: 11 }}>
-              自己写、或让 AI 先起草再改——都行；写一条存一条，后面 AI 会参考它
+              写一句就行：往下存成灵感，或直接让下面的 AI 围绕它扩展
             </Text>
           </div>
           <Input.TextArea
@@ -570,6 +571,38 @@ function InspirationTab({ project, projectId, onNextStep }: {
           </div>
         )}
 
+        {/* 合并后：AI 扩展就在同一张卡里，上面写的那句话就是扩展方向 */}
+        <IdeationSection
+          project={project}
+          projectId={projectId}
+          direction={quickNote}
+          benchmark={benchmark}
+          footer={
+            onComplete ? (
+              <Button type="primary" onClick={onComplete} data-testid="ideation-complete">
+                完成本步并继续 →
+              </Button>
+            ) : null
+          }
+        />
+
+        {/* 素材库默认收起：首屏只留「写想法 → 选参考 → 让 AI 扩展」 */}
+        <Collapse
+          ghost
+          style={{ marginTop: 4 }}
+          items={[
+            {
+              key: 'library',
+              label: (
+                <Space size={8}>
+                  <Text strong style={{ fontSize: 13 }}>素材库</Text>
+                  <Text type="secondary" style={{ fontSize: 11.5 }}>
+                    已有灵感 {inspirations.length} 条 · 可搜索全局灵感箱、从全局导入
+                  </Text>
+                </Space>
+              ),
+              children: (
+                <>
         <Space style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }} wrap>
           <Space>
             <Input
@@ -590,18 +623,7 @@ function InspirationTab({ project, projectId, onNextStep }: {
             />
             <Button type="primary" onClick={() => { setHasSubmittedSearch(true); void handleSearch(); }} loading={searching} icon={<SearchOutlined />}>搜索</Button>
           </Space>
-          <Space>
-            <Button icon={<LinkOutlined />} onClick={() => { loadGlobalInspirations(); setShowImportModal(true); }}>从全局灵感箱导入</Button>
-            {onNextStep && (
-              <Button
-                type="primary"
-                ghost
-                onClick={onNextStep}
-              >
-                {projectSourceCards.length > 0 ? `已记 ${projectSourceCards.length} 条 · 去 AI 扩展 →` : '跳过 · 直接去 AI 扩展 →'}
-              </Button>
-            )}
-          </Space>
+          <Button icon={<LinkOutlined />} onClick={() => { loadGlobalInspirations(); setShowImportModal(true); }}>从全局灵感箱导入</Button>
         </Space>
 
         {hasSubmittedSearch && searchResults.length > 0 && searchQuery.trim() && (
@@ -666,6 +688,11 @@ function InspirationTab({ project, projectId, onNextStep }: {
               </div>
             ),
           }}
+        />
+                </>
+              ),
+            },
+          ]}
         />
       </Card>
 
@@ -786,10 +813,15 @@ function InspirationTab({ project, projectId, onNextStep }: {
   );
 }
 
-/** AI构思 Tab - 增加预览确认流程 */
-function AIIdeationTab({ project, projectId }: {
+/** AI 扩展区 - 已并入「原创灵感」同一张卡：围绕上方输入框那段话扩展，不再单开卡片与输入框 */
+function IdeationSection({ project, projectId, direction, benchmark, footer }: {
   project: IncubationProject;
   projectId?: string;
+  /** 用户写下的灵感原文，同时就是「围绕什么发散」的方向；为空则按定位自由发散 */
+  direction: string;
+  /** 上方已抓到的今日爆款榜：生成时自动作为错位参考，不再单独抓第二次 */
+  benchmark: GrabResult | null;
+  footer?: React.ReactNode;
 }) {
   const [previewCards, setPreviewCards] = useState<PoolSourceCard[]>([]);
   const [confirmedCards, setConfirmedCards] = useState<PoolSourceCard[]>([]);
@@ -811,15 +843,10 @@ function AIIdeationTab({ project, projectId }: {
     streamBoxRefs.current.forEach((el) => { if (el) el.scrollTop = el.scrollHeight; });
   }, [genStreams]);
   const [temperature, setTemperature] = useState(0.8);
-  const [customPrompt, setCustomPrompt] = useState('');
   // 固定脑洞：用户强制指定的创作要素（如「末世」「国家」「学姐」「多子多福」），
   // 会作为硬性前提写进 prompt，AI 必须真实落到每个方案里。
   const [mustInclude, setMustInclude] = useState<string[]>([]);
   const [mustExclude, setMustExclude] = useState<string[]>([]);
-  /* 引用今日爆款对标：作为参考材料并入 custom_prompt（不是硬性要素，不进 mustInclude） */
-  const [benchRef, setBenchRef] = useState<{ text: string; count: number; platforms: string; asOf: string } | null>(null);
-  const [benchLoading, setBenchLoading] = useState(false);
-  const [benchError, setBenchError] = useState('');
   const [selectedPreview, setSelectedPreview] = useState<string[]>([]);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [selectedCard, setSelectedCard] = useState<PoolSourceCard | null>(null);
@@ -1004,7 +1031,8 @@ function AIIdeationTab({ project, projectId }: {
     try {
       // V28: 缝合模式——只用勾选的书类卡，绕过「挑最相关」的自动选材（缝合要的
       // 恰恰是最不相关的组合），并注入缝合工序提示词；产出固定 3 张（三模式各一）
-      let effCustom = customPrompt;
+      // 方向＝输入框里那段话；为空则由后端按定位自由发散
+      let effCustom = direction.trim();
       let effCount = count || 12;
       let pickedEntries = poolEntries.slice(0, effCount);
       stitchBooksRef.current = [];
@@ -1016,7 +1044,7 @@ function AIIdeationTab({ project, projectId }: {
           return;
         }
         pickedEntries = chosen;
-        effCustom = [customPrompt, stitchPrompt].filter(Boolean).join('\n\n');
+        effCustom = [direction.trim(), stitchPrompt].filter(Boolean).join('\n\n');
         effCount = 3;
         // 记录缝合来源书名（采纳时写进卡片，素材库与下游投喂都能看到出处）
         stitchBooksRef.current = chosen
@@ -1024,9 +1052,15 @@ function AIIdeationTab({ project, projectId }: {
           .filter(Boolean);
         setAutoSelectInfo(`缝合模式：强制使用勾选的 ${chosen.length} 本书（绕过自动选材），产 3 个缝合脑洞`);
       }
-      // 引用今日爆款对标：作为"错位参考"并入提示，明确不许照抄
-      if (benchRef) {
-        effCustom = [effCustom, `【今日爆款对标（${benchRef.count} 本，仅作趋势与错位参考，不要照抄书名与桥段）】\n${benchRef.text}`]
+      // 今日爆款对标：直接用上方卡里那份（不再单独抓第二次），只作错位参考，明确不许照抄
+      if (benchmark && benchmark.bookCount > 0) {
+        const benchLength: 'long' | 'short' = blueprint.story_length === 'short' ? 'short' : 'long';
+        const benchChannel: 'male' | 'female' = blueprint.channel === 'female' ? 'female' : 'male';
+        const benchText = buildBenchmarkText(benchmark.groups, {
+          length: benchLength,
+          channel: benchLength === 'short' ? 'male' : benchChannel,
+        });
+        effCustom = [effCustom, `【今日爆款对标（${benchmark.bookCount} 本，仅作趋势与错位参考，不要照抄书名与桥段）】\n${benchText}`]
           .filter(Boolean)
           .join('\n\n');
       }
@@ -1109,7 +1143,7 @@ function AIIdeationTab({ project, projectId }: {
       setGenStale(false);
       setGenerating(false);
     }
-  }, [anchors, mustInclude, mustExclude, customPrompt, temperature, count, poolEntries, autoSelectOn, stitchMode, bookEntries, effStitchIds, stitchPrompt]);
+  }, [anchors, mustInclude, mustExclude, direction, benchmark, blueprint.story_length, blueprint.channel, temperature, count, poolEntries, autoSelectOn, stitchMode, bookEntries, effStitchIds, stitchPrompt]);
 
   // 素材库写入统一走 store 的原子追加（批量/并发不丢卡）
   const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
@@ -1129,7 +1163,7 @@ function AIIdeationTab({ project, projectId }: {
       metadata: {
         category: card.category,
         temperature,
-        customPrompt,
+        customPrompt: direction,
         ...(stitchTag ? { stitch_books: books } : {}),
       },
       added_at: new Date().toISOString(),
@@ -1193,8 +1227,8 @@ function AIIdeationTab({ project, projectId }: {
   const renderCardList = (cards: PoolSourceCard[], title: string, isPreview: boolean) => {
     if (cards.length === 0) return null;
     return (
-      <Card style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+      <div style={{ marginTop: 14, borderTop: '1px dashed var(--ds-border-subtle)', paddingTop: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <Title level={5} style={{ margin: 0 }}>{title} ({cards.length})</Title>
           {isPreview && selectedPreview.length > 0 && (
             <Space>
@@ -1239,23 +1273,28 @@ function AIIdeationTab({ project, projectId }: {
             </Button>
           </Space>
         )}
-      </Card>
+      </div>
     );
   };
 
   return (
-    <div>
-      <Card style={{ marginBottom: 16 }}>
+    <div style={{ borderTop: '1px solid var(--ds-border-subtle)', marginTop: 4, paddingTop: 12 }}>
         <Space direction="vertical" style={{ width: '100%' }}>
+          {/* 扩展区的身份：紧接上方输入框，不再单开标题栏与第二张卡 */}
+          <Space wrap size={8} align="center">
+            <RobotOutlined style={{ color: 'var(--ds-accent)' }} />
+            <Text strong style={{ fontSize: 13 }}>AI 围绕这段扩展</Text>
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              {direction.trim()
+                ? '方向＝上面输入框里那段话；改字后重新生成即可换方向'
+                : '输入框是空的，会按当前定位自由发散'}
+            </Text>
+          </Space>
           {/* 定位一行带过（完整锚点标签移入高级设置，避免首屏信息过载） */}
           <Text type="secondary" style={{ fontSize: 12 }}>
             当前定位：{anchors.channel || '未选频道'} · {anchors.category || '未选分类'}
             {anchors.genres.length > 0 ? ` · 流派 ${anchors.genres.join('、')}` : ''}
             {anchors.tags.length > 0 ? ` · 标签 ${anchors.tags.join('、')}` : ''}
-          </Text>
-          <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.7 }}>
-            AI 会围绕你的定位发散一批<b>创意方案</b>（世界设定 / 金手指 / 人物 / 冲突 等不同角度），
-            挑中哪个就点「采纳」，它成为素材库里的一条素材。
           </Text>
           {poolCounts.total > 0 ? (
             <Text type="secondary" style={{ fontSize: 12, color: 'var(--ds-status-success-fg)' }}>
@@ -1319,33 +1358,23 @@ function AIIdeationTab({ project, projectId }: {
           )}
         </Space>
 
-        <Divider style={{ margin: '12px 0' }} />
+        <Divider style={{ margin: '10px 0' }} />
 
-        {/* 高级设置（可选）默认折叠：数量/发散度/必含/排除，首屏只留核心动作，避免信息过载 */}
+        {/* 高级设置（可选）默认折叠：发散度/必含/排除；生成数量已提到主按钮旁常显 */}
         <Collapse
           ghost
-          style={{ marginBottom: 12 }}
+          style={{ marginBottom: 4 }}
           items={[
             {
               key: 'advanced',
               label: (
                 <span style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
-                  高级设置（可选）：生成数量 · 发散度 · 必须包含的要素 · 禁止出现的要素
+                  高级设置（可选）：发散度 · 必须包含的要素 · 禁止出现的要素
                 </span>
               ),
               children: (
                 <>
         <Space wrap style={{ marginBottom: 12 }} align="center">
-          <Text type="secondary">生成数量</Text>
-          <Select
-            value={count}
-            onChange={setCount}
-            options={[
-              { value: 3, label: '3 个' }, { value: 6, label: '6 个' },
-              { value: 8, label: '8 个' }, { value: 10, label: '10 个' },
-            ]}
-            style={{ width: 100 }}
-          />
           <Tooltip
             title={
               <div style={{ lineHeight: 1.8 }}>
@@ -1383,64 +1412,13 @@ function AIIdeationTab({ project, projectId }: {
           创造性 = 模型发散度：0.8 是发散与贴定位的平衡区；调高更意外但易跑偏，调低方案趋同。当前链路专用，不影响来源提炼与拆书
         </Text>
 
-        {/* 今日爆款对标：与「原创灵感」同一个抓榜链路，这里只作为参考材料并入生成 */}
-        <div style={{ marginBottom: 12 }}>
-          <Space wrap align="center">
-            <Text strong style={{ fontSize: 12.5 }}>今日爆款对标（可选参考）</Text>
-            <Button
-              size="small"
-              icon={<FireOutlined />}
-              loading={benchLoading}
-              onClick={async () => {
-                setBenchLoading(true);
-                setBenchError('');
-                try {
-                  const length: 'long' | 'short' = blueprint.story_length === 'short' ? 'short' : 'long';
-                  const ch: 'male' | 'female' = blueprint.channel === 'female' ? 'female' : 'male';
-                  const res = await grabBenchmark(boardSpecs(length, ch), {
-                    channel: length === 'short' ? 'short' : ch,
-                    topN: 5,
-                  });
-                  if (res.bookCount === 0) {
-                    setBenchError(res.failed.length ? `${res.failed.join('、')} 这次没有返回书目` : '没有抓到书目，请稍后重试');
-                    return;
-                  }
-                  const text = buildBenchmarkText(res.groups, { length, channel: length === 'short' ? 'male' : ch });
-                  const stamp = res.groups.map((g) => g.asOf).filter(Boolean).sort()[0];
-                  const d = stamp ? new Date(stamp) : null;
-                  const asOf = d && !Number.isNaN(d.getTime())
-                    ? `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-                    : '';
-                  setBenchRef({
-                    text,
-                    count: res.bookCount,
-                    platforms: res.groups.filter((g) => g.books.length > 0).map((g) => g.spec.platformLabel).join('/'),
-                    asOf,
-                  });
-                } catch (e: unknown) {
-                  setBenchError(`抓榜失败：${e instanceof Error ? e.message : String(e)}`);
-                } finally {
-                  setBenchLoading(false);
-                }
-              }}
-            >
-              {benchRef ? '重新抓取' : '引用今日爆款对标'}
-            </Button>
-            {benchRef && (
-              <>
-                <Tag color="orange" style={{ marginInlineEnd: 0 }}>
-                  已引用 {benchRef.count} 本 · {benchRef.platforms}
-                  {benchRef.asOf ? ` · ${benchRef.asOf}` : ' · 时间未知'}
-                </Tag>
-                <Button size="small" type="link" onClick={() => setBenchRef(null)}>移除</Button>
-              </>
-            )}
-            <Text type="secondary" style={{ fontSize: 11.5 }}>
-              抓到的爆款只作趋势参考，生成时会要求与它们错位，不照抄
-            </Text>
-          </Space>
-          {benchError && <Alert type="warning" showIcon style={{ marginTop: 6, fontSize: 12 }} description={benchError} />}
-        </div>
+        {/* 今日爆款对标不再单独抓：直接用上方那张卡的同一份榜单，生成时自动并入 */}
+        <Text type="secondary" style={{ fontSize: 11.5, display: 'block', marginBottom: 12 }}>
+          今日爆款对标：
+          {benchmark && benchmark.bookCount > 0
+            ? `已引用上方 ${benchmark.bookCount} 本，生成时会要求与它们错位，不照抄`
+            : '还没抓到——点上方「抓今日爆款榜对标」即可，抓到后自动参与生成'}
+        </Text>
 
         <div style={{ marginBottom: 12 }}>
           <Space align="center" style={{ marginBottom: 6 }}>
@@ -1485,27 +1463,28 @@ function AIIdeationTab({ project, projectId }: {
           ]}
         />
 
-        <div style={{ marginBottom: 12 }}>
-          <Space align="center" style={{ marginBottom: 6 }}>
-            <Text strong>你想让 AI 围绕什么发散？</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>用大白话写一句方向，留空则按当前定位自由发散</Text>
-          </Space>
-          <Input.TextArea
-            placeholder="如：主角开局在末世的高中学姐宿舍，国家层面因资源管制介入；整体基调轻松爽快，节奏抓人。"
-            value={customPrompt}
-            onChange={e => setCustomPrompt(e.target.value)}
-            autoSize={{ minRows: 2, maxRows: 5 }}
+        {/* 方向不再单设输入框：直接吃上方「写下你已有的想法」那段话 */}
+        <Space wrap align="center">
+          <Text type="secondary">生成数量</Text>
+          <Select
+            value={count}
+            onChange={setCount}
+            options={[
+              { value: 3, label: '3 个' }, { value: 6, label: '6 个' },
+              { value: 8, label: '8 个' }, { value: 10, label: '10 个' },
+            ]}
+            style={{ width: 92 }}
           />
-        </div>
-
-        <Space>
           <Button
             type="primary"
             icon={generating ? <Spin size="small" /> : <RobotOutlined />}
             onClick={generateCards}
             loading={generating}
+            data-testid="ideation-generate"
           >
-            {generating ? `生成中…已进行 ${genElapsed} 秒` : 'AI 生成创意方案'}
+            {generating
+              ? `生成中…已进行 ${genElapsed} 秒`
+              : direction.trim() ? 'AI 围绕这段扩展' : 'AI 自由发散'}
           </Button>
           {generating && (
             <span
@@ -1534,10 +1513,14 @@ function AIIdeationTab({ project, projectId }: {
               <Button icon={<HistoryOutlined />} size="small">查看历史</Button>
             </Dropdown>
           )}
+          {benchmark && benchmark.bookCount > 0 && (
+            <Tag color="orange" style={{ marginInlineEnd: 0 }}>
+              已引用今日爆款 {benchmark.bookCount} 本
+            </Tag>
+          )}
         </Space>
 
-        {generating && genStreams.length > 0 && (
-          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+        {generating && genStreams.length > 0 && (          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
             {genStreams.map((p, i) => (
               <div
                 key={i}
@@ -1571,7 +1554,6 @@ function AIIdeationTab({ project, projectId }: {
             ))}
           </div>
         )}
-      </Card>
 
       {constraintWarnings.length > 0 && (
         <Alert
@@ -1597,7 +1579,7 @@ function AIIdeationTab({ project, projectId }: {
 
       {/* 生成中不渲染空态占位卡：上方思考/草稿直播面板已在实时反馈，再摆一个「还没有创意方案」大框纯属占地方 */}
       {!generating && previewCards.length === 0 && confirmedCards.length === 0 && (
-        <Card style={{ background: genError ? 'transparent' : 'var(--ds-surface)' }}>
+        <div style={{ marginTop: 12 }}>
           {genError ? (
             <Alert
               type="error"
@@ -1615,15 +1597,15 @@ function AIIdeationTab({ project, projectId }: {
           ) : (
             <Empty description={
               <span style={{ fontSize: 12.5 }}>
-                还没有创意方案。在上方<b>自定义提示词</b>（AI 输入框）写下你的构思方向，点「AI 生成创意方案」开始。
+                还没有创意方案。在上面输入框写一句想法，点「AI 围绕这段扩展」开始；留空则按当前定位自由发散。
               </span>
             }>
               <Button type="primary" icon={<RobotOutlined />} onClick={generateCards} disabled={generating}>
-                {generating ? '生成中...' : 'AI 生成创意方案'}
+                {generating ? '生成中...' : direction.trim() ? 'AI 围绕这段扩展' : 'AI 自由发散'}
               </Button>
             </Empty>
           )}
-        </Card>
+        </div>
       )}
 
       <Modal
@@ -1645,6 +1627,13 @@ function AIIdeationTab({ project, projectId }: {
           </div>
         )}
       </Modal>
+
+      {/* 收尾动作落在这张卡底部：合并后不再有第二张卡的标题栏按钮 */}
+      {footer && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+          {footer}
+        </div>
+      )}
     </div>
   );
 }
@@ -1904,26 +1893,15 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
       ) : (
         <>
           <Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginBottom: 12, lineHeight: 1.7 }}>
-            把你脑子里的想法记下来，或直接用下方 AI 围绕定位发散一批可挑方案，统一沉淀到<b>素材库</b>；也可以随时切回「百书熔炉工作台」与拆书资产一起熔炼。
+            写下你的想法，抓今日爆款榜做对标，再让 AI 围绕这段话扩展；满意的方案采纳进<b>素材库</b>。也可以随时切回「百书熔炉工作台」与拆书资产一起熔炼。
           </Text>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <InspirationTab
-              project={project}
-              projectId={projectId}
-            />
-            <div style={{ borderTop: '1px solid var(--ds-border-subtle)', paddingTop: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <Text strong style={{ fontSize: 13.5 }}>AI 帮我扩展</Text>
-                <Button size="small" type="primary" onClick={handleComplete}>
-                  完成本步并继续 →
-                </Button>
-              </div>
-              <AIIdeationTab
-                project={project}
-                projectId={projectId}
-              />
-            </div>
+          <div>
+          <InspirationTab
+            project={project}
+            projectId={projectId}
+            onComplete={handleComplete}
+          />
           </div>
         </>
       )}
