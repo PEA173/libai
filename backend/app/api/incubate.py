@@ -1041,18 +1041,34 @@ def _short_story_directive(ctx: IncubateContext, stage: str) -> str:
     bp = ctx.blueprint or {}
     if bp.get("story_length") != "short":
         return ""
+    sec_cnt = int(bp.get("short_section_count") or 0)
+    target_w = int(bp.get("short_target_words") or 0)
     tier_map = {
-        "under_1w": "1万字内（快节奏高反转短篇，约 8 节 × 1000 字）",
-        "1w_3w": "1~3万字（知乎盐选/番茄主流黄金短篇，约 12 节 × 1050 字 ≈ 1.2 万字）",
-        "3w_8w": "3~8万字（中短篇多反转结构，约 18 节 × 1800 字）",
+        "under_1w": f"1万字内（快节奏高反转超短篇，约 {sec_cnt or 8} 节 × {round((target_w or 8000) / max(1, sec_cnt or 8))} 字）",
+        "1w_3w": f"1~3万字（知乎盐选/番茄主流黄金短篇，约 {sec_cnt or 8} 节 × {round((target_w or 12000) / max(1, sec_cnt or 8))} 字）",
+        "3w_8w": f"3~8万字（中短篇多反转结构，约 {sec_cnt or 16} 节 × {round((target_w or 30000) / max(1, sec_cnt or 16))} 字）",
     }
     tier_desc = tier_map.get(str(bp.get("word_count_tier") or "1w_3w"), tier_map["1w_3w"])
     stage_focus = {
         "category": "严禁推荐长篇网文流派/标签（禁止系统流、苟道流、凡人流、金手指、扮猪吃虎等）。请严格推荐短篇专属流派（如弹幕剧透文、第一人称虐恋、追妻火葬场、极品亲戚反杀、重生不拦放任、悬疑拼图、规则怪谈、发疯文学等）与短篇标签。",
-        "title": "【最高优先级覆盖长篇 15 字规则】短篇标题上限为 25 字（推荐 12~22 字），请按知乎盐选/番茄短篇爆款公式生成强冲突/强悬念/第一人称直给标题（如《火灾时，邻居妹妹要坐电梯逃命》《男友失忆那天，重力系系统消失了》），完全允许且鼓励使用第一人称「我」，不要写长篇慢热书名。",
-        "intro": "【最高优先级覆盖长篇 500 字简介规则】这不是长篇作品简介！请写 100~300 字的「短篇开篇导语」（将直接作为完整短篇的开头引子）：必须用第一人称、短句高频换行，前三句直接抛出极端委屈/背叛/荒诞冲突或弹幕/重生反转，最后一句死卡在悬念/反杀动作上，严禁写世界观/金手指/无毒不慢热等长篇套话。",
-        "characters": "短篇人物必须极度精简（仅聚焦 2~4 个核心人物），不写长篇多线成长弧与金手指绑定。重点写清主角（第一人称）的困境与底牌、对手的压迫逻辑，以及决定反转的隐藏秘密与信息差。",
-        "outline": f"严禁按长篇卷/章结构写大纲！请按纯数字节号（1、2、3…）规划短篇节拍骨架（适配目标体量「{tier_desc}」），标注开篇导语承接、每 2~3 节一个小反转、全文 35%~45% 处的付费卡点大反转，以及干脆利落的情绪闭环结局。",
+        "title": "【最高优先级覆盖长篇 15 字规则】短篇标题上限为 25 字（强烈推荐 16~25 字），请按知乎盐选/番茄短篇爆款公式直给「人物关系 + 核心事件 + 情绪结果」（如《我死后，前夫在我的遗物里疯了》《全家逼我认错时，弹幕先哭了》），鼓励第一人称「我」，杜绝抽象文艺谜语标题。",
+        "intro": (
+            "【最高优先级覆盖长篇 500 字简介规则】这不是长篇作品简介！请按【三段导语公式】写 150~280 字的「短篇开篇导语」（将直接作为短篇开头引子）：\n"
+            "1. 第一段（强钩子）：用一个违背常识的异常局面或突发事故直接开场，不写天气/梦境/身世背景；\n"
+            "2. 第二段（核心冲突）：立刻点明主角被谁压迫（贴身关系如亲人/伴侣/闺蜜/上司）、为什么退无可退、退了会失去什么；\n"
+            "3. 第三段（人设亮点）：写主角主动、锋利、带记忆点的反常动作或底牌端倪（绝不写「她很坚强」这类空标签），最后一句死卡在强悬念/反杀动作上；\n"
+            "排版必须竖屏短句高频换行（每段不超 3 行、两行一行交替），使用第一人称「我」与中文引号“”。"
+        ),
+        "characters": (
+            "短篇人物必须极度精简（仅聚焦 2~4 个贴身强关系人物：主角 + 核心压迫者 + 1~2 名关键证人/盟友），不写长篇多线成长弧。"
+            "重点写清：① 主角的身份落差、真实欲望与不可逆底线；② 反派的具体利益诉求、恐惧软肋与体面需求（严禁写成只会咆哮的纸片人）；"
+            "③ 决定中后段大反转的前置物证/信息差（账本、录音、遗物、监控、弹幕漏洞等）。"
+        ),
+        "outline": (
+            f"严禁按长篇卷/章结构写大纲！请严格按纯数字节号（1、2、3…，共 {sec_cnt or 8} 节）规划现代高密度反转短篇骨架（适配目标体量「{tier_desc}」）：\n"
+            "- **拒绝过时的前 4000 字纯憋屈铺垫**，按现代 2026 爆款高密度节拍推进：事故开场（第 1 节前 100 字直入冲突）→ 第一次反击（第 1~2 节即亮底线给即时爽感）→ 关系加压 → 第一反转（揭开首张底牌或颠覆前文认知）→ 布局反杀（靠具体物证/证据链/盟友）→ 公开对峙（搬到众人面前让反派无法私了）→ 最大反转与彻底清算 → 短场景余味收束（不讲大道理）；\n"
+            "- 每节必须明确写出：核心事件、情绪价值（爽/虐/悬/笑）、前置伏笔或物证、节尾钩子，保证每个大反转前文均有铺垫。"
+        ),
     }.get(stage, "请严格按短篇快节奏、强情绪、高反转密度构思，避免长篇注水。")
     return f"【短篇创作模式硬约束（优先级高于上方长篇规则）】\n- 目标篇幅：{tier_desc}\n- 本阶段要求：{stage_focus}"
 
@@ -3635,10 +3651,16 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
     if request.market:
         top = sorted(request.market.items(), key=lambda kv: kv[1], reverse=True)[:8]
         market_text = "热门题材热度：" + "、".join(f"{k}({v})" for k, v in top)
-    anchor_text = (
-        f"频道 {anchors.get('channel', '')} / 分类 {anchors.get('category', '')} / "
-        f"流派 {', '.join(anchors.get('genres') or [])} / 标签 {', '.join(anchors.get('tags') or [])}"
-    )
+    if anchors.get("story_length") == "short":
+        anchor_text = (
+            f"篇幅 短篇（不分男女频） / 短篇题材 {anchors.get('category', '')} / "
+            f"流派 {', '.join(anchors.get('genres') or [])} / 标签 {', '.join(anchors.get('tags') or [])}"
+        )
+    else:
+        anchor_text = (
+            f"频道 {anchors.get('channel', '')} / 分类 {anchors.get('category', '')} / "
+            f"流派 {', '.join(anchors.get('genres') or [])} / 标签 {', '.join(anchors.get('tags') or [])}"
+        )
 
     # 用户硬性创作要素：作为整组卡片的硬性前提（不要求每张卡都塞满全部要素，
     # 否则 60-120 字的单卡会被塞成关键词罗列，失去设计感）
@@ -3667,7 +3689,8 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
         )
     custom_prompt = (request.custom_prompt or "").strip()
     if custom_prompt:
-        constraint_text += "\n【用户额外要求】\n" + custom_prompt[:1000]
+        # 多平台爆款榜对标（4~5 平台 × Top5 完整简介约 6000~12000 字）须完整送入，禁止 1000 字截断导致后半榜单丢失
+        constraint_text += "\n【用户额外要求与对标清单】\n" + custom_prompt[:16000]
 
     # 扫榜必须拿到真实书目，否则宁缺毋滥直接阻断
     blocked: Optional[Dict[str, Any]] = None
@@ -3766,10 +3789,13 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
     if materials:
         materials_prompt = (
             "\n真实榜单/素材资料（必须以这份实证为依据，禁止编造数据外内容）：\n"
-            + "\n".join(m[:300] for m in materials[:12])
+            + "\n".join(
+                (m[:4800] if m.startswith("【对标书真实黄金前三章正文】") else m[:1000])
+                for m in materials[:20]
+            )
         )
-    # 期望数量：优先用户指定，否则按来源默认
-    want = request.count if 3 <= (request.count or 0) <= 12 else 0
+    # 期望数量：支持 1~30 个（不再硬卡 3~12 导致选 1/2 或 15/20 退回默认）
+    want = max(1, min(30, int(request.count))) if (request.count or 0) > 0 else 0
     return {
         "source": source,
         "anchors": anchors,
@@ -3894,7 +3920,72 @@ def _pick_pool_strategy(requested: str) -> Dict[str, str]:
     return {"key": key, "label": entry["label"], "hint": entry["hint"]}
 
 
-def _pool_source_messages(ctx: Dict[str, Any], half: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+def _resolve_ideation_sampling(temperature: Optional[float]) -> tuple[float, float, float, str]:
+    """根据前端「创造性」滑块（0.0-1.0）自动联动采样参数与稳态护栏：
+    - 调高（>=0.85）时：软上限 0.95 + 收紧 top_p=0.82 砍掉乱码长尾 + presence_penalty=0.28 跳出陈词滥调 + 注入高创意锁定位护栏；
+    - 调低（<=0.50）时：偏贴榜稳健微创新；
+    - 中间值（0.50-0.85）：均衡发散与稳定。
+    """
+    t = max(0.0, min(1.0, float(temperature))) if temperature is not None else 0.8
+    if t >= 0.85:
+        guard = (
+            "\n【高创造性稳态护栏】当前处于高创意发散档：禁止复用本分类最老套的开局"
+            "（如无脑退婚、通用签到系统），强制每张卡采用反差/错位/规则反转切口；"
+            "但严禁偏离既定频道与分类定位，严格遵守必含/排除要素，且必须输出合法 JSON。"
+        )
+        return (min(0.95, t), 0.82, 0.28, guard)
+    if t <= 0.5:
+        guard = "\n【稳健贴榜模式】优先沿用当前分类已被市场验证的成熟爽点结构，做稳妥微创新，保证过签率与可读性。"
+        return (t, 0.85, 0.0, guard)
+    return (t, 0.88, 0.15, "")
+
+
+async def _repair_pool_cards_json(
+    raw_text: str, *, want: int, is_ai_source: bool
+) -> Optional[List[Dict[str, Any]]]:
+    """高温度下若模型写出好创意但 JSON 格式损坏，用 temperature=0.2 做一次无损结构化整理兜底。"""
+    snippet = (raw_text or "").strip()
+    if len(snippet) < 40:
+        return None
+    schema = (
+        '{"cards":[{"category":"plot","title":"爆款书名（不带书名号）","content":"**融合卖点公式**：\\n【...】+【...】+【...】\\n\\n**200字简介**：\\n...\\n\\n**黄金前三章节奏**：\\n- **第1章：...**\\n  ...\\n- **第2章：...**\\n  ...\\n- **第3章：...**\\n  ..."}]}'
+        if is_ai_source
+        else '{"cards":[{"category":"world_variable","title":"卡名","content":"60-120字描述"}]}'
+    )
+    repair_msgs = [
+        {
+            "role": "system",
+            "content": (
+                "你是严格 JSON 结构整理器。把用户提供的小说脑洞草稿无损整理为合法 JSON，"
+                f"保留原有创意内容不删改，最多输出 {max(1, want or 6)} 张卡。"
+                f"只输出纯 JSON（不要 markdown 代码块、不要解释）：{schema}"
+            ),
+        },
+        {"role": "user", "content": snippet[:12000]},
+    ]
+    try:
+        repaired = await _call_llm_active(
+            repair_msgs,
+            temperature=0.2,
+            max_tokens=8000,
+            timeout_seconds=90,
+        )
+        obj = _json_from_llm(repaired)
+        cards = (obj or {}).get("cards") if obj else None
+        if isinstance(cards, list) and cards:
+            return cards
+        salvaged = _salvage_truncated_cards(repaired)
+        return salvaged or None
+    except Exception as exc:
+        logger.warning("[pool-source] 低温 JSON 修复兜底失败: %s", exc)
+        return None
+
+
+def _pool_source_messages(
+    ctx: Dict[str, Any],
+    half: Optional[Dict[str, Any]] = None,
+    creativity_guard: str = "",
+) -> List[Dict[str, str]]:
     """构造 pool-source 的 messages。
 
     half 为空：整组单次生成（原行为）；
@@ -3902,6 +3993,158 @@ def _pool_source_messages(ctx: Dict[str, Any], half: Optional[Dict[str, Any]] = 
     并说明另一半组由并行任务负责，防止两路互相越界重复。
     """
     want = ctx["want"]
+    want_n = want or 3
+    if ctx.get("source") == "ai" and half is None:
+        is_short = (ctx.get("anchors") or {}).get("story_length") == "short"
+        title_limit = 25 if is_short else 15
+        const_text = ctx.get("constraint_text") or ""
+        independent_mode = "独立原创发散，不强制多书熔炉缝合" in const_text
+        # 解析前端「融合侧重」偏好
+        _style_hints = {
+            "快节奏强爽感": (
+                "【本轮融合侧重：偏快节奏强爽感】优先吸收「直给情绪宣泄 + 高密度正反馈 + 开篇300字瞬间翻盘/打脸」基因，"
+                "第一章必须落地首个明确爽点，第三章必须引爆全场级高潮，节奏紧凑绝不拖沓。"
+            ),
+            "强脑洞规则流": (
+                "【本轮融合侧重：偏强脑洞规则流】优先吸收「异常世界规则/怪谈/系统漏洞 + 高智商破局 + 规则反杀」基因，"
+                "金手指必须有清晰边界、限制条件或代价，靠钻漏洞与认知差制造降维打击的爽感。"
+            ),
+            "极致人设反差": (
+                "【本轮融合侧重：偏极致人设反差】优先吸收「边缘/日常/弱势表面职业 × 顶级掌控力/隐藏身份」或「正常人逻辑硬刚离谱世界」基因，"
+                "让主角的行为方式与周围人的认知落差成为持续笑点、爽点与人物记忆点。"
+            ),
+            "悬念伏笔长线": (
+                "【本轮融合侧重：偏悬念伏笔长线】优先吸收「扎实世界观体系 + 成长纵深 + 命运谜团/幕后黑手」基因，"
+                "开篇既要给即时爽点，更要在第1~3章埋下足以支撑 50 万字主线的强悬念钩子。"
+            ),
+        }
+        style_directive = ""
+        for _k, _v in _style_hints.items():
+            if f"【融合侧重：{_k}】" in const_text:
+                style_directive = _v + "\n"
+                break
+        if not style_directive and not independent_mode:
+            style_directive = (
+                "【本轮融合侧重：自动多配方混搭】每个选题主动采用截然不同的商业爽点路径"
+                "（例如：小人物绝境翻盘与当众打脸、截胡机缘与信息差收割、底层搞钱/抢资源一路横推、市井烟火气×隐藏底牌反杀、考场/宗门/擂台实战碾压等），"
+                "严禁所有选题扎堆写「规则/副本/系统代码/全球广播」等同类抽象概念。\n"
+            )
+
+        de_ai_rules = (
+            "【去 AI 味 · 十年真人老作者网文铁律（最高红线，违反即判废稿）】\n"
+            "1. **严禁悬空概念装逼**：除非用户明确要求规则怪谈，否则**严禁**把主角写成「规则本身 / 规则维护者 / 系统管理员 / 意识体 / 容器」等没有血肉的虚无概念；"
+            "**严禁**动不动弹「全球广播」「全球频道炸了」「规则重启」「权限面板」强行制造全员震惊或让配角莫名下跪喊大人。\n"
+            "2. **主角必须是有血有肉、有欲望的活人**：有具体到骨子里的现实处境与痛点（缺钱、被退婚、被抢名额、护家人、要活命、要报仇、要出人头地），"
+            "有脾气、会算计、懂人情世故；**严禁**「面无表情」「站在天台吹风」「打了个哈欠」「不知道为什么在哭」这类端着架子装深沉的 AI 矫情戏。\n"
+            "3. **冲突必须落到具体的人、具体的账、具体的场面**：写清楚是谁欺负/算计了主角、筹码是什么（多少钱、什么资源、谁的脸面）、"
+            "主角怎么靠金手指与脑子当场连本带利讨回来，让读者直接感受到情绪宣泄与代入感。\n"
+            "4. **严禁 AI 烂大街人名与翻译腔句式**：\n"
+            "   - **禁用姓名**：苏衍、沈既白、陆沉舟、姜眠、林夜、顾沉、顾渊、萧辰、叶凡、周鹤年（改用真实接地气、带题材质感的普通人名或狠人名）；\n"
+            "   - **禁用 AI 腔**：每份方案中「不是……而是……」句式最多出现 1 次；严禁「脚步顿了一下」「他没回头」「新规则，他写的」「像一把没有刻名的刀」这类文艺装腔短句；\n"
+            "   - 全文用**一线网文老作者给主编讲故事的大白话**来写——直白、狠辣、有画面感、有烟火气，读完让人立刻想点下一章。\n"
+        )
+
+        core_method_rule = (
+            "【核心方法：围绕用户输入方向独立原创发散】\n"
+            "1. 直接紧扣用户输入的方向/灵感/题材进行深度原创发散，构建具体可落地的核心金手指/能力（含边界或触发条件）、鲜活人设反差与强情绪开篇冲突，不强制跨书拼装；如有对标书目仅作市场口味参考。\n"
+            "2. 每个选题加入 1 处「熟悉框架 + 陌生惊喜」的实战型微创新，避开无脑神豪、纯堆数值、空洞概念流。\n"
+            if independent_mode
+            else (
+                "【核心方法：6维爆款基因拆解 × 跨题材转译 × 接地气商业熔炉】\n"
+                "1. **全榜通读与跨平台取材**：必须通读用户提供的**全部平台榜单、完整简介与免费正文**（严禁只盯着列表前 2~3 本书）。"
+                "主动利用跨平台基因互补（如：番茄的强开篇钩子与直给情绪爽感 + 起点的扎实成长体系与世界纵深 + 七猫/飞卢的强矛盾冲突与高密度打脸），"
+                "不同选题必须分散取材于不同平台与不同书目。\n"
+                "2. **6维底层基因拆解（拆情绪与爽点，不抄表层壳子）**：从对标书中拆解真正让读者上头的底层引擎：\n"
+                "   ① 核心金手指/发家机制（具体怎么用、怎么变现/变强、有什么条件）  ② 鲜活人设与身份反差  ③ 开篇300字实景钩子\n"
+                "   ④ 情绪爽点引擎（信息差打脸/借势反杀/截胡机缘/护短清算/绝境翻盘等）  ⑤ 舞台冲突与利益格局  ⑥ 长线升级目标与悬念\n"
+                "3. **母体锚定 + 跨题材本土化转译（杜绝缝合怪）**：强制以当前项目的「频道 + 分类 + 流派」作为唯一母体世界观；"
+                "把跨题材对标书的底层爽点转译成当前分类下**接地气、合逻辑、有人情味**的新故事，"
+                "让机制服务人物欲望、人物引爆具体冲突、冲突落地成真实爽点。\n"
+                "4. **实战型微创新（不做矫情概念）**：每个选题在熟悉商业框架上加入 1 处让读者眼前一亮的玩法或反差（落在具体情节和手段上，而不是玩哲学概念或抽象规则）。\n"
+                + style_directive
+            )
+        )
+        formula_spec = (
+            "**融合卖点公式**：\n"
+            "【核心卖点】... + ... + ...\n"
+            "【微创新亮点】（大白话说明打破套路的实战惊喜与爽点闭环，总计 80~120 字）\n\n"
+            if independent_mode
+            else (
+                "**融合卖点公式**：\n"
+                "【基因溯源】取《某对标书》的「底层爽点/机制」（本土化转译为……）+《另一对标书》的「人设/情绪反差」+《第三本书》的「开篇/打脸节奏」（必须点出真实参考书名与落地后的新写法）\n"
+                "【化学反应与微创新】（40~70 字大白话：说明故事为何接地气自洽，以及相比原对标书最抓读者的 1 处新意）\n\n"
+            )
+        )
+        from app.core.enhancement_prompts import DE_AI_WRITING_DISCIPLINE
+
+        # 多本对标书拆解融合 / 独立原创发散 · 完整爆款选题方案（书名 + 融合卖点公式 + 200字简介 + 黄金前三章节奏）
+        fusion_system = (
+            "你是带出过多本番茄/起点百万在读爆款的资深网文主编，最痛恨端着架子、玩虚空概念的 AI 味废稿。\n"
+            f"你的任务是严格按用户要求产出 **{want_n} 个** 接地气、强代入、高转化的全新原创爆款选题方案（数量必须严格等于 {want_n} 个，不得少出）。\n"
+            + de_ai_rules
+            + DE_AI_WRITING_DISCIPLINE + "\n"
+            + core_method_rule
+            + "【底线与差异化（严禁同批串台）】\n"
+            "- 严禁照抄任何对标书的原书名、原主角名或原具体桥段；必须贴合当前频道与分类定位，并严格尊重用户在输入框与额外要求里写的自定义规则。\n"
+            f"- 本次产出的 {want_n} 个选题必须**彻底独立、严禁同批串台**：不同选题之间绝不允许复用任何配角/反派姓名、前辈名号、招式/功法名、相同年限（如都写「十一年」）或相同冲突筹码（如都写「武考名额」）。\n"
+            f"- **主角路线必须错开**：当产出 ≥2 个选题时，至少包含 1 个「真刀真枪能打能升级的实战爽文主角」，禁止把所有选题都写成「没修为的底层手艺人/裁判/后勤」；"
+            "且多张卡的【化学反应与微创新】严禁共用「主角不是X，是Y」同一开头句式。\n"
+            "【书名硬性规范 —— 违反即不合格】\n"
+            + (
+                f"- 短篇爆款标题总字数必须 **严格 ≤ {title_limit} 字**（**标点符号也占 1 字**，即中文+数字+标点总长度 ≤ {title_limit}，不含书名号《》），**强烈推荐 16~{title_limit} 字**（知乎盐言/番茄短故事强情绪悬念句式，如「事件触发，反差动作，结果反转」），**必须保留自然逗号停顿、严禁无标点一长串连写**，严禁带《》或「选题1：」前缀。\n"
+                if is_short
+                else (
+                    f"- 书名总字数必须 **严格 ≤ {title_limit} 字**（**标点符号也占 1 字**，即中文+数字+标点总长度 ≤ {title_limit}，不含书名号《》），推荐 10~{title_limit} 字；\n"
+                    "- 必须符合网文爆款书名节奏：可用自然逗号停顿（如「开局反差，核心爽点」）或精炼短句，严禁无标点一长串堆砌，严禁带《》或「选题1：」前缀。\n"
+                )
+            )
+            + "【输出格式（纯文本分隔块，严禁输出 JSON，无需转义引号与换行）】\n"
+            "每个选题严格按以下模板输出（每个选题都必须以 ===PITCH_START=== 开头、以 ===PITCH_END=== 结尾）：\n"
+            "===PITCH_START===\n"
+            + (
+                f"书名：16~{title_limit} 字的短篇爆款标题（严格不超过 {title_limit} 字，不带书名号）\n"
+                + formula_spec
+                + "**开篇导语**：\n"
+                "知乎盐言/番茄短故事标准第一人称「我」强代入导语（约 180~260 字，前 3 句直接抛出背叛/错位/悬念与核心反差，结尾留强钩子）\n\n"
+                "**前三节节奏**（短篇按「节」推进，严禁出现「第X章」，每节写 70~100 字强冲突与反转梗概，严禁在正文中输出字数提示）：\n"
+                "- **第1节：小节标题**\n"
+                "开篇引爆核心矛盾 + 主角反常冷静或隐藏底牌露出端倪 + 第一重情绪钩子\n"
+                "- **第2节：小节标题**\n"
+                "对手步步紧逼/作死升级 + 关键证据或反转信息浮出水面 + 蓄力反杀\n"
+                "- **第3节：小节标题**\n"
+                "当众反转打脸/戳破真相 + 情绪高潮爽点引爆 + 抛出中后段更大反转悬念\n"
+                "===PITCH_END==="
+                if is_short
+                else (
+                    f"书名：不超过 {title_limit} 字的爆款书名（不带书名号）\n"
+                    + formula_spec
+                    + "**200字简介**：\n"
+                    "高转化商业简介（约 180~210 字，开局冲突抓人、金手指/反差清晰、结尾留强钩子）\n\n"
+                    "**黄金前三章节奏**（每章写 70~100 字剧情梗概，严禁在正文中输出「70~100字」等字数提示）：\n"
+                    "- **第1章：章节标题**\n"
+                    "开篇强冲突钩子 + 核心机制激活或反转 + 首个小爽点\n"
+                    "- **第2章：章节标题**\n"
+                    "冲突升级 + 核心人物/反派登场 + 铺垫蓄力\n"
+                    "- **第3章：章节标题**\n"
+                    "首个大高潮爽点引爆 + 彻底打脸/翻盘 + 留钩子引出后续主线\n"
+                    "===PITCH_END==="
+                )
+            )
+            + (ctx.get("strategy_text") or "")
+            + creativity_guard
+        )
+        return [
+            {"role": "system", "content": fusion_system},
+            {
+                "role": "user",
+                "content": (
+                    f"请严格产出 {want_n} 个差异化爆款选题方案（每个书名严格 ≤ {title_limit} 字）。\n"
+                    f"锚点：{ctx['anchor_text']}"
+                    f"{ctx['constraint_text']}"
+                    f"\n{ctx['market_text']}{ctx['materials_prompt']}"
+                ),
+            },
+        ]
     if half is None:
         want_n = want or 6
         # V26.5: 固定维度序列——每张卡一个维度 + 专属工艺钉子（治模板塌缩）
@@ -3958,6 +4201,7 @@ def _pool_source_messages(ctx: Dict[str, Any], half: Optional[Dict[str, Any]] = 
                     else ""
                 )
                 + assign
+                + creativity_guard
             ),
         },
         {
@@ -3978,6 +4222,16 @@ def _pool_source_messages(ctx: Dict[str, Any], half: Optional[Dict[str, Any]] = 
     ]
 
 
+def _trim_title_to_limit(raw_title: str, limit: int) -> str:
+    """按前端 countTitleChars 严格同口径（中文/英文/数字/标点均计 1 字，仅书名号《》不计）截断书名。"""
+    t = re.sub(r'^(?:选题\s*\d+\s*[：:]\s*|书名\s*[：:]\s*)', "", raw_title.strip())
+    t = re.sub(r'^[《「『"\'\s]+|[》」』"\'\s]+$', "", t).strip()
+    t = t.replace("《", "").replace("》", "")
+    if len(t) <= limit:
+        return t
+    return t[:limit].rstrip("，,、：:。！？!?. ")
+
+
 def _finalize_pool_cards(
     cards_raw: List[Any],
     *,
@@ -3986,23 +4240,31 @@ def _finalize_pool_cards(
     must_include: List[str],
     must_exclude: List[str],
     evidence: List[Any],
+    is_short: bool = False,
 ) -> Dict[str, Any]:
     """pool-source 共享后处理：标题清洗/查重/约束自检（同步与流式端点共用）。"""
+    title_limit = 25 if is_short else 15
     cards = []
     for c in cards_raw or []:
         if not isinstance(c, dict):
             continue
-        title = _clean_card_title(str(c.get("title", "")))
+        raw_title = str(c.get("title", "")).strip()
+        if source == "ai":
+            title = _trim_title_to_limit(raw_title, title_limit)
+        else:
+            title = _clean_card_title(raw_title)
         content = str(c.get("content", "")).strip()
         if not title or not content:
             continue
+        if source == "ai":
+            # 清理模型偶发回显的提示词字数标注，如「（70~100字）」「(180~210字)」
+            content = re.sub(r"[（(]\s*\d+\s*[~～\-—]\s*\d+\s*字\s*[）)]\s*", "", content)
         card = {
             "category": str(c.get("category", "plot")),
             "title": title,
-            "content": content[:400],
+            "content": content[:2600] if source == "ai" else content[:400],
         }
         if source == "ai":
-            # 灵感构思 v2 验证字段：一句话卖点 + 熟悉感/陌生感（模型漏发则为空串，前端不展示）
             card["pitch"] = str(c.get("pitch", "")).strip()[:60]
             card["familiar"] = str(c.get("familiar", "")).strip()[:24]
             card["novelty"] = str(c.get("novelty", "")).strip()[:40]
@@ -4025,18 +4287,173 @@ def _finalize_pool_cards(
         missing = [w for w in must_include if w not in allblob]
         if missing:
             violations.append(f"整组卡片未覆盖必含要素：{'、'.join(missing)}")
-    # 阶段越界自检：来源阶段只做脑洞发散，成书内容（书名/简介口吻）属于后续阶段
-    if source == "ai":
-        _pitch_markers = ("本书讲述", "本书讲述的是", "简介：", "简介:", "文案：", "文案:", "这是一个关于")
-        for c in cards:
-            content = c.get("content", "")
-            hit_marker = next((m for m in _pitch_markers if m in content), None)
-            if hit_marker:
-                violations.append(
-                    f"卡片「{c.get('title','')}」内容疑似作品简介口吻（含「{hit_marker}」）——"
-                    "本阶段应只做脑洞发散，书名/简介属于后续阶段"
-                )
     return {"cards": cards, "evidence": evidence, "deduped": deduped, "violations": violations}
+
+
+_BANNED_AI_NAMES_RE = re.compile(r"苏衍|沈既白|陆沉舟|姜眠|林夜|顾沉|顾渊|萧辰|叶凡|周鹤年")
+
+
+def _card_needs_de_ai_wash(content: str) -> Tuple[bool, List[str]]:
+    """复用编辑器 anti_ai_guard 对单张选题卡做 0 延迟 AI 味体检，仅超标时返回 True。"""
+    if not content or len(content) < 60:
+        return False, []
+    reasons: List[str] = []
+    try:
+        from app.services.proseforge.guards.anti_ai_guard import check_anti_ai
+        score, findings = check_anti_ai(content)
+        if score >= 30:
+            codes = sorted({str(f.get("code") or "") for f in findings[:6] if f.get("code")})
+            reasons.append(f"AI腔评分={score}({','.join(codes)})")
+    except Exception as _guard_err:
+        logger.debug("anti_ai_guard check skipped: %s", _guard_err)
+    dash_cnt = content.count("——")
+    if dash_cnt >= 5:
+        reasons.append(f"破折号过多({dash_cnt}处)")
+    hit_names = sorted(set(_BANNED_AI_NAMES_RE.findall(content)))
+    if hit_names:
+        reasons.append(f"命中AI高频人名({'/'.join(hit_names)})")
+    return bool(reasons), reasons
+
+
+async def _de_ai_wash_cards_if_needed(
+    cards: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], int]:
+    """对 AI 味超标的选题卡并发做一次轻量去 AI 味润色（保留全部设定与 3 大结构模块），正常卡 0 延迟放行。"""
+    from app.core.enhancement_prompts import DE_AI_WRITING_DISCIPLINE
+
+    flagged: List[Tuple[int, List[str]]] = []
+    for idx, c in enumerate(cards):
+        need, reasons = _card_needs_de_ai_wash(str(c.get("content") or ""))
+        if need:
+            flagged.append((idx, reasons))
+    if not flagged:
+        return cards, 0
+
+    async def _wash_one(idx: int, reasons: List[str]) -> Tuple[int, Optional[str]]:
+        orig = str(cards[idx].get("content") or "")
+        wash_msgs = [
+            {
+                "role": "system",
+                "content": (
+                    "你是十年一线网文老作者与主编，负责给选题方案做【轻量去 AI 味润色】。\n"
+                    "要求：\n"
+                    "1. 严格保留原有的书名核心创意、3 大结构标题（**融合卖点公式**、**200字简介**、**黄金前三章节奏**）与所有对标书溯源，不删减核心卖点；\n"
+                    "2. 重点清理以下 AI 味毛病：" + "；".join(reasons) + "；\n"
+                    "3. 彻底消除「不是…而是…」、多余破折号（——）、装深沉短句、俗套比喻与 AI 高频姓名（如苏衍/沈既白/陆沉舟/姜眠/林夜/顾沉等，直接替换为真实接地气的普通人名）；\n"
+                    "4. 用接地气、有烟火气和情绪张力的网文大白话重写，只输出润色后的完整方案正文，不要任何解释或前缀。\n"
+                    + DE_AI_WRITING_DISCIPLINE
+                ),
+            },
+            {"role": "user", "content": orig},
+        ]
+        try:
+            washed = await _call_llm_active(
+                wash_msgs,
+                temperature=0.55,
+                max_tokens=2400,
+                timeout_seconds=45,
+            )
+            cleaned = (washed or "").strip()
+            cleaned = re.sub(r"[（(]\s*\d+\s*[~～\-—]\s*\d+\s*字\s*[）)]\s*", "", cleaned)
+            if len(cleaned) >= max(120, int(len(orig) * 0.5)) and "**" in cleaned:
+                return idx, cleaned[:2600]
+        except Exception as exc:
+            logger.warning("[pool-source] 第 %d 张卡去 AI 味润色跳过: %s", idx + 1, exc)
+        return idx, None
+
+    results = await asyncio.gather(*[_wash_one(idx, reasons) for idx, reasons in flagged])
+    updated = [dict(c) for c in cards]
+    washed_count = 0
+    for idx, cleaned in results:
+        if cleaned:
+            updated[idx]["content"] = cleaned
+            washed_count += 1
+    return updated, washed_count
+
+
+def _parse_pitch_blocks(raw_text: str) -> List[Dict[str, str]]:
+    """零转义分隔块解析器：按 ===PITCH_START=== / ===PITCH_END=== 解析完整选题；
+    同时兼容 Markdown「### 选题 N」格式与传统 JSON 格式，彻底根治高温度对话引号/截断导致的 JSON 解析失败。
+    """
+    text = (raw_text or "").strip()
+    if not text:
+        return []
+
+    def _extract_title_and_body(block: str) -> Optional[Dict[str, str]]:
+        b = block.strip()
+        if len(b) < 60:
+            return None
+        lines = b.splitlines()
+        title = ""
+        body_lines: List[str] = []
+        title_found = False
+        for ln in lines:
+            s = ln.strip()
+            if not title_found:
+                m1 = re.match(r"^(?:\*{0,2})?书名(?:\*{0,2})?\s*[：:]\s*(.+)$", s)
+                if m1:
+                    title = m1.group(1).strip()
+                    title_found = True
+                    continue
+                m2 = re.match(r"^(?:#{1,4}\s*)?(?:选题\s*\d+\s*[：:.\-—]?\s*)?《([^》\n]{2,35})》\s*$", s)
+                if m2:
+                    title = m2.group(1).strip()
+                    title_found = True
+                    continue
+                if re.match(r"^#{1,4}\s*选题\s*\d+\s*$", s):
+                    continue
+            body_lines.append(ln)
+        if not title:
+            m_any = re.search(r"《([^》\n]{2,35})》", b[:200])
+            if m_any:
+                title = m_any.group(1).strip()
+        body = "\n".join(body_lines).strip()
+        title = re.sub(r"^[《「『\"'\*\s]+|[》」』\"'\*\s]+$", "", title).strip()
+        if not title or len(body) < 50:
+            return None
+        return {"category": "plot", "title": title, "content": body}
+
+    cards: List[Dict[str, str]] = []
+    # 1) 主协议：===PITCH_START=== ... ===PITCH_END===（允许末尾一个未闭合块在内容足够完整时保留）
+    if "===PITCH_START===" in text:
+        parts = text.split("===PITCH_START===")[1:]
+        for p in parts:
+            if "===PITCH_END===" in p:
+                blk = p.split("===PITCH_END===", 1)[0]
+                parsed = _extract_title_and_body(blk)
+                if parsed:
+                    cards.append(parsed)
+            else:
+                # 若末尾块虽被截断但已包含三模块中的至少两块且 ≥ 180 字，仍可无损抢救
+                blk = p.strip()
+                if len(blk) >= 180 and any(k in blk for k in ("200字简介", "黄金前三章", "开篇导语", "前三节节奏")):
+                    parsed = _extract_title_and_body(blk)
+                    if parsed:
+                        cards.append(parsed)
+        if cards:
+            return cards
+
+    # 2) Markdown 回退：### 选题 1 / 选题 1 块分割
+    md_parts = re.split(r"(?m)(?=^(?:#{1,4}\s*)?选题\s*\d+)", text)
+    if len(md_parts) > 1:
+        for p in md_parts:
+            parsed = _extract_title_and_body(p)
+            if parsed:
+                cards.append(parsed)
+        if cards:
+            return cards
+
+    # 3) 兼容旧 JSON 格式
+    obj = _json_from_llm(text)
+    if obj and isinstance(obj.get("cards"), list) and obj["cards"]:
+        return obj["cards"]
+    salvaged = _salvage_truncated_cards(text)
+    if salvaged:
+        return salvaged
+
+    # 4) 单篇无分隔符兜底
+    single = _extract_title_and_body(text)
+    return [single] if single else []
 
 
 @router.post("/pool-source")
@@ -4056,13 +4473,9 @@ async def pool_source(request: PoolSourceRequest):
     must_include = ctx["must_include"]
     must_exclude = ctx["must_exclude"]
     try:
-        messages = _pool_source_messages(ctx)
-        # 创造性：用户显式给温度时透传，否则用网关默认（动态解析活动模型，不再硬编码 deepseek）
-        llm_temp = (
-            max(0.0, min(1.0, float(request.temperature)))
-            if request.temperature is not None
-            else 0.7
-        )
+        # 创造性滑块自动联动采样参数与高创意稳态护栏
+        llm_temp, _top_p, _presence_pen, creativity_guard = _resolve_ideation_sampling(request.temperature)
+        messages = _pool_source_messages(ctx, creativity_guard=creativity_guard)
 
         # ===== 心跳上报：LLM 单次调用约 90 秒且无内部进度，靠后台任务每 3 秒
         # 把「已生成 X 秒」写进进度存储，前端轮询展示——证明后端活着，不是页面卡死 =====
@@ -4116,6 +4529,10 @@ async def pool_source(request: PoolSourceRequest):
                     "pool-source JSON 截断，抢救出 %d 张卡片（source=%s）", len(cards_raw), source
                 )
         if not cards_raw:
+            cards_raw = await _repair_pool_cards_json(raw, want=want, is_ai_source=(source == "ai"))
+            if cards_raw:
+                logger.info("pool-source 低温 JSON 整理兜底成功，恢复 %d 张卡片（source=%s）", len(cards_raw), source)
+        if not cards_raw:
             raise ValueError("AI 未返回卡片")
         # 规范化标题（剥前缀/去括号/限字数）+ 查重 + 约束自检（与流式端点共享同一后处理）
         data = _finalize_pool_cards(
@@ -4153,6 +4570,103 @@ async def pool_source(request: PoolSourceRequest):
                 },
             },
         }
+
+
+class BenchmarkChapterBook(BaseModel):
+    id: str
+    name: str = ""
+    platform: str = "fanqie"
+
+
+class BenchmarkChaptersRequest(BaseModel):
+    books: List[BenchmarkChapterBook] = []
+    chapters: int = 3
+
+
+def _normalize_benchmark_novel_id(book_id: str, platform: str) -> Tuple[str, str]:
+    """将榜单书 ID + 平台名规范化为 get_chapter_content 识别的 novel_id（支持番茄/起点/飞卢/晋江/七猫/盐言）。"""
+    raw_id = str(book_id or "").strip()
+    p = str(platform or "").strip().lower()
+    alias = {
+        "feilu": "faloo",
+        "jinjiang": "jjwxc",
+        "zhihu_yanyan": "yanyan",
+        "zhihu": "yanyan",
+    }
+    p = alias.get(p, p)
+    known_prefixes = ("fanqie_", "qidian_", "faloo_", "jjwxc_", "qimao_", "yanyan_")
+    if any(raw_id.startswith(pref) for pref in known_prefixes):
+        prefix = raw_id.split("_", 1)[0]
+        return raw_id, prefix
+    if p in ("qidian", "faloo", "jjwxc", "qimao", "yanyan"):
+        return f"{p}_{raw_id}", p
+    return raw_id, (p or "fanqie")
+
+
+@router.post("/benchmark-chapters")
+async def fetch_benchmark_opening_chapters(request: BenchmarkChaptersRequest):
+    """按需并发抓取所选对标书的免费前 N 章正文（支持番茄/起点/晋江/飞卢/七猫/盐言），供熔炉融合拆解真实黄金三章。"""
+    from app.api.v1.downloader import get_chapter_content
+
+    max_books = 5
+    max_chapters = max(1, min(3, int(request.chapters or 3)))
+    target_books = [b for b in (request.books or []) if (b.id or "").strip()][:max_books]
+    if not target_books:
+        return {"code": 0, "data": {"books": [], "total_books_fetched": 0, "total_chapters_fetched": 0}}
+
+    sem = asyncio.Semaphore(4)
+
+    async def _fetch_one_chapter(novel_id: str, ch_no: int) -> Optional[Dict[str, Any]]:
+        async with sem:
+            try:
+                res = await asyncio.wait_for(get_chapter_content(novel_id, ch_no), timeout=14.0)
+            except Exception as exc:
+                logger.warning("[benchmark-chapters] 拉取失败 (%s#%d): %s", novel_id, ch_no, exc)
+                return None
+            if not isinstance(res, dict):
+                return None
+            src = str(res.get("source") or "")
+            if src.endswith("_vip_locked"):
+                return None
+            if src == "yanyan_protected" and not res.get("is_full_content"):
+                return None
+            raw_content = str(res.get("content") or "").strip()
+            if len(raw_content) < 80:
+                return None
+            excerpt = re.sub(r"\n{3,}", "\n\n", raw_content)[:1400].strip()
+            return {
+                "chapter_number": ch_no,
+                "title": str(res.get("title") or f"第{ch_no}章").strip(),
+                "excerpt": excerpt,
+                "word_count": len(raw_content),
+            }
+
+    async def _fetch_book(b: BenchmarkChapterBook) -> Dict[str, Any]:
+        novel_id, norm_platform = _normalize_benchmark_novel_id(b.id, b.platform)
+        ch_results = await asyncio.gather(
+            *[_fetch_one_chapter(novel_id, ch_no) for ch_no in range(1, max_chapters + 1)]
+        )
+        valid = [c for c in ch_results if c is not None]
+        return {
+            "id": b.id,
+            "novel_id": novel_id,
+            "name": b.name or b.id,
+            "platform": norm_platform,
+            "fetched_count": len(valid),
+            "chapters": valid,
+        }
+
+    books_out = await asyncio.gather(*[_fetch_book(b) for b in target_books])
+    total_books_fetched = sum(1 for item in books_out if item["fetched_count"] > 0)
+    total_chapters_fetched = sum(item["fetched_count"] for item in books_out)
+    return {
+        "code": 0,
+        "data": {
+            "books": books_out,
+            "total_books_fetched": total_books_fetched,
+            "total_chapters_fetched": total_chapters_fetched,
+        },
+    }
 
 
 @router.post("/pool-source/stream")
@@ -4200,88 +4714,235 @@ async def pool_source_stream(request: PoolSourceRequest):
 
         return StreamingResponse(_key_err_gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
-    llm_temperature = (
-        max(0.0, min(1.0, float(request.temperature))) if request.temperature is not None else None
+    llm_temperature, llm_top_p, llm_presence_penalty, creativity_guard = _resolve_ideation_sampling(
+        request.temperature
     )
-
     label = "AI 构思"
-    buffer: List[str] = []
-    # V26.5: 流式路径必须显式给 max_tokens（默认 2000 会截断 6 卡 JSON →「AI 未返回卡片」）
+    # V26.5: 流式路径必须显式给 max_tokens（默认 2000 会截断长方案）
     STREAM_MAX_TOKENS = 16000
 
     async def event_gen():
         try:
-            gen = (
-                _stream_with_key_rotation(api_key, base_url, model_id, _pool_source_messages(ctx), llm_temperature, 0.9, 0.0, 0.0, False, STREAM_MAX_TOKENS, provider=_prov)
-                if llm_temperature is not None
-                else _stream_with_key_rotation(api_key, base_url, model_id, _pool_source_messages(ctx), 0.7, 0.9, 0.0, 0.0, False, STREAM_MAX_TOKENS, provider=_prov)
-            )
-            try:
-                async for chunk in gen:
-                    if not chunk.startswith("data: "):
-                        continue
-                    try:
-                        evt = json.loads(chunk[6:])
-                    except Exception:
-                        continue
-                    etype = evt.get("type")
-                    if etype == "error":
-                        raise RuntimeError(str(evt.get("content", "流式调用失败")))
-                    if etype == "reasoning":
-                        yield "data: " + json.dumps({
-                            "type": "delta", "part": 0, "label": label,
-                            "kind": "reasoning", "content": evt.get("content", ""),
-                        }, ensure_ascii=False) + "\n\n"
-                    elif etype == "content":
-                        piece = evt.get("content", "")
-                        buffer.append(piece)
-                        yield "data: " + json.dumps({
-                            "type": "delta", "part": 0, "label": label,
-                            "kind": "content", "content": piece,
-                        }, ensure_ascii=False) + "\n\n"
-                    elif etype == "done":
-                        break
-            except Exception as stream_err:
-                if buffer:
-                    raise
-                logger.warning("pool-source/stream 主模型流式失败，按 fallbackChain 切至统一网关重试: %s", stream_err)
-                fallback_raw = await _call_llm_active(
-                    _pool_source_messages(ctx),
-                    max_tokens=STREAM_MAX_TOKENS,
-                    temperature=llm_temperature if llm_temperature is not None else 0.7,
-                )
-                if not fallback_raw:
-                    raise stream_err
-                buffer.append(fallback_raw)
-                yield "data: " + json.dumps({
-                    "type": "delta", "part": 0, "label": label,
-                    "kind": "content", "content": fallback_raw,
-                }, ensure_ascii=False) + "\n\n"
+            is_short_proj = (ctx.get("anchors") or {}).get("story_length") == "short"
+            if ctx["source"] == "ai":
+                # 通用自适应计数调度器：支持任意 1~30 个方案，按模型实际产出自动缩放单批上限，
+                # 使用零转义 ===PITCH_START=== 分隔块协议 + 逐批实时推卡（partial_cards），一劳永逸杜绝截断丢卡。
+                want_n = int(ctx.get("want") or 3)
+                batch_cap = min(3, want_n)
+                max_rounds = want_n + 6
+                round_idx = 0
+                consecutive_empty = 0
+                round_temp = llm_temperature
+                all_raw_cards: List[Dict[str, Any]] = []
+                data: Dict[str, Any] = {
+                    "cards": [], "evidence": ctx["evidence"], "deduped": 0, "violations": [],
+                }
 
-            # 结束后解析：与 /pool-source 共享同一套清洗/查重/约束自检
-            full_text = "".join(buffer)
-            obj = _json_from_llm(full_text)
-            cards_raw = (obj or {}).get("cards") if obj else None
-            if not cards_raw:
-                # V26.5: 流式输出被 token 截断时抢救已完成的卡片
-                cards_raw = _salvage_truncated_cards(full_text)
-                if cards_raw:
-                    logger.warning(
-                        "pool-source/stream JSON 截断，抢救出 %d 张卡片（source=%s）",
-                        len(cards_raw), ctx["source"],
+                while len(data["cards"]) < want_n and round_idx < max_rounds and consecutive_empty < 3:
+                    round_idx += 1
+                    remaining = want_n - len(data["cards"])
+                    batch_n = min(batch_cap, remaining)
+                    round_ctx = {**ctx, "want": batch_n}
+                    round_msgs = _pool_source_messages(round_ctx, creativity_guard=creativity_guard)
+                    if data["cards"]:
+                        existing_titles = [c["title"] for c in data["cards"]]
+                        round_msgs[-1]["content"] += (
+                            f"\n【已生成书名（严禁重复或相似套路，必须写出全新视角）】：{'、'.join(existing_titles)}"
+                        )
+                        yield "data: " + json.dumps({
+                            "type": "delta", "part": 0, "label": label,
+                            "kind": "reasoning",
+                            "content": f"\n已完成 {len(data['cards'])}/{want_n} 个方案，正在生成下一批（本批 {batch_n} 个，自动避重）…\n",
+                        }, ensure_ascii=False) + "\n\n"
+
+                    round_buf: List[str] = []
+                    try:
+                        gen = _stream_with_key_rotation(
+                            api_key,
+                            base_url,
+                            model_id,
+                            round_msgs,
+                            round_temp,
+                            llm_top_p,
+                            0.0,
+                            llm_presence_penalty,
+                            False,
+                            STREAM_MAX_TOKENS,
+                            provider=_prov,
+                        )
+                        async for chunk in gen:
+                            if not chunk.startswith("data: "):
+                                continue
+                            try:
+                                evt = json.loads(chunk[6:])
+                            except Exception:
+                                continue
+                            etype = evt.get("type")
+                            if etype == "error":
+                                raise RuntimeError(str(evt.get("content", "流式调用失败")))
+                            if etype in ("reasoning", "thinking"):
+                                yield "data: " + json.dumps({
+                                    "type": "delta", "part": 0, "label": label,
+                                    "kind": "reasoning", "content": evt.get("content", ""),
+                                }, ensure_ascii=False) + "\n\n"
+                            elif etype == "content":
+                                piece = evt.get("content", "")
+                                round_buf.append(piece)
+                                yield "data: " + json.dumps({
+                                    "type": "delta", "part": 0, "label": label,
+                                    "kind": "content", "content": piece,
+                                }, ensure_ascii=False) + "\n\n"
+                            elif etype == "done":
+                                break
+                        round_raw = "".join(round_buf)
+                    except Exception as stream_err:
+                        if round_buf:
+                            round_raw = "".join(round_buf)
+                        else:
+                            logger.warning("pool-source/stream 第 %d 批流式失败，切统一网关重试: %s", round_idx, stream_err)
+                            yield "data: " + json.dumps({
+                                "type": "delta", "part": 0, "label": label,
+                                "kind": "reasoning", "content": "模型响应较慢，已自动切换稳定通道重试，请稍候…\n",
+                            }, ensure_ascii=False) + "\n\n"
+                            round_raw = await _call_llm_active(
+                                round_msgs,
+                                max_tokens=STREAM_MAX_TOKENS,
+                                temperature=round_temp,
+                                timeout_seconds=120,
+                            ) or ""
+
+                    parsed_cards = _parse_pitch_blocks(round_raw)
+                    if not parsed_cards and round_raw.strip():
+                        yield "data: " + json.dumps({
+                            "type": "delta", "part": 0, "label": label,
+                            "kind": "reasoning", "content": "\n草稿已输出完毕，正在整理方案格式，请稍候…\n",
+                        }, ensure_ascii=False) + "\n\n"
+                        parsed_cards = await _repair_pool_cards_json(round_raw, want=batch_n, is_ai_source=True) or []
+
+                    prev_count = len(data["cards"])
+                    if parsed_cards:
+                        all_raw_cards.extend(list(parsed_cards))
+                        merged = _finalize_pool_cards(
+                            all_raw_cards,
+                            source=ctx["source"], want=want_n,
+                            must_include=ctx["must_include"], must_exclude=ctx["must_exclude"],
+                            evidence=ctx["evidence"], is_short=is_short_proj,
+                        )
+                        new_added = len(merged["cards"]) - prev_count
+                        if new_added > 0:
+                            data = merged
+                            consecutive_empty = 0
+                            # 逐批实时推给前端展示，选 10/20 个时不用干等全部完成
+                            yield "data: " + json.dumps({
+                                "type": "partial_cards",
+                                "data": {"cards": data["cards"], "want": want_n},
+                            }, ensure_ascii=False) + "\n\n"
+                            # 自适应单批上限：若本批实际有效产出少于请求数（说明模型触及输出上限），后续自动缩容
+                            if new_added < batch_n:
+                                batch_cap = max(1, new_added)
+                        else:
+                            consecutive_empty += 1
+                            round_temp = min(round_temp, 0.72)
+                    else:
+                        consecutive_empty += 1
+                        round_temp = min(round_temp, 0.72)
+                        batch_cap = max(1, batch_cap - 1)
+
+                if not data["cards"]:
+                    raise ValueError("AI 未返回有效创意方案")
+            else:
+                stream_messages = _pool_source_messages(ctx, creativity_guard=creativity_guard)
+                buffer: List[str] = []
+                gen = _stream_with_key_rotation(
+                    api_key,
+                    base_url,
+                    model_id,
+                    stream_messages,
+                    llm_temperature,
+                    llm_top_p,
+                    0.0,
+                    llm_presence_penalty,
+                    False,
+                    STREAM_MAX_TOKENS,
+                    provider=_prov,
+                )
+                try:
+                    async for chunk in gen:
+                        if not chunk.startswith("data: "):
+                            continue
+                        try:
+                            evt = json.loads(chunk[6:])
+                        except Exception:
+                            continue
+                        etype = evt.get("type")
+                        if etype == "error":
+                            raise RuntimeError(str(evt.get("content", "流式调用失败")))
+                        if etype in ("reasoning", "thinking"):
+                            yield "data: " + json.dumps({
+                                "type": "delta", "part": 0, "label": label,
+                                "kind": "reasoning", "content": evt.get("content", ""),
+                            }, ensure_ascii=False) + "\n\n"
+                        elif etype == "content":
+                            piece = evt.get("content", "")
+                            buffer.append(piece)
+                            yield "data: " + json.dumps({
+                                "type": "delta", "part": 0, "label": label,
+                                "kind": "content", "content": piece,
+                            }, ensure_ascii=False) + "\n\n"
+                        elif etype == "done":
+                            break
+                except Exception as stream_err:
+                    if buffer:
+                        raise
+                    logger.warning("pool-source/stream 主模型流式失败，按 fallbackChain 切至统一网关重试: %s", stream_err)
+                    yield "data: " + json.dumps({
+                        "type": "delta", "part": 0, "label": label,
+                        "kind": "reasoning", "content": "模型响应较慢，已自动切换稳定通道重试，请稍候…\n",
+                    }, ensure_ascii=False) + "\n\n"
+                    fallback_raw = await _call_llm_active(
+                        stream_messages,
+                        max_tokens=STREAM_MAX_TOKENS,
+                        temperature=llm_temperature,
                     )
-            if not cards_raw:
-                raise ValueError("AI 未返回卡片")
-            data = _finalize_pool_cards(
-                cards_raw, source=ctx["source"], want=ctx["want"],
-                must_include=ctx["must_include"], must_exclude=ctx["must_exclude"],
-                evidence=ctx["evidence"],
-            )
+                    if not fallback_raw:
+                        raise stream_err
+                    buffer.append(fallback_raw)
+                    yield "data: " + json.dumps({
+                        "type": "delta", "part": 0, "label": label,
+                        "kind": "content", "content": fallback_raw,
+                    }, ensure_ascii=False) + "\n\n"
+
+                full_text = "".join(buffer)
+                obj = _json_from_llm(full_text)
+                cards_raw = (obj or {}).get("cards") if obj else None
+                if not cards_raw:
+                    cards_raw = _salvage_truncated_cards(full_text)
+                if not cards_raw:
+                    cards_raw = await _repair_pool_cards_json(full_text, want=ctx["want"], is_ai_source=False)
+                if not cards_raw:
+                    raise ValueError("AI 未返回卡片")
+                data = _finalize_pool_cards(
+                    cards_raw, source=ctx["source"], want=ctx["want"],
+                    must_include=ctx["must_include"], must_exclude=ctx["must_exclude"],
+                    evidence=ctx["evidence"], is_short=is_short_proj,
+                )
             if not data["cards"]:
                 raise ValueError("AI 返回卡片为空")
             if ctx.get("strategy"):
                 data["strategy"] = ctx["strategy"]
                 data["strategy_label"] = ctx["strategy_label"]
+            if ctx["source"] == "ai" and data.get("cards"):
+                flagged_cnt = sum(1 for c in data["cards"] if _card_needs_de_ai_wash(str(c.get("content") or ""))[0])
+                if flagged_cnt > 0:
+                    yield "data: " + json.dumps({
+                        "type": "delta", "part": 0, "label": label,
+                        "kind": "reasoning",
+                        "content": f"\n检测到 {flagged_cnt} 个方案存在轻微 AI 味，正在自动做轻量去 AI 味润色…\n",
+                    }, ensure_ascii=False) + "\n\n"
+                    washed_cards, washed_n = await _de_ai_wash_cards_if_needed(data["cards"])
+                    data["cards"] = washed_cards
+                    if washed_n > 0:
+                        logger.info("pool-source/stream 自动去 AI 味润色完成 %d/%d 张卡片", washed_n, len(washed_cards))
             if data["deduped"] > 0:
                 logger.info("pool-source/stream 查重过滤 %d 张重复卡片（source=%s）", data["deduped"], ctx["source"])
             yield "data: " + json.dumps({"type": "done", "data": data}, ensure_ascii=False) + "\n\n"
@@ -4867,19 +5528,34 @@ async def generate_short_draft(body: GenerateShortDraftRequest):
                 f"请直接撰写短篇小说《{body.title or '未命名短篇'}》的【{sec_title}】正文（共 {total_sections} 节中的第 {sec_idx} 节）。\n"
                 f"- 题材定位：{body.genre or '短篇小说'}\n"
                 f"- 本节目标字数：约 {words_per_sec} 字（直接输出纯小说正文，不要写标题、不要写章节号、不要写任何解释或总结）\n"
-                f"- 导语/简介：{body.intro[:800] or '无'}\n"
-                f"- 核心人设：{body.characters[:1500] or '无'}\n"
+                f"- 开篇导语：{body.intro[:800] or '无'}\n"
+                f"- 核心人设与伏笔：{body.characters[:1500] or '无'}\n"
                 f"- 节拍与反转大纲：{body.outline[:2200] or '无'}\n"
-                + (f"- 上一节结尾衔接（必须自然承接，严禁重复描写）：\n{prev_tail}\n" if prev_tail else "- 这是开篇第一节：前 300 字必须直接抛出强冲突或悬念钩子。\n")
-                + ("- 这是大结局一节：必须完成核心反转回收与情绪闭环，干净利落收尾。\n" if sec_idx == total_sections else "- 节尾必须留一个强悬念或情绪卡点，吸引读者继续往下看。\n")
+                + (
+                    f"- 上一节结尾衔接（必须自然承接，严禁重复描写）：\n{prev_tail}\n"
+                    if prev_tail
+                    else "- 这是开篇第 1 节：前 100 字必须直入异常事件或冲突现场，严禁用天气、梦境、长段身世说明书开场；本节内必须亮出主角反击态度或底牌端倪，拒绝干憋屈。\n"
+                )
+                + (
+                    "- 这是大结局一节：必须完成核心反转回收与干脆清算，最后用一个具体短场景收束余味，严禁讲大道理或哲理升华。\n"
+                    if sec_idx == total_sections
+                    else "- 本节每 600~800 字至少推进一次场景动作、对话施压或信息反转，严禁连续三段纯心理独白；节尾必须留强悬念或情绪钩子。\n"
+                )
+                + "- 竖屏排版硬规：优先第一人称「我」与中文引号“”，单段不超过 3 行（约 60 字），两行一行交替换行，强情绪单句可独立成行，拒绝砖块大段。\n"
             )
 
             try:
+                from app.core.enhancement_prompts import DE_AI_WRITING_DISCIPLINE
                 reply = await call_llm(
                     messages=[
                         {
                             "role": "system",
-                            "content": "你是擅长知乎盐言与番茄爆款短篇的一线网文作家。文风紧凑克制、强画面感、强情绪拉扯与高反转密度，杜绝注水与说教，只输出纯小说正文。",
+                            "content": (
+                                "你是擅长知乎盐言与番茄爆款短篇的一线网文作家。"
+                                "擅长第一人称强代入叙事、高密度动作与对话交锋、有物证铺垫的硬核反转，反派有真实利益算计而非纸片人咆哮；"
+                                "只输出纯小说正文，严禁任何解释、标题或章节号。\n"
+                                + DE_AI_WRITING_DISCIPLINE
+                            ),
                         },
                         {"role": "user", "content": user_prompt},
                     ],
@@ -5092,18 +5768,24 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
             if body.instruction and body.instruction.strip():
                 prompt_parts.append(f"【作者本节修改要求】\n{body.instruction.strip()}")
             prompt_parts.append(
-                "【严格排版与文风要求】\n"
-                "1. 知乎盐选 / 番茄爆款短篇标准：第一人称强代入、短句高频换行（每 1~2 句单独成段）、高密度对话、具体动作与细节。\n"
-                "2. 严禁输出「第X章」「第X节」「标题：」等任何章节头或元解释，只输出本节纯小说正文。\n"
-                "3. 杜绝注水说教与圣母原谅；每节结尾留一个情绪钩子或小反转悬念（末节除外，末节必须干脆清算并给出余韵闭环）。"
+                "【严格排版与2026爆款短篇文风铁律】\n"
+                "1. 竖屏呼吸排版：第一人称「我」强代入 + 中文引号“”，单段不超过 3 行（约 60 字），两行一行交替换行，强情绪单句独立成行，拒绝砖块大段。\n"
+                "2. 高密度节拍：开篇前 100 字直入冲突/异常（严禁用天气、梦境、身世背景开场）；每 600~800 字至少换一个场景动作、对话施压或信息反转，严禁连续三段纯心理独白；反派要有真实利益算计与恐惧软肋，不写成只会吼叫的纸片人。\n"
+                "3. 纯净输出：严禁输出「第X章」「第X节」「标题：」等任何章节头或元解释，只输出本节纯小说正文。\n"
+                "4. 爽点与收尾：杜绝注水说教与圣母原谅，每次大反转均须依托具体物证/言行伏笔；每节结尾留强悬念或情绪钩子（末节除外，末节干脆清算后用具体短场景收束余味，严禁章末讲大道理）。"
             )
 
             try:
+                from app.core.enhancement_prompts import DE_AI_WRITING_DISCIPLINE
                 reply = await call_llm(
                     messages=[
                         {
                             "role": "system",
-                            "content": "你是知乎盐选与番茄短篇一线爆款作者。擅长第一人称强冲突叙事、竖屏短句高频换行排版、高密度对话与多反转节奏，只输出纯小说正文。",
+                            "content": (
+                                "你是知乎盐选与番茄短篇一线爆款作者。"
+                                "擅长第一人称强冲突叙事、竖屏两行一行交替排版、高密度对话交锋与物证级反转节奏，只输出纯小说正文。\n"
+                                + DE_AI_WRITING_DISCIPLINE
+                            ),
                         },
                         {"role": "user", "content": "\n\n".join(prompt_parts)},
                     ],

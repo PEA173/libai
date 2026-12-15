@@ -1,0 +1,29 @@
+{
+  "timestamp": "2026-12-14T07:38:13.436Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "checks": {
+    "p4_3_bookshelfParallelBtn": {
+      "visible": false,
+      "text": "多书并行"
+    },
+    "p4_1_4_3_multiBookAndPause": {
+      "startStatus": 200,
+      "startedCount": 2,
+      "pause1Status": "pausing",
+      "pause2Status": "pausing",
+      "over4RejectedStatus": 422
+    },
+    "p4_2_guardCrossReviewPanel": {
+      "visible": true,
+      "text": "双模型交叉终审（初审 + 复核驳回误报）"
+    }
+  },
+  "cleanup": {
+    "deletedIds": [
+      "1797233897991",
+      "1797233898487"
+    ],
+    "allVerifiedGone": true
+  }
+}

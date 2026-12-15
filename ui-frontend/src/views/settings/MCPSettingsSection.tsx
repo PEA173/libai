@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Card, Button, Tag, Modal, Form, Input, Select, Switch,
-  Space, Typography, Popconfirm, Tooltip, App, Drawer,
+  Space, Typography, Popconfirm, Tooltip, App,
   Row, Col, Empty, Spin, Tabs, Alert
 } from 'antd';
 import {
@@ -845,11 +845,13 @@ export const MCPSettingsSection: React.FC = () => {
       </Modal>
 
       {/* 浏览服务器内容：工具 / 资源 / 资源模板 */}
-      <Drawer
+      <Modal
         title={`服务内容 [${selectedServerName}]`}
         open={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
-        size={580}
+        onCancel={() => setIsDrawerOpen(false)}
+        footer={null}
+        centered
+        width={620}
       >
         <Tabs
           activeKey={drawerTab}
@@ -1019,7 +1021,7 @@ export const MCPSettingsSection: React.FC = () => {
             },
           ]}
         />
-      </Drawer>
+      </Modal>
     </div>
   );
 };

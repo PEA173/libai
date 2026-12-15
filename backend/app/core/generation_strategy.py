@@ -53,11 +53,20 @@ def normalize_generation_strategy(raw: Any) -> Dict[str, Any]:
     ]
     goals = [str(g) for g in (raw.get("goals") or []) if isinstance(g, str) and g.strip()]
     custom = str(raw.get("custom_prompt") or raw.get("customPrompt") or "").strip()
+    gf_raw = str(raw.get("goldfinger_secrecy") or raw.get("goldfingerSecrecy") or "").strip().lower()
+    goldfinger_secrecy = gf_raw if gf_raw in ("strict", "confidant", "gradual") else ""
+    only_scene_characters = bool(
+        raw.get("only_scene_characters")
+        if "only_scene_characters" in raw
+        else raw.get("onlySceneCharacters", False)
+    )
     return {
         "locked_spans": locked,
         "boundaries": boundaries,
         "goals": goals,
         "custom_prompt": custom[:STRATEGY_MAX_CUSTOM_CHARS],
+        "goldfinger_secrecy": goldfinger_secrecy,
+        "only_scene_characters": only_scene_characters,
     }
 
 
@@ -82,6 +91,28 @@ def strategy_prompt_blocks(strategy: Dict[str, Any]) -> List[str]:
             "- 严禁滥用破折号（——）\n"
             "- 消除「不是…而是…」转折变体\n"
             "- 剔除无意义感官堆砌与虚浮内心戏"
+        )
+    gf_secrecy = str(strategy.get("goldfinger_secrecy") or "").strip().lower()
+    if gf_secrecy == "strict":
+        blocks.append(
+            "# 【金手指保密纪律（严格保密 · 防开天眼）】\n"
+            "- 主角金手指/系统/底牌对所有旁人绝对保密\n"
+            "- 严禁任何配角、反派或路人无依据猜中、看穿或「开天眼」洞悉主角秘密"
+        )
+    elif gf_secrecy == "confidant":
+        blocks.append(
+            "# 【金手指保密纪律（仅亲信可知）】\n"
+            "- 仅允许已建立核心信任的极少数亲信知晓部分底牌，其余外人严禁察觉"
+        )
+    elif gf_secrecy == "gradual":
+        blocks.append(
+            "# 【金手指保密纪律（逐步曝光）】\n"
+            "- 允许按剧情推进通过可信线索逐步显露部分能力，严禁无铺垫全盘托出"
+        )
+    if strategy.get("only_scene_characters"):
+        blocks.append(
+            "# 【出场角色聚焦约束】\n"
+            "- 本章仅围绕当前场景实际出场人物展开，严禁强行塞入未出场角色或无故切走视角"
         )
     custom = str(strategy.get("custom_prompt") or "").strip()
     if custom:

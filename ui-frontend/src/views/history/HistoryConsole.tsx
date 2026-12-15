@@ -6,11 +6,11 @@
  * 没有数据就说没有：空态只显示一句「还没有对话」，不渲染任何假行。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { InlineSplitPanel } from '@/components/layout/InlineSplitPanel';
 import {
   Alert,
   App as AntApp,
   Button,
-  Drawer,
   Empty,
   Input,
   List,
@@ -315,7 +315,7 @@ export default function HistoryConsole() {
   const messages = active?.messages ?? [];
 
   return (
-    <div style={{ maxWidth: 980, margin: '0 auto', padding: '20px 24px 40px' }}>
+    <div style={{ maxWidth: drawerOpen ? 1280 : 980, margin: '0 auto', padding: '20px 24px 40px' }}>
       <div style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Title level={4} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>历史对话</Title>
@@ -357,6 +357,59 @@ export default function HistoryConsole() {
         </Text>
       </Space>
 
+      <InlineSplitPanel
+        testId="history-console-split"
+        detailOpen={drawerOpen}
+        detailTitle={active?.title || '对话'}
+        onCloseDetail={() => { setDrawerOpen(false); setActive(null); setDraft(''); }}
+        detailWidth="min(560px, 48%)"
+        detailContent={
+          loadingSession ? (
+            <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
+          ) : (
+            <>
+              <div data-testid="history-messages" style={{ maxHeight: 420, overflowY: 'auto', marginBottom: 16 }}>
+                {messages.length === 0 ? (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这条对话还没有内容" />
+                ) : (
+                  messages.map((m) => (
+                    <div key={m.seq} data-testid="history-msg" style={{ marginBottom: 12 }}>
+                      <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
+                        {ROLE_LABELS[m.role] || '我'} · {formatTime(m.createdAt)}
+                      </Text>
+                      <Paragraph style={{ margin: '4px 0 0', color: 'var(--ds-text-primary)', whiteSpace: 'pre-wrap' }}>
+                        {m.content}
+                      </Paragraph>
+                    </div>
+                  ))
+                )}
+              </div>
+              {active?.readOnly ? (
+                <Alert type="info" showIcon description="这条记录只能看，不能接着写" />
+              ) : (
+                <Space.Compact style={{ width: '100%' }}>
+                  <Input.TextArea
+                    data-testid="history-draft"
+                    value={draft}
+                    autoSize={{ minRows: 2, maxRows: 5 }}
+                    placeholder="接着说……新内容会记在一条新对话里，原来的记录不动"
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                  <Button
+                    type="primary"
+                    data-testid="history-send"
+                    loading={sending}
+                    disabled={!draft.trim()}
+                    onClick={() => void sendMessage()}
+                  >
+                    发送
+                  </Button>
+                </Space.Compact>
+              )}
+            </>
+          )
+        }
+      >
       {loading ? (
         <div style={{ padding: '48px 0', textAlign: 'center' }} data-testid="history-loading">
           <Spin />
@@ -428,6 +481,7 @@ export default function HistoryConsole() {
           )}
         />
       )}
+      </InlineSplitPanel>
 
       <Modal
         open={Boolean(renaming)}
@@ -445,58 +499,6 @@ export default function HistoryConsole() {
           aria-label="对话标题"
         />
       </Modal>
-
-      <Drawer
-        open={drawerOpen}
-        size={580}
-        title={active?.title || '对话'}
-        onClose={() => { setDrawerOpen(false); setActive(null); setDraft(''); }}
-      >
-        {loadingSession ? (
-          <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
-        ) : (
-          <>
-            <div data-testid="history-messages" style={{ maxHeight: 420, overflowY: 'auto', marginBottom: 16 }}>
-              {messages.length === 0 ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这条对话还没有内容" />
-              ) : (
-                messages.map((m) => (
-                  <div key={m.seq} data-testid="history-msg" style={{ marginBottom: 12 }}>
-                    <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
-                      {ROLE_LABELS[m.role] || '我'} · {formatTime(m.createdAt)}
-                    </Text>
-                    <Paragraph style={{ margin: '4px 0 0', color: 'var(--ds-text-primary)', whiteSpace: 'pre-wrap' }}>
-                      {m.content}
-                    </Paragraph>
-                  </div>
-                ))
-              )}
-            </div>
-            {active?.readOnly ? (
-              <Alert type="info" showIcon description="这条记录只能看，不能接着写" />
-            ) : (
-              <Space.Compact style={{ width: '100%' }}>
-                <Input.TextArea
-                  data-testid="history-draft"
-                  value={draft}
-                  autoSize={{ minRows: 2, maxRows: 5 }}
-                  placeholder="接着说……新内容会记在一条新对话里，原来的记录不动"
-                  onChange={(e) => setDraft(e.target.value)}
-                />
-                <Button
-                  type="primary"
-                  data-testid="history-send"
-                  loading={sending}
-                  disabled={!draft.trim()}
-                  onClick={() => void sendMessage()}
-                >
-                  发送
-                </Button>
-              </Space.Compact>
-            )}
-          </>
-        )}
-      </Drawer>
     </div>
   );
 }

@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
-  Drawer,
   Button,
   Tag,
   Space,
@@ -38,7 +37,7 @@ import {
   ClockCircleOutlined,
 } from '@ant-design/icons';
 import { client } from '@/api/client';
-import { DS_Z } from '@/design-system/tokens/layers';
+import EditorBottomDock from './components/EditorBottomDock';
 
 export interface ChapterCausalSentence {
   chapterIndex: number;
@@ -360,58 +359,57 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
   };
 
   return (
-    <Drawer
-      destroyOnClose={true}
+    <EditorBottomDock
+      dockId="three-tier-outline"
       open={open}
       onClose={onClose}
-      size="large"
-      style={{ zIndex: DS_Z.drawer }}
+      defaultHeight={440}
       title={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-          <Space>
-            <ApartmentOutlined style={{ color: 'var(--ds-accent)' }} />
-            <span style={{ fontWeight: 700, fontSize: 15 }}>三层因果大纲工业链路</span>
-            <Tag color="cyan">不足 1 闭环</Tag>
-          </Space>
-          <Space size={8}>
-            {onOpenCausalityHealing && (
-              <Button
-                size="small"
-                icon={<BranchesOutlined />}
-                onClick={onOpenCausalityHealing}
-                style={{ color: 'var(--ds-accent)' }}
-              >
-                暗线自愈
-              </Button>
-            )}
-            {onOpenBattleChoreographer && (
-              <Button
-                size="small"
-                icon={<DeploymentUnitOutlined />}
-                onClick={onOpenBattleChoreographer}
-                style={{ color: 'var(--ds-accent)' }}
-              >
-                决战多线
-              </Button>
-            )}
-            {onOpenDormantRadar && (
-              <Button
-                size="small"
-                icon={<RadarChartOutlined />}
-                onClick={onOpenDormantRadar}
-                style={{ color: 'var(--ds-accent)' }}
-              >
-                休眠雷达
-              </Button>
-            )}
-            <Button size="small" icon={<ReloadOutlined />} onClick={loadData}>
-              刷新
+        <Space>
+          <ApartmentOutlined style={{ color: 'var(--ds-accent)' }} />
+          <span style={{ fontWeight: 700, fontSize: 14 }}>三层大纲规划</span>
+          <Tag color="cyan">不足 1 闭环</Tag>
+        </Space>
+      }
+      extra={
+        <Space size={6}>
+          {onOpenCausalityHealing && (
+            <Button
+              size="small"
+              icon={<BranchesOutlined />}
+              onClick={onOpenCausalityHealing}
+              style={{ color: 'var(--ds-accent)' }}
+            >
+              暗线自愈
             </Button>
-            <Button size="small" type="primary" icon={<SaveOutlined />} onClick={handleSave}>
-              保存全案
+          )}
+          {onOpenBattleChoreographer && (
+            <Button
+              size="small"
+              icon={<DeploymentUnitOutlined />}
+              onClick={onOpenBattleChoreographer}
+              style={{ color: 'var(--ds-accent)' }}
+            >
+              决战多线
             </Button>
-          </Space>
-        </div>
+          )}
+          {onOpenDormantRadar && (
+            <Button
+              size="small"
+              icon={<RadarChartOutlined />}
+              onClick={onOpenDormantRadar}
+              style={{ color: 'var(--ds-accent)' }}
+            >
+              休眠雷达
+            </Button>
+          )}
+          <Button size="small" icon={<ReloadOutlined />} onClick={loadData}>
+            刷新
+          </Button>
+          <Button size="small" type="primary" icon={<SaveOutlined />} onClick={handleSave}>
+            保存全案
+          </Button>
+        </Space>
       }
     >
       <Spin spinning={loading}>
@@ -1202,6 +1200,6 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
           )}
         </Modal>
       </Spin>
-    </Drawer>
+    </EditorBottomDock>
   );
 };

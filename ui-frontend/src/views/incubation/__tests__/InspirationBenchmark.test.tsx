@@ -172,9 +172,10 @@ describe('今日爆款榜对标', () => {
       .find((b) => (b.textContent ?? '').includes('抓今日爆款榜对标'))!);
 
     await waitFor(() => {
-      if (!document.querySelector('[data-testid="benchmark-result"]')) throw new Error('对标卡片没出现');
+      const ta = document.querySelector<HTMLTextAreaElement>('[data-testid="inspiration-note"]');
+      if (!ta || !ta.value.includes('今日番茄小说男频爆款榜 Top')) throw new Error('对标内容未填入输入框');
     });
-    const text = document.querySelector('[data-testid="benchmark-result"]')!.textContent ?? '';
+    const text = document.querySelector<HTMLTextAreaElement>('[data-testid="inspiration-note"]')!.value;
     expect(text).toContain('今日番茄小说男频爆款榜 Top');
     expect(text).toContain('[都市高武 · 62.0万热度]');
     expect(text).toContain('开局签到荒古圣体');

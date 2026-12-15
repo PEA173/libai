@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Input, Card, Tag, Avatar, Drawer, Spin, message, Typography, Modal, Empty, Badge, Checkbox, Button, Space, Tooltip, Popover } from 'antd';
+import { Input, Card, Tag, Avatar, Spin, message, Typography, Modal, Empty, Badge, Checkbox, Button, Space, Tooltip, Popover } from 'antd';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   SearchOutlined, UserOutlined, BookOutlined, FireOutlined,
   EyeOutlined, ClockCircleOutlined, ReadOutlined,
@@ -282,13 +283,15 @@ export const UnifiedSearchBar: React.FC = () => {
         </Popover>
       </div>
 
-      {/* 作品与作者检索结果 Drawer */}
-      <Drawer
+      {/* 作品与作者检索结果弹窗 */}
+      <Modal
         title={<span style={{ fontWeight: 600 }}>作品与作者检索</span>}
-        placement="right"
         open={drawerOpen}
-        onClose={() => { setDrawerOpen(false); clearAuthorSearch(); }}
-        styles={{ wrapper: { width: 'min(600px, 92vw)' }, body: { background: styles.drawerBg, padding: 0 } }}
+        onCancel={() => { setDrawerOpen(false); clearAuthorSearch(); }}
+        footer={null}
+        centered
+        width={panelWidth(640)}
+        styles={{ body: { background: styles.drawerBg, padding: 0, maxHeight: '74vh', overflowY: 'auto' } }}
       >
         {/* 顶部重新搜索栏 + 搜索记录 */}
         <div style={{
@@ -679,7 +682,7 @@ export const UnifiedSearchBar: React.FC = () => {
             </div>
           )}
         </Spin>
-      </Drawer>
+      </Modal>
 
       {/* 作品详情弹窗（1:1复刻版，含阅读器、EPUB导出与段评） */}
       {selectedBook && (

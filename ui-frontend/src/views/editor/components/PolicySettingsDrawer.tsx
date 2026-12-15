@@ -1,7 +1,8 @@
 import React from 'react';
-import { Drawer, Space, Typography } from 'antd';
+import { Space, Typography } from 'antd';
 import { SafetyOutlined } from '@ant-design/icons';
 import PolicySettingsPanel from '../PolicySettingsPanel';
+import EditorBottomDock from './EditorBottomDock';
 import type { ThemeColors } from '../editorTypes';
 
 const { Text } = Typography;
@@ -26,29 +27,18 @@ export const PolicySettingsDrawer: React.FC<PolicySettingsDrawerProps> = ({
   theme,
 }) => {
   return (
-    <Drawer
+    <EditorBottomDock
+      dockId="policy-settings"
       title={
         <Space align="center">
           <SafetyOutlined style={{ color: theme.accent }} />
-          <Text style={{ color: theme.textPrimary, fontWeight: 500 }}>AI 增强策略</Text>
+          <Text style={{ color: theme.textPrimary, fontWeight: 500 }}>策略与洗稿</Text>
         </Space>
       }
-      placement="right"
-      size={560}
       open={policyPanelOpen}
       onClose={() => setPolicyPanelOpen(false)}
-      destroyOnClose={true}
-      styles={{
-        header: {
-          background: theme.cardBg,
-          borderBottom: `1px solid ${theme.border}`,
-        },
-        body: {
-          background: theme.bg,
-          padding: 0,
-        },
-      }}
-      closeIcon={<span style={{ color: theme.textSecondary }}>✕</span>}
+      bodyPadding={0}
+      bodyStyle={{ background: theme.bg }}
     >
       <PolicySettingsPanel
         novelId={novelId}
@@ -57,7 +47,7 @@ export const PolicySettingsDrawer: React.FC<PolicySettingsDrawerProps> = ({
         editor={editor}
         theme={theme}
       />
-    </Drawer>
+    </EditorBottomDock>
   );
 };
 

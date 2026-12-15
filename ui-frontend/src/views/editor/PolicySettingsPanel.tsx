@@ -12,9 +12,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button,
   Checkbox,
+  Collapse,
   Divider,
   Empty,
   Input,
+  InputNumber,
   Radio,
   Space,
   Tag,
@@ -48,8 +50,11 @@ import type {
   ContextSource,
   LockedSpan,
   ParagraphPolicy,
+  GoldfingerSecrecyLevel,
   } from './enhancementTypes';
 import { LOCKED_SPANS_UPDATED_EVENT } from './enhancementTypes';
+import { novelApi } from '../../api/novel';
+import client from '../../api/client';
 import {
   getGovernanceRules,
   isGovernanceEnabled,
@@ -219,6 +224,23 @@ export default function PolicySettingsPanel({
   const [paragraphPolicy, setParagraphPolicy] = useState<ParagraphPolicy>(storedPolicy?.paragraphPolicy ?? 'smart');
   const [customPrompt, setCustomPrompt] = useState<string>(storedPolicy?.customPrompt ?? '');
   const [lockedSpans, setLockedSpans] = useState<LockedSpan[]>(storedPolicy?.lockedSpans ?? []);
+  const [goldfingerSecrecy, setGoldfingerSecrecy] = useState<GoldfingerSecrecyLevel>(
+    storedPolicy?.goldfingerSecrecy ?? storedPolicy?.goldfinger_secrecy ?? '',
+  );
+  const [onlySceneCharacters, setOnlySceneCharacters] = useState<boolean>(
+    Boolean(storedPolicy?.onlySceneCharacters ?? storedPolicy?.only_scene_characters),
+  );
+  const [deAiTier, setDeAiTier] = useState<'deep' | 'light' | 'hook'>('deep');
+  const [trimTargetWords, setTrimTargetWords] = useState<number>(2200);
+  const [distillName, setDistillName] = useState<string>('');
+  const [distillText, setDistillText] = useState<string>('');
+  const [distilling, setDistilling] = useState<boolean>(false);
+  const [distilledPack, setDistilledPack] = useState<{
+    id: string;
+    name: string;
+    style_summary: string;
+    prompt_injection: string;
+  } | null>(null);
   // G-002: 禁用治理状态 (复用 localStorage, 单一Registry) + G-014 CRUD 扩展
   const [governanceEnabled, setGovernanceEnabledState] = useState<boolean>(() => isGovernanceEnabled());
   const [governanceRules, setGovernanceRulesState] = useState(() => getGovernanceRules());
@@ -249,12 +271,22 @@ export default function PolicySettingsPanel({
     try {
       localStorage.setItem(
         POLICY_STORAGE_KEY_PREFIX + novelId,
-        JSON.stringify({ goals, intensity, boundaries, contextSources, paragraphPolicy, customPrompt, lockedSpans }),
+        JSON.stringify({
+          goals,
+          intensity,
+          boundaries,
+          contextSources,
+          paragraphPolicy,
+          customPrompt,
+          lockedSpans,
+          goldfingerSecrecy,
+          onlySceneCharacters,
+        }),
       );
     } catch {
       // localStorage 不可用时静默降级为会话级状态（不影响增强链路）
     }
-  }, [novelId, goals, intensity, boundaries, contextSources, paragraphPolicy, customPrompt, lockedSpans]);
+  }, [novelId, goals, intensity, boundaries, contextSources, paragraphPolicy, customPrompt, lockedSpans, goldfingerSecrecy, onlySceneCharacters]);
 
   /* ---------------- 增强执行（P0-4-A 状态机） ---------------- */
   const enh = useEnhancement({ editor, novelId, chapterId, chapterNumber });
@@ -399,15 +431,134 @@ export default function PolicySettingsPanel({
     }
   }, [editor]);
 
-  const handleQuickDeAI = useCallback(() => {
-    applyPreset('de_ai');
+  const savePreRewriteSnapshot = useCallback(async (label: string) => {
+    if (!novelId || !chapterId || !editor) return;
+    try {
+      const currentText = editor.getText();
+      if (!currentText.trim()) return;
+      await novelApi.createSnapshot(novelId, chapterId, {
+        title: label,
+        content: currentText,
+        source: 'pre_rewrite',
+      } as any);
+    } catch (err) {
+      console.warn('[PolicySettingsPanel] 改前自动存档降级:', err);
+    }
+  }, [novelId, chapterId, editor]);
+
+  const handleQuickDeAI = useCallback(async () => {
+    if (!editor) return;
+    await savePreRewriteSnapshot(`改前快照-${deAiTier === 'deep' ? '深度去AI味' : deAiTier === 'light' ? '轻度润色' : '强化爽点对话'}`);
     setGovernanceEnabled(true);
     setGovernanceEnabledState(true);
-    const hasSelection = editor && editor.state.selection.from !== editor.state.selection.to;
+    const tierConfig = {
+      deep: {
+        goals: ['de_ai', 'polish', 'pacing'] as EnhancementGoal[],
+        intensity: 'deep' as EnhancementIntensity,
+        note: '【深度去AI味】彻底消除套话、机械排比、破折号与章末升华，重构句式节奏，保留核心情节。',
+      },
+      light: {
+        goals: ['de_ai', 'polish'] as EnhancementGoal[],
+        intensity: 'light' as EnhancementIntensity,
+        note: '【轻度润色保原句】尽量保留作者原句骨架，仅替换生硬 AI 词与语病。',
+      },
+      hook: {
+        goals: ['de_ai', 'conflict', 'dialogue', 'pacing'] as EnhancementGoal[],
+        intensity: 'standard' as EnhancementIntensity,
+        note: '【强化爽点与对话】压缩平淡过渡，强化人物交锋台词、压迫感与章末钩子。',
+      },
+    }[deAiTier];
+    setGoals(tierConfig.goals);
+    setIntensity(tierConfig.intensity);
+    setParagraphPolicy('compact');
+
+    const { from, to } = editor.state.selection;
+    const hasSelection = from !== to;
     const mode: EnhanceMode = hasSelection ? 'selection' : 'paragraph';
-    message.info(`已配置去AI味策略，正在执行${hasSelection ? '选中文本' : '当前段落'}增强...`);
-    runEnhance(mode);
-  }, [applyPreset, editor, runEnhance]);
+    const targetText = hasSelection
+      ? editor.state.doc.textBetween(from, to, '\n')
+      : (() => {
+          const r = getParagraphRange(editor);
+          return r ? editor.state.doc.textBetween(r.from, r.to, '\n') : editor.getText();
+        })();
+    const writeRange = hasSelection ? { from, to } : getParagraphRange(editor);
+    message.info(`已自动存档，正在执行${deAiTier === 'deep' ? '深度去AI味' : deAiTier === 'light' ? '轻度润色保原句' : '强化爽点与对话'}…`);
+    enh.startRun({
+      mode,
+      targetText,
+      writeRange,
+      strategy: {
+        ...strategy,
+        goals: tierConfig.goals,
+        intensity: tierConfig.intensity,
+        paragraph_policy: 'compact',
+        custom_prompt: [tierConfig.note, strategy.custom_prompt].filter(Boolean).join('\n\n'),
+      },
+    });
+  }, [deAiTier, editor, enh, getParagraphRange, savePreRewriteSnapshot, strategy]);
+
+  const handleTrimToTargetWords = useCallback(async () => {
+    if (!editor) return;
+    const fullText = editor.getText().trim();
+    if (!fullText) {
+      message.warning('当前章节正文为空');
+      return;
+    }
+    const target = Math.max(300, Math.min(20000, Number(trimTargetWords) || 2000));
+    await savePreRewriteSnapshot(`改前快照-精简至${target}字`);
+    message.info(`已自动存档，正在按目标 ${target} 字精简正文…`);
+    enh.startRun({
+      mode: 'chapter',
+      targetText: fullText,
+      writeRange: null,
+      strategy: {
+        ...strategy,
+        goals: ['pacing', 'web_novel_readability', 'custom'],
+        intensity: 'standard',
+        custom_prompt: `请将本章正文精简压缩至约 ${target} 字（允许 ±8% 浮动），删除注水描写与重复铺垫，保留全部关键剧情事件、人物台词核心与结尾悬念。`,
+      },
+    });
+  }, [editor, enh, savePreRewriteSnapshot, strategy, trimTargetWords]);
+
+  const handleDistillVoicePack = useCallback(async () => {
+    const cleanName = distillName.trim() || '自定义文风卡';
+    const cleanText = distillText.trim();
+    if (cleanText.length < 1500) {
+      message.warning('请先粘贴或导入至少 1,500 字的小说样本再提炼文风卡');
+      return;
+    }
+    setDistilling(true);
+    try {
+      const res: any = await client.post('/creative/voice/distill', {
+        name: cleanName,
+        text: cleanText.slice(0, 100000),
+        novel_id: novelId,
+      });
+      const pack = res?.data ?? res;
+      if (pack?.id) {
+        setDistilledPack(pack);
+        message.success(`文风卡「${pack.name}」已提炼并永久保存`);
+      }
+    } catch (err) {
+      console.error('[PolicySettingsPanel] 蒸馏文风卡失败:', err);
+      message.error('文风提炼失败，请稍后再试');
+    } finally {
+      setDistilling(false);
+    }
+  }, [distillName, distillText, novelId]);
+
+  const handleUploadDistillTxt = useCallback((file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '').slice(0, 100000);
+      setDistillText(content);
+      if (!distillName.trim()) {
+        setDistillName(file.name.replace(/\.txt$/i, '').slice(0, 24));
+      }
+      message.success(`已载入 ${content.length.toLocaleString()} 字样本`);
+    };
+    reader.readAsText(file, 'utf-8');
+  }, [distillName]);
 
   const recommendFromText = useCallback(() => {
     let text = '';
@@ -470,7 +621,7 @@ export default function PolicySettingsPanel({
           <Title level={5} style={{ margin: 0, color: theme.textPrimary }}>
             AI 增强策略
           </Title>
-          <Tooltip title="策略会真实注入本次 AI 增强请求（StrategyResolver → ContextBuilder → PromptComposer → LLM）">
+          <Tooltip title="这些设置会在 AI 写作和改稿时自动生效">
             <InfoCircleOutlined style={{ color: theme.textTertiary, fontSize: 13 }} />
           </Tooltip>
         </Space>
@@ -527,22 +678,53 @@ export default function PolicySettingsPanel({
             >
               检查文本 AI 味
             </Button>
+            <Select
+              size="small"
+              value={deAiTier}
+              onChange={(v) => setDeAiTier(v)}
+              style={{ width: 132 }}
+              options={[
+                { value: 'deep', label: '深度去AI味' },
+                { value: 'light', label: '轻度润色保原句' },
+                { value: 'hook', label: '强化爽点与对话' },
+              ]}
+            />
             <Button
               size="small"
               type="primary"
               danger
               icon={<ThunderboltOutlined />}
-              onClick={handleQuickDeAI}
+              onClick={() => void handleQuickDeAI()}
               disabled={enh.status === 'running'}
               loading={enh.status === 'running' && goals.includes('de_ai')}
             >
-              一键去除AI味
+              一键洗稿
             </Button>
           </Space>
         </div>
         <Text style={{ fontSize: 11, color: theme.textTertiary, display: 'block', lineHeight: 1.5 }}>
-          全面排查：章末升华、机械排比、破折号泛滥、不是而是变体、虚浮内心戏、公式化声香、水文车轱辘话、逻辑矛盾与模板命名。
+          改前自动保存快照，走差异审查采纳；全面排查章末升华、机械排比、破折号泛滥、套话与注水。
         </Text>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, paddingTop: 10, borderTop: `1px dashed ${theme.border}` }}>
+          <Text style={{ fontSize: 12, color: theme.textSecondary }}>按目标字数精简：</Text>
+          <InputNumber
+            size="small"
+            min={300}
+            max={20000}
+            step={200}
+            value={trimTargetWords}
+            onChange={(v) => setTrimTargetWords(Number(v) || 2000)}
+            style={{ width: 92 }}
+          />
+          <Text style={{ fontSize: 11, color: theme.textTertiary }}>字</Text>
+          <Button
+            size="small"
+            onClick={() => void handleTrimToTargetWords()}
+            disabled={enh.status === 'running'}
+          >
+            精简本章（先存档）
+          </Button>
+        </div>
 
         {aiDiagnosis && (
           <div style={{ marginTop: 10, padding: 10, background: theme.cardBg, borderRadius: 6, border: `1px solid ${theme.border}` }}>
@@ -582,6 +764,139 @@ export default function PolicySettingsPanel({
         )}
       </div>
 
+      {/* ===== 0.8 写作防穿帮与聚焦约束（Phase 2.1） ===== */}
+      <Section icon={<SafetyOutlined />} title="写作防穿帮与聚焦约束" theme={theme}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Text style={{ fontSize: 12, color: theme.textSecondary }}>金手指保密：</Text>
+            <Select
+              size="small"
+              data-testid="goldfinger-secrecy-select"
+              value={goldfingerSecrecy}
+              onChange={(v) => setGoldfingerSecrecy(v)}
+              style={{ width: 176 }}
+              options={[
+                { value: '', label: '默认不限' },
+                { value: 'strict', label: '严格保密（防配角开天眼）' },
+                { value: 'confidant', label: '仅亲信可知' },
+                { value: 'gradual', label: '按节奏逐步曝光' },
+              ]}
+            />
+          </div>
+          <Checkbox
+            data-testid="only-scene-chars-checkbox"
+            checked={onlySceneCharacters}
+            onChange={(e) => setOnlySceneCharacters(e.target.checked)}
+            style={{ fontSize: 12 }}
+          >
+            <span style={{ color: theme.textPrimary }}>仅注入本章出场角色</span>
+            <span style={{ color: theme.textTertiary, fontSize: 11, marginLeft: 4 }}>
+              防止未出场人物强行串场或抢戏
+            </span>
+          </Checkbox>
+        </div>
+      </Section>
+
+      {/* ===== 0.9 长文一键蒸馏永久文风卡（Phase 2.3） ===== */}
+      <Section icon={<FireOutlined />} title="导入样文学习文风（TXT）" theme={theme}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Input
+              size="small"
+              placeholder="文风卡名称（如：冷峻悬疑风）"
+              value={distillName}
+              onChange={(e) => setDistillName(e.target.value)}
+              style={{ width: 190 }}
+              maxLength={40}
+            />
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: '2px 10px',
+                height: 24,
+                borderRadius: 4,
+                border: `1px solid ${theme.border}`,
+                fontSize: 12,
+                color: theme.textSecondary,
+                cursor: 'pointer',
+              }}
+            >
+              导入 TXT
+              <input
+                type="file"
+                accept=".txt,text/plain"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleUploadDistillTxt(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <Button
+              size="small"
+              type="primary"
+              loading={distilling}
+              disabled={distillText.trim().length < 1500}
+              onClick={() => void handleDistillVoicePack()}
+            >
+              三段抽样提炼
+            </Button>
+          </div>
+          <Input.TextArea
+            value={distillText}
+            onChange={(e) => setDistillText(e.target.value)}
+            placeholder="粘贴或导入 1,500–100,000 字标杆样文，自动取开头/中段/尾段提炼句式与对话指纹…"
+            autoSize={{ minRows: 2, maxRows: 4 }}
+            style={{ fontSize: 12 }}
+          />
+          <Text style={{ fontSize: 11, color: theme.textTertiary }}>
+            当前样本：{distillText.trim().length.toLocaleString()} 字（需 ≥ 1,500 字）
+          </Text>
+          {distilledPack && (
+            <div style={{ padding: '8px 10px', borderRadius: 6, border: `1px solid ${theme.border}`, background: theme.cardBg }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <Text strong style={{ fontSize: 12 }}>{distilledPack.name}</Text>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: 0, fontSize: 11.5 }}
+                  onClick={() => {
+                    setGoals((prev) => (prev.includes('custom') ? prev : [...prev, 'custom']));
+                    setCustomPrompt((prev) =>
+                      prev.trim()
+                        ? `${prev.trim()}\n\n${distilledPack.prompt_injection}`
+                        : distilledPack.prompt_injection,
+                    );
+                    message.success('已挂载到当前作品写作策略');
+                  }}
+                >
+                  挂载到本书写作
+                </Button>
+              </div>
+              <div style={{ fontSize: 11.5, color: theme.textSecondary, lineHeight: 1.5 }}>
+                {distilledPack.style_summary}
+              </div>
+            </div>
+          )}
+        </div>
+      </Section>
+
+      {/* ===== 进阶微调选项（默认折叠，小白无需面对 30+ 复选框） ===== */}
+      <Collapse
+        size="small"
+        style={{ marginBottom: 14 }}
+        items={[
+          {
+            key: 'advanced-tuning',
+            label: (
+              <span style={{ fontSize: 12.5, fontWeight: 500, color: theme.textSecondary }}>
+                高级微调选项（目标 {goals.length} · 边界 {boundaries.length} · 锁定 {lockedSpans.length}，默认已配好）
+              </span>
+            ),
+            children: (
+              <div>
       {/* ===== 1. 增强目标（V2：12，含 de_ai） ===== */}
       <Section icon={<ThunderboltOutlined />} title={`增强目标（已选 ${goals.length}）`} theme={theme}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -673,7 +988,7 @@ export default function PolicySettingsPanel({
       </Section>
 
       {/* ===== 4. 智能上下文（V2：15 源按需加载，锁定恒开） ===== */}
-      <Section icon={<RobotOutlined />} title={`智能上下文（已选 ${contextSources.length}，按需加载）`} theme={theme}>
+      <Section icon={<RobotOutlined />} title={`写作参考资料（已选 ${contextSources.length}，按需加载）`} theme={theme}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {SOURCE_OPTIONS.map((opt) => {
             const locked = opt.value === 'locked_text';
@@ -704,7 +1019,7 @@ export default function PolicySettingsPanel({
       </Section>
 
       {/* ===== 5. G-002 负向治理 (禁用词/句式) ===== */}
-      <Section icon={<SafetyOutlined />} title={`负向治理（${governanceRules.filter(r=>r.enabled).length}/${governanceRules.length} 启用）`} theme={theme}>
+      <Section icon={<SafetyOutlined />} title={`禁写词与避讳规则（${governanceRules.filter(r=>r.enabled).length}/${governanceRules.length} 启用）`} theme={theme}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
           <Checkbox
             checked={governanceEnabled}
@@ -852,7 +1167,7 @@ export default function PolicySettingsPanel({
       </Section>
 
       {/* ===== 5. 作者锁定内容 ===== */}
-      <Section icon={<LockOutlined />} title={`作者锁定内容（${lockedSpans.length}）`} theme={theme}>
+      <Section icon={<LockOutlined />} title={`锁定原文（AI 不可改 · ${lockedSpans.length}）`} theme={theme}>
         <Space direction="vertical" style={{ width: '100%' }}>
           <Button
             size="small"
@@ -909,6 +1224,11 @@ export default function PolicySettingsPanel({
           ))}
         </Space>
       </Section>
+              </div>
+            ),
+          },
+        ]}
+      />
 
       <Divider style={{ borderColor: theme.border, margin: '16px 0' }} />
 

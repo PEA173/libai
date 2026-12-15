@@ -273,6 +273,30 @@ async def sync_short_story_channel(category: str, limit: int = 100) -> Dict[str,
             "category_desc": category_desc,
         }
 
+    # 番茄短故事榜单 abstract 通常只重复标题（9~24 字），为前 5 本并发补齐第 1 章完整开篇导语（约 450 字按完整句尾截断）
+    try:
+        from app.api.v1.downloader import get_chapter_content
+        import asyncio as _asyncio
+
+        async def _fill_lead(bk: RankingBook) -> None:
+            desc = (bk.description or "").strip()
+            if len(desc) > len(bk.name or "") + 12:
+                return
+            try:
+                ch = await _asyncio.wait_for(get_chapter_content(bk.book_id, 1), timeout=8.0)
+                raw_c = str((ch or {}).get("content") or "").strip()
+                if len(raw_c) < 60:
+                    return
+                clip = raw_c[:480]
+                m_end = max(clip.rfind("。"), clip.rfind("！"), clip.rfind("？"), clip.rfind("”"), clip.rfind("」"))
+                bk.description = (clip[: m_end + 1] if m_end >= 120 else clip).strip()
+            except Exception as lead_err:
+                logger.debug(f"[FanqieShortStory] 短故事导语补全跳过 ({bk.book_id}): {lead_err}")
+
+        await _asyncio.gather(*[_fill_lead(bk) for bk in books[:5]])
+    except Exception as enrich_err:
+        logger.debug(f"[FanqieShortStory] 批量导语补全跳过: {enrich_err}")
+
     from app.services.ranking_service import RankingService
 
     save_ok = await RankingService.save_books(books)

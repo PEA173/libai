@@ -67,11 +67,15 @@ function IncubationWorkspaceInner() {
   const [positionDraft, setPositionDraft] = useState<{
     story_length?: 'long' | 'short';
     word_count_tier?: 'under_1w' | '1w_3w' | '3w_8w';
+    short_target_words?: number;
+    short_section_count?: number;
     channel: ChannelKey | '';
     category: string;
   }>(() => ({
     story_length: project?.blueprint?.story_length || 'long',
     word_count_tier: project?.blueprint?.word_count_tier || '1w_3w',
+    short_target_words: project?.blueprint?.short_target_words || 12000,
+    short_section_count: project?.blueprint?.short_section_count || 8,
     channel: project?.blueprint?.channel || '',
     category: project?.blueprint?.category || '',
   }));
@@ -81,6 +85,8 @@ function IncubationWorkspaceInner() {
     setPositionDraft({
       story_length: project?.blueprint?.story_length || 'long',
       word_count_tier: project?.blueprint?.word_count_tier || '1w_3w',
+      short_target_words: project?.blueprint?.short_target_words || 12000,
+      short_section_count: project?.blueprint?.short_section_count || 8,
       channel: project?.blueprint?.channel || '',
       category: project?.blueprint?.category || '',
     });
@@ -88,6 +94,8 @@ function IncubationWorkspaceInner() {
     project?.project_id,
     project?.blueprint?.story_length,
     project?.blueprint?.word_count_tier,
+    project?.blueprint?.short_target_words,
+    project?.blueprint?.short_section_count,
     project?.blueprint?.channel,
     project?.blueprint?.category,
   ]);
@@ -112,26 +120,38 @@ function IncubationWorkspaceInner() {
   const handlePositioningChange = async (patch: {
     story_length?: 'long' | 'short';
     word_count_tier?: 'under_1w' | '1w_3w' | '3w_8w';
+    short_target_words?: number;
+    short_section_count?: number;
     channel: ChannelKey | '';
     category: string;
   }) => {
     if (!project) return;
     const nextLength = patch.story_length || 'long';
     const nextTier = nextLength === 'short' ? (patch.word_count_tier || '1w_3w') : undefined;
-    setPositionDraft({ ...patch, story_length: nextLength, word_count_tier: nextTier });
+    const nextShortWords = nextLength === 'short' ? (patch.short_target_words || positionDraft.short_target_words || 12000) : undefined;
+    const nextShortSections = nextLength === 'short' ? (patch.short_section_count || positionDraft.short_section_count || 8) : undefined;
+    setPositionDraft({
+      ...patch,
+      story_length: nextLength,
+      word_count_tier: nextTier,
+      short_target_words: nextShortWords,
+      short_section_count: nextShortSections,
+    });
     await updateProject(project.project_id, {
       // 只提交定位键：spread 整份蓝图会在同一防抖窗口里盖掉别的面板刚写入的字段
       blueprint: {
         story_length: nextLength,
         word_count_tier: nextTier,
+        short_target_words: nextShortWords,
+        short_section_count: nextShortSections,
         channel: patch.channel,
         category: patch.category,
         genre:
-          patch.channel && patch.category
-            ? (nextLength === 'short'
-                ? `短篇-${patch.category}`
-                : `${channelName(patch.channel as ChannelKey)}-${patch.category}`)
-            : '',
+          nextLength === 'short'
+            ? (patch.category ? `短篇-${patch.category}` : '')
+            : (patch.channel && patch.category
+                ? `${channelName(patch.channel as ChannelKey)}-${patch.category}`
+                : ''),
       },
     });
   };
@@ -149,7 +169,7 @@ function IncubationWorkspaceInner() {
     (stage: IncubationStageKey) => {
       if (!project) return;
       const targetStage: IncubationStageKey =
-        stage === 'category' ? 'source' : stage === 'intro' ? 'title' : stage;
+        stage === 'category' || stage === 'title' || stage === 'intro' ? 'source' : stage;
       const patch: Partial<IncubationProject> = { current_stage: targetStage };
       if (stageState(project.stage_progress, targetStage) === 'not_started') {
         patch.stage_progress = { ...project.stage_progress, [targetStage]: 'in_progress' };
@@ -335,6 +355,8 @@ function IncubationWorkspaceInner() {
                   ...(project.blueprint || {}),
                   story_length: positionDraft.story_length,
                   word_count_tier: positionDraft.word_count_tier,
+                  short_target_words: positionDraft.short_target_words,
+                  short_section_count: positionDraft.short_section_count,
                   channel: positionDraft.channel,
                   category: positionDraft.category,
                 } as BlueprintData

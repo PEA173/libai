@@ -27,6 +27,8 @@ import {
   Modal,
   Tooltip,
   Segmented,
+  InputNumber,
+  Radio,
 } from 'antd';
 import {
   UnorderedListOutlined,
@@ -403,6 +405,17 @@ export default function OutlineManagementPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<CreativeItem | null>(null);
   const [form] = Form.useForm();
+
+  // Phase 3.2: 无损续写后续分卷 & 规划完结收官弹窗状态
+  const [continueVolOpen, setContinueVolOpen] = useState(false);
+  const [continueVolCount, setContinueVolCount] = useState<number>(1);
+  const [continueVolDirection, setContinueVolDirection] = useState('');
+  const [continueVolLoading, setContinueVolLoading] = useState(false);
+
+  const [finaleOpen, setFinaleOpen] = useState(false);
+  const [finaleTargetChapters, setFinaleTargetChapters] = useState<number>(100);
+  const [finaleTone, setFinaleTone] = useState('圆满收官');
+  const [finaleLoading, setFinaleLoading] = useState(false);
 
   // 1. 获取大纲
   const fetchOutlines = useCallback(async () => {
@@ -1014,7 +1027,7 @@ export default function OutlineManagementPanel({
               : '大纲管理'}
           </div>
           <Tag color="purple" style={{ fontSize: 11, borderRadius: 4, margin: 0, whiteSpace: 'nowrap' }}>
-            {docked ? '工作台' : '全景融合'}
+            {docked ? '工作台' : '全部设定'}
           </Tag>
         </div>
 
@@ -1026,10 +1039,36 @@ export default function OutlineManagementPanel({
             onChange={val => setViewMode(val as 'card' | 'markdown' | 'canvas')}
             options={[
               { label: '卡片总览', value: 'card', icon: <AppstoreOutlined /> },
-              { label: 'Markdown汇编', value: 'markdown', icon: <FileTextOutlined /> },
-              { label: '3D星系拓扑', value: 'canvas', icon: <BranchesOutlined /> },
+              { label: '文档预览', value: 'markdown', icon: <FileTextOutlined /> },
+              { label: '3D 关系图', value: 'canvas', icon: <BranchesOutlined /> },
             ]}
           />
+
+          <Tooltip title="承接当前主线、人物与伏笔，在末尾无损追加后续分卷大纲">
+            <Button
+              type="text"
+              size="small"
+              data-testid="outline-continue-volumes-btn"
+              icon={<PlusOutlined />}
+              onClick={() => setContinueVolOpen(true)}
+              style={{ color: theme.accent, fontSize: 12, height: 26 }}
+            >
+              续写分卷
+            </Button>
+          </Tooltip>
+
+          <Tooltip title="锁定目标完结总章数，清理超纲未写细纲并生成终局收官细纲">
+            <Button
+              type="text"
+              size="small"
+              data-testid="outline-plan-finale-btn"
+              icon={<FireOutlined />}
+              onClick={() => setFinaleOpen(true)}
+              style={{ color: theme.textSecondary, fontSize: 12, height: 26 }}
+            >
+              完结收官
+            </Button>
+          </Tooltip>
 
           <Tooltip title="将章节推演分析提取的人物、世界观、时序冲突增量同步至大纲设定">
             <Button
@@ -1039,7 +1078,7 @@ export default function OutlineManagementPanel({
               onClick={handleSyncFromAnalysis}
               style={{ color: dsStatic['brand-300'], fontSize: 12, height: 26 }}
             >
-              同步推演
+              从正文提取更新
             </Button>
           </Tooltip>
 
@@ -1287,6 +1326,121 @@ export default function OutlineManagementPanel({
             </div>
           </div>
         )}
+      </Modal>
+      {/* Phase 3.2: 无损续写后续分卷弹窗 */}
+      <Modal
+        open={continueVolOpen}
+        title="无损续写后续分卷大纲"
+        okText="追加分卷"
+        cancelText="取消"
+        confirmLoading={continueVolLoading}
+        onCancel={() => setContinueVolOpen(false)}
+        onOk={async () => {
+          if (!novelId) return;
+          setContinueVolLoading(true);
+          try {
+            const res: any = await client.post('/creative/outlines/continue-volumes', {
+              novel_id: novelId,
+              add_volumes: continueVolCount,
+              direction: continueVolDirection,
+            });
+            const added = res?.data?.added_count ?? continueVolCount;
+            message.success(`已无损追加 ${added} 卷后续大纲，原大纲全部保留`);
+            setContinueVolOpen(false);
+            setContinueVolDirection('');
+            await fetchOutlines();
+          } catch (err) {
+            console.error('[OutlineManagementPanel] 续写分卷失败:', err);
+            message.error('续写分卷失败，请稍后再试');
+          } finally {
+            setContinueVolLoading(false);
+          }
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 6 }}>
+          <div>
+            <div style={{ fontSize: 12.5, marginBottom: 6 }}>追加卷数：</div>
+            <Radio.Group
+              value={continueVolCount}
+              onChange={(e) => setContinueVolCount(Number(e.target.value))}
+              optionType="button"
+              buttonStyle="solid"
+              options={[
+                { label: '+1 卷', value: 1 },
+                { label: '+2 卷', value: 2 },
+                { label: '+3 卷', value: 3 },
+                { label: '+5 卷', value: 5 },
+              ]}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12.5, marginBottom: 6 }}>后续走向提示（可选）：</div>
+            <TextArea
+              rows={3}
+              value={continueVolDirection}
+              onChange={(e) => setContinueVolDirection(e.target.value)}
+              placeholder="例如：主角飞升中州，揭开师门灭门真相并收束第一卷玉佩伏笔…"
+              maxLength={400}
+            />
+          </div>
+        </div>
+      </Modal>
+
+      {/* Phase 3.2: 规划完结收官弹窗 */}
+      <Modal
+        open={finaleOpen}
+        title="规划完结收官"
+        okText="生成终局细纲"
+        cancelText="取消"
+        confirmLoading={finaleLoading}
+        onCancel={() => setFinaleOpen(false)}
+        onOk={async () => {
+          if (!novelId) return;
+          setFinaleLoading(true);
+          try {
+            const res: any = await client.post('/creative/outlines/plan-finale', {
+              novel_id: novelId,
+              target_total_chapters: finaleTargetChapters,
+              ending_tone: finaleTone,
+            });
+            const pruned = res?.data?.pruned_count ?? 0;
+            message.success(`终局收官细纲已生成${pruned > 0 ? `（并清理 ${pruned} 条超纲未写细纲）` : ''}`);
+            setFinaleOpen(false);
+            await fetchOutlines();
+          } catch (err) {
+            console.error('[OutlineManagementPanel] 规划完结收官失败:', err);
+            message.error('规划完结收官失败，请稍后再试');
+          } finally {
+            setFinaleLoading(false);
+          }
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 12.5 }}>目标完结总章数：</span>
+            <InputNumber
+              min={5}
+              max={2000}
+              value={finaleTargetChapters}
+              onChange={(v) => setFinaleTargetChapters(Number(v) || 100)}
+              style={{ width: 110 }}
+            />
+            <span style={{ fontSize: 12, color: theme.textTertiary }}>章</span>
+          </div>
+          <div>
+            <div style={{ fontSize: 12.5, marginBottom: 6 }}>结局基调：</div>
+            <Radio.Group
+              value={finaleTone}
+              onChange={(e) => setFinaleTone(e.target.value)}
+              optionType="button"
+              options={[
+                { label: '圆满收官', value: '圆满收官' },
+                { label: '热血留白', value: '热血留白' },
+                { label: '悲壮反转', value: '悲壮反转' },
+              ]}
+            />
+          </div>
+        </div>
       </Modal>
     </div>
   );

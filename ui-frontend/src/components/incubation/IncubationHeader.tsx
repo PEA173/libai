@@ -131,48 +131,55 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
           title="孵化定位"
           content={
             <div style={{ width: 230, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
-                <Radio.Group
-                  size="small"
-                  value={bpChannel || undefined}
-                  onChange={(e) => {
-                    const next = e.target.value as ChannelKey;
-                    void updateProject(project.project_id, {
-                      blueprint: {
-                        ...project.blueprint,
-                        channel: next,
-                        category: '',
-                        genre: '',
-                      },
-                    });
-                  }}
-                  options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
-                  optionType="button"
-                  buttonStyle="solid"
-                />
-              </div>
+              {project.blueprint?.story_length !== 'short' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
+                  <Radio.Group
+                    size="small"
+                    value={bpChannel || undefined}
+                    onChange={(e) => {
+                      const next = e.target.value as ChannelKey;
+                      void updateProject(project.project_id, {
+                        blueprint: {
+                          ...project.blueprint,
+                          channel: next,
+                          category: '',
+                          genre: '',
+                        },
+                      });
+                    }}
+                    options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
+                    optionType="button"
+                    buttonStyle="solid"
+                  />
+                </div>
+              )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-                  分类（单选{bpChannel ? ` · ${channelName(bpChannel)}` : ''}）
+                  {project.blueprint?.story_length === 'short'
+                    ? '短篇题材（单选）'
+                    : `分类（单选${bpChannel ? ` · ${channelName(bpChannel)}` : ''}）`}
                 </span>
                 <Select
                   size="small"
                   showSearch
                   optionFilterProp="label"
-                  placeholder={bpChannel ? '选择分类' : '请先选择频道'}
+                  placeholder={project.blueprint?.story_length === 'short' ? '选择短篇题材' : (bpChannel ? '选择分类' : '请先选择频道')}
                   value={bpCategory || undefined}
-                  disabled={!bpChannel}
+                  disabled={project.blueprint?.story_length !== 'short' && !bpChannel}
                   onChange={(v) => {
                     void updateProject(project.project_id, {
                       blueprint: {
                         ...project.blueprint,
                         category: v,
-                        genre: `${channelName(bpChannel as ChannelKey)}-${v}`,
+                        genre: project.blueprint?.story_length === 'short' ? `短篇-${v}` : `${channelName(bpChannel as ChannelKey)}-${v}`,
                       },
                     });
                   }}
-                  options={categoriesOfChannel(bpChannel as ChannelKey).map((c) => ({ label: c, value: c }))}
+                  options={categoriesOfChannel(
+                    bpChannel as ChannelKey,
+                    project.blueprint?.story_length === 'short' ? 'short' : 'long',
+                  ).map((c) => ({ label: c, value: c }))}
                 />
               </div>
             </div>

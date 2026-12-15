@@ -13,10 +13,12 @@ import {
   boardSpecs,
   buildBenchmarkDigest,
   buildBenchmarkText,
+  expandTopicSynonyms,
   filterByChannel,
   filterByTopic,
   formatHeat,
   heatTextOf,
+  platformCategoryFor,
   type PlatformGroup,
 } from '../benchmarkBoards';
 import type { Book } from '@/services/rankingApi';
@@ -198,3 +200,28 @@ describe('展示格式', () => {
     expect(digest).toContain('共性题材');
   });
 });
+
+describe('跨平台分类映射与同义词兜底', () => {
+  it('番茄标准分类「东方仙侠」翻译为各平台原生分类名', () => {
+    expect(platformCategoryFor('fanqie', ['东方仙侠'], 'male')).toBe('东方仙侠');
+    expect(platformCategoryFor('qidian', ['东方仙侠'], 'male')).toBe('仙侠');
+    expect(platformCategoryFor('qimao', ['东方仙侠'], 'male')).toBe('武侠仙侠');
+    expect(platformCategoryFor('faloo', ['东方仙侠'], 'male')).toBe('武侠仙侠');
+    // 女频同名分类按七猫女频原生名映射
+    expect(platformCategoryFor('qimao', ['科幻末世'], 'female')).toBe('未来科幻');
+    expect(platformCategoryFor('qimao', ['游戏体育'], 'female')).toBe('网游电竞');
+  });
+
+  it('filterByTopic 选「东方仙侠」时能跨平台命中起点仙侠、飞卢武侠修真与七猫武侠仙侠', () => {
+    const books = [
+      book({ id: 'qd', platform: 'qidian', name: '玄鉴仙族', category: '仙侠', tags: ['仙侠'] }),
+      book({ id: 'fl', platform: 'faloo', name: '综武修真', category: '武侠修真', tags: ['武侠修真'] }),
+      book({ id: 'qm', platform: 'qimao', name: '剑道独尊', category: '武侠仙侠', tags: ['武侠仙侠'] }),
+      book({ id: 'fq', platform: 'fanqie', name: '盖世神医', category: '都市日常', tags: ['都市'] }),
+    ];
+    const hit = filterByTopic(books, ['东方仙侠']);
+    expect(hit.map((b) => b.id)).toEqual(['qd', 'fl', 'qm']);
+    expect(expandTopicSynonyms(['东方仙侠'])).toContain('仙侠');
+  });
+});
+

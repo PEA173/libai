@@ -12,7 +12,8 @@ import {
   REVIEW_TEAM_PANEL_TITLE,
   SUBMIT_OPINION,
 } from '@/design-system/copy/plainCopy';
-import { Drawer, Button, Tag, Input, Tooltip, Spin, Empty, notification, message as antdMessage } from 'antd';
+import { Modal, Button, Tag, Input, Tooltip, Spin, Empty, notification, message as antdMessage } from 'antd';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   PlayCircleOutlined,
   ThunderboltOutlined,
@@ -29,7 +30,6 @@ import {
 import { useDebateStore } from '../../stores/useDebateStore';
 import { debateApi } from '../../api/debate';
 import { createInspiration } from '../../api/inspirationBox';
-import { useViewportWidth } from '../../hooks/useViewportWidth';
 
 const { TextArea } = Input;
 
@@ -65,30 +65,6 @@ const SUMMARY_MAX = 40;
 function summarize(text: string): string {
   const flat = (text || '').replace(/\s+/g, ' ').trim();
   return flat.length > SUMMARY_MAX ? flat.slice(0, SUMMARY_MAX) + '…' : flat;
-}
-
-const WIDTH_STORAGE_KEY = 'warroom.drawerWidth';
-const WIDTH_MIN = 480;
-const WIDTH_MAX = 1180;
-const WIDTH_DEFAULT = 720;
-/** 抽屉最多占视口 92%：右边留一条缝，正文永远露出、可点 */
-const VIEWPORT_RATIO = 0.92;
-
-function clampWidth(w: number, viewport: number): number {
-  const cap = Math.max(WIDTH_MIN, Math.min(WIDTH_MAX, Math.round(viewport * VIEWPORT_RATIO)));
-  if (!Number.isFinite(w)) return Math.min(cap, WIDTH_DEFAULT);
-  return Math.min(cap, Math.max(WIDTH_MIN, Math.round(w)));
-}
-
-function readStoredWidth(): number {
-  try {
-    const stored = window.localStorage.getItem(WIDTH_STORAGE_KEY);
-    const parsed = stored ? Number(stored) : Number.NaN;
-    return Number.isFinite(parsed) ? parsed : WIDTH_DEFAULT;
-  } catch {
-    // 隐私模式 / 测试环境禁用 localStorage：退回默认宽度，不阻断面板
-    return WIDTH_DEFAULT;
-  }
 }
 
 interface SwarmRoundtablePanelProps {
@@ -195,29 +171,6 @@ export const SwarmRoundtablePanel: React.FC<SwarmRoundtablePanelProps> = ({
   const [oracle, setOracle] = useState('');
   const [messagesOpen, setMessagesOpen] = useState(true);
   const [confirmRestart, setConfirmRestart] = useState(false);
-
-  // ── 抽屉宽度：可拖宽 + 记忆（与 AI 面板同形态：右缘全高，拖左边缘改宽度）──
-  const viewportWidth = useViewportWidth();
-  const [rawWidth, setRawWidth] = useState<number>(() => readStoredWidth());
-  const widthRef = useRef<number>(rawWidth);
-  const drawerWidth = clampWidth(rawWidth, viewportWidth);
-
-  /** 拖宽上限与 size 同一把尺子：不超过 1180，也不超过视口 92% */
-  const widthCap = Math.min(WIDTH_MAX, Math.round(viewportWidth * VIEWPORT_RATIO));
-
-  const handleResize = useCallback((nextSize: number) => {
-    const clamped = Math.max(WIDTH_MIN, Math.min(WIDTH_MAX, Math.round(nextSize)));
-    widthRef.current = clamped;
-    setRawWidth(clamped);
-  }, []);
-
-  const persistWidth = useCallback(() => {
-    try {
-      window.localStorage.setItem(WIDTH_STORAGE_KEY, String(Math.round(widthRef.current)));
-    } catch {
-      // 存不下就算了：本次会话仍然生效，下次回默认宽度
-    }
-  }, []);
 
   // ── 焦点归还：关闭后回到打开面板前的元素，焦点不丢 ──
   const prevFocusRef = useRef<HTMLElement | null>(null);
@@ -617,58 +570,51 @@ export const SwarmRoundtablePanel: React.FC<SwarmRoundtablePanelProps> = ({
   };
 
   return (
-    <Drawer
+    <Modal
       destroyOnClose={true}
+      centered
+      footer={null}
+      width={panelWidth(880)}
       title={
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 16 }}>🏛️</span>
-          <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--ds-text-primary)' }}>
-            {REVIEW_TEAM_PANEL_TITLE}
-          </span>
-          <Tag
-            style={{
-              fontSize: 10,
-              lineHeight: '16px',
-              padding: '0 6px',
-              borderRadius: 4,
-              background: 'var(--ds-surface-hover)',
-              borderColor: 'var(--ds-border)',
-              color: TONES[phaseMeta.tone],
-            }}
-          >
-            {phaseMeta.text}
-          </Tag>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingRight: 28, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 16 }}>🏛️</span>
+            <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--ds-text-primary)' }}>
+              {REVIEW_TEAM_PANEL_TITLE}
+            </span>
+            <Tag
+              style={{
+                fontSize: 10,
+                lineHeight: '16px',
+                padding: '0 6px',
+                borderRadius: 4,
+                background: 'var(--ds-surface-hover)',
+                borderColor: 'var(--ds-border)',
+                color: TONES[phaseMeta.tone],
+              }}
+            >
+              {phaseMeta.text}
+            </Tag>
+          </div>
+          <Tooltip title="重新拉取本场辩论的全部发言（不会推进辩论，也不改变状态）">
+            <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => fetchHistory()} disabled={!currentDebateId || loading}>
+              刷新记录
+            </Button>
+          </Tooltip>
         </div>
       }
-      extra={
-        <Tooltip title="重新拉取本场辩论的全部发言（不会推进辩论，也不改变状态）">
-          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => fetchHistory()} disabled={!currentDebateId || loading}>
-            刷新记录
-          </Button>
-        </Tooltip>
-      }
-      placement="right"
-      size={drawerWidth}
-      resizable={{ onResize: handleResize, onResizeEnd: persistWidth }}
-      maxSize={widthCap}
-      aria-modal={false}
-      mask={false}
-      push={false}
       keyboard
       open={visible}
-      onClose={onClose}
+      onCancel={onClose}
       afterOpenChange={handleAfterOpenChange}
       styles={{
         header: { borderBottom: '1px solid var(--ds-border)', padding: '10px 16px' },
-        section: { background: 'var(--ds-surface)' },
         body: {
           padding: 0,
           display: 'flex',
           flexDirection: 'column',
-          // T-210 缺陷②：原来这里 overflow:hidden 直接充当"裁刀"，抽屉高度不够时
-          // 最上面一行被切掉一半（截图里「已发言守卫…」上面那行只剩半截字）。
-          // 现在 body 只负责给高度，滚动交给内层容器 —— 装不下就整块可滚，不裁字。
           minHeight: 0,
+          maxHeight: '72vh',
           overflow: 'hidden',
           background: 'var(--ds-surface)',
         },
@@ -959,6 +905,6 @@ export const SwarmRoundtablePanel: React.FC<SwarmRoundtablePanelProps> = ({
           </div>
         </div>
       </div>
-    </Drawer>
+    </Modal>
   );
 };

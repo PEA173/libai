@@ -114,15 +114,17 @@ export default function InlineAIPopup({
           data-testid="inline-ai-popup"
           style={{
             position: 'absolute',
-            left: Math.max(160, Math.min(typeof window !== 'undefined' ? window.innerWidth - 380 : 800, popup.x + sidebarOffset)),
+            left: Math.max(280, Math.min(typeof window !== 'undefined' ? window.innerWidth - 360 : 760, popup.x + sidebarOffset)),
             top: popup.y,
             zIndex: DS_Z.antdPopupBase,
             background: theme.cardBg,
             border: `1px solid ${theme.border}`,
             borderRadius: 10,
             boxShadow: 'var(--ds-shadow-card)',
-            padding: '4px',
+            padding: '4px 6px',
             display: 'flex',
+            flexWrap: 'wrap',
+            maxWidth: 'min(540px, calc(100% - 24px))',
             gap: 2,
             transform: 'translate(-50%, -100%)',
             marginTop: -8,
@@ -218,7 +220,7 @@ export default function InlineAIPopup({
               }}
             >
               <span><Icon name="shield" size={13} tone="danger" /></span>
-              <span>设为避讳</span>
+              <span>设为禁用词</span>
             </button>
           )}
 
@@ -353,7 +355,7 @@ export default function InlineAIPopup({
                 }}
               >
                 <span><Icon name="book-marked" size={13} tone="accent" /></span>
-                <span>沉淀设定</span>
+                <span>存进设定库</span>
               </button>
             </>
           ) : onCreateEntity ? (

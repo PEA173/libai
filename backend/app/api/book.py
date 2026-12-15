@@ -310,3 +310,217 @@ async def restore_snapshot_archive(
     except Exception as e:
         logger.error(f"[SnapshotRestore] 恢复异常: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"快照还原失败: {str(e)}")
+
+
+class BookPackRequest(BaseModel):
+    mode: str = Field("long", description="long（长篇建书包）| short（短故事投稿包）")
+
+
+@router.post("/novels/{novel_id}/book-pack")
+async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackRequest] = None):
+    """一键建书包：产出 5 个 ≤15 字书名 + 3 版首屏不折叠简介 + 推荐标签。"""
+    import json as _json
+    import re as _re
+    from app.core.database import get_standalone_db
+
+    mode = (req.mode if req else "long") or "long"
+    db = await get_standalone_db()
+    try:
+        cur = await db.execute(
+            "SELECT id, title, genre, description FROM novels WHERE id = ? LIMIT 1",
+            (str(novel_id),),
+        )
+        n_row = await cur.fetchone()
+        if not n_row:
+            raise HTTPException(status_code=404, detail="作品不存在")
+        novel_title = n_row[1] or "未命名作品"
+        genre = n_row[2] or "网文"
+        desc = n_row[3] or ""
+
+        ch_cur = await db.execute(
+            "SELECT title, content FROM chapters WHERE novel_id = ? ORDER BY chapter_num ASC, id ASC LIMIT 3",
+            (str(novel_id),),
+        )
+        ch_rows = await ch_cur.fetchall()
+    finally:
+        await db.close()
+
+    excerpt = "\n\n".join(
+        f"{r[0] or ''}\n{(r[1] or '')[:600]}" for r in ch_rows if (r[1] or "").strip()
+    )[:1800]
+
+    # 保底结果（无模型/超时时依然返回合规结构）
+    base_name = novel_title[:12]
+    fallback_titles = [
+        f"{base_name}"[:15],
+        f"开局{base_name}"[:15],
+        f"{genre}：{base_name}"[:15],
+        f"逆命{base_name}"[:15],
+        f"从零开始的{base_name}"[:15],
+    ]
+    fallback_synopses = [
+        (desc or f"【{genre}·强冲突开局】{novel_title}，一朝变故打破平静，主角手握底牌步步逆袭，揭开尘封真相。").strip()[:260],
+        f"所有人都以为他只是个弃子，直到那天真相揭开……（《{novel_title}》高能反转版简介）"[:260],
+        f"如果重来一次，绝不再退让半步。{genre}热血爽文，节奏紧凑无尿点。"[:260],
+    ]
+    fallback_tags = [t for t in [genre, "强冲突", "快节奏", "反转", "无敌流" if mode == "long" else "短篇爽文"] if t][:5]
+
+    titles = fallback_titles
+    synopses = fallback_synopses
+    tags = fallback_tags
+
+    try:
+        from app.core.llm_helper import call_llm
+        prompt = (
+            f"你是番茄/起点资深签约责编。请为这部{'短故事' if mode == 'short' else '长篇网文'}生成一键建书包，严格输出 JSON：\n"
+            '{"titles": ["5个15字以内吸睛书名"], "synopses": ["3版120-220字手机首屏不折叠强钩子简介"], "tags": ["5个平台热门标签"]}\n'
+            f"原书名：{novel_title}\n题材：{genre}\n现有简介：{desc[:300]}\n前3章节选：\n{excerpt}"
+        )
+        out = await call_llm(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.7,
+            max_tokens=900,
+        )
+        if isinstance(out, str) and "{" in out:
+            m = _re.search(r"\{[\s\S]*\}", out)
+            if m:
+                parsed = _json.loads(m.group(0))
+                if isinstance(parsed.get("titles"), list) and parsed["titles"]:
+                    titles = [str(t).strip()[:15] for t in parsed["titles"] if str(t).strip()][:5]
+                if isinstance(parsed.get("synopses"), list) and parsed["synopses"]:
+                    synopses = [str(s).strip()[:320] for s in parsed["synopses"] if str(s).strip()][:3]
+                if isinstance(parsed.get("tags"), list) and parsed["tags"]:
+                    tags = [str(t).strip()[:16] for t in parsed["tags"] if str(t).strip()][:6]
+    except Exception as e:
+        logger.warning(f"[BookPack] LLM 生成建书包降级为规则版: {e}")
+
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "novel_id": str(novel_id),
+            "mode": mode,
+            "titles": titles,
+            "synopses": synopses,
+            "tags": tags,
+        },
+    }
+
+
+@router.post("/novels/{novel_id}/submission-zip")
+async def export_submission_zip_endpoint(novel_id: str):
+    """
+    一键导出带 900×1200 封面的投稿资料包 ZIP：
+    1. 01_书名与简介.txt
+    2. 02_全书正文_分卷排版.txt
+    3. 03_全书正文.docx
+    4. 04_封面_900x1200.jpg（若无封面自动生成 900×1200 规范底图）
+    """
+    import io
+    import zipfile
+    from datetime import datetime
+    from app.core.database import get_standalone_db
+    from app.services.manuscript_export_service import ManuscriptExportService
+
+    db = await get_standalone_db()
+    try:
+        col_cur = await db.execute("PRAGMA table_info(novels)")
+        novel_cols = {r[1] for r in await col_cur.fetchall()}
+        cover_expr = "cover_url" if "cover_url" in novel_cols else ("cover" if "cover" in novel_cols else "''")
+        cur = await db.execute(
+            f"SELECT id, title, genre, description, {cover_expr} FROM novels WHERE id = ? LIMIT 1",
+            (str(novel_id),),
+        )
+        n_row = await cur.fetchone()
+        if not n_row:
+            raise HTTPException(status_code=404, detail="作品不存在")
+        novel_title = (n_row[1] or "未命名作品").strip()
+        genre = (n_row[2] or "").strip()
+        desc = (n_row[3] or "").strip()
+        cover_ref = (n_row[4] or "").strip()
+    finally:
+        await db.close()
+
+    # 1. 生成规范 TXT 与 Word（复用 ManuscriptExportService）
+    txt_res = await ManuscriptExportService.export(novel_id=str(novel_id), export_format="txt", platform="fanqie")
+    docx_res = await ManuscriptExportService.export(novel_id=str(novel_id), export_format="docx", platform="fanqie")
+
+    txt_path = Path(txt_res.get("filepath") or txt_res.get("file_path") or "")
+    docx_path = Path(docx_res.get("filepath") or docx_res.get("file_path") or "")
+
+    # 2. 生成 900×1200 封面 JPG（优先缩放已有封面，否则 Pillow 生成规范纯色封面）
+    cover_bytes = b""
+    try:
+        from PIL import Image, ImageDraw
+        img = None
+        if cover_ref:
+            candidate = Path(cover_ref)
+            if not candidate.is_absolute():
+                candidate = Path(__file__).resolve().parents[2] / cover_ref.lstrip("/\\")
+            if candidate.exists() and candidate.is_file():
+                img = Image.open(candidate).convert("RGB")
+        if img is None:
+            img = Image.new("RGB", (900, 1200), color=(34, 42, 58))
+            draw = ImageDraw.Draw(img)
+            draw.rectangle([(48, 48), (852, 1152)], outline=(196, 164, 108), width=4)
+        else:
+            # 居中裁剪并缩放至 900x1200
+            target_ratio = 900 / 1200
+            w, h = img.size
+            cur_ratio = w / max(1, h)
+            if cur_ratio > target_ratio:
+                new_w = int(h * target_ratio)
+                left = (w - new_w) // 2
+                img = img.crop((left, 0, left + new_w, h))
+            else:
+                new_h = int(w / target_ratio)
+                top = (h - new_h) // 2
+                img = img.crop((0, top, w, top + new_h))
+            img = img.resize((900, 1200), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=92)
+        cover_bytes = buf.getvalue()
+    except Exception as e:
+        logger.warning(f"[SubmissionZip] 封面处理降级: {e}")
+
+    exports_dir = Path(__file__).resolve().parents[2] / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    safe_title = "".join(c for c in novel_title if c not in r'\/:*?"<>|')[:30] or "novel"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    zip_name = f"{safe_title}_投稿资料包_{ts}.zip"
+    zip_path = exports_dir / zip_name
+
+    intro_text = (
+        f"书名：{novel_title}\n"
+        f"题材：{genre or '未分类'}\n"
+        f"导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n"
+        f"【作品简介】\n{desc or '（尚未填写简介）'}\n"
+    )
+
+    files_included: List[str] = []
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("01_书名与简介.txt", intro_text.encode("utf-8"))
+        files_included.append("01_书名与简介.txt")
+        if txt_path.exists():
+            zf.write(txt_path, arcname="02_全书正文_分卷排版.txt")
+            files_included.append("02_全书正文_分卷排版.txt")
+        if docx_path.exists():
+            zf.write(docx_path, arcname="03_全书正文.docx")
+            files_included.append("03_全书正文.docx")
+        if cover_bytes:
+            zf.writestr("04_封面_900x1200.jpg", cover_bytes)
+            files_included.append("04_封面_900x1200.jpg")
+
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "novel_id": str(novel_id),
+            "filename": zip_name,
+            "file_path": str(zip_path),
+            "download_url": f"/api/exports/{zip_name}",
+            "size_bytes": zip_path.stat().st_size,
+            "files": files_included,
+            "cover_size": "900x1200" if cover_bytes else None,
+        },
+    }

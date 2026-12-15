@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, Button, Drawer, Empty, Segmented, Select, Space, Spin, Tag, Tooltip, Typography,
+  Alert, Button, Empty, Modal, Segmented, Select, Space, Spin, Tag, Tooltip, Typography,
 } from 'antd';
 import { getCategories, getRanking, type Book } from '../../services/rankingApi';
 import { RankingBookCard, type RankingBook } from '../../components/ranking/RankingBookCard';
@@ -113,11 +113,12 @@ export default function RankingPicker({ onPick, pickedId }: Props) {
       <Button size="small" onClick={() => setOpen(true)}>
         选择书籍 · 打开扫榜面板
       </Button>
-      <Drawer
+      <Modal
         open={open}
-        onClose={() => setOpen(false)}
-        placement="right"
-        size={580}
+        onCancel={() => setOpen(false)}
+        footer={null}
+        centered
+        width={620}
         maskClosable={false}
         title="AI 扫榜 · 选一本改编成漫剧"
       >
@@ -224,7 +225,7 @@ export default function RankingPicker({ onPick, pickedId }: Props) {
             })}
           </div>
         </Space>
-      </Drawer>
+      </Modal>
     </>
   );
 }

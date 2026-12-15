@@ -9,9 +9,9 @@
  * （如「男频-东方仙侠」）供书架等处展示。
  * 该卡是唯一入口：「分类与标签」阶段的频道/分类选择器为只读。
  */
-import React from 'react';
-import { Card, Radio, Select, Space, Typography, Alert, Tag } from 'antd';
-import { AimOutlined, LockOutlined } from '@ant-design/icons';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Card, Radio, Select, Space, Typography, Alert, Tag, InputNumber, Button, Tooltip, message } from 'antd';
+import { AimOutlined, FireOutlined, LockOutlined } from '@ant-design/icons';
 import {
   CREATION_CHANNELS,
   SHORT_WORD_TIERS,
@@ -21,15 +21,35 @@ import {
   type ChannelKey,
 } from '@/constants/creationLexicon';
 import type { ProjectBlueprint, StoryLength, ShortWordTier } from '@/types/incubation';
+import {
+  aggregateTopicChips,
+  boardSpecs,
+  grabBenchmark,
+  type TopicChip,
+} from '@/views/incubation/benchmarkBoards';
 
 const { Text } = Typography;
 
 export interface SourcePositioningPatch {
   story_length?: StoryLength;
   word_count_tier?: ShortWordTier;
+  short_target_words?: number;
+  short_section_count?: number;
   channel: ChannelKey | '';
   category: string;
 }
+
+const SHORT_WORD_PRESETS: Array<{ value: number; label: string }> = [
+  { value: 6000, label: '6,000 字' },
+  { value: 8000, label: '8,000 字' },
+  { value: 10000, label: '10,000 字' },
+  { value: 12000, label: '12,000 字' },
+  { value: 15000, label: '15,000 字' },
+  { value: 18000, label: '18,000 字' },
+  { value: 20000, label: '20,000 字' },
+  { value: 21000, label: '21,000 字' },
+  { value: 30000, label: '30,000 字' },
+];
 
 export interface SourcePositioningCardProps {
   isDark: boolean;
@@ -42,8 +62,9 @@ export interface SourcePositioningCardProps {
   showValidation?: boolean;
 }
 
-/** 频道 + 分类是否已完整设定 */
+/** 频道 + 分类是否已完整设定（短篇不分男女频，只需选定短篇题材即可） */
 export function isPositioningComplete(bp?: Partial<ProjectBlueprint> | null): boolean {
+  if (bp?.story_length === 'short') return Boolean(bp?.category);
   return Boolean(bp?.channel && bp?.category);
 }
 
@@ -60,6 +81,68 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
   const category = blueprint?.category || '';
   const categories = categoriesOfChannel(channel, storyLength);
   const complete = isPositioningComplete(blueprint);
+
+  // 实时抓取热门题材（长篇走长篇多平台榜，短篇走番茄短故事+知乎盐言）
+  const [hotTopics, setHotTopics] = useState<TopicChip[]>([]);
+  const [hotLoading, setHotLoading] = useState(false);
+
+  useEffect(() => {
+    setHotTopics([]);
+  }, [storyLength, channel]);
+
+  const handleGrabHotTopics = useCallback(async () => {
+    if (storyLength !== 'short' && !channel) {
+      message.warning('请先选择频道（男频 / 女频）');
+      return;
+    }
+    setHotLoading(true);
+    try {
+      const specs = boardSpecs(storyLength, channel);
+      const result = await grabBenchmark(specs, {
+        channel: storyLength === 'short' ? 'short' : (channel || 'male'),
+        topics: [],
+        topN: 10,
+      });
+      const chips = aggregateTopicChips(result.groups.flatMap((g) => g.books), 8);
+      setHotTopics(chips);
+      if (chips.length === 0) {
+        message.info('暂未抓到今日热门题材，请稍后再试');
+      } else {
+        message.success(`已抓取 ${chips.length} 个${storyLength === 'short' ? '短篇' : '长篇'}热门题材，点击即可选用`);
+      }
+    } catch (err) {
+      console.warn('[SourcePositioningCard] 抓取热门题材失败:', err);
+      message.error('抓取热门题材失败，请稍后再试');
+    } finally {
+      setHotLoading(false);
+    }
+  }, [channel, storyLength]);
+
+  const handlePickHotTopic = useCallback(
+    (topicName: string) => {
+      // 优先匹配静态分类池中的精确/近似项，未收录的跨平台新热门题材也允许直接选用
+      const exact = categories.find((c) => c === topicName);
+      const fuzzy = exact || categories.find((c) => c.includes(topicName) || topicName.includes(c));
+      const chosen = fuzzy || topicName;
+      onChange({
+        story_length: storyLength,
+        word_count_tier: storyLength === 'short' ? wordTier : undefined,
+        short_target_words: storyLength === 'short' ? (blueprint?.short_target_words || 12000) : undefined,
+        short_section_count: storyLength === 'short' ? (blueprint?.short_section_count || 8) : undefined,
+        channel,
+        category: chosen,
+      });
+    },
+    [categories, onChange, storyLength, wordTier, blueprint?.short_target_words, blueprint?.short_section_count, channel],
+  );
+
+  const selectOptions = useMemo(() => {
+    const base = categories.map((c) => ({ label: c, value: c }));
+    if (category && !categories.includes(category)) {
+      return [{ label: `${category}（热门题材）`, value: category }, ...base];
+    }
+    return base;
+  }, [categories, category]);
 
   const handleLengthChange = (nextLength: StoryLength) => {
     // 切换长篇/短篇时清空分类（两套分类池不同）
@@ -135,6 +218,8 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
                 onChange({
                   story_length: 'short',
                   word_count_tier: e.target.value as ShortWordTier,
+                  short_target_words: blueprint?.short_target_words || 12000,
+                  short_section_count: blueprint?.short_section_count || 8,
                   channel,
                   category,
                 })
@@ -147,41 +232,170 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
             />
           </div>
         )}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>频道（单选）</Text>
-          <Radio.Group
-            value={channel}
-            onChange={(e) => handleChannelChange(e.target.value as ChannelKey)}
-            options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
-            optionType="button"
-            buttonStyle="solid"
-            size="small"
-            disabled={readOnly}
-          />
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 220, flex: 1 }}>
-          <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>
-            {storyLength === 'short' ? '短篇题材' : '分类'}（单选
-            {channel ? ` · ${channelName(channel)} ${categories.length} 类` : ''}）
-          </Text>
+        {storyLength === 'short' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }} data-testid="short-story-spec-controls">
+            <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>
+              目标总字数（10 档）与全篇分节
+            </Text>
+            <Space size={6} wrap>
+              <Select
+                size="small"
+                style={{ width: 116 }}
+                disabled={readOnly}
+                value={
+                  SHORT_WORD_PRESETS.some((p) => p.value === (blueprint?.short_target_words || 12000))
+                    ? (blueprint?.short_target_words || 12000)
+                    : -1
+                }
+                onChange={(val) => {
+                  const nextWords = val === -1 ? (blueprint?.short_target_words || 16000) : Number(val);
+                  onChange({
+                    story_length: 'short',
+                    word_count_tier: wordTier,
+                    short_target_words: nextWords,
+                    short_section_count: blueprint?.short_section_count || 8,
+                    channel,
+                    category,
+                  });
+                }}
+                options={[...SHORT_WORD_PRESETS, { value: -1, label: '自定义' }]}
+              />
+              <InputNumber
+                size="small"
+                min={3000}
+                max={50000}
+                step={1000}
+                disabled={readOnly}
+                value={blueprint?.short_target_words || 12000}
+                onChange={(v) => {
+                  if (v === null || v === undefined) return;
+                  const n = Math.min(50000, Math.max(3000, Math.round(Number(v))));
+                  if (!Number.isFinite(n)) return;
+                  onChange({
+                    story_length: 'short',
+                    word_count_tier: wordTier,
+                    short_target_words: n,
+                    short_section_count: blueprint?.short_section_count || 8,
+                    channel,
+                    category,
+                  });
+                }}
+                style={{ width: 96 }}
+              />
+              <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>分</Text>
+              <InputNumber
+                size="small"
+                min={3}
+                max={30}
+                step={1}
+                disabled={readOnly}
+                value={blueprint?.short_section_count || 8}
+                onChange={(v) => {
+                  if (v === null || v === undefined) return;
+                  const n = Math.min(30, Math.max(3, Math.round(Number(v))));
+                  if (!Number.isFinite(n)) return;
+                  onChange({
+                    story_length: 'short',
+                    word_count_tier: wordTier,
+                    short_target_words: blueprint?.short_target_words || 12000,
+                    short_section_count: n,
+                    channel,
+                    category,
+                  });
+                }}
+                style={{ width: 70 }}
+              />
+              <Text style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+                节（每节约 {Math.round((blueprint?.short_target_words || 12000) / Math.max(1, blueprint?.short_section_count || 8)).toLocaleString()} 字 · 建议第一人称）
+              </Text>
+            </Space>
+          </div>
+        )}
+        {storyLength !== 'short' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>频道（单选）</Text>
+            <Radio.Group
+              value={channel}
+              onChange={(e) => handleChannelChange(e.target.value as ChannelKey)}
+              options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
+              optionType="button"
+              buttonStyle="solid"
+              size="small"
+              disabled={readOnly}
+            />
+          </div>
+        )}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 260, flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>
+              {storyLength === 'short'
+                ? `短篇题材（单选 · ${categories.length} 类）`
+                : `分类（单选${channel ? ` · ${channelName(channel)} ${categories.length} 类` : ''}）`}
+            </Text>
+            {!readOnly && (
+              <Tooltip title={`从今日${storyLength === 'short' ? '短故事 / 盐言' : '各大平台'}实时榜单聚合热门题材`}>
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<FireOutlined />}
+                  loading={hotLoading}
+                  disabled={storyLength !== 'short' && !channel}
+                  onClick={() => void handleGrabHotTopics()}
+                  style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                  data-testid="grab-hot-topics-btn"
+                >
+                  抓取热门题材
+                </Button>
+              </Tooltip>
+            )}
+          </div>
           <Select
             size="small"
             style={{ width: '100%' }}
-            placeholder={channel ? (storyLength === 'short' ? '选择短篇题材' : '选择分类') : '请先选择频道'}
+            placeholder={storyLength === 'short' ? '选择短篇题材' : (channel ? '选择分类' : '请先选择频道')}
             value={category || undefined}
-            disabled={readOnly || !channel}
+            disabled={readOnly || (storyLength !== 'short' && !channel)}
             showSearch
             optionFilterProp="label"
             onChange={(v) =>
               onChange({
                 story_length: storyLength,
                 word_count_tier: storyLength === 'short' ? wordTier : undefined,
+                short_target_words: storyLength === 'short' ? (blueprint?.short_target_words || 12000) : undefined,
+                short_section_count: storyLength === 'short' ? (blueprint?.short_section_count || 8) : undefined,
                 channel,
                 category: v,
               })
             }
-            options={categories.map((c) => ({ label: c, value: c }))}
+            options={selectOptions}
           />
+          {hotTopics.length > 0 && !readOnly && (
+            <div
+              data-testid="hot-topics-list"
+              style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}
+            >
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                今日热门：
+              </Text>
+              {hotTopics.map((chip) => {
+                const active = category === chip.name || (category && chip.name.includes(category));
+                return (
+                  <Tooltip
+                    key={chip.name}
+                    title={`今日在榜 ${chip.count} 本 · 覆盖 ${chip.platforms} 个平台，点击直接选中`}
+                  >
+                    <Tag
+                      color={active ? 'blue' : 'default'}
+                      onClick={() => handlePickHotTopic(chip.name)}
+                      style={{ cursor: 'pointer', margin: 0, fontSize: 11.5, borderRadius: 999 }}
+                    >
+                      {chip.name}
+                    </Tag>
+                  </Tooltip>
+                );
+              })}
+            </div>
+          )}
         </div>
       </Space>
 
@@ -192,9 +406,11 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
           style={{ marginTop: 12, borderRadius: 8 }}
           description={
             <span style={{ fontSize: 12 }}>
-              {!channel
-                ? '请先选择频道（男频 / 女频），再选择分类，才能进入孵化工作区。'
-                : '请选择该频道下的具体分类，才能进入孵化工作区。'}
+              {storyLength === 'short'
+                ? '请选择短篇题材，才能进入孵化工作区。'
+                : !channel
+                  ? '请先选择频道（男频 / 女频），再选择分类，才能进入孵化工作区。'
+                  : '请选择该频道下的具体分类，才能进入孵化工作区。'}
             </span>
           }
         />

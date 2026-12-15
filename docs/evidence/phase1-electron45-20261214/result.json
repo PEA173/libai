@@ -1,0 +1,45 @@
+{
+  "timestamp": "2026-12-14T05:09:19.150Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "checks": {
+    "p1_1_statusBar": {
+      "visible": true,
+      "badgeText": "人手写感 70\n套话6\n· 2万签约 1%",
+      "badgeHeight": 19.20001220703125,
+      "popoverContains4Dims": false
+    },
+    "p1_2_guardLocalScan": {
+      "visible": true,
+      "headerText": "本地秒查（0 消耗）\n防吃书 0\n高频词 2",
+      "detectedRepeatedWords": true
+    },
+    "p1_3_inlineActions": {
+      "deAiButtonVisible": true,
+      "conflictButtonVisible": true,
+      "popupLeftX": 294,
+      "firstBtnVisibleUnclipped": true
+    },
+    "p1_4_updateChapterInfoBtn": {
+      "visible": true,
+      "text": "更新本章资料",
+      "matchesExpectedLabel": true
+    }
+  },
+  "cleanup": {
+    "novelDeleted": true,
+    "verifiedGone": true
+  },
+  "consoleErrors": [
+    "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+    "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+    "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead.",
+    "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+    "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead.",
+    "Warning: [antd: Drawer] `width` is deprecated. Please use `size` instead.",
+    "Warning: [antd: message] Static function can not consume context like dynamic theme. Please use 'App' component instead.",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}

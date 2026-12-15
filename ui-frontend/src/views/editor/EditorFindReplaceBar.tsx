@@ -9,7 +9,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Button, Input, Tooltip, message, Space } from 'antd';
+import { Button, Input, Tooltip, message, Space, Segmented } from 'antd';
 import {
   SearchOutlined,
   ArrowUpOutlined,
@@ -19,12 +19,15 @@ import {
 } from '@ant-design/icons';
 import type { Editor } from '@tiptap/react';
 import { DS_Z } from '@/design-system/tokens/layers';
+import client from '@/api/client';
 
 export interface EditorFindReplaceBarProps {
   open: boolean;
   editor: Editor | null;
+  novelId?: string;
   onClose: () => void;
   onChanged?: () => void;
+  onBookReplaced?: () => void;
 }
 
 interface MatchPosition {
@@ -35,14 +38,19 @@ interface MatchPosition {
 export default function EditorFindReplaceBar({
   open,
   editor,
+  novelId,
   onClose,
   onChanged,
+  onBookReplaced,
 }: EditorFindReplaceBarProps) {
   const [query, setQuery] = useState('');
   const [replaceText, setReplaceText] = useState('');
   const [showReplace, setShowReplace] = useState(false);
+  const [scope, setScope] = useState<'chapter' | 'book'>('chapter');
   const [matches, setMatches] = useState<MatchPosition[]>([]);
   const [currentIndex, setCurrentIndex] = useState(-1);
+  const [bookMatchSummary, setBookMatchSummary] = useState<{ chapters: number; total: number } | null>(null);
+  const [bookBusy, setBookBusy] = useState(false);
 
   const queryInputRef = useRef<any>(null);
 
@@ -170,6 +178,62 @@ export default function EditorFindReplaceBar({
 
   if (!open) return null;
 
+  // 全书搜词预览（防抖 300ms）
+  useEffect(() => {
+    if (!open || scope !== 'book' || !novelId || !query.trim()) {
+      setBookMatchSummary(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void client
+        .post(`/novel/${encodeURIComponent(novelId)}/replace-all`, {
+          find_text: query,
+          replace_text: '',
+          dry_run: true,
+        })
+        .then((res: any) => {
+          const d = res?.data ?? res;
+          setBookMatchSummary({
+            chapters: Array.isArray(d?.matched_chapters) ? d.matched_chapters.length : 0,
+            total: Number(d?.total_matches || 0),
+          });
+        })
+        .catch((err) => {
+          console.warn('[FindReplaceBar] 全书搜词失败:', err);
+          setBookMatchSummary(null);
+        });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [open, scope, novelId, query]);
+
+  const handleBookReplaceAll = async () => {
+    if (!novelId || !query.trim() || bookBusy) return;
+    setBookBusy(true);
+    try {
+      const res: any = await client.post(`/novel/${encodeURIComponent(novelId)}/replace-all`, {
+        find_text: query,
+        replace_text: replaceText,
+        dry_run: false,
+      });
+      const d = res?.data ?? res;
+      const replaced = Number(d?.replaced_chapters || 0);
+      const total = Number(d?.total_matches || 0);
+      const snaps = Number(d?.snapshot_count || 0);
+      if (total > 0) {
+        message.success(`全书替换完成：共替换 ${replaced} 章 ${total} 处（已自动保存 ${snaps} 份改前快照）`);
+        setBookMatchSummary({ chapters: 0, total: 0 });
+        onBookReplaced?.();
+      } else {
+        message.info('全书未找到匹配内容');
+      }
+    } catch (err) {
+      console.error('[FindReplaceBar] 全书批量替换失败:', err);
+      message.error('全书替换失败，请稍后再试');
+    } finally {
+      setBookBusy(false);
+    }
+  };
+
   return (
     <div
       role="search"
@@ -193,14 +257,26 @@ export default function EditorFindReplaceBar({
     >
       {/* 查找行 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {novelId && (
+          <Segmented
+            size="small"
+            value={scope}
+            onChange={(v) => setScope(v as 'chapter' | 'book')}
+            options={[
+              { value: 'chapter', label: '本章' },
+              { value: 'book', label: '全书' },
+            ]}
+          />
+        )}
         <Input
           ref={queryInputRef}
           size="small"
-          placeholder="查找正文..."
+          placeholder={scope === 'book' ? '全书搜词...' : '查找正文...'}
           prefix={<SearchOutlined style={{ color: 'var(--ds-text-tertiary)', fontSize: 12 }} />}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onPressEnter={(e) => {
+            if (scope === 'book') return;
             if (e.shiftKey) handlePrev();
             else handleNext();
           }}
@@ -208,8 +284,14 @@ export default function EditorFindReplaceBar({
         />
 
         {query.trim() && (
-          <span style={{ fontSize: 11, color: 'var(--ds-text-secondary)', minWidth: 44, textAlign: 'center' }}>
-            {matches.length > 0 ? `${currentIndex + 1}/${matches.length}` : '无匹配'}
+          <span style={{ fontSize: 11, color: 'var(--ds-text-secondary)', minWidth: 52, textAlign: 'center' }}>
+            {scope === 'book'
+              ? bookMatchSummary
+                ? `${bookMatchSummary.chapters}章/${bookMatchSummary.total}处`
+                : '扫描中'
+              : matches.length > 0
+                ? `${currentIndex + 1}/${matches.length}`
+                : '无匹配'}
           </span>
         )}
 
@@ -264,23 +346,38 @@ export default function EditorFindReplaceBar({
           />
 
           <Space size={4}>
-            <Button
-              size="small"
-              onClick={handleReplaceOne}
-              disabled={matches.length === 0}
-              style={{ fontSize: 12, padding: '0 8px' }}
-            >
-              替换
-            </Button>
-            <Button
-              size="small"
-              type="primary"
-              onClick={handleReplaceAll}
-              disabled={matches.length === 0}
-              style={{ fontSize: 12, padding: '0 8px' }}
-            >
-              全部替换
-            </Button>
+            {scope === 'chapter' ? (
+              <>
+                <Button
+                  size="small"
+                  onClick={handleReplaceOne}
+                  disabled={matches.length === 0}
+                  style={{ fontSize: 12, padding: '0 8px' }}
+                >
+                  替换
+                </Button>
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={handleReplaceAll}
+                  disabled={matches.length === 0}
+                  style={{ fontSize: 12, padding: '0 8px' }}
+                >
+                  全部替换
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="small"
+                type="primary"
+                loading={bookBusy}
+                disabled={!bookMatchSummary || bookMatchSummary.total === 0}
+                onClick={() => void handleBookReplaceAll()}
+                style={{ fontSize: 12, padding: '0 8px' }}
+              >
+                全书替换（先存快照）
+              </Button>
+            )}
           </Space>
         </div>
       )}

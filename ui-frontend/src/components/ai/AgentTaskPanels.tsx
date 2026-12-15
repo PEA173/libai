@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Drawer, Empty, Input, List, Progress, Space, Tag, Tooltip } from 'antd';
+import { Button, Empty, Input, List, Modal, Progress, Space, Tag, Tooltip } from 'antd';
 import type {
   ChatGoalState,
   ChatScheduleItem,
@@ -173,14 +173,20 @@ export const AgentScheduleDrawer: React.FC<AgentScheduleDrawerProps> = ({
   };
 
   return (
-    <Drawer
-      title="定时提醒"
+    <Modal
+      title={
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 28 }}>
+          <span>定时提醒</span>
+          <Button size="small" onClick={onRefresh}>刷新列表</Button>
+        </div>
+      }
       open={open}
-      onClose={onClose}
-      size={440}
-      data-testid="global-schedule-drawer"
-      extra={<Button size="small" onClick={onRefresh}>刷新列表</Button>}
+      onCancel={onClose}
+      footer={null}
+      centered
+      width={480}
     >
+      <div data-testid="global-schedule-drawer">
       {items.length === 0 ? (
         <Empty description="还没有定时提醒。在下面新建一条，或直接对我说「每天 9 点提醒我复盘昨天的稿子」。" />
       ) : (
@@ -225,6 +231,7 @@ export const AgentScheduleDrawer: React.FC<AgentScheduleDrawerProps> = ({
           新建提醒
         </Button>
       </div>
-    </Drawer>
+      </div>
+    </Modal>
   );
 };

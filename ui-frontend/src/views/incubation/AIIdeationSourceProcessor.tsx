@@ -51,7 +51,22 @@ export const AIIdeationSourceProcessor: React.FC<AIIdeationSourceProcessorProps>
   // 宁缺毋滥阻断：AI/数据不可用时不产占位内容，展示明确原因
   const [blocked, setBlocked] = useState<any>(null);
   const [count, setCount] = useState(6);
-  const [temperature, setTemperature] = useState(0.8);
+  const [temperature, setTemperature] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('libai_ideation_temperature'));
+      if (Number.isFinite(saved) && saved >= 0.1 && saved <= 1.0) return saved;
+    } catch (err) {
+      console.warn('[AIIdeationSourceProcessor] 读取创造性偏好失败:', err);
+    }
+    return 0.8;
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('libai_ideation_temperature', String(temperature));
+    } catch (err) {
+      console.warn('[AIIdeationSourceProcessor] 保存创造性偏好失败:', err);
+    }
+  }, [temperature]);
   const [customPrompt, setCustomPrompt] = useState('');
   const [selectedCards, setSelectedCards] = useState<string[]>([]);
   const [showDetailModal, setShowDetailModal] = useState(false);

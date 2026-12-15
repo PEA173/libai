@@ -738,7 +738,7 @@ def _book_from_api_item(item: Dict, *, platform: str, gender: str, rank_type: st
         collection_count=0,
         rating=0.0,
         tags=json.dumps([sample_category] if sample_category else []),
-        description=description[:200] if description else "",
+        description=description if description else "",
         cover_url=cover_url,
         rank_type=rank_type,
         gender=gender,
@@ -1889,7 +1889,7 @@ class RankingService:
                             rating=0.0,
                             # T-100：只留真实分类，不再每本硬塞「热门」
                             tags=json.dumps([sample_category] if sample_category else []),
-                            description=description[:200] if description else "",
+                            description=description if description else "",
                             cover_url=cover_url if cover_url else "",
                             rank_type=rank_type,
                             gender=gender,

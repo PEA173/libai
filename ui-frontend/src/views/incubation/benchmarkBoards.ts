@@ -95,9 +95,206 @@ export function filterByChannel(books: Book[], channel: 'male' | 'female' | 'sho
   });
 }
 
-/** 只抓当前题材（分类 / 核心流派 / 关键标签任一命中），空值表示不过滤 */
+interface CategoryCrossMap {
+  /** 各平台原生分类名（必须与 constants/rankingChannels.ts 一致） */
+  platforms: Partial<Record<'fanqie' | 'qimao' | 'qidian' | 'faloo' | 'zhihu_yanyan', string>>;
+  /** 跨平台同义词簇（用于总榜回退过滤，覆盖晋江结构串、飞卢/七猫/起点变体） */
+  synonyms: string[];
+}
+
+/**
+ * 标准分类（男频 19 类 + 女频 18 类）→ 各平台原生分类 & 同义词簇。
+ * 保留现有 19/18 类作为统一真源（不破坏流派库、标签库和旧项目），在抓榜层完成跨平台翻译。
+ */
+const CATEGORY_CROSS_MAP: Record<string, CategoryCrossMap> = {
+  // === 男频 19 类 ===
+  西方奇幻: {
+    platforms: { fanqie: '西方奇幻', qimao: '玄幻奇幻', qidian: '奇幻', faloo: '玄幻奇幻' },
+    synonyms: ['西方奇幻', '奇幻', '玄幻奇幻', '西幻', '魔法', '异世', '异世大陆', '神话传说'],
+  },
+  东方仙侠: {
+    platforms: { fanqie: '东方仙侠', qimao: '武侠仙侠', qidian: '仙侠', faloo: '武侠仙侠' },
+    synonyms: ['东方仙侠', '仙侠', '修仙', '修真', '武侠仙侠', '武侠修真', '玄幻仙侠', '古典仙侠', '幻想修仙'],
+  },
+  传统玄幻: {
+    platforms: { fanqie: '传统玄幻', qimao: '玄幻奇幻', qidian: '玄幻', faloo: '玄幻奇幻' },
+    synonyms: ['传统玄幻', '东方玄幻', '玄幻', '玄幻奇幻', '高武世界', '异世大陆'],
+  },
+  玄幻脑洞: {
+    platforms: { fanqie: '玄幻脑洞', qimao: '玄幻奇幻', qidian: '玄幻', faloo: '玄幻奇幻' },
+    synonyms: ['玄幻脑洞', '玄幻', '玄幻奇幻', '东方玄幻', '诸天无限'],
+  },
+  科幻末世: {
+    platforms: { fanqie: '科幻末世', qimao: '科幻', qidian: '科幻', faloo: '科幻网游' },
+    synonyms: ['科幻末世', '科幻', '末世', '未来科幻', '科幻网游', '星际', '幻想未来'],
+  },
+  都市日常: {
+    platforms: { fanqie: '都市日常', qimao: '都市', qidian: '都市', faloo: '都市言情' },
+    synonyms: ['都市日常', '都市', '现实', '都市生活', '都市言情'],
+  },
+  都市修真: {
+    platforms: { fanqie: '都市修真', qimao: '都市', qidian: '都市', faloo: '都市言情' },
+    synonyms: ['都市修真', '都市异能', '都市', '修真', '异术超能'],
+  },
+  都市高武: {
+    platforms: { fanqie: '都市高武', qimao: '都市', qidian: '都市', faloo: '玄幻奇幻' },
+    synonyms: ['都市高武', '高武', '都市异能', '都市', '异能'],
+  },
+  都市种田: {
+    platforms: { fanqie: '都市种田', qimao: '都市', qidian: '都市', faloo: '都市言情' },
+    synonyms: ['都市种田', '种田', '都市', '乡村', '神豪'],
+  },
+  都市脑洞: {
+    platforms: { fanqie: '都市脑洞', qimao: '都市', qidian: '都市', faloo: '都市言情' },
+    synonyms: ['都市脑洞', '都市异能', '都市', '脑洞'],
+  },
+  战神赘婿: {
+    platforms: { fanqie: '战神赘婿', qimao: '都市', qidian: '都市', faloo: '都市言情' },
+    synonyms: ['战神赘婿', '战神', '赘婿', '神医', '兵王', '都市'],
+  },
+  历史古代: {
+    platforms: { fanqie: '历史古代', qimao: '历史', qidian: '历史', faloo: '军事历史' },
+    synonyms: ['历史古代', '历史', '军事历史', '架空历史', '古代'],
+  },
+  历史脑洞: {
+    platforms: { fanqie: '历史脑洞', qimao: '历史', qidian: '历史', faloo: '军事历史' },
+    synonyms: ['历史脑洞', '历史', '军事历史', '架空历史'],
+  },
+  抗战谍战: {
+    platforms: { fanqie: '抗战谍战', qimao: '军事', qidian: '军事', faloo: '军事历史' },
+    synonyms: ['抗战谍战', '军事', '抗战', '谍战', '军事历史', '战争', '战争幻想'],
+  },
+  悬疑灵异: {
+    platforms: { fanqie: '悬疑灵异', qimao: '奇闻异事', qidian: '悬疑灵异', faloo: '恐怖灵异' },
+    synonyms: ['悬疑灵异', '悬疑', '灵异', '奇闻异事', '恐怖灵异', '灵异神怪', '惊悚', '诡异'],
+  },
+  悬疑脑洞: {
+    platforms: { fanqie: '悬疑脑洞', qimao: '奇闻异事', qidian: '悬疑灵异', faloo: '恐怖灵异' },
+    synonyms: ['悬疑脑洞', '悬疑', '悬疑灵异', '恐怖灵异', '灵异神怪', '奇闻异事', '规则怪谈', '惊悚'],
+  },
+  游戏体育: {
+    platforms: { fanqie: '游戏体育', qimao: '游戏', qidian: '游戏', faloo: '科幻网游' },
+    synonyms: ['游戏体育', '游戏', '体育', '网游', '虚拟网游', '电竞', '科幻网游', '网游电竞'],
+  },
+  动漫衍生: {
+    platforms: { fanqie: '动漫衍生', qimao: 'N次元', qidian: '轻小说', faloo: '同人小说' },
+    synonyms: ['动漫衍生', '同人', '同人小说', '动漫同人', '轻小说', 'N次元', '二次元', '综漫'],
+  },
+  男频衍生: {
+    platforms: { fanqie: '男频衍生', qimao: 'N次元', qidian: '诸天无限', faloo: '同人小说' },
+    synonyms: ['男频衍生', '同人', '同人小说', '动漫同人', '影视同人', '诸天无限', '轻小说', 'N次元'],
+  },
+
+  // === 女频 18 类（与男频不重名的补充项；重名项科幻末世/游戏体育/悬疑脑洞已覆盖，按女频在 platformCategoryFor 特判） ===
+  古风世情: {
+    platforms: { fanqie: '古风世情', qimao: '古代言情', zhihu_yanyan: '言情' },
+    synonyms: ['古风世情', '古代言情', '古言', '古色古香', '世情', '架空历史'],
+  },
+  古言脑洞: {
+    platforms: { fanqie: '古言脑洞', qimao: '古代言情', zhihu_yanyan: '脑洞' },
+    synonyms: ['古言脑洞', '古代言情', '古言', '古色古香', '架空历史', '穿越'],
+  },
+  宫斗宅斗: {
+    platforms: { fanqie: '宫斗宅斗', qimao: '宫闱宅斗', zhihu_yanyan: '言情' },
+    synonyms: ['宫斗宅斗', '宫闱宅斗', '宫斗', '宅斗', '古代言情', '古色古香', '架空历史'],
+  },
+  玄幻言情: {
+    platforms: { fanqie: '玄幻言情', qimao: '玄幻仙侠', zhihu_yanyan: '脑洞' },
+    synonyms: ['玄幻言情', '玄幻仙侠', '仙侠', '奇幻', '幻想未来', '古色古香'],
+  },
+  种田: {
+    platforms: { fanqie: '种田', qimao: '古代言情', zhihu_yanyan: '言情' },
+    synonyms: ['种田', '经商', '古代言情', '古色古香', '架空历史', '年代'],
+  },
+  年代: {
+    platforms: { fanqie: '年代', qimao: '现代言情', zhihu_yanyan: '现实情感' },
+    synonyms: ['年代', '现代言情', '近代现代', '七零', '八零', '九零'],
+  },
+  现言脑洞: {
+    platforms: { fanqie: '现言脑洞', qimao: '现代言情', zhihu_yanyan: '脑洞' },
+    synonyms: ['现言脑洞', '现代言情', '现言', '近代现代', '脑洞'],
+  },
+  快穿: {
+    platforms: { fanqie: '快穿', qimao: '玄幻仙侠', zhihu_yanyan: '脑洞' },
+    synonyms: ['快穿', '穿书', '系统', '幻想未来', '玄幻仙侠'],
+  },
+  青春甜宠: {
+    platforms: { fanqie: '青春甜宠', qimao: '现代言情', zhihu_yanyan: '甜宠' },
+    synonyms: ['青春甜宠', '甜宠', '校园', '现代言情', '近代现代'],
+  },
+  星光璀璨: {
+    platforms: { fanqie: '星光璀璨', qimao: '现代言情', zhihu_yanyan: '言情' },
+    synonyms: ['星光璀璨', '娱乐圈', '现代言情', '近代现代'],
+  },
+  女频悬疑: {
+    platforms: { fanqie: '女频悬疑', qimao: '现代言情', zhihu_yanyan: '悬疑' },
+    synonyms: ['女频悬疑', '悬疑', '推理', '惊悚', '刑侦'],
+  },
+  职场婚恋: {
+    platforms: { fanqie: '职场婚恋', qimao: '现代言情', zhihu_yanyan: '现实情感' },
+    synonyms: ['职场婚恋', '职场', '婚恋', '现代言情', '近代现代'],
+  },
+  豪门总裁: {
+    platforms: { fanqie: '豪门总裁', qimao: '现代言情', zhihu_yanyan: '言情' },
+    synonyms: ['豪门总裁', '豪门', '总裁', '现代言情', '近代现代'],
+  },
+  民国言情: {
+    platforms: { fanqie: '民国言情', qimao: '古代言情', zhihu_yanyan: '言情' },
+    synonyms: ['民国言情', '民国', '近代现代', '古代言情'],
+  },
+  女频衍生: {
+    platforms: { fanqie: '女频衍生', qimao: '现代言情', zhihu_yanyan: '言情' },
+    synonyms: ['女频衍生', '衍生', '同人', '二次元', '影视'],
+  },
+};
+
+/** 把标准分类翻译成指定平台的原生分类名（供 getRanking 直抓分类榜） */
+export function platformCategoryFor(
+  platform: string,
+  topics: string[],
+  gender?: BenchmarkGender,
+): string | undefined {
+  const primary = topics.map((t) => String(t ?? '').trim()).filter(Boolean)[0];
+  if (!primary) return undefined;
+  // 七猫女频与男频的「科幻末世 / 游戏体育」原生名不同
+  if (platform === 'qimao' && gender === 'female') {
+    if (primary === '科幻末世') return '未来科幻';
+    if (primary === '游戏体育') return '网游电竞';
+    if (primary === '悬疑脑洞') return '现代言情';
+  }
+  const entry = CATEGORY_CROSS_MAP[primary];
+  if (entry) {
+    return entry.platforms[platform as keyof CategoryCrossMap['platforms']];
+  }
+  // 未登记的自定义词：如果是该平台自身合法分类名就直接透传
+  const plat = RANKING_CHANNEL_PLATFORMS.find((p) => p.id === platform);
+  if (plat) {
+    for (const ch of plat.channels ?? []) {
+      if (gender && ch.gender !== gender) continue;
+      if ((ch.subCategories ?? []).some((s) => s.name === primary)) return primary;
+    }
+  }
+  return undefined;
+}
+
+/** 展开跨平台同义词簇：让「东方仙侠」能命中起点的「仙侠」、飞卢的「武侠修真」、七猫的「武侠仙侠」 */
+export function expandTopicSynonyms(topics: string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of topics) {
+    const key = String(raw ?? '').trim();
+    if (!key) continue;
+    out.add(key);
+    const entry = CATEGORY_CROSS_MAP[key];
+    if (entry) {
+      for (const s of entry.synonyms) out.add(s);
+    }
+  }
+  return [...out];
+}
+
+/** 只抓当前题材（分类 / 核心流派 / 关键标签任一命中，自动展开跨平台同义词），空值表示不过滤 */
 export function filterByTopic(books: Book[], topic: string[]): Book[] {
-  const keys = topic.map((t) => String(t ?? '').trim()).filter(Boolean);
+  const keys = expandTopicSynonyms(topic);
   if (keys.length === 0) return books;
   return books.filter((b) => {
     const hay = [b.category, b.subCategory, ...(b.tags ?? [])]
@@ -279,7 +476,7 @@ export function buildBenchmarkText(groups: PlatformGroup[], opts: {
     const label = genderLabel(g.spec.gender, opts.length);
     lines.push(`【今日${g.spec.platformLabel}${label}爆款榜 Top${books.length} 对标】`);
     books.forEach((b, i) => {
-      const desc = String(b.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const desc = String(b.description ?? '').replace(/\s+/g, ' ').trim();
       const tail = desc ? `：${desc}` : '';
       // 单位随书走：番茄是在读、晋江是积分、起点/飞卢是月票或点击。
       // 后端没给 heatLabel 才退回「热度」，并且同一行里不出现两个平台的数相加。
@@ -337,15 +534,29 @@ export async function grabBenchmark(
   const limit = opts.limit ?? 30;
   const topN = opts.topN ?? 5;
 
+  const topics = (opts.topics ?? []).map((t) => String(t ?? '').trim()).filter(Boolean);
+
   const settled = await Promise.allSettled(specs.map(async (spec) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await getRanking(spec.platform, spec.rankType, undefined, spec.gender, controller.signal, limit, 0);
-      return { spec, res };
-    } finally {
-      clearTimeout(timer);
+    const fetchBoard = async (category?: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await getRanking(spec.platform, spec.rankType, category, spec.gender, controller.signal, limit, 0);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const mappedCategory = topics.length > 0 ? platformCategoryFor(spec.platform, topics, spec.gender) : undefined;
+    if (mappedCategory) {
+      const catRes = await fetchBoard(mappedCategory);
+      if ((catRes?.books?.length ?? 0) > 0) {
+        return { spec, res: catRes, usedCategoryBoard: true };
+      }
     }
+    // 未配置分类榜或该平台分类榜暂未入库时，回退抓全站总榜 + 跨平台同义词过滤
+    const allRes = await fetchBoard(undefined);
+    return { spec, res: allRes, usedCategoryBoard: false };
   }));
 
   const groups: PlatformGroup[] = [];
@@ -357,9 +568,10 @@ export async function grabBenchmark(
       failed.push(spec.platformLabel);
       return;
     }
-    const { res } = r.value;
+    const { res, usedCategoryBoard } = r.value;
     const raw = res?.books ?? [];
-    const cleaned = filterByTopic(filterByChannel(raw, opts.channel), opts.topics ?? []);
+    const byChannel = filterByChannel(raw, opts.channel);
+    const cleaned = usedCategoryBoard ? byChannel : filterByTopic(byChannel, topics);
     groups.push({
       spec,
       books: topPerPlatform(cleaned, topN),

@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
-  Drawer,
   Button,
   Space,
   Typography,
@@ -25,6 +24,7 @@ import {
   SendOutlined,
 } from '@ant-design/icons';
 import { DS_Z } from '@/design-system/tokens/layers';
+import EditorBottomDock from './components/EditorBottomDock';
 import { novelApi, type ChapterVersionSummary, type ChapterVersionDetail } from '@/api/novel';
 import { diffSegments, type DiffSegment } from '@/utils/textDiff';
 
@@ -144,8 +144,6 @@ export default function ChapterSnapshotDrawer({
     }
   }, [drawerWidth, listWidth, draggingTarget]);
 
-  const isElectronShell =
-    typeof document !== 'undefined' && document.documentElement.getAttribute('data-electron-shell') === 'true';
   const [creatingSnapshot, setCreatingSnapshot] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -295,20 +293,20 @@ export default function ChapterSnapshotDrawer({
   }, [viewMode, versionDetail, cleanDetailContent, cleanCurrentContent]);
 
   return (
-    <Drawer
+    <EditorBottomDock
+      dockId="chapter-snapshot"
       title={
         <Space size={8} align="center">
           <HistoryOutlined style={{ color: 'var(--ds-primary)' }} />
-          <span>章节历史快照与对照 (Snapshots)</span>
+          <span>章节历史快照与对照</span>
           <Badge count={versions.length} size="small" style={{ backgroundColor: 'var(--ds-primary)' }} />
         </Space>
       }
-      placement="right"
-      size="large"
       open={open}
       onClose={onClose}
-      zIndex={DS_Z.drawer}
-      destroyOnClose={true}
+      defaultHeight={420}
+      bodyPadding={0}
+      bodyStyle={{ position: 'relative', display: 'flex', overflow: 'hidden' }}
       extra={
         <Space size={8}>
           <Radio.Group
@@ -336,14 +334,6 @@ export default function ChapterSnapshotDrawer({
           </Tooltip>
         </Space>
       }
-      styles={{
-        wrapper: {
-          width: drawerWidth,
-          maxWidth: '94vw',
-          ...(isElectronShell ? { top: 35, height: 'calc(100vh - 35px)' } : {}),
-        },
-        body: { position: 'relative', display: 'flex', padding: 0, overflow: 'hidden', height: '100%' },
-      }}
     >
       {/* 抽屉左边缘拖拽调宽手柄（双击恢复默认宽度） */}
       <div
@@ -720,6 +710,6 @@ export default function ChapterSnapshotDrawer({
           </>
         )}
       </div>
-    </Drawer>
+    </EditorBottomDock>
   );
 }

@@ -495,28 +495,31 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
               />
             </div>
           )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
-            <Radio.Group
-              value={channel}
-              onChange={(e) => handleChannelChange(e.target.value as ChannelKey)}
-              options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
-              optionType="button"
-              buttonStyle="solid"
-              size="small"
-            />
-          </div>
+          {storyLength !== 'short' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
+              <Radio.Group
+                value={channel}
+                onChange={(e) => handleChannelChange(e.target.value as ChannelKey)}
+                options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
+                optionType="button"
+                buttonStyle="solid"
+                size="small"
+              />
+            </div>
+          )}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 220, flex: 1 }}>
             <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-              {storyLength === 'short' ? '短篇题材' : '分类'}（单选
-              {channel ? ` · ${channelName(channel)} ${categoriesOfChannel(channel, storyLength).length} 类` : ''}）
+              {storyLength === 'short'
+                ? `短篇题材（单选 · ${categoriesOfChannel(channel, 'short').length} 类）`
+                : `分类（单选${channel ? ` · ${channelName(channel)} ${categoriesOfChannel(channel, 'long').length} 类` : ''}）`}
             </span>
             <Select
               size="small"
               style={inputStyle}
-              placeholder={channel ? (storyLength === 'short' ? '选择短篇题材' : '选择分类（影响流派/标签候选池）') : '请先选择频道'}
+              placeholder={storyLength === 'short' ? '选择短篇题材' : (channel ? '选择分类（影响流派/标签候选池）' : '请先选择频道')}
               value={bp.category || undefined}
-              disabled={!channel}
+              disabled={storyLength !== 'short' && !channel}
               showSearch
               optionFilterProp="label"
               onChange={(v) => savePatch({ category: v || '' })}
@@ -529,7 +532,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
         {/* 核心流派（多选） */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-            核心流派（多选 · {selectedGenreOptions.length} 可选{channel ? ` · 已按${channelName(channel)}过滤` : ''}）
+            核心流派（多选 · {selectedGenreOptions.length} 可选{storyLength !== 'short' && channel ? ` · 已按${channelName(channel)}过滤` : ''}）
           </span>
           <Select
             mode="multiple"
@@ -590,7 +593,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
           </div>
         )}
 
-        {!bp.channel && (
+        {storyLength !== 'short' && !bp.channel && (
           <Alert
             type="info"
             showIcon

@@ -67,15 +67,6 @@ export interface FanqieDraftPreview {
   binding?: FanqieBinding | null;
 }
 
-export interface FanqieDraftUploadResult {
-  success: boolean;
-  channel: string;
-  chapterId?: string;
-  message: string;
-  title?: string;
-  wordCount?: number;
-}
-
 const toVersionSummary = (raw: any): ChapterVersionSummary => ({
   version: Number(raw?.version ?? 0),
   createdAt: String(raw?.created_at ?? ''),
@@ -415,9 +406,6 @@ export const novelApi = {
 
   previewFanqieDraft: (novelId: string, chapterId: string) =>
     client.get<any, ApiResponse<FanqieDraftPreview>>(`/novel/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}/fanqie/preview`).then(unwrapData),
-
-  uploadToFanqieDraft: (novelId: string, chapterId: string, payload?: { title?: string; content?: string; need_clean?: boolean }) =>
-    client.post<any, ApiResponse<FanqieDraftUploadResult>>(`/novel/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}/fanqie/draft`, payload || {}).then(unwrapData),
 
   // ===== 正文排版与多端投稿导出（T-030 / I.1 & I.2）=====
   /**

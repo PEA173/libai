@@ -1,0 +1,80 @@
+{
+  "timestamp": "2026-12-14T04:07:50.049Z",
+  "electronVersion": "45.2.1",
+  "links": {
+    "export_manuscript": {
+      "docxStatus": 200,
+      "docxData": {
+        "record_id": 12,
+        "filename": "五链体检临时作品_1797221275595_终审纯净出版稿_20261214_120755.docx",
+        "filepath": "D:\\梨最好食-恢复\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\exports\\五链体检临时作品_1797221275595\\五链体检临时作品_1797221275595_终审纯净出版稿_20261214_120755.docx",
+        "file_size": 37415,
+        "format": "docx",
+        "total_chapters": 1,
+        "total_words": 135,
+        "novel_title": "五链体检临时作品_1797221275595",
+        "download_url": "/api/reader/export/records/12/download"
+      },
+      "txtStatus": 200,
+      "txtData": {
+        "record_id": 13,
+        "filename": "五链体检临时作品_1797221275595_fanqie_投稿标准稿_20261214_120756.txt",
+        "filepath": "D:\\梨最好食-恢复\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\exports\\五链体检临时作品_1797221275595\\五链体检临时作品_1797221275595_fanqie_投稿标准稿_20261214_120756.txt",
+        "file_size": 658,
+        "format": "txt_platform",
+        "total_chapters": 1,
+        "total_words": 135,
+        "novel_title": "五链体检临时作品_1797221275595",
+        "download_url": "/api/reader/export/records/13/download"
+      },
+      "archiveStatus": 500,
+      "archiveData": []
+    },
+    "inline_ai_popup": {
+      "visibleBtns": [
+        "AI 续写",
+        "✍️续写",
+        "🔄改写",
+        "📖扩写",
+        "✂️缩写",
+        "✨润色",
+        "💬对话"
+      ],
+      "clicked": true,
+      "apiStatus": 200,
+      "apiUrl": "/api/agent/chat/stream",
+      "afterPolish": {
+        "hasDiffReview": true,
+        "hasError": true
+      }
+    },
+    "entity_writeback": {
+      "extractBtnVisible": false,
+      "directExtractApi": {
+        "status": 404,
+        "body": "{\"detail\":\"Not Found\"}"
+      }
+    },
+    "ai_writing_workbench": {
+      "tabVisible": false,
+      "drawBtnVisible": true
+    },
+    "deconstruct_and_ranking": {
+      "status": 200,
+      "historyCount": 0,
+      "sample": null
+    }
+  },
+  "cleanup": {
+    "novelDeleted": true,
+    "exportedFilesRemoved": []
+  },
+  "fatalErrors": [],
+  "tempNovelId": "1797221275629",
+  "tempChapterId": "1797221275634_ch1",
+  "editorLoaded": {
+    "hasContent": true,
+    "hasStatusWords": true,
+    "prosemirrorCount": 1
+  }
+}

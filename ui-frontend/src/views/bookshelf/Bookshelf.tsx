@@ -19,6 +19,8 @@ import {
   Segmented,
   Popconfirm,
   Checkbox,
+  Space,
+  InputNumber,
 } from 'antd';
 import {
   PlusOutlined,
@@ -480,27 +482,161 @@ export default function Bookshelf() {
     [novels, setCurrentNovel, navigate]
   );
 
-  /** 删除作品 */
+  /** 30 天回收站状态（Phase 2.5） */
+  const [trashOpen, setTrashOpen] = useState(false);
+
+  /** 多书并行写作状态（Phase 4.3：最多 4 本隔离并发） */
+  const [parallelOpen, setParallelOpen] = useState(false);
+  const [parallelSelected, setParallelSelected] = useState<Record<string, number>>({});
+  const [parallelSkipOver500, setParallelSkipOver500] = useState(true);
+  const [parallelTasks, setParallelTasks] = useState<any[]>([]);
+  const [parallelStarting, setParallelStarting] = useState(false);
+
+  useEffect(() => {
+    if (!parallelOpen || !parallelTasks.some((t) => ['running', 'pausing'].includes(t.status))) return;
+    const timer = window.setInterval(() => {
+      void client
+        .get('/novel/batch-write/tasks')
+        .then((res: any) => {
+          const all = Array.isArray(res?.data) ? res.data : [];
+          const ids = new Set(parallelTasks.map((t) => t.task_id));
+          setParallelTasks(all.filter((t: any) => ids.has(t.task_id)));
+        })
+        .catch((err) => {
+          console.warn('[Bookshelf] 轮询多书并行进度失败:', err);
+        });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [parallelOpen, parallelTasks]);
+
+  const handleStartMultiBookWrite = async () => {
+    const entries = Object.entries(parallelSelected);
+    if (entries.length === 0) {
+      messageApi.warning('请至少勾选 1 本作品');
+      return;
+    }
+    if (entries.length > 4) {
+      messageApi.warning('最多同时并行 4 本作品');
+      return;
+    }
+    setParallelStarting(true);
+    try {
+      const books = entries.map(([nid, count]) => {
+        const n = novels.find((x) => x.id === nid);
+        return {
+          novel_id: nid,
+          novel_title: n?.title || nid,
+          chapter_count: count,
+          skip_written_over_500: parallelSkipOver500,
+        };
+      });
+      const res: any = await client.post('/novel/batch-write/multi', { books });
+      const started = Array.isArray(res?.data) ? res.data : [];
+      setParallelTasks(started);
+      messageApi.success(`已启动 ${started.length} 本作品隔离并行写作`);
+    } catch (err) {
+      console.error('[Bookshelf] 启动多书并行失败:', err);
+      messageApi.error('启动多书并行失败，请稍后再试');
+    } finally {
+      setParallelStarting(false);
+    }
+  };
+
+  const handlePauseParallelBook = async (taskId: string) => {
+    try {
+      const res: any = await client.post(`/novel/batch-write/${encodeURIComponent(taskId)}/pause`);
+      const updated = res?.data;
+      if (updated) {
+        setParallelTasks((prev) => prev.map((t) => (t.task_id === taskId ? updated : t)));
+      }
+      messageApi.info('已发出单本暂停信号，不影响其他并行作品');
+    } catch (err) {
+      console.error('[Bookshelf] 暂停并行作品失败:', err);
+    }
+  };
+  const [trashLoading, setTrashLoading] = useState(false);
+  const [trashItems, setTrashItems] = useState<Array<{
+    id: string;
+    novel_id: string;
+    title: string;
+    genre: string;
+    word_count: number;
+    chapter_count: number;
+    deleted_at: string;
+    days_left: number;
+  }>>([]);
+
+  const loadTrashList = useCallback(async () => {
+    setTrashLoading(true);
+    try {
+      const res: any = await client.get('/novel/trash/list');
+      const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setTrashItems(list);
+    } catch (err) {
+      console.warn('[Bookshelf] 加载回收站列表失败:', err);
+    } finally {
+      setTrashLoading(false);
+    }
+  }, []);
+
+  const handleRestoreTrash = useCallback(async (trashId: string, title: string) => {
+    try {
+      await client.post(`/novel/trash/${encodeURIComponent(trashId)}/restore`);
+      messageApi.success(`已恢复作品「${title}」`);
+      await Promise.all([loadTrashList(), loadNovels()]);
+    } catch (err) {
+      console.error('[Bookshelf] 恢复作品失败:', err);
+      messageApi.error('恢复失败，请稍后再试');
+    }
+  }, [loadTrashList, loadNovels, messageApi]);
+
+  const handlePurgeTrash = useCallback(async (trashId: string, title: string) => {
+    try {
+      await client.delete(`/novel/trash/${encodeURIComponent(trashId)}`);
+      messageApi.success(`已彻底清除「${title}」`);
+      await loadTrashList();
+    } catch (err) {
+      console.error('[Bookshelf] 彻底清除作品失败:', err);
+      messageApi.error('清除失败，请稍后再试');
+    }
+  }, [loadTrashList, messageApi]);
+
+  /** 删除作品（默认移入 30 天回收站，支持无损恢复） */
   const handleDeleteNovel = useCallback(
     async (novelId: string) => {
       if (isDeleting) return;
       setIsDeleting(true);
       try {
         const novel = novels.find((n) => n.id === novelId);
-        const success = await deleteNovel(novelId);
-        if (success) {
-          // 如果当前正在编辑被删除的作品，清除选中状态并返回书架
+        let movedToTrash = false;
+        try {
+          await client.post(`/novel/${encodeURIComponent(novelId)}/trash`);
+          movedToTrash = true;
+        } catch (trashErr) {
+          console.warn('[Bookshelf] 移入回收站失败，回退常规删除:', trashErr);
+        }
+        if (movedToTrash) {
           if (currentNovel?.id === novelId) {
             setCurrentNovel(null);
             navigate('/');
           }
-          messageApi.success(`作品「${novel?.title || ''}」已删除`);
+          await loadNovels();
+          messageApi.success(`作品「${novel?.title || ''}」已移入 30 天回收站，可随时恢复`);
+        } else {
+          const success = await deleteNovel(novelId);
+          if (success) {
+            if (currentNovel?.id === novelId) {
+              setCurrentNovel(null);
+              navigate('/');
+            }
+            messageApi.success(`作品「${novel?.title || ''}」已删除`);
+          }
         }
       } finally {
         setIsDeleting(false);
       }
     },
-    [novels, deleteNovel, messageApi, currentNovel, setCurrentNovel, navigate, isDeleting]
+    [novels, deleteNovel, loadNovels, messageApi, currentNovel, setCurrentNovel, navigate, isDeleting]
   );
 
   /** 切换批量选择模式 */
@@ -1593,6 +1729,25 @@ export default function Bookshelf() {
             }}
             popupMatchSelectWidth={false}
           />
+          <Button
+            data-testid="bookshelf-parallel-write-btn"
+            icon={<RocketOutlined />}
+            onClick={() => setParallelOpen(true)}
+            style={{ borderRadius: 8 }}
+          >
+            多书并行
+          </Button>
+          <Button
+            data-testid="bookshelf-trash-btn"
+            icon={<DeleteOutlined />}
+            onClick={() => {
+              setTrashOpen(true);
+              void loadTrashList();
+            }}
+            style={{ borderRadius: 8 }}
+          >
+            回收站
+          </Button>
         </div>
 
         {novels.length > 0 && (
@@ -1994,6 +2149,174 @@ export default function Bookshelf() {
         selectedCount={selectedIds.size}
         isDeleting={isDeleting}
       />
+
+      {/* ====== 多书并行写作弹窗（Phase 4.3：最多 4 本隔离并发） ====== */}
+      <Modal
+        open={parallelOpen}
+        title="多书并行写作（最多 4 本隔离并发）"
+        onCancel={() => setParallelOpen(false)}
+        footer={[
+          <Button
+            key="start"
+            type="primary"
+            loading={parallelStarting}
+            disabled={Object.keys(parallelSelected).length === 0}
+            onClick={() => void handleStartMultiBookWrite()}
+          >
+            启动并行写作（已选 {Object.keys(parallelSelected).length}/4）
+          </Button>,
+          <Button key="close" onClick={() => setParallelOpen(false)}>
+            关闭
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
+            <span>跳过 &gt;500 字已写章（每本书独立记忆流与暂停控制）</span>
+            <Switch size="small" checked={parallelSkipOver500} onChange={setParallelSkipOver500} />
+          </div>
+          <div style={{ maxHeight: 220, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {novels.map((n) => {
+              const checked = n.id in parallelSelected;
+              const disabledCheck = !checked && Object.keys(parallelSelected).length >= 4;
+              return (
+                <div
+                  key={n.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    border: '1px solid var(--ds-border)',
+                  }}
+                >
+                  <Checkbox
+                    checked={checked}
+                    disabled={disabledCheck}
+                    onChange={(e) => {
+                      setParallelSelected((prev) => {
+                        const next = { ...prev };
+                        if (e.target.checked) next[n.id] = 3;
+                        else delete next[n.id];
+                        return next;
+                      });
+                    }}
+                  >
+                    <span style={{ fontSize: 13 }}>{n.title}</span>
+                  </Checkbox>
+                  {checked && (
+                    <Space size={4}>
+                      <span style={{ fontSize: 12, color: 'var(--ds-text-secondary)' }}>写</span>
+                      <InputNumber
+                        size="small"
+                        min={1}
+                        max={30}
+                        value={parallelSelected[n.id]}
+                        onChange={(v) =>
+                          setParallelSelected((prev) => ({ ...prev, [n.id]: Number(v) || 1 }))
+                        }
+                        style={{ width: 64 }}
+                      />
+                      <span style={{ fontSize: 12, color: 'var(--ds-text-secondary)' }}>章</span>
+                    </Space>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {parallelTasks.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px dashed var(--ds-border)' }}>
+              {parallelTasks.map((t) => (
+                <div key={t.task_id} style={{ padding: '8px 10px', borderRadius: 6, border: '1px solid var(--ds-border)', fontSize: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <span style={{ fontWeight: 600 }}>{t.novel_title}</span>
+                    <Space size={6}>
+                      <Tag color={t.status === 'completed' ? 'success' : t.status === 'paused' ? 'warning' : 'processing'} style={{ marginInlineEnd: 0 }}>
+                        {t.completed_chapters}/{t.total_chapters} · {t.status}
+                      </Tag>
+                      {['running', 'pausing'].includes(t.status) && (
+                        <Button size="small" danger onClick={() => void handlePauseParallelBook(t.task_id)}>
+                          暂停
+                        </Button>
+                      )}
+                    </Space>
+                  </div>
+                  <Progress
+                    percent={Math.round((t.completed_chapters / Math.max(1, t.total_chapters)) * 100)}
+                    size="small"
+                    showInfo={false}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* ====== 30 天作品回收站弹窗（Phase 2.5） ====== */}
+      <Modal
+        open={trashOpen}
+        onCancel={() => setTrashOpen(false)}
+        title="作品回收站（保留 30 天）"
+        footer={null}
+        centered
+        width={520}
+        zIndex={DS_Z.modal}
+      >
+        {trashLoading ? (
+          <div style={{ textAlign: 'center', padding: 40 }}>
+            <Spin />
+          </div>
+        ) : trashItems.length === 0 ? (
+          <Empty description="回收站空空如也" />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {trashItems.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid var(--ds-border)',
+                  background: 'var(--ds-surface)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--ds-text-primary)' }}>
+                    {item.title}
+                  </span>
+                  <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                    剩 {item.days_left} 天
+                  </Tag>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 8 }}>
+                  {item.genre || '未分类'} · {item.chapter_count} 章 · {item.word_count.toLocaleString()} 字
+                </div>
+                <Space size={8}>
+                  <Button
+                    size="small"
+                    type="primary"
+                    onClick={() => void handleRestoreTrash(item.id, item.title)}
+                  >
+                    一键恢复
+                  </Button>
+                  <Popconfirm
+                    title="彻底清除后不可恢复，确认清除？"
+                    okText="彻底清除"
+                    cancelText="取消"
+                    onConfirm={() => void handlePurgeTrash(item.id, item.title)}
+                  >
+                    <Button size="small" danger>
+                      彻底清除
+                    </Button>
+                  </Popconfirm>
+                </Space>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
     </div>
     </KeepAlive>
   );

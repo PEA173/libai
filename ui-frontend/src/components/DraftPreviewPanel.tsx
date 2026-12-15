@@ -3,7 +3,8 @@
 // 兼容 V12 草稿预览模式（并排对比升级为行级 Diff）
 
 import React, { useMemo } from 'react';
-import { Drawer, Button, Space, Tag, App, Empty } from 'antd';
+import { Modal, Button, Space, Tag, App, Empty } from 'antd';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   CheckOutlined,
   CloseOutlined,
@@ -130,26 +131,26 @@ export const DraftPreviewPanel: React.FC = () => {
     };
 
     return (
-      <Drawer
+      <Modal
         destroyOnClose={true}
+        centered
+        width={panelWidth(780)}
         title={
           <Space>
             <FileTextOutlined style={{ color: 'var(--ds-accent)' }} />
             <span>主编审批 — Agent 修改方案</span>
           </Space>
         }
-        placement="right"
-        styles={{ wrapper: { width: 'min(780px, 92vw)' } }}
         open={true}
-        onClose={handleReject}
-        extra={
+        onCancel={handleReject}
+        footer={
           <Space>
+            <Button danger icon={<CloseOutlined />} onClick={handleReject}>
+              拒绝
+            </Button>
             <Button type="primary" icon={<CheckOutlined />} onClick={handleAccept}
               style={{ background: 'var(--ds-status-success-fg)', border: 'none' }}>
               采纳修改
-            </Button>
-            <Button danger icon={<CloseOutlined />} onClick={handleReject}>
-              拒绝
             </Button>
           </Space>
         }
@@ -182,7 +183,7 @@ export const DraftPreviewPanel: React.FC = () => {
 
         {/* 行级 Diff 视图 */}
         <LineDiffView before={trustDialogDiff.before} after={trustDialogDiff.after} />
-      </Drawer>
+      </Modal>
     );
   }
 
@@ -197,26 +198,26 @@ export const DraftPreviewPanel: React.FC = () => {
   };
 
   return (
-    <Drawer
-        destroyOnClose={true}
+    <Modal
+      destroyOnClose={true}
+      centered
+      width={panelWidth(720)}
       title={
         <Space>
           <InfoCircleOutlined style={{ color: 'var(--ds-accent)' }} />
           <span>大纲融合预览</span>
         </Space>
       }
-      placement="right"
-        styles={{ wrapper: { width: 'min(720px, 92vw)' } }}
-        open={isDraftPreviewing}
-        onClose={discardDraft}
-      extra={
+      open={isDraftPreviewing}
+      onCancel={discardDraft}
+      footer={
         <Space>
+          <Button danger icon={<CloseOutlined />} onClick={discardDraft}>
+            拒绝并丢弃
+          </Button>
           <Button type="primary" icon={<CheckOutlined />} onClick={handleApply}
             style={{ background: 'var(--ds-status-success-fg)', border: 'none' }}>
             采纳并覆盖写入
-          </Button>
-          <Button danger icon={<CloseOutlined />} onClick={discardDraft}>
-            拒绝并丢弃
           </Button>
         </Space>
       }
@@ -262,6 +263,6 @@ export const DraftPreviewPanel: React.FC = () => {
           {tempDraftContent || <Empty description="暂无草稿内容" />}
         </div>
       )}
-    </Drawer>
+    </Modal>
   );
 };

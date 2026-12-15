@@ -8,11 +8,15 @@
  * - 本地/云端同步状态指示（三态：已保存 / 本地暂存 / 同步中）
  */
 import React, { useMemo } from 'react';
-import { Space, Popover, Typography, Tooltip } from 'antd';
-import { CheckCircleOutlined, CloudSyncOutlined, SaveOutlined } from '@ant-design/icons';
+import { Space, Popover, Typography, Tooltip, Progress, Tag } from 'antd';
+import { CheckCircleOutlined, CloudSyncOutlined, SaveOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 
 const { Text } = Typography;
 import type { NotepadStats } from '../../hooks/useWordCountStats';
+import {
+  analyzeLocalProseMetrics,
+  computeSigningProgress,
+} from '../../utils/localProseMetrics';
 
 /** 编辑器保存状态三态 */
 export type SaveStatus = 'saved' | 'saving' | 'unsaved';
@@ -26,6 +30,14 @@ interface EditorStatusBarProps {
   targetWords?: number;
   /** 锁定的选中文本，非空时显示锁定状态指示 */
   lockedText?: string;
+  /** 当前章纯文本（用于 0 成本本地实时体检） */
+  chapterText?: string;
+  /** 短篇模式动态每节字数进度（Phase 3.1） */
+  shortStorySpec?: {
+    targetWords: number;
+    totalSections: number;
+    completedSections: number;
+  };
   /** 保存同步状态：saved=已同步 | saving=同步中 | unsaved=本地暂存 */
   saveStatus?: SaveStatus;
   theme: {
@@ -45,10 +57,39 @@ const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
   selectedTextCount,
   targetWords,
   lockedText,
+  chapterText,
+  shortStorySpec,
   saveStatus,
   theme,
 }) => {
   const progressPct = targetWords && targetWords > 0 ? Math.min(100, Math.round((chapterStats.textCount / targetWords) * 100)) : null;
+
+  const shortProgress = useMemo(() => {
+    if (!shortStorySpec || shortStorySpec.targetWords <= 0) return null;
+    const remWords = Math.max(0, shortStorySpec.targetWords - totalWordCount);
+    const remSections = Math.max(1, shortStorySpec.totalSections - shortStorySpec.completedSections);
+    const perSection = remWords > 0 ? Math.round(remWords / remSections) : 0;
+    const pct = Math.min(100, Math.round((totalWordCount / shortStorySpec.targetWords) * 100));
+    return { remWords, remSections, perSection, pct };
+  }, [shortStorySpec, totalWordCount]);
+
+  const proseMetrics = useMemo(
+    () => analyzeLocalProseMetrics(chapterText || ''),
+    [chapterText],
+  );
+
+  const signingProgress = useMemo(
+    () => computeSigningProgress(totalWordCount),
+    [totalWordCount],
+  );
+
+  const humanScoreColor = useMemo(() => {
+    if (proseMetrics.redlineTotalCount > 0) return 'var(--ds-error)';
+    if (proseMetrics.humanScore === null) return theme.textTertiary;
+    if (proseMetrics.humanScore >= 80) return 'var(--ds-success)';
+    if (proseMetrics.humanScore >= 65) return 'var(--ds-warning)';
+    return 'var(--ds-error)';
+  }, [proseMetrics.humanScore, proseMetrics.redlineTotalCount, theme.textTertiary]);
 
   /** 三态同步指示灯：saved=绿点 | unsaved=黄点 | saving=灰动画 */
   const syncIndicator = useMemo(() => {
@@ -126,6 +167,152 @@ const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
         <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
           总字数：<span style={{ color: theme.textSecondary }}>{totalWordCount.toLocaleString()}</span>
         </Text>
+        {/* Phase 1.1: 0 成本本地实时体检 + 签约进度条 */}
+        <Popover
+          content={
+            <div style={{ padding: '4px 2px', width: 272 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ fontWeight: 600, fontSize: 13, color: theme.textPrimary }}>
+                  本地实时体检（0 消耗）
+                </span>
+                <Tag
+                  color={
+                    proseMetrics.humanScore === null
+                      ? 'default'
+                      : proseMetrics.humanScore >= 80
+                        ? 'success'
+                        : proseMetrics.humanScore >= 65
+                          ? 'warning'
+                          : 'error'
+                  }
+                  style={{ marginInlineEnd: 0, fontSize: 11 }}
+                >
+                  {proseMetrics.humanScore === null
+                    ? proseMetrics.gradeLabel
+                    : `${proseMetrics.humanScore} 分 · ${proseMetrics.gradeLabel}`}
+                </Tag>
+              </div>
+              {proseMetrics.humanScore === null ? (
+                <div style={{ fontSize: 12, color: theme.textTertiary, marginBottom: 10 }}>
+                  写满 80 字后自动评估句长节奏、对话占比与套话密度。
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 10, fontSize: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: theme.textSecondary }}>句长突发性</span>
+                    <span style={{ fontWeight: 600, color: theme.textPrimary }}>{proseMetrics.burstinessScore}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: theme.textSecondary }}>对话占比</span>
+                    <span style={{ fontWeight: 600, color: theme.textPrimary }}>{proseMetrics.dialoguePercent}%</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: theme.textSecondary }}>段落呼吸感</span>
+                    <span style={{ fontWeight: 600, color: theme.textPrimary }}>
+                      {proseMetrics.paragraphRhythmScore}
+                      {proseMetrics.denseParagraphCount > 0 ? `（${proseMetrics.denseParagraphCount} 处超长段）` : ''}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: theme.textSecondary }}>AI 套话命中</span>
+                    <span style={{ fontWeight: 600, color: proseMetrics.clicheTotalCount > 0 ? 'var(--ds-warning)' : 'var(--ds-success)' }}>
+                      {proseMetrics.clicheTotalCount} 处
+                    </span>
+                  </div>
+                  {proseMetrics.clicheHits.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 2 }}>
+                      {proseMetrics.clicheHits.slice(0, 6).map((hit) => (
+                        <Tag key={hit.phrase} style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                          {hit.phrase}×{hit.count}
+                        </Tag>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {proseMetrics.redlineTotalCount > 0 && (
+                <div style={{ marginBottom: 10, padding: '6px 8px', borderRadius: 6, background: 'var(--ds-error-soft, var(--ds-surface-hover))', fontSize: 11.5, color: 'var(--ds-error)' }}>
+                  红线词初筛命中 {proseMetrics.redlineTotalCount} 处：
+                  {proseMetrics.redlineHits.map((h) => `${h.word}(${h.count})`).join('、')}
+                </div>
+              )}
+              <div style={{ borderTop: `1px solid ${theme.border}`, paddingTop: 8 }}>
+                {shortProgress ? (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                      <span style={{ color: theme.textSecondary }}>短篇进度（目标 {shortStorySpec!.targetWords.toLocaleString()} 字）</span>
+                      <span style={{ fontWeight: 600, color: theme.textPrimary }}>{shortProgress.pct}%</span>
+                    </div>
+                    <Progress
+                      percent={shortProgress.pct}
+                      size="small"
+                      showInfo={false}
+                      strokeColor={shortProgress.pct >= 100 ? 'var(--ds-success)' : 'var(--ds-accent)'}
+                    />
+                    <div style={{ fontSize: 11, color: theme.textTertiary, marginTop: 2 }}>
+                      {shortProgress.remWords === 0
+                        ? '已达短篇目标总字数，可进入精修与投稿打包'
+                        : `剩余 ${shortProgress.remSections} 节，每节建议约 ${shortProgress.perSection.toLocaleString()} 字`}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                      <span style={{ color: theme.textSecondary }}>签约里程碑（{signingProgress.stageLabel}）</span>
+                      <span style={{ fontWeight: 600, color: theme.textPrimary }}>{signingProgress.percent}%</span>
+                    </div>
+                    <Progress
+                      percent={signingProgress.percent}
+                      size="small"
+                      showInfo={false}
+                      strokeColor={signingProgress.completedAll ? 'var(--ds-success)' : 'var(--ds-accent)'}
+                    />
+                    <div style={{ fontSize: 11, color: theme.textTertiary, marginTop: 2 }}>
+                      {signingProgress.completedAll
+                        ? `全书 ${signingProgress.currentWords.toLocaleString()} 字，已达 15 万字首秀门槛`
+                        : `距 ${signingProgress.targetWords.toLocaleString()} 字还差 ${signingProgress.remainingWords.toLocaleString()} 字`}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          }
+          trigger={['hover', 'click']}
+          placement="top"
+        >
+          <span
+            data-testid="local-prose-metrics-badge"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 12,
+              cursor: 'pointer',
+              color: theme.textTertiary,
+              userSelect: 'none',
+            }}
+          >
+            <SafetyCertificateOutlined style={{ fontSize: 11, color: humanScoreColor }} />
+            <span style={{ color: humanScoreColor, fontWeight: 500 }}>
+              {proseMetrics.humanScore === null ? '体检' : `人手写感 ${proseMetrics.humanScore}`}
+            </span>
+            {proseMetrics.clicheTotalCount > 0 && (
+              <span style={{ color: 'var(--ds-warning)', fontSize: 11 }}>
+                套话{proseMetrics.clicheTotalCount}
+              </span>
+            )}
+            {proseMetrics.redlineTotalCount > 0 && (
+              <span style={{ color: 'var(--ds-error)', fontSize: 11, fontWeight: 600 }}>
+                红线{proseMetrics.redlineTotalCount}
+              </span>
+            )}
+            <span style={{ color: theme.textTertiary, fontSize: 11 }}>
+              {shortProgress
+                ? `· 短篇 ${shortProgress.pct}%${shortProgress.perSection > 0 ? ` (余节约${shortProgress.perSection}字)` : ''}`
+                : `· ${signingProgress.stageLabel} ${signingProgress.percent}%`}
+            </span>
+          </span>
+        </Popover>
         {selectedTextCount !== undefined && selectedTextCount > 0 && (
           <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
             选中：<span style={{ color: theme.textSecondary }}>{selectedTextCount.toLocaleString()}</span>

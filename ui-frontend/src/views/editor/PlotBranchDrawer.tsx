@@ -10,7 +10,6 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Drawer,
   Button,
   Space,
   Typography,
@@ -32,6 +31,7 @@ import {
   ExclamationCircleOutlined,
 } from '@ant-design/icons';
 import { DS_Z } from '@/design-system/tokens/layers';
+import EditorBottomDock from './components/EditorBottomDock';
 import { plotBranchApi } from '@/api/creative';
 
 const { Text, Paragraph } = Typography;
@@ -146,7 +146,8 @@ export const PlotBranchDrawer: React.FC<PlotBranchDrawerProps> = ({
 
   return (
     <>
-      <Drawer
+      <EditorBottomDock
+        dockId="plot-branch"
         title={
           <Space>
             <BranchesOutlined style={{ color: 'var(--ds-accent)' }} />
@@ -156,8 +157,7 @@ export const PlotBranchDrawer: React.FC<PlotBranchDrawerProps> = ({
         }
         open={open}
         onClose={onClose}
-        size="large"
-        zIndex={DS_Z.drawer}
+        defaultHeight={380}
         extra={
           <Button
             type="primary"
@@ -284,7 +284,7 @@ export const PlotBranchDrawer: React.FC<PlotBranchDrawerProps> = ({
             }}
           />
         )}
-      </Drawer>
+      </EditorBottomDock>
 
       {/* 创建平行分支弹窗 */}
       <Modal

@@ -4229,6 +4229,21 @@ async def _open_chat_stream(client, url: str, headers: dict, payload: dict):
         await resp_cm.__aexit__(None, None, None)
 
 
+def _dedup_continuation_prefix(prev_tail: str, chunk: str) -> str:
+    """续写首块去重：去掉模型偶尔误带的代码块围栏，以及与前文末尾重叠的重复片段。"""
+    import re as _re
+    if not chunk:
+        return chunk
+    cleaned = _re.sub(r"^```(?:json|markdown|text)?\s*\n?", "", chunk)
+    if not prev_tail or not cleaned:
+        return cleaned
+    max_ov = min(len(prev_tail), len(cleaned), 80)
+    for n in range(max_ov, 3, -1):
+        if prev_tail[-n:] == cleaned[:n]:
+            return cleaned[n:]
+    return cleaned
+
+
 async def stream_openai_compatible(
     api_key: str,
     base_url: str,
@@ -4325,100 +4340,150 @@ async def stream_openai_compatible(
     try:
         import json as _json
         import time as _time
-        _t_req = _time.monotonic()
-        logger.info(
-            "[stream_openai_compatible] POST %s model=%s provider=%s thinking=%s msgs=%d",
-            url, model, provider, _thinking_on, len(messages),
-        )
+        MAX_LENGTH_CONTINUATIONS = 3
+        _base_messages = [dict(m) for m in messages]
+        _accumulated_content = ""
+        _total_usage: dict = {}
         client = get_http_client()
-        _first_token_deadline = _time.monotonic() + _first_token_timeout_s()
-        async with _open_chat_stream(client, url, headers, payload) as resp:
+
+        for _cont_round in range(MAX_LENGTH_CONTINUATIONS + 1):
+            _t_req = _time.monotonic()
+            if _cont_round == 0:
+                _cur_messages = _base_messages
+            else:
+                _cur_messages = list(_base_messages) + [
+                    {"role": "assistant", "content": _accumulated_content},
+                    {
+                        "role": "user",
+                        "content": (
+                            "你的输出因长度上限中断，请紧接着最后一个字符继续输出剩余部分，"
+                            "不要重复前文、不要加任何解释或代码块标记，直接续写到完整结束。"
+                        ),
+                    },
+                ]
+            _round_payload = {**payload, "messages": _cur_messages}
             logger.info(
-                "[stream_openai_compatible] HTTP %d (%dms) model=%s",
-                resp.status_code, int((_time.monotonic() - _t_req) * 1000), model,
+                "[stream_openai_compatible] POST %s model=%s provider=%s thinking=%s msgs=%d round=%d",
+                url, model, provider, _thinking_on, len(_cur_messages), _cont_round,
             )
-            if resp.status_code != 200:
-                error_text = ""
-                async for chunk in resp.aiter_text():
-                    error_text += chunk
-                yield f"data: {_json.dumps({'type': 'error', 'content': f'API错误 (HTTP {resp.status_code}): {error_text[:200]}'}, ensure_ascii=False)}\n\n"
-                yield f"data: {_json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
-                return
-            _last_usage = {}
-            _done_emitted = False
-            _first_token_received = False
-            _lines = resp.aiter_lines()
-            while True:
-                # 首个 reasoning/content 必须在独立阈值内到达；之后是持续生成，
-                # 不能拿首字阈值误杀长正文。
-                _wait_s = (
-                    max(0.1, _first_token_deadline - _time.monotonic())
-                    if not _first_token_received else None
+            _round_usage: dict = {}
+            _finish_reason = ""
+            _round_content_buf: list[str] = []
+            _pending_dedup = _cont_round > 0
+            async with _open_chat_stream(client, url, headers, _round_payload) as resp:
+                logger.info(
+                    "[stream_openai_compatible] HTTP %d (%dms) model=%s round=%d",
+                    resp.status_code, int((_time.monotonic() - _t_req) * 1000), model, _cont_round,
                 )
-                try:
-                    raw_line = await (
-                        asyncio.wait_for(_lines.__anext__(), timeout=_wait_s)
-                        if _wait_s is not None else _lines.__anext__()
-                    )
-                except StopAsyncIteration:
-                    break
-                line = raw_line.strip()
-                if not line or not line.startswith("data:"):
-                    continue
-                data_str = line[5:].strip()
-                if not data_str:
-                    continue
-                if data_str == "[DONE]":
-                    done_data = {"type": "done"}
-                    if _last_usage:
-                        done_data["prompt_tokens"] = _last_usage.get("prompt_tokens", 0)
-                        done_data["completion_tokens"] = _last_usage.get("completion_tokens", 0)
-                        done_data["cached_tokens"] = _extract_cached_tokens(_last_usage)
-                    _record_stream_token_usage(model, _last_usage, provider)
-                    yield f"data: {_json.dumps(done_data, ensure_ascii=False)}\n\n"
-                    _done_emitted = True
+                if resp.status_code != 200:
+                    error_text = ""
+                    async for chunk in resp.aiter_text():
+                        error_text += chunk
+                    if _cont_round > 0 and _accumulated_content:
+                        logger.warning(
+                            "[stream_openai_compatible] 第 %d 轮续写失败 (HTTP %d)，保留已输出 %d 字正常结束",
+                            _cont_round, resp.status_code, len(_accumulated_content),
+                        )
+                        break
+                    yield f"data: {_json.dumps({'type': 'error', 'content': f'API错误 (HTTP {resp.status_code}): {error_text[:200]}'}, ensure_ascii=False)}\n\n"
+                    yield f"data: {_json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
                     return
-                try:
-                    data = _json.loads(data_str)
-                    if isinstance(data, dict) and "error" in data and not data.get("choices"):
-                        err_obj = data["error"]
-                        err_msg = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
-                        yield f"data: {_json.dumps({'type': 'error', 'content': f'模型服务返回错误: {err_msg[:200]}'}, ensure_ascii=False)}\n\n"
-                        yield f"data: {_json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
-                        _done_emitted = True
-                        return
-                    usage = data.get("usage") if isinstance(data, dict) else None
-                    if usage:
-                        _last_usage = usage
-                    choices = data.get("choices") if isinstance(data, dict) else None
-                    if not choices or not isinstance(choices, list):
+                # 首字超时从收到 HTTP 200 响应头后起算，避免慢模型排队建连耗尽预算导致刚 200 就被 0.1s 误杀
+                _first_token_deadline = _time.monotonic() + max(45.0, _first_token_timeout_s())
+                _first_token_received = False
+                _lines = resp.aiter_lines()
+                while True:
+                    # 首个 reasoning/content 必须在独立阈值内到达；之后是持续生成，
+                    # 不能拿首字阈值误杀长正文。
+                    _wait_s = (
+                        max(0.1, _first_token_deadline - _time.monotonic())
+                        if not _first_token_received else None
+                    )
+                    try:
+                        raw_line = await (
+                            asyncio.wait_for(_lines.__anext__(), timeout=_wait_s)
+                            if _wait_s is not None else _lines.__anext__()
+                        )
+                    except StopAsyncIteration:
+                        break
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
                         continue
-                    choice0 = choices[0] if isinstance(choices[0], dict) else {}
-                    delta = choice0.get("delta") or {}
-                    if not isinstance(delta, dict):
-                        delta = {}
-                    content = delta.get("content") or ""
-                    reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                    # 即使前端未显式开启深度思考，若推理模型（如 gemini-3.8-flash / deepseek-r1）
-                    # 仍输出思考流，也应透传 thinking 帧保活并告知进度，绝不静默丢弃导致前端看门狗误判卡死。
-                    if reasoning:
-                        clean_reasoning = ThinkingNormalizer.normalize_chunk(reasoning)
-                        if clean_reasoning:
+                    data_str = line[5:].strip()
+                    if not data_str:
+                        continue
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        data = _json.loads(data_str)
+                        if isinstance(data, dict) and "error" in data and not data.get("choices"):
+                            err_obj = data["error"]
+                            err_msg = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
+                            if _cont_round > 0 and _accumulated_content:
+                                logger.warning("[stream_openai_compatible] 续写流返回错误，保留已输出内容: %s", err_msg[:120])
+                                _finish_reason = "stop"
+                                break
+                            yield f"data: {_json.dumps({'type': 'error', 'content': f'模型服务返回错误: {err_msg[:200]}'}, ensure_ascii=False)}\n\n"
+                            yield f"data: {_json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
+                            return
+                        usage = data.get("usage") if isinstance(data, dict) else None
+                        if usage:
+                            _round_usage = usage
+                        choices = data.get("choices") if isinstance(data, dict) else None
+                        if not choices or not isinstance(choices, list):
+                            continue
+                        choice0 = choices[0] if isinstance(choices[0], dict) else {}
+                        fr = choice0.get("finish_reason")
+                        if fr:
+                            _finish_reason = str(fr).strip().lower()
+                        delta = choice0.get("delta") or {}
+                        if not isinstance(delta, dict):
+                            delta = {}
+                        content = delta.get("content") or ""
+                        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                        # 即使前端未显式开启深度思考，若推理模型（如 gemini-3.8-flash / deepseek-r1）
+                        # 仍输出思考流，也应透传 thinking 帧保活并告知进度，绝不静默丢弃导致前端看门狗误判卡死。
+                        if reasoning:
+                            clean_reasoning = ThinkingNormalizer.normalize_chunk(reasoning)
+                            if clean_reasoning:
+                                _first_token_received = True
+                                yield f"data: {_json.dumps({'type': 'thinking', 'content': clean_reasoning}, ensure_ascii=False)}\n\n"
+                        if content:
                             _first_token_received = True
-                            yield f"data: {_json.dumps({'type': 'thinking', 'content': clean_reasoning}, ensure_ascii=False)}\n\n"
-                    if content:
-                        _first_token_received = True
-                        yield f"data: {_json.dumps({'type': 'content', 'content': content}, ensure_ascii=False)}\n\n"
-                except _json.JSONDecodeError:
-                    continue
-            if not _done_emitted:
-                done_data = {"type": "done"}
-                if _last_usage:
-                    done_data["prompt_tokens"] = _last_usage.get("prompt_tokens", 0)
-                    done_data["completion_tokens"] = _last_usage.get("completion_tokens", 0)
-                    done_data["cached_tokens"] = _extract_cached_tokens(_last_usage)
-                _record_stream_token_usage(model, _last_usage, provider)
-                yield f"data: {_json.dumps(done_data, ensure_ascii=False)}\n\n"
+                            if _pending_dedup:
+                                content = _dedup_continuation_prefix(_accumulated_content[-120:], content)
+                                _pending_dedup = False
+                            if content:
+                                _round_content_buf.append(content)
+                                yield f"data: {_json.dumps({'type': 'content', 'content': content}, ensure_ascii=False)}\n\n"
+                    except _json.JSONDecodeError:
+                        continue
+
+            if _round_usage:
+                _total_usage["prompt_tokens"] = _total_usage.get("prompt_tokens", 0) + int(_round_usage.get("prompt_tokens", 0) or 0)
+                _total_usage["completion_tokens"] = _total_usage.get("completion_tokens", 0) + int(_round_usage.get("completion_tokens", 0) or 0)
+                _cached_cur = _extract_cached_tokens(_round_usage)
+                if _cached_cur:
+                    _total_usage["cached_tokens"] = _total_usage.get("cached_tokens", 0) + _cached_cur
+
+            _round_text = "".join(_round_content_buf)
+            _accumulated_content += _round_text
+
+            if _finish_reason == "length" and _round_text and _cont_round < MAX_LENGTH_CONTINUATIONS:
+                logger.info(
+                    "[stream_openai_compatible] 触发输出上限 (finish_reason=length)，自动无缝续写第 %d/%d 轮 (model=%s, 已输出=%d字)",
+                    _cont_round + 1, MAX_LENGTH_CONTINUATIONS, model, len(_accumulated_content),
+                )
+                continue
+            break
+
+        done_data = {"type": "done"}
+        if _total_usage:
+            done_data["prompt_tokens"] = _total_usage.get("prompt_tokens", 0)
+            done_data["completion_tokens"] = _total_usage.get("completion_tokens", 0)
+            done_data["cached_tokens"] = _total_usage.get("cached_tokens", 0)
+        _record_stream_token_usage(model, _total_usage, provider)
+        yield f"data: {_json.dumps(done_data, ensure_ascii=False)}\n\n"
     except (httpx.TimeoutException, asyncio.TimeoutError) as te:
         logger.error(f"[stream_openai_compatible] 请求超时: {te}")
         import json as _json

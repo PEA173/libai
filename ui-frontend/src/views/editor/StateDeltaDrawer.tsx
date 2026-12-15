@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Drawer,
   Button,
   Tag,
   Space,
@@ -20,8 +19,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { client } from '@/api/client';
-import { DS_Z } from '@/design-system/tokens/layers';
-import { panelWidth } from '@/design-system/layout/panelBounds';
+import EditorBottomDock from './components/EditorBottomDock';
 
 export interface StateDeltaDrawerProps {
   open: boolean;
@@ -151,40 +149,31 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
   };
 
   return (
-    <Drawer
-      destroyOnClose={true}
+    <EditorBottomDock
+      dockId="state-delta"
       title={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-          <Space>
-            <BranchesOutlined style={{ color: 'var(--ds-primary)' }} />
-            <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-              跨章节物理状态增量版本机
-            </span>
-            <Tag color="purple">防物理吃书</Tag>
-          </Space>
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={fetchData}
-            style={{ marginRight: 24 }}
-          >
-            刷新
-          </Button>
-        </div>
+        <Space>
+          <BranchesOutlined style={{ color: 'var(--ds-primary)' }} />
+          <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+            人物与设定状态变更
+          </span>
+          <Tag color="purple">防物理吃书</Tag>
+        </Space>
       }
-      placement="right"
-      width={panelWidth(680)}
+      extra={
+        <Button
+          size="small"
+          icon={<ReloadOutlined />}
+          loading={loading}
+          onClick={fetchData}
+        >
+          刷新
+        </Button>
+      }
       open={open}
       onClose={onClose}
-      zIndex={DS_Z.drawer}
-      styles={{
-        body: {
-          backgroundColor: 'var(--ds-bg-container)',
-          color: 'var(--ds-text-primary)',
-          padding: '16px 20px',
-        },
-      }}
+      defaultHeight={380}
+      bodyPadding="16px 20px"
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {/* 操作快捷工具条 */}
@@ -347,6 +336,6 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
           )}
         </div>
       </div>
-    </Drawer>
+    </EditorBottomDock>
   );
 };

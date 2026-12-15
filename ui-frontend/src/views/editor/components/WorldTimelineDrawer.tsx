@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  Drawer,
   Tabs,
   Input,
   Button,
@@ -25,6 +24,7 @@ import {
   DeleteOutlined,
 } from '@ant-design/icons';
 import { DS_Z } from '../../../design-system/tokens/layers';
+import EditorBottomDock from './EditorBottomDock';
 import { Icon } from '../../../design-system/icons';
 import { novelApi } from '@/api/novel';
 import { characterGraph3DApi, storySandboxApi } from '@/api/creative';
@@ -215,9 +215,6 @@ export const WorldTimelineDrawer: React.FC<WorldTimelineDrawerProps> = ({
       // ignore storage error
     }
   }, [drawerWidth, resizing]);
-
-  const isElectronShell =
-    typeof document !== 'undefined' && document.documentElement.getAttribute('data-electron-shell') === 'true';
 
   const [activeTab, setActiveTab] = useState<'timeline' | 'map'>('timeline');
   const [eraFilter, setEraFilter] = useState<string>('ALL');
@@ -493,19 +490,12 @@ export const WorldTimelineDrawer: React.FC<WorldTimelineDrawerProps> = ({
   }, [novelChapters, currentChapterNo]);
 
   return (
-    <Drawer
+    <EditorBottomDock
+      dockId="world-timeline"
       open={open}
       onClose={onClose}
-      size="large"
-      zIndex={DS_Z.drawer}
-      styles={{
-        wrapper: {
-          width: drawerWidth,
-          maxWidth: '92vw',
-          ...(isElectronShell ? { top: 35, height: 'calc(100vh - 35px)' } : {}),
-        },
-        body: { position: 'relative', padding: '12px 18px', overflowY: 'auto' },
-      }}
+      defaultHeight={420}
+      bodyPadding="12px 18px"
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Icon name="clock" size={16} tone="accent" />
@@ -914,7 +904,7 @@ export const WorldTimelineDrawer: React.FC<WorldTimelineDrawerProps> = ({
           },
         ]}
       />
-    </Drawer>
+    </EditorBottomDock>
   );
 };
 

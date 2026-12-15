@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-12-14T20:54:07.187Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "checks": {
+    "skillFullPageView": {
+      "backVisible": true,
+      "detailBox": {
+        "x": 286.8000183105469,
+        "y": 385.8000183105469,
+        "width": 1120.0000305175781,
+        "height": 680.0000305175781
+      },
+      "antDrawerCount": 0,
+      "returnedToList": true,
+      "pass": true
+    },
+    "editorCenteredModal": {
+      "modalBox": {
+        "x": 340,
+        "y": 67.5999984741211,
+        "width": 760,
+        "height": 764.8000259399414
+      },
+      "antDrawerCount": 0,
+      "closedOnEsc": true,
+      "pass": true
+    }
+  }
+}

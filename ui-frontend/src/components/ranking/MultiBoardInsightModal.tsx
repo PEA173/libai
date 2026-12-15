@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   Button,
   Checkbox,
-  Drawer,
   Empty,
   Input,
   Modal,
@@ -2438,19 +2438,20 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
   }
 
   return (
-    <Drawer
+    <Modal
       open={open}
-      onClose={onClose}
-      size="large"
+      onCancel={onClose}
+      footer={null}
+      centered
+      width={panelWidth(1140)}
       styles={{
-        wrapper: { width: 'min(1180px, 94vw)' },
-        body: { padding: 0, display: 'flex', height: '100%', overflow: 'hidden', background: 'var(--ds-canvas)' },
         header: { padding: '12px 20px', borderBottom: '1px solid var(--ds-border)' },
+        body: { padding: 0, display: 'flex', maxHeight: '78vh', overflow: 'hidden', background: 'var(--ds-canvas)' },
       }}
       title={headerNode}
     >
       {mainContent}
-    </Drawer>
+    </Modal>
   );
 };
 

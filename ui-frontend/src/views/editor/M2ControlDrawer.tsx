@@ -8,7 +8,6 @@
  */
 import { useState, useEffect, useRef } from 'react';
 import {
-  Drawer,
   Tabs,
   Button,
   Input,
@@ -35,6 +34,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { DS_Z } from '@/design-system/tokens/layers';
+import EditorBottomDock from './components/EditorBottomDock';
 import {
   storySandboxApi,
   m2ControlApi,
@@ -841,28 +841,18 @@ export default function M2ControlDrawer({
   );
 
   return (
-    <Drawer
+    <EditorBottomDock
+      dockId="m2-control"
       title={
         <Space size={8}>
           <BranchesOutlined style={{ color: 'var(--ds-accent)' }} />
           <span>剧情沙盘 · 第 {currentChapterNo} 章</span>
         </Space>
       }
-      placement="right"
-      size="large"
       open={open}
       onClose={onClose}
-      zIndex={DS_Z.drawer}
-      destroyOnHidden
-      styles={{
-        wrapper: {
-          width: drawerWidth,
-          maxWidth: '92vw',
-          top: 35,
-          height: 'calc(100vh - 35px)',
-        },
-        body: { position: 'relative', padding: '12px 18px', overflowY: 'auto' },
-      }}
+      defaultHeight={400}
+      bodyPadding="12px 18px"
     >
       {/* 左边缘拖拽调宽手柄 */}
       <div
@@ -931,6 +921,6 @@ export default function M2ControlDrawer({
           },
         ]}
       />
-    </Drawer>
+    </EditorBottomDock>
   );
 }

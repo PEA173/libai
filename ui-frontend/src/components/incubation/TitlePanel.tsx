@@ -7,14 +7,13 @@
  * - 商业化诊断：评级（不合格/合格/优秀）+ 检查项 + 直接优化候选（≤15 字）。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Input, Button, Divider, Checkbox, Select, Tooltip } from 'antd';
+import { Alert, Input, Button, Divider, Select } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import { diagnoseThesis, type DiagnoseResult } from '@/api/thesis';
 import { zhErr } from '@/api/client';
 import { countTitleChars, truncateTitle } from '@/utils/textCount';
-import { fusionReadiness, pickFusionBooks } from '@/utils/titleFusion';
 import BusinessDiagnosis, { DiagnosisLoading } from './BusinessDiagnosis';
 import StageAiGenerateButton from './StageAiGenerateButton';
 
@@ -34,29 +33,15 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
   const [diagnosing, setDiagnosing] = useState(false);
   const [result, setResult] = useState<DiagnoseResult | null>(null);
   const [diagError, setDiagError] = useState('');
-  /**
-   * 爆款熔炉融合：勾上后书名不由单本对标书长出来，而是把 A 的机制 + B 的反差 + C 的开篇
-   * 熔成一个新创意再起名。默认开（这是推荐路径），但素材库不满足条件时**自动不生效**，
-   * 并当场说明原因——不能让开关亮着、后端却按单本借鉴跑。
-   */
-  const [fuse, setFuse] = useState(true);
   /** 本轮出几条：3/6/12，与后端 TITLE_COUNT_ALLOWED 三档对齐 */
   const [titleCount, setTitleCount] = useState(12);
 
-  /** 会熔哪几本（A/B/C 顺序与后端同一套规则），让用户在点生成之前就能核对 */
-  const fuseBooks = useMemo(
-    () => pickFusionBooks(project.ai_content as Record<string, any> | undefined),
-    [project.ai_content]
-  );
-  const readiness = useMemo(() => fusionReadiness(fuseBooks), [fuseBooks]);
-  const fuseActive = fuse && readiness.ok;
   const titleOptions = useMemo(
     () => ({
-      fuse: fuseActive,
-      fuseBooks: fuseActive ? fuseBooks.map((b) => b.title) : undefined,
+      fuse: false,
       titleCount,
     }),
-    [fuseActive, fuseBooks, titleCount]
+    [titleCount]
   );
 
   // 外部写入（如蓝图条编辑/采用候选）后回填
@@ -254,37 +239,8 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
         </span>
       </div>
 
-      {/* 生成方式：熔炉 + 条数。放在生成按钮正下方——用户点按钮前要先定这两件事 */}
+      {/* AI 生成书名条数（爆款熔炉融合已移至上方「AI 围绕这段扩展」环节） */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <Tooltip
-          title={
-            readiness.ok
-              ? '将多本对标书拆解融合：吸 A 的金手指 + B 的人设反差 + C 的开篇钩子，熔铸全新原创爆款'
-              : readiness.reason
-          }
-        >
-          <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-            <Checkbox
-              checked={fuseActive}
-              disabled={!readiness.ok}
-              onChange={(e) => setFuse(e.target.checked)}
-              data-testid="title-fuse-checkbox"
-            >
-              爆款熔炉融合（推荐）
-            </Checkbox>
-          </span>
-        </Tooltip>
-        <span
-          data-testid="title-fuse-books"
-          style={{ fontSize: 11.5, color: readiness.ok ? 'var(--ds-text-secondary)' : 'var(--ds-text-tertiary)' }}
-        >
-          {readiness.ok
-            ? fuseActive
-              ? `将熔：${fuseBooks.map((b) => `《${b.title}》${b.hasIntel ? '' : '（仅书名/简介）'}`).join(' + ')}`
-              : `未勾选：按单本借鉴生成（可熔《${fuseBooks.map((b) => b.title).join('》《')}》）`
-            : readiness.reason}
-        </span>
-        <Divider type="vertical" style={{ margin: 0 }} />
         <span style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>AI 生成数量</span>
         <Select
           size="small"

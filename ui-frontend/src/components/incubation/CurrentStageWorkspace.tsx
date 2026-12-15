@@ -523,8 +523,8 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
         </>
       ) : (
         <>
-          {/* 创作来源：分类与标签（置顶，含选题探索）+ 百书熔炉/我的灵感 + 全自动孵化 */}
-          {(stage === 'source' || stage === 'category') && (
+          {/* 创作来源 + 书名与简介（整合在同一屏，书名/简介/封面紧接在来源下方） */}
+          {(stage === 'source' || stage === 'category' || stage === 'title' || stage === 'intro') && (
             <>
               <ClassificationPanel project={project} isDark={isDark} autoSave={autoSave} />
               <SourceStagePanel
@@ -535,11 +535,6 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
                 activeSourceKey={activeSourceKey}
                 onSourceCountChange={setSourceCount}
               />
-            </>
-          )}
-          {/* 书名与简介 / 短篇标题与导语（短篇不捆绑长篇封面制作面板） */}
-          {stage === 'title' && (
-            <>
               <TitlePanel project={project} isDark={isDark} autoSave={autoSave} />
               <IntroPanel project={project} isDark={isDark} autoSave={autoSave} />
               {!isShort && <CoverPanel project={project} isDark={isDark} autoSave={autoSave} />}

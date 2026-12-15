@@ -10,7 +10,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Drawer,
+  Modal,
   Input,
   List,
   Checkbox,
@@ -23,6 +23,7 @@ import {
   Badge,
   message,
 } from 'antd';
+import { DS_Z } from '@/design-system/tokens/layers';
 import {
   BulbOutlined,
   SearchOutlined,
@@ -231,8 +232,11 @@ export default function InspirationSelectorDrawer({
   };
 
   return (
-    <Drawer
+    <Modal
       destroyOnClose={true}
+      centered
+      footer={null}
+      zIndex={DS_Z.modal}
       title={
         <Space>
           <BulbOutlined style={{ color: 'var(--ds-warning-500)' }} />
@@ -243,11 +247,10 @@ export default function InspirationSelectorDrawer({
         </Space>
       }
       open={open}
-      onClose={onClose}
-      width={480}
-      placement="right"
+      onCancel={onClose}
+      width={520}
       styles={{
-        body: { padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 },
+        body: { padding: '12px 4px', display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '70vh', overflowY: 'auto' },
       }}
     >
       {/* 顶部操作栏：搜索 + 全选 */}
@@ -434,6 +437,6 @@ export default function InspirationSelectorDrawer({
           </Space>
         </Space>
       </div>
-    </Drawer>
+    </Modal>
   );
 }

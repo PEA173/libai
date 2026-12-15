@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { App, Button, Drawer, Empty, Select, Space, Spin, Tag, Typography } from 'antd';
+import { App, Button, Empty, Modal, Select, Space, Spin, Tag, Typography } from 'antd';
 import { ReloadOutlined, ToolOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import type { Editor } from '@tiptap/react';
@@ -266,37 +266,39 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
   const files = runtime ? (runtime.fileContents ?? runtime.file_contents ?? {}) : {};
 
   return (
-    <Drawer
+    <Modal
       title={
-        <Space size={8}>
-          <span>扩展工具面板</span>
-          {plugins.length > 1 && (
-            <Select
-              size="small"
-              value={selectedSlug}
-              onChange={(v) => setSelectedSlug(v)}
-              style={{ minWidth: 160 }}
-              options={plugins.map((p) => ({ value: p.slug, label: p.name }))}
-            />
-          )}
-          {runtime && <Tag style={{ margin: 0 }}>v{runtime.version}</Tag>}
-        </Space>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 24 }}>
+          <Space size={8}>
+            <span>扩展工具面板</span>
+            {plugins.length > 1 && (
+              <Select
+                size="small"
+                value={selectedSlug}
+                onChange={(v) => setSelectedSlug(v)}
+                style={{ minWidth: 160 }}
+                options={plugins.map((p) => ({ value: p.slug, label: p.name }))}
+              />
+            )}
+            {runtime && <Tag style={{ margin: 0 }}>v{runtime.version}</Tag>}
+          </Space>
+          <Space size={6}>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => setRunNonce(`ed_${Date.now()}`)}>
+              刷新
+            </Button>
+            <Button size="small" icon={<ToolOutlined />} onClick={() => navigate('/plugins?tab=workbench')}>
+              插件工坊
+            </Button>
+          </Space>
+        </div>
       }
       open={open}
-      onClose={onClose}
-      size={460}
-      zIndex={DS_Z.drawer}
-      extra={
-        <Space size={6}>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => setRunNonce(`ed_${Date.now()}`)}>
-            刷新
-          </Button>
-          <Button size="small" icon={<ToolOutlined />} onClick={() => navigate('/plugins?tab=workbench')}>
-            插件工坊
-          </Button>
-        </Space>
-      }
-      styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}
+      onCancel={onClose}
+      footer={null}
+      centered
+      width={560}
+      zIndex={DS_Z.modal}
+      styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', minHeight: 360, maxHeight: '72vh', overflowY: 'auto' } }}
     >
       {loading ? (
         <div style={{ margin: 'auto' }}>
@@ -324,7 +326,7 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
           paused={!open}
         />
       )}
-    </Drawer>
+    </Modal>
   );
 };
 

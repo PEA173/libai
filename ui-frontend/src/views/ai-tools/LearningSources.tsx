@@ -7,9 +7,10 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
-  App, Alert, Button, Card, Drawer, Empty, Input, List, Modal,
+  App, Alert, Button, Card, Empty, Input, List, Modal,
   Segmented, Select, Space, Tag, Typography, Upload,
 } from 'antd';
+import { InlineSplitPanel } from '@/components/layout/InlineSplitPanel';
 import {
   DeleteOutlined, FileAddOutlined, PlusOutlined, ReadOutlined,
   ReloadOutlined, SearchOutlined, ThunderboltOutlined,
@@ -225,7 +226,43 @@ export default function LearningSources({
         </Space>
       </Card>
 
-      {/* 来源列表 */}
+      {/* 来源列表 + 页内全文阅读分栏 (Scheme D) */}
+      <InlineSplitPanel
+        testId="learning-sources-split"
+        detailOpen={!!reading}
+        detailTitle={
+          reading ? (
+            <Space wrap>
+              <span>{reading.title}</span>
+              {reading.author && <Text type="secondary">{reading.author}</Text>}
+              <Tag color={CATEGORY_COLOR[reading.category] || 'default'}>
+                {categoryLabel(reading.category)}
+              </Tag>
+            </Space>
+          ) : '学习来源'
+        }
+        onCloseDetail={() => setReading(null)}
+        detailWidth="min(580px, 48%)"
+        detailContent={
+          readingLoading ? (
+            <Text type="secondary">加载中…</Text>
+          ) : readError ? (
+            <Alert
+              type="error"
+              showIcon
+              title="这篇的正文没读出来"
+              description={readError}
+              action={reading
+                ? <Button size="small" onClick={() => openReading(reading)}>重试</Button>
+                : undefined}
+            />
+          ) : (
+            <Paragraph style={{ whiteSpace: 'pre-wrap', lineHeight: 1.9 }}>
+              {readingContent}
+            </Paragraph>
+          )
+        }
+      >
       <Card size="small" title={
         <Space>
           <ReadOutlined /> 来源列表
@@ -309,6 +346,7 @@ export default function LearningSources({
           </>
         )}
       </Card>
+      </InlineSplitPanel>
 
       {/* 导入弹窗（粘贴文本） */}
       <Modal
@@ -352,44 +390,6 @@ export default function LearningSources({
           )}
         </Space>
       </Modal>
-
-      {/* 阅读全文抽屉 */}
-      <Drawer
-        title={
-          reading ? (
-            <Space wrap>
-              <span>{reading.title}</span>
-              {reading.author && <Text type="secondary">{reading.author}</Text>}
-              <Tag color={CATEGORY_COLOR[reading.category] || 'default'}>
-                {categoryLabel(reading.category)}
-              </Tag>
-            </Space>
-          ) : '学习来源'
-        }
-        placement="right"
-        size="large"
-        open={!!reading}
-        onClose={() => setReading(null)}
-        destroyOnHidden
-      >
-        {readingLoading ? (
-          <Text type="secondary">加载中…</Text>
-        ) : readError ? (
-          <Alert
-            type="error"
-            showIcon
-            title="这篇的正文没读出来"
-            description={readError}
-            action={reading
-              ? <Button size="small" onClick={() => openReading(reading)}>重试</Button>
-              : undefined}
-          />
-        ) : (
-          <Paragraph style={{ whiteSpace: 'pre-wrap', lineHeight: 1.9 }}>
-            {readingContent}
-          </Paragraph>
-        )}
-      </Drawer>
     </Space>
   );
 }

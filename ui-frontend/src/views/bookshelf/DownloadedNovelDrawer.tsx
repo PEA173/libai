@@ -6,8 +6,9 @@
  * - 章节阅读：分页章节列表 + 单章正文阅读
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
-  Drawer,
+  Modal,
   Tabs,
   Button,
   Tag,
@@ -571,22 +572,17 @@ const DownloadedNovelDrawer: React.FC<DownloadedNovelDrawerProps> = ({
   }
 
   return (
-    <Drawer
+    <Modal
       destroyOnClose={true}
       title={headerTitle}
-      placement="right"
-      size="large"
       open={open}
-      onClose={onClose}
-      destroyOnHidden
-      styles={{
-        header: {
-          borderBottom: '1px solid var(--ds-border-subtle)',
-        },
-      }}
+      onCancel={onClose}
+      footer={null}
+      centered
+      width={panelWidth(960)}
     >
-      {tabsBody}
-    </Drawer>
+      <div style={{ maxHeight: '72vh', overflowY: 'auto' }}>{tabsBody}</div>
+    </Modal>
   );
 };
 

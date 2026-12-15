@@ -4,7 +4,7 @@
  * + Canonical Store 冲突检测（Reader 分析）
  */
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
   Card,
   Button,
@@ -19,6 +19,8 @@ import {
   Empty,
   Alert,
   Select,
+  InputNumber,
+  Checkbox,
 } from 'antd';
 import {
   CheckCircleOutlined,
@@ -35,7 +37,7 @@ import {
   TeamOutlined,
   EyeOutlined,
 } from '@ant-design/icons';
-import client from '../../api/client';
+import client, { aiClient } from '../../api/client';
 import { useNovelStore } from '../../stores/useNovelStore';
 import {
   getCanonicalConflicts,
@@ -48,7 +50,12 @@ import {
   foreshadowingsApi,
   causalityApi,
   analyticsApi,
+  charactersApi,
 } from '../../api/creative';
+import {
+  scanLocalConsistency,
+  type LocalCharacterBrief,
+} from '../../utils/localConsistencyScan';
 
 const { Text } = Typography;
 const { Panel } = Collapse;
@@ -127,7 +134,100 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
 
-  const { arcResult, arcLoading, runArcCheck } = useNovelStore();
+  const { arcResult, arcLoading, runArcCheck, chapters: storeChapters } = useNovelStore();
+  const [localChars, setLocalChars] = useState<LocalCharacterBrief[]>([]);
+
+  // Phase 4.2: 双模型交叉终审状态
+  const [crossStartCh, setCrossStartCh] = useState<number>(1);
+  const [crossEndCh, setCrossEndCh] = useState<number>(3);
+  const [crossFlagshipFirst3, setCrossFlagshipFirst3] = useState<boolean>(true);
+  const [crossEvery20, setCrossEvery20] = useState<boolean>(false);
+  const [crossLoading, setCrossLoading] = useState<boolean>(false);
+  const [crossResult, setCrossResult] = useState<{
+    initial_count: number;
+    confirmed_count: number;
+    dismissed_count: number;
+    confirmed: Array<{ id: string; chapter_no: number; category: string; issue: string; reason: string; fix?: string }>;
+    dismissed: Array<{ id: string; chapter_no: number; category: string; issue: string; reason: string }>;
+  } | null>(null);
+
+  const runCrossReview = useCallback(async () => {
+    if (!novelId) return;
+    setCrossLoading(true);
+    try {
+      const res: any = await aiClient.post('/creative/pipeline/cross-review', {
+        novel_id: novelId,
+        start_chapter: crossStartCh,
+        end_chapter: crossEndCh,
+        flagship_first3: crossFlagshipFirst3,
+        every_20_transition: crossEvery20,
+      });
+      const data = res?.data ?? res;
+      setCrossResult(data);
+    } catch (err) {
+      console.error('[GuardPanel] 双模型交叉终审失败:', err);
+    } finally {
+      setCrossLoading(false);
+    }
+  }, [novelId, crossStartCh, crossEndCh, crossFlagshipFirst3, crossEvery20]);
+
+  useEffect(() => {
+    if (!novelId) {
+      setLocalChars([]);
+      return;
+    }
+    let cancelled = false;
+    void charactersApi
+      .list(novelId)
+      .then((res: any) => {
+        if (cancelled) return;
+        const rawList = Array.isArray(res?.data?.characters)
+          ? res.data.characters
+          : Array.isArray(res?.data)
+            ? res.data
+            : Array.isArray(res)
+              ? res
+              : [];
+        setLocalChars(
+          rawList
+            .filter((c: any) => c && typeof c.name === 'string')
+            .map((c: any) => ({
+              name: String(c.name),
+              gender: c.gender ? String(c.gender) : undefined,
+              status: c.status ? String(c.status) : undefined,
+              description: c.description ? String(c.description) : undefined,
+            })),
+        );
+      })
+      .catch((err) => {
+        console.warn('[GuardPanel] 加载角色档案用于本地防吃书初筛失败:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [novelId]);
+
+  const localReport = useMemo(
+    () =>
+      scanLocalConsistency({
+        currentText: text,
+        currentChapterNo: chapterNo,
+        chapters: (storeChapters || [])
+          .filter((c: any) => !novelId || String(c.novelId) === String(novelId))
+          .map((c: any) => ({
+            id: String(c.id),
+            title: String(c.title || ''),
+            chapterNum:
+              typeof c.chapterNum === 'number'
+                ? c.chapterNum
+                : typeof c.chapterNumber === 'number'
+                  ? c.chapterNumber
+                  : undefined,
+          })),
+        characters: localChars,
+      }),
+    [text, chapterNo, storeChapters, novelId, localChars],
+  );
 
   // 加载全书故事健康评估
   const loadStoryHealth = useCallback(async () => {
@@ -343,7 +443,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
       title={
         <Space>
           <ThunderboltOutlined />
-          <span>Guard 质量检测</span>
+          <span>章节质量体检</span>
         </Space>
       }
       extra={
@@ -371,6 +471,177 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
       size="small"
       style={{ marginBottom: 16 }}
     >
+      {/* Phase 1.2: 本地秒查（0 消耗）：高频词透镜 + 防吃书初筛 */}
+      <Collapse
+        size="small"
+        defaultActiveKey={
+          localReport.issues.length > 0 || localReport.highFreqWords.length > 0
+            ? ['local-fast-scan']
+            : []
+        }
+        style={{ marginBottom: 14 }}
+        items={[
+          {
+            key: 'local-fast-scan',
+            label: (
+              <Space size={6} data-testid="local-consistency-panel">
+                <EyeOutlined style={{ color: 'var(--ds-accent)' }} />
+                <Text strong style={{ fontSize: 12.5 }}>
+                  本地秒查（0 消耗）
+                </Text>
+                <Tag color={localReport.issues.length > 0 ? 'error' : 'success'} style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                  防吃书 {localReport.issues.length}
+                </Tag>
+                <Tag color={localReport.highFreqWords.length > 0 ? 'warning' : 'default'} style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                  高频词 {localReport.highFreqWords.length}
+                </Tag>
+              </Space>
+            ),
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                    本章高频词透镜（重复 ≥4 次）
+                  </div>
+                  {localReport.highFreqWords.length === 0 ? (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      未发现明显重复口癖词，用词节奏良好。
+                    </Text>
+                  ) : (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {localReport.highFreqWords.map((hit) => (
+                        <Tag
+                          key={hit.word}
+                          color={hit.count >= 8 ? 'error' : 'warning'}
+                          title={hit.snippet}
+                          style={{ marginInlineEnd: 0, fontSize: 11.5 }}
+                        >
+                          {hit.word} ×{hit.count}
+                        </Tag>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                    本地防吃书初筛（编号断层 / 重名 / 错名 / 性别 / 已故）
+                  </div>
+                  {localReport.issues.length === 0 ? (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      本章与目录未发现明显吃书隐患。
+                    </Text>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {localReport.issues.map((issue) => (
+                        <div
+                          key={issue.id}
+                          style={{
+                            padding: '6px 8px',
+                            borderRadius: 6,
+                            border: '1px solid var(--ds-border)',
+                            background: 'var(--ds-surface-elevated)',
+                            fontSize: 12,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                            <Tag
+                              color={issue.severity === 'error' ? 'error' : 'warning'}
+                              style={{ marginInlineEnd: 0, fontSize: 10.5 }}
+                            >
+                              {issue.severity === 'error' ? '硬伤' : '提示'}
+                            </Tag>
+                            <Text strong style={{ fontSize: 12 }}>{issue.title}</Text>
+                          </div>
+                          <div style={{ color: 'var(--ds-text-secondary)', fontSize: 11.5 }}>
+                            {issue.detail}
+                          </div>
+                          {issue.snippet && (
+                            <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 11, marginTop: 2 }}>
+                              片段：{issue.snippet}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ),
+          },
+        ]}
+      />
+
+      {/* Phase 4.2: 双模型交叉终审折叠区 */}
+      <Collapse
+        size="small"
+        style={{ marginBottom: 14 }}
+        items={[
+          {
+            key: 'dual-model-cross-review',
+            label: (
+              <Space size={6} data-testid="dual-model-cross-review-panel">
+                <BranchesOutlined style={{ color: 'var(--ds-accent)' }} />
+                <Text strong style={{ fontSize: 12.5 }}>
+                  双模型交叉终审（初审 + 复核驳回误报）
+                </Text>
+                {crossResult && (
+                  <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                    确认 {crossResult.confirmed_count} / 驳回 {crossResult.dismissed_count}
+                  </Tag>
+                )}
+              </Space>
+            ),
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <Space wrap size={8}>
+                  <Text style={{ fontSize: 12 }}>起止章：</Text>
+                  <InputNumber size="small" min={1} max={2000} value={crossStartCh} onChange={(v) => setCrossStartCh(Number(v) || 1)} style={{ width: 66 }} />
+                  <Text style={{ fontSize: 12 }}>至</Text>
+                  <InputNumber size="small" min={1} max={2000} value={crossEndCh} onChange={(v) => setCrossEndCh(Number(v) || 3)} style={{ width: 66 }} />
+                  <Button size="small" type="primary" loading={crossLoading} onClick={() => void runCrossReview()}>
+                    启动双模型终审
+                  </Button>
+                </Space>
+                <Space wrap size={12}>
+                  <Checkbox checked={crossFlagshipFirst3} onChange={(e) => setCrossFlagshipFirst3(e.target.checked)} style={{ fontSize: 12 }}>
+                    黄金前三章强化
+                  </Checkbox>
+                  <Checkbox checked={crossEvery20} onChange={(e) => setCrossEvery20(e.target.checked)} style={{ fontSize: 12 }}>
+                    每 20 章过渡专检
+                  </Checkbox>
+                </Space>
+                {crossResult && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <Space size={8}>
+                      <Tag>初审 {crossResult.initial_count} 条</Tag>
+                      <Tag color="error">复核确认 {crossResult.confirmed_count} 条</Tag>
+                      <Tag color="success">已驳回误报 {crossResult.dismissed_count} 条</Tag>
+                    </Space>
+                    {crossResult.confirmed.map((item) => (
+                      <div key={item.id} style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--ds-border)', fontSize: 12 }}>
+                        <div>
+                          <Tag color="error" style={{ fontSize: 10.5 }}>第{item.chapter_no}章 · {item.category}</Tag>
+                          <Text strong>{item.issue}</Text>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)', marginTop: 2 }}>
+                          复核依据：{item.reason}{item.fix ? ` ｜ 改法：${item.fix}` : ''}
+                        </div>
+                      </div>
+                    ))}
+                    {crossResult.dismissed.length > 0 && (
+                      <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+                        已驳回误报：{crossResult.dismissed.map((d) => `「${d.issue}」(${d.reason})`).join('；')}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ),
+          },
+        ]}
+      />
+
       {/* 错误提示 */}
       {error && (
         <Alert
@@ -417,7 +688,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
               style={{ marginBottom: 8 }}
             />
             <Text type="secondary">
-              {result.guards_run} 个 Guard 已运行 | 平均分 {result.score}/100
+              已运行 {result.guards_run} 项检查 | 平均分 {result.score}/100
             </Text>
           </div>
 
@@ -518,11 +789,25 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
         <Empty description="点击检测按钮开始文本质量检测" />
       )}
 
+      {/* 进阶全书与跨章精查（折叠收纳，主屏聚焦本地秒查 + 双模型终审 + 本章体检） */}
+      <Collapse
+        size="small"
+        style={{ marginTop: 16 }}
+        items={[
+          {
+            key: 'advanced-book-audit',
+            label: (
+              <Text strong style={{ fontSize: 12.5 }}>
+                进阶全书与跨章精查（全书体检 / 跨章连贯 / 设定冲突 / 伏笔）
+              </Text>
+            ),
+            children: (
+              <div>
       {/* 全书故事健康评估 */}
-      <div style={{ marginTop: 16, borderTop: '1px solid var(--ds-border)', paddingTop: 16 }}>
+      <div style={{ paddingTop: 4 }}>
         <Space style={{ marginBottom: 8 }}>
           <FileTextOutlined />
-          <Text strong>故事全景健康评估</Text>
+          <Text strong>全书整体体检</Text>
           <Button size="small" onClick={loadStoryHealth} loading={healthLoading}>
             评估全书健康
           </Button>
@@ -576,7 +861,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
       <div style={{ marginTop: 16, borderTop: '1px solid var(--ds-border)', paddingTop: 16 }}>
         <Space style={{ marginBottom: 8 }} wrap>
           <LinkOutlined />
-          <Text strong>高阶故事一致性检测</Text>
+          <Text strong>跨章连贯性检查</Text>
           <Select
             size="small"
             value={arcDimension}
@@ -1033,6 +1318,11 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
           </>
         )}
       </div>
+              </div>
+            ),
+          },
+        ]}
+      />
     </Card>
   );
 };

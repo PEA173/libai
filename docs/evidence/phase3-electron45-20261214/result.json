@@ -1,0 +1,31 @@
+{
+  "timestamp": "2026-12-14T05:45:32.593Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "checks": {
+    "p3_1_shortStatusBar": {
+      "badgeText": "体检\n· 短篇 0% (余节约1500字)",
+      "showsShortProgress": true
+    },
+    "p3_2_continueVolumes": {
+      "status": 200,
+      "addedCount": 2,
+      "existingPreserved": 2,
+      "firstVolumeStillPresent": true
+    },
+    "p3_2_planFinale": {
+      "status": 200,
+      "prunedCount": 1,
+      "hasFinaleTitle": true
+    },
+    "p3_3_complexityToggle": {
+      "beforeLabel": "专业模式",
+      "afterLabel": "极简模式",
+      "toggledCleanly": true
+    }
+  },
+  "cleanup": {
+    "novelDeleted": true,
+    "verifiedGone": true
+  }
+}

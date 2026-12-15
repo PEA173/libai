@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
+import { InlineSplitPanel } from '@/components/layout/InlineSplitPanel';
 import {
   Card,
   Typography,
@@ -22,7 +23,6 @@ import {
   Empty,
   Spin,
   Divider,
-  Drawer,
   Select,
   Alert,
   Descriptions,
@@ -827,7 +827,15 @@ export default function InspirationBox() {
         />
       )}
 
-      {/* 灵感列表（相似机制折叠，不合并对象） */}
+      {/* 灵感列表 + 页内详情分栏 (Scheme D) */}
+      <InlineSplitPanel
+        testId="inspiration-box-split"
+        detailOpen={detailOpen}
+        detailTitle="灵感详情"
+        onCloseDetail={closeDetail}
+        detailWidth="min(540px, 46%)"
+        detailContent={renderDetail()}
+      >
       {loading ? (
         <div style={{ textAlign: 'center', padding: 48 }}><Spin size="large" /></div>
       ) : items.length === 0 ? (
@@ -1014,6 +1022,7 @@ export default function InspirationBox() {
           </Row>
         </Space>
       )}
+      </InlineSplitPanel>
 
       {/* 新建灵感 Modal */}
       <Modal
@@ -1134,24 +1143,15 @@ export default function InspirationBox() {
         </Form>
       </Modal>
 
-      {/* 详情 Drawer */}
-      <Drawer
-        destroyOnClose={true}
-        title="灵感详情"
-        open={detailOpen}
-        onClose={closeDetail}
-        width="min(560px, 92vw)"
-      >
-        {renderDetail()}
-      </Drawer>
-
-      {/* 主动搜索 Drawer */}
-      <Drawer
+      {/* 主动搜索弹窗 */}
+      <Modal
         destroyOnClose={true}
         title="主动搜索灵感"
         open={searchOpen}
-        onClose={() => { setSearchOpen(false); }}
-        width="min(480px, 92vw)"
+        onCancel={() => { setSearchOpen(false); }}
+        footer={null}
+        centered
+        width={520}
       >
         <Space.Compact style={{ width: '100%', marginBottom: 16 }}>
           <Input
@@ -1165,9 +1165,9 @@ export default function InspirationBox() {
         {searchResults.length === 0 && !searching && (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="输入关键词搜索，回车确认" />
         )}
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Space direction="vertical" style={{ width: '100%', maxHeight: '60vh', overflowY: 'auto' }} size="middle">
           {searchResults.map((r) => (
-            <Card key={r.id} size="small" hoverable onClick={() => openDetail(r.id)}>
+            <Card key={r.id} size="small" hoverable onClick={() => { setSearchOpen(false); openDetail(r.id); }}>
               <Space direction="vertical" size={4} style={{ width: '100%' }}>
                 <Text strong>{r.title}</Text>
                 {r.reason && <Text type="secondary" style={{ fontSize: 12 }}>匹配原因：{r.reason}</Text>}
@@ -1180,7 +1180,7 @@ export default function InspirationBox() {
             </Card>
           ))}
         </Space>
-      </Drawer>
+      </Modal>
 
       {/* 选择资产 Drawer（Asset Picker：候选资产清单 → 勾选 → 加入融合工作台） */}
       <AssetPickerDrawer
@@ -1310,27 +1310,26 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
   };
 
   return (
-    <Drawer
-        destroyOnClose={true}
+    <Modal
+      destroyOnClose={true}
+      centered
       title="选择资产 → 加入融合工作台"
       open={!!item}
-      onClose={onClose}
-      size={520}
+      onCancel={onClose}
+      width={560}
       footer={
-        <div style={{ textAlign: 'right' }}>
-          <Space>
-            <Button onClick={onClose}>取消</Button>
-            <Button
-              type="primary"
-              icon={<CheckSquareOutlined />}
-              loading={submitting}
-              disabled={selectedAssets.length === 0}
-              onClick={() => void handleSubmit()}
-            >
-              加入融合工作台（{selectedAssets.length}）
-            </Button>
-          </Space>
-        </div>
+        <Space>
+          <Button onClick={onClose}>取消</Button>
+          <Button
+            type="primary"
+            icon={<CheckSquareOutlined />}
+            loading={submitting}
+            disabled={selectedAssets.length === 0}
+            onClick={() => void handleSubmit()}
+          >
+            加入融合工作台（{selectedAssets.length}）
+          </Button>
+        </Space>
       }
     >
       {item && (
@@ -1399,6 +1398,6 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
           </Space>
         </Space>
       )}
-    </Drawer>
+    </Modal>
   );
 }

@@ -89,14 +89,14 @@ export const navigationItems: NavItem[] = [
     path: '/learning',
     group: 'ai',
     /* 只写已落地的：第三屏「作品分析」跟着当前作品走，不是一进来就能用 */
-    description: '导入原文 → 提炼方法卡 → 人工确认成技能；作品分析需先打开一部作品',
+    description: '提炼写作方法并沉淀为 AI 技能（先导入标杆原文，确认后转为复用技能）',
   },
   /* comic（漫剧工坊）、prompt-workshop（提示词工坊）、skill-plaza（技能广场）
      已删：三者无后端支撑，属空壳界面（2026-09-29） */
   /* 梗库统一入口：trope-library / meme2 语义重叠，已合并为 V3 单一入口（旧路径重定向） */
-  { id: 'meme3', title: '梗库', icon: <BookOutlined />, path: '/meme3', group: 'ai', description: '发现·分析·复用·应用·追踪（市场现象→机制→作品应用→落地正文）' },
+  { id: 'meme3', title: '梗库', icon: <BookOutlined />, path: '/meme3', group: 'ai', description: '管理网文热门套路、桥段与爽点梗，一键融入正文' },
   /* 熔书库（2026-10-22）：独立域，与梗库同级；数据在 data/melt.db，不与拆书/素材卡/灵感/梗库混用 */
-  { id: 'melt', title: '熔书库', icon: <ReadOutlined />, path: '/melt', group: 'ai', description: '跨作品拆书卡片库：投书入炉→AI 拆解→熔卡沉淀→熔合复用' },
+  { id: 'melt', title: '熔书库', icon: <ReadOutlined />, path: '/melt', group: 'ai', description: '拆解标杆书为可复用素材卡，并把多张卡熔合成新设定' },
 
   /* ---------- 创作工作区 ---------- */
   /* incubation（小说孵化中心 → /?tab=incubation）不再单列（2026-09-30 C1）：
@@ -125,7 +125,7 @@ export const navigationItems: NavItem[] = [
   /* ---------- 素材与灵感 ---------- */
   /* 灵感箱另有 MainLayout 顶栏的灯泡快捷入口（带总数角标），与本条目同源 /inspirations，
      是刻意的双入口而不是分叉；融合工作台此前没有任何导航入口，靠这两条才可发现 */
-  { id: 'inspiration', title: '灵感暂存箱', icon: <BulbOutlined />, path: '/inspirations', group: 'workspace', description: '灵感片段与素材暂存' },
+  { id: 'inspiration', title: '灵感暂存箱', icon: <BulbOutlined />, path: '/inspirations', group: 'workspace', description: '随手记下你自己的脑洞、金句与剧情碎片' },
   /* fusion（融合工作台）不再单列侧栏项（2026-09-30）：内嵌灵感箱宽抽屉是唯一主形态，
      独立页 + 抽屉双呈现让用户不知道自己在哪个融合里。/fusion 路由保留，
      仅供编辑器 AI 面板与书签 deep-link（pathPrefixes 仍含 /fusion 维持活动栏高亮） */

@@ -1,0 +1,50 @@
+{
+  "timestamp": "2026-12-14T05:38:27.399Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "checks": {
+    "infoGapFix": {
+      "status": 200,
+      "ok": true
+    },
+    "p2_4_submissionZip": {
+      "status": 200,
+      "files": [
+        "01_书名与简介.txt",
+        "02_全书正文_分卷排版.txt",
+        "03_全书正文.docx",
+        "04_封面_900x1200.jpg"
+      ],
+      "coverSize": "900x1200",
+      "sizeBytes": 38104,
+      "existsOnDisk": true
+    },
+    "p2_5_bookReplaceAll": {
+      "dryRunTotal": 3,
+      "replacedChapters": 2,
+      "replacedTotal": 3
+    },
+    "p2_5_trashAndRestore": {
+      "trashStatus": 200,
+      "daysLeft": 30,
+      "inTrash": true,
+      "restoreStatus": 200,
+      "restoredChapters": 3
+    },
+    "ui_bookshelfTrashBtn": {
+      "visible": true,
+      "text": "回收站"
+    },
+    "ui_exportModalKinds": {
+      "hasSubmissionZip": false,
+      "hasBookPack": false
+    }
+  },
+  "cleanup": {
+    "novelDeleted": true,
+    "verifiedGone": true,
+    "exportedFilesRemoved": [
+      "__PHASE2_AUDIT_TEMP___投稿资料包_20261214_133833.zip"
+    ]
+  }
+}

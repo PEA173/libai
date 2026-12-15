@@ -35,12 +35,14 @@ import {
 } from '@ant-design/icons';
 import type { ThemeColors } from './editorTypes';
 import { fetchChapters, fetchEntities, fetchGraphData, fetchNovel } from '../../reader/api/client';
+import { analyzeLocalProseMetrics } from '../../utils/localProseMetrics';
+import { useNovelStore } from '../../stores/useNovelStore';
 
 const { Text } = Typography;
 
 /* ========== 导出内容卡片定义 ========== */
 
-type ExportKind = 'manuscript' | 'wiki' | 'bible' | 'air' | 'report' | 'archive';
+type ExportKind = 'manuscript' | 'submission_zip' | 'book_pack' | 'wiki' | 'bible' | 'air' | 'report' | 'archive';
 
 const EXPORT_KINDS: Array<{
   key: ExportKind;
@@ -55,41 +57,35 @@ const EXPORT_KINDS: Array<{
     desc: '全书正文标准化排版（Word .docx / 规范排版 .txt / Markdown .md / EPUB），支持首行两字符全角缩进、卷章目录与出版级版心预设。',
   },
   {
-    key: 'wiki',
-    icon: <BookOutlined />,
-    title: '离线设定集 Wiki（.html）',
-    desc: '零依赖单文件交互网页：包含角色、世界观、伏笔、因果与道具卡片，自带全文搜索与深浅色切换，双击即可离线浏览或分享给读者。',
+    key: 'submission_zip',
+    icon: <FileZipOutlined />,
+    title: '投稿资料包 ZIP（含 900×1200 封面）',
+    desc: '一键打包投稿全套资料：书名简介 + 分卷排版 TXT + Word 稿件 + 自动缩放 900×1200 规范封面 JPG，直接发编辑或平台。',
+  },
+  {
+    key: 'book_pack',
+    icon: <TrophyOutlined />,
+    title: '一键建书包（书名 / 简介 / 标签）',
+    desc: '结合作品前 3 章与题材，一键产出 5 个 ≤15 字吸睛书名、3 版手机首屏不折叠简介与推荐标签，支持一键复制。',
   },
   {
     key: 'bible',
     icon: <BookOutlined />,
-    title: '设定集（Bible）',
-    desc: '完整世界观文档：人物档案、关系网络、地点百科、组织势力、时间线，适合打印与分享。',
-  },
-  {
-    key: 'air',
-    icon: <DatabaseOutlined />,
-    title: '分析数据包（.air）',
-    desc: '全部章节分析事实的压缩数据，可导入到其他设备继续使用图谱/时间线等工具。',
-  },
-  {
-    key: 'report',
-    icon: <FileTextOutlined />,
-    title: '可读分析报告（.md）',
-    desc: '按章节排版的人物 / 关系 / 地点 / 事件等可读报告，方便直接阅读，不再是裸 JSON。',
+    title: '设定集与分析报告',
+    desc: '导出人物档案、关系网、世界观与时间线（支持 Word/Markdown/PDF，亦可在下方一键切为离线设定网页 .html 或分析报告 .md）。',
   },
   {
     key: 'archive',
     icon: <SafetyCertificateOutlined />,
-    title: '全维度容灾快照（.lzhbook）',
-    desc: '全要素离线归档（正文/大纲/人物档案/关系网/伏笔/因果/SHA256散列），支持极端容灾与跨机完整还原。',
+    title: '整书完整备份（.lzhbook / .air）',
+    desc: '离线完整备份全书正文、大纲、人物与关系网，支持换电脑完整还原（亦可切为 .air 分析迁移包）。',
   },
 ];
 
 /* ========== 设定集配置常量 ========== */
 
 const BIBLE_TEMPLATES = [
-  { id: 'production', name: '全要素工业级故事圣经（商业交割版）', desc: '全版权开发标配：含心理软肋档案、三层因果细纲、物理状态版本、多角色知情差沙盘、伏笔生命周期与梦境演化精选' },
+  { id: 'production', name: '完整专业版设定集', desc: '包含人物弱点档案、章节细纲、伤势物品状态、角色信息差、伏笔追踪等全部模块' },
   { id: 'complete', name: '通用模板', desc: '完整世界观文档，含全部模块' },
   { id: 'author', name: '网文作者套件', desc: '人物设定卡 + 势力分布 + 时间线大纲' },
 ];
@@ -173,7 +169,14 @@ export default function ExportModal({
   theme: THEME,
   onOpenCulminationAudit,
 }: ExportModalProps) {
-  const { message: appMessage } = AntdApp.useApp();
+  const { message: appMessage, modal: appModal } = AntdApp.useApp();
+  const storeChapters = useNovelStore((s) => s.chapters);
+  const [bookPackMode, setBookPackMode] = useState<'long' | 'short'>('long');
+  const [bookPackResult, setBookPackResult] = useState<{
+    titles: string[];
+    synopses: string[];
+    tags: string[];
+  } | null>(null);
 
   /* ---- 导出内容（默认首选正文排版导出） ---- */
   const [kind, setKind] = useState<ExportKind>('manuscript');
@@ -297,19 +300,63 @@ export default function ExportModal({
   };
 
   /* ---- 执行导出（写入后端目录 + 落记录） ---- */
-  const handleExport = async () => {
+  const executeExport = async () => {
     const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
-    if (kind === 'manuscript' || kind === 'archive' || kind === 'wiki') {
+    if (kind === 'manuscript' || kind === 'submission_zip' || kind === 'book_pack' || kind === 'archive' || kind === 'wiki') {
       if (!rawId) {
         appMessage.warning('未识别到当前作品 ID，无法导出');
         return;
       }
     } else if (!readerNovelId) {
-      appMessage.warning('该导出类型需先完成作品分析桥接，或请切换为「正文排版导出 / 离线设定集 Wiki / 容灾快照」');
+      appMessage.warning('该导出类型需先完成作品分析桥接，或请切换为「正文排版导出 / 投稿资料包 / 离线设定集 Wiki / 容灾快照」');
       return;
     }
     setExporting(true);
     try {
+      if (kind === 'book_pack') {
+        const res = await fetch(`/api/book/novels/${rawId}/book-pack`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: bookPackMode }),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => null);
+          throw new Error(body?.detail ?? `一键建书包生成失败: ${res.status}`);
+        }
+        const body = await res.json();
+        const data = body?.data;
+        if (data) {
+          setBookPackResult({
+            titles: Array.isArray(data.titles) ? data.titles : [],
+            synopses: Array.isArray(data.synopses) ? data.synopses : [],
+            tags: Array.isArray(data.tags) ? data.tags : [],
+          });
+          appMessage.success('一键建书包已生成，可直接点击复制');
+        }
+        return;
+      }
+      if (kind === 'submission_zip') {
+        const res = await fetch(`/api/book/novels/${rawId}/submission-zip`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => null);
+          throw new Error(body?.detail ?? `投稿资料包生成失败: ${res.status}`);
+        }
+        const body = await res.json();
+        const item = body?.data;
+        if (item?.download_url) {
+          const link = document.createElement('a');
+          link.href = item.download_url;
+          link.download = item.filename || '投稿资料包.zip';
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          appMessage.success(`投稿资料包已打包（含 ${(item.files || []).length} 个文件，封面 ${item.cover_size || '900x1200'}）`);
+        }
+        return;
+      }
       if (kind === 'wiki') {
         const res = await fetch(`/api/novel/${rawId}/export-wiki`);
         if (!res.ok) {
@@ -441,6 +488,45 @@ export default function ExportModal({
     } finally {
       setExporting(false);
     }
+  };
+
+  /** 导出前过签快检（前 3 章 0 成本本地套话/红线词拦截） */
+  const handleExport = async () => {
+    if (kind === 'manuscript' || kind === 'submission_zip') {
+      const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
+      const firstThree = (storeChapters || [])
+        .filter((c: any) => !rawId || String(c.novelId) === String(rawId))
+        .slice(0, 3);
+      const combined = firstThree.map((c: any) => String(c.content || '')).join('\n\n');
+      if (combined.trim().length >= 80) {
+        const metrics = analyzeLocalProseMetrics(combined);
+        if (metrics.clicheTotalCount >= 3 || metrics.redlineTotalCount > 0) {
+          appModal.confirm({
+            title: '导出前过签快检提醒（前 3 章）',
+            content: (
+              <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+                <div>
+                  前 3 章本地体检：人手写感 <b>{metrics.humanScore ?? '--'}</b> 分，命中 AI 套话{' '}
+                  <b>{metrics.clicheTotalCount}</b> 处
+                  {metrics.redlineTotalCount > 0 ? `，红线词 ${metrics.redlineTotalCount} 处` : ''}。
+                </div>
+                {metrics.clicheHits.length > 0 && (
+                  <div style={{ marginTop: 6, color: THEME.textSecondary, fontSize: 12 }}>
+                    高频套话：{metrics.clicheHits.slice(0, 5).map((h) => `${h.phrase}×${h.count}`).join('、')}
+                  </div>
+                )}
+                <div style={{ marginTop: 8 }}>建议先精修黄金三章再投稿，也可以忽略提醒直接导出。</div>
+              </div>
+            ),
+            okText: '忽略并继续导出',
+            cancelText: '返回精修',
+            onOk: () => executeExport(),
+          });
+          return;
+        }
+      }
+    }
+    await executeExport();
   };
 
   /* ---- 下载单文件 / 打包 zip / 打开目录 ---- */
@@ -794,6 +880,99 @@ export default function ExportModal({
                       <div>• 零外部依赖，内置即时关键词搜索、分类筛选与深浅色主题切换，双击文件即可离线打开</div>
                       <div>• 适合发编辑投稿附设定集、读者群福利分享或本地永久留档</div>
                     </div>
+                  </div>
+                )}
+
+                {kind === 'submission_zip' && (
+                  <div style={{ padding: '16px', borderRadius: 8, border: `1px solid ${darkBorder}`, background: darkCardBg }}>
+                    <div style={{ fontSize: 13, fontWeight: 500, color: THEME.textPrimary, marginBottom: 8 }}>
+                      投稿资料包 ZIP（含 900×1200 规范封面）
+                    </div>
+                    <div style={{ fontSize: 12, color: THEME.textSecondary, lineHeight: 1.8 }}>
+                      • <code>01_书名与简介.txt</code>：作品书名、题材与简介文案。<br />
+                      • <code>02_全书正文_分卷排版.txt</code>：番茄/平台规范首行缩进纯文本。<br />
+                      • <code>03_全书正文.docx</code>：标准排版 Word 文档。<br />
+                      • <code>04_封面_900x1200.jpg</code>：自动按 3:4 比例居中裁剪缩放至 900×1200（未设封面时自动生成规范底图）。
+                    </div>
+                  </div>
+                )}
+
+                {kind === 'book_pack' && (
+                  <div style={{ padding: '16px', borderRadius: 8, border: `1px solid ${darkBorder}`, background: darkCardBg }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <div style={{ fontSize: 13, fontWeight: 500, color: THEME.textPrimary }}>
+                        {bookPackMode === 'short' ? '短故事投稿包（书名 + 首屏导语 + 标签）' : '一键建书包（5 个书名 + 3 版首屏简介 + 标签）'}
+                      </div>
+                      <Radio.Group
+                        size="small"
+                        optionType="button"
+                        value={bookPackMode}
+                        onChange={(e) => setBookPackMode(e.target.value)}
+                        options={[
+                          { label: '长篇建书包', value: 'long' },
+                          { label: '短故事投稿包', value: 'short' },
+                        ]}
+                      />
+                    </div>
+                    {!bookPackResult ? (
+                      <div style={{ fontSize: 12, color: THEME.textSecondary }}>
+                        点击右下角「开始导出」按钮，即刻结合前 3 章正文生成 5 个 ≤15 字书名、3 版手机首屏不折叠简介与推荐标签。
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>备选书名（点击复制）</div>
+                          <Space wrap size={6}>
+                            {bookPackResult.titles.map((t, idx) => (
+                              <Tag
+                                key={idx}
+                                style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(t);
+                                  appMessage.success(`已复制书名：${t}`);
+                                }}
+                              >
+                                {t}
+                              </Tag>
+                            ))}
+                          </Space>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>首屏简介（点击复制）</div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {bookPackResult.synopses.map((s, idx) => (
+                              <div
+                                key={idx}
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(s);
+                                  appMessage.success(`已复制简介版本 ${idx + 1}`);
+                                }}
+                                style={{
+                                  padding: '8px 10px',
+                                  borderRadius: 6,
+                                  border: `1px solid ${darkBorder}`,
+                                  fontSize: 12,
+                                  color: THEME.textPrimary,
+                                  cursor: 'pointer',
+                                  lineHeight: 1.6,
+                                }}
+                              >
+                                <Text type="secondary" style={{ fontSize: 11, marginRight: 6 }}>版{idx + 1}</Text>
+                                {s}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>推荐标签</div>
+                          <Space wrap size={6}>
+                            {bookPackResult.tags.map((tg, idx) => (
+                              <Tag key={idx} color="blue" style={{ marginInlineEnd: 0 }}>{tg}</Tag>
+                            ))}
+                          </Space>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 

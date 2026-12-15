@@ -1215,6 +1215,368 @@ async def get_novel_full_content(novel_id: str, max_chars: int = 50000):
         await db.close()
 
 
+# ---------- 作品 30 天回收站（Phase 2.5） ----------
+
+async def _ensure_novel_trash_table(db) -> None:
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS novel_trash (
+            id TEXT PRIMARY KEY,
+            novel_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            genre TEXT DEFAULT '',
+            word_count INTEGER DEFAULT 0,
+            chapter_count INTEGER DEFAULT 0,
+            novel_json TEXT NOT NULL,
+            chapters_json TEXT NOT NULL,
+            deleted_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+        """
+    )
+    await db.commit()
+
+
+@router.get("/trash/list")
+async def list_trashed_novels():
+    """列出 30 天回收站内的作品（自动清理过期项）。"""
+    from datetime import datetime
+    db = await get_db()
+    try:
+        await _ensure_novel_trash_table(db)
+        now_iso = datetime.now().isoformat()
+        await db.execute("DELETE FROM novel_trash WHERE expires_at < ?", (now_iso,))
+        await db.commit()
+        async with db.execute(
+            "SELECT id, novel_id, title, genre, word_count, chapter_count, deleted_at, expires_at "
+            "FROM novel_trash ORDER BY deleted_at DESC"
+        ) as cur:
+            rows = await cur.fetchall()
+        now_dt = datetime.now()
+        items = []
+        for r in rows:
+            try:
+                exp_dt = datetime.fromisoformat(r[7])
+                days_left = max(0, (exp_dt - now_dt).days + 1)
+            except Exception:
+                days_left = 30
+            items.append({
+                "id": r[0],
+                "novel_id": r[1],
+                "title": r[2],
+                "genre": r[3] or "",
+                "word_count": int(r[4] or 0),
+                "chapter_count": int(r[5] or 0),
+                "deleted_at": r[6],
+                "expires_at": r[7],
+                "days_left": days_left,
+            })
+        return {"code": 0, "message": "success", "data": items}
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/trash")
+async def trash_novel(novel_id: str):
+    """将作品移入 30 天回收站（无损保留全部章节，支持一键恢复）。"""
+    import json as _json
+    import uuid as _uuid
+    from datetime import datetime, timedelta
+    db = await get_db()
+    try:
+        await _ensure_novel_trash_table(db)
+        async with db.execute("SELECT * FROM novels WHERE id = ? LIMIT 1", (str(novel_id),)) as cur:
+            n_row = await cur.fetchone()
+            if not n_row:
+                raise HTTPException(status_code=404, detail="作品不存在")
+            n_cols = [d[0] for d in cur.description]
+            novel_dict = dict(zip(n_cols, n_row))
+
+        async with db.execute("SELECT * FROM chapters WHERE novel_id = ?", (str(novel_id),)) as cur:
+            c_rows = await cur.fetchall()
+            c_cols = [d[0] for d in cur.description] if cur.description else []
+            chapters_list = [dict(zip(c_cols, r)) for r in c_rows]
+
+        total_words = sum(
+            int(c.get("word_count") or len(str(c.get("content") or ""))) for c in chapters_list
+        )
+        now = datetime.now()
+        trash_id = f"trash_{_uuid.uuid4().hex[:12]}"
+        await db.execute(
+            """
+            INSERT INTO novel_trash (
+                id, novel_id, title, genre, word_count, chapter_count,
+                novel_json, chapters_json, deleted_at, expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                trash_id,
+                str(novel_id),
+                str(novel_dict.get("title") or "未命名作品"),
+                str(novel_dict.get("genre") or ""),
+                total_words,
+                len(chapters_list),
+                _json.dumps(novel_dict, ensure_ascii=False, default=str),
+                _json.dumps(chapters_list, ensure_ascii=False, default=str),
+                now.isoformat(),
+                (now + timedelta(days=30)).isoformat(),
+            ),
+        )
+        await db.execute("DELETE FROM chapters WHERE novel_id = ?", (str(novel_id),))
+        await db.execute("DELETE FROM novels WHERE id = ?", (str(novel_id),))
+        await db.commit()
+        return {
+            "code": 0,
+            "message": "success",
+            "data": {"trash_id": trash_id, "novel_id": str(novel_id), "days_left": 30},
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[NovelTrash] 移入回收站失败 novel={novel_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="移入回收站失败，请稍后再试")
+    finally:
+        await db.close()
+
+
+@router.post("/trash/{trash_id}/restore")
+async def restore_trashed_novel(trash_id: str):
+    """从 30 天回收站无损恢复作品及其全部章节。"""
+    import json as _json
+    db = await get_db()
+    try:
+        await _ensure_novel_trash_table(db)
+        async with db.execute(
+            "SELECT novel_id, novel_json, chapters_json FROM novel_trash WHERE id = ? LIMIT 1",
+            (trash_id,),
+        ) as cur:
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="回收站中未找到该作品")
+        novel_id, novel_json, chapters_json = row
+        novel_dict = _json.loads(novel_json)
+        chapters_list = _json.loads(chapters_json)
+
+        n_info = await db.execute("PRAGMA table_info(novels)")
+        valid_n_cols = {r[1] for r in await n_info.fetchall()}
+        n_keys = [k for k in novel_dict.keys() if k in valid_n_cols]
+        placeholders = ",".join("?" for _ in n_keys)
+        await db.execute(
+            f"INSERT OR REPLACE INTO novels ({','.join(n_keys)}) VALUES ({placeholders})",
+            tuple(novel_dict[k] for k in n_keys),
+        )
+
+        if chapters_list:
+            c_info = await db.execute("PRAGMA table_info(chapters)")
+            valid_c_cols = {r[1] for r in await c_info.fetchall()}
+            for ch in chapters_list:
+                c_keys = [k for k in ch.keys() if k in valid_c_cols]
+                if not c_keys:
+                    continue
+                c_ph = ",".join("?" for _ in c_keys)
+                await db.execute(
+                    f"INSERT OR REPLACE INTO chapters ({','.join(c_keys)}) VALUES ({c_ph})",
+                    tuple(ch[k] for k in c_keys),
+                )
+
+        await db.execute("DELETE FROM novel_trash WHERE id = ?", (trash_id,))
+        await db.commit()
+        return {
+            "code": 0,
+            "message": "success",
+            "data": {"novel_id": novel_id, "restored_chapters": len(chapters_list)},
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[NovelTrash] 恢复作品失败 trash_id={trash_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="恢复作品失败，请稍后再试")
+    finally:
+        await db.close()
+
+
+@router.delete("/trash/{trash_id}")
+async def purge_trashed_novel(trash_id: str):
+    """彻底清除回收站中的作品。"""
+    db = await get_db()
+    try:
+        await _ensure_novel_trash_table(db)
+        await db.execute("DELETE FROM novel_trash WHERE id = ?", (trash_id,))
+        await db.commit()
+        return {"code": 0, "message": "success", "data": {"purged_id": trash_id}}
+    finally:
+        await db.close()
+
+
+class BookReplaceAllRequest(BaseModel):
+    find_text: str = Field(..., min_length=1, max_length=200)
+    replace_text: str = Field("", max_length=200)
+    dry_run: bool = False
+
+
+@router.post("/{novel_id}/replace-all")
+async def replace_all_in_novel(novel_id: str, req: BookReplaceAllRequest):
+    """全书搜词与批量替换：dry_run=True 仅返回命中统计；dry_run=False 改前为每个受影响章节自动存快照。"""
+    from datetime import datetime
+    find_text = req.find_text
+    replace_text = req.replace_text
+    db = await get_db()
+    try:
+        async with db.execute(
+            "SELECT id, title, content FROM chapters WHERE novel_id = ? ORDER BY id ASC",
+            (str(novel_id),),
+        ) as cur:
+            rows = await cur.fetchall()
+
+        matched_chapters = []
+        total_matches = 0
+        for cid, title, content in rows:
+            text = content or ""
+            cnt = text.count(find_text)
+            if cnt > 0:
+                matched_chapters.append({"id": str(cid), "title": title or "", "count": cnt})
+                total_matches += cnt
+
+        if req.dry_run or total_matches == 0:
+            return {
+                "code": 0,
+                "message": "success",
+                "data": {
+                    "dry_run": req.dry_run,
+                    "matched_chapters": matched_chapters,
+                    "total_matches": total_matches,
+                    "replaced_chapters": 0,
+                    "snapshot_count": 0,
+                },
+            }
+
+        v_cur = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='chapter_versions'")
+        has_versions_table = bool(await v_cur.fetchone())
+        snapshot_count = 0
+        now_iso = datetime.now().isoformat()
+
+        for cid, title, content in rows:
+            text = content or ""
+            cnt = text.count(find_text)
+            if cnt <= 0:
+                continue
+            if has_versions_table:
+                try:
+                    ver_cur = await db.execute(
+                        "SELECT COALESCE(MAX(version), 0) FROM chapter_versions WHERE chapter_id = ?",
+                        (cid,),
+                    )
+                    next_ver = int((await ver_cur.fetchone())[0] or 0) + 1
+                    await db.execute(
+                        "INSERT INTO chapter_versions (chapter_id, novel_id, version, content, word_count, source, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (cid, str(novel_id), next_ver, text, len(text), "book_replace_snapshot", now_iso),
+                    )
+                    snapshot_count += 1
+                except Exception as snap_err:
+                    logger.warning(f"[BookReplace] 章节 {cid} 快照降级: {snap_err}")
+
+            new_text = text.replace(find_text, replace_text)
+            await db.execute(
+                "UPDATE chapters SET content = ?, word_count = ?, updated_at = ? WHERE id = ?",
+                (new_text, len(new_text), now_iso, cid),
+            )
+
+        await db.commit()
+        return {
+            "code": 0,
+            "message": "success",
+            "data": {
+                "dry_run": False,
+                "matched_chapters": matched_chapters,
+                "total_matches": total_matches,
+                "replaced_chapters": len(matched_chapters),
+                "snapshot_count": snapshot_count,
+            },
+        }
+    finally:
+        await db.close()
+
+
+# ---------- 连写多章自动驾驶 + 多书并行（Phase 4.1 & 4.3） ----------
+
+class BatchWriteRequest(BaseModel):
+    chapter_count: int = Field(3, ge=1, le=50)
+    target_words: int = Field(2200, ge=500, le=8000)
+    flagship_first3: bool = True
+    flagship_model: Optional[str] = None
+    fast_model: Optional[str] = None
+    skip_written_over_500: bool = False
+    instruction: str = Field("", max_length=1000)
+    strategy: Optional[dict] = None
+
+
+class MultiBookBatchItem(BaseModel):
+    novel_id: str
+    novel_title: str = ""
+    chapter_count: int = Field(3, ge=1, le=30)
+    target_words: int = Field(2200, ge=500, le=8000)
+    flagship_first3: bool = True
+    skip_written_over_500: bool = True
+    instruction: str = ""
+
+
+class MultiBookBatchRequest(BaseModel):
+    books: List[MultiBookBatchItem] = Field(..., min_length=1, max_length=4)
+
+
+@router.get("/batch-write/tasks")
+async def list_batch_write_tasks(novel_id: Optional[str] = Query(None)):
+    """查询连写多章 / 多书并行任务进度列表。"""
+    from app.services.batch_writer_service import batch_writer_service
+    return {
+        "code": 0,
+        "message": "success",
+        "data": batch_writer_service.list_tasks(novel_id=novel_id),
+    }
+
+
+@router.post("/batch-write/multi")
+async def start_multi_book_batch_write(req: MultiBookBatchRequest):
+    """启动最多 4 本作品的隔离并行写作。"""
+    from app.services.batch_writer_service import batch_writer_service
+    try:
+        tasks = batch_writer_service.start_multi_book_batch_write(
+            [b.model_dump() for b in req.books]
+        )
+        return {"code": 0, "message": "success", "data": tasks}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/batch-write/{task_id}/pause")
+async def pause_batch_write_task(task_id: str):
+    """安全暂停指定连写任务（停在当前章不丢稿）。"""
+    from app.services.batch_writer_service import batch_writer_service
+    task = batch_writer_service.pause_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="未找到该连写任务")
+    return {"code": 0, "message": "success", "data": task}
+
+
+@router.post("/{novel_id}/batch-write")
+async def start_single_novel_batch_write(novel_id: str, req: BatchWriteRequest):
+    """启动单本作品连写多章自动驾驶任务。"""
+    from app.services.batch_writer_service import batch_writer_service
+    task = batch_writer_service.start_batch_write(
+        novel_id=str(novel_id),
+        chapter_count=req.chapter_count,
+        target_words=req.target_words,
+        flagship_first3=req.flagship_first3,
+        flagship_model=req.flagship_model,
+        fast_model=req.fast_model,
+        skip_written_over_500=req.skip_written_over_500,
+        instruction=req.instruction,
+        strategy=req.strategy,
+    )
+    return {"code": 0, "message": "success", "data": task}
+
+
 @router.get("/{novel_id}")
 async def get_novel_detail(novel_id: str):
     """
@@ -2080,11 +2442,6 @@ class BindFanqieRequest(BaseModel):
     book_name: Optional[str] = ""
     author_name: Optional[str] = ""
 
-class FanqieDraftRequest(BaseModel):
-    title: Optional[str] = None
-    content: Optional[str] = None
-    need_clean: bool = True
-
 
 @router.get("/{novel_id}/binding/fanqie")
 async def get_fanqie_binding(novel_id: str):
@@ -2152,74 +2509,6 @@ async def preview_chapter_for_fanqie(novel_id: str, chapter_id: str):
         raise HTTPException(status_code=500, detail="章节排版解析失败，请稍后再试")
     finally:
         await db.close()
-
-
-@router.post("/{novel_id}/chapters/{chapter_id}/fanqie/draft")
-async def upload_chapter_to_fanqie_draft(
-    novel_id: str,
-    chapter_id: str,
-    payload: Optional[FanqieDraftRequest] = None
-):
-    """
-    发布助手：新建章节并自动填入标题正文上传至番茄草稿箱
-    """
-    from app.services.author_platform_service import author_platform_service
-    db = await get_db()
-    try:
-        await _require_chapter(db, novel_id, chapter_id)
-        
-        # 1. 检查作品绑定
-        binding = author_platform_service.get_novel_binding(novel_id)
-        if not binding or not binding.get("book_id"):
-            raise HTTPException(
-                status_code=400,
-                detail="当前作品尚未绑定番茄小说，请先绑定对应的番茄作品"
-            )
-        
-        book_id = binding["book_id"]
-        
-        # 2. 获取章节标题与正文
-        title = payload.title if payload and payload.title is not None else None
-        content = payload.content if payload and payload.content is not None else None
-        need_clean = payload.need_clean if payload else True
-        
-        if not title or not content:
-            async with db.execute(
-                "SELECT title, content FROM chapters WHERE id=? AND novel_id=?",
-                (chapter_id, novel_id)
-            ) as cursor:
-                row = await cursor.fetchone()
-                if not row:
-                    raise HTTPException(status_code=404, detail="章节不存在")
-                if not title:
-                    title = row[0] or ""
-                if not content:
-                    content = row[1] or ""
-        
-        # 3. 提交到草稿箱
-        result = await author_platform_service.save_draft_to_fanqie(
-            book_id=book_id,
-            title=title,
-            content=content,
-            need_clean=need_clean
-        )
-        
-        if not result.get("success"):
-            return {
-                "code": 1,
-                "message": result.get("message", "草稿保存未成功，请检查番茄作家登录状态"),
-                "data": result
-            }
-            
-        return {"code": 0, "message": "success", "data": result}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"[发布助手] 草稿上传处理异常 novel={novel_id} ch={chapter_id}: {e}")
-        raise HTTPException(status_code=500, detail="上传草稿处理遇到问题，请稍后再试")
-    finally:
-        await db.close()
-
 
 
 @router.delete("/{novel_id}/chapters/{chapter_id}")

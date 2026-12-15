@@ -14,7 +14,7 @@
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import {
   Button, Tag, Spin, Empty, Tooltip, Space, Typography, Select, Alert,
-  Input, Modal, message,
+  Input, InputNumber, Modal, message, Switch, Progress, Radio,
 } from 'antd';
 import {
   ReloadOutlined,
@@ -34,7 +34,7 @@ import {
   AppstoreOutlined,
   ExpandOutlined,
 } from '@ant-design/icons';
-import { aiClient } from '../../api/client';
+import client, { aiClient } from '../../api/client';
 import { commitCard, generateCards } from '../../api/ai';
 import { runPersonaReview } from '@/api/creative';
 import { revisionApi } from '@/api/proseforgeApi';
@@ -782,6 +782,64 @@ export default function AIWritingWorkbench({
     }
   }, [chapterNumber, novelId]);
 
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchCount, setBatchCount] = useState<number>(3);
+  const [batchTargetWords, setBatchTargetWords] = useState<number>(2200);
+  const [batchFlagshipFirst3, setBatchFlagshipFirst3] = useState<boolean>(true);
+  const [batchSubmitting, setBatchSubmitting] = useState<boolean>(false);
+  const [batchTask, setBatchTask] = useState<any | null>(null);
+
+  useEffect(() => {
+    if (!batchModalOpen || !batchTask || !['running', 'pausing'].includes(batchTask.status)) return;
+    const timer = window.setInterval(() => {
+      void client
+        .get('/novel/batch-write/tasks', { params: { novel_id: novelId } })
+        .then((res: any) => {
+          const list = Array.isArray(res?.data) ? res.data : [];
+          const found = list.find((t: any) => t.task_id === batchTask.task_id);
+          if (found) setBatchTask(found);
+        })
+        .catch((err) => {
+          console.warn('[AIWritingWorkbench] 轮询连写进度失败:', err);
+        });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [batchModalOpen, batchTask, novelId]);
+
+  const handleStartBatchWrite = async () => {
+    if (!novelId) return;
+    setBatchSubmitting(true);
+    try {
+      const res: any = await client.post(`/novel/${encodeURIComponent(novelId)}/batch-write`, {
+        chapter_count: batchCount,
+        target_words: batchTargetWords,
+        flagship_first3: batchFlagshipFirst3,
+        instruction,
+        strategy: readStoredGenerationStrategy(String(novelId)),
+      });
+      const t = res?.data ?? res;
+      setBatchTask(t);
+      message.success(`已启动连写 ${batchCount} 章自动驾驶任务`);
+    } catch (err) {
+      console.error('[AIWritingWorkbench] 启动连写多章失败:', err);
+      message.error('启动连写失败，请稍后再试');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handlePauseBatchWrite = async () => {
+    if (!batchTask?.task_id) return;
+    try {
+      const res: any = await client.post(`/novel/batch-write/${encodeURIComponent(batchTask.task_id)}/pause`);
+      setBatchTask(res?.data ?? res);
+      message.info('已发出安全暂停信号，当前章完成后将自动停机');
+    } catch (err) {
+      console.error('[AIWritingWorkbench] 暂停连写失败:', err);
+      message.error('暂停失败，请稍后再试');
+    }
+  };
+
   const selectedCard = task?.cards.find(c => c.card_id === selectedId);
 
   return (
@@ -821,6 +879,15 @@ export default function AIWritingWorkbench({
           )}
         </Space>
         <Space size={4}>
+          <Tooltip title="连写多章自动驾驶：支持省钱模型切换、每章自动回写记忆与随时安全暂停">
+            <Button
+              size="small"
+              data-testid="workbench-batch-write-btn"
+              onClick={() => setBatchModalOpen(true)}
+            >
+              连写多章
+            </Button>
+          </Tooltip>
           <Select
             value={cardCount}
             onChange={setCardCount}
@@ -1138,6 +1205,105 @@ export default function AIWritingWorkbench({
             {cardReviewModal.report}
           </div>
         )}
+      </Modal>
+      {/* Phase 4.1: 连写多章自动驾驶弹窗 */}
+      <Modal
+        open={batchModalOpen}
+        title="连写多章自动驾驶"
+        onCancel={() => setBatchModalOpen(false)}
+        footer={[
+          batchTask && ['running', 'pausing'].includes(batchTask.status) ? (
+            <Button key="pause" danger onClick={() => void handlePauseBatchWrite()}>
+              安全暂停
+            </Button>
+          ) : (
+            <Button
+              key="start"
+              type="primary"
+              loading={batchSubmitting}
+              onClick={() => void handleStartBatchWrite()}
+            >
+              开始连写
+            </Button>
+          ),
+          <Button key="close" onClick={() => setBatchModalOpen(false)}>
+            关闭
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+          <div>
+            <div style={{ fontSize: 12.5, marginBottom: 6 }}>连写章数：</div>
+            <Space wrap size={8}>
+              <Radio.Group
+                size="small"
+                optionType="button"
+                buttonStyle="solid"
+                value={[3, 5, 10, 20].includes(batchCount) ? batchCount : -1}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v > 0) setBatchCount(v);
+                }}
+                options={[
+                  { label: '3 章', value: 3 },
+                  { label: '5 章', value: 5 },
+                  { label: '10 章', value: 10 },
+                  { label: '20 章', value: 20 },
+                ]}
+              />
+              <InputNumber
+                size="small"
+                min={1}
+                max={50}
+                value={batchCount}
+                onChange={(v) => setBatchCount(Number(v) || 3)}
+                style={{ width: 76 }}
+              />
+            </Space>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 12.5 }}>单章目标字数：</span>
+            <InputNumber
+              size="small"
+              min={500}
+              max={8000}
+              step={200}
+              value={batchTargetWords}
+              onChange={(v) => setBatchTargetWords(Number(v) || 2200)}
+              style={{ width: 96 }}
+            />
+            <span style={{ fontSize: 12, color: theme.textTertiary }}>字</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 6, border: `1px solid ${theme.border}` }}>
+            <div>
+              <div style={{ fontSize: 12.5, fontWeight: 500 }}>省钱模式（黄金前三章旗舰 / 第 4 章起切快模型）</div>
+              <div style={{ fontSize: 11.5, color: theme.textTertiary }}>每写完 1 章自动提炼滚动记忆并注入下一章</div>
+            </div>
+            <Switch checked={batchFlagshipFirst3} onChange={setBatchFlagshipFirst3} />
+          </div>
+
+          {batchTask && (
+            <div style={{ padding: '10px 12px', borderRadius: 8, border: `1px solid ${theme.border}`, background: 'var(--ds-surface-elevated)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 12.5 }}>
+                <span>进度：{batchTask.completed_chapters} / {batchTask.total_chapters} 章</span>
+                <Tag color={batchTask.status === 'completed' ? 'success' : batchTask.status === 'failed' ? 'error' : 'processing'} style={{ marginInlineEnd: 0 }}>
+                  {batchTask.status}
+                </Tag>
+              </div>
+              <Progress
+                percent={Math.round((batchTask.completed_chapters / Math.max(1, batchTask.total_chapters)) * 100)}
+                size="small"
+              />
+              {Array.isArray(batchTask.logs) && batchTask.logs.length > 0 && (
+                <div style={{ marginTop: 8, maxHeight: 120, overflow: 'auto', fontSize: 11.5, color: theme.textSecondary, lineHeight: 1.6 }}>
+                  {batchTask.logs.slice(-6).map((ln: string, i: number) => (
+                    <div key={i}>{ln}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );

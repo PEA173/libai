@@ -10,7 +10,7 @@
  * 写入：点击「加入素材库」→ updateProject 写 source_cards(type: ranking)
  */
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
-import { Button, Card, Space, Typography, Tag, Drawer, Spin, Empty, App as AntdApp, Segmented, Select, Popover, Popconfirm, Tooltip, Collapse, Modal, InputNumber, Radio, Checkbox, Input } from 'antd';
+import { Button, Card, Space, Typography, Tag, Spin, Empty, App as AntdApp, Segmented, Select, Popover, Popconfirm, Tooltip, Collapse, Modal, InputNumber, Radio, Checkbox, Input } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
 import { DS_Z } from '@/design-system/tokens/layers';
@@ -2062,15 +2062,17 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
         </Button>
       </Space>
 
-      <Drawer
+      <Modal
         title="AI 扫榜 · 按分类选书加入素材库"
-        placement="right"
         closable={true}
-        onClose={handleCloseDrawer}
+        onCancel={handleCloseDrawer}
         open={drawerOpen}
-        width="min(580px, 92vw)"
+        footer={null}
+        centered
+        width={panelWidth(660)}
         keyboard={true}
         maskClosable={false}
+        styles={{ body: { maxHeight: '74vh', overflowY: 'auto' } }}
       >
         {/* 分类选择区：性别频道 + 分类 */}
         <div style={{
@@ -2171,7 +2173,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
             </Button>
           </div>
         )}
-      </Drawer>
+      </Modal>
 
       {/* V26.4: 章节目录弹窗（点书籍图标 → 官方目录 × 下载状态） */}
       <Modal
@@ -2186,53 +2188,55 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
         )}
       </Modal>
 
-      {/* 拆书详情抽屉：过程日志实时回看 + 拆书记录全文（小框放不下的内容都在这里）。
-          V26.6: 宽度可拖拽（左缘手柄，420 ~ 屏宽-60，localStorage 持久化） */}
-      <Drawer
-        title={detailBook ? `《${detailBook.title}》拆书详情` : '拆书详情'}
-        extra={
-          <Space size={8}>
-            {/* V26.6: 结构借鉴——把该书的剧情事件卡/爽点节奏映射为用户自己故事的大纲草案 */}
-            {(() => {
-              const covB = detailBookId ? getDeconCov(detailBookId) : null;
-              const evB = covB?.eventCards ?? covB?.event_cards ?? [];
-              if (!detailBookId || !evB.length || !detailBook) return null;
-              return (
-                <Tooltip title="从该书的剧情事件卡+爽点节奏提取「结构力学」，映射到你的蓝图产出你自己故事的大纲草案（只借结构，不复用内容）">
-                  <Button
-                    size="small"
-                    type="primary"
-                    ghost
-                    loading={borrowing}
-                    onClick={() => handleBorrowOutline(evB, covB, detailBook.title)}
-                  >
-                    借鉴为大纲草案
-                  </Button>
-                </Tooltip>
-              );
-            })()}
-            <Button
-              size="small"
-              icon={<ExportOutlined />}
-              loading={exporting}
-              disabled={!detailBookId || !buildDeconDetail(detailBookId)}
-              onClick={() => {
-                setLastExportPath('');
-                setExportOpen(true);
-              }}
-            >
-              导出
-            </Button>
-          </Space>
+      {/* 拆书详情弹窗：过程日志实时回看 + 拆书记录全文 */}
+      <Modal
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 28, gap: 8, flexWrap: 'wrap' }}>
+            <span>{detailBook ? `《${detailBook.title}》拆书详情` : '拆书详情'}</span>
+            <Space size={8}>
+              {/* V26.6: 结构借鉴——把该书的剧情事件卡/爽点节奏映射为用户自己故事的大纲草案 */}
+              {(() => {
+                const covB = detailBookId ? getDeconCov(detailBookId) : null;
+                const evB = covB?.eventCards ?? covB?.event_cards ?? [];
+                if (!detailBookId || !evB.length || !detailBook) return null;
+                return (
+                  <Tooltip title="从该书的剧情事件卡+爽点节奏提取「结构力学」，映射到你的蓝图产出你自己故事的大纲草案（只借结构，不复用内容）">
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      loading={borrowing}
+                      onClick={() => handleBorrowOutline(evB, covB, detailBook.title)}
+                    >
+                      借鉴为大纲草案
+                    </Button>
+                  </Tooltip>
+                );
+              })()}
+              <Button
+                size="small"
+                icon={<ExportOutlined />}
+                loading={exporting}
+                disabled={!detailBookId || !buildDeconDetail(detailBookId)}
+                onClick={() => {
+                  setLastExportPath('');
+                  setExportOpen(true);
+                }}
+              >
+                导出
+              </Button>
+            </Space>
+          </div>
         }
-        placement="right"
         closable={true}
-        onClose={() => setDetailBookId(null)}
+        onCancel={() => setDetailBookId(null)}
         open={!!detailBookId}
-        width={Math.min(detailWidth, typeof window !== 'undefined' ? Math.max(360, window.innerWidth - 32) : detailWidth)}
+        footer={null}
+        centered
+        width={panelWidth(Math.max(720, detailWidth))}
         keyboard={true}
         maskClosable={true}
-        rootClassName="resizable-decon-drawer"
+        styles={{ body: { maxHeight: '76vh', overflowY: 'auto' } }}
       >
         <style>{`.resizable-decon-drawer .ant-drawer-content { position: relative; }`}</style>
         {/* 左缘拖拽手柄：按住左右拖动调整抽屉宽度 */}
@@ -2312,7 +2316,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
             )}
           </>
         )}
-      </Drawer>
+      </Modal>
 
       {/* 拆书详情导出弹窗：格式三选一 + 导出目录路径（后端写盘，返回完整文件路径） */}
       <Modal

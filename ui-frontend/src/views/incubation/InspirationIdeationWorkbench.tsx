@@ -1,18 +1,22 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
-  Card, Button, Spin, List, Input, Tag, Typography, Empty, Modal,
+  Card, Button, Spin, List, Input, InputNumber, Tag, Typography, Empty, Modal,
   Space, Divider, message, Select, Checkbox, Dropdown, Alert, Slider, Collapse, Switch, Tooltip, Segmented,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   SearchOutlined, PlusOutlined, EyeOutlined, CopyOutlined,
-  ReloadOutlined, BulbOutlined, RobotOutlined,
+  ReloadOutlined, RobotOutlined,
   LinkOutlined, HistoryOutlined, ThunderboltOutlined, BookOutlined, FireOutlined,
 } from '@ant-design/icons';
 import { useParams } from 'react-router-dom';
+import { aiClient } from '@/api/client';
 import { inspirationApi, streamPoolSource, autoSelectMaterials } from '@/api/incubate';
 import { useIncubationStore, type IncubationProject } from '@/stores/useIncubationStore';
+import { countTitleChars } from '@/utils/textCount';
 import { useInspirationBoxStore } from '@/stores/useInspirationBoxStore';
 import { injectBlueprintToProject } from '@/views/fusion/FusionWorkspace';
 import type { PoolSourceCard } from '@/api/incubate';
@@ -25,7 +29,6 @@ import type { PickedBenchmarkBook } from '../fusion/FusionBookPicker';
 import {
   aggregateTopicChips,
   boardSpecs,
-  buildBenchmarkDigest,
   buildBenchmarkText,
   grabBenchmark,
   type GrabResult,
@@ -81,8 +84,49 @@ function InspirationTab({ project, projectId, onComplete }: {
     title: '', source_type: 'manual' as const, user_note: '', evidence: '',
     usage: 'reference' as const, source_work: '',
   });
-  /* 内联快速记录：用户直接写下自己的灵感要点，保存到素材库 */
-  const [quickNote, setQuickNote] = useState('');
+  /* 内联快速记录：用户直接写下自己的灵感要点，自动保存到本地防刷新/切页丢失 */
+  const noteStorageKey = projectId ? `libai_ideation_note_${projectId}` : '';
+  const [quickNote, setQuickNote] = useState(() => {
+    if (!noteStorageKey) return '';
+    try {
+      return window.localStorage.getItem(noteStorageKey) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [noteSavedAt, setNoteSavedAt] = useState<string>('');
+
+  // 切换项目时读取对应的已保存草稿
+  useEffect(() => {
+    if (!noteStorageKey) return;
+    try {
+      const saved = window.localStorage.getItem(noteStorageKey) || '';
+      setQuickNote(saved);
+    } catch {
+      // ignore storage error
+    }
+  }, [noteStorageKey]);
+
+  // 输入框内容变更后自动防抖保存（300ms）
+  useEffect(() => {
+    if (!noteStorageKey) return;
+    const timer = window.setTimeout(() => {
+      try {
+        if (quickNote) {
+          window.localStorage.setItem(noteStorageKey, quickNote);
+          const d = new Date();
+          const pad = (n: number) => String(n).padStart(2, '0');
+          setNoteSavedAt(`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`);
+        } else {
+          window.localStorage.removeItem(noteStorageKey);
+          setNoteSavedAt('');
+        }
+      } catch {
+        // ignore storage quota error
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [noteStorageKey, quickNote]);
   /* 今日爆款榜对标：榜单来自与「AI 扫榜」同一条实时链路，胶囊由真实书目聚合 */
   const [benchmark, setBenchmark] = useState<GrabResult | null>(null);
   const [benchmarkLoading, setBenchmarkLoading] = useState(false);
@@ -91,13 +135,11 @@ function InspirationTab({ project, projectId, onComplete }: {
   const [topicChips, setTopicChips] = useState<TopicChip[]>([]);
   /** 只抓当前题材 / 全部题材（用户可切换） */
   const [topicScope, setTopicScope] = useState<'all' | 'topic'>('all');
-  const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   /** 篇幅与频道：抓哪个平台的榜由这两个定位决定，用户改定位后重新抓即可 */
   const storyLength: 'long' | 'short' = project.blueprint?.story_length === 'short' ? 'short' : 'long';
   const channel: 'male' | 'female' = project.blueprint?.channel === 'female' ? 'female' : 'male';
-  const channelText = channel === 'female' ? '女频' : '男频';
   /** 「只抓当前题材」用的关键词：分类 + 核心流派 + 关键标签 */
   const topicKeys = useMemo(() => {
     const bp = (project.blueprint ?? {}) as unknown as Record<string, unknown>;
@@ -137,34 +179,34 @@ function InspirationTab({ project, projectId, onComplete }: {
         setBenchmarkError(
           result.failed.length > 0
             ? `${result.failed.join('、')} 这次没有返回书目（可能是上游限流或该榜今日未更新），换个时间再抓`
-            : '没有抓到任何书目，请稍后重试'
+            : topicScope === 'topic'
+              ? `今日各平台榜单中暂未筛到「${String(project.blueprint?.category || '当前题材')}」相关书目`
+              : '没有抓到任何书目，请稍后重试'
         );
         return;
       }
       if (silent) return;
-      const digest = buildBenchmarkDigest(result.groups, {
+      const fullText = buildBenchmarkText(result.groups, {
         length: storyLength,
         channel: storyLength === 'short' ? 'male' : channel,
-        asOfText: asOfText || undefined,
       });
-      setQuickNote(digest);
-      setBenchmarkOpen(true);
+      setQuickNote(fullText);
       const staleNote = result.groups.some((g) => g.stale) ? '（部分榜单非今日数据，已标注）' : '';
-      message.success(`已抓 ${result.platformCount} 个榜单、${result.bookCount} 本爆款，输入框已填对标摘要${staleNote}`);
+      message.success(`已抓 ${result.platformCount} 个榜单、${result.bookCount} 本爆款，已直接填入上方输入框${staleNote}`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setBenchmarkError(`抓榜失败：${msg}`);
     } finally {
       setBenchmarkLoading(false);
     }
-  }, [storyLength, channel, topicScope, topicKeys, asOfText]);
+  }, [storyLength, channel, topicScope, topicKeys, asOfText, project.blueprint?.category]);
 
   /** 进页面先静默抓一次，热门题材胶囊才有真实数据可点（失败不打扰，点按钮可重试） */
   useEffect(() => {
     void handleGrabBenchmark(true);
-    // 只在篇幅/频道/题材范围变化时重抓
+    // 只在篇幅/频道/题材范围/主分类变化时重抓
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storyLength, channel, topicScope]);
+  }, [storyLength, channel, topicScope, project.blueprint?.category]);
 
   /** 手选对标书：选完直接当对标材料，不建融合会话 */
   const handlePickBenchmark = useCallback((picked: PickedBenchmarkBook[]) => {
@@ -194,13 +236,12 @@ function InspirationTab({ project, projectId, onComplete }: {
       })),
     }];
     setBenchmark({ groups, platformCount: 1, bookCount: picked.length, failed: [] });
-    setBenchmarkOpen(true);
     setBenchmarkError('');
-    setQuickNote(buildBenchmarkDigest(groups, {
+    setQuickNote(buildBenchmarkText(groups, {
       length: storyLength,
       channel: storyLength === 'short' ? 'male' : channel,
     }));
-    message.success(`已选 ${picked.length} 本作为对标，输入框已填对标摘要`);
+    message.success(`已选 ${picked.length} 本作为对标，已填入上方输入框`);
   }, [storyLength, channel]);
 
   /** 点题材胶囊：输入框为空就起个头，已有内容就接在后面 */
@@ -413,170 +454,138 @@ function InspirationTab({ project, projectId, onComplete }: {
   return (
     <div>
       <Card style={{ marginBottom: 16 }}>
-        {/* 内联用户输入框：写下自己的灵感 */}
-        <div
-          style={{
-            marginBottom: 12,
-            padding: 12,
-            borderRadius: 10,
-            border: '1px dashed var(--ds-border-default)',
-            background: 'var(--ds-surface-subtle)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
-            <BulbOutlined style={{ color: 'var(--ds-accent)', fontSize: 13 }} />
-            <Text strong style={{ fontSize: 13 }}>写下你已有的想法</Text>
-            <Text type="secondary" style={{ fontSize: 11 }}>
-              写一句就行：往下存成灵感，或直接让下面的 AI 围绕它扩展
-            </Text>
-          </div>
-          <Input.TextArea
-            data-testid="inspiration-note"
-            value={quickNote}
-            onChange={e => setQuickNote(e.target.value)}
-            placeholder="点击「抓今日爆款榜对标」或任一热门题材自动填入；也可以写你的一句话灵感，例如：主角是唯一免疫灵气毒性的人，靠给人试毒赚钱升级"
-            rows={2}
-            style={{ fontSize: 13, lineHeight: 1.7, marginBottom: 8 }}
-          />
-          <Space style={{ marginBottom: quickNote.trim() ? 8 : 0 }} wrap>
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={handleQuickAdd} disabled={!quickNote.trim()}>
-              记下这个想法
-            </Button>
-            <Checkbox
-              checked={alsoSaveGlobal}
-              onChange={(e) => setAlsoSaveGlobal(e.target.checked)}
-              style={{ fontSize: 12 }}
-            >
-              同时存入全局灵感箱
-            </Checkbox>
-            <Button
-              size="small"
-              icon={<FireOutlined />}
-              onClick={() => void handleGrabBenchmark()}
-              loading={benchmarkLoading}
-            >
-              抓今日爆款榜对标
-            </Button>
-            <Button size="small" icon={<BookOutlined />} onClick={() => setPickerOpen(true)}>
-              选对标书
-            </Button>
-          </Space>
-
-          {/* 抓榜失败：留在输入框下方，直到下次抓成功 */}
-          {benchmarkError && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 8, fontSize: 12 }}
-              description={benchmarkError}
-            />
-          )}
-
-          {/* 热门题材胶囊：由这次抓到的真实书目聚合，点一下填进输入框 */}
-          {topicChips.length > 0 && (
-            <div style={{ marginTop: 8 }}>
-              <Text type="secondary" style={{ fontSize: 11 }}>热门题材（按今日在榜书目统计，随扫榜数据变化）</Text>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-                {topicChips.map((c) => (
-                  <Tooltip key={c.name} title={`在榜 ${c.count} 本 · 来自 ${c.platforms} 个平台（各平台热度单位不同，不跨平台相加）`}>
-                    <Button
-                      size="small"
-                      shape="round"
-                      data-testid={`topic-chip-${c.name}`}
-                      onClick={() => applyChip(c.name)}
-                    >
-                      {/* 包一层 span：antd 会给两个汉字之间自动插空格，「神豪」会变成「神 豪」 */}
-                      <span>{c.name}</span>
-                    </Button>
-                  </Tooltip>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 今日爆款榜对标：各平台热榜前 5（书名 / 题材 / 在读数 / 简介） */}
-        {benchmark && benchmark.bookCount > 0 && (
-          <div style={{ marginBottom: 12 }} data-testid="benchmark-result">
-            <Space wrap style={{ marginBottom: 6 }}>
-              <FireOutlined style={{ color: 'var(--ds-accent)' }} />
-              <Text strong>今日爆款榜对标</Text>
-              <Text type="secondary" style={{ fontSize: 11 }}>
-                {storyLength === 'short' ? '短篇' : channelText} · {benchmark.platformCount} 个榜单 · {benchmark.bookCount} 本
-                {asOfText ? ` · 榜单时间 ${asOfText}` : ' · 榜单时间未知'}
-              </Text>
-              <Segmented
-                size="small"
-                value={topicScope}
-                onChange={(v) => setTopicScope(v as 'all' | 'topic')}
-                options={[
-                  { label: '全部题材', value: 'all' },
-                  {
-                    label: topicKeys.length > 0 ? `只抓「${String(project.blueprint?.category ?? '当前题材')}」` : '只抓当前题材',
-                    value: 'topic',
-                    disabled: topicKeys.length === 0,
-                  },
-                ]}
-              />
-              <Button size="small" type="link" onClick={() => setBenchmarkOpen((v) => !v)}>
-                {benchmarkOpen ? '收起清单' : '展开全部'}
-              </Button>
-              <Button
-                size="small"
-                type="link"
-                onClick={() => {
-                  const text = buildBenchmarkText(benchmark.groups, {
-                    length: storyLength,
-                    channel: storyLength === 'short' ? 'male' : channel,
-                  });
-                  void navigator.clipboard?.writeText(text);
-                  message.success('已复制对标清单');
-                }}
-              >
-                复制清单
-              </Button>
-            </Space>
-            {benchmark.groups.some((g) => g.stale) && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginBottom: 6, fontSize: 12 }}
-                description="部分榜单被后端标记为非今日数据（过期或今日未更新），请当趋势参考，不要当成今天的实时榜。"
-              />
-            )}
-            {benchmarkOpen && (
-              <div
-                style={{
-                  maxHeight: 300,
-                  overflow: 'auto',
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  background: 'var(--ds-surface-subtle)',
-                  border: '1px solid var(--ds-border-default)',
-                }}
-              >
-                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, lineHeight: 1.75, fontFamily: 'inherit' }}>
-                  {buildBenchmarkText(benchmark.groups, {
-                    length: storyLength,
-                    channel: storyLength === 'short' ? 'male' : channel,
-                  })}
-                </pre>
-              </div>
-            )}
-            {benchmark.groups.some((g) => g.error) && (
-              <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
-                未取到：{benchmark.groups.filter((g) => g.error).map((g) => g.spec.platformLabel).join('、')}
-              </Text>
-            )}
-          </div>
-        )}
-
-        {/* 合并后：AI 扩展就在同一张卡里，上面写的那句话就是扩展方向 */}
+        {/* 统一输入与 AI 扩展工作区：写想法、抓爆款榜对标、选数量与 AI 扩展合一 */}
         <IdeationSection
           project={project}
           projectId={projectId}
           direction={quickNote}
           benchmark={benchmark}
+          ideaComposer={
+            <>
+              <Input.TextArea
+                data-testid="inspiration-note"
+                value={quickNote}
+                onChange={e => setQuickNote(e.target.value)}
+                placeholder="写一句灵感，或点「抓今日爆款榜对标」/ 任一热门题材自动填入；留空则按定位自由发散"
+                rows={quickNote.includes('\n') ? 8 : 3}
+                style={{ fontSize: 13, lineHeight: 1.7, marginBottom: 8 }}
+              />
+              <Space style={{ marginBottom: 8, width: '100%', justifyContent: 'space-between' }} wrap>
+                <Space size={6} wrap>
+                  <Button size="small" icon={<PlusOutlined />} onClick={handleQuickAdd} disabled={!quickNote.trim()}>
+                    记下这个想法
+                  </Button>
+                  <Checkbox
+                    checked={alsoSaveGlobal}
+                    onChange={(e) => setAlsoSaveGlobal(e.target.checked)}
+                    style={{ fontSize: 12 }}
+                  >
+                    同时存入全局灵感箱
+                  </Checkbox>
+                  <Button
+                    size="small"
+                    icon={<FireOutlined />}
+                    onClick={() => void handleGrabBenchmark()}
+                    loading={benchmarkLoading}
+                  >
+                    抓今日爆款榜对标
+                  </Button>
+                  <Button size="small" icon={<BookOutlined />} onClick={() => setPickerOpen(true)}>
+                    选对标书
+                  </Button>
+                  {noteSavedAt && quickNote.trim() && (
+                    <Text type="secondary" style={{ fontSize: 11 }} data-testid="note-autosaved-hint">
+                      已自动保存 {noteSavedAt}
+                    </Text>
+                  )}
+                </Space>
+                <Space size={6} wrap align="center" data-testid="benchmark-result">
+                  <Segmented
+                    size="small"
+                    value={topicScope}
+                    onChange={(v) => setTopicScope(v as 'all' | 'topic')}
+                    options={[
+                      { label: '全部题材', value: 'all' },
+                      {
+                        label: topicKeys.length > 0 ? `只抓「${String(project.blueprint?.category ?? '当前题材')}」` : '只抓当前题材',
+                        value: 'topic',
+                        disabled: topicKeys.length === 0,
+                      },
+                    ]}
+                  />
+                  {benchmark && benchmark.bookCount > 0 && (
+                    <>
+                      <Text type="secondary" style={{ fontSize: 11.5 }}>
+                        已抓 {benchmark.bookCount} 本{asOfText ? ` · ${asOfText}` : ''}
+                      </Text>
+                      <Button
+                        size="small"
+                        type="link"
+                        style={{ paddingInline: 4 }}
+                        onClick={() => {
+                          const text = buildBenchmarkText(benchmark.groups, {
+                            length: storyLength,
+                            channel: storyLength === 'short' ? 'male' : channel,
+                          });
+                          void navigator.clipboard?.writeText(text);
+                          message.success('已复制对标清单');
+                        }}
+                      >
+                        复制清单
+                      </Button>
+                    </>
+                  )}
+                </Space>
+              </Space>
+
+              {benchmark && benchmark.groups.some((g) => g.stale) && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 8, fontSize: 12 }}
+                  description="部分榜单被后端标记为非今日数据（过期或今日未更新），请当趋势参考，不要当成今天的实时榜。"
+                />
+              )}
+
+              {/* 抓榜失败：留在输入框下方，直到下次抓成功；按当前题材无书时提供一键切回全部题材 */}
+              {benchmarkError && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 8, fontSize: 12 }}
+                  description={benchmarkError}
+                  action={
+                    topicScope === 'topic' ? (
+                      <Button size="small" onClick={() => setTopicScope('all')}>
+                        切回全部题材
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              )}
+
+              {/* 热门题材胶囊：由这次抓到的真实书目聚合，点一下填进输入框 */}
+              {topicChips.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                  <Text type="secondary" style={{ fontSize: 11.5, marginRight: 2 }}>热门题材：</Text>
+                  {topicChips.map((c) => (
+                    <Tooltip key={c.name} title={`在榜 ${c.count} 本 · 来自 ${c.platforms} 个平台（各平台热度单位不同，不跨平台相加）`}>
+                      <Button
+                        size="small"
+                        shape="round"
+                        autoInsertSpace={false}
+                        data-testid={`topic-chip-${c.name}`}
+                        onClick={() => applyChip(c.name)}
+                      >
+                        {c.name}
+                      </Button>
+                    </Tooltip>
+                  ))}
+                </div>
+              )}
+            </>
+          }
+          benchmarkBar={null}
           footer={
             onComplete ? (
               <Button type="primary" onClick={onComplete} data-testid="ideation-complete">
@@ -597,7 +606,7 @@ function InspirationTab({ project, projectId, onComplete }: {
                 <Space size={8}>
                   <Text strong style={{ fontSize: 13 }}>素材库</Text>
                   <Text type="secondary" style={{ fontSize: 11.5 }}>
-                    已有灵感 {inspirations.length} 条 · 可搜索全局灵感箱、从全局导入
+                    {inspirations.length} 条
                   </Text>
                 </Space>
               ),
@@ -813,26 +822,38 @@ function InspirationTab({ project, projectId, onComplete }: {
   );
 }
 
-/** AI 扩展区 - 已并入「原创灵感」同一张卡：围绕上方输入框那段话扩展，不再单开卡片与输入框 */
-function IdeationSection({ project, projectId, direction, benchmark, footer }: {
+/** AI 扩展区 - 与「写下你已有的想法」合并进同一个操作面板，不再拆成上下两块 */
+function IdeationSection({ project, projectId, direction, benchmark, ideaComposer, benchmarkBar, footer }: {
   project: IncubationProject;
   projectId?: string;
   /** 用户写下的灵感原文，同时就是「围绕什么发散」的方向；为空则按定位自由发散 */
   direction: string;
   /** 上方已抓到的今日爆款榜：生成时自动作为错位参考，不再单独抓第二次 */
   benchmark: GrabResult | null;
+  /** 合并进同一面板的「写下想法 + 抓榜/选书 + 题材胶囊」区域 */
+  ideaComposer?: React.ReactNode;
+  /** 今日爆款榜对标摘要与展开区 */
+  benchmarkBar?: React.ReactNode;
   footer?: React.ReactNode;
 }) {
   const [previewCards, setPreviewCards] = useState<PoolSourceCard[]>([]);
   const [confirmedCards, setConfirmedCards] = useState<PoolSourceCard[]>([]);
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string>('');
-  const [count, setCount] = useState(6);
+  const [count, setCount] = useState(3);
+  /** 爆款熔炉融合：默认开启，6 维爆款基因跨平台拆解转译融合；关闭则围绕用户输入方向独立原创发散 */
+  const [fuseMode, setFuseMode] = useState(true);
+  /** 熔炉融合侧重配方：默认自动多配方混搭 */
+  const [fuseStyle, setFuseStyle] = useState<'auto' | 'fast_payoff' | 'brainhole_rule' | 'persona_contrast' | 'suspense_long'>('auto');
+  /** 熔炉可选增强：生成前并发抓取所选/各平台榜首对标书的免费前 3 章正文（黄金三章）喂给 AI 拆解 */
+  const [readOpeningChapters, setReadOpeningChapters] = useState(false);
+  const [chapterFetchStatus, setChapterFetchStatus] = useState('');
   /** 生成已耗时（秒）：双路并行后整组约 40-90 秒，仍需给等待预期 */
   const [genElapsed, setGenElapsed] = useState(0);
   /** 25 秒内没有任何流式增量 = 后端可能失联，明示而不是让页面假装活着 */
   const [genStale, setGenStale] = useState(false);
   const genLastDeltaRef = useRef(0);
+  const genAbortRef = useRef<AbortController | null>(null);
   /** 双路并行生成的实时流：思考（reasoning）与草稿（content）增量 */
   interface GenStreamPart { label: string; reasoning: string; draft: string; chars: number; err: string; }
   const [genStreams, setGenStreams] = useState<GenStreamPart[]>([]);
@@ -842,7 +863,22 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
   useEffect(() => {
     streamBoxRefs.current.forEach((el) => { if (el) el.scrollTop = el.scrollHeight; });
   }, [genStreams]);
-  const [temperature, setTemperature] = useState(0.8);
+  const [temperature, setTemperature] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('libai_ideation_temperature'));
+      if (Number.isFinite(saved) && saved >= 0.1 && saved <= 1.0) return saved;
+    } catch (err) {
+      console.warn('[AIExpandSection] 读取创造性偏好失败:', err);
+    }
+    return 0.8;
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('libai_ideation_temperature', String(temperature));
+    } catch (err) {
+      console.warn('[AIExpandSection] 保存创造性偏好失败:', err);
+    }
+  }, [temperature]);
   // 固定脑洞：用户强制指定的创作要素（如「末世」「国家」「学姐」「多子多福」），
   // 会作为硬性前提写进 prompt，AI 必须真实落到每个方案里。
   const [mustInclude, setMustInclude] = useState<string[]>([]);
@@ -864,7 +900,9 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
         ? v.split(',').map((s) => s.trim()).filter(Boolean)
         : [];
   const anchors = useMemo(() => ({
-    channel: blueprint.channel || '',
+    story_length: blueprint.story_length || 'long',
+    // 短篇不分男女频，不再向 AI 透传历史 channel
+    channel: blueprint.story_length === 'short' ? '' : (blueprint.channel || ''),
     category: blueprint.category || '',
     genres: toList(blueprint.core_genres),
     tags: toList(blueprint.key_tags),
@@ -888,7 +926,7 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
         entries.push({
           id: `rk:${c.id ?? c.book_id}`,
           selfDesc: `《${c.book_title ?? ''}》${c.category || ''} 热度${c.heat ?? '?'}｜简介：${String(c.description || '').slice(0, 60)}`,
-          content: `【扫榜选中的书·用户钦点】《${c.book_title ?? ''}》(作者:${c.book_author || '未知'}, 分类:${c.category || ''}, 热度:${c.heat ?? '未知'}) 简介:${String(c.description || '').slice(0, 120)}`,
+          content: `【扫榜选中的书·用户钦点】《${c.book_title ?? ''}》(作者:${c.book_author || '未知'}, 分类:${c.category || ''}, 热度:${c.heat ?? '未知'}) 简介:${String(c.description || '').replace(/\s+/g, ' ').trim()}`,
         });
       } else if (c?.type === 'book_analysis') {
         // 扫榜拆书（origin=ranking）跟随「AI 扫榜」来源；上传拆书跟随「拆书分析」来源
@@ -1010,11 +1048,11 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
     return () => clearInterval(timer);
   }, [generating]);
 
-  // 失联检测：流式增量断了 25 秒 = 后端可能掉线/卡死，明示用户，不再让页面假装活着
+  // 失联检测：流式增量断了 45 秒才提示偏慢（避免长文本思考/格式整理阶段误报掉线）
   useEffect(() => {
     if (!generating) return;
     const timer = setInterval(() => {
-      if (Date.now() - genLastDeltaRef.current > 25000) setGenStale(true);
+      if (Date.now() - genLastDeltaRef.current > 45000) setGenStale(true);
     }, 3000);
     return () => clearInterval(timer);
   }, [generating]);
@@ -1052,8 +1090,8 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
           .filter(Boolean);
         setAutoSelectInfo(`缝合模式：强制使用勾选的 ${chosen.length} 本书（绕过自动选材），产 3 个缝合脑洞`);
       }
-      // 今日爆款对标：直接用上方卡里那份（不再单独抓第二次），只作错位参考，明确不许照抄
-      if (benchmark && benchmark.bookCount > 0) {
+      // 今日爆款对标：若输入框里已填入对标清单（含「爆款榜 Top」），不再重复拼接第二份导致 prompt 翻倍卡顿
+      if (benchmark && benchmark.bookCount > 0 && !effCustom.includes('爆款榜 Top')) {
         const benchLength: 'long' | 'short' = blueprint.story_length === 'short' ? 'short' : 'long';
         const benchChannel: 'male' | 'female' = blueprint.channel === 'female' ? 'female' : 'male';
         const benchText = buildBenchmarkText(benchmark.groups, {
@@ -1063,6 +1101,20 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
         effCustom = [effCustom, `【今日爆款对标（${benchmark.bookCount} 本，仅作趋势与错位参考，不要照抄书名与桥段）】\n${benchText}`]
           .filter(Boolean)
           .join('\n\n');
+      }
+      if (!fuseMode) {
+        effCustom = [`【创作模式：围绕用户输入方向独立原创发散，不强制多书熔炉缝合】`, effCustom].filter(Boolean).join('\n\n');
+      } else if (fuseStyle !== 'auto') {
+        const styleLabelMap: Record<Exclude<typeof fuseStyle, 'auto'>, string> = {
+          fast_payoff: '快节奏强爽感',
+          brainhole_rule: '强脑洞规则流',
+          persona_contrast: '极致人设反差',
+          suspense_long: '悬念伏笔长线',
+        };
+        const label = styleLabelMap[fuseStyle];
+        if (label) {
+          effCustom = [`【融合侧重：${label}】`, effCustom].filter(Boolean).join('\n\n');
+        }
       }
       // V26.5c: 自动选材（默认开）——AI 读一句话自述索引挑出最相关的 ≤N 张；
       // 失败/空结果回退为「按优先级取前 N 张」，绝不因此中断生成
@@ -1087,9 +1139,107 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
         }
       }
       setAutoSelectInfo(pickNote);
-      // 流式双路并行：设定侧/剧情侧同时生成，思考与草稿增量实时上屏（约 40-90 秒出整组结果）
+      // 流式生成：挂接 AbortController，上游卡顿时允许用户随时停止重来
+      genAbortRef.current?.abort();
+      const abortCtrl = new AbortController();
+      genAbortRef.current = abortCtrl;
+
+      // 可选增强：按需抓取所选对标书（或各平台榜首）的免费前 3 章正文，让熔炉真正读到黄金三章写法
+      const extraChapterMaterials: string[] = [];
+      setChapterFetchStatus('');
+      if (fuseMode && readOpeningChapters && benchmark?.groups?.length) {
+        const isManualPick = benchmark.groups[0]?.spec.platform === 'manual';
+        const candidateBooks: Array<{ id: string; name: string; platform: string }> = [];
+        const seenIds = new Set<string>();
+        const pushBook = (b: { id?: string; name?: string; platform?: string }, fallbackPlatform: string) => {
+          const bid = String(b.id || '').trim();
+          if (!bid || seenIds.has(bid)) return;
+          seenIds.add(bid);
+          candidateBooks.push({
+            id: bid,
+            name: String(b.name || bid),
+            platform: String(b.platform && b.platform !== 'manual' ? b.platform : fallbackPlatform),
+          });
+        };
+        if (isManualPick) {
+          for (const b of benchmark.groups[0].books.slice(0, 4)) {
+            pushBook(b, 'fanqie');
+          }
+        } else {
+          // 多平台榜单：优先各平台取榜首 1 本（最多 4 个平台）；若仅 1 个平台则取前 3 本
+          const nonEmpty = benchmark.groups.filter((g) => g.books.length > 0);
+          if (nonEmpty.length === 1) {
+            for (const b of nonEmpty[0].books.slice(0, 3)) {
+              pushBook(b, nonEmpty[0].spec.platform);
+            }
+          } else {
+            for (const g of nonEmpty.slice(0, 4)) {
+              pushBook(g.books[0], g.spec.platform);
+            }
+          }
+        }
+        if (candidateBooks.length > 0) {
+          const isShortProj = blueprint.story_length === 'short';
+          const unit = isShortProj ? '节' : '章';
+          const scopeDesc = isManualPick
+            ? `所选 ${candidateBooks.length} 本`
+            : `各平台榜首 ${candidateBooks.length} 本`;
+          const totalIntroHint = benchmark.bookCount > candidateBooks.length
+            ? `全部 ${benchmark.bookCount} 本完整${isShortProj ? '导语' : '简介'}已送入 + `
+            : '';
+          setChapterFetchStatus(
+            isShortProj
+              ? `${totalIntroHint}正在读取${scopeDesc}的免费部分正文…`
+              : `${totalIntroHint}正在抓取${scopeDesc}的免费前 3 章正文…`
+          );
+          try {
+            const resp = await aiClient.post(
+              '/incubate/benchmark-chapters',
+              { books: candidateBooks, chapters: 3 },
+              { signal: abortCtrl.signal },
+            );
+            const payload = resp?.data?.data ?? resp?.data ?? {};
+            const fetchedBooks = Array.isArray(payload.books) ? payload.books : [];
+            const totalChs = Number(payload.total_chapters_fetched ?? payload.totalChaptersFetched ?? 0);
+            const fetchedNames: string[] = [];
+            for (const item of fetchedBooks) {
+              const chs = Array.isArray(item.chapters) ? item.chapters : [];
+              if (chs.length === 0) continue;
+              if (item.name) fetchedNames.push(`《${item.name}》`);
+              const body = chs
+                .map((c: { chapter_number?: number; chapterNumber?: number; title?: string; excerpt?: string }) =>
+                  `【第${c.chapter_number ?? c.chapterNumber ?? ''}${unit} ${c.title || ''}】\n${c.excerpt || ''}`
+                )
+                .join('\n\n');
+              extraChapterMaterials.push(
+                `【对标书真实黄金前三章正文】《${item.name || ''}》（${item.platform || ''}）\n${body}`
+              );
+            }
+            if (totalChs > 0) {
+              const nameList = fetchedNames.length > 0 ? `：${fetchedNames.join('、')}` : '';
+              setChapterFetchStatus(
+                isShortProj
+                  ? `${totalIntroHint}已阅读${scopeDesc}免费部分${nameList}，正在熔炉拆解…`
+                  : `${totalIntroHint}已读${scopeDesc}共 ${totalChs} 章免费正文${nameList}，正在熔炉拆解…`
+              );
+            } else {
+              setChapterFetchStatus(`${totalIntroHint}未拉取到可直读的免费部分，已自动按完整${isShortProj ? '导语' : '简介'}继续熔炉融合`);
+            }
+          } catch (fetchErr) {
+            if (abortCtrl.signal.aborted) {
+              throw fetchErr;
+            }
+            console.warn('[AIExpandSection] 抓取免费部分正文失败，已降级为简介融合:', fetchErr);
+            setChapterFetchStatus(`${totalIntroHint}读取免费部分超时，已自动按完整${isShortProj ? '导语' : '简介'}继续熔炉融合`);
+          }
+        }
+        // 正文抓取结束后重置流式心跳计时，避免把抓取耗时误算为模型无输出
+        genLastDeltaRef.current = Date.now();
+        setGenStale(false);
+      }
+
       const result = await streamPoolSource(
-        'ai', anchors, {}, pickedEntries.map((e) => e.content),
+        'ai', anchors, {}, [...extraChapterMaterials, ...pickedEntries.map((e) => e.content)],
         {
           must_include: mustInclude,
           must_exclude: mustExclude,
@@ -1103,16 +1253,20 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
             setGenStale(false);
             setGenStreams((prev) => prev.map((p, i) => i === part ? {
               ...p,
-              // 思考/草稿各保留尾部 4000 字防 DOM 无限膨胀；chars 累计真实字数（两类都算）
-              reasoning: kind === 'reasoning' ? (p.reasoning + content).slice(-4000) : p.reasoning,
-              draft: kind === 'content' ? (p.draft + content).slice(-4000) : p.draft,
+              // 完整保留全部思考与草稿内容（不再 slice(-4000) 截断），保证生成后回看与生成时完全一致
+              reasoning: kind === 'reasoning' ? (p.reasoning + content) : p.reasoning,
+              draft: kind === 'content' ? (p.draft + content) : p.draft,
               chars: p.chars + content.length,
             } : p));
+          },
+          onPartialCards: (cards) => {
+            if (cards.length > 0) setPreviewCards(cards);
           },
           onSideError: (part, detail) => {
             setGenStreams((prev) => prev.map((p, i) => i === part ? { ...p, err: detail } : p));
           },
         },
+        abortCtrl.signal,
       );
       if (result?.cards?.length) {
         setPreviewCards(result.cards);
@@ -1144,14 +1298,57 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
       );
       console.error('AI 构思生成失败:', e);
     } finally {
-      setGenStreams([]);
       setGenStale(false);
       setGenerating(false);
+      setChapterFetchStatus((prev) =>
+        prev ? prev.replace(/，正在熔炉拆解…$/, '（已参与本次熔炉拆解）') : ''
+      );
     }
-  }, [anchors, mustInclude, mustExclude, direction, benchmark, blueprint.story_length, blueprint.channel, temperature, count, poolEntries, autoSelectOn, stitchMode, bookEntries, effStitchIds, stitchPrompt]);
+  }, [anchors, mustInclude, mustExclude, direction, benchmark, fuseMode, fuseStyle, readOpeningChapters, blueprint.story_length, blueprint.channel, temperature, count, poolEntries, autoSelectOn, stitchMode, bookEntries, effStitchIds, stitchPrompt]);
 
   // 素材库写入统一走 store 的原子追加（批量/并发不丢卡）
   const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
+  const updateProject = useIncubationStore((s) => s.updateProject);
+  const currentProject = useIncubationStore((s) =>
+    projectId ? s.projects.find((p) => p.project_id === projectId) : undefined
+  );
+  const currentTitle = currentProject?.blueprint?.title || '';
+
+  const handleAdoptTitleCard = useCallback(
+    async (card: PoolSourceCard) => {
+      if (!projectId) return;
+      const cleanTitle = (card.title || '').replace(/^[《「『"'\s]+|[》」』"'\s]+$/g, '').trim();
+      if (!cleanTitle) return;
+      // 同时尝试从方案正文中提取「200字简介」或短篇「开篇导语」：若对应框还是空的，顺手帮作者填入
+      let extractedIntro = '';
+      const introMatch = /\*\*(?:200字简介|开篇导语)\*\*[：:]\s*\n?([\s\S]*?)(?=\n\s*\*\*(?:黄金前三章节奏|前三节节奏)\*\*|$)/.exec(card.content || '');
+      if (introMatch && introMatch[1]) {
+        extractedIntro = introMatch[1].trim().slice(0, 500);
+      }
+      const isShort = blueprint.story_length === 'short';
+      const existingIntro = (isShort ? (currentProject?.blueprint?.lead || currentProject?.blueprint?.intro || '') : (currentProject?.blueprint?.intro || '')).trim();
+      const blueprintPatch: Record<string, unknown> = { title: cleanTitle };
+      if (!existingIntro && extractedIntro) {
+        if (isShort) {
+          blueprintPatch.lead = extractedIntro;
+        } else {
+          blueprintPatch.intro = extractedIntro;
+        }
+      }
+      try {
+        await updateProject(projectId, { blueprint: blueprintPatch });
+        message.success(
+          !existingIntro && extractedIntro
+            ? `已采用书名《${cleanTitle}》，并同步填入下方简介`
+            : `已采用书名《${cleanTitle}》`
+        );
+      } catch (err) {
+        console.warn('[AIExpandSection] 采用书名失败:', err);
+        message.error('采用书名失败，请稍后再试');
+      }
+    },
+    [projectId, currentProject?.blueprint?.intro, updateProject],
+  );
 
   const toSourceCard = (card: PoolSourceCard) => {
     // V28: 缝合卡带来源标注——内容首行「〔缝合自：…〕」随卡入库，
@@ -1247,13 +1444,14 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
 
         <List
           dataSource={cards}
-          renderItem={card => (
+          renderItem={(card, idx) => (
             <List.Item
+              style={{ alignItems: 'flex-start', padding: '14px 0' }}
               actions={[
                 isPreview ? (
                   <Checkbox
                     checked={selectedPreview.includes(card.title)}
-                    onChange={e => setSelectedPreview(prev => 
+                    onChange={e => setSelectedPreview(prev =>
                       e.target.checked ? [...prev, card.title] : prev.filter(t => t !== card.title)
                     )}
                   />
@@ -1264,8 +1462,17 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
               ]}
             >
               <List.Item.Meta
-                title={<Space><Text strong>{card.title}</Text><Tag color={categoryColors[card.category] || 'blue'}>{categoryLabel(card.category)}</Tag></Space>}
-                description={<Paragraph style={{ margin: 0, fontSize: 13 }}>{card.content}</Paragraph>}
+                title={
+                  <Space size={8} wrap>
+                    <Tag color="blue" style={{ margin: 0 }}>选题 {idx + 1}</Tag>
+                    <Text strong style={{ fontSize: 15 }}>《{card.title}》</Text>
+                  </Space>
+                }
+                description={
+                  <div className="ds-markdown" style={{ marginTop: 8, fontSize: 13, lineHeight: 1.8, color: 'var(--ds-text-primary)' }}>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{card.content}</ReactMarkdown>
+                  </div>
+                }
               />
             </List.Item>
           )}
@@ -1278,57 +1485,262 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
             </Button>
           </Space>
         )}
+        {isPreview && previewCards.length > 0 && (
+          <div style={{ marginTop: 16 }} data-testid="quick-adopt-title-cards">
+            <Text type="secondary" style={{ display: 'block', fontSize: 12.5, marginBottom: 8 }}>
+              点一个书名直接采用（共识别 {previewCards.length} 个）：
+            </Text>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {previewCards.map((card, idx) => {
+                const cleanTitle = (card.title || '').replace(/^[《「『"'\s]+|[》」』"'\s]+$/g, '').trim();
+                const charCount = countTitleChars(cleanTitle);
+                const adopted = Boolean(currentTitle && currentTitle === cleanTitle);
+                return (
+                  <button
+                    key={`${cleanTitle}_${idx}`}
+                    type="button"
+                    onClick={() => void handleAdoptTitleCard(card)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      width: '100%',
+                      padding: '12px 16px',
+                      borderRadius: 10,
+                      border: adopted ? '1px solid var(--ds-primary)' : '1px solid var(--ds-border)',
+                      background: adopted ? 'var(--ds-primary-subtle, var(--ds-surface))' : 'var(--ds-surface)',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      transition: 'border-color 0.15s ease, background 0.15s ease',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 14.5,
+                        fontWeight: 600,
+                        color: 'var(--ds-text-primary)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {cleanTitle}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 12.5,
+                        color: adopted ? 'var(--ds-primary)' : 'var(--ds-status-success-fg)',
+                        flexShrink: 0,
+                        fontWeight: 500,
+                      }}
+                    >
+                      {charCount}字 · {adopted ? '已采用' : '采用'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   };
 
   return (
-    <div style={{ borderTop: '1px solid var(--ds-border-subtle)', marginTop: 4, paddingTop: 12 }}>
-        <Space direction="vertical" style={{ width: '100%' }}>
-          {/* 扩展区的身份：紧接上方输入框，不再单开标题栏与第二张卡 */}
-          <Space wrap size={8} align="center">
-            <RobotOutlined style={{ color: 'var(--ds-accent)' }} />
-            <Text strong style={{ fontSize: 13 }}>AI 围绕这段扩展</Text>
-            <Text type="secondary" style={{ fontSize: 11.5 }}>
-              {direction.trim()
-                ? '方向＝上面输入框里那段话；改字后重新生成即可换方向'
-                : '输入框是空的，会按当前定位自由发散'}
-            </Text>
-          </Space>
-          {/* 定位一行带过（完整锚点标签移入高级设置，避免首屏信息过载） */}
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            当前定位：{anchors.channel === 'female' ? '女频' : anchors.channel === 'male' ? '男频' : (anchors.channel || '未选频道')} · {anchors.category || '未选分类'}
-            {anchors.genres.length > 0 ? ` · 流派 ${anchors.genres.join('、')}` : ''}
-            {anchors.tags.length > 0 ? ` · 标签 ${anchors.tags.join('、')}` : ''}
-          </Text>
-          {poolCounts.total > 0 ? (
-            <Text type="secondary" style={{ fontSize: 12, color: 'var(--ds-status-success-fg)' }}>
-              ✦ 流程关联（跟随处理来源）：生成时会把素材库里的 {poolCounts.total} 份素材
-              （扫榜书 {poolCounts.ranking} · 拆书 {poolCounts.book} · 灵感 {poolCounts.idea} · 上传 {poolCounts.upload}）
-              作为真实参考传给 AI，而不是凭空发散；移除处理来源后对应素材自动退出参考
-              <Switch
+    <div>
+      {/* 合并后的统一操作面板：写想法 + 抓榜 + 数量 + AI 扩展 + 高级设置全部收敛在这一块 */}
+      <div
+        data-testid="unified-idea-panel"
+        style={{
+          marginBottom: 12,
+          padding: '14px 16px',
+          borderRadius: 10,
+          border: '1px solid var(--ds-border-default)',
+          background: 'var(--ds-surface-subtle)',
+        }}
+      >
+        {ideaComposer}
+
+        {/* AI 扩展主操作行：左主操作、右状态上下文，紧跟输入与题材胶囊 */}
+        <div
+          style={{
+            borderTop: '1px solid var(--ds-border-subtle)',
+            paddingTop: 10,
+            marginTop: 2,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <Space wrap align="center" size={8}>
+              <Text type="secondary" style={{ fontSize: 12.5 }}>生成数量</Text>
+              <InputNumber
                 size="small"
-                checked={autoSelectOn}
-                onChange={setAutoSelectOn}
-                checkedChildren="AI 自动选材"
-                unCheckedChildren="手动全量"
-                style={{ marginLeft: 8 }}
+                min={1}
+                max={30}
+                step={1}
+                value={count}
+                onChange={(v) => {
+                  if (v === null || v === undefined) return;
+                  const n = Math.min(30, Math.max(1, Math.round(Number(v))));
+                  if (Number.isFinite(n)) setCount(n);
+                }}
+                style={{ width: 68 }}
+                aria-label="生成数量"
               />
-            </Text>
-          ) : (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              💡 先在「AI 扫榜」「拆书分析」加入书籍素材后，这里的生成会参考它们
-            </Text>
+              <Text type="secondary" style={{ fontSize: 12.5 }}>个</Text>
+              <Tooltip title="勾选后按 6 维爆款基因跨平台拆解并对当前分类做本土化转译融合（附基因溯源与反套路微创新）；取消勾选则围绕你输入的方向独立原创发散">
+                <Checkbox
+                  checked={fuseMode}
+                  onChange={(e) => setFuseMode(e.target.checked)}
+                  data-testid="ideation-fuse-checkbox"
+                >
+                  爆款熔炉融合（推荐）
+                </Checkbox>
+              </Tooltip>
+              {fuseMode && (
+                <>
+                  <Select
+                    size="small"
+                    value={fuseStyle}
+                    onChange={setFuseStyle}
+                    style={{ width: 132 }}
+                    aria-label="融合侧重"
+                    data-testid="ideation-fuse-style"
+                    options={[
+                      { value: 'auto', label: '自动多配方混搭' },
+                      { value: 'fast_payoff', label: '偏快节奏强爽感' },
+                      { value: 'brainhole_rule', label: '偏强脑洞规则流' },
+                      { value: 'persona_contrast', label: '偏极致人设反差' },
+                      { value: 'suspense_long', label: '偏悬念伏笔长线' },
+                    ]}
+                  />
+                  {benchmark && benchmark.bookCount > 0 && (
+                    <Tooltip
+                      title={
+                        blueprint.story_length === 'short'
+                          ? '全部对标短篇的完整导语都会送入 AI；勾选此项会额外读取各平台榜首（若手选则读所选作品）的免费部分正文，帮 AI 拆解真实开篇节奏'
+                          : '全部对标书的完整简介都会送入 AI；勾选此项会额外抓取各平台榜首 1 本（最多 4 本；若通过「选对标书」手选，则抓你选中的书）的免费前 3 章正文，帮 AI 拆解真实开篇节奏'
+                      }
+                    >
+                      <Checkbox
+                        checked={readOpeningChapters}
+                        onChange={(e) => setReadOpeningChapters(e.target.checked)}
+                        data-testid="ideation-read-chapters-checkbox"
+                      >
+                        {blueprint.story_length === 'short'
+                          ? (benchmark.groups[0]?.spec.platform === 'manual'
+                              ? '阅读所选作品免费部分'
+                              : '阅读各平台榜首免费部分')
+                          : (benchmark.groups[0]?.spec.platform === 'manual'
+                              ? '附带读所选书前 3 章正文'
+                              : '附带读各平台榜首前 3 章正文')}
+                      </Checkbox>
+                    </Tooltip>
+                  )}
+                </>
+              )}
+              <Button
+                type="primary"
+                icon={generating ? <Spin size="small" /> : <RobotOutlined />}
+                onClick={generateCards}
+                loading={generating}
+                data-testid="ideation-generate"
+              >
+                {generating
+                  ? `生成中…已进行 ${genElapsed} 秒`
+                  : direction.trim() ? 'AI 围绕这段扩展' : 'AI 自由发散'}
+              </Button>
+              {generating && (
+                <Button
+                  size="small"
+                  danger
+                  onClick={() => {
+                    genAbortRef.current?.abort();
+                    genAbortRef.current = null;
+                    setGenerating(false);
+                    setGenStale(false);
+                    message.info('已停止生成，可直接重试或切换模型');
+                  }}
+                >
+                  停止生成
+                </Button>
+              )}
+              {(previewCards.length > 0 || confirmedCards.length > 0 || Boolean(genError)) && (
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  onClick={async () => { setPreviewCards([]); await generateCards(); }}
+                  disabled={generating}
+                >
+                  重新生成
+                </Button>
+              )}
+              {generationHistory.length > 0 && (
+                <Dropdown
+                  menu={{
+                    items: generationHistory.slice(0, 5).map((h, idx) => ({
+                      label: `历史 ${idx + 1} - ${new Date(h.timestamp).toLocaleTimeString()} (${h.cards.length}个)`,
+                      key: `hist_${idx}`,
+                      onClick: () => setPreviewCards(h.cards),
+                    })),
+                  }}
+                >
+                  <Button icon={<HistoryOutlined />} size="small">历史</Button>
+                </Dropdown>
+              )}
+            </Space>
+
+          </div>
+
+          {chapterFetchStatus && (
+            <div style={{ fontSize: 12, marginTop: 6, color: 'var(--ds-accent)' }}>
+              {chapterFetchStatus}
+            </div>
+          )}
+          {generating && (
+            <div
+              style={{
+                fontSize: 12,
+                marginTop: 8,
+                color:
+                  genStale && !(genStreams[0]?.draft || '').trim().endsWith('}')
+                    ? 'var(--ds-status-error-fg)'
+                    : 'var(--ds-text-secondary)',
+              }}
+            >
+              {genStale
+                ? (genStreams[0]?.draft || '').trim().endsWith('}')
+                  ? '草稿已生成完毕，正在整理与校验方案格式，请稍候…'
+                  : '⚠ 已 45 秒没有任何输出——模型响应偏慢，可继续等待或点击「停止生成」重试'
+                : `生成中（思考+草稿已输出 ${genStreams[0]?.chars ?? 0} 字），整组完成约 60-90 秒，下方实时显示 AI 思考与草稿`}
+            </div>
+          )}
+
+          {poolCounts.total > 0 && (
+            <div style={{ marginTop: 8 }}>
+              <Text type="secondary" style={{ fontSize: 12, color: 'var(--ds-status-success-fg)' }}>
+                ✦ 流程关联：生成时将参考素材库里的 {poolCounts.total} 份素材
+                （扫榜书 {poolCounts.ranking} · 拆书 {poolCounts.book} · 灵感 {poolCounts.idea} · 上传 {poolCounts.upload}）
+                <Switch
+                  size="small"
+                  checked={autoSelectOn}
+                  onChange={setAutoSelectOn}
+                  checkedChildren="AI 自动选材"
+                  unCheckedChildren="手动全量"
+                  style={{ marginLeft: 8 }}
+                />
+              </Text>
+            </div>
           )}
           {autoSelectInfo ? (
-            <Text type="secondary" style={{ fontSize: 11.5, color: 'var(--ds-accent)', display: 'block' }}>
+            <Text type="secondary" style={{ fontSize: 11.5, color: 'var(--ds-accent)', display: 'block', marginTop: 4 }}>
               ✧ {autoSelectInfo}
             </Text>
           ) : null}
-          {/* V28: 缝合模式——把 2 本以上毫不相关的书缝成一个脑洞（只到概念层）。
-              与自动选材互斥：缝合要的恰恰是「最不相关」的组合，相关性挑选正好反作用 */}
+
+          {/* V28: 缝合模式——把 2 本以上毫不相关的书缝成一个脑洞（只到概念层） */}
           {bookEntries.length >= 2 && (
-            <div style={{ marginTop: 4 }}>
+            <div style={{ marginTop: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Switch
                   size="small"
@@ -1343,7 +1755,7 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
                   unCheckedChildren="缝合模式"
                 />
                 <Text type="secondary" style={{ fontSize: 11.5 }}>
-                  勾 2 本以上不相关的书 → AI 先产「缝合点」（目标置换/身份错位/设定缝合各一）再出 3 张脑洞卡（只到概念层，世界观/力量体系留给后续阶段）
+                  勾 2 本以上不相关的书 → AI 先产「缝合点」再出 3 张脑洞卡
                 </Text>
               </div>
               {stitchMode && (
@@ -1361,171 +1773,92 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
               )}
             </div>
           )}
-        </Space>
 
-        <Divider style={{ margin: '10px 0' }} />
-
-        {/* 高级设置（可选）默认折叠：发散度/必含/排除；生成数量已提到主按钮旁常显 */}
-        <Collapse
-          ghost
-          style={{ marginBottom: 4 }}
-          items={[
-            {
-              key: 'advanced',
-              label: (
-                <span style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
-                  高级设置（可选）：发散度 · 必须包含的要素 · 禁止出现的要素
-                </span>
-              ),
-              children: (
-                <>
-        <Space wrap style={{ marginBottom: 12 }} align="center">
-          <Tooltip
-            title={
-              <div style={{ lineHeight: 1.8 }}>
-                <div>模型温度：控制方案的「发散程度」，只影响本页的脑洞生成。</div>
-                <div>· <b>0.8（默认）</b>＝发散与贴定位的折中，脑洞场景的建议值</div>
-                <div>· 调高（0.9+）：组合更意外，但容易跑偏定位、输出格式不稳</div>
-                <div>· 调低（0.5-）：方案趋同、模板味重</div>
-                <div>· 与其他链路无关：来源提炼摘要 0.2、拆书 0.3 各自独立</div>
-              </div>
-            }
-          >
-            <Text type="secondary" style={{ marginLeft: 8, cursor: 'help' }}>创造性</Text>
-          </Tooltip>
-          <Tooltip
-            title={
-              <div style={{ lineHeight: 1.8 }}>
-                <div>当前 {temperature.toFixed(1)}{temperature >= 0.9 ? '：偏发散，注意方案可能跑偏' : temperature <= 0.5 ? '：偏保守，方案可能趋同' : '：发散与可控的平衡区'}</div>
-                <div>范围 0~1，步进 0.1；点「重置」回到 0.8</div>
-              </div>
-            }
-          >
-            <Slider
-              min={0} max={1} step={0.1}
-              value={temperature}
-              onChange={setTemperature}
-              style={{ width: 140 }}
-              tooltip={{ formatter: (v) => `${v}` }}
-            />
-          </Tooltip>
-          <Text>{temperature.toFixed(1)}</Text>
-          <Button size="small" onClick={() => setTemperature(0.8)}>重置</Button>
-        </Space>
-        {/* 常显小字：悬浮详情看不见的兜底（悬停「创造性」/滑条可看完整说明） */}
-        <Text type="secondary" style={{ fontSize: 11.5, display: 'block', marginTop: -6, marginBottom: 12 }}>
-          创造性 = 模型发散度：0.8 是发散与贴定位的平衡区；调高更意外但易跑偏，调低方案趋同。当前链路专用，不影响来源提炼与拆书
-        </Text>
-
-        {/* 今日爆款对标不再单独抓：直接用上方那张卡的同一份榜单，生成时自动并入 */}
-        <Text type="secondary" style={{ fontSize: 11.5, display: 'block', marginBottom: 12 }}>
-          今日爆款对标：
-          {benchmark && benchmark.bookCount > 0
-            ? `已引用上方 ${benchmark.bookCount} 本，生成时会要求与它们错位，不照抄`
-            : '还没抓到——点上方「抓今日爆款榜对标」即可，抓到后自动参与生成'}
-        </Text>
-
-        <div style={{ marginBottom: 12 }}>
-          <Space align="center" style={{ marginBottom: 6 }}>
-            <Text strong>固定脑洞（必须包含）</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              写下必须出现的创作要素，回车确认；AI 会把它们真实落到每个方案里
-            </Text>
-          </Space>
-          <Select
-            mode="tags"
-            value={mustInclude}
-            onChange={(v) => setMustInclude(v as string[])}
-            placeholder="如：末世、国家、开局、学姐、多子多福（回车添加）"
-            style={{ width: '100%' }}
-            tokenSeparators={[',', '，', '、', ' ']}
-            open={false}
-            suffixIcon={null}
-            maxTagCount="responsive"
-          />
-        </div>
-
-        <div style={{ marginBottom: 12 }}>
-          <Space align="center" style={{ marginBottom: 6 }}>
-            <Text strong>排除要素（禁止出现）</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>出现即为不合格，如：系统、金手指</Text>
-          </Space>
-          <Select
-            mode="tags"
-            value={mustExclude}
-            onChange={(v) => setMustExclude(v as string[])}
-            placeholder="如：系统、重生、金手指（回车添加）"
-            style={{ width: '100%' }}
-            tokenSeparators={[',', '，', '、', ' ']}
-            open={false}
-            suffixIcon={null}
-            maxTagCount="responsive"
-          />
-        </div>
-                </>
-              ),
-            },
-          ]}
-        />
-
-        {/* 方向不再单设输入框：直接吃上方「写下你已有的想法」那段话 */}
-        <Space wrap align="center">
-          <Text type="secondary">生成数量</Text>
-          <Select
-            value={count}
-            onChange={setCount}
-            options={[
-              { value: 3, label: '3 个' }, { value: 6, label: '6 个' },
-              { value: 8, label: '8 个' }, { value: 10, label: '10 个' },
+          {/* 高级设置（可选）默认折叠：双列紧凑排版 */}
+          <Collapse
+            ghost
+            size="small"
+            style={{ marginTop: 6 }}
+            items={[
+              {
+                key: 'advanced',
+                label: (
+                  <span style={{ fontSize: 12, color: 'var(--ds-text-secondary)' }}>高级设置</span>
+                ),
+                children: (
+                  <div style={{ paddingTop: 2 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+                      <Tooltip
+                        title={
+                          <div style={{ lineHeight: 1.8 }}>
+                            <div>模型温度：控制方案的「发散程度」，只影响本页的脑洞生成。</div>
+                            <div>· <b>0.8（默认）</b>＝创意与贴合定位的均衡值</div>
+                            <div>· 调高（0.85+）：自动启用反套路发散 + 锁定位与格式保护，脑洞更大且稳定出卡</div>
+                            <div>· 调低（0.5-）：紧贴主流爆款套路，稳妥保守</div>
+                          </div>
+                        }
+                      >
+                        <Text type="secondary" style={{ fontSize: 12.5, cursor: 'help' }}>创造性</Text>
+                      </Tooltip>
+                      <Slider
+                        min={0} max={1} step={0.05}
+                        value={temperature}
+                        onChange={setTemperature}
+                        style={{ width: 150, margin: '4px 0' }}
+                        tooltip={{ formatter: (v) => (typeof v === 'number' ? v.toFixed(2) : `${v}`) }}
+                      />
+                      <Text style={{ fontSize: 12.5, minWidth: 30 }}>{temperature.toFixed(2)}</Text>
+                      <Button size="small" autoInsertSpace={false} onClick={() => setTemperature(0.8)}>重置</Button>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, marginBottom: 4 }}>
+                          <Text strong style={{ fontSize: 12.5 }}>固定脑洞（必须包含）</Text>
+                          <Text type="secondary" style={{ fontSize: 11.5 }}>回车添加</Text>
+                        </div>
+                        <Select
+                          mode="tags"
+                          size="small"
+                          value={mustInclude}
+                          onChange={(v) => setMustInclude(v as string[])}
+                          placeholder="如：末世、国家、开局、学姐"
+                          style={{ width: '100%' }}
+                          tokenSeparators={[',', '，', '、', ' ']}
+                          open={false}
+                          suffixIcon={null}
+                          maxTagCount="responsive"
+                        />
+                      </div>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, marginBottom: 4 }}>
+                          <Text strong style={{ fontSize: 12.5 }}>排除要素（禁止出现）</Text>
+                          <Text type="secondary" style={{ fontSize: 11.5 }}>回车添加</Text>
+                        </div>
+                        <Select
+                          mode="tags"
+                          size="small"
+                          value={mustExclude}
+                          onChange={(v) => setMustExclude(v as string[])}
+                          placeholder="如：系统、重生、金手指"
+                          style={{ width: '100%' }}
+                          tokenSeparators={[',', '，', '、', ' ']}
+                          open={false}
+                          suffixIcon={null}
+                          maxTagCount="responsive"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ),
+              },
             ]}
-            style={{ width: 92 }}
           />
-          <Button
-            type="primary"
-            icon={generating ? <Spin size="small" /> : <RobotOutlined />}
-            onClick={generateCards}
-            loading={generating}
-            data-testid="ideation-generate"
-          >
-            {generating
-              ? `生成中…已进行 ${genElapsed} 秒`
-              : direction.trim() ? 'AI 围绕这段扩展' : 'AI 自由发散'}
-          </Button>
-          {generating && (
-            <span
-              style={{
-                fontSize: 12,
-                alignSelf: 'center',
-                color: genStale ? 'var(--ds-status-error-fg)' : 'var(--ds-text-secondary)',
-              }}
-            >
-              {genStale
-                ? '⚠ 已 25 秒没有任何输出——后端可能已掉线，请检查后端后点击「重新生成」'
-                : `生成中（思考+草稿已输出 ${genStreams[0]?.chars ?? 0} 字），整组完成约 60-90 秒，下方实时显示 AI 思考与草稿`}
-            </span>
-          )}
-          <Button icon={<ReloadOutlined />} onClick={async () => { setPreviewCards([]); await generateCards(); }} disabled={generating}>重新生成</Button>
-          {generationHistory.length > 0 && (
-            <Dropdown
-              menu={{
-                items: generationHistory.slice(0, 5).map((h, idx) => ({
-                  label: `历史 ${idx + 1} - ${new Date(h.timestamp).toLocaleTimeString()} (${h.cards.length}个)`,
-                  key: `hist_${idx}`,
-                  onClick: () => setPreviewCards(h.cards),
-                })),
-              }}
-            >
-              <Button icon={<HistoryOutlined />} size="small">查看历史</Button>
-            </Dropdown>
-          )}
-          {benchmark && benchmark.bookCount > 0 && (
-            <Tag color="orange" style={{ marginInlineEnd: 0 }}>
-              已引用今日爆款 {benchmark.bookCount} 本
-            </Tag>
-          )}
-        </Space>
+        </div>
+      </div>
 
-        {generating && genStreams.length > 0 && (          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+      {benchmarkBar}
+
+      {generating && genStreams.length > 0 && (          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
             {genStreams.map((p, i) => (
               <div
                 key={i}
@@ -1579,37 +1912,73 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
         />
       )}
 
+      {!generating && genStreams.some((p) => Boolean(p.reasoning.trim() || p.draft.trim())) && (
+        <Collapse
+          ghost
+          size="small"
+          style={{ marginTop: 8, marginBottom: 4 }}
+          items={[
+            {
+              key: 'thinking-history',
+              label: (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  查看本次 AI 完整思考过程（{genStreams.reduce((sum, p) => sum + p.reasoning.length, 0)} 字）
+                </Text>
+              ),
+              children: (
+                <div
+                  style={{
+                    maxHeight: 480,
+                    overflow: 'auto',
+                    resize: 'vertical',
+                    padding: '10px 12px',
+                    borderRadius: 6,
+                    background: 'var(--ds-surface-subtle)',
+                    border: '1px solid var(--ds-border-default)',
+                    fontSize: 12,
+                    lineHeight: 1.75,
+                    color: 'var(--ds-text-secondary)',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {genStreams
+                    .map((p) =>
+                      [
+                        p.reasoning ? `【思考】${p.reasoning}` : '',
+                        p.draft ? `【草稿】${p.draft}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join('\n\n')
+                    )
+                    .filter(Boolean)
+                    .join('\n\n---\n\n')}
+                </div>
+              ),
+            },
+          ]}
+        />
+      )}
+
       {renderCardList(previewCards, 'AI 生成的创意方案（勾选后采纳）', true)}
       {renderCardList(confirmedCards, '已采纳（在素材库）', false)}
 
-      {/* 生成中不渲染空态占位卡：上方思考/草稿直播面板已在实时反馈，再摆一个「还没有创意方案」大框纯属占地方 */}
-      {!generating && previewCards.length === 0 && confirmedCards.length === 0 && (
-        <div style={{ marginTop: 12 }}>
-          {genError ? (
-            <Alert
-              type="error"
-              showIcon
-              message="AI 构思生成失败"
-              description={
-                <span style={{ whiteSpace: 'pre-wrap', fontSize: 12.5 }}>{genError}</span>
-              }
-              action={
-                <Button type="primary" size="small" icon={<ReloadOutlined />} onClick={generateCards} disabled={generating}>
-                  重新生成
-                </Button>
-              }
-            />
-          ) : (
-            <Empty description={
-              <span style={{ fontSize: 12.5 }}>
-                还没有创意方案。在上面输入框写一句想法，点「AI 围绕这段扩展」开始；留空则按当前定位自由发散。
-              </span>
-            }>
-              <Button type="primary" icon={<RobotOutlined />} onClick={generateCards} disabled={generating}>
-                {generating ? '生成中...' : direction.trim() ? 'AI 围绕这段扩展' : 'AI 自由发散'}
+      {/* 空态不再放提示：主按钮就在上方；只在失败时给出可重试的报错 */}
+      {!generating && previewCards.length === 0 && confirmedCards.length === 0 && genError && (
+        <div style={{ marginTop: 8 }}>
+          <Alert
+            type="error"
+            showIcon
+            message="AI 构思生成失败"
+            description={
+              <span style={{ whiteSpace: 'pre-wrap', fontSize: 12.5 }}>{genError}</span>
+            }
+            action={
+              <Button type="primary" size="small" icon={<ReloadOutlined />} onClick={generateCards} disabled={generating}>
+                重新生成
               </Button>
-            </Empty>
-          )}
+            }
+          />
         </div>
       )}
 
@@ -1625,7 +1994,9 @@ function IdeationSection({ project, projectId, direction, benchmark, footer }: {
             <Space direction="vertical" style={{ width: '100%' }}>
               <Tag color={categoryColors[selectedCard.category] || 'blue'}>{categoryLabel(selectedCard.category)}</Tag>
               <Divider>内容</Divider>
-              <Paragraph>{selectedCard.content}</Paragraph>
+              <div className="ds-markdown" style={{ fontSize: 13.5, lineHeight: 1.85, color: 'var(--ds-text-primary)' }}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{selectedCard.content}</ReactMarkdown>
+              </div>
               <Divider>操作</Divider>
               <Button type="primary" onClick={() => { handleAddToPool(selectedCard); setShowDetailModal(false); }}>采用此方案</Button>
             </Space>
@@ -1898,10 +2269,6 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
         </Suspense>
       ) : (
         <>
-          <Text type="secondary" style={{ fontSize: 12.5, display: 'block', marginBottom: 12, lineHeight: 1.7 }}>
-            写下你的想法，抓今日爆款榜做对标，再让 AI 围绕这段话扩展；满意的方案采纳进<b>素材库</b>。也可以随时切回「百书熔炉工作台」与拆书资产一起熔炼。
-          </Text>
-
           <div>
           <InspirationTab
             project={project}

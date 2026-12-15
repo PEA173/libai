@@ -6,7 +6,7 @@
  * 不需要离开当前项目、也不需要切换标签页。
  */
 import React from 'react';
-import { Drawer, Tag, Typography } from 'antd';
+import { Modal, Tag, Typography } from 'antd';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { panelWidth } from '@/design-system/layout/panelBounds';
@@ -34,11 +34,13 @@ export const InsightReportDrawer: React.FC<InsightReportDrawerProps> = ({
   boards = [],
 }) => {
   return (
-    <Drawer
+    <Modal
       open={open}
-      onClose={onClose}
+      onCancel={onClose}
       destroyOnHidden
-      size={panelWidth(760)}
+      footer={null}
+      centered
+      width={panelWidth(780)}
       title={
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ fontWeight: 600 }}>{title || '多榜 AI 解读报告'}</span>
@@ -47,6 +49,7 @@ export const InsightReportDrawer: React.FC<InsightReportDrawerProps> = ({
         </span>
       }
     >
+      <div style={{ maxHeight: '72vh', overflowY: 'auto' }}>
       {report ? (
         <div className="ds-markdown" style={{ fontSize: 13, lineHeight: 1.85, color: 'var(--ds-text-primary)' }}>
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{report}</ReactMarkdown>
@@ -56,7 +59,8 @@ export const InsightReportDrawer: React.FC<InsightReportDrawerProps> = ({
           这个项目没有保存解读报告正文（可能是早期版本创建的）。
         </Text>
       )}
-    </Drawer>
+      </div>
+    </Modal>
   );
 };
 

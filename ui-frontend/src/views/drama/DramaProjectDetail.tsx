@@ -309,21 +309,17 @@ export default function DramaProjectDetail() {
                   <div style={{ marginTop: 12 }}>
                     <Empty
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description="还没有镜头 —— 分镜与镜头生成属批 3（资产池 + 逐镜生产），尚未上线"
+                      description="暂无镜头记录"
                     />
                   </div>
                 )}
-                <div style={{ marginTop: 12 }}>
-                  {gapUnknown ? (
-                    <Text type="warning">
-                      资产缺口：<Text strong>未知</Text>（drama_asset_refs 表属批 3，尚未建表 —— 这里不拿 0 冒充「没有缺口」）
-                    </Text>
-                  ) : (
+                {!gapUnknown && (
+                  <div style={{ marginTop: 12 }}>
                     <Text type={counts.asset_gap ? 'danger' : 'success'}>
-                      待提供资产引用（PLAN_*）：{counts.asset_gap} 条
+                      待补充素材：{counts.asset_gap} 条
                     </Text>
-                  )}
-                </div>
+                  </div>
+                )}
               </>
             ) : <Text type="secondary">计数未取到</Text>}
           </Card>

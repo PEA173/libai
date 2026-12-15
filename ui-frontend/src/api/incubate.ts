@@ -860,7 +860,7 @@ export async function getPoolSourceProgress(requestId: string): Promise<{ messag
 
 /** pool-source 流式事件 */
 export interface PoolSourceStreamEvent {
-  type: 'delta' | 'side_error' | 'done' | 'error';
+  type: 'delta' | 'partial_cards' | 'side_error' | 'done' | 'error';
   part?: number;
   label?: string;
   kind?: 'reasoning' | 'content';
@@ -868,6 +868,7 @@ export interface PoolSourceStreamEvent {
   detail?: string;
   data?: {
     cards?: PoolSourceCard[];
+    want?: number;
     evidence?: unknown[];
     deduped?: number;
     violations?: string[];
@@ -881,6 +882,7 @@ export interface PoolSourceStreamEvent {
 
 export interface PoolSourceStreamHandlers {
   onDelta?: (part: number, label: string, kind: 'reasoning' | 'content', content: string) => void;
+  onPartialCards?: (cards: PoolSourceCard[], want?: number) => void;
   onSideError?: (part: number, detail: string) => void;
 }
 
@@ -972,6 +974,10 @@ export async function streamPoolSource(
   const handle = (evt: PoolSourceStreamEvent) => {
     if (evt.type === 'delta') {
       handlers.onDelta?.(Number(evt.part) || 0, String(evt.label || ''), (evt.kind === 'reasoning' ? 'reasoning' : 'content'), String(evt.content || ''));
+    } else if (evt.type === 'partial_cards') {
+      if (Array.isArray(evt.data?.cards)) {
+        handlers.onPartialCards?.(evt.data.cards, evt.data.want);
+      }
     } else if (evt.type === 'side_error') {
       sideErrors.push(String(evt.detail || '单路生成失败'));
       handlers.onSideError?.(Number(evt.part) || 0, String(evt.detail || ''));

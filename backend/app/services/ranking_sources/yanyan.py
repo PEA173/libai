@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import html as html_lib
 import logging
 import re
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -190,4 +193,65 @@ def fetch_list(
             "cover_url": str(item.get("tab_artwork") or "").strip(),
             "source": "yanyan_api",
         })
+    _enrich_yanyan_full_leads(books, top_n=10)
     return books
+
+
+_YANYAN_LEAD_CACHE: Dict[str, Tuple[float, str]] = {}
+_YANYAN_LEAD_TTL = 600.0
+
+
+def _strip_lead_html(raw: str) -> str:
+    text = html_lib.unescape(re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", str(raw or "")))
+    text = re.sub(r"(?i)</\s*p\s*>", "\n", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    lines = [re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in text.split("\n")]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def _fetch_single_yanyan_lead(book_id: str) -> str:
+    m = re.match(r"^yanyan_(?:col_)?(\d+)", str(book_id or ""))
+    if not m:
+        return ""
+    col_id = m.group(1)
+    now = time.monotonic()
+    cached = _YANYAN_LEAD_CACHE.get(col_id)
+    if cached and (now - cached[0]) < _YANYAN_LEAD_TTL:
+        return cached[1]
+    url = f"https://api.zhihu.com/pluton/products/{col_id}/paid_column/detail"
+    try:
+        resp = httpx.get(url, headers=_HEADERS, timeout=8.0)
+        if resp.status_code != 200:
+            return ""
+        payload = resp.json()
+        extra = payload.get("extra") if isinstance(payload, dict) else None
+        if not isinstance(extra, dict):
+            return ""
+        raw_lead = str(extra.get("description") or extra.get("synopsis") or "").strip()
+        lead = _strip_lead_html(raw_lead)
+        if lead:
+            _YANYAN_LEAD_CACHE[col_id] = (now, lead)
+        return lead
+    except Exception as exc:
+        logger.debug("[yanyan] 详情导语补全跳过 (%s): %s", book_id, exc)
+        return ""
+
+
+def _enrich_yanyan_full_leads(books: List[Dict[str, Any]], top_n: int = 10) -> None:
+    """并发拉取 Top N 盐言作品的官方详情完整导语，替代榜单 API 截断在 200 字的残缺摘要。"""
+    targets = books[: max(1, top_n)]
+    if not targets:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        future_map = {
+            pool.submit(_fetch_single_yanyan_lead, str(b.get("book_id") or "")): b
+            for b in targets
+        }
+        for fut in concurrent.futures.as_completed(future_map):
+            book = future_map[fut]
+            try:
+                lead = fut.result()
+                if lead and len(lead) >= 20:
+                    book["description"] = lead
+            except Exception:
+                continue

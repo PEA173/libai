@@ -33,26 +33,42 @@ class InformationAsymmetryService:
             if not n_row:
                 raise ValueError(f"作品不存在 (ID: {novel_id})")
 
-            # 2. 查询主要角色
+            # 2. 查询主要角色（动态兼容 characters 表是否含 role / background 列）
+            col_cur = await db.execute("PRAGMA table_info(characters)")
+            char_cols = {r[1] for r in await col_cur.fetchall()}
+            role_expr = "role" if "role" in char_cols else ("background" if "background" in char_cols else "''")
             cur = await db.execute(
-                "SELECT id, name, role FROM characters WHERE novel_id IN (?, ?, ?) ORDER BY id ASC LIMIT 8",
+                f"SELECT id, name, {role_expr} FROM characters WHERE novel_id IN (?, ?, ?) ORDER BY id ASC LIMIT 8",
                 id_candidates,
             )
             char_rows = await cur.fetchall()
 
-            # 3. 查询关键伏笔作为剧情核心秘密/真相
-            cur = await db.execute(
-                "SELECT id, title, content, planted_chapter, resolved_chapter, status FROM foreshadowings WHERE novel_id IN (?, ?, ?) ORDER BY id ASC LIMIT 10",
-                id_candidates,
-            )
-            f_rows = await cur.fetchall()
+            # 3. 查询关键伏笔作为剧情核心秘密/真相（动态兼容 content / description 列）
+            f_col_cur = await db.execute("PRAGMA table_info(foreshadowings)")
+            f_cols = {r[1] for r in await f_col_cur.fetchall()}
+            f_rows = []
+            if f_cols:
+                f_title_col = "title" if "title" in f_cols else ("name" if "name" in f_cols else "''")
+                f_body_col = "content" if "content" in f_cols else ("description" if "description" in f_cols else "''")
+                f_planted = "planted_chapter" if "planted_chapter" in f_cols else "1"
+                f_resolved = "resolved_chapter" if "resolved_chapter" in f_cols else "NULL"
+                f_status = "status" if "status" in f_cols else "'planted'"
+                cur = await db.execute(
+                    f"SELECT id, {f_title_col}, {f_body_col}, {f_planted}, {f_resolved}, {f_status} "
+                    "FROM foreshadowings WHERE novel_id IN (?, ?, ?) ORDER BY id ASC LIMIT 10",
+                    id_candidates,
+                )
+                f_rows = await cur.fetchall()
 
-            # 4. 查询因果链作为驱动事实
-            cur = await db.execute(
-                "SELECT id, cause, effect, trigger_condition, chapter_id FROM causality_chains WHERE novel_id IN (?, ?, ?) ORDER BY id ASC LIMIT 8",
-                id_candidates,
-            )
-            c_rows = await cur.fetchall()
+            # 4. 查询因果链作为驱动事实（表已迁移删除时安全跳过）
+            c_rows = []
+            c_tbl = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='causality_chains'")
+            if await c_tbl.fetchone():
+                cur = await db.execute(
+                    "SELECT id, cause, effect, trigger_condition, chapter_id FROM causality_chains WHERE novel_id IN (?, ?, ?) ORDER BY id ASC LIMIT 8",
+                    id_candidates,
+                )
+                c_rows = await cur.fetchall()
         finally:
             await db.close()
 

@@ -580,49 +580,38 @@ def _merge_skill_rows(rows: list) -> list:
     return [merged[sid] for sid in order]
 
 
-# P0-1：面向作者的创作技能白名单（与 Muse 全量 154 技能审查一致；其余内置项一律归为 system 底层规则）
-_PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
-    "adapt",
-    "ai_audit_reviewer",
-    "ai_polish_editor",
-    "benchmark_analysis",
-    "card_instructions",
-    "chapter_summary_editor",
-    "character_advisor",
-    "cognition_instructions",
+# 方案 A：全仓实查 0 代码引用的闲置内置技能（从列表隐藏，避免作者改了却永不触发）
+_HIDDEN_UNUSED_BUILTIN_IDS: frozenset[str] = frozenset({
     "continuation_master",
-    "contract",
-    "contradiction_instructions",
-    "cover_concept_art_director",
-    "cover_prompt_designer",
-    "cover_prompt_json",
-    "cover_style_analyst",
-    "decon_outline_borrow",
-    "deconstruct",
-    "default_market_analysis",
-    "default_ranking_analysis",
     "dialogue_generator",
-    "douyin-open-cli",
-    "humanizer_de_ai_audit",
-    "incubate_stage_intro",
-    "incubate_stage_title",
-    "market_analysis_prompt",
-    "melt_fuse_cards",
-    "melt_split_book",
+    "rhythm_pacing",
     "method_card_1",
-    "method_cognition_cycle",
-    "method_contradiction_mapping",
     "method_social_stratigraphy",
     "method_stakeholder_profiling",
-    "originality_check",
-    "plot_analyst",
-    "plot_detail_planner",
-    "polishing_expert",
-    "ranking_analysis_prompt",
+})
+
+# P0-1 + 方案 A 精简版：只把作者真正会关心和调口味的核心创作技能展示在主列表（14 条）；
+# 后台 JSON 管道提示词、无关外挂（douyin-open-cli）与已合并的 6 个细分审稿全部归入内部/别名，不打扰作者。
+_PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
+    # 扫榜与选题（1）
     "ranking_scan_prompt",
-    "rhythm_pacing",
-    "trend_wind_vane",
-    "world_architect",
+    # 拆书与熔书（3）
+    "deconstruct",
+    "melt_split_book",
+    "melt_fuse_cards",
+    # 开书孵化核心（5）
+    "incubate_stage_title",
+    "incubate_stage_intro",
+    "incubate_stage_outline",
+    "incubate_stage_characters",
+    "incubate_stage_gold_finger",
+    # 审稿与润色（3：全方位审稿 + 去AI味 + 正文润色）
+    "review_chief_editor",
+    "humanizer_de_ai_audit",
+    "ai_polish_editor",
+    # 封面与漫剧（2）
+    "cover_prompt_designer",
+    "adapt",
 })
 
 _CONTRACT_DOT_FIELD_RE = re.compile(r"^\s*[-*]\s*([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*[:：]", re.MULTILINE)
@@ -655,7 +644,7 @@ def _classify_skill_category(skill_id: str, tier: str) -> str:
         return "角色与方法论"
     if s.startswith(("plot", "continuation", "chapter_summary", "adapt")):
         return "剧情与改编"
-    if s.startswith(("ai_polish", "polishing", "dialogue", "humanizer", "ai_audit")):
+    if s.startswith(("ai_polish", "polishing", "dialogue", "humanizer", "ai_audit", "review_")):
         return "润色与审校"
     return "扩展与自定义"
 
@@ -821,6 +810,16 @@ async def list_all_skills():
 
     # T-335：三个数据源看的是同一批文件，同一 id 只留一行（此前每技能被追加两次）
     skills = _merge_skill_rows(skills)
+
+    # 方案 A：隐藏已被合并到主技能的旧别名以及全仓 0 引用的闲置内置技能（旧调用仍由 SKILL_ALIASES 兜底）
+    from app.core.prompt_registry import SKILL_ALIASES
+    skills = [
+        s for s in skills
+        if str(s.get("id") or "") not in SKILL_ALIASES
+        and str(s.get("slug") or "") not in SKILL_ALIASES
+        and str(s.get("id") or "") not in _HIDDEN_UNUSED_BUILTIN_IDS
+        and str(s.get("slug") or "") not in _HIDDEN_UNUSED_BUILTIN_IDS
+    ]
 
     # T-337：来源/类型一律按「产品清单 + 磁盘」归一，不让数据源合并顺序决定标签。
     # 标签错了用户就会以为内置技能能删（实际上后端会拒绝），所以这里必须确定。
@@ -2021,22 +2020,19 @@ async def list_skill_version_audit(skill_id: str, limit: int = 50):
 SKILL_USAGE_MAP = [
     {
         "key": "ranking",
-        "page": "AI 排行榜（扫榜 · 趋势 · 分析 · 灵感包）",
+        "page": "AI 排行榜（扫榜 · 趋势）",
         "path": "/ranking",
-        "skills": ["ranking_scan_prompt", "trend_analysis", "ranking_analysis_prompt",
-                    "default_ranking_analysis", "default_market_analysis"],
+        "skills": ["ranking_scan_prompt"],
     },
     {
         "key": "market",
-        "page": "市场雷达（扫榜风向标 · 拆书解构 · AI 封面词）",
+        "page": "市场雷达（扫榜风向标 · 拆书解构 · 封面生图）",
         "path": "/market",
-        "skills": ["trend_wind_vane", "ranking_scan_prompt", "trend_analysis",
-                    "ranking_analysis_prompt", "default_market_analysis",
-                    "cover_prompt_json", "cover_prompt_designer", "cover_concept_art_director",
-                    # T-227：拆书三份并列配置（deconstruct_prompt/l1_system/l2_system）
-                    # 收敛为一个 deconstruct 技能，两个阶段见下方 skill_stages。
-                    "deconstruct",
-                    "outline_system", "opening_system", "merge_report_system"],
+        "skills": [
+            "ranking_scan_prompt",
+            "deconstruct",
+            "cover_prompt_designer",
+        ],
         "skill_stages": {
             "deconstruct": [
                 {"id": "stage1", "file": "stage1.md", "name": "判断商业结构",
@@ -2050,71 +2046,43 @@ SKILL_USAGE_MAP = [
         "key": "melt",
         "page": "熔书库（拆书熔卡 · 熔合）",
         "path": "/melt",
-        "skills": ["melt_split_book", "melt_fuse_cards", "melt_split_fallback", "melt_fuse_fallback"],
+        "skills": ["melt_split_book", "melt_fuse_cards"],
     },
     {
         "key": "incubate",
-        "page": "孵化工作台（对话 · 抽卡 · 各阶段）",
+        "page": "孵化工作台（书名 · 简介 · 大纲 · 人物 · 金手指）",
         "path": "/incubate",
-        "skills": ["incubate_assistant_chat", "incubate_assistant_draft", "incubate_ranking_scan",
-                    "incubate_stage_title", "incubate_stage_intro", "incubate_stage_world",
-                    "incubate_stage_characters", "incubate_stage_gold_finger",
-                    "incubate_stage_outline", "incubate_stage_category",
-                    "incubate_system", "incubate_system_2", "incubate_system_3"],
-    },
-    {
-        "key": "inspirations",
-        "page": "灵感暂存箱（召回 · 转译 · 分叉 · 压测）",
-        "path": "/inspirations",
-        "skills": ["inspiration_recall_ranker", "inspiration_translator", "inspiration_understanding",
-                    "fork_system", "stress_test_system", "originality_check", "fusion_blueprint"],
-    },
-    {
-        "key": "meme3",
-        "page": "梗库（热梗筛选 · 融入正文）",
-        "path": "/meme3",
-        "skills": ["meme_filter_system", "meme_adapter_system"],
-    },
-    {
-        "key": "agent",
-        "page": "全局 AI 助手（Aris · 工具规划）",
-        "path": "/agent",
-        "skills": ["aris_identity", "agent_grounding_hard_constraint",
-                    "assistant_tool_planner", "layer1_output_format"],
+        "skills": [
+            "incubate_stage_title",
+            "incubate_stage_intro",
+            "incubate_stage_outline",
+            "incubate_stage_characters",
+            "incubate_stage_gold_finger",
+        ],
     },
     {
         "key": "review",
-        "page": "章节审读（七件套）",
+        "page": "章节全方位审稿",
         "path": "/chapters",
-        "skills": ["review_character", "review_chief_editor", "review_continuity",
-                    "review_detail", "review_plot", "review_prose", "review_reader"],
-    },
-    {
-        "key": "cover",
-        "page": "封面工作室（概念 · 风格 · 生图）",
-        "path": "/cover",
-        "skills": ["cover_concept_art_director", "cover_style_analyst",
-                    "cover_prompt_json", "cover_prompt_designer", "cover_v2_prompt", "default_negative"],
-    },
-    {
-        "key": "swarm",
-        "page": "圆桌与军团（多 Agent 讨论 · 军团写作）",
-        "path": "/agent",
-        "skills": ["swarm_roundtable_characteragent", "swarm_roundtable_chiefeditor",
-                    "swarm_roundtable_plotagent", "swarm_roundtable_proseagent",
-                    "writing_swarm_researcher", "writing_swarm_polisher", "writing_swarm_reviewer"],
+        "skills": ["review_chief_editor"],
     },
     {
         "key": "prose_polish",
         "page": "正文润色与去 AI 味",
         "path": "/chapters",
-        "skills": ["humanizer_system", "humanizer_de_ai_audit", "ai_polish_editor", "ai_optimize_editor"],
+        "skills": ["humanizer_de_ai_audit", "ai_polish_editor"],
     },
     {
-        "key": "summary",
-        "page": "章节摘要与拆书灵感",
-        "path": "/inspirations",
-        "skills": ["chapter_summary_editor", "summary_system", "decon_outline_borrow"],
+        "key": "cover",
+        "page": "封面工作室（封面生图提示词）",
+        "path": "/cover",
+        "skills": ["cover_prompt_designer"],
+    },
+    {
+        "key": "drama",
+        "page": "漫剧工坊（竖屏漫剧改编）",
+        "path": "/creative/drama",
+        "skills": ["adapt"],
     },
 ]
 

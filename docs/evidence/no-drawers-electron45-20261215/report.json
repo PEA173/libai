@@ -1,0 +1,48 @@
+{
+  "timestamp": "2026-12-14T20:46:50.870Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "checks": {
+    "editorBottomDock": {
+      "policyBtnVisible": true,
+      "dockBox": {
+        "x": 264,
+        "y": 512,
+        "width": 1165.5999755859375,
+        "height": 360
+      },
+      "antDrawerCount": 0,
+      "closedOnEsc": true,
+      "pass": true
+    },
+    "skillSplitPane": {
+      "eyeVisible": true,
+      "splitBox": {
+        "x": 286,
+        "y": 332.20001220703125,
+        "width": 1121.5999755859375,
+        "height": 1006.3999633789062
+      },
+      "detailBox": {
+        "x": 869.2374877929688,
+        "y": 332.20001220703125,
+        "width": 538.3624877929688,
+        "height": 785.2000122070312
+      },
+      "antDrawerCount": 0,
+      "closedOnEsc": true,
+      "pass": true
+    },
+    "bookshelfTrashModal": {
+      "trashVisible": true,
+      "modalBox": {
+        "x": 460,
+        "y": 350.3000183105469,
+        "width": 520,
+        "height": 199.39999389648438
+      },
+      "antDrawerCount": 0,
+      "pass": true
+    }
+  }
+}

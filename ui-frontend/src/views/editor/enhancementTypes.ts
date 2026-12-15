@@ -161,6 +161,8 @@ export interface DiffResult {
 export const POLICY_STORAGE_KEY_PREFIX = 'enhancement_policy_v2_';
 export const LOCKED_SPANS_UPDATED_EVENT = 'enhancement:locked-spans-updated';
 
+export type GoldfingerSecrecyLevel = '' | 'strict' | 'confidant' | 'gradual';
+
 /** 生成链路（直写/抽卡）可用的策略子集：localStorage 原文 → 后端 strategy 字段。 */
 export interface StoredGenerationStrategy {
   goals: string[];
@@ -171,6 +173,8 @@ export interface StoredGenerationStrategy {
   intensity?: string;
   context_sources?: string[];
   paragraph_policy?: string;
+  goldfinger_secrecy?: GoldfingerSecrecyLevel;
+  only_scene_characters?: boolean;
 }
 
 /**
@@ -196,7 +200,11 @@ export function readStoredGenerationStrategy(novelId: string): StoredGenerationS
       ? p.boundaries.filter((b: any) => typeof b === 'string')
       : [];
     const custom = String(p.customPrompt || p.custom_prompt || '').trim();
-    if (!locked.length && !boundaries.length && !goals.length && !custom) {
+    const rawGf = String(p.goldfingerSecrecy || p.goldfinger_secrecy || '').trim();
+    const goldfingerSecrecy: GoldfingerSecrecyLevel =
+      rawGf === 'strict' || rawGf === 'confidant' || rawGf === 'gradual' ? rawGf : '';
+    const onlySceneCharacters = Boolean(p.onlySceneCharacters ?? p.only_scene_characters);
+    if (!locked.length && !boundaries.length && !goals.length && !custom && !goldfingerSecrecy && !onlySceneCharacters) {
       return undefined;
     }
     return {
@@ -208,6 +216,8 @@ export function readStoredGenerationStrategy(novelId: string): StoredGenerationS
       intensity: typeof p.intensity === 'string' ? p.intensity : undefined,
       context_sources: Array.isArray(p.contextSources) ? p.contextSources : p.context_sources,
       paragraph_policy: p.paragraphPolicy || p.paragraph_policy,
+      goldfinger_secrecy: goldfingerSecrecy || undefined,
+      only_scene_characters: onlySceneCharacters || undefined,
     };
   } catch {
     return undefined;

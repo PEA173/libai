@@ -123,6 +123,17 @@ class UnifiedReviewService:
         }
 
     @staticmethod
+    def compute_editorial_grade(score: float) -> str:
+        """责编过签 S/A/B/C 分级：S(>=88 强推过签) / A(>=78 稳健过签) / B(>=65 需修再投) / C(<65 建议重写)"""
+        if score >= 88:
+            return "S"
+        if score >= 78:
+            return "A"
+        if score >= 65:
+            return "B"
+        return "C"
+
+    @staticmethod
     def build_structured_report(
         audit_data: Dict[str, Any],
         persona: str,
@@ -132,10 +143,17 @@ class UnifiedReviewService:
         label = PERSONA_LABELS.get(persona, persona)
         dims = audit_data.get("dimensions", {})
         score = audit_data.get("overall_score", 85.0)
+        grade = UnifiedReviewService.compute_editorial_grade(score)
+        grade_hint = {
+            "S": "强推过签级",
+            "A": "稳健过签级",
+            "B": "局部需修再投",
+            "C": "硬伤偏多建议精修",
+        }[grade]
 
         lines = [
             f"# 【{label} · 结构化诊断报告】",
-            f"**章节序号**：第 {chapter_no} 章  |  **综合健康度**：{score} / 100",
+            f"**过签评级**：{grade} 级（{grade_hint}）  |  **章节序号**：第 {chapter_no} 章  |  **综合健康度**：{score} / 100",
             "",
             "---",
             "### 一、因果与逻辑连续性（设定与时序）",
@@ -207,11 +225,13 @@ class UnifiedReviewService:
 
         if not use_ai:
             report = cls.build_structured_report(audit_data, persona, chapter_no)
+            overall = audit_data.get("overall_score", 100.0)
             return {
                 "persona": persona,
                 "report": report,
                 "fallback": False,
-                "overall_score": audit_data.get("overall_score", 100.0),
+                "overall_score": overall,
+                "editorial_grade": cls.compute_editorial_grade(overall),
                 "dimensions": audit_data.get("dimensions", {}),
                 "findings": audit_data.get("findings", []),
             }
@@ -235,8 +255,10 @@ class UnifiedReviewService:
             f"{prompt.strip()}\n\n"
             f"【客观质检矩阵探测到的可疑切片（供你研判参考）】：\n{clues_text}\n\n"
             "【输出指令】：\n"
-            "请围绕「因果连续性」「人物对白质感」「行文节奏美学」三大维度输出审稿报告。\n"
-            "务必引用原文短句作为证据，给出具体的改写建议，言辞专业、客观、直击痛点。不要改写整章，不要输出闲聊。\n"
+            "第一行必须给出责编过签评级：`【过签评级：S / A / B / C】`（四选一，附一句总评）。\n"
+            "随后围绕「因果连续性」「人物对白质感」「行文节奏美学」三大维度输出审稿报告，\n"
+            "并在文末给出「3 条最直接可执行的改法」。\n"
+            "务必引用原文短句作为证据，言辞专业、客观、直击痛点。不要改写整章，不要输出闲聊。\n"
             "审读判据：区分事实性问题与读感问题；猜测不冒充事实；原文证据不足时不编造解释；"
             "没有具体依据不凑问题；检查项只作提醒，不按项数凑缺陷。"
         )

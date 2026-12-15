@@ -10,9 +10,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Alert, App, Button, Card, Drawer, Empty, Form, Input, List, Modal, Segmented,
+  Alert, App, Button, Card, Empty, Form, Input, List, Modal, Segmented,
   Select, Space, Spin, Switch, Tag, Tooltip, Typography,
 } from 'antd';
+import { InlineSplitPanel } from '@/components/layout/InlineSplitPanel';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   DeleteOutlined, EditOutlined, ExportOutlined, EyeOutlined,
   FolderOpenOutlined, HistoryOutlined, ImportOutlined, PlusOutlined, ReloadOutlined,
@@ -631,6 +633,165 @@ export default function SkillManagerPro() {
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建技能</Button>
       </div>
 
+      <InlineSplitPanel
+        testId="skill-manager-split"
+        detailOpen={Boolean(detail)}
+        detailTitle={detail ? `${detail.name}${isBuiltinSkill(detail) ? '（内置）' : ''}` : ''}
+        onCloseDetail={() => setDetail(null)}
+        detailWidth="min(600px, 48%)"
+        detailContent={
+          detail ? (
+            <div data-skill-drawer={detail.id}>
+              <Spin spinning={detailLoading}>
+                <Space size={6} wrap style={{ marginBottom: 10 }}>
+                  <Tag color={sourceMeta(detail.type).color}>{sourceMeta(detail.type).label}</Tag>
+                  {detailModified && <Tag color="gold">{SKILL_MODIFIED_TAG}</Tag>}
+                  <Text type="secondary" style={{ fontSize: 12 }}>{detail.slug || detail.id}</Text>
+                  {detailKind !== 'learned' && <Tag color="green">{SKILL_ACTION_EDIT_BODY}</Tag>}
+                </Space>
+                <Paragraph style={{ fontSize: 12, marginBottom: 4 }}>{detail.description}</Paragraph>
+                {detail.when_to_use && <div style={{ fontSize: 12, marginBottom: 8 }}>触发时机：{detail.when_to_use}</div>}
+                <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 8 }}>{detail.path}</div>
+                {usedBy.length > 0 && (
+                  <div style={{ fontSize: 12, marginBottom: 8 }}>
+                    <span style={{ color: 'var(--ds-text-tertiary)', marginRight: 6 }}>被使用于：</span>
+                    {usedBy.map((e) => (
+                      <Tag
+                        key={e.key}
+                        color="geekblue"
+                        style={{ cursor: 'pointer', marginInlineEnd: 6, marginBottom: 4 }}
+                        onClick={() => { setDetail(null); navigate(e.path); }}
+                        title={`前往 ${e.page}`}
+                      >
+                        {e.page}
+                      </Tag>
+                    ))}
+                  </div>
+                )}
+
+                {detailKind === 'learned' ? (
+                  <Alert type="info" showIcon description="自动学习到的技能为只读记录，不支持手动编辑。" />
+                ) : !detailEditable ? (
+                  <>
+                    <Alert
+                      type="info"
+                      showIcon
+                      description="该项属于系统底层规则，为保障软件稳定运行已设为只读保护。"
+                      style={{ marginBottom: 8 }}
+                    />
+                    <TextArea
+                      value={detailContent}
+                      readOnly
+                      rows={16}
+                      style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    {detailContractFields.length > 0 && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        description={`本技能包含结构化输出字段（${detailContractFields.slice(0, 5).join('、')}${detailContractFields.length > 5 ? ' 等' : ''}），请保留字段名不变，仅调整风格与写作要求。`}
+                        style={{ marginBottom: 8 }}
+                      />
+                    )}
+                    {detailKind === 'builtin' && (
+                      <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 6 }}>
+                        {detailModified ? SKILL_MODIFIED_HINT : SKILL_ORIGINAL_KEPT_HINT}
+                      </Text>
+                    )}
+                    <TextArea
+                      value={detailContent}
+                      onChange={(e) => { setDetailContent(e.target.value); setDirty(true); }}
+                      rows={16}
+                      style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+                    />
+                    <Space style={{ marginTop: 10 }} wrap>
+                      <Button type="primary" icon={<EditOutlined />} loading={saving} onClick={() => void saveBuiltin()}>
+                        {SKILL_ACTION_SAVE_BODY}
+                      </Button>
+                      <Button icon={<CheckOutlined />} disabled={!dirty} onClick={() => void discardDraft()}>
+                        {SKILL_ACTION_DISCARD}
+                      </Button>
+                      {detailKind === 'builtin' ? (
+                        <>
+                          <Button icon={<RollbackOutlined />} disabled={!detailModified} onClick={restoreBuiltin}>
+                            {SKILL_ACTION_RESTORE_DEFAULT}
+                          </Button>
+                          <Button icon={<StopOutlined />} danger onClick={() => disableSkill(detail)}>
+                            {SKILL_ACTION_DISABLE}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button icon={<DeleteOutlined />} danger onClick={() => removeSkill(detail)}>
+                          {SKILL_ACTION_DELETE}
+                        </Button>
+                      )}
+                      <Text type="secondary" style={{ fontSize: 11 }}>修改记录 {detailEdits.length} 条</Text>
+                    </Space>
+
+                    <div style={{ marginTop: 16 }}>
+                      <Space size={6}><HistoryOutlined /><Text strong style={{ fontSize: 13 }}>修改记录</Text></Space>
+                      {detailEdits.length === 0 ? (
+                        <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ds-text-tertiary)' }}>暂无修改记录</div>
+                      ) : (
+                        <List
+                          size="small"
+                          dataSource={detailEdits}
+                          style={{ marginTop: 6 }}
+                          renderItem={(it) => (
+                            <List.Item
+                              actions={[
+                                <Button
+                                  key="setdef" size="small" icon={<CheckOutlined />}
+                                  onClick={() => void applyHistoryVersion(it)}
+                                >
+                                  设为默认
+                                </Button>,
+                              ]}
+                            >
+                              <div style={{ width: '100%' }}>
+                                <Space size={6} wrap>
+                                  <Tag color={it.action === 'restore' ? 'orange' : (it.action === 'set_default' ? 'green' : 'blue')} style={{ margin: 0 }}>
+                                    {it.action === 'restore'
+                                      ? '恢复默认'
+                                      : it.action === 'set_default'
+                                        ? '设为默认'
+                                        : it.action === 'override_edit'
+                                          ? '改正文（覆盖版）'
+                                          : it.action === 'disable'
+                                            ? '停用'
+                                            : it.action === 'enable'
+                                              ? '恢复启用'
+                                              : '编辑'}
+                                  </Tag>
+                                  <Text type="secondary" style={{ fontSize: 11 }}>{it.created_at} · {it.actor} · {it.before_len}→{it.after_len} 字</Text>
+                                </Space>
+                                {it.diff && (
+                                  <pre style={{
+                                    marginTop: 6, maxHeight: 120, overflow: 'auto', fontSize: 11,
+                                    background: 'var(--ds-bg-subtle)', padding: 8, borderRadius: 6,
+                                  }}>{it.diff}</pre>
+                                )}
+                              </div>
+                            </List.Item>
+                          )}
+                        />
+                      )}
+                    </div>
+
+                    <SkillVersionHistoryPanel
+                      skillId={detail.id}
+                      onRolledBack={() => void openDetail(detail)}
+                    />
+                  </>
+                )}
+              </Spin>
+            </div>
+          ) : null
+        }
+      >
       <Spin spinning={loading}>
         {productFiltered.length === 0 ? (
           <Empty description="没有匹配的创作技能" />
@@ -682,48 +843,50 @@ export default function SkillManagerPro() {
           </div>
         )}
       </Spin>
+      </InlineSplitPanel>
 
       {/* 系统提示词按需打开；默认视图只呈现作者能改能关的技能 */}
-      {systemDrawerOpen && (
-        <Drawer
-          title={`系统提示词（${systemFiltered.length}）`}
-          open
-          size="large"
-          onClose={() => setSystemDrawerOpen(false)}
-        >
-          <List
-            size="small"
-            dataSource={systemFiltered}
-            locale={{ emptyText: '没有匹配的提示词' }}
-            renderItem={(s) => {
-              const usage = SYSTEM_SKILL_USAGE[s.id];
-              return (
-                <List.Item
-                  key={`${s.type}:${s.id}`}
-                  actions={[<Switch key="switch" size="small" checked disabled aria-label={`${s.name}开关`} />]}
-                >
-                  <List.Item.Meta
-                    title={<span style={{ fontSize: 13 }}>{s.name}</span>}
-                    description={
-                      <div style={{ fontSize: 11 }}>
-                        <div>{s.description}</div>
-                        {usage ? (
-                          <>
-                            <div>何时用：{usage.when}</div>
-                            <div>开始前读：{usage.reads}</div>
-                            <div>完成后记：{usage.writes}</div>
-                            <div>不可改：{usage.fixed}</div>
-                          </>
-                        ) : null}
-                      </div>
-                    }
-                  />
-                </List.Item>
-              );
-            }}
-          />
-        </Drawer>
-      )}
+      <Modal
+        title={`系统提示词（${systemFiltered.length}）`}
+        open={systemDrawerOpen}
+        width={panelWidth(720)}
+        footer={null}
+        centered
+        onCancel={() => setSystemDrawerOpen(false)}
+      >
+        <List
+          size="small"
+          dataSource={systemFiltered}
+          locale={{ emptyText: '没有匹配的提示词' }}
+          style={{ maxHeight: '65vh', overflowY: 'auto' }}
+          renderItem={(s) => {
+            const usage = SYSTEM_SKILL_USAGE[s.id];
+            return (
+              <List.Item
+                key={`${s.type}:${s.id}`}
+                actions={[<Switch key="switch" size="small" checked disabled aria-label={`${s.name}开关`} />]}
+              >
+                <List.Item.Meta
+                  title={<span style={{ fontSize: 13 }}>{s.name}</span>}
+                  description={
+                    <div style={{ fontSize: 11 }}>
+                      <div>{s.description}</div>
+                      {usage ? (
+                        <>
+                          <div>何时用：{usage.when}</div>
+                          <div>开始前读：{usage.reads}</div>
+                          <div>完成后记：{usage.writes}</div>
+                          <div>不可改：{usage.fixed}</div>
+                        </>
+                      ) : null}
+                    </div>
+                  }
+                />
+              </List.Item>
+            );
+          }}
+        />
+      </Modal>
 
       {/* 已停用：内置技能收起来的地方（随时能恢复，原文件不丢） */}
       {archived.length > 0 && (
@@ -763,165 +926,6 @@ export default function SkillManagerPro() {
           )}
         </Card>
       )}
-
-      {/* 详情 / 编辑抽屉 */}
-      <Drawer
-        open={Boolean(detail)}
-        onClose={() => setDetail(null)}
-        size={620}
-        title={detail ? `${detail.name}${isBuiltinSkill(detail) ? '（内置）' : ''}` : ''}
-      >
-        {detail && (
-          <div data-skill-drawer={detail.id}>
-          <Spin spinning={detailLoading}>
-            <Space size={6} wrap style={{ marginBottom: 10 }}>
-              <Tag color={sourceMeta(detail.type).color}>{sourceMeta(detail.type).label}</Tag>
-              {detailModified && <Tag color="gold">{SKILL_MODIFIED_TAG}</Tag>}
-              <Text type="secondary" style={{ fontSize: 12 }}>{detail.slug || detail.id}</Text>
-              {detailKind !== 'learned' && <Tag color="green">{SKILL_ACTION_EDIT_BODY}</Tag>}
-            </Space>
-            <Paragraph style={{ fontSize: 12, marginBottom: 4 }}>{detail.description}</Paragraph>
-            {detail.when_to_use && <div style={{ fontSize: 12, marginBottom: 8 }}>触发时机：{detail.when_to_use}</div>}
-            <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 8 }}>{detail.path}</div>
-            {usedBy.length > 0 && (
-              <div style={{ fontSize: 12, marginBottom: 8 }}>
-                <span style={{ color: 'var(--ds-text-tertiary)', marginRight: 6 }}>被使用于：</span>
-                {usedBy.map((e) => (
-                  <Tag
-                    key={e.key}
-                    color="geekblue"
-                    style={{ cursor: 'pointer', marginInlineEnd: 6, marginBottom: 4 }}
-                    onClick={() => { setDetail(null); navigate(e.path); }}
-                    title={`前往 ${e.page}`}
-                  >
-                    {e.page}
-                  </Tag>
-                ))}
-              </div>
-            )}
-
-            {detailKind === 'learned' ? (
-              <Alert type="info" showIcon description="自动学习到的技能为只读记录，不支持手动编辑。" />
-            ) : !detailEditable ? (
-              <>
-                <Alert
-                  type="info"
-                  showIcon
-                  description="该项属于系统底层规则，为保障软件稳定运行已设为只读保护。"
-                  style={{ marginBottom: 8 }}
-                />
-                <TextArea
-                  value={detailContent}
-                  readOnly
-                  rows={16}
-                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
-                />
-              </>
-            ) : (
-              <>
-                {detailContractFields.length > 0 && (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    description={`本技能包含结构化输出字段（${detailContractFields.slice(0, 5).join('、')}${detailContractFields.length > 5 ? ' 等' : ''}），请保留字段名不变，仅调整风格与写作要求。`}
-                    style={{ marginBottom: 8 }}
-                  />
-                )}
-                {detailKind === 'builtin' && (
-                  <Text type="secondary" style={{ display: 'block', fontSize: 11, marginBottom: 6 }}>
-                    {detailModified ? SKILL_MODIFIED_HINT : SKILL_ORIGINAL_KEPT_HINT}
-                  </Text>
-                )}
-                <TextArea
-                  value={detailContent}
-                  onChange={(e) => { setDetailContent(e.target.value); setDirty(true); }}
-                  rows={16}
-                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
-                />
-                <Space style={{ marginTop: 10 }} wrap>
-                  <Button type="primary" icon={<EditOutlined />} loading={saving} onClick={() => void saveBuiltin()}>
-                    {SKILL_ACTION_SAVE_BODY}
-                  </Button>
-                  <Button icon={<CheckOutlined />} disabled={!dirty} onClick={() => void discardDraft()}>
-                    {SKILL_ACTION_DISCARD}
-                  </Button>
-                  {detailKind === 'builtin' ? (
-                    <>
-                      <Button icon={<RollbackOutlined />} disabled={!detailModified} onClick={restoreBuiltin}>
-                        {SKILL_ACTION_RESTORE_DEFAULT}
-                      </Button>
-                      <Button icon={<StopOutlined />} danger onClick={() => disableSkill(detail)}>
-                        {SKILL_ACTION_DISABLE}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button icon={<DeleteOutlined />} danger onClick={() => removeSkill(detail)}>
-                      {SKILL_ACTION_DELETE}
-                    </Button>
-                  )}
-                  <Text type="secondary" style={{ fontSize: 11 }}>修改记录 {detailEdits.length} 条</Text>
-                </Space>
-
-                <div style={{ marginTop: 16 }}>
-                  <Space size={6}><HistoryOutlined /><Text strong style={{ fontSize: 13 }}>修改记录</Text></Space>
-                  {detailEdits.length === 0 ? (
-                    <div style={{ marginTop: 8, fontSize: 12, color: 'var(--ds-text-tertiary)' }}>暂无修改记录</div>
-                  ) : (
-                    <List
-                      size="small"
-                      dataSource={detailEdits}
-                      style={{ marginTop: 6 }}
-                      renderItem={(it) => (
-                        <List.Item
-                          actions={[
-                            <Button
-                              key="setdef" size="small" icon={<CheckOutlined />}
-                              onClick={() => void applyHistoryVersion(it)}
-                            >
-                              设为默认
-                            </Button>,
-                          ]}
-                        >
-                          <div style={{ width: '100%' }}>
-                            <Space size={6} wrap>
-                              <Tag color={it.action === 'restore' ? 'orange' : (it.action === 'set_default' ? 'green' : 'blue')} style={{ margin: 0 }}>
-                                {it.action === 'restore'
-                                  ? '恢复默认'
-                                  : it.action === 'set_default'
-                                    ? '设为默认'
-                                    : it.action === 'override_edit'
-                                      ? '改正文（覆盖版）'
-                                      : it.action === 'disable'
-                                        ? '停用'
-                                        : it.action === 'enable'
-                                          ? '恢复启用'
-                                          : '编辑'}
-                              </Tag>
-                              <Text type="secondary" style={{ fontSize: 11 }}>{it.created_at} · {it.actor} · {it.before_len}→{it.after_len} 字</Text>
-                            </Space>
-                            {it.diff && (
-                              <pre style={{
-                                marginTop: 6, maxHeight: 120, overflow: 'auto', fontSize: 11,
-                                background: 'var(--ds-bg-subtle)', padding: 8, borderRadius: 6,
-                              }}>{it.diff}</pre>
-                            )}
-                          </div>
-                        </List.Item>
-                      )}
-                    />
-                  )}
-                </div>
-
-                <SkillVersionHistoryPanel
-                  skillId={detail.id}
-                  onRolledBack={() => void openDetail(detail)}
-                />
-              </>
-            )}
-          </Spin>
-          </div>
-        )}
-      </Drawer>
 
       {/* 创建技能 */}
       <Modal

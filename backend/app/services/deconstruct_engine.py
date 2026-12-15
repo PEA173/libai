@@ -923,7 +923,7 @@ class DeconstructEngine:
             etype = evt.get("type")
             if etype == "error":
                 raise RuntimeError(str(evt.get("content", "流式调用失败")))
-            if etype == "reasoning":
+            if etype in ("reasoning", "thinking"):
                 think_buf.append(evt.get("content", ""))
                 now = time.monotonic()
                 if on_thinking and now - last_report >= 2.0:

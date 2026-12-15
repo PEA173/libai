@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, Button, DatePicker, Drawer, Divider, Empty, Segmented, Select, Space, Spin, Tag, Typography, message,
+  Alert, Button, DatePicker, Divider, Empty, Modal, Segmented, Select, Space, Spin, Tag, Typography, message,
 } from 'antd';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import { CopyOutlined, RobotOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -451,8 +452,10 @@ export default function RankingInsightDrawer({
   );
 
   return (
-    <Drawer
-        destroyOnClose={true}
+    <Modal
+      destroyOnClose={true}
+      centered
+      width={panelWidth(820)}
       title={
         <Space>
           <RobotOutlined style={{ color: 'var(--ds-success)' }} />
@@ -460,8 +463,7 @@ export default function RankingInsightDrawer({
         </Space>
       }
       open={open}
-      onClose={onClose}
-      size="large"
+      onCancel={onClose}
       footer={
         <Space style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <Button
@@ -517,6 +519,6 @@ export default function RankingInsightDrawer({
       {tab === 'facts' && renderFacts()}
       {tab === 'insight' && renderInsight()}
       {tab === 'history' && renderHistory()}
-    </Drawer>
+    </Modal>
   );
 }

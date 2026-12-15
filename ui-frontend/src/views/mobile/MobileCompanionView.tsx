@@ -12,7 +12,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Drawer,
+  Modal,
   Button,
   Input,
   Space,
@@ -1009,14 +1009,15 @@ export default function MobileCompanionView() {
         </footer>
       )}
 
-      {/* ==================== 侧滑目录与会话抽屉 ==================== */}
-      <Drawer
+      {/* ==================== 目录与会话弹窗 ==================== */}
+      <Modal
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        placement="left"
-        size="default"
+        onCancel={() => setDrawerOpen(false)}
+        footer={null}
+        centered
+        width={480}
         title="章节目录与协作设备"
-        zIndex={DS_Z.drawer}
+        zIndex={DS_Z.modal}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           {/* 当前作品与随动路径 */}
@@ -1086,7 +1087,7 @@ export default function MobileCompanionView() {
             </Space>
           </div>
         </div>
-      </Drawer>
+      </Modal>
     </div>
   );
 }

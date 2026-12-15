@@ -110,8 +110,7 @@ export default function DramaWorkshop() {
     <div style={{ padding: 16, maxWidth: 1180 }}>
       <Title level={4} style={{ marginBottom: 4 }}>漫剧工坊</Title>
       <Text type="secondary">
-        一本小说 → 分集改编 → 剧本 → 分镜 → 资产 → 逐镜头生成 → 自动渲染 MP4。
-        当前已上线：三源立项、项目台账与内容自动化四步（批 1~2）；分镜之后（批 3~5）未落地。
+        支持站内作品、AI 扫榜作品与本地小说文本三源立项，自动生成分集改编与单集剧本。
       </Text>
 
       {error && (

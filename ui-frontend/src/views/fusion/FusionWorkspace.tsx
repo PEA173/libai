@@ -26,7 +26,6 @@ import {
   Tag,
   Tooltip,
   Popconfirm,
-  Drawer,
   List,
   Select,
   message,
@@ -643,14 +642,13 @@ export default function FusionWorkspace({
         </>
       )}
 
-      <Drawer
+      <Modal
         title="版本记录"
         open={versionsOpen}
-        onClose={() => setVersionsOpen(false)}
-        size={panelWidth(480)}
-        styles={{
-          wrapper: { top: 35, height: 'calc(100vh - 35px)' },
-        }}
+        onCancel={() => setVersionsOpen(false)}
+        footer={null}
+        centered
+        width={panelWidth(540)}
       >
         <Space direction="vertical" style={{ width: '100%' }}>
           <Alert type="info" showIcon description="每次融合生成/确认都会固化版本快照。支持查看、恢复（复制为新草稿方案，不覆盖旧版本）。" />
@@ -692,7 +690,7 @@ export default function FusionWorkspace({
             />
           )}
         </Space>
-      </Drawer>
+      </Modal>
 
       {/* 版本详情 / 版本比较 */}
       <VersionDetailDrawer version={viewingVersion} onClose={() => setViewingVersion(null)} />
@@ -704,24 +702,23 @@ export default function FusionWorkspace({
         />
       )}
 
-      {/* 编辑「我的版本」Drawer */}
-      <Drawer
+      {/* 编辑「我的版本」弹窗 */}
+      <Modal
         title="编辑我的版本（当前真值）"
         open={!!editingAsset}
-        onClose={() => setEditingAsset(null)}
-        width="min(520px, 92vw)"
+        onCancel={() => setEditingAsset(null)}
+        centered
+        width={panelWidth(560)}
         footer={
-          <div style={{ textAlign: 'right' }}>
-            <Space>
-              <Button onClick={() => setEditingAsset(null)}>取消</Button>
-              <Button type="primary" onClick={async () => {
-                if (editingAsset) {
-                  await fusionStore.updateAsset(editingAsset.id, { modified_content: editingAsset.modified });
-                }
-                setEditingAsset(null);
-              }}>保存</Button>
-            </Space>
-          </div>
+          <Space>
+            <Button onClick={() => setEditingAsset(null)}>取消</Button>
+            <Button type="primary" onClick={async () => {
+              if (editingAsset) {
+                await fusionStore.updateAsset(editingAsset.id, { modified_content: editingAsset.modified });
+              }
+              setEditingAsset(null);
+            }}>保存</Button>
+          </Space>
         }
       >
         {editingAsset && (
@@ -738,7 +735,7 @@ export default function FusionWorkspace({
             />
           </Space>
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }
@@ -1115,29 +1112,28 @@ function AssetPoolTab() {
         </div>
       )}
 
-      {/* 编辑「我的版本」Drawer（使用规范 size 属性） */}
-      <Drawer
+      {/* 编辑「我的版本」弹窗 */}
+      <Modal
         title="编辑素材内容"
         open={!!editAsset}
-        onClose={() => setEditAsset(null)}
-        size={panelWidth(520)}
+        onCancel={() => setEditAsset(null)}
+        centered
+        width={panelWidth(560)}
         footer={
-          <div style={{ textAlign: 'right' }}>
-            <Space>
-              <Button onClick={() => setEditAsset(null)}>取消</Button>
-              <Button
-                type="primary"
-                onClick={async () => {
-                  if (editAsset) {
-                    await updateAsset(editAsset.id, { modified_content: editAsset.modified });
-                  }
-                  setEditAsset(null);
-                }}
-              >
-                保存
-              </Button>
-            </Space>
-          </div>
+          <Space>
+            <Button onClick={() => setEditAsset(null)}>取消</Button>
+            <Button
+              type="primary"
+              onClick={async () => {
+                if (editAsset) {
+                  await updateAsset(editAsset.id, { modified_content: editAsset.modified });
+                }
+                setEditAsset(null);
+              }}
+            >
+              保存
+            </Button>
+          </Space>
         }
       >
         {editAsset && (
@@ -1154,7 +1150,7 @@ function AssetPoolTab() {
             />
           </Space>
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }
@@ -1915,14 +1911,13 @@ function VersionDetailDrawer({
   const assets = Array.isArray(version?.assets_snapshot) ? version.assets_snapshot : [];
   const bp = version?.blueprint_snapshot || {};
   return (
-    <Drawer
+    <Modal
       title={`版本详情${version ? ` · ${version.version}` : ''}`}
       open={!!version}
-      onClose={onClose}
-      size={panelWidth(560)}
-      styles={{
-        wrapper: { top: 35, height: 'calc(100vh - 35px)' },
-      }}
+      onCancel={onClose}
+      footer={null}
+      centered
+      width={panelWidth(600)}
     >
       {!version ? null : (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -1971,7 +1966,7 @@ function VersionDetailDrawer({
           </Card>
         </Space>
       )}
-    </Drawer>
+    </Modal>
   );
 }
 

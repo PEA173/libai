@@ -11,7 +11,6 @@
 import type { IncubationStageKey, StageProgressState } from '@/types/incubation';
 import {
   TeamOutlined,
-  FontSizeOutlined,
   GlobalOutlined,
   GiftOutlined,
   UserOutlined,
@@ -32,17 +31,10 @@ export interface StageMeta {
 export const INCUBATION_STAGES: StageMeta[] = [
   {
     key: 'source',
-    label: '创作来源',
-    hint: '汇总灵感与百书熔炉源书，并一站式设定频道、分类、核心流派与关键标签。',
+    label: '来源与书名',
+    hint: '汇总灵感与百书熔炉源书，设定频道分类与爆款选题，并同步拟定书名、简介与封面。',
     icon: <TeamOutlined />,
     blueprintKey: 'genre',
-  },
-  {
-    key: 'title',
-    label: '书名与简介',
-    hint: '拟定作品书名（≤15 字）与作品简介（≤500 字），两者是面向读者的商业承诺，可互相校验并商业化诊断。',
-    icon: <FontSizeOutlined />,
-    blueprintKey: 'title',
   },
   {
     key: 'world',
@@ -82,17 +74,10 @@ export const INCUBATION_STAGES: StageMeta[] = [
 export const SHORT_STORY_STAGES: StageMeta[] = [
   {
     key: 'source',
-    label: '创作来源',
-    hint: '确定短篇字数档位、题材标签，并可结合盐言/番茄短篇榜或自由脑洞启动。',
+    label: '来源与标题',
+    hint: '确定短篇字数档位、题材与爆款灵感，并同步打造吸睛标题与强冲突开篇导语。',
     icon: <TeamOutlined />,
     blueprintKey: 'genre',
-  },
-  {
-    key: 'title',
-    label: '标题与导语',
-    hint: '打造短篇核心吸睛标题（≤25 字）与 100~300 字强冲突开篇导语（决定点击与完读）。',
-    icon: <FontSizeOutlined />,
-    blueprintKey: 'title',
   },
   {
     key: 'characters',
@@ -137,7 +122,7 @@ export function stageMetaForProject(
   project?: { blueprint?: { story_length?: string } } | null,
 ): StageMeta {
   const normalized: IncubationStageKey =
-    stage === 'category' ? 'source' : stage === 'intro' ? 'title' : stage;
+    stage === 'category' || stage === 'title' || stage === 'intro' ? 'source' : stage;
   if (project?.blueprint?.story_length === 'short') {
     const shortMeta = SHORT_STORY_STAGE_MAP[normalized];
     if (shortMeta) return shortMeta;
@@ -155,8 +140,9 @@ export const INCUBATION_STAGE_MAP: Record<IncubationStageKey, StageMeta> = INCUB
 
 /** 已合并/退役阶段 key 的显示名兜底（数据层 key 仍存在，但不再是导航阶段） */
 export const LEGACY_STAGE_LABELS: Partial<Record<IncubationStageKey, string>> = {
-  category: '创作来源',
-  intro: '书名与简介',
+  category: '来源与书名',
+  title: '来源与书名',
+  intro: '来源与书名',
 };
 
 /** 统一阶段显示名：注册表 → 退役兜底 → 原 key（任何渲染处都应走这里，避免裸读 map 崩溃） */

@@ -215,7 +215,8 @@ describe('AI 扩展并入原创灵感单卡', () => {
     await openIdeationTab();
     // 不展开「高级设置」也能看到数量选择
     expect(document.body.textContent).toContain('生成数量');
-    expect(document.body.textContent).toContain('6 个');
+    const countInput = document.querySelector<HTMLInputElement>('input[aria-label="生成数量"]');
+    expect(countInput?.value).toBe('3');
 
     fireEvent.change(noteBox(), { target: { value: '试毒升级' } });
     fireEvent.click(buttonByText('AI 围绕这段扩展'));

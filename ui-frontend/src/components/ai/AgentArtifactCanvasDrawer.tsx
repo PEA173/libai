@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { App as AntdApp, Drawer, Button, Space, Tag, Input } from 'antd';
+import { App as AntdApp, Modal, Button, Space, Tag, Input } from 'antd';
+import { panelWidth } from '../../design-system/layout/panelBounds';
 import {
   FileTextOutlined,
   CopyOutlined,
@@ -90,8 +91,6 @@ export const AgentArtifactCanvasDrawer: React.FC<AgentArtifactCanvasDrawerProps>
   const [isEditing, setIsEditing] = useState(false);
   const [editContent, setEditContent] = useState('');
   const [revisionSummary, setRevisionSummary] = useState('');
-  // 画布默认居左侧滑出，与右侧常驻的全局 AI 助手同屏并列展示，互不遮挡
-  const [drawerPlacement, setDrawerPlacement] = useState<'left' | 'right'>('left');
 
   // 当外部激活的成果物 ID 变化时，自动同步选中当前产物
   useEffect(() => {
@@ -229,38 +228,30 @@ export const AgentArtifactCanvasDrawer: React.FC<AgentArtifactCanvasDrawerProps>
   const typeMeta = currentArtifact ? (TYPE_CONFIG[currentArtifact.type] || TYPE_CONFIG.chapter_text) : TYPE_CONFIG.chapter_text;
 
   return (
-    <Drawer
+    <Modal
       title={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontWeight: 600 }}>成果画布</span>
-            {artifacts.length > 0 && (
-              <Tag color="blue" style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, margin: 0 }}>
-                {artifacts.length} 份
-              </Tag>
-            )}
-          </div>
-          <Button
-            size="small"
-            type="text"
-            onClick={() => setDrawerPlacement((p) => (p === 'left' ? 'right' : 'left'))}
-            style={{ fontSize: 11, color: 'var(--ds-text-secondary)' }}
-          >
-            {drawerPlacement === 'left' ? '👉 贴右显示' : '👈 贴左显示'}
-          </Button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontWeight: 600 }}>成果画布</span>
+          {artifacts.length > 0 && (
+            <Tag color="blue" style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, margin: 0 }}>
+              {artifacts.length} 份
+            </Tag>
+          )}
         </div>
       }
-      placement={drawerPlacement}
-      size="large"
-      rootStyle={{ zIndex: DS_Z.drawer }}
+      width={panelWidth(960)}
+      zIndex={DS_Z.modal}
       open={open}
-      onClose={onClose}
+      onCancel={onClose}
+      footer={null}
+      centered
       styles={{
         body: {
           padding: 0,
           display: 'flex',
           flexDirection: 'column',
-          height: '100%',
+          maxHeight: '76vh',
+          overflow: 'hidden',
           background: 'var(--ds-canvas)',
           color: 'var(--ds-text-primary)',
         },
@@ -696,6 +687,6 @@ export const AgentArtifactCanvasDrawer: React.FC<AgentArtifactCanvasDrawerProps>
           )}
         </>
       )}
-    </Drawer>
+    </Modal>
   );
 };

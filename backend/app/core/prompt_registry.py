@@ -145,6 +145,42 @@ def get_skill_body(name: str, skills_dir: Optional[Path] = None) -> Optional[str
         return None
 
 
+# 方案 A：主技能整合别名映射（旧 ID 无缝重定向到主技能，既消除列表重复又保证旧调用零回归）
+SKILL_ALIASES: Dict[str, str] = {
+    # 扫榜与市场组
+    "default_market_analysis": "market_analysis_prompt",
+    "default_ranking_analysis": "ranking_analysis_prompt",
+    "trend_analysis": "ranking_scan_prompt",
+    "trend_wind_vane": "ranking_scan_prompt",
+    # 润色与去 AI 味组（含清理空壳 ai_optimize_editor）
+    "polishing_expert": "ai_polish_editor",
+    "ai_optimize_editor": "ai_polish_editor",
+    "humanizer_system": "humanizer_de_ai_audit",
+    # 方法论说明卡 → 对应真实执行技能
+    "method_cognition_cycle": "cognition_instructions",
+    "method_contradiction_mapping": "contradiction_instructions",
+    # 封面生图组
+    "cover_prompt_json": "cover_prompt_designer",
+    # 熔书 fallback → 主技能
+    "melt_split_fallback": "melt_split_book",
+    "melt_fuse_fallback": "melt_fuse_cards",
+    # 审稿六细分视角 → 统一收归「全方位审稿」(review_chief_editor)
+    "review_prose": "review_chief_editor",
+    "review_plot": "review_chief_editor",
+    "review_character": "review_chief_editor",
+    "review_detail": "review_chief_editor",
+    "review_continuity": "review_chief_editor",
+    "review_reader": "review_chief_editor",
+    # 系统级同义重复
+    "aggregator_system": "aggregator",
+}
+
+
+def resolve_canonical_skill_id(name: str) -> str:
+    """将已整合的旧技能 ID 解析为唯一主技能 ID。"""
+    return SKILL_ALIASES.get(str(name or "").strip(), str(name or "").strip())
+
+
 def get_prompt(name: str, default: str, prompts_dir: Optional[Path] = None) -> str:
     """按名取提示词文本（旧文件优先 → 技能包 → 内置默认）。
 
@@ -164,27 +200,33 @@ def get_prompt(name: str, default: str, prompts_dir: Optional[Path] = None) -> s
 
     返回: 提示词文本（strip 过首尾空白）
     """
+    # 方案 A：若调用方传入已合并旧 ID，优先解析主技能（确保用户编辑主技能后旧调用同步生效）
+    canonical = resolve_canonical_skill_id(name)
+
     # 0) 覆盖层（T-337：用户对内置技能的显式改动是最终事实，优先于出厂正文与
     #    发布历史文件——否则面板里改完正文却「看起来没生效」）
     if prompts_dir is None:
-        try:
-            ov_path = SKILLS_DIR / OVERRIDES_DIRNAME / f"{name}.md"
-            if ov_path.exists():
-                mtime = ov_path.stat().st_mtime
-                cached = _cache.get(f"ovr::{name}")
-                if cached and cached[0] == mtime:
-                    return cached[1]
-                body = _read_skill_body(ov_path)
-                if body:
-                    _cache[f"ovr::{name}"] = (mtime, body)
-                    return body
-                logger.debug(f"[PromptRegistry] 技能 {name} 的覆盖层正文为空，继续回落")
-        except Exception as e:
-            logger.warning(f"[PromptRegistry] 读取技能 {name} 的覆盖层失败，回落原版: {e}")
+        for cand in (canonical, name) if canonical != name else (name,):
+            try:
+                ov_path = SKILLS_DIR / OVERRIDES_DIRNAME / f"{cand}.md"
+                if ov_path.exists():
+                    mtime = ov_path.stat().st_mtime
+                    cached = _cache.get(f"ovr::{cand}")
+                    if cached and cached[0] == mtime:
+                        return cached[1]
+                    body = _read_skill_body(ov_path)
+                    if body:
+                        _cache[f"ovr::{cand}"] = (mtime, body)
+                        return body
+                    logger.debug(f"[PromptRegistry] 技能 {cand} 的覆盖层正文为空，继续回落")
+            except Exception as e:
+                logger.warning(f"[PromptRegistry] 读取技能 {cand} 的覆盖层失败，回落原版: {e}")
 
     # 1) 旧提示词文件（存在即最高优先：发布历史运行时覆盖 / 测试注入）
     base = prompts_dir or PROMPTS_DIR
-    path = base / f"{name}.md"
+    path = base / f"{canonical}.md"
+    if not path.exists() and canonical != name:
+        path = base / f"{name}.md"
     try:
         if path.exists():
             mtime = path.stat().st_mtime

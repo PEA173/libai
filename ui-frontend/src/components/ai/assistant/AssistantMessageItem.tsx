@@ -19,6 +19,7 @@ import { MessageSteps } from '../MessageSteps';
 import { UnverifiedAnswerHint } from '../UnverifiedAnswerHint';
 import { CitationHint } from '../CitationHint';
 import { InlineDeliverableList, type InlineDeliverableItem } from '../InlineDeliverableCard';
+import { InlinePlanProceedCard, extractPlanCardMeta } from '../InlinePlanProceedCard';
 
 const PREVIEWABLE_FILE_RE = /\.(?:md|markdown|html|htm|png|jpe?g|webp|gif|svg|bmp|mp4|webm|mov|mp3|wav|ogg|txt|json|csv|py|tsx?|jsx?|css|ya?ml)$/i;
 
@@ -106,6 +107,8 @@ export interface AssistantMessageItemProps {
   onOpenContext?: () => void;
   /** 打开本轮实际调用的技能；参数为去重后的技能 ID（可能为空，由面板展示全部） */
   onOpenSkills?: (skillIds: string[]) => void;
+  /** 是否为当前会话最新一条助手回复（用于内联方案卡绑定 Ctrl+Enter 快捷键） */
+  isLatestAssistantMsg?: boolean;
 }
 
 export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
@@ -146,6 +149,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
   contextItemCount = 0,
   onOpenContext,
   onOpenSkills,
+  isLatestAssistantMsg = false,
 }) => {
   // 同一调用可能同时存在于 toolCalls 与 timeline；按 id 合并，避免入口计数翻倍。
   // 只统计真正加载/读取技能的动作，skill_list / skill_save / skill_update 不算「已调用」。
@@ -355,6 +359,23 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
               />
             ) : null;
 
+            const planCardMeta =
+              msg.role === 'assistant' &&
+              !msgStreaming &&
+              msg.status !== 'error' &&
+              !msg.actionCard
+                ? extractPlanCardMeta(displayBody)
+                : null;
+            const planProceedCardNode = planCardMeta ? (
+              <InlinePlanProceedCard
+                meta={planCardMeta}
+                isActive={Boolean(isLatestAssistantMsg && !isStreaming)}
+                disabled={isStreaming}
+                onOpenCanvas={onSendToCanvas ? () => onSendToCanvas(msg) : undefined}
+                onProceed={onAnswerQuestion}
+              />
+            ) : null;
+
             if (msgHasTimeline) {
               return (
                 <MessageSteps
@@ -375,6 +396,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
                     <>
                       {errorIndicator}
                       {actionCardNode}
+                      {planProceedCardNode}
                       <InlineDeliverableList items={extractMessageDeliverables(msg)} />
                     </>
                   }
@@ -431,6 +453,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
                     </span>
                   )}
                   {actionCardNode}
+                  {planProceedCardNode}
                 </div>
               </>
             );

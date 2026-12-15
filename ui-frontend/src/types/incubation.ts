@@ -70,6 +70,10 @@ export interface ProjectBlueprint {
   story_length?: StoryLength;
   /** 短篇目标字数档位（仅 story_length==='short' 时生效） */
   word_count_tier?: ShortWordTier;
+  /** 短篇精确目标总字数（6k–30k 10 档或自定义） */
+  short_target_words?: number;
+  /** 短篇全篇分节数（默认 8 节） */
+  short_section_count?: number;
   /** 作品简介（长篇最大 500 字硬限制） */
   intro: string;
   /** 短篇开篇导语（100~300 字第一人称强冲突开篇钩子，仅短篇模式使用） */

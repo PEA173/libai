@@ -64,29 +64,30 @@ class NovelSnapshotArchiveService:
 
         db = await get_standalone_db()
         try:
-            # 1. 查询作品核心元数据（兼容 bridge- 与纯数字 ID 双向自愈）
+            # 1. 查询作品核心元数据（兼容 bridge- 与纯数字 ID，按实际表列动态读取避免缺列 500）
             cur = await db.execute(
-                """SELECT id, title, description, genre, tags, status, word_count, author, cover_url, settings, created_at, updated_at
-                   FROM novels WHERE id IN (?, ?, ?) ORDER BY id ASC LIMIT 1""",
+                """SELECT * FROM novels WHERE id IN (?, ?, ?) ORDER BY id ASC LIMIT 1""",
                 id_candidates,
             )
             novel_row = await cur.fetchone()
             if not novel_row:
                 raise ValueError(f"小说不存在 (ID: {novel_id})")
+            novel_cols = [d[0] for d in (cur.description or [])]
+            novel_map = dict(zip(novel_cols, novel_row))
 
             novel_data = {
-                "id": str(novel_row[0]),
-                "title": novel_row[1] or "未命名作品",
-                "description": novel_row[2] or "",
-                "genre": novel_row[3] or "小说",
-                "tags": cls._safe_json_parse(novel_row[4], []),
-                "status": novel_row[5] or "draft",
-                "word_count": novel_row[6] or 0,
-                "author": novel_row[7] or "佚名",
-                "cover_url": novel_row[8] or "",
-                "settings": cls._safe_json_parse(novel_row[9], {}),
-                "created_at": novel_row[10] or datetime.now().isoformat(),
-                "updated_at": novel_row[11] or datetime.now().isoformat(),
+                "id": str(novel_map.get("id") or novel_id),
+                "title": novel_map.get("title") or "未命名作品",
+                "description": novel_map.get("description") or "",
+                "genre": novel_map.get("genre") or "小说",
+                "tags": cls._safe_json_parse(novel_map.get("tags"), []),
+                "status": novel_map.get("status") or "draft",
+                "word_count": novel_map.get("word_count") or 0,
+                "author": novel_map.get("author") or "佚名",
+                "cover_url": novel_map.get("cover_url") or "",
+                "settings": cls._safe_json_parse(novel_map.get("settings"), {}),
+                "created_at": novel_map.get("created_at") or datetime.now().isoformat(),
+                "updated_at": novel_map.get("updated_at") or datetime.now().isoformat(),
             }
 
             # 2. 查询章节列表
@@ -421,25 +422,29 @@ class NovelSnapshotArchiveService:
 
             now_iso = datetime.now().isoformat()
 
-            # 插入或替换 novel
+            # 动态按实际 novels 表列写入（兼容不含 cover_url / settings 列的库结构）
+            info_cur = await db.execute("PRAGMA table_info(novels)")
+            existing_novel_cols = {r[1] for r in await info_cur.fetchall()}
+            candidate_fields = [
+                ("id", novel_id),
+                ("title", novel_info.get("title", "已恢复作品")),
+                ("description", novel_info.get("description", "")),
+                ("genre", novel_info.get("genre", "小说")),
+                ("tags", json.dumps(novel_info.get("tags", []), ensure_ascii=False)),
+                ("status", novel_info.get("status", "draft")),
+                ("word_count", novel_info.get("word_count", 0)),
+                ("author", novel_info.get("author", "佚名")),
+                ("cover_url", novel_info.get("cover_url", "")),
+                ("settings", json.dumps(novel_info.get("settings", {}), ensure_ascii=False)),
+                ("created_at", novel_info.get("created_at", now_iso)),
+                ("updated_at", now_iso),
+            ]
+            insert_fields = [(k, v) for k, v in candidate_fields if k in existing_novel_cols]
+            col_sql = ", ".join(k for k, _ in insert_fields)
+            val_sql = ", ".join("?" for _ in insert_fields)
             await db.execute(
-                """INSERT OR REPLACE INTO novels
-                   (id, title, description, genre, tags, status, word_count, author, cover_url, settings, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    novel_id,
-                    novel_info.get("title", "已恢复作品"),
-                    novel_info.get("description", ""),
-                    novel_info.get("genre", "小说"),
-                    json.dumps(novel_info.get("tags", []), ensure_ascii=False),
-                    novel_info.get("status", "draft"),
-                    novel_info.get("word_count", 0),
-                    novel_info.get("author", "佚名"),
-                    novel_info.get("cover_url", ""),
-                    json.dumps(novel_info.get("settings", {}), ensure_ascii=False),
-                    novel_info.get("created_at", now_iso),
-                    now_iso,
-                ),
+                f"INSERT OR REPLACE INTO novels ({col_sql}) VALUES ({val_sql})",
+                tuple(v for _, v in insert_fields),
             )
 
             # 写入章节 chapters
@@ -548,12 +553,13 @@ class NovelSnapshotArchiveService:
                 upload_dir.mkdir(parents=True, exist_ok=True)
                 cover_dest = upload_dir / f"cover_{novel_id}.{cover_ext}"
                 cover_dest.write_bytes(cover_bytes)
-                # 更新 cover_url
-                cur = await db.execute(
-                    "UPDATE novels SET cover_url = ? WHERE id = ?",
-                    (f"/api/uploads/cover_{novel_id}.{cover_ext}", novel_id),
-                )
-                await db.commit()
+                # 仅在 novels 表包含 cover_url 列时回写
+                if "cover_url" in existing_novel_cols:
+                    await db.execute(
+                        "UPDATE novels SET cover_url = ? WHERE id = ?",
+                        (f"/api/uploads/cover_{novel_id}.{cover_ext}", novel_id),
+                    )
+                    await db.commit()
 
         except Exception as e:
             try:

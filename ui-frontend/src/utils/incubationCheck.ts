@@ -78,15 +78,19 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
     hint: string
   ): CompletenessIssue => ({ stage, module, message, hint });
 
-  // ── 3.1 分类与标签：频道 + 分类必须（在左侧「孵化定位」中修改）；流派/标签可空（合法留白） ──
+  // ── 3.1 分类与标签：长篇要求频道+分类；短篇不分男女频，仅要求选定短篇题材 ──
   const bp = project.blueprint;
-  if (!bp.channel || !bp.category) {
+  const isShort = bp.story_length === 'short';
+  const positioningOk = isShort ? Boolean(bp.category) : Boolean(bp.channel && bp.category);
+  if (!positioningOk) {
     blocking.push(
       issue(
         'category',
-        '分类与标签',
-        bp.channel ? '未选择分类' : '未选择频道',
-        '在顶部「分类与标签」卡片中选择频道与分类；核心流派与关键标签可以为空。'
+        isShort ? '短篇定位与题材' : '分类与标签',
+        isShort ? '未选择短篇题材' : (bp.channel ? '未选择分类' : '未选择频道'),
+        isShort
+          ? '在顶部「分类与标签」卡片中选择短篇题材；核心流派与关键标签可以为空。'
+          : '在顶部「分类与标签」卡片中选择频道与分类；核心流派与关键标签可以为空。'
       )
     );
     okMap.set('分类与标签', false);
@@ -95,7 +99,6 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
   }
 
   // ── 3.2 标题与导语（短篇）/ 书名与简介（长篇） ──
-  const isShort = bp.story_length === 'short';
   const maxTitleLen = isShort ? 25 : 15;
   const maxIntroLen = isShort ? 300 : 500;
   const titleModLabel = isShort ? '标题与导语' : '书名与简介';

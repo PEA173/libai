@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Drawer,
   Button,
   Tag,
   Space,
@@ -21,7 +20,7 @@ import {
   CompassOutlined,
 } from '@ant-design/icons';
 import { client } from '@/api/client';
-import { DS_Z } from '@/design-system/tokens/layers';
+import EditorBottomDock from './components/EditorBottomDock';
 
 export interface MicroAestheticDrawerProps {
   open: boolean;
@@ -136,41 +135,32 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
   const scoreStatus = score >= 85 ? 'success' : score >= 70 ? 'normal' : 'exception';
 
   return (
-    <Drawer
-      destroyOnClose={true}
+    <EditorBottomDock
+      dockId="micro-aesthetic"
       title={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-          <Space>
-            <EyeOutlined style={{ color: 'var(--ds-primary)' }} />
-            <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-              微观文字美学审读矩阵
-            </span>
-            <Tag color="cyan">去AI八股文</Tag>
-          </Space>
-          <Button
-            type="primary"
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={fetchAudit}
-            style={{ marginRight: 24 }}
-          >
-            重新审读
-          </Button>
-        </div>
+        <Space>
+          <EyeOutlined style={{ color: 'var(--ds-primary)' }} />
+          <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+            文风润色体检
+          </span>
+          <Tag color="cyan">去AI八股文</Tag>
+        </Space>
       }
-      placement="right"
-      size="large"
+      extra={
+        <Button
+          type="primary"
+          size="small"
+          icon={<ReloadOutlined />}
+          loading={loading}
+          onClick={fetchAudit}
+        >
+          重新审读
+        </Button>
+      }
       open={open}
       onClose={onClose}
-      zIndex={DS_Z.drawer}
-      styles={{
-        body: {
-          backgroundColor: 'var(--ds-bg-container)',
-          color: 'var(--ds-text-primary)',
-          padding: '16px 20px',
-        },
-      }}
+      defaultHeight={380}
+      bodyPadding="16px 20px"
     >
       {loading ? (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '60vh' }}>
@@ -536,6 +526,6 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
           />
         </div>
       )}
-    </Drawer>
+    </EditorBottomDock>
   );
 };

@@ -26,11 +26,9 @@ import {
   Spin,
   Tag,
   Space,
-  Drawer,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
-import { DS_Z } from '@/design-system/tokens/layers';
 import { ToolbarActions } from '../../components/layout/WorkbenchToolbar';
 import { runPersonaReview } from '@/api/creative';
 import { readStoredGenerationStrategy } from './enhancementTypes';
@@ -73,6 +71,7 @@ import type { ThemeColors } from './editorTypes';
 import M2ControlDrawer from './M2ControlDrawer';
 import ExportModal from './ExportModal';
 import GuardPanel from './GuardPanel';
+import EditorBottomDock from './components/EditorBottomDock';
 import ContextLinkBar from './components/ContextLinkBar';
 import ChapterPublishControls from './components/ChapterPublishControls';
 
@@ -178,6 +177,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     onOpenFindReplace,
     onOpenThreeWays,
     onOpenLedgerSettle,
+    onOpenThreeTierOutline,
+    onOpenMicroAesthetic,
+    onOpenStateDelta,
     contextEnabled,
     setContextEnabled,
     contextCharCount,
@@ -217,9 +219,17 @@ export default function EditorToolbar(props: EditorToolbarProps) {
    * ImportPanel 承接，不再由工具条弹确认框。
    */
   const creationControlItems = [
-    { key: 'deduce', label: '多线剧情推演', icon: <ForkOutlined /> },
-    { key: 'emerge', label: '角色碰撞涌现', icon: <PlayCircleOutlined /> },
-    { key: 'consistency', label: '逻辑一致性体检', icon: <SafetyCertificateOutlined /> },
+    { key: 'deduce', label: '推演后续剧情', icon: <ForkOutlined /> },
+    { key: 'emerge', label: '模拟角色互动', icon: <PlayCircleOutlined /> },
+    { key: 'consistency', label: '检查剧情漏洞', icon: <SafetyCertificateOutlined /> },
+    ...(onOpenThreeTierOutline || onOpenMicroAesthetic || onOpenStateDelta
+      ? [
+          { type: 'divider' as const },
+          ...(onOpenThreeTierOutline ? [{ key: 'three_tier_outline', label: '章节细纲拆解', icon: <BookOutlined /> }] : []),
+          ...(onOpenMicroAesthetic ? [{ key: 'micro_aesthetic', label: '句段节奏调优', icon: <FormatPainterOutlined /> }] : []),
+          ...(onOpenStateDelta ? [{ key: 'state_delta', label: '人物伤势与物品状态', icon: <HistoryOutlined /> }] : []),
+        ]
+      : []),
   ];
   const [m2DrawerOpen, setM2DrawerOpen] = useState(false);
   const [m2ActiveTab, setM2ActiveTab] = useState('deduce');
@@ -425,16 +435,19 @@ export default function EditorToolbar(props: EditorToolbarProps) {
             </Tooltip>
           )}
 
-          {/* AI 增强策略设置 */}
-          <Tooltip title="AI 增强策略设置">
+          {/* AI 增强策略设置（含金手指保密 / 3档去AI味洗稿 / 按目标字数精简 / TXT文风蒸馏） */}
+          <Tooltip title="AI 增强策略设置：金手指保密 / 3档去AI味洗稿 / 按目标字数精简 / 长文蒸馏文风卡">
             <Button
               type="text"
               size="small"
+              data-testid="toolbar-policy-btn"
               icon={<SafetyOutlined />}
               onClick={() => setPolicyPanelOpen(true)}
               style={{ color: THEME.textSecondary, paddingInline: 6 }}
               aria-label="策略设置"
-            />
+            >
+              {btnTextVisible && '策略与洗稿'}
+            </Button>
           </Tooltip>
 
           {/* 上下文关联开关 */}
@@ -593,9 +606,22 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           popupMatchSelectWidth={false}
         />
 
-        {/* 剧情沙盘入口（四项推演，编辑器内抽屉；分析工具已收编进活动栏「创作工具」） */}
+        {/* 剧情沙盘入口（四项推演 + 三层因果细纲/微观美学/物理状态追踪） */}
         <Dropdown
-          menu={{ items: creationControlItems, onClick: ({ key }) => openM2Tool(key) }}
+          menu={{
+            items: creationControlItems,
+            onClick: ({ key }) => {
+              if (key === 'three_tier_outline') {
+                onOpenThreeTierOutline?.();
+              } else if (key === 'micro_aesthetic') {
+                onOpenMicroAesthetic?.();
+              } else if (key === 'state_delta') {
+                onOpenStateDelta?.();
+              } else {
+                openM2Tool(key);
+              }
+            },
+          }}
           trigger={['click']}
           placement="bottomLeft"
         >
@@ -611,8 +637,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           </Button>
         </Dropdown>
 
-        {/* AI成文工作台入口：明确中文文字按钮，一键展开中间 AI 成文工作台 */}
-        <Tooltip title="打开AI成文工作台">
+        {/* AI成文工作台入口：明确中文文字按钮，一键展开中间 AI 成文工作台（含连写多章自动驾驶） */}
+        <Tooltip title="打开 AI 成文工作台（含多卡生成与「连写多章」自动驾驶）">
           <Button
             type="text"
             size="small"
@@ -685,6 +711,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         <Dropdown
           menu={{
             items: [
+              { key: 'export_bible', label: '导出与投稿打包（Word / 投稿ZIP / 建书包）', icon: <ExportOutlined />, onClick: () => setExportModalOpen(true) },
+              { key: 'find_replace', label: '本章 / 全书查找替换 (Ctrl+F)', icon: <SearchOutlined />, onClick: () => onOpenFindReplace?.() },
+              { type: 'divider' },
               { key: 'undo', label: '撤销', icon: <UndoOutlined />, onClick: () => editor?.chain().focus().undo().run() },
               { key: 'redo', label: '重做', icon: <RedoOutlined />, onClick: () => editor?.chain().focus().redo().run() },
               { type: 'divider' },
@@ -704,18 +733,22 @@ export default function EditorToolbar(props: EditorToolbarProps) {
               { key: 'olist', label: '有序列表', icon: <OrderedListOutlined />, onClick: () => editor?.chain().focus().toggleOrderedList().run() },
               { key: 'bullet', label: '无序列表', icon: <ListIcon />, onClick: () => editor?.chain().focus().toggleBulletList().run() },
               { type: 'divider' },
-              { key: 'find_replace', label: '查找与替换 (Ctrl+F)', icon: <SearchOutlined />, onClick: () => onOpenFindReplace?.() },
-              { key: 'three_ways', label: '划段批注 · 三改法 Diff', icon: <FormatPainterOutlined />, onClick: () => onOpenThreeWays?.() },
-              { key: 'ledger_settle', label: '人物和账 · 写后结算', icon: <FileTextOutlined />, onClick: () => onOpenLedgerSettle?.() },
+              { key: 'three_ways', label: '划段给出 3 种改法', icon: <FormatPainterOutlined />, onClick: () => onOpenThreeWays?.() },
+              { key: 'ledger_settle', label: '写完更新人物状态', icon: <FileTextOutlined />, onClick: () => onOpenLedgerSettle?.() },
               { key: 'format', label: '一键排版', icon: <FormatPainterOutlined />, onClick: () => onFormatOneClick?.() },
               { type: 'divider' },
-              { key: 'export_chapter_txt', label: '导出本章 TXT', icon: <FileTextOutlined />, onClick: handleExportCurrentChapterTxt },
-              { key: 'export_chapter_md', label: '导出本章 Markdown', icon: <FileMarkdownOutlined />, onClick: handleExportCurrentChapterMd },
-              { key: 'export_book_txt', label: '导出全书 TXT', icon: <ExportOutlined />, onClick: handleExportBookTxt },
+              {
+                key: 'quick_export_sub',
+                label: '快捷导出单章 / TXT',
+                icon: <FileTextOutlined />,
+                children: [
+                  { key: 'export_chapter_txt', label: '导出本章 TXT', icon: <FileTextOutlined />, onClick: handleExportCurrentChapterTxt },
+                  { key: 'export_chapter_md', label: '导出本章 Markdown', icon: <FileMarkdownOutlined />, onClick: handleExportCurrentChapterMd },
+                  { key: 'export_book_txt', label: '导出全书 TXT', icon: <ExportOutlined />, onClick: handleExportBookTxt },
+                ],
+              },
               { type: 'divider' },
-              { key: 'export_bible', label: '导出全书稿件 (Word/TXT/设定集)', icon: <ExportOutlined />, onClick: () => setExportModalOpen(true) },
-              { type: 'divider' },
-              { key: 'zen_mode', label: props.isZenMode ? '退出沉浸心流模式' : '纯净沉浸心流模式', icon: <FullscreenOutlined />, onClick: () => props.onToggleZenMode?.() },
+              { key: 'zen_mode', label: props.isZenMode ? '退出全屏专注写作' : '全屏专注写作', icon: <FullscreenOutlined />, onClick: () => props.onToggleZenMode?.() },
             ],
           }}
           trigger={['click']}
@@ -754,18 +787,23 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           trigger={['click']}
           menu={{
             items: [
+              { key: 'review_chief_editor', label: '📝 全方位审稿（剧情/文笔/人物/过签评级）' },
               { key: 'review_de_ai', label: '🛡️ 去AI味与毒点质检' },
               { type: 'divider' },
-              { key: 'review_chief_editor', label: '主编审稿' },
-              { key: 'review_prose', label: '文笔审稿' },
-              { key: 'review_plot', label: '情节审稿' },
-              { key: 'review_character', label: '人物审稿' },
-              { key: 'review_detail', label: '细节审稿' },
-              { key: 'review_continuity', label: '连贯性审稿' },
-              { key: 'review_reader', label: '读者视角审稿' },
+              { key: 'open_guard_panel', label: '🔍 章节质量体检（本地秒查/防吃书/双模型终审）' },
             ],
             onClick: ({ key }) => {
-              void startPersonaReview(key, { review_de_ai: '去AI味与毒点质检', review_chief_editor: '主编审稿', review_prose: '文笔审稿', review_plot: '情节审稿', review_character: '人物审稿', review_detail: '细节审稿', review_continuity: '连贯性审稿', review_reader: '读者视角审稿' }[key] || key);
+              if (key === 'open_guard_panel') {
+                setGuardPanelOpen(true);
+                return;
+              }
+              void startPersonaReview(
+                key,
+                {
+                  review_chief_editor: '全方位审稿',
+                  review_de_ai: '去AI味与毒点质检',
+                }[key] || key,
+              );
             },
           }}
         >
@@ -904,6 +942,34 @@ export default function EditorToolbar(props: EditorToolbarProps) {
                         {score} <span style={{ fontSize: 13, fontWeight: 'normal', color: THEME.textSecondary }}>分</span>
                       </div>
                     )}
+                    {(() => {
+                      const gradeMatch = String(reviewReport || '').match(/过签评级[：:]\s*([SABC])/i);
+                      const derivedGrade =
+                        gradeMatch?.[1]?.toUpperCase() ||
+                        (score !== undefined
+                          ? score >= 88
+                            ? 'S'
+                            : score >= 78
+                              ? 'A'
+                              : score >= 65
+                                ? 'B'
+                                : 'C'
+                          : null);
+                      if (!derivedGrade) return null;
+                      const gradeColor =
+                        derivedGrade === 'S'
+                          ? 'gold'
+                          : derivedGrade === 'A'
+                            ? 'success'
+                            : derivedGrade === 'B'
+                              ? 'warning'
+                              : 'error';
+                      return (
+                        <Tag color={gradeColor} style={{ fontWeight: 700, fontSize: 13, marginInlineEnd: 0 }}>
+                          过签评级 {derivedGrade}
+                        </Tag>
+                      );
+                    })()}
                     {status && (
                       <Tag color={status === 'PASS' ? 'success' : status === 'WARNING' ? 'warning' : 'error'}>
                         {status === 'PASS' ? '质量合格' : status === 'WARNING' ? '建议优化' : '严重毒点/AI味'}
@@ -986,21 +1052,20 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         )}
       </Modal>
 
-      {/* 出版审校与敏感词脱敏抽屉 (阶段 P) */}
-      <Drawer
+      {/* 全章质量体检底部工作台 (Scheme D) */}
+      <EditorBottomDock
+        dockId="guard-panel"
         open={guardPanelOpen}
         onClose={() => setGuardPanelOpen(false)}
-        title="作品质量守护"
-        width={panelWidth(580)}
-        zIndex={DS_Z.drawer}
-        destroyOnClose={false}
+        title="全章质量体检"
+        defaultHeight={400}
       >
         <GuardPanel
           text={editor?.getText?.() || ''}
           chapterNo={Number(currentChapterIndex) + 1}
           novelId={String(currentNovel?.id || novelId || '')}
         />
-      </Drawer>
+      </EditorBottomDock>
     </div>
   );
 }

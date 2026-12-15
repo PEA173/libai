@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Drawer, List, Avatar, Space, Typography, Tag, Spin, Empty, Button, Segmented } from 'antd';
+import { Modal, List, Avatar, Space, Typography, Tag, Spin, Empty, Button, Segmented } from 'antd';
 import { LikeOutlined, MessageOutlined, FireOutlined, UserOutlined } from '@ant-design/icons';
 import { getParagraphCommentsDetail, type ParagraphComment } from '../../api/downloader';
 import { DS_Z } from '../../design-system/tokens/layers';
@@ -66,9 +66,9 @@ export const ParagraphCommentDrawer: React.FC<ParagraphCommentDrawerProps> = ({
   };
 
   return (
-    <Drawer
+    <Modal
       title={
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingRight: 24 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingRight: 28 }}>
           <Space>
             <MessageOutlined style={{ color: 'var(--ds-accent)' }} />
             <span>段落评论</span>
@@ -86,8 +86,10 @@ export const ParagraphCommentDrawer: React.FC<ParagraphCommentDrawerProps> = ({
         </div>
       }
       open={open}
-      onClose={onClose}
-      size="default"
+      onCancel={onClose}
+      footer={null}
+      centered
+      width={560}
       zIndex={DS_Z.topmostBackdrop}
       destroyOnClose
     >
@@ -190,6 +192,6 @@ export const ParagraphCommentDrawer: React.FC<ParagraphCommentDrawerProps> = ({
           }}
         />
       )}
-    </Drawer>
+    </Modal>
   );
 };

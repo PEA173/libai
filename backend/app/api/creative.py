@@ -357,6 +357,160 @@ async def delete_outline(outline_id: int):
     return {"code": 0, "message": "success", "data": result}
 
 
+class ContinueVolumesRequest(BaseModel):
+    novel_id: Union[int, str]
+    add_volumes: int = Field(1, ge=1, le=5, description="追加分卷数（1/2/3/5）")
+    direction: str = Field("", max_length=500, description="后续剧情走向提示（可选）")
+
+
+@router.post("/outlines/continue-volumes")
+async def continue_outline_volumes(req: ContinueVolumesRequest):
+    """无损续写后续分卷大纲：承接现有大纲/人物/伏笔，在末尾追加新分卷，绝不覆盖原大纲。"""
+    import json as _json
+    import re as _re
+    novel_id = str(req.novel_id)
+    existing = await CREATIVE.list_outlines(novel_id)
+    base_vol_no = len(existing) + 1
+    existing_summary = "\n".join(
+        f"- {o.get('title', '')}: {str(o.get('content', ''))[:160]}" for o in existing[-5:]
+    )
+
+    new_volumes: List[Dict[str, str]] = []
+    try:
+        from app.core.llm_helper import call_llm
+        prompt = (
+            f"你是资深长篇网文总策划。请在不改动已有大纲的前提下，无损续写后续 {req.add_volumes} 卷大纲。\n"
+            f"已有大纲（共 {len(existing)} 条，近期摘要）：\n{existing_summary or '（暂无，从第一卷起）'}\n"
+            f"作者补充走向：{req.direction.strip() or '保持主线升级与伏笔回收节奏'}\n"
+            "严格输出 JSON 数组，每项包含 title（如「第N卷 卷名」）、content（本卷核心冲突、升级节点、伏笔推进与卷末大高潮，150-300字）。"
+        )
+        out = await call_llm(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.7,
+            max_tokens=1600,
+        )
+        if isinstance(out, str) and "[" in out:
+            m = _re.search(r"\[[\s\S]*\]", out)
+            if m:
+                parsed = _json.loads(m.group(0))
+                if isinstance(parsed, list):
+                    for item in parsed[:req.add_volumes]:
+                        if isinstance(item, dict) and str(item.get("title") or "").strip():
+                            new_volumes.append({
+                                "title": str(item["title"]).strip()[:80],
+                                "content": str(item.get("content") or "").strip()[:1500],
+                            })
+    except Exception as e:
+        logger.warning(f"[ContinueVolumes] LLM 续卷降级为结构化模板: {e}")
+
+    while len(new_volumes) < req.add_volumes:
+        idx = base_vol_no + len(new_volumes)
+        hint = f"（走向：{req.direction.strip()}）" if req.direction.strip() else ""
+        new_volumes.append({
+            "title": f"第{idx}卷 续章新篇",
+            "content": f"承接前卷主线与未解伏笔{hint}：本卷开启新地图/新阵营冲突，主角完成一次关键实力跃迁，并在卷末揭开更高层级的幕后黑手线索。",
+        })
+
+    created = []
+    for offset, vol in enumerate(new_volumes):
+        item = await CREATIVE.create_outline({
+            "novel_id": novel_id,
+            "title": vol["title"],
+            "content": vol["content"],
+            "sort_order": len(existing) + offset,
+        })
+        created.append(item)
+
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "novel_id": novel_id,
+            "added_count": len(created),
+            "existing_preserved": len(existing),
+            "created": created,
+        },
+    }
+
+
+class PlanFinaleRequest(BaseModel):
+    novel_id: Union[int, str]
+    target_total_chapters: int = Field(..., ge=5, le=2000, description="目标完结总章数")
+    ending_tone: str = Field("圆满收官", max_length=80, description="结局基调")
+
+
+@router.post("/outlines/plan-finale")
+async def plan_outline_finale(req: PlanFinaleRequest):
+    """规划完结收官：锁定目标总章数、清理超纲未写细纲并生成终局收官细纲。"""
+    import re as _re
+    from app.core.database import get_standalone_db
+
+    novel_id = str(req.novel_id)
+    existing = await CREATIVE.list_outlines(novel_id)
+
+    written_chapters = 0
+    db = await get_standalone_db("app")
+    try:
+        cur = await db.execute("SELECT COUNT(*) FROM chapters WHERE novel_id = ?", (novel_id,))
+        row = await cur.fetchone()
+        written_chapters = int(row[0] or 0) if row else 0
+    finally:
+        await db.close()
+
+    pruned_count = 0
+    for o in existing:
+        cr = str(o.get("chapter_range") or o.get("title") or "")
+        nums = [int(n) for n in _re.findall(r"\d+", cr)]
+        if nums and min(nums) > req.target_total_chapters:
+            try:
+                await CREATIVE.delete_outline(int(o["id"]))
+                pruned_count += 1
+            except Exception as del_err:
+                logger.warning(f"[PlanFinale] 清理超纲大纲 id={o.get('id')} 失败: {del_err}")
+
+    start_ch = max(written_chapters + 1, req.target_total_chapters - 10)
+    finale_content = (
+        f"【终局收官规划 · 目标第 {req.target_total_chapters} 章完结 · 基调：{req.ending_tone}】\n"
+        f"1. 收束期（第 {start_ch}–{max(start_ch, req.target_total_chapters - 4)} 章）：集中回收前期核心伏笔，完成主要配角命运闭环。\n"
+        f"2. 终局大决战（第 {max(start_ch, req.target_total_chapters - 3)}–{max(start_ch, req.target_total_chapters - 1)} 章）：主角与最终反派/终极秘密正面碰撞，爆发全书最高情绪高潮。\n"
+        f"3. 尾声落幕（第 {req.target_total_chapters} 章）：尘埃落定，呼应开篇初心，以「{req.ending_tone}」收束全书。"
+    )
+    try:
+        from app.core.llm_helper import call_llm
+        prompt = (
+            f"你是资深网文完本策划。当前已写 {written_chapters} 章，作者锁定在第 {req.target_total_chapters} 章完结，"
+            f"结局基调为「{req.ending_tone}」。请写出 250 字左右的《终局收官细纲》，明确伏笔回收顺序、最终决战高潮与尾声落点。"
+        )
+        out = await call_llm(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.6,
+            max_tokens=600,
+        )
+        if isinstance(out, str) and len(out.strip()) >= 60:
+            finale_content = out.strip()[:1500]
+    except Exception as e:
+        logger.warning(f"[PlanFinale] LLM 终局规划降级为模板: {e}")
+
+    created_finale = await CREATIVE.create_outline({
+        "novel_id": novel_id,
+        "title": f"终局收官细纲（目标第{req.target_total_chapters}章完结）",
+        "content": finale_content,
+        "chapter_range": f"{start_ch}-{req.target_total_chapters}",
+    })
+
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "novel_id": novel_id,
+            "target_total_chapters": req.target_total_chapters,
+            "written_chapters": written_chapters,
+            "pruned_count": pruned_count,
+            "finale": created_finale,
+        },
+    }
+
+
 # ============================================================
 # G-008 情节细化 (资深网文策划 0.85) — 复用 WriterHelper PROMPT-002
 # 输入：chapter_context / outline / chapter_outline / prev_ending / extraInstructions
@@ -1132,6 +1286,104 @@ async def validate_all_voice_packs():
     return {"code": 0, "message": "success", "data": CREATIVE.validate_all_voice_packs()}
 
 
+class VoicePackDistillRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60, description="文风卡名称")
+    text: str = Field(..., min_length=1500, max_length=100000, description="用于蒸馏的长文本（1,500–100,000 字）")
+    novel_id: Optional[str] = None
+
+
+@router.post("/voice/distill")
+async def distill_voice_pack(req: VoicePackDistillRequest):
+    """长文三段抽样蒸馏永久文风卡（VoicePack），落盘 YAML 并返回可直接注入写作的提示词。"""
+    import re
+    import yaml
+    from pathlib import Path
+    from datetime import datetime
+
+    raw = (req.text or "").strip()
+    total_len = len(raw)
+    if total_len < 1500:
+        raise HTTPException(status_code=400, detail="样本至少需要 1,500 字才能稳定提炼文风特征")
+
+    # 三段抽样：开头 / 中段 / 尾段各取最多 1,500 字
+    seg_size = min(1500, total_len // 3)
+    mid_start = max(0, (total_len - seg_size) // 2)
+    sample_open = raw[:seg_size]
+    sample_mid = raw[mid_start:mid_start + seg_size]
+    sample_end = raw[max(0, total_len - seg_size):]
+
+    # 客观统计特征（0 延迟保底）
+    sentences = [s.strip() for s in re.split(r"[。！？!?…\n]+", raw) if len(s.strip()) >= 2]
+    avg_sentence_len = round(sum(len(s) for s in sentences) / max(1, len(sentences)), 1)
+    paras = [p.strip() for p in raw.splitlines() if p.strip()]
+    avg_para_len = round(sum(len(p) for p in paras) / max(1, len(paras)), 1)
+    dialogue_chars = sum(len(m) for m in re.findall(r"[“「\"][^”」\"\n]{1,300}[”」\"]", raw))
+    dialogue_pct = round(min(100.0, (dialogue_chars / max(1, total_len)) * 100), 1)
+
+    style_summary = (
+        f"平均句长 {avg_sentence_len} 字，平均段长 {avg_para_len} 字，对话占比 {dialogue_pct}%；"
+        f"{'短句疾节奏' if avg_sentence_len <= 18 else '中长句舒展叙述'}，"
+        f"{'强对话驱动' if dialogue_pct >= 35 else '叙述与对话均衡'}。"
+    )
+    prompt_injection = (
+        f"【挂载文风卡：{req.name.strip()}】\n"
+        f"- 句式节奏：控制平均句长在 {int(avg_sentence_len)} 字左右，段落长度约 {int(avg_para_len)} 字。\n"
+        f"- 对话密度：对话占比维持在 {int(dialogue_pct)}% 左右。\n"
+        f"- 叙事质感：贴近样本的遣词与呼吸感，避免 AI 腔套话。"
+    )
+
+    # 尝试调用统一 LLM 网关提炼高阶文风指纹（失败则无损降级为客观特征版）
+    try:
+        from app.core.llm_helper import call_llm
+        distill_prompt = (
+            "你是资深文学风格分析师。请根据以下小说开篇、中段、尾段三处节选，"
+            "用 180 字以内总结该作者的【叙事视角、句式节奏、对话风格、遣词习惯与禁用腔调】，"
+            "直接输出可供写作模型遵守的中文风格指令，不要闲聊。\n\n"
+            f"【开篇节选】\n{sample_open[:900]}\n\n"
+            f"【中段节选】\n{sample_mid[:900]}\n\n"
+            f"【尾段节选】\n{sample_end[:900]}"
+        )
+        llm_out = await call_llm(
+            messages=[{"role": "user", "content": distill_prompt}],
+            temperature=0.3,
+            max_tokens=400,
+        )
+        llm_text = (llm_out or "").strip() if isinstance(llm_out, str) else ""
+        if len(llm_text) >= 40:
+            style_summary = llm_text[:320]
+            prompt_injection = f"【挂载文风卡：{req.name.strip()}】\n{llm_text[:600]}"
+    except Exception as e:
+        logger.warning(f"[VoiceDistill] LLM 深度提炼降级为本地统计特征: {e}")
+
+    slug = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fa5_-]+", "_", req.name.strip()).strip("_")[:32] or "style"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    pack_id = f"custom_{slug}_{ts}"
+
+    pack_dir = Path(__file__).resolve().parents[2] / "data" / "voice_packs"
+    pack_dir.mkdir(parents=True, exist_ok=True)
+    pack_path = pack_dir / f"{pack_id}.yaml"
+    pack_payload = {
+        "id": pack_id,
+        "name": req.name.strip(),
+        "created_at": datetime.now().isoformat(),
+        "sample_chars": total_len,
+        "metrics": {
+            "avg_sentence_len": avg_sentence_len,
+            "avg_para_len": avg_para_len,
+            "dialogue_pct": dialogue_pct,
+        },
+        "style_summary": style_summary,
+        "prompt_injection": prompt_injection,
+    }
+    pack_path.write_text(yaml.safe_dump(pack_payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    return {
+        "code": 0,
+        "message": "success",
+        "data": pack_payload,
+    }
+
+
 # ============================================================
 # ProseForge Outline Versioning — /creative/outline-versions/*
 # ============================================================
@@ -1331,6 +1583,175 @@ async def run_pipeline_review(req: ReviewRequest):
     """运行多Agent审读"""
     result = await CREATIVE.pipeline_review(req.content, req.chapter_no, req.mode, req.context)
     return {"code": 0, "message": "success", "data": result}
+
+
+class CrossReviewRequest(BaseModel):
+    novel_id: str
+    start_chapter: int = Field(1, ge=1)
+    end_chapter: int = Field(3, ge=1)
+    flagship_first3: bool = True
+    every_20_transition: bool = False
+    model_a: Optional[str] = None
+    model_b: Optional[str] = None
+
+
+@router.post("/pipeline/cross-review")
+async def run_dual_model_cross_review(req: CrossReviewRequest):
+    """
+    双模型交叉终审（Phase 4.2）：
+    1. 模型 A（初审官）结合确定性硬伤提取候选问题列表；
+    2. 模型 B（复核官）对照原文逐条核查，输出「复核确认（confirmed）」与「已驳回误报（dismissed）」；
+    """
+    import json as _json
+    import re as _re
+    from app.core.database import get_standalone_db
+    from app.services.unified_review_service import UnifiedReviewService
+
+    start_ch = min(req.start_chapter, req.end_chapter)
+    end_ch = max(req.start_chapter, req.end_chapter)
+
+    db = await get_standalone_db("app")
+    try:
+        cur = await db.execute(
+            "SELECT id, title, chapter_num, content FROM chapters WHERE novel_id = ? "
+            "ORDER BY chapter_num ASC, id ASC",
+            (str(req.novel_id),),
+        )
+        all_rows = await cur.fetchall()
+    finally:
+        await db.close()
+
+    selected = []
+    for idx, row in enumerate(all_rows, start=1):
+        cno = int(row[2] or idx)
+        if start_ch <= cno <= end_ch:
+            selected.append({"id": str(row[0]), "title": row[1] or f"第{cno}章", "chapter_no": cno, "content": row[3] or ""})
+    if not selected and all_rows:
+        selected = [
+            {"id": str(r[0]), "title": r[1] or f"第{i}章", "chapter_no": int(r[2] or i), "content": r[3] or ""}
+            for i, r in enumerate(all_rows[:3], start=1)
+        ]
+
+    # 1. 初审收集（确定性矩阵 + 模型 A）
+    initial_findings: List[Dict[str, Any]] = []
+    combined_sample = []
+    for ch in selected[:5]:
+        body = ch["content"].strip()
+        if not body:
+            continue
+        combined_sample.append(f"【第{ch['chapter_no']}章 {ch['title']}】\n{body[:1200]}")
+        audit = UnifiedReviewService.run_deterministic_audit(body, chapter_no=ch["chapter_no"])
+        for dim_val in (audit.get("dimensions") or {}).values():
+            for f in (dim_val.get("findings") or [])[:3]:
+                initial_findings.append({
+                    "id": f"f_{len(initial_findings) + 1}",
+                    "chapter_no": ch["chapter_no"],
+                    "category": dim_val.get("name", "质量"),
+                    "issue": f.get("message", ""),
+                    "evidence": str(f.get("evidence") or "")[:120],
+                    "source": "model_a_initial",
+                })
+
+    sample_text = "\n\n".join(combined_sample)[:4500]
+    try:
+        from app.core.llm_helper import call_llm
+        focus_notes = []
+        if req.flagship_first3:
+            focus_notes.append("重点强化黄金前三章的开篇钩子、人设辨识度与冲突节奏")
+        if req.every_20_transition:
+            focus_notes.append("重点检查卷间/每 20 章大过渡衔接是否生硬或断档")
+        prompt_a = (
+            "你是【初审官（模型 A）】。请审读以下章节节选，找出最真实的 3–5 处剧情/人设/节奏/AI味问题。\n"
+            f"审读重点：{'；'.join(focus_notes) or '常规全维度终审'}。\n"
+            "严格输出 JSON 数组：[{\"chapter_no\": 1, \"category\": \"节奏\", \"issue\": \"具体问题\", \"evidence\": \"原文短句\"}]\n\n"
+            f"{sample_text}"
+        )
+        kwargs_a: Dict[str, Any] = {"messages": [{"role": "user", "content": prompt_a}], "temperature": 0.3, "max_tokens": 900}
+        if req.model_a:
+            kwargs_a["model"] = req.model_a
+        out_a = await call_llm(**kwargs_a)
+        if isinstance(out_a, str) and "[" in out_a:
+            m = _re.search(r"\[[\s\S]*\]", out_a)
+            if m:
+                parsed_a = _json.loads(m.group(0))
+                if isinstance(parsed_a, list):
+                    for item in parsed_a[:5]:
+                        if isinstance(item, dict) and str(item.get("issue") or "").strip():
+                            initial_findings.append({
+                                "id": f"f_{len(initial_findings) + 1}",
+                                "chapter_no": int(item.get("chapter_no") or start_ch),
+                                "category": str(item.get("category") or "综合")[:20],
+                                "issue": str(item["issue"]).strip()[:200],
+                                "evidence": str(item.get("evidence") or "").strip()[:120],
+                                "source": "model_a_llm",
+                            })
+    except Exception as e_a:
+        logger.warning(f"[CrossReview] 模型 A 初审降级: {e_a}")
+
+    # 2. 模型 B 复核（对照原文确认/驳回误报）
+    confirmed: List[Dict[str, Any]] = []
+    dismissed: List[Dict[str, Any]] = []
+
+    if initial_findings:
+        verdict_map: Dict[str, Dict[str, Any]] = {}
+        try:
+            from app.core.llm_helper import call_llm
+            prompt_b = (
+                "你是【独立复核官（模型 B）】。请对照原文逐条复核初审官提出的候选问题，剔除吹毛求疵或无原文依据的误报。\n"
+                "严格输出 JSON 数组：[{\"id\": \"f_1\", \"verdict\": \"confirm 或 dismiss\", \"reason\": \"一句话复核依据\", \"fix\": \"若 confirm 给出一句改法\"}]\n\n"
+                f"【初审候选列表】\n{_json.dumps(initial_findings, ensure_ascii=False)}\n\n"
+                f"【原文节选】\n{sample_text[:3000]}"
+            )
+            kwargs_b: Dict[str, Any] = {"messages": [{"role": "user", "content": prompt_b}], "temperature": 0.2, "max_tokens": 900}
+            if req.model_b:
+                kwargs_b["model"] = req.model_b
+            out_b = await call_llm(**kwargs_b)
+            if isinstance(out_b, str) and "[" in out_b:
+                m = _re.search(r"\[[\s\S]*\]", out_b)
+                if m:
+                    parsed_b = _json.loads(m.group(0))
+                    if isinstance(parsed_b, list):
+                        for v in parsed_b:
+                            if isinstance(v, dict) and v.get("id"):
+                                verdict_map[str(v["id"])] = v
+        except Exception as e_b:
+            logger.warning(f"[CrossReview] 模型 B 复核降级为规则裁定: {e_b}")
+
+        for item in initial_findings:
+            v = verdict_map.get(item["id"])
+            if v:
+                decision = str(v.get("verdict") or "confirm").lower()
+                enriched = {
+                    **item,
+                    "reason": str(v.get("reason") or "对照原文复核完成")[:180],
+                    "fix": str(v.get("fix") or "")[:200],
+                }
+                if "dismiss" in decision or "驳回" in decision:
+                    dismissed.append(enriched)
+                else:
+                    confirmed.append(enriched)
+            else:
+                # 规则保底：有原文证据的确认，无证据且字数过短的驳回为低置信提示
+                if item.get("evidence"):
+                    confirmed.append({**item, "reason": "原文证据明确，建议精修", "fix": "结合上下文定向微调"})
+                else:
+                    dismissed.append({**item, "reason": "缺少明确原文定位，已降级驳回以防误报", "fix": ""})
+
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "novel_id": str(req.novel_id),
+            "chapter_range": f"{start_ch}-{end_ch}",
+            "chapters_reviewed": len(selected),
+            "initial_count": len(initial_findings),
+            "confirmed_count": len(confirmed),
+            "dismissed_count": len(dismissed),
+            "initial_findings": initial_findings,
+            "confirmed": confirmed,
+            "dismissed": dismissed,
+        },
+    }
 
 
 @router.post("/pipeline/run-unified")

@@ -159,6 +159,8 @@ export const INLINE_AI_ACTIONS = [
   { label: '缩写', icon: '✂️', prompt: '请将以下内容精简缩写，保留核心信息：\n\n' },
   { label: '润色', icon: '✨', prompt: '请润色优化以下文本，使其更加流畅优美：\n\n' },
   { label: '对话', icon: '💬', prompt: '请优化以下对话，使角色语言更加鲜明独特：\n\n' },
+  { label: '去AI味', icon: '🧹', prompt: '请深度改写以下段落，彻底去除“空气仿佛凝固”“眼中闪过一丝”“不由自主”等 AI 套话与工整排比，用更接地气的动作细节和参差句长重写，保留原情节与人物关系：\n\n' },
+  { label: '加强冲突', icon: '⚡', prompt: '请重写以下段落，拉高戏剧冲突、悬念张力与情绪对抗，压缩平淡过渡，让人物交锋更有压迫感与爽点，保留核心剧情走向：\n\n' },
 ];
 
 export const mockMemos: MemoItem[] = [];

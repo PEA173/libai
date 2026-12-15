@@ -1251,9 +1251,15 @@ function ChapterEditorInner() {
     worldNodes: ExtractedWorldNode[];
     existingSkipped: string[];
   } | null>(null);
+  const [wbLastCreated, setWbLastCreated] = useState<{
+    charIds: string[];
+    worldIds: string[];
+    count: number;
+  } | null>(null);
+  const [wbUndoing, setWbUndoing] = useState(false);
   const wbDebounceRef = useRef<number | null>(null);
 
-  const runEntityExtraction = useCallback(async (content: string) => {
+  const runEntityExtraction = useCallback(async (content: string, isManual: boolean = false) => {
     const nid = activeNovelId;
     const text = (content || '').trim();
     if (!nid || text.length < 60) return; // 太短没有可抽的设定，别浪费一次 LLM 调用
@@ -1271,6 +1277,9 @@ function ChapterEditorInner() {
         });
       } else {
         setWbResult(null);
+        if (isManual) {
+          message.info('本章暂未发现设定库外的新人物或世界观');
+        }
       }
     } catch (err) {
       console.error('抽取新设定失败:', err);
@@ -1284,7 +1293,7 @@ function ChapterEditorInner() {
   const handleAiEditApplied = useCallback((_afterText: string) => {
     if (wbDebounceRef.current) window.clearTimeout(wbDebounceRef.current);
     wbDebounceRef.current = window.setTimeout(() => {
-      void runEntityExtraction(editor?.getText() || '');
+      void runEntityExtraction(editor?.getText() || '', false);
     }, 1500);
   }, [runEntityExtraction, editor]);
 
@@ -1294,7 +1303,7 @@ function ChapterEditorInner() {
       message.warning('正文太短，还没有可抽取的设定');
       return;
     }
-    void runEntityExtraction(text);
+    void runEntityExtraction(text, true);
   }, [editor, runEntityExtraction]);
 
   // 勾选回写：走既有 charactersApi / worldApi 创建接口，保证 world_model 同步等副作用一致；
@@ -1307,6 +1316,8 @@ function ChapterEditorInner() {
     }
     setWbSubmitting(true);
     const added: HighlightEntity[] = [];
+    const createdCharIds: string[] = [];
+    const createdWorldIds: string[] = [];
     let failed = 0;
     try {
       for (const c of chars) {
@@ -1317,8 +1328,12 @@ function ChapterEditorInner() {
             description: c.description || '',
             background: [c.identity, c.faction].filter(Boolean).join('·'),
           } as any);
+          const createdId = res?.data?.id ?? res?.id;
+          if (createdId !== undefined && createdId !== null) {
+            createdCharIds.push(String(createdId));
+          }
           added.push({
-            id: String(res?.data?.id ?? c.name),
+            id: String(createdId ?? c.name),
             name: c.name,
             type: 'character',
             description: c.description || '',
@@ -1336,8 +1351,12 @@ function ChapterEditorInner() {
             category: w.category || '其他',
             description: w.description || '',
           } as any);
+          const createdId = res?.data?.id ?? res?.id;
+          if (createdId !== undefined && createdId !== null) {
+            createdWorldIds.push(String(createdId));
+          }
           added.push({
-            id: String(res?.data?.id ?? w.name),
+            id: String(createdId ?? w.name),
             name: w.name,
             type: 'world',
             description: w.description || '',
@@ -1350,6 +1369,13 @@ function ChapterEditorInner() {
       if (added.length > 0 && editor) {
         editor.chain().addEntities(added).run();
       }
+      if (createdCharIds.length > 0 || createdWorldIds.length > 0) {
+        setWbLastCreated({
+          charIds: createdCharIds,
+          worldIds: createdWorldIds,
+          count: createdCharIds.length + createdWorldIds.length,
+        });
+      }
       if (failed === 0) {
         message.success(`已回写 ${added.length} 项设定，正文中的名字已同步高亮`);
       } else {
@@ -1360,6 +1386,41 @@ function ChapterEditorInner() {
       setWbSubmitting(false);
     }
   }, [activeNovelId, editor]);
+
+  const handleUndoWriteback = useCallback(async () => {
+    if (!wbLastCreated) return;
+    setWbUndoing(true);
+    let undone = 0;
+    let failed = 0;
+    try {
+      for (const id of wbLastCreated.charIds) {
+        try {
+          await charactersApi.remove(id);
+          undone += 1;
+        } catch (err) {
+          console.warn(`[ChapterEditor] 撤销角色回写失败 id=${id}:`, err);
+          failed += 1;
+        }
+      }
+      for (const id of wbLastCreated.worldIds) {
+        try {
+          await worldApi.remove(id);
+          undone += 1;
+        } catch (err) {
+          console.warn(`[ChapterEditor] 撤销世界观回写失败 id=${id}:`, err);
+          failed += 1;
+        }
+      }
+      if (failed === 0) {
+        message.success(`已撤销上次写入的 ${undone} 项设定`);
+      } else {
+        message.warning(`已撤销 ${undone} 项，${failed} 项未能撤销`);
+      }
+      setWbLastCreated(null);
+    } finally {
+      setWbUndoing(false);
+    }
+  }, [wbLastCreated]);
 
   /* ---- 划词锁定文本状态 ---- */
   const [lockedSelectedText, setLockedSelectedText] = useState<string | undefined>(undefined);
@@ -3343,8 +3404,16 @@ function ChapterEditorInner() {
         <EditorFindReplaceBar
           open={findReplaceOpen}
           editor={editor}
+          novelId={activeNovelId ? String(activeNovelId) : undefined}
           onClose={() => setFindReplaceOpen(false)}
           onChanged={debouncedSetUnsaved}
+          onBookReplaced={() => {
+            if (activeNovelId && selectedChapter && editor) {
+              void useNovelStore.getState().loadChapters(activeNovelId).then(() =>
+                loadChapterContent(editor, String(selectedChapter)),
+              );
+            }
+          }}
         />
         {/* --- 顶部工具栏（固定展开，不再提供收起） --- */}
         <div style={{ position: 'relative', flexShrink: 0 }}>
@@ -3540,7 +3609,7 @@ function ChapterEditorInner() {
                   AI 续写
                 </Button>
               </Tooltip>
-              <Tooltip title="扫描本章正文，找出设定库里还没有的人物/世界观，勾选后一键回写">
+              <Tooltip title="扫描本章正文，抽取设定库外的新人物与世界观，勾选确认后写入并支持撤销">
                 <Button
                   size="small"
                   data-testid="entity-scan-btn"
@@ -3548,9 +3617,21 @@ function ChapterEditorInner() {
                   loading={wbAnalyzing}
                   onClick={handleManualExtract}
                 >
-                  扫本章新设定
+                  更新本章资料
                 </Button>
               </Tooltip>
+              {wbLastCreated && (
+                <Button
+                  size="small"
+                  type="link"
+                  data-testid="entity-writeback-undo-btn"
+                  loading={wbUndoing}
+                  onClick={() => void handleUndoWriteback()}
+                  style={{ paddingInline: 4 }}
+                >
+                  撤销上次写入（{wbLastCreated.count}）
+                </Button>
+              )}
               {wbAnalyzing && (
                 <span style={{ fontSize: 12, color: THEME.textTertiary }}>
                   正在抽取正文里还没入库的人物/世界观…
@@ -3687,6 +3768,16 @@ function ChapterEditorInner() {
           <EditorStatusBar
             chapterStats={chapterStats}
             totalWordCount={totalWordCount}
+            chapterText={editor?.getText?.() || ''}
+            shortStorySpec={
+              String(currentNovel?.genre || '').includes('短篇')
+                ? {
+                    targetWords: 12000,
+                    totalSections: Math.max(8, activeNovelChapters.length),
+                    completedSections: activeNovelChapters.filter((c: any) => (c.wordCount || 0) >= 300).length,
+                  }
+                : undefined
+            }
             lastModifiedAt={(() => {
               const ch = chapters.find(c => c.id === selectedChapter);
               if (ch?.updatedAt) {

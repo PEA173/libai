@@ -27,7 +27,6 @@ import {
   Select,
   Switch,
   message,
-  Drawer,
   Avatar,
   Checkbox,
   Popover,
@@ -2385,9 +2384,12 @@ export default function MarketRadar() {
 
       {/* AI 提示词统一配置弹窗 */}
 
-      {/* V10 搜索结果独立 Drawer — 不影响底层分类书籍列表 */}
-      <Drawer
+      {/* V10 搜索结果独立弹窗 — 不影响底层分类书籍列表 */}
+      <Modal
         destroyOnClose={true}
+        centered
+        footer={null}
+        width={620}
         title={
           <Space>
             <SearchOutlined style={{ color: 'var(--ds-accent)' }} />
@@ -2400,9 +2402,8 @@ export default function MarketRadar() {
           </Space>
         }
         open={searchDrawerOpen}
-        onClose={() => setSearchDrawerOpen(false)}
-        size={560}
-        styles={{ body: { padding: '12px 16px' } }}
+        onCancel={() => setSearchDrawerOpen(false)}
+        styles={{ body: { padding: '12px 4px', maxHeight: '72vh', overflowY: 'auto' } }}
       >
         {/* 抽屉顶部内置搜索框 + 搜索历史记录 */}
         <div
@@ -3043,7 +3044,7 @@ export default function MarketRadar() {
           )}
           </div>
         </Spin>
-      </Drawer>
+      </Modal>
 
       {/* V22.24 应用内试读抽屉（复用下载书库阅读器：前十章 + 上一章/下一章 + 番茄原文跳转） */}
       <DownloadedNovelDrawer

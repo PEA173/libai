@@ -1,0 +1,193 @@
+{
+  "timestamp": "2026-12-14T03:58:39.944Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "modules": {
+    "chapter_editor": {
+      "url": "/chapters/1797220725864",
+      "ok": true,
+      "httpErrors": [
+        {
+          "status": 422,
+          "url": "/api/guard/check"
+        },
+        {
+          "status": 405,
+          "url": "/api/novel/1797220725864/chapters/1797220725927/snapshots"
+        },
+        {
+          "status": 404,
+          "url": "/api/book/export/manuscript"
+        },
+        {
+          "status": 404,
+          "url": "/api/book/export/manuscript"
+        }
+      ],
+      "consoleErrors": [
+        "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+        "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead.",
+        "Warning: [antd: Drawer] `width` is deprecated. Please use `size` instead.",
+        "Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)",
+        "Warning: [antd: message] Static function can not consume context like dynamic theme. Please use 'App' component instead.",
+        "Failed to load resource: the server responded with a status of 405 (Method Not Allowed)",
+        "Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "apiCallsCount": 89,
+      "details": {
+        "bodyLength": 579,
+        "hasErrorBoundary": false,
+        "hasChapterContent": false,
+        "hasStatusBarWords": true,
+        "hasProseMirror": true,
+        "inlinePopupMatchedBtns": [
+          "AI 续写"
+        ],
+        "guardCheckLive": {
+          "status": 422,
+          "body": "{\"success\":false,\"msg\":\"参数校验失败：text 格式不正确\",\"data\":[]}"
+        },
+        "snapshotLive": {
+          "createStatus": 200,
+          "listStatus": 405,
+          "listSnippet": "{\"detail\":\"Method Not Allowed\"}"
+        },
+        "exportLive": {
+          "txtStatus": 404,
+          "txtBody": "{\"detail\":\"Not Found\"}",
+          "docxStatus": 404,
+          "docxBody": "{\"detail\":\"Not Found\"}"
+        },
+        "sampleApis": [
+          {
+            "status": 304,
+            "url": "/src/api/webBrowser.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/inspiration.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/inspirationBox.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/client.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/ai.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/learningMethods.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/creative.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/chat.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/chatThreads.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/token.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/skill.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/health.ts"
+          }
+        ]
+      }
+    },
+    "character_graph": {
+      "url": "/chapters/1797220725864/tools/graph",
+      "ok": true,
+      "httpErrors": [],
+      "consoleErrors": [
+        "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+        "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead."
+      ],
+      "apiCallsCount": 67,
+      "details": {
+        "bodyLength": 512,
+        "hasErrorBoundary": false,
+        "hasGraphUI": true,
+        "snippet": "人物关系\n作品 · 真机体检临时作品_1797220725853\nCtrl+Shift+P\n工作区\n作品\n孵化\n作品\n孵化项目\n封面创作\nAI 扫榜/排行榜\n漫剧工坊\n素材与灵感\n模型与设置\n作品 · 真机体检临时作品_1797220725853\n全部\n男频\n女频\n剧本\n真机体检临时作品_1797220725853\n2 章 · 100 字\n去书架新建\n章节部分: 真机体检临时作品_1797220725853\n新建孵化项目\nAI 扫榜/排行榜\n封面创作\n漫剧工坊\n真机体检临时作品_1797220725853\n作品 · 真机体检临时作品_1797220725853\n阅读分析\n大纲设定总览\n返回编辑",
+        "sampleApis": [
+          {
+            "status": 200,
+            "url": "/src/api/webBrowser.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/platformAuth.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/token.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/skill.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/inspiration.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/inspirationBox.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/ai.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/health.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/client.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/downloader.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/unwrap.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/reader/api/bridge.ts"
+          }
+        ]
+      }
+    }
+  },
+  "cleanup": {
+    "novelDeleted": true,
+    "verifiedGone": true
+  },
+  "fatalErrors": [],
+  "hasAuthToken": true,
+  "tempNovelCreate": {
+    "status": 200,
+    "novelId": "1797220725864",
+    "chapterId": "1797220725927",
+    "raw": "{\"code\":0,\"message\":\"success\",\"data\":{\"id\":\"1797220725864\",\"title\":\"真机体检临时作品_1797220725853\",\"description\":\"用于真机全链路体检的临时作品，验完即删\",\"genre\":\"东方仙侠\",\"tags\":[],\"status\":\"draft\",\"word_count\":0,\"author\":\"\",\"created_at\":\"2026-12-1"
+  }
+}

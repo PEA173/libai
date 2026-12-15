@@ -758,38 +758,45 @@ export const SHORT_KEY_TAGS: LexiconTag[] = [
 ];
 
 /**
- * 频道名 → 分类列表（UI 选项；短篇自动切换至短篇专属题材分类）
+ * 频道名 → 分类列表（UI 选项；短篇不分男女频，合并展示全部短篇题材分类）
  */
 export function categoriesOfChannel(
   channel: ChannelKey | '',
   storyLength: 'long' | 'short' = 'long',
 ): string[] {
+  if (storyLength === 'short') {
+    const merged = new Set<string>([
+      ...SHORT_STORY_CATEGORIES.female,
+      ...SHORT_STORY_CATEGORIES.male,
+    ]);
+    return [...merged];
+  }
   if (!channel) return [];
-  return storyLength === 'short' ? SHORT_STORY_CATEGORIES[channel] : CREATION_CATEGORIES[channel];
+  return CREATION_CATEGORIES[channel];
 }
 
 /**
- * 频道名 → 核心流派列表（短篇彻底隔离至 SHORT_CORE_GENRES，绝不混入长篇 170 流派）
+ * 频道名 → 核心流派列表（短篇不分男女频，返回全部 SHORT_CORE_GENRES）
  */
 export function genresOfChannel(
   channel: ChannelKey | '',
   storyLength: 'long' | 'short' = 'long',
 ): LexiconGenre[] {
-  const pool = storyLength === 'short' ? SHORT_CORE_GENRES : CORE_GENRES;
-  if (!channel) return pool;
-  return pool.filter((g) => g.channels.includes(channel));
+  if (storyLength === 'short') return SHORT_CORE_GENRES;
+  if (!channel) return CORE_GENRES;
+  return CORE_GENRES.filter((g) => g.channels.includes(channel));
 }
 
 /**
- * 频道名 → 关键标签列表（短篇彻底隔离至 SHORT_KEY_TAGS，绝不混入长篇 159 标签）
+ * 频道名 → 关键标签列表（短篇不分男女频，返回全部 SHORT_KEY_TAGS）
  */
 export function tagsOfChannel(
   channel: ChannelKey | '',
   storyLength: 'long' | 'short' = 'long',
 ): LexiconTag[] {
-  const pool = storyLength === 'short' ? SHORT_KEY_TAGS : KEY_TAGS;
-  if (!channel) return pool;
-  return pool.filter((t) => t.channels.includes(channel));
+  if (storyLength === 'short') return SHORT_KEY_TAGS;
+  if (!channel) return KEY_TAGS;
+  return KEY_TAGS.filter((t) => t.channels.includes(channel));
 }
 
 /** 频道中文名 */

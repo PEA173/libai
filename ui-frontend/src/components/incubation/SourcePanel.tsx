@@ -207,55 +207,64 @@ export const SourcePanel: React.FC<SourcePanelProps> = ({ project, isDark: _isDa
               <AimOutlined style={{ color: 'var(--ds-accent)', fontSize: 13 }} />
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ds-text-primary)' }}>孵化定位</span>
               <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginLeft: 'auto' }}>
-                {bpChannel && bpCategory ? `${channelName(bpChannel)} · ${bpCategory}` : '未设定'}
+                {project.blueprint?.story_length === 'short'
+                  ? (bpCategory ? `短篇 · ${bpCategory}` : '未设定')
+                  : (bpChannel && bpCategory ? `${channelName(bpChannel)} · ${bpCategory}` : '未设定')}
               </span>
             </button>
             {posOpen && (
               <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {/* 窄面板专用轻量竖排编辑（宽版 SourcePositioningCard 在 196px 下无法适配） */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 10.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
-                  <Radio.Group
-                    size="small"
-                    value={bpChannel || undefined}
-                    onChange={(e) => {
-                      const next = e.target.value as ChannelKey;
-                      void updateProject(project.project_id, {
-                        blueprint: {
-                          ...project.blueprint,
-                          channel: next,
-                          category: '',
-                          genre: '',
-                        },
-                      });
-                    }}
-                    options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
-                    optionType="button"
-                    buttonStyle="solid"
-                    style={{ display: 'flex' }}
-                  />
-                </div>
+                {project.blueprint?.story_length !== 'short' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <span style={{ fontSize: 10.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
+                    <Radio.Group
+                      size="small"
+                      value={bpChannel || undefined}
+                      onChange={(e) => {
+                        const next = e.target.value as ChannelKey;
+                        void updateProject(project.project_id, {
+                          blueprint: {
+                            ...project.blueprint,
+                            channel: next,
+                            category: '',
+                            genre: '',
+                          },
+                        });
+                      }}
+                      options={CREATION_CHANNELS.map((c) => ({ label: c.name, value: c.id }))}
+                      optionType="button"
+                      buttonStyle="solid"
+                      style={{ display: 'flex' }}
+                    />
+                  </div>
+                )}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ fontSize: 10.5, color: 'var(--ds-text-tertiary)' }}>
-                    分类（单选{bpChannel ? ` · ${channelName(bpChannel)}` : ''}）
+                    {project.blueprint?.story_length === 'short'
+                      ? '短篇题材（单选）'
+                      : `分类（单选${bpChannel ? ` · ${channelName(bpChannel)}` : ''}）`}
                   </span>
                   <Select
                     size="small"
                     showSearch
                     optionFilterProp="label"
-                    placeholder={bpChannel ? '选择分类' : '请先选择频道'}
+                    placeholder={project.blueprint?.story_length === 'short' ? '选择短篇题材' : (bpChannel ? '选择分类' : '请先选择频道')}
                     value={bpCategory || undefined}
-                    disabled={!bpChannel}
+                    disabled={project.blueprint?.story_length !== 'short' && !bpChannel}
                     onChange={(v) => {
                       void updateProject(project.project_id, {
                         blueprint: {
                           ...project.blueprint,
                           category: v,
-                          genre: `${channelName(bpChannel as ChannelKey)}-${v}`,
+                          genre: project.blueprint?.story_length === 'short' ? `短篇-${v}` : `${channelName(bpChannel as ChannelKey)}-${v}`,
                         },
                       });
                     }}
-                    options={categoriesOfChannel(bpChannel as ChannelKey).map((c) => ({ label: c, value: c }))}
+                    options={categoriesOfChannel(
+                      bpChannel as ChannelKey,
+                      project.blueprint?.story_length === 'short' ? 'short' : 'long',
+                    ).map((c) => ({ label: c, value: c }))}
                   />
                 </div>
                 <span style={{ fontSize: 10.5, color: 'var(--ds-text-tertiary)' }}>

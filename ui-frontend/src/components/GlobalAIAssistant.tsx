@@ -7791,6 +7791,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
                     )
                     : undefined}
                   isStreaming={isStreaming}
+                  isLatestAssistantMsg={msg.role === 'assistant' && msg.id === lastNonSystemMsg?.id}
                   followUpSuggestions={
                     !state.isStreaming &&
                     msg.role === 'assistant' &&

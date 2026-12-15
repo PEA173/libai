@@ -1,0 +1,290 @@
+{
+  "timestamp": "2026-12-14T03:56:44.660Z",
+  "electronVersion": "45.2.1",
+  "reducedMotion": true,
+  "modules": {
+    "market_radar": {
+      "url": "/market",
+      "ok": true,
+      "httpErrors": [],
+      "consoleErrors": [
+        "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+        "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead.",
+        "Warning: [antd: Space] `direction` is deprecated. Please use `orientation` instead."
+      ],
+      "apiCallsCount": 50,
+      "details": {
+        "bodyLength": 8333,
+        "hasErrorBoundary": false,
+        "hasBooksOrRows": true,
+        "hasSyncBtn": true,
+        "hasDeconstructEntry": true,
+        "snippet": "梨白 · 笔最好使 · 搜索作品、章节、设定、功能或输入 > 指令...\nCtrl+Shift+P\nAI 扫榜/排行榜\n作品\n孵化项目\n封面创作\nAI 扫榜/排行榜\n漫剧工坊\n素材与灵感\n模型与设置\nAI 扫榜\n市场热点与题材分析\n新建孵化项目\nAI 扫榜/排行榜\nAI 扫榜/排行榜\nAI 扫榜\nAI 扫榜\n排行榜\nAI 解读\n番茄\n番茄小说\nz-ai/glm-5.3-flash\n更新: 0秒前\n同步\n每天 ▾\n女频阅读榜\n7381万\n女频新书榜\n3169万\n男频阅读榜\n1.67亿\n男频新书榜\n5043万\n短故事\n只看黑马 (3)\n西方奇幻\n东方仙侠\n科幻末世\n都市日常\n都市修真\n都市高武\n历史古代\n战神赘婿\n都市种田\n传统玄幻\n历史脑洞\n悬疑脑洞\n都市脑洞\n玄幻脑洞\n悬疑灵异\n抗战谍战\n游戏体育\n动漫衍生\n男频衍生\n今日创作风向标\n阅读榜 · 西方奇幻 · 2026-12-14 11:5",
+        "sampleApis": [
+          {
+            "status": 304,
+            "url": "/src/api/webBrowser.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/client.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/inspirationBox.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/inspiration.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/ai.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/learningMethods.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/creative.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/chat.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/chatThreads.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/token.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/skill.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/health.ts"
+          }
+        ]
+      }
+    },
+    "ranking": {
+      "url": "/ranking",
+      "ok": true,
+      "httpErrors": [],
+      "consoleErrors": [
+        "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+        "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead."
+      ],
+      "apiCallsCount": 60,
+      "details": {
+        "bodyLength": 9927,
+        "hasErrorBoundary": false,
+        "hasPlatforms": true,
+        "svgCount": 96,
+        "hasDeconstructText": true,
+        "snippet": "梨白 · 笔最好使 · 搜索作品、章节、设定、功能或输入 > 指令...\nCtrl+Shift+P\nAI 扫榜/排行榜\n作品\n孵化项目\n封面创作\nAI 扫榜/排行榜\n漫剧工坊\n素材与灵感\n模型与设置\nAI 扫榜\n市场热点与题材分析\n新建孵化项目\nAI 扫榜/排行榜\nAI 扫榜/排行榜\n排行榜\nAI 扫榜\n排行榜\n番茄\n番茄小说\nAI 解读\n全网趋势与迁移\nz-ai/glm-5.3-flash\n2026/12/14 11:56:57\n女频阅读榜\n女频新书榜\n男频阅读榜\n男频新书榜\n短故事\n榜单书籍\n570（已加载 30）\n最高热度\n4,124,856\n平均收藏\n平台未提供\n连载占比\n90%\n01\n-\n骇夜：我在恐怖游戏里暴富\n悬疑脑洞\n连载中\n阿一不是阿二\n悬疑脑洞\n【评分刚出后面会涨，无限流+微惊悚+原创副本+无女主】 一栋屹立在永夜中的大楼，一群被困于楼中的玩家。 他们必须不断参与诡异至",
+        "sampleApis": [
+          {
+            "status": 200,
+            "url": "/api/ranking/proxy-image?url=https%3A%2F%2Fp3-reading-sign.fqnovelpic.com%2Fnovel-pic%2Fp2o38e0ac3221c93d255029503b040bb825~tplv-resize%3A225%3A0.image%3Flk3s%3D5b7047ff%26x-expires%3D1797825413%26x-signature%3Df5YSFRjylOcaYOvIgHp8B2xpG0M%253D"
+          },
+          {
+            "status": 200,
+            "url": "/api/ranking/proxy-image?url=https%3A%2F%2Fp3-reading-sign.fqnovelpic.com%2Fnovel-pic%2Fp2oe549d836b4385f4fd5e0c3028f74a0f6~tplv-resize%3A225%3A0.image%3Flk3s%3D5b7047ff%26x-expires%3D1797825413%26x-signature%3D7lQMopTKHuhMiRWUJEEMHtApM%252FQ%253D"
+          },
+          {
+            "status": 200,
+            "url": "/api/ranking/proxy-image?url=https%3A%2F%2Fp3-reading-sign.fqnovelpic.com%2Fnovel-pic%2F999c8a1d05578d7aec77def618f7f4e6~tplv-resize%3A225%3A0.image%3Flk3s%3D5b7047ff%26x-expires%3D1797825413%26x-signature%3DQh66dpQvFKhZP%252Fd7Fv%252Bzv28LT9s%253D"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/webBrowser.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/platformAuth.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/proseforgeApi.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/novel.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/fsWatch.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/client.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/token.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/inspirationBox.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/inspiration.ts"
+          }
+        ]
+      }
+    },
+    "cover_studio": {
+      "url": "/cover",
+      "ok": true,
+      "httpErrors": [],
+      "consoleErrors": [
+        "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+        "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead."
+      ],
+      "apiCallsCount": 57,
+      "details": {
+        "bodyLength": 1323,
+        "hasErrorBoundary": false,
+        "btnCount": 107,
+        "hasPlatformSpec": true,
+        "snippet": "梨白 · 笔最好使 · 搜索作品、章节、设定、功能或输入 > 指令...\nCtrl+Shift+P\n封面创作\n作品\n孵化项目\n封面创作\nAI 扫榜/排行榜\n漫剧工坊\n素材与灵感\n模型与设置\n封面创作\nAI 封面生成与排版设计\n新建孵化项目\nAI 扫榜/排行榜\n封面创作\n封面创作\n生成记录\n0\n暂无生成记录\n一键生成首张\n封面预览\n安全区\n小图压测\n下载\n7平台导出\n设为封面\n预设实时排字预览\n版式：跟随预设\n压暗\n0%\n柔焦\n0px\n封面参数\n写描述\n用参考图\n作品与模型\n作品\n选择作品\n生图模型\n上传底图排版\n未配置生图模型\n支持云端生图 API 或本地 Vulkan 生图引擎\n云端模型\n本地生图\n上传现有底图直接排版（无需生图模型）\n分析模型\n本地视觉模型 Qwen2.5-VL-3B（封面分析）\n提示词\nAI 帮写\n留空则按你选的风格与作品信息自动生成\n0 / 800\n负向提示词（可选",
+        "sampleApis": [
+          {
+            "status": 304,
+            "url": "/src/api/webBrowser.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/client.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/inspirationBox.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/inspiration.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/ai.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/learningMethods.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/creative.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/chat.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/chatThreads.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/token.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/skill.ts"
+          },
+          {
+            "status": 304,
+            "url": "/src/api/health.ts"
+          }
+        ]
+      }
+    },
+    "drama_workshop": {
+      "url": "/creative/drama",
+      "ok": true,
+      "httpErrors": [],
+      "consoleErrors": [
+        "Warning: [antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead.",
+        "Warning: [antd: Spin] `size=\"default\"` is deprecated. Please use `size=\"medium\"` instead.",
+        "Warning: [antd: Space] `direction` is deprecated. Please use `orientation` instead."
+      ],
+      "apiCallsCount": 56,
+      "details": {
+        "bodyLength": 498,
+        "hasErrorBoundary": false,
+        "isLocked": false,
+        "hasCreateBtn": true,
+        "snippet": "梨白 · 笔最好使 · 搜索作品、章节、设定、功能或输入 > 指令...\nCtrl+Shift+P\n漫剧工坊\n作品\n孵化项目\n封面创作\nAI 扫榜/排行榜\n漫剧工坊\n素材与灵感\n模型与设置\n漫剧工坊\n小说改编漫剧：三源立项、分集改编、单集剧本\n新建孵化项目\nAI 扫榜/排行榜\n封面创作\n漫剧工坊\n漫剧工坊\n漫剧工坊\n一本小说 → 分集改编 → 剧本 → 分镜 → 资产 → 逐镜头生成 → 自动渲染 MP4。 当前已上线：三源立项、项目台账与内容自动化四步（批 1~2）；分镜之后（批 3~5）未落地。\n新建漫剧项目\n站内作品\nAI 扫榜作品\n导入小说文本\n选择站内已有作品\n单集时长（秒）\n平台口径内（单集 ≤5 分钟）\n单部总时长（秒）\n单部 120 分钟，约 60 集\n权利状态\n未确认\n仅作提示，不阻断生产\n预算（分，0=不设限）\n不设硬闸门，但首次投产前仍会要求显式确认预计花费\n立项并进",
+        "sampleApis": [
+          {
+            "status": 200,
+            "url": "/src/api/fanqieSiteSearch.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/webBrowser.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/platformAuth.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/client.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/inspirationBox.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/inspiration.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/token.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/skill.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/ai.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/health.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/api/downloader.ts"
+          },
+          {
+            "status": 200,
+            "url": "/src/reader/api/bridge.ts"
+          }
+        ]
+      }
+    }
+  },
+  "cleanup": {
+    "novelDeleted": false,
+    "verifiedGone": false
+  },
+  "fatalErrors": [],
+  "hasAuthToken": true,
+  "tempNovelCreate": {
+    "status": 404,
+    "chapterId": null,
+    "raw": "{\"detail\":\"Not Found\"}"
+  }
+}
