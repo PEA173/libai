@@ -35,6 +35,9 @@ import type { MessageTimelineItem } from '@/api/ai';
 import { charactersApi, worldApi } from '@/api/creative';
 import { chatApi } from '@/api/chat';
 import client from '@/api/client';
+import { getFusionSession, digestFusionSources } from '@/api/fusion';
+import { skillApi } from '@/api/skill';
+import { FUSION_TEXT_BUDGET } from '@/views/fusion/fusionSourceScope';
 import { ProviderAvatar } from '@/components/ProviderAvatar';
 import { AgentPermissionPicker } from '@/components/ai/AgentPermissionPicker';
 import { nudgeApprovalPull } from '@/components/ai/AIWriteApprovalHost';
@@ -217,6 +220,13 @@ import { AgentPlanModePanel, type PlanStepItem } from './ai/AgentPlanModePanel';
 import { type ArtifactDeliverable } from './ai/AgentArtifactCanvasDrawer';
 import { usePresentedArtifacts, presentedFilesFrom } from './ai/presentedArtifacts';
 import { resolveUnverifiedClaims } from './ai/unverifiedClaimBadge';
+import {
+  ATTACHMENT_INLINE_MAX_CHARS,
+  ATTACHMENT_INLINE_TOTAL_MAX_CHARS,
+  shouldOffloadAttachment,
+  slimHistoryEntry,
+} from './ai/chatPayloadOptimizer';
+import { storeSessionAttachment } from '../api/ai';
 import { useTraceStore } from '../stores/useTraceStore';
 import { useViewportWidth } from '../hooks/useViewportWidth';
 
@@ -230,9 +240,9 @@ import { useViewportWidth } from '../hooks/useViewportWidth';
 
 /* ==================== 主组件 ==================== */
 
-/** 附件进模型前的硬上限（单个 / 本轮合计）：防止超大文件撑爆上下文 */
-const ATTACHMENT_MAX_CHARS = 40000;
-const ATTACHMENT_TOTAL_MAX_CHARS = 80000;
+/** 附件内联直喂上限（超过自动走后端无损托管 + 按需翻阅工具，不再硬截断丢弃） */
+const ATTACHMENT_MAX_CHARS = ATTACHMENT_INLINE_MAX_CHARS;
+const ATTACHMENT_TOTAL_MAX_CHARS = ATTACHMENT_INLINE_TOTAL_MAX_CHARS;
 
 const AIAssistant: React.FC = () => {
   const location = useLocation();
@@ -2563,14 +2573,28 @@ ${JSON.stringify(topBooks, null, 2)}
       finalContent = `${anchorText}\n\n${finalContent}`;
     }
 
+    // 必须在任何 await / setState 之前确定：首条消息不能拿旧闭包的 null 作为 session_id。
+    const chatSessionId = newChatSessionId(
+      draftSessionRef.current,
+      stateRef.current.currentSessionId,
+      () => uuidv4(),
+    );
+
     // 手动添加的文本附件（回形针 / 拖拽 / 选文件）：与正文共存，一起进请求体。
-    // 附件必须有硬上限：单个大文件能把整轮上下文撑爆（这里只截附件，不动正文）。
+    // ≤3万字（合计 ≤5万字）直接内联；超长文件自动无损托管到后端附件库，向 AI 注入目录骨架 + 按需翻阅工具，不再硬截断丢弃。
     if (state.attachments.length > 0) {
       let remaining = ATTACHMENT_TOTAL_MAX_CHARS;
       const attachBlocks: string[] = [];
       for (const a of state.attachments) {
         if (a.isImage) continue; // 图片走独立 content block，不把 base64 当文本
         const raw = String(a.content || '');
+        if (shouldOffloadAttachment(raw.length, remaining)) {
+          const stored = await storeSessionAttachment(chatSessionId, a.name, raw);
+          if (stored?.stub) {
+            attachBlocks.push(stored.stub);
+            continue;
+          }
+        }
         const cap = Math.max(0, Math.min(ATTACHMENT_MAX_CHARS, remaining));
         if (cap <= 0) break;
         const body = raw.length > cap
@@ -2612,12 +2636,6 @@ ${JSON.stringify(topBooks, null, 2)}
     messageStartTimeRef.current.set(assistantMsg.id, Date.now());
 
     const newMessages = [...(opts?.baseMessages ?? state.messages), userMsg];
-    // 必须在任何 await / setState 之前确定：首条消息不能拿旧闭包的 null 作为 session_id。
-    const chatSessionId = newChatSessionId(
-      draftSessionRef.current,
-      stateRef.current.currentSessionId,
-      () => uuidv4(),
-    );
     const turnEpoch = ++turnEpochRef.current;
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
@@ -2756,8 +2774,8 @@ ${JSON.stringify(topBooks, null, 2)}
           }
           return { role: m.role, content: contextAwareContent };
         }
-        // 历史消息剥离旧上下文前缀，仅保留用户原始指令
-        return { role: m.role, content: stripContextPrefix(m.content) };
+        // 历史消息剥离旧上下文前缀，并自动折叠早于最近 2 轮的超长历史文本，防止续聊请求体膨胀
+        return { role: m.role, content: slimHistoryEntry(stripContextPrefix(m.content), index, arr.length) };
       }),
     ];
 
@@ -6322,7 +6340,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
   }, [sendFromComposer]);
 
   useEffect(() => {
-    const onStartFusionSmelt = (e: Event) => {
+    const onStartFusionSmelt = async (e: Event) => {
       const detail = (e as CustomEvent<{
         sessionId?: string;
         mode?: 'smelt' | 'open' | 'discuss';
@@ -6347,11 +6365,94 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
           missing?: number[];
           truncated?: number[];
         }>;
+        digestMode?: boolean;
+        sourceDigests?: Array<{
+          book_title: string;
+          source_ref?: string;
+          total_chars: number;
+          chapter_count: number;
+          chapters_toc?: string[];
+          digest: string;
+          opening_sample: string;
+        }>;
+        totalSourceChars?: number;
       }>).detail;
       setMainViewTab('chat');
       setOpen(true);
       if (detail?.mode === 'open') {
         return;
+      }
+      // 兜底：事件未携带正文/骨架（例如工作台旧按钮、原创检查入口）时，从已落库的融合会话资产重建上下文；
+      // 否则 AI 只能看到书名，会误判“本地无源书数据”。超过预算走分批提炼骨架 + 按需翻书工具。
+      let effectiveAttachments = detail?.chapterAttachments;
+      let effectiveDigestMode = Boolean(detail?.digestMode);
+      let effectiveDigests = detail?.sourceDigests;
+      let effectiveTotalSourceChars = detail?.totalSourceChars;
+      let effectiveSkillId = detail?.skillId;
+      let effectiveSkillTitle = detail?.skillTitle;
+      let effectiveSkillContent = detail?.skillContent;
+      if (
+        detail?.sessionId
+        && !(Array.isArray(effectiveAttachments) && effectiveAttachments.length > 0)
+        && !(effectiveDigestMode && Array.isArray(effectiveDigests) && effectiveDigests.length > 0)
+      ) {
+        try {
+          const sess = await getFusionSession(detail.sessionId);
+          const sourceAssets = (sess?.assets ?? []).filter(
+            (a) => a.selected !== false && String(a.content || '').trim().length > 0,
+          );
+          const totalChars = sourceAssets.reduce((s, a) => s + String(a.content || '').trim().length, 0);
+          if (sourceAssets.length > 0) {
+            effectiveTotalSourceChars = totalChars;
+            if (totalChars > FUSION_TEXT_BUDGET) {
+              const digestRes = await digestFusionSources(detail.sessionId);
+              if (digestRes.digests.length > 0) {
+                effectiveDigestMode = true;
+                effectiveDigests = digestRes.digests;
+                effectiveTotalSourceChars = digestRes.total_source_chars || totalChars;
+              }
+            } else {
+              effectiveAttachments = sourceAssets.map((a) => {
+                const refMatch = String(a.source_ref || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
+                const titleMatch = String(a.title || '').match(/第\s*(\d+)\s*[-~至]\s*(\d+)\s*章/);
+                const start = Number(refMatch?.[1] || titleMatch?.[1] || 1);
+                const end = Number(refMatch?.[2] || titleMatch?.[2] || start);
+                return {
+                  bookId: a.source_work_id || a.id,
+                  title: a.source_work_title || a.title || '未命名作品',
+                  start,
+                  end,
+                  text: String(a.content || ''),
+                };
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('[GlobalAIAssistant] 重建融合源书上下文失败:', err);
+        }
+      }
+      // 兜底：事件未携带挂载 Skill 正文时，按会话持久化的 skill_id 重新读取，
+      // 避免从工作台复用入口/原创检查进入时把熔炼时选的 Skill 丢掉。
+      if (!effectiveSkillContent && detail?.sessionId) {
+        try {
+          const sessSkill = await getFusionSession(detail.sessionId);
+          const sessionSkillId = String(sessSkill?.skill_id || '').trim();
+          if (sessionSkillId) {
+            const sres = await skillApi.builtinDetail(sessionSkillId);
+            const sc = String(sres?.data?.content || '');
+            if (sc.trim()) {
+              effectiveSkillId = sessionSkillId;
+              effectiveSkillTitle = sessSkill?.skill_title
+                || String((sres?.data?.meta as Record<string, unknown> | undefined)?.name || '')
+                || sessionSkillId;
+              effectiveSkillContent = sc;
+            } else {
+              console.warn('[GlobalAIAssistant] 会话挂载的 Skill 正文为空:', sessionSkillId);
+            }
+          }
+        } catch (err) {
+          console.warn('[GlobalAIAssistant] 重建融合挂载 Skill 失败:', err);
+        }
       }
       // 若当前活跃会话不属于当前分区（例如残留了通用/他书会话），先切出干净会话再发熔炼指令
       const curState = stateRef.current;
@@ -6379,36 +6480,72 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
       const clsBlock = clsParts.length > 0
         ? `【目标赛道与标签定位（请严格按此赛道与读者预期进行融书）】\n${clsParts.join('\n')}`
         : '';
-      const skillBlock = detail?.skillContent
-        ? `【挂载梨白 Skill：${detail.skillTitle || detail.skillId}（完整正文，必须遵循其中的工作流与输出契约）】\n${String(detail.skillContent)}`
+      const skillBlock = effectiveSkillContent
+        ? `【挂载梨白 Skill：${effectiveSkillTitle || effectiveSkillId}（最高优先级：必须完整遵循其中的工作流与输出契约；若与下方通用节奏冲突，一律以本 Skill 为准）】\n${String(effectiveSkillContent)}`
         : '';
-      const chapterBlocks = (Array.isArray(detail?.chapterAttachments) ? detail.chapterAttachments : [])
-        .map((item) => {
-          const missing = Array.isArray(item.missing) && item.missing.length ? `\n未获取章节：${item.missing.join(',')}` : '';
-          const truncated = Array.isArray(item.truncated) && item.truncated.length ? `\n残章/仅摘要章节：${item.truncated.join(',')}，禁止当作完整正文` : '';
-          return `【本段为用户明确选择的小说正文：《${item.title}》第 ${item.start}-${item.end} 章】${missing}${truncated}\n${item.text}`;
-        });
-      const chapterContext = chapterBlocks.length > 0
-        ? `以下是用户为本轮熔炼明确选择的章节正文。只能依据这些正文与上方书籍信息分析，禁止声称读过未选择的章节或全书：\n\n${chapterBlocks.join('\n\n')}`
+      const isDigestMode = Boolean(effectiveDigestMode && Array.isArray(effectiveDigests) && effectiveDigests.length > 0);
+      const sourceToolGuide = detail?.sessionId
+        ? `\n\n【原书按需查证工具已就绪（session_id="${detail.sessionId}"）】本会话只落库了作者在选书面板中明确选定的章节范围（每本范围见下方各书标注）；任何讨论、拆解与引用都严禁超出该范围，禁止声称读过范围外章节。\n- read_fusion_source_chapter(session_id="${detail.sessionId}", book_title, chapter_number, end_chapter)：按书名+章号读原文（book_title 带不带《》都能匹配；不传章号默认读取该书选定范围）。单次返回有字数上限，若结果 has_more=true 必须按 next_chapter、end_chapter=next_end_chapter、start_char=next_start_char 继续调用（不可只传 next_chapter，否则会漏读后续章节），直到 has_more=false 才算读完该书。\n- search_fusion_source(session_id="${detail.sessionId}", query, book_title)：在选定范围原文内按关键词检索。\n硬性规则：若本轮未内联正文或仅附拆书骨架，开始分析前必须先用上述工具读完各本源书的选定章节；禁止未读原文就声称“本地无源书数据”，也禁止只读前几章就宣称读完全部选定章节。`
         : '';
-      const chapterSummary = chapterBlocks.length > 0
-        ? `\n\n【本次已附带 ${chapterBlocks.length} 本书的选定章节正文；AI 只能依据这些章节分析，未选章节不在本轮阅读范围。】`
+      const digestBlocks = isDigestMode
+        ? (effectiveDigests || []).map((d) => {
+            const rangeMatch = String(d.source_ref || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
+            const rangeLabel = rangeMatch ? `第 ${rangeMatch[1]}-${rangeMatch[2]} 章` : `共 ${d.chapter_count} 章`;
+            const tocLine = Array.isArray(d.chapters_toc) && d.chapters_toc.length > 0
+              ? `【已选章节目录】${d.chapters_toc.slice(0, 40).join(' / ')}\n`
+              : '';
+            return `【超长源书全貌提炼：《${d.book_title}》（作者选定章节范围：${rangeLabel}；已落库 ${d.total_chars} 字 / ${d.chapter_count} 章）】\n${tocLine}【分批结构拆书骨架（仅覆盖选定章节）】\n${d.digest}\n\n【开篇原文样本（取自选定范围首章，仅供感受文风；不代表已读完全部选定章节）】\n${d.opening_sample}`;
+          })
+        : [];
+      const chapterBlocks = !isDigestMode
+        ? (Array.isArray(effectiveAttachments) ? effectiveAttachments : [])
+            .map((item) => {
+              const missing = Array.isArray(item.missing) && item.missing.length ? `\n未获取章节：${item.missing.join(',')}` : '';
+              const truncated = Array.isArray(item.truncated) && item.truncated.length ? `\n残章/仅摘要章节：${item.truncated.join(',')}，禁止当作完整正文` : '';
+              return `【本段为用户明确选择的小说正文：《${item.title}》第 ${item.start}-${item.end} 章】${missing}${truncated}\n${item.text}`;
+            })
+        : [];
+      const digestRangeList = isDigestMode
+        ? (effectiveDigests || []).map((d) => {
+            const rm = String(d.source_ref || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
+            return `《${d.book_title}》${rm ? `第 ${rm[1]}-${rm[2]} 章` : `共 ${d.chapter_count} 章`}`;
+          }).join('；')
         : '';
+      const chapterContext = isDigestMode
+        ? `本次选定源书总计约 ${((effectiveTotalSourceChars || 0) / 10000).toFixed(1)} 万字，已按作者选定章节范围落库并完成分批结构提炼。各本选定范围：${digestRangeList}。
+【阅读纪律（必须遵守）】
+1. 每本书只允许阅读/引用作者选定的章节范围；范围外章节不得阅读、不得引用、不得臆造。
+2. 下方“拆书骨架”不是原文全文：正式拆解前，必须调用 read_fusion_source_chapter 逐本读完选定范围原文（单次有字数上限；返回 has_more=true 时按 next_chapter、end_chapter=next_end_chapter、start_char=next_start_char 继续，直到 has_more=false），不得只读前几章就下结论，也不得声称读完了未返回的章节。
+3. search_fusion_source 仅用于在选定范围内定位关键词，不能替代通读。
+${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
+        : chapterBlocks.length > 0
+          ? `以下是用户为本轮熔炼明确选择的章节正文（仅这些章节可用）。只能依据这些正文与上方书籍信息分析，禁止声称读过未选择的章节或全书：${sourceToolGuide}\n\n${chapterBlocks.join('\n\n')}`
+          : '';
+      const chapterSummary = isDigestMode
+        ? `\n\n【本次已落库 ${digestBlocks.length} 本书共约 ${((effectiveTotalSourceChars || 0) / 10000).toFixed(1)} 万字（选定范围：${digestRangeList}），已完成所选章节的分批提炼并开启 AI 按需翻书工具。】`
+        : chapterBlocks.length > 0
+          ? `\n\n【本次已附带 ${chapterBlocks.length} 本书的选定章节正文；AI 只能依据这些章节分析，未选章节不在本轮阅读范围。】`
+          : '';
       const smeltPrompt = [
         detail?.mode === 'discuss'
           ? '请继续围绕当前百书熔炉源作品与我讨论并优化融合方案：'
           : '请作为百书熔炉主控智能体，基于以下选定源作品启动分阶段融合创作：',
         clsBlock,
         bookLines.length > 0 ? `【选定源作品】\n${bookLines.join('\n')}` : '',
+        isDigestMode ? `【作者选定章节范围（唯一可读范围）】\n${digestRangeList}` : '',
         skillBlock,
         detail?.prompt ? `【作者补充要求】\n${detail.prompt}` : '',
-        '请按以下节奏与我交互推进：\n1. 先简明拆解各源书的核心卖点、情绪钩子与可迁移技法（严格剥离专有名词与不可复制设定）；\n2. 紧扣目标分类、流派与标签的读者预期，给出 3-5 套差异化原创融合方案（含推荐标记、核心脑洞、一句话梗概、综合评分，以及每套方案的「番茄一书两吃与短剧改编商业评估」：明确判定更适合「真人剧」还是「AI 漫剧/AI 剧」（AI 漫剧已完全解决高概念玄幻/修真/历史特效成本，不要再以特效贵否定高概念题材）、命中的受众年龄层是中老年银发主力盘还是青年强反差盘、改编后数据成败分化与同题材拥挤/完播扑街风险，严禁编造虚假播放/分账数字），并向我提问确认选哪套方案或需要如何微调；\n3. 待我确认方案后，再展开可直接写入孵化项目的完整原创蓝图（书名备选、简介、世界观、金手指、核心人设、主线大纲，以及专属「短剧改编实操与风控方案」：按真人剧或 AI 漫剧多季连载节奏设计前3集分集钩子、视觉外化与保后段完播防扑街建议）。',
+        isDigestMode
+          ? '【开工前必须先读原文】在输出拆解结论前，先逐本调用 read_fusion_source_chapter 读完各书选定章节范围（返回 has_more=true 时按 next_chapter、end_chapter=next_end_chapter、start_char=next_start_char 继续，直到 has_more=false）；只允许依据选定范围内的原文与拆书骨架作答，禁止引用/臆造范围外章节，禁止只读前几章就宣称读完全部选定章节。'
+          : '',
+        `${effectiveSkillContent ? '请严格以已挂载 Skill 规定的工作流与输出契约为主推进（输出格式、字段与约束一律按 Skill 执行）；以下节奏仅在 Skill 未规定处作为补充：' : '请按以下节奏与我交互推进：'}\n1. 先简明拆解各源书的核心卖点、情绪钩子与可迁移技法（严格剥离专有名词与不可复制设定）；\n2. 紧扣目标分类、流派与标签的读者预期，给出 3-5 套差异化原创融合方案（含推荐标记、核心脑洞、一句话梗概、综合评分，以及每套方案的「番茄一书两吃与短剧改编商业评估」：明确判定更适合「真人剧」还是「AI 漫剧/AI 剧」（AI 漫剧已完全解决高概念玄幻/修真/历史特效成本，不要再以特效贵否定高概念题材）、命中的受众年龄层是中老年银发主力盘还是青年强反差盘、改编后数据成败分化与同题材拥挤/完播扑街风险，严禁编造虚假播放/分账数字），并向我提问确认选哪套方案或需要如何微调；\n3. 待我确认方案后，再展开可直接写入孵化项目的完整原创蓝图（书名备选、简介、世界观、金手指、核心人设、主线大纲，以及专属「短剧改编实操与风控方案」：按真人剧或 AI 漫剧多季连载节奏设计前3集分集钩子、视觉外化与保后段完播防扑街建议）。`,
       ]
         .filter(Boolean)
         .join('\n\n');
       window.setTimeout(() => {
         void sendMessage(smeltPrompt, undefined, {
-          ephemeralContext: [skillBlock, chapterContext].filter(Boolean).join('\n\n'),
+          // skillBlock 已内联在 smeltPrompt 中，这里只附带源书上下文，避免 Skill 正文重复发送两遍。
+          ephemeralContext: chapterContext,
           displayContent: smeltPrompt + chapterSummary,
         });
       }, 80);

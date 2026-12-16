@@ -39,9 +39,31 @@ router = APIRouter(prefix="/creative/thesis", tags=["AI选题探索"])
 # 结构分位 → 评级（两级线：P25 兜底=合格，P50 中等=优秀）
 _LINE_RATING = {"recommend": "优秀", "floor": "合格", "below": "不合格"}
 
-# 市场特征关联库缓存（60s TTL，避免每次点击重复查库）
-_MARKET_HEAT_CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
+# 市场特征关联库缓存（按 channel|category 分桶，60s TTL，避免跨频道/跨分类污染）
+_MARKET_HEAT_CACHE: Dict[str, Dict[str, object]] = {}
 _MARKET_HEAT_TTL = 60.0
+
+_CATEGORY_SYNONYM_KEYWORDS: Dict[str, List[str]] = {
+    "科幻末世": ["科幻末世", "科幻", "末世", "废土", "星际"],
+    "都市高武": ["都市高武", "高武", "都市", "都市异能"],
+    "都市脑洞": ["都市脑洞", "都市", "脑洞", "系统"],
+    "都市日常": ["都市日常", "都市", "生活", "日常"],
+    "传统玄幻": ["传统玄幻", "东方玄幻", "玄幻", "奇幻"],
+    "玄幻脑洞": ["玄幻脑洞", "玄幻", "东方玄幻", "奇幻"],
+    "东方仙侠": ["东方仙侠", "仙侠", "修真", "修仙"],
+    "悬疑脑洞": ["悬疑脑洞", "悬疑灵异", "悬疑", "灵异", "推理"],
+    "悬疑灵异": ["悬疑灵异", "悬疑脑洞", "悬疑", "灵异", "惊悚"],
+    "历史古代": ["历史古代", "历史", "架空历史", "历史脑洞"],
+    "历史脑洞": ["历史脑洞", "历史古代", "历史", "架空历史"],
+    "游戏体育": ["游戏体育", "游戏", "网游", "体育", "竞技"],
+    "西方奇幻": ["西方奇幻", "奇幻", "西幻", "魔法"],
+    "古风世情": ["古风世情", "古代言情", "古言", "宫斗宅斗"],
+    "古言脑洞": ["古言脑洞", "古代言情", "古言", "古风世情"],
+    "宫斗宅斗": ["宫斗宅斗", "宫闱宅斗", "古代言情", "古言"],
+    "现言脑洞": ["现言脑洞", "现代言情", "现言"],
+    "青春甜宠": ["青春甜宠", "现代言情", "甜宠", "校园"],
+    "豪门总裁": ["豪门总裁", "现代言情", "豪门", "总裁"],
+}
 
 
 class ThesisExplainRequest(BaseModel):
@@ -59,9 +81,18 @@ class ThesisExplainRequest(BaseModel):
     mode: str = "关联随机"
 
 
-def _build_market_heat() -> Dict[str, object]:
-    """从 ranking_books 聚合市场特征关联库（同步阻塞，调用方放线程池）"""
+def _build_market_heat(channel: str = "", category: str = "") -> Dict[str, object]:
+    """从 ranking_books 按频道+分类精准聚合市场特征关联库（杜绝跨频道/跨分类标签混入）"""
     import asyncio
+
+    norm_ch = str(channel or "").strip().lower()
+    if norm_ch in ("男频", "男"):
+        norm_ch = "male"
+    elif norm_ch in ("女频", "女"):
+        norm_ch = "female"
+    elif norm_ch in ("短篇", "短故事"):
+        norm_ch = "short"
+    norm_cat = str(category or "").strip()
 
     async def _agg():
         db = await get_standalone_db("crawler")
@@ -81,10 +112,34 @@ def _build_market_heat() -> Dict[str, object]:
                     "book_count": row["book_count"] or 0,
                     "avg_heat": round(row["avg_heat"] or 0, 1),
                 }
-            # 高频标签：解析 tags JSON 数组并计数
-            tag_rows = await db.execute_fetchall("SELECT tags FROM ranking_books")
+
+            # 按当前频道 + 分类精准查询对应榜单书目（绝不把女频/玄幻/历史标签混进男频科幻末世）
+            tag_rows = []
+            if norm_ch and norm_cat:
+                kws = _CATEGORY_SYNONYM_KEYWORDS.get(norm_cat, [norm_cat])
+                like_clauses = " OR ".join(["category LIKE ?" for _ in kws])
+                params = [norm_ch] + [f"%{kw}%" for kw in kws]
+                tag_rows = list(
+                    await db.execute_fetchall(
+                        f"SELECT tags FROM ranking_books WHERE gender = ? AND ({like_clauses})",
+                        tuple(params),
+                    )
+                    or []
+                )
+            if len(tag_rows) < 10 and norm_ch:
+                # 分类样本极少时仅退回到同频道，绝不跨频道污染
+                tag_rows = list(
+                    await db.execute_fetchall(
+                        "SELECT tags FROM ranking_books WHERE gender = ?",
+                        (norm_ch,),
+                    )
+                    or []
+                )
+            if not tag_rows and not norm_ch:
+                tag_rows = list(await db.execute_fetchall("SELECT tags FROM ranking_books") or [])
+
             counter: Dict[str, int] = {}
-            for row in tag_rows or []:
+            for row in tag_rows:
                 raw = row["tags"] or "[]"
                 try:
                     tags = json.loads(raw)
@@ -101,10 +156,11 @@ def _build_market_heat() -> Dict[str, object]:
                 for g in heat_by_category.values()
                 for v in g.values()
             )
+            matched_count = len(tag_rows) if (norm_ch or norm_cat) else total_books
             return {
                 "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "books_count": total_books,
-                "sample_count": total_books,
+                "sample_count": matched_count,
                 "heat_by_category": heat_by_category,
                 "hot_tags": [
                     {"name": name, "count": cnt, "heat": round(cnt / max_count * 100, 1) if max_count else 0}
@@ -127,14 +183,16 @@ def _build_market_heat() -> Dict[str, object]:
 
 
 @router.get("/market-heat")
-async def get_market_heat():
-    """市场特征关联库：各频道/分类样本量 + 高频标签热度（排行榜 → 选题联动）"""
+async def get_market_heat(channel: str = "", category: str = ""):
+    """市场特征关联库：按频道/分类精准聚合样本量 + 高频标签热度（排行榜 → 选题联动）"""
     now = time.time()
-    if _MARKET_HEAT_CACHE["data"] is not None and now - _MARKET_HEAT_CACHE["ts"] < _MARKET_HEAT_TTL:
-        data = _MARKET_HEAT_CACHE["data"]
+    cache_key = f"{channel.strip()}|{category.strip()}"
+    entry = _MARKET_HEAT_CACHE.get(cache_key)
+    if entry and entry.get("data") is not None and now - float(entry.get("ts") or 0.0) < _MARKET_HEAT_TTL:
+        data = entry["data"]
     else:
-        data = await asyncio.to_thread(_build_market_heat)
-        _MARKET_HEAT_CACHE.update({"ts": now, "data": data})
+        data = await asyncio.to_thread(_build_market_heat, channel, category)
+        _MARKET_HEAT_CACHE[cache_key] = {"ts": now, "data": data}
     return {"code": 0, "message": "success", "data": data}
 
 

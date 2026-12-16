@@ -51,6 +51,8 @@ async def create_session(payload: FusionSessionCreate):
             name=payload.name,
             status=payload.status,
             initial_assets=initial,
+            skill_id=payload.skill_id,
+            skill_title=payload.skill_title,
         )
         return {"session": session}
     except Exception as e:
@@ -532,6 +534,122 @@ async def materialize_blueprint(blueprint_id: str, payload: MaterializeRequest):
     )
     result = await create_novel_from_incubation(req)
     return {"code": 0, "message": "materialized", **result, "idempotent": False}
+
+
+# ================= 超长源书分批提炼（方案 2：百万字级无上限读入） =================
+
+class FusionDigestRequest(BaseModel):
+    max_chunk_chars: int = 32000
+
+
+def _split_chapters_for_digest(content: str, max_chunk_chars: int = 32000) -> list[str]:
+    """按「第 N 章」边界切分超长正文，保证每段不超过 max_chunk_chars。"""
+    import re
+    text = (content or "").strip()
+    if not text:
+        return []
+    parts = re.split(r"(?=^第\s*\d+\s*章)", text, flags=re.MULTILINE)
+    parts = [p.strip() for p in parts if p.strip()]
+    if not parts:
+        return [text[i:i + max_chunk_chars] for i in range(0, len(text), max_chunk_chars)]
+    chunks: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+    for p in parts:
+        if buf_len + len(p) > max_chunk_chars and buf:
+            chunks.append("\n\n".join(buf))
+            buf = [p[:max_chunk_chars]]
+            buf_len = len(buf[0])
+        else:
+            buf.append(p[:max_chunk_chars])
+            buf_len += len(buf[-1])
+    if buf:
+        chunks.append("\n\n".join(buf))
+    return chunks
+
+
+@router.post("/sessions/{session_id}/digest-sources")
+async def digest_session_sources(session_id: str, payload: FusionDigestRequest | None = None):
+    """分批提炼当前融合会话中已落库的超长源书正文（支持百万字级），返回高密度结构化拆书骨架 + 开篇样本。"""
+    import asyncio
+    import re
+    from app.core.llm_helper import call_llm
+
+    session = await svc.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail=f"融合会话不存在: {session_id}")
+    assets = session.get("assets") or []
+    book_assets = [a for a in assets if str(a.get("content") or "").strip()]
+    if not book_assets:
+        return {"code": 0, "data": {"session_id": session_id, "digests": [], "total_source_chars": 0}}
+
+    max_chunk = max(12000, min(60000, int((payload.max_chunk_chars if payload else 32000) or 32000)))
+    sem = asyncio.Semaphore(3)
+
+    async def _digest_chunk(book_title: str, chunk_idx: int, total_chunks: int, chunk_text: str) -> str:
+        async with sem:
+            prompt = (
+                f"你是资深网文爆款拆书主编。以下是参考书《{book_title}》的第 {chunk_idx}/{total_chunks} 段正文。\n"
+                "请用高密度、可复用的拆书笔记格式提炼本段核心内容（400~700字），必须包含：\n"
+                "1. 本段覆盖的章节号与核心事件推进（逐章一句话）；\n"
+                "2. 核心卖点、金手指/信息差用法与爽点兑现手法；\n"
+                "3. 情绪张力与节奏曲线（1~10分走势 + 关键卡点/章末钩子）；\n"
+                "4. 可迁移的写作技法（禁止复述流水账、禁止文学赏析空话）。\n\n"
+                f"【正文片段】\n{chunk_text}"
+            )
+            try:
+                res = await call_llm(
+                    messages=[
+                        {"role": "system", "content": "你是资深网文主编，只输出高密度结构化拆书干货。"},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.3,
+                    max_tokens=1200,
+                )
+                txt = str(res or "").strip()
+                if txt:
+                    return txt
+            except Exception as exc:
+                logger.warning("[fusion digest] 分批提炼降级 (%s #%d): %s", book_title, chunk_idx, exc)
+            # 降级：保留章节标题目录 + 首尾摘录，绝不中断
+            headings = re.findall(r"^第\s*\d+\s*章[^\n]{0,40}", chunk_text, flags=re.MULTILINE)
+            head_str = " / ".join(headings[:15]) if headings else f"片段 {chunk_idx}"
+            return f"【章节目录】{head_str}\n【节选】{chunk_text[:600]}"
+
+    async def _digest_one_asset(asset: dict) -> dict:
+        book_title = str(asset.get("source_work_title") or asset.get("title") or "未命名作品").strip()
+        content = str(asset.get("content") or "").strip()
+        chunks = _split_chapters_for_digest(content, max_chunk_chars=max_chunk)
+        chunk_digests = await asyncio.gather(
+            *[_digest_chunk(book_title, i + 1, len(chunks), c) for i, c in enumerate(chunks)]
+        )
+        headings = re.findall(r"^第\s*\d+\s*章[^\n]{0,40}", content, flags=re.MULTILINE)
+        # 保留开篇前 ~3500 字原文样本，让主控 AI 直接感受文风与黄金开篇
+        opening_sample = content[:3500].strip()
+        return {
+            "asset_id": asset.get("id", ""),
+            "book_title": book_title,
+            "source_ref": str(asset.get("source_ref") or ""),
+            "total_chars": len(content),
+            "chapter_count": len(headings),
+            "chapters_toc": headings[:80],
+            "digest": "\n\n".join(
+                f"--- 第 {i + 1}/{len(chunk_digests)} 段提炼 ---\n{d}"
+                for i, d in enumerate(chunk_digests)
+            ),
+            "opening_sample": opening_sample,
+        }
+
+    digests = await asyncio.gather(*[_digest_one_asset(a) for a in book_assets])
+    total_chars = sum(d["total_chars"] for d in digests)
+    return {
+        "code": 0,
+        "data": {
+            "session_id": session_id,
+            "digests": digests,
+            "total_source_chars": total_chars,
+        },
+    }
 
 
 # ================= 工具 =================

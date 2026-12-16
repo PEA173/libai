@@ -40,7 +40,7 @@
         "display": "dsh-whale-widget",
         "version": "0.4.2",
         "description": "DSH Web 界面右下角的 DeepSeek 余额小鲸鱼挂件:余额/今日已用/峰谷定价、自定义泡泡点击序列(文本/余额/今日/峰谷/图片/随机语句与并列加权选择)、逐行样式与字体、悬浮快捷编辑、音效与每轮消耗、自定义角色/动图/音效、吸附与翻转自定义",
-        "install_path": "G:\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\plugins\\github-meteornox-deepseek-balance-whale-widget",
+        "install_path": "D:\\梨最好食-恢复\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\plugins\\github-meteornox-deepseek-balance-whale-widget",
         "cordis_rows": [
           {
             "id": "dsh-whale-widget",
@@ -85,7 +85,7 @@
         "display": "whale-girl",
         "version": "0.2.0",
         "description": "DSH Web GUI 内的桌面宠物（QQ 宠物形态）",
-        "install_path": "G:\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\plugins\\github-vlln-whale-girl",
+        "install_path": "D:\\梨最好食-恢复\\梨最好食\\梨最好食小说创作软件开发项目\\梨最好食小说创作\\backend\\data\\plugins\\github-vlln-whale-girl",
         "cordis_rows": [
           {
             "id": "whale-girl",

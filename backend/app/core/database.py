@@ -2146,6 +2146,8 @@ async def _init_fusion_tables(db) -> None:
             current_draft TEXT DEFAULT '',
             current_version TEXT DEFAULT '',
             current_blueprint_id TEXT DEFAULT '',
+            skill_id TEXT DEFAULT '',
+            skill_title TEXT DEFAULT '',
             created_at TEXT DEFAULT (datetime('now')),
             updated_at TEXT DEFAULT (datetime('now')),
             saved_at TEXT DEFAULT (datetime('now'))

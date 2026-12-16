@@ -13,7 +13,7 @@
  * 会话管理：进入页「继续上次融合」/ 新建；右上版本记录（查看/恢复/复制为新版本）。
  * 孵化写回：方案确认后 [进入孵化] → useIncubationStore 创建孵化项目容器并注入方案。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Typography,
   Button,
@@ -60,17 +60,21 @@ import { getRanking, type Book as RankingBook } from '@/services/rankingApi';
 import { useFusionStore, type FusionRunStep } from '@/stores/useFusionStore';
 import FusionBookPicker from './FusionBookPicker';
 import { useIncubationStore } from '@/stores/useIncubationStore';
+import { skillApi, type BackendSkill } from '@/api/skill';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   FUSION_ASSET_TYPE_LABELS,
 } from '@/utils/fusionAssetMapper';
 import {
+  digestFusionSources,
   generateFusionCandidates,
   type FusionBlueprint,
   type FusionVersion,
   type FusionCandidateDirection,
   type FusionDeconstructionItem,
+  type FusionSourceDigestItem,
 } from '@/api/fusion';
+import { FUSION_TEXT_BUDGET, isFusionCreationSkill } from './fusionSourceScope';
 import type { IncubationProject, ProjectBlueprint, IncubationStageKey } from '@/types/incubation';
 
 const { Title, Text } = Typography;
@@ -108,6 +112,70 @@ export interface FusionClassificationContext {
   keyTags?: string[];
 }
 
+const SESSION_SKILL_CONTENT_CACHE: Record<string, string> = {};
+
+type ParsedAssetChapter = { no: number; title: string; text: string };
+
+/** 把已落库的源书正文按「第 N 章」拆成章节，供工作台素材池核对作者选定的章节范围。 */
+function parseFusionAssetChapters(content: string): ParsedAssetChapter[] {
+  const raw = String(content || '');
+  if (!raw.trim()) return [];
+  const parts = raw
+    .split(/(?=^第\s*\d+\s*章)/m)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out: ParsedAssetChapter[] = [];
+  parts.forEach((part, idx) => {
+    const m = part.match(/^第\s*(\d+)\s*章([^\n]*)/);
+    if (m) {
+      out.push({ no: Number(m[1]), title: (part.split('\n')[0] || '').trim() || `第 ${m[1]} 章`, text: part });
+    } else if (part.length > 80) {
+      out.push({ no: idx + 1, title: `片段 ${idx + 1}`, text: part });
+    }
+  });
+  return out;
+}
+
+function fusionChapterRange(sourceRef?: string): { start: number; end: number; label: string } | null {
+  const m = String(sourceRef || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
+  if (!m) return null;
+  return { start: Number(m[1]), end: Number(m[2]), label: `第 ${m[1]}–${m[2]} 章` };
+}
+
+type SessionSkillPayload = {
+  ok: boolean;
+  skillId?: string;
+  skillTitle?: string;
+  skillContent?: string;
+};
+
+/** 读取会话在熔炼时挂载的创作 Skill 正文（会话级持久化；工作台复用入口与原创检查同样要带上）。*/
+async function resolveSessionSkillFor(
+  session: { skill_id?: string; skill_title?: string } | null | undefined,
+): Promise<SessionSkillPayload> {
+  const sid = session?.skill_id;
+  if (!sid) return { ok: true };
+  const title = session?.skill_title || sid;
+  const cached = SESSION_SKILL_CONTENT_CACHE[sid];
+  if (typeof cached === 'string' && cached.trim()) {
+    return { ok: true, skillId: sid, skillTitle: title, skillContent: cached };
+  }
+  try {
+    const res = await skillApi.builtinDetail(sid);
+    const content = String(res?.data?.content || '');
+    if (!content.trim()) {
+      message.warning('当前会话挂载的 Skill 正文为空，请点「重新选书」更换或取消挂载后再试');
+      return { ok: false, skillId: sid, skillTitle: title };
+    }
+    SESSION_SKILL_CONTENT_CACHE[sid] = content;
+    return { ok: true, skillId: sid, skillTitle: title, skillContent: content };
+  } catch (err) {
+    console.warn('[FusionWorkspace] load session skill failed:', err);
+    message.error('挂载的 Skill 读取失败，请稍后再试');
+    return { ok: false, skillId: sid, skillTitle: title };
+  }
+}
+
 export default function FusionWorkspace({
   embedded = false,
   initialSessionId,
@@ -115,8 +183,11 @@ export default function FusionWorkspace({
   onGenerated,
   onSessionChange,
   onRequestClose,
+  onGoIdeation,
 }: {
   embedded?: boolean;
+  /** 内嵌在孵化项目时：切回「出选题」分页 */
+  onGoIdeation?: () => void;
   initialSessionId?: string;
   classificationContext?: FusionClassificationContext;
   onGenerated?: (bp: FusionBlueprint) => void;
@@ -144,6 +215,19 @@ export default function FusionWorkspace({
   const [compareRight, setCompareRight] = useState<FusionVersion | null>(null);
   const [sessionLoadError, setSessionLoadError] = useState(false);
   const [quickPrompt, setQuickPrompt] = useState('');
+  const [smeltPreparing, setSmeltPreparing] = useState(false);
+  // 工作台内可随时查看/切换挂载的创作 Skill（持久化到会话 skill_id/skill_title）
+  const [fusionSkills, setFusionSkills] = useState<BackendSkill[]>([]);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillSaving, setSkillSaving] = useState(false);
+  const [skillDetailOpen, setSkillDetailOpen] = useState(false);
+  const [skillDetailLoading, setSkillDetailLoading] = useState(false);
+  const [skillDetailContent, setSkillDetailContent] = useState('');
+  const smeltDigestCacheRef = useRef<{
+    key: string;
+    digests: FusionSourceDigestItem[];
+    total: number;
+  } | null>(null);
   const navigate = useNavigate();
 
   /* 进入页面：
@@ -163,6 +247,60 @@ export default function FusionWorkspace({
     }
   }, [sessionId, sessionsLoaded]);
 
+  // 工作台顶部 Skill 选择器的候选列表（与选书弹窗同源同筛选，作者自己的/学习的技能也列出）
+  useEffect(() => {
+    let cancelled = false;
+    setSkillsLoading(true);
+    void skillApi
+      .list()
+      .then((res) => {
+        if (cancelled) return;
+        const list = (Array.isArray(res?.data?.skills) ? res.data.skills : []).filter(isFusionCreationSkill);
+        setFusionSkills(list);
+      })
+      .catch((err) => {
+        console.warn('[FusionWorkspace] load skills failed:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setSkillsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const skillOptions = useMemo(() => {
+    const opts = fusionSkills.map((s) => ({
+      value: s.id,
+      label: `${s.display_name || s.name}${s.category ? ` · ${s.category}` : ''}`,
+    }));
+    const curId = session?.skill_id;
+    if (curId && !fusionSkills.some((s) => s.id === curId)) {
+      opts.unshift({ value: curId, label: session?.skill_title || curId });
+    }
+    return opts;
+  }, [fusionSkills, session?.skill_id, session?.skill_title]);
+
+  const handleSkillChange = async (value?: string) => {
+    if (!session || skillSaving) return;
+    const nextId = String(value || '').trim();
+    const picked = fusionSkills.find((s) => s.id === nextId);
+    const title = nextId
+      ? (picked ? String(picked.display_name || picked.name || nextId) : String(session.skill_title || nextId))
+      : '';
+    setSkillSaving(true);
+    try {
+      const ok = await fusionStore.setSessionSkill(nextId, title);
+      if (!ok) {
+        message.error('Skill 挂载保存失败，请稍后再试');
+        return;
+      }
+      message.success(nextId ? `已挂载 Skill：${title}` : '已取消挂载 Skill');
+    } finally {
+      setSkillSaving(false);
+    }
+  };
+
   const selectedAssetCount = useMemo(
     () => (session?.assets ?? []).filter((a) => a.selected).length,
     [session]
@@ -180,15 +318,97 @@ export default function FusionWorkspace({
 
   const sourceCount = sourceBooks.length;
 
-  const triggerOpenAIPanel = (mode: 'smelt' | 'open' | 'discuss', extraPrompt?: string) => {
+  const triggerOpenAIPanel = async (mode: 'smelt' | 'discuss', extraPrompt?: string) => {
+    const sid = session?.id;
+    if (!sid || smeltPreparing) return;
+    const skill = await resolveSessionSkillFor(session);
+    if (!skill.ok) return;
+    let chapterAttachments:
+      | Array<{
+          bookId: string;
+          title: string;
+          start: number;
+          end: number;
+          text: string;
+        }>
+      | undefined;
+    let digestMode: boolean | undefined;
+    let sourceDigests: FusionSourceDigestItem[] | undefined;
+    let totalSourceChars: number | undefined;
+
+    // 源书正文在选书时已完整落库到 fusion_assets；这里必须把同一份正文（或分批提炼骨架）
+    // 一并喂给右侧 AI，否则工作台按钮只会发书名，AI 只能看到“本地无源书数据”。
+    const sourceAssets = (session?.assets ?? []).filter(
+      (a) => a.selected !== false && String(a.content || '').trim().length > 0,
+    );
+    const totalChars = sourceAssets.reduce((sum, a) => sum + String(a.content || '').trim().length, 0);
+    if (mode === 'smelt' && sourceAssets.length === 0) {
+      message.warning('当前会话没有已读取的源书正文，请先点「重新选书」读取章节');
+      return;
+    }
+    if (sourceAssets.length > 0) {
+      totalSourceChars = totalChars;
+      if (totalChars > FUSION_TEXT_BUDGET) {
+        digestMode = true;
+        const cacheKey = `${sid}|${sourceAssets
+          .map((a) => `${a.id}:${String(a.content || '').length}`)
+          .join(',')}`;
+        const cached = smeltDigestCacheRef.current;
+        if (cached && cached.key === cacheKey && cached.digests.length > 0) {
+          sourceDigests = cached.digests;
+          totalSourceChars = cached.total || totalChars;
+        } else {
+          setSmeltPreparing(true);
+          try {
+            const digestRes = await digestFusionSources(sid);
+            if (!digestRes.digests.length) throw new Error('empty digest');
+            sourceDigests = digestRes.digests;
+            totalSourceChars = digestRes.total_source_chars || totalChars;
+            smeltDigestCacheRef.current = {
+              key: cacheKey,
+              digests: sourceDigests,
+              total: totalSourceChars,
+            };
+          } catch (err) {
+            console.warn('[FusionWorkspace] digest sources failed:', err);
+            message.error('源书正文处理失败，请稍后再试');
+            return;
+          } finally {
+            setSmeltPreparing(false);
+          }
+        }
+      } else {
+        chapterAttachments = sourceAssets.map((a) => {
+          const refMatch = String(a.source_ref || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
+          const titleMatch = String(a.title || '').match(/第\s*(\d+)\s*[-~至]\s*(\d+)\s*章/);
+          const start = Number(refMatch?.[1] || titleMatch?.[1] || 1);
+          const end = Number(refMatch?.[2] || titleMatch?.[2] || start);
+          return {
+            bookId: a.source_work_id || a.id,
+            title: a.source_work_title || a.title || '未命名作品',
+            start,
+            end,
+            text: String(a.content || ''),
+          };
+        });
+      }
+    }
+
     window.dispatchEvent(
       new CustomEvent('global-ai:start-fusion-smelt', {
         detail: {
-          sessionId: session?.id,
+          sessionId: sid,
           mode,
           books: sourceBooks,
           classification: classificationContext,
+          skillId: skill.skillId,
+          skillTitle: skill.skillTitle,
+          skillContent: skill.skillContent,
           prompt: extraPrompt?.trim() || '',
+          chapterAttachments,
+          digestMode,
+          sourceDigests,
+          totalSourceChars,
         },
       }),
     );
@@ -209,6 +429,18 @@ export default function FusionWorkspace({
       missing?: number[];
       truncated?: number[];
     }>;
+    digestMode?: boolean;
+    sourceDigests?: Array<{
+      asset_id: string;
+      book_title: string;
+      source_ref: string;
+      total_chars: number;
+      chapter_count: number;
+      chapters_toc: string[];
+      digest: string;
+      opening_sample: string;
+    }>;
+    totalSourceChars?: number;
   }) => {
     setBookPickerOpen(false);
     void (async () => {
@@ -227,6 +459,9 @@ export default function FusionWorkspace({
             skillTitle: meta?.skillTitle,
             skillContent,
             chapterAttachments: meta?.chapterAttachments,
+            digestMode: meta?.digestMode,
+            sourceDigests: meta?.sourceDigests,
+            totalSourceChars: meta?.totalSourceChars,
             prompt: meta?.prompt ?? '',
           },
         }),
@@ -317,24 +552,35 @@ export default function FusionWorkspace({
           <Card size="small" style={{ borderColor: 'var(--ds-border)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
               <div style={{ minWidth: 0 }}>
-                <Text strong style={{ fontSize: 14 }}>百书熔炉</Text>
+                <Text strong style={{ fontSize: 14 }}>出完整方案</Text>
                 <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
-                  选 2-5 本对标书与 Skill，直接唤起右侧 AI 面板实时拆书、讨论方向并生成原创蓝图。
+                  选 2~5 本参考书，右侧 AI 会先拆书、和你讨论方向，再搭出整本书的方案。
                 </Text>
+                {onGoIdeation && (
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0, height: 'auto', fontSize: 12, marginTop: 2 }}
+                    onClick={onGoIdeation}
+                    data-testid="fusion-go-ideation"
+                  >
+                    还没想好写什么？先去「出选题」
+                  </Button>
+                )}
               </div>
               <Space wrap size={8}>
                 <Button type="primary" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
-                  选书开启百书熔炉
+                  选参考书开始
                 </Button>
                 <Button onClick={() => void handleCreate()}>
-                  新建空白熔炉
+                  从空白开始
                 </Button>
               </Space>
             </div>
             {sessionsLoaded && sessions.length > 0 && (
               <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--ds-border-subtle)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>继续上次熔炉</Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>继续上次的方案</Text>
                   {sessions.length > 3 && (
                     <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => setShowAllSessions((v) => !v)}>
                       {showAllSessions ? '收起' : `查看全部 ${sessions.length} 个`}
@@ -384,15 +630,15 @@ export default function FusionWorkspace({
             <Card style={{ marginTop: 16, borderColor: 'var(--ds-primary)' }}>
               <Title level={4} style={{ marginTop: 0, marginBottom: 4 }}>百书熔炉</Title>
               <Text type="secondary">
-                选 2-5 本对标书与 Skill，直接唤起右侧 AI 助手实时拆书、讨论方向并生成原创蓝图。
+                选 2~5 本参考书，右侧 AI 助手会先拆书、和你讨论方向，再搭出整本书的方案。
               </Text>
               <div style={{ marginTop: 14 }}>
                 <Space wrap>
                   <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
-                    选书开启百书熔炉
+                    选参考书开始
                   </Button>
                   <Button size="large" onClick={() => void handleCreate()}>
-                    新建空白熔炉
+                    从空白开始
                   </Button>
                   <Button size="large" onClick={() => navigate('/ranking')}>从 AI 扫榜选书</Button>
                   <Button size="large" onClick={() => navigate('/melt')}>从熔书库选卡</Button>
@@ -418,7 +664,7 @@ export default function FusionWorkspace({
               {!sessionsLoaded ? (
                 <Spin />
               ) : sessions.length === 0 ? (
-                <Empty description="暂无熔炉记录，点击上方「选书开启百书熔炉」或「新建空白熔炉」即可开始。" />
+                <Empty description="还没有方案记录，点上方「选参考书开始」或「从空白开始」即可。" />
               ) : (
                 <List
                   size="small"
@@ -469,6 +715,53 @@ export default function FusionWorkspace({
     );
   }
 
+  const openSkillDetail = async () => {
+    const sid = session?.skill_id;
+    if (!sid) return;
+    setSkillDetailOpen(true);
+    setSkillDetailLoading(true);
+    setSkillDetailContent('');
+    try {
+      const res = await skillApi.builtinDetail(sid);
+      setSkillDetailContent(String(res?.data?.content || '（该技能没有可展示的正文）'));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '请稍后重试';
+      setSkillDetailContent(`技能全文读取失败：${msg}`);
+    } finally {
+      setSkillDetailLoading(false);
+    }
+  };
+
+  const skillSelectNode = (
+    <Space.Compact style={{ flexShrink: 0 }}>
+      <Tooltip title="本次熔炼挂载的创作 Skill：会完整注入右侧 AI 对话，按它的工作流与输出契约执行">
+        <Select
+          size="small"
+          allowClear
+          showSearch
+          loading={skillsLoading || skillSaving}
+          disabled={skillSaving}
+          value={session.skill_id || undefined}
+          onChange={(v) => void handleSkillChange(v)}
+          placeholder="挂载创作 Skill（可选）"
+          optionFilterProp="label"
+          style={{ width: 200 }}
+          options={skillOptions}
+        />
+      </Tooltip>
+      <Tooltip title="查看 Skill 完整正文">
+        <Button
+          size="small"
+          icon={<EyeOutlined />}
+          disabled={!session.skill_id}
+          onClick={() => void openSkillDetail()}
+        >
+          全文
+        </Button>
+      </Tooltip>
+    </Space.Compact>
+  );
+
   /* ===== 渲染：有会话（工作台主体） ===== */
   return (
     <div style={embedded ? { padding: '4px 0 8px' } : { padding: 24, maxWidth: 1200, margin: '0 auto' }}>
@@ -489,19 +782,18 @@ export default function FusionWorkspace({
             重试
           </Button>
         )}
+        {!embedded && skillSelectNode}
         {!embedded && (
           <Button
             size="small"
             type="primary"
             icon={<RobotOutlined />}
-            onClick={() => triggerOpenAIPanel('smelt', quickPrompt)}
+            loading={smeltPreparing}
+            onClick={() => void triggerOpenAIPanel('smelt', quickPrompt)}
           >
-            打开 AI 面板熔炼
+            {smeltPreparing ? '正在准备源书正文…' : '打开 AI 面板熔炼'}
           </Button>
         )}
-        <Button size="small" onClick={() => triggerOpenAIPanel('open')}>
-          继续 AI 对话
-        </Button>
         {embedded && fusionStore.blueprint && onGenerated && (
           <Button
             size="small"
@@ -560,6 +852,7 @@ export default function FusionWorkspace({
                   ].filter(Boolean).join(' · ')}
                 </Tag>
               )}
+              {skillSelectNode}
             </div>
           )}
 
@@ -568,9 +861,10 @@ export default function FusionWorkspace({
             <Input
               size="small"
               value={quickPrompt}
+              disabled={smeltPreparing}
               onChange={(e) => setQuickPrompt(e.target.value)}
               onPressEnter={() => {
-                triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
+                void triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
                 setQuickPrompt('');
               }}
               placeholder="补充融合要求（可选，如：节奏更快、保留升级体系不要后宫），回车或点右侧按钮唤起 AI 熔炼…"
@@ -579,12 +873,15 @@ export default function FusionWorkspace({
               size="small"
               type="primary"
               icon={<RobotOutlined />}
+              loading={smeltPreparing}
               onClick={() => {
-                triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
+                void triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
                 setQuickPrompt('');
               }}
             >
-              {quickPrompt.trim() ? '带要求熔炼' : '开始 AI 熔炼'}
+              {smeltPreparing
+                ? '正在准备源书内容…'
+                : (quickPrompt.trim() ? '带要求熔炼' : '开始 AI 熔炼')}
             </Button>
           </div>
 
@@ -736,6 +1033,27 @@ export default function FusionWorkspace({
           </Space>
         )}
       </Modal>
+
+      {/* 挂载 Skill 完整正文（只读） */}
+      <Modal
+        title={`Skill 完整内容（只读）${session.skill_title ? ` · ${session.skill_title}` : ''}`}
+        open={skillDetailOpen}
+        onCancel={() => setSkillDetailOpen(false)}
+        footer={<Button onClick={() => setSkillDetailOpen(false)}>关闭</Button>}
+        width={panelWidth(760)}
+        styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
+      >
+        {skillDetailLoading ? (
+          <div style={{ textAlign: 'center', padding: 36 }}><Spin /></div>
+        ) : (
+          <pre
+            data-testid="fusion-workspace-skill-full-content"
+            style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12.5, lineHeight: 1.75, margin: 0, fontFamily: 'inherit' }}
+          >
+            {skillDetailContent}
+          </pre>
+        )}
+      </Modal>
     </div>
   );
 }
@@ -876,6 +1194,7 @@ function AssetPoolTab() {
   const [draftContent, setDraftContent] = useState('');
   const [draftType, setDraftType] = useState('other');
   const [editAsset, setEditAsset] = useState<{ id: string; title: string; modified: string } | null>(null);
+  const [chapterViewer, setChapterViewer] = useState<{ title: string; chapters: ParsedAssetChapter[] } | null>(null);
   const [rankingBooks, setRankingBooks] = useState<RankingBook[]>([]);
   const [rankingLoading, setRankingLoading] = useState(false);
   const [rankingSelected, setRankingSelected] = useState<string[]>([]);
@@ -1038,6 +1357,8 @@ function AssetPoolTab() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {assets.map((a) => {
             const preview = (a.modified_content || a.content || a.source_excerpt || '').replace(/\s+/g, ' ').trim();
+            const range = fusionChapterRange(a.source_ref);
+            const parsedChapters = range ? parseFusionAssetChapters(a.modified_content || a.content || '') : [];
             return (
               <div
                 key={a.id}
@@ -1066,8 +1387,21 @@ function AssetPoolTab() {
                       {a.title}
                     </Text>
                     <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                      {FUSION_ASSET_TYPE_LABELS[a.asset_type] || a.asset_type}
+                      {range ? '原著章节' : (FUSION_ASSET_TYPE_LABELS[a.asset_type] || a.asset_type)}
                     </Tag>
+                    {range && (
+                      <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                        已选章节 {range.label}
+                        {parsedChapters.length > 0 ? ` · 共 ${parsedChapters.length} 章` : ''}
+                      </Tag>
+                    )}
+                    {range && parsedChapters.length > 0 && parsedChapters[0].no !== range.start && (
+                      <Tooltip title={`正文实际起章为第 ${parsedChapters[0].no} 章，与选定范围不一致，建议重新选书`}>
+                        <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>
+                          范围不符
+                        </Tag>
+                      </Tooltip>
+                    )}
                     {a.modified_content && (
                       <Tag color="green" style={{ margin: 0, fontSize: 11 }}>已编辑</Tag>
                     )}
@@ -1090,6 +1424,18 @@ function AssetPoolTab() {
                   )}
                 </div>
                 <Space size={4} style={{ flexShrink: 0 }}>
+                  {range && (
+                    <Tooltip title="查看已落库的选定章节正文（核对 AI 读取范围）">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<EyeOutlined />}
+                        onClick={() => setChapterViewer({ title: a.title, chapters: parsedChapters })}
+                      >
+                        章节
+                      </Button>
+                    </Tooltip>
+                  )}
                   <Button
                     size="small"
                     type="text"
@@ -1149,6 +1495,37 @@ function AssetPoolTab() {
               placeholder="输入你的改造版本..."
             />
           </Space>
+        )}
+      </Modal>
+
+      {/* 已选章节正文查看（核对 AI 读取范围） */}
+      <Modal
+        title={`已选章节正文${chapterViewer ? ` · ${chapterViewer.title}` : ''}`}
+        open={!!chapterViewer}
+        onCancel={() => setChapterViewer(null)}
+        footer={<Button onClick={() => setChapterViewer(null)}>关闭</Button>}
+        width={panelWidth(820)}
+        styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
+      >
+        {chapterViewer && chapterViewer.chapters.length > 0 ? (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            {chapterViewer.chapters.map((c) => (
+              <div key={`${c.no}-${c.title}`}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Text strong style={{ fontSize: 13 }}>{c.title}</Text>
+                  <Text type="secondary" style={{ fontSize: 11 }}>{c.text.length} 字</Text>
+                </div>
+                <pre
+                  data-testid={`fusion-asset-chapter-${c.no}`}
+                  style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12.5, lineHeight: 1.75, margin: '6px 0 0', fontFamily: 'inherit' }}
+                >
+                  {c.text}
+                </pre>
+              </div>
+            ))}
+          </Space>
+        ) : (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该素材没有可识别的章节正文" />
         )}
       </Modal>
     </div>
@@ -2080,7 +2457,9 @@ function OriginalityTab() {
   const riskLabel = (r?: string) =>
     r === 'high' ? '高风险' : r === 'medium' ? '中风险' : r === 'low' ? '低风险' : r || '—';
 
-  const openAIOriginalityCheck = (suggestions?: string[]) => {
+  const openAIOriginalityCheck = async (suggestions?: string[]) => {
+    const skill = await resolveSessionSkillFor(session);
+    if (!skill.ok) return;
     const books = Array.from(
       new Map(
         (session?.assets ?? [])
@@ -2100,6 +2479,9 @@ function OriginalityTab() {
           sessionId: session?.id,
           mode: 'discuss',
           books,
+          skillId: skill.skillId,
+          skillTitle: skill.skillTitle,
+          skillContent: skill.skillContent,
           prompt,
         },
       }),

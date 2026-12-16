@@ -54,11 +54,24 @@ export const EVENT_GAP_TIMEOUT_MS = 20000;
 
 /**
  * T-451 · 零帧看门狗：多久没有业务帧就告诉用户「模型还在响应」，以及多久自动中止。
- * 为什么要它：首帧之后模型/内核可能几十秒一个字都不吐（T-449 复测 30~39 秒零字节），
- * 用户只能盯着秒数猜。15 秒给一句中性读数，30 秒自动收尾给结论 —— 不许无限等。
+ * 为什么要它：首帧之后模型/内核可能几十秒一个字都不吐，用户只能盯着秒数猜。
+ * 15 秒给一句中性读数；自动中止阈值按请求体量分层（2.5~4.75 分钟，与后端 300s 推理超时对齐），
+ * 避免长上下文 prefill 或推理模型深度思考时被 75 秒硬切误杀，同时仍防止无限挂死。
  */
 export const STALL_NOTICE_MS = 15000;
-export const STALL_ABORT_MS = 75000;
+export const STALL_ABORT_MS = 150000;
+export const STALL_ABORT_MEDIUM_MS = 210000;
+export const STALL_ABORT_LARGE_MS = 285000;
+/** 后端持续发 ping 心跳时的宽限上限（与后端 llm_helper 300s 读超时对齐） */
+export const STALL_HEARTBEAT_ALIVE_ABORT_MS = 240000;
+export const HEARTBEAT_FRESH_WINDOW_MS = 25000;
+
+/** 按请求体大小动态计算零帧中止阈值：短请求 2.5m、中请求 3.5m、超长上下文 4.75m */
+export function computeAdaptiveStallAbortMs(requestBodyLength: number): number {
+  if (requestBodyLength > 60_000) return STALL_ABORT_LARGE_MS;
+  if (requestBodyLength > 15_000) return STALL_ABORT_MEDIUM_MS;
+  return STALL_ABORT_MS;
+}
 /**
  * 工具执行期间的零帧上限（2026-12-08）。
  *
@@ -238,9 +251,12 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
   const gapMs = options.eventGapTimeoutMs ?? EVENT_GAP_TIMEOUT_MS;
   const firstBusinessMs = options.firstBusinessTimeoutMs ?? FIRST_BUSINESS_TIMEOUT_MS;
   const noticeMs = options.stallNoticeMs ?? STALL_NOTICE_MS;
-  const abortMs = options.stallAbortMs ?? STALL_ABORT_MS;
   const log = (line: string) => options.onLog?.(line);
   const requestBody = options.body ?? JSON.stringify(options.payload);
+  const hasExplicitStallAbort = typeof options.stallAbortMs === 'number';
+  const abortMs = hasExplicitStallAbort
+    ? (options.stallAbortMs as number)
+    : computeAdaptiveStallAbortMs(requestBody.length);
 
   // 批次 D：可恢复回合。payload 同时带 session_id + turn_id 时，后端把同一轮的
   // 重复请求「附着」到原回合（回放+续传，不重复执行工具），断连也不再杀回合；
@@ -343,9 +359,9 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
    * 15 秒没有 ⇒ 往流里塞一帧 waiting（界面改成「模型还在响应（已 N 秒）」）
    * 30 秒没有 ⇒ 自动中止 + 给结论（不是用户的「停止」，所以不当 AbortError）
    * 看门狗在整轮结束时停掉，绝不在结束后继续塞帧。 */
-  const stall = { lastAliveAt: now(), noticedSecs: -1, aborted: false };
+  const stall = { lastAliveAt: now(), lastHeartbeatAt: 0, noticedSecs: -1, aborted: false };
   // 工具在飞计数：tool_call 之后等 tool_result 期间没有业务帧是正常的，
-  // 这期间不按 75 秒判死（上限放宽到 TOOL_RUNNING_ABORT_MS），见其注释。
+  // 这期间按 TOOL_RUNNING_ABORT_MS（15 分钟）判死，见其注释。
   let pendingToolCalls = 0;
   // 只要本轮出现过工具调用，就不能把完整用户请求重新提交一遍。
   // 工具结果可能已经写文件/执行命令，正文前缀去重无法消除副作用重复。
@@ -367,8 +383,13 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     }
   };
   const noteAlive = () => {
-    stall.lastAliveAt = now();
+    const t = now();
+    stall.lastAliveAt = t;
+    stall.lastHeartbeatAt = t;
     stall.noticedSecs = -1;
+  };
+  const noteHeartbeat = () => {
+    stall.lastHeartbeatAt = now();
   };
   const finishAfterStall = () => {
     if (closed) return;
@@ -404,9 +425,19 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     if (stallTimer) return;
     stallTimer = setInterval(() => {
       if (stopped || closed || stall.aborted) return;
-      const silence = now() - stall.lastAliveAt;
-      // 工具执行中：只有连续 15 分钟零帧才判死；平时沿用 75 秒预算
-      const abortBudget = pendingToolCalls > 0 ? TOOL_RUNNING_ABORT_MS : abortMs;
+      const nowMs = now();
+      const silence = nowMs - stall.lastAliveAt;
+      // 工具执行中：15 分钟；否则按请求体量自适应（2.5~4.75 分钟）。
+      // 若后端仍在持续发 ping/status 心跳（连接未死，只是模型在做长上下文 prefill / 思考），
+      // 至少给足 STALL_HEARTBEAT_ALIVE_ABORT_MS（4 分钟），不抢在后端 300s 超时前误杀。
+      const heartbeatAlive =
+        !hasExplicitStallAbort &&
+        stall.lastHeartbeatAt > 0 &&
+        nowMs - stall.lastHeartbeatAt <= HEARTBEAT_FRESH_WINDOW_MS;
+      const effectiveAbortMs = heartbeatAlive
+        ? Math.max(abortMs, STALL_HEARTBEAT_ALIVE_ABORT_MS)
+        : abortMs;
+      const abortBudget = pendingToolCalls > 0 ? TOOL_RUNNING_ABORT_MS : effectiveAbortMs;
       if (silence >= abortBudget) {
         stall.aborted = true;
         stopWatchdog();
@@ -543,6 +574,9 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
             if (typeName === 'content' || typeName === 'chunk') shown.content += String(parsed.content ?? '');
             else if (typeName === 'thinking' || typeName === 'reasoning') shown.thinking += String(parsed.content ?? '');
           }
+          if (typeName === 'ping' || typeName === 'status') {
+            noteHeartbeat();
+          }
           if (isBusinessType(typeName)) {
             noteToolFrame(typeName);
             sawBusiness = true;
@@ -634,7 +668,13 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
         const typeName = String(parsed.type || eventName || '');
         if (!typeName) return;
         state.frames += 1;
-        if (typeName === 'ping') return; // 保活帧只算活性，不进业务流
+        if (typeName === 'ping') {
+          noteHeartbeat();
+          return; // 保活帧只算活性，不进业务流
+        }
+        if (typeName === 'status') {
+          noteHeartbeat();
+        }
         if (isBusinessType(typeName)) {
           noteToolFrame(typeName);
           noteAlive();

@@ -206,6 +206,11 @@ async def deconstruct_outline_borrow(payload: dict):
             timeout_seconds=300,
         )
         draft_text = (draft or "").strip()
+        # 输出卫生层：借鉴大纲正文同样不得带出拆书数据里的内部文件名/路径
+        from app.core.output_hygiene import scrub_internal_handles as _scrub_internal_handles
+        draft_text, _hyg_hits = _scrub_internal_handles(draft_text)
+        if _hyg_hits:
+            loguru_logger.info(f"[灵感系统] 结构借鉴大纲输出卫生清洗: 摘除 {_hyg_hits} 处内部载体标识")
         if not draft_text:
             raise HTTPException(status_code=502, detail="大纲草案生成失败（AI 未返回内容）")
         loguru_logger.info(f"[灵感系统] 结构借鉴大纲草案: 《{book_title}》→ {len(draft_text)} 字")
@@ -308,6 +313,14 @@ def _decon_store_save(
         genes_dict = None
         if genes is not None:
             genes_dict = genes.model_dump() if hasattr(genes, "model_dump") else dict(genes)
+        # 输出卫生层：落库前最后一道清洗，归档数据不允许含内部文件名/路径/标识
+        from app.core.output_hygiene import scrub_internal_handles_obj as _scrub_internal_handles_obj
+        coverage, _hyg_cov = _scrub_internal_handles_obj(coverage)
+        if genes_dict is not None:
+            genes_dict, _hyg_gene = _scrub_internal_handles_obj(genes_dict)
+            _hyg_cov += _hyg_gene
+        if _hyg_cov:
+            logger.info(f"[灵感系统] 拆书结果输出卫生清洗: 摘除 {_hyg_cov} 处内部载体标识")
         now = _dt.now().isoformat(timespec="seconds")
         conn = _decon_store_conn()
         conn.execute(
@@ -2740,6 +2753,10 @@ async def deconstruct_rewrite_submit(book_id: str):
             _txt = (raw or "").strip()
             _txt = re.sub("^" + _bt3 + r"(?:json)?\s*|\s*" + _bt3 + "$", "", _txt)
             rewrite = json.loads(_txt)
+            from app.core.output_hygiene import scrub_internal_handles_obj as _scrub_internal_handles_obj
+            rewrite, _hyg_hits = _scrub_internal_handles_obj(rewrite)
+            if _hyg_hits:
+                loguru_logger.info(f"[灵感系统] 仿写方案输出卫生清洗: 摘除 {_hyg_hits} 处内部载体标识")
             book = rewrite.get("book") or {}
             blueprint_patch = {
                 "title": (book.get("title") or "")[:15],

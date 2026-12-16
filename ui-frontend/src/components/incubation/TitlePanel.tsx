@@ -7,7 +7,7 @@
  * - 商业化诊断：评级（不合格/合格/优秀）+ 检查项 + 直接优化候选（≤15 字）。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Input, Button, Divider, Select } from 'antd';
+import { Alert, Input, Button, Select } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
@@ -276,11 +276,6 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
           style={{ borderRadius: 8, fontSize: 12.5 }}
         />
       )}
-
-      <Divider style={{ margin: '2px 0 0', borderColor: 'var(--ds-border)' }} />
-      <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-        切换到其他阶段或离开页面时自动保存，书名实时同步到下方「作品当前蓝图」。
-      </div>
     </div>
   );
 };

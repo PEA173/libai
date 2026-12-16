@@ -154,6 +154,7 @@ function fetchChapterDeduplicated(
   novelId: string,
   chapNum: number,
   forceRefresh = false,
+  silent = false,
 ): Promise<CachedChapterData> {
   const key = chapterCacheKey(novelId, chapNum);
   if (!forceRefresh) {
@@ -162,7 +163,7 @@ function fetchChapterDeduplicated(
     const inflight = inflightChapterMap.get(key);
     if (inflight) return inflight;
   }
-  const req = getChapterContent(novelId, chapNum)
+  const req = getChapterContent(novelId, chapNum, { silent })
     .then((res: any) => {
       const data = res?.data ?? res;
       const fetchedTitle = data?.title || `第 ${chapNum} 章`;
@@ -260,6 +261,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const loadSeqRef = useRef(0);
   const metaSeqRef = useRef(0);
+  const chapterCountRef = useRef(0);
 
   // 根据 novelId 前缀推导确定的原平台链接与名称（防止多本书切标签时跳转平台串台）
   const resolveFallbackPlatformMeta = useCallback((id: string, title: string) => {
@@ -348,7 +350,9 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
     try {
       const res: any = await getNovelChapters(novelId, 1, 2000);
       const data = res?.data ?? res;
-      setAllChapters(Array.isArray(data?.chapters) ? data.chapters : []);
+      const chapters = Array.isArray(data?.chapters) ? data.chapters : [];
+      chapterCountRef.current = chapters.length;
+      setAllChapters(chapters);
     } catch (err) {
       console.error('获取章节目录失败:', err);
       setAllChapters([]);
@@ -444,12 +448,16 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
         }
 
         // 静默预加载下两章 + 上一章并写入 LRU 缓存，切章直接 0ms 秒开
-        const targets = [chapNum + 1, chapNum + 2, chapNum - 1].filter((n) => n >= 1);
+        // 单章短篇没有后续章节：按目录总数裁剪，且预加载失败不弹全局错误
+        const maxChapter = chapterCountRef.current;
+        const targets = [chapNum + 1, chapNum + 2, chapNum - 1].filter(
+          (n) => n >= 1 && (maxChapter <= 0 || n <= maxChapter)
+        );
         setTimeout(() => {
           if (loadSeqRef.current !== seq) return;
           for (const target of targets) {
             if (!getCachedChapter(novelId, target)) {
-              void fetchChapterDeduplicated(novelId, target).catch((preErr) => {
+              void fetchChapterDeduplicated(novelId, target, false, true).catch((preErr) => {
                 console.warn('[NovelReader] 预加载相邻章跳过:', preErr);
               });
             }

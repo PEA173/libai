@@ -15,6 +15,10 @@ import {
   openChatStreamTransport,
   __setWebSocketFactoryForTest,
   CHAT_WAITING_FRAME_TYPE,
+  STALL_ABORT_MS,
+  STALL_ABORT_MEDIUM_MS,
+  STALL_ABORT_LARGE_MS,
+  computeAdaptiveStallAbortMs,
 } from '../../../api/aiWs';
 import { MessageTimelineBlock } from '../chat-renderer';
 import { buildSessionLedger } from '../sessionLedger';
@@ -92,6 +96,14 @@ describe('a) 传输层零帧看门狗', () => {
     expect(waitingFrame).toBeTruthy();
     expect(waitingFrame).toContain('"elapsed_s"');
     expect(waitingFrame).not.toContain('"type":"error"');
+  });
+
+  it('自适应看门狗：按请求体大小分层放宽阈值，不误杀长上下文 prefill', () => {
+    expect(computeAdaptiveStallAbortMs(500)).toBe(STALL_ABORT_MS);
+    expect(computeAdaptiveStallAbortMs(25_000)).toBe(STALL_ABORT_MEDIUM_MS);
+    expect(computeAdaptiveStallAbortMs(120_000)).toBe(STALL_ABORT_LARGE_MS);
+    expect(STALL_ABORT_LARGE_MS).toBeGreaterThan(STALL_ABORT_MEDIUM_MS);
+    expect(STALL_ABORT_MEDIUM_MS).toBeGreaterThan(STALL_ABORT_MS);
   });
 });
 

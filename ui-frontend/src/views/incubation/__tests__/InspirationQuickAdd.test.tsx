@@ -130,11 +130,11 @@ function noteBox(): HTMLTextAreaElement {
   return box;
 }
 
-/** 默认页签是「参考书熔炼」，记想法要先切到「原创灵感 & AI 扩展」 */
+/** 默认页签已是「出选题」，这里仍显式点一下确保输入框已渲染 */
 async function openIdeationTab() {
   const tab = [...document.querySelectorAll('.ant-segmented-item-label')]
-    .find((el) => (el.textContent ?? '').includes('原创灵感'));
-  if (!tab) throw new Error('未找到「原创灵感 & AI 扩展」页签');
+    .find((el) => (el.textContent ?? '').includes('出选题'));
+  if (!tab) throw new Error('未找到「出选题」页签');
   fireEvent.click(tab);
   await waitFor(() => {
     if (!document.querySelector('[data-testid="inspiration-note"]')) throw new Error('输入框还没渲染');

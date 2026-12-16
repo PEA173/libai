@@ -23,7 +23,7 @@ import {
   FileDoneOutlined,
 } from '@ant-design/icons';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
-import { stageMetaForProject, stageLabel, stageState } from '@/constants/incubationStages';
+import { stageMetaForProject, stageLabel, stageState, nextStageKey } from '@/constants/incubationStages';
 import { LINKAGE_CHECK_MAP, moduleLayerName } from '@/constants/incubationRelations';
 import { checkIncubationCompleteness } from '@/utils/incubationCheck';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
@@ -196,16 +196,27 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
     }
   };
 
+  const nextKey = nextStageKey(stage, project);
+
   const handleToggleComplete = () => {
-    autoSave.schedule(
-      {
-        stage_progress: {
-          ...project.stage_progress,
-          [stage]: state === 'completed' ? 'in_progress' : 'completed',
-        },
+    const markingComplete = state !== 'completed';
+    const patch: Partial<IncubationProject> = {
+      stage_progress: {
+        ...project.stage_progress,
+        [stage]: markingComplete ? 'completed' : 'in_progress',
       },
-      { flush: true }
-    );
+    };
+    if (markingComplete && (stage === 'source' || stage === 'category') && project.selected_sources?.length) {
+      const nextStatus = { ...(project.source_processing_status ?? {}) };
+      for (const sk of project.selected_sources) {
+        nextStatus[sk] = 'completed';
+      }
+      patch.source_processing_status = nextStatus;
+    }
+    autoSave.schedule(patch, { flush: true });
+    if (markingComplete && nextKey && onGotoStage) {
+      onGotoStage(nextKey);
+    }
   };
 
   const handleSyncBlueprint = () => {
@@ -574,7 +585,11 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
               onClick={handleToggleComplete}
               style={{ background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}
             >
-              {state === 'completed' ? '重新打开（取消完成）' : '标记本阶段完成'}
+              {state === 'completed'
+                ? '重新打开（取消完成）'
+                : nextKey
+                  ? '标记本阶段完成并继续 →'
+                  : '标记本阶段完成'}
             </Button>
             {blueprintField && draft.trim().length > 0 && (
               <Button icon={<SyncOutlined />} onClick={handleSyncBlueprint}>

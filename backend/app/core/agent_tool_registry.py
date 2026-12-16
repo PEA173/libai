@@ -2994,6 +2994,328 @@ def initialize_v10_tools():
         # 登记失败必须看得见：quietly 少 5 个键就等于孵化/创作两档又读不到作品
         logger.warning(f"[ToolRegistry] 只读领域工具登记失败: {e}")
 
+    # 方案 4：百书熔炉超长源书按需翻阅 / 检索只读工具（支持百万字级原书精确查证，不爆上下文）
+    try:
+        import re as _re
+        from app.services import fusion_workspace_service as _fusion_svc
+
+        def _parse_asset_chapters(content: str) -> list[tuple[int, str, str]]:
+            parts = _re.split(r"(?=^第\s*\d+\s*章)", content or "", flags=_re.MULTILINE)
+            out: list[tuple[int, str, str]] = []
+            for idx, p in enumerate(parts):
+                s = p.strip()
+                if not s:
+                    continue
+                m = _re.match(r"^第\s*(\d+)\s*章([^\n]*)", s)
+                if m:
+                    out.append((int(m.group(1)), m.group(0).strip(), s))
+                else:
+                    out.append((idx + 1, f"片段 {idx + 1}", s))
+            return out
+
+        def _norm_title(s: str) -> str:
+            """书名归一化：去书名号/标点/空白并小写，避免模型传《书名》时匹配失败。"""
+            t = str(s or "").strip().lower()
+            return _re.sub(r"[《》〈〉「」『』【】\[\]（）()：:·\s\-_—–,，。.！!？?、/\\|“”\"'‘’]+", "", t)
+
+        def _match_source_asset(assets: list[dict], book_title: str) -> tuple[dict | None, str]:
+            """按书名匹配已落库源书；不再静默回退到第一本（防止读错书）。"""
+            q = _norm_title(book_title)
+            if not q:
+                return (assets[0] if assets else None), ""
+            for a in assets:
+                names = [_norm_title(a.get("source_work_title") or ""), _norm_title(a.get("title") or "")]
+                if any(n and n == q for n in names):
+                    return a, ""
+            for a in assets:
+                names = [_norm_title(a.get("source_work_title") or ""), _norm_title(a.get("title") or "")]
+                if any(n and len(n) >= 2 and (q in n or n in q) for n in names):
+                    return a, ""
+            available = [str(a.get("source_work_title") or a.get("title") or a.get("id") or "")[:60] for a in assets]
+            return None, f"未找到书名匹配的参考书：《{book_title}》。当前会话已落库：{'、'.join('《' + x + '》' for x in available)}"
+
+        def _asset_selected_range(asset: dict) -> tuple[int, int, str]:
+            """返回资产落库的选定章节范围 (start, end, 展示文案)。"""
+            ref = str(asset.get("source_ref") or "")
+            m = _re.search(r"chapters?:(\d+)\s*-\s*(\d+)", ref, flags=_re.I)
+            if m:
+                return int(m.group(1)), int(m.group(2)), f"第 {m.group(1)}-{m.group(2)} 章"
+            chapters = _parse_asset_chapters(str(asset.get("content") or ""))
+            if chapters:
+                lo, hi = min(c[0] for c in chapters), max(c[0] for c in chapters)
+                return lo, hi, f"第 {lo}-{hi} 章"
+            return 0, 0, "未标注"
+
+        async def _tool_read_fusion_source_chapter(
+            session_id: str,
+            book_title: str = "",
+            chapter_number: int = 0,
+            end_chapter: int = 0,
+            max_chars: int = 12000,
+            start_char: int = 0,
+        ):
+            sess = await _fusion_svc.get_session(session_id)
+            if not sess:
+                return {"error": f"未找到融合会话: {session_id}"}
+            assets = [a for a in (sess.get("assets") or []) if str(a.get("content") or "").strip()]
+            if not assets:
+                return {"error": "当前融合会话暂无已落库源书正文"}
+            target, miss = _match_source_asset(assets, book_title)
+            if target is None:
+                return {"error": miss or f"未找到参考书：{book_title}"}
+            book_name = str(target.get("source_work_title") or target.get("title") or "")
+            chapters = _parse_asset_chapters(str(target.get("content") or ""))
+            if not chapters:
+                return {"error": f"《{book_name}》已落库正文中没有可识别的章节结构"}
+            sel_lo, sel_hi, sel_label = _asset_selected_range(target)
+            avail_lo = min(c[0] for c in chapters)
+            avail_hi = max(c[0] for c in chapters)
+            start_no = int(chapter_number or 0)
+            end_no = int(end_chapter or 0)
+            if start_no <= 0 and end_no <= 0:
+                start_no, end_no = avail_lo, avail_hi
+            elif start_no <= 0:
+                start_no = avail_lo
+            if end_no <= 0:
+                end_no = start_no
+            if end_no < start_no:
+                start_no, end_no = end_no, start_no
+            matched = [c for c in chapters if start_no <= c[0] <= end_no]
+            if not matched:
+                return {
+                    "error": (
+                        f"《{book_name}》当前会话仅落库作者选定章节 {sel_label}（{len(chapters)} 章），"
+                        f"请求的第 {start_no}-{end_no} 章不在选定范围内；不得引用或臆造范围外章节。"
+                    ),
+                    "book_title": book_name,
+                    "selected_range": sel_label,
+                    "available_chapters": f"{avail_lo}-{avail_hi}（共 {len(chapters)} 章）",
+                }
+            budget = max(1500, min(16000, int(max_chars or 12000)))
+            skip_chars = max(0, int(start_char or 0))
+            if skip_chars > 0 and matched:
+                first = matched[0]
+                matched = [(first[0], first[1], first[2][skip_chars:])] + matched[1:]
+                matched = [m for m in matched if m[2].strip()]
+            index = [{"chapter_number": c[0], "title": c[1], "chars": len(c[2])} for c in matched]
+            included: list[tuple[int, str, str]] = []
+            remaining: list[int] = []
+            used = 0
+            partial_tail = False
+            partial_next_start = 0
+            for c in matched:
+                if used + len(c[2]) <= budget:
+                    included.append(c)
+                    used += len(c[2])
+                elif not included:
+                    cut = c[2][:budget]
+                    included.append((c[0], c[1], cut))
+                    used += len(cut)
+                    partial_tail = True
+                    if len(cut) < len(c[2]):
+                        # 本章未读完：下一次从本章 start_char 偏移续读
+                        remaining.append(c[0])
+                        partial_next_start = skip_chars + len(cut)
+                    remaining.extend(x[0] for x in matched if x[0] > c[0] and x[0] not in remaining)
+                    break
+                else:
+                    if c[0] not in remaining:
+                        remaining.append(c[0])
+            if not remaining and partial_tail:
+                remaining = [c[0] for c in matched]
+            text = "\n\n".join(c[2] for c in included)
+            returned_nos = [c[0] for c in included]
+            next_ch = remaining[0] if remaining else 0
+            next_start = partial_next_start if (next_ch and next_ch == (remaining[0] if remaining else 0)) else 0
+            note = (
+                "已返回选定范围内全部请求章节。" if not remaining
+                else f"单次返回上限约 {budget} 字，请求的第 {start_no}-{end_no} 章尚未读完：请按 next_chapter={next_ch}、end_chapter={avail_hi}、start_char={next_start} 继续调用 read_fusion_source_chapter，直到 has_more=false；未读完前不得声称已通读该范围。"
+            )
+            return {
+                "session_id": session_id,
+                "book_title": book_name,
+                "selected_range": sel_label,
+                "available_chapters": f"{avail_lo}-{avail_hi}（共 {len(chapters)} 章）",
+                "requested_range": f"第 {start_no}-{end_no} 章",
+                "chapter_index": index,
+                "chapters_returned": returned_nos,
+                "chapters_remaining": remaining,
+                "has_more": bool(remaining),
+                "next_chapter": next_ch,
+                "next_end_chapter": avail_hi if remaining else 0,
+                "next_start_char": next_start,
+                "returned_chars": len(text),
+                "truncated": bool(remaining),
+                "content": text[:budget],
+                "note": note,
+            }
+
+        AgentToolRegistry.register_tool(
+            name="read_fusion_source_chapter",
+            description=(
+                "按章号翻阅百书熔炉会话中已落库的参考书原文（仅限作者选定的章节范围）。"
+                "不传 chapter_number 时返回该书选定范围内的章节（单次有字数上限，返回 has_more 时须按 next_chapter + end_chapter=next_end_chapter + start_char=next_start_char 继续调用直到读完；只传 next_chapter 会漏读后续章节）；"
+                "讨论具体桥段、对话写法或节奏细节前必须先用它读完选定章节"
+            ),
+            func=_tool_read_fusion_source_chapter,
+            schema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "当前融合会话 ID"},
+                    "book_title": {"type": "string", "description": "参考书名（支持部分匹配/带《》均可，留空取第一本）", "default": ""},
+                    "chapter_number": {"type": "integer", "description": "起始章号（从 1 开始；留 0 表示从选定范围首章开始）", "default": 0},
+                    "end_chapter": {"type": "integer", "description": "结束章号（可选；留 0 表示只读 chapter_number 指定的单章。续读时必须传上次返回的 next_end_chapter，否则会漏读后续章节）", "default": 0},
+                    "max_chars": {"type": "integer", "description": "本次最多返回字数（默认 12000，上限 16000）", "default": 12000},
+                    "start_char": {"type": "integer", "description": "起始章内的字符偏移（续读超长单章时用 next_start_char，默认 0）", "default": 0},
+                },
+                "required": ["session_id"],
+            },
+            category="narrative",
+            permission_level="READ",
+        )
+
+        async def _tool_search_fusion_source(
+            session_id: str,
+            query: str,
+            book_title: str = "",
+            limit: int = 8,
+        ):
+            sess = await _fusion_svc.get_session(session_id)
+            if not sess:
+                return {"error": f"未找到融合会话: {session_id}"}
+            q = (query or "").strip()
+            if not q:
+                return {"error": "请提供检索关键词 query"}
+            assets = [a for a in (sess.get("assets") or []) if str(a.get("content") or "").strip()]
+            b_filter = _norm_title(book_title)
+            max_hits = max(1, min(15, int(limit or 8)))
+            hits = []
+            for a in assets:
+                title = str(a.get("source_work_title") or a.get("title") or "")
+                norm_title = _norm_title(f"{a.get('source_work_title') or ''} {a.get('title') or ''}")
+                if b_filter and b_filter not in norm_title:
+                    continue
+                sel_lo, sel_hi, _sel_label = _asset_selected_range(a)
+                for ch_no, ch_head, ch_text in _parse_asset_chapters(str(a.get("content") or "")):
+                    idx = ch_text.find(q)
+                    if idx >= 0:
+                        left = max(0, idx - 100)
+                        right = min(len(ch_text), idx + len(q) + 180)
+                        hits.append({
+                            "book_title": title,
+                            "chapter_number": ch_no,
+                            "chapter_title": ch_head,
+                            "selected_range": f"{sel_lo}-{sel_hi}",
+                            "snippet": ch_text[left:right].strip(),
+                        })
+                        if len(hits) >= max_hits:
+                            break
+                if len(hits) >= max_hits:
+                    break
+            return {
+                "session_id": session_id,
+                "query": q,
+                "hit_count": len(hits),
+                "hits": hits,
+                "scope_note": "检索范围仅限当前会话已落库的作者选定章节；未命中的章节不在选定范围内。",
+            }
+
+        AgentToolRegistry.register_tool(
+            name="search_fusion_source",
+            description=(
+                "在百书熔炉会话已落库的参考书原文（仅作者选定的章节范围）中按关键词检索具体桥段、设定、人物名或伏笔，"
+                "返回命中章节号与上下文摘录"
+            ),
+            func=_tool_search_fusion_source,
+            schema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "当前融合会话 ID"},
+                    "query": {"type": "string", "description": "检索关键词（人物/设定/桥段关键词）"},
+                    "book_title": {"type": "string", "description": "限定书名（可选，支持带《》；留空检索全部源书）", "default": ""},
+                    "limit": {"type": "integer", "description": "最多返回命中条数（1~15，默认 8）", "default": 8},
+                },
+                "required": ["session_id", "query"],
+            },
+            category="narrative",
+            permission_level="READ",
+        )
+    except Exception as _ft_err:
+        logger.warning(f"[ToolRegistry] 融合源书只读工具登记失败: {_ft_err}")
+
+    # 全站通用：大文本附件/超长投喂按需翻阅与检索工具（READ 只读）
+    try:
+        from app.services import session_attachment_store as _att_store
+
+        async def _tool_read_session_attachment(
+            attachment_id: str,
+            start_char: int = 0,
+            length: int = 8000,
+        ):
+            return await asyncio.to_thread(
+                _att_store.read_attachment_range,
+                attachment_id,
+                start_char=start_char,
+                length=length,
+            )
+
+        AgentToolRegistry.register_tool(
+            name="read_session_attachment",
+            description=(
+                "按字符偏移精准翻阅当前会话中已托管的大文本附件/超长资料原文（单次最多 12,000 字），"
+                "当上下文中给出 attachment_id 且需要核对中间段落或具体原话时调用"
+            ),
+            func=_tool_read_session_attachment,
+            schema={
+                "type": "object",
+                "properties": {
+                    "attachment_id": {"type": "string", "description": "已托管大文本的附件 ID（如 att_xxxx）"},
+                    "start_char": {"type": "integer", "description": "起始字符偏移（从 0 开始，可参考目录里的偏移）", "default": 0},
+                    "length": {"type": "integer", "description": "本次读取字数（500~12000，默认 8000）", "default": 8000},
+                },
+                "required": ["attachment_id"],
+            },
+            category="narrative",
+            permission_level="READ",
+        )
+
+        async def _tool_search_session_attachment(
+            query: str,
+            attachment_id: str = "",
+            session_id: str = "",
+            limit: int = 8,
+        ):
+            return await asyncio.to_thread(
+                _att_store.search_attachment,
+                query,
+                attachment_id=attachment_id,
+                session_id=session_id,
+                limit=limit,
+            )
+
+        AgentToolRegistry.register_tool(
+            name="search_session_attachment",
+            description=(
+                "在已托管的大文本附件或当前会话全部大文本资料中按关键词检索，"
+                "返回命中的精确字符偏移与上下文摘录（定位后再用 read_session_attachment 精读）"
+            ),
+            func=_tool_search_session_attachment,
+            schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索关键词"},
+                    "attachment_id": {"type": "string", "description": "限定单个附件 ID（可选）", "default": ""},
+                    "session_id": {"type": "string", "description": "限定会话 ID（可选）", "default": ""},
+                    "limit": {"type": "integer", "description": "最多返回命中条数（1~15，默认 8）", "default": 8},
+                },
+                "required": ["query"],
+            },
+            category="narrative",
+            permission_level="READ",
+        )
+    except Exception as _att_err:
+        logger.warning(f"[ToolRegistry] 会话大附件只读工具登记失败: {_att_err}")
+
     stats = AgentToolRegistry.get_stats()
     logger.info(
         f"[ToolRegistry] J.A.R.V.I.S 全量工具注册完成: "

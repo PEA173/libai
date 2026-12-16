@@ -116,10 +116,16 @@ interface FusionState {
 
   // ===== 会话 =====
   loadSessions: () => Promise<void>;
-  createSession: (name?: string, initialAssets?: FusionAssetPayload[]) => Promise<FusionSession | null>;
+  createSession: (
+    name?: string,
+    initialAssets?: FusionAssetPayload[],
+    extra?: { skill_id?: string; skill_title?: string },
+  ) => Promise<FusionSession | null>;
   openSession: (sessionId: string) => Promise<FusionSession | null>;
   closeSession: () => void;
   renameSession: (name: string) => Promise<void>;
+  /** 工作台内切换/清空挂载的创作 Skill（持久化到会话） */
+  setSessionSkill: (skillId: string, skillTitle?: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<boolean>;
 
   // ===== 资产 =====
@@ -266,12 +272,13 @@ export const useFusionStore = create<FusionState>((set, get) => ({
     }
   },
 
-  createSession: async (name, initialAssets) => {
+  createSession: async (name, initialAssets, extra) => {
     set({ loading: true });
     try {
       const session = await apiCreateSession({
         name: name || '新建融合工作台',
         initial_assets: initialAssets ?? [],
+        ...(extra?.skill_id ? { skill_id: extra.skill_id, skill_title: extra.skill_title || '' } : {}),
       });
       set({ session, sessionsLoaded: false });
       await get().loadSessions();
@@ -350,6 +357,33 @@ export const useFusionStore = create<FusionState>((set, get) => ({
       set({ session: updated });
     } catch (err) {
       console.error('[融合工作台] 重命名失败:', err);
+    }
+  },
+
+  setSessionSkill: async (skillId, skillTitle) => {
+    const { session } = get();
+    if (!session) return false;
+    const nextId = String(skillId || '').trim();
+    const nextTitle = nextId ? String(skillTitle || nextId).trim() : '';
+    try {
+      const updated = await apiUpdateSession(session.id, {
+        skill_id: nextId,
+        skill_title: nextTitle,
+      });
+      set((state) => {
+        if (!state.session || state.session.id !== session.id) return {};
+        return {
+          session: {
+            ...state.session,
+            skill_id: updated?.skill_id ?? nextId,
+            skill_title: updated?.skill_title ?? nextTitle,
+          },
+        };
+      });
+      return true;
+    } catch (err) {
+      console.error('[融合工作台] 保存挂载 Skill 失败:', err);
+      return false;
     }
   },
 

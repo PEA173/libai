@@ -18,12 +18,12 @@ import { skillApi, type BackendSkill } from '@/api/skill';
 import { platformAuthApi, type PlatformIdentity } from '@/api/platformAuth';
 import { openPlatformAuth } from '@/components/platform/PlatformAuthModal';
 import { getChapterContent, getNovelChapters } from '@/api/downloader';
-import type { FusionAssetPayload } from '@/api/fusion';
+import { digestFusionSources, type FusionAssetPayload, type FusionSourceDigestItem } from '@/api/fusion';
 import { splitBookText, type BookSegment } from './splitBookText';
 import {
   FUSION_DEFAULT_CHAPTERS,
   FUSION_MAX_CHAPTERS,
-  buildFusionChapterAttachments,
+  FUSION_TEXT_BUDGET,
   fusionNovelId,
   isFusionCreationSkill,
   normalizeChapterRange,
@@ -89,11 +89,72 @@ export interface FusionChapterAttachment {
   truncated: number[];
 }
 
-// 跨孵化项目/组件重挂载保留当前选书；只有用户点“清空已选”才重置。
-let _pickerSelectionMemory: { selected: string[]; data: Record<string, PickerBook> } = {
-  selected: [],
-  data: {},
-};
+const FUSION_PICKER_STORAGE_KEY = 'libai_fusion_picker_draft_v1';
+
+interface PickerPersistedDraft {
+  selected: string[];
+  data: Record<string, PickerBook>;
+  chapterScopes: Record<string, { start: number; end: number; total?: number }>;
+  introOnly: Record<string, boolean>;
+  selectedSkillId?: string;
+  customPrompt: string;
+}
+
+function loadPickerDraft(): PickerPersistedDraft {
+  try {
+    const raw = localStorage.getItem(FUSION_PICKER_STORAGE_KEY);
+    if (!raw) {
+      return { selected: [], data: {}, chapterScopes: {}, introOnly: {}, customPrompt: '' };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      selected: Array.isArray(parsed?.selected) ? parsed.selected.filter((x: unknown) => typeof x === 'string') : [],
+      data: parsed?.data && typeof parsed.data === 'object' ? parsed.data : {},
+      chapterScopes: parsed?.chapterScopes && typeof parsed.chapterScopes === 'object' ? parsed.chapterScopes : {},
+      introOnly: parsed?.introOnly && typeof parsed.introOnly === 'object' ? parsed.introOnly : {},
+      selectedSkillId: typeof parsed?.selectedSkillId === 'string' ? parsed.selectedSkillId : undefined,
+      customPrompt: typeof parsed?.customPrompt === 'string' ? parsed.customPrompt : '',
+    };
+  } catch {
+    return { selected: [], data: {}, chapterScopes: {}, introOnly: {}, customPrompt: '' };
+  }
+}
+
+function savePickerDraft(draft: PickerPersistedDraft) {
+  try {
+    // 剔除超大本地整本正文，避免超出 localStorage 配额
+    const compactData: Record<string, PickerBook> = {};
+    for (const [k, v] of Object.entries(draft.data)) {
+      if (!v) continue;
+      compactData[k] = {
+        ...v,
+        text: v.text && v.text.length > 20000 ? v.text.slice(0, 20000) : v.text,
+        segments: undefined,
+      };
+    }
+    const compactScopes: Record<string, { start: number; end: number; total?: number }> = {};
+    for (const [k, s] of Object.entries(draft.chapterScopes)) {
+      if (!s) continue;
+      compactScopes[k] = { start: s.start, end: s.end, ...(s.total ? { total: s.total } : {}) };
+    }
+    localStorage.setItem(
+      FUSION_PICKER_STORAGE_KEY,
+      JSON.stringify({
+        selected: draft.selected,
+        data: compactData,
+        chapterScopes: compactScopes,
+        introOnly: draft.introOnly,
+        selectedSkillId: draft.selectedSkillId,
+        customPrompt: draft.customPrompt,
+      }),
+    );
+  } catch (err) {
+    console.warn('[FusionBookPicker] 持久化选书草稿失败:', err);
+  }
+}
+
+// 跨孵化项目/刷新/重启持久化保留当前选书、章节范围、挂载技能与补充要求；只有用户点“清空已选”才重置。
+let _pickerSelectionMemory: PickerPersistedDraft = loadPickerDraft();
 
 const DEFAULT_PLATFORMS: PlatformInfo[] = [
   { id: 'fanqie', name: '番茄小说', rankTypes: ['阅读榜', '新书榜'] },
@@ -123,6 +184,10 @@ export interface FusionStartMeta {
   skillContent?: string;
   prompt: string;
   chapterAttachments?: FusionChapterAttachment[];
+  /** 超长模式（>5万字）：原文已全量落库，采用方案 2 分批提炼 + 方案 4 按需翻书 */
+  digestMode?: boolean;
+  sourceDigests?: FusionSourceDigestItem[];
+  totalSourceChars?: number;
 }
 
 export default function FusionBookPicker({
@@ -170,6 +235,7 @@ export default function FusionBookPicker({
   const [selected, setSelected] = useState<string[]>(_pickerSelectionMemory.selected);
   const [selectedData, setSelectedData] = useState<Record<string, PickerBook>>(_pickerSelectionMemory.data);
   const [creating, setCreating] = useState(false);
+  const [creatingProgress, setCreatingProgress] = useState('');
   const [error, setError] = useState('');
   const [localBooks, setLocalBooks] = useState<PickerBook[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -293,10 +359,6 @@ export default function FusionBookPicker({
   }, [fetchRanking, loading, loadingMore, books.length, boardTotal]);
 
   // 平台切换后不能沿用前一平台的 ID/能力；已选书按各自 platform 保留。
-
-  useEffect(() => {
-    _pickerSelectionMemory = { selected, data: selectedData };
-  }, [selected, selectedData]);
 
   /**
    * 从孵化项目进来时按项目频道校准一次页签（女频项目不该落在男频榜）。
@@ -506,15 +568,27 @@ export default function FusionBookPicker({
 
   const [skills, setSkills] = useState<BackendSkill[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
-  const [selectedSkillId, setSelectedSkillId] = useState<string | undefined>(undefined);
+  const [selectedSkillId, setSelectedSkillId] = useState<string | undefined>(_pickerSelectionMemory.selectedSkillId);
   const [skillDetailOpen, setSkillDetailOpen] = useState(false);
   const [skillDetailLoading, setSkillDetailLoading] = useState(false);
   const [skillDetailContent, setSkillDetailContent] = useState('');
-  const [customPrompt, setCustomPrompt] = useState('');
-  const [chapterScopes, setChapterScopes] = useState<Record<string, BookChapterScope>>({});
-  const [introOnly, setIntroOnly] = useState<Record<string, boolean>>({});
+  const [customPrompt, setCustomPrompt] = useState(_pickerSelectionMemory.customPrompt);
+  const [chapterScopes, setChapterScopes] = useState<Record<string, BookChapterScope>>(_pickerSelectionMemory.chapterScopes);
+  const [introOnly, setIntroOnly] = useState<Record<string, boolean>>(_pickerSelectionMemory.introOnly);
   const [platformIdentities, setPlatformIdentities] = useState<Record<string, PlatformIdentity | null>>({});
   const catalogRequestedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    _pickerSelectionMemory = {
+      selected,
+      data: selectedData,
+      chapterScopes,
+      introOnly,
+      selectedSkillId,
+      customPrompt,
+    };
+    savePickerDraft(_pickerSelectionMemory);
+  }, [selected, selectedData, chapterScopes, introOnly, selectedSkillId, customPrompt]);
 
   useEffect(() => {
     if (!open || step !== 1 || skills.length > 0) return;
@@ -595,10 +669,18 @@ export default function FusionBookPicker({
       if (b.source === 'local' || b.text || catalogRequestedRef.current.has(b.id)) continue;
       catalogRequestedRef.current.add(b.id);
       const novelId = novelIdForBook(b);
-      setChapterScopes((prev) => ({
-        ...prev,
-        [b.id]: { start: 1, end: FUSION_DEFAULT_CHAPTERS, loadingCatalog: true },
-      }));
+      setChapterScopes((prev) => {
+        const existing = prev[b.id];
+        return {
+          ...prev,
+          [b.id]: {
+            start: existing?.start ?? 1,
+            end: existing?.end ?? FUSION_DEFAULT_CHAPTERS,
+            total: existing?.total,
+            loadingCatalog: true,
+          },
+        };
+      });
       void getNovelChapters(novelId, 1, 2000)
         .then((res: any) => {
           const data = res?.data ?? res;
@@ -630,7 +712,10 @@ export default function FusionBookPicker({
     });
   };
 
-  const loadChapterRange = useCallback(async (b: PickerBook): Promise<FusionChapterAttachment | null> => {
+  const loadChapterRange = useCallback(async (
+    b: PickerBook,
+    onChapterDone?: (done: number, total: number) => void,
+  ): Promise<FusionChapterAttachment | null> => {
     const cur = chapterScopes[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
     const range = normalizeChapterRange(cur.start, cur.end, cur.total);
     if (range.invalid) {
@@ -640,25 +725,47 @@ export default function FusionBookPicker({
     const novelId = novelIdForBook(b);
     updateScope(b.id, { loadingText: true, error: undefined });
     try {
+      const chNums: number[] = [];
+      for (let n = range.start; n <= range.end; n += 1) chNums.push(n);
+      const totalCh = chNums.length;
+      const results: Array<{ n: number; para?: string; missing?: boolean; truncated?: boolean }> = [];
+      let doneCh = 0;
+      const CONCURRENCY = 4;
+      for (let i = 0; i < chNums.length; i += CONCURRENCY) {
+        const batch = chNums.slice(i, i + CONCURRENCY);
+        const batchRes = await Promise.all(
+          batch.map(async (n) => {
+            try {
+              const res: any = await getChapterContent(novelId, n, { silent: true });
+              const data = res?.data ?? res;
+              const items = Array.isArray(data?.paragraphs) ? data.paragraphs : [];
+              const text = items.length > 0
+                ? items.map((p: any) => String(p?.text || '')).filter(Boolean).join('\n\n')
+                : String(data?.content || '').trim();
+              if (!text) return { n, missing: true };
+              const para = `第 ${n} 章 ${String(data?.title || '').replace(/^第\s*\d+\s*章\s*/, '')}\n\n${text}`;
+              const isTrunc = data?.is_truncated === true || data?.source === 'yanyan_protected';
+              return { n, para, truncated: isTrunc };
+            } catch {
+              return { n, missing: true };
+            } finally {
+              doneCh += 1;
+              onChapterDone?.(doneCh, totalCh);
+            }
+          }),
+        );
+        results.push(...batchRes);
+      }
+      results.sort((a, bItem) => a.n - bItem.n);
       const paragraphs: string[] = [];
       const missing: number[] = [];
       const truncated: number[] = [];
-      for (let n = range.start; n <= range.end; n += 1) {
-        try {
-          const res: any = await getChapterContent(novelId, n);
-          const data = res?.data ?? res;
-          const items = Array.isArray(data?.paragraphs) ? data.paragraphs : [];
-          const text = items.length > 0
-            ? items.map((p: any) => String(p?.text || '')).filter(Boolean).join('\n\n')
-            : String(data?.content || '').trim();
-          if (!text) {
-            missing.push(n);
-            continue;
-          }
-          paragraphs.push(`第 ${n} 章 ${String(data?.title || '').replace(/^第\s*\d+\s*章\s*/, '')}\n\n${text}`);
-          if (data?.is_truncated === true || data?.source === 'yanyan_protected') truncated.push(n);
-        } catch {
-          missing.push(n);
+      for (const r of results) {
+        if (r.missing || !r.para) {
+          missing.push(r.n);
+        } else {
+          paragraphs.push(r.para);
+          if (r.truncated) truncated.push(r.n);
         }
       }
       if (paragraphs.length === 0) throw new Error('所选章节没有获取到正文，可能需要登录、购买或尚未下载');
@@ -682,24 +789,44 @@ export default function FusionBookPicker({
   const create = async () => {
     if (selectedBooks.length < 2) return;
     setCreating(true);
+    setCreatingProgress('准备读取源作品章节…');
     setError('');
     try {
       // 先取用户确认的章节范围；任何一本失败都停止创建，避免又退化成“只看书名”。
+      const needBooks = selectedBooks.filter((b) => !(b.source === 'local' || b.text || introOnly[b.id]));
       const chapterAttachments: FusionChapterAttachment[] = [];
-      for (const b of selectedBooks) {
-        if (b.source === 'local' || b.text || introOnly[b.id]) continue;
-        const loaded = await loadChapterRange(b);
+      for (let bi = 0; bi < needBooks.length; bi += 1) {
+        const b = needBooks[bi];
+        setCreatingProgress(`正在读取《${b.title}》（第 ${bi + 1}/${needBooks.length} 本）…`);
+        const loaded = await loadChapterRange(b, (done, total) => {
+          setCreatingProgress(`正在读取《${b.title}》第 ${done}/${total} 章（第 ${bi + 1}/${needBooks.length} 本）`);
+        });
         if (!loaded) {
-          setError(`《${b.title}》的选定章节未就绪。请缩小/调整范围，或勾选“仅使用简介与已有样本”。`);
+          const msg = `《${b.title}》的选定章节未就绪。请缩小/调整范围，或勾选“仅简介/已有样本”。`;
+          setError(msg);
+          message.warning(msg);
           return;
         }
         chapterAttachments.push(loaded);
       }
-      const budget = buildFusionChapterAttachments(chapterAttachments);
-      if (budget.overBudget) {
-        setError('所选章节超出本次阅读预算，或存在未获取章节。请减少章数；残章/缺章需先补齐后再熔炼。');
+      const missingItems = chapterAttachments
+        .filter((item) => item.missing.length > 0)
+        .map((item) => `《${item.title}》缺第 ${item.missing.join('、')} 章`);
+      if (missingItems.length > 0) {
+        const msg = `存在未获取到正文的章节（${missingItems.join('；')}），请调整章节范围或勾选「仅简介/已有样本」。`;
+        setError(msg);
+        message.warning(msg);
         return;
       }
+      const totalChars = chapterAttachments.reduce((s, item) => s + item.text.length, 0);
+      const useDigestMode = totalChars > FUSION_TEXT_BUDGET;
+      setCreatingProgress(
+        useDigestMode
+          ? `共约 ${(totalChars / 10000).toFixed(1)} 万字，正在写入会话库并准备分批提炼…`
+          : '正在加载挂载技能并创建融合会话…',
+      );
+      const pickedSkill = skills.find((s) => s.id === selectedSkillId);
+      const pickedSkillTitle = pickedSkill ? (pickedSkill.display_name || pickedSkill.name) : undefined;
       let skillContent = '';
       if (selectedSkillId) {
         try {
@@ -708,6 +835,12 @@ export default function FusionBookPicker({
         } catch (err) {
           console.warn('[FusionBookPicker] load skill detail failed:', err);
           setError('所选 Skill 全文读取失败，请重试或取消挂载后再开始。');
+          return;
+        }
+        if (!skillContent.trim()) {
+          const msg = '所选 Skill 正文为空，无法挂载；请换一个 Skill 或取消挂载后再开始。';
+          setError(msg);
+          message.warning(msg);
           return;
         }
       }
@@ -749,9 +882,18 @@ export default function FusionBookPicker({
           selected: true,
         }];
       });
-      const session = await createSession(`百书熔炼 · ${selectedBooks.slice(0, 2).map((b) => b.title).join(' + ')}`, assets);
+      const session = await createSession(
+        `百书熔炼 · ${selectedBooks.slice(0, 2).map((b) => b.title).join(' + ')}`,
+        assets,
+        selectedSkillId ? { skill_id: selectedSkillId, skill_title: pickedSkillTitle || selectedSkillId } : undefined,
+      );
       if (!session) throw new Error('开始熔炼失败');
-      const pickedSkill = skills.find((s) => s.id === selectedSkillId);
+      let sourceDigests: FusionSourceDigestItem[] | undefined;
+      if (useDigestMode) {
+        setCreatingProgress(`已将 ${(totalChars / 10000).toFixed(1)} 万字原文落库，正在分批提炼全书结构骨架（不限模型上下文）…`);
+        const digestRes = await digestFusionSources(session.id);
+        sourceDigests = digestRes.digests;
+      }
       const meta: FusionStartMeta = {
         books: selectedBooks.map((b) => ({
           id: b.id,
@@ -759,11 +901,14 @@ export default function FusionBookPicker({
           author: b.author,
           category: b.category,
         })),
-        skillId: pickedSkill?.id,
-        skillTitle: pickedSkill ? (pickedSkill.display_name || pickedSkill.name) : undefined,
+        skillId: selectedSkillId || undefined,
+        skillTitle: pickedSkillTitle,
         skillContent,
         prompt: customPrompt.trim(),
-        chapterAttachments,
+        chapterAttachments: useDigestMode ? undefined : chapterAttachments,
+        digestMode: useDigestMode,
+        sourceDigests,
+        totalSourceChars: totalChars,
       };
       onClose();
       if (onCreated) {
@@ -780,15 +925,21 @@ export default function FusionBookPicker({
               skillTitle: meta.skillTitle,
               skillContent: meta.skillContent,
               chapterAttachments: meta.chapterAttachments,
+              digestMode: meta.digestMode,
+              sourceDigests: meta.sourceDigests,
+              totalSourceChars: meta.totalSourceChars,
               prompt: meta.prompt,
             },
           }),
         );
       }
     } catch (e: any) {
-      setError(e?.message || '开始熔炼失败');
+      const msg = e?.message || '开始熔炼失败';
+      setError(msg);
+      message.error(msg);
     } finally {
       setCreating(false);
+      setCreatingProgress('');
     }
   };
 
@@ -1193,7 +1344,18 @@ export default function FusionBookPicker({
               placeholder="例如：主角冷静果断、开篇三章节奏更快、融合第一本的设定氛围与第二本的爽点推进..."
             />
           </div>
-          <Alert style={{ marginTop: 12 }} type="info" showIcon description="点击「开始熔炼」后，将自动创建融合会话并由右侧统一 AI 助手接管执行（支持主动向您提问、随时打断或消息排队）。" />
+          <Alert
+            style={{ marginTop: 12 }}
+            type={error ? 'error' : 'info'}
+            showIcon
+            description={
+              error
+                ? error
+                : creating && creatingProgress
+                  ? creatingProgress
+                  : '点击「开始熔炼」后，将自动创建融合会话并由右侧统一 AI 助手接管执行（支持主动向您提问、随时打断或消息排队）。'
+            }
+          />
         </div>
       )}
 
@@ -1209,7 +1371,23 @@ export default function FusionBookPicker({
               type="link"
               size="small"
               style={{ padding: 0, fontSize: 12 }}
-              onClick={() => { setSelected([]); setSelectedData({}); _pickerSelectionMemory = { selected: [], data: {} }; }}
+              onClick={() => {
+                setSelected([]);
+                setSelectedData({});
+                setChapterScopes({});
+                setIntroOnly({});
+                setCustomPrompt('');
+                const emptyDraft: PickerPersistedDraft = {
+                  selected: [],
+                  data: {},
+                  chapterScopes: {},
+                  introOnly: {},
+                  selectedSkillId,
+                  customPrompt: '',
+                };
+                _pickerSelectionMemory = emptyDraft;
+                savePickerDraft(emptyDraft);
+              }}
             >
               清空已选
             </Button>
@@ -1368,7 +1546,7 @@ export default function FusionBookPicker({
           </Button>
         ) : (
           <Button type="primary" size="large" loading={creating} onClick={() => void create()}>
-            开始熔炼
+            {creating && creatingProgress ? '正在读取章节…' : '开始熔炼'}
           </Button>
         )}
       </div>

@@ -53,16 +53,18 @@ interface InspirationObject {
 
 interface InspirationIdeationWorkbenchProps {
   sourceKey: 'inspiration_ideation';
-  onComplete: () => void;
+  onComplete?: () => void;
   project: IncubationProject;
 }
 
 /** 我的灵感 Tab - 仅显示已关联到当前项目的灵感，支持从全局导入 */
-function InspirationTab({ project, projectId, onComplete }: {
+function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
   project: IncubationProject;
   projectId?: string;
   /** 整页「完成本步并继续」：原先挂在第二张卡标题栏，合并后落到同一张卡底部 */
   onComplete?: () => void;
+  /** 切到「出完整方案」分页 */
+  onGoFullPlan?: () => void;
 }) {
   const updateProject = useIncubationStore((s) => s.updateProject);
   const appendSourceCards = useIncubationStore((s) => s.appendSourceCards);
@@ -587,10 +589,19 @@ function InspirationTab({ project, projectId, onComplete }: {
           }
           benchmarkBar={null}
           footer={
-            onComplete ? (
-              <Button type="primary" onClick={onComplete} data-testid="ideation-complete">
-                完成本步并继续 →
-              </Button>
+            onComplete || onGoFullPlan ? (
+              <Space size={8} wrap>
+                {onGoFullPlan && (
+                  <Button onClick={onGoFullPlan} data-testid="ideation-go-full-plan">
+                    方向定了？去「出完整方案」把整本书搭起来 →
+                  </Button>
+                )}
+                {onComplete && (
+                  <Button type="primary" onClick={onComplete} data-testid="ideation-complete">
+                    完成本步并继续 →
+                  </Button>
+                )}
+              </Space>
             ) : null
           }
         />
@@ -1144,7 +1155,7 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
       const abortCtrl = new AbortController();
       genAbortRef.current = abortCtrl;
 
-      // 可选增强：按需抓取所选对标书（或各平台榜首）的免费前 3 章正文，让熔炉真正读到黄金三章写法
+      // 可选增强：按需读取当前已抓取（或手选）的全部对标书正文（短篇每本全读，长篇每本读前 10 章）
       const extraChapterMaterials: string[] = [];
       setChapterFetchStatus('');
       if (fuseMode && readOpeningChapters && benchmark?.groups?.length) {
@@ -1162,40 +1173,40 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
           });
         };
         if (isManualPick) {
-          for (const b of benchmark.groups[0].books.slice(0, 4)) {
+          for (const b of benchmark.groups[0].books.slice(0, 25)) {
             pushBook(b, 'fanqie');
           }
         } else {
-          // 多平台榜单：优先各平台取榜首 1 本（最多 4 个平台）；若仅 1 个平台则取前 3 本
+          // 轮询交错收集当前已抓取的全部对标书（最多 25 本），确保每个平台抓到的每一本都被读取
           const nonEmpty = benchmark.groups.filter((g) => g.books.length > 0);
-          if (nonEmpty.length === 1) {
-            for (const b of nonEmpty[0].books.slice(0, 3)) {
-              pushBook(b, nonEmpty[0].spec.platform);
-            }
-          } else {
-            for (const g of nonEmpty.slice(0, 4)) {
-              pushBook(g.books[0], g.spec.platform);
+          const maxLen = nonEmpty.reduce((m, g) => Math.max(m, g.books.length), 0);
+          for (let idx = 0; idx < maxLen && candidateBooks.length < 25; idx++) {
+            for (const g of nonEmpty) {
+              if (idx < g.books.length && candidateBooks.length < 25) {
+                pushBook(g.books[idx], g.spec.platform);
+              }
             }
           }
         }
         if (candidateBooks.length > 0) {
           const isShortProj = blueprint.story_length === 'short';
           const unit = isShortProj ? '节' : '章';
+          const chaptersPerBook = isShortProj ? 1 : 10;
           const scopeDesc = isManualPick
-            ? `所选 ${candidateBooks.length} 本`
-            : `各平台榜首 ${candidateBooks.length} 本`;
+            ? `所选全部 ${candidateBooks.length} 本`
+            : `已抓取全部 ${candidateBooks.length} 本`;
           const totalIntroHint = benchmark.bookCount > candidateBooks.length
             ? `全部 ${benchmark.bookCount} 本完整${isShortProj ? '导语' : '简介'}已送入 + `
             : '';
           setChapterFetchStatus(
             isShortProj
               ? `${totalIntroHint}正在读取${scopeDesc}的免费部分正文…`
-              : `${totalIntroHint}正在抓取${scopeDesc}的免费前 3 章正文…`
+              : `${totalIntroHint}正在读取${scopeDesc}的免费前 10 章正文…`
           );
           try {
             const resp = await aiClient.post(
               '/incubate/benchmark-chapters',
-              { books: candidateBooks, chapters: 3 },
+              { books: candidateBooks, chapters: chaptersPerBook },
               { signal: abortCtrl.signal },
             );
             const payload = resp?.data?.data ?? resp?.data ?? {};
@@ -1212,15 +1223,17 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                 )
                 .join('\n\n');
               extraChapterMaterials.push(
-                `【对标书真实黄金前三章正文】《${item.name || ''}》（${item.platform || ''}）\n${body}`
+                isShortProj
+                  ? `【对标书真实开篇正文】《${item.name || ''}》（${item.platform || ''}）\n${body}`
+                  : `【对标书真实前十章正文】《${item.name || ''}》（${item.platform || ''}）\n${body}`
               );
             }
             if (totalChs > 0) {
               const nameList = fetchedNames.length > 0 ? `：${fetchedNames.join('、')}` : '';
               setChapterFetchStatus(
                 isShortProj
-                  ? `${totalIntroHint}已阅读${scopeDesc}免费部分${nameList}，正在熔炉拆解…`
-                  : `${totalIntroHint}已读${scopeDesc}共 ${totalChs} 章免费正文${nameList}，正在熔炉拆解…`
+                  ? `${totalIntroHint}已阅读 ${fetchedNames.length}/${candidateBooks.length} 本免费部分${nameList}，正在熔炉拆解…`
+                  : `${totalIntroHint}已读 ${fetchedNames.length}/${candidateBooks.length} 本共 ${totalChs} 章免费正文${nameList}，正在熔炉拆解…`
               );
             } else {
               setChapterFetchStatus(`${totalIntroHint}未拉取到可直读的免费部分，已自动按完整${isShortProj ? '导语' : '简介'}继续熔炉融合`);
@@ -1618,8 +1631,8 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                     <Tooltip
                       title={
                         blueprint.story_length === 'short'
-                          ? '全部对标短篇的完整导语都会送入 AI；勾选此项会额外读取各平台榜首（若手选则读所选作品）的免费部分正文，帮 AI 拆解真实开篇节奏'
-                          : '全部对标书的完整简介都会送入 AI；勾选此项会额外抓取各平台榜首 1 本（最多 4 本；若通过「选对标书」手选，则抓你选中的书）的免费前 3 章正文，帮 AI 拆解真实开篇节奏'
+                          ? `全部 ${benchmark.bookCount} 本已抓取对标短篇的完整导语都会送入 AI；勾选此项会逐本读取当前已抓取的全部 ${benchmark.bookCount} 本作品的免费正文部分，帮 AI 拆解真实开篇节奏`
+                          : `全部 ${benchmark.bookCount} 本已抓取对标书的完整简介都会送入 AI；勾选此项会逐本读取当前已抓取的全部 ${benchmark.bookCount} 本作品的免费前 10 章正文，帮 AI 拆解黄金开篇节奏`
                       }
                     >
                       <Checkbox
@@ -1629,11 +1642,11 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                       >
                         {blueprint.story_length === 'short'
                           ? (benchmark.groups[0]?.spec.platform === 'manual'
-                              ? '阅读所选作品免费部分'
-                              : '阅读各平台榜首免费部分')
+                              ? `阅读所选作品免费部分（全部 ${benchmark.bookCount} 本）`
+                              : `阅读已抓取作品免费部分（全部 ${benchmark.bookCount} 本）`)
                           : (benchmark.groups[0]?.spec.platform === 'manual'
-                              ? '附带读所选书前 3 章正文'
-                              : '附带读各平台榜首前 3 章正文')}
+                              ? `附带读所选书前 10 章正文（全部 ${benchmark.bookCount} 本）`
+                              : `附带读已抓取对标书前 10 章正文（全部 ${benchmark.bookCount} 本）`)}
                       </Checkbox>
                     </Tooltip>
                   )}
@@ -2021,7 +2034,7 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
   const { projectId: routeProjectId } = useParams<{ projectId: string }>();
   const projectId = routeProjectId || project?.project_id;
   const savedFusionSessionId = (project.ai_content as Record<string, any> | undefined)?.fusion_session_id as string | undefined;
-  const [workbenchMode, setWorkbenchMode] = useState<'furnace' | 'ideation'>('furnace');
+  const [workbenchMode, setWorkbenchMode] = useState<'furnace' | 'ideation'>('ideation');
   const updateProject = useIncubationStore((s) => s.updateProject);
   const [linkInspOpen, setLinkInspOpen] = useState(false);
   const [linkInspChecked, setLinkInspChecked] = useState<Set<string>>(new Set());
@@ -2168,7 +2181,7 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
           : '7 行起点卡已写入当前项目，已标记本步完成'
       );
       setStarterCardOpen(false);
-      onComplete();
+      onComplete?.();
     } catch (err) {
       message.error(`保存起点卡失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -2197,11 +2210,11 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
         ),
         okText: '仍然完成',
         cancelText: '返回补充',
-        onOk: () => onComplete(),
+        onOk: () => onComplete?.(),
       });
       return;
     }
-    onComplete();
+    onComplete?.();
   };
 
   return (
@@ -2211,8 +2224,8 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
           value={workbenchMode}
           onChange={(v) => setWorkbenchMode(v as 'furnace' | 'ideation')}
           options={[
-            { label: '参考书熔炼（百书熔炉）', value: 'furnace' },
-            { label: '原创灵感 & AI 扩展', value: 'ideation' },
+            { label: '① 出选题', value: 'ideation' },
+            { label: '② 出完整方案', value: 'furnace' },
           ]}
         />
         {workbenchMode === 'ideation' && (
@@ -2228,10 +2241,20 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
         )}
       </div>
 
+      <div
+        style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)', margin: '0 0 10px', lineHeight: 1.7 }}
+        data-testid="workbench-mode-hint"
+      >
+        {workbenchMode === 'ideation'
+          ? '还没想好写什么用这个：抓今日爆款或选几本对标书 → 一次出 3~30 个选题（书名 + 简介 + 前三章节奏），挑一个用。'
+          : '方向定了用这个：选 2~5 本参考书 → 和 AI 讨论着搭出整本书：世界观、人物、冲突、剧情骨架、爽点节奏，自动填进后面几步。'}
+      </div>
+
       {workbenchMode === 'furnace' ? (
         <Suspense fallback={<div style={{ padding: 40, textAlign: 'center' }}><Spin /></div>}>
           <FusionWorkspace
             embedded
+            onGoIdeation={() => setWorkbenchMode('ideation')}
             initialSessionId={savedFusionSessionId}
             classificationContext={{
               channel: project.blueprint.channel,
@@ -2273,7 +2296,8 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
           <InspirationTab
             project={project}
             projectId={projectId}
-            onComplete={handleComplete}
+            onComplete={onComplete ? handleComplete : undefined}
+            onGoFullPlan={() => setWorkbenchMode('furnace')}
           />
           </div>
         </>

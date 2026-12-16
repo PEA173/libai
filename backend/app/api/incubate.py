@@ -1093,13 +1093,18 @@ class _RegistryStagePrompts(dict):
 
 
 STAGE_PROMPTS: Dict[str, str] = _RegistryStagePrompts({
-    "category": """你是网文选题策划专家。请基于创作来源与已有内容，为作品确定【分类与标签】。
-要求：
-- channel：频道单选，只允许 "男频" 或 "女频"（根据题材受众判断）；
-- category：该频道下的一个分类（男频如：传统玄幻/东方仙侠/都市高武/都市脑洞/科幻末世…；女频如：古代言情/现代言情/星际科幻…）；
-- genres：核心流派 3 个（如 凡人流/苟道流/系统流/无敌流/幕后流/模拟器流…）；
-- tags：关键标签 3-5 个（推荐 3-5 个，覆盖题材/金手指/风格）。
-只输出 JSON：{"channel": "男频", "category": "传统玄幻", "genres": ["凡人流","苟道流"], "tags": ["杀伐果断","扮猪吃虎"]}""",
+    "category": """你是网文爆款选题策划主编。请基于当前频道、分类、创作来源与作者偏好，一次给出 **3 套彻底差异化** 的【流派与标签搭配方案】。
+硬性要求：
+1. **严格紧扣当前分类**：所有流派与标签必须贴合当前分类（如科幻末世严禁出现退婚逆袭、商战博弈、宫斗宅斗等跑偏标签；若已指定分类/频道必须沿用）。
+2. **严禁内部逻辑打架**：同一套方案内严禁出现互斥标签（如「穿越/穿书/重生」最多选 1 个；「无女主/单女主/多女主」最多选 1 个；「暗黑/虐文」不与「甜宠/治愈」混用）。
+3. **3 套方案走不同策略且互相去重**：
+   - 方案 1（`爆款稳妥`）：当下市场验证度最高的稳健爆款搭配；
+   - 方案 2（`反差混搭`）：熟悉外壳叠加反差机制/人设，记忆点强；
+   - 方案 3（`冷门黑马`）：切入细分赛道与新颖卖点，避开内卷红海。
+   3 套方案之间尽量不要重复流派与标签，少用「爽文/金手指/系统」这类万金油空词，优先给具体细分真卖点（如囤物资、公路求生、词条合成、规则怪谈、机械飞升、信息差打脸等）。
+4. 每套方案给 **3~4 个核心流派** + **5~6 个关键标签** + **一句话故事方向 pitch（30~55字，大白话说清主角靠什么在当前分类里打出核心爽点）**。
+只输出严格 JSON（不要 markdown 代码块或额外解释）：
+{"channel":"男频","category":"科幻末世","genres":["灾变流","进化流","避难所流"],"tags":["囤物资","基因进化","公路求生","末世","智斗"],"schemes":[{"strategy":"爆款稳妥","pitch":"...","genres":["...","...","...","..."],"tags":["...","...","...","...","...","..."]},{"strategy":"反差混搭","pitch":"...","genres":["..."],"tags":["..."]},{"strategy":"冷门黑马","pitch":"...","genres":["..."],"tags":["..."]}]}""",
     "title": """你是番茄小说爆款书名专家。请基于作品定位生成 12 个差异化书名候选（输出 JSON 数组，不要其他文字）。
 12 条要抓 12 个不同卖点或不同切入物件。
 
@@ -2097,7 +2102,7 @@ async def generate_stage(request: GenerateStageRequest):
                 ),
             },
         ]
-        stage_max_tokens = 2048 if stage == "category" else STAGE_GEN_MAX_TOKENS
+        stage_max_tokens = 3072 if stage == "category" else STAGE_GEN_MAX_TOKENS
         raw = await _call_incubate_generation(
             messages, max_tokens=stage_max_tokens
         )
@@ -2282,12 +2287,49 @@ async def generate_stage(request: GenerateStageRequest):
                             return val.strip()
                         return ""
 
+                    def _list_tag_field(val: Any) -> List[str]:
+                        if isinstance(val, list):
+                            return [str(x).strip() for x in val if str(x).strip()]
+                        if isinstance(val, str):
+                            return [x.strip() for x in re.split(r"[,，、;；/|]+", val) if x.strip()]
+                        return []
+
+                    raw_schemes = obj.get("schemes")
+                    schemes_out: List[Dict[str, Any]] = []
+                    default_strategies = ["爆款稳妥", "反差混搭", "冷门黑马"]
+                    if isinstance(raw_schemes, list):
+                        for idx, sc in enumerate(raw_schemes[:3]):
+                            if not isinstance(sc, dict):
+                                continue
+                            sc_genres = _list_tag_field(sc.get("genres") if sc.get("genres") is not None else sc.get("core_genres"))
+                            sc_tags = _list_tag_field(sc.get("tags") if sc.get("tags") is not None else sc.get("key_tags"))
+                            if not sc_genres and not sc_tags:
+                                continue
+                            strategy = str(sc.get("strategy") or default_strategies[idx % 3]).strip()[:12]
+                            pitch = str(sc.get("pitch") or sc.get("reason") or "").strip()[:120]
+                            schemes_out.append({
+                                "id": f"ai_sc_{idx + 1}",
+                                "strategy": strategy,
+                                "pitch": pitch,
+                                "genres": sc_genres[:6],
+                                "tags": sc_tags[:8],
+                            })
+
+                    top_genres = _join_tag_field(obj.get("genres") if obj.get("genres") is not None else obj.get("core_genres"))
+                    top_tags = _join_tag_field(obj.get("tags") if obj.get("tags") is not None else obj.get("key_tags"))
+                    if not top_genres and schemes_out:
+                        top_genres = ", ".join(schemes_out[0]["genres"])
+                    if not top_tags and schemes_out:
+                        top_tags = ", ".join(schemes_out[0]["tags"])
+
                     data["fields"] = {
                         "channel": str(obj.get("channel", "")),
                         "category": str(obj.get("category", "")),
-                        "genres": _join_tag_field(obj.get("genres") if obj.get("genres") is not None else obj.get("core_genres")),
-                        "tags": _join_tag_field(obj.get("tags") if obj.get("tags") is not None else obj.get("key_tags")),
+                        "genres": top_genres,
+                        "tags": top_tags,
                     }
+                    if schemes_out:
+                        data["schemes"] = schemes_out
                 else:
                     data["fields"] = {k: str(v) for k, v in obj.items() if isinstance(v, (str, int, float)) and str(v).strip()}
         return {"code": 0, "message": "success", "data": data}
@@ -3787,11 +3829,13 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
         system_prompt = system_prompt_map["ai"]
     materials_prompt = ""
     if materials:
+        chap_mats = [m for m in materials[:30] if m.startswith("【对标书真实")]
+        chap_per_book_cap = max(1800, min(6800, 48000 // max(1, len(chap_mats))))
         materials_prompt = (
             "\n真实榜单/素材资料（必须以这份实证为依据，禁止编造数据外内容）：\n"
             + "\n".join(
-                (m[:4800] if m.startswith("【对标书真实黄金前三章正文】") else m[:1000])
-                for m in materials[:20]
+                (m[:chap_per_book_cap] if m.startswith("【对标书真实") else m[:1000])
+                for m in materials[:30]
             )
         )
     # 期望数量：支持 1~30 个（不再硬卡 3~12 导致选 1/2 或 15/20 退回默认）
@@ -4605,21 +4649,22 @@ def _normalize_benchmark_novel_id(book_id: str, platform: str) -> Tuple[str, str
 
 @router.post("/benchmark-chapters")
 async def fetch_benchmark_opening_chapters(request: BenchmarkChaptersRequest):
-    """按需并发抓取所选对标书的免费前 N 章正文（支持番茄/起点/晋江/飞卢/七猫/盐言），供熔炉融合拆解真实黄金三章。"""
+    """按需并发抓取当前已抓取/所选对标书的免费前 N 章正文（支持番茄/起点/晋江/飞卢/七猫/盐言），短篇每本全读，长篇支持前 10 章。"""
     from app.api.v1.downloader import get_chapter_content
 
-    max_books = 5
-    max_chapters = max(1, min(3, int(request.chapters or 3)))
+    max_books = 25
+    max_chapters = max(1, min(10, int(request.chapters or 3)))
     target_books = [b for b in (request.books or []) if (b.id or "").strip()][:max_books]
     if not target_books:
         return {"code": 0, "data": {"books": [], "total_books_fetched": 0, "total_chapters_fetched": 0}}
 
-    sem = asyncio.Semaphore(4)
+    sem = asyncio.Semaphore(8)
+    excerpt_limit = 2400 if max_chapters == 1 else (1400 if max_chapters <= 3 else 650)
 
     async def _fetch_one_chapter(novel_id: str, ch_no: int) -> Optional[Dict[str, Any]]:
         async with sem:
             try:
-                res = await asyncio.wait_for(get_chapter_content(novel_id, ch_no), timeout=14.0)
+                res = await asyncio.wait_for(get_chapter_content(novel_id, ch_no), timeout=16.0)
             except Exception as exc:
                 logger.warning("[benchmark-chapters] 拉取失败 (%s#%d): %s", novel_id, ch_no, exc)
                 return None
@@ -4633,7 +4678,7 @@ async def fetch_benchmark_opening_chapters(request: BenchmarkChaptersRequest):
             raw_content = str(res.get("content") or "").strip()
             if len(raw_content) < 80:
                 return None
-            excerpt = re.sub(r"\n{3,}", "\n\n", raw_content)[:1400].strip()
+            excerpt = re.sub(r"\n{3,}", "\n\n", raw_content)[:excerpt_limit].strip()
             return {
                 "chapter_number": ch_no,
                 "title": str(res.get("title") or f"第{ch_no}章").strip(),

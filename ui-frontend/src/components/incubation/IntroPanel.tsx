@@ -7,7 +7,7 @@
  * - 书名—简介联动诊断：书名承诺 → 简介兑现 → 简介期待 → 符合实际故事。
  */
 import React, { useEffect, useState } from 'react';
-import { Alert, Input, Button, Divider } from 'antd';
+import { Alert, Input, Button } from 'antd';
 import { ThunderboltOutlined, LinkOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
@@ -246,11 +246,6 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
           style={{ borderRadius: 8, fontSize: 12.5 }}
         />
       )}
-
-      <Divider style={{ margin: '2px 0 0', borderColor: 'var(--ds-separator)' }} />
-      <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-        切换到其他阶段或离开页面时自动保存，简介实时同步到下方「作品当前蓝图」。
-      </div>
     </div>
   );
 };

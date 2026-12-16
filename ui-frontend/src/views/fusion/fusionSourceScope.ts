@@ -3,9 +3,9 @@
 import type { BackendSkill } from '@/api/skill';
 
 export const FUSION_DEFAULT_CHAPTERS = 5;
-export const FUSION_MAX_CHAPTERS = 50;
-/** 与 AI 附件总量硬上限保持同量级；超出时要求用户缩小范围，不静默截取。 */
-export const FUSION_TEXT_BUDGET = 60_000;
+export const FUSION_MAX_CHAPTERS = 100;
+/** 单轮直喂阈值（5 万字）：≤5 万字全文直喂；>5 万字自动走「方案 2 分批提炼 + 方案 4 原文落库按需翻书」，防止单轮超长上下文触发首字 75s 超时，同时支持无总字数上限。 */
+export const FUSION_TEXT_BUDGET = 50_000;
 
 const FUSION_SKILL_CATEGORIES = new Set(['拆书与熔书', '角色与方法论', '剧情与改编']);
 const FUSION_SKILL_ID_RE = /^(?:melt_|deconstruct|decon_|originality|fusion_|plot_|character_|world_|method_|chapter_summary|continuation|rhythm_pacing|adapt$|dialogue_generator)/i;

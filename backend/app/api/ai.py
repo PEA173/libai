@@ -3599,10 +3599,11 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
         messages, _deduped_blocks = _dedupe_system_blocks(messages)
         if _deduped_blocks:
             logger.info("[AI Chat] 跨通道上下文去重：移除 %d 个重复块", _deduped_blocks)
+        _flat_dsh_prompt = _flatten_messages_for_dsh(messages)
         _dsh_result = await dsh_bridge.run_assistant_task(
-            _flatten_messages_for_dsh(messages),
+            _flat_dsh_prompt,
             tier=tier_for_entry(_entry_key),
-            timeout_s=110.0,
+            timeout_s=_compute_dsh_timeout_s(len(_flat_dsh_prompt)),
             # T-132：当前作品随会话进内核（插件以控制字段 scope_novel_id 回门禁）
             novel_id=novel_id,
             # T-407：本轮联网三态随会话进内核（工具面级，不只是提示词级）。
@@ -3642,6 +3643,11 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 gate=_gate_payload(_dsh_result),
             )
         raw_response = _dsh_result.text.strip()
+        # 输出卫生层兜底（非流式入口）：文件名/附件名/路径/工具名在下发、门禁与归档前先摘掉
+        from app.core.output_hygiene import scrub_internal_handles as _scrub_internal_handles
+        raw_response, _hyg_hits = _scrub_internal_handles(raw_response)
+        if _hyg_hits:
+            logger.warning("[AI Chat] 输出卫生清洗: 摘除 %d 处内部载体标识", _hyg_hits)
         # 若本轮实际由备用候选应答，响应里的 model/provider 必须如实回填，
         # 不能继续显示用户请求但并未服务的模型（Muse 第三轮 P1）。
         _fb_meta = getattr(_dsh_result, "model_fallback", None) or {}
@@ -3676,6 +3682,11 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
             response = str(_quality_gate.get("repaired_answer") or raw_response)
         else:
             response = raw_response
+        # 质量门禁修复版同样过输出卫生层，保证响应正文与会话归档一致 0 泄露
+        if response:
+            response, _hyg_fix_hits = _scrub_internal_handles(response)
+            if _hyg_fix_hits:
+                logger.warning("[AI Chat] 输出卫生清洗(终稿): 摘除 %d 处内部载体标识", _hyg_fix_hits)
 
         # P1 会话收编：前端传 session_id 且回答未被阻断，才把这轮对话写入 SQLite（旁路，失败不影响响应）
         _session_id = str(request.get("session_id") or "").strip()
@@ -4768,6 +4779,12 @@ async def _ai_chat_stream_core(
             # 并且**这一轮必须写记忆**（旧流式链路的写入点在内核主线 return 之后，
             # 全局助手永远走不到，实测 memory/list 一条不增）。
             _dsh_answer_parts: list[str] = []
+            # 输出卫生兜底：模型若把源材料文件名/路径/工具名带进正文，在下发与归档前洗掉
+            # （提示词禁令压不住的部分由工程层保证；流式跨 chunk 的截断 token 由过滤器滞留拼接）
+            from app.core.output_hygiene import StreamHygieneFilter as _StreamHygieneFilter
+            from app.core.output_hygiene import scrub_internal_handles as _scrub_internal_handles
+
+            _dsh_hygiene = _StreamHygieneFilter()
             _dsh_tool_calls = 0
             _dsh_exec_tool_calls = 0
             _dsh_step_answer_start = 0
@@ -4931,8 +4948,12 @@ async def _ai_chat_stream_core(
                 except Exception as _seed_err:  # noqa: BLE001
                     logger.warning("[AI Stream] 新会话种子上下文整理跳过（旁路）: %s", _seed_err)
 
+            _effective_user_msg = await _guard_large_turn_input(
+                user_message,
+                session_id=_chat_sid or _dsh_sid or "default",
+            )
             _dsh_prompt = _dsh_turn_prompt(
-                _dsh_seed_msgs, session_id=_dsh_sid, user_message=user_message
+                _dsh_seed_msgs, session_id=_dsh_sid, user_message=_effective_user_msg
             )
             logger.info(
                 "[AI Stream] 内核 prompt 组装：session=%s 全量=%d 条 -> 本轮=%d 字（%s）",
@@ -4988,7 +5009,7 @@ async def _ai_chat_stream_core(
                     _cur_dsh_prompt,
                     tier=_stream_entry_tier,
                     access_mode=_adaptive_access_mode,
-                    timeout_s=110.0,
+                    timeout_s=_compute_dsh_timeout_s(len(_cur_dsh_prompt)),
                     novel_id=novel_id,
                     session_id=_dsh_sid,
                     # P1-4：会话级模型 —— 请求体里的 model/provider 由前端按当前会话给；
@@ -5078,11 +5099,15 @@ async def _ai_chat_stream_core(
                     if _etype == "text_retract":
                         # 同一步内重试撤回：回滚后端本步未提交正文并透传给前端撤回已渲染分片
                         del _dsh_answer_parts[_dsh_step_answer_start:]
+                        _dsh_hygiene = _StreamHygieneFilter()
                         async for _evt in emit("text_retract", {"step": _dsh_evt.get("step")}):
                             yield _evt
                         continue
                     if _etype == "content":
                         _chunk_txt = _dsh_evt.get("content") or ""
+                        _chunk_txt = _dsh_hygiene.feed(_chunk_txt)
+                        if not _chunk_txt:
+                            continue
                         _dsh_answer_parts.append(_chunk_txt)
                         # P0-2：流内实时轻量检查，命中外部客户端配置泄露立即触发 text_retract 撤回并停止继续直播
                         if not _dsh_leak_retracted:
@@ -5159,6 +5184,12 @@ async def _ai_chat_stream_core(
                         continue
                     if _etype == "status":
                         _phase = str(_dsh_evt.get("phase") or "")
+                        if _phase == "step_end":
+                            _hyg_tail = _dsh_hygiene.flush()
+                            if _hyg_tail:
+                                _dsh_answer_parts.append(_hyg_tail)
+                                async for _evt in emit("content", {"content": _hyg_tail}):
+                                    yield _evt
                         if _phase == "step_start":
                             _dsh_step_answer_start = len(_dsh_answer_parts)
                         _step_usage = _dsh_evt.get("usage")
@@ -5267,6 +5298,11 @@ async def _ai_chat_stream_core(
                         _err_payload = _dsh_evt
                         break
                     if _etype == "done":
+                        _hyg_tail = _dsh_hygiene.flush()
+                        if _hyg_tail:
+                            _dsh_answer_parts.append(_hyg_tail)
+                            async for _evt in emit("content", {"content": _hyg_tail}):
+                                yield _evt
                         # 动手执行类指令（如“写一个…MCP并连接”）在可写权限档下若一轮下来零工具调用，
                         # 说明模型偷懒只给了口头方案（甚至编造文件已落盘）；在同会话补发 1 次纠偏续轮，
                         # 要求它立刻调用工具真正落盘/连接，而非直接放行假方案。
@@ -5368,6 +5404,12 @@ async def _ai_chat_stream_core(
                             )
                         elif _dsh_quality.get("repaired"):
                             _commit_answer = str(_dsh_quality.get("repaired_answer") or "")
+                            _commit_answer, _hyg_fix_hits = _scrub_internal_handles(_commit_answer)
+                            if _hyg_fix_hits:
+                                logger.warning(
+                                    "[AI Stream] 输出卫生清洗(修复版): 摘除 %d 处内部载体标识",
+                                    _hyg_fix_hits,
+                                )
                             _evidence = _done_evidence_fields(_commit_answer, _dsh_tool_calls)
                             _citations = await _done_citation_fields(_commit_answer)
                         else:
@@ -6965,6 +7007,9 @@ async def _ai_chat_stream_core(
         # 此前前端会话统计里 TTFT 一直显示「尚未采集」，从这里开始实测（不估算、不编造）。
         _ttft_start = time.monotonic()
         _ttft_ms: Optional[float] = None
+        # 原生/回落流式路径同样过输出卫生层：逐片清洗正文，跨片截断的标识由过滤器滞留拼接
+        from app.core.output_hygiene import StreamHygieneFilter as _StreamHygieneFilter
+        _native_hygiene = _StreamHygieneFilter()
         if provider == "ollama":
             async for chunk in stream_ollama_native(
                 actual_url, actual_model, msgs, temperature,
@@ -6975,10 +7020,18 @@ async def _ai_chat_stream_core(
                     try:
                         data = _json.loads(chunk[6:])
                         if data.get("type") == "content":
+                            _clean_piece = _native_hygiene.feed(data.get("content", ""))
+                            if not _clean_piece:
+                                continue
                             if _ttft_ms is None:
                                 _ttft_ms = (time.monotonic() - _ttft_start) * 1000
-                            full_reply.append(data.get("content", ""))
-                        elif data.get("type") == "done":
+                            full_reply.append(_clean_piece)
+                            data = {**data, "content": _clean_piece}
+                            yield _frame_from_sse_chunk(
+                                "data: " + _json.dumps(data, ensure_ascii=False) + "\n\n"
+                            )
+                            continue
+                        if data.get("type") == "done":
                             usage_info = {
                                 "prompt_tokens": data.get("prompt_tokens", 0),
                                 "completion_tokens": data.get("completion_tokens", 0),
@@ -7003,10 +7056,18 @@ async def _ai_chat_stream_core(
                     try:
                         data = _json.loads(chunk[6:])
                         if data.get("type") == "content":
+                            _clean_piece = _native_hygiene.feed(data.get("content", ""))
+                            if not _clean_piece:
+                                continue
                             if _ttft_ms is None:
                                 _ttft_ms = (time.monotonic() - _ttft_start) * 1000
-                            full_reply.append(data.get("content", ""))
-                        elif data.get("type") == "done":
+                            full_reply.append(_clean_piece)
+                            data = {**data, "content": _clean_piece}
+                            yield _frame_from_sse_chunk(
+                                "data: " + _json.dumps(data, ensure_ascii=False) + "\n\n"
+                            )
+                            continue
+                        if data.get("type") == "done":
                             usage_info = {
                                 "prompt_tokens": data.get("prompt_tokens", 0),
                                 "completion_tokens": data.get("completion_tokens", 0),
@@ -7021,6 +7082,14 @@ async def _ai_chat_stream_core(
                 yield (None, {'type': 'done'})
             async for chunk in fallback_gen():
                 yield chunk
+
+        # 流式卫生过滤器滞留的尾巴（如刚好以文件名/URL 结尾）在流收尾时补发
+        _native_hyg_tail = _native_hygiene.flush()
+        if _native_hyg_tail:
+            full_reply.append(_native_hyg_tail)
+            yield _frame_from_sse_chunk(
+                "data: " + _json.dumps({"type": "content", "content": _native_hyg_tail}, ensure_ascii=False) + "\n\n"
+            )
 
         # 实测首 token 延迟（TTFT）随 SSE 回传；没有正文分片（纯工具/失败）就不发，
         # 前端据此继续显示「尚未采集」，绝不用别的数字顶替。
@@ -7396,6 +7465,86 @@ async def iter_chat_frames(request: dict, stream_tool_loop=None):
             await inner.aclose()
         except (RuntimeError, GeneratorExit) as _suppressed_err:
             logger.debug('[AI] Suppressed (RuntimeError, GeneratorExit): %s', _suppressed_err)
+
+
+_LARGE_TURN_OFFLOAD_CHARS = 55_000
+
+
+def _compute_dsh_timeout_s(prompt_chars: int) -> float:
+    """按投喂体量与前端自适应看门狗对齐（短 180s / 中 240s / 超长上下文 300s）。"""
+    if prompt_chars > 60_000:
+        return 300.0
+    if prompt_chars > 15_000:
+        return 240.0
+    return 180.0
+
+
+async def _guard_large_turn_input(user_message: str, *, session_id: str) -> str:
+    """单轮超大输入统一预算守卫（首轮与续接轮均生效）：
+    超过 5.5 万字时，将全文无损落盘至会话附件库，向模型注入「开头指令 + 目录索引 + 结尾指令 + 按需翻阅工具」，
+    既不丢失一字内容，也避免超长单轮撑爆上下文或拖死首字响应。
+    """
+    text = str(user_message or "")
+    if len(text) <= _LARGE_TURN_OFFLOAD_CHARS:
+        return text
+    try:
+        from app.services import session_attachment_store as _att_store
+
+        meta = await asyncio.to_thread(
+            _att_store.save_attachment,
+            session_id,
+            "本轮超长投喂全文.txt",
+            text,
+        )
+        head = text[:3500].strip()
+        tail = text[-5000:].strip()
+        toc = meta.get("toc") or []
+        toc_lines = "\n".join(
+            f"  - [{item.get('char_offset', 0)}字] {item.get('title', '')}"
+            for item in toc[:35]
+        )
+        att_id = meta["attachment_id"]
+        compact = (
+            f"{head}\n\n"
+            f"---\n"
+            f"【系统上下文自动托管提示】本轮完整输入共 {len(text):,} 字，已无损存入会话附件库（attachment_id=`{att_id}`），"
+            f"避免单轮塞入过长文本导致超时或遗忘。\n"
+            f"- 如需核对中间段落、具体章节或原文措辞，请直接调用只读工具：\n"
+            f"  1) `read_session_attachment(attachment_id=\"{att_id}\", start_char=偏移, length=8000)`\n"
+            f"  2) `search_session_attachment(attachment_id=\"{att_id}\", query=\"关键词\")`\n"
+            + (f"- 全文结构目录（共 {len(toc)} 项，展示前 {min(len(toc), 35)} 项）：\n{toc_lines}\n" if toc_lines else "")
+            + f"---\n\n"
+            f"【本轮输入末尾保留（含用户核心指令）】\n{tail}"
+        )
+        logger.info(
+            "[AI Stream] 超长单轮输入自动托管: raw_chars=%d -> compact_chars=%d attachment_id=%s",
+            len(text),
+            len(compact),
+            att_id,
+        )
+        return compact
+    except Exception as _guard_err:
+        logger.warning("[AI Stream] 超长单轮输入自动托管失败，回退直传: %s", _guard_err)
+        return text
+
+
+@router.post("/chat/attachments/store")
+async def ai_chat_store_attachment(request: dict):
+    """全站通用：托管大文本附件原文，返回结构目录、首尾摘录与只读翻阅指引（取代前端硬截断）。"""
+    content = str(request.get("content") or "")
+    if not content.strip():
+        raise HTTPException(status_code=400, detail="附件内容为空")
+    session_id = str(request.get("session_id") or request.get("sessionId") or "default").strip() or "default"
+    name = str(request.get("name") or "大文本附件.txt").strip() or "大文本附件.txt"
+    from app.services import session_attachment_store as _att_store
+
+    meta = await asyncio.to_thread(_att_store.save_attachment, session_id, name, content)
+    meta["stub"] = _att_store.format_attachment_stub(meta)
+    return {
+        "code": 0,
+        "message": "success",
+        "data": meta,
+    }
 
 
 def _cancel_turn_from_request(request: dict) -> bool:

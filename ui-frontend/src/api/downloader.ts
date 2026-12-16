@@ -144,9 +144,16 @@ export async function getNovelChapters(novelId: string, page?: number, pageSize?
   });
 }
 
-/** 获取章节内容（后端路径为单数 /chapter/{n}） */
-export async function getChapterContent(novelId: string, chapterNumber: number) {
-  return clientV1.get(`/downloader/library/novel/${novelId}/chapter/${chapterNumber}`);
+/** 获取章节内容（后端路径为单数 /chapter/{n}；首次可能按需拉起本地签名服务，放宽超时） */
+export async function getChapterContent(
+  novelId: string,
+  chapterNumber: number,
+  options?: { silent?: boolean },
+) {
+  return clientV1.get(`/downloader/library/novel/${novelId}/chapter/${chapterNumber}`, {
+    timeout: 180000,
+    ...(options?.silent ? { skipGlobalError: true } : {}),
+  } as any);
 }
 
 /** 获取小说全文 */

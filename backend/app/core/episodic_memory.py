@@ -684,9 +684,20 @@ class EpisodicMemoryDB:
         """LIKE 降级搜索（支持多词拆分交集检索）"""
         results = []
         try:
-            terms = [t.strip() for t in query.split() if t.strip()]
-            if not terms:
-                terms = [query.strip()] if query.strip() else []
+            # 防止超长上下文（如 10 万字熔书正文）拆出上千词导致 SQLite 报
+            # "Expression tree is too large (maximum depth 1000)"
+            safe_query = (query or "").strip()[:2000]
+            raw_terms = [t.strip() for t in safe_query.split() if t.strip()]
+            seen: set[str] = set()
+            terms: List[str] = []
+            for t in raw_terms:
+                if t not in seen:
+                    seen.add(t)
+                    terms.append(t)
+                if len(terms) >= 12:
+                    break
+            if not terms and safe_query:
+                terms = [safe_query]
             if not terms:
                 return []
             where_clauses = " AND ".join(["content LIKE ?"] * len(terms))

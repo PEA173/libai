@@ -857,3 +857,213 @@ def selfcheck_isolation(context: str = "startup") -> Dict[str, Any]:
     }
 
 
+
+
+# ============================================================
+# 迁移遗留绝对路径自愈（2026-12-16，批次 DS 补丁）
+# ------------------------------------------------------------
+# 背景：工程从 G: 搬到 D: 后，backend/.env 的 DSH_HOME、harness.json 的插件
+# install_path、dsh-home/profile 的 file: 依赖里都残留旧盘符绝对路径；运行期
+# 它们会盖掉代码默认值，导致 profile/插件找不到。这里在启动期（import paths）
+# 对固定白名单内的项目自有配置做一次幂等重映射：旧绝对路径在本机不存在时，
+# 把路径里「backend 之后的相对段」按当前软件目录重算；找不到对应目标的保持原样。
+# 只改白名单文件、只改确实失效的路径；隔离环境 / 单测 / LZH_DISABLE_PATH_HEAL=1 不跑。
+# ============================================================
+
+_ISOLATION_ENV_KEYS = ("LIZUI_DATA_DIR", "LIZUI_VAULTS_DIR", "DSH_HOME", "LZH_MODEL_CONFIG_PATH")
+_ENV_PATH_KEYS = {
+    "DSH_HOME",
+    "LIZUI_DATA_DIR",
+    "LIZUI_VAULTS_DIR",
+    "LIZUI_CONFIG_DIR",
+    "LZH_MODEL_CONFIG_PATH",
+    "NOVEL_ASSISTANT_DB_PATH",
+    "LIZUI_SKILLS_DIR",
+}
+
+
+def _stale_to_current_path(raw_path: str, *, root_dir: Path, repo_root: Path, data_dir: Path, config_dir: Path) -> Optional[Path]:
+    """把旧盘符绝对路径映射到当前软件目录下的同类路径；无对应目标返回 None。"""
+    text = (raw_path or "").strip()
+    if not text or len(text) < 3 or text[1] != ":" or text[2] not in ("\\", "/"):
+        return None
+    try:
+        if Path(text).exists():
+            return None
+    except OSError:
+        return None
+    segs = [s for s in text[3:].replace("\\", "/").split("/") if s]
+    if not segs:
+        return None
+    lower = [s.lower() for s in segs]
+
+    def _candidate_is_valid(cand: Path) -> bool:
+        try:
+            return cand.exists()
+        except OSError:
+            return False
+
+    # 规则 1：路径含 backend 段 → 按 backend 之后的相对段映射到当前 root/data/config
+    if "backend" in lower:
+        idx = lower.index("backend")
+        after = segs[idx + 1:]
+        if after:
+            head = after[0].lower()
+            if head == "data" and len(after) > 1:
+                cand = Path(data_dir).joinpath(*after[1:])
+            elif head == "config" and len(after) > 1:
+                cand = Path(config_dir).joinpath(*after[1:])
+            else:
+                cand = Path(root_dir).joinpath(*after)
+            if _candidate_is_valid(cand):
+                return cand
+
+    # 规则 2：按当前锚点目录逐级尝试后缀（至少 2 段，避免把单个通用词误认成项目路径）
+    for base in (root_dir, repo_root, data_dir, config_dir):
+        base = Path(base)
+        for cut in range(0, max(1, len(segs) - 1)):
+            tail = segs[cut:]
+            if len(tail) < 2:
+                break
+            cand = base.joinpath(*tail)
+            if _candidate_is_valid(cand):
+                return cand
+    return None
+
+
+def _remap_path_like_string(text: str, **anchors) -> str:
+    """对单个字符串值做旧路径重映射（支持裸绝对路径与 file: 依赖前缀）。"""
+    if not isinstance(text, str) or not text:
+        return text
+    prefix = ""
+    raw = text
+    if text.startswith("file:"):
+        prefix = "file:"
+        raw = text[len("file:"):]
+    cand = _stale_to_current_path(raw, **anchors)
+    if cand is None:
+        return text
+    use_forward = ("/" in raw and "\\" not in raw)
+    rendered = cand.as_posix() if use_forward else str(cand)
+    # 原始值带引号等包裹时只替换路径主体（本项目配置里都是纯值，这里保守处理）
+    return prefix + rendered
+
+
+def _remap_json_value(value: Any, changed_ref: List[bool], **anchors) -> Any:
+    if isinstance(value, str):
+        new_value = _remap_path_like_string(value, **anchors)
+        if new_value != value:
+            changed_ref[0] = True
+        return new_value
+    if isinstance(value, list):
+        return [_remap_json_value(v, changed_ref, **anchors) for v in value]
+    if isinstance(value, dict):
+        return {k: _remap_json_value(v, changed_ref, **anchors) for k, v in value.items()}
+    return value
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def heal_stale_project_paths(
+    *,
+    root_dir: Optional[Path] = None,
+    repo_root: Optional[Path] = None,
+    data_dir: Optional[Path] = None,
+    config_dir: Optional[Path] = None,
+    env_file: Optional[Path] = None,
+) -> List[str]:
+    """把迁移遗留的旧绝对路径重写到当前软件目录，返回实际改动的文件路径列表。
+
+    幂等：已是当前路径或目标在本机不存在的值一律不动。
+    """
+    anchors = {
+        "root_dir": Path(root_dir) if root_dir is not None else ROOT_DIR,
+        "repo_root": Path(repo_root) if repo_root is not None else REPO_ROOT,
+        "data_dir": Path(data_dir) if data_dir is not None else DATA_DIR,
+        "config_dir": Path(config_dir) if config_dir is not None else CONFIG_DIR,
+    }
+    touched: List[str] = []
+
+    # 1) backend/.env：只处理路径类变量的裸绝对路径值
+    env_path = Path(env_file) if env_file is not None else ENV_FILE_PATH
+    try:
+        if env_path.is_file():
+            old_text = env_path.read_text(encoding="utf-8")
+            out_lines: List[str] = []
+            env_changed = False
+            for line in old_text.splitlines(keepends=True):
+                body = line.rstrip("\r\n")
+                ending = line[len(body):]
+                stripped = body.strip()
+                if stripped and not stripped.startswith("#") and "=" in body:
+                    key, _, value = body.partition("=")
+                    key_clean = key.strip()
+                    val_clean = value.strip()
+                    if key_clean in _ENV_PATH_KEYS and val_clean and not val_clean.startswith(("{", "[")):
+                        new_val = _remap_path_like_string(val_clean, **anchors)
+                        if new_val != val_clean:
+                            body = f"{key}={new_val}"
+                            env_changed = True
+                out_lines.append(body + ending)
+            if env_changed:
+                _write_text_atomic(env_path, "".join(out_lines))
+                touched.append(str(env_path))
+    except Exception as exc:  # noqa: BLE001 - 自愈失败不影响主流程
+        logger.warning("[路径自愈] .env 处理失败：%s", exc)
+
+    # 2) 配置 JSON + profile package.json
+    json_targets: List[Path] = [anchors["config_dir"] / "harness.json"]
+    profiles_dir = anchors["data_dir"] / "dsh-home" / "profiles"
+    try:
+        if profiles_dir.is_dir():
+            json_targets.extend(sorted(profiles_dir.glob("*/package.json")))
+    except OSError:
+        pass
+    for target in json_targets:
+        try:
+            if not target.is_file():
+                continue
+            raw_text = target.read_text(encoding="utf-8")
+            data = json.loads(raw_text)
+            flag = [False]
+            new_data = _remap_json_value(data, flag, **anchors)
+            if flag[0]:
+                _write_text_atomic(target, json.dumps(new_data, ensure_ascii=False, indent=2) + "\n")
+                touched.append(str(target))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[路径自愈] %s 处理失败：%s", target, exc)
+
+    return touched
+
+
+def _auto_heal_stale_paths() -> None:
+    """启动期自动执行（import paths 时）：隔离/测试环境跳过，避免污染真实配置。"""
+    if (os.getenv("LZH_DISABLE_PATH_HEAL") or "").strip() == "1":
+        return
+    if "pytest" in sys.modules:
+        return
+    if any((os.getenv(k) or "").strip() for k in _ISOLATION_ENV_KEYS):
+        return
+    try:
+        touched = heal_stale_project_paths()
+        if touched:
+            logger.info("[路径自愈] 已把旧绝对路径重映射到当前目录：%s", ", ".join(touched))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[路径自愈] 跳过：%s", exc)
+
+
+_auto_heal_stale_paths()

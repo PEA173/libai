@@ -94,6 +94,9 @@ export interface FusionSession {
   assets: FusionAsset[];
   /** 会话当前拍板记录（版本恢复时整体回滚） */
   decisions?: FusionDecision[];
+  /** 熔炼时挂载的创作 Skill（会话级持久化，工作台复用入口继续生效） */
+  skill_id?: string;
+  skill_title?: string;
   created_at: string;
   updated_at: string;
   saved_at: string;
@@ -196,7 +199,13 @@ export interface FusionVersion {
 
 /** 创建融合会话（可携带初始资产） */
 export async function createFusionSession(
-  payload: { name?: string; status?: string; initial_assets?: FusionAssetPayload[] }
+  payload: {
+    name?: string;
+    status?: string;
+    initial_assets?: FusionAssetPayload[];
+    skill_id?: string;
+    skill_title?: string;
+  }
 ): Promise<FusionSession> {
   const res: any = await clientV1.post('/fusion/sessions', payload);
   return res?.session;
@@ -217,7 +226,7 @@ export async function getFusionSession(sessionId: string): Promise<FusionSession
 /** 局部更新会话（自动保存语义） */
 export async function updateFusionSession(
   sessionId: string,
-  patch: Partial<Pick<FusionSession, 'name' | 'status' | 'current_draft' | 'current_version' | 'current_blueprint_id'>>
+  patch: Partial<Pick<FusionSession, 'name' | 'status' | 'current_draft' | 'current_version' | 'current_blueprint_id' | 'skill_id' | 'skill_title'>>
 ): Promise<FusionSession> {
   const res: any = await clientV1.patch(`/fusion/sessions/${sessionId}`, patch);
   return res?.session;
@@ -394,6 +403,33 @@ export async function materializeFusionBlueprint(
     novel_id: data?.novel_id || data?.id || '',
     title: data?.title || '',
     idempotent: Boolean(data?.idempotent),
+  };
+}
+
+export interface FusionSourceDigestItem {
+  asset_id: string;
+  book_title: string;
+  source_ref: string;
+  total_chars: number;
+  chapter_count: number;
+  chapters_toc: string[];
+  digest: string;
+  opening_sample: string;
+}
+
+/** 方案 2：分批提炼当前融合会话已落库的超长源书正文（支持百万字级，走 aiClient 300s 超时） */
+export async function digestFusionSources(
+  sessionId: string,
+  maxChunkChars = 32000,
+): Promise<{ session_id: string; digests: FusionSourceDigestItem[]; total_source_chars: number }> {
+  const res: any = await aiClient.post(`/v1/fusion/sessions/${sessionId}/digest-sources`, {
+    max_chunk_chars: maxChunkChars,
+  });
+  const data = unwrapPayload(res);
+  return {
+    session_id: data?.session_id || sessionId,
+    digests: Array.isArray(data?.digests) ? data.digests : [],
+    total_source_chars: Number(data?.total_source_chars || 0),
   };
 }
 

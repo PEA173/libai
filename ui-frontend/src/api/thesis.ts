@@ -40,9 +40,15 @@ export interface ExplainResult {
   degraded: boolean;
 }
 
-/** 获取市场特征关联库（排行榜 → 选题联动数据） */
-export async function fetchMarketHeat(): Promise<MarketHeatData> {
-  const resp = await client.get('/creative/thesis/market-heat');
+/** 获取市场特征关联库（按当前频道/分类精准聚合排行榜 → 选题联动数据） */
+export async function fetchMarketHeat(params?: {
+  channel?: string;
+  category?: string;
+}): Promise<MarketHeatData> {
+  const query: Record<string, string> = {};
+  if (params?.channel) query.channel = params.channel;
+  if (params?.category) query.category = params.category;
+  const resp = await client.get('/creative/thesis/market-heat', { params: query });
   const data = unwrapData(resp);
   if (!data || typeof data !== 'object') {
     return { updated_at: '', books_count: 0, sample_count: 0, heat_by_category: {}, hot_tags: [] };

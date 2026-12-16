@@ -55,14 +55,14 @@ const SOURCE_TYPE_ICONS: Record<string, React.ReactNode> = {
 /** 各来源专属处理器注册表：创作来源阶段直接内嵌渲染，用户不必跳离编辑器 */
 const SOURCE_PROCESSOR_REGISTRY: Record<
   string,
-  React.FC<{ sourceKey: CreationSourceKey; onComplete: () => void; project: IncubationProject }>
+  React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>
 > = {
-  inspiration_ideation: InspirationIdeationWorkbench as React.FC<{ sourceKey: CreationSourceKey; onComplete: () => void; project: IncubationProject }>,
-  ranking: RankingSourceLink as React.FC<{ sourceKey: CreationSourceKey; onComplete: () => void; project: IncubationProject }>,
-  book_analysis: BookAnalysisSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete: () => void; project: IncubationProject }>,
+  inspiration_ideation: InspirationIdeationWorkbench as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
+  ranking: RankingSourceLink as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
+  book_analysis: BookAnalysisSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
   // 旧键兼容（已合并至「灵感构思」，仅历史项目可能残留）
-  inspiration: InspirationSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete: () => void; project: IncubationProject }>,
-  ai_ideation: AIIdeationSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete: () => void; project: IncubationProject }>,
+  inspiration: InspirationSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
+  ai_ideation: AIIdeationSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
 };
 
 function getSourceContent(project: IncubationProject, sourceKey: CreationSourceKey): { draft?: string; fields?: Record<string, unknown> } {
@@ -500,7 +500,7 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
                 ) : Processor ? (
                   <Processor
                     sourceKey={sourceKey}
-                    onComplete={() => handleSourceComplete(sourceKey)}
+                    onComplete={sourceKey === 'inspiration_ideation' ? undefined : () => handleSourceComplete(sourceKey)}
                     project={project}
                   />
                 ) : (

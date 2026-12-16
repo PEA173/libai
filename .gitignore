@@ -76,6 +76,9 @@ backend/data/models/
 # Ollama 模型副本（blob 无扩展名，之前漏网，导致每轮 DSH 快照复制数 GB 到 C 盘临时目录）
 backend/data/ollama_ascii/
 
+# 番茄 App 全文签名服务（unidbg + jlink 运行时，约 114MB，属运行时资产不入库）
+backend/tools/fq_signer/
+
 # 临时测试文件
 backend/test_import.txt
 test_analysis.py

@@ -136,8 +136,8 @@ function renderWorkbench(project: IncubationProject, onComplete = () => {}) {
 
 async function openIdeationTab() {
   const tab = [...document.querySelectorAll('.ant-segmented-item-label')]
-    .find((el) => (el.textContent ?? '').includes('原创灵感'));
-  if (!tab) throw new Error('未找到「原创灵感 & AI 扩展」页签');
+    .find((el) => (el.textContent ?? '').includes('出选题'));
+  if (!tab) throw new Error('未找到「出选题」页签');
   fireEvent.click(tab);
   await waitFor(() => {
     if (!document.querySelector('[data-testid="inspiration-note"]')) throw new Error('输入框还没渲染');

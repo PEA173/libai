@@ -30,6 +30,7 @@ from app.models.inspiration import (
 )
 from app.core.prompt_registry import get_prompt
 from app.core.deconstruct_skill import resolve_stage_prompt
+from app.core.output_hygiene import scrub_internal_handles
 
 logger = logging.getLogger(__name__)
 
@@ -862,7 +863,7 @@ class DeconstructEngine:
         )
         await _wait_rate_slot()
         try:
-            return await call_llm(
+            raw = await call_llm(
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -875,6 +876,10 @@ class DeconstructEngine:
                 max_tokens=16384,
                 no_fallback=True,
             )
+            cleaned, hits = scrub_internal_handles(raw or "")
+            if hits:
+                logger.info(f"[DeconstructEngine] 输出卫生清洗(L2同步): 摘除 {hits} 处内部载体标识")
+            return cleaned
         except Exception as e:
             if is_rate_limit_error(e):
                 _note_rate_limited()
@@ -951,6 +956,9 @@ class DeconstructEngine:
         text = "".join(parts).strip()
         if not text:
             raise RuntimeError("流式调用未返回正文")
+        text, _hyg_hits = scrub_internal_handles(text)
+        if _hyg_hits:
+            logger.info(f"[DeconstructEngine] 输出卫生清洗(L2流式): 摘除 {_hyg_hits} 处内部载体标识")
         # V26.9: 流式旁路必须自己记账。token 台账与计费埋点只写在 call_llm
         # （llm_helper.py:2254-2290），而拆书主链路走的是本函数——实证：拆完 1 段
         # （3 万字输入 + 12 章章纲）后 /health/token-usage 仍是 request_count=1 /
@@ -2053,6 +2061,9 @@ class DeconstructEngine:
         """宽松解析模型输出为 dict（解析失败返回 None）"""
         if not raw:
             return None
+        raw, _hyg_hits = scrub_internal_handles(raw)
+        if _hyg_hits:
+            logger.info(f"[DeconstructEngine] 输出卫生清洗(JSON): 摘除 {_hyg_hits} 处内部载体标识")
         cleaned = raw.strip()
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -2128,7 +2139,10 @@ class DeconstructEngine:
 
     def _parse_response(self, raw: str, book_name: str) -> MicroNarrativeGenes:
         """解析 LLM 响应为 MicroNarrativeGenes"""
-        # 清理 markdown 代码块
+        # 清理 markdown 代码块；输出卫生层先摘掉内部载体标识再解析
+        raw, _hyg_hits = scrub_internal_handles(raw or "")
+        if _hyg_hits:
+            logger.info(f"[DeconstructEngine] 输出卫生清洗(响应): 摘除 {_hyg_hits} 处内部载体标识")
         cleaned = raw.strip()
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)

@@ -16,6 +16,52 @@ logger = logging.getLogger(__name__)
 # 全局调度器实例
 scheduler = AsyncIOScheduler()
 
+# PUA 自愈节流与文件变更指纹（防止高频重复触发上游请求）
+_LAST_COLLISION_HEAL_TS: float = 0.0
+_COLLISION_HEAL_COOLDOWN_SEC: float = 3600.0
+_LAST_MAPPING_FILES_SIG: str = ""
+_LAST_MAPPING_RESYNC_TS: float = 0.0
+_MAPPING_RESYNC_COOLDOWN_SEC: float = 1800.0
+
+
+def _pua_mapping_files_signature() -> str:
+    """计算 pua_mapping_dynamic.json / pua_mapping_locked.json 的 mtime+size 指纹。"""
+    import os
+    repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    parts = []
+    for fname in ("pua_mapping_dynamic.json", "pua_mapping_locked.json"):
+        fpath = os.path.join(repo_root, fname)
+        try:
+            st = os.stat(fpath)
+            parts.append(f"{fname}:{int(st.st_mtime)}:{st.st_size}")
+        except OSError:
+            parts.append(f"{fname}:missing")
+    return "|".join(parts)
+
+
+def _real_pua_collisions(collisions: dict) -> dict:
+    """过滤掉十进制/十六进制别名键（如 '58565'/'0xe4c5' 与 '\\ue4c5' 指向同一码位），仅保留真·多码位冲突。"""
+    real = {}
+    for ch, codes in (collisions or {}).items():
+        if not isinstance(codes, (list, tuple, set)):
+            continue
+        pua_chars = {c for c in codes if isinstance(c, str) and len(c) == 1 and 0xE000 <= ord(c) <= 0xF8FF}
+        if len(pua_chars) >= 2:
+            real[ch] = sorted(pua_chars)
+    return real
+
+
+def _reload_crawler_pua_mapping(crawler) -> None:
+    """热重载静态 + 动态 + 锁定（最高优先）PUA 映射表到共享 crawler 内存。"""
+    base = crawler._load_pua_mapping()
+    dm = crawler._load_dynamic_mapping()
+    if dm:
+        base.update(dm)
+    locked = crawler._load_locked_mapping() if hasattr(crawler, "_load_locked_mapping") else {}
+    if locked:
+        base.update(locked)
+    crawler._pua_mapping = base
+
 
 async def _post_sync_pua_fix_safe():
     """
@@ -122,6 +168,23 @@ async def font_health_check_job():
             logger.warning("[字体检查] 未找到 fanqie crawler，跳过")
             return
 
+        # 0. 检查本地动态/锁定映射文件是否更新：有变更立即热重载内存并按冷却触发存量刷新
+        global _LAST_MAPPING_FILES_SIG, _LAST_MAPPING_RESYNC_TS, _LAST_COLLISION_HEAL_TS
+        import time as _time
+        _cur_sig = _pua_mapping_files_signature()
+        if _LAST_MAPPING_FILES_SIG and _cur_sig != _LAST_MAPPING_FILES_SIG:
+            logger.info("[字体检查] 检测到 PUA 映射文件变更，立即热重载内存映射并刷新存量榜单")
+            try:
+                _reload_crawler_pua_mapping(_crawler)
+                await _crawler._refresh_ranking_books_pua(_crawler._pua_mapping)
+                _now_ts = _time.time()
+                if _now_ts - _LAST_MAPPING_RESYNC_TS >= _MAPPING_RESYNC_COOLDOWN_SEC:
+                    _LAST_MAPPING_RESYNC_TS = _now_ts
+                    asyncio.create_task(ranking_scheduler.sync_all_rankings(force=False, fast_mode=True))
+            except Exception as _reload_err:
+                logger.warning(f"[字体检查] 映射文件变更热重载跳过: {_reload_err}")
+        _LAST_MAPPING_FILES_SIG = _cur_sig
+
         # 1. 检测字体是否变更
         font_check = await font_detector.check_font_change()
 
@@ -202,9 +265,28 @@ async def font_health_check_job():
                         "（形近误判会静默污染正文，需抓原始 PUA 序列按数字语境人工裁决）"
                     )
                 if _st.get("collisions"):
-                    logger.warning(
-                        f"[字体检查] 映射同字符多码（多为字体轮换旧代残留，待复核）: {_st['collisions']}"
-                    )
+                    _real_col = _real_pua_collisions(_st["collisions"])
+                    if _real_col:
+                        logger.warning(
+                            f"[字体检查] 映射同字符多码冲突（准备自动明文纠偏）: {_real_col}"
+                        )
+                        _now_heal = _time.time()
+                        if _now_heal - _LAST_COLLISION_HEAL_TS >= _COLLISION_HEAL_COOLDOWN_SEC:
+                            _LAST_COLLISION_HEAL_TS = _now_heal
+                            try:
+                                _heal_res = await mapping_rebuilder.rebuild_via_comparison(
+                                    max_books=15, force_override=True
+                                )
+                                _reload_crawler_pua_mapping(_crawler)
+                                await _crawler._refresh_ranking_books_pua(_crawler._pua_mapping)
+                                logger.info(
+                                    f"[字体检查] ✅ 冲突码位自动明文纠偏完成: "
+                                    f"new_mappings={_heal_res.get('new_mappings', 0)}"
+                                )
+                            except Exception as _heal_err:
+                                logger.warning(f"[字体检查] 冲突码位自动纠偏跳过: {_heal_err}")
+                    else:
+                        logger.debug(f"[字体检查] 仅别名键重叠，无真实多码位冲突: {_st['collisions']}")
                 if not health["is_healthy"]:
                     logger.warning(
                         f"[字体检查] ⚠️ 健康度不合格，未映射字符: {health['unmapped_chars'][:10]}"

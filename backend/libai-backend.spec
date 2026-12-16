@@ -48,6 +48,11 @@ if os.path.isdir('../skills'):
 for _cache_file in glob.glob('data/font_mapping_cache_*.json'):
     datas.append((_cache_file, 'bundled_data'))
 
+# 番茄 App 全文签名服务（unidbg + jlink 运行时，约 114MB；不入源码库，打包时随包下发）
+_fq_signer_dir = os.path.join('tools', 'fq_signer')
+if os.path.isdir(_fq_signer_dir):
+    datas.append((_fq_signer_dir, 'tools/fq_signer'))
+
 # ---- 本地流式语音识别（sherpa-onnx）----
 # 模型随包下发到 `_internal/asr/<模型名>/`，与 app/services/asr_engine.py 的
 # `sys._MEIPASS/asr/<模型名>` 查找口径一致。只带 int8 三件 + tokens（约 198MB）；

@@ -26,6 +26,7 @@ import aiosqlite
 
 from app.core.paths import DATABASE_PATH
 from app.core.prompt_registry import get_prompt
+from app.core.output_hygiene import scrub_internal_handles, scrub_internal_handles_obj
 
 logger = logging.getLogger(__name__)
 
@@ -175,10 +176,12 @@ _DECISIONS_COLUMN_READY = False
 
 
 async def _ensure_decisions_column(db: aiosqlite.Connection) -> None:
-    """fusion_sessions.decisions 列自愈（老库无此列时补上，默认 '[]'）。
+    """fusion_sessions 增量列自愈（老库缺列时补上）。
 
-    拍板记录是会话级当前真值（版本恢复要能整体回滚），因此落在会话行上，
-    而不是只存在于某一次 build 的请求体里。
+    - decisions：拍板记录是会话级当前真值（版本恢复要能整体回滚），因此落在会话行上，
+      而不是只存在于某一次 build 的请求体里。
+    - skill_id / skill_title：熔炼时挂载的创作 Skill 持久化到会话，保证从工作台复用入口
+      或刷新页面后继续生效（此前只随创建事件传一次，复用入口会丢失）。
     """
     global _DECISIONS_COLUMN_READY
     if _DECISIONS_COLUMN_READY:
@@ -187,8 +190,17 @@ async def _ensure_decisions_column(db: aiosqlite.Connection) -> None:
     cols = {row[1] for row in await cur.fetchall()}
     if not cols:
         return  # 表还没建（init_db 未跑）：留给建表那一步，不设 ready
+    changed = False
     if "decisions" not in cols:
         await db.execute("ALTER TABLE fusion_sessions ADD COLUMN decisions TEXT DEFAULT '[]'")
+        changed = True
+    if "skill_id" not in cols:
+        await db.execute("ALTER TABLE fusion_sessions ADD COLUMN skill_id TEXT DEFAULT ''")
+        changed = True
+    if "skill_title" not in cols:
+        await db.execute("ALTER TABLE fusion_sessions ADD COLUMN skill_title TEXT DEFAULT ''")
+        changed = True
+    if changed:
         await db.commit()
     _DECISIONS_COLUMN_READY = True
 
@@ -201,6 +213,12 @@ async def _connect() -> aiosqlite.Connection:
     return db
 
 
+def _scrub_parsed(obj):
+    """输出卫生层：融合 AI 产出的字符串值在下发/落库前摘掉内部载体标识。"""
+    cleaned, _hits = scrub_internal_handles_obj(obj)
+    return cleaned
+
+
 def _parse_json(raw: str):
     """宽容解析 LLM JSON 输出"""
     if not raw:
@@ -210,12 +228,12 @@ def _parse_json(raw: str):
     if fence:
         text = fence.group(1).strip()
     try:
-        return json.loads(text)
+        return _scrub_parsed(json.loads(text))
     except Exception:
         start, end = text.find("{"), text.rfind("}")
         if start >= 0 and end > start:
             try:
-                return json.loads(text[start:end + 1])
+                return _scrub_parsed(json.loads(text[start:end + 1]))
             except Exception:
                 return None
         return None
@@ -249,7 +267,8 @@ def _parse_json_array(raw: str) -> list:
             continue
         arr = _extract_list(val)
         if arr is not None:
-            return arr
+            cleaned_arr, _hits = scrub_internal_handles_obj(arr)
+            return cleaned_arr
     return []
 
 
@@ -285,15 +304,19 @@ def effective_asset_content(a: dict) -> str:
 # ================= 会话 =================
 
 async def create_session(name: str = "新建融合工作台", status: str = SESSION_DRAFT,
-                         initial_assets: list | None = None) -> dict:
-    """创建融合会话（可携带初始资产）"""
+                         initial_assets: list | None = None,
+                         skill_id: str = "", skill_title: str = "") -> dict:
+    """创建融合会话（可携带初始资产与挂载的创作 Skill）"""
     session_id = _new_id("fses")
     db = await _connect()
     try:
         await db.execute(
-            """INSERT INTO fusion_sessions (id, name, status, created_at, updated_at, saved_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (session_id, (name or "新建融合工作台")[:100], status, _now_iso(), _now_iso(), _now_iso()),
+            """INSERT INTO fusion_sessions
+                   (id, name, status, skill_id, skill_title, created_at, updated_at, saved_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (session_id, (name or "新建融合工作台")[:100], status,
+             str(skill_id or "")[:100], str(skill_title or "")[:120],
+             _now_iso(), _now_iso(), _now_iso()),
         )
         await db.commit()
     finally:
@@ -330,6 +353,8 @@ async def get_session(session_id: str) -> dict | None:
             "updated_at": row["updated_at"] or "",
             "saved_at": row["saved_at"] or "",
             "decisions": _loads_list(row["decisions"]) if "decisions" in row.keys() else [],
+            "skill_id": (row["skill_id"] if "skill_id" in row.keys() else "") or "",
+            "skill_title": (row["skill_title"] if "skill_title" in row.keys() else "") or "",
         }
         cur2 = await db.execute(
             "SELECT * FROM fusion_assets WHERE session_id = ? ORDER BY created_at ASC, id ASC",
@@ -364,6 +389,8 @@ async def list_sessions(status: str | None = None, limit: int = 50) -> list[dict
                 "status": row["status"],
                 "current_version": row["current_version"] or "",
                 "current_blueprint_id": row["current_blueprint_id"] or "",
+                "skill_id": (row["skill_id"] if "skill_id" in row.keys() else "") or "",
+                "skill_title": (row["skill_title"] if "skill_title" in row.keys() else "") or "",
                 "created_at": row["created_at"] or "",
                 "updated_at": row["updated_at"] or "",
                 "saved_at": row["saved_at"] or "",
@@ -388,7 +415,7 @@ async def delete_session(session_id: str) -> bool:
 
 async def update_session(session_id: str, patch: dict) -> dict | None:
     """局部更新会话，并刷新 saved_at（自动保存语义）"""
-    allowed = {"name", "status", "current_draft", "current_version", "current_blueprint_id"}
+    allowed = {"name", "status", "current_draft", "current_version", "current_blueprint_id", "skill_id", "skill_title"}
     fields = {k: v for k, v in patch.items() if k in allowed and v is not None}
     if not fields:
         return await get_session(session_id)
@@ -726,7 +753,8 @@ async def _summarize_large_assets(assets: list[dict]) -> list[dict]:
                     timeout=90,
                 )
                 if raw and str(raw).strip():
-                    return str(raw).strip()
+                    cleaned_summary, _hits = scrub_internal_handles(str(raw))
+                    return cleaned_summary.strip()
                 last_err = "空返回"
             except Exception as exc:
                 last_err = f"{type(exc).__name__}: {exc}"

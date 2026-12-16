@@ -3028,3 +3028,42 @@ export async function requestEffortProbe(
   }
 }
 
+export interface StoredSessionAttachment {
+  attachmentId: string;
+  name: string;
+  totalChars: number;
+  segmentCount: number;
+  stub: string;
+}
+
+/**
+ * 全站通用：将超长文本附件无损托管到后端会话附件库，返回带目录与翻阅工具指引的摘要块，
+ * 取代原来的硬截断丢弃。
+ */
+export async function storeSessionAttachment(
+  sessionId: string,
+  name: string,
+  content: string,
+): Promise<StoredSessionAttachment | null> {
+  try {
+    const res = await client.post('/ai/chat/attachments/store', {
+      session_id: sessionId,
+      name,
+      content,
+    });
+    const raw = res.data?.data ?? res.data;
+    if (!raw || !raw.stub) return null;
+    return {
+      attachmentId: String(raw.attachmentId ?? raw.attachment_id ?? ''),
+      name: String(raw.name ?? name),
+      totalChars: Number(raw.totalChars ?? raw.total_chars ?? content.length),
+      segmentCount: Number(raw.segmentCount ?? raw.segment_count ?? 1),
+      stub: String(raw.stub),
+    };
+  } catch (err) {
+    console.warn('[storeSessionAttachment] 托管大文本附件失败，将回退直传:', err);
+    return null;
+  }
+}
+
+

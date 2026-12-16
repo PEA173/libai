@@ -939,6 +939,44 @@ def _hot_cache_put(key: Tuple[str, int], payload: Dict[str, Any]) -> None:
     _CHAPTER_HOT_CACHE[key] = (time.time(), payload)
 
 
+async def _try_app_fulltext_payload(
+    clean_id: str,
+    item_id: str,
+    chapter_number: int,
+    fallback_title: str,
+    expected_words: Optional[int] = None,
+):
+    """网页正文被截断时，尝试用本地 App 签名服务取完整正文。"""
+    try:
+        from app.services.fanqie_app_client import fanqie_app_client
+        from app.services.chapter_integrity import build_chapter_integrity
+        from app.services.fanqie_fulltext_signer import fetch_full_chapter
+
+        full = await fetch_full_chapter(clean_id, item_id)
+        if not full or not full.get("content"):
+            return None
+        paras = fanqie_app_client.parse_chapter_paragraphs(full.get("raw_content") or "")
+        text = "\n\n".join(p["text"] for p in paras) if paras else full["content"]
+        if not text:
+            return None
+        integrity = build_chapter_integrity(text, expected_words, source="app_full", locked=False)
+        return {
+            "id": item_id,
+            "novel_id": clean_id,
+            "item_id": item_id,
+            "chapter_number": chapter_number,
+            "title": full.get("title") or fallback_title,
+            "content": text,
+            "paragraphs": paras,
+            "word_count": len(text),
+            "author_say": "",
+            **integrity,
+        }
+    except Exception as exc:
+        logger.warning(f"[Downloader API] App 全文通道跳过 ({clean_id}/{item_id}): {exc}")
+        return None
+
+
 @router.get("/library/novel/{novel_id}/chapter/{chapter_number}")
 async def get_chapter_content(novel_id: str, chapter_number: int):
     """获取单章正文（含精确段落 idx 与 item_id 供段评系统使用）：热缓存 -> 本地库 -> 宿主机离线库 -> 在线直拉"""
@@ -1003,6 +1041,29 @@ async def get_chapter_content(novel_id: str, chapter_number: int):
                 except Exception as de:
                     logger.warning(f"[Downloader API] 本地章节 PUA 兜底解码跳过: {de}")
             result["paragraphs"] = fanqie_app_client.parse_chapter_paragraphs(raw_c)
+            # 本地库若是早期网页试读版，按官方字数判定后尝试 App 全文升级
+            try:
+                if raw_c:
+                    local_chaps = await fanqie_app_client.get_online_directory(resolved_source_id)
+                    if local_chaps and 1 <= chapter_number <= len(local_chaps):
+                        local_meta = local_chaps[chapter_number - 1]
+                        local_expected = int(local_meta.get("word_count") or 0)
+                        local_item_id = str(result.get("item_id") or local_meta.get("item_id") or "")
+                        if local_expected and local_item_id and len(raw_c) < local_expected * 0.95:
+                            app_payload = await _try_app_fulltext_payload(
+                                resolved_source_id,
+                                local_item_id,
+                                chapter_number,
+                                result.get("title") or local_meta.get("title") or f"第{chapter_number}章",
+                                local_expected,
+                            )
+                            if app_payload:
+                                _hot_cache_put(cache_key, app_payload)
+                                return app_payload
+            except Exception as upgrade_err:
+                logger.warning(
+                    f"[Downloader API] 本地试读升级跳过 ({resolved_source_id}#{chapter_number}): {upgrade_err}"
+                )
             return result
 
         # 3. 兜底：在线实时抓取单章（非离线书也能直接点「阅读」，支持起点/飞卢/晋江 + 番茄）
@@ -1061,10 +1122,30 @@ async def get_chapter_content(novel_id: str, chapter_number: int):
                             "author_say": "",
                             **integrity,
                         }
+                        if integrity.get("is_truncated"):
+                            app_payload = await _try_app_fulltext_payload(
+                                clean_id,
+                                item_id,
+                                chapter_number,
+                                ch_title,
+                                ch_data.get("word_count"),
+                            )
+                            if app_payload and app_payload.get("word_count", 0) > len(clean_text):
+                                live_payload = app_payload
                         _hot_cache_put(cache_key, live_payload)
                         return live_payload
                 except Exception as live_err:
                     logger.warning(f"[Downloader API] 在线单章读取失败 ({clean_id}#{chapter_number}): {live_err}")
+                    app_payload = await _try_app_fulltext_payload(
+                        clean_id,
+                        item_id,
+                        chapter_number,
+                        ch_title,
+                        ch_meta.get("word_count"),
+                    )
+                    if app_payload:
+                        _hot_cache_put(cache_key, app_payload)
+                        return app_payload
 
         raise HTTPException(
             status_code=404,

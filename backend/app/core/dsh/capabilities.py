@@ -821,14 +821,18 @@ def _check_credentials_routes(
     picked_model = str(picked.get("modelId") or picked.get("id") or "").strip()
 
     probe_env: dict[str, str] = dict(os.environ)
-    injector = getattr(bridge, "_inject_provider_key", None)
-    inject_ok, inject_why = injector(probe_env, profile=profile_name) if injector else (True, "")
-    if not inject_ok:
-        return DshCapability("credentials_routes", label, False, f"凭据注入失败：{inject_why}")
+    # 先对齐路由段，再注入凭据（与 _build_env 同一顺序）。
+    # 反过来会出现死锁：profile 里旧受管路由指向一个已经没有密钥的 provider，
+    # 凭据注入先失败并提前 return，路由同步永远没机会把受管段改回当前选中模型，
+    # 于是明明模型配置正确也一直报「④ 凭据注入与路由生成 未接通」。
     syncer = getattr(bridge, "_sync_profile_routes", None)
     routes_ok, routes_why = syncer(profile_name) if syncer else (True, "")
     if not routes_ok:
         return DshCapability("credentials_routes", label, False, f"路由同步失败：{routes_why}")
+    injector = getattr(bridge, "_inject_provider_key", None)
+    inject_ok, inject_why = injector(probe_env, profile=profile_name) if injector else (True, "")
+    if not inject_ok:
+        return DshCapability("credentials_routes", label, False, f"凭据注入失败：{inject_why}")
 
     default_provider, default_model, model_why = _profile_default_model(profile_name)
     if model_why:
@@ -859,6 +863,24 @@ def _check_credentials_routes(
     )
 
 
+def _ensure_profile_ready(profile_name: str) -> None:
+    """能力闸门前置自愈：按档 profile 缺失/路径失效时按仓库模板幂等落盘。
+
+    只处理 TIER_TEMPLATES 里的三份（人工维护的 profile 一个字节都不动）。
+    失败不拦闸门本身，由后续检查如实给出原因；成功且已是最新时零写入。
+    """
+    try:
+        from app.core import dsh_profile
+
+        if not dsh_profile.is_tier_profile(profile_name):
+            return
+        ok, why = dsh_profile.materialize_tier_profile(profile_name, dsh_home=_dsh_home())
+        if not ok:
+            logger.warning("[dsh] 能力闸门前置落盘 %s 未完成：%s", profile_name, why)
+    except Exception as exc:  # noqa: BLE001 - 自愈是旁路，不能反噬闸门判定
+        logger.warning("[dsh] 能力闸门前置落盘异常（%s）：%s", type(exc).__name__, exc)
+
+
 def assess_assistant_capabilities(
     *,
     tier: str | None = "global",
@@ -874,6 +896,10 @@ def assess_assistant_capabilities(
     )
     mod = sys.modules.get("app.core.dsh_bridge")
     bridge = mod if mod else sys.modules.get("app.core.dsh")
+    # 能力闸门前置自愈：按档 profile 缺失或仍指向旧机器路径时，先按仓库模板幂等落盘。
+    # 原先是「闸门先判 → 通过后才 materialize」，导致 profile 文件缺失 / 迁移后路径失效时
+    # 永远卡在①工具面白名单「profile 配置不存在」，自动落盘逻辑根本没机会执行。
+    _ensure_profile_ready(name)
     check_wl = getattr(bridge, "_check_tool_whitelist", _check_tool_whitelist)
     check_pg = getattr(bridge, "_check_permission_gate", _check_permission_gate)
     check_de = getattr(bridge, "_check_domain_endpoints", _check_domain_endpoints)
