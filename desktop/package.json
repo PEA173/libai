@@ -49,7 +49,8 @@
       },
       {
         "from": "../backend/bin",
-        "to": "backend/bin"
+        "to": "backend/bin",
+        "filter": ["**/*", "!ollama.exe"]
       },
       {
         "from": "../skills",

@@ -701,7 +701,7 @@ async def record_download_task(payload: DownloadTaskRecordRequest, auth: None = 
     from app.services.download_task_store import record_task
 
     kind = (payload.kind or "").strip().lower()
-    if kind not in ("novel", "model", "cover", "export", "plugin", "update", "browser", "other"):
+    if kind not in ("novel", "model", "cover", "export", "plugin", "update", "browser", "engine", "other"):
         raise HTTPException(status_code=400, detail=f"未知下载类型: {payload.kind}")
     status = (payload.status or "").strip().lower()
     _valid_statuses = (

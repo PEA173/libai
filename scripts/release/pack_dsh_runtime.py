@@ -27,11 +27,26 @@ SHA_PATH = OUT_DIR / "dsh-runtime.sha256"
 
 REQUIRED_ENTRY = "node_modules/@deepseek-ai/dsh/lib/bin.js"
 
+# 可选引擎（2026-12-19 用户拍板瘦身）：LibreOffice WASM 文档预览引擎（约 145 MB）
+# 不再随 DSH 运行时内置，改首次安装勾选 / 设置页一键下载到 <data>/engines/libreoffice，
+# 再由后端挂载回 node_modules。打包时整包排除，禁止悄悄塞回安装包。
+OPTIONAL_ENGINE_DIR_SUFFIXES = (
+    "node_modules/@deepseek-ai/libreoffice-kit-wasm",
+)
+
 # 仅剥离 100% 确定运行时不读的纯声明/映射/文档后缀
 STRIP_SUFFIXES = (
     ".d.ts",
     ".d.cts",
     ".d.mts",
+    # P1: plain TS sources duplicate compiled lib/*.js (runtime entry is bin.js);
+    # verified 2026-12-19 sandbox: stripped tree boots dsh --help/--version, sharp loads.
+    ".ts",
+    ".tsx",
+    ".mts",
+    ".cts",
+    # P0: debug symbols never read at runtime
+    ".pdb",
     ".js.map",
     ".cjs.map",
     ".mjs.map",
@@ -58,11 +73,24 @@ STRIP_DIR_EXACT = frozenset({
 })
 
 
+# P0: test/example trees never read at runtime
+STRIP_DIR_NAMES = frozenset({"test", "tests", "__tests__", "examples", "example"})
+
+# Non-win32 native variants embedded in package dir names
+# (e.g. @img/sharp-libvips-linuxmusl-x64, sharp-wasm32, sherpa-onnx-linux-x64).
+# Keep win32-x64 variants only.
+NON_WIN_MARKERS = ("-linux", "-darwin", "-freebsd", "-openbsd", "-android", "-musl", "-wasm32")
+
+
 def should_skip_dir(dir_name: str) -> bool:
     low = dir_name.lower()
-    if low in STRIP_DIR_EXACT:
+    if low in STRIP_DIR_EXACT or low in STRIP_DIR_NAMES:
         return True
-    return any(low.startswith(p) for p in STRIP_DIR_PREFIXES)
+    if any(low.startswith(p) for p in STRIP_DIR_PREFIXES):
+        return True
+    if "win32" not in low and any(m in low for m in NON_WIN_MARKERS):
+        return True
+    return False
 
 
 def should_skip_file(file_name: str) -> bool:
@@ -78,7 +106,8 @@ def collect_runtime_files(src_dir: Path) -> tuple[list[tuple[Path, str]], int]:
         # 原地剪枝，跳过非 win32-x64 平台预编译目录并保持遍历顺序确定
         kept_dirs = []
         for d in sorted(dirs):
-            if should_skip_dir(d):
+            rel_dir = (Path(root) / d).relative_to(src_dir).as_posix()
+            if should_skip_dir(d) or rel_dir in OPTIONAL_ENGINE_DIR_SUFFIXES:
                 skipped += 1
             else:
                 kept_dirs.append(d)
@@ -109,6 +138,12 @@ def build_dsh_bundle(src_dir: Path = SRC_DIR, out_dir: Path = OUT_DIR) -> tuple[
     kept, skipped = collect_runtime_files(src_dir)
     if not any(rel == REQUIRED_ENTRY for _, rel in kept):
         raise RuntimeError(f"瘦身规则误伤了入口文件: {REQUIRED_ENTRY}")
+    leaked = [rel for _, rel in kept if any(
+        rel == suffix or rel.startswith(suffix + "/")
+        for suffix in OPTIONAL_ENGINE_DIR_SUFFIXES
+    )]
+    if leaked:
+        raise RuntimeError(f"可选引擎未排除干净（{len(leaked)} 个文件漏入 DSH 单包）: {leaked[:3]}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     tar_path = out_dir / "dsh-runtime.tar"

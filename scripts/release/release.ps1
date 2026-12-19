@@ -38,12 +38,23 @@ if (-not $env:GH_TOKEN) {
     throw "未检测到环境变量 GH_TOKEN。请先在当前会话设置 `$env:GH_TOKEN='...' 或配置 Windows 用户环境变量 GH_TOKEN。"
 }
 
-# 0. 内置引擎完整性前置门禁（非 -UploadOnly 且非 -SkipBackend 时，严禁静默打出缺 ollama.exe 的包）
+# 0. 可选引擎瘦身门禁（2026-12-19 用户拍板）：ollama.exe（约 35MB）与 LibreOffice WASM
+#    文档预览引擎（约 145MB）不再随包内置，改首次安装勾选 / 设置页一键下载。
+#    门禁从「必须内置」翻转为「必须排除干净 + 下载链路配置在位」，防瘦身悄悄回潮或打出装了也下不了的包。
 if (-not $UploadOnly -and -not $SkipBackend) {
-    $EmbeddedOllama = Join-Path $RepoRoot "backend\bin\ollama.exe"
-    if (-not (Test-Path $EmbeddedOllama) -or ((Get-Item $EmbeddedOllama).Length -lt 10MB)) {
-        throw "内置引擎门禁拦截：缺少有效的 backend\bin\ollama.exe（预期内置 Ollama 绿色边车）。请先补齐 backend\bin\ollama.exe 后再打包。"
+    $DesktopPkgRaw = Get-Content $DesktopPkgPath -Raw -Encoding UTF8
+    if ($DesktopPkgRaw -notmatch '"!ollama\.exe"') {
+        throw "可选引擎门禁拦截：desktop/package.json 的 backend/bin extraResources 缺少 !ollama.exe 排除规则，ollama.exe 会被塞回安装包。"
     }
+    $PackDshRaw = Get-Content (Join-Path $RepoRoot "scripts\release\pack_dsh_runtime.py") -Raw -Encoding UTF8
+    if ($PackDshRaw -notmatch 'libreoffice-kit-wasm') {
+        throw "可选引擎门禁拦截：pack_dsh_runtime.py 缺少 libreoffice-kit-wasm 排除规则，约 145MB 文档预览引擎会被塞回 DSH 单包。"
+    }
+    $OptionalEnginesPy = Join-Path $RepoRoot "backend\app\services\optional_engines.py"
+    if (-not (Test-Path $OptionalEnginesPy)) {
+        throw "可选引擎门禁拦截：缺少 backend/app/services/optional_engines.py 下载服务，瘦身后用户将无处下载引擎。"
+    }
+    Write-Host "[release] 可选引擎瘦身门禁通过：ollama.exe / LibreOffice WASM 不随包内置，首次安装勾选或设置页一键下载。" -ForegroundColor Cyan
 }
 
 # 1. 读取并严格校验版本号（必须为纯 X.Y.Z，禁止带 v 前缀）

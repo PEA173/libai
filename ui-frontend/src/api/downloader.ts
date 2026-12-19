@@ -1158,7 +1158,7 @@ export async function listDownloadTasks(limit = 100): Promise<{
 
 /** 登记一条任务到下载中心（模型/封面/小说注册等前端通道） */
 export async function recordDownloadTask(payload: {
-  kind: 'novel' | 'model' | 'cover' | 'export' | 'plugin' | 'update' | 'browser' | 'other';
+  kind: 'novel' | 'model' | 'cover' | 'export' | 'plugin' | 'update' | 'browser' | 'engine' | 'other';
   ref_id: string;
   title?: string;
   platform?: string;

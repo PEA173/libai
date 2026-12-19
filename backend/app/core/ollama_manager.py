@@ -34,11 +34,29 @@ def get_platform_ext() -> str:
 
 
 # ==================== 引擎二进制来源（内置优先 / 系统兜底） ====================
-# 三态：embedded = 随软件走的 bin/**；system = 用户机器上自己装的 Ollama；missing = 两份都没有。
+# 四态：embedded = 随软件走的 bin/**（旧包）；downloaded = 可选引擎一键下载到
+# <data>/engines/ollama/ 的那份（2026-12-19 起安装包不再内置 ollama.exe）；
+# system = 用户机器上自己装的 Ollama；missing = 都没有。
 # 状态里必须能说清"这次用的是哪一份"，否则"内置引擎"这句话无法被证伪（T-185）。
 BINARY_SOURCE_EMBEDDED = "embedded"
+BINARY_SOURCE_DOWNLOADED = "downloaded"
 BINARY_SOURCE_SYSTEM = "system"
 BINARY_SOURCE_MISSING = "missing"
+
+# 与 embedded 同待遇的来源（软件自有那份：可 chmod、可挂 GPU 运行库目录）
+OWN_BINARY_SOURCES = (BINARY_SOURCE_EMBEDDED, BINARY_SOURCE_DOWNLOADED)
+
+
+def downloaded_ollama_binary(data_dir: str = "") -> str:
+    """可选引擎下载落点：<data>/engines/ollama/ollama.exe（与 optional_engines 同口径）。"""
+    ext = get_platform_ext()
+    engines_dir = os.environ.get("LIBAI_ENGINES_DIR", "").strip()
+    if engines_dir:
+        return os.path.join(engines_dir, "ollama", f"ollama{ext}")
+    base = data_dir or os.environ.get("LIZUI_DATA_DIR", "").strip()
+    if not base:
+        base = str(Path(__file__).resolve().parent.parent.parent / "data")
+    return os.path.join(base, "engines", "ollama", f"ollama{ext}")
 
 
 def system_ollama_candidates() -> List[str]:
@@ -73,6 +91,7 @@ def _ollama_binary_has_gpu_libs(binary_path: str) -> bool:
 def resolve_engine_binary(
     binary_path: str,
     candidates: Optional[List[str]] = None,
+    downloaded_path: Optional[str] = None,
 ) -> Tuple[str, str]:
     """
     解析引擎可执行文件，返回 (路径, 来源)。
@@ -86,10 +105,18 @@ def resolve_engine_binary(
     """
     embedded = binary_path or ""
     system_list = system_ollama_candidates() if candidates is None else candidates
+    downloaded = downloaded_ollama_binary() if downloaded_path is None else downloaded_path
 
-    if embedded and os.path.isfile(embedded):
+    # 可选引擎下载的那份与内置同级：内置缺失时优先用它（用户明确装的），
+    # 但同样遵守 GPU 库优先规则（带 GPU 库的系统版可升级替代纯 CPU 自有版）。
+    own_path, own_source = (embedded, BINARY_SOURCE_EMBEDDED)
+    if not (embedded and os.path.isfile(embedded)) and downloaded and os.path.isfile(downloaded):
+        own_path, own_source = downloaded, BINARY_SOURCE_DOWNLOADED
+
+    if own_path and os.path.isfile(own_path):
+        embedded = own_path
         if _ollama_binary_has_gpu_libs(embedded):
-            return embedded, BINARY_SOURCE_EMBEDDED
+            return embedded, own_source
         for candidate in system_list:
             if candidate and os.path.isfile(candidate) and _ollama_binary_has_gpu_libs(candidate):
                 logger.info(
@@ -97,7 +124,7 @@ def resolve_engine_binary(
                     candidate,
                 )
                 return candidate, BINARY_SOURCE_SYSTEM
-        return embedded, BINARY_SOURCE_EMBEDDED
+        return embedded, own_source
 
     for candidate in system_list:
         if candidate and os.path.isfile(candidate):
@@ -345,7 +372,9 @@ class EmbeddedOllamaManager:
         # binary_path = 最终真正会被拉起的那一份；embedded_binary_path = 随软件走的那份"本该在哪"。
         # 两者不同就说明回退到了系统安装的 Ollama —— 状态页必须把这件事说出来。
         self.embedded_binary_path = self.binary_path
-        self.binary_path, self.binary_source = resolve_engine_binary(self.binary_path)
+        self.binary_path, self.binary_source = resolve_engine_binary(
+            self.binary_path, downloaded_path=downloaded_ollama_binary(self.data_dir)
+        )
         self._start_lock = None  # 延迟创建，避免 __init__ 中无 event loop
         self._is_starting = False
         self._started_at: float = 0
@@ -392,6 +421,14 @@ class EmbeddedOllamaManager:
         self.models_dir = self.default_models_dir
         logger.info("[Ollama] 本地模型存储目录已恢复默认: %s", self.models_dir)
         return self.models_dir
+
+    def refresh_binary(self) -> Tuple[str, str]:
+        """重新解析引擎二进制（可选引擎下载完成后热可用，无需重启梨白）。"""
+        self.binary_path, self.binary_source = resolve_engine_binary(
+            self.embedded_binary_path,
+            downloaded_path=downloaded_ollama_binary(self.data_dir),
+        )
+        return self.binary_path, self.binary_source
 
     @property
     def start_lock(self):
@@ -550,16 +587,19 @@ class EmbeddedOllamaManager:
                 # 2. 清理上次崩溃残留的孤儿进程
                 self._cleanup_old_pid_file()
 
-                # 3. 校验内置二进制是否存在
+                # 3. 校验二进制是否存在（缺失时先刷新解析：可选引擎刚下载完即可热启动）
+                if not os.path.isfile(self.binary_path):
+                    self.refresh_binary()
                 if not os.path.isfile(self.binary_path):
                     logger.warning(
                         f"[Ollama] 没有可用的引擎可执行文件（内置 {self.embedded_binary_path} 缺失，"
-                        f"系统也未安装 ollama）：不启动"
+                        f"可选引擎未下载，系统也未安装 ollama）：不启动，"
+                        f"可在设置 → 本地推理引擎 → 可选引擎一键下载"
                     )
                     return False
 
                 # 4. POSIX 平台赋予执行权限（只碰软件自带那份，不改用户装在自己目录里的文件）
-                if sys.platform != "win32" and self.binary_source == BINARY_SOURCE_EMBEDDED:
+                if sys.platform != "win32" and self.binary_source in OWN_BINARY_SOURCES:
                     try:
                         os.chmod(self.binary_path, 0o755)
                     except Exception as e:
@@ -575,7 +615,7 @@ class EmbeddedOllamaManager:
                 _apply_engine_perf_env(env)
 
                 # 若使用内置 Ollama 且软件数据目录已补齐 GPU 加速库，自动通过 OLLAMA_LIBRARY_PATH 挂载
-                if self.binary_source == BINARY_SOURCE_EMBEDDED and not env.get("OLLAMA_LIBRARY_PATH"):
+                if self.binary_source in OWN_BINARY_SOURCES and not env.get("OLLAMA_LIBRARY_PATH"):
                     try:
                         from app.services.ollama_gpu_runtime import runtime_lib_dir
                         rt_lib = runtime_lib_dir(self.data_dir)

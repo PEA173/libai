@@ -54,6 +54,7 @@ import {
   type RecommendedModel,
 } from '../../api/localEngine';
 import { EngineTelemetry } from './EngineTelemetry';
+import { OptionalEnginesSection } from './OptionalEnginesSection';
 import { StrataEngineSection } from './StrataEngineSection';
 import { SDServerSection } from './SDServerSection';
 import { openExternalUrl } from '../../config/appMeta';
@@ -140,22 +141,32 @@ const RUNTIME_STATE_LABELS: Record<string, string> = {
 /** 引擎文件来源（后端 binary_source）→ 人话。页面只说事实，不说"内置"这两个字当口号。 */
 const BINARY_SOURCE_LABELS: Record<string, string> = {
   embedded: '软件自带',
+  downloaded: '已下载的可选引擎',
   system: '系统已安装',
-  missing: '两份都没有',
+  missing: '尚未下载',
   unknown: '未报告',
 };
 
 /** 引擎文件那一行：用的是哪一份必须看得见（内置 / 系统安装），缺失时只说缺失 */
 const engineBinaryText = (engine: EngineInfo): string => {
-  if (!engine.binaryPresent) return '引擎文件缺失';
+  if (!engine.binaryPresent) {
+    return engine.name === 'ollama'
+      ? '引擎未下载（见上方「可选引擎」一键下载）'
+      : '引擎文件缺失';
+  }
   if (engine.binarySource === 'system') return '使用系统已安装的引擎';
+  if (engine.binarySource === 'downloaded') return '已下载的可选引擎在位';
   if (engine.binarySource === 'embedded') return '内置引擎在位';
   return '引擎文件在位';
 };
 
 /** 「拉起引擎」二次确认文案：说清这次拉的是哪一份，不把"内置"当成永远成立的说法 */
 const startConfirmText = (engine: EngineInfo): string => {
-  const which = engine.binarySource === 'system' ? '系统已安装的 ollama' : '内置 ollama.exe';
+  const which = engine.binarySource === 'system'
+    ? '系统已安装的 ollama'
+    : engine.binarySource === 'downloaded'
+      ? '已下载的 ollama.exe'
+      : '内置 ollama.exe';
   return '会在本机后台启动' + which + '（端口 ' + engine.port + '），不下载任何模型。';
 };
 
@@ -643,6 +654,9 @@ export const LocalEngine: React.FC = () => {
           先确认机器能不能跑，再看引擎在不在，然后选模型、看已下载的文件，
           最后才是「网上还有没有别的」。硬件检测与推荐从「模型配置」迁到这里，
           本地模型相关的东西只在这一页出现，不再两处各半套。 */}
+      {/* 可选引擎（Ollama/LibreOffice 按需下载）：入口明示，未下载不假装可用 */}
+      <OptionalEnginesSection onInstalled={() => void load(true)} />
+
       <HardwareDiagnosticCard
         vram={data.vram}
         ollamaPerf={data.ollamaPerf}

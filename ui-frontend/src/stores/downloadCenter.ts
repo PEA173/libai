@@ -7,7 +7,7 @@
  * 3. 历史以后端任务表为准对账，后端已无/已中断的本地进行中标已中断可重试。
  */
 
-export type DownloadKind = 'novel' | 'model' | 'cover' | 'export' | 'plugin' | 'update' | 'browser' | 'other';
+export type DownloadKind = 'novel' | 'model' | 'cover' | 'export' | 'plugin' | 'update' | 'browser' | 'engine' | 'other';
 
 export const KIND_LABELS: Record<DownloadKind, string> = {
   novel: '小说下载',
@@ -17,6 +17,7 @@ export const KIND_LABELS: Record<DownloadKind, string> = {
   plugin: '插件安装',
   update: '软件更新',
   browser: '浏览器下载',
+  engine: '可选引擎',
   other: '其他',
 };
 

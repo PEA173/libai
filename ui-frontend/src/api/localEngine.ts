@@ -20,12 +20,13 @@ export type EngineState = 'not_listening' | 'warming_up' | 'ready' | 'conflict' 
 
 /**
  * 这次用的引擎可执行文件是哪一份（后端 binary_source）：
- * - embedded：随软件走的那份（bin/ollama.exe）
- * - system：用户机器上自己装的 Ollama（内置缺失时的兜底）
- * - missing：两份都没有 → 引擎未就绪
+ * - embedded：随软件走的那份（bin/ollama.exe，旧包）
+ * - downloaded：可选引擎一键下载的那份（data/engines/ollama/）
+ * - system：用户机器上自己装的 Ollama（自有引擎缺失时的兜底）
+ * - missing：都没有 → 引擎未就绪，可在可选引擎区一键下载
  * - unknown：旧后端没给这个字段，页面不猜，退回 binaryPresent 判断
  */
-export type EngineBinarySource = 'embedded' | 'system' | 'missing' | 'unknown';
+export type EngineBinarySource = 'embedded' | 'downloaded' | 'system' | 'missing' | 'unknown';
 
 /**
  * GPU 层卸载情况（对应后端 gpu_layers 字段）：
@@ -283,7 +284,7 @@ function mapBenchmarkRecord(raw: Record<string, any> | null | undefined): Benchm
   };
 }
 
-const ENGINE_BINARY_SOURCES: EngineBinarySource[] = ['embedded', 'system', 'missing'];
+const ENGINE_BINARY_SOURCES: EngineBinarySource[] = ['embedded', 'downloaded', 'system', 'missing'];
 
 const mapEngineState = (value: unknown): EngineState => {
   const text = typeof value === 'string' ? value : '';

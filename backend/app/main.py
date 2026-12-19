@@ -1544,6 +1544,7 @@ _DEFERRED_ROUTER_MODULES = (
     "app.reader_v2.api.websocket",
     "app.api.sd_engine",
     "app.api.platform_auth",
+    "app.api.optional_engines",
 
 )
 
@@ -1711,6 +1712,7 @@ _DEFERRED_ROUTER_TABLE = (
     ('app.reader_v2.api.websocket.analysis_ws', 'router', None, False, True),
     ('app.reader_v2.api.websocket.chat_ws', 'router', None, False, True),
     ('app.api.v1.downloader', 'router', '/api/v1', True, False),
+    ('app.api.optional_engines', 'router', '/api', False, True),
 )
 
 
@@ -1849,6 +1851,15 @@ async def startup_event():
         raise
 
     _main_loop = asyncio.get_running_loop()
+
+    # ===== 可选引擎（LibreOffice/Ollama 按需下载）：挂载已下载包 + 消费安装时勾选 =====
+    # 失败不阻断启动；未勾选/下载失败时设置页「可选引擎」可一键安装/重试。
+    try:
+        from app.services.optional_engines import schedule_installer_selection_consume
+
+        schedule_installer_selection_consume()
+    except Exception as _opt_engine_err:
+        logger.warning("[OptionalEngines] 启动调度跳过: %s", _opt_engine_err)
 
     startup_state.reset()
 

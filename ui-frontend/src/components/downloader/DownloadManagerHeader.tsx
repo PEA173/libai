@@ -388,11 +388,11 @@ function RecordItem({ row, onRemoved, onGoto }: { row: BackendTaskRow; onRemoved
           {row.message ? ` · ${row.message}` : ''}
         </Text>
         {(row.status === 'failed' || row.status === 'interrupted')
-          && (row.kind === 'plugin' || row.kind === 'update') && (
+          && (row.kind === 'plugin' || row.kind === 'update' || row.kind === 'engine') && (
           <Button type="link" size="small" icon={<RedoOutlined style={{ fontSize: 11 }} />}
             onClick={() => onGoto(row.kind)}
             style={{ padding: '0 4px', fontSize: 11, height: 18, flexShrink: 0 }}>
-            {row.kind === 'plugin' ? '去插件页重试' : '去更新页重试'}
+            {row.kind === 'plugin' ? '去插件页重试' : row.kind === 'engine' ? '去引擎设置重试' : '去更新页重试'}
           </Button>
         )}
       </div>
@@ -698,7 +698,7 @@ export default function DownloadManagerHeader() {
                 ))}
               </>
             )}
-            {(['cover', 'export', 'plugin', 'update', 'browser', 'model', 'novel', 'other'] as DownloadKind[])
+            {(['engine', 'cover', 'export', 'plugin', 'update', 'browser', 'model', 'novel', 'other'] as DownloadKind[])
               .map((kind) => {
                 const rows = visibleRecords.filter((r) => r.kind === kind);
                 if (rows.length === 0) return null;
@@ -709,7 +709,7 @@ export default function DownloadManagerHeader() {
                       <RecordItem key={row.task_key} row={row} onRemoved={() => void refreshBackend()}
                         onGoto={(kind) => {
                           setOpen(false);
-                          navigate(kind === 'plugin' ? '/plugins' : '/settings?tab=about');
+                          navigate(kind === 'plugin' ? '/plugins' : kind === 'engine' ? '/settings/local-engine' : '/settings?tab=about');
                         }} />
                     ))}
                   </div>

@@ -17,6 +17,12 @@
 
 ; 5. 安装界面醒目显示版本号（customHeader + customPageAfterChangeDir + customFinishPage）：
 ;    窗口标题栏、安装进度页主副标题、完成页标题统一展示 v${VERSION}，方便用户一眼确认正在安装的版本。
+; 6. 可选引擎勾选页（customPageAfterChangeDir + customInstall）：
+;    Ollama 本地模型引擎（约 35 MB）与 LibreOffice 文档预览引擎（约 145 MB）不再随包内置，
+;    首次安装（非静默、非自动更新）在此页勾选并明示体积；勾选结果写入
+;    data\engines\installer-selection.json，首次启动后由后端后台下载，失败不阻断主程序、
+;    可在「设置 → 本地推理引擎 → 可选引擎」重试；未勾选也可事后在同一入口一键安装。
+;    默认：Ollama 勾选（本地模型是核心能力且体积小），LibreOffice 不勾选（体积大、按需再装）。
 
 !macro customHeader
   !ifndef BUILD_UNINSTALLER
@@ -60,6 +66,53 @@
     !define MUI_PAGE_CUSTOMFUNCTION_PRE EnsureInstallSubfolder
     !define MUI_INSTFILESPAGE_HEADER_TEXT "正在安装 v${VERSION}"
     !define MUI_INSTFILESPAGE_HEADER_SUBTEXT "${PRODUCT_NAME} v${VERSION} 正在安装，请等候。"
+
+    ; ---- 可选引擎勾选页（目录选择之后、正式安装之前）----
+    Var LibaiEngineOllama
+    Var LibaiEngineLibreOffice
+    Var LibaiEnginePageShown
+    Var LibaiEngineOllamaCheck
+    Var LibaiEngineLibreOfficeCheck
+
+    Function LibaiEnginePageCreate
+      ; 自动更新 / 静默安装不打扰：不显示勾选页，也不改动已有勾选记录
+      ${if} ${isUpdated}
+        Abort
+      ${endif}
+      ${If} ${Silent}
+        Abort
+      ${EndIf}
+      StrCpy $LibaiEnginePageShown "1"
+      !insertmacro MUI_HEADER_TEXT "可选引擎" "两个引擎不再随安装包内置，按需勾选下载；不勾选也能正常使用梨白，事后可在设置里一键安装。"
+      nsDialogs::Create 1018
+      Pop $0
+      ${if} $0 == error
+        Abort
+      ${endif}
+
+      ${NSD_CreateLabel} 0 0 100% 28u "勾选后将在首次启动时自动下载（保存在软件数据目录，更新软件不重下）。下载失败不影响主程序，可在「设置 → 本地推理引擎 → 可选引擎」重试。"
+      Pop $1
+
+      ${NSD_CreateCheckbox} 0 34u 100% 14u "本地模型引擎 Ollama（约 35 MB，默认勾选）"
+      Pop $LibaiEngineOllamaCheck
+      ${NSD_Check} $LibaiEngineOllamaCheck
+      ${NSD_CreateLabel} 14u 48u 92% 22u "在这台电脑上离线跑本地大模型。不装不影响云端模型；本机已装 Ollama 时会自动复用系统那份。"
+      Pop $1
+
+      ${NSD_CreateCheckbox} 0 76u 100% 14u "文档预览引擎 LibreOffice（约 145 MB，默认不勾选）"
+      Pop $LibaiEngineLibreOfficeCheck
+      ${NSD_CreateLabel} 14u 90u 92% 22u "预览 Word / Excel / PPT 等 Office 文档。体积较大，需要时再装也不迟，设置里一键下载。"
+      Pop $1
+
+      nsDialogs::Show
+    FunctionEnd
+
+    Function LibaiEnginePageLeave
+      ${NSD_GetState} $LibaiEngineOllamaCheck $LibaiEngineOllama
+      ${NSD_GetState} $LibaiEngineLibreOfficeCheck $LibaiEngineLibreOffice
+    FunctionEnd
+
+    Page custom LibaiEnginePageCreate LibaiEnginePageLeave
   !endif
 !macroend
 
@@ -172,6 +225,29 @@
 
 !macro customInstall
   !ifndef BUILD_UNINSTALLER
+    ; 可选引擎勾选结果落盘，首次启动由后端消费并后台下载（失败不阻断，设置里可重试）。
+    ; 仅当本次安装真的显示过勾选页时才写，自动更新/静默安装绝不覆盖已有记录。
+    ${if} $LibaiEnginePageShown == "1"
+      CreateDirectory "$INSTDIR\data\engines"
+      StrCpy $R5 ""
+      ${if} $LibaiEngineOllama == "1" ; BST_CHECKED
+        StrCpy $R5 '"ollama"'
+      ${endif}
+      ${if} $LibaiEngineLibreOffice == "1" ; BST_CHECKED
+        ${if} $R5 != ""
+          StrCpy $R5 "$R5,"
+        ${endif}
+        StrCpy $R5 '$R5"libreoffice"'
+      ${endif}
+      ClearErrors
+      FileOpen $R6 "$INSTDIR\data\engines\installer-selection.json" w
+      ${ifNot} ${Errors}
+        FileWrite $R6 '{"selected":[$R5],"source":"installer","version":"${VERSION}","consumed":false}'
+        FileClose $R6
+        DetailPrint "可选引擎勾选已记录，首次启动时自动下载（失败可在设置里重试）"
+      ${endif}
+    ${endif}
+
     ; 已开启 differentialPackage 增量 blockmap 更新：保留 $LOCALAPPDATA\${APP_INSTALLER_STORE_FILE} 作为下次差分更新的本地基准包
 
     ${if} ${isUpdated}

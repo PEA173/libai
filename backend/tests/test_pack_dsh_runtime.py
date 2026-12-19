@@ -42,6 +42,16 @@ def test_pack_dsh_runtime_strips_bloat_and_is_deterministic(tmp_path: Path):
     (src / "node_modules" / "node-pty" / "prebuilds" / "darwin-arm64" / "pty.node").write_bytes(b"mac")
     (src / "node_modules" / "node-pty" / "prebuilds" / "win32-x64").mkdir(parents=True)
     (src / "node_modules" / "node-pty" / "prebuilds" / "win32-x64" / "pty.node").write_bytes(b"win")
+    # P0/P1 slimming: plain TS, pdb, test/example trees, non-win sharp variants
+    (src / "node_modules" / "@deepseek-ai" / "dsh" / "src").mkdir(parents=True)
+    (src / "node_modules" / "@deepseek-ai" / "dsh" / "src" / "bin.ts").write_text("export {};\n")
+    (src / "node_modules" / "node-pty" / "prebuilds" / "win32-x64" / "pty.pdb").write_bytes(b"pdb")
+    (src / "node_modules" / "pkg" / "tests").mkdir(parents=True)
+    (src / "node_modules" / "pkg" / "tests" / "a.js").write_text("test")
+    (src / "node_modules" / "@img" / "sharp-libvips-linuxmusl-x64" / "lib").mkdir(parents=True)
+    (src / "node_modules" / "@img" / "sharp-libvips-linuxmusl-x64" / "lib" / "vips.so").write_bytes(b"so")
+    (src / "node_modules" / "@img" / "sharp-win32-x64" / "lib").mkdir(parents=True)
+    (src / "node_modules" / "@img" / "sharp-win32-x64" / "lib" / "sharp.node").write_bytes(b"node")
 
     out1 = tmp_path / "out1"
     out2 = tmp_path / "out2"
@@ -60,6 +70,11 @@ def test_pack_dsh_runtime_strips_bloat_and_is_deterministic(tmp_path: Path):
     assert "node_modules/@deepseek-ai/dsh/lib/bin.js.map" not in names
     assert "node_modules/@deepseek-ai/dsh/README.md" not in names
     assert "node_modules/node-pty/prebuilds/darwin-arm64/pty.node" not in names
+    assert "node_modules/@deepseek-ai/dsh/src/bin.ts" not in names
+    assert "node_modules/node-pty/prebuilds/win32-x64/pty.pdb" not in names
+    assert "node_modules/pkg/tests/a.js" not in names
+    assert "node_modules/@img/sharp-libvips-linuxmusl-x64/lib/vips.so" not in names
+    assert "node_modules/@img/sharp-win32-x64/lib/sharp.node" in names
 
 
 def test_ensure_persistent_dsh_runtime_auto_extracts_and_cleans_tar(tmp_path: Path, monkeypatch):

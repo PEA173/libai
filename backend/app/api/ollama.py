@@ -1946,8 +1946,9 @@ async def _probe_llama_server(runtime_cfg: Dict) -> Dict:
 
 
 async def _probe_ollama() -> Dict:
-    """探测 ollama（内置优先 bin/ollama.exe，系统安装兜底）。只读：端口 + /api/tags + /api/ps。"""
+    """探测 ollama（内置/已下载可选引擎优先，系统安装兜底）。只读：端口 + /api/tags + /api/ps。"""
     from app.core.ollama_manager import (
+        BINARY_SOURCE_DOWNLOADED,
         BINARY_SOURCE_EMBEDDED,
         BINARY_SOURCE_MISSING,
         BINARY_SOURCE_SYSTEM,
@@ -1964,7 +1965,7 @@ async def _probe_ollama() -> Dict:
     binary_path = getattr(mgr, "binary_path", "")
     binary_present = bool(binary_path) and os.path.isfile(binary_path)
     binary_source = getattr(mgr, "binary_source", "") or ""
-    if binary_source not in (BINARY_SOURCE_EMBEDDED, BINARY_SOURCE_SYSTEM, BINARY_SOURCE_MISSING):
+    if binary_source not in (BINARY_SOURCE_EMBEDDED, BINARY_SOURCE_DOWNLOADED, BINARY_SOURCE_SYSTEM, BINARY_SOURCE_MISSING):
         # 管理器没给来源（旧版本 / 测试桩）：按同一个解析函数实时判定，不猜、不美化
         binary_path, binary_source = resolve_engine_binary(binary_path)
         binary_present = bool(binary_path) and os.path.isfile(binary_path)

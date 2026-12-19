@@ -1,0 +1,336 @@
+"""可选引擎（LibreOffice/Ollama）按需下载全链路测试：本地源模拟。
+
+覆盖：未下载态如实 / 下载中进度落下载中心 / 哈希失败→重试成功 / 断点续传 /
+zip 条目 Range 拉取 + CRC / 原子落位 / LibreOffice 挂载与 DSH 更新后重挂 /
+安装器勾选消费 / 打包排除规则 / ollama_manager downloaded 来源解析。
+真实下载源（npm / GitHub 镜像）在沙箱无外网，未在此验证（UNVERIFIED）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import sys
+import tarfile
+import threading
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.services.optional_engines import (  # noqa: E402
+    ENGINE_LIBREOFFICE,
+    ENGINE_OLLAMA,
+    OptionalEngineService,
+    installer_selection_path,
+)
+
+
+def _make_libreoffice_tgz(wasm_payload: bytes = b"\x00asm-fake-wasm" * 64) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        pkg = json.dumps({"name": "@deepseek-ai/libreoffice-kit-wasm", "version": "0.2.3"}).encode()
+        for name, data in (
+            ("package/package.json", pkg),
+            ("package/assets/dsoffice.wasm", wasm_payload),
+            ("package/assets/dsoffice.data", b"fake-data" * 32),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _make_ollama_zip(exe_payload: bytes = b"MZ" + b"\x90" * 4096) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("ollama.exe", exe_payload)
+        # 大文件条目：证明只 Range 拉 ollama.exe，不下整包
+        zf.writestr("lib/ollama/cuda_v12/big.dll", os.urandom(300_000))
+    return buf.getvalue()
+
+
+class _RangeHandler(BaseHTTPRequestHandler):
+    files: dict = {}
+    range_log: list = []
+    bytes_served: int = 0
+
+    def log_message(self, *args):  # noqa: D102
+        pass
+
+    def do_HEAD(self):  # noqa: N802
+        data = self.files.get(self.path)
+        if data is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+
+    def do_GET(self):  # noqa: N802
+        data = self.files.get(self.path)
+        if data is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        range_header = self.headers.get("Range") or ""
+        start, end = 0, len(data) - 1
+        status = 200
+        if range_header.startswith("bytes="):
+            spec = range_header[len("bytes="):]
+            lo, _, hi = spec.partition("-")
+            start = int(lo) if lo else 0
+            end = int(hi) if hi else len(data) - 1
+            end = min(end, len(data) - 1)
+            status = 206
+            type(self).range_log.append((self.path, start, end))
+        chunk = data[start:end + 1]
+        type(self).bytes_served += len(chunk)
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(chunk)))
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        self.end_headers()
+        self.wfile.write(chunk)
+
+
+@pytest.fixture()
+def local_source(tmp_path, monkeypatch):
+    tgz = _make_libreoffice_tgz()
+    ollama_zip = _make_ollama_zip()
+    _RangeHandler.files = {"/libreoffice.tgz": tgz, "/ollama.zip": ollama_zip}
+    _RangeHandler.range_log = []
+    _RangeHandler.bytes_served = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    data_dir = tmp_path / "data"
+    node_modules = tmp_path / "runtime" / "dsh" / "node_modules"
+    (node_modules / "@deepseek-ai").mkdir(parents=True)
+
+    monkeypatch.setenv("LIBAI_ENGINE_LIBREOFFICE_URL", f"{base}/libreoffice.tgz")
+    monkeypatch.setenv("LIBAI_ENGINE_LIBREOFFICE_SHA256", hashlib.sha256(tgz).hexdigest())
+    monkeypatch.setenv("LIBAI_ENGINE_OLLAMA_URL", f"{base}/ollama.zip")
+    monkeypatch.delenv("LIBAI_ENGINE_OLLAMA_SHA256", raising=False)
+    monkeypatch.delenv("LIBAI_ENGINES_DIR", raising=False)
+    monkeypatch.setenv("DOWNLOAD_TASKS_DB_PATH", str(tmp_path / "download_tasks.db"))
+    # 本地源模拟必须绕过沙箱代理
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+
+    service = OptionalEngineService(data_dir=data_dir, dsh_node_modules=node_modules)
+    yield {
+        "service": service,
+        "data_dir": data_dir,
+        "node_modules": node_modules,
+        "tgz": tgz,
+        "ollama_zip": ollama_zip,
+        "base": base,
+        "tmp_path": tmp_path,
+    }
+    server.shutdown()
+
+
+def test_not_installed_state_is_honest(local_source):
+    service = local_source["service"]
+    for engine_id in (ENGINE_OLLAMA, ENGINE_LIBREOFFICE):
+        status = service.status(engine_id)
+        assert status["state"] == "not_installed", status
+        assert status["installed"] is False
+        assert status["available"] is False
+        assert status["approx_size_mb"] in (35, 145)
+        assert status["download_source_configured"] is True
+        assert status["restart_required"] is False
+
+
+def test_libreoffice_download_install_and_link(local_source):
+    service = local_source["service"]
+    status = asyncio.run(service._install_async(ENGINE_LIBREOFFICE))
+    assert status["state"] == "installed", status
+    assert status["installed"] is True
+    assert status["available"] is True
+    assert status["availability_source"] == "downloaded"
+    assert status["hash_verified"] is True
+    # 已挂载进 DSH 运行时 node_modules，office-kit 能解析到
+    target = local_source["node_modules"] / "@deepseek-ai" / "libreoffice-kit-wasm"
+    assert (target / "package.json").is_file()
+    assert (target / "assets" / "dsoffice.wasm").is_file()
+    # 下载中心有完成记录
+    from app.services.download_task_store import list_tasks
+
+    rows = list_tasks(kind="engine")
+    assert any(r["ref_id"] == ENGINE_LIBREOFFICE and r["status"] == "completed" for r in rows)
+
+    # 模拟 DSH 更新换掉 runtime：链接消失后状态查询自动重挂（不重下）
+    if target.is_symlink():
+        target.unlink()
+    else:
+        import shutil
+
+        shutil.rmtree(target)
+    assert not (target / "package.json").exists()
+    status2 = service.status(ENGINE_LIBREOFFICE)
+    assert status2["available"] is True
+    assert (target / "package.json").is_file()
+
+
+def test_libreoffice_hash_failure_then_retry(local_source, monkeypatch):
+    service = local_source["service"]
+    # 先给错误哈希：下载完成但校验失败 → failed，残片删除
+    monkeypatch.setenv("LIBAI_ENGINE_LIBREOFFICE_SHA256", "0" * 64)
+    status = asyncio.run(service._install_async(ENGINE_LIBREOFFICE))
+    assert status["state"] == "failed", status
+    assert "哈希" in status["error"]
+    assert status["installed"] is False
+    part = local_source["data_dir"] / "engines" / ".libreoffice.part"
+    assert not part.exists()
+    from app.services.download_task_store import list_tasks
+
+    rows = list_tasks(kind="engine")
+    assert any(r["ref_id"] == ENGINE_LIBREOFFICE and r["status"] == "failed" for r in rows)
+
+    # 修好哈希后重试成功
+    monkeypatch.setenv(
+        "LIBAI_ENGINE_LIBREOFFICE_SHA256",
+        hashlib.sha256(local_source["tgz"]).hexdigest(),
+    )
+    status2 = asyncio.run(service._install_async(ENGINE_LIBREOFFICE))
+    assert status2["state"] == "installed", status2
+    assert status2["available"] is True
+
+
+def test_libreoffice_resume_from_part(local_source):
+    service = local_source["service"]
+    engines = local_source["data_dir"] / "engines"
+    engines.mkdir(parents=True)
+    tgz = local_source["tgz"]
+    cut = len(tgz) // 2
+    (engines / ".libreoffice.part").write_bytes(tgz[:cut])
+    _RangeHandler.range_log = []
+    status = asyncio.run(service._install_async(ENGINE_LIBREOFFICE))
+    assert status["state"] == "installed", status
+    # 服务端收到从 cut 处续传的 Range 请求
+    assert any(path == "/libreoffice.tgz" and start == cut
+               for path, start, _end in _RangeHandler.range_log), _RangeHandler.range_log
+
+
+def test_ollama_zip_entry_range_download(local_source):
+    service = local_source["service"]
+    zip_size = len(local_source["ollama_zip"])
+    _RangeHandler.bytes_served = 0
+    service._install_blocking(ENGINE_OLLAMA)
+    status = service.status(ENGINE_OLLAMA)
+    assert status["state"] == "installed", status
+    assert status["available"] is True
+    assert status["availability_source"] == "downloaded"
+    assert status["hash_verified"] is True  # zip 中央目录 CRC32
+    exe = local_source["data_dir"] / "engines" / "ollama" / "ollama.exe"
+    assert exe.read_bytes()[:2] == b"MZ"
+    # 只拉了 ollama.exe 条目 + 中央目录，远小于整包
+    assert _RangeHandler.bytes_served < zip_size, (
+        _RangeHandler.bytes_served, zip_size)
+
+
+def test_installer_selection_consumed_once(local_source, monkeypatch):
+    service = local_source["service"]
+    path = installer_selection_path(local_source["data_dir"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "selected": ["ollama", "libreoffice"], "source": "installer",
+        "version": "1.0.71", "consumed": False,
+    }), encoding="utf-8")
+    started = []
+    monkeypatch.setattr(service, "start_install", lambda eid: started.append(eid) or {})
+    assert service.consume_installer_selection() == ["ollama", "libreoffice"]
+    assert started == ["ollama", "libreoffice"]
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["consumed"] is True
+    # 第二次启动不再重复下载
+    assert service.consume_installer_selection() == []
+
+
+def test_installer_selection_none_selected(local_source, monkeypatch):
+    service = local_source["service"]
+    path = installer_selection_path(local_source["data_dir"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"selected": [], "consumed": False}), encoding="utf-8")
+    monkeypatch.setattr(
+        service, "start_install",
+        lambda eid: (_ for _ in ()).throw(AssertionError("不应启动下载")),
+    )
+    assert service.consume_installer_selection() == []
+    assert json.loads(path.read_text(encoding="utf-8"))["consumed"] is True
+
+
+def test_ollama_manager_downloaded_source(tmp_path):
+    from app.core.ollama_manager import (
+        BINARY_SOURCE_DOWNLOADED,
+        BINARY_SOURCE_MISSING,
+        resolve_engine_binary,
+    )
+
+    downloaded = tmp_path / "engines" / "ollama" / "ollama.exe"
+    downloaded.parent.mkdir(parents=True)
+    downloaded.write_bytes(b"MZ" + b"\x00" * 128)
+    missing_embedded = str(tmp_path / "bin" / "ollama.exe")
+    path, source = resolve_engine_binary(
+        missing_embedded, candidates=[], downloaded_path=str(downloaded))
+    assert (path, source) == (str(downloaded), BINARY_SOURCE_DOWNLOADED)
+
+    path2, source2 = resolve_engine_binary(
+        missing_embedded, candidates=[],
+        downloaded_path=str(tmp_path / "nope" / "ollama.exe"))
+    assert source2 == BINARY_SOURCE_MISSING
+
+
+def test_pack_dsh_runtime_excludes_libreoffice_wasm(tmp_path):
+    repo = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "pack_dsh_runtime", repo / "scripts" / "release" / "pack_dsh_runtime.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    src = tmp_path / "dsh-runtime"
+    files = {
+        "node_modules/@deepseek-ai/dsh/lib/bin.js": b"entry",
+        "node_modules/@deepseek-ai/libreoffice-kit/lib/index.js": b"kit",
+        "node_modules/@deepseek-ai/libreoffice-kit-wasm/package.json": b"{}",
+        "node_modules/@deepseek-ai/libreoffice-kit-wasm/assets/dsoffice.wasm": b"wasm",
+    }
+    for rel, data in files.items():
+        dest = src / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    kept, _skipped = module.collect_runtime_files(src)
+    rels = [rel for _path, rel in kept]
+    assert "node_modules/@deepseek-ai/dsh/lib/bin.js" in rels
+    assert "node_modules/@deepseek-ai/libreoffice-kit/lib/index.js" in rels
+    assert not any("libreoffice-kit-wasm" in rel for rel in rels), rels
+
+
+def test_optional_engines_api(local_source, monkeypatch):
+    import app.services.optional_engines as svc_module
+    from app.api.optional_engines import install_optional_engine, list_optional_engines
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(
+        svc_module, "get_optional_engine_service", lambda: local_source["service"])
+    payload = asyncio.run(list_optional_engines())
+    engines = payload["data"]["engines"]
+    assert [e["id"] for e in engines] == [ENGINE_OLLAMA, ENGINE_LIBREOFFICE]
+    assert all(e["state"] == "not_installed" for e in engines)
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(install_optional_engine("nope"))
+    assert exc_info.value.status_code == 404
