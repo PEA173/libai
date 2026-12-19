@@ -219,10 +219,16 @@ export default function SkillManagerPro() {
       : current.filter((id) => id !== s.id && id !== s.name);
     try {
       const r = await skillApi.setActive(nextIds);
-      if (r?.code === 0) {
+      if (r?.code === 0 || r?.code === 2) {
         setConfigured(true);
         setActiveUnknown(false);
         setActiveIds(nextIds);
+        if (r.code === 2 || r.data?.dsh_catalog_ok === false) {
+          // 已保存但对话侧目录没同步上：明示，不报假成功
+          message.warning(
+            `${r.message || '已保存，但对话侧技能目录同步失败'}${r.data?.dsh_catalog ? `（${r.data.dsh_catalog}）` : ''}`,
+          );
+        }
       } else {
         message.error(r?.message || '切换失败');
       }
@@ -248,6 +254,13 @@ export default function SkillManagerPro() {
 
   const productFiltered = useMemo(() => filtered.filter((s) => s.tier !== 'system'), [filtered]);
   const systemFiltered = useMemo(() => filtered.filter((s) => s.tier === 'system'), [filtered]);
+  // 对话可用 = 已进 DSH 目录白名单（后端 dialogue_available），启停即时改变
+  // 对话里模型能加载的技能集；其余是内部流水线技能，后端按名直读、
+  // 不看启停，给开关就是假开关，故分区明示且不渲染开关。
+  const dialogueFiltered = useMemo(
+    () => productFiltered.filter((s) => s.dialogue_available), [productFiltered]);
+  const pipelineFiltered = useMemo(
+    () => productFiltered.filter((s) => !s.dialogue_available), [productFiltered]);
 
   const stats = useMemo(() => {
     const productList = skills.filter((s) => s.tier !== 'system');
@@ -545,7 +558,11 @@ export default function SkillManagerPro() {
             </div>
           )}
         </div>
-        <Switch size="small" checked={active} disabled={s.tier === 'system' || activeUnknown} onChange={(v) => void toggle(s, v)} />
+        {s.dialogue_available ? (
+          <Switch size="small" checked={active} disabled={s.tier === 'system' || activeUnknown} onChange={(v) => void toggle(s, v)} />
+        ) : (
+          <Tag style={{ margin: 0, fontSize: 11 }}>内部流水线</Tag>
+        )}
         <Space size={2}>
           <Tooltip title="详情">
             <Button size="small" type="text" aria-label="详情" icon={<EyeOutlined />} onClick={() => void openDetail(s)} />
@@ -578,7 +595,7 @@ export default function SkillManagerPro() {
         </Text>
       </div>
       <Text type="secondary" style={{ fontSize: 12 }}>
-        开启的技能会在相关场景被按需加载（不是每轮全量注入）；关掉的技能不会被加载。内置技能可以改正文并随时恢复默认，自定义技能支持新建与删除。
+        「对话可用」的技能开关即时生效：开启后在对话相关场景按需加载（不是每轮全量注入），关掉就不会被加载。「内部流水线」技能由各功能按名调用、常开运行，启停不影响它们，所以不设开关。内置技能可以改正文并随时恢复默认，自定义技能支持新建与删除。
       </Text>
 
       {loadError && <Alert type="error" showIcon description={loadError} style={{ marginTop: 12 }} />}
@@ -807,7 +824,30 @@ export default function SkillManagerPro() {
       <Spin spinning={loading}>
         {productFiltered.length === 0 ? (
           <Empty description="没有匹配的创作技能" />
-        ) : view === 'rows' ? (
+        ) : (
+          <>
+            {([
+              {
+                key: 'dialogue',
+                title: `对话可用（${dialogueFiltered.length}）`,
+                hint: '开关即时生效：开启后对话里能按需加载，关掉就不会被加载',
+                list: dialogueFiltered,
+              },
+              {
+                key: 'pipeline',
+                title: `内部流水线（${pipelineFiltered.length}）`,
+                hint: '由各功能按名调用、常开运行，启停不影响它们，故不设开关；仍可查看/编辑正文',
+                list: pipelineFiltered,
+              },
+            ] as const).filter((sec) => sec.list.length > 0).map((sec) => {
+              const list = sec.list;
+              return (
+                <div key={sec.key} data-skill-section={sec.key} style={{ marginBottom: 14 }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '2px 0 8px' }}>
+                    <Text strong style={{ fontSize: 13 }}>{sec.title}</Text>
+                    <Text type="secondary" style={{ fontSize: 11 }}>{sec.hint}</Text>
+                  </div>
+                  {view === 'rows' ? (
           <Card size="small" style={{ borderRadius: 10 }} styles={{ body: { padding: 0 } }}>
             <div style={{
               display: 'flex', gap: 10, padding: '7px 12px', fontSize: 11,
@@ -820,18 +860,20 @@ export default function SkillManagerPro() {
               <span style={{ width: 44 }}>开关</span>
               <span style={{ width: 96 }}>操作</span>
             </div>
-            {productFiltered.map(renderRow)}
+            {list.map(renderRow)}
           </Card>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 12 }}>
-            {productFiltered.map((s) => {
+            {list.map((s) => {
               const meta = sourceMeta(s.type);
               const builtin = isBuiltinSkill(s);
               return (
                 <Card
                   key={`${s.type}:${s.id}`} size="small" style={{ borderRadius: 'var(--ds-radius-control)', opacity: isActive(s) ? 1 : 0.55 }}
                   title={<span style={{ fontSize: 13 }}>{s.name}</span>}
-                  extra={<Switch size="small" checked={isActive(s)} disabled={activeUnknown} onChange={(v) => void toggle(s, v)} />}
+                  extra={s.dialogue_available
+                    ? <Switch size="small" checked={isActive(s)} disabled={activeUnknown} onChange={(v) => void toggle(s, v)} />
+                    : <Tag style={{ margin: 0, fontSize: 11 }}>内部流水线</Tag>}
                 >
                   <Space size={4} style={{ marginBottom: 6 }}>
                     <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.label}</Tag>
@@ -852,7 +894,11 @@ export default function SkillManagerPro() {
                 </Card>
               );
             })}
-          </div>
+          </div>)}
+                </div>
+              );
+            })}
+          </>
         )}
       </Spin>
       </InlineSplitPanel>

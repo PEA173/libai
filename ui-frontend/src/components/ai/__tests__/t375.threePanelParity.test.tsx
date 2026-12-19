@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 /**
- * T-375 —— 三处 AI 面板（全局 / 孵化 / 创作）的**输入卡是同一张**，键位语义只有一份真源。
+ * T-375 —— 统一 AI 面板（全局 / 孵化 / 创作三上下文）的**输入卡是同一张**，键位语义只有一份真源。
+ * 2026-12-19 功能漏批4（C-04）：面板只有一个（GlobalAIAssistant），旧创作面板
+ * AIChatPanel 是死文件；本文件不再挂载它，改为 g 段测上下文接线
+ * （scene/novelId/incubationProjectId/fusionSessionId 不丢）。
  *
  * 为什么有这个文件：docs/audit/ai-panel-parity.md（T-373）查到 ——
  *   1. ComposerBar 只被孵化与创作用，全局面板自拼了第三套输入区（含自己的锚点区/附件网格/审批卡）；
@@ -15,11 +18,11 @@
  *   b. 接入后全局面板**没丢功能**：锚点区 / 附件网格 / 审批卡栈 / 排队区 / 拖拽落点 / 右键菜单 / 原生粘贴（粘贴一律保持文本）；
  *   c. 生成中 Enter 三处同语义：都取 DEFAULT_BUSY_ENTER_ACTION = 'enqueue'，没有面板偷偷 override；
  *   d. 输入法合成中回车，三处都不发送（守卫只存在于共享件里，面板已经没有自己的 Enter 提交路径）；
- *   e. panelCapabilities 的 shared 清单**逐条**在三个面板存在（遍历声明，缺一条就红并点名缺哪条）。
+ *   e. panelCapabilities 的 shared 清单**逐条**在统一面板存在（遍历声明，缺一条就红并点名缺哪条）；
+ *   g. 三种上下文的接线标记逐条在源码里（遍历 AI_PANEL_CONTEXTS）。
  */
-import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, cleanup, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -47,7 +50,6 @@ vi.mock('@/components/ContextBudgetBar', () => ({
   formatDurationCn: (ms: number) => String(ms),
 }));
 
-import AIChatPanel from '@/views/editor/AIChatPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import {
@@ -58,6 +60,8 @@ import {
 } from '@/components/ai/ComposerBar';
 import {
   AI_PANEL_CAPABILITIES,
+  AI_PANEL_CONTEXTS,
+  AI_PANEL_FILES,
   capabilityExemption,
   requiredCapabilities,
 } from '@/components/ai/panelCapabilities';
@@ -79,61 +83,17 @@ const stripComments = (code: string) =>
 
 const GLOBAL_REL = 'components/GlobalAIAssistant.tsx';
 const GLOBAL_SRC = readSrc(GLOBAL_REL);
-const CREATIVE_SRC = readSrc('views/editor/AIChatPanel.tsx');
 const COMPOSER_SRC = readSrc('components/ai/ComposerBar.tsx');
 
 
-const THEME = {
-  bg: 'var(--ds-bg)',
-  cardBg: 'var(--ds-surface)',
-  border: 'var(--ds-border)',
-  textPrimary: 'var(--ds-text-primary)',
-  textSecondary: 'var(--ds-text-secondary)',
-  textTertiary: 'var(--ds-text-tertiary)',
-  accent: 'var(--ds-accent)',
-  accentHover: 'var(--ds-accent-hover)',
-};
-
-/** 创作面板的输入是受控 props（父级 ChapterEditor 持有），挂载夹具里用真 useState 才有草稿 */
-const creativeSend = vi.fn(async () => {});
-const CreativeHarness = () => {
-  const [draft, setDraft] = useState('');
-  return (
-    <AIChatPanel
-      theme={THEME as any}
-      isDark={false}
-      selectedModel="m1"
-      setSelectedModel={() => {}}
-      models={[{ id: 'm1', name: '测试模型', model: 'test-model', provider: 'local' } as any]}
-      handleModelChange={() => {}}
-      connectionStatus="success"
-      connectionMessage="已连接"
-      modelConfigOpen={false}
-      setModelConfigOpen={() => {}}
-      aiMessages={[]}
-      setAiMessages={(() => {}) as any}
-      aiInput={draft}
-      setAiInput={setDraft as any}
-      aiLoading={false}
-      handleSendMessage={creativeSend}
-      onStopStreaming={() => {}}
-      handleClearChatHistory={async () => {}}
-      navigate={() => {}}
-      referenceNovelIds={[]}
-      setReferenceNovelIds={() => {}}
-      webSearchMode="off"
-      setWebSearchMode={() => {}}
-      authorRulesMode="on"
-      setAuthorRulesMode={() => {}}
-    />
-  );
-};
-
-/** 三个面板各自真挂载（全局/孵化是 portal 到 body，故一律在 document.body 上查） */
+/**
+ * 统一面板真挂载（portal 到 body，故一律在 document.body 上查）。
+ * 上下文切换不换组件，a–f 段只挂一次；上下文参数接线在 g 段断言。
+ */
 const PANELS = [
   {
     id: 'global' as const,
-    label: '全局面板',
+    label: '统一面板',
     src: GLOBAL_SRC,
     rel: GLOBAL_REL,
     composerTestId: 'global-composer',
@@ -149,25 +109,8 @@ const PANELS = [
         </MemoryRouter>,
       );
     },
-    /** 本面板「点了发送」会走到的通道；null = 该通道在夹具里不可观测（见 d 段的说明） */
+    /** 发送通道在夹具里不可观测（见 d 段说明） */
     sendChannel: null as null | (() => unknown),
-  },
-  {
-    id: 'creative' as const,
-    label: '创作面板',
-    src: CREATIVE_SRC,
-    rel: 'views/editor/AIChatPanel.tsx',
-    composerTestId: 'creation-composer',
-    inputTestId: 'creation-input',
-    mount: () =>
-      render(
-        <MemoryRouter>
-          <App>
-            <CreativeHarness />
-          </App>
-        </MemoryRouter>,
-      ),
-    sendChannel: creativeSend as unknown as () => unknown,
   },
 ] as const;
 
@@ -202,7 +145,7 @@ const keyDownIme229 = (el: HTMLElement) => {
 
 /* ============ a) 三面板的输入卡都是 ComposerBar（运行时分发 + 源码来源） ============ */
 
-describe('a) 三面板都渲染同一个 ComposerBar（参数化 3 例）', () => {
+describe('a) 统一面板渲染 ComposerBar', () => {
   it.each(PANELS.map((p) => [p.id, p] as const))(
     '%s：整屏只有一张输入卡，testid 落在 ComposerBar 上，输入框在它里面',
     (_id, panel) => {
@@ -229,8 +172,8 @@ describe('a) 三面板都渲染同一个 ComposerBar（参数化 3 例）', () =
     },
   );
 
-  it('源码：三处都 import 并渲染 ComposerBar，全局面板不再自拼输入卡', () => {
-    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
+  it('源码：统一面板 import 并渲染 ComposerBar，不再自拼输入卡', () => {
+    for (const src of [GLOBAL_SRC]) {
       const code = stripComments(src);
       expect(/from\s+'[^']*\/ComposerBar'/.test(code) || /from\s+'\.\/ai\/ComposerBar'/.test(code)).toBe(true);
       expect(code).toContain('<ComposerBar');
@@ -305,7 +248,6 @@ describe('b) 全局面板接入 ComposerBar 后，独有能力逐项还在', () 
     expect(g).not.toContain('onPaste=');
     expect(g).not.toContain('PASTE_THRESHOLD');
     expect(stripComments(COMPOSER_SRC)).not.toContain('onPaste');
-    expect(stripComments(CREATIVE_SRC)).not.toContain('onPaste=');
     // 群聊入口仍在本面板的工具区（共享壳的 toolsSlot）
     expect(g).toContain("key: 'group'");
     expect(g).toContain('sendGroupMessage');
@@ -326,7 +268,7 @@ describe('b) 全局面板接入 ComposerBar 后，独有能力逐项还在', () 
 
 /* ============ c) 生成中 Enter 三处语义一致 ============ */
 
-describe('c) 生成中 Enter = 入队，三处同一份配置（参数化 3 例）', () => {
+describe('c) 生成中 Enter = 入队，只有一份配置', () => {
   it('默认值只有一个真源：DEFAULT_BUSY_ENTER_ACTION = enqueue', () => {
     expect(DEFAULT_BUSY_ENTER_ACTION).toBe('enqueue');
     expect(resolveBusyEnterAction()).toBe('enqueue');
@@ -377,7 +319,7 @@ describe('c) 生成中 Enter = 入队，三处同一份配置（参数化 3 例�
 
 /* ============ d) IME composing + Enter 三处都不发送 ============ */
 
-describe('d) 输入法合成中回车不发送（参数化 3 例 + 共享件行为）', () => {
+describe('d) 输入法合成中回车不发送（+ 共享件行为）', () => {
   it('共享件：composing / keyCode 229 都不提交，普通 Enter 才提交', () => {
     const onSend = vi.fn();
     const onEnqueue = vi.fn();
@@ -423,14 +365,6 @@ describe('d) 输入法合成中回车不发送（参数化 3 例 + 共享件行�
   );
 
 
-  it('创作面板对照组：普通 Enter 走到本面板的发送通道', async () => {
-    currentPanel = PANELS[1];
-    PANELS[1].mount();
-    const input = inputEl()!;
-    fireEvent.change(input, { target: { value: '正常回车这一句' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    await waitFor(() => expect(creativeSend).toHaveBeenCalled());
-  });
 });
 
 /* ============ e) panelCapabilities 逐条遍历 ============ */
@@ -460,7 +394,7 @@ const sourceMatches = (src: string, allowed: readonly string[]) => {
   });
 };
 
-describe('e) panelCapabilities 声明的 shared 能力，三处逐条都在（遍历断言）', () => {
+describe('e) panelCapabilities 声明的 shared 能力，统一面板逐条都在（遍历断言）', () => {
   it('清单完整性：每条能力都归类过（空闲可见 / 有数据才出 / 无 DOM 标记）', () => {
     const undecided = AI_PANEL_CAPABILITIES.filter(
       (spec) => !IDLE_CAPABILITIES.has(spec.key) && spec.dom !== null && !ON_DEMAND[spec.key],
@@ -468,7 +402,7 @@ describe('e) panelCapabilities 声明的 shared 能力，三处逐条都在（�
     expect(undecided, '新加的能力没说清楚空闲时可见不可见：' + undecided.join('、')).toEqual([]);
   });
 
-  it('源码接线：清单里每一条（去掉豁免）都能在三个面板源码里找到共享件', () => {
+  it('源码接线：清单里每一条（去掉豁免）都能在统一面板源码里找到共享件', () => {
     const missing: string[] = [];
     for (const spec of AI_PANEL_CAPABILITIES) {
       for (const panel of PANELS) {
@@ -527,7 +461,6 @@ const ABILITIES_BOTTOM_ROW = ['attach', 'web-search', 'model-effort', 'send'] as
 /** 本面板确实没有的能力（与 panelCapabilities 的豁免口径一致） */
 const MISSING: Record<string, string[]> = {
   global: [],
-  creative: ['attach'],
 };
 
 const bottomRowAbilities = () => {
@@ -541,7 +474,7 @@ const docLeft = () => document.body.querySelector('[data-composer-left]') as HTM
 const docRight = () => document.body.querySelector('[data-composer-right]') as HTMLElement | null;
 const docSpacer = () => document.body.querySelector('[data-composer-spacer]') as HTMLElement | null;
 
-describe('f) 底行从左到右 = 附件 → 联网 →（空隙）→ 模型·强度 → 发送（参数化 3 例）', () => {
+describe('f) 底行从左到右 = 附件 → 联网 →（空隙）→ 模型·强度 → 发送', () => {
   it.each(PANELS.map((p) => [p.id, p] as const))(
     '%s：底行能力顺序与本体一致，模型在右侧且贴发送',
     (id, panel) => {
@@ -598,4 +531,37 @@ describe('f) 底行从左到右 = 附件 → 联网 →（空隙）→ 模型·�
         .toMatch(/^(150|260)px$/);
     },
   );
+});
+
+/* ============ g) 上下文接线（C-04：测上下文，不测死文件） ============ */
+
+describe('g) 统一面板 × 三上下文接线逐条都在', () => {
+  it('清单口径：三种上下文同一个面板文件，不指向死文件 AIChatPanel', () => {
+    expect(AI_PANEL_FILES.map((f) => f.id)).toEqual(['global', 'incubation', 'creative']);
+    for (const f of AI_PANEL_FILES) {
+      expect(f.file).toBe('components/GlobalAIAssistant.tsx');
+      expect(f.file).not.toContain('AIChatPanel');
+    }
+    expect(AI_PANEL_CONTEXTS.map((c) => c.id)).toEqual(['global', 'incubation', 'creative']);
+  });
+
+  it('接线标记：每种上下文带的参数在面板/api 源码里逐条存在', () => {
+    const missing: string[] = [];
+    for (const ctx of AI_PANEL_CONTEXTS) {
+      for (const w of ctx.wiring) {
+        const code = stripComments(readSrc(w.file));
+        if (!code.includes(w.marker)) {
+          missing.push(`${ctx.label}（${ctx.carries}）在 ${w.file} 缺接线标记：${w.marker}`);
+        }
+      }
+    }
+    expect(missing, '上下文接线丢了：\n' + missing.join('\n')).toEqual([]);
+  });
+
+  it('能力清单对三种上下文同口径：无豁免时 requiredCapabilities 一致', () => {
+    const byContext = AI_PANEL_CONTEXTS.map((c) =>
+      requiredCapabilities(c.id).map((spec) => spec.key).sort());
+    expect(byContext[1]).toEqual(byContext[0]);
+    expect(byContext[2]).toEqual(byContext[0]);
+  });
 });

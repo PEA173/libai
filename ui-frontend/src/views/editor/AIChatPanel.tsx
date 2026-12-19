@@ -1,4 +1,11 @@
 /**
+ * @deprecated 死文件（2026-12-19 功能漏排查 C-04 标注）：零生产引用，
+ * 仅专属测试还在 import。AI 面板已统一为 GlobalAIAssistant 一个面板
+ * 按上下文切换（见 components/ai/panelCapabilities.ts），不要再往
+ * 本文件接新能力。本批先标注不删：整删需连带专属测试一起处理，
+ * 与并行修复批同改易冲突，留待统一死代码清理批整删。
+ */
+/**
  * AIChatPanel.tsx
  * 右侧 AI 对话面板子组件 —— 从 ChapterEditor.tsx 拆分而出
  *
@@ -1520,7 +1527,7 @@ export default function AIChatPanel(props: AIChatPanelProps) {
           </div>
           <div style={{ fontSize: 11, color: THEME.textTertiary, lineHeight: 1.7 }}>
             勾选的参考作品仅作为受控上下文注入，AI 回答不会把其他作品内容直接写进当前正文。
-            联网检索的开关在下面输入框底行（自判 / 强制 / 关），不在这里重复放第二颗。
+            联网检索的开关在下面输入框底行（自动 / 强制 / 关），不在这里重复放第二颗。
           </div>
         </div>
       )}

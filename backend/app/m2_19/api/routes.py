@@ -1,7 +1,9 @@
-"""M2.19 Plot Engine RESTful 路由层
+"""M2.19 Plot Engine RESTful 路由层（未实现）
 
-提供情节生成、计划列表、计划激活等 API 端点。
-遵循 RESTful 设计原则，使用 Pydantic v2 强校验。
+功能漏修复批2（B-03）：情节生成/计划列表/计划激活从未接入 PlotEngine，
+此前以 200 + status="not_implemented" + 空数据冒充成功，activate 还回
+假 activated_at 时间戳。现三端点统一 501 明示未实现；请求模型保留
+（422 校验不变），路由保留不删，接真实实现时再改回。
 """
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
@@ -181,65 +183,45 @@ class ErrorResponse(BaseModel):
 
 @router.post(
     "/generate",
-    response_model=GenerateResponse,
-    status_code=status.HTTP_200_OK,
-    summary="生成情节候选",
-    description="基于 M2.18 智能分析结果生成多个情节发展方向候选",
+    summary="生成情节候选（未实现）",
+    description="未实现：尚未接入 PlotEngine，返回 501 明示，不再 200 空候选冒充成功",
 )
 async def generate_candidates(request: GenerateRequest):
     """生成情节候选（基于 M2.18 智能分析结果）
 
     为小说章节生成多个情节发展方向候选。
-    当前为占位实现，将在 Task 11 中接入 PlotEngine。
+    当前未实现，返回 501 明示。
 
     Args:
         request: 生成请求参数
 
-    Returns:
-        GenerateResponse: 包含候选列表的响应
+    Raises:
+        HTTPException: 501 未实现
     """
-    # Placeholder - 将在 Task 11 中接入 PlotEngine
-    return GenerateResponse(
-        request_id=request.request_id,
-        num_candidates=request.num_candidates,
-        candidates=[],
-        status="not_implemented",
-    )
+    raise HTTPException(status_code=501, detail="情节候选生成功能尚未实现，当前不可用")
 
 
 @router.get(
     "/plot-plans",
-    response_model=PlotPlanListResponse,
-    status_code=status.HTTP_200_OK,
-    summary="列出所有情节计划",
-    description="获取所有已创建的情节计划列表",
+    summary="列出所有情节计划（未实现）",
+    description="未实现：尚未接入 Repository，返回 501 明示，不再 200 空列表冒充无计划",
 )
 async def list_plot_plans():
     """列出所有情节计划
 
     返回所有已创建的情节计划列表。
-    当前为占位实现，将在 Task 11 中接入 Repository。
+    当前未实现，返回 501 明示。
 
-    Returns:
-        PlotPlanListResponse: 包含计划列表的响应
+    Raises:
+        HTTPException: 501 未实现
     """
-    # Placeholder - 将在 Task 11 中接入 Repository
-    return PlotPlanListResponse(
-        plot_plans=[],
-        total=0,
-        status="not_implemented",
-    )
+    raise HTTPException(status_code=501, detail="情节计划列表功能尚未实现，当前不可用")
 
 
 @router.put(
     "/plot-plans/{plan_id}/activate",
-    response_model=ActivateResponse,
-    status_code=status.HTTP_200_OK,
-    summary="激活情节计划",
-    description="激活一个情节计划（需要作者审批确认）",
-    responses={
-        404: {"model": ErrorResponse, "description": "计划不存在"},
-    },
+    summary="激活情节计划（未实现）",
+    description="未实现：尚未接入激活服务，返回 501 明示，禁止回假 activated_at 时间戳",
 )
 async def activate_plan(plan_id: str, request: ActivateRequest | None = None):
     """激活一个情节计划（需要作者审批确认）
@@ -248,25 +230,7 @@ async def activate_plan(plan_id: str, request: ActivateRequest | None = None):
         plan_id: 计划唯一标识
         request: 激活请求参数（可选）
 
-    Returns:
-        ActivateResponse: 激活结果响应
-
     Raises:
-        HTTPException: 计划不存在时返回 404
+        HTTPException: 501 未实现（不再回假 activated_at）
     """
-    # Placeholder - 将在 Task 11 中接入激活服务
-    # 验证 plan_id 格式（简单校验非空）
-    if not plan_id or not plan_id.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="plan_id 不能为空",
-        )
-
-    approved_by = request.approved_by if request else "author"
-    from datetime import datetime
-    return ActivateResponse(
-        status="not_implemented",
-        plan_id=plan_id,
-        approved_by=approved_by,
-        activated_at=datetime.now().isoformat(),
-    )
+    raise HTTPException(status_code=501, detail="情节计划激活功能尚未实现，当前不可用")

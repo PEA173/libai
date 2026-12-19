@@ -1,7 +1,8 @@
 """本地流式语音识别接口（WebSocket + 状态查询）。
 
 协议（前后端唯一契约）：
-1. 客户端 `GET /api/asr/status` 探测能力，`available=false` 时**不渲染**语音按钮。
+1. 客户端 `GET /api/asr/status` 探测能力；按钮**常驻**，`available=false` 时
+   按 `reason/missing/can_repair` 明示缺什么并提供一键补齐，绝不静默消失。
 2. 客户端连 `ws://127.0.0.1:<port>/api/asr/stream`。
    - 服务端先回 `{"type":"ready"}`；能力缺失回 `{"type":"error","message":...}` 后关闭。
    - 客户端推**二进制帧** = 16kHz / 单声道 / float32 小端 PCM。
@@ -33,10 +34,22 @@ router = APIRouter(tags=["语音输入"])
 @router.get("/asr/status")
 async def asr_status() -> dict:
     """语音输入能力探测。available 只反映「依赖装了 + 模型齐」，不代表引擎已加载。"""
+    detail = asr.status_detail()
+    # 面板挂载即探测 status：顺手后台预热模型加载（1~3 秒），
+    # 用户真正点击语音时通常已常驻就绪，不再串行等加载。
+    if detail["available"]:
+        asr.prewarm_async()
     return {
-        "available": asr.is_available(),
+        "available": detail["available"],
+        "engine_loaded": detail.get("engine_loaded", False),
+        "engine_warming": detail.get("engine_warming", False),
         "sample_rate": asr.SAMPLE_RATE,
         "model": asr.MODEL_DIR_NAME,
+        "reason": detail["reason"],
+        "missing": detail["missing"],
+        "can_repair": detail["can_repair"],
+        "repair_engine_id": detail["repair_engine_id"],
+        "decoder_int8_fallback": detail["decoder_int8_fallback"],
     }
 
 

@@ -1,6 +1,5 @@
 import React from 'react';
 import { message as antdMessage } from 'antd';
-import { ApprovalHost } from '@/components/ai/ApprovalHost';
 import CustomCommandModals from '../CustomCommandModals';
 import SelectionSmartMenu from '../SelectionSmartMenu';
 import { AgentActionModal } from '../InlineActionConfirmCard';
@@ -81,8 +80,7 @@ export const AssistantModalsHost: React.FC<AssistantModalsHostProps> = ({
 }) => {
   return (
     <>
-      {/* T-332/T-471 常驻审批入口 */}
-      <ApprovalHost />
+      {/* 审批宿主已提到 GlobalAIAssistant 常驻挂载（A1：面板收起也要活），此处不再重复挂 */}
 
       {/* 自定义指令管理与编辑弹窗 */}
       <CustomCommandModals

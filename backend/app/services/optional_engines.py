@@ -72,6 +72,24 @@ LIBREOFFICE_NPM_SHA512_B64 = (
 
 ENGINE_LIBREOFFICE = "libreoffice"
 ENGINE_OLLAMA = "ollama"
+ENGINE_ASR = "asr"
+
+# 语音识别模型（sherpa-onnx 中英流式）。2026-12-19 实地核 HuggingFace 作者仓
+# csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20 文件清单：
+# encoder int8 173.5MB / decoder fp32 13.2MB（官方不推荐 int8 decoder）/
+# joiner int8 3.1MB / tokens.txt 55KB。单文件 resolve 下载，只补缺的：
+# 典型残缺包（随包带了 encoder/joiner/tokens、漏 decoder）只下约 13MB。
+ASR_MODEL_NAME = "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20"
+ASR_HF_BASE = (
+    "https://huggingface.co/csukuangfj/"
+    "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/resolve/main"
+)
+ASR_MODEL_FILES = (
+    "encoder-epoch-99-avg-1.int8.onnx",
+    "decoder-epoch-99-avg-1.onnx",
+    "joiner-epoch-99-avg-1.int8.onnx",
+    "tokens.txt",
+)
 
 
 @dataclass(frozen=True)
@@ -81,11 +99,13 @@ class EngineSpec:
     purpose: str
     approx_size_mb: int  # 安装后占用（界面明示用，下载体积可能不同）
     version: str
-    artifact_kind: str  # "tgz" | "zip_entry"
+    artifact_kind: str  # "tgz" | "zip_entry" | "multi_file"
     required_files: Tuple[str, ...]  # 相对安装目录，校验用
     default_urls: Tuple[str, ...]
     default_sha512_b64: str = ""
     zip_entry_name: str = ""
+    # multi_file: (相对安装目录路径, 下载文件名)；default_urls[0] 为源前缀
+    multi_files: Tuple[Tuple[str, str], ...] = ()
 
 
 def _ollama_mirror_urls() -> Tuple[str, ...]:
@@ -128,6 +148,18 @@ SPECS: Dict[str, EngineSpec] = {
         required_files=("ollama.exe",),
         default_urls=_ollama_mirror_urls(),
         zip_entry_name="ollama.exe",
+    ),
+    ENGINE_ASR: EngineSpec(
+        engine_id=ENGINE_ASR,
+        title="语音输入模型（本地识别）",
+        purpose="AI 对话框语音输入的本地识别模型（中英流式，说话边出字，不联网）。"
+                "随包模型残缺时只下载缺的文件补齐；全缺时约下载 190MB。",
+        approx_size_mb=190,
+        version="2023-02-20",
+        artifact_kind="multi_file",
+        required_files=tuple(f"{ASR_MODEL_NAME}/{name}" for name in ASR_MODEL_FILES),
+        default_urls=(ASR_HF_BASE,),
+        multi_files=tuple((f"{ASR_MODEL_NAME}/{name}", name) for name in ASR_MODEL_FILES),
     ),
 }
 
@@ -356,11 +388,35 @@ class OptionalEngineService:
             logger.debug("[OptionalEngines] Ollama 可用性探测跳过: %s", exc)
         return {"available": False, "availability_source": "missing", "runtime_path": str(downloaded)}
 
+    # ---------- 语音模型可用性 ----------
+    def _asr_availability(self) -> Dict[str, Any]:
+        installed = self._is_installed_on_disk(SPECS[ENGINE_ASR])
+        try:
+            from app.services import asr_engine
+
+            detail = asr_engine.status_detail()
+        except Exception as exc:
+            logger.debug("[OptionalEngines] ASR 可用性探测跳过: %s", exc)
+            detail = {"available": False, "model_dir": ""}
+        if detail.get("available"):
+            return {
+                "available": True,
+                "availability_source": "downloaded" if installed else "bundled",
+                "runtime_path": detail.get("model_dir", ""),
+            }
+        return {
+            "available": False,
+            "availability_source": "missing",
+            "runtime_path": detail.get("model_dir", ""),
+        }
+
     # ---------- 状态汇总 ----------
     def status(self, engine_id: str) -> Dict[str, Any]:
         spec = SPECS[engine_id]
         if engine_id == ENGINE_LIBREOFFICE:
             avail = self.ensure_libreoffice_linked()
+        elif engine_id == ENGINE_ASR:
+            avail = self._asr_availability()
         else:
             avail = self._ollama_availability()
         installed = self._is_installed_on_disk(spec)
@@ -409,7 +465,7 @@ class OptionalEngineService:
         }
 
     def list_status(self) -> List[Dict[str, Any]]:
-        return [self.status(eid) for eid in (ENGINE_OLLAMA, ENGINE_LIBREOFFICE)]
+        return [self.status(eid) for eid in (ENGINE_OLLAMA, ENGINE_LIBREOFFICE, ENGINE_ASR)]
 
     # ---------- 安装入口 ----------
     def start_install(self, engine_id: str) -> Dict[str, Any]:
@@ -417,8 +473,12 @@ class OptionalEngineService:
         if engine_id not in SPECS:
             raise KeyError(engine_id)
         current = self.status(engine_id)
-        if current["state"] in ("downloading", "verifying", "installing", "installed"):
+        if current["state"] in ("downloading", "verifying", "installing"):
             return current
+        if current["state"] == "installed":
+            # ASR 例外：随包 int8 decoder 兜底可用但未补齐 fp32 时，允许一键补齐
+            if not (engine_id == ENGINE_ASR and not current["installed"]):
+                return current
         task = self._running.get(engine_id)
         if task is not None and not task.done():
             return current
@@ -448,8 +508,14 @@ class OptionalEngineService:
                 if not avail["available"]:
                     self._update_task(
                         engine_id, state="idle",
-                        message="已下载；DSH 运行时就绪后自动挂载，文档预览随后可用（无需重启梨白）",
+                        message="已下载；梨白内核就绪后自动挂载，文档预览随后可用（无需重启梨白）",
                     )
+            elif engine_id == ENGINE_ASR:
+                from app.services import asr_engine
+
+                asr_engine.reset_recognizer()
+                # 补齐后立刻后台预热，第一次点击不用等模型加载
+                asr_engine.prewarm_async()
             else:
                 await self._activate_ollama()
         except Exception as exc:
@@ -521,6 +587,9 @@ class OptionalEngineService:
             raise RuntimeError("未配置下载源（LIBAI_ENGINE_*_URL），无法下载")
         root = engines_root(self.data_dir)
         root.mkdir(parents=True, exist_ok=True)
+        if spec.artifact_kind == "multi_file":
+            self._install_multi_file(spec, source, root)
+            return
         part_path = root / f".{engine_id}.part"
         self._record_center(engine_id, status="downloading", percent=0, message="开始下载")
 
@@ -585,6 +654,80 @@ class OptionalEngineService:
                           message="已下载并安装，可直接使用（无需重启梨白）")
         self._record_center(engine_id, status="completed", percent=100.0,
                             message="可选引擎已安装")
+
+    def _install_multi_file(self, spec: EngineSpec, source: SourceConfig, root: Path) -> None:
+        """多文件模型补齐：本机已有的文件复用拷贝，只下载缺的（断点续传）。
+
+        源前缀 = LIBAI_ENGINE_ASR_URL 或内置 HuggingFace 作者仓 resolve 前缀，
+        实际文件 URL = 前缀 + "/" + 文件名。无官方哈希可验时如实 hash_verified=False，
+        只做大小非零校验，不假装验过。
+        """
+        base_url = source.urls[0].rstrip("/")
+        staging = root / f".staging-{spec.engine_id}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        self._record_center(spec.engine_id, status="downloading", percent=0, message="开始补齐")
+        # 复用来源：已下载目录 + asr_engine 全部候选目录（随包/开发态）
+        reuse_dirs: List[Path] = [self.install_dir(spec.engine_id) / ASR_MODEL_NAME]
+        try:
+            from app.services import asr_engine
+
+            reuse_dirs.extend(asr_engine.model_dir_candidates())
+        except Exception:
+            pass
+        downloaded_names: List[str] = []
+        try:
+            staging.mkdir(parents=True)
+            total_files = len(spec.multi_files)
+            for index, (rel, filename) in enumerate(spec.multi_files):
+                dest = staging / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                reused = next(
+                    (d / filename for d in reuse_dirs if (d / filename).is_file()
+                     and (d / filename).stat().st_size > 0),
+                    None,
+                )
+                if reused is not None:
+                    shutil.copyfile(reused, dest)
+                    self._update_task(
+                        spec.engine_id, state="installing",
+                        percent=round((index + 1) * 100.0 / total_files, 1),
+                        message=f"复用本机已有文件 {filename}",
+                    )
+                    continue
+                part_path = root / f".{spec.engine_id}-{filename}.part"
+                self._update_task(
+                    spec.engine_id, state="downloading",
+                    percent=round(index * 100.0 / total_files, 1),
+                    message=f"正在下载缺失文件 {filename}…",
+                )
+                self._download_file(spec, f"{base_url}/{filename}", part_path)
+                if not part_path.is_file() or part_path.stat().st_size == 0:
+                    raise RuntimeError(f"下载的 {filename} 为空，请重试")
+                os.replace(part_path, dest)
+                downloaded_names.append(filename)
+            missing = [rel for rel in spec.required_files if not (staging / rel).is_file()]
+            if missing:
+                raise RuntimeError(f"补齐后仍缺必需文件：{', '.join(missing)}")
+            manifest = {
+                "engine_id": spec.engine_id,
+                "version": spec.version,
+                "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "source": source.source_label,
+                "hash_verified": False,
+                "downloaded_files": downloaded_names,
+            }
+            (staging / "installed.json").write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            self._atomic_swap_dir(staging, self.install_dir(spec.engine_id))
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        self._update_task(
+            spec.engine_id, state="idle", percent=100.0, error="",
+            message=("已补齐语音模型，可直接使用（无需重启梨白）" if downloaded_names
+                     else "语音模型文件已齐全，可直接使用"),
+        )
+        self._record_center(spec.engine_id, status="completed", percent=100.0,
+                            message="语音模型已补齐")
 
     @staticmethod
     def _atomic_swap_dir(staging: Path, target: Path) -> None:

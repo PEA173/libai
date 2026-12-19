@@ -641,7 +641,7 @@ async def detect_gguf_model(payload: dict = None):
             },
         }
     except ImportError:
-        return {"success": False, "error_msg": "需要安装 gguf 库: pip install gguf"}
+        return {"success": False, "error_msg": "gguf 组件缺失，请在设置/健康页补齐或重装"}
     except Exception as e:
         return {"success": False, "error_msg": f"解析失败: {str(e)[:200]}"}
 

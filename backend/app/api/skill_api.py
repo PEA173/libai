@@ -116,10 +116,16 @@ async def set_active_skills(request: ActiveSkillsRequest):
 
         sync_ok, sync_why = await asyncio.to_thread(dsh_skill_catalog.sync, effective_ids)
         if not sync_ok:
+            # 保存已落库，但对话侧目录没同步上：code=2 明示部分成功，
+            # 不再用 code:0「已更新」把失败吞掉（前端读 dsh_catalog 显示）。
             logger.warning("[SkillApi] DSH 技能目录同步未完成：%s", sync_why)
+            return {"code": 2,
+                    "message": "激活列表已保存，但对话侧技能目录同步失败，启停暂未在对话里生效",
+                    "data": {"active_skill_ids": effective_ids, "is_configured": True,
+                             "dsh_catalog_ok": False, "dsh_catalog": sync_why}}
         return {"code": 0, "message": "激活技能列表已更新",
                 "data": {"active_skill_ids": effective_ids, "is_configured": True,
-                         "dsh_catalog": sync_why}}
+                         "dsh_catalog_ok": True, "dsh_catalog": sync_why}}
     except Exception as e:
         logger.error(f"设置激活技能列表失败: {e}")
         return {"code": 1, "message": f"保存失败: {e}"}
@@ -182,9 +188,13 @@ async def toggle_skill_active(skill_id: str, active: bool = Query(...)):
         sync_ok, sync_why = await asyncio.to_thread(dsh_skill_catalog.sync, current_ids)
         if not sync_ok:
             logger.warning("[SkillApi] DSH 技能目录同步未完成：%s", sync_why)
+            return {"code": 2,
+                    "message": f"技能 {skill_id} 的启停已保存，但对话侧技能目录同步失败，暂未在对话里生效",
+                    "data": {"active_skill_ids": list(current_ids), "is_configured": True,
+                             "dsh_catalog_ok": False, "dsh_catalog": sync_why}}
         return {"code": 0, "message": f"技能 {skill_id} 已{'激活' if active else '停用'}",
                 "data": {"active_skill_ids": list(current_ids), "is_configured": True,
-                         "dsh_catalog": sync_why}}
+                         "dsh_catalog_ok": True, "dsh_catalog": sync_why}}
     except Exception as e:
         logger.error(f"切换技能激活状态失败: {e}")
         return {"code": 1, "message": f"操作失败: {e}"}
@@ -590,11 +600,12 @@ _HIDDEN_UNUSED_BUILTIN_IDS: frozenset[str] = frozenset({
     "method_stakeholder_profiling",
 })
 
-# P0-1 + 方案 A 精简版：只把作者真正会关心和调口味的核心创作技能展示在主列表（14 条）；
+# P0-1 + 方案 A 精简版：只把作者真正会关心和调口味的核心创作技能展示在主列表（15 条）；
 # 后台 JSON 管道提示词、无关外挂（douyin-open-cli）与已合并的 6 个细分审稿全部归入内部/别名，不打扰作者。
 _PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
-    # 扫榜与选题（1）
+    # 扫榜与选题（2：含脑洞拆解，对话/熔炼共用）
     "ranking_scan_prompt",
+    "brainhole_framework",
     # 拆书与熔书（3）
     "deconstruct",
     "melt_split_book",
@@ -638,7 +649,7 @@ def _classify_skill_category(skill_id: str, tier: str) -> str:
         return "扫榜与市场"
     if s.startswith(("decon", "melt", "originality")):
         return "拆书与熔书"
-    if s.startswith(("incubate", "contract")):
+    if s.startswith(("incubate", "contract", "brainhole")):
         return "孵化与书名"
     if s.startswith(("character", "world", "method_", "cognition", "contradiction", "card_")):
         return "角色与方法论"
@@ -647,6 +658,25 @@ def _classify_skill_category(skill_id: str, tier: str) -> str:
     if s.startswith(("ai_polish", "polishing", "dialogue", "humanizer", "ai_audit", "review_")):
         return "润色与审校"
     return "扩展与自定义"
+
+
+def _dialogue_catalog_ids() -> set:
+    """对话可用技能 id 集（DSH 目录白名单 skills/.dsh_catalog.json）。
+
+    启停开关的真消费方只有目录同步（白名单 ∩ 启用集）；不在白名单的
+    是内部流水线技能，后端按名直读、不看 active_skill_ids。技能页据
+    此分区明示，不给内部技能假开关。清单读不到 ⇒ 空集（全按内部明示，
+    不谎报对话可用）。"""
+    try:
+        from app.core.dsh_skill_catalog import load_catalog
+        data, why = load_catalog()
+        if why:
+            logger.warning("[SkillApi] 技能目录白名单读取失败：%s", why)
+            return set()
+        return {str(x).strip() for x in (data.get("ids") or []) if str(x).strip()}
+    except Exception as e:
+        logger.warning("[SkillApi] 技能目录白名单读取失败：%s", e)
+        return set()
 
 
 def _extract_json_contract_fields(body: str) -> list[str]:
@@ -920,6 +950,14 @@ async def list_all_skills():
             # 已配置时严格按照用户已保存的集合判定，停用技能保留在列表中且 active 为 False
             s["active"] = (s["id"] in active_ids or s["name"] in active_ids)
 
+    # 对话可用分区真源：白名单内的启停才改变对话里模型能加载的技能集
+    dialogue_ids = _dialogue_catalog_ids()
+    for s in skills:
+        s["dialogue_available"] = (
+            str(s.get("id") or "") in dialogue_ids
+            or str(s.get("slug") or "") in dialogue_ids
+        )
+
     root = _skills_root()
     stats = _dir_stats(root)
     # 停用中的内置技能不进启用列表（不进 get_prompt 的可选集），单独一栏等恢复
@@ -936,6 +974,7 @@ async def list_all_skills():
         "learned_total": sum(1 for x in skills if x.get("type") == "gepa"),
         "archived_total": len(archived),
         "modified_total": sum(1 for x in skills if x.get("modified")),
+        "dialogue_total": sum(1 for x in skills if x.get("dialogue_available")),
     })
     return {"code": 0, "data": {
         "skills": skills,

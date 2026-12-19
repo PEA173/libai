@@ -249,7 +249,7 @@ def sync(
         # ② 名字含下划线等：生成单文件（正文不变，只改 name:）
         slug = dsh_slug(raw_name)
         if not slug:
-            failures.append(f"{name}: 技能名无法转成 DSH 合法名（{raw_name!r}）")
+            failures.append(f"{name}: 技能名无法转成梨白内核合法名（{raw_name!r}）")
             continue
         if slug in used_slugs:
             failures.append(f"{name}: 技能名冲突（{slug}）")
@@ -263,7 +263,7 @@ def sync(
 
         wrapper = _wrapper_text(text, slug=slug, skill_id=name)
         if wrapper is None:
-            failures.append(f"{name}: 缺 frontmatter，无法生成 DSH 技能文件")
+            failures.append(f"{name}: 缺 frontmatter，无法生成梨白内核技能文件")
             continue
         path = target / f"{slug}.md"
         desired_files.add(path.name)

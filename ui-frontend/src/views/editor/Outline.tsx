@@ -1,3 +1,10 @@
+/**
+ * @deprecated 死文件（2026-12-19 功能漏排查 C-04 标注）：零生产引用，
+ * 仅专属测试还在 import。AI 面板已统一为 GlobalAIAssistant 一个面板
+ * 按上下文切换（见 components/ai/panelCapabilities.ts），不要再往
+ * 本文件接新能力。本批先标注不删：整删需连带专属测试一起处理，
+ * 与并行修复批同改易冲突，留待统一死代码清理批整删。
+ */
 import { useState, useEffect, useCallback } from 'react';
 import {
   Button, Modal, Form, Input, Space, Popconfirm, message, Empty,

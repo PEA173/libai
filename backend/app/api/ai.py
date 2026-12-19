@@ -2846,11 +2846,12 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
     try:
         from app.core.workbench_contract import inject_workbench_contract
         _leader_mode = bool(request.get("leader_mode") or request.get("leaderMode"))
+        _delegate_mode = bool(request.get("auto_delegate") or request.get("autoDelegate"))
         _include_contract = request.get("include_workbench_contract") is not False
         messages = (
             inject_workbench_contract(
                 request.get("messages", []),
-                leader_mode=_leader_mode,
+                leader_mode=_leader_mode, delegate_mode=_delegate_mode,
                 session_id=str(request.get("session_id") or request.get("sessionId") or ""),
                 scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
             )
@@ -4548,12 +4549,19 @@ def _context_manifest_items(*, msgs, mem_block="", mem_recall=None,
         # 熔炼认知裁剪版已计入 fusion_context，本项不重复计数
         chars = sum(int(c.get("chars") or 0) for c in contracts_manifest
                     if "熔炼裁剪版" not in str(c.get("file") or ""))
+        _missing_contracts = [str(c.get("file") or "") for c in contracts_manifest
+                              if c.get("missing")]
         items.append({
             "id": "contracts",
             "label": "产品合同 " + "、".join(
-                str(c.get("file") or "") for c in contracts_manifest),
+                (str(c.get("file") or "") + "（缺失未注入）") if c.get("missing")
+                else str(c.get("file") or "")
+                for c in contracts_manifest),
             "kind": "always", "chars": chars, "removable": False,
-            "detail": "identity 恒加载不可关闭，其余按场景热重载",
+            "detail": ("合同文件缺失：" + "、".join(_missing_contracts)
+                       + "，请到设置/健康页查看并重装补齐"
+                       if _missing_contracts else
+                       "identity 恒加载不可关闭，其余按场景热重载"),
         })
     return items
 
@@ -4901,11 +4909,12 @@ async def _ai_chat_stream_core(
 
     from app.core.workbench_contract import inject_workbench_contract
     _leader_mode = bool(request.get("leader_mode") or request.get("leaderMode"))
+    _delegate_mode = bool(request.get("auto_delegate") or request.get("autoDelegate"))
     _include_contract = request.get("include_workbench_contract") is not False
     messages = (
         inject_workbench_contract(
             request.get("messages", []),
-            leader_mode=_leader_mode,
+            leader_mode=_leader_mode, delegate_mode=_delegate_mode,
             session_id=str(request.get("session_id") or request.get("sessionId") or ""),
             scope="novel" if (request.get("novel_id") or request.get("novelId")) else "global",
         )
@@ -5384,6 +5393,8 @@ async def _ai_chat_stream_core(
                     _load_contracts, str(request.get("scene") or ""),
                     include_domain=not _fusion_cognition,
                     novel_id=str(novel_id or ""),
+                    # 全局上下文写脑洞：scene 为空时按意图带 4.13 裁剪节
+                    user_message=str(user_message or ""),
                 )
                 if _contract_block:
                     msgs = _with_web_evidence(msgs, _contract_block)
@@ -11372,7 +11383,8 @@ async def get_model_config():
     return {"code": 0, "data": config}
 
 
-@router.post("/model-config/reveal-key")
+# 功能漏修复批2：密钥明文揭示属高危面，与 key-pools/reset 同级，只认设备密钥（远程 PIN 不放行）
+@router.post("/model-config/reveal-key", dependencies=[Depends(require_destructive_auth)])
 async def reveal_model_key(req: dict):
     """按 modelId+keyId 返回单个密钥明文（仅供编辑弹窗点击小眼睛时临时查看，用户主动请求）。
 

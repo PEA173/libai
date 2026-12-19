@@ -76,3 +76,105 @@ def test_stream_ready_partial_final():
                 saw_final = True
                 break
         assert saw_final, "stop 之后必须收到 final"
+
+
+def _write_model(base, decoder_name):
+    model = base / asr_engine.MODEL_DIR_NAME
+    model.mkdir(parents=True)
+    for name in (
+        "encoder-epoch-99-avg-1.int8.onnx",
+        decoder_name,
+        "joiner-epoch-99-avg-1.int8.onnx",
+        "tokens.txt",
+    ):
+        (model / name).write_bytes(b"x" * 16)
+    return model
+
+
+def test_status_detail_missing_decoder_is_repairable(tmp_path, monkeypatch):
+    """残缺模型（漏 decoder）必须明示缺什么+可补齐，不许只给 available=false。"""
+    model = _write_model(tmp_path, "decoder-epoch-99-avg-1.onnx")
+    (model / "decoder-epoch-99-avg-1.onnx").unlink()
+    monkeypatch.setenv("LIZUI_ASR_DIR", str(tmp_path))
+    monkeypatch.setattr(asr_engine, "_dependency_ok", lambda: True)
+    # 候选目录里其它位置可能有真模型；钉死候选只剩 tmp
+    monkeypatch.setattr(asr_engine, "model_dir_candidates", lambda: [model])
+    detail = asr_engine.status_detail()
+    assert detail["available"] is False
+    assert detail["reason"] == "model_missing"
+    assert detail["missing"] == ["decoder-epoch-99-avg-1.onnx"]
+    assert detail["can_repair"] is True
+    body = client.get("/api/asr/status").json()
+    assert body["missing"] == ["decoder-epoch-99-avg-1.onnx"]
+    assert body["can_repair"] is True
+
+
+def test_int8_decoder_fallback_available_and_flagged(tmp_path, monkeypatch):
+    """只有 int8 decoder 时兜底可用（2026-12-19 本机实况），且明示兜底。"""
+    model = _write_model(tmp_path, "decoder-epoch-99-avg-1.int8.onnx")
+    monkeypatch.setattr(asr_engine, "_dependency_ok", lambda: True)
+    monkeypatch.setattr(asr_engine, "model_dir_candidates", lambda: [model])
+    detail = asr_engine.status_detail()
+    assert detail["available"] is True
+    assert detail["decoder_int8_fallback"] is True
+    assert asr_engine.resolve_model_files()["decoder"].name.endswith(".int8.onnx")
+
+
+def test_complete_dir_not_shadowed_by_broken_bundled(tmp_path, monkeypatch):
+    """残缺随包目录在前、补齐完整目录在后时，必须选完整的。"""
+    broken = _write_model(tmp_path / "bundled", "decoder-epoch-99-avg-1.onnx")
+    (broken / "decoder-epoch-99-avg-1.onnx").unlink()
+    complete = _write_model(tmp_path / "downloaded", "decoder-epoch-99-avg-1.onnx")
+    monkeypatch.setattr(asr_engine, "model_dir_candidates", lambda: [broken, complete])
+    assert asr_engine.model_dir() == complete
+
+
+def test_prewarm_loads_in_background_and_status_flags(monkeypatch):
+    """status 探测触发后台预热：点击前模型常驻，打开不用串行等加载。"""
+    import time as _time
+
+    monkeypatch.setattr(asr_engine, "is_available", lambda: True)
+    monkeypatch.setattr(asr_engine, "_recognizer", None)
+    monkeypatch.setattr(asr_engine, "_warming", False)
+    monkeypatch.setattr(asr_engine, "_prewarm_failed", False)
+    monkeypatch.setattr(asr_engine, "_load_error", "")
+
+    def fake_load():
+        asr_engine._recognizer = object()
+        return asr_engine._recognizer
+
+    monkeypatch.setattr(asr_engine, "get_recognizer", fake_load)
+    assert asr_engine.prewarm_async() is True
+    for _ in range(50):
+        if asr_engine._recognizer is not None and not asr_engine._warming:
+            break
+        _time.sleep(0.02)
+    assert asr_engine._recognizer is not None
+    assert asr_engine.prewarm_async() is False  # 已加载不重复预热
+    detail = asr_engine.status_detail()
+    assert detail["engine_loaded"] is True
+
+
+def test_prewarm_failure_does_not_pin_load_error(monkeypatch):
+    """预热失败不钉死失败缓存：点击路径仍可重试；同进程不反复预热。"""
+    import time as _time
+
+    monkeypatch.setattr(asr_engine, "is_available", lambda: True)
+    monkeypatch.setattr(asr_engine, "_recognizer", None)
+    monkeypatch.setattr(asr_engine, "_warming", False)
+    monkeypatch.setattr(asr_engine, "_prewarm_failed", False)
+    monkeypatch.setattr(asr_engine, "_load_error", "")
+
+    def fake_fail():
+        asr_engine._load_error = "语音引擎加载失败：x"
+        raise RuntimeError(asr_engine._load_error)
+
+    monkeypatch.setattr(asr_engine, "get_recognizer", fake_fail)
+    assert asr_engine.prewarm_async() is True
+    for _ in range(50):
+        if asr_engine._prewarm_failed and not asr_engine._warming:
+            break
+        _time.sleep(0.02)
+    assert asr_engine._prewarm_failed is True
+    assert asr_engine._load_error == ""
+    assert asr_engine.prewarm_async() is False

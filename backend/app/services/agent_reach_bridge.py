@@ -421,7 +421,7 @@ async def rss_read(feed_url: str) -> str:
     try:
         import feedparser
     except ImportError:
-        return "[错误] feedparser 未安装。请运行: pip install feedparser"
+        return "[错误] feedparser 组件缺失，请在设置/健康页补齐或重装"
     try:
         feed = feedparser.parse(feed_url)
         if not feed.entries:
@@ -552,7 +552,7 @@ async def twitter_read(url: str) -> str:
     if not url:
         return "[错误] URL 不能为空"
     if not _is_available("twitter"):
-        return "[错误] twitter-cli 未安装。请运行: pip install twitter-cli"
+        return "[错误] twitter-cli 组件缺失，请在设置/健康页补齐或重装"
     token = os.environ.get("TWITTER_AUTH_TOKEN")
     ct0 = os.environ.get("TWITTER_CT0")
     if not token or not ct0:
@@ -567,7 +567,7 @@ async def twitter_search(query: str, count: int = 10) -> str:
     if not query:
         return "[错误] 搜索关键词不能为空"
     if not _is_available("twitter"):
-        return "[错误] twitter-cli 未安装。请运行: pip install twitter-cli"
+        return "[错误] twitter-cli 组件缺失，请在设置/健康页补齐或重装"
     token = os.environ.get("TWITTER_AUTH_TOKEN")
     ct0 = os.environ.get("TWITTER_CT0")
     if not token or not ct0:

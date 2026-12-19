@@ -3,13 +3,14 @@
 形态对标 Muse 插件列表里的 GitHub 卡：软件内置一个 GitHub 连接器，
 「安装」= 启用本插件并引导连接账号；卸载只删本地令牌与绑定，不动远程数据。
 
-连接方式（优先级）：
-  1) GitHub 设备码 OAuth —— 需要在 GitHub 注册 OAuth App 后填 client_id
-     （环境变量 GITHUB_OAUTH_CLIENT_ID 或插件页配置）；未配置时如实说明并走备选；
-  2) 粘贴 Fine-grained PAT —— Fernet 加密落盘（复用 app.core.crypto），
-     绝不进日志、绝不回显；
-  3) 本机 gh CLI 已登录 —— 运行时取 `gh auth token` 复用（不落盘），
-     API 优先，gh 仅作 checks/PR 的补充通道；缺失不报错，降级纯 API。
+连接方式（一键优先）：
+  1) 本机 gh CLI 已登录 —— 弹窗主按钮一键复用，运行时取 `gh auth token`
+     （不落盘、不回显、不进日志）；
+  2) 无 gh/未登录 —— 主按钮打开 GitHub 令牌创建页（官方 URL 预填
+     Fine-grained PAT 权限），用户选仓库生成后粘贴一步完成，
+     Fernet 加密落盘（复用 app.core.crypto）；
+  3) 设备码 OAuth —— 仅自备 OAuth App client_id 时可用，收在高级里，
+     不是普通用户的必经路。
 
 工具权限：只读工具 READ（静默），写工具 WRITE（走既有「先问我」工单确认，
 确认卡参数里带仓库全名 / 分支 / 文件路径）。限流 / 401 / 403 一律人话报错，
@@ -271,7 +272,7 @@ def _require_connected() -> tuple[str, str]:
     token, source = _resolve_token()
     if not token:
         raise GitHubError(
-            "GitHub 插件已安装但未连接账号，请在插件页连接（设备码 / 令牌 / 本机 gh）。",
+            "GitHub 插件已安装但未连接账号，请在插件页点「连接账号」一键连接。",
             "not_connected",
         )
     return token, source
@@ -343,7 +344,7 @@ async def _connect_with_token(token: str, method: str) -> Dict[str, Any]:
 async def connect_pat(token: str) -> Dict[str, Any]:
     token = (token or "").strip()
     if not token:
-        raise GitHubError("请粘贴 GitHub 令牌（Fine-grained PAT）。", "empty_token")
+        raise GitHubError("请粘贴刚在 GitHub 创建的令牌。", "empty_token")
     return await _connect_with_token(token, "pat")
 
 
@@ -352,7 +353,7 @@ async def connect_gh() -> Dict[str, Any]:
     token = _gh_token()
     if not token:
         raise GitHubError(
-            "本机 gh CLI 未登录或未安装，请改用设备码或粘贴令牌连接。", "gh_unavailable",
+            "本机 gh 未登录，请用「打开 GitHub 创建令牌」连接。", "gh_unavailable",
         )
     data, _headers = await _api("GET", "/user", token=token)
     state = _load_state()
@@ -373,8 +374,8 @@ async def device_flow_start() -> Dict[str, Any]:
     client_id = oauth_client_id()
     if not client_id:
         raise GitHubError(
-            "设备码登录未配置：需要先在 GitHub 注册 OAuth App 并填入 client_id，"
-            "或改用粘贴令牌 / 本机 gh 连接。", "oauth_not_configured",
+            "设备码登录未配置，请用主按钮一键连接；自备 OAuth App 的 "
+            "client_id 在高级连接方式里填。", "oauth_not_configured",
         )
     import httpx
 

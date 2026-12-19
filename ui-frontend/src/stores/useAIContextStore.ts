@@ -45,15 +45,29 @@ export interface ActiveAIContext {
 
 export type SessionFilterMode = 'context' | 'editor' | 'incubation' | 'global' | 'all';
 
+/** 页面本应注册上下文却没绑上（作品/项目 id 为空、加载失败）时的明示状态（A9）：
+ *  与「本就是通用对话」严格区分，胶囊据此显示「未绑定…」而不是静默回落。 */
+export interface MissingAIContext {
+  scope: Exclude<ChatScope, 'global'>;
+  reason: string;
+}
+
 interface AIContextStoreState {
   activeContext: ActiveAIContext | null;
   /** 用户手动点击上下文胶囊的 × 时临时解绑为通用模式 */
   detached: boolean;
   /** 会话列表筛选模式：默认只看当前作品/项目会话，点 tab 可看全部 */
   sessionFilter: SessionFilterMode;
+  /** 注册缺失明示（A9）；null = 没有缺失（已绑定或本就是通用页） */
+  missingContext: MissingAIContext | null;
+  /** 上次绑定目标键（scope:targetId）：注销后保留，区分同目标重注册与真换目标 */
+  lastTargetKey: string | null;
 
   registerContext: (ctx: ActiveAIContext) => void;
-  clearContext: (scope?: Exclude<ChatScope, 'global'>) => void;
+  /** targetId 给定时只清同目标的注册（切章/重注册竞态不误清新上下文） */
+  clearContext: (scope?: Exclude<ChatScope, 'global'>, targetId?: string) => void;
+  setMissingContext: (missing: MissingAIContext | null) => void;
+  clearMissingContext: (scope: Exclude<ChatScope, 'global'>) => void;
   setDetached: (detached: boolean) => void;
   setSessionFilter: (mode: SessionFilterMode) => void;
 }
@@ -62,29 +76,40 @@ export const useAIContextStore = create<AIContextStoreState>((set) => ({
   activeContext: null,
   detached: false,
   sessionFilter: 'context',
+  missingContext: null,
+  lastTargetKey: null,
 
   registerContext: (ctx) =>
     set((prev) => {
-      const targetChanged =
-        prev.activeContext?.scope !== ctx.scope ||
-        prev.activeContext?.targetId !== ctx.targetId;
+      const targetKey = `${ctx.scope}:${ctx.targetId}`;
+      const targetChanged = prev.lastTargetKey !== null && prev.lastTargetKey !== targetKey;
       return {
         activeContext: ctx,
-        // 切换到新作品或新孵化项目时自动恢复绑定并切回「当前场景会话」
+        lastTargetKey: targetKey,
+        // 切换到新作品或新孵化项目时自动恢复绑定并切回「当前场景会话」；
+        // 同目标重注册（切章/切阶段）保留用户手动解绑与筛选选择（A9）
         detached: targetChanged ? false : prev.detached,
         sessionFilter: targetChanged ? 'context' : prev.sessionFilter,
+        missingContext:
+          prev.missingContext?.scope === ctx.scope ? null : prev.missingContext,
       };
     }),
 
-  clearContext: (scope) =>
+  clearContext: (scope, targetId) =>
     set((prev) => {
       if (scope && prev.activeContext?.scope !== scope) return prev;
-      return {
-        activeContext: null,
-        detached: false,
-        sessionFilter: prev.sessionFilter === 'context' ? 'global' : prev.sessionFilter,
-      };
+      if (targetId && prev.activeContext?.targetId !== targetId) return prev;
+      // A9：注销不冲掉用户手动解绑/筛选选择——切章 cleanup→重注册同目标时
+      // registerContext 会原样保留；真换目标时 registerContext 再按新目标重置。
+      return { activeContext: null };
     }),
+
+  setMissingContext: (missingContext) => set({ missingContext }),
+
+  clearMissingContext: (scope) =>
+    set((prev) =>
+      prev.missingContext?.scope === scope ? { missingContext: null } : prev,
+    ),
 
   setDetached: (detached) => set({ detached }),
   setSessionFilter: (sessionFilter) => set({ sessionFilter }),

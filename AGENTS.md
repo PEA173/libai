@@ -1,7 +1,7 @@
 # 梨最好食小说创作软件 - Agent 指南
 
 > **开工前必读 `docs/AI协作SOP.md` 与 `ai-handoff/HANDOFF.md`**（所有 AI 工具统一遵守：十一条铁律、6 阶段流程、7 条闭环判据、证据规格、交接协议；跨 AI 切换指路目录见 `ai-handoff/INDEX.md`）。
-> 任务结束前按该文件 §7 检查是否需要更新 SOP；DSH 二开相关的实测事实与未闭环清单见 `docs/DSH二开-完整修复清单.md` 的「交接须知」。
+> 任务结束前按该文件 §7 检查是否需要更新 SOP；梨白内核相关的实测事实与未闭环清单见 `docs/DSH二开-完整修复清单.md`（文件名保留内部代号） 的「交接须知」。
 
 ## 跨 AI 交接与额度保护纪律（所有 AI 强制执行）
 
@@ -278,9 +278,9 @@ python backend/scripts/git_ref_repair.py --fix    # 写入 ref 并 git reset 对
 - 每次 `git commit` 之后立刻 `git rev-parse --short HEAD` 复核；空输出就是 ref 被截断。
 - 不要对这个仓库跑 `git gc --prune=now`：历史里有一批旧对象缺失（10 处 broken link，2026-10-25 已记录），prune 会把缺失永久化。
 
-## DSH（DeepSeek Harness）二开
+## 梨白内核（内部代号 dsh）
 
-本仓库正在把底层 AI agent 层逐步换成 DSH，**唯一执行依据是 `docs/改造执行方案.md`**（任务台账、决策 D-01..D-19、问答 Q-01..Q-19）。改 AI 相关代码前先读它，不要另立方案。
+本仓库底层 AI agent 层为梨白内核（内部代号 dsh，用户可见处一律称「梨白内核」，不出现上游名称），**唯一执行依据是 `docs/改造执行方案.md`**（任务台账、决策 D-01..D-19、问答 Q-01..Q-19）。改 AI 相关代码前先读它，不要另立方案。
 
 | 事实 | 值 |
 |---|---|
@@ -288,10 +288,10 @@ DSH 源码（固定，勿移动） | `G:\梨最好食\.dsh-probe\deepseek-harnes
 实测用 DSH_HOME | `G:\梨最好食\.dsh-probe\dsh-home` |
 助手 profile（按权限档分工） | profile-brain（只读档：13 个梨侧工具 + 8 个内核原生只读工具）/ profile-kernel（5 个只读工具）；full 档工具全开、写操作走工单确认。档位由服务端按入口裁决，不来自请求参数 |
 Python 侧桥 | `backend/app/core/dsh_bridge.py`（`run_dsh_task` / `dsh_available`） |
-开关 | DSH 为唯一 Agent 对话主引擎（`ASSISTANT_ENGINE` 未设即 dsh，`=legacy` 仅作显式回滚）；DSH 失败默认不回落旧循环，仅 `LZH_LLM_FALLBACK_ON_DSH_ERROR=1` 或请求显式声明时才允许；`AGENT_TIER_ENFORCEMENT`、`CREATIVE_AI_TIER_ENTRY`、`INCUBATE_TOOL_LOOP` 见代码 |
+开关 | 梨白内核为唯一 Agent 对话主引擎（`ASSISTANT_ENGINE` 未设即 dsh，`=legacy` 仅作显式回滚）；梨白内核失败默认不回落旧循环，仅 `LZH_LLM_FALLBACK_ON_DSH_ERROR=1` 或请求显式声明时才允许；`AGENT_TIER_ENFORCEMENT`、`CREATIVE_AI_TIER_ENTRY`、`INCUBATE_TOOL_LOOP` 见代码 |
 pnpm 说明 | 本机 `corepack enable` 无权写 Program Files，用 `G:\梨最好食\.dsh-probe\shims` 里的 `pnpm` / `pnpm.cmd` 壳 |
 
-> 安装 DSH 插件：`desktop` profile **只能由桌面应用的「插件」页安装**（CLI 会拒），装完点「立即启用」并重启。
+> 安装梨白内核插件：`desktop` profile **只能由桌面应用的「插件」页安装**（CLI 会拒），装完点「立即启用」并重启。
 
 ## 交付与验收铁律（用户明确要求，最高优先级）
 

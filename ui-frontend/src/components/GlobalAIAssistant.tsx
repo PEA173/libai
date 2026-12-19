@@ -42,7 +42,8 @@ import { skillApi } from '@/api/skill';
 import { FUSION_TEXT_BUDGET } from '@/views/fusion/fusionSourceScope';
 import { ProviderAvatar } from '@/components/ProviderAvatar';
 import { AgentPermissionPicker } from '@/components/ai/AgentPermissionPicker';
-import { nudgeApprovalPull } from '@/components/ai/AIWriteApprovalHost';
+import { nudgeApprovalPull, usePendingApprovalCount } from '@/components/ai/AIWriteApprovalHost';
+import { ApprovalHost } from '@/components/ai/ApprovalHost';
 import { pickSessionModel } from '@/components/ai/sessionModel';
 import { ScrollToLatestButton } from './ai/ScrollToLatestButton';
 import { MessageSearchBar } from './ai/MessageSearch';
@@ -338,6 +339,21 @@ const AIAssistant: React.FC = () => {
       ? 'global'
       : `${activeAIContext.scope}:${(activeAIContext.targetId || activeAIContext.targetTitle || '').trim()}`;
   const setAIContextDetached = useAIContextStore((s) => s.setDetached);
+  const missingAIContext = useAIContextStore((s) => s.missingContext);
+  // A1：待审批工单数（面板收起时悬浮球 waiting 含待审批，不只认提问卡）
+  const pendingApprovalCount = usePendingApprovalCount();
+  // A7：作者规则只随创作上下文的 targetId，孵化/通用/解绑明示不注入，禁残留 currentNovel
+  const authorRulesNovelId =
+    activeAIContext?.scope === 'editor' && !aiContextDetached
+      ? activeAIContext.targetId
+      : undefined;
+  const authorRulesUnavailableReason = authorRulesNovelId
+    ? undefined
+    : activeAIContext?.scope === 'incubation' && !aiContextDetached
+      ? '孵化上下文不注入作品铁律：这里没有绑定的作品，专属铁律请到创作上下文里编辑。'
+      : activeAIContext && aiContextDetached
+        ? '已解绑上下文，本轮不注入作品铁律；点上下文胶囊恢复绑定后生效。'
+        : '通用对话未绑定作品，本轮不注入作品铁律；到创作页打开作品后生效。';
   const aiSessionFilter = useAIContextStore((s) => s.sessionFilter);
   const setAISessionFilter = useAIContextStore((s) => s.setSessionFilter);
   const isDark = theme === 'dark';
@@ -777,7 +793,7 @@ const AIAssistant: React.FC = () => {
       return {
         ...prev,
         subagents: exists
-          ? prev.subagents.map((x) => (x.runId === info.runId ? { ...x, ...info } : x))
+          ? prev.subagents.map((x) => (x.runId === info.runId ? { ...x, ...info, role: info.role || x.role, startedAt: x.startedAt } : x))
           : [...prev.subagents, info],
       };
     });
@@ -5845,17 +5861,37 @@ ${JSON.stringify(topBooks, null, 2)}
   }, []);
 
   /* ---------- V10 上下文引用锚定 ---------- */
-  const addContextAnchor = useCallback(async (type: 'chapter' | 'characters' | 'world' | 'page') => {
+  const addContextAnchor = useCallback(async (type: 'chapter' | 'characters' | 'world' | 'page' | 'incubation') => {
     let content = '';
     let label = '';
-    if (type === 'chapter') {
+    // A8：引用菜单按上下文 scope——孵化/通用/解绑不许挂残留作品的章节/角色/世界观
+    const ctxState = useAIContextStore.getState();
+    const ctx = ctxState.activeContext;
+    const bound = ctx && !ctxState.detached ? ctx : null;
+    if ((type === 'chapter' || type === 'characters' || type === 'world') && bound?.scope !== 'editor') {
+      antdMessage.warning('当前不是创作上下文，未绑定作品，无法引用章节/角色/世界观');
+      return;
+    }
+    if (type === 'incubation' && bound?.scope !== 'incubation') {
+      antdMessage.warning('当前不是孵化上下文，无法引用孵化阶段内容');
+      return;
+    }
+    if (type === 'incubation') {
+      const extra = bound?.buildExtraContext?.() as { extraPromptBlock?: string } | undefined;
+      content = (extra?.extraPromptBlock || '').slice(0, 3000);
+      label = `孵化项目《${bound?.targetTitle || '未命名'}》${bound?.subLabel ? ` · ${bound.subLabel}` : ''}`;
+      if (!content) { antdMessage.warning('当前孵化阶段暂无可引用的草稿或蓝图'); return; }
+    } else if (type === 'chapter') {
+      if (bound?.chapterId && currentChapter?.id && String(bound.chapterId) !== String(currentChapter.id)) {
+        antdMessage.warning('当前章节与绑定上下文不一致，未引用，避免挂错章节');
+        return;
+      }
       const rawText = currentChapter?.content?.replace(/<[^>]+>/g, '') || '';
       content = rawText.slice(0, 2000);
       label = `当前章节《${currentChapter?.title || '未命名'}》`;
     } else if (type === 'characters') {
-      // V10 通过 API 获取角色列表
       try {
-        const novelId = currentNovel?.id;
+        const novelId = bound?.targetId;
         if (!novelId) { antdMessage.warning('当前无活动作品'); return; }
         const res = await charactersApi.list(novelId);
         const list = Array.isArray(res?.data) ? res.data : [];
@@ -5865,9 +5901,8 @@ ${JSON.stringify(topBooks, null, 2)}
         label = `活跃角色设定 (${list.length}个)`;
       } catch { antdMessage.warning('获取角色设定失败'); return; }
     } else if (type === 'world') {
-      // V10 通过 API 获取世界观列表
       try {
-        const novelId = currentNovel?.id;
+        const novelId = bound?.targetId;
         if (!novelId) { antdMessage.warning('当前无活动作品'); return; }
         const res = await worldApi.list(novelId);
         const list = Array.isArray(res?.data) ? res.data : [];
@@ -5893,7 +5928,7 @@ ${JSON.stringify(topBooks, null, 2)}
     } else {
       antdMessage.warning(type === 'chapter' ? '当前无章节内容可引用' : type === 'characters' ? '当前无角色设定可引用' : type === 'world' ? '当前无世界观设定可引用' : '当前页面无可引用内容');
     }
-  }, [currentChapter, currentNovel, location.pathname]);
+  }, [currentChapter, location.pathname]);
 
   /* ---------- V10 移除上下文锚定 ---------- */
   const removeContextAnchor = useCallback((idx: number) => {
@@ -5902,6 +5937,8 @@ ${JSON.stringify(topBooks, null, 2)}
 
   /* ---------- Item 6: # 上下文选项定义与选择 ---------- */
   const contextPickerOptions = useMemo(() => {
+    // A8：# 引用菜单与按钮菜单同口径按 scope 出项
+    const bound = activeAIContext && !aiContextDetached ? activeAIContext : null;
     const list = [
       {
         id: 'page',
@@ -5910,27 +5947,41 @@ ${JSON.stringify(topBooks, null, 2)}
         desc: '引用当前正在阅读/编辑的页面或光标选中的文本',
         icon: '📄',
       },
-      {
-        id: 'chapter',
-        type: 'chapter' as const,
-        title: currentChapter ? `当前章节《${currentChapter.title || '未命名'}》` : '当前章节正文',
-        desc: currentChapter ? `字数: ${currentChapter.wordCount || currentChapter.content?.length || 0} 字` : '暂未打开章节',
-        icon: '📖',
-      },
-      {
-        id: 'characters',
-        type: 'characters' as const,
-        title: '作品角色设定集',
-        desc: '提取全书核心主角、配角与反派卡片设定',
-        icon: '👥',
-      },
-      {
-        id: 'world',
-        type: 'world' as const,
-        title: '世界观与法则体系',
-        desc: '提取力量等级、阵营地理与法则设定词条',
-        icon: '🌐',
-      },
+      ...(bound?.scope === 'editor'
+        ? [
+            {
+              id: 'chapter',
+              type: 'chapter' as const,
+              title: currentChapter ? `当前章节《${currentChapter.title || '未命名'}》` : '当前章节正文',
+              desc: currentChapter ? `字数: ${currentChapter.wordCount || currentChapter.content?.length || 0} 字` : '暂未打开章节',
+              icon: '📖',
+            },
+            {
+              id: 'characters',
+              type: 'characters' as const,
+              title: '作品角色设定集',
+              desc: '提取全书核心主角、配角与反派卡片设定',
+              icon: '👥',
+            },
+            {
+              id: 'world',
+              type: 'world' as const,
+              title: '世界观与法则体系',
+              desc: '提取力量等级、阵营地理与法则设定词条',
+              icon: '🌐',
+            },
+          ]
+        : bound?.scope === 'incubation'
+          ? [
+              {
+                id: 'incubation',
+                type: 'incubation' as const,
+                title: `当前孵化阶段${bound.subLabel ? `「${bound.subLabel}」` : ''}草稿与蓝图`,
+                desc: '引用本项目当前阶段草稿、蓝图与已填格子',
+                icon: '🥚',
+              },
+            ]
+          : []),
       {
         id: 'memory',
         type: 'memory' as const,
@@ -5944,9 +5995,9 @@ ${JSON.stringify(topBooks, null, 2)}
       item.title.toLowerCase().includes(state.contextPickerFilter) ||
       item.desc.toLowerCase().includes(state.contextPickerFilter)
     );
-  }, [currentChapter, state.contextPickerFilter]);
+  }, [currentChapter, state.contextPickerFilter, activeAIContext, aiContextDetached]);
 
-  const selectContextPickerItem = useCallback(async (option: { id: string; type: 'page' | 'chapter' | 'characters' | 'world' | 'memory'; title: string }) => {
+  const selectContextPickerItem = useCallback(async (option: { id: string; type: 'page' | 'chapter' | 'characters' | 'world' | 'memory' | 'incubation'; title: string }) => {
     setState(s => ({
       ...s,
       inputText: s.inputText.replace(/#([^#\s]*)$/, '').trimEnd() + ' ',
@@ -5954,7 +6005,7 @@ ${JSON.stringify(topBooks, null, 2)}
     }));
     if (option.type === 'page') {
       setShareCurrentTab(true); // 与引用菜单同一动作，不再重复建锚点
-    } else if (option.type === 'chapter' || option.type === 'characters' || option.type === 'world') {
+    } else if (option.type === 'chapter' || option.type === 'characters' || option.type === 'world' || option.type === 'incubation') {
       await addContextAnchor(option.type);
     } else if (option.type === 'memory') {
       try {
@@ -6891,12 +6942,18 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
   // 未展开时只渲染悬浮球（批3）：聊天壳与 40KB <style> 仍零挂载，
   // 球是唯一常驻入口；嵌入式面板（孵化/创作）打开时球让位，不双入口叠压。
   if (!isOpen && !hasAnyModalOrPopup) {
-    if (embeddedOpen) return null;
+    // A1：审批宿主常驻挂载——面板收起时通知弹窗分支必须活着，
+    // 不能只在展开树里（旧实现收起期间工单整块不可见、TTL 内过期无人知）。
+    if (embeddedOpen) return <ApprovalHost />;
     return (
-      <FloatingAssistantBall
-        waiting={liveQuestionVisible}
-        onOpen={() => { setFloatMode('panel'); setOpen(true); }}
-      />
+      <>
+        <ApprovalHost />
+        <FloatingAssistantBall
+          waiting={liveQuestionVisible || pendingApprovalCount > 0}
+          pendingApprovalCount={pendingApprovalCount}
+          onOpen={() => { setFloatMode('panel'); setOpen(true); }}
+        />
+      </>
     );
   }
 
@@ -7259,9 +7316,9 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
               </div>
             )}
 
-            {/* 统一 AI 场景快捷指令芯片（编辑器 / 孵化工作区按需注入）：仅在已有对话且非流式生成时展示（避免空状态与中央推荐卡片重复） */}
-            {state.messages.length > 0 && activeAIContext && !aiContextDetached && !state.isStreaming && activeAIContext.quickPrompts && activeAIContext.quickPrompts.length > 0 && (
-              !quickPromptsExpanded ? (
+            {/* A5：场景快捷指令空态也出现（新会话直接展开芯片；有对话后默认收成一行防重复） */}
+            {activeAIContext && !aiContextDetached && !state.isStreaming && activeAIContext.quickPrompts && activeAIContext.quickPrompts.length > 0 && (
+              !quickPromptsExpanded && state.messages.length > 0 ? (
                 <div
                   data-testid="ai-context-quick-prompts"
                   style={{
@@ -7535,6 +7592,22 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                   marginBottom: 0,
                 }}
               >
+                {!shareCurrentTab && (
+                  <button
+                    type="button"
+                    data-testid="global-tab-share-off"
+                    onClick={() => setShareCurrentTab(true)}
+                    title="当前页引用默认关（正文/页面环境不自动进模型）；点此显式引用当前页"
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 4,
+                      padding: '3px 8px', borderRadius: 999,
+                      background: 'transparent', border: '1px dashed var(--ds-border)',
+                      fontSize: 11, color: 'var(--ds-text-tertiary)', cursor: 'pointer', flexShrink: 0,
+                    }}
+                  >
+                    + 引用当前页（默认关）
+                  </button>
+                )}
                 {shareCurrentTab ? (
                   <div
                     style={{
@@ -7691,7 +7764,8 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                       mode={authorRulesMode}
                       onChange={setAuthorRulesMode}
                       disabled={state.isStreaming}
-                      novelId={currentNovel?.id}
+                      novelId={authorRulesNovelId}
+                      unavailableReason={authorRulesUnavailableReason}
                     />
                     {/* P0-3：引用上下文 + 放手程度从原工具行移入输入工具行（同一行） */}
               <div style={{ position: 'relative', flexShrink: 0 }}>
@@ -7721,7 +7795,10 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
                         <span>引用当前页面</span>
                       </button>
-                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('chapter'); setShowContextAnchorMenu(false); }}>
+                      {/* A8：菜单按 scope——创作才给章节/角色/世界观，孵化给阶段草稿，通用/解绑明示 */}
+                      {activeAIContext?.scope === 'editor' && !aiContextDetached ? (
+                        <>
+                      <button className="ai-context-anchor-dropdown-item" disabled={!currentChapter?.content} title={!currentChapter?.content ? '当前无章节正文可引用' : undefined} style={!currentChapter?.content ? { opacity: 0.45, cursor: 'not-allowed' } : undefined} onClick={() => { addContextAnchor('chapter'); setShowContextAnchorMenu(false); }}>
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
                         <span>引用当前章节正文</span>
                       </button>
@@ -7733,6 +7810,20 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
                         <span>附带世界观知识点</span>
                       </button>
+                        </>
+                      ) : activeAIContext?.scope === 'incubation' && !aiContextDetached ? (
+                        <button className="ai-context-anchor-dropdown-item" data-testid="context-anchor-incubation" onClick={() => { addContextAnchor('incubation'); setShowContextAnchorMenu(false); }}>
+                          <span>引用当前阶段草稿与蓝图{activeAIContext.subLabel ? `（${activeAIContext.subLabel}）` : ''}</span>
+                        </button>
+                      ) : (
+                        <div data-testid="context-anchor-unbound-note" style={{ padding: '6px 10px', fontSize: 11.5, lineHeight: 1.5, color: 'var(--ds-text-tertiary)', maxWidth: 240 }}>
+                          {aiContextDetached && activeAIContext
+                            ? '已解绑上下文：章节/角色/世界观引用已关，点上下文胶囊恢复绑定。'
+                            : missingAIContext
+                              ? missingAIContext.reason
+                              : '通用对话未绑定作品/项目：章节、角色、世界观引用到创作或孵化页绑定后出现。'}
+                        </div>
+                      )}
                     </div>
                   </>
                 )}
@@ -7751,8 +7842,8 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                       </span>
                     )}
                     <ContextMeter
-                      novelId={currentNovel?.id}
-                      chapterId={currentChapter?.id}
+                      novelId={authorRulesNovelId}
+                      chapterId={activeAIContext?.scope === 'editor' && !aiContextDetached ? activeAIContext.chapterId : undefined}
                       modelId={currentModelId || undefined}
                       messages={state.messages}
                       draft={state.inputText}
@@ -7843,7 +7934,21 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
           carry={arisCarry}
           scopeLabel={arisScopeLabel}
           narrow={arisMainWidth < 520}
-          trailing={activeAIContext ? (
+          trailing={!activeAIContext && missingAIContext ? (
+            <span
+              data-testid="ai-context-missing-pill"
+              title={missingAIContext.reason}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 190,
+                padding: '1px 7px', borderRadius: 999, fontSize: 11, lineHeight: '18px',
+                border: '1px solid var(--ds-warning, var(--ds-border))',
+                color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap',
+                overflow: 'hidden', textOverflow: 'ellipsis',
+              }}
+            >
+              {missingAIContext.scope === 'editor' ? '未绑定作品' : '未绑定孵化项目'}
+            </span>
+          ) : activeAIContext ? (
             <span
               data-testid="ai-context-pill"
               style={{
@@ -8281,7 +8386,6 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                     msg.status === 'done' &&
                     Boolean(msg.content?.trim()) &&
                     activeAIContext &&
-                    !aiContextDetached &&
                     activeAIContext.messageActions &&
                     activeAIContext.messageActions.length > 0 ? (
                       <div
@@ -8298,24 +8402,32 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                           <button
                             key={act.id}
                             type="button"
-                            title={act.title || act.label}
-                            onClick={() => { void act.onClick(msg.content, msg.id); }}
+                            disabled={aiContextDetached}
+                            data-detached={aiContextDetached || undefined}
+                            title={aiContextDetached ? '已解绑上下文，写回已关；点上方上下文胶囊恢复绑定' : act.title || act.label}
+                            onClick={() => { if (!aiContextDetached) void act.onClick(msg.content, msg.id); }}
                             style={{
                               padding: '3px 10px',
                               borderRadius: 6,
-                              border: '1px solid var(--ds-accent)',
-                              background: 'var(--ds-accent-soft, transparent)',
-                              color: 'var(--ds-accent)',
+                              border: '1px solid ' + (aiContextDetached ? 'var(--ds-border)' : 'var(--ds-accent)'),
+                              background: aiContextDetached ? 'transparent' : 'var(--ds-accent-soft, transparent)',
+                              color: aiContextDetached ? 'var(--ds-text-tertiary)' : 'var(--ds-accent)',
                               fontSize: 11.5,
                               fontWeight: 500,
                               lineHeight: 1.4,
-                              cursor: 'pointer',
+                              cursor: aiContextDetached ? 'not-allowed' : 'pointer',
+                              opacity: aiContextDetached ? 0.6 : 1,
                               whiteSpace: 'nowrap',
                             }}
                           >
                             {act.label}
                           </button>
                         ))}
+                        {aiContextDetached && (
+                          <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
+                            已解绑，写回已关
+                          </span>
+                        )}
                       </div>
                     ) : null
                   }
@@ -8519,6 +8631,8 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
       </AssistantShell>
       )}
 
+      {/* A1：审批宿主常驻（展开态卡片插输入区上方；与收起态同一宿主、独占槽防双挂） */}
+      <ApprovalHost />
       {/* 统一外围模态弹窗与抽屉宿主 */}
       <AssistantModalsHost
         cmdManageVisible={cmdManageVisible}

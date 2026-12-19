@@ -4,7 +4,8 @@
      GET /api/v1/m2-19/plot-plans
      PUT /api/v1/m2-19/plot-plans/{plan_id}/activate
 
-覆盖：端点存在性、请求校验、响应格式、Pydantic extra:forbid 行为
+覆盖：端点存在性、请求校验、Pydantic extra:forbid 行为。
+功能漏修复批2（B-03）：三端点未实现统一 501 明示，禁止 200 空数据/假时间戳。
 """
 import pytest
 from fastapi import FastAPI
@@ -19,48 +20,15 @@ app.include_router(m2_19_router)
 class TestGenerateEndpoint:
     """POST /api/v1/m2-19/generate 端点测试"""
 
-    def test_generate_returns_200_with_valid_request(self):
-        """验证有效请求返回 200"""
+    def test_generate_returns_501_not_implemented(self):
+        """验证有效请求返回 501 明示未实现（不再 200 空候选冒充成功）"""
         client = TestClient(app)
         response = client.post("/api/v1/m2-19/generate", json={
             "request_id": "req_001",
             "num_candidates": 5
         })
-        assert response.status_code == 200
-
-    def test_generate_returns_expected_fields(self):
-        """验证响应包含所有预期字段"""
-        client = TestClient(app)
-        response = client.post("/api/v1/m2-19/generate", json={
-            "request_id": "req_m2_19_test",
-            "num_candidates": 3
-        })
-        data = response.json()
-        assert "request_id" in data
-        assert "num_candidates" in data
-        assert "candidates" in data
-        assert "status" in data
-
-    def test_generate_returns_correct_request_id(self):
-        """验证 request_id 被正确回传"""
-        client = TestClient(app)
-        response = client.post("/api/v1/m2-19/generate", json={
-            "request_id": "req_custom_123",
-            "num_candidates": 5
-        })
-        data = response.json()
-        assert data["request_id"] == "req_custom_123"
-        assert data["num_candidates"] == 5
-
-    def test_generate_default_num_candidates(self):
-        """验证 num_candidates 默认为 5"""
-        client = TestClient(app)
-        response = client.post("/api/v1/m2-19/generate", json={
-            "request_id": "req_default"
-        })
-        assert response.status_code == 200
-        data = response.json()
-        assert data["num_candidates"] == 5
+        assert response.status_code == 501
+        assert "尚未实现" in response.json()["detail"]
 
     def test_generate_rejects_missing_request_id(self):
         """验证缺少必填字段 request_id 返回 422"""
@@ -97,102 +65,27 @@ class TestGenerateEndpoint:
         })
         assert response.status_code == 422
 
-    def test_generate_returns_empty_candidates_list(self):
-        """验证占位实现返回空的候选列表"""
-        client = TestClient(app)
-        response = client.post("/api/v1/m2-19/generate", json={
-            "request_id": "req_001",
-            "num_candidates": 5
-        })
-        data = response.json()
-        assert data["candidates"] == []
-        assert data["status"] == "not_implemented"
-
-
 class TestListPlotPlansEndpoint:
-    """GET /api/v1/m2-19/plot-plans 端点测试"""
+    """GET /api/v1/m2-19/plot-plans 端点测试（未实现 501）"""
 
-    def test_list_plot_plans_returns_200(self):
-        """验证列表端点返回 200"""
+    def test_list_plot_plans_returns_501(self):
+        """验证列表端点 501 明示（不再 200 空列表冒充无计划）"""
         client = TestClient(app)
         response = client.get("/api/v1/m2-19/plot-plans")
-        assert response.status_code == 200
-
-    def test_list_plot_plans_returns_expected_structure(self):
-        """验证响应结构正确"""
-        client = TestClient(app)
-        response = client.get("/api/v1/m2-19/plot-plans")
-        data = response.json()
-        assert "plot_plans" in data
-        assert "total" in data
-        assert "status" in data
-
-    def test_list_plot_plans_returns_empty_list_initially(self):
-        """验证初始状态返回空列表"""
-        client = TestClient(app)
-        response = client.get("/api/v1/m2-19/plot-plans")
-        data = response.json()
-        assert data["plot_plans"] == []
-        assert data["total"] == 0
-
-    def test_list_plot_plans_total_matches_list_length(self):
-        """验证 total 字段与列表长度一致"""
-        client = TestClient(app)
-        response = client.get("/api/v1/m2-19/plot-plans")
-        data = response.json()
-        assert data["total"] == len(data["plot_plans"])
+        assert response.status_code == 501
+        assert "尚未实现" in response.json()["detail"]
 
 
 class TestActivatePlanEndpoint:
-    """PUT /api/v1/m2-19/plot-plans/{plan_id}/activate 端点测试"""
+    """PUT /api/v1/m2-19/plot-plans/{plan_id}/activate 端点测试（未实现 501）"""
 
-    def test_activate_returns_200(self):
-        """验证激活端点返回 200"""
+    def test_activate_returns_501_without_fake_timestamp(self):
+        """验证激活 501 明示且不回假 activated_at"""
         client = TestClient(app)
         response = client.put("/api/v1/m2-19/plot-plans/plan_001/activate")
-        assert response.status_code == 200
-
-    def test_activate_returns_expected_fields(self):
-        """验证响应包含所有预期字段"""
-        client = TestClient(app)
-        response = client.put("/api/v1/m2-19/plot-plans/plan_001/activate")
-        data = response.json()
-        assert "status" in data
-        assert "plan_id" in data
-        assert "approved_by" in data
-        assert "activated_at" in data
-
-    def test_activate_returns_correct_plan_id(self):
-        """验证 plan_id 被正确回传"""
-        client = TestClient(app)
-        response = client.put("/api/v1/m2-19/plot-plans/plan_custom_456/activate")
-        data = response.json()
-        assert data["plan_id"] == "plan_custom_456"
-
-    def test_activate_default_approved_by(self):
-        """验证默认 approved_by 为 'author'"""
-        client = TestClient(app)
-        response = client.put("/api/v1/m2-19/plot-plans/plan_001/activate")
-        data = response.json()
-        assert data["approved_by"] == "author"
-
-    def test_activate_with_custom_approved_by(self):
-        """验证自定义 approved_by 被正确传递"""
-        client = TestClient(app)
-        response = client.put(
-            "/api/v1/m2-19/plot-plans/plan_001/activate",
-            json={"approved_by": "editor_john"}
-        )
-        data = response.json()
-        assert data["approved_by"] == "editor_john"
-
-    def test_activate_with_empty_body(self):
-        """验证空请求体也能正常工作"""
-        client = TestClient(app)
-        response = client.put("/api/v1/m2-19/plot-plans/plan_001/activate", json={})
-        assert response.status_code == 200
-        data = response.json()
-        assert data["approved_by"] == "author"
+        assert response.status_code == 501
+        assert "尚未实现" in response.json()["detail"]
+        assert "activated_at" not in response.text
 
     def test_activate_rejects_extra_fields(self):
         """验证 Pydantic extra:forbid 拒绝未知字段"""
@@ -202,14 +95,6 @@ class TestActivatePlanEndpoint:
             json={"approved_by": "author", "extra_field": "rejected"}
         )
         assert response.status_code == 422
-
-    def test_activate_returns_timestamp(self):
-        """验证激活响应包含时间戳"""
-        client = TestClient(app)
-        response = client.put("/api/v1/m2-19/plot-plans/plan_001/activate")
-        data = response.json()
-        assert data["activated_at"] is not None
-        assert len(data["activated_at"]) > 0
 
 
 class TestRouteRegistration:

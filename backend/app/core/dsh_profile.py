@@ -391,7 +391,7 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
     key_env = api_key_env_for(provider)
     if key_env is None and provider not in _bridge().NO_KEY_PROVIDERS:
         return None, (
-            f"provider={provider!r}（model={model_id}）在 DSH 侧既没有密钥变量映射、也不是本地无密钥端点；"
+            f"provider={provider!r}（model={model_id}）在梨白内核侧既没有密钥变量映射、也不是本地无密钥端点；"
             f"已知可用：{', '.join(_known_providers())}"
         )
 

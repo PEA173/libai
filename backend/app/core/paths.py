@@ -306,12 +306,64 @@ def safe_save_json(path: Path, data: dict) -> bool:
         return False
 
 
+# D-16：配置损坏回默认的留痕登记（进程内）。健康诊断读它明示
+# 「哪份配置坏了、已回退默认、原文件备份在哪」，不再只有一行日志。
+_CONFIG_RECOVERIES: list[dict] = []
+_CONFIG_RECOVERY_KEYS: set[tuple[str, int, int]] = set()
+
+
+def config_recovery_events() -> list[dict]:
+    """本进程内发生过的配置损坏回默认事件（副本）。"""
+    return [dict(e) for e in _CONFIG_RECOVERIES]
+
+
+def _backup_corrupt_config(path: Path, error: Exception) -> Optional[Path]:
+    """把损坏的配置文件原样备份为 <名>.corrupt-<时间戳>.bak 并登记事件。
+
+    同一文件同一 mtime/size 只备份一次，避免高频读取刷出一堆备份；
+    备份失败不阻断回默认，但事件里 backup=None 如实标注。
+    """
+    try:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (str(path), 0, 0)
+    if key in _CONFIG_RECOVERY_KEYS:
+        for event in _CONFIG_RECOVERIES:
+            if event.get("path") == str(path):
+                return Path(event["backup"]) if event.get("backup") else None
+        return None
+    _CONFIG_RECOVERY_KEYS.add(key)
+    backup: Optional[Path] = None
+    try:
+        import datetime as _dt
+        import shutil as _shutil
+
+        stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = path.with_name(f"{path.name}.corrupt-{stamp}.bak")
+        _shutil.copy2(path, backup)
+    except OSError as exc:
+        logger.error(f"[paths] 损坏配置备份失败: {path} → {exc}")
+        backup = None
+    import datetime as _dt2
+
+    _CONFIG_RECOVERIES.append({
+        "path": str(path),
+        "backup": str(backup) if backup else None,
+        "error": f"{type(error).__name__}: {error}",
+        "at": _dt2.datetime.now().isoformat(timespec="seconds"),
+    })
+    return backup
+
+
 def safe_load_json(path: Path, default: dict = None) -> dict:
     """
     安全读取 JSON 文件。
 
     - 文件不存在 → 返回 default
-    - JSON 解析失败 → 返回 default + 记录警告
+    - JSON 解析失败 → 原文件备份 .corrupt-*.bak + 登记恢复事件（健康页明示）
+      + 返回 default（D-16：不再静默回默认让用户以为配置凭空消失）
+    - IO 读取失败 → 返回 default + 记录警告（不备份，可能只是暂时不可读）
     - 成功 → 返回解析后的 dict
     """
     if default is None:
@@ -323,7 +375,13 @@ def safe_load_json(path: Path, default: dict = None) -> dict:
     try:
         with open(path, 'r', encoding='utf-8') as f:
             return json.load(f)
-    except (json.JSONDecodeError, IOError) as e:
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        backup = _backup_corrupt_config(path, e)
+        logger.error(
+            f"[paths] 配置文件损坏，已回退默认值: {path} → {e}"
+            + (f"；原文件已备份到 {backup}" if backup else "；备份失败"))
+        return default
+    except IOError as e:
         logger.warning(f"[paths] JSON 读取失败，返回默认值: {path} → {e}")
         return default
 

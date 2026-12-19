@@ -3073,13 +3073,34 @@ async def list_recycle_items(novel_id: str):
             )
         """)
         cursor = await db.execute(
-            "SELECT id, novel_id, chapter_id, item_type, original_path, deleted_at, expires_at "
-            "FROM recycle_bin WHERE novel_id=? ORDER BY deleted_at DESC",
+            "SELECT id, novel_id, chapter_id, item_type, original_path, deleted_at, expires_at, "
+            "original_data FROM recycle_bin WHERE novel_id=? ORDER BY deleted_at DESC",
             (novel_id,),
         )
         rows = await cursor.fetchall()
         col_names = [desc[0] for desc in cursor.description]
-        items = [dict(zip(col_names, row)) for row in rows]
+        items = []
+        for row in rows:
+            item = dict(zip(col_names, row))
+            # 前端列表要能认出是哪一章：只带标题/章号/字数摘要，
+            # original_data 含正文全文，不整份回给前端。
+            raw = item.pop("original_data", None)
+            title, chapter_number, word_count = "", None, None
+            try:
+                data = json.loads(raw or "{}")
+                if isinstance(data, dict):
+                    title = str(data.get("title") or "")
+                    chapter_number = data.get("chapter_number")
+                    wc = data.get("word_count")
+                    if wc is None and isinstance(data.get("content"), str):
+                        wc = len(data["content"])
+                    word_count = wc
+            except (json.JSONDecodeError, TypeError):
+                pass
+            item["title"] = title
+            item["chapter_number"] = chapter_number
+            item["word_count"] = word_count
+            items.append(item)
         return {"code": 0, "message": "success", "data": {"items": items, "total": len(items)}}
     except Exception as e:
         logger.error(f"[回收站] 列出回收站失败: {e}")

@@ -276,6 +276,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const [m2ActiveTab, setM2ActiveTab] = useState('deduce');
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [contextSettingsOpen, setContextSettingsOpen] = useState(false);
   const [readingPrefs, updateReadingPrefs] = useReadingPrefs();
   const globalTheme = useSettingsStore((s) => s.theme);
   const [guardPanelOpen, setGuardPanelOpen] = useState(false);
@@ -408,7 +409,11 @@ export default function EditorToolbar(props: EditorToolbarProps) {
       children: [
         ...(onOpenOutline && toolbarWidth < 760 ? [{ key: 'outline', label: '大纲管理', icon: <BookOutlined />, onClick: onOpenOutline }] : []),
         ...(contextEnabled !== undefined && setContextEnabled && toolbarWidth < 760
-          ? [{ key: 'context_toggle', label: `上下文关联：${contextEnabled ? '开（点关）' : '关（点开）'}`, icon: <LinkOutlined />, onClick: () => setContextEnabled(!contextEnabled) }] : []),
+          ? [
+              { key: 'context_toggle', label: `上下文关联：${contextEnabled ? '开（点关）' : '关（点开）'}`, icon: <LinkOutlined />, onClick: () => setContextEnabled(!contextEnabled) },
+              // A15：窄宽不只剩开关——字数/章数设置同入口可达（与宽宽 Popover 同一 ContextLinkBar）
+              { key: 'context_settings', label: menuLabel('上下文设置…', '调带入前文的字数/章数'), icon: <LinkOutlined />, onClick: () => setContextSettingsOpen(true) },
+            ] : []),
         ...(onOpenFindReplace && toolbarWidth < 820 ? [{ key: 'find', label: '查找替换', icon: <SearchOutlined />, onClick: () => onOpenFindReplace('find') }] : []),
         ...(toolbarWidth < 820 ? [
           { key: 'undo', label: '撤销', icon: <UndoOutlined />, onClick: () => editor?.chain().focus().undo().run() },
@@ -799,6 +804,25 @@ export default function EditorToolbar(props: EditorToolbarProps) {
       </div>
 
       {/* 创作控制抽屉（M2：版本管理/世界分支/剧情模拟/一致性检查，数据走真实端点） */}
+      {/* A15：窄宽上下文设置（与工具栏 Popover 同一 ContextLinkBar，不另做一套） */}
+      <Modal
+        title="上下文关联设置"
+        open={contextSettingsOpen}
+        onCancel={() => setContextSettingsOpen(false)}
+        footer={null}
+        width={panelWidth(420)}
+        destroyOnHidden
+      >
+        {contextEnabled !== undefined && setContextEnabled ? (
+          <ContextLinkBar THEME={THEME} contextEnabled={contextEnabled} setContextEnabled={setContextEnabled}
+            contextCharCount={contextCharCount ?? 2000} setContextCharCount={setContextCharCount ?? (() => {})}
+            contextChapterCount={contextChapterCount ?? null} setContextChapterCount={setContextChapterCount ?? (() => {})}
+            novelId={currentNovel?.id || novelId} chapterId={chapterId} />
+        ) : (
+          <div style={{ fontSize: 13, color: THEME.textSecondary }}>当前页面没有上下文关联设置。</div>
+        )}
+      </Modal>
+
       <M2ControlDrawer
         open={m2DrawerOpen}
         onClose={() => setM2DrawerOpen(false)}

@@ -1,6 +1,6 @@
 {
   "note": "Product-shipped skills. These can never be deleted (only disabled and restored); user-created skills are not listed here and can be deleted.",
-  "count": 151,
+  "count": 152,
   "ids": [
     "adapt",
     "agent_grounding_hard_constraint",
@@ -22,6 +22,7 @@
     "assistant_tool_planner",
     "auto_select_system",
     "benchmark_analysis",
+    "brainhole_framework",
     "card_instructions",
     "chapter_summary_editor",
     "character_advisor",

@@ -1320,8 +1320,8 @@ async def enable_plugin(plugin_id: str) -> Dict[str, Any]:
             if is_dsh:
                 # T-030 D-2：兼容层（dsh_compat）已移除。dsh 生态插件不再由本软件模拟宿主，
                 # 而是通过 /api/plugins/native/* 装进 DSH 自己的 profile（PLUGIN_NATIVE 开关）。
-                err = ("dsh 生态插件不再由本软件兼容层启用（已下线）；"
-                       "请用 /api/plugins/native/install 装进 DSH profile")
+                err = ("内核生态插件不再由本软件兼容层启用（已下线）；"
+                       "请用 /api/plugins/native/install 装进梨白内核配置")
                 logger.warning("[PluginManager] 拒绝以兼容层启用 dsh 插件 %s", plugin_id)
             if not is_dsh or (err and not caps):
                 # 认出「Claude 生态语义插件」（hooks / agents / output-styles 目录形态）。

@@ -671,7 +671,17 @@ def test_provider_only_key_is_findable_and_revealable(client, tmp_path, monkeypa
     from app.api import ai as ai_module
     assert ai_module._find_stored_key_by_id("only-k") == "sk-only"
 
-    resp = client.post("/api/ai/model-config/reveal-key", json={"providerId": "only", "keyId": "only-k"})
+    # 功能漏修复批2：reveal-key 只认设备密钥，无凭据先验 401，再带密钥查看
+    from app.core.pipeline_config import settings as _auth_settings
+    monkeypatch.setattr(_auth_settings, "AUTH_SECRET_KEY", "t384-device-secret")
+    assert client.post(
+        "/api/ai/model-config/reveal-key", json={"providerId": "only", "keyId": "only-k"}
+    ).status_code == 401
+    resp = client.post(
+        "/api/ai/model-config/reveal-key",
+        json={"providerId": "only", "keyId": "only-k"},
+        headers={"Authorization": "Bearer t384-device-secret"},
+    )
     body = resp.json()
     assert body.get("code") == 0, body
     assert body.get("data", {}).get("key") == "sk-only"

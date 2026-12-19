@@ -966,6 +966,10 @@ export const STRATA_ENGINE_SAVE = '保存';
 export const STRATA_ENGINE_SAVED = '已保存';
 export const STRATA_ENGINE_SAVE_FAILED = '没保存成功，请稍后再试';
 export const STRATA_ENGINE_NO_MODELS = '还没有可用的模型';
+/** A3：不可用/读取失败明示（不再整块消失） */
+export const STRATA_ENGINE_CHECKING = '正在检测本地引擎…';
+export const STRATA_ENGINE_LOAD_FAILED = '本地引擎状态读取失败，暂时无法确认能不能用';
+export const STRATA_ENGINE_NOT_INSTALLED = '固定路径里没有引擎文件，这个引擎暂时用不了';
 /** 模型一律走固定目录（路径由后端给出，前端不写死） */
 export const strataEnginePutModelsHint = (dir: string): string =>
   '把模型放进 ' + (dir || '软件的数据目录') + ' 即可';

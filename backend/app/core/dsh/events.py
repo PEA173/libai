@@ -47,6 +47,38 @@ _PRESENTED_MAX_FILES = 16
 _PRESENTED_DESC_LIMIT = 200
 _TOOL_SUMMARY_KEYS = ("command", "cmd", "url", "path", "pattern", "query", "queries", "prompt", "code")
 
+# 梨白命名角色预置（与 workbench_contract.SUBAGENT_ROLE_PRESETS 同名）。
+# 委派合同要求 brief 开头第一行标「【角色：排查员】」，状态行靠它显示角色名；
+# 内核 agent_child_* 事件本身不带 brief/角色，靠 tool_call 参数解析后按序配对。
+SUBAGENT_ROLE_NAMES = ("排查员", "核查员", "资料员", "修复员", "审查员")
+_SUBAGENT_ROLE_RE = re.compile(
+    r"【\s*角色\s*[:：]\s*(" + "|".join(SUBAGENT_ROLE_NAMES) + r")\s*】"
+    r"|^\s*角色\s*[:：]\s*(" + "|".join(SUBAGENT_ROLE_NAMES) + r")\b",
+    re.MULTILINE,
+)
+_SUBAGENT_BRIEF_KEYS = ("prompt", "task", "brief", "description", "instruction", "message", "input")
+
+
+def extract_subagent_role(value: object) -> str:
+    """从 brief 文本/参数 dict 里解析命名角色；解析不到返回空串，不猜。"""
+    if isinstance(value, dict):
+        for key in ("role", "label", "name"):
+            text = str(value.get(key) or "").strip()
+            if text in SUBAGENT_ROLE_NAMES:
+                return text
+        for key in _SUBAGENT_BRIEF_KEYS:
+            role = extract_subagent_role(value.get(key))
+            if role:
+                return role
+        return ""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    # 只认 brief 开头（前 200 字内）的角色标记，避免正文里提到角色名误判
+    match = _SUBAGENT_ROLE_RE.search(value[:200])
+    if not match:
+        return ""
+    return match.group(1) or match.group(2) or ""
+
 _UNVERIFIED_MIN_CHARS = 8
 _UNVERIFIED_CLAIM_RE = re.compile(
     r"https?://|已打开|已检索|已读取|已搜索|已抓取|已访问|已浏览|已查询"
@@ -207,6 +239,9 @@ def parse_dsh_event(obj: dict) -> list[dict]:
             "provider": str(obj.get("provider") or ""),
             "child_session_id": str(obj.get("childSessionId") or ""),
             "local": obj.get("local") is True,
+            # 内核若带角色/标签/brief 就直接解析；不带则由 DshStateTracker
+            # 从先行的 subagent tool_call brief 首行按序配对补上。
+            "role": extract_subagent_role(obj),
         }]
     if kind == "agent_child_finished":
         return [{
@@ -216,6 +251,7 @@ def parse_dsh_event(obj: dict) -> list[dict]:
             "child_session_id": str(obj.get("childSessionId") or ""),
             "stop_reason": str(obj.get("stopReason") or ""),
             "last_assistant_message": str(obj.get("lastAssistantMessage") or "")[:_TOOL_RESULT_PREVIEW_LIMIT],
+            "role": extract_subagent_role(obj),
         }]
     if kind in (
         "workflow_started", "workflow_phase", "workflow_log",
@@ -280,8 +316,14 @@ class DshStateTracker:
     _GATEWAY_TOOL = "lzh_tools_call"
     _PRODUCT_PREFIX = "lzh_"
 
+    _SUBAGENT_TOOLS = frozenset({"subagent", "subagent_fork"})
+
     def __init__(self) -> None:
         self._calls: dict[str, tuple[str, dict]] = {}
+        # 命名角色配对：subagent tool_call 先到、agent_child_started 后到，
+        # 内核事件不带 brief，按派生顺序 FIFO 配对（并行上限 4，队列封顶防串轮）。
+        self._pending_roles: list[str] = []
+        self._run_roles: dict[str, str] = {}
 
     @classmethod
     def _inner_tool(cls, name: str) -> str:
@@ -303,7 +345,27 @@ class DshStateTracker:
                 args = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
             if call_id and tool in self._GOAL_TOOLS | self._SCHEDULE_TOOLS | {"todo_write"}:
                 self._calls[call_id] = (tool, args)
+            if tool in self._SUBAGENT_TOOLS:
+                role = extract_subagent_role(args)
+                if role:
+                    self._pending_roles.append(role)
+                    del self._pending_roles[:-8]
             return self._from_call(tool, args)
+        if kind in ("agent_child_started", "agent_child_finished"):
+            # feed 在事件 yield 之前调用，就地补 role 字段随原事件下发，
+            # 不另发一条事件（避免前端重置 startedAt/状态）。
+            run_id = str(evt.get("run_id") or "")
+            if kind == "agent_child_started":
+                if not evt.get("role") and self._pending_roles:
+                    evt["role"] = self._pending_roles.pop(0)
+                if run_id and evt.get("role"):
+                    self._run_roles[run_id] = str(evt["role"])
+            else:
+                if not evt.get("role") and run_id:
+                    evt["role"] = self._run_roles.pop(run_id, "")
+                else:
+                    self._run_roles.pop(run_id, None)
+            return []
         if kind == "tool_result":
             call_id = str(evt.get("tool_call_id") or "")
             raw_tool = str(evt.get("tool") or "")

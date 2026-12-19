@@ -134,7 +134,7 @@ class HongguoLoginService:
         except ImportError:
             self._status = {
                 "status": "error",
-                "message": "Playwright 未安装，请执行: pip install playwright && playwright install chromium",
+                "message": "浏览器组件 Playwright 组件缺失，请在设置/健康页补齐或重装",
             }
             return
         try:
@@ -148,7 +148,7 @@ class HongguoLoginService:
             if "Executable doesn't exist" in error_msg or "browserType.launch" in error_msg:
                 self._status = {
                     "status": "error",
-                    "message": "Chromium 浏览器未安装，请执行: playwright install chromium",
+                    "message": "Chromium 浏览器组件缺失，请在设置/健康页补齐或重装",
                 }
             else:
                 self._status = {"status": "error", "message": "登录流程异常，请重试"}

@@ -573,7 +573,7 @@ class MappingRebuilder:
         """
         通过下载字体文件并用OCR识别来重建映射（高级方案）
 
-        需要安装: pip install fontTools brotli ddddocr Pillow
+        依赖 fontTools/brotli/ddddocr/Pillow：组件缺失，请在设置/健康页补齐或重装
         """
         logger.info(f"开始通过OCR法重建映射（{len(font_urls)} 个字体文件）...")
 

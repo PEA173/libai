@@ -51,7 +51,9 @@ def test_fast_mode_returns_four_state_summary():
     assert res["success"] is True
     assert res["mode"] == "fast"
     assert set(res["summary"].keys()) == {"ok", "warning", "error", "incomplete"}
-    assert len(res["checks"]) == 13
+    # 13 + 打包漏带批3 新增「产品合同与配置完整性」L0 探针 = 14
+    assert len(res["checks"]) == 14
+    assert any(c["id"] == "contracts_and_config" for c in res["checks"])
     assert all(c["layer"] == "L0" for c in res["checks"])
 
 

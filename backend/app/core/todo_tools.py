@@ -187,7 +187,7 @@ def register_todo_tools() -> None:
                         "type": "object",
                         "properties": {
                             "id": {"type": "string", "description": "已有任务 ID（可选，更新时传入）"},
-                            "content": {"type": "string", "description": "任务具体内容（DSH 标准契约）"},
+                            "content": {"type": "string", "description": "任务具体内容（梨白内核标准契约）"},
                             "title": {"type": "string", "description": "任务标题（兼容旧契约）"},
                             "description": {"type": "string", "description": "任务补充说明（可选）"},
                             "status": {

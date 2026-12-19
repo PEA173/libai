@@ -26,7 +26,8 @@ async def agent_reach_status():
     }
 
 
-@router.post("/agent-reach/update")
+# 功能漏修复批2：触发 git pull 更新属写操作，只认设备密钥
+@router.post("/agent-reach/update", dependencies=[Depends(require_destructive_auth)])
 async def agent_reach_update():
     """手动触发 Agent-Reach 仓库更新(git pull)。"""
     from app.services.agent_reach_bridge import check_and_update

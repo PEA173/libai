@@ -68,7 +68,7 @@ export interface SessionLedgerViewProps {
 
 // ---- P1-8：内核原样账（本地文案；账本域的词不进公共 plainCopy，避免跨域串用） ----
 const KERNEL_LEDGER_TITLE = '内核原样账';
-const KERNEL_LEDGER_HINT = 'DSH 内核 NDJSON 的原样投影，与 session log 逐条对应';
+const KERNEL_LEDGER_HINT = '梨白内核运行记录的原样投影，与会话日志逐条对应';
 const KERNEL_LEDGER_BACK = '返回账本';
 const KERNEL_LEDGER_EMPTY = '这个会话还没有内核账目（发起一轮对话后可查看）。';
 const KERNEL_LEDGER_FAILED = '账本读取失败，请稍后再试。';

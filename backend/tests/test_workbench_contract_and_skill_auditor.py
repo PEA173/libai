@@ -90,3 +90,34 @@ def test_inject_workbench_contract_idempotent_and_leader_mode(tmp_path, monkeypa
     audit_path = tmp_path / "logs" / "workbench_audit.jsonl"
     assert audit_path.is_file()
     assert "assistant.leader_mode_active" in audit_path.read_text(encoding="utf-8")
+
+
+def test_auto_delegate_contract_injected_idempotent(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIZUI_DATA_DIR", str(tmp_path))
+    msgs = [{"role": "user", "content": "全软件排查一遍并修完"}]
+    out = wc.inject_workbench_contract(msgs, leader_mode=True, delegate_mode=True, session_id="s2")
+    content = out[0]["content"]
+    assert wc.DELEGATE_CONTRACT_MARKER in content
+    assert "必须真派" in content
+    assert "同时最多 4 个子代理" in content
+    out2 = wc.inject_workbench_contract(out, leader_mode=True, delegate_mode=True, session_id="s2")
+    assert out2[0]["content"].count(wc.DELEGATE_CONTRACT_MARKER) == 1
+    audit_path = tmp_path / "logs" / "workbench_audit.jsonl"
+    assert "assistant.auto_delegate_active" in audit_path.read_text(encoding="utf-8")
+    # 不派时不注入
+    out3 = wc.inject_workbench_contract(msgs, leader_mode=True, delegate_mode=False, session_id="s3")
+    assert wc.DELEGATE_CONTRACT_MARKER not in out3[0]["content"]
+
+
+def test_子代理命名角色预置进委派合同():
+    names = [r["name"] for r in wc.SUBAGENT_ROLE_PRESETS]
+    assert names == ["排查员", "核查员", "资料员", "修复员", "审查员"]
+    for role in wc.SUBAGENT_ROLE_PRESETS:
+        assert role["description"] and role["boundary"] and role["brief"] and role["output"]
+        assert f"【{role['name']}】" in wc.SUBAGENT_DELEGATE_CONTRACT
+    # 只读角色明写不写文件；brief 首行标角色名；触发/上限不变
+    for role in wc.SUBAGENT_ROLE_PRESETS:
+        if role["name"] != "修复员":
+            assert "只读" in role["boundary"]
+    assert "brief 开头第一行必须标明「【角色：角色名】」" in wc.SUBAGENT_DELEGATE_CONTRACT
+    assert "同时最多 4 个子代理" in wc.SUBAGENT_DELEGATE_CONTRACT

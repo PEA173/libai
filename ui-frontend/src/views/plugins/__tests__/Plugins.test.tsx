@@ -423,7 +423,7 @@ describe('插件使用范围三分类（T-044）', () => {
     }
   });
 
-  it('原生安装开关未开启时整块不渲染（不展示用不了的功能，也不解释）', async () => {
+  it('A4 原生安装未开启时入口常驻置灰明示去哪开（不再整块消失）', async () => {
     arrange();
     nativeStatusMock.mockResolvedValue({
       code: 0, message: 'success',
@@ -431,10 +431,21 @@ describe('插件使用范围三分类（T-044）', () => {
     });
     renderPage();
     await screen.findByText('绿档插件');
-    expect(screen.queryByText('高级安装')).not.toBeInTheDocument();
+    expect(screen.getByTestId('native-install-disabled')).toBeInTheDocument();
+    expect(screen.getByText(/高级安装（未开启）/)).toBeInTheDocument();
     const pageText = document.body.textContent || '';
-    expect(pageText).not.toContain('PLUGIN_NATIVE');
-    expect(pageText).not.toContain('开关未开启');
+    // 后端无设置开关接口：明示环境变量开启法+需后端配合，不假装界面能开
+    expect(pageText).toContain('PLUGIN_NATIVE=dsh');
+    expect(pageText).toContain('重启后端');
+  });
+
+  it('A4 原生安装状态读取失败单独提示（不等于未开启）', async () => {
+    arrange();
+    nativeStatusMock.mockRejectedValue(new Error('boom'));
+    renderPage();
+    await screen.findByText('绿档插件');
+    expect(await screen.findByText(/高级安装状态读取失败/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /重新读取状态/ })).toBeInTheDocument();
   });
 
   it('原生安装开关开启时只留输入框 + 安装/校验按钮，没有解释性文字', async () => {

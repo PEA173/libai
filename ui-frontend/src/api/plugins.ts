@@ -500,6 +500,24 @@ export default pluginsApi;
 // 内置 GitHub 连接器插件（安装 = 启用 + 连接账号；令牌只进后端加密存储）
 // --------------------------------------------------------------------------
 
+/**
+ * 一键创建令牌：GitHub 官方支持 URL 预填 Fine-grained PAT 表单
+ * （name/description/expires_in/权限 read|write），用户只需在页面选仓库→生成→复制。
+ * 权限与插件实际用途对齐：Contents/Issues/Pull requests 读写 + Metadata 只读。
+ */
+export const GITHUB_TOKEN_CREATE_URL = (() => {
+  const q = new URLSearchParams({
+    name: 'Libai-GitHub',
+    description: '梨白 GitHub 插件：查仓库/Issues/PR 与同步稿件',
+    expires_in: '90',
+    contents: 'write',
+    issues: 'write',
+    pull_requests: 'write',
+    metadata: 'read',
+  });
+  return `https://github.com/settings/personal-access-tokens/new?${q.toString()}`;
+})();
+
 export interface GitHubBinding {
   novelId: string;
   novelTitle: string;

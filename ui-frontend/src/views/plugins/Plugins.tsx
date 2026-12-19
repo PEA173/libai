@@ -28,7 +28,7 @@ import { Icon, type IconName } from '../../design-system/icons';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
 import {
-  NPM_REGISTRY_PRESETS, pluginsApi, githubPluginApi, buildPluginEntries, filterDisplayableEntries,
+  NPM_REGISTRY_PRESETS, pluginsApi, githubPluginApi, GITHUB_TOKEN_CREATE_URL, buildPluginEntries, filterDisplayableEntries,
   PLUGIN_SCOPE_TAG, prettifyPluginName,
   formatSpawnCommand, isSpawnBlocked, pluginSpawnCommands,
   type BuiltinPlugin, type FactState, type NativePluginInstallResult, type NativePluginStatus,
@@ -180,6 +180,8 @@ const GitHubPluginCard: React.FC = () => {
   const [viewOpen, setViewOpen] = useState(false);
   const [pat, setPat] = useState('');
   const [clientId, setClientId] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [tokenStep, setTokenStep] = useState(false);
   const [device, setDevice] = useState<{ userCode: string; verificationUri: string; interval: number } | null>(null);
   const [novels, setNovels] = useState<Array<{ id: string; title: string }>>([]);
   const [bindNovelId, setBindNovelId] = useState('');
@@ -255,6 +257,19 @@ const GitHubPluginCard: React.FC = () => {
   const connected = Boolean(status?.connected);
   const installed = Boolean(status?.installed);
   const login = status?.account?.login || '';
+  const ghReady = Boolean(status?.gh?.available && status?.gh?.loggedIn);
+  const oauthReady = Boolean(status?.oauthConfigured);
+
+  const patForm = (
+    <Space.Compact style={{ width: '100%' }}>
+      <Input.Password value={pat} onChange={(e) => setPat(e.target.value)}
+        placeholder="把刚复制的令牌粘贴到这里" autoComplete="off" data-testid="github-pat-input" />
+      <Button type="primary" loading={busy === 'pat'} disabled={!pat.trim()} onClick={async () => {
+        const res = await run('pat', () => githubPluginApi.connectPat(pat.trim()), 'GitHub 账号已连接');
+        if (res) { setPat(''); setTokenStep(false); }
+      }}>连接</Button>
+    </Space.Compact>
+  );
 
   return (
     <>
@@ -291,8 +306,15 @@ const GitHubPluginCard: React.FC = () => {
                       <Button size="small" type="text" loading={busy === 'disconnect'}>断开</Button>
                     </Popconfirm>
                   ) : (
-                    <Button type="primary" size="small" data-testid="github-connect"
-                      onClick={() => setViewOpen(true)}>连接账号</Button>
+                    ghReady ? (
+                      <Button type="primary" size="small" data-testid="github-connect" loading={busy === 'gh'}
+                        onClick={() => void run('gh', () => githubPluginApi.connectGh(), 'GitHub 账号已连接')}>
+                        一键连接{status?.gh?.account ? ` @${status.gh.account}` : ''}
+                      </Button>
+                    ) : (
+                      <Button type="primary" size="small" data-testid="github-connect"
+                        onClick={() => setViewOpen(true)}>连接账号</Button>
+                    )
                   )}
                 </>
               )}
@@ -323,67 +345,99 @@ const GitHubPluginCard: React.FC = () => {
                     ? (status.gh.loggedIn ? `已登录${status.gh.account ? ` @${status.gh.account}` : ''}，可作补充通道` : '已安装但未登录')
                     : '未安装（不影响使用，走纯 API）'}
                 </div>
+                <Popconfirm
+                  title="断开 GitHub 账号"
+                  description="将删除本地保存的令牌，GitHub 上的数据不受影响。"
+                  okText="断开" cancelText="取消"
+                  onConfirm={() => void run('disconnect', () => githubPluginApi.disconnect(), '已断开，本地令牌已删除')}
+                >
+                  <Button size="small" type="text" danger style={{ padding: 0 }} loading={busy === 'disconnect'}>断开连接</Button>
+                </Popconfirm>
               </div>
             ) : (
-              <div style={{ color: 'var(--ds-text-secondary)' }}>已安装，尚未连接账号。连接后助手才能查仓库、Issues、PR 并同步稿件；写操作每次都会先问你确认。</div>
+              <div style={{ color: 'var(--ds-text-secondary)' }}>还没连接账号。连接后助手才能查仓库、Issues、PR 并同步稿件；写操作每次都会先问你确认。</div>
             )}
           </div>
 
           {!connected && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div>
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>设备码登录（推荐）</div>
-                {status?.oauthConfigured ? (
-                  device ? (
+              {ghReady ? (
+                <div>
+                  <Button type="primary" size="large" block loading={busy === 'gh'} data-testid="github-one-click"
+                    onClick={() => void run('gh', () => githubPluginApi.connectGh(), 'GitHub 账号已连接')}>
+                    一键连接{status?.gh?.account ? ` @${status.gh.account}` : ''}
+                  </Button>
+                  <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, marginTop: 6, lineHeight: 1.7 }}>
+                    已检测到本机 gh 已登录，点一下就行，不用填任何东西。复用本机登录态，令牌不落盘。
+                  </div>
+                </div>
+              ) : oauthReady ? (
+                <div>
+                  {device ? (
                     <div style={{ lineHeight: 1.8 }}>
                       打开 <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a>
                       {' '}输入代码 <Text code style={{ fontSize: 15 }}>{device.userCode}</Text>，授权后这里自动完成连接。
                     </div>
                   ) : (
-                    <Button loading={busy === 'device'} onClick={async () => {
-                      const res = await run('device', () => githubPluginApi.deviceStart());
-                      if (res?.data?.userCode) setDevice(res.data);
-                    }}>设备码登录</Button>
-                  )
-                ) : (
-                  <div style={{ color: 'var(--ds-text-secondary)', lineHeight: 1.7 }}>
-                    <div>设备码登录尚未配置：需要在 GitHub 注册 OAuth App（开启 Device Flow）后填入 client_id；也可以直接用下面的令牌或本机 gh 连接。</div>
-                    <Space.Compact style={{ width: '100%', marginTop: 6 }}>
-                      <Input value={clientId} onChange={(e) => setClientId(e.target.value)}
-                        placeholder="OAuth App 的 client_id" />
-                      <Button loading={busy === 'oauth-config'} disabled={!clientId.trim()} onClick={async () => {
-                        const res = await run('oauth-config', () => githubPluginApi.oauthConfig(clientId.trim()), '已保存 client_id');
-                        if (res) { setClientId(''); void loadStatus(); }
-                      }}>保存</Button>
-                    </Space.Compact>
+                    <Button type="primary" size="large" block loading={busy === 'device'} data-testid="github-one-click"
+                      onClick={async () => {
+                        const res = await run('device', () => githubPluginApi.deviceStart());
+                        if (res?.data?.userCode) setDevice(res.data);
+                      }}>一键连接（设备码授权）</Button>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <Button type="primary" size="large" block data-testid="github-one-click"
+                    onClick={() => { window.open(GITHUB_TOKEN_CREATE_URL, '_blank', 'noopener,noreferrer'); setTokenStep(true); }}>
+                    打开 GitHub 创建令牌
+                  </Button>
+                  <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, marginTop: 6, lineHeight: 1.7 }}>
+                    权限已预填好：在打开的页面选要用的仓库 → 点生成 → 复制令牌，回来粘贴即可。
+                    令牌加密保存在本机，不回显、不进日志。
+                  </div>
+                  {tokenStep && <div style={{ marginTop: 8 }}>{patForm}</div>}
+                </div>
+              )}
+
+              <div>
+                <Button type="text" size="small" style={{ padding: 0 }} data-testid="github-advanced-toggle"
+                  onClick={() => setShowAdvanced((v) => !v)}>
+                  {showAdvanced ? '▾' : '▸'} 高级连接方式
+                </Button>
+                {showAdvanced && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
+                    {!tokenStep && (
+                      <div>
+                        <div style={{ fontWeight: 600, marginBottom: 4 }}>粘贴已有令牌</div>
+                        {patForm}
+                      </div>
+                    )}
+                    <div>
+                      <div style={{ fontWeight: 600, marginBottom: 4 }}>自备 OAuth App（一般不用）</div>
+                      <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, lineHeight: 1.7, marginBottom: 6 }}>
+                        {oauthReady
+                          ? '已配置设备码登录，上面的主按钮即可用；这里可更换 client_id。'
+                          : '只有你自己注册了 GitHub OAuth App 并开启 Device Flow 时才需要填，普通连接不用管这里。'}
+                      </div>
+                      <Space.Compact style={{ width: '100%' }}>
+                        <Input value={clientId} onChange={(e) => setClientId(e.target.value)}
+                          placeholder="OAuth App 的 client_id" />
+                        <Button loading={busy === 'oauth-config'} disabled={!clientId.trim()} onClick={async () => {
+                          const res = await run('oauth-config', () => githubPluginApi.oauthConfig(clientId.trim()), '已保存');
+                          if (res) { setClientId(''); void loadStatus(); }
+                        }}>保存</Button>
+                      </Space.Compact>
+                    </div>
+                    {!ghReady && (
+                      <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, lineHeight: 1.7 }}>
+                        本机 gh {status?.gh?.available ? '已安装但未登录' : '未安装'}，一键复用登录态不可用；
+                        在终端运行 gh auth login 登录后，这里会出现一键连接。
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-
-              <div>
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>粘贴令牌（Fine-grained PAT）</div>
-                <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, lineHeight: 1.7, marginBottom: 6 }}>
-                  在 GitHub Settings → Developer settings → Fine-grained tokens 新建：只选要用的仓库，
-                  权限给 Contents / Issues / Pull requests 读写、Metadata 只读即可。令牌加密保存在本机，不回显、不进日志。
-                </div>
-                <Space.Compact style={{ width: '100%' }}>
-                  <Input.Password value={pat} onChange={(e) => setPat(e.target.value)}
-                    placeholder="github_pat_…" autoComplete="off" data-testid="github-pat-input" />
-                  <Button type="primary" loading={busy === 'pat'} disabled={!pat.trim()} onClick={async () => {
-                    const res = await run('pat', () => githubPluginApi.connectPat(pat.trim()), 'GitHub 账号已连接');
-                    if (res) setPat('');
-                  }}>连接</Button>
-                </Space.Compact>
-              </div>
-
-              {status?.gh?.available && status.gh.loggedIn && (
-                <div>
-                  <div style={{ fontWeight: 600, marginBottom: 4 }}>本机 gh CLI</div>
-                  <Button loading={busy === 'gh'} onClick={() => void run('gh', () => githubPluginApi.connectGh(), '已复用本机 gh 登录态')}>
-                    复用 gh 登录{status.gh.account ? `（@${status.gh.account}）` : ''}
-                  </Button>
-                </div>
-              )}
             </div>
           )}
 
@@ -501,6 +555,8 @@ export const PluginsSettingsSection: React.FC = () => {
   const [installing, setInstalling] = useState(false);
   /** 原生安装（T-021C）：开关状态 + 待装包名 + 进行中 */
   const [nativeStatus, setNativeStatus] = useState<NativePluginStatus | null>(null);
+  const [nativeStatusFailed, setNativeStatusFailed] = useState(false);
+  const [nativeStatusLoading, setNativeStatusLoading] = useState(true);
   const [nativePkg, setNativePkg] = useState('');
   const [nativeBusy, setNativeBusy] = useState(false);
   /** 正在执行「转换成等效插件」的插件 id（用于行内 loading） */
@@ -729,11 +785,16 @@ export const PluginsSettingsSection: React.FC = () => {
    */
   /** 原生安装：读开关与本机插件包现状（只读，失败不清空已有状态） */
   const loadNativeStatus = useCallback(async () => {
+    setNativeStatusLoading(true);
     try {
       const res = await pluginsApi.nativeStatus();
       setNativeStatus((res?.data as NativePluginStatus) ?? null);
+      setNativeStatusFailed(false);
     } catch {
-      setNativeStatus(null);
+      // A4：读取失败与开关关闭分开说，不再同形消失
+      setNativeStatusFailed(true);
+    } finally {
+      setNativeStatusLoading(false);
     }
   }, []);
 
@@ -979,7 +1040,9 @@ export const PluginsSettingsSection: React.FC = () => {
           {/* 内置 GitHub 连接器插件卡（安装/连接/查看） */}
           <GitHubPluginCard />
 
-          {/* 0. 原生安装：开关开启时才渲染（关着就整块不出现，不解释） */}
+          {/* A4：高级安装入口常驻——关时置灰明示去哪开，读取失败单独提示+重试。
+              后端无开关设置接口（仅环境变量 PLUGIN_NATIVE，见 dsh_native_plugins.py），
+              前端不假装能开：明示需设置 PLUGIN_NATIVE=dsh 后重启后端（需后端配合做设置开关）。 */}
           {nativeStatus?.enabled ? (
             <details style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
               <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>高级安装</summary>
@@ -1006,7 +1069,35 @@ export const PluginsSettingsSection: React.FC = () => {
                 </Space.Compact>
               </Space>
             </details>
-          ) : null}
+          ) : (
+            <details
+              data-testid="native-install-disabled"
+              style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px', opacity: 0.75 }}
+            >
+              <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer', color: 'var(--ds-text-secondary)' }}>
+                高级安装（未开启）
+              </summary>
+              <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 12 }}>
+                {nativeStatusFailed ? (
+                  <Text type="danger" style={{ fontSize: 12.5 }}>
+                    高级安装状态读取失败，暂时无法确认是否开启（不等于未开启）。
+                  </Text>
+                ) : (
+                  <Text type="secondary" style={{ fontSize: 12.5 }}>
+                    原生插件安装未开启，安装入口已置灰。开启方法：给后端设置环境变量
+                    PLUGIN_NATIVE=dsh 后重启后端，再回来刷新本页。软件内暂无此开关（需后端提供设置接口后才能在界面里开）。
+                  </Text>
+                )}
+                <Space>
+                  <Input disabled placeholder="npm 包名或 github:owner/repo（未开启不可填）" style={{ width: 280 }} />
+                  <Button disabled>安装</Button>
+                  <Button loading={nativeStatusLoading} onClick={() => void loadNativeStatus()}>
+                    重新读取状态
+                  </Button>
+                </Space>
+              </Space>
+            </details>
+          )}
 
           {/* 已安装插件（T-044：每一项都标使用范围 + 一句原因 + 「为什么」判定依据） */}
           <SectionCard

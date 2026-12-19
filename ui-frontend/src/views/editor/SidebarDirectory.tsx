@@ -11,7 +11,8 @@
  */
 import React, { memo, useRef, useCallback, useEffect, useState, useMemo } from 'react';
 import { Button, Tree, Popconfirm, Tooltip, Input } from 'antd';
-import { PlusOutlined, DeleteOutlined, EditOutlined, SearchOutlined } from '@ant-design/icons';
+import { PlusOutlined, DeleteOutlined, EditOutlined, SearchOutlined, RollbackOutlined } from '@ant-design/icons';
+import { novelApi, type RecycleChapterItem } from '@/api/novel';
 
 export interface SidebarDirectoryProps {
   treeData: any[];
@@ -28,6 +29,10 @@ export interface SidebarDirectoryProps {
   /** 最近删除的章节标题（存在时展示撤回入口） */
   lastDeletedTitle?: string;
   onRestoreDeleted?: () => void;
+  /** 当前作品 id：给了才展示「已删除章节」回收站区（B-01） */
+  novelId?: string;
+  /** 回收站恢复成功后回调（父级重载章节列表） */
+  onChaptersRestored?: () => void;
   theme: {
     border: string;
     activeBg: string;
@@ -52,6 +57,8 @@ const SidebarDirectory = memo(function SidebarDirectory({
   onAddChapterAfter,
   lastDeletedTitle,
   onRestoreDeleted,
+  novelId,
+  onChaptersRestored,
   theme,
 }: SidebarDirectoryProps) {
   /* ---- 折叠状态：纯 ref，零 React 重渲染 ---- */
@@ -259,7 +266,7 @@ const SidebarDirectory = memo(function SidebarDirectory({
         </Tooltip>
         <Popconfirm
           title={`确认删除「${String(node.title)}」？`}
-          description="删除后可立即在下方“撤销”恢复"
+          description="删除后可在下方「已删除章节」里恢复"
           okText="删除" cancelText="取消"
           okButtonProps={{ danger: true, size: 'small' }}
           cancelButtonProps={{ size: 'small' }}
@@ -444,6 +451,16 @@ const SidebarDirectory = memo(function SidebarDirectory({
         </Button>
       </div>
 
+      {/* 已删除章节回收站（B-01：删章进 recycle_bin，此前无恢复入口） */}
+      {novelId ? (
+        <ChapterRecycleSection
+          novelId={novelId}
+          theme={theme}
+          refreshKey={treeData.length}
+          onRestored={onChaptersRestored}
+        />
+      ) : null}
+
       {/* 删除撤回条 */}
       {lastDeletedTitle && onRestoreDeleted && (
         <div className="flex-none px-3 pb-2" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -459,5 +476,155 @@ const SidebarDirectory = memo(function SidebarDirectory({
     </div>
   );
 });
+
+/**
+ * 已删除章节回收站区（B-01）。
+ * 删章进后端 recycle_bin；此前前端零入口，删错章无处恢复。
+ * 列表/恢复/彻底删除/清空接 novelApi 四端点；彻底删除与清空二次确认；
+ * 任何失败在区内明示，不把读不到说成「回收站是空的」。
+ */
+function ChapterRecycleSection({
+  novelId,
+  theme,
+  refreshKey,
+  onRestored,
+}: {
+  novelId: string;
+  theme: SidebarDirectoryProps['theme'];
+  /** 章节数变化（删/增章）时重读计数 */
+  refreshKey: number;
+  onRestored?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<RecycleChapterItem[] | null>(null);
+  const [error, setError] = useState('');
+  const [busyId, setBusyId] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const list = await novelApi.listRecycleChapters(novelId);
+      setItems(list);
+      setError('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '已删除章节读取失败');
+    }
+  }, [novelId]);
+
+  useEffect(() => { void load(); }, [load, refreshKey]);
+
+  const act = useCallback(async (id: string, fn: () => Promise<void>, failText: string) => {
+    setBusyId(id);
+    setError('');
+    try {
+      await fn();
+      await load();
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : failText);
+    } finally {
+      setBusyId('');
+    }
+  }, [load]);
+
+  const count = items?.length ?? 0;
+  return (
+    <div className="flex-none px-3 pb-3" data-testid="chapter-recycle-section">
+      <Button
+        block
+        size="small"
+        icon={<DeleteOutlined />}
+        onClick={() => setOpen((v) => !v)}
+        data-testid="chapter-recycle-toggle"
+        style={{ fontSize: 12 }}
+      >
+        已删除章节{items === null ? '' : `（${count}）`}
+      </Button>
+      {open && (
+        <div style={{ marginTop: 6 }}>
+          {error && (
+            <div data-testid="chapter-recycle-error" style={{ color: 'var(--ds-danger-500, #cf1322)', fontSize: 12, marginBottom: 6 }}>
+              {error}
+            </div>
+          )}
+          {items === null && !error && (
+            <div style={{ color: theme.textTertiary, fontSize: 12 }}>正在读取…</div>
+          )}
+          {items !== null && count === 0 && (
+            <div style={{ color: theme.textTertiary, fontSize: 12 }}>没有已删除的章节</div>
+          )}
+          {(items ?? []).map((it) => (
+            <div
+              key={it.id}
+              data-recycle-item={it.id}
+              style={{
+                display: 'flex', flexDirection: 'column', gap: 2, padding: '5px 0',
+                borderBottom: `1px solid ${theme.border}`,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{
+                  fontSize: 12, color: theme.textPrimary, overflow: 'hidden',
+                  textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}>
+                  {it.title || '（无标题章节）'}
+                </div>
+                <div style={{ fontSize: 11, color: theme.textTertiary }}>
+                  {it.deletedAt ? `删除于 ${it.deletedAt.replace('T', ' ').slice(0, 16)}` : ''}
+                  {it.wordCount != null ? ` · ${it.wordCount} 字` : ''}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 10 }}>
+              <Button
+                size="small" type="link" icon={<RollbackOutlined />}
+                loading={busyId === it.id}
+                style={{ fontSize: 12, padding: 0 }}
+                onClick={() => void act(it.id, async () => {
+                  await novelApi.restoreRecycleChapter(novelId, it.id);
+                  onRestored?.();
+                }, '恢复失败，请重试')}
+              >
+                恢复
+              </Button>
+              <Popconfirm
+                title={`彻底删除「${it.title || '无标题章节'}」？`}
+                description="彻底删除后无法恢复"
+                okText="彻底删除" cancelText="取消"
+                okButtonProps={{ danger: true, size: 'small' }}
+                cancelButtonProps={{ size: 'small' }}
+                onConfirm={() => void act(
+                  it.id,
+                  () => novelApi.deleteRecycleChapter(novelId, it.id),
+                  '彻底删除失败，请重试',
+                )}
+              >
+                <Button size="small" type="link" danger style={{ fontSize: 12, padding: 0 }}>
+                  彻底删除
+                </Button>
+              </Popconfirm>
+              </div>
+            </div>
+          ))}
+          {count > 0 && (
+            <Popconfirm
+              title={`清空已删除章节（${count} 章）？`}
+              description="清空后全部无法恢复"
+              okText="清空" cancelText="取消"
+              okButtonProps={{ danger: true, size: 'small' }}
+              cancelButtonProps={{ size: 'small' }}
+              onConfirm={() => void act(
+                '__empty__',
+                async () => { await novelApi.emptyRecycleChapters(novelId); },
+                '清空失败，请重试',
+              )}
+            >
+              <Button size="small" type="link" danger block style={{ fontSize: 12 }}>
+                清空已删除章节
+              </Button>
+            </Popconfirm>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default SidebarDirectory;

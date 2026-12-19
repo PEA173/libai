@@ -26,6 +26,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.optional_engines import (  # noqa: E402
+    ENGINE_ASR,
     ENGINE_LIBREOFFICE,
     ENGINE_OLLAMA,
     OptionalEngineService,
@@ -328,9 +329,46 @@ def test_optional_engines_api(local_source, monkeypatch):
         svc_module, "get_optional_engine_service", lambda: local_source["service"])
     payload = asyncio.run(list_optional_engines())
     engines = payload["data"]["engines"]
-    assert [e["id"] for e in engines] == [ENGINE_OLLAMA, ENGINE_LIBREOFFICE]
-    assert all(e["state"] == "not_installed" for e in engines)
+    assert [e["id"] for e in engines] == [ENGINE_OLLAMA, ENGINE_LIBREOFFICE, ENGINE_ASR]
+    assert all(e["state"] == "not_installed" for e in engines[:2])
 
     with pytest.raises(HTTPException) as exc_info:
         asyncio.run(install_optional_engine("nope"))
     assert exc_info.value.status_code == 404
+
+
+def test_asr_repair_downloads_only_missing_decoder(local_source, monkeypatch):
+    """语音补齐：本机已有 encoder/joiner/tokens 时只下载缺的 decoder。"""
+    from app.services import asr_engine
+    from app.services.optional_engines import ASR_MODEL_FILES, ASR_MODEL_NAME
+
+    decoder = b"fake-decoder-fp32" * 128
+    _RangeHandler.files["/asr/decoder-epoch-99-avg-1.onnx"] = decoder
+    monkeypatch.setenv("LIBAI_ENGINE_ASR_URL", f"{local_source['base']}/asr")
+
+    # 残缺随包目录：三件在、decoder 缺
+    bundled = local_source["tmp_path"] / "bundled" / ASR_MODEL_NAME
+    bundled.mkdir(parents=True)
+    for name in ASR_MODEL_FILES:
+        if "decoder" not in name:
+            (bundled / name).write_bytes(b"local-" + name.encode())
+    monkeypatch.setattr(asr_engine, "model_dir_candidates", lambda: [bundled])
+    monkeypatch.setattr(asr_engine, "_dependency_ok", lambda: True)
+
+    service = local_source["service"]
+    before = _RangeHandler.bytes_served
+    service._install_blocking(ENGINE_ASR)
+    served = _RangeHandler.bytes_served - before
+    assert served == len(decoder)  # 只下了 decoder，没重下已有三件
+
+    install_model = service.install_dir(ENGINE_ASR) / ASR_MODEL_NAME
+    for name in ASR_MODEL_FILES:
+        assert (install_model / name).is_file()
+    assert (install_model / "decoder-epoch-99-avg-1.onnx").read_bytes() == decoder
+    assert (install_model / "tokens.txt").read_bytes().startswith(b"local-")
+    status = service.status(ENGINE_ASR)
+    assert status["installed"] is True
+    manifest = json.loads(
+        (service.install_dir(ENGINE_ASR) / "installed.json").read_text(encoding="utf-8"))
+    assert manifest["downloaded_files"] == ["decoder-epoch-99-avg-1.onnx"]
+    assert manifest["hash_verified"] is False  # 无官方哈希，如实不假装

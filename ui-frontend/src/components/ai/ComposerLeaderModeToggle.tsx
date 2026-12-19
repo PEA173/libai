@@ -1,79 +1,87 @@
 /**
- * ComposerLeaderModeToggle — 输入框会话级「指挥模式」开关（默认关闭）
+ * ComposerLeaderModeToggle — 指挥模式状态提示（自适应，无手动开关）
  *
- * 纪律：
- * 1. 仅作用于当前 sessionId，切换或新建会话默认关闭，绝不污染全局、不无故消耗额外 Token；
- * 2. 开启后由后端在当前回合注入主从拆解与「执行/验收分离」指挥契约，并记录 JSONL 审计事件；
- * 3. 尺寸与色彩完全对齐 AI_COMPOSER_METRICS 与 var(--ds-*) 令牌。
+ * 用户 2026-12-19：不应该自适应吗，怎么还让用户选。
+ * 判定在 lib/autoLeaderMode（发送路径逐轮自动判）：复杂多步任务自动进入
+ * 指挥模式，简单聊天/单步写作自动不开。这里只做状态明示——本轮自动进入时
+ * 显示「指挥·自动」并说明为什么；没进入时不占位。不是开关，点不了。
+ *
+ * 旧 props（enabled/onChange）保留兼容既有调用点但已忽略：状态真源是
+ * autoLeaderMode 的本轮判定，不再由用户切换。
  */
 import React, { useSyncExternalStore } from 'react';
 import { Tooltip } from 'antd';
 import { CrownOutlined } from '@ant-design/icons';
 import { AI_COMPOSER_METRICS } from './AiPanelAnatomy';
+import {
+  getLastLeaderVerdict,
+  subscribeLeaderVerdict,
+} from '@/lib/autoLeaderMode';
 
-/** 会话级共享状态（不持久化：刷新/新会话默认关闭，三处面板同一份真值） */
-let leaderEnabled = false;
-const leaderListeners = new Set<() => void>();
-export function readLeaderMode(): boolean { return leaderEnabled; }
-export function writeLeaderMode(next: boolean): void {
-  leaderEnabled = next;
-  leaderListeners.forEach((fn) => fn());
+/** 兼容旧调用方：本轮是否自动进入指挥模式 */
+export function readLeaderMode(): boolean {
+  return getLastLeaderVerdict()?.active === true;
 }
+
+/** 已废弃：指挥模式自适应判定，不再接受手动写入（保留空实现兼容旧调用） */
+export function writeLeaderMode(_next: boolean): void {
+  // 自适应：状态由发送路径判定写入，手动写入无效
+}
+
 export function useLeaderMode(): [boolean, (next: boolean) => void] {
-  const enabled = useSyncExternalStore(
-    (fn) => { leaderListeners.add(fn); return () => leaderListeners.delete(fn); },
-    readLeaderMode, readLeaderMode,
+  const active = useSyncExternalStore(
+    subscribeLeaderVerdict,
+    readLeaderMode,
+    readLeaderMode,
   );
-  return [enabled, writeLeaderMode];
+  return [active, writeLeaderMode];
 }
 
 export interface ComposerLeaderModeToggleProps {
-  enabled: boolean;
-  onChange: (next: boolean) => void;
+  /** @deprecated 自适应后忽略，状态来自本轮判定 */
+  enabled?: boolean;
+  /** @deprecated 自适应后忽略 */
+  onChange?: (next: boolean) => void;
   disabled?: boolean;
 }
 
-export const ComposerLeaderModeToggle: React.FC<ComposerLeaderModeToggleProps> = ({
-  enabled,
-  onChange,
-  disabled = false,
-}) => {
-  const tip = enabled
-    ? '指挥模式已开启（仅当前会话生效）：主助手先拆解任务与验收标准，完成后独立自检再交付。点击关闭。'
-    : '指挥模式（默认关闭，仅对当前会话生效）：处理复杂多步任务时开启，自动拆解范围、分步执行并独立验收。';
+export const ComposerLeaderModeToggle: React.FC<ComposerLeaderModeToggleProps> = () => {
+  const verdict = useSyncExternalStore(
+    subscribeLeaderVerdict,
+    getLastLeaderVerdict,
+    getLastLeaderVerdict,
+  );
+
+  // 本轮没自动进入：不占位、不解释（简单任务底行保持干净）
+  if (!verdict?.active) return null;
 
   return (
-    <Tooltip title={tip} placement="top">
-      <button
-        type="button"
+    <Tooltip title={verdict.why} placement="top">
+      <span
+        role="status"
         data-testid="ai-composer-leader-mode"
-        aria-pressed={enabled}
-        aria-label={enabled ? '关闭当前会话指挥模式' : '开启当前会话指挥模式'}
-        disabled={disabled}
-        onClick={() => onChange(!enabled)}
+        data-auto="1"
+        aria-label="本轮已自动进入指挥模式"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
           gap: 4,
           height: AI_COMPOSER_METRICS.controlSize,
-          minWidth: AI_COMPOSER_METRICS.controlSize,
-          padding: enabled ? '0 8px' : 0,
+          padding: '0 8px',
           borderRadius: AI_COMPOSER_METRICS.radius,
-          border: enabled ? '1px solid var(--ds-accent)' : '1px solid transparent',
-          background: enabled ? 'var(--ds-surface-selected)' : 'transparent',
-          color: enabled ? 'var(--ds-accent)' : 'var(--ds-text-secondary)',
+          border: '1px solid var(--ds-accent)',
+          background: 'var(--ds-surface-selected)',
+          color: 'var(--ds-accent)',
           fontSize: 12,
-          fontWeight: enabled ? 600 : 400,
-          cursor: disabled ? 'not-allowed' : 'pointer',
-          opacity: disabled ? 0.5 : 1,
-          transition: 'all 150ms ease',
+          fontWeight: 600,
           flexShrink: 0,
+          cursor: 'default',
         }}
       >
         <CrownOutlined style={{ fontSize: AI_COMPOSER_METRICS.iconSize }} />
-        {enabled && <span>指挥</span>}
-      </button>
+        <span>指挥·自动</span>
+      </span>
     </Tooltip>
   );
 };

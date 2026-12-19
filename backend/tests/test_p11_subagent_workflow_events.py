@@ -18,6 +18,7 @@ def test_subagent_start_end_归一化():
         "provider": "spawn",
         "child_session_id": "child-1",
         "local": True,
+        "role": "",
     }]
 
     end = dsh_bridge.parse_dsh_event({
@@ -35,6 +36,7 @@ def test_subagent_start_end_归一化():
         "child_session_id": "child-1",
         "stop_reason": "completed",
         "last_assistant_message": "我是子代理",
+        "role": "",
     }]
 
 
@@ -112,3 +114,27 @@ async def test_DSH流式把子代理与工作流事件下发(tmp_path, monkeypat
     assert "\"run_id\": \"run-1\"" in body
     assert "\"workflow_id\": \"wf-1\"" in body
     assert "\"job_type\": \"settled\"" in body
+
+
+def test_命名角色从brief首行解析并按序配对():
+    from app.core.dsh.events import DshStateTracker, extract_subagent_role
+
+    assert extract_subagent_role("【角色：排查员】查语音按钮为什么消失") == "排查员"
+    assert extract_subagent_role({"prompt": "【角色：审查员】复核批3"}) == "审查员"
+    assert extract_subagent_role("正文里提到【角色：修复员】不算开头标记" + "x" * 300) == "修复员"  # 前200字内仍认
+    assert extract_subagent_role("x" * 250 + "【角色：修复员】") == ""
+    assert extract_subagent_role("没有角色标记") == ""
+
+    tracker = DshStateTracker()
+    tracker.feed({"type": "tool_call", "tool": "subagent", "tool_call_id": "c1",
+                  "arguments": {"prompt": "【角色：排查员】查 A"}})
+    tracker.feed({"type": "tool_call", "tool": "subagent_fork", "tool_call_id": "c2",
+                  "arguments": {"prompt": "【角色：修复员】修 B"}})
+    started1 = {"type": "agent_child_started", "run_id": "r1", "role": ""}
+    tracker.feed(started1)
+    started2 = {"type": "agent_child_started", "run_id": "r2", "role": ""}
+    tracker.feed(started2)
+    assert (started1["role"], started2["role"]) == ("排查员", "修复员")
+    finished = {"type": "agent_child_finished", "run_id": "r1", "role": ""}
+    tracker.feed(finished)
+    assert finished["role"] == "排查员"

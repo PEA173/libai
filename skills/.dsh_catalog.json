@@ -40,8 +40,8 @@
     "ranking_analysis_prompt",
     "originality_check",
     "enhancement_editor_persona",
-    "ai_optimize_editor",
     "ai_polish_editor",
-    "douyin-open-cli"
+    "douyin-open-cli",
+    "brainhole_framework"
   ]
 }

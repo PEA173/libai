@@ -156,7 +156,7 @@ async def list_widgets_api():
         "message": "success",
         "data": {
             "widgets": [],
-            "note": "插件挂件链路已下线（dsh_compat 于 T-030 D-2 移除）；如需挂件请用 DSH 桌面端。",
+            "note": "插件挂件链路已下线，本软件不再提供挂件功能。",
         },
     }
 
@@ -732,7 +732,7 @@ async def plugin_widget_url_api(plugin_id: str):
         content={
             "code": 410,
             "success": False,
-            "message": "插件挂件链路已下线（dsh_compat 于 T-030 D-2 移除）：挂件需要模拟 DSH 宿主 API，本软件不再提供。",
+            "message": "插件挂件链路已下线：挂件需要模拟外部宿主接口，本软件不再提供。",
             "data": {"plugin_id": plugin_id},
         },
     )

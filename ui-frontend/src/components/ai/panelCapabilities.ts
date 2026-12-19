@@ -1,37 +1,85 @@
 /**
- * T-363 三处 AI 面板的**共享能力清单**（机器可读的契约）。
+ * 统一 AI 面板的**共享能力清单 + 上下文接线清单**（机器可读的契约）。
  *
- * 为什么要有这个文件：用户反复指出「孵化ai、创作ai，总是和全局ai不一样」。根因不是某处
- * 写错了一个按钮，而是**同一件事在三处各写一遍**——只要没有一份「必须一致的能力清单」，
- * 下次给全局面板加能力还会漏掉另外两处。
+ * 口径（2026-12-19 用户纠正）：AI 面板只有一个（GlobalAIAssistant），
+ * 全局 / 孵化 / 创作是同一面板切换上下文，不是三处独立面板。旧创作面板
+ * views/editor/AIChatPanel.tsx 已无生产引用（死文件，标注废弃待删），
+ * 本清单不再指向它——此前 parity 测试逐条断言死文件 import 共享件，
+ * 给的是假保证，上下文切换漏接（如全局写脑洞没合同）测不出来。
  *
  * 用法：
- *   - 测试（__tests__/t375.threePanelParity.test.tsx）**真的存在**，逐条遍历本清单断言：
- *     三处都 import 了 owner 这个共享件、都真的渲染了它、DOM 标记由共享件自己写；
- *     缺一条就红，失败信息直接点名「哪个面板缺哪条能力」。
- *     （T-363 时期这里写的 t363.threePanelParity.test.tsx 全仓不存在 —— 声明了一个没人
- *      执行的闸门，等于没有闸门。T-375 补上真文件，并把这句注释指向它。）
- *   - 文档（docs/T-363-三面板一致.md）直接从这份清单生成，不再手抄；
- *   - 以后要给 AI 面板加能力：先往这里加一条（owner + dom 标记 + 允许缺席的面板与原因），
- *     再加共享件，最后三个面板各接一次。清单里没有的能力，等于「没人保证三处一致」。
+ *   - 测试（__tests__/t375.threePanelParity.test.tsx）遍历本清单断言：
+ *     统一面板 import 并渲染了每条能力的共享件；三种上下文的接线标记
+ *     （scene / novelId / incubationProjectId / fusionSessionId）真的
+ *     出现在面板与 api/ai.ts 里；MainLayout 只挂一个面板。
+ *   - 以后给 AI 面板加能力：先往这里加一条（owner + dom 标记），再接
+ *     共享件。清单里没有的能力，等于「没人保证上下文切换时还在」。
  *
- * 标记纪律：dom 标记由**共享件自己**写，面板不许手写。面板只要漏接共享件，标记就不见了，
- * 测试立刻红——这样「一致」是被结构保证的，不是靠人记得。
+ * 标记纪律：dom 标记由**共享件自己**写，面板不许手写。
  */
 
-export type AiPanelId = 'global' | 'creative';
+export type AiPanelId = 'global' | 'incubation' | 'creative';
 
 export interface AiPanelFileSpec {
   id: AiPanelId;
   /** 人话名字（报告 / 失败信息里用） */
   label: string;
-  /** 相对 ui-frontend/src/ 的路径 */
+  /** 相对 ui-frontend/src/ 的路径：三种上下文同一个文件 */
   file: string;
 }
 
+/** 统一面板：三种上下文都落在 GlobalAIAssistant，不再有第二份面板文件。 */
 export const AI_PANEL_FILES: readonly AiPanelFileSpec[] = [
-  { id: 'global', label: '全局 AI 面板', file: 'components/GlobalAIAssistant.tsx' },
-  { id: 'creative', label: '创作 AI 面板', file: 'views/editor/AIChatPanel.tsx' },
+  { id: 'global', label: '统一面板·全局上下文', file: 'components/GlobalAIAssistant.tsx' },
+  { id: 'incubation', label: '统一面板·孵化上下文', file: 'components/GlobalAIAssistant.tsx' },
+  { id: 'creative', label: '统一面板·创作上下文', file: 'components/GlobalAIAssistant.tsx' },
+] as const;
+
+export interface AiPanelContextSpec {
+  id: AiPanelId;
+  label: string;
+  /** 本上下文发消息时必须带的参数（人话，失败信息用） */
+  carries: string;
+  /** 接线标记：必须出现在对应源码里（相对 ui-frontend/src/ 的文件 + 子串） */
+  wiring: readonly { file: string; marker: string }[];
+}
+
+/**
+ * 上下文接线清单：切换上下文时参数不能丢。标记取自真实接线点，
+ * 谁删了接线，t375 的 g 段立刻红并点名哪个上下文丢了什么。
+ */
+export const AI_PANEL_CONTEXTS: readonly AiPanelContextSpec[] = [
+  {
+    id: 'global',
+    label: '全局上下文',
+    carries: '不带作品/项目参数；scene 为空（后端按意图带裁剪合同）',
+    wiring: [
+      // 全软件只挂一个面板
+      { file: 'layouts/MainLayout.tsx', marker: '<GlobalAIAssistant />' },
+    ],
+  },
+  {
+    id: 'incubation',
+    label: '孵化上下文',
+    carries: 'incubationProjectId（+ scene=incubate）；熔炼轮带 fusionSessionId',
+    wiring: [
+      { file: 'components/GlobalAIAssistant.tsx', marker: "scope === 'incubation'" },
+      { file: 'components/GlobalAIAssistant.tsx', marker: 'incubationProjectId: ctx.activeContext.targetId' },
+      { file: 'components/GlobalAIAssistant.tsx', marker: 'fusionSessionId' },
+      { file: 'api/ai.ts', marker: "payload.scene = 'incubate'" },
+      { file: 'api/ai.ts', marker: 'payload.fusion_session_id = options.fusionSessionId' },
+    ],
+  },
+  {
+    id: 'creative',
+    label: '创作上下文',
+    carries: 'novelId（当前作品）；选区/引用走上下文锚点显式带入，正文不自动进模型',
+    wiring: [
+      { file: 'components/GlobalAIAssistant.tsx', marker: "scope === 'editor'" },
+      { file: 'components/GlobalAIAssistant.tsx', marker: 'novelId: Number(currentNovel.id)' },
+      { file: 'api/ai.ts', marker: 'payload.novel_id = options.novelId' },
+    ],
+  },
 ] as const;
 
 export interface AiPanelCapabilitySpec {
@@ -50,7 +98,7 @@ export interface AiPanelCapabilitySpec {
 }
 
 /**
- * 「交互骨架」清单：三处必须一致（除 exempt 写明的原因）。
+ * 「交互骨架」清单：统一面板三种上下文必须一致（除 exempt 写明的原因）。
  *
  * T-409（本清单自身的一次体检）：用户点名的三件「好像只有全局有」——消息排队、轨迹面板、
  * 记忆胶囊 —— 复核结论是**三处都该有、也都已经有了**，因此这三条**没有**exempt：
@@ -73,12 +121,13 @@ export const AI_PANEL_CAPABILITIES: readonly AiPanelCapabilitySpec[] = [
   {
     key: 'model-effort',
     name: '模型 + 思考强度',
-    owner: 'components/ai/ModelEffortControl.tsx',
+    // 真实现 AiPanelModelBar 在 AiPanelAnatomy；ModelEffortControl.tsx
+    // 只是转出口且零生产引用（已标废弃），清单不再指向它。
+    owner: 'components/ai/AiPanelAnatomy.tsx',
     importFrom: [
-      '@/components/ai/ModelEffortControl',
       '@/components/ai/AiPanelAnatomy',
       './AiPanelAnatomy',
-      // 创作面板不自己 import 模型条：它由 ComposerBar 渲染（modelId + onModelChange 两个 prop），
+      // 模型条由 ComposerBar 渲染（modelId + onModelChange 两个 prop），
       // 接入共享输入卡是更强的接线，不是豁免。
       '@/components/ai/ComposerBar',
     ],
@@ -90,12 +139,8 @@ export const AI_PANEL_CAPABILITIES: readonly AiPanelCapabilitySpec[] = [
     owner: 'components/ai/AiPanelAnatomy.tsx',
     importFrom: ['@/components/ai/ComposerBar', '@/components/ai/AiPanelAnatomy', './AiPanelAnatomy'],
     dom: { kind: 'capability', value: 'attach' },
-    exempt: {
-      creative:
-        '创作面板的发送通道（ChapterEditor.handleSendMessage → /ai/chat）没有附件传输能力；' +
-        '按「能用的才展示」纪律不放大按钮，也不假装能传。要补就先补后端通道，再删掉这条豁免。' +
-        '［卡号 T-375（初始豁免）/ T-409（复核仍成立）］',
-    },
+    // 旧豁免（创作面板无附件通道）随统一面板失效：三种上下文同一输入卡、
+    // 同一发送通道，附件在创作上下文同样可用，不再豁免。
   },
   {
     key: 'send',
@@ -175,23 +220,23 @@ export const AI_PANEL_BUSINESS_DIFFS: readonly { key: string; name: string; why:
   {
     key: 'context-inject',
     name: '上下文注入（引用上文 / @锚定 / 跨书参考）',
-    why: '两处读的上下文不同：全局读当前页面（孵化页由全局面板承接阶段上下文），创作读章节正文 + 锚定',
+    why: '同一面板按上下文读不同材料：全局读当前页面，孵化带项目/熔炼会话，创作带作品与显式引用（正文不自动进模型）',
   },
   {
     key: 'anchors',
     name: '引用上文 / 群聊胶囊',
     why:
-      '创作面板是 @锚定 + 跨书参考，全局面板是引用上下文 + 群聊；能力集不同，不统一。' +
+      '锚点内容随上下文变（创作 @锚定 + 跨书参考，全局引用上下文 + 群聊），入口同一套，不按上下文拆能力。' +
       '（联网曾经也在这条差异里 —— T-364 已统一成输入卡底行的共享件，见上面的 web-search）',
   },
   {
     key: 'business-actions',
     name: '业务动作（采纳候选 / 插入正文 / 生图）',
-    why: '各面板的落点不同：创作插入章节正文，全局只做对话（孵化页亦走全局面板）',
+    why: '落点随上下文变：创作上下文可插入章节正文，全局/孵化只做对话与候选采纳',
   },
 ] as const;
 
-/** 给定面板 + 能力：允许缺席时返回原因，否则 null */
+/** 给定上下文 + 能力：允许缺席时返回原因，否则 null */
 export function capabilityExemption(
   spec: AiPanelCapabilitySpec,
   panel: AiPanelId,
@@ -199,7 +244,7 @@ export function capabilityExemption(
   return spec.exempt?.[panel] ?? null;
 }
 
-/** 某个面板在清单里「应该具备」的能力（去掉豁免的） */
+/** 某个上下文在清单里「应该具备」的能力（去掉豁免的） */
 export function requiredCapabilities(panel: AiPanelId): readonly AiPanelCapabilitySpec[] {
   return AI_PANEL_CAPABILITIES.filter((spec) => !capabilityExemption(spec, panel));
 }

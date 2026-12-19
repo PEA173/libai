@@ -1,10 +1,19 @@
 """
-Obsidian 知识库集成 API
+Obsidian 知识库集成 API（旧域，已弃用 / deprecated）
 
-功能：
+功能漏修复批2（B-05）：现行入口已换成 connectors-center（设置里
+「连接 Obsidian」走连接器域），本域 8 条端点前端零调用，属整域悬空。
+处置口径：**不直接删路由**——旧版本客户端/脚本可能仍在调用，删掉会
+把「已弃用」变成不可诊断的 404；整域标记 deprecated（OpenAPI
+deprecated + 响应头 X-Libai-Deprecated），健康诊断页同步标注。
+导入端点维持 501 明示（素材库已永久移除）；导出/浏览暂保留可用，
+待连接器域补齐导出能力后再整域下线。写端点（改 Vault 配置、导出
+写文件）补设备密钥门禁，与同类破坏性端点一致。
+
+原功能：
 - 配置 Obsidian Vault 路径
 - 连接状态检测
-- 导入/同步 Markdown 笔记
+- 导入/同步 Markdown 笔记（已 501）
 - Vault 文件浏览
 """
 import os
@@ -13,14 +22,28 @@ import sys
 import logging
 from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import JSONResponse
+
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel
 
 from app.core.database import get_db
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/obsidian", tags=["Obsidian"])
+def _deprecated_header(response: Response):
+    """整域弃用明示：每个成功响应带弃用头，调用方一眼可知应迁移连接器域。"""
+    response.headers["X-Libai-Deprecated"] = "obsidian-legacy; use connectors-center"
+    response.headers["Deprecation"] = "true"
+
+
+router = APIRouter(
+    prefix="/api/obsidian",
+    tags=["Obsidian"],
+    deprecated=True,
+    dependencies=[Depends(_deprecated_header)],
+)
 
 
 # ============================================================
@@ -215,7 +238,7 @@ async def get_vault_config():
     return {"success": False, "msg": "数据库连接失败"}
 
 
-@router.post("/vault/config")
+@router.post("/vault/config", dependencies=[Depends(require_destructive_auth)])
 async def save_vault_config(config: VaultConfig):
     """保存 Obsidian Vault 配置"""
     vault_path = os.path.abspath(os.path.expanduser(config.vault_path))
@@ -365,14 +388,15 @@ async def get_vault_file(path: str):
 
 @router.post("/sync/import")
 async def import_from_vault(path: str = ""):
-    """素材库功能已移除，导入接口不可用"""
-    raise HTTPException(
+    """素材库功能已移除，导入接口不可用（501 明示保留，带弃用头）。"""
+    return JSONResponse(
         status_code=501,
-        detail="素材库功能已永久移除，Obsidian 笔记导入功能当前不可用"
+        content={"detail": "素材库功能已永久移除，Obsidian 笔记导入功能当前不可用"},
+        headers={"X-Libai-Deprecated": "obsidian-legacy; use connectors-center", "Deprecation": "true"},
     )
 
 
-@router.post("/sync/export")
+@router.post("/sync/export", dependencies=[Depends(require_destructive_auth)])
 async def export_to_vault(novel_id: str, path: str = ""):
     """导出小说内容到 Obsidian Vault"""
     async for db in get_db():

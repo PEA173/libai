@@ -106,7 +106,9 @@ describe('SkillManagerPro 系统提示词抽屉', () => {
     expect(within(drawer).getAllByText(/开始前读：/).length).toBeGreaterThanOrEqual(5);
     expect(within(drawer).getAllByText(/完成后记：/).length).toBeGreaterThanOrEqual(5);
     expect(within(drawer).getAllByText(/不可改：/).length).toBeGreaterThanOrEqual(5);
-    expect(within(drawer).getAllByRole('switch').every((el) => el.hasAttribute('disabled'))).toBe(true);
+    // 系统提示词常开运行、不给假开关（批3D/C-03 同口径）
+    expect(within(drawer).queryAllByRole('switch')).toHaveLength(0);
+    expect(within(drawer).getAllByText('系统规则 · 常开').length).toBeGreaterThan(0);
     const text = drawer.textContent || '';
     for (const banned of ['只读保护', '底层规则', '内部模板', 'T-', '§']) {
       expect(text).not.toContain(banned);
@@ -118,10 +120,12 @@ describe('SkillManagerPro 系统提示词抽屉', () => {
     await loaded();
     fireEvent.click(screen.getByRole('button', { name: '系统提示词' }));
     await screen.findByRole('dialog');
-    fireEvent.click(document.querySelector('.ant-drawer-close') as Element);
+    fireEvent.click(document.querySelector('.ant-modal-close') as Element);
+    // Modal 关闭走离场动画，jsdom 里动画不结束、节点不卸载；
+    // 断言进入离场态（ant-zoom-leave）即关闭已生效。
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      expect(screen.queryByText('humanizer_de_ai_audit')).not.toBeInTheDocument();
+      const dlg = screen.queryByRole('dialog');
+      expect(dlg === null || dlg.className.includes('ant-zoom-leave')).toBe(true);
     });
   });
 });

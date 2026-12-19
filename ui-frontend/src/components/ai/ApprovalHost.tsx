@@ -29,7 +29,9 @@ import {
   AI_WRITE_NOTICE_TITLE,
   aiWritePendingMore,
 } from '../../design-system/copy/plainCopy';
-import { AIWriteApprovalHost, APPROVAL_NUDGE_EVENT, findVisibleComposer } from './AIWriteApprovalHost';
+import { AIWriteApprovalHost, APPROVAL_NUDGE_EVENT, findVisibleComposer, setPendingApprovalCount } from './AIWriteApprovalHost';
+
+export { usePendingApprovalCount, getPendingApprovalCount } from './AIWriteApprovalHost';
 import type { AIWriteTicket } from './AIWriteApprovalCard';
 
 type Claimant = { token: symbol; promote: () => void };
@@ -336,6 +338,11 @@ export const AIWriteApprovalNotifier: React.FC = () => {
       await load();
     }
   }, [antdMessage, load]);
+
+  // A1：收起态也上报待审批数（含已手动收起的通知——工单仍在等裁决，悬浮球须亮）
+  useEffect(() => {
+    setPendingApprovalCount(tickets.length);
+  }, [tickets.length]);
 
   const visible = useMemo(
     () => tickets.filter((item) => dismissed.indexOf(item.ticket_id) < 0),

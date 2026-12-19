@@ -640,15 +640,15 @@ def resolve_acl_module_path() -> Tuple[Optional[Path], str]:
     root = dsh_root_from_env()
     if root is None:
         return None, (
-            f"{ACL_UNAVAILABLE_TEXT}：DSH 安装根未知（环境变量 DSH_ROOT 未设置）；"
-            "DSH 桌面版把该包打进 resources/app.asar，plain node 无法从 asar 导入，"
-            "需要受限执行世界时请把 DSH_ROOT 指向已解包的 DSH 安装目录"
+            f"{ACL_UNAVAILABLE_TEXT}：梨白内核安装根未知（环境变量 DSH_ROOT 未设置）；"
+            "梨白内核运行时把该包打进 resources/app.asar，plain node 无法从 asar 导入，"
+            "需要受限执行世界时请把 DSH_ROOT 指向已解包的梨白内核安装目录"
         )
     module = root.joinpath(*ACL_MODULE_TAIL)
     if not module.is_file():
         return None, (
             f"{ACL_UNAVAILABLE_TEXT}：{module} 不存在"
-            "（DSH 桌面版把该包打进 resources/app.asar，plain node 无法从 asar 导入）"
+            "（梨白内核运行时把该包打进 resources/app.asar，plain node 无法从 asar 导入）"
         )
     return module, ""
 
@@ -1061,7 +1061,7 @@ def build_default_registry() -> SeamRegistry:
     reg.provide(ServiceProvider("sandbox-shell", "subprocess", "sandbox", SandboxShell(), "拒绝子进程"))
     # P1-8：terminal 的执行世界。local 保持旧行为；sandbox 走 DSH ACL（或远端 HTTP）
     reg.provide(ServiceProvider("local-confine", "confine", "local", LocalConfine(), "本机子进程（不隔离）"))
-    reg.provide(ServiceProvider("sandbox-confine", "confine", "sandbox", SandboxConfine(), "DSH Windows ACL / 远端 HTTP"))
+    reg.provide(ServiceProvider("sandbox-confine", "confine", "sandbox", SandboxConfine(), "梨白内核 Windows ACL / 远端 HTTP"))
     # tools 不绑定执行世界：local 与 sandbox 共用同一份“服务→注册表”解析
     reg.provide(ServiceProvider("registry-tools-local", "tools", "local", ToolsSeamProvider(), "工具服务/注册表"))
     reg.provide(ServiceProvider("registry-tools-sandbox", "tools", "sandbox", ToolsSeamProvider(), "工具服务/注册表"))

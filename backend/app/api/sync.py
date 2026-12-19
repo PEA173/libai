@@ -1,11 +1,19 @@
 """
 WebDAV 云同步 API 路由
 提供上传/下载/测试连接三类端点，通过坚果云等 WebDAV 服务同步创作数据。
+
+功能漏修复批2（危险裸端点加固）：本域无前端入口，upload 把整库 app.db
+发往调用方给的地址、download 整库覆盖 app.db、lan/toggle 开局域网服务、
+lan/pack 导出全部项目包。此前均无端点级鉴权（远程 PIN 即可调用），
+现与同类破坏性端点一致，只认设备密钥（require_destructive_auth）；
+lan/status、lan/qr 为只读状态（不含 token 明文）保持原样。
 """
 import logging
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
+
+from app.middleware.auth import require_destructive_auth
 
 from app.services.webdav_sync_service import WebDavSyncService
 
@@ -33,7 +41,7 @@ class WebDavTestRequest(BaseModel):
 
 # ---------- 端点 ----------
 
-@router.post("/webdav/upload")
+@router.post("/webdav/upload", dependencies=[Depends(require_destructive_auth)])
 async def webdav_upload(req: WebDavSyncRequest):
     """上传数据到 WebDAV"""
     try:
@@ -62,7 +70,7 @@ async def webdav_upload(req: WebDavSyncRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/webdav/download")
+@router.post("/webdav/download", dependencies=[Depends(require_destructive_auth)])
 async def webdav_download(req: WebDavSyncRequest):
     """从 WebDAV 下载数据（安全加固：备份 + 完整性校验）"""
     try:
@@ -119,7 +127,7 @@ async def webdav_download(req: WebDavSyncRequest):
         raise HTTPException(status_code=500, detail="云同步下载失败，请稍后重试")
 
 
-@router.post("/webdav/test")
+@router.post("/webdav/test", dependencies=[Depends(require_destructive_auth)])
 async def webdav_test(req: WebDavTestRequest):
     """测试 WebDAV 连接"""
     try:
@@ -146,7 +154,7 @@ async def lan_status():
     data = await get_lan_status()
     return {"code": 0, "message": "success", "data": data}
 
-@router.post("/lan/toggle")
+@router.post("/lan/toggle", dependencies=[Depends(require_destructive_auth)])
 async def lan_toggle(req: LanToggleRequest):
     """设置 LAN 同步开关 (默认关闭, 用户显式开启)"""
     from app.services.lan_sync_service import set_lan_enabled
@@ -160,7 +168,7 @@ async def lan_qr():
     data = await get_lan_qr()
     return {"code": 0, "message": "success", "data": data}
 
-@router.get("/lan/pack")
+@router.get("/lan/pack", dependencies=[Depends(require_destructive_auth)])
 async def lan_pack(download: bool = False):
     """获取 LAN 打包数据 (复用 WebDAV 打包, 支持直接下载文件流)"""
     from app.services.lan_sync_service import pack_projects_for_lan

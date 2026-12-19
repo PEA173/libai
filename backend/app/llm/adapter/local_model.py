@@ -35,8 +35,7 @@ class LocalLlamaAdapter:
             from llama_cpp import Llama
         except ImportError:
             raise ImportError(
-                "llama-cpp-python package is required for LocalLlamaAdapter. "
-                "Install it with: pip install llama-cpp-python"
+                "本地模型组件 llama-cpp-python 组件缺失，请在设置/健康页补齐或重装"
             )
 
         self._model = Llama(model_path=model_path, n_ctx=n_ctx)

@@ -69,6 +69,7 @@ export const MCPSettingsSection: React.FC = () => {
   // P1-2：资源浏览器（resources / resource templates）+ 预设目录 + 内核同步提示
   const [presets, setPresets] = useState<MCPPresetItem[]>([]);
   const [presetsLoading, setPresetsLoading] = useState<boolean>(false);
+  const [presetsFailed, setPresetsFailed] = useState<boolean>(false);
   const [serverResources, setServerResources] = useState<MCPResourceItem[]>([]);
   const [resourceTemplates, setResourceTemplates] = useState<MCPResourceTemplateItem[]>([]);
   const [resourceViews, setResourceViews] = useState<Record<string, MCPResourceReadView>>({});
@@ -121,9 +122,11 @@ export const MCPSettingsSection: React.FC = () => {
       const res = await mcpApi.listPresets();
       const list = res?.data?.presets ?? (res as any)?.presets;
       setPresets(Array.isArray(list) ? list : []);
+      setPresetsFailed(false);
     } catch (err) {
       console.warn('[mcp] 读取预设目录失败', err);
       setPresets([]);
+      setPresetsFailed(true);
     } finally {
       setPresetsLoading(false);
     }
@@ -719,7 +722,16 @@ export const MCPSettingsSection: React.FC = () => {
               {presetsLoading ? (
                 <Spin size="small" />
               ) : presets.length === 0 ? (
-                <Text type="secondary" style={{ fontSize: 12 }}>预设目录暂时不可用，可直接手动填写下方配置。</Text>
+                <Space size={8} wrap>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {presetsFailed
+                      ? '预设目录读取失败（不等于没有预设），可重试，或直接手动填写下方配置。'
+                      : '预设目录暂时为空，可直接手动填写下方配置。'}
+                  </Text>
+                  <Button size="small" icon={<ReloadOutlined />} loading={presetsLoading} onClick={() => void fetchPresets()}>
+                    重新读取预设
+                  </Button>
+                </Space>
               ) : (
                 <Space wrap size={[6, 6]}>
                   {presets.map(preset => {

@@ -23,6 +23,18 @@ export interface ChapterPublishState {
 }
 
 /** 版本摘要（列表项，不含正文：一版正文可能上万字） */
+/* ===== 章节回收站（B-01：删章进 recycle_bin，此前前端无恢复入口）===== */
+
+/** 已删除章节一条（不含正文；标题/字数由后端从原始数据摘要） */
+export interface RecycleChapterItem {
+  id: string;
+  chapterId: string;
+  title: string;
+  chapterNumber: number | null;
+  wordCount: number | null;
+  deletedAt: string;
+}
+
 export interface ChapterVersionSummary {
   version: number;
   createdAt: string;
@@ -143,6 +155,48 @@ export const novelApi = {
   
   deleteChapter: (novelId: string, chapterId: string) =>
     client.delete<any, ApiResponse<void>>(`/novel/${novelId}/chapters/${chapterId}`),
+
+  // ===== 章节回收站：列表 / 恢复 / 彻底删除 / 清空 =====
+  // 失败一律抛错让界面明示，不塌成「回收站是空的」。
+
+  listRecycleChapters: async (novelId: string): Promise<RecycleChapterItem[]> => {
+    const resp: any = await client.get(`/novel/${novelId}/recycle/list`);
+    const data: any = unwrapData<any>(resp);
+    const items: any = data?.items;
+    if (!Array.isArray(items)) throw new Error('回收站列表读取失败');
+    return items
+      .filter((it: any) => String(it?.item_type ?? 'chapter') === 'chapter')
+      .map((it: any) => ({
+        id: String(it.id),
+        chapterId: String(it.chapter_id ?? ''),
+        title: String(it.title ?? ''),
+        chapterNumber: it.chapter_number == null ? null : Number(it.chapter_number),
+        wordCount: it.word_count == null ? null : Number(it.word_count),
+        deletedAt: String(it.deleted_at ?? ''),
+      }));
+  },
+
+  restoreRecycleChapter: async (novelId: string, itemId: string): Promise<void> => {
+    const resp: any = await client.post(`/novel/${novelId}/recycle/restore/${itemId}`);
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(resp?.message || '恢复失败');
+    }
+  },
+
+  deleteRecycleChapter: async (novelId: string, itemId: string): Promise<void> => {
+    const resp: any = await client.delete(`/novel/${novelId}/recycle/${itemId}`);
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(resp?.message || '彻底删除失败');
+    }
+  },
+
+  emptyRecycleChapters: async (novelId: string): Promise<number> => {
+    const resp: any = await client.delete(`/novel/${novelId}/recycle/empty`);
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(resp?.message || '清空回收站失败');
+    }
+    return Number(unwrapData<any>(resp)?.deleted_count ?? 0);
+  },
 
   // ===== 章节版本与发布（T-261）=====
 

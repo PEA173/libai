@@ -350,6 +350,7 @@ export const AssistantComposerArea: React.FC<AssistantComposerAreaProps> = ({
           modelId={modelId || undefined}
           onModelChange={onModelChange}
           showCount
+          enableVoice
           onAttach={() => fileInputRef.current?.click()}
           attachDisabled={isStreaming}
           afterAttach={

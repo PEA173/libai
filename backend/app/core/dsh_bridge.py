@@ -548,11 +548,11 @@ def dsh_available(profile: str | None = None) -> tuple[bool, str]:
         return False, f"node 不可执行：PATH 中找不到 {node!r}"
     entry = _cli_entry()
     if not entry.is_file():
-        return False, f"DSH CLI 入口不存在：{entry}"
+        return False, f"梨白内核入口不存在：{entry}"
     name = _profile_name(profile)
     profile_dir = _profile_dir(name)
     if not profile_dir.is_dir():
-        return False, f"DSH profile 目录不存在：{profile_dir}"
+        return False, f"梨白内核配置目录不存在：{profile_dir}"
     return True, f"cli={entry} profile={name} node={node_path}"
 
 
@@ -898,7 +898,7 @@ def _inject_provider_key(
         if selected_env is None:
             known = ", ".join(sorted(set(PROVIDER_KEY_ENV) | set(ROUTE_DECLARED_KEY_ENV)))
             return False, (
-                f"provider={provider!r}（model={model_id}）在 DSH 侧没有对应环境变量；"
+                f"provider={provider!r}（model={model_id}）在梨白内核侧没有对应环境变量；"
                 f"已知映射：{known}。需要在 profile 里为该 provider 声明路由与 apiKeyEnv"
             )
         targets.setdefault(selected_env, provider)
@@ -4186,7 +4186,7 @@ async def run_assistant_stream(
 
         entry = _cli_entry()
         if not entry.is_file():
-            reason = f"DSH CLI 入口不存在：{entry}"
+            reason = f"梨白内核入口不存在：{entry}"
             logger.error("[dsh] %s", reason)
             last_error = {
                 "type": "error",

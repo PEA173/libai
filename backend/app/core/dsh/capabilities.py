@@ -503,7 +503,7 @@ def _check_tool_whitelist(
             "tool_whitelist",
             label,
             False,
-            f"权限档「{access_mode_label(mode)}」（{mode}，来自：{mode_why}）不放行这些 DSH 原生"
+            f"权限档「{access_mode_label(mode)}」（{mode}，来自：{mode_why}）不放行这些梨白内核原生"
             f"工具提供方：{', '.join(out_of_scope)}；本档允许 {len(allowed)} 个"
             f"（{', '.join(sorted(allowed))}）⇒ 越出本档权限",
         )

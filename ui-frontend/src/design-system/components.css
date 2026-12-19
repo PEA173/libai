@@ -1020,6 +1020,15 @@ header .ant-badge { display: inline-flex; align-items: center; }
   z-index: var(--ds-z-control);
 }
 .ds-side-bar-resizer:hover, .ds-side-bar-resizer-active { background: var(--ds-accent); }
+/* 视觉 4px、命中区扩到 12px（边角把手不能只有 4px 可抓） */
+.ds-side-bar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+}
 
 /* 面包屑：视图 › 页面 · 当前对象 */
 .ds-breadcrumb { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1113,7 +1122,7 @@ header .ant-badge { display: inline-flex; align-items: center; }
   background: var(--ds-accent);
   box-shadow: 0 0 0 1px var(--ds-surface), 0 0 6px var(--ds-accent-soft);
   pointer-events: none;
-  z-index: 3;
+  z-index: var(--ds-z-base);
 }
 .ds-editor-tab-insert-line-invalid {
   background: var(--ds-error);
@@ -1139,7 +1148,9 @@ header .ant-badge { display: inline-flex; align-items: center; }
      等分还保证长标题不能把邻居挤成「梗…」：上一版 max-width 260 时，
      1440 宽下《不懂别乱说…》那条占 260px，「梗库」标题只剩 9px。 */
   flex: 1 1 0;
-  min-width: 68px;
+  /* 68px 时图标+关闭×吃掉大半，标题只剩 1 字（2026-12-19 排查）；92px 至少露 2-3 字，
+     再放不下走横滚 + ▼ 列表 */
+  min-width: 92px;
   /* C-06：标签上限 260→200，关闭 × 不再离标题老远 */
   max-width: 200px;
   white-space: nowrap;
@@ -1198,6 +1209,8 @@ header .ant-badge { display: inline-flex; align-items: center; }
   color: var(--ds-text-primary);
 }
 .ds-editor-tab-active {
+  /* 当前页标签保底能读全名（短名），不被邻居挤成 1 字 */
+  min-width: 132px;
   background: var(--ds-surface);
   border-color: var(--ds-separator);
   box-shadow: var(--ds-shadow-sm, var(--ds-shadow-floating));
@@ -1222,7 +1235,8 @@ header .ant-badge { display: inline-flex; align-items: center; }
 .ds-editor-tab-overflow { position: relative; display: flex; align-items: center; flex-shrink: 0; }
 .ds-editor-tab-overflow-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  height: 100%; width: 26px; padding: 0;
+  /* 父容器无确定高度时 height:100% 塌成 12px（2026-12-19 实测 26×12） */
+  height: 34px; width: 28px; padding: 0; align-self: center;
   border: none; border-left: 1px solid var(--ds-separator);
   background: transparent; color: var(--ds-text-secondary); cursor: pointer;
 }
@@ -1296,8 +1310,9 @@ header .ant-badge { display: inline-flex; align-items: center; }
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
+  margin-right: -4px;
   padding: 0;
   border: none;
   border-radius: 4px;
@@ -1617,6 +1632,23 @@ html.ds-resizing *::after {
 .ant-input-affix-wrapper > textarea.ant-input {
   background: transparent !important;
 }
+/* InputNumber 步进器常显：antd v6 默认 opacity:0/width:0 只在 hover 现身，
+   看起来像普通文本框、步进器整块缺失（2026-12-19 设置页实测 0×32）。
+   交互元素无 hover 也须可见。 */
+.ant-input-number .ant-input-number-actions {
+  opacity: 1 !important;
+  width: 22px !important;
+  flex-shrink: 0;
+  border-inline-start: 1px solid var(--ds-border);
+}
+.ant-input-number .ant-input-number-action {
+  width: 22px !important;
+  color: var(--ds-text-secondary);
+}
+.ant-input-number .ant-input-number-action:hover {
+  color: var(--ds-text-primary);
+  background: var(--ds-hover-bg, var(--ds-fill-quaternary));
+}
 
 /* VVD 风格 ComposerBar 极简高质感输入框 */
 .ds-composer-textarea.ant-input {
@@ -1628,6 +1660,27 @@ html.ds-resizing *::after {
 }
 .ds-composer-textarea.ant-input:focus,
 .ds-composer-textarea.ant-input-focused {
+  border-color: var(--ds-accent) !important;
+  box-shadow: 0 0 0 2px var(--ds-focus-ring) !important;
+  /* 边框变色 + 外圈已是聚焦指示，再叠全局 outline 就成三圈 */
+  outline: none !important;
+}
+/* 胶囊模式（分享/引用胶囊与输入框同一外框）：外壳是唯一的框，内层 textarea
+   不许再自带边框/底色——否则双框，且贴在外壳右下角的语音按钮正好跨在内框
+   边线上（用户 2026-12-19 截图：按钮压边框）。聚焦态改画在外壳上。 */
+.ds-composer-textarea.ds-composer-textarea--capsule.ant-input,
+.ds-composer-textarea.ds-composer-textarea--capsule.ant-input:focus,
+.ds-composer-textarea.ds-composer-textarea--capsule.ant-input-focused {
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  /* 全局 :focus-visible 的 2px outline 也要压掉，否则内层仍有一圈蓝框 */
+  outline: none !important;
+}
+.ds-composer-shell--capsule {
+  transition: border-color var(--ds-duration-control) var(--ds-ease-standard), box-shadow var(--ds-duration-control) var(--ds-ease-standard);
+}
+.ds-composer-shell--capsule:has(.ds-composer-textarea:focus) {
   border-color: var(--ds-accent) !important;
   box-shadow: 0 0 0 2px var(--ds-focus-ring) !important;
 }
@@ -1768,7 +1821,8 @@ html.ds-resizing *::after {
    单层胶囊，禁止同时给 wrapper 与 content 加边框阴影导致双层套框。
    ============================================================================ */
 .ant-message {
-  top: 42px !important;
+  /* 避开 44px 顶栏 + 页面工具栏行：42px 时 toast 正压在榜单 pill/模型选择器上 */
+  top: 92px !important;
   left: 0 !important;
   right: 0 !important;
   inset-inline-start: 0 !important;
@@ -1798,10 +1852,34 @@ html.ds-resizing *::after {
 }
 
 .ant-message .ant-message-notice-wrapper {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  padding: 0 !important;
+  /* antd v6 DOM：notice > wrapper > icon + title，没有旧版 notice-content。
+     胶囊底必须画在 wrapper 上，否则 toast 是无底裸字压在工具栏上（2026-12-19 实测）。 */
+  display: inline-flex !important;
+  align-items: center;
+  gap: 7px;
+  width: max-content !important;
+  max-width: min(480px, calc(100vw - 48px)) !important;
+  background: var(--ds-surface-elevated) !important;
+  border: 1px solid var(--ds-border) !important;
+  box-shadow: var(--ds-shadow-floating) !important;
+  border-radius: var(--ds-radius-pill) !important;
+  padding: 6px 14px !important;
+  font-size: 12.5px !important;
+  font-weight: var(--ds-weight-medium);
+  line-height: 1.45 !important;
+  color: var(--ds-text-primary);
+  backdrop-filter: blur(12px);
+  pointer-events: auto;
+}
+.ant-message .ant-message-notice-title {
+  white-space: normal;
+  word-break: break-word;
+  text-align: left;
+}
+.ant-message .ant-message-notice-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
 }
 
 .ant-message .ant-message-notice-content {

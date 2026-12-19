@@ -2,6 +2,9 @@
 # 说明：仅列出导出/导入等功能链路需要的直接第三方依赖，版本固定以保证安装版可复现。
 # 安装：backend\venv_win\Scripts\python.exe -m pip install -r backend\requirements.txt
 # 打包：libai-backend.spec 已为下列模块补充 hiddenimports / datas（reportlab 需数据文件）。
+# 全量依赖真源：backend/requirements-full.txt（AST import 全量锁定清单，D-08）；
+# 本文件只是导出/导入链路子集，打包前 release.ps1 跑 scripts/release/check_deps.py
+# 按全量清单校验 venv，必带项缺失直接中止打包。
 
 # 正文导出 docx / 设定集 docx 导出 / DOCX 章节导入
 python-docx==1.1.2

@@ -454,21 +454,17 @@ describe('d) panelCapabilities 的豁免清单', () => {
         expect(/T-\d+/.test(why), spec.key + ' 对 ' + panel.id + ' 的豁免没有卡号：' + why).toBe(true);
       }
     }
-    // 现状：只剩附件一条（创作），别的能力都已同步
-    expect(seen.sort()).toEqual(['attach/creative']);
+    // 现状（2026-12-19 统一面板口径）：豁免清零——旧 attach/creative 豁免
+    // 随旧创作面板退役失效，三种上下文同一输入卡、同一发送通道。
+    expect(seen.sort()).toEqual([]);
   });
 
-  it('附件的「不同步」有事实依据：两个面板的输入卡里确实没有附件能力，而不是漏了', () => {
-    for (const panel of PANELS.slice(1)) {
-      panel.mount();
-      const card = document.body.querySelector('[data-ai-capability="composer"]');
-      expect(card).not.toBeNull();
-      expect(
-        card!.querySelector('[data-ai-capability="attach"]'),
-        panel.label + ' 出现了附件按钮，但它的发送通道收不了附件',
-      ).toBeNull();
-      cleanup();
-      document.body.innerHTML = '';
-    }
+  it('附件无豁免有事实依据：统一面板输入卡里确实有附件能力', () => {
+    PANELS[0].mount();
+    const card = document.body.querySelector('[data-ai-capability="composer"]');
+    expect(card).not.toBeNull();
+    expect(card!.querySelector('[data-ai-capability="attach"]')).not.toBeNull();
+    cleanup();
+    document.body.innerHTML = '';
   });
 });

@@ -4,7 +4,7 @@
  *
  * 钉死四件事：
  * 1. 三态如实分别渲染（未检测到 / 已连接带模型数 / 连接失败），文案互不相同；
- * 2. 没有可用显卡（或固定路径里没有引擎文件）⇒ **整块不渲染**，不是渲染后再报错；
+ * 2. A3：没有可用显卡/缺引擎文件/读取失败 ⇒ 明示卡（原因+路径+重新检测），不整块消失；
  * 3. 模型只来自后端给的固定目录，一个都没有就说「还没有可用的模型」并给落点；
  * 4. 不出现任何下载/安装按钮（20–40GB 模型不由我们下），硬件门槛那句人话只挂在 Tooltip 上。
  */
@@ -143,17 +143,22 @@ describe('StrataEngineSection 三态渲染', () => {
   });
 });
 
-describe('StrataEngineSection 能用的才展示', () => {
-  it('没有可用显卡 ⇒ 整块不渲染', async () => {
+describe('StrataEngineSection 不可用明示（A3）', () => {
+  it('没有可用显卡 ⇒ 明示卡：原因+模型目录路径+重新检测，无启动按钮', async () => {
     mockFetch.mockResolvedValue(
       makeStatus({ gpuAvailable: false, available: false, probeState: 'unavailable_no_gpu' }),
     );
-    const { container } = renderSection();
-    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
-    await waitFor(() => expect(container.textContent).toBe(''));
+    renderSection();
+    await waitFor(() =>
+      expect(screen.getByTestId('strata-engine-unavailable')).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/没有可用的显卡/)).toBeInTheDocument();
+    expect(screen.getByText(/data\/models\/strata/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /重新检测/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /启动引擎/ })).toBeNull();
   });
 
-  it('驱动太老 ⇒ 只留一句「更新显卡驱动后再试」，没有按钮、没有模型列表', async () => {
+  it('驱动太老 ⇒ 明示卡一句「更新显卡驱动后再试」+重新检测，没有模型列表/启动', async () => {
     mockFetch.mockResolvedValue(
       makeStatus({
         probeState: 'unavailable_driver',
@@ -164,15 +169,35 @@ describe('StrataEngineSection 能用的才展示', () => {
     );
     renderSection();
     await waitFor(() => expect(screen.getByText(STRATA_ENGINE_DRIVER_OUTDATED)).toBeInTheDocument());
-    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: /重新检测/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /启动引擎/ })).toBeNull();
     expect(screen.queryByText(STRATA_ENGINE_NO_MODELS)).toBeNull();
   });
 
-  it('固定路径里没有引擎文件 ⇒ 整块不渲染（不给灰按钮+解释）', async () => {
+  it('固定路径里没有引擎文件 ⇒ 明示缺引擎文件+路径+重新检测', async () => {
     mockFetch.mockResolvedValue(makeStatus({ engineInstalled: false, available: false }));
-    const { container } = renderSection();
-    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
-    await waitFor(() => expect(container.textContent).toBe(''));
+    renderSection();
+    await waitFor(() =>
+      expect(screen.getByText(/固定路径里没有引擎文件/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/data\/models\/strata/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /重新检测/ })).toBeInTheDocument();
+  });
+
+  it('读取失败 ⇒ 单独明示+重试，重试成功恢复可用态', async () => {
+    mockFetch.mockRejectedValueOnce(new Error('boom'));
+    mockFetch.mockResolvedValue(makeStatus());
+    renderSection();
+    await waitFor(() =>
+      expect(screen.getByText(/状态读取失败/)).toBeInTheDocument(),
+    );
+    const retry = screen.getByRole('button', { name: /重新检测/ });
+    // antd loading 类有延迟清除，loading 期间点击被吞——等它可点再点（真实用户同理）
+    await waitFor(() => expect(retry.className).not.toContain('ant-btn-loading'));
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.getByText(STRATA_ENGINE_NOT_DETECTED)).toBeInTheDocument(),
+    );
   });
 });
 

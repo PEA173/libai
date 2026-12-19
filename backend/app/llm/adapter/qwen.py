@@ -77,8 +77,7 @@ class QwenAdapter:
             import dashscope
         except ImportError:
             raise ImportError(
-                "dashscope package is required for QwenAdapter. "
-                "Install it with: pip install dashscope"
+                "通义千问组件 dashscope 组件缺失，请在设置/健康页补齐或重装"
             )
 
         # TODO(I-4): 全局状态设置，多实例并发时不安全
@@ -118,8 +117,7 @@ class QwenAdapter:
             import dashscope
         except ImportError:
             raise ImportError(
-                "dashscope package is required for QwenAdapter. "
-                "Install it with: pip install dashscope"
+                "通义千问组件 dashscope 组件缺失，请在设置/健康页补齐或重装"
             )
 
         # TODO(I-4): 全局状态设置，多实例并发时不安全
@@ -157,8 +155,7 @@ class QwenAdapter:
             from dashscope import TextEmbedding
         except ImportError:
             raise ImportError(
-                "dashscope package is required for QwenAdapter. "
-                "Install it with: pip install dashscope"
+                "通义千问组件 dashscope 组件缺失，请在设置/健康页补齐或重装"
             )
 
         # TODO(I-4): 全局状态设置，多实例并发时不安全

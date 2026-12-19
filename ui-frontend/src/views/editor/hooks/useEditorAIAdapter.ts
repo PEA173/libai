@@ -67,8 +67,35 @@ export function useEditorAIAdapter({
     return () => { cancelled = true; };
   }, [activeNovelId]);
 
+  const registeredTargetRef = useRef<string>('');
+  // 真卸载才注销（A9）：依赖变化（切章）只重注册，不走 clearContext 闪断，
+  // 也不冲掉用户手动解绑/会话筛选。
+  useEffect(
+    () => () => {
+      const st = useAIContextStore.getState();
+      if (registeredTargetRef.current) {
+        st.clearContext('editor', registeredTargetRef.current);
+      }
+      st.clearMissingContext('editor');
+    },
+    [],
+  );
+
   useEffect(() => {
-    if (!activeNovelId) return;
+    if (!activeNovelId) {
+      // A9：本应绑定作品却没绑上——明示未绑定，不静默回落通用对话
+      const st = useAIContextStore.getState();
+      if (registeredTargetRef.current) {
+        st.clearContext('editor', registeredTargetRef.current);
+        registeredTargetRef.current = '';
+      }
+      st.setMissingContext({
+        scope: 'editor',
+        reason: '未绑定作品：作品还没加载好或加载失败，快捷指令、写回与作品上下文暂不可用。',
+      });
+      return;
+    }
+    registeredTargetRef.current = String(activeNovelId);
 
     const getSelectionText = (): string => {
       const ed = editorRef.current;
@@ -218,8 +245,5 @@ export function useEditorAIAdapter({
       },
     });
 
-    return () => {
-      useAIContextStore.getState().clearContext('editor');
-    };
   }, [activeNovelId, novelTitle, subLabel, chapterId, chapterTitle]);
 }

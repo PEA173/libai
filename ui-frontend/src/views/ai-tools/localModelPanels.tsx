@@ -688,14 +688,20 @@ export function GgufZoneRecommendCard({
     }
   }, [successCount, onModelChanged]);
 
-  /* 推荐读不到：独立成卡时整块不渲染（空折叠会让人以为「就是没有」）；
-     并进「模型推荐与检索」卡之后必须给一句实话，否则这一档看着像坏了 */
+  /* A14：推荐读不到不静默消失——独立成卡也给明示卡+重试（现挂载为 embed，
+     独立挂载点若再出现同样不漏）；与「真没有匹配模型」严格区分。 */
   if (!loading && !data) {
-    return embed ? (
-      <Text type="secondary" style={{ fontSize: 12 }}>
-        这次没拿到按显存分级的推荐（显存探测失败或模型库暂时不可达），点右上「刷新推荐」再试。
-      </Text>
-    ) : null;
+    const notice = (
+      <Space direction="vertical" size={8}>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          这次没拿到按显存分级的推荐（显存探测失败或模型库暂时不可达，不等于没有推荐模型）。
+        </Text>
+        <Button size="small" onClick={() => void load(true)}>
+          重新读取推荐
+        </Button>
+      </Space>
+    );
+    return embed ? notice : <Card title="本地模型推荐">{notice}</Card>;
   }
 
   const items = (Object.keys(ZONE_META) as RecZone[]).map((zone) => {

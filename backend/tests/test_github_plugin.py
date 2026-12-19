@@ -102,7 +102,7 @@ async def test_设备码未配置明说并走备选(gh_env):
     with pytest.raises(ghp.GitHubError) as exc:
         await ghp.device_flow_start()
     assert exc.value.code == "oauth_not_configured"
-    assert "client_id" in str(exc.value) and "粘贴令牌" in str(exc.value)
+    assert "一键连接" in str(exc.value) and "高级" in str(exc.value)
 
 
 async def test_设备码流程_pending到连接成功(gh_env):

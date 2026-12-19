@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { App } from 'antd';
 import client from '../../api/client';
@@ -40,6 +40,35 @@ const POLL_MS = 4000;
 export const PULL_BACKOFF_MS: readonly number[] = [500, 1000, 2000, 4000];
 /** 唤醒事件名：面板发消息 / 工具一有动静就推它，宿主据此立刻拉一次 */
 export const APPROVAL_NUDGE_EVENT = 'ai-write-approval-nudge';
+
+/* A1：待审批工单计数（模块级真值）——面板态宿主与收起态通知宿主谁在拉工单谁上报，
+   悬浮球据此亮 waiting，不再只认提问卡。计数不清零于卸载：两态切换瞬间不丢信号，
+   下一宿主拉到新结果会覆盖。 */
+let pendingApprovalCount = 0;
+const pendingApprovalListeners = new Set<() => void>();
+export function setPendingApprovalCount(count: number): void {
+  const next = Math.max(0, Math.floor(count) || 0);
+  if (next === pendingApprovalCount) return;
+  pendingApprovalCount = next;
+  pendingApprovalListeners.forEach((fn) => fn());
+}
+export function getPendingApprovalCount(): number {
+  return pendingApprovalCount;
+}
+export function usePendingApprovalCount(): number {
+  return useSyncExternalStore(
+    (fn) => {
+      pendingApprovalListeners.add(fn);
+      return () => pendingApprovalListeners.delete(fn);
+    },
+    getPendingApprovalCount,
+    getPendingApprovalCount,
+  );
+}
+/** 测试用：打回冷启动 */
+export function __resetPendingApprovalCountForTest(): void {
+  setPendingApprovalCount(0);
+}
 
 /** 通知宿主「现在很可能有工单了」。没有 window（SSR/测试）时安静退出。 */
 export function nudgeApprovalPull(): void {
@@ -400,6 +429,9 @@ export const AIWriteApprovalHost: React.FC = () => {
   const [tickets, setTickets] = useState<AIWriteTicket[]>([]);
   const [busy, setBusy] = useState(false);
   const aliveRef = useRef(true);
+  useEffect(() => {
+    setPendingApprovalCount(tickets.length);
+  }, [tickets.length]);
   /** 退避窗口的入口：决定之后要「立刻给下一张卡让路」，但 wake 活在下面的 effect 里 */
   const wakeRef = useRef<(() => void) | null>(null);
 

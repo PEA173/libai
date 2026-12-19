@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ChatJobEvent, ChatSubagentInfo, ChatWorkflowState } from '@/api/ai';
 
 const TERMINAL_JOB_STATUS = new Set(['done', 'failed', 'cancelled', 'completed', 'killed']);
@@ -40,6 +40,13 @@ const STATUS_COLOR: Record<string, string> = {
   cancelled: 'var(--ds-text-tertiary)',
 };
 
+function elapsedText(item: ChatSubagentInfo, now: number): string {
+  if (!item.startedAt) return '';
+  const end = item.finishedAt || now;
+  const sec = Math.max(0, Math.round((end - item.startedAt) / 1000));
+  return sec < 60 ? `${sec} 秒` : `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
+}
+
 function shortId(value: string): string {
   const text = (value || '').trim();
   if (!text) return '';
@@ -74,6 +81,13 @@ export const AgentRuntimePanel: React.FC<{
   const jobs = (state.jobs || []).slice(-5).reverse();
   const [messagingId, setMessagingId] = useState('');
   const [draft, setDraft] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+  const anyRunning = subagents.some((x) => x.status === 'running');
+  useEffect(() => {
+    if (!anyRunning) return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [anyRunning]);
   if (subagents.length === 0 && !workflow && jobs.length === 0) return null;
 
   const canControl = typeof onControl === 'function';
@@ -112,18 +126,31 @@ export const AgentRuntimePanel: React.FC<{
               style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}
             >
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: STATUS_COLOR[item.status] || 'var(--ds-text-tertiary)', flexShrink: 0 }} />
-              <span style={{ flexShrink: 0 }}>{item.provider === 'spawn' ? '派生' : (item.provider || '子代理')}</span>
+              <span data-testid="agent-subagent-role" style={{ flexShrink: 0 }}>{item.role || (item.provider === 'spawn' ? '派生' : (item.provider || '子代理'))}</span>
               <span style={{ color: 'var(--ds-text-tertiary)', flexShrink: 0 }}>{shortId(item.childSessionId)}</span>
               <span style={{ color: STATUS_COLOR[item.status] || 'var(--ds-text-tertiary)', flexShrink: 0 }}>
                 {STATUS_LABEL[item.status] || item.status}
               </span>
-              {item.lastMessage && (
+              {elapsedText(item, now) && (
+                <span data-testid="agent-subagent-elapsed" style={{ color: 'var(--ds-text-tertiary)', flexShrink: 0 }}>
+                  {elapsedText(item, now)}
+                </span>
+              )}
+              {item.status === 'running' && (
+                <span style={{ color: 'var(--ds-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                  · 正在执行子任务，结果回来会显示在这里
+                </span>
+              )}
+              {item.status !== 'running' && item.lastMessage && (
                 <span
                   title={item.lastMessage}
                   style={{ color: 'var(--ds-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}
                 >
                   · {item.lastMessage.slice(0, 80)}
                 </span>
+              )}
+              {item.status === 'failed' && item.stopReason && (
+                <span style={{ color: 'var(--ds-error)', flexShrink: 0 }}>· {item.stopReason}</span>
               )}
               {canControl && item.status === 'running' && item.childSessionId && (
                 <>
@@ -180,6 +207,14 @@ export const AgentRuntimePanel: React.FC<{
                   发送
                 </button>
               </div>
+            )}
+            {item.status !== 'running' && item.lastMessage && item.lastMessage.length > 80 && (
+              <details data-testid="agent-subagent-result" style={{ paddingLeft: 12, minWidth: 0 }}>
+                <summary style={{ cursor: 'pointer', color: 'var(--ds-text-tertiary)', fontSize: 11 }}>查看子代理结果</summary>
+                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--ds-text-secondary)', maxHeight: 160, overflowY: 'auto', padding: '4px 0' }}>
+                  {item.lastMessage}
+                </div>
+              </details>
             )}
             </React.Fragment>
           ))}

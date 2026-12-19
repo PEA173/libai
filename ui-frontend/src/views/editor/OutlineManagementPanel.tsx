@@ -138,6 +138,8 @@ function ItemListTab({
   extraAction,
   emptyAction,
   onReorder,
+  loadError,
+  onRetry,
 }: {
   items: CreativeItem[];
   loading: boolean;
@@ -156,6 +158,9 @@ function ItemListTab({
   /** 空态真按钮（文案与按钮对齐，不指不存在的右上角） */
   emptyAction?: React.ReactNode;
   onReorder?: (newItems: CreativeItem[]) => void;
+  /** A11：加载失败错误态（与真空区分；错误态不引导新增） */
+  loadError?: string | null;
+  onRetry?: () => void;
 }) {
   const [keyword, setKeyword] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -232,6 +237,8 @@ function ItemListTab({
           type="primary"
           icon={<PlusOutlined />}
           size="small"
+          disabled={Boolean(loadError)}
+          title={loadError ? '数据没读到，先重试读取，避免重复新增' : undefined}
           onClick={onCreate}
           style={{ background: dsStatic['brand-500'] }}
         >
@@ -241,7 +248,17 @@ function ItemListTab({
 
       <div style={{ flex: 1, overflow: 'auto', paddingRight: 4 }}>
         <Spin spinning={loading}>
-          {filtered.length === 0 ? (
+          {loadError ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={loadError}
+              style={{ padding: '24px 0 16px' }}
+            >
+              <Button size="small" icon={<SyncOutlined />} onClick={onRetry} data-testid="outline-load-retry">
+                重新读取
+              </Button>
+            </Empty>
+          ) : filtered.length === 0 ? (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={emptyText}
@@ -448,6 +465,22 @@ export default function OutlineManagementPanel({
   const [timelineItems, setTimelineItems] = useState<CreativeItem[]>([]);
   const [itemItems, setItemItems] = useState<CreativeItem[]>([]);
   const [loading, setLoading] = useState(false);
+  // A11：五类数据加载失败与真空分开记（key: outline/world/character/timeline/item）
+  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
+  const markLoadError = useCallback((key: string, label: string) => {
+    setLoadErrors((prev) => ({
+      ...prev,
+      [key]: `${label}读取失败，暂时无法确认有没有数据（不是已清空）。先重新读取，不要按空数据重复新增。`,
+    }));
+  }, []);
+  const clearLoadError = useCallback((key: string) => {
+    setLoadErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
 
   // 表单与弹窗状态
   const [modalOpen, setModalOpen] = useState(false);
@@ -474,12 +507,13 @@ export default function OutlineManagementPanel({
         const list = res.data || [];
         const normalized = list.map((r: any) => normalizePanelItem('outline', r));
         setOutlineItems(normalized.sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0)));
+        clearLoadError('outline');
       }
     } catch (e: any) {
-      setOutlineItems([]);
-      console.warn('[OutlineManagementPanel] 暂无大纲数据: ' + (e?.message || '请稍后再试'));
+      markLoadError('outline', '大纲');
+      console.warn('[OutlineManagementPanel] 大纲读取失败: ' + (e?.message || '请稍后再试'));
     }
-  }, [novelId]);
+  }, [novelId, clearLoadError, markLoadError]);
 
   // 2. 获取世界观
   const fetchWorld = useCallback(async () => {
@@ -488,12 +522,13 @@ export default function OutlineManagementPanel({
       const res = (await worldApi.list(novelId)) as any;
       if (res.code === 0 || res.data) {
         setWorldItems((res.data || []).map((r: any) => normalizePanelItem('world', r)));
+        clearLoadError('world');
       }
     } catch (e: any) {
-      setWorldItems([]);
-      console.warn('[OutlineManagementPanel] 暂无世界观数据: ' + (e?.message || '请稍后再试'));
+      markLoadError('world', '世界观');
+      console.warn('[OutlineManagementPanel] 世界观读取失败: ' + (e?.message || '请稍后再试'));
     }
-  }, [novelId]);
+  }, [novelId, clearLoadError, markLoadError]);
 
   // 3. 获取角色人设
   const fetchCharacters = useCallback(async () => {
@@ -502,12 +537,13 @@ export default function OutlineManagementPanel({
       const res = (await charactersApi.list(novelId)) as any;
       if (res.code === 0 || res.data) {
         setCharacterItems((res.data || []).map((r: any) => normalizePanelItem('character', r)));
+        clearLoadError('character');
       }
     } catch (e: any) {
-      setCharacterItems([]);
-      console.warn('[OutlineManagementPanel] 暂无角色数据: ' + (e?.message || '请稍后再试'));
+      markLoadError('character', '人物档案');
+      console.warn('[OutlineManagementPanel] 角色读取失败: ' + (e?.message || '请稍后再试'));
     }
-  }, [novelId]);
+  }, [novelId, clearLoadError, markLoadError]);
 
   // 4. 获取时间线事件
   const fetchTimeline = useCallback(async () => {
@@ -516,12 +552,13 @@ export default function OutlineManagementPanel({
       const res = (await timelineApi.list(novelId)) as any;
       if (res.code === 0 || res.data) {
         setTimelineItems((res.data || []).map((r: any) => normalizePanelItem('timeline', r)));
+        clearLoadError('timeline');
       }
     } catch (e: any) {
-      setTimelineItems([]);
-      console.warn('[OutlineManagementPanel] 暂无时间线数据: ' + (e?.message || '请稍后再试'));
+      markLoadError('timeline', '时间线');
+      console.warn('[OutlineManagementPanel] 时间线读取失败: ' + (e?.message || '请稍后再试'));
     }
-  }, [novelId]);
+  }, [novelId, clearLoadError, markLoadError]);
 
   // 5. 获取物品
   const fetchItems = useCallback(async () => {
@@ -531,12 +568,13 @@ export default function OutlineManagementPanel({
       if (res?.code === 0 || res?.data) {
         const list = res?.data?.data ?? res?.data ?? [];
         setItemItems(Array.isArray(list) ? list.map((r: any) => normalizePanelItem('item', r)) : []);
+        clearLoadError('item');
       }
     } catch (e: any) {
-      setItemItems([]);
-      console.warn('[OutlineManagementPanel] 暂无物品数据: ' + (e?.message || '请稍后再试'));
+      markLoadError('item', '物品');
+      console.warn('[OutlineManagementPanel] 物品读取失败: ' + (e?.message || '请稍后再试'));
     }
-  }, [novelId]);
+  }, [novelId, clearLoadError, markLoadError]);
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -714,6 +752,12 @@ export default function OutlineManagementPanel({
   };
 
   const handleCreate = () => {
+    // A11：当前类数据没读到时不引导新增（防重复建）
+    const errKey = activeTab === 'geography' || activeTab === 'factions' ? 'world' : activeTab;
+    if (loadErrors[errKey]) {
+      message.warning('这类数据还没读到，先重新读取，确认真空再新增，避免重复。');
+      return;
+    }
     setEditingItem(null);
     form.resetFields();
     if (activeTab === 'geography') {
@@ -932,6 +976,8 @@ export default function OutlineManagementPanel({
           isDark={isDark}
           searchPlaceholder="搜索章节大纲与剧情线索..."
           emptyText="暂无大纲，可同步推演自动沉淀，或点「新增」手动添加"
+          loadError={loadErrors.outline || null}
+          onRetry={() => void fetchOutlines()}
           emptyAction={
             <Button
               size="small"
@@ -969,6 +1015,8 @@ export default function OutlineManagementPanel({
           isDark={isDark}
           searchPlaceholder="搜索力量体系、法则、神兵物品..."
           emptyText="暂无世界观设定"
+          loadError={loadErrors.world || null}
+          onRetry={() => void fetchWorld()}
           onEdit={handleEdit}
           onDelete={handleDelete}
           onCreate={handleCreate}
@@ -993,6 +1041,8 @@ export default function OutlineManagementPanel({
           isDark={isDark}
           searchPlaceholder="搜索人物档案、身份、性格..."
           emptyText="暂无人物档案"
+          loadError={loadErrors.character || null}
+          onRetry={() => void fetchCharacters()}
           onEdit={handleEdit}
           onDelete={handleDelete}
           onCreate={handleCreate}
@@ -1017,6 +1067,8 @@ export default function OutlineManagementPanel({
           isDark={isDark}
           searchPlaceholder="搜索城池、秘境、关卡据点..."
           emptyText="暂无地理据点数据"
+          loadError={loadErrors.world || null}
+          onRetry={() => void fetchWorld()}
           onEdit={handleEdit}
           onDelete={handleDelete}
           onCreate={handleCreate}
@@ -1041,6 +1093,8 @@ export default function OutlineManagementPanel({
           isDark={isDark}
           searchPlaceholder="搜索纪元画卷与核心大事件..."
           emptyText="暂无时间线事件"
+          loadError={loadErrors.timeline || null}
+          onRetry={() => void fetchTimeline()}
           onEdit={handleEdit}
           onDelete={handleDelete}
           onCreate={handleCreate}
@@ -1065,6 +1119,8 @@ export default function OutlineManagementPanel({
           isDark={isDark}
           searchPlaceholder="搜索阵营、宗门派系、矛盾核心..."
           emptyText="暂无势力与冲突记录"
+          loadError={loadErrors.world || null}
+          onRetry={() => void fetchWorld()}
           onEdit={handleEdit}
           onDelete={handleDelete}
           onCreate={handleCreate}

@@ -39,7 +39,10 @@ export function authorRulesStateLabel(mode: AuthorRulesMode): string {
   return mode === 'on' ? '开' : '关';
 }
 
-export function authorRulesHint(mode: AuthorRulesMode, hasNovel = true): string {
+export function authorRulesHint(mode: AuthorRulesMode, hasNovel = true, unavailableReason?: string): string {
+  if (mode === 'on' && unavailableReason) {
+    return `作者规则 · 开（本轮不注入）：${unavailableReason}`;
+  }
   if (mode === 'on' && !hasNovel) {
     return '作者规则 · 开（未指定作品）：这一轮没有作品规则可注入，选定作品后才生效。';
   }
@@ -123,10 +126,11 @@ function unwrapAuthorRulesPayload(res: unknown): AuthorRulesDetail {
 }
 
 /** 悬停弹层：显示本轮真正注入的规则块，并支持按作品独立编辑「专属铁律」 */
-const AuthorRulesPeek: React.FC<{ novelId?: number | string; enabled: boolean }> = ({
-  novelId,
-  enabled,
-}) => {
+const AuthorRulesPeek: React.FC<{
+  novelId?: number | string;
+  enabled: boolean;
+  unavailableReason?: string;
+}> = ({ novelId, enabled, unavailableReason }) => {
   const [detail, setDetail] = useState<AuthorRulesDetail | null>(null);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -135,7 +139,7 @@ const AuthorRulesPeek: React.FC<{ novelId?: number | string; enabled: boolean }>
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || unavailableReason) return;
     let alive = true;
     setFailed(false);
     setLoaded(false);
@@ -159,7 +163,7 @@ const AuthorRulesPeek: React.FC<{ novelId?: number | string; enabled: boolean }>
     return () => {
       alive = false;
     };
-  }, [enabled, novelId]);
+  }, [enabled, novelId, unavailableReason]);
 
   const savedCustomText = detail?.customRules ?? detail?.custom_rules ?? '';
   const isDirty = draft.trim() !== savedCustomText.trim();
@@ -188,6 +192,16 @@ const AuthorRulesPeek: React.FC<{ novelId?: number | string; enabled: boolean }>
     return (
       <div style={{ maxWidth: 360, fontSize: 'var(--ds-text-caption)', color: 'var(--ds-text-secondary)' }}>
         本轮不注入作者规则。打开开关后，这里会显示并可编辑当前作品的专属铁律。
+      </div>
+    );
+  }
+  if (unavailableReason) {
+    return (
+      <div
+        data-testid="author-rules-unavailable"
+        style={{ maxWidth: 360, fontSize: 'var(--ds-text-caption)', color: 'var(--ds-text-secondary)' }}
+      >
+        {unavailableReason}
       </div>
     );
   }
@@ -332,15 +346,17 @@ export const ComposerAuthorRulesToggle: React.FC<{
   disabled?: boolean;
   /** 当前作品 id：传入才能在弹层里显示这本书的规则；不传则如实显示「未指定作品」 */
   novelId?: number | string;
+  /** A7：上下文不注入作品铁律的原因（孵化/通用/已解绑）；给了就不拉任何一本书的规则 */
+  unavailableReason?: string;
   testId?: string;
-}> = ({ mode, onChange, disabled = false, novelId, testId = COMPOSER_RULES_TESTID }) => {
+}> = ({ mode, onChange, disabled = false, novelId, unavailableReason, testId = COMPOSER_RULES_TESTID }) => {
   const on = mode === 'on';
-  const hasNovel = novelId !== undefined && novelId !== '' && novelId !== null;
-  const label = on && !hasNovel ? '规则 · 无作品' : '规则 · ' + authorRulesStateLabel(mode);
-  const hint = authorRulesHint(mode, hasNovel);
+  const hasNovel = !unavailableReason && novelId !== undefined && novelId !== '' && novelId !== null;
+  const label = on && unavailableReason ? '规则 · 不注入' : on && !hasNovel ? '规则 · 无作品' : '规则 · ' + authorRulesStateLabel(mode);
+  const hint = authorRulesHint(mode, hasNovel, unavailableReason);
   return (
     <Popover
-      content={<AuthorRulesPeek novelId={novelId} enabled={on} />}
+      content={<AuthorRulesPeek novelId={hasNovel ? novelId : undefined} enabled={on} unavailableReason={unavailableReason} />}
       placement="topLeft"
       mouseEnterDelay={0.25}
       overlayStyle={{ maxWidth: 'calc(100vw - 24px)' }}

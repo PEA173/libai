@@ -11,6 +11,7 @@ import {
   noteRetrySignal,
   noteToolActivity,
 } from '../lib/autoThinking';
+import { judgeLeaderForSend } from '../lib/autoLeaderMode';
 // T-013o：创作面板的入口切换（老路径 /api/ai/chat/stream ↔ 服务端固定 creative 档的新入口）
 import { LEGACY_CHAT_STREAM_ENDPOINT } from './agentTierEntry';
 // T-360：轨迹 = 对话时间线的投影（同一条事件流、同一份解析，不另开一套）
@@ -198,6 +199,20 @@ function applyThinkingPlan(
   }
   // 没有模型对象时维持旧口径（不发档位，但仍表达"想思考"）
   if (!model && reasoningRequested(selected)) payload.enable_thinking = true;
+}
+
+/** 指挥模式自适应：逐轮自动判定（复杂多步自动开/简单自动关），不让用户选 */
+function applyLeaderPlan(payload: Record<string, any>, messages: Array<Record<string, any>>): void {
+  const verdict = judgeLeaderForSend(lastUserMessageText(messages));
+  if (verdict.active) {
+    payload.leader_mode = true;
+    payload.leader_mode_reason = verdict.why;
+  }
+  // 子代理自动委派：同一判定信号更强才派，后端据此注入委派合同
+  if (verdict.delegate) {
+    payload.auto_delegate = true;
+    payload.auto_delegate_reason = verdict.delegateWhy;
+  }
 }
 
 export const aiApi = {
@@ -663,11 +678,16 @@ export interface ChatScheduleEvent {
 export interface ChatSubagentInfo {
   runId: string;
   provider: string;
+  /** 梨白命名角色（排查员/核查员/资料员/修复员/审查员），后端从 brief 首行解析；无则不显示 */
+  role?: string;
   childSessionId: string;
   local: boolean;
   status: 'running' | 'done' | 'failed' | 'cancelled';
   stopReason?: string;
   lastMessage?: string;
+  /** 前端收到启动/结束事件的时刻（界面显示耗时，不靠内核字段） */
+  startedAt?: number;
+  finishedAt?: number;
 }
 
 /** P1-1：工作流阶段日志（内核 workflow/* 投影） */
@@ -850,9 +870,7 @@ export async function aiChatWithUsage(
   if (options?.workbenchContract === false) {
     payload.include_workbench_contract = false;
   }
-  if (options?.leaderMode === true) {
-    payload.leader_mode = true;
-  }
+  applyLeaderPlan(payload, messages as Array<Record<string, any>>);
 
   // 深度思考 / 推理强度（T-355）：选「自动」就先按规则表现场判一次，
   // 四档统一落成 thinking 开关 + 附加提示（resolveSendThinking，唯一真源）
@@ -1321,7 +1339,7 @@ export function aiChatStream(
   // 认知 L4：记忆召回 / 工作台契约也走两态（只有显式 false 才关）
   if (options.memoryRecall === false) payload.include_memory = false;
   if (options.workbenchContract === false) payload.include_workbench_contract = false;
-  if (options.leaderMode === true) payload.leader_mode = true;
+  applyLeaderPlan(payload, messages as Array<Record<string, any>>);
   // P1 服务端会话收编：带 session_id 的轮次由后端写入 SQLite（旁路）
   if (options.sessionId) payload.session_id = options.sessionId;
   if (options.fusionSessionId) {
@@ -1852,9 +1870,11 @@ export function aiChatStream(
               callbacks.onSubagentStarted?.({
                 runId: typeof data.run_id === 'string' ? data.run_id : '',
                 provider: typeof data.provider === 'string' ? data.provider : '',
+                role: typeof data.role === 'string' && data.role ? data.role : undefined,
                 childSessionId: typeof data.child_session_id === 'string' ? data.child_session_id : '',
                 local: data.local === true,
                 status: 'running',
+                startedAt: Date.now(),
               });
             } else if (data.type === 'agent_child_finished') {
               resetIdleTimer();
@@ -1862,11 +1882,13 @@ export function aiChatStream(
               callbacks.onSubagentFinished?.({
                 runId: typeof data.run_id === 'string' ? data.run_id : '',
                 provider: typeof data.provider === 'string' ? data.provider : '',
+                role: typeof data.role === 'string' && data.role ? data.role : undefined,
                 childSessionId: typeof data.child_session_id === 'string' ? data.child_session_id : '',
                 local: true,
                 status: stopReason === 'completed' ? 'done'
                   : (stopReason === 'aborted' || stopReason === 'interrupted') ? 'cancelled' : 'failed',
                 stopReason,
+                finishedAt: Date.now(),
                 lastMessage: typeof data.last_assistant_message === 'string'
                   ? data.last_assistant_message : undefined,
               });

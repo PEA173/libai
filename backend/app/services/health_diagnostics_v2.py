@@ -1091,8 +1091,8 @@ async def _check_dsh_kernel_templates() -> Tuple[str, str, List[Dict[str, Any]]]
             exe_dir / "_internal" / "dsh" / "lzh-plugin" / "profile-brain-full" / "cordis.patch.yml",
         ])
     if any(c.is_file() for c in candidates):
-        return "ok", "智能体常驻内核配置模板完整", []
-    return "warning", "智能体常驻内核配置模板缺失（已自动回落兼容模式）", []
+        return "ok", "梨白内核配置模板完整", []
+    return "warning", "梨白内核配置模板缺失（已自动回落兼容模式）", []
 
 
 async def _check_mcp_and_plugins() -> Tuple[str, str, List[Dict[str, Any]]]:
@@ -1139,6 +1139,68 @@ async def _check_mcp_and_plugins() -> Tuple[str, str, List[Dict[str, Any]]]:
         return "incomplete", "外部扩展服务状态暂未能读取", []
 
 
+async def _check_contracts_and_config_recovery() -> Tuple[str, str, List[Dict[str, Any]]]:
+    """打包漏带批3 L0：产品合同在位 + 配置损坏回默认明示（D-01/D-16）。
+
+    合同缺失 = 安装包漏带或文件被删，AI 身份/人格/网文认知整块没进模型，
+    必须报 error 不许静默；配置损坏已回默认的，报 warning 并给出备份位置。
+    """
+    issues: List[Dict[str, Any]] = []
+    status = "ok"
+    summary_parts: List[str] = []
+
+    from app.core.contracts import contracts_dir, missing_contract_files
+    from app.core.paths import config_recovery_events
+    from app.core.workbench_contract import default_contract_path
+
+    missing = missing_contract_files()
+    if not default_contract_path().is_file():
+        missing = [*missing, "config/contracts/assistant_contract.default.md"]
+    if missing:
+        status = "error"
+        summary_parts.append(f"产品合同缺失 {len(missing)} 份")
+        issues.append(_make_issue(
+            issue_id="contracts_missing",
+            level="error",
+            layer="L0",
+            tier="L3",
+            title="产品合同文件缺失",
+            detail=("以下合同文件不存在或为空：" + "、".join(missing)
+                    + "。AI 的身份边界、人格底色与网文认知没有注入，"
+                      "对话质量会明显退化。"),
+            cause="安装包打包时漏带合同目录，或安装目录内文件被删除/被杀毒软件隔离。",
+            impact="AI 身份与创作准则整块缺失，熔炼与对话判断尺子失效。",
+            evidence=f"合同目录：{contracts_dir()}",
+            guide="请重新安装最新版梨白；若重装后仍缺失，把本页截图反馈给开发者。",
+        ))
+    else:
+        summary_parts.append("产品合同完整")
+
+    recoveries = config_recovery_events()
+    if recoveries:
+        if status == "ok":
+            status = "warning"
+        summary_parts.append(f"{len(recoveries)} 份配置损坏已回退默认")
+        for event in recoveries[:5]:
+            backup = event.get("backup")
+            issues.append(_make_issue(
+                issue_id="config_corrupt_recovered",
+                level="warning",
+                layer="L0",
+                tier="L3",
+                title="配置文件损坏，已回退默认设置",
+                detail=(f"{event.get('path')} 内容损坏，软件已改用默认设置继续运行，"
+                        "你之前的这部分配置暂时没有生效。"),
+                cause="配置文件写入中断、磁盘异常或被外部程序改坏。",
+                impact="对应设置回到默认值，需要重新配置一次。",
+                evidence=(f"原文件已备份到：{backup}" if backup
+                          else "原文件备份失败"),
+                guide=("重新配置后即可正常使用；如需找回旧配置，"
+                       "可把备份文件发给开发者协助恢复。"),
+            ))
+    return status, "；".join(summary_parts), issues
+
+
 async def run_health_diagnostics_v2(mode: str = "fast") -> Dict[str, Any]:
     """执行健康诊断（2.0 + 3.0 第一批全角落核心探针）：mode='fast' 跑 L0；mode='deep' 并发跑 L0 + L1。"""
     normalized_mode = "deep" if str(mode or "").strip().lower() == "deep" else "fast"
@@ -1155,7 +1217,8 @@ async def run_health_diagnostics_v2(mode: str = "fast") -> Dict[str, Any]:
         _run_probe("local_engine", "本地模型运行状态", "L0", _check_local_engine, 2.5),
         _run_probe("embedded_ollama_binary", "内置离线推理程序", "L0", _check_embedded_ollama_binary, 2.0),
         _run_probe("sd_image_engine", "封面本地生图引擎", "L0", _check_sd_image_engine, 2.0),
-        _run_probe("dsh_kernel_templates", "智能体常驻内核模板", "L0", _check_dsh_kernel_templates, 2.0),
+        _run_probe("dsh_kernel_templates", "梨白内核模板", "L0", _check_dsh_kernel_templates, 2.0),
+        _run_probe("contracts_and_config", "产品合同与配置完整性", "L0", _check_contracts_and_config_recovery, 2.0),
     ]
     if normalized_mode == "deep":
         tasks.extend([

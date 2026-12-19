@@ -5,8 +5,13 @@
 流式引擎，模型随安装包下发，说到一半就能出字，不联网、不花钱。
 
 模型纪律：
-- 只认 `DATA_DIR/asr/<模型目录名>/` 下的 onnx 模型与 tokens.txt，缺任一文件即
-  `is_available()=False` —— 调用方据此决定是否展示语音入口（能用的才展示）。
+- 模型四件套（encoder/decoder/joiner/tokens）缺任一即 `is_available()=False`，
+  且 `status_detail()` 明示缺哪件——前端按钮常驻，点按说明缺什么并一键补齐
+  （补齐走 optional_engines 的 asr 引擎，只下载缺的文件）。
+  历史教训（2026-12-19）：本机只有 decoder int8 版、引擎只认 fp32 名，
+  打包 spec 也只带 fp32 名静默漏包，available 恒 false、按钮整块消失。
+  故 decoder 候选 fp32 优先、int8 兜底（官方不推荐 int8 decoder，兜底时
+  status 明示 decoder_int8_fallback，补齐下载带来 fp32 后自动优先用 fp32）。
 - 引擎是进程级单例且**首次调用才加载**（加载 1~3 秒），不拖慢后端启动。
 - 运行时不静默降级：模型缺失给明确错误，不假装识别成功。
 """
@@ -16,6 +21,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -29,7 +35,11 @@ _ENCODER_CANDIDATES = (
     "encoder-epoch-99-avg-1.int8.onnx",
     "encoder-epoch-99-avg-1.onnx",
 )
-_DECODER_CANDIDATES = ("decoder-epoch-99-avg-1.onnx",)
+# decoder 官方推荐 fp32（int8 掉精度）；int8 仅兜底，避免只有 int8 时整功能消失
+_DECODER_CANDIDATES = (
+    "decoder-epoch-99-avg-1.onnx",
+    "decoder-epoch-99-avg-1.int8.onnx",
+)
 _JOINER_CANDIDATES = (
     "joiner-epoch-99-avg-1.int8.onnx",
     "joiner-epoch-99-avg-1.onnx",
@@ -43,17 +53,23 @@ FEATURE_DIM = 80
 _lock = threading.Lock()
 _recognizer: Any = None
 _load_error: str = ""
+# 预热状态（2026-12-20 语音打开慢修复）：模型首次加载 1~3 秒原先全压在
+# 用户点击后的串行链上（开麦→连 WS→加载→ready）。改为 status 探测时
+# 后台预热常驻，点击时通常已加载完。预热失败不钉死 _load_error，
+# 点击路径仍可重试；但同一进程内不反复预热失败的模型。
+_warming = False
+_prewarm_failed = False
+_load_ms: Optional[float] = None
 
 
-def model_dir() -> Path:
-    """模型目录：只读资源，安装版随包下发，不写进用户 data 目录。
+def model_dir_candidates() -> List[Path]:
+    """模型目录候选（按优先级）：
 
-    查找顺序（第一处存在即用）：
       1. `LIZUI_ASR_DIR` —— 显式覆盖，测试与自定义部署用；
-      2. `sys._MEIPASS/asr/<模型>` —— 打包后随 `_internal` 下发的只读资源；
-      3. `backend/data/asr/<模型>` —— 源码/开发模式（本文件在 app/services 下）；
-      4. `DATA_DIR/asr/<模型>` —— 兜底：用户把模型放进数据目录也能用。
-    前两处找不到时仍返回第 3 处路径（不存在就由 resolve_model_files 明确报错）。
+      2. `DATA_DIR/engines/asr/<模型>` —— 一键补齐下载落点（随更新保留）；
+      3. `sys._MEIPASS/asr/<模型>` —— 打包后随 `_internal` 下发的只读资源；
+      4. `backend/data/asr/<模型>` —— 源码/开发模式（本文件在 app/services 下）；
+      5. `DATA_DIR/asr/<模型>` —— 兜底：用户把模型放进数据目录也能用。
     """
     candidates: List[Path] = []
 
@@ -61,19 +77,56 @@ def model_dir() -> Path:
     if override:
         candidates.append(Path(override) / MODEL_DIR_NAME)
 
+    from app.core.paths import DATA_DIR
+
+    candidates.append(Path(DATA_DIR) / "engines" / "asr" / MODEL_DIR_NAME)
+    # optional_engines 的落点口径（backend/data/engines）；与 DATA_DIR 不一致时也认
+    candidates.append(
+        Path(__file__).resolve().parents[2] / "data" / "engines" / "asr" / MODEL_DIR_NAME
+    )
+
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         candidates.append(Path(meipass) / "asr" / MODEL_DIR_NAME)
 
     candidates.append(Path(__file__).resolve().parents[2] / "data" / "asr" / MODEL_DIR_NAME)
-
-    from app.core.paths import DATA_DIR
-
     candidates.append(Path(DATA_DIR) / "asr" / MODEL_DIR_NAME)
+    return candidates
 
+
+def _missing_in(base: Path) -> List[str]:
+    """该目录缺的四件套（人话文件名）；目录不存在视为全缺。"""
+    if not base.is_dir():
+        return [
+            _ENCODER_CANDIDATES[0],
+            _DECODER_CANDIDATES[0],
+            _JOINER_CANDIDATES[0],
+            _TOKENS_NAME,
+        ]
+    missing: List[str] = []
+    if _first_existing(base, _ENCODER_CANDIDATES) is None:
+        missing.append(_ENCODER_CANDIDATES[0])
+    if _first_existing(base, _DECODER_CANDIDATES) is None:
+        missing.append(_DECODER_CANDIDATES[0])
+    if _first_existing(base, _JOINER_CANDIDATES) is None:
+        missing.append(_JOINER_CANDIDATES[0])
+    if not (base / _TOKENS_NAME).is_file():
+        missing.append(_TOKENS_NAME)
+    return missing
+
+
+def model_dir() -> Path:
+    """选第一个四件套齐全的候选目录；都不齐时选缺得最少的已存在目录。
+
+    残缺的随包目录（如 1.0.70 漏了 decoder）绝不能遮蔽一键补齐下载的完整副本。
+    """
+    candidates = model_dir_candidates()
     for candidate in candidates:
-        if candidate.is_dir():
+        if candidate.is_dir() and not _missing_in(candidate):
             return candidate
+    existing = [c for c in candidates if c.is_dir()]
+    if existing:
+        return min(existing, key=lambda c: len(_missing_in(c)))
     return candidates[0]
 
 
@@ -111,11 +164,17 @@ def resolve_model_files() -> Dict[str, Path]:
     return {"encoder": encoder, "decoder": decoder, "joiner": joiner, "tokens": tokens}
 
 
-def is_available() -> bool:
-    """语音输入是否可用：sherpa-onnx 装好了 + 模型四件套齐。只读，不加载模型。"""
+def _dependency_ok() -> bool:
     try:
         import sherpa_onnx  # noqa: F401
     except Exception:  # noqa: BLE001 - 依赖缺失属于「能力不可用」，不是错误
+        return False
+    return True
+
+
+def is_available() -> bool:
+    """语音输入是否可用：sherpa-onnx 装好了 + 模型四件套齐。只读，不加载模型。"""
+    if not _dependency_ok():
         return False
     try:
         resolve_model_files()
@@ -124,9 +183,81 @@ def is_available() -> bool:
     return True
 
 
+def status_detail() -> Dict[str, Any]:
+    """能力详情：前端按钮常驻，靠它明示缺什么、能不能一键补齐。
+
+    reason: ok | dependency_missing（补齐下载救不了，需更新软件）| model_missing。
+    missing: 缺的模型文件名（补齐时只下载这些；本机已有的文件复用不重下）。
+    decoder_int8_fallback: 当前只能用 int8 decoder 兜底（精度略差，补齐可换 fp32）。
+    """
+    base = model_dir()
+    missing = _missing_in(base)
+    dep_ok = _dependency_ok()
+    decoder = _first_existing(base, _DECODER_CANDIDATES) if base.is_dir() else None
+    available = dep_ok and not missing
+    return {
+        "available": available,
+        "engine_loaded": _recognizer is not None,
+        "engine_warming": _warming,
+        "reason": "ok" if available else ("dependency_missing" if not dep_ok else "model_missing"),
+        "missing": missing,
+        "model_dir": str(base),
+        "decoder_int8_fallback": bool(decoder and decoder.name.endswith(".int8.onnx")),
+        # int8 decoder 兜底可用但实测 CER 27.5%（fp32 3.9%）：也算可补齐，
+        # 一键补齐只下 fp32 decoder 约 13MB，补完自动优先用 fp32。
+        "can_repair": dep_ok and bool(
+            missing or (decoder and decoder.name.endswith(".int8.onnx"))
+        ),
+        "repair_engine_id": "asr",
+    }
+
+
+def reset_recognizer() -> None:
+    """模型补齐/更换后清掉单例与失败缓存，下次调用按新文件重新加载（热可用）。"""
+    global _recognizer, _load_error, _prewarm_failed, _load_ms
+    with _lock:
+        _recognizer = None
+        _load_error = ""
+        _prewarm_failed = False
+        _load_ms = None
+
+
+def prewarm_async() -> bool:
+    """后台预热加载 recognizer（不阻塞调用方）。返回是否新启动了预热线程。
+
+    触发点：/asr/status 探测（面板挂载即探，用户点击前通常已加载完）、
+    模型补齐后。已加载/正在预热/预热曾失败/能力缺失时不重复启动。
+    """
+    global _warming
+    if _recognizer is not None or _warming or _prewarm_failed or _load_error:
+        return False
+    if not is_available():
+        return False
+    with _lock:
+        if _recognizer is not None or _warming or _prewarm_failed or _load_error:
+            return False
+        _warming = True
+
+    def _run() -> None:
+        global _warming, _prewarm_failed, _load_error
+        try:
+            get_recognizer()
+        except Exception:  # noqa: BLE001 - 预热失败不钉死，点击时再试并报人话
+            with _lock:
+                _prewarm_failed = True
+                _load_error = ""
+            logger.warning("[ASR] 引擎预热失败，点击语音时将重试加载")
+        finally:
+            with _lock:
+                _warming = False
+
+    threading.Thread(target=_run, name="asr-prewarm", daemon=True).start()
+    return True
+
+
 def get_recognizer() -> Any:
     """进程级单例；首次调用加载模型（约 1~3 秒）。失败后不再重复重试爆日志。"""
-    global _recognizer, _load_error
+    global _recognizer, _load_error, _load_ms
     if _recognizer is not None:
         return _recognizer
     with _lock:
@@ -138,6 +269,7 @@ def get_recognizer() -> Any:
             import sherpa_onnx
 
             files = resolve_model_files()
+            started = time.perf_counter()
             _recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
                 encoder=str(files["encoder"]),
                 decoder=str(files["decoder"]),
@@ -148,7 +280,10 @@ def get_recognizer() -> Any:
                 feature_dim=FEATURE_DIM,
                 decoding_method="greedy_search",
             )
-            logger.info("[ASR] 流式识别引擎已加载：%s", files["encoder"].name)
+            _load_ms = (time.perf_counter() - started) * 1000
+            logger.info(
+                "[ASR] 流式识别引擎已加载：%s（%.0f ms）", files["encoder"].name, _load_ms
+            )
             return _recognizer
         except Exception as exc:  # noqa: BLE001 - 加载失败要能被上层转成人话
             _load_error = f"语音引擎加载失败：{exc}"

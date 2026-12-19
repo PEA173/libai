@@ -6,8 +6,9 @@
  *   2. 引擎由我们负责启停（已在跑就复用，绝不起第二个），地址与模型都落 runtimeConfig；
  *   3. 模型只认固定目录里真实存在的，一个都没有就让用户自己放进去 —— **没有**下载/安装按钮。
  *
- * 「能用的才展示」：后端算好 available（没有可用显卡、或固定路径里没有引擎文件 ⇒ false），
- * 为 false 时本组件整块不渲染，而不是显示一堆灰按钮再解释为什么不能用。
+ * A3（功能漏修复）：不可用/探测失败不再整块消失——入口常驻明示卡：
+ * 原因（无显卡/缺引擎文件/驱动太老）+ 模型固定目录路径 + 重新检测；
+ * 读取失败单独说并给重试，与「不可用」严格区分。可用态控件仍只在 available 时出现。
  *
  * 硬件门槛那句人话只挂在 Tooltip 上（选择/查看时才出现），不做常驻段落。
  */
@@ -28,11 +29,15 @@ import {
 } from '../../api/localEngine';
 import {
   STRATA_ENGINE_ADDRESS_LABEL,
+  STRATA_ENGINE_CHECKING,
   STRATA_ENGINE_CONNECTED,
   STRATA_ENGINE_DRIVER_OUTDATED,
   STRATA_ENGINE_FAILED,
+  STRATA_ENGINE_LOAD_FAILED,
   STRATA_ENGINE_MODEL_LABEL,
+  STRATA_ENGINE_NO_GPU,
   STRATA_ENGINE_NO_MODELS,
+  STRATA_ENGINE_NOT_INSTALLED,
   STRATA_ENGINE_RETRY,
   STRATA_ENGINE_SAVE,
   STRATA_ENGINE_SAVE_FAILED,
@@ -74,6 +79,7 @@ export const StrataEngineSection: React.FC = () => {
   const [address, setAddress] = useState('');
   const [model, setModel] = useState('');
   const [busy, setBusy] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const aliveRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -90,12 +96,18 @@ export const StrataEngineSection: React.FC = () => {
     setBusy('load');
     try {
       const next = await fetchStrataEngineStatus({ signal: controller.signal });
-      if (aliveRef.current) apply(next);
+      if (aliveRef.current) {
+        setLoadFailed(false);
+        apply(next);
+      }
     } catch (err) {
-      // 探测没走通不代表引擎坏了：保留上一次已知状态，页面不擅自改口
+      // A3：读取失败明示+重试（保留上一次已知状态时也标失败，不与不可用同形）
       if (aliveRef.current) {
         const code = String((err as any)?.code ?? '');
-        if (!code.includes('CANCEL')) console.warn('[Strata] 引擎状态读取失败', err);
+        if (!code.includes('CANCEL')) {
+          console.warn('[Strata] 引擎状态读取失败', err);
+          setLoadFailed(true);
+        }
       }
     } finally {
       if (aliveRef.current) setBusy('');
@@ -162,20 +174,55 @@ export const StrataEngineSection: React.FC = () => {
     [status?.localModels],
   );
 
-  if (!status) return null;
-
-  // 驱动太老：算「用不了」—— 控件与模型列表整块不出现，只在「想选这台引擎」的位置留一句人话，
-  // 不给假按钮（点不动的按钮等于骗人）。
-  if (status.probeState === 'unavailable_driver' && status.engineInstalled) {
+  // A3：入口常驻——检测中/读取失败/不可用都渲染明示卡（原因+路径+重试），不静默消失
+  if (!status || loadFailed || !status.available) {
+    const reason = loadFailed
+      ? STRATA_ENGINE_LOAD_FAILED
+      : !status
+        ? STRATA_ENGINE_CHECKING
+        : status.probeState === 'unavailable_driver'
+          ? STRATA_ENGINE_DRIVER_OUTDATED
+          : status.probeState === 'unavailable_no_gpu' || status.gpuAvailable === false
+            ? STRATA_ENGINE_NO_GPU
+            : !status.engineInstalled
+              ? STRATA_ENGINE_NOT_INSTALLED
+              : status.message || STRATA_ENGINE_FAILED;
     return (
-      <Text style={{ display: 'block', marginTop: 16, color: C.textTertiary }}>
-        {STRATA_ENGINE_DRIVER_OUTDATED}
-      </Text>
+      <Card
+        data-testid="strata-engine-unavailable"
+        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+        title={<span style={{ color: C.textPrimary }}>{STRATA_ENGINE_TITLE}</span>}
+        extra={
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={busy === 'load'}
+            onClick={() => void load()}
+          >
+            {STRATA_ENGINE_RETRY}
+          </Button>
+        }
+      >
+        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+          <Alert
+            type={loadFailed ? 'error' : 'warning'}
+            showIcon
+            title={reason}
+          />
+          {status?.modelsDir ? (
+            <Text style={{ color: C.textTertiary }}>
+              {strataEnginePutModelsHint(status.modelsDir)}
+              {'；引擎文件与模型都只认软件固定目录，放好后点「重新检测」。'}
+            </Text>
+          ) : (
+            <Text style={{ color: C.textTertiary }}>
+              引擎文件与模型都只认软件固定目录；状态读到后这里会给出模型目录路径。
+            </Text>
+          )}
+        </Space>
+      </Card>
     );
   }
-
-  // 能用的才展示：没有可用显卡、或固定路径里没有引擎文件 ⇒ 整块不出现
-  if (!status.available) return null;
 
   const probeText = STRATA_ENGINE_STATE_TEXT[status.probeState] ?? STRATA_ENGINE_FAILED;
   const running = status.processState === 'running';

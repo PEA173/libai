@@ -1,5 +1,5 @@
 /**
- * optionalEngines.ts — 可选引擎（LibreOffice 文档预览 / Ollama 本地模型）客户端。
+ * optionalEngines.ts — 可选引擎（LibreOffice 文档预览 / Ollama 本地模型 / 语音输入模型）客户端。
  *
  * 安装包瘦身后两引擎不再内置：首次安装勾选或在本页一键下载。
  * 状态以后端为准：未下载就是未下载，页面不猜、不假装可用。
@@ -8,7 +8,7 @@
 import client from './client';
 import { unwrapPayload } from './unwrap';
 
-export type OptionalEngineId = 'ollama' | 'libreoffice';
+export type OptionalEngineId = 'ollama' | 'libreoffice' | 'asr';
 export type OptionalEngineState =
   | 'not_installed'
   | 'downloading'
@@ -52,7 +52,7 @@ export function mapOptionalEngine(raw: Record<string, any>): OptionalEngineStatu
     ? raw.availability_source
     : 'missing';
   return {
-    id: raw?.id === 'libreoffice' ? 'libreoffice' : 'ollama',
+    id: (['ollama', 'libreoffice', 'asr'].includes(raw?.id) ? raw.id : 'ollama') as OptionalEngineId,
     title: str(raw?.title, '可选引擎'),
     purpose: str(raw?.purpose),
     approxSizeMb: num(raw?.approx_size_mb),

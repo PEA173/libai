@@ -9,11 +9,16 @@ fusion_session_id，本模块在服务端按会话落库数据组装 system 上�
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
 from app.core.paths import DATABASE_PATH
+
+logger = logging.getLogger(__name__)
 
 STAGE_CONTRACT = """【熔炼阶段契约（服务端注入，严格执行）】
 优先级：本契约 > 挂载技能 > 网文认知合同。技能只取基因剥离、硬互斥、微试演、
@@ -62,16 +67,43 @@ STAGE_CONTRACT = """【熔炼阶段契约（服务端注入，严格执行）】
 无榜单数据包时严禁编造榜单书名、排名、数字。"""
 
 
+def _resource_candidates(*parts: str) -> list[Path]:
+    """打包态资源候选链（D-01）：_MEIPASS 优先，其次 exe 同级 _internal /
+    exe 同级 / resources 根（exe 上一级），最后源码态仓库根。
+    旧口径只认 parents[3]，打包态指到 resources/backend/ 下不存在的目录，
+    熔炼技能正文与认知合同双双静默为空。"""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass).joinpath(*parts))
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir.joinpath("_internal", *parts))
+        candidates.append(exe_dir.joinpath(*parts))
+        candidates.append(exe_dir.parent.joinpath(*parts))
+    candidates.append(Path(__file__).resolve().parents[3].joinpath(*parts))
+    return candidates
+
+
 def _skill_text(skill_id: str) -> str:
     if not skill_id:
         return ""
     # 融合轮只挂 SKILL.md：stage1.md/shared.md 是单本拆解的 JSON 模板，
     # 拼进来会与候选制契约互斥（模型只能挑一部分执行），故不再注入。
-    p = Path(__file__).resolve().parents[3] / "skills" / skill_id / "SKILL.md"
-    try:
-        return p.read_text(encoding="utf-8").strip()[:30000] if p.is_file() else ""
-    except OSError:
-        return ""
+    candidates: list[Path] = []
+    env_skills = os.environ.get("LIZUI_SKILLS_DIR", "").strip()
+    if env_skills:
+        candidates.append(Path(env_skills) / skill_id / "SKILL.md")
+    candidates.extend(_resource_candidates("skills", skill_id, "SKILL.md"))
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p.read_text(encoding="utf-8").strip()[:30000]
+        except OSError:
+            continue
+    logger.warning("[fusion] 技能正文缺失未注入: %s（候选 %s）",
+                   skill_id, [str(c) for c in candidates])
+    return ""
 
 
 # 熔炼轮只带与提案判断直接相关的合同段：EC 原则、书名、简介/封面、
@@ -84,11 +116,27 @@ _COGNITION_KEEP = ("## 2. 核心原则", "### 4.2 书名", "### 4.3 简介与封
 
 def _cognition_block() -> str:
     """裁剪后的网文认知合同（只读 domain 文件对应段，读不到返回空）。"""
-    p = (Path(__file__).resolve().parents[3] / "contracts" / "domain"
-         / "wangwen-cognition.md")
+    text = ""
+    # 与 contracts.contracts_dir() 同一候选链（含 LZH_CONTRACTS_DIR 与
+    # _MEIPASS 优先），不再单独写死 parents[3]（D-01 打包态指错）。
     try:
-        text = p.read_text(encoding="utf-8")
-    except OSError:
+        from app.core.contracts import contracts_dir
+
+        roots = [contracts_dir()]
+    except Exception:  # noqa: BLE001 - 合同模块异常时走本地候选链兜底
+        roots = []
+    roots.extend(c.parent for c in _resource_candidates("contracts", "domain"))
+    for root in roots:
+        p = root / "domain" / "wangwen-cognition.md"
+        try:
+            if p.is_file():
+                text = p.read_text(encoding="utf-8")
+                break
+        except OSError:
+            continue
+    if not text:
+        logger.warning("[fusion] 网文认知合同缺失，熔炼裁剪版为空（候选根 %s）",
+                       [str(r) for r in roots])
         return ""
     parts, keep = [], False
     for line in text.splitlines():

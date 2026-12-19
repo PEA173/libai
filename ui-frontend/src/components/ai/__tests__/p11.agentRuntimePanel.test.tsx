@@ -38,4 +38,17 @@ describe('P1-1 AgentRuntimePanel', () => {
     expect(screen.getByTestId('agent-jobs-panel')).toHaveTextContent('settled');
     expect(screen.getByTestId('agent-jobs-panel')).toHaveTextContent('后台作业');
   });
+
+  it('命名角色显示在状态行，无角色回退派生', () => {
+    render(<AgentRuntimePanel state={{
+      subagents: [
+        { runId: 'r1', provider: 'spawn', role: '排查员', childSessionId: 'child-1', local: true, status: 'running' },
+        { runId: 'r2', provider: 'spawn', childSessionId: 'child-2', local: true, status: 'running' },
+      ],
+      workflow: null,
+      jobs: [],
+    }} />);
+    const roles = screen.getAllByTestId('agent-subagent-role').map((el) => el.textContent);
+    expect(roles).toEqual(['排查员', '派生']);
+  });
 });

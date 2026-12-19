@@ -184,7 +184,8 @@ export interface ComposerBarProps {
   /** 显示字数（全局面板有，另外两处不需要） */
   showCount?: boolean;
   /**
-   * 语音输入（本地流式识别）。不传或后端不具备能力时**不渲染按钮**，不占位不解释。
+   * 语音输入（本地流式识别）。传了按钮就**常驻**：后端能力缺失时灰显+点按明示
+   * 缺什么并一键补齐，绝不静默消失（2026-12-19 口径）。不传才不渲染。
    *
    * 位置口径（用户 2026-12-11 截图）：按钮**嵌在输入框内部右下角**，不进底行工具条；
    * 识别出的文字边说边写进同一个输入框（部分结果 + 最终结果都走同一个 onChange，
@@ -293,8 +294,6 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   const voiceBaseRef = React.useRef('');
   const valueRef = React.useRef(value);
   valueRef.current = value;
-  /** 后端有语音能力才给输入框留出按钮的位置（不可用时不占位） */
-  const [voiceOn, setVoiceOn] = React.useState(false);
 
   const applyDictation = React.useCallback(
     (spokenRaw: string) => {
@@ -378,6 +377,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
       <div
         data-testid={AI_COMPOSER_INPUT_SHELL_TESTID}
         data-composer-input-shell="1"
+        className={capsuleSlot != null ? 'ds-composer-shell--capsule' : undefined}
         style={
           capsuleSlot != null
             ? {
@@ -388,7 +388,9 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
                 borderRadius: 10,
                 background: 'var(--ds-surface)',
                 boxShadow: 'var(--ds-shadow-xs)',
-                padding: '6px 8px 2px',
+                // 有语音按钮时底部留够按钮内缩：按钮按外壳定位，底 padding 太小
+                // 会让它贴着外框底边（与内层 textarea 边框叠在一起更显压边）
+                padding: enableVoice ? '6px 8px 6px' : '6px 8px 2px',
               }
             : { position: 'relative', display: 'block', minWidth: 0 }
         }
@@ -420,18 +422,33 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
           disabled={disabled}
           autoSize={{ minRows, maxRows }}
           data-composer-input="1"
-          className="ds-composer-textarea"
+          className={
+            capsuleSlot != null
+              ? 'ds-composer-textarea ds-composer-textarea--capsule'
+              : 'ds-composer-textarea'
+          }
           style={{
             fontSize: AI_COMPOSER_METRICS.inputFont,
             background: capsuleSlot != null ? 'transparent' : 'var(--ds-surface)',
             borderColor: capsuleSlot != null ? 'transparent' : 'var(--ds-border)',
             color: 'var(--ds-text-primary)',
             borderRadius: 10,
-            padding: capsuleSlot != null ? '2px 4px 6px' : '8px 12px',
+            // 胶囊模式：外壳是唯一的框，内层 textarea 不许再自带边框（CSS 里
+            // --capsule 修饰类压掉 components.css 的 !important 边框，否则双框，
+            // 语音按钮正好跨在内框右下角上——用户 2026-12-19 截图）。
+            // 有语音时上下 padding 凑够单行框高，按钮上下都不贴边。
+            padding:
+              capsuleSlot != null
+                ? enableVoice
+                  ? '4px 4px 2px'
+                  : '2px 4px 6px'
+                : enableVoice
+                  ? '10px 12px'
+                  : '8px 12px',
             // 有语音按钮时右侧留出它的位置：最后一行文字不许被按钮压住
             paddingRight:
               (capsuleSlot != null ? 4 : 12) +
-              (enableVoice && voiceOn ? AI_COMPOSER_METRICS.controlSize + 8 : 0),
+              (enableVoice ? AI_COMPOSER_METRICS.controlSize + 8 : 0),
             lineHeight: 1.6,
             boxShadow: capsuleSlot != null ? 'none' : 'var(--ds-shadow-xs)',
           }}
@@ -441,8 +458,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
             data-composer-voice-slot="1"
             style={{
               position: 'absolute',
-              right: 4,
-              bottom: 4,
+              right: AI_COMPOSER_METRICS.voiceInset,
+              bottom: AI_COMPOSER_METRICS.voiceInset,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -450,7 +467,6 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
           >
             <VoiceInputButton
               disabled={disabled}
-              onAvailabilityChange={setVoiceOn}
               onRecordingStart={takeVoiceBase}
               onPartial={applyDictation}
               onText={applyDictation}

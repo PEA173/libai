@@ -374,7 +374,7 @@ class SSETransport(MCPTransport):
             self._connected = True
             logger.info(f"[MCP/sse] 已连接: {self._url}")
         except ImportError:
-            raise ConnectionError("需要安装 httpx: pip install httpx")
+            raise ConnectionError("httpx 组件缺失，请在设置/健康页补齐或重装")
         except Exception as e:
             await self._cleanup()
             raise ConnectionError(f"SSE 连接失败: {e}")
@@ -537,7 +537,7 @@ class StreamableHTTPTransport(MCPTransport):
             if not self._connected:
                 raise ConnectionError(f"初始化失败: {last_error or '所有候选地址均不可用'}")
         except ImportError:
-            raise ConnectionError("需要安装 httpx: pip install httpx")
+            raise ConnectionError("httpx 组件缺失，请在设置/健康页补齐或重装")
         except Exception as e:
             await self._cleanup()
             raise ConnectionError(f"Streamable HTTP 连接失败: {e}")
@@ -645,7 +645,7 @@ class WebSocketTransport(MCPTransport):
             self._recv_task = asyncio.create_task(self._receive_loop())
             logger.info(f"[MCP/ws] 已连接: {self._url}")
         except ImportError:
-            raise ConnectionError("需要安装 websockets: pip install websockets")
+            raise ConnectionError("websockets 组件缺失，请在设置/健康页补齐或重装")
         except Exception as e:
             self._connected = False
             raise ConnectionError(f"WebSocket 连接失败: {e}")

@@ -30,6 +30,9 @@ export interface BackendSkill {
   /** 业务分组标签（封面创作 / 扫榜与市场 / 拆书与熔书等） */
   category?: string;
   agent_visible?: boolean;
+  /** 对话可用：已进 DSH 目录白名单，启停即时改变对话里能加载的技能集；
+   *  false = 内部流水线技能（后端按名直读，启停不影响运行） */
+  dialogue_available?: boolean;
   confidence?: number;
   success_rate?: number;
   usage_count?: number;
@@ -297,13 +300,19 @@ export const skillApi = {
   getActive: () =>
     client.get<any, { code: number; message?: string; data: { active_skill_ids: string[]; is_configured?: boolean } }>('/skills/active'),
 
-  /** 设置激活的技能 ID 列表 */
+  /** 设置激活的技能 ID 列表。code=2：已保存但对话侧目录同步失败（看 data.dsh_catalog） */
   setActive: (skillIds: string[]) =>
-    client.put<any, { code: number; message?: string }>('/skills/active', { skill_ids: skillIds }),
+    client.put<any, {
+      code: number; message?: string;
+      data?: { active_skill_ids?: string[]; dsh_catalog_ok?: boolean; dsh_catalog?: string };
+    }>('/skills/active', { skill_ids: skillIds }),
 
-  /** 切换单个技能的激活状态 */
+  /** 切换单个技能的激活状态。code=2 同 setActive */
   toggleActive: (skillId: string, active: boolean) =>
-    client.put<any, { code: number; message?: string }>(`/skills/active/${skillId}`, null, {
+    client.put<any, {
+      code: number; message?: string;
+      data?: { active_skill_ids?: string[]; dsh_catalog_ok?: boolean; dsh_catalog?: string };
+    }>(`/skills/active/${skillId}`, null, {
       params: { active },
     }),
 

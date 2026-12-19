@@ -4,7 +4,9 @@
 
 from typing import List, Optional, Dict
 from datetime import datetime, timedelta
-from fastapi import APIRouter, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+
+from app.middleware.auth import require_destructive_auth
 from fastapi.responses import Response
 import httpx
 import json
@@ -1111,7 +1113,8 @@ class RebuildMappingResponse(BaseModel):
     method: Optional[str] = None
 
 
-@router.post("/font-health/rebuild", response_model=RebuildMappingResponse)
+# 功能漏修复批2：映射重建为写操作（联网抓取+OCR+清缓存），只认设备密钥；font-health 只读展示不加
+@router.post("/font-health/rebuild", response_model=RebuildMappingResponse, dependencies=[Depends(require_destructive_auth)])
 async def rebuild_mapping():
     """
     手动触发PUA映射重建

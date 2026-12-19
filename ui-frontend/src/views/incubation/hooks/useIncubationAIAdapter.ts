@@ -72,8 +72,33 @@ export function useIncubationAIAdapter({
   const currentStage: IncubationStageKey = project?.current_stage || 'source';
   const stageLabel = labelFor(project, currentStage);
 
+  const registeredTargetRef = useRef<string>('');
+  // 真卸载才注销（A9）：切阶段只重注册，不闪断、不冲手动解绑/筛选。
+  useEffect(
+    () => () => {
+      const st = useAIContextStore.getState();
+      if (registeredTargetRef.current) {
+        st.clearContext('incubation', registeredTargetRef.current);
+      }
+      st.clearMissingContext('incubation');
+    },
+    [],
+  );
+
   useEffect(() => {
-    if (!projectId) return;
+    if (!projectId) {
+      const st = useAIContextStore.getState();
+      if (registeredTargetRef.current) {
+        st.clearContext('incubation', registeredTargetRef.current);
+        registeredTargetRef.current = '';
+      }
+      st.setMissingContext({
+        scope: 'incubation',
+        reason: '未绑定孵化项目：项目还没加载好或加载失败，快捷指令、写回与项目上下文暂不可用。',
+      });
+      return;
+    }
+    registeredTargetRef.current = projectId;
 
     const writeToCurrentStage = async (rawContent: string, mode: 'replace' | 'append') => {
       const curProj = projectRef.current;
@@ -221,8 +246,5 @@ export function useIncubationAIAdapter({
       },
     });
 
-    return () => {
-      useAIContextStore.getState().clearContext('incubation');
-    };
   }, [projectId, projectName, currentStage, stageLabel]);
 }

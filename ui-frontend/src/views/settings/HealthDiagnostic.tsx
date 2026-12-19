@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons';
 import client from '@/api/client';
 import { healthApi, type HealthIssue, type HealthCheckRecord, type DiagnoseResult } from '@/api/health';
+import { StatusProbesCard } from './StatusProbesCard';
 
 const { Text, Paragraph } = Typography;
 
@@ -637,6 +638,9 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
           )}
         </Card>
       )}
+
+      {/* 功能漏修复批2：此前无入口的状态端点只读展示（失败逐项明示） */}
+      <StatusProbesCard />
 
       {/* 榜单数据源表移回扫榜页（B42）：健康页只留状态摘要 + 跳转，不再塞整表与 8 个同步入口 */}
       <Card size="small" title="榜单数据源" style={{ marginBottom: 20 }}>

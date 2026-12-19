@@ -2917,6 +2917,8 @@ function ChapterEditorInner() {
           onReorderChapters={handleReorderChapters}
           lastDeletedTitle={lastDeletedChapter?.title}
           onRestoreDeleted={handleRestoreLastDeleted}
+          novelId={String(activeNovelId || '')}
+          onChaptersRestored={() => { if (activeNovelId) void loadChapters(activeNovelId); }}
           theme={THEME}
         />
           </div>

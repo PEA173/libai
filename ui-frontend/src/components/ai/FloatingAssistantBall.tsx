@@ -50,10 +50,13 @@ export function edgeSnapFor(pos: AssistantBallPos, vw: number): 'left' | 'right'
 export default function FloatingAssistantBall({
   onOpen,
   waiting = false,
+  pendingApprovalCount = 0,
 }: {
   onOpen: () => void;
   /** 有提问卡等用户拍板时球上亮呼吸点，收起面板也不丢信号 */
   waiting?: boolean;
+  /** A1：待审批工单数（>0 同样亮点，tooltip 明说几条） */
+  pendingApprovalCount?: number;
 }) {
   const ballPos = useGlobalAIAssistantStore((s) => s.ballPos);
   const ballEdge = useGlobalAIAssistantStore((s) => s.ballEdge);
@@ -196,7 +199,7 @@ export default function FloatingAssistantBall({
 
   return (
     <Tooltip
-      title={hidden ? '恢复 Aris 悬浮球' : waiting ? 'Aris 等你拍板 · 点击查看' : 'Aris 助手 · Ctrl+K 打开，可拖动'}
+      title={hidden ? '恢复 Aris 悬浮球' : pendingApprovalCount > 0 ? `有 ${pendingApprovalCount} 条待审批工单 · 点击查看` : waiting ? 'Aris 等你拍板 · 点击查看' : 'Aris 助手 · Ctrl+K 打开，可拖动'}
       placement="left"
       mouseEnterDelay={0.15}
     >
@@ -247,9 +250,10 @@ export default function FloatingAssistantBall({
     >
       {/* 梨白品牌图标（笔尖宝石标），圆形满幅裁切；非角色形象 */}
       <img src="/logo.png" alt="" aria-hidden="true" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', pointerEvents: 'none' }} />
-      {waiting && (
+      {(waiting || pendingApprovalCount > 0) && (
         <span
           aria-hidden="true"
+          data-testid="assistant-ball-waiting-dot"
           style={{
             position: 'absolute',
             top: 2,

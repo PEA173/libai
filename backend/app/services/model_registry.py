@@ -20,6 +20,26 @@ LOCAL_CACHE_FILE = DATA_DIR / "models-registry-cache.json"
 LOCAL_DEFAULT_FILE = ROOT_DIR / "app" / "data" / "models-registry-default.json"
 
 
+def _local_default_file() -> Path:
+    """离线默认模型清单候选链（D-05）：打包态 spec collect_data_files('app')
+    落 _internal/app/data/，旧口径 ROOT_DIR/app/data 在打包态指 exe 同级
+    app/data（不存在），离线首跑清单恒空。_MEIPASS 优先，源码态回旧口径。"""
+    import sys
+
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "app" / "data" / "models-registry-default.json")
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "_internal" / "app" / "data" / "models-registry-default.json")
+    candidates.append(LOCAL_DEFAULT_FILE)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
 async def get_latest_model_registry() -> Dict:
     """
     非阻塞获取模型清单：先尝试在线同步，失败则自动读取本地缓存，无缓存则使用打包默认。
@@ -45,9 +65,10 @@ async def get_latest_model_registry() -> Dict:
         except Exception as exc:
             logger.debug("[model_registry] Suppressed: %s", exc)
 
-    if LOCAL_DEFAULT_FILE.exists():
+    _default_file = _local_default_file()
+    if _default_file.exists():
         try:
-            with open(LOCAL_DEFAULT_FILE, "r", encoding="utf-8") as f:
+            with open(_default_file, "r", encoding="utf-8") as f:
                 logger.info("[模型清单] 使用本地默认清单")
                 return json.load(f)
         except Exception as exc:
