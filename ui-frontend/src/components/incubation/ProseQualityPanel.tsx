@@ -3,7 +3,7 @@
  *
  * 出现在两处：
  *   ① AI 生成预览弹窗——检的是**还没采纳**的那份预览文本（传 text），采纳前就能看到黄牌；
- *   ② 第 8 步「作品孵化检查」之后，作为第三道门检全案。
+ *   ② 长篇第 6 步「孵化完成」检查之后，作为第三道门检全案。
  *
  * 为什么要有：机械门查"填没填"、AI 门查"自不自洽"。一部 25 处设定腔套话、抽象词密度
  * 是真人正文 5.4 倍的拼贴方案，两道门都给绿灯（2026-09-24 实测复盘）。这一条查的是
@@ -16,6 +16,8 @@ import { Alert, Button, Tag, Tooltip } from 'antd';
 import { AuditOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
 import { proseCheck, type ProseQualityCard, type ProseQualityResult } from '@/api/incubate';
+import { incubationContentFingerprint } from '@/utils/incubationGate';
+import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 
 const STATUS_META: Record<ProseQualityCard['status'], { color: string; text: string }> = {
   pass: { color: 'green', text: '通过' },
@@ -59,12 +61,19 @@ interface ProseQualityPanelProps {
   /** 挂载/文本变化后自动跑一次 */
   autoRun?: boolean;
   title?: string;
+  autoSave?: ReturnType<typeof useAutoSaveIncubation>;
 }
 
 const ProseQualityPanel: React.FC<ProseQualityPanelProps> = ({
-  project, isDark: _isDark, onlyStage, text, autoRun, title = '成品质感检测',
+  project, isDark: _isDark, onlyStage, text, autoRun, title = '成品质感检测', autoSave,
 }) => {
-  const [data, setData] = useState<ProseQualityResult | null>(null);
+  const persisted = !text && !onlyStage
+    ? (project.ai_content as Record<string, any> | undefined)?.prose_check
+    : undefined;
+  const persistedFresh = persisted && persisted.fingerprint === incubationContentFingerprint(project);
+  const [data, setData] = useState<ProseQualityResult | null>(
+    persistedFresh ? (persisted.result as ProseQualityResult) : null,
+  );
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
 
@@ -78,7 +87,13 @@ const ProseQualityPanel: React.FC<ProseQualityPanelProps> = ({
       return;
     }
     setData(res);
-  }, [project, onlyStage, text]);
+    if (!text && !onlyStage && autoSave) {
+      autoSave.schedule(
+        { ai_content: { prose_check: { fingerprint: incubationContentFingerprint(project), checked_at: new Date().toISOString(), result: res } } },
+        { flush: true },
+      );
+    }
+  }, [project, onlyStage, text, autoSave]);
 
   useEffect(() => {
     if (autoRun) void run();

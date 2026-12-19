@@ -49,9 +49,12 @@ export function buildSmartChapterContext(editor: any, maxChars = 4000): string {
     cursorPos = 0;
   }
 
-  const headLen = 1500;
-  const tailLen = 700;
-  const focusRadius = 600;
+  // 批3C：段长随 maxChars 缩放——此前对话链固定 4000、用户在上下文关联里
+  // 设的字数只对直写链生效；小档位时三段之和不得超过 maxChars。
+  const scale = Math.min(1, maxChars / 3400);
+  const headLen = Math.max(200, Math.floor(1500 * scale));
+  const tailLen = Math.max(100, Math.floor(700 * scale));
+  const focusRadius = Math.max(100, Math.floor(600 * scale));
 
   const headPart = fullText.slice(0, headLen);
   const tailPart = fullText.slice(Math.max(0, totalLen - tailLen));

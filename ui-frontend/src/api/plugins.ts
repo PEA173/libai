@@ -41,6 +41,11 @@ export interface PluginManifest {
   /** 宿主原生插件（依赖别的 agent 宿主私有运行时）：本软件只能登记，无法执行 */
   hostNative?: boolean;
   hostNativeReasons?: string[];
+  /** 微插件工作台标识（有 ⇒ 自带界面，按 slots 出现在对应位置） */
+  microWorkbenchSlug?: string;
+  slots?: string[];
+  entry?: string;
+  permissions?: string[];
 }
 
 export interface PluginRecord {
@@ -266,6 +271,8 @@ export interface PluginUsabilityFacts {
   hostNative: boolean;
   /** 登记的技能条数（capabilities 里的 skill: 前缀；批次 S / P0-2） */
   skillCount: number;
+  /** 工作台微插件（自带界面，装完立即按槽位出现，不用重启） */
+  microApp?: boolean;
 }
 
 /**
@@ -374,12 +381,17 @@ export function buildPluginFacts(record: PluginRecord | null): PluginUsabilityFa
     (c) => typeof c === 'string' && c.startsWith('skill:'),
   ).length;
   const hostNative = Boolean(record.manifest?.hostNative);
+  // 微插件：capabilities 带 micro_app: 前缀或清单声明了工作台标识，都是真界面
+  const isMicroApp =
+    capabilities.some((c) => typeof c === 'string' && c.startsWith('micro_app:')) ||
+    Boolean((record.manifest as any)?.microWorkbenchSlug || (record.manifest as any)?.micro_workbench_slug);
 
   return {
-    clientUi: record.hasWebWidget || hasWebCapability || hostNative ? 'yes' : 'no',
+    clientUi: record.hasWebWidget || hasWebCapability || hostNative || isMicroApp ? 'yes' : 'no',
     serverTools: hasToolCapability ? 'yes' : 'no',
     hostNative,
     skillCount,
+    microApp: isMicroApp,
   };
 }
 
@@ -427,7 +439,9 @@ export function resolvePluginUsability(facts: PluginUsabilityFacts): PluginUsabi
     return {
       scope: 'ui',
       label: label('ui'),
-      reason: '已安装；它带有自己的界面，重启后生效。',
+      reason: facts.microApp
+        ? '已安装；微插件界面已按安装位置出现（导航/编辑器/孵化/命令面板），立即生效。'
+        : '已安装；它带有自己的界面，重启后生效。',
       facts,
     };
   }
@@ -481,3 +495,127 @@ export const NPM_REGISTRY_PRESETS = [
 ] as const;
 
 export default pluginsApi;
+
+// --------------------------------------------------------------------------
+// 内置 GitHub 连接器插件（安装 = 启用 + 连接账号；令牌只进后端加密存储）
+// --------------------------------------------------------------------------
+
+export interface GitHubBinding {
+  novelId: string;
+  novelTitle: string;
+  repo: string;
+  branch: string;
+  pathPrefix: string;
+  boundAt: number;
+  lastSyncAt: number;
+  lastSyncDetail: string;
+}
+
+export interface GitHubRecentCall {
+  ts: number;
+  tool: string;
+  repo: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface GitHubPluginStatus {
+  installed: boolean;
+  connected: boolean;
+  account: { login?: string; name?: string; avatarUrl?: string; htmlUrl?: string };
+  /** oauth | pat | gh | '' */
+  authMethod: string;
+  scopes: string[];
+  connectedAt: number;
+  oauthConfigured: boolean;
+  gh: { available: boolean; loggedIn: boolean; account: string };
+  rateLimit: { limit?: string; remaining?: string; resetAt?: string };
+  recentCalls: GitHubRecentCall[];
+  bindings: GitHubBinding[];
+}
+
+/** 后端返回 snake_case（无全局转换拦截器），在此归一为 camelCase；请求同理转回 snake */
+function normalizeGitHubStatus(raw: any): GitHubPluginStatus {
+  const d = raw || {};
+  return {
+    installed: Boolean(d.installed),
+    connected: Boolean(d.connected),
+    account: {
+      login: d.account?.login || '', name: d.account?.name || '',
+      avatarUrl: d.account?.avatar_url || d.account?.avatarUrl || '',
+      htmlUrl: d.account?.html_url || d.account?.htmlUrl || '',
+    },
+    authMethod: d.auth_method || d.authMethod || '',
+    scopes: Array.isArray(d.scopes) ? d.scopes : [],
+    connectedAt: d.connected_at || d.connectedAt || 0,
+    oauthConfigured: Boolean(d.oauth_configured ?? d.oauthConfigured),
+    gh: {
+      available: Boolean(d.gh?.available),
+      loggedIn: Boolean(d.gh?.logged_in ?? d.gh?.loggedIn),
+      account: d.gh?.account || '',
+    },
+    rateLimit: {
+      limit: d.rate_limit?.limit || '', remaining: d.rate_limit?.remaining || '',
+      resetAt: d.rate_limit?.reset_at || '',
+    },
+    recentCalls: (Array.isArray(d.recent_calls) ? d.recent_calls : []).map((c: any) => ({
+      ts: c.ts || 0, tool: c.tool || '', repo: c.repo || '', ok: Boolean(c.ok), detail: c.detail || '',
+    })),
+    bindings: (Array.isArray(d.bindings) ? d.bindings : []).map((b: any) => ({
+      novelId: b.novel_id || b.novelId || '', novelTitle: b.novel_title || b.novelTitle || '',
+      repo: b.repo || '', branch: b.branch || '', pathPrefix: b.path_prefix || b.pathPrefix || '',
+      boundAt: b.bound_at || 0, lastSyncAt: b.last_sync_at || 0,
+      lastSyncDetail: b.last_sync_detail || '',
+    })),
+  };
+}
+
+const ghStatusCall = (p: Promise<any>) =>
+  p.then((res: any) => ({ ...res, data: normalizeGitHubStatus(res?.data) }));
+
+export const githubPluginApi = {
+  status: () => ghStatusCall(client.get('/plugins/github/status')),
+  install: () => ghStatusCall(client.post('/plugins/github/install')),
+  uninstall: () => ghStatusCall(client.post('/plugins/github/uninstall')),
+  disconnect: () => ghStatusCall(client.post('/plugins/github/disconnect')),
+  connectPat: (token: string) => ghStatusCall(client.post('/plugins/github/connect/pat', { token })),
+  connectGh: () => ghStatusCall(client.post('/plugins/github/connect/gh')),
+  oauthConfig: (clientId: string) =>
+    client.post<any, ApiEnvelope<{ oauthConfigured: boolean }>>('/plugins/github/oauth/config', { client_id: clientId })
+      .then((res: any) => ({ ...res, data: { oauthConfigured: Boolean(res?.data?.oauth_configured) } })),
+  deviceStart: () =>
+    client.post('/plugins/github/oauth/device/start')
+      .then((res: any) => ({
+        ...res,
+        data: {
+          userCode: res?.data?.user_code || '', verificationUri: res?.data?.verification_uri || '',
+          expiresIn: res?.data?.expires_in || 900, interval: res?.data?.interval || 5,
+        },
+      })),
+  devicePoll: () =>
+    client.post('/plugins/github/oauth/device/poll')
+      .then((res: any) => ({
+        ...res,
+        data: {
+          pending: Boolean(res?.data?.pending), interval: res?.data?.interval,
+          status: res?.data?.status ? normalizeGitHubStatus(res.data.status) : undefined,
+        },
+      })),
+  novels: () => client.get<any, ApiEnvelope<Array<{ id: string; title: string }>>>('/plugins/github/novels'),
+  bind: (params: { novelId: string; repo: string; branch?: string; pathPrefix?: string }) =>
+    client.post('/plugins/github/bindings', {
+      novel_id: params.novelId, repo: params.repo,
+      branch: params.branch || '', path_prefix: params.pathPrefix || '',
+    }),
+  unbind: (novelId: string) =>
+    client.delete<any, ApiEnvelope<{ removed: boolean }>>(`/plugins/github/bindings/${encodeURIComponent(novelId)}`),
+  sync: (novelId: string) =>
+    client.post(`/plugins/github/bindings/${encodeURIComponent(novelId)}/sync`)
+      .then((res: any) => ({
+        ...res,
+        data: {
+          success: Boolean(res?.data?.success), repo: res?.data?.repo,
+          fileCount: res?.data?.file_count, error: res?.data?.error,
+        },
+      })),
+};

@@ -455,7 +455,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                   <Text
                     data-testid="mm-picker-added"
                     type={m.missingFromRemote ? 'warning' : 'secondary'}
-                    title={m.missingFromRemote ? '服务商当前可用列表已不再包含此模型，可能已下线；取消勾选后保存即可移除' : undefined}
+                    title={m.missingFromRemote ? '服务商当前可用列表已不再包含此模型，可能已停用；取消勾选后保存即可移除' : undefined}
                     style={{ fontSize: 11, flexShrink: 0 }}
                   >
                     {m.missingFromRemote ? `${PICKER_ADDED_LABEL} · 已下架` : PICKER_ADDED_LABEL}

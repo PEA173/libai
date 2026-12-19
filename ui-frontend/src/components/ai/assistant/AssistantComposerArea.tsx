@@ -1,4 +1,5 @@
 import React from 'react';
+import { DS_Z } from '@/design-system/tokens/layers';
 import { AgentActionBottomDock } from '../InlineActionConfirmCard';
 import { MessageQueuePanel } from '../../GlobalAIAssistant.queue';
 import { pendingActionMore } from '@/design-system/copy/plainCopy';
@@ -265,6 +266,32 @@ export const AssistantComposerArea: React.FC<AssistantComposerAreaProps> = ({
         </div>
       )}
 
+      {/* P0-3 等待回答卡片：浮在输入区上方（不嵌进输入框外框） */}
+      {liveQuestion && (
+        <div
+          data-testid="global-live-question"
+          data-placement="above-input"
+          style={{
+            position: 'absolute',
+            left: 'var(--ai-panel-gutter, 12px)',
+            right: 'var(--ai-panel-gutter, 12px)',
+            bottom: 'calc(100% + 8px)',
+            zIndex: DS_Z.panel,
+            maxHeight: 'min(68vh, 540px)',
+            overflowY: 'auto',
+            paddingTop: 2,
+            borderRadius: 14,
+            boxShadow: 'var(--ds-shadow-floating)',
+          }}
+        >
+          <QuestionCard
+            questions={liveQuestion.questions}
+            onAnswer={() => {}}
+            onSubmit={onLiveAnswer}
+          />
+        </div>
+      )}
+
       {/* 拖拽上传落点 */}
       <div
         data-testid="global-composer-dropzone"
@@ -304,16 +331,7 @@ export const AssistantComposerArea: React.FC<AssistantComposerAreaProps> = ({
           onRefresh={onScheduleRefresh}
         />
 
-        {/* P0-3 等待回答卡片 */}
-        {liveQuestion && (
-          <div style={{ padding: '0 12px 8px' }} data-testid="global-live-question">
-            <QuestionCard
-              questions={liveQuestion.questions}
-              onAnswer={() => {}}
-              onSubmit={onLiveAnswer}
-            />
-          </div>
-        )}
+        {/* P0-3 等待回答卡片（已浮到输入区上方） */}
 
         <ComposerBar
           testId="global-composer"

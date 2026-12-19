@@ -220,8 +220,10 @@ describe('c 标签一键套两套底色', () => {
 
   it('标签文字可写，写进预览（标签层不是空壳）', () => {
     renderStudio();
-    fireEvent.change(screen.getByTestId('cover-text-label-input'), { target: { value: '爆款爽文' } });
-    expect((screen.getByTestId('cover-text-label-input') as HTMLInputElement).value).toBe('爆款爽文');
+    // 标签文字输入已随分层/印章并入封面文字组（cover-label-input），与配色同组不再重复一份
+    fireEvent.change(screen.getByTestId('cover-label-input'), { target: { value: '爆款爽文' } });
+    expect((screen.getByTestId('cover-label-input') as HTMLInputElement).value).toBe('爆款爽文');
+    expect(screen.getAllByTestId('cover-label-input')).toHaveLength(1);
   });
 });
 
@@ -366,9 +368,11 @@ describe('h 生成请求体：文字样式字段名不变，也没有偷偷多�
     const body = h.generateText2Image.mock.calls[0][0];
     expect(body.title).toBe('我的书名');
     expect(body.author).toBe('某作者');
+    // 批4-14 起多带排版三键（标题位置/竖排/目标平台），其余键名不变
     expect(Object.keys(body).sort()).toEqual([
       'author', 'height', 'model_id', 'negative_prompt', 'novel_id', 'prompt',
-      'quality', 'seed', 'style_preset', 'style_strength', 'title', 'width',
+      'quality', 'seed', 'style_preset', 'style_strength', 'target_platforms',
+      'title', 'title_position', 'vertical_title', 'width',
     ]);
     for (const banned of ['main_title_color', 'label_bg', 'author_color', 'stroke_width']) {
       expect(body[banned]).toBeUndefined();
@@ -383,9 +387,11 @@ describe('h 生成请求体：文字样式字段名不变，也没有偷偷多�
     fireEvent.click(screen.getByRole('button', { name: /生成封面/ }));
     await waitFor(() => expect(h.generateText2Image).toHaveBeenCalledTimes(1));
     const body = h.generateText2Image.mock.calls[0][0];
+    // 批4-14 起多带排版三键（标题位置/竖排/目标平台），其余键名不变
     expect(Object.keys(body).sort()).toEqual([
       'author', 'height', 'model_id', 'negative_prompt', 'novel_id', 'prompt',
-      'quality', 'seed', 'style_preset', 'style_strength', 'title', 'width',
+      'quality', 'seed', 'style_preset', 'style_strength', 'target_platforms',
+      'title', 'title_position', 'vertical_title', 'width',
     ]);
   });
 });

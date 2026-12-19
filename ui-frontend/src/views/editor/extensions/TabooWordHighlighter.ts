@@ -30,48 +30,51 @@ function getTabooClassName(severity?: string): string {
   return 'taboo-highlight taboo-severity-medium';
 }
 
-function buildTabooDecorations(doc: any, words: TabooWordItem[]): DecorationSet {
+export function buildTabooDecorations(doc: any, words: TabooWordItem[]): DecorationSet {
   const decorations: Decoration[] = [];
   const validWords = words.filter((w) => w.word && w.word.trim().length >= 1);
   if (validWords.length === 0) {
     return DecorationSet.create(doc, []);
   }
 
-  // 长词优先匹配，避免子词覆盖；预编译正则避免在每个文本节点内重复构造 RegExp
-  const compiled = [...validWords]
-    .sort((a, b) => b.word.length - a.word.length)
-    .map((item) => ({
-      item,
-      className: getTabooClassName(item.severity),
-      regex: new RegExp(item.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'),
-    }));
+  /* P1-4：合并交替正则单遍扫描（同 EntityHighlighter），长词在前优先匹配，
+     不再「节点 × 词」逐个跑正则、也不产生重叠 decoration。 */
+  const byWord = new Map<string, TabooWordItem>();
+  for (const item of [...validWords].sort((a, b) => b.word.length - a.word.length)) {
+    if (!byWord.has(item.word)) byWord.set(item.word, item);
+  }
+  const pattern = [...byWord.keys()]
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  const regex = new RegExp(pattern, 'g');
 
   doc.descendants((node: any, pos: number) => {
     if (!node.isText) return;
     const text = node.text as string;
-
-    for (const { item, className, regex } of compiled) {
-      regex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-
-      while ((match = regex.exec(text)) !== null) {
-        const from = pos + match.index;
-        const to = from + match[0].length;
-        decorations.push(
-          Decoration.inline(from, to, {
-            class: className,
-            'data-taboo-id': item.id,
-            'data-taboo-word': item.word,
-            'data-taboo-from': String(from),
-            'data-taboo-to': String(to),
-          } as any)
-        );
-      }
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const item = byWord.get(match[0]);
+      if (!item) continue;
+      const from = pos + match.index;
+      const to = from + match[0].length;
+      decorations.push(
+        Decoration.inline(from, to, {
+          class: getTabooClassName(item.severity),
+          'data-taboo-id': item.id,
+          'data-taboo-word': item.word,
+          'data-taboo-from': String(from),
+          'data-taboo-to': String(to),
+        } as any)
+      );
     }
   });
 
   return DecorationSet.create(doc, decorations);
 }
+
+/** P1-4：文档变化后防抖重建高亮的等待时间 */
+export const TABOO_HIGHLIGHT_DEBOUNCE_MS = 200;
 
 // ================= 悬停提示卡单例 DOM =================
 let tabooCardEl: HTMLDivElement | null = null;
@@ -286,15 +289,14 @@ export const TabooWordHighlighter = Extension.create<TabooWordHighlighterOptions
 
   addProseMirrorPlugins() {
     const { words: initialWords, onReplace, onRemoveWord } = this.options;
-    let lastBuildTime = 0;
-    const THROTTLE_MS = 800;
+    // P1-4 防抖重建（同 EntityHighlighter）：打字只映射，停手 200ms 扫一次
+    let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
 
     return [
       new Plugin<TabooWordState>({
         key: tabooWordPluginKey,
         state: {
           init(_, { doc }) {
-            lastBuildTime = Date.now();
             return {
               words: initialWords,
               decorations: buildTabooDecorations(doc, initialWords),
@@ -304,8 +306,10 @@ export const TabooWordHighlighter = Extension.create<TabooWordHighlighterOptions
             const meta = tr.getMeta(tabooWordPluginKey);
             if (meta?.setTabooWords) {
               const next: TabooWordItem[] = meta.setTabooWords;
-              lastBuildTime = Date.now();
               return { words: next, decorations: buildTabooDecorations(newState.doc, next) };
+            }
+            if (meta?.rebuild) {
+              return { words: prev.words, decorations: buildTabooDecorations(newState.doc, prev.words) };
             }
             if (meta?.addTabooWords) {
               const existing = new Set(prev.words.map((w) => w.word));
@@ -313,30 +317,31 @@ export const TabooWordHighlighter = Extension.create<TabooWordHighlighterOptions
                 (w) => !existing.has(w.word)
               );
               const next = [...prev.words, ...appended];
-              lastBuildTime = Date.now();
               return { words: next, decorations: buildTabooDecorations(newState.doc, next) };
             }
 
-            if (!tr.docChanged) {
-              return {
-                words: prev.words,
-                decorations: prev.decorations.map(tr.mapping, tr.doc),
-              };
-            }
-
-            const now = Date.now();
-            if (now - lastBuildTime < THROTTLE_MS) {
-              return {
-                words: prev.words,
-                decorations: prev.decorations.map(tr.mapping, tr.doc),
-              };
-            }
-            lastBuildTime = now;
+            // 文档变化：只映射位置；全量重建由 view() 防抖调度
             return {
               words: prev.words,
-              decorations: buildTabooDecorations(newState.doc, prev.words),
+              decorations: prev.decorations.map(tr.mapping, tr.doc),
             };
           },
+        },
+        view() {
+          return {
+            update(view, prevState) {
+              if (view.state.doc === prevState.doc) return;
+              if (rebuildTimer) clearTimeout(rebuildTimer);
+              rebuildTimer = setTimeout(() => {
+                rebuildTimer = null;
+                view.dispatch(view.state.tr.setMeta(tabooWordPluginKey, { rebuild: true }));
+              }, TABOO_HIGHLIGHT_DEBOUNCE_MS);
+            },
+            destroy() {
+              if (rebuildTimer) clearTimeout(rebuildTimer);
+              rebuildTimer = null;
+            },
+          };
         },
         props: {
           decorations(state) {

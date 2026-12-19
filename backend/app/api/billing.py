@@ -38,6 +38,10 @@ class CloudMetrics(BaseModel):
     total_output_tokens: int
     average_cost_per_request: float
     requests_today: int
+    # estimated=True 表示今日成本含字符估算行（非上游真实 usage），
+    # 前端展示须标注「估算」，不与真实账混记。
+    estimated: bool = False
+    estimated_requests_today: int = 0
 
 
 class LocalMetrics(BaseModel):
@@ -167,19 +171,31 @@ async def record_cloud_usage(
     model_id: str, provider: str,
     input_tokens: int, output_tokens: int,
     duration_ms: int = 0, success: bool = True,
+    estimated: bool = False,
 ):
-    """异步记录云端 API 用量"""
+    """异步记录云端 API 用量。estimated=True = token 数为字符估算而非真实 usage。"""
     try:
         db = await get_standalone_db()
         cost = _calculate_cloud_cost(provider, input_tokens, output_tokens)
-        await db.execute(
-            """INSERT INTO cloud_usage_logs
-               (timestamp, model_id, provider, input_tokens, output_tokens, total_tokens, cost_cny, request_duration_ms, success)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (datetime.now().isoformat(), model_id, provider,
-             input_tokens, output_tokens, input_tokens + output_tokens,
-             cost, duration_ms, 1 if success else 0),
-        )
+        try:
+            await db.execute(
+                """INSERT INTO cloud_usage_logs
+                   (timestamp, model_id, provider, input_tokens, output_tokens, total_tokens, cost_cny, request_duration_ms, success, estimated)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (datetime.now().isoformat(), model_id, provider,
+                 input_tokens, output_tokens, input_tokens + output_tokens,
+                 cost, duration_ms, 1 if success else 0, 1 if estimated else 0),
+            )
+        except Exception:
+            # 旧库 estimated 列迁移未跑时降级旧插入，不丢账（标注缺失好过整行丢失）
+            await db.execute(
+                """INSERT INTO cloud_usage_logs
+                   (timestamp, model_id, provider, input_tokens, output_tokens, total_tokens, cost_cny, request_duration_ms, success)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (datetime.now().isoformat(), model_id, provider,
+                 input_tokens, output_tokens, input_tokens + output_tokens,
+                 cost, duration_ms, 1 if success else 0),
+            )
         await db.commit()
         await db.close()
     except Exception as e:
@@ -246,14 +262,27 @@ async def get_dashboard():
     if provider in CLOUD_PROVIDERS:
         db = await get_standalone_db()
         try:
-            cursor = await db.execute(
-                """SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-                          COALESCE(SUM(cost_cny),0), COALESCE(SUM(request_duration_ms),0)
-                   FROM cloud_usage_logs WHERE timestamp >= ? AND provider = ?""",
-                (today_start, provider),
-            )
-            row = await cursor.fetchone()
-            count, total_in, total_out, total_cost, total_dur = row
+            try:
+                cursor = await db.execute(
+                    """SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+                              COALESCE(SUM(cost_cny),0), COALESCE(SUM(request_duration_ms),0),
+                              COALESCE(SUM(estimated),0)
+                       FROM cloud_usage_logs WHERE timestamp >= ? AND provider = ?""",
+                    (today_start, provider),
+                )
+                row = await cursor.fetchone()
+                count, total_in, total_out, total_cost, total_dur, estimated_count = row
+            except Exception:
+                # 旧库无 estimated 列：按未知处理（estimated=False 不冒充已核实）
+                cursor = await db.execute(
+                    """SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+                              COALESCE(SUM(cost_cny),0), COALESCE(SUM(request_duration_ms),0)
+                       FROM cloud_usage_logs WHERE timestamp >= ? AND provider = ?""",
+                    (today_start, provider),
+                )
+                row = await cursor.fetchone()
+                count, total_in, total_out, total_cost, total_dur = row
+                estimated_count = 0
             avg_cost = total_cost / count if count > 0 else 0
 
             return DashboardResponse(
@@ -268,6 +297,8 @@ async def get_dashboard():
                     total_input_tokens=total_in,
                     total_output_tokens=total_out,
                     average_cost_per_request=round(avg_cost, 6),
+                    estimated=bool(estimated_count),
+                    estimated_requests_today=int(estimated_count or 0),
                 ),
             )
         finally:

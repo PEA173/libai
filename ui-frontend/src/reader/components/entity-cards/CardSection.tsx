@@ -84,11 +84,11 @@ export function EntityLink({
   onClick: (name: string, type: string) => void
 }) {
   const colorMap: Record<string, string> = {
-    person: "text-blue-600 dark:text-blue-400",
-    location: "text-green-700 dark:text-green-400",
-    item: "text-orange-600 dark:text-orange-400",
-    org: "text-purple-600 dark:text-purple-400",
-    concept: "text-gray-600 dark:text-gray-400",
+    person: "text-[color:var(--ds-brand-600)] dark:text-blue-400",
+    location: "text-[color:var(--ds-success-500)] dark:text-green-400",
+    item: "text-[color:var(--ds-warning-500)] dark:text-orange-400",
+    org: "text-[color:var(--ds-text-secondary)] dark:text-purple-400",
+    concept: "text-[color:var(--ds-text-tertiary)] dark:text-gray-400",
   }
   return (
     <button

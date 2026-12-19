@@ -66,7 +66,6 @@ const FORBIDDEN = /内阁|守卫|神谕|降谕|大厅|轮次|方法论|不附和
 /** T-211 碰到的所有界面（只锁这些：其它模块的同名词属于别的功能，见交付说明「只列不改」） */
 const SURFACES = [
   'components/incubation/IncubationFooter.tsx',
-  'components/incubation/AICopilotPanel.tsx',
   'components/ai/AIModelControl.tsx',
   'components/ai/AgentPermissionPicker.tsx',
   'components/ai/ModelSelectDropdown.tsx',
@@ -83,7 +82,6 @@ const SURFACES = [
   'views/editor/ChapterEditor.tsx',
   'views/editor/InspirationSelectorDrawer.tsx',
   'views/incubation/IncubationWorkspace.tsx',
-  'components/incubation/MethodologyPanel.tsx',
 ];
 
 /**
@@ -138,7 +136,6 @@ describe('T-211 b) 换上去的说法是白名单里的具体字符串，且真�
     expect(PLAIN.JUDGES_SPOKEN).toBe('已发言评委');
     expect(PLAIN.MY_OPINION).toBe('你的意见');
     expect(PLAIN.SUBMIT_OPINION).toBe('提交意见');
-    expect(PLAIN.METHOD_BUTTON).toBe('写作方法分析');
     expect(PLAIN.QUALITY_CHECK).toBe('质量检查');
     expect(PLAIN.QUALITY_CHECK_TITLE).toBe('作品孵化质量检查');
     expect(PLAIN.QUALITY_CHECK_HINT).toContain('点它会检查');
@@ -147,20 +144,18 @@ describe('T-211 b) 换上去的说法是白名单里的具体字符串，且真�
     expect(PLAIN.EXTENSION_PERMISSION_HINT).toBe(
       '需要操作电脑、浏览器或启动应用时，AI 会在对话中先询问你，允许后自动开启',
     );
-    expect(PLAIN.CONTEXT_READ_HINT).toBe('会直接指出问题');
-    expect(PLAIN.LOCAL_MODEL_READY).toBe('本地模型（已就绪）');
+    expect(PLAIN.LOCAL_MODEL_READY).toBe('本地模型（运行中）');
     expect(PLAIN.CONTEXT_USAGE_HINT).toContain('一次能记住多少');
   });
 
   it('每个文案都真的被对应界面引用（常量必须出现在引用文件里）', () => {
     const wiring: Array<[string, string[]]> = [
       ['views/editor/SwarmRoundtablePanel.tsx', ['REVIEW_TEAM_PANEL_TITLE', 'JUDGE', 'JUDGES_SPOKEN', 'MY_OPINION', 'SUBMIT_OPINION']],
-      ['views/incubation/IncubationWorkspace.tsx', ['METHOD_BUTTON']],
       ['components/incubation/IncubationFooter.tsx', ['QUALITY_CHECK', 'QUALITY_CHECK_TITLE', 'QUALITY_CHECK_HINT']],
       ['components/ai/AIModelControl.tsx', ['THINKING_STRENGTH']],
       ['components/ai/AgentPermissionPicker.tsx', ['EXTENSION_PERMISSION_HINT']],
-      ['components/incubation/AICopilotPanel.tsx', ['CONTEXT_READ_HINT']],
-      ['layouts/MainLayout.tsx', ['LOCAL_MODEL_READY', 'LOCAL_MODEL_STARTING', 'LOCAL_MODEL_OFFLINE']],
+      ['layouts/MainLayout.tsx', ['LOCAL_MODEL_STARTING', 'LOCAL_MODEL_OFFLINE']],
+      ['components/BackendStatusPopover.tsx', ['LOCAL_MODEL_NONE', 'LOCAL_MODEL_NOT_LOADED']],
       ['components/ContextBudgetBar.tsx', ['CONTEXT_USAGE_HINT', 'formatContextUsage']],
     ];
     for (const [rel, names] of wiring) {
@@ -219,20 +214,23 @@ describe('T-211 c) 上下文计量读作人话（T-214 改口径后：未知就�
 });
 
 describe('T-211 d) 状态栏不再出现「本地推理引擎」紧跟裸体积数字', () => {
-  it('MainLayout 的状态栏只报能不能用，体积交给气泡详情', () => {
+  it('本地模型行报模型真状态（后端 model_label），引擎在线不冒充运行中', () => {
     const src = readSrc('layouts/MainLayout.tsx');
-    // 状态栏那一行（data-status-id="status.connection.local" 附近）必须只剩常量文案
-    const idx = src.indexOf("data-status-id=\"status.connection.local\"");
-    expect(idx).toBeGreaterThan(-1);
-    // 状态栏「本地」这一格的完整代码块（去掉注释后再断言，注释里提到旧文案不算界面文本）
-    const block = stripComments(src.slice(idx, idx + 900));
-    expect(block).toContain("{localStatus === 'online' ? LOCAL_MODEL_READY : localStatus === 'loading' ? LOCAL_MODEL_STARTING : LOCAL_MODEL_OFFLINE}");
-    expect(block).not.toContain('本地推理引擎');
-    expect(block).not.toContain('localVram');
-    expect(block).not.toMatch(/\d+\s*GB/);
-    // 体积 / 显存在点击后的气泡里，并且写明含义（不是模型文件大小）
+    // 状态详情单浮层内切换：MainLayout 只切视图，不再嵌第二层本地模型浮层
+    expect(src).toContain("setStatusView('local')");
+    expect(src).toContain('OllamaStatusDetail');
+    expect(src).not.toContain('OllamaStatusPopover isDark');
+    expect(src).not.toContain('LOCAL_MODEL_READY');
+    // 真状态行在 BackendStatusDetail，读后端 model_label
+    const detail = readSrc('components/BackendStatusPopover.tsx');
+    expect(detail).toContain('data-status-id="status.connection.local"');
+    expect(detail).toContain('model_label');
+    expect(detail).toContain('LOCAL_MODEL_NONE');
+    // 显存在本地模型视图里一行写明，不再裸体积/百分比重复
     const popover = readSrc('components/OllamaStatusPopover.tsx');
-    expect(popover).toContain('显存已用');
+    expect(popover).toContain('formatVramLine');
+    expect(popover).toContain('可跑约');
     expect(popover).not.toContain('本地推理引擎');
+    expect(popover).not.toContain('显存已用');
   });
 });

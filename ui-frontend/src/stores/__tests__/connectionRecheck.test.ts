@@ -14,6 +14,7 @@ type FakeStatus = 'disconnected' | 'connected';
 
 const order: string[] = [];
 let fakeStatus: FakeStatus = 'disconnected';
+let probeSucceeds = true;
 
 vi.mock('@/api/client', () => ({
   startHeartbeat: vi.fn(),
@@ -29,9 +30,15 @@ vi.mock('@/api/client', () => ({
   },
   forceBackendRecheck: () => {
     order.push('probe');
-    fakeStatus = 'connected';
+    if (probeSucceeds) fakeStatus = 'connected';
     return Promise.resolve();
   },
+}));
+
+// retryConnection 成功后会调 syncOfflineChanges；真实现走 IndexedDB，
+// jsdom 没有 indexedDB 会炸出 unhandled error，这里只 stub 掉这一路。
+vi.mock('../useNovelStore', () => ({
+  useNovelStore: { getState: () => ({ syncOfflineChanges: vi.fn() }) },
 }));
 
 import { useConnectionStore } from '@/stores/useConnectionStore';
@@ -39,6 +46,8 @@ import { useConnectionStore } from '@/stores/useConnectionStore';
 beforeEach(() => {
   order.length = 0;
   fakeStatus = 'disconnected';
+  probeSucceeds = true;
+  vi.unstubAllGlobals();
   useConnectionStore.setState({ cloudStatus: 'disconnected' });
 });
 
@@ -53,5 +62,31 @@ describe('连接层按需重探', () => {
   it('syncConnectionStatus 单独调用不许被当成重探（它一个包都不发）', async () => {
     useConnectionStore.getState().syncConnectionStatus();
     expect(order).not.toContain('probe');
+  });
+  it('retryConnection 探测不通时请 dev server 拉起后端，拉起后再探并返回 true', async () => {
+    probeSucceeds = false;
+    const fetchMock = vi.fn(async () => {
+      order.push('reconnect');
+      probeSucceeds = true;
+      return { ok: true } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ok = await useConnectionStore.getState().retryConnection();
+
+    expect(fetchMock).toHaveBeenCalledWith('/__dev/backend/reconnect', { method: 'POST' });
+    expect(order).toEqual(['probe', 'copy', 'reconnect', 'probe', 'copy']);
+    expect(ok).toBe(true);
+    expect(useConnectionStore.getState().cloudStatus).toBe('connected');
+  });
+
+  it('retryConnection 拉起失败时返回 false，不假装连上', async () => {
+    probeSucceeds = false;
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false }) as Response));
+
+    const ok = await useConnectionStore.getState().retryConnection();
+
+    expect(ok).toBe(false);
+    expect(useConnectionStore.getState().cloudStatus).toBe('disconnected');
   });
 });

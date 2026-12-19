@@ -10,7 +10,7 @@
  * 这三处都是按本机实测的可访问性树摆的，凭印象重构时最容易放回去。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from 'antd';
@@ -63,6 +63,23 @@ vi.mock('@/components/TokenUsagePanel', () => ({ default: () => null }));
 vi.mock('@/components/ModelStatusIndicator', () => ({ default: () => null, diagnoseError: () => null }));
 vi.mock('@/components/GlobalDownloadBar', () => ({ default: () => null }));
 vi.mock('@/components/downloader/DownloadManagerHeader', () => ({ default: () => null }));
+// 技能使用地图桩：让 SkillEntryGlobal 在登记页真的渲染入口，
+// 扫榜顶栏清理的「无本页技能」断言才不是靠 fetch 失败假绿
+vi.mock('@/api/skill', () => ({
+  skillApi: {
+    usage: vi.fn(async () => ({
+      code: 0,
+      data: {
+        usage: [
+          { key: 'market', page: '市场雷达', path: '/market', skills: [{ id: 's1', display_name: '风向标' }] },
+          { key: 'ranking', page: 'AI 排行榜', path: '/ranking', skills: [{ id: 's2', display_name: '扫榜趋势分析' }] },
+          { key: 'cover', page: '封面工作室', path: '/cover', skills: [{ id: 's3', display_name: '封面提示词' }] },
+        ],
+      },
+    })),
+    getActive: vi.fn(async () => ({ code: 0, data: { active_skill_ids: [], is_configured: false } })),
+  },
+}));
 
 function renderShell(path = '/', child: ReactNode = <div>页面哨兵</div>) {
   return render(
@@ -88,14 +105,12 @@ describe('工作区外壳接线', () => {
     expect(screen.getByLabelText('侧边栏')).toBeInTheDocument();
   });
 
-  it('折叠钮在侧栏自己身上（头部右端），标题栏不再放第二个', () => {
-    // T-378：折叠钮搬回侧栏头部右端——本体就长在 logoRow 右端（SidebarRoot.tsx:309），
-    // 而我们原先在标题栏右侧工具区，同一个开关要找两处（审计 S-13）。
+  it('折叠钮在单层顶栏左端，全壳只有一颗', () => {
     useLayoutStore.setState({ sideBarCollapsed: false, sideBarWidth: SIDEBAR_DEFAULT });
     renderShell('/');
     const toggle = screen.getByLabelText('切换主侧栏');
-    expect(toggle.closest('aside')).not.toBeNull();
-    expect(toggle.closest('header')).toBeNull();
+    expect(toggle.closest('header.ds-single-topbar')).not.toBeNull();
+    expect(toggle.closest('aside')).toBeNull();
     expect(screen.getAllByLabelText('切换主侧栏')).toHaveLength(1);
   });
 
@@ -110,15 +125,54 @@ describe('工作区外壳接线', () => {
     expect(labels).toEqual(['活动项']);
   });
 
-  it('作品路径下标题栏命令中心、面包屑与状态栏都标出当前对象，且不把内部 id 摆到脸上', () => {
+  it('P0-1：命令入口缩为标签行右侧图标+快捷键，单级面包屑不重复标题', () => {
     renderShell('/chapters/42');
-    expect(screen.getAllByText(/^作品( · .+)?$/).length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText(/42/)).not.toBeInTheDocument();
-    // 命令中心是「当前对象」在标题栏的落点（占位文本，不是输入框）
     const cc = document.querySelector('.ds-command-center');
     expect(cc).not.toBeNull();
-    expect(cc?.textContent).toContain('作品');
+    // 入口在单层顶栏标签行右侧，收起态只留搜索图标（字与快捷键 CSS 隐藏）
+    expect(cc?.closest('.ds-editor-tabrow')).not.toBeNull();
+    expect(cc?.closest('header.ds-single-topbar')).not.toBeNull();
+    expect(cc?.textContent).toContain('Ctrl+Shift+P');
+    expect(cc?.textContent).not.toContain('作品');
+    // 当前对象上下文保留在悬浮提示里
+    expect(cc?.getAttribute('title')).toContain('作品');
     expect(cc?.querySelector('input')).toBeNull();
+    // 打开对象时面包屑只有一层，标题已在标签上，不再重复显示
+    expect(document.querySelector('.ds-breadcrumb')).toBeNull();
+  });
+
+  it('P0-1：点击命令入口展开原搜索输入框', () => {
+    renderShell('/');
+    const cc = document.querySelector('.ds-command-center') as HTMLElement;
+    fireEvent.click(cc);
+    expect(cc.querySelector('input')).not.toBeNull();
+  });
+
+  it.each(['/market', '/ranking'])(
+    '扫榜顶栏清理（2026-12-19）：%s 顶栏无搜榜单框/无本页技能，全局命令搜索仍在',
+    async (path) => {
+      renderShell(path);
+      // 等 SkillEntryGlobal 的 usage 拉取落地（若壳回潮挂载，入口此时已出现）
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await Promise.resolve(); });
+      const topbar = document.querySelector('header.ds-single-topbar');
+      expect(topbar).not.toBeNull();
+      // 页面功能移回页内工具栏，壳不许再往顶栏塞
+      expect(topbar!.querySelector('input[placeholder*="搜榜单"]')).toBeNull();
+      expect(topbar!.querySelector('[data-skill-entry]')).toBeNull();
+      expect(topbar!.textContent).not.toContain('本页技能');
+      // 全局搜索只留一个入口：命令面板放大镜
+      expect(topbar!.querySelector('[data-testid="topbar-command-search"]')).not.toBeNull();
+    },
+  );
+
+  it('扫榜顶栏清理阳性对照：非扫榜登记页（/cover）顶栏本页技能照旧', async () => {
+    renderShell('/cover');
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    const topbar = document.querySelector('header.ds-single-topbar');
+    expect(topbar!.querySelector('[data-skill-entry]')).not.toBeNull();
   });
 });
 
@@ -141,15 +195,13 @@ describe('编辑区两行结构', () => {
     useEditorTabsStore.getState().resetTabs();
   });
 
-  it('打开文档时编辑区有标签行和面包屑行两行，各自独立', () => {
+  it('打开文档时标签行在单层顶栏、面包屑行在编辑区，各自独立', () => {
     useNovelStore.setState({ novels: [{ id: '42', title: '测试书名' }] as never });
     renderShell('/chapters/42');
-    expect(document.querySelector('.ds-editor-part .ds-editor-tabrow')).not.toBeNull();
+    expect(document.querySelector('header.ds-single-topbar .ds-editor-tabrow')).not.toBeNull();
+    expect(document.querySelector('.ds-editor-part .ds-editor-tabrow')).toBeNull();
     expect(document.querySelector('.ds-editor-part .ds-editor-breadcrumb')).not.toBeNull();
-    // 旧的单行结构不该残留：两行必须是 .ds-editor-part 的直接子节点
     expect(document.querySelector('.ds-editor-header')).toBeNull();
-    expect(document.querySelector('.ds-editor-tabrow')?.parentElement)
-      .toBe(document.querySelector('.ds-editor-breadcrumb')?.parentElement);
   });
 
   it('没打开文档时不拿页面名冒充标签，但「浏览器」入口仍可达', () => {
@@ -158,22 +210,25 @@ describe('编辑区两行结构', () => {
     // 2026-10-04：标签行改为常驻（Chrome 语义），但**行里只有 + 号**——
     // 否则这个入口在空态下消失，用户只能靠别的路径绕回来。
     renderShell('/');
-    expect(document.querySelector('.ds-editor-tab')).toBeNull();
+    expect(document.querySelectorAll('.ds-editor-tab')).toHaveLength(1); // 只有主页固定标签
+    expect(document.querySelector('.ds-editor-tab-home')?.textContent).toContain('主页');
     const newTab = document.querySelector('.ds-editor-tab-new');
     expect(newTab).not.toBeNull();
-    // 它开的是内置浏览器标签（kind:'browser'），不是文档标签页。
-    // 文案曾经写「新建标签页」，会让人以为点开是新建文档 —— 别改回去。
-    expect(newTab?.getAttribute('aria-label')).toBe('浏览器');
-    // 面包屑行仍然要在，它是唯一的页面名出口
-    expect(document.querySelector('.ds-editor-breadcrumb')).not.toBeNull();
+    /* C-5（2026-12-18 定版）：「+」= 新建作品（主业），浏览器新标签降为菜单项 */
+    expect(newTab?.getAttribute('aria-label')).toBe('新建作品');
+    // P0-1 补完：普通页面动作行并入标签行，第二行不存在；单级页面名不重复
+    expect(document.querySelector('.ds-editor-breadcrumb')).toBeNull();
+    expect(document.querySelector('.ds-editor-tabrow .ds-toolbar-host')).not.toBeNull();
+    expect(document.querySelector('.ds-breadcrumb')).toBeNull();
   });
 
-  it('面包屑在编辑区第二行里，不在标题栏', () => {
-    renderShell('/chapters/42');
-    const crumb = document.querySelector('.ds-breadcrumb');
-    expect(crumb).not.toBeNull();
-    expect(crumb?.closest('.ds-editor-breadcrumb')).not.toBeNull();
-    expect(crumb?.closest('header')).toBeNull();
+  it('P0-1：多级面包屑以小字并入标签行右侧，单级不显示', () => {
+    const { unmount } = renderShell('/settings/local-engine');
+    /* C-07：标签已写页名「本地推理引擎」，面包屑同名去重不再画第二遍 */
+    expect(document.querySelector('.ds-breadcrumb')).toBeNull();
+    unmount();
+    renderShell('/');
+    expect(document.querySelector('.ds-breadcrumb')).toBeNull();
   });
 
   it('标签留在第一行，页面动作宿主在第二行', () => {
@@ -181,7 +236,7 @@ describe('编辑区两行结构', () => {
     // 摆到脸上），所以要先把书名喂进 store，才测得到标签真的落在第一行。
     useNovelStore.setState({ novels: [{ id: '42', title: '测试书名' }] as never });
     renderShell('/chapters/42');
-    expect(document.querySelector('.ds-editor-tabrow .ds-editor-tab')?.textContent).toBe('测试书名');
+    expect(document.querySelectorAll('.ds-editor-tabrow .ds-editor-tab')[1]?.textContent).toContain('测试书名');
     const host = document.querySelector('.ds-toolbar-host');
     expect(host).not.toBeNull();
     expect(host?.closest('.ds-editor-breadcrumb')).not.toBeNull();
@@ -209,7 +264,8 @@ describe('编辑区两行结构', () => {
     const host = document.querySelector('.ds-toolbar-host');
     expect(host).not.toBeNull();
     expect(host).toContainElement(btn);
-    expect(btn.closest('.ds-editor-breadcrumb')).not.toBeNull();
+    // P0-1 补完：书架是普通页面，动作宿主在标签行右侧（不再有第二行）
+    expect(btn.closest('.ds-editor-tabrow')).not.toBeNull();
   });
 });
 
@@ -229,13 +285,22 @@ describe('状态栏分组', () => {
 
     const ids = Array.from(footer!.querySelectorAll('[data-status-id]'))
       .map((n) => n.getAttribute('data-status-id'));
-    expect(ids.length).toBeGreaterThanOrEqual(5);
-    // 命名沿用 VS Code 的 status.* 风格，但取值是我们自己的域
-    expect(ids).toContain('status.connection.local');
-    expect(ids).toContain('status.connection.backend');
+    // P0-5：常驻只留状态点+当前模型名+展开入口（下载槽无下载时为空）
+    expect(ids).toContain('status.summary');
     expect(ids).toContain('status.model.current');
-    expect(ids).toContain('status.model.speed');
-    expect(ids).toContain('status.token.usage');
+    expect(ids).toContain('status.expand');
+    expect(ids).not.toContain('status.connection.local');
+    expect(ids).not.toContain('status.connection.backend');
+    expect(ids).not.toContain('status.token.usage');
+    // 点击展开后原全部信息可见（本地/后端/测速/用量/控制台）
+    fireEvent.click(screen.getByRole('button', { name: '状态详情' }));
+    const detailIds = Array.from(document.querySelectorAll('[data-status-id]'))
+      .map((n) => n.getAttribute('data-status-id'));
+    expect(detailIds).toContain('status.connection.local');
+    expect(detailIds).toContain('status.connection.backend');
+    expect(detailIds).toContain('status.model.speed');
+    expect(detailIds).toContain('status.token.usage');
+    expect(document.querySelector('[data-status-detail="true"]')?.textContent).toContain('控制台');
     ids.forEach((id) => expect(id).toMatch(/^status\.[a-z][\w.]*$/));
     // 「当前上下文」标签已删除（2026-09-30 用户要求）：当前对象在标签行/页头可见，
     // 状态栏不再重复——断言它彻底不存在，防止哪个组件又把它塞回来
@@ -258,6 +323,11 @@ describe('状态栏分组', () => {
     for (const [status, text] of cases) {
       connState.cloudStatus = status;
       const { unmount } = renderShell('/');
+      // P0-5：异常态不展开也可见（常驻语义小标签），正常态不占位
+      const summary = document.querySelector('[data-status-id="status.summary"]');
+      if (status === 'connected') expect(summary?.textContent).not.toContain(text);
+      else expect(summary?.textContent).toContain(text);
+      fireEvent.click(screen.getByRole('button', { name: '状态详情' }));
       const cell = document.querySelector('[data-status-id="status.connection.backend"]');
       expect(cell?.textContent).toContain(text);
       // 其余三句一句都不许同时出现
@@ -288,9 +358,10 @@ describe('功能页标签', () => {
   it('功能页路由 = 该功能单独占一个激活标签', () => {
     renderShell('/market');
     const tabs = document.querySelectorAll('.ds-editor-tab');
-    expect(tabs).toHaveLength(1);
-    expect(tabs[0].textContent).toContain('AI 扫榜/排行榜');
-    expect(tabs[0].className).toContain('ds-editor-tab-active');
+    expect(tabs).toHaveLength(2); // 主页固定标签 + 功能标签
+    /* C-02：功能页标签写当前页名，不再写组名 */
+    expect(tabs[1].textContent).toContain('AI 扫榜');
+    expect(tabs[1].className).toContain('ds-editor-tab-active');
   });
 
   it('对象标签与功能标签并存：进功能页不顶掉开着的孵化工作区', () => {
@@ -306,9 +377,9 @@ describe('功能页标签', () => {
       .openTab({ key: 'project:p1', kind: 'project', id: 'p1', path: '/incubate/p1/workspace', title: '孵化甲' });
     renderShell('/settings');
     const tabs = [...document.querySelectorAll('.ds-editor-tab')];
-    expect(tabs.map((t) => t.textContent)).toEqual(['孵化甲', '模型与设置']);
-    expect(tabs[0].className).not.toContain('ds-editor-tab-active');
-    expect(tabs[1].className).toContain('ds-editor-tab-active');
+    expect(tabs.map((t) => t.textContent)).toEqual(['主页', '孵化甲', '系统设置']);
+    expect(tabs[1].className).not.toContain('ds-editor-tab-active');
+    expect(tabs[2].className).toContain('ds-editor-tab-active');
   });
 
   it('同一个项目在标签行与标题栏只许有一个名字：有书名就不再用没改过的项目名', () => {
@@ -327,12 +398,13 @@ describe('功能页标签', () => {
     renderShell('/incubate/p9/workspace');
     const tab = document.querySelector<HTMLElement>('[data-tab-key="project:p9"] .ds-editor-tab-label');
     expect(tab?.textContent).toBe(BOOK);
-    expect(document.querySelector('.ds-command-center')?.textContent).toContain(`孵化项目 · ${BOOK}`);
+    expect(document.querySelector('.ds-command-center')?.getAttribute('title')).toContain(`孵化项目 · ${BOOK}`);
   });
 
   it('书架页不开功能标签（没打开任何东西时标签行仍不存在）', () => {
     renderShell('/');
-    expect(document.querySelector('.ds-editor-tab')).toBeNull();
+    expect(document.querySelectorAll('.ds-editor-tab')).toHaveLength(1); // 只有主页固定标签
+    expect(document.querySelector('.ds-editor-tab-home')?.textContent).toContain('主页');
   });
 });
 
@@ -343,13 +415,12 @@ describe('功能页标签', () => {
  * 只测其中一处会漏：三处各自 import 的是同一个函数，但渲染分支是三份代码。
  */
 describe('无主地址不冒充作品视图', () => {
-  it('/404 与 /500：面包屑只留页面名，活动栏 0 个激活项', () => {
-    for (const [path, name] of [['/404', '页面不存在'], ['/500', '服务异常']] as const) {
+  it('/404 与 /500：单级面包屑不显示，活动栏 0 个激活项', () => {
+    for (const [path] of [['/404'], ['/500']] as const) {
       const { unmount } = renderShell(path);
-      expect(document.querySelector('.ds-breadcrumb-item'), `${path} 不该有视图段`).toBeNull();
-      expect(document.querySelector('.ds-breadcrumb-current')?.textContent).toBe(name);
+      expect(document.querySelector('.ds-breadcrumb'), `${path} 单级不该有面包屑`).toBeNull();
       expect(document.querySelectorAll('[aria-current="true"]')).toHaveLength(0);
-      expect(document.querySelector('.ds-side-bar-header')?.textContent).toBe('工作区');
+      expect(document.querySelector('.ds-side-bar-header')).toBeNull(); // 单层顶栏：左栏无品牌重复行
       unmount();
     }
   });
@@ -357,18 +428,15 @@ describe('无主地址不冒充作品视图', () => {
   it('拼错的地址同样不借别人的名字：页面名查不到时只给品牌名，不给视图段', () => {
     // /pipeline 那类旧书签现在都落在这里
     renderShell('/pipeline/runs');
-    expect(document.querySelector('.ds-breadcrumb-item')).toBeNull();
-    expect(document.querySelector('.ds-breadcrumb-current')?.textContent).toBe('梨最好食');
+    expect(document.querySelector('.ds-breadcrumb')).toBeNull();
     expect(document.querySelectorAll('[aria-current="true"]')).toHaveLength(0);
   });
 
-  it('对照：有主人的功能页仍然带视图段（别把正确的面包屑一起关掉）', () => {
-    renderShell('/market');
-    expect(document.querySelector('.ds-breadcrumb-item')?.textContent).toBe('AI 扫榜/排行榜');
-    // T-378 起扫榜也常驻左栏（workspacePanel 缺省按 show 处理）：头部标题写它自己的名字，
-    // 正文换成这一组的 nav。原先这里断言「确实没留空面板」，那正是被修掉的报障。
-    expect(document.querySelector('.ds-side-bar')).not.toBeNull();
-    expect(document.querySelector('.ds-side-bar-header')?.textContent).toContain('AI 扫榜');
+  it('对照：组名包含页名时面包屑去重（AI 扫榜/排行榜 › 排行榜是同名重复）', () => {
+    renderShell('/ranking');
+    expect(document.querySelector('.ds-breadcrumb')).toBeNull();
+    // 2026-12-18 用户定版：侧栏只在主页显示，扫榜页无侧栏、内容全宽。
+    expect(document.querySelector('.ds-side-bar')).toBeNull();
   });
 });
 
@@ -406,7 +474,7 @@ describe('页面动作宿主（T-411：KeepAlive 里的页面也得进宿主）'
     // 两头都钉：不许退回 fallback，也不许宿主是空的
     expect(btn.closest('.ds-toolbar-fallback')).toBeNull();
     expect(document.querySelector('.ds-toolbar-fallback')).toBeNull();
-    const host = document.querySelector('.ds-editor-breadcrumb .ds-toolbar-host');
+    const host = document.querySelector('.ds-editor-tabrow .ds-toolbar-host');
     expect(host).not.toBeNull();
     expect(host!.children.length).toBeGreaterThan(0);
     expect(host).toContainElement(btn);
@@ -433,7 +501,7 @@ describe('页面动作宿主（T-411：KeepAlive 里的页面也得进宿主）'
         </App>
       </MemoryRouter>
     );
-    const host = () => document.querySelector('.ds-editor-breadcrumb .ds-toolbar-host');
+    const host = () => document.querySelector('.ds-editor-tabrow .ds-toolbar-host');
     const { rerender } = render(
       shell(
         <KeepAlive id="t411-swap">

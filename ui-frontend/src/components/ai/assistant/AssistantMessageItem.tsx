@@ -109,6 +109,8 @@ export interface AssistantMessageItemProps {
   onOpenSkills?: (skillIds: string[]) => void;
   /** 是否为当前会话最新一条助手回复（用于内联方案卡绑定 Ctrl+Enter 快捷键） */
   isLatestAssistantMsg?: boolean;
+  /** 浮动提问卡正在展示时，消息内不再重复渲染同一张卡 */
+  hideUserQuestions?: boolean;
 }
 
 export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
@@ -150,6 +152,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
   onOpenContext,
   onOpenSkills,
   isLatestAssistantMsg = false,
+  hideUserQuestions = false,
 }) => {
   // 同一调用可能同时存在于 toolCalls 与 timeline；按 id 合并，避免入口计数翻倍。
   // 只统计真正加载/读取技能的动作，skill_list / skill_save / skill_update 不算「已调用」。
@@ -659,7 +662,7 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
               {msg.qualityGate.blocked ? '未通过校验' : '已自动修正'}
             </span>
           )}
-        {!isStreaming && msg.role === 'assistant' && !!msg.userQuestions?.length && (
+        {!isStreaming && !hideUserQuestions && msg.role === 'assistant' && !!msg.userQuestions?.length && (
           <QuestionCard
             questions={msg.userQuestions}
             disabled={isStreaming}

@@ -6,12 +6,13 @@ import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+import asyncio
 from app.services.mobile_memo_service import MobileMemoService
 
 
 def test_mobile_memo(tmp_path, monkeypatch):
     test_db = str(tmp_path / "memo_test.db")
-    monkeypatch.setattr("app.services.mobile_memo_service.DATABASE_PATH", test_db)
+    monkeypatch.setattr("app.core.paths.DATABASE_PATH", test_db)
     from app.services.mobile_memo_service import init_mobile_memo_db
     init_mobile_memo_db()
 
@@ -48,7 +49,11 @@ def test_mobile_memo(tmp_path, monkeypatch):
     print("Memos Count:", len(memos))
 
     # 3. 合并到小说
-    merge_res = MobileMemoService.merge_to_novel_inspiration("test_memo_001", "test_novel_999")
+    async def _fake_create(**kwargs):
+        assert kwargs["external_id"] == "mobile_memo:test_memo_001"
+        return {"id": "insp-1", "exists": False}
+    monkeypatch.setattr("app.services.inspiration_box_service.create_inspiration", _fake_create)
+    merge_res = asyncio.run(MobileMemoService.merge_to_novel_inspiration("test_memo_001", "test_novel_999"))
     assert merge_res["success"] is True
     print("Merge Result:", merge_res)
 

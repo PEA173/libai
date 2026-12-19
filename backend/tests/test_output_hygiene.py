@@ -64,6 +64,29 @@ def test_tool_names_removed():
     assert "第 3 章" in out and "读完" in out and "仅用于定位" in out
 
 
+def test_gateway_tool_names_and_protocol_tokens_removed():
+    """2026-12-17 熔炉对话实录：lzh_tools_search / has_more=false 漏到了用户可见正文。"""
+    src = (
+        "先用 lzh_tools_search 确认工具名，"
+        "read_fusion_source_chapter(session_id=\"fses_81a1\") 返回 has_more=false，"
+        "next_chapter=5、next_start_char=1200，继续读第 5 章。"
+    )
+    out, hits = scrub_internal_handles(src)
+    assert hits >= 4, out
+    assert "lzh_tools_search" not in out
+    assert "has_more" not in out
+    assert "next_chapter" not in out
+    assert "next_start_char" not in out
+    assert "继续读第 5 章" in out
+
+
+def test_dangling_space_before_chinese_punct_is_tightened_even_without_hits():
+    """摘除内部词后留下的「逐本 ，每本」要收紧成「逐本，每本」。"""
+    out, hits = scrub_internal_handles("已通读完毕（逐本 ，每本），继续。")
+    assert hits == 0
+    assert out == "已通读完毕（逐本，每本），继续。"
+
+
 def test_urls_preserved():
     src = "来源链接 https://example.com/a.html 与 https://x.test/data/b.json 保留，路径 /tmp/leak.txt 清洗。"
     out, hits = scrub_internal_handles(src)
@@ -124,3 +147,24 @@ def test_stream_filter_flushes_plain_tail():
     out = f.feed("正文结束 ABC") + f.flush()
     assert out == "正文结束 ABC"
     assert f.hits == 0
+
+
+def test_tool_name_in_backticks_leaves_no_empty_code_span():
+    # 2026-12-17 15:20 真实记录：工具名被摘掉后留下空反引号与悬空空格
+    src = "按纪律必须先用 `lzh_tools_call` 逐本通读选定范围原文，已用 `read_fusion_source_chapter` 全部读完（各本 `search_fusion_source`）。"
+    out, hits = scrub_internal_handles(src)
+    assert hits >= 3
+    assert "`" not in out
+    assert "lzh_tools_call" not in out and "read_fusion_source_chapter" not in out
+    assert "必须先用逐本通读" in out
+    assert "全部读完（各本）" in out
+    assert "  " not in out
+
+
+def test_stream_filter_backticks_split_across_chunks():
+    f = StreamHygieneFilter()
+    parts = ["先用 `", "lzh_tools_call", "` 逐本通读"]
+    out = "".join(f.feed(p) for p in parts) + f.flush()
+    assert "`" not in out
+    assert "lzh_tools_call" not in out
+    assert "先用逐本通读" in out

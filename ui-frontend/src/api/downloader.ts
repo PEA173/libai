@@ -31,13 +31,14 @@ export async function clearCookie() {
 // ========== 下载管理 ==========
 
 /** 开始下载指定书籍 */
-export async function startDownload(bookId: string, maxChapters?: number, bookName?: string, author?: string, description?: string) {
+export async function startDownload(bookId: string, maxChapters?: number, bookName?: string, author?: string, description?: string, platform?: string) {
   return clientV1.post('/downloader/download/start', {
     book_id: bookId,
     ...(maxChapters !== undefined ? { max_chapters: maxChapters } : {}),
     ...(bookName ? { book_name: bookName } : {}),
     ...(author ? { author } : {}),
     ...(description ? { description } : {}),
+    ...(platform ? { platform } : {}),
   });
 }
 
@@ -331,9 +332,10 @@ export async function downloadWithProgress(
   author?: string,
   description?: string,
   maxChapters?: number,
+  platform?: string,
 ): Promise<void> {
   const { useNovelDownloadStore } = await import('@/stores/useNovelDownloadStore');
-  await useNovelDownloadStore.getState().addTask(bookId, bookName, author, description, maxChapters);
+  await useNovelDownloadStore.getState().addTask(bookId, bookName, author, description, maxChapters, platform);
 }
 
 // ========== 书源智能管理 ==========
@@ -611,13 +613,14 @@ export interface ExportTxtHealingResult {
  */
 export async function exportNovelTxt(
   novelId: string,
-  payload?: { custom_dir?: string; custom_filename?: string }
+  payload?: { custom_dir?: string; custom_filename?: string; include_comments?: boolean }
 ): Promise<ExportTxtDirectResult | ExportTxtHealingResult> {
   const res = await clientV1.post(
     `/downloader/library/novel/${novelId}/export-txt`,
     payload || null,
     {
-      timeout: 30000,
+      // 开启段评导出时要逐章抓段评，整本可能数分钟
+      timeout: 600000,
     }
   );
   return unwrapPayload(res);
@@ -1002,7 +1005,8 @@ export async function getParagraphCommentsDetail(novelId: string, itemId: string
 }
 
 export async function exportNovelEpub(novelId: string, payload?: { include_comments?: boolean; custom_dir?: string; custom_filename?: string }): Promise<{ success: boolean; file_path: string; file_name: string; file_size: number; chapter_count: number }> {
-  const res = await clientV1.post(`/downloader/library/novel/${encodeURIComponent(novelId)}/export-epub`, payload || {});
+  // 开启段评/书评时要逐章抓取，整本可能数分钟
+  const res = await clientV1.post(`/downloader/library/novel/${encodeURIComponent(novelId)}/export-epub`, payload || {}, { timeout: 600000 });
   return _unwrapDirect<{ success: boolean; file_path: string; file_name: string; file_size: number; chapter_count: number }>(res);
 }
 
@@ -1045,13 +1049,10 @@ export interface DownloadExportSettings {
   epub_embed_cover: boolean;
   // 3. 封面与更新
   export_save_cover_image: boolean;
-  auto_check_book_updates: boolean;
   // 4. 出错重试与通知
   retry_count: number;
   retry_interval_seconds: number;
   notify_on_download_failure: boolean;
-  // 5. 下载方式
-  batch_download_long_books: boolean;
 }
 
 export async function getDownloadSettings(): Promise<DownloadExportSettings> {
@@ -1135,3 +1136,56 @@ export async function batchImportOfflineBooks(bookIds: string[]): Promise<{
 
 
 
+
+
+// ========== 下载中心（统一任务表，后端为准） ==========
+
+export interface DownloadCenterSummary {
+  download_dir: string;
+  total_bytes: number;
+  file_count: number;
+}
+
+/** 下载中心任务列表 + 下载目录占用（先对账，后端遗留进行中标 interrupted） */
+export async function listDownloadTasks(limit = 100): Promise<{
+  tasks: import('@/stores/downloadCenter').BackendTaskRow[];
+  summary: DownloadCenterSummary;
+}> {
+  const res = await clientV1.get('/downloader/tasks', { params: { limit }, headers: { 'X-Silent-Error': '1' } });
+  const d = unwrapPayload(res);
+  return { tasks: d.tasks ?? [], summary: d.summary ?? { download_dir: '', total_bytes: 0, file_count: 0 } };
+}
+
+/** 登记一条任务到下载中心（模型/封面/小说注册等前端通道） */
+export async function recordDownloadTask(payload: {
+  kind: 'novel' | 'model' | 'cover' | 'export' | 'plugin' | 'update' | 'browser' | 'other';
+  ref_id: string;
+  title?: string;
+  platform?: string;
+  status?: string;
+  percent?: number;
+  current?: number;
+  total?: number;
+  message?: string;
+  dest_path?: string;
+  file_size?: number;
+}) {
+  return clientV1.post('/downloader/tasks/record', payload, { headers: { 'X-Silent-Error': '1' } });
+}
+
+/** 清除历史：只删已结束，进行中永不删 */
+export async function clearFinishedDownloadTasks(): Promise<{ removed: number }> {
+  const res = await clientV1.post('/downloader/tasks/clear-finished');
+  const d = unwrapPayload(res);
+  return { removed: d.removed ?? 0 };
+}
+
+/** 移除单条记录（进行中后端拒绝 409） */
+export async function deleteDownloadTaskRecord(kind: string, refId: string) {
+  return clientV1.delete('/downloader/tasks', { params: { kind, ref_id: refId }, headers: { 'X-Silent-Error': '1' } });
+}
+
+/** 打开任务落点：mode=file 打开文件本身，folder 打开所在文件夹（只认任务表登记的路径） */
+export async function openDownloadTaskPath(taskKey: string, mode: 'file' | 'folder') {
+  return clientV1.post('/downloader/tasks/open', { task_key: taskKey, mode });
+}

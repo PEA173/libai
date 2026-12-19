@@ -56,6 +56,13 @@ def _clean(text: Any, limit: int) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()[:limit]
 
 
+def session_fingerprint(first_user_text: Any) -> str:
+    """三路会话去重指纹（批2D）：同一段对话会同时出现在本软件会话库、内核只读文件、
+    前端 localStorage 三处，三处 id 互不相同，只能靠首条用户消息认亲。
+    归一化口径与前端 HistoryConsole.sessionFingerprint 逐字一致，改一处必须改两处。"""
+    return re.sub(r"\s+", " ", str(first_user_text or "")).strip()[:120]
+
+
 # ---------------------------------------------------------------- 存储落点
 
 def storage_info() -> Dict[str, Any]:
@@ -175,7 +182,9 @@ async def list_local_sessions(db: Any, query: str = "", limit: int = 200) -> Lis
     sql = (
         f"SELECT s.id, s.title, s.model, s.mode, s.created_at, s.updated_at,"
         f" s.parent_id, s.fork_turn,"
-        f" (SELECT COUNT(*) FROM {MESSAGES_TABLE} m WHERE m.session_id=s.id) AS cnt"
+        f" (SELECT COUNT(*) FROM {MESSAGES_TABLE} m WHERE m.session_id=s.id) AS cnt,"
+        f" (SELECT m3.content FROM {MESSAGES_TABLE} m3 WHERE m3.session_id=s.id"
+        f" AND m3.role='user' ORDER BY m3.seq ASC LIMIT 1) AS first_user"
         f" FROM {SESSIONS_TABLE} s"
     )
     params: Iterable[Any] = ()
@@ -199,6 +208,7 @@ async def list_local_sessions(db: Any, query: str = "", limit: int = 200) -> Lis
             "created_at": row[4], "updated_at": row[5],
             "parent_id": row[6] or "", "fork_turn": int(row[7] or 0),
             "message_count": int(row[8]),
+            "fingerprint": session_fingerprint(row[9] if len(row) > 9 else ""),
             "source": SOURCE_LOCAL, "read_only": False,
         })
     return out
@@ -421,14 +431,33 @@ async def delete_session(db: Any, session_id: str) -> bool:
     return True
 
 
-async def clear_sessions(db: Any) -> int:
+async def clear_sessions(db: Any) -> Dict[str, int]:
+    """清空本软件全部会话记录：hub 表 + canonical chat_sessions/chat_messages。
+
+    只清 hub 表的话，助手启动对账会从 canonical 真源把历史复活（批1D）。
+    内核侧会话文件只读、不删，数量如实回报供界面明示残留。
+    """
     cursor = await db.execute(f"SELECT COUNT(*) FROM {SESSIONS_TABLE}")
     row = await cursor.fetchone()
     removed = int(row[0]) if row else 0
     await db.execute(f"DELETE FROM {MESSAGES_TABLE}")
     await db.execute(f"DELETE FROM {SESSIONS_TABLE}")
+    canonical_removed = 0
+    tables = {r[0] for r in await (
+        await db.execute("SELECT name FROM sqlite_master WHERE type='table'")).fetchall()}
+    if "chat_sessions" in tables:
+        cursor = await db.execute("SELECT COUNT(*) FROM chat_sessions")
+        row = await cursor.fetchone()
+        canonical_removed = int(row[0]) if row else 0
+        if "chat_messages" in tables:
+            await db.execute("DELETE FROM chat_messages")
+        await db.execute("DELETE FROM chat_sessions")
     await db.commit()
-    return removed
+    return {
+        "removed": removed,
+        "canonical_removed": canonical_removed,
+        "kernel_remaining": len(scan_kernel_sessions(limit=500)),
+    }
 
 
 # ---------------------------------------------------------------- 内核会话只读导入
@@ -511,6 +540,8 @@ def _parse_kernel_session(path: Path) -> Optional[Dict[str, Any]]:
         "created_at": created_at,
         "updated_at": updated_at,
         "message_count": len(messages),
+        "fingerprint": session_fingerprint(
+            next((m["content"] for m in messages if m["role"] == "user"), "")),
         "source": SOURCE_KERNEL,
         "read_only": True,
         "messages": messages,
@@ -550,6 +581,9 @@ def find_kernel_session(session_id: str) -> Optional[Dict[str, Any]]:
 
 # ---------------------------------------------------------------- 助手模式
 
+# 用户可选模式只有「智能自适应」一档（2026-12-19 用户拍板删手动锁定）；
+# minimal/standard/custom 仅是自适应内部按意图装配的档位名，不再对外可选，
+# 旧存量值（手动锁定的三档）读时迁移回 auto（见 get_current_mode）。
 MODE_AUTO = "auto"
 MODE_STANDARD = "standard"
 MODE_CUSTOM = "custom"
@@ -642,20 +676,12 @@ def resolve_adaptive_mode(
     configured_mode: str = MODE_AUTO,
     ceiling_access_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """计算本轮真实装配方案：auto 按意图动态选择，其余模式按用户锁定值执行，且永不越过权限档上限。"""
-    cfg = configured_mode if is_selectable(configured_mode) else MODE_AUTO
-    if cfg == MODE_AUTO:
-        resolved = classify_adaptive_mode(user_message)
-    else:
-        entry = next((m for m in MODE_CATALOG if m["id"] == cfg), MODE_CATALOG[0])
-        defaults = entry.get("chat_defaults") or {}
-        resolved = {
-            "resolved_mode": cfg,
-            "tool_scope": _TOOL_SCOPE_BY_MODE.get(cfg, "workspace_write"),
-            "web_search": defaults.get("web_search"),
-            "reasoning_effort": defaults.get("reasoning_effort"),
-            "reason": f"已手动锁定为「{entry['name']}」模式",
-        }
+    """计算本轮真实装配方案：恒为智能自适应（按意图动态选择），且永不越过权限档上限。
+
+    configured_mode 仅为兼容旧调用方保留，传入任何旧手动档位都按 auto 处理。
+    """
+    cfg = MODE_AUTO
+    resolved = classify_adaptive_mode(user_message)
     scope = resolved["tool_scope"]
     if ceiling_access_mode:
         ceil_norm = str(ceiling_access_mode).strip().lower()
@@ -687,46 +713,25 @@ MODE_CATALOG: List[Dict[str, Any]] = [
     {
         "id": MODE_AUTO,
         "name": "智能自适应",
-        "description": "默认推荐：根据你每句话的意图，自动在只读查阅、日常创作与完全工具面之间动态装配，无需手动切换。",
+        "description": "按每句话的意图自动匹配可用能力，无需手动切换。",
         "chat_defaults": {"web_search": None, "reasoning_effort": None},
         "available": True,
         "recommended": True,
     },
-    {
-        "id": MODE_MINIMAL,
-        "name": "精简",
-        "description": "手动锁定只读查阅：核设定、查资料、问答润色，动不到任何文件。",
-        # 该模式的装配差异（真实生效的两个请求旋钮）
-        "chat_defaults": {"web_search": False, "reasoning_effort": "off"},
-        "available": True,
-    },
-    {
-        "id": MODE_STANDARD,
-        "name": "标准",
-        "description": "手动锁定日常创作：读写当前作品，需要资料时自动联网检索。",
-        "chat_defaults": {"web_search": None, "reasoning_effort": None},
-        "available": True,
-    },
-    {
-        "id": MODE_CUSTOM,
-        "name": "定制模式",
-        "description": "手动锁定完全工具面：跨目录整理素材、批量改文件、操控浏览器或本机应用时使用。",
-        "chat_defaults": {"web_search": None, "reasoning_effort": None},
-        "available": True,
-    },
 ]
 
 
-def list_modes(current: str) -> Dict[str, Any]:
+def list_modes(current: str = MODE_AUTO) -> Dict[str, Any]:
+    """模式清单：只有智能自适应一档，current 恒为 auto（旧手动值在此收敛）。"""
     counts = tool_counts()
     modes = []
     for item in MODE_CATALOG:
         mode = dict(item)
         mode["tool_scope"] = _TOOL_SCOPE_BY_MODE[mode["id"]]
         mode["tool_count"] = counts.get(mode["tool_scope"], 0)
-        mode["selected"] = mode["id"] == current and mode["available"]
+        mode["selected"] = True
         modes.append(mode)
-    return {"modes": modes, "current": current if any(m["selected"] for m in modes) else MODE_AUTO}
+    return {"modes": modes, "current": MODE_AUTO}
 
 
 def is_valid_mode(mode_id: Any) -> bool:
@@ -753,10 +758,14 @@ async def set_setting(db: Any, key: str, value: str) -> None:
 
 
 async def get_current_mode(db: Any) -> str:
+    """恒为智能自适应；旧存量手动档位读时迁移回 auto 并写回，不留死状态。"""
     stored = await get_setting(db, MODE_SETTING_KEY, MODE_AUTO)
-    return stored if is_selectable(stored) else MODE_AUTO
+    if stored != MODE_AUTO:
+        await set_setting(db, MODE_SETTING_KEY, MODE_AUTO)
+    return MODE_AUTO
 
 
 async def set_current_mode(db: Any, mode_id: str) -> str:
-    await set_setting(db, MODE_SETTING_KEY, mode_id)
-    return mode_id
+    """只接受智能自适应（API 层已校验）；任何旧手动值一律收敛为 auto 落库。"""
+    await set_setting(db, MODE_SETTING_KEY, MODE_AUTO)
+    return MODE_AUTO

@@ -65,11 +65,13 @@ export function accelText(accel: EngineAccel | null): AccelText {
     };
   }
   const layersText =
-    accel.gpuLayers < 0
-      ? '层数：由引擎自行分派（本项目读不到）'
-      : accel.gpuLayers === 0
-        ? '层数：0 层（没有层卸载到显存）'
-        : '层数：' + accel.gpuLayers + ' 层已卸载到显存';
+    accel.kind === 'cpu'
+      ? '显卡加速：无可用显卡，层数由引擎自行分派（CPU 运行）'
+      : accel.gpuLayers < 0 || accel.gpuLayers >= 999
+        ? '层数：由引擎自行分派'
+        : accel.gpuLayers === 0
+          ? '层数：0 层（没有层卸载到显存）'
+          : '层数：' + accel.gpuLayers + ' 层已卸载到显存';
   return {
     kindLabel: ACCEL_KIND_LABEL[accel.kind] ?? accel.kind,
     layersText,
@@ -132,13 +134,17 @@ export const EngineTelemetry: React.FC<EngineTelemetryProps> = ({
           {accel.verifiedText}
         </Text>
       </Space>
-      <Text
-        style={{ display: 'block', marginBottom: 6, color: C.textTertiary }}
-        data-testid={'accel-reason-' + engine.name}
-      >
-        为什么这么选：{accel.reason}
-      </Text>
+      <details style={{ marginBottom: 6 }}>
+        <summary style={{ fontSize: 12, cursor: 'pointer', color: C.textTertiary }}>诊断详情</summary>
+        <Text
+          style={{ display: 'block', marginTop: 4, color: C.textTertiary, fontSize: 12 }}
+          data-testid={'accel-reason-' + engine.name}
+        >
+          为什么这么选：{accel.reason}
+        </Text>
+      </details>
 
+      {engine.accel?.kind === 'cpu' ? null : (
       <Space size={16} wrap>
         <Text style={{ color: C.textSecondary }} data-testid={'gpu-layers-' + engine.name}>
           GPU 层卸载：
@@ -156,8 +162,9 @@ export const EngineTelemetry: React.FC<EngineTelemetryProps> = ({
           </Text>
         </Text>
       </Space>
+      )}
 
-      {flash.note ? (
+      {flash.note && engine.accel?.kind !== 'cpu' ? (
         <Text
           style={{ display: 'block', marginTop: 4, color: flashUnsupported ? C.warning : C.textTertiary }}
           data-testid={'flash-attn-note-' + engine.name}

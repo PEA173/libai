@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * T-329 —— 三个 AI 面板（全局 / 封面停靠 / 孵化）外观与信息结构的统一闸门。
+ * T-329 —— 现存 AI 面板（全局 / 封面停靠；孵化页走全局面板，旧孵化面板已删）外观与信息结构的统一闸门。
  *
  * 用户实测原话：「三个ai面板中都出现布局不合理，功能按钮图标与实际功能不匹配，
  * 功能按钮无明显注释，按钮布局不合理，面板信息混乱，风格不统一」。
@@ -20,23 +20,15 @@ import { render, screen, cleanup } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { App } from 'antd';
-import { MemoryRouter } from 'react-router-dom';
 import { AssistantShell } from '@/components/ai/AssistantShell';
 import {
-  AI_PANEL_REGION_ORDER,
   AiPanelTitle,
   AiPanelModelBar,
   AiPanelToolGroup,
   AiPanelComposerRow,
   AiPanelSendButton,
-  readAiPanelRegionOrder,
 } from '@/components/ai/AiPanelAnatomy';
 import { ASSISTANT_HEADER_TOOLS, destructiveHeaderTools } from '@/components/ai/AssistantHeaderTools';
-import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
-import AICopilotPanel from '@/components/incubation/AICopilotPanel';
-import type { IncubationProject } from '@/types/incubation';
-import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 
 vi.mock('@/api/incubate', () => ({
   runAssistantChat: vi.fn(async () => 'AI 回复'),
@@ -55,7 +47,6 @@ const stripComments = (src: string) =>
 const PANELS = {
   全局: 'components/GlobalAIAssistant.tsx',
   封面停靠: 'components/GlobalAIAssistant.tsx',
-  孵化: 'components/incubation/AICopilotPanel.tsx',
 } as const;
 
 /** 某处串在源码里出现几次 */
@@ -85,25 +76,6 @@ function prodSources(relDir: string): string[] {
 class ROStub { observe() {} unobserve() {} disconnect() {} }
 globalThis.ResizeObserver = ROStub as unknown as typeof ResizeObserver;
 
-function minimalProject(): IncubationProject {
-  return {
-    project_id: 'ip_t329',
-    current_stage: 'world',
-    blueprint: { channel: 'male', category: '都市高武' },
-    stage_contents: { world: { fields: { cognition: '单一变量推演' } } },
-    ai_content: {},
-    ai_versions: {},
-    user_versions: {},
-    stage_progress: {},
-    source_processing_status: {},
-    selected_sources: [],
-    created_at: '2026-09-30T00:00:00.000Z',
-    updated_at: '2026-09-30T00:00:00.000Z',
-  } as unknown as IncubationProject;
-}
-const autoSave = () =>
-  ({ schedule: vi.fn(), status: 'idle', flushNow: vi.fn(), retry: vi.fn() }) as unknown as
-    ReturnType<typeof useAutoSaveIncubation>;
 
 /** 按真实面板的接法装一台「壳」：三个分区槽都填上，仅用于测分区顺序与窄面板规则 */
 function renderShellHarness(width: number) {
@@ -149,7 +121,7 @@ afterEach(async () => {
   await new Promise((r) => setTimeout(r, 0));
 });
 
-describe('a 分区顺序：三处同一套（DOM 顺序断言，参数化三例）', () => {
+describe('a 分区顺序：同一套（源码断言）', () => {
   it('全局面板：源码按壳的四个槽接，且不自己画分区', () => {
     const src = stripComments(read(PANELS.全局));
     // T-343：模型控件搬进输入区后，statusSlot 这个槽不再被使用（顶栏没有模型控件了）
@@ -168,19 +140,6 @@ describe('a 分区顺序：三处同一套（DOM 顺序断言，参数化三例�
     expect(src).toContain('<AiPanelToolGroup');
   });
 
-  it('孵化面板：DOM 里的分区顺序 === AI_PANEL_REGION_ORDER', () => {
-    useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-    render(
-      <MemoryRouter>
-        <App>
-          <AICopilotPanel project={minimalProject()} isDark autoSave={autoSave()} />
-        </App>
-      </MemoryRouter>,
-    );
-    const shell = document.querySelector('[data-ai-assistant-shell]') as HTMLElement;
-    expect(shell).toBeTruthy();
-    expect(readAiPanelRegionOrder(shell)).toEqual([...AI_PANEL_REGION_ORDER]);
-  });
 });
 
 describe('b 无裸图标：只有图标的按钮必须有可读名字', () => {
@@ -204,10 +163,9 @@ describe('b 无裸图标：只有图标的按钮必须有可读名字', () => {
     return out;
   }
 
-  it('三个面板（含共享零件）里没有「既无文字、也无 aria-label/tooltip」的按钮', () => {
+  it('现存面板（含共享零件）里没有「既无文字、也无 aria-label/tooltip」的按钮', () => {
     const files = [
       'components/GlobalAIAssistant.tsx',
-      'components/incubation/AICopilotPanel.tsx',
       'components/ai/AiPanelAnatomy.tsx',
       'components/ai/AssistantHeaderTools.tsx',
       'components/ai/AssistantShell.tsx',
@@ -227,30 +185,9 @@ describe('b 无裸图标：只有图标的按钮必须有可读名字', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('运行时：孵化面板每颗按钮都能被读屏念出来', () => {
-    useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-    render(
-      <MemoryRouter>
-        <App>
-          <AICopilotPanel project={minimalProject()} isDark autoSave={autoSave()} />
-        </App>
-      </MemoryRouter>,
-    );
-    const shell = document.querySelector('[data-ai-assistant-shell]') as HTMLElement;
-    const nameless = [...shell.querySelectorAll('button')].filter((b) => {
-      const text = (b.textContent || '').trim();
-      return (
-        text.length === 0 &&
-        !b.getAttribute('aria-label') &&
-        !b.getAttribute('title') &&
-        !b.getAttribute('data-tooltip')
-      );
-    });
-    expect(nameless.map((b) => b.outerHTML.slice(0, 120))).toEqual([]);
-  });
 });
 
-describe('c 同一功能三处同一个名字、同一个图标', () => {
+describe('c 同一功能同一个名字、同一个图标', () => {
   it('发送 / 停止 / 附件 的文案只在 plainCopy 里定义，面板只引用常量', () => {
     /* T-375 之后这三个按钮不再由面板各画一个：整块输入卡换成了共享件 ComposerBar。
        断言跟着搬到新落点，强度不降——两段都要成立：
@@ -260,7 +197,7 @@ describe('c 同一功能三处同一个名字、同一个图标', () => {
     for (const constName of ['AI_PANEL_SEND', 'AI_PANEL_STOP', 'AI_PANEL_ATTACH']) {
       expect(composer, '共享输入卡没有引用 ' + constName).toContain(constName);
     }
-    for (const rel of [PANELS.全局, PANELS.孵化]) {
+    for (const rel of [PANELS.全局]) {
       const src = stripComments(read(rel));
       expect(src, rel + ' 没有用共享输入卡 ComposerBar').toContain('<ComposerBar');
       // 面板里不许再写一份「发送」字面量当按钮文案
@@ -303,7 +240,7 @@ describe('c 同一功能三处同一个名字、同一个图标', () => {
     ]);
 
     // ③
-    for (const rel of [PANELS.全局, PANELS.孵化]) {
+    for (const rel of [PANELS.全局]) {
       const src = stripComments(read(rel));
       for (const marker of [
         'data-icon="send"',
@@ -322,33 +259,10 @@ describe('c 同一功能三处同一个名字、同一个图标', () => {
       expect(offGrid, rel + ' 自己画了发送图标').toEqual([]);
     }
 
-    // ④
-    useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-    render(
-      <MemoryRouter>
-        <App>
-          <AICopilotPanel project={minimalProject()} isDark autoSave={autoSave()} />
-        </App>
-      </MemoryRouter>,
-    );
-    const row = document.querySelector('[data-ai-capability="composer-row"]') as HTMLElement;
-    expect(row, '输入区不在，判据无从生效').toBeTruthy();
-    // 输入区里的每个图形都带 data-icon ⇒ 都来自共享件，没有手画的
-    const unmarked = [...row.querySelectorAll('svg')].filter((s) => !s.getAttribute('data-icon'));
-    expect(unmarked.map((s) => s.outerHTML.slice(0, 120)), '输入区里有手画的图形').toEqual([]);
-    const sendButtons = document.body.querySelectorAll('[data-ai-capability="send"]');
-    expect(sendButtons.length, '同一屏上出现了多颗发送按钮').toBe(1);
-    // 发送/生成中图标整屏各只有一份（空闲态渲染的是 send，没有 stop）
-    expect(document.body.querySelectorAll('[data-icon="send"]').length, '发送图标出现了多份').toBe(1);
-    expect(document.body.querySelectorAll('[data-icon="stop"]').length, '不该同时画出停止图标').toBe(0);
-    expect(
-      document.body.querySelector('[data-icon="send"]')!.closest('[data-ai-capability="send"]'),
-      '发送图标长在了共享发送按钮之外',
-    ).toBeTruthy();
   });
 
-  it('头部工具（新对话 / 清空）三处同源：面板只报 id，不写图标与提示', () => {
-    for (const rel of [PANELS.全局, PANELS.孵化]) {
+  it('头部工具（会话 / 新对话）同源：面板只报 id，不写图标与提示', () => {
+    for (const rel of [PANELS.全局]) {
       const src = stripComments(read(rel));
       // 全局面板走相对路径、孵化面板走别名，同一份目录
       const hasSharedImport =
@@ -369,9 +283,9 @@ describe('c 同一功能三处同一个名字、同一个图标', () => {
 });
 
 describe('d 危险操作必须先确认', () => {
-  it('目录里「新对话 / 清空」都带完整确认文案，三处面板共用这一份', () => {
+  it('目录里「新对话」带完整确认文案，面板共用这一份', () => {
     const destructive = destructiveHeaderTools().map((s) => s.id).sort();
-    expect(destructive).toEqual(['clear', 'newChat']);
+    expect(destructive).toEqual(['newChat']);
     for (const spec of destructiveHeaderTools()) {
       expect(spec.destructive?.title.length).toBeGreaterThan(4);
       expect(spec.destructive?.okText.length).toBeGreaterThan(1);
@@ -388,10 +302,6 @@ describe('d 危险操作必须先确认', () => {
     expect(src).not.toContain('ai-panel-btn');
   });
 
-  it('孵化面板的「清空」仍走 Popconfirm（确认框文案来自目录/面板，不是一次点击生效）', () => {
-    const src = stripComments(read(PANELS.孵化));
-    expect(src).toMatch(/<Popconfirm[\s\S]{0,200}清空/);
-  });
 });
 
 describe('f 窄面板 320px：降级规则齐全（像素级由真浏览器验，jsdom 不排版）', () => {
@@ -409,25 +319,6 @@ describe('f 窄面板 320px：降级规则齐全（像素级由真浏览器验�
     expect(toolbar.style.flexWrap).toBe('wrap');
   });
 
-  it('孵化面板：宽度只由壳决定，落到窄区间时同样走降级规则', () => {
-    // store 对宽度有上下限（被夹到下限是正常的：拖不出更窄的面板）
-    useGlobalAIAssistantStore.getState().setPanelWidth(320);
-    useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-    render(
-      <MemoryRouter>
-        <App>
-          <AICopilotPanel project={minimalProject()} isDark autoSave={autoSave()} />
-        </App>
-      </MemoryRouter>,
-    );
-    const shell = document.querySelector('[data-ai-assistant-shell]') as HTMLElement;
-    // 宽度只有一个来源：壳的 width === 壳的 minWidth，面板自己没有第二套宽度
-    expect(shell.style.width).toBe(shell.style.minWidth);
-    expect(Number(shell.style.width.replace('px', ''))).toBeLessThanOrEqual(700);
-    expect(screen.queryByTestId('ai-panel-title-context')).toBeNull();
-    const toolbar = screen.getByTestId('incubation-quick-commands');
-    expect(toolbar.style.flexWrap).toBe('wrap');
-  });
 
   it('输入区在窄面板下也不许横溢：附件/发送都是 flexShrink:0，中间那截才让位', () => {
     renderShellHarness(320);

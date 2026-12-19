@@ -162,6 +162,8 @@ function loadStoredPolicy(novelId: string):
       paragraphPolicy: ParagraphPolicy;
       customPrompt: string;
       lockedSpans: LockedSpan[];
+      goldfingerSecrecy: GoldfingerSecrecyLevel;
+      onlySceneCharacters: boolean;
     }
   | null {
   try {
@@ -183,6 +185,9 @@ function loadStoredPolicy(novelId: string):
       paragraphPolicy: (validPolicies.includes(data.paragraphPolicy) ? data.paragraphPolicy : 'smart') as ParagraphPolicy,
       customPrompt: typeof data.customPrompt === 'string' ? data.customPrompt.slice(0, 500) : '',
       lockedSpans: Array.isArray(data.lockedSpans) ? data.lockedSpans : [],
+      goldfingerSecrecy: (['strict', 'confidant', 'gradual'].includes(data.goldfingerSecrecy ?? data.goldfinger_secrecy)
+        ? (data.goldfingerSecrecy ?? data.goldfinger_secrecy) : '') as GoldfingerSecrecyLevel,
+      onlySceneCharacters: Boolean(data.onlySceneCharacters ?? data.only_scene_characters),
     };
   } catch {
     return null;
@@ -307,9 +312,11 @@ export default function PolicySettingsPanel({
         locked_spans: lockedSpans,
         paragraph_policy: paragraphPolicy,
         custom_prompt: finalCustomPrompt,
+        goldfinger_secrecy: goldfingerSecrecy || undefined,
+        only_scene_characters: onlySceneCharacters || undefined,
       };
     },
-    [goals, intensity, boundaries, contextSources, lockedSpans, paragraphPolicy, customPrompt, governancePrompt],
+    [goals, intensity, boundaries, contextSources, lockedSpans, paragraphPolicy, customPrompt, governancePrompt, goldfingerSecrecy, onlySceneCharacters],
   );
 
   /* ---- 段落定位：选区所在段落（空选区 = 光标所在段） ---- */
@@ -798,6 +805,10 @@ export default function PolicySettingsPanel({
       </Section>
 
       {/* ===== 0.9 长文一键蒸馏永久文风卡（Phase 2.3） ===== */}
+      <details style={{ marginBottom: 14 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 500, color: theme.textSecondary, padding: '6px 0' }}>
+          导入样文学习文风（可选，点开）
+        </summary>
       <Section icon={<FireOutlined />} title="导入样文学习文风（TXT）" theme={theme}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -882,6 +893,8 @@ export default function PolicySettingsPanel({
           )}
         </div>
       </Section>
+
+      </details>
 
       {/* ===== 进阶微调选项（默认折叠，小白无需面对 30+ 复选框） ===== */}
       <Collapse

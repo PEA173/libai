@@ -325,8 +325,19 @@ async def add_or_update_mcp_server(request: MCPServerCreateRequest):
     state = sess.state.value if sess else ("connected" if connected else "error")
 
     dsh_sync = _sync_dsh()
+    if not connected:
+        return {
+            "code": 1,
+            "success": False,
+            "message": f"配置已保存，但服务器 {cfg.name} 未能连接（状态 {state}），请检查命令/地址后重试连接",
+            "data": {
+                "name": cfg.name, "connected": False, "state": state,
+                "tools_registered": 0, "dsh_sync": dsh_sync,
+            },
+        }
     return {
         "code": 0,
+        "success": True,
         "message": "success",
         "data": {
             "name": cfg.name,
@@ -376,8 +387,17 @@ async def connect_mcp_server(name: str):
         proxy = _get_proxy()
         tools_count = await proxy.register_server_tools(name)
 
+    if not connected:
+        return {
+            "code": 1,
+            "success": False,
+            "message": f"服务器 {name} 未能连接，请检查命令/地址后重试",
+            "data": {"name": name, "connected": False,
+                     "tools_registered": 0, "dsh_sync": _sync_dsh()},
+        }
     return {
         "code": 0,
+        "success": True,
         "message": "success",
         "data": {
             "name": name,

@@ -13,7 +13,8 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'novels', label: '作品', icon: 'book', path: '/' },
-  { key: 'incubate', label: '孵化', icon: 'sparkles', path: '/incubate' },
+  /* C-2：孵化进列表页，不直达承载页/不新建 */
+  { key: 'incubate', label: '孵化', icon: 'sparkles', path: '/?tab=incubation' },
   { key: 'ranking', label: '扫榜', icon: 'trophy', path: '/ranking' },
   { key: 'material', label: '素材', icon: 'lightbulb', path: '/inspirations' },
   { key: 'settings', label: '设置', icon: 'settings', path: '/settings' },
@@ -31,8 +32,10 @@ export const MobileBottomNav: React.FC = () => {
   const currentPath = location.pathname;
 
   const isActive = (item: NavItem) => {
+    const onIncubationList = currentPath === '/' && new URLSearchParams(location.search).get('tab') === 'incubation';
+    if (item.key === 'incubate') return onIncubationList || currentPath.startsWith('/incubate');
     if (item.path === '/') {
-      return currentPath === '/' || currentPath.startsWith('/novels');
+      return (currentPath === '/' && !onIncubationList) || currentPath.startsWith('/novels');
     }
     return currentPath.startsWith(item.path);
   };

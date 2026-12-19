@@ -49,11 +49,40 @@ SRC_RANKING = "ranking"            # AI 扫榜 / 排行榜 +对标
 SRC_BOOK_ANALYSIS = "book_analysis"  # 拆书分析产出
 SRC_FUSION_RESULT = "fusion_result"  # 融合工作台产物
 
-# 用途（创作资产去向：每灵感必须有用途，无用途则视为待处理）
+# 用途（创作资产去向，多值记录：一条灵感可既进孵化又进融合，存 usages JSON 列；
+# 旧单值 usage 列保留作兼容镜像，存量行 usages 为空时按 usage 解析，不丢数据）
 USAGE_INCUBATE = "incubate"   # 已进入孵化
 USAGE_FUSION = "fusion"       # 进入融合工作台
 USAGE_OUTLINE = "outline"     # 已转大纲
+USAGE_TRANSFORM = "transform"  # 已魔改
 USAGE_PENDING = ""            # 未归类（待处理）
+USAGE_VALUES = {USAGE_INCUBATE, USAGE_FUSION, USAGE_OUTLINE, USAGE_TRANSFORM}
+
+# 素材角色（构思工作台三值，此前传进 usage 被 USAGE_VALUES 丢弃、无语义）：
+# core 核心素材=生成时优先采用其机制；reference 参考=可借鉴；
+# contrast 对比=只作反例对照、不得照搬。存 material_role 列，
+# 生成侧按角色分档注入（见 InspirationIdeationWorkbench poolEntries）。
+ROLE_CORE = "core"
+ROLE_REFERENCE = "reference"
+ROLE_CONTRAST = "contrast"
+MATERIAL_ROLES = {ROLE_CORE, ROLE_REFERENCE, ROLE_CONTRAST}
+
+# 「暂时不用」暂缓天数：到期前不进静默召回，列表仍可见并标到期日
+SNOOZE_DAYS = 7
+
+# 来源筛选别名（存量兼容）：阅读器旧收藏写 imported_work（带证据）、实体卡写
+# analysis_result；新生产方已改写 reading/ai_reader，筛选时旧值仍可筛到。
+# imported_work 无证据的是旧购物车对标书，不算阅读收藏（见 list 过滤）。
+SOURCE_ALIASES = {
+    SRC_READING: [SRC_READING, SRC_IMPORTED_WORK],
+    SRC_AI_READER: [SRC_AI_READER, SRC_ANALYSIS_RESULT],
+}
+
+# 沉淀规则（2026-12-19 拍板）：手动沉淀 + 超 30 天未用自动沉淀，可唤醒；
+# 沉淀不进静默召回（recommend），主动搜索仍可找到。
+DORMANT_AFTER_DAYS = 30
+
+_SCHEMA_READY_FOR: str | None = None
 
 
 def _new_object_id() -> str:
@@ -68,7 +97,163 @@ async def _connect() -> aiosqlite.Connection:
     db = await aiosqlite.connect(str(DATABASE_PATH), timeout=30.0)
     db.row_factory = aiosqlite.Row
     await db.execute("PRAGMA journal_mode=WAL;")
+    await _ensure_schema(db)
     return db
+
+
+async def _ensure_schema(db: aiosqlite.Connection) -> None:
+    """灵感四层表自愈（与 database.py 同口径 IF NOT EXISTS）+ 整批新增列。
+
+    新增列：usages（用途多值 JSON）/ external_id（幂等收藏键）/
+    incubation_project_id（加入孵化回链）。进程内按库路径只跑一次。
+    """
+    global _SCHEMA_READY_FOR
+    key = str(DATABASE_PATH)
+    if _SCHEMA_READY_FOR == key:
+        return
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS inspiration_objects (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT DEFAULT 'local',
+            title TEXT NOT NULL DEFAULT '',
+            source_type TEXT NOT NULL DEFAULT 'manual',
+            user_note TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            ai_interpretation TEXT DEFAULT '',
+            feedback_weight REAL DEFAULT 1.0,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            last_retrieved_at TEXT,
+            usage TEXT DEFAULT '',
+            source_work TEXT DEFAULT '',
+            benchmark_analysis TEXT DEFAULT ''
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS inspiration_evidence (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            inspiration_id TEXT NOT NULL,
+            source_work_id TEXT DEFAULT '',
+            chapter_id TEXT DEFAULT '',
+            start_offset INTEGER DEFAULT 0,
+            end_offset INTEGER DEFAULT 0,
+            raw_text TEXT NOT NULL DEFAULT '',
+            context_before TEXT DEFAULT '',
+            context_after TEXT DEFAULT '',
+            content_hash TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now'))
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS inspiration_transformations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            inspiration_id TEXT NOT NULL,
+            target_work_id TEXT DEFAULT '',
+            target_node_id TEXT DEFAULT '',
+            source_version INTEGER DEFAULT 1,
+            transformed_content TEXT DEFAULT '',
+            status TEXT DEFAULT 'draft',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS inspiration_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            inspiration_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            context TEXT DEFAULT '{}',
+            created_at TEXT DEFAULT (datetime('now'))
+        )
+    """)
+    try:
+        await db.execute("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS inspiration_fts USING fts5(
+                doc_key UNINDEXED, object_id UNINDEXED, text,
+                tokenize='trigram'
+            )
+        """)
+    except Exception as e:
+        logger.warning("[灵感箱] inspiration_fts 创建失败（可能不支持 FTS5）: %s", e)
+    cur = await db.execute("PRAGMA table_info(inspiration_objects)")
+    columns = {row[1] for row in await cur.fetchall()}
+    for col, defn in [
+        ("usage", "TEXT DEFAULT ''"),
+        ("source_work", "TEXT DEFAULT ''"),
+        ("benchmark_analysis", "TEXT DEFAULT ''"),
+        ("usages", "TEXT DEFAULT ''"),
+        ("external_id", "TEXT DEFAULT ''"),
+        ("incubation_project_id", "TEXT DEFAULT ''"),
+        ("snoozed_until", "TEXT DEFAULT ''"),
+        ("material_role", "TEXT DEFAULT ''"),
+    ]:
+        if col not in columns:
+            await db.execute(f"ALTER TABLE inspiration_objects ADD COLUMN {col} {defn}")
+            logger.info("[灵感箱] 新增列 inspiration_objects.%s", col)
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_insp_external ON inspiration_objects(source_type, external_id)"
+    )
+    await db.commit()
+    _SCHEMA_READY_FOR = key
+
+
+def _parse_usages(row: dict) -> list[str]:
+    """用途多值解析：usages JSON 优先；存量行只有旧单值 usage 时回落为单元素。"""
+    raw = row.get("usages") or ""
+    values: list[str] = []
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                values = [str(v) for v in parsed if str(v) in USAGE_VALUES]
+        except Exception:
+            values = []
+    legacy = (row.get("usage") or "").strip()
+    if legacy in USAGE_VALUES and legacy not in values:
+        values.append(legacy)
+    return values
+
+
+async def _add_usage(db: aiosqlite.Connection, inspiration_id: str, usage: str,
+                     incubation_project_id: str = "") -> list[str]:
+    """回写一个去向（多值并集，不覆盖既有去向）。调用方负责 commit。"""
+    if usage not in USAGE_VALUES:
+        return []
+    cur = await db.execute(
+        "SELECT usage, usages FROM inspiration_objects WHERE id = ?", (inspiration_id,)
+    )
+    row = await cur.fetchone()
+    if not row:
+        return []
+    values = _parse_usages(dict(row))
+    if usage not in values:
+        values.append(usage)
+    await db.execute(
+        "UPDATE inspiration_objects SET usages = ?, usage = ?, updated_at = datetime('now') WHERE id = ?",
+        (json.dumps(values, ensure_ascii=False), values[0] if values else "", inspiration_id),
+    )
+    if incubation_project_id:
+        await db.execute(
+            "UPDATE inspiration_objects SET incubation_project_id = ? WHERE id = ?",
+            (incubation_project_id[:200], inspiration_id),
+        )
+    return values
+
+
+async def _sweep_auto_dormant(db: aiosqlite.Connection) -> None:
+    """超 30 天未用自动沉淀：active 且无任何去向、从未被使用、且
+    COALESCE(last_retrieved_at, created_at) 早于 30 天前。调用方负责 commit。"""
+    await db.execute(
+        """
+        UPDATE inspiration_objects SET status = ?, updated_at = datetime('now')
+        WHERE status = ?
+          AND COALESCE(usages, '') IN ('', '[]')
+          AND COALESCE(usage, '') = ''
+          AND id NOT IN (SELECT inspiration_id FROM inspiration_feedback WHERE action = 'use')
+          AND COALESCE(last_retrieved_at, created_at) < datetime('now', ?)
+        """,
+        (STATUS_DORMANT, STATUS_ACTIVE, f"-{DORMANT_AFTER_DAYS} days"),
+    )
 
 
 # ================= FTS 增量维护 =================
@@ -104,24 +289,46 @@ async def create_inspiration(
     run_interpret: bool = True,
     usage: str = USAGE_PENDING,
     source_work: str = "",
+    external_id: str = "",
 ) -> dict:
     """创建灵感对象（收藏立即成功，AI 理解后台异步）。evidence 可传单个 dict 或多个。
 
-    usage: 创作资产用途（USAGE_INCUBATE/FUSION/OUTLINE/MATERIAL，空=待处理）
+    usage: 初始去向（多值记录的第一个，空=待处理）
     source_work: 关联的作品/书名（如对标书名），用于资产溯源
+    external_id: 外部幂等键（如扫榜 fanqie:{book_id}）；同 (source_type, external_id)
+        已存在时不重复建，返回 {id, exists: True}——查重真源在后端，不靠前端 localStorage。
+    返回另带 duplicate_title（同名已存在提示）/ title_truncated（标题超 200 字被截断）。
     """
     title = (title or "").strip()
     if not title:
         raise ValueError("灵感标题不能为空")
+    title_truncated = len(title) > 200
     object_id = _new_object_id()
     db = await _connect()
     try:
+        if external_id:
+            cur = await db.execute(
+                "SELECT id FROM inspiration_objects WHERE source_type = ? AND external_id = ? LIMIT 1",
+                (source_type, external_id[:200]),
+            )
+            existing = await cur.fetchone()
+            if existing:
+                return {"id": existing["id"], "status": "exists", "exists": True, "evidence_id": None}
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM inspiration_objects WHERE title = ?", (title[:200],)
+        )
+        duplicate_title = (await cur.fetchone())[0] > 0
+        usages = [usage] if usage in USAGE_VALUES else []
+        # 构思工作台三值是素材角色不是去向：落 material_role，不再被丢弃
+        material_role = usage if usage in MATERIAL_ROLES else ""
         await db.execute(
             """
-            INSERT INTO inspiration_objects(id, owner_id, title, source_type, user_note, status, usage, source_work)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO inspiration_objects(id, owner_id, title, source_type, user_note, status, usage, usages, source_work, external_id, material_role)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (object_id, owner_id, title[:200], source_type, user_note or "", STATUS_ACTIVE, usage, (source_work or "")[:200]),
+            (object_id, owner_id, title[:200], source_type, user_note or "", STATUS_ACTIVE,
+             usages[0] if usages else "", json.dumps(usages, ensure_ascii=False),
+             (source_work or "")[:200], (external_id or "")[:200], material_role),
         )
         await _fts_upsert(db, f"{object_id}:title", object_id, title)
 
@@ -140,8 +347,11 @@ async def create_inspiration(
 
     if run_interpret:
         _schedule_interpretation(object_id)
+    _schedule_semantic_index(object_id)
 
-    return {"id": object_id, "status": "processing", "evidence_id": evidence_id}
+    return {"id": object_id, "status": "processing", "evidence_id": evidence_id,
+            "exists": False, "duplicate_title": duplicate_title,
+            "title_truncated": title_truncated}
 
 
 async def _insert_evidence(db: aiosqlite.Connection, inspiration_id: str, ev: dict) -> int:
@@ -186,6 +396,7 @@ async def append_evidence(inspiration_id: str, evidence: dict) -> dict:
             raise KeyError(f"灵感对象不存在: {inspiration_id}")
         evidence_id = await _insert_evidence(db, inspiration_id, evidence)
         await db.commit()
+        _schedule_semantic_index(inspiration_id)
         return {"id": inspiration_id, "evidence_id": evidence_id}
     finally:
         await db.close()
@@ -228,6 +439,7 @@ async def get_inspiration(inspiration_id: str) -> dict | None:
         feedback = [dict(r) for r in await fb_cur.fetchall()]
 
         data = dict(obj)
+        data["usages"] = _parse_usages(data)
         data["evidence"] = evidence
         data["transformations"] = transformations
         data["feedback"] = feedback
@@ -244,48 +456,107 @@ async def list_inspirations(
     keyword: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    usage: str | None = None,
+    used: bool | None = None,
+    order: str | None = None,
 ) -> dict:
-    """列表（结构化过滤 + 可选关键词）。默认排除 suppressed（作者明确不再推荐）。"""
+    """列表（结构化过滤全下推后端 + 可选关键词 + 分页）。
+
+    - 默认排除 suppressed（「全部」口径，页头另注已抑制数）；
+    - usage: incubate/fusion/outline/transform 按多值去向筛，pending=无去向；
+    - used=True: 已使用（任一去向或 feedback use 计数>0，含已抑制也可见）；
+    - source_type 走 SOURCE_ALIASES 兼容存量旧值；
+    - 返回 counts（页签计数）/ source_counts（左栏分类计数），不受分页截断影响；
+    - 每条带 usages 多值 + 首条证据摘要（卡片不再显「无备注」）。
+    """
     db = await _connect()
     try:
+        await _sweep_auto_dormant(db)
+        await db.commit()
+
         where = ["1=1"]
         args: list = []
         if status:
-            where.append("status = ?")
+            where.append("o.status = ?")
             args.append(status)
-        elif status is None:
-            # 未指定状态时默认隐藏「不再推荐」的条目（与硬过滤原则一致）
-            where.append("status != ?")
+        elif not used:
+            # 未指定状态时默认隐藏「不再推荐」；已使用页签要能看到用过后被抑制的条目
+            where.append("o.status != ?")
             args.append(STATUS_SUPPRESSED)
         if source_type:
-            where.append("source_type = ?")
-            args.append(source_type)
+            aliases = SOURCE_ALIASES.get(source_type, [source_type])
+            placeholders = ",".join("?" for _ in aliases)
+            if source_type == SRC_READING:
+                # 存量 imported_work 只算带证据的阅读收藏，旧购物车对标书不混入
+                where.append(
+                    f"(o.source_type = ? OR (o.source_type = ? AND EXISTS "
+                    f"(SELECT 1 FROM inspiration_evidence e WHERE e.inspiration_id = o.id)))"
+                )
+                args.extend([SRC_READING, SRC_IMPORTED_WORK])
+            else:
+                where.append(f"o.source_type IN ({placeholders})")
+                args.extend(aliases)
+        if usage:
+            if usage == "pending":
+                where.append("COALESCE(o.usages, '') IN ('', '[]') AND COALESCE(o.usage, '') = ''")
+            elif usage in USAGE_VALUES:
+                where.append("(o.usages LIKE ? OR o.usage = ?)")
+                args.extend([f'%"{usage}"%', usage])
+        if used:
+            where.append(
+                "((COALESCE(o.usages, '') NOT IN ('', '[]')) OR COALESCE(o.usage, '') != '' "
+                "OR EXISTS (SELECT 1 FROM inspiration_feedback f "
+                "WHERE f.inspiration_id = o.id AND f.action = 'use'))"
+            )
 
         object_ids: set[str] | None = None
         if keyword and keyword.strip():
-            object_ids = await _fts_keyword_ids(db, keyword.strip(), limit=200)
+            object_ids = await _fts_keyword_ids(db, keyword.strip(), limit=500)
+            # 双搜索合并（批2C）：列表这一个搜索框同时按意思找相近的。
+            # 语义模型已就绪才并入结果；未就绪时后台预热，不阻塞本次列表，
+            # 下一次搜索即可命中语义相近条目（不再另开「主动搜索」弹窗）。
+            if _SEM_INIT_STATE == "ok":
+                sem_ids = await _safe_semantic_search(keyword.strip())
+                object_ids |= set(sem_ids.keys())
+            elif _SEM_INIT_STATE == "uninit":
+                asyncio.get_running_loop().create_task(
+                    _safe_semantic_search(keyword.strip()))
 
+        counts = await _tab_counts(db)
+        source_counts = await _source_counts(db)
         if object_ids is not None and not object_ids:
-            return {"items": [], "total": 0}
+            return {"items": [], "total": 0, "counts": counts, "source_counts": source_counts}
 
         if object_ids is not None:
             placeholders = ",".join("?" for _ in object_ids)
-            where.append(f"id IN ({placeholders})")
+            where.append(f"o.id IN ({placeholders})")
             args.extend(object_ids)
 
         where_sql = " AND ".join(where)
-        total_cur = await db.execute(f"SELECT COUNT(*) FROM inspiration_objects WHERE {where_sql}", args)
+        # 最近收藏按收藏时间（created_at），其余按更新时间
+        order_sql = "o.created_at DESC" if order == "created" else "o.updated_at DESC"
+        total_cur = await db.execute(
+            f"SELECT COUNT(*) FROM inspiration_objects o WHERE {where_sql}", args
+        )
         total = (await total_cur.fetchone())[0]
 
         cur = await db.execute(
             f"""
             SELECT o.id, o.title, o.source_type, o.user_note, o.status, o.feedback_weight,
                    o.ai_interpretation, o.created_at, o.updated_at, o.last_retrieved_at,
-                   o.usage, o.source_work, o.benchmark_analysis,
+                   o.usage, o.usages, o.source_work, o.benchmark_analysis,
+                   o.external_id, o.incubation_project_id,
+                   o.snoozed_until, o.material_role,
                    (SELECT COUNT(*) FROM inspiration_feedback f
-                     WHERE f.inspiration_id = o.id AND f.action = 'use') AS used_count
+                     WHERE f.inspiration_id = o.id AND f.action = 'use') AS used_count,
+                   (SELECT substr(e.raw_text, 1, 160) FROM inspiration_evidence e
+                     WHERE e.inspiration_id = o.id ORDER BY e.id LIMIT 1) AS evidence_excerpt,
+                   (SELECT e.source_work_id FROM inspiration_evidence e
+                     WHERE e.inspiration_id = o.id ORDER BY e.id LIMIT 1) AS evidence_source,
+                   (SELECT e.chapter_id FROM inspiration_evidence e
+                     WHERE e.inspiration_id = o.id ORDER BY e.id LIMIT 1) AS evidence_chapter
             FROM inspiration_objects o WHERE {where_sql}
-            ORDER BY o.updated_at DESC
+            ORDER BY {order_sql}
             LIMIT ? OFFSET ?
             """,
             [*args, limit, offset],
@@ -294,12 +565,65 @@ async def list_inspirations(
         items = []
         for r in rows:
             d = dict(r)
+            d["usages"] = _parse_usages(d)
+            d["evidence_excerpt"] = d.get("evidence_excerpt") or ""
             d["ai_interpretation"] = _parse_json(d.get("ai_interpretation"))
             d["benchmark_analysis"] = _parse_json(d.get("benchmark_analysis")) if d.get("benchmark_analysis") else None
             items.append(d)
-        return {"items": items, "total": total}
+        return {"items": items, "total": total, "counts": counts, "source_counts": source_counts}
     finally:
         await db.close()
+
+
+async def _tab_counts(db: aiosqlite.Connection) -> dict:
+    """页签计数（全库口径，不受当前筛选/分页影响）。"""
+    cur = await db.execute(
+        """
+        SELECT
+          SUM(CASE WHEN status != 'suppressed' THEN 1 ELSE 0 END) AS all_count,
+          SUM(CASE WHEN status = 'dormant' THEN 1 ELSE 0 END) AS dormant,
+          SUM(CASE WHEN status = 'suppressed' THEN 1 ELSE 0 END) AS suppressed,
+          SUM(CASE WHEN status = 'converted' THEN 1 ELSE 0 END) AS converted,
+          SUM(CASE WHEN (COALESCE(usages, '') NOT IN ('', '[]')) OR COALESCE(usage, '') != ''
+                    OR EXISTS (SELECT 1 FROM inspiration_feedback f
+                               WHERE f.inspiration_id = inspiration_objects.id AND f.action = 'use')
+                   THEN 1 ELSE 0 END) AS used,
+          COUNT(*) AS total_all
+        FROM inspiration_objects
+        """
+    )
+    row = await cur.fetchone()
+    return {
+        "all": int(row["all_count"] or 0),
+        "dormant": int(row["dormant"] or 0),
+        "suppressed": int(row["suppressed"] or 0),
+        "converted": int(row["converted"] or 0),
+        "used": int(row["used"] or 0),
+        "total_all": int(row["total_all"] or 0),
+    }
+
+
+async def _source_counts(db: aiosqlite.Connection) -> dict:
+    """来源分类计数（左栏用）：别名合并口径，全部=非抑制总数。"""
+    cur = await db.execute(
+        "SELECT source_type, COUNT(*) AS n FROM inspiration_objects "
+        "WHERE status != ? GROUP BY source_type",
+        (STATUS_SUPPRESSED,),
+    )
+    raw_counts = {r["source_type"]: int(r["n"]) for r in await cur.fetchall()}
+    # reading 别名只含带证据的存量 imported_work，单独数
+    cur = await db.execute(
+        "SELECT COUNT(*) FROM inspiration_objects o WHERE o.status != ? "
+        "AND o.source_type = ? AND EXISTS "
+        "(SELECT 1 FROM inspiration_evidence e WHERE e.inspiration_id = o.id)",
+        (STATUS_SUPPRESSED, SRC_IMPORTED_WORK),
+    )
+    legacy_reading = int((await cur.fetchone())[0] or 0)
+    counts = dict(raw_counts)
+    counts[SRC_READING] = raw_counts.get(SRC_READING, 0) + legacy_reading
+    counts[SRC_AI_READER] = raw_counts.get(SRC_AI_READER, 0) + raw_counts.get(SRC_ANALYSIS_RESULT, 0)
+    counts[""] = sum(raw_counts.values())
+    return counts
 
 
 async def _fts_keyword_ids(db: aiosqlite.Connection, keyword: str, limit: int = 200) -> set[str]:
@@ -320,24 +644,22 @@ async def _fts_keyword_ids(db: aiosqlite.Connection, keyword: str, limit: int = 
 
     if ids:
         return ids
-    # LIKE 兜底：FTS 无命中时（含 trigram 盲区短词、含空格多词查询），
-    # 按连续 2 字窗口 OR 匹配标题/备注/证据原文
+    # LIKE 兜底：FTS 无命中时（含 trigram 盲区短词）按整词子串匹配；
+    # 多词（空格分隔）每词都须命中（AND），不再 2 字窗口 OR 扩大误召回。
     try:
-        windows = [keyword[i:i + 2] for i in range(len(keyword) - 1)]
-        if not windows:
-            windows = [keyword]
-        likes = [f"%{w}%" for w in windows]
-        title_cond = " OR ".join("title LIKE ?" for _ in likes)
-        note_cond = " OR ".join("user_note LIKE ?" for _ in likes)
-        ev_cond = " OR ".join("raw_text LIKE ?" for _ in likes)
+        tokens = [t for t in keyword.split() if t] or [keyword]
+        conds = []
+        args: list = []
+        for tok in tokens:
+            like = f"%{tok}%"
+            conds.append(
+                "(title LIKE ? OR user_note LIKE ? OR id IN "
+                "(SELECT inspiration_id FROM inspiration_evidence WHERE raw_text LIKE ?))"
+            )
+            args.extend([like, like, like])
         cur = await db.execute(
-            f"""
-            SELECT id FROM inspiration_objects
-            WHERE ({title_cond}) OR ({note_cond})
-               OR id IN (SELECT inspiration_id FROM inspiration_evidence WHERE {ev_cond})
-            LIMIT ?
-            """,
-            [*likes, *likes, *likes, limit],
+            f"SELECT id FROM inspiration_objects WHERE {' AND '.join(conds)} LIMIT ?",
+            [*args, limit],
         )
         ids |= {row["id"] for row in await cur.fetchall()}
     except Exception as e:
@@ -361,7 +683,15 @@ async def set_status(inspiration_id: str, status: str) -> dict:
 # ================= 反馈 =================
 
 async def add_feedback(inspiration_id: str, action: str, context: dict | None = None) -> dict:
-    """记录作者行为。not_relevant 强负反馈降权；suppress 永久抑制；ignore 仅记录（当前场景不用≠不喜欢）。"""
+    """记录作者行为并落状态/去向。
+
+    - suppress 不再推荐（任何状态可抑制）；restore 恢复推荐/唤醒沉淀 → active；
+    - dormant 手动沉淀；undo_not_relevant 撤销不相关降权；
+    - use 记一次使用，context.usage ∈ incubate/fusion/outline/transform 时
+      回写多值去向（已使用口径统一）；outline 去向同时标 converted，
+      其余去向不改状态（沉淀中被使用则唤醒）。
+    """
+    context = context or {}
     db = await _connect()
     try:
         row = await db.execute("SELECT status, feedback_weight FROM inspiration_objects WHERE id = ?", (inspiration_id,))
@@ -371,7 +701,7 @@ async def add_feedback(inspiration_id: str, action: str, context: dict | None = 
 
         await db.execute(
             "INSERT INTO inspiration_feedback(inspiration_id, action, context) VALUES (?, ?, ?)",
-            (inspiration_id, action, json.dumps(context or {}, ensure_ascii=False)),
+            (inspiration_id, action, json.dumps(context, ensure_ascii=False)),
         )
 
         if action == "suppress":
@@ -379,9 +709,36 @@ async def add_feedback(inspiration_id: str, action: str, context: dict | None = 
                 "UPDATE inspiration_objects SET status = ?, updated_at = datetime('now') WHERE id = ?",
                 (STATUS_SUPPRESSED, inspiration_id),
             )
+        elif action == "ignore":
+            # 「暂时不用」真分支（此前无分支、只记一条反馈就报成功）：
+            # 暂缓 SNOOZE_DAYS 天——到期前不进静默召回，权重不动，
+            # 列表仍可见并标到期日；restore 提前唤回。
+            await db.execute(
+                "UPDATE inspiration_objects SET snoozed_until = datetime('now', ?), "
+                "updated_at = datetime('now') WHERE id = ?",
+                (f"+{SNOOZE_DAYS} days", inspiration_id),
+            )
+        elif action == "restore":
+            await db.execute(
+                "UPDATE inspiration_objects SET status = ?, snoozed_until = '', "
+                "last_retrieved_at = datetime('now'), "
+                "updated_at = datetime('now') WHERE id = ?",
+                (STATUS_ACTIVE, inspiration_id),
+            )
+        elif action == "dormant":
+            if obj["status"] != STATUS_SUPPRESSED:
+                await db.execute(
+                    "UPDATE inspiration_objects SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                    (STATUS_DORMANT, inspiration_id),
+                )
         elif action == "not_relevant":
-            # 强负反馈：显著降权但保留（区别于 suppress 的永久移除）
             new_weight = max(0.05, float(obj["feedback_weight"]) - 0.5)
+            await db.execute(
+                "UPDATE inspiration_objects SET feedback_weight = ?, updated_at = datetime('now') WHERE id = ?",
+                (new_weight, inspiration_id),
+            )
+        elif action == "undo_not_relevant":
+            new_weight = min(1.0, float(obj["feedback_weight"]) + 0.5)
             await db.execute(
                 "UPDATE inspiration_objects SET feedback_weight = ?, updated_at = datetime('now') WHERE id = ?",
                 (new_weight, inspiration_id),
@@ -392,26 +749,126 @@ async def add_feedback(inspiration_id: str, action: str, context: dict | None = 
                 (inspiration_id,),
             )
         elif action == "use":
-            await db.execute(
-                "UPDATE inspiration_objects SET status = ?, updated_at = datetime('now') WHERE id = ?",
-                (STATUS_CONVERTED, inspiration_id),
-            )
+            usage = str(context.get("usage") or "")
+            if usage in USAGE_VALUES:
+                await _add_usage(db, inspiration_id, usage,
+                                 str(context.get("incubation_project_id") or ""))
+                if usage == USAGE_OUTLINE:
+                    await db.execute(
+                        "UPDATE inspiration_objects SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                        (STATUS_CONVERTED, inspiration_id),
+                    )
+                elif obj["status"] == STATUS_DORMANT:
+                    await db.execute(
+                        "UPDATE inspiration_objects SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                        (STATUS_ACTIVE, inspiration_id),
+                    )
+            else:
+                # 旧口径 use（无去向）：保持标 converted 的历史行为
+                await db.execute(
+                    "UPDATE inspiration_objects SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                    (STATUS_CONVERTED, inspiration_id),
+                )
 
         await db.commit()
-        return {"id": inspiration_id, "action": action}
+        cur = await db.execute(
+            "SELECT status, feedback_weight, usage, usages, snoozed_until, material_role "
+            "FROM inspiration_objects WHERE id = ?",
+            (inspiration_id,),
+        )
+        now = await cur.fetchone()
+        return {"id": inspiration_id, "action": action, "status": now["status"],
+                "feedback_weight": now["feedback_weight"],
+                "snoozed_until": now["snoozed_until"] or "",
+                "material_role": now["material_role"] or "",
+                "usages": _parse_usages(dict(now))}
     finally:
         await db.close()
 
 
-# ================= 检索：硬过滤 → FTS → 语义 → Rerank =================
+async def batch_feedback(object_ids: list[str], action: str) -> dict:
+    """批量反馈（抑制/恢复/沉淀），逐个走 add_feedback，返回 {updated, not_found}。"""
+    updated = 0
+    not_found: list[str] = []
+    for oid in object_ids:
+        try:
+            await add_feedback(oid, action, {"batch": True})
+            updated += 1
+        except KeyError:
+            not_found.append(oid)
+    return {"updated": updated, "not_found": not_found}
 
-async def _collect_candidates(query: str, source_work_id: str | None = None) -> list[dict]:
-    """FTS + 语义双通道召回候选（合并打分），硬过滤在 SQL 层完成。"""
+
+async def update_inspiration(inspiration_id: str, title: str | None = None,
+                             user_note: str | None = None) -> dict:
+    """编辑标题/备注（收藏写错不用删了重收，证据不动）。"""
     db = await _connect()
     try:
-        # 1. 硬过滤（SQL）：非 suppressed；可选按来源作品过滤
-        sql = "SELECT id, title, user_note, feedback_weight FROM inspiration_objects WHERE status != ?"
+        cur = await db.execute("SELECT id FROM inspiration_objects WHERE id = ?", (inspiration_id,))
+        if not await cur.fetchone():
+            raise KeyError(f"灵感对象不存在: {inspiration_id}")
+        sets, args = [], []
+        if title is not None:
+            title = title.strip()
+            if not title:
+                raise ValueError("灵感标题不能为空")
+            sets.append("title = ?")
+            args.append(title[:200])
+        if user_note is not None:
+            sets.append("user_note = ?")
+            args.append(user_note)
+        if sets:
+            sets.append("updated_at = datetime('now')")
+            await db.execute(
+                f"UPDATE inspiration_objects SET {', '.join(sets)} WHERE id = ?",
+                [*args, inspiration_id],
+            )
+            await db.commit()
+            _schedule_semantic_index(inspiration_id)
+        return {"id": inspiration_id, "updated": bool(sets)}
+    finally:
+        await db.close()
+
+
+async def create_from_fusion(session_id: str, title: str, content: str,
+                             user_note: str = "") -> dict:
+    """融合工作台产物手动回流灵感箱（fusion_result 真生产方）。
+
+    幂等键 fusion:{session_id}:{标题哈希}，同一产物重复回流不建第二条。
+    """
+    digest = hashlib.sha256((title or "").encode("utf-8")).hexdigest()[:12]
+    evidence = [{"raw_text": content, "source_work_id": f"融合会话 {session_id}"}] if (content or "").strip() else None
+    return await create_inspiration(
+        title=title,
+        source_type=SRC_FUSION_RESULT,
+        user_note=user_note or "融合工作台产物回流",
+        evidence=evidence,
+        external_id=f"fusion:{session_id}:{digest}",
+    )
+
+
+# ================= 检索：硬过滤 → FTS → 语义 → Rerank =================
+
+async def _collect_candidates(query: str, source_work_id: str | None = None,
+                              include_dormant: bool = False) -> list[dict]:
+    """FTS + 语义双通道召回候选（合并打分），硬过滤在 SQL 层完成。
+
+    静默召回（recommend）排除 suppressed + dormant（沉淀不进主动召回）；
+    主动搜索 include_dormant=True，沉淀条目仍可被作者主动找到。
+    """
+    db = await _connect()
+    try:
+        await _sweep_auto_dormant(db)
+        await db.commit()
+        # 1. 硬过滤（SQL）：非 suppressed（静默召回再排 dormant）；可选按来源作品过滤
+        sql = ("SELECT id, title, user_note, feedback_weight, status, source_type "
+               "FROM inspiration_objects WHERE status != ?")
         args: list = [STATUS_SUPPRESSED]
+        if not include_dormant:
+            sql += " AND status != ?"
+            args.append(STATUS_DORMANT)
+            # 暂时不用未到期：不进静默召回（主动搜索 include_dormant 仍可找到）
+            sql += " AND (COALESCE(snoozed_until, '') = '' OR snoozed_until <= datetime('now'))"
         if source_work_id:
             sql += (
                 " AND id IN (SELECT DISTINCT inspiration_id FROM inspiration_evidence"
@@ -440,6 +897,8 @@ async def _collect_candidates(query: str, source_work_id: str | None = None) -> 
                 "id": oid,
                 "title": obj["title"],
                 "user_note": obj.get("user_note") or "",
+                "status": obj.get("status") or STATUS_ACTIVE,
+                "source_type": obj.get("source_type") or SRC_MANUAL,
                 "score": round(score, 4),
                 "kw_hit": oid in fts_ids,
                 "sem_hit": oid in sem_ids,
@@ -477,6 +936,54 @@ async def _safe_semantic_search(query: str) -> dict[str, float]:
         _SEM_INIT_STATE = "failed"
         logger.warning("[灵感箱] 语义召回失败，禁用语义通道: %s", e)
         return {}
+
+
+def _schedule_semantic_index(object_id: str) -> None:
+    if _SEM_INIT_STATE != "ok":
+        return
+    try:
+        asyncio.get_running_loop().create_task(_semantic_index_async(object_id))
+    except RuntimeError:
+        pass
+
+
+async def _semantic_index_async(object_id: str) -> None:
+    try:
+        db = await _connect()
+        try:
+            cur = await db.execute(
+                "SELECT title, user_note, source_type FROM inspiration_objects WHERE id = ?",
+                (object_id,),
+            )
+            obj = await cur.fetchone()
+            if not obj:
+                return
+            ev_cur = await db.execute(
+                "SELECT raw_text FROM inspiration_evidence WHERE inspiration_id = ? ORDER BY id LIMIT 3",
+                (object_id,),
+            )
+            evidence = [r["raw_text"] for r in await ev_cur.fetchall()]
+        finally:
+            await db.close()
+        text = "\n".join([obj["title"], obj["user_note"] or "", *evidence])
+        from app.reader_v2.services import embedding_service
+        await asyncio.to_thread(
+            embedding_service.index_inspiration, object_id, text, obj["source_type"]
+        )
+    except Exception as e:
+        logger.warning("[灵感箱] 语义索引维护失败（全文仍可用）: %s", e)
+
+
+def _schedule_semantic_remove(object_id: str) -> None:
+    if _SEM_INIT_STATE != "ok":
+        return
+    try:
+        from app.reader_v2.services import embedding_service
+        remove = getattr(embedding_service, "remove_inspiration", None)
+        if remove:
+            asyncio.get_running_loop().create_task(asyncio.to_thread(remove, object_id))
+    except Exception as e:
+        logger.warning("[灵感箱] 语义索引移除失败: %s", e)
 
 
 def _init_semantic() -> None:
@@ -546,11 +1053,18 @@ async def search_inspirations(
     query = (query or "").strip()
     if not query:
         return {"items": [], "message": "请输入搜索内容"}
-    candidates = await _collect_candidates(query, source_work_id)
+    candidates = await _collect_candidates(query, source_work_id, include_dormant=True)
     if not candidates:
         return {"items": [], "message": "没有找到匹配的灵感"}
 
-    ordered = await _rerank_with_llm(query, candidates, min(limit, 6))
+    limit = max(1, min(int(limit or 8), 20))
+    if any(c["kw_hit"] for c in candidates):
+        # 精确关键词命中直接出结果，不等模型；语义-only 候选才走 LLM Rerank
+        ordered = sorted(candidates, key=lambda c: (not c["kw_hit"], -c["score"]))[:limit]
+        for c in ordered:
+            c.setdefault("reason", "关键词命中" if c["kw_hit"] else "语义相近")
+    else:
+        ordered = await _rerank_with_llm(query, candidates, limit)
     items = []
     db = await _connect()
     try:
@@ -565,6 +1079,8 @@ async def search_inspirations(
                 "id": c["id"],
                 "title": c["title"],
                 "user_note": c["user_note"],
+                "status": c.get("status", STATUS_ACTIVE),
+                "source_type": c.get("source_type", SRC_MANUAL),
                 "reason": c.get("reason", ""),
                 "evidence_excerpt": _extract_first_evidence(ev["raw_text"]) if ev else "",
                 "source_work_id": ev["source_work_id"] if ev else "",
@@ -683,6 +1199,11 @@ async def create_transformation(
             (inspiration_id, target_work_id, 1, content, "draft"),
         )
         tr_id = int(cur.lastrowid)
+        await _add_usage(db, inspiration_id, USAGE_TRANSFORM)
+        await db.execute(
+            "INSERT INTO inspiration_feedback(inspiration_id, action, context) VALUES (?, 'use', ?)",
+            (inspiration_id, json.dumps({"usage": USAGE_TRANSFORM, "transformation_id": tr_id}, ensure_ascii=False)),
+        )
         await db.execute(
             "UPDATE inspiration_objects SET updated_at = datetime('now') WHERE id = ?",
             (inspiration_id,),
@@ -739,23 +1260,49 @@ async def convert_to_outline(
     inspiration_id: str,
     target_work_id: str,
     transformation_id: int | None = None,
+    use_transformation: bool = True,
 ) -> dict:
-    """魔改结果加入大纲（T7 溯源：原始作品 → 灵感 → 魔改 → 我的小说大纲）。"""
+    """魔改结果加入大纲（T7 溯源：原始作品 → 灵感 → 魔改 → 我的小说大纲）。
+
+    目标作品必须是真实存在的作品（novels 表），写错不再生成孤儿大纲行；
+    transformation_id 未指定时默认带最新魔改版本，use_transformation=False 可跳过。
+    """
     data = await get_inspiration(inspiration_id)
     if not data:
         raise KeyError(f"灵感对象不存在: {inspiration_id}")
 
+    db = await _connect()
+    try:
+        cur = await db.execute("SELECT id FROM novels WHERE id = ?", (target_work_id,))
+        if not await cur.fetchone():
+            raise ValueError("目标作品不存在，请从作品列表中选择")
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError(f"目标作品校验失败：{e}") from e
+    finally:
+        await db.close()
+
     tr_content = ""
     tr_status = ""
-    if transformation_id:
+    if use_transformation:
         db = await _connect()
         try:
-            cur = await db.execute(
-                "SELECT transformed_content, status FROM inspiration_transformations WHERE id = ?",
-                (transformation_id,),
-            )
+            if transformation_id:
+                cur = await db.execute(
+                    "SELECT id, transformed_content, status FROM inspiration_transformations "
+                    "WHERE id = ? AND inspiration_id = ?",
+                    (transformation_id, inspiration_id),
+                )
+            else:
+                cur = await db.execute(
+                    "SELECT id, transformed_content, status FROM inspiration_transformations "
+                    "WHERE inspiration_id = ? ORDER BY id DESC LIMIT 1",
+                    (inspiration_id,),
+                )
             tr = await cur.fetchone()
             if tr:
+                transformation_id = int(tr["id"])
                 tr_content = tr["transformed_content"]
                 tr_status = tr["status"]
         finally:
@@ -798,16 +1345,18 @@ async def convert_to_outline(
                 "UPDATE inspiration_transformations SET status = 'used', target_node_id = ?, updated_at = datetime('now') WHERE id = ?",
                 (str(outline_id), transformation_id),
             )
+        await _add_usage(db, inspiration_id, USAGE_OUTLINE)
         await db.execute(
             "UPDATE inspiration_objects SET status = ?, updated_at = datetime('now') WHERE id = ?",
             (STATUS_CONVERTED, inspiration_id),
         )
         await db.execute(
             "INSERT INTO inspiration_feedback(inspiration_id, action, context) VALUES (?, 'use', ?)",
-            (inspiration_id, json.dumps({"target_work_id": target_work_id, "outline_id": outline_id}, ensure_ascii=False)),
+            (inspiration_id, json.dumps({"usage": USAGE_OUTLINE, "target_work_id": target_work_id, "outline_id": outline_id}, ensure_ascii=False)),
         )
         await db.commit()
-        return {"outline_id": outline_id, "inspiration_id": inspiration_id}
+        return {"outline_id": outline_id, "inspiration_id": inspiration_id,
+                "transformation_id": transformation_id if tr_content else None}
     finally:
         await db.close()
 
@@ -1019,6 +1568,7 @@ async def delete_inspiration(inspiration_id: str) -> bool:
         await db.execute("DELETE FROM inspiration_feedback WHERE inspiration_id = ?", (inspiration_id,))
         await db.execute("DELETE FROM inspiration_objects WHERE id = ?", (inspiration_id,))
         await db.commit()
+        _schedule_semantic_remove(inspiration_id)
         return True
     finally:
         await db.close()

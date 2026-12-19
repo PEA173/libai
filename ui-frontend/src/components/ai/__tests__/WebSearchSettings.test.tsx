@@ -59,7 +59,7 @@ describe('联网检索设置：三项齐全', () => {
     expect(container.querySelectorAll('.ant-switch')).toHaveLength(1);
     expect(container.querySelectorAll('.ant-select')).toHaveLength(1);
     expect(container.querySelectorAll('.ant-input-number input')).toHaveLength(1);
-    expect(container.querySelectorAll('button.ant-btn')).toHaveLength(1);
+    expect(container.querySelectorAll('button.ant-btn')).toHaveLength(0); // 即时保存，无保存按钮
 
     // 回填：引擎=百度（选项文案是人话），条数=8，开关=开
     await waitFor(() => expect(container.textContent).toContain('百度'));
@@ -69,12 +69,11 @@ describe('联网检索设置：三项齐全', () => {
     expect(container.querySelector('.ant-switch')?.getAttribute('aria-checked')).toBe('true');
   });
 
-  it('切开关后保存：只提交三项（开关 / 引擎 / 条数）', async () => {
+  it('切开关即时保存：只提交三项（开关 / 引擎 / 条数）', async () => {
     const { container } = renderBlock();
     await waitFor(() => expect(mockGet).toHaveBeenCalled());
 
     fireEvent.click(container.querySelector('.ant-switch') as HTMLElement);
-    fireEvent.click(container.querySelector('button.ant-btn') as HTMLElement);
 
     await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
     const [url, body] = mockPost.mock.calls[0];
@@ -100,7 +99,9 @@ describe('联网检索设置：不许出现"申请搜索服务"那套东西', ()
     for (const input of inputs) {
       expect(input.getAttribute('placeholder') || '').not.toMatch(/地址|密钥|Key/i);
     }
-    // 只剩三项输入面：开关 + 下拉 + 数字；没有地址/密钥输入框
-    expect(container.querySelectorAll('input[type="text"], textarea')).toHaveLength(0);
+    // 联网检索三项之外，文本框只允许出现在折叠的「高级」里（对话连接方式）
+    for (const el of Array.from(container.querySelectorAll('input[type="text"], textarea'))) {
+      expect(el.closest('details') ?? el.closest('.ant-select')).not.toBeNull();
+    }
   });
 });

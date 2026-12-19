@@ -195,6 +195,13 @@ export interface ComposerBarProps {
   hint?: string;
   /** 提示行右侧附属内容（如上下文用量），与提示语合并为同一紧凑底行，避免底部多占一行空白 */
   footerRight?: React.ReactNode;
+  /**
+   * 紧凑档（Aris 面板优化 P0-5）：删页脚提示行——快捷键提示进输入框 title，
+   * footerRight（上下文用量）改挂工具行模型胶囊旁作角标。输入区收敛到 ≤3 层。
+   */
+  compact?: boolean;
+  /** 分享/引用胶囊：内嵌输入框顶部（与输入框同一外框），不再独占一行 */
+  capsuleSlot?: React.ReactNode;
   minRows?: number;
   maxRows?: number;
   /**
@@ -240,6 +247,8 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
   enableVoice = false,
   hint,
   footerRight,
+  compact = false,
+  capsuleSlot,
   minRows = 1,
   maxRows = AI_COMPOSER_MAX_ROWS,
   testId = AI_COMPOSER_TESTID,
@@ -369,8 +378,36 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
       <div
         data-testid={AI_COMPOSER_INPUT_SHELL_TESTID}
         data-composer-input-shell="1"
-        style={{ position: 'relative', display: 'block', minWidth: 0 }}
+        style={
+          capsuleSlot != null
+            ? {
+                position: 'relative',
+                display: 'block',
+                minWidth: 0,
+                border: '1px solid var(--ds-border)',
+                borderRadius: 10,
+                background: 'var(--ds-surface)',
+                boxShadow: 'var(--ds-shadow-xs)',
+                padding: '6px 8px 2px',
+              }
+            : { position: 'relative', display: 'block', minWidth: 0 }
+        }
       >
+        {capsuleSlot != null && (
+          <div
+            data-testid="ai-composer-capsules"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 6,
+              padding: '0 2px 4px',
+              minWidth: 0,
+            }}
+          >
+            {capsuleSlot}
+          </div>
+        )}
         <Input.TextArea
           ref={attachTextArea}
           data-testid={inputTestId}
@@ -379,21 +416,24 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
           onKeyDown={handleKeyDown}
           onContextMenu={onInputContextMenu}
           placeholder={placeholder}
+          title={compact ? hint ?? defaultHint : undefined}
           disabled={disabled}
           autoSize={{ minRows, maxRows }}
           data-composer-input="1"
           className="ds-composer-textarea"
           style={{
             fontSize: AI_COMPOSER_METRICS.inputFont,
-            background: 'var(--ds-surface)',
-            borderColor: 'var(--ds-border)',
+            background: capsuleSlot != null ? 'transparent' : 'var(--ds-surface)',
+            borderColor: capsuleSlot != null ? 'transparent' : 'var(--ds-border)',
             color: 'var(--ds-text-primary)',
             borderRadius: 10,
-            padding: '8px 12px',
+            padding: capsuleSlot != null ? '2px 4px 6px' : '8px 12px',
             // 有语音按钮时右侧留出它的位置：最后一行文字不许被按钮压住
-            paddingRight: 12 + (enableVoice && voiceOn ? AI_COMPOSER_METRICS.controlSize + 8 : 0),
+            paddingRight:
+              (capsuleSlot != null ? 4 : 12) +
+              (enableVoice && voiceOn ? AI_COMPOSER_METRICS.controlSize + 8 : 0),
             lineHeight: 1.6,
-            boxShadow: 'var(--ds-shadow-xs)',
+            boxShadow: capsuleSlot != null ? 'none' : 'var(--ds-shadow-xs)',
           }}
         />
         {enableVoice && (
@@ -449,6 +489,15 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
         }
         right={
           <>
+            {/* 紧凑档：上下文用量作模型胶囊角标挂工具行，不再独占页脚行 */}
+            {compact && footerRight != null && (
+              <span
+                data-testid="ai-composer-context-badge"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, minWidth: 0 }}
+              >
+                {footerRight}
+              </span>
+            )}
             {/* T-402：模型 + 强度在**右侧、紧贴发送**（本体 InputBar.tsx:476）。
                 T-343 曾把它放左下，理由是窄面板贴附件更省地方 —— 用户拍板按本体对齐。 */}
             {onModelChange ? (
@@ -473,6 +522,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
           </>
         }
       />
+      {!compact && (
       <div
         style={{
           display: 'flex',
@@ -503,6 +553,7 @@ export const ComposerBar: React.FC<ComposerBarProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

@@ -37,7 +37,8 @@ interface ConnectionState {
   syncConnectionStatus: () => void;
   /** 真的发一次探测再同步（syncConnectionStatus 只抄缓存，不发包） */
   recheckBackend: () => Promise<void>;
-  retryConnection: () => void;
+  /** 真重连：先探测，探不通且是开发环境时请 dev server 拉起后端再探；返回是否已连上 */
+  retryConnection: () => Promise<boolean>;
   setLocalStatus: (status: LocalStatus, vram?: string) => void;
   setCloudStatus: (status: BackendStatus) => void;
 
@@ -113,11 +114,26 @@ export const useConnectionStore = create<ConnectionState>()((set, get) => ({
     get().syncConnectionStatus();
   },
 
-  retryConnection: () => {
+  retryConnection: async () => {
     apiResetOfflineMode();
     set({ isOnline: true, lastHeartbeat: Date.now(), cloudStatus: 'testing' as BackendStatus });
     get().startHeartbeat();
-    useNovelStore.getState().syncOfflineChanges();
+    // 先真探测一次：后端只是被误判离线时到这里就恢复了
+    await get().recheckBackend();
+    if (get().cloudStatus !== 'connected' && import.meta.env.DEV) {
+      // 开发版后端进程死了的话探测永远探不活（正式版有看门狗重启）：
+      // 请 dev server 的回环端点把后端拉起，等它 health 就绪后再探一次。
+      // 生产构建没有这个端点，import.meta.env.DEV 为假时整段不执行。
+      try {
+        const r = await fetch('/__dev/backend/reconnect', { method: 'POST' });
+        if (r.ok) await get().recheckBackend();
+      } catch {
+        // 拉起失败不抛错：最终状态以 cloudStatus 为准，由调用方如实提示
+      }
+    }
+    const ok = get().cloudStatus === 'connected';
+    if (ok) useNovelStore.getState().syncOfflineChanges();
+    return ok;
   },
 
   setLocalStatus: (status, vram) => {

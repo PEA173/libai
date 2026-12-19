@@ -1,6 +1,6 @@
 import React from 'react';
 import { Segmented, Space, Tooltip, Button, message } from 'antd';
-import { LeftOutlined, RightOutlined, PushpinOutlined } from '@ant-design/icons';
+import { LeftOutlined, RightOutlined, PushpinOutlined, DoubleLeftOutlined, DoubleRightOutlined } from '@ant-design/icons';
 import { DS_Z } from '@/design-system/tokens/layers';
 import AIWritingWorkbench from '../AIWritingWorkbench';
 import OutlineManagementPanel from '../OutlineManagementPanel';
@@ -39,7 +39,7 @@ export const ChapterWorkbenchResizer: React.FC<ChapterWorkbenchResizerProps> = (
             const delta = pendingX.current - startX;
             // 左侧固定时把手在右缘，向右拖拽为增大宽度(+delta)；右侧固定时把手在左缘，向左拖拽为增大宽度(-delta)
             const effective = side === 'left' ? delta : -delta;
-            const newWidth = Math.max(320, Math.min(800, startWidth + effective));
+            const newWidth = Math.max(280, Math.min(800, startWidth + effective));
             setWorkbenchWidth(newWidth);
           });
         };
@@ -116,6 +116,13 @@ export interface ChapterWorkbenchPanelProps {
   theme: ThemeColors;
   isDark: boolean;
   outlinePanel?: React.ReactNode;
+  /** 左栏资料树受控 Tab/视图/新建信号（outlinePanel 未传入时的内置面板用） */
+  outlineActiveTab?: string;
+  onOutlineActiveTabChange?: (tab: string) => void;
+  outlineViewMode?: 'card' | 'markdown' | 'canvas';
+  onOutlineViewModeChange?: (mode: 'card' | 'markdown' | 'canvas') => void;
+  outlineCreateSignal?: number;
+  onOutlineCreateHandled?: () => void;
 }
 
 export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
@@ -145,12 +152,20 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
   theme,
   isDark,
   outlinePanel,
+  outlineActiveTab,
+  onOutlineActiveTabChange,
+  outlineViewMode,
+  onOutlineViewModeChange,
+  outlineCreateSignal,
+  onOutlineCreateHandled,
 }) => {
   return (
     <div
+      data-testid="editor-workbench-panel"
       style={{
         width: workbenchWidth,
-        minWidth: 320,
+        minWidth: 280,
+        flexShrink: 0,
         ...(side === 'left'
           ? { borderRight: `1px solid ${theme.border}` }
           : { borderLeft: `1px solid ${theme.border}` }),
@@ -160,7 +175,7 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
         overflow: 'hidden',
       }}
     >
-      {/* 工作台区域面板页签（固定入口）：AI 成文工作台 / 大纲管理，始终可用 */}
+      {/* 右栏唯一标题层：AI 成文工作台 / 大纲管理页签（大纲面板内不再重复标题/徽标） */}
       <div
         style={{
           height: 40,
@@ -186,30 +201,43 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
             { label: '大纲管理', value: 'outline' },
           ]}
         />
-        {workbenchView === 'outline' && (
-          <Space size={2} style={{ flexShrink: 0 }}>
-            <Tooltip title={dockedSide === 'right' ? '移到正文左侧' : '移到正文右侧'}>
-              <Button
-                type="text"
-                size="small"
-                icon={dockedSide === 'right' ? <LeftOutlined /> : <RightOutlined />}
-                onClick={onToggleDockedSide}
-                style={{ color: theme.textSecondary, height: 24, padding: '0 6px', fontSize: 12, whiteSpace: 'nowrap' }}
-              >
-                {dockedSide === 'right' ? '移至左侧' : '移至右侧'}
-              </Button>
-            </Tooltip>
-            <Tooltip title="解除固定，大纲回到悬浮面板">
-              <Button
-                type="text"
-                size="small"
-                icon={<PushpinOutlined style={{ color: theme.accent }} />}
-                onClick={onOutlineUndock}
-                style={{ color: theme.textSecondary, height: 24 }}
-              />
-            </Tooltip>
-          </Space>
-        )}
+        <Space size={2} style={{ flexShrink: 0 }}>
+          {workbenchView === 'outline' && (
+            <>
+              <Tooltip title={dockedSide === 'right' ? '移至左侧（正文左侧）' : '移至右侧（正文右侧）'}>
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label={dockedSide === 'right' ? '移至左侧' : '移至右侧'}
+                  icon={dockedSide === 'right' ? <LeftOutlined /> : <RightOutlined />}
+                  onClick={onToggleDockedSide}
+                  style={{ color: theme.textSecondary, height: 24, width: 28, padding: 0 }}
+                />
+              </Tooltip>
+              <Tooltip title="解除固定，大纲回到悬浮面板">
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label="解除固定"
+                  icon={<PushpinOutlined style={{ color: theme.accent }} />}
+                  onClick={onOutlineUndock}
+                  style={{ color: theme.textSecondary, height: 24, width: 28, padding: 0 }}
+                />
+              </Tooltip>
+            </>
+          )}
+          <Tooltip title={side === 'right' ? '收起右栏（正文还给写作）' : '收起左栏（正文还给写作）'}>
+            <Button
+              type="text"
+              size="small"
+              aria-label={side === 'right' ? '收起右栏' : '收起左栏'}
+              data-testid="editor-workbench-collapse"
+              icon={side === 'right' ? <DoubleRightOutlined /> : <DoubleLeftOutlined />}
+              onClick={onCollapse}
+              style={{ color: theme.textSecondary, height: 24, width: 28, padding: 0 }}
+            />
+          </Tooltip>
+        </Space>
       </div>
       {workbenchView === 'workbench' ? (
         <AIWritingWorkbench
@@ -247,7 +275,14 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
             isDark={isDark}
             onClose={onCloseOutline}
             docked
+            hideTitle
             onWriteWithOutline={onWriteWithOutline}
+            activeTab={outlineActiveTab}
+            onActiveTabChange={onOutlineActiveTabChange}
+            viewMode={outlineViewMode}
+            onViewModeChange={onOutlineViewModeChange}
+            createRequestSignal={outlineCreateSignal}
+            onCreateRequestHandled={onOutlineCreateHandled}
           />
         )
       )}

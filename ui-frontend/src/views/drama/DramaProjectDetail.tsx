@@ -8,15 +8,23 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
-  Alert, Button, Card, Descriptions, Empty, InputNumber, Space, Statistic, Table, Tag,
+  Alert, Button, Card, Descriptions, Empty, Input, InputNumber, Select, Space, Statistic, Table, Tag, message,
   Tooltip, Typography,
 } from 'antd';
 import { useDramaStore } from '../../stores/useDramaStore';
 import SourceTextGate from './SourceTextGate';
-import type { DramaCandidate, DramaCounts, DramaEpisodeProduction } from '../../api/drama';
+import { addRightsRecord, type DramaCandidate, type DramaCounts, type DramaEpisodeProduction } from '../../api/drama';
 
 const { Text, Title } = Typography;
 
+const STAGE_LABEL: Record<string, string> = {
+  draft: '草稿', needs_text: '待补正文', adapting: '改编中', ready: '已就绪',
+  scripting: '写剧本中', generating: '生成中', rendering: '合成中',
+  completed: '已完成', failed: '失败', archived: '已归档',
+};
+const VERIFY_LABEL: Record<string, string> = {
+  unverified: '未校验', verified: '已校验', pending: '校验中', rejected: '校验未通过',
+};
 const RIGHTS_LABEL: Record<string, string> = {
   unknown: '未确认', open_ip: '平台开放 IP', licensed: '已取得授权',
   owned: '本人作品', public_domain: '公版', expired: '授权已过期',
@@ -47,9 +55,9 @@ function EpisodeTable({ rows }: { rows: DramaEpisodeProduction[] }) {
       pagination={rows.length > 20 ? { pageSize: 20, size: 'small' } : false}
       dataSource={rows}
       columns={[
-        { title: '集', width: 70, render: (_, r) => `EP${String(r.seq).padStart(3, '0')}` },
+        { title: '集', width: 70, render: (_, r) => `第 ${r.seq} 集` },
         { title: '标题', dataIndex: 'title', render: (v: string) => v || <Text type="secondary">未命名</Text> },
-        { title: '时长', width: 110, render: (_, r) => `${r.duration_seconds}s${r.duration_override ? '（覆写）' : ''}` },
+        { title: '时长', width: 110, render: (_, r) => `${r.duration_seconds}s${r.duration_override ? '（手动改过）' : ''}` },
         {
           title: '剧本',
           width: 260,
@@ -63,7 +71,7 @@ function EpisodeTable({ rows }: { rows: DramaEpisodeProduction[] }) {
               <Text type="secondary">
                 口播 {r.script.est_speech_seconds}s/{r.duration_seconds}s
               </Text>
-              {r.script.over_budget && <Tag color="orange">超预算</Tag>}
+              {r.script.over_budget && <Tag color="orange" title="估算台词时长超过本集时长预算，与花费无关">台词超时长</Tag>}
               {r.script.scenes_degenerate && (
                 <Tooltip title="每一行都被当成独立一场，说明剧本没有分场。分镜需要「场」这个层级，重写本集或手工合并场号。">
                   <Tag color="orange">未分场</Tag>
@@ -84,7 +92,7 @@ function EpisodeTable({ rows }: { rows: DramaEpisodeProduction[] }) {
           title: '操作',
           width: 120,
           render: (_, r) => (
-            <Tooltip title={bible ? '' : '必须先有改编圣经：剧本要照着「改了什么/禁止改什么」写，否则等于让模型自由改编'}>
+            <Tooltip title={bible ? '' : '必须先定改编规矩：剧本要照着「改了什么/禁止改什么」写，否则等于让模型自由改编'}>
               <span>
                 <Button
                   size="small"
@@ -115,10 +123,10 @@ function PipelinePanel({ projectId }: { projectId: string }) {
   const basis = analyze?.category_basis;
 
   return (
-    <Card size="small" style={{ marginTop: 12 }} title="内容自动化（解析 → 分集 → 改编圣经 → 单集剧本）">
+    <Card size="small" style={{ marginTop: 12 }} title="一步步做：解析原著 → 分集 → 定改编规矩 → 写单集剧本">
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <Space wrap>
-          <Text>结构分析抽样章数</Text>
+          <Text>先读多少章来分析</Text>
           <InputNumber size="small" min={1} max={30} value={sampleChapters}
             onChange={(v) => setSampleChapters(Number(v) || 1)} />
           <Tooltip title="只有这一步会读原文给模型；台词字数不在此抽样范围内，是对全部章节实测的。">
@@ -160,7 +168,7 @@ function PipelinePanel({ projectId }: { projectId: string }) {
             <span>
               <Button size="small" loading={running === 'plan'} disabled={busy || !analyze}
                 onClick={() => void runPlanEpisodes(projectId)}>
-                生成分集候选（0 token）
+                生成分集方案（不花模型费用）
               </Button>
             </span>
           </Tooltip>
@@ -176,7 +184,7 @@ function PipelinePanel({ projectId }: { projectId: string }) {
             <span>
               <Button size="small" loading={running === 'bible'} disabled={busy || !analyze}
                 onClick={() => void runBuildBible(projectId)}>
-                {bible ? '重出改编圣经' : '生成改编圣经'}
+                {bible ? '重定改编规矩' : '定改编规矩'}
               </Button>
             </span>
           </Tooltip>
@@ -224,7 +232,7 @@ function PipelinePanel({ projectId }: { projectId: string }) {
           <Alert
             type="success"
             showIcon
-            message={`改编圣经 v${bible.version}（派生自图谱 v${bible.source_graph_version}）`}
+            message={`改编规矩第 ${bible.version} 版`}
             description={(
               <Space direction="vertical" size={2}>
                 <Text>风格：{bible.bible.narrative_style || '（模型未填）'}</Text>
@@ -252,6 +260,31 @@ export default function DramaProjectDetail() {
   const { projectId = '' } = useParams();
   const navigate = useNavigate();
   const { detail, episodes, loadingDetail, error, openProject, clearError } = useDramaStore();
+  const [rightsForm, setRightsForm] = useState({ holder: '', type: '', scope: '', evidence: '', status: 'licensed' });
+  const [rightsSaving, setRightsSaving] = useState(false);
+  const submitRights = async () => {
+    if (!rightsForm.holder.trim() && !rightsForm.type.trim() && !rightsForm.evidence.trim()) {
+      message.warning('权利人、授权类型、证据至少填一项');
+      return;
+    }
+    setRightsSaving(true);
+    try {
+      await addRightsRecord(projectId, {
+        rights_holder: rightsForm.holder.trim(),
+        authorization_type: rightsForm.type.trim(),
+        evidence_path: rightsForm.evidence.trim(),
+        scope: rightsForm.scope.trim(),
+        rights_status: rightsForm.status,
+      });
+      message.success('权利记录已补录');
+      setRightsForm({ holder: '', type: '', scope: '', evidence: '', status: 'licensed' });
+      await openProject(projectId);
+    } catch (e: any) {
+      message.error(e?.message || '补录失败');
+    } finally {
+      setRightsSaving(false);
+    }
+  };
 
   useEffect(() => { if (projectId) void openProject(projectId); }, [projectId, openProject]);
 
@@ -259,7 +292,7 @@ export default function DramaProjectDetail() {
   const gapUnknown = counts ? counts.asset_gap === null : true;
 
   return (
-    <div style={{ padding: 16, maxWidth: 1180 }}>
+    <div style={{ padding: 24 }}>
       <Space style={{ marginBottom: 8 }}>
         <Button size="small" onClick={() => navigate('/creative/drama')}>← 项目列表</Button>
       </Space>
@@ -339,11 +372,11 @@ export default function DramaProjectDetail() {
               <Descriptions.Item label="权利状态">
                 <Tag>{RIGHTS_LABEL[detail.rights_status] ?? detail.rights_status}</Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="预算">
-                {detail.budget_cents === 0 ? '不设硬闸门' : `¥${(detail.budget_cents / 100).toFixed(0)}`}
-                ｜已花 ¥{(detail.spent_cents / 100).toFixed(2)}
+              <Descriptions.Item label="预算记录">
+                {detail.budget_cents === 0 ? '未设' : `¥${(detail.budget_cents / 100).toFixed(0)}`}
+                （花费未计量，不拦截生成）
               </Descriptions.Item>
-              <Descriptions.Item label="项目阶段">{detail.status}</Descriptions.Item>
+              <Descriptions.Item label="项目阶段">{STAGE_LABEL[detail.status] ?? detail.status}</Descriptions.Item>
             </Descriptions>
           </Card>
 
@@ -358,9 +391,25 @@ export default function DramaProjectDetail() {
               <div key={r.id} style={{ padding: '4px 0' }}>
                 <Tag>{r.authorization_type || '未填类型'}</Tag>
                 {r.rights_holder || '权利人未填'}
-                <Text type="secondary"> ｜ 范围 {r.scope || '—'} ｜ {r.territory} ｜ 校验 {r.verification_status}</Text>
+                <Text type="secondary"> ｜ 范围 {r.scope || '—'} ｜ {r.territory} ｜ 校验 {VERIFY_LABEL[r.verification_status] ?? r.verification_status}</Text>
               </div>
             ))}
+            <Space wrap style={{ marginTop: 12 }}>
+              <Input size="small" placeholder="权利人" style={{ width: 140 }} value={rightsForm.holder}
+                onChange={(e) => setRightsForm((f) => ({ ...f, holder: e.target.value }))} />
+              <Input size="small" placeholder="授权类型（如 独家改编）" style={{ width: 170 }} value={rightsForm.type}
+                onChange={(e) => setRightsForm((f) => ({ ...f, type: e.target.value }))} />
+              <Input size="small" placeholder="范围" style={{ width: 120 }} value={rightsForm.scope}
+                onChange={(e) => setRightsForm((f) => ({ ...f, scope: e.target.value }))} />
+              <Input size="small" placeholder="证据路径/链接" style={{ width: 190 }} value={rightsForm.evidence}
+                onChange={(e) => setRightsForm((f) => ({ ...f, evidence: e.target.value }))} />
+              <Select size="small" style={{ width: 130 }} value={rightsForm.status}
+                onChange={(v) => setRightsForm((f) => ({ ...f, status: v }))}
+                options={Object.entries(RIGHTS_LABEL).map(([value, label]) => ({ value, label }))} />
+              <Button size="small" type="primary" loading={rightsSaving} onClick={() => void submitRights()}>
+                补录权利记录
+              </Button>
+            </Space>
           </Card>
 
           <PipelinePanel projectId={projectId} />

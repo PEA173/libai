@@ -8,6 +8,8 @@ const PLATFORM_ICON_MAP: Record<string, { src: string; alt: string }> = {
   jjwxc: { src: '/platform-icons/jjwxc.png', alt: '晋江文学城' },
   zhihu_yanyan: { src: '/platform-icons/zhihu_yanyan.png', alt: '知乎盐言故事' },
   yanyan: { src: '/platform-icons/zhihu_yanyan.png', alt: '知乎盐言故事' },
+  // 红果短剧：官方应用图标（App Store 官方分发资产，北京笔墨留香科技有限公司）
+  hongguo: { src: '/platform-icons/hongguo.png', alt: '红果短剧' },
 };
 
 interface PlatformLogoProps {

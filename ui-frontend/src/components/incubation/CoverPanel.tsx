@@ -18,6 +18,7 @@ import {
   CheckCircleOutlined,
 } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
+import { preferredSize } from '@/views/cover/coverPlatformSpecs';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import { AUTHOR_MEMORY_KEY } from '@/stores/useIncubationStore';
 import {
@@ -32,8 +33,10 @@ interface CoverPanelProps {
   autoSave: ReturnType<typeof useAutoSaveIncubation>;
 }
 
-const CANVAS_W = 600;
-const CANVAS_H = 800;
+/* 尺寸取平台注册表番茄导出规格（唯一真源），不在此再写一份 600×800（批2D） */
+const FANQIE_SIZE = preferredSize('fanqie');
+const CANVAS_W = FANQIE_SIZE.width;
+const CANVAS_H = FANQIE_SIZE.height;
 
 export const CoverPanel: React.FC<CoverPanelProps> = ({ project, isDark: _isDark, autoSave }) => {
   const fields = project.stage_contents.title?.fields ?? {};
@@ -41,7 +44,9 @@ export const CoverPanel: React.FC<CoverPanelProps> = ({ project, isDark: _isDark
   const savedAuthor = project.blueprint.author || '';
 
   const [author, setAuthor] = useState(savedAuthor);
-  const [concepts, setConcepts] = useState<CoverConcept[]>([]);
+  const [concepts, setConcepts] = useState<CoverConcept[]>(() =>
+    ((project.ai_content as Record<string, any> | undefined)?.cover_concepts ?? []) as CoverConcept[],
+  );
   const [conceptLoading, setConceptLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [activeConceptTitle, setActiveConceptTitle] = useState('');
@@ -176,8 +181,16 @@ export const CoverPanel: React.FC<CoverPanelProps> = ({ project, isDark: _isDark
           channel: project.blueprint.channel || '',
         },
       });
-      setConcepts(res.data?.concepts ?? []);
-      if (!res.data?.concepts?.length) message.warning('未生成可用概念，请重试');
+      const nextConcepts = res.data?.concepts ?? [];
+      setConcepts(nextConcepts);
+      // 概念即时落盘，刷新恢复（此前纯本地 state，刷新全丢）
+      if (nextConcepts.length) {
+        autoSave.schedule(
+          { ai_content: { cover_concepts: nextConcepts as unknown as Array<Record<string, unknown>> } },
+          { flush: true },
+        );
+      }
+      if (!nextConcepts.length) message.warning('未生成可用概念，请重试');
     } catch (e: any) {
       message.error(`封面概念生成失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
     } finally {
@@ -265,13 +278,15 @@ export const CoverPanel: React.FC<CoverPanelProps> = ({ project, isDark: _isDark
           封面制作
         </span>
         <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-          AI 出底图，书名与作者名由排版叠加（600×800，番茄规范 3:4）
+          AI 出底图，书名与作者名由排版叠加（按番茄 600×800 导出；其它平台尺寸去封面创作页按平台导出）
         </span>
-        {savedUrl && (
+        {savedUrl && fields.cover_image_url === savedUrl ? (
           <Tag color="green" icon={<CheckCircleOutlined />}>
-            已生成
+            已保存到项目
           </Tag>
-        )}
+        ) : savedUrl ? (
+          <Tag color="orange">已生成底图，未保存</Tag>
+        ) : null}
       </div>
 
       {/* 作者名（跨项目记忆） */}

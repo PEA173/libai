@@ -29,7 +29,7 @@ import {
   AI_WRITE_NOTICE_TITLE,
   aiWritePendingMore,
 } from '../../design-system/copy/plainCopy';
-import { AIWriteApprovalHost, APPROVAL_NUDGE_EVENT, COMPOSER_SELECTOR } from './AIWriteApprovalHost';
+import { AIWriteApprovalHost, APPROVAL_NUDGE_EVENT, findVisibleComposer } from './AIWriteApprovalHost';
 import type { AIWriteTicket } from './AIWriteApprovalCard';
 
 type Claimant = { token: symbol; promote: () => void };
@@ -63,34 +63,7 @@ export function useExclusiveHostSlot(): boolean {
 /** 卡片该落在哪儿：面板里（输入区上方）还是通知弹窗 */
 export type ApprovalPlacement = 'panel' | 'notice';
 
-/** 面板壳的标记（AssistantShell 打的；收起时 data-open="false" 且整块推到视口外） */
-const SHELL_SELECTOR = '[data-ai-assistant-shell]';
-
-/**
- * 找**真正看得见**的输入区。
- *
- * 判据两条，缺一不可：
- *   ① 祖先壳没说自己收起（data-open !== 'false'）；
- *   ② 量得到尺寸时，必须落在视口里 —— 收起的面板是 right: -width，量出来 rect.left >= innerWidth。
- * 量不到尺寸（jsdom / 首帧未排版）时只认 ①：没有布局引擎就别假装自己量过。
- */
-export function findVisibleComposer(doc: Document | null = typeof document === 'undefined' ? null : document): HTMLElement | null {
-  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
-  const nodes = Array.from(doc.querySelectorAll(COMPOSER_SELECTOR)) as HTMLElement[];
-  for (const el of nodes) {
-    const shell = typeof el.closest === 'function' ? el.closest(SHELL_SELECTOR) : null;
-    if (shell && shell.getAttribute('data-open') === 'false') continue;
-    const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
-    if (rect && (rect.width > 0 || rect.height > 0)) {
-      const vw = typeof window === 'undefined' ? 0 : window.innerWidth;
-      const vh = typeof window === 'undefined' ? 0 : window.innerHeight;
-      if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
-      if (vh > 0 && rect.bottom <= 0) continue;
-    }
-    return el;
-  }
-  return null;
-}
+export { findVisibleComposer };
 
 /** 面板开合是没有 React 事件可听的（壳只改 data-open / style）⇒ 盯 DOM 与窗口尺寸 */
 export function useApprovalPlacement(): ApprovalPlacement {

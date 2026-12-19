@@ -187,6 +187,39 @@ def save_config(base_url: Optional[str] = None, model: Optional[str] = None) -> 
 
     runtime_map[ENGINE_NAME] = entry
     config["runtimeConfig"] = runtime_map
+    # 真注册：选了模型就进 providers 账本 + models[]，对话模型下拉才选得到；
+    # 没选模型只存地址，不造空模型行。
+    chosen = str(entry.get("model") or "").strip()
+    if chosen:
+        providers = config.get("providers")
+        if not isinstance(providers, list):
+            providers = []
+            config["providers"] = providers
+        prov = next((p for p in providers if isinstance(p, dict)
+                     and str(p.get("id") or "") == ENGINE_NAME), None)
+        if prov is None:
+            prov = {"id": ENGINE_NAME, "name": "Strata 本地引擎",
+                    "protocol": "openai", "apiKeys": [], "enabled": True}
+            providers.append(prov)
+        prov["baseUrl"] = normalize_base_url(str(entry.get("baseUrl") or DEFAULT_BASE_URL))
+        prov["enabled"] = True
+        models = config.get("models")
+        if not isinstance(models, list):
+            models = []
+            config["models"] = models
+        row_id = f"strata:{chosen}"
+        row = next((m for m in models if isinstance(m, dict)
+                    and str(m.get("id") or "") == row_id), None)
+        if row is None:
+            row = {"id": row_id}
+            models.append(row)
+        row.update({
+            "name": chosen, "modelId": chosen, "provider": ENGINE_NAME,
+            "providerId": ENGINE_NAME, "providerName": "Strata 本地引擎",
+            "baseUrl": prov["baseUrl"], "enabled": True,
+            "capabilities": ["chat"],
+        })
+        row.setdefault("maxTokens", 8192)
     save_model_config(config)
     logger.info(
         f"[Strata] 配置已保存: baseUrl={entry.get('baseUrl')} model={entry.get('model') or '-'}"

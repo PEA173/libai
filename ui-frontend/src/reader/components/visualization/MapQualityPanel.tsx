@@ -5,9 +5,9 @@ import type { QualityMetrics } from "@/reader/api/types"
 import { SPATIAL_TYPE_LABELS as TYPE_LABELS } from "@/reader/lib/spatialLabels"
 
 function rateColor(rate: number): string {
-  if (rate >= 0.8) return "text-green-600 dark:text-green-400"
-  if (rate >= 0.5) return "text-amber-600 dark:text-amber-400"
-  return "text-red-600 dark:text-red-400"
+  if (rate >= 0.8) return "text-[color:var(--ds-success-500)] dark:text-green-400"
+  if (rate >= 0.5) return "text-[color:var(--ds-warning-500)] dark:text-amber-400"
+  return "text-[color:var(--ds-error-500)] dark:text-red-400"
 }
 
 interface Props {
@@ -67,8 +67,8 @@ export function MapQualityPanel({ qualityMetrics }: Props) {
               <div className="flex items-center justify-between text-[10px]">
                 <span className="text-muted-foreground">vs 上次</span>
                 <span className={qualityMetrics.quality_baseline.satisfaction_delta >= 0
-                  ? "text-green-600 dark:text-green-400"
-                  : "text-red-600 dark:text-red-400"}>
+                  ? "text-[color:var(--ds-success-500)] dark:text-green-400"
+                  : "text-[color:var(--ds-error-500)] dark:text-red-400"}>
                   {qualityMetrics.quality_baseline.satisfaction_delta >= 0 ? "+" : ""}
                   {Math.round(qualityMetrics.quality_baseline.satisfaction_delta * 100)}%
                 </span>

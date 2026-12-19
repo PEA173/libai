@@ -28,6 +28,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+from app.core.memory_scope import normalize_scope as _normalize_scope
+from app.core.memory_scope import scope_sql as _scope_sql
+
 
 # ============================================================
 # T-467：注入口径与「明确要求记住」的判定
@@ -131,6 +134,7 @@ class Episode:
     tags: str                # 逗号分隔的标签
     token_count: int         # 估算token数
     metadata_json: str       # 额外元数据JSON
+    scope_key: str = "global"  # 记忆归属 global/project:<id>/novel:<id>/fusion:<id>
 
 
 @dataclass
@@ -404,9 +408,11 @@ class EpisodicMemoryDB:
                 importance REAL DEFAULT 0.0,
                 tags TEXT DEFAULT '',
                 token_count INTEGER DEFAULT 0,
-                metadata_json TEXT DEFAULT '{}'
+                metadata_json TEXT DEFAULT '{}',
+                scope_key TEXT NOT NULL DEFAULT 'global'
             )
         """)
+        self._migrate_scope_key()
         
         # FTS5 虚拟表（中文优先使用 trigram tokenizer，次选 unicode61）
         try:
@@ -450,21 +456,67 @@ class EpisodicMemoryDB:
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_episodes_session ON episodes(session_id)")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_episodes_timestamp ON episodes(timestamp)")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_episodes_importance ON episodes(importance)")
-        
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_episodes_scope ON episodes(scope_key)")
+
         self._conn.commit()
         logger.info(f"[EpisodicMemory] 数据库初始化完成: {self._db_path}")
     
+    def _migrate_scope_key(self) -> None:
+        """幂等迁移：旧库加 scope_key 列，按 tags/metadata 的 novel 回填。
+
+        无归属存量一律 global（只在通用对话召回，不丢弃）；重复执行无副作用。
+        FTS 虚拟表结构不动，scope 过滤走主表列。
+        """
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(episodes)")}
+        if "scope_key" not in cols:
+            self._conn.execute(
+                "ALTER TABLE episodes ADD COLUMN scope_key TEXT NOT NULL DEFAULT 'global'"
+            )
+        # 回填：tags 含 novel:<id> 或 metadata_json 含 novel_id 的旧行归作品；
+        # 只动仍为 global 的行，迁移后新写入的归属不被覆盖。
+        rows = self._conn.execute(
+            "SELECT id, tags, metadata_json FROM episodes WHERE scope_key = 'global'"
+        ).fetchall()
+        for row in rows:
+            novel_id = ""
+            m = re.search(r"(?:^|,)novel:([^,\s]+)", row["tags"] or "")
+            if m:
+                novel_id = m.group(1).strip()
+            if not novel_id:
+                try:
+                    meta = json.loads(row["metadata_json"] or "{}")
+                    novel_id = str(meta.get("novel_id") or "").strip()
+                except Exception:
+                    novel_id = ""
+            if novel_id:
+                if novel_id.startswith("bridge-"):
+                    novel_id = novel_id[len("bridge-"):]
+                self._conn.execute(
+                    "UPDATE episodes SET scope_key = ? WHERE id = ?",
+                    (f"novel:{novel_id}", row["id"]),
+                )
+        self._conn.commit()
+
+    def reassign_scope(self, from_scope: str, to_scope: str) -> int:
+        """转化继承：整批改挂归属（project->novel / fusion->project）。"""
+        from app.core.memory_scope import reassign_scope as _reassign
+
+        n = _reassign(self._conn, "episodes", from_scope, to_scope)
+        self._conn.commit()
+        return n
+
     def insert_episode(self, episode: Episode) -> bool:
         """插入一条情节记忆"""
         try:
             self._conn.execute(
-                """INSERT OR REPLACE INTO episodes 
-                   (id, session_id, timestamp, role, content, tool_calls, 
-                    importance, tags, token_count, metadata_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT OR REPLACE INTO episodes
+                   (id, session_id, timestamp, role, content, tool_calls,
+                    importance, tags, token_count, metadata_json, scope_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (episode.id, episode.session_id, episode.timestamp, episode.role,
                  episode.content, episode.tool_calls, episode.importance,
-                 episode.tags, episode.token_count, episode.metadata_json)
+                 episode.tags, episode.token_count, episode.metadata_json,
+                 _normalize_scope(getattr(episode, "scope_key", "global")))
             )
             
             # 同步到 FTS5
@@ -482,8 +534,15 @@ class EpisodicMemoryDB:
             logger.error(f"[EpisodicMemory] 插入失败: {e}")
             return False
     
-    def search_fts(self, query: str, limit: int = 20, min_importance: float = 0.0, novel_id: Optional[str] = None) -> List[MemorySearchResult]:
-        """FTS5 全文检索（中文自动降级为 LIKE，支持自然语言提问关键词提炼与作品范围过滤）"""
+    def search_fts(self, query: str, limit: int = 20, min_importance: float = 0.0, novel_id: Optional[str] = None, scope_key: Optional[str] = "global") -> List[MemorySearchResult]:
+        """FTS5 全文检索（中文自动降级为 LIKE）。
+
+        scope_key=None 表示作者管理面全量检索（记忆管理 UI）；模型召回
+        必须传当前归属，只看当前归属+global。novel_id 为旧口径兼容：
+        未显式传 scope 时等价 novel:<id>。
+        """
+        if novel_id and scope_key == "global":
+            scope_key = f"novel:{novel_id}"
         results = []
         cleaned_query = re.sub(r'["\'\*\?]', ' ', query).strip()
         if not cleaned_query:
@@ -499,52 +558,40 @@ class EpisodicMemoryDB:
         try:
             if not fts_query:
                 raise ValueError("FTS5 查询为空（原文全是运算符）")
+            _scope_clause, _scope_params = (
+                ("1=1", []) if scope_key is None else _scope_sql(scope_key, "e.scope_key")
+            )
             cursor = self._conn.execute(
-                """SELECT e.*, fts.rank 
+                f"""SELECT e.*, fts.rank
                    FROM episodes_fts fts
                    JOIN episodes e ON e.rowid = fts.rowid
                    WHERE episodes_fts MATCH ?
-                   AND e.importance >= ?
+                   AND e.importance >= ? AND {_scope_clause}
                    ORDER BY fts.rank
                    LIMIT ?""",
-                (fts_query, min_importance, limit)
+                (fts_query, min_importance, *_scope_params, limit)
             )
             for row in cursor:
-                ep = Episode(
-                    id=row["id"], session_id=row["session_id"],
-                    timestamp=row["timestamp"], role=row["role"],
-                    content=row["content"], tool_calls=row["tool_calls"],
-                    importance=row["importance"], tags=row["tags"],
-                    token_count=row["token_count"], metadata_json=row["metadata_json"]
-                )
+                ep = self._row_to_episode(row)
                 snippet = self._extract_snippet(ep.content, cleaned_query)
                 results.append(MemorySearchResult(episode=ep, score=abs(row["rank"]), snippet=snippet))
         except Exception:
             # FTS5 不可用，降级为 LIKE 搜索
-            results = self._search_like(cleaned_query, limit, min_importance)
+            results = self._search_like(cleaned_query, limit, min_importance, scope_key)
         
         # FTS5 无结果时降级为多词 LIKE 搜索
         if not results:
-            results = self._search_like(cleaned_query, limit, min_importance)
+            results = self._search_like(cleaned_query, limit, min_importance, scope_key)
 
         # 自然语言句子兜底提炼（如"请问突破元丹境有什么限制？"提炼"突破元丹境"或核心词）
         if not results and len(cleaned_query) > 3:
             kw = re.sub(r'^(请问|请教|问一下|请分析|请|帮我|想知道|查找|搜索)', '', cleaned_query)
             kw = re.sub(r'(有什么|是什么|怎么|如何|限制|要求|影响|有哪些|吗|呢|吧|？|\?)+$', '', kw).strip()
             if kw and kw != cleaned_query and self._term_weight(kw) > 0:
-                results = self._search_like(kw, limit, min_importance)
+                results = self._search_like(kw, limit, min_importance, scope_key)
             if not results:
                 # T-477：ngram 兜底改为「带信息量的连续片段」——不再是逐词命中即相关
-                results = self._search_ngram_fallback(kw or cleaned_query, limit, min_importance)
-        if novel_id:
-            novel_tag = f"novel:{novel_id}"
-            filtered = []
-            for r in results:
-                tags = r.episode.tags or ""
-                meta = r.episode.metadata_json or ""
-                if novel_tag in tags or str(novel_id) in meta:
-                    filtered.append(r)
-            results = filtered
+                results = self._search_ngram_fallback(kw or cleaned_query, limit, min_importance, scope_key)
 
         return results
     
@@ -573,7 +620,7 @@ class EpisodicMemoryDB:
         _total = self._episode_total() if total is None else total
         return term_information(term, self._term_df(term) if _total else 0, _total)
 
-    def _search_literal(self, term: str, limit: int, min_importance: float) -> List[MemorySearchResult]:
+    def _search_literal(self, term: str, limit: int, min_importance: float, scope_key: Optional[str] = "global") -> List[MemorySearchResult]:
         """单个**连续片段**的字面匹配（不拆词）。
 
         为什么不复用 _search_like 的按空格拆交集：ngram 是提问的**连续**子串，拆开之后
@@ -582,12 +629,13 @@ class EpisodicMemoryDB:
         """
         results: List[MemorySearchResult] = []
         try:
+            _clause, _params = ("1=1", []) if scope_key is None else _scope_sql(scope_key)
             cursor = self._conn.execute(
-                """SELECT * FROM episodes
-                   WHERE content LIKE ? AND importance >= ?
+                f"""SELECT * FROM episodes
+                   WHERE content LIKE ? AND importance >= ? AND {_clause}
                    ORDER BY importance DESC, timestamp DESC
                    LIMIT ?""",
-                (f"%{term}%", min_importance, limit),
+                (f"%{term}%", min_importance, *_params, limit),
             )
             for row in cursor:
                 ep = self._row_to_episode(row)
@@ -649,7 +697,7 @@ class EpisodicMemoryDB:
         budget = max(0, NGRAM_MAX_CANDIDATES - len(latin))
         return (chinese[:budget] + latin)[:NGRAM_MAX_CANDIDATES]
 
-    def _search_ngram_fallback(self, target_str: str, limit: int, min_importance: float) -> List[MemorySearchResult]:
+    def _search_ngram_fallback(self, target_str: str, limit: int, min_importance: float, scope_key: Optional[str] = "global") -> List[MemorySearchResult]:
         """按 3/2/4-gram 兜底检索：只让**带信息量的连续片段**把一条记忆拉进来（T-477）。
 
         与原实现的差别只有两处，都是为了「命中一个词 ≠ 命中一件事」：
@@ -670,7 +718,7 @@ class EpisodicMemoryDB:
         results: List[MemorySearchResult] = []
         existing_ids = set()
         for weight, gram in ranked:
-            for r in self._search_literal(gram, limit, min_importance):
+            for r in self._search_literal(gram, limit, min_importance, scope_key):
                 if r.episode.id in existing_ids:
                     continue
                 r.score = weight
@@ -680,7 +728,7 @@ class EpisodicMemoryDB:
                 break
         return results
 
-    def _search_like(self, query: str, limit: int, min_importance: float) -> List[MemorySearchResult]:
+    def _search_like(self, query: str, limit: int, min_importance: float, scope_key: Optional[str] = "global") -> List[MemorySearchResult]:
         """LIKE 降级搜索（支持多词拆分交集检索）"""
         results = []
         try:
@@ -701,22 +749,17 @@ class EpisodicMemoryDB:
             if not terms:
                 return []
             where_clauses = " AND ".join(["content LIKE ?"] * len(terms))
-            params = [f"%{t}%" for t in terms] + [min_importance, limit]
+            _clause, _sparams = ("1=1", []) if scope_key is None else _scope_sql(scope_key)
+            params = [f"%{t}%" for t in terms] + [min_importance, *_sparams, limit]
             cursor = self._conn.execute(
                 f"""SELECT * FROM episodes
-                   WHERE ({where_clauses}) AND importance >= ?
+                   WHERE ({where_clauses}) AND importance >= ? AND {_clause}
                    ORDER BY importance DESC, timestamp DESC
                    LIMIT ?""",
                 params
             )
             for row in cursor:
-                ep = Episode(
-                    id=row["id"], session_id=row["session_id"],
-                    timestamp=row["timestamp"], role=row["role"],
-                    content=row["content"], tool_calls=row["tool_calls"],
-                    importance=row["importance"], tags=row["tags"],
-                    token_count=row["token_count"], metadata_json=row["metadata_json"]
-                )
+                ep = self._row_to_episode(row)
                 snippet = self._extract_snippet(ep.content, query)
                 results.append(MemorySearchResult(episode=ep, score=ep.importance, snippet=snippet))
         except Exception as e:
@@ -767,6 +810,7 @@ class EpisodicMemoryDB:
         self,
         limit: int = 3,
         min_importance: float = INJECT_MIN_IMPORTANCE,
+        scope_key: Optional[str] = "global",
     ) -> List[Episode]:
         """跨会话列出「作者明确要求记住」的条目（**不看**当前措辞是否词面命中）。
 
@@ -775,17 +819,19 @@ class EpisodicMemoryDB:
         （实测 0 命中，包括「自然语言兜底提炼」那一层）。所以这类条目单独走一条
         **只看它是不是作者要求记的**的通道：role='user' 且含明确记忆措辞。
         跨会话天然成立：session_id 不参与过滤（本方法的整个意义就在这里）。
+        但归属必须过滤：只看当前归属+global，显式记忆不许串台。
         """
         markers = [m for m in EXPLICIT_MEMORY_MARKERS if m]
         if not markers:
             return []
         clause = " OR ".join(["content LIKE ?"] * len(markers))
+        _sclause, _sparams = ("1=1", []) if scope_key is None else _scope_sql(scope_key)
         params: List[Any] = [f"%{m}%" for m in markers]
-        params.extend([float(min_importance), max(1, int(limit))])
+        params.extend([float(min_importance), *_sparams, max(1, int(limit))])
         try:
             cursor = self._conn.execute(
                 f"""SELECT * FROM episodes
-                    WHERE role = 'user' AND ({clause}) AND importance >= ?
+                    WHERE role = 'user' AND ({clause}) AND importance >= ? AND {_sclause}
                     ORDER BY importance DESC, timestamp DESC
                     LIMIT ?""",
                 params,
@@ -795,27 +841,21 @@ class EpisodicMemoryDB:
             logger.error(f"[EpisodicMemory] 显式记忆查询失败: {e}")
             return []
 
-    def recall_by_timeframe(self, start_ts: float, end_ts: float, query: str = "") -> List[MemorySearchResult]:
-        """按时间范围召回记忆（如"上个月的对话"）"""
+    def recall_by_timeframe(self, start_ts: float, end_ts: float, query: str = "", scope_key: Optional[str] = "global") -> List[MemorySearchResult]:
+        """按时间范围召回记忆（如"上个月的对话"），归属过滤同召回口径。"""
         results = []
+        _clause, _params = ("1=1", []) if scope_key is None else _scope_sql(scope_key)
         if query:
-            # 有时间范围 + 关键词
-            try:
-                cursor = self._conn.execute(
-                    """SELECT * FROM episodes 
-                       WHERE timestamp BETWEEN ? AND ? AND content LIKE ?
-                       ORDER BY importance DESC LIMIT 50""",
-                    (start_ts, end_ts, f"%{query}%")
-                )
-            except:
-                cursor = self._conn.execute(
-                    "SELECT * FROM episodes WHERE timestamp BETWEEN ? AND ? ORDER BY importance DESC LIMIT 50",
-                    (start_ts, end_ts)
-                )
+            cursor = self._conn.execute(
+                f"""SELECT * FROM episodes
+                   WHERE timestamp BETWEEN ? AND ? AND content LIKE ? AND {_clause}
+                   ORDER BY importance DESC LIMIT 50""",
+                (start_ts, end_ts, f"%{query}%", *_params)
+            )
         else:
             cursor = self._conn.execute(
-                "SELECT * FROM episodes WHERE timestamp BETWEEN ? AND ? ORDER BY importance DESC LIMIT 50",
-                (start_ts, end_ts)
+                f"SELECT * FROM episodes WHERE timestamp BETWEEN ? AND ? AND {_clause} ORDER BY importance DESC LIMIT 50",
+                (start_ts, end_ts, *_params)
             )
         
         for row in cursor:
@@ -859,7 +899,7 @@ class EpisodicMemoryDB:
         """最近记忆（时间倒序）——供记忆管理 UI 展示作者被记住了什么"""
         try:
             cursor = self._conn.execute(
-                "SELECT id, session_id, timestamp, role, content, importance, tags "
+                "SELECT id, session_id, timestamp, role, content, importance, tags, scope_key "
                 "FROM episodes ORDER BY timestamp DESC LIMIT ?",
                 (max(1, min(100, int(limit))),),
             )
@@ -928,7 +968,8 @@ class EpisodicMemoryDB:
             timestamp=row["timestamp"], role=row["role"],
             content=row["content"], tool_calls=row["tool_calls"],
             importance=row["importance"], tags=row["tags"],
-            token_count=row["token_count"], metadata_json=row["metadata_json"]
+            token_count=row["token_count"], metadata_json=row["metadata_json"],
+            scope_key=(row["scope_key"] if "scope_key" in row.keys() else "global") or "global",
         )
     
     def close(self):
@@ -967,7 +1008,8 @@ class EpisodicMemory:
         return self._current_session_id
     
     def record_message(self, role: str, content: str, tool_calls: List[Dict] = None,
-                       tags: List[str] = None, metadata: Dict = None) -> Optional[str]:
+                       tags: List[str] = None, metadata: Dict = None,
+                       scope_key: str = "global") -> Optional[str]:
         """记录一条消息为情节记忆"""
         if not self._current_session_id:
             self.start_session()
@@ -990,15 +1032,16 @@ class EpisodicMemory:
             tags=",".join(tags) if tags else "",
             token_count=len(content) // 3,  # 粗略估算
             metadata_json=json.dumps(metadata, ensure_ascii=False) if metadata else "{}",
+            scope_key=_normalize_scope(scope_key),
         )
         
         self.db.insert_episode(episode)
         self._episode_count += 1
         return episode_id
     
-    def recall(self, query: str, limit: int = 10, min_importance: float = 0.1, novel_id: Optional[str] = None) -> List[Dict]:
-        """召回相关记忆（支持按作品范围过滤）"""
-        results = self.db.search_fts(query, limit, min_importance, novel_id=novel_id)
+    def recall(self, query: str, limit: int = 10, min_importance: float = 0.1, novel_id: Optional[str] = None, scope_key: Optional[str] = "global") -> List[Dict]:
+        """召回相关记忆（归属过滤：当前归属+global；scope_key=None 仅管理面）。"""
+        results = self.db.search_fts(query, limit, min_importance, novel_id=novel_id, scope_key=scope_key)
         return [
             {
                 "id": r.episode.id,
@@ -1010,15 +1053,19 @@ class EpisodicMemory:
                 "tags": r.episode.tags,
                 "score": r.score,
                 "session_id": r.episode.session_id,
+                "scope_key": r.episode.scope_key,
             }
             for r in results
         ]
     
-    def search_fts(self, query: str, limit: int = 20, min_importance: float = 0.0, novel_id: Optional[str] = None) -> List[MemorySearchResult]:
+    def search_fts(self, query: str, limit: int = 20, min_importance: float = 0.0, novel_id: Optional[str] = None, scope_key: Optional[str] = "global") -> List[MemorySearchResult]:
         """FTS5 全文检索（直接委托给底层数据库，返回 MemorySearchResult 实体列表）"""
-        return self.db.search_fts(query, limit, min_importance, novel_id=novel_id)
+        return self.db.search_fts(query, limit, min_importance, novel_id=novel_id, scope_key=scope_key)
 
-    def recall_timeframe(self, description: str, query: str = "") -> List[Dict]:
+    def reassign_scope(self, from_scope: str, to_scope: str) -> int:
+        return self.db.reassign_scope(from_scope, to_scope)
+
+    def recall_timeframe(self, description: str, query: str = "", scope_key: Optional[str] = "global") -> List[Dict]:
         """
         按时间描述召回（如"上个月的对话"、"昨天的讨论"）。
         解析时间描述 -> 计算时间范围 -> 召回。
@@ -1040,7 +1087,7 @@ class EpisodicMemory:
         else:
             start = now - 30 * 86400  # 默认30天
         
-        results = self.db.recall_by_timeframe(start, now, query)
+        results = self.db.recall_by_timeframe(start, now, query, scope_key=scope_key)
         return [
             {
                 "id": r.episode.id,
@@ -1061,7 +1108,7 @@ class EpisodicMemory:
             self._current_session_id = None
             self._episode_count = 0
     
-    def get_injection_hits(self, query: str, top_k: int = 5) -> List[Dict]:
+    def get_injection_hits(self, query: str, top_k: int = 5, scope_key: str = "global") -> List[Dict]:
         """注入用的**词面**命中列表（带 id，便于账本记账）。
 
         检索逻辑就是 recall()，不另起一套；只把注入口径的最低重要性固定成
@@ -1069,9 +1116,9 @@ class EpisodicMemory:
         """
         if not (query or "").strip():
             return []
-        return self.recall(query, top_k, min_importance=INJECT_MIN_IMPORTANCE)
+        return self.recall(query, top_k, min_importance=INJECT_MIN_IMPORTANCE, scope_key=scope_key)
 
-    def recall_explicit(self, limit: int = 3) -> List[Dict]:
+    def recall_explicit(self, limit: int = 3, scope_key: str = "global") -> List[Dict]:
         """跨会话「明确要求记住」的条目（与 recall() 同一输出形状）。"""
         return [
             {
@@ -1084,13 +1131,14 @@ class EpisodicMemory:
                 "tags": ep.tags,
                 "score": ep.importance,
                 "session_id": ep.session_id,
+                "scope_key": ep.scope_key,
             }
-            for ep in self.db.list_explicit_memories(limit)
+            for ep in self.db.list_explicit_memories(limit, scope_key=scope_key)
         ]
 
-    def get_injection_prompt(self, query: str = "", top_k: int = 5) -> str:
+    def get_injection_prompt(self, query: str = "", top_k: int = 5, scope_key: str = "global") -> str:
         """获取记忆注入提示（用于 System Prompt 注入）"""
-        results = self.get_injection_hits(query, top_k) if query else []
+        results = self.get_injection_hits(query, top_k, scope_key=scope_key) if query else []
         if not results:
             return ""
         
@@ -1140,32 +1188,47 @@ def initialize_episodic_memory_tools():
     
     registry = AgentToolRegistry()
     
+    # 批2记忆真隔离：工具带本轮 scope（服务端 ContextVar 注入，schema 不给
+    # 模型 scope 参数）。无上下文 fail-closed：召回只读 global，record 拒绝，
+    # 不再把作品内容写进 global 全归属可见。
+    def _tool_scope() -> Optional[str]:
+        from app.core.memory_scope import current_scope
+
+        return current_scope()
+
     async def episodic_recall(query: str, limit: int = 10):
-        """搜索情节记忆"""
+        """搜索情节记忆（本归属+global）"""
         mem = get_episodic_memory()
-        return mem.recall(query, limit)
-    
+        return mem.recall(query, limit, scope_key=_tool_scope() or "global")
+
     async def episodic_recall_timeframe(description: str, query: str = ""):
-        """按时间范围召回记忆"""
+        """按时间范围召回记忆（本归属+global）"""
         mem = get_episodic_memory()
-        return mem.recall_timeframe(description, query)
-    
+        return mem.recall_timeframe(description, query,
+                                    scope_key=_tool_scope() or "global")
+
     async def episodic_record(role: str, content: str, tags: str = ""):
-        """手动记录一条情节记忆"""
+        """手动记录一条情节记忆（写本轮归属，无归属拒绝）"""
+        scope = _tool_scope()
+        if scope is None:
+            return {"success": False, "episode_id": None,
+                    "error": "当前对话没有记忆归属，未记录（避免写进全局串台）"}
         mem = get_episodic_memory()
         tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
-        ep_id = mem.record_message(role, content, tags=tag_list)
-        return {"success": ep_id is not None, "episode_id": ep_id}
-    
+        ep_id = mem.record_message(role, content, tags=tag_list, scope_key=scope)
+        return {"success": ep_id is not None, "episode_id": ep_id, "scope_key": scope}
+
     async def episodic_stats():
         """获取情节记忆统计"""
         mem = get_episodic_memory()
-        return mem.get_stats()
-    
+        stats = mem.get_stats()
+        stats["scope_key"] = _tool_scope() or "global"
+        return stats
+
     async def episodic_get_injection(query: str = ""):
-        """获取情节记忆注入上下文"""
+        """获取情节记忆注入上下文（本归属+global）"""
         mem = get_episodic_memory()
-        context = mem.get_injection_prompt(query)
+        context = mem.get_injection_prompt(query, scope_key=_tool_scope() or "global")
         return {"injection_context": context, "has_memory": len(context) > 0}
     
     registry.register_tool(

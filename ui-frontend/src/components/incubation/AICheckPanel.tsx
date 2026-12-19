@@ -16,6 +16,8 @@ import { RobotOutlined, CheckCircleFilled, CloseCircleFilled } from '@ant-design
 import type { IncubationProject } from '@/types/incubation';
 import { aiQualityCheck, type QualityCheckItem } from '@/api/incubate';
 import { useCardPoolStore } from '@/stores/useCardPoolStore';
+import { aiGateStateOf, incubationContentFingerprint } from '@/utils/incubationGate';
+import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 
 export type AiCheckUiState = 'idle' | 'pending' | 'passed' | 'failed' | 'unavailable';
 
@@ -24,9 +26,11 @@ interface AICheckPanelProps {
   isDark: boolean;
   /** 检查状态上报（页面用于合并质量门：机械 + AI + 用户确认） */
   onStateChange?: (s: AiCheckUiState) => void;
+  /** 结论落盘通道（ai_content.quality_gate，带指纹） */
+  autoSave?: ReturnType<typeof useAutoSaveIncubation>;
 }
 
-export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _isDark, onStateChange }) => {
+export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _isDark, onStateChange, autoSave }) => {
   const { message: messageApi } = AntdApp.useApp();
   const [state, setState] = useState<AiCheckUiState>('idle');
   const [checking, setChecking] = useState(false);
@@ -39,7 +43,7 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
   const loadPool = useCardPoolStore((s) => s.loadAll);
   const hydratedProjectIdRef = useRef<string | null>(null);
 
-  // 直接刷新落在第 8 步时没人加载过卡池（loadAll 原本只由分类阶段的卡池面板触发），
+  // 直接刷新落在完成步时没人加载过卡池（loadAll 原本只由分类阶段的卡池面板触发），
   // 不补这一步，历史结论读不到，复原就是空的。
   useEffect(() => {
     if (!poolLoaded) void loadPool();
@@ -60,6 +64,15 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
     if (!poolLoaded) return;
     if (hydratedProjectIdRef.current === project.project_id) return;
     hydratedProjectIdRef.current = project.project_id;
+    const persisted = (project.ai_content as Record<string, any> | undefined)?.quality_gate;
+    if (persisted && typeof persisted === 'object') {
+      setChecks(Array.isArray(persisted.checks) ? persisted.checks : []);
+      setSummary(String(persisted.summary ?? ''));
+      setCheckedAt(String(persisted.checked_at ?? ''));
+      const gateState = aiGateStateOf(project);
+      report(gateState === 'stale' ? 'idle' : gateState);
+      return;
+    }
     const last = qualityRecords
       .filter((r) => r.project_id === project.project_id && r.kind === 'ai')
       .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0];
@@ -74,7 +87,7 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
     setSummary(String(last.summary ?? ''));
     setCheckedAt(last.created_at);
     report(last.passed ? 'passed' : 'failed');
-  }, [poolLoaded, qualityRecords, project.project_id, report]);
+  }, [poolLoaded, qualityRecords, project, report]);
 
   const handleCheck = useCallback(async () => {
     setChecking(true);
@@ -86,7 +99,24 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
     setChecking(false);
     if (!res) {
       report('unavailable');
+      autoSave?.schedule(
+        { ai_content: { quality_gate: { state: 'unavailable', fingerprint: incubationContentFingerprint(project), checked_at: new Date().toISOString() } } },
+        { flush: true },
+      );
       messageApi.warning('AI 质量检查失败（AI 服务不可用或超时），已跳过；可稍后重试');
+      return;
+    }
+    if (res.degraded || res.passed === null || res.checks.length === 0) {
+      // 解析失败/无检查项 = 无结论，按 unavailable 处理：不阻断建书，
+      // 不落 failed 结论（此前当硬失败拦标记完成）
+      report('unavailable');
+      setChecks([]);
+      setSummary(res.summary || '');
+      autoSave?.schedule(
+        { ai_content: { quality_gate: { state: 'unavailable', fingerprint: incubationContentFingerprint(project), checked_at: new Date().toISOString(), summary: res.summary } } },
+        { flush: true },
+      );
+      messageApi.warning('AI 质检未得出结论（结果解析失败），已跳过不阻断；可重新检查');
       return;
     }
     const at = new Date().toISOString();
@@ -101,8 +131,23 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
       passed: res.passed,
       summary: res.summary,
     });
+    // 结论即时落盘（带内容指纹）：刷新恢复；改过内容指纹变，旧结论自动失效
+    autoSave?.schedule(
+      {
+        ai_content: {
+          quality_gate: {
+            state: res.passed ? 'passed' : 'failed',
+            fingerprint: incubationContentFingerprint(project),
+            checked_at: at,
+            summary: res.summary,
+            checks: res.checks,
+          },
+        },
+      },
+      { flush: true },
+    );
     messageApi.success(res.passed ? 'AI 质量检查通过' : 'AI 质量检查发现未通过项');
-  }, [project, report, addQualityRecord, messageApi]);
+  }, [project, report, addQualityRecord, messageApi, autoSave]);
 
   const stateTag = (
     <Tag
@@ -148,10 +193,13 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
       </div>
 
       <div style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)', marginBottom: 8 }}>
-        检查维度：跨模块一致性 / 商业潜力 / 创新度 / 冲突检测。发现未通过项时给出修订建议，也可携带当前设定直接标记孵化完成或创建正式作品。
+        检查维度：跨模块一致性 / 商业潜力 / 创新度 / 冲突检测。存在未通过项时门禁硬阻断：不能标记完成、创建正式作品或生成完整成稿，须按建议修改后重新检查。
         {checkedAt && (
           <span style={{ color: 'var(--ds-text-tertiary)' }}>
-            {' '}上次检查 {checkedAt.replace('T', ' ').slice(0, 16)}，结论按当时的内容判定——改过内容请重新检查。
+            {' '}上次检查 {checkedAt.replace('T', ' ').slice(0, 16)}
+            {aiGateStateOf(project) === 'stale'
+              ? '，内容已改动，旧结论已失效——请重新检查（失效结论不阻断也不冒充通过）。'
+              : '，结论按当前内容判定。'}
           </span>
         )}
       </div>

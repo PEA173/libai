@@ -341,7 +341,7 @@ export async function listFusionBlueprints(sessionId: string): Promise<FusionBlu
 /** 作者手动编辑方案字段 / 确认采用（status → adopted） */
 export async function updateFusionBlueprint(
   blueprintId: string,
-  patch: Partial<Pick<FusionBlueprint, 'status' | 'positioning' | 'target_reader' | 'selling_points' | 'story_core' | 'worldview' | 'characters' | 'main_conflict' | 'plot_framework' | 'opening_hook' | 'pleasure_mechanism' | 'rhythm' | 'commercial_strategy' | 'writing_rules'>>
+  patch: Partial<Pick<FusionBlueprint, 'status' | 'positioning' | 'target_reader' | 'selling_points' | 'story_core' | 'worldview' | 'characters' | 'main_conflict' | 'plot_framework' | 'opening_hook' | 'pleasure_mechanism' | 'rhythm' | 'commercial_strategy' | 'writing_rules'>> & { confirmed_modules?: string[] }
 ): Promise<FusionBlueprint> {
   const res: any = await clientV1.patch(`/fusion/blueprints/${blueprintId}`, patch);
   return res?.blueprint;

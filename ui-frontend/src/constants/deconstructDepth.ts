@@ -43,6 +43,18 @@ export function findDeconstructDepth(key: string): DeconstructDepth {
   );
 }
 
+/** 批4B 类别1/4：拆书深度两页共享同一份上次选择，不再每页重选、两页各记各的 */
+const DEPTH_STORAGE_KEY = 'libai_deconstruct_depth';
+export function loadDeconstructDepthKey(): string {
+  try {
+    const v = localStorage.getItem(DEPTH_STORAGE_KEY) || '';
+    return DECONSTRUCT_DEPTHS.some((d) => d.key === v) ? v : DEFAULT_DECONSTRUCT_DEPTH_KEY;
+  } catch { return DEFAULT_DECONSTRUCT_DEPTH_KEY; }
+}
+export function saveDeconstructDepthKey(key: string): void {
+  try { localStorage.setItem(DEPTH_STORAGE_KEY, findDeconstructDepth(key).key); } catch { /* 本页生效 */ }
+}
+
 /** 档位的可读范围文案（状态行/日志/Tooltip 共用） */
 export function depthRangeText(d: DeconstructDepth): string {
   if (d.sampleWindows) return `全书抽样 ${d.sampleWindows} 窗`;

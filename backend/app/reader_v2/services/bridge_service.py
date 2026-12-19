@@ -39,11 +39,13 @@ async def _ensure_bridge_tables(conn) -> None:
     )
 
 
-async def sync_novel_from_creative(creative_novel_id: str, purpose: str = "creative") -> dict:
+async def sync_novel_from_creative(creative_novel_id: str, purpose: str | None = None) -> dict:
     """从创作库读取小说+章节，增量同步到 reader 库。返回导入统计。
 
     purpose: 作品用途标签。creative=创作作品（可自动分析）；
              reference=参考作品（导入的大神书，仅作检索参考，永不自动分析、不消耗模型用量）。
+             None（自动同步）= 已有记录保持原用途不覆盖（批2B：原默认 creative
+             会把用户标的参考作品在每次保存自动同步时覆盖回去），新建默认 creative。
     """
     from app.reader_v2.db.sqlite_db import get_connection, init_db
     from app.core.database import get_standalone_db
@@ -89,10 +91,11 @@ async def sync_novel_from_creative(creative_novel_id: str, purpose: str = "creat
                 author = excluded.author,
                 total_chapters = excluded.total_chapters,
                 total_words = excluded.total_words,
-                purpose = excluded.purpose,
+                -- purpose 传 None 时 excluded.purpose 为 NULL，保留已有用途
+                purpose = COALESCE(excluded.purpose, novels.purpose),
                 updated_at = datetime('now')
             """,
-            (reader_id, title, author, f"bridge:{creative_novel_id}", len(chapter_rows), total_words, purpose),
+            (reader_id, title, author, f"bridge:{creative_novel_id}", len(chapter_rows), total_words, purpose),  # 新建时 purpose 可为 None，下方回填默认
         )
 
         source_nums = set()
@@ -164,6 +167,16 @@ async def sync_novel_from_creative(creative_novel_id: str, purpose: str = "creat
             "UPDATE novels SET total_words=?, updated_at=datetime('now') WHERE id=?",
             (total_words, reader_id),
         )
+        # 新建且未指定用途 → 默认创作作品；已有用途（参考）不覆盖
+        await conn.execute(
+            "UPDATE novels SET purpose='creative' WHERE id=? AND (purpose IS NULL OR purpose='')",
+            (reader_id,),
+        )
+        async with conn.execute(
+            "SELECT purpose FROM novels WHERE id=?", (reader_id,)
+        ) as cur:
+            prow = await cur.fetchone()
+        effective_purpose = (prow["purpose"] if prow else None) or "creative"
         await conn.commit()
     except Exception:
         await conn.rollback()
@@ -180,7 +193,7 @@ async def sync_novel_from_creative(creative_novel_id: str, purpose: str = "creat
         "creative_novel_id": creative_novel_id,
         "title": title,
         "author": author,
-        "purpose": purpose,
+        "purpose": effective_purpose,
         "total_chapters": len(chapter_rows),
         "total_words": total_words,
         "imported": imported,

@@ -6,10 +6,26 @@
  * 2. 开启后由后端在当前回合注入主从拆解与「执行/验收分离」指挥契约，并记录 JSONL 审计事件；
  * 3. 尺寸与色彩完全对齐 AI_COMPOSER_METRICS 与 var(--ds-*) 令牌。
  */
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 import { Tooltip } from 'antd';
 import { CrownOutlined } from '@ant-design/icons';
 import { AI_COMPOSER_METRICS } from './AiPanelAnatomy';
+
+/** 会话级共享状态（不持久化：刷新/新会话默认关闭，三处面板同一份真值） */
+let leaderEnabled = false;
+const leaderListeners = new Set<() => void>();
+export function readLeaderMode(): boolean { return leaderEnabled; }
+export function writeLeaderMode(next: boolean): void {
+  leaderEnabled = next;
+  leaderListeners.forEach((fn) => fn());
+}
+export function useLeaderMode(): [boolean, (next: boolean) => void] {
+  const enabled = useSyncExternalStore(
+    (fn) => { leaderListeners.add(fn); return () => leaderListeners.delete(fn); },
+    readLeaderMode, readLeaderMode,
+  );
+  return [enabled, writeLeaderMode];
+}
 
 export interface ComposerLeaderModeToggleProps {
   enabled: boolean;

@@ -20,7 +20,6 @@ import {
   FullscreenOutlined,
   FullscreenExitOutlined,
   CopyOutlined,
-  ReloadOutlined,
 } from '@ant-design/icons';
 import {
   getNovelChapters,
@@ -35,6 +34,15 @@ import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
 import { buildYanyanSourceUrl, shouldOpenInSystemBrowser } from '@/utils/openBookReadTab';
 import { openExternalUrl } from '@/config/appMeta';
 import { openPlatformAuth } from '@/components/platform/PlatformAuthModal';
+import { zhErr } from '../../api/client';
+import { Alert } from 'antd';
+import { useSettingsStore } from '@/stores/useSettingsStore';
+import {
+  readingThemeColors,
+  resolveReadingTheme,
+  useReadingPrefs,
+  type ReadingThemeMode,
+} from '@/views/reader/readingPrefs';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -154,7 +162,7 @@ function fetchChapterDeduplicated(
   novelId: string,
   chapNum: number,
   forceRefresh = false,
-  silent = false,
+  _silent = false,
 ): Promise<CachedChapterData> {
   const key = chapterCacheKey(novelId, chapNum);
   if (!forceRefresh) {
@@ -163,7 +171,7 @@ function fetchChapterDeduplicated(
     const inflight = inflightChapterMap.get(key);
     if (inflight) return inflight;
   }
-  const req = getChapterContent(novelId, chapNum, { silent })
+  const req = getChapterContent(novelId, chapNum, { silent: true })
     .then((res: any) => {
       const data = res?.data ?? res;
       const fetchedTitle = data?.title || `第 ${chapNum} 章`;
@@ -227,6 +235,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
     sourceUrl?: string;
   }>({});
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [bookDetailMeta, setBookDetailMeta] = useState<{
     status?: string;
     lastChapterTime?: number;
@@ -254,9 +263,13 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
   const [activeParaText, setActiveParaText] = useState('');
   const [commentDrawerOpen, setCommentDrawerOpen] = useState(false);
 
-  // 阅读设置（默认使用明亮或跟随高对比主题，文字清晰不隐形）
-  const [fontSize, setFontSize] = useState<number>(18);
-  const [theme, setTheme] = useState<'dark' | 'eye' | 'light'>('light');
+  // 阅读字号/主题唯一真源（B57）：与编辑器阅读预览共用；主题默认跟随全局，可单独覆盖
+  const [readingPrefs, updateReadingPrefs] = useReadingPrefs();
+  const fontSize = readingPrefs.fontSize;
+  const setFontSize = (updater: (s: number) => number) =>
+    updateReadingPrefs({ fontSize: updater(readingPrefs.fontSize) });
+  const globalTheme = useSettingsStore((s) => s.theme);
+  const theme = resolveReadingTheme(readingPrefs.themeMode, globalTheme === 'dark');
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const loadSeqRef = useRef(0);
@@ -353,7 +366,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
       const chapters = Array.isArray(data?.chapters) ? data.chapters : [];
       chapterCountRef.current = chapters.length;
       setAllChapters(chapters);
-    } catch (err) {
+    } catch (err: any) {
       console.error('获取章节目录失败:', err);
       setAllChapters([]);
     }
@@ -475,13 +488,19 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
       }
 
       setLoading(true);
+      setLoadError('');
       try {
         const ch = await fetchChapterDeduplicated(novelId, chapNum, forceRefresh);
         applyChapter(ch);
       } catch (err: any) {
         if (loadSeqRef.current === seq) {
           setLoading(false);
-          message.error(`加载章节失败: ${err?.message || '请稍后再试'}`);
+          const raw = String(err?.response?.data?.detail || err?.message || '');
+          setLoadError(
+            /404|not found|不存在|no module/i.test(raw)
+              ? '这本书暂时读不到，可能还没有下载到本机，或原平台暂时不可用。'
+              : `章节加载失败：${zhErr(raw || '请稍后再试')}`,
+          );
         }
       }
     },
@@ -517,7 +536,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
 
   // 活跃心跳计时器：每秒累加阅读秒数并定期持久化
   useEffect(() => {
-    if (!open) return;
+    if (!open || paragraphs.length === 0 || loadError) return;
     const timer = window.setInterval(() => {
       setTotalSeconds((prev) => {
         const next = prev + 1;
@@ -545,7 +564,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
     return () => {
       window.clearInterval(timer);
     };
-  }, [open, novelId]);
+  }, [open, novelId, paragraphs.length, loadError]);
 
   const handlePrevChapter = useCallback(() => {
     if (currentChapterNum > 1) {
@@ -615,21 +634,10 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
       });
   };
 
-  const getThemeBg = () => {
-    if (theme === 'dark') return 'var(--ds-neutral-900)';
-    if (theme === 'eye') return 'var(--ds-status-warning-bg)';
-    return 'var(--ds-neutral-0)';
-  };
-
-  const getThemeColor = () => {
-    if (theme === 'dark') return 'var(--ds-neutral-50)';
-    return 'var(--ds-neutral-900)';
-  };
-
-  const getThemeBorder = () => {
-    if (theme === 'dark') return 'var(--ds-border-inverse)';
-    return 'var(--ds-border-default)';
-  };
+  const themeColors = readingThemeColors(theme);
+  const getThemeBg = () => themeColors.bg;
+  const getThemeColor = () => themeColors.color;
+  const getThemeBorder = () => themeColors.border;
 
   const formatCommentCount = (cnt: number) => {
     return cnt.toLocaleString();
@@ -665,10 +673,9 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
             {bookTitle}
           </Text>
           <Tag color="purple">第 {currentChapterNum} 章</Tag>
-          <Tag color="cyan">⏱️ 已读 {formatDuration(totalSeconds)}</Tag>
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            (按 ← / → 翻章)
-          </Text>
+          {paragraphs.length > 0 && !loadError ? (
+            <Tag color="cyan">已读 {formatDuration(totalSeconds)}</Tag>
+          ) : null}
         </Space>
 
         <Space size="middle">
@@ -707,16 +714,19 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
           </Tooltip>
 
           {/* 配色切换 */}
-          <Segmented
-            size="small"
-            value={theme}
-            onChange={(val) => setTheme(val as 'dark' | 'eye' | 'light')}
-            options={[
-              { label: '深色', value: 'dark' },
-              { label: '护眼', value: 'eye' },
-              { label: '明亮', value: 'light' },
-            ]}
-          />
+          <Tooltip title={readingPrefs.themeMode === 'follow' ? '阅读主题跟随全局主题' : '阅读主题已单独覆盖，不随全局变化'}>
+            <Segmented
+              size="small"
+              value={readingPrefs.themeMode}
+              onChange={(val) => updateReadingPrefs({ themeMode: val as ReadingThemeMode })}
+              options={[
+                { label: '跟随全局', value: 'follow' },
+                { label: '深色', value: 'dark' },
+                { label: '护眼', value: 'eye' },
+                { label: '明亮', value: 'light' },
+              ]}
+            />
+          </Tooltip>
 
           {/* 全屏切换 */}
           <Tooltip title={isFullscreen ? '退出全屏' : '全屏沉浸'}>
@@ -728,7 +738,9 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
             />
           </Tooltip>
 
-          <Button type="text" icon={<CloseOutlined />} onClick={onClose} style={{ color: getThemeColor() }} />
+          {!embedded ? (
+            <Button type="text" icon={<CloseOutlined />} onClick={onClose} style={{ color: getThemeColor() }} aria-label="关闭阅读器" />
+          ) : null}
         </Space>
       </div>
 
@@ -774,11 +786,13 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
                       <span style={{ fontSize: 15, fontWeight: 700, color: getThemeColor() }}>
                         目录
                       </span>
-                      <Tooltip title={st.tip}>
-                        <Tag color={st.color} style={{ margin: 0, fontSize: 11, lineHeight: '18px', padding: '0 6px' }}>
-                          {st.label}
-                        </Tag>
-                      </Tooltip>
+                      {allChapters.length > 0 ? (
+                        <Tooltip title={st.tip}>
+                          <Tag color={st.color} style={{ margin: 0, fontSize: 11, lineHeight: '18px', padding: '0 6px' }}>
+                            {st.label}
+                          </Tag>
+                        </Tooltip>
+                      ) : null}
                     </div>
                     <div
                       style={{
@@ -791,7 +805,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
                         flexWrap: 'wrap',
                       }}
                     >
-                      <span>共 {allChapters.length} 章</span>
+                      <span>{allChapters.length > 0 ? `共 ${allChapters.length} 章` : '暂无章节'}</span>
                       {latestDateStr && <span>· 更新于 {latestDateStr}</span>}
                     </div>
                     {bookDetailMeta?.sourceUrl && (
@@ -811,28 +825,17 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
                 <Button
                   size="small"
                   icon={<CopyOutlined />}
+                  disabled={paragraphs.length === 0}
                   onClick={handleCopyCurrentChapter}
                   style={{
                     backgroundColor: 'transparent',
                     borderColor: getThemeBorder(),
                     color: getThemeColor(),
+                    opacity: paragraphs.length === 0 ? 0.45 : 1,
                     fontSize: 12,
                   }}
                 >
                   复制本章
-                </Button>
-                <Button
-                  size="small"
-                  icon={<ReloadOutlined />}
-                  onClick={() => void loadCatalog()}
-                  style={{
-                    backgroundColor: 'transparent',
-                    borderColor: getThemeBorder(),
-                    color: getThemeColor(),
-                    fontSize: 12,
-                  }}
-                >
-                  刷新目录
                 </Button>
               </div>
             </div>
@@ -922,6 +925,17 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
             <div style={{ textAlign: 'center', padding: '120px 0' }}>
               <Spin size="large" />
             </div>
+          ) : loadError ? (
+            <Alert
+              type="error"
+              showIcon
+              message={loadError}
+              action={(
+                <Button size="small" onClick={() => { void loadCatalog(); void loadChapter(currentChapterNum, true); }}>
+                  重试
+                </Button>
+              )}
+            />
           ) : (
             <div>
               <Title
@@ -1086,7 +1100,7 @@ export const NovelReaderModal: React.FC<NovelReaderModalProps> = ({
                   上一章
                 </Button>
                 <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
-                  {currentChapterNum} / {allChapters.length || currentChapterNum} · 累计阅读 {formatDuration(totalSeconds)}
+                  {allChapters.length > 0 ? `${currentChapterNum} / ${allChapters.length}` : `第 ${currentChapterNum} 章`} · 累计阅读 {formatDuration(totalSeconds)}
                 </span>
                 <Button
                   type="primary"

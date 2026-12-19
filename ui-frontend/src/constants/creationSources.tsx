@@ -29,11 +29,11 @@ export interface CreationSourceMeta {
 export const CREATION_SOURCES: CreationSourceMeta[] = [
   {
     key: 'inspiration_ideation',
-    title: '百书熔炉 · 灵感工作台',
-    description: '免选直入：百书熔炉（选书拆解 / 熔炼蓝图）+ 用户灵感统一工作台',
+    title: '百书熔炉',
+    description: '选参考书拆解，加上你的灵感，一起定新书方案',
     icon: <BulbOutlined style={{ fontSize: 22 }} />,
-    placeholderTitle: '百书熔炉 · 灵感工作台',
-    placeholderDescription: '选书熔炼、记录灵感、并与右侧 AI 助手实时联动打磨蓝图，素材统一喂给后续阶段。',
+    placeholderTitle: '百书熔炉',
+    placeholderDescription: '选参考书、记灵感，和 AI 一起打磨方案，后面几步都能用上。',
   },
   {
     key: 'ranking',

@@ -42,6 +42,7 @@ export const VRAMBudgeterModal: React.FC<VRAMBudgeterModalProps> = ({
   const [quantization, setQuantization] = useState<string>('Q4_K_M');
   const [contextLength, setContextLength] = useState<number>(4096);
   const [budgetResult, setBudgetResult] = useState<any>(null);
+  const [selectedPreset, setSelectedPreset] = useState<string>('');
 
   const fetchWizard = async () => {
     setLoading(true);
@@ -175,7 +176,7 @@ export const VRAMBudgeterModal: React.FC<VRAMBudgeterModalProps> = ({
           <div>
             <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8, color: 'var(--ds-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
               <RocketOutlined style={{ color: 'var(--ds-primary)' }} />
-              当前硬件黄金开箱配置（点击一键设为模拟器参数）
+              当前硬件黄金开箱配置（点击只改下方模拟器参数，不下载、不切换模型）
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
               {wizardData?.presets?.map((p: any) => (
@@ -185,15 +186,15 @@ export const VRAMBudgeterModal: React.FC<VRAMBudgeterModalProps> = ({
                     setModelSizeB(p.model_size_b);
                     setQuantization(p.quant);
                     setContextLength(p.ctx);
-                    if (onSelectPreset) {
-                      onSelectPreset(p.model_tag);
-                    }
+                    setSelectedPreset(p.model_tag);
                   }}
                   style={{
                     padding: '12px 14px',
                     borderRadius: 8,
                     backgroundColor: 'var(--ds-bg-elevated)',
-                    border: '1px solid var(--ds-border-subtle)',
+                    border: selectedPreset === p.model_tag
+                      ? '1px solid var(--ds-primary)'
+                      : '1px solid var(--ds-border-subtle)',
                     cursor: 'pointer',
                     transition: 'all 0.2s',
                   }}
@@ -216,6 +217,16 @@ export const VRAMBudgeterModal: React.FC<VRAMBudgeterModalProps> = ({
                     <span>需显存: {p.vram_req_gb}GB</span>
                     <span>CTX: {p.ctx}</span>
                   </div>
+                  {selectedPreset === p.model_tag && (
+                    <Button
+                      size="small"
+                      type="primary"
+                      style={{ marginTop: 8, width: '100%' }}
+                      onClick={(e) => { e.stopPropagation(); onSelectPreset?.(p.model_tag); }}
+                    >
+                      就用这个，去下载/启用
+                    </Button>
+                  )}
                 </div>
               ))}
             </div>

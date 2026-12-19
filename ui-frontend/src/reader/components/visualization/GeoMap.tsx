@@ -182,7 +182,7 @@ function ZoomAwareMarkers({
               }}
             >
               <Tooltip direction="top" offset={[0, -20]} permanent>
-                <span className="text-xs font-bold text-red-600">{loc.name}</span>
+                <span className="text-xs font-bold text-[color:var(--ds-error-500)] dark:text-red-600">{loc.name}</span>
               </Tooltip>
             </Marker>
           )
@@ -213,17 +213,17 @@ function ZoomAwareMarkers({
                 <div className="min-w-[120px]">
                   <div className="font-semibold">{loc.name}</div>
                   {loc.type && (
-                    <div className="text-xs text-gray-500">{loc.type}</div>
+                    <div className="text-xs text-[color:var(--ds-text-tertiary)] dark:text-gray-500">{loc.type}</div>
                   )}
                   {loc.parent && (
-                    <div className="text-xs text-gray-400">{loc.parent}</div>
+                    <div className="text-xs text-[color:var(--ds-text-tertiary)] dark:text-gray-400">{loc.parent}</div>
                   )}
-                  <div className="text-xs text-gray-400">
+                  <div className="text-xs text-[color:var(--ds-text-tertiary)] dark:text-gray-400">
                     提及 {loc.mention_count ?? 0} 次
                   </div>
                   <div className="mt-1.5 flex gap-2">
                     <button
-                      className="text-xs text-blue-600 hover:underline"
+                      className="text-xs text-[color:var(--ds-brand-600)] hover:underline dark:text-blue-600"
                       onClick={(e) => {
                         e.stopPropagation()
                         onLocationClick?.(loc.name)
@@ -232,7 +232,7 @@ function ZoomAwareMarkers({
                       查看详情
                     </button>
                     <button
-                      className="text-xs text-red-500 hover:underline"
+                      className="text-xs text-[color:var(--ds-error-500)] hover:underline dark:text-red-500"
                       onClick={(e) => {
                         e.stopPropagation()
                         onEditLocation?.(loc.name)
@@ -307,12 +307,12 @@ export function GeoMap({
     <div className="h-full w-full" style={{ position: "relative", zIndex: DS_Z.base }}>
       {/* Edit mode hint bar */}
       {editingLocation && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[1000] rounded-full border border-red-300 bg-red-50 px-4 py-1.5 shadow-lg flex items-center gap-2">
-          <span className="text-xs text-red-700">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[1000] rounded-full border border-[color:var(--ds-border)] bg-[var(--ds-error-bg)] px-4 py-1.5 shadow-lg flex items-center gap-2 dark:border-red-300 dark:bg-red-50">
+          <span className="text-xs text-[color:var(--ds-error-500)] dark:text-red-700">
             拖拽十字丝移动「{editingLocation}」的位置
           </span>
           <button
-            className="text-xs text-red-500 hover:text-red-700 underline"
+            className="text-xs text-[color:var(--ds-error-500)] hover:text-[color:var(--ds-error-500)] underline dark:text-red-500 dark:hover:text-red-700"
             onClick={onEditCancel}
           >
             取消

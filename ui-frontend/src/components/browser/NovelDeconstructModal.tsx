@@ -451,10 +451,13 @@ export default function NovelDeconstructModal({
         }
       }
 
+      let reportText = '';
       if (!textToDeconstruct && novelMeta.book_id && !isFreeOnlyPlatform) {
         setProgress(50);
         setProgressText('正在解析剧情结构与爽点节奏…');
-        await deconstructBook(novelMeta.book_id, novelMeta.platform, 'L1');
+        const decon = await deconstructBook(novelMeta.book_id, novelMeta.platform, 'L1');
+        if (!decon?.genes) throw new Error('拆书未返回报告');
+        reportText = JSON.stringify(decon.genes, null, 2);
       } else {
         if (!textToDeconstruct || textToDeconstruct.trim().length < 200) {
           message.warning('未抓取到足够的免费章节正文，请确认当前停留在作品目录页或免费正文页后重试');
@@ -465,7 +468,7 @@ export default function NovelDeconstructModal({
         }
         setProgress(50);
         setProgressText(`已获取 ${chunks.length || 1} 章免费正文，正在拆解剧情结构与爽点节奏…`);
-        await deconstructLocalStream(
+        const decon = await deconstructLocalStream(
           {
             name: novelMeta.title,
             author: novelMeta.author,
@@ -478,6 +481,8 @@ export default function NovelDeconstructModal({
             }
           },
         );
+        if (!decon?.genes) throw new Error('拆书未返回报告');
+        reportText = JSON.stringify(decon.genes, null, 2);
       }
 
       setProgress(100);
@@ -489,16 +494,17 @@ export default function NovelDeconstructModal({
           ? '免费黄金三章'
           : scope === 'head10'
             ? '免费前十章'
-            : `免费深度解构（${chunks.length || '当前'}章）`;
+            : `免费详细拆解（${chunks.length || '当前'}章）`;
 
-      void useInspirationBoxStore.getState().createObject({
+      // 报告本体（genes）归入灵感箱并等落库确认；失败不报成功
+      await useInspirationBoxStore.getState().createObject({
         title: `【拆书分析】${novelMeta.title}`,
         user_note: `平台: ${platformBadge.label}\n作者: ${novelMeta.author}\n范围: ${scopeLabel}\n来源网址: ${currentUrl}\n简介: ${novelMeta.intro}`,
         source_type: 'book_analysis',
-        evidence: [{ raw_text: textToDeconstruct.slice(0, 500), source_work_id: novelMeta.title }],
+        evidence: [{ raw_text: reportText, source_work_id: novelMeta.title }],
       });
 
-      message.success('拆书成功，结果已自动归入灵感箱！');
+      message.success('拆书成功，报告已归入灵感箱');
     } catch {
       setProgressText('拆书过程中遇到阻碍，请稍后重试');
       message.error('拆书未完全成功，请稍后再试');
@@ -514,7 +520,7 @@ export default function NovelDeconstructModal({
       title={
         <Space>
           <RadarChartOutlined style={{ color: 'var(--ds-primary)' }} />
-          <span>小说拆书雷达 · 一键采入拆书台</span>
+          <span>拆这本书</span>
         </Space>
       }
       footer={
@@ -591,7 +597,7 @@ export default function NovelDeconstructModal({
         {/* 拆书范围选择（明确限定免费章节范围） */}
         <div>
           <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8 }}>
-            拆书深度与抓取范围{isFreeOnlyPlatform ? '（仅限免费章节）' : ''}：
+            拆多少章{isFreeOnlyPlatform ? '（仅限免费章节）' : ''}：
           </div>
           <Radio.Group
             value={scope}
@@ -603,7 +609,7 @@ export default function NovelDeconstructModal({
               <Radio value="head3">
                 <span style={{ fontWeight: 500 }}>免费黄金三章</span>
                 <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginLeft: 8 }}>
-                  抓取前 3 章免费正文，提炼开篇钩子、矛盾冲突与主角人设（推荐）
+                  抓取前 3 章免费正文，看开篇怎么抓人、矛盾冲突与主角人设（推荐）
                 </span>
               </Radio>
               <Radio value="head10">
@@ -613,9 +619,9 @@ export default function NovelDeconstructModal({
                 </span>
               </Radio>
               <Radio value="full">
-                <span style={{ fontWeight: 500 }}>免费深度解构</span>
+                <span style={{ fontWeight: 500 }}>免费详细拆解</span>
                 <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginLeft: 8 }}>
-                  在免费章节内抓取最多 25 章正文，拆解核心梗与文风基因（自动跳过 VIP）
+                  在免费章节内抓取最多 25 章正文，拆解核心卖点与文风（自动跳过付费章节）
                 </span>
               </Radio>
             </Space>

@@ -2,8 +2,14 @@
  * 灵感暂存箱（冻结工程链 MVP）
  * 零阻碍收藏 → 多证据 → AI 理解（独立层）→ 静默召回 → 魔改 → 转大纲 闭环
  * 数据层 4 表：对象 / 证据 / 变换 / 反馈；AI 理解独立 JSON，AI 挂掉收藏仍成功
+ *
+ * 2026-12-19 整批（批0-3）：过滤全下推后端+分页、页签计数、沉淀规则、
+ * 去向多值回写、恢复推荐真恢复、加入大纲选真实作品+带最新魔改、
+ * 卡片证据摘要/更多菜单、详情标题与按钮分组、编辑/重新理解、
+ * 批量不再推荐/恢复/沉淀、主动搜索三态、簇一条只进一个且小量默认展开。
  */
-import { useEffect, useMemo, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { EmptyState } from '@/design-system/feedback';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
 import { InlineSplitPanel } from '@/components/layout/InlineSplitPanel';
@@ -28,10 +34,10 @@ import {
   Descriptions,
   Tabs,
   Checkbox,
+  Dropdown,
 } from 'antd';
 import {
   PlusOutlined,
-  SearchOutlined,
   ThunderboltOutlined,
   FileAddOutlined,
   StopOutlined,
@@ -42,59 +48,35 @@ import {
   MergeCellsOutlined,
   CheckSquareOutlined,
   DeleteOutlined,
+  MoreOutlined,
+  EditOutlined,
+  RollbackOutlined,
 } from '@ant-design/icons';
 import { useInspirationBoxStore } from '../../stores/useInspirationBoxStore';
 import { useIncubationStore } from '../../stores/useIncubationStore';
 import { useFusionStore } from '../../stores/useFusionStore';
+import { useNovelStore } from '../../stores/useNovelStore';
 import { assetCandidatesFromObject } from '../../utils/fusionAssetMapper';
 import type { FusionSession } from '../../api/fusion';
-import type { InspirationObject } from '../../api/inspirationBox';
+import type { InspirationObject, InspirationStatus } from '../../api/inspirationBox';
 import { PageHeader } from '../../design-system';
-import { SOURCE_FILTERS, SOURCE_PARAM } from './inspirationSources';
+import {
+  SOURCE_FILTERS,
+  SOURCE_PARAM,
+  STATUS_META,
+  USAGE_FILTERS,
+  USAGE_META,
+  assignClusters,
+  parseTransformContent,
+  sourceLabel,
+  transformToText,
+  usagesOf,
+} from './inspirationSources';
 
 const { Text, Paragraph } = Typography;
 
-const STATUS_META: Record<string, { label: string; color: string }> = {
-  active: { label: '活跃', color: 'green' },
-  dormant: { label: '休眠', color: 'orange' },
-  converted: { label: '已转化', color: 'blue' },
-  suppressed: { label: '不再推荐', color: 'default' },
-};
-
-const SOURCE_META: Record<string, string> = {
-  manual: '我的灵感',
-  imported_work: '来自作品',
-  ai_generated: 'AI 生成',
-  analysis_result: '分析结果',
-  mixed: '混合来源',
-  reading: '阅读收藏',
-  ai_reader: 'AI-Reader 分析',
-  ranking: 'AI扫榜对标',
-  book_analysis: '拆书分析',
-  fusion_result: '融合结果',
-};
-
-/** 创作资产用途徽标：''=待处理不显示 */
-const USAGE_META: Record<string, { label: string; color: string }> = {
-  incubate: { label: '已进孵化', color: 'blue' },
-  fusion: { label: '进入融合', color: 'purple' },
-  outline: { label: '已转大纲', color: 'cyan' },
-};
-
-/* 来源筛选选项搬到了 ../inspirationSources（T-368）：左栏的分类导航与这里这个下拉
-   必须是**同一份清单**，否则会出现「左栏点得到、下拉里没有」的两套分类。 */
-
-/** 用途筛选选项（创作资产去向） */
-const USAGE_FILTERS: Array<{ value: string; label: string }> = [
-  { value: '', label: '全部用途' },
-  { value: 'pending', label: '待处理' },
-  { value: 'incubate', label: '已进孵化' },
-  { value: 'fusion', label: '进入融合' },
-  { value: 'outline', label: '已转大纲' },
-];
-
 /** 市场参考样本来源（收藏的是别人的书 = 对标作品，不是作者本人灵感） */
-const BENCHMARK_SOURCES = new Set(['ranking', 'book_analysis', 'ai_reader']);
+const BENCHMARK_SOURCES = new Set(['ranking', 'book_analysis', 'ai_reader', 'analysis_result']);
 
 /** 对标分析资产 15 字段的展示顺序与中文标签 */
 const BENCHMARK_LABELS: Array<{ key: string; label: string; list?: boolean }> = [
@@ -115,188 +97,93 @@ const BENCHMARK_LABELS: Array<{ key: string; label: string; list?: boolean }> = 
   { key: 'high_risk_zones', label: '高风险雷区', list: true },
 ];
 
-/** 展示证据文本摘要 */
+/** 反馈记录中文名（不再把英文 action 与 JSON 直接展示给作者） */
+const FEEDBACK_LABELS: Record<string, string> = {
+  view: '查看',
+  retrieve: '被推荐',
+  ignore: '先别推给我',
+  not_relevant: '不相关',
+  undo_not_relevant: '撤销不相关',
+  suppress: '不再推荐',
+  restore: '恢复可用',
+  dormant: '先放一放',
+  transform: '改成我的版本',
+  use: '已使用',
+  discard: '丢弃',
+};
+
 function excerpt(text: string, max = 120): string {
   const t = (text || '').replace(/\s+/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max)}…` : t;
 }
 
-/** 解析反馈 context 字符串为对象 */
-function parseContext(raw: string): Record<string, unknown> {
+/** 反馈 context 可读摘要：只挑作者看得懂的字段 */
+function feedbackContextText(raw: string): string {
   try {
-    const obj = JSON.parse(raw || '{}');
-    return typeof obj === 'object' && obj !== null ? obj : {};
+    const obj = JSON.parse(raw || '{}') as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof obj.usage === 'string' && USAGE_META[obj.usage]) {
+      parts.push(USAGE_META[obj.usage].label);
+    }
+    if (typeof obj.context === 'string') parts.push(obj.context);
+    if (typeof obj.reason === 'string') parts.push(obj.reason);
+    return parts.join(' · ');
   } catch {
-    return {};
+    return '';
   }
 }
+
+type ListTab = 'all' | 'recent' | 'used' | 'converted' | 'dormant' | 'suppressed';
+
+/** 页签 → 后端过滤口径（全部=排除已抑制；已使用含用过后被抑制的） */
+const TAB_FILTERS: Record<ListTab, { status: InspirationStatus | undefined; used: boolean; order: 'created' | 'updated' }> = {
+  all: { status: undefined, used: false, order: 'updated' },
+  recent: { status: undefined, used: false, order: 'created' },
+  used: { status: undefined, used: true, order: 'updated' },
+  converted: { status: 'converted', used: false, order: 'updated' },
+  dormant: { status: 'dormant', used: false, order: 'updated' },
+  suppressed: { status: 'suppressed', used: false, order: 'updated' },
+};
 
 export default function InspirationBox() {
   const store = useInspirationBoxStore();
   const {
-    items, total, loading, keyword, statusFilter, detail,
-    creating, transforming, converting, analyzingBenchmark,
-    fetchList, fetchDetail, createObject, appendEvidence, feedback, transform, convert, search, analyzeBenchmark,
+    items, total, counts, loading, loadingMore, detail,
+    creating, transforming, converting, analyzingIds,
+    fetchList, loadMore, fetchDetail, createObject, appendEvidence, feedback,
+    recordUsage, batchFeedback, updateObject, reinterpret,
+    transform, convert, analyzeBenchmark,
     deleteObject, deleteObjectsBatch,
   } = store;
 
-  // 新建 Modal
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm();
-  // 详情 Drawer
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  // 追加证据 Modal
   const [evOpen, setEvOpen] = useState(false);
   const [evForm] = Form.useForm();
-  // 魔改 Modal
   const [transformOpen, setTransformOpen] = useState(false);
   const [transformForm] = Form.useForm();
-  // 转大纲 Modal
   const [convertOpen, setConvertOpen] = useState(false);
   const [convertForm] = Form.useForm();
-  // 主动搜索面板
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<Array<{ id: string; title: string; reason: string; evidence_excerpt: string; source_work_id: string; chapter_id: string }>>([]);
-  const [searching, setSearching] = useState(false);
-  // 支持 /inspirations?open=ID 直达详情（编辑器召回区点击条目进入）
+  /** 批4C 自适应：打开「加入大纲」时只有一本作品就自动选好 */
+  const openConvert = () => {
+    if (novels.length === 1) convertForm.setFieldsValue({ target_work_id: novels[0].id });
+    setConvertOpen(true);
+  };
+  const [editOpen, setEditOpen] = useState(false);
+  const [editForm] = Form.useForm();
   const [searchParams, setSearchParams] = useSearchParams();
-  // 加入孵化中心
   const navigate = useNavigate();
   const incubationStore = useIncubationStore();
+  const novels = useNovelStore((s) => s.novels);
   const [incubateOpen, setIncubateOpen] = useState(false);
   const [incubating, setIncubating] = useState(false);
   const [incubateName, setIncubateName] = useState('');
+  const [highlightId, setHighlightId] = useState<string | null>(null);
 
-  /** 把灵感魔改结果种子化进孵化中心（复用 IndexedDB 孵化项目结构，不新造表） */
-  const handleIncubate = async () => {
-    if (!detail) return;
-    const name = incubateName.trim();
-    if (!name) {
-      message.warning('请填写孵化项目名');
-      return;
-    }
-    setIncubating(true);
-    try {
-      const transforms = Array.isArray(detail.transformations) ? detail.transformations : [];
-      const latestTransform = transforms[transforms.length - 1]?.transformed_content || '';
-      const project = await incubationStore.createProject();
-      // 种子化：来源说明 + 灵感内容（故事核心草稿），不覆盖作者后续编辑；
-      // source_selection_status=confirmed 使「加入孵化」直达工作区（IncubationWorkspace 门禁要求）
-      await incubationStore.updateProject(project.project_id, {
-        project_name: name,
-        selected_sources: ['inspiration'],
-        source_selection_status: 'confirmed',
-        source_processing_status: { inspiration: 'completed' },
-        status: 'in_progress',
-        current_step: 'workspace',
-        current_stage: 'outline',
-        stage_contents: {
-          source: {
-            draft: `灵感来源：《${detail.title}》\n作者备注：${detail.user_note || '（无）'}\n灵感ID：${detail.id}`,
-          },
-          outline: {
-            draft: latestTransform || `（AI 理解）${detail.ai_interpretation?.development_pattern || ''}\n\n核心机制：${(detail.ai_interpretation?.mechanisms || []).join('、')}`,
-          },
-        },
-      });
-      setIncubateOpen(false);
-      message.success(`已创建孵化项目「${name}」，灵感内容已带入主线大纲草稿`);
-      navigate(`/incubate/${project.project_id}/workspace`);
-    } catch (e) {
-      message.error(`创建孵化项目失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setIncubating(false);
-    }
-  };
-
-  /** 对标作品判定：收藏的是市场参考样本（别人的书），不是作者本人灵感 */
-  const isBenchmarkAsset = (item: InspirationObject) => BENCHMARK_SOURCES.has(item.source_type);
-
-  /** 取作品名（优先 source_work，回落标题去「对标：」前缀） */
-  const workNameOf = (item: InspirationObject) =>
-    item.source_work || item.title.replace(/^对标：《?/, '').replace(/》?$/, '').trim();
-
-  /** 卡片「加入孵化」：先确保 detail 是当前资产再弹确认（handleIncubate 依赖 store.detail） */
-  const cardIncubate = async (item: InspirationObject) => {
-    if (detail?.id !== item.id) {
-      await store.fetchDetail(item.id);
-    }
-    setIncubateName(`灵感：${workNameOf(item).slice(0, 20)}`);
-    setIncubateOpen(true);
-  };
-
-  /** 卡片「选择资产」：打开候选资产清单（Asset Picker），勾选后加入融合工作台（收藏≠融合，不整本书进） */
-  const [pickerItem, setPickerItem] = useState<InspirationObject | null>(null);
-  const toFusionWorkshop = (item: InspirationObject) => {
-    setPickerItem(item);
-  };
-
-  /* 融合工作台抽屉：加入资产后不再 navigate 跳独立页，就地打开（作者留在灵感箱上下文）。
-     /fusion 路由仍保留，作为编辑器 AI 面板与书签的 deep-link 兜底（2026-09-30）。 */
-  const openFusionTab = (sessionId?: string) => {
-    const path = sessionId ? `/fusion/${encodeURIComponent(sessionId)}` : '/fusion';
-    openWorkspaceTab(navigate, path, '融合工作台', 'page:/fusion');
-  };
-
-  /** 卡片「开始对标分析」：15 字段市场对标分析（AI 推理，失败保持未分析） */
-  const handleBenchmarkAnalyze = (item: InspirationObject) => {
-    void analyzeBenchmark(item.id);
-  };
-
-  // ===== 删除 / 批量删除 =====
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-
-  const closeDetail = useCallback(() => {
-    setDetailOpen(false);
-    setDetailId(null);
-    if (searchParams.has('open')) {
-      const next = new URLSearchParams(searchParams);
-      next.delete('open');
-      setSearchParams(next, { replace: true });
-    }
-  }, [searchParams, setSearchParams]);
-
-  /** 单个删除（详情抽屉 / 卡片 Popconfirm 共用） */
-  const handleDelete = async (id: string) => {
-    const ok = await deleteObject(id);
-    if (ok) {
-      closeDetail();
-    }
-  };
-
-  const toggleSelect = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
-
-  const exitBatch = () => {
-    setBatchMode(false);
-    setSelectedIds(new Set());
-  };
-
-  /** 批量删除：确认后执行并退出批量模式 */
-  const handleBatchDelete = async () => {
-    const ids = [...selectedIds];
-    if (ids.length === 0) return;
-    const deleted = await deleteObjectsBatch(ids);
-    if (deleted > 0) {
-      exitBatch();
-      if (detailId && ids.includes(detailId)) {
-        closeDetail();
-      }
-    }
-  };
-
-  // 状态筛选 tab（全部/最近收藏/待使用/已使用/沉淀/已抑制）
-  const [listTab, setListTab] = useState<string>('all');
-  /* 来源筛选只认 URL 的 ?source=（T-368）：左栏的分类导航和下面那个下拉是**同一个**筛选，
-     各存一份 state 就会出现「左栏点了 A、主区还列着全部」的两套状态。 */
+  const [listTab, setListTab] = useState<ListTab>('all');
+  /* 来源筛选只认 URL 的 ?source=（T-368）：左栏分类导航与下拉是同一个筛选 */
   const sourceFilter = searchParams.get(SOURCE_PARAM) ?? '';
   const setSourceFilter = (value: string) => {
     const next = new URLSearchParams(searchParams);
@@ -304,75 +191,28 @@ export default function InspirationBox() {
     else next.delete(SOURCE_PARAM);
     setSearchParams(next, { replace: true });
   };
-  // 用途筛选（统一灵感资产层：资产去向）
   const [usageFilter, setUsageFilter] = useState<string>('');
+  const [keywordInput, setKeywordInput] = useState(() => store.filters.keyword);
+  const keywordTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  /** 按状态 tab + 来源 + 用途过滤后的列表 */
-  const filteredItems = (() => {
-    let list = items;
-    if (sourceFilter) {
-      list = list.filter((i) => i.source_type === sourceFilter);
-    }
-    if (usageFilter) {
-      list = list.filter((i) => (usageFilter === 'pending' ? !i.usage : (i.usage || '') === usageFilter));
-    }
-    if (listTab === 'recent') {
-      return [...list].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, 30);
-    }
-    if (listTab === 'used') {
-      return list.filter((i) => (i.used_count ?? 0) > 0);
-    }
-    return list;
-  })();
-
-  /** 相似灵感聚类：按 AI 理解的「核心机制」词聚合（仅 UI 分组，不合并对象） */
-  const clusters = useMemo(() => {
-    const byMechanism = new Map<string, typeof items>();
-    for (const item of filteredItems) {
-      const mechs = Array.isArray(item.ai_interpretation?.mechanisms)
-        ? item.ai_interpretation!.mechanisms.filter((m) => typeof m === 'string' && m.length >= 2)
-        : [];
-      for (const m of mechs) {
-        const list = byMechanism.get(m) ?? [];
-        list.push(item);
-        byMechanism.set(m, list);
-      }
-    }
-    // 只保留 ≥2 条的机制簇，并按簇大小排序
-    const groups: { key: string; label: string; items: typeof items }[] = [];
-    const members = new Set<string>();
-    for (const [label, list] of byMechanism) {
-      if (list.length >= 2) {
-        groups.push({ key: `mech:${label}`, label, items: list });
-        for (const it of list) members.add(it.id);
-      }
-    }
-    groups.sort((a, b) => b.items.length - a.items.length);
-    const singles = filteredItems.filter((it) => !members.has(it.id));
-    return { groups, singles };
-  }, [filteredItems]);
-
-  // 折叠状态：展开的簇 key 集合
-  const [expandedClusters, setExpandedClusters] = useState<Set<string>>(new Set());
-  const toggleCluster = (key: string) => {
-    setExpandedClusters((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      return next;
-    });
-  };
-
+  /** 过滤真源在后端：页签/来源/用途任一变化即重新拉第一页 */
   useEffect(() => {
-    void fetchList();
-  }, [fetchList]);
+    const f = TAB_FILTERS[listTab];
+    void fetchList({
+      status: f.status,
+      used: f.used,
+      order: f.order,
+      source: sourceFilter,
+      usage: usageFilter,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listTab, sourceFilter, usageFilter]);
 
-  // 统一灵感资产层：旧「融合工作台」购物车（localStorage）一次性迁移到灵感箱（幂等标记防重复）
   useEffect(() => {
     void store.migrateLegacyCart();
-  }, [store]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  /* 只认 ?open= 这个值本身（T-368）：来源分类也走 query，依赖整个 searchParams
-     会变成「点一次分类就把详情抽屉重新弹开」。 */
   const openParam = searchParams.get('open');
   useEffect(() => {
     if (openParam) {
@@ -387,24 +227,198 @@ export default function InspirationBox() {
     }
   }, [detailId, fetchDetail]);
 
+  const closeDetail = useCallback(() => {
+    setDetailOpen(false);
+    setDetailId(null);
+    if (searchParams.has('open')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('open');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
   const openDetail = (id: string) => {
     setDetailId(id);
     setDetailOpen(true);
   };
 
+  /** 关键词防抖即时搜（不再必须回车） */
+  const onKeywordChange = (value: string) => {
+    setKeywordInput(value);
+    if (keywordTimer.current) clearTimeout(keywordTimer.current);
+    keywordTimer.current = setTimeout(() => {
+      void fetchList({ keyword: value.trim() });
+    }, 400);
+  };
+
+  const clearFilters = () => {
+    setKeywordInput('');
+    setUsageFilter('');
+    setSourceFilter('');
+    setListTab('all');
+    void fetchList({
+      keyword: '', source: '', usage: '',
+      status: undefined, used: false, order: 'updated',
+    });
+  };
+
+  const isBenchmarkAsset = (item: InspirationObject) => BENCHMARK_SOURCES.has(item.source_type);
+  const workNameOf = (item: InspirationObject) =>
+    item.source_work || item.title.replace(/^对标：《?/, '').replace(/》?$/, '').trim();
+
+  const openFusionTab = (sessionId?: string) => {
+    const path = sessionId ? `/fusion/${encodeURIComponent(sessionId)}` : '/fusion';
+    openWorkspaceTab(navigate, path, '融合工作台', 'page:/fusion');
+  };
+
+  const [pickerItem, setPickerItem] = useState<InspirationObject | null>(null);
+  /** 选择资产：未分析的对标书先提示分析（可跳过），不再把备注元数据冒充资产塞进去 */
+  const toFusionWorkshop = (item: InspirationObject) => {
+    if (isBenchmarkAsset(item) && !item.benchmark_analysis) {
+      Modal.confirm({
+        title: '这本对标书还没做对标分析',
+        content: '分析后可拆出 15 项素材（商业定位/核心卖点/主角模型等）再选；直接选择只能带入书名与备注。',
+        okText: '先对标分析',
+        cancelText: '直接选素材',
+        onOk: () => void analyzeBenchmark(item.id),
+        onCancel: () => setPickerItem(item),
+      });
+      return;
+    }
+    setPickerItem(item);
+  };
+
+  /** 加入孵化：种子用结构化文本（不再种原始 JSON），成功回写去向+项目回链 */
+  const handleIncubate = async () => {
+    if (!detail) return;
+    const name = incubateName.trim();
+    if (!name) {
+      message.warning('请填写孵化项目名');
+      return;
+    }
+    setIncubating(true);
+    try {
+      const transforms = Array.isArray(detail.transformations) ? detail.transformations : [];
+      const latestText = transformToText(transforms[transforms.length - 1]?.transformed_content);
+      const project = await incubationStore.createProject();
+      await incubationStore.updateProject(project.project_id, {
+        project_name: name,
+        selected_sources: ['inspiration'],
+        source_selection_status: 'confirmed',
+        source_processing_status: { inspiration: 'completed' },
+        status: 'in_progress',
+        current_step: 'workspace',
+        current_stage: 'outline',
+        stage_contents: {
+          source: {
+            draft: `灵感来源：《${detail.title}》\n作者备注：${detail.user_note || '（无）'}\n灵感ID：${detail.id}`,
+          },
+          outline: {
+            draft: latestText || `（AI 理解）${detail.ai_interpretation?.development_pattern || ''}\n\n核心机制：${(detail.ai_interpretation?.mechanisms || []).join('、')}`,
+          },
+        },
+      });
+      await recordUsage(detail.id, 'incubate', { incubation_project_id: project.project_id });
+      setIncubateOpen(false);
+      message.success(`已创建孵化项目「${name}」，灵感内容已带入主线大纲草稿`);
+      navigate(`/incubate/${project.project_id}/workspace`);
+    } catch (e) {
+      message.error(`创建孵化项目失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setIncubating(false);
+    }
+  };
+
+  const cardIncubate = async (item: InspirationObject) => {
+    if (item.incubation_project_id) {
+      navigate(`/incubate/${item.incubation_project_id}/workspace`);
+      return;
+    }
+    if (detail?.id !== item.id) {
+      await store.fetchDetail(item.id);
+    }
+    setIncubateName(`灵感：${workNameOf(item).slice(0, 20)}`);
+    setIncubateOpen(true);
+  };
+
+  // ===== 批量管理 =====
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const exitBatch = () => {
+    setBatchMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const handleDelete = async (id: string) => {
+    const ok = await deleteObject(id);
+    if (ok && detailId === id) closeDetail();
+  };
+
+  const handleBatchDelete = async () => {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    const deleted = await deleteObjectsBatch(ids);
+    if (deleted > 0) {
+      exitBatch();
+      if (detailId && ids.includes(detailId)) closeDetail();
+    }
+  };
+
+  const handleBatchFeedback = async (action: 'suppress' | 'restore' | 'dormant', label: string) => {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    const updated = await batchFeedback(ids, action);
+    if (updated > 0) {
+      message.success(`已${label} ${updated} 条灵感`);
+      exitBatch();
+    }
+  };
+
+  const selectedTitles = items.filter((i) => selectedIds.has(i.id)).map((i) => i.title);
+
+  // ===== 相似机制簇（一条只进一个簇；条目少时默认展开，不藏新收藏） =====
+  const clusters = useMemo(() => assignClusters(items), [items]);
+  const [clusterOverride, setClusterOverride] = useState<Map<string, boolean>>(new Map());
+  const clusterOpen = (key: string) => clusterOverride.get(key) ?? items.length <= 12;
+  const toggleCluster = (key: string) => {
+    setClusterOverride((prev) => {
+      const next = new Map(prev);
+      next.set(key, !clusterOpen(key));
+      return next;
+    });
+  };
+
+  // ===== 表单动作 =====
   const handleCreate = async () => {
     const values = await createForm.validateFields();
-    const id = await createObject({
+    const res = await createObject({
       title: values.title,
       user_note: values.user_note,
       evidence: values.raw_text
         ? [{ raw_text: values.raw_text, source_work_id: values.source_work_id }]
         : undefined,
     });
-    if (id) {
+    if (res) {
       setCreateOpen(false);
       createForm.resetFields();
-      message.success('已收藏进灵感箱，AI 理解后台进行中');
+      if (res.exists) {
+        message.info('这条灵感已在暂存箱中');
+      } else {
+        message.success('已收藏进灵感箱，AI 理解后台进行中');
+        if (res.duplicate_title) message.warning('箱里已有一条同名灵感，注意区分');
+        if (res.title_truncated) message.warning('标题超过 200 字，已截断保存');
+        setHighlightId(res.id);
+        setTimeout(() => setHighlightId(null), 4000);
+      }
     }
   };
 
@@ -419,6 +433,7 @@ export default function InspirationBox() {
     if (ok) {
       setEvOpen(false);
       evForm.resetFields();
+      message.success('原文摘录已补上');
     }
   };
 
@@ -435,21 +450,222 @@ export default function InspirationBox() {
   const handleConvert = async () => {
     if (!detailId) return;
     const values = await convertForm.validateFields();
-    const ok = await convert(detailId, values.target_work_id);
+    const ok = await convert(
+      detailId,
+      values.target_work_id,
+      undefined,
+      values.use_transformation !== false,
+    );
     if (ok) setConvertOpen(false);
   };
 
-  const handleSearch = async () => {
-    if (!searchQuery.trim()) return;
-    setSearching(true);
-    try {
-      const results = await search(searchQuery.trim());
-      setSearchResults(results);
-    } finally {
-      setSearching(false);
+  const handleEdit = async () => {
+    if (!detailId) return;
+    const values = await editForm.validateFields();
+    const ok = await updateObject(detailId, {
+      title: values.title,
+      user_note: values.user_note,
+    });
+    if (ok) setEditOpen(false);
+  };
+
+  const openEdit = (item: InspirationObject) => {
+    if (detail?.id !== item.id) void store.fetchDetail(item.id);
+    setDetailId(item.id);
+    editForm.setFieldsValue({ title: item.title, user_note: item.user_note || '' });
+    setEditOpen(true);
+  };
+
+  /** 反馈动作统一 toast（暂时不用/不相关/抑制/恢复/沉淀/唤醒） */
+  const doFeedback = async (
+    item: InspirationObject,
+    action: 'ignore' | 'not_relevant' | 'suppress' | 'restore' | 'dormant',
+  ) => {
+    const ok = await feedback(item.id, action, {});
+    if (!ok) return;
+    if (action === 'ignore') message.success('好的，7 天内先不推给你（详情里可提前恢复可用）');
+    if (action === 'suppress') message.success('已设为不再推荐（可在「不再推荐」页签恢复可用）');
+    if (action === 'restore') {
+      message.success('已恢复可用');
+    }
+    if (action === 'dormant') message.success('已先放一放，不再主动推荐（可在「先放一放」页签恢复可用）');
+    if (action === 'not_relevant') {
+      const key = `not-relevant-${item.id}`;
+      message.open({
+        key,
+        type: 'success',
+        content: (
+          <Space>
+            <span>已标记不相关，以后少推这类</span>
+            <Button
+              size="small"
+              type="link"
+              onClick={() => {
+                message.destroy(key);
+                void feedback(item.id, 'undo_not_relevant', {});
+              }}
+            >
+              撤销
+            </Button>
+          </Space>
+        ),
+        duration: 5,
+      });
     }
   };
 
+  const hasActiveFilter = Boolean(keywordInput.trim() || sourceFilter || usageFilter || listTab !== 'all');
+  const suppressedCount = counts?.suppressed ?? 0;
+  const allCount = counts?.all ?? total;
+
+  const tabLabel = (label: string, n?: number) =>
+    n === undefined ? label : `${label} ${n}`;
+
+  /* ================= 卡片（簇内/普通共用一份，不再两份 JSX） ================= */
+  const renderCard = (item: InspirationObject) => {
+    const usages = usagesOf(item).filter((u) => !(item.status === 'converted' && u === 'outline'));
+    const analyzing = Boolean(analyzingIds[item.id]);
+    const dateText = (listTab === 'recent' ? item.created_at : item.updated_at)?.slice(0, 10);
+    const moreItems = [
+      ...(item.status === 'dormant'
+        ? [{ key: 'restore', label: '恢复可用' }]
+        : item.status === 'suppressed'
+          ? [{ key: 'restore', label: '恢复可用' }]
+          : [{ key: 'dormant', label: '先放一放' }]),
+      ...(item.status !== 'suppressed' ? [{ key: 'suppress', label: '不再推荐' }] : []),
+      { key: 'transform', label: '改成我的版本' },
+      { key: 'convert', label: '加入大纲' },
+      { key: 'edit', label: '编辑标题/备注' },
+    ];
+    const onMore = async (key: string) => {
+      if (key === 'restore' || key === 'dormant' || key === 'suppress') {
+        await doFeedback(item, key);
+      } else if (key === 'edit') {
+        openEdit(item);
+      } else {
+        if (detail?.id !== item.id) await store.fetchDetail(item.id);
+        setDetailId(item.id);
+        if (key === 'transform') setTransformOpen(true);
+        if (key === 'convert') openConvert();
+      }
+    };
+    return (
+      <Card
+        hoverable
+        size="small"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (batchMode) toggleSelect(item.id);
+          else openDetail(item.id);
+        }}
+        title={
+          <Space size={4}>
+            {batchMode && (
+              <Checkbox
+                checked={selectedIds.has(item.id)}
+                onClick={(e) => e.stopPropagation()}
+                onChange={() => toggleSelect(item.id)}
+              />
+            )}
+            <BulbOutlined />
+            {item.title}
+          </Space>
+        }
+        style={
+          batchMode && selectedIds.has(item.id)
+            ? { borderColor: 'var(--ds-accent)', boxShadow: '0 0 0 1px var(--ds-accent)' }
+            : highlightId === item.id
+              ? { borderColor: 'var(--ds-success)', boxShadow: '0 0 0 2px var(--ds-success)' }
+              : item.status === 'suppressed'
+                ? { opacity: 0.65 }
+                : undefined
+        }
+        extra={item.status !== 'active' ? <Tag color={STATUS_META[item.status]?.color}>{STATUS_META[item.status]?.label || item.status}</Tag> : undefined}
+      >
+        <Space orientation="vertical" size={4} style={{ width: '100%' }}>
+          {item.evidence_excerpt ? (
+            <Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ margin: 0 }}>
+              {excerpt(item.evidence_excerpt, 140)}
+            </Paragraph>
+          ) : item.user_note ? (
+            <Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ margin: 0 }}>
+              {excerpt(item.user_note, 140)}
+            </Paragraph>
+          ) : (
+            <Text type="secondary" style={{ fontSize: 12 }}>（无备注）</Text>
+          )}
+          <Space size={8} wrap>
+            <Text type="secondary" style={{ fontSize: 12 }}>{sourceLabel(item.source_type)}</Text>
+            {isBenchmarkAsset(item) && (
+              <Tag color={item.benchmark_analysis ? 'success' : 'default'} style={{ fontSize: 11 }}>
+                {item.benchmark_analysis ? '已分析' : '未分析'}
+              </Tag>
+            )}
+            {usages.map((u) => (
+              <Tag key={u} color={USAGE_META[u]?.color} style={{ fontSize: 11 }}>
+                {USAGE_META[u]?.label || u}
+              </Tag>
+            ))}
+            {item.snoozed_until && new Date(item.snoozed_until.replace(' ', 'T') + 'Z') > new Date() && (
+              <Tag color="default" style={{ fontSize: 11 }}>
+                先别推给我 · 至 {item.snoozed_until.slice(0, 10)}
+              </Tag>
+            )}
+            {item.material_role && (
+              <Tag color={item.material_role === 'core' ? 'red' : item.material_role === 'contrast' ? 'orange' : 'blue'} style={{ fontSize: 11 }}>
+                {item.material_role === 'core' ? '核心素材' : item.material_role === 'contrast' ? '对比素材' : '参考素材'}
+              </Tag>
+            )}
+            {item.source_work && (
+              <Text type="secondary" style={{ fontSize: 12 }}>{item.source_work}</Text>
+            )}
+            {item.ai_interpretation && <Tag color="purple" style={{ fontSize: 11 }}>AI已理解</Tag>}
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {listTab === 'recent' ? '收藏 ' : ''}{dateText}
+            </Text>
+          </Space>
+          <Space size={4} wrap>
+            {isBenchmarkAsset(item) && (
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<ExperimentOutlined />}
+                loading={analyzing}
+                disabled={analyzing}
+                onClick={(e) => { e.stopPropagation(); void analyzeBenchmark(item.id); }}
+              >
+                {item.benchmark_analysis ? '重新分析' : '开始对标分析'}
+              </Button>
+            )}
+            <Button size="small" icon={<MergeCellsOutlined />} onClick={(e) => { e.stopPropagation(); toFusionWorkshop(item); }}>
+              选素材加入融合
+            </Button>
+            <Button size="small" icon={<RocketOutlined />} onClick={(e) => { e.stopPropagation(); void cardIncubate(item); }}>
+              {item.incubation_project_id ? '打开孵化项目' : '加入孵化'}
+            </Button>
+            <Dropdown
+              menu={{ items: moreItems, onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); void onMore(key); } }}
+              trigger={['click']}
+            >
+              <Button size="small" icon={<MoreOutlined />} onClick={(e) => e.stopPropagation()}>更多</Button>
+            </Dropdown>
+            <Popconfirm
+              title="删除这条灵感？"
+              description="将一并删除原文摘录/改写版本/使用记录，不可恢复。"
+              okText="删除"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => void handleDelete(item.id)}
+            >
+              <Button size="small" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()}>删除</Button>
+            </Popconfirm>
+          </Space>
+        </Space>
+      </Card>
+    );
+  };
+
+  /* ================= 详情 ================= */
   const renderDetail = () => {
     if (!detail) return <Spin />;
     const interp = detail.ai_interpretation;
@@ -457,130 +673,146 @@ export default function InspirationBox() {
     const ev = Array.isArray(detail.evidence) ? detail.evidence : [];
     const transforms = Array.isArray(detail.transformations) ? detail.transformations : [];
     const feedbacks = Array.isArray(detail.feedback) ? detail.feedback : [];
+    const usages = usagesOf(detail).filter((u) => !(detail.status === 'converted' && u === 'outline'));
+    const analyzing = Boolean(analyzingIds[detail.id]);
+    const possibleValue = Array.isArray(interp?.possible_value)
+      ? interp.possible_value.join('；')
+      : interp?.possible_value;
 
     return (
-      <Space direction="vertical" style={{ width: '100%' }} size="middle">
-        {/* 顶部操作区 */}
+      <Space orientation="vertical" style={{ width: '100%' }} size="middle">
+        <div>
+          <Text strong style={{ fontSize: 16 }}>{detail.title}</Text>
+          <Space size={6} wrap style={{ marginTop: 6 }}>
+            <Tag color={STATUS_META[detail.status]?.color}>
+              {STATUS_META[detail.status]?.label || detail.status}
+            </Tag>
+            <Tag>{sourceLabel(detail.source_type)}</Tag>
+            {usages.map((u) => (
+              <Tag key={u} color={USAGE_META[u]?.color}>{USAGE_META[u]?.label || u}</Tag>
+            ))}
+          </Space>
+        </div>
+
+        {/* 去向类操作 */}
         <Card size="small" style={{ background: 'var(--ds-surface)' }}>
-          <Space wrap>
-            <Button
-              size="small"
-              type="primary"
-              ghost
-              icon={<FileAddOutlined />}
-              onClick={() => { setTransformOpen(true); }}
-            >
-              魔改成我的
-            </Button>
-            <Button
-              size="small"
-              icon={<ThunderboltOutlined />}
-              onClick={() => { setConvertOpen(true); }}
-            >
-              加入大纲
-            </Button>
-            <Button
-              size="small"
-              type="primary"
-              icon={<RocketOutlined />}
-              onClick={() => { setIncubateName(`灵感：${detail.title.slice(0, 20)}`); setIncubateOpen(true); }}
-            >
-              加入孵化
-            </Button>
-            {isBenchmarkAsset(detail) && (
-              <Button
-                size="small"
-                type="primary"
-                ghost
-                icon={<ExperimentOutlined />}
-                loading={analyzingBenchmark}
-                disabled={analyzingBenchmark}
-                onClick={() => void analyzeBenchmark(detail.id)}
-              >
-                {detail.benchmark_analysis ? '重新对标分析' : '开始对标分析'}
+          <Space orientation="vertical" size={8} style={{ width: '100%' }}>
+            <Space wrap>
+              <Button size="small" type="primary" icon={<RocketOutlined />}
+                onClick={() => void cardIncubate(detail)}>
+                {detail.incubation_project_id ? '打开孵化项目' : '加入孵化'}
               </Button>
-            )}
-            <Button
-              size="small"
-              type="primary"
-              icon={<MergeCellsOutlined />}
-              onClick={() => toFusionWorkshop(detail)}
-            >
-              选择资产
-            </Button>
-            <Button
-              size="small"
-              icon={<RedoOutlined />}
-              onClick={() => { setEvOpen(true); }}
-            >
-              追加证据
-            </Button>
-            <Button
-              size="small"
-              onClick={() => void feedback(detail.id, 'ignore', { context: '作者暂时不用，保留召回权重' })}
-            >
-              暂时不用
-            </Button>
-            <Button
-              size="small"
-              danger
-              onClick={() => void feedback(detail.id, 'not_relevant', { context: '作者标记为不相关，降低召回权重' })}
-            >
-              不相关
-            </Button>
-            {detail.status === 'active' && (
+              <Button size="small" type="primary" icon={<MergeCellsOutlined />}
+                onClick={() => toFusionWorkshop(detail)}>
+                选素材加入融合
+              </Button>
+              <Button size="small" type="primary" ghost icon={<FileAddOutlined />}
+                onClick={() => setTransformOpen(true)}>
+                改成我的版本
+              </Button>
+              <Button size="small" icon={<ThunderboltOutlined />}
+                onClick={openConvert}>
+                加入大纲
+              </Button>
+              {isBenchmarkAsset(detail) && (
+                <Button size="small" type="primary" ghost icon={<ExperimentOutlined />}
+                  loading={analyzing} disabled={analyzing}
+                  onClick={() => void analyzeBenchmark(detail.id)}>
+                  {detail.benchmark_analysis ? '重新对标分析' : '开始对标分析'}
+                </Button>
+              )}
+            </Space>
+            {/* 管理类操作 */}
+            <Space wrap>
+              <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(detail)}>
+                编辑
+              </Button>
+              <Button size="small" icon={<RedoOutlined />} onClick={() => setEvOpen(true)}>
+                补原文摘录
+              </Button>
+              {detail.snoozed_until && new Date(detail.snoozed_until.replace(' ', 'T') + 'Z') > new Date() ? (
+                <Button size="small" type="primary" ghost onClick={() => void doFeedback(detail, 'restore')}>
+                  现在就恢复可用（原定 {detail.snoozed_until.slice(0, 10)} 后再推）
+                </Button>
+              ) : (
+                <Button size="small" onClick={() => void doFeedback(detail, 'ignore')}>
+                  先别推给我（7 天）
+                </Button>
+              )}
+              <Button size="small" danger onClick={() => void doFeedback(detail, 'not_relevant')}>
+                不相关
+              </Button>
+              {detail.status === 'dormant' && (
+                <Button size="small" icon={<RollbackOutlined />}
+                  onClick={() => void doFeedback(detail, 'restore')}>
+                  恢复可用
+                </Button>
+              )}
+              {detail.status !== 'dormant' && detail.status !== 'suppressed' && (
+                <Button size="small" onClick={() => void doFeedback(detail, 'dormant')}>
+                  先放一放
+                </Button>
+              )}
+              {detail.status !== 'suppressed' && (
+                <Popconfirm
+                  title="标记为不再推荐？"
+                  description="之后不会再主动推荐这条灵感（可在「不再推荐」页签恢复可用）。"
+                  onConfirm={() => void doFeedback(detail, 'suppress')}
+                >
+                  <Button size="small" danger icon={<StopOutlined />}>不再推荐</Button>
+                </Popconfirm>
+              )}
+              {detail.status === 'suppressed' && (
+                <Button size="small" type="primary" icon={<RollbackOutlined />}
+                  onClick={() => void doFeedback(detail, 'restore')}>
+                  恢复可用
+                </Button>
+              )}
               <Popconfirm
-                title="标记为不再推荐？"
-                description="之后列表与召回都不会再出现这条灵感（可手动恢复）。"
-                onConfirm={() => void feedback(detail.id, 'suppress', { reason: '作者标记不再推荐' })}
+                title="删除这条灵感？"
+                description="将一并删除原文摘录/改写版本/使用记录，不可恢复。"
+                okText="删除"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => void handleDelete(detail.id)}
               >
-                <Button size="small" danger icon={<StopOutlined />}>不再推荐</Button>
+                <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
               </Popconfirm>
-            )}
-            {detail.status === 'suppressed' && (
-              <Button
-                size="small"
-                onClick={() => void feedback(detail.id, 'view', {})}
-              >
-                恢复推荐
-              </Button>
-            )}
-            <Popconfirm
-              title="删除这条灵感？"
-              description="将级联删除其证据/魔改版本/反馈，不可恢复。"
-              okText="删除"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => void handleDelete(detail.id)}
-            >
-              <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-            </Popconfirm>
+            </Space>
           </Space>
         </Card>
 
-        {/* 基本信息 */}
         <Descriptions
           size="small"
           column={2}
           bordered
           items={[
             { key: 'status', label: '状态', children: <Tag color={STATUS_META[detail.status]?.color}>{STATUS_META[detail.status]?.label || detail.status}</Tag> },
-            { key: 'source', label: '来源', children: SOURCE_META[detail.source_type] || detail.source_type },
+            { key: 'source', label: '来源', children: sourceLabel(detail.source_type) },
             { key: 'type', label: '类型', children: isBenchmarkAsset(detail) ? <Tag color="geekblue">对标作品</Tag> : <Tag>个人灵感</Tag> },
             { key: 'analyzed', label: '对标分析', children: isBenchmarkAsset(detail) ? (
               <Tag color={detail.benchmark_analysis ? 'success' : 'default'}>{detail.benchmark_analysis ? '已分析' : '未分析'}</Tag>
             ) : '-' },
-            { key: 'weight', label: '召回权重', children: String(detail.feedback_weight ?? 1.0) },
+            { key: 'weight', label: '推荐优先级', children: `${Math.round((detail.feedback_weight ?? 1) * 100)}%（标「不相关」会降低）` },
+            { key: 'created', label: '收藏时间', children: detail.created_at || '-' },
             { key: 'updated', label: '更新时间', children: detail.updated_at || '-' },
           ]}
         />
         {detail.user_note && (
-          <Alert type="info" showIcon message="作者备注" description={detail.user_note} />
+          <Alert type="info" showIcon title="作者备注" description={detail.user_note} />
         )}
 
-        {/* AI 理解层（独立 JSON，失败为 null） */}
-        <Card size="small" title="AI 理解">
+        {/* AI 理解层（独立 JSON，失败为 null，可重新理解） */}
+        <Card
+          size="small"
+          title="AI 理解"
+          extra={interp ? (
+            <Button size="small" type="link" onClick={() => void reinterpret(detail.id)}>
+              重新理解
+            </Button>
+          ) : undefined}
+        >
           {interp ? (
-            <Space direction="vertical" size="small" style={{ width: '100%' }}>
+            <Space orientation="vertical" size="small" style={{ width: '100%' }}>
               <div>
                 <Text strong>场景：</Text>
                 <Text>{interp.scene || '-'}</Text>
@@ -597,16 +829,18 @@ export default function InspirationBox() {
               {interp.development_pattern && (
                 <div><Text strong>发展模式：</Text><Text>{interp.development_pattern}</Text></div>
               )}
-              {interp.possible_value && (
-                <div><Text strong>潜在价值：</Text><Text>{interp.possible_value}</Text></div>
+              {possibleValue && (
+                <div><Text strong>潜在价值：</Text><Text>{possibleValue}</Text></div>
               )}
             </Space>
           ) : (
-            <Text type="secondary">暂无 AI 理解（模型不可用时收藏不受影响，可稍后重试）</Text>
+            <Space orientation="vertical" size="small">
+              <Text type="secondary">暂无 AI 理解（模型不可用时收藏不受影响）</Text>
+              <Button size="small" onClick={() => void reinterpret(detail.id)}>重新 AI 理解</Button>
+            </Space>
           )}
         </Card>
 
-        {/* 对标分析（15 字段市场对标资产，仅对标作品） */}
         {isBenchmarkAsset(detail) && (
           <Card
             size="small"
@@ -616,7 +850,7 @@ export default function InspirationBox() {
             ) : undefined}
           >
             {bench ? (
-              <Space direction="vertical" size={10} style={{ width: '100%' }}>
+              <Space orientation="vertical" size={10} style={{ width: '100%' }}>
                 {BENCHMARK_LABELS.map((f) => {
                   const value = bench[f.key as keyof typeof bench];
                   if (value === undefined || value === null || value === '') return null;
@@ -638,19 +872,19 @@ export default function InspirationBox() {
                 <Alert
                   type="warning"
                   showIcon
-                  message="使用纪律"
+                  title="使用纪律"
                   description="对标作品仅作为市场/创作参考，用于提炼可借鉴机制，不复制原作内容。"
                 />
               </Space>
             ) : (
-              <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-                <Text type="secondary">该对标作品尚未分析。点击「开始对标分析」生成 15 字段市场对标资产（商业定位/题材标签/目标读者/榜单表现/核心卖点/开篇钩子/主角模型/世界观机制/爽点机制/剧情结构/节奏模型/付费节点/长线驱动力/可借鉴机制/高风险雷区）。</Text>
+              <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+                <Text type="secondary">该对标作品尚未分析。点击「开始对标分析」生成 15 项市场对标素材。</Text>
                 <Button
                   size="small"
                   type="primary"
                   icon={<ExperimentOutlined />}
-                  loading={analyzingBenchmark}
-                  disabled={analyzingBenchmark}
+                  loading={analyzing}
+                  disabled={analyzing}
                   onClick={() => void analyzeBenchmark(detail.id)}
                 >
                   开始对标分析
@@ -660,19 +894,18 @@ export default function InspirationBox() {
           </Card>
         )}
 
-        {/* 证据（AI 不可写） */}
         <Card
           size="small"
-          title={`原始证据（${ev.length}）`}
-          extra={<Button size="small" type="link" onClick={() => { setEvOpen(true); }}>追加</Button>}
+          title={`原文摘录（${ev.length}）`}
+          extra={<Button size="small" type="link" onClick={() => setEvOpen(true)}>追加</Button>}
         >
           {ev.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无证据" />
+            <EmptyState icon="library" title="暂无原文摘录" size="compact" />
           ) : (
-            <Space direction="vertical" size="small" style={{ width: '100%' }}>
+            <Space orientation="vertical" size="small" style={{ width: '100%' }}>
               {ev.map((e, i) => (
                 <Card key={e.id} size="small" style={{ background: 'var(--ds-canvas)' }}>
-                  <Space direction="vertical" size={2} style={{ width: '100%' }}>
+                  <Space orientation="vertical" size={2} style={{ width: '100%' }}>
                     <Text type="secondary" style={{ fontSize: 12 }}>
                       #{i + 1} 来源：{e.source_work_id || '手动'} {e.chapter_id ? `/ 第${e.chapter_id}章` : ''}
                     </Text>
@@ -686,36 +919,53 @@ export default function InspirationBox() {
           )}
         </Card>
 
-        {/* 魔改版本（永不覆盖原灵感） */}
-        <Card size="small" title={`魔改版本（${transforms.length}）`}>
+        {/* 魔改版本（结构化渲染，不再露原始 JSON） */}
+        <Card size="small" title={`我的改写版本（${transforms.length}）`}>
           {transforms.length === 0 ? (
-            <Text type="secondary">尚未生成魔改版本。点击「魔改成我的」生成独立变体。</Text>
+            <Text type="secondary">尚未生成改写版本。点击「改成我的版本」生成一个属于你的版本。</Text>
           ) : (
-            <Space direction="vertical" size="small" style={{ width: '100%' }}>
-              {transforms.map((t) => (
-                <Card key={t.id} size="small" style={{ background: 'var(--ds-accent-soft)' }}>
-                  <Space direction="vertical" size={2} style={{ width: '100%' }}>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      目标作品：{t.target_work_id || '-'} / 状态：{t.status} / {t.created_at}
-                    </Text>
-                    <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{t.transformed_content || '-'}</Paragraph>
-                  </Space>
-                </Card>
-              ))}
+            <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+              {transforms.map((t) => {
+                const parsed = parseTransformContent(t.transformed_content);
+                return (
+                  <Card key={t.id} size="small" style={{ background: 'var(--ds-accent-soft)' }}>
+                    <Space orientation="vertical" size={4} style={{ width: '100%' }}>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        目标作品：{t.target_work_id || '-'} / 状态：{t.status} / {t.created_at}
+                      </Text>
+                      {parsed.mechanism && (
+                        <div><Text strong>核心机制：</Text><Text>{parsed.mechanism}</Text></div>
+                      )}
+                      {parsed.plans.map((plan, i) => (
+                        <div key={i}>
+                          <Text strong>方案{i + 1}《{plan.title}》</Text>
+                          <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{plan.content}</Paragraph>
+                        </div>
+                      ))}
+                      {parsed.plain && (
+                        <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{parsed.plain}</Paragraph>
+                      )}
+                    </Space>
+                  </Card>
+                );
+              })}
             </Space>
           )}
         </Card>
 
-        {/* 反馈记录 */}
         {feedbacks.length > 0 && (
           <Card size="small" title={`行为反馈（${feedbacks.length}）`}>
-            <Space direction="vertical" size={2} style={{ width: '100%' }}>
-              {feedbacks.slice(0, 10).map((f, i) => (
-                <Text key={i} style={{ fontSize: 12 }}>
-                  <Tag>{f.action}</Tag>{f.created_at}
-                  {f.context ? ` · ${JSON.stringify(parseContext(f.context)).slice(0, 120)}` : ''}
-                </Text>
-              ))}
+            <Space orientation="vertical" size={2} style={{ width: '100%' }}>
+              {feedbacks.slice(0, 10).map((f, i) => {
+                const ctx = feedbackContextText(f.context);
+                return (
+                  <Text key={i} style={{ fontSize: 12 }}>
+                    <Tag>{FEEDBACK_LABELS[f.action] || f.action}</Tag>
+                    {f.created_at}
+                    {ctx ? ` · ${ctx}` : ''}
+                  </Text>
+                );
+              })}
             </Space>
           </Card>
         )}
@@ -723,58 +973,89 @@ export default function InspirationBox() {
     );
   };
 
+  /* ================= 空态三态 ================= */
+  const renderEmpty = () => {
+    const boxStyle = {
+      padding: '48px 24px',
+      borderRadius: 12,
+      border: '1px dashed var(--ds-border)',
+      background: 'var(--ds-surface)',
+      textAlign: 'center' as const,
+    };
+    if ((counts?.total_all ?? 0) === 0 && !hasActiveFilter) {
+      return (
+        <div style={boxStyle}>
+          <Empty description="暂无灵感，可手动收藏金句/设定，或从 AI 扫榜、阅读器中一键收集">
+            <Space wrap>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                收藏第一条灵感
+              </Button>
+              <Button onClick={() => navigate('/market')}>去 AI 扫榜找素材</Button>
+              <Button onClick={() => navigate('/')}>去书架打开作品收藏</Button>
+            </Space>
+          </Empty>
+        </div>
+      );
+    }
+    if (listTab === 'all' && allCount === 0 && suppressedCount > 0 && !keywordInput.trim() && !sourceFilter && !usageFilter) {
+      return (
+        <div style={boxStyle}>
+          <Empty description={`箱里只有 ${suppressedCount} 条「不再推荐」的灵感，「全部」不含它们`}>
+            <Button type="primary" onClick={() => setListTab('suppressed')}>查看不再推荐</Button>
+          </Empty>
+        </div>
+      );
+    }
+    return (
+      <div style={boxStyle}>
+        <Empty description="当前页签/筛选下没有灵感">
+          <Button onClick={clearFilters}>清除筛选</Button>
+        </Empty>
+      </div>
+    );
+  };
+
   return (
-    <div style={{ padding: '20px 24px 48px', maxWidth: 1200, margin: '0 auto' }}>
+    <div style={{ padding: '20px 24px 48px' }}>
       <PageHeader
         eyebrow="素材与灵感"
         title="灵感暂存箱"
-        description={`共 ${total} 条灵感，随手收藏的金句、桥段与设定`}
+        description={`共 ${allCount} 条灵感，随手收藏的金句、桥段与设定${suppressedCount > 0 ? `（不含不再推荐的 ${suppressedCount} 条）` : ''}`}
         actions={
           <Space>
-            <Button icon={<SearchOutlined />} onClick={() => { setSearchOpen(true); }}>主动搜索</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => { setCreateOpen(true); }}>收藏灵感</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>收藏灵感</Button>
           </Space>
         }
       />
 
-      {/* 状态 tab（全部/最近收藏/待使用/已使用/沉淀/已抑制） */}
       <Tabs
         activeKey={listTab}
         onChange={(k) => {
-          setListTab(k);
-          if (k === 'used') store.setStatusFilter(undefined);
-          else if (k === 'dormant') store.setStatusFilter('dormant');
-          else if (k === 'suppressed') store.setStatusFilter('suppressed');
-          else store.setStatusFilter(undefined);
+          setListTab(k as ListTab);
+          closeDetail();
+          exitBatch();
         }}
         items={[
-          { key: 'all', label: '全部' },
+          { key: 'all', label: tabLabel('全部', counts?.all) },
           { key: 'recent', label: '最近收藏' },
-          { key: 'used', label: '已使用' },
-          { key: 'dormant', label: '沉淀' },
-          { key: 'suppressed', label: '已抑制' },
+          { key: 'used', label: tabLabel('已使用', counts?.used) },
+          { key: 'converted', label: tabLabel('已用上', counts?.converted) },
+          { key: 'dormant', label: tabLabel('先放一放', counts?.dormant) },
+          { key: 'suppressed', label: tabLabel('不再推荐', counts?.suppressed) },
         ]}
       />
 
-      {/* 过滤条 */}
       <Space style={{ marginBottom: 16 }} wrap>
         <Input.Search
-          placeholder="搜索标题/备注/证据原文"
+          placeholder="搜标题/备注/原文，也能按意思找相近的"
           allowClear
           style={{ width: 300 }}
-          defaultValue={keyword}
-          onSearch={(v) => { store.setKeyword(v); }}
+          value={keywordInput}
+          onChange={(e) => onKeywordChange(e.target.value)}
+          onSearch={(v) => void fetchList({ keyword: v.trim() })}
         />
         <Select
-          allowClear
-          placeholder="全部状态"
-          style={{ width: 140 }}
-          value={statusFilter}
-          onChange={(v) => { store.setStatusFilter(v as never); }}
-          options={Object.entries(STATUS_META).map(([k, v]) => ({ value: k, label: v.label }))}
-        />
-        <Select
-          style={{ width: 140 }}
+          style={{ width: 150 }}
           value={sourceFilter}
           onChange={setSourceFilter}
           options={SOURCE_FILTERS}
@@ -785,33 +1066,54 @@ export default function InspirationBox() {
           onChange={setUsageFilter}
           options={USAGE_FILTERS}
         />
-        <Button
-          icon={<MergeCellsOutlined />}
-          onClick={() => openFusionTab()}
-        >
+        <Button icon={<MergeCellsOutlined />} onClick={() => openFusionTab()}>
           融合工作台
         </Button>
         <Button
           icon={batchMode ? <StopOutlined /> : <CheckSquareOutlined />}
-          onClick={() => { setBatchMode((v) => !v); if (batchMode) setSelectedIds(new Set()); }}
+          onClick={() => { if (batchMode) exitBatch(); else setBatchMode(true); }}
         >
           {batchMode ? '退出批量' : '批量管理'}
         </Button>
+        {hasActiveFilter && (
+          <Button type="link" onClick={clearFilters}>清除筛选</Button>
+        )}
       </Space>
 
-      {/* 批量操作条（仅批量模式下出现） */}
       {batchMode && (
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message={
+          title={
             <Space wrap>
               <span>已选 <Text strong>{selectedIds.size}</Text> 项</span>
-              <Button size="small" type="link" onClick={() => setSelectedIds(new Set(Array.isArray(items) ? items.map((i) => i.id) : []))}>全选当前列表</Button>
+              <Button size="small" type="link" onClick={() => setSelectedIds(new Set(items.map((i) => i.id)))}>
+                全选当前可见（{items.length}）
+              </Button>
+              <Button size="small" disabled={selectedIds.size === 0}
+                onClick={() => void handleBatchFeedback('dormant', '先放一放')}>
+                批量先放一放
+              </Button>
+              <Button size="small" disabled={selectedIds.size === 0}
+                onClick={() => void handleBatchFeedback('suppress', '不再推荐')}>
+                批量不再推荐
+              </Button>
+              <Button size="small" disabled={selectedIds.size === 0}
+                onClick={() => void handleBatchFeedback('restore', '恢复可用')}>
+                批量恢复可用
+              </Button>
               <Popconfirm
                 title={`删除选中的 ${selectedIds.size} 条灵感？`}
-                description="将级联删除其证据/魔改版本/反馈，不可恢复。"
+                description={
+                  <div style={{ maxWidth: 360 }}>
+                    <div>将一并删除原文摘录/改写版本/使用记录，不可恢复。</div>
+                    <div style={{ marginTop: 4 }}>
+                      {selectedTitles.slice(0, 10).join('、')}
+                      {selectedTitles.length > 10 ? ` 等 ${selectedTitles.length} 条` : ''}
+                    </div>
+                  </div>
+                }
                 okText="删除"
                 okButtonProps={{ danger: true }}
                 onConfirm={() => void handleBatchDelete()}
@@ -822,12 +1124,12 @@ export default function InspirationBox() {
                 </Button>
               </Popconfirm>
               <Button size="small" onClick={exitBatch}>取消</Button>
+              <Text type="secondary" style={{ fontSize: 12 }}>删除与单删一致，需设备密钥确认</Text>
             </Space>
           }
         />
       )}
 
-      {/* 灵感列表 + 页内详情分栏 (Scheme D) */}
       <InlineSplitPanel
         testId="inspiration-box-split"
         detailOpen={detailOpen}
@@ -836,192 +1138,64 @@ export default function InspirationBox() {
         detailWidth="min(540px, 46%)"
         detailContent={renderDetail()}
       >
-      {loading ? (
-        <div style={{ textAlign: 'center', padding: 48 }}><Spin size="large" /></div>
-      ) : items.length === 0 ? (
-        <div
-          style={{
-            padding: '48px 24px',
-            borderRadius: 12,
-            border: '1px dashed var(--ds-border)',
-            background: 'var(--ds-surface)',
-            textAlign: 'center',
-          }}
-        >
-          <Empty description="暂无灵感，可手动收藏金句/设定，或从 AI 扫榜、阅读器中一键收集">
-            <Space>
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-                收藏第一条灵感
-              </Button>
-              <Button onClick={() => navigate('/market')}>去 AI 扫榜找素材</Button>
-            </Space>
-          </Empty>
-        </div>
-      ) : (
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          {/* 相似机制簇（折叠显示，展开后每个对象独立） */}
-          {clusters.groups.map((group) => {
-            const isOpen = expandedClusters.has(group.key);
-            return (
-              <Card
-                key={group.key}
-                size="small"
-                style={{ background: 'var(--ds-surface)', borderColor: 'var(--ds-border)' }}
-                onClick={() => toggleCluster(group.key)}
-                title={
-                  <Space size={6}>
-                    <BulbOutlined style={{ color: 'var(--ds-accent)' }} />
-                    <Text strong>相似机制：「{group.label}」</Text>
-                    <Tag color="purple">{group.items.length} 条变体</Tag>
-                    <Text type="secondary" style={{ fontSize: 12 }}>（退婚型/驱逐型/身份剥夺型等各自独立，点击展开）</Text>
-                  </Space>
-                }
-              >
-                {!isOpen ? (
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    收起状态：{group.items.map((it) => it.title).slice(0, 4).join('、')}{group.items.length > 4 ? ` 等 ${group.items.length} 条` : ''}
-                  </Text>
-                ) : (
-                  <Row gutter={[12, 12]}>
-                    {group.items.map((item) => (
-                      <Col key={item.id} xs={24} sm={12}>
-                        <Card
-                          hoverable
-                          size="small"
-                          onClick={(e) => { e.stopPropagation(); if (batchMode) toggleSelect(item.id); else openDetail(item.id); }}
-                          title={<Space size={4}>{batchMode && <Checkbox checked={selectedIds.has(item.id)} onClick={(e) => e.stopPropagation()} onChange={() => toggleSelect(item.id)} />}<BulbOutlined />{item.title}</Space>}
-                          style={batchMode && selectedIds.has(item.id) ? { borderColor: 'var(--ds-accent)', boxShadow: '0 0 0 1px var(--ds-accent)' } : undefined}
-                          extra={<Tag color={STATUS_META[item.status]?.color}>{STATUS_META[item.status]?.label || item.status}</Tag>}
-                        >
-                          <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                            {item.user_note ? (
-                              <Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ margin: 0 }}>{item.user_note}</Paragraph>
-                            ) : (
-                              <Text type="secondary" style={{ fontSize: 12 }}>（无备注）</Text>
-                            )}
-                            <Space size={8} wrap>
-                              <Text type="secondary" style={{ fontSize: 12 }}>{SOURCE_META[item.source_type] || item.source_type}</Text>
-                              {isBenchmarkAsset(item) && (
-                                <Tag color={item.benchmark_analysis ? 'success' : 'default'} style={{ fontSize: 11 }}>
-                                  {item.benchmark_analysis ? '已分析' : '未分析'}
-                                </Tag>
-                              )}
-                              {item.usage && <Tag color={USAGE_META[item.usage]?.color} style={{ fontSize: 11 }}>{USAGE_META[item.usage]?.label || item.usage}</Tag>}
-                              {item.source_work && <Text type="secondary" style={{ fontSize: 12 }}>{item.source_work}</Text>}
-                              {item.ai_interpretation && <Tag color="purple" style={{ fontSize: 11 }}>AI已理解</Tag>}
-                              <Text type="secondary" style={{ fontSize: 12 }}>{item.updated_at?.slice(0, 10)}</Text>
-                            </Space>
-                            {/* 资产去向操作（收藏≠进融合工作台，去向由作者主动选择） */}
-                            <Space size={4} wrap>
-                              {isBenchmarkAsset(item) && (
-                                <Button
-                                  size="small"
-                                  type="primary"
-                                  ghost
-                                  icon={<ExperimentOutlined />}
-                                  loading={analyzingBenchmark}
-                                  disabled={analyzingBenchmark}
-                                  onClick={(e) => { e.stopPropagation(); handleBenchmarkAnalyze(item); }}
-                                >
-                                  {item.benchmark_analysis ? '重新分析' : '开始对标分析'}
-                                </Button>
-                              )}
-                              <Button size="small" icon={<MergeCellsOutlined />} onClick={(e) => { e.stopPropagation(); toFusionWorkshop(item); }}>选择资产</Button>
-                              <Button size="small" icon={<RocketOutlined />} onClick={(e) => { e.stopPropagation(); void cardIncubate(item); }}>加入孵化</Button>
-                              <Popconfirm
-                                title="删除这条灵感？"
-                                description="将级联删除其证据/魔改版本/反馈，不可恢复。"
-                                okText="删除"
-                                okButtonProps={{ danger: true }}
-                                onConfirm={() => void handleDelete(item.id)}
-                              >
-                                <Button size="small" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()}>删除</Button>
-                              </Popconfirm>
-                            </Space>
-                          </Space>
-                        </Card>
-                      </Col>
-                    ))}
-                  </Row>
-                )}
-              </Card>
-            );
-          })}
-
-          {/* 未聚类条目 */}
-          <Row gutter={[16, 16]}>
-            {clusters.singles.map((item) => (
-              <Col key={item.id} xs={24} sm={12} lg={8}>
+        {loading ? (
+          <div style={{ textAlign: 'center', padding: 48 }}><Spin size="large" /></div>
+        ) : items.length === 0 ? (
+          renderEmpty()
+        ) : (
+          <Space orientation="vertical" style={{ width: '100%' }} size="middle">
+            {clusters.groups.map((group) => {
+              const isOpen = clusterOpen(group.key);
+              return (
                 <Card
-                  hoverable
+                  key={group.key}
                   size="small"
-                  onClick={(e) => { e.stopPropagation(); if (batchMode) toggleSelect(item.id); else openDetail(item.id); }}
+                  style={{ background: 'var(--ds-surface)', borderColor: 'var(--ds-border)' }}
                   title={
-                    <Space size={4}>
-                      {batchMode && (
-                        <Checkbox
-                          checked={selectedIds.has(item.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => toggleSelect(item.id)}
-                        />
-                      )}
-                      <BulbOutlined />{item.title}
+                    <Space size={6} wrap>
+                      <BulbOutlined style={{ color: 'var(--ds-accent)' }} />
+                      <Text strong>相似机制：「{group.label}」</Text>
+                      <Tag color="purple">{group.items.length} 条变体</Tag>
+                      <Button size="small" type="link" onClick={() => toggleCluster(group.key)}>
+                        {isOpen ? '收起' : '展开'}
+                      </Button>
                     </Space>
                   }
-                  style={batchMode && selectedIds.has(item.id) ? { borderColor: 'var(--ds-accent)', boxShadow: '0 0 0 1px var(--ds-accent)' } : undefined}
-                  extra={<Tag color={STATUS_META[item.status]?.color}>{STATUS_META[item.status]?.label || item.status}</Tag>}
                 >
-                  <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                    {item.user_note ? (
-                      <Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ margin: 0 }}>{item.user_note}</Paragraph>
-                    ) : (
-                      <Text type="secondary" style={{ fontSize: 12 }}>（无备注）</Text>
-                    )}
-                    <Space size={8}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>{SOURCE_META[item.source_type] || item.source_type}</Text>
-                      {isBenchmarkAsset(item) && (
-                        <Tag color={item.benchmark_analysis ? 'success' : 'default'} style={{ fontSize: 11 }}>
-                          {item.benchmark_analysis ? '已分析' : '未分析'}
-                        </Tag>
-                      )}
-                      {item.usage && <Tag color={USAGE_META[item.usage]?.color} style={{ fontSize: 11 }}>{USAGE_META[item.usage]?.label || item.usage}</Tag>}
-                      {item.ai_interpretation && <Tag color="purple" style={{ fontSize: 11 }}>AI已理解</Tag>}
-                      <Text type="secondary" style={{ fontSize: 12 }}>{item.updated_at?.slice(0, 10)}</Text>
-                    </Space>
-                    {/* 资产去向操作（收藏≠进融合工作台，去向由作者主动选择） */}
-                    <Space size={4} wrap>
-                      {isBenchmarkAsset(item) && (
-                        <Button
-                          size="small"
-                          type="primary"
-                          ghost
-                          icon={<ExperimentOutlined />}
-                          loading={analyzingBenchmark}
-                          disabled={analyzingBenchmark}
-                          onClick={(e) => { e.stopPropagation(); handleBenchmarkAnalyze(item); }}
-                        >
-                          {item.benchmark_analysis ? '重新分析' : '开始对标分析'}
-                        </Button>
-                      )}
-                      <Button size="small" icon={<MergeCellsOutlined />} onClick={(e) => { e.stopPropagation(); toFusionWorkshop(item); }}>选择资产</Button>
-                      <Button size="small" icon={<RocketOutlined />} onClick={(e) => { e.stopPropagation(); void cardIncubate(item); }}>加入孵化</Button>
-                      <Popconfirm
-                        title="删除这条灵感？"
-                        description="将级联删除其证据/魔改版本/反馈，不可恢复。"
-                        okText="删除"
-                        okButtonProps={{ danger: true }}
-                        onConfirm={() => void handleDelete(item.id)}
-                      >
-                        <Button size="small" danger icon={<DeleteOutlined />} onClick={(e) => e.stopPropagation()}>删除</Button>
-                      </Popconfirm>
-                    </Space>
-                  </Space>
+                  {!isOpen ? (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      已收起：{group.items.map((it) => it.title).slice(0, 4).join('、')}
+                      {group.items.length > 4 ? ` 等 ${group.items.length} 条` : ''}
+                    </Text>
+                  ) : (
+                    <Row gutter={[12, 12]}>
+                      {group.items.map((item) => (
+                        <Col key={item.id} xs={24} sm={12}>{renderCard(item)}</Col>
+                      ))}
+                    </Row>
+                  )}
                 </Card>
-              </Col>
-            ))}
-          </Row>
-        </Space>
-      )}
+              );
+            })}
+            <Row gutter={[16, 16]}>
+              {clusters.singles.map((item) => (
+                <Col key={item.id} xs={24} sm={12} lg={8}>{renderCard(item)}</Col>
+              ))}
+            </Row>
+            <div style={{ textAlign: 'center', padding: '8px 0' }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已显示 {items.length} / 共 {total} 条
+              </Text>
+              {items.length < total && (
+                <div style={{ marginTop: 8 }}>
+                  <Button loading={loadingMore} onClick={() => void loadMore()}>
+                    加载更多
+                  </Button>
+                </div>
+              )}
+            </div>
+          </Space>
+        )}
       </InlineSplitPanel>
 
       {/* 新建灵感 Modal */}
@@ -1036,12 +1210,12 @@ export default function InspirationBox() {
       >
         <Form form={createForm} layout="vertical">
           <Form.Item name="title" label="灵感标题" rules={[{ required: true, message: '请输入标题' }]}>
-            <Input placeholder="一句话概括这个灵感，如：神秘古剑的成长线" />
+            <Input placeholder="一句话概括这个灵感，如：神秘古剑的成长线" maxLength={200} showCount />
           </Form.Item>
           <Form.Item name="user_note" label="备注（可选）">
             <Input.TextArea rows={2} placeholder="为什么值得留下 / 想怎么用" />
           </Form.Item>
-          <Divider style={{ margin: '8px 0' }} plain>附带原文证据（可选，推荐）</Divider>
+          <Divider style={{ margin: '8px 0' }} plain>附带原文摘录（可选，推荐）</Divider>
           <Form.Item name="raw_text" label="原文摘录">
             <Input.TextArea rows={3} placeholder="从书中选中的文字 / 复制的片段" />
           </Form.Item>
@@ -1051,9 +1225,28 @@ export default function InspirationBox() {
         </Form>
       </Modal>
 
+      {/* 编辑 Modal */}
+      <Modal
+        title="编辑灵感"
+        open={editOpen}
+        onOk={() => void handleEdit()}
+        onCancel={() => setEditOpen(false)}
+        okText="保存"
+        cancelText="取消"
+      >
+        <Form form={editForm} layout="vertical">
+          <Form.Item name="title" label="灵感标题" rules={[{ required: true, message: '请输入标题' }]}>
+            <Input maxLength={200} showCount />
+          </Form.Item>
+          <Form.Item name="user_note" label="备注">
+            <Input.TextArea rows={3} placeholder="为什么值得留下 / 想怎么用" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
       {/* 追加证据 Modal */}
       <Modal
-        title="追加证据（跨章节收藏同一个东西）"
+        title="补原文摘录（跨章节收藏同一个东西）"
         open={evOpen}
         onOk={() => void handleAppendEvidence()}
         onCancel={() => { setEvOpen(false); evForm.resetFields(); }}
@@ -1075,23 +1268,29 @@ export default function InspirationBox() {
 
       {/* 魔改 Modal */}
       <Modal
-        title="魔改成我的（生成独立变体，不覆盖原灵感）"
+        title="改成我的版本（不覆盖原灵感）"
         open={transformOpen}
         onOk={() => void handleTransform()}
         onCancel={() => { setTransformOpen(false); transformForm.resetFields(); }}
         confirmLoading={transforming}
-        okText="生成魔改方案"
+        okText="生成我的版本"
         cancelText="取消"
       >
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          message="AI 会把核心机制转译成目标作品版本；原灵感与证据不会被改动。"
+          title="AI 会把核心机制改成适合你作品的版本；原灵感与原文摘录不会被改动。"
         />
         <Form form={transformForm} layout="vertical">
           <Form.Item name="target_work_id" label="目标作品（可选）">
-            <Input placeholder="如：我的新书《XX》，留空为通用转译" />
+            <Select
+              allowClear
+              showSearch
+              placeholder="选择我的作品，留空为通用转译"
+              optionFilterProp="label"
+              options={novels.map((n) => ({ value: n.id, label: n.title }))}
+            />
           </Form.Item>
           <Form.Item name="instruction" label="附加要求（可选）">
             <Input.TextArea rows={2} placeholder="如：改成悬疑基调 / 换主角性别" />
@@ -1099,9 +1298,9 @@ export default function InspirationBox() {
         </Form>
       </Modal>
 
-      {/* 转大纲 Modal */}
+      {/* 转大纲 Modal：选真实作品 + 默认带最新魔改 */}
       <Modal
-        title="加入大纲（T7 溯源）"
+        title="加入大纲"
         open={convertOpen}
         onOk={() => void handleConvert()}
         onCancel={() => { setConvertOpen(false); convertForm.resetFields(); }}
@@ -1109,28 +1308,53 @@ export default function InspirationBox() {
         okText="加入大纲"
         cancelText="取消"
       >
-        <Form form={convertForm} layout="vertical">
-          <Form.Item name="target_work_id" label="目标作品" rules={[{ required: true, message: '请输入目标作品' }]}>
-            <Input placeholder="要加入哪部作品的大纲" />
+        <Form form={convertForm} layout="vertical" initialValues={{ use_transformation: true, target_work_id: novels.length === 1 ? novels[0].id : undefined }}>
+          <Form.Item
+            name="target_work_id"
+            label="目标作品"
+            rules={[{ required: true, message: '请选择目标作品' }]}
+          >
+            <Select
+              showSearch
+              placeholder={novels.length > 0 ? '选择要加入大纲的作品' : '暂无作品，请先在书架创建作品'}
+              optionFilterProp="label"
+              options={novels.map((n) => ({ value: n.id, label: n.title }))}
+            />
           </Form.Item>
+          {(detail?.transformations?.length ?? 0) > 0 ? (
+            <Form.Item name="use_transformation" valuePropName="checked">
+              <Checkbox>带入最新改写版本（共 {detail?.transformations?.length} 个版本，取最新）</Checkbox>
+            </Form.Item>
+          ) : (
+            <Alert type="info" showIcon title="尚无改写版本，将把灵感备注/标题加入大纲" />
+          )}
         </Form>
       </Modal>
 
-      {/* 加入孵化中心 Modal（复用 IndexedDB 孵化项目，不新造表） */}
+      {/* 加入孵化中心 Modal */}
       <Modal
         title="加入孵化中心"
         open={incubateOpen}
         onOk={() => void handleIncubate()}
-        onCancel={() => { setIncubateOpen(false); }}
+        onCancel={() => setIncubateOpen(false)}
         confirmLoading={incubating}
-        okText="创建孵化项目"
+        okText={detail?.incubation_project_id ? '仍要新建孵化项目' : '创建孵化项目'}
         cancelText="取消"
       >
+        {detail?.incubation_project_id && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title="这条灵感已进过孵化"
+            description="再次加入会新建一个孵化项目；也可以取消后点「打开孵化项目」回到已有项目。"
+          />
+        )}
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          message="将灵感（含最新魔改版本）作为新孵化项目的故事来源，带入主线大纲草稿；可在孵化中心继续完善世界观、人设与大纲。原灵感不会被改动。"
+          title="将灵感（含最新改写版本）作为新孵化项目的故事来源，带入主线大纲草稿；原灵感不会被改动。"
         />
         <Form layout="vertical">
           <Form.Item label="孵化项目名" required>
@@ -1143,46 +1367,6 @@ export default function InspirationBox() {
         </Form>
       </Modal>
 
-      {/* 主动搜索弹窗 */}
-      <Modal
-        destroyOnClose={true}
-        title="主动搜索灵感"
-        open={searchOpen}
-        onCancel={() => { setSearchOpen(false); }}
-        footer={null}
-        centered
-        width={520}
-      >
-        <Space.Compact style={{ width: '100%', marginBottom: 16 }}>
-          <Input
-            placeholder="输入要找回的灵感关键词"
-            value={searchQuery}
-            onChange={(e) => { setSearchQuery(e.target.value); }}
-            onPressEnter={() => void handleSearch()}
-          />
-          <Button type="primary" icon={<SearchOutlined />} loading={searching} onClick={() => void handleSearch()}>搜索</Button>
-        </Space.Compact>
-        {searchResults.length === 0 && !searching && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="输入关键词搜索，回车确认" />
-        )}
-        <Space direction="vertical" style={{ width: '100%', maxHeight: '60vh', overflowY: 'auto' }} size="middle">
-          {searchResults.map((r) => (
-            <Card key={r.id} size="small" hoverable onClick={() => { setSearchOpen(false); openDetail(r.id); }}>
-              <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                <Text strong>{r.title}</Text>
-                {r.reason && <Text type="secondary" style={{ fontSize: 12 }}>匹配原因：{r.reason}</Text>}
-                {r.evidence_excerpt && <Text style={{ fontSize: 12 }}>{excerpt(r.evidence_excerpt, 100)}</Text>}
-                <Space size={8}>
-                  {r.source_work_id && <Tag style={{ fontSize: 11 }}>{r.source_work_id}</Tag>}
-                  {r.chapter_id && <Tag style={{ fontSize: 11 }}>第{r.chapter_id}章</Tag>}
-                </Space>
-              </Space>
-            </Card>
-          ))}
-        </Space>
-      </Modal>
-
-      {/* 选择资产 Drawer（Asset Picker：候选资产清单 → 勾选 → 加入融合工作台） */}
       <AssetPickerDrawer
         item={pickerItem}
         onClose={() => setPickerItem(null)}
@@ -1193,12 +1377,10 @@ export default function InspirationBox() {
 }
 
 /* ================= 选择资产 Drawer（Asset Picker） =================
- * 把一个灵感对象展开为候选创作资产清单（对标 15 字段 → 商业资产；拆书基因 → 创作技巧；
- * 普通灵感 → 用户灵感），作者勾选要融合的字段后加入融合工作台。
- * 收藏 ≠ 融合：只有作者主动勾选确认的字段才进入 FusionSession，不塞整本书。
+ * 把一个灵感对象展开为候选创作资产清单，作者勾选后加入融合工作台；
+ * 加入成功回写去向 fusion（已使用口径）。
  */
 
-/** AI 推荐的必选对标字段（Asset Picker 默认勾选，作者可改）：商业定位/核心卖点/主角模型 */
 const RECOMMENDED_BENCH_FIELDS = new Set([
   'business_positioning',
   'core_selling_points',
@@ -1208,31 +1390,26 @@ const RECOMMENDED_BENCH_FIELDS = new Set([
 function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
   item: InspirationObject | null;
   onClose: () => void;
-  /** 加入融合工作台成功后回调：主组件就地打开融合抽屉（不再 navigate 跳独立页） */
   onOpenFusion: (sessionId?: string) => void;
 }) {
   const fusionStore = useFusionStore();
+  const recordUsage = useInspirationBoxStore((s) => s.recordUsage);
   const { sessions, sessionsLoaded, loadSessions } = fusionStore;
   const [candidates, setCandidates] = useState<ReturnType<typeof assetCandidatesFromObject>>([]);
-  // 勾选集合（key → true）
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  // 目标工作台：'' = 新建（输入名称）；否则为已有 session id
   const [targetSessionId, setTargetSessionId] = useState('');
   const [newName, setNewName] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // 打开时：加载会话列表 + 计算候选资产（AI 推荐采用 → 默认只勾核心三项，其余作者按需决定）
   useEffect(() => {
     if (!item) return;
     const cands = assetCandidatesFromObject(item);
     setCandidates(cands);
     const hasBenchField = cands.some((c) => !!c.asset.benchmark_field);
     if (hasBenchField) {
-      // 对标 15 字段：默认勾选 AI 推荐的 3 项核心资产（商业定位/核心卖点/主角模型）
       const recommended = cands.filter((c) => c.asset.benchmark_field && RECOMMENDED_BENCH_FIELDS.has(c.asset.benchmark_field));
       setChecked(new Set((recommended.length > 0 ? recommended : cands).map((c) => c.key)));
     } else {
-      // 普通灵感/拆书基因：候选少且是作者主动选择，默认全选
       setChecked(new Set(cands.map((c) => c.key)));
     }
     setTargetSessionId('');
@@ -1256,7 +1433,7 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
   const handleSubmit = async () => {
     if (!item) return;
     if (selectedAssets.length === 0) {
-      message.warning('请至少勾选一项资产');
+      message.warning('请至少勾选一项素材');
       return;
     }
     const assets = selectedAssets.map((c) => c.asset);
@@ -1266,7 +1443,6 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
       let skipped = 0;
       let sid: string | null = null;
       if (targetSessionId) {
-        // 加入已有工作台（逐项添加，后端幂等去重）
         await fusionStore.openSession(targetSessionId);
         for (const a of assets) {
           const { asset, duplicate } = await fusionStore.addAsset(a);
@@ -1277,7 +1453,6 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
         }
         sid = targetSessionId;
       } else {
-        // 新建工作台（名称 = 新名称或来源作品名）
         const name = newName.trim() || `融合：${(item.source_work || item.title).slice(0, 20)}`;
         const session = await fusionStore.createSession(name, assets);
         if (session) {
@@ -1285,17 +1460,16 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
           sid = session.id;
         }
       }
-      if (added > 0 && sid) {
+      if ((added > 0 || skipped > 0) && sid) {
+        // 真进过融合才回写去向（此前 usage=fusion 只等于扫榜收藏过）
+        await recordUsage(item.id, 'fusion', { fusion_session_id: sid });
         message.success(
-          skipped > 0
-            ? `已加入融合工作台 ${added} 项资产，${skipped} 项已在当前融合方案中`
-            : `已加入融合工作台 ${added} 项资产`
+          skipped > 0 && added > 0
+            ? `已加入融合工作台 ${added} 项素材，${skipped} 项已在当前融合方案中`
+            : skipped > 0
+              ? '所选素材均已在当前融合方案中'
+              : `已加入融合工作台 ${added} 项素材`,
         );
-        onClose();
-        // 就地打开该会话的工作台（自动加载刚才选择的资产），不再跳独立页打断灵感箱上下文
-        onOpenFusion(sid);
-      } else if (skipped > 0 && added === 0 && sid) {
-        message.info('所选资产均已在当前融合方案中');
         onClose();
         onOpenFusion(sid);
       } else {
@@ -1311,9 +1485,9 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
 
   return (
     <Modal
-      destroyOnClose={true}
+      destroyOnHidden
       centered
-      title="选择资产 → 加入融合工作台"
+      title="选素材 → 加入融合工作台"
       open={!!item}
       onCancel={onClose}
       width={560}
@@ -1333,16 +1507,16 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
       }
     >
       {item && (
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Space orientation="vertical" style={{ width: '100%' }} size="middle">
           <Alert
             type="info"
             showIcon
-            description={`「${item.title}」可拆解为以下创作资产。已按 AI 推荐默认勾选核心三项（商业定位/核心卖点/主角模型），其余按需勾选，勾选后才会加入融合工作台。`}
+            description={`「${item.title}」可拆成以下素材。已按 AI 推荐默认勾选核心三项（商业定位/核心卖点/主角模型），其余按需勾选，勾选后才会加入融合工作台。`}
           />
           {candidates.length === 0 ? (
-            <Empty description="该灵感暂无可拆解资产（对标分析后即有 15 字段可拆）" />
+            <EmptyState icon="library" title="该灵感暂无可拆的素材（对标分析后即有 15 项可拆）" size="compact" />
           ) : (
-            <Space direction="vertical" style={{ width: '100%' }} size="small">
+            <Space orientation="vertical" style={{ width: '100%' }} size="small">
               {candidates.map((c) => {
                 const isRecommended = !!c.asset.benchmark_field && RECOMMENDED_BENCH_FIELDS.has(c.asset.benchmark_field);
                 return (
@@ -1356,7 +1530,7 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
                       borderColor: isRecommended ? 'var(--ds-success)' : checked.has(c.key) ? 'var(--ds-success)' : undefined,
                     }}
                   >
-                    <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                    <Space orientation="vertical" size={4} style={{ width: '100%' }}>
                       <Space wrap>
                         <Checkbox
                           checked={checked.has(c.key)}
@@ -1378,7 +1552,7 @@ function AssetPickerDrawer({ item, onClose, onOpenFusion }: {
           )}
 
           <Divider style={{ margin: '8px 0' }} plain>目标融合工作台</Divider>
-          <Space direction="vertical" style={{ width: '100%' }}>
+          <Space orientation="vertical" style={{ width: '100%' }}>
             {sessions.length > 0 && (
               <Select
                 placeholder="选择已有工作台（默认新建）"

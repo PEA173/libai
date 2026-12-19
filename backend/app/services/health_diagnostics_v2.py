@@ -557,82 +557,100 @@ async def _check_provider_ledger_consistency() -> Tuple[str, str, List[Dict[str,
 
 
 async def _check_cache_service() -> Tuple[str, str, List[Dict[str, Any]]]:
-    is_packaged = os.environ.get("LIZUI_PACKAGED") == "1"
-    if is_packaged:
-        return "ok", "已启用内置轻量缓存（进程内模式）", []
-    from app.api.health import _ping_redis, _is_port_open
+    """缓存判定走 health_state 单一真源（与状态详情同口径）：
+    未显式配置外部缓存时，进程内回退实测可用即正常（信息级，不进问题列表、不推启动按钮），
+    开发态与打包态同口径；只有显式配置了外部缓存却连不上/端口冲突才 warning。"""
+    from app.services.health_state import get_cache_state
 
-    ping_ok, ping_err = await asyncio.to_thread(_ping_redis)
-    if ping_ok:
-        return "ok", "本地缓存服务运行正常", []
-    port_open = _is_port_open("127.0.0.1", 6379)
-    if port_open and ping_err:
+    state = await get_cache_state()
+    if not state["is_problem"]:
+        return "ok", state["summary"], []
+    if state["issue_id"] == "cache_port_conflict":
         return (
             "warning",
-            "本地缓存端口被占用或鉴权不匹配",
+            state["summary"],
             [
                 _make_issue(
                     issue_id="cache_port_conflict",
                     level="warning",
                     layer="L0",
                     tier="L3",
-                    title="本地缓存服务连接受阻",
-                    detail="本地缓存默认端口已被占用或访问凭据不匹配，当前已自动降级为内存缓存。",
+                    title="外部缓存服务连接受阻",
+                    detail="你配置的外部缓存端口已被占用或访问凭据不匹配，当前已自动回退为进程内缓存。",
                     cause="本机已有其他服务占用该端口，或缓存服务使用了不同配置启动。",
                     impact="不影响作品保存，但重启软件后临时缓存会清空。",
-                    guide="如无需外部缓存可忽略；如需启用，请关闭冲突服务后重启软件。",
+                    guide="如不再需要外部缓存，可移除相关配置后重启软件；如需启用，请关闭冲突服务后重启软件。",
+                )
+            ],
+        )
+    if state["issue_id"] == "cache_in_process_failed":
+        return (
+            "warning",
+            state["summary"],
+            [
+                _make_issue(
+                    issue_id="cache_in_process_failed",
+                    level="warning",
+                    layer="L0",
+                    tier="L3",
+                    title="缓存不可用",
+                    detail="进程内缓存实测写入/读回失败，临时检索缓存当前不可用。",
+                    cause="运行环境内存状态异常。",
+                    impact="不影响作品正文存储，但部分临时缓存会失效。",
+                    guide="请重启软件后重新检测；若反复出现，可打开日志目录查看近期记录。",
                 )
             ],
         )
     return (
         "warning",
-        "本地缓存服务未运行（当前回退为进程内缓存）",
+        state["summary"],
         [
             _make_issue(
                 issue_id="redis_down",
                 level="warning",
                 layer="L0",
                 tier="L1",
-                title="本地缓存服务未启动",
-                detail="外部本地缓存服务当前未运行，软件已自动降级为内存缓存模式。",
+                title="外部缓存服务连不上",
+                detail="你配置的外部缓存服务当前未运行，软件已自动回退为进程内缓存。",
                 cause="开机后缓存服务未自动拉起或被手动关闭。",
                 impact="重启软件后部分临时检索缓存会清空，不影响作品正文存储。",
                 fixable=True,
                 fix_action="start_redis",
-                fix_label="启动本地缓存服务",
+                fix_label="启动外部缓存服务",
             )
         ],
     )
 
 
 async def _check_local_engine() -> Tuple[str, str, List[Dict[str, Any]]]:
-    from app.core.ollama_manager import BINARY_SOURCE_MISSING, get_manager
+    """本地引擎判定走 health_state 单一真源（与状态详情同口径）：
+    纯云端用户（未选中/未启用/无已下载本地模型）引擎未启动是信息级，
+    不进问题列表、不推启动按钮；真在用本地模型却未响应才 warning。"""
+    from app.services.health_state import get_local_engine_state
 
-    mgr = get_manager()
-    responding = await mgr.is_ollama_responding(use_cache=False)
-    if responding:
-        return "ok", "本地模型引擎运行中", []
-    if mgr.binary_source != BINARY_SOURCE_MISSING and os.path.isfile(mgr.binary_path):
-        return (
-            "warning",
-            "本地模型引擎待命中（未启动）",
-            [
-                _make_issue(
-                    issue_id="ollama_down",
-                    level="warning",
-                    layer="L0",
-                    tier="L1",
-                    title="本地模型引擎尚未启动",
-                    detail="已检测到本机可用的本地推理引擎，但当前处于未运行状态。",
-                    cause="未启用本地模型或引擎尚未被唤醒。",
-                    impact="仅影响离线本地模型；云端模型不受影响。",
-                    fixable=True,
-                    fix_action="start_ollama",
-                    fix_label="拉起本地模型引擎",
-                )
-            ],
-        )
-    return "ok", "未安装离线引擎（当前使用云端模型）", []
+    state = await get_local_engine_state()
+    if not state["is_problem"]:
+        return "ok", state["summary"], []
+    reasons = "；".join(state["intent"].get("reasons") or [])
+    return (
+        "warning",
+        state["summary"],
+        [
+            _make_issue(
+                issue_id="ollama_down",
+                level="warning",
+                layer="L0",
+                tier="L1",
+                title="本地模型引擎尚未启动",
+                detail=f"本地模型引擎已安装但当前未运行（{reasons}）。" if reasons else "本地模型引擎已安装但当前未运行。",
+                cause="引擎尚未被唤醒，或此前启动后已退出。",
+                impact="离线本地模型当前不可用；云端模型不受影响。",
+                fixable=True,
+                fix_action="start_ollama",
+                fix_label="拉起本地模型引擎",
+            )
+        ],
+    )
 
 
 # ==================== L1 深度探针（按需触发） ====================
@@ -649,7 +667,16 @@ async def _check_key_pool_and_recent_errors() -> Tuple[str, str, List[Dict[str, 
         pool_checked = True
         for pool_url, pool_info in status_map.items():
             keys = pool_info.get("keys") if isinstance(pool_info, dict) else []
-            if keys and all(k.get("status") in ("cooldown", "invalid", "exhausted") for k in keys if isinstance(k, dict)):
+            # 只看启用密钥：禁用条目状态恒为 normal，混进来会让「启用全冷却」永远判不出；
+            # permission（403）与 cooldown/invalid 同属不可用，一并计。
+            enabled_keys = [
+                k for k in keys
+                if isinstance(k, dict) and k.get("enabled", True)
+            ]
+            if enabled_keys and all(
+                k.get("status") in ("cooldown", "invalid", "permission", "exhausted")
+                for k in enabled_keys
+            ):
                 cooled_pools.append(str(pool_url))
     except Exception as exc:
         logger.warning("[HealthV2] 读取密钥池状态失败: %s", exc)
@@ -758,7 +785,9 @@ async def _check_backup_integrity() -> Tuple[str, str, List[Dict[str, Any]]]:
     def _inspect() -> Tuple[str, str, List[Dict[str, Any]]]:
         from app.services.backup_health_service import BackupHealthService
         report = BackupHealthService.check_backup_health() or {}
-        latest = report.get("latest_backup") or {}
+        reports = report.get("reports") or []
+        usable = [r for r in reports if r.get("latest_stamp")]
+        latest = min(usable, key=lambda r: r.get("age_days") if r.get("age_days") is not None else 1e9, default={})
         if not latest:
             return (
                 "warning",
@@ -779,7 +808,9 @@ async def _check_backup_integrity() -> Tuple[str, str, List[Dict[str, Any]]]:
                     )
                 ],
             )
-        db_file = latest.get("db_path") or latest.get("path")
+        _root = Path(str(latest.get("path") or ""))
+        _stamp = str(latest.get("latest_stamp") or "")
+        db_file = str(_root / _stamp / "data" / "app.db") if _stamp else ""
         if not db_file or not Path(str(db_file)).is_file():
             return (
                 "incomplete",
@@ -901,7 +932,8 @@ async def _check_startup_routes_canary() -> Tuple[str, str, List[Dict[str, Any]]
     routes_ready = bool(snap.get("routes_ready"))
     elapsed = float(snap.get("elapsed_seconds") or 0.0)
 
-    if phase == "degraded":
+    failed = [f for f in (snap.get("routes_failed") or []) if not f.get("optional")]
+    if phase == "degraded" or failed:
         return "error", "部分功能模块启动异常（路由挂载降级）", [
             _make_issue(
                 issue_id="startup_routes_degraded",
@@ -909,11 +941,11 @@ async def _check_startup_routes_canary() -> Tuple[str, str, List[Dict[str, Any]]
                 layer="L0",
                 tier="L3",
                 title="部分后端功能模块未能正常启动",
-                detail="启动阶段有功能模块挂载失败，可能导致部分页面提示服务不可用。",
+                detail="启动阶段有功能模块挂载失败：" + ("；".join(str(f.get("module")) for f in failed) or "见日志") + "，可能导致部分页面提示服务不可用。",
                 cause="后台路由挂载过程中出现未恢复异常，启动状态停留在降级态。",
                 impact="受影响的页面（如本地引擎、灵感箱、上下文计量等）可能持续返回 503。",
-                goto="/settings/health",
-                guide="请前往系统健康页查看日志并重启软件。",
+                goto=None,
+                guide="你已在健康页：看本页下方日志信息定位模块，重启软件后重新诊断。",
             )
         ]
     if not routes_ready:
@@ -928,8 +960,8 @@ async def _check_startup_routes_canary() -> Tuple[str, str, List[Dict[str, Any]]
                     detail=f"软件已启动 {int(elapsed)} 秒，但延迟功能路由仍未完成加载。",
                     cause="某个扩展模块初始化卡顿或异常退出。",
                     impact="依赖扩展路由的界面可能持续报错或加载失败。",
-                    goto="/settings/health",
-                    guide="请尝试重启软件以重新挂载扩展路由。",
+                    goto=None,
+                    guide="请重启软件以重新挂载扩展路由，重启后回到本页重新诊断。",
                 )
             ]
         return "warning", f"功能路由仍在后台加载中（{int(elapsed)}s）", []
@@ -969,8 +1001,8 @@ async def _check_secondary_databases() -> Tuple[str, str, List[Dict[str, Any]]]:
                 detail=f"检测到 {', '.join(broken)} 存在读写或校验异常。",
                 cause="异常断电或磁盘写入中断。",
                 impact="对应功能（对话记忆或榜单缓存）可能读取异常，不影响主作品正文。",
-                goto="/settings/health",
-                guide="可备份后移走损坏的辅助库文件，重启软件自动重建。",
+                goto=None,
+                guide="可备份后移走损坏的辅助库文件，重启软件自动重建，再回本页重新诊断。",
             )
         ]
     if not checked:
@@ -996,25 +1028,24 @@ async def _check_embedded_ollama_binary() -> Tuple[str, str, List[Dict[str, Any]
         size_mb = round(found.stat().st_size / (1024 * 1024), 1)
         return "ok", f"内置本地推理程序在位（{size_mb} MB）", []
 
-    # 区分“未配置本地模型（纯云端，缺失可接受）”与“已配置本地模型（缺失为 error）”
+    # 区分“未配置本地模型（纯云端，缺失可接受）”与“在用本地模型（缺失为 error）”：
+    # 意图判定与 _check_local_engine 同真源（选中/启用/功能路由/已下载任一成立即算在用）。
     has_local_model = False
     try:
         from app.core.llm_helper import load_model_config
+        from app.core.ollama_manager import get_manager
+        from app.services.health_state import count_downloaded_local_models, local_engine_intent
 
         cfg = load_model_config() or {}
-        for m in cfg.get("models") or []:
-            if not isinstance(m, dict) or m.get("enabled") is False:
-                continue
-            prov = str(m.get("provider") or m.get("providerId") or "").lower()
-            base_url = str(m.get("baseUrl") or m.get("base_url") or "").lower()
-            if "ollama" in prov or "11434" in base_url or m.get("isLocal"):
-                has_local_model = True
-                break
+        downloaded = await asyncio.to_thread(
+            count_downloaded_local_models, getattr(get_manager(), "models_dir", "")
+        )
+        has_local_model = bool(local_engine_intent(cfg, downloaded)["wanted"])
     except Exception as exc:
         logger.debug("[HealthV3] 读取本地模型配置失败: %s", exc)
 
     if not has_local_model:
-        return "ok", "未检测到内置本地推理程序（当前仅使用云端模型）", []
+        return "ok", "未启用本地模型（云端正常）", []
 
     return "error", "已配置本地模型，但未检测到内置推理程序文件", [
         _make_issue(
@@ -1149,13 +1180,21 @@ async def run_health_diagnostics_v2(mode: str = "fast") -> Dict[str, Any]:
             summary["incomplete"] += 1
         issues.extend(check_issues)
 
-    healthy = summary["error"] == 0 and summary["warning"] == 0 and summary["incomplete"] == 0
+    # 顶部计数与问题列表同源：issue_counts 按问题条目计，信息级（ok）不进「发现的问题」；
+    # summary 是逐项检查的四态计数（明细用），个别 warning 检查若无对应问题条目不算问题。
+    issue_counts = {"error": 0, "warning": 0, "incomplete": 0}
+    for issue in issues:
+        lvl = issue.get("level")
+        if lvl in issue_counts:
+            issue_counts[lvl] += 1
+    healthy = len(issues) == 0
     return {
         "success": True,
         "mode": normalized_mode,
         "healthy": healthy,
         "checked_at": datetime.now().isoformat(),
         "summary": summary,
+        "issue_counts": issue_counts,
         "checks": checks,
         "issues": issues,
     }
@@ -1265,7 +1304,7 @@ async def repair_reset_cooled_keys() -> Dict[str, Any]:
 async def repair_trigger_backup() -> Dict[str, Any]:
     from app.services.backup_health_service import BackupHealthService
 
-    res = await asyncio.to_thread(BackupHealthService.trigger_backup, None, True)
+    res = await asyncio.to_thread(lambda: BackupHealthService.trigger_backup(light=True))
     if res and res.get("success"):
         return {"success": True, "message": "已成功创建新的本地安全备份"}
     return {"success": False, "message": str((res or {}).get("message") or "创建备份失败，请稍后重试")}

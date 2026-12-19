@@ -12,7 +12,7 @@
   --ds-bg-surface-elevated: var(--ds-neutral-0);
   --ds-bg-surface-hover: var(--ds-alpha-black-4);
   --ds-bg-surface-pressed: var(--ds-alpha-black-6);
-  --ds-bg-surface-selected: var(--ds-alpha-black-6);
+  --ds-bg-surface-selected: var(--ds-brand-a10);
   --ds-bg-inverse: var(--ds-neutral-900);
   --ds-bg-scrim: var(--ds-alpha-black-40);
   --ds-bg-glass: var(--ds-alpha-white-78);
@@ -20,7 +20,7 @@
   --ds-border-subtle: var(--ds-alpha-black-6);
   --ds-border-strong: var(--ds-neutral-200);
   --ds-border-inverse: var(--ds-alpha-white-10);
-  --ds-text-primary: var(--ds-neutral-900);
+  --ds-text-primary: var(--ds-neutral-700);
   --ds-text-secondary: var(--ds-neutral-500);
   --ds-text-tertiary: var(--ds-neutral-400);
   --ds-text-disabled: var(--ds-neutral-300);
@@ -95,5 +95,5 @@
   --ds-text-tertiary: var(--ds-neutral-500);
   --ds-text-disabled: var(--ds-neutral-600);
   --ds-text-inverse: var(--ds-neutral-900);
-  --ds-text-on-brand: var(--ds-neutral-900);
+  --ds-text-on-brand: var(--ds-neutral-0);
 }

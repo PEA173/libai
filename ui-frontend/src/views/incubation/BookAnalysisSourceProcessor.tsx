@@ -38,6 +38,7 @@ import {
 } from '@ant-design/icons';
 import { useParams } from 'react-router-dom';
 import { deconstructBook, deconstructBatch, deconstructFull, deconstructLocalStream } from '@/api/inspiration';
+import { parseBookIds, deconstructDisplayTitle } from '@/utils/incubationAdaptive';
 import { getDeconstructHistory } from '@/api/incubate';
 import { DeconAssetsCards } from '@/lib/deconAssets';
 import { useDownloadStore } from '@/stores/useNovelDownloadStore';
@@ -88,12 +89,18 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
   const [loading, setLoading] = useState(false);
   const [selectedBook, setSelectedBook] = useState<DeconstructBook | null>(null);
   const [showDetailModal, setShowDetailModal] = useState(false);
-  const [resolution, setResolution] = useState<'L1' | 'L2'>('L2');
+  // 按 ID 拆书后端只看简介/分类（所谓 L2 深度此前与 L1 同路、假档位）；
+  // 真读正文的深度拆走上传 txt / 全文拆解。档位选择器下线，不再假装。
+  const resolution = 'L1' as const;
+  const [batchPlatform, setBatchPlatform] = useState<PlatformType>('fanqie');
+  const [batchGender, setBatchGender] = useState<'male' | 'female'>(
+    project?.blueprint?.channel === 'female' ? 'female' : 'male',
+  );
   const [batchBooks, setBatchBooks] = useState<string>('');
-  /* 上传位置：选择书籍清单 / 拆书素材文件，识别书籍 ID 后预填批量解构 */
+  /* 上传位置：选择书籍清单 / 拆书素材文件，识别书籍 ID 后预填批量拆解 */
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
   
-  // 单本解构受控表单状态
+  // 单本拆解受控表单状态
   const [singleForm, setSingleForm] = useState<{
     bookId: string;
     title: string;
@@ -142,10 +149,10 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
             delete pollingTasksRef.current[taskId];
             
             if (newStatus === 'completed') {
-              message.success(`《${bookId}》解构完成`);
+              message.success(`《${bookId}》拆解完成`);
               loadCachedResultsRef.current(); // 刷新列表获取完整结果
             } else if (newStatus === 'failed') {
-              message.error(`《${bookId}》解构失败: ${task.error || '未知错误'}`);
+              message.error(`《${bookId}》拆解失败: ${task.error || '未知错误'}`);
             }
           }
         }
@@ -163,7 +170,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
   const loadCachedResults = useCallback(async () => {
     setLoading(true);
     try {
-      // 调用后端获取历史解构记录
+      // 调用后端获取历史拆解记录
       const res = await getDeconstructHistory({ limit: 50 });
       const data = res?.data ?? res;
       const history = Array.isArray(data) ? data : (data?.items || []);
@@ -196,7 +203,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
     } catch (e: any) {
       // 历史列表依赖后端能力，取不到时按空历史降级，不打断拆书主流程
       console.warn('拆书历史加载失败（按空历史降级）:', e);
-      message.warning('暂时无法读取历史解构记录，仍可正常发起新的解构');
+      message.warning('暂时无法读取历史拆解记录，仍可正常发起新的拆解');
     } finally {
       setLoading(false);
     }
@@ -217,15 +224,17 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
   }, [loadCachedResults]);
 
   const handleSingleDeconstruct = async () => {
-    const { bookId, title, author, platform } = singleForm;
-    if (!bookId.trim() || !title.trim()) {
-      message.warning('请填写书籍 ID 和书名');
+    const { title, author, platform } = singleForm;
+    // 批4C 自适应：粘贴链接自动提取 ID；书名可空（后端按 ID 拆，只作展示）
+    const bookId = parseBookIds(singleForm.bookId)[0] ?? singleForm.bookId.trim();
+    if (!bookId) {
+      message.warning('请填写书籍 ID（也可以直接粘贴书籍链接）');
       return;
     }
     
     const newBook: DeconstructBook = {
       id: bookId,
-      title,
+      title: deconstructDisplayTitle(title, bookId),
       author: author || '未知',
       platform,
       status: 'processing',
@@ -238,43 +247,44 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
 
     try {
       // V26.5: 注册进下载管理（拆书触发的下载可见可查）
-      useDownloadStore.getState().registerTask(bookId, singleForm.title || `Book ${bookId}`);
+      useDownloadStore.getState().registerTask(bookId, deconstructDisplayTitle(singleForm.title, bookId));
       const result = await deconstructBook(bookId, platform, resolution);
       // 后端直接返回结果（同步）
       if (result?.genes) {
         setBooks(prev => prev.map(b => 
           b.id === bookId ? { ...b, status: 'completed', progress: 100, result: result.genes } : b
         ));
-        message.success('解构完成');
+        message.success('拆解完成');
       } else {
         setBooks(prev => prev.map(b => 
-          b.id === bookId ? { ...b, status: 'failed', error: '未返回解构结果' } : b
+          b.id === bookId ? { ...b, status: 'failed', error: '未返回拆解结果' } : b
         ));
-        message.error('解构失败：未返回结果');
+        message.error('拆解失败：未返回结果');
       }
     } catch (e: any) {
       setBooks(prev => prev.map(b => 
         b.id === bookId ? { ...b, status: 'failed', error: e?.response?.data?.detail || e?.message } : b
       ));
-      message.error(`解构失败: ${e?.response?.data?.detail || e?.message}`);
+      message.error(`拆解失败: ${e?.response?.data?.detail || e?.message}`);
     }
   };
 
   const handleBatchDeconstruct = async () => {
-    if (!batchBooks.trim()) {
-      message.warning('请填写书籍 ID 列表');
+    if (!parseBookIds(batchBooks).length) {
+      message.warning('请填写书籍 ID（多个可用逗号、空格或换行分隔，也可粘贴链接）');
       return;
     }
-    const ids = batchBooks.split(',').map(s => s.trim()).filter(Boolean);
+    // 批4C 自适应：逗号/空格/换行/粘贴链接混排都认，自动提取去重
+    const ids = parseBookIds(batchBooks);
     
-    // 为每本书创建待处理记录（平台默认 fanqie，后续可扩展为每本书单独指定平台）
+    // 平台/频道由作者选（此前写死番茄男频，女频/起点书全被按番茄男频拆）
     const bookItems: CartBookItem[] = ids.map(id => ({
       book_id: id,
       name: `Book ${id}`,
       author: '未知',
       category: '未知',
-      gender: 'male',
-      platform: 'fanqie',
+      gender: batchGender,
+      platform: batchPlatform,
       heat: 0,
       cover_url: '',
       description: '',
@@ -284,7 +294,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
       id,
       title: `Book ${id}`,
       author: '未知',
-      platform: 'fanqie' as const,
+      platform: batchPlatform,
       status: 'processing' as const,
       progress: 0,
     }));
@@ -304,12 +314,12 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
           return genes ? { ...b, status: 'completed', progress: 100, result: genes } : b;
         }));
         const successCount = Object.keys(result.results).length;
-        message.success(`批量解构完成：成功 ${successCount} 本，失败 ${result.failed?.length || 0} 本`);
+        message.success(`批量拆解完成：成功 ${successCount} 本，失败 ${result.failed?.length || 0} 本`);
       } else {
-        message.warning('批量解构返回空结果');
+        message.warning('批量拆解返回空结果');
       }
     } catch (e: any) {
-      message.error(`批量解构失败: ${e?.response?.data?.detail || e?.message}`);
+      message.error(`批量拆解失败: ${e?.response?.data?.detail || e?.message}`);
       // 标记失败
       setBooks(prev => prev.map(b => 
         ids.includes(b.id) ? { ...b, status: 'failed', error: e?.response?.data?.detail || e?.message } : b
@@ -327,8 +337,8 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
         name: bookTitle,
         author: bookAuthor,
         category: '未知',
-        gender: 'male',
-        platform: 'fanqie',
+        gender: project?.blueprint?.channel === 'female' ? 'female' : 'male',
+        platform: (existing?.platform && existing.platform !== 'local' ? existing.platform : batchPlatform) as PlatformType,
         heat: 0,
         cover_url: '',
         description: '',
@@ -337,15 +347,15 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
       useDownloadStore.getState().registerTask(bookId, bookTitle);
       const customDeconPrompt = useSettingsStore.getState().deconstructPrompt;
       await deconstructFull(bookItems, customDeconPrompt || undefined);
-      message.success(`《${bookTitle}》全文深度解构完成`);
+      message.success(`《${bookTitle}》全文深度拆解完成`);
       loadCachedResults();
     } catch (e: any) {
-      message.error(`全文解构失败: ${e?.response?.data?.detail || e?.message}`);
+      message.error(`全文拆解失败: ${e?.response?.data?.detail || e?.message}`);
     }
   };
 
   // V26.5: 来源分离——扫榜拆书（origin='ranking'）的卡不进「拆书分析」面板的
-  // 解构历史列表。project.ai_content.source_cards 里的归属标记是唯一事实来源。
+  // 拆解历史列表。project.ai_content.source_cards 里的归属标记是唯一事实来源。
   const rankingOriginBookIds = (() => {
     const cards = ((project as any)?.ai_content?.source_cards ?? []) as any[];
     return new Set(
@@ -411,7 +421,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
       // "跳过"永远走取消分支，点完成像没反应——确认门一律用 antd 的 modal 实例。
       modal.confirm({
         title: '暂无有效拆书分析结果',
-        content: '确定要跳过这一步吗？跳过不会写入任何解构结论，之后可回到本阶段补做。',
+        content: '确定要跳过这一步吗？跳过不会写入任何拆解结论，之后可回到本阶段补做。',
         okText: '仍要跳过',
         cancelText: '留在这一步',
         onOk: () => onComplete(),
@@ -461,9 +471,9 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
 
   /** 打开资源管理器选择本地小说 txt 的隐藏文件输入 */
   const localFileInputRef = useRef<HTMLInputElement>(null);
-  // 正在本地解构的书名（用于 loading 态）
+  // 正在本地拆解的书名（用于 loading 态）
   const [localAnalyzing, setLocalAnalyzing] = useState<string | null>(null);
-  // 本地解构已用时（秒）——L2 深度解构耗时较长，给用户可感知的进度
+  // 本地拆解已用时（秒）——L2 深度拆解耗时较长，给用户可感知的进度
   const [localSeconds, setLocalSeconds] = useState(0);
   // 全本分块进度：{ current, total, chars }——total>0 说明走的是分块全本模式
   const [localProgress, setLocalProgress] = useState<{
@@ -476,7 +486,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
   // 模型思考增量尾段（流式回调，约 2 秒一跳）
   const [localThinking, setLocalThinking] = useState('');
 
-  /** 根据书名粗判分类，供本地解构的 tag 兜底 */
+  /** 根据书名粗判分类，供本地拆解的 tag 兜底 */
   const guessCategory = useCallback((name: string): string => {
     if (/末世|末日|废土|丧尸|灾变/.test(name)) return '末世';
     if (/星际|机甲|科幻|宇宙|异星/.test(name)) return '科幻';
@@ -494,14 +504,14 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
     return /第\s*[0-9一二三四五六七八九十百千零]+[章节回卷]\s*/.test(text);
   }, []);
 
-  /** 读取本地小说 txt 正文并提交后端做 L2 真实文本解构 */
+  /** 读取本地小说 txt 正文并提交后端做 L2 真实文本拆解 */
   const handleLocalNovel = useCallback(async (file: File) => {
     if (!file) return;
     const name = file.name.replace(/\.txt$/i, '').trim();
     const author = ''; // txt 文件名一般不含作者；可由用户后续在【单本拆解】用书名补全
     const text = (await file.text()).trim();
     if (!text || text.length < 200) {
-      message.warning(`「${file.name}」内容过短，无法解构`);
+      message.warning(`「${file.name}」内容过短，无法拆解`);
       return;
     }
     // 全书规模提示：字数 + 章节数
@@ -538,7 +548,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
       );
       const genes = result?.genes;
       if (!genes) {
-        message.error('解构未返回结果，请重试');
+        message.error('拆解未返回结果，请重试');
         return;
       }
       const entry: DeconstructBook = {
@@ -616,7 +626,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
         <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>来源处理 · 真实接入</Tag>
       </div>
       <Text type="secondary" style={{ fontSize: 13, display: 'block', marginBottom: 16 }}>
-        对已有书籍进行结构化拆解（L1 快速 / L2 深度）。结果将作为素材库素材进入后续孵化阶段。
+        对已有书籍进行结构化拆解。按 ID 拆只看简介与分类；要读正文深度拆，请上传 txt 或用全文拆解。结果将作为素材库素材进入后续孵化阶段。
       </Text>
 
       {/* 上传位置：选择书籍清单 / 拆书素材文件 */}
@@ -666,7 +676,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
                 }
               />
               <Text type="secondary" style={{ fontSize: 11, display: 'block' }}>
-                全本模式：{(localProgress.chars / 10000).toFixed(1)} 万字按章节分 {localProgress.total} 段分析，逐段完成后汇总为一份全书基因
+                全本模式：{(localProgress.chars / 10000).toFixed(1)} 万字按章节分 {localProgress.total} 段分析，逐段完成后汇总为一份全书拆解报告
               </Text>
               {localChapter && (
                 <Text style={{ fontSize: 11, display: 'block', color: 'var(--ds-accent, var(--ds-brand-500))' }}>
@@ -695,7 +705,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
             </p>
             <p className="ant-upload-text" style={{ fontSize: 13 }}>或点击 / 拖拽文件到此处上传</p>
             <p className="ant-upload-hint" style={{ fontSize: 12 }}>
-              小说 txt 会自动做 L2 深度拆解；JSON / ID 清单会识别书籍 ID 填入批量拆解
+              小说 txt 会自动做全文深度拆解；JSON / ID 清单会识别书籍 ID 填入批量拆解
             </p>
           </Upload.Dragger>
         </Space>
@@ -708,8 +718,8 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
             }
             description={
               localProgress.total > 0
-                ? `全书 ${(localProgress.chars / 10000).toFixed(1)} 万字，按章节边界切成 ${localProgress.total} 段逐段分析（已用时 ${localSeconds} 秒），全部完成后再汇总成一份覆盖全书的基因。请保持页面打开。`
-                : 'L2 深度解构会分析正文文本，短文本通常十几秒完成。'
+                ? `全书 ${(localProgress.chars / 10000).toFixed(1)} 万字，按章节边界切成 ${localProgress.total} 段逐段分析（已用时 ${localSeconds} 秒），全部完成后再汇总成一份覆盖全书的拆解报告。请保持页面打开。`
+                : '深度拆解会分析正文文本，短文本通常十几秒完成。'
             }
             type="info"
             showIcon
@@ -725,16 +735,15 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
 
       <Card style={{ marginBottom: 16 }}>
         <Space wrap style={{ marginBottom: 12 }}>
-          <Select value={resolution} onChange={setResolution} style={{ width: 140 }}>
-            <Select.Option value="L1">L1 快速</Select.Option>
-            <Select.Option value="L2">L2 深度</Select.Option>
-          </Select>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            按 ID 拆书只依据简介与分类；深度拆正文请上传 txt
+          </Text>
           <Button onClick={loadCachedResults} loading={loading} icon={<ReloadOutlined />}>刷新历史</Button>
         </Space>
 
         <Alert
           message="单本拆解"
-          description="输入书籍 ID、书名、作者、平台，选择分辨率，启动解构"
+          description="输入书籍 ID（可粘贴链接），启动拆解（只看简介与分类）；书名、作者可不填"
           type="info"
           style={{ marginBottom: 12 }}
         />
@@ -748,8 +757,8 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
             <Form.Item name="bookId" rules={[{ required: true, message: '请输入书籍 ID' }]}>
               <Input placeholder="书籍 ID" style={{ width: 180 }} />
             </Form.Item>
-            <Form.Item name="title" rules={[{ required: true, message: '请输入书名' }]}>
-              <Input placeholder="书名" style={{ width: 160 }} />
+            <Form.Item name="title">
+              <Input placeholder="书名（可不填）" style={{ width: 160 }} />
             </Form.Item>
             <Form.Item name="author">
               <Input placeholder="作者（可选）" style={{ width: 140 }} />
@@ -771,7 +780,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
                   handleSingleDeconstruct();
                 }}
               >
-                启动解构
+                启动拆解
               </Button>
             </Form.Item>
           </Space>
@@ -781,14 +790,23 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
 
         <Alert
           message="批量拆解"
-          description="多个书籍 ID 逗号分隔，一键提交批量任务（平台统一使用番茄，如需多平台请单本提交）"
+          description="多个书籍 ID 一键提交批量任务（逗号、空格、换行或粘贴链接都认）；先选这批书的平台与频道（不同平台分批提交）"
           type="info"
           style={{ marginBottom: 12 }}
         />
 
         <Space direction="vertical" style={{ width: '100%', marginBottom: 12 }}>
+          <Space wrap>
+            <Text type="secondary" style={{ fontSize: 12 }}>这批书的平台</Text>
+            <Select value={batchPlatform} onChange={setBatchPlatform} style={{ width: 140 }}
+              options={PLATFORM_OPTIONS} aria-label="批量拆书平台" />
+            <Text type="secondary" style={{ fontSize: 12 }}>频道</Text>
+            <Select value={batchGender} onChange={setBatchGender} style={{ width: 100 }}
+              options={[{ value: 'male', label: '男频' }, { value: 'female', label: '女频' }]}
+              aria-label="批量拆书频道" />
+          </Space>
           <Input.TextArea
-            placeholder="书籍 ID 列表，逗号分隔（如：123,456,789）"
+            placeholder="书籍 ID 列表，逗号/空格/换行分隔，也可粘贴链接"
             rows={2}
             value={batchBooks}
             onChange={e => setBatchBooks(e.target.value)}
@@ -807,12 +825,12 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
               // V26.5: 移除 window.prompt（内嵌 WebView 静默失效），复用上方表单的书籍 ID
               const bookId = singleForm.bookId.trim();
               if (!bookId) {
-                message.warning('请先在上方填写书籍 ID，再点「单本全文深度解构」');
+                message.warning('请先在上方填写书籍 ID，再点「单本全文深度拆解」');
                 return;
               }
               handleFullDeconstruct(bookId);
             }}>
-              单本全文深度解构
+              单本全文深度拆解
             </Button>
           </Space>
         </Space>
@@ -820,7 +838,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
 
       <Card style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <Title level={5} style={{ margin: 0 }}>解构历史</Title>
+          <Title level={5} style={{ margin: 0 }}>拆解历史</Title>
           <Button onClick={loadCachedResults} loading={loading} icon={<ReloadOutlined />} size="small">
             刷新
           </Button>
@@ -849,7 +867,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
                 book.status === 'processing' && book.task_id && (
                   <Tooltip title="正在后台处理中，结果将自动刷新">
                     <span style={{ color: 'var(--ds-accent)' }}>
-                      <Spin size="small" /> 处理中 {book.progress}%
+                      <Spin size="small" /> 处理中{book.progress > 0 && book.progress < 100 ? ` ${book.progress}%` : '…'}
                     </span>
                   </Tooltip>
                 ),
@@ -867,10 +885,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
                 }
                 description={
                   <Space direction="vertical" style={{ width: '100%' }}>
-                    <Text type="secondary">作者: {book.author} | ID: {book.id} | 分辨率: {resolution}</Text>
-                    {book.status === 'processing' && (
-                      <div style={{ width: 200, height: 4, background: 'var(--ds-accent)', borderRadius: 2, display: 'inline-block' }} />
-                    )}
+                    <Text type="secondary">作者: {book.author} | ID: {book.id}</Text>
                     {book.error && <Text type="danger" style={{ fontSize: 12 }}>错误: {book.error}</Text>}
                     {book.created_at && <Text type="secondary" style={{ fontSize: 11 }}>创建: {new Date(book.created_at).toLocaleString()}</Text>}
                   </Space>
@@ -878,7 +893,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
               />
             </List.Item>
           )}
-          locale={{ emptyText: <Empty description="暂无解构记录，请在上方输入书籍 ID 启动解构" /> }}
+          locale={{ emptyText: <Empty description="暂无拆解记录，请在上方输入书籍 ID 启动拆解" /> }}
         />
       </Card>
 
@@ -895,7 +910,7 @@ export const BookAnalysisSourceProcessor: React.FC<BookAnalysisSourceProcessorPr
       </Card>
 
       <Modal
-        title={`${selectedBook?.title} - 解构结果`}
+        title={`${selectedBook?.title} - 拆解结果`}
         open={showDetailModal}
         onCancel={() => { setShowDetailModal(false); setSelectedBook(null); }}
         width={panelWidth(900)}

@@ -4,11 +4,11 @@ import { cn } from "@/reader/lib/utils"
 // ── Entity highlighting colors ───────────────────
 
 export const ENTITY_COLORS: Record<string, string> = {
-  person: "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40",
-  location: "text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-950/40",
-  item: "text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40",
-  org: "text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40",
-  concept: "text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-800/50",
+  person: "text-[color:var(--ds-brand-600)] dark:text-blue-400 bg-[var(--ds-accent-soft)] dark:bg-blue-950/40",
+  location: "text-[color:var(--ds-success-500)] dark:text-green-400 bg-[var(--ds-success-bg)] dark:bg-green-950/40",
+  item: "text-[color:var(--ds-warning-500)] dark:text-orange-400 bg-[var(--ds-warning-bg)] dark:bg-orange-950/40",
+  org: "text-[color:var(--ds-text-secondary)] dark:text-purple-400 bg-[var(--ds-surface-subtle)] dark:bg-purple-950/40",
+  concept: "text-[color:var(--ds-text-tertiary)] dark:text-gray-400 bg-[var(--ds-surface-subtle)] dark:bg-gray-800/50",
 }
 
 // ── Highlight chapter text with entities ─────────

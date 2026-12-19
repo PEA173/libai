@@ -165,7 +165,7 @@ function cardsOf(project: IncubationProject | undefined): Array<Record<string, u
 }
 
 /**
- * 同页其它面板的「正常一次保存」：与 AICopilotPanel.persistChat、
+ * 同页其它面板的「正常一次保存」：与全局面板 persistChat、
  * useAutoIncubation.runStep 完全同形状——整份 ai_content 取自渲染时快照再补一个键。
  * 快照早于本次追加时，它就是把素材卡带回旧数组的那一手。
  */

@@ -197,12 +197,15 @@ async def needs_to_mecha(req: NeedRequest):
 @router.post("/plans/{plan_id}/land", response_model=dict)
 async def land_plan(plan_id: str, req: LandRequest):
     """把已生成的应用方案落地到大纲节点/章节/正文，并记录使用追踪。"""
-    result = await meme3_service.land_plan(
-        plan_id, work_id=req.work_id, chapter_id=req.chapter_id,
-        plot_node_id=req.plot_node_id, scene_id=req.scene_id,
-        character_id=req.character_id, text_segment=req.text_segment,
-        adopted_by=req.adopted_by,
-    )
+    try:
+        result = await meme3_service.land_plan(
+            plan_id, work_id=req.work_id, chapter_id=req.chapter_id,
+            plot_node_id=req.plot_node_id, scene_id=req.scene_id,
+            character_id=req.character_id, text_segment=req.text_segment,
+            adopted_by=req.adopted_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if not result:
         raise HTTPException(404, "应用方案不存在")
     return result

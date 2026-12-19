@@ -2,7 +2,7 @@
  * MobileCompanionView.tsx — 远程访问与移动伴侣标准视图
  *
  * 现代化三模竖屏标准排布：
- * ① 🤖 审批与指令流 (Chat & Approval)：协同对话流与工具/写入权限审批卡片
+ * ① 🤖 灵感速记 (Memo)：速记真同步到电脑备忘（手机审批无发送方，不做假审批卡）
  * ② ✍️ 移动码字与审阅 (Mobile Editor & Outline)：双向实时同步、键盘排版快捷条与小说舒适排版
  * ③ 🖥️ PC 实时同屏 (Live Screen Mirror)：触控坐标远程映射、悬浮快捷控制与画面投影
  *
@@ -32,18 +32,15 @@ import {
   FullscreenExitOutlined,
   GlobalOutlined,
   ReloadOutlined,
-  CheckCircleOutlined,
-  CloseCircleOutlined,
-  ExclamationCircleOutlined,
   EditOutlined,
   ReadOutlined,
   RobotOutlined,
   TagOutlined,
-  ThunderboltOutlined,
   VerticalAlignTopOutlined,
   VerticalAlignBottomOutlined,
 } from '@ant-design/icons';
 import { useMobileSyncStore } from '@/stores/useMobileSyncStore';
+import client from '@/api/client';
 import { DS_Z } from '@/design-system/tokens/layers';
 
 const { TextArea } = Input;
@@ -51,29 +48,18 @@ const { TextArea } = Input;
 // 常用灵感快捷标签
 const INSPIRATION_TAGS = ['【伏笔】', '【转折】', '【对白】', '【人设】', '【细节】'];
 
-// 审批卡片数据接口
-export interface ApprovalItem {
-  id: string;
-  actionTitle: string;
-  toolName?: string;
-  details?: string;
-  status: 'pending' | 'allowed' | 'always_allowed' | 'denied';
-  createdAt: number;
-}
-
 // 会话消息数据接口
 export interface MobileChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: number;
-  approval?: ApprovalItem;
 }
 
 export default function MobileCompanionView() {
   const navigate = useNavigate();
 
-  // 三模核心状态: 'chat' (审批与指令) | 'editor' (码字与审阅) | 'mirror' (实时同屏)
+  // 三模核心状态: 'chat' (灵感速记) | 'editor' (码字与审阅) | 'mirror' (实时同屏)
   const [activeMode, setActiveMode] = useState<'chat' | 'editor' | 'mirror'>('editor');
 
   // 侧滑目录抽屉
@@ -84,18 +70,16 @@ export default function MobileCompanionView() {
   const [localContent, setLocalContent] = useState('');
   const [fontSize, setFontSize] = useState(17);
   const [readerTheme, setReaderTheme] = useState<'light' | 'green' | 'dark'>('light');
-  const [followPcScroll] = useState(true);
 
-  // 审批与对话流状态
-  const [chatMessages, setChatMessages] = useState<MobileChatMessage[]>([
+  // 速记说明流状态
+  const chatMessages: MobileChatMessage[] = [
     {
       id: 'init_welcome',
       role: 'assistant',
-      content: '已连接至电脑端创作工作台。你可以在此随时审阅章节、录入灵感、审批工具操作或观察实时同屏。',
+      content: '手机伴侣：可以审阅电脑端章节、录入灵感速记（发送即同步到电脑备忘）、遥控电脑端翻页滚动。',
       timestamp: Date.now(),
     },
-  ]);
-  const [activeApproval, setActiveApproval] = useState<ApprovalItem | null>(null);
+  ];
 
   // 底部输入坞状态
   const [inputText, setInputText] = useState('');
@@ -104,6 +88,8 @@ export default function MobileCompanionView() {
 
   const readerContainerRef = useRef<HTMLDivElement>(null);
   const mirrorImgRef = useRef<HTMLImageElement>(null);
+  // 双缓冲：新帧解码成功才上屏，坏帧/解码间隙保留上一张好帧，不闪纯色空白
+  const [displayedFrame, setDisplayedFrame] = useState<string | null>(null);
 
   const {
     connected,
@@ -117,13 +103,24 @@ export default function MobileCompanionView() {
     sendRemoteAction,
     currentPath,
     connectedDevices,
-    addActionListener,
   } = useMobileSyncStore();
+
+  /** 遥控回执制：电脑真执行并回 ok 才报成功，未接通/超时如实报错 */
+  const remote = useCallback(async (action: string, payload?: any) => {
+    try {
+      const r = await sendRemoteAction(action, payload);
+      message.success(r.message || '电脑已执行');
+      return true;
+    } catch (e: any) {
+      message.error(e?.message || '电脑端未执行');
+      return false;
+    }
+  }, [sendRemoteAction]);
 
   // 初始化以移动端身份连接
   useEffect(() => {
     sessionStorage.setItem('lizuihaoshi_mobile_mode', 'active');
-    const token = new URLSearchParams(window.location.search).get('token');
+    const token = new URLSearchParams(window.location.search).get('pin') || new URLSearchParams(window.location.search).get('token');
     if (token) {
       sessionStorage.setItem('lizuihaoshi_mobile_token', token);
     }
@@ -138,8 +135,17 @@ export default function MobileCompanionView() {
       ? '平板端'
       : '手机端';
     connect('mobile', devType);
-    localStorage.setItem('lizuihaoshi_mobile_mode_pref', 'companion');
   }, [connect]);
+
+  useEffect(() => {
+    if (!latestScreenFrame) return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => { if (!cancelled) setDisplayedFrame(latestScreenFrame); };
+    img.onerror = () => { /* 坏帧丢弃，保留上一张好帧 */ };
+    img.src = latestScreenFrame;
+    return () => { cancelled = true; };
+  }, [latestScreenFrame]);
 
   // 同步正文内容到本地编辑器
   useEffect(() => {
@@ -148,108 +154,45 @@ export default function MobileCompanionView() {
     }
   }, [contentSnippet]);
 
-  // 监听远端信令（审批申请等）
-  useEffect(() => {
-    const unsub = addActionListener((action: string, payload: any) => {
-      if (action === 'APPROVAL_REQUEST' || action === 'CONFIRMATION_REQUIRED') {
-        const item: ApprovalItem = {
-          id: payload?.id || `app_${Date.now()}`,
-          actionTitle: payload?.title || '执行写操作 / 工具调用',
-          toolName: payload?.tool_name || payload?.toolName || 'creative_tool',
-          details: payload?.details || (payload?.arguments ? JSON.stringify(payload.arguments, null, 2) : ''),
-          status: 'pending',
-          createdAt: Date.now(),
-        };
-        setActiveApproval(item);
-        setChatMessages((prev) => [
-          ...prev,
-          {
-            id: `msg_app_${item.id}`,
-            role: 'assistant',
-            content: `请求授权执行操作：${item.actionTitle}`,
-            timestamp: Date.now(),
-            approval: item,
-          },
-        ]);
-      } else if (action === 'CHAT_MESSAGE') {
-        const content = payload?.content || payload?.text || '';
-        if (content) {
-          setChatMessages((prev) => [
-            ...prev,
-            {
-              id: `msg_in_${Date.now()}`,
-              role: 'assistant',
-              content,
-              timestamp: Date.now(),
-            },
-          ]);
-        }
-      }
-    });
-    return unsub;
-  }, [addActionListener]);
-
   // 跟随 PC 滚动
   useEffect(() => {
-    if (!followPcScroll || !readerContainerRef.current) return;
+    if (!readerContainerRef.current) return;
     const el = readerContainerRef.current;
     const maxScroll = el.scrollHeight - el.clientHeight;
     if (maxScroll > 0 && typeof scrollRatio === 'number') {
       el.scrollTop = maxScroll * scrollRatio;
     }
-  }, [scrollRatio, followPcScroll]);
+  }, [scrollRatio]);
 
-  // 审批决策处理
-  const handleApproveDecision = (decision: 'allow' | 'always_allow' | 'deny') => {
-    if (!activeApproval) return;
-    const updated: ApprovalItem = {
-      ...activeApproval,
-      status: decision === 'allow' ? 'allowed' : decision === 'always_allow' ? 'always_allowed' : 'denied',
-    };
-    setActiveApproval(null);
-    sendRemoteAction('APPROVAL_RESPONSE', {
-      approval_id: updated.id,
-      decision,
-    });
-    const decisionText =
-      decision === 'allow' ? '已允许执行一次' : decision === 'always_allow' ? '已开启本轮自动允许' : '已拒绝执行该操作';
-    setChatMessages((prev) => [
-      ...prev,
-      {
-        id: `msg_dec_${Date.now()}`,
-        role: 'user',
-        content: `【审批处理】${decisionText}`,
-        timestamp: Date.now(),
-      },
-    ]);
-    message.success(decisionText);
-  };
-
-  // 发送指令或灵感速记
+  // 发送灵感速记
   const handleSend = () => {
     const text = inputText.trim();
     if (!text) {
-      message.warning('请输入内容或指令');
+      message.warning('请输入速记内容');
       return;
     }
 
     setSendingInput(true);
-    if (activeMode === 'chat') {
-      sendRemoteAction('SEND_CHAT', { message: text });
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `msg_out_${Date.now()}`,
-          role: 'user',
-          content: text,
-          timestamp: Date.now(),
-        },
-      ]);
-    } else {
-      sendRemoteAction('insert_note', { text });
-      message.success('已同步插入至电脑光标处！');
+    {
+      // 灵感速记真同步到电脑备忘（不是插入光标处，也不是发给 AI）
+      void (async () => {
+        try {
+          const res: any = await client.post('/settings/mobile/memo/sync', {
+            memos: [{
+              memo_id: `memo_${Date.now()}`,
+              title: text.slice(0, 40),
+              content: text,
+              category: 'inspiration',
+              tags: [],
+            }],
+          });
+          if (res?.code === 0 || res?.data?.code === 0) message.success('已同步到电脑备忘');
+          else message.error('同步失败，未存入电脑备忘');
+        } catch {
+          message.error('无法连接电脑，灵感未同步');
+        }
+      })();
     }
-
     setTimeout(() => {
       setSendingInput(false);
       setInputText('');
@@ -259,8 +202,7 @@ export default function MobileCompanionView() {
   // 快捷排版工具条操作
   const handleFormatAction = (action: 'indent' | 'dash' | 'ellipsis' | 'quotes' | 'save') => {
     if (action === 'save') {
-      sendRemoteAction('save');
-      message.success('已发送保存指令到电脑');
+      void remote('save');
       return;
     }
 
@@ -273,8 +215,7 @@ export default function MobileCompanionView() {
         })
         .join('\n');
       setLocalContent(formatted);
-      sendRemoteAction('UPDATE_CONTENT', { text: formatted });
-      message.success('已应用首行两字缩进');
+      message.info('已在本机预览缩进（未同步回电脑正文）');
       return;
     }
 
@@ -299,10 +240,9 @@ export default function MobileCompanionView() {
       if (rect.width <= 0 || rect.height <= 0) return;
       const ratioX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       const ratioY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      sendRemoteAction('MOUSE_CLICK', { ratioX, ratioY });
-      message.info(`已下发触控点击 (${Math.round(ratioX * 100)}%, ${Math.round(ratioY * 100)}%)`);
+      void remote('MOUSE_CLICK', { ratioX, ratioY });
     },
-    [sendRemoteAction],
+    [remote],
   );
 
   // 全屏切换
@@ -409,7 +349,7 @@ export default function MobileCompanionView() {
               }}
             >
               <Badge status={connected ? 'success' : connecting ? 'processing' : 'default'} />
-              <span>{connected ? `${latencyMs}ms` : '连线中'}</span>
+              <span>{connected ? (latencyMs > 0 ? `已连接 · ${latencyMs}ms` : '已连接') : connecting ? '连线中' : '未连接'}</span>
             </div>
 
             <Button
@@ -432,7 +372,7 @@ export default function MobileCompanionView() {
             {
               label: (
                 <span style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <RobotOutlined /> 审批与指令
+                  <RobotOutlined /> 灵感速记
                 </span>
               ),
               value: 'chat',
@@ -472,7 +412,7 @@ export default function MobileCompanionView() {
           flexDirection: 'column',
         }}
       >
-        {/* ========== 模式 ①：审批与指令流 (Chat & Approval) ========== */}
+        {/* ========== 模式 ①：灵感速记 (Memo) ========== */}
         {activeMode === 'chat' && (
           <div
             style={{
@@ -485,99 +425,9 @@ export default function MobileCompanionView() {
               gap: 12,
             }}
           >
-            {/* 待确认审批卡片 (如果存在待审批操作) */}
-            {activeApproval && activeApproval.status === 'pending' && (
-              <div
-                style={{
-                  background: 'var(--ds-surface)',
-                  border: '1px solid var(--ds-warning, var(--ds-border))',
-                  borderRadius: 12,
-                  padding: '12px 14px',
-                  boxShadow: '0 4px 16px var(--ds-card-shadow, transparent)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--ds-warning, inherit)', fontWeight: 600 }}>
-                  <ExclamationCircleOutlined />
-                  <span>等待审批：{activeApproval.actionTitle}</span>
-                </div>
-                {activeApproval.details && (
-                  <pre
-                    style={{
-                      margin: 0,
-                      padding: '6px 8px',
-                      background: 'var(--ds-surface-secondary, transparent)',
-                      borderRadius: 6,
-                      fontSize: 11,
-                      maxHeight: 120,
-                      overflow: 'auto',
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    {activeApproval.details}
-                  </pre>
-                )}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginTop: 4 }}>
-                  <Button
-                    type="primary"
-                    size="small"
-                    icon={<CheckCircleOutlined />}
-                    onClick={() => handleApproveDecision('allow')}
-                    style={{ height: 34, borderRadius: 6 }}
-                  >
-                    允许执行
-                  </Button>
-                  <Button
-                    size="small"
-                    onClick={() => handleApproveDecision('always_allow')}
-                    style={{ height: 34, borderRadius: 6, fontSize: 11 }}
-                  >
-                    本轮自动允许
-                  </Button>
-                  <Button
-                    danger
-                    size="small"
-                    icon={<CloseCircleOutlined />}
-                    onClick={() => handleApproveDecision('deny')}
-                    style={{ height: 34, borderRadius: 6 }}
-                  >
-                    拒绝
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {/* 快捷指令气泡 */}
-            <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 4 }}>
-              {[
-                '生成本章大纲',
-                '续写本段剧情',
-                '检查前后矛盾',
-                '提炼下章伏笔',
-              ].map((cmd) => (
-                <Tag
-                  key={cmd}
-                  onClick={() => {
-                    setInputText(cmd);
-                  }}
-                  style={{
-                    cursor: 'pointer',
-                    borderRadius: 12,
-                    padding: '3px 10px',
-                    fontSize: 12,
-                    background: 'var(--ds-surface-secondary, transparent)',
-                    border: '1px solid var(--ds-border)',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  <ThunderboltOutlined style={{ color: 'var(--ds-primary, inherit)' }} /> {cmd}
-                </Tag>
-              ))}
+            <div style={{ fontSize: 12, opacity: 0.75 }}>
+              在下方输入灵感速记，发送即同步到电脑备忘；审批请在电脑端处理。
             </div>
-
             {/* 消息历史流 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {chatMessages.map((msg) => {
@@ -761,7 +611,7 @@ export default function MobileCompanionView() {
                   ))
                 ) : (
                   <div style={{ textAlign: 'center', padding: '40px 0', opacity: 0.6 }}>
-                    电脑端当前未打开章节或正文为空，开始输入将自动随动同步
+                    电脑端当前未打开章节或正文为空
                   </div>
                 )}
 
@@ -770,20 +620,14 @@ export default function MobileCompanionView() {
                   <Button
                     size="large"
                     icon={<LeftOutlined />}
-                    onClick={() => {
-                      sendRemoteAction('prev_chapter');
-                      message.info('已通知电脑切换上一章');
-                    }}
+                    onClick={() => { void remote('prev_chapter'); }}
                     style={{ flex: 1, height: 42, borderRadius: 8 }}
                   >
                     上一章
                   </Button>
                   <Button
                     size="large"
-                    onClick={() => {
-                      sendRemoteAction('next_chapter');
-                      message.info('已通知电脑切换下一章');
-                    }}
+                    onClick={() => { void remote('next_chapter'); }}
                     style={{ flex: 1, height: 42, borderRadius: 8 }}
                   >
                     下一章 <RightOutlined />
@@ -794,11 +638,8 @@ export default function MobileCompanionView() {
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 12 }}>
                 <TextArea
                   value={localContent}
-                  onChange={(e) => {
-                    setLocalContent(e.target.value);
-                    sendRemoteAction('UPDATE_CONTENT', { text: e.target.value });
-                  }}
-                  placeholder="在此直接轻量修改章节正文，修改将毫秒级双向同步至电脑端..."
+                  onChange={(e) => setLocalContent(e.target.value)}
+                  placeholder="在此查看/轻量修改（本机预览，暂不会同步回电脑正文）..."
                   style={{
                     flex: 1,
                     resize: 'none',
@@ -827,11 +668,11 @@ export default function MobileCompanionView() {
               overflow: 'hidden',
             }}
           >
-            {latestScreenFrame ? (
+            {displayedFrame ? (
               <img
                 ref={mirrorImgRef}
-                src={latestScreenFrame}
-                alt="PC 屏幕实时同屏流"
+                src={displayedFrame}
+                alt="电脑屏幕画面"
                 onClick={handleMirrorClick}
                 style={{
                   maxWidth: '100%',
@@ -852,9 +693,9 @@ export default function MobileCompanionView() {
                   type="primary"
                   ghost
                   icon={<ReloadOutlined />}
-                  onClick={() => connect('mobile', '刷新连线')}
+                  onClick={() => connect('mobile', '重新连接')}
                 >
-                  刷新同屏
+                  重新连接
                 </Button>
               </div>
             )}
@@ -881,7 +722,7 @@ export default function MobileCompanionView() {
                 type="text"
                 size="small"
                 onClick={() => {
-                  sendRemoteAction('NAVIGATE', { path: '/' });
+                  void remote('NAVIGATE', { path: '/' });
                   message.info('已通知电脑切回主界面');
                 }}
                 style={{ color: 'inherit', fontSize: 12 }}
@@ -892,7 +733,7 @@ export default function MobileCompanionView() {
                 type="text"
                 size="small"
                 onClick={() => {
-                  sendRemoteAction('NAVIGATE', { path: '/browser' });
+                  void remote('NAVIGATE', { path: '/browser' });
                   message.info('已通知电脑打开浏览器');
                 }}
                 style={{ color: 'inherit', fontSize: 12 }}
@@ -903,7 +744,7 @@ export default function MobileCompanionView() {
                 type="text"
                 size="small"
                 onClick={() => {
-                  sendRemoteAction('scroll_top');
+                  void remote('scroll_top');
                 }}
                 icon={<VerticalAlignTopOutlined />}
                 style={{ color: 'inherit', fontSize: 12 }}
@@ -912,7 +753,7 @@ export default function MobileCompanionView() {
                 type="text"
                 size="small"
                 onClick={() => {
-                  sendRemoteAction('scroll_bottom');
+                  void remote('scroll_bottom');
                 }}
                 icon={<VerticalAlignBottomOutlined />}
                 style={{ color: 'inherit', fontSize: 12 }}
@@ -920,7 +761,7 @@ export default function MobileCompanionView() {
               <Button
                 type="text"
                 size="small"
-                onClick={() => connect('mobile', '刷新画面')}
+                onClick={() => connect('mobile', '重新连接')}
                 icon={<ReloadOutlined />}
                 style={{ color: 'inherit', fontSize: 12 }}
               />
@@ -981,7 +822,7 @@ export default function MobileCompanionView() {
                   handleSend();
                 }
               }}
-              placeholder={activeMode === 'chat' ? '输入指令协同写作，Enter 发送...' : '录入灵感直插电脑光标，Enter 发送...'}
+              placeholder='写下灵感，发送后同步到电脑备忘'
               style={{
                 fontSize: 16,
                 borderRadius: 8,
@@ -1078,11 +919,11 @@ export default function MobileCompanionView() {
                 icon={<ReloadOutlined />}
                 onClick={() => {
                   setDrawerOpen(false);
-                  connect('mobile', '重新连线');
-                  message.info('正在重新连接信令中枢...');
+                  connect('mobile', '重新连接');
+                  message.info('正在重新连接电脑…');
                 }}
               >
-                重连信令中枢
+                重新连接电脑
               </Button>
             </Space>
           </div>

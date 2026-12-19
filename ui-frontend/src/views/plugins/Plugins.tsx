@@ -6,10 +6,10 @@
  * 结构：
  *   1) 工具行：刷新 + 「添加插件」（安装第三方插件 / 新建骨架 / 让 Agent 创建插件）
  *   2) 原生安装：开关开启时才渲染；输入包名 → 安装 / 校验
- *   3) 内置插件配置：软件自带子系统的「状态 + 配置入口」（不可卸载，只做诚实映射）
- *   4) 已安装插件：只列能用的三类（可用 / 自带界面 / 需转换）+ 「为什么」展开可核实依据
- *   5) 实验性插件：实验性内置能力（可配置的给入口，不可配置的不放假的开关）
- *   6) 钩子插件：V16 进程内钩子的只读汇总 + 入口
+ *   3) 已安装插件：只列能用的三类（可用 / 自带界面 / 需转换）+ 「为什么」展开可核实依据；
+ *      微插件装完也进这里，行上标明四槽位出现位置（导航/编辑器/孵化/命令）
+ *   4) 实验性插件：仅实验性内置能力（非实验性子系统已有各自设置入口，B36 不在此另开第二入口）
+ *   6) 钩子插件：仅当真有处理器挂载时才渲染（空卡是多此一举，2026-12-19 用户问「这是什么」）
  *   7) 添加插件弹窗 / 新建骨架弹窗
  *
  * 说明：页面同时以「独立路由 /plugins」与「设置页 ?tab=plugins」两种方式挂载，
@@ -18,23 +18,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Alert, App, Button, Card, Dropdown, Empty, Input, Modal, Popconfirm,
+  Alert, App, Button, Card, Dropdown, Input, Modal, Popconfirm,
   Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Typography,
 } from 'antd';
 import { PluginWorkbench } from './PluginWorkbench';
+import { MICRO_PLUGIN_SLOT_LABEL, normalizeSlots } from '../../components/plugins/microPluginSlots';
 import client, { unwrapData } from '../../api/client';
 import { Icon, type IconName } from '../../design-system/icons';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import { useGlobalAIAssistantStore } from '../../stores/useGlobalAIAssistantStore';
 import {
-  NPM_REGISTRY_PRESETS, pluginsApi, buildPluginEntries, filterDisplayableEntries,
+  NPM_REGISTRY_PRESETS, pluginsApi, githubPluginApi, buildPluginEntries, filterDisplayableEntries,
   PLUGIN_SCOPE_TAG, prettifyPluginName,
   formatSpawnCommand, isSpawnBlocked, pluginSpawnCommands,
   type BuiltinPlugin, type FactState, type NativePluginInstallResult, type NativePluginStatus,
   type PluginInstallStep, type PluginKind, type PluginListData, type PluginRecord,
-  type PluginSpawnCommand, type PluginUsabilityEntry,
+  type PluginSpawnCommand, type PluginUsabilityEntry, type GitHubPluginStatus,
 } from '../../api/plugins';
-import { getRegisteredHooks, type HookInfo } from '../../api/agent';
 
 const { Text, Title } = Typography;
 
@@ -163,15 +163,329 @@ const CommandLine: React.FC<{ text: string }> = ({ text }) => (
 // 主体（可嵌入设置页 / 独立页）
 // --------------------------------------------------------------------------
 
+/**
+ * 内置 GitHub 连接器插件卡（对标 Muse 插件列表的 GitHub 行）：
+ * 未装 → 「＋安装」；已装未连接 → 「查看 / 连接账号」；已连接 → 账号 + 查看 / 断开。
+ * 查看弹窗：连接状态、权限范围、作品绑定与同步、最近调用、卸载。
+ * 令牌只经后端加密存储，界面不回显。
+ */
+const GITHUB_AUTH_LABEL: Record<string, string> = {
+  oauth: '设备码登录', pat: '令牌（PAT）', gh: '本机 gh CLI',
+};
+
+const GitHubPluginCard: React.FC = () => {
+  const { message } = App.useApp();
+  const [status, setStatus] = useState<GitHubPluginStatus | null>(null);
+  const [busy, setBusy] = useState('');
+  const [viewOpen, setViewOpen] = useState(false);
+  const [pat, setPat] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [device, setDevice] = useState<{ userCode: string; verificationUri: string; interval: number } | null>(null);
+  const [novels, setNovels] = useState<Array<{ id: string; title: string }>>([]);
+  const [bindNovelId, setBindNovelId] = useState('');
+  const [bindRepo, setBindRepo] = useState('');
+  const [bindBranch, setBindBranch] = useState('');
+  const [bindPrefix, setBindPrefix] = useState('');
+
+  const errText = (err: any) =>
+    err?.response?.data?.message || err?.response?.data?.detail || err?.message || '操作失败，请稍后再试';
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await githubPluginApi.status();
+      setStatus(res?.data ?? null);
+    } catch (err) {
+      console.warn('[Plugins] GitHub 插件状态加载失败:', err);
+    }
+  }, []);
+
+  useEffect(() => { void loadStatus(); }, [loadStatus]);
+
+  useEffect(() => {
+    if (!viewOpen) return;
+    githubPluginApi.novels()
+      .then((res) => setNovels(Array.isArray(res?.data) ? res.data : []))
+      .catch((err) => console.warn('[Plugins] 作品列表加载失败:', err));
+  }, [viewOpen]);
+
+  // 设备码轮询：用户在 GitHub 页面输码授权后自动完成连接
+  useEffect(() => {
+    if (!device) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await githubPluginApi.devicePoll();
+        if (cancelled) return;
+        if (res?.data && res.data.pending === false) {
+          setDevice(null);
+          if (res.data.status) setStatus(res.data.status);
+          message.success('GitHub 账号已连接');
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        setDevice(null);
+        message.error(errText(err));
+      }
+    }, Math.max(3, device.interval + 1) * 1000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [device, message]);
+
+  const run = useCallback(async (key: string, fn: () => Promise<any>, okMsg?: string) => {
+    setBusy(key);
+    try {
+      const res = await fn();
+      if (res?.data && typeof res.data === 'object' && 'installed' in res.data) {
+        setStatus(res.data as GitHubPluginStatus);
+      }
+      if (okMsg) message.success(okMsg);
+      return res;
+    } catch (err: any) {
+      message.error(errText(err));
+      return null;
+    } finally {
+      setBusy('');
+    }
+  }, [message]);
+
+  const handleInstall = async () => {
+    const res = await run('install', () => githubPluginApi.install(), 'GitHub 插件已安装，请连接账号');
+    if (res) setViewOpen(true);
+  };
+
+  const connected = Boolean(status?.connected);
+  const installed = Boolean(status?.installed);
+  const login = status?.account?.login || '';
+
+  return (
+    <>
+      <SectionCard title="内置插件">
+        <PluginRow
+          icon="github"
+          toneIndex={3}
+          last
+          title={(
+            <>
+              <span data-testid="github-plugin-name">GitHub</span>
+              {installed && connected && <Tag color="green" style={{ margin: 0, fontSize: 10 }}>已连接 @{login}</Tag>}
+              {installed && !connected && <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>未连接账号</Tag>}
+            </>
+          )}
+          description="借助 GitHub 连接器与 CLI 的混合工作流，完成仓库检查、Pull Request、Issues 与稿件同步。"
+          control={(
+            <Space size={8}>
+              {!installed ? (
+                <Button type="primary" size="small" loading={busy === 'install'}
+                  data-testid="github-install" onClick={() => void handleInstall()}>
+                  ＋安装
+                </Button>
+              ) : (
+                <>
+                  <Button size="small" data-testid="github-view" onClick={() => setViewOpen(true)}>查看</Button>
+                  {connected ? (
+                    <Popconfirm
+                      title="断开 GitHub 账号"
+                      description="将删除本地保存的令牌，GitHub 上的数据不受影响。"
+                      okText="断开" cancelText="取消"
+                      onConfirm={() => void run('disconnect', () => githubPluginApi.disconnect(), '已断开，本地令牌已删除')}
+                    >
+                      <Button size="small" type="text" loading={busy === 'disconnect'}>断开</Button>
+                    </Popconfirm>
+                  ) : (
+                    <Button type="primary" size="small" data-testid="github-connect"
+                      onClick={() => setViewOpen(true)}>连接账号</Button>
+                  )}
+                </>
+              )}
+            </Space>
+          )}
+        />
+      </SectionCard>
+
+      <Modal
+        open={viewOpen}
+        onCancel={() => { setViewOpen(false); setDevice(null); }}
+        title="GitHub 插件"
+        width={640}
+        footer={<Button type="primary" onClick={() => { setViewOpen(false); setDevice(null); }}>完成</Button>}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, fontSize: 13 }}>
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>连接状态</div>
+            {connected ? (
+              <div style={{ color: 'var(--ds-text-secondary)', lineHeight: 1.7 }}>
+                已连接 <Text strong>@{login}</Text>
+                {status?.account?.name ? `（${status.account.name}）` : ''}
+                {' · '}方式：{GITHUB_AUTH_LABEL[status?.authMethod || ''] || status?.authMethod}
+                {status?.rateLimit?.remaining ? ` · 接口额度剩余 ${status.rateLimit.remaining}/${status.rateLimit.limit || ''}` : ''}
+                <div>权限范围：{(status?.scopes || []).join('、') || '—'}</div>
+                <div>
+                  本机 gh CLI：{status?.gh?.available
+                    ? (status.gh.loggedIn ? `已登录${status.gh.account ? ` @${status.gh.account}` : ''}，可作补充通道` : '已安装但未登录')
+                    : '未安装（不影响使用，走纯 API）'}
+                </div>
+              </div>
+            ) : (
+              <div style={{ color: 'var(--ds-text-secondary)' }}>已安装，尚未连接账号。连接后助手才能查仓库、Issues、PR 并同步稿件；写操作每次都会先问你确认。</div>
+            )}
+          </div>
+
+          {!connected && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>设备码登录（推荐）</div>
+                {status?.oauthConfigured ? (
+                  device ? (
+                    <div style={{ lineHeight: 1.8 }}>
+                      打开 <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a>
+                      {' '}输入代码 <Text code style={{ fontSize: 15 }}>{device.userCode}</Text>，授权后这里自动完成连接。
+                    </div>
+                  ) : (
+                    <Button loading={busy === 'device'} onClick={async () => {
+                      const res = await run('device', () => githubPluginApi.deviceStart());
+                      if (res?.data?.userCode) setDevice(res.data);
+                    }}>设备码登录</Button>
+                  )
+                ) : (
+                  <div style={{ color: 'var(--ds-text-secondary)', lineHeight: 1.7 }}>
+                    <div>设备码登录尚未配置：需要在 GitHub 注册 OAuth App（开启 Device Flow）后填入 client_id；也可以直接用下面的令牌或本机 gh 连接。</div>
+                    <Space.Compact style={{ width: '100%', marginTop: 6 }}>
+                      <Input value={clientId} onChange={(e) => setClientId(e.target.value)}
+                        placeholder="OAuth App 的 client_id" />
+                      <Button loading={busy === 'oauth-config'} disabled={!clientId.trim()} onClick={async () => {
+                        const res = await run('oauth-config', () => githubPluginApi.oauthConfig(clientId.trim()), '已保存 client_id');
+                        if (res) { setClientId(''); void loadStatus(); }
+                      }}>保存</Button>
+                    </Space.Compact>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>粘贴令牌（Fine-grained PAT）</div>
+                <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, lineHeight: 1.7, marginBottom: 6 }}>
+                  在 GitHub Settings → Developer settings → Fine-grained tokens 新建：只选要用的仓库，
+                  权限给 Contents / Issues / Pull requests 读写、Metadata 只读即可。令牌加密保存在本机，不回显、不进日志。
+                </div>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Input.Password value={pat} onChange={(e) => setPat(e.target.value)}
+                    placeholder="github_pat_…" autoComplete="off" data-testid="github-pat-input" />
+                  <Button type="primary" loading={busy === 'pat'} disabled={!pat.trim()} onClick={async () => {
+                    const res = await run('pat', () => githubPluginApi.connectPat(pat.trim()), 'GitHub 账号已连接');
+                    if (res) setPat('');
+                  }}>连接</Button>
+                </Space.Compact>
+              </div>
+
+              {status?.gh?.available && status.gh.loggedIn && (
+                <div>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>本机 gh CLI</div>
+                  <Button loading={busy === 'gh'} onClick={() => void run('gh', () => githubPluginApi.connectGh(), '已复用本机 gh 登录态')}>
+                    复用 gh 登录{status.gh.account ? `（@${status.gh.account}）` : ''}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>作品绑定仓库（备份 / 同步稿件）</div>
+            {(status?.bindings || []).length === 0 ? (
+              <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, marginBottom: 6 }}>
+                还没有绑定。绑定后可手动把章节稿件同步到仓库，不会自动推送。
+              </div>
+            ) : (status?.bindings || []).map((b) => (
+              <div key={b.novelId} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid var(--ds-separator)' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div>{b.novelTitle || b.novelId} → <Text code>{b.repo}</Text>{b.branch ? `（${b.branch}）` : ''}{b.pathPrefix ? ` / ${b.pathPrefix}` : ''}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+                    {b.lastSyncAt ? `上次同步 ${new Date(b.lastSyncAt * 1000).toLocaleString()}${b.lastSyncDetail ? ` · ${b.lastSyncDetail}` : ''}` : '尚未同步'}
+                  </div>
+                </div>
+                <Popconfirm
+                  title="同步稿件到 GitHub"
+                  description={`将把《${b.novelTitle || b.novelId}》全部章节提交到 ${b.repo}${b.branch ? ` 的 ${b.branch} 分支` : ''}。`}
+                  okText="同步" cancelText="取消"
+                  onConfirm={async () => {
+                    const res = await run(`sync-${b.novelId}`, () => githubPluginApi.sync(b.novelId));
+                    if (res?.code === 0) { message.success(res.message || '同步完成'); void loadStatus(); }
+                    else if (res) message.error(res.message || '同步失败');
+                  }}
+                >
+                  <Button size="small" loading={busy === `sync-${b.novelId}`} disabled={!connected}>同步稿件</Button>
+                </Popconfirm>
+                <Button size="small" type="text" danger loading={busy === `unbind-${b.novelId}`} onClick={async () => {
+                  await run(`unbind-${b.novelId}`, () => githubPluginApi.unbind(b.novelId), '已解除绑定');
+                  void loadStatus();
+                }}>解绑</Button>
+              </div>
+            ))}
+            <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+              <Select
+                style={{ width: 180 }} placeholder="选择作品" value={bindNovelId || undefined}
+                onChange={setBindNovelId}
+                options={novels.map((n) => ({ value: n.id, label: n.title }))}
+              />
+              <Input style={{ width: 200 }} value={bindRepo} onChange={(e) => setBindRepo(e.target.value)}
+                placeholder="owner/repo" />
+              <Input style={{ width: 110 }} value={bindBranch} onChange={(e) => setBindBranch(e.target.value)}
+                placeholder="分支（可选）" />
+              <Input style={{ width: 130 }} value={bindPrefix} onChange={(e) => setBindPrefix(e.target.value)}
+                placeholder="目录（可选）" />
+              <Button loading={busy === 'bind'} disabled={!bindNovelId || !bindRepo.trim()} onClick={async () => {
+                const res = await run('bind', () => githubPluginApi.bind({
+                  novelId: bindNovelId, repo: bindRepo.trim(),
+                  branch: bindBranch.trim() || undefined, pathPrefix: bindPrefix.trim() || undefined,
+                }), '作品已绑定仓库');
+                if (res) { setBindRepo(''); setBindBranch(''); setBindPrefix(''); void loadStatus(); }
+              }}>绑定</Button>
+            </div>
+          </div>
+
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>最近调用</div>
+            {(status?.recentCalls || []).length === 0 ? (
+              <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12 }}>暂无调用记录。</div>
+            ) : (status?.recentCalls || []).slice(0, 8).map((c, i) => (
+              <div key={`${c.ts}-${i}`} style={{ fontSize: 12, color: 'var(--ds-text-secondary)', lineHeight: 1.8 }}>
+                <span style={{ color: c.ok ? 'var(--ds-success)' : 'var(--ds-error)' }}>{c.ok ? '✓' : '✗'}</span>
+                {' '}{new Date(c.ts * 1000).toLocaleString()} · {c.tool}{c.repo ? ` · ${c.repo}` : ''}
+                {!c.ok && c.detail ? ` · ${c.detail}` : ''}
+              </div>
+            ))}
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--ds-separator)', paddingTop: 12 }}>
+            <Popconfirm
+              title="卸载 GitHub 插件"
+              description="将删除本地令牌、账号与作品绑定；GitHub 上的仓库数据不受影响。"
+              okText="卸载" cancelText="取消" okButtonProps={{ danger: true }}
+              onConfirm={async () => {
+                await run('uninstall', () => githubPluginApi.uninstall(), 'GitHub 插件已卸载（远程数据未动）');
+                setViewOpen(false);
+              }}
+            >
+              <Button danger size="small" loading={busy === 'uninstall'}>卸载插件</Button>
+            </Popconfirm>
+          </div>
+        </div>
+      </Modal>
+    </>
+  );
+};
+
 export const PluginsSettingsSection: React.FC = () => {
-  const [sectionTab, setSectionTab] = useState<'list' | 'workbench'>('list');
-  const [workbenchMounted, setWorkbenchMounted] = useState(false);
+  const [sectionTab, setSectionTab] = useState<'list' | 'workbench'>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'workbench'
+      ? 'workbench' : 'list');
+  // 深链 ?tab=workbench 进来时工作台必须直接挂载，否则页签亮着、下面是空白
+  const [workbenchMounted, setWorkbenchMounted] = useState(
+    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'workbench',
+  );
   const navigate = useNavigate();
   const { message } = App.useApp();
   const setAssistantOpen = useGlobalAIAssistantStore((s) => s.setOpen);
 
   const [data, setData] = useState<PluginListData>(EMPTY_DATA);
-  const [hooks, setHooks] = useState<HookInfo[]>([]);
   const [cliTools, setCliTools] = useState<any[]>([]);
   const [syncingCliId, setSyncingCliId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -236,14 +550,7 @@ export const PluginsSettingsSection: React.FC = () => {
 
   useEffect(() => { load(); }, [load]);
 
-  // 钩子插件（V16 进程内 handler）与安装式插件是两套体系，这里只做只读汇总 + 入口
   useEffect(() => {
-    getRegisteredHooks()
-      .then((res) => setHooks(Array.isArray(res?.hooks) ? res.hooks : []))
-      .catch((err) => {
-        // 钩子接口不可用不影响插件页主体
-        console.warn('[Plugins] 钩子插件列表加载失败:', err);
-      });
     client.get('/plugins/cli/status')
       .then((resp: any) => {
         const raw = unwrapData(resp);
@@ -254,12 +561,6 @@ export const PluginsSettingsSection: React.FC = () => {
       });
   }, []);
 
-  const builtinPrimary = useMemo(
-    // 只留有配置入口的能力：route 为空的（记忆胶囊 / 群聊协作 / 成果画布）没有独立设置页，
-    // 右侧只能挂一句「去 AI 助手某处用」，纯说明白占行高 —— 直接不列（用户实拍反馈太占地方）。
-    () => data.builtins.filter((b) => !b.experimental && Boolean(b.route)),
-    [data.builtins],
-  );
   const builtinExperimental = useMemo(() => data.builtins.filter((b) => b.experimental), [data.builtins]);
 
   /** 当前权限档是否允许在本机起进程（后端没给就按默认的全权处理，不擅自收紧） */
@@ -578,9 +879,18 @@ export const PluginsSettingsSection: React.FC = () => {
   ];
 
   return (
-    <div>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        flex: 1,
+        minHeight: 'calc(100dvh - 196px)',
+        height: '100%',
+        minWidth: 0,
+      }}
+    >
       {/* 顶部模式切换 + 工具行 */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, flexWrap: 'wrap', flexShrink: 0 }}>
         <Segmented
           size="small"
           value={sectionTab}
@@ -590,7 +900,7 @@ export const PluginsSettingsSection: React.FC = () => {
             setSectionTab(next);
           }}
           options={[
-            { label: '已装与内置插件', value: 'list' },
+            { label: '已装插件', value: 'list' },
             { label: '微插件工作台', value: 'workbench' },
           ]}
         />
@@ -624,8 +934,22 @@ export const PluginsSettingsSection: React.FC = () => {
         )}
       </div>
 
+      {sectionTab === 'list' && (
+        <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginBottom: 8, flexShrink: 0 }}>
+          这里管装好的插件（第三方包与微插件都在内）；自己做带界面的小工具去「微插件工作台」，装完按安装位置出现在导航、编辑器、孵化或命令面板。
+        </div>
+      )}
       {workbenchMounted && (
-        <div style={{ display: sectionTab === 'workbench' ? 'block' : 'none' }}>
+        <div
+          style={{
+            display: sectionTab === 'workbench' ? 'flex' : 'none',
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            // 堆叠单列/极矮窗口时工作台高于可用高，在此层滚，不撑破整页
+            overflowY: 'auto',
+          }}
+        >
           <PluginWorkbench
             active={sectionTab === 'workbench'}
             onInstalled={() => {
@@ -635,7 +959,15 @@ export const PluginsSettingsSection: React.FC = () => {
           />
         </div>
       )}
-      <div style={{ display: sectionTab === 'list' ? 'block' : 'none' }}>
+      <div
+        style={{
+          display: sectionTab === 'list' ? 'block' : 'none',
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          paddingRight: 2,
+        }}
+      >
 
       {loading ? (
         <div style={{ padding: '48px 0', textAlign: 'center' }}>
@@ -644,20 +976,14 @@ export const PluginsSettingsSection: React.FC = () => {
       ) : (
         <>
 
+          {/* 内置 GitHub 连接器插件卡（安装/连接/查看） */}
+          <GitHubPluginCard />
+
           {/* 0. 原生安装：开关开启时才渲染（关着就整块不出现，不解释） */}
           {nativeStatus?.enabled ? (
-            <SectionCard
-              title="高级安装"
-              extra={
-                <Button size="small" onClick={() => void loadNativeStatus()}>
-                  刷新状态
-                </Button>
-              }
-            >
-              <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                <Text style={{ fontSize: 12 }}>
-                  已安装 {Array.isArray(nativeStatus.dependencies) ? nativeStatus.dependencies.length : 0} 个插件包
-                </Text>
+            <details style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
+              <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>高级安装</summary>
+              <Space direction="vertical" size={10} style={{ width: '100%', marginTop: 12 }}>
                 <Space.Compact style={{ width: '100%' }}>
                   <Input
                     value={nativePkg}
@@ -679,36 +1005,16 @@ export const PluginsSettingsSection: React.FC = () => {
                   </Button>
                 </Space.Compact>
               </Space>
-            </SectionCard>
+            </details>
           ) : null}
 
-          {/* 1. 内置插件配置 */}
-          <SectionCard title="梨白内置能力">
-            {builtinPrimary.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无内置插件" />
-            ) : (
-              builtinPrimary.map((item, idx) => (
-                <BuiltinRowView
-                  key={item.id}
-                  item={item}
-                  toneIndex={idx}
-                  last={idx === builtinPrimary.length - 1}
-                  onConfig={() => navigate(item.route)}
-                />
-              ))
-            )}
-          </SectionCard>
-
-          {/* 2. 已安装插件（T-044：每一项都标使用范围 + 一句原因 + 「为什么」判定依据） */}
+          {/* 已安装插件（T-044：每一项都标使用范围 + 一句原因 + 「为什么」判定依据） */}
           <SectionCard
             title="已安装插件"
             extra={<Text type="secondary" style={{ fontSize: 12 }}>{pluginEntries.length} 个 · 已启用 {data.stats.enabled}</Text>}
           >
             {pluginEntries.length === 0 ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="还没有安装任何插件，点击右上角「添加插件」开始"
-              />
+              <Text type="secondary" style={{ fontSize: 13 }}>还没有安装插件，点右上角「添加插件」开始。</Text>
             ) : (
               pluginEntries.map((entry, idx) => (
                 <InstalledPluginRow
@@ -747,11 +1053,12 @@ export const PluginsSettingsSection: React.FC = () => {
             </SectionCard>
           ) : null}
 
+
+          {/* 本机 CLI 移到页尾高级折叠（B37）：不占插件主流程，技能同步功能保留 */}
           {cliTools.length > 0 && (
-            <SectionCard
-              title="本机 CLI 工具"
-              extra={<Text type="secondary" style={{ fontSize: 12 }}>{cliTools.length} 个已就绪</Text>}
-            >
+            <details style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
+              <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>高级：本机命令行工具（{cliTools.length} 个已就绪）</summary>
+              <div style={{ marginTop: 8 }}>
               {cliTools.map((cli, idx) => (
                 <PluginRow
                   key={cli.id}
@@ -795,29 +1102,9 @@ export const PluginsSettingsSection: React.FC = () => {
                   }
                 />
               ))}
-            </SectionCard>
+              </div>
+            </details>
           )}
-
-          {/* 4. 钩子插件：本软件既有的 V16 插件钩子体系（进程内 Python handler） */}
-          <SectionCard
-            title="钩子插件"
-            extra={<Text type="secondary" style={{ fontSize: 12 }}>{hooks.length} 个钩子事件</Text>}
-          >
-            {hooks.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已注册的钩子插件" />
-            ) : (
-              hooks.slice(0, 8).map((hook, idx) => (
-                <PluginRow
-                  key={hook.hook_name}
-                  icon="wrench"
-                  toneIndex={idx + 1}
-                  last={idx === Math.min(hooks.length, 8) - 1}
-                  title={<span>{hook.hook_name}</span>}
-                  description={`已挂载 ${Array.isArray(hook.handlers) ? hook.handlers.length : 0} 个处理器（进程内事件钩子）`}
-                />
-              ))
-            )}
-          </SectionCard>
         </>
       )}
 
@@ -1172,6 +1459,12 @@ const InstalledPluginRow: React.FC<{
           {rec && <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>{KIND_LABEL[rec.kind] || rec.kind}</Tag>}
           {rec && <Tag style={{ margin: 0, fontSize: 10 }}>{SOURCE_LABEL[rec.sourceType] || rec.sourceType}</Tag>}
           {rec?.status === 'registered' && <Tag style={{ margin: 0, fontSize: 10 }}>仅登记</Tag>}
+          {((rec?.manifest as any)?.microWorkbenchSlug || (rec?.manifest as any)?.micro_workbench_slug) &&
+            normalizeSlots((rec?.manifest as any)?.slots).map((s) => (
+              <Tag key={s} color="purple" style={{ margin: 0, fontSize: 10 }}>
+                {MICRO_PLUGIN_SLOT_LABEL[s] || s}
+              </Tag>
+            ))}
           {rec?.status === 'error' && (
             <Tag color={spawnBlocked ? 'orange' : 'red'} style={{ margin: 0, fontSize: 10 }}>
               {spawnBlocked ? '需要本地命令' : '启用失败'}
@@ -1279,12 +1572,12 @@ const InstalledPluginRow: React.FC<{
       )}
       control={rec ? (
         <Space size={8}>
-          {rec.enabled && (rec.manifest as any)?.micro_workbench_slug && onOpenMicro && (
+          {rec.enabled && ((rec.manifest as any)?.microWorkbenchSlug || (rec.manifest as any)?.micro_workbench_slug) && onOpenMicro && (
             <Button
               size="small"
               type="primary"
               ghost
-              onClick={() => onOpenMicro(String((rec.manifest as any).micro_workbench_slug))}
+              onClick={() => onOpenMicro(String((rec.manifest as any).microWorkbenchSlug || (rec.manifest as any).micro_workbench_slug))}
             >
               打开
             </Button>
@@ -1322,43 +1615,11 @@ const InstalledPluginRow: React.FC<{
  * 内部标识收进 tooltip（界面上不出现任何第三方包名前缀）。
  */
 function builtinTitle(item: BuiltinPlugin): string {
-  return '梨白内置能力 · ' + item.name;
+  return item.name;
 }
 
 /** 内置能力标识（tooltip 用；真实来源是登记表里的 id，不编造包名） */
-const builtinIdentity = (item: BuiltinPlugin) => '能力标识：' + item.id + ' · 随软件内置';
-
-/** 内置插件行：整行可点即进入配置（不放按钮）；无配置入口的只读 */
-const BuiltinRowView: React.FC<{
-  item: BuiltinPlugin;
-  toneIndex: number;
-  last: boolean;
-  onConfig: () => void;
-}> = ({ item, toneIndex, last, onConfig }) => (
-  <PluginRow
-    icon={item.icon}
-    toneIndex={toneIndex}
-    last={last}
-    dense
-    onClick={item.route ? onConfig : undefined}
-    title={(
-      <>
-        <Tooltip title={builtinIdentity(item)}>
-          <span data-testid={'builtin-name-' + item.id}>{builtinTitle(item)}</span>
-        </Tooltip>
-        {item.experimental && <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>实验性</Tag>}
-      </>
-    )}
-    description={item.description}
-    control={
-      item.route
-        ? <Icon name="chevron-right" size={14} style={{ color: 'var(--ds-text-tertiary)' }} />
-        : item.hint
-          ? <Text type="secondary" style={{ fontSize: 12 }}>{item.hint}</Text>
-          : null
-    }
-  />
-);
+const builtinIdentity = (_item: BuiltinPlugin) => '随软件内置的实验性能力';
 
 /**
  * 实验性插件行：右侧放开关。
@@ -1400,8 +1661,17 @@ export default function Plugins() {
   ]);
 
   return (
-    <div style={{ maxWidth: 1320, margin: '0 auto', padding: '20px 24px 40px' }}>
-      <div style={{ marginBottom: 16 }}>
+    <div
+      style={{
+        padding: '12px 16px',
+        height: '100%',
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        minHeight: 0,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 10, flexShrink: 0, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Title level={4} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>插件</Title>
           <Tooltip title="插件用来扩展软件能力：可接入外部服务、技能包、工具清单或自定义工具">

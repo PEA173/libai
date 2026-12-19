@@ -46,7 +46,9 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
   onModeChange,
 }) => {
   const { message: antdMessage } = App.useApp();
-  const [mode, setMode] = useState<PermissionTier>('full');
+  // null = 还没读到真值（读取中/读取失败），绝不先假装「直接干」
+  const [mode, setMode] = useState<PermissionTier | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -92,9 +94,13 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
         const resp: any = await client.get(API_PATH);
         const data = resp?.data?.data ?? resp?.data ?? resp ?? {};
         if (!mounted) return;
-        setMode(normalizePermissionTier(String(data.mode || data.access_mode || data.accessMode || '')));
+        const raw = String(data.mode || data.access_mode || data.accessMode || '');
+        if (!raw) { setLoadFailed(true); return; }
+        setLoadFailed(false);
+        setMode(normalizePermissionTier(raw));
       } catch (err) {
         console.warn('[AgentPermissionPicker] 读取权限档失败:', err);
+        if (mounted) setLoadFailed(true);
       }
     };
     fetchPolicy();
@@ -174,11 +180,21 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
     void submitMode(targetMode);
   };
 
-  const currentOption = PERMISSION_OPTIONS.find((o) => o.key === mode) || {
-    key: mode,
-    label: PERMISSION_TIER_LABELS[mode] || PERMISSION_TIER_LABELS.full,
-    desc: PERMISSION_TIER_DESCRIPTIONS[mode] || PERMISSION_TIER_DESCRIPTIONS.full,
-  };
+  const currentOption = mode
+    ? {
+        key: mode,
+        label: PERMISSION_TIER_LABELS[mode],
+        desc: PERMISSION_TIER_DESCRIPTIONS[mode],
+      }
+    : {
+        key: 'full' as PermissionTier,
+        label: loadFailed ? '读取失败' : '读取中…',
+        desc: loadFailed ? '没读到当前放手程度，点选下方任意一档即可重新设定' : '正在读取当前放手程度',
+      };
+  // 当前是 auto/read_only 时菜单里也要有它自己的选中项，不能两档都无选中
+  const menuOptions = mode && !PERMISSION_OPTIONS.some((o) => o.key === mode)
+    ? [{ key: mode, label: PERMISSION_TIER_LABELS[mode] + '（当前）', desc: PERMISSION_TIER_DESCRIPTIONS[mode] }, ...PERMISSION_OPTIONS]
+    : PERMISSION_OPTIONS;
 
   // 各档位主色：full 金黄警示 / auto 青绿 / workspace_write 默认 / read_only 灰
   const modeAccentColor = (optKey: PermissionTier): string | undefined => {
@@ -249,14 +265,14 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
           display: 'inline-flex',
           alignItems: 'center',
           gap: 4,
-          height: 24,
-          padding: '0 6px',
-          borderRadius: 6,
+          height: 28,
+          padding: '0 var(--ds-space-2)',
+          borderRadius: 'var(--ds-radius-pill)',
           background: open
             ? 'var(--ds-surface-elevated)'
             : 'var(--ds-surface-subtle)',
           border: '1px solid var(--ds-border)',
-          color: modeAccentColor(mode) || 'var(--ds-text-secondary)',
+          color: (mode ? modeAccentColor(mode) : undefined) || 'var(--ds-text-secondary)',
           fontSize: 12,
           cursor: 'pointer',
           transition: 'all 0.15s ease',
@@ -264,7 +280,7 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
         }}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-          {renderShieldIcon(mode)}
+          {renderShieldIcon(mode ?? 'workspace_write')}
         </span>
         <span data-testid="permission-current-label">{currentOption.label}</span>
         <svg
@@ -316,7 +332,7 @@ export const AgentPermissionPicker: React.FC<AgentPermissionPickerProps> = ({
             gap: 2,
           }}
         >
-          {PERMISSION_OPTIONS.map((opt) => {
+          {menuOptions.map((opt) => {
             const isSelected = opt.key === mode;
             return (
               <div

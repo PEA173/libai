@@ -135,8 +135,8 @@ describe('b 源码里 pin 相关标识 0 保留（不是隐藏）', () => {
     expect(sheet).not.toContain('固定消息');
   });
 
-  it('同类面板（components/ai、components/incubation）没有第二份固定功能', () => {
-    for (const rel of ['components/ai/chat-renderer.tsx', 'components/incubation/AICopilotPanel.tsx']) {
+  it('同类面板（components/ai）没有第二份固定功能', () => {
+    for (const rel of ['components/ai/chat-renderer.tsx']) {
       const src = stripComments(read(rel));
       expect(src).not.toContain('pinnedMsgIds');
       expect(src).not.toContain('固定此消息');

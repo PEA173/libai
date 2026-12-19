@@ -78,3 +78,50 @@ export function smartFormatNovelContent(rawText: string): FormatNovelResult {
     html,
   };
 }
+
+/** 保格式档（B4）：只规划删除区间——顶层空段、段首/段尾空白。
+ *  不重建文档、不碰 marks（加粗/斜体/对齐/列表/高亮全保留），
+ *  调用方按区间从后往前在同一 ProseMirror 事务里删除，可一键撤销。 */
+export interface KeepFormatRange { from: number; to: number }
+
+interface PmNodeLike {
+  isTextblock?: boolean;
+  textContent: string;
+  nodeSize: number;
+  childCount?: number;
+  content?: { size: number };
+  descendants: (fn: (node: PmNodeLike, pos: number, parent: PmNodeLike | null) => boolean | void) => void;
+}
+
+export function planKeepFormatCleanup(doc: PmNodeLike): KeepFormatRange[] {
+  const ranges: KeepFormatRange[] = [];
+  const topLevelCount = doc.childCount ?? 0;
+  let keptTopLevel = 0;
+  let deletedTopLevel = 0;
+  doc.descendants((node, pos, parent) => {
+    if (!node.isTextblock) return true;
+    const text = node.textContent || '';
+    if (!text.trim()) {
+      // 只删顶层空段（列表项里的空段删掉会拆列表结构）；全空时至少留一段
+      if (parent === doc && topLevelCount - deletedTopLevel > 1) {
+        deletedTopLevel += 1;
+        ranges.push({ from: pos, to: pos + node.nodeSize });
+      } else {
+        keptTopLevel += 1;
+      }
+      return false;
+    }
+    keptTopLevel += 1;
+    // 含 hardBreak 等 inline atom 时 textContent 长度与 PM 位置不对齐，跳过该段防误删
+    if (node.content && node.content.size !== text.length) return false;
+    const leading = text.match(/^[\s\u3000\t]+/)?.[0].length ?? 0;
+    const trailing = text.match(/[\s\u3000\t]+$/)?.[0].length ?? 0;
+    if (leading > 0) ranges.push({ from: pos + 1, to: pos + 1 + leading });
+    if (trailing > 0 && leading + trailing < text.length) {
+      ranges.push({ from: pos + 1 + text.length - trailing, to: pos + 1 + text.length });
+    }
+    return false;
+  });
+  void keptTopLevel;
+  return ranges.sort((a, b) => b.from - a.from);
+}

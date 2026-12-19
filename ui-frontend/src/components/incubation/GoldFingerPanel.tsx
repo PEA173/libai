@@ -355,10 +355,9 @@ export const GoldFingerPanel: React.FC<GoldFingerPanelProps> = ({ project, isDar
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ fontSize: 12, lineHeight: 1.75, color: 'var(--ds-text-secondary)' }}>
-        AI 生成只覆盖 <b>{AI_COVERED.size}/{SECTIONS.length}</b> 个维度（{COVERED_LABELS}）。
-        下面这 <b>{AI_UNCOVERED.length}</b> 项要你亲手填——限制、代价、成长节奏正是金手指会不会崩的地方，
-        模型替你写只会写成通用套话：
-        {AI_UNCOVERED.map((s) => s.label).join('、')}。
+        「AI 生成金手指」整阶段只产 <b>{AI_COVERED.size}/{SECTIONS.length}</b> 个核心维度（{COVERED_LABELS}）；
+        其余 <b>{AI_UNCOVERED.length}</b> 项（{AI_UNCOVERED.map((s) => s.label).join('、')}）
+        可用下方「AI 补齐空格 / AI 写这格」生成预览后采纳，也可亲手填——限制、代价、成长节奏正是金手指会不会崩的地方，采纳前请逐项核。
       </div>
       {/* 外在构型词库快捷选择（按题材动态优先 + 4 类分组 + 点击自动带出画面句式模板） */}
       <div

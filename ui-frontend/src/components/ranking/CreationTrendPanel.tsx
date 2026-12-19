@@ -19,7 +19,6 @@ import {
 import {
   BulbOutlined,
   CopyOutlined,
-  EyeOutlined,
   DownOutlined,
   FireOutlined,
   ReloadOutlined,
@@ -59,7 +58,9 @@ import {
   type CreationTrend,
   type CreationTrendInspiration,
   type BoardStatsResponse,
+  type CreationTrendCandidate,
 } from '../../services/rankingApi';
+import { FanqieNovelDetailModal } from '../downloader/FanqieNovelDetailModal';
 
 const { Text, Title, Paragraph } = Typography;
 
@@ -72,7 +73,7 @@ export interface CreationTrendPanelProps {
   category: string;
   dataAsOf?: string;
   modelId?: string;
-  /** 提供「完整解读」入口：打开两页共用的榜单解读抽屉（MarketRadar 注入） */
+  /** 已合并：完整解读改为展开本报告证据/工具箱，此 prop 保留兼容旧调用方，不再另开 AI 分析 */
   onOpenFullInsight?: () => void;
 }
 
@@ -238,7 +239,26 @@ function InspirationCard({ item, backtrace }: { item: CreationTrendInspiration; 
     >
       <Text strong style={{ fontSize: 13.5, lineHeight: 1.45, color: 'var(--ds-text-primary)' }}>
         {item.title}
+        {typeof item.titleScore === 'number' && (
+          <Tooltip title={`书名分依据：${item.titleScoreBasis || ''}`}>
+            <Tag color={item.titleScore >= 80 ? 'green' : item.titleScore >= 70 ? 'gold' : 'red'}
+              style={{ marginLeft: 6, borderRadius: 6, fontSize: 10.5, lineHeight: '16px', padding: '0 5px' }}>
+              书名 {item.titleScore} 分
+            </Tag>
+          </Tooltip>
+        )}
       </Text>
+      {item.titleDegraded && item.titleQualityNote && (
+        <Text type="warning" style={{ display: 'block', marginTop: 4, fontSize: 11, lineHeight: 1.5 }}>
+          {item.titleQualityNote}
+        </Text>
+      )}
+      {(item.titleCandidates || []).filter(c => c.title !== item.title).length > 0 && (
+        <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 11, lineHeight: 1.5 }}>
+          备选书名：{(item.titleCandidates || []).filter(c => c.title !== item.title)
+            .slice(0, 3).map(c => `《${c.title}》${c.score}分`).join('、')}
+        </Text>
+      )}
       {oneLiner && (
         <Text type="secondary" style={{ display: 'block', margin: '6px 0 8px', fontSize: 12, lineHeight: 1.55 }}>
           {oneLiner}
@@ -318,19 +338,30 @@ export default function CreationTrendPanel({
   category,
   dataAsOf,
   modelId,
-  onOpenFullInsight,
+  onOpenFullInsight: _onOpenFullInsight,
 }: CreationTrendPanelProps) {
+  void _onOpenFullInsight;
   const [data, setData] = useState<CreationTrend | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [boardStats, setBoardStats] = useState<BoardStatsResponse | null>(null);
   const [activeTerm, setActiveTerm] = useState('');
+  const [pickedCandidateId, setPickedCandidateId] = useState('');
+  const [detailBook, setDetailBook] = useState<{ bookId: string; title: string; author?: string } | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [dates, setDates] = useState<string[]>([]);
   const [issueDate, setIssueDate] = useState('');
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; }
   });
+  // 读当日缓存是秒开的：骨架延迟 400ms 再出现，缓存命中不闪骨架，
+  // 只有真生成（慢）才显示骨架。
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  useEffect(() => {
+    if (!loading || data) { setShowSkeleton(false); return; }
+    const t = setTimeout(() => setShowSkeleton(true), 400);
+    return () => clearTimeout(t);
+  }, [loading, data]);
   // 分类/期号切换很快时，旧请求可能晚于新请求返回；用序号丢弃过期响应。
   const requestSeq = useRef(0);
 
@@ -349,6 +380,7 @@ export default function CreationTrendPanel({
       if (res?.success) {
         setData(res);
         setActiveTerm(res.hot_terms?.[0]?.term || '');
+        setPickedCandidateId('');
         setExpanded(false);
       } else {
         // T-234：res.message 是后端自己的措辞（可能带字段名/端点），界面只说自己那句人话。
@@ -427,6 +459,36 @@ export default function CreationTrendPanel({
   // T-225：AI 这一环没成时，说清是哪一种（没接 / 超时 / 报错），不把它埋在"本地兜底"里
   const aiNote = data && data.available !== false ? trendAiReasonCopy((data as any).ai_unavailable_reason) : null;
 
+  /* 无内容（没同步下来/不可用）时整卡收成一行状态：原因一句 + 一个重试，
+     不再展开大卡叠同步戳、徽标、警告条重复播报同一件事 */
+  if (!loading && !hasContent && (error || state.kind === 'unavailable')) {
+    return (
+      <Card
+        style={{
+          marginBottom: 12,
+          borderRadius: 12,
+          border: '1px solid var(--ds-border)',
+          background: 'var(--ds-surface)',
+        }}
+        styles={{ body: { padding: '10px 14px' } }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <RiseOutlined style={{ color: 'var(--ds-text-secondary)' }} />
+          <Text strong style={{ fontSize: 13 }}>今日创作风向标</Text>
+          {badge?.text ? (
+            <Tag color={badge.color} style={{ borderRadius: 10, margin: 0 }}>{badge.text}</Tag>
+          ) : null}
+          <Text type="secondary" style={{ fontSize: 12, flex: 1, minWidth: 200 }}>
+            {error || state.note || '榜单还没同步下来，同步后这里会给出风向。'}
+          </Text>
+          {(error || state.retry) && (
+            <Button size="small" onClick={() => load(true)}>重试</Button>
+          )}
+        </div>
+      </Card>
+    );
+  }
+
   return (
     <Card
       style={{
@@ -451,19 +513,26 @@ export default function CreationTrendPanel({
             <Title level={5} style={{ margin: 0, fontSize: 16 }}>
               {trendStale ? '创作风向标（历史快照）' : '今日创作风向标'}
             </Title>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {rankType} · {category}{dateText ? ` · ${dateText}` : ''}
+            {dateText && (
+              <Text type="secondary" style={{ fontSize: 12 }}>{dateText}</Text>
+            )}
+            {/* 面板头标清范围：单分类结论不冒充全网风向 */}
+            <Text type="secondary" style={{ display: 'block', fontSize: 11.5 }}>
+              {data?.scope?.scopeText
+                || `${platform} · ${gender} · ${rankType} · ${category || '全部分类'}（单榜单截面，不是全网风向）`}
             </Text>
           </div>
           {badge?.text ? (
             <Tag color={badge.color} style={{ borderRadius: 10, margin: 0 }}>{badge.text}</Tag>
           ) : null}
-          {/* "缓存"只说明复用了今天的报告，不说明数据新鲜——过期时不再打这个容易误读的标 */}
-          {data?.cached && !trendStale && <Tag style={{ borderRadius: 10, margin: 0 }}>缓存</Tag>}
-          {onOpenFullInsight && (
-            <Button size="small" type="link" icon={<EyeOutlined />} onClick={onOpenFullInsight}>
-              完整解读
-            </Button>
+          {/* 当日已生成直接读缓存，不重复生成；手动点重新生成才换一版 */}
+          {data?.cached && data.cache_status === 'today' && !trendStale && (
+            <Tag color="green" style={{ borderRadius: 10, margin: 0 }}>
+              今日已生成{data.generated_at ? ` ${formatClockMinute(data.generated_at).slice(11)}` : ''}
+            </Tag>
+          )}
+          {data?.board_updated_since_generation && (
+            <Tag color="gold" style={{ borderRadius: 10, margin: 0 }}>榜单已更新，可手动重新生成</Tag>
           )}
           {trendStale && <Tag color="orange" style={{ borderRadius: 10, margin: 0 }}>数据过期</Tag>}
           {dates.length > 0 && (
@@ -490,8 +559,11 @@ export default function CreationTrendPanel({
               ⚡ 前三占比: {Math.round(boardStats.stats.heat.top3_share * 100)}%（{boardStats.stats.heat.label || '在读'}）
             </Tag>
           )}
-          <Tooltip title="重新生成（忽略缓存）">
-            <Button size="small" type="text" icon={<ReloadOutlined spin={loading} />} onClick={() => load(true)} />
+          <Tooltip title="手动重新生成一版（自动避开上一版热词、结论与书名，不重复）">
+            <Button size="small" type="text" icon={<ReloadOutlined spin={loading} />}
+              loading={loading} onClick={() => load(true)}>
+              重新生成
+            </Button>
           </Tooltip>
           <Button
             size="small"
@@ -510,7 +582,9 @@ export default function CreationTrendPanel({
       {collapsed ? null : (
         <>
           {loading && !data ? (
-            <div style={{ marginTop: 14 }}><Skeleton active paragraph={{ rows: 6 }} /></div>
+            showSkeleton
+              ? <div style={{ marginTop: 14 }}><Skeleton active paragraph={{ rows: 6 }} /></div>
+              : <div style={{ marginTop: 14, minHeight: 24 }} />
           ) : error && !data ? (
             <Alert
               style={{ marginTop: 12 }}
@@ -560,6 +634,14 @@ export default function CreationTrendPanel({
                   description={trendStaleNote}
                 />
               )}
+              {data.duplicate_warning && (
+                <Alert
+                  style={{ marginBottom: 10 }}
+                  type="warning"
+                  showIcon
+                  description={data.duplicate_warning}
+                />
+              )}
               <Space size={6} wrap style={{ marginBottom: 10 }}>
                 <Text type="secondary" style={{ fontSize: 12, marginRight: 2 }}>
                   <FireOutlined style={{ color: 'var(--ds-warning)', marginRight: 4 }} />创作热词
@@ -572,10 +654,87 @@ export default function CreationTrendPanel({
                       onClick={() => setActiveTerm(t.term)}
                     >
                       {t.term}
+                      {typeof t.hitCount === 'number' ? ` · ${t.hitCount}本` : ''}
+                      {typeof t.tagDelta === 'number' && t.tagDelta !== 0
+                        ? ` (${t.tagDelta > 0 ? '+' : ''}${t.tagDelta})` : ''}
                     </Tag>
                   </Tooltip>
                 ))}
               </Space>
+              {/* 热词证据：代表书可回指书名+排名，点开详情 */}
+              {(() => {
+                const active = terms.find(t => t.term === activeTerm);
+                if (!active) return null;
+                const reps = active.representatives || [];
+                return (
+                  <div style={{ marginBottom: 10, fontSize: 12 }}>
+                    <Text type="secondary">
+                      「{active.term}」证据：Top{data.scope?.sampleTopN ?? '—'} 中命中 {active.hitCount ?? 0} 本
+                      {active.hitCount === 0 ? '（无命中证据，慎用）' : ''}
+                    </Text>
+                    {reps.length > 0 && (
+                      <Space size={6} wrap style={{ marginLeft: 8 }}>
+                        {reps.map(r => (
+                          <Button
+                            key={`${r.name}-${r.rank}`}
+                            size="small" type="link"
+                            style={{ padding: 0, fontSize: 12 }}
+                            disabled={!r.bookId}
+                            onClick={() => r.bookId && setDetailBook({
+                              bookId: r.bookId, title: r.name, author: r.author,
+                            })}
+                          >
+                            《{r.name}》#{r.rank}
+                          </Button>
+                        ))}
+                      </Space>
+                    )}
+                  </div>
+                );
+              })()}
+              {/* 硬指标：后端确定性计算，数字可核；无历史明说只做截面 */}
+              {data.hardMetrics && (
+                <div style={{
+                  marginBottom: 12, padding: 12, borderRadius: 10,
+                  background: 'var(--ds-surface)', border: '1px solid var(--ds-border)',
+                  fontSize: 12, lineHeight: 1.8,
+                }}>
+                  <Text strong>趋势硬指标</Text>
+                  <Text type="secondary">（后端计算，非模型估算）</Text>
+                  <div>{data.hardMetrics.historyNote}</div>
+                  {data.hardMetrics.hasHistory && data.hardMetrics.vsBaseline ? (
+                    <>
+                      <div>
+                        基线 {data.hardMetrics.vsBaseline.fromDate} → {data.hardMetrics.vsBaseline.toDate}：
+                        新进榜 {data.hardMetrics.vsBaseline.newEntriesTotal} 本 ·
+                        掉榜 {data.hardMetrics.vsBaseline.dropoutsTotal} 本
+                        {data.hardMetrics.vsBaseline.heatMedianDelta != null
+                          ? ` · 热度中位 ${data.hardMetrics.vsBaseline.heatMedianDelta >= 0 ? '+' : ''}${Math.round(data.hardMetrics.vsBaseline.heatMedianDelta)}` : ''}
+                        {data.hardMetrics.vsBaseline.wordsMedianDelta != null
+                          ? ` · 字数中位 ${data.hardMetrics.vsBaseline.wordsMedianDelta >= 0 ? '+' : ''}${(data.hardMetrics.vsBaseline.wordsMedianDelta / 10000).toFixed(1)}万` : ''}
+                      </div>
+                      {data.hardMetrics.vsBaseline.risers.length > 0 && (
+                        <div>上升：{data.hardMetrics.vsBaseline.risers.map(r => `《${r.name}》#${r.from}→#${r.to}`).join('、')}</div>
+                      )}
+                      {data.hardMetrics.vsBaseline.newEntries.length > 0 && (
+                        <div>新进：{data.hardMetrics.vsBaseline.newEntries.slice(0, 5).map(r => `《${r.name}》#${r.rank}`).join('、')}</div>
+                      )}
+                      {data.hardMetrics.vsBaseline.tagDeltas.length > 0 && (
+                        <div>标签增减：{data.hardMetrics.vsBaseline.tagDeltas.slice(0, 6).map(d => `${d.tag} ${d.delta > 0 ? '+' : ''}${d.delta}`).join('、')}</div>
+                      )}
+                    </>
+                  ) : (
+                    <div>
+                      当日截面：字数中位 {data.hardMetrics.current.wordsMedian != null
+                        ? `${(data.hardMetrics.current.wordsMedian / 10000).toFixed(1)}万` : '—'}
+                      {data.hardMetrics.current.heatTop3Share != null
+                        ? ` · 前三热度占比 ${Math.round(data.hardMetrics.current.heatTop3Share * 100)}%` : ''}
+                      {data.hardMetrics.current.wordsBuckets
+                        ? ` · 字数分布 ${Object.entries(data.hardMetrics.current.wordsBuckets).map(([k, v]) => `${k}:${v}`).join(' ')}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <Row gutter={[12, 12]}>
                 <Col xs={24} lg={16}>
@@ -591,7 +750,7 @@ export default function CreationTrendPanel({
                   <Row gutter={[12, 12]} style={{ marginTop: 10 }}>
                     <Col xs={24} md={12}>
                       <div style={{ padding: 12, borderRadius: 10, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', height: '100%' }}>
-                        <Text strong style={{ fontSize: 12 }}><BulbOutlined style={{ color: 'var(--ds-warning)', marginRight: 4 }} />读者情绪</Text>
+                        <Text strong style={{ fontSize: 12 }}><BulbOutlined style={{ color: 'var(--ds-warning)', marginRight: 4 }} />证据边界</Text>
                         <Paragraph style={{ margin: '6px 0 0', fontSize: 12, lineHeight: 1.7 }}>{data.reader_emotion || TREND_FIELD_EMPTY}</Paragraph>
                       </div>
                     </Col>
@@ -622,10 +781,110 @@ export default function CreationTrendPanel({
               </Row>
 
               <Divider style={{ margin: '14px 0 10px' }} />
+              {/* 灵感候选制：先列候选，用户挑 1 个才扩写 */}
+              {(data.candidates || []).length > 0 && (
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                    <Text strong style={{ fontSize: 14 }}>
+                      灵感候选（{(data.candidates || []).length} 个，挑 1 个扩写）
+                    </Text>
+                    {data.candidateDiversity && (
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        候选差异度检查：最大相似度 {data.candidateDiversity.maxSimilarity}
+                        {data.candidateDiversity.ok ? '（无换皮）' : '（有换皮风险）'}
+                      </Text>
+                    )}
+                  </div>
+                  <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
+                    {(data.candidates || []).map((cand: CreationTrendCandidate) => {
+                      const picked = pickedCandidateId === cand.id;
+                      return (
+                        <div key={cand.id} style={{
+                          padding: 12, borderRadius: 10,
+                          border: `1px solid ${picked ? 'var(--ds-accent)' : 'var(--ds-border)'}`,
+                          background: 'var(--ds-surface)',
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                            <Text strong style={{ fontSize: 13 }}>{cand.sellingPoint}</Text>
+                            <Space size={6}>
+                              <Tag color="blue" style={{ margin: 0 }}>
+                                市场依据 {cand.marketEvidence.score} 分
+                              </Tag>
+                              <Button
+                                size="small" type={picked ? 'default' : 'primary'}
+                                onClick={() => setPickedCandidateId(picked ? '' : cand.id)}
+                              >
+                                {picked ? '收起扩写' : '挑这个扩写'}
+                              </Button>
+                            </Space>
+                          </div>
+                          <div style={{ fontSize: 12, lineHeight: 1.7, marginTop: 6 }}>
+                            <div>
+                              <Text type="secondary">基因来源：</Text>
+                              {cand.geneSources.length
+                                ? cand.geneSources.map(g => `《${g.name}》#${g.rank}`).join('、')
+                                : '无代表书证据'}
+                            </div>
+                            <div><Text type="secondary">与榜上书差异：</Text>{cand.difference}</div>
+                            <div><Text type="secondary">评分依据：</Text>{cand.marketEvidence.scoreBasis}</div>
+                          </div>
+                          {picked && (
+                            <div style={{
+                              marginTop: 10, paddingTop: 10,
+                              borderTop: '1px solid var(--ds-border-subtle)',
+                              fontSize: 12, lineHeight: 1.75,
+                            }}>
+                              <Text strong style={{ fontSize: 13.5 }}>
+                                《{cand.expansion.title}》（{cand.expansion.title.length} 字）
+                              </Text>
+                              <div><Text type="secondary">简介：</Text>{cand.expansion.intro}</div>
+                              <div><Text type="secondary">金手指：</Text>{cand.expansion.goldenFinger}</div>
+                              <div><Text type="secondary">金手指代价：</Text>{cand.expansion.goldenFingerCost}</div>
+                              <div><Text type="secondary">前三章钩子：</Text></div>
+                              <ul style={{ margin: '2px 0 6px', paddingLeft: 18 }}>
+                                {cand.expansion.openingHooks.map((h, i) => <li key={i}>{h}</li>)}
+                              </ul>
+                              <div>
+                                <Text type="secondary">网文认知合同检查：</Text>
+                                {cand.expansion.cognitionChecks.map(c => (
+                                  <Tag key={c.item} color={c.pass ? 'green' : 'orange'} style={{ marginRight: 4 }}>
+                                    {c.pass ? '✓' : '!'} {c.item}
+                                  </Tag>
+                                ))}
+                              </div>
+                              <div style={{ marginTop: 10, maxWidth: 420 }}>
+                                <InspirationCard
+                                  item={{
+                                    title: cand.expansion.title,
+                                    hook: cand.sellingPoint,
+                                    protagonist: '',
+                                    goldenFinger: cand.expansion.goldenFinger,
+                                    sellingPoints: [],
+                                    keywords: [],
+                                  }}
+                                  backtrace={{
+                                    platform: boardStats?.scope?.platform || platform,
+                                    rank_type: boardStats?.scope?.rank_type || rankType,
+                                    gender: boardStats?.scope?.gender || gender,
+                                    category: boardStats?.scope?.category || category,
+                                    snapshot_date: boardStats?.scope?.snapshot_date || dataAsOf || '',
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <Text strong style={{ fontSize: 14 }}>灵感推荐</Text>
                 <Text type="secondary" style={{ fontSize: 11 }}>
-                  {expanded ? `完整版：${(data.inspirations || []).length} 条通过筛选的灵感 + 工具箱` : `展示前 ${Math.min(3, (data.inspirations || []).length)} 条（共 ${(data.inspirations || []).length} 条）；展开看全部与工具`}
+                  {expanded
+                    ? `已展开全部 ${(data.inspirations || []).length} 条灵感，下方是标题句式/开篇钩子/剧情装置/避坑提醒`
+                    : `先看前 ${Math.min(3, (data.inspirations || []).length)} 条（共 ${(data.inspirations || []).length} 条）`}
                 </Text>
               </div>
               <Row gutter={[12, 12]} style={{ marginTop: 8 }}>
@@ -646,11 +905,13 @@ export default function CreationTrendPanel({
               </Row>
 
               {!expanded ? (
+                ((data.inspirations || []).length > 3 || (data.title_patterns || []).length > 0) && (
                 <div style={{ textAlign: 'center', marginTop: 10 }}>
                   <Button type="link" onClick={() => setExpanded(true)}>
-                    展开全部灵感与工具 <DownOutlined />
+                    展开其余灵感与写作工具（标题句式/开篇钩子/剧情装置/避坑） <DownOutlined />
                   </Button>
                 </div>
+                )
               ) : (
                 <>
                   <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
@@ -661,7 +922,7 @@ export default function CreationTrendPanel({
                   </Row>
                   <div style={{ textAlign: 'center', marginTop: 8 }}>
                     <Button type="link" size="small" onClick={() => setExpanded(false)}>
-                      收起更多内容 <UpOutlined />
+                      收起其余灵感与写作工具 <UpOutlined />
                     </Button>
                   </div>
                 </>
@@ -669,6 +930,15 @@ export default function CreationTrendPanel({
             </div>
           ) : null}
         </>
+      )}
+      {detailBook && (
+        <FanqieNovelDetailModal
+          open
+          bookId={detailBook.bookId}
+          initialTitle={detailBook.title}
+          initialAuthor={detailBook.author}
+          onClose={() => setDetailBook(null)}
+        />
       )}
     </Card>
   );

@@ -127,26 +127,6 @@ AGENT_TYPE_TOOLS: Dict[SubAgentType, List[str]] = {
 
 
 # ============================================================
-# 4. 生命周期 Hook 名称常量 (对标 OpenClaw 4 个 Hook)
-# ============================================================
-
-class SubAgentHook:
-    """
-    子 Agent 生命周期 Hook 名称常量
-
-    对标 OpenClaw 4 个生命周期 Hook:
-    - subagent_spawning: 生成前（可拦截，返回 False 阻止生成）
-    - subagent_spawned: 生成后通知
-    - subagent_ended: 结束通知（含 outcome: ok/error/timeout/killed）
-    - subagent_delivery_target: 投递目标解析
-    """
-    SPAWNING = "subagent_spawning"            # 生成前（可拦截）
-    SPAWNED = "subagent_spawned"              # 生成后通知
-    ENDED = "subagent_ended"                  # 结束通知
-    DELIVERY_TARGET = "subagent_delivery_target"  # 投递目标解析
-
-
-# ============================================================
 # 5. SubAgent 类 — 单个子 Agent 实例
 # ============================================================
 
@@ -505,7 +485,7 @@ class SubAgentManager:
             SubAgent 实例
 
         Raises:
-            RuntimeError: 超出并发/深度限制或被 Hook 拦截
+            RuntimeError: 超出并发/深度限制
         """
         # 检查暂停
         if self._paused:
@@ -516,25 +496,6 @@ class SubAgentManager:
             raise RuntimeError(
                 f"超出最大生成深度限制 ({self.MAX_SPAWN_DEPTH})，"
                 f"不允许嵌套生成更多子 Agent"
-            )
-
-        # 获取钩子管理器
-        hook_manager = self._get_hook_manager()
-
-        # Hook: subagent_spawning（可拦截）
-        spawn_data = {
-            "config": config,
-            "parent_context": parent_context,
-            "allowed": True,
-        }
-        spawn_data = await hook_manager.fire(
-            SubAgentHook.SPAWNING,
-            context=self,
-            data=spawn_data,
-        )
-        if spawn_data and not spawn_data.get("allowed", True):
-            raise RuntimeError(
-                "子 Agent 生成被 Hook 拦截 (subagent_spawning)"
             )
 
         # 创建 SubAgent 实例
@@ -556,12 +517,6 @@ class SubAgentManager:
             self._run_with_semaphore(agent, parent_context)
         )
 
-        # Hook: subagent_spawned（通知）
-        await hook_manager.fire(
-            SubAgentHook.SPAWNED,
-            context=self,
-            data={"agent": agent, "agent_id": agent.id},
-        )
 
         return agent
 
@@ -675,17 +630,6 @@ class SubAgentManager:
 
         await agent.cancel()
 
-        # Hook: subagent_ended（killed）
-        hook_manager = self._get_hook_manager()
-        await hook_manager.fire(
-            SubAgentHook.ENDED,
-            context=self,
-            data={
-                "agent_id": agent_id,
-                "outcome": "killed",
-                "agent_type": agent.agent_type.value,
-            },
-        )
 
         logger.info(f"[SubAgentManager] 已取消子 Agent: {agent_id[:8]}")
 
@@ -819,22 +763,6 @@ class SubAgentManager:
             finally:
                 self._spawn_depth = max(0, self._spawn_depth - 1)
 
-                # Hook: subagent_ended
-                hook_manager = self._get_hook_manager()
-                outcome = self._status_to_outcome(agent.status)
-                await hook_manager.fire(
-                    SubAgentHook.ENDED,
-                    context=self,
-                    data={
-                        "agent_id": agent.id,
-                        "outcome": outcome,
-                        "agent_type": agent.agent_type.value,
-                        "result_preview": (
-                            agent.result[:200] if agent.result else None
-                        ),
-                        "error": agent.error,
-                    },
-                )
 
                 logger.info(
                     f"[SubAgentManager] 子 Agent 结束: id={agent.id[:8]} "
@@ -858,31 +786,8 @@ class SubAgentManager:
         }
         return mapping.get(status, "error")
 
-    @staticmethod
-    def _get_hook_manager():
-        """
-        获取全局钩子管理器
-
-        延迟导入以避免循环依赖。
-        如果钩子系统不可用，返回一个空操作的代理对象。
-        """
-        try:
-            from app.core.plugin_hooks import get_hook_manager
-            return get_hook_manager()
-        except Exception:
-            # 钩子系统不可用时，返回空操作代理
-            return _NoopHookManager()
 
 
-# ============================================================
-# 空操作钩子代理（钩子系统不可用时使用）
-# ============================================================
-
-class _NoopHookManager:
-    """当 PluginHookManager 不可用时的空操作代理"""
-
-    async def fire(self, hook_name: str, context: Any = None, data: Any = None) -> Any:
-        return data
 
 
 # ============================================================

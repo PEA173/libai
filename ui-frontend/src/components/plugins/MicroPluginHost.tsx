@@ -29,6 +29,12 @@ export interface MicroPluginContextHandlers {
   getBook?: () => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
   getChapter?: (opts?: { offset?: number; limit?: number }) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
   getSelection?: () => Promise<{ text: string; from?: number; to?: number } | null> | { text: string; from?: number; to?: number } | null;
+  /** 只读人物表（context.characters.read）；宿主未提供时桥接明示错误，不造假数据 */
+  getCharacters?: () => Promise<unknown> | unknown;
+  /** 只读大纲（context.outline.read）；同上 */
+  getOutline?: () => Promise<unknown> | unknown;
+  /** 只读字数/章节统计（context.stats.read）；同上 */
+  getStats?: () => Promise<unknown> | unknown;
   proposeChapterWrite?: (proposal: MicroPluginChapterDiffProposal) => Promise<{ applied: boolean; reason?: string }>;
 }
 
@@ -50,6 +56,26 @@ export interface MicroPluginHostProps {
 const SANDBOX_ATTR = 'allow-scripts' as const;
 const MAX_AI_BUDGET_PER_SESSION = 20;
 const MAX_CONSECUTIVE_AI_FAILURES = 3;
+
+/** 权限人话清单：安装/槽位/抽屉处统一展示，未知权限如实标未知不美化 */
+export const MICRO_PLUGIN_PERMISSION_LABELS: Record<string, string> = {
+  'context.book.read': '只读作品信息',
+  'context.chapter.read': '只读当前章节',
+  'context.selection.read': '只读划词',
+  'context.characters.read': '只读人物',
+  'context.outline.read': '只读大纲',
+  'context.stats.read': '只读字数统计',
+  'context.chapter.write': '写回正文（须你逐次确认）',
+  'ai.chat': '调用 AI',
+  storage: '插件本地存档',
+  'ui.toast': '弹出提示',
+  'clipboard.write': '写入剪贴板',
+  'fs.read': '只读作品列表',
+};
+
+export function microPluginPermissionLabel(perm: string): string {
+  return MICRO_PLUGIN_PERMISSION_LABELS[perm] ?? `未知权限（${perm}）`;
+}
 
 const CSP_META =
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data: blob:; font-src data:;" />';
@@ -75,14 +101,28 @@ export function inlineMicroPluginAssets(html: string, filesMap: Record<string, s
 }
 
 /** 构造离线 CSP + 只读上下文 + window.libai RPC 桥 */
+/** 按权限过滤注入上下文：无 book.read/fs.read 不注入作品信息，无 chapter.read 剥正文摘录 */
+export function sanitizeNovelContext(
+  novelContext: Record<string, unknown> | null,
+  permissions: string[] = [],
+): Record<string, unknown> | null {
+  if (!novelContext) return null;
+  const perms = new Set(permissions);
+  if (!perms.has('context.book.read') && !perms.has('fs.read')) return null;
+  if (perms.has('context.chapter.read')) return novelContext;
+  const { firstChapterExcerpt: _excerpt, chapterExcerpt: _ce, ...rest } = novelContext as Record<string, unknown>;
+  return rest;
+}
+
 export function buildMicroPluginSrcDoc(
   rawHtml: string,
   filesMap: Record<string, string>,
   nonce: string,
   novelContext: Record<string, unknown> | null,
+  permissions: string[] = [],
 ): string {
   const mergedHtml = inlineMicroPluginAssets(rawHtml, filesMap);
-  const safeCtxJson = JSON.stringify(novelContext || null)
+  const safeCtxJson = JSON.stringify(sanitizeNovelContext(novelContext, permissions))
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/\u2028/g, '\\u2028')
@@ -155,7 +195,10 @@ export function buildMicroPluginSrcDoc(
             read: function (opts) { return rpc('context.chapter.read', opts || {}); },
             write: function (proposal) { return rpc('context.chapter.write', proposal || {}); }
           }),
-          selection: Object.freeze({ read: function () { return rpc('context.selection.read', {}); } })
+          selection: Object.freeze({ read: function () { return rpc('context.selection.read', {}); } }),
+          characters: Object.freeze({ read: function () { return rpc('context.characters.read', {}); } }),
+          outline: Object.freeze({ read: function () { return rpc('context.outline.read', {}); } }),
+          stats: Object.freeze({ read: function () { return rpc('context.stats.read', {}); } })
         })
       }),
       writable: false,
@@ -168,6 +211,131 @@ export function buildMicroPluginSrcDoc(
     return mergedHtml.replace(/<head[^>]*>/i, (m) => `${m}\n${bootstrap}`);
   }
   return `${bootstrap}\n${mergedHtml}`;
+}
+
+export const previewStoragePrefix = (pluginId: string) => `libai_plugin_preview:${pluginId}:`;
+export const installedStoragePrefix = (pluginId: string) => `libai_plugin_data:${pluginId}:`;
+
+/** 预览态存了多少条数据（安装时提示迁移用） */
+export function countPreviewStorageKeys(pluginId: string): number {
+  try {
+    const prefix = previewStoragePrefix(pluginId);
+    let n = 0;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      if (localStorage.key(i)?.startsWith(prefix)) n += 1;
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
+/** 把预览数据迁到已安装空间（已存在的键不覆盖），返回迁移条数 */
+export function migratePreviewStorage(pluginId: string): number {
+  try {
+    const from = previewStoragePrefix(pluginId);
+    const to = installedStoragePrefix(pluginId);
+    let moved = 0;
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(from)) keys.push(k);
+    }
+    for (const k of keys) {
+      const target = `${to}${k.slice(from.length)}`;
+      if (localStorage.getItem(target) == null) {
+        localStorage.setItem(target, localStorage.getItem(k) ?? 'null');
+        moved += 1;
+      }
+    }
+    return moved;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 离线单文件导出：注入 localStorage 版 window.libai 垫片。
+ * storage/ui.toast/clipboard/context.book 在离线文件里真能用；
+ * novels/ai/章节上下文离线没有宿主，明确 reject 并说明，不假装可用。
+ */
+export function buildOfflineMicroPluginHtml(
+  rawHtml: string,
+  filesMap: Record<string, string>,
+  pluginId: string,
+  novelContext: Record<string, unknown> | null = null,
+): string {
+  const mergedHtml = inlineMicroPluginAssets(rawHtml, filesMap);
+  const safeCtxJson = JSON.stringify(novelContext || null)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
+  const safePrefix = JSON.stringify(`libai_plugin_offline:${pluginId}:`);
+  const shim = `<script>
+(function(){
+  var PREFIX = ${safePrefix};
+  try { Object.defineProperty(window, '__LIBAI_CONTEXT__', { value: Object.freeze(${safeCtxJson}), writable: false, configurable: false }); } catch (e) {}
+  function offline(name) {
+    return Promise.reject(new Error(name + ' 在离线导出文件里不可用（需要梨白宿主），其余功能不受影响'));
+  }
+  function toast(msg) {
+    var el = document.createElement('div');
+    el.textContent = String(msg || '');
+    el.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:CanvasText;color:Canvas;padding:8px 14px;border-radius:8px;font-size:13px';
+    document.body.appendChild(el);
+    setTimeout(function(){ el.remove(); }, 2600);
+    return Promise.resolve({ ok: true });
+  }
+  try {
+    Object.defineProperty(window, 'libai', {
+      value: Object.freeze({
+        novels: Object.freeze({ list: function () { return offline('novels.list'); } }),
+        storage: Object.freeze({
+          get: function (key) {
+            try { var raw = localStorage.getItem(PREFIX + String(key || '')); return Promise.resolve(raw ? JSON.parse(raw) : null); }
+            catch (e) { return Promise.reject(e); }
+          },
+          set: function (key, value) {
+            try { localStorage.setItem(PREFIX + String(key || ''), JSON.stringify(value == null ? null : value)); return Promise.resolve({ ok: true }); }
+            catch (e) { return Promise.reject(e); }
+          },
+          remove: function (key) {
+            try { localStorage.removeItem(PREFIX + String(key || '')); return Promise.resolve({ ok: true }); }
+            catch (e) { return Promise.reject(e); }
+          }
+        }),
+        ai: Object.freeze({ chat: function () { return offline('ai.chat'); } }),
+        ui: Object.freeze({
+          toast: toast,
+          theme: function () { return Promise.resolve({ dark: !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) }); }
+        }),
+        clipboard: Object.freeze({
+          write: function (text) {
+            if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(String(text || '')).then(function(){ return { ok: true }; });
+            return offline('clipboard.write');
+          }
+        }),
+        context: Object.freeze({
+          book: Object.freeze({ read: function () { return Promise.resolve(window.__LIBAI_CONTEXT__ || null); } }),
+          chapter: Object.freeze({
+            read: function () { return offline('context.chapter.read'); },
+            write: function () { return offline('context.chapter.write'); }
+          }),
+          selection: Object.freeze({ read: function () { return offline('context.selection.read'); } }),
+          characters: Object.freeze({ read: function () { return offline('context.characters.read'); } }),
+          outline: Object.freeze({ read: function () { return offline('context.outline.read'); } }),
+          stats: Object.freeze({ read: function () { return offline('context.stats.read'); } })
+        })
+      }),
+      writable: false,
+      configurable: false
+    });
+  } catch (e) { console.warn('[offline] libai shim failed', e); }
+})();
+</script>`;
+  if (/<head[^>]*>/i.test(mergedHtml)) {
+    return mergedHtml.replace(/<head[^>]*>/i, (m) => `${m}\n${shim}`);
+  }
+  return `${shim}\n${mergedHtml}`;
 }
 
 export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
@@ -193,6 +361,8 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
     calls: 0,
     failures: 0,
   });
+  const writeInFlightRef = useRef(false);
+  const readInFlightRef = useRef<Map<string, Promise<unknown>>>(new Map());
 
   const hostNonce = useMemo(
     () => nonce || `${pluginId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -236,7 +406,7 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
       }
     };
 
-    const storagePrefix = mode === 'preview' ? `libai_plugin_preview:${pluginId}:` : `libai_plugin_data:${pluginId}:`;
+    const storagePrefix = mode === 'preview' ? previewStoragePrefix(pluginId) : installedStoragePrefix(pluginId);
 
     const onMsg = async (ev: MessageEvent) => {
       if (!iframeRef.current || ev.source !== iframeRef.current.contentWindow) return;
@@ -279,11 +449,21 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
             replyRpc(reqId, { novels: list });
           } else if (method === 'storage.get') {
             if (!requirePerm('storage')) return;
-            const raw = localStorage.getItem(`${storagePrefix}${String(args.key || '')}`);
+            const raw = localStorage.getItem(`${storagePrefix}${String(args.key || '').slice(0, 128)}`);
             replyRpc(reqId, raw ? JSON.parse(raw) : null);
           } else if (method === 'storage.set') {
             if (!requirePerm('storage')) return;
-            localStorage.setItem(`${storagePrefix}${String(args.key || '')}`, JSON.stringify(args.value ?? null));
+            const key = String(args.key || '');
+            if (!key || key.length > 128) {
+              replyRpc(reqId, null, 'storage key 不能为空且不能超过 128 字符');
+              return;
+            }
+            const serialized = JSON.stringify(args.value ?? null);
+            if (serialized.length > 256 * 1024) {
+              replyRpc(reqId, null, 'storage 单条数据不能超过 256KB');
+              return;
+            }
+            localStorage.setItem(`${storagePrefix}${key}`, serialized);
             appendLog('info', `storage.set(${String(args.key || '')})`);
             replyRpc(reqId, { ok: true });
           } else if (method === 'storage.remove') {
@@ -299,7 +479,7 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
             replyRpc(reqId, { dark: isDark });
           } else if (method === 'clipboard.write') {
             if (!requirePerm('clipboard.write')) return;
-            await navigator.clipboard.writeText(String(args.text || ''));
+            await navigator.clipboard.writeText(String(args.text || '').slice(0, 100_000));
             replyRpc(reqId, { ok: true });
           } else if (method === 'context.book.read') {
             if (!requirePerm('context.book.read')) return;
@@ -327,6 +507,36 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
             const selData = await contextHandlers.getSelection();
             appendLog('info', 'window.libai.context.selection.read()');
             replyRpc(reqId, selData ?? { text: '' });
+          } else if (
+            method === 'context.characters.read' ||
+            method === 'context.outline.read' ||
+            method === 'context.stats.read'
+          ) {
+            if (!requirePerm(method)) return;
+            const handler =
+              method === 'context.characters.read'
+                ? contextHandlers?.getCharacters
+                : method === 'context.outline.read'
+                  ? contextHandlers?.getOutline
+                  : contextHandlers?.getStats;
+            if (!handler) {
+              const what =
+                method === 'context.characters.read' ? '人物' : method === 'context.outline.read' ? '大纲' : '字数统计';
+              replyRpc(reqId, null, `当前宿主槽位未提供${what}上下文（请在编辑器扩展里运行，或该槽位尚未接入）`);
+              return;
+            }
+            // 同方法在飞去重：插件高频轮询不重复打人物/大纲接口
+            let pending = readInFlightRef.current.get(method);
+            if (!pending) {
+              pending = Promise.resolve().then(() => handler());
+              readInFlightRef.current.set(method, pending);
+              void pending.catch(() => {}).finally(() => {
+                if (readInFlightRef.current.get(method) === pending) readInFlightRef.current.delete(method);
+              });
+            }
+            const data = await pending;
+            appendLog('info', `window.libai.${method}()`);
+            replyRpc(reqId, data ?? null);
           } else if (method === 'context.chapter.write') {
             if (!requirePerm('context.chapter.write')) return;
             if (!contextHandlers?.proposeChapterWrite) {
@@ -338,12 +548,26 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
               replyRpc(reqId, null, '提议写入的文本不能为空');
               return;
             }
-            const writeRes = await contextHandlers.proposeChapterWrite({
+            if (replacementText.length > 200_000) {
+              replyRpc(reqId, null, '提议写入的文本超过 20 万字上限，已拒绝');
+              return;
+            }
+            if (writeInFlightRef.current) {
+              replyRpc(reqId, null, '已有写回确认弹窗等待处理，请先确认或取消上一条');
+              return;
+            }
+            writeInFlightRef.current = true;
+            let writeRes;
+            try {
+              writeRes = await contextHandlers.proposeChapterWrite({
               mode: args.mode,
               targetText: typeof args.targetText === 'string' ? args.targetText : undefined,
               replacementText,
-              reason: typeof args.reason === 'string' ? args.reason : undefined,
-            });
+              reason: typeof args.reason === 'string' ? args.reason.slice(0, 500) : undefined,
+              });
+            } finally {
+              writeInFlightRef.current = false;
+            }
             appendLog('info', `window.libai.context.chapter.write() -> ${writeRes.applied ? '已确认写回' : '已取消'}`);
             replyRpc(reqId, writeRes);
           } else if (method === 'ai.chat') {
@@ -405,17 +629,17 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
     return () => window.removeEventListener('message', onMsg);
   }, [antdMessage, contextHandlers, hostNonce, mode, novelContext, novels, onRuntimeLog, paused, permissions, pluginId, sessionKey]);
 
+  // paused 只拒 RPC 并中止 AI，不卸载 iframe：专注隐藏/切页签后插件状态真保留
   const sandboxedSrcDoc = useMemo(() => {
-    if (paused) return '';
     const htmlEntry = fileContents['index.html'] || html || '';
     if (!htmlEntry) return '';
-    return buildMicroPluginSrcDoc(htmlEntry, fileContents, hostNonce, novelContext);
-  }, [fileContents, hostNonce, html, novelContext, paused]);
+    return buildMicroPluginSrcDoc(htmlEntry, fileContents, hostNonce, novelContext, permissions);
+  }, [fileContents, hostNonce, html, novelContext, permissions]);
 
   return (
     <iframe
       ref={iframeRef}
-      key={`${pluginId}-${hostNonce}-${paused ? 'paused' : 'live'}`}
+      key={`${pluginId}-${hostNonce}`}
       title={title}
       srcDoc={sandboxedSrcDoc}
       sandbox={SANDBOX_ATTR}

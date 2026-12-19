@@ -759,129 +759,50 @@ class FanqieCrawler(NovelCrawler):
             logger.debug('[CrawlerSimple] Suppressed Exception: %s', _suppressed_err)
 
     def _load_pua_mapping(self) -> Dict[str, str]:
-        """加载 PUA 字体映射表（静态 + 动态合并）"""
-        mapping = {}
+        """加载 PUA 映射（唯一真源 pua_mapping：合并全部副本+锁定表）。
 
-        # 1. 尝试加载静态映射表（pua_mapping_cache.json）
-        try:
-            pua_path = os.path.normpath(
-                os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_cache.json')
-            )
-            with open(pua_path, 'r', encoding='utf-8') as f:
-                static = json.load(f)
-            mapping.update(static)
-            logger.info(f"PUA 静态映射表加载成功，共 {len(static)} 个字符映射")
-        except Exception as _suppressed_err:
-            logger.debug('[CrawlerSimple] Suppressed Exception: %s', _suppressed_err)
+        旧实现只取第一个存在的副本且不叠加锁定表，backend 旧副本
+        U+E4C5=夫 一旦被选中就把「去」错解成「夫」入库。
+        """
+        from app.services.pua_mapping import load_pua_mapping
 
-        # 2. 尝试加载动态映射表（pua_mapping_dynamic.json）并合并
-        # 同时检查两个可能的位置：项目根目录和 backend 目录
-        try:
-            dyn_paths = [
-                os.path.normpath(
-                    os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
-                ),
-                os.path.normpath(
-                    os.path.join(os.path.dirname(__file__), '..', '..', 'pua_mapping_dynamic.json')
-                ),
-            ]
-            dynamic = {}
-            for dyn_path in dyn_paths:
-                if os.path.exists(dyn_path):
-                    with open(dyn_path, 'r', encoding='utf-8') as f:
-                        loaded = json.load(f)
-                    dynamic.update(loaded)
-                    logger.info(f"PUA 动态映射表加载成功（{dyn_path}），共 {len(loaded)} 个字符映射")
-                    break
-            if dynamic:
-                mapping.update(dynamic)
-                logger.info(f"PUA 映射表合并完成（静态+动态），共 {len(mapping)} 个字符映射")
-            else:
-                logger.warning("PUA 动态映射表未找到（检查了所有候选路径）")
-        except Exception as e:
-            logger.warning(f"加载动态映射表失败: {e}")
-
-        if not mapping:
-            logger.warning("PUA 映射表为空（静态+动态均未找到），将使用原始文本")
+        mapping = load_pua_mapping()
+        logger.info(f"PUA 映射表加载完成（共享真源），共 {len(mapping)} 个字符映射")
         return mapping
 
     def _save_dynamic_mapping(self, mapping: dict):
-        """将动态映射表缓存到文件（V26.8: 自动学习不覆盖用户锁定项）"""
-        # 锁定表：用户确认过的正确映射，自动学习永不覆盖（防「改对了又被冲掉」）
-        locked = self._load_locked_mapping()
-        if locked:
-            conflicts = {k: v for k, v in mapping.items() if k in locked and locked[k] != v}
-            if conflicts:
-                logger.info(
-                    f"[PUA] 锁定保护：{len(conflicts)} 个映射与锁定表冲突，已保留锁定值不覆盖"
-                )
-            mapping = {**mapping, **locked}
+        """保存动态映射（唯一主写路径，写前强制叠加锁定表）。"""
+        from app.services.pua_mapping import load_locked_mapping, save_dynamic_mapping
 
-        # 保存到与静态映射相同的目录（项目根目录）
-        cache_path = os.path.normpath(
-            os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
-        )
+        locked = load_locked_mapping()
+        conflicts = {k: v for k, v in mapping.items() if k in locked and locked[k] != v}
+        if conflicts:
+            logger.info(
+                f"[PUA] 锁定保护：{len(conflicts)} 个映射与锁定表冲突，已保留锁定值不覆盖")
         try:
-            with open(cache_path, 'w', encoding='utf-8') as f:
-                json.dump(mapping, f, ensure_ascii=False, indent=2)
-            logger.info(f"动态映射表已保存到 {cache_path}")
+            path = save_dynamic_mapping(mapping)
+            logger.info(f"动态映射表已保存到 {path}")
         except Exception as e:
             logger.warning(f"保存动态映射表失败: {e}")
 
     def _load_locked_mapping(self) -> Dict[str, str]:
-        """加载用户锁定映射表（pua_mapping_locked.json）——最高优先级，永不被自动学习覆盖。
+        """加载锁定映射（唯一真源，含硬编码锁定汉字兜底）。"""
+        from app.services.pua_mapping import load_locked_mapping
 
-        用户确认的正确字符写入此文件（前端「字符映射锁定」或人工编辑），
-        自动学习的错误映射不会再冲掉人工修正（历史痛点根治）。
-        """
-        for p in [
-            os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_locked.json')),
-            os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'pua_mapping_locked.json')),
-        ]:
-            try:
-                if os.path.exists(p):
-                    with open(p, 'r', encoding='utf-8') as f:
-                        locked = json.load(f)
-                    if isinstance(locked, dict) and locked:
-                        return locked
-            except Exception as _suppressed_err:
-                logger.debug('[CrawlerSimple] Suppressed Exception: %s', _suppressed_err)
-        return {}
+        return load_locked_mapping()
 
     def _load_dynamic_mapping(self) -> dict:
-        """从缓存文件加载动态映射表（兼容正式版 LIZUI_DATA_DIR 与 PyInstaller bundled_data）"""
-        import sys
-        cache_paths = []
-        env_data_dir = os.environ.get("LIZUI_DATA_DIR", "").strip()
-        if env_data_dir:
-            cache_paths.append(os.path.join(env_data_dir, "pua_mapping_dynamic.json"))
-        cache_paths.extend([
-            os.path.normpath(
-                os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
-            ),
-            os.path.normpath(
-                os.path.join(os.path.dirname(__file__), '..', '..', 'pua_mapping_dynamic.json')
-            ),
-        ])
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
-            cache_paths.append(os.path.join(meipass, "bundled_data", "pua_mapping_dynamic.json"))
-        for cache_path in cache_paths:
-            try:
-                if os.path.exists(cache_path):
-                    with open(cache_path, 'r', encoding='utf-8') as f:
-                        mapping = json.load(f)
-                    logger.info(f"已加载动态映射表（{cache_path}），共 {len(mapping)} 个映射")
-                    return mapping
-            except Exception as e:
-                logger.warning(f"加载动态映射表失败（{cache_path}）: {e}")
-        return {}
+        """加载动态映射（唯一真源；旧版按 LIZUI_DATA_DIR→根→backend
+        取首个存在副本，数据目录/backend 的旧错表会胜出，现合并+锁定）。"""
+        from app.services.pua_mapping import load_pua_mapping
+
+        return load_pua_mapping()
 
     def _clear_polluted_dynamic_cache(self):
         """验证动态映射缓存的有效性（不再删除，仅校验）"""
-        cache_path = os.path.normpath(
-            os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
-        )
+        from app.services.pua_mapping import primary_dynamic_mapping_path
+
+        cache_path = str(primary_dynamic_mapping_path())
         try:
             if os.path.exists(cache_path):
                 with open(cache_path, 'r', encoding='utf-8') as f:
@@ -1238,6 +1159,16 @@ class FanqieCrawler(NovelCrawler):
         for wrong, correct in _SINGLE_CHAR_FIXES:
             if wrong in text:
                 text = text.replace(wrong, correct)
+        # 共享纠偏真源（去/夫、者/老、0/o 等语境规则）：入库路径此前只过
+        # 上面这张小表，「让我夫考试」类错解直接落库，现与输出层同口径。
+        try:
+            from app.services.font_sync_reconciler import (
+                reconcile_text_encoding_artifacts,
+            )
+
+            text = reconcile_text_encoding_artifacts(text)
+        except Exception as _rec_e:
+            logger.debug('[CrawlerSimple] 共享纠偏忽略: %s', _rec_e)
         return text
 
     def _decrypt_text(self, text: str) -> str:
@@ -1772,8 +1703,6 @@ class FanqieCrawler(NovelCrawler):
                     "OR description GLOB '*[\ue000-\uf8ff]*'"
                 )
                 rows = await cursor.fetchall()
-                if not rows:
-                    return
 
                 updates = []
                 for r in rows:
@@ -1790,6 +1719,18 @@ class FanqieCrawler(NovelCrawler):
                     )
                     await db.commit()
                     logger.info(f"[V18.9] 存量数据自动刷新: {len(updates)} 本书PUA重解码完成")
+            # 存量自愈：已错解成正常汉字（如让我夫考试）的行不含 PUA，
+            # 上面的残余 PUA 扫描永远碰不到；同步后统一过共享纠偏全表修。
+            try:
+                from app.services.font_sync_reconciler import (
+                    reconcile_stored_ranking_books,
+                )
+
+                healed = await asyncio.to_thread(reconcile_stored_ranking_books)
+                if healed:
+                    logger.info(f"[PUA自愈] 存量榜单纠偏修复 {healed} 行")
+            except Exception as _heal_e:
+                logger.warning(f"[PUA自愈] 存量纠偏跳过(非致命): {_heal_e}")
         except Exception as e:
             logger.warning(f"[V18.9] 存量数据刷新失败(非致命): {e}")
 
@@ -1809,7 +1750,15 @@ class FanqieCrawler(NovelCrawler):
                     result.append(c)
             else:
                 result.append(c)
-        return ''.join(result)
+        decoded_text = ''.join(result)
+        try:
+            from app.services.font_sync_reconciler import (
+                reconcile_text_encoding_artifacts,
+            )
+
+            return reconcile_text_encoding_artifacts(decoded_text)
+        except Exception:
+            return decoded_text
 
     # V21.0: 经过详情页明文逐本比对确认的硬编码映射白名单。
     # 这些码点在番茄网文语境下确实就是 ASCII 字母/分隔符（配对x/X、等级F/A/B、幸运e），

@@ -1593,165 +1593,77 @@ class CrossReviewRequest(BaseModel):
     every_20_transition: bool = False
     model_a: Optional[str] = None
     model_b: Optional[str] = None
+    auto_fix: bool = False
+    batch_chars: int = Field(9000, ge=2000, le=30000)
+    max_units: int = Field(24, ge=1, le=80)
+    session_id: Optional[str] = None
+
+
+class CrossReviewRollbackRequest(BaseModel):
+    novel_id: str
+    chapter_id: str
+    version: int = Field(..., ge=1)
 
 
 @router.post("/pipeline/cross-review")
 async def run_dual_model_cross_review(req: CrossReviewRequest):
+    """双模型交叉终审（全文分批 + 真双模型 + 可选自动精修）。
+
+    - 初审 A 与复核 B 默认取不同 provider；只有单模型时响应里 same_model=true。
+    - 按 batch_chars 分段送审，不再每章只取前 1200 字。
+    - auto_fix=true 时对复核确认项逐章精修：改前存快照、防劣化门禁、可回滚。
+    - session_id 传入同一值时从已完成单元继续（断点续审）。
     """
-    双模型交叉终审（Phase 4.2）：
-    1. 模型 A（初审官）结合确定性硬伤提取候选问题列表；
-    2. 模型 B（复核官）对照原文逐条核查，输出「复核确认（confirmed）」与「已驳回误报（dismissed）」；
-    """
-    import json as _json
-    import re as _re
-    from app.core.database import get_standalone_db
-    from app.services.unified_review_service import UnifiedReviewService
+    from app.services import cross_review_service
 
-    start_ch = min(req.start_chapter, req.end_chapter)
-    end_ch = max(req.start_chapter, req.end_chapter)
-
-    db = await get_standalone_db("app")
     try:
-        cur = await db.execute(
-            "SELECT id, title, chapter_num, content FROM chapters WHERE novel_id = ? "
-            "ORDER BY chapter_num ASC, id ASC",
-            (str(req.novel_id),),
+        data = await cross_review_service.run_cross_review(
+            req.novel_id,
+            start_chapter=req.start_chapter,
+            end_chapter=req.end_chapter,
+            model_a=req.model_a,
+            model_b=req.model_b,
+            auto_fix=req.auto_fix,
+            every_20_transition=req.every_20_transition,
+            flagship_first3=req.flagship_first3,
+            batch_chars=req.batch_chars,
+            max_units=req.max_units,
+            session_id=req.session_id,
         )
-        all_rows = await cur.fetchall()
-    finally:
-        await db.close()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("[CrossReview] 终审失败: %s", exc)
+        raise HTTPException(status_code=503, detail="双模型终审暂时不可用，请稍后再试")
+    return {"code": 0, "message": "success", "data": data}
 
-    selected = []
-    for idx, row in enumerate(all_rows, start=1):
-        cno = int(row[2] or idx)
-        if start_ch <= cno <= end_ch:
-            selected.append({"id": str(row[0]), "title": row[1] or f"第{cno}章", "chapter_no": cno, "content": row[3] or ""})
-    if not selected and all_rows:
-        selected = [
-            {"id": str(r[0]), "title": r[1] or f"第{i}章", "chapter_no": int(r[2] or i), "content": r[3] or ""}
-            for i, r in enumerate(all_rows[:3], start=1)
-        ]
 
-    # 1. 初审收集（确定性矩阵 + 模型 A）
-    initial_findings: List[Dict[str, Any]] = []
-    combined_sample = []
-    for ch in selected[:5]:
-        body = ch["content"].strip()
-        if not body:
-            continue
-        combined_sample.append(f"【第{ch['chapter_no']}章 {ch['title']}】\n{body[:1200]}")
-        audit = UnifiedReviewService.run_deterministic_audit(body, chapter_no=ch["chapter_no"])
-        for dim_val in (audit.get("dimensions") or {}).values():
-            for f in (dim_val.get("findings") or [])[:3]:
-                initial_findings.append({
-                    "id": f"f_{len(initial_findings) + 1}",
-                    "chapter_no": ch["chapter_no"],
-                    "category": dim_val.get("name", "质量"),
-                    "issue": f.get("message", ""),
-                    "evidence": str(f.get("evidence") or "")[:120],
-                    "source": "model_a_initial",
-                })
+@router.get("/pipeline/cross-review/status/{session_id}")
+async def get_cross_review_status(session_id: str):
+    """终审会话进度（断点续审/前端轮询共用）。"""
+    from app.services import cross_review_service
 
-    sample_text = "\n\n".join(combined_sample)[:4500]
+    session = await cross_review_service.load_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="终审会话不存在或已过期")
+    return {"code": 0, "message": "success", "data": session}
+
+
+@router.post("/pipeline/cross-review/rollback")
+async def rollback_cross_review_chapter(req: CrossReviewRollbackRequest):
+    """把章节正文还原到指定版本（精修后不满意一键还原）。"""
+    from app.services import cross_review_service
+
     try:
-        from app.core.llm_helper import call_llm
-        focus_notes = []
-        if req.flagship_first3:
-            focus_notes.append("重点强化黄金前三章的开篇钩子、人设辨识度与冲突节奏")
-        if req.every_20_transition:
-            focus_notes.append("重点检查卷间/每 20 章大过渡衔接是否生硬或断档")
-        prompt_a = (
-            "你是【初审官（模型 A）】。请审读以下章节节选，找出最真实的 3–5 处剧情/人设/节奏/AI味问题。\n"
-            f"审读重点：{'；'.join(focus_notes) or '常规全维度终审'}。\n"
-            "严格输出 JSON 数组：[{\"chapter_no\": 1, \"category\": \"节奏\", \"issue\": \"具体问题\", \"evidence\": \"原文短句\"}]\n\n"
-            f"{sample_text}"
+        result = await cross_review_service.rollback_chapter(
+            req.novel_id, req.chapter_id, req.version
         )
-        kwargs_a: Dict[str, Any] = {"messages": [{"role": "user", "content": prompt_a}], "temperature": 0.3, "max_tokens": 900}
-        if req.model_a:
-            kwargs_a["model"] = req.model_a
-        out_a = await call_llm(**kwargs_a)
-        if isinstance(out_a, str) and "[" in out_a:
-            m = _re.search(r"\[[\s\S]*\]", out_a)
-            if m:
-                parsed_a = _json.loads(m.group(0))
-                if isinstance(parsed_a, list):
-                    for item in parsed_a[:5]:
-                        if isinstance(item, dict) and str(item.get("issue") or "").strip():
-                            initial_findings.append({
-                                "id": f"f_{len(initial_findings) + 1}",
-                                "chapter_no": int(item.get("chapter_no") or start_ch),
-                                "category": str(item.get("category") or "综合")[:20],
-                                "issue": str(item["issue"]).strip()[:200],
-                                "evidence": str(item.get("evidence") or "").strip()[:120],
-                                "source": "model_a_llm",
-                            })
-    except Exception as e_a:
-        logger.warning(f"[CrossReview] 模型 A 初审降级: {e_a}")
-
-    # 2. 模型 B 复核（对照原文确认/驳回误报）
-    confirmed: List[Dict[str, Any]] = []
-    dismissed: List[Dict[str, Any]] = []
-
-    if initial_findings:
-        verdict_map: Dict[str, Dict[str, Any]] = {}
-        try:
-            from app.core.llm_helper import call_llm
-            prompt_b = (
-                "你是【独立复核官（模型 B）】。请对照原文逐条复核初审官提出的候选问题，剔除吹毛求疵或无原文依据的误报。\n"
-                "严格输出 JSON 数组：[{\"id\": \"f_1\", \"verdict\": \"confirm 或 dismiss\", \"reason\": \"一句话复核依据\", \"fix\": \"若 confirm 给出一句改法\"}]\n\n"
-                f"【初审候选列表】\n{_json.dumps(initial_findings, ensure_ascii=False)}\n\n"
-                f"【原文节选】\n{sample_text[:3000]}"
-            )
-            kwargs_b: Dict[str, Any] = {"messages": [{"role": "user", "content": prompt_b}], "temperature": 0.2, "max_tokens": 900}
-            if req.model_b:
-                kwargs_b["model"] = req.model_b
-            out_b = await call_llm(**kwargs_b)
-            if isinstance(out_b, str) and "[" in out_b:
-                m = _re.search(r"\[[\s\S]*\]", out_b)
-                if m:
-                    parsed_b = _json.loads(m.group(0))
-                    if isinstance(parsed_b, list):
-                        for v in parsed_b:
-                            if isinstance(v, dict) and v.get("id"):
-                                verdict_map[str(v["id"])] = v
-        except Exception as e_b:
-            logger.warning(f"[CrossReview] 模型 B 复核降级为规则裁定: {e_b}")
-
-        for item in initial_findings:
-            v = verdict_map.get(item["id"])
-            if v:
-                decision = str(v.get("verdict") or "confirm").lower()
-                enriched = {
-                    **item,
-                    "reason": str(v.get("reason") or "对照原文复核完成")[:180],
-                    "fix": str(v.get("fix") or "")[:200],
-                }
-                if "dismiss" in decision or "驳回" in decision:
-                    dismissed.append(enriched)
-                else:
-                    confirmed.append(enriched)
-            else:
-                # 规则保底：有原文证据的确认，无证据且字数过短的驳回为低置信提示
-                if item.get("evidence"):
-                    confirmed.append({**item, "reason": "原文证据明确，建议精修", "fix": "结合上下文定向微调"})
-                else:
-                    dismissed.append({**item, "reason": "缺少明确原文定位，已降级驳回以防误报", "fix": ""})
-
-    return {
-        "code": 0,
-        "message": "success",
-        "data": {
-            "novel_id": str(req.novel_id),
-            "chapter_range": f"{start_ch}-{end_ch}",
-            "chapters_reviewed": len(selected),
-            "initial_count": len(initial_findings),
-            "confirmed_count": len(confirmed),
-            "dismissed_count": len(dismissed),
-            "initial_findings": initial_findings,
-            "confirmed": confirmed,
-            "dismissed": dismissed,
-        },
-    }
+    except Exception as exc:
+        logger.exception("[CrossReview] 回滚失败: %s", exc)
+        raise HTTPException(status_code=503, detail="还原原稿暂时不可用，请稍后再试")
+    if not result:
+        raise HTTPException(status_code=404, detail="指定版本不存在")
+    return {"code": 0, "message": "success", "data": result}
 
 
 @router.post("/pipeline/run-unified")
@@ -4286,8 +4198,21 @@ async def apply_platform_preset_endpoint(req: PlatformPresetApplyRequest):
         if not applied:
             return {"code": 404, "message": "预设不存在", "data": None}
         return {"code": 200, "message": "success", "data": applied}
+    except ValueError as e:
+        return {"code": 400, "message": str(e), "data": None}
     except Exception as e:
         logger.error(f"[PlatformPresets] 应用预设失败: {e}", exc_info=True)
+        return {"code": 500, "message": str(e), "data": None}
+
+
+@router.get("/platform-presets/active", summary="读取某本书当前生效的平台预设")
+async def get_active_platform_preset_endpoint(novel_id: str = ""):
+    try:
+        from app.services.platform_preset_service import get_active_platform_preset
+        active = get_active_platform_preset(novel_id)
+        return {"code": 200, "message": "success", "data": active}
+    except Exception as e:
+        logger.error(f"[PlatformPresets] 读取生效预设失败: {e}", exc_info=True)
         return {"code": 500, "message": str(e), "data": None}
 
 

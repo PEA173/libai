@@ -47,6 +47,9 @@ if os.path.isdir('../skills'):
 # 随包下发并在安装器中持久化到 $INSTDIR/runtime/dsh，避免 PyInstaller/NSIS 每次读写 6.8 万碎文件）。
 for _cache_file in glob.glob('data/font_mapping_cache_*.json'):
     datas.append((_cache_file, 'bundled_data'))
+# 热更新验签公钥（provisioning 后才存在；缺失时热更新 fail-closed，不阻塞打包）
+if os.path.isfile('config/update_public_key.txt'):
+    datas.append(('config/update_public_key.txt', 'backend/config'))
 
 # 番茄 App 全文签名服务（unidbg + jlink 运行时，约 114MB；不入源码库，打包时随包下发）
 _fq_signer_dir = os.path.join('tools', 'fq_signer')

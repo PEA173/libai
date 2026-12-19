@@ -166,7 +166,7 @@ export default function ReaderPage() {
     const offsets = computeOffsets(container, sel);
     setCollectDefaults({
       text: text.slice(0, 800),
-      source_type: "imported_work",
+      source_type: "reading",
       source_work_id: creativeIdFor(novelId),
       chapter_id: chapterNum != null ? String(chapterNum) : undefined,
       start_offset: offsets?.start,
@@ -191,7 +191,7 @@ export default function ReaderPage() {
       setCollectDefaults({
         title: `设定灵感：${name}`,
         text: raw.trim(),
-        source_type: "imported_work",
+        source_type: "reading",
         source_work_id: creativeIdFor(novelId),
         chapter_id: chapterNum != null ? String(chapterNum) : undefined,
         start_offset: start,

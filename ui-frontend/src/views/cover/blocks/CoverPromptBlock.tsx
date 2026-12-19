@@ -10,6 +10,7 @@ import { DownOutlined, ThunderboltOutlined, UpOutlined } from '@ant-design/icons
 import {
   COVER_NEGATIVE_PLACEHOLDER,
   COVER_NEGATIVE_TOGGLE,
+  COVER_PROMPT_AI_WRITE,
   COVER_PROMPT_AUTO_HINT,
   COVER_PROMPT_BLOCK_TITLE,
   COVER_PROMPT_BLOCK_TOGGLE,
@@ -81,7 +82,7 @@ export const CoverPromptBlock: React.FC<CoverPromptBlockProps> = ({
             style={{ paddingInline: 4, fontSize: 11 }}
             onClick={onAiWritePrompt}
           >
-            AI 帮写
+            {COVER_PROMPT_AI_WRITE}
           </Button>
         )}
         {prefill && (
@@ -116,10 +117,8 @@ export const CoverPromptBlock: React.FC<CoverPromptBlockProps> = ({
             maxLength={COVER_PROMPT_MAX_LENGTH}
             style={{ fontSize: 12 }}
           />
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 4 }}>
-            <Text style={{ fontSize: 10, color: theme.textSecondary, lineHeight: 1.5, flex: 1 }}>
-              {COVER_PROMPT_AUTO_HINT}
-            </Text>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 4 }}>
+            <Text style={{ fontSize: 10, color: theme.textSecondary }}>{COVER_PROMPT_AUTO_HINT}</Text>
             <Text data-testid="cover-prompt-count" style={{ fontSize: 10, color: theme.textSecondary, flexShrink: 0 }}>
               {COVER_PROMPT_COUNT(prompt.length, COVER_PROMPT_MAX_LENGTH)}
             </Text>

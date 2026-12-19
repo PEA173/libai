@@ -10,8 +10,10 @@ export interface RankedBook {
   // T-106：平台没给连载状态时是「未知」，不许折成「已完结」。
   status: '连载中' | '已完结' | '未知';
   platform: string;
-  /** 在读人数；null = 平台没给（界面显示"未取到在读"），不是 0 */
+  /** 热度值；null = 平台没给（界面显示"未取到"），不是 0。单位看 heatLabel */
   readCount: number | null;
+  /** 平台热度口径（番茄=在读、晋江=积分…），后端 heatLabel；没给就写「热度」 */
+  heatLabel?: string;
   rankChange: number;
   /**
    * 榜单涨跌方向。番茄接口给的是 rankPosDiff（幅度），但入库只存了方向

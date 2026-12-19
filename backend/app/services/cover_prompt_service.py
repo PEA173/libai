@@ -120,8 +120,17 @@ def generate_cover_prompt(book: Dict[str, Any]) -> Dict[str, Any]:
         "subject blocking top title area, low quality, blurry, deformed hands, extra fingers, "
         "bad anatomy, oversaturated, flat lighting, cartoon, anime, duplicate character"
     )
+    # 字效层（民间资料 C 级，合同 4.12）：只给叠字方向，不进生图 prompt（图内无字），
+    # 一个主字效方向去堆词，巨字中文逐字验字；不替代 7 平台尺寸/安全区规格。
+    typography = (
+        "女频甜宠字效：柔字效+明亮底+留白，一个主字效方向"
+        if genre_key == "romance" or female
+        else "男频热血字效：巨字书名+印章小字+留白+撞色，一个主字效方向"
+    )
     return {
         "success": True,
+        "typography": typography,
+        "typography_check": "叠字后逐字核对书名每个字，错字/缺笔直接重做，不带错字导出",
         "title": title,
         "author": author,
         "genre": genre_label,

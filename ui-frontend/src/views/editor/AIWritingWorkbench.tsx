@@ -27,7 +27,6 @@ import {
   SafetyCertificateOutlined,
   ThunderboltOutlined,
   TrophyOutlined,
-  ColumnWidthOutlined,
   RobotOutlined,
   AuditOutlined,
   CopyOutlined,
@@ -235,7 +234,7 @@ export interface AIWritingWorkbenchProps {
   selectedModel: string;
   /** 提交成功后回调（将 Committed Result 与正文内容通知父组件） */
   onCommitted: (chapterId: string, wordCount: number, transitionsCount: number, cardContent?: string) => void;
-  /** 收起工作台 */
+  /** 收起工作台（外层页签行统一收起，本组件不再自带收起钮；保留入参兼容调用方） */
   onCollapse?: () => void;
   /** 初始剧情指导/大纲要点 */
   initialInstruction?: string;
@@ -245,7 +244,7 @@ export interface AIWritingWorkbenchProps {
 
 export default function AIWritingWorkbench({
   theme, isDark, novelId, chapterId, chapterNumber, chapterTitle,
-  existingText, targetWordCount, selectedModel, onCommitted, onCollapse,
+  existingText, targetWordCount, selectedModel, onCommitted,
   initialInstruction, onOpenPolicy,
 }: AIWritingWorkbenchProps) {
   const [task, setTask] = useState<GenerationTask | null>(null);
@@ -806,6 +805,26 @@ export default function AIWritingWorkbench({
     return () => window.clearInterval(timer);
   }, [batchModalOpen, batchTask, novelId]);
 
+  // 打开弹窗时回填最近一次任务：进程重启/暂停/失败后可直接点「继续连写」
+  useEffect(() => {
+    if (!batchModalOpen || !novelId) return;
+    let cancelled = false;
+    void client
+      .get('/novel/batch-write/tasks', { params: { novel_id: novelId } })
+      .then((res: any) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.data) ? res.data : [];
+        if (!list.length) return;
+        setBatchTask((prev: any) => (
+          prev && ['running', 'pausing'].includes(prev.status) ? prev : list[0]
+        ));
+      })
+      .catch((err) => {
+        console.warn('[AIWritingWorkbench] 读取最近连写任务失败:', err);
+      });
+    return () => { cancelled = true; };
+  }, [batchModalOpen, novelId]);
+
   const handleStartBatchWrite = async () => {
     if (!novelId) return;
     setBatchSubmitting(true);
@@ -840,6 +859,21 @@ export default function AIWritingWorkbench({
     }
   };
 
+  const handleResumeBatchWrite = async () => {
+    if (!batchTask?.task_id) return;
+    setBatchSubmitting(true);
+    try {
+      const res: any = await client.post(`/novel/batch-write/${encodeURIComponent(batchTask.task_id)}/resume`);
+      setBatchTask(res?.data ?? res);
+      message.success(`已从第 ${batchTask.completed_chapters} 章断点继续连写`);
+    } catch (err) {
+      console.error('[AIWritingWorkbench] 继续连写失败:', err);
+      message.error('继续连写失败，请稍后再试');
+    } finally {
+      setBatchSubmitting(false);
+    }
+  };
+
   const selectedCard = task?.cards.find(c => c.card_id === selectedId);
 
   return (
@@ -853,15 +887,13 @@ export default function AIWritingWorkbench({
         overflow: 'hidden',
       }}
     >
-      {/* 顶部标题栏 */}
+      {/* 动作栏（标题只留外层「AI 成文工作台 / 大纲管理」页签，这里不重复） */}
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
         padding: '8px 12px', borderBottom: `1px solid ${theme.border}`, flexShrink: 0,
         background: 'var(--ds-bg-surface-elevated, var(--ds-surface))',
       }}>
         <Space size={8}>
-          <ThunderboltOutlined style={{ color: theme.accent, fontSize: 14 }} />
-          <Text strong style={{ fontSize: 13, color: theme.textPrimary }}>AI 成文工作台</Text>
           {policySummary.boundaryCount > 0 && (
             <Tooltip title={`AI 增强策略生效中：已锁 ${policySummary.lockedCount} 段文字，执行 ${policySummary.boundaryCount} 项创作边界`}>
               <Tag
@@ -896,9 +928,6 @@ export default function AIWritingWorkbench({
             style={{ width: 70 }}
             options={[1, 2, 3, 4, 5].map(n => ({ value: n, label: `${n}卡` }))}
           />
-          {onCollapse && (
-            <Button type="text" size="small" icon={<ColumnWidthOutlined />} onClick={onCollapse} style={{ color: theme.textTertiary }} />
-          )}
         </Space>
       </div>
 
@@ -1216,6 +1245,15 @@ export default function AIWritingWorkbench({
             <Button key="pause" danger onClick={() => void handlePauseBatchWrite()}>
               安全暂停
             </Button>
+          ) : batchTask?.can_resume ? (
+            <Button
+              key="resume"
+              type="primary"
+              loading={batchSubmitting}
+              onClick={() => void handleResumeBatchWrite()}
+            >
+              继续连写
+            </Button>
           ) : (
             <Button
               key="start"
@@ -1286,14 +1324,20 @@ export default function AIWritingWorkbench({
             <div style={{ padding: '10px 12px', borderRadius: 8, border: `1px solid ${theme.border}`, background: 'var(--ds-surface-elevated)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 12.5 }}>
                 <span>进度：{batchTask.completed_chapters} / {batchTask.total_chapters} 章</span>
-                <Tag color={batchTask.status === 'completed' ? 'success' : batchTask.status === 'failed' ? 'error' : 'processing'} style={{ marginInlineEnd: 0 }}>
-                  {batchTask.status}
+                <Tag color={batchTask.status === 'completed' ? 'success' : batchTask.status === 'failed' ? 'error' : batchTask.status === 'interrupted' ? 'warning' : 'processing'} style={{ marginInlineEnd: 0 }}>
+                  {{ running: '运行中', pausing: '暂停中', paused: '已暂停', completed: '已完成', failed: '失败', interrupted: '已中断' }[batchTask.status as string] || batchTask.status}
                 </Tag>
               </div>
               <Progress
                 percent={Math.round((batchTask.completed_chapters / Math.max(1, batchTask.total_chapters)) * 100)}
                 size="small"
               />
+              {batchTask.memory_count > 0 && (
+                <div style={{ marginTop: 8, fontSize: 11.5, color: theme.textSecondary, lineHeight: 1.6 }}>
+                  已积累 <b>{batchTask.memory_count}</b> 章 AI 摘要与人物/伏笔追踪
+                  {batchTask.last_summary ? <div style={{ marginTop: 3 }}>最近摘要：{batchTask.last_summary}</div> : null}
+                </div>
+              )}
               {Array.isArray(batchTask.logs) && batchTask.logs.length > 0 && (
                 <div style={{ marginTop: 8, maxHeight: 120, overflow: 'auto', fontSize: 11.5, color: theme.textSecondary, lineHeight: 1.6 }}>
                   {batchTask.logs.slice(-6).map((ln: string, i: number) => (

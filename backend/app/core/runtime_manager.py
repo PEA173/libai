@@ -224,13 +224,25 @@ class LlamaServerRuntime:
         block_count = int(meta.get("block_count") or 0)
         model_bytes = int(meta.get("file_size_bytes") or 0)
 
+        # 预算预留与真源对齐：KV(ctx) + 固定开销，按模型体积推参数量现算
+        try:
+            ctx_length = int(startup.get("ctxSize") or 4096)
+        except (TypeError, ValueError):
+            ctx_length = 4096
+        from app.services import vram_estimate as _vram
+
+        reserve_gb = _vram.runtime_reserve_gb(
+            context_length=ctx_length,
+            file_size_gb=(model_bytes / vd.GB) or None,
+        )
+
         if explicit is not None:
             info = {
                 "offloaded": explicit,
                 "total": block_count or explicit,
                 "estimated": False,
                 "per_layer_gb": 0.0,
-                "budget_gb": round(max(0.0, available - vd.GPU_LAYERS_RESERVE_GB), 2),
+                "budget_gb": round(max(0.0, available - reserve_gb), 2),
                 "available_gb": round(available, 2),
                 "source": "config",
             }
@@ -254,7 +266,10 @@ class LlamaServerRuntime:
                 f"（{model_bytes / vd.GB:.2f}GB，estimated=true）"
             )
 
-        info = vd.estimate_gpu_layers(available, model_bytes, block_count)
+        info = vd.estimate_gpu_layers(
+            available, model_bytes, block_count,
+            reserve_gb=reserve_gb, context_length=ctx_length,
+        )
         info["available_gb"] = round(available, 2)
         if info["source"] == "fallback":
             logger.warning(

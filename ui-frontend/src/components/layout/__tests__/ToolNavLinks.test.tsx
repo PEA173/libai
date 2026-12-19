@@ -2,8 +2,8 @@
 /**
  * ToolNavLinks — 面包屑行左组的创作工具文字导航。
  *
- * 融合精简：按用户需求精简为「阅读分析」与「大纲设定总览」两大核心视界，
- * 六大维度（大纲、世界观百科、人物关系、地理空间、史诗时间线、势力冲突）全面合流沉淀至大纲设定总览。
+ * 2026-12-19 收敛：顶栏只留「阅读分析」（唯一入口）；「大纲设定总览」
+ * 与左栏作品资料树 / 右栏大纲管理同源重复，顶栏入口已删（独立页路由保留）。
  */
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -31,28 +31,28 @@ function renderAt(pathname: string) {
 }
 
 describe('ToolNavLinks', () => {
-  it('作品上下文（章节编辑器）渲染阅读分析与大纲设定总览两大核心视界', () => {
+  it('作品上下文（章节编辑器）顶栏只留阅读分析，不再重复大纲设定总览', () => {
     renderAt('/chapters/42');
-    for (const label of Object.values(TOOL_LABELS)) {
-      expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
-    }
+    expect(screen.getByRole('button', { name: TOOL_LABELS.analysis })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: TOOL_LABELS.outline })).toBeNull();
   });
 
-  it('点击工具导航到 reader 库路由（创作 id → bridge 前缀）', () => {
+  it('点击阅读分析导航到 reader 库路由（创作 id → bridge 前缀）', () => {
     renderAt('/chapters/42');
-    fireEvent.click(screen.getByRole('button', { name: '大纲设定总览' }));
-    expect(screen.getByTestId('loc').textContent).toBe('/chapters/bridge-42/tools/outline');
+    fireEvent.click(screen.getByRole('button', { name: '阅读分析' }));
+    expect(screen.getByTestId('loc').textContent).toBe('/chapters/bridge-42/tools/analysis');
   });
 
   it('工具页上当前工具带激活态（aria-current）', () => {
     renderAt('/chapters/bridge-42/tools/analysis');
     expect(screen.getByRole('button', { name: '阅读分析' })).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByRole('button', { name: '大纲设定总览' })).not.toHaveAttribute('aria-current');
+    expect(screen.queryByRole('button', { name: '大纲设定总览' })).toBeNull();
   });
 
   it('/books/:id 作品页同样可用（触发条件是作品上下文，不限于章节页）', () => {
     renderAt('/books/42/detail');
-    expect(screen.getByRole('button', { name: '大纲设定总览' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '阅读分析' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '大纲设定总览' })).toBeNull();
   });
 
   it('孵化项目页不渲染这排按钮（那一行放工作区自己的页头）', () => {

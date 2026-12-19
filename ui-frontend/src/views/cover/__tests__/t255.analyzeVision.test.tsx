@@ -157,22 +157,23 @@ describe('c2 选了看不了图的模型：选择时就拦', () => {
   it('初始选中值若是看不了图的模型，会被改回能看图的模型', async () => {
     h.models = [chatOnly, visionModel];
     renderStudio();
-    const select = await screen.findByTestId('cover-analysis-model-select');
-    await waitFor(() => expect(select.textContent).toContain('看图模型'));
-    expect(select.textContent).not.toContain('聊天模型甲');
+    // 只有一个能看图的模型时不再给下拉，直接报已配置的是哪台（不列聊天模型冒充）
+    const name = await screen.findByTestId('cover-analysis-model-name');
+    await waitFor(() => expect(name.textContent).toContain('看图模型'));
+    expect(name.textContent).not.toContain('聊天模型甲');
+    expect(screen.queryByTestId('cover-analysis-model-select')).not.toBeInTheDocument();
   });
 });
 
 describe('d 没有能看图的模型：按钮禁用 + 一行原因', () => {
-  it('下拉位置给出逐字原因；选封面弹窗里「使用并分析风格」禁用', async () => {
+  it('选封面弹窗里「使用并分析风格」禁用并给出逐字原因', async () => {
     h.models = [chatOnly, chatOnly2];
     renderStudio();
 
-    // 1) 分析模型区：不下拉，直接说明原因
-    const hint = await screen.findByTestId('cover-no-vision-model');
-    expect(hint.textContent).toBe(COVER_ANALYZE_NO_VISION_REASON);
+    // 1) 分析模型区：没有能看图的模型就不占位、不下拉（原因在真正点分析的地方给，见下）
     expect(COVER_ANALYZE_NO_VISION_REASON).toBe('当前没有能看图的模型，暂时无法分析参考图');
     expect(screen.queryByTestId('cover-analysis-model-select')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('cover-analysis-model-name')).not.toBeInTheDocument();
 
     // 2) 切到「用参考图」（T-274 之前的「风格+构图」卡片已并入这一档），打开排行榜选封面弹窗
     fireEvent.click(screen.getByText('用参考图'));

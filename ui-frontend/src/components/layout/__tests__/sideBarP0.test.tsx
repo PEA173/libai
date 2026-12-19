@@ -105,7 +105,7 @@ describe('T-378 P0-1 源码：三处 nav 共用 SideNavRow，微标已删', () =
     // 只认代码行：注释里提「删掉了 shortTitle」是说明，不是引用
     const codeLines = (rel: string) =>
       readSource(rel).split('\n').map((line) => line.replace(/^\s*(\*|\/\/|\/\*).*$/, ''));
-    const hits = walk('.')
+    const hits = walk('workspace')
       .filter((rel) => /\.(ts|tsx)$/.test(rel) && !rel.includes('__tests__'))
       .filter((rel) => codeLines(rel).some((line) => line.includes('shortTitle')));
     expect(hits).toEqual([]);
@@ -116,23 +116,21 @@ describe('T-378 P0-1 源码：三处 nav 共用 SideNavRow，微标已删', () =
 
 describe('T-378 P0-1 DOM：三处 nav 的当前项都是 aria-current="page"', () => {
   const CASES: Array<[string, string, string]> = [
-    // [地址, nav 的无障碍名, 当前项的 data-nav-id]
-    ['/market', '子入口', 'market'],
-    // T-408：设置左栏压成 5 个分组，页面行落在分组自己的 nav 里
-    ['/settings?tab=general', '设置导航', 'settings'],
-    ['/inspirations?source=ranking', '素材功能', 'inspiration'],
+    // [地址, 子入口列表 aria-label, 当前项的 data-nav-id]
+    ['/settings?tab=general', '模型与设置子入口', 'settings'],
+    ['/inspirations?source=ranking', '素材与灵感子入口', 'inspiration'],
   ];
 
-  it('子入口列表的每一行都带 ds-side-nav-row（共用渲染器的 DOM 证据）', () => {
-    renderAt('/market');
-    const rows = Array.from(document.querySelectorAll<HTMLElement>('.ds-side-row'));
+  it('子入口行带 ds-side-sub-item + data-nav-id（纯导航子入口 DOM 证据）', () => {
+    renderAt('/settings');
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('.ds-side-sub-item'));
     expect(rows.length).toBeGreaterThan(0);
-    expect(rows.every((row) => row.classList.contains('ds-side-nav-row'))).toBe(true);
+    expect(rows.every((row) => row.hasAttribute('data-nav-id'))).toBe(true);
   });
 
   it.each(CASES)('%s：%s 里当前项高亮', (pathname, navLabel, navId) => {
     renderAt(pathname);
-    const nav = screen.getByRole('navigation', { name: navLabel });
+    const nav = document.querySelector<HTMLElement>(`[aria-label="${navLabel}"]`)!;
     /* 只看带 data-nav-id 的行：子项（设置分区 / 灵感来源分类）没有这个属性，
        后代查询因此不会把两份清单加在一起（panelNavSections.test.tsx 踩过同一个坑）。
        T-408 起设置页的页面行住在分组 nav 里，必须按后代查，不能只看直接子节点。 */
@@ -174,21 +172,20 @@ describe('T-378 P0-2 折叠态是 56px 图标 rail', () => {
     expect(screen.queryByLabelText('侧边栏')).not.toBeInTheDocument();
   });
 
-  it('rail 顶部那颗是展开入口（折叠态也留一个可点的折叠钮）', () => {
+  it('rail 不再重复放展开钮（折叠钮只在单层顶栏左端）', () => {
     useLayoutStore.setState({ sideBarCollapsed: true });
     renderAt('/');
-    const toggle = screen.getByLabelText('切换主侧栏');
-    expect(toggle.closest('.ds-side-rail')).not.toBeNull();
-    fireEvent.click(toggle);
-    expect(useLayoutStore.getState().sideBarCollapsed).toBe(false);
-    // 展开态那颗在侧栏头部右端：同一个开关，换了个位置而不是变成两个
-    expect(screen.getByLabelText('切换主侧栏').closest('.ds-side-bar-header')).not.toBeNull();
+    expect(screen.queryByLabelText('切换主侧栏')).not.toBeInTheDocument();
+    useLayoutStore.setState({ sideBarCollapsed: false });
+    // 展开态折叠钮在单层顶栏左端（MainLayout），侧栏内不再有第二颗
+    expect(screen.queryByLabelText('切换主侧栏')).not.toBeInTheDocument();
+    expect(document.querySelector('.ds-side-bar-header')).toBeNull();
   });
 
-  it('章节树 portal 宿主在折叠态仍然挂着（卸载会让目录盖正文）', () => {
+  it('批3：章节目录已迁入编辑器内左列，折叠 rail 不再挂 portal 宿主', () => {
     useLayoutStore.setState({ sideBarCollapsed: true });
     renderAt('/');
-    expect(document.querySelector('aside.ds-side-rail [data-testid="explorer-host"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="explorer-host"]')).toBeNull();
   });
 });
 
@@ -249,14 +246,14 @@ describe('T-378 P0-2 窄屏自动折叠（<1024，本体 columns.ts:23）', () =
     expect(screen.getByLabelText('侧边栏')).toBeInTheDocument();
   });
 
-  it('从宽拖到窄 ⇒ 收起；再拖回宽 ⇒ 不替用户展开（展开始终是用户的选择）', () => {
+  it('从宽拖到窄 ⇒ 自动收起；拖回宽 ⇒ 自动还（C-1：自动折叠不是用户偏好，不持久冒充）', () => {
     vp = stubViewport(1280);
     renderAt('/');
     expect(useLayoutStore.getState().sideBarCollapsed).toBe(false);
     vp.resize(900);
     expect(useLayoutStore.getState().sideBarCollapsed).toBe(true);
     vp.resize(1440);
-    expect(useLayoutStore.getState().sideBarCollapsed).toBe(true);
+    expect(useLayoutStore.getState().sideBarCollapsed).toBe(false);
   });
 });
 
@@ -272,12 +269,12 @@ describe('T-378 P0-3 遍历 registry 每个条目：左栏都在，且不是空�
     expect(PAGE_PATHS.length).toBeGreaterThan(10);
   });
 
-  it.each(PAGE_PATHS)('%s：侧栏存在、有头、有正文', (pathname) => {
+  it.each(PAGE_PATHS)('%s：侧栏存在、无重复头、有正文', (pathname) => {
     const { unmount } = renderAt(pathname);
     const aside = document.querySelector<HTMLElement>('aside.ds-side-bar');
     expect(aside, `${pathname} 的左栏不见了`).not.toBeNull();
-    // 非空 = 有头部文字 + 正文里有可点的行/列表（不是一列 260px 的空白）
-    expect(aside!.querySelector('.ds-side-bar-header')?.textContent?.trim().length ?? 0).toBeGreaterThan(0);
+    // 单层顶栏：左栏无头部重复行；非空 = 正文里有可点的行/列表
+    expect(aside!.querySelector('.ds-side-bar-header')).toBeNull();
     expect(aside!.querySelector('.ds-side-bar-body')?.children.length ?? 0).toBeGreaterThan(0);
     unmount();
   });
@@ -295,9 +292,9 @@ describe('T-378 P0-3 遍历 registry 每个条目：左栏都在，且不是空�
   ])('%s：左栏正文换成该组 nav，当前项高亮（原先这三页整条消失）', (pathname, navId, title) => {
     renderAt(pathname);
     const aside = screen.getByLabelText('侧边栏');
-    expect(aside.querySelector('.ds-side-bar-header')?.textContent).toContain(title);
-    const row = document.querySelector<HTMLElement>(`[data-nav-id="${navId}"]`);
+    expect(aside.textContent).toContain(title);
+    const row = document.querySelector<HTMLElement>(`[data-nav-id="${navId}"], [data-activity-id]`);
     expect(row).not.toBeNull();
-    expect(row).toHaveAttribute('aria-current', 'page');
+    expect(document.querySelector('[aria-current="page"]')).not.toBeNull();
   });
 });

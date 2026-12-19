@@ -106,6 +106,27 @@ def kernel_ok(monkeypatch):
 
 
 @pytest.fixture
+def closed_gate(monkeypatch):
+    """把四项能力闸门改成「未接通」（T-021 接线前本仓的真实状态）。
+
+    EV 批次之后四项在本机已真实接通（工具面 / 权限门 / 领域端点 / 凭据路由），
+    但「闸门不过 ⇒ 结构化拒绝、不 spawn、不回落」这条路径仍必须被钉住，
+    否则将来接线回退时没人发现。这里只替换判据，不替换任何下游实现。
+    """
+    caps = tuple(
+        dsh_bridge.DshCapability(
+            key,
+            label,
+            key != "tool_whitelist",
+            "测试桩：未接通" if key == "tool_whitelist" else "测试桩：已接通",
+        )
+        for key, label in _GATE_ITEMS
+    )
+    monkeypatch.setattr(dsh_bridge, "assess_assistant_capabilities", lambda **kwargs: caps)
+    return caps
+
+
+@pytest.fixture
 def open_gate(monkeypatch):
     """把四项能力闸门改成「全部接通」。
 
@@ -229,7 +250,8 @@ async def test_开关dsh_入口把摊平prompt交给内核(
     call = kernel_ok[0]
     assert "你是梨最好食 AI 助手" in call["prompt"], "system 提示不得丢失"
     assert "你好" in call["prompt"], "用户消息不得丢失"
-    assert call["timeout_s"] <= 120.0, "超时不得越过前端 aiClient 的 300s"
+    # 超时按投喂体量自适应（短 180s / 中 240s / 超长 300s），上限不得越过前端 aiClient 的 300s
+    assert call["timeout_s"] <= 300.0, "超时不得越过前端 aiClient 的 300s"
     assert call["tier"] == "global", "档位按入口取（ai_chat → global）"
 
     assert dsh_resp["data"]["response"] == _DSH_REPLY
@@ -247,9 +269,9 @@ async def test_开关dsh_入口把摊平prompt交给内核(
 
 @pytest.mark.asyncio
 async def test_开关dsh_四项未接通时如实拒绝_不spawn不回落(
-    monkeypatch, endpoint_isolation
+    monkeypatch, endpoint_isolation, closed_gate
 ):
-    """真实闸门（不打桩）：本仓今天四项都没接通，dsh 开关必须**什么都没发生**。"""
+    """闸门未接通（桩）时，dsh 开关必须**什么都没发生**：不 spawn、不回落。"""
     _clear_switch(monkeypatch)
     monkeypatch.setenv(dsh_bridge.ASSISTANT_ENGINE_ENV, "dsh")
     touched = _bomb_kernel(monkeypatch)
@@ -333,7 +355,7 @@ async def test_开关dsh_内核空文本算失败而不是空回复(
 
 @pytest.mark.asyncio
 async def test_开关非法值时按dsh运行_不猜不回落也不崩(
-    monkeypatch, endpoint_isolation, caplog
+    monkeypatch, endpoint_isolation, closed_gate, caplog
 ):
     _clear_switch(monkeypatch)
     monkeypatch.setenv(dsh_bridge.ASSISTANT_ENGINE_ENV, "xxx")
@@ -431,13 +453,15 @@ def test_能力闸门取第一项未接通():
     assert dsh_bridge.assistant_capability_gap(all_ok) is None
 
 
-def test_闸门在本仓库当前工具面下必然报出未接通():
-    """本仓今天缺 T-021 的 SDK/MCP 桥：内核拿不到梨侧那 89 个工具 ⇒ 必须报未接通。"""
+def test_闸门在本仓库当前工具面下四项均已接通():
+    """EV 批次后四项已在本机真实接通（工具面 19 个提供方 / 10 条领域工具 /
+    权限门 / 凭据路由 agnes），闸门必须如实放行且每项带证据。"""
     caps = dsh_bridge.assess_assistant_capabilities(tier="global")
     gap = dsh_bridge.assistant_capability_gap(caps)
-    assert gap is not None, "四项突然全通了？先把证据贴齐再改这条断言"
-    assert gap.key in {k for k, _ in _GATE_ITEMS}
-    assert gap.evidence.strip()
+    assert gap is None, f"四项应已接通，却报未接通：{gap and (gap.key, gap.evidence)}"
+    assert all(c.ok for c in caps)
+    for cap in caps:
+        assert cap.evidence.strip(), cap.label + " 接通了却不给证据，等于没说"
 
 
 def test_只读档写面为空_权限项无需确认门():
@@ -453,7 +477,7 @@ def test_只读档写面为空_权限项无需确认门():
 # ============================================================
 
 @pytest.mark.asyncio
-async def test_run_assistant_task_闸门不过时不spawn(monkeypatch):
+async def test_run_assistant_task_闸门不过时不spawn(monkeypatch, closed_gate):
     touched = _bomb_kernel(monkeypatch)
     result = await dsh_bridge.run_assistant_task("你好", tier="global", timeout_s=5.0)
     assert touched == []

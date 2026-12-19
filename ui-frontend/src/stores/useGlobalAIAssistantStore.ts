@@ -218,8 +218,21 @@ export function chatListWidthFor(sidebarCollapsed: boolean, viewportWidth?: numb
   return width;
 }
 
+export type AssistantFloatMode = 'panel' | 'centered';
+export interface AssistantBallPos { x: number; y: number }
+
 interface GlobalAIAssistantStore {
   isOpen: boolean;
+  /** 批3 悬浮形态：panel=悬浮卡片面板，centered=展开居中窗；收起即悬浮球（isOpen=false） */
+  floatMode: AssistantFloatMode;
+  setFloatMode: (m: AssistantFloatMode) => void;
+  /** 悬浮球位置（视口坐标，null=右下角默认位）；贴边隐藏时 ballEdge 非空 */
+  ballPos: AssistantBallPos | null;
+  ballEdge: 'left' | 'right' | null;
+  setBallPos: (pos: AssistantBallPos | null, edge?: 'left' | 'right' | null) => void;
+  /** 悬浮面板位置（视口坐标，null=右下角默认锚定）；头部拖动改它，双击头部清回默认 */
+  panelPos: AssistantBallPos | null;
+  setPanelPos: (pos: AssistantBallPos | null) => void;
   sidebarCollapsed: boolean;
   panelWidth: number;
   /** 对话列表这一列的用户宽度（T-229，拖拽/键盘/双击复位都改它） */
@@ -246,6 +259,13 @@ export const useGlobalAIAssistantStore = create<GlobalAIAssistantStore>()(
   persist(
     (set) => ({
       isOpen: false,
+      floatMode: 'panel',
+      ballPos: null,
+      ballEdge: null,
+      panelPos: null,
+      setPanelPos: (pos) => set({ panelPos: pos }),
+      setFloatMode: (m) => set({ floatMode: m }),
+      setBallPos: (pos, edge = null) => set({ ballPos: pos, ballEdge: edge }),
       sidebarCollapsed: true,
       panelWidth: AI_PANEL_DEFAULT_WIDTH,
       chatListWidth: AI_CHAT_LIST_WIDTH,
@@ -276,6 +296,9 @@ export const useGlobalAIAssistantStore = create<GlobalAIAssistantStore>()(
         panelWidth: s.panelWidth,
         sidebarCollapsed: s.sidebarCollapsed,
         chatListWidth: s.chatListWidth,
+        ballPos: s.ballPos,
+        ballEdge: s.ballEdge,
+        panelPos: s.panelPos,
       }),
     }
   )

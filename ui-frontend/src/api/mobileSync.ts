@@ -30,6 +30,9 @@ export interface TunnelStatus {
   running: boolean;
   url: string;
   pin: string;
+  pinSet?: boolean;
+  phase?: string;
+  notice?: string;
   error?: string;
 }
 
@@ -38,10 +41,15 @@ export interface MobileNetworkData {
   primaryIp: string;
   preferredIp?: string;
   lanPort?: number;
+  lanRemoteEnabled: boolean;
+  lanListening: boolean;
   staticHostEnabled?: boolean;
   frontendPort: number;
   backendPort: number;
+  /** 用户自建穿透域名（与临时隧道地址分开，隧道状态不覆盖它） */
+  customPublicUrl: string;
   publicUrl: string;
+  tunnelUrl?: string;
   autoStartTunnel?: boolean;
   syncEnabled: boolean;
   screenMirrorEnabled: boolean;
@@ -68,14 +76,18 @@ export async function getMobileNetworkInfo(): Promise<MobileNetworkData> {
     primaryIp: d?.primaryIp || d?.primary_ip || '127.0.0.1',
     preferredIp: d?.preferredIp || d?.preferred_ip || '',
     lanPort: d?.lanPort || d?.lan_port || undefined,
+    lanRemoteEnabled: !!(d?.lanRemoteEnabled ?? d?.lan_remote_enabled),
+    lanListening: !!(d?.lanListening ?? d?.lan_listening),
     staticHostEnabled: !!(d?.staticHostEnabled ?? d?.static_host_enabled),
     frontendPort: d?.frontendPort || d?.frontend_port || 5200,
     backendPort: d?.backendPort || d?.backend_port || 8000,
+    customPublicUrl: d?.customPublicUrl ?? d?.custom_public_url ?? '',
     publicUrl: d?.publicUrl || d?.public_url || '',
+    tunnelUrl: d?.tunnelUrl ?? d?.tunnel_url ?? '',
     autoStartTunnel: !!(d?.autoStartTunnel ?? d?.auto_start_tunnel),
-    syncEnabled: d?.syncEnabled !== false,
-    screenMirrorEnabled: d?.screenMirrorEnabled !== false,
-    allowRemoteControl: d?.allowRemoteControl !== false,
+    syncEnabled: d?.syncEnabled === true,
+    screenMirrorEnabled: d?.screenMirrorEnabled === true,
+    allowRemoteControl: d?.allowRemoteControl === true,
     roomId: d?.roomId || d?.room_id || 'default_room',
     connectedDevices: Array.isArray(d?.connectedDevices) ? d.connectedDevices : [],
     deviceCount: typeof d?.deviceCount === 'number' ? d.deviceCount : 0,
@@ -86,8 +98,31 @@ export async function getMobileNetworkInfo(): Promise<MobileNetworkData> {
 /** 保存或更新用户填写的公网访问/隧道 URL */
 export async function saveMobilePublicUrl(publicUrl: string): Promise<string> {
   const res: any = await client.post('/settings/mobile/public-url', { public_url: publicUrl, publicUrl });
+  if (res && res.success === false) {
+    throw new Error(res.msg || '保存未成功');
+  }
   const d = unwrapPayload(res);
-  return d?.publicUrl || d?.public_url || publicUrl;
+  return d?.customPublicUrl ?? d?.custom_public_url ?? d?.publicUrl ?? d?.public_url ?? publicUrl;
+}
+
+/** 显式开启/关闭局域网远程（开启才监听局域网，关闭轮换 PIN） */
+export async function setLanRemote(enabled: boolean): Promise<{
+  lanRemoteEnabled: boolean;
+  lanListening: boolean;
+  lanPort?: number;
+  pin?: string;
+}> {
+  const res: any = await client.post('/settings/mobile/lan-remote', { enabled });
+  if (res && res.success === false) {
+    throw new Error(res.msg || '局域网远程操作未成功');
+  }
+  const d = unwrapPayload(res) || {};
+  return {
+    lanRemoteEnabled: !!(d.lanRemoteEnabled ?? d.lan_remote_enabled),
+    lanListening: !!(d.lanListening ?? d.lan_listening),
+    lanPort: d.lanPort ?? d.lan_port,
+    pin: d.pin || undefined,
+  };
 }
 
 /** 保存用户偏好的局域网 IP，免除每次手动点选 */
@@ -145,11 +180,18 @@ export async function setTunnelAutoStart(autoStart: boolean): Promise<boolean> {
 }
 
 /** 更新移动同步与控制三大开关 */
-export async function updateMobileSyncFeatures(features: {
-  syncEnabled?: boolean;
-  screenMirrorEnabled?: boolean;
-  allowRemoteControl?: boolean;
-}): Promise<any> {
+export interface MobileSyncFeatures {
+  syncEnabled: boolean;
+  screenMirrorEnabled: boolean;
+  allowRemoteControl: boolean;
+}
+
+export async function updateMobileSyncFeatures(features: Partial<MobileSyncFeatures>): Promise<MobileSyncFeatures> {
   const res: any = await client.post('/settings/mobile/features', features);
-  return unwrapPayload(res);
+  const d = unwrapPayload(res) || {};
+  return {
+    syncEnabled: d.syncEnabled === true,
+    screenMirrorEnabled: d.screenMirrorEnabled === true,
+    allowRemoteControl: d.allowRemoteControl === true,
+  };
 }

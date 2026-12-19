@@ -950,6 +950,7 @@ export function apply(ctx) {
     // 服务缺席（web profile）时回调不执行、插件照常激活。
     ctx.inject(['systemPrompt'], (scope) => {
       installAuthorRules(scope)
+      installTurnContext(scope)
     })
     ctx.inject(['tools'], (scope) => {
       const tools = scope && scope.reflect && typeof scope.reflect.get === 'function'
@@ -977,6 +978,33 @@ let authorRulesInstalled = false
  * 为什么是 system 段而不是往用户消息里塞：往用户消息塞会冒充用户发言，模型会当成
  * "用户刚说的要求"去回应用户，还会污染对话历史（同一段规则每轮重复出现）。
  */
+/** P1-5：本轮上下文段（记忆/证据/提醒/前端系统提示），与作者规则同一通道。 */
+const TURN_CONTEXT_SECTION = 'lzh-turn-context'
+let turnContextInstalled = false
+
+function installTurnContext(scope) {
+  if (turnContextInstalled) return
+  const prompt = scope && scope.reflect && typeof scope.reflect.get === 'function'
+    ? scope.reflect.get('systemPrompt')
+    : null
+  if (!prompt || typeof prompt.section !== 'function') {
+    log('内核没有 systemPrompt 服务：本轮上下文段不注入（工具面照常）')
+    return
+  }
+  try {
+    prompt.section({
+      name: TURN_CONTEXT_SECTION,
+      order: 41,
+      text: () => String(process.env.LZH_TURN_CONTEXT || '').trim(),
+      interpolate: false,
+    })
+    turnContextInstalled = true
+    log('本轮上下文段已就位（每轮按 LZH_TURN_CONTEXT 现读）')
+  } catch (err) {
+    log('本轮上下文段注册失败：' + (err && err.message ? err.message : String(err)))
+  }
+}
+
 function installAuthorRules(scope) {
   if (authorRulesInstalled) return
   const prompt = scope && scope.reflect && typeof scope.reflect.get === 'function'

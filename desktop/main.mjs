@@ -12,7 +12,7 @@
  * 启动顺序（见 desktop/README.md）：backend :8000 + vite :5200 先跑起来，再 npm run dev。
  * 前端没起来时本进程每 500ms 重试并打印等待日志，不会静默白屏。
  */
-import { app, BrowserWindow, Menu, Tray, nativeImage, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, Tray, nativeImage, clipboard, desktopCapturer, dialog, ipcMain, protocol, safeStorage, session, shell } from 'electron';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -735,8 +735,39 @@ function wireDownloads(targetSession, label) {
       }
     }
     log(`[${label}] 开始下载`, item.getFilename(), '→', item.getSavePath() || '(另存为对话框)');
+    // 下载中心登记：开始/进度（节流）/结束都写后端任务表，失败静默不拦下载
+    const refId = `${Date.now()}-${item.getFilename()}`;
+    let lastRecordAt = 0;
+    const record = (status, message) => {
+      try {
+        const total = item.getTotalBytes() || 0;
+        const received = item.getReceivedBytes() || 0;
+        const body = JSON.stringify({
+          kind: 'browser', ref_id: refId, title: item.getFilename(), status,
+          percent: total > 0 ? Math.round((received / total) * 100) : (status === 'completed' ? 100 : 0),
+          current: received, total, message: message || '',
+          dest_path: item.getSavePath() || '', file_size: received,
+        });
+        const req = http.request(`${BACKEND_BASE}/api/v1/downloader/tasks/record`, {
+          method: 'POST', timeout: 3000,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+        }, (res) => { res.resume(); });
+        req.on('error', () => {});
+        req.end(body);
+      } catch { /* 登记失败不影响下载本身 */ }
+    };
+    record('downloading', '内置浏览器下载中');
+    item.on('updated', (_e, state) => {
+      const now = Date.now();
+      if (state === 'progressing' && now - lastRecordAt > 2000) {
+        lastRecordAt = now;
+        record(item.isPaused() ? 'paused' : 'downloading', item.isPaused() ? '已暂停' : '内置浏览器下载中');
+      }
+    });
     item.once('done', (_e, state) => {
       log(`[${label}] 下载结束`, state, item.getSavePath());
+      record(state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'failed',
+        state === 'completed' ? '下载完成' : state === 'cancelled' ? '已取消' : '下载失败或中断');
     });
   });
 }
@@ -1444,7 +1475,8 @@ async function getAutoUpdater() {
   const mod = await import('electron-updater');
   const updater = mod.autoUpdater || mod.default?.autoUpdater;
   if (!updater) throw new Error('autoUpdater unavailable');
-  updater.autoDownload = true;
+  // 界面有「立即下载」按钮：关掉自动下载，否则检查完就自顾自下载、按钮成了摆设
+  updater.autoDownload = false;
   updater.autoInstallOnAppQuit = true;
   updater.requestHeaders = {
     'Cache-Control': 'no-cache, no-store',
@@ -1759,6 +1791,30 @@ app.whenReady().then(async () => {
     });
   } catch (e) {
     log('[权限] 麦克风授权注册失败（语音输入将不可用）:', e?.message ?? String(e));
+  }
+
+  /**
+   * 远程同屏的屏幕捕获。Electron 没有默认选源器：不注册 handler 时
+   * getDisplayMedia 直接失败或拿到空白源，前端采帧就是纯色空白页。
+   * 只放行本机页面，优先选梨白自己的窗口，其次整屏。
+   */
+  try {
+    session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+      try {
+        const host = new URL(request?.frame?.url || '').hostname;
+        if (host !== '127.0.0.1' && host !== 'localhost') return callback({});
+        const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
+        const own = sources.find((s) => /梨白|libai/i.test(s.name || ''));
+        const screen = sources.find((s) => String(s.id).startsWith('screen:'));
+        const picked = own || screen || sources[0];
+        callback(picked ? { video: picked } : {});
+      } catch (e) {
+        log('[同屏] 屏幕捕获选源失败:', e?.message ?? String(e));
+        callback({});
+      }
+    });
+  } catch (e) {
+    log('[同屏] 屏幕捕获 handler 注册失败:', e?.message ?? String(e));
   }
 
 function configureWebviewChromeIdentity(webviewSession) {

@@ -101,6 +101,48 @@ class KeyPoolManager:
         """配置变更后清空缓存池（下次 get_pool 重建）"""
         self._pools.clear()
 
+    def get_all_pools_status(self) -> Dict[str, dict]:
+        """全部已建密钥池的只读状态快照（健康深检探针用）。
+
+        只报掩码与状态，绝不带明文 key。冷却已到期的按 normal 报
+        （与 is_available 的自动恢复同一口径，但不在快照里改状态）。
+        尚未建池的 baseUrl 不出现——探针只关心运行时真在冷却的池。
+        """
+        now = time.time()
+        out: Dict[str, dict] = {}
+        for base_url, pool in list(self._pools.items()):
+            keys = []
+            for ks in pool.keys:
+                status = ks.status
+                remaining = 0.0
+                if status != STATUS_NORMAL:
+                    if ks.cooldown_until and now < ks.cooldown_until:
+                        remaining = round(ks.cooldown_until - now, 1)
+                    else:
+                        status = STATUS_NORMAL
+                keys.append({
+                    "key_id": ks.key_id,
+                    "label": ks.label,
+                    "enabled": bool(ks.enabled),
+                    "status": status,
+                    "status_label": STATUS_LABEL_CN.get(status, status),
+                    "masked_key": ks.masked_key,
+                    "cooldown_until": ks.cooldown_until or 0.0,
+                    "cooldown_remaining_s": remaining,
+                    "fail_count": ks.fail_count,
+                    "last_used_at": ks.last_used_at or 0.0,
+                })
+            enabled_keys = [k for k in keys if k["enabled"]]
+            out[base_url] = {
+                "base_url": base_url,
+                "keys": keys,
+                "total": len(keys),
+                "enabled_total": len(enabled_keys),
+                "available": sum(1 for k in enabled_keys if k["status"] == STATUS_NORMAL),
+                "cooled": sum(1 for k in enabled_keys if k["status"] != STATUS_NORMAL),
+            }
+        return out
+
     async def get_pool(self, base_url: str) -> KeyPool:
         """获取（或按当前配置构建）指定 baseUrl 的密钥池"""
         base_url = normalize_base_url(base_url)

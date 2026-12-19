@@ -146,3 +146,34 @@ describe('versionCount AI 版本历史', () => {
     expect(versionCount(project, 'title')).toBe(1);
   });
 });
+
+describe('批1C 全自动采纳刷新后不假成功', () => {
+  it('fields 缺失时从格式化文本解析并真写入，written 非空', () => {
+    const project = baseProject();
+    const autoSave = autoSaveMock();
+    const { written } = adoptAiResult({
+      project, stage: 'world',
+      content: 'cognition：天道守恒\niron_rules：违者天罚',
+      source: 'adopt_ai', autoSave,
+    });
+    expect(written).toEqual(['cognition', 'iron_rules']);
+    const patch = (autoSave.schedule as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(patch.stage_contents.world.fields.cognition).toBe('天道守恒');
+    // 最小 patch：一键采纳不整包覆盖其他阶段
+    expect(Object.keys(patch.stage_contents)).toEqual(['world']);
+    expect(Object.keys(patch.ai_content)).toEqual(['world']);
+  });
+
+  it('解析不出字段时 written 为空且原文落 draft，不冒充已写入', () => {
+    const project = baseProject();
+    const autoSave = autoSaveMock();
+    const { written } = adoptAiResult({
+      project, stage: 'characters',
+      content: '主角是个退婚少年，性格倔强。',
+      source: 'adopt_ai', autoSave,
+    });
+    expect(written).toEqual([]);
+    const patch = (autoSave.schedule as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(patch.stage_contents.characters.draft).toContain('退婚少年');
+  });
+});

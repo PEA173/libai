@@ -122,10 +122,10 @@ describe('T-225 a) 趋势接口异常：只说三选一，不回显后端原文'
     for (const bad of FORBIDDEN) expect(text).not.toContain(bad);
   });
 
-  it('返回的不是结构化结果（HTML 错误页）⇒ 「结果读不懂」，不冒充服务失败', async () => {
+  it('返回的不是结构化结果（HTML 错误页）⇒ 「没拿到可用风向」，不冒充服务失败', async () => {
     trendMock.failure = { response: { status: 502, data: '<html>Bad Gateway</html>' } };
     renderPanel();
-    await waitFor(() => expect(screen.getByText(/这次返回的结果读不懂/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/这次没拿到可用的风向/)).toBeInTheDocument());
     expect(document.body.textContent || '').not.toContain('Bad Gateway');
   });
 
@@ -134,7 +134,7 @@ describe('T-225 a) 趋势接口异常：只说三选一，不回显后端原文'
     for (const [failure, probe] of [
       [{ isAxiosError: true, code: 'ECONNABORTED' }, /这次没连上服务/],
       [{ response: { status: 500, data: { success: false } } }, /服务这次没给出结果/],
-      [{ response: { status: 200, data: 'not-json' } }, /这次返回的结果读不懂/],
+      [{ response: { status: 200, data: 'not-json' } }, /这次没拿到可用的风向/],
     ] as Array<[any, RegExp]>) {
       cleanup();
       trendMock.failure = failure;

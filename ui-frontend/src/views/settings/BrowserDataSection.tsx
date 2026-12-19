@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { App, Button, Space, Switch, Typography } from 'antd';
-import { DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DeleteOutlined } from '@ant-design/icons';
 import { unwrapData, zhErr } from '@/api/client';
 import {
   browserDataApi,
@@ -30,7 +30,7 @@ function sizeText(mb: number, bytes: number): string {
 export function BrowserDataSection() {
   const { message, modal } = App.useApp();
   const [state, setState] = useState<BrowserDataState | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [, setLoading] = useState(false);
   const [clearing, setClearing] = useState(false);
 
   const load = useCallback(async () => {
@@ -55,16 +55,21 @@ export function BrowserDataSection() {
     try {
       const shellClear = (window as unknown as { __LIZUI_SHELL__?: { clearWebviewData?: () => Promise<{ ok?: boolean }> } })
         .__LIZUI_SHELL__?.clearWebviewData;
+      let shellOk: boolean | null = null;
       if (typeof shellClear === 'function') {
-        await shellClear().catch((err) => console.warn('[BrowserData] 清理桌面 webview 分区异常:', err));
+        shellOk = await shellClear()
+          .then((r) => r?.ok !== false)
+          .catch((err) => { console.warn('[BrowserData] 清理桌面 webview 分区异常:', err); return false; });
       }
       const result = unwrapData<BrowserClearResult>(await browserDataApi.clear());
       if (!result) {
         message.error('请稍后再试');
         return;
       }
-      if (result.ok) {
-        message.success(`已清除 ${result.cleared} 处浏览数据，释放 ${result.freed_mb} MB`);
+      if (result.ok && shellOk === false) {
+        message.warning(`软件目录里的浏览数据已清除 ${result.cleared} 处，但桌面浏览器分区没清掉，请重启软件后再试`);
+      } else if (result.ok) {
+        message.success(`已清除 ${result.cleared} 处浏览数据，释放 ${result.freed_mb} MB${shellOk ? '，桌面浏览器分区也已清空' : ''}`);
       } else {
         message.warning(
           `已清除 ${result.cleared} 处，仍有 ${result.failed.length} 处被占用，请关掉正在浏览的网页后再试`,
@@ -82,7 +87,7 @@ export function BrowserDataSection() {
     modal.confirm({
       title: '清除浏览数据？',
       content:
-        '会清空内置浏览器保存的登录状态、缓存与本地存储，当前打开的网页会一并关闭；下次打开需要重新登录。',
+        '会清空两处：软件目录里内置浏览器的登录状态/缓存/本地存储（下方占用统计只算这一处），以及桌面浏览器分区的同类数据。当前打开的网页会一并关闭；下次打开需要重新登录。',
       okText: '清除',
       cancelText: '取消',
       okButtonProps: { danger: true },
@@ -115,19 +120,16 @@ export function BrowserDataSection() {
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <Text style={{ fontSize: 12 }}>
-          当前占用：<Text strong>{sizeText(stats?.mb ?? 0, bytes)}</Text>
-          {sessions > 0 ? `（${sessions} 处）` : ''}
+          软件目录占用：<Text strong>{sizeText(stats?.mb ?? 0, bytes)}</Text>
+          {sessions > 0 ? `（${sessions} 处；桌面浏览器分区不计入此数，清除时一并清空）` : '（桌面浏览器分区不计入此数）'}
         </Text>
-        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
-          刷新
-        </Button>
         <Button
           size="small"
           danger
           icon={<DeleteOutlined />}
           onClick={confirmClear}
           loading={clearing}
-          disabled={!sessions}
+          disabled={state === null}
         >
           清除浏览数据
         </Button>

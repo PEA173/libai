@@ -16,6 +16,8 @@ import asyncio
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services import vram_estimate as _vram
+
 logger = logging.getLogger(__name__)
 
 # ============================================================
@@ -429,21 +431,52 @@ LEARNING_ZONE: List[Dict] = [
 ]
 
 
+def entry_vram_requirement_gb(entry: Dict[str, Any]) -> float:
+    """清单条目的显存需求（真源口径）：条目 vram_required 声明值约等于
+    Q4 文件体积，按「文件体积 + KV + 固定开销」算需求，不再乘任何系数。
+    与参数量口径对同一模型一致（Qwen3-8B：4.7+0.6+0.65=5.95 ≈ 8B Q4 的 5.98）。"""
+    params_b = _vram.parse_params_b(str(entry.get("size") or entry.get("name") or ""))
+    return _vram.estimate_from_file_gb(_parse_vram(entry.get("vram_required", "")), params_b)
+
+
+def _enrich_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """返回带真源需求的条目副本：vram_required 改为真源需求（前端按「显存需求」展示），
+    原声明值（约文件体积）保留在 file_size_gb / size_gb，供「体积」展示与排序。"""
+    enriched = dict(entry)
+    requirement = entry_vram_requirement_gb(entry)
+    file_size_gb = _parse_vram(entry.get("vram_required", ""))
+    enriched["file_size_gb"] = file_size_gb
+    enriched["size_gb"] = file_size_gb
+    enriched["vram_estimate_gb"] = requirement
+    enriched["vram_required"] = f"{requirement:.1f}GB"
+    return enriched
+
+
 def get_recommendations(vram_gb: float = 6.0) -> Dict:
     """
     根据 GPU 显存大小返回分级推荐模型列表。
+    入选门槛与 fits 判定同口径（vram_estimate 真源）：
+    需求 ≤ 总显存 − OS 预留；等价于需求 ≤ effective_free。
     learning_zone 根据显存自适应裁剪：低显存隐藏大模型。
     """
-    writing = [m for m in WRITING_ZONE if _parse_vram(m["vram_required"]) <= vram_gb]
-    analysis = [m for m in ANALYSIS_ZONE if _parse_vram(m["vram_required"]) <= vram_gb]
-    learning = [m for m in LEARNING_ZONE if _parse_vram(m["vram_required"]) <= vram_gb]
+
+    def _zone(entries: List[Dict]) -> List[Dict]:
+        return [
+            _enrich_entry(m)
+            for m in entries
+            if _vram.fits_total(entry_vram_requirement_gb(m), vram_gb)
+        ]
+
+    writing = _zone(WRITING_ZONE)
+    analysis = _zone(ANALYSIS_ZONE)
+    learning = _zone(LEARNING_ZONE)
 
     if not writing:
-        writing = [WRITING_ZONE[0]]
+        writing = [_enrich_entry(WRITING_ZONE[0])]
     if not analysis:
-        analysis = [ANALYSIS_ZONE[0]]
+        analysis = [_enrich_entry(ANALYSIS_ZONE[0])]
     if not learning:
-        learning = [LEARNING_ZONE[0]]
+        learning = [_enrich_entry(LEARNING_ZONE[0])]
 
     return {
         "vram_gb": vram_gb,
@@ -484,18 +517,20 @@ def get_local_hardware_info() -> Dict[str, float]:
     return {"ram_gb": ram_gb, "vram_gb": vram_gb}
 
 
-def calculate_suitability(file_size_bytes: int, hw: Dict[str, float]) -> Dict[str, Any]:
+def calculate_suitability(
+    file_size_bytes: int,
+    hw: Dict[str, float],
+    params_b: Optional[float] = None,
+) -> Dict[str, Any]:
     """
-    核心显存防爆算法：
-    计算该尺寸的 GGUF 文件在用户当前显存 (VRAM) 和内存 (RAM) 下的运行表现和加速比例。
-    实际运行所需显存/内存预估为 1.15 × 文件大小（预留 KV Cache + OS 开销）。
+    核心显存防爆算法（真源口径 vram_estimate）：
+    需求 = 文件体积 + KV Cache(4K ctx) + 固定开销；
+    可用显存 = 总显存 − OS 预留，可用内存 = 总 RAM − RAM 预留（全仓统一常量）。
     """
-    file_size_gb = file_size_bytes / (1024 ** 3)
-    required_mem = file_size_gb * 1.15
+    required_mem = _vram.estimate_from_file_bytes(file_size_bytes, params_b)
 
-    # 预留系统/日常应用的基本占用（显存留 1.5G，内存留 4G）
-    free_vram = max(0.0, hw["vram_gb"] - 1.5)
-    free_ram = max(0.0, hw["ram_gb"] - 4.0)
+    free_vram = _vram.available_vram_gb(hw["vram_gb"])
+    free_ram = _vram.available_ram_gb(hw["ram_gb"])
 
     if required_mem <= free_vram:
         return {
@@ -928,91 +963,64 @@ class ModelSearchEngine:
         return models_data
 
     # ─── 本地模型库（HuggingFace 被墙时的回退方案）───
-    _KNOWN_GGUF_REPOS: Dict[str, List[Dict[str, str]]] = {
+    # 回退库只登记已验证条目：默认清单三区条目 + 本库原有新条目（Gemma-4-31B、
+    # Mistral-Small-3.1-24B、Phi-4、InternLM3、Gemma-3-1B）。旧代条目
+    # （Qwen2.5 / Gemma-2 / Yi-1.5 / Baichuan2 / Phi-3.5 / GLM-4-9B / MiniCPM3-4B /
+    # Llama-3.1/3.2 / Mistral-7B-v0.3 / DeepSeek-R1-Distill-Llama-8B）已移除，
+    # 不编造未验证的新仓库名（如 MiniCPM4.1-8B 无已验证 GGUF 仓库，暂不登记）。
+    # Llama-4-Scout 已禁用：MoE 总量 109B（17B 仅激活参数），Q4 文件约 60GB+，
+    # 按 17B 登记会严重低估体积/显存，本地推荐场景直接下架。
+    # 同一仓库只登记一次（原 gemma/gemma2/3/4、glm/chatglm 重复登记已去重）；
+    # 关键词层靠子串/归一化匹配命中，不需要为每个别名重复登记。
+    # file_size_gb 为默认清单已验证的约文件体积（Q4）；无此字段时按真源权重公式估。
+    _KNOWN_GGUF_REPOS: Dict[str, List[Dict[str, Any]]] = {
         "qwen": [
-            {"repo_id": "qwen/Qwen2.5-0.5B-Instruct-GGUF", "name": "Qwen2.5-0.5B-Instruct", "size_hint": "0.5B"},
-            {"repo_id": "qwen/Qwen2.5-1.5B-Instruct-GGUF", "name": "Qwen2.5-1.5B-Instruct", "size_hint": "1.5B"},
-            {"repo_id": "qwen/Qwen2.5-3B-Instruct-GGUF", "name": "Qwen2.5-3B-Instruct", "size_hint": "3B"},
-            {"repo_id": "qwen/Qwen2.5-7B-Instruct-GGUF", "name": "Qwen2.5-7B-Instruct", "size_hint": "7B"},
-            {"repo_id": "qwen/Qwen2.5-14B-Instruct-GGUF", "name": "Qwen2.5-14B-Instruct", "size_hint": "14B"},
-            {"repo_id": "Qwen/Qwen3-0.6B-GGUF", "name": "Qwen3-0.6B", "size_hint": "0.6B"},
-            {"repo_id": "Qwen/Qwen3-1.7B-GGUF", "name": "Qwen3-1.7B", "size_hint": "1.7B"},
-            {"repo_id": "Qwen/Qwen3-4B-GGUF", "name": "Qwen3-4B", "size_hint": "4B"},
-            {"repo_id": "Qwen/Qwen3-8B-GGUF", "name": "Qwen3-8B", "size_hint": "8B"},
-            {"repo_id": "Qwen/Qwen3-14B-GGUF", "name": "Qwen3-14B", "size_hint": "14B"},
-            {"repo_id": "Qwen/Qwen3-30B-A3B-GGUF", "name": "Qwen3-30B-A3B", "size_hint": "30B"},
-            {"repo_id": "Qwen/Qwen3-32B-GGUF", "name": "Qwen3-32B", "size_hint": "32B"},
-            {"repo_id": "unsloth/Qwen3.5-4B-GGUF", "name": "Qwen3.5-4B", "size_hint": "4B"},
-            {"repo_id": "unsloth/Qwen3.5-9B-GGUF", "name": "Qwen3.5-9B", "size_hint": "9B"},
-            {"repo_id": "unsloth/Qwen3.5-27B-GGUF", "name": "Qwen3.5-27B", "size_hint": "27B"},
-        ],
-        "llama": [
-            {"repo_id": "unsloth/Llama-3.2-1B-Instruct-GGUF", "name": "Llama-3.2-1B-Instruct", "size_hint": "1B"},
-            {"repo_id": "unsloth/Llama-3.2-3B-Instruct-GGUF", "name": "Llama-3.2-3B-Instruct", "size_hint": "3B"},
-            {"repo_id": "unsloth/Meta-Llama-3.1-8B-Instruct-GGUF", "name": "Meta-Llama-3.1-8B-Instruct", "size_hint": "8B"},
-            {"repo_id": "bartowski/Llama-4-Scout-17B-16E-Instruct-GGUF", "name": "Llama-4-Scout-17B", "size_hint": "17B"},
-        ],
-        "gemma2": [
-            {"repo_id": "unsloth/gemma-2-2b-it-GGUF", "name": "Gemma-2-2B-IT", "size_hint": "2B"},
-            {"repo_id": "unsloth/gemma-2-9b-it-GGUF", "name": "Gemma-2-9B-IT", "size_hint": "9B"},
-            {"repo_id": "unsloth/gemma-2-27b-it-GGUF", "name": "Gemma-2-27B-IT", "size_hint": "27B"},
-        ],
-        "gemma3": [
-            {"repo_id": "google/gemma-3-1b-it-GGUF", "name": "Gemma-3-1B-IT", "size_hint": "1B"},
-            {"repo_id": "google/gemma-3-4b-it-GGUF", "name": "Gemma-3-4B-IT", "size_hint": "4B"},
-            {"repo_id": "google/gemma-3-12b-it-GGUF", "name": "Gemma-3-12B-IT", "size_hint": "12B"},
-        ],
-        "gemma4": [
-            {"repo_id": "unsloth/gemma-4-E2B-it-GGUF", "name": "Gemma-4-E2B-IT", "size_hint": "2B"},
-            {"repo_id": "unsloth/gemma-4-E4B-it-GGUF", "name": "Gemma-4-E4B-IT", "size_hint": "4B"},
-            {"repo_id": "unsloth/gemma-4-26B-A4B-it-GGUF", "name": "Gemma-4-26B-A4B-IT", "size_hint": "26B", "filename_base": "gemma-4-26B-A4B-it-UD"},
-            {"repo_id": "unsloth/gemma-4-31b-it-GGUF", "name": "Gemma-4-31B-IT", "size_hint": "31B", "filename_base": "gemma-4-31B-it"},
+            {"repo_id": "Qwen/Qwen3-0.6B-GGUF", "name": "Qwen3-0.6B", "size_hint": "0.6B", "file_size_gb": 0.6, "quant": "Q8_0"},
+            {"repo_id": "Qwen/Qwen3-1.7B-GGUF", "name": "Qwen3-1.7B", "size_hint": "1.7B", "file_size_gb": 1.7, "quant": "Q8_0"},
+            {"repo_id": "Qwen/Qwen3-4B-GGUF", "name": "Qwen3-4B", "size_hint": "4B", "file_size_gb": 2.3},
+            {"repo_id": "Qwen/Qwen3-8B-GGUF", "name": "Qwen3-8B", "size_hint": "8B", "file_size_gb": 4.7},
+            {"repo_id": "Qwen/Qwen3-14B-GGUF", "name": "Qwen3-14B", "size_hint": "14B", "file_size_gb": 8.4},
+            {"repo_id": "Qwen/Qwen3-30B-A3B-GGUF", "name": "Qwen3-30B-A3B", "size_hint": "30B", "file_size_gb": 17.3},
+            {"repo_id": "Qwen/Qwen3-32B-GGUF", "name": "Qwen3-32B", "size_hint": "32B", "file_size_gb": 18.4},
+            {"repo_id": "unsloth/Qwen3.5-4B-GGUF", "name": "Qwen3.5-4B", "size_hint": "4B", "file_size_gb": 2.6},
+            {"repo_id": "unsloth/Qwen3.5-9B-GGUF", "name": "Qwen3.5-9B", "size_hint": "9B", "file_size_gb": 5.3},
+            {"repo_id": "unsloth/Qwen3.5-27B-GGUF", "name": "Qwen3.5-27B", "size_hint": "27B", "file_size_gb": 15.6},
+            {"repo_id": "unsloth/Qwen3.5-35B-A3B-GGUF", "name": "Qwen3.5-35B-A3B", "size_hint": "35B", "file_size_gb": 20.5},
         ],
         "gemma": [
-            {"repo_id": "unsloth/gemma-2-2b-it-GGUF", "name": "Gemma-2-2B-IT", "size_hint": "2B"},
-            {"repo_id": "unsloth/gemma-2-9b-it-GGUF", "name": "Gemma-2-9B-IT", "size_hint": "9B"},
-            {"repo_id": "unsloth/gemma-2-27b-it-GGUF", "name": "Gemma-2-27B-IT", "size_hint": "27B"},
             {"repo_id": "google/gemma-3-1b-it-GGUF", "name": "Gemma-3-1B-IT", "size_hint": "1B"},
-            {"repo_id": "google/gemma-3-4b-it-GGUF", "name": "Gemma-3-4B-IT", "size_hint": "4B"},
-            {"repo_id": "google/gemma-3-12b-it-GGUF", "name": "Gemma-3-12B-IT", "size_hint": "12B"},
-            {"repo_id": "unsloth/gemma-4-E2B-it-GGUF", "name": "Gemma-4-E2B-IT", "size_hint": "2B"},
-            {"repo_id": "unsloth/gemma-4-E4B-it-GGUF", "name": "Gemma-4-E4B-IT", "size_hint": "4B"},
-            {"repo_id": "unsloth/gemma-4-26B-A4B-it-GGUF", "name": "Gemma-4-26B-A4B-IT", "size_hint": "26B", "filename_base": "gemma-4-26B-A4B-it-UD"},
+            {"repo_id": "unsloth/gemma-3-4b-it-GGUF", "name": "Gemma-3-4B-IT", "size_hint": "4B", "file_size_gb": 2.3},
+            {"repo_id": "unsloth/gemma-3-12b-it-GGUF", "name": "Gemma-3-12B-IT", "size_hint": "12B", "file_size_gb": 6.8},
+            {"repo_id": "unsloth/gemma-4-E2B-it-GGUF", "name": "Gemma-4-E2B-IT", "size_hint": "2B", "file_size_gb": 2.9},
+            {"repo_id": "unsloth/gemma-4-E4B-it-GGUF", "name": "Gemma-4-E4B-IT", "size_hint": "4B", "file_size_gb": 4.6},
+            {"repo_id": "unsloth/gemma-4-26B-A4B-it-GGUF", "name": "Gemma-4-26B-A4B-IT", "size_hint": "26B", "file_size_gb": 15.8, "filename_base": "gemma-4-26B-A4B-it-UD", "quant": "Q4_K_XL"},
             {"repo_id": "unsloth/gemma-4-31b-it-GGUF", "name": "Gemma-4-31B-IT", "size_hint": "31B", "filename_base": "gemma-4-31B-it"},
         ],
-        "glm": [
-            {"repo_id": "LLM-Research/glm-4-9b-chat-1m-GGUF", "name": "GLM-4-9B-Chat-1M", "size_hint": "9B"},
-        ],
-        "chatglm": [
-            {"repo_id": "LLM-Research/glm-4-9b-chat-1m-GGUF", "name": "GLM-4-9B-Chat-1M", "size_hint": "9B"},
-        ],
         "deepseek": [
-            {"repo_id": "bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF", "name": "DeepSeek-R1-Distill-Qwen-1.5B", "size_hint": "1.5B"},
-            {"repo_id": "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF", "name": "DeepSeek-R1-Distill-Qwen-7B", "size_hint": "7B"},
-            {"repo_id": "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF", "name": "DeepSeek-R1-Distill-Qwen-14B", "size_hint": "14B"},
-            {"repo_id": "unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF", "name": "DeepSeek-R1-Distill-Llama-8B", "size_hint": "8B"},
+            {"repo_id": "bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF", "name": "DeepSeek-R1-Distill-Qwen-1.5B", "size_hint": "1.5B", "file_size_gb": 1.0},
+            {"repo_id": "unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF", "name": "DeepSeek-R1-Distill-Qwen-7B", "size_hint": "7B", "file_size_gb": 4.4},
+            {"repo_id": "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF", "name": "DeepSeek-R1-Distill-Qwen-14B", "size_hint": "14B", "file_size_gb": 8.4},
         ],
         "mistral": [
-            {"repo_id": "unsloth/Mistral-7B-Instruct-v0.3-GGUF", "name": "Mistral-7B-Instruct-v0.3", "size_hint": "7B"},
             {"repo_id": "MaziyarPanahi/Mistral-Small-3.1-24B-Instruct-2503-GGUF", "name": "Mistral-Small-3.1-24B", "size_hint": "24B"},
         ],
         "phi": [
-            {"repo_id": "unsloth/Phi-3.5-mini-instruct-GGUF", "name": "Phi-3.5-mini-instruct", "size_hint": "3.8B"},
             {"repo_id": "microsoft/Phi-4-mini-instruct-gguf", "name": "Phi-4-mini-instruct", "size_hint": "3.8B"},
             {"repo_id": "microsoft/Phi-4-multimodal-instruct-gguf", "name": "Phi-4-multimodal", "size_hint": "5.6B"},
-        ],
-        "yi": [
-            {"repo_id": "unsloth/Yi-1.5-6B-Chat-GGUF", "name": "Yi-1.5-6B-Chat", "size_hint": "6B"},
-            {"repo_id": "unsloth/Yi-1.5-9B-Chat-GGUF", "name": "Yi-1.5-9B-Chat", "size_hint": "9B"},
-        ],
-        "minicpm": [
-            {"repo_id": "QuantFactory/MiniCPM3-4B-GGUF", "name": "MiniCPM3-4B", "size_hint": "4B"},
         ],
         "internlm": [
             {"repo_id": "unsloth/InternLM3-8B-Instruct-GGUF", "name": "InternLM3-8B-Instruct", "size_hint": "8B"},
         ],
-        "baichuan": [
-            {"repo_id": "unsloth/Baichuan2-13B-Chat-GGUF", "name": "Baichuan2-13B-Chat", "size_hint": "13B"},
+        "heretic": [
+            {"repo_id": "jaiesx/xtools-at-DeepSeek-V4-Pro-Qwen3.5-4B-heretic-GGUF", "name": "DeepSeek-V4-Pro-Qwen3.5-4B-Heretic", "size_hint": "4B", "file_size_gb": 2.59, "filename_base": "DeepSeek-V4-Pro-Qwen3.5-4B-heretic"},
+            {"repo_id": "jaiesx/xtools-at-DeepSeek-V4-Pro-Qwen3.5-9B-heretic-GGUF", "name": "DeepSeek-V4-Pro-Qwen3.5-9B-Heretic", "size_hint": "9B", "file_size_gb": 5.38, "filename_base": "DeepSeek-V4-Pro-Qwen3.5-9B-heretic"},
+            {"repo_id": "cuzlin/Qwopus3.6-27B-v2-MTP-heretic-GGUF", "name": "Qwopus3.6-27B-v2-MTP-Heretic", "size_hint": "27B", "file_size_gb": 15.66, "filename_base": "Qwopus3.6-27B-v2-MTP-heretic"},
+        ],
+        "image": [
+            {"repo_id": "unsloth/Z-Image-Turbo-GGUF", "name": "Z-Image-Turbo", "size_hint": "6B", "file_size_gb": 3.59, "filename_base": "z-image-turbo"},
+            {"repo_id": "unsloth/Qwen-Image-2.1-Turbo-GGUF", "name": "Qwen-Image-2.1-Turbo", "size_hint": "7B", "file_size_gb": 3.91, "filename_base": "qwen-image-2.1-turbo"},
+            {"repo_id": "gpustack/FLUX.1-dev-GGUF", "name": "FLUX.1-dev", "size_hint": "12B", "file_size_gb": 9.56, "filename_base": "FLUX.1-dev", "quant": "Q4_0"},
+            {"repo_id": "unsloth/Qwen-Image-Edit-2511-GGUF", "name": "Qwen-Image-Edit-2511", "size_hint": "14B", "file_size_gb": 11.96, "filename_base": "qwen-image-edit-2511"},
         ],
     }
 
@@ -1060,6 +1068,14 @@ class ModelSearchEngine:
                     matched_repos.append(repo)
                     seen_ids.add(repo["repo_id"])
 
+        # 查询词本身是家族关键词（如 qwen）时并入该家族全部登记：
+        # 否则精确层只命中 owner 恰为 qwen 的仓库，unsloth 的 Qwen3.5 会被漏掉。
+        if query_lower in known_gguf_repos:
+            for repo in known_gguf_repos[query_lower]:
+                if repo["repo_id"] not in seen_ids:
+                    matched_repos.append(repo)
+                    seen_ids.add(repo["repo_id"])
+
         # 第2层：模糊匹配 — 查询词作为子串出现在 repo_id/name 中（含归一化）
         if not matched_repos:
             for repo in all_repos:
@@ -1085,20 +1101,20 @@ class ModelSearchEngine:
                             seen_ids.add(repo["repo_id"])
 
         # 转换为 API 返回格式
+        # 体积/适配走真源：文件体积优先用已验证 file_size_gb，否则按
+        # 参数量×量化 bits 权重公式估（任意档位都有值，不再 size_map 缺档默认 4GB×0.6，
+        # 30B/32B/35B 等大档不会被低估成小显存可跑）。
         models_data: List[Dict[str, Any]] = []
-        size_map = {"0.5B": 0.4, "0.6B": 0.5, "1B": 0.7, "1.5B": 1.0, "1.7B": 1.1,
-                     "2B": 1.5, "3B": 2.0, "3.8B": 2.5, "4B": 2.5, "5.6B": 3.5,
-                     "6B": 4.0, "7B": 4.5, "8B": 5.0, "9B": 5.5, "12B": 7.5,
-                     "13B": 8.0, "14B": 9.0, "17B": 10.5, "24B": 14.0, "26B": 15.5, "27B": 16.0, "31B": 18.0}
         for repo in matched_repos[:limit]:
             repo_id = repo["repo_id"]
             parts = repo_id.split("/")
             owner = parts[0]
             model_name = parts[1] if len(parts) > 1 else repo_id
-            est_size_gb = size_map.get(repo.get("size_hint", "7B"), 4.0)
+            params_b = _vram.parse_params_b(str(repo.get("size_hint") or repo.get("name") or ""))
+            quant = str(repo.get("quant") or _vram.DEFAULT_QUANT)
+            est_size_gb = float(repo.get("file_size_gb") or _vram.weights_gb(params_b or 0, quant))
             est_size_bytes = int(est_size_gb * 1024 ** 3)
-            q4_km_size = est_size_bytes * 0.6
-            suitability = calculate_suitability(q4_km_size, hw)
+            suitability = calculate_suitability(est_size_bytes, hw, params_b=params_b)
 
             # 从 repo_id 推导真实文件名（ModelScope API 对 FilePath 大小写敏感）
             filename_base = repo.get("filename_base")
@@ -1108,7 +1124,7 @@ class ModelSearchEngine:
                     filename_base = model_part[:-5]  # 移除 "-GGUF" 后缀
                 else:
                     filename_base = repo.get("name", model_name)
-            filename = f"{filename_base}-Q4_K_M.gguf"
+            filename = f"{filename_base}-{quant}.gguf"
             download_url = modelscope_file_url(repo_id, filename)
 
             models_data.append({
@@ -1123,7 +1139,7 @@ class ModelSearchEngine:
                 "gguf_files": [{
                     "filename": filename,
                     "download_url": download_url,
-                    "size_gb": round(q4_km_size / (1024 ** 3), 2),
+                    "size_gb": round(est_size_gb, 2),
                     "suitability": suitability,
                 }],
                 "size_hint": repo.get("size_hint", "?"),
@@ -1322,12 +1338,17 @@ async def fetch_live_gguf_recommendations(
                     if not files:
                         return None
                     size_gb = round(total_bytes / (1024 ** 3), 1)
-                    vram_est = round(size_gb * 1.15, 1)
-                    fits = None if free_vram_gb is None else (free_vram_gb > 0 and vram_est <= free_vram_gb)
-                    if fit_only and fits is False:
-                        return None
                     params_match = re.search(r"(\d+(?:\.\d+)?[BM])", cand["name"], re.IGNORECASE)
                     params_str = params_match.group(1).upper() if params_match else ""
+                    # 真源口径：文件体积 + KV + 固定开销；fits 与入选门槛同口径
+                    vram_est = _vram.estimate_from_file_gb(
+                        total_bytes / (1024 ** 3), _vram.parse_params_b(cand["name"])
+                    )
+                    fits = None if free_vram_gb is None else (
+                        free_vram_gb > 0 and _vram.fits_free(vram_est, free_vram_gb)
+                    )
+                    if fit_only and fits is False:
+                        return None
                     use_cases = _uc(zone) if zone and zone != "all" else _uc("general", "writing")
                     return {
                         "name": cand["name"].removesuffix("-GGUF").removesuffix("-gguf"),

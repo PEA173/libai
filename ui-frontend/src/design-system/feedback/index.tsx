@@ -53,7 +53,7 @@ export const Spinner = React.memo(function Spinner({ size = 18 }: { size?: numbe
 /** 面板级加载 */
 export const PanelLoading = React.memo(function PanelLoading({
   label = '加载中',
-  height = 240,
+  height = 160,
 }: { label?: string; height?: number }) {
   return (
     <div className="ds-loading-panel" style={{ minHeight: height }} role="status">
@@ -96,14 +96,77 @@ export const CardSkeleton = React.memo(function CardSkeleton({ count = 3 }: { co
   );
 });
 
-/* ---------- EmptyState（§54：SVG/Glyph + 标题 + 说明 + 下一步动作） ---------- */
+/**
+ * 加载骨架（P0-4）：轮廓贴真实布局——cards=封面区+标题/简介/统计行（书架作品卡），
+ * list=可选封面缩略图+标题/说明行（扫榜榜单行、弹窗列表行）。
+ * 容器高度随骨架行数收，不撑满屏；label 有则可见小字，无则只作无障碍状态名。
+ */
+export interface LoadingSkeletonProps {
+  variant?: 'cards' | 'list';
+  count?: number;
+  /** list 变体是否带封面缩略图轮廓（扫榜行有、普通列表行无） */
+  thumb?: boolean;
+  label?: string;
+  className?: string;
+}
+
+export const LoadingSkeleton = React.memo(function LoadingSkeleton({
+  variant = 'list',
+  count = 4,
+  thumb = false,
+  label,
+  className,
+}: LoadingSkeletonProps) {
+  return (
+    <div
+      className={`ds-loading-skeleton${className ? ` ${className}` : ''}`}
+      role="status"
+      aria-label={label ?? '加载中'}
+      aria-busy="true"
+    >
+      {label && <div className="ds-loading-skeleton-label">{label}</div>}
+      {variant === 'cards' ? (
+        <div className="ds-skeleton-grid" aria-hidden="true">
+          {Array.from({ length: count }).map((_, i) => (
+            <div key={i} className="ds-skeleton-card ds-skeleton-book-card">
+              <div className="ds-skeleton-block ds-skeleton-cover" />
+              <div className="ds-skeleton-lines">
+                <div className="ds-skeleton-block ds-skeleton-line ds-skeleton-line-title" />
+                <div className="ds-skeleton-block ds-skeleton-line" />
+                <div className="ds-skeleton-block ds-skeleton-line ds-skeleton-line-short" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="ds-skeleton-list" aria-hidden="true">
+          {Array.from({ length: count }).map((_, i) => (
+            <div key={i} className="ds-skeleton-row">
+              {thumb && <div className="ds-skeleton-block ds-skeleton-thumb" />}
+              <div className="ds-skeleton-lines">
+                <div className="ds-skeleton-block ds-skeleton-line ds-skeleton-line-title" />
+                <div className="ds-skeleton-block ds-skeleton-line" />
+                <div className="ds-skeleton-block ds-skeleton-line ds-skeleton-line-short" />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/* ---------- EmptyState（§54 + P0-4：小图标 + 一句说明 + 一个主行动） ----------
+ * 容器高度随内容收（不撑满屏、无大白卡，自身无底色/边框，贴画布或父卡）；
+ * default 给主区空态，compact 给窄栏/卡内/弹窗。调用方不要再套一层大白卡。
+ * 文案由调用方给原文，action 只放页面已有的主行动，不编造功能。 */
 export interface EmptyStateProps {
   lottie?: GlyphName;
   icon?: IconName;
   title: string;
   description?: React.ReactNode;
-
   action?: React.ReactNode;
+  size?: 'default' | 'compact';
   className?: string;
 }
 
@@ -113,11 +176,18 @@ export const EmptyState = React.memo(function EmptyState({
   title,
   description,
   action,
+  size = 'default',
   className,
 }: EmptyStateProps) {
   return (
-    <div className={`ds-empty-state${className ? ` ${className}` : ''}`}>
-      {icon ? <Icon name={icon} size={44} tone="tertiary" /> : <MotionGlyph name={lottie} size={64} />}
+    <div className={`ds-empty-state${size === 'compact' ? ' ds-empty-state-compact' : ''}${className ? ` ${className}` : ''}`}>
+      {icon ? (
+        <span className="ds-empty-icon" aria-hidden="true">
+          <Icon name={icon} size={24} tone="tertiary" />
+        </span>
+      ) : (
+        <MotionGlyph name={lottie} size={40} />
+      )}
       <h4 className="ds-empty-title">{title}</h4>
       {description && <p className="ds-empty-desc">{description}</p>}
       {action && <div className="ds-empty-action">{action}</div>}

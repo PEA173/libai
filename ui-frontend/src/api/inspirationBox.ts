@@ -20,10 +20,13 @@ export type InspirationSourceType =
   | 'ai_reader'
   | 'ranking'
   | 'book_analysis'
-  | 'fusion_result';
+  | 'fusion_result'
+  | 'world_setting'
+  | 'character_lore'
+  | 'style_quote';
 
-/** 创作资产用途：incubate=已进入孵化 / fusion=进入融合工作台 / outline=已转大纲 / ''=待处理 */
-export type InspirationUsage = 'incubate' | 'fusion' | 'outline' | '';
+/** 创作资产去向（多值）：incubate=已进入孵化 / fusion=进入融合 / outline=已转大纲 / transform=已魔改 / ''=待处理 */
+export type InspirationUsage = 'incubate' | 'fusion' | 'outline' | 'transform' | '';
 
 /** 一条原始证据（AI 永不改写，content_hash 防篡改） */
 export interface InspirationEvidence {
@@ -48,7 +51,7 @@ export interface InspirationInterpretation {
   narrative_functions: string[];
   relationship_patterns: string[];
   development_pattern: string;
-  possible_value: string;
+  possible_value: string | string[];
   confidence: number;
 }
 
@@ -105,14 +108,28 @@ export interface InspirationObject {
   created_at: string;
   updated_at: string;
   last_retrieved_at: string | null;
-  /** 创作资产用途（统一灵感资产层）：''=待处理 */
+  /** 创作资产用途（旧单值兼容镜像）：''=待处理 */
   usage?: InspirationUsage;
+  /** 去向多值记录（一条可既进孵化又进融合） */
+  usages?: string[];
+  /** 外部幂等键（扫榜 fanqie:{book_id} 等） */
+  external_id?: string;
+  /** 已加入的孵化项目 id（回链，防重复建项目） */
+  incubation_project_id?: string;
+  /** 列表首条证据摘要（卡片优先展示，不再显「无备注」） */
+  evidence_excerpt?: string;
+  evidence_source?: string;
+  evidence_chapter?: string;
   /** 关联作品/书名（资产溯源，如对标书名） */
   source_work?: string;
   /** 对标分析资产（15 字段市场对标分析；null/undefined=未分析） */
   benchmark_analysis?: BenchmarkAnalysis | null;
   /** 已使用次数（feedback action='use' 统计，参与「已使用」筛选） */
   used_count?: number;
+  /** 「暂时不用」暂缓到期（到期前不进静默召回；空=未暂缓） */
+  snoozed_until?: string;
+  /** 素材角色 core/reference/contrast（构思工作台三值语义） */
+  material_role?: string;
   /** 详情专属 */
   evidence?: InspirationEvidence[];
   transformations?: InspirationTransformation[];
@@ -128,6 +145,8 @@ export interface CreateInspirationPayload {
   usage?: InspirationUsage;
   /** 关联作品/书名（资产溯源） */
   source_work?: string;
+  /** 幂等键：同 (source_type, external_id) 重复收藏返回 exists */
+  external_id?: string;
   evidence?: Array<{
     source_work_id?: string;
     chapter_id?: string;
@@ -144,6 +163,8 @@ export interface InspirationSearchItem {
   id: string;
   title: string;
   user_note: string;
+  status?: InspirationStatus;
+  source_type?: InspirationSourceType;
   reason: string;
   evidence_excerpt: string;
   source_work_id: string;
@@ -160,9 +181,29 @@ export interface InspirationRecommendItem {
   chapter_id: string;
 }
 
+export interface InspirationTabCounts {
+  all: number;
+  dormant: number;
+  suppressed: number;
+  converted: number;
+  used: number;
+  total_all: number;
+}
+
 export interface InspirationListResponse {
   items: InspirationObject[];
   total: number;
+  counts?: InspirationTabCounts;
+  source_counts?: Record<string, number>;
+}
+
+export interface CreateInspirationResult {
+  id: string;
+  status: string;
+  evidence_id: number | null;
+  exists?: boolean;
+  duplicate_title?: boolean;
+  title_truncated?: boolean;
 }
 
 export interface InspirationSearchResponse {
@@ -178,7 +219,7 @@ export interface InspirationRecommendResponse {
 /* ========== API 函数 ========== */
 
 /** 创建灵感对象（收藏立即成功，AI 理解后台异步） */
-export async function createInspiration(payload: CreateInspirationPayload): Promise<{ id: string; status: string; evidence_id: number | null }> {
+export async function createInspiration(payload: CreateInspirationPayload): Promise<CreateInspirationResult> {
   const res = await clientV1.post('/inspiration/objects', payload);
   return res.data;
 }
@@ -186,10 +227,13 @@ export async function createInspiration(payload: CreateInspirationPayload): Prom
 /** 灵感列表（默认排除 suppressed） */
 export async function listInspirations(params: {
   status?: InspirationStatus;
-  source_type?: InspirationSourceType;
+  source_type?: string;
   keyword?: string;
   limit?: number;
   offset?: number;
+  usage?: string;
+  used?: boolean;
+  order?: 'created' | 'updated';
 }): Promise<InspirationListResponse> {
   const res = await clientV1.get('/inspiration/objects', { params });
   return res.data;
@@ -237,11 +281,15 @@ export async function appendInspirationEvidence(
 }
 
 /** 行为反馈（ignore=当前不用 / not_relevant=不相关 / suppress=不再推荐 / use=已用 / discard=删除） */
+export type InspirationFeedbackAction =
+  | 'view' | 'retrieve' | 'ignore' | 'not_relevant' | 'undo_not_relevant'
+  | 'suppress' | 'restore' | 'dormant' | 'transform' | 'use' | 'discard';
+
 export async function sendInspirationFeedback(
   objectId: string,
-  action: 'view' | 'retrieve' | 'ignore' | 'not_relevant' | 'suppress' | 'transform' | 'use' | 'discard',
+  action: InspirationFeedbackAction,
   context?: Record<string, unknown>,
-): Promise<{ id: string; action: string }> {
+): Promise<{ id: string; action: string; status?: string; usages?: string[] }> {
   const res = await clientV1.post(`/inspiration/objects/${objectId}/feedback`, { action, context });
   return res.data;
 }
@@ -260,8 +308,8 @@ export async function transformInspiration(
 /** 魔改结果加入大纲（T7 溯源） */
 export async function convertInspirationToOutline(
   objectId: string,
-  payload: { target_work_id: string; transformation_id?: number },
-): Promise<{ outline_id: number; inspiration_id: string }> {
+  payload: { target_work_id: string; transformation_id?: number; use_transformation?: boolean },
+): Promise<{ outline_id: number; inspiration_id: string; transformation_id?: number | null }> {
   const res = await clientV1.post(`/inspiration/objects/${objectId}/convert`, payload);
   return res.data;
 }
@@ -294,5 +342,37 @@ export async function recommendInspirations(payload: {
   const res = await clientV1.post('/inspiration/recommend', payload, {
     timeout: 300000, // 规则 D：含 LLM Rerank，5 分钟超时
   });
+  return res.data;
+}
+
+/** 编辑标题/备注 */
+export async function updateInspiration(
+  objectId: string,
+  payload: { title?: string; user_note?: string },
+): Promise<{ id: string; updated: boolean }> {
+  const res = await clientV1.patch(`/inspiration/objects/${objectId}`, payload);
+  return res.data;
+}
+
+/** 批量反馈（抑制/恢复/沉淀） */
+export async function batchInspirationFeedback(
+  objectIds: string[],
+  action: 'suppress' | 'restore' | 'dormant',
+): Promise<{ updated: number; not_found: string[] }> {
+  const res = await clientV1.post('/inspiration/objects/batch-feedback', {
+    object_ids: objectIds,
+    action,
+  });
+  return res.data;
+}
+
+/** 融合工作台产物回流灵感箱（source_type=fusion_result，幂等） */
+export async function createInspirationFromFusion(payload: {
+  session_id: string;
+  title: string;
+  content: string;
+  user_note?: string;
+}): Promise<CreateInspirationResult> {
+  const res = await clientV1.post('/inspiration/objects/from-fusion', payload);
   return res.data;
 }

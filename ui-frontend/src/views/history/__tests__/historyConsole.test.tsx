@@ -221,7 +221,7 @@ describe('d. 删除与清空只影响选中项', () => {
   it('清空 ⇒ 只发一次清空请求，然后列表变空', async () => {
     renderPage();
     await screen.findByText('第一章改写');
-    clearMock.mockResolvedValue(3);
+    clearMock.mockResolvedValue({ removed: 3, canonicalRemoved: 0, kernelRemaining: 0 });
     listMock.mockResolvedValue(paged([]));
     fireEvent.click(screen.getByTestId('history-clear'));
     const confirm = await screen.findByText('清空全部对话？');

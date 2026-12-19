@@ -496,6 +496,16 @@ def parse_file_to_chapters(
         # TXT / MD 格式 — 显式编码优先，否则多编码自动检测
         if encoding:
             text = file_bytes.decode(encoding, errors='replace')
+            # 批2B：指定编码与文件实际编码不符（如 GBK 文件按 utf-8 解）
+            # 会产出大量替换字符，静默入库就是满篇乱码。检出即回退自动检测。
+            if text.count('\ufffd') > max(10, len(text) * 0.01):
+                detected_text, enc = detect_encoding(file_bytes)
+                if detected_text.count('\ufffd') < text.count('\ufffd'):
+                    logger.warning(
+                        f"[文件导入] 指定编码 {encoding} 解码出现大量乱码，"
+                        f"已回退自动检测编码: {enc}"
+                    )
+                    text = detected_text
             logger.info(f"[文件导入] TXT 解析完成（指定编码: {encoding}），文本长度: {len(text)} 字符")
         else:
             text, enc = detect_encoding(file_bytes)

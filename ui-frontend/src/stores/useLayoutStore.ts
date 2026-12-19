@@ -18,9 +18,12 @@ import { persist } from 'zustand/middleware';
  *  两行之后头部不再争宽，下限才可以放宽。
  *  这个值必须靠 merge 里的 clamp 落地：只写在 setter 里的话，localStorage 里
  *  历史写下的值（如 177）刷新后照样生效。 */
-export const SIDEBAR_MIN = 200;
-export const SIDEBAR_MAX = 420;
-export const SIDEBAR_DEFAULT = 260;
+export const SIDEBAR_MIN = 240;
+export const SIDEBAR_MAX = 280;
+/* 待拍板全改 C-1（2026-12-18）：默认宽 260→248（240–260 区间内最顺手：
+   7 个短词入口 + 最近作品标题都装得下，内容区多拿 12px）。
+   已持久化的用户宽度照旧保留（merge 只 clamp），不强行改用户拖过的值。 */
+export const SIDEBAR_DEFAULT = 248;
 
 /** 折叠态轨道（rail）宽：24px 图标列 + 两侧 16px 内边距 = 56，
  *  与本体 columns.ts:19 同值。折叠**不卸载**侧栏，靠它把图标常驻在左侧。 */

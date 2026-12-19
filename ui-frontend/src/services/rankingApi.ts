@@ -174,6 +174,10 @@ export function convertToFrontendBook(book: Book, dataAsOf?: string | null): any
     weeklyClicks: book.weeklyClicks,
     rankPosDiff: book.rankPosDiff ?? undefined,
     heatLabel: book.heatLabel ?? undefined,
+    // 批1B：历史排位/动量原样透传；后端没给就是 undefined，界面不许自己编轨迹
+    historyRanks: Array.isArray(book.historyRanks) ? book.historyRanks : undefined,
+    momentumScore: book.momentumScore ?? undefined,
+    momentumLabel: book.momentumLabel ?? undefined,
     listKey: book.listKey ?? undefined,
     collectionCount: book.collectionCount,
     rating: book.rating,
@@ -319,14 +323,106 @@ export async function getSyncProgress(): Promise<SyncProgress & { isRunning: boo
 }
 
 // ===== 今日创作风向标 =====
+export interface CreationTrendRepresentative {
+  name: string;
+  rank: number;
+  author?: string;
+  bookId?: string;
+}
+
 export interface CreationTrendHotTerm {
   term: string;
   why: string;
   evidence: string;
+  /** 后端确定性命中本数（0=无证据，慎用） */
+  hitCount?: number;
+  share?: number;
+  tagDelta?: number | null;
+  representatives?: CreationTrendRepresentative[];
+}
+
+export interface CreationTrendScope {
+  platform: string;
+  platformLabel: string;
+  gender: string;
+  genderLabel: string;
+  rankType: string;
+  category: string;
+  sampleTopN: number;
+  snapshotDate: string;
+  snapshotAt: string;
+  scopeText: string;
+}
+
+export interface CreationTrendHardMetrics {
+  metricsVersion: number;
+  snapshotDates: string[];
+  snapshotCount: number;
+  hasHistory: boolean;
+  historyNote?: string;
+  baselineDate?: string | null;
+  baselineDaysAgo?: number | null;
+  current: {
+    bookCount: number;
+    heatMedian?: number | null;
+    heatTop3Share?: number | null;
+    wordsMedian?: number | null;
+    wordsBuckets?: Record<string, number>;
+    wordsSampleCount?: number;
+    topTags?: Array<{ tag: string; count: number; share: number }>;
+  };
+  vsYesterday?: CreationTrendComparison | null;
+  vsBaseline?: CreationTrendComparison | null;
+}
+
+export interface CreationTrendComparison {
+  fromDate: string;
+  toDate: string;
+  daysAgo?: number | null;
+  risers: Array<{ name: string; from: number; to: number; delta: number }>;
+  droppers: Array<{ name: string; from: number; to: number; delta: number }>;
+  newEntries: Array<{ name: string; rank: number }>;
+  newEntriesTotal: number;
+  dropouts: Array<{ name: string; prevRank: number }>;
+  dropoutsTotal: number;
+  tagDeltas: Array<{ tag: string; current: number; baseline: number; delta: number }>;
+  heatMedianDelta?: number | null;
+  heatTop3ShareDelta?: number | null;
+  wordsMedianDelta?: number | null;
+}
+
+export interface CreationTrendCandidate {
+  id: string;
+  sellingPoint: string;
+  geneSources: CreationTrendRepresentative[];
+  difference: string;
+  marketEvidence: {
+    hitCount: number;
+    share: number;
+    tagDelta?: number | null;
+    score: number;
+    scoreBasis: string;
+  };
+  expansion: {
+    title: string;
+    intro: string;
+    openingHooks: string[];
+    goldenFinger: string;
+    goldenFingerCost: string;
+    cognitionChecks: Array<{ item: string; pass: boolean; note: string }>;
+  };
 }
 
 export interface CreationTrendInspiration {
   title: string;
+  /** 书名质量分（后端打分选优，依据可解释） */
+  titleScore?: number;
+  titleScoreBasis?: string;
+  titleCandidates?: Array<{ title: string; score: number; basis: string }>;
+  /** 本地模板兜底且未达 80 分门槛时为 true，界面明示降级 */
+  titleDegraded?: boolean;
+  titleQualityNote?: string;
+
   // 炼字工坊 writing-trends 契约
   hook?: string;
   coreSetting?: string;
@@ -372,6 +468,11 @@ export interface CreationTrend {
   books_count?: number;
   generated_at?: string;
   cached?: boolean;
+  /** today=当日已生成读缓存 / historical=历史期号已生成 / generated=本次新生成 */
+  cache_status?: 'today' | 'historical' | 'generated' | string;
+  /** 生成后榜单又更新了：不自动重生成，提示可手动刷新 */
+  board_updated_since_generation?: boolean;
+  duplicate_warning?: string;
   // ===== T-203：灵感推荐所依赖的榜单快照到底多旧 =====
   /** 后端判定这份推荐基于过期/无快照数据 */
   stale?: boolean;
@@ -399,7 +500,22 @@ export interface CreationTrend {
   version?: number;
   issue?: string;
   report?: CreationTrendReport;
-  hotWords?: Array<{ word: string; reason: string; usage: string }>;
+  hotWords?: Array<{
+    word: string; reason: string; usage: string;
+    hitCount?: number; share?: number; tagDelta?: number | null;
+    representatives?: CreationTrendRepresentative[];
+  }>;
+  contractVersion?: number;
+  scope?: CreationTrendScope;
+  hardMetrics?: CreationTrendHardMetrics;
+  evidenceHotWords?: Array<{
+    word: string; hitCount: number; share: number;
+    tagDelta?: number | null;
+    representatives: CreationTrendRepresentative[];
+    reason: string; usage: string;
+  }>;
+  candidates?: CreationTrendCandidate[];
+  candidateDiversity?: { maxSimilarity: number; ok: boolean };
   tags?: string[];
   sentimentKeywords?: string[];
   writingToolkit?: {
@@ -442,6 +558,8 @@ export async function getCreationTrend(params: {
       date_str: params.date || '',
       model: params.model || '',
     },
+    // 风向标失败由面板自己一行播报，不走全局 toast（避免与页面内提示重复、压标签栏）
+    headers: { 'X-Silent-Error': '1' },
     // 风向标是 AI 端点：后端主跑 240s + 结构化补跑 120s，前端超时必须高于两者之和
     timeout: 400000,
   });
@@ -486,6 +604,7 @@ export interface BookImitationResult {
   success: boolean;
   type: string;
   content: string;
+  error?: string;
 }
 
 export async function getBookImitation(params: {

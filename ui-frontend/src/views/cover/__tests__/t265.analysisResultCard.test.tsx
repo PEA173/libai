@@ -217,13 +217,15 @@ describe('a 分析成功：色板 + 全部字段行 + 关键词标签 + 构图�
 });
 
 describe('b 来源徽标两种文案且 color_stats 必带「未经模型看图」', () => {
-  it('source=vision ⇒ 「本地视觉模型」', async () => {
+  it('source=vision ⇒ 按实际模型如实报「云端视觉模型 · 模型名」', async () => {
     h.analyzeCoverStyle.mockResolvedValue(visionEnvelope());
     renderStudio('style_and_comp');
     await analyzeViaPicker();
 
     const badge = await screen.findByTestId('cover-analysis-source');
-    expect(badge.textContent).toBe(COVER_ANALYSIS_SOURCE_VISION);
+    // 分析来源如实：云端模型不许冒充本地，且带上后端回的实际模型名
+    expect(badge.textContent).toBe('云端视觉模型 · vision-a');
+    expect(badge.textContent).not.toBe(COVER_ANALYSIS_SOURCE_VISION);
     expect(badge.textContent).not.toContain('未经模型看图');
     expect(screen.queryByTestId('cover-color-stats-notice')).not.toBeInTheDocument();
   });
@@ -235,7 +237,7 @@ describe('b 来源徽标两种文案且 color_stats 必带「未经模型看图�
     await analyzeViaPicker(/按色彩估算风格/);
 
     const badge = await screen.findByTestId('cover-analysis-source');
-    expect(badge.textContent).toBe(COVER_ANALYSIS_SOURCE_COLOR_STATS);
+    expect(badge.textContent).toBe('色彩统计估算（未经模型看图）');
     expect(badge.textContent).toContain('未经模型看图');
     expect(COVER_ANALYSIS_SOURCE_COLOR_STATS).not.toBe(COVER_ANALYSIS_SOURCE_VISION);
     // 结果照旧落在界面上

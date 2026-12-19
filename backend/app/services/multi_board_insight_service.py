@@ -191,20 +191,23 @@ def _query_db_books(
             sql = f"SELECT * FROM ranking_books WHERE {' AND '.join(where)} ORDER BY rank ASC LIMIT ?"
             params.append(eff_limit)
             rows = conn.execute(sql, params).fetchall()
+            # 直读 ranking_books 的旁路：统一过共享清洗真源（PUA+形近纠偏）
+            from app.services.pua_mapping import clean_ranking_text as _clean
+
             out: List[Dict[str, Any]] = []
             for r in rows:
                 out.append({
                     "book_id": str(r["book_id"] or ""),
-                    "name": str(r["name"] or ""),
-                    "author": str(r["author"] or ""),
+                    "name": _clean(str(r["name"] or "")),
+                    "author": _clean(str(r["author"] or "")),
                     "rank": int(r["rank"] or (len(out) + 1)),
-                    "category": str(r["category"] or ""),
-                    "sub_category": str(r["sub_category"] or ""),
+                    "category": _clean(str(r["category"] or "")),
+                    "sub_category": _clean(str(r["sub_category"] or "")),
                     "words": r["words"],
-                    "status": str(r["status"] or ""),
+                    "status": _clean(str(r["status"] or "")),
                     "heat": r["heat"],
-                    "tags": _parse_tags(r["tags"]),
-                    "description": str(r["description"] or ""),
+                    "tags": [_clean(t) for t in _parse_tags(r["tags"])],
+                    "description": _clean(str(r["description"] or "")),
                     "cover_url": str(r["cover_url"] or ""),
                 })
             return out
@@ -741,6 +744,8 @@ async def stream_multi_board_insight(
         yield _sse("error", {"message": "请至少选择一个榜单"})
         return
 
+    # 批1B：超过上限的榜/模型不再静默截断——被舍弃的逐项点名进 notice 与报告头。
+    dropped_boards = [str(b.get("label") or b.get("rank_type") or b.get("platform") or "未命名榜") for b in boards[6:]]
     eff_depth = "deep" if str(depth or "").strip().lower() == "deep" else "standard"
     record_id = f"mbi_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     yield _sse("stage", {
@@ -797,10 +802,10 @@ async def stream_multi_board_insight(
         "total_books": total_books,
         "covers": covers,
         "board_cards": board_cards,
-        "notice": (
-            f"{'、'.join(stale_labels)} 实时同步失败，已使用本地最近一次数据"
-            if stale_labels else ""
-        ),
+        "notice": "；".join(filter(None, [
+            (f"{'、'.join(stale_labels)} 实时同步失败，已使用本地最近一次数据" if stale_labels else ""),
+            (f"最多联合解读 6 个榜，以下 {len(dropped_boards)} 个榜未纳入本次解读：{'、'.join(dropped_boards)}" if dropped_boards else ""),
+        ])),
     })
 
     # Stage 3 & 4: 调用统一 AI 网关真流式输出（思考 + 正文实时推送）
@@ -818,8 +823,14 @@ async def stream_multi_board_insight(
         ms = str(m_item or "").strip()
         if ms and ms not in collab_models:
             collab_models.append(ms)
-    if len(collab_models) > 4:
+    dropped_models = collab_models[4:]
+    if dropped_models:
         collab_models = collab_models[:4]
+        yield _sse("stage", {
+            "stage": "thinking",
+            "percent": 36,
+            "message": f"最多 4 个模型联合研判，以下模型未纳入本次解读：{'、'.join(dropped_models)}",
+        })
 
     eff_model = (collab_models[0] if collab_models else (model or "").strip())
     eff_provider = (provider or "").strip() or None

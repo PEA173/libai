@@ -13,16 +13,36 @@ import { useAIContextStore } from '@/stores/useAIContextStore';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 
 const STAGE_LABEL_MAP: Record<IncubationStageKey, string> = {
-  source: '创作来源',
-  category: '分类与标签',
-  title: '书名',
-  intro: '作品简介',
+  source: '来源与书名',
+  category: '来源与书名',
+  title: '来源与书名',
+  intro: '来源与书名',
   world: '世界观',
   gold_finger: '金手指',
   characters: '核心人设',
   outline: '主线大纲',
   complete: '孵化完成',
 };
+
+const SHORT_STAGE_LABEL_MAP: Partial<Record<IncubationStageKey, string>> = {
+  source: '来源与标题',
+  category: '来源与标题',
+  title: '来源与标题',
+  intro: '来源与标题',
+  characters: '核心人设与冲突',
+  outline: '节拍与反转大纲',
+  complete: '完整短篇成稿',
+};
+
+function labelFor(
+  project: IncubationProject | null | undefined,
+  stage: IncubationStageKey,
+): string {
+  if (project?.blueprint?.story_length === 'short') {
+    return SHORT_STAGE_LABEL_MAP[stage] ?? STAGE_LABEL_MAP[stage] ?? stage;
+  }
+  return STAGE_LABEL_MAP[stage] ?? stage;
+}
 
 export interface UseIncubationAIAdapterParams {
   project: IncubationProject | null;
@@ -50,7 +70,7 @@ export function useIncubationAIAdapter({
   const projectId = project?.project_id || '';
   const projectName = project?.project_name || project?.blueprint?.title || '未命名孵化项目';
   const currentStage: IncubationStageKey = project?.current_stage || 'source';
-  const stageLabel = STAGE_LABEL_MAP[currentStage] || currentStage;
+  const stageLabel = labelFor(project, currentStage);
 
   useEffect(() => {
     if (!projectId) return;
@@ -64,7 +84,7 @@ export function useIncubationAIAdapter({
         return;
       }
       const stageKey = curProj.current_stage || 'source';
-      const label = STAGE_LABEL_MAP[stageKey] || stageKey;
+      const label = labelFor(curProj, stageKey);
       const prevContents = { ...(curProj.stage_contents || {}) };
       const prevStage = prevContents[stageKey] || {};
       const existingDraft = (prevStage.draft || '').trim();
@@ -92,8 +112,8 @@ export function useIncubationAIAdapter({
         await updateRef.current(curProj.project_id, patch);
         message.success(
           mode === 'append'
-            ? `已追加写入「${label}」阶段草稿`
-            : `已写入「${label}」阶段草稿`,
+            ? `已追加写入「${label}」阶段草稿（面板下方可见，可改）`
+            : `已写入「${label}」阶段草稿（面板下方可见，可改）`,
         );
       } catch (err) {
         console.error('[useIncubationAIAdapter] 写回阶段失败:', err);
@@ -126,7 +146,9 @@ export function useIncubationAIAdapter({
         {
           id: 'inc-link-stages',
           label: '串联前后阶段',
-          prompt: `请检查「${stageLabel}」与本项目世界观、金手指、人设及主线大纲之间的因果衔接，给出补强建议。`,
+          prompt: project?.blueprint?.story_length === 'short'
+            ? `请检查「${stageLabel}」与本项目标题导语、人设冲突及节拍反转大纲之间的因果衔接，给出补强建议。`
+            : `请检查「${stageLabel}」与本项目世界观、金手指、人设及主线大纲之间的因果衔接，给出补强建议。`,
         },
       ],
       messageActions: [
@@ -148,8 +170,9 @@ export function useIncubationAIAdapter({
         if (!curProj) return {};
         const bp = curProj.blueprint;
         const stKey = curProj.current_stage || 'source';
-        const stLabel = STAGE_LABEL_MAP[stKey] || stKey;
+        const stLabel = labelFor(curProj, stKey);
         const curDraft = (curProj.stage_contents?.[stKey]?.draft || '').trim();
+        const curFields = curProj.stage_contents?.[stKey]?.fields ?? {};
 
         const lines: string[] = [
           `## 当前孵化项目上下文（真实数据）`,
@@ -159,6 +182,14 @@ export function useIncubationAIAdapter({
         ];
         if (bp?.one_liner) lines.push(`- 一句话概念：${bp.one_liner}`);
         if (bp?.intro) lines.push(`- 作品简介：${bp.intro.slice(0, 500)}`);
+        const curFieldLines = Object.entries(curFields)
+          .filter(([, v]) => typeof v === 'string' && v.trim())
+          .map(([k, v]) => `  · ${k}：${String(v).slice(0, 400)}`);
+        if (curFieldLines.length > 0) {
+          lines.push(`- 当前「${stLabel}」已填格子：\n${curFieldLines.join('\n')}`);
+        }
+        if (bp?.lead) lines.push(`- 开篇导语：${bp.lead.slice(0, 300)}`);
+        if (bp?.title) lines.push(`- 标题：${bp.title}`);
         if (curDraft) {
           lines.push(`- 当前「${stLabel}」阶段草稿：\n"""\n${curDraft.slice(0, 1800)}\n"""`);
         }
@@ -167,10 +198,14 @@ export function useIncubationAIAdapter({
         const otherSummaries: string[] = [];
         for (const [k, v] of Object.entries(curProj.stage_contents || {})) {
           if (k === stKey) continue;
-          const d = (v?.draft || '').trim();
+          const fieldText = Object.entries(v?.fields ?? {})
+            .filter(([, fv]) => typeof fv === 'string' && fv.trim())
+            .map(([fk, fv]) => `${fk}：${String(fv).slice(0, 160)}`)
+            .join('；');
+          const d = [(v?.draft || '').trim(), fieldText].filter(Boolean).join('；');
           if (d) {
-            const lbl = STAGE_LABEL_MAP[k as IncubationStageKey] || k;
-            otherSummaries.push(`  · ${lbl}：${d.slice(0, 260)}${d.length > 260 ? '…' : ''}`);
+            const lbl = labelFor(curProj, k as IncubationStageKey);
+            otherSummaries.push(`  · ${lbl}：${d.slice(0, 360)}${d.length > 360 ? '…' : ''}`);
           }
         }
         if (otherSummaries.length > 0) {

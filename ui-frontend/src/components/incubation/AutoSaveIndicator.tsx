@@ -93,7 +93,7 @@ export const AutoSaveIndicator: React.FC<AutoSaveIndicatorProps> = ({
           }}
           aria-hidden
         />
-        {formatSavedTime(lastSavedAt)}
+        已保存 · {formatSavedTime(lastSavedAt)}
       </span>
     );
   }

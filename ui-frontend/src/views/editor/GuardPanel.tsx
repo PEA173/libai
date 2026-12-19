@@ -18,6 +18,7 @@ import {
   Spin,
   Empty,
   Alert,
+  App,
   Select,
   InputNumber,
   Checkbox,
@@ -89,6 +90,24 @@ interface GuardPanelProps {
   novelId?: string;
 }
 
+interface CrossReviewFix {
+  chapter_no: number;
+  chapter_id: string;
+  title: string;
+  status: 'fixed' | 'rejected' | 'failed' | string;
+  reason?: string;
+  pre_version?: number | null;
+  old_words?: number;
+  new_words?: number;
+  content?: string;
+}
+
+interface CrossReviewModelInfo {
+  label?: string;
+  provider?: string;
+  model_id?: string;
+}
+
 // Guard 类型图标映射
 const GUARD_ICONS: Record<string, React.ReactNode> = {
   anti_ai: <FontSizeOutlined />,
@@ -138,18 +157,65 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
   const [localChars, setLocalChars] = useState<LocalCharacterBrief[]>([]);
 
   // Phase 4.2: 双模型交叉终审状态
+  const { message } = App.useApp();
   const [crossStartCh, setCrossStartCh] = useState<number>(1);
   const [crossEndCh, setCrossEndCh] = useState<number>(3);
   const [crossFlagshipFirst3, setCrossFlagshipFirst3] = useState<boolean>(true);
   const [crossEvery20, setCrossEvery20] = useState<boolean>(false);
   const [crossLoading, setCrossLoading] = useState<boolean>(false);
+  const [crossModelA, setCrossModelA] = useState<string>('');
+  const [crossModelB, setCrossModelB] = useState<string>('');
+  const [crossAutoFix, setCrossAutoFix] = useState<boolean>(false);
+  const [crossModels, setCrossModels] = useState<Array<{ value: string; label: string; provider: string }>>([]);
+  const [crossApplying, setCrossApplying] = useState<string>('');
   const [crossResult, setCrossResult] = useState<{
     initial_count: number;
     confirmed_count: number;
     dismissed_count: number;
+    unverified_count?: number;
     confirmed: Array<{ id: string; chapter_no: number; category: string; issue: string; reason: string; fix?: string }>;
     dismissed: Array<{ id: string; chapter_no: number; category: string; issue: string; reason: string }>;
+    unverified?: Array<{ id: string; chapter_no: number; category: string; issue: string; reason?: string }>;
+    models?: { a?: CrossReviewModelInfo; b?: CrossReviewModelInfo; same_model?: boolean; note?: string };
+    fixes?: CrossReviewFix[];
+    warnings?: string[];
+    session_id?: string;
   } | null>(null);
+
+  // 双模型选择：只列可用文本模型；默认 A=当前模型、B=另一个 provider
+  useEffect(() => {
+    if (!novelId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res: any = await aiClient.get('/ai/model-config');
+        const d = res?.data ?? res;
+        const list = Array.isArray(d?.models) ? d.models : [];
+        const options = list
+          .filter((m: any) => m && m.enabled !== false)
+          .filter((m: any) => {
+            const mid = String(m.modelId || '').toLowerCase();
+            return !(mid.includes('vision') || mid.includes('视觉') || String(m.provider || '') === 'local-engine');
+          })
+          .map((m: any) => ({
+            value: String(m.id || m.modelId || ''),
+            label: String(m.name || m.modelId || m.id || ''),
+            provider: String(m.provider || ''),
+          }))
+          .filter((o: { value: string }) => Boolean(o.value));
+        if (cancelled) return;
+        setCrossModels(options);
+        const activeId = String(d?.activeModelId || d?.defaultModelId || '');
+        const a = options.find((o: any) => o.value === activeId) || options[0];
+        const b = options.find((o: any) => o.provider !== a?.provider) || options.find((o: any) => o.value !== a?.value);
+        setCrossModelA(a?.value || '');
+        setCrossModelB(b?.value || '');
+      } catch (err) {
+        console.warn('[GuardPanel] 读取模型列表失败:', err);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [novelId]);
 
   const runCrossReview = useCallback(async () => {
     if (!novelId) return;
@@ -161,15 +227,60 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
         end_chapter: crossEndCh,
         flagship_first3: crossFlagshipFirst3,
         every_20_transition: crossEvery20,
+        model_a: crossModelA || undefined,
+        model_b: crossModelB || undefined,
+        auto_fix: crossAutoFix,
       });
       const data = res?.data ?? res;
       setCrossResult(data);
+      const fixes: CrossReviewFix[] = Array.isArray(data?.fixes) ? data.fixes : [];
+      const applied = fixes.filter((f) => f.status === 'fixed' && f.content);
+      for (const fix of applied) {
+        const content = fix.content;
+        if (!content) continue;
+        const st = useNovelStore.getState();
+        await st.updateChapter(fix.chapter_id, { content });
+        if (st.currentChapter?.id === fix.chapter_id) {
+          st.setCurrentChapter({ ...st.currentChapter, content });
+        }
+      }
+      if (applied.length > 0) message.success(`终审完成，已精修 ${applied.length} 章`);
     } catch (err) {
       console.error('[GuardPanel] 双模型交叉终审失败:', err);
+      message.error('终审失败，请稍后再试');
     } finally {
       setCrossLoading(false);
     }
-  }, [novelId, crossStartCh, crossEndCh, crossFlagshipFirst3, crossEvery20]);
+  }, [
+    novelId, crossStartCh, crossEndCh, crossFlagshipFirst3, crossEvery20,
+    crossModelA, crossModelB, crossAutoFix, message,
+  ]);
+
+  const rollbackCrossFix = useCallback(async (fix: CrossReviewFix) => {
+    if (!novelId || !fix?.pre_version) return;
+    setCrossApplying(fix.chapter_id);
+    try {
+      const res: any = await aiClient.post('/creative/pipeline/cross-review/rollback', {
+        novel_id: novelId,
+        chapter_id: fix.chapter_id,
+        version: fix.pre_version,
+      });
+      const d = res?.data ?? res;
+      if (typeof d?.content === 'string') {
+        const st = useNovelStore.getState();
+        await st.updateChapter(fix.chapter_id, { content: d.content });
+        if (st.currentChapter?.id === fix.chapter_id) {
+          st.setCurrentChapter({ ...st.currentChapter, content: d.content });
+        }
+      }
+      message.success(`第${fix.chapter_no}章已还原到精修前`);
+    } catch (err) {
+      console.error('[GuardPanel] 还原原稿失败:', err);
+      message.error('还原失败，请稍后再试');
+    } finally {
+      setCrossApplying('');
+    }
+  }, [novelId, message]);
 
   useEffect(() => {
     if (!novelId) {
@@ -603,6 +714,33 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
                     启动双模型终审
                   </Button>
                 </Space>
+                <Space wrap size={8}>
+                  <Text style={{ fontSize: 12 }}>初审模型：</Text>
+                  <Select
+                    size="small"
+                    style={{ width: 210 }}
+                    value={crossModelA || undefined}
+                    onChange={(v) => setCrossModelA(String(v || ''))}
+                    options={crossModels.map((m) => ({ value: m.value, label: `${m.label}（${m.provider}）` }))}
+                    placeholder="默认当前模型"
+                    showSearch
+                    optionFilterProp="label"
+                  />
+                  <Text style={{ fontSize: 12 }}>复核模型：</Text>
+                  <Select
+                    size="small"
+                    style={{ width: 210 }}
+                    value={crossModelB || undefined}
+                    onChange={(v) => setCrossModelB(String(v || ''))}
+                    options={crossModels.map((m) => ({ value: m.value, label: `${m.label}（${m.provider}）` }))}
+                    placeholder="默认另一个模型"
+                    showSearch
+                    optionFilterProp="label"
+                  />
+                  <Checkbox checked={crossAutoFix} onChange={(e) => setCrossAutoFix(e.target.checked)} style={{ fontSize: 12 }}>
+                    确认项自动精修（改前存快照）
+                  </Checkbox>
+                </Space>
                 <Space wrap size={12}>
                   <Checkbox checked={crossFlagshipFirst3} onChange={(e) => setCrossFlagshipFirst3(e.target.checked)} style={{ fontSize: 12 }}>
                     黄金前三章强化
@@ -611,13 +749,63 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
                     每 20 章过渡专检
                   </Checkbox>
                 </Space>
+                {crossResult?.models?.same_model && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    description={crossResult.models.note || '当前只配置了一个模型，初审与复核为同一模型'}
+                  />
+                )}
                 {crossResult && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <Space size={8}>
                       <Tag>初审 {crossResult.initial_count} 条</Tag>
                       <Tag color="error">复核确认 {crossResult.confirmed_count} 条</Tag>
                       <Tag color="success">已驳回误报 {crossResult.dismissed_count} 条</Tag>
+                      {(crossResult.unverified_count || 0) > 0 && (
+                        <Tag color="warning">未复核 {crossResult.unverified_count} 条</Tag>
+                      )}
                     </Space>
+                    {crossResult.models?.a && (
+                      <div style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>
+                        本次模型：{crossResult.models.a.label || crossResult.models.a.model_id} ×{' '}
+                        {crossResult.models.b?.label || crossResult.models.b?.model_id}
+                      </div>
+                    )}
+                    {crossResult.fixes && crossResult.fixes.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <Text strong style={{ fontSize: 12 }}>精修结果</Text>
+                        {crossResult.fixes.map((fix) => (
+                          <div
+                            key={`${fix.chapter_id}-${fix.status}`}
+                            style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--ds-border)' }}
+                          >
+                            <Space size={6} wrap>
+                              <Tag
+                                color={fix.status === 'fixed' ? 'success' : fix.status === 'rejected' ? 'warning' : 'error'}
+                                style={{ fontSize: 10.5 }}
+                              >
+                                第{fix.chapter_no}章 {fix.status === 'fixed' ? '已精修' : fix.status === 'rejected' ? '已拒绝' : '失败'}
+                              </Tag>
+                              {fix.status === 'fixed' ? (
+                                <Text style={{ fontSize: 11.5 }}>{fix.old_words} → {fix.new_words} 字</Text>
+                              ) : (
+                                <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>{fix.reason}</Text>
+                              )}
+                              {fix.status === 'fixed' && fix.pre_version ? (
+                                <Button
+                                  size="small"
+                                  loading={crossApplying === fix.chapter_id}
+                                  onClick={() => void rollbackCrossFix(fix)}
+                                >
+                                  还原原稿
+                                </Button>
+                              ) : null}
+                            </Space>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {crossResult.confirmed.map((item) => (
                       <div key={item.id} style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--ds-border)', fontSize: 12 }}>
                         <div>
@@ -632,6 +820,11 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
                     {crossResult.dismissed.length > 0 && (
                       <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
                         已驳回误报：{crossResult.dismissed.map((d) => `「${d.issue}」(${d.reason})`).join('；')}
+                      </div>
+                    )}
+                    {crossResult.warnings && crossResult.warnings.length > 0 && (
+                      <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
+                        提示：{crossResult.warnings.slice(0, 4).join('；')}
                       </div>
                     )}
                   </div>

@@ -55,10 +55,15 @@ async def chat_db(tmp_path):
 
 
 def _patch_standalone(monkeypatch, db_path):
-    async def fake_standalone():
-        return await aiosqlite.connect(db_path)
+    """批4 P1-3：persist_chat_turn 改走 session_canonical 同步真源，
+    测试接缝改为 db_path 参数（不再 patch get_standalone_db）。"""
+    orig = chat_archive_service.persist_chat_turn
 
-    monkeypatch.setattr("app.core.database.get_standalone_db", fake_standalone)
+    async def patched(*args, **kwargs):
+        kwargs.setdefault("db_path", db_path)
+        return await orig(*args, **kwargs)
+
+    monkeypatch.setattr(chat_archive_service, "persist_chat_turn", patched)
 
 
 @pytest.mark.asyncio
@@ -122,12 +127,9 @@ async def test_persist_turn_skips_empty_session_id(monkeypatch, chat_db):
 async def test_persist_turn_swallows_db_errors(monkeypatch):
     """旁路纪律：DB 挂了只返回 False，不许把异常抛进对话链路"""
 
-    async def broken_standalone():
-        raise RuntimeError("db gone")
-
-    monkeypatch.setattr("app.core.database.get_standalone_db", broken_standalone)
-
-    ok = await chat_archive_service.persist_chat_turn("uuid-1", "问", "答")
+    # db_path 指向目录 → sqlite 打开失败 → 只返回 False
+    ok = await chat_archive_service.persist_chat_turn(
+        "uuid-1", "问", "答", db_path="/etc/hosts/db")
     assert ok is False
 
 

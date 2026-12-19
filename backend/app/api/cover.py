@@ -44,6 +44,7 @@ import logging
 import httpx
 from app.core.prompt_registry import get_prompt
 from app.data.cover_platform_presets import (
+    COVER_EXPORT_SPECS,
     FREE_COMMERCIAL_FONT_REGISTRY,
     PLATFORM_GROUPS,
     PLATFORM_STYLE_PRESETS as STYLE_PRESETS,
@@ -108,6 +109,8 @@ async def list_cover_style_presets():
         "code": 0,
         "data": presets,
         "platform_groups": list(PLATFORM_GROUPS.values()),
+        # 7 平台导出规格全表（含无风格预设组的 17K/纵横）；数值与前端注册表逐值一致（批2D）
+        "export_specs": list(COVER_EXPORT_SPECS.values()),
         "font_registry": list(FREE_COMMERCIAL_FONT_REGISTRY.values()),
     }
 
@@ -253,6 +256,10 @@ class GenerateV2Request(BaseModel):
     author: Optional[str] = Field(None, description="作者名（生成后叠加到封面）")
     label: Optional[str] = Field(None, description="书名角标/标签（生成后叠加到封面）")
     seed: Optional[int] = Field(None, ge=0, le=2_147_483_647, description="固定种子（模型支持时）")
+    # 批4-14：标题位置/竖排/目标平台进 prompt 组装（负空间与画幅按排版，不写死 top/3:4）
+    title_position: Optional[Literal["top", "center", "bottom"]] = Field(None, description="标题位置")
+    vertical_title: bool = Field(False, description="竖排标题")
+    target_platforms: Optional[List[str]] = Field(None, description="目标平台 id 列表")
 
 
 class GenerateV2Response(BaseModel):
@@ -348,6 +355,9 @@ class CoverGenerateRequest(BaseModel):
     title: Optional[str] = Field(None, description="书名（生成后叠加）")
     author: Optional[str] = Field(None, description="作者名（生成后叠加）")
     seed: Optional[int] = Field(None, ge=0, le=2_147_483_647, description="固定种子")
+    title_position: Optional[Literal["top", "center", "bottom"]] = Field(None, description="标题位置")
+    vertical_title: bool = Field(False, description="竖排标题")
+    target_platforms: Optional[List[str]] = Field(None, description="目标平台 id 列表")
 
 
 class CoverPromptRequest(BaseModel):
@@ -377,6 +387,20 @@ class CoverRecordCreate(BaseModel):
     title_text: Optional[str] = ""
     author_text: Optional[str] = ""
     label_text: Optional[str] = ""
+    # 批4-17：恢复所需的排版状态
+    subtitle_text: Optional[str] = ""
+    seal_text: Optional[str] = ""
+    text_baked: bool = False
+    title_position: Optional[str] = ""
+    vertical_layout: bool = False
+    title_color: Optional[str] = ""
+    label_bg_color: Optional[str] = ""
+    label_fg_color: Optional[str] = ""
+    author_color: Optional[str] = ""
+    target_platforms: Optional[str] = ""
+    font_id: Optional[str] = ""
+    layout_override: Optional[str] = ""
+    texture_preset: Optional[str] = ""
 
 
 # ==================== 核心工具函数 ====================
@@ -1343,6 +1367,62 @@ async def train_style_preset(req: TrainStyleRequest):
 
 # ==================== V2 Prompt Builder（核心） ====================
 
+
+# ==================== 提示词与排版对齐（批4-14） ====================
+_PLATFORM_EN_NAMES = {
+    "qidian": "Qidian", "fanqie": "Fanqie", "qimao": "Qimao",
+    "jinjiang": "Jinjiang", "17k": "17K", "zongheng": "Zongheng", "feilu": "Feilu",
+}
+
+
+def _aspect_label(width: int, height: int) -> str:
+    if not width or not height:
+        return "3:4"
+    ratio = width / height
+    for value, label in ((3/4, "3:4"), (5/7, "5:7"), (2/3, "2:3"), (1, "1:1"),
+                         (4/3, "4:3"), (9/16, "9:16"), (16/9, "16:9"), (188/270, "188:270")):
+        if abs(ratio - value) / value < 0.01:
+            return label
+    import math
+    d = math.gcd(int(width), int(height)) or 1
+    return f"{int(width)//d}:{int(height)//d}"
+
+
+def _negative_space_clause(title_position: Optional[str], vertical: bool = False) -> str:
+    if vertical:
+        return "clean darkened negative space on the right 28% for vertical book title"
+    if title_position == "bottom":
+        return "clean darkened negative space at bottom 30% for book title"
+    if title_position == "center":
+        return "clean darkened negative space in the center band for book title, subject above and below the title band"
+    return "clean darkened negative space at top 30% for book title"
+
+
+def _apply_prompt_layout(prompt: str, *, width: int, height: int,
+                         title_position: Optional[str] = None, vertical: bool = False,
+                         target_platforms: Optional[List[str]] = None) -> str:
+    """把画幅/负空间子句按当前排版拼进 prompt，并去掉冲突的旧写死子句。
+
+    底部标题 ⇒ 负空间在底部；5:7 画布 ⇒ 写 5:7。prompt_used 回显的就是拼完的这串，
+    界面「本次实际提示词」可直接核对（批4 验收）。
+    """
+    import re as _re
+    cleaned = _re.sub(
+        r",?\s*clean (?:darkened |light )?negative space (?:at top \d+%|at bottom \d+%|in the center band|on the right \d+%|in top-third|in bottom-third)[^,]*",
+        "", prompt or "", flags=_re.I)
+    cleaned = _re.sub(r",?\s*vertical \d+:\d+ book cover composition", "", cleaned, flags=_re.I)
+    cleaned = _re.sub(r"\s*,\s*,", ", ", cleaned).strip(" ,")
+    aspect = _aspect_label(width, height)
+    platform = ""
+    if target_platforms:
+        name = _PLATFORM_EN_NAMES.get(str(target_platforms[0]))
+        if name:
+            platform = f" for {name} platform cover"
+    clause = (f"vertical {aspect} book cover composition{platform}, "
+              f"{_negative_space_clause(title_position, vertical)}, no text, no watermark")
+    return f"{cleaned}, {clause}" if cleaned else clause
+
+
 def _build_v2_prompt(
     concept: CoverConcept,
     style: Optional[StyleData] = None,
@@ -2061,7 +2141,9 @@ async def _text2img_dispatch(model: dict, prompt: str, neg_prompt: str,
 
 # ==================== V1 生图函数（保留向后兼容） ====================
 
-async def _generate_sdwebui(model: dict, req: CoverGenerateRequest, ref_bytes_list: List[bytes]) -> bytes:
+async def _generate_sdwebui(model: dict, req: CoverGenerateRequest, ref_bytes_list: List[bytes], trace: Optional[dict] = None) -> bytes:
+    trace = _trace_out(trace)
+    trace["quality_applied"] = True  # quality 在本通道翻译成 steps
     from app.core.llm_helper import get_model_credentials
     _, base_url, _ = get_model_credentials(model.get("provider", ""), model.get("id", ""))
     base = (base_url or "http://127.0.0.1:7860").rstrip("/")
@@ -2678,6 +2760,11 @@ async def generate_cover_v2(req: GenerateV2Request):
         style_preset=req.style_preset, style_strength=req.style_strength,
         reference_weight=req.reference_weight,
     )
+    prompt = _apply_prompt_layout(
+        prompt, width=req.width, height=req.height,
+        title_position=req.title_position, vertical=req.vertical_title,
+        target_platforms=req.target_platforms,
+    )
     # 中文对照：同一批参数确定性拼接，绝不调 LLM（本地模型一次 60 秒，界面等不起）
     try:
         prompt_zh = _build_v2_prompt_zh(
@@ -2827,13 +2914,15 @@ async def generate_cover_v2(req: GenerateV2Request):
         from app.core.database import get_db
         record_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
         async for db in get_db():
+            await _ensure_cover_record_columns(db)
             await db.execute(
                 """INSERT INTO cover_records
                    (id, novel_id, engine, image_url, prompt, negative_prompt,
                     model_id, model_name, quality, width, height, ratio, created_at,
                     concept_id, concept_type, concept_title, creation_mode, seed, style_preset,
-                    title_text, author_text, label_text)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    title_text, author_text, label_text,
+                    title_position, vertical_layout, target_platforms)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (record_id, req.novel_id or "", engine_used, image_url,
                  prompt_used, neg_used, model.get("id", ""),
                  model.get("name", ""), req.quality if quality_applied else "", width, height,
@@ -2843,7 +2932,9 @@ async def generate_cover_v2(req: GenerateV2Request):
                  req.concept.title or "", req.creation_mode or "",
                  req.seed if seed_applied else None,
                  req.style_preset if style_preset_applied else "",
-                 req.title or "", req.author or "", req.label or ""),
+                 req.title or "", req.author or "", req.label or "",
+                 req.title_position or "", 1 if req.vertical_title else 0,
+                 ",".join(req.target_platforms or [])),
             )
             await db.commit()
             saved_record_id = record_id
@@ -2955,6 +3046,12 @@ async def generate_cover(req: CoverGenerateRequest):
         if req.style_strength >= 0.5 and preset.get("negative"):
             req.negative_prompt = f"{req.negative_prompt or ''}, {preset['negative']}".strip(", ")
 
+    req.prompt = _apply_prompt_layout(
+        req.prompt or "", width=req.width, height=req.height,
+        title_position=req.title_position, vertical=req.vertical_title,
+        target_platforms=req.target_platforms,
+    )
+
     ref_sources: List[str] = []
     if req.reference_images:
         ref_sources = req.reference_images
@@ -2965,8 +3062,11 @@ async def generate_cover(req: CoverGenerateRequest):
     for src in ref_sources:
         ref_bytes_list.append(await _load_reference_image_bytes(src))
 
+    upstream_trace: dict = {}
     try:
         if provider == "sd_server":
+            if req.seed is not None:
+                upstream_trace["seed_sent"] = True
             from app.core.sd_server_runtime import get_sd_runtime
             img_bytes = await get_sd_runtime().generate_image(
                 req.prompt or "",
@@ -2976,7 +3076,7 @@ async def generate_cover(req: CoverGenerateRequest):
                 seed=req.seed,
             )
         elif provider == "sdwebui":
-            img_bytes = await _generate_sdwebui(model, req, ref_bytes_list)
+            img_bytes = await _generate_sdwebui(model, req, ref_bytes_list, trace=upstream_trace)
         elif provider in ("ollama", "local"):
             img_bytes = await _generate_ollama(model, req, ref_bytes_list)
         elif _is_agnes_image_model(model):
@@ -3013,6 +3113,11 @@ async def generate_cover(req: CoverGenerateRequest):
             "prompt_used_zh": _build_v1_prompt_zh(handwritten_prompt),
             "negative_prompt_used": req.negative_prompt or "",
             "title_zone_check": _check_cover_title_zone_legibility(_normalize_cover_image(img_bytes, req.width, req.height)),
+            # 种子/质量回执与 V2 同口径：真发到上游才回显，否则标 ignored
+            "seed": req.seed if (req.seed is not None and upstream_trace.get("seed_sent")) else None,
+            "seed_ignored": bool(req.seed is not None and not upstream_trace.get("seed_sent")),
+            "quality_used": req.quality if upstream_trace.get("quality_applied") else "",
+            "quality_ignored": not bool(upstream_trace.get("quality_applied")),
         },
     }
 
@@ -3057,8 +3162,11 @@ async def generate_cover_prompt(req: CoverPromptRequest):
     # 唯一事实源见 skills/cover_prompt_designer/SKILL.md；此处仅作技能文件缺失时的兜底
     system_prompt = get_prompt(
         "cover_prompt_designer",
-        "Generate an English 3:4 vertical book cover prompt with focal subject centered-lower, "
-        "clean darkened negative space at top 30% for book title, and strictly no text, no letters, no watermark. "
+        "Generate an English vertical book cover prompt; match the aspect ratio and title "
+        "negative-space position to the requested platform/title placement (default 3:4 with "
+        "clean darkened negative space at top 30% only when unspecified; bottom title means "
+        "bottom negative space, 5:7 platforms mean vertical 5:7 composition), "
+        "and strictly no text, no letters, no watermark. "
         "Output only the prompt.",
     )
 
@@ -3111,11 +3219,41 @@ async def generate_cover_prompt(req: CoverPromptRequest):
 
 # ==================== 封面创作记录 CRUD ====================
 
+_COVER_RECORD_EXTRA_COLUMNS = {
+    "subtitle_text": "TEXT DEFAULT ''",
+    "seal_text": "TEXT DEFAULT ''",
+    "text_baked": "INTEGER DEFAULT 0",
+    "title_position": "TEXT DEFAULT ''",
+    "vertical_layout": "INTEGER DEFAULT 0",
+    "title_color": "TEXT DEFAULT ''",
+    "label_bg_color": "TEXT DEFAULT ''",
+    "label_fg_color": "TEXT DEFAULT ''",
+    "author_color": "TEXT DEFAULT ''",
+    "target_platforms": "TEXT DEFAULT ''",
+    "font_id": "TEXT DEFAULT ''",
+    "layout_override": "TEXT DEFAULT ''",
+    "texture_preset": "TEXT DEFAULT ''",
+}
+
+
+async def _ensure_cover_record_columns(db) -> None:
+    """批4-17：排版恢复字段自愈补列（旧库无列时补，有列跳过；不改既有列）。"""
+    try:
+        cursor = await db.execute("PRAGMA table_info(cover_records)")
+        existing = {row[1] for row in await cursor.fetchall()}
+        for col, col_def in _COVER_RECORD_EXTRA_COLUMNS.items():
+            if col not in existing:
+                await db.execute(f"ALTER TABLE cover_records ADD COLUMN {col} {col_def}")
+    except Exception as exc:  # noqa: BLE001 - 补列失败不阻断记录读写（回退旧字段）
+        logger.debug(f"[封面记录] 补列跳过: {exc}")
+
+
 @router.get("/records")
 async def list_cover_records(novel_id: Optional[str] = None, limit: int = 50):
     from app.core.database import get_db
     async for db in get_db():
         try:
+            await _ensure_cover_record_columns(db)
             if novel_id:
                 cursor = await db.execute(
                     "SELECT * FROM cover_records WHERE novel_id = ? ORDER BY created_at DESC LIMIT ?",
@@ -3140,14 +3278,18 @@ async def create_cover_record(record: CoverRecordCreate):
     record_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
     async for db in get_db():
         try:
+            await _ensure_cover_record_columns(db)
             try:
                 await db.execute(
                     """INSERT INTO cover_records
                        (id, novel_id, engine, image_url, prompt, negative_prompt,
                         model_id, model_name, quality, width, height, ratio, created_at,
                         concept_id, concept_type, concept_title, creation_mode, seed, style_preset,
-                        title_text, author_text, label_text)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        title_text, author_text, label_text,
+                        subtitle_text, seal_text, text_baked, title_position, vertical_layout,
+                        title_color, label_bg_color, label_fg_color, author_color,
+                        target_platforms, font_id, layout_override, texture_preset)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (record_id, record.novel_id, record.engine, record.image_url,
                      record.prompt, record.negative_prompt, record.model_id,
                      record.model_name, record.quality, record.width, record.height,
@@ -3155,7 +3297,14 @@ async def create_cover_record(record: CoverRecordCreate):
                      record.concept_id or "", record.concept_type or "",
                      record.concept_title or "", record.creation_mode or "",
                      record.seed, record.style_preset or "",
-                     record.title_text or "", record.author_text or "", record.label_text or ""),
+                     record.title_text or "", record.author_text or "", record.label_text or "",
+                     record.subtitle_text or "", record.seal_text or "",
+                     1 if record.text_baked else 0, record.title_position or "",
+                     1 if record.vertical_layout else 0, record.title_color or "",
+                     record.label_bg_color or "", record.label_fg_color or "",
+                     record.author_color or "", record.target_platforms or "",
+                     record.font_id or "", record.layout_override or "",
+                     record.texture_preset or ""),
                 )
             except Exception:
                 await db.execute(
@@ -3191,7 +3340,10 @@ async def delete_cover_record(record_id: str):
 
 
 @router.delete("/records")
-async def clear_cover_records(novel_id: Optional[str] = None):
+async def clear_cover_records(novel_id: Optional[str] = None, all: bool = False):
+    # 批4-17：不带 novel_id 又没显式 all=true 时拒绝清空全库（防误清所有作品记录）
+    if not novel_id and not all:
+        return {"code": 1, "message": "清空记录需指定作品（novel_id），或显式确认清空全部"}
     from app.core.database import get_db
     async for db in get_db():
         try:

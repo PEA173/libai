@@ -8,12 +8,7 @@ import { ThinkingBlock } from '@/components/ai/chat-renderer';
  */
 import { Typography, Button, Select, List } from 'antd';
 import {
-  ThunderboltOutlined,
   EditOutlined,
-  TeamOutlined,
-  ApartmentOutlined,
-  StarOutlined,
-  ToolOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
 import { message } from 'antd';
@@ -30,6 +25,8 @@ export interface CreativeToolsPanelProps {
   polishMode: boolean;
   setPolishMode: (v: boolean) => void;
   polishResult: string;
+  /** P0-2 本轮润色带了什么（选区/前文/章首），面板明示 */
+  polishContextNote?: string;
   polishThinking?: string;
   setPolishResult: (v: string) => void;
   polishLoading: boolean;
@@ -49,6 +46,7 @@ export default function CreativeToolsPanel({
   polishMode,
   setPolishMode,
   polishResult,
+  polishContextNote,
   polishThinking,
   setPolishResult,
   polishLoading,
@@ -75,6 +73,12 @@ export default function CreativeToolsPanel({
               返回工具列表
             </Button>
           </div>
+
+          {polishContextNote && (
+            <div style={{ fontSize: 11, color: THEME.textTertiary, marginBottom: 10 }}>
+              {polishContextNote}
+            </div>
+          )}
 
           {polishSelectedText && (
             <div style={{
@@ -185,14 +189,12 @@ export default function CreativeToolsPanel({
           <Text style={{ color: THEME.textTertiary, fontSize: 12, display: 'block', marginBottom: 16 }}>
             常用创作工具
           </Text>
+          {/* 批2B：原列表 6 项里 5 项（一键续写/角色对话/逻辑检查/金句/
+              大纲展开）点了没有任何动作，已删；只留真能用的段落润色。
+              续写走工具栏「AI续写」，其余需求直接在 AI 对话里说。 */}
           <List
             dataSource={[
-              { icon: <ThunderboltOutlined />, title: '一键续写', desc: '基于上下文自动续写500-1000字' },
               { icon: <EditOutlined />, title: '段落润色', desc: '优化文笔，提升表达质量', action: 'polish' },
-              { icon: <TeamOutlined />, title: '角色对话生成', desc: '根据角色性格生成自然对话' },
-              { icon: <ApartmentOutlined />, title: '剧情逻辑检查', desc: '检查前后文逻辑一致性' },
-              { icon: <StarOutlined />, title: '金句生成', desc: '为关键场景生成点睛之笔' },
-              { icon: <ToolOutlined />, title: '大纲展开', desc: '将大纲节点展开为详细内容' },
             ]}
             renderItem={item => (
               <List.Item

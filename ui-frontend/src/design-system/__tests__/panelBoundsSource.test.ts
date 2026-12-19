@@ -68,7 +68,6 @@ describe('源码：Modal / Drawer 的 width 不许写死超过 640', () => {
       'views/incubation/BookAnalysisSourceProcessor.tsx',
       'views/incubation/InspirationIdeationWorkbench.tsx',
       'views/ranking/Ranking.tsx',
-      'views/settings/ObsidianSettings.tsx',
       'views/settings/MobileSyncSection.tsx',
       'views/editor/AiChangeBar.tsx',
       'views/editor/EditorToolbar.tsx',

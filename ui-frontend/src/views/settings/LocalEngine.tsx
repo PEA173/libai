@@ -53,7 +53,7 @@ import {
   type LocalEngineSnapshot,
   type RecommendedModel,
 } from '../../api/localEngine';
-import { EngineTelemetry, accelSummary } from './EngineTelemetry';
+import { EngineTelemetry } from './EngineTelemetry';
 import { StrataEngineSection } from './StrataEngineSection';
 import { SDServerSection } from './SDServerSection';
 import { openExternalUrl } from '../../config/appMeta';
@@ -449,16 +449,23 @@ export const LocalEngine: React.FC = () => {
     benchAbortRef.current[engine.name]?.abort();
   }, []);
 
-  /* 「按我的显卡推荐」跳的就是模型池那张卡：先落到精选档（按显存分级），再滚过去 */
+  /* 推荐区折叠状态：null = 跟随引擎是否运行（引擎没跑先折叠），用户点过就以用户为准。
+     原来 open 直接绑引擎状态：点 summary 展开后任何一次重渲染又被 prop 掰回去，
+     「按我的显卡推荐」还滚进折叠区里的不可见节点 —— 两处都是点了没反应。 */
+  const [recommendOpen, setRecommendOpen] = useState<boolean | null>(null);
+  /* 「按我的显卡推荐」跳的就是模型池那张卡：先展开、落到精选档（按显存分级），再滚过去 */
   const scrollToRecommendations = useCallback(() => {
+    setRecommendOpen(true);
     setPoolTab('zone');
-    recommendRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.setTimeout(() => {
+      recommendRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   }, []);
 
   /* ================= 态①：加载（骨架 + >2s 阶段文案） ================= */
   if (phase === 'loading') {
     return (
-      <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+      <div style={{ padding: '28px 32px 40px', color: C.textPrimary }}>
         <Title level={3} style={{ marginBottom: 4 }}>
           本地推理引擎
         </Title>
@@ -491,7 +498,7 @@ export const LocalEngine: React.FC = () => {
   /* ================= 态④：错误（人话 + 可操作建议 + 原始详情） ================= */
   if (phase === 'error') {
     return (
-      <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+      <div style={{ padding: '28px 32px 40px', color: C.textPrimary }}>
         <Title level={3} style={{ marginBottom: 12 }}>
           本地推理引擎
         </Title>
@@ -541,7 +548,7 @@ export const LocalEngine: React.FC = () => {
   if (phase === 'timeout') {
     const stale = snapshot;
     return (
-      <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+      <div style={{ padding: '28px 32px 40px', color: C.textPrimary }}>
         <Title level={3} style={{ marginBottom: 12 }}>
           本地推理引擎
         </Title>
@@ -566,7 +573,8 @@ export const LocalEngine: React.FC = () => {
             {orderEngines(stale.engines).map((engine) => renderEngineCard(engine, stale, true))}
             {/* 超时态不挂硬件卡（它会再打一次接口），只把上次读到的显存水位贴出来 */}
             <Card
-              style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+              style={{ marginTop: 20, background: C.surface, borderColor: C.borderSubtle, borderRadius: 16, boxShadow: 'none' }}
+        styles={{ body: { padding: 20 } }}
               title={<span style={{ color: C.textPrimary }}>显存水位</span>}
               extra={<Text style={{ color: C.textTertiary }}>{stale.vram.gpuName || '未检测到独立显卡'}</Text>}
             >
@@ -591,14 +599,14 @@ export const LocalEngine: React.FC = () => {
   const isEmpty = !hasDownloaded && inventoryTrusted;
 
   return (
-    <div style={{ padding: '24px 28px', maxWidth: 1120, margin: '0 auto', color: C.textPrimary }}>
+    <div style={{ padding: '28px 32px 40px', color: C.textPrimary }}>
       <Space align="start" style={{ width: '100%', justifyContent: 'space-between' }} wrap>
         <div>
           <Title level={3} style={{ marginBottom: 2 }}>
             本地推理引擎
           </Title>
           <Text style={{ color: C.textSecondary }}>
-            两套独立运行时：llama-server（OpenAI 兼容 /v1）与 Ollama。数据读取于 {data.generatedAt || '刚刚'}。
+            在这台电脑上跑本地模型，不联网、不花云端额度。
           </Text>
         </div>
         <Space>
@@ -610,6 +618,26 @@ export const LocalEngine: React.FC = () => {
           )}
         </Space>
       </Space>
+
+      {/* 批3 P1-8：结论先行——能不能跑 + 一句原因，细节在下方卡片 */}
+      {(() => {
+        const running = data.engines.filter((e) => e.running);
+        const canRun = running.length > 0 && hasDownloaded;
+        const reason = canRun
+          ? `${running.map((e) => e.label).join('、')} 运行中，已下载 ${data.downloadedModels.length} 个模型，可直接用于本地推理。`
+          : running.length === 0
+            ? '本地引擎还没运行，启动下方任一引擎后才能本地推理（不影响云端模型）。'
+            : '引擎已运行，但本机还没有已下载的模型，下一个模型后即可本地推理。';
+        return (
+          <Alert
+            style={{ marginTop: 16, borderRadius: 12 }}
+            type={canRun ? 'success' : 'warning'}
+            showIcon
+            title={canRun ? '这台机器现在能跑本地模型' : '这台机器现在还不能跑本地模型'}
+            description={reason}
+          />
+        );
+      })()}
 
       {/* 本机变压器（硬件 → 引擎 → 模型 → 文件），顺序按用户的实际动作走：
           先确认机器能不能跑，再看引擎在不在，然后选模型、看已下载的文件，
@@ -628,7 +656,7 @@ export const LocalEngine: React.FC = () => {
 
       {data.warnings.length ? (
         <Alert
-          style={{ marginTop: 16 }}
+          style={{ marginTop: 20, borderRadius: 12 }}
           type="warning"
           showIcon
           title="部分状态没读到"
@@ -637,7 +665,15 @@ export const LocalEngine: React.FC = () => {
       ) : null}
 
       {/* 态③：正常 / 态⑤：单套引擎未就绪 */}
-      <div style={{ marginTop: 16 }}>{orderEngines(data.engines).map((engine) => renderEngineCard(engine, data, false))}</div>
+      <div style={{
+        marginTop: 20,
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(520px, 100%), 1fr))',
+        gap: 20,
+        alignItems: 'start',
+      }}>
+        {orderEngines(data.engines).map((engine) => renderEngineCard(engine, data, false))}
+      </div>
 
       {/* 可选本地引擎（strata）：没有可用显卡或固定路径里没有引擎文件时，组件自己整块不渲染 */}
       <StrataEngineSection />
@@ -648,7 +684,8 @@ export const LocalEngine: React.FC = () => {
       {/* 已下载模型：列表、空态与文件管理同在一张卡
           —— 空的时候不再另起一张「本机还没有任何模型」，两处说同一件事只会让人多扫一遍。 */}
       <Card
-        style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+        style={{ marginTop: 20, background: C.surface, borderColor: C.borderSubtle, borderRadius: 16, boxShadow: 'none' }}
+        styles={{ body: { padding: 20 } }}
         title={<span style={{ color: C.textPrimary }}>已下载模型</span>}
       >
         {hasDownloaded ? (
@@ -697,7 +734,7 @@ export const LocalEngine: React.FC = () => {
           </Text>
         )}
         {/* 本地模型文件管理（存储路径 / 打开文件夹 / 更改路径 / 注册 / 删除） */}
-        <div style={{ borderTop: '1px solid ' + C.borderSubtle, marginTop: 12, paddingTop: 12 }}>
+        <div style={{ borderTop: '1px solid ' + C.borderSubtle, marginTop: 16, paddingTop: 16 }}>
           <LocalModelManager
             isDark={false}
             onRegisterSuccess={() => {
@@ -713,9 +750,19 @@ export const LocalEngine: React.FC = () => {
       {/* 模型池：这三块原本是三张卡（按显存分级 / 完整清单 / 全网检索），
           说的都是同一件事「下一个什么模型」，合并成一张卡用分段切换。
           三个面板都保持挂载（只切显示），切走的检索结果与筛选条件不会丢。 */}
+      {/* 引擎不可用时推荐区默认折叠（B47）：先把引擎弄好，再看推荐；可用时直接展开 */}
+      <details
+        open={recommendOpen ?? data.engines.some((e) => e.running)}
+        onToggle={(e) => setRecommendOpen((e.currentTarget as HTMLDetailsElement).open)}
+        style={{ marginTop: 20 }}
+      >
+        <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer', color: C.textPrimary }}>
+          下载本地模型（按你的显卡推荐）{data.engines.some((e) => e.running) ? '' : '（引擎未运行，先展开看看也可以）'}
+        </summary>
       <div ref={recommendRef}>
         <Card
-          style={{ marginTop: 16, background: C.surface, borderColor: C.borderSubtle }}
+          style={{ marginTop: 20, background: C.surface, borderColor: C.borderSubtle, borderRadius: 16, boxShadow: 'none' }}
+        styles={{ body: { padding: 20 } }}
           title={<span style={{ color: C.textPrimary }}>GGUF 模型推荐与检索</span>}
           extra={
             <Text style={{ color: C.textTertiary }}>
@@ -724,36 +771,46 @@ export const LocalEngine: React.FC = () => {
             </Text>
           }
         >
-          <Segmented
-            value={poolTab}
-            onChange={(value) => setPoolTab(value as 'zone' | 'all' | 'search')}
-            options={[
-              { value: 'zone', label: '按显存分级' },
-              { value: 'all', label: '完整模型库' },
-              { value: 'search', label: '全网检索' },
-            ]}
-          />
-          <div style={{ marginTop: 12, borderTop: '1px solid ' + C.borderSubtle, paddingTop: 12 }}>
-            <div style={{ display: poolTab === 'zone' ? 'block' : 'none' }}>
-              <GgufZoneRecommendCard
-                embed
-                onModelChanged={() => {
-                  void load(true);
-                }}
-              />
-            </div>
-            <div style={{ display: poolTab === 'all' ? 'block' : 'none' }}>{renderRecommendations(data)}</div>
-            <div style={{ display: poolTab === 'search' ? 'block' : 'none' }}>
-              <GgufSearchCard
-                embed
-                onModelChanged={() => {
-                  void load(true);
-                }}
-              />
-            </div>
+          {/* 批4A：三套推荐收敛为一条路——先按你的显卡推荐（能跑的排前面）；
+              完整模型库与全网检索是兜底，折叠在下方，不再让用户先选看哪套。
+              三处下载走同一套下载按钮与任务状态。 */}
+          <div style={{ marginTop: 4 }}>
+            <GgufZoneRecommendCard
+              embed
+              onModelChanged={() => {
+                void load(true);
+              }}
+            />
           </div>
+          <details style={{ marginTop: 16, borderTop: '1px solid ' + C.borderSubtle, paddingTop: 12 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: C.textPrimary }}>
+              推荐里没有合适的？看完整模型库 / 全网找
+            </summary>
+            <div style={{ marginTop: 12 }}>
+              <Segmented
+                value={poolTab === 'zone' ? 'all' : poolTab}
+                onChange={(value) => setPoolTab(value as 'all' | 'search')}
+                options={[
+                  { value: 'all', label: '完整模型库' },
+                  { value: 'search', label: '全网检索' },
+                ]}
+              />
+              <div style={{ marginTop: 16 }}>
+                <div style={{ display: poolTab !== 'search' ? 'block' : 'none' }}>{renderRecommendations(data)}</div>
+                <div style={{ display: poolTab === 'search' ? 'block' : 'none' }}>
+                  <GgufSearchCard
+                    embed
+                    onModelChanged={() => {
+                      void load(true);
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </details>
         </Card>
       </div>
+      </details>
     </div>
   );
 
@@ -766,7 +823,8 @@ export const LocalEngine: React.FC = () => {
     return (
       <Card
         key={engine.name}
-        style={{ marginTop: 12, background: C.surface, borderColor: C.borderSubtle }}
+        style={{ background: C.surface, borderColor: C.borderSubtle, borderRadius: 16, boxShadow: 'none' }}
+        styles={{ body: { padding: 20 } }}
         title={
           <Space size={8} wrap>
             <span
@@ -839,16 +897,6 @@ export const LocalEngine: React.FC = () => {
           ) : null}
         </Space>
 
-        {/* 这次真正用什么在跑（accel）：与遥测块同一份文案，避免两处口径 */}
-        {engine.accel ? (
-          <Text
-            style={{ display: 'block', marginTop: 6, color: C.textPrimary }}
-            data-testid={'engine-accel-' + engine.name}
-          >
-            {accelSummary(engine.accel)}
-          </Text>
-        ) : null}
-
         {/* GPU 层卸载 / Flash Attention 真实状态 / 实测 tok/s（T-026b） */}
         <EngineTelemetry
           engine={engine}
@@ -871,10 +919,9 @@ export const LocalEngine: React.FC = () => {
         ) ? (
           <div
             style={{
-              marginTop: 10,
-              padding: '8px 12px',
-              borderRadius: 8,
-              border: '1px solid ' + C.borderSubtle,
+              marginTop: 12,
+              padding: '12px 14px',
+              borderRadius: 12,
               background: C.surfaceElevated,
             }}
           >
@@ -1495,9 +1542,8 @@ export const LocalEngine: React.FC = () => {
               <div
                 key={model.zone + ':' + model.name}
                 style={{
-                  border: '1px solid ' + C.borderSubtle,
-                  borderRadius: 'var(--ds-radius-card)',
-                  padding: '10px 12px',
+                  borderRadius: 12,
+                  padding: '14px 16px',
                   background: C.surfaceElevated,
                 }}
               >

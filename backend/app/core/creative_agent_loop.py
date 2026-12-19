@@ -222,11 +222,8 @@ class AgentLoopConfig:
 # ============================================================
 # T-137：创作入口的引擎选择点（默认内核 / legacy 回旧路径）
 # ------------------------------------------------------------
-# 入口名只在这里出现一次：档位（creative）与引擎都靠它查表，请求体里的
-# tier / engine 字段没有任何代码读取（红线：档位与引擎都不来自请求参数）。
-# 与孵化入口（INCUBATE_ENTRY）同一套口径：resolve_entry_tier 不看
-# AGENT_TIER_ENFORCEMENT 开关——创作域从 T-013c 起就显式声明 creative，
-# 关掉全局闸门不该让它的内核调用降级成"无档位"。
+# 入口名只在这里出现一次。creative 仅是会话作品围栏/profile 标识，
+# 不是用户权限档位（权限已统一一套）；请求体里的 tier / engine 字段不读取。
 CREATIVE_ENTRY = "agent_blocking_loop"
 
 
@@ -298,7 +295,6 @@ class CreativeAgentLoop:
             _kernel_failure,
         )
         from app.core import dsh_bridge
-        from app.core.agent_tier import resolve_entry_tier
 
         ctx.engine = engine
         msgs: List[Dict[str, Any]] = [m for m in (context_messages or []) if isinstance(m, dict)]
@@ -311,7 +307,7 @@ class CreativeAgentLoop:
         ):
             msgs = msgs + [{"role": "user", "content": user_message or ""}]
 
-        tier_value = resolve_entry_tier(CREATIVE_ENTRY).value
+        tier_value = "creative"
         logger.info(
             "[AgentLoop] 引擎=%s：本轮交给内核（入口 %s 档位=%s novel=%s）",
             engine,

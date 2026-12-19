@@ -45,7 +45,6 @@ import {
   Clock,
   BookOpen,
   Shield,
-  Swords,
   BarChart3,
   Sparkles,
   Play,
@@ -71,12 +70,12 @@ const TYPE_LABELS: Record<string, string> = {
 }
 
 const TYPE_BADGE_COLORS: Record<string, string> = {
-  person: "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300",
-  location: "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300",
-  item: "bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300",
-  org: "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300",
-  concept: "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300",
-  unknown: "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400",
+  person: "bg-[var(--ds-accent-soft)] text-[color:var(--ds-brand-600)] dark:bg-blue-900/40 dark:text-blue-300",
+  location: "bg-[var(--ds-success-bg)] text-[color:var(--ds-success-500)] dark:bg-green-900/40 dark:text-green-300",
+  item: "bg-[var(--ds-warning-bg)] text-[color:var(--ds-warning-500)] dark:bg-orange-900/40 dark:text-orange-300",
+  org: "bg-[var(--ds-surface-subtle)] text-[color:var(--ds-text-secondary)] dark:bg-purple-900/40 dark:text-purple-300",
+  concept: "bg-[var(--ds-surface-subtle)] text-[color:var(--ds-text-tertiary)] dark:bg-gray-800 dark:text-gray-300",
+  unknown: "bg-[var(--ds-surface-subtle)] text-[color:var(--ds-text-tertiary)] dark:bg-gray-800 dark:text-gray-400",
 }
 
 /**
@@ -175,6 +174,7 @@ export default function AnalysisPage() {
   const [costEstimate, setCostEstimate] = useState<CostEstimate | null>(null)
   const [costLoading, setCostLoading] = useState(false)
   const [pendingForce, setPendingForce] = useState(false)
+  const [pendingRange, setPendingRange] = useState<{ start?: number; end?: number }>({})
 
   // Re-analysis confirmation
   const [showReanalyzeConfirm, setShowReanalyzeConfirm] = useState(false)
@@ -363,7 +363,7 @@ export default function AnalysisPage() {
         const creativeId = creativeIdFor(novelId!)
         if (creativeId) {
           try {
-            await importFromNovel(creativeId, "creative")
+            await importFromNovel(creativeId) // 批2B：自动同步不带用途，不覆盖已标的参考作品
           } catch (err) {
             console.warn("进入分析页自动校准章节数据失败:", err)
           }
@@ -551,6 +551,7 @@ export default function AnalysisPage() {
     async (force = false, startCh?: number, endCh?: number) => {
       if (!novelId || !novel) return
       setPendingForce(force)
+      setPendingRange({ start: startCh, end: endCh })
       setCostLoading(true)
       setCostEstimate(null)
       try {
@@ -565,7 +566,10 @@ export default function AnalysisPage() {
           return
         }
       } catch {
-        // Fallback directly
+        // 费用预估失败时绝不绕过确认直接开跑（可能正是云端计费）
+        setError('费用预估失败，未开始分析。请检查模型/网络后重试。')
+        setCostLoading(false)
+        return
       } finally {
         setCostLoading(false)
       }
@@ -576,8 +580,8 @@ export default function AnalysisPage() {
 
   const handleCostConfirm = useCallback(() => {
     setShowCostPreview(false)
-    doStartAnalysis(pendingForce)
-  }, [pendingForce, doStartAnalysis])
+    doStartAnalysis(pendingForce, pendingRange.start, pendingRange.end)
+  }, [pendingForce, pendingRange, doStartAnalysis])
 
   const handlePause = useCallback(async () => {
     if (!task) return
@@ -640,32 +644,11 @@ export default function AnalysisPage() {
   const handleRetrySingleChapter = useCallback(
     async (ch: number) => {
       if (!novelId) return
+      // 单章重试同样走费用确认，不许绕过
       setRetryingChapter(ch)
-      setError(null)
-      try {
-        const { task_id } = await startAnalysis(novelId, {
-          chapter_start: ch,
-          chapter_end: ch,
-          force: true,
-        })
-        setTask({
-          id: task_id,
-          novel_id: novelId,
-          status: "running",
-          chapter_start: ch,
-          chapter_end: ch,
-          current_chapter: ch,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        connectWs(novelId)
-      } catch (err) {
-        setError(`单章重新分析启动失败: ${String(err)}`)
-      } finally {
-        setRetryingChapter(null)
-      }
+      try { await handleStartAnalysis(true, ch, ch) } finally { setRetryingChapter(null) }
     },
-    [novelId, setTask, connectWs],
+    [novelId, handleStartAnalysis],
   )
 
   if (loading) {
@@ -862,7 +845,7 @@ export default function AnalysisPage() {
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <span className="text-xs text-muted-foreground">提取实体总数</span>
-              <Layers className="size-4 text-sky-500" />
+              <Layers className="size-4 text-[color:var(--ds-info-500)] dark:text-sky-500" />
             </div>
             <CardTitle className="text-2xl font-bold">{stats.entities}</CardTitle>
           </CardHeader>
@@ -875,7 +858,7 @@ export default function AnalysisPage() {
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <span className="text-xs text-muted-foreground">关系互动网络</span>
-              <Network className="size-4 text-indigo-500" />
+              <Network className="size-4 text-[color:var(--ds-brand-600)] dark:text-indigo-500" />
             </div>
             <CardTitle className="text-2xl font-bold">{stats.relations}</CardTitle>
           </CardHeader>
@@ -888,7 +871,7 @@ export default function AnalysisPage() {
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <span className="text-xs text-muted-foreground">剧情核心事件</span>
-              <Sparkles className="size-4 text-amber-500" />
+              <Sparkles className="size-4 text-[color:var(--ds-warning-500)] dark:text-amber-500" />
             </div>
             <CardTitle className="text-2xl font-bold">{stats.events}</CardTitle>
           </CardHeader>
@@ -900,13 +883,13 @@ export default function AnalysisPage() {
 
       {/* 运行中 / 暂停状态卡片 */}
       {isActive && (
-        <Card className="border-sky-500/30 bg-sky-500/5">
+        <Card className="border-[var(--ds-info-500)]/30 bg-[var(--ds-info)]/5 dark:border-sky-500/30 dark:bg-sky-500/5">
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="relative flex size-2.5">
-                  <span className={cn("absolute inline-flex size-full rounded-full bg-sky-400 opacity-75", isRunning && "animate-ping")} />
-                  <span className="relative inline-flex size-2.5 rounded-full bg-sky-500" />
+                  <span className={cn("absolute inline-flex size-full rounded-full bg-[var(--ds-info)] opacity-75 dark:bg-sky-400", isRunning && "animate-ping")} />
+                  <span className="relative inline-flex size-2.5 rounded-full bg-[var(--ds-info)] dark:bg-sky-500" />
                 </span>
                 <CardTitle className="text-sm font-semibold">
                   {isRunning ? "全书结构化推演中…" : "分析任务已暂停"}
@@ -922,7 +905,7 @@ export default function AnalysisPage() {
                     <Play className="mr-1 size-3" /> 继续分析
                   </Button>
                 )}
-                <Button size="sm" variant="ghost" onClick={handleCancel} className="h-7 text-xs text-rose-500 hover:text-rose-600">
+                <Button size="sm" variant="ghost" onClick={handleCancel} className="h-7 text-xs text-[color:var(--ds-error-500)] hover:text-[color:var(--ds-error-500)] dark:text-rose-500 dark:hover:text-rose-600">
                   取消分析
                 </Button>
               </div>
@@ -1117,9 +1100,9 @@ export default function AnalysisPage() {
 
       {/* 失败章节明细卡片 */}
       {failedChapters.length > 0 && (
-        <Card className="border-rose-500/30 bg-rose-500/5">
+        <Card className="border-[var(--ds-error-500)]/30 bg-[var(--ds-error)]/5 dark:border-rose-500/30 dark:bg-rose-500/5">
           <CardHeader className="pb-3">
-            <CardTitle className="text-base text-rose-700 dark:text-rose-400 flex items-center justify-between">
+            <CardTitle className="text-base text-[color:var(--ds-error-500)] dark:text-rose-400 flex items-center justify-between">
               <span className="flex items-center gap-2">
                 <XCircle className="size-4" />
                 失败章节明细 ({failedChapters.length})
@@ -1165,7 +1148,7 @@ export default function AnalysisPage() {
           variant="ghost"
           size="sm"
           onClick={() => setShowClearConfirm(true)}
-          className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
+          className="text-xs text-[color:var(--ds-error-500)] hover:text-[color:var(--ds-error-500)] hover:bg-[var(--ds-error)]/10 dark:text-rose-600 dark:hover:text-rose-700 dark:hover:bg-rose-500/10"
         >
           清除此作品分析数据
         </Button>
@@ -1298,7 +1281,7 @@ export default function AnalysisPage() {
       </AlertDialog>
 
       {budgetToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/30 rounded-lg px-4 py-2 text-sm shadow-lg">
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-[var(--ds-warning)]/15 text-[color:var(--ds-warning-500)] dark:text-amber-200 border border-[var(--ds-warning-500)]/30 rounded-lg px-4 py-2 text-sm shadow-lg dark:bg-amber-500/15 dark:border-amber-500/30">
           {budgetToast}
         </div>
       )}
@@ -1407,15 +1390,15 @@ function ChapterMatrixView({
 
           <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground font-mono">
             <span className="flex items-center gap-1.5">
-              <span className="size-2 rounded-full bg-emerald-500" />
+              <span className="size-2 rounded-full bg-[var(--ds-success)] dark:bg-emerald-500" />
               已完成 {completedCount}
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="size-2 rounded-full bg-sky-500 animate-pulse" />
+              <span className="size-2 rounded-full bg-[var(--ds-info)] animate-pulse dark:bg-sky-500" />
               分析中 {runningCount}
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="size-2 rounded-full bg-rose-500" />
+              <span className="size-2 rounded-full bg-[var(--ds-error)] dark:bg-rose-500" />
               失败 {failedCount}
             </span>
             <span className="flex items-center gap-1.5">
@@ -1459,13 +1442,13 @@ function ChapterMatrixView({
                 className={cn(
                   "h-8 rounded text-xs font-mono flex items-center justify-center transition border select-none",
                   status === "completed" &&
-                    "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25",
+                    "bg-[var(--ds-success)]/15 border-[var(--ds-success-500)]/30 text-[color:var(--ds-success-500)] dark:text-emerald-300 hover:bg-[var(--ds-success)]/25 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25",
                   status === "running" &&
-                    "bg-sky-500/20 border-sky-500 text-sky-700 dark:text-sky-300 animate-pulse font-bold",
+                    "bg-[var(--ds-info)]/20 border-[color:var(--ds-info-500)] text-[color:var(--ds-info-500)] dark:text-sky-300 animate-pulse font-bold dark:bg-sky-500/20 dark:border-sky-500",
                   status === "paused" &&
-                    "bg-amber-500/20 border-amber-500 text-amber-700 dark:text-amber-300",
+                    "bg-[var(--ds-warning)]/20 border-[color:var(--ds-warning-500)] text-[color:var(--ds-warning-500)] dark:text-amber-300 dark:bg-amber-500/20 dark:border-amber-500",
                   status === "failed" &&
-                    "bg-rose-500/20 border-rose-500/50 text-rose-700 dark:text-rose-300 hover:bg-rose-500/30",
+                    "bg-[var(--ds-error)]/20 border-[var(--ds-error-500)]/50 text-[color:var(--ds-error-500)] dark:text-rose-300 hover:bg-[var(--ds-error)]/30 dark:bg-rose-500/20 dark:border-rose-500/50 dark:hover:bg-rose-500/30",
                   status === "pending" &&
                     "bg-muted/40 border-border/50 text-muted-foreground hover:bg-muted/80",
                   status === "unselected" && "bg-transparent border-border/30 text-muted-foreground/40",
@@ -1499,52 +1482,51 @@ function AnalysisResultCards({
   const tools = [
     {
       key: "graph",
+      tab: "character",
       title: "人物关系图谱",
       icon: Network,
-      color: "text-sky-500",
+      color: "text-[color:var(--ds-info-500)] dark:text-sky-500",
       tag: `${stats.entities} 位关键实体`,
       desc: "透视登场人物亲疏、师徒敌友与阵营归属关系网。",
     },
     {
       key: "map",
+      tab: "geography",
       title: "世界地理格局",
       icon: Map,
-      color: "text-emerald-500",
+      color: "text-[color:var(--ds-success-500)] dark:text-emerald-500",
       tag: "空间地理版图",
       desc: "纵览宗门秘境、帝国城池与地理版图空间分布。",
     },
     {
       key: "timeline",
+      tab: "timeline",
       title: "故事脉络时间线",
       icon: Clock,
-      color: "text-amber-500",
+      color: "text-[color:var(--ds-warning-500)] dark:text-amber-500",
       tag: `${stats.events} 场关键剧情事件`,
       desc: "按时序编年排布大事件，防止剧情与人物时间线冲突。",
     },
     {
       key: "bible",
+      tab: "world",
       title: "小说百科设定集",
       icon: BookOpen,
-      color: "text-indigo-500",
+      color: "text-[color:var(--ds-brand-600)] dark:text-indigo-500",
       tag: "世界观词条库",
       desc: "结构化归纳功法境界、法宝神兵、组织规约与世界法则。",
     },
     {
       key: "factions",
+      tab: "factions",
       title: "各方势力格局",
       icon: Shield,
-      color: "text-purple-500",
+      color: "text-[color:var(--ds-text-secondary)] dark:text-purple-500",
       tag: "门派世家同盟",
       desc: "分析正邪阵营对峙、宗门底蕴与势力等级阶梯。",
     },
-    {
-      key: "conflicts",
-      title: "剧情冲突网络",
-      icon: Swords,
-      color: "text-rose-500",
-      tag: "矛盾链与伏笔",
-      desc: "追踪核心对抗冲突升级、利益争端与未解悬念伏笔。",
-    },
+    // 批2B：原「剧情冲突网络」卡在大纲设定总览里没有对应页签，
+    // 点击只落默认页（假入口），已删；有冲突页签再加回。
   ]
 
   return (
@@ -1565,7 +1547,7 @@ function AnalysisResultCards({
           return (
             <Card
               key={t.key}
-              onClick={() => navigate(`/chapters/${novelId}/tools/${t.key}`)}
+              onClick={() => navigate(`/chapters/${novelId}/tools/outline?tab=${t.tab}`)}
               className="group cursor-pointer hover:border-primary/50 hover:shadow-md transition-all border-border/80"
             >
               <CardHeader className="p-4 pb-2">
@@ -1647,7 +1629,7 @@ function PrescanCard({
               </Badge>
             )}
             {status === "running" && (
-              <Badge className="bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30 text-xs font-normal">
+              <Badge className="bg-[var(--ds-info)]/15 text-[color:var(--ds-info-500)] dark:text-sky-300 border-[var(--ds-info-500)]/30 text-xs font-normal dark:bg-sky-500/15 dark:border-sky-500/30">
                 扫描中…{llmLabel ? ` (${llmLabel})` : ""}
               </Badge>
             )}
@@ -1670,7 +1652,7 @@ function PrescanCard({
                 variant="ghost"
                 onClick={() => onTrigger(true)}
                 disabled={loading}
-                className="h-7 text-xs text-muted-foreground hover:text-rose-600"
+                className="h-7 text-xs text-muted-foreground hover:text-[color:var(--ds-error-500)] dark:hover:text-rose-600"
                 title="若扫描异常卡住，可点击强制重置并重新扫描"
               >
                 重置

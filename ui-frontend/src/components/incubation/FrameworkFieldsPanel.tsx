@@ -118,6 +118,60 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
   // 用受控 Modal 而不是命令式 Modal.confirm：后者挂在 React 根之外，
   // 卸载组件带不走它（antd 要等离开动画结束才移除，动画在测试环境里根本不会跑完）。
   const [pending, setPending] = useState<FieldSection | null>(null);
+  // 预览采纳（与整阶段生成同一口径）：AI 单格/批量产出先进预览，点采纳才写格子；
+  // 中间重写轮次只在内存里迭代，不落库覆盖用户内容。
+  const [preview, setPreview] = useState<{
+    fields: Record<string, string>;
+    shapes: Record<string, FieldShape | null>;
+    note: string;
+  } | null>(null);
+  const savedPreview = (project.ai_content as Record<string, any> | undefined)?.generated_previews?.[stage];
+  const [savedPreviewDismissed, setSavedPreviewDismissed] = useState(false);
+
+  const openPreview = (fields: Record<string, string>, shapesMap: Record<string, FieldShape | null>, note: string) => {
+    setPreview({ fields, shapes: shapesMap, note });
+    // 预览即时落盘，刷新可恢复
+    autoSave.schedule(
+      {
+        ai_content: {
+          generated_previews: {
+            ...((project.ai_content as Record<string, any> | undefined)?.generated_previews ?? {}),
+            [stage]: { text: '', fields, created_at: new Date().toISOString() },
+          },
+        },
+      },
+      { flush: true },
+    );
+  };
+  const adoptPreview = () => {
+    if (!preview) return;
+    // 一次 patch 写全部格子 + 清预览：逐格 flush 会并发 updateProject 互相回盖
+    const nextValues = { ...valuesRef.current, ...preview.fields };
+    valuesRef.current = nextValues;
+    setValues(nextValues);
+    setShapes((prev) => ({ ...prev, ...preview.shapes }));
+    const previews = { ...((project.ai_content as Record<string, any> | undefined)?.generated_previews ?? {}) };
+    delete previews[stage];
+    autoSave.schedule(
+      {
+        stage_contents: {
+          ...project.stage_contents,
+          [stage]: { ...project.stage_contents[stage], fields: nextValues },
+        },
+        ai_content: { generated_previews: previews },
+      },
+      { flush: true },
+    );
+    setPreview(null);
+    message.success('已采纳写入，可直接修改');
+  };
+  const discardPreview = () => {
+    const previews = { ...((project.ai_content as Record<string, any> | undefined)?.generated_previews ?? {}) };
+    delete previews[stage];
+    autoSave.schedule({ ai_content: { generated_previews: previews } }, { flush: true });
+    setPreview(null);
+    message.info('已放弃这份 AI 预览，格子保持原样');
+  };
 
   // 重进阶段也要看得见缺陷：验收态用 0-token 接口算回来。
   // 它原先只活在点击那一次的 useState 里，刷新后橙牌与「只补缺项」全部消失，
@@ -144,20 +198,6 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
   }, [stage, sections, fields]);
 
   /** 写一格：ref 保证逐格补齐时后一格看得见前一格的值 */
-  const commit = (key: string, text: string, flush = true) => {
-    const nextValues = { ...valuesRef.current, [key]: text };
-    valuesRef.current = nextValues;
-    setValues(nextValues);
-    autoSave.schedule(
-      {
-        stage_contents: {
-          ...project.stage_contents,
-          [stage]: { ...project.stage_contents[stage], fields: nextValues },
-        },
-      },
-      flush ? { flush: true } : undefined
-    );
-  };
 
   /**
    * 带最新格子内容的 project：补齐是几分钟的批量过程，组件 props 期间不刷新。
@@ -200,6 +240,7 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
     fieldAbort.current = controller;
     let maxRounds = 1;
     let revise = opts?.revise === true;
+    let candidate = '';
     try {
       for (let round = 1; round <= maxRounds; round += 1) {
         setFieldRound(round);
@@ -211,7 +252,7 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
             hint: s.hint,
             placeholder: s.placeholder,
             // 回传这一版正文 + 意图：revise 时后端只补缺的那几件，不推翻已写对的
-            current: (valuesRef.current[s.key] ?? '').trim(),
+            current: candidate || (valuesRef.current[s.key] ?? '').trim(),
             revise,
             siblings: siblingsOf(s.key),
           },
@@ -223,21 +264,18 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
           return;
         }
         maxRounds = Math.max(1, Number(out.max_rounds) || 1);
-        commit(s.key, out.text);
-        // rounds 由这里记：后端一次只出一轮，"写了 N 轮仍缺几件"只有调用方知道
-        setShapes((prev) => ({ ...prev, [s.key]: { ...out.shape, rounds: round } }));
+        candidate = out.text;
+        const shapeWithRounds = { ...out.shape, rounds: round };
         if (out.shape.passed !== false) {
-          message.success(
-            round === 1
-              ? `「${s.label}」已写入 ${out.text.length} 字，形状检查通过`
-              : `「${s.label}」第 ${round} 轮补齐 ${out.text.length} 字，形状检查通过`
-          );
+          openPreview({ [s.key]: candidate }, { [s.key]: shapeWithRounds },
+            out.shape.criteria === false
+              ? `「${s.label}」${out.text.length} 字。这格还没有可机械检查的判据，只查了字数与套话——采纳前请亲自看。`
+              : `「${s.label}」${out.text.length} 字，形状检查通过。采纳后才写入格子。`);
           return;
         }
         if (round >= maxRounds) {
-          message.warning(
-            `「${s.label}」写了 ${round} 轮仍缺 ${out.shape.missing.length} 件（缺什么写在格子下方，可继续手改）`
-          );
+          openPreview({ [s.key]: candidate }, { [s.key]: shapeWithRounds },
+            `「${s.label}」写了 ${round} 轮仍缺 ${out.shape.missing.length} 件：${out.shape.missing.join('、')}。可采纳后手改，或放弃。`);
           return;
         }
         revise = true;   // 下一轮只补缺的那几件，别把这一轮写对的推翻
@@ -300,6 +338,7 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
     // 轮次上限由后端随响应给出（判据同源），第一轮之前谁也不知道它是几
     let maxRounds = 1;
     const wanted = new Set(targets.map((s) => s.key));
+    const candidateFields: Record<string, string> = {};
     try {
       for (let round = 1; round <= maxRounds; round += 1) {
         setFillRound(round);
@@ -313,8 +352,8 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
             // 回传上一版正文：后端据此进修订模式，只改没过形状的那几节。
             // 推翻重写（pivot）时必须清空——实测带着旧稿生成，模型会逐字复读旧句，
             // "严禁照抄"这类指令压不住锚定（简介两次输出完全相同）。
-            current: pivot ? '' : (valuesRef.current[s.key] ?? '').trim(),
-            revise: pivot ? false : (valuesRef.current[s.key] ?? '').trim() !== '',
+            current: pivot && !candidateFields[s.key] ? '' : (candidateFields[s.key] ?? valuesRef.current[s.key] ?? '').trim(),
+            revise: pivot && !candidateFields[s.key] ? false : (candidateFields[s.key] ?? valuesRef.current[s.key] ?? '').trim() !== '',
             siblings: siblingsOf(s.key),
           })),
           buildIncubateContext(liveProject(), stage as RoutedStage),
@@ -325,31 +364,20 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
           return;
         }
         maxRounds = Math.max(1, Number(out.max_rounds) || 1);
-        // 只写点名的空格子：模型在同一次生成里顺手重写已有格子时，不许盖掉用户写的字
+        // 只收点名的格子进候选：模型顺手重写已有格子时不许盖掉用户写的字
         const written = Object.entries(out.fields).filter(([k, v]) => wanted.has(k) && v.trim());
-        for (const [k, v] of written) commit(k, v, true);
-        setShapes((prev) => ({ ...prev, ...out.shapes }));
+        for (const [k, v] of written) candidateFields[k] = v;
         const stillBad = Object.entries(out.shapes).filter(([, sh]) => sh.passed === false);
         if (out.unfilled.length === 0 && stillBad.length === 0) {
-          message.success(
-            round === 1
-              ? `已整篇生成 ${written.length} 格，形状检查全部通过`
-              : `第 ${round} 轮补齐 ${written.length} 格，形状检查全部通过`
-          );
+          openPreview({ ...candidateFields }, { ...out.shapes },
+            `已整篇生成 ${Object.keys(candidateFields).length} 格，形状检查全部通过。采纳后才写入格子。`);
           return;
         }
         if (round >= maxRounds) {
-          if (out.unfilled.length > 0) {
-            message.warning(
-              `重写 ${round} 轮后仍漏 ${out.unfilled.length} 节：${out.unfilled.join('、')}`
-              + `（${stillBad.length} 格未过形状，缺什么写在对应格子下）`
-            );
-          } else {
-            message.warning(
-              `已写入 ${written.length} 格，重写 ${round} 轮后仍有 ${stillBad.length} 格未过形状`
-              + '（缺什么写在对应格子下，可继续手改或单格重试）'
-            );
-          }
+          openPreview({ ...candidateFields }, { ...out.shapes },
+            out.unfilled.length > 0
+              ? `重写 ${round} 轮后仍漏 ${out.unfilled.length} 节：${out.unfilled.join('、')}（${stillBad.length} 格未过形状）。可采纳已生成的部分，或放弃。`
+              : `重写 ${round} 轮后仍有 ${stillBad.length} 格未过形状。可采纳后手改，或放弃。`);
           return;
         }
       }
@@ -705,6 +733,53 @@ export const FrameworkFieldsPanel: React.FC<FrameworkFieldsPanelProps> = ({
           <b>旧内容不送进模型</b>——实测带着旧稿重生成，即使提示词写了"严禁照抄"，
           模型仍会逐字复读旧句（同一请求两次输出完全相同）。这一轮只按书名、简介和上游设定重新写。
           一轮一次调用，没过形状会自动再来一轮，每轮之间都能停。
+        </div>
+      </Modal>
+      {savedPreview?.fields && !preview && !savedPreviewDismissed && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ borderRadius: 8, fontSize: 12.5 }}
+          message="有一份上次未采纳的 AI 预览（刷新恢复）"
+          action={
+            <span style={{ display: 'inline-flex', gap: 6 }}>
+              <Button size="small" type="primary" onClick={() => setPreview({ fields: savedPreview.fields, shapes: {}, note: '上次未采纳的 AI 预览，采纳后才写入格子。' })}>
+                查看预览
+              </Button>
+              <Button size="small" onClick={() => { setSavedPreviewDismissed(true); discardPreview(); }}>
+                放弃
+              </Button>
+            </span>
+          }
+        />
+      )}
+      <Modal
+        open={preview !== null}
+        title="AI 生成预览（采纳后才写入）"
+        okText="采纳写入"
+        cancelText="放弃这份"
+        onOk={adoptPreview}
+        onCancel={discardPreview}
+        width={640}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: '60vh', overflowY: 'auto' }}>
+          {preview?.note && <div style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>{preview.note}</div>}
+          {Object.entries(preview?.fields ?? {}).map(([k, v]) => (
+            <div key={k} style={{ border: '1px solid var(--ds-border)', borderRadius: 8, padding: '8px 10px' }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>
+                {sections.find((x) => x.key === k)?.label ?? k}
+                {preview?.shapes[k]?.passed === false && (
+                  <span style={{ color: 'var(--ds-warning)', fontWeight: 400 }}>（未过形状：缺 {preview.shapes[k]!.missing.join('、')}）</span>
+                )}
+              </div>
+              {(values[k] ?? '').trim() && (
+                <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginBottom: 4, whiteSpace: 'pre-wrap' }}>
+                  现有：{(values[k] ?? '').slice(0, 200)}
+                </div>
+              )}
+              <div style={{ fontSize: 13, lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>{v}</div>
+            </div>
+          ))}
         </div>
       </Modal>
       <Modal

@@ -5,8 +5,10 @@ import { Dropdown, message as antdMessage, Modal, Switch } from 'antd';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { rankCustomSlashCommands, rankSlashCommands } from '@/utils/commandRanking';
 import { AssistantShell } from './ai/AssistantShell';
+import FloatingAssistantBall from './ai/FloatingAssistantBall';
+import { Icon } from '@/design-system/icons';
 import { buildFailureInfo, pickFailureReason, preservePartialAssistantText } from './ai/failureCopy';
-import { memoryApi, skillsApi, agentPlanApi, executeAgentTool } from '../api/ai';
+import { memoryApi, agentPlanApi, executeAgentTool } from '../api/ai';
 import { methodCardsApi } from '../api/learningMethods';
 import { useSettingsStore, DEFAULT_CUSTOM_SLASH_COMMANDS } from '../stores/useSettingsStore';
 // P1-9：快捷键迁入注册表（Ctrl+K / Ctrl+F / Esc 的键位定义与改键都在 useKeyboardShortcuts）
@@ -29,7 +31,7 @@ import {
 } from '../stores/useGlobalAIAssistantStore';
 import { useWorkbenchConsoleStore } from '../stores/useWorkbenchConsoleStore';
 import PanelSidebarToggleIcon from './icons/PanelSidebarToggleIcon';
-import { aiChat, aiChatWithUsage, aiChatStream, groupChatSingleRetry, groupChatStream, generateChatSummaryTitle, listMemories, deleteMemory, aiApi, steerChat, answerChatQuestion, setChatPlanMode, forkChatSession } from '@/api/ai';
+import { aiChat, aiChatWithUsage, aiChatStream, groupChatSingleRetry, groupChatStream, generateChatSummaryTitle, listMemories, deleteMemory, aiApi, steerChat, answerChatQuestion, forkChatSession } from '@/api/ai';
 import type { ChatUsage, ChatFailureDetails, ToolDecisionInfo, ChatSource, ChatContextManifest, ChatContextManifestItem, QualityGateInfo, ChatTodoItem, ChatTodoCounts, ChatGoalState, ChatScheduleItem, ChatScheduleEvent, ChatSubagentInfo, ChatWorkflowState, ChatWorkflowEvent, ChatJobEvent } from '@/api/ai';
 import type { MessageTimelineItem } from '@/api/ai';
 import { charactersApi, worldApi } from '@/api/creative';
@@ -42,9 +44,8 @@ import { ProviderAvatar } from '@/components/ProviderAvatar';
 import { AgentPermissionPicker } from '@/components/ai/AgentPermissionPicker';
 import { nudgeApprovalPull } from '@/components/ai/AIWriteApprovalHost';
 import { pickSessionModel } from '@/components/ai/sessionModel';
-import { MemoryCapsuleTrigger } from './ai/MemoryCapsule';
 import { ScrollToLatestButton } from './ai/ScrollToLatestButton';
-import { MessageSearchBar, MessageSearchTrigger } from './ai/MessageSearch';
+import { MessageSearchBar } from './ai/MessageSearch';
 import { JarvisCognitiveBar } from './ai/JarvisCognitiveBar';
 import { CrossSessionSearchDropdown } from './ai/CrossSessionSearchDropdown';
 import { AIContextMenu } from './ai/AIContextMenu';
@@ -68,6 +69,7 @@ import { AssistantHeaderTools } from './ai/AssistantHeaderTools';
 import { copyTextOf, copyConversationText, writeClipboardText } from './ai/messageClipboard';
 // T-364：「联网」是三面板共用的输入卡底行控件（不再挂顶部工具区，也不再各写一份）
 import { ComposerWebSearchToggle, useWebSearchMode, webSearchPayload } from './ai/ComposerWebSearchToggle';
+import { ComposerLeaderModeToggle, useLeaderMode } from './ai/ComposerLeaderModeToggle';
 // P1-7：「规则」开关与联网同一颗家族（三面板共用一份 store，弹层显示本轮注入的规则全文）
 import {
   ComposerAuthorRulesToggle,
@@ -88,7 +90,6 @@ import { WebSearchResultsBlock, renderMessageContent } from './GlobalAIAssistant
 
 import {
   AiPanelTitle,
-  AiPanelToolGroup,
   aiPanelToolButtonStyle,
 } from './ai/AiPanelAnatomy';
 import {
@@ -96,7 +97,6 @@ import {
   AI_PANEL_CONTEXT_HINT,
   AI_PANEL_CONTEXT_MENU_TITLE,
   AI_PANEL_GROUP,
-  AI_PANEL_GROUP_HINT,
   AI_MSG_EDIT_EMPTY,
   COPY_MSG_DONE,
   COPY_MSG_FAILED,
@@ -144,6 +144,9 @@ import {
   AssistantMessageGroupView,
   AssistantMessageItem,
   AssistantMemoryDrawer,
+  ArisCarryBar,
+  useArisCarry,
+  arisCarryLabel,
   AssistantModalsHost,
   useAssistantPanelResize,
   useAssistantScrollAndStats,
@@ -155,6 +158,7 @@ import {
   getTabKindIcon,
   getTabKindLabel,
 } from './ai/assistant/followUpSuggestions';
+import AgentCardRenderer from './ai/AgentCardRenderer';
 
 export const MAX_VISIBLE_ACTION_DOCKS = 2;
 export { MEMORY_CAPSULE_SEARCH_PLACEHOLDER };
@@ -205,11 +209,13 @@ import {
   type SelectionAction, type PageRecommendation,
   type ToolProgressEvent, mergeToolProgress,
   CURRENT_SESSION_KEY, DRAFT_KEY,
-  SLASH_COMMANDS, STYLE_OPTIONS,
+  SLASH_COMMANDS,
   buildAssistantSystemPrompt, setAssistantMethodBlock, setAssistantMethodBlockLoader,
   setAssistantMethodUsageReporter, reportAssistantMethodUsage, ensureAssistantMethodBlock,
   ruleBasedCritic, isMinimalContextRequest, cleanThinkingText,
   clearHistory, loadSessions, saveSessions, generateSimpleTitle, getPageTitle,
+  normalizeInterruptedSessions,
+  reassignIncubationSessions, type SessionsReassignDetail,
   getSelectedOrEditorContent, getPageRecommendationPool, shufflePick, RECOMMENDATION_DISPLAY_COUNT,
   assistantMethodCardCount, assistantMethodBlockText,
   type LivePageContext, type CitationReport,
@@ -260,8 +266,17 @@ const AIAssistant: React.FC = () => {
   const rankingChannel = useRankingStore((s) => s.selectedChannel);
   const rankingCategory = useRankingStore((s) => s.selectedSubCategory);
   const rankingTopBookTitle = useRankingStore((s) => s.rankedBooks[0]?.name || '');
-  // Chrome Gemini 风格：默认自动分享当前活动标签页，可点 × 暂停，也可通过 @ 额外挂载多个打开的标签页
-  const [shareCurrentTab, setShareCurrentTab] = useState(true);
+  /* C-6（2026-12-18 定版）：当前页引用**默认关**——正文/页面环境不自动进
+     模型，显式点面板里的「+ 引用当前页」才进；选择持久化，用户开过就记住。
+     旧口径默认开（Chrome Gemini 式自动分享）已废弃，无旧持久化值可兼容，
+     故所有人首次都落到默认关。 */
+  const [shareCurrentTab, setShareCurrentTabState] = useState<boolean>(() => {
+    try { return localStorage.getItem('lizuihaoshi-share-current-tab') === '1'; } catch { return false; }
+  });
+  const setShareCurrentTab = (next: boolean) => {
+    setShareCurrentTabState(next);
+    try { localStorage.setItem('lizuihaoshi-share-current-tab', next ? '1' : '0'); } catch { /* 隐私模式写不进不阻断 */ }
+  };
   // 认知 L4：本轮 AI 实际收到的上下文（前端注入项 + 后端 context_manifest）+ 明细弹层
   const [lastContextManifest, setLastContextManifest] = useState<ChatContextManifest | null>(null);
   const [lastFrontendContextItems, setLastFrontendContextItems] = useState<ChatContextManifestItem[]>([]);
@@ -271,10 +286,6 @@ const AIAssistant: React.FC = () => {
   // 清单里展开查看的输入侧片段（null = 全部收起）
   const [expandedContextItemId, setExpandedContextItemId] = useState<string | null>(null);
   const [extraSharedTabKeys, setExtraSharedTabKeys] = useState<string[]>([]);
-  const activeTabKeyOrPath = activeEditorTab?.key || location.pathname;
-  useEffect(() => {
-    setShareCurrentTab(true);
-  }, [activeTabKeyOrPath]);
   const activeTabShareLabel = useMemo(() => {
     if (activeEditorTab?.kind === 'browser') {
       const liveBrowserTitle = (getActiveBrowserPage()?.title || '').trim();
@@ -311,6 +322,12 @@ const AIAssistant: React.FC = () => {
   const panelWidth = useGlobalAIAssistantStore((s) => s.panelWidth);
   const setPanelWidth = useGlobalAIAssistantStore((s) => s.setPanelWidth);
   const setChatListAndPanelWidth = useGlobalAIAssistantStore((s) => s.setChatListAndPanelWidth);
+  const floatMode = useGlobalAIAssistantStore((s) => s.floatMode);
+  const panelPos = useGlobalAIAssistantStore((s) => s.panelPos);
+  const setPanelPos = useGlobalAIAssistantStore((s) => s.setPanelPos);
+  const setFloatMode = useGlobalAIAssistantStore((s) => s.setFloatMode);
+  const embeddedOpen = useGlobalAIAssistantStore((s) => s.embeddedOpen);
+  const ballPos = useGlobalAIAssistantStore((s) => s.ballPos);
   const pendingPrompt = useGlobalAIAssistantStore((s) => s.pendingPrompt);
   const clearPendingPrompt = useGlobalAIAssistantStore((s) => s.clearPendingPrompt);
   // 统一 AI 上下文总线：感知当前所在作品/孵化项目，驱动顶栏上下文胶囊与会话筛选
@@ -396,6 +413,7 @@ const AIAssistant: React.FC = () => {
   /* T-364：联网三态（自判 / 强制 / 关）不再存本面板 state —— 三处面板共用一个存储键、
      一份模块级真值（components/ai/ComposerWebSearchToggle.tsx），切换即刻三处同值。 */
   const [webSearchMode, setWebSearchMode] = useWebSearchMode();
+  const [leaderMode, setLeaderMode] = useLeaderMode();
 
   /* P1-7：作者规则两态（开/关）—— 三处共用一个存储键、一份模块级真值（同联网口径）。 */
   const [authorRulesMode, setAuthorRulesMode] = useAuthorRulesMode();
@@ -409,14 +427,39 @@ const AIAssistant: React.FC = () => {
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const editingMsgId = editingMessage?.id ?? null;
 
-  const [showStyleMenu, setShowStyleMenu] = useState(false);
   // Agent 操作确认弹窗显示状态
   const [actionModalOpen, setActionModalOpen] = useState(false);
 
   // 现代 Agent 规划模式 (Plan Mode) 状态
   const [isPlanMode, setIsPlanMode] = useState(false);
   /** P0-3：内核正在等回答的提问（DSH 阻塞式，不是“提问即结束”） */
-  const [liveQuestion, setLiveQuestion] = useState<{ questions: ChatUserQuestion[]; callId: string } | null>(null);
+  const [liveQuestion, setLiveQuestion] = useState<{
+    questions: ChatUserQuestion[]; callId: string; sessionId?: string;
+    /** reconcile 从任务表恢复的卡（后端不再 waiting 时可被对账清掉） */
+    restored?: boolean;
+    /** 跨会话兜底领养的卡（桌面壳/Edge 会话 id 不一致）：明示来源，只走后端 answer */
+    foreign?: boolean;
+  } | null>(null);
+  /** 已经提交过答案的提问 callId：本轮 finalize 时不得再把这张提问卡塞回历史消息（否则选完又会冒出来） */
+  const answeredQuestionCallIdsRef = useRef<Set<string>>((() => {
+    try {
+      const raw = sessionStorage.getItem('lzh:answered-question-call-ids');
+      const list = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(list) ? list.map(String) : []);
+    } catch { return new Set<string>(); }
+  })());
+  const markQuestionAnswered = useCallback((callId: string) => {
+    if (!callId) return;
+    answeredQuestionCallIdsRef.current.add(String(callId));
+    try {
+      sessionStorage.setItem(
+        'lzh:answered-question-call-ids',
+        JSON.stringify([...answeredQuestionCallIdsRef.current].slice(-200)));
+    } catch { /* 存储不可用时退回内存 */ }
+  }, []);
+  const liveQuestionRef = useRef<typeof liveQuestion>(null);
+  const lastFusionRef = useRef<{ chatSessionId: string; fusionSessionId: string; fusionMeta?: Record<string, unknown> } | null>(null);
+  liveQuestionRef.current = liveQuestion;
   /**
    * T-458：计划模式的**意图**要跟着请求走。
    * buildContextAwarePrompt 是普通函数、调用点散在若干回调里，闭包可能拿到旧的 isPlanMode，
@@ -591,6 +634,108 @@ const AIAssistant: React.FC = () => {
       // 存储满 / 隐私模式：状态只活在本轮，不影响对话
     }
   }, [agentStateKey, agentTodo, agentGoal, agentGoalPending, agentSchedule, agentRuntime]);
+
+  // P0-2：挂载/切会话先向后端任务表对账，快照覆盖 localStorage 投影
+  // （事件是输入、表是真源；投影只作缓存，冲突以快照为准）。
+  useEffect(() => {
+    const sid = String(state.currentSessionId || '').trim();
+    let disposed = false;
+    const reconcile = async () => {
+      try {
+        const resp = await client.get<any, any>('/ai/agent-tasks/snapshot', {
+          params: { session_id: sid },
+        });
+        if (disposed) return;
+        // client 拦截器已解包到 body 本身，resp 就是 {task, waiting_task}；
+        // 之前只读 resp.data.* 永远是 undefined，快照对账等于没跑（实测卡不恢复）
+        const task = resp?.task ?? resp?.data?.data?.task ?? resp?.data?.task ?? null;
+        const waitingTask = resp?.waiting_task ?? resp?.data?.data?.waiting_task ?? resp?.data?.waiting_task ?? null;
+        if ((!task || typeof task !== 'object') && !waitingTask) return;
+        if (!task || typeof task !== 'object') {
+          const wpq = waitingTask?.pending_question;
+          if (waitingTask?.status === 'waiting_user' && wpq && Array.isArray(wpq.questions) && wpq.questions.length > 0
+            && !answeredQuestionCallIdsRef.current.has(String(wpq.call_id || ''))) {
+            setLiveQuestion((prev: any) => prev ?? {
+              questions: wpq.questions,
+              callId: String(wpq.call_id || ''),
+              sessionId: String(waitingTask.session_id || sid),
+              restored: true,
+              foreign: String(waitingTask.session_id || sid) !== sid,
+            });
+          }
+          return;
+        }
+        const steps = Array.isArray(task.steps) ? task.steps : [];
+        if (steps.length > 0) {
+          const todos = steps.map((step: any) => ({
+            content: String(step?.title || ''),
+            status: (['pending', 'in_progress', 'completed'].includes(step?.status)
+              ? step.status
+              : step?.status === 'done' ? 'completed' : 'pending') as ChatTodoItem['status'],
+          }));
+          setAgentTodo({
+            todos,
+            counts: {
+              pending: todos.filter((t: ChatTodoItem) => t.status === 'pending').length,
+              inProgress: todos.filter((t: ChatTodoItem) => t.status === 'in_progress').length,
+              completed: todos.filter((t: ChatTodoItem) => t.status === 'completed').length,
+            },
+          });
+        }
+        // 提问卡恢复：waiting_user 的 pending_question 必须把卡片带回来，
+        // 否则刷新/切会话后界面只剩「正在思考」，后端却在等回答（实测卡住）
+        const pq = task.pending_question;
+        if (task.status === 'waiting_user' && pq && Array.isArray(pq.questions) && pq.questions.length > 0
+          && !answeredQuestionCallIdsRef.current.has(String(pq.call_id || ''))) {
+          setLiveQuestion({
+            questions: pq.questions,
+            callId: String(pq.call_id || ''),
+            sessionId: sid,
+            restored: true,
+          });
+        } else if (waitingTask?.status === 'waiting_user'
+          && Array.isArray(waitingTask?.pending_question?.questions)
+          && waitingTask.pending_question.questions.length > 0
+          && !answeredQuestionCallIdsRef.current.has(String(waitingTask.pending_question.call_id || ''))) {
+          // 跨会话兜底：桌面壳与浏览器各存一份会话 id，本会话查不到时
+          // 用最近一条等回答的任务把提问卡带回来，避免假死在「正在思考」
+          setLiveQuestion((prev: any) => prev ?? {
+            questions: waitingTask.pending_question.questions,
+            callId: String(waitingTask.pending_question.call_id || ''),
+            sessionId: String(waitingTask.session_id || sid),
+            restored: true,
+            foreign: String(waitingTask.session_id || sid) !== sid,
+          });
+        }
+        // 自愈轮询只推不清修（批2）：恢复卡在后端已非 waiting（另一壳答完/
+        // 过期/被续轮收掉）时清掉，不留幽灵卡占位阻塞真卡。
+        const _waitingCallIds = new Set([
+          task.status === 'waiting_user' ? String(pq?.call_id || '') : '',
+          waitingTask?.status === 'waiting_user'
+            ? String(waitingTask?.pending_question?.call_id || '') : '',
+        ].filter(Boolean));
+        setLiveQuestion((prev: any) => (
+          prev?.restored && prev.callId && !_waitingCallIds.has(String(prev.callId))
+            ? null : prev));
+        if (typeof task.goal === 'string' && task.goal.trim()) {
+          setAgentGoal({
+            id: String(task.task_id || sid),
+            revision: 0,
+            objective: task.goal,
+            phase: task.status === 'paused' ? 'paused'
+              : task.status === 'done' ? 'complete' : 'active',
+          });
+        }
+      } catch {
+        // 后端暂不可用：保留 localStorage 投影，不打扰用户
+      }
+    };
+    void reconcile();
+    // 提问卡丢失自愈：流式帧丢了/热更新没重跑 effect 时，10 秒内从任务表把卡带回来，
+    // 不让界面停在「正在思考」而后端在等回答
+    const timer = window.setInterval(() => { void reconcile(); }, 10000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [state.currentSessionId]);
 
   const onTodoEvent = useCallback((todos: ChatTodoItem[], counts: ChatTodoCounts) => {
     setAgentTodo({ todos, counts });
@@ -1732,7 +1877,6 @@ const AIAssistant: React.FC = () => {
     if (stateRef.current.showSlashMenu) return false;
     setOpen(false);
     setState((s) => ({ ...s, showSlashMenu: false }));
-    setShowStyleMenu(false);
     return true;
   });
 
@@ -1924,6 +2068,157 @@ const AIAssistant: React.FC = () => {
       messages: session.messages.map(m => ({ role: m.role, content: m.content, timestamp: m.timestamp })),
     }).catch((e: any) => console.warn('[AIAssistant] 会话落盘失败（非致命）:', e?.message));
   }, []);
+
+  /* ---------- 批4 P1-3 会话单一真源：服务端 chat_sessions 为真源，
+     localStorage 只是缓存。整份会话节流同步（含 timeline/toolCalls/
+     thinking/userQuestions 结构化字段）；流式快照 1 秒落一次缓存+
+     真源，beforeunload/pagehide 同步落盘，刷新恢复正文与步骤。 ---------- */
+  const canonicalSyncAtRef = useRef<Map<string, number>>(new Map());
+  const canonicalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const canonicalPendingRef = useRef<ChatSession | null>(null);
+  const snapshotPersistAtRef = useRef(0);
+  const scheduleCanonicalSync = useCallback((session: ChatSession) => {
+    if (!session?.id || !session.messages?.length) return;
+    canonicalPendingRef.current = session;
+    const now = Date.now();
+    const last = canonicalSyncAtRef.current.get(session.id) || 0;
+    const flush = () => {
+      const pending = canonicalPendingRef.current;
+      if (!pending) return;
+      canonicalPendingRef.current = null;
+      canonicalSyncAtRef.current.set(pending.id, Date.now());
+      void chatThreads.syncCanonical(pending, pending.messages);
+    };
+    if (now - last >= 1500) {
+      flush();
+    } else if (canonicalTimerRef.current === null) {
+      canonicalTimerRef.current = setTimeout(() => {
+        canonicalTimerRef.current = null;
+        flush();
+      }, 1500 - (now - last));
+    }
+  }, []);
+
+  /** 当前会话快照（合并未 flush 的流式 patch）→ 本地缓存 + 真源 */
+  const persistStreamingSnapshot = useCallback((force = false) => {
+    const now = Date.now();
+    if (!force && now - snapshotPersistAtRef.current < 1000) return;
+    snapshotPersistAtRef.current = now;
+    const cur = stateRef.current;
+    const sid = cur.currentSessionId;
+    if (!sid || cur.messages.length === 0) return;
+    const pending = pendingContentRef.current;
+    const messages = cur.messages.map((m) => {
+      const patch = pending.get(m.id);
+      return patch ? { ...m, ...patch } : m;
+    });
+    const existing = cur.sessions.find((s) => s.id === sid);
+    const session: ChatSession = existing
+      ? { ...existing, messages, updatedAt: new Date().toISOString() }
+      : {
+          id: sid, title: generateSimpleTitle(messages), messages,
+          createdAt: messages[0]?.timestamp || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+    const sessions = existing
+      ? cur.sessions.map((s) => (s.id === sid ? session : s))
+      : [session, ...cur.sessions];
+    saveSessions(sessions);
+    if (force) {
+      // 关窗/刷新：sendBeacon 保证真源同步发得出去（普通 fetch 会被取消）
+      try {
+        const body = JSON.stringify({ session, messages });
+        if (!navigator.sendBeacon?.(
+          '/api/chat/canonical/sync',
+          new Blob([body], { type: 'application/json' }))) {
+          void chatThreads.syncCanonical(session, messages);
+        }
+      } catch {
+        void chatThreads.syncCanonical(session, messages);
+      }
+    } else {
+      scheduleCanonicalSync(session);
+    }
+  }, [scheduleCanonicalSync]);
+
+  useEffect(() => {
+    const onUnload = () => persistStreamingSnapshot(true);
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+    };
+  }, [persistStreamingSnapshot]);
+
+  /* 启动对账：真源会话与本地缓存合并（真源 updatedAt 更新或本地缺失
+     时以真源为准；本地更新的先同步上去，不覆盖未同步的流式快照）。 */
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const canonical = normalizeInterruptedSessions(
+          await chatThreads.listCanonical(50) as ChatSession[]).sessions;
+        if (cancelled || !Array.isArray(canonical) || canonical.length === 0) return;
+        setState((s) => {
+          if (s.isStreaming) return s;
+          const byId = new Map(s.sessions.map((sess) => [sess.id, sess]));
+          let changed = false;
+          for (const remote of canonical as ChatSession[]) {
+            if (!remote?.id || !Array.isArray(remote.messages)) continue;
+            const local = byId.get(remote.id);
+            if (!local) {
+              byId.set(remote.id, remote);
+              changed = true;
+            } else if (String(remote.updatedAt || '') > String(local.updatedAt || '')
+              && remote.messages.length >= local.messages.length) {
+              byId.set(remote.id, { ...local, ...remote });
+              changed = true;
+            }
+          }
+          if (!changed) return s;
+          const sessions = Array.from(byId.values())
+            .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+          saveSessions(sessions);
+          const current = s.currentSessionId
+            ? sessions.find((sess) => sess.id === s.currentSessionId)
+            : null;
+          return {
+            ...s, sessions,
+            ...(current ? { messages: current.messages } : {}),
+          };
+        });
+      } catch (e) {
+        console.warn('[AIAssistant] 真源对账失败（继续用本地缓存）:', e);
+      }
+    })();
+    return () => { cancelled = true; };
+    // 只在挂载时对账一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ---------- 转化继承：孵化会话改挂作品分区（单写者） ---------- */
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<SessionsReassignDetail>).detail;
+      if (!detail?.projectId || !detail?.novelId) return;
+      detail.handled = true;
+      setState((s) => {
+        const { sessions, moved } = reassignIncubationSessions(
+          s.sessions, detail.projectId, detail.novelId, detail.title);
+        if (moved.length === 0) return s;
+        saveSessions(sessions);
+        // 归档真移动：先 flush 到作品目录，再删 global 旧份（顺序不可反）
+        for (const sess of moved) {
+          flushSessionToDisk(sess);
+          void chatApi.deleteArchivedSession(sess.id, null).catch(() => {});
+        }
+        return { ...s, sessions };
+      });
+    };
+    window.addEventListener('global-ai:sessions-reassign', handler);
+    return () => window.removeEventListener('global-ai:sessions-reassign', handler);
+  }, [flushSessionToDisk]);
 
   // 不用 useCallback：它依赖 location / 榜单 / 浏览器 tab / 孵化项目等十几个状态，
   // 旧依赖数组只有 currentNovel/currentChapter/novels，会把上一页的上下文带进新页面。
@@ -2158,7 +2453,7 @@ ${JSON.stringify(topBooks, null, 2)}
     onRestore: (restored, thread) => {
       if (!Array.isArray(restored) || restored.length === 0) return;
       setState((s) => {
-        // 本地已有会话（localStorage/归档）时不覆盖——库里那份是持久镜像，不是唯一真源
+        // 线程镜像只在本地为空时兜底；真源对账走 canonical/sessions（批4）
         if (s.sessions.length > 0) return s;
         const sid = thread ? 'thread_' + thread.id : 'thread_' + Date.now();
         const messages: Message[] = restored
@@ -2206,7 +2501,14 @@ ${JSON.stringify(topBooks, null, 2)}
     const globalModel = useSettingsStore.getState().getCurrentChatModel?.();
     const aiCtxState = useAIContextStore.getState();
     const boundCtx = !aiCtxState.detached ? aiCtxState.activeContext : null;
-    const resolvedScope = existing?.scope ?? (boundCtx?.scope || 'global');
+    // 百书熔炼从融合工作台触发，页面未注册孵化上下文时 boundCtx 为空，
+    // 会话会被误记为通用对话；按熔炼提示词标记纠正归属（老会话也一并纠正）。
+    const isFusionSmelt = messages.some((m) => typeof m.content === 'string' && m.content.includes('百书熔炉主控智能体'));
+    // 已改挂正式作品的会话不许被熔炼标记打回孵化分区（转化继承守卫）
+    const alreadyConverted = existing?.scope === 'editor' && Boolean(existing?.novelId);
+    const resolvedScope = isFusionSmelt && !alreadyConverted
+      ? 'incubation'
+      : (existing?.scope ?? (boundCtx?.scope || 'global'));
     const resolvedProjectId = existing?.projectId ?? (boundCtx?.scope === 'incubation' ? boundCtx.targetId : undefined);
     const resolvedNovelId = existing?.novelId ?? (boundCtx?.scope === 'editor' ? boundCtx.targetId : undefined);
     const resolvedTargetTitle = existing?.targetTitle ?? boundCtx?.targetTitle;
@@ -2236,7 +2538,9 @@ ${JSON.stringify(topBooks, null, 2)}
 
     saveSessions(updatedSessions);
     localStorage.setItem(CURRENT_SESSION_KEY, sessionId);
-    // Local-First 落盘：同步归档到书籍专属文件夹（清缓存不丢上下文）
+    // 批4 P1-3：整份会话同步进服务端真源（结构化字段随 meta 落库）
+    scheduleCanonicalSync(sessionToSave);
+    // 磁盘归档只是人类可读备份，不是真源
     flushSessionToDisk(sessionToSave);
 
     // T-217：同一条消息也进统一对话线程表（msg_key 幂等，重复渲染不会写两遍）
@@ -2275,7 +2579,7 @@ ${JSON.stringify(topBooks, null, 2)}
     }
 
     return { messages, sessions: updatedSessions, currentSessionId: sessionId };
-  }, [flushSessionToDisk, persistGlobalTurn]);
+  }, [flushSessionToDisk, persistGlobalTurn, scheduleCanonicalSync]);
 
   /* ---------- T-349：会话摘要标题（自动生成 + 手动重命名/重新生成） ---------- */
   /**
@@ -2455,6 +2759,8 @@ ${JSON.stringify(topBooks, null, 2)}
     ephemeralContext?: string;
     /** 历史气泡中显示的轻量说明，避免把 ephemeralContext 持久化。 */
     displayContent?: string;
+    fusionSessionId?: string;
+    fusionMeta?: Record<string, unknown>;
   }) => {
     if (!content.trim()) return;
     // 模型守卫：在进入任何 UI 状态/队列逻辑前先检查，防止无意义 loading
@@ -2478,22 +2784,16 @@ ${JSON.stringify(topBooks, null, 2)}
        它会把 isStreaming 掀回 false —— 新一轮刚开就被标成"没在生成"，队列随之多发一条。
        收尾处因此改成"还有别的消息在流式就不掀"（见 finalizeMessage / finalizeAsError）。 */
 
-    // 快捷命令拦截：/plan 进入 DSH 原生 Plan Mode。
-    // 自定义 AgentPlanModePanel 仍由头部「规划」按钮打开；这条命令走内核
-    // plan-mode + exit_plan_mode，计划审批由 liveQuestion 卡片完成。
-    if (content.trim().startsWith('/plan')) {
-      const goal = content.trim().replace(/^\/plan\s*/, '').trim() || '制定当前作品创作或技术开发执行方案';
-      const sid = newChatSessionId(draftSessionRef.current, stateRef.current.currentSessionId, () => uuidv4());
-      if (!stateRef.current.currentSessionId) {
-        setState((prev) => ({ ...prev, currentSessionId: sid }));
+    // 快捷命令拦截：/plan 与头部菜单、斜杠菜单「plan」同一条路径 ——
+    // 都进任务规划面板（isPlanMode 单一状态）。带目标时直接按目标生成计划。
+    // （此前 /plan 独走 DSH 内核 plan-mode，同名两套语义，已收敛。）
+    if (/^\/plan(\s|$)/.test(content.trim())) {
+      const goal = content.trim().replace(/^\/plan\s*/, '').trim();
+      setIsPlanMode(true);
+      setState((s) => ({ ...s, inputText: '' }));
+      if (goal) {
+        void handleRegeneratePlan(goal);
       }
-      void setChatPlanMode(sid, true).then((ok) => {
-        if (!ok) {
-          antdMessage.error('计划模式没有切换成功，请稍后再试');
-          return;
-        }
-        void sendMessage(goal, undefined, { bypassQueue: true });
-      });
       return;
     }
 
@@ -2796,6 +3096,8 @@ ${JSON.stringify(topBooks, null, 2)}
     // Answer Integrity V1：本轮门禁决策（FAIL 时 finalize 不得提交原文）
     let streamQualityGate: QualityGateInfo | null = null;
     let streamUserQuestions: ChatUserQuestion[] | null = null;
+    /** 本轮提问的 callId：用于判断这张卡是否已在流式中被作者答过 */
+    let streamQuestionCallId = '';
     let streamTtftMs: number | null = null;
     let streamProtocolGuard: ProtocolGuardInfo | null = null;
     // T-395：本轮实测用时（秒），只来自 done 事件；停止/失败保持 null ⇒ 不显示用时
@@ -2811,15 +3113,39 @@ ${JSON.stringify(topBooks, null, 2)}
         (location.pathname.startsWith('/chapters/') || location.pathname.startsWith('/books/'));
       const chatOptions = {
         ...(inFormalNovelScope && currentNovel?.id ? { novelId: Number(currentNovel.id) } : {}),
+        // 记忆归属：孵化上下文带 project id，后端按 project:<id> 隔离；
+        // 熔炼轮 fusionSessionId 优先（后端判定），此处照带不冲突
+        ...((() => {
+          const ctx = useAIContextStore.getState();
+          return !ctx.detached && ctx.activeContext?.scope === 'incubation' && ctx.activeContext.targetId
+            ? { incubationProjectId: ctx.activeContext.targetId }
+            : {};
+        })()),
         // P1 会话收编：带上当前会话键，后端把本轮对话写入 SQLite（旁路）
         sessionId: chatSessionId,
         signal: abortController.signal,
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
+        leaderMode,
         authorRules: authorRulesPayload(authorRulesMode),
         // 认知 L4：记忆召回 / 工作台契约走两态开关（默认开；在「本轮上下文」里可关）
         memoryRecall: useSettingsStore.getState().aiMemoryRecallEnabled !== false,
         workbenchContract: useSettingsStore.getState().aiWorkbenchContractEnabled !== false,
+        // 熔炼后续轮（方向答复/挑候选/补充回答兜底）也要带 fusionSessionId，
+        // 否则后端状态机/通读门禁/质检全失效（此前只有首轮短指令带）。
+        ...((() => {
+          if (opts?.fusionSessionId) {
+            lastFusionRef.current = {
+              chatSessionId, fusionSessionId: opts.fusionSessionId,
+              fusionMeta: opts.fusionMeta,
+            };
+            return { fusionSessionId: opts.fusionSessionId, fusionMeta: opts.fusionMeta };
+          }
+          const last = lastFusionRef.current;
+          return last && last.chatSessionId === chatSessionId
+            ? { fusionSessionId: last.fusionSessionId, fusionMeta: last.fusionMeta }
+            : {};
+        })()),
       };
 
       // ===== 多模态路由：根据检测到的模式分发到不同端点 =====
@@ -3069,6 +3395,17 @@ ${JSON.stringify(topBooks, null, 2)}
                 ),
               }));
             },
+            // P0-3：内核/桥接合成的提问事件 ⇒ 立即弹出提问卡（本轮仍在进行）
+            onUserQuestion: (questions: ChatUserQuestion[], callId: string, chatSessionId?: string) => {
+              if (!questions.length) return;
+              setLiveQuestion({ questions, callId, sessionId: chatSessionId });
+              setState((s) => ({
+                ...s,
+                messages: s.messages.map((m) =>
+                  m.id === assistantMsg.id ? { ...m, userQuestions: questions } : m
+                ),
+              }));
+            },
             // 认知 L4：后端如实上报本轮注入项（只展示，不改变行为）
             onContextManifest: (manifest: ChatContextManifest) => {
               setLastContextManifest(manifest);
@@ -3140,6 +3477,9 @@ ${JSON.stringify(topBooks, null, 2)}
                   detail: {
                     tool: confirmReq.tool,
                     arguments: confirmReq.arguments,
+                    cardId: confirmReq.card_id,
+                    capability: confirmReq.capability,
+                    capabilityLabel: confirmReq.capability_label,
                   },
                 })
               );
@@ -3166,7 +3506,8 @@ ${JSON.stringify(topBooks, null, 2)}
               }));
             },
             onDone: (usage, finalData) => {
-              setLiveQuestion(null);
+              // 提问可能在本轮收尾后仍等待回答（headless/超时降级都见过）：
+              // 不在 done 清空实时卡片，交给「回答」或「停止生成」清。
               streamUsage = usage;
               if (finalData?.aborted) streamAborted = true;
               if (finalData?.thinking) accumulatedThinking = finalData.thinking;
@@ -3263,7 +3604,7 @@ ${JSON.stringify(topBooks, null, 2)}
 
       // 最终完成消息（Answer Integrity V1：按门禁决策提交，FAIL 阻止原文入库）
       const usageWithTtft = streamTtftMs != null ? { ...(streamUsage || {} as ChatUsage), ttftMs: streamTtftMs } : streamUsage;
-      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls, abortController);
+      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, (streamQuestionCallId && answeredQuestionCallIdsRef.current.has(streamQuestionCallId) ? null : streamUserQuestions), streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls, abortController);
       // 批次 D：页面在后台时用系统通知告知本轮完成（无权限/前台一律静默）
       if (!streamAborted) {
         notifyDesktop({
@@ -3308,7 +3649,13 @@ ${JSON.stringify(topBooks, null, 2)}
         return patch ? { ...m, ...patch } : m;
       }),
     }));
-  }, []);
+    // 批4 P1-3：流式 patch 节流落盘（缓存+真源），刷新不再丢正文/步骤。
+    // pending 已清空，persistStreamingSnapshot 读 stateRef 可能滞后一帧，
+    // 故把本批 patch 暂存回 ref 供快照合并，下一批 patch 会覆盖同 id。
+    for (const [id, patch] of pending) pendingContentRef.current.set(id, patch);
+    persistStreamingSnapshot(false);
+    pendingContentRef.current = new Map();
+  }, [persistStreamingSnapshot]);
 
   const scheduleStreamPatch = useCallback((msgId: string, patch: Partial<Pick<Message, 'content' | 'thinking' | 'timeline'>>) => {
     const prev = pendingContentRef.current.get(msgId);
@@ -3506,8 +3853,20 @@ ${JSON.stringify(topBooks, null, 2)}
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
-    // P0-3：停止后内核会收到 cancel，挂起的提问不会再回来；卡片必须一起收掉。
-    setLiveQuestion(null);
+    // P0-3：停止后卡片一起收掉，并记入已处理集合 + 通知后端清 waiting，
+    // 否则 10 秒快照轮询会把同一张卡反复推回来（实测停止后弹窗常驻）。
+    const _lq = liveQuestionRef.current;
+    const _curSid = String(stateRef.current.currentSessionId || '').trim();
+    // 跨会话守卫（批2）：停止只清本会话的卡（或无归属且本轮在跑），
+    // 轮询领养的外会话卡不被本会话的停止空答取消。
+    const _ownQuestion = !!_lq && (
+      !_lq.sessionId || String(_lq.sessionId) === _curSid);
+    if (_lq?.callId && _ownQuestion) {
+      markQuestionAnswered(String(_lq.callId));
+      const _sid = String(_lq.sessionId || _curSid).trim();
+      if (_sid) void answerChatQuestion(_sid, _lq.callId, []).catch(() => {});
+    }
+    if (_ownQuestion) setLiveQuestion(null);
     setState((s) => {
       const updated = s.messages.map((m) => {
         if (m.status === 'streaming' || m.status === 'tool-running') {
@@ -3585,15 +3944,44 @@ ${JSON.stringify(topBooks, null, 2)}
   const handleLiveAnswer = useCallback((answers: Array<{ id: string; selected: string[]; custom?: string }>) => {
     const q = liveQuestion;
     if (!q) return;
-    const sid = String(stateRef.current.currentSessionId ?? '').trim();
-    void answerChatQuestion(sid, q.callId, answers).then((ok) => {
-      if (ok) {
-        setLiveQuestion(null);
-        return;
-      }
-      antdMessage.error('回答没有送达，请再点一次');
-    });
-  }, [liveQuestion]);
+    const sid = String(q.sessionId || stateRef.current.currentSessionId || '').trim();
+    // 记下「这道题已经答过」：本轮收尾 finalizeMessage 即使拿到 done.userQuestions，
+    // 也不能把已经答过的提问卡再渲染进历史消息（旧行为会让选完的题又出现在对话框里要再选一次）
+    if (q.callId) markQuestionAnswered(String(q.callId));
+    // 提交即收起卡片：底部实时卡与消息里的历史提问卡一起清掉，避免答完还占着位置
+    setLiveQuestion(null);
+    setState((s) => ({
+      ...s,
+      messages: s.messages.map((m) =>
+        m.userQuestions && m.userQuestions.length > 0 ? { ...m, userQuestions: undefined } : m
+      ),
+    }));
+    /** 本轮已经结束（headless 无挂起提问）时，把答案作为下一条用户消息发回，对话继续。
+     *  跨会话守卫：卡属于别的会话时绝不把答案发进当前会话（答案污染），
+     *  只走后端 answer 接口落卡。 */
+    const sendFallbackAnswer = () => {
+      const curSid = String(stateRef.current.currentSessionId || '').trim();
+      // sessionId 缺失视为不可 fallback（批2）：答案只走后端 answer，
+      // 不以补充回答发进当前会话，避免切会话后污染。
+      if (!q.sessionId || !curSid || String(q.sessionId) !== curSid) return;
+      const text = answers
+        .map((a) => {
+          const question = q.questions.find((item) => item.id === a.id);
+          const picked = [...(a.selected || []), a.custom].filter(Boolean).join('、');
+          const body = picked || '（跳过）';
+          return question ? `${question.question}\n答：${body}` : body;
+        })
+        .join('\n');
+      if (text.trim()) void sendMessage(`补充回答：\n${text}`);
+    };
+    void answerChatQuestion(sid, q.callId, answers)
+      .then((ok) => {
+        if (!ok) sendFallbackAnswer();
+      })
+      .catch(() => {
+        sendFallbackAnswer();
+      });
+  }, [liveQuestion, sendMessage]);
 
   /** 队列项的「立即发送」：出队 → 打断 → 立刻发 */
   /* ===== P0-7：目标 / 提醒的控制动作 =====
@@ -3684,11 +4072,13 @@ ${JSON.stringify(topBooks, null, 2)}
         const existingIdx = s.sessions.findIndex(sess => sess.id === sessionId);
         const title = generateSimpleTitle(s.messages);
         
+        const existingSess = existingIdx >= 0 ? s.sessions[existingIdx] : null;
         const sessionToSave: ChatSession = {
+          ...(existingSess ?? {}),
           id: sessionId,
-          title,
+          title: existingSess?.titleManual ? existingSess.title : title,
           messages: s.messages,
-          createdAt: existingIdx >= 0 ? s.sessions[existingIdx].createdAt : now,
+          createdAt: existingSess?.createdAt ?? now,
           updatedAt: now,
         };
         
@@ -3830,6 +4220,11 @@ ${JSON.stringify(topBooks, null, 2)}
         parentId: current.currentSessionId,
         parentTitle: result.parentTitle || parentTitle,
         forkTurn: result.forkTurn || forkTurn,
+        // 分支继承父会话归属（项目/作品分区不丢）
+        scope: parent?.scope,
+        projectId: parent?.projectId,
+        novelId: parent?.novelId,
+        targetTitle: parent?.targetTitle,
         // P1-4：分支继承父会话的模型，不跟着全局漂移
         model: parent?.model || useSettingsStore.getState().getCurrentChatModel?.()?.id,
         modelProvider: parent?.modelProvider || useSettingsStore.getState().getCurrentChatModel?.()?.provider,
@@ -3878,7 +4273,11 @@ ${JSON.stringify(topBooks, null, 2)}
     }
     // 1. 删除后端归档文件（JSON + MD + index 条目）
     try {
-      await chatApi.deleteArchivedSession(sessionId, currentNovelIdRef.current);
+      const targetSess = stateRef.current.sessions.find((s) => s.id === sessionId);
+      await chatApi.deleteArchivedSession(
+        sessionId,
+        targetSess?.scope === 'editor' ? (targetSess.novelId || currentNovelIdRef.current) : null,
+      );
     } catch (e) {
       console.warn('[GlobalAIAssistant] 后端归档删除失败（非致命）:', e);
     }
@@ -4199,6 +4598,8 @@ ${JSON.stringify(topBooks, null, 2)}
     // Answer Integrity V1：本轮门禁决策（FAIL 时 finalize 不得提交原文）
     let streamQualityGate: QualityGateInfo | null = null;
     let streamUserQuestions: ChatUserQuestion[] | null = null;
+    /** 本轮提问的 callId：用于判断这张卡是否已在流式中被作者答过 */
+    let streamQuestionCallId = '';
     let streamTtftMs: number | null = null;
     let streamProtocolGuard: ProtocolGuardInfo | null = null;
     // T-395：本轮实测用时（秒），只来自 done 事件；停止/失败保持 null ⇒ 不显示用时
@@ -4218,11 +4619,20 @@ ${JSON.stringify(topBooks, null, 2)}
         (location.pathname.startsWith('/chapters/') || location.pathname.startsWith('/books/'));
       const chatOptions = {
         ...(inFormalNovelScope && currentNovel?.id ? { novelId: Number(currentNovel.id) } : {}),
+        // 记忆归属：孵化上下文带 project id，后端按 project:<id> 隔离；
+        // 熔炼轮 fusionSessionId 优先（后端判定），此处照带不冲突
+        ...((() => {
+          const ctx = useAIContextStore.getState();
+          return !ctx.detached && ctx.activeContext?.scope === 'incubation' && ctx.activeContext.targetId
+            ? { incubationProjectId: ctx.activeContext.targetId }
+            : {};
+        })()),
         // P1 会话收编：带上当前会话键，后端把本轮对话写入 SQLite（旁路）
         sessionId: chatSessionId,
         signal: abortController.signal,
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
+        leaderMode,
         authorRules: authorRulesPayload(authorRulesMode),
         // 认知 L4：记忆召回 / 工作台契约走两态开关（默认开；在「本轮上下文」里可关）
         memoryRecall: useSettingsStore.getState().aiMemoryRecallEnabled !== false,
@@ -4322,7 +4732,7 @@ ${JSON.stringify(topBooks, null, 2)}
       const finalContentRegen = accumulatedContent || (streamAborted ? '⚠️ 生成已取消' : '');
       // Answer Integrity V1：按门禁决策提交，FAIL 阻止原文入库
       const usageWithTtft2 = streamTtftMs != null ? { ...(streamUsage || {} as ChatUsage), ttftMs: streamTtftMs } : streamUsage;
-      finalizeMessage(newAssistantMsg.id, finalContentRegen, usageWithTtft2 || undefined, streamSources.length > 0 ? streamSources : undefined, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, regenHasToolActivity, streamTurnElapsed ?? undefined, regenCitations, regenUnverifiedClaims, regenToolCalls, abortController);
+      finalizeMessage(newAssistantMsg.id, finalContentRegen, usageWithTtft2 || undefined, streamSources.length > 0 ? streamSources : undefined, streamToolDecision || undefined, streamQualityGate, (streamQuestionCallId && answeredQuestionCallIdsRef.current.has(streamQuestionCallId) ? null : streamUserQuestions), streamProtocolGuard, regenHasToolActivity, streamTurnElapsed ?? undefined, regenCitations, regenUnverifiedClaims, regenToolCalls, abortController);
       // 新版本落位：把最终内容追加进版本池池尾，保持「池含全部版本」不变式。
       // 失败/取消文案不入池（那不是模型给出的版本，finalizeAsError 路径同理直接跳过）。
       if (finalContentRegen && finalContentRegen !== '⚠️ 生成已取消') {
@@ -4468,6 +4878,8 @@ ${JSON.stringify(topBooks, null, 2)}
     // Answer Integrity V1：本轮门禁决策（FAIL 时 finalize 不得提交原文）
     let streamQualityGate: QualityGateInfo | null = null;
     let streamUserQuestions: ChatUserQuestion[] | null = null;
+    /** 本轮提问的 callId：用于判断这张卡是否已在流式中被作者答过 */
+    let streamQuestionCallId = '';
     let streamTtftMs: number | null = null;
     let streamProtocolGuard: ProtocolGuardInfo | null = null;
     // T-395：本轮实测用时（秒），只来自 done 事件；停止/失败保持 null ⇒ 不显示用时
@@ -4482,11 +4894,20 @@ ${JSON.stringify(topBooks, null, 2)}
         (location.pathname.startsWith('/chapters/') || location.pathname.startsWith('/books/'));
       const chatOptions = {
         ...(inFormalNovelScope && currentNovel?.id ? { novelId: Number(currentNovel.id) } : {}),
+        // 记忆归属：孵化上下文带 project id，后端按 project:<id> 隔离；
+        // 熔炼轮 fusionSessionId 优先（后端判定），此处照带不冲突
+        ...((() => {
+          const ctx = useAIContextStore.getState();
+          return !ctx.detached && ctx.activeContext?.scope === 'incubation' && ctx.activeContext.targetId
+            ? { incubationProjectId: ctx.activeContext.targetId }
+            : {};
+        })()),
         // P1 会话收编：带上当前会话键，后端把本轮对话写入 SQLite（旁路）
         sessionId: chatSessionId,
         signal: abortController.signal,
         ...(chatModel ? { modelId: chatModel.id } : {}),
         webSearch: webSearchPayload(webSearchMode),
+        leaderMode,
         authorRules: authorRulesPayload(authorRulesMode),
         // 认知 L4：记忆召回 / 工作台契约走两态开关（默认开；在「本轮上下文」里可关）
         memoryRecall: useSettingsStore.getState().aiMemoryRecallEnabled !== false,
@@ -4505,9 +4926,10 @@ ${JSON.stringify(topBooks, null, 2)}
               updateAssistantMessage(assistantMsg.id, accumulatedContent);
             },
             // P0-3：DSH 阻塞式提问——立刻显示卡片，本轮继续等回答
-            onUserQuestion: (questions, callId) => {
+            onUserQuestion: (questions, callId, chatSessionId?: string) => {
               if (!questions.length) return;
-              setLiveQuestion({ questions, callId });
+              streamQuestionCallId = String(callId || '');
+              setLiveQuestion({ questions, callId, sessionId: chatSessionId });
               setState((s) => ({
                 ...s,
                 messages: s.messages.map((m) =>
@@ -4592,7 +5014,8 @@ ${JSON.stringify(topBooks, null, 2)}
               }
             },
             onDone: (usage, finalData) => {
-              setLiveQuestion(null);
+              // 提问可能在本轮收尾后仍等待回答（headless/超时降级都见过）：
+              // 不在 done 清空实时卡片，交给「回答」或「停止生成」清。
               streamUsage = usage;
               if (finalData?.aborted) streamAborted = true;
               if (finalData?.thinking) accumulatedThinking = finalData.thinking;
@@ -4659,7 +5082,7 @@ ${JSON.stringify(topBooks, null, 2)}
 
       // Answer Integrity V1：按门禁决策提交，FAIL 阻止原文入库
       const usageWithTtft = streamTtftMs != null ? { ...(streamUsage || {} as ChatUsage), ttftMs: streamTtftMs } : streamUsage;
-      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, streamUserQuestions, streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls, abortController);
+      finalizeMessage(assistantMsg.id, finalizeAssistantText(accumulatedContent, streamHasToolActivity), usageWithTtft || undefined, streamSources, streamToolDecision || undefined, streamQualityGate, (streamQuestionCallId && answeredQuestionCallIdsRef.current.has(streamQuestionCallId) ? null : streamUserQuestions), streamProtocolGuard, streamHasToolActivity, streamTurnElapsed ?? undefined, streamCitations, streamUnverifiedClaims, streamToolCalls, abortController);
       // 批次 D：页面在后台时用系统通知告知本轮完成（无权限/前台一律静默）
       if (!streamAborted) {
         notifyDesktop({
@@ -4783,7 +5206,7 @@ ${JSON.stringify(topBooks, null, 2)}
           {
             signal: abortController.signal,
             // 批次 F：协作模式（auto 由后端按任务结构动态选择；含本地模型会自动回退串行）
-            mode: state.groupMode || 'auto',
+            mode: 'auto', // 批4A：协作方式自动决定，不再让用户手动选模式
             reviewerModelId: state.groupReviewerModelId || undefined,
             onEvent: (data: GroupSSEStatus) => {
               // 更新进度条
@@ -5529,7 +5952,9 @@ ${JSON.stringify(topBooks, null, 2)}
       inputText: s.inputText.replace(/#([^#\s]*)$/, '').trimEnd() + ' ',
       showContextPicker: false,
     }));
-    if (option.type === 'page' || option.type === 'chapter' || option.type === 'characters' || option.type === 'world') {
+    if (option.type === 'page') {
+      setShareCurrentTab(true); // 与引用菜单同一动作，不再重复建锚点
+    } else if (option.type === 'chapter' || option.type === 'characters' || option.type === 'world') {
       await addContextAnchor(option.type);
     } else if (option.type === 'memory') {
       try {
@@ -5609,14 +6034,7 @@ ${JSON.stringify(topBooks, null, 2)}
 
   /* ---------- 执行斜杠命令 ---------- */
   const executeSlashCommand = useCallback((commandName: string) => {
-    // style 命令特殊处理：显示风格子菜单
-    if (commandName === 'style') {
-      setState((s) => ({ ...s, inputText: '', showSlashMenu: false }));
-      setShowStyleMenu(true);
-      return;
-    }
-
-    setState((s) => ({ ...s, inputText: '', showSlashMenu: false, showStyleMenu: false }));
+    setState((s) => ({ ...s, inputText: '', showSlashMenu: false }));
 
     switch (commandName) {
       case 'help': {
@@ -5696,365 +6114,11 @@ ${JSON.stringify(topBooks, null, 2)}
         });
         break;
       }
-      case 'summarize': {
-        const pageTitle = getPageTitle(location.pathname);
-        sendMessage(`请总结当前页面「${pageTitle}」的主要内容，给出关键信息概要。`);
-        break;
-      }
-      case 'translate': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请将以下文本翻译为中文：\n\n${content}`);
-        } else {
-          sendMessage('请先选中需要翻译的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'explain': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请解释以下文本的含义：\n\n${content}`);
-        } else {
-          sendMessage('请先选中需要解释的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'improve': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请润色优化以下文本，使其更加流畅优美：\n\n${content}`);
-        } else {
-          sendMessage('请先选中需要润色的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'continue': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请基于以下内容续写200-300字，保持风格和语调的一致性：\n\n${content}`);
-        } else {
-          sendMessage('请根据上下文，帮我续写接下来的内容。保持风格和语调的一致性。');
-        }
-        break;
-      }
-      case 'audit': {
-        const selectedContent = getSelectedOrEditorContent();
-        if (selectedContent) {
-          sendMessage(`请对以下章节内容进行全面的33维质量审计，包括：可读性、一致性、节奏、对话质量、去AI味、情节逻辑、角色塑造、环境描写、情感表达等维度。给出每个维度的评分（1-10）和具体改进建议。\n\n当前章节内容：\n${selectedContent}`);
-        } else {
-          sendMessage('请先在正文中选中要审计的段落（整章审计请先全选），再使用此命令。');
-        }
-        break;
-      }
-      case 'character-check': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请检查以下文本中所有角色的对话和行为是否符合其性格设定。对于每个不一致的地方，指出：1) 哪个角色的什么对话/行为 2) 为什么不符合 3) 建议如何修改。\n\n文本内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要检查的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'foreshadow': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`作为小说创作助手，请分析当前内容中的伏笔情况：\n1. 已埋设但未回收的伏笔线索\n2. 适合在当前位置植入新伏笔的时机\n3. 建议的伏笔内容（2-3个选项）\n\n当前内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要分析的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'emotion': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请分析以下文本的情绪曲线走向，包括：\n1. 当前情绪基调（紧张/舒缓/悲伤/欢乐/愤怒/恐惧等）\n2. 情绪变化趋势（上升/下降/平稳）\n3. 与前文的情绪衔接是否自然\n4. 节奏调整建议\n\n文本内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要分析的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'versions': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请基于以下内容，生成3个不同方向的续写版本：\n\n**版本A（情节反转方向）**：\n**版本B（情感深化方向）**：\n**版本C（悬念推进方向）**：\n\n每个版本约200-300字，保持与原文风格一致。\n\n当前内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要续写的内容，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'reader': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请分别从以下三类读者的视角，对当前内容给出反馈：\n\n📖 **爽文读者**：关注情节节奏、爽点密度、代入感\n📖 **文艺读者**：关注文笔质量、意象运用、思想深度\n📖 **挑剔读者**：关注逻辑漏洞、设定矛盾、人物OOC\n\n当前内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要反馈的内容，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'market': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`作为网文市场分析师，请分析当前内容的商业潜力：\n1. 当前类别/题材的市场热度评估\n2. 开篇吸引力（黄金三章标准）\n3. 爽点/钩子密度是否达标\n4. 与同类热门作品的差异化程度\n5. 建议的优化方向\n\n当前内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要分析的内容，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'outline': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请基于以下当前章节内容，生成下一章的详细大纲：\n\n## 章节大纲\n- **章节标题建议**：（2-3个选项）\n- **核心事件**：\n- **参与角色**：\n- **场景设定**：\n- **情节推进**：（3-5个关键节拍）\n- **情绪走向**：\n- **预计字数**：\n- **与主线的关系**：\n\n当前章节内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要生成大纲的内容，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'worldcheck': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请检查以下文本中的世界观设定是否一致：\n1. 地理位置是否与已建立的设定矛盾\n2. 时间线是否连贯\n3. 力量体系/科技水平是否自洽\n4. 社会制度/文化习俗是否一致\n5. 新出现的设定是否需要补充到世界观档案\n\n文本内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要检查的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
       case 'memory': {
         handleOpenMemory();
         break;
       }
-      case 'memory-clear': {
-        // 控制权兜底：清空必须过作者确认门（沙箱禁 window.confirm，一律 Modal）
-        (async () => {
-          let count = 0;
-          try { count = (await memoryApi.stats())?.data?.total_episodes ?? 0; } catch { /* 拿不到计数也允许尝试清空 */ }
-          Modal.confirm({
-            title: '清空全部跨会话记忆？',
-            content: `AI 将忘记全部 ${count} 条对话沉淀，确认后不可恢复。你的正文与文件不受影响。`,
-            okText: '清空记忆',
-            okType: 'danger',
-            cancelText: '取消',
-            onOk: async () => {
-              try {
-                const res = await memoryApi.clear();
-                const n = res?.data?.deleted ?? 0;
-                setState((s) => ({ ...s, messages: [...s.messages, {
-                  id: uuidv4(), role: 'assistant' as const,
-                  content: `🧹 已清空 ${n} 条跨会话记忆。后续对话将重新开始沉淀。`,
-                  timestamp: new Date().toISOString(), status: 'done' as const,
-                }]}));
-              } catch (e: any) {
-                antdMessage.warning(`清空失败：${e?.message || '后端不可达'}`);
-              }
-            },
-          });
-        })();
-        break;
-      }
-      case 'skills': {
-        // P4 技能可见性：成功协作沉淀的 SKILL.md 技能清单（对话内模型也会自己加载）
-        (async () => {
-          const pushMsg = (content: string) => setState((s) => ({
-            ...s,
-            messages: [...s.messages, {
-              id: uuidv4(), role: 'assistant' as const, content,
-              timestamp: new Date().toISOString(), status: 'done' as const,
-            }],
-          }));
-          try {
-            const res = await skillsApi.list();
-            const items: any[] = Array.isArray(res?.data) ? res.data : [];
-            if (items.length === 0) {
-              pushMsg('## 📚 创作技能库\n\n目前还没有沉淀任何技能。\n\n💡 一次成功的创作协作结束后，AI 可以把 Prompt 经验保存为技能（SKILL.md）；之后你说「用之前的技能/套路」，它会在对话里自动列出并加载。');
-              return;
-            }
-            const rows = items.map((s) => {
-              const name = String(s?.name || s?.file || '未命名').slice(0, 40);
-              const use = String(s?.when_to_use || s?.description || '').slice(0, 60);
-              return `| ${name} | ${use} |`;
-            }).join('\n');
-            pushMsg(
-              `## 📚 创作技能库（${items.length} 个）\n\n` +
-              `这些是历史上成功协作沉淀下来的可复用 Prompt 经验。对话里说「用之前的技能」AI 会自动列出并加载。\n\n` +
-              `| 技能 | 适用场景 |\n|---|---|\n${rows}`);
-          } catch (e: any) {
-            pushMsg(`## 📚 创作技能库\n\n❌ 读取失败：${e?.message || '后端不可达'}`);
-          }
-        })();
-        break;
-      }
-      case 'stats': {
-        // 只报能真算的数字：字数 = 本地会话记录里真实消息内容的字符数。
-        // 「会话数」（实为开面板次数）与「连续写作天数」（实为开过面板的天数）已删除，
-        // 不再用名不副实的标签把「打开面板」说成写作产出。
-        setState((s) => {
-          const perDay = new Map<string, number>();
-          const dayKeyOf = (iso: string): string | null => {
-            const d = new Date(iso);
-            if (Number.isNaN(d.getTime())) return null;
-            return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-          };
-          const addMessages = (list: Message[] | undefined) => {
-            for (const m of list || []) {
-              if (!m || typeof m.content !== 'string' || !m.content) continue;
-              const key = dayKeyOf(m.timestamp);
-              if (!key) continue;
-              perDay.set(key, (perDay.get(key) || 0) + m.content.length);
-            }
-          };
-          for (const sess of s.sessions || []) {
-            // 当前会话用内存里的最新消息，避免与已落盘的副本重复计数
-            if (sess.id === s.currentSessionId) continue;
-            addMessages(sess.messages);
-          }
-          addMessages(s.messages);
-          const todayKey = dayKeyOf(new Date().toISOString()) || '';
-          const todayWords = perDay.get(todayKey) || 0;
-          let totalWords = 0;
-          perDay.forEach((v) => { totalWords += v; });
-          const content = totalWords === 0
-            ? '## 📊 写作统计\n\n暂无数据：当前还没有任何会话消息记录。'
-            : '## 📊 写作统计\n\n'
-              + '- **今日字数**：' + todayWords + ' 字\n'
-              + '- **累计字数**：' + totalWords + ' 字\n\n'
-              + '（按本地会话记录中消息内容的字符数统计，含你的发言与 AI 回复）';
-          const statsMsg: Message = {
-            id: uuidv4(),
-            role: 'assistant',
-            content,
-            timestamp: new Date().toISOString(),
-            status: 'done',
-          };
-          return { ...s, messages: [...s.messages, statsMsg] };
-        });
-        break;
-      }
-      case 'pacing': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请分析以下文本的叙事节奏：\n1. 当前节奏类型（快节奏/慢节奏/混合）\n2. 段落长度变化模式\n3. 对话与描写的比例\n4. 动作场景与静态场景的交替\n5. 建议的节奏调整方案\n\n文本内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要分析的文本，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'dialogue': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请优化以下对话内容：\n1. 使每个角色的语言风格更加鲜明独特\n2. 增加潜台词和言外之意\n3. 优化对话标签（避免只用"说"）\n4. 增加适当的动作描写和心理活动\n5. 确保对话推动情节发展\n\n原始对话：\n${content}`);
-        } else {
-          sendMessage('请先选中需要优化的对话内容，或在编辑器中输入内容。');
-        }
-        break;
-      }
-      case 'brainstorm': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请对以下内容进行多角度创意发散，给出5个不同方向的创意延伸：\n\n🔄 **情节反转方向**：意想不到但合理的转折\n💡 **设定深挖方向**：世界观/能力体系的新可能\n👥 **角色成长方向**：人物弧光的新发展\n🎭 **情感冲突方向**：更深层的情感张力\n🌍 **外部变量方向**：引入新势力/新事件\n\n每个方向给出1-2个具体创意点，并说明为什么这个方向有趣。\n\n当前内容：\n${content}`);
-        } else {
-          sendMessage('请先选中需要创意发散的内容，或在编辑器中输入内容。');
-        }
-        break;
-      }
       // === V16.0 新增：创作 CRUD 全覆盖命令 ===
-      case 'char-add': {
-        const content = getSelectedOrEditorContent();
-        sendMessage(`请使用 character.create 工具创建一个新角色。${content ? `根据以下内容提取角色信息：\n\n${content}` : '请询问我需要创建什么角色。'}`);
-        break;
-      }
-      case 'char-list': {
-        sendMessage('请使用 hybrid_search 工具查询当前小说的所有角色列表，返回每个角色的姓名、别名、性格和背景概要。');
-        break;
-      }
-      case 'outline-add': {
-        const content = getSelectedOrEditorContent();
-        sendMessage(`请使用 outline.create 工具创建新的大纲条目。${content ? `基于以下内容生成大纲：\n\n${content}` : '请询问我需要创建什么大纲。'}`);
-        break;
-      }
-      case 'outline-list': {
-        sendMessage('请使用 hybrid_search 工具查询当前小说的所有大纲条目，按 sort_order 排序返回。');
-        break;
-      }
-      case 'foreshadow-add': {
-        const content = getSelectedOrEditorContent();
-        sendMessage(`请使用 foreshadowing.create 工具创建新伏笔。${content ? `根据以下内容提取伏笔信息：\n\n${content}` : '请询问我需要创建什么伏笔。'}`);
-        break;
-      }
-      case 'foreshadow-list': {
-        sendMessage('请使用 hybrid_search 工具查询当前小说的所有伏笔，按优先级排序，标注埋设章节和回收状态。');
-        break;
-      }
-      case 'world-add': {
-        const content = getSelectedOrEditorContent();
-        sendMessage(`请使用 world_setting.create 工具添加新的世界观设定。${content ? `根据以下内容提取设定信息：\n\n${content}` : '请询问我需要添加什么世界观设定。'}`);
-        break;
-      }
-      case 'world-list': {
-        sendMessage('请使用 hybrid_search 工具查询当前小说的所有世界观设定，按分类分组返回。');
-        break;
-      }
-      case 'timeline': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请使用 timeline.create 工具，根据以下内容创建剧情时序事件：\n\n${content}`);
-        } else {
-          sendMessage('请使用 hybrid_search 工具查询当前小说的时间线事件列表，按时间顺序展示。');
-        }
-        break;
-      }
-      case 'relation': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请使用 relationship.create 工具，根据以下内容创建角色关系：\n\n${content}`);
-        } else {
-          sendMessage('请使用 hybrid_search 工具查询当前小说的所有角色关系，以关系图谱形式展示。');
-        }
-        break;
-      }
-      case 'arc-check': {
-        sendMessage('请使用 story.arc_check 工具对当前小说执行跨章节弧线一致性检查，包括物理连续、情绪连续、道具追踪、承诺对齐、线索休眠五个维度。');
-        break;
-      }
-      case 'revise': {
-        const selectedContent = getSelectedOrEditorContent();
-        if (selectedContent) {
-          sendMessage(`请使用 revision.plan 工具为当前章节生成修订计划。\n\n当前章节内容：\n${selectedContent}`);
-        } else {
-          sendMessage('请先在正文中选中要修订的段落（整章修订请先全选），再使用此命令。');
-        }
-        break;
-      }
-      case 'meme': {
-        const content = getSelectedOrEditorContent();
-        sendMessage(`请使用 meme.suggest 工具推荐热梗。${content ? `当前章节上下文：\n\n${content}` : ''}`);
-        break;
-      }
-      case 'yagni': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请使用 narrative.yagni_check 工具检查以下设定是否冗余：\n\n${content}`);
-        } else {
-          sendMessage('请先选中需要检查的设定内容。');
-        }
-        break;
-      }
-      case 'style-analyze': {
-        sendMessage('请使用 style.analyze 工具分析当前小说的文风特征，包括句长分布、对话占比、节奏模式和修辞密度。');
-        break;
-      }
-      case 'goal': {
-        const content = getSelectedOrEditorContent();
-        if (content) {
-          sendMessage(`请使用 strategy.set_goal 工具设置创作策略目标：\n\n${content}`);
-        } else {
-          sendMessage('请使用 hybrid_search 工具查询当前小说的所有创作策略目标及其进度。');
-        }
-        break;
-      }
-      case 'terminal':
-      case 'cmd': {
-        sendMessage('/terminal dir');
-        break;
-      }
       default: {
         sendMessage(`/${commandName}`);
       }
@@ -6376,6 +6440,14 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
           opening_sample: string;
         }>;
         totalSourceChars?: number;
+        marketCognition?: {
+          markdown?: string;
+          market_reference?: {
+            themes?: string[];
+            brainholes?: string[];
+            idea_directions?: string[];
+          };
+        } | null;
       }>).detail;
       setMainViewTab('chat');
       setOpen(true);
@@ -6480,8 +6552,10 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
       const clsBlock = clsParts.length > 0
         ? `【目标赛道与标签定位（请严格按此赛道与读者预期进行融书）】\n${clsParts.join('\n')}`
         : '';
+      // 挂载 Skill 按需加载（渐进式披露）：正文不再整篇内联进提示词，只给索引入口，
+      // 由 AI 在开工前调用技能工具（skill_load / skill_lookup）读取正文再执行。
       const skillBlock = effectiveSkillContent
-        ? `【挂载梨白 Skill：${effectiveSkillTitle || effectiveSkillId}（最高优先级：必须完整遵循其中的工作流与输出契约；若与下方通用节奏冲突，一律以本 Skill 为准）】\n${String(effectiveSkillContent)}`
+        ? `【挂载梨白 Skill：${effectiveSkillTitle || effectiveSkillId || '未命名技能'}】技能 ID：${effectiveSkillId || '（未知）'}（正文约 ${String(effectiveSkillContent).length} 字，未随消息发送）。开工前必须先调用 skill_load(name="${effectiveSkillId}") 读取正文（失败改用 skill_lookup(skill_id="${effectiveSkillId}")；工具带命名空间时用 skill.load 或 lzh_tools_call(tool="skill_load", arguments={"name":"${effectiveSkillId}"})），并以其工作流/输出格式/字段契约为准；未读正文不得声称遵循。`
         : '';
       const isDigestMode = Boolean(effectiveDigestMode && Array.isArray(effectiveDigests) && effectiveDigests.length > 0);
       const sourceToolGuide = detail?.sessionId
@@ -6521,11 +6595,52 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         : chapterBlocks.length > 0
           ? `以下是用户为本轮熔炼明确选择的章节正文（仅这些章节可用）。只能依据这些正文与上方书籍信息分析，禁止声称读过未选择的章节或全书：${sourceToolGuide}\n\n${chapterBlocks.join('\n\n')}`
           : '';
+      const marketCognition = detail?.marketCognition || null;
+      const marketCognitionMarkdown = String(marketCognition?.markdown || '').slice(0, 22000);
+      const marketCognitionBlock = marketCognitionMarkdown
+        ? `【市场认知数据包（自动检索：榜单 + 昨日首秀 + 对标书选定章节正文；统计口径以其中标注日期为准）】\n${marketCognitionMarkdown}\n\n（以上为数据侧统计，禁止编造数据外内容；市场分析参考必须区分「数据侧参考」与你的判断）`
+        : '';
+      const marketRef = marketCognition?.market_reference;
+      // 市场参考按行合并：把「同一模板 × N 个标签」压成一行，避免提示词里重复堆叠
+      let marketCognitionPrompt = '';
+      if (marketRef) {
+        const hitTags: string[] = [];
+        const otherBrainholes: string[] = [];
+        for (const raw of marketRef.brainholes || []) {
+          const line = String(raw || '').trim();
+          if (!line) continue;
+          const tagHit = line.match(/^「([^」]+)」标签在昨日首秀中高频出现/);
+          if (tagHit) hitTags.push(`「${tagHit[1]}」`);
+          else otherBrainholes.push(line);
+        }
+        const brainholeLines = [
+          ...(hitTags.length ? [`高频标签：${hitTags.join('、')}（昨日首秀高频，可检查各自绑定的核心情绪与金手指形态）`] : []),
+          ...otherBrainholes,
+        ];
+        marketCognitionPrompt = `【市场分析参考（数据侧兜底，可补充判断）】\n题材：${(marketRef.themes || []).join('、') || '无'}\n脑洞：${brainholeLines.join('；') || '无'}\n点子方向：${(marketRef.idea_directions || []).join('；') || '无'}`;
+      }
+      const smeltContract = [
+        '【本轮市场认知与脑洞输出契约（必须遵守）】',
+        effectiveSkillContent
+          ? '以已挂载 Skill 的工作流/输出格式/字段契约为准；以下节奏仅在 Skill 未规定处作补充。'
+          : '',
+        marketCognitionMarkdown
+          ? '1. 按八大维度（题材风口/书名包装/简介卖点/开篇黄金三章/金手指机制/主角人设/世界观规则/剧情循环与爽点节奏）拆解数据包里的真实榜单书，每维引真实书名或数字；另列 6~10 个候选脑洞（含淘汰+理由）并说明最终选中方向；每次输出末尾附「市场分析参考」（题材/脑洞/点子方向各 2~4 条）。'
+          : '1. 本轮未附带榜单数据包：严禁编造任何榜单书名、排名或统计数字；直接依据选定源书原文拆解（题材/卖点/开篇/金手指/人设/世界观/爽点节奏），另列 6~10 个候选脑洞（含淘汰+理由）并说明最终选中方向。',
+        '2. 阶段一（本轮）按「方向 → 方案 → 拍板」分步进行，禁止一次写完方案再问：',
+        '① 读完原文先给 ≤15 行方向判断（源书可迁移基因+关键分歧点），立即用 ask_user_question 问 2-3 个方向选择题（金手指形态/世界规则基调/爽点重心/主角底色，每题 2-4 选项），结束本轮等我回答；',
+        '② 收到回答后出 3-5 套差异化方案（换「故事发动机」不换皮）：每套含推荐标记、核心脑洞、一句话梗概、综合评分，2 个「1+1>2 交叉点」（证明单机制不够），3 个漏洞（规则冲突/收益套利/画风节奏）+ A/B 修复与采纳建议，以及「番茄一书两吃与短剧改编商业评估」（真人剧或 AI 漫剧/AI 剧、中老年银发或青年反差受众、同题材拥挤与完播风险；不以特效贵否定高概念，严禁编造数据）；末尾给 6 行并排拍板对比卡，随即用 ask_user_question 让我拍板（≥3 选项：选方案A/B/C，或 按推荐进入阶段二/换备选/需要微调），结束本轮等我回答；',
+        '③ 确认方案后只展开选中那一套，输出可直接写入孵化项目的 20 项完整蓝图（1书名 2一句话高概念 3频道与分类标签 4目标读者与情绪代偿 5核心卖点 6 200字简介 7世界观 8金手指[触发条件/限制/代价] 9主角[欲望/恐惧/缺陷] 10核心反差 11核心对手 12关键配角关系 13开篇危机 14黄金前三章节奏 15剧情循环框架 16爽点机制与频率 17长线期待 18成长体系 19中后期高潮与地图 20商业评估[含短剧/漫剧改编适配]）+「短剧改编实操与风控方案」（前 3 集分集钩子、视觉外化、后段完播防扑街）；不重复前三套。',
+        '3. 拍板/确认方向一律用 ask_user_question 提真选项（≥3 个），禁止正文末尾问一句；阶段一缺项当场补全，不用「轻量版/一条主线」代替，不提前展开 20 项，不贴源书角色类型标签或写伪精确数值；只依据数据包与选定章节，不引用/臆造范围外内容。',
+      ].filter(Boolean).join('\n');
       const chapterSummary = isDigestMode
-        ? `\n\n【本次已落库 ${digestBlocks.length} 本书共约 ${((effectiveTotalSourceChars || 0) / 10000).toFixed(1)} 万字（选定范围：${digestRangeList}），已完成所选章节的分批提炼并开启 AI 按需翻书工具。】`
+        ? `\n\n【本次已落库 ${digestBlocks.length} 本书共约 ${((effectiveTotalSourceChars || 0) / 10000).toFixed(1)} 万字（范围见上），已完成选定章节的分批提炼并开启按需翻书工具。】`
         : chapterBlocks.length > 0
           ? `\n\n【本次已附带 ${chapterBlocks.length} 本书的选定章节正文；AI 只能依据这些章节分析，未选章节不在本轮阅读范围。】`
           : '';
+      const chapterSummaryWithMarket = marketCognitionBlock
+        ? `${chapterSummary}\n\n【已附带市场认知数据包（榜单 + 昨日首秀 + 对标书正文，按所选章节范围抓取）。】`
+        : chapterSummary;
       const smeltPrompt = [
         detail?.mode === 'discuss'
           ? '请继续围绕当前百书熔炉源作品与我讨论并优化融合方案：'
@@ -6534,19 +6649,32 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         bookLines.length > 0 ? `【选定源作品】\n${bookLines.join('\n')}` : '',
         isDigestMode ? `【作者选定章节范围（唯一可读范围）】\n${digestRangeList}` : '',
         skillBlock,
+        marketCognitionPrompt,
         detail?.prompt ? `【作者补充要求】\n${detail.prompt}` : '',
-        isDigestMode
-          ? '【开工前必须先读原文】在输出拆解结论前，先逐本调用 read_fusion_source_chapter 读完各书选定章节范围（返回 has_more=true 时按 next_chapter、end_chapter=next_end_chapter、start_char=next_start_char 继续，直到 has_more=false）；只允许依据选定范围内的原文与拆书骨架作答，禁止引用/臆造范围外章节，禁止只读前几章就宣称读完全部选定章节。'
-          : '',
-        `${effectiveSkillContent ? '请严格以已挂载 Skill 规定的工作流与输出契约为主推进（输出格式、字段与约束一律按 Skill 执行）；以下节奏仅在 Skill 未规定处作为补充：' : '请按以下节奏与我交互推进：'}\n1. 先简明拆解各源书的核心卖点、情绪钩子与可迁移技法（严格剥离专有名词与不可复制设定）；\n2. 紧扣目标分类、流派与标签的读者预期，给出 3-5 套差异化原创融合方案（含推荐标记、核心脑洞、一句话梗概、综合评分，以及每套方案的「番茄一书两吃与短剧改编商业评估」：明确判定更适合「真人剧」还是「AI 漫剧/AI 剧」（AI 漫剧已完全解决高概念玄幻/修真/历史特效成本，不要再以特效贵否定高概念题材）、命中的受众年龄层是中老年银发主力盘还是青年强反差盘、改编后数据成败分化与同题材拥挤/完播扑街风险，严禁编造虚假播放/分账数字），并向我提问确认选哪套方案或需要如何微调；\n3. 待我确认方案后，再展开可直接写入孵化项目的完整原创蓝图（书名备选、简介、世界观、金手指、核心人设、主线大纲，以及专属「短剧改编实操与风控方案」：按真人剧或 AI 漫剧多季连载节奏设计前3集分集钩子、视觉外化与保后段完播防扑街建议）。`,
+        smeltContract,
       ]
         .filter(Boolean)
         .join('\n\n');
       window.setTimeout(() => {
+        if (detail?.sessionId) {
+          // 服务端组装上下文：对话框只显示一句短指令，长内容不进气泡/历史
+          const shortText = detail?.mode === 'discuss'
+            ? `继续讨论百书熔炼方案（${bookList.length} 本源书）`
+            : `开始百书熔炼：${bookList.map((b) => `《${b.title}》`).join('、')}`;
+          void sendMessage(shortText, undefined, {
+            displayContent: shortText,
+            fusionSessionId: detail.sessionId,
+            fusionMeta: {
+              classification: detail?.classification || {},
+              prompt: detail?.prompt || '',
+              skillId: effectiveSkillId || '',
+            },
+          });
+          return;
+        }
         void sendMessage(smeltPrompt, undefined, {
-          // skillBlock 已内联在 smeltPrompt 中，这里只附带源书上下文，避免 Skill 正文重复发送两遍。
-          ephemeralContext: chapterContext,
-          displayContent: smeltPrompt + chapterSummary,
+          ephemeralContext: [chapterContext, marketCognitionBlock].filter(Boolean).join('\n\n'),
+          displayContent: smeltPrompt + chapterSummaryWithMarket,
         });
       }, 80);
     };
@@ -6576,17 +6704,6 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     inputRef.current = el;
   }, []);
 
-  /* ---------- 风格选择处理 ---------- */
-  const handleStyleSelect = useCallback((styleName: string) => {
-    setShowStyleMenu(false);
-    const content = getSelectedOrEditorContent();
-    if (content) {
-      sendMessage(`请将以下文本改写为${styleName}风格：\n\n${content}`);
-    } else {
-      sendMessage(`请先选中需要改写的文本，或在编辑器中输入内容。我将为您改写为${styleName}风格。`);
-    }
-  }, [sendMessage]);
-
   /* ---------- 划词操作 ---------- */
   const handleSelectionAction = useCallback((action: SelectionAction) => {
     if (!state.selectionPopup) return;
@@ -6612,7 +6729,156 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     }, 350);
   }, [state.selectionPopup, sendMessage, currentNovel]);
 
+  /* Aris 文字承接（P0-4）：归属 scope_key 与后端记忆隔离同口径，
+     换项目/作品只显示本归属胶囊计数，不串台；无数据隐藏/如实显示。 */
+  const arisScopeKey =
+    !activeAIContext || aiContextDetached || !activeAIContext.targetId
+      ? 'global'
+      : activeAIContext.scope === 'editor'
+        ? `novel:${activeAIContext.targetId}`
+        : `project:${activeAIContext.targetId}`;
+  const arisScopeLabel =
+    activeAIContext && !aiContextDetached ? activeAIContext.targetTitle : null;
+  const arisCarry = useArisCarry(arisScopeKey, state.currentSessionId || undefined);
+  const arisCarrySummary = arisCarryLabel(arisCarry, arisScopeLabel);
+  const arisMainWidth = Math.max(0, effectivePanelWidth - chatListWidth);
+  const liveQuestionVisible =
+    !!liveQuestion &&
+    (!liveQuestion.sessionId ||
+      liveQuestion.sessionId === state.currentSessionId ||
+      liveQuestion.foreign === true);
+  const liveQuestionCardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (liveQuestionVisible) {
+      liveQuestionCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [liveQuestionVisible, liveQuestion?.callId]);
+  const arisStatus = liveQuestionVisible
+    ? '等你拍板'
+    : state.isStreaming
+      ? state.messages.some((m) => m.status === 'tool-running')
+        ? '正在调用工具'
+        : '思考中'
+      : '待机中';
+  const arisStatusLine = arisScopeLabel
+    ? `${arisStatus} · 《${arisScopeLabel}》`
+    : `${arisStatus} · 通用对话`;
   const memoizedCSS = useMemo(() => getCSS(isDark), [isDark]);
+  /* 批3 悬浮容器几何：面板不再常驻右栏挤压内容，改为浮层卡片 / 居中窗。
+     消息流/提问卡/承接胶囊/确认卡全部保留，只换外层容器，后端零改。
+     浮卡锚定悬浮球所在侧（球在左半屏则面板靠左），窄屏钳制不溢出。 */
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 1000;
+  const floatCentered = floatMode === 'centered';
+  const floatWidth = floatCentered
+    ? Math.min(1080, Math.max(360, viewportWidth - 48))
+    : Math.min(effectivePanelWidth, 880, Math.max(360, viewportWidth - 24));
+  const floatHeight = floatCentered
+    ? Math.min(880, Math.max(420, viewportHeight - 64))
+    : Math.min(760, Math.max(420, viewportHeight - 110));
+  const ballOnLeft = ballPos ? ballPos.x + 26 < viewportWidth / 2 : false;
+  /* 面板拖动（2026-12-18 用户反馈「ai对话窗口无法移动」）：拖头部移动，
+     位置持久化 panelPos，视口钳制（至少留头部可抓），双击头部回右下角默认位。
+     居中窗模式不拖（展开/恢复按钮切换）；按钮/输入区不触发拖动。 */
+  const clampPanelPos = (pos: { x: number; y: number }) => ({
+    x: Math.max(-floatWidth + 120, Math.min(viewportWidth - 120, Math.round(pos.x))),
+    y: Math.max(0, Math.min(viewportHeight - 48, Math.round(pos.y))),
+  });
+  const effectivePanelPos = !floatCentered
+    ? (panelPos ? clampPanelPos(panelPos) : null)
+    : null;
+  /* 面板拖拽走命令式 transform + rAF 合并（2026-12-18 性能修复，沙箱实测
+     修前 33.8fps / 98 长任务）：旧实现每个 pointermove 都 setPanelDragPos，
+     本组件整树（消息流/列表/输入区）每事件重渲染一遍再改 left/top 布局。
+     现拖拽中零 setState：rAF 节流只写 transform（合成层），松手才
+     setPanelPos 提交一次。ai-panel-dragging 类同时关掉子树 backdrop-filter/
+     动画/大阴影（见 GlobalAIAssistant.css.ts）。 */
+  const handlePanelHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (floatCentered || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button, a, input, [role="tab"], [role="menuitem"]')) return;
+    const el = panelRef.current;
+    if (!el) return;
+    const startX = e.clientX; const startY = e.clientY;
+    const origin = effectivePanelPos ?? {
+      x: ballOnLeft ? 18 : viewportWidth - floatWidth - 18,
+      y: viewportHeight - floatHeight - 18,
+    };
+    const prevCssText = el.style.cssText;
+    let moved = false;
+    let raf: number | null = null;
+    let lastX = startX; let lastY = startY;
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 老 WebView 无 capture 也能靠 window 监听 */ }
+    const applyTransform = () => {
+      raf = null;
+      const clamped = clampPanelPos({ x: origin.x + (lastX - startX), y: origin.y + (lastY - startY) });
+      el.style.transform = `translate3d(${clamped.x - origin.x}px, ${clamped.y - origin.y}px, 0)`;
+    };
+    const onMove = (ev: PointerEvent) => {
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!moved) {
+        if (Math.hypot(lastX - startX, lastY - startY) < 4) return;
+        moved = true;
+        el.classList.add('ai-panel-dragging');
+        el.style.left = `${origin.x}px`; el.style.top = `${origin.y}px`;
+        el.style.right = 'auto'; el.style.bottom = 'auto';
+        el.style.willChange = 'transform';
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'grabbing';
+      }
+      if (raf === null) raf = requestAnimationFrame(applyTransform);
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (raf !== null) cancelAnimationFrame(raf);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      if (!moved) return;
+      const finalPos = clampPanelPos({ x: origin.x + (ev.clientX - startX), y: origin.y + (ev.clientY - startY) });
+      // left/top 先落终点再清 transform，React 重渲染前不跳回原位
+      el.style.left = `${finalPos.x}px`; el.style.top = `${finalPos.y}px`;
+      el.style.transform = ''; el.style.willChange = '';
+      el.classList.remove('ai-panel-dragging');
+      setPanelPos(finalPos);
+    };
+    const onCancel = () => {
+      cleanup();
+      if (moved) { el.style.cssText = prevCssText; el.classList.remove('ai-panel-dragging'); }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+  const floatShellStyle: React.CSSProperties = floatCentered
+    ? {
+        top: '50%', bottom: 'auto', left: '50%', right: 'auto',
+        transform: 'translate(-50%, -50%)',
+        height: floatHeight, maxHeight: 'calc(100vh - 48px)',
+        borderRadius: 'var(--ds-radius-floating)',
+        border: '1px solid var(--ds-border)',
+        boxShadow: 'var(--ds-shadow-floating)',
+      }
+    : effectivePanelPos
+    ? {
+        top: effectivePanelPos.y, bottom: 'auto',
+        left: effectivePanelPos.x, right: 'auto',
+        height: floatHeight, maxHeight: 'calc(100vh - 96px)',
+        borderRadius: 'var(--ds-radius-floating)',
+        border: '1px solid var(--ds-border)',
+        boxShadow: 'var(--ds-shadow-floating)',
+      }
+    : {
+        top: 'auto', bottom: 18,
+        left: ballOnLeft ? 18 : 'auto',
+        right: ballOnLeft ? 'auto' : 18,
+        height: floatHeight, maxHeight: 'calc(100vh - 96px)',
+        borderRadius: 'var(--ds-radius-floating)',
+        border: '1px solid var(--ds-border)',
+        boxShadow: 'var(--ds-shadow-floating)',
+      };
   const hasAnyModalOrPopup = Boolean(
     state.selectionPopup ||
     cmdManageVisible ||
@@ -6622,9 +6888,16 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     modelManagerOpen,
   );
 
-  // 未展开助手面板且无弹窗/划词浮层时零 DOM 渲染：避免每次页面切换都 diff 千行聊天壳与 40KB <style>
+  // 未展开时只渲染悬浮球（批3）：聊天壳与 40KB <style> 仍零挂载，
+  // 球是唯一常驻入口；嵌入式面板（孵化/创作）打开时球让位，不双入口叠压。
   if (!isOpen && !hasAnyModalOrPopup) {
-    return null;
+    if (embeddedOpen) return null;
+    return (
+      <FloatingAssistantBall
+        waiting={liveQuestionVisible}
+        onOpen={() => { setFloatMode('panel'); setOpen(true); }}
+      />
+    );
   }
 
   return createPortal(
@@ -6635,90 +6908,33 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
       {isOpen && (
       <AssistantShell
         shellRef={panelRef}
-        className={`ai-panel ${isOpen ? 'ai-panel-open' : ''} ${isResizingPanel ? 'ai-panel-dragging' : ''}`}
-        width={effectivePanelWidth}
+        className={`ai-panel ai-panel-floating ${isOpen ? 'ai-panel-open' : ''} ${isResizingPanel ? 'ai-panel-dragging' : ''}`}
+        width={floatWidth}
+        style={floatShellStyle}
         open={isOpen}
         onResize={shellResizeEnabled ? handlePanelResizeStart : undefined}
         resizing={isResizingPanel}
         onClose={() => { setOpen(false); setState((s) => ({ ...s, showSlashMenu: false })); }}
-        closeTitle="关闭 (Esc)"
+        closeTitle="收起为悬浮球 (Esc)"
         closeIcon={
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
           </svg>
         }
-        ariaLabel="AI 写作助手"
+        ariaLabel="Aris · 梨白助手"
+        onHeaderPointerDown={floatCentered ? undefined : handlePanelHeaderPointerDown}
+        onHeaderDoubleClick={floatCentered ? undefined : (e) => {
+          if ((e.target as HTMLElement).closest('button, a, input, [role="tab"]')) return;
+          setPanelPos(null);
+        }}
         /* 面板名三处同一句（T-329 ①）；页面名退为紧跟其后的上下文，不再顶替面板名 */
-        title={<AiPanelTitle context={getPageTitle(location.pathname)} />}
-        statusSlot={
-          activeAIContext ? (
-            <span
-              data-testid="ai-context-pill"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                maxWidth: 155,
-                padding: '1px 7px',
-                borderRadius: 999,
-                fontSize: 11,
-                lineHeight: '18px',
-                border: '1px solid ' + (aiContextDetached ? 'var(--ds-border)' : 'var(--ds-accent)'),
-                color: aiContextDetached ? 'var(--ds-text-tertiary)' : 'var(--ds-accent)',
-                background: aiContextDetached ? 'transparent' : 'var(--ds-accent-soft, transparent)',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-              title={
-                aiContextDetached
-                  ? `已临时切换为通用对话，点击恢复绑定《${activeAIContext.targetTitle}》`
-                  : `${activeAIContext.scope === 'editor' ? '创作' : '孵化'} · 《${activeAIContext.targetTitle}》${activeAIContext.subLabel ? ` · ${activeAIContext.subLabel}` : ''}`
-              }
-            >
-              {aiContextDetached ? (
-                <button
-                  type="button"
-                  onClick={() => setAIContextDetached(false)}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    color: 'inherit',
-                    fontSize: 11,
-                    padding: 0,
-                    cursor: 'pointer',
-                  }}
-                >
-                  通用 · 恢复
-                </button>
-              ) : (
-                <>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {activeAIContext.targetTitle}
-                    {activeAIContext.subLabel ? ` · ${activeAIContext.subLabel}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="临时切为通用对话"
-                    onClick={() => setAIContextDetached(true)}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      color: 'inherit',
-                      fontSize: 12,
-                      lineHeight: 1,
-                      padding: '0 0 0 2px',
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                    }}
-                  >
-                    ×
-                  </button>
-                </>
-              )}
-            </span>
-          ) : undefined
+        title={
+          <AiPanelTitle
+            name="Aris · 梨白助手"
+            status={arisStatusLine}
+            statusTone={liveQuestionVisible ? 'waiting' : state.isStreaming ? 'busy' : 'idle'}
+          />
         }
         /* T-343：模型选择搬进输入框底行（附件右边），顶栏不再有模型控件。
            用户原话：「把模型选择放在对话框中」。顶栏只留：标题 / 对话·轨迹 /
@@ -6764,10 +6980,16 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
             sessions={(() => {
               const isEditorSess = (sess: ChatSession) =>
                 sess.scope === 'editor' || (!sess.scope && Boolean(sess.novelId));
+              const isFusionSess = (sess: ChatSession) =>
+                (sess.title || '').includes('百书熔炉主控') ||
+                (sess.messages || []).some((m) => typeof m.content === 'string' && m.content.includes('百书熔炉主控智能体'));
+              // scope 优先：已改挂 editor 的熔炼会话不再靠启发式双显于孵化列表
               const isIncubationSess = (sess: ChatSession) =>
-                sess.scope === 'incubation' || (!sess.scope && Boolean(sess.projectId));
+                sess.scope ? sess.scope === 'incubation'
+                  : (isFusionSess(sess) || Boolean(sess.projectId));
               const isGlobalSess = (sess: ChatSession) =>
-                sess.scope === 'global' || (!sess.scope && !sess.projectId && !sess.novelId);
+                sess.scope ? sess.scope === 'global'
+                  : (!isFusionSess(sess) && !sess.projectId && !sess.novelId);
 
               const effectiveFilter =
                 aiSessionFilter === 'context' && (!activeAIContext || aiContextDetached)
@@ -6804,7 +7026,10 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                 const titleHit = targetTitle
                   ? (sess.targetTitle === targetTitle || (sess.title || '').includes(targetTitle))
                   : false;
-                return idHit || titleHit;
+                // 熔炼会话没有 projectId（融合工作台触发时未绑项目），
+                // 归属已是孵化就应出现在当前项目里，不能因缺 id 被过滤掉。
+                const unboundIncubation = targetScope === 'incubation' && !sess.projectId;
+                return idHit || titleHit || unboundIncubation;
               });
             })()}
             currentSessionId={state.currentSessionId}
@@ -6844,31 +7069,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
           )}
           </>
         }
-        extraHeaderTools={
-          <>
-            {/* T-037 第二阶段：记忆胶囊触发器 / 消息搜索 / 导出对话 不再内联，
-                统一经壳的 extraHeaderTools 插槽挂载，与孵化、创作面板用同一套组件 */}
-            <span ref={setMemoryAnchorEl} style={{ display: 'inline-flex' }}>
-              <MemoryCapsuleTrigger onClick={handleOpenMemory} active={state.showMemoryDrawer} />
-            </span>
-            <MessageSearchTrigger
-              onClick={() => { setShowSearchBar(true); setTimeout(() => searchInputRef.current?.focus(), 50); }}
-              active={showSearchBar}
-            />
-            <ExportConversationButton
-              messages={state.messages}
-              title="AI 写作助手对话记录"
-              filenamePrefix="AI对话记录"
-              /* T-458：导出成功以前**一句回执都没有**（用户点完看不出发生过什么），补上文件名 */
-              onExported={(filename) => antdMessage.success(exportDone(filename))}
-              onFailed={(reason) => {
-                if (reason === 'empty') antdMessage.warning('当前对话为空，暂无可导出的内容');
-                else antdMessage.error('导出失败，请稍后再试');
-              }}
-            />
-          </>
-        }
-        /* ===== 头部工具：大瘦身（仅留高频：记忆 / 搜索 / 导出 / ⋯ 更多 / + 新对话；已删除会话统计）===== */
+        /* ===== 头部一行（P0-3）：Aris 身份+状态 / 对话·轨迹 / ⋯ 更多（记忆/搜索/导出等低频）/ + 新对话 / 关闭 ===== */
         headerActions={
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <Dropdown
@@ -6876,6 +7077,51 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
               placement="bottomRight"
               menu={{
                 items: [
+                  {
+                    key: 'memory',
+                    label: <span data-testid="memory-capsule-trigger">记忆胶囊</span>,
+                    onClick: () => handleOpenMemory(),
+                  },
+                  {
+                    key: 'search',
+                    label: <span data-testid="message-search-trigger">搜索消息</span>,
+                    onClick: () => { setShowSearchBar(true); setTimeout(() => searchInputRef.current?.focus(), 50); },
+                  },
+                  {
+                    key: 'export',
+                    label: (
+                      <ExportConversationButton
+                        variant="menu"
+                        messages={state.messages}
+                        title="AI 写作助手对话记录"
+                        filenamePrefix="AI对话记录"
+                        onExported={(filename) => antdMessage.success(exportDone(filename))}
+                        onFailed={(reason) => {
+                          if (reason === 'empty') antdMessage.warning('当前对话为空，暂无可导出的内容');
+                          else antdMessage.error('导出失败，请稍后再试');
+                        }}
+                      />
+                    ),
+                  },
+                  { type: 'divider' as const },
+                  {
+                    key: 'group',
+                    label: (
+                      <span data-testid="global-open-group">
+                        {state.isGroupMode ? AI_PANEL_GROUP + ' · ' + state.selectedGroupModels.length : AI_PANEL_GROUP}
+                      </span>
+                    ),
+                    onClick: () => setState((s) => ({ ...s, showGroupSelector: true })),
+                  },
+                  {
+                    key: 'schedule',
+                    label: (
+                      <span data-testid="global-open-schedule">
+                        定时提醒{agentSchedule.length > 0 ? ` ${agentSchedule.length}` : ''}
+                      </span>
+                    ),
+                    onClick: () => setShowScheduleDrawer(true),
+                  },
                   {
                     key: 'plan',
                     label: isPlanMode ? '关闭任务规划模式' : '开启任务规划模式',
@@ -6886,6 +7132,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                     label: artifactCanvasOpen ? '收起成果画布' : '打开成果画布',
                     onClick: () => setArtifactCanvasOpen((v) => !v),
                   },
+                  { type: 'divider' as const },
                   {
                     key: 'copyAll',
                     label: '复制对话全文',
@@ -6902,9 +7149,10 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
             >
               <button
                 type="button"
+                ref={setMemoryAnchorEl}
                 data-testid="global-header-more"
                 aria-label="更多操作"
-                title="更多操作（计划模式 / 成果画布 / 复制全文 / 刷新）"
+                title="更多操作"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -6923,6 +7171,21 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                 ⋯
               </button>
             </Dropdown>
+            <button
+              type="button"
+              data-testid="assistant-float-expand"
+              aria-label={floatCentered ? '恢复为悬浮面板' : '展开为居中对话窗'}
+              title={floatCentered ? '恢复为悬浮面板' : '展开为居中对话窗'}
+              onClick={() => setFloatMode(floatCentered ? 'panel' : 'centered')}
+              style={{
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                width: 26, height: 26, borderRadius: 6, border: 'none',
+                background: 'transparent', color: 'var(--ds-text-secondary)', cursor: 'pointer',
+              }}
+            >
+              <Icon name={floatCentered ? 'minimize' : 'maximize'} size={14} />
+            </button>
+            {/* C-13：「−」与头部「×」同为收起为悬浮球，删其一，只留 × */}
             <AssistantHeaderTools
               testId="global-header-tools"
               tools={['newChat']}
@@ -6936,132 +7199,24 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
           </div>
         }
 
-        /* ===== 工具区（T-329 ②）：主操作带文案，其余收进「更多」=====
-            这四件事原先进口条里挤成一排小按钮（＋ / 盾牌 / 🌐 / 人像），只有悬停
-            才知道是什么。现在统一进工具区、统一带字：引用上下文 / 联网搜索 / 多模型群聊，
-            次要的「操作权限」跟在后面。 */
-        toolsSlot={
-          <AiPanelToolGroup
-            testId="global-tool-group"
-            ariaLabel="AI 助手工具"
-            leading={
-              <div style={{ position: 'relative', flexShrink: 0 }}>
-                <button
-                  type="button"
-                  data-testid="global-context-anchor"
-                  data-tooltip={AI_PANEL_CONTEXT_HINT}
-                  aria-label={AI_PANEL_CONTEXT + '：' + AI_PANEL_CONTEXT_HINT}
-                  aria-expanded={showContextAnchorMenu}
-                  onClick={() => setShowContextAnchorMenu(v => !v)}
-                  style={aiPanelToolButtonStyle(showContextAnchorMenu, false)}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                  </svg>
-                  <span>{AI_PANEL_CONTEXT}</span>
-                </button>
-                {showContextAnchorMenu && (
-                  <>
-                    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: DS_Z.antdPopupBase }} onClick={() => setShowContextAnchorMenu(false)} />
-                    <div className="ai-context-anchor-dropdown">
-                      <div className="ai-context-anchor-dropdown-header">{AI_PANEL_CONTEXT_MENU_TITLE}</div>
-                      {/* 「上传文件素材」这一条删掉了：它与输入区的「附件」同一件事，
-                          同一屏两个入口正是用户说的「面板信息混乱」。 */}
-                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('page'); setShowContextAnchorMenu(false); }}>
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
-                        <span>引用当前页面</span>
-                      </button>
-                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('chapter'); setShowContextAnchorMenu(false); }}>
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                        <span>引用当前章节正文</span>
-                      </button>
-                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('characters'); setShowContextAnchorMenu(false); }}>
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                        <span>关联活跃角色设定</span>
-                      </button>
-                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('world'); setShowContextAnchorMenu(false); }}>
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                        <span>附带世界观知识点</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            }
-            primary={[
-              {
-                key: 'group',
-                label: state.isGroupMode ? AI_PANEL_GROUP + ' · ' + state.selectedGroupModels.length : AI_PANEL_GROUP,
-                hint: AI_PANEL_GROUP_HINT,
-                active: state.isGroupMode,
-                icon: (
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                    <circle cx="9" cy="7" r="4" />
-                    <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                  </svg>
-                ),
-                onClick: () => setState((s) => ({ ...s, showGroupSelector: true })),
-              },
-            ]}
-            trailing={(
-              /*
-               * T-346：权限只有这一颗控件（四档）。曾经并排挂过第二个「AI 写权限」下拉，
-               * 那是同一件事的第二个开关 —— 已删除，别再挂回来。
-               */
-              <AgentPermissionPicker isDark={isDark} />
-            )}
-          />
-        }
+        /* P0-3：原工具行取消——「引用上下文 / 直接干」移入输入区工具行，头部只剩一行 */
         composer={
           <>
-            {/* V10 上下文锚定标签区 */}
-            {state.contextAnchors.length > 0 && (
-              <div className="ai-context-anchors">
-                {state.contextAnchors.map((anchor, idx) => (
-                  <span key={idx} className="ai-context-anchor-tag">
-                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke={accent} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-                    <span className="ai-context-anchor-label">{anchor.label}</span>
-                    <button className="ai-context-anchor-close" onClick={() => removeContextAnchor(idx)} title="移除引用">✕</button>
-                  </span>
-                ))}
-              </div>
+            {/* P0-1 待回答跳转条：提问卡内嵌消息流，这里只留一条可跳回的小条，不遮正文 */}
+            {liveQuestionVisible && (
+              <button
+                type="button"
+                className="ai-pending-answer-bar"
+                data-testid="global-pending-answer-bar"
+                onClick={() =>
+                  liveQuestionCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                }
+              >
+                <span aria-hidden="true">●</span>
+                <span>待回答：Aris 在等你拍板，点这里跳到提问卡</span>
+                <span aria-hidden="true" style={{ marginLeft: 'auto' }}>↑</span>
+              </button>
             )}
-
-            {/* V10/V16 附件标签网格 */}
-            {state.attachments.length > 0 && (
-              <div className="ai-attachments-grid">
-                {state.attachments.map((file) => (
-                  <div key={file.id} className="ai-attachment-tag" title={`文件附件 (${file.size})，发送时将附加到消息中`}>
-                    <div className="ai-attachment-header">
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke={accent} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                      <span className="ai-attachment-name">{file.name}</span>
-                      <span className="ai-attachment-size">{file.size}</span>
-                      <button
-                        className="ai-attachment-inline-btn"
-                        onClick={() => toggleInlineText(file.id)}
-                        title={showInlineText.has(file.id) ? '折叠为附件' : '在文本字段中显示'}
-                      >
-                        {showInlineText.has(file.id) ? '折叠' : '显示'}
-                      </button>
-                      <button className="ai-attachment-close" onClick={() => removeAttachment(file.id)} title="移除附件">✕</button>
-                    </div>
-                    {showInlineText.has(file.id) && (
-                      <div className="ai-attachment-inline-text">
-                        {file.isImage ? (
-                          <img src={file.content} alt={file.name} style={{ maxWidth: '100%', maxHeight: '200px', borderRadius: '4px' }} />
-                        ) : (
-                          <pre>{file.content.slice(0, 10000)}{file.content.length > 10000 ? '...' : ''}</pre>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
             {/* T-348 审批卡片固定在输入区上方 */}
             {pendingActionMsgs.length > 0 && (
               <div
@@ -7230,6 +7385,114 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
               onDelete={removeFromQueue}
             />
 
+            {/* 拖拽上传落点 */}
+            <div
+              data-testid="global-composer-dropzone"
+              className={`ai-input-dropzone${isDragOver ? ' ai-drag-over' : ''}`}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".txt,.md,.json,.csv,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.css,.html,.xml,.yaml,.yml,.log,.png,.jpg,.jpeg,.webp,.gif"
+                style={{ display: 'none' }}
+                onChange={handleFileSelect}
+              />
+
+              {/* P0-7 任务 / 目标 / 定时提醒 */}
+              <AgentTaskStrip
+                todo={agentTodo}
+                goal={agentGoal}
+                goalPending={agentGoalPending}
+                scheduleCount={agentSchedule.length}
+                onOpenSchedule={() => setShowScheduleDrawer(true)}
+                onGoalAction={handleGoalAction}
+                hideSchedule
+              />
+
+              {/* P1-1 子代理 / 工作流 / 后台作业 */}
+              <AgentRuntimePanel state={agentRuntime} onControl={(prompt) => { void sendMessage(prompt); }} />
+
+              <AgentScheduleDrawer
+                open={showScheduleDrawer}
+                items={agentSchedule}
+                onClose={() => setShowScheduleDrawer(false)}
+                onDelete={handleScheduleDelete}
+                onCreate={handleScheduleCreate}
+                onRefresh={handleScheduleRefresh}
+              />
+
+              {/* P0-3 等待回答卡片（已浮到输入区上方） */}
+
+              <ComposerBar
+                testId="global-composer"
+                inputTestId="global-input"
+                sendTestId="global-send"
+                attachTestId="global-attach"
+                value={state.inputText}
+                onChange={(next) => updateInputValue(next)}
+                onSend={sendFromComposer}
+                onEnqueue={enqueueFromComposer}
+                onInterrupt={interruptFromComposer}
+                onStop={handleStopClick}
+                busy={state.isStreaming}
+                placeholder="直接说出你的需求，输入 @ 添加标签页或提及专家..."
+                isDark={isDark}
+                modelId={currentModelId || undefined}
+                onModelChange={handleChatModelChange}
+                showCount
+                enableVoice
+                compact
+                capsuleSlot={
+                  <>
+            {/* V10 上下文锚定标签区 */}
+            {state.contextAnchors.length > 0 && (
+              <div className="ai-context-anchors">
+                {state.contextAnchors.map((anchor, idx) => (
+                  <span key={idx} className="ai-context-anchor-tag">
+                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke={accent} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    <span className="ai-context-anchor-label">{anchor.label}</span>
+                    <button className="ai-context-anchor-close" onClick={() => removeContextAnchor(idx)} title="移除引用">✕</button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* V10/V16 附件标签网格 */}
+            {state.attachments.length > 0 && (
+              <div className="ai-attachments-grid">
+                {state.attachments.map((file) => (
+                  <div key={file.id} className="ai-attachment-tag" title={`文件附件 (${file.size})，发送时将附加到消息中`}>
+                    <div className="ai-attachment-header">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke={accent} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      <span className="ai-attachment-name">{file.name}</span>
+                      <span className="ai-attachment-size">{file.size}</span>
+                      <button
+                        className="ai-attachment-inline-btn"
+                        onClick={() => toggleInlineText(file.id)}
+                        title={showInlineText.has(file.id) ? '折叠为附件' : '在文本字段中显示'}
+                      >
+                        {showInlineText.has(file.id) ? '折叠' : '显示'}
+                      </button>
+                      <button className="ai-attachment-close" onClick={() => removeAttachment(file.id)} title="移除附件">✕</button>
+                    </div>
+                    {showInlineText.has(file.id) && (
+                      <div className="ai-attachment-inline-text">
+                        {file.isImage ? (
+                          <img src={file.content} alt={file.name} style={{ maxWidth: '100%', maxHeight: '200px', borderRadius: '4px' }} />
+                        ) : (
+                          <pre>{file.content.slice(0, 10000)}{file.content.length > 10000 ? '...' : ''}</pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* 引用预览条 */}
             {state.replyDraft && (
               <div
@@ -7257,65 +7520,19 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
               </div>
             )}
 
-            {/* 拖拽上传落点 */}
-            <div
-              data-testid="global-composer-dropzone"
-              className={`ai-input-dropzone${isDragOver ? ' ai-drag-over' : ''}`}
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept=".txt,.md,.json,.csv,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.css,.html,.xml,.yaml,.yml,.log,.png,.jpg,.jpeg,.webp,.gif"
-                style={{ display: 'none' }}
-                onChange={handleFileSelect}
-              />
-
-              {/* P0-7 任务 / 目标 / 定时提醒 */}
-              <AgentTaskStrip
-                todo={agentTodo}
-                goal={agentGoal}
-                goalPending={agentGoalPending}
-                scheduleCount={agentSchedule.length}
-                onOpenSchedule={() => setShowScheduleDrawer(true)}
-                onGoalAction={handleGoalAction}
-              />
-
-              {/* P1-1 子代理 / 工作流 / 后台作业 */}
-              <AgentRuntimePanel state={agentRuntime} onControl={(prompt) => { void sendMessage(prompt); }} />
-
-              <AgentScheduleDrawer
-                open={showScheduleDrawer}
-                items={agentSchedule}
-                onClose={() => setShowScheduleDrawer(false)}
-                onDelete={handleScheduleDelete}
-                onCreate={handleScheduleCreate}
-                onRefresh={handleScheduleRefresh}
-              />
-
-              {/* P0-3 等待回答卡片 */}
-              {liveQuestion && (
-                <div style={{ padding: '0 12px 8px' }} data-testid="global-live-question">
-                  <QuestionCard
-                    questions={liveQuestion.questions}
-                    onAnswer={() => {}}
-                    onSubmit={handleLiveAnswer}
-                  />
-                </div>
-              )}
-
               {/* 当前标签页自动分享栏 + @ 额外挂载的标签页（对标 Chrome Gemini 侧边栏） */}
               <div
                 data-testid="global-tab-share-bar"
                 style={{
                   display: 'flex',
-                  flexWrap: 'wrap',
+                  flexWrap: 'nowrap',
                   alignItems: 'center',
                   gap: 6,
-                  marginBottom: 6,
+                  overflowX: 'auto',
+                  scrollbarWidth: 'none',
+                  flex: '1 1 auto',
+                  minWidth: 0,
+                  marginBottom: 0,
                 }}
               >
                 {shareCurrentTab ? (
@@ -7332,7 +7549,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                       fontSize: 12,
                       color: 'var(--ds-text-primary)',
                     }}
-                    title="本次提问将自动带上当前页面的环境信息（不含章节正文）；点击右侧 × 可暂停分享"
+                    title="本次提问将带上当前页面的环境信息（不含章节正文）；点击右侧 × 可暂停引用"
                   >
                     <span style={{ flexShrink: 0 }}>{activeTabShareIcon}</span>
                     <span
@@ -7342,12 +7559,12 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      正在分享“{activeTabShareLabel}”标签页
+                      已引用当前页“{activeTabShareLabel}”
                     </span>
                     <button
                       type="button"
                       onClick={() => setShareCurrentTab(false)}
-                      title="暂停分享当前标签页"
+                      title="暂停引用当前页"
                       style={{
                         background: 'none',
                         border: 'none',
@@ -7362,27 +7579,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                       ✕
                     </button>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShareCurrentTab(true)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      padding: '3px 9px',
-                      borderRadius: 999,
-                      background: 'transparent',
-                      border: '1px dashed var(--ds-border)',
-                      fontSize: 11,
-                      color: 'var(--ds-text-tertiary)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <span>+</span>
-                    <span>分享“{activeTabShareLabel}”</span>
-                  </button>
-                )}
+                ) : null}
 
                 {extraSharedTabs.map((tab) => (
                   <div
@@ -7478,24 +7675,8 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                 )}
               </div>
 
-              <ComposerBar
-                testId="global-composer"
-                inputTestId="global-input"
-                sendTestId="global-send"
-                attachTestId="global-attach"
-                value={state.inputText}
-                onChange={(next) => updateInputValue(next)}
-                onSend={sendFromComposer}
-                onEnqueue={enqueueFromComposer}
-                onInterrupt={interruptFromComposer}
-                onStop={handleStopClick}
-                busy={state.isStreaming}
-                placeholder="直接说出你的需求，输入 @ 添加标签页或提及专家..."
-                isDark={isDark}
-                modelId={currentModelId || undefined}
-                onModelChange={handleChatModelChange}
-                showCount
-                enableVoice
+                  </>
+                }
                 onAttach={() => fileInputRef.current?.click()}
                 attachDisabled={state.isStreaming}
                 afterAttach={
@@ -7505,12 +7686,58 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                       onChange={setWebSearchMode}
                       disabled={state.isStreaming}
                     />
+                    <ComposerLeaderModeToggle enabled={leaderMode} onChange={setLeaderMode} disabled={state.isStreaming} />
                     <ComposerAuthorRulesToggle
                       mode={authorRulesMode}
                       onChange={setAuthorRulesMode}
                       disabled={state.isStreaming}
                       novelId={currentNovel?.id}
                     />
+                    {/* P0-3：引用上下文 + 放手程度从原工具行移入输入工具行（同一行） */}
+              <div style={{ position: 'relative', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  data-testid="global-context-anchor"
+                  data-tooltip={AI_PANEL_CONTEXT_HINT}
+                  aria-label={AI_PANEL_CONTEXT + '：' + AI_PANEL_CONTEXT_HINT}
+                  aria-expanded={showContextAnchorMenu}
+                  onClick={() => setShowContextAnchorMenu(v => !v)}
+                  style={aiPanelToolButtonStyle(showContextAnchorMenu, false)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                  </svg>
+                  <span>{AI_PANEL_CONTEXT}</span>
+                </button>
+                {showContextAnchorMenu && (
+                  <>
+                    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: DS_Z.antdPopupBase }} onClick={() => setShowContextAnchorMenu(false)} />
+                    <div className="ai-context-anchor-dropdown">
+                      <div className="ai-context-anchor-dropdown-header">{AI_PANEL_CONTEXT_MENU_TITLE}</div>
+                      {/* 「上传文件素材」这一条删掉了：它与输入区的「附件」同一件事，
+                          同一屏两个入口正是用户说的「面板信息混乱」。 */}
+                      <button className="ai-context-anchor-dropdown-item" onClick={() => { setShareCurrentTab(true); setShowContextAnchorMenu(false); }}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+                        <span>引用当前页面</span>
+                      </button>
+                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('chapter'); setShowContextAnchorMenu(false); }}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                        <span>引用当前章节正文</span>
+                      </button>
+                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('characters'); setShowContextAnchorMenu(false); }}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                        <span>关联活跃角色设定</span>
+                      </button>
+                      <button className="ai-context-anchor-dropdown-item" onClick={() => { addContextAnchor('world'); setShowContextAnchorMenu(false); }}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                        <span>附带世界观知识点</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+                    <AgentPermissionPicker isDark={isDark} />
                   </>
                 }
                 onKeyDownIntercept={handleComposerKeyDown}
@@ -7611,10 +7838,84 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
           />
         )}
 
+        {/* Aris 承接条：胶囊计数真实、点开五段记忆卡；上下文绑定控件同行右侧 */}
+        <ArisCarryBar
+          carry={arisCarry}
+          scopeLabel={arisScopeLabel}
+          narrow={arisMainWidth < 520}
+          trailing={activeAIContext ? (
+            <span
+              data-testid="ai-context-pill"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                maxWidth: 155,
+                padding: '1px 7px',
+                borderRadius: 999,
+                fontSize: 11,
+                lineHeight: '18px',
+                border: '1px solid ' + (aiContextDetached ? 'var(--ds-border)' : 'var(--ds-accent)'),
+                color: aiContextDetached ? 'var(--ds-text-tertiary)' : 'var(--ds-accent)',
+                background: aiContextDetached ? 'transparent' : 'var(--ds-accent-soft, transparent)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+              title={
+                aiContextDetached
+                  ? `已临时切换为通用对话，点击恢复绑定《${activeAIContext.targetTitle}》`
+                  : `${activeAIContext.scope === 'editor' ? '创作' : '孵化'} · 《${activeAIContext.targetTitle}》${activeAIContext.subLabel ? ` · ${activeAIContext.subLabel}` : ''}`
+              }
+            >
+              {aiContextDetached ? (
+                <button
+                  type="button"
+                  onClick={() => setAIContextDetached(false)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'inherit',
+                    fontSize: 11,
+                    padding: 0,
+                    cursor: 'pointer',
+                  }}
+                >
+                  通用 · 恢复
+                </button>
+              ) : (
+                <>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {activeAIContext.targetTitle}
+                    {activeAIContext.subLabel ? ` · ${activeAIContext.subLabel}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="临时切为通用对话"
+                    onClick={() => setAIContextDetached(true)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      fontSize: 12,
+                      lineHeight: 1,
+                      padding: '0 0 0 2px',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    ×
+                  </button>
+                </>
+              )}
+            </span>
+          ) : undefined}
+        />
+
         {/* DeepSeek Harness 风格：对话 / 轨迹 / Agent 任务规划模式 (Plan Mode) 切换 */}
         {mainViewTab === 'trace' ? (
           <AssistantTrajectoryView
-            onClose={() => setMainViewTab('chat')}
+            /* C-21：不传 onClose——头部「对话」页签就是回路，轨迹页内不再重复「回到对话」 */
             model={currentModelId || undefined}
             prompts={state.messages.filter((m) => m.role === 'user').map((m) => m.content)}
             chatSessionId={state.currentSessionId || undefined}
@@ -7667,6 +7968,18 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
               onRecommendationClick={handleRecommendationClick}
               onGenerateAIRecommendations={handleGenerateAIRecommendations}
               onShuffleRecommendations={handleShuffleRecommendations}
+              carrySummary={arisCarrySummary}
+              onCarryAction={(kind) => {
+                if (kind === 'memory') {
+                  handleOpenMemory();
+                } else if (kind === 'continue') {
+                  updateInputValue('继续上次的进度：');
+                  inputRef.current?.focus();
+                } else {
+                  updateInputValue('新开一个选题：');
+                  inputRef.current?.focus();
+                }
+              }}
             />
           ) : (
             <>
@@ -7825,11 +8138,11 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                     onDeleteMessage={handleDeleteMessage}
                     onAdoptProposal={(prop) => {
                       const artId = `art-${Date.now()}`;
-                      antdMessage.success(`已成功采纳【${prop.modelName}·${prop.roleTitle}】方案！成果已沉淀至画布。`);
+                      antdMessage.success(`已把【${prop.modelName}·${prop.roleTitle}】方案放入画布（未写入作品设定）`);
                       setArtifacts((prev) => [
                         {
                           id: artId,
-                          title: `群聊共识·${prop.roleTitle}方案`,
+                          title: `群聊方案·${prop.roleTitle}`,
                           type: 'chapter_text',
                           content: prop.fullContent || prop.proposalSummary,
                           createdAt: new Date().toISOString(),
@@ -7851,6 +8164,15 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                 ) : (
                 <>
                 {/* ===== 普通消息 ===== */}
+                {msg.interrupted && (
+                  <div style={{
+                    fontSize: 12, color: 'var(--ds-warning)',
+                    margin: '4px 0', padding: '4px 8px',
+                    border: '1px solid var(--ds-border)', borderRadius: 6,
+                  }}>
+                    生成中断（刷新或关闭窗口），已保留中断前的内容与步骤，可继续追问。
+                  </div>
+                )}
                 <AssistantMessageItem
                   msg={msg}
                   isEditingThisMessage={isEditingThisMessage}
@@ -7913,7 +8235,16 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                   onRegenerate={(msgId) => handleRegenerate(msgId)}
                   onSwitchUserAlternative={handleSwitchUserAlternative}
                   onSwitchAlternative={handleSwitchAlternative}
-                  onAnswerQuestion={(text) => { void sendMessage(text); }}
+                  onAnswerQuestion={(text) => {
+                    // 答完即收起消息里的历史提问卡，避免卡片一直留在页面上
+                    setState((s) => ({
+                      ...s,
+                      messages: s.messages.map((m) =>
+                        m.userQuestions && m.userQuestions.length > 0 ? { ...m, userQuestions: undefined } : m
+                      ),
+                    }));
+                    void sendMessage(text);
+                  }}
                   contextItemCount={msg.role === 'assistant' && msg.id === lastNonSystemMsg?.id
                     ? contextItemCountForMessage
                     : 0}
@@ -7929,6 +8260,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                     : undefined}
                   isStreaming={isStreaming}
                   isLatestAssistantMsg={msg.role === 'assistant' && msg.id === lastNonSystemMsg?.id}
+                  hideUserQuestions={!!liveQuestion}
                   followUpSuggestions={
                     !state.isStreaming &&
                     msg.role === 'assistant' &&
@@ -8022,6 +8354,36 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
             </div>
           )}
 
+          {/* P0-5：卡片协议内嵌区（choice/question/confirm/progress/result，
+              状态以服务端 agent_cards 表为准，刷新可恢复） */}
+          <AgentCardRenderer sessionId={String(state.currentSessionId || '')} />
+
+            {/* P0-1 提问卡内嵌消息流尾部：不浮层遮挡正文；只在提问所属会话显示，跨会话不飘移 */}
+            {liveQuestionVisible && liveQuestion && (
+              <div
+                data-testid="global-live-question"
+                data-placement="inline"
+                className="ai-live-question-inline"
+                ref={liveQuestionCardRef}
+              >
+                <QuestionCard
+                  key={liveQuestion.callId || 'live-question'}
+                  questions={liveQuestion.questions}
+                  onAnswer={() => {}}
+                  onSubmit={handleLiveAnswer}
+                  onCancel={() => {
+                    if (liveQuestion.callId) {
+                      markQuestionAnswered(String(liveQuestion.callId));
+                      const _sid = String(liveQuestion.sessionId || stateRef.current.currentSessionId || '').trim();
+                      if (_sid) void answerChatQuestion(_sid, liveQuestion.callId, []).catch(() => {});
+                    }
+                    setLiveQuestion(null);
+                  }}
+                />
+              </div>
+            )}
+
+
           <div ref={messagesEndRef} />
 
           {/* 右键 AI 指令菜单 */}
@@ -8072,26 +8434,6 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                 isDark={isDark}
               />
             )}
-          </div>
-        )}
-
-        {/* 风格子菜单 */}
-        {showStyleMenu && (
-          <div className="ai-style-menu">
-            <div className="ai-style-menu-title">选择改写风格</div>
-            {STYLE_OPTIONS.map((style) => (
-              <div
-                key={style.name}
-                className="ai-style-menu-item"
-                onClick={() => handleStyleSelect(style.name)}
-              >
-                <span className="ai-style-menu-icon">{style.icon}</span>
-                <div className="ai-style-menu-text">
-                  <span className="ai-style-menu-name">{style.name}</span>
-                  <span className="ai-style-menu-desc">{style.desc}</span>
-                </div>
-              </div>
-            ))}
           </div>
         )}
 
@@ -8264,6 +8606,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                         <span>
                           {typeof it.chars === 'number' && it.chars > 0
                             ? `${it.chars} 字`
+                            : it.chars === 0 ? '不注入'
                             : it.kind === 'always' ? '每轮固定' : '自动'}
                         </span>
                         {it.id === 'evolution' && (
@@ -8274,12 +8617,12 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                             aria-label="四维创作经验注入开关"
                           />
                         )}
-                        {it.id === 'memory' && (
+                        {['memory', 'memory_evidence', 'global_capsule', 'scope_capsule', 'task_state'].includes(it.id) && (
                           <Switch
                             size="small"
                             checked={aiMemoryRecallEnabled}
                             onChange={setAiMemoryRecallEnabled}
-                            aria-label="跨会话记忆注入开关"
+                            aria-label="跨会话记忆注入开关（整组）"
                           />
                         )}
                         {it.id === 'workbench_contract' && (
@@ -8314,7 +8657,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                   </div>
                 );
               })}
-              {items.some((it) => it.id === 'evolution' || it.id === 'memory' || it.id === 'workbench_contract') && (
+              {items.some((it) => it.removable) && (
                 <div style={{ marginTop: 10, fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
                   开关对下一轮生效；正文与你的输入不受影响。
                 </div>

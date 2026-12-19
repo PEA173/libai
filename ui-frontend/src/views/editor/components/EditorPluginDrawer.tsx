@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { App, Button, Empty, Modal, Select, Space, Spin, Tag, Typography } from 'antd';
-import { ReloadOutlined, ToolOutlined } from '@ant-design/icons';
+import { EyeInvisibleOutlined, ReloadOutlined, ToolOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import type { Editor } from '@tiptap/react';
 import client, { unwrapData } from '@/api/client';
+import { charactersApi, outlinesApi } from '@/api/creative';
+import { useNovelStore } from '@/stores/useNovelStore';
 import { DS_Z } from '@/design-system/tokens/layers';
 import {
   MicroPluginHost,
   type MicroPluginChapterDiffProposal,
+  microPluginPermissionLabel,
   type MicroPluginContextHandlers,
 } from '@/components/plugins/MicroPluginHost';
 
@@ -65,6 +68,25 @@ function findTextRangeInDoc(editor: Editor, targetText: string): { from: number;
   return result;
 }
 
+/** creative 接口返回 {code,data} 或已解包数组，统一取数组；非数组如实报错不造假 */
+function extractCreativeList(resp: unknown, what: string): Record<string, unknown>[] {
+  const raw = (resp as any)?.data ?? resp;
+  if (!Array.isArray(raw)) throw new Error(`${what}接口返回异常（非列表），已拒绝向插件提供数据`);
+  return raw as Record<string, unknown>[];
+}
+
+const MAX_CONTEXT_ITEMS = 200;
+const MAX_CONTEXT_ITEM_CHARS = 4000;
+
+function trimCreativeItems(list: Record<string, unknown>[]) {
+  return list.slice(0, MAX_CONTEXT_ITEMS).map((it) => {
+    const title = String(it.title ?? it.name ?? '');
+    const content = String(it.content ?? '').slice(0, MAX_CONTEXT_ITEM_CHARS);
+    // name/description 别名供官方模板（人物关系）直接渲染，与共享 handlers 同口径
+    return { id: it.id, title, name: title, content, description: content, order: it.order };
+  });
+}
+
 export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
   open,
   onClose,
@@ -85,6 +107,26 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
   const [runtime, setRuntime] = useState<EditorPluginRuntimeData | null>(null);
   const [loading, setLoading] = useState(false);
   const [runNonce, setRunNonce] = useState(() => `ed_${Date.now()}`);
+  // 专注隐藏：抽屉一键藏起（不卸载插件，状态保留），右下角悬浮钮或 Alt+P 恢复
+  const [hiddenForFocus, setHiddenForFocus] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const chapters = useNovelStore((st) => st.chapters);
+
+  useEffect(() => {
+    if (!open) setHiddenForFocus(false);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setHiddenForFocus((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
 
   const loadList = useCallback(async () => {
     try {
@@ -92,14 +134,15 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
       const raw = unwrapData(resp);
       const arr: InstalledEditorPlugin[] = Array.isArray(raw) ? raw : [];
       setPlugins(arr);
+      setLoadError('');
       if (arr.length > 0 && (!selectedSlug || !arr.some((x) => x.slug === selectedSlug))) {
         setSelectedSlug(arr[0].slug);
       } else if (arr.length === 0) {
         setSelectedSlug('');
         setRuntime(null);
       }
-    } catch {
-      // 静默兜底
+    } catch (err: any) {
+      setLoadError(err?.response?.data?.detail || err?.message || '加载编辑器扩展失败');
     }
   }, [selectedSlug]);
 
@@ -117,10 +160,12 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
     }
     setLoading(true);
     try {
-      const resp: any = await client.get(`/plugins/workbench/${encodeURIComponent(slug)}/runtime`);
+      const resp: any = await client.get(`/plugins/workbench/${encodeURIComponent(slug)}/runtime`, { params: { slot: 'editor_panel' } });
       setRuntime(unwrapData<EditorPluginRuntimeData>(resp) || null);
-    } catch {
+      setLoadError('');
+    } catch (err: any) {
       setRuntime(null);
+      setLoadError(err?.response?.data?.detail || err?.message || '加载扩展工具失败');
     } finally {
       setLoading(false);
     }
@@ -165,6 +210,70 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
         const { from, to } = editor.state.selection;
         const text = from === to ? '' : editor.state.doc.textBetween(from, to, '\n');
         return { text, from, to };
+      },
+      getCharacters: async () => {
+        if (!novelId) throw new Error('当前未打开作品，无法读取人物表');
+        const list = extractCreativeList(await charactersApi.list(novelId), '人物');
+        return {
+          characters: trimCreativeItems(list),
+          count: list.length,
+          truncated: list.length > MAX_CONTEXT_ITEMS,
+          source: 'charactersApi.list',
+        };
+      },
+      getOutline: async () => {
+        if (!novelId) throw new Error('当前未打开作品，无法读取大纲');
+        try {
+          const list = extractCreativeList(await outlinesApi.list(novelId), '大纲');
+          return {
+            outlines: trimCreativeItems(list),
+            count: list.length,
+            truncated: list.length > MAX_CONTEXT_ITEMS,
+            source: 'outlinesApi.list',
+          };
+        } catch (err: any) {
+          // 大纲接口不可用时如实降级：只给作品简介+章节目录，并明示不是大纲正文
+          const mine = (chapters || []).filter((c: any) => String(c.novelId) === String(novelId));
+          return {
+            outlines: [],
+            count: 0,
+            degraded: true,
+            note: `大纲接口读取失败（${err?.message || '未知错误'}），以下仅为作品简介与章节目录，不是大纲内容`,
+            novelSummary,
+            chapters: mine.map((c: any) => ({ id: c.id, title: c.title, order: c.order })),
+            source: 'fallback:novelSummary+chapterList',
+          };
+        }
+      },
+      getStats: () => {
+        const liveText = editor?.getText() || '';
+        const chapterWordCount = liveText.replace(/\s/g, '').length;
+        const mine = (chapters || []).filter((c: any) => String(c.novelId) === String(novelId));
+        // 全书字数：各章存量字数求和，当前章用编辑器实时字数替换存量值，避免改了没存时对不上
+        let totalWordCount = 0;
+        let sawCurrent = false;
+        for (const c of mine as any[]) {
+          if (String(c.id) === String(chapterId)) {
+            totalWordCount += chapterWordCount;
+            sawCurrent = true;
+          } else {
+            totalWordCount += Number(c.wordCount || 0);
+          }
+        }
+        if (!sawCurrent) totalWordCount += chapterWordCount;
+        return {
+          chapterId,
+          chapterTitle,
+          chapterWordCount,
+          totalWordCount,
+          totalWords: totalWordCount,
+          chapterCount: mine.length || (chapterId ? 1 : 0),
+          degraded: mine.length === 0,
+          ...(mine.length === 0
+            ? { note: '章节列表尚未载入，全书字数仅含当前章实时字数' }
+            : {}),
+          source: 'editor live text + chapter list wordCount',
+        };
       },
       proposeChapterWrite: (proposal: MicroPluginChapterDiffProposal) =>
         new Promise((resolve) => {
@@ -250,6 +359,7 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
     [
       chapterId,
       chapterTitle,
+      chapters,
       editor,
       message,
       modal,
@@ -266,12 +376,25 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
   const files = runtime ? (runtime.fileContents ?? runtime.file_contents ?? {}) : {};
 
   return (
+    <>
+    {open && hiddenForFocus && (
+      <Button
+        type="primary"
+        size="small"
+        icon={<ToolOutlined />}
+        onClick={() => setHiddenForFocus(false)}
+        style={{ position: 'fixed', right: 20, bottom: 20, zIndex: DS_Z.modal }}
+        title="恢复插件抽屉（Alt+P）"
+      >
+        恢复插件
+      </Button>
+    )}
     <Modal
       title={
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 24 }}>
           <Space size={8}>
             <span>扩展工具面板</span>
-            {plugins.length > 1 && (
+            {plugins.length > 1 ? (
               <Select
                 size="small"
                 value={selectedSlug}
@@ -279,11 +402,26 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
                 style={{ minWidth: 160 }}
                 options={plugins.map((p) => ({ value: p.slug, label: p.name }))}
               />
-            )}
+            ) : runtime ? (
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{runtime.name}</span>
+            ) : null}
             {runtime && <Tag style={{ margin: 0 }}>v{runtime.version}</Tag>}
+            {(runtime?.permissions || []).map((perm) => (
+              <Tag key={perm} color={perm === 'context.chapter.write' ? 'orange' : 'blue'} style={{ margin: 0, fontSize: 10 }} title={perm}>
+                {microPluginPermissionLabel(perm)}
+              </Tag>
+            ))}
           </Space>
           <Space size={6}>
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => setRunNonce(`ed_${Date.now()}`)}>
+            <Button
+              size="small"
+              icon={<EyeInvisibleOutlined />}
+              title="专注写作时一键隐藏插件抽屉（Alt+P），插件不卸载，右下角可恢复"
+              onClick={() => setHiddenForFocus(true)}
+            >
+              专注隐藏
+            </Button>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => { setRunNonce(`ed_${Date.now()}`); void loadList(); if (selectedSlug) void loadRuntime(selectedSlug); }}>
               刷新
             </Button>
             <Button size="small" icon={<ToolOutlined />} onClick={() => navigate('/plugins?tab=workbench')}>
@@ -293,10 +431,12 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
         </div>
       }
       open={open}
+      style={hiddenForFocus ? { display: 'none' } : undefined}
+      maskStyle={hiddenForFocus ? { display: 'none' } : undefined}
       onCancel={onClose}
       footer={null}
       centered
-      width={560}
+      width="min(560px, calc(100vw - 32px))"
       zIndex={DS_Z.modal}
       styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', minHeight: 360, maxHeight: '72vh', overflowY: 'auto' } }}
     >
@@ -306,7 +446,7 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
         </div>
       ) : !runtime ? (
         <div style={{ margin: 'auto', padding: 24 }}>
-          <Empty description="暂无已启用的编辑器扩展插件">
+          <Empty description={loadError ? `扩展工具加载失败：${loadError}` : '暂无已启用的编辑器扩展插件（在工作台把安装位置选为「编辑器扩展」并安装后会出现在这里）'}>
             <Button type="primary" size="small" onClick={() => navigate('/plugins?tab=workbench')}>
               去插件工坊制作
             </Button>
@@ -323,10 +463,12 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
           contextHandlers={contextHandlers}
           mode="installed"
           nonce={runNonce}
-          paused={!open}
+          paused={!open || hiddenForFocus}
+          style={{ flex: 1, minHeight: 420 }}
         />
       )}
     </Modal>
+    </>
   );
 };
 

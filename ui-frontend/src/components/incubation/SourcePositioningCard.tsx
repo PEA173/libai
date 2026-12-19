@@ -10,7 +10,7 @@
  * 该卡是唯一入口：「分类与标签」阶段的频道/分类选择器为只读。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Card, Radio, Select, Space, Typography, Alert, Tag, InputNumber, Button, Tooltip, message } from 'antd';
+import { Card, Radio, Select, Space, Typography, Tag, InputNumber, Button, Tooltip, message } from 'antd';
 import { AimOutlined, FireOutlined, LockOutlined } from '@ant-design/icons';
 import {
   CREATION_CHANNELS,
@@ -169,16 +169,15 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
     <Card
       style={{
         borderRadius: 12,
-        border: showValidation && !complete
-          ? '1px solid var(--ds-error-border)'
-          : '1px solid var(--ds-border-subtle)',
+        /* 批3 P1-5：未完成不再整卡红边（像报错），中性边 + 必选小标一处强调 */
+        border: '1px solid var(--ds-border-subtle)',
         background: 'var(--ds-surface-card)',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
         <AimOutlined style={{ color: 'var(--ds-primary)', fontSize: 15 }} />
         <Text strong style={{ fontSize: 14 }}>孵化定位</Text>
-        <Tag color="red" style={{ margin: 0, fontSize: 10 }}>必选</Tag>
+        {!complete && <Tag style={{ margin: 0, fontSize: 11 }}>必选</Tag>}
         {complete && (
           <Text type="secondary" style={{ fontSize: 12 }}>
             已设定：{storyLength === 'short' ? `短篇（${shortWordTierLabel(wordTier)}）· ` : '长篇 · '}
@@ -189,13 +188,13 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
 
       <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
         {storyLength === 'short'
-          ? '短篇模式启用精简 5 步流（创作来源 → 标题与导语 → 核心人设与冲突 → 节拍与反转大纲 → 孵化完成），支持孵化完成后一键生成短篇全稿。'
-          : '先确定作品篇幅、频道与分类。后续工作区的灵感卡、AI 选题、扫榜与质量检查都会以此为基准筛选素材，避免脱离市场空想。'}
+          ? '短篇共 4 步，定好题材就能开始。'
+          : '先定篇幅、频道与分类，后面的选题和扫榜都按这个来。'}
       </Text>
 
       <Space size={16} wrap align="start" style={{ width: '100%' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>篇幅（单选）</Text>
+          <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>篇幅</Text>
           <Radio.Group
             value={storyLength}
             onChange={(e) => handleLengthChange(e.target.value as StoryLength)}
@@ -211,7 +210,7 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
         </div>
         {storyLength === 'short' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>字数档位（单选）</Text>
+            <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>字数档位</Text>
             <Radio.Group
               value={wordTier}
               onChange={(e) =>
@@ -313,7 +312,7 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
         )}
         {storyLength !== 'short' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>频道（单选）</Text>
+            <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>频道</Text>
             <Radio.Group
               value={channel}
               onChange={(e) => handleChannelChange(e.target.value as ChannelKey)}
@@ -329,10 +328,10 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <Text style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>
               {storyLength === 'short'
-                ? `短篇题材（单选 · ${categories.length} 类）`
-                : `分类（单选${channel ? ` · ${channelName(channel)} ${categories.length} 类` : ''}）`}
+                ? `短篇题材（${categories.length} 类）`
+                : `分类${channel ? ` · ${channelName(channel)}` : ''}`}
             </Text>
-            {!readOnly && (
+            {!readOnly && (storyLength === 'short' || channel) && (
               <Tooltip title={`从今日${storyLength === 'short' ? '短故事 / 盐言' : '各大平台'}实时榜单聚合热门题材`}>
                 <Button
                   size="small"
@@ -400,20 +399,9 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
       </Space>
 
       {showValidation && !complete && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginTop: 12, borderRadius: 8 }}
-          description={
-            <span style={{ fontSize: 12 }}>
-              {storyLength === 'short'
-                ? '请选择短篇题材，才能进入孵化工作区。'
-                : !channel
-                  ? '请先选择频道（男频 / 女频），再选择分类，才能进入孵化工作区。'
-                  : '请选择该频道下的具体分类，才能进入孵化工作区。'}
-            </span>
-          }
-        />
+        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 12 }}>
+          {'选好后会自动进入工作区。'}
+        </Text>
       )}
 
       {readOnly && complete && (

@@ -720,6 +720,16 @@ class RankingScheduler:
         if self._probe_running:
             logger.info("[指纹探测] 上一轮还在跑，跳过本次")
             return {"success": False, "skipped": True, "message": "上一轮探测仍在进行", "boards": []}
+        # 批1B：探针是自动同步的一部分，用户关掉自动同步（或手动模式）后
+        # 不许再每 30 分钟自行探测+同步；force_full（手动触发）不受此限。
+        if not force_full:
+            try:
+                cfg = await RankingService.get_sync_config(platform)
+                if not cfg.is_auto_sync or cfg.sync_frequency == "manual":
+                    return {"success": False, "skipped": True,
+                            "message": "自动同步已关闭，指纹探测跳过", "boards": []}
+            except Exception as cfg_err:
+                logger.warning(f"[指纹探测] 读取同步配置失败，按开启处理: {cfg_err}")
         self._probe_running = True
         try:
             summary = await run_probe_cycle(platform, force_full=force_full)

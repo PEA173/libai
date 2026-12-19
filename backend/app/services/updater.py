@@ -22,7 +22,24 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-CURRENT_APP_VERSION = "1.0.0"
+def _read_app_version() -> str:
+    """真实版本真源：desktop/package.json（发版版本号只维护这一处）。"""
+    env_v = os.environ.get("LZH_APP_VERSION", "").strip()
+    if env_v:
+        return env_v.lstrip("v")
+    for parent in Path(__file__).resolve().parents:
+        pkg = parent / "desktop" / "package.json"
+        if pkg.is_file():
+            try:
+                v = str(json.loads(pkg.read_text(encoding="utf-8")).get("version") or "").strip()
+                if v:
+                    return v.lstrip("v")
+            except Exception:
+                pass
+    return "0.0.0"
+
+
+CURRENT_APP_VERSION = _read_app_version()
 
 
 class UpdateAction(BaseModel):
@@ -36,6 +53,7 @@ class UpdateManifest(BaseModel):
     release_notes: str = Field(default="", description="版本更新说明")
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat(), description="构建时间戳")
     checksums: Dict[str, str] = Field(default_factory=dict, description="文件相对路径到 SHA256 的映射")
+    signature: str = Field(default="", description="Ed25519 签名（base64），签 manifest 其余字段的规范 JSON")
     actions: List[UpdateAction] = Field(default_factory=list, description="要执行的操作清单")
 
 
@@ -98,6 +116,81 @@ def _compare_versions(v1: str, v2: str) -> int:
         elif a < b:
             return -1
     return 0
+
+
+def _safe_rel_path(raw: str) -> str:
+    """更新包内路径必须为相对、正斜杠、无穿越；否则拒绝整包。"""
+    p = str(raw or "").replace("\\", "/")
+    if not p or p.startswith("/") or ":" in p.split("/")[0]:
+        raise UpdateVerificationError(f"更新包路径不合法: {raw}")
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if not parts or any(x == ".." for x in parts):
+        raise UpdateVerificationError(f"更新包路径不合法: {raw}")
+    return "/".join(parts)
+
+
+def _safe_join(root: Path, rel: str) -> Path:
+    root = root.resolve()
+    target = (root / _safe_rel_path(rel)).resolve()
+    if target != root and root not in target.parents:
+        raise UpdateVerificationError(f"更新包路径越界: {rel}")
+    return target
+
+
+def _manifest_signing_bytes(manifest: "UpdateManifest") -> bytes:
+    data = manifest.model_dump()
+    data.pop("signature", None)
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _load_public_key():
+    """验签公钥 provisioning（fail-closed，未配/配错一律拒绝热更新）：
+
+    1. 环境变量 LZH_UPDATE_PUBLIC_KEY（base64 原始 32 字节 Ed25519 公钥）优先；
+    2. 否则读 backend/config/update_public_key.txt（同格式，随安装包分发）。
+    生成密钥对：python backend/scripts/generate_update_keys.py --private-out <仓库外路径>
+    私钥只在打包机上经环境变量 LZH_UPDATE_SIGNING_KEY 注入，绝不进仓库/安装包。
+    """
+    import base64
+    raw = os.environ.get("LZH_UPDATE_PUBLIC_KEY", "").strip()
+    if not raw:
+        candidates = []
+        meipass = getattr(__import__("sys"), "_MEIPASS", None)
+        if meipass:
+            # PyInstaller 冻结版：spec datas 把公钥放到 _internal/backend/config/
+            candidates.append(Path(meipass) / "backend" / "config" / "update_public_key.txt")
+        candidates += [
+            parent / "backend" / "config" / "update_public_key.txt"
+            for parent in Path(__file__).resolve().parents
+        ]
+        for f in candidates:
+            if f.is_file():
+                raw = f.read_text(encoding="utf-8").strip()
+                break
+    if not raw:
+        return None
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    try:
+        key_bytes = base64.b64decode(raw, validate=True)
+        return Ed25519PublicKey.from_public_bytes(key_bytes)
+    except Exception as exc:
+        raise UpdateVerificationError(
+            "更新包验签公钥配置无效（须为 base64 的 32 字节 Ed25519 公钥），拒绝应用热更新包"
+        ) from exc
+
+
+def _verify_signature(manifest: "UpdateManifest") -> None:
+    """无公钥或无签名一律拒绝（fail-closed）；checksums 只防损坏不防伪造。"""
+    import base64
+    pub = _load_public_key()
+    if pub is None:
+        raise UpdateVerificationError("未配置更新包验签公钥，拒绝应用热更新包")
+    if not manifest.signature:
+        raise UpdateVerificationError("更新包缺少签名，拒绝应用")
+    try:
+        pub.verify(base64.b64decode(manifest.signature), _manifest_signing_bytes(manifest))
+    except Exception as exc:
+        raise UpdateVerificationError("更新包签名校验失败") from exc
 
 
 class LzhUpdater:
@@ -173,6 +266,14 @@ class LzhUpdater:
             actions=[UpdateAction(**a) for a in actions],
         )
 
+        _sign_key = os.environ.get("LZH_UPDATE_SIGNING_KEY", "").strip()
+        if _sign_key:
+            import base64
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            _priv = Ed25519PrivateKey.from_private_bytes(base64.b64decode(_sign_key))
+            manifest.signature = base64.b64encode(
+                _priv.sign(_manifest_signing_bytes(manifest))).decode("ascii")
+
         with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             # 写入 manifest.json
             zf.writestr("manifest.json", manifest.model_dump_json(indent=2))
@@ -185,7 +286,7 @@ class LzhUpdater:
         return output_path
 
     @classmethod
-    def verify_bundle(cls, bundle_path: Path, current_version: Optional[str] = None) -> UpdateManifest:
+    def verify_bundle(cls, bundle_path: Path, current_version: Optional[str] = None, require_signature: bool = True) -> UpdateManifest:
         """
         严格校验 .lzhupd 更新包：
         1. 验证 zip 文件结构；
@@ -204,6 +305,15 @@ class LzhUpdater:
                 manifest_raw = zf.read("manifest.json").decode("utf-8")
                 manifest_dict = json.loads(manifest_raw)
                 manifest = UpdateManifest(**manifest_dict)
+                if require_signature:
+                    _verify_signature(manifest)
+                for _a in manifest.actions:
+                    _safe_rel_path(_a.path)
+                for _p in manifest.checksums:
+                    _safe_rel_path(_p)
+                for _name in namelist:
+                    if _name.startswith("payload/"):
+                        _safe_rel_path(_name[len("payload/"):])
 
                 # 兼容性检查
                 if current_version and _compare_versions(current_version, manifest.min_supported_version) < 0:
@@ -236,6 +346,7 @@ class LzhUpdater:
         target_root: Path,
         current_version: Optional[str] = None,
         create_backup: bool = True,
+        require_signature: bool = True,
     ) -> Dict[str, Any]:
         """
         原子安全应用更新包：
@@ -245,7 +356,7 @@ class LzhUpdater:
         4. 若遇到任何错误，自动从备份恢复，确保绝对不破坏用户环境；
         5. 成功后清除临时备份目录。
         """
-        manifest = cls.verify_bundle(bundle_path, current_version=current_version)
+        manifest = cls.verify_bundle(bundle_path, current_version=current_version, require_signature=require_signature)
         target_root = target_root.resolve()
 
         backup_dir = None
@@ -259,17 +370,17 @@ class LzhUpdater:
             with zipfile.ZipFile(bundle_path, "r") as zf:
                 # 第一阶段：备份所有被动刀的文件
                 for action in manifest.actions:
-                    target_file = target_root / action.path
+                    target_file = _safe_join(target_root, action.path)
                     if target_file.exists() and backup_dir:
-                        backup_target = backup_dir / action.path
+                        backup_target = _safe_join(backup_dir, action.path)
                         backup_target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(target_file, backup_target)
 
                 # 第二阶段：应用动作
                 for action in manifest.actions:
-                    target_file = target_root / action.path
+                    target_file = _safe_join(target_root, action.path)
                     if action.action in ("add", "patch"):
-                        payload_path = f"payload/{action.path}"
+                        payload_path = f"payload/{_safe_rel_path(action.path)}"
                         content = zf.read(payload_path)
                         target_file.parent.mkdir(parents=True, exist_ok=True)
                         # 写入目标文件
@@ -311,7 +422,7 @@ class LzhUpdater:
                         for f in files:
                             backed_file = Path(root) / f
                             rel = backed_file.relative_to(backup_dir)
-                            restore_target = target_root / rel
+                            restore_target = _safe_join(target_root, rel.as_posix())
                             restore_target.parent.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(backed_file, restore_target)
                     logger.info("[LzhUpdater] 已成功从备份目录全量恢复")

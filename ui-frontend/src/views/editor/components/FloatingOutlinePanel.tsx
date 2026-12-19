@@ -18,6 +18,13 @@ export interface FloatingOutlinePanelProps {
   setOutlineOpen: (open: boolean) => void;
   handleOutlineDock: () => void;
   onWriteWithOutline: (item: { title: string; content: string }) => void;
+  /** 左栏资料树受控 Tab/视图/新建信号（与停靠面板共用同一份状态） */
+  outlineActiveTab?: string;
+  onOutlineActiveTabChange?: (tab: string) => void;
+  outlineViewMode?: 'card' | 'markdown' | 'canvas';
+  onOutlineViewModeChange?: (mode: 'card' | 'markdown' | 'canvas') => void;
+  outlineCreateSignal?: number;
+  onOutlineCreateHandled?: () => void;
 }
 
 export const FloatingOutlinePanel: React.FC<FloatingOutlinePanelProps> = ({
@@ -35,6 +42,12 @@ export const FloatingOutlinePanel: React.FC<FloatingOutlinePanelProps> = ({
   setOutlineOpen,
   handleOutlineDock,
   onWriteWithOutline,
+  outlineActiveTab,
+  onOutlineActiveTabChange,
+  outlineViewMode,
+  onOutlineViewModeChange,
+  outlineCreateSignal,
+  onOutlineCreateHandled,
 }) => {
   if (!outlineOpen || outlineDocked) {
     return null;
@@ -72,6 +85,12 @@ export const FloatingOutlinePanel: React.FC<FloatingOutlinePanelProps> = ({
         onClose={() => setOutlineOpen(false)}
         onDock={handleOutlineDock}
         onWriteWithOutline={onWriteWithOutline}
+        activeTab={outlineActiveTab}
+        onActiveTabChange={onOutlineActiveTabChange}
+        viewMode={outlineViewMode}
+        onViewModeChange={onOutlineViewModeChange}
+        createRequestSignal={outlineCreateSignal}
+        onCreateRequestHandled={onOutlineCreateHandled}
       />
       {/* 右下角拖拽缩放手柄 */}
       <div

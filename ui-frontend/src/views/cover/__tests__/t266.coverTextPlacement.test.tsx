@@ -256,9 +256,11 @@ describe('e 生成请求：封面文字字段名与取值规则未变（桩断�
     expect(body.title).toBe('我的书名');
     expect(body.author).toBe('某作者');
     // 写描述形态只走 V1：请求体里**不再**出现任何参考图字段（T-274 请求体互斥）
+    // 批4-14 起多带排版三键（标题位置/竖排/目标平台），其余键名不变
     expect(Object.keys(body).sort()).toEqual([
       'author', 'height', 'model_id', 'negative_prompt', 'novel_id', 'prompt',
-      'quality', 'seed', 'style_preset', 'style_strength', 'title', 'width',
+      'quality', 'seed', 'style_preset', 'style_strength', 'target_platforms',
+      'title', 'title_position', 'vertical_title', 'width',
     ]);
   });
 

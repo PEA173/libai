@@ -32,6 +32,10 @@ export function gpuLayersText(gpu: GpuLayersInfo | null): { main: string; note: 
   if (gpu.total <= 0) {
     return { main: '层数未能读取', note: '后端这次没给出可用的总层数' };
   }
+  /* 999/999 是后端「全部层」哨兵值，无显卡时直出就是假状态（B46） */
+  if (gpu.offloaded >= 999 || gpu.total >= 999) {
+    return { main: '未检测到可用显卡', note: '当前按 CPU 运行，层数不适用' };
+  }
   return {
     main: '已卸载 ' + gpu.offloaded + '/' + gpu.total + ' 层',
     note: gpu.estimated ? '按显存估算' : '配置指定',
@@ -41,10 +45,10 @@ export function gpuLayersText(gpu: GpuLayersInfo | null): { main: string; note: 
 /** Flash Attention 三态文案：on / off / unsupported（+ 旧后端 unknown） */
 export const FLASH_ATTN_TEXT: Record<FlashAttnState, { label: string; note: string }> = {
   on: { label: '已开启', note: '本机这项确实生效' },
-  off: { label: '未开启', note: '显卡支持但当前没启用，可在模型配置里调整' },
+  off: { label: '未开启', note: '这一项由软件按显卡自动决定、没有手动开关；当前没启用多半是引擎启动参数关掉了它，重启引擎后仍未开启请看诊断信息' },
   unsupported: {
-    label: '不支持（显卡架构低于 SM7.0）',
-    note: '这一项在你机器上不生效：显卡计算能力低于 SM7.0（如 GTX 10 系），开启也不会生效，本页不会显示成已开启',
+    label: '不支持',
+    note: '这台机器的显卡不支持这一项加速，开启也不会生效',
   },
   unknown: { label: '未知（后端未提供此字段）', note: '后端版本较旧，重启后端后再看这一项' },
 };

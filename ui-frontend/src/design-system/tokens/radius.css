@@ -1,9 +1,19 @@
 /* ========================================
  * Design System V2 — Radius Tokens
- * 不是全局统一缩小，而是分级合理
+ * 亮色：控件 10 / 卡片 16 / 浮层 18（原型大圆角）；深色保持原值不变。
  * ======================================== */
 
 :root {
+  --ds-radius-small: 8px;
+  --ds-radius-control: 10px;
+  --ds-radius-card: 16px;
+  --ds-radius-panel: 16px;
+  --ds-radius-floating: 18px;
+  --ds-radius-large: 20px;
+  --ds-radius-pill: 999px;
+}
+
+[data-theme='dark'] {
   --ds-radius-small: 4px;
   --ds-radius-control: 6px;
   --ds-radius-card: 12px;

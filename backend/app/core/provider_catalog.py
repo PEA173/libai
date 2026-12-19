@@ -69,7 +69,9 @@ resolve_base_url / effective_base_url 这两条请求期路径。
 from __future__ import annotations
 
 import os
+import re
 import time
+from urllib.parse import urlsplit, urlunsplit
 from dataclasses import dataclass, field
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -534,6 +536,45 @@ def effective_base_url(
         return explicit.strip()
     pid = provider or ((model.get("provider") if isinstance(model, Mapping) else "") or "")
     return resolve_base_url(str(pid), preference)
+
+
+# 目录里官方端点本身就挂在根路径（/chat/completions 直接拼根）的 provider：
+# 给它们补 /v1 反而拼错。其余云端 OpenAI 兼容端点根路径少 /v1 是旧配置
+# 残留（如 nvidia 存成 https://integrate.api.nvidia.com），自动补齐。
+_ROOT_ENDPOINT_PROVIDERS = frozenset({"perplexity"})
+_VERSION_SEGMENT = re.compile(r"^v\d+(?:beta|alpha)?$", re.IGNORECASE)
+
+
+def normalize_openai_base_url(base_url: str, provider: str = "") -> str:
+    """OpenAI 兼容 baseUrl 归一化（直连 llm_helper 与 DSH 路由共用一份口径）。
+
+    - 带全路径 ``.../chat/completions`` ⇒ 剥掉尾段只留 base（调用方再拼一次
+      不会双拼）；剥完只剩根路径时**不**补 /v1（全路径已表明端点挂在根上）。
+    - 根路径（无 path）少 /v1 ⇒ 补 /v1（perplexity 这类官方根端点除外）。
+    - path 以 ``/api`` 结尾（openrouter 存成 .../api）⇒ 补 /v1。
+    - 已带版本段（/v1、/v4、/v1beta、/api/v3、/compatible-mode/v1 等）或
+      其它挂载路径（/openai、/v1/openai）⇒ 原样保留，只去尾斜杠。
+    非 http(s) / 空串原样返回（去空白），不猜。
+    """
+    raw = str(base_url or "").strip()
+    if not raw.startswith(("http://", "https://")):
+        return raw
+    parts = urlsplit(raw)
+    path = parts.path.rstrip("/")
+    had_full_path = False
+    while path.lower().endswith("/chat/completions"):
+        path = path[: -len("/chat/completions")].rstrip("/")
+        had_full_path = True
+    pid = str(provider or "").strip().lower()
+    entry = get_provider(pid) if pid else None
+    canonical = entry.id if entry is not None else pid
+    if not path:
+        if not had_full_path and canonical not in _ROOT_ENDPOINT_PROVIDERS:
+            path = "/v1"
+    elif path.lower().endswith("/api"):
+        path = path + "/v1"
+    # 版本段 / 其它挂载路径：不增不减
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
 def table_default_url(entry: ProviderEntry) -> str:

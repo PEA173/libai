@@ -14,6 +14,7 @@ entity_resolution_service.py
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
@@ -312,22 +313,27 @@ def _load_ranking_books(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
         ORDER BY rank ASC
         """
     ).fetchall()
+    # 直读 ranking_books 的旁路：IP 对齐/宏观大盘/跨平台机会三页签同源，
+    # 在行→dict 边界统一过共享清洗真源（PUA 解密+形近纠偏）。
+    from app.services.pua_mapping import clean_ranking_text as _clean
+
     result: List[Dict[str, Any]] = []
     for r in rows:
         plat = normalize_platform(r["platform"])
+        clean_name = _clean(str(r["name"] or "")).strip()
         result.append(
             {
                 "book_id": str(r["book_id"] or ""),
                 "rank": int(r["rank"] or 999),
-                "name": str(r["name"] or "").strip(),
-                "norm_name": normalize_title(str(r["name"] or "")),
-                "author": str(r["author"] or "").strip(),
-                "category": str(r["category"] or "").strip(),
+                "name": clean_name,
+                "norm_name": normalize_title(clean_name),
+                "author": _clean(str(r["author"] or "")).strip(),
+                "category": _clean(str(r["category"] or "")).strip(),
                 "words": int(r["words"] or 0),
                 "platform": plat,
                 "heat": int(r["heat"] or 0),
-                "tags": str(r["tags"] or ""),
-                "description": str(r["description"] or ""),
+                "tags": _clean(str(r["tags"] or "")),
+                "description": _clean(str(r["description"] or "")),
                 "cover_url": str(r["cover_url"] or ""),
                 "rank_type": str(r["rank_type"] or ""),
                 "gender": str(r["gender"] or ""),
@@ -1286,24 +1292,66 @@ def _score_short_drama_adaptation(
     }
 
 
+def _migration_diag(reason: str, **kw: Any) -> Dict[str, Any]:
+    """跨平台机会空因诊断（前端空态按真因说话，不许一律提示同步）。"""
+    base: Dict[str, Any] = {
+        "reason": reason,
+        "sourcePlatform": "",
+        "targetPlatform": "",
+        "sourceBookCount": 0,
+        "targetBookCount": 0,
+        "activePlatformCount": 0,
+        "platformBookCounts": {},
+        "evaluatedTermCount": 0,
+        "nearestCandidates": [],
+    }
+    base.update(kw)
+    return base
+
+
 def get_cross_platform_migration_opportunities(
     source_platform: str = "",
     target_platform: str = "",
     limit: int = 24,
 ) -> List[Dict[str, Any]]:
-    """0-token 跨平台热梗/题材迁移机会分析：
+    """兼容旧签名：只要机会列表。空因诊断走 *_with_diagnostics。"""
+    items, _diag = get_cross_platform_migration_with_diagnostics(
+        source_platform=source_platform,
+        target_platform=target_platform,
+        limit=limit,
+    )
+    return items
+
+
+def get_cross_platform_migration_with_diagnostics(
+    source_platform: str = "",
+    target_platform: str = "",
+    limit: int = 24,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """0-token 跨平台热梗/题材迁移机会分析 + 结构化空因。
+
     找出在来源平台已验证高热、但在目标平台尚属空白或早期萌芽的题材与热梗。
+    零结果时 diag.reason 区分：no_database / no_books /
+    insufficient_active_platforms / source_not_active / target_not_active /
+    same_platform / no_evaluated_terms / below_threshold，并带来源/目标
+    样本数、评估词数与最接近门槛的候选——前端据此说人话，真没同步
+    才提示同步（2026-12-19 假空态事故：已聚合 7 平台 3004 本却提示
+    「请先同步至少 2 个平台」）。
     """
+    norm_src = normalize_platform(source_platform) if source_platform.strip() else ""
+    norm_tgt = normalize_platform(target_platform) if target_platform.strip() else ""
     conn = _open_crawler_db()
     if conn is None:
-        return []
+        return [], _migration_diag(
+            "no_database", sourcePlatform=norm_src, targetPlatform=norm_tgt)
     try:
         rows = _load_ranking_books(conn)
     finally:
         conn.close()
 
     if not rows:
-        return []
+        return [], _migration_diag(
+            "no_books", sourcePlatform=norm_src, targetPlatform=norm_tgt)
 
     # 按 (platform, norm_name) 去重，避免同一本书在多榜重复计数
     plat_books: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -1317,8 +1365,23 @@ def get_cross_platform_migration_opportunities(
         plat_books[p].append(b)
 
     active_platforms = [p for p, blist in plat_books.items() if len(blist) >= 5]
+    platform_counts = {p: len(blist) for p, blist in plat_books.items()}
+    diag_base = {
+        "sourcePlatform": norm_src,
+        "targetPlatform": norm_tgt,
+        "sourceBookCount": platform_counts.get(norm_src, 0) if norm_src else 0,
+        "targetBookCount": platform_counts.get(norm_tgt, 0) if norm_tgt else 0,
+        "activePlatformCount": len(active_platforms),
+        "platformBookCounts": platform_counts,
+    }
     if len(active_platforms) < 2:
-        return []
+        return [], _migration_diag("insufficient_active_platforms", **diag_base)
+    if norm_src and norm_src not in active_platforms:
+        return [], _migration_diag("source_not_active", **diag_base)
+    if norm_tgt and norm_tgt not in active_platforms:
+        return [], _migration_diag("target_not_active", **diag_base)
+    if norm_src and norm_src == norm_tgt:
+        return [], _migration_diag("same_platform", **diag_base)
 
     # 统计每个平台下各热梗/题材命中的去重书籍列表
     plat_term_books: Dict[str, Dict[str, List[Dict[str, Any]]]] = {
@@ -1328,9 +1391,6 @@ def get_cross_platform_migration_opportunities(
         for b in plat_books[p]:
             for term in _extract_book_trope_terms(b):
                 plat_term_books[p][term].append(b)
-
-    norm_src = normalize_platform(source_platform) if source_platform.strip() else ""
-    norm_tgt = normalize_platform(target_platform) if target_platform.strip() else ""
 
     pairs: List[Tuple[str, str]] = []
     for sp in active_platforms:
@@ -1344,6 +1404,8 @@ def get_cross_platform_migration_opportunities(
             pairs.append((sp, tp))
 
     opportunities: List[Dict[str, Any]] = []
+    evaluated_terms = 0
+    nearest: List[Dict[str, Any]] = []
     for sp, tp in pairs:
         src_total = max(1, len(plat_books[sp]))
         tgt_total = max(1, len(plat_books[tp]))
@@ -1351,22 +1413,41 @@ def get_cross_platform_migration_opportunities(
             s_cnt = len(s_books)
             if s_cnt < 2:
                 continue
+            evaluated_terms += 1
             t_books = plat_term_books[tp].get(term, [])
             t_cnt = len(t_books)
             s_share = round(s_cnt / src_total * 100.0, 1)
             t_share = round(t_cnt / tgt_total * 100.0, 1)
 
-            # 筛选条件：来源平台热、目标平台空白或明显低密度（套利空间）
+            # 筛选条件：来源平台热、目标平台空白或明显低密度（套利空间）。
+            # 2026-12-19 阈值校正（起点→番茄零条根因）：旧「早期萌芽」用
+            # 绝对数 t_cnt<=3，目标平台样本越大越不可能满足——番茄在榜
+            # 上千本时任何热梗都有 >3 本命中，该档对大样本目标恒为空；
+            # 「高势能差」2.5 倍占比差同样过严。现按占比判：萌芽 =
+            # 目标占比 <=0.5%（或绝对数 <=3，小样本目标仍适用）且来源
+            # 占比 >=1% 且 >=目标 1.8 倍；高势能差 = 来源 >=4 本、
+            # 占比 >=1% 且 >=目标 2.0 倍。仍是真门槛，不为凑数编机会。
+            emerging_cap = max(3, round(tgt_total * 0.005))
             if t_cnt == 0:
                 stage_code = "blue_ocean"
                 stage_label = "蓝海空白"
-            elif t_cnt <= 3 and s_share >= max(t_share * 1.8, 1.0):
+            elif t_cnt <= emerging_cap and s_share >= max(t_share * 1.8, 1.0):
                 stage_code = "emerging"
                 stage_label = "早期萌芽"
-            elif s_share >= t_share * 2.5 and s_cnt >= 4:
+            elif s_share >= t_share * 2.0 and s_cnt >= 4 and s_share >= 1.0:
                 stage_code = "high_momentum"
                 stage_label = "高势能差"
             else:
+                nearest.append({
+                    "trope": term,
+                    "sourcePlatform": sp,
+                    "targetPlatform": tp,
+                    "sourceCount": s_cnt,
+                    "sourceShare": s_share,
+                    "targetCount": t_cnt,
+                    "targetShare": t_share,
+                    "shareRatio": round(s_share / max(t_share, 0.1), 2),
+                })
                 continue
 
             # 计算迁移机会分（0~99）
@@ -1420,6 +1501,7 @@ def get_cross_platform_migration_opportunities(
             )
 
     opportunities.sort(key=lambda x: (-x["opportunityScore"], -x["sourceCount"], x["targetCount"]))
+    nearest.sort(key=lambda x: (-x["shareRatio"], -x["sourceCount"]))
     if not norm_src and not norm_tgt:
         deduped: List[Dict[str, Any]] = []
         trope_seen: Counter[str] = Counter()
@@ -1430,5 +1512,73 @@ def get_cross_platform_migration_opportunities(
             deduped.append(op)
             if len(deduped) >= limit:
                 break
-        return deduped
-    return opportunities[:limit]
+        final = deduped
+    else:
+        final = opportunities[:limit]
+    if final:
+        reason = "ok"
+    elif evaluated_terms == 0:
+        reason = "no_evaluated_terms"
+    else:
+        reason = "below_threshold"
+    diag = _migration_diag(
+        reason,
+        **diag_base,
+        evaluatedTermCount=evaluated_terms,
+        nearestCandidates=nearest[:5],
+    )
+    return final, diag
+
+
+def get_entities_diagnostics(
+    search: Optional[str],
+    match_type: str,
+    entity_count: int,
+) -> Dict[str, Any]:
+    """IP 对齐页签空因诊断：区分没数据/搜不到/无跨端匹配/被类型筛选滤掉。"""
+    meta = get_dataset_meta()
+    diag: Dict[str, Any] = {
+        "reason": "ok" if entity_count else "no_cross_platform_match",
+        "totalBooks": meta.get("totalBooks", 0),
+        "platformCount": meta.get("platformCount", 0),
+        "search": (search or "").strip(),
+        "searchMatchedBooks": 0,
+        "matchType": match_type or "all",
+    }
+    if entity_count:
+        return diag
+    if not meta.get("totalBooks"):
+        diag["reason"] = "no_books"
+        return diag
+    if search and search.strip():
+        kw = search.strip().lower()
+        conn = _open_crawler_db()
+        matched = 0
+        if conn is not None:
+            try:
+                books = _load_ranking_books(conn)
+                matched = sum(
+                    1 for b in books
+                    if kw in b["name"].lower() or kw in b["author"].lower()
+                    or kw in b["category"].lower()
+                    or kw in b["description"].lower() or kw in b["tags"].lower()
+                )
+            finally:
+                conn.close()
+        diag["searchMatchedBooks"] = matched
+        diag["reason"] = "search_no_cross_platform" if matched else "search_no_match"
+    elif match_type and match_type != "all":
+        diag["reason"] = "filtered_by_match_type"
+    return diag
+
+
+def get_macro_diagnostics(trend_count: int) -> Dict[str, Any]:
+    """宏观大盘页签空因诊断：区分没数据与有书但无题材聚合。"""
+    meta = get_dataset_meta()
+    return {
+        "reason": "ok" if trend_count else (
+            "no_books" if not meta.get("totalBooks") else "no_genre_data"),
+        "totalBooks": meta.get("totalBooks", 0),
+        "platformCount": meta.get("platformCount", 0),
+        "snapshotDays": meta.get("snapshotDays", 0),
+    }

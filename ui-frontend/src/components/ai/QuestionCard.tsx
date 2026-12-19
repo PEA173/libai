@@ -41,6 +41,8 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
 }) => {
   const [step, setStep] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  /** 卡片收起/展开：收起后只留问题标题栏，避免长选项把对话区挤没 */
+  const [collapsed, setCollapsed] = useState(false);
   /** 每个问题已选中的选项 label 列表 */
   const [selectedMap, setSelectedMap] = useState<Record<string, string[]>>({});
   /** 每个问题内嵌「其他」输入框文本（无字数上限） */
@@ -235,7 +237,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           alignItems: 'flex-start',
           justifyContent: 'space-between',
           gap: 10,
-          marginBottom: 12,
+          marginBottom: collapsed ? 0 : 12,
         }}
       >
         <div style={{ minWidth: 0, flex: 1 }}>
@@ -280,7 +282,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               color: step <= 0 ? 'var(--ds-text-tertiary)' : 'var(--ds-text-secondary)',
               cursor: disabled || step <= 0 ? 'not-allowed' : 'pointer',
               opacity: step <= 0 ? 0.45 : 1,
-              display: 'inline-flex',
+              display: collapsed ? 'none' : 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
@@ -307,12 +309,34 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               color: step >= totalSteps - 1 ? 'var(--ds-text-tertiary)' : 'var(--ds-text-secondary)',
               cursor: disabled || step >= totalSteps - 1 ? 'not-allowed' : 'pointer',
               opacity: step >= totalSteps - 1 ? 0.45 : 1,
-              display: 'inline-flex',
+              display: collapsed ? 'none' : 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
             ∨
+          </button>
+          <button
+            type="button"
+            aria-label={collapsed ? '展开提问卡片' : '收起提问卡片'}
+            aria-expanded={!collapsed}
+            title={collapsed ? '展开' : '收起'}
+            onClick={() => setCollapsed((v) => !v)}
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 6,
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--ds-text-secondary)',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 12,
+            }}
+          >
+            {collapsed ? '▸' : '▾'}
           </button>
           <button
             type="button"
@@ -338,7 +362,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
         </div>
       </div>
 
-      {/* 主体：问题选项 + 内嵌「其他」 或 末尾独立「其他」 */}
+      {/* 主体：问题选项 + 内嵌「其他」 或 末尾独立「其他」（收起时整块隐藏） */}
+      {!collapsed && (
+      <>
       {!isStandaloneOtherStep && currentQuestion ? (
         <div>
           {currentQuestion.detail && (
@@ -361,77 +387,99 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           )}
 
           {currentOptions.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {currentOptions.map((opt, idx) => {
                 const letter = OPTION_LETTERS[idx] || String(idx + 1);
                 const selected = currentSelected.includes(opt.label);
                 const focused = focusIdx === idx;
+                const recommended = /\(Recommended\)|（推荐）|\(推荐\)/i.test(opt.label);
+                const displayLabel = opt.label.replace(/\s*[（(](Recommended|推荐)[）)]\s*/i, '').trim();
                 return (
                   <button
                     key={`${currentQuestion.id}-${opt.label}-${idx}`}
                     type="button"
                     disabled={disabled}
+                    aria-pressed={selected}
                     onMouseEnter={() => setFocusIdx(idx)}
                     onClick={() => handleOptionClick(opt.label)}
+                    title={opt.description ? `${displayLabel}：${opt.description}` : displayLabel}
                     style={{
                       width: '100%',
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
                       gap: 10,
                       textAlign: 'left',
-                      padding: '8px 10px',
-                      borderRadius: 8,
+                      padding: '10px 12px',
+                      borderRadius: 10,
                       fontSize: 13,
                       cursor: disabled ? 'not-allowed' : 'pointer',
                       background: selected
                         ? 'var(--ds-accent-soft)'
                         : focused
                           ? 'var(--ds-surface-hover)'
-                          : 'transparent',
-                      border: `1px solid ${selected ? 'var(--ds-accent)' : 'transparent'}`,
+                          : 'var(--ds-surface)',
+                      border: `1px solid ${selected ? 'var(--ds-accent)' : 'var(--ds-border)'}`,
+                      boxShadow: selected ? '0 0 0 1px var(--ds-accent) inset' : 'none',
                       color: 'var(--ds-text-primary)',
                       opacity: disabled ? 0.6 : 1,
                       transition: 'background 0.12s ease, border-color 0.12s ease',
                     }}
                   >
-                    <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 1 }}>
-                      <span
-                        style={{
-                          fontWeight: 700,
-                          fontSize: 12.5,
-                          color: selected ? 'var(--ds-accent)' : 'var(--ds-text-secondary)',
-                          flexShrink: 0,
-                          minWidth: 14,
-                        }}
-                      >
-                        {letter}
-                      </span>
-                      <span style={{ fontWeight: 500, color: 'var(--ds-text-primary)', flexShrink: 0 }}>
-                        {opt.label}
+                    <span
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: '50%',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontWeight: 700,
+                        fontSize: 12,
+                        flexShrink: 0,
+                        marginTop: 1,
+                        background: selected ? 'var(--ds-accent)' : 'var(--ds-surface-hover)',
+                        color: selected ? 'var(--ds-text-inverse)' : 'var(--ds-text-secondary)',
+                        border: `1px solid ${selected ? 'var(--ds-accent)' : 'var(--ds-border)'}`,
+                      }}
+                    >
+                      {selected ? '✓' : letter}
+                    </span>
+                    <span style={{ minWidth: 0, flex: 1 }}>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 600, lineHeight: 1.45, color: 'var(--ds-text-primary)' }}>
+                          {displayLabel}
+                        </span>
+                        {recommended && (
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              padding: '1px 7px',
+                              borderRadius: 999,
+                              background: 'var(--ds-accent)',
+                              color: 'var(--ds-text-inverse)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            推荐
+                          </span>
+                        )}
                       </span>
                       {opt.description && (
                         <span
                           style={{
+                            display: 'block',
+                            marginTop: 3,
                             fontSize: 12,
-                            color: 'var(--ds-text-tertiary)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
+                            lineHeight: 1.6,
+                            color: 'var(--ds-text-secondary)',
+                            overflowWrap: 'anywhere',
+                            whiteSpace: 'normal',
                           }}
                         >
                           {opt.description}
                         </span>
                       )}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        color: selected ? 'var(--ds-accent)' : 'var(--ds-text-tertiary)',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {selected ? '✓' : focused ? '↑ ↓' : ''}
                     </span>
                   </button>
                 );
@@ -445,8 +493,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
               display: 'flex',
               alignItems: 'center',
               gap: 10,
-              marginTop: 8,
-              padding: '6px 10px 4px',
+              marginTop: 6,
+              padding: '8px 12px',
+              borderRadius: 10,
+              border: '1px dashed var(--ds-border)',
+              background: 'var(--ds-surface)',
             }}
           >
             <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--ds-text-secondary)', flexShrink: 0 }}>
@@ -467,7 +518,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
                 flex: 1,
                 minWidth: 0,
                 border: 'none',
-                borderBottom: '1px solid var(--ds-border)',
+                borderBottom: 'none',
                 background: 'transparent',
                 color: 'var(--ds-text-primary)',
                 fontSize: 12.5,
@@ -613,6 +664,8 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

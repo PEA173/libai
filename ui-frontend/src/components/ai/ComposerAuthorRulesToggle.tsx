@@ -39,7 +39,10 @@ export function authorRulesStateLabel(mode: AuthorRulesMode): string {
   return mode === 'on' ? '开' : '关';
 }
 
-export function authorRulesHint(mode: AuthorRulesMode): string {
+export function authorRulesHint(mode: AuthorRulesMode, hasNovel = true): string {
+  if (mode === 'on' && !hasNovel) {
+    return '作者规则 · 开（未指定作品）：这一轮没有作品规则可注入，选定作品后才生效。';
+  }
   if (mode === 'on') {
     return '作者规则 · 开：本轮注入当前作品的文风与禁忌约束，悬停可查看注入全文。';
   }
@@ -332,13 +335,15 @@ export const ComposerAuthorRulesToggle: React.FC<{
   testId?: string;
 }> = ({ mode, onChange, disabled = false, novelId, testId = COMPOSER_RULES_TESTID }) => {
   const on = mode === 'on';
-  const label = '规则 · ' + authorRulesStateLabel(mode);
-  const hint = authorRulesHint(mode);
+  const hasNovel = novelId !== undefined && novelId !== '' && novelId !== null;
+  const label = on && !hasNovel ? '规则 · 无作品' : '规则 · ' + authorRulesStateLabel(mode);
+  const hint = authorRulesHint(mode, hasNovel);
   return (
     <Popover
       content={<AuthorRulesPeek novelId={novelId} enabled={on} />}
       placement="topLeft"
       mouseEnterDelay={0.25}
+      overlayStyle={{ maxWidth: 'calc(100vw - 24px)' }}
     >
       <button
         type="button"
@@ -359,8 +364,8 @@ export const ComposerAuthorRulesToggle: React.FC<{
           padding: '0 var(--ds-space-2)',
           border: 0,
           borderRadius: AI_COMPOSER_METRICS.radius,
-          background: on ? 'var(--ds-info-a10)' : 'transparent',
-          color: on ? 'var(--ds-info-500)' : 'var(--ds-text-tertiary)',
+          background: on && hasNovel ? 'var(--ds-accent-soft)' : 'transparent',
+          color: on && hasNovel ? 'var(--ds-accent)' : 'var(--ds-text-tertiary)',
           fontSize: 'var(--ds-text-caption)',
           lineHeight: 1,
           whiteSpace: 'nowrap',
@@ -373,6 +378,7 @@ export const ComposerAuthorRulesToggle: React.FC<{
       >
         {rulesIcon}
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
+        <span aria-hidden="true" style={{ fontSize: 9, opacity: 0.7 }}>▾</span>
       </button>
     </Popover>
   );

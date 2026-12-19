@@ -1,5 +1,6 @@
 /**
- * AnalyzeProcessSteps — 四步识别过程可视化（H.2）
+ * AnalyzeProcessSteps — 四步识别方法说明（H.2）。后端不回报分步进度，
+ * idle 时一律不打勾，禁止冒充实时进度。
  * 事实重建 → 信息状态重建 → 现象解释 → 证据验证
  */
 const STEPS = [

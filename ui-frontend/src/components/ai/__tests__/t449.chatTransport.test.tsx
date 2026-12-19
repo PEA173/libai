@@ -12,7 +12,7 @@
  * 不跑真网络：fetch 用桩（可挂起、可一次性吐帧），WebSocket 用可编排的假实现。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/react';
+import { cleanup } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 
 import {
@@ -24,9 +24,7 @@ import {
   __setWebSocketFactoryForTest,
   openChatStreamTransport,
   readChatTransportMode,
-  writeChatTransportMode,
 } from '../../../api/aiWs';
-import { ChatTransportSettings } from '../ChatTransportSettings';
 
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
@@ -428,21 +426,11 @@ describe('设置项三态', () => {
     expect(acc).toBe('直达');
   });
 
-  it('默认自动档；三态可持久化并被设置项读回', () => {
+  it('连接方式手动档已移出：恒自动，旧存量手动值不生效', () => {
+    window.localStorage.setItem('ai_panel_chat_transport', 'ws');
+    __resetChatTransportModeForTest();
     expect(readChatTransportMode()).toBe('auto');
-    writeChatTransportMode('ws');
-    expect(readChatTransportMode()).toBe('ws');
-    expect(window.localStorage.getItem('ai_panel_chat_transport')).toBe('ws');
-  });
-
-  it('设置项渲染三态，切换后写入存储', () => {
-    writeChatTransportMode('auto');
-    render(<ChatTransportSettings />);
-    expect(screen.getByText('对话连接方式')).toBeInTheDocument();
-    expect(screen.getByText('自动')).toBeInTheDocument();
-    expect(screen.getByText('标准')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('备用通道'));
-    expect(window.localStorage.getItem('ai_panel_chat_transport')).toBe('ws');
+    expect(window.localStorage.getItem('ai_panel_chat_transport')).toBeNull();
   });
 
   it('判定阈值：首字节 15s / 首个业务帧 25s / 业务帧间隔 20s', () => {

@@ -75,6 +75,8 @@ export const ROUTE_PATHS: readonly string[] = [
   '/settings/mcp',
   '/mcp',
   '/plugins',
+  /* 微插件运行页：此前漏登记，routeConsistency h 条一直红，标签恢复也会误丢它 */
+  '/plugins/run/:slug',
   '/settings/plugins',
   '/history',
   /* 错误页（/404 自身是兜底页，不属于"必须渲染出正常内容"的口径） */

@@ -58,8 +58,9 @@ def test_merge_guard_result_hides_internal_module_name():
         },
     )
     assert "ProseForge" not in out.disclaimer
-    assert "[质量提醒]" in out.disclaimer
-    assert "单章破折号偏多" in out.disclaimer
+    assert "[质量提醒]" not in out.disclaimer
+    assert "单章破折号偏多" not in out.disclaimer
+    assert "提示" in out.disclaimer
 
 
 def test_ollama_test_endpoint_accepts_model_name_without_gguf_path():

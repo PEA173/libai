@@ -391,7 +391,8 @@ const ModelStatusIndicator: React.FC<ModelStatusIndicatorProps> = ({ modelId, is
           alignItems: 'center',
           gap: 4,
           fontSize: 11,
-          color: 'var(--ds-warning)',
+          /* C-12：测速中是进行态不是警告，中性色 */
+          color: 'var(--ds-text-secondary)',
           userSelect: 'none',
         }}
       >
@@ -607,7 +608,8 @@ const ModelStatusIndicator: React.FC<ModelStatusIndicatorProps> = ({ modelId, is
           }}
         />
         <span style={{ color: 'var(--ds-success)' }}>
-          {latency ? formatLatency(latency) : '已连接'}
+          {/* 裸「32.1s」没人知道是什么：标明是模型响应耗时 */}
+          {latency ? `响应 ${formatLatency(latency)}` : '已连接'}
         </span>
         {modeLabel && (
           <span style={{

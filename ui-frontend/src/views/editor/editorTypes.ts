@@ -4,7 +4,7 @@
  */
 import React from 'react';
 import type { ChatToolCallEntry } from '../../components/ai/chat-renderer';
-import type { MessageTimelineItem } from '../../api/ai';
+import type { ChatContextManifest, MessageTimelineItem } from '../../api/ai';
 
 /* ========== 接口类型 ========== */
 
@@ -88,6 +88,8 @@ export interface AIMessage {
   toolCalls?: ChatToolCallEntry[];
   /** 消息时间线（SSE 到达序）：存在时思考块/工具行/正文按真实顺序穿插渲染，旧消息回退顶部堆叠 */
   timeline?: MessageTimelineItem[];
+  /** 本轮上下文清单（后端 context_manifest 事件）：带了什么、多少字，气泡下展示 */
+  contextManifest?: ChatContextManifest;
 }
 
 /** P3：创作面板 @上下文锚定——作者显式钉住的作品上下文，
@@ -117,6 +119,8 @@ export interface InlineAIResultState {
    * 不会再出现"后端没连上，把原文截断当润色结果写进正文"。
    */
   error?: string;
+  /** P0-2 标注：本轮带了什么（仅选区 / 选区+前文+章首），浮层渲染 */
+  contextNote?: string;
   originalText: string;
   loading: boolean;
   thinking?: string;

@@ -20,12 +20,11 @@ import {
   PlusOutlined,
   EyeOutlined,
   CopyOutlined,
-  FileTextOutlined,
   ReloadOutlined,
   BulbOutlined,
 } from '@ant-design/icons';
 import { useParams } from 'react-router-dom';
-import { inspirationApi, deconstructBook } from '@/api/inspiration';
+import { inspirationApi } from '@/api/inspiration';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 
 const { Title, Text, Paragraph } = Typography;
@@ -120,17 +119,8 @@ export const InspirationSourceProcessor: React.FC<InspirationSourceProcessorProp
     }
   };
 
-  const handleDeconstruct = async (workId: string) => {
-    setLoading(true);
-    try {
-      await deconstructBook(workId, 'fanqie', 'L2');
-      message.success('解构任务已提交');
-    } catch (e: any) {
-      message.error(`解构失败: ${e?.response?.data?.detail || e?.message}`);
-    } finally {
-      setLoading(false);
-    }
-  };
+  // 「深度拆解」入口已下线：此前拿 source_work（书名）当书籍 ID、
+  // 写死番茄平台、结果丢弃却报「任务已提交」。拆书走「拆书分析」来源。
 
   const handleView = (item: InspirationObject) => {
     setSelectedInspiration(item);
@@ -183,7 +173,7 @@ export const InspirationSourceProcessor: React.FC<InspirationSourceProcessorProp
         <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>来源处理 · 真实接入</Tag>
       </div>
       <Text type="secondary" style={{ fontSize: 13, display: 'block', marginBottom: 16 }}>
-        管理你的灵感素材：搜索、创建、解构。完成后点击下方按钮推进到下一个来源（或完成孵化）。
+        管理你的灵感素材：搜索、创建、拆解。完成后点击下方按钮推进到下一个来源（或完成孵化）。
       </Text>
 
       <Card style={{ marginBottom: 16 }}>
@@ -220,11 +210,6 @@ export const InspirationSourceProcessor: React.FC<InspirationSourceProcessorProp
                 <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => handleAddToPool(item)}>
                   加入卡池
                 </Button>,
-                item.source_type !== 'manual' && item.source_work && (
-                  <Button type="link" size="small" icon={<FileTextOutlined />} onClick={() => handleDeconstruct(item.source_work)}>
-                    深度解构
-                  </Button>
-                ),
               ]}
             >
               <List.Item.Meta
@@ -290,9 +275,11 @@ export const InspirationSourceProcessor: React.FC<InspirationSourceProcessorProp
                   <Text>{selectedInspiration.source_work}</Text>
                 </>
               )}
-              <Divider>用途</Divider>
+              <Divider>素材角色</Divider>
               <Tag color={selectedInspiration.usage === 'core' ? 'red' : selectedInspiration.usage === 'contrast' ? 'orange' : 'blue'}>
-                {selectedInspiration.usage}
+                {selectedInspiration.usage === 'core' ? '核心素材（生成优先采用）'
+                  : selectedInspiration.usage === 'contrast' ? '对比素材（只作反例）'
+                  : '参考素材（可借鉴）'}
               </Tag>
             </Space>
           </div>
@@ -313,10 +300,10 @@ export const InspirationSourceProcessor: React.FC<InspirationSourceProcessorProp
           <Input.TextArea placeholder="证据/原文片段" rows={2} value={newInspiration.evidence} onChange={e => setNewInspiration({...newInspiration, evidence: e.target.value})} />
           <Space>
             <Input placeholder="来源作品" value={newInspiration.source_work} onChange={e => setNewInspiration({...newInspiration, source_work: e.target.value})} style={{ width: 200 }} />
-            <Select value={newInspiration.usage} onChange={v => setNewInspiration({...newInspiration, usage: v})} style={{ width: 140 }}>
-              <Select.Option value="reference">参考</Select.Option>
-              <Select.Option value="core">核心</Select.Option>
-              <Select.Option value="contrast">对比</Select.Option>
+            <Select value={newInspiration.usage} onChange={v => setNewInspiration({...newInspiration, usage: v})} style={{ width: 220 }} aria-label="素材角色">
+              <Select.Option value="reference">参考素材（可借鉴）</Select.Option>
+              <Select.Option value="core">核心素材（生成优先采用）</Select.Option>
+              <Select.Option value="contrast">对比素材（只作反例）</Select.Option>
             </Select>
           </Space>
         </Space>

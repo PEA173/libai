@@ -25,7 +25,6 @@ import {
   ExportConversationButton,
 } from '@/components/ai/ConversationExport';
 import { estimateTokensFromMessages, estimateTokensFromText } from '@/components/ai/ContextMeter';
-import { CREATIVE_BODY_COMMANDS, QuickCommandRow } from '@/components/ai/QuickCommandRow';
 
 /** jsdom 没有 Blob URL 与下载：给导出按钮测试补最小桩 */
 beforeAll(() => {
@@ -188,30 +187,5 @@ describe('上下文计量（估算口径）', () => {
   it('会话消息按总字数折算', () => {
     expect(estimateTokensFromMessages([{ content: '123' }, { content: '456' }])).toBe(2);
     expect(estimateTokensFromMessages(null)).toBe(0);
-  });
-});
-
-describe('创作快捷指令行', () => {
-  it('六个正文向指令，键唯一且都带 prompt', () => {
-    expect(CREATIVE_BODY_COMMANDS).toHaveLength(6);
-    expect(new Set(CREATIVE_BODY_COMMANDS.map((c) => c.key)).size).toBe(6);
-    for (const c of CREATIVE_BODY_COMMANDS) expect(c.prompt.trim().length).toBeGreaterThan(10);
-    expect(CREATIVE_BODY_COMMANDS.map((c) => c.short)).toEqual([
-      '分析本章', '找问题', '润色建议', '续写方向', '伏笔检查', '节奏诊断',
-    ]);
-  });
-
-  it('提示词明确「只给建议/不要改写」，避免被当写操作执行', () => {
-    for (const c of CREATIVE_BODY_COMMANDS) {
-      expect(c.prompt).toMatch(/不要(直接)?(给|改写|输出)|只给建议|只做分析|只给方案/);
-    }
-  });
-
-  it('点击只回调 onPick（组件自身不执行任何动作）', () => {
-    const onPick = vi.fn();
-    render(<QuickCommandRow commands={CREATIVE_BODY_COMMANDS} onPick={onPick} />);
-    fireEvent.click(screen.getByTestId('quick-command-rhythm-diagnose'));
-    expect(onPick).toHaveBeenCalledTimes(1);
-    expect(onPick.mock.calls[0][0].key).toBe('rhythm-diagnose');
   });
 });

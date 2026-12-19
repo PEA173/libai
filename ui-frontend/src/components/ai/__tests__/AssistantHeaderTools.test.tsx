@@ -35,15 +35,18 @@ function read(rel: string): string {
 }
 
 const PANELS = {
-  孵化面板: 'components/incubation/AICopilotPanel.tsx',
-  创作面板: 'views/editor/ChapterEditor.tsx',
+  全局面板: 'components/GlobalAIAssistant.tsx',
 } as const;
 
 describe('a 共享头部组件被多处复用（面板里没有第二份图标数组）', () => {
   it('两处面板都 import 了同一个 AssistantHeaderTools 并渲染它', () => {
     for (const rel of Object.values(PANELS)) {
       const src = read(rel);
-      expect(src, `${rel} 应当复用共享头部组件`).toContain("from '@/components/ai/AssistantHeaderTools'");
+      expect(
+        src.includes("from '@/components/ai/AssistantHeaderTools'") ||
+          src.includes("from './ai/AssistantHeaderTools'"),
+        `${rel} 应当复用共享头部组件`,
+      ).toBe(true);
       expect(src, `${rel} 应当真的渲染 <AssistantHeaderTools`).toMatch(/<AssistantHeaderTools[\s>]/);
     }
   });
@@ -51,23 +54,20 @@ describe('a 共享头部组件被多处复用（面板里没有第二份图标�
   it('面板不再各自实现「记忆 / 搜索 / 导出」三颗图标', () => {
     // 这三颗原来每个面板各写一份（还各配一个 Trigger 组件）。接了共享目录之后，
     // 面板文件里不该再出现这些组件名，否则就是又长出了一套。
+    // 全局面板的导出在「⋯ 更多」菜单里用 ExportConversationButton 是合法的；
+    // 导出按钮在「⋯ 更多」菜单里合法，不在此列。
     for (const rel of Object.values(PANELS)) {
       const src = read(rel);
-      for (const legacy of ['MemoryCapsuleTrigger', 'MessageSearchTrigger', 'ExportConversationButton']) {
+      for (const legacy of ['MemoryCapsuleTrigger', 'MessageSearchTrigger']) {
         expect(src, `${rel} 不应再自行拼装 ${legacy}`).not.toContain(legacy);
       }
     }
   });
 
   it('面板头部不再自带图标字面量（icon={<XxxOutlined />} 在头部区块里绝迹）', () => {
-    const copilot = read(PANELS.孵化面板);
-    const headerBlock = copilot.slice(copilot.indexOf('headerActions={'), copilot.indexOf('tabs={['));
-    expect(headerBlock).not.toMatch(/icon=\{</);
-    const editor = read(PANELS.创作面板);
+    const editor = read(PANELS.全局面板);
     const editorHeader = editor.slice(editor.indexOf('headerActions={'), editor.indexOf('footerMeta='));
     expect(editorHeader).not.toMatch(/icon=\{</);
-    // 创作面板那颗 emoji 图标也一并消失
-    expect(editorHeader).not.toContain('🏛️');
   });
 
   it('目录本身是唯一真源：每个 id 都有图标与人话提示', () => {
@@ -78,7 +78,7 @@ describe('a 共享头部组件被多处复用（面板里没有第二份图标�
     }
   });
 
-  it('三处面板全部接线（T-329 起 3/3，不再是 2/3）', () => {
+  it('现存面板全部接线（孵化面板已删，孵化页走全局面板）', () => {
     // T-329 把全局面板也接了进来：它原来自己手写四颗图标，其中两颗（新对话 / 清空对话）
     // 点下去是同一个动作、图标还不一样。现在三处都只报 id。
     const globalSrc = read('components/GlobalAIAssistant.tsx');
@@ -128,16 +128,10 @@ describe('b 每颗图标都有 tooltip，且是人话（无内部术语）', () 
     // jsdom 里悬停不弹浮层，这里断言"接线方式"，真浮动提示由 e2e 在真浏览器里验。
     const src = fs.readFileSync(path.join(SRC, 'components/ai/AssistantHeaderTools.tsx'), 'utf8');
     expect(src).toMatch(/<Tooltip[^>]*title=\{tip\}/);
-    render(<AssistantHeaderTools tools={['clear']} handlers={{}} />);
+    render(<AssistantHeaderTools tools={['sessions']} handlers={{}} />);
     const btn = screen.getByTestId('assistant-header-tools').querySelector('button')!;
     expect(btn.getAttribute('title')).toBeNull();
     cleanup();
   });
 
-  it('开关型工具在开启后说的是「再点一下会怎样」', () => {
-    render(<AssistantHeaderTools tools={['memory']} state={{ memory: { active: true } }} handlers={{}} />);
-    const btn = screen.getByTestId('assistant-header-tools').querySelector('button')!;
-    expect(btn.getAttribute('data-tooltip')).toBe(ASSISTANT_HEADER_TOOLS.memory.tooltipActive);
-    cleanup();
-  });
 });

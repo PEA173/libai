@@ -1457,9 +1457,14 @@ async def run_assistant_tool_loop(
                             **_retry_meta,
                         }):
                             yield evt
+                        _cap_perm = auth.permission if isinstance(auth.permission, dict) else {}
                         async for evt in emit("tool_confirm", {
                             "tool": name, "tool_call_id": tool_call_id, "arguments": exec_args,
                             "command_preview": command_preview,
+                            # 外部操控能力确认：前端据此出「临时允许 / 总是允许 / 拒绝」
+                            **({"capability": _cap_perm.get("capability"),
+                                "capability_label": _cap_perm.get("capability_label")}
+                               if _cap_perm.get("capability") else {}),
                             **_retry_meta,
                         }):
                             yield evt

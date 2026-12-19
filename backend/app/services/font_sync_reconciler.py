@@ -143,6 +143,44 @@ def reconcile_text_encoding_artifacts(text: str) -> str:
         text
     )
 
+    # 5.5 去/夫 形近误映射纠偏（2026-12-19 事故：U+E4C5=去 被旧映射副本
+    # 错解成夫，存量书名「让我去考试」变「让我夫考试」）。
+    # 只在动词性语境替换，正常词一律不碰：夫妇/夫妻/夫君/夫人/丈夫/
+    # 大夫/功夫/农夫/渔夫/匹夫/莽夫/懦夫/回夫家 等均不在下列模式内，
+    # 且 夫+考试 类模式用前置字黑名单挡住大夫/功夫/农夫等名词复合词。
+    _qu_verbs = (
+        r"考试|上学|上班|参加|报名|看看|想想|问问|找找|试试|练练|学学|做做|"
+        r"走走|逛逛|买|拿|找|问|看|想|做|学|练|试|打|杀|救|帮|见|接|送|带|"
+        r"陪|追|赶|查|办|考|读|写|听|玩|吃|喝|睡|住|走|跑|逛"
+    )
+    # 让/叫/请/派 + 代词 + 夫 + 谓语（让我夫考试→让我去考试；让我夫君 不动）
+    text = re.sub(
+        r"(让|叫|请|派)(我|你|他|她|它|我们|你们|他们|她们)夫(?=[\u4e00-\u9fff])(?![君妇人妻婿子父])",
+        r"\g<1>\g<2>去", text)
+    # 代词 + 夫 + 动词（他夫考试→他去考试；我夫君/他夫人 不在动词表内）
+    text = re.sub(rf"(我|你|他|她)夫(?={_qu_verbs})", r"\g<1>去", text)
+    # 情态/否定 + 夫 + 动词或语气词（要夫了→要去了；想要夫人 不动）
+    text = re.sub(
+        rf"(不|没|别|要|想|敢|肯|能|会|得|该|愿|打算|准备|决定|计划)夫(?=了|吧|吗|{_qu_verbs})",
+        r"\g<1>去", text)
+    # 方向补语：活下夫/走进夫/跑出夫/穿过夫（回夫家 合法，绝不碰回）
+    text = re.sub(
+        r"(活|走|跳|跑|坐|躺|倒|摔|滚|沉|落|放|停|歇|躲|藏|爬|钻|冲|闯|逃|追|赶|送|带|领|陪|跟|随)下夫",
+        r"\g<1>下去", text)
+    text = text.replace("看上夫", "看上了")  # 与 novel_downloader 既有修复同口径
+    text = re.sub(
+        r"(走|爬|冲|跑|跳|坐|躺|站|升|飞|追|赶)上夫", r"\g<1>上去", text)
+    text = re.sub(
+        r"(走|跑|冲|钻|跳|爬|挤|闯|躲|藏|送|带)进夫", r"\g<1>进去", text)
+    text = re.sub(
+        r"(走|跑|跳|冲|钻|爬|逃|飞|送|带|赶)出夫", r"\g<1>出去", text)
+    text = re.sub(
+        r"(走|跑|跳|飞|冲|赶|追|绕|穿)过夫(?![人妇妻君婿子])", r"\g<1>过去", text)
+    # 夫+强动词短语，名词复合词前置字保护（大夫考试/功夫考试/农夫上山 不动）
+    text = re.sub(
+        r"(?<![功大农渔樵屠马车轿挑纤匹莽懦丈姐妹])夫(?=考试|上学|上班|参加考试|报名参加|看看|想想|问问|找找|试试|练练|学学|做做|走走|逛逛)",
+        "去", text)
+
     # 6. 反爬字形与笔画混淆高频字纠正（仅在严谨上下文替换，杜绝误伤）
     corrections = {
         "属干": "属于",
@@ -200,6 +238,14 @@ def reconcile_text_encoding_artifacts(text: str) -> str:
         "退休勇老": "退休勇者",
         "萝莉勇老": "萝莉勇者",
         "龙骑十": "龙骑士",
+        # 2026-12-19: 士/十 形近（U+E442=士 被旧副本错解成十）名词复合纠偏
+        # 只收子串不可能出现在正常短语里的复合（斗十/护十/人十等会误伤
+        # 战斗十万/保护十万/每人十万，故不收）
+        "骑十": "骑士", "勇十": "勇士", "谋十": "谋士", "武十": "武士",
+        "烈十": "烈士", "隐十": "隐士", "硕十": "硕士", "绅十": "绅士",
+        # 反向：去被误解进名词复合（农去/渔去/匹去 均非词；功去会误伤
+        # 成功去、去妇会误伤去妇产科，故不收）
+        "农去": "农夫", "渔去": "渔夫", "匹去": "匹夫",
         "强老": "强者",
         "穿书老": "穿书者",
         "冒险老指南": "冒险者指南",
@@ -271,12 +317,14 @@ def reconcile_text_encoding_artifacts(text: str) -> str:
 
 def reconcile_stored_ranking_books() -> int:
     """
-    全量扫描并修复 crawler.db 的 ranking_books 表中的存量错别字。
-    将所有被误解成 2o万、7o年代、1oo% 等历史存量数据一次性纠偏入库。
-    返回修复的书籍行数。
+    全量扫描并修复 crawler.db 存量错别字（ranking_books + daily_ranking_snapshots）。
+
+    2026-12-19 扩围：旧版只修 name/author/category/description 四列，
+    tags/sub_category/last_chapter_title/status 与快照表的
+    title/author_name/synopsis/tags/category_name 都是直读旁路
+    （多榜洞察/熔炼市场证据/趋势快照）的真源，漏修等于没修。
+    列名先 PRAGMA 探活，老库缺列不报错。返回修复行数（两表合计）。
     """
-    # T-478: 与 crawler._refresh_ranking_books_pua 同源取 CRAWLER_DB_PATH（原硬编码
-    # Path(__file__) 相对路径绕开了 app.core.paths，测试环境无法重定向）
     from app.core.paths import CRAWLER_DB_PATH
 
     crawler_db_path = Path(CRAWLER_DB_PATH)
@@ -284,34 +332,47 @@ def reconcile_stored_ranking_books() -> int:
         return 0
 
     healed_count = 0
+    # (表名, 主键列, 待修文本列候选)
+    targets = [
+        ("ranking_books", "id",
+         ["name", "author", "category", "sub_category", "description",
+          "tags", "last_chapter_title", "status"]),
+        ("daily_ranking_snapshots", "id",
+         ["title", "author_name", "synopsis", "tags", "category_name"]),
+    ]
     try:
         conn = sqlite3.connect(crawler_db_path)
         cursor = conn.cursor()
-        cursor.execute("SELECT id, name, author, category, description FROM ranking_books")
-        rows = cursor.fetchall()
-        updates = []
-
-        for row in rows:
-            rid, name, author, category, description = row
-            c_name = reconcile_text_encoding_artifacts(name or "")
-            c_author = reconcile_text_encoding_artifacts(author or "")
-            c_category = reconcile_text_encoding_artifacts(category or "")
-            c_description = reconcile_text_encoding_artifacts(description or "")
-
-            if (c_name != name) or (c_author != author) or (c_category != category) or (c_description != description):
-                updates.append((c_name, c_author, c_category, c_description, rid))
-
-        if updates:
-            cursor.executemany(
-                "UPDATE ranking_books SET name = ?, author = ?, category = ?, description = ? WHERE id = ?",
-                updates,
-            )
-            conn.commit()
-            healed_count = len(updates)
-            logger.info(f"[FontReconcile] 成功修复 crawler.db ranking_books 中 {healed_count} 本书的字符映射错别字！")
+        for table, pk, candidates in targets:
+            cols = {r[1] for r in cursor.execute(f"PRAGMA table_info({table})")}
+            if pk not in cols:
+                continue
+            text_cols = [c for c in candidates if c in cols]
+            if not text_cols:
+                continue
+            rows = cursor.execute(
+                f"SELECT {pk}, {', '.join(text_cols)} FROM {table}"
+            ).fetchall()
+            updates = []
+            for row in rows:
+                rid, values = row[0], list(row[1:])
+                cleaned = [
+                    reconcile_text_encoding_artifacts(v or "") if isinstance(v, str) else v
+                    for v in values
+                ]
+                if cleaned != values:
+                    updates.append((*cleaned, rid))
+            if updates:
+                assignments = ", ".join(f"{c} = ?" for c in text_cols)
+                cursor.executemany(
+                    f"UPDATE {table} SET {assignments} WHERE {pk} = ?", updates)
+                conn.commit()
+                healed_count += len(updates)
+                logger.info(
+                    f"[FontReconcile] 成功修复 {table} 中 {len(updates)} 行字符映射错别字！")
         conn.close()
     except Exception as e:
-        logger.warning(f"[FontReconcile] 修复 ranking_books 存量错字异常: {e}")
+        logger.warning(f"[FontReconcile] 修复存量错字异常: {e}")
 
     return healed_count
 
@@ -415,21 +476,25 @@ async def reconcile_downloaded_novels() -> tuple[int, int]:
 
 
 def _persist_dynamic_mapping(clean_candidates: Dict[str, str]) -> None:
-    """（T-478 拆出）把纠偏后的动态映射持久化到 pua_mapping_dynamic.json。
+    """把纠偏后的动态映射持久化到唯一主写路径（pua_mapping 真源）。
 
-    独立成模块级函数：体积小（亚毫秒级 JSON 读写，不值得进线程池），
-    且让回归测试可以替身化，绝不触真实映射文件。
+    2026-12-19 事故根源之一：旧实现用 parent.parent.parent 拼出
+    backend/pua_mapping_dynamic.json（注释却写「根目录」），与爬虫/
+    字形引擎写的仓库根分叉成两份不一致的表，backend 副本里
+    U+E4C5=夫 的错值因此长期存活。现统一走
+    pua_mapping.save_dynamic_mapping（主写路径 + 写前强制叠加锁定表）。
+    独立成模块级函数让回归测试可以替身化，绝不触真实映射文件。
     """
-    dyn_path = Path(__file__).resolve().parent.parent.parent / "pua_mapping_dynamic.json"
     try:
-        existing_dyn = {}
-        if dyn_path.exists():
-            with open(dyn_path, "r", encoding="utf-8") as f:
-                existing_dyn = json.load(f)
-        existing_dyn.update(clean_candidates)
-        with open(dyn_path, "w", encoding="utf-8") as f:
-            json.dump(existing_dyn, f, ensure_ascii=False, indent=2)
-        logger.info(f"[FontReconcile] 动态映射表已安全更新至 {dyn_path} (共 {len(existing_dyn)} 条)")
+        from app.services.pua_mapping import (
+            load_pua_mapping,
+            save_dynamic_mapping,
+        )
+
+        existing = load_pua_mapping()
+        existing.update(clean_candidates)
+        path = save_dynamic_mapping(existing)
+        logger.info(f"[FontReconcile] 动态映射表已安全更新至 {path} (共 {len(existing)} 条)")
     except Exception as e:
         logger.warning(f"[FontReconcile] 持久化 pua_mapping_dynamic.json 异常: {e}")
 

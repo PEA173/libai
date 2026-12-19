@@ -161,7 +161,9 @@ afterEach(() => {
 /** 下载入口在「完整模型库」那一档里 —— 三块已并成一张卡，默认落在「按显存分级」 */
 const renderPage = async () => {
   const view = render(<App><LocalEngine /></App>);
-  await screen.findByText('完整模型库');
+  const summary = await screen.findByText(/推荐里没有合适的/);
+  let node: HTMLElement | null = summary;
+  while (node) { if (node.tagName === 'DETAILS') (node as HTMLDetailsElement).open = true; node = node.parentElement; }
   /* 分段用 fireEvent 点：userEvent 的 pointer 序列在本页（三条长清单 + 轮询）上单次要十几秒，
      而这几个用例要证的是「点下去真的发起下载」，不是指针事件的真实时序 */
   fireEvent.click(screen.getByRole('radio', { name: '完整模型库' }));

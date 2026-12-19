@@ -8,7 +8,7 @@
  * 4. 替换当前 / 全部替换（事务级无损替换并保留撤销栈）。
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { memo, useState, useEffect, useRef, useCallback } from 'react';
 import { Button, Input, Tooltip, message, Space, Segmented } from 'antd';
 import {
   SearchOutlined,
@@ -28,6 +28,10 @@ export interface EditorFindReplaceBarProps {
   onClose: () => void;
   onChanged?: () => void;
   onBookReplaced?: () => void;
+  /** P1-3：每次 Ctrl+F 递增——栏已开着时也要把焦点抢回查找输入框 */
+  focusSignal?: number;
+  /** P1-3：每次 Ctrl+H 递增——展开替换行并聚焦替换输入框（栏已开着同样生效） */
+  replaceSignal?: number;
 }
 
 interface MatchPosition {
@@ -35,13 +39,15 @@ interface MatchPosition {
   to: number;
 }
 
-export default function EditorFindReplaceBar({
+function EditorFindReplaceBar({
   open,
   editor,
   novelId,
   onClose,
   onChanged,
   onBookReplaced,
+  focusSignal = 0,
+  replaceSignal = 0,
 }: EditorFindReplaceBarProps) {
   const [query, setQuery] = useState('');
   const [replaceText, setReplaceText] = useState('');
@@ -53,6 +59,7 @@ export default function EditorFindReplaceBar({
   const [bookBusy, setBookBusy] = useState(false);
 
   const queryInputRef = useRef<any>(null);
+  const replaceInputRef = useRef<any>(null);
 
   // 扫描全文匹配项
   const scanMatches = useCallback((searchQuery: string): MatchPosition[] => {
@@ -153,32 +160,44 @@ export default function EditorFindReplaceBar({
     message.success(`已全部替换 ${count} 处（按 Ctrl+Z 可一键撤销）`);
   };
 
-  // 打开时自动聚焦输入框
-  useEffect(() => {
-    if (open) {
-      setTimeout(() => {
-        queryInputRef.current?.focus();
-        queryInputRef.current?.select();
-      }, 50);
-    }
-  }, [open]);
-
-  // Esc 键关闭
+  /* P1-3 打开/再次 Ctrl+F 自动聚焦查找框。旧实现只在 open 变 true 时
+     50ms 后 focus 一次：正文编辑器在同一帧把焦点抢回去时打字进不了框
+     （视觉路实测须先点一下）。现在 rAF + 80ms 双段聚焦并校验落点，
+     focusSignal 让「栏已开着再按 Ctrl+F」也能抢回焦点。 */
   useEffect(() => {
     if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
+    const focusQuery = () => {
+      queryInputRef.current?.focus();
+      queryInputRef.current?.select();
     };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [open, onClose]);
+    const raf = requestAnimationFrame(focusQuery);
+    const timer = window.setTimeout(() => {
+      const active = document.activeElement;
+      const input = queryInputRef.current?.input as HTMLElement | undefined;
+      if (input && active !== input) focusQuery();
+    }, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [open, focusSignal]);
 
-  if (!open) return null;
+  /* P1-3 Ctrl+H 直达替换：展开替换行并聚焦替换框（信号驱动，栏已开也生效） */
+  useEffect(() => {
+    if (!open || replaceSignal === 0) return;
+    setShowReplace(true);
+    const raf = requestAnimationFrame(() => replaceInputRef.current?.focus());
+    const timer = window.setTimeout(() => replaceInputRef.current?.focus(), 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [open, replaceSignal]);
 
-  // 全书搜词预览（防抖 300ms）
+  /* Esc 关闭已收编进快捷键注册表（editor.esc 分层派发，见 ChapterEditor），
+     本组件不再自挂 keydown，避免与浮层/专注/助手面板的 Esc 双触发。 */
+
+  // 全书搜词预览（防抖 300ms）；Hooks 必须在提前返回之前，开关时数量不变
   useEffect(() => {
     if (!open || scope !== 'book' || !novelId || !query.trim()) {
       setBookMatchSummary(null);
@@ -205,6 +224,8 @@ export default function EditorFindReplaceBar({
     }, 300);
     return () => window.clearTimeout(timer);
   }, [open, scope, novelId, query]);
+
+  if (!open) return null;
 
   const handleBookReplaceAll = async () => {
     if (!novelId || !query.trim() || bookBusy) return;
@@ -272,6 +293,7 @@ export default function EditorFindReplaceBar({
           ref={queryInputRef}
           size="small"
           placeholder={scope === 'book' ? '全书搜词...' : '查找正文...'}
+          aria-label="查找正文"
           prefix={<SearchOutlined style={{ color: 'var(--ds-text-tertiary)', fontSize: 12 }} />}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -300,6 +322,7 @@ export default function EditorFindReplaceBar({
             size="small"
             type="text"
             icon={<ArrowUpOutlined />}
+            aria-label="上一个匹配"
             onClick={handlePrev}
             disabled={matches.length === 0}
           />
@@ -310,6 +333,7 @@ export default function EditorFindReplaceBar({
             size="small"
             type="text"
             icon={<ArrowDownOutlined />}
+            aria-label="下一个匹配"
             onClick={handleNext}
             disabled={matches.length === 0}
           />
@@ -320,6 +344,7 @@ export default function EditorFindReplaceBar({
             size="small"
             type={showReplace ? 'primary' : 'text'}
             icon={<SwapOutlined />}
+            aria-label={showReplace ? '隐藏替换行' : '展开替换行'}
             onClick={() => setShowReplace(!showReplace)}
           />
         </Tooltip>
@@ -337,8 +362,10 @@ export default function EditorFindReplaceBar({
       {showReplace && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 4, borderTop: '1px dashed var(--ds-border)' }}>
           <Input
+            ref={replaceInputRef}
             size="small"
             placeholder="替换为..."
+            aria-label="替换为"
             value={replaceText}
             onChange={(e) => setReplaceText(e.target.value)}
             onPressEnter={handleReplaceOne}
@@ -384,3 +411,5 @@ export default function EditorFindReplaceBar({
     </div>
   );
 }
+
+export default memo(EditorFindReplaceBar);

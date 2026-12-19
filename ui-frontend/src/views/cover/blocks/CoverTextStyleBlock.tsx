@@ -14,8 +14,15 @@ import {
   COVER_TEXT_CHANNEL_FEMALE,
   COVER_TEXT_CHANNEL_MALE,
   COVER_TEXT_FIX_BUTTON,
+  COVER_TEXT_CUSTOM_COLOR,
   COVER_TEXT_GLOW,
   COVER_TEXT_GENRE_LABEL,
+  COVER_TEXT_LABEL_BG,
+  COVER_TEXT_LABEL_FG,
+  COVER_TEXT_LAYER_AUTHOR,
+  COVER_TEXT_LAYER_LABEL,
+  COVER_TEXT_LAYER_MAIN_TITLE,
+  COVER_TEXT_RECOMMEND_BUTTON,
   COVER_TEXT_PLATFORM_LABEL,
   COVER_TEXT_SCRIM,
   COVER_TEXT_SCRIM_OPACITY,
@@ -32,11 +39,15 @@ import {
   type CoverChannelId,
   type CoverTextPlatformId,
 } from '../coverCategoryPalette';
+import { recommendTextPalette } from '../coverTextStyleSpecs';
 import {
+  LABEL_PRESETS,
+  layerColorOptions,
   MAX_SCRIM_OPACITY,
   MAX_STROKE_WIDTH,
   MIN_SCRIM_OPACITY,
   MIN_STROKE_WIDTH,
+  palettePatchFromRecommendation,
   techniqueFix,
   textStyleHints,
   type CoverTextStyleState,
@@ -131,6 +142,33 @@ const hintBarStyle = (screen: string): React.CSSProperties => ({
   wordBreak: 'break-word',
 });
 
+const swatchesStyle: React.CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: 4,
+  minWidth: 0,
+};
+
+const swatchStyle = (color: string, active: boolean, theme: CoverBlockTheme): React.CSSProperties => ({
+  width: 22,
+  height: 22,
+  borderRadius: 6,
+  padding: 0,
+  cursor: 'pointer',
+  background: color,
+  border: '2px solid ' + (active ? theme.accent : theme.panelBorder),
+});
+
+const customColorStyle: React.CSSProperties = {
+  width: 28,
+  height: 22,
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
+  cursor: 'pointer',
+};
+
 export const CoverTextStyleBlock: React.FC<CoverTextStyleBlockProps> = ({
   theme,
   value,
@@ -162,6 +200,14 @@ export const CoverTextStyleBlock: React.FC<CoverTextStyleBlockProps> = ({
       category: first,
       genre: paletteGenreOf(first),
     });
+  };
+
+  const [recommendReason, setRecommendReason] = useState('');
+  const layerOptions = layerColorOptions(value.genre);
+  const applyRecommendation = () => {
+    const rec = recommendTextPalette(value.genre, value.backgroundLuminance);
+    onChange(palettePatchFromRecommendation(rec));
+    setRecommendReason(rec.reason);
   };
 
   return (
@@ -244,6 +290,102 @@ export const CoverTextStyleBlock: React.FC<CoverTextStyleBlockProps> = ({
           {COVER_TEXT_CATEGORY_OTHER_CHANNEL(selectedChannelLabel)}
         </Text>
       )}
+
+      <div style={rowStyle}>
+        <Button size="small" data-testid="cover-text-recommend" onClick={applyRecommendation}>
+          {COVER_TEXT_RECOMMEND_BUTTON}
+        </Button>
+      </div>
+      {recommendReason && (
+        <Text
+          data-testid="cover-text-recommend-reason"
+          style={{ display: 'block', marginBottom: 8, fontSize: 10, lineHeight: 1.5, color: theme.textSecondary, whiteSpace: 'normal', wordBreak: 'break-word' }}
+        >
+          {recommendReason}
+        </Text>
+      )}
+
+      <div data-testid="cover-text-layer-mainTitle" style={rowStyle}>
+        <Text style={rowLabelStyle}>{COVER_TEXT_LAYER_MAIN_TITLE}</Text>
+        <div data-testid="cover-title-colors" style={swatchesStyle}>
+          {layerOptions.mainTitle.map((color) => (
+            <button
+              key={color}
+              type="button"
+              data-testid="cover-title-color"
+              data-color={color}
+              aria-label={COVER_TEXT_LAYER_MAIN_TITLE + ' ' + color}
+              onClick={() => onChange({ mainTitleColor: color })}
+              style={swatchStyle(color, value.mainTitleColor.toUpperCase() === color.toUpperCase(), theme)}
+            />
+          ))}
+          <input
+            type="color"
+            data-testid="cover-text-custom-mainTitle"
+            aria-label={COVER_TEXT_CUSTOM_COLOR}
+            value={value.mainTitleColor}
+            onChange={(e) => onChange({ mainTitleColor: e.target.value.toUpperCase() })}
+            style={customColorStyle}
+          />
+        </div>
+      </div>
+
+      <div data-testid="cover-text-layer-label" style={rowStyle}>
+        <Text style={rowLabelStyle}>{COVER_TEXT_LAYER_LABEL}</Text>
+        {LABEL_PRESETS.map((preset) => (
+          <Button
+            key={preset.id}
+            size="small"
+            data-testid={'cover-label-preset-' + preset.id}
+            onClick={() => onChange({ labelBgColor: preset.bg, labelFgColor: preset.fg })}
+          >
+            {preset.label}
+          </Button>
+        ))}
+        <Text style={{ fontSize: 11, color: theme.textSecondary }}>{COVER_TEXT_LABEL_BG}</Text>
+        <input
+          type="color"
+          data-testid="cover-text-label-bg"
+          aria-label={COVER_TEXT_LABEL_BG}
+          value={value.labelBgColor}
+          onChange={(e) => onChange({ labelBgColor: e.target.value.toUpperCase() })}
+          style={customColorStyle}
+        />
+        <Text style={{ fontSize: 11, color: theme.textSecondary }}>{COVER_TEXT_LABEL_FG}</Text>
+        <input
+          type="color"
+          data-testid="cover-text-label-fg"
+          aria-label={COVER_TEXT_LABEL_FG}
+          value={value.labelFgColor}
+          onChange={(e) => onChange({ labelFgColor: e.target.value.toUpperCase() })}
+          style={customColorStyle}
+        />
+      </div>
+
+      <div data-testid="cover-text-layer-authorName" style={rowStyle}>
+        <Text style={rowLabelStyle}>{COVER_TEXT_LAYER_AUTHOR}</Text>
+        <div data-testid="cover-author-colors" style={swatchesStyle}>
+          {layerOptions.authorName.map((color) => (
+            <button
+              key={color}
+              type="button"
+              data-testid="cover-author-color"
+              data-color={color}
+              aria-label={COVER_TEXT_LAYER_AUTHOR + ' ' + color}
+              onClick={() => onChange({ authorColor: color })}
+              style={swatchStyle(color, value.authorColor.toUpperCase() === color.toUpperCase(), theme)}
+            />
+          ))}
+          <input
+            type="color"
+            data-testid="cover-text-custom-authorName"
+            aria-label={COVER_TEXT_CUSTOM_COLOR}
+            value={value.authorColor}
+            onChange={(e) => onChange({ authorColor: e.target.value.toUpperCase() })}
+            style={customColorStyle}
+          />
+        </div>
+      </div>
 
       {hints.hierarchy && (
         <div data-testid="cover-text-hint-hierarchy" style={hintBarStyle(theme.accent)}>

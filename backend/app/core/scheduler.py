@@ -13,6 +13,13 @@ from app.models.ranking import SYNC_FREQUENCY_OPTIONS
 
 logger = logging.getLogger(__name__)
 
+# 批1B：自动同步按平台各建一个 job，各读各的配置、各同步各的平台。
+AUTO_SYNC_PLATFORMS = ("fanqie", "qidian", "faloo", "jjwxc", "zhihu_yanyan", "qimao")
+
+
+def _sync_job_id(platform: str) -> str:
+    return f"ranking_sync_job_{platform}"
+
 # 全局调度器实例
 scheduler = AsyncIOScheduler()
 
@@ -25,18 +32,10 @@ _MAPPING_RESYNC_COOLDOWN_SEC: float = 1800.0
 
 
 def _pua_mapping_files_signature() -> str:
-    """计算 pua_mapping_dynamic.json / pua_mapping_locked.json 的 mtime+size 指纹。"""
-    import os
-    repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-    parts = []
-    for fname in ("pua_mapping_dynamic.json", "pua_mapping_locked.json"):
-        fpath = os.path.join(repo_root, fname)
-        try:
-            st = os.stat(fpath)
-            parts.append(f"{fname}:{int(st.st_mtime)}:{st.st_size}")
-        except OSError:
-            parts.append(f"{fname}:missing")
-    return "|".join(parts)
+    """映射文件指纹（唯一真源 pua_mapping 的全部副本+锁定表）。"""
+    from app.services.pua_mapping import _files_signature
+
+    return _files_signature()
 
 
 def _real_pua_collisions(collisions: dict) -> dict:
@@ -87,8 +86,47 @@ async def _post_sync_pua_fix_safe():
         logger.warning(f"[定时任务] 同步后 PUA 修正跳过（非致命）: {e}")
 
 
-async def sync_ranking_job():
-    """定时同步榜单任务（V21.0: 快速模式 + 增量跳过；V22.0: 同步后置 PUA 修正）"""
+async def _sync_external_platform_job(platform: str) -> None:
+    """非番茄平台定时同步：逐榜走该平台适配器（与手动 /sync/now 同口径）。"""
+    from app.services.ranking_sources import sync_source_list
+    from app.services.ranking_sources.registry import get_source, normalize_platform_id
+
+    norm = normalize_platform_id(platform)
+    src = get_source(norm) or {}
+    lists = src.get("lists", [])
+    if norm == "qimao":
+        jobs = [(ldef, g) for g in ("male", "female") for ldef in lists]
+    else:
+        default_gender = "female" if norm in ("jjwxc", "zhihu_yanyan") else "male"
+        jobs = [(ldef, default_gender) for ldef in lists]
+    succ = fail = persisted = 0
+    for ldef, gender in jobs:
+        try:
+            res = await sync_source_list(norm, ldef.get("list_key") or "", gender)
+            succ += 1
+            persisted += int(res.get("inserted") or 0)
+        except Exception as exc:
+            fail += 1
+            logger.warning(f"[定时任务] {norm}/{ldef.get('list_key')}/{gender} 同步失败: {exc}")
+    await RankingService.finalize_sync(norm, source="scheduled_external_sync", persisted=persisted)
+    ranking_scheduler.record_sync_result(
+        succ > 0, f"{norm} 定时同步完成: {succ}/{len(jobs)} 榜，共 {persisted} 本"
+    )
+    logger.info(f"[定时任务] {norm} 定时同步: 成功 {succ}/{len(jobs)} 榜，失败 {fail}，入库 {persisted} 本")
+
+
+async def sync_ranking_job(platform: str = "fanqie"):
+    """定时同步榜单任务（V21.0: 快速模式 + 增量跳过；V22.0: 同步后置 PUA 修正）
+
+    批1B：platform 决定同步哪个平台。番茄走原全量链（含外部平台顺带采集）；
+    其余平台只同步自己，不再出现「给七猫设了自动同步、实际跑的是番茄」。
+    """
+    if platform != "fanqie":
+        try:
+            await _sync_external_platform_job(platform)
+        except Exception as e:
+            logger.error(f"[定时任务] {platform} 榜单同步异常: {e}")
+        return
     try:
         logger.info("[定时任务] 开始执行榜单同步（快速模式）...")
         # 【核心保障】定时同步开始前清空旧字体映射缓存并拉取最新字体做全量对账，确保一个字符都不能错
@@ -319,27 +357,112 @@ def get_trigger_by_frequency(frequency: str):
         return None
 
 
+# ---------- 批4 Aris 巩固/成长报告调度（幂等）----------
+
+def _aris_daily_consolidation_sync(db_path=None) -> dict:
+    """每日巩固：同一本地日已有 scheduled 报告则跳过（幂等，
+    调度重复触发/重启补跑不产生重复报告）。"""
+    from datetime import datetime as _dt
+
+    from app.core import memory_consolidation as _cons
+
+    today = _dt.now().date()
+    for report in _cons.list_reports(limit=50, db_path=db_path):
+        if report.get("trigger") != "scheduled":
+            continue
+        try:
+            if _dt.fromtimestamp(float(report.get("run_at") or 0)).date() == today:
+                return {"skipped": True, "reason": "already_ran_today",
+                        "report_id": report.get("id")}
+        except (TypeError, ValueError, OSError):
+            continue
+    result = _cons.run_scheduled_consolidation(db_path=db_path)
+    return {"skipped": False, "report_id": result.get("id"),
+            "counts": result.get("counts")}
+
+
+def _aris_weekly_growth_sync(db_path=None) -> dict:
+    """每周成长报告：period_label=ISO 年-周，同周已有报告则跳过。"""
+    from datetime import datetime as _dt
+
+    from app.core import growth_evaluation as _growth
+
+    iso = _dt.now().isocalendar()
+    period = f"{iso[0]}-W{iso[1]:02d}"
+    for report in _growth.list_growth_reports(limit=50, db_path=db_path):
+        if str(report.get("period_label") or "") == period:
+            return {"skipped": True, "reason": "already_generated",
+                    "period_label": period, "report_id": report.get("id")}
+    result = _growth.generate_weekly_growth_report(
+        period_label=period, db_path=db_path)
+    return {"skipped": False, "period_label": period,
+            "report_id": result.get("id")}
+
+
+async def aris_daily_consolidation_job():
+    """每日低峰巩固（入口已有 run_scheduled_consolidation）。"""
+    try:
+        result = await asyncio.to_thread(_aris_daily_consolidation_sync)
+        logger.info("[调度器] Aris 每日巩固: %s", result)
+    except Exception as e:  # noqa: BLE001 - 调度失败只记日志
+        logger.warning("[调度器] Aris 每日巩固失败（非致命）: %s", e)
+
+
+async def aris_weekly_growth_job():
+    """每周成长报告（入口已有 generate_weekly_growth_report）。"""
+    try:
+        result = await asyncio.to_thread(_aris_weekly_growth_sync)
+        logger.info("[调度器] Aris 每周成长报告: %s", result)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[调度器] Aris 每周成长报告失败（非致命）: %s", e)
+
+
+def _add_aris_jobs() -> None:
+    """注册 Aris 两个 job（replace_existing 幂等，失败不阻断启动）。"""
+    import os as _os
+
+    if _os.environ.get("LZH_ARIS_SCHEDULE", "1") == "0":
+        logger.info("[调度器] Aris 巩固/周报调度已由 LZH_ARIS_SCHEDULE=0 关闭")
+        return
+    scheduler.add_job(
+        aris_daily_consolidation_job,
+        trigger=CronTrigger(hour=4, minute=30, timezone="Asia/Shanghai"),
+        id="aris_daily_consolidation_job", name="Aris 每日记忆巩固",
+        replace_existing=True, misfire_grace_time=3600, coalesce=True)
+    scheduler.add_job(
+        aris_weekly_growth_job,
+        trigger=CronTrigger(day_of_week="mon", hour=5, minute=0,
+                            timezone="Asia/Shanghai"),
+        id="aris_weekly_growth_job", name="Aris 每周成长报告",
+        replace_existing=True, misfire_grace_time=3600, coalesce=True)
+    logger.info("[调度器] 已添加 Aris 每日巩固(04:30) + 每周成长报告(周一05:00)")
+
+
 async def start_scheduler():
     """启动调度器"""
     try:
-        # 获取当前配置
-        config = await RankingService.get_sync_config("fanqie")
-
-        # 如果开启了自动同步且不是手动模式
-        if config.is_auto_sync and config.sync_frequency != "manual":
-            trigger = get_trigger_by_frequency(config.sync_frequency)
-            if trigger:
-                scheduler.add_job(
-                    sync_ranking_job,
-                    trigger=trigger,
-                    id="ranking_sync_job",
-                    name="榜单数据同步",
-                    replace_existing=True
-                )
-                logger.info(f"[调度器] 已添加定时任务，频率: {config.sync_frequency}")
+        # 批1B：逐平台读各自配置建 job（原只读番茄，其余平台的自动同步设置是假开关）
+        for platform in AUTO_SYNC_PLATFORMS:
+            config = await RankingService.get_sync_config(platform)
+            if config.is_auto_sync and config.sync_frequency != "manual":
+                trigger = get_trigger_by_frequency(config.sync_frequency)
+                if trigger:
+                    scheduler.add_job(
+                        sync_ranking_job,
+                        trigger=trigger,
+                        args=[platform],
+                        id=_sync_job_id(platform),
+                        name=f"榜单数据同步({platform})",
+                        replace_existing=True,
+                    )
+                    logger.info(f"[调度器] 已添加 {platform} 定时同步，频率: {config.sync_frequency}")
 
         scheduler.start()
         logger.info("[调度器] APScheduler 已启动")
+        try:
+            _add_aris_jobs()
+        except Exception as e:
+            logger.error(f"[调度器] 添加 Aris 巩固/周报任务失败: {e}")
 
         # V18.9: 字体映射每5分钟检测一次（番茄字体频繁轮换，日检不够）
         try:
@@ -366,30 +489,26 @@ async def stop_scheduler():
         logger.error(f"[调度器] 停止失败: {e}")
 
 
-async def update_sync_job(frequency: str):
-    """更新同步任务"""
+async def update_sync_job(frequency: str, platform: str = "fanqie"):
+    """更新某平台同步任务（批1B：与 reschedule_sync_job 同一按平台口径）。"""
     try:
-        # 移除旧任务
-        job = scheduler.get_job("ranking_sync_job")
+        job = scheduler.get_job(_sync_job_id(platform))
         if job:
-            scheduler.remove_job("ranking_sync_job")
-            logger.info("[调度器] 已移除旧任务")
-
-        # 如果不是手动模式，添加新任务
+            scheduler.remove_job(_sync_job_id(platform))
         if frequency != "manual":
             trigger = get_trigger_by_frequency(frequency)
             if trigger:
                 scheduler.add_job(
                     sync_ranking_job,
                     trigger=trigger,
-                    id="ranking_sync_job",
-                    name="榜单数据同步",
-                    replace_existing=True
+                    args=[platform],
+                    id=_sync_job_id(platform),
+                    name=f"榜单数据同步({platform})",
+                    replace_existing=True,
                 )
-                logger.info(f"[调度器] 已更新任务，新频率: {frequency}")
+                logger.info(f"[调度器] 已更新 {platform} 任务，新频率: {frequency}")
         else:
-            logger.info("[调度器] 手动模式，不创建定时任务")
-
+            logger.info(f"[调度器] {platform} 手动模式，不创建定时任务")
         return True
     except Exception as e:
         logger.error(f"[调度器] 更新任务失败: {e}")
@@ -422,22 +541,24 @@ async def reschedule_sync_job(platform: str = "fanqie"):
         # 获取最新配置
         config = await RankingService.get_sync_config(platform)
 
-        # 移除旧任务
-        job = scheduler.get_job("ranking_sync_job")
-        if job:
-            scheduler.remove_job("ranking_sync_job")
-            logger.info(f"[调度器] 已移除旧任务 (平台: {platform})")
+        # 批1B：只移除/重建该平台自己的 job，不再动其它平台的；
+        # 旧版单 job（ranking_sync_job）一并清掉防双跑。
+        for job_id in (_sync_job_id(platform), "ranking_sync_job"):
+            job = scheduler.get_job(job_id)
+            if job:
+                scheduler.remove_job(job_id)
+                logger.info(f"[调度器] 已移除旧任务 {job_id} (平台: {platform})")
 
-        # 如果开启了自动同步且不是手动模式，添加新任务
         if config.is_auto_sync and config.sync_frequency != "manual":
             trigger = get_trigger_by_frequency(config.sync_frequency)
             if trigger:
                 scheduler.add_job(
                     sync_ranking_job,
                     trigger=trigger,
-                    id="ranking_sync_job",
-                    name="榜单数据同步",
-                    replace_existing=True
+                    args=[platform],
+                    id=_sync_job_id(platform),
+                    name=f"榜单数据同步({platform})",
+                    replace_existing=True,
                 )
                 logger.info(f"[调度器] 已重新调度任务，平台: {platform}, 频率: {config.sync_frequency}")
         else:

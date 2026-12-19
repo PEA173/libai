@@ -252,12 +252,22 @@ class EnhancementStrategy:
         locked_spans: Optional[List[Dict[str, Any]]] = None,
         paragraph_policy: str = "smart",
         custom_prompt: str = "",
+        goldfinger_secrecy: str = "",
+        only_scene_characters: bool = False,
     ) -> None:
-        self.goals: List[str] = normalize_goals(goals) or ["polish", "emotion", "pacing"]
+        # 空选就是空选：用户在界面取消全部目标/边界/来源，后端不得偷偷恢复默认
+        # （只有字段缺失=None 才用默认，与界面所见一致）。
+        self.goals: List[str] = (
+            ["polish", "emotion", "pacing"] if goals is None else normalize_goals(goals))
         self.intensity: str = normalize_intensity(intensity)
-        self.boundaries: List[str] = boundaries or list(ENHANCEMENT_BOUNDARIES)
-        self.context_sources: List[str] = context_sources or [
-            "characters", "world", "storyline", "outline_goal"]
+        self.boundaries: List[str] = (
+            list(ENHANCEMENT_BOUNDARIES) if boundaries is None else list(boundaries))
+        self.context_sources: List[str] = (
+            ["characters", "world", "storyline", "outline_goal"]
+            if context_sources is None else list(context_sources))
+        gf = str(goldfinger_secrecy or "").strip().lower()
+        self.goldfinger_secrecy: str = gf if gf in ("strict", "confidant", "gradual") else ""
+        self.only_scene_characters: bool = bool(only_scene_characters)
         # locked_spans: [{"index": int, "text": str}] —— 作者锁定内容（P0 原文保护）
         self.locked_spans: List[Dict[str, Any]] = locked_spans or []
         # 段落节奏策略（V2 §8 P0）：smart | conservative | compact | relaxed
@@ -276,6 +286,11 @@ class EnhancementStrategy:
             locked_spans=data.get("locked_spans"),
             paragraph_policy=data.get("paragraph_policy"),
             custom_prompt=data.get("custom_prompt"),
+            goldfinger_secrecy=data.get("goldfinger_secrecy") or data.get("goldfingerSecrecy") or "",
+            only_scene_characters=bool(
+                data.get("only_scene_characters")
+                if "only_scene_characters" in data
+                else data.get("onlySceneCharacters", False)),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -287,6 +302,8 @@ class EnhancementStrategy:
             "locked_spans": self.locked_spans,
             "paragraph_policy": self.paragraph_policy,
             "custom_prompt": self.custom_prompt,
+            "goldfinger_secrecy": self.goldfinger_secrecy,
+            "only_scene_characters": self.only_scene_characters,
         }
 
     def validate(self) -> Optional[str]:
@@ -403,6 +420,12 @@ class StrategyResolver:
 
         # 2) 边界规则（按勾选）
         boundary_rules = [BOUNDARY_RULES[b] for b in strategy.boundaries if b in BOUNDARY_RULES]
+        # 金手指保密 / 仅出场角色：与生成链路同一文案，进增强提示词
+        from app.core.generation_strategy import strategy_prompt_blocks
+        boundary_rules += strategy_prompt_blocks({
+            "goldfinger_secrecy": getattr(strategy, "goldfinger_secrecy", ""),
+            "only_scene_characters": getattr(strategy, "only_scene_characters", False),
+        })
 
         # 3) 上下文源：用户勾选 ∪ 目标自动提升 ∪ 模式提升；锁定内容恒在
         expanded = set(strategy.context_sources)

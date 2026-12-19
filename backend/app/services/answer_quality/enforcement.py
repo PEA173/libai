@@ -168,18 +168,18 @@ def build_enforcement_result(
     if missing:
         shown = "、".join(missing[:3])
         notes.append(
-            f"\n\n[质量门禁备注] 回答点名的文件路径在工作区未能找到：{shown}，"
+            f"\n\n提示：回答里提到的部分文件（{shown}）在当前工作区没有找到，"
             "引用前请自行核对。"
         )
     unreachable = [str(x) for x in (citation_unreachable or []) if str(x).strip()]
     if unreachable:
         notes.append(
-            f"\n\n[质量门禁备注] 回答里有 {len(unreachable)} 条链接本轮没能核对上（网络不可达），"
+            f"\n\n提示：回答里有 {len(unreachable)} 条链接暂时无法访问，"
             "引用前请自行确认。"
         )
     if tool_calls <= 0 and research_required:
         notes.append(
-            "\n\n[质量门禁备注] 本轮没有调用任何工具，回答中的事实性内容未经核查，请结合设定库核对。"
+            "\n\n提示：本轮回答中的事实性内容没有经过工具核查，请结合设定库核对。"
         )
 
     disclaimer = "".join(notes)
@@ -204,18 +204,8 @@ def merge_guard_result(result: EnforcementResult, guard: Optional[Dict[str, Any]
     status = str(guard.get("status") or "").lower()
     if result.allow_commit is False or status != "fail":
         return result
-    findings = guard.get("findings") or []
-    count = int(guard.get("guards_run") or 0)
-    bits = ""
-    for item in findings[:2]:
-        if isinstance(item, dict):
-            msg = item.get("message") or item.get("issue") or item.get("description") or ""
-            if msg:
-                bits += f"；{str(msg)[:80]}"
-    note = (
-        f"\n\n[质量提醒] 本轮文本未通过事实与写作规范检查"
-        f"（{count} 项检查{bits}），可能存在细节或表述偏差，请核对后再采用。"
-    )
+    # 面向用户只给中性提示：不回显守卫名、检查项计数与具体规则名
+    note = "\n\n提示：本轮文本有几处表达可能不够规范，请核对后再采用。"
     return EnforcementResult(
         decision="PARTIAL",
         allow_commit=True,

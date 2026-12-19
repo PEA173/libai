@@ -631,6 +631,9 @@ class WriteTicket:
     consumed_at: float = 0.0
     # T-461：用户拒绝时填的理由（点「拒绝」可以直接写一句），会原样进模型收到的拒绝话术
     decision_reason: str = ""
+    # 外部操控能力确认工单：非空 = 这张卡问的是「临时允许 / 总是允许 / 拒绝」
+    # 某项外部操控（computer_use / browser_control / app_launch），不是普通写确认。
+    capability: str = ""
 
     def is_expired(self, now: Optional[float] = None) -> bool:
         return float(self.expires_at or 0.0) <= (now if now is not None else _now())
@@ -679,6 +682,7 @@ class WriteTicket:
             "arguments_truncated": args_truncated,
             "arguments_original_length": args_original_length,
             "expires_in_s": round(remaining, 1) if remaining > 0 else 0.0,
+            "capability": self.capability,
         }
 
 
@@ -692,14 +696,17 @@ class WriteTicketRegistry:
     # ---- 写 ----
 
     def open(self, *, tool: str, arguments: Any, profile: str = "", tier: str = "",
-             session_id: str = "") -> WriteTicket:
+             session_id: str = "", summary: str = "", capability: str = "") -> WriteTicket:
         """登记一条待确认工单。同工具同参数且仍待确认 → 复用那一条（不刷屏）。"""
         args = arguments if isinstance(arguments, dict) else {}
         fingerprint = args_fingerprint(tool, args)
         now = _now()
         with self._lock:
+            self._prune_locked(now)
             for ticket in self._items.values():
+                # 复用必须同会话（与 claim 口径一致）：跨会话同参不串单（批2 D-14）
                 if (ticket.status == STATUS_PENDING and ticket.fingerprint == fingerprint
+                        and str(ticket.session_id or "") == str(session_id or "")
                         and not ticket.is_expired(now)):
                     return ticket
             ticket = WriteTicket(
@@ -707,7 +714,8 @@ class WriteTicketRegistry:
                 tool=str(tool or ""),
                 arguments=args,
                 fingerprint=fingerprint,
-                summary=arguments_summary(tool, args),
+                capability=str(capability or ""),
+                summary=[str(summary)] if str(summary or "").strip() else arguments_summary(tool, args),
                 target_path=extract_target_path(tool, args),
                 profile=str(profile or ""),
                 tier=str(tier or ""),
@@ -735,6 +743,8 @@ class WriteTicketRegistry:
                 ticket.status = STATUS_APPROVED
                 ticket.decided_at = _now()
                 ticket.decided_by = str(by or "user")
+                # 批准续期：claim 不再按创建时间过期（批2 D-15）
+                ticket.expires_at = _now() + ticket_ttl_s()
             return ticket, ""
 
     def deny(self, ticket_id: str, *, by: str = "user",
@@ -809,6 +819,16 @@ class WriteTicketRegistry:
 
     def all_tickets(self) -> List[WriteTicket]:
         return sorted(self._items.values(), key=lambda t: t.created_at, reverse=True)
+
+    def _prune_locked(self, now: float) -> None:
+        """终态工单保留 1 小时供回看，之后清掉，注册表不单调涨（批2 D-15）。"""
+        stale = [
+            tid for tid, t in self._items.items()
+            if t.status in (STATUS_CONSUMED, STATUS_DENIED, STATUS_EXPIRED)
+            and (t.decided_at or t.created_at) < now - 3600
+        ]
+        for tid in stale:
+            self._items.pop(tid, None)
 
     def clear(self) -> None:
         with self._lock:
@@ -1036,7 +1056,8 @@ async def audit_write_decision(*, tool: str, arguments: Any, mode: str, outcome:
                 "target_path": target_path or extract_target_path(tool, arguments),
                 "ticket_id": ticket.ticket_id if ticket else "",
             },
-            result={"decision": outcome, "permission_mode": mode,
+            # result 只留人话（T-180：内部档位码不进审计结果面）
+            result={"decision": outcome,
                     "permission_mode_label": MODE_LABELS.get(mode, "")},
             error=error or None,
             success=success,
@@ -1072,7 +1093,7 @@ def _decision(allowed: bool, *, code: str, message: str, mode: str, outcome: str
 
 
 async def decide_write(*, tool: str, arguments: Any, profile: str = "", tier: str = "",
-                       session_id: str = "") -> Dict[str, Any]:
+                       session_id: str = "", summary: str = "") -> Dict[str, Any]:
     """一次写操作的裁决。返回 {allowed, code, message, data}。
 
     顺序固定（不可交换）：
@@ -1167,7 +1188,7 @@ async def decide_write(*, tool: str, arguments: Any, profile: str = "", tier: st
                          mode=mode, outcome="tool_permanently_allowed")
 
     ticket = write_tickets.open(tool=tool, arguments=args, profile=profile, tier=tier,
-                                session_id=session_id)
+                                session_id=session_id, summary=summary)
     # T-461：这句是模型唯一拿得到的话 —— 带上工单号、为什么问、下一步做什么。
     # 内核若支持等待通道，它会用同一个工单号回来等裁决（用户点允许即继续）。
     pending_text = pending_message(tool=tool, arguments=args, ticket=ticket,

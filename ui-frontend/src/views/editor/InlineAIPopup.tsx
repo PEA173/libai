@@ -1,6 +1,6 @@
 import HunkDiffReviewCard from './components/HunkDiffReviewCard';
 import { ThinkingBlock } from '@/components/ai/chat-renderer';
-import { useState, useEffect } from 'react';
+import { memo, useState, useEffect } from 'react';
 import { Space, Typography, message } from 'antd';
 import { LoadingOutlined, LockOutlined, UnlockOutlined } from '@ant-design/icons';
 import { Icon } from '../../design-system/icons';
@@ -10,6 +10,10 @@ import { INLINE_AI_ACTIONS } from './editorTypes';
 import type { HighlightEntity } from './extensions/EntityHighlighter';
 import { createInspiration } from '../../api/inspirationBox';
 import { zhErr } from '../../api/client';
+import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
+
+/** P1-3：ChapterEditor 的 editor.esc 分层派发用此事件关选区浮层（浮层状态在 useInlineAI 内，外部无 setter） */
+export const INLINE_POPUP_CLOSE_EVENT = 'editor:inline-popup-close';
 
 const { Text } = Typography;
 
@@ -50,11 +54,13 @@ interface InlineAIPopupProps {
   /** 锁定选中文本，AI操作始终使用该文本而非当前选区 */
   lockedText?: string;
   onToggleLock?: () => void;
+  /** P0-2 标注数据：点动作前就明示本轮会带什么（逻辑口径在 useInlineAI） */
+  contextNote?: string;
   /** 侧边栏展开时额外右移偏移量（防止浮层被左侧溢出裁剪） */
   sidebarOffset?: number;
 }
 
-export default function InlineAIPopup({
+function InlineAIPopup({
   theme,
   isDark = false,
   popup,
@@ -72,6 +78,7 @@ export default function InlineAIPopup({
   onSendToChat,
   lockedText,
   onToggleLock,
+  contextNote,
   sidebarOffset = 0,
 }: InlineAIPopupProps) {
   // 对比原有文本生成改写时，默认展示精细化 Hunk 差异采纳审查卡
@@ -79,9 +86,29 @@ export default function InlineAIPopup({
   /* 创建设定子菜单开关（浮层隐藏时自动收起） */
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [savingInspiration, setSavingInspiration] = useState(false);
+  /* P1-1 分组收敛：改写类一行常显，收藏/设定类收进「更多」 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  /* P1-1/P1-3 本地收起：Esc（editor.esc 事件）或 AI 面板打开时与浮层互斥关闭；
+     新选区（位置/文本变化）自动恢复显示，不残留旧收起态。 */
+  const [dismissed, setDismissed] = useState(false);
+  const assistantOpen = useGlobalAIAssistantStore((st) => st.isOpen);
   useEffect(() => {
-    if (!popup.visible) setCreateMenuOpen(false);
+    if (!popup.visible) {
+      setCreateMenuOpen(false);
+      setMoreOpen(false);
+    }
   }, [popup.visible]);
+  useEffect(() => {
+    setDismissed(false);
+  }, [popup.x, popup.y, popup.text]);
+  useEffect(() => {
+    const onClose = () => setDismissed(true);
+    window.addEventListener(INLINE_POPUP_CLOSE_EVENT, onClose);
+    return () => window.removeEventListener(INLINE_POPUP_CLOSE_EVENT, onClose);
+  }, []);
+  useEffect(() => {
+    if (assistantOpen && popup.visible) setDismissed(true);
+  }, [assistantOpen, popup.visible]);
 
   const handleSaveToInspiration = async () => {
     if (!onSaveToInspiration || !popup.text?.trim()) {
@@ -108,7 +135,7 @@ export default function InlineAIPopup({
   return (
     <>
       {/* ===== 内联AI操作浮层 ===== */}
-      {popup.visible && (
+      {popup.visible && !dismissed && (
         <div
           className="selection-popup"
           data-testid="inline-ai-popup"
@@ -123,7 +150,7 @@ export default function InlineAIPopup({
             boxShadow: 'var(--ds-shadow-card)',
             padding: '4px 6px',
             display: 'flex',
-            flexWrap: 'wrap',
+            flexDirection: 'column',
             maxWidth: 'min(540px, calc(100% - 24px))',
             gap: 2,
             transform: 'translate(-50%, -100%)',
@@ -131,6 +158,8 @@ export default function InlineAIPopup({
             animation: 'inlineAIFadeIn 0.15s ease-out',
           }}
         >
+          {/* 第一行：改写类（高频）+ 问 AI + 更多 */}
+          <div data-testid="inline-ai-row-rewrite" style={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center' }}>
           {INLINE_AI_ACTIONS.map((action) => (
             <button
               key={action.label}
@@ -161,6 +190,61 @@ export default function InlineAIPopup({
             </button>
           ))}
 
+          {/* ===== 双流派融合①：发给 AI 助手对话（带出处引用） ===== */}
+          {onSendToChat && (
+            <button
+              data-testid="inline-ai-send-to-chat"
+              title="把这段原文引用到 AI 对话输入框（只预填，不自动发送，你补一句问题再发）"
+              onClick={() => {
+                const t = (popup.text || '').trim();
+                if (!t) return;
+                onSendToChat(t);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '6px 10px',
+                border: 'none',
+                background: 'transparent',
+                color: theme.accent,
+                fontSize: 12,
+                borderRadius: 8,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                transition: 'background 0.1s',
+              }}
+              onMouseEnter={(e) => {
+                (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
+              }}
+              onMouseLeave={(e) => {
+                (e.currentTarget as HTMLElement).style.background = 'transparent';
+              }}
+            >
+              <span>
+                <Icon name="send" size={13} tone="accent" />
+              </span>
+              <span>引用到对话</span>
+            </button>
+          )}
+
+          <button
+            data-testid="inline-ai-more-toggle"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((v) => !v)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 4, padding: '6px 10px',
+              border: 'none', background: moreOpen ? theme.hoverBg : 'transparent',
+              color: theme.textSecondary, fontSize: 12, borderRadius: 8,
+              cursor: 'pointer', whiteSpace: 'nowrap',
+            }}
+          >
+            <span>{moreOpen ? '收起' : '更多'}</span>
+          </button>
+          </div>
+          {/* 第二行：收藏/设定类（低频，默认收起） */}
+          {moreOpen && (
+          <div data-testid="inline-ai-row-more" style={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'center', borderTop: `1px solid ${theme.border}`, paddingTop: 2 }}>
           {/* ===== 收藏为灵感（T1 原文定位） ===== */}
           {onSaveToInspiration && (
             <button
@@ -221,44 +305,6 @@ export default function InlineAIPopup({
             >
               <span><Icon name="shield" size={13} tone="danger" /></span>
               <span>设为禁用词</span>
-            </button>
-          )}
-
-          {/* ===== 双流派融合①：发给 AI 助手对话（带出处引用） ===== */}
-          {onSendToChat && (
-            <button
-              data-testid="inline-ai-send-to-chat"
-              title="把这段原文连同章节出处送进右侧 AI 助手对话，你自己接着问"
-              onClick={() => {
-                const t = (popup.text || '').trim();
-                if (!t) return;
-                onSendToChat(t);
-              }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '6px 10px',
-                border: 'none',
-                background: 'transparent',
-                color: theme.accent,
-                fontSize: 12,
-                borderRadius: 8,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                transition: 'background 0.1s',
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLElement).style.background = 'transparent';
-              }}
-            >
-              <span>
-                <Icon name="send" size={13} tone="accent" />
-              </span>
-              <span>问 AI</span>
             </button>
           )}
 
@@ -439,10 +485,35 @@ export default function InlineAIPopup({
               </div>
             </>
           ) : null}
+          </div>
+          )}
         </div>
       )}
 
       {/* 内联AI结果浮层 */}
+      {/* P0-2：划词浮层先明示带什么，再点动作（contextNote 由 ChapterEditor 按开关算） */}
+      {popup.visible && contextNote ? (
+        <div
+          data-testid="inline-ai-popup-context-note"
+          style={{
+            position: 'absolute',
+            left: popup.x + sidebarOffset,
+            top: popup.y,
+            zIndex: DS_Z.antdPopupBase,
+            transform: 'translate(-50%, 6px)',
+            fontSize: 11,
+            color: theme.textSecondary,
+            background: theme.cardBg,
+            border: `1px solid ${theme.border}`,
+            borderRadius: 8,
+            padding: '2px 8px',
+            whiteSpace: 'nowrap',
+            pointerEvents: 'none',
+          }}
+        >
+          {contextNote}
+        </div>
+      ) : null}
       {result.visible && (
         <div
           style={{
@@ -542,6 +613,11 @@ export default function InlineAIPopup({
               </button>
             </div>
           </div>
+          {result.contextNote ? (
+            <div data-testid="inline-ai-context-note" style={{ padding: '6px 14px 0', fontSize: 11, color: theme.textSecondary }}>
+              {result.contextNote}
+            </div>
+          ) : null}
           {showHunkReview && result.content && result.originalText ? (
             <div style={{ padding: 8 }}>
               <HunkDiffReviewCard
@@ -586,3 +662,5 @@ export default function InlineAIPopup({
     </>
   );
 }
+
+export default memo(InlineAIPopup);

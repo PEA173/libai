@@ -48,7 +48,6 @@ vi.mock('@/components/ContextBudgetBar', () => ({
 }));
 
 import AIChatPanel from '@/views/editor/AIChatPanel';
-import AICopilotPanel from '@/components/incubation/AICopilotPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import {
@@ -62,9 +61,6 @@ import {
   capabilityExemption,
   requiredCapabilities,
 } from '@/components/ai/panelCapabilities';
-import { runAssistantChat, runAssistantChatStream } from '@/api/incubate';
-import type { IncubationProject } from '@/types/incubation';
-import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 
 if (typeof window !== 'undefined' && !(window as any).ResizeObserver) {
   (window as any).ResizeObserver = class {
@@ -83,30 +79,9 @@ const stripComments = (code: string) =>
 
 const GLOBAL_REL = 'components/GlobalAIAssistant.tsx';
 const GLOBAL_SRC = readSrc(GLOBAL_REL);
-const INCUBATION_SRC = readSrc('components/incubation/AICopilotPanel.tsx');
 const CREATIVE_SRC = readSrc('views/editor/AIChatPanel.tsx');
 const COMPOSER_SRC = readSrc('components/ai/ComposerBar.tsx');
 
-const project = () =>
-  ({
-    project_id: 'ip_t375',
-    current_stage: 'world',
-    blueprint: { channel: 'male', category: '都市高武', title: '测试项目' },
-    stage_contents: { world: { fields: { cognition: '单一变量推演' } } },
-    ai_content: {},
-    ai_versions: {},
-    user_versions: {},
-    stage_progress: {},
-    source_processing_status: {},
-    selected_sources: [],
-    created_at: '2026-09-30T00:00:00.000Z',
-    updated_at: '2026-09-30T00:00:00.000Z',
-  }) as unknown as IncubationProject;
-
-const autoSave = () =>
-  ({ schedule: vi.fn(), status: 'idle', flushNow: vi.fn(), retry: vi.fn() }) as unknown as ReturnType<
-    typeof useAutoSaveIncubation
-  >;
 
 const THEME = {
   bg: 'var(--ds-bg)',
@@ -178,25 +153,6 @@ const PANELS = [
     sendChannel: null as null | (() => unknown),
   },
   {
-    id: 'incubation' as const,
-    label: '孵化面板',
-    src: INCUBATION_SRC,
-    rel: 'components/incubation/AICopilotPanel.tsx',
-    composerTestId: 'incubation-composer',
-    inputTestId: 'incubation-input',
-    mount: () => {
-      useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-      return render(
-        <MemoryRouter>
-          <App>
-            <AICopilotPanel project={project()} isDark autoSave={autoSave()} />
-          </App>
-        </MemoryRouter>,
-      );
-    },
-    sendChannel: runAssistantChat as unknown as () => unknown,
-  },
-  {
     id: 'creative' as const,
     label: '创作面板',
     src: CREATIVE_SRC,
@@ -266,14 +222,15 @@ describe('a) 三面板都渲染同一个 ComposerBar（参数化 3 例）', () =
       for (const cap of ['composer-row', 'model-effort', 'web-search', 'send']) {
         expect(card.querySelector('[data-ai-capability="' + cap + '"]')).not.toBeNull();
       }
-      // 输入卡的提示行也在（键盘语义由共享件打印）
-      expect(card.querySelector('[data-testid="ai-composer-hint"]')).not.toBeNull();
+      // Aris 紧凑档：页脚提示行已删（输入区 ≤3 层），快捷键提示进输入框 title
+      expect(card.querySelector('[data-testid="ai-composer-hint"]')).toBeNull();
+      expect((input as HTMLTextAreaElement).title.length).toBeGreaterThan(0);
       expect(card.getAttribute('data-enter-mode')).toBe('send');
     },
   );
 
   it('源码：三处都 import 并渲染 ComposerBar，全局面板不再自拼输入卡', () => {
-    for (const src of [GLOBAL_SRC, INCUBATION_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
       const code = stripComments(src);
       expect(/from\s+'[^']*\/ComposerBar'/.test(code) || /from\s+'\.\/ai\/ComposerBar'/.test(code)).toBe(true);
       expect(code).toContain('<ComposerBar');
@@ -332,11 +289,11 @@ describe('b) 全局面板接入 ComposerBar 后，独有能力逐项还在', () 
     ] as const) {
       expect(at, name + ' 不见了').toBeGreaterThan(composerAt);
     }
-    // 层级顺序：锚点 → 附件 → 审批 → 排队 → 输入卡（都是布局流兄弟，谁也不压谁）
-    expect(anchorsAt).toBeLessThan(attachGridAt);
-    expect(attachGridAt).toBeLessThan(dockAt);
+    // 层级顺序：审批 → 排队 → 输入卡；锚点/附件胶囊内嵌输入框顶部（capsuleSlot，在输入卡内）
     expect(dockAt).toBeLessThan(queueAt);
     expect(queueAt).toBeLessThan(cardAt);
+    expect(anchorsAt).toBeGreaterThan(cardAt);
+    expect(attachGridAt).toBeGreaterThan(anchorsAt);
   });
 
   it('全局独有的交互没丢：右键菜单 / 原生粘贴 / 群聊入口仍接在本面板', () => {
@@ -348,7 +305,6 @@ describe('b) 全局面板接入 ComposerBar 后，独有能力逐项还在', () 
     expect(g).not.toContain('onPaste=');
     expect(g).not.toContain('PASTE_THRESHOLD');
     expect(stripComments(COMPOSER_SRC)).not.toContain('onPaste');
-    expect(stripComments(INCUBATION_SRC)).not.toContain('onPaste=');
     expect(stripComments(CREATIVE_SRC)).not.toContain('onPaste=');
     // 群聊入口仍在本面板的工具区（共享壳的 toolsSlot）
     expect(g).toContain("key: 'group'");
@@ -466,19 +422,10 @@ describe('d) 输入法合成中回车不发送（参数化 3 例 + 共享件行�
     },
   );
 
-  it('孵化面板对照组：同一段文字用普通 Enter 必须真的发出去（证明上面不是"什么都没测"）', async () => {
-    currentPanel = PANELS[1];
-    PANELS[1].mount();
-    const input = inputEl()!;
-    fireEvent.change(input, { target: { value: '正常回车这一句' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    // P1-7 修正：真实通道是流式（223ad3f 起），对照组断言跟随它而不是旧的非流式入口
-    await waitFor(() => expect(runAssistantChatStream).toHaveBeenCalled());
-  });
 
   it('创作面板对照组：普通 Enter 走到本面板的发送通道', async () => {
-    currentPanel = PANELS[2];
-    PANELS[2].mount();
+    currentPanel = PANELS[1];
+    PANELS[1].mount();
     const input = inputEl()!;
     fireEvent.change(input, { target: { value: '正常回车这一句' } });
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -493,12 +440,13 @@ describe('d) 输入法合成中回车不发送（参数化 3 例 + 共享件行�
  * 其余键必须有数据才出现 —— 下面 ON_DEMAND 里逐条写明理由，meta 测试保证「新增一条能力
  * 时必须想清楚它空闲时可见不可见」，不会悄悄漏掉。
  */
-const IDLE_CAPABILITIES = new Set(['composer', 'model-effort', 'attach', 'send', 'web-search', 'memory']);
+const IDLE_CAPABILITIES = new Set(['composer', 'model-effort', 'attach', 'send', 'web-search']);
 const ON_DEMAND: Record<string, string> = {
   steps: '有消息才有步骤卡（MessageSteps 渲染在消息气泡里）',
   queue: '队列为空时 MessageQueuePanel 直接返回 null（不留空白条）',
   trace: '切到轨迹 tab 才渲染轨迹视图',
   approval: '只在真有工单时出现，清单里 dom 就是 null（只做源码断言）',
+  memory: 'Aris 头部一行：记忆入口收进「…」更多菜单，承接胶囊有数据才显示，空闲不占 DOM',
 };
 
 /** 面板源码里 import 的模块说明符 */
@@ -579,7 +527,6 @@ const ABILITIES_BOTTOM_ROW = ['attach', 'web-search', 'model-effort', 'send'] as
 /** 本面板确实没有的能力（与 panelCapabilities 的豁免口径一致） */
 const MISSING: Record<string, string[]> = {
   global: [],
-  incubation: ['attach'],
   creative: ['attach'],
 };
 

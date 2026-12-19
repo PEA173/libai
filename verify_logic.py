@@ -34,6 +34,8 @@ TEST_HINTS = ("__tests__", ".test.", ".spec.", "__debug_")
 errors: list[str] = []
 warnings: list[str] = []
 passed: list[str] = []
+# 本机设备密钥：破坏性只读端点（如 /incubate/sync/projects）要求 Bearer，探测前先引导
+_AUTH_TOKEN: str | None = None
 
 
 def ok(m: str) -> None:
@@ -334,6 +336,8 @@ NOVEL_SCOPED = [
 
 
 def check_endpoints(base: str) -> str | None:
+    global _AUTH_TOKEN
+    _AUTH_TOKEN = _bootstrap_token(base)
     for path in READ_ENDPOINTS:
         status, raw = http("GET", base + path)
         if status == 200:
@@ -376,9 +380,25 @@ def _first_novel_id(raw: str) -> str | None:
     return None
 
 
+def _bootstrap_token(base: str) -> str | None:
+    """本机引导设备密钥（仅回环可用），供要求破坏性鉴权的只读端点探测使用。"""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(base + "/api/auth/local-bootstrap", method="GET")
+        with opener.open(req, timeout=5) as r:
+            payload = json.loads(r.read().decode("utf-8", errors="replace"))
+        token = str(payload.get("token") or "").strip()
+        return token or None
+    except Exception as exc:
+        warn(f"本机设备密钥引导失败（受门禁的只读端点会 401）：{exc}")
+        return None
+
+
 def http(method: str, url: str, body: dict | None = None, timeout: float = 12.0):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
+    if _AUTH_TOKEN and url.startswith(API_BASES[0]):
+        req.add_header("Authorization", f"Bearer {_AUTH_TOKEN}")
     if data:
         req.add_header("Content-Type", "application/json")
     try:

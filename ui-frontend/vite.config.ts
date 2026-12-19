@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
 import fs from 'node:fs'
 import zlib from 'node:zlib'
+import { spawn } from 'node:child_process'
 import type { ServerResponse } from 'node:http'
 
 /**
@@ -295,8 +296,128 @@ function precompressAssets(): Plugin {
   }
 }
 
+
+/**
+ * 开发版「重试连接」真重连：后端进程死了时，纯探测永远探不活（正式版有
+ * desktop 看门狗静默重启，开发版此前没有等价物，点重试只是反复发心跳）。
+ * 这里给 dev server 加一个仅开发、仅回环的拉起端点：
+ * POST /__dev/backend/reconnect —— 先探 health，已活直接返回；
+ * 没活就用固定程序/参数（backend venv 的 uvicorn app.main:app）拉起，
+ * 等 health 就绪再返回。单飞：并发点击只拉起一次。
+ * 安全边界：只接受回环来源且无转发头（隧道/局域网访问一律拒绝），
+ * 目标地址只认 VITE_API_TARGET 且必须是回环，不接受请求传入任何参数。
+ */
+function devBackendReconnect(): Plugin {
+  let inflight: Promise<{ ok: boolean; pid?: number; error?: string }> | null = null
+
+  const target = () => {
+    try {
+      return new URL(process.env.VITE_API_TARGET || 'http://127.0.0.1:8000')
+    } catch {
+      return new URL('http://127.0.0.1:8000')
+    }
+  }
+  const isLoopback = (host: string) =>
+    host === '127.0.0.1' || host === '::1' || host === 'localhost' || host === '::ffff:127.0.0.1'
+
+  const probeHealth = async (base: URL): Promise<boolean> => {
+    try {
+      const r = await fetch(new URL('/api/health', base), {
+        signal: AbortSignal.timeout(2000),
+      })
+      return r.ok
+    } catch {
+      return false
+    }
+  }
+
+  const startBackend = async (): Promise<{ ok: boolean; pid?: number; error?: string }> => {
+    const base = target()
+    if (!isLoopback(base.hostname)) {
+      return { ok: false, error: '后端目标不是本机地址，开发版重连只拉起本机后端' }
+    }
+    if (await probeHealth(base)) return { ok: true }
+
+    const backendDir = resolve(__dirname, '..', 'backend')
+    const python =
+      process.platform === 'win32'
+        ? resolve(backendDir, 'venv_win', 'Scripts', 'python.exe')
+        : resolve(backendDir, 'venv', 'bin', 'python')
+    if (!fs.existsSync(python)) {
+      return { ok: false, error: `后端 Python 不存在：${python}` }
+    }
+
+    const logDir = resolve(backendDir, 'data', 'logs')
+    fs.mkdirSync(logDir, { recursive: true })
+    const logFd = fs.openSync(resolve(logDir, 'dev-backend.log'), 'a')
+    const args = [
+      '-m', 'uvicorn', 'app.main:app',
+      '--host', '127.0.0.1',
+      '--port', base.port || '8000',
+    ]
+    if (process.platform === 'win32') {
+      args.push('--loop', 'asyncio.windows_events:ProactorEventLoop')
+    }
+    let child
+    try {
+      child = spawn(python, args, {
+        cwd: backendDir,
+        detached: true,
+        windowsHide: true,
+        stdio: ['ignore', logFd, logFd],
+      })
+    } finally {
+      fs.closeSync(logFd)
+    }
+    child.unref()
+
+    let exited: number | null = null
+    child.on('exit', (code) => { exited = code ?? -1 })
+    const deadline = Date.now() + 90_000
+    while (Date.now() < deadline) {
+      if (await probeHealth(base)) return { ok: true, pid: child.pid }
+      if (exited !== null) {
+        return { ok: false, error: `后端进程已退出（code ${exited}），日志见 backend/data/logs/dev-backend.log` }
+      }
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return { ok: false, error: '后端拉起后 90 秒内 health 未就绪，日志见 backend/data/logs/dev-backend.log' }
+  }
+
+  return {
+    name: 'dev-backend-reconnect',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__dev/backend/reconnect', (req, res) => {
+        const send = (code: number, body: unknown) => {
+          res.writeHead(code, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(body))
+        }
+        if (req.method !== 'POST') return send(405, { ok: false, error: 'method not allowed' })
+        const remote = req.socket.remoteAddress || ''
+        if (!isLoopback(remote) || req.headers['x-forwarded-for']) {
+          return send(403, { ok: false, error: '仅限本机开发环境调用' })
+        }
+        if (!inflight) {
+          inflight = startBackend().finally(() => { inflight = null })
+        }
+        inflight.then(
+          (r) => send(r.ok ? 200 : 502, r),
+          (e) => send(500, { ok: false, error: String(e) }),
+        )
+      })
+    },
+  }
+}
+
+const __appVersion = (() => {
+  try { return JSON.parse(fs.readFileSync(resolve(__dirname, '../desktop/package.json'), 'utf-8')).version || ''; }
+  catch { return ''; }
+})()
+
 export default defineConfig({
-  plugins: [devServerGzip(), react(), tailwindcss(), fullReloadOnSrcChange(), pdfjsAssets(), precompressAssets()],
+  define: { __APP_VERSION__: JSON.stringify(__appVersion) },
+  plugins: [devBackendReconnect(), devServerGzip(), react(), tailwindcss(), fullReloadOnSrcChange(), pdfjsAssets(), precompressAssets()],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),
@@ -304,7 +425,7 @@ export default defineConfig({
   },
   server: {
     allowedHosts: true,
-    host: process.env.VITE_HOST || '0.0.0.0',
+    host: process.env.VITE_HOST || (process.env.LIZUI_LAN_SHARE === '1' ? '0.0.0.0' : '127.0.0.1'),
     // 端口与后端地址都可以用环境变量覆盖：e2e 独立模式要另起一个 dev server
     // 指向测试后端，不能和你正在用的 5200/8001 抢。不设时就是原来的写死值。
     port: Number(process.env.VITE_PORT) || 5200,
@@ -370,6 +491,7 @@ export default defineConfig({
       '/api': {
         target: process.env.VITE_API_TARGET || 'http://127.0.0.1:8000',
         changeOrigin: true,
+        xfwd: true,
         rewrite: (path) => path,
         // 内置浏览器的屏幕流走 /api/browser/sessions/{id}/stream（WebSocket）。
         // 不显式 ws:true 的话这一路会被当普通 HTTP 代理，握手失败、控制台报
@@ -394,6 +516,7 @@ export default defineConfig({
       '/ws': {
         target: process.env.VITE_API_TARGET || 'http://127.0.0.1:8000',
         changeOrigin: true,
+        xfwd: true,
         ws: true,
       },
       // dsh 插件注入页面后，widget 资源（/dsh-whale/image.png 等）按宿主 origin 解析；

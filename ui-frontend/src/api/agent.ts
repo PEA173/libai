@@ -44,18 +44,6 @@ export interface AgentStatus {
     session_policy: any;
     creative_phase: string;
   };
-  hooks: {
-    total_hooks: number;
-    hooks_by_name: Record<string, number>;
-    // V16: 新钩子系统
-    new_hook_system?: {
-      total_hooks: number;
-      total_plugins: number;
-      hooks_by_event: Record<string, number>;
-    };
-    // V16: 详细钩子信息
-    hook_details?: Record<string, { registered: number; fired: number; errors: number; timeouts: number }>;
-  };
 }
 
 export interface AgentRunResult {
@@ -106,12 +94,6 @@ export interface ToolRegistryStats {
   total_tools: number;
   categories: Record<string, number>;
   tool_names: string[];
-}
-
-/** 钩子信息 */
-export interface HookInfo {
-  hook_name: string;
-  handlers: string[];
 }
 
 // ============================================================
@@ -203,50 +185,6 @@ export async function getRegisteredTools(): Promise<{
   tools: RegisteredTool[];
 }> {
   const res = await axios.get(`${API_BASE}/agent/tools`);
-  return res.data;
-}
-
-// ============================================================
-// 钩子管理 API
-// ============================================================
-
-/** 获取已注册钩子 */
-export async function getRegisteredHooks(): Promise<{
-  hooks: HookInfo[];
-  total: number;
-}> {
-  const res = await axios.get(`${API_BASE}/agent/hooks`);
-  return res.data;
-}
-
-/** 注册自定义钩子 */
-export async function registerHook(params: {
-  hook_name: string;
-  handler_name: string;
-  action_type: string;
-  params: Record<string, any>;
-  priority?: number;
-}): Promise<{ success: boolean; message?: string; error?: string }> {
-  const res = await axios.post(`${API_BASE}/agent/hooks`, params);
-  return res.data;
-}
-
-/** 注销自定义钩子 */
-export async function unregisterHook(handlerName: string): Promise<{
-  success: boolean;
-  message?: string;
-  error?: string;
-}> {
-  const res = await axios.delete(`${API_BASE}/agent/hooks/${handlerName}`);
-  return res.data;
-}
-
-/** 获取所有自定义注册的钩子 */
-export async function getCustomHooks(): Promise<{
-  custom_hooks: Record<string, any>;
-  total: number;
-}> {
-  const res = await axios.get(`${API_BASE}/agent/hooks/custom`);
   return res.data;
 }
 

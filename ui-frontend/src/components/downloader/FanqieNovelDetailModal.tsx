@@ -20,9 +20,7 @@ import {
   BookOutlined,
   MoreOutlined,
   FolderOpenOutlined,
-  CopyOutlined,
   ExperimentOutlined,
-  FileTextOutlined,
 } from '@ant-design/icons';
 import {
   getNovelDetailExtended,
@@ -45,6 +43,9 @@ import { bookCoverSrc } from '@/utils/cover';
 interface FanqieNovelDetailModalProps {
   open: boolean;
   bookId: string;
+  /** 来源平台 fanqie/qidian/jjwxc/qimao/faloo/yanyan；''/不传=未知（不冒充番茄）。
+   *  外部平台 bookId 保留前缀，后端 detail-extended 按前缀走对应平台详情。 */
+  platform?: string;
   initialTitle?: string;
   initialAuthor?: string;
   initialCover?: string;
@@ -56,6 +57,7 @@ interface FanqieNovelDetailModalProps {
 export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
   open,
   bookId,
+  platform = '',
   initialTitle = '',
   initialAuthor = '',
   initialCover = '',
@@ -104,7 +106,7 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
 
   // 阅读器弹窗与阅读进度文本
   const [readerOpen, setReaderOpen] = useState(false);
-  const [readProgressText, setReadProgressText] = useState('本机阅读 17 秒');
+  const [readProgressText, setReadProgressText] = useState('');
 
   const updateReadProgressText = useCallback(() => {
     try {
@@ -148,7 +150,7 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
         cover_url: initialCover || '',
         description: '',
         status: '未知',
-        score: '9.0',
+        score: '',
         read_count_text: '',
         chapter_count: 0,
         last_chapter_title: '',
@@ -201,9 +203,19 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
     }
   };
 
+  const saveDirTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleSaveDirChange = (val: string) => {
     setSaveDir(val);
-    void setDownloadDirPreference(val);
+    // 防抖落盘：逐字输入不再逐字写设置，避免并发请求乱序把目录写成中间值
+    if (saveDirTimerRef.current) {
+      clearTimeout(saveDirTimerRef.current);
+    }
+    saveDirTimerRef.current = setTimeout(() => {
+      const trimmed = val.trim();
+      if (trimmed) {
+        void setDownloadDirPreference(trimmed);
+      }
+    }, 500);
   };
 
   // 点击【阅读】：关闭弹窗并在顶部标签栏独立打开阅读页
@@ -230,7 +242,9 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
         cleanId,
         detail?.title || initialTitle || '未命名书籍',
         detail?.author || initialAuthor,
-        detail?.description
+        detail?.description,
+        undefined,
+        platform || undefined
       );
 
       // 启动实时下载进度轮询
@@ -244,7 +258,8 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
             if (p.message) {
               setDownloadMsg(`${p.message} (${p.current_chapter || 0}/${p.total_chapters || 0})`);
             }
-            if (p.status === 'completed' || pct >= 100) {
+            // 完成判定只认后端终态 completed：percent 到 100 也可能是失败/残本，绝不吞失败
+            if (p.status === 'completed') {
               if (pollTimer) clearInterval(pollTimer);
               setDownloading(false);
               setDownloadPercent(100);
@@ -254,12 +269,31 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
                   await exportNovelTxt(cleanId, {
                     custom_dir: saveDir,
                     custom_filename: filenameTemplate ? `${filenameTemplate}.txt` : undefined,
+                    include_comments: includeComments,
                   });
-                } catch (txtErr) {
-                  console.warn('TXT 自动生成失败:', txtErr);
+                  message.success('TXT 已生成');
+                } catch (txtErr: any) {
+                  message.error(`TXT 生成失败：${txtErr?.message || '请稍后手动导出'}`);
                 }
               }
-            } else if (p.status === 'failed') {
+              if (exportFormat === 'EPUB') {
+                // 下载真正完成后才打包，避免导出残本
+                try {
+                  const epubRes: any = await exportNovelEpub(cleanId, {
+                    custom_dir: saveDir,
+                    custom_filename: filenameTemplate ? `${filenameTemplate}.epub` : undefined,
+                    include_comments: includeComments,
+                  });
+                  if (epubRes?.complete === false) {
+                    message.warning(`EPUB 已生成但不完整：${epubRes.chapter_count ?? '?'} 章（全书 ${epubRes.total_chapters ?? '?'} 章，缺 ${epubRes.missing_chapters ?? '?'} 章）`);
+                  } else {
+                    message.success(`EPUB 电子书已生成: ${epubRes.file_name}`);
+                  }
+                } catch (epubErr: any) {
+                  message.error(`EPUB 生成失败：${epubErr?.message || '请稍后手动导出'}`);
+                }
+              }
+            } else if (p.status === 'failed' || p.status === 'partial' || p.status === 'cancelled') {
               if (pollTimer) clearInterval(pollTimer);
               setDownloading(false);
               const errMsg = p.message || '未知错误';
@@ -280,19 +314,6 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
         }
       }, 800);
 
-      // 如果选了 EPUB，同步导出
-      if (exportFormat === 'EPUB') {
-        try {
-          const epubRes = await exportNovelEpub(cleanId, {
-            custom_dir: saveDir,
-            custom_filename: filenameTemplate ? `${filenameTemplate}.epub` : undefined,
-            include_comments: includeComments,
-          });
-          message.success(`EPUB 电子书已同步生成: ${epubRes.file_name}`);
-        } catch (epubErr) {
-          console.warn('EPUB 自动生成失败:', epubErr);
-        }
-      }
     } catch (e: any) {
       if (pollTimer) clearInterval(pollTimer);
       setDownloading(false);
@@ -353,60 +374,15 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
           });
           const { useNovelStore } = await import('../../stores/useNovelStore');
           await useNovelStore.getState().loadNovels();
-        } catch (e) {
-          console.warn('拆书前入库异常:', e);
+        } catch (e: any) {
+          message.error(`加入书架失败，未开始拆书：${e?.message || '请稍后再试'}`);
+          return;
         }
         if (onStartDeconstruct && detail) {
           onStartDeconstruct(detail);
         } else {
-          message.success(`已为《${detail?.title || initialTitle}》开启 AI 拆书分析！`);
+          message.warning('此处未接通拆书入口：已加入书架，请到扫榜/孵化里对这本书发起拆书');
         }
-      },
-    },
-    {
-      key: 'export_txt',
-      icon: <FileTextOutlined />,
-      label: '导出纯文本 (TXT)',
-      onClick: async () => {
-        try {
-          message.loading({ content: '正在导出 TXT...', key: 'exp_txt' });
-          await exportNovelTxt(cleanId, {
-            custom_dir: saveDir,
-            custom_filename: filenameTemplate ? `${filenameTemplate}.txt` : undefined,
-          });
-          message.success({ content: 'TXT 导出成功！', key: 'exp_txt' });
-        } catch (err) {
-          console.warn('导出 TXT 失败:', err);
-          message.error({ content: 'TXT 导出失败', key: 'exp_txt' });
-        }
-      },
-    },
-    {
-      key: 'export_epub',
-      icon: <BookOutlined />,
-      label: '导出电子书 (EPUB)',
-      onClick: async () => {
-        try {
-          message.loading({ content: '正在打包 EPUB...', key: 'exp_epub' });
-          const res = await exportNovelEpub(cleanId, {
-            custom_dir: saveDir,
-            custom_filename: filenameTemplate ? `${filenameTemplate}.epub` : undefined,
-            include_comments: includeComments,
-          });
-          message.success({ content: `EPUB 导出成功: ${res.file_name}`, key: 'exp_epub' });
-        } catch (err) {
-          console.warn('导出 EPUB 失败:', err);
-          message.error({ content: 'EPUB 打包失败', key: 'exp_epub' });
-        }
-      },
-    },
-    {
-      key: 'copy_id',
-      icon: <CopyOutlined />,
-      label: '复制书籍 ID',
-      onClick: () => {
-        navigator.clipboard.writeText(cleanId);
-        message.success('书籍 ID 已复制到剪贴板');
       },
     },
   ];
@@ -516,7 +492,9 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
                       {detail?.title || initialTitle}
                     </span>
                     <Tag color="purple" style={{ margin: 0 }}>
-                      {(detail as any)?.platform_label || '番茄原创'}
+                      {(detail as any)?.platform_label
+                        || ({ fanqie: '番茄', qidian: '起点', jjwxc: '晋江', qimao: '七猫', faloo: '飞卢', yanyan: '盐言' } as Record<string, string>)[platform]
+                        || '平台未知'}
                     </Tag>
                     {(detail as any)?.source_url && (
                       <Button
@@ -567,12 +545,11 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
                   <Tag style={{ backgroundColor: 'var(--ds-bg-canvas-secondary)', color: 'var(--ds-text-primary)', border: '1px solid var(--ds-border-default)', margin: 0 }}>
                     书籍 ID {cleanId}
                   </Tag>
-                  <Tag style={{ backgroundColor: 'var(--ds-bg-canvas-secondary)', color: 'var(--ds-text-primary)', border: '1px solid var(--ds-border-default)', margin: 0 }}>
-                    {readProgressText}
-                  </Tag>
-                  <Tag style={{ backgroundColor: 'var(--ds-bg-canvas-secondary)', color: 'var(--ds-text-secondary)', border: '1px solid var(--ds-border-default)', margin: 0 }}>
-                    官方进度待同步
-                  </Tag>
+                  {readProgressText && (
+                    <Tag style={{ backgroundColor: 'var(--ds-bg-canvas-secondary)', color: 'var(--ds-text-primary)', border: '1px solid var(--ds-border-default)', margin: 0 }}>
+                      {readProgressText}
+                    </Tag>
+                  )}
                   <Tag
                     style={{
                       backgroundColor: detail?.offline_available ? 'var(--ds-status-success-bg)' : 'var(--ds-bg-canvas-secondary)',
@@ -672,11 +649,12 @@ export const FanqieNovelDetailModal: React.FC<FanqieNovelDetailModalProps> = ({
                   }}
                   icon={<FolderOpenOutlined />}
                 >
-                  选择目录
+                  打开目录
                 </Button>
                 <Input
                   value={saveDir}
                   onChange={(e) => handleSaveDirChange(e.target.value)}
+                  placeholder="保存到哪个文件夹"
                   style={{
                     backgroundColor: 'var(--ds-bg-canvas-secondary)',
                     borderColor: 'var(--ds-border-strong)',

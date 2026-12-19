@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 from unittest.mock import patch, MagicMock
 from app.services.mobile_memo_service import MobileMemoService
@@ -16,12 +17,15 @@ def test_merge_to_novel_inspiration_with_chapter():
         "category": "plot",
     }
 
-    with patch("app.services.mobile_memo_service._get_db", return_value=mock_conn):
-        res = MobileMemoService.merge_to_novel_inspiration(
+    async def _fake_create(**kwargs):
+        return {"id": "insp-1", "exists": False}
+    with patch("app.services.mobile_memo_service._get_db", return_value=mock_conn), \
+            patch("app.services.inspiration_box_service.create_inspiration", _fake_create):
+        res = asyncio.run(MobileMemoService.merge_to_novel_inspiration(
             memo_id="memo_101",
             target_novel_id="novel_999",
             chapter_id="chap_777",
-        )
+        ))
 
         assert res["success"] is True
         assert res["memo_id"] == "memo_101"

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { bookCoverSrc } from '@/utils/cover';
-import { Alert, Button, Checkbox, Empty, Input, InputNumber, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Input, InputNumber, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
 import { ArrowLeftOutlined, BookOutlined, CheckCircleFilled, EyeOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
+import { EmptyState } from '@/design-system/feedback';
 import { getPlatforms, getRanking, type Book, type PlatformInfo } from '@/services/rankingApi';
 import { RANKING_PLATFORMS, findRankingPlatform, defaultRankingTabKey, rankingTabCategories } from '@/constants/rankingBoards';
 import { searchFanqieBooks } from '@/api/fanqieSiteSearch';
@@ -883,7 +884,7 @@ export default function FusionBookPicker({
         }];
       });
       const session = await createSession(
-        `百书熔炼 · ${selectedBooks.slice(0, 2).map((b) => b.title).join(' + ')}`,
+        `百书熔炉 · ${selectedBooks.slice(0, 2).map((b) => b.title).join(' + ')}`,
         assets,
         selectedSkillId ? { skill_id: selectedSkillId, skill_title: pickedSkillTitle || selectedSkillId } : undefined,
       );
@@ -1104,13 +1105,12 @@ export default function FusionBookPicker({
               <div style={{ padding: 60, textAlign: 'center' }}><Spin /></div>
             ) : searching && searchError && searchItems.length === 0 ? (
               // 搜索失败：中性提示 + 重试，绝不写"没有匹配"（那是把故障说成没结果）
-              <div style={{ padding: '40px 12px', textAlign: 'center' }}>
-                <Empty description={searchError} />
-                <Button size="small" onClick={retrySearch}>{FUSION_SEARCH_RETRY}</Button>
-              </div>
+              <EmptyState size="compact" icon="search" title={searchError} action={<Button size="small" onClick={retrySearch}>{FUSION_SEARCH_RETRY}</Button>} />
             ) : visible.length === 0 ? (
-              <Empty
-                description={
+              <EmptyState
+                size="compact"
+                icon="book"
+                title={
                   searching
                     ? FUSION_SEARCH_NO_RESULT
                     : tab === 'mine'
@@ -1200,7 +1200,7 @@ export default function FusionBookPicker({
         </div>
       ) : (
         <div style={{ padding: '16px 24px 8px', flex: 1, minHeight: 0, overflowY: 'auto' }}>
-          <Text type="secondary">已选 {selectedBooks.length} 本源作品，可挂载梨白 Skill 并补充要求；点击「开始熔炼」将直接调用右侧统一 AI 助手执行。</Text>
+          <Text type="secondary">已选 {selectedBooks.length} 本参考书，可以补充要求；点「开始熔炼」后 AI 会先拆书，再和你讨论方向。</Text>
           <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             {selectedBooks.map((b, i) => {
               const scope = chapterScopes[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
@@ -1216,7 +1216,7 @@ export default function FusionBookPicker({
                   </div>
                   {localFullText ? (
                     <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 5 }}>
-                      已导入全文/分段样本，熔炼时使用已有文本。
+                      已导入全文，拆书时直接用这份文本。
                     </Text>
                   ) : (
                     <div data-testid={`fusion-scope-${b.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
@@ -1353,7 +1353,7 @@ export default function FusionBookPicker({
                 ? error
                 : creating && creatingProgress
                   ? creatingProgress
-                  : '点击「开始熔炼」后，将自动创建融合会话并由右侧统一 AI 助手接管执行（支持主动向您提问、随时打断或消息排队）。'
+                  : '点「开始熔炼」后，AI 会接手拆书和讨论，过程中会向你提问，也可以随时打断。'
             }
           />
         </div>

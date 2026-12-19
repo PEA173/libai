@@ -31,8 +31,19 @@ const BOOK_GRADIENTS = [
   'linear-gradient(135deg, var(--ds-purple-4, var(--ds-primary)) 0%, var(--ds-blue-4, var(--ds-primary)) 100%)',
 ];
 
-function getCoverGradient(rank: number): string {
-  return BOOK_GRADIENTS[(Math.max(1, rank) - 1) % BOOK_GRADIENTS.length];
+const BOOK_GRADIENTS_LIGHT = [
+  'linear-gradient(145deg, var(--ds-accent-soft) 0%, var(--ds-canvas-secondary) 100%)',
+  'linear-gradient(145deg, var(--ds-warning-soft) 0%, var(--ds-canvas-secondary) 100%)',
+  'linear-gradient(145deg, var(--ds-info-soft) 0%, var(--ds-canvas-secondary) 100%)',
+  'linear-gradient(145deg, var(--ds-success-soft) 0%, var(--ds-canvas-secondary) 100%)',
+  'linear-gradient(145deg, var(--ds-error-soft) 0%, var(--ds-canvas-secondary) 100%)',
+  'linear-gradient(145deg, var(--ds-canvas-tertiary) 0%, var(--ds-surface) 100%)',
+  'linear-gradient(145deg, var(--ds-brand-pear-soft) 0%, var(--ds-canvas-secondary) 100%)',
+  'linear-gradient(145deg, var(--ds-accent-soft) 0%, var(--ds-surface) 100%)',
+];
+function getCoverGradient(rank: number, isDark: boolean): string {
+  const list = isDark ? BOOK_GRADIENTS : BOOK_GRADIENTS_LIGHT;
+  return list[(Math.max(1, rank) - 1) % list.length];
 }
 
 function formatNumber(n: number): string {
@@ -53,6 +64,7 @@ export interface RankingBook {
   words?: number;
   status?: string;
   heat?: number;
+  heatLabel?: string;
   collectionCount?: number;
   tags?: string[];
   description?: string;
@@ -121,17 +133,17 @@ export const RankingBookCard: React.FC<RankingBookCardProps> = ({
           <img
             src={bookCoverSrc(book.coverUrl)}
             alt={book.name}
-            style={{ width: 64, height: 85, objectFit: 'cover', borderRadius: 6, boxShadow: '0 2px 8px var(--ds-alpha-black-12)' }}
+            style={{ width: 64, height: 85, objectFit: 'cover', borderRadius: 6, boxShadow: 'var(--ds-shadow-subtle)' }}
             onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
           />
         ) : (
           <div style={{
             width: 64, height: 85, borderRadius: 6,
-            background: getCoverGradient(book.rank),
+            background: getCoverGradient(book.rank, isDark),
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            boxShadow: '0 2px 8px var(--ds-alpha-black-12)',
+            boxShadow: 'var(--ds-shadow-subtle)',
           }}>
-            <BookOutlined style={{ color: 'var(--ds-alpha-white-78)', fontSize: 22 }} />
+            <BookOutlined style={{ color: isDark ? 'var(--ds-alpha-white-78)' : 'var(--ds-text-tertiary)', fontSize: 22 }} />
           </div>
         )}
       </div>
@@ -180,7 +192,7 @@ export const RankingBookCard: React.FC<RankingBookCardProps> = ({
 
         {/* 元数据 + 动作区 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
-          <Text type="secondary" style={{ fontSize: 12 }}>在读: {unavailableNumber(book.heat)}</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>{book.heatLabel || '热度'}: {unavailableNumber(book.heat)}</Text>
           <Text type="secondary" style={{ fontSize: 12, color: textSecondary }}>|</Text>
           <Text type="secondary" style={{ fontSize: 12 }}>{formatNumber(book.words || 0)}字</Text>
 

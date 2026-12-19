@@ -11,7 +11,8 @@
  *   标志防重复迁移，避免「后端被清空 → 旧缓存复活」的回灌事故）。
  * - 后端不可达时自动降级为原 IndexedDB 本地模式（loadError 语义保留）。
  *
- * 冲突策略：项目级整对象 last-write-wins（单用户工具）。
+ * 冲突策略：字段级合并（_field_ts 逐叶子比时间 + _sync_rev CAS，见 utils/incubationGate）。
+ * 不同阶段/不同格子的并发编辑互不覆盖；同一叶子取时间戳新的一边。
  *
  * V28 新增：AI 上下文感知与主动建议
  * - aiSuggestions：AI 根据当前阶段和项目状态主动生成的建议
@@ -35,6 +36,12 @@ import {
 import { deriveChatTitle, sortSessionsByUpdated } from '@/components/ai/chatSessionModel';
 import { LEGACY_STAGE_MIGRATION, STAGE_ORDER } from '@/constants/incubationStages';
 import { uniqueName } from '@/utils/uniqueName';
+import {
+  changedLeafPaths,
+  incubationContentEqual,
+  isContentLeafPath,
+  mergeIncubationProjects,
+} from '@/utils/incubationGate';
 
 /** 生成项目 ID：时间戳 + 随机后缀，保证唯一 */
 function genProjectId(): string {
@@ -309,6 +316,8 @@ export function createEmptyProject(takenNames: Iterable<string> = []): Incubatio
     archived: false,
     created_at: ts,
     updated_at: ts,
+    _field_ts: {},
+    _sync_rev: 0,
   };
 }
 
@@ -335,6 +344,8 @@ let pollInFlight = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 /** 通知 store 应用远端数据的回调（由 store 实例注册） */
 let applyRemoteFn: ((projects: IncubationProject[], version: number) => void) | null = null;
+/** 服务端合并结果应用回调（单项目替换，由 store 注册） */
+let applyMergedFn: ((project: IncubationProject) => void) | null = null;
 
 /**
  * 数据迁移与字段兜底（IndexedDB 旧数据 / 后端数据共用）：
@@ -411,9 +422,43 @@ async function pushProject(p: IncubationProject): Promise<boolean> {
   // 所有写路径都经过这里 → 只在这一个地方登记"后端快照可能还没带上我"
   pendingPushIds.add(p.project_id);
   try {
-    const resp = await incubationSyncApi.putProject(p.project_id, dataJson);
-    dirtyIds.delete(p.project_id);
+    const resp = await incubationSyncApi.putProject(
+      p.project_id,
+      dataJson,
+      typeof p._sync_rev === 'number' ? p._sync_rev : 0,
+    );
     if (typeof resp?.version === 'number') backendVersion = resp.version;
+    if (resp?.merged) {
+      // CAS 冲突：服务端已字段级合并。把合并结果与本地最新再合一次应用，
+      // 推送期间用户新改的字段不能被合并结果盖掉；合完与服务端不一致就标脏重推。
+      try {
+        const serverMerged = JSON.parse(resp.merged) as IncubationProject;
+        if (typeof resp.rev === 'number') serverMerged._sync_rev = resp.rev;
+        const latest = latestProjectGetter?.(p.project_id) ?? p;
+        const finalMerged = mergeIncubationProjects(latest, serverMerged);
+        finalMerged._sync_rev = typeof resp.rev === 'number' ? resp.rev : finalMerged._sync_rev;
+        await cacheProject(finalMerged);
+        applyMergedFn?.(finalMerged);
+        if (incubationContentEqual(finalMerged, serverMerged)) {
+          dirtyIds.delete(p.project_id);
+        } else {
+          dirtyIds.add(p.project_id);
+        }
+        return true;
+      } catch {
+        dirtyIds.add(p.project_id);
+        return false;
+      }
+    }
+    if (typeof resp?.rev === 'number') {
+      const latest = latestProjectGetter?.(p.project_id);
+      if (latest && latest._sync_rev !== resp.rev) {
+        const stamped = { ...latest, _sync_rev: resp.rev };
+        await cacheProject(stamped);
+        applyMergedFn?.(stamped);
+      }
+    }
+    dirtyIds.delete(p.project_id);
     return true;
   } catch {
     dirtyIds.add(p.project_id);
@@ -452,7 +497,11 @@ async function pullAndApplyRemote(): Promise<boolean> {
   for (const s of resp.projects) {
     try {
       const obj = JSON.parse(s) as IncubationProject;
-      if (obj && typeof obj.project_id === 'string' && obj.project_id) parsed.push(obj);
+      if (obj && typeof obj.project_id === 'string' && obj.project_id) {
+        const rev = resp.revs?.[obj.project_id];
+        if (typeof rev === 'number') obj._sync_rev = rev;
+        parsed.push(obj);
+      }
     } catch {
       /* 跳过坏数据 */
     }
@@ -497,7 +546,26 @@ async function pullAndApplyRemote(): Promise<boolean> {
       !gone.has(p.project_id) &&
       (!seen.has(p.project_id) || dirtyIds.has(p.project_id)),
   );
-  const merged = normalizeProjects([...remote, ...kept]);
+  // 两边都有的项目做字段级合并（不再远端整包盖本地）：并发改不同阶段/格子互不丢失。
+  const remoteById = new Map(remote.map((p) => [p.project_id, p]));
+  const mergedBoth: IncubationProject[] = [];
+  for (const rp of remote) {
+    const lp = localPool.get(rp.project_id);
+    if (lp && !gone.has(rp.project_id) && !deletedIds.has(rp.project_id)) {
+      const m = mergeIncubationProjects(lp, rp);
+      m._sync_rev = rp._sync_rev ?? m._sync_rev;
+      mergedBoth.push(m);
+      if (!incubationContentEqual(m, rp)) {
+        dirtyIds.add(rp.project_id);
+        pendingPushIds.add(rp.project_id);
+        void pushProject(m);
+      }
+    } else {
+      mergedBoth.push(rp);
+    }
+  }
+  const keptOnly = kept.filter((p) => !remoteById.has(p.project_id));
+  const merged = normalizeProjects([...mergedBoth, ...keptOnly]);
   // 服务端没有、又没被墓碑掉的 → 推回去自愈（否则这条只活在这台浏览器里）
   for (const p of kept) {
     if (seen.has(p.project_id) || gone.has(p.project_id)) continue;
@@ -715,6 +783,13 @@ export const useIncubationStore = create<IncubationState>((set, get) => {
     backendVersion = Math.max(backendVersion, version);
   };
   latestProjectGetter = (projectId) => get().projects.find((p) => p.project_id === projectId);
+  applyMergedFn = (project) => {
+    set((s) => ({
+      projects: s.projects.some((p) => p.project_id === project.project_id)
+        ? s.projects.map((p) => (p.project_id === project.project_id ? project : p))
+        : [project, ...s.projects],
+    }));
+  };
 
   return {
     projects: [],
@@ -813,6 +888,44 @@ export const useIncubationStore = create<IncubationState>((set, get) => {
         project_id: current.project_id, // 防止 patch 篡改主键
         updated_at: nowISO(),
       };
+      // 字段级合并打戳：只给真正变化的叶子打时间（patch 带整包快照时不误伤他人字段）
+      const changed = changedLeafPaths(current, next);
+      if (changed.length > 0) {
+        const stamp = nowISO();
+        const tsMap = { ...(current._field_ts ?? {}) };
+        for (const path of changed) tsMap[path] = stamp;
+        next._field_ts = tsMap;
+      }
+      // 改内容 → 完成状态回退：已标记完成后再改蓝图/阶段内容/成稿，
+      // 「已完成」就不再成立（除非这次 patch 本身在显式改 status）。
+      const contentChanged = changed.some(isContentLeafPath);
+      if (contentChanged && patch.status === undefined) {
+        if (next.status === 'completed_pending') {
+          next.status = 'in_progress';
+          next.current_step = 'workspace';
+          next.stage_progress = { ...next.stage_progress, complete: 'in_progress' };
+        } else if (next.status === 'completed_linked') {
+          // 已关联正式作品不解绑，但完成标记回退，提示需重新核对/同步
+          next.stage_progress = { ...next.stage_progress, complete: 'in_progress' };
+        } else if (next.status === 'not_started') {
+          next.status = 'in_progress';
+        }
+        // 被改的已完成阶段回退为进行中（complete 阶段本身除外，上面已处理）
+        const touchedStages = new Set(
+          changed
+            .filter((path) => path.startsWith('stage_contents\x1f'))
+            .map((path) => path.split('\x1f')[1]),
+        );
+        if (changed.some((path) => path.startsWith('blueprint\x1f'))) touchedStages.add('source');
+        let progress = next.stage_progress;
+        for (const st of touchedStages) {
+          const key = (st === 'category' || st === 'title' || st === 'intro' ? 'source' : st) as IncubationStageKey;
+          if (key !== 'complete' && progress?.[key] === 'completed') {
+            progress = { ...progress, [key]: 'in_progress' };
+          }
+        }
+        next.stage_progress = progress;
+      }
       await cacheProject(next);
       void pushProject(next);
       set((s) => ({ projects: s.projects.map((p) => (p.project_id === projectId ? next : p)) }));

@@ -312,7 +312,7 @@ describe('T-231 风格预设卡片选择器', () => {
 
     // 结构保证 1：列数由容器算，不写死
     expect(grid.style.gridTemplateColumns).toContain('auto-fit');
-    expect(grid.style.gridTemplateColumns).toContain('minmax(104px, 1fr)');
+    expect(grid.style.gridTemplateColumns).toContain('minmax(116px, 1fr)');
     // 结构保证 2：没有任何一层把自己的最小宽度顶出去
     expect(Number.parseFloat(picker.style.minWidth)).toBe(0);
     expect(picker.style.maxWidth).toBe('100%');
@@ -389,14 +389,14 @@ describe('T-231 风格预设卡片选择器', () => {
 
   it('空预设：不崩、不留白，明确说没加载出来', () => {
     renderPicker({ presets: [], value: 'cinematic_realism' });
-    expect(screen.getByTestId('style-preset-empty').textContent).toContain('还没加载');
+    expect(screen.getByTestId('style-preset-empty').textContent).toContain('加载中');
     expect(screen.queryByTestId('style-preset-grid')).toBeNull();
     expect(screen.queryByTestId('style-preset-strip')).toBeNull();
   });
 });
 
 describe('T-236 默认态 = 横向紧凑条', () => {
-  it('b. 默认态不渲染网格，紧凑条块高度 ≤130px，单卡 84×104（图 84 + 名 12）', () => {
+  it('b. 默认态不渲染网格，紧凑条块高度 ≤130px，单卡 86×112（图 86 + 名 14）', () => {
     renderPicker();
     expect(screen.queryByTestId('style-preset-grid')).toBeNull();
 
@@ -407,23 +407,24 @@ describe('T-236 默认态 = 横向紧凑条', () => {
     const card = screen.getByTestId('style-preset-strip-card-cinematic_realism');
     expect(Number.parseFloat(card.style.width)).toBe(STYLE_PRESET_STRIP_CARD_WIDTH);
     expect(Number.parseFloat(card.style.height)).toBe(STYLE_PRESET_STRIP_CARD_HEIGHT);
-    expect(STYLE_PRESET_STRIP_CARD_WIDTH).toBe(84);
-    expect(STYLE_PRESET_STRIP_CARD_HEIGHT).toBe(104);
+    expect(STYLE_PRESET_STRIP_CARD_WIDTH).toBe(86);
+    expect(STYLE_PRESET_STRIP_CARD_HEIGHT).toBe(112);
 
-    // 卡内预算：84 图 + 12 名 ≤ 104 卡高
+    // 卡内预算：86 图 + 14 名 ≤ 112 卡高
     const thumbFrame = card.querySelector('[data-testid^="style-preset-thumb-strip-"]') as HTMLElement;
     expect(Number.parseFloat(thumbFrame.style.height)).toBe(STYLE_PRESET_STRIP_THUMB_SIZE);
-    expect(STYLE_PRESET_STRIP_THUMB_SIZE).toBe(84);
+    expect(STYLE_PRESET_STRIP_THUMB_SIZE).toBe(86);
     const name = screen.getByTestId('style-preset-strip-name-cinematic_realism');
-    expect(Number.parseFloat(name.style.height)).toBe(STYLE_PRESET_STRIP_NAME_HEIGHT);
-    expect(STYLE_PRESET_STRIP_NAME_HEIGHT).toBe(12);
-    expect(STYLE_PRESET_STRIP_THUMB_SIZE + STYLE_PRESET_STRIP_NAME_HEIGHT).toBeLessThanOrEqual(STYLE_PRESET_STRIP_CARD_HEIGHT);
+    // 名字行高走 lineHeight（+ 上下 padding 6），不再写死 height
+    expect(Number.parseFloat(name.style.lineHeight)).toBe(STYLE_PRESET_STRIP_NAME_HEIGHT);
+    expect(STYLE_PRESET_STRIP_NAME_HEIGHT).toBe(14);
+    expect(STYLE_PRESET_STRIP_THUMB_SIZE + STYLE_PRESET_STRIP_NAME_HEIGHT + 6).toBeLessThanOrEqual(STYLE_PRESET_STRIP_CARD_HEIGHT);
 
-    // 整块预算：104 + 6 + 2 = 112 ≤ 130
+    // 整块预算：112 + 6 + 2 = 120 ≤ 130
     expect(stripBlockHeight(strip, card)).toBeLessThanOrEqual(STYLE_PRESET_STRIP_MAX_HEIGHT);
   });
 
-  it('c. 单行不换行 + 横向可滚；卡片数 = min(6,N)+1（末格是「查看全部」）', () => {
+  it('c. 单行不换行 + 横向可滚；卡片数 = min(8,N)+1（末格是「查看全部」）', () => {
     const { rerender } = renderPicker();
     let strip = screen.getByTestId('style-preset-strip');
     expect(strip.style.flexWrap).toBe('nowrap');
@@ -431,15 +432,15 @@ describe('T-236 默认态 = 横向紧凑条', () => {
     expect(strip.style.overflowY).toBe('hidden');
 
     const expectedCount = Math.min(STYLE_PRESET_STRIP_LIMIT, BUILTIN.length);
-    expect(expectedCount).toBe(6);
+    expect(expectedCount).toBe(8);
     expect(within(strip).getAllByRole('option')).toHaveLength(expectedCount);
     expect(within(strip).getByTestId('style-preset-show-all')).toBeInTheDocument();
     expect(strip.getAttribute('data-count')).toBe(String(expectedCount + 1));
-    // 第 7 张不进条（8 个预设里只排前 6）
-    expect(screen.queryByTestId('style-preset-strip-card-vintage_retro')).toBeNull();
-    expect(screen.queryByTestId('style-preset-strip-card-minimal_premium')).toBeNull();
+    // 上限 8：8 个预设全进条（横向可滚），不再截断
+    expect(screen.getByTestId('style-preset-strip-card-vintage_retro')).toBeInTheDocument();
+    expect(screen.getByTestId('style-preset-strip-card-minimal_premium')).toBeInTheDocument();
 
-    // N < 6 时条里就是全部 N 张 + 末格
+    // N < 8 时条里就是全部 N 张 + 末格
     const three = BUILTIN.slice(0, 3);
     rerender(<StylePresetPicker presets={three} value="cinematic_realism" onChange={() => {}} />);
     strip = screen.getByTestId('style-preset-strip');

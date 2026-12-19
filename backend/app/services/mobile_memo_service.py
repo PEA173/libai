@@ -150,45 +150,58 @@ class MobileMemoService:
         }
 
     @classmethod
-    def merge_to_novel_inspiration(
+    async def merge_to_novel_inspiration(
         cls,
         memo_id: str,
         target_novel_id: str,
         chapter_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """将移动端闪记灵感并入作品工程灵感箱，支持挂接至特定章节"""
+        """将移动端闪记真并入灵感箱（inspiration_objects），成功后才标记已合并。
+
+        旧实现先标记 merged 再尝试写一个不存在的函数、失败吞掉照样报成功（批1D 修）。
+        external_id=memo_id 幂等：重复并入不重复建。
+        """
         conn = _get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM mobile_inspiration_memos WHERE memo_id = ?", (memo_id,))
         row = cursor.fetchone()
+        conn.close()
         if not row:
-            conn.close()
             return {"success": False, "message": "未找到该灵感闪记"}
 
-        # 标记已合并（若指定章节则同步记录挂接关系）
+        from app.services.inspiration_box_service import create_inspiration
+
+        note_parts = [f"手机闪记并入（作品 {target_novel_id}）"]
+        if chapter_id:
+            note_parts.append(f"挂接章节 {chapter_id}")
+        if row["category"]:
+            note_parts.append(f"分类 {row['category']}")
+        created = await create_inspiration(
+            title=row["title"] or "未命名灵感闪记",
+            source_type="mobile_memo",
+            user_note="；".join(note_parts),
+            evidence=[{"raw_text": row["content"] or row["title"] or "（空）"}],
+            run_interpret=False,
+            source_work=str(target_novel_id or ""),
+            external_id=f"mobile_memo:{memo_id}",
+        )
+        if not created.get("id"):
+            return {"success": False, "message": "灵感箱写入未返回 id，未标记合并"}
+
+        conn = _get_db()
+        cursor = conn.cursor()
         cursor.execute("""
-        UPDATE mobile_inspiration_memos 
-        SET merged_to_novel = 1, novel_id = ?, chapter_id = ? 
+        UPDATE mobile_inspiration_memos
+        SET merged_to_novel = 1, novel_id = ?, chapter_id = ?
         WHERE memo_id = ?
         """, (target_novel_id, chapter_id, memo_id))
         conn.commit()
         conn.close()
-
-        # 尝试写入现有灵感/知识库系统
-        try:
-            from app.api.v1.inspiration import save_user_inspiration_entry
-            save_user_inspiration_entry(
-                novel_id=target_novel_id,
-                title=row["title"],
-                content=row["content"],
-                category=row["category"]
-            )
-        except Exception as e_insp:
-            logger.info(f"[MobileMemo] 兼容层合并灵感: {e_insp}")
-
         return {
             "success": True,
             "memo_id": memo_id,
             "novel_id": target_novel_id,
-            "message": "已成功并入小说灵感知识库"
+            "inspiration_id": created["id"],
+            "already_existed": bool(created.get("exists")),
+            "message": "已并入灵感箱",
         }

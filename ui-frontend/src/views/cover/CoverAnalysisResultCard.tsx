@@ -44,6 +44,8 @@ interface Props {
   style: StyleData | null;
   composition?: CompositionData | null;
   source: CoverAnalysisSource;
+  /** Rendered from backend source + actual model name; falls back to plainCopy wording. */
+  sourceLabel?: string;
   /** Bumped by CoverStudio on every successful analysis; drives scroll + flash. */
   revealToken?: number;
 }
@@ -111,7 +113,7 @@ const asList = (value: unknown): string[] =>
     ? value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0)
     : [];
 
-export default function CoverAnalysisResultCard({ style, composition, source, revealToken = 0 }: Props) {
+export default function CoverAnalysisResultCard({ style, composition, source, sourceLabel: sourceLabelProp, revealToken = 0 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [flashing, setFlashing] = useState(false);
   const [copiedHex, setCopiedHex] = useState('');
@@ -193,9 +195,9 @@ export default function CoverAnalysisResultCard({ style, composition, source, re
     );
   }
 
-  const sourceLabel = source === 'color_stats'
+  const sourceLabel = sourceLabelProp || (source === 'color_stats'
     ? COVER_ANALYSIS_SOURCE_COLOR_STATS
-    : COVER_ANALYSIS_SOURCE_VISION;
+    : COVER_ANALYSIS_SOURCE_VISION);
 
   return (
     <div ref={rootRef} className={className} data-testid="cover-analysis-card" style={cardStyle}>

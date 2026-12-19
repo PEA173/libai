@@ -155,6 +155,25 @@ async def list_projects(limit: int = 50):
         raise HTTPException(status_code=500, detail=f"项目列表读取失败：{exc}") from exc
 
 
+class RightsAddIn(RightsIn):
+    rights_status: str = ""
+
+
+@router.post("/projects/{project_id}/rights")
+async def add_rights(project_id: str, body: RightsAddIn):
+    """补录权利记录（黄牌消解路径）；可同时更新权利状态。"""
+    try:
+        result = await svc.add_rights_record(
+            project_id, body.model_dump(exclude={"rights_status"}),
+            rights_status=body.rights_status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("[漫剧工坊] 权利补录失败: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"权利补录失败：{exc}") from exc
+    return _ok(result)
+
+
 @router.get("/projects/{project_id}")
 async def get_project(project_id: str):
     try:

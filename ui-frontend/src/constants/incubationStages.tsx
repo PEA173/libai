@@ -1,8 +1,8 @@
 /**
  * 孵化进度导航阶段注册表（确认版基线）
  *
- * 八阶段：创作来源 → 六大核心信息类（分类与标签 / 书名与简介 / 世界观 /
- * 金手指 / 核心人设 / 主线大纲）→ 孵化完成。
+ * 长篇 6 步：来源与书名 → 世界观 → 金手指 → 核心人设 → 主线大纲 → 孵化完成。
+ * 短篇 4 步：来源与标题 → 核心人设与冲突 → 节拍与反转大纲 → 完整短篇成稿。
  * 注：书名与简介已合并为一个阶段（同为商业包装层，一起填写更顺）；
  * 数据层 stage key 仍保留 'title' 与 'intro'（stage_contents / 蓝图字段不变）。
  * 每阶段具备未开始/进行中/已完成三态，当前阶段高亮，已完成可返回修改。
@@ -39,7 +39,7 @@ export const INCUBATION_STAGES: StageMeta[] = [
   {
     key: 'world',
     label: '世界观',
-    hint: '确定故事发生的世界：在哪里、什么样、如何运行、有什么规则。模块入口已就位，详细子内容后续确认。',
+    hint: '确定故事发生的世界：在哪里、什么样、如何运行、有什么规则。',
     icon: <GlobalOutlined />,
     blueprintKey: 'world_direction',
   },
@@ -75,7 +75,7 @@ export const SHORT_STORY_STAGES: StageMeta[] = [
   {
     key: 'source',
     label: '来源与标题',
-    hint: '确定短篇字数档位、题材与爆款灵感，并同步打造吸睛标题与强冲突开篇导语。',
+    hint: '确定短篇字数档位、题材与爆款灵感，并同步打造吸睛标题（≤25 字）与强冲突开篇导语（100~300 字）。',
     icon: <TeamOutlined />,
     blueprintKey: 'genre',
   },
@@ -101,7 +101,7 @@ export const SHORT_STORY_STAGES: StageMeta[] = [
   },
 ];
 
-/** 根据项目篇幅定位返回对应的阶段注册表（短篇=精简5步；长篇/历史项目=原7步） */
+/** 根据项目篇幅定位返回对应的阶段注册表（短篇 4 步；长篇 6 步） */
 export function stagesForProject(
   project?: { blueprint?: { story_length?: string } } | null,
 ): StageMeta[] {
@@ -146,7 +146,14 @@ export const LEGACY_STAGE_LABELS: Partial<Record<IncubationStageKey, string>> = 
 };
 
 /** 统一阶段显示名：注册表 → 退役兜底 → 原 key（任何渲染处都应走这里，避免裸读 map 崩溃） */
-export function stageLabel(key: IncubationStageKey): string {
+export function stageLabel(
+  key: IncubationStageKey,
+  project?: { blueprint?: { story_length?: string } } | null,
+): string {
+  if (project?.blueprint?.story_length === 'short') {
+    if (key === 'category' || key === 'title' || key === 'intro') return '来源与标题';
+    return SHORT_STORY_STAGE_MAP[key]?.label ?? key;
+  }
   return INCUBATION_STAGE_MAP[key]?.label ?? LEGACY_STAGE_LABELS[key] ?? key;
 }
 

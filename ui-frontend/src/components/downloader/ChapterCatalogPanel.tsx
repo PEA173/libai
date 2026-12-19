@@ -200,7 +200,7 @@ export const ChapterCatalogPanel: React.FC<{
                 size="small"
                 value={pageSize}
                 onChange={(v) => { setPageSize(v); setPage(1); }}
-                options={PAGE_SIZE_OPTIONS.map((n) => ({ value: n, label: `${n} 条/页` }))}
+                options={PAGE_SIZE_OPTIONS}
                 style={{ width: 92 }}
               />
               <a onClick={() => setPage((p) => Math.max(1, p - 1))} style={{ fontSize: 12, opacity: page > 1 ? 1 : 0.4 }}>

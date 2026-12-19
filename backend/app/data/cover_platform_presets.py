@@ -316,6 +316,41 @@ PLATFORM_GROUPS: Dict[str, Dict[str, Any]] = {
 }
 
 
+# ---------------------------------------------------------------- 导出规格（唯一真源的后端镜像）
+# 7 平台导出尺寸/体积上限的数值真源在前端注册表
+# ui-frontend/src/views/cover/coverPlatformSpecs.ts（COVER_PLATFORMS，sizes[0] 为导出尺寸）。
+# 此前后端只有 PLATFORM_GROUPS 的画布尺寸（晋江画布 1000×1400 ≠ 导出 200×280，
+# 且缺 17K/纵横、多盐言），界面拿画布尺寸冒充平台要求，三套口径打架（批2D）。
+# 这里把导出规格逐值镜像一份并挂到每个分组的 export_spec 上：
+# 改数值必须两处同改，backend/tests/test_batch2d_state_truth.py 逐值锁死。
+# 盐言只有风格预设、不参与 7 平台导出，exportable=False 明示，不再靠「这边有那边没有」猜。
+_KB = 1024
+_MB = 1024 * 1024
+COVER_EXPORT_SPECS: Dict[str, Dict[str, Any]] = {
+    "qidian": {"id": "qidian", "name": "起点中文网", "exportable": True,
+               "width": 600, "height": 800, "aspect_ratio": "3:4", "max_bytes": 5 * _MB, "max_bytes_strict": False},
+    "fanqie": {"id": "fanqie", "name": "番茄小说", "exportable": True,
+               "width": 600, "height": 800, "aspect_ratio": "3:4", "max_bytes": 5 * _MB, "max_bytes_strict": False},
+    "qimao": {"id": "qimao", "name": "七猫中文网", "exportable": True,
+              "width": 600, "height": 800, "aspect_ratio": "3:4", "max_bytes": 5 * _MB, "max_bytes_strict": False},
+    "jinjiang": {"id": "jinjiang", "name": "晋江文学城", "exportable": True,
+                 "width": 200, "height": 280, "aspect_ratio": "5:7", "max_bytes": 500 * _KB, "max_bytes_strict": False},
+    "17k": {"id": "17k", "name": "17K小说网", "exportable": True,
+            "width": 188, "height": 270, "aspect_ratio": "188:270", "max_bytes": 40 * _KB, "max_bytes_strict": True},
+    "zongheng": {"id": "zongheng", "name": "纵横中文网", "exportable": True,
+                 "width": 210, "height": 280, "aspect_ratio": "3:4", "max_bytes": 100 * _KB, "max_bytes_strict": True},
+    "feilu": {"id": "feilu", "name": "飞卢小说", "exportable": True,
+              "width": 500, "height": 700, "aspect_ratio": "5:7", "max_bytes": 100 * _KB, "max_bytes_strict": True},
+    "yanyan": {"id": "yanyan", "name": "盐言故事", "exportable": False,
+               "width": None, "height": None, "aspect_ratio": None, "max_bytes": None, "max_bytes_strict": False},
+}
+
+for _gid, _group in PLATFORM_GROUPS.items():
+    _group["export_spec"] = COVER_EXPORT_SPECS.get(
+        _gid, {"id": _gid, "exportable": False, "width": None, "height": None,
+               "aspect_ratio": None, "max_bytes": None, "max_bytes_strict": False})
+
+
 def _layout_to_position(layout: str) -> str:
     if layout in ("bottom_center",):
         return "bottom"

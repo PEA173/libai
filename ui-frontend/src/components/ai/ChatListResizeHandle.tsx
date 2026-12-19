@@ -95,12 +95,28 @@ export const ChatListResizeHandle: React.FC<ChatListResizeHandleProps> = ({
       document.documentElement.classList.add('ds-resizing');
       document.body.style.userSelect = 'none';
       document.body.style.cursor = 'ew-resize';
+      /* rAF 合并（2026-12-18 性能修复）：mousemove 在高回报率鼠标下远超
+         刷新率，逐事件 commit 会让整个助手面板整树重渲染排队。合并到每帧
+         一次，松手时用最后坐标补提交，不丢终点。 */
+      let raf: number | null = null;
+      let lastClientX = e.clientX;
       const onMove = (ev: MouseEvent) => {
         if (!draggingRef.current) return;
-        // 向左为正：左拖 → dx > 0 → 列表/面板同时 +dx
-        commit(startRef.current.x - ev.clientX);
+        lastClientX = ev.clientX;
+        if (raf !== null) return;
+        raf = requestAnimationFrame(() => {
+          raf = null;
+          // 向左为正：左拖 → dx > 0 → 列表/面板同时 +dx
+          commit(startRef.current.x - lastClientX);
+        });
       };
-      const onUp = () => endDrag();
+      const onUp = (ev: MouseEvent) => {
+        if (raf !== null) { cancelAnimationFrame(raf); raf = null; }
+        // mouseup 坐标缺失/为 0 而最后 move 不为 0 时用最后 move 坐标（合成事件兜底）
+        const finalX = ev.clientX === 0 && lastClientX !== 0 ? lastClientX : ev.clientX;
+        commit(startRef.current.x - finalX);
+        endDrag();
+      };
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
       cleanupRef.current = () => {

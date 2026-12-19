@@ -59,8 +59,8 @@ def _stop_service() -> None:
     if _process is not None and _process.poll() is None:
         try:
             _process.terminate()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(f"[FanqieFulltext] 终止签名服务进程失败: {exc}")
 
 
 atexit.register(_stop_service)

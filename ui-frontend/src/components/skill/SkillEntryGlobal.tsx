@@ -2,7 +2,9 @@
  * SkillEntryGlobal — 技能设置的全局唯一入口（2026-10-25 T-014b）
  *
  * 设计（见 docs/改造执行方案.md §26.3 与 D-17）：
- * - **不逐页插按钮**：挂在 MainLayout 面包屑行最右端，所有页面天然都有；
+ * - **不逐页插按钮**：挂在 MainLayout 顶栏右端，登记页面天然都有
+ *   （例外：扫榜面 /market、/ranking* 2026-12-19 起入口在页内工具栏，
+ *   MainLayout 对扫榜面不挂本组件，见 isRankingSurface）；
  * - 按当前路由反查 /skills/usage 里每条登记的 path，最长前缀匹配得到本页的 key 组
  *   （同一路径可能有多个 key，如 /agent = agent+swarm、/chapters = review+prose_polish）；
  * - 本页没有登记技能时**不渲染**（设置/插件/MCP 等纯表单页走左侧导航进技能管理，避免第二个全局入口）。

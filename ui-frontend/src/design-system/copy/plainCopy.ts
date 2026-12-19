@@ -20,7 +20,6 @@ export const MY_OPINION = '你的意见';
 export const SUBMIT_OPINION = '提交意见';
 
 /* ── 2. 孵化页顶栏：原「方法论」 ──────────────────────────────── */
-export const METHOD_BUTTON = '写作方法分析';
 
 /* ── 3. 原「质量报告」 ───────────────────────────────────────── */
 export const QUALITY_CHECK = '质量检查';
@@ -117,13 +116,15 @@ export const EFFORT_EXPLAIN_COLLAPSE = '收起说明';
 export const EXTENSION_PERMISSION_HINT =
   '需要操作电脑、浏览器或启动应用时，AI 会在对话中先询问你，允许后自动开启';
 
-/* ── 6. 孵化对话状态行：去掉「不附和」这种内部口径 ─────────────── */
-export const CONTEXT_READ_HINT = '会直接指出问题';
-
-/* ── 7. 状态栏：原「本地推理引擎: 内置就绪 (0.2GB)」 ───────────── */
-export const LOCAL_MODEL_READY = '本地模型（已就绪）';
-export const LOCAL_MODEL_STARTING = '本地模型：启动中…';
-export const LOCAL_MODEL_OFFLINE = '本地模型：未启动';
+/* ── 7. 状态栏：本地模型真状态五态，不用含糊的「已就绪」 ──
+   真源是后端 health_state 的 model_label；下面只是旧后端/探针回退措辞。
+   READY 只许在真有模型驻留运行时用，引擎空转不算。 */
+export const LOCAL_MODEL_READY = '本地模型（运行中）';
+export const LOCAL_MODEL_STARTING = '本地模型加载中…';
+export const LOCAL_MODEL_OFFLINE = '本地模型：引擎未启动';
+export const LOCAL_MODEL_NONE = '未安装本地模型';
+export const LOCAL_MODEL_NOT_LOADED = '已安装未加载（调用时自动载入）';
+export const LOCAL_MODEL_CHECKING = '本地模型：检测中…';
 
 /* ── 8. 上下文计量：原「上下文 0% (2k/1M)」 ──────────────────── */
 export const CONTEXT_USAGE_HINT = '这是 AI 一次能记住多少：数字越接近上限，越早的对话越容易被挤掉。';
@@ -218,10 +219,6 @@ export const CONVERT_TO_NOVEL_CONSEQUENCE =
 export const BACK_TO_INCUBATION = '回到孵化项目';
 /** 作品 → 复制设定成一份新孵化项目（重做路径） */
 export const SAVE_AS_NEW_INCUBATION = '另存为新的孵化项目';
-/** 孵化项目页上的已生成状态 */
-export const NOVEL_LINKED_TAG = '已生成正式作品';
-/** 孵化项目页 → 直达作品 */
-export const OPEN_PRODUCT_FROM_INCUBATION = '进入作品';
 
 
 /* ── 13. 作品孵化质量检查浮层（T-221）────────────────────────────────
@@ -308,7 +305,7 @@ export const TREND_LOAD_NETWORK_FAILED = '这次没连上服务，点重试再�
 /** 趋势接口：服务回话了，但明确说这次没成 */
 export const TREND_LOAD_SERVER_FAILED = '服务这次没给出结果，点重试再来一次。';
 /** 趋势接口：回话读不懂（不是预期结构 / 读回来就散了） */
-export const TREND_LOAD_PARSE_FAILED = '这次返回的结果读不懂，点重试再来一次。';
+export const TREND_LOAD_PARSE_FAILED = '这次没拿到可用的风向，点重试再来一次。';
 
 /** AI 没在时限内返回（本地兜底照看） */
 export const TREND_BADGE_AI_TIMEOUT = 'AI 超时';
@@ -402,7 +399,7 @@ export const MODEL_CONFIG_CENTER_RETIRED_NAMES = [
   '打开模型库配置中心',
 ];
 
-/** 唯一名字：热梗推荐频率的弹层标题与入口 tooltip 共用（MemeSuggestCard / MemePanel） */
+/** 唯一名字：热梗推荐频率的弹层标题与入口 tooltip 共用（MemeSuggestCard） */
 export const MEME_FREQUENCY_SETTINGS = '推荐频率设置';
 
 /* ── 17. 技能面板：分组、人话名称、一句话作用、什么时候用（T-226）──────
@@ -990,14 +987,14 @@ export const STRATA_ENGINE_STATE_TEXT: Record<string, string> = {
  *    读不到 ≠ 没有，绝不允许把前者说成后者；
  *  - 失败一律中性一句话，不回显端点名 / 版本号 / 内部错误码。
  */
-export const PUBLISH_ENTRY = '发布';
-export const PUBLISH_ENTRY_HINT = '发布这一章，默认发布最新一版';
+export const PUBLISH_ENTRY = '标记定稿';
+export const PUBLISH_ENTRY_HINT = '把最新一版标记为定稿（只是梨白内部标记，不会发到任何平台）';
 /** 已发布徽标：版本号是唯一能给用户看的发布信息 */
-export const publishedBadge = (version: number): string => '已发布 v' + version;
+export const publishedBadge = (version: number): string => '已定稿 v' + version;
 /** 徽标悬停：发布时间（调用处已把 ISO 格式化成人话） */
-export const publishedAtHint = (time: string): string => '发布时间 ' + time;
+export const publishedAtHint = (time: string): string => '标记定稿时间 ' + time + '（内部标记，未发到平台）';
 /** 发布没成功：中性一句话，不带端点/版本号/状态码 */
-export const PUBLISH_FAILED = '发布没成功，请稍后再试';
+export const PUBLISH_FAILED = '标记定稿没成功，请稍后再试';
 
 export const VERSIONS_PANEL_TITLE = '版本记录';
 export const VERSIONS_LOADING = '正在读版本记录…';
@@ -1013,8 +1010,8 @@ export const versionPreviewTitle = (version: number): string => 'v' + version + 
 export const VERSION_PREVIEW_LOADING = '正在读这一版…';
 export const VERSION_PREVIEW_FAILED = '这一版暂时读不到，请稍后再试';
 export const VERSION_BACK_TO_LIST = '返回版本列表';
-export const VERSION_PUBLISH_ONE = '发布这一版';
-export const VERSION_PUBLISHED_MARK = '已发布';
+export const VERSION_PUBLISH_ONE = '把这一版标记为定稿';
+export const VERSION_PUBLISHED_MARK = '已定稿';
 /** 版本来源 → 人话（后端只给 manual_save / revision） */
 export const versionSourceLabel = (source: string): string => {
   if (source === 'revision') return 'AI 改写后保存';
@@ -1041,6 +1038,8 @@ export const COVER_NEGATIVE_TOGGLE = (open: boolean): string =>
   open ? '负向提示词' : '负向提示词（可选）';
 /** 留空说明：留空不是「没设置」，是把提示词交给后端按风格与作品信息生成 */
 export const COVER_PROMPT_AUTO_HINT = '留空则按你选的风格与作品信息自动生成';
+/** AI 帮写按钮：按作品信息起草一版提示词，用户可再改 */
+export const COVER_PROMPT_AI_WRITE = 'AI 帮写';
 /** 扫榜带入的可见标记（不标出来，用户分不清哪些字是自己写的） */
 export const COVER_PROMPT_PREFILL_BADGE = '已从扫榜带入';
 /** 只清提示词（风格/尺寸/书名一概不动） */
@@ -1255,7 +1254,7 @@ export const AI_PANEL_WEB_HINT_AUTO = '让它自己决定要不要查资料';
 export const AI_PANEL_WEB_HINT_ON = '每次提问都先去网上查一遍（更慢，但更新）';
 export const AI_PANEL_WEB_HINT_OFF = '完全不联网，只用已有知识和你给的内容';
 /** 工具条上的三态短标签（跟在「联网搜索 ·」后面），长句留在 tooltip 里 */
-export const AI_PANEL_WEB_STATE_AUTO = '自判';
+export const AI_PANEL_WEB_STATE_AUTO = '自动';
 export const AI_PANEL_WEB_STATE_ON = '常开';
 export const AI_PANEL_WEB_STATE_OFF = '关闭';
 
@@ -1263,13 +1262,13 @@ export const AI_PANEL_WEB_STATE_OFF = '关闭';
  *  三态照抄后端 backend/app/api/ai.py:1889（None=自判 / True=强制 / False=关闭），
  *  这里只是把长句压成底行放得下的短标签。 */
 export const COMPOSER_WEB = '联网';
-export const COMPOSER_WEB_STATE_AUTO = '自判';
+export const COMPOSER_WEB_STATE_AUTO = '自动';
 export const COMPOSER_WEB_STATE_FORCE = '强制';
 export const COMPOSER_WEB_STATE_OFF = '关';
-export const COMPOSER_WEB_HINT_AUTO = '由模型自行判断这次要不要检索网页';
-export const COMPOSER_WEB_HINT_FORCE = '每次提问都先检索网页再回答（更慢，但更新）';
+export const COMPOSER_WEB_HINT_AUTO = '软件按问题判断：明确要查、含网址或问实时信息才检索，创作/改写类不查';
+export const COMPOSER_WEB_HINT_FORCE = '每次提问都先检索网页再回答（更慢，但更新；设置里关了联网总开关时不会查）';
 export const COMPOSER_WEB_HINT_OFF = '完全不联网，只用已有知识和你给的内容';
-export const COMPOSER_WEB_HINT_CYCLE = '点一下换下一档：自判 / 强制 / 关';
+export const COMPOSER_WEB_HINT_CYCLE = '点一下换下一档：自动 / 强制 / 关';
 
 /** 工具区：多模型群聊 */
 export const AI_PANEL_GROUP = '多模型群聊';
@@ -1365,11 +1364,6 @@ export function permissionSwitched(label: string): string {
 
 export const PERMISSION_SWITCH_FAILED = '切换失败，请稍后再试';
 export const PERMISSION_LOAD_FAILED = '读取失败，请稍后再试';
-
-/** 设置页说明：顶栏切换「直接干 / 先问我」，这里可开启「只看不改」只读保护 */
-export const PERMISSION_SETTINGS_READONLY =
-  '对话面板顶部可随时切换「直接干 / 先问我」；如需临时锁死只读，可在下方开启「只看不改」。';
-export const PERMISSION_SETTINGS_CURRENT = '当前：';
 
 // ============================================================
 // 工作区目录（T-346）—— 与权限档并列的独立一节，任何档位下都在
@@ -2269,17 +2263,6 @@ export const FUSION_SEARCH_RETRY = '重试';
 /** 搜索模式下结果区标题（说明搜的是番茄全站，不是榜单） */
 export const FUSION_SEARCH_SCOPE_HINT = '番茄全站搜索';
 
-/* ── T-449：对话连接方式（设置项）─────────────────────────────────
- * 用户要求能强制「标准 / 备用 / 自动」。文案纪律：不解释内部实现（不出现 SSE/WS/
- * WebSocket/端点名/任务号），只说「要不要动它」——默认自动，测试者不必理解区别。
- */
-export const CHAT_TRANSPORT_TITLE = '对话连接方式';
-export const CHAT_TRANSPORT_OPTION_AUTO = '自动';
-export const CHAT_TRANSPORT_OPTION_SSE = '标准';
-export const CHAT_TRANSPORT_OPTION_WS = '备用通道';
-export const CHAT_TRANSPORT_HINT =
-  '出字慢或长时间不动时保持「自动」即可，它会在需要时自己换通道；一般不用改这里。';
-
 /* ── T-458：复制回执 / 本会话用量 / 顶部那一排按钮 ───────────────────
  * 用户原话：「复制消息无法完整复制，面板上面的功能按钮也不可用」。
  * 文案纪律：说法只说明「发生了什么、还能做什么」，不出现剪贴板 API / execCommand /
@@ -2302,10 +2285,6 @@ export const SESSION_REFRESH_EMPTY = '这段对话在磁盘上还没有存档';
 export const SESSION_STATS_TITLE = '本会话用量';
 /** 一条用量都没采到时的中性说明（不显示 0 冒充数据） */
 export const SESSION_STATS_EMPTY = '这一轮还没有采到用量数据';
-/** 顶部按钮的悬停说明（说「点了会发生什么」） */
-export const HEADER_TOOL_COPY_ALL = '把整段对话复制下来';
-export const HEADER_TOOL_STATS = '看这段对话用了多少';
-export const HEADER_TOOL_REFRESH = '重新读取这段对话的最新内容';
 
 /* ── 快捷键（T-473 · 审计 D1-4）：设置页「快捷键」分区与清单页 ───────────────
  * 文案纪律：只说「这个组合被别人占了，换一个」，不回显内部 id、不解释实现。

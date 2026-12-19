@@ -58,19 +58,23 @@ export const GroupChatConsensusCard: React.FC<GroupChatConsensusCardProps> = ({
     setSavingInspiration(true);
     try {
       await createInspiration({
-        title: `AI圆桌共识：${topic.slice(0, 30)}`,
+        title: `多模型方案对比：${topic.slice(0, 30)}`,
         source_type: 'ai_generated',
-        user_note: `【${winningProposal.roleTitle} (${winningProposal.modelName})】共识契合度 ${winningProposal.supportRate}%\n亮点：${winningProposal.keyAdvantage}`,
+        user_note: `【${winningProposal.roleTitle} (${winningProposal.modelName})】启发式参考分 ${winningProposal.supportRate}（按篇幅/关键词粗算，非评审结论）\n亮点：${winningProposal.keyAdvantage}`,
         evidence: [
           {
-            raw_text: `${winningProposal.fullContent || winningProposal.proposalSummary}\n\n总编裁定最佳共识：\n${consensusConclusion}`,
+            raw_text: `${winningProposal.fullContent || winningProposal.proposalSummary}\n\n说明：\n${consensusConclusion}`,
           },
         ],
       });
-      antdMessage.success('🎉 已将本轮圆桌方案成功存入灵感暂存箱！');
+      antdMessage.success('已存入灵感箱');
     } catch {
-      navigator.clipboard.writeText(winningProposal.proposalSummary);
-      antdMessage.info('方案正文已复制到剪贴板，可手动粘贴');
+      try {
+        await navigator.clipboard.writeText(winningProposal.proposalSummary);
+        antdMessage.warning('存入灵感箱失败，方案正文已复制到剪贴板，可手动粘贴');
+      } catch {
+        antdMessage.error('存入灵感箱失败，复制也失败，请手动复制方案正文');
+      }
     } finally {
       setSavingInspiration(false);
     }
@@ -117,15 +121,15 @@ export const GroupChatConsensusCard: React.FC<GroupChatConsensusCardProps> = ({
             <TeamOutlined />
           </span>
           <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--ds-text-primary)' }}>
-            多模型圆桌决选 · 终审共识矩阵
+            几个模型各出一版，对比看看
           </span>
           <Tag color="purple" style={{ fontSize: 10, padding: '0 6px', borderRadius: 4, margin: 0 }}>
-            Round {activeRound} / {roundCount}
+            第 {activeRound} / {roundCount} 轮
           </Tag>
         </div>
 
         <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
-          共参与：{proposals.length} 位专业智能体模型
+          共 {proposals.length} 个模型参与
         </div>
       </div>
 
@@ -139,7 +143,7 @@ export const GroupChatConsensusCard: React.FC<GroupChatConsensusCardProps> = ({
             marginBottom: 10,
           }}
         >
-          <strong style={{ color: 'var(--ds-accent)' }}>圆桌议题：</strong> {topic}
+          <strong style={{ color: 'var(--ds-accent)' }}>讨论题目：</strong> {topic}
         </div>
 
         {/* 终审共识高亮框 */}
@@ -154,10 +158,10 @@ export const GroupChatConsensusCard: React.FC<GroupChatConsensusCardProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
             <TrophyFilled style={{ color: 'var(--ds-success)', fontSize: 14 }} />
-            <strong style={{ fontSize: 12, color: 'var(--ds-success)' }}>总编裁定最佳共识：</strong>
+            <strong style={{ fontSize: 12, color: 'var(--ds-success)' }}>说明：</strong>
           </div>
           <div style={{ fontSize: 12, color: 'var(--ds-text-primary)', lineHeight: 1.6 }}>
-            {consensusConclusion || '经过多轮交锋，各模型在核心主线冲突推进上达成高度共识，推荐采纳平衡剧情爽点与人物逻辑的方案。'}
+            {consensusConclusion || '以下分数按篇幅、关键词覆盖等粗算，仅供排序参考，不是模型评审或共识结论；请读原文自行判断。'}
           </div>
         </div>
 
@@ -201,14 +205,14 @@ export const GroupChatConsensusCard: React.FC<GroupChatConsensusCardProps> = ({
                     </span>
                     {isRecommended && (
                       <Tag color="gold" style={{ fontSize: 9, padding: '0 4px', margin: 0 }}>
-                        <StarFilled /> 主席团力荐
+                        <StarFilled /> 参考分最高
                       </Tag>
                     )}
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
-                      综合评估分 (提案排序)
+                      启发式参考分
                     </span>
                     <strong style={{ fontSize: 12, color: 'var(--ds-success)' }}>{proposal.supportRate} 分</strong>
                   </div>
@@ -267,7 +271,7 @@ export const GroupChatConsensusCard: React.FC<GroupChatConsensusCardProps> = ({
                 icon={<CheckCircleFilled />}
                 onClick={() => {
                   onAdoptProposal(winningProposal);
-                  antdMessage.success(`已成功采纳「${winningProposal.roleTitle}」的方案，正合流至创作大纲！`);
+                  antdMessage.success(`已把「${winningProposal.roleTitle}」方案选为当前方案（未写入作品设定/大纲）`);
                 }}
                 style={{
                   background: 'var(--ds-accent)',
@@ -277,7 +281,7 @@ export const GroupChatConsensusCard: React.FC<GroupChatConsensusCardProps> = ({
                   boxShadow: 'var(--ds-shadow-sm)',
                 }}
               >
-                一键采纳此方案并写入设定
+                选这个方案（不写设定）
               </Button>
             </Space>
           </div>

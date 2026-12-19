@@ -137,7 +137,7 @@ export function EntityCardDrawer({ novelId }: EntityCardDrawerProps) {
       /* 原文获取失败时退回分析摘要 */
     }
     if (!rawText) {
-      // 退回：用分析产物作为证据（标注为 analysis_result）
+      // 退回：用分析产物作为证据（标注为 ai_reader）
       rawText = buildProfileSummary(profile)
       chapterId = firstChapter ? String(firstChapter) : undefined
     }
@@ -145,7 +145,7 @@ export function EntityCardDrawer({ novelId }: EntityCardDrawerProps) {
     setCollectDefaults({
       title: `分析卡片：${name}`,
       text: rawText,
-      source_type: "analysis_result",
+      source_type: "ai_reader",
       source_work_id: novelId,
       chapter_id: chapterId,
       start_offset: startOffset,
@@ -255,46 +255,13 @@ export function EntityCardDrawer({ novelId }: EntityCardDrawerProps) {
                 <OrgCard profile={profile} onEntityClick={handleEntityClick} onChapterClick={handleChapterClick} novelId={novelId} />
               )}
 
-              {/* Cross-page navigation */}
+              {/* 跨页入口：人物关系/地图/时间线/百科/势力六个旧维度已合并为
+                  「大纲设定总览」一页（批2D 前六个按钮同落点却各叫各的名）。
+                  只留一个入口，名字与落点一致。 */}
               <div className="border-t py-3 flex flex-wrap gap-2">
-                {profile.type === "location" && (
-                  <>
-                    <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "map")) }}>
-                      地图
-                    </Button>
-                    <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "encyclopedia")) }}>
-                      百科
-                    </Button>
-                  </>
-                )}
-                {profile.type === "person" && (
-                  <>
-                    <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "timeline")) }}>
-                      时间线
-                    </Button>
-                    <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "graph")) }}>
-                      关系图
-                    </Button>
-                    <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "encyclopedia")) }}>
-                      百科
-                    </Button>
-                  </>
-                )}
-                {profile.type === "org" && (
-                  <>
-                    <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "factions")) }}>
-                      组织
-                    </Button>
-                    <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "encyclopedia")) }}>
-                      百科
-                    </Button>
-                  </>
-                )}
-                {profile.type === "item" && (
-                  <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "encyclopedia")) }}>
-                    百科
-                  </Button>
-                )}
+                <Button variant="outline" size="xs" onClick={() => { close(); navigate(novelPath(novelId, "outline")) }}>
+                  在大纲设定总览中查看
+                </Button>
               </div>
             </>
           )}

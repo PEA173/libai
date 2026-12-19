@@ -27,7 +27,7 @@ export interface SummarizableMessage {
   role?: string;
   content?: string;
   display?: string;
-  status?: 'sending' | 'streaming' | 'tool-running' | 'done' | 'error';
+  status?: 'sending' | 'streaming' | 'tool-running' | 'done' | 'error' | 'interrupted';
 }
 
 export interface SummarizableSession {

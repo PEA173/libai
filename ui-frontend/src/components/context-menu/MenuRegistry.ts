@@ -82,17 +82,17 @@ export function createDefaultMenuRegistry(): MenuRegistry {
       { id: 'copy', label: '复制', shortcut: 'Ctrl+C' },
       { id: 'paste', label: '粘贴', shortcut: 'Ctrl+V', editorOnly: true },
       { id: 'delete-selection', label: '删除', shortcut: 'Del', editorOnly: true },
-      { id: 'de-ai', label: '去除AI味', editorOnly: true },
-      { id: 'polish', label: '润色', editorOnly: true },
-      { id: 'continue', label: '续写', editorOnly: true },
-      { id: 'translate', label: '翻译' },
-      { id: 'ask-ai', label: '问 AI' },
-      { id: 'create-character', label: '创建角色（草案）', editorOnly: true },
-      { id: 'create-foreshadow', label: '创建伏笔（草案）', editorOnly: true },
+      { id: 'de-ai', label: '去除AI味…', editorOnly: true },
+      { id: 'polish', label: '润色…', editorOnly: true },
+      { id: 'continue', label: '续写…', editorOnly: true },
+      { id: 'translate', label: '翻译为中文…' },
+      { id: 'ask-ai', label: '问 AI…' },
+      { id: 'create-character', label: '创建角色（草案）…', editorOnly: true },
+      { id: 'create-foreshadow', label: '创建伏笔（草案）…', editorOnly: true },
     ],
     image: [
       { id: 'save-image', label: '保存图片' },
-      { id: 'analyze-image', label: 'AI 分析' },
+      { id: 'analyze-image', label: 'AI 分析…' },
       { id: 'set-cover', label: '带入封面工作室' },
     ],
     link: [
@@ -116,21 +116,18 @@ export function createDefaultMenuRegistry(): MenuRegistry {
       { id: 'copy-content', label: '复制书名' },
       { id: 'delete', label: '删除作品', danger: true },
     ],
-    'interactive-control': [
-      { id: 'copy-control-label', label: '复制控件名称' },
-      { id: 'ask-about-control', label: '向 AI 询问此功能' },
-    ],
+    // 按钮/开关等控件右键不弹菜单（2026-12-19 审计：「复制控件名/向 AI 询问」
+    // 对作者无用，控件本身左键即达；空注册表 = 不显示菜单）。
+    'interactive-control': [],
+    // 内容块只留复制 + 问 AI（总结/翻译与问 AI 重复，2026-12-19 审计删）。
     'content-block': [
       { id: 'copy-content', label: '复制此内容' },
-      { id: 'ask-ai-content', label: '向 AI 询问此内容' },
-      { id: 'summarize-content', label: '让 AI 总结此内容' },
-      { id: 'translate-content', label: '翻译此内容' },
+      { id: 'ask-ai-content', label: '向 AI 询问此内容…' },
     ],
+    // 空白区只留刷新/回顶（桌面应用复制页面链接无用、系统设置左栏可达，2026-12-19 审计删）。
     'empty-area': [
       { id: 'refresh', label: '刷新页面' },
       { id: 'back-to-top', label: '返回顶部' },
-      { id: 'copy-page-link', label: '复制当前页面链接' },
-      { id: 'page-settings', label: '打开系统设置' },
     ],
   };
 }

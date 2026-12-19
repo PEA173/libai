@@ -328,3 +328,44 @@ body,
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   C-5 800px 窄桌面档（640–1023）：左栏图标条常驻、标签行可横滚、面板全宽。
+   不切手机壳：无底部导航、无抽屉；手动展开左栏时静态展开（非抽屉浮层）。
+   ========================================================================== */
+@media screen and (min-width: 640px) and (max-width: 1023px) {
+  /* 展开态左栏静态占位（覆盖上方抽屉定位），宽度走内联 store 值 */
+  .ds-side-bar {
+    position: static !important;
+    transform: none !important;
+    width: auto;
+    max-width: none !important;
+    height: 100% !important;
+    box-shadow: none !important;
+    background: var(--ds-surface) !important;
+  }
+  .ds-side-resizer { display: block !important; }
+  .ds-mobile-drawer-backdrop { display: none !important; }
+  /* 无底部导航：内容区不再预留 64px */
+  .ds-editor-part,
+  .ant-layout-content {
+    padding-bottom: var(--ds-safe-bottom) !important;
+  }
+  /* 状态栏窄桌面保留（手机档才隐藏） */
+  .ant-layout-footer { display: flex !important; }
+  /* 标签行常驻且可横滚（.ds-editor-tabs 本就 overflow-x:auto）；
+     命令入口快捷键文案在窄宽让位给标签 */
+  .ds-editor-tabrow .ds-cc-shortcut { display: none !important; }
+}
+
+/* C-5：<1024 AI 面板全宽（悬浮/居中同口径），不溢出、不留半屏遮挡。
+   只覆盖几何，不碰拖动逻辑（拖动位置在窄宽被全宽吸收，回宽屏恢复）。 */
+@media screen and (max-width: 1023px) {
+  .ai-panel-floating {
+    width: calc(100vw - 16px) !important;
+    min-width: 0 !important;
+    left: 8px !important;
+    right: auto !important;
+    transform: none !important;
+  }
+}

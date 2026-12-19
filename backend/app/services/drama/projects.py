@@ -173,7 +173,10 @@ async def resolve_ranking_source(book_id: str) -> Dict[str, Any]:
     if not rows:
         raise ValueError(f"榜上作品不存在：book_id={book_id}")
     r = rows[0]
-    local = await find_local_novel(book_id=str(book_id), title=r["name"])
+    from app.services.pua_mapping import clean_ranking_text as _clean
+
+    clean_title = _clean(r["name"] or "")
+    local = await find_local_novel(book_id=str(book_id), title=clean_title)
     return {
         "source_type": "ranking",
         "source_ref": str(book_id),
@@ -184,12 +187,12 @@ async def resolve_ranking_source(book_id: str) -> Dict[str, Any]:
         "chapter_count": int(local["chapter_count"]) if local else 0,
         "missing_chapters": int(local.get("missing_chapters") or 0) if local else 0,
         "library_status": str(local.get("status") or "") if local else "",
-        "title": r["name"],
-        "author": r["author"] or "",
+        "title": clean_title,
+        "author": _clean(r["author"] or ""),
         "word_count": int(r["words"] or 0),
         "platform": r["platform"],
-        "category": r["category"],
-        "serial_status": r["status"],
+        "category": _clean(r["category"] or ""),
+        "serial_status": _clean(r["status"] or ""),
     }
 
 
@@ -355,6 +358,43 @@ async def create_project(
         project_id[:8], source["source_type"], source["title"], rights_status, initial_status,
     )
     return project_id
+
+
+async def add_rights_record(project_id: str, rights: Dict[str, Any],
+                            rights_status: str = "") -> Dict[str, Any]:
+    """补录一条权利记录（黄牌的消解路径）。项目不存在/内容全空直接报错，不假成功。"""
+    if rights_status and rights_status not in RIGHTS_STATUSES:
+        raise ValueError(f"未知权利状态：{rights_status}")
+    holder = str(rights.get("rights_holder") or "").strip()
+    auth_type = str(rights.get("authorization_type") or "").strip()
+    evidence = str(rights.get("evidence_path") or "").strip()
+    if not (holder or auth_type or evidence):
+        raise ValueError("权利人、授权类型、证据至少填一项")
+    record_id = _new_id()
+    now = _now()
+    async with aiosqlite.connect(str(DATABASE_PATH), timeout=30.0) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT id FROM drama_projects WHERE id=?", (project_id,))
+        if await cur.fetchone() is None:
+            raise ValueError(f"漫剧项目不存在：{project_id}")
+        await db.execute(
+            "INSERT INTO drama_rights ("
+            "id, project_id, rights_holder, authorization_type, evidence_path, scope,"
+            "territory, media_type, start_at, end_at, verification_status, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (record_id, project_id, holder, auth_type, evidence,
+             str(rights.get("scope") or ""), str(rights.get("territory") or "CN"),
+             str(rights.get("media_type") or "comic_drama"),
+             int(rights.get("start_at") or 0), int(rights.get("end_at") or 0),
+             str(rights.get("verification_status") or "unverified"), now),
+        )
+        if rights_status:
+            await db.execute(
+                "UPDATE drama_projects SET rights_status=?, updated_at=? WHERE id=?",
+                (rights_status, now, project_id),
+            )
+        await db.commit()
+    return {"id": record_id, "project_id": project_id, "rights_status": rights_status or None}
 
 
 # ========== 查询 ==========

@@ -16,7 +16,8 @@ import { Alert, Button, Space, Tag, Tooltip, Typography } from 'antd';
 import {
   getDownloadProgress, retryMissingChaptersApi, startDownload,
 } from '../../api/downloader';
-import client, { unwrapData } from '../../api/client';
+import { unwrapData } from '../../api/client';
+import { linkProjectText } from '../../api/drama';
 
 const { Text } = Typography;
 
@@ -58,7 +59,7 @@ export default function SourceTextGate({
   const link = useCallback(async () => {
     if (!projectId) return;
     try {
-      await client.post(`/creative/drama/projects/${encodeURIComponent(projectId)}/link-text`, {});
+      await linkProjectText(projectId);
       onLinked?.();
     } catch (exc) {
       // 抓完了但绑不上（比如同名的另一本先落库）必须点名，不能静默当成功

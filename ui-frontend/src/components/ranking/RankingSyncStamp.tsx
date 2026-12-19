@@ -117,6 +117,11 @@ export default function RankingSyncStamp() {
    */
   const authHintRequired = /登录|创作者|Cookie/i.test(String(lastError || ''));
 
+  // 红果是短剧信号（独立快照表），小说榜的同步时间/数据年龄不适用于它：
+  // 曾把小说榜「上次同步 10 天前」套到红果页冒充红果数据时间。红果页不渲染本条，
+  // 连接入口只留顶栏主按钮，状态看信号面板。
+  if (selectedPlatform === 'hongguo') return null;
+
   return (
     <Space direction="vertical" size={6} style={{ width: '100%', marginTop: 8 }}>
       {dataTier === 'expired' && (
@@ -149,13 +154,7 @@ export default function RankingSyncStamp() {
             <Text type="secondary">
               连接红果短剧创作者账号后会自动同步；当前显示的是{dataAge ? ` ${dataAge} ` : '上次'}取到的数据
             </Text>
-            <Button
-              size="small"
-              type="link"
-              onClick={() => window.dispatchEvent(new CustomEvent('ranking:open-hongguo-auth'))}
-            >
-              去连接
-            </Button>
+            <Text type="secondary">连接入口在页面顶栏</Text>
             <Button size="small" type="link" onClick={retry}>重试</Button>
           </Space>
         ) : consecutiveFetchFailures >= 3 ? (

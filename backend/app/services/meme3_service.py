@@ -903,8 +903,36 @@ class MemeLibraryV3Service:
             chapter_id=chapter_id or None, text_segment=text_segment,
             adopted_by=adopted_by, notes=f"V3 plan={plan_id}",
         )
+        # 真写正文：给了 chapter_id 就把方案文本追加进该章（幂等：已含则不重复追加），
+        # 章节不存在直接报错，绝不只记追踪就报「落地到正文」。
+        chapter_written = False
+        if chapter_id:
+            if not (text_segment or "").strip():
+                raise ValueError("落地到章节需要非空正文片段")
+            app_db = await get_standalone_db("app")
+            try:
+                cur = await app_db.execute(
+                    "SELECT id, novel_id, content FROM chapters WHERE id=?", (chapter_id,))
+                ch = await cur.fetchone()
+                if ch is None:
+                    raise ValueError(f"章节不存在：{chapter_id}，未写入任何正文")
+                if resolved_work and str(ch["novel_id"]) != str(resolved_work):
+                    raise ValueError("章节不属于所选作品，未写入任何正文")
+                content = ch["content"] or ""
+                if text_segment.strip() not in content:
+                    new_content = (content.rstrip() + "\n\n" + text_segment.strip()).strip()
+                    await app_db.execute(
+                        "UPDATE chapters SET content=?, word_count=?, "
+                        "updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        (new_content, len(new_content), chapter_id),
+                    )
+                    await app_db.commit()
+                chapter_written = True
+            finally:
+                await app_db.close()
         saved = await svc.trace_usage(trace)
         return {"plan_id": plan_id, "meme_id": meme_id, "work_id": resolved_work,
+                "chapter_written": chapter_written,
                 "trace": saved.to_dict()}
 
     async def list_plan_landings(self, plan_id: str, work_id: str = "") -> Dict[str, Any]:

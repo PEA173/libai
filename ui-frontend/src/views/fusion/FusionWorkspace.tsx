@@ -19,7 +19,6 @@ import {
   Button,
   Space,
   Tabs,
-  Empty,
   Spin,
   Card,
   Input,
@@ -33,6 +32,7 @@ import {
   Badge,
   Modal,
   Collapse,
+  Dropdown,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
@@ -59,8 +59,11 @@ import { DS_Z } from '@/design-system/tokens/layers';
 import { getRanking, type Book as RankingBook } from '@/services/rankingApi';
 import { useFusionStore, type FusionRunStep } from '@/stores/useFusionStore';
 import FusionBookPicker from './FusionBookPicker';
+import MeltCardPicker from './MeltCardPicker';
+import { EmptyState } from '@/design-system/feedback';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 import { skillApi, type BackendSkill } from '@/api/skill';
+import { fetchMarketCognition, type MarketCognitionResponse } from '@/api/incubate';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   FUSION_ASSET_TYPE_LABELS,
@@ -75,6 +78,7 @@ import {
   type FusionSourceDigestItem,
 } from '@/api/fusion';
 import { FUSION_TEXT_BUDGET, isFusionCreationSkill } from './fusionSourceScope';
+import { createInspirationFromFusion } from '@/api/inspirationBox';
 import type { IncubationProject, ProjectBlueprint, IncubationStageKey } from '@/types/incubation';
 
 const { Title, Text } = Typography;
@@ -96,7 +100,7 @@ const BLUEPRINT_MODULES: Array<{ key: string; label: string; hint: string }> = [
   { key: 'writing_rules', label: '创作规范', hint: '可执行写作守则' },
 ];
 
-/* 融合算子选项 */
+/* 融合方式选项（内部枚举不露英文） */
 const OPERATORS: Array<{ value: string; label: string }> = [
   { value: 'skin_swap', label: '骨肉替换（换皮不换骨）' },
   { value: 'collision', label: '冲突对撞（机制互撞出新冲突）' },
@@ -105,6 +109,8 @@ const OPERATORS: Array<{ value: string; label: string }> = [
 ];
 
 export interface FusionClassificationContext {
+  /** 长篇/短篇：决定市场认知读哪些榜单（短篇只读番茄短故事 + 知乎盐言） */
+  storyLength?: string;
   channel?: '' | 'male' | 'female';
   category?: string;
   genre?: string;
@@ -176,6 +182,58 @@ async function resolveSessionSkillFor(
   }
 }
 
+type MarketCognitionParams = Parameters<typeof fetchMarketCognition>[0];
+
+/** 市场认知数据包的请求参数：按所选源书章节范围 + 定位上下文（长篇/短篇/频道/分类/标签）。 */
+function buildMarketCognitionParams(
+  assets: Array<{ source_ref?: string; title?: string }>,
+  cls?: FusionClassificationContext,
+): MarketCognitionParams {
+  let start = 1;
+  let end = 10;
+  const ranges = assets
+    .map((a) => {
+      const m = String(a.source_ref || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
+      const tm = String(a.title || '').match(/第\s*(\d+)\s*[-~至]\s*(\d+)\s*章/);
+      const s = Number(m?.[1] || tm?.[1] || 0);
+      const e = Number(m?.[2] || tm?.[2] || 0);
+      return s > 0 && e > 0 ? { s, e } : null;
+    })
+    .filter(Boolean) as Array<{ s: number; e: number }>;
+  if (ranges.length > 0) {
+    start = Math.min(...ranges.map((r) => r.s));
+    end = Math.max(...ranges.map((r) => r.e));
+  }
+  return {
+    story_length: cls?.storyLength || 'long',
+    channel: cls?.channel || '',
+    category: cls?.category || cls?.genre || '',
+    genres: cls?.coreGenres || [],
+    tags: cls?.keyTags || [],
+    chapter_start: start,
+    chapter_end: end,
+    include_chapters: false,
+  };
+}
+
+/** 保存时间说人话：「刚刚保存 / 3 小时前保存 / 2 天前保存」，不摆秒级时间戳 */
+function relativeSavedText(value?: string | null): string {
+  if (!value) return '尚未保存';
+  const ts = new Date(value).getTime();
+  if (Number.isNaN(ts)) return '尚未保存';
+  const diff = Date.now() - ts;
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (diff < minute) return '刚刚保存';
+  if (diff < hour) return `${Math.floor(diff / minute)} 分钟前保存`;
+  if (diff < day) return `${Math.floor(diff / hour)} 小时前保存`;
+  if (diff < 2 * day) return '昨天保存';
+  if (diff < 30 * day) return `${Math.floor(diff / day)} 天前保存`;
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 保存`;
+}
+
 export default function FusionWorkspace({
   embedded = false,
   initialSessionId,
@@ -206,8 +264,10 @@ export default function FusionWorkspace({
 
   const [activeTab, setActiveTab] = useState(embedded ? 'blueprint' : 'assets');
   const [newName, setNewName] = useState('');
+  const [showNameInput, setShowNameInput] = useState(false);
   const [showAllSessions, setShowAllSessions] = useState(false);
   const [bookPickerOpen, setBookPickerOpen] = useState(false);
+  const [meltPickerOpen, setMeltPickerOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<{ id: string; title: string; modified: string } | null>(null);
   const [viewingVersion, setViewingVersion] = useState<FusionVersion | null>(null);
@@ -216,6 +276,16 @@ export default function FusionWorkspace({
   const [sessionLoadError, setSessionLoadError] = useState(false);
   const [quickPrompt, setQuickPrompt] = useState('');
   const [smeltPreparing, setSmeltPreparing] = useState(false);
+  // 防止「开始熔炼」连点重复发消息
+  const launchingRef = useRef(false);
+  // 后台预热市场认知数据包：点击「开始熔炼」时直接取用，不让榜单检索阻塞 AI 启动
+  const marketPrefetchRef = useRef<{
+    key: string;
+    data: MarketCognitionResponse['data'] | null;
+    promise: Promise<MarketCognitionResponse['data'] | null> | null;
+  }>({ key: '', data: null, promise: null });
+  // 后台预热超长源书提炼
+  const digestPrefetchRef = useRef('');
   // 工作台内可随时查看/切换挂载的创作 Skill（持久化到会话 skill_id/skill_title）
   const [fusionSkills, setFusionSkills] = useState<BackendSkill[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
@@ -246,6 +316,119 @@ export default function FusionWorkspace({
       void fusionStore.loadSessions();
     }
   }, [sessionId, sessionsLoaded]);
+
+  /* ===== 后台预热：市场认知数据包 / 超长源书提炼 =====
+     点击「开始熔炼」后 AI 必须立即启动：榜单检索与超长源书提炼放后台预取，
+     点击时只取已完成结果（在途预取最多等 300ms 汇合），不让准备步骤阻塞 AI 开聊。 */
+  const selectedSourceAssets = useMemo(
+    () => (session?.assets ?? []).filter(
+      (a) => a.selected !== false && String(a.content || '').trim().length > 0,
+    ),
+    [session?.assets],
+  );
+  const sourceCharsTotal = useMemo(
+    () => selectedSourceAssets.reduce((sum, a) => sum + String(a.content || '').trim().length, 0),
+    [selectedSourceAssets],
+  );
+  const digestCacheKey = useMemo(
+    () => (session?.id
+      ? `${session.id}|${selectedSourceAssets.map((a) => `${a.id}:${String(a.content || '').length}`).join(',')}`
+      : ''),
+    [session?.id, selectedSourceAssets],
+  );
+  const marketCognitionParams = useMemo(
+    () => buildMarketCognitionParams(selectedSourceAssets, classificationContext),
+    [selectedSourceAssets, classificationContext],
+  );
+  const marketCognitionKey = useMemo(
+    () => JSON.stringify(marketCognitionParams),
+    [marketCognitionParams],
+  );
+
+  const ensureMarketPrefetch = (
+    key: string,
+    params: MarketCognitionParams,
+  ): Promise<MarketCognitionResponse['data'] | null> => {
+    const cur = marketPrefetchRef.current;
+    if (cur.key === key) {
+      if (cur.data) return Promise.resolve(cur.data);
+      if (cur.promise) return cur.promise;
+    }
+    const promise = fetchMarketCognition({ ...params, timeoutMs: 25000 })
+      .then((data) => {
+        if (marketPrefetchRef.current.key === key) marketPrefetchRef.current.data = data;
+        return data;
+      })
+      .catch((err) => {
+        console.warn('[FusionWorkspace] market cognition failed:', err);
+        return null;
+      })
+      .finally(() => {
+        if (marketPrefetchRef.current.key === key) marketPrefetchRef.current.promise = null;
+      });
+    marketPrefetchRef.current = { key, data: null, promise };
+    return promise;
+  };
+
+  const resolveMarketCognitionNow = async (
+    params: MarketCognitionParams,
+  ): Promise<MarketCognitionResponse['data'] | null> => {
+    const key = JSON.stringify(params);
+    const cur = marketPrefetchRef.current;
+    if (cur.key === key) {
+      if (cur.data) return cur.data;
+      if (cur.promise) {
+        // 预取已在途：只等极短汇合窗口，超时立即启动 AI，不等榜单检索
+        return Promise.race([
+          cur.promise,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 300)),
+        ]);
+      }
+    }
+    void ensureMarketPrefetch(key, params);
+    return null;
+  };
+
+  // 进入工作台 / 切换源书后立即后台预取市场认知数据包（点「开始熔炼」时直接命中）
+  useEffect(() => {
+    if (!session?.id) return;
+    const hasContext = Boolean(
+      classificationContext?.channel
+      || classificationContext?.category
+      || classificationContext?.genre
+      || (classificationContext?.coreGenres?.length ?? 0) > 0
+      || (classificationContext?.keyTags?.length ?? 0) > 0
+      || selectedSourceAssets.length > 0,
+    );
+    if (!hasContext) return;
+    void ensureMarketPrefetch(marketCognitionKey, marketCognitionParams);
+  }, [session?.id, marketCognitionKey]);
+
+  // 超长源书（超过直达预算）后台预取提炼骨架：点「开始熔炼」时命中带骨架，不再阻塞
+  useEffect(() => {
+    if (!session?.id || !digestCacheKey) return;
+    if (sourceCharsTotal <= FUSION_TEXT_BUDGET) return;
+    const cached = smeltDigestCacheRef.current;
+    if (cached && cached.key === digestCacheKey && cached.digests.length > 0) return;
+    if (digestPrefetchRef.current === digestCacheKey) return;
+    digestPrefetchRef.current = digestCacheKey;
+    void digestFusionSources(session.id)
+      .then((digestRes) => {
+        if (digestRes.digests.length > 0) {
+          smeltDigestCacheRef.current = {
+            key: digestCacheKey,
+            digests: digestRes.digests,
+            total: digestRes.total_source_chars || sourceCharsTotal,
+          };
+        }
+      })
+      .catch((err) => {
+        console.warn('[FusionWorkspace] digest sources prefetch failed:', err);
+      })
+      .finally(() => {
+        if (digestPrefetchRef.current === digestCacheKey) digestPrefetchRef.current = '';
+      });
+  }, [session?.id, digestCacheKey, sourceCharsTotal]);
 
   // 工作台顶部 Skill 选择器的候选列表（与选书弹窗同源同筛选，作者自己的/学习的技能也列出）
   useEffect(() => {
@@ -320,98 +503,92 @@ export default function FusionWorkspace({
 
   const triggerOpenAIPanel = async (mode: 'smelt' | 'discuss', extraPrompt?: string) => {
     const sid = session?.id;
-    if (!sid || smeltPreparing) return;
-    const skill = await resolveSessionSkillFor(session);
-    if (!skill.ok) return;
-    let chapterAttachments:
-      | Array<{
-          bookId: string;
-          title: string;
-          start: number;
-          end: number;
-          text: string;
-        }>
-      | undefined;
-    let digestMode: boolean | undefined;
-    let sourceDigests: FusionSourceDigestItem[] | undefined;
-    let totalSourceChars: number | undefined;
-
-    // 源书正文在选书时已完整落库到 fusion_assets；这里必须把同一份正文（或分批提炼骨架）
-    // 一并喂给右侧 AI，否则工作台按钮只会发书名，AI 只能看到“本地无源书数据”。
-    const sourceAssets = (session?.assets ?? []).filter(
-      (a) => a.selected !== false && String(a.content || '').trim().length > 0,
-    );
-    const totalChars = sourceAssets.reduce((sum, a) => sum + String(a.content || '').trim().length, 0);
+    if (!sid || launchingRef.current) return;
+    const sourceAssets = selectedSourceAssets;
+    const totalChars = sourceCharsTotal;
     if (mode === 'smelt' && sourceAssets.length === 0) {
       message.warning('当前会话没有已读取的源书正文，请先点「重新选书」读取章节');
       return;
     }
-    if (sourceAssets.length > 0) {
-      totalSourceChars = totalChars;
-      if (totalChars > FUSION_TEXT_BUDGET) {
-        digestMode = true;
-        const cacheKey = `${sid}|${sourceAssets
-          .map((a) => `${a.id}:${String(a.content || '').length}`)
-          .join(',')}`;
-        const cached = smeltDigestCacheRef.current;
-        if (cached && cached.key === cacheKey && cached.digests.length > 0) {
-          sourceDigests = cached.digests;
-          totalSourceChars = cached.total || totalChars;
-        } else {
-          setSmeltPreparing(true);
-          try {
-            const digestRes = await digestFusionSources(sid);
-            if (!digestRes.digests.length) throw new Error('empty digest');
-            sourceDigests = digestRes.digests;
-            totalSourceChars = digestRes.total_source_chars || totalChars;
-            smeltDigestCacheRef.current = {
-              key: cacheKey,
-              digests: sourceDigests,
-              total: totalSourceChars,
-            };
-          } catch (err) {
-            console.warn('[FusionWorkspace] digest sources failed:', err);
-            message.error('源书正文处理失败，请稍后再试');
-            return;
-          } finally {
-            setSmeltPreparing(false);
-          }
-        }
-      } else {
-        chapterAttachments = sourceAssets.map((a) => {
-          const refMatch = String(a.source_ref || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
-          const titleMatch = String(a.title || '').match(/第\s*(\d+)\s*[-~至]\s*(\d+)\s*章/);
-          const start = Number(refMatch?.[1] || titleMatch?.[1] || 1);
-          const end = Number(refMatch?.[2] || titleMatch?.[2] || start);
-          return {
-            bookId: a.source_work_id || a.id,
-            title: a.source_work_title || a.title || '未命名作品',
-            start,
-            end,
-            text: String(a.content || ''),
-          };
-        });
-      }
-    }
+    launchingRef.current = true;
+    setSmeltPreparing(true);
+    try {
+      const skill = await resolveSessionSkillFor(session);
+      if (!skill.ok) return;
+      let chapterAttachments:
+        | Array<{
+            bookId: string;
+            title: string;
+            start: number;
+            end: number;
+            text: string;
+          }>
+        | undefined;
+      let digestMode: boolean | undefined;
+      let sourceDigests: FusionSourceDigestItem[] | undefined;
+      let totalSourceChars: number | undefined;
 
-    window.dispatchEvent(
-      new CustomEvent('global-ai:start-fusion-smelt', {
-        detail: {
-          sessionId: sid,
-          mode,
-          books: sourceBooks,
-          classification: classificationContext,
-          skillId: skill.skillId,
-          skillTitle: skill.skillTitle,
-          skillContent: skill.skillContent,
-          prompt: extraPrompt?.trim() || '',
-          chapterAttachments,
-          digestMode,
-          sourceDigests,
-          totalSourceChars,
-        },
-      }),
-    );
+      // 源书正文在选书时已完整落库到 fusion_assets；这里必须把同一份正文（或分批提炼骨架）
+      // 一并喂给右侧 AI，否则工作台按钮只会发书名，AI 只能看到“本地无源书数据”。
+      if (sourceAssets.length > 0) {
+        totalSourceChars = totalChars;
+        if (totalChars > FUSION_TEXT_BUDGET) {
+          const cached = smeltDigestCacheRef.current;
+          if (cached && cached.key === digestCacheKey && cached.digests.length > 0) {
+            digestMode = true;
+            sourceDigests = cached.digests;
+            totalSourceChars = cached.total || totalChars;
+          }
+          // 后台提炼尚未完成：不等它，本轮先直接带上已落库原文（后端会分段处理并按需翻书），提炼完成后下一轮生效
+        }
+        if (!digestMode) {
+          chapterAttachments = sourceAssets.map((a) => {
+            const refMatch = String(a.source_ref || '').match(/chapters?:(\d+)\s*-\s*(\d+)/i);
+            const titleMatch = String(a.title || '').match(/第\s*(\d+)\s*[-~至]\s*(\d+)\s*章/);
+            const start = Number(refMatch?.[1] || titleMatch?.[1] || 1);
+            const end = Number(refMatch?.[2] || titleMatch?.[2] || start);
+            return {
+              bookId: a.source_work_id || a.id,
+              title: a.source_work_title || a.title || '未命名作品',
+              start,
+              end,
+              text: String(a.content || ''),
+            };
+          });
+        }
+      }
+
+      // 市场认知数据包：只取后台预取结果（在途最多等 300ms 汇合），绝不把 AI 启动卡在榜单检索上
+      let marketCognition: MarketCognitionResponse['data'] | null = null;
+      if (sourceAssets.length > 0 || classificationContext) {
+        marketCognition = await resolveMarketCognitionNow(
+          buildMarketCognitionParams(sourceAssets, classificationContext),
+        );
+      }
+
+      window.dispatchEvent(
+        new CustomEvent('global-ai:start-fusion-smelt', {
+          detail: {
+            sessionId: sid,
+            mode,
+            books: sourceBooks,
+            classification: classificationContext,
+            skillId: skill.skillId,
+            skillTitle: skill.skillTitle,
+            skillContent: skill.skillContent,
+            prompt: extraPrompt?.trim() || '',
+            chapterAttachments,
+            digestMode,
+            sourceDigests,
+            totalSourceChars,
+            marketCognition,
+          },
+        }),
+      );
+    } finally {
+      launchingRef.current = false;
+      setSmeltPreparing(false);
+    }
   };
 
   const handleBookPickerCreated = (id: string, meta?: {
@@ -447,29 +624,50 @@ export default function FusionWorkspace({
       await fusionStore.openSession(id);
       onSessionChange?.(id);
       setActiveTab('blueprint');
-      const skillContent = String(meta?.skillContent || '');
-      window.dispatchEvent(
-        new CustomEvent('global-ai:start-fusion-smelt', {
-          detail: {
-            sessionId: id,
-            mode: 'smelt',
-            books: meta?.books ?? [],
-            classification: classificationContext,
-            skillId: meta?.skillId,
-            skillTitle: meta?.skillTitle,
-            skillContent,
-            chapterAttachments: meta?.chapterAttachments,
-            digestMode: meta?.digestMode,
-            sourceDigests: meta?.sourceDigests,
-            totalSourceChars: meta?.totalSourceChars,
-            prompt: meta?.prompt ?? '',
-          },
-        }),
-      );
+      setSmeltPreparing(true);
+      try {
+        const rangeAssets = [
+          ...(meta?.chapterAttachments ?? []).map((a) => ({
+            source_ref: `chapters:${a.start}-${a.end}`,
+            title: a.title,
+          })),
+          ...(meta?.sourceDigests ?? []).map((d) => ({
+            source_ref: d.source_ref,
+            title: d.book_title,
+          })),
+        ];
+        // 市场认知不再阻塞启动：有后台预取结果直接带，没有就先开聊（后台继续预取，下轮可用）
+        const marketCognition = await resolveMarketCognitionNow(
+          buildMarketCognitionParams(rangeAssets, classificationContext),
+        );
+        const skillContent = String(meta?.skillContent || '');
+        window.dispatchEvent(
+          new CustomEvent('global-ai:start-fusion-smelt', {
+            detail: {
+              sessionId: id,
+              mode: 'smelt',
+              books: meta?.books ?? [],
+              classification: classificationContext,
+              skillId: meta?.skillId,
+              skillTitle: meta?.skillTitle,
+              skillContent,
+              chapterAttachments: meta?.chapterAttachments,
+              digestMode: meta?.digestMode,
+              sourceDigests: meta?.sourceDigests,
+              totalSourceChars: meta?.totalSourceChars,
+              prompt: meta?.prompt ?? '',
+              marketCognition,
+            },
+          }),
+        );
+      } finally {
+        setSmeltPreparing(false);
+      }
     })();
   };
 
   /* ===== 保存状态渲染 ===== */
+  const smeltPreparingText = '正在唤起 AI…';
   const saveBadge = (() => {
     if (saveStatus === 'saving') return <Badge status="processing" text="正在保存" />;
     if (saveStatus === 'error') {
@@ -484,7 +682,7 @@ export default function FusionWorkspace({
 
   /* ===== 创建/恢复会话 ===== */
   const handleCreate = async () => {
-    const s = await fusionStore.createSession(newName.trim() || '新建融合工作台');
+    const s = await fusionStore.createSession(newName.trim() || '新建方案');
     if (s) {
       setActiveTab('assets');
       onSessionChange?.(s.id);
@@ -503,7 +701,7 @@ export default function FusionWorkspace({
   if (!session && sessionId && sessionLoadError) {
     return (
       <div style={{ padding: 24, maxWidth: 800, margin: '0 auto', textAlign: 'center' }}>
-        <Empty description="融合方案不存在或已被删除" />
+        <EmptyState icon="library" title="融合方案不存在或已被删除" />
         <Button
           type="primary"
           style={{ marginTop: 12 }}
@@ -529,7 +727,7 @@ export default function FusionWorkspace({
       <div style={{ padding: 48, textAlign: 'center' }}>
         <Spin size="large" />
         <div style={{ marginTop: 12, color: 'var(--ds-text-secondary)', fontSize: 13 }}>
-          正在恢复融合工作台...
+          正在打开百书熔炉…
         </div>
       </div>
     );
@@ -538,12 +736,12 @@ export default function FusionWorkspace({
   /* ===== 渲染：无会话（内嵌与独立页面共用清爽入口，不再强制弹遮罩窗） ===== */
   if (!session) {
     return (
-      <div style={embedded ? { padding: '4px 0' } : { padding: 24, maxWidth: 1100, margin: '0 auto' }}>
+      <div style={embedded ? { padding: '4px 0' } : { padding: 24 }}>
         {!embedded && (
           <>
-            <Title level={4} style={{ marginBottom: 4 }}>融合工作台</Title>
+            <Title level={4} style={{ marginBottom: 4 }}>百书熔炉</Title>
             <Text type="secondary">
-              从多个创作资产中选择、组合、改造、确认，形成原创创作方案。灵感暂存箱中的对标分析、拆书基因、用户灵感都可成为资产。
+              选 2~5 本参考书，AI 先拆书、和你讨论方向，再搭出整本书的方案。
             </Text>
           </>
         )}
@@ -554,7 +752,7 @@ export default function FusionWorkspace({
               <div style={{ minWidth: 0 }}>
                 <Text strong style={{ fontSize: 14 }}>出完整方案</Text>
                 <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
-                  选 2~5 本参考书，右侧 AI 会先拆书、和你讨论方向，再搭出整本书的方案。
+                  选 2~5 本参考书，AI 会先拆书、和你讨论方向，再搭出整本书的方案。
                 </Text>
                 {onGoIdeation && (
                   <Button
@@ -571,6 +769,9 @@ export default function FusionWorkspace({
               <Space wrap size={8}>
                 <Button type="primary" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
                   选参考书开始
+                </Button>
+                <Button onClick={() => setMeltPickerOpen(true)}>
+                  从熔书库选卡
                 </Button>
                 <Button onClick={() => void handleCreate()}>
                   从空白开始
@@ -591,6 +792,11 @@ export default function FusionWorkspace({
                   {(showAllSessions ? sessions : sessions.slice(0, 3)).map((s) => (
                     <div
                       key={s.id}
+                      role="button"
+                      tabIndex={0}
+                      title="打开这个方案"
+                      onClick={() => void handleOpenSession(s.id)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void handleOpenSession(s.id); }}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -598,6 +804,7 @@ export default function FusionWorkspace({
                         gap: 8,
                         padding: '4px 8px',
                         borderRadius: 6,
+                        cursor: 'pointer',
                         background: 'var(--ds-bg-canvas-secondary)',
                       }}
                     >
@@ -606,10 +813,9 @@ export default function FusionWorkspace({
                         {s.current_version && <Tag style={{ margin: 0, fontSize: 11 }}>{s.current_version}</Tag>}
                         {s.status === 'completed' && <Tag color="green" style={{ margin: 0, fontSize: 11 }}>已完成</Tag>}
                       </Space>
-                      <Space size={4} style={{ flexShrink: 0 }}>
-                        <Button type="link" size="small" onClick={() => void handleOpenSession(s.id)}>打开</Button>
+                      <Space size={4} style={{ flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
                         <Popconfirm
-                          title="删除这条熔炉记录？"
+                          title="删除这条方案记录？"
                           description="删除后不可恢复"
                           okText="删除"
                           okButtonProps={{ danger: true }}
@@ -628,35 +834,35 @@ export default function FusionWorkspace({
         ) : (
           <>
             <Card style={{ marginTop: 16, borderColor: 'var(--ds-primary)' }}>
-              <Title level={4} style={{ marginTop: 0, marginBottom: 4 }}>百书熔炉</Title>
-              <Text type="secondary">
-                选 2~5 本参考书，右侧 AI 助手会先拆书、和你讨论方向，再搭出整本书的方案。
-              </Text>
-              <div style={{ marginTop: 14 }}>
-                <Space wrap>
-                  <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
-                    选参考书开始
+              <Space wrap>
+                <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
+                  选参考书开始
+                </Button>
+                <Button size="large" onClick={() => void handleCreate()}>
+                  从空白开始
+                </Button>
+                <Button size="large" onClick={() => setMeltPickerOpen(true)}>从熔书库选卡</Button>
+              </Space>
+              <div style={{ marginTop: 10 }}>
+                {showNameInput ? (
+                  <Input
+                    style={{ maxWidth: 360 }}
+                    placeholder="方案名（可选，不填自动命名）"
+                    value={newName}
+                    autoFocus
+                    onChange={(e) => setNewName(e.target.value)}
+                    onPressEnter={handleCreate}
+                  />
+                ) : (
+                  <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setShowNameInput(true)}>
+                    给这次方案起个名字（可选）
                   </Button>
-                  <Button size="large" onClick={() => void handleCreate()}>
-                    从空白开始
-                  </Button>
-                  <Button size="large" onClick={() => navigate('/ranking')}>从 AI 扫榜选书</Button>
-                  <Button size="large" onClick={() => navigate('/melt')}>从熔书库选卡</Button>
-                </Space>
-              </div>
-              <div style={{ marginTop: 12 }}>
-                <Input
-                  style={{ maxWidth: 360 }}
-                  placeholder="可选：给这次熔炉起个名字"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onPressEnter={handleCreate}
-                />
+                )}
               </div>
             </Card>
 
             <Card
-              title="继续上次熔炉"
+              title="继续上次方案"
               size="default"
               extra={sessions.length > 6 ? <Button type="link" size="small" onClick={() => setShowAllSessions((v) => !v)}>{showAllSessions ? '收起' : `查看全部 ${sessions.length} 个`}</Button> : null}
               style={{ marginTop: 12 }}
@@ -664,35 +870,36 @@ export default function FusionWorkspace({
               {!sessionsLoaded ? (
                 <Spin />
               ) : sessions.length === 0 ? (
-                <Empty description="还没有方案记录，点上方「选参考书开始」或「从空白开始」即可。" />
+                <EmptyState size="compact" icon="library" title="还没有方案记录" description="点上方「选参考书开始」「从熔书库选卡」或「从空白开始」即可。" />
               ) : (
                 <List
                   size="small"
                   dataSource={showAllSessions ? sessions : sessions.slice(0, 6)}
                   renderItem={(s) => (
                     <List.Item
+                      onClick={() => void handleOpenSession(s.id)}
+                      style={{ cursor: 'pointer' }}
+                      title="打开这个方案"
                       actions={[
-                        <Button key="open" type="link" size="small" onClick={() => void handleOpenSession(s.id)}>
-                          打开
-                        </Button>,
-                        <Popconfirm
-                          key="delete"
-                          title="删除这条熔炉记录？"
-                          description="删除后不可恢复"
-                          okText="删除"
-                          okButtonProps={{ danger: true }}
-                          cancelText="取消"
-                          onConfirm={() => void fusionStore.deleteSession(s.id)}
-                        >
-                          <Button type="link" size="small" danger>
-                            删除
-                          </Button>
-                        </Popconfirm>,
+                        <span key="delete" onClick={(e) => e.stopPropagation()}>
+                          <Popconfirm
+                            title="删除这条方案记录？"
+                            description="删除后不可恢复"
+                            okText="删除"
+                            okButtonProps={{ danger: true }}
+                            cancelText="取消"
+                            onConfirm={() => void fusionStore.deleteSession(s.id)}
+                          >
+                            <Button type="link" size="small" danger>
+                              删除
+                            </Button>
+                          </Popconfirm>
+                        </span>,
                       ]}
                     >
                       <List.Item.Meta
                         title={<Space><Text strong>{s.name}</Text>{s.status === 'completed' && <Tag color="green">已完成</Tag>}</Space>}
-                        description={`最近保存：${s.saved_at || s.updated_at || '-'}${s.current_version ? ` · 当前版本 ${s.current_version}` : ''}`}
+                        description={`${relativeSavedText(s.saved_at || s.updated_at)}${s.current_version ? ` · 当前版本 ${s.current_version}` : ''}`}
                       />
                     </List.Item>
                   )}
@@ -710,6 +917,11 @@ export default function FusionWorkspace({
             if (!session) onRequestClose?.();
           }}
           onCreated={handleBookPickerCreated}
+        />
+        <MeltCardPicker
+          open={meltPickerOpen}
+          onClose={() => setMeltPickerOpen(false)}
+          onCreated={() => setActiveTab('assets')}
         />
       </div>
     );
@@ -734,7 +946,7 @@ export default function FusionWorkspace({
 
   const skillSelectNode = (
     <Space.Compact style={{ flexShrink: 0 }}>
-      <Tooltip title="本次熔炼挂载的创作 Skill：会完整注入右侧 AI 对话，按它的工作流与输出契约执行">
+      <Tooltip title="本次挂载的创作技能：AI 会按它的流程来拆书和出方案">
         <Select
           size="small"
           allowClear
@@ -764,7 +976,7 @@ export default function FusionWorkspace({
 
   /* ===== 渲染：有会话（工作台主体） ===== */
   return (
-    <div style={embedded ? { padding: '4px 0 8px' } : { padding: 24, maxWidth: 1200, margin: '0 auto' }}>
+    <div style={embedded ? { padding: '4px 0 8px' } : { padding: 24 }}>
       {/* 顶部：紧凑状态与操作栏 */}
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px', marginBottom: 8, minWidth: 0 }}>
         <Tooltip title={session.name}>
@@ -791,7 +1003,7 @@ export default function FusionWorkspace({
             loading={smeltPreparing}
             onClick={() => void triggerOpenAIPanel('smelt', quickPrompt)}
           >
-            {smeltPreparing ? '正在准备源书正文…' : '打开 AI 面板熔炼'}
+            {smeltPreparing ? smeltPreparingText : '打开 AI 面板熔炼'}
           </Button>
         )}
         {embedded && fusionStore.blueprint && onGenerated && (
@@ -802,11 +1014,44 @@ export default function FusionWorkspace({
             注入当前孵化项目
           </Button>
         )}
-        <Button size="small" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
-          重新选书
-        </Button>
+        {/* 批4C 重复入口合并：选书/选素材卡同为「添加素材」，收进一个下拉 */}
+        <Dropdown
+          menu={{
+            items: [
+              { key: 'books', label: '选参考书' },
+              { key: 'cards', label: '选素材卡' },
+            ],
+            onClick: ({ key }) => (key === 'books' ? setBookPickerOpen(true) : setMeltPickerOpen(true)),
+          }}
+          trigger={['click']}
+        >
+          <Button size="small" icon={<PlusOutlined />}>添加素材</Button>
+        </Dropdown>
         <Button size="small" icon={<HistoryOutlined />} onClick={() => setVersionsOpen(true)}>
           版本
+        </Button>
+        {/* 灵感箱整批：融合产物手动回流灵感箱（source_type=fusion_result，幂等） */}
+        <Button
+          size="small"
+          onClick={() => {
+            const draft = (session.current_draft || '').trim();
+            const assetLines = (session.assets ?? [])
+              .map((a) => `【${a.title}】${String(a.content || '').slice(0, 300)}`)
+              .join('\n');
+            void createInspirationFromFusion({
+              session_id: session.id,
+              title: `融合结果：《${session.name}》${session.current_version ? ` ${session.current_version}` : ''}`,
+              content: (draft || assetLines).slice(0, 8000),
+              user_note: `融合工作台「${session.name}」的融合结果`,
+            })
+              .then((res) => {
+                if (res.exists) message.info('这份融合结果已在灵感箱中');
+                else message.success('已存入灵感箱（来源：融合结果）');
+              })
+              .catch(() => message.error('存入灵感箱失败，请稍后重试'));
+          }}
+        >
+          存入灵感箱
         </Button>
         {embedded ? (
           <Button
@@ -867,7 +1112,7 @@ export default function FusionWorkspace({
                 void triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
                 setQuickPrompt('');
               }}
-              placeholder="补充融合要求（可选，如：节奏更快、保留升级体系不要后宫），回车或点右侧按钮唤起 AI 熔炼…"
+              placeholder="补充要求（可选，如：节奏更快、保留升级体系不要后宫），回车开始…"
             />
             <Button
               size="small"
@@ -880,7 +1125,7 @@ export default function FusionWorkspace({
               }}
             >
               {smeltPreparing
-                ? '正在准备源书内容…'
+                ? smeltPreparingText
                 : (quickPrompt.trim() ? '带要求熔炼' : '开始 AI 熔炼')}
             </Button>
           </div>
@@ -939,6 +1184,8 @@ export default function FusionWorkspace({
         </>
       )}
 
+      <MeltCardPicker open={meltPickerOpen} onClose={() => setMeltPickerOpen(false)} />
+
       <Modal
         title="版本记录"
         open={versionsOpen}
@@ -948,9 +1195,10 @@ export default function FusionWorkspace({
         width={panelWidth(540)}
       >
         <Space direction="vertical" style={{ width: '100%' }}>
-          <Alert type="info" showIcon description="每次融合生成/确认都会固化版本快照。支持查看、恢复（复制为新草稿方案，不覆盖旧版本）。" />
+          <Alert type="info" showIcon description="确认采用方案时会自动存一个版本，也可以手动保存当前方案为新版本。支持查看、恢复（复制为新草稿，不覆盖旧版本）。" />
+          <Button data-testid="fusion-save-version" onClick={() => void fusionStore.saveVersion()}>保存当前方案为新版本</Button>
           {versions.length === 0 ? (
-            <Empty description="暂无版本。生成并确认融合方案后会自动保存第一版。" />
+            <EmptyState size="compact" icon="library" title="暂无版本" description="确认采用融合方案后会自动保存第一版，也可以点下方按钮手动保存。" />
           ) : (
             <List
               dataSource={[...versions].reverse()}
@@ -980,7 +1228,7 @@ export default function FusionWorkspace({
                 >
                   <List.Item.Meta
                     title={<Text strong>{v.version}</Text>}
-                    description={`固化于 ${v.created_at || '-'} · ${Array.isArray(v.assets_snapshot) ? v.assets_snapshot.length : 0} 项资产`}
+                    description={`保存于 ${v.created_at || '-'} · 用了 ${Array.isArray(v.assets_snapshot) ? v.assets_snapshot.length : 0} 项素材`}
                   />
                 </List.Item>
               )}
@@ -1022,7 +1270,7 @@ export default function FusionWorkspace({
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
             <Text strong>{editingAsset.title}</Text>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              AI 生成的资产内容作为参考，作者在此书写「我的版本」——采用后融合方案以你的版本为准。
+              AI 生成的素材内容作为参考，作者在此书写「我的版本」——采用后融合方案以你的版本为准。
             </Text>
             <Input.TextArea
               rows={12}
@@ -1073,7 +1321,7 @@ function formatRunElapsed(ms: number): string {
 function describeRunStep(step: FusionRunStep): string {
   const d = step.detail;
   const parts: string[] = [];
-  if (typeof d.assets === 'number') parts.push(`${d.assets} 项资产`);
+  if (typeof d.assets === 'number') parts.push(`${d.assets} 项素材`);
   if (typeof d.chars === 'number') parts.push(`${d.chars} 字`);
   if (typeof d.sources === 'number' && d.sources > 0) parts.push(`来自 ${d.sources} 个来源`);
   if (typeof d.decisions === 'number' && d.decisions > 0) parts.push(`已拍板 ${d.decisions} 条`);
@@ -1352,7 +1600,7 @@ function AssetPoolTab() {
 
       {/* 紧凑素材列表行（取代旧版双层嵌套大卡片） */}
       {assets.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无素材，可点击上方「补充素材」或「重新选书」加入。" />
+        <EmptyState size="compact" icon="library" title="暂无素材" description="可点击上方「补充素材」「重新选书」或「选素材卡」加入。" />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {assets.map((a) => {
@@ -1525,7 +1773,7 @@ function AssetPoolTab() {
             ))}
           </Space>
         ) : (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该素材没有可识别的章节正文" />
+          <EmptyState size="compact" icon="library" title="该素材没有可识别的章节正文" />
         )}
       </Modal>
     </div>
@@ -1616,8 +1864,13 @@ function DiscussBlock({ operator, need, onNeedChange }: {
   need: string;
   onNeedChange: (v: string) => void;
 }) {
-  const { session: s, proposals, proposing, propose, decide } = useFusionStore();
+  const { session: s, blueprint: bp, proposals, proposing, propose, decide } = useFusionStore();
   const decisions = s?.decisions ?? [];
+  // 完成态真值：有内容的模块里作者已逐项采用了几项（与后端整体确认门禁同判据）
+  const bpConfirmed = ((bp?.traceability?.confirmed_modules as string[] | undefined) ?? []);
+  const bpFilledModules = bp ? BLUEPRINT_MODULES.filter((m) => String((bp as unknown as Record<string, unknown>)[m.key] || '').trim()) : [];
+  const bpAdoptedCount = bpFilledModules.filter((m) => bpConfirmed.includes(m.key)).length;
+  const bpRemaining = bpFilledModules.length - bpAdoptedCount;
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [revising, setRevising] = useState<string | null>(null);
@@ -1672,6 +1925,7 @@ function DiscussBlock({ operator, need, onNeedChange }: {
           </Button>
           <Text type="secondary" style={{ fontSize: 12 }}>
             已拍板 {decisions.length} 条{decisions.length > 0 ? `（否决 ${rejectedDecisions.length} 条会写进生成约束）` : ''}
+            {bpFilledModules.length > 0 ? ` · 方案模块已采用 ${bpAdoptedCount}/${bpFilledModules.length} 项${bpRemaining > 0 ? `，还差 ${bpRemaining} 项` : ''}` : ''}
           </Text>
         </Space>
 
@@ -1684,10 +1938,7 @@ function DiscussBlock({ operator, need, onNeedChange }: {
         )}
 
         {proposals.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="还没有主张。写下你的诉求，让 AI 逐条给建议，再一条条拍板。"
-          />
+          <EmptyState size="compact" icon="lightbulb" title="还没有主张" description="写下你的诉求，让 AI 逐条给建议，再一条条拍板。" />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {proposals.map((p) => {
@@ -1801,6 +2052,11 @@ function BlueprintTab() {
   const [customPrompt, setCustomPrompt] = useState('');
   const [template, setTemplate] = useState('double_deep');
   const decisions = s?.decisions ?? [];
+  // 完成态真值：有内容的模块里作者已逐项采用了几项（与后端整体确认门禁同判据）
+  const bpConfirmed = ((bp?.traceability?.confirmed_modules as string[] | undefined) ?? []);
+  const bpFilledModules = bp ? BLUEPRINT_MODULES.filter((m) => String((bp as unknown as Record<string, unknown>)[m.key] || '').trim()) : [];
+  const bpAdoptedCount = bpFilledModules.filter((m) => bpConfirmed.includes(m.key)).length;
+  const bpRemaining = bpFilledModules.length - bpAdoptedCount;
 
   // 第一阶段：自动拆书提纯 + 3 套带评分原创方向比选
   const [candidatesLoading, setCandidatesLoading] = useState(false);
@@ -1864,16 +2120,33 @@ function BlueprintTab() {
     });
   };
 
+  const [incubating, setIncubating] = useState(false);
   const handleIncubate = async () => {
-    const { isLoaded, loadProjects, createProject, updateProject } = useIncubationStore.getState();
+    if (incubating) return; // 防双击重复建项目
+    const { isLoaded, loadProjects, createProject, updateProject, projects } = useIncubationStore.getState();
     if (!isLoaded) await loadProjects();
+    // 同一方案已进入过孵化：直接打开已有项目，不重复建（此前每次点击新建一个）
+    const existingId = String(
+      (bp?.legacy_seed_json as Record<string, unknown> | undefined)?.incubation_project_id || '',
+    );
+    if (existingId) {
+      const existing = (useIncubationStore.getState().projects ?? projects)
+        .find((pr) => pr.project_id === existingId);
+      if (existing) {
+        message.info('该方案已进入孵化，打开已有项目');
+        navigate(`/incubate/${existingId}/workspace`);
+        return;
+      }
+    }
+    setIncubating(true);
+    try {
     // 每次融合生成的是全新创作方案，必须创建独立孵化项目容器，严禁复用并篡改已有的 active[0] 旧项目
     const newProject = await createProject();
     if (!newProject) {
       message.error('创建孵化项目失败');
       return;
     }
-    const projectName = (s?.name && s.name !== '新建融合工作台') ? s.name : `融合方案：${bp?.positioning?.slice(0, 15) || '新作品'}`;
+    const projectName = (s?.name && s.name !== '新建方案' && s.name !== '新建融合工作台') ? s.name : `融合方案：${bp?.positioning?.slice(0, 15) || '新作品'}`;
     // 注入融合方案到孵化蓝图
     if (bp) {
       await injectBlueprintToProject(newProject, bp, updateProject);
@@ -1890,8 +2163,17 @@ function BlueprintTab() {
     });
     const ok = await incubate(newProject.project_id, projectName);
     if (ok) {
-      message.success(`融合方案已立项为全新孵化项目「${projectName}」`);
-      navigate(`/incubate/${newProject.project_id}/workspace`);
+      const effectiveId = String(
+        (ok.legacy_seed_json as Record<string, unknown> | undefined)?.incubation_project_id
+        || newProject.project_id,
+      );
+      message.success(effectiveId === newProject.project_id
+        ? `融合方案已立项为全新孵化项目「${projectName}」`
+        : '该方案已进入孵化，打开已有项目');
+      navigate(`/incubate/${effectiveId}/workspace`);
+    }
+    } finally {
+      setIncubating(false);
     }
   };
 
@@ -2051,9 +2333,9 @@ function BlueprintTab() {
       <Card size="small" title="融合配方">
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Space wrap>
-            <Text>融合算子：</Text>
+            <Text>融合方式：</Text>
             <Select value={operator} onChange={setOperator} style={{ width: 220 }} options={OPERATORS} />
-            <Text>模板：</Text>
+            <Text>拆法：</Text>
             <Select
               value={template}
               onChange={setTemplate}
@@ -2077,7 +2359,7 @@ function BlueprintTab() {
               生成融合方案（AI 建议）
             </Button>
             {assets.length === 0 && (
-              <Text type="warning">请先在素材池勾选至少一项资产</Text>
+              <Text type="warning">请先在素材池勾选至少一项素材</Text>
             )}
           </Space>
         </Space>
@@ -2085,35 +2367,47 @@ function BlueprintTab() {
 
       {/* 方案模块（14 个结构化字段） */}
       {!bp ? (
-        <Empty description="尚未生成方案。先「和 AI 讨论」逐条拍板，再点「生成融合方案」；AI 建议生成后仍需作者逐项确认。" />
+        <EmptyState size="compact" icon="lightbulb" title="尚未生成方案" description="先「和 AI 讨论」逐条拍板，再点「生成融合方案」；AI 建议生成后仍需作者逐项确认。" />
       ) : (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <Alert type="warning" showIcon
-            description="AI 生成的是建议草稿（未确认）。每项可「采用 / 修改 / 重新生成 / 丢弃」；全部确认后点击「确认采用」固化版本。" />
+          {bp.status === 'adopted' ? (
+            <Alert type="success" showIcon
+              description="这套方案你已确认采用，并已存为一个版本。可以「落地成书」，或继续改——改过后需要重新确认。" />
+          ) : (
+            <Alert type="warning" showIcon
+              description={`AI 生成的是建议草稿，还没确认：有内容的 ${bpFilledModules.length} 项里你已采用 ${bpAdoptedCount} 项${bpRemaining > 0 ? `，还差 ${bpRemaining} 项` : ''}。每项可「采用 / 修改 / 丢弃」，全部采用后才能「确认采用」。`} />
+          )}
 
           {/* 操作栏 */}
           <Card size="small" style={{ background: 'var(--ds-surface-secondary)' }}>
             <Space wrap>
               <Text strong>当前方案：{bp.version || '草稿'}</Text>
               <Tag color={bp.status === 'adopted' ? 'green' : 'orange'}>
-                {bp.status === 'adopted' ? '已确认' : 'AI 草稿'}
+                {bp.status === 'adopted' ? '已确认采用' : `AI 草稿 · 已采用 ${bpAdoptedCount}/${bpFilledModules.length} 项`}
               </Tag>
               <div style={{ flex: 1 }} />
               <Button
                 type="primary"
                 icon={<CheckOutlined />}
                 loading={adopting}
-                disabled={bp.status === 'adopted'}
+                disabled={bp.status === 'adopted' || bpRemaining > 0}
                 onClick={() => void adopt(bp.id)}
               >
-                确认采用并固化版本
+                确认采用并存为版本
               </Button>
-              <Button icon={<RocketOutlined />} type="primary" ghost onClick={() => void handleIncubate()}>
-                进入孵化
+              <Button icon={<RocketOutlined />} type="primary" ghost loading={incubating}
+                disabled={incubating} onClick={() => void handleIncubate()}>
+                {(bp.legacy_seed_json as Record<string, unknown> | undefined)?.incubation_project_id
+                  ? '打开孵化项目' : '进入孵化'}
               </Button>
               <Button type="primary" disabled={bp.status !== 'adopted'} onClick={() => void handleMaterialize()}>
                 落地成书
               </Button>
+              {bp.status !== 'adopted' && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {bpRemaining > 0 ? `还差 ${bpRemaining} 项没采用，采用完并确认后才能落地成书` : '先点「确认采用」，之后才能落地成书'}
+                </Text>
+              )}
             </Space>
           </Card>
 
@@ -2215,7 +2509,37 @@ function BlueprintModuleCard({
   const value = formatBlueprintText(rawValue);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [adoptingModule, setAdoptingModule] = useState(false);
   const isConfirmed = blueprint.status === 'adopted';
+  const confirmedModules = ((blueprint.traceability?.confirmed_modules as string[] | undefined) ?? []);
+  const moduleAdopted = confirmedModules.includes(moduleKey);
+  /** 逐模块采用真落库：写 confirmed_modules 并立即 flush，落库成功才报已采用 */
+  const adoptModule = async () => {
+    if (moduleAdopted || adoptingModule) return;
+    setAdoptingModule(true);
+    try {
+      await updateFields({
+        traceability: { ...blueprint.traceability, confirmed_modules: [...confirmedModules, moduleKey] },
+        confirmed_modules: [...confirmedModules, moduleKey],
+      } as never);
+      await useFusionStore.getState().flushSave();
+      const saved = useFusionStore.getState();
+      const ok = ((saved.blueprint?.traceability?.confirmed_modules as string[] | undefined) ?? [])
+        .includes(moduleKey) && saved.saveStatus !== 'error';
+      if (ok) message.success(`「${label}」已采用`);
+      else message.error(`「${label}」采用未落库，请重试`);
+    } finally {
+      setAdoptingModule(false);
+    }
+  };
+  const patchClearingConfirmation = (patch: Record<string, unknown>) => ({
+    ...patch,
+    traceability: {
+      ...blueprint.traceability,
+      confirmed_modules: confirmedModules.filter((k) => k !== moduleKey),
+    },
+    confirmed_modules: confirmedModules.filter((k) => k !== moduleKey),
+  });
 
   return (
     <Card
@@ -2224,16 +2548,17 @@ function BlueprintModuleCard({
         <Space>
           <Text strong>{label}</Text>
           <Text type="secondary" style={{ fontWeight: 'normal', fontSize: 12 }}>{hint}</Text>
-          {isConfirmed && <Tag color="green">已确认</Tag>}
+          {isConfirmed ? <Tag color="green">已确认</Tag>
+            : moduleAdopted ? <Tag color="green">已采用</Tag>
+            : value ? <Tag color="orange">待逐项采用</Tag> : null}
         </Space>
       }
       extra={
         !isConfirmed && (
           <Space size={4}>
-            <Button size="small" type="primary" ghost disabled={!value} onClick={() => {
-              message.success(`「${label}」已确认`);
-            }}>
-              采用
+            <Button size="small" type="primary" ghost disabled={!value || moduleAdopted}
+              loading={adoptingModule} onClick={() => void adoptModule()}>
+              {moduleAdopted ? '已采用' : '采用'}
             </Button>
             <Button size="small" onClick={() => {
               setEditing(true);
@@ -2241,7 +2566,8 @@ function BlueprintModuleCard({
             }}>
               修改
             </Button>
-            <Button size="small" disabled={!value} onClick={() => void updateFields({ [moduleKey]: '' } as never)}>
+            <Button size="small" disabled={!value}
+              onClick={() => void updateFields(patchClearingConfirmation({ [moduleKey]: '' }) as never)}>
               丢弃
             </Button>
           </Space>
@@ -2258,7 +2584,8 @@ function BlueprintModuleCard({
           />
           <Space>
             <Button size="small" type="primary" onClick={() => {
-              void updateFields({ [moduleKey]: draft } as never);
+              // 改过的内容要重新逐项采用，旧确认不冒充新版本
+              void updateFields(patchClearingConfirmation({ [moduleKey]: draft }) as never);
               setEditing(false);
             }}>
               保存我的版本
@@ -2299,10 +2626,10 @@ function VersionDetailDrawer({
       {!version ? null : (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Alert type="info" showIcon
-            description={`固化于 ${version.created_at || '-'} · ${assets.length} 项参与资产 · 当前展示为版本固化时的快照，非实时方案。`} />
-          <Card size="small" title={`参与资产（${assets.length} 项）`}>
+            description={`保存于 ${version.created_at || '-'} · 用了 ${assets.length} 项素材 · 这里是当时保存的样子，不是现在的方案。`} />
+          <Card size="small" title={`用到的素材（${assets.length} 项）`}>
             {assets.length === 0 ? (
-              <Text type="secondary">版本未记录参与资产</Text>
+              <Text type="secondary">这个版本没记录用到的素材</Text>
             ) : (
               <Space direction="vertical" size={6} style={{ width: '100%' }}>
                 {assets.map((a, i) => {
@@ -2310,7 +2637,7 @@ function VersionDetailDrawer({
                   return (
                     <div key={i}>
                       <Space size={4}>
-                        <Tag color="blue">{String(rec.asset_type_label || '资产')}</Tag>
+                        <Tag color="blue">{String(rec.asset_type_label || '素材')}</Tag>
                         <Text strong>{String(rec.title || '-')}</Text>
                         {rec.source_work_title ? (
                           <Text type="secondary">· {String(rec.source_work_title)}</Text>
@@ -2377,8 +2704,8 @@ function VersionCompareModal({
     >
       <Space direction="vertical" style={{ width: '100%' }} size="middle">
         <Alert type="info" showIcon
-          description={`左列 ${left.version}（固化 ${left.created_at || '-'}），右列 ${right.version}（固化 ${right.created_at || '-'}）。红色 = 两版不同；绿色 = 仅出现在该版本。`} />
-        <Card size="small" title="参与资产对比">
+          description={`左列 ${left.version}（保存于 ${left.created_at || '-'}），右列 ${right.version}（保存于 ${right.created_at || '-'}）。红色 = 两版不同；绿色 = 仅出现在该版本。`} />
+        <Card size="small" title="用到的素材对比">
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
             <div>
               <Text strong>{left.version}（{assetsA.length} 项）</Text>
@@ -2387,7 +2714,7 @@ function VersionCompareModal({
                   <Tag key={i} color={onlyA.includes(a) ? 'green' : 'blue'}
                     style={{ marginBottom: 4 }}>{titleA(a as Record<string, unknown>) || '-'}</Tag>
                 ))}
-                {assetsA.length === 0 && <Text type="secondary">无资产</Text>}
+                {assetsA.length === 0 && <Text type="secondary">无素材</Text>}
               </div>
             </div>
             <div>
@@ -2397,7 +2724,7 @@ function VersionCompareModal({
                   <Tag key={i} color={onlyB.includes(a) ? 'green' : 'blue'}
                     style={{ marginBottom: 4 }}>{titleA(a as Record<string, unknown>) || '-'}</Tag>
                 ))}
-                {assetsB.length === 0 && <Text type="secondary">无资产</Text>}
+                {assetsB.length === 0 && <Text type="secondary">无素材</Text>}
               </div>
             </div>
           </div>
@@ -2509,7 +2836,7 @@ function OriginalityTab() {
             icon={<RobotOutlined />}
             onClick={() => openAIOriginalityCheck(report?.suggestions)}
           >
-            {report?.suggestions?.length ? '让 AI 按建议去重改写' : '在右侧 AI 面板做原创度体检'}
+            {report?.suggestions?.length ? '让 AI 按建议去重改写' : '让 AI 做原创度体检'}
           </Button>
         </Space>
         <Text type="secondary" style={{ fontSize: 11.5 }}>
@@ -2582,7 +2909,7 @@ function OriginalityTab() {
         </div>
       ) : (
         <div style={{ padding: '12px 0', textAlign: 'center', color: 'var(--ds-text-tertiary)', fontSize: 12 }}>
-          {bp ? '点击上方「运行原创检查」即可生成重合度报告。' : '点击上方「在右侧 AI 面板做原创度体检」，直接结合当前源书排查设定重合风险。'}
+          {bp ? '点击上方「运行原创检查」即可生成重合度报告。' : '点击上方「让 AI 做原创度体检」，结合参考书排查设定重合风险。'}
         </div>
       )}
     </div>

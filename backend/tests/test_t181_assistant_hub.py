@@ -124,9 +124,18 @@ class TestSessions:
     async def test_clear_removes_everything(self, db):
         await _seed(db)
         await hub.create_session(db, title="第二条")
-        removed = await hub.clear_sessions(db)
-        assert removed == 2
+        # canonical 真源也要清，否则助手对账会复活历史（批1D）
+        await db.execute("CREATE TABLE chat_sessions (id INTEGER PRIMARY KEY, title TEXT)")
+        await db.execute("CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, session_id INTEGER, role TEXT, content TEXT)")
+        await db.execute("INSERT INTO chat_sessions VALUES (1, 'canonical')")
+        await db.execute("INSERT INTO chat_messages VALUES (1, 1, 'user', 'x')")
+        await db.commit()
+        result = await hub.clear_sessions(db)
+        assert result["removed"] == 2
+        assert result["canonical_removed"] == 1
         assert await hub.list_local_sessions(db) == []
+        cur = await db.execute("SELECT COUNT(*) FROM chat_sessions")
+        assert (await cur.fetchone())[0] == 0
 
     async def test_append_to_missing_session_returns_none(self, db):
         await hub.ensure_tables(db)
@@ -173,29 +182,28 @@ class TestKernelImport:
 
 
 class TestModes:
-    def test_three_modes_with_real_tool_counts(self):
+    """2026-12-19 口径：助手模式只保留智能自适应，手动档位已删。"""
+
+    def test_only_adaptive_mode(self):
         payload = hub.list_modes("standard")
         ids = [m["id"] for m in payload["modes"]]
-        assert ids == ["minimal", "standard", "custom"]
-        counts = hub.tool_counts()
-        by_id = {m["id"]: m for m in payload["modes"]}
-        assert by_id["minimal"]["tool_count"] == counts["read_only"]
-        assert by_id["standard"]["tool_count"] == counts["workspace_write"]
-        assert by_id["custom"]["tool_count"] == counts["full"]
+        assert ids == ["auto"]
+        assert payload["current"] == "auto"
+        assert payload["modes"][0]["selected"] is True
+        assert payload["modes"][0]["available"] is True
 
-    def test_unwired_mode_is_not_selectable(self):
-        payload = hub.list_modes("custom")
-        by_id = {m["id"]: m for m in payload["modes"]}
-        assert by_id["custom"]["available"] is False
-        assert by_id["custom"]["selected"] is False
-        assert payload["current"] == "standard"
-        assert hub.is_selectable("custom") is False
+    def test_manual_modes_not_selectable(self):
+        for manual in ("minimal", "standard", "custom"):
+            assert hub.is_selectable(manual) is False
+            assert hub.is_valid_mode(manual) is False
+        assert hub.is_selectable("auto") is True
 
     async def test_mode_round_trip(self, db):
         await hub.ensure_tables(db)
-        assert await hub.get_current_mode(db) == "standard"
-        await hub.set_current_mode(db, "minimal")
-        assert await hub.get_current_mode(db) == "minimal"
-        # 存了不可用的值 → 读回时回落到标准，不会把界面卡在选不了的档
-        await hub.set_setting(db, hub.MODE_SETTING_KEY, "custom")
-        assert await hub.get_current_mode(db) == "standard"
+        assert await hub.get_current_mode(db) == "auto"
+        # 旧手动存量值迁移为自适应，不丢不卡
+        await hub.set_setting(db, hub.MODE_SETTING_KEY, "minimal")
+        assert await hub.get_current_mode(db) == "auto"
+        assert await hub.get_setting(db, hub.MODE_SETTING_KEY) == "auto"
+        await hub.set_current_mode(db, "custom")
+        assert await hub.get_current_mode(db) == "auto"

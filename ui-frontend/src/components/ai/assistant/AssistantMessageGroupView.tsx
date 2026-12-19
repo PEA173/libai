@@ -200,7 +200,7 @@ export const AssistantMessageGroupView: React.FC<AssistantMessageGroupViewProps>
             const sortedProposals = [...proposals].sort((a, b) => b.supportRate - a.supportRate);
             const topModel = sortedProposals[0];
             const modelsText = proposals.map((p) => p.modelName).filter(Boolean).join('、');
-            const dynamicConclusion = `多模型交叉辩论完成，已提取共识亮点（涵盖 ${modelsText}）。经综合评估矩阵权衡，推荐采纳【${topModel?.roleTitle || '首选方案'}】，在剧情推演、人物心理与冲突推进上表现均衡。`;
+            const dynamicConclusion = `共 ${proposals.length} 个方案（${modelsText}）。参考分按篇幅、关键词覆盖、重复/截断粗算，不是评审结论；分最高的是【${topModel?.roleTitle || '首选方案'}】，请读原文自行判断。`;
 
             return (
               <GroupChatConsensusCard

@@ -38,6 +38,8 @@ export interface EditorDrawerClusterProps {
   chapterContent: string;
   jumpToSnippet: (snippetText: string) => void;
   handleAestheticApplyPatch: (originalText: string, replacementText: string) => void;
+  /** 整章正文替换（官方硬检测一键修正用） */
+  onReplaceChapterContent: (nextText: string) => void;
 
   mobileSyncModalOpen: boolean;
   setMobileSyncModalOpen: (open: boolean) => void;
@@ -61,6 +63,8 @@ export interface EditorDrawerClusterProps {
   peekModalMode: 'peek' | 'sink';
   selectedEntity: HighlightEntity | null;
   sinkInitialName: string;
+  /** 沉淀模式预选类型（左栏伏笔新建直达） */
+  sinkInitialType?: HighlightEntity['type'];
   sinkContextText: string;
   activeNovelId: string;
   theme: ThemeColors;
@@ -99,6 +103,7 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
   chapterContent,
   jumpToSnippet,
   handleAestheticApplyPatch,
+  onReplaceChapterContent,
 
   mobileSyncModalOpen,
   setMobileSyncModalOpen,
@@ -122,6 +127,7 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
   peekModalMode,
   selectedEntity,
   sinkInitialName,
+  sinkInitialType,
   sinkContextText,
   activeNovelId,
   theme,
@@ -167,6 +173,7 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           novelId={String(novelId)}
           onJumpToExcerpt={jumpToSnippet}
           onApplyPatch={handleAestheticApplyPatch}
+          onReplaceContent={onReplaceChapterContent}
         />
 
         {/* 移动端随身灵感闪记与局域网漫游弹窗 */}
@@ -206,6 +213,7 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           mode={peekModalMode}
           entity={selectedEntity}
           initialName={sinkInitialName}
+          initialSinkType={sinkInitialType}
           contextText={sinkContextText}
           novelId={String(activeNovelId)}
           theme={theme}

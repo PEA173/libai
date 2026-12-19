@@ -67,14 +67,14 @@ function makeShortProject(overrides?: Partial<IncubationProject>): IncubationPro
       core_genres: ['弹幕剧透文'],
       key_tags: ['第一人称', '极限反转'],
       title: '火灾时，邻居妹妹要坐电梯逃命我没拦她', // 18 字（>15 且 <=25）
-      lead: '凌晨三点，整栋楼响起刺耳的火警铃，浓烟顺着门缝往里钻。邻居妹妹提着名牌包冲向电梯，她妈在一旁帮腔说年轻人坐电梯快。上辈子我拼死拦住她们，结果被她们反咬一口说我耽误救火，还泼了我一壶滚烫的开水。再睁眼回到浓烟弥漫的楼道，看着她按下电梯按钮，我往后退了一步，微笑着帮她按住了开门键。',
+      lead: '我被火警铃惊醒时，凌晨三点整栋楼浓烟顺着门缝往里钻。邻居妹妹提着名牌包冲向电梯，她妈在一旁帮腔说年轻人坐电梯快。上辈子我拼死拦住她们，结果被她们反咬一口说我耽误救火，还泼了我一壶滚烫的开水。再睁眼回到浓烟弥漫的楼道，看着她按下电梯按钮，我往后退了一步，微笑着帮她按住了开门键。',
     },
     ai_content: {},
     ...overrides,
   };
 }
 
-describe('短篇孵化 5 步闭环重构回归保护', () => {
+describe('短篇孵化 4 步闭环重构回归保护', () => {
   it('短篇核心流派与关键标签与长篇彻底隔离（不含系统流/苟道流/金手指）', () => {
     const shortGenres = genresOfChannel('female', 'short').map((g) => g.name);
     const shortTags = tagsOfChannel('female', 'short').map((t) => t.name);
@@ -90,7 +90,7 @@ describe('短篇孵化 5 步闭环重构回归保护', () => {
 
   it('stageMetaForProject 在短篇模式下返回短篇标题与提示（消除同屏自相矛盾）', () => {
     const proj = makeShortProject();
-    expect(stageMetaForProject('title', proj).label).toBe('标题与导语');
+    expect(stageMetaForProject('title', proj).label).toBe('来源与标题');
     expect(stageMetaForProject('title', proj).hint).toContain('25 字');
     expect(stageMetaForProject('complete', proj).label).toBe('完整短篇成稿');
   });

@@ -94,6 +94,7 @@ describe('远端快照与本地副本冲突时', () => {
     expect(api.putProject).toHaveBeenCalledWith(
       'ip_local_only',
       expect.stringContaining('ip_local_only'),
+      expect.anything(),
     );
   });
 
@@ -140,6 +141,7 @@ describe('远端快照与本地副本冲突时', () => {
     expect(api.putProject).toHaveBeenCalledWith(
       'ip_cache_only',
       expect.stringContaining('ip_cache_only'),
+    expect.anything(),
     );
   });
 

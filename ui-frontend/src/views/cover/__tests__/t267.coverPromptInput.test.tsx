@@ -163,13 +163,17 @@ const setupReferenceWithConcept = async (opts: { negative?: string } = {}) => {
   fireEvent.click(screen.getByText('用参考图'));
   const openers = await screen.findAllByRole('button', { name: /排行榜/ });
   fireEvent.click(openers[0]);
-  fireEvent.click(await screen.findByText('长夜行'));
+  // 榜单卡片按 title 定位：书名文字同时出现在第 3 步摘要里，按文字找会点错
+  const card = await waitFor(() => {
+    const el = document.querySelector('[title^="长夜行 · "]') as HTMLElement | null;
+    if (!el) throw new Error('picker card not ready');
+    return el;
+  });
+  fireEvent.click(card);
   fireEvent.click(await screen.findByRole('button', { name: /使用并分析风格/ }));
   await waitFor(() => expect(h.analyzeCoverStyle).toHaveBeenCalled());
   await waitFor(() => expect(screen.getByTestId('cover-analysis-state')).toHaveAttribute('data-state', 'done'));
-  fireEvent.click(screen.getByRole('button', { name: /生成概念/ }));
-  await waitFor(() => expect(h.coverDirector).toHaveBeenCalledTimes(1));
-  fireEvent.click(await screen.findByText('概念甲'));
+  // 不再强制先生成概念：参考图形态生成时自动组装基础概念（AI Director 只是可选规划）
 };
 
 const clickGenerate = async (viMock: any) => {
@@ -420,15 +424,17 @@ describe('g 版面与文案纪律', () => {
     expect(ordered.map((el) => el.getAttribute('data-testid'))).toEqual(ids);
   });
 
-  it('相邻 + 唯一（强度不降）：提示词块前后紧挨的块分别是作品与模型、封面文字，且全页只有一份', () => {
+  it('相邻 + 唯一（强度不降）：分步折叠后提示词块独占第 2 步，前后步分别是作品与模型、封面文字，且全页只有一份', () => {
     renderStudio();
-    const panel = screen.getByTestId('cover-param-scroll');
-    const siblings = Array.from(panel.children) as HTMLElement[];
     const prompt = screen.getByTestId('cover-group-prompt');
-    const at = siblings.indexOf(prompt);
-    expect(at).toBeGreaterThan(0);
-    expect(siblings[at - 1].getAttribute('data-testid')).toBe('cover-group-novel-model');
-    expect(siblings[at + 1].getAttribute('data-testid')).toBe('cover-group-cover-text');
+    const step2 = screen.getByTestId('cover-step-2');
+    expect(step2.contains(prompt)).toBe(true);
+    expect(screen.getByTestId('cover-step-1').contains(screen.getByTestId('cover-group-novel-model'))).toBe(true);
+    expect(screen.getByTestId('cover-step-3').contains(screen.getByTestId('cover-group-cover-text'))).toBe(true);
+    // 步序相邻：1 → 2 → 3，中间不夹别的步
+    const steps = ['cover-step-1', 'cover-step-2', 'cover-step-3'].map((id) => screen.getByTestId(id));
+    expect(steps[0].compareDocumentPosition(steps[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(steps[1].compareDocumentPosition(steps[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getAllByTestId('cover-group-prompt')).toHaveLength(1);
   });
 

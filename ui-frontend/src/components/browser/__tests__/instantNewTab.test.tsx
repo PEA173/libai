@@ -41,12 +41,6 @@ import BrowserEngine from '@/components/browser/BrowserEngine';
 import { BROWSER_TIP_HOME } from '@/design-system/copy/plainCopy';
 import { webBrowserApi } from '@/api/webBrowser';
 
-/** 读 canvas 上留的诊断标记（frame=真实帧像素，vp=后端 CSS 视口） */
-function canvasDataset(field: 'frame' | 'vp' = 'frame'): string {
-  const c = document.querySelector('canvas');
-  return ((c as HTMLCanvasElement | null)?.dataset as Record<string, string> | undefined)?.[field] ?? '';
-}
-
 /** 最小 WebSocket 替身：只记实例与消息，不真连 */
 class FakeWS {
   static all: FakeWS[] = [];
@@ -65,15 +59,6 @@ class FakeWS {
   close() {
     this.readyState = 3;
   }
-}
-
-/** 造一条二进制帧消息：8 字节头（大端 uint32 宽、高）+ 假 JPEG 字节 */
-function makeFrame(w: number, h: number): ArrayBuffer {
-  const buf = new ArrayBuffer(8 + 4);
-  const dv = new DataView(buf);
-  dv.setUint32(0, w);
-  dv.setUint32(4, h);
-  return buf;
 }
 
 beforeEach(() => {
@@ -145,19 +130,13 @@ describe('BrowserEngine：首帧前先本地画新标签页', () => {
     expect(screen.queryByText('正在启动浏览器…')).toBeNull();
   });
 
-  it('首帧到达 → 本地新标签页**不**撤（常用网站可编辑，必须由它接管）', async () => {
+  it('空白新标签延迟启动引擎 → 本地新标签页常驻，不被错误页盖掉（C-06）', async () => {
     createMock.mockResolvedValue({ data: {} });
     render(<BrowserEngine sessionId="s2" />);
 
-    await waitFor(() => expect(FakeWS.all).toHaveLength(1));
-    act(() => {
-      FakeWS.all[0].onmessage?.({ data: makeFrame(800, 600) });
-    });
-    // 等一帧真的画上去（否则可能只是还没轮到）：vp 记的是后端 CSS 视口
-    await waitFor(() => expect(canvasDataset('vp')).toBe('800x600'));
-
-    // 关键钉子：首帧落地后本地新标签页仍在。退回「首帧即卸载」会让用户
-    // 看到后端写死的磁贴，把自己刚删掉的网站又显示出来。
+    /* 没导航前不建会话、不连 WS：引擎起不来也不会把起始页盖成「无法启动」 */
+    expect(FakeWS.all).toHaveLength(0);
+    expect(createMock).not.toHaveBeenCalled();
     expect(screen.getByPlaceholderText('搜索或输入网址')).toBeInTheDocument();
   });
 
@@ -169,9 +148,14 @@ describe('BrowserEngine：首帧前先本地画新标签页', () => {
     } as never);
     render(<BrowserEngine sessionId="s3" />);
 
-    await waitFor(() => expect(FakeWS.all).toHaveLength(1));
-    // 点磁贴 → navigate → state.url 不再是空白页 → 本地新标签页交棒给 canvas
+    // C-06：点磁贴才启动引擎（create 带目标地址），随后本地新标签页交棒给 canvas
     fireEvent.click(screen.getByTitle('百度'));
+    await waitFor(() => expect(FakeWS.all).toHaveLength(1));
+    act(() => {
+      FakeWS.all[0].onmessage?.({
+        data: JSON.stringify({ t: 'state', url: 'https://www.baidu.com/', title: '百度', loading: false }),
+      });
+    });
 
     await waitFor(() =>
       expect(screen.queryByPlaceholderText('搜索或输入网址')).toBeNull(),

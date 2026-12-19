@@ -452,9 +452,16 @@ class DshDeltaAssembler:
         acc = self.sent(kind)
         if not acc:
             return clean
-        self.reset(kind)
         if text == acc:
+            self.reset(kind)
             return None
+        if evt.get("streamed") is True and acc.startswith(text):
+            # 内核声明「已流式」的步骤快照可能只是已下发内容的旧前缀
+            # （max-tokens 截断 / 分段提交时实测出现：快照 3273 字 < 增量 11372 字）。
+            # 再发一次会在前端拼出重复段落，这里按幂等快照丢掉。
+            self.reset(kind)
+            return None
+        self.reset(kind)
         if text.startswith(acc):
             rest = text[len(acc):]
             if not rest:

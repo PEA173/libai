@@ -5,10 +5,27 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from app.api.mobile_sync import router as mobile_sync_router
+from app.core import remote_access
+from app.core.pipeline_config import settings
 
 _test_app = FastAPI()
 _test_app.include_router(mobile_sync_router, prefix="/api/settings/mobile")
 client = TestClient(_test_app)
+
+_DEVICE_TOKEN = "test-device-token-0123456789abcdef"
+_AUTH = {"authorization": f"Bearer {_DEVICE_TOKEN}"}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_config(tmp_path, monkeypatch):
+    """配置落 tmp 并注入设备密钥：控制面端点只认设备密钥，且不许写真实配置。"""
+    monkeypatch.setattr(remote_access, "CONFIG_PATH", str(tmp_path / "mobile_sync_config.json"))
+    monkeypatch.setattr(remote_access, "_LEGACY_CONFIG_PATH", str(tmp_path / "legacy.json"))
+    monkeypatch.setattr(remote_access, "_current_pin", "")
+    remote_access.reset_pin_rate_limit()
+    monkeypatch.setattr(settings, "AUTH_SECRET_KEY", _DEVICE_TOKEN)
+    yield
+    remote_access.reset_pin_rate_limit()
 
 
 def test_get_mobile_network_info():
@@ -21,23 +38,31 @@ def test_get_mobile_network_info():
     assert "ips" in res_data
     assert isinstance(res_data["ips"], list)
     assert res_data["frontend_port"] == 5200
-    assert res_data["backend_port"] == 8000
+    assert isinstance(res_data["backend_port"], int)
     assert "primary_ip" in res_data
 
 
 def test_save_public_url():
     """测试保存公网访问地址"""
+    # 临时隧道域名不能保存为固定公网域名
     payload = {"public_url": "https://test-novel.trycloudflare.com"}
-    response = client.post("/api/settings/mobile/public-url", json=payload)
+    response = client.post("/api/settings/mobile/public-url", json=payload, headers=_AUTH)
     assert response.status_code == 200
-    data = response.json()
-    assert data["success"] is True
-    assert data["data"]["public_url"] == "https://test-novel.trycloudflare.com"
+    assert response.json()["success"] is False
+    # 自建域名可保存、可清除
+    response = client.post("/api/settings/mobile/public-url",
+                           json={"public_url": "https://my.example.com"}, headers=_AUTH)
+    assert response.json()["success"] is True
+    assert response.json()["data"]["public_url"] == "https://my.example.com"
+    response = client.post("/api/settings/mobile/public-url",
+                           json={"public_url": ""}, headers=_AUTH)
+    assert response.json()["success"] is True
+    assert response.json()["data"]["public_url"] == ""
 
 
 def test_test_url_connectivity_invalid():
     """测试对不可达或空 URL 的连通性探测防御"""
-    response = client.post("/api/settings/mobile/test-url", json={"url": "http://127.0.0.1:9999/not-exist"})
+    response = client.post("/api/settings/mobile/test-url", json={"url": "http://127.0.0.1:9999/not-exist"}, headers=_AUTH)
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
@@ -134,7 +159,7 @@ def test_tunnel_status_and_pin_flow():
     assert len(tunnel_data["pin"]) >= 4
 
     # 2. 更新或重置 PIN
-    update_res = client.post("/api/settings/mobile/tunnel/pin", json={"pin": "PASS99"})
+    update_res = client.post("/api/settings/mobile/tunnel/pin", json={"pin": "PASS99"}, headers=_AUTH)
     assert update_res.status_code == 200
     up_data = update_res.json()
     assert up_data["success"] is True
@@ -144,7 +169,7 @@ def test_tunnel_status_and_pin_flow():
     res2 = client.get("/api/settings/mobile/tunnel/status")
     assert res2.json()["data"]["pin"] == "PASS99"
 
-    # 4. 停止隧道调用幂等性测试
-    stop_res = client.post("/api/settings/mobile/tunnel/stop")
+    # 4. 停止隧道调用幂等性测试（隧道未运行不轮换 PIN）
+    stop_res = client.post("/api/settings/mobile/tunnel/stop", headers=_AUTH)
     assert stop_res.status_code == 200
     assert stop_res.json()["success"] is True

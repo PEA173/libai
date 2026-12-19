@@ -170,6 +170,14 @@ const DownloadedNovelDrawer: React.FC<DownloadedNovelDrawerProps> = ({
 
   // ── 补齐缺失章 ──
   const [retrying, setRetrying] = useState(false);
+  /* 批4B 类别1：补齐启动后自动轮询报告（5 秒一次、最多 5 分钟），
+     缺失清零自动刷新目录并提示，不再叫用户自己点「刷新报告」。 */
+  const retryPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopRetryPoll = useCallback(() => {
+    if (retryPollRef.current) { clearInterval(retryPollRef.current); retryPollRef.current = null; }
+  }, []);
+  useEffect(() => () => stopRetryPoll(), [stopRetryPoll]);
+  useEffect(() => { if (!open) stopRetryPoll(); }, [open, stopRetryPoll]);
   const handleRetryMissing = useCallback(async () => {
     setRetrying(true);
     try {
@@ -177,14 +185,35 @@ const DownloadedNovelDrawer: React.FC<DownloadedNovelDrawerProps> = ({
       if (res.retry_count === 0) {
         message.success(res.message || '没有缺失章节需要补齐');
       } else {
-        message.info(`补齐任务已启动（${res.retry_count} 章），完成后可点击"刷新报告"查看结果`);
+        message.info(`补齐任务已启动（${res.retry_count} 章），正在自动跟进，补齐完会提示你`);
+        stopRetryPoll();
+        let polls = 0;
+        retryPollRef.current = setInterval(() => {
+          polls += 1;
+          void (async () => {
+            try {
+              const r = await getQualityReport(novelId);
+              setReport(r);
+              const left = (r.missing_chapters?.length || 0) + (r.failed_chapters?.length || 0);
+              if (left === 0) {
+                stopRetryPoll();
+                message.success('缺失章节已补齐');
+                void loadChapterNumbers();
+                void loadChapters(chapterPage);
+              } else if (polls >= 60) {
+                stopRetryPoll();
+                message.info(`自动跟进已停（仍缺 ${left} 章），可再点「补齐缺失章节」重试`);
+              }
+            } catch { if (polls >= 60) stopRetryPoll(); }
+          })();
+        }, 5000);
       }
     } catch (e: any) {
       message.error(`补齐任务启动失败: ${e?.response?.data?.detail || e?.message || '未知错误'}`);
     } finally {
       setRetrying(false);
     }
-  }, [novelId, message]);
+  }, [novelId, message, stopRetryPoll, loadChapterNumbers, loadChapters, chapterPage]);
 
   // ── 删除 ──
   const [deleting, setDeleting] = useState(false);

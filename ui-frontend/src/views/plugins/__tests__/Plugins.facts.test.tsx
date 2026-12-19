@@ -26,7 +26,6 @@ vi.mock('../../../api/plugins', async () => {
     },
   };
 });
-vi.mock('../../../api/agent', () => ({ getRegisteredHooks: vi.fn().mockResolvedValue({ hooks: [], total: 0 }) }));
 
 import Plugins from '../Plugins';
 import { prettifyPluginName } from '../../../api/plugins';

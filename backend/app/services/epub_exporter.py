@@ -176,26 +176,10 @@ def _filter_paragraph_comments(
     min_likes: int,
     max_per_para: int,
 ) -> List[Dict[str, Any]]:
-    """标准化并过滤单段评论列表，按点赞数从高到低截取。"""
-    normalized: List[Dict[str, Any]] = []
-    if not isinstance(raw_list, list):
-        return normalized
-    for item in raw_list:
-        if isinstance(item, dict):
-            text = str(item.get("content") or item.get("text") or "").strip()
-            likes = int(item.get("digg_count") or item.get("likes") or 0)
-            user = str(item.get("user_name") or item.get("author") or "").strip()
-        else:
-            text = str(item or "").strip()
-            likes = 0
-            user = ""
-        if not text:
-            continue
-        if min_likes > 0 and likes < min_likes:
-            continue
-        normalized.append({"text": text, "likes": likes, "user": user})
-    normalized.sort(key=lambda x: x["likes"], reverse=True)
-    return normalized[: max(1, min(20, max_per_para))]
+    """标准化并过滤单段评论列表（与 TXT 共用 comment_export 实现，口径一致）。"""
+    from app.services.comment_export import filter_paragraph_comments
+
+    return filter_paragraph_comments(raw_list, min_likes, max_per_para)
 
 
 def _split_chapters(
@@ -254,6 +238,7 @@ class EpubExporter:
         include_comments: bool = False,
         settings: Optional[Dict[str, Any]] = None,
         book_reviews: Optional[List[Dict[str, Any]]] = None,
+        book_reviews_note: str = "",
     ) -> bool:
         """生成标准 EPUB 电子书（支持分册与全量排版/段评配置）"""
         cfg = settings or {}
@@ -319,6 +304,7 @@ class EpubExporter:
                     show_exported_count=show_exported_count,
                     include_book_reviews=include_book_reviews and part_idx == 1,
                     book_reviews=book_reviews or [],
+                    book_reviews_note=book_reviews_note,
                     keep_volume_toc=keep_volume_toc,
                     embed_illustrations=embed_illustrations,
                     image_compat_mode=image_compat_mode,
@@ -355,6 +341,7 @@ class EpubExporter:
         show_exported_count: bool,
         include_book_reviews: bool,
         book_reviews: List[Dict[str, Any]],
+        book_reviews_note: str = "",
         keep_volume_toc: bool,
         embed_illustrations: bool,
         image_compat_mode: str,
@@ -424,7 +411,9 @@ class EpubExporter:
                         continue
                     rev_html += f"<div class='comment-footnote'><b>#{idx} {r_user}</b>（👍 {r_likes}）：{r_text}</div>"
             else:
-                rev_html += "<p class='comment-note'>当前书籍暂无可收录的公开热门书评。</p>"
+                rev_html += (
+                    f"<p class='comment-note'>{html.escape(book_reviews_note or '当前书籍暂无可收录的公开热门书评。')}</p>"
+                )
             rev_item = epub.EpubHtml(title="热门书评", file_name="reviews.xhtml", lang="zh-CN")
             rev_item.content = (
                 f"<html><head><link rel='stylesheet' href='style/default.css'/></head>"
@@ -549,9 +538,21 @@ class EpubExporter:
                         f"共 {exported_comment_num} 条热门段评（每段最多 {max_per_para} 条"
                         f"{f'，最低点赞 ≥ {min_likes}' if min_likes > 0 else ''}）。</p>\n"
                     )
-                elif show_exported_count:
+                # 实际条数是独立开关：与章节说明同时开启时也单独显示（此前 elif 吞掉）
+                if show_exported_count:
                     body_html += (
                         f"<p class='comment-note'>本章实际收录 {exported_para_num} 个段落，共 {exported_comment_num} 条段评。</p>\n"
+                    )
+            if include_comments:
+                # 无段评/抓取失败必须明示，不假装附带了段评；失败说明不受章节说明开关影响
+                fetch_note = str(chap.get("comment_fetch_note") or "").strip()
+                if fetch_note:
+                    body_html += (
+                        f"<p class='comment-note'>段评导出说明：{html.escape(fetch_note)}</p>\n"
+                    )
+                elif not footnotes_html and write_chapter_note:
+                    body_html += (
+                        "<p class='comment-note'>段评导出说明：本章未取到可收录的段评。</p>\n"
                     )
 
             file_name = f"chapter_{i+1:04d}.xhtml"

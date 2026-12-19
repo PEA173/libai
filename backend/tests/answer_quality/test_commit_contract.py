@@ -41,8 +41,10 @@ class TestCommitContract:
         instr = build_commit_instruction("PARTIAL", verdicts)
         assert instr.allow_commit is True
         assert instr.commit_action == "commit_with_disclaimer"
-        assert "1 个次要问题" in instr.disclaimer
-        assert "表格缺失" in instr.disclaimer
+        assert "1 处细节" in instr.disclaimer
+        # 面向用户的中性提示：不回显内部校验器名/规则明细
+        assert "表格缺失" not in instr.disclaimer
+        assert "[" not in instr.disclaimer
 
     def test_partial_without_minors_plain_commit(self):
         instr = build_commit_instruction("PARTIAL", [_v("relevance", "INFO", "ok")])

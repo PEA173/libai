@@ -364,7 +364,7 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
             onClick={fetchBudget}
           >
             {label}
-            {status === 'unknown-window' && measuredUsed > 0 ? ` · 已用 ${measuredUsed.toLocaleString()} tok` : ''}
+            {status === 'unknown-window' && measuredUsed > 0 ? ` · 已用约 ${measuredUsed.toLocaleString()} tok（估算）` : ''}
           </span>
         </Tooltip>
       </div>
@@ -411,10 +411,11 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
       title={
         <div className="cb-body">
           <div className="cb-hint" style={{ marginBottom: 8 }}>{CONTEXT_USAGE_HINT}</div>
+          {/* 明细默认折叠：顶部只留占用% + 已用/上限 + 一句人话（2026-12-19 面板优化） */}
           {/* 顶部总览：大字占比 + 进度条 + 窗口来源（一眼看清「用了多少 / 上限多少 / 上限谁给的」） */}
           <div className="cb-head">
             <div className="cb-pct" style={{ color }}>
-              {effectivePct}%<small>装配占用</small>
+              约 {effectivePct}%<small>已占用（估算）</small>
             </div>
             <div className="cb-sub">
               <b>{formatContextUsage(effectiveUsed, limit)}</b>
@@ -427,6 +428,8 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
             <i style={{ width: `${effectivePct}%`, background: color }} />
           </div>
 
+          <details className="cb-details">
+            <summary>查看明细（本地估算与服务商真实消耗分开列）</summary>
           {/* 口径说明：上限是模型给的，且更大的窗口不是白来的 */}
           <div className="cb-hint" data-testid="context-window-source">
             {CONTEXT_WINDOW_IS_MODEL_NOTE}
@@ -440,17 +443,17 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
             </div>
           ) : null}
 
-          {/* 1. 本轮装配估算（明确标注是估算，不与真实计费混充） */}
+          {/* 1. 这一轮要发给 AI 的内容（明确标注是估算，不与真实计费混充） */}
           <div className="cb-sec">
             <div className="cb-sec-title">
               <Icon name="layers" size={12} />
               本轮装配估算
-              <span className="cb-tag" style={{ color: 'var(--ds-warning)' }}>前端估算</span>
+              <span className="cb-tag" style={{ color: 'var(--ds-warning)' }}>本地估算</span>
             </div>
             {inputBreakdown ? (
               <>
                 <div className="cb-row">
-                  <span>系统核心设定提示词</span>
+                  <span>系统设定</span>
                   <span>
                     {inputBreakdown.systemPromptTokens != null
                       ? `~${inputBreakdown.systemPromptTokens} tok`
@@ -458,16 +461,16 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
                   </span>
                 </div>
                 <div className="cb-row"><span>对话历史累计</span><span>~{inputBreakdown.historyTokens ?? 0} tok</span></div>
-                <div className="cb-row"><span>作品 / 章节 / 设定锚点（服务端）</span><span>~{used} tok</span></div>
-                <div className="cb-row"><span>前端引用锚点</span><span>~{inputBreakdown.contextAnchorTokens ?? 0} tok</span></div>
-                <div className="cb-row"><span>当前输入框草稿</span><span>~{inputBreakdown.inputDraftTokens ?? 0} tok</span></div>
+                <div className="cb-row"><span>引用的作品/章节/设定</span><span>~{used} tok</span></div>
+                <div className="cb-row"><span>手动引用的内容</span><span>~{inputBreakdown.contextAnchorTokens ?? 0} tok</span></div>
+                <div className="cb-row"><span>输入框里还没发的</span><span>~{inputBreakdown.inputDraftTokens ?? 0} tok</span></div>
               </>
             ) : (
-              <div className="cb-empty">包含作品事实、设定库、对话记录与当前输入</div>
+              <div className="cb-empty">包含作品设定、对话记录与当前输入</div>
             )}
           </div>
 
-          {/* 2. 窗口与压缩策略：三个数字一条链（窗口 − 预留 = 可用上限） */}
+          {/* 2. 模型能装多少策略：三个数字一条链（窗口 − 预留 = 可用上限） */}
           <div className="cb-sec" data-testid="context-window-figures">
             <div className="cb-sec-title">
               <Icon name="gauge" size={12} />
@@ -483,10 +486,10 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
             <div className="cb-row"><span>可用上限（窗口 − 预留）</span><span>{limit.toLocaleString()} tok</span></div>
             <div className="cb-row"><span>剩余可用空间</span><span>{remainingTokens.toLocaleString()} tok</span></div>
             <div className="cb-row">
-              <span>压缩阈值状态</span>
+              <span>空间状态</span>
               <span style={{ color }}>{statusText[effectiveStatus] || effectiveStatus}</span>
             </div>
-            <div className="cb-row"><span>自动上下文压缩</span><span>{auto_clear ? '已开启' : '已关闭'}</span></div>
+            <div className="cb-row"><span>空间不够时自动压缩旧对话</span><span>{auto_clear ? '已开启' : '已关闭'}</span></div>
           </div>
 
           {/* 3. 服务商真实计费（唯一可与账单对齐的数字来源） */}
@@ -515,7 +518,7 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
                 ) : null}
               </>
             ) : (
-              <div className="cb-empty">供应商未返回 usage 计费块；上方只是本地装配估算，绝不混充</div>
+              <div className="cb-empty">服务商这次没返回真实用量；上面只是本地估算，不冒充计费</div>
             )}
           </div>
 
@@ -551,16 +554,14 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
             <div className="cb-sec">
               <div className="cb-sec-title">
                 <Icon name="boxes" size={12} />
-                挂载上下文区块
+                本轮带上的内容块
                 <span className="cb-tag">{details.sections || details.section_types.length} 个</span>
               </div>
               <div className="cb-empty">{details.section_types.join(' · ')}</div>
             </div>
           )}
 
-          <div className="cb-hint" style={{ marginTop: 8 }}>
-            上方百分比为本地装配容量估算；「服务商实际消耗」才是接口真实计费，两者已分开。
-          </div>
+          </details>
         </div>
       }
     >
@@ -577,7 +578,7 @@ export const ContextBudgetBar: React.FC<ContextBudgetBarProps> = ({
           railColor="var(--ds-border)"
         />
         <Tag color={color} style={{ fontSize: 10, padding: '0 4px', lineHeight: '18px', margin: 0, borderRadius: 3 }}>
-          {effectivePct}%
+          约{effectivePct}%
         </Tag>
         <span
           data-testid="context-window-usage"

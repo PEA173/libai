@@ -9,7 +9,7 @@
  *      → 超限就按建议质量档转 JPEG 重编码（最多 3 档，每档降 12）
  *      → 仍然超限也只提示，不拦人（用户要的就是能下载下来）
  */
-import { estimateFileSize, planExports, type CoverPlatformId } from './coverPlatformSpecs';
+import { estimateFileSize, getPlatform, planExports, withinMaxBytes, type CoverPlatformId } from './coverPlatformSpecs';
 import { dataUrlBytes, planExportEncoding, strictestLimitBytes } from './coverExportGate';
 
 export interface CoverExportCanvas {
@@ -21,6 +21,8 @@ export interface CoverExportIo {
   load: (src: string) => Promise<{ width: number; height: number; element: CanvasImageSource }>;
   createCanvas: (width: number, height: number) => CoverExportCanvas;
   save: (dataUrl: string, fileName: string) => void;
+  /** 保存二进制文件（zip 打包用）；不提供时多平台导出回退逐个 save */
+  saveBytes?: (bytes: Uint8Array, fileName: string, mime: string) => void;
 }
 
 export interface CoverExportRequest {
@@ -113,10 +115,25 @@ export interface MultiPlatformExportItem {
 
 const PLATFORM_JPEG_LADDER = [0.9, 0.82, 0.74, 0.65, 0.56, 0.46, 0.36, 0.26] as const;
 
-/**
- * P2-4：按每个平台的尺寸、比例中心裁切与体积上限（5MB / 500KB / 100KB / 40KB）逐一导出。
- */
-export async function runMultiPlatformCoverExport(
+export interface MultiPlatformExportFailure {
+  readonly platform: CoverPlatformId;
+  readonly message: string;
+}
+
+export interface MultiPlatformExportResult {
+  readonly items: MultiPlatformExportItem[];
+  /** 失败的平台如实回报，不再吞掉（批4-16） */
+  readonly failures: MultiPlatformExportFailure[];
+  /** 打包下载的文件名；逐个下载时为 null */
+  readonly zipFileName: string | null;
+}
+
+interface CollectedEntry {
+  item: MultiPlatformExportItem;
+  dataUrl: string;
+}
+
+async function collectMultiPlatformEntries(
   request: {
     imageUrl: string;
     fileBaseName: string;
@@ -124,11 +141,12 @@ export async function runMultiPlatformCoverExport(
     paint?: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
   },
   io: CoverExportIo,
-): Promise<MultiPlatformExportItem[]> {
-  if (request.platforms.length === 0) return [];
+): Promise<{ entries: CollectedEntry[]; failures: MultiPlatformExportFailure[] }> {
+  const entries: CollectedEntry[] = [];
+  const failures: MultiPlatformExportFailure[] = [];
+  if (request.platforms.length === 0) return { entries, failures };
   const image = await io.load(request.imageUrl);
   const plans = planExports({ width: image.width, height: image.height }, request.platforms);
-  const results: MultiPlatformExportItem[] = [];
 
   for (const plan of plans) {
     try {
@@ -148,35 +166,182 @@ export async function runMultiPlatformCoverExport(
       );
       request.paint?.(ctx, plan.width, plan.height);
 
+      const spec = getPlatform(plan.platform);
       let dataUrl = toDataUrl('image/png');
       let ext = '.png';
       let bytes = dataUrlBytes(dataUrl);
-      if (bytes > plan.maxBytes) {
+      if (!withinMaxBytes(spec, bytes)) {
         ext = '.jpg';
         for (const q of PLATFORM_JPEG_LADDER) {
           dataUrl = toDataUrl('image/jpeg', q);
           bytes = dataUrlBytes(dataUrl);
-          if (bytes <= plan.maxBytes) break;
+          if (withinMaxBytes(spec, bytes)) break;
         }
       }
 
       const fileName = `${request.fileBaseName}-${plan.platform}-${plan.width}x${plan.height}${ext}`;
-      io.save(dataUrl, fileName);
-      results.push({
-        platform: plan.platform,
-        width: plan.width,
-        height: plan.height,
-        bytes,
-        maxBytes: plan.maxBytes,
-        fileName,
-        stillOver: bytes > plan.maxBytes,
+      entries.push({
+        dataUrl,
+        item: {
+          platform: plan.platform,
+          width: plan.width,
+          height: plan.height,
+          bytes,
+          maxBytes: plan.maxBytes,
+          fileName,
+          stillOver: !withinMaxBytes(spec, bytes),
+        },
       });
     } catch (err) {
       console.warn(`[coverExport] 平台 ${plan.platform} 导出失败，已跳过继续其余平台:`, err);
+      failures.push({
+        platform: plan.platform,
+        message: err instanceof Error ? err.message : '导出失败',
+      });
     }
   }
+  return { entries, failures };
+}
 
-  return results;
+/**
+ * P2-4：按每个平台的尺寸、比例中心裁切与体积上限逐一导出（逐个下载）。
+ * 体积口径：17K <40KB、纵横/飞卢 <100KB（严格小于），其余 ≤上限，数值不变。
+ */
+export async function runMultiPlatformCoverExport(
+  request: {
+    imageUrl: string;
+    fileBaseName: string;
+    platforms: readonly CoverPlatformId[];
+    paint?: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
+  },
+  io: CoverExportIo,
+): Promise<MultiPlatformExportItem[]> {
+  const { entries } = await collectMultiPlatformEntries(request, io);
+  for (const entry of entries) io.save(entry.dataUrl, entry.item.fileName);
+  return entries.map((e) => e.item);
+}
+
+/**
+ * 批4-16：多平台打包成一个 zip 下载（避免浏览器拦截多次下载），
+ * 部分失败如实回报成功/失败数。io 无 saveBytes 时回退逐个下载。
+ */
+export async function runMultiPlatformCoverExportZip(
+  request: {
+    imageUrl: string;
+    fileBaseName: string;
+    platforms: readonly CoverPlatformId[];
+    paint?: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
+  },
+  io: CoverExportIo,
+): Promise<MultiPlatformExportResult> {
+  const { entries, failures } = await collectMultiPlatformEntries(request, io);
+  const items = entries.map((e) => e.item);
+  if (entries.length === 0) return { items, failures, zipFileName: null };
+  if (entries.length === 1 || !io.saveBytes) {
+    for (const entry of entries) io.save(entry.dataUrl, entry.item.fileName);
+    return { items, failures, zipFileName: null };
+  }
+  const zip = buildStoredZip(
+    entries.map((e) => ({ name: e.item.fileName, bytes: dataUrlToBytes(e.dataUrl) })),
+  );
+  const zipFileName = `${request.fileBaseName}-platforms.zip`;
+  io.saveBytes(zip, zipFileName, 'application/zip');
+  return { items, failures, zipFileName };
+}
+
+export function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(',');
+  const payload = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+export function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** 无压缩（store）ZIP：封面图本身已压缩，再压收益小，store 足够且实现可测 */
+export function buildStoredZip(entries: Array<{ name: string; bytes: Uint8Array }>): Uint8Array {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const crc = crc32(entry.bytes);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true); // UTF-8 文件名
+    local.setUint16(8, 0, true); // store
+    local.setUint32(14, crc, true);
+    local.setUint32(18, entry.bytes.length, true);
+    local.setUint32(22, entry.bytes.length, true);
+    local.setUint16(26, nameBytes.length, true);
+    chunks.push(new Uint8Array(local.buffer), nameBytes, entry.bytes);
+
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint16(10, 0, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, entry.bytes.length, true);
+    cen.setUint32(24, entry.bytes.length, true);
+    cen.setUint16(28, nameBytes.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), nameBytes);
+    offset += 30 + nameBytes.length + entry.bytes.length;
+  }
+  const centralSize = central.reduce((sum, c) => sum + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, entries.length, true);
+  end.setUint16(10, entries.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  const all = [...chunks, ...central, new Uint8Array(end.buffer)];
+  const out = new Uint8Array(all.reduce((sum, c) => sum + c.length, 0));
+  let pos = 0;
+  for (const chunk of all) {
+    out.set(chunk, pos);
+    pos += chunk.length;
+  }
+  return out;
+}
+
+/** 封面导出登记进下载中心（落点由浏览器默认下载目录决定，后端不知道确切路径，如实标注） */
+function recordCoverExport(fileName: string, fileSize: number) {
+  void import('@/api/downloader')
+    .then(({ recordDownloadTask }) =>
+      recordDownloadTask({
+        kind: 'cover',
+        ref_id: `${fileName}@${Date.now()}`,
+        title: fileName,
+        status: 'completed',
+        percent: 100,
+        message: '封面已导出到浏览器默认下载目录',
+        file_size: fileSize,
+      }),
+    )
+    .catch(() => {});
 }
 
 /** 浏览器里的默认实现（jsdom 下由测试注入桩，不走这里） */
@@ -203,5 +368,16 @@ export const browserCoverExportIo: CoverExportIo = {
     link.download = fileName;
     link.href = dataUrl;
     link.click();
+    recordCoverExport(fileName, dataUrlBytes(dataUrl));
+  },
+  saveBytes(bytes, fileName, mime) {
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.download = fileName;
+    link.href = url;
+    link.click();
+    recordCoverExport(fileName, bytes.length);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   },
 };

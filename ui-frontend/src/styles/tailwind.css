@@ -161,5 +161,9 @@
 }
 
 :root {
+  --radius: 0.75rem;
+}
+
+[data-theme='dark'] {
   --radius: 0.625rem;
 }

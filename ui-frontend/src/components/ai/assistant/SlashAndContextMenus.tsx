@@ -46,7 +46,7 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
   slashSelectedIdx,
   filteredCommands,
   filteredCustomCmds,
-  onOpenManageCommands: _onOpenManageCommands,
+  onOpenManageCommands,
   onSelectSlashIdx,
   onExecuteSlashCommand,
   onSelectCustomCommand,
@@ -137,6 +137,18 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
               {filteredCommands.length === 0 && filteredCustomCmds.length === 0 && (
                 <div className="ai-slash-menu-empty">没有匹配的命令</div>
               )}
+              <div className="ai-slash-menu-divider" />
+              <div
+                className="ai-slash-menu-item"
+                data-testid="slash-manage-custom-commands"
+                onClick={onOpenManageCommands}
+              >
+                <span className="ai-slash-menu-icon">⚙</span>
+                <div className="ai-slash-menu-text">
+                  <span className="ai-slash-menu-name">管理我的模板</span>
+                  <span className="ai-slash-menu-desc">新建、编辑或删除自定义指令</span>
+                </div>
+              </div>
             </div>
           </div>,
           document.body

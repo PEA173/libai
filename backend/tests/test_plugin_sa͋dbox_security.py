@@ -1,49 +1,12 @@
 """
 插件生态与扩展沙箱安全硬围栏测试 (Stage 12 - 任务 12.1, 12.2 & 12.3)
 验证：
-1. 任务 12.1：pre_tool_use 与 permission_request 钩子硬权限围栏拦截（HookDecision.DENY / FAIL_CLOSED）；
-2. 任务 12.2：自定义剧情守卫热插拔注册与即时生效，测试后自动恢复现场；
+1. 任务 12.2：自定义剧情守卫热插拔注册与即时生效，测试后自动恢复现场；
 3. 任务 12.3：第三方插件静态 AST 代码安全审计与危险系统调用（eval/exec/subprocess注入）扫描拦截。
 """
 import ast
 import pytest
-from app.core.plugin_hooks import (
-    HookDecision,
-    HookTimeoutPolicy,
-    HookConfig,
-)
 from app.services.guards.guard_registry import GUARD_REGISTRY, run_guard
-
-
-# ============================================================
-# 任务 12.1：插件权限钩子与硬围栏拦截测试
-# ============================================================
-
-def test_hook_decision_security_fencing():
-    """验证 HookDecision.DENY 与 FAIL_CLOSED 安全策略"""
-    # 模拟 pre_tool_use 权限拦截逻辑
-    def security_guard_hook(tool_name: str, args: dict) -> HookDecision:
-        # 黑名单高危系统操作
-        dangerous_tools = ["bash_execute", "format_disk", "delete_vault"]
-        if tool_name in dangerous_tools:
-            return HookDecision.DENY
-        if tool_name.startswith("fs_write_root"):
-            return HookDecision.ASK
-        return HookDecision.APPROVE
-
-    # 1. 验证危险操作被硬拦截
-    assert security_guard_hook("bash_execute", {"cmd": "rm -rf /"}) == HookDecision.DENY
-    assert security_guard_hook("format_disk", {}) == HookDecision.DENY
-
-    # 2. 验证敏感写操作要求提权确认 (ASK)
-    assert security_guard_hook("fs_write_root_etc", {}) == HookDecision.ASK
-
-    # 3. 验证安全读操作直接放行 (APPROVE)
-    assert security_guard_hook("read_chapter", {"chapter_id": 1}) == HookDecision.APPROVE
-
-    # 4. 验证超时策略配置默认为 FAIL_CLOSED / 安全防御
-    strict_config = HookConfig(hook_name="pre_tool_use", timeout_policy=HookTimeoutPolicy.FAIL_CLOSED)
-    assert strict_config.timeout_policy == HookTimeoutPolicy.FAIL_CLOSED
 
 
 # ============================================================

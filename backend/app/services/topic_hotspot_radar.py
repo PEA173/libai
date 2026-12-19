@@ -173,13 +173,9 @@ def mine_novel_topic_gaps(books: list[dict[str, Any]], top_n: int = 12) -> dict[
         gap_score = int(round(max(5.0, min(99.0, raw_gap))))
 
         stage = _classify_stage(heat_score, crowding_score, gap_score)
-        # 基于排位分布构造 7 点势能曲线（用于卡片 Sparkline 展示）
-        base_pt = max(15, heat_score - 18)
-        step = (gap_score - base_pt) / 6.0
-        trend = [
-            int(round(max(8, min(98, base_pt + step * i + ((i % 2) * 3 - 1)))))
-            for i in range(7)
-        ]
+        # 批1B：没有历史快照就没有趋势线。原实现用公式构造 7 点「势能曲线」
+        # 冒充走势（批1B 假成功止血），删除；trend 恒空，前端明示暂无历史趋势。
+        trend: list[int] = []
 
         sorted_samples = sorted(items, key=lambda x: x["rank"])[:3]
         topic_over_10k = sum(1 for x in items if x["hot"] >= 10000.0)
@@ -259,7 +255,7 @@ async def mine_general_topic_gaps(
         "你是资深热点与题材差额分析师。请针对用户给定的主题，拆解 4~6 个最具代表性的细分题材/赛道，"
         "严格输出纯 JSON（不要多余解释），格式如下：\n"
         '{"summary":"一句话总览","topics":[{"topic":"细分题材名","stage":"蓝海起势|稳健热门|红海拥挤|细分观察",'
-        '"heat_score":75,"crowding_score":40,"gap_score":82,"trend":[45,52,58,64,70,76,82],'
+        '"heat_score":75,"crowding_score":40,"gap_score":82,'
         '"opportunity":"具体切入机会（说人话，禁空洞套话）","risk":"核心风险与避坑点","samples":["代表案例1","代表案例2"]}]}'
     )
     user_prompt = f"研究主题：{q}"
@@ -289,12 +285,8 @@ async def mine_general_topic_gaps(
         heat = max(0, min(100, int(item.get("heat_score") or 60)))
         crowd = max(0, min(100, int(item.get("crowding_score") or 50)))
         gap = max(0, min(100, int(item.get("gap_score") or max(10, heat - int(crowd * 0.4) + 25))))
-        raw_trend = item.get("trend")
-        trend = (
-            [max(0, min(100, int(v))) for v in raw_trend[:7]]
-            if isinstance(raw_trend, list) and len(raw_trend) >= 3
-            else [max(10, heat - 15), max(10, heat - 10), heat - 5, heat, min(98, gap)]
-        )
+        # 批1B：本通道不联网，模型给的 trend 是编的走势，一律丢弃不展示。
+        trend: list[int] = []
         normalized.append({
             "topic": str(item.get("topic")).strip(),
             "stage": str(item.get("stage") or _classify_stage(heat, crowd, gap)).strip(),
@@ -313,4 +305,7 @@ async def mine_general_topic_gaps(
         "query": q,
         "summary": str(parsed.get("summary") or f"已围绕「{q}」拆解 {len(normalized)} 个细分方向。"),
         "topics": normalized,
+        # 批1B 明示：全网热点未联网检索，分数/案例均为模型推测，不冒充实时热点。
+        "source_note": "未联网核实：以下为模型基于已有知识的推测拆解，分数与案例未经实时检索验证，仅作选题参考。",
+        "web_verified": False,
     }

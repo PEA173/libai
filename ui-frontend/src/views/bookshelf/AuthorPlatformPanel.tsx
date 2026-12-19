@@ -678,7 +678,7 @@ const AuthorPlatformPanel: React.FC = () => {
         <div
           style={{
             padding: 14,
-            background: 'linear-gradient(135deg, var(--ds-warning-soft) 0%, var(--ds-surface-selected) 100%)',
+            background: isDark ? 'linear-gradient(135deg, var(--ds-warning-soft) 0%, var(--ds-surface-selected) 100%)' : 'var(--ds-warning-soft)',
             borderBottom: '1px solid var(--ds-border)',
             display: 'flex',
             gap: 12,

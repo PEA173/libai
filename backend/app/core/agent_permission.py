@@ -191,8 +191,8 @@ def initialize_permissions():
     PermissionRegistry.register("query_frontend_registry", PermissionLevel.READ)
     PermissionRegistry.register("ui_plan_workflow", PermissionLevel.READ)
     PermissionRegistry.register("ui_inspect_page", PermissionLevel.READ)
-    PermissionRegistry.register("ui_click_element", PermissionLevel.READ)
-    PermissionRegistry.register("ui_type_text", PermissionLevel.READ)
+    PermissionRegistry.register("ui_click_element", PermissionLevel.WRITE)  # 点击会触发页面动作，非只读
+    PermissionRegistry.register("ui_type_text", PermissionLevel.WRITE)  # 向输入框写文本，非只读
     PermissionRegistry.register("ui_finish_workflow", PermissionLevel.READ)
 
     stats = {

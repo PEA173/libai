@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
 import {
   Card, Button, Typography, Space, Tag, Statistic, Row, Col,
-  List, Avatar, Empty, Spin, Alert, Tooltip, Tabs, App,
+  List, Avatar, Empty, Spin, Alert, Tabs, App,
 } from 'antd';
 import {
   BookOutlined, ExperimentOutlined,
-  TeamOutlined, BulbOutlined, ReloadOutlined,
+  TeamOutlined, BulbOutlined,
   FileTextOutlined,
 } from '@ant-design/icons';
 import { useNovelStore } from '@/stores/useNovelStore';
@@ -93,9 +93,9 @@ export default function LearningEngine() {
           id: `card-${card.id}`,
           category: 'card',
           label: '学习卡片',
-          title: card.title || '学习卡片',
-          content: card.content || '',
-          source: card.chapter_range || '',
+          title: card.chapter_title || card.book_title || '学习卡片',
+          content: card.structure_analysis || card.content || '',
+          source: card.book_title ? `《${card.book_title}》` : '',
           color: 'var(--ds-warning-500)',
         });
       });
@@ -105,10 +105,10 @@ export default function LearningEngine() {
         items.push({
           id: `gepa-${skill.id}`,
           category: 'skill',
-          label: 'GEPA技能',
+          label: '全局技能（非本书）',
           title: skill.name || '自动学习技能',
           content: skill.description || '',
-          source: `置信度 ${(skill.confidence || 0).toFixed(2)}`,
+          source: typeof skill.confidence === 'number' ? `可靠程度：${skill.confidence >= 0.8 ? '高' : skill.confidence >= 0.5 ? '中' : '低'}（仅供参考）` : '可靠程度未记录',
           color: 'var(--ds-success)',
         });
       });
@@ -140,12 +140,16 @@ export default function LearningEngine() {
         max_sample_chapters: 50,
       });
       const data = res?.data;
-      message.success(
-        data?.msg || `分析完成：伏笔 ${data?.foreshadowings_found || 0} 条、关系 ${data?.relations_found || 0} 条`,
-      );
+      if (data?.success === false) {
+        message.error(data?.msg || '分析未完成，没有产出');
+      } else {
+        message.success(
+          data?.msg || `分析完成：伏笔 ${data?.foreshadowings_found || 0} 条、关系 ${data?.relations_found || 0} 条`,
+        );
+      }
       await fetchLearningResults();
     } catch (e: any) {
-      message.error(`学习流水线执行失败：${e?.message || '网络错误'}`);
+      message.error(e?.response?.data?.detail || `分析失败：${e?.message || '网络错误'}`);
     } finally {
       setPipelineRunning(false);
     }
@@ -237,6 +241,26 @@ export default function LearningEngine() {
       ),
     },
     {
+      key: 'skill',
+      label: `全局技能 (${stats.skills})`,
+      children: (
+        <List
+          itemLayout="vertical"
+          dataSource={learningItems.filter((i) => i.category === 'skill')}
+          renderItem={(item) => (
+            <List.Item key={item.id}>
+              <List.Item.Meta
+                avatar={<Avatar style={{ backgroundColor: item.color }} icon={<ExperimentOutlined />} />}
+                title={<Text strong>{item.title}</Text>}
+                description={item.source}
+              />
+              <Paragraph ellipsis={{ rows: 3, expandable: true }}>{item.content}</Paragraph>
+            </List.Item>
+          )}
+        />
+      ),
+    },
+    {
       key: 'card',
       label: `学习卡片 (${stats.cards})`,
       children: (
@@ -259,10 +283,10 @@ export default function LearningEngine() {
   ];
 
   return (
-    <div style={{ padding: '20px 24px 48px', maxWidth: 1200, margin: '0 auto' }}>
+    <div style={{ padding: '20px 24px 48px' }}>
       <PageHeader
         eyebrow="素材与灵感"
-        title="学习引擎"
+        title="从书里学写法"
         description="从范文与经典文本提炼写作方法卡，确认后沉淀为可复用的创作技能"
       />
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -322,21 +346,12 @@ export default function LearningEngine() {
                     onClick={triggerPipeline}
                     size="large"
                   >
-                    {pipelineRunning ? '分析中...' : '启动战略分析'}
+                    {pipelineRunning ? '分析中...' : '开始分析本书'}
                   </Button>
-                  <Tooltip title="重新加载学习结果">
-                    <Button
-                      icon={<ReloadOutlined />}
-                      onClick={fetchLearningResults}
-                      loading={loading}
-                    >
-                      刷新
-                    </Button>
-                  </Tooltip>
                 </Space>
                 {pipelineRunning && (
                   <Alert
-                    description="正在深度解析作品结构、伏笔线索与写作技法，请稍候..."
+                    description="正在逐章分析抽样章节的伏笔与人物关系，请稍候..."
                     type="info"
                     showIcon
                     icon={<Spin size="small" />}
@@ -374,7 +389,7 @@ export default function LearningEngine() {
                 </Col>
                 <Col span={6}>
                   <Statistic
-                    title="已沉淀技能"
+                    title="全局技能（非本书成果）"
                     value={stats.skills}
                     prefix={<ExperimentOutlined style={{ color: 'var(--ds-success)' }} />}
                     suffix="个"
@@ -397,7 +412,7 @@ export default function LearningEngine() {
                   description={
                     <Space direction="vertical">
                       <Text>暂无学习数据</Text>
-                      <Text type="secondary">点击「启动战略分析」开始学习引擎分析</Text>
+                      <Text type="secondary">点击「开始分析本书」抽样分析这本书的伏笔与人物关系</Text>
                     </Space>
                   }
                 />
@@ -416,16 +431,16 @@ export default function LearningEngine() {
             </Paragraph>
             <Paragraph>
               <ol>
-                <li><Text strong>战略抽样：</Text>从百万字小说中选取黄金 10% 章节（前 10 章 + 付费转化点 + 分卷高潮 + 结尾）</li>
-                <li><Text strong>FTS5 伏笔追索：</Text>利用全文索引毫秒级定位伏笔埋设章节</li>
-                <li><Text strong>AI 深度提炼：</Text>对抽样章节提取核心叙事要素与节奏技巧</li>
-                <li><Text strong>叙事工程学入库：</Text>伏笔、人物关系、学习卡片自动入库</li>
+                <li><Text strong>抽样选章：</Text>不逐章全读，只挑有代表性的章节（前 10 章、上架前后、分卷收尾、结尾），最多 50 章</li>
+                <li><Text strong>关键词追索：</Text>用全文检索把埋伏笔的章节也补进抽样</li>
+                <li><Text strong>逐章提炼：</Text>AI 对抽样章节提取伏笔、人物关系与世界观要素</li>
+                <li><Text strong>存入本机库：</Text>伏笔、人物关系、学习卡片存下来供查看（失败的章节会在结果里点名）</li>
               </ol>
             </Paragraph>
             <Alert
-              message="学习成果将自动应用于 AI 创作"
-              description="学习引擎提取的写作模式、风格特征将在 AI 续写、润色时自动参考，保持风格一致性"
-              type="success"
+              message="学习成果目前只入库展示"
+              description="伏笔/关系/学习卡会存入本机库供查看；AI 续写、润色暂不会自动引用它们，需要时请在对话里显式提及。"
+              type="info"
               showIcon
             />
           </Space>

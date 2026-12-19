@@ -5,8 +5,9 @@
  * - 全站只有这一个组件可以进入技能设置，禁止各页自绘齿轮/下拉；
  * - 打开方式只有一种：openSkillPanel() 事件 → 全局面板 Host，不跳页；
  * - 名字只有一种：plainCopy.SKILL_SETTINGS（「技能与提示词设置」）；
- * - 一个页面只挂一处（MainLayout 面包屑行右端，由 SkillEntryGlobal 渲染），
- *   页内区块不再另插入口——否则同一功能在一页出现两次（T-223 用户投诉）。
+ * - 一个页面只挂一处：默认 MainLayout 顶栏右端由 SkillEntryGlobal 渲染；
+ *   扫榜面（/market、/ranking，2026-12-19 顶栏清理）改挂页内工具栏，
+ *   壳对扫榜面不再挂全局入口——仍是一页一处，不许两处同挂（T-223 用户投诉）。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Dropdown, Spin, Tooltip } from 'antd';
@@ -136,6 +137,8 @@ const SkillSettingButton: React.FC<SkillSettingButtonProps> = ({
         </Badge>
       );
     }
+    /* C-11：header 形态带文字「本页技能」——孤零零一个齿轮与全局设置撞脸，
+       用户分不清是本页技能还是系统设置。 */
     return (
       <Button
         size={size}
@@ -144,7 +147,9 @@ const SkillSettingButton: React.FC<SkillSettingButtonProps> = ({
         style={style}
         aria-label={title}
         data-skill-entry="1"
-      />
+      >
+        本页技能
+      </Button>
     );
   };
 

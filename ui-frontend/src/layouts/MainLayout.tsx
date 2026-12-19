@@ -1,7 +1,7 @@
 // HMR cache bust 20260719v5 (macOS visual layer)
-import { memo, useState, useEffect, useRef, type ReactNode } from 'react';
+import { memo, useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Layout, Badge, Tooltip, Space, Typography, Alert } from 'antd';
+import { Layout, Badge, Tooltip, Space, Typography, Alert, Popover } from 'antd';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import ModelSwitcherPanel from '../components/ModelSwitcherPanel';
 import { useConnectionStore } from '../stores/useConnectionStore';
@@ -13,38 +13,37 @@ import ModelStatusIndicator from '../components/ModelStatusIndicator';
 import GlobalDownloadBar from '../components/GlobalDownloadBar';
 import SkillSettingPanelHost from '../components/skill/SkillSettingPanelHost';
 import SkillEntryGlobal from '../components/skill/SkillEntryGlobal';
-import OllamaStatusPopover from '../components/OllamaStatusPopover';
-import { LOCAL_MODEL_OFFLINE, LOCAL_MODEL_READY, LOCAL_MODEL_STARTING } from '../design-system/copy/plainCopy';
-import BackendStatusPopover from '../components/BackendStatusPopover';
+import { OllamaStatusDetail } from '../components/OllamaStatusPopover';
+import { LOCAL_MODEL_OFFLINE, LOCAL_MODEL_STARTING } from '../design-system/copy/plainCopy';
+import { BackendStatusDetail } from '../components/BackendStatusPopover';
 import DownloadManagerHeader from '../components/downloader/DownloadManagerHeader';
 import MobileBottomNav from '../components/layout/MobileBottomNav';
 import SideBar from '../components/layout/SideBar';
-import { openCommandPalette } from '../components/layout/CommandPalette';
+import { closeCommandPalette, openCommandPalette } from '../components/layout/CommandPalette';
+import { MicroPluginCommandHost } from '../components/plugins/MicroPluginCommandHost';
 import { ExplorerHostProvider } from '../components/layout/ExplorerHost';
 import { StatusBarHostOutlet, StatusBarHostProvider } from '../components/layout/StatusBarHost';
 import {
   CommandCenter,
   EditorTabRow,
-  PageBreadcrumb,
   ToolNavLinks,
   publishActionsHost,
   publishPageCrumbHost,
   usePageCrumbClaimed,
 } from '../components/layout/WorkbenchToolbar';
+import { deriveWorkspaceContext } from '../workspace/context';
 import { useLayoutStore } from '../stores/useLayoutStore';
-import { getPageTitle } from './pageTitle';
+import { lookupPageTitle } from './pageTitle';
 import { DraftPreviewPanel } from '../components/DraftPreviewPanel';
-import { UnifiedSearchBar } from '../components/UnifiedSearchBar';
 import { useAgentSync } from '../hooks/useAgentSync';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useViewportWidth } from '../hooks/useViewportWidth';
-import { useGlobalAIAssistantStore, computeEffectivePanelWidth, chatListWidthFor } from '../stores/useGlobalAIAssistantStore';
+import { useGlobalAIAssistantStore } from '../stores/useGlobalAIAssistantStore';
 import { useWorkbenchConsoleStore } from '../stores/useWorkbenchConsoleStore';
 import { showsWorkspacePanelForPath } from '../workspace/activityRegistry';
 import { WorkbenchConsole } from '../components/console/WorkbenchConsole';
 import { Icon } from '../design-system/icons';
 import { DS_Z } from '../design-system/tokens/layers';
-import { APP_FULL_NAME } from '../config/appMeta';
 import MandatoryUpdateGuard from '../components/layout/MandatoryUpdateGuard';
 
 const { Header, Content, Footer } = Layout;
@@ -113,7 +112,6 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
     }
   }, [location.pathname]);
 
-  const inspTotal = useInspirationBoxStore((s) => s.total);
   const loadInspirations = useInspirationBoxStore((s) => s.fetchList);
 
   /**
@@ -132,15 +130,15 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
   const localStatus = useConnectionStore((s) => s.localStatus);
   const cloudStatus = useConnectionStore((s) => s.cloudStatus);
 
-  const aiPanelOpen = useGlobalAIAssistantStore((s) => s.isOpen);
-  const aiPanelNarrow = useGlobalAIAssistantStore((s) => s.sidebarCollapsed);
-  const panelWidth = useGlobalAIAssistantStore((s) => s.panelWidth);
   const toggleAiPanel = useGlobalAIAssistantStore((s) => s.toggleOpen);
   // 窗口宽度必须走响应式 hook：直接读 window.innerWidth 的话，这一层的 marginRight
   // 只在重渲染时才算一次，用户拖窄窗口后让位量停在旧值（实测 1920 开面板拖到 1100，
   // 编辑器 main 被算成 0，正文整个消失）。
   const viewportWidth = useViewportWidth();
-  const isMobileLayout = viewportWidth < 1024;
+  /* C-5 800px 断点补齐：640–1023 是「窄桌面」档——左栏图标条常驻、
+     标签行常驻可横滚、面板全宽，不切手机壳（抽屉+底部导航只留 <640）。
+     桌面窗口拖窄到 800 不再换一套信息架构。 */
+  const isPhoneLayout = viewportWidth < 640;
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   /**
@@ -153,10 +151,10 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
 
   // 移动端路由改变时自动收起抽屉，保证直达沉浸式工作区
   useEffect(() => {
-    if (isMobileLayout) {
+    if (isPhoneLayout) {
       setMobileDrawerOpen(false);
     }
-  }, [location.pathname, isMobileLayout]);
+  }, [location.pathname, isPhoneLayout]);
 
   // 可视化 AI 自动操作：接收动态跨页导航指令，在 SPA 内平滑跳转
   useEffect(() => {
@@ -169,12 +167,8 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
     window.addEventListener('ai-operator:navigate', onOperatorNavigate);
     return () => window.removeEventListener('ai-operator:navigate', onOperatorNavigate);
   }, [navigate]);
-  // 与面板实际宽度共用同一计算（含视口约束与「列表这一列占多少」），
-  // 两处必须传同一个 chatListWidthFor 的结果：margin 与面板宽一旦不一致，
-  // 面板就会遮盖内容区（列表展开时尤其容易错开——差的就是那 260px）。
-  const aiPanelWidth = aiPanelOpen
-    ? computeEffectivePanelWidth(panelWidth, chatListWidthFor(aiPanelNarrow, viewportWidth), viewportWidth)
-    : 0;
+  /* 批3 悬浮化：全局 AI 是悬浮球+悬浮卡片面板（浮层，布局占宽 0），
+     壳不再 marginRight 让位——内容区拿回原右栏 800px，全宽排版。 */
 
   const prevPathRef = useRef('/');
   const [inspEntryPath, setInspEntryPath] = useState<string>('');
@@ -186,7 +180,8 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
     }
   }, [location.pathname]);
   const inInspirationBox = location.pathname === '/inspirations';
-  const backLabel = inspEntryPath ? getPageTitle(inspEntryPath) : '书架主页';
+  /* 返回标签不许写品牌名：来源页查不到名字就回落书架主页（返回按钮的实际落点兜底） */
+  const backLabel = (inspEntryPath && lookupPageTitle(inspEntryPath)) || '书架主页';
 
   const isConsoleOpen = useWorkbenchConsoleStore((s) => s.isOpen);
   const setIsConsoleOpen = useWorkbenchConsoleStore((s) => s.setIsOpen);
@@ -234,9 +229,13 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
       'settings.open': () => { navigate('/settings'); },
       'shortcuts.help': () => { navigate('/settings?tab=shortcuts'); },
       'workbench.console.toggle': () => { toggleConsole(); },
-      'layout.sidebar.toggle': () => { toggleSideBar(); },
+      /* 侧栏只在主页显示（2026-12-18）：非主页 Ctrl+B 无副作用，
+         不翻折叠状态，免得回主页形态被暗改 */
+      'layout.sidebar.toggle': () => { if (location.pathname === '/') toggleSideBar(); },
       // 统一 AI 助手快捷键唤醒
       'assistant.toggle': () => {
+        /* C-23：开 AI 面板先收命令面板，两浮层不叠压 */
+        closeCommandPalette();
         toggleAiPanel();
       },
     },
@@ -245,8 +244,22 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
 
   /* 两个宿主元素不再进 state：直接用 ref 发布到 WorkbenchToolbar 的宿主槽。
      页面侧可能在 <KeepAlive> 里（fiber 链在 AliveScope 处断掉），context 传不过去，
-     所以宿主走模块级订阅——T-411 就是这么修的，别改回 Provider。 */
-  /** 当前地址的页面是否已认领编辑区第二行左端（不认领就显示面包屑文字） */
+     所以宿主走模块级订阅——T-411 就是这么修的，别改回 Provider。
+     面包屑认领判定随 P0-1 搬进 EditorTabRow（多级面包屑并入标签行右侧）。 */
+  const [statusExpanded, setStatusExpanded] = useState(false);
+  /* 状态详情单浮层内视图：status=总览，local=本地模型（同层切换，不叠第二层） */
+  const [statusView, setStatusView] = useState<'status' | 'local'>('status');
+  const closeStatusDetail = useCallback(() => {
+    setStatusExpanded(false);
+    setStatusView('status');
+  }, []);
+  /* Esc 全关状态详情（本地模型视图也一并关，不留残层） */
+  useEffect(() => {
+    if (!statusExpanded) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeStatusDetail(); };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [statusExpanded, closeStatusDetail]);
   const crumbClaimed = usePageCrumbClaimed(location.pathname);
 
   const isElectronShell =
@@ -296,69 +309,136 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
     (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || viewportWidth < 1024);
   const isEditingChapter = location.pathname.startsWith('/chapters/');
 
-  const topHeader = (
+  /* P0-1 补完：普通页面（无作品上下文、未认领页头、非移动端）把动作行
+     并入标签行右侧，顶部导航只剩一行；作品页/认领页（孵化工作区、内置
+     浏览器）/移动端保留第二行，宽内容不硬挤。宿主元素二选一渲染，
+     portal 目标随之迁移，页面动作不丢（ref 发布新宿主后自动重挂）。 */
+  const mergeActions =
+    !isPhoneLayout &&
+    !crumbClaimed &&
+    deriveWorkspaceContext(location.pathname).kind !== 'novel';
+  /* 扫榜面（/market + /ranking*，2026-12-19 用户红圈）：页面功能不堆顶栏，
+     顶栏只留标签 + 全局图标（命令面板放大镜/主题/下载）。
+     「搜榜单作品或作者」与「本页技能」已移回两页页内工具栏
+     （MarketRadar 一级分类筛选行 / Ranking 工具行右组），壳不再替扫榜页
+     在顶栏挂这两件；其余登记技能的页面暂维持 SkillEntryGlobal 全局挂载。 */
+  const isRankingSurface =
+    location.pathname === '/market' || location.pathname.startsWith('/ranking');
+  const actionCluster = (
+    <div className="ds-tabrow-actions">
+      <div className="ds-toolbar-host" ref={publishActionsHost} />
+      {!isRankingSurface && <SkillEntryGlobal />}
+    </div>
+  );
+
+
+  /* 窗口级快捷动作（检查更新 / 主题 / 下载）：竞品式单层顶栏右端图标组。
+     顶栏 AI 助手入口已移除（2026-12-18）：AI 入口只留悬浮球 + Ctrl+K + 命令面板。 */
+  const shellQuickActions = (
+    <>
+      <MandatoryUpdateGuard />
+      <Tooltip title={isDark ? '切换亮色主题' : '切换深色主题'} placement="bottomRight" mouseEnterDelay={0.35}>
+        <button
+          type="button"
+          className="ds-topbar-icon-btn"
+          onClick={toggleTheme}
+          aria-label={isDark ? '切换亮色主题' : '切换深色主题'}
+        >
+          <Icon name={isDark ? 'sun' : 'moon'} size={17} />
+        </button>
+      </Tooltip>
+      <DownloadManagerHeader />
+    </>
+  );
+
+  const inspirationBack = inInspirationBox ? (
+    <Tooltip title={`返回 ${backLabel}`}>
+      <button
+        type="button"
+        className="ds-nav-back"
+        onClick={() => navigate(inspEntryPath || '/')}
+        aria-label="返回"
+      >
+        <Icon name="arrow-left" size={15} />
+        返回
+      </button>
+    </Tooltip>
+  ) : null;
+
+  /* 竞品式单层顶栏（2026-12-18 用户截图定版，覆盖此前 C-5「保留 35px 标题栏」）：
+     桌面壳标题栏与标签行合并为一层 44px——左端折叠钮 + 标签（主页固定 +
+     作品/功能标签 +「+」，激活白底圆角卡片），右端搜索图标（命令面板，
+     收起态只留图标）+ 检查更新/主题/下载；无应用名标题行（品牌只在主页
+     标签的 logo 里出现一次）。桌面壳空白区 -webkit-app-region:drag 拖窗，
+     标签/按钮 no-drag（components.css .ds-integrated-titlebar 规则），
+     右端 142px 留白给原生窗口按钮。浏览器 dev 形态同样单层。
+     手机档保留 35px 薄栏（菜单 + 命令入口 + 图标组），标签行只在编辑页出现。 */
+  const topBar = !isPhoneLayout ? (
     <Header
-      className={isElectronShell ? 'ds-integrated-titlebar' : undefined}
+      className={`ds-single-topbar${isElectronShell ? ' ds-integrated-titlebar' : ''}`}
+      style={{
+        height: 44,
+        lineHeight: 'normal',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 4,
+        padding: isElectronShell ? '0 142px 0 8px' : '0 8px',
+        borderBottom: '1px solid var(--ds-separator)',
+        background: 'var(--ds-canvas-secondary)',
+        flexShrink: 0,
+      }}
+    >
+      {workspacePanelVisible && (
+        <Tooltip title={sideBarCollapsed ? '展开侧栏 (Ctrl+B)' : '收起侧栏 (Ctrl+B)'} placement="bottomLeft" mouseEnterDelay={0.35}>
+          <button
+            type="button"
+            className="ds-topbar-icon-btn"
+            aria-label="切换主侧栏"
+            aria-expanded={!sideBarCollapsed}
+            onClick={toggleSideBar}
+          >
+            <Icon name="panel-left" size={17} />
+          </button>
+        </Tooltip>
+      )}
+      {isDevShell && (
+        <span
+          style={{
+            fontSize: 10,
+            fontWeight: 600,
+            lineHeight: '16px',
+            padding: '0 5px',
+            borderRadius: 4,
+            background: 'var(--ds-accent-soft)',
+            color: 'var(--ds-accent)',
+            border: '1px solid var(--ds-border)',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >
+          开发版
+        </span>
+      )}
+      {inspirationBack}
+      <EditorTabRow rightExtra={mergeActions ? actionCluster : undefined} />
+      <div className="ds-topbar-side">{shellQuickActions}</div>
+    </Header>
+  ) : (
+    <Header
       style={{
         height: 35,
         lineHeight: 'normal',
         display: 'flex',
         alignItems: 'center',
         gap: 8,
-        padding: isElectronShell ? '0 142px 0 10px' : '0 10px',
+        padding: '0 10px',
         borderBottom: '1px solid var(--ds-separator)',
         background: 'var(--ds-glass-bg)',
         flexShrink: 0,
       }}
     >
       <div className="ds-topbar-side">
-        {isElectronShell && !isMobileLayout && (
-          <div
-            className="ds-titlebar-brand"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              paddingRight: 4,
-              userSelect: 'none',
-            }}
-          >
-            <img
-              src="/logo.png"
-              alt={APP_FULL_NAME}
-              style={{ width: 18, height: 18, borderRadius: 4, display: 'block', flexShrink: 0 }}
-            />
-            <span
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: 'var(--ds-text-primary)',
-                letterSpacing: '0.01em',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {APP_FULL_NAME}
-            </span>
-            {isDevShell && (
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  lineHeight: '16px',
-                  padding: '0 5px',
-                  borderRadius: 4,
-                  background: 'var(--ds-accent-soft)',
-                  color: 'var(--ds-accent)',
-                  border: '1px solid var(--ds-border)',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                开发版
-              </span>
-            )}
-          </div>
-        )}
-        {isMobileLayout && workspacePanelVisible && (
+        {workspacePanelVisible && (
           <Tooltip title={mobileDrawerOpen ? '关闭菜单' : '打开功能菜单'}>
             <button
               type="button"
@@ -374,66 +454,119 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
             </button>
           </Tooltip>
         )}
-        {inInspirationBox && (
-          <Tooltip title={`返回 ${backLabel}`}>
-            <button
-              type="button"
-              className="ds-nav-back"
-              onClick={() => navigate(inspEntryPath || '/')}
-              aria-label="返回"
-            >
-              <Icon name="arrow-left" size={15} />
-              返回
-            </button>
-          </Tooltip>
-        )}
+        {inspirationBack}
       </div>
-
       <div className="ds-topbar-center">
-        <CommandCenter />
+        {!isEditingChapter ? <CommandCenter /> : null}
       </div>
-
-      <div className="ds-topbar-side">
-        <MandatoryUpdateGuard />
-
-        <Tooltip title={isDark ? '切换亮色主题' : '切换深色主题'} placement="bottomRight" mouseEnterDelay={0.35}>
-          <button
-            type="button"
-            className="ds-topbar-icon-btn"
-            onClick={toggleTheme}
-            aria-label={isDark ? '切换亮色主题' : '切换深色主题'}
-          >
-            <Icon name={isDark ? 'sun' : 'moon'} size={17} />
-          </button>
-        </Tooltip>
-
-        <Tooltip title="灵感暂存箱" placement="bottomRight" mouseEnterDelay={0.35}>
-          <Badge count={inspTotal} size="small" offset={[-3, 8]}>
-            <button
-              type="button"
-              className="ds-topbar-icon-btn"
-              onClick={() => navigate('/inspirations')}
-              aria-label="灵感暂存箱"
-            >
-              <Icon name="lightbulb" size={17} />
-            </button>
-          </Badge>
-        </Tooltip>
-
-        <DownloadManagerHeader />
-
-        <Tooltip title="AI 助手" placement="bottomRight" mouseEnterDelay={0.35}>
-          <button
-            type="button"
-            className="ds-ai-avatar"
-            onClick={() => toggleAiPanel()}
-            aria-label="AI 助手"
-          >
-            <Icon name="bot" size={16} />
-          </button>
-        </Tooltip>
-      </div>
+      <div className="ds-topbar-side">{shellQuickActions}</div>
     </Header>
+  );
+
+  /* P0-5 底部状态栏收敛（2026-12-18）：常驻只留状态点+当前模型名+展开入口；
+     本地模型/后端/测速/用量/控制台收进点击展开浮层，信息与功能不删。
+     异常态仍常驻可见：后端非 connected、或当前模型是本地模型但未启动时，
+     状态点变语义色并带一句小标签（原文案），不展开也看得见。 */
+  const currentModel = models.find((m) => m.id === currentModelId);
+  const currentModelIsLocal = currentModel?.provider === 'ollama' || currentModel?.provider === 'local';
+  const backendAbnormal = Boolean(cloudStatus) && cloudStatus !== 'connected';
+  const localAbnormal = currentModelIsLocal && localStatus !== 'online';
+  const backendStatusText = isElectronShell && !isDevShell
+    ? (cloudStatus === 'connected' ? '运行状态: 正常'
+      : cloudStatus === 'testing' ? '运行状态: 启动中...'
+        : cloudStatus === 'unresponsive' ? '运行状态: 忙碌中'
+          : '运行状态: 异常')
+    : (cloudStatus === 'connected' ? '后端服务: 运行中'
+      : cloudStatus === 'testing' ? '后端服务: 检测中...'
+        : cloudStatus === 'unresponsive' ? '后端服务: 响应超时（可能正在忙）'
+          : '后端服务: 连接异常');
+  const statusAlert = backendAbnormal
+    ? { text: backendStatusText, tone: cloudStatus === 'unresponsive' ? 'warning' : cloudStatus === 'testing' ? 'processing' : 'error' }
+    : localAbnormal
+      ? { text: localStatus === 'loading' ? LOCAL_MODEL_STARTING : LOCAL_MODEL_OFFLINE, tone: localStatus === 'loading' ? 'processing' : 'warning' }
+      : null;
+  const statusDot: 'error' | 'warning' | 'processing' | 'success' | 'default' = statusAlert?.tone === 'error' ? 'error'
+    : statusAlert?.tone === 'warning' ? 'warning'
+      : statusAlert ? 'processing'
+        : cloudStatus === 'connected' ? 'success' : 'default';
+  /* 状态详情单浮层（2026-12-19）：点本地模型在同层切视图，不叠第二层；
+     只留运行状态/当前模型/本地模型真状态/磁盘/今日用量/控制台，黑话折高级。 */
+  const statusDetailContent = statusView === 'local' ? (
+    <div className="ds-status-detail" data-status-detail="true" style={{ width: 340, maxWidth: '92vw' }}>
+      <OllamaStatusDetail onBack={() => setStatusView('status')} onClose={closeStatusDetail} />
+    </div>
+  ) : (
+    <div className="ds-status-detail" data-status-detail="true" style={{ width: 340, maxWidth: '92vw' }}>
+      <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>运行状态</Text>
+        <span
+          data-status-id="status.connection.backend"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+        >
+          <Badge
+            status={
+              cloudStatus === 'connected' ? 'success'
+                : cloudStatus === 'testing' ? 'processing'
+                  : cloudStatus === 'unresponsive' ? 'warning'
+                    : 'error'
+            }
+          />
+          <Text type={cloudStatus === 'connected' ? undefined : 'secondary'} style={{ fontSize: 12 }}>
+            {backendStatusText}
+          </Text>
+        </span>
+      </div>
+      <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>当前模型</Text>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <Text style={{ fontSize: 12, maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {currentModel?.name || currentModel?.model || currentModelId || '未选定'}
+          </Text>
+          {currentModelId ? (
+            <span className="ds-status-slot" data-status-id="status.model.speed">
+              <ModelStatusIndicator modelId={currentModelId} isDark={isDark} />
+            </span>
+          ) : null}
+        </span>
+      </div>
+      <BackendStatusDetail
+        onOpenLocal={() => setStatusView('local')}
+        onOpenHealth={() => { closeStatusDetail(); navigate('/settings/health'); }}
+      />
+      <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>用量</Text>
+        <span className="ds-status-slot" data-status-id="status.token.usage">
+          <TokenUsagePanel />
+        </span>
+      </div>
+      <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>控制台</Text>
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={() => { toggleConsole(); closeStatusDetail(); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleConsole(); closeStatusDetail(); } }}
+          style={{
+            fontSize: 11,
+            cursor: 'pointer',
+            padding: '2px 7px',
+            borderRadius: 4,
+            backgroundColor: isConsoleOpen ? 'var(--ds-surface-secondary)' : 'transparent',
+            color: isConsoleOpen ? 'var(--ds-primary)' : 'inherit',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+          }}
+          title="打开底层控制台，看运行日志与进程 (Ctrl+`)"
+        >
+          <span style={{ fontFamily: 'var(--ds-font-mono, monospace)' }}>{isConsoleRunning ? '⏳' : '>_'}</span>
+          <span>{isConsoleOpen ? '关闭控制台' : '打开控制台（日志/进程）'}</span>
+          {activeProcessCount > 0 && (
+            <Badge count={activeProcessCount} size="small" style={{ backgroundColor: 'var(--ds-primary)' }} />
+          )}
+        </span>
+      </div>
+    </div>
   );
 
   return (
@@ -445,17 +578,15 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
         写死时壳外任何整块级内容（模型配置失败 Alert 实测 112px）都会把 document 顶高，
         表现为整页上下滚 + 状态栏被顶出窗口下沿。 */}
     <Layout style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
-      {isElectronShell && topHeader}
+      {topBar}
       <Layout
         style={{
           flex: 1,
           minWidth: 0,
           minHeight: 0,
-          marginRight: isMobileLayout ? 0 : aiPanelWidth,
+          marginRight: 0,
         }}
       >
-        {!isElectronShell && topHeader}
-
         {/* 离线提示 Banner */}
         {!isOnline && (
           <Alert
@@ -484,27 +615,30 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
             章节树是「编辑器持有状态、侧栏提供宿主」的 portal，只罩一边桥不通。
             Provider 不产生 DOM，三列 flex 布局不受影响。 */}
         <div
-          className={`ds-app-shell-body ${isMobileLayout && mobileDrawerOpen ? 'ds-mobile-drawer-active' : ''}`}
-          data-mobile-drawer={isMobileLayout && mobileDrawerOpen ? 'open' : 'closed'}
+          className={`ds-app-shell-body ${isPhoneLayout && workspacePanelVisible && mobileDrawerOpen ? 'ds-mobile-drawer-active' : ''}`}
+          data-mobile-drawer={isPhoneLayout && workspacePanelVisible && mobileDrawerOpen ? 'open' : 'closed'}
         >
           <ExplorerHostProvider>
-            {isMobileLayout && workspacePanelVisible && (
+            {isPhoneLayout && workspacePanelVisible && (
               <div
                 className="ds-mobile-drawer-backdrop"
                 onClick={() => setMobileDrawerOpen(false)}
                 aria-hidden="true"
               />
             )}
-            <SideBar />
+            {/* 侧栏只在主页挂载（2026-12-18 用户定版）：非主页不渲染、
+                内容全宽；折叠状态留在 store，回主页恢复 */}
+            {workspacePanelVisible && <SideBar />}
 
-            {/* 编辑区分组按实测是**两行**：
-                第一行标签（32px，主文本色）+ 右端留给分组级动作；
-                第二行面包屑（22px，次级色）+ 右端页面动作宿主。
-                页面动作不放标题栏也不放标签行：前者让「新建作品」看起来像全局命令，
-                后者占了「在其他位置打开 / ···」的位置（本轮不做分组动作，但先不占坑）。 */}
+            {/* 编辑区顶部：标签行常驻；普通页面动作并入标签行右侧（一行导航），
+                作品页/认领页/移动端保留第二行（面包屑/页头 + 页面动作宿主）。 */}
             <div className="ds-editor-part">
-              {(!isMobileLayout || isEditingChapter) && <EditorTabRow />}
+              {/* 标签行已并入单层顶栏；手机档编辑页保留行内标签行 */}
+              {isPhoneLayout && isEditingChapter && (
+                <EditorTabRow rightExtra={undefined} />
+              )}
 
+              {!mergeActions && (
               <div className="ds-editor-breadcrumb">
                 {/* 左组：面包屑 + 创作工具文字按钮并存（作品页与孵化项目页同规则，
                     按钮随上下文出现；用户 2026-09-30 核对通过）。
@@ -512,16 +646,14 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                     被换的只是左端那段内容：页面提供 PageCrumbContent 时用它，否则用面包屑文字。 */}
                 <div className="ds-editor-breadcrumb-left">
                   <div ref={publishPageCrumbHost} style={{ display: 'contents' }} />
-                  {crumbClaimed ? null : <PageBreadcrumb />}
                   <ToolNavLinks />
                 </div>
                 <div className="ds-toolbar-host" ref={publishActionsHost} />
-                {(location.pathname.startsWith('/market') || location.pathname.startsWith('/ranking')) && (
-                  <UnifiedSearchBar />
-                )}
-                {/* 技能设置唯一入口：全局挂载，按路由反查本页技能组（T-014b） */}
-                <SkillEntryGlobal />
+                {/* 技能设置唯一入口：全局挂载，按路由反查本页技能组（T-014b）；
+                    扫榜面已移页内工具栏（见 isRankingSurface），此处不重复挂 */}
+                {!isRankingSurface && <SkillEntryGlobal />}
               </div>
+              )}
 
               {/* 主内容区 */}
               <Content
@@ -563,109 +695,49 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
               右 = 编辑器级：Token 用量、当前上下文）。
               每项带 data-status-id，供 Playwright / 读屏按稳定 id 定位，
               不靠文案匹配——文案会改，id 不该改。 */}
-          <Space size={20} align="center" data-status-group="left">
-            <OllamaStatusPopover isDark={isDark}>
-              <span
-                data-status-id="status.connection.local"
-                role="button"
-                tabIndex={0}
-                className="status-item-interactive"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-              >
-                <Badge status={localStatus === 'online' ? 'success' : localStatus === 'loading' ? 'processing' : 'default'} />
-                <Text
-                  type={localStatus === 'online' ? undefined : 'secondary'}
-                  style={{ fontSize: 12 }}
-                >
-                  {/* 只报「能不能用」，不报体积：状态栏那个数字是显卡显存占用（client.ts 读
-                      /api/health/vram-status 的 used_vram_gb），摆在状态栏会被读成「我的 AI 只有 0.2GB」。
-                      显存明细在点击后的气泡里。 */}
-                  {localStatus === 'online' ? LOCAL_MODEL_READY : localStatus === 'loading' ? LOCAL_MODEL_STARTING : LOCAL_MODEL_OFFLINE}
-                </Text>
-              </span>
-            </OllamaStatusPopover>
-            <span style={{ color: 'var(--ds-text-disabled)' }}>|</span>
-            <BackendStatusPopover isDark={isDark}>
-              <span
-                data-status-id="status.connection.backend"
-                role="button"
-                tabIndex={0}
-                className="status-item-interactive"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-              >
-                <Badge
-                  status={
-                    cloudStatus === 'connected' ? 'success'
-                      : cloudStatus === 'testing' ? 'processing'
-                        : cloudStatus === 'unresponsive' ? 'warning'
-                          : 'error'
-                  }
-                />
-                <Text type={cloudStatus === 'connected' ? undefined : 'secondary'} style={{ fontSize: 12 }}>
-                  {isElectronShell && !isDevShell
-                    ? (cloudStatus === 'connected' ? '运行状态: 正常'
-                      : cloudStatus === 'testing' ? '运行状态: 启动中...'
-                        : cloudStatus === 'unresponsive' ? '运行状态: 忙碌中'
-                          : '运行状态: 异常')
-                    : (cloudStatus === 'connected' ? '后端服务: 运行中'
-                      : cloudStatus === 'testing' ? '后端服务: 检测中...'
-                        : cloudStatus === 'unresponsive' ? '后端服务: 响应超时（可能正在忙）'
-                          : '后端服务: 连接异常')}
-                </Text>
-              </span>
-            </BackendStatusPopover>
-            <span style={{ color: 'var(--ds-text-disabled)' }}>|</span>
+          <Space size={12} align="center" data-status-group="left">
+            {/* 常驻元素 1：综合状态点（+异常时语义小标签） */}
+            <span
+              data-status-id="status.summary"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              title={statusAlert ? statusAlert.text : backendStatusText}
+            >
+              <Badge status={statusDot} />
+              {statusAlert ? (
+                <span className={`ds-status-alert ds-status-alert-${statusAlert.tone}`}>{statusAlert.text}</span>
+              ) : null}
+            </span>
+            {/* 常驻元素 2：当前模型名（点击仍是原模型切换面板） */}
             {currentModelId ? (
-              (() => {
-                const model = models.find((m) => m.id === currentModelId);
-                const displayName = model?.name || model?.model || currentModelId;
-                return (
-                  <>
-                  {/* 2026-10-22 OpenCode 风格模型切换面板（popupRender 自定义，弹层内点击不关闭）：
-                      一键测试逐模型实时点亮 + 搜索过滤 + 批量测试进度；详情见 ModelSwitcherPanel.tsx */}
-                  <ModelSwitcherPanel isDark={isDark}>
-                    <span
-                      data-status-id="status.model.current"
-                      role="button"
-                      tabIndex={0}
-                      className="status-item-interactive"
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer', padding: '2px 6px', borderRadius: 6, minWidth: 0 }}
-                      title={`${displayName}${model?.provider ? `（${model.provider}）` : ''}\n点击切换已配置的模型`}
-                    >
-                      <Icon name="bot" size={13} tone="secondary" />
-                      {/* 2026-10-22 用户反馈：长模型名（如 nvidia/nemotron-3.5-lightning-30b-a3b）
-                          把状态栏撑得太宽 → 收敛为 180px 省略号，全名进悬浮提示 */}
-                      <Text
-                        style={{
-                          fontWeight: 500,
-                          fontFamily: 'var(--ds-font-mono)',
-                          fontSize: 12,
-                          maxWidth: 180,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          display: 'inline-block',
-                          verticalAlign: 'bottom',
-                          lineHeight: '17px',
-                        }}
-                      >
-                        {displayName}
-                      </Text>
-                    </span>
-                  </ModelSwitcherPanel>
-                  {/* 测速灯独立于菜单：点击 = 重新测速（延迟/推理模式在悬浮提示里，不打开模型菜单）。
-                      .ds-status-slot 是 display:contents 的中性壳：测速灯/显存/下载/Token
-                      这四位组件的 props 接口是闭合的，要塞稳定 id 只能在外面包一层；
-                      包成普通 span 会替它们多吃掉一个 antd Space 条目盒，
-                      contents 才让布局与包之前逐像素一致。
-                      2026-10-22 用户反馈状态栏被撑得太宽 → 测速灯改 compact（8px 状态点），
-                      胶囊版的「已连接/延迟」文字收敛进悬浮提示。 */}
-                  <span className="ds-status-slot" data-status-id="status.model.speed">
-                    <ModelStatusIndicator modelId={currentModelId} isDark={isDark} compact />
-                  </span>
-                  </>
-                );
-              })()
+              <ModelSwitcherPanel isDark={isDark}>
+                <span
+                  data-status-id="status.model.current"
+                  role="button"
+                  tabIndex={0}
+                  className="status-item-interactive"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer', padding: '2px 6px', borderRadius: 6, minWidth: 0 }}
+                  title={`${currentModel?.name || currentModel?.model || '已配置模型'}\n点击切换已配置的模型`}
+                >
+                  <Icon name="bot" size={13} tone="secondary" />
+                  <Text
+                    style={{
+                      fontWeight: 500,
+                      fontFamily: 'var(--ds-font-mono)',
+                      fontSize: 12,
+                      maxWidth: 180,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      display: 'inline-block',
+                      verticalAlign: 'bottom',
+                      lineHeight: '17px',
+                    }}
+                  >
+                    {/* C-4：底栏只留状态点+模型名，内部 id 不直出 */}
+                    {currentModel?.name || currentModel?.model || '已配置模型'}
+                  </Text>
+                </span>
+              </ModelSwitcherPanel>
             ) : (
               <ModelSwitcherPanel isDark={isDark}>
                 <span
@@ -680,43 +752,37 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                 </span>
               </ModelSwitcherPanel>
             )}
-            {/* T-117：显存/GPU 指示器已按用户要求整体删除（曾挂在 status.vram 槽位） */}
+            {/* 常驻元素 3：展开入口（本地/后端/测速/用量/控制台都在浮层里） */}
+            <Popover
+              content={statusDetailContent}
+              trigger="click"
+              placement="topLeft"
+              open={statusExpanded}
+              onOpenChange={(open) => { if (open) setStatusExpanded(true); else closeStatusDetail(); }}
+              getPopupContainer={() => document.body}
+              zIndex={DS_Z.slashMenu}
+            >
+              <button
+                type="button"
+                className="ds-status-expand-btn"
+                data-status-id="status.expand"
+                aria-expanded={statusExpanded}
+                aria-label="状态详情"
+                title="状态详情"
+              >
+                状态详情
+                <Icon name={statusExpanded ? 'chevron-down' : 'chevron-up'} size={12} />
+              </button>
+            </Popover>
+            {/* 下载进行中才出现（无下载时组件返回 null），进度不藏进浮层 */}
             <span className="ds-status-slot" data-status-id="status.download">
               <GlobalDownloadBar isDark={isDark} />
             </span>
-            <span
-              onClick={toggleConsole}
-              style={{
-                fontSize: 11,
-                cursor: 'pointer',
-                padding: '2px 7px',
-                borderRadius: 4,
-                backgroundColor: isConsoleOpen ? 'var(--ds-surface-secondary)' : 'transparent',
-                color: isConsoleOpen ? 'var(--ds-primary)' : 'inherit',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontFamily: 'var(--ds-font-mono, monospace)',
-                transition: 'all 0.15s ease',
-              }}
-              title="切换工作台底层控制台 (Ctrl+`)"
-            >
-              <span>{isConsoleRunning ? '⏳' : '>_'}</span>
-              <span>控制台</span>
-              {activeProcessCount > 0 && (
-                <Badge count={activeProcessCount} size="small" style={{ backgroundColor: 'var(--ds-primary)' }} />
-              )}
-            </span>
-            {/* 「v0.1.0」版本号已删除（2026-10-22 用户要求）：版本不属于工作区状态，
-                ShellWiring 测试已同步钉死它不许回潮。 */}
           </Space>
           <Space size={12} align="center" data-status-group="right">
             {/* 编辑器级状态项（本章字数 / 总字数 / 最后修改）由页面 portal 进来：
                 数据在 ChapterEditor 手里，这里只出位置。没打开章节时这个洞是空的。 */}
             <StatusBarHostOutlet />
-            <span className="ds-status-slot" data-status-id="status.token.usage">
-              <TokenUsagePanel />
-            </span>
           </Space>
         </Footer>
       </Layout>
@@ -727,7 +793,9 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
       {/* 全局「技能设置」浮动入口：按当前路由匹配使用地图，命中才显示（2026-10-23） */}
       <SkillSettingPanelHost />
       <DraftPreviewPanel />
-      {isMobileLayout && <MobileBottomNav />}
+      {/* 微插件命令槽位宿主：命令面板选中后在此弹窗运行 */}
+      <MicroPluginCommandHost />
+      {isPhoneLayout && <MobileBottomNav />}
 
       {/* 仅在宽屏/桌面端且处于移动模拟访问时显示右上/右下返回胶囊，移动小屏已有 MobileBottomNav 杜绝重叠 */}
       {!isMobileDevice && isMobileAccess && (

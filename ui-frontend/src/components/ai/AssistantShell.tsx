@@ -129,6 +129,9 @@ export interface AssistantShellProps {
   testId?: string;
   /** 挂到最外层容器上的 ref（全局面板用它判断选区是否在面板内） */
   shellRef?: React.Ref<HTMLDivElement>;
+  /** 头部拖动（悬浮面板移动）：传了头部才可拖，按钮区由调用方在 handler 内放行 */
+  onHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onHeaderDoubleClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
 
 /** 头部固定高度：紧凑 42px */
@@ -255,9 +258,12 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
   closeIcon,
   testId,
   shellRef,
+  onHeaderPointerDown,
+  onHeaderDoubleClick,
 }) => {
   const hasTabs = !!tabs && tabs.length > 0;
-  const mainWidth = Math.max(0, width - (sidebar != null ? sidebarWidth : 0));
+  const shellWidth = Math.max(320, Math.round(width) || 320);
+  const mainWidth = Math.max(0, shellWidth - (sidebar != null ? sidebarWidth : 0));
   const density: AiPanelDensity = mainWidth <= AI_PANEL_NARROW_MAX_WIDTH ? 'narrow' : 'comfortable';
   const hasHeaderTools = extraHeaderTools != null || headerActions != null;
   // 主列较窄时把顶部工具按钮拆到头部第二行：
@@ -265,7 +271,7 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
   // 第 2 行自然排布全部工具按钮（可折行，不裁切、不藏进隐形滚动条）。
   const stackHeaderTools =
     hasHeaderTools &&
-    (hasTabs && tabsPlacement === 'inline' ? mainWidth < 580 : mainWidth < 380);
+    (hasTabs && tabsPlacement === 'inline' ? mainWidth < 420 : mainWidth < 380);
   return (
     <aside
       ref={shellRef}
@@ -278,9 +284,11 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
         position: 'fixed',
         top: 0,
         bottom: 0,
-        right: open ? 0 : -width,
-        width,
-        minWidth: width,
+        right: open ? 0 : -(shellWidth + 24),
+        width: shellWidth,
+        minWidth: shellWidth,
+        visibility: open ? 'visible' : 'hidden',
+        pointerEvents: open ? undefined : 'none',
         height: '100vh',
         boxSizing: 'border-box',
         zIndex: DS_Z.drawer,
@@ -297,31 +305,74 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
            「外框下限」，三处面板各传一次 +1，下一个调用方漏一次就复发同一个 bug。 */
         boxShadow: 'inset 1px 0 0 var(--ds-border)',
         overflow: 'hidden',
-        transition: resizing ? 'none' : 'width 0.2s ease, min-width 0.2s ease, right 0.3s ease',
+        transition: resizing ? 'none' : 'width 0.2s ease, min-width 0.2s ease, right 0.3s ease, visibility 0s linear ' + (open ? '0s' : '0.3s'),
         ...style,
       }}
     >
-      {onResize && (
+      {open && onResize && (
         <div
           data-testid="assistant-shell-resizer"
           onMouseDown={onResize}
           title="拖拽调整面板宽度"
           style={{
             position: 'absolute',
-            left: -3,
+            left: -5,
             top: 0,
             bottom: 0,
-            width: 6,
+            width: 10,
             cursor: 'col-resize',
             zIndex: DS_Z.panel,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
           }}
           onMouseEnter={(e) => {
             e.currentTarget.style.background = 'var(--ds-accent-soft)';
+            const grip = e.currentTarget.firstElementChild as HTMLElement | null;
+            if (grip) {
+              grip.style.background = 'var(--ds-accent)';
+              grip.style.color = 'var(--ds-text-inverse)';
+              grip.style.height = '72px';
+            }
           }}
           onMouseLeave={(e) => {
             e.currentTarget.style.background = 'transparent';
+            const grip = e.currentTarget.firstElementChild as HTMLElement | null;
+            if (grip) {
+              grip.style.background = 'var(--ds-surface-hover)';
+              grip.style.color = 'var(--ds-text-secondary)';
+              grip.style.height = '56px';
+            }
           }}
-        />
+        >
+          {/* 常驻可见的拖拽把手：竖胶囊 + 三点，不悬停也能找到 */}
+          <div
+            aria-hidden="true"
+            style={{
+              width: 14,
+              height: 56,
+              borderRadius: 999,
+              background: 'var(--ds-surface-hover)',
+              border: '1px solid var(--ds-border)',
+              boxShadow: 'var(--ds-shadow-sm)',
+              color: 'var(--ds-text-secondary)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 3,
+              fontSize: 8,
+              lineHeight: 1,
+              transition: 'background 0.15s ease, height 0.15s ease, color 0.15s ease',
+              pointerEvents: 'none',
+              userSelect: 'none',
+            }}
+          >
+            <span>●</span>
+            <span>●</span>
+            <span>●</span>
+          </div>
+        </div>
       )}
 
       {sidebar != null && (
@@ -359,6 +410,9 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
         <AiPanelWidthContext.Provider value={mainWidth}>
         <div
           data-testid="assistant-shell-header"
+          onPointerDown={onHeaderPointerDown}
+          onDoubleClick={onHeaderDoubleClick}
+          title={onHeaderPointerDown ? '拖动移动面板，双击回右下角' : undefined}
           /* 分区顺序（T-329）：header → tools → conversation → composer。
              四个标记与 AiPanelAnatomy.AI_PANEL_REGION_ORDER 同序，测试按 DOM 顺序断言。 */
           data-ai-region="header"

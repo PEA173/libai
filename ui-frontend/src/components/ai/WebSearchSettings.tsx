@@ -6,11 +6,8 @@
  * 文案中性：不解释实现、不出现内部码。
  */
 import { useCallback, useEffect, useState } from 'react';
-import { App, Button, Divider, InputNumber, Select, Space, Switch, Typography } from 'antd';
+import { App, InputNumber, Select, Space, Switch, Typography } from 'antd';
 import client from '@/api/client';
-// T-449：对话连接方式（自动 / 标准 / 备用通道）——设置页这一块顺带承载它，
-// 因为设置页的卡片结构不在本任务可改范围内（views/** 禁止改），而这是最接近「设置项」的落点。
-import { ChatTransportSettings } from './ChatTransportSettings';
 
 const { Text } = Typography;
 
@@ -65,29 +62,30 @@ export function WebSearchSettings() {
     void load();
   }, [load]);
 
-  const save = useCallback(async () => {
+  /* 即时保存（B09）：改哪项存哪项，与设置页其它项一致，不再手点保存 */
+  const save = useCallback(async (next: WebSearchSettingsValue) => {
+    setValue(next);
     setSaving(true);
     try {
       await client.post('/settings/web-search', {
-        enabled: value.enabled,
-        engine: value.engine,
-        max_results: value.maxResults,
+        enabled: next.enabled,
+        engine: next.engine,
+        max_results: next.maxResults,
       });
-      message.success('已保存');
     } catch (err) {
       console.warn('[WebSearchSettings] 保存联网检索设置失败', err);
       message.error('保存失败，请稍后再试');
     } finally {
       setSaving(false);
     }
-  }, [message, value]);
+  }, [message]);
 
   return (
     <Space orientation="vertical" size={12} style={{ width: '100%' }} data-testid="web-search-settings">
       <Space size={12} align="center">
         <Switch
           checked={value.enabled}
-          onChange={(checked) => setValue((v) => ({ ...v, enabled: checked }))}
+          onChange={(checked) => void save({ ...value, enabled: checked })}
           aria-label="联网检索开关"
         />
         <Text>允许 AI 联网查资料</Text>
@@ -99,7 +97,7 @@ export function WebSearchSettings() {
           value={value.engine}
           options={ENGINE_OPTIONS}
           style={{ width: 140 }}
-          onChange={(engine) => setValue((v) => ({ ...v, engine }))}
+          onChange={(engine) => void save({ ...value, engine })}
           aria-label="搜索引擎"
         />
         <Text>结果条数上限</Text>
@@ -107,27 +105,17 @@ export function WebSearchSettings() {
           min={MAX_RESULTS_MIN}
           max={MAX_RESULTS_MAX}
           value={value.maxResults}
-          onChange={(next) =>
-            setValue((v) => ({
-              ...v,
-              maxResults: typeof next === 'number' ? next : v.maxResults,
-            }))
-          }
+          onChange={(next) => {
+            if (typeof next === 'number') void save({ ...value, maxResults: next });
+          }}
           aria-label="结果条数上限"
         />
       </Space>
 
-      <Space size={8}>
-        <Button type="primary" size="small" loading={saving} onClick={() => void save()}>
-          保存
-        </Button>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          查询时会在你这台电脑上打开搜索页并把结果读回来，不需要额外申请任何账号。
-        </Text>
-      </Space>
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        {saving ? '正在保存…' : '修改后自动保存。'}查询时会在你这台电脑上打开搜索页并把结果读回来，不需要额外申请任何账号。
+      </Text>
 
-      <Divider style={{ margin: '4px 0' }} />
-      <ChatTransportSettings />
     </Space>
   );
 }

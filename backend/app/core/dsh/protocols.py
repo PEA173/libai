@@ -181,6 +181,15 @@ class DshResult:
     gate_detail: str = ""
     # 实际应答候选与请求首选不一致时给出可展示、可审计的路由信息；未切换为 None。
     model_fallback: dict | None = None
+    # P1-1：真实计数。None = unknown（裸 spawn 路径拿不到），不许填 0 冒充。
+    tool_calls: int | None = None
+    tokens_used: int | None = None
+    # step usage 明细 {prompt_tokens, completion_tokens, cached_tokens, total_tokens}；
+    # None = 本轮没拿到（裸 spawn），不填 0 冒充。
+    usage: dict | None = None
+    # 本轮续接/新建的内核 session id（非流式与流式同一份落盘复用）。
+    session_id: str = ""
+
 
     def __bool__(self) -> bool:
         return self.ok

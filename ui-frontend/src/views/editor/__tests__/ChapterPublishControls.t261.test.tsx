@@ -123,7 +123,7 @@ describe('T-261 · 发布徽标（a / c）', () => {
     mount();
     const badge = await screen.findByTestId('chapter-publish-badge');
     expect(badge.textContent).toBe(publishedBadge(3));
-    expect(badge.textContent).toBe('已发布 v3');
+    expect(badge.textContent).toBe('已定稿 v3');
   });
 
   it('a-2 未发布章节不渲染任何发布状态元素', async () => {
@@ -135,7 +135,7 @@ describe('T-261 · 发布徽标（a / c）', () => {
     expect(container.textContent).not.toMatch(/已发布/);
     expect(container.textContent).not.toMatch(/未发布/);
     // 发布入口本身是动作，不是状态：它必须还在（否则用户永远没法发布）
-    expect(screen.getByRole('button', { name: '发布' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '标记定稿' })).toBeInTheDocument();
   });
 
   it('c 徽标悬停可见发布时间（title）', async () => {
@@ -143,7 +143,7 @@ describe('T-261 · 发布徽标（a / c）', () => {
     mount();
     const badge = await screen.findByTestId('chapter-publish-badge');
     const title = badge.getAttribute('title') || '';
-    expect(title).toContain('发布时间');
+    expect(title).toContain('标记定稿时间');
     expect(title).toContain('2026-11-02 09:05');
   });
 
@@ -153,7 +153,7 @@ describe('T-261 · 发布徽标（a / c）', () => {
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(BASE));
     expect(screen.queryByTestId('chapter-publish-badge')).toBeNull();
     expect(container.textContent).not.toMatch(/已发布/);
-    expect(screen.getByRole('button', { name: '发布' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '标记定稿' })).toBeInTheDocument();
   });
 });
 
@@ -168,10 +168,10 @@ describe('T-261 · 发布动作（b）', () => {
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(BASE));
     expect(screen.queryByTestId('chapter-publish-badge')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '发布' }));
+    fireEvent.click(screen.getByRole('button', { name: '标记定稿' }));
 
     const badge = await screen.findByTestId('chapter-publish-badge');
-    expect(badge.textContent).toBe('已发布 v3');
+    expect(badge.textContent).toBe('已定稿 v3');
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith(BASE + '/publish', {});
   });
@@ -187,10 +187,10 @@ describe('T-261 · 发布动作（b）', () => {
     await openPanel();
     fireEvent.click(await screen.findByTestId('chapter-version-row-2'));
     await screen.findByTestId('chapter-version-preview');
-    fireEvent.click(screen.getByRole('button', { name: '发布这一版' }));
+    fireEvent.click(screen.getByRole('button', { name: '把这一版标记为定稿' }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(BASE + '/publish', { version: 2 }));
     const badge = await screen.findByTestId('chapter-publish-badge');
-    expect(badge.textContent).toBe('已发布 v2');
+    expect(badge.textContent).toBe('已定稿 v2');
   });
 });
 
@@ -221,12 +221,12 @@ describe('T-261 · 版本记录面板（d）', () => {
     expect(first).toContain('2026-11-02 09:05');
     expect(first).toContain('1800 字');
     expect(first).toContain('手动保存');
-    expect(first).toContain('已发布');
+    expect(first).toContain('已定稿');
     const second = rows[1].textContent || '';
     expect(second).toContain('v2');
     expect(second).toContain('1750 字');
     expect(second).toContain('AI 改写后保存');
-    expect(panel.textContent).not.toContain('已发布 v');
+    expect(panel.textContent).not.toContain('已定稿 v');
 
     fireEvent.click(rows[1]);
     const preview = await screen.findByTestId('chapter-version-preview');
@@ -242,7 +242,7 @@ describe('T-261 · 三种状态文案互不相同（e）', () => {
     stub({ publishState: { published_at: '', published_version: 0 }, versions: [], publishReject: true });
     mount();
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(BASE));
-    fireEvent.click(screen.getByRole('button', { name: '发布' }));
+    fireEvent.click(screen.getByRole('button', { name: '标记定稿' }));
     const error = await screen.findByTestId('chapter-publish-error');
     expect(error.textContent).toBe(PUBLISH_FAILED);
     expect(screen.queryByTestId('chapter-publish-badge')).toBeNull();

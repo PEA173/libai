@@ -180,6 +180,26 @@ KNOWN_RETIRED_MODELS: dict[str, set[str]] = {
     },
 }
 
+# 无别名映射依据、禁止猜改名的模型：同族 z-ai/glm-5.3 已实测 410 下线，
+# 但 glm-5.3-flash 没有实测证据证明它对应哪个可用上游名 —— 不往
+# llm_helper._MODEL_ALIASES 里编造映射，只在诊断时登记提示，让用户换
+# 目录里当前账户已开通的模型。
+UNVERIFIED_MODEL_ALIASES: dict[str, dict[str, str]] = {
+    "nvidia": {
+        "z-ai/glm-5.3-flash": (
+            "该模型名没有可核实的别名映射（同族 glm-5.3 已下线），"
+            "不要改名猜测；请从模型目录里换一个当前账户已开通的模型。"
+        ),
+    },
+}
+
+
+def unverified_model_alias_hint(provider: str = "", model_id: str = "") -> str:
+    """命中无依据别名登记表时返回诊断提示，否则空串。"""
+    pid = (provider or "").strip().lower()
+    mid = (model_id or "").strip().lower()
+    return UNVERIFIED_MODEL_ALIASES.get(pid, {}).get(mid, "")
+
 
 def _retired_cache_path() -> Path:
     from app.core.paths import DATA_DIR
@@ -300,10 +320,18 @@ def classify_failure(
     if reason == REASON_MODEL_RETIRED and model_id:
         record_retired_model(provider, base_url, model_id)
 
+    advice = advice_for(reason)
+    _alias_hint = unverified_model_alias_hint(provider, model_id)
+    if _alias_hint and reason in (
+        REASON_MODEL_MISSING,
+        REASON_MODEL_NOT_ENTITLED,
+        REASON_MODEL_RETIRED,
+    ):
+        advice = f"{advice}{_alias_hint}"
     return {
         "reason": reason,
         "reasonLabel": reason_label(reason),
-        "advice": advice_for(reason),
+        "advice": advice,
         "httpStatus": int(status),
         "requestId": _header_first(headers, _REQUEST_ID_HEADERS),
         "providerMessage": redact(_provider_message(body), secret),

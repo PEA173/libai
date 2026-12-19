@@ -13,8 +13,6 @@ import { normalizePermissionTier } from '../../design-system/copy/plainCopy';
  * 该端点未携带的字段会被 Pydantic 默认值覆盖（mutation_gate_mode 默认 always_ask），
  * 因此必须把整份策略回传，不能只发 workspace_root 一个字段。
  */
-export type WorkspaceTier = 'global' | 'incubation' | 'creative';
-
 export interface WorkspaceRootSnapshot {
   root: string;
   novelId: string;
@@ -42,19 +40,16 @@ const EMPTY_SNAPSHOT: WorkspaceRootSnapshot = {
   unavailable: false,
 };
 
-const entries = new Map<WorkspaceTier, WorkspaceEntry>();
+// 权限/工作区只有一套，不再按场景分入口缓存
+const entry: WorkspaceEntry = {
+  snapshot: { ...EMPTY_SNAPSHOT },
+  raw: null,
+  listeners: new Set(),
+  inflight: null,
+};
 
-function entryFor(tier: WorkspaceTier): WorkspaceEntry {
-  const hit = entries.get(tier);
-  if (hit) return hit;
-  const created: WorkspaceEntry = {
-    snapshot: { ...EMPTY_SNAPSHOT },
-    raw: null,
-    listeners: new Set(),
-    inflight: null,
-  };
-  entries.set(tier, created);
-  return created;
+function entryFor(): WorkspaceEntry {
+  return entry;
 }
 
 function emit(entry: WorkspaceEntry) {
@@ -72,7 +67,7 @@ function unwrap(res: any): Record<string, any> {
 }
 
 /** 整份策略的写回请求体：字段名与后端 AgentSecurityPolicyRequest 逐字对应 */
-function buildPostBody(raw: Record<string, any> | null, patch: Record<string, unknown>, tier: WorkspaceTier) {
+function buildPostBody(raw: Record<string, any> | null, patch: Record<string, unknown>) {
   const source = raw ?? {};
   const capabilities =
     source.capabilities && typeof source.capabilities === 'object' ? source.capabilities : {};
@@ -83,7 +78,6 @@ function buildPostBody(raw: Record<string, any> | null, patch: Record<string, un
     allow_terminal: Boolean(source.allow_terminal ?? source.allowTerminal ?? false),
     autonomous_whitelist: Array.isArray(source.autonomous_whitelist) ? source.autonomous_whitelist : [],
     capabilities,
-    tier,
   };
   // access_mode 缺失时不带（后端 None = 沿用既有档位），带了就折成四档真源里的值
   const accessMode = source.access_mode ?? source.accessMode;
@@ -91,12 +85,12 @@ function buildPostBody(raw: Record<string, any> | null, patch: Record<string, un
   return { ...body, ...patch };
 }
 
-async function fetchPolicy(tier: WorkspaceTier): Promise<void> {
-  const entry = entryFor(tier);
+async function fetchPolicy(): Promise<void> {
+  const entry = entryFor();
   if (entry.inflight) return entry.inflight;
   entry.inflight = (async () => {
     try {
-      const res: any = await client.get('/settings/agent-policy', { params: { tier } });
+      const res: any = await client.get('/settings/agent-policy');
       const data = unwrap(res);
       entry.raw = data;
       applySnapshot(entry, {
@@ -117,16 +111,15 @@ async function fetchPolicy(tier: WorkspaceTier): Promise<void> {
 }
 
 async function saveWorkspace(
-  tier: WorkspaceTier,
   patch: Record<string, unknown>,
 ): Promise<void> {
-  const entry = entryFor(tier);
+  const entry = entryFor();
   // 读不到整份策略就不许盲写：缺字段的 POST 会把别的开关打回默认值
-  if (!entry.raw) await fetchPolicy(tier);
+  if (!entry.raw) await fetchPolicy();
   if (!entry.raw) throw new Error('policy_unavailable');
   applySnapshot(entry, { saving: true });
   try {
-    await client.post('/settings/agent-policy', buildPostBody(entry.raw, patch, tier), {
+    await client.post('/settings/agent-policy', buildPostBody(entry.raw, patch), {
       headers: { 'X-Silent-Error': '1' },
     });
     entry.raw = { ...entry.raw, ...patch } as Record<string, unknown>;
@@ -142,27 +135,27 @@ async function saveWorkspace(
   }
 }
 
-export function useWorkspaceRoot(tier: WorkspaceTier = 'global') {
-  const [snapshot, setSnapshot] = useState<WorkspaceRootSnapshot>(() => entryFor(tier).snapshot);
+export function useWorkspaceRoot() {
+  const [snapshot, setSnapshot] = useState<WorkspaceRootSnapshot>(() => entryFor().snapshot);
 
   useEffect(() => {
-    const entry = entryFor(tier);
+    const entry = entryFor();
     setSnapshot(entry.snapshot);
     const listener = () => setSnapshot(entry.snapshot);
     entry.listeners.add(listener);
-    void fetchPolicy(tier);
+    void fetchPolicy();
     return () => {
       entry.listeners.delete(listener);
     };
-  }, [tier]);
+  }, []);
 
   const saveRoot = useCallback(
-    (value: string) => saveWorkspace(tier, { workspace_root: value.trim() }),
-    [tier],
+    (value: string) => saveWorkspace({ workspace_root: value.trim() }),
+    [],
   );
   const saveNovelId = useCallback(
-    (value: string) => saveWorkspace(tier, { workspace_novel_id: value.trim() }),
-    [tier],
+    (value: string) => saveWorkspace({ workspace_novel_id: value.trim() }),
+    [],
   );
 
   return { ...snapshot, saveRoot, saveNovelId };

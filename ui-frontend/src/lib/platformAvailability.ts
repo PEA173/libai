@@ -1,11 +1,12 @@
 /**
  * 平台可用性总开关（唯一真源）。
  *
- * 暂时下架红果短剧：后端采集适配器、登录弹窗、榜单接口都保留，只把「入口」从
- * 平台选择器 / 跨平台迁移 / 跨平台提示文案里藏起来。恢复时把
- * HONGGUO_PLATFORM_ENABLED 改回 true 即可，不需要回滚代码。
+ * 红果短剧已恢复上架（2026-12-19）：榜单无公开免登录数据，须连接短剧创作者
+ * 账号后由后端信号源端点（/ranking/hongguo-signal/*）供数；未连接时前端只
+ * 显示诚实空态，不编数据。如需再次下架，把 HONGGUO_PLATFORM_ENABLED 改回
+ * false 即可藏起入口，不需要回滚代码。
  */
-export const HONGGUO_PLATFORM_ENABLED = false;
+export const HONGGUO_PLATFORM_ENABLED = true;
 
 const DISABLED_PLATFORM_IDS = new Set<string>(
   HONGGUO_PLATFORM_ENABLED ? [] : ['hongguo'],

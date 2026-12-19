@@ -24,7 +24,7 @@ from typing import Awaitable, Callable
 
 import aiosqlite
 
-from app.core.paths import DATABASE_PATH
+from app.core.paths import CRAWLER_DB_PATH, DATABASE_PATH
 from app.core.prompt_registry import get_prompt
 from app.core.output_hygiene import scrub_internal_handles, scrub_internal_handles_obj
 
@@ -797,6 +797,246 @@ async def _summarize_large_assets(assets: list[dict]) -> list[dict]:
     return summarized or assets
 
 
+def _fusion_model() -> tuple[str | None, str | None]:
+    """统一取熔炼模型：env 优先，否则走网关当前默认模型，避免各阶段模型漂移。"""
+    m = (os.getenv("FUSION_MODEL") or "").strip()
+    p = (os.getenv("FUSION_PROVIDER") or "").strip()
+    if m:
+        return (p or None), m
+    try:
+        from app.core.llm_helper import get_default_model_from_config
+
+        prov, model, _key, _url = get_default_model_from_config()
+        return (prov or None), (model or None)
+    except Exception as exc:
+        logger.debug("[Fusion] 读取默认模型失败: %s", exc)
+        return None, None
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_NON_WORD_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]+")
+
+
+def _norm_text(value: str) -> str:
+    return _NON_WORD_RE.sub("", _TAG_RE.sub("", str(value or ""))).lower()
+
+
+def _ngrams(text: str, n: int = 6) -> set[str]:
+    s = _norm_text(text)
+    if len(s) < n:
+        return {s} if s else set()
+    return {s[i:i + n] for i in range(len(s) - n + 1)}
+
+
+def _ngram_overlap(a: str, b: str, n: int = 6) -> float:
+    """a 的 n-gram 有多大比例命中 b（0~1）——确定性相似度，不调模型。"""
+    ga, gb = _ngrams(a, n), _ngrams(b, n)
+    if not ga or not gb:
+        return 0.0
+    return round(len(ga & gb) / len(ga), 4)
+
+
+def _title_bigram_sim(a: str, b: str) -> float:
+    na, nb = _norm_text(a), _norm_text(b)
+    if len(na) < 2 or len(nb) < 2:
+        return 0.0
+    ga = {na[i:i + 2] for i in range(len(na) - 1)}
+    gb = {nb[i:i + 2] for i in range(len(nb) - 1)}
+    return round(len(ga & gb) / max(1, len(ga | gb)), 4)
+
+
+def _assets_full_text(assets: list[dict]) -> str:
+    return "\n".join(effective_asset_content(a) for a in assets if effective_asset_content(a))
+
+
+def _source_titles(assets: list[dict]) -> list[str]:
+    return [str(a.get("source_work_title") or "").strip("《》 ") for a in assets if a.get("source_work_title")]
+
+
+def _input_homogeneity(assets: list[dict]) -> dict:
+    """输入同质度：所选源书之间的 6-gram 重合（只看文本，不调模型）。"""
+    by_src: dict[str, list[str]] = {}
+    for a in assets:
+        content = effective_asset_content(a)
+        if content:
+            by_src.setdefault(str(a.get("source_work_title") or "未命名来源"), []).append(content)
+    merged = {k: "\n".join(v) for k, v in by_src.items()}
+    names = list(merged)
+    pairs: list[dict] = []
+    if len(names) >= 2:
+        import itertools
+
+        for x, y in itertools.combinations(names, 2):
+            sim = max(_ngram_overlap(merged[x], merged[y]), _ngram_overlap(merged[y], merged[x]))
+            pairs.append({"a": x, "b": y, "similarity": sim})
+    avg = round(sum(p["similarity"] for p in pairs) / len(pairs), 4) if pairs else 0.0
+    level = "high" if avg >= 0.35 else ("medium" if avg >= 0.2 else "low")
+    warn = ""
+    if level == "high":
+        warn = f"所选 {len(names)} 本源书文本高度同质（平均重合 {avg:.0%}），熔出来大概率是同类换皮；建议补 1 本跨题材源书"
+    elif level == "medium":
+        warn = f"所选源书有中度同质（平均重合 {avg:.0%}），注意三个方向必须换故事发动机而非换皮"
+    return {"source_count": len(names), "avg_similarity": avg, "level": level, "pairs": pairs, "warning": warn}
+
+
+def _detect_decision_conflicts(decisions: list[dict] | None) -> list[str]:
+    """确定性冲突检测：重复议题 / 已否决议题仍出现在采纳项里。"""
+    conflicts: list[str] = []
+    items = [d for d in (decisions or []) if isinstance(d, dict)]
+    seen: dict[str, str] = {}
+    for d in items:
+        topic = str(d.get("topic") or "").strip()
+        chosen = str(d.get("chosen") or "").strip()
+        verdict = str(d.get("verdict") or DECISION_ADOPT)
+        if topic and topic in seen and seen[topic] != f"{verdict}:{chosen}":
+            conflicts.append(f"议题「{topic}」被反复拍板且内容不一致（后拍覆盖先拍）")
+        if topic:
+            seen[topic] = f"{verdict}:{chosen}"
+    rejected_topics = [str(d.get("topic") or "").strip() for d in items if str(d.get("verdict")) == DECISION_REJECT and str(d.get("topic") or "").strip()]
+    adopted_chosen = "\n".join(str(d.get("chosen") or "") for d in items if str(d.get("verdict")) != DECISION_REJECT)
+    for rt in rejected_topics:
+        if rt and rt in adopted_chosen:
+            conflicts.append(f"已否决的议题「{rt}」仍被写进采纳的机制里，请确认取舍")
+    return conflicts
+
+
+def _load_external_clash_books(category_terms: list[str], limit: int = 300) -> list[dict]:
+    """从 crawler.db 取同分类在榜书（书名/简介/标签），作为外部撞车比对库。"""
+    try:
+        import sqlite3
+
+        con = sqlite3.connect(str(CRAWLER_DB_PATH), timeout=8.0)
+        con.row_factory = sqlite3.Row
+        terms = [x for x in category_terms if x][:6]
+        if terms:
+            where = " OR ".join(["category LIKE ?"] * len(terms))
+            params = [f"%{x}%" for x in terms]
+            sql = (
+                "SELECT name, category, tags, description FROM ranking_books "
+                f"WHERE platform='fanqie' AND name IS NOT NULL AND name<>'' AND ({where}) "
+                "ORDER BY CAST(heat AS INTEGER) DESC LIMIT ?"
+            )
+            rows = con.execute(sql, (*params, limit)).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT name, category, tags, description FROM ranking_books "
+                "WHERE platform='fanqie' AND name IS NOT NULL AND name<>'' "
+                "ORDER BY CAST(heat AS INTEGER) DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        con.close()
+        from app.services.pua_mapping import clean_ranking_text as _clean
+
+        return [
+            {"name": _clean(str(r["name"] or "")), "category": _clean(str(r["category"] or "")),
+             "tags": _clean(str(r["tags"] or "")), "description": _clean(str(r["description"] or ""))}
+            for r in rows
+        ]
+    except Exception as exc:
+        logger.debug("[Fusion] 读取外部撞车库失败: %s", exc)
+        return []
+
+
+def _deterministic_originality(
+    blueprint_text: str, assets: list[dict], category_terms: list[str],
+) -> dict:
+    """确定性原创度：来源 n-gram 重合率 + 榜单同分类书名/简介撞车（不再只靠模型自评）。"""
+    source_text = _assets_full_text(assets)
+    source_overlap = _ngram_overlap(blueprint_text, source_text, 8)
+    # 书名：从蓝图开头/定位里抓《...》或取故事核心前 12 字做比对
+    titles = re.findall(r"《([^》]{2,30})》", blueprint_text)[:6]
+    ext_books = _load_external_clash_books(category_terms)
+    ext_hits: list[dict] = []
+    if ext_books:
+        for bk in ext_books:
+            t_sim = max((_title_bigram_sim(t, bk["name"]) for t in titles), default=0.0)
+            d_overlap = _ngram_overlap(blueprint_text, f"{bk['name']}{bk['description']}", 8)
+            if t_sim >= 0.45 or d_overlap >= 0.06:
+                ext_hits.append({
+                    "book": bk["name"], "category": bk["category"],
+                    "title_similarity": t_sim, "content_overlap": d_overlap,
+                })
+        ext_hits.sort(key=lambda x: (-(x["title_similarity"] * 2 + x["content_overlap"]), x["book"]))
+    top_ext = ext_hits[:3]
+    risk_score = 0.0
+    if source_overlap >= 0.12:
+        risk_score += 45
+    elif source_overlap >= 0.06:
+        risk_score += 20
+    if top_ext:
+        risk_score += 50 if top_ext[0]["title_similarity"] >= 0.45 else 25
+        if any(h["content_overlap"] >= 0.2 for h in top_ext):
+            risk_score += 25
+    deterministic_score = int(max(0, min(100, round(100 - risk_score))))
+    level = "high" if risk_score >= 50 else ("medium" if risk_score >= 20 else "low")
+    return {
+        "source_ngram_overlap": source_overlap,
+        "external_clash_hits": top_ext,
+        "clash_lookup_size": len(ext_books),
+        "deterministic_score": deterministic_score,
+        "risk_level": level,
+        "basis": "8-gram 重合率 + crawler.db 同分类在榜书书名 bigram / 简介重合（确定性，不调模型）",
+    }
+
+
+def _structure_score_candidate(cand: dict, assets: list[dict], other_titles: list[str]) -> tuple[int, list[str]]:
+    """候选方向结构分（确定性 60~99）：完备度 + 可执行度 − 与来源重合 − 书名撞车。"""
+    notes: list[str] = []
+    score = 60.0
+    fields = ["title", "tagline", "genre_tags", "core_hook", "fusion_rationale", "opening_10_chapters_preview"]
+    filled = sum(1 for f in fields if (cand.get(f) if not isinstance(cand.get(f), list) else cand.get(f)))
+    score += filled * 3
+    if len(str(cand.get("core_hook") or "")) >= 40:
+        score += 4
+    else:
+        notes.append("核心机制过短")
+    if len(str(cand.get("opening_10_chapters_preview") or "")) >= 60:
+        score += 4
+    else:
+        notes.append("前十章预览过短")
+    blob = " ".join(str(cand.get(f) or "") for f in fields)
+    if re.search(r"(条件|代价|限制|触发|规则|机制)", blob):
+        score += 3
+    if re.search(r"第\s*[1一][-~到至]?\s*[3三]?\s*章", blob):
+        score += 2
+    overlap = _ngram_overlap(blob, _assets_full_text(assets), 6)
+    if overlap >= 0.25:
+        score -= 12
+        notes.append(f"与来源文本重合 {overlap:.0%}")
+    elif overlap >= 0.12:
+        score -= 5
+    for st in _source_titles(assets) + other_titles:
+        if _title_bigram_sim(cand.get("title") or "", st) >= 0.55:
+            score -= 10
+            notes.append(f"书名与《{st}》撞车")
+            break
+    final = int(max(60, min(99, round(score))))
+    return final, notes
+
+
+# 融合方式/拆法：内部英文枚举绝不原样拼进 prompt（批2C），给模型人话说明
+OPERATOR_PROMPT_TEXT = {
+    "skin_swap": "骨肉替换：保留一本的剧情骨架，换上另一本的世界观与人物外皮（换皮不换骨）",
+    "collision": "冲突对撞：让两本的核心机制互相冲突，从对撞里长出新冲突",
+    "inversion": "合成反转：把常见套路反过来做，用反转当卖点",
+    "cross_grafting": "交叉嫁接：把一本的体系嫁接到另一本的题材上（如修仙体系嫁进都市）",
+}
+TEMPLATE_PROMPT_TEXT = {
+    "double_deep": "双书深拆：两本源书都拆深，再融合",
+    "triple_puzzle": "三线拼图：三条线各取一块拼成新书",
+    "one_deep_one_skin": "一本深拆、一本换皮：一本拆骨架，另一本只借外皮",
+}
+
+
+def operator_prompt_text(operator: str) -> str:
+    """英文枚举→人话；未知值不原样透传英文码，退回通用说法。"""
+    return OPERATOR_PROMPT_TEXT.get((operator or "").strip(), "由你按素材特点选择合适的融合方式")
+
+
+def template_prompt_text(template: str) -> str:
+    return TEMPLATE_PROMPT_TEXT.get((template or "").strip(), "按素材数量选择合适的拆法")
+
+
 async def propose_decisions(session_id: str, assets: list[dict], need: str = "",
                           operator: str = "") -> dict:
     """AI 给出融合主张（讨论第一步）：逐条 topic + 建议 + 理由 + 备选 + 风险。
@@ -813,7 +1053,7 @@ async def propose_decisions(session_id: str, assets: list[dict], need: str = "",
 
     parts = ["【已选书 / 熔卡（机制素材）】", assets_text]
     if (operator or "").strip():
-        parts += ["", f"【融合算子】{operator.strip()}"]
+        parts += ["", f"【融合方式】{operator_prompt_text(operator)}"]
     if decided_text:
         parts += ["", "【作者此前已拍板的决策（新主张不得与之矛盾）】", decided_text]
     if (need or "").strip():
@@ -829,8 +1069,8 @@ async def propose_decisions(session_id: str, assets: list[dict], need: str = "",
                 )},
                 {"role": "user", "content": user_prompt},
             ],
-            model=os.getenv("FUSION_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
-            provider=os.getenv("FUSION_PROVIDER", "nvidia"),
+            model=_fusion_model()[1],
+            provider=_fusion_model()[0],
             temperature=0.8,
             max_tokens=2400,
             feature_domain="fusion_workspace",
@@ -903,28 +1143,36 @@ async def generate_candidates(
     """第一阶段：自动拆书提纯（通用技巧 vs 不可复制设定）+ 生成 3 套带评分原创融合方向。"""
     from app.core.llm_helper import call_llm
 
+    harmony_assets = assets
     assets = await _summarize_large_assets(assets)
     assets_text = _build_assets_prompt_text(assets)
     decided_text = decisions_prompt_text(await get_decisions(session_id))
+    homogeneity = _input_homogeneity(harmony_assets)
+    decision_conflicts = _detect_decision_conflicts(await get_decisions(session_id))
 
-    parts = ["【已选对标源作品 / 创作资产】", assets_text]
+    parts = ["【已选对标源作品 / 创作素材】", assets_text]
     if (operator or "").strip():
-        parts += ["", f"【融合算子倾向】{operator.strip()}"]
+        parts += ["", f"【融合方式倾向】{operator_prompt_text(operator)}"]
     if decided_text:
         parts += ["", "【作者已拍板约束】", decided_text]
+    if decision_conflicts:
+        parts += ["", "【编辑冲突提醒（生成时必须避免把冲突项同时写进方案）】", "\n".join(f"- {c}" for c in decision_conflicts)]
+    if homogeneity.get("warning"):
+        parts += ["", f"【输入同质度提醒】{homogeneity['warning']}"]
     if (need or "").strip():
         parts += ["", "【作者补充诉求】", need.strip()[:2000]]
     parts += ["", "请完成源书自动拆解提纯，并给出 3 套高区分度、带商业潜力评分的原创融合方向 JSON。"]
     user_prompt = "\n".join(parts)
 
+    gen_provider, gen_model = _fusion_model()
     try:
         raw = await call_llm(
             messages=[
                 {"role": "system", "content": get_prompt("fusion_candidates", FUSION_CANDIDATES_PROMPT_DEFAULT)},
                 {"role": "user", "content": user_prompt},
             ],
-            model=os.getenv("FUSION_MODEL") or None,
-            provider=os.getenv("FUSION_PROVIDER") or None,
+            model=gen_model,
+            provider=gen_provider,
             temperature=0.85,
             max_tokens=3200,
             feature_domain="fusion_workspace",
@@ -934,7 +1182,10 @@ async def generate_candidates(
             raise ValueError("候选方向生成结果不是 JSON 对象")
     except Exception as e:
         logger.error("[融合工作台] 自动拆解与候选方向生成失败: %s", e)
-        return {"deconstruction": [], "candidates": [], "ai_available": False, "error": str(e)}
+        return {
+            "deconstruction": [], "candidates": [], "ai_available": False, "error": str(e),
+            "input_homogeneity": homogeneity, "decision_conflicts": decision_conflicts,
+        }
 
     raw_decon = parsed.get("deconstruction") or []
     deconstruction: list[dict] = []
@@ -963,15 +1214,17 @@ async def generate_candidates(
             if not title:
                 continue
             try:
-                score = max(60, min(99, int(item.get("score") or 85)))
+                model_self_score = max(0, min(100, int(item.get("score") or 0)))
             except (TypeError, ValueError):
-                score = 85
+                model_self_score = 0
             tags = [str(t).strip()[:20] for t in (item.get("genre_tags") or []) if str(t).strip()][:6]
             candidates.append({
                 "id": str(item.get("id") or f"cand-{idx + 1}"),
                 "title": title[:60],
                 "tagline": str(item.get("tagline") or "").strip()[:200],
-                "score": score,
+                "score": 0,
+                "model_self_score": model_self_score,
+                "score_notes": [],
                 "genre_tags": tags,
                 "core_hook": str(item.get("core_hook") or "").strip()[:600],
                 "fusion_rationale": str(item.get("fusion_rationale") or "").strip()[:600],
@@ -979,14 +1232,29 @@ async def generate_candidates(
             })
 
     if not candidates:
-        return {"deconstruction": deconstruction, "candidates": [], "ai_available": False, "error": "模型未生成有效候选方向"}
+        return {
+            "deconstruction": deconstruction, "candidates": [], "ai_available": False,
+            "error": "模型未生成有效候选方向",
+            "input_homogeneity": homogeneity, "decision_conflicts": decision_conflicts,
+        }
 
-    candidates.sort(key=lambda c: c["score"], reverse=True)
+    # 结构分（确定性）排序：不再信模型自报的 60~99
+    titles = [c["title"] for c in candidates]
+    for idx, c in enumerate(candidates):
+        others = [x for j, x in enumerate(titles) if j != idx]
+        sc, notes = _structure_score_candidate(c, assets, others)
+        c["score"] = sc
+        c["score_notes"] = notes
+        c["score_basis"] = "structure_score=完备度+可执行度−来源重合−书名撞车（确定性）；model_self_score 仅供参考"
+    candidates.sort(key=lambda c: (c["score"], c.get("model_self_score") or 0), reverse=True)
     return {
         "deconstruction": deconstruction,
         "candidates": candidates,
         "ai_available": True,
         "error": "",
+        "input_homogeneity": homogeneity,
+        "decision_conflicts": decision_conflicts,
+        "generation_model": gen_model or "",
     }
 
 
@@ -1015,14 +1283,19 @@ async def generate_blueprint(session_id: str, assets: list[dict], recipe: dict,
     decisions = recipe.get("decisions") or await get_decisions(session_id)
     decisions_text = decisions_prompt_text(decisions)
 
+    raw_assets = list(assets)
     assets = await _summarize_large_assets(assets)
+    summarized_mode = [a.get("id") for a in assets] != [a.get("id") for a in raw_assets]
+    full_chars = sum(len(effective_asset_content(a)) for a in raw_assets)
     assets_text = _build_assets_prompt_text(assets)
-    recipe_text = f"融合算子：{operator}\n模板：{template}"
+    homogeneity = _input_homogeneity(raw_assets)
+    decision_conflicts = _detect_decision_conflicts(decisions)
+    recipe_text = f"融合方式：{operator_prompt_text(operator)}\n拆法：{template_prompt_text(template)}"
     if custom_prompt:
         recipe_text += f"\n作者诉求：{custom_prompt}"
 
     user_prompt = (
-        "【创作资产】\n"
+        "【创作素材】\n"
         f"{assets_text}\n\n"
         "【融合配方】\n"
         f"{recipe_text}\n\n"
@@ -1032,36 +1305,83 @@ async def generate_blueprint(session_id: str, assets: list[dict], recipe: dict,
             "【作者逐条拍板的融合决策（这是本次生成的硬约束，优先于任何通用套路）】\n"
             f"{decisions_text}\n\n"
         )
+    if decision_conflicts:
+        user_prompt += (
+            "【编辑冲突提醒（必须在 writing_rules 点明取舍，不得把冲突项同时写死）】\n"
+            + "\n".join(f"- {c}" for c in decision_conflicts) + "\n\n"
+        )
+    if homogeneity.get("warning"):
+        user_prompt += f"【输入同质度提醒】{homogeneity['warning']}\n\n"
     user_prompt += "请基于以上资产机制与作者决策，生成融合创作方案 JSON。"
 
     ai_available = True
     error = ""
+    model = _fusion_model()[1] or ""
+    provider = _fusion_model()[0] or ""
+    system_prompt = get_prompt(
+        "fusion_write",
+        get_prompt("fusion_blueprint", FUSION_BLUEPRINT_PROMPT_DEFAULT),
+    )
+    parsed = None
+    raw = ""
     try:
-        # 默认走同机可用的 NVIDIA 模型；本地 qwen 未拉取时不再空等 90s。
-        model = os.getenv("FUSION_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
-        provider = os.getenv("FUSION_PROVIDER", "nvidia")
         raw = await call_llm(
             messages=[
-                {"role": "system", "content": get_prompt(
-                    "fusion_write",
-                    get_prompt("fusion_blueprint", FUSION_BLUEPRINT_PROMPT_DEFAULT),
-                )},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            model=model,
-            provider=provider,
+            model=model or None,
+            provider=provider or None,
             temperature=0.85,
-            max_tokens=4000,
+            max_tokens=6000,
             feature_domain="fusion_workspace",
         )
         parsed = _parse_json(raw)
         if not isinstance(parsed, dict):
             raise ValueError("生成结果不是 JSON 对象")
     except Exception as e:
-        logger.error("[融合工作台] Blueprint 生成失败（AI 暂不可用，保留 session）: %s", e)
-        ai_available = False
+        logger.warning("[融合工作台] Blueprint 首次生成/解析失败，尝试低温 JSON 修复: %s", e)
         error = str(e)
         parsed = None
+
+    # 解析失败时的唯一一次兜底：低温把已有草稿整理为合法 JSON（不重新创作）
+    if parsed is None and (raw or "").strip():
+        try:
+            repaired_raw = await call_llm(
+                messages=[
+                    {"role": "system", "content": (
+                        "你是严格 JSON 结构整理器。把用户给出的融合方案草稿无损整理为合法 JSON 对象，"
+                        "字段为：positioning/target_reader/selling_points/story_core/worldview/characters/"
+                        "main_conflict/plot_framework/opening_hook/pleasure_mechanism/rhythm/"
+                        "commercial_strategy/writing_rules/brainhole_20（20 项字符串数组）。"
+                        "保留原有内容不删改，只输出纯 JSON。"
+                    )},
+                    {"role": "user", "content": str(raw)[:12000]},
+                ],
+                model=model or None,
+                provider=provider or None,
+                temperature=0.2,
+                max_tokens=6000,
+                feature_domain="fusion_workspace",
+            )
+            parsed = _parse_json(repaired_raw)
+        except Exception as repair_exc:
+            logger.warning("[融合工作台] Blueprint JSON 修复也失败: %s", repair_exc)
+
+    if not isinstance(parsed, dict):
+        ai_available = False
+        parsed = None
+    else:
+        # 关键字段校验：空方案/占位方案不落库（以前会把 13 个空字段的蓝图写进 DB）
+        key_filled = sum(1 for f in ("positioning", "story_core", "worldview", "characters", "plot_framework", "opening_hook") if str(parsed.get(f) or "").strip())
+        if key_filled < 3 or not str(parsed.get("story_core") or "").strip():
+            logger.warning("[融合工作台] Blueprint 关键字段缺失（%d/6），不落库", key_filled)
+            ai_available = False
+            error = error or "模型返回的方案缺少关键字段（空方案不落库）"
+            parsed = None
+
+    if parsed is None:
+        return {"blueprint": None, "ai_available": ai_available, "error": error, "aborted": False}
 
     # 组装 Blueprint（AI 字段或空串 fallback；严禁 str(list) 泄漏 ['...'] 原始 Python 语法）
     def _format_blueprint_field(val) -> str:
@@ -1086,17 +1406,15 @@ async def generate_blueprint(session_id: str, assets: list[dict], recipe: dict,
         return str(val).strip()
 
     blueprint_fields = {}
-    if isinstance(parsed, dict):
-        for f in BLUEPRINT_FIELDS:
-            blueprint_fields[f] = _format_blueprint_field(parsed.get(f))
-    else:
-        for f in BLUEPRINT_FIELDS:
-            blueprint_fields[f] = ""
+    for f in BLUEPRINT_FIELDS:
+        blueprint_fields[f] = _format_blueprint_field(parsed.get(f))
+    brainhole_20 = parsed.get("brainhole_20") if isinstance(parsed.get("brainhole_20"), list) else []
+    brainhole_20 = [str(x).strip()[:600] for x in brainhole_20 if str(x).strip()][:20]
 
     # 来源血缘：记录每个资产参与情况（即使 AI 失败也保留资产快照）
     source_assets = []
     trace_sources = []
-    for a in assets:
+    for a in raw_assets:
         eff = effective_asset_content(a)
         if not eff:
             continue
@@ -1106,7 +1424,7 @@ async def generate_blueprint(session_id: str, assets: list[dict], recipe: dict,
             "asset_type": a.get("asset_type", "other"),
             "asset_type_label": ASSET_TYPE_LABELS.get(a.get("asset_type", ""), "其他"),
             "title": a.get("title") or "",
-            "content": eff[:800],
+            "content": eff[:2000],
             "source_work_title": src_title,
             "source_type": a.get("source_type") or "",
         })
@@ -1118,6 +1436,16 @@ async def generate_blueprint(session_id: str, assets: list[dict], recipe: dict,
         "template": template,
         # 血缘里记下"这次是照哪些拍板决策写的"：版本快照据此把 decisions 一并回滚
         "decisions": decisions,
+        "decision_conflicts": decision_conflicts,
+        "input_homogeneity": {k: v for k, v in homogeneity.items() if k != "pairs"},
+        "read_mode": {
+            "summarized": bool(summarized_mode),
+            "source_full_chars": full_chars,
+            "note": "summarized=true 表示原文超预算后被 LLM 摘要（有损），细节结论需回原文核对",
+        },
+        "generation": {"model": model, "provider": provider, "temperature": 0.85},
+        "brainhole_20": brainhole_20,
+        "brainhole_20_count": len(brainhole_20),
         "generated_at": _now_iso(),
         "note": "本方案为资产机制的原创化重组建议；机制选择来自作者逐条拍板的决策。",
     }
@@ -1229,10 +1557,36 @@ async def list_blueprints(session_id: str) -> list[dict]:
         await db.close()
 
 
+def confirmed_modules_of(bp: dict) -> list[str]:
+    trace = bp.get("traceability") or {}
+    raw = trace.get("confirmed_modules") or []
+    return [str(x) for x in raw if str(x) in BLUEPRINT_FIELDS]
+
+
+def unconfirmed_modules(bp: dict) -> list[str]:
+    """有内容但作者还没逐模块采用的模块（整体确认采用的门禁判据）。"""
+    confirmed = set(confirmed_modules_of(bp))
+    return [f for f in BLUEPRINT_FIELDS
+            if str(bp.get(f) or "").strip() and f not in confirmed]
+
+
 async def update_blueprint(session_id: str, blueprint_id: str, patch: dict) -> dict | None:
-    """作者手动编辑方案字段 / 确认采用（status → adopted）"""
+    """作者手动编辑方案字段 / 确认采用（status → adopted）。
+
+    confirmed_modules（逐模块采用清单）落 traceability JSON，不新增列；
+    编辑/丢弃某模块时前端同步把它移出清单，确认态不冒充新内容。
+    """
     allowed = set(BLUEPRINT_FIELDS) | {"status"}
     fields = {k: v for k, v in patch.items() if k in allowed and v is not None}
+    if patch.get("confirmed_modules") is not None:
+        bp = await get_blueprint(session_id, blueprint_id)
+        if not bp:
+            return None
+        trace = dict(bp.get("traceability") or {})
+        trace["confirmed_modules"] = [
+            str(x) for x in patch["confirmed_modules"] if str(x) in BLUEPRINT_FIELDS
+        ]
+        fields["traceability"] = json.dumps(trace, ensure_ascii=False)
     if not fields:
         return await get_blueprint(session_id, blueprint_id)
     assignments = ", ".join(f"{k} = ?" for k in fields)
@@ -1479,12 +1833,16 @@ async def run_originality_check(session_id: str, blueprint_id: str, source_asset
         "请执行创作相似度辅助检查，输出 JSON。"
     )
 
+    # 确定性原创度（n-gram 重合 + crawler.db 同分类在榜书撞车）：不依赖模型、不会被模型"自评高"糊弄
+    det = _deterministic_originality(blueprint_text, assets, [])
     try:
         raw = await call_llm(
             messages=[
                 {"role": "system", "content": get_prompt("originality_check", ORIGINALITY_CHECK_PROMPT_DEFAULT)},
                 {"role": "user", "content": user_prompt},
             ],
+            model=_fusion_model()[1] or None,
+            provider=_fusion_model()[0] or None,
             temperature=0.2,
             max_tokens=2000,
             feature_domain="fusion_workspace",
@@ -1501,6 +1859,15 @@ async def run_originality_check(session_id: str, blueprint_id: str, source_asset
             "_checked_at": _now_iso(),
             "error": str(e),
         }
+    parsed["deterministic"] = det
+    if det["risk_level"] == "high":
+        parsed["structure_similarity_risk"] = "high"
+        try:
+            llm_score = int(parsed.get("overall_score")) if parsed.get("overall_score") is not None else 100
+        except (TypeError, ValueError):
+            llm_score = 100
+        parsed["overall_score"] = min(llm_score, det["deterministic_score"])
+        parsed["warning"] = (str(parsed.get("warning") or "") + f" 确定性检查判定高风险（来源重合 {det['source_ngram_overlap']:.0%}，外部疑似撞车：{', '.join(h['book'] for h in det['external_clash_hits'][:2]) or '无'}），已下调总分。").strip()
 
     # 落库到方案
     db = await _connect()
@@ -1527,6 +1894,17 @@ async def mark_incubated(session_id: str, blueprint_id: str, project_id: str) ->
     孵化项目容器由前端 IndexedDB 创建（useIncubationStore），
     后端在此记录 project_id 血缘并置方案为 adopted（作者确认）。
     """
+    existing = await get_blueprint(session_id, blueprint_id)
+    if not existing:
+        raise ValueError(f"方案不存在: {blueprint_id}")
+    prev_project = str((existing.get("legacy_seed_json") or {}).get("incubation_project_id") or "")
+    if prev_project and prev_project != project_id:
+        # 已进入过孵化：重复点击不覆盖血缘、不再建第二个项目，
+        # 把已有 project_id 回给前端直接打开（此前每次点击都新建项目）
+        out = dict(existing)
+        out["already_incubated"] = True
+        out["incubation_project_id"] = prev_project
+        return out
     bp = await update_blueprint(session_id, blueprint_id, {"status": BP_ADOPTED})
     if not bp:
         raise ValueError(f"方案不存在: {blueprint_id}")

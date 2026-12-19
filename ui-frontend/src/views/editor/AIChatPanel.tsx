@@ -9,7 +9,7 @@
  */
 import React, { useRef, useEffect, useMemo, useState, useCallback } from 'react';
 import { DS_Z } from '@/design-system/tokens/layers';
-import { Button, Tooltip, Select, Input, Avatar, Dropdown, Tag, message } from 'antd';
+import { Button, Tooltip, Select, Input, Dropdown, Tag, message } from 'antd';
 import {
   SendOutlined,
   LoadingOutlined,
@@ -42,6 +42,7 @@ import {
   ComposerAuthorRulesToggle,
   type AuthorRulesMode,
 } from '../../components/ai/ComposerAuthorRulesToggle';
+import { ComposerLeaderModeToggle } from '../../components/ai/ComposerLeaderModeToggle';
 // ===== T-363：以下七件是**共享件**，与全局面板 / 孵化面板同一份实现 =====
 // 用户原话：「孵化ai、创作ai，总是和全局ai不一样」。这个面板以前自己拼步骤卡、
 // 自己写输入区（antd Button 竖排）、没有排队、没有审批宿主、模型控件直接摸 AIModelControl；
@@ -143,12 +144,14 @@ interface AIChatPanelProps {
   // V27 跨书参考通道
   referenceNovelIds: number[];
   setReferenceNovelIds: (v: number[]) => void;
-  /** 联网三态（自判 / 强制 / 关）——真源在共享件的单一存储键里（T-364） */
+  /** 联网三态（自动 / 强制 / 关）——真源在共享件的单一存储键里（T-364） */
   webSearchMode: WebSearchMode;
   setWebSearchMode: (mode: WebSearchMode) => void;
   /** P1-7：作者规则两态（开/关）——真源同上，ChapterEditor 持有并下传 */
   authorRulesMode?: AuthorRulesMode;
   setAuthorRulesMode?: (mode: AuthorRulesMode) => void;
+  leaderMode?: boolean;
+  setLeaderMode?: (next: boolean) => void;
   // 统一底座创作 AI：绑定当前作品/章节，供头部展示与选中文本联动
   currentNovelTitle?: string;
   currentChapterNo?: number;
@@ -242,6 +245,8 @@ export default function AIChatPanel(props: AIChatPanelProps) {
     setWebSearchMode,
     authorRulesMode = 'on',
     setAuthorRulesMode = () => {},
+    leaderMode = false,
+    setLeaderMode = () => {},
     // 统一底座创作 AI 绑定（头部已由 ChapterEditor 渲染，此处仅保留收集动作）
     onCollectSelection: _onCollectSelection,
     onInsertImage,
@@ -693,8 +698,6 @@ export default function AIChatPanel(props: AIChatPanelProps) {
           {/* T-363：模型 + 思考强度不再单独占这一行 —— 它是输入卡底行的控件
               （与全局面板同一个 AiPanelModelBar，见下面的 ComposerBar）。这里只留状态灯。 */}
           <ModelStatusIndicator modelId={selectedModel} isDark={isDark} />
-          {/* 同步自全局 AI 助手：智能体权限四档选择器（同一后端策略，编辑器内可见可切） */}
-          <AgentPermissionPicker isDark={isDark} />
           <Tooltip title="管理模型与提供商">
             <Button
               size="small"
@@ -1007,9 +1010,6 @@ export default function AIChatPanel(props: AIChatPanelProps) {
         )}
         {!debateMode && visibleMessages.map(msg => (
           <div key={msg.id} style={{ display: 'flex', justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start', gap: 8 }}>
-            {msg.role === 'assistant' && (
-              <Avatar size={28} style={{ background: 'var(--ds-accent)', flexShrink: 0, fontSize: 14 }}>AI</Avatar>
-            )}
             <div
               style={{
                 flex: msg.role === 'assistant' ? 1 : undefined,
@@ -1030,9 +1030,23 @@ export default function AIChatPanel(props: AIChatPanelProps) {
                   maxWidth: '100%',
                   padding: '8px 12px',
                   borderRadius: msg.role === 'user' ? '14px 14px 4px 14px' : '12px 12px 12px 4px',
-                  background: msg.role === 'user' ? 'var(--ds-surface-subtle)' : 'var(--ds-surface-hover)',
-                  border: msg.role === 'user' ? '1px solid var(--ds-border)' : 'none',
-                  color: msg.role === 'user' ? 'var(--ds-text-primary)' : msg.status === 'error' ? 'var(--ds-error)' : THEME.textPrimary,
+                  background:
+                    msg.role === 'user'
+                      ? isDark
+                        ? 'var(--ds-surface-subtle)'
+                        : 'var(--ds-accent)'
+                      : isDark
+                        ? 'var(--ds-surface-hover)'
+                        : 'var(--ds-surface)',
+                  border: isDark && msg.role !== 'user' ? 'none' : '1px solid var(--ds-border)',
+                  color:
+                    msg.role === 'user'
+                      ? isDark
+                        ? 'var(--ds-text-primary)'
+                        : 'var(--ds-text-on-brand)'
+                      : msg.status === 'error'
+                        ? 'var(--ds-error)'
+                        : THEME.textPrimary,
                   fontSize: 13,
                   lineHeight: 1.6,
                   ...(msg.role === 'user' ? { whiteSpace: 'pre-wrap' as const } : {}),
@@ -1137,6 +1151,24 @@ export default function AIChatPanel(props: AIChatPanelProps) {
                   </>
                 );
               })()}
+              {/* P0-1：本轮上下文清单——带了什么、多少字，与全局助手同一口径可查 */}
+              {msg.role === 'assistant' && (msg.contextManifest?.items?.length ?? 0) > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: '90%' }}>
+                  {msg.contextManifest!.items.map((item) => (
+                    <span
+                      key={item.id}
+                      title={item.detail || item.preview || item.label}
+                      style={{
+                        fontSize: 10, color: THEME.textTertiary,
+                        border: `1px solid ${THEME.border}`, borderRadius: 4, padding: '1px 6px',
+                        maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.label}{typeof item.chars === 'number' ? ` · ${item.chars}字` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
               {/* P1：来源审计（联网/知识库引用）——novel 来源按「作品+章节」展开，跳转走 /chapters/:id */}
               {msg.role === 'assistant' && (msg.sources?.length ?? 0) > 0 && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: '90%' }}>
@@ -1231,21 +1263,6 @@ export default function AIChatPanel(props: AIChatPanelProps) {
           </div>
         ) : (
           <>
-          {/* P3：已钉住的上下文锚定 chips（发送时注入 system，发送后清空） */}
-          {chatAnchors.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
-              {chatAnchors.map((a, idx) => (
-                <Tag
-                  key={`${a.type}-${idx}`}
-                  closable
-                  onClose={(e) => { e.preventDefault(); onRemoveAnchor?.(idx); }}
-                  style={{ fontSize: 11, marginInlineEnd: 0, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                >
-                  @{a.label}
-                </Tag>
-              ))}
-            </div>
-          )}
           {/* T-363：@ 锚定 / 联网 / 生图 三颗按钮搬进输入卡底行（ComposerBar 的 extras），
               与全局面板的「附件 · 模型+强度 · 发送」同一行、同一个位置。
               原来它们自占一行常驻在会话区上方，三处面板各有各的位置。
@@ -1343,6 +1360,21 @@ export default function AIChatPanel(props: AIChatPanelProps) {
                 busy={aiLoading}
                 enableVoice
                 placeholder="输入你的问题或指令..."
+                compact
+                capsuleSlot={chatAnchors.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {chatAnchors.map((a, idx) => (
+                <Tag
+                  key={`${a.type}-${idx}`}
+                  closable
+                  onClose={(e) => { e.preventDefault(); onRemoveAnchor?.(idx); }}
+                  style={{ fontSize: 11, marginInlineEnd: 0, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
+                  @{a.label}
+                </Tag>
+              ))}
+            </div>
+                ) : undefined}
                 isDark={isDark}
                 afterAttach={
                   <>
@@ -1351,12 +1383,15 @@ export default function AIChatPanel(props: AIChatPanelProps) {
                       onChange={setWebSearchMode}
                       disabled={aiLoading}
                     />
+                    <ComposerLeaderModeToggle enabled={leaderMode} onChange={setLeaderMode} disabled={aiLoading} />
                     <ComposerAuthorRulesToggle
                       mode={authorRulesMode}
                       onChange={setAuthorRulesMode}
                       disabled={aiLoading}
                       novelId={currentNovelId}
                     />
+                    {/* 放手程度与全局同位置：输入工具行（原在顶部模型行） */}
+                    <AgentPermissionPicker isDark={isDark} />
                   </>
                 }
                 modelId={selectedModel}

@@ -105,6 +105,41 @@ describe('G-06 微观文字美学审读一键采纳修补闭环 (MicroAestheticD
     );
   });
 
+  it('【官方硬检测】列出高风险问题并支持一键修正可自动处理项', async () => {
+    const handleReplace = vi.fn();
+    const riskyText = [
+      '★ 他愤怒地说：“走吧。',
+      '特朗普在电视上宣称这药包治百病，',
+      '- 力量 +1',
+      '- 敏捷 +2',
+    ].join('\n');
+
+    render(
+      <MicroAestheticDrawer
+        open={true}
+        onClose={() => {}}
+        chapterContent={riskyText}
+        onReplaceContent={handleReplace}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/官方硬检测/).length).toBeGreaterThan(0);
+    });
+    expect(screen.getAllByText(/特殊装饰符号/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/真实海外王室\/政要名/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/阻断导出/).length).toBeGreaterThan(0);
+
+    const fixAllButton = screen.getByRole('button', { name: /一键修正可自动处理项/ });
+    fireEvent.click(fixAllButton);
+    expect(handleReplace).toHaveBeenCalledTimes(1);
+
+    const nextText = handleReplace.mock.calls[0][0] as string;
+    expect(nextText).not.toContain('★');
+    expect(nextText).toContain('走吧。”');
+    expect(nextText).toContain('特朗普在电视上宣称这药包治百病，');
+  });
+
   it('【G-30 闭环】点击免检按钮应将词语加入白名单并携带 whitelist_patterns 触发审读', async () => {
     const { client } = await import('@/api/client');
     render(

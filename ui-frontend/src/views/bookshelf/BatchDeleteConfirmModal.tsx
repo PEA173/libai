@@ -23,22 +23,22 @@ export function BatchDeleteConfirmModal({
       title={
         <Space>
           <DeleteOutlined style={{ color: 'var(--ds-error)' }} />
-          <span>批量删除确认</span>
+          <span>批量移入回收站确认</span>
         </Space>
       }
       open={open}
       onCancel={onCancel}
       onOk={onOk}
-      okText={`确认删除 ${selectedCount} 部作品`}
+      okText={`移入回收站 ${selectedCount} 部作品`}
       cancelText="取消"
       okButtonProps={{ danger: true, loading: isDeleting }}
       cancelButtonProps={{ disabled: isDeleting }}
       width={420}
     >
       <Text style={{ color: 'var(--ds-text-tertiary)' }}>
-        确定要删除选中的 <Text strong style={{ color: 'var(--ds-error)' }}>{selectedCount}</Text> 部作品吗？
+        确定要把选中的 <Text strong style={{ color: 'var(--ds-error)' }}>{selectedCount}</Text> 部作品移入回收站吗？
         <br />
-        所有章节内容将一并删除，操作无法恢复，请谨慎操作。
+        作品和全部章节会在回收站保留 30 天，期间可随时恢复；30 天后自动彻底清除。
       </Text>
     </Modal>
   );

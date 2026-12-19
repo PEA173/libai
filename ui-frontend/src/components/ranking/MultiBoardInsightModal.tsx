@@ -1334,7 +1334,10 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
                   key={item.key}
                   onClick={() => {
                     setBoardList((prev) =>
-                      prev.map((b) => (b.key === item.key ? { ...b, checked: !b.checked } : b)),
+                      // 批1B：最多 6 个榜，超限明示拦截，不再勾上却被后端静默截断
+                      (!item.checked && prev.filter((b) => b.checked).length >= 6)
+                        ? (message.warning('最多联合解读 6 个榜，请先取消一个再勾选'), prev)
+                        : prev.map((b) => (b.key === item.key ? { ...b, checked: !b.checked } : b)),
                     );
                   }}
                   style={{
@@ -1547,7 +1550,11 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
                   value={selectedModels}
                   placeholder="默认使用当前模型（可多选最多 4 个联合解读）"
                   allowClear
-                  onChange={(vals) => setSelectedModels(Array.isArray(vals) ? vals.slice(0, 4) : [])}
+                  onChange={(vals) => {
+                        const list = Array.isArray(vals) ? vals : [];
+                        if (list.length > 4) message.warning('最多 4 个模型联合研判，已只保留前 4 个');
+                        setSelectedModels(list.slice(0, 4));
+                      }}
                   options={(Array.isArray(models) ? models : []).map((m) => ({
                     label: m.name,
                     value: m.id,
@@ -1650,7 +1657,11 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
                               value={selectedModels}
                               placeholder="默认使用当前模型（可多选最多 4 个联合共创）"
                               allowClear
-                              onChange={(vals) => setSelectedModels(Array.isArray(vals) ? vals.slice(0, 4) : [])}
+                              onChange={(vals) => {
+                        const list = Array.isArray(vals) ? vals : [];
+                        if (list.length > 4) message.warning('最多 4 个模型联合研判，已只保留前 4 个');
+                        setSelectedModels(list.slice(0, 4));
+                      }}
                               options={(Array.isArray(models) ? models : []).map((m) => ({
                                 label: m.name,
                                 value: m.id,

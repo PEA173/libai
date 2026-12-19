@@ -131,8 +131,8 @@ export function mergeToolProgress(existingTools: ToolCallEntry[] = [], progress:
 }
 
 /**
- * 基于模型输出完备度、论点关键词覆盖、重复度惩罚与响应稳定性计算提案真实评估分与亮点
- * 彻底替换 Math.max(70, 96 - i * 7) 固定公式
+ * 启发式参考分：按篇幅、关键词覆盖、重复/截断粗算，仅供排序参考，
+ * 不是模型评审、投票或共识结论，界面必须如此标注。
  */
 export function computeProposalMetrics(resp: GroupConversationEntry, allResponses: GroupConversationEntry[] = []): {
   score: number;
@@ -164,7 +164,7 @@ export function computeProposalMetrics(resp: GroupConversationEntry, allResponse
   let perfBonus = 3;
   if (resp.latency_ms && resp.latency_ms < 6000) perfBonus += 2;
 
-  // 5. 多模型共识协同加分 (与其他模型在论题上的交锋覆盖)
+  // 5. 有同伴方案时的固定小加分（与内容无关，纯启发式）
   const validPeers = allResponses.filter((r) => r.model_id !== resp.model_id && r.content);
   const consensusBonus = validPeers.length > 0 ? Math.min(3, validPeers.length) : 0;
 
@@ -198,7 +198,9 @@ export interface Message {
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: string;
-  status?: 'sending' | 'streaming' | 'tool-running' | 'done' | 'error';
+  status?: 'sending' | 'streaming' | 'tool-running' | 'done' | 'error' | 'interrupted';
+  /** 批4 P1-3：刷新/关窗时流式中断恢复标记（正文/步骤已保留） */
+  interrupted?: boolean;
   /**
    * status==='error' 时的归因（来自 classifyAIError）。
    * 有了它，界面才能区分"模型真的这么答"和"请求没打通"，
@@ -1043,12 +1045,12 @@ export function getPageRecommendationPool(
     ];
   }
 
-  // 10. 排行榜 / 全网趋势与迁移 → 结合当前平台、榜单与榜首实时自适应
+  // 10. 排行榜 / 全网趋势与机会 → 结合当前平台、榜单与榜首实时自适应
   if (pathname.startsWith('/ranking/cross-platform')) {
     return [
-      { icon: '🌐', label: '挖掘跨平台蓝海题材', type: 'send', payload: '请结合当前「全网趋势与迁移」数据，找出在一个平台爆火但在另一平台仍有空缺的 3 个蓝海迁移方向。' },
+      { icon: '🌐', label: '挖掘跨平台蓝海题材', type: 'send', payload: '请结合当前「全网趋势与机会」数据，找出在一个平台爆火但在另一平台仍有空缺的 3 个蓝海方向。' },
       { icon: '🎬', label: '分析短剧改编高潜方向', type: 'send', payload: '结合全网跨平台趋势，分析哪些题材最容易被短剧平台买断改编，并指出低 ROI 风险点。' },
-      { icon: '🔀', label: '制定跨站改写迁移方案', type: 'send', payload: '如何把热门平台的爆款设定按另一平台的读者节奏与爽点偏好完成本土化迁移？' },
+      { icon: '🔀', label: '制定跨站改写方案', type: 'send', payload: '如何把热门平台的爆款设定按另一平台的读者节奏与爽点偏好完成本土化改写？' },
       { icon: '⚡', label: '对比男女频风口差异', type: 'send', payload: '对比当前全网男频与女频的核心风口差异，推荐最适合新作者切入的赛道。' },
     ];
   }
@@ -1183,16 +1185,6 @@ export function getPageRecommendationPool(
   ];
 }
 
-export const STYLE_OPTIONS = [
-  { name: '武侠', icon: '⚔️', desc: '江湖侠义风格' },
-  { name: '言情', icon: '💕', desc: '细腻情感风格' },
-  { name: '科幻', icon: '🚀', desc: '科技未来风格' },
-  { name: '悬疑', icon: '🔮', desc: '悬疑推理风格' },
-  { name: '古风', icon: '🏯', desc: '古典文学风格' },
-  { name: '幽默', icon: '😄', desc: '轻松幽默风格' },
-  { name: '文艺', icon: '🌸', desc: '文艺清新风格' },
-  { name: '网络用语', icon: '📱', desc: '网络流行风格' },
-];
 
 /* ==================== 双擎落地式 System Prompt ==================== */
 
@@ -1443,6 +1435,36 @@ export function retagLegacyErrorMessages(
   return { sessions: next, retagged };
 }
 
+/**
+ * 批4 P1-3：刷新恢复归一——落盘时仍 streaming/tool-running/sending 的
+ * 助手消息说明生成被刷新/关窗打断，归一为 interrupted 并保留已落
+ * 正文/thinking/timeline/toolCalls，明示中断而不是假装还在生成。
+ */
+export function normalizeInterruptedSessions(
+  sessions: ChatSession[],
+): { sessions: ChatSession[]; changed: number } {
+  let changed = 0;
+  const next = (sessions || []).map((s) => ({
+    ...s,
+    messages: (s.messages || []).map((m) => {
+      if (m.role === 'assistant'
+        && (m.status === 'streaming' || m.status === 'tool-running'
+          || m.status === 'sending')) {
+        changed += 1;
+        return {
+          ...m,
+          status: 'interrupted' as const,
+          interrupted: true,
+          failureReason: m.failureReason
+            || '生成中断（刷新或关闭窗口），已保留中断前生成的内容与步骤，可继续追问',
+        };
+      }
+      return m;
+    }),
+  }));
+  return { sessions: next, changed };
+}
+
 /** 加载所有会话 */
 export function loadSessions(): ChatSession[] {
   try {
@@ -1453,7 +1475,9 @@ export function loadSessions(): ChatSession[] {
     if (sessionsRaw) {
       const parsed = JSON.parse(sessionsRaw);
       if (Array.isArray(parsed)) {
-        const fixed = retagLegacyErrorMessages(parsed);
+        const normalized = normalizeInterruptedSessions(parsed);
+        const fixed = retagLegacyErrorMessages(normalized.sessions);
+        if (normalized.changed > 0) saveSessions(fixed.sessions);
         if (fixed.retagged > 0) {
           // 数量必须说出来：静默改写用户数据是另一类"界面说谎"
           console.warn(
@@ -1486,15 +1510,88 @@ export function loadSessions(): ChatSession[] {
   return [];
 }
 
-/** 保存所有会话 */
-export function saveSessions(sessions: ChatSession[]) {
+/**
+ * 转化继承：孵化项目会话改挂正式作品分区（移动非复制）。
+ * 匹配 projectId 且未改挂的会话，原地改 scope/novelId/targetTitle，
+ * 保留 projectId 溯源与 id/messages/时间（DSH 会话不断、列表不重排）。
+ * 已是 editor+同 novelId 的跳过，幂等可重复跑（双壳对账/重试补跑）。
+ */
+export function reassignIncubationSessions(
+  sessions: ChatSession[],
+  projectId: string,
+  novelId: string,
+  novelTitle?: string,
+): { sessions: ChatSession[]; moved: ChatSession[] } {
+  const moved: ChatSession[] = [];
+  const next = sessions.map((s) => {
+    if (String(s.projectId || '') !== String(projectId)) return s;
+    if (s.scope === 'editor' && String(s.novelId || '') === String(novelId)) return s;
+    if (s.scope === 'editor' && s.novelId) return s; // 已挂别的作品，不抢
+    const updated: ChatSession = {
+      ...s,
+      scope: 'editor',
+      novelId: String(novelId),
+      ...(novelTitle ? { targetTitle: novelTitle } : {}),
+    };
+    moved.push(updated);
+    return updated;
+  });
+  return { sessions: next, moved };
+}
+
+export interface SessionsReassignDetail {
+  projectId: string;
+  novelId: string;
+  title?: string;
+  /** GlobalAIAssistant listener 同步置 true；无 ack 才走 localStorage 兜底 */
+  handled?: boolean;
+}
+
+/**
+ * 通知全局助手改挂会话。组件挂载时由其 state 单写者处理（防外部直写
+ * localStorage 被内存 state 覆盖）；未挂载（无 ack）才兜底直写存储。
+ */
+export function notifySessionsReassign(projectId: string, novelId: string, title?: string): void {
+  if (!projectId || !novelId) return;
+  const detail: SessionsReassignDetail = { projectId, novelId, title };
   try {
-    // 只保留最近 50 个会话，每个会话只保留最近 100 条消息
-    const trimmed = sessions
-      .slice(0, 50)
-      .map(s => ({ ...s, messages: s.messages.slice(-100) }));
+    window.dispatchEvent(new CustomEvent('global-ai:sessions-reassign', { detail }));
+  } catch { /* 非浏览器环境 */ }
+  if (!detail.handled) {
+    const { sessions, moved } = reassignIncubationSessions(loadSessions(), projectId, novelId, title);
+    if (moved.length > 0) saveSessions(sessions);
+  }
+}
+
+/**
+ * 保存所有会话到 localStorage 缓存（批4 P1-3：真源是服务端
+ * chat_sessions，本地只是缓存；写满时先裁 thinking/timeline 再裁
+ * 会话数，不静默整段丢失）。
+ */
+export function saveSessions(sessions: ChatSession[]): boolean {
+  const trimmed = sessions
+    .slice(0, 50)
+    .map(s => ({ ...s, messages: s.messages.slice(-100) }));
+  try {
     localStorage.setItem(SESSIONS_KEY, JSON.stringify(trimmed));
-  } catch (e: any) { console.warn('[AIAssistant] 会话列表保存失败:', e?.message); }
+    return true;
+  } catch (e: any) {
+    try {
+      const slim = trimmed.map(s => ({
+        ...s,
+        messages: s.messages.map(m => {
+          const { thinking, timeline, ...rest } = m as Message & Record<string, unknown>;
+          return rest as Message;
+        }),
+      }));
+      localStorage.setItem(SESSIONS_KEY, JSON.stringify(slim));
+      console.warn('[AIAssistant] 本地缓存空间不足，已裁剪思考/步骤后保存（服务端真源不受影响）');
+      return true;
+    } catch {
+      console.warn('[AIAssistant] 会话本地缓存保存失败（服务端真源仍会同步）:', e?.message);
+      return false;
+    }
+  }
 }
 
 /**

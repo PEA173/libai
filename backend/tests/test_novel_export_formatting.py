@@ -35,8 +35,14 @@ async def test_export_txt_html_purification_and_indentation(tmp_path):
     fake_data_dir = tmp_path / "data"
     fake_data_dir.mkdir(parents=True, exist_ok=True)
 
+    # 导出落点 = 设置 download_dir（与下载管线一致），测试里指向临时目录
+    from app.services import download_settings_store as _store
+
     with patch("app.api.v1.downloader.get_novel_database", return_value=mock_db):
-        with patch("app.core.paths.DATA_DIR", fake_data_dir):
+        with patch.object(_store, "PREFERENCES_FILE", str(tmp_path / "prefs.json")):
+            _store.update_download_settings(
+                {"download_dir": str(fake_data_dir / "novels")}
+            )
             res = await _do_export_txt("exp_test_1")
             assert res["success"] is True
 

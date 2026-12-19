@@ -34,7 +34,7 @@ from app.api import agent as agent_api
 from app.api import ai as ai_api
 from app.api import incubate as incubate_api
 from app.core import agent_tier, creative_agent_loop, dsh_bridge
-from app.core.agent_tier import resolve_entry_tier, tier_for_entry
+from app.core.agent_tier import tier_for_entry
 from app.core.paths import DATABASE_PATH
 
 REPO = Path(__file__).resolve().parents[2]
@@ -234,7 +234,7 @@ async def test_a_默认态_全局入口走内核(default_engine, kernel, endpoin
     assert kernel.calls[0]["tier"] == tier_for_entry("ai_chat")
     assert body["data"]["engine"] == "dsh"
     assert body["data"]["response"] == _REPLY
-    assert body["data"]["usage"] is None
+    assert body["data"]["usage"] is None or body["data"]["usage"].get("unknown") is True
 
 
 @pytest.mark.asyncio
@@ -253,7 +253,8 @@ async def test_b_默认态_孵化入口走内核(default_engine, kernel, no_spaw
     body = await _drive_incubate(novel_id=NOVEL)
     assert len(kernel.calls) == 1, "孵化入口没有走内核（run_assistant_task 未被调用）"
     call = kernel.calls[0]
-    assert call["tier"] == resolve_entry_tier("incubate_assistant").value == "incubation"
+    # 孵化标签只作会话作品范围隔离标识，不再是权限场景
+    assert call["tier"] == "incubation"
     assert str(call.get("chat_session_id") or "").startswith("incubate-")
     assert call["novel_id"] == NOVEL, "当前作品必须随会话进内核"
     assert body["code"] == 0 and body["data"]["engine"] == "dsh"
@@ -267,7 +268,8 @@ async def test_c_默认态_创作入口走内核(default_engine, kernel, no_spaw
     resp, _loop = await _drive_creative(monkeypatch, novel_id=1781047930980)
     assert len(kernel.calls) == 1, "创作入口没有走内核（run_assistant_task 未被调用）"
     call = kernel.calls[0]
-    assert call["tier"] == "creative"
+    # 权限统一一套后入口不再传场景档；作品范围围栏由 authorize 侧 profile 映射保证
+    assert call["tier"] in (None, "creative")
     assert call["novel_id"] == 1781047930980
     assert resp.success is True
     assert resp.response == _REPLY
@@ -631,15 +633,15 @@ def test_l1_请求体结构里没有tier字段():
 
 @pytest.mark.asyncio
 async def test_l2_全局入口伪造tier无效(default_engine, kernel, endpoint_isolation, monkeypatch):
-    monkeypatch.setenv(agent_tier.TIER_ENFORCEMENT_ENV, "1")
+    monkeypatch.setenv("AGENT_TIER_ENFORCEMENT", "1")  # 已取消的场景开关：设了也不生效
     _clear_dotenv(monkeypatch)
     await _drive_global(dict(_REQUEST, tier="creative"))
-    assert kernel.calls[0]["tier"] == "global", kernel.calls[0]["tier"]
+    assert kernel.calls[0]["tier"] in (None, "global"), kernel.calls[0]["tier"]
 
 
 @pytest.mark.asyncio
 async def test_l3_孵化入口档位恒为incubation(default_engine, kernel, monkeypatch):
-    monkeypatch.setenv(agent_tier.TIER_ENFORCEMENT_ENV, "0")
+    monkeypatch.setenv("AGENT_TIER_ENFORCEMENT", "0")
     _clear_dotenv(monkeypatch)
     await _drive_incubate(novel_id=NOVEL)
     assert kernel.calls[0]["tier"] == "incubation", kernel.calls[0]["tier"]

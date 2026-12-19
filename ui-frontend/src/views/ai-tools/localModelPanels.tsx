@@ -50,10 +50,11 @@ const C = {
 } as const;
 
 const CARD_STYLE: React.CSSProperties = {
-  marginTop: 16,
+  marginTop: 20,
   background: 'var(--ds-surface)',
-  borderRadius: 'var(--ds-radius-card)',
+  borderRadius: 16,
   border: '1px solid var(--ds-border)',
+  boxShadow: 'none',
 };
 
 /* ============================ 显存水位（硬件卡内嵌） ============================ */
@@ -180,16 +181,25 @@ export function useLocalModelFiles(refreshKey = 0): LocalModelFile[] {
   return files;
 }
 
-/** 文件名 ↔ 仓库名的宽松匹配（原 ModelConfig 的 getFileStatus 口径） */
+/** 文件名 ↔ 仓库名匹配：归一后必须全等（可差量化后缀），子串不算已安装——
+ *  否则 Qwen3 会被 Qwen3.5 的文件冒认「已安装」，下载按钮被吞。 */
 export function findLocalFile(files: LocalModelFile[], repoOrName: string): LocalModelFile | null {
-  const norm = String(repoOrName || '')
+  const norm = (v: string) => String(v || '')
     .toLowerCase()
-    .replace(/[^a-z0-9]/g, '');
-  if (!norm) return null;
+    .replace(/\.gguf$/, '')
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/gguf$/, '');
+  const target = norm(String(repoOrName || '').split('/').pop() || '');
+  if (!target) return null;
+  const quantSuffix = /(q[0-9][a-z0-9]*|f16|bf16|fp16)$/;
   return (
     files.find((file) => {
-      const fileNorm = file.filename.replace('.gguf', '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      return fileNorm.includes(norm) || norm.includes(fileNorm);
+      const fileNorm = norm(file.filename);
+      if (fileNorm === target) return true;
+      // 只允许差一个量化后缀：目标带量化而文件不带，或反之
+      return fileNorm.replace(quantSuffix, '') === target.replace(quantSuffix, '')
+        && (quantSuffix.test(fileNorm) !== quantSuffix.test(target)
+          || fileNorm.replace(quantSuffix, '') === target);
     }) || null
   );
 }
@@ -526,7 +536,7 @@ export function HardwareDiagnosticCard({ onModelChanged, vram, ollamaPerf, onRef
         </Button>
       }
       style={CARD_STYLE}
-      styles={{ body: { padding: 16 } }}
+      styles={{ body: { padding: 20 } }}
     >
       {loading ? (
         <Spin size="small" />
@@ -800,7 +810,7 @@ export function GgufZoneRecommendCard({
       title={<span style={{ fontSize: 14, color: C.textPrimary }}>GGUF 端侧模型推荐（按显存分级）</span>}
       extra={refreshButton}
       style={CARD_STYLE}
-      styles={{ body: { padding: 16 } }}
+      styles={{ body: { padding: 20 } }}
     >
       {body}
     </Card>
@@ -1227,7 +1237,7 @@ export function GgufSearchCard({
   if (embed) return content;
 
   return (
-    <Card style={CARD_STYLE} styles={{ body: { padding: 16 } }}>
+    <Card style={CARD_STYLE} styles={{ body: { padding: 20 } }}>
       {content}
     </Card>
   );

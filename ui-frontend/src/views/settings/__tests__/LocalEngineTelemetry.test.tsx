@@ -60,10 +60,10 @@ describe('flash_attn 三态文案', () => {
     expect(flashAttnText('off').label).toBe('未开启');
   });
 
-  it('unsupported → 不支持（显卡架构低于 SM7.0），并如实说明在本机不生效', () => {
+  it('unsupported → 不支持，并如实说明不生效（内部术语不直出）', () => {
     const t = flashAttnText('unsupported');
-    expect(t.label).toBe('不支持（显卡架构低于 SM7.0）');
-    expect(t.note).toContain('这一项在你机器上不生效');
+    expect(t.label).toBe('不支持');
+    expect(t.note).toContain('不支持这一项加速');
     // 不美化：不能出现"已开启/加速中"这类正向措辞
     expect(t.label).not.toContain('已开启');
   });

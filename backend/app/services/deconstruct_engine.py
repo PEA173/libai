@@ -975,6 +975,7 @@ class DeconstructEngine:
                 asyncio.create_task(record_cloud_usage(
                     model_id=model_id, provider=_prov,
                     input_tokens=_est_in, output_tokens=_est_out, duration_ms=_dur_ms,
+                    estimated=True,
                 ))
         except Exception as usage_e:
             logger.warning(f"[DeconstructEngine] 流式用量记账失败: {usage_e}")

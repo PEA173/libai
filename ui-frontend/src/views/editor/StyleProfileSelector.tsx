@@ -50,7 +50,7 @@ export default function StyleProfileSelector({
           background: theme.cardBg,
           borderRadius: 12,
           border: `1px solid ${theme.border}`,
-          boxShadow: '0 8px 32px var(--ds-alpha-black-40)',
+          boxShadow: 'var(--ds-shadow-floating)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',

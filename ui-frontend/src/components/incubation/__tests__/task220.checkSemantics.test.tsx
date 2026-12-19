@@ -63,28 +63,29 @@ function makeProject(over: Partial<IncubationProject> = {}): IncubationProject {
   } as unknown as IncubationProject;
 }
 
-/** 两件事同时存在：创作来源 = 用户手动确认完成；分类与标签 = 有内容但没确认 */
+/** 两件事同时存在：来源与书名 = 用户手动确认完成；世界观 = 有内容但没确认 */
 const mixed = () =>
   makeProject({
-    current_stage: 'title',
-    stage_progress: { source: 'completed', world: 'in_progress' },
+    current_stage: 'source',
+    stage_progress: { source: 'completed' },
+    stage_contents: { world: { fields: { cognition: '黑暗神话宇宙' } } },
     blueprint: { title: '黑暗西游', intro: '', genre: '', channel: 'male', category: '东方玄幻' },
-  } as Partial<IncubationProject>);
+  } as unknown as Partial<IncubationProject>);
 
 describe('d 两种勾在 DOM 上可区分', () => {
   it('属性不同：data-stage-check = confirmed / content_only', () => {
-    render(<IncubationProgress project={mixed()} isDark={false} currentStage="title" onSelect={vi.fn()} />);
+    render(<IncubationProgress project={mixed()} isDark={false} currentStage="source" onSelect={vi.fn()} />);
     const confirmed = document.querySelector('[data-flow="stage"][data-stage-key="source"]') as HTMLElement;
-    const contentOnly = document.querySelector('[data-flow="stage"][data-stage-key="category"]') as HTMLElement;
+    const contentOnly = document.querySelector('[data-flow="stage"][data-stage-key="world"]') as HTMLElement;
     expect(confirmed.getAttribute('data-stage-check')).toBe('confirmed');
     expect(contentOnly.getAttribute('data-stage-check')).toBe('content_only');
     expect(confirmed.getAttribute('data-stage-check')).not.toBe(contentOnly.getAttribute('data-stage-check'));
   });
 
   it('图标不同：实心勾 vs 空心环（两种 data-check-icon）', () => {
-    render(<IncubationProgress project={mixed()} isDark={false} currentStage="title" onSelect={vi.fn()} />);
+    render(<IncubationProgress project={mixed()} isDark={false} currentStage="source" onSelect={vi.fn()} />);
     const iconA = document.querySelector('[data-stage-key="source"] [data-check-icon]') as HTMLElement;
-    const iconB = document.querySelector('[data-stage-key="category"] [data-check-icon]') as HTMLElement;
+    const iconB = document.querySelector('[data-stage-key="world"] [data-check-icon]') as HTMLElement;
     expect(iconA.getAttribute('data-check-icon')).toBe('confirmed');
     expect(iconB.getAttribute('data-check-icon')).toBe('content_only');
     // 形状必须真的不同：一个是实心绿底，一个是蓝色描边空环
@@ -93,18 +94,18 @@ describe('d 两种勾在 DOM 上可区分', () => {
   });
 
   it('读屏文案不同：说得出「你已确认完成」还是「已录入内容（自动判断）」', () => {
-    render(<IncubationProgress project={mixed()} isDark={false} currentStage="title" onSelect={vi.fn()} />);
+    render(<IncubationProgress project={mixed()} isDark={false} currentStage="source" onSelect={vi.fn()} />);
     const confirmed = document.querySelector('[data-stage-key="source"]') as HTMLElement;
-    const contentOnly = document.querySelector('[data-stage-key="category"]') as HTMLElement;
+    const contentOnly = document.querySelector('[data-stage-key="world"]') as HTMLElement;
     expect(confirmed.getAttribute('aria-description')).toBe(STAGE_CHECK_CONFIRMED_LABEL);
     expect(contentOnly.getAttribute('aria-description')).toBe(STAGE_CHECK_CONTENT_LABEL);
     // 可访问名仍守既有约定「阶段 X」（别的用例按这个正则查按钮），状态单独说
-    expect(confirmed.getAttribute('aria-label')).toBe('阶段 创作来源');
-    expect(contentOnly.getAttribute('aria-label')).toBe('阶段 分类与标签');
+    expect(confirmed.getAttribute('aria-label')).toBe('阶段 来源与书名');
+    expect(contentOnly.getAttribute('aria-label')).toBe('阶段 世界观');
   });
 
   it('没内容的阶段两种勾都不是（不许无脑打勾）', () => {
-    render(<IncubationProgress project={mixed()} isDark={false} currentStage="title" onSelect={vi.fn()} />);
+    render(<IncubationProgress project={mixed()} isDark={false} currentStage="source" onSelect={vi.fn()} />);
     const outline = document.querySelector('[data-flow="stage"][data-stage-key="outline"]') as HTMLElement;
     expect(outline.getAttribute('data-stage-check')).toBe('not_started');
     expect(document.querySelector('[data-stage-key="outline"] [data-check-icon]')?.getAttribute('data-check-icon')).toBe('stage');
@@ -115,15 +116,14 @@ describe('stageFlow 唯一真源：state 旧语义不变，差异只在 checkSta
   it('stageCheckStatus 三态判定与注释一致', () => {
     const p = mixed();
     expect(stageCheckStatus(p, 'source')).toBe('confirmed');
-    expect(stageCheckStatus(p, 'category')).toBe('content_only');
-    expect(stageCheckStatus(p, 'world')).toBe('in_progress');
+    expect(stageCheckStatus(p, 'world')).toBe('content_only');
     expect(stageCheckStatus(p, 'outline')).toBe('not_started');
     // 「有内容」仍然是 state=completed（历史行为不翻转），只是 checkStatus 记成 content_only
     const items = projectStageFlow(p);
-    const category = items.find((i) => i.key === 'category')!;
-    expect(category.state).toBe('completed');
-    expect(category.hasContent).toBe(true);
-    expect(category.confirmed).toBe(false);
+    const world = items.find((i) => i.key === 'world')!;
+    expect(world.state).toBe('completed');
+    expect(world.hasContent).toBe(true);
+    expect(world.confirmed).toBe(false);
     const source = items.find((i) => i.key === 'source')!;
     expect(source.state).toBe('completed');
     expect(source.confirmed).toBe(true);
@@ -132,22 +132,22 @@ describe('stageFlow 唯一真源：state 旧语义不变，差异只在 checkSta
   it('assertStageFlowParity 连勾的种类一起比：混用就抛', () => {
     const left = [
       { key: 'source', state: 'completed', checkStatus: 'confirmed' },
-      { key: 'category', state: 'completed', checkStatus: 'content_only' },
+      { key: 'world', state: 'completed', checkStatus: 'content_only' },
     ];
     const sameRight = [
       { key: 'source', state: 'completed', checkStatus: 'confirmed' },
-      { key: 'category', state: 'completed', checkStatus: 'content_only' },
+      { key: 'world', state: 'completed', checkStatus: 'content_only' },
     ];
     expect(() => assertStageFlowParity(left, sameRight)).not.toThrow();
     const wrongRight = [
       { key: 'source', state: 'completed', checkStatus: 'confirmed' },
-      { key: 'category', state: 'completed', checkStatus: 'confirmed' },
+      { key: 'world', state: 'completed', checkStatus: 'confirmed' },
     ];
     expect(() => assertStageFlowParity(left, wrongRight)).toThrow(/不一致/);
   });
 
-  it('渲染层与真源逐项一致（8 步，顺序不乱）', () => {
-    render(<IncubationProgress project={mixed()} isDark={false} currentStage="title" onSelect={vi.fn()} />);
+  it('渲染层与真源逐项一致（长篇 6 步，顺序不乱）', () => {
+    render(<IncubationProgress project={mixed()} isDark={false} currentStage="source" onSelect={vi.fn()} />);
     const dom = [...document.querySelectorAll('[data-flow="stage"]')].map((el) => ({
       key: el.getAttribute('data-stage-key') || '',
       state: el.getAttribute('data-stage-state') || '',
@@ -155,6 +155,6 @@ describe('stageFlow 唯一真源：state 旧语义不变，差异只在 checkSta
     }));
     const truth = projectStageFlow(mixed()).map((i) => ({ key: i.key, state: i.state, checkStatus: i.checkStatus }));
     assertStageFlowParity(truth, dom);
-    expect(dom.length).toBe(8);
+    expect(dom.length).toBe(6);
   });
 });

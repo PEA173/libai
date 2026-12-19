@@ -73,6 +73,8 @@ class ThesisExplainRequest(BaseModel):
     category: str = ""
     genres: List[str] = []
     tags: List[str] = []
+    # 篇幅：short 时标题上限 25、导语上限 300（此前一律按长篇 15/500 截断候选）
+    story_length: str = "long"
     market_affinity: int = 50
     novelty: int = 50
     conflict_risk: str = "低"
@@ -546,8 +548,9 @@ async def diagnose_thesis(req: ThesisDiagnoseRequest):
             degraded = True
             result = dict(bench)
     result["benchmark"] = bench.get("benchmark")
-    # 候选长度兜底校验：书名候选 ≤15 字（书名号除外），简介候选 ≤500 字
-    limit = 15 if req.scope == "title" else 500
+    # 候选长度兜底校验：长篇书名 ≤15/简介 ≤500；短篇标题 ≤25/导语 ≤300
+    _short = req.story_length == "short"
+    limit = (25 if _short else 15) if req.scope == "title" else (300 if _short else 500)
     if isinstance(result.get("candidates"), list):
         kept: List[str] = []
         for c in result["candidates"]:

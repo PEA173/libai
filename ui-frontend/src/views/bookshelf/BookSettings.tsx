@@ -13,13 +13,11 @@ import {
   Space,
   message,
   Modal,
-  Popconfirm,
   Spin,
   Alert,
 } from 'antd';
 import { showGuidance } from '../../utils/guidance';
 import {
-  EditOutlined,
   DeleteOutlined,
   QuestionCircleOutlined,
   BookOutlined,
@@ -128,6 +126,10 @@ export default function BookSettings() {
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState('');
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectedTagsRef = useRef<string[]>([]);
+  selectedTagsRef.current = selectedTags;
 
   usePageCapability(
     '/books/:id/settings',
@@ -146,7 +148,7 @@ export default function BookSettings() {
 
   // 主题感知
   const { theme: currentTheme } = useSettingsStore();
-  const { currentNovel, deleteNovel, loadNovels, updateNovel, novels, setCurrentNovel } = useNovelStore();
+  const { currentNovel, loadNovels, updateNovel, novels, setCurrentNovel } = useNovelStore();
   const isDark = currentTheme === 'dark';
   const styles = getStyles(isDark);
 
@@ -162,7 +164,7 @@ export default function BookSettings() {
     if (window.history.state && window.history.state.idx > 0) {
       navigate(-1);
     } else if (routeNovelId) {
-      navigate(`/books/${routeNovelId}/detail`);
+      navigate(`/chapters/${routeNovelId}`);
     } else {
       navigate('/');
     }
@@ -185,10 +187,12 @@ export default function BookSettings() {
   // 随 currentNovel 水合表单，避免硬编码与跨作品残留
   useEffect(() => {
     if (currentNovel) {
-      const g = Array.isArray(currentNovel.genre) ? currentNovel.genre[0] : (currentNovel.genre as any);
+      const genres = Array.isArray(currentNovel.genre)
+        ? currentNovel.genre
+        : (currentNovel.genre ? [currentNovel.genre as any] : []);
       form.setFieldsValue({
         name: currentNovel.title || '',
-        type: g || undefined,
+        type: genres,
         synopsis: (currentNovel as any).description || (currentNovel as any).synopsis || '',
       });
       setSelectedTags(Array.isArray(currentNovel.tags) ? currentNovel.tags : []);
@@ -208,15 +212,15 @@ export default function BookSettings() {
     try {
       const values = await form.validateFields();
       setSaving(true);
-      const genreVal = values.type ? [values.type] : [];
+      const genreVal = Array.isArray(values.type) ? values.type : (values.type ? [values.type] : []);
       const ok = await updateNovel(currentNovel.id, {
         title: values.name?.trim(),
         genre: genreVal as any,
         description: values.synopsis?.trim(),
-        tags: selectedTags,
+        tags: selectedTagsRef.current,
       } as any);
       if (ok) {
-        message.success('作品设置已保存');
+        setSavedAt(new Date().toLocaleTimeString());
       } else {
         message.error('保存失败，请重试');
       }
@@ -227,6 +231,12 @@ export default function BookSettings() {
       setSaving(false);
     }
   };
+
+  /* 即时保存（B60）：改动即存（防抖 600ms），不再需要点保存按钮 */
+  const scheduleSave = useCallback(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => { void handleSave(); }, 600);
+  }, [currentNovel, selectedTags]);
 
   /** 导出作品为 .lybook 格式 */
   const handleExportLybook = useCallback(async () => {
@@ -262,7 +272,7 @@ export default function BookSettings() {
     }
   }, [currentNovel]);
 
-  /** 导入 .lybook 文件 */
+  /** 导入备份 (.lybook) 文件 */
   const handleImportLybook = useCallback(async (file: File) => {
     if (!file.name.endsWith('.lybook')) {
       showGuidance('仅支持 .lybook 格式文件');
@@ -292,26 +302,29 @@ export default function BookSettings() {
     }
     const targetId = currentNovel.id;
     Modal.confirm({
-      title: '确认删除',
-      content: `确定要删除作品"${currentNovel.title || '未命名作品'}"吗？此操作不可撤销。`,
-      okText: '删除',
+      title: '移入回收站',
+      content: `确定要把作品"${currentNovel.title || '未命名作品'}"移入回收站吗？作品和全部章节保留 30 天，期间可随时恢复。`,
+      okText: '移入回收站',
       okType: 'danger',
       cancelText: '取消',
       onOk: async () => {
         try {
-          await deleteNovel(targetId);
+          // 批2B 删除语义统一：设置页与书架单删/批量全走回收站，
+          // 原走物理删除不可恢复，与书架可恢复自相矛盾。
+          await client.post(`/novel/${encodeURIComponent(targetId)}/trash`);
+          await loadNovels();
           setCurrentNovel(null);
           try {
             localStorage.removeItem(`lzh_last_chapter_${targetId}`);
           } catch (storageErr) {
             console.warn('[BookSettings] 清理最后章节记忆失败:', storageErr);
           }
-          message.success('作品已删除');
+          message.success('作品已移入 30 天回收站，可随时恢复');
           // 安全导航回书架主页，杜绝 history.back() 倒退回已删除详情页导致白屏或404
           navigate('/', { replace: true });
         } catch (err) {
           console.warn('[BookSettings] 删除作品异常:', err);
-          showGuidance('删除失败');
+          showGuidance('移入回收站失败，作品未删除');
         }
       },
     });
@@ -399,13 +412,6 @@ export default function BookSettings() {
             管理作品基本信息和全局配置，包括名称、类型、简介、标签和封面
           </Paragraph>
         </div>
-        <Button
-          icon={<ArrowLeftOutlined />}
-          onClick={handleBack}
-          style={styles.buttonSecondary}
-        >
-          返回
-        </Button>
       </div>
 
       {/* T-220：这本作品若是从孵化项目转来的，给一条"回去改设定"的真实出口。
@@ -419,7 +425,7 @@ export default function BookSettings() {
           showIcon
           style={{ marginBottom: 12 }}
           message="未找到该作品"
-          description={`地址中的作品（${routeNovelId}）不在当前书库中，可能已被删除。设置暂时不可用，请返回书架重新选择。`}
+          description="这部作品不在当前书库中，可能已被删除。设置暂时不可用，请返回书架重新选择。"
         />
       )}
 
@@ -428,6 +434,7 @@ export default function BookSettings() {
         <Form
           form={form}
           layout="vertical"
+          onValuesChange={scheduleSave}
         >
           <Form.Item label="作品名称" name="name" rules={[{ required: true, message: '请输入作品名称' }]}>
             <Input
@@ -439,7 +446,8 @@ export default function BookSettings() {
 
           <Form.Item label="作品类型" name="type" rules={[{ required: true, message: '请选择作品类型' }]}>
             <Select
-              placeholder="请选择作品类型"
+              mode="multiple"
+              placeholder="请选择作品类型（可多选）"
               options={bookTypes}
               style={{ background: 'var(--ds-surface)' }}
             />
@@ -451,7 +459,6 @@ export default function BookSettings() {
               placeholder="请输入作品简介，用于AI理解作品背景"
               style={styles.inputDark}
               showCount
-              maxLength={500}
             />
           </Form.Item>
 
@@ -460,7 +467,7 @@ export default function BookSettings() {
               mode="tags"
               placeholder="输入或选择标签"
               value={selectedTags}
-              onChange={setSelectedTags}
+              onChange={(v) => { setSelectedTags(v); setTimeout(scheduleSave, 0); }}
               style={{ width: '100%' }}
               options={presetTags.map((t) => ({ value: t, label: t }))}
               tokenSeparators={[',']}
@@ -499,7 +506,7 @@ export default function BookSettings() {
                 <Text style={{ color: styles.textPrimary, display: 'block', marginBottom: 4 }}>
                   {coverUrl ? '点击更换封面' : '点击左侧区域上传封面'}
                 </Text>
-                <Text type="secondary" style={{ fontSize: 12 }}>建议尺寸 600x800，支持 JPG/PNG/WEBP 格式，最大 2MB</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}>建议尺寸 600×800（3:4），支持 JPG/PNG/WEBP，最大 2MB；发各平台的尺寸在封面创作页按平台导出</Text>
                 <Button
                   size="small"
                   style={{ marginTop: 8 }}
@@ -519,24 +526,10 @@ export default function BookSettings() {
             </Form.Item>
           )}
 
-          <Form.Item style={{ marginTop: 32 }}>
-            <Space>
-              <Button type="primary" icon={<EditOutlined />} onClick={handleSave} loading={saving}>
-                保存设置
-              </Button>
-              <Button
-                style={styles.buttonSecondary}
-                onClick={() => form.resetFields()}
-              >
-                重置
-              </Button>
-              <Button
-                style={styles.buttonSecondary}
-                onClick={handleBack}
-              >
-                返回
-              </Button>
-            </Space>
+          <Form.Item style={{ marginTop: 24, marginBottom: 0 }}>
+            <Text type="secondary" style={{ fontSize: 12 }} data-testid="book-settings-save-status">
+              {saving ? '保存中…' : savedAt ? `已保存 ${savedAt}（改动自动保存）` : '改动自动保存'}
+            </Text>
           </Form.Item>
         </Form>
       </Card>
@@ -545,10 +538,10 @@ export default function BookSettings() {
       <Card style={{ ...styles.card, marginTop: 24 }} styles={{ body: { padding: '24px 32px' } }}>
         <Space style={{ marginBottom: 16 }}>
           <ExportOutlined style={{ color: 'var(--ds-accent)' }} />
-          <Title level={5} style={{ margin: 0, color: styles.textPrimary }}>书库管理</Title>
+          <Title level={5} style={{ margin: 0, color: styles.textPrimary }}>备份与迁移</Title>
         </Space>
         <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-          导出或导入 .lybook 格式的书库文件，方便备份和迁移
+          整书备份/迁移用 .lybook；正文导出（TXT/Word/投稿打包）在编辑器「格式与导出」里，全站只此一处正文导出入口。
         </Text>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
           <Button
@@ -558,7 +551,7 @@ export default function BookSettings() {
             onClick={handleExportLybook}
             disabled={!currentNovel?.id}
           >
-            导出 .lybook
+            导出备份 (.lybook)
           </Button>
           <Upload
             accept=".lybook"
@@ -571,7 +564,7 @@ export default function BookSettings() {
               loading={importing}
               style={styles.buttonSecondary}
             >
-              导入 .lybook
+              导入备份 (.lybook)
             </Button>
           </Upload>
         </div>
@@ -584,29 +577,22 @@ export default function BookSettings() {
           <Title level={5} style={{ color: 'var(--ds-error)', margin: 0 }}>危险区域</Title>
         </Space>
         <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-          以下操作不可撤销，请谨慎执行
+          移入回收站后保留 30 天，期间可随时恢复
         </Text>
         <div style={styles.dangerZone}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div>
-              <Text style={{ color: styles.textPrimary }}>删除作品</Text>
+              <Text style={{ color: styles.textPrimary }}>移入回收站</Text>
               <br />
               <Text type="secondary" style={{ fontSize: 12 }}>
-                删除后所有数据将无法恢复，包括章节、角色、大纲等
+                作品和全部章节保留 30 天，可在书架回收站恢复；30 天后自动彻底清除
               </Text>
             </div>
-            <Popconfirm
-              title="确认删除"
-              description="确定要删除这部作品吗？此操作不可撤销！"
-              onConfirm={handleDelete}
-              okText="确认删除"
-              cancelText="取消"
-              okButtonProps={{ danger: true }}
-            >
-              <Button danger icon={<DeleteOutlined />}>
-                删除作品
-              </Button>
-            </Popconfirm>
+            {/* 批2B：原 Popconfirm+Modal 双重确认且文案说不可撤销（与实际
+                走回收站可恢复相反），只留 handleDelete 的一次确认 */}
+            <Button danger icon={<DeleteOutlined />} onClick={handleDelete}>
+              移入回收站
+            </Button>
           </div>
         </div>
       </Card>

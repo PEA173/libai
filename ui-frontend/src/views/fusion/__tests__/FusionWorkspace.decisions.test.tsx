@@ -108,6 +108,22 @@ vi.mock('@/services/rankingApi', () => ({
   getRanking: vi.fn(async () => []),
 }));
 
+/* 市场认知预取：默认挂起，用来验证「点击开始熔炼不等待榜单检索，立即派发 AI 启动事件」 */
+const marketPrefetch = vi.hoisted(() => {
+  const fetchMarketCognition = vi.fn(
+    (_params?: unknown): Promise<null> => new Promise<null>(() => {}),
+  );
+  return { fetchMarketCognition };
+});
+
+vi.mock('@/api/incubate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/incubate')>();
+  return {
+    ...actual,
+    fetchMarketCognition: marketPrefetch.fetchMarketCognition,
+  };
+});
+
 import { useFusionStore } from '@/stores/useFusionStore';
 import FusionWorkspace from '../FusionWorkspace';
 
@@ -302,5 +318,29 @@ describe('百书熔炉：讨论 → 拍板（不再设各书占比）', () => {
         chosen: '灵石即寿命，但只能反向透支',
       }),
     ]);
+  });
+});
+describe('开始熔炼立即启动 AI（不被榜单检索阻塞）', () => {
+  it('市场认知预取未返回时点击按钮：1 秒内派发启动事件，且不再停在检索态', async () => {
+    marketPrefetch.fetchMarketCognition.mockClear();
+    const details: Array<Record<string, unknown>> = [];
+    const onStart = (e: Event) => details.push((e as CustomEvent<Record<string, unknown>>).detail);
+    window.addEventListener('global-ai:start-fusion-smelt', onStart);
+    try {
+      renderWorkspace();
+      // 进入工作台时后台已发起市场认知预取，但接口尚未返回
+      await waitFor(() => expect(marketPrefetch.fetchMarketCognition).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole('button', { name: /打开 AI 面板熔炼/ }));
+
+      await waitFor(() => expect(details).toHaveLength(1), { timeout: 1500 });
+      expect(details[0].marketCognition).toBeNull();
+      expect(Array.isArray(details[0].chapterAttachments)).toBe(true);
+      expect((details[0].chapterAttachments as unknown[]).length).toBe(2);
+      // 不出现「正在检索榜单与昨日首秀…」的阻塞态，按钮随即回到可用
+      expect(screen.queryByText(/正在检索榜单与昨日首秀/)).toBeNull();
+      await waitFor(() => expect(screen.getByRole('button', { name: /打开 AI 面板熔炼/ })).toBeEnabled());
+    } finally {
+      window.removeEventListener('global-ai:start-fusion-smelt', onStart);
+    }
   });
 });

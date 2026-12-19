@@ -8,7 +8,8 @@
  * 4. 键盘上下键选择与回车确认
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { DS_Z } from '@/design-system/tokens/layers';
 import {
   SearchOutlined,
@@ -26,6 +27,14 @@ export interface OmniboxSuggestionsProps {
   query: string;
   onSelect: (url: string) => void;
   onClose: () => void;
+  /**
+   * 地址栏容器。给了就把下拉传送到 body、按它的矩形 fixed 定位：
+   * 工具栏挂在面包屑行里，祖先的 overflow/层叠上下文会把 absolute 下拉裁掉或
+   * 压到 webview 保活层（z=fab）下面——此前只能靠「打开联想时藏掉整个 guest」
+   * 让下拉露出来，代价是点地址栏整页空白。传送到 body + panel 档后下拉浮在
+   * 页面上方，guest 不用藏。没给则退回原来的 absolute 定位。
+   */
+  anchorRef?: RefObject<HTMLElement | null>;
 }
 
 interface SuggestionItem {
@@ -41,8 +50,33 @@ export default function OmniboxSuggestions({
   query,
   onSelect,
   onClose,
+  anchorRef,
 }: OmniboxSuggestionsProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [anchorRect, setAnchorRect] = useState<{ left: number; top: number; width: number } | null>(
+    null,
+  );
+
+  // 打开期间跟随地址栏矩形（窗口缩放 / 布局变化时下拉不脱锚）
+  useLayoutEffect(() => {
+    if (!open || !anchorRef) {
+      setAnchorRect(null);
+      return;
+    }
+    const measure = () => {
+      const el = anchorRef.current;
+      if (!el || typeof el.getBoundingClientRect !== 'function') return;
+      const r = el.getBoundingClientRect();
+      setAnchorRect({ left: r.left, top: r.bottom + 4, width: r.width });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    document.addEventListener('scroll', measure, true);
+    return () => {
+      window.removeEventListener('resize', measure);
+      document.removeEventListener('scroll', measure, true);
+    };
+  }, [open, anchorRef]);
 
   const raw = query.trim();
   const q = raw.toLowerCase();
@@ -145,13 +179,23 @@ export default function OmniboxSuggestions({
 
   if (!open || suggestions.length === 0) return null;
 
-  return (
+  const panel = (
     <div
+      data-testid="browser-omnibox-suggestions"
       style={{
-        position: 'absolute',
-        top: 'calc(100% + 4px)',
-        left: 0,
-        right: 0,
+        ...(anchorRect
+          ? {
+              position: 'fixed' as const,
+              top: anchorRect.top,
+              left: anchorRect.left,
+              width: anchorRect.width,
+            }
+          : {
+              position: 'absolute' as const,
+              top: 'calc(100% + 4px)',
+              left: 0,
+              right: 0,
+            }),
         zIndex: DS_Z.panel,
         background: 'var(--ds-surface)',
         borderRadius: 8,
@@ -229,4 +273,11 @@ export default function OmniboxSuggestions({
       })}
     </div>
   );
+
+  // 有锚点矩形时传送到 body：脱离工具栏祖先的裁剪与层叠上下文，
+  // 以 panel 档（> webview 保活层的 fab 档）浮在页面上方。
+  if (anchorRect && typeof document !== 'undefined' && document.body) {
+    return createPortal(panel, document.body);
+  }
+  return panel;
 }

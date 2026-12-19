@@ -57,51 +57,14 @@ _PUA_CACHE_TTL = 60  # 缓存有效期（秒），每60秒检查文件是否有�
 
 
 def _get_pua_mapping() -> Dict[str, str]:
-    """懒加载 PUA 映射表（静态 + 动态合并），带 TTL 刷新"""
-    global _pua_mapping_cache, _pua_mapping_cache_time
-    now = time.time()
-    if _pua_mapping_cache is not None and (now - _pua_mapping_cache_time) < _PUA_CACHE_TTL:
-        return _pua_mapping_cache
+    """PUA 映射唯一真源（app.services.pua_mapping）：合并全部副本+锁定表。
 
-    # 检查文件修改时间，决定是否需要重新加载
-    static_path = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_cache.json')
-    )
-    dyn_path = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
-    )
+    旧实现只读仓库根动态表、不叠加锁定表，且与爬虫/字形引擎/下载器
+    各读各的副本——backend 旧副本 U+E4C5=夫 错解入库后，输出层无从纠正。
+    """
+    from app.services.pua_mapping import get_pua_mapping_cached
 
-    latest_mtime = 0
-    for p in (static_path, dyn_path):
-        try:
-            mtime = os.path.getmtime(p)
-            if mtime > latest_mtime:
-                latest_mtime = mtime
-        except OSError as exc:
-            logger.debug("[Ranking] Suppressed: %s", exc)
-
-    # 如果缓存存在且文件没有更新，只刷新时间戳
-    if _pua_mapping_cache is not None and latest_mtime <= _pua_mapping_cache_time:
-        _pua_mapping_cache_time = now
-        return _pua_mapping_cache
-
-    # 重新加载映射表
-    mapping = {}
-    try:
-        with open(static_path, 'r', encoding='utf-8') as f:
-            mapping.update(json.load(f))
-    except Exception as exc:
-        logger.debug("[Ranking] Suppressed: %s", exc)
-
-    try:
-        with open(dyn_path, 'r', encoding='utf-8') as f:
-            mapping.update(json.load(f))
-    except Exception as exc:
-        logger.debug("[Ranking] Suppressed: %s", exc)
-
-    _pua_mapping_cache = mapping
-    _pua_mapping_cache_time = now
-    return mapping
+    return get_pua_mapping_cached()
 
 
 # 已验证的硬编码映射锚定（详情页明文逐本比对确认，2026-08-17）
@@ -123,48 +86,16 @@ def _has_pua_char(s: str) -> bool:
 
 
 def _decrypt_pua_text(text: str) -> str:
-    """使用 PUA 映射表解密文本中的 PUA 字符（输出层防御性解密）"""
+    """输出层防御性解密+纠偏，统一转调共享真源 clean_ranking_text。
+
+    即使存量已是正常汉字（如「让我夫考试」），clean_ranking_text 内的
+    reconcile 语境规则也会纠正；正常词（夫妇/大夫/功夫）不误伤。
+    """
     if not text:
         return text
-    mapping = _get_pua_mapping()
-    # 注意：不能在这里提前 return。即使没有 PUA 字符，也还要过
-    # reconcile_text_encoding_artifacts 修正“神通老→神通者”这类正常汉字误映射。
-    result = []
-    for char in text:
-        if _PUA_START <= ord(char) <= _PUA_END:
-            # 1. 优先使用已验证的硬编码映射（详情页明文比对结论）
-            verified = _VERIFIED_PUA_MAP.get(char)
-            if verified is not None:
-                result.append(verified)
-                continue
-            # 2. 其次使用 JSON 映射表（字符键 + U+XXXX 格式键）
-            decrypted = mapping.get(char) if mapping else None
-            if not decrypted and mapping:
-                decrypted = mapping.get(f"U+{ord(char):04X}")
-            if decrypted:
-                result.append(decrypted)
-                continue
-            # 3. 静态硬编码表降级（novel_downloader.PUA_CHARSET 372 字）
-            try:
-                from app.services.novel_downloader import decode_pua_char
-                fallback = decode_pua_char(ord(char))
-                if fallback != char:
-                    result.append(fallback)
-                    continue
-            except Exception as exc:
-                logger.debug("[Ranking] Suppressed: %s", exc)
-            # 4. 仍无法映射 → 可见占位符，杜绝裸 PUA 流出
-            result.append('□')
-        else:
-            result.append(char)
-    decoded = ''.join(result)
-    # 后置清洗：纠正字体反爬导致的常见字符映射错误与形近数字混淆
-    try:
-        from app.services.font_sync_reconciler import reconcile_text_encoding_artifacts
-        decoded = reconcile_text_encoding_artifacts(decoded)
-    except Exception as _reconcile_e:
-        logger.debug(f"[Ranking] reconcile_text_encoding_artifacts 忽略: {_reconcile_e}")
-    return decoded
+    from app.services.pua_mapping import clean_ranking_text
+
+    return clean_ranking_text(text)
 
 
 def _clear_pua_cache():
@@ -172,6 +103,12 @@ def _clear_pua_cache():
     global _pua_mapping_cache, _pua_mapping_cache_time
     _pua_mapping_cache = None
     _pua_mapping_cache_time = 0
+    try:
+        from app.services.pua_mapping import _clear_cache
+
+        _clear_cache()
+    except Exception as exc:
+        logger.debug("[Ranking] 清除共享映射缓存忽略: %s", exc)
 
 
 class BookResponse(BaseModel):
@@ -277,9 +214,10 @@ PLATFORMS = {
     "hongguo": {"name": "红果短剧", "rankTypes": ["题材综合榜", "题材供需榜", "题材飙升榜", "红果热播榜", "红果好评榜", "红果预约榜", "抖音热播榜", "番茄短剧IP池"]},
 }
 
-# 暂时下架红果短剧：只在对外入口过滤，采集适配器 / 登录接口 / 历史数据全部保留。
-# 恢复时把这里改回 True 即可，前端同步改 ui-frontend/src/lib/platformAvailability.ts。
-HONGGUO_PLATFORM_ENABLED = False
+# 红果短剧已恢复上架（2026-12-19 信号源后端落地）；前端同步开关在
+# ui-frontend/src/lib/platformAvailability.ts。无创作者 Cookie 时榜单/同步
+# 返回诚实的 auth_required，不编造数据。
+HONGGUO_PLATFORM_ENABLED = True
 
 
 def _is_platform_visible(platform_id: str) -> bool:
@@ -2130,9 +2068,9 @@ def _snapshot_row_to_book(row) -> dict:
         "words": int(words or 0),
         "tags": [_decrypt_pua_text(str(t)) for t in tags if t],
         "rank": int(rank or 0),
-        "description": synopsis or "",
+        "description": _decrypt_pua_text(synopsis or ""),
         # 增量字段：AI 解读书籍行与题材归因需要题材；旧存档无此键不受影响
-        "category": category_name or "",
+        "category": _decrypt_pua_text(category_name or ""),
     }
 
 
@@ -2591,54 +2529,30 @@ async def create_book_imitation(req: ImitationRequest):
 
     user_prompt = prompt_map.get(req.imitate_type, prompt_map["title"])
     try:
+        # 批1B：原调用传 system_prompt/user_prompt，call_llm 根本不收这两个参数，
+        # 每次都抛 TypeError 落进模板兜底——仿写从来没真调过模型。改 messages 口径。
         content = await call_llm(
-            system_prompt="你是一位熟悉番茄、起点、飞卢、晋江、知乎盐言等各大平台调性的网文金牌创意策划。",
-            user_prompt=user_prompt,
+            messages=[
+                {"role": "system", "content": "你是一位熟悉番茄、起点、飞卢、晋江、知乎盐言等各大平台调性的网文金牌创意策划。"},
+                {"role": "user", "content": user_prompt},
+            ],
             temperature=0.8,
             max_tokens=1500,
+            novel_id="system_market_radar",
         )
         if content and content.strip():
             return {"success": True, "type": req.imitate_type, "content": content.strip()}
     except Exception as exc:
-        logger.warning(f"[imitation] LLM 调用失败，使用本地高水准启发式模板: {exc}")
+        logger.warning(f"[imitation] LLM 调用失败: {exc}")
 
-    # 本地确定性启发式生成兜底（100% 保证可用）
-    if req.imitate_type == "title":
-        fallback_content = f"""### 📄 《{book_title}》爆款对标书名推荐（确定性生成）
-
-1. **《绑定超级兑换商城，我将物价贬值十亿倍》**
-   - *卖点*：极端数值反差，一分钱买断神话级装备，打脸即时收益拉爆。
-2. **《长生修仙：从识破诸天汇率开始成神》**
-   - *卖点*：严谨规则+降维打击，现代经济思维横扫修仙大能。
-3. **《全民开宝箱：我的保底全是神级词条》**
-   - *卖点*：概率确定化金手指，开局建立绝对优势，节奏极快。
-4. **《人在玄幻开当铺，开局神帝拿帝兵抵押》**
-   - *卖点*：幕后大佬流+身份碾压，逼格极高，冲突递进。
-5. **《我把万界物价打下来了》**
-   - *卖点*：短促有力口语化书名，爽点直给。"""
-    elif req.imitate_type == "intro":
-        fallback_content = f"""### 📋 《{book_title}》结构化黄金简介仿写
-
-【主角背景】：穿越到危机四伏的{category}世界，开局沦为外门杂役，身无分文且身背巨额债务。
-【核心外挂】：绝境之中觉醒神级置换商城，世界物价贬值十亿倍，每日限购三件神物！
-【即时爽点】：一枚铜钱买下绝品筑基丹，三文钱盘下整座藏宝阁！当反派为半块灵石大打出手，主角早已神装加身！
-【长期承诺】：不憋屈、纯暴爽！看小人物如何以绝对资本碾压诸天神佛，开创万古神朝！"""
-    else:
-        fallback_content = f"""### 💡 《{book_title}》创意脑洞与反常识裂变
-
-**脑洞 1：反向充值系统**
-- *核心机制*：别人花钱变强，主角给系统贴钱，系统按比例百倍返还天地功德与神物。
-- *开局剧情*：当着全宗门的面花掉所有家产，众人嘲讽败家，下一秒天降九九功德金光原地飞升！
-
-**脑洞 2：信息差降维裁决**
-- *核心机制*：能看见所有生灵头顶的“弱点标签”与“隐秘账本”。
-- *开局剧情*：反派大能盛气凌人威压全场，主角只淡淡念出他三百年前的亏心事，大能当场下跪认主！
-
-**脑洞 3：概念级规则租赁**
-- *核心机制*：可以向天道租赁法则，按小时计费，越危险的法则租金越白菜价。
-- *开局剧情*：面对必死围攻，主角用一枚铜钱租下“百分百空手接白刃”法则，全场敌军集体跪地接刀！"""
-
-    return {"success": True, "type": req.imitate_type, "content": fallback_content}
+    # 批1B：模型失败就明示失败。原实现返回与原书无关的写死模板（物价贬值十亿倍等）
+    # 并报 success=True，是假成功；删除整块模板兜底。
+    return {
+        "success": False,
+        "type": req.imitate_type,
+        "content": "",
+        "error": "AI 仿写失败：模型未返回内容，请检查模型配置后重试（未生成任何仿写结果）",
+    }
 
 
 # ============ 5 大平台题材横向交叉矩阵 (Cross-Platform Matrix) ============
@@ -2647,7 +2561,8 @@ def _get_platforms_latest_timestamps() -> Dict[str, str]:
     """从数据库查询各大平台的最新更新时间戳"""
     platforms = ["fanqie", "qidian", "jinjiang", "feilu", "zongheng"]
     result = {}
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # 批1B：查不到更新时间就报 None（未知），原实现填当前时间冒充刚更新。
+    now_str = None
     try:
         from app.core.paths import DATA_DIR
         import sqlite3
@@ -2699,6 +2614,7 @@ async def get_ranking_cross_platform_ip_entities(
     from app.services.entity_resolution_service import (
         get_cross_platform_ip_entities,
         get_dataset_meta,
+        get_entities_diagnostics,
         serialize_entity_camel,
     )
     entities, hot_keywords = get_cross_platform_ip_entities(
@@ -2712,6 +2628,7 @@ async def get_ranking_cross_platform_ip_entities(
         "total": len(entities),
         "entities": [serialize_entity_camel(e) for e in entities],
         "hotKeywords": hot_keywords,
+        "diagnostics": get_entities_diagnostics(search, match_type, len(entities)),
         "meta": meta,
         "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -2727,6 +2644,7 @@ async def get_ranking_macro_trend(
     """
     from app.services.entity_resolution_service import (
         get_dataset_meta,
+        get_macro_diagnostics,
         get_macro_genre_trends,
         serialize_macro_camel,
     )
@@ -2736,6 +2654,7 @@ async def get_ranking_macro_trend(
         "success": True,
         "period": period,
         "trends": [serialize_macro_camel(t) for t in trends],
+        "diagnostics": get_macro_diagnostics(len(trends)),
         "meta": meta,
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -2749,11 +2668,11 @@ async def get_ranking_cross_platform_migration(
 ):
     """跨平台热梗/题材迁移机会 API：找出来源平台高热而目标平台蓝海空白/早期萌芽的套利机会。"""
     from app.services.entity_resolution_service import (
-        get_cross_platform_migration_opportunities,
+        get_cross_platform_migration_with_diagnostics,
         get_dataset_meta,
     )
 
-    items = get_cross_platform_migration_opportunities(
+    items, diagnostics = get_cross_platform_migration_with_diagnostics(
         source_platform=source_platform,
         target_platform=target_platform,
         limit=limit,
@@ -2763,6 +2682,7 @@ async def get_ranking_cross_platform_migration(
         "success": True,
         "total": len(items),
         "opportunities": items,
+        "diagnostics": diagnostics,
         "meta": meta,
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -3047,6 +2967,26 @@ async def get_creation_trend(
             **build_availability(0, category, platform, reason="upstream_failed"),
             **_freshness(None, source="empty"),
         }
+    # 历史快照（<=当前期、最近 14 天内最多 8 期）供硬指标算真趋势；
+    # 没有历史时服务层明说样本不足只做截面，不编升降。
+    history_snapshots = []
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+
+        latest_dt = _dt.strptime(latest_date, "%Y-%m-%d")
+        hist_dates = [
+            d for d in dates
+            if d <= latest_date
+            and (latest_dt - _dt.strptime(d, "%Y-%m-%d")).days <= 14
+        ]
+        for hist_date in sorted(hist_dates)[-8:]:
+            hist_data = _read_history(platform, rank_type, gender, category, hist_date)
+            hist_books = (hist_data or {}).get("books")
+            if isinstance(hist_books, list) and hist_books:
+                history_snapshots.append({"date": hist_date, "books": hist_books})
+    except Exception as _hist_e:
+        logger.debug("[CreationTrend] 历史快照收集忽略: %s", _hist_e)
+        history_snapshots = []
     result = await generate_creation_trend(
         books,
         platform=platform,
@@ -3057,6 +2997,9 @@ async def get_creation_trend(
         force=force,
         model=model or None,
         provider=provider or None,
+        history_snapshots=history_snapshots,
+        snapshot_at=str((data or {}).get("cached_at") or latest_date),
+        historical=bool(date_str and date_str in dates),
     )
     # T-203：灵感推荐必须带上"这份榜单是什么时候采的"。snapshot 时间优先取存档里的
     # cached_at（真实抓取时刻），拿不到才退回日期本身（当天 00:00，只会更旧不会更新）。
@@ -3772,6 +3715,118 @@ async def get_trope_evolution_tree():
         import logging
         logging.getLogger("app").error(f"获取套路演化树失败: {str(e)}")
         return {"success": False, "nodes": [], "links": [], "error": str(e)}
+
+
+# ============================================================
+# 红果信号源（选题灵感信号：5 个热播信号榜 + 每日快照 diff + 灵感篮）
+# 必须定义在通用 /{platform} 之前，避免被单段路径吞掉。
+# 未登录短剧创作者中心时 sync 返回 auth_required，不编造数据。
+# ============================================================
+
+class HongguoSignalSyncRequest(BaseModel):
+    board_key: Optional[str] = None
+
+
+class HongguoSignalBasketRequest(BaseModel):
+    items: List[dict] = Field(default_factory=list)
+    board_key: Optional[str] = None
+    book_ids: List[str] = Field(default_factory=list)
+    manga_pacing: bool = False
+    rhythm_preset: bool = False
+
+
+@router.get("/hongguo-signal/boards")
+async def hongguo_signal_boards():
+    """5 个信号榜清单 + 登录态 + 各榜最新快照日。"""
+    from app.services.ranking_sources import hongguo, hongguo_signal
+
+    boards = await asyncio.to_thread(hongguo_signal.list_boards)
+    return {"success": True, "boards": boards, "auth": hongguo.get_auth_status()}
+
+
+@router.get("/hongguo-signal/{board_key}")
+async def hongguo_signal_board(
+    board_key: str,
+    gender: str = Query("all", description="male/female/all"),
+    min_heat: int = Query(0, ge=0),
+    q: str = Query("", description="搜剧名/原著/标签"),
+    tag: str = Query(""),
+    only_new: bool = Query(False, description="只看今日新上榜（需有上一快照日）"),
+    sort: str = Query("rank", description="heat/growth/rank"),
+    date: Optional[str] = Query(None, description="快照日 YYYY-MM-DD，默认最新"),
+):
+    from app.services.ranking_sources import hongguo_signal
+
+    try:
+        result = await asyncio.to_thread(
+            hongguo_signal.get_board, board_key,
+            gender=gender, min_heat=min_heat, q=q, tag=tag,
+            only_new=only_new, sort=sort, snapshot_date=date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"success": True, **result}
+
+
+@router.post("/hongguo-signal/sync")
+async def hongguo_signal_sync(req: HongguoSignalSyncRequest):
+    """抓取信号榜并落当日快照。未登录返回 auth_required（不编数据）。"""
+    from app.services.ranking_sources import hongguo_signal
+
+    try:
+        if req.board_key:
+            result = await asyncio.to_thread(hongguo_signal.sync_board, req.board_key)
+        else:
+            result = await asyncio.to_thread(hongguo_signal.sync_all)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"success": result.get("status") == "ok", **result}
+
+
+@router.post("/hongguo-signal/basket")
+async def hongguo_signal_basket(req: HongguoSignalBasketRequest):
+    """多选 2-3 条信号生成融合选题卡（灵感参考，含差异化清单与相似度自检）。
+
+    items 直接传条目，或传 board_key + book_ids 从最新快照取。
+    """
+    from app.services.ranking_sources import hongguo_signal
+
+    items = list(req.items or [])
+    if not items and req.board_key and req.book_ids:
+        board = await asyncio.to_thread(hongguo_signal.get_board, req.board_key)
+        by_id = {it.get("book_id"): it for it in board.get("items", [])}
+        items = [by_id[bid] for bid in req.book_ids if bid in by_id]
+    try:
+        # 来源校验：条目必须在快照中且以快照为准，防手填伪造信号落库注入熔炼/对话
+        items = await asyncio.to_thread(hongguo_signal.resolve_basket_items, items)
+        result = hongguo_signal.build_basket(items, manga_pacing=req.manga_pacing or req.rhythm_preset)
+        # 选题卡落库：熔炼市场证据与对话脑洞工具可显式采用同一张卡
+        try:
+            result["card_id"] = await asyncio.to_thread(hongguo_signal.save_basket_card, result)
+        except Exception:  # noqa: BLE001 - 落库失败不挡出卡
+            result["card_id"] = None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"success": True, **result}
+
+
+@router.get("/hongguo-signal/basket-cards")
+async def hongguo_basket_cards():
+    """已存灵感篮选题卡（熔炼/对话会采用近 14 天的，可删除撤销）。"""
+    from app.services.ranking_sources import hongguo_signal
+
+    cards = await asyncio.to_thread(hongguo_signal.list_basket_cards, 20)
+    return {"success": True, "cards": cards}
+
+
+@router.delete("/hongguo-signal/basket-cards/{card_id}")
+async def hongguo_basket_card_delete(card_id: int):
+    from app.services.ranking_sources import hongguo_signal
+
+    ok = await asyncio.to_thread(hongguo_signal.delete_basket_card, card_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="选题卡不存在")
+    return {"success": True, "deleted": card_id}
 
 
 # ============ 通用端点（必须放在最后）============
@@ -4511,7 +4566,9 @@ async def delete_multi_board_insight_record(record_id: str):
 
 
 # ============================================================
-# 红果短剧（短剧创作者中心 shortdramas.com）创作者 Cookie 鉴权管理
+# 红果短剧（短剧创作者中心 shortdramas.com）官方登录与会话管理
+# 会话 Fernet 加密存储；状态接口只回元数据，不回显会话内容/长度。
+# 桌面壳内嵌登录与非桌面壳 Playwright 可见窗口登录共用同一套存储/状态。
 # ============================================================
 
 class HongguoCookieRequest(BaseModel):
@@ -4520,33 +4577,73 @@ class HongguoCookieRequest(BaseModel):
 
 @router.get("/hongguo-auth/status")
 async def get_hongguo_auth_status():
-    """查询红果短剧创作者中心 Cookie 配置状态。"""
+    """查询短剧创作者中心登录状态（logged_in/saved_at/last_verified_at/needs_relogin/login_url）。"""
     from app.services.ranking_sources import hongguo
 
     return {"success": True, **hongguo.get_auth_status()}
 
 
+@router.post("/hongguo-auth/login/start")
+async def start_hongguo_login():
+    """非桌面壳兜底：Playwright 打开官方页可见窗口，用户以手机号验证码/密码登录。
+
+    轮询会话并 verify 通过才加密保存；凭据不进日志、不回显。
+    """
+    from app.services.hongguo_login import hongguo_login_service
+
+    status = await hongguo_login_service.start_login()
+    return {"success": True, **status}
+
+
+@router.get("/hongguo-auth/login/status")
+async def get_hongguo_login_status():
+    """查询官方登录流程状态（idle/waiting/success/error/timeout/cancelled）。"""
+    from app.services.hongguo_login import hongguo_login_service
+    from app.services.ranking_sources import hongguo
+
+    return {
+        "success": True,
+        **hongguo_login_service.get_status(),
+        "auth": hongguo.get_auth_status(),
+    }
+
+
+@router.post("/hongguo-auth/login/cancel")
+async def cancel_hongguo_login():
+    """取消进行中的官方登录流程并关闭登录窗口。"""
+    from app.services.hongguo_login import hongguo_login_service
+
+    status = await hongguo_login_service.cancel()
+    return {"success": True, **status}
+
+
 @router.post("/hongguo-auth/cookie")
 async def save_hongguo_cookie(req: HongguoCookieRequest):
-    """保存并实测校验短剧创作者中心 Cookie。"""
+    """桌面壳内嵌登录回传会话：实测校验通过才加密保存（兼容既有调用）。"""
     from app.services.ranking_sources import hongguo
 
     cookie_str = (req.cookie or "").strip()
     if not cookie_str:
-        raise HTTPException(status_code=400, detail="请先粘贴短剧创作者中心的登录 Cookie")
+        raise HTTPException(status_code=400, detail="请登录短剧创作者中心")
     ok, msg, sample_count = await asyncio.to_thread(hongguo.verify_cookie, cookie_str)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
-    hongguo.save_cookie(cookie_str)
-    return {"success": True, "message": msg, "sampleCount": sample_count, "loggedIn": True}
+    hongguo.save_cookie(cookie_str, verified=True)
+    return {
+        "success": True,
+        "message": msg,
+        "sampleCount": sample_count,
+        "loggedIn": True,
+        **hongguo.get_auth_status(),
+    }
 
 
 @router.delete("/hongguo-auth/cookie")
 async def clear_hongguo_cookie():
-    """清空已保存的红果短剧创作者中心 Cookie。"""
+    """退出登录：清空已保存的短剧创作者中心会话（加密文件与旧明文一并删）。"""
     from app.services.ranking_sources import hongguo
 
     hongguo.clear_cookie()
-    return {"success": True, "loggedIn": False}
+    return {"success": True, "loggedIn": False, **hongguo.get_auth_status()}
 
 

@@ -21,9 +21,9 @@ import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 import { projectStageFlow } from '@/utils/stageFlow';
 import type { StageCheckStatus } from '@/utils/stageFlow';
 import {
-  STAGE_CHECK_RULE,
   STAGE_CHECK_CONFIRMED_LABEL,
   STAGE_CHECK_CONTENT_LABEL,
+  STAGE_CHECK_RULE,
 } from '@/design-system/copy/plainCopy';
 
 interface IncubationProgressProps {
@@ -31,6 +31,8 @@ interface IncubationProgressProps {
   isDark: boolean;
   currentStage: IncubationStageKey;
   onSelect: (stage: IncubationStageKey) => void;
+  /** 定位未齐：除第 1 步外全部锁定（定位门不可绕） */
+  locked?: boolean;
 }
 
 /** 步骤条行高（锁死：T-220 要求"组件高度不得增加，避免再遮挡内容"） */
@@ -73,6 +75,7 @@ export const IncubationProgress: React.FC<IncubationProgressProps> = ({
   project,
   currentStage,
   onSelect,
+  locked = false,
 }) => {
   // 唯一真源：项数 / 顺序 / 状态 / 勾的种类全部来自 projectStageFlow
   const flow = projectStageFlow(project);
@@ -290,12 +293,14 @@ export const IncubationProgress: React.FC<IncubationProgressProps> = ({
                       }}
                     />
                   )}
-                  <Tooltip title={`${stage.label} · ${hint}`}>
+                  <Tooltip title={check === 'confirmed' || check === 'content_only' ? `${stage.label} · ${hint}。${STAGE_CHECK_RULE}` : `${stage.label} · ${hint}`}>
                     <button
                       ref={(el) => {
                         stepRefs.current[stage.key] = el;
                       }}
                       type="button"
+                      disabled={locked && stage.key !== 'source'}
+                      title={locked && stage.key !== 'source' ? '先补全定位再进入这一步' : undefined}
                       onClick={() => onSelect(stage.key)}
                       aria-label={`阶段 ${stage.label}`}
                       aria-description={hint}
@@ -357,24 +362,6 @@ export const IncubationProgress: React.FC<IncubationProgressProps> = ({
         {edges.right && nudgeArrow('right')}
       </div>
 
-      {/* 口径说明常驻可见：勾说的是"录入了内容"，不是"质量过关"。
-          用户问的就是这一句，所以不能只藏在悬停里。 */}
-      <div
-        data-testid="stage-check-rule"
-        title={STAGE_CHECK_RULE}
-        style={{
-          fontSize: 10.5,
-          lineHeight: '13px',
-          height: 13,
-          padding: '0 12px 2px',
-          color: 'var(--ds-text-secondary)',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-        }}
-      >
-        {STAGE_CHECK_RULE}
-      </div>
     </div>
   );
 };

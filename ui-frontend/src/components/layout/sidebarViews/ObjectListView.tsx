@@ -179,10 +179,17 @@ export default function ObjectListView({
               onClick={() => onSelect(row.id)}
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onSelect(row.id); }}
             >
-              <span className="ds-side-row-title">
-                {row.badge ? `[${row.badge}] ` : ''}{row.title}
+              {/* P0-2 状态点：当前打开的条目实心强调点，其余弱点；选中态另有软底 */}
+              <span
+                className={`ds-side-row-dot${active ? ' ds-side-row-dot-active' : ''}`}
+                aria-hidden="true"
+              />
+              <span className="ds-side-row-text">
+                <span className="ds-side-row-title">
+                  {row.badge ? `[${row.badge}] ` : ''}{row.title}
+                </span>
+                {row.meta && <span className="ds-side-row-meta">{row.meta}</span>}
               </span>
-              {row.meta && <span className="ds-side-row-meta">{row.meta}</span>}
               {onDelete && (
                 <button
                   type="button"

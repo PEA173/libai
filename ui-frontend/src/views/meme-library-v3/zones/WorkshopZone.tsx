@@ -37,7 +37,8 @@ const WorkshopZone: React.FC = () => {
           上传样本不会直接变成「梗」。系统先重建事实与信息状态，再解释现象、绑定证据；
           只有证据支撑并形成明确认知机制的现象才会进入候选，普通内容会如实告知。
         </Paragraph>
-        <AnalyzeProcessSteps active={3} status="idle" />
+        {/* 方法说明，不是实时进度：后端不回报分步进度，禁止预打勾冒充已完成 */}
+        <AnalyzeProcessSteps active={-1} status="idle" />
       </div>
 
       {/* 双栏工作台（E.2：380px 候选审查 + 内容输入） */}

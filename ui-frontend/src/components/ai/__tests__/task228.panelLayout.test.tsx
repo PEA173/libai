@@ -293,10 +293,10 @@ describe('T-228 AI 面板布局与页边距', () => {
   });
 
   it('i2) 短文案只压缩读数，不编造数字', () => {
-    expect(summarizeContextUsage('上下文用量 0% 已用 2 千 / 当前模型窗口 12.8 万（扣除预留 8 千）')).toBe('上下文 0%');
+    expect(summarizeContextUsage('上下文用量 0% 已用 2 千 / 当前模型窗口 12.8 万（扣除预留 8 千）')).toBe('上下文用量 0%');
     expect(summarizeContextUsage('上下文用量：未知（未识别到模型窗口）· 已用 1 tok')).toBe('未知');
     expect(summarizeContextUsage('上下文用量：未选择模型')).toBe('未选模型');
-    expect(summarizeContextUsage('上下文用量：读取中…')).toBe('读取中…');
+    expect(summarizeContextUsage('上下文用量：读取中…')).toBe('用量读取中…');
     expect(summarizeContextUsage('上下文用量：读取失败（可点重试）')).toBe('读取失败');
     expect(summarizeContextUsage('')).toBe('上下文用量');
   });

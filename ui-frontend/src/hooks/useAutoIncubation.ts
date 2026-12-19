@@ -32,7 +32,7 @@ export const AUTO_STEP_ORDER: IncubationStageKey[] = [
   'outline',
 ];
 
-/** 短篇全自动孵化顺序（跳过世界观与金手指，聚焦短篇 5 步） */
+/** 短篇全自动孵化顺序（跳过世界观与金手指，短篇共 4 步） */
 export const SHORT_AUTO_STEP_ORDER: IncubationStageKey[] = [
   'category',
   'title',
@@ -156,7 +156,8 @@ export function useAutoIncubation({ project, autoSave }: UseAutoIncubationOption
       const ctx = fusionPrefix
         ? {
             ...baseCtx,
-            source_text: [fusionPrefix, (baseCtx as { source_text?: string }).source_text].filter(Boolean).join('\n\n'),
+            // 键名是 sources_text（此前写成 source_text，熔炉上下文被后端整段丢弃）
+            sources_text: [fusionPrefix, baseCtx.sources_text].filter(Boolean).join('\n\n'),
           }
         : baseCtx;
       const res = await generateStage(stage, ctx);
@@ -180,23 +181,28 @@ export function useAutoIncubation({ project, autoSave }: UseAutoIncubationOption
           content,
           created_at: new Date().toISOString(),
         };
-        autoSave.schedule({
-          ai_content: {
-            ...latest.ai_content,
-            [stage]: {
-              ...latest.ai_content[stage],
-              generated: content,
+        // 生成产出即时落盘（flush，不等防抖窗口，刷新不丢）
+        autoSave.schedule(
+          {
+            ai_content: {
+              ...latest.ai_content,
+              [stage]: {
+                ...latest.ai_content[stage],
+                generated: content,
+                generated_fields: res.fields ?? {},
+              },
+            },
+            ai_versions: {
+              ...latest.ai_versions,
+              [stage]: [...(latest.ai_versions?.[stage] ?? []), version],
             },
           },
-          ai_versions: {
-            ...latest.ai_versions,
-            [stage]: [...(latest.ai_versions?.[stage] ?? []), version],
-          },
-        });
+          { flush: true },
+        );
         latestRef.current = {
           ai_content: {
             ...latest.ai_content,
-            [stage]: { ...latest.ai_content[stage], generated: content },
+            [stage]: { ...latest.ai_content[stage], generated: content, generated_fields: res.fields ?? {} },
           },
           ai_versions: {
             ...latest.ai_versions,

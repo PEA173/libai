@@ -9,29 +9,13 @@ import logging
 import math
 from typing import Dict, Any, List, Optional
 
+from app.services import vram_estimate as _vram
+
 logger = logging.getLogger(__name__)
 
-# 常见模型家族层数与隐层维度常数
-MODEL_ARCH_PRESETS = {
-    "1.5B": {"layers": 28, "hidden": 1536, "kv_factor": 0.04},
-    "3B": {"layers": 36, "hidden": 2048, "kv_factor": 0.07},
-    "7B": {"layers": 32, "hidden": 4096, "kv_factor": 0.14},
-    "8B": {"layers": 32, "hidden": 4096, "kv_factor": 0.15},
-    "14B": {"layers": 48, "hidden": 5120, "kv_factor": 0.22},
-    "32B": {"layers": 64, "hidden": 5120, "kv_factor": 0.36},
-    "70B": {"layers": 80, "hidden": 8192, "kv_factor": 0.65},
-}
-
-# 量化 bits/weight
-QUANT_BITS = {
-    "Q2_K": 2.6,
-    "Q3_K_M": 3.5,
-    "Q4_K_M": 4.5,
-    "Q5_K_M": 5.5,
-    "Q6_K": 6.6,
-    "Q8_0": 8.5,
-    "FP16": 16.0,
-}
+# 架构预设与量化表以 vram_estimate 真源为准，此处仅 re-export 保持旧引用兼容
+MODEL_ARCH_PRESETS = _vram.MODEL_ARCH_PRESETS
+QUANT_BITS = _vram.QUANT_BITS
 
 
 class VRAMBudgeterService:
@@ -104,40 +88,14 @@ class VRAMBudgeterService:
         if hardware_info is None:
             hardware_info = cls.detect_hardware()
 
-        bits = QUANT_BITS.get(quantization, 4.5)
-        
-        # 匹配最近似模型参数架构
-        preset_key = "7B"
-        if model_size_b <= 2.0:
-            preset_key = "1.5B"
-        elif model_size_b <= 5.0:
-            preset_key = "3B"
-        elif model_size_b <= 7.5:
-            preset_key = "7B"
-        elif model_size_b <= 10.0:
-            preset_key = "8B"
-        elif model_size_b <= 20.0:
-            preset_key = "14B"
-        elif model_size_b <= 45.0:
-            preset_key = "32B"
-        else:
-            preset_key = "70B"
+        # 架构预设（层数展示）与需求估算全部走 vram_estimate 真源：
+        # 需求 = 权重 + KV(ctx) + 固定开销，与推荐/注册表/群聊同口径
+        arch = _vram.arch_preset_for_params(model_size_b)
 
-        arch = MODEL_ARCH_PRESETS[preset_key]
-
-        # 1. 模型静态权重显存 (GB)
-        # 公式：参数量(B) * bits / 8 / 1024 * 额外开销系数(1.05)
-        weights_gb = round((model_size_b * (bits / 8.0)) * 1.05, 2)
-
-        # 2. KV Cache 动态上下文显存 (GB)
-        # 每 1024 context 的 kv_factor (含 FlashAttention 优化估算)
-        kv_cache_gb = round((context_length / 1024.0) * arch["kv_factor"], 2)
-
-        # 3. 驱动与 CUDA 上下文固定开销
-        cuda_runtime_gb = 0.65
-
-        # 4. 系统运行总需纯显存 (GB)
-        total_required_gb = round(weights_gb + kv_cache_gb + cuda_runtime_gb, 2)
+        weights_gb = _vram.weights_gb(model_size_b, quantization)
+        kv_cache_gb = _vram.kv_cache_gb(model_size_b, context_length)
+        cuda_runtime_gb = _vram.FIXED_OVERHEAD_GB
+        total_required_gb = _vram.estimate_vram_gb(model_size_b, quantization, context_length)
 
         # 5. 结合当前硬件进行风险研判
         total_vram_gb = hardware_info.get("total_vram_gb", 0.0)
@@ -158,10 +116,8 @@ class VRAMBudgeterService:
                 f"模型与上下文预计消耗 {total_required_gb} GB 内存（系统可用 {sys_free_gb} GB）。"
             )
         else:
-            # 独立显卡模式
-            # 保留 1.2 GB 显存供桌面系统与浏览器使用
-            os_display_reserve_gb = 1.2
-            available_vram_gb = max(0.0, total_vram_gb - os_display_reserve_gb)
+            # 独立显卡模式：可用显存 = 总显存 − 统一 OS 预留（真源口径）
+            available_vram_gb = _vram.available_vram_gb(total_vram_gb)
             safety_margin = round(available_vram_gb - total_required_gb, 2)
 
             total_layers = arch["layers"]
@@ -403,6 +359,12 @@ class VRAMBudgeterService:
                     "mode": "显存+内存极限"
                 }
             ]
+
+        # 向导档位的显存需求按真源现算，不再用写死旧值（与 calculate_budget 同口径）
+        for preset in presets:
+            preset["vram_req_gb"] = _vram.estimate_vram_gb(
+                preset["model_size_b"], preset["quant"], preset["ctx"]
+            )
 
         return {
             "hardware": hw,

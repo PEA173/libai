@@ -5,9 +5,10 @@
  * 这里每个控件都必须真的改到后端状态：没有装饰按钮（防回退规则 89）。
  */
 import { useEffect, useMemo, useState } from 'react';
+import { EmptyState } from '@/design-system/feedback';
 import { useNavigate } from 'react-router-dom';
 import {
-  Alert, Button, Card, Col, Empty, InputNumber, Row, Segmented, Select, Space,
+  Alert, Button, Card, Col, InputNumber, Row, Segmented, Select, Space,
   Statistic, Table, Tag, Tooltip, Typography, Upload,
 } from 'antd';
 import { useDramaStore } from '../../stores/useDramaStore';
@@ -107,7 +108,7 @@ export default function DramaWorkshop() {
   };
 
   return (
-    <div style={{ padding: 16, maxWidth: 1180 }}>
+    <div style={{ padding: '20px 24px 48px' }}>
       <Title level={4} style={{ marginBottom: 4 }}>漫剧工坊</Title>
       <Text type="secondary">
         支持站内作品、AI 扫榜作品与本地小说文本三源立项，自动生成分集改编与单集剧本。
@@ -204,20 +205,20 @@ export default function DramaWorkshop() {
 
           <Row gutter={12}>
             <Col span={6}>
-              <Text type="secondary" style={{ fontSize: 12 }}>单集时长（秒）</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>单集时长（分钟）</Text>
               <InputNumber
-                style={{ width: '100%' }} min={30} max={600} step={30}
-                value={episodeSeconds} onChange={(v) => setEpisodeSeconds(v ?? 120)}
+                style={{ width: '100%' }} min={0.5} max={10} step={0.5}
+                value={episodeSeconds / 60} onChange={(v) => setEpisodeSeconds(Math.round((v ?? 2) * 60))}
               />
               <Text type={episodeSeconds > 300 ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
                 {episodeHint}
               </Text>
             </Col>
             <Col span={6}>
-              <Text type="secondary" style={{ fontSize: 12 }}>单部总时长（秒）</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>整部总时长（分钟）</Text>
               <InputNumber
-                style={{ width: '100%' }} min={600} max={12000} step={600}
-                value={totalSeconds} onChange={(v) => setTotalSeconds(v ?? 7200)}
+                style={{ width: '100%' }} min={10} max={200} step={10}
+                value={totalSeconds / 60} onChange={(v) => setTotalSeconds(Math.round((v ?? 120) * 60))}
               />
               <Text type="secondary" style={{ fontSize: 12 }}>{totalHint}</Text>
             </Col>
@@ -245,13 +246,13 @@ export default function DramaWorkshop() {
               )}
             </Col>
             <Col span={6}>
-              <Text type="secondary" style={{ fontSize: 12 }}>预算（分，0=不设限）</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>预算记录（元，0=未设）</Text>
               <InputNumber
-                style={{ width: '100%' }} min={0} step={1000}
-                value={budgetCents} onChange={(v) => setBudgetCents(v ?? 0)}
+                style={{ width: '100%' }} min={0} step={10}
+                value={budgetCents / 100} onChange={(v) => setBudgetCents(Math.round((v ?? 0) * 100))}
               />
               <Text type="secondary" style={{ fontSize: 12 }}>
-                {budgetCents === 0 ? '不设硬闸门，但首次投产前仍会要求显式确认预计花费' : `上限 ¥${(budgetCents / 100).toFixed(0)}`}
+                {budgetCents === 0 ? '仅作记录：花费未计量、不会拦截生成' : `记录 ¥${(budgetCents / 100).toFixed(0)}（花费未计量，不拦截）`}
               </Text>
             </Col>
           </Row>
@@ -271,7 +272,7 @@ export default function DramaWorkshop() {
         extra={<Button size="small" loading={loadingList} onClick={() => void loadProjects()}>刷新</Button>}
       >
         {!loadingList && projects.length === 0 ? (
-          <Empty description="还没有项目 —— 用上方表单选一个输入源立项" />
+          <EmptyState icon="library" title="还没有项目 —— 用上方表单选一个输入源立项" size="compact" />
         ) : (
           <Table<DramaProject>
             rowKey="id"
@@ -296,7 +297,7 @@ export default function DramaWorkshop() {
                 render: (s: string) => <Tag color={rightsColor(s)}>{RIGHTS_LABEL[s] ?? s}</Tag>,
               },
               {
-                title: '镜头（请求·成功·失败·有效）', width: 230,
+                title: '镜头进度', width: 230,
                 render: (_: unknown, r) => {
                   const c = (r as DramaProject & { counts?: { requested: number; success: number; failed: number; effective: number } }).counts;
                   if (!c) return <Text type="secondary">未取到</Text>;

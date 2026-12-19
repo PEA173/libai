@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Card, Button, Typography, Space, Tag, Form, Input,
   Tooltip, Popover, App as AntdApp, Popconfirm,
-  Badge, Switch,
+  Badge, Switch, Select,
 } from 'antd';
 import {
   PlusOutlined, QuestionCircleOutlined,
@@ -15,6 +15,8 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { ModelManagerModal } from '@/components/ai/ModelManagerModal';
+import { ManageModelsVisibilityModal } from '@/components/ai/ManageModelsVisibilityModal';
+import { TokenSavingsRadar } from '../settings/TokenSavingsRadar';
 import { ModelPickerModal } from './ModelPickerModal';
 import { VRAMBudgeterModal } from './VRAMBudgeterModal';
 import type { ModelPickerItem } from './ModelPickerModal';
@@ -77,6 +79,10 @@ import {
   PRESET_MODEL_DEFAULTS,
   normalizeModelName,
   getThemedStyles,
+  FEATURE_DOMAINS,
+  FEATURE_DOMAIN_CAPABILITY,
+  readFallbackChain,
+  type FallbackChainEntry,
 } from './modelConfigHelpers';
 import { DiagnosisResultModal } from './DiagnosisResultModal';
 import { LocalModelEditModal } from './LocalModelEditModal';
@@ -164,6 +170,7 @@ export default function ModelConfig() {
   }, []);
   
   const [modalOpen, setModalOpen] = useState(false);
+  const [visibilityModalOpen, setVisibilityModalOpen] = useState(false);
   const [vramModalOpen, setVramModalOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<ModelInfo | null>(null);
   const [ggufDetecting, setGgufDetecting] = useState(false);
@@ -186,8 +193,10 @@ export default function ModelConfig() {
     setModelConnectionStatus, 
   } = useSettingsStore();
 
-  const toggleModelEnabled = useSettingsStore(state => state.toggleModelEnabled);
   const toggleProviderEnabled = useSettingsStore(state => state.toggleProviderEnabled);
+  // 功能域模型绑定（featureModelMapping）：保存走 store 既有同步（PUT /api/ai/model-config）
+  const featureModelMapping = useSettingsStore(state => state.featureModelMapping);
+  const setFeatureModelMapping = useSettingsStore(state => state.setFeatureModelMapping);
 
   // OpenCode 模式视图切换与弹窗控制
   // OpenCode 原生单一架构（已消融传统平铺卡片视图）
@@ -244,12 +253,17 @@ export default function ModelConfig() {
   // 卡片上的「N 个模型 · M 份密钥」和协议**只读这里**（用户口径：不许前端自己数密钥）。
   // null = 后端没给 providers 段（老后端 / 拉取失败）：退回本页原有聚合，并且不显示后端数字。
   const [providerLedger, setProviderLedger] = useState<ProviderLedgerRow[] | null>(null);
+  // 回退链：后端 PUT 接收引用 {provider, modelId}，地址与密钥由后端解析，前端不经手密钥。
+  // null = 后端没给该段；[] = 明确为空链。readFallbackChain 只留 provider/modelId，不带密钥。
+  const [fallbackChain, setFallbackChain] = useState<FallbackChainEntry[] | null>(null);
   const loadProviderLedger = useCallback(async () => {
     try {
       const resp = await aiApi.getModelConfigLedger();
       setProviderLedger(readProviderLedger(resp));
+      setFallbackChain(readFallbackChain(resp));
     } catch {
       setProviderLedger(null);
+      setFallbackChain(null);
     }
   }, []);
 
@@ -1362,17 +1376,31 @@ export default function ModelConfig() {
         </div>
       )}
 
+      {/* 用量大盘（B11 从设置移来）：默认折叠，设置页「查看用量」跳到这里 */}
+      <details id="usage" open={typeof window !== 'undefined' && window.location.hash === '#usage'} style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
+        <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer', color: 'var(--ds-text-primary)' }}>用量与节省</summary>
+        <div style={{ marginTop: 12 }}><TokenSavingsRadar /></div>
+      </details>
+      {/* 本地模型入口只留一处（B47）：引擎/推荐/下载在本地推理引擎页，本页只管已接入模型的配置 */}
+      <div style={{ marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
+        <Text style={{ fontSize: 13, color: 'var(--ds-text-secondary)' }}>本地模型：引擎状态、按显卡推荐与下载都在「本地推理引擎」页。</Text>
+        <Space size={8}>
+          <Button size="small" onClick={() => setVisibilityModalOpen(true)}>管理在对话中显示的模型</Button>
+          <Button size="small" onClick={() => navigate('/settings/local-engine')}>打开本地推理引擎</Button>
+        </Space>
+      </div>
+
       {/* OpenCode 风格：顶部工具栏与架构视图切换 */}
       <div style={{
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
-        marginTop: 16,
-        marginBottom: 16,
+        marginTop: 0,
+        marginBottom: 20,
         flexWrap: 'wrap',
-        gap: 12,
-        padding: '12px 16px',
-        borderRadius: 12,
+        gap: 16,
+        padding: '18px 22px',
+        borderRadius: 'var(--ds-radius-card)',
         background: 'var(--ds-surface)',
         border: '1px solid var(--ds-border)',
       }}>
@@ -1388,7 +1416,7 @@ export default function ModelConfig() {
                 color: 'var(--ds-accent)',
                 background: 'var(--ds-surface-selected)',
                 padding: '1px 8px',
-                borderRadius: 999,
+                borderRadius: 'var(--ds-radius-pill)',
                 fontWeight: 500,
               }}
             >
@@ -1397,9 +1425,12 @@ export default function ModelConfig() {
                 : `共 ${groupedProviders.length} 家供应商`}
             </span>
           </Space>
-          <Text style={{ ...styles.textMuted, fontSize: 12, display: 'block', marginTop: 3 }}>
-            按提供商聚合 API 密钥与多 Key 自动轮换，精选模型货架一键接入，对话与创作自由切换。
-          </Text>
+          <Tooltip title="按提供商聚合 API 密钥与多 Key 自动轮换，精选模型货架一键接入，对话与创作自由切换。">
+            <QuestionCircleOutlined
+              aria-label="模型与提供商管理说明"
+              style={{ color: 'var(--ds-text-tertiary)', fontSize: 14, cursor: 'pointer', marginLeft: 2 }}
+            />
+          </Tooltip>
         </div>
 
         <Space size={8} wrap>
@@ -1411,44 +1442,6 @@ export default function ModelConfig() {
             onChange={(e) => setProviderSearchText(e.target.value)}
             style={{ width: 200 }}
           />
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => {
-              setManagerInitialView('providers');
-              setManagerInitialProvider(undefined);
-              setManagerInitialBaseUrl(undefined);
-              setManagerModalOpen(true);
-            }}
-            style={{ background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}
-          >
-            连接提供商
-          </Button>
-          <Tooltip title="拉取所有已连接云端提供商的可用模型，勾选后加入模型列表（密钥自动复用已存配置，无需逐家填写）">
-            <Button
-              icon={<CloudDownloadOutlined />}
-              loading={batchFetchLoading}
-              onClick={handleFetchAllRemoteModels}
-            >
-              一键拉取模型
-            </Button>
-          </Tooltip>
-          <Tooltip title="一键检测并补齐缺失配置与连接校验">
-            <Button onClick={handleUpgradeConfig}>一键修复</Button>
-          </Tooltip>
-          <Tooltip title="本地硬件显存精算、开箱配置向导与防爆 OOM 评估（不足 3 闭环）">
-            <Button
-              icon={<ThunderboltOutlined />}
-              onClick={() => setVramModalOpen(true)}
-              style={{ color: 'var(--ds-primary)' }}
-            >
-              显存预算向导
-            </Button>
-          </Tooltip>
-        </Space>
-      </div>
-
-      
         {(() => {
           const letterOfGroup = (g: GroupedProvider) => {
             const nCh = (g.name || '').trim().charAt(0).toUpperCase();
@@ -1471,15 +1464,10 @@ export default function ModelConfig() {
                 flexWrap: 'wrap',
                 alignItems: 'center',
                 gap: 4,
-                marginBottom: 10,
-                padding: '6px 12px',
-                borderRadius: 10,
-                background: 'var(--ds-surface)',
-                border: '1px solid var(--ds-border)',
               }}
             >
               <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginRight: 4 }}>
-                字母快跳：
+                快跳
               </span>
               {letters.map((letter) => {
                 const isActive = activeProviderLetter === letter;
@@ -1497,10 +1485,10 @@ export default function ModelConfig() {
                     }}
                     title={`跳转到 ${letter} 开头的供应商`}
                     style={{
-                      minWidth: 24,
-                      height: 22,
-                      padding: '0 5px',
-                      borderRadius: 5,
+                      minWidth: 26,
+                      height: 24,
+                      padding: '0 7px',
+                      borderRadius: 'var(--ds-radius-pill)',
                       border: `1px solid ${isActive ? 'var(--ds-accent)' : 'var(--ds-border)'}`,
                       background: isActive ? 'var(--ds-surface-selected)' : 'var(--ds-surface-hover)',
                       color: isActive ? 'var(--ds-accent)' : 'var(--ds-text-secondary)',
@@ -1517,11 +1505,205 @@ export default function ModelConfig() {
           );
         })()}
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setManagerInitialView('providers');
+              setManagerInitialProvider(undefined);
+              setManagerInitialBaseUrl(undefined);
+              setManagerModalOpen(true);
+            }}
+            style={{ background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}
+          >
+            连接提供商
+          </Button>
+          <Tooltip title="拉取所有已连接云端提供商的可用模型，勾选后加入模型列表（密钥自动复用已存配置，无需逐家填写）">
+            <Button
+              icon={<CloudDownloadOutlined />}
+              loading={batchFetchLoading}
+              onClick={handleFetchAllRemoteModels}
+            >
+              一键拉取模型
+            </Button>
+          </Tooltip>
+          <Tooltip title="检测并补齐缺失的模型配置">
+            <Button onClick={handleUpgradeConfig}>补齐缺失配置</Button>
+          </Tooltip>
+          <Tooltip title="按本机显存估算能跑多大的本地模型">
+            <Button
+              icon={<ThunderboltOutlined />}
+              onClick={() => setVramModalOpen(true)}
+              style={{ color: 'var(--ds-primary)' }}
+            >
+              显存预算向导
+            </Button>
+          </Tooltip>
+        </Space>
+      </div>
+
+      
+      {/* 回落与功能域模型：回退链可编辑（只传引用，密钥后端解析）+
+          功能域绑定可编辑（featureModelMapping，保存走既有 PUT /api/ai/model-config）。 */}
+      <details
+        data-testid="model-routing-card"
+        style={{
+          marginBottom: 20,
+          padding: '16px 22px',
+          borderRadius: 'var(--ds-radius-card)',
+          background: 'var(--ds-surface)',
+          border: '1px solid var(--ds-border)',
+        }}
+      >
+        <summary style={{ cursor: 'pointer', fontSize: 14, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+          高级：模型回落与分工（默认不用改）
+        </summary>
+        <Space size={8} align="center" style={{ marginTop: 12 }}>
+          <Title level={5} style={{ margin: 0, ...styles.textWhite }}>
+            回落与功能域模型
+          </Title>
+          <Tooltip title="主模型调用失败时，后端按回退链顺序自动切换到下一条；功能域绑定让不同任务优先用指定模型，未绑定或绑定失效时跟随默认模型。">
+            <QuestionCircleOutlined
+              aria-label="回落与功能域模型说明"
+              style={{ color: 'var(--ds-text-tertiary)', fontSize: 14, cursor: 'pointer' }}
+            />
+          </Tooltip>
+        </Space>
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(420px, 100%), 1fr))',
+          gap: 24,
+          marginTop: 16,
+          alignItems: 'start',
+        }}>
+          <div>
+            <Text strong style={{ ...styles.textWhite, fontSize: 13, display: 'block', marginBottom: 10 }}>
+              回退链（失败时按顺序切换）
+            </Text>
+            {fallbackChain === null ? (
+              <Text style={{ ...styles.textMuted, fontSize: 12 }}>
+                回退链状态暂未读到，刷新页面后重试。
+              </Text>
+            ) : fallbackChain.length === 0 ? (
+              <Text style={{ ...styles.textMuted, fontSize: 12 }}>
+                当前没有手动配置回退链：主模型失败时，软件仍会自动从已启用的对话模型里按顺序补候选切换（最多共 5 条）；想固定顺序就在下面选，想完全不切换请停用其他模型。
+              </Text>
+            ) : null}
+            <Select
+              aria-label="回落模型选择"
+              mode="multiple"
+              allowClear
+              placeholder="按顺序选择回落模型（主模型失败时依次切换）"
+              style={{ width: '100%', marginTop: 12 }}
+              value={(fallbackChain || []).map((e) => e.configId
+                || (models || []).find((m: any) => m.provider === e.provider
+                    && (m.modelId || m.model || m.name) === e.modelId)?.id
+                || `${e.provider}::${e.modelId}`)}
+              options={(models || [])
+                .filter((m: any) => m.enabled !== false)
+                .map((m: any) => ({
+                  // value 用配置 id：改名/改 modelId 后回退链不失效、不报 400
+                  value: m.id,
+                  label: `${m.name || m.modelId || m.model || m.id}`,
+                }))}
+              onChange={async (values: string[]) => {
+                const refs = values.slice(0, 8).map((configId) => {
+                  const m: any = (models || []).find((x: any) => x.id === configId);
+                  return { configId, provider: m?.provider || '',
+                           modelId: m?.modelId || m?.model || '', enabled: true };
+                });
+                try {
+                  await client.put('/ai/model-config', { fallbackChain: refs });
+                  setFallbackChain(refs);
+                  messageApi.success('回落模型已更新');
+                } catch {
+                  messageApi.error('回落模型保存失败，请重试');
+                  loadProviderLedger();
+                }
+              }}
+            />
+            <Text style={{ ...styles.textMuted, fontSize: 12, display: 'block', marginTop: 8 }}>
+              按选择顺序切换，最多选 8 条（实际尝试上限 5 条，含主模型）。
+            </Text>
+          </div>
+          <div>
+            <Text strong style={{ ...styles.textWhite, fontSize: 13, display: 'block', marginBottom: 10 }}>
+              功能域模型绑定
+            </Text>
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))',
+              gap: 14,
+            }}>
+              {FEATURE_DOMAINS.map((domain) => {
+                const cap = FEATURE_DOMAIN_CAPABILITY[domain.key];
+                const options = [
+                  { value: '', label: '跟随默认模型' },
+                  { value: 'auto', label: '自动匹配' },
+                  ...(models || [])
+                    .filter((m: any) => m.enabled !== false)
+                    .filter((m: any) => {
+                      const caps: string[] = Array.isArray(m.capabilities) ? m.capabilities : [];
+                      if (cap === 'image' || cap === 'video') return caps.includes(cap);
+                      return caps.length === 0 || caps.includes('chat');
+                    })
+                    .map((m: any) => ({
+                      value: m.id,
+                      label: `${m.name || m.model || m.id}${m.provider ? `（${m.provider}）` : ''}`,
+                    })),
+                ];
+                const current = featureModelMapping?.[domain.key] || '';
+                // 绑定指向已删/已停用模型时如实显示失效值，不静默改写用户配置
+                const shownOptions = options.some((o) => o.value === current)
+                  ? options
+                  : [...options, { value: current, label: `${current}（已失效，将跟随默认模型）` }];
+                return (
+                  <div
+                    key={domain.key}
+                    data-testid={`feature-domain-${domain.key}`}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <span>
+                      <span style={{ fontSize: 13, color: 'var(--ds-text-primary)', display: 'block' }}>
+                        {domain.label}
+                      </span>
+                      <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', display: 'block' }}>
+                        {domain.description}
+                      </span>
+                    </span>
+                    <Select
+                      aria-label={`${domain.label}模型`}
+                      value={current}
+                      options={shownOptions}
+                      style={{ width: '100%' }}
+                      onChange={(value: string) => {
+                        setFeatureModelMapping(domain.key, value === '' ? null : value);
+                        messageApi.success(`${domain.label}模型绑定已更新`);
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </details>
+
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(560px, 100%), 1fr))',
+          gap: 20,
+          alignItems: 'start',
+        }}>
           {groupedProviders.length === 0 ? (
             <div style={{
-              padding: '16px 20px',
-              borderRadius: 12,
+              gridColumn: '1 / -1',
+              padding: '32px 24px',
+              borderRadius: 'var(--ds-radius-card)',
               border: '1px dashed var(--ds-border)',
               background: 'var(--ds-surface-hover)',
               textAlign: 'center',
@@ -1560,7 +1742,6 @@ export default function ModelConfig() {
                 const isFirstOfLetter = !seenLetters.has(groupLetter);
                 if (isFirstOfLetter) seenLetters.add(groupLetter);
               const isGroupAllOn = group.models.length > 0 && group.models.every((m: ModelInfo) => m.enabled !== false);
-              const catalogEntry = entryOfProvider(group.provider);
               // 口径（T-401）：有账本就照抄后端的 modelCount / keyCount。
               // 没有账本（老后端 / 拉取失败）才退回本页聚合出来的行数与去重后的密钥条目
               // ——这是**兜底**，不是主口径：主口径在后端 provider_summary 里。
@@ -1592,22 +1773,22 @@ export default function ModelConfig() {
                   data-provider={group.provider}
                   style={{
                     background: 'var(--ds-surface)',
-                    borderRadius: 12,
+                    borderRadius: 'var(--ds-radius-card)',
                     border: '1px solid var(--ds-border)',
-                    boxShadow: 'var(--ds-shadow-sm)',
+                    boxShadow: 'none',
                   }}
-                  styles={{ body: { padding: 14 } }}
+                  styles={{ body: { padding: 20 } }}
                 >
                   {/* 供应商头部 */}
                   <div style={{
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    marginBottom: 10,
+                    marginBottom: 14,
                     flexWrap: 'wrap',
-                    gap: 10,
+                    gap: 12,
                     borderBottom: '1px solid var(--ds-border)',
-                    paddingBottom: 10,
+                    paddingBottom: 14,
                   }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       <ProviderAvatar provider={group.provider} size={28} />
@@ -1660,11 +1841,11 @@ export default function ModelConfig() {
                             isLocalFamily: Boolean(group.isLocalFamily),
                           })}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginTop: 2 }}>
-                          {group.provider === LOCAL_ENGINE_PROVIDER
-                            ? '本机推理引擎 · 不联网、不吃 Key'
-                            : `提供商标识: ${catalogEntry?.name || group.provider}`}
-                        </div>
+                        {group.provider === LOCAL_ENGINE_PROVIDER ? (
+                          <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginTop: 2 }}>
+                            本机推理引擎 · 不联网、不需要密钥
+                          </div>
+                        ) : null}
                       </div>
                     </div>
 
@@ -1764,7 +1945,7 @@ export default function ModelConfig() {
                               </div>
                             )}
                           >
-                            <Button size="small" data-testid="provider-key-pool-status">
+                            <Button size="small" type="text" data-testid="provider-key-pool-status">
                               <Space size={4}>
                                 <Badge status={poolBadgeStatus} />
                                 <span>密钥池状态</span>
@@ -1785,6 +1966,7 @@ export default function ModelConfig() {
                       >
                         <Button
                           size="small"
+                          type="text"
                           danger
                           data-testid="provider-delete"
                           loading={deletingProvider === group.provider}
@@ -1809,7 +1991,7 @@ export default function ModelConfig() {
                   </div>
 
                   {/* 该供应商下的模型行列表（紧凑单行：DeepSeek Harness 形态，降面积不降信息） */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     {group.models.length === 0 && modelCount === 0 && (
                       <Text data-testid="provider-no-models" style={{ fontSize: 12, ...styles.textMuted }}>
                         {MODEL_PROVIDER_EMPTY_MODELS}
@@ -1831,12 +2013,11 @@ export default function ModelConfig() {
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            padding: '5px 12px',
-                            borderRadius: 6,
+                            padding: '8px 14px',
+                            borderRadius: 'var(--ds-radius-control)',
                             background: 'var(--ds-surface-hover)',
-                            border: '1px solid var(--ds-border)',
                             flexWrap: 'wrap',
-                            gap: 6,
+                            gap: 8,
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 auto', minWidth: 160, flexWrap: 'wrap' }}>
@@ -1853,23 +2034,23 @@ export default function ModelConfig() {
                               </span>
                             )}
                             {isDefault && (
-                              <Tag color="gold" style={{ fontSize: 10, margin: 0, padding: '0 6px', lineHeight: '16px' }}>
+                              <Tag color="gold" style={{ fontSize: 10, margin: 0, padding: '0 8px', lineHeight: '18px', borderRadius: 999 }}>
                                 ⭐ 默认
                               </Tag>
                             )}
                             {/* 能力标签标注 */}
                             {!isImage && !isVideo && (
-                              <Tag color="blue" style={{ fontSize: 10, margin: 0, padding: '0 5px', lineHeight: '16px' }}>
+                              <Tag color="blue" style={{ fontSize: 10, margin: 0, padding: '0 8px', lineHeight: '18px', borderRadius: 999 }}>
                                 💬 对话
                               </Tag>
                             )}
                             {isImage && (
-                              <Tag color="green" style={{ fontSize: 10, margin: 0, padding: '0 5px', lineHeight: '16px' }}>
+                              <Tag color="green" style={{ fontSize: 10, margin: 0, padding: '0 8px', lineHeight: '18px', borderRadius: 999 }}>
                                 🎨 生图
                               </Tag>
                             )}
                             {isVideo && (
-                              <Tag color="purple" style={{ fontSize: 10, margin: 0, padding: '0 5px', lineHeight: '16px' }}>
+                              <Tag color="purple" style={{ fontSize: 10, margin: 0, padding: '0 8px', lineHeight: '18px', borderRadius: 999 }}>
                                 🎬 视频
                               </Tag>
                             )}
@@ -1877,27 +2058,27 @@ export default function ModelConfig() {
                               <Tag
                                 data-testid="model-capability-vision"
                                 color="cyan"
-                                style={{ fontSize: 10, margin: 0, padding: '0 5px', lineHeight: '16px' }}
+                                style={{ fontSize: 10, margin: 0, padding: '0 8px', lineHeight: '18px', borderRadius: 999 }}
                               >
                                 👁 视觉
                               </Tag>
                             )}
                             {isReasoning && (
-                              <Tag color="magenta" style={{ fontSize: 10, margin: 0, padding: '0 5px', lineHeight: '16px' }}>
+                              <Tag color="magenta" style={{ fontSize: 10, margin: 0, padding: '0 8px', lineHeight: '18px', borderRadius: 999 }}>
                                 🧠 深度思考
                               </Tag>
                             )}
                             {/* 窗口读数 + 来源：这个数字哪来的，卡片上就要说清（声明 / 目录 / 未识别） */}
                             {(() => {
                               const info = windowBadges[model.id];
-                              if (!info) return null;
+                              if (!info || !info.window) return null;
                               const label = describeDeclaredWindowSource(info.source);
                               return (
                                 <Tag
                                   data-testid="model-window-badge"
                                   data-source={info.source}
                                   color={info.source === 'unknown' ? 'default' : 'cyan'}
-                                  style={{ fontSize: 10, margin: 0, padding: '0 5px', lineHeight: '16px' }}
+                                  style={{ fontSize: 10, margin: 0, padding: '0 8px', lineHeight: '18px', borderRadius: 999 }}
                                 >
                                   {info.window ? `窗口 ${info.window.toLocaleString()} · ${label}` : `窗口 ${label}`}
                                 </Tag>
@@ -1956,13 +2137,9 @@ export default function ModelConfig() {
                                 />
                               </Tooltip>
                             </Popconfirm>
-                            <Tooltip title={isModelOn ? '在对话模型选择器中展示' : '已在对话选择器中隐藏'}>
-                              <Switch
-                                size="small"
-                                checked={isModelOn}
-                                onChange={(checked) => toggleModelEnabled(model.id, checked)}
-                              />
-                            </Tooltip>
+                            {/* 批4A：可见性开关只留一处（上方「管理在对话中显示的模型」弹窗，与对话里同一入口），
+                                这里只显示状态，不再双处各一个开关。 */}
+                            {!isModelOn && <Tag style={{ margin: 0 }}>已停用</Tag>}
                           </Space>
                         </div>
                       );
@@ -2006,6 +2183,7 @@ export default function ModelConfig() {
         onConfirm={handleRemotePickerConfirm}
       />
 
+      <ManageModelsVisibilityModal open={visibilityModalOpen} onClose={() => setVisibilityModalOpen(false)} isDark={isDark} />
       {/* OpenCode 模型与提供商管理弹窗 */}
       <ModelManagerModal
         open={managerModalOpen}
@@ -2025,6 +2203,12 @@ export default function ModelConfig() {
       <VRAMBudgeterModal
         open={vramModalOpen}
         onClose={() => setVramModalOpen(false)}
+        onSelectPreset={(modelTag) => {
+          try { localStorage.setItem('libai_vram_preset_model', modelTag); } catch { /* ignore */ }
+          setVramModalOpen(false);
+          messageApi.info(`已记住推荐模型 ${modelTag}，去本地推理引擎页下载/启用它（尚未下载，也未切换当前模型）`);
+          navigate('/settings/local-engine');
+        }}
       />
 
     </div>

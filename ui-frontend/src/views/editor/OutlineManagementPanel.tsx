@@ -27,6 +27,7 @@ import {
   Modal,
   Tooltip,
   Segmented,
+  Dropdown,
   InputNumber,
   Radio,
 } from 'antd';
@@ -53,6 +54,7 @@ import {
   CopyOutlined,
   AppstoreOutlined,
   HolderOutlined,
+  MoreOutlined,
 } from '@ant-design/icons';
 import {
   outlinesApi,
@@ -67,6 +69,7 @@ import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import client from '@/api/client';
 import { dsStatic } from '@/design-system/tokens/static';
 import type { ThemeColors } from './editorTypes';
+import { normalizePanelItem } from './workMaterials';
 
 const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -96,10 +99,23 @@ interface OutlineManagementPanelProps {
   chapterId?: string | null;
   /** 以此大纲成文联动 */
   onWriteWithOutline?: (item: CreativeItem) => void;
-  /** 默认选中的 Tab 维度 */
+  /** 默认选中的 Tab 维度（非受控时） */
   defaultActiveTab?: string;
+  /** 受控 Tab：左栏资料树点不同节点要打开对应 Tab（plan-left §4 坑 4）。
+   *  传了 activeTab 即受控，面板内切 Tab 经 onActiveTabChange 回写父级。 */
+  activeTab?: string;
+  onActiveTabChange?: (tab: string) => void;
+  /** 受控视图（卡片/Markdown/3D 关系图）；左栏「人物关系图」直达 canvas */
+  viewMode?: 'card' | 'markdown' | 'canvas';
+  onViewModeChange?: (mode: 'card' | 'markdown' | 'canvas') => void;
+  /** 外部新建请求信号：>0 时打开当前 Tab 的新增弹窗，处理后回调父级清零（防重挂载重弹） */
+  createRequestSignal?: number;
+  onCreateRequestHandled?: () => void;
   /** 是否作为独立页面容器呈现（如阅读器大纲设定总览页） */
   isStandalonePage?: boolean;
+  /** 外层已有「大纲管理」页签作标题时隐藏本面板标题行（停靠右栏去套娃：
+   *  一层标题只留外层页签，面板头只剩视图切换 + 动作） */
+  hideTitle?: boolean;
   /** 打开多阵营势力地缘政治推演沙盘 */
   onOpenGeopolitics?: () => void;
 }
@@ -120,6 +136,7 @@ function ItemListTab({
   onDiscussWithAssistant,
   categoryFilter,
   extraAction,
+  emptyAction,
   onReorder,
 }: {
   items: CreativeItem[];
@@ -136,6 +153,8 @@ function ItemListTab({
   onDiscussWithAssistant?: (item: CreativeItem) => void;
   categoryFilter?: (item: CreativeItem) => boolean;
   extraAction?: React.ReactNode;
+  /** 空态真按钮（文案与按钮对齐，不指不存在的右上角） */
+  emptyAction?: React.ReactNode;
   onReorder?: (newItems: CreativeItem[]) => void;
 }) {
   const [keyword, setKeyword] = useState('');
@@ -223,7 +242,13 @@ function ItemListTab({
       <div style={{ flex: 1, overflow: 'auto', paddingRight: 4 }}>
         <Spin spinning={loading}>
           {filtered.length === 0 ? (
-            <Empty description={emptyText} style={{ padding: '40px 0' }} />
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={emptyText}
+              style={{ padding: '24px 0 16px' }}
+            >
+              {emptyAction}
+            </Empty>
           ) : (
             <List
               dataSource={filtered}
@@ -386,11 +411,34 @@ export default function OutlineManagementPanel({
   docked = false,
   onWriteWithOutline,
   defaultActiveTab = 'outline',
+  activeTab: controlledActiveTab,
+  onActiveTabChange,
+  viewMode: controlledViewMode,
+  onViewModeChange,
+  createRequestSignal = 0,
+  onCreateRequestHandled,
   isStandalonePage = false,
+  hideTitle = false,
   onOpenGeopolitics,
 }: OutlineManagementPanelProps) {
-  const [activeTab, setActiveTab] = useState(defaultActiveTab);
-  const [viewMode, setViewMode] = useState<'card' | 'markdown' | 'canvas'>('card');
+  const [innerActiveTab, setInnerActiveTab] = useState(defaultActiveTab);
+  const activeTab = controlledActiveTab ?? innerActiveTab;
+  const setActiveTab = useCallback(
+    (tab: string) => {
+      setInnerActiveTab(tab);
+      onActiveTabChange?.(tab);
+    },
+    [onActiveTabChange],
+  );
+  const [innerViewMode, setInnerViewMode] = useState<'card' | 'markdown' | 'canvas'>('card');
+  const viewMode = controlledViewMode ?? innerViewMode;
+  const setViewMode = useCallback(
+    (mode: 'card' | 'markdown' | 'canvas') => {
+      setInnerViewMode(mode);
+      onViewModeChange?.(mode);
+    },
+    [onViewModeChange],
+  );
   const [syncingAnalysis, setSyncingAnalysis] = useState(false);
 
   // 六大核心维度数据集
@@ -424,7 +472,8 @@ export default function OutlineManagementPanel({
       const res = (await outlinesApi.list(novelId)) as any;
       if (res.code === 0 || res.data) {
         const list = res.data || [];
-        setOutlineItems(list.sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0)));
+        const normalized = list.map((r: any) => normalizePanelItem('outline', r));
+        setOutlineItems(normalized.sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0)));
       }
     } catch (e: any) {
       setOutlineItems([]);
@@ -438,7 +487,7 @@ export default function OutlineManagementPanel({
     try {
       const res = (await worldApi.list(novelId)) as any;
       if (res.code === 0 || res.data) {
-        setWorldItems(res.data || []);
+        setWorldItems((res.data || []).map((r: any) => normalizePanelItem('world', r)));
       }
     } catch (e: any) {
       setWorldItems([]);
@@ -452,7 +501,7 @@ export default function OutlineManagementPanel({
     try {
       const res = (await charactersApi.list(novelId)) as any;
       if (res.code === 0 || res.data) {
-        setCharacterItems(res.data || []);
+        setCharacterItems((res.data || []).map((r: any) => normalizePanelItem('character', r)));
       }
     } catch (e: any) {
       setCharacterItems([]);
@@ -466,7 +515,7 @@ export default function OutlineManagementPanel({
     try {
       const res = (await timelineApi.list(novelId)) as any;
       if (res.code === 0 || res.data) {
-        setTimelineItems(res.data || []);
+        setTimelineItems((res.data || []).map((r: any) => normalizePanelItem('timeline', r)));
       }
     } catch (e: any) {
       setTimelineItems([]);
@@ -481,7 +530,7 @@ export default function OutlineManagementPanel({
       const res = (await client.get('/creative/items/list', { params: { novel_id: novelId } })) as any;
       if (res?.code === 0 || res?.data) {
         const list = res?.data?.data ?? res?.data ?? [];
-        setItemItems(Array.isArray(list) ? list : []);
+        setItemItems(Array.isArray(list) ? list.map((r: any) => normalizePanelItem('item', r)) : []);
       }
     } catch (e: any) {
       setItemItems([]);
@@ -675,6 +724,23 @@ export default function OutlineManagementPanel({
     setModalOpen(true);
   };
 
+  // 左栏资料树靠 novel-entities-changed 广播失效重拉；大纲增删/排序/续写后也要派发
+  const dispatchMaterialsChanged = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('novel-entities-changed', { detail: { novelId } }));
+    }
+  }, [novelId]);
+
+  // 外部新建请求（左栏「+」）：打开当前 Tab 新增弹窗后立即通知父级清零信号
+  useEffect(() => {
+    if (createRequestSignal > 0) {
+      handleCreate();
+      onCreateRequestHandled?.();
+    }
+    // handleCreate 依赖 activeTab：信号与受控 Tab 同批更新，effect 执行时已是目标 Tab
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createRequestSignal]);
+
   const handleEdit = (item: CreativeItem) => {
     setEditingItem(item);
     form.setFieldsValue(item);
@@ -702,12 +768,13 @@ export default function OutlineManagementPanel({
     try {
       await outlinesApi.reorder(novelId, newItems.map(i => i.id));
       message.success('大纲排序已更新');
+      dispatchMaterialsChanged();
     } catch (e: any) {
       console.warn('[OutlineManagementPanel] 排序更新异常: ' + (e?.message || '请稍后再试'));
       message.error('大纲排序更新失败，请稍后再试');
       fetchOutlines();
     }
-  }, [novelId, fetchOutlines]);
+  }, [novelId, fetchOutlines, dispatchMaterialsChanged]);
 
   const handleDiscussWithAssistant = (item: CreativeItem) => {
     const tabName = tabLabels[activeTab] || '设定';
@@ -775,6 +842,7 @@ export default function OutlineManagementPanel({
       } as any);
       message.success('已保存为新细化大纲');
       setRefineModalOpen(false);
+      dispatchMaterialsChanged();
       fetchOutlines();
     } catch (e) {
       console.error('[OutlineManagementPanel] 保存细化大纲失败:', e);
@@ -786,13 +854,36 @@ export default function OutlineManagementPanel({
     try {
       const values = await form.validateFields();
       const api = getApi(activeTab);
-      let payload = { ...values, novel_id: novelId };
+      // 按后端真实字段名与 novel_id 类型组装（人物 novel_id=str，其余 int；
+      // 世界观 name/description、时间线 title/description，此前统一 title/content 会 422）
+      let payload: Record<string, any>;
       if (activeTab === 'character') {
         payload = {
-          ...payload,
+          novel_id: String(novelId),
           name: values.title || values.name,
           alias: values.tags || values.alias || '',
           description: values.content || values.description || '',
+        };
+      } else if (activeTab === 'timeline') {
+        payload = {
+          novel_id: Number(novelId),
+          title: values.title,
+          description: values.content || '',
+        };
+      } else if (activeTab === 'outline') {
+        payload = {
+          novel_id: novelId,
+          title: values.title,
+          content: values.content || '',
+          chapter_range: values.chapter_range || '',
+        };
+      } else {
+        // world / geography / factions 同走 worldApi
+        payload = {
+          novel_id: Number(novelId),
+          name: values.title,
+          category: values.category || '其他',
+          description: values.content || '',
         };
       }
       if (editingItem) {
@@ -840,7 +931,17 @@ export default function OutlineManagementPanel({
           theme={theme}
           isDark={isDark}
           searchPlaceholder="搜索章节大纲与剧情线索..."
-          emptyText="暂无大纲，可点击右上角「同步推演」自动沉淀"
+          emptyText="暂无大纲，可同步推演自动沉淀，或点「新增」手动添加"
+          emptyAction={
+            <Button
+              size="small"
+              icon={<SyncOutlined spin={syncingAnalysis} />}
+              loading={syncingAnalysis}
+              onClick={handleSyncFromAnalysis}
+            >
+              同步推演
+            </Button>
+          }
           onEdit={handleEdit}
           onDelete={handleDelete}
           onCreate={handleCreate}
@@ -996,43 +1097,44 @@ export default function OutlineManagementPanel({
         color: isDark ? dsStatic['neutral-0'] : dsStatic['neutral-900'],
       }}
     >
-      {/* 顶部控制栏（vvd-word 深空暗黑磨砂质感） */}
+      {/* 面板头（去套娃后只剩一层）：
+          - 停靠右栏 hideTitle：外层「AI 成文工作台 / 大纲管理」页签就是标题，
+            这里不再重复「大纲管理」标题与「工作台」徽标，只留视图切换 + 动作；
+          - 悬浮 / 独立页：无外层页签，保留一层标题（无徽标）。
+          低频动作（续写分卷 / 完结收官）收进溢出菜单——此前三颗文字按钮
+          在 420px 右栏里整体溢出视口、根本点不到；同步推演留图标按钮，
+          与空态「同步推演」真按钮同名同动作。 */}
       <div
         data-drag-handle={!isStandalonePage ? true : undefined}
         style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          padding: isStandalonePage ? '10px 16px' : '8px 12px',
+          flexWrap: 'wrap',
+          padding: isStandalonePage ? '8px 16px' : '6px 10px',
           borderBottom: `1px solid ${isDark ? dsStatic['neutral-800'] : dsStatic['neutral-200']}`,
           background: isDark ? dsStatic['neutral-900'] : dsStatic['neutral-0'],
           cursor: isStandalonePage ? 'default' : 'grab',
           userSelect: 'none',
-          gap: 12,
+          gap: 6,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 0 }}>
+        {!hideTitle && (
           <div
             style={{
               fontSize: 13,
               fontWeight: 600,
               color: isDark ? dsStatic['neutral-0'] : dsStatic['neutral-900'],
               whiteSpace: 'nowrap',
+              flexShrink: 0,
             }}
           >
-            {isStandalonePage
-              ? '大纲设定总览'
-              : docked
-              ? '大纲管理'
-              : '大纲管理'}
+            {isStandalonePage ? '大纲设定总览' : '大纲管理'}
           </div>
-          <Tag color="purple" style={{ fontSize: 11, borderRadius: 4, margin: 0, whiteSpace: 'nowrap' }}>
-            {docked ? '工作台' : '全部设定'}
-          </Tag>
-        </div>
+        )}
 
-        {/* 视界切换器：卡片列表 | Markdown结构化全景 | 3D星系画布 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {/* 视图切换：卡片总览 | 文档预览 | 3D 关系图（一组，不与内容页签混排） */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, marginLeft: hideTitle ? 0 : 'auto' }}>
           <Segmented
             size="small"
             value={viewMode}
@@ -1043,65 +1145,68 @@ export default function OutlineManagementPanel({
               { label: '3D 关系图', value: 'canvas', icon: <BranchesOutlined /> },
             ]}
           />
-
-          <Tooltip title="承接当前主线、人物与伏笔，在末尾无损追加后续分卷大纲">
+          <Tooltip title="同步推演：从正文提取人物、世界观、时序冲突增量同步至大纲设定">
             <Button
               type="text"
               size="small"
-              data-testid="outline-continue-volumes-btn"
-              icon={<PlusOutlined />}
-              onClick={() => setContinueVolOpen(true)}
-              style={{ color: theme.accent, fontSize: 12, height: 26 }}
-            >
-              续写分卷
-            </Button>
-          </Tooltip>
-
-          <Tooltip title="锁定目标完结总章数，清理超纲未写细纲并生成终局收官细纲">
-            <Button
-              type="text"
-              size="small"
-              data-testid="outline-plan-finale-btn"
-              icon={<FireOutlined />}
-              onClick={() => setFinaleOpen(true)}
-              style={{ color: theme.textSecondary, fontSize: 12, height: 26 }}
-            >
-              完结收官
-            </Button>
-          </Tooltip>
-
-          <Tooltip title="将章节推演分析提取的人物、世界观、时序冲突增量同步至大纲设定">
-            <Button
-              type="text"
-              size="small"
+              aria-label="同步推演"
+              data-testid="outline-sync-btn"
               icon={<SyncOutlined spin={syncingAnalysis} />}
+              loading={syncingAnalysis}
               onClick={handleSyncFromAnalysis}
-              style={{ color: dsStatic['brand-300'], fontSize: 12, height: 26 }}
-            >
-              从正文提取更新
-            </Button>
+              style={{ color: dsStatic['brand-300'], height: 26, width: 24, padding: 0, flexShrink: 0 }}
+            />
           </Tooltip>
-
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                {
+                  key: 'continue-volumes',
+                  icon: <PlusOutlined />,
+                  label: <span data-testid="outline-continue-volumes-btn">续写分卷</span>,
+                  title: '承接当前主线、人物与伏笔，在末尾无损追加后续分卷大纲',
+                  onClick: () => setContinueVolOpen(true),
+                },
+                {
+                  key: 'plan-finale',
+                  icon: <FireOutlined />,
+                  label: <span data-testid="outline-plan-finale-btn">完结收官</span>,
+                  title: '锁定目标完结总章数，清理超纲未写细纲并生成终局收官细纲',
+                  onClick: () => setFinaleOpen(true),
+                },
+              ],
+            }}
+          >
+            <Button
+              type="text"
+              size="small"
+              aria-label="大纲更多动作"
+              icon={<MoreOutlined />}
+              style={{ color: theme.textSecondary, height: 26, width: 24, padding: 0, flexShrink: 0 }}
+            />
+          </Dropdown>
           {!isStandalonePage && !docked && onDock && (
             <Tooltip title="固定到工作台位置">
               <Button
                 type="text"
                 size="small"
+                aria-label="固定到工作台位置"
                 icon={<PushpinOutlined />}
                 onClick={onDock}
-                style={{ color: dsStatic['neutral-400'], fontSize: 12, height: 24 }}
+                style={{ color: dsStatic['neutral-400'], height: 26, width: 24, padding: 0, flexShrink: 0 }}
               />
             </Tooltip>
           )}
-
-          {!isStandalonePage && onClose && (
+          {!isStandalonePage && !hideTitle && onClose && (
             <Tooltip title="关闭面板">
               <Button
                 type="text"
                 size="small"
+                aria-label="关闭面板"
                 icon={<CloseOutlined />}
                 onClick={onClose}
-                style={{ color: dsStatic['neutral-400'], fontSize: 12, height: 24 }}
+                style={{ color: dsStatic['neutral-400'], height: 26, width: 24, padding: 0, flexShrink: 0 }}
               />
             </Tooltip>
           )}
@@ -1184,7 +1289,7 @@ export default function OutlineManagementPanel({
           }}
           tabBarStyle={{
             margin: 0,
-            padding: '0 16px',
+            padding: '0 8px',
             borderBottom: `1px solid ${isDark ? dsStatic['neutral-800'] : dsStatic['neutral-200']}`,
             background: isDark ? dsStatic['neutral-900'] : dsStatic['neutral-0'],
           }}
@@ -1346,6 +1451,7 @@ export default function OutlineManagementPanel({
             });
             const added = res?.data?.added_count ?? continueVolCount;
             message.success(`已无损追加 ${added} 卷后续大纲，原大纲全部保留`);
+            dispatchMaterialsChanged();
             setContinueVolOpen(false);
             setContinueVolDirection('');
             await fetchOutlines();
@@ -1405,6 +1511,7 @@ export default function OutlineManagementPanel({
             });
             const pruned = res?.data?.pruned_count ?? 0;
             message.success(`终局收官细纲已生成${pruned > 0 ? `（并清理 ${pruned} 条超纲未写细纲）` : ''}`);
+            dispatchMaterialsChanged();
             setFinaleOpen(false);
             await fetchOutlines();
           } catch (err) {

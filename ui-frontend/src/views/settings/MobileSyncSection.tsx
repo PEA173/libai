@@ -45,6 +45,8 @@ import {
   updateTunnelPin,
   savePreferredIp,
   setTunnelAutoStart,
+  setLanRemote,
+  updateMobileSyncFeatures,
   type NetworkIpInfo,
 } from '@/api/mobileSync';
 import { useMobileSyncStore } from '@/stores/useMobileSyncStore';
@@ -70,7 +72,8 @@ function formatStatusSuffix(statusCode?: number): string {
 
 export function MobileSyncSection() {
   const { message } = App.useApp();
-  const [loading, setLoading] = useState(false);
+  const [, setLoading] = useState(false);
+  const [showDashboard, setShowDashboard] = useState(false);
   const [ips, setIps] = useState<NetworkIpInfo[]>([]);
   const [selectedIp, setSelectedIp] = useState<string>('');
   const [frontendPort, setFrontendPort] = useState<number>(5200);
@@ -87,10 +90,16 @@ export function MobileSyncSection() {
   const [tunnelLoading, setTunnelLoading] = useState(false);
   const [autoStartTunnel, setAutoStartTunnel] = useState(false);
   const [autoStartSaving, setAutoStartSaving] = useState(false);
+  const [lanEnabled, setLanEnabled] = useState(false);
+  const [lanListening, setLanListening] = useState(false);
+  const [lanSaving, setLanSaving] = useState(false);
+  const [features, setFeatures] = useState({ syncEnabled: false, screenMirrorEnabled: false, allowRemoteControl: false });
+  const [featureSaving, setFeatureSaving] = useState<string>('');
+  const publicUrlDirtyRef = useRef(false);
 
   const {
     connected,
-    latencyMs,
+
     connect,
     isScreenSharing,
     setIsScreenSharing,
@@ -107,15 +116,22 @@ export function MobileSyncSection() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
   // 初始化加载网络信息并尝试建立 PC 端 WebSocket
-  const loadNetwork = useCallback(async () => {
-    setLoading(true);
+  const loadNetwork = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await getMobileNetworkInfo();
       const validIps = data.ips || [];
       setIps(validIps);
       const nextFrontendPort = data.frontendPort || 5200;
       setFrontendPort(nextFrontendPort);
-      setLanPort(data.lanPort || (data.staticHostEnabled ? data.backendPort : nextFrontendPort) || nextFrontendPort);
+      if (data.lanPort) setLanPort(data.lanPort);
+      setLanEnabled(!!data.lanRemoteEnabled);
+      setLanListening(!!data.lanListening);
+      setFeatures({
+        syncEnabled: !!data.syncEnabled,
+        screenMirrorEnabled: !!data.screenMirrorEnabled,
+        allowRemoteControl: !!data.allowRemoteControl,
+      });
       setAutoStartTunnel(!!data.autoStartTunnel);
       // 设备名单先用后端快照垫底；之后的 DEVICE_JOINED / DEVICE_LEFT 才把它变成实时
       useMobileSyncStore.getState().seedDevices(data.connectedDevices);
@@ -128,22 +144,22 @@ export function MobileSyncSection() {
       const chosenIp = preferredCandidate || data.primaryIp || (validIps[0]?.ip ?? '127.0.0.1');
       setSelectedIp(chosenIp);
 
-      setPublicUrlInput(data.publicUrl || '');
-      setSavedPublicUrl(data.publicUrl || '');
+      // 自建域名只认 customPublicUrl，隧道临时地址绝不覆盖它；
+      // 轮询刷新时不冲掉用户正在输入的内容
+      const customUrl = data.customPublicUrl ?? data.publicUrl ?? '';
+      setSavedPublicUrl(customUrl);
+      if (!publicUrlDirtyRef.current) setPublicUrlInput(customUrl);
       if (data.tunnel) {
         setTunnelRunning(data.tunnel.running);
         setTunnelUrl(data.tunnel.url || '');
-        setTunnelPin(data.tunnel.pin || '');
+        if (data.tunnel.pin) setTunnelPin(data.tunnel.pin);
         setTunnelInstalled(data.tunnel.installed);
-        if (data.tunnel.running && data.tunnel.url) {
-          setSavedPublicUrl(data.tunnel.url);
-        }
       }
     } catch (e: any) {
       console.warn('[MobileSync] 加载网络信息异常:', e);
-      message.error('暂时读不到本机网络配置，请稍后再试');
+      if (!silent) message.error('暂时读不到本机网络配置，请稍后再试');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -151,6 +167,12 @@ export function MobileSyncSection() {
     loadNetwork();
     connect('pc', '电脑端工作台');
   }, [loadNetwork, connect]);
+
+  // 隧道/局域网状态定时刷新：断线重连、地址变化、PIN 轮换后界面不过期
+  useEffect(() => {
+    const timer = setInterval(() => { void loadNetwork(true); }, 5000);
+    return () => clearInterval(timer);
+  }, [loadNetwork]);
 
   // 路由变化 + 章节本身（标题/正文）变化都要广播，否则字数与章节名只在换页时才刷新
   useEffect(() => {
@@ -215,13 +237,14 @@ export function MobileSyncSection() {
     // 优先：若快速隧道正在运行，必须使用当前活跃的隧道域名（PIN 只在隧道活着时随地址下发）
     if (tunnelRunning && tunnelUrl) {
       const cleanBase = tunnelUrl.endsWith('/') ? tunnelUrl.slice(0, -1) : tunnelUrl;
-      const tokenParam = tunnelPin ? `?token=${encodeURIComponent(tunnelPin)}` : '';
-      return `${cleanBase}/mobile${tokenParam}`;
+      const pinParam = tunnelPin ? `?pin=${encodeURIComponent(tunnelPin)}` : '';
+      return `${cleanBase}/mobile${pinParam}`;
     }
-    // 其次：若用户配置了第三方自建穿透域名且非已失效的临时域名，可以使用
+    // 其次：若用户配置了第三方自建穿透域名且非已失效的临时域名，可以使用（同样带 PIN）
     if (savedPublicUrl && !isEphemeralTunnelUrl(savedPublicUrl)) {
       const cleanBase = savedPublicUrl.endsWith('/') ? savedPublicUrl.slice(0, -1) : savedPublicUrl;
-      return `${cleanBase}/mobile`;
+      const pinParam = tunnelPin ? `?pin=${encodeURIComponent(tunnelPin)}` : '';
+      return `${cleanBase}/mobile${pinParam}`;
     }
     return '';
   }, [tunnelRunning, tunnelUrl, savedPublicUrl, tunnelPin]);
@@ -232,12 +255,12 @@ export function MobileSyncSection() {
       if (tunnelRunning) {
         const res = await stopTunnel();
         if (res.success) {
-          // 隧道已关：地址与 PIN 一起作废，否则界面会继续展示一个已经不能用的 PIN
+          // 隧道已关：临时地址作废、PIN 已轮换；自建域名不受影响。
+          // 重新拉一次状态拿到轮换后的 PIN，局域网二维码随之更新。
           setTunnelRunning(false);
           setTunnelUrl('');
           setTunnelPin('');
-          if (isEphemeralTunnelUrl(savedPublicUrl)) setSavedPublicUrl('');
-          if (isEphemeralTunnelUrl(publicUrlInput)) setPublicUrlInput('');
+          void loadNetwork(true);
           message.success('公网直连已关闭');
         } else {
           console.warn('[MobileSync] 关闭公网直连失败:', res?.msg);
@@ -251,7 +274,6 @@ export function MobileSyncSection() {
           setTunnelRunning(true);
           setTunnelUrl(res.url);
           if (res.pin) setTunnelPin(res.pin);
-          setSavedPublicUrl(res.url);
           message.success('公网直连已开启！手机或平板扫码即可访问');
         } else {
           console.warn('[MobileSync] 开启公网直连失败:', res?.msg);
@@ -272,7 +294,7 @@ export function MobileSyncSection() {
       const res = await updateTunnelPin();
       if (res?.pin) {
         setTunnelPin(res.pin);
-        message.success(`安全访问 PIN 已更新为: ${res.pin}`);
+        message.success('安全访问 PIN 已更新，旧 PIN 立即失效');
       }
     } catch (e: any) {
       console.warn('[MobileSync] 更新安全 PIN 失败:', e);
@@ -310,6 +332,46 @@ export function MobileSyncSection() {
     }
   };
 
+  // 局域网远程开关：先写后端成功才翻状态；关闭后 PIN 轮换、旧二维码失效
+  const handleToggleLan = async (checked: boolean) => {
+    if (lanSaving) return;
+    setLanSaving(true);
+    try {
+      const res = await setLanRemote(checked);
+      setLanEnabled(res.lanRemoteEnabled);
+      setLanListening(res.lanListening);
+      if (res.lanPort) setLanPort(res.lanPort);
+      if (res.pin) setTunnelPin(res.pin);
+      if (!checked) void loadNetwork(true);
+      message.success(checked ? '局域网远程已开启，扫码即可连接' : '局域网远程已关闭，旧二维码已失效');
+    } catch (e: any) {
+      console.warn('[MobileSync] 局域网远程开关失败:', e);
+      message.error('局域网远程操作未完成，请稍后再试');
+    } finally {
+      setLanSaving(false);
+    }
+  };
+
+  // 同步/镜像/远控开关：默认关，后端保存成功才翻状态，运行时真消费
+  const handleToggleFeature = async (key: keyof typeof features, checked: boolean) => {
+    if (featureSaving) return;
+    setFeatureSaving(key);
+    try {
+      const saved = await updateMobileSyncFeatures({ [key]: checked });
+      if (saved) setFeatures((prev) => ({ ...prev, ...saved }));
+      // 镜像权限关掉时后端会丢帧：正在推流就同步停掉，不留「开着却发不出去」的假状态
+      if (key === 'screenMirrorEnabled' && !checked && isScreenSharing) {
+        await toggleScreenSharing(false);
+        message.info('屏幕镜像权限已关闭，实时推流已一并停止');
+      }
+    } catch (e: any) {
+      console.warn('[MobileSync] 同步开关保存失败:', e);
+      message.error('设置未保存成功，请稍后再试');
+    } finally {
+      setFeatureSaving('');
+    }
+  };
+
   const handleCopy = (text: string, label: string) => {
     if (!text) return;
     navigator.clipboard.writeText(text).then(() => {
@@ -321,11 +383,14 @@ export function MobileSyncSection() {
 
 
   // 保存公网地址
-  const handleSavePublicUrl = async () => {
+  const handleSavePublicUrl = async (value?: string) => {
+    const target = value ?? publicUrlInput;
     setSavingPublicUrl(true);
     try {
-      const saved = await saveMobilePublicUrl(publicUrlInput);
+      const saved = await saveMobilePublicUrl(target);
+      publicUrlDirtyRef.current = false;
       setSavedPublicUrl(saved);
+      setPublicUrlInput(saved);
       if (isEphemeralTunnelUrl(saved)) {
         // 后端在关闭隧道时会主动抹除这类临时地址，保存了也不会生效 —— 不能报成功
         message.warning(
@@ -334,7 +399,7 @@ export function MobileSyncSection() {
             : '这个地址是临时的，隧道一关就失效，不能作为固定公网目标；请填你自己固定的公网域名',
         );
       } else {
-        message.success('公网直达地址已更新');
+        message.success(saved ? '公网直达地址已更新' : '公网直达地址已清除');
       }
     } catch (e: any) {
       console.warn('[MobileSync] 保存公网地址失败:', e);
@@ -401,6 +466,18 @@ export function MobileSyncSection() {
 
   // 屏幕共享推流开关（WebRTC / Canvas 抓帧推给手机实现"实时同屏"）
   const toggleScreenSharing = async (checked: boolean) => {
+    if (checked && !features.screenMirrorEnabled) {
+      // 推流与镜像权限是同一件事的两半：权限关着时后端丢帧，开推流只会假装在推。
+      // 先把权限打开（明示），失败就不开推流。
+      try {
+        const saved = await updateMobileSyncFeatures({ screenMirrorEnabled: true });
+        if (saved) setFeatures((prev) => ({ ...prev, ...saved }));
+        message.info('已一并开启下方「屏幕镜像」权限（关掉它会同时停推流）');
+      } catch {
+        message.error('屏幕镜像权限没打开，推流未开启，请稍后再试');
+        return;
+      }
+    }
     if (!checked) {
       if (screenCaptureIntervalRef.current) {
         clearInterval(screenCaptureIntervalRef.current);
@@ -426,7 +503,15 @@ export function MobileSyncSection() {
       const video = document.createElement('video');
       video.srcObject = stream;
       video.muted = true;
+      video.playsInline = true;
       await video.play();
+      // 等首帧真正可绘制再开始采帧；没等到就采只会采出纯色空白帧
+      await new Promise<void>((resolve) => {
+        if (video.readyState >= 2 && video.videoWidth > 0) return resolve();
+        const done = () => resolve();
+        video.addEventListener('loadeddata', done, { once: true });
+        setTimeout(done, 3000);
+      });
 
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
@@ -441,8 +526,16 @@ export function MobileSyncSection() {
 
       // 周期性截帧并通过 WebSocket 广播给远端设备
       let frameCounter = 0;
+      let blankStreak = 0;
       screenCaptureIntervalRef.current = setInterval(() => {
-        if (!video.videoWidth || !video.videoHeight || !ctx) return;
+        if (!video.videoWidth || !video.videoHeight || !ctx || video.readyState < 2) return;
+        const track = stream.getVideoTracks()[0];
+        if (!track || track.readyState !== 'live' || track.muted) {
+          // 捕获源没了/被系统静音：停推并明示，不继续发纯色空白帧
+          void toggleScreenSharing(false);
+          message.warning('屏幕捕获已中断，实时推流已停止；请重新开启并选择要共享的窗口');
+          return;
+        }
         frameCounter++;
         // 性能流畅度优化：当暂无移动/远端设备在线时，降频至 1 秒 1 帧节约资源
         if (mobileDeviceCount === 0 && frameCounter % 5 !== 0) {
@@ -456,6 +549,26 @@ export function MobileSyncSection() {
           canvas.height = targetHeight;
         }
         ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
+        // 空白/纯色帧检测：抽样像素几乎无变化视为坏帧，不发送（远程端保留上一帧不闪）；
+        // 连续坏帧说明捕获源不对，自动停推明示，而不是让画面不断变色闪烁。
+        try {
+          const sample = ctx.getImageData(0, 0, targetWidth, targetHeight).data;
+          let min = 255; let max = 0;
+          for (let i = 0; i < sample.length; i += 4096) {
+            const v = sample[i];
+            if (v < min) min = v;
+            if (v > max) max = v;
+          }
+          if (max - min < 8) {
+            blankStreak++;
+            if (blankStreak >= 15) {
+              void toggleScreenSharing(false);
+              message.warning('采到的画面是空白的，实时推流已自动停止；请重新开启并选择梨白窗口，不要选空白桌面');
+            }
+            return;
+          }
+          blankStreak = 0;
+        } catch { /* 抽样失败不阻断推流 */ }
         const base64 = canvas.toDataURL('image/jpeg', 0.52);
         sendScreenFrame(base64);
       }, 200); // 5 FPS 节能平衡流
@@ -474,6 +587,8 @@ export function MobileSyncSection() {
   // 推流状态只报能证明的部分：没有手机挂在信令上就只是"在等"，
   const streamStateLabel = !isScreenSharing
     ? '未推流'
+    : !features.screenMirrorEnabled
+      ? '屏幕镜像权限已关，画面发不出去'
     : !connected
       ? '信令未连接，画面发不出去'
       : mobileDeviceCount > 0
@@ -488,7 +603,7 @@ export function MobileSyncSection() {
         style={{
           background: 'var(--ds-surface)',
           border: '1px solid var(--ds-border)',
-          borderRadius: 8,
+          borderRadius: 'var(--ds-radius-small)',
         }}
         styles={{ body: { padding: '16px 20px' } }}
       >
@@ -498,7 +613,7 @@ export function MobileSyncSection() {
               style={{
                 width: 40,
                 height: 40,
-                borderRadius: 8,
+                borderRadius: 'var(--ds-radius-small)',
                 background: 'var(--ds-info-bg)',
                 display: 'flex',
                 alignItems: 'center',
@@ -515,9 +630,9 @@ export function MobileSyncSection() {
                 </Title>
                 {connected ? (
                   // 已在线的信令通道没有"重连"这回事（store 会直接 early-return），所以不给点击手
-                  <Tag color="success">● 信令中枢在线</Tag>
+                  <Tag color="success">● 已连接</Tag>
                 ) : (
-                  <Tooltip title="点击立即重连信令服务">
+                  <Tooltip title="点击重新连接">
                     <Tag
                       color="warning"
                       style={{ cursor: 'pointer' }}
@@ -526,9 +641,6 @@ export function MobileSyncSection() {
                       ○ 连接中...（点击重连）
                     </Tag>
                   </Tooltip>
-                )}
-                {latencyMs > 0 && (
-                  <Tag color="cyan">延迟 {latencyMs}ms</Tag>
                 )}
               </div>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -544,46 +656,15 @@ export function MobileSyncSection() {
                 aria-label="实时屏幕推流"
                 checked={isScreenSharing}
                 onChange={toggleScreenSharing}
-                checkedChildren="采集中"
-                unCheckedChildren="关"
               />
             </div>
-            <Button
-              icon={<SyncOutlined spin={loading} />}
-              onClick={loadNetwork}
-              size="middle"
-            >
-              刷新配置
-            </Button>
           </Space>
         </div>
       </Card>
 
-      {/* 扫码直达模式：一码直达，连接后自由切换 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '12px 18px',
-          background: 'var(--ds-info-bg)',
-          borderRadius: 8,
-          border: '1px solid var(--ds-info-border)',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
-        <Space size="middle" wrap style={{ flex: 1 }}>
-          <Tag color="processing" style={{ margin: 0, fontWeight: 600 }}>✨ 一码直达</Tag>
-          <Text strong style={{ fontSize: 13, color: 'var(--ds-text-primary)' }}>
-            统一扫码直达 · 连接后在手机/平板端自由选择与无缝切换
-          </Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            扫码直达同屏中枢；连接后可直接在手机/平板顶栏随时自由切换「📱 专属同屏伴侣」与「🌐 完整 Web 工作区」，无需在电脑端重新生成二维码或再次扫码。
-          </Text>
-        </Space>
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
         <Button type="link" size="small" onClick={() => setTunnelModalOpen(true)} style={{ padding: 0 }}>
-          📖 公网内网穿透配置教程
+          公网内网穿透配置教程
         </Button>
       </div>
 
@@ -595,8 +676,10 @@ export function MobileSyncSection() {
             title={
               <Space>
                 <WifiOutlined style={{ color: 'var(--ds-success-500)' }} />
-                <span>通道一：局域网访问（同一 Wi-Fi 直连）</span>
-                <Tag color="green">免配置 · 极速同屏</Tag>
+                <span>局域网访问（同一 Wi-Fi）</span>
+                <Tag color={lanEnabled && lanListening ? 'success' : 'default'}>
+                  {lanEnabled && lanListening ? '● 局域网远程已开启' : '局域网远程未开启'}
+                </Tag>
               </Space>
             }
             size="small"
@@ -604,30 +687,64 @@ export function MobileSyncSection() {
               flex: 1,
               background: 'var(--ds-surface)',
               border: '1px solid var(--ds-border)',
-              borderRadius: 8,
+              borderRadius: 'var(--ds-radius-small)',
               display: 'flex',
               flexDirection: 'column',
             }}
             styles={{ body: { padding: 20, flex: 1, display: 'flex', flexDirection: 'column' } }}
           >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+              <Space size={8} wrap>
+                <Text style={{ fontSize: 13 }}>开启局域网远程</Text>
+                <Switch
+                  aria-label="开启局域网远程"
+                  checked={lanEnabled}
+                  loading={lanSaving}
+                  disabled={lanSaving}
+                  onChange={handleToggleLan}
+                />
+                {lanEnabled && tunnelPin && (
+                  <Tag style={{ cursor: 'pointer', margin: 0 }} onClick={handleRefreshPin} title="点击更换安全 PIN">
+                    安全 PIN: {tunnelPin} 🔄
+                  </Tag>
+                )}
+              </Space>
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                {lanEnabled ? '同一 Wi-Fi 设备扫码即可连接，关闭后旧二维码失效' : '默认关闭：开启后才对局域网开放，并自动启用 PIN 鉴权'}
+              </Text>
+            </div>
             <div style={{ display: 'flex', gap: 20, alignItems: 'center', flexWrap: 'wrap' }}>
               <div
                 style={{
                   background: 'var(--ds-bg-container)',
                   padding: 10,
-                  borderRadius: 10,
+                  borderRadius: 'var(--ds-radius-control)',
                   boxShadow: 'var(--ds-shadow-sm)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
               >
-                <QRCode
-                  value={lanUrl}
-                  size={170}
-                  bordered={false}
-                  errorLevel="M"
-                />
+                {!lanEnabled || !lanListening ? (
+                  <div style={{ width: 170, height: 170, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 12 }}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      先开启上方「局域网远程」，这里才会生成可扫码连接的二维码。
+                    </Text>
+                  </div>
+                ) : (selectedIp || ips[0]?.ip || '').startsWith('127.') || !(selectedIp || ips[0]?.ip) ? (
+                  <div style={{ width: 170, height: 170, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 12 }}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      未检测到局域网地址，二维码暂不可用。请确认电脑已连 Wi-Fi 或网线。
+                    </Text>
+                  </div>
+                ) : (
+                  <QRCode
+                    value={lanUrl}
+                    size={170}
+                    bordered={false}
+                    errorLevel="M"
+                  />
+                )}
               </div>
 
               <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -635,7 +752,7 @@ export function MobileSyncSection() {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                     <Text type="secondary" style={{ fontSize: 12 }}>网络接口与 IP：</Text>
                     {ips.length <= 1 && (
-                      <Tag color="green" style={{ margin: 0, fontSize: 11 }}>✓ 自动优选 Wi-Fi</Tag>
+                      <Tag  style={{ margin: 0, fontSize: 11 }}>✓ 自动优选 Wi-Fi</Tag>
                     )}
                   </div>
                   {ips.length <= 1 ? (
@@ -656,7 +773,11 @@ export function MobileSyncSection() {
                           {ips[0]?.name || 'WLAN'} ({selectedIp || ips[0]?.ip || '192.168.5.8'})
                         </span>
                       </Space>
-                      <span style={{ fontSize: 11, color: 'var(--ds-success-500)' }}>已自动锁定 · 免选直连</span>
+                      {(selectedIp || ips[0]?.ip || '').startsWith('127.') ? (
+                        <span style={{ fontSize: 11, color: 'var(--ds-warning-600)' }}>未检测到局域网地址</span>
+                      ) : (
+                        <span style={{ fontSize: 11, color: 'var(--ds-success-500)' }}>已自动选好</span>
+                      )}
                     </div>
                   ) : (
                     <Select
@@ -686,7 +807,11 @@ export function MobileSyncSection() {
                       border: '1px solid var(--ds-border)',
                     }}
                   >
-                    {lanUrl}
+                    {!lanEnabled || !lanListening
+                      ? '局域网远程未开启'
+                      : (selectedIp || ips[0]?.ip || '').startsWith('127.')
+                        ? '未检测到局域网地址'
+                        : lanUrl}
                   </div>
                 </div>
 
@@ -694,6 +819,7 @@ export function MobileSyncSection() {
                   <Button
                     size="small"
                     icon={<CopyOutlined />}
+                    disabled={!lanEnabled || !lanListening}
                     onClick={() => handleCopy(lanUrl, '局域网链接')}
                   >
                     复制链接
@@ -701,6 +827,7 @@ export function MobileSyncSection() {
                   <Button
                     size="small"
                     icon={<DesktopOutlined />}
+                    disabled={!lanEnabled || !lanListening}
                     onClick={() => window.open(lanUrl, '_blank')}
                   >
                     在新标签打开
@@ -727,9 +854,9 @@ export function MobileSyncSection() {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                 <Space>
                   <GlobalOutlined style={{ color: 'var(--ds-info-500)' }} />
-                  <span>通道二：公网访问（免配内网穿透 · 4G/5G 直连）</span>
+                  <span>公网访问（4G/5G 直连）</span>
                 </Space>
-                <Tag color={tunnelRunning ? 'green' : 'blue'}>
+                <Tag color={tunnelRunning ? 'success' : 'default'}>
                   {tunnelRunning ? '● 公网直达已开启' : '公网直达未开启'}
                 </Tag>
               </div>
@@ -739,7 +866,7 @@ export function MobileSyncSection() {
               flex: 1,
               background: 'var(--ds-surface)',
               border: '1px solid var(--ds-border)',
-              borderRadius: 8,
+              borderRadius: 'var(--ds-radius-small)',
               display: 'flex',
               flexDirection: 'column',
             }}
@@ -750,7 +877,7 @@ export function MobileSyncSection() {
                 style={{
                   background: 'var(--ds-bg-container)',
                   padding: 10,
-                  borderRadius: 10,
+                  borderRadius: 'var(--ds-radius-control)',
                   boxShadow: 'var(--ds-shadow-sm)',
                   display: 'flex',
                   alignItems: 'center',
@@ -774,7 +901,7 @@ export function MobileSyncSection() {
                       alignItems: 'center',
                       justifyContent: 'center',
                       background: 'var(--ds-canvas-secondary)',
-                      borderRadius: 8,
+                      borderRadius: 'var(--ds-radius-small)',
                       border: '1px dashed var(--ds-border)',
                       padding: 12,
                       textAlign: 'center',
@@ -817,7 +944,7 @@ export function MobileSyncSection() {
                             <Tag color="success" style={{ margin: 0 }}>● 在线联通中</Tag>
                             {/* PIN 只在隧道活着时才有意义：隧道一关就随地址一起作废 */}
                             {tunnelPin && (
-                              <Tag color="purple" style={{ cursor: 'pointer', margin: 0 }} onClick={handleRefreshPin} title="点击更换安全 PIN">
+                              <Tag  style={{ cursor: 'pointer', margin: 0 }} onClick={handleRefreshPin} title="点击更换安全 PIN">
                                 安全 PIN: {tunnelPin} 🔄
                               </Tag>
                             )}
@@ -898,21 +1025,38 @@ export function MobileSyncSection() {
                       size="small"
                       placeholder={
                         tunnelInstalled
-                          ? '使用上方「一键开启公网直连」时无需填写；自建穿透请填如 https://my-novel.example.com'
-                          : '自建穿透请填如 https://my-novel.example.com'
+                          ? '自建穿透域名，如 https://example.com'
+                          : '自建穿透域名，如 https://example.com'
                       }
                       value={publicUrlInput}
-                      onChange={(e: any) => setPublicUrlInput(e.target.value)}
+                      onChange={(e: any) => {
+                        publicUrlDirtyRef.current = true;
+                        setPublicUrlInput(e.target.value);
+                        // 点清除（变空）且已有已保存域名：立即清除，不留假状态
+                        if (!e.target.value && savedPublicUrl) void handleSavePublicUrl('');
+                      }}
+                      onBlur={() => { if (publicUrlInput.trim() && publicUrlInput.trim() !== savedPublicUrl) void handleSavePublicUrl(); }}
+                      onPressEnter={() => { void handleSavePublicUrl(); }}
                       allowClear
                     />
                     <Button
                       size="small"
-                      type="default"
-                      onClick={handleSavePublicUrl}
                       loading={savingPublicUrl}
+                      disabled={publicUrlInput.trim() === savedPublicUrl}
+                      onClick={() => void handleSavePublicUrl()}
                     >
                       保存
                     </Button>
+                    {savedPublicUrl ? (
+                      <Button
+                        size="small"
+                        danger
+                        disabled={savingPublicUrl}
+                        onClick={() => void handleSavePublicUrl('')}
+                      >
+                        清除域名
+                      </Button>
+                    ) : null}
                     <Button
                       size="small"
                       icon={<SyncOutlined spin={testingUrl} />}
@@ -947,17 +1091,62 @@ export function MobileSyncSection() {
         </Col>
       </Row>
 
-      {/* 实时同屏联动状态看板 */}
+      {/* 同步/镜像/远控权限开关：默认关，显式开启才放行对应同屏能力。
+          批4A：全关时折叠成一行（敏感权限不自动开），任一开启自动展开可见。 */}
+      <details open={features.syncEnabled || features.screenMirrorEnabled || features.allowRemoteControl}>
+        <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+          同屏权限（默认全关，需要时点开逐项开启）
+        </summary>
+        <div style={{ marginTop: 12 }}>
+      <Card
+        size="small"
+        title="同屏权限（默认关闭）"
+        style={{
+          background: 'var(--ds-surface)',
+          border: '1px solid var(--ds-border)',
+          borderRadius: 'var(--ds-radius-small)',
+        }}
+        styles={{ body: { padding: 16 } }}
+      >
+        <Row gutter={[16, 12]}>
+          {([
+            ['syncEnabled', '实时同步', '手机与电脑互相同步当前页面与阅读进度'],
+            ['screenMirrorEnabled', '屏幕镜像', '允许手机观看电脑端实时推流画面'],
+            ['allowRemoteControl', '远程控制', '允许手机向电脑发送翻页、保存等遥控指令'],
+          ] as const).map(([key, label, desc]) => (
+            <Col xs={24} md={8} key={key}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div>
+                  <Text style={{ fontSize: 13 }}>{label}</Text>
+                  <div><Text type="secondary" style={{ fontSize: 11 }}>{desc}</Text></div>
+                </div>
+                <Switch
+                  aria-label={label}
+                  checked={features[key]}
+                  loading={featureSaving === key}
+                  disabled={!!featureSaving}
+                  onChange={(checked) => void handleToggleFeature(key, checked)}
+                />
+              </div>
+            </Col>
+          ))}
+        </Row>
+      </Card>
+        </div>
+      </details>
+
+      {/* 同屏状态：有设备接入才显示，空态不占卡（B19） */}
+      {connectedDevices.length > 0 ? (
       <Card
         title={
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <Space>
               <DesktopOutlined style={{ color: 'var(--ds-accent)' }} />
-              <span>实时同屏会话大盘</span>
+              <span>同屏状态</span>
             </Space>
             {connectedDevices.length > 0 && (
               <Space size={6}>
-                <Tag color="geekblue">在线设备 {connectedDevices.length}</Tag>
+                <Tag >在线设备 {connectedDevices.length}</Tag>
                 {/* 名单来自后端快照时，必须说清它不是实时的 */}
                 {!deviceListLive && (
                   <Text type="secondary" style={{ fontSize: 11 }}>上次刷新时的状态</Text>
@@ -973,10 +1162,12 @@ export function MobileSyncSection() {
         style={{
           background: 'var(--ds-surface)',
           border: '1px solid var(--ds-border)',
-          borderRadius: 8,
+          borderRadius: 'var(--ds-radius-small)',
         }}
         styles={{ body: { padding: 16 } }}
+        extra={<Button size="small" type="link" onClick={() => setShowDashboard((v) => !v)}>{showDashboard ? '收起' : '展开'}</Button>}
       >
+        {showDashboard ? (
         <Row gutter={[16, 16]}>
           <Col xs={24} md={8}>
             <div style={{ padding: 12, background: 'var(--ds-canvas-secondary)', borderRadius: 6, border: '1px solid var(--ds-border)' }}>
@@ -1003,11 +1194,17 @@ export function MobileSyncSection() {
             </div>
           </Col>
         </Row>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {connectedDevices.length > 0 ? `在线设备 ${connectedDevices.length} 台 · ${streamStateLabel}` : '暂无设备接入，扫码连接后这里显示同屏状态。'}
+          </Text>
+        )}
       </Card>
+      ) : null}
 
       {/* 公网隧道简易搭建说明弹窗 */}
       <Modal
-        title="🌐 公网远程访问快速配置指引"
+        title="公网远程访问配置指引"
         open={tunnelModalOpen}
         onOk={() => setTunnelModalOpen(false)}
         onCancel={() => setTunnelModalOpen(false)}
@@ -1030,7 +1227,7 @@ export function MobileSyncSection() {
           <>
             <Title level={5} style={{ fontSize: 14 }}>方式一：一键开启公网直连（推荐）</Title>
             <Paragraph style={{ fontSize: 12, color: 'var(--ds-text-secondary)' }}>
-              回到本页「通道二」，点击「一键开启公网直连」。几秒后该卡片会生成可用的公网地址与二维码，移动端扫码即可打开。
+              回到本页「公网访问」，点击「一键开启公网直连」。几秒后该卡片会生成可用的公网地址与二维码，移动端扫码即可打开。
             </Paragraph>
             <Paragraph style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
               这个地址每次开启都会重新分配，关闭后立即失效；重新开启后请用新的二维码扫码。

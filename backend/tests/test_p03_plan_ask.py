@@ -64,6 +64,45 @@ def test_parse_user_question_and_plan_mode():
     assert plan[0] == {"type": "plan_mode", "active": True, "outcome": "committed"}
 
 
+def test_ask_user_fallback_synthesizes_question_and_rewrites_result():
+    """当前 headless 内核没有提问应答器：失败要合成提问卡，并让模型收口等回答。"""
+    args = {
+        "questions": [{
+            "id": "output_style",
+            "header": "交付形式",
+            "question": "多书融合最终交付形式选哪种？",
+            "options": [{"label": "A：熔炼总纲", "description": "直接落地"}],
+        }]
+    }
+    evt, result = dsh_bridge._ask_user_fallback(
+        "ask_user_question",
+        args,
+        "Error: no user-questions answerer accepted the request",
+        "call-1",
+    )
+    assert evt is not None and evt["type"] == "user_question"
+    assert evt["call_id"] == "call-1"
+    assert evt["questions"][0]["question"].startswith("多书融合")
+    assert result and "等待用户回答" in result
+
+
+def test_ask_user_fallback_ignores_other_tools_and_errors():
+    assert dsh_bridge._ask_user_fallback(
+        "read_chapter", {}, "no user-questions answerer accepted the request", "x"
+    ) == (None, None)
+    assert dsh_bridge._ask_user_fallback(
+        "ask_user_question", {"questions": []}, "正常工具结果", "x"
+    ) == (None, None)
+
+
+def test_ask_user_fallback_without_questions_still_rewrites_result():
+    evt, result = dsh_bridge._ask_user_fallback(
+        "ask_user_question", {}, "no user-questions answerer accepted the request", "x"
+    )
+    assert evt is None
+    assert result and "等待用户回答" in result
+
+
 @pytest.mark.asyncio
 async def test_active_turn_registry_answer_and_plan():
     fake = _FakeKernel()

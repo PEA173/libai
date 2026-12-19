@@ -17,9 +17,10 @@ import { aiClient } from '@/api/client';
 import { inspirationApi, streamPoolSource, autoSelectMaterials } from '@/api/incubate';
 import { useIncubationStore, type IncubationProject } from '@/stores/useIncubationStore';
 import { countTitleChars } from '@/utils/textCount';
+import { loadIdeationPrefs, saveIdeationPrefs } from '@/utils/incubationAdaptive';
 import { useInspirationBoxStore } from '@/stores/useInspirationBoxStore';
 import { injectBlueprintToProject } from '@/views/fusion/FusionWorkspace';
-import type { PoolSourceCard } from '@/api/incubate';
+import type { PoolSourceCard, MarketAnalysisRef, BrainholeSummaryItem } from '@/api/incubate';
 import type { SourceCardItem } from '@/types/incubation';
 
 const FusionWorkspace = lazy(() => import('../fusion/FusionWorkspace'));
@@ -73,7 +74,8 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
   const [hasSubmittedSearch, setHasSubmittedSearch] = useState(false);
   const [searchResults, setSearchResults] = useState<InspirationObject[]>([]);
   const [searching, setSearching] = useState(false);
-  const [alsoSaveGlobal, setAlsoSaveGlobal] = useState(false);
+  const [alsoSaveGlobal, setAlsoSaveGlobal] = useState(() => loadIdeationPrefs().alsoSaveGlobal);
+  useEffect(() => { saveIdeationPrefs({ ...loadIdeationPrefs(), alsoSaveGlobal }); }, [alsoSaveGlobal]);
   const [selectedInspiration, setSelectedInspiration] = useState<InspirationObject | null>(null);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -740,9 +742,11 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
                 <Divider>来源作品</Divider>
                 <Text>{selectedInspiration.source_work}</Text>
               </>}
-              <Divider>用途</Divider>
+              <Divider>素材角色</Divider>
               <Tag color={selectedInspiration.usage === 'core' ? 'red' : selectedInspiration.usage === 'contrast' ? 'orange' : 'blue'}>
-                {selectedInspiration.usage}
+                {selectedInspiration.usage === 'core' ? '核心素材（生成优先采用）'
+                  : selectedInspiration.usage === 'contrast' ? '对比素材（只作反例）'
+                  : '参考素材（可借鉴）'}
               </Tag>
             </Space>
           </div>
@@ -764,10 +768,10 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
           <Input.TextArea placeholder="证据/原文片段" rows={2} value={newInspiration.evidence} onChange={e => setNewInspiration({ ...newInspiration, evidence: e.target.value })} />
           <Space>
             <Input placeholder="来源作品" value={newInspiration.source_work} onChange={e => setNewInspiration({ ...newInspiration, source_work: e.target.value })} style={{ width: 200 }} />
-            <Select value={newInspiration.usage} onChange={v => setNewInspiration({ ...newInspiration, usage: v })} style={{ width: 140 }}>
-              <Select.Option value="reference">参考</Select.Option>
-              <Select.Option value="core">核心</Select.Option>
-              <Select.Option value="contrast">对比</Select.Option>
+            <Select value={newInspiration.usage} onChange={v => setNewInspiration({ ...newInspiration, usage: v })} style={{ width: 220 }} aria-label="素材角色">
+              <Select.Option value="reference">参考素材（可借鉴）</Select.Option>
+              <Select.Option value="core">核心素材（生成优先采用）</Select.Option>
+              <Select.Option value="contrast">对比素材（只作反例）</Select.Option>
             </Select>
           </Space>
         </Space>
@@ -849,15 +853,20 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
 }) {
   const [previewCards, setPreviewCards] = useState<PoolSourceCard[]>([]);
   const [confirmedCards, setConfirmedCards] = useState<PoolSourceCard[]>([]);
+  /** 本次生成附带的「市场分析参考（题材/脑洞/点子方向）+ 思考过的脑洞 + 20 项概括」 */
+  const [marketAnalysis, setMarketAnalysis] = useState<MarketAnalysisRef | null>(null);
+  const [ideasConsidered, setIdeasConsidered] = useState<string[]>([]);
+  const [chosenIdea, setChosenIdea] = useState('');
+  const [brainholeSummary, setBrainholeSummary] = useState<BrainholeSummaryItem[]>([]);
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string>('');
-  const [count, setCount] = useState(3);
+  const [count, setCount] = useState(() => loadIdeationPrefs().count);
   /** 爆款熔炉融合：默认开启，6 维爆款基因跨平台拆解转译融合；关闭则围绕用户输入方向独立原创发散 */
-  const [fuseMode, setFuseMode] = useState(true);
+  const [fuseMode, setFuseMode] = useState(() => loadIdeationPrefs().fuseMode);
   /** 熔炉融合侧重配方：默认自动多配方混搭 */
-  const [fuseStyle, setFuseStyle] = useState<'auto' | 'fast_payoff' | 'brainhole_rule' | 'persona_contrast' | 'suspense_long'>('auto');
+  const [fuseStyle, setFuseStyle] = useState<'auto' | 'fast_payoff' | 'brainhole_rule' | 'persona_contrast' | 'suspense_long'>(() => loadIdeationPrefs().fuseStyle as 'auto' | 'fast_payoff' | 'brainhole_rule' | 'persona_contrast' | 'suspense_long');
   /** 熔炉可选增强：生成前并发抓取所选/各平台榜首对标书的免费前 3 章正文（黄金三章）喂给 AI 拆解 */
-  const [readOpeningChapters, setReadOpeningChapters] = useState(false);
+  const [readOpeningChapters, setReadOpeningChapters] = useState(() => loadIdeationPrefs().readOpeningChapters);
   const [chapterFetchStatus, setChapterFetchStatus] = useState('');
   /** 生成已耗时（秒）：双路并行后整组约 40-90 秒，仍需给等待预期 */
   const [genElapsed, setGenElapsed] = useState(0);
@@ -971,7 +980,7 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
           );
         }
         const originLabel = c.origin === 'ranking' ? '扫榜拆书' : '用户上传拆书';
-        const head = parts.length ? parts.join('；').slice(0, 90) : `拆书基因摘要：${JSON.stringify(c.genes ?? {}).slice(0, 60)}`;
+        const head = parts.length ? parts.join('；').slice(0, 90) : `拆书要点摘要：${JSON.stringify(c.genes ?? {}).slice(0, 60)}`;
         entries.push({
           id: `bk:${c.id ?? c.book_id}`,
           selfDesc: `《${c.book_title ?? c.book_id ?? ''}》${originLabel}｜${head}`,
@@ -981,10 +990,16 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
         });
       } else if (c?.type === 'inspiration' || c?.type === 'ai_ideation') {
         if (!allowIdea) continue;
+        // 素材角色三值真语义（此前只存不用）：core 必须优先采用其机制、
+        // reference 可借鉴、contrast 只作反例对照不得照搬
+        const role = String(c.metadata?.usage || c.metadata?.material_role || 'reference');
+        const roleLabel = role === 'core' ? '核心素材·生成时优先采用其机制'
+          : role === 'contrast' ? '对比素材·只作反例对照，禁止照搬其设定'
+          : '参考素材·可借鉴';
         entries.push({
           id: `idea:${c.id ?? String(c.title ?? '').slice(0, 12)}`,
-          selfDesc: `灵感「${c.title ?? ''}」：${String(c.content || '').slice(0, 60)}`,
-          content: `【素材库灵感】${c.title ?? ''}：${String(c.content || '').slice(0, 200)}`,
+          selfDesc: `灵感「${c.title ?? ''}」（${roleLabel.split('·')[0]}）：${String(c.content || '').slice(0, 60)}`,
+          content: `【${roleLabel}】${c.title ?? ''}：${String(c.content || '').slice(0, 200)}`,
         });
       } else if (c?.type === 'user_upload') {
         if (!allowBook) continue;
@@ -999,7 +1014,11 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
     return entries;
   }, [project.ai_content, project.selected_sources]);
   // V26.5c: 自动选材开关（默认开）——AI 按自述索引挑最相关的卡再生成
-  const [autoSelectOn, setAutoSelectOn] = useState(true);
+  const [autoSelectOn, setAutoSelectOn] = useState(() => loadIdeationPrefs().autoSelectOn);
+  // 批4C 自适应：构思开关记住上次选择，下次打开不用重选
+  useEffect(() => {
+    saveIdeationPrefs({ ...loadIdeationPrefs(), count, fuseMode, fuseStyle, readOpeningChapters, autoSelectOn });
+  }, [count, fuseMode, fuseStyle, readOpeningChapters, autoSelectOn]);
   const [autoSelectInfo, setAutoSelectInfo] = useState('');
   // V28: 缝合模式——把 2 本以上「毫不相关」的书缝成一个脑洞。脑洞只到概念层
   // （一句话概念+核心冲突+首个钩子），世界观/力量体系的实体搭建留给后续孵化阶段
@@ -1149,6 +1168,16 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
           pickNote = '自动选材失败，已按优先级取前 ' + pickedEntries.length + ' 张';
         }
       }
+      // 核心素材不许被自动选材漏掉：强制并入本次生成素材
+      if (!stitchMode) {
+        const coreEntries = poolEntries.filter((e) => e.content.startsWith('【核心素材'));
+        const pickedIds = new Set(pickedEntries.map((e) => e.id));
+        const missingCore = coreEntries.filter((e) => !pickedIds.has(e.id));
+        if (missingCore.length > 0) {
+          pickedEntries = [...missingCore, ...pickedEntries];
+          pickNote = [pickNote, `核心素材 ${coreEntries.length} 份已强制纳入`].filter(Boolean).join('；');
+        }
+      }
       setAutoSelectInfo(pickNote);
       // 流式生成：挂接 AbortController，上游卡顿时允许用户随时停止重来
       genAbortRef.current?.abort();
@@ -1232,18 +1261,18 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
               const nameList = fetchedNames.length > 0 ? `：${fetchedNames.join('、')}` : '';
               setChapterFetchStatus(
                 isShortProj
-                  ? `${totalIntroHint}已阅读 ${fetchedNames.length}/${candidateBooks.length} 本免费部分${nameList}，正在熔炉拆解…`
-                  : `${totalIntroHint}已读 ${fetchedNames.length}/${candidateBooks.length} 本共 ${totalChs} 章免费正文${nameList}，正在熔炉拆解…`
+                  ? `${totalIntroHint}已阅读 ${fetchedNames.length}/${candidateBooks.length} 本免费部分${nameList}，正在拆爆款套路…`
+                  : `${totalIntroHint}已读 ${fetchedNames.length}/${candidateBooks.length} 本共 ${totalChs} 章免费正文${nameList}，正在拆爆款套路…`
               );
             } else {
-              setChapterFetchStatus(`${totalIntroHint}未拉取到可直读的免费部分，已自动按完整${isShortProj ? '导语' : '简介'}继续熔炉融合`);
+              setChapterFetchStatus(`${totalIntroHint}未拉取到可直读的免费部分，已自动按完整${isShortProj ? '导语' : '简介'}继续按套路融合`);
             }
           } catch (fetchErr) {
             if (abortCtrl.signal.aborted) {
               throw fetchErr;
             }
             console.warn('[AIExpandSection] 抓取免费部分正文失败，已降级为简介融合:', fetchErr);
-            setChapterFetchStatus(`${totalIntroHint}读取免费部分超时，已自动按完整${isShortProj ? '导语' : '简介'}继续熔炉融合`);
+            setChapterFetchStatus(`${totalIntroHint}读取免费部分超时，已自动按完整${isShortProj ? '导语' : '简介'}继续按套路融合`);
           }
         }
         // 正文抓取结束后重置流式心跳计时，避免把抓取耗时误算为模型无输出
@@ -1283,6 +1312,10 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
       );
       if (result?.cards?.length) {
         setPreviewCards(result.cards);
+        setMarketAnalysis(result.market_analysis ?? null);
+        setIdeasConsidered(Array.isArray(result.ideas_considered) ? result.ideas_considered : []);
+        setChosenIdea(typeof result.chosen_idea === 'string' ? result.chosen_idea : '');
+        setBrainholeSummary(Array.isArray(result.brainhole_summary) ? result.brainhole_summary : []);
         setGenerationHistory(prev => [{ cards: result.cards, timestamp: new Date().toISOString() }, ...prev.slice(0, 9)]);
         setGenError('');
         if (result.violations?.length) {
@@ -1314,7 +1347,7 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
       setGenStale(false);
       setGenerating(false);
       setChapterFetchStatus((prev) =>
-        prev ? prev.replace(/，正在熔炉拆解…$/, '（已参与本次熔炉拆解）') : ''
+        prev ? prev.replace(/，正在拆爆款套路…$/, '（已参与本次套路拆解）') : ''
       );
     }
   }, [anchors, mustInclude, mustExclude, direction, benchmark, fuseMode, fuseStyle, readOpeningChapters, blueprint.story_length, blueprint.channel, temperature, count, poolEntries, autoSelectOn, stitchMode, bookEntries, effStitchIds, stitchPrompt]);
@@ -1601,13 +1634,13 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                 aria-label="生成数量"
               />
               <Text type="secondary" style={{ fontSize: 12.5 }}>个</Text>
-              <Tooltip title="勾选后按 6 维爆款基因跨平台拆解并对当前分类做本土化转译融合（附基因溯源与反套路微创新）；取消勾选则围绕你输入的方向独立原创发散">
+              <Tooltip title="勾选后按 拆几本爆款书的共同套路，再改成适合你这个分类的版本（会标明每条套路来自哪本）；取消勾选则围绕你输入的方向独立原创发散">
                 <Checkbox
                   checked={fuseMode}
                   onChange={(e) => setFuseMode(e.target.checked)}
                   data-testid="ideation-fuse-checkbox"
                 >
-                  爆款熔炉融合（推荐）
+                  借爆款套路融合（推荐）
                 </Checkbox>
               </Tooltip>
               {fuseMode && (
@@ -1620,7 +1653,7 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                     aria-label="融合侧重"
                     data-testid="ideation-fuse-style"
                     options={[
-                      { value: 'auto', label: '自动多配方混搭' },
+                      { value: 'auto', label: '自动搭配（推荐）' },
                       { value: 'fast_payoff', label: '偏快节奏强爽感' },
                       { value: 'brainhole_rule', label: '偏强脑洞规则流' },
                       { value: 'persona_contrast', label: '偏极致人设反差' },
@@ -1739,7 +1772,7 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                   checked={autoSelectOn}
                   onChange={setAutoSelectOn}
                   checkedChildren="AI 自动选材"
-                  unCheckedChildren="手动全量"
+                  unCheckedChildren="全部都带上"
                   style={{ marginLeft: 8 }}
                 />
               </Text>
@@ -1764,11 +1797,11 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                       setStitchIds(bookEntries.slice(0, 2).map((e) => e.id));
                     }
                   }}
-                  checkedChildren="缝合模式"
-                  unCheckedChildren="缝合模式"
+                  checkedChildren="拼书出脑洞"
+                  unCheckedChildren="拼书出脑洞"
                 />
                 <Text type="secondary" style={{ fontSize: 11.5 }}>
-                  勾 2 本以上不相关的书 → AI 先产「缝合点」再出 3 张脑洞卡
+                  勾 2 本以上不相关的书 → AI 先找能拼到一起的点，再出 3 张脑洞卡
                 </Text>
               </div>
               {stitchMode && (
@@ -1973,6 +2006,56 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
         />
       )}
 
+      {(marketAnalysis || ideasConsidered.length > 0 || brainholeSummary.length > 0) && (
+        <div
+          data-testid="market-analysis-panel"
+          style={{
+            margin: '10px 0 6px',
+            padding: '10px 12px',
+            border: '1px solid var(--ds-border)',
+            borderRadius: 8,
+            background: 'var(--ds-surface)',
+            fontSize: 12.5,
+            lineHeight: 1.7,
+            color: 'var(--ds-text-secondary)',
+          }}
+        >
+          <div style={{ fontWeight: 600, color: 'var(--ds-text)', marginBottom: 6 }}>
+            本次市场分析参考（题材 / 脑洞 / 点子方向）
+            {marketAnalysis?.source === 'database' ? ' · 数据侧' : marketAnalysis ? ' · 模型+数据' : ''}
+          </div>
+          {marketAnalysis && (
+            <div style={{ display: 'grid', gap: 4 }}>
+              <div><strong>题材：</strong>{marketAnalysis.themes?.length ? marketAnalysis.themes.join('、') : '暂无'}</div>
+              <div><strong>脑洞：</strong>{marketAnalysis.brainholes?.length ? marketAnalysis.brainholes.join('；') : '暂无'}</div>
+              <div><strong>点子方向：</strong>{marketAnalysis.idea_directions?.length ? marketAnalysis.idea_directions.join('；') : '暂无'}</div>
+            </div>
+          )}
+          {ideasConsidered.length > 0 && (
+            <details style={{ marginTop: 6 }}>
+              <summary style={{ cursor: 'pointer' }}>思考过的脑洞（{ideasConsidered.length} 个，含淘汰项）</summary>
+              <ol style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                {ideasConsidered.map((x, i) => <li key={i}>{x}</li>)}
+              </ol>
+            </details>
+          )}
+          {chosenIdea && (
+            <div style={{ marginTop: 6 }}>
+              <strong>选中最合适的脑洞：</strong>{chosenIdea}
+            </div>
+          )}
+          {brainholeSummary.length > 0 && (
+            <details style={{ marginTop: 6 }}>
+              <summary style={{ cursor: 'pointer' }}>脑洞完整概括（{brainholeSummary.length}/20 项）</summary>
+              <div style={{ marginTop: 4 }}>
+                {brainholeSummary.map((item) => (
+                  <div key={item.index}><strong>{item.index}. {item.field || '条目'}：</strong>{item.content}</div>
+                ))}
+              </div>
+            </details>
+          )}
+        </div>
+      )}
       {renderCardList(previewCards, 'AI 生成的创意方案（勾选后采纳）', true)}
       {renderCardList(confirmedCards, '已采纳（在素材库）', false)}
 
@@ -2257,6 +2340,7 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
             onGoIdeation={() => setWorkbenchMode('ideation')}
             initialSessionId={savedFusionSessionId}
             classificationContext={{
+              storyLength: project.blueprint.story_length,
               channel: project.blueprint.channel,
               category: project.blueprint.category,
               genre: project.blueprint.genre,

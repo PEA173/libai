@@ -80,7 +80,6 @@ vi.mock('@/components/ContextBudgetBar', () => ({
 }));
 
 import AIChatPanel from '@/views/editor/AIChatPanel';
-import AICopilotPanel from '@/components/incubation/AICopilotPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
@@ -89,8 +88,6 @@ import {
   AI_PANEL_CAPABILITIES,
   capabilityExemption,
 } from '@/components/ai/panelCapabilities';
-import type { IncubationProject } from '@/types/incubation';
-import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 
 if (typeof window !== 'undefined' && !(window as any).ResizeObserver) {
   (window as any).ResizeObserver = class {
@@ -106,35 +103,13 @@ const stripComments = (code: string) =>
   code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const GLOBAL_REL = 'components/GlobalAIAssistant.tsx';
-const INCUBATION_REL = 'components/incubation/AICopilotPanel.tsx';
 const CREATIVE_REL = 'views/editor/AIChatPanel.tsx';
 const GLOBAL_SRC = readSrc(GLOBAL_REL);
-const INCUBATION_SRC = readSrc(INCUBATION_REL);
 const CREATIVE_SRC = readSrc(CREATIVE_REL);
 const TRACE_ENTRY_SRC = readSrc('components/ai/TracePanel.tsx');
 const TRACE_IMPL_SRC = readSrc('components/TracePanel.tsx');
 const MEMORY_ENTRY_SRC = readSrc('components/ai/MemoryCapsuleEntry.tsx');
 
-const project = () =>
-  ({
-    project_id: 'ip_t409',
-    current_stage: 'world',
-    blueprint: { channel: 'male', category: '都市高武', title: '测试项目' },
-    stage_contents: { world: { fields: { cognition: '单一变量推演' } } },
-    ai_content: {},
-    ai_versions: {},
-    user_versions: {},
-    stage_progress: {},
-    source_processing_status: {},
-    selected_sources: [],
-    created_at: '2026-09-30T00:00:00.000Z',
-    updated_at: '2026-09-30T00:00:00.000Z',
-  }) as unknown as IncubationProject;
-
-const autoSave = () =>
-  ({ schedule: vi.fn(), status: 'idle', flushNow: vi.fn(), retry: vi.fn() }) as unknown as ReturnType<
-    typeof useAutoSaveIncubation
-  >;
 
 const THEME = {
   bg: 'var(--ds-bg)',
@@ -200,29 +175,6 @@ const PANELS = [
         <MemoryRouter>
           <App>
             <GlobalAIAssistant />
-          </App>
-        </MemoryRouter>,
-      );
-    },
-  },
-  {
-    id: 'incubation' as const,
-    label: '孵化面板',
-    src: INCUBATION_SRC,
-    rel: INCUBATION_REL,
-    inputTestId: 'incubation-input',
-    sendTestId: 'incubation-send',
-    traceTabTestId: 'assistant-shell-tab-trace',
-    /* 孵化面板的头部图标行是共享目录（AssistantHeaderTools，T-216 就并进去了），
-       记忆那颗按钮的身份标记是 data-tool="memory" + data-ai-capability="memory"，
-       图标仍来自 MemoryCapsuleIcon；点开之后的抽屉/列表/数据与另两处同一份。 */
-    memoryTrigger: '[data-tool="memory"]',
-    mount: () => {
-      useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-      return render(
-        <MemoryRouter>
-          <App>
-            <AICopilotPanel project={project()} isDark autoSave={autoSave()} />
           </App>
         </MemoryRouter>,
       );
@@ -312,19 +264,13 @@ afterEach(async () => {
   await new Promise((r) => setTimeout(r, 0));
 });
 
-/** 把「生成中」造出来：全局与孵化靠一轮不回来的真实发送，创作靠 aiLoading（父级本来就这么传） */
+/** 把「生成中」造出来：全局靠一轮不回来的真实发送，创作靠 aiLoading（父级本来就这么传） */
 async function startBusy(panel: (typeof PANELS)[number]) {
   if (panel.id === 'creative') return; // CreativeHarness 已 busy
   const input = inputEl(panel.inputTestId)!;
   fireEvent.change(input, { target: { value: '第一句：先发一条' } });
   fireEvent.click(document.body.querySelector('[data-testid="' + panel.sendTestId + '"]') as HTMLElement);
-  if (panel.id === 'global') {
-    await waitFor(() => expect(H.chatStream).toHaveBeenCalled());
-  } else {
-    const incubate: any = await import('@/api/incubate');
-    // P1-7 修正：真实通道是流式（223ad3f 起），断言跟随它
-    await waitFor(() => expect(incubate.runAssistantChatStream).toHaveBeenCalled());
-  }
+  await waitFor(() => expect(H.chatStream).toHaveBeenCalled());
   // busy 已由真实发送落地：再等一拍让 React 提交这次 setState
   await waitFor(() => expect(inputEl(panel.inputTestId)!.value).toBe(''));
 }
@@ -355,7 +301,7 @@ describe('a) 排队（参数化 3 例）：生成中再发 ⇒ 入队可见，�
   it('共享件是唯一实现：排队 DOM 标记只画在 GlobalAIAssistant.queue 里，三处面板都不手写', () => {
     const queueImpl = stripComments(readSrc('components/GlobalAIAssistant.queue.tsx'));
     expect(queueImpl.split('data-ai-capability="queue"').length - 1).toBe(1);
-    for (const src of [GLOBAL_SRC, INCUBATION_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
       const code = stripComments(src);
       expect(code).not.toContain('data-ai-capability="queue"');
       expect(code).toContain('MessageQueuePanel');
@@ -374,13 +320,13 @@ describe('b) 轨迹：三处用同一份实现，运行时同一 testid（含 T-
     // 轨迹 UI（含 T-405 的表格）只有 components/TracePanel.tsx 一份
     expect(TRACE_IMPL_SRC).toContain('data-testid="trace-table"');
     expect(TRACE_IMPL_SRC).toContain('data-testid={`trace-view-${mode}`}');
-    for (const src of [GLOBAL_SRC, INCUBATION_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
       const code = stripComments(src);
       expect(code).not.toContain('trace-table');
       expect(code).not.toContain('data-ai-capability="trace"');
     }
     // 三处都从共享入口取（全局面板走 AssistantTrajectory —— 它就是 TracePanel 的实现体）
-    const specs = [GLOBAL_SRC, INCUBATION_SRC, CREATIVE_SRC].map((src) =>
+    const specs = [GLOBAL_SRC, CREATIVE_SRC].map((src) =>
       [...stripComments(src).matchAll(/from\s+['"]([^'"]*ai\/(?:TracePanel|AssistantTrajectory))['"]/g)].map((m) => m[1]),
     );
     for (const list of specs) expect(list.length).toBeGreaterThan(0);
@@ -467,8 +413,8 @@ describe('c) 记忆胶囊（参数化 3 例）：三处都渲染入口，点开�
     },
   );
 
-  it('源码：孵化与创作共用同一份「数据 + 列表」实现（不再各写一份 fetch）', () => {
-    for (const src of [INCUBATION_SRC, CREATIVE_SRC]) {
+  it('源码：创作共用同一份「数据 + 列表」实现（不再各写一份 fetch）', () => {
+    for (const src of [CREATIVE_SRC]) {
       const code = stripComments(src);
       expect(code).toContain('useMemoryCapsule');
       expect(code).toContain('<MemoryCapsuleBody');
@@ -478,9 +424,6 @@ describe('c) 记忆胶囊（参数化 3 例）：三处都渲染入口，点开�
     expect(MEMORY_ENTRY_SRC).toContain('memoryApi.list(MEMORY_CAPSULE_PAGE_SIZE)');
     expect(MEMORY_ENTRY_SRC).toContain('memoryApi.search(q, MEMORY_CAPSULE_PAGE_SIZE)');
     expect(MEMORY_ENTRY_SRC).toContain('MEMORY_CAPSULE_PAGE_SIZE = 30');
-    // 孵化面板以前写死「没有记忆 / 尚未接入记忆库」——那句谎话必须消失
-    expect(INCUBATION_SRC).not.toContain('尚未接入跨会话记忆库');
-    expect(stripComments(INCUBATION_SRC)).not.toContain('count={0}');
     // 全局面板删除走同一个 API（它自带更丰富的弹层，断言口径是「同源」而不是「同一段 JSX」）
     expect(GLOBAL_SRC).toContain('memoryApi.remove');
     expect(GLOBAL_SRC).toContain('memoryApi.list(30)');
@@ -511,8 +454,8 @@ describe('d) panelCapabilities 的豁免清单', () => {
         expect(/T-\d+/.test(why), spec.key + ' 对 ' + panel.id + ' 的豁免没有卡号：' + why).toBe(true);
       }
     }
-    // 现状：只剩附件的两条（孵化 / 创作），别的能力都已同步
-    expect(seen.sort()).toEqual(['attach/creative', 'attach/incubation']);
+    // 现状：只剩附件一条（创作），别的能力都已同步
+    expect(seen.sort()).toEqual(['attach/creative']);
   });
 
   it('附件的「不同步」有事实依据：两个面板的输入卡里确实没有附件能力，而不是漏了', () => {

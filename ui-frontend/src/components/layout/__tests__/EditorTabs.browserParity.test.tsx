@@ -23,7 +23,7 @@ import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { EditorTabRow, tabRowOverflows, tabScrollDelta } from '@/components/layout/WorkbenchToolbar';
+import { EditorTabRow, PageBreadcrumb, breadcrumbLayers, tabDropFinalIndex, tabDropGap, tabDragShift, tabRowOverflows, tabScrollDelta } from '@/components/layout/WorkbenchToolbar';
 import { useNovelStore } from '@/stores/useNovelStore';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 import { tabIconFor, ACTIVITY_ITEMS } from '@/workspace/activityRegistry';
@@ -41,7 +41,7 @@ function seedTabs() {
   s.resetTabs();
   s.openTab({ key: 'novel:17780967523', kind: 'novel', id: '17780967523', path: '/chapters/17780967523', title: '测试小说_17780967523' });
   s.openTab({ key: 'novel:17780967999', kind: 'novel', id: '17780967999', path: '/chapters/17780967999', title: '测试小说_17780967999' });
-  s.openTab({ key: 'page:market', kind: 'page', id: 'market', path: '/market', title: 'AI 扫榜/排行榜' });
+  s.openTab({ key: 'page:/market', kind: 'page', id: 'market', path: '/market', title: 'AI 扫榜/排行榜' });
 }
 
 function renderRow() {
@@ -56,6 +56,39 @@ function renderRow() {
 function forceLayout(scrollWidth: number, clientWidth: number) {
   Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => scrollWidth });
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => clientWidth });
+}
+
+/**
+ * 拖拽几何 mock：主页 [0,60]，其后每个标签宽 100、间距 6。
+ * jsdom 的 rect/offset 全是 0，不给坐标就测不到左右半区与插入线位置。
+ */
+const tabLeft = (i: number) => 66 + i * 106;
+function mockTabGeometry(): HTMLElement[] {
+  const home = document.querySelector<HTMLElement>('.ds-editor-tab-home');
+  if (home) {
+    home.getBoundingClientRect = () => ({
+      left: 0, right: 60, width: 60, top: 0, bottom: 34, height: 34, x: 0, y: 0,
+      toJSON: () => ({}),
+    }) as DOMRect;
+  }
+  const els = Array.from(document.querySelectorAll<HTMLElement>('.ds-editor-tab:not(.ds-editor-tab-home)'));
+  els.forEach((el, i) => {
+    el.getBoundingClientRect = () => ({
+      left: tabLeft(i), right: tabLeft(i) + 100, width: 100, top: 0, bottom: 34, height: 34,
+      x: tabLeft(i), y: 0, toJSON: () => ({}),
+    }) as DOMRect;
+    Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => 100 });
+    Object.defineProperty(el, 'offsetLeft', { configurable: true, get: () => tabLeft(i) });
+  });
+  return els;
+}
+
+/** jsdom 的 DragEvent 不带 clientX（真浏览器 DragEvent extends MouseEvent 有）：
+    手工构造 MouseEvent 型 dragover 并挂 dataTransfer，半区判定才测得到 */
+function dragOverAt(el: HTMLElement, clientX: number, dt: object) {
+  const ev = new MouseEvent('dragover', { bubbles: true, cancelable: true, clientX });
+  Object.defineProperty(ev, 'dataTransfer', { value: dt });
+  fireEvent(el, ev);
 }
 
 beforeEach(() => { seedTabs(); });
@@ -125,7 +158,7 @@ describe('标签行对标浏览器', () => {
     expect(tabs).toContain('overflow-x: auto'); // 放不下就滚，不藏字
     expect(tab).toContain('flex: 1 1 0');       // Chrome 式等分
     expect(tab).toContain('min-width: 68px');
-    expect(tab).toContain('max-width: 240px');  // Chrome 标签上限
+    expect(tab).toContain('max-width: 200px');  // C-06：标签上限 260→200，关闭 × 不再离标题老远
     // 活动标签不再独占宽度（它是把邻居挤成「梗…」的一半原因）
     const active = css.match(/\.ds-editor-tab-active \{[^}]*\}/)?.[0] ?? '';
     expect(active).not.toContain('flex-shrink: 0');
@@ -183,7 +216,7 @@ describe('标签行对标浏览器', () => {
   it('右键标签给四项菜单；最后一个标签的「关闭右侧」是灰的（Chrome 同语义）', () => {
     const { unmount } = renderRow();
     const tabEls = () => Array.from(document.querySelectorAll<HTMLElement>('.ds-editor-tab'));
-    fireEvent.contextMenu(tabEls()[0]);
+    fireEvent.contextMenu(tabEls()[1]); // [0] 是主页固定标签
 
     const menu = screen.getByRole('menu', { name: '标签页操作' });
     expect(within(menu).getByRole('menuitem', { name: '关闭标签' })).toBeInTheDocument();
@@ -201,34 +234,175 @@ describe('标签行对标浏览器', () => {
 
   it('「关闭其他标签页」真的只留被右键的那个；「全部关闭」清空并回到书架', () => {
     renderRow();
-    fireEvent.contextMenu(document.querySelectorAll<HTMLElement>('.ds-editor-tab')[1]);
+    fireEvent.contextMenu(document.querySelectorAll<HTMLElement>('.ds-editor-tab')[2]); // [0] 主页固定标签
     fireEvent.click(screen.getByRole('menuitem', { name: '关闭其他标签页' }));
     expect(useEditorTabsStore.getState().tabs.map((t) => t.key)).toEqual(['novel:17780967999']);
     expect(document.querySelector('.ds-editor-tab-menu'), '点完菜单还挂着').toBeNull();
 
-    fireEvent.contextMenu(document.querySelector<HTMLElement>('.ds-editor-tab')!);
-    fireEvent.click(screen.getByRole('menuitem', { name: '全部关闭' }));
+    fireEvent.contextMenu(document.querySelectorAll<HTMLElement>('.ds-editor-tab')[1]);
+    fireEvent.click(screen.getByRole('menuitem', { name: '关闭全部未固定标签页' }));
     expect(useEditorTabsStore.getState().tabs).toHaveLength(0);
   });
 
-  it('拖拽重排：把第 1 个拖到第 3 个上，顺序真变且写回 localStorage', () => {
+  it('拖拽重排：把第 1 个拖到第 3 个右半区，拖动中有反馈、松手才变序并写回 localStorage', () => {
     // 注意：fireEvent 是直接调 handler 的，**绕过了 draggable 属性这道浏览器门槛**——
     // 少了 draggable 这里照样绿。真浏览器那一层由 e2e/tab-row-parity.spec.ts 第 6 步守
     // （实测去掉 draggable 后 e2e 报"拖拽后顺序没变"）。
     renderRow();
-    const titles = () => Array.from(document.querySelectorAll<HTMLElement>('.ds-editor-tab-label')).map((e) => e.textContent);
+    const titles = () => Array.from(document.querySelectorAll<HTMLElement>('.ds-editor-tab:not(.ds-editor-tab-home) .ds-editor-tab-label')).map((e) => e.textContent);
     expect(titles()).toEqual(['测试小说_17780967523', '测试小说_17780967999', 'AI 扫榜/排行榜']);
 
-    const dt = { setData: () => {}, getData: () => '', effectAllowed: '' };
-    const els = document.querySelectorAll<HTMLElement>('.ds-editor-tab');
+    const els = mockTabGeometry();
+    const dt = { setData: () => {}, getData: () => '', effectAllowed: '', dropEffect: '' };
     fireEvent.dragStart(els[0], { dataTransfer: dt });
-    fireEvent.dragOver(els[2], { dataTransfer: dt });
-    fireEvent.drop(els[2], { dataTransfer: dt });
+    /* 拖动中反馈（2026-12-19 用户：其他标签页没有视觉反馈）：
+       源标签半透明、插入竖线在末尾 gap=3、中间两个标签 transform 让位，
+       且顺序在松手前纹丝不动 */
+    dragOverAt(els[2], tabLeft(2) + 75, dt);
+    expect(els[0].className).toContain('ds-editor-tab-dragging');
+    const line = screen.getByTestId('tab-insert-line');
+    expect(line.dataset.gap).toBe('3');
+    expect(line.dataset.valid).toBe('true');
+    expect(els[1].style.transform).toBe('translateX(-106px)');
+    expect(els[2].style.transform).toBe('translateX(-106px)');
+    expect(titles()).toEqual(['测试小说_17780967523', '测试小说_17780967999', 'AI 扫榜/排行榜']);
 
+    fireEvent.drop(els[2], { dataTransfer: dt });
+    expect(screen.queryByTestId('tab-insert-line')).toBeNull();
     expect(titles()).toEqual(['测试小说_17780967999', 'AI 扫榜/排行榜', '测试小说_17780967523']);
     expect(JSON.parse(localStorage.getItem('editor-tabs-v1')!).map((t: any) => t.title)).toEqual([
       '测试小说_17780967999', 'AI 扫榜/排行榜', '测试小说_17780967523',
     ]);
+  });
+
+  it('拖拽落点模型：左右半区、gap 换算、让位方向', () => {
+    expect(tabDropGap({ left: 100, width: 100 }, 149, 2)).toBe(2);
+    expect(tabDropGap({ left: 100, width: 100 }, 150, 2)).toBe(3);
+    expect(tabDropFinalIndex(0, 3)).toBe(2);
+    expect(tabDropFinalIndex(2, 0)).toBe(0);
+    expect(tabDropFinalIndex(1, 1)).toBe(1);
+    expect(tabDropFinalIndex(1, 2)).toBe(1);
+    /* 向右拖：中间标签左移一个源宽+间距；向左拖：中间标签右移；源与无关标签不动 */
+    expect(tabDragShift(1, 0, 3, 100)).toBe(-106);
+    expect(tabDragShift(0, 2, 0, 100)).toBe(106);
+    expect(tabDragShift(0, 0, 3, 100)).toBe(0);
+    expect(tabDragShift(2, 0, 2, 100)).toBe(0);
+    expect(tabDragShift(1, 0, null, 100)).toBe(0);
+  });
+
+  it('拖到目标左半区 = 插它前面，相邻标签向右让位', () => {
+    renderRow();
+    const els = mockTabGeometry();
+    const dt = { setData: () => {}, getData: () => '', effectAllowed: '', dropEffect: '' };
+    fireEvent.dragStart(els[2], { dataTransfer: dt });
+    dragOverAt(els[0], tabLeft(0) + 25, dt);
+    expect(screen.getByTestId('tab-insert-line').dataset.gap).toBe('0');
+    expect(els[0].style.transform).toBe('translateX(106px)');
+    expect(els[1].style.transform).toBe('translateX(106px)');
+    fireEvent.drop(els[0], { dataTransfer: dt });
+    expect(useEditorTabsStore.getState().tabs.map((t) => t.key)).toEqual([
+      'page:/market', 'novel:17780967523', 'novel:17780967999',
+    ]);
+  });
+
+  it('末尾与 + 号前可放：拖过最后一个标签右侧落到末尾', () => {
+    renderRow();
+    const els = mockTabGeometry();
+    const dt = { setData: () => {}, getData: () => '', effectAllowed: '', dropEffect: '' };
+    fireEvent.dragStart(els[0], { dataTransfer: dt });
+    const container = document.querySelector<HTMLElement>('.ds-editor-tabs')!;
+    dragOverAt(container, tabLeft(2) + 400, dt);
+    expect(screen.getByTestId('tab-insert-line').dataset.gap).toBe('3');
+    fireEvent.drop(container, { dataTransfer: dt });
+    expect(useEditorTabsStore.getState().tabs.map((t) => t.key)).toEqual([
+      'novel:17780967999', 'page:/market', 'novel:17780967523',
+    ]);
+  });
+
+  it('主页区不可放：竖线转红（valid=false），松手顺序不变', () => {
+    renderRow();
+    const els = mockTabGeometry();
+    const dt = { setData: () => {}, getData: () => '', effectAllowed: '', dropEffect: '' };
+    fireEvent.dragStart(els[1], { dataTransfer: dt });
+    const home = document.querySelector<HTMLElement>('.ds-editor-tab-home')!;
+    dragOverAt(home, 30, dt);
+    const line = screen.getByTestId('tab-insert-line');
+    expect(line.dataset.valid).toBe('false');
+    expect(line.className).toContain('ds-editor-tab-insert-line-invalid');
+    expect(dt.dropEffect).toBe('none');
+    fireEvent.drop(home, { dataTransfer: dt });
+    expect(useEditorTabsStore.getState().tabs.map((t) => t.key)).toEqual([
+      'novel:17780967523', 'novel:17780967999', 'page:/market',
+    ]);
+  });
+
+  it('固定区内不可放、紧贴固定区右侧边界可放', () => {
+    useEditorTabsStore.getState().togglePin('novel:17780967523');
+    renderRow();
+    const els = mockTabGeometry();
+    const dt = { setData: () => {}, getData: () => '', effectAllowed: '', dropEffect: '' };
+    /* els[0] 已固定（不可拖），拖 els[2] 到固定标签左半区 */
+    fireEvent.dragStart(els[2], { dataTransfer: dt });
+    dragOverAt(els[0], tabLeft(0) + 25, dt);
+    expect(screen.getByTestId('tab-insert-line').dataset.valid).toBe('false');
+    /* 右半区 = gap 1 = 固定区右侧边界，可放 */
+    dragOverAt(els[0], tabLeft(0) + 75, dt);
+    const line = screen.getByTestId('tab-insert-line');
+    expect(line.dataset.gap).toBe('1');
+    expect(line.dataset.valid).toBe('true');
+    fireEvent.drop(els[0], { dataTransfer: dt });
+    expect(useEditorTabsStore.getState().tabs.map((t) => t.key)).toEqual([
+      'novel:17780967523', 'page:/market', 'novel:17780967999',
+    ]);
+  });
+
+  it('Esc 取消与拖出标签条：反馈清掉、恢复原位、松手不提交', () => {
+    renderRow();
+    const els = mockTabGeometry();
+    const dt = { setData: () => {}, getData: () => '', effectAllowed: '', dropEffect: '' };
+    const before = useEditorTabsStore.getState().tabs.map((t) => t.key);
+
+    fireEvent.dragStart(els[0], { dataTransfer: dt });
+    dragOverAt(els[2], tabLeft(2) + 75, dt);
+    expect(screen.getByTestId('tab-insert-line')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('tab-insert-line')).toBeNull();
+    expect(els[1].style.transform).toBe('');
+    fireEvent.drop(els[2], { dataTransfer: dt });
+    expect(useEditorTabsStore.getState().tabs.map((t) => t.key)).toEqual(before);
+
+    fireEvent.dragStart(els[0], { dataTransfer: dt });
+    dragOverAt(els[2], tabLeft(2) + 75, dt);
+    expect(screen.getByTestId('tab-insert-line')).toBeInTheDocument();
+    const container = document.querySelector<HTMLElement>('.ds-editor-tabs')!;
+    fireEvent.dragLeave(container, { dataTransfer: dt, relatedTarget: document.body });
+    expect(screen.queryByTestId('tab-insert-line')).toBeNull();
+    expect(els[1].style.transform).toBe('');
+    fireEvent.dragEnd(els[0], { dataTransfer: dt });
+    expect(useEditorTabsStore.getState().tabs.map((t) => t.key)).toEqual(before);
+  });
+
+  it('面包屑永不显示品牌名：未登记地址只剩视图层或不画', () => {
+    expect(breadcrumbLayers({ viewTitle: 'AI 扫榜/排行榜', pageTitle: null, objectLabel: null }))
+      .toEqual(['AI 扫榜/排行榜']);
+    expect(breadcrumbLayers({ viewTitle: null, pageTitle: null, objectLabel: null })).toEqual([]);
+    expect(breadcrumbLayers({ viewTitle: 'AI 扫榜/排行榜', pageTitle: 'AI 解读', objectLabel: null }))
+      .toEqual(['AI 扫榜/排行榜', 'AI 解读']);
+  });
+
+  it('AI 解读页：标签已写页名，顶栏面包屑不重复、更不冒品牌名', () => {
+    const s = useEditorTabsStore.getState();
+    s.resetTabs();
+    s.openTab({ key: 'page:/ranking/insight', kind: 'page', id: '/ranking/insight', path: '/ranking/insight', title: 'AI 解读' });
+    render(
+      <MemoryRouter initialEntries={['/ranking/insight']}>
+        <EditorTabRow />
+        <PageBreadcrumb onlyMulti />
+      </MemoryRouter>,
+    );
+    expect(document.querySelector('.ds-breadcrumb')).toBeNull();
+    expect(document.body.textContent).not.toContain('梨白 · 笔最好使');
+    expect(screen.getByText('AI 解读')).toBeInTheDocument();
   });
 
   it('Escape 关掉任何开着的标签浮层（菜单和 ▼ 列表都是）', () => {
@@ -239,14 +413,14 @@ describe('标签行对标浏览器', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: '标签页列表' })).toBeNull();
 
-    fireEvent.contextMenu(document.querySelector<HTMLElement>('.ds-editor-tab')!);
+    fireEvent.contextMenu(document.querySelectorAll<HTMLElement>('.ds-editor-tab')[1]);
     expect(screen.getByRole('menu', { name: '标签页操作' })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: '标签页操作' })).toBeNull();
   });
 
   const tabTexts = () =>
-    Array.from(document.querySelectorAll<HTMLElement>('.ds-editor-tab-label')).map((e) => e.textContent);
+    Array.from(document.querySelectorAll<HTMLElement>('.ds-editor-tab:not(.ds-editor-tab-home) .ds-editor-tab-label')).map((e) => e.textContent);
 
   it('幽灵标签：对象已从数据层消失时，标签被对账自动收走（2026-10-22 起不再挂灰字等手关）', () => {
     useNovelStore.setState({ isInitialized: true, novels: [{ id: '17780967523', title: '还在的书' }] } as never);
@@ -272,7 +446,7 @@ describe('标签行对标浏览器', () => {
     useNovelStore.setState({ isInitialized: true, novels: [] } as never);
     renderRow();
     const market = Array.from(document.querySelectorAll<HTMLElement>('.ds-editor-tab'))
-      .find((e) => e.dataset.tabKey === 'page:market')!;
+      .find((e) => e.dataset.tabKey === 'page:/market')!;
     expect(market.className).not.toContain('ds-editor-tab-ghost');
     expect(market.querySelector('.ds-editor-tab-label')!.textContent).toBe('AI 扫榜/排行榜');
   });
@@ -415,10 +589,10 @@ describe('对象被删自动收走标签', () => {
     const s = useEditorTabsStore.getState();
     s.resetTabs();
     s.openTab({ key: 'project:ip_gone', kind: 'project', id: 'ip_gone', path: '/incubate/ip_gone/workspace', title: '被删的项目' });
-    s.openTab({ key: 'page:market', kind: 'page', id: 'market', path: '/market', title: 'AI 扫榜/排行榜' });
+    s.openTab({ key: 'page:/market', kind: 'page', id: 'market', path: '/market', title: 'AI 扫榜/排行榜' });
     useIncubationStore.setState({ isLoaded: true, projects: [] } as never);
     useNovelStore.setState({ isInitialized: true, novels: [] } as never);
     renderAt('/');
-    expect(keys()).toEqual(['page:market']);
+    expect(keys()).toEqual(['page:/market']);
   });
 });

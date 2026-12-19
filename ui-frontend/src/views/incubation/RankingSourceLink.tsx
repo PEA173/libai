@@ -975,7 +975,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
         message.success({
           content: cached
             ? `《${card.book_title}》此前已拆过，已直接载入既有拆书结果（未重新调用 AI）`
-            : `《${card.book_title}》${force ? '重新拆书' : '拆书'}完成，套路基因已${force ? '更新' : '加入'}素材库`,
+            : `《${card.book_title}》${force ? '重新拆书' : '拆书'}完成，拆解要点已${force ? '更新' : '加入'}素材库`,
           style: MSG_OFFSET,
         });
       }
@@ -1098,7 +1098,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
     if (!bookId) return;
     // V26.9: 与排行榜/雷达入口对齐的模型就绪守卫。此前唯独孵化中心这条入口没有，
     // 模型不可用时照样放行：后端先花几分钟下载几十万字正文，再在 AI 阶段逐段静默超时
-    if (!ensureModelReady('AI 拆书解构')) return;
+    if (!ensureModelReady('AI 拆书')) return;
     // V27: 同一本书允许多个范围排队（1-100 + 101-200 分批拆同一本）；
     // 同 (bookId, 范围) 的去重在 enqueueDeconstruct 里做
     const scope = bookScope(bookId);
@@ -1325,7 +1325,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
       <>
                 {!hasV3 && (
                   <Text type="warning" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
-                    本条为旧版拆书结果（仅有文学四维基因），点「重新拆书」可按行业拆书方法论重拆出章纲与商业拆解。
+                    本条为旧版拆书结果（只有粗略要点），点「重新拆书」可重拆出章纲与商业拆解。
                   </Text>
                 )}
 
@@ -1990,7 +1990,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
         )}
         <Tooltip title={analysisBookIds.has(String(c.book_id ?? ''))
                   ? `重新拆书：忽略历史缓存按本书范围（${bookScope(String(c.book_id ?? '')).label}）重拆，覆盖旧记录（约数分钟）`
-                  : `全本拆书引擎·按本书范围拆${bookScope(String(c.book_id ?? '')).label}（约数分钟），拆出的套路基因会大幅提升来源提炼与对标的深度`}>
+                  : `全本拆书引擎·按本书范围拆${bookScope(String(c.book_id ?? '')).label}（约数分钟），拆出的要点会大幅提升来源提炼与对标的深度`}>
                   <Button
                     size="small"
                     loading={deconstructingIds.has(String(c.book_id ?? ''))}
@@ -2200,7 +2200,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
                 const evB = covB?.eventCards ?? covB?.event_cards ?? [];
                 if (!detailBookId || !evB.length || !detailBook) return null;
                 return (
-                  <Tooltip title="从该书的剧情事件卡+爽点节奏提取「结构力学」，映射到你的蓝图产出你自己故事的大纲草案（只借结构，不复用内容）">
+                  <Tooltip title="从该书的剧情事件+爽点节奏提取结构套路，套到你的设定上产出你自己故事的大纲草案（只借结构，不复用内容）">
                     <Button
                       size="small"
                       type="primary"
@@ -2296,7 +2296,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
                     <div>· <Text style={{ fontSize: 12 }}>逐段章纲</Text>：每章剧情 / 情绪点 / 章末钩子 / 爽点</div>
                     <div>· <Text style={{ fontSize: 12 }}>全书商业拆解报告</Text>：题材赛道 / 金手指逻辑 / 爽点公式 / 可复用手法</div>
                     <div>· <Text style={{ fontSize: 12 }}>开篇精拆</Text>：黄金前五章逐章技巧</div>
-                    <div>· <Text style={{ fontSize: 12 }}>知识资产</Text>：实体图谱 / 关系网 / 伏笔台账 / 角色出场轨迹</div>
+                    <div>· <Text style={{ fontSize: 12 }}>拆解资料</Text>：人物与设定清单 / 关系网 / 伏笔记录 / 角色出场轨迹</div>
                     <div>· <Text style={{ fontSize: 12 }}>覆盖报告</Text>：入库章数 / 正文拆至 / 缺章清单</div>
                   </div>
                   {(deconStatus[detailBook.id] || detailBook.queued) && (
@@ -2339,7 +2339,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
               <Radio.Button value="html">网页（.html）</Radio.Button>
             </Radio.Group>
             <div style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)', marginTop: 6 }}>
-              内容与本抽屉展示的拆书记录一致：商业拆解 / 开篇精拆 / 逐段章纲 / 知识资产
+              内容与本抽屉展示的拆书记录一致：商业拆解 / 开篇精拆 / 逐段章纲 / 拆解资料
             </div>
           </div>
 

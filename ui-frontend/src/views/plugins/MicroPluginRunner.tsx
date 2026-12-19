@@ -3,7 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Empty, Select, Space, Spin, Tag, Typography } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, ToolOutlined } from '@ant-design/icons';
 import client, { unwrapData } from '@/api/client';
-import { MicroPluginHost } from '@/components/plugins/MicroPluginHost';
+import { MicroPluginHost, microPluginPermissionLabel } from '@/components/plugins/MicroPluginHost';
+import { buildNovelContextHandlers } from '@/components/plugins/microPluginContextHandlers';
 import { useNovelStore } from '@/stores/useNovelStore';
 
 const { Text } = Typography;
@@ -26,6 +27,8 @@ export const MicroPluginRunner: React.FC = () => {
   const navigate = useNavigate();
   const novels = useNovelStore((s) => s.novels);
   const currentNovel = useNovelStore((s) => s.currentNovel);
+  const chapters = useNovelStore((s) => s.chapters);
+  const currentChapter = useNovelStore((s) => s.currentChapter);
 
   const [runtime, setRuntime] = useState<MicroPluginRuntimeData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,7 +45,7 @@ export const MicroPluginRunner: React.FC = () => {
     setLoading(true);
     setErrorText('');
     try {
-      const resp: any = await client.get(`/plugins/workbench/${encodeURIComponent(slug)}/runtime`);
+      const resp: any = await client.get(`/plugins/workbench/${encodeURIComponent(slug)}/runtime`, { params: { slot: 'nav_page' } });
       const data = unwrapData<MicroPluginRuntimeData>(resp);
       if (!data || !data.html) {
         setErrorText('未能加载该微插件页面，请检查是否已安装');
@@ -50,8 +53,8 @@ export const MicroPluginRunner: React.FC = () => {
       } else {
         setRuntime(data);
       }
-    } catch {
-      setErrorText('加载微插件失败，请确认插件已安装并启用');
+    } catch (err: any) {
+      setErrorText(err?.response?.data?.detail || '加载微插件失败，请确认插件已安装并启用');
       setRuntime(null);
     } finally {
       setLoading(false);
@@ -77,6 +80,20 @@ export const MicroPluginRunner: React.FC = () => {
       novelSummary: activeNovel.description || '',
     };
   }, [activeNovel]);
+
+  // 只读上下文真数据：人物/大纲走接口、字数走章节列表求和；未绑定作品明示错误
+  const contextHandlers = useMemo(
+    () =>
+      buildNovelContextHandlers({
+        novelId: activeNovel?.id,
+        novelTitle: activeNovel?.title || '',
+        novelSummary: activeNovel?.description || '',
+        chapters,
+        currentChapter,
+        unboundMessage: '当前未绑定作品：先在书架新建或打开一部小说，再回到本页选择绑定作品',
+      }),
+    [activeNovel, chapters, currentChapter],
+  );
 
   if (loading) {
     return (
@@ -124,6 +141,11 @@ export const MicroPluginRunner: React.FC = () => {
           </Button>
           <Text strong>{runtime.name}</Text>
           <Tag style={{ margin: 0 }}>v{runtime.version}</Tag>
+          {(runtime.permissions || []).map((perm) => (
+            <Tag key={perm} color={perm === 'context.chapter.write' ? 'orange' : 'blue'} style={{ margin: 0, fontSize: 10 }} title={perm}>
+              {microPluginPermissionLabel(perm)}
+            </Tag>
+          ))}
           {runtime.description ? (
             <Text type="secondary" style={{ fontSize: 12 }}>
               {runtime.description}
@@ -132,6 +154,11 @@ export const MicroPluginRunner: React.FC = () => {
         </Space>
 
         <Space size={8} wrap>
+          {!activeNovel && (
+            <Tag color="orange" style={{ margin: 0 }}>
+              未绑定作品，插件读不到人物/大纲/字数
+            </Tag>
+          )}
           {novels.length > 0 && (
             <Select
               size="small"
@@ -145,7 +172,7 @@ export const MicroPluginRunner: React.FC = () => {
           <Button
             size="small"
             icon={<ReloadOutlined />}
-            onClick={() => setRunNonce(`run_${Date.now()}`)}
+            onClick={() => { setRunNonce(`run_${Date.now()}`); void loadRuntime(); }}
           >
             刷新
           </Button>
@@ -167,6 +194,7 @@ export const MicroPluginRunner: React.FC = () => {
           fileContents={files}
           permissions={runtime.permissions || []}
           novelContext={novelContext}
+          contextHandlers={contextHandlers}
           mode="installed"
           nonce={runNonce}
         />

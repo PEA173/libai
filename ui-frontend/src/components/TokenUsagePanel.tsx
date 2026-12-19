@@ -102,6 +102,14 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
     return () => clearInterval(interval);
   }, [popoverOpen]);
 
+  // Esc 关闭用量浮层
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPopoverOpen(false); };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [popoverOpen]);
+
   // 自动轮询 Token 用量（挂载时立即拉取，之后每 30 秒刷新）
   useEffect(() => {
     fetchUsage();
@@ -682,6 +690,7 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
                 ? `${(totalTodayTokens / 1000).toFixed(1)}k`
                 : `${totalTodayTokens}`}
           </span>
+          {' '}token
         </span>
       </div>
     </Popover>

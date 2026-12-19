@@ -6,7 +6,8 @@
  * - 全网热点研究：支持输入任意日常/行业/科技/学习主题，调用后端 aiClient 生成细分赛道差额卡片看板。
  */
 import React, { useEffect, useState } from 'react';
-import { App as AntdApp, Button, Empty, Input, Progress, Segmented, Space, Spin, Tag, Tooltip, Typography } from 'antd';
+import { App as AntdApp, Button, Input, Progress, Segmented, Space, Spin, Tag, Tooltip, Typography } from 'antd';
+import { EmptyState } from '@/design-system/feedback';
 import {
   BulbOutlined,
   DownOutlined,
@@ -56,6 +57,8 @@ interface TopicHotspotRadarPanelProps {
   books: RankedBook[];
   modelId?: string;
   onSendToIncubation?: (topic: TopicGapCard) => void;
+  /** 趋势入口合并：全网趋势与机会只从这里进，扫榜页不再重复摆按钮 */
+  onOpenCrossPlatform?: () => void;
 }
 
 function stageTagColor(stage: string): string {
@@ -67,7 +70,16 @@ function stageTagColor(stage: string): string {
 
 /** 极简内联 SVG 趋势折线（零额外图表库依赖，颜色走设计系统令牌） */
 const MiniSparkline: React.FC<{ points: number[]; highlight?: boolean }> = ({ points, highlight = false }) => {
-  const safe = Array.isArray(points) && points.length >= 2 ? points : [40, 45, 50, 55, 60];
+  // 批1B：没有真实趋势点就不画线（原默认 [40,45,50,55,60] 编一条上升线），
+  // 明示暂无历史趋势。
+  if (!Array.isArray(points) || points.length < 2) {
+    return (
+      <Text type="secondary" style={{ fontSize: 10.5, flexShrink: 0 }}>
+        暂无历史趋势
+      </Text>
+    );
+  }
+  const safe = points;
   const width = 96;
   const height = 26;
   const maxV = Math.max(...safe, 100);
@@ -99,6 +111,7 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
   books,
   modelId,
   onSendToIncubation,
+  onOpenCrossPlatform,
 }) => {
   const { message } = AntdApp.useApp();
   const [expanded, setExpanded] = useState(false);
@@ -114,6 +127,7 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
   const [generalQuery, setGeneralQuery] = useState('');
   const [generalLoading, setGeneralLoading] = useState(false);
   const [generalSummary, setGeneralSummary] = useState('');
+  const [generalSourceNote, setGeneralSourceNote] = useState('');
   const [generalTopics, setGeneralTopics] = useState<TopicGapCard[]>([]);
 
   useEffect(() => {
@@ -179,6 +193,7 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
       }
       setGeneralTopics(payload.topics);
       setGeneralSummary(String(payload.summary || ''));
+      setGeneralSourceNote(String(payload.source_note || payload.sourceNote || ''));
     } catch (err) {
       console.warn('[TopicHotspotRadar] 全网热点挖掘失败:', err);
       message.warning('热点挖掘暂时不可用，请检查模型配置后重试');
@@ -228,31 +243,33 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
           {expanded ? <DownOutlined style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }} /> : <RightOutlined style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }} />}
           <RadarChartOutlined style={{ color: 'var(--ds-accent)', fontSize: 15 }} />
           <Text strong style={{ fontSize: 13.5, color: 'var(--ds-text-primary)' }}>
-            题材潜力差额雷达
+            题材潜力
           </Text>
-          <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-            蓝海挖掘 · 趋势推演
-          </Tag>
           {!expanded && (
             <Text type="secondary" style={{ fontSize: 12 }}>
-              对比「热度 vs 拥挤度」挖潜力题材，支持网文扫榜与日常热点双视角
+              热度高、写的人少的题材
             </Text>
           )}
         </Space>
 
-        {expanded && (
-          <div onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} onClick={(e) => e.stopPropagation()}>
+          {onOpenCrossPlatform && (
+            <Button size="small" type="link" style={{ padding: 0 }} onClick={onOpenCrossPlatform}>
+              全网趋势与机会 →
+            </Button>
+          )}
+          {expanded && (
             <Segmented
               size="small"
               value={mode}
               onChange={(val) => setMode(val as 'novel' | 'general')}
               options={[
-                { label: '网文题材差额', value: 'novel' },
-                { label: '全网热点研究', value: 'general' },
+                { label: '网文题材', value: 'novel' },
+                { label: '全网热点', value: 'general' },
               ]}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {expanded && (
@@ -299,14 +316,14 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
               </span>
               {novelKpi.over10kCount > 0 && (
                 <span>
-                  <Text type="secondary">破万在读：</Text>
+                  <Text type="secondary">热度破万：</Text>
                   <Text strong style={{ color: 'var(--ds-accent)' }}>
                     {novelKpi.over10kCount} 本（{novelKpi.over10kRate}%）
                   </Text>
                 </span>
               )}
               {novelKpi.headConcentrationRatio != null && (
-                <Tooltip title="榜首与第 5 名在读数比值；≥ 5x 说明头部赢家通吃明显，中后排需强差异化突围">
+                <Tooltip title="榜首与第 5 名热度值比值（口径随平台）；≥ 5x 说明头部赢家通吃明显，中后排需强差异化突围">
                   <span>
                     <Text type="secondary">头部集中度：</Text>
                     <Text
@@ -327,7 +344,7 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
                   <Text type="secondary">榜首领跑：</Text>
                   <Text strong>《{novelKpi.topBook.title}》</Text>
                   {novelKpi.topBook.readers > 0 && (
-                    <Text type="secondary">（{formatReaders(novelKpi.topBook.readers)}在读）</Text>
+                    <Text type="secondary">（热度 {formatReaders(novelKpi.topBook.readers)}）</Text>
                   )}
                 </span>
               )}
@@ -339,17 +356,19 @@ export const TopicHotspotRadarPanel: React.FC<TopicHotspotRadarPanelProps> = ({
               {activeSummary}
             </div>
           )}
+          {mode === 'general' && generalTopics.length > 0 && (
+            <div style={{ marginBottom: 10, fontSize: 12, color: 'var(--ds-warning)' }}>
+              {generalSourceNote || '未联网核实：以下为模型基于已有知识的推测拆解，分数与案例未经实时检索验证，仅作选题参考。'}
+            </div>
+          )}
 
           <Spin spinning={isLoading}>
             {activeTopics.length === 0 ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  mode === 'novel'
-                    ? '当前榜单暂无可聚类的题材数据'
-                    : '输入任意研究主题，一键拆解细分赛道的热度、拥挤度与蓝海差额'
-                }
-                style={{ margin: '12px 0' }}
+              <EmptyState
+                size="compact"
+                icon="trending"
+                title={mode === 'novel' ? '当前榜单暂无可聚类的题材数据' : '输入研究主题拆解赛道'}
+                description={mode === 'novel' ? undefined : '一键拆解细分赛道的热度、拥挤度与蓝海差额'}
               />
             ) : (
               <div

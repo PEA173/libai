@@ -15,6 +15,7 @@ import { diagnoseThesis, type DiagnoseResult } from '@/api/thesis';
 import { zhErr } from '@/api/client';
 import { countChars } from '@/utils/textCount';
 import BusinessDiagnosis, { DiagnosisLoading } from './BusinessDiagnosis';
+import { SHORT_LEAD_BANNED_TERMS, leadConflictSignals } from '@/utils/incubationCheck';
 import StageAiGenerateButton from './StageAiGenerateButton';
 
 interface IntroPanelProps {
@@ -94,7 +95,7 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
         story_length: isShort ? 'short' : 'long',
       });
       setResult(res);
-      // 持久化诊断结果（刷新不丢）+ 故事核心写回作品蓝图（仅原字段为空，不覆盖用户内容）
+      // 持久化诊断结果（刷新不丢）；不再把 advice 塞进无 UI 的 story_core
       autoSave.schedule({
         stage_contents: {
           ...project.stage_contents,
@@ -112,9 +113,6 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
               }),
             },
           },
-        },
-        blueprint: {
-          story_core: project.blueprint.story_core || (res.advice || '').slice(0, 200),
         },
       });
     } catch (err) {
@@ -194,6 +192,46 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
             ? '导语直接作为短篇正文开篇（无编号），前三句直给极端冲突，最后一句卡死悬念/反转点。'
             : 'AI 生成超长时会自动压缩/重写至 500 字内再展示。'}
         </div>
+        {isShort && intro.trim() && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 6, fontSize: 12 }}>
+            {count < 100 && <span style={{ color: 'var(--ds-error)' }}>✕ 偏短：{count}/100 字起（检查没过，不能继续）</span>}
+            {SHORT_LEAD_BANNED_TERMS.filter((t) => intro.includes(t)).length > 0 && (
+              <span style={{ color: 'var(--ds-error)' }}>
+                ✕ 含长篇套话「{SHORT_LEAD_BANNED_TERMS.filter((t) => intro.includes(t)).join('」「')}」（检查没过，不能继续）
+              </span>
+            )}
+            {((intro.match(/我/g) ?? []).length < 2 || !intro.slice(0, 30).includes('我')) && (
+              <span style={{ color: 'var(--ds-error)' }}>✕ 须第一人称「我」至少 2 次且前 30 字内出现（检查没过，不能继续）</span>
+            )}
+            {leadConflictSignals(intro).length === 0 && (
+              <span style={{ color: 'var(--ds-warning)' }}>! 未检出冲突信号词——强冲突无法机械判定，请人工确认贴身压迫与 stakes</span>
+            )}
+            {count >= 100 && SHORT_LEAD_BANNED_TERMS.every((t) => !intro.includes(t)) &&
+              (intro.match(/我/g) ?? []).length >= 2 && intro.slice(0, 30).includes('我') && (
+              <span style={{ color: 'var(--ds-success)' }}>✓ 导语基本检查已过（强冲突仍需人工/AI 判断）</span>
+            )}
+          </div>
+        )}
+        {!isShort && (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 12 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--ds-text-secondary)' }}>
+              一句话概念（可选，进转书）
+              <Input
+                value={project.blueprint.one_liner || ''}
+                onChange={(e) => autoSave.schedule({ blueprint: { one_liner: e.target.value } })}
+                placeholder="一句话说清这本书的钩子"
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--ds-text-secondary)' }}>
+              目标读者（可选，进转书）
+              <Input
+                value={project.blueprint.target_reader || ''}
+                onChange={(e) => autoSave.schedule({ blueprint: { target_reader: e.target.value } })}
+                placeholder="如：喜欢种田经营的男频读者"
+              />
+            </label>
+          </div>
+        )}
       </div>
 
       {/* AI 生成 + 诊断入口 */}

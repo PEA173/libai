@@ -681,6 +681,10 @@ class NovelDatabase:
             logger.error(f"Failed to get ordered chapters for novel {novel_id}: {e}")
             return []
 
+    async def get_chapters_by_novel(self, novel_id: str) -> list:
+        """EPUB 导出/导入端点按此名取章（曾缺失致库内小说导出 500）；与 ordered 同口径。"""
+        return await self.get_chapters_ordered(novel_id)
+
     async def get_downloaded_chapter_numbers(
         self, novel_id: str, min_chars: int = 0
     ) -> list:

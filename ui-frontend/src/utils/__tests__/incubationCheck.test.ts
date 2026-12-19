@@ -143,3 +143,46 @@ describe('checkIncubationCompleteness 孵化完成质量门（完成判定规则
     expect(report.blocking.some((b) => b.stage === 'outline')).toBe(true);
   });
 });
+
+describe('短篇导语硬拦（A1）', () => {
+  const lead = (text: string) => {
+    const p = baseProject();
+    p.blueprint.story_length = 'short';
+    p.blueprint.category = '悬疑反转';
+    p.blueprint.title = '我死后他疯了';
+    p.blueprint.lead = text;
+    p.blueprint.intro = text;
+    p.stage_contents.characters!.fields!.antagonist = '前夫与婆婆';
+    return checkIncubationCompleteness(p);
+  };
+  const okLead = '我睁开眼时，丈夫正把我的遗照挂上墙。我攥着手机里没发出的求救短信，听见他对警察说我早就疯了。门外忽然有人敲门，声音和我一模一样，她说：开门，我才是这家的女主人。那一刻我才明白，他们要埋掉的不只是我这个人，还有我活着的全部证据。';
+  it('合规导语通过标题与导语检查', () => {
+    const r = lead(okLead);
+    expect(r.blocking.some((b) => b.stage === 'title')).toBe(false);
+  });
+  it.each(['金手指','系统','签到','连载','百万字','日更','世界观','境界突破','苟道流','无毒不慢热'])('黑名单「%s」阻断', (term) => {
+    const r = lead(okLead.replace('遗照', `${term}遗照`));
+    expect(r.blocking.some((b) => b.message.includes(term))).toBe(true);
+  });
+  it('裸「系统」命中阻断', () => {
+    expect(lead(okLead.replace('遗照', '系统遗照')).blocking.some((b) => b.message.includes('系统'))).toBe(true);
+  });
+  it('「我」0 次阻断', () => {
+    const r = lead('她睁开眼时，丈夫正把遗照挂上墙，手机里躺着没发出的求救短信，警察站在门外听他讲述一个完全陌生的故事，敲门声忽然响起，门外的人说自己才是这家的女主人，所有证据都在那一刻指向同一个可怕的真相，邻居们站在楼道里窃窃私语，谁也不敢先开口问一句到底发生了什么。');
+    expect(r.blocking.some((b) => /第一人称/.test(b.message))).toBe(true);
+  });
+  it('「我」1 次阻断', () => {
+    const r = lead('我睁开眼时，丈夫正把遗照挂上墙，手机里躺着没发出的求救短信，警察站在门外听他讲述一个完全陌生的故事，敲门声忽然响起，门外的人说自己才是这家的女主人，所有证据都在那一刻指向同一个可怕的真相，邻居们站在楼道里窃窃私语，谁也不敢先开口问一句到底发生了什么。');
+    expect(r.blocking.some((b) => /第一人称/.test(b.message))).toBe(true);
+  });
+  it('「我」30 字后才出现阻断', () => {
+    const r = lead('凌晨三点整栋楼的灯同时熄灭，走廊尽头传来一阵缓慢而沉重的拖拽声，声控灯一盏接一盏亮起又熄灭，我屏住呼吸贴在门后，我听见丈夫压低声音说今晚必须把事情处理干净，门锁转动的那一秒，我攥紧了藏在袖子里的录音笔，决定不再逃了，我要亲耳听他把谎话说完，再把录音交给赶来的警察。');
+    expect(r.blocking.some((b) => /第一人称/.test(b.message))).toBe(true);
+  });
+  it('长篇简介含黑名单词不受影响', () => {
+    const p = baseProject();
+    p.blueprint.intro = '主角绑定系统签到升级，世界观宏大。';
+    const r = checkIncubationCompleteness(p);
+    expect(r.blocking.some((b) => /长篇套话|第一人称/.test(b.message))).toBe(false);
+  });
+});

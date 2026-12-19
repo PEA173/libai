@@ -55,8 +55,8 @@ export const AIContextMenu: React.FC<AIContextMenuProps> = ({
         {[
           { action: 'copy', label: '📋 复制' },
           { action: 'quote', label: '💬 引用' },
-          { action: 'refute', label: '⚔️ 用 AI 反驳' },
-          { action: 'continue', label: '✍️ 续写展开' },
+          { action: 'refute', label: '⚔️ 用 AI 反驳…' },
+          { action: 'continue', label: '✍️ 续写展开…' },
         ].map((item) => (
           <div
             key={item.action}

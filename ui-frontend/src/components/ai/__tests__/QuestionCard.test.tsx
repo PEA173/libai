@@ -80,4 +80,34 @@ describe('QuestionCard 主动提问卡片（分步 + 独立其他步）', () => 
     const { container } = render(<QuestionCard questions={[]} onAnswer={() => {}} />);
     expect(container.textContent).toBe('');
   });
+
+  it('卡片可收起/展开：收起后隐藏选项与操作栏，展开后恢复', () => {
+    render(<QuestionCard questions={single} onAnswer={() => {}} />);
+    const collapseBtn = screen.getByRole('button', { name: '收起提问卡片' });
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(collapseBtn);
+    expect(screen.queryByRole('button', { name: /《别叫我恶魔》/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('问题 1 的其他输入')).not.toBeInTheDocument();
+    // 标题仍在，便于识别是哪道题
+    expect(screen.getByText('这次要改哪一部作品？')).toBeInTheDocument();
+    const expandBtn = screen.getByRole('button', { name: '展开提问卡片' });
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(expandBtn);
+    expect(screen.getByRole('button', { name: /《别叫我恶魔》/ })).toBeInTheDocument();
+  });
+
+  it('选项描述完整展示（不截断省略）并带悬停完整文案', () => {
+    const longDesc = '抽卡为壳·合成为核（推荐）：抽卡开出的是合成装置及其产出，抽卡负责惊喜，合成负责成长。';
+    render(
+      <QuestionCard
+        questions={[{ id: 'q', header: '金手指形态', question: '走哪种形态？', options: [{ label: '抽卡', description: longDesc }] }]}
+        onAnswer={() => {}}
+      />,
+    );
+    const opt = screen.getByRole('button', { name: /抽卡/ });
+    expect(opt).toHaveAttribute('title', `抽卡：${longDesc}`);
+    const descEl = screen.getByText(longDesc);
+    expect(descEl).toHaveStyle({ whiteSpace: 'normal' });
+    expect(descEl.style.textOverflow).not.toBe('ellipsis');
+  });
 });

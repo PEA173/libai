@@ -15,6 +15,8 @@
 import {
   CORE_GENRES,
   KEY_TAGS,
+  SHORT_CORE_GENRES,
+  SHORT_KEY_TAGS,
   ASSOCIATION_EDGES,
   channelName,
   type ChannelKey,
@@ -28,6 +30,8 @@ export type ThesisMode = 'pure_random' | 'associated' | 'directed';
 export interface ThesisParams {
   mode: ThesisMode;
   channel: ChannelKey | '';
+  /** 篇幅：short 时只抽短篇流派/标签池（此前短篇随机碰撞仍抽长篇池） */
+  storyLength?: 'long' | 'short';
   category?: string;
   /** 定向随机/关联随机时用户已锁定的流派（🔒） */
   lockedGenres: string[];
@@ -654,7 +658,71 @@ function computeMetrics(
  * directed → 定向随机；含锁定项 → 追加「用户手动选择」；
  * 注入 marketHeat 且样本数 > 0 → 追加「排行榜数据」。
  */
+/** 短篇随机碰撞：只从短篇流派/标签池抽，题材匹配优先，锁定项保留。 */
+function generateShortCombinations(params: ThesisParams, count: number): ThesisCombination[] {
+  const rng = params.random ?? Math.random;
+  const genreCount = params.genreCount ?? 3;
+  const tagCount = params.tagCount ?? 4;
+  const pickWeighted = <T extends { name: string; weight: number; novelty: number }>(
+    pool: T[], n: number, locked: string[],
+  ): T[] => {
+    const out: T[] = [];
+    const used = new Set<string>();
+    for (const name of locked) {
+      const hit = pool.find((x) => x.name === name);
+      if (hit && !used.has(hit.name)) { out.push(hit); used.add(hit.name); }
+      else if (!used.has(name)) { out.push({ name, weight: 80, novelty: 60 } as T); used.add(name); }
+    }
+    const rest = pool.filter((x) => !used.has(x.name));
+    while (out.length < n && rest.length > 0) {
+      const total = rest.reduce((sum, x) => sum + Math.max(1, x.weight), 0);
+      let roll = rng() * total;
+      let idx = 0;
+      while (idx < rest.length - 1 && roll > Math.max(1, rest[idx].weight)) {
+        roll -= Math.max(1, rest[idx].weight);
+        idx += 1;
+      }
+      out.push(rest[idx]);
+      rest.splice(idx, 1);
+    }
+    return out;
+  };
+  const genrePool = [
+    ...SHORT_CORE_GENRES.filter(
+      (g) => !params.category || !g.categories?.length || g.categories.includes(params.category),
+    ),
+    ...(params.extraGenres ?? []).map((name) => ({ id: `custom_${name}`, name, channels: ['male', 'female'] as ChannelKey[], categories: [], novelty: 60, weight: 80, desc: '' })),
+  ];
+  const tagPool = [
+    ...SHORT_KEY_TAGS,
+    ...(params.extraTags ?? []).map((name) => ({ id: `custom_${name}`, name, channels: ['male', 'female'] as ChannelKey[], novelty: 60, weight: 80 })),
+  ];
+  const strategies = ['爆款稳妥', '反差混搭', '冷门黑马'] as const;
+  return Array.from({ length: count }, (_, i) => {
+    const genres = pickWeighted(genrePool, genreCount, i === 0 ? params.lockedGenres : []);
+    const tags = pickWeighted(tagPool, tagCount, i === 0 ? params.lockedTags : []);
+    const avg = (xs: Array<{ weight: number; novelty: number }>, k: 'weight' | 'novelty') =>
+      xs.length ? Math.round(xs.reduce((s, x) => s + x[k], 0) / xs.length) : 50;
+    return {
+      id: `short_combo_${i}_${genres.map((g) => g.name).join('_')}`,
+      genres: genres.map((g) => g.name),
+      tags: tags.map((t) => t.name),
+      metrics: {
+        marketAffinity: avg([...genres, ...tags], 'weight'),
+        novelty: avg([...genres, ...tags], 'novelty'),
+        conflictRisk: '低' as const,
+        relatedScore: 60,
+        sampleCount: 0,
+      },
+      sources: ['短篇词库随机碰撞'],
+      strategyLabel: strategies[i % strategies.length],
+      pitchPreview: genres[0] ? `${genres[0].name} × ${tags[0]?.name ?? '强情绪'}：第一人称贴身冲突，节节反转。` : '',
+    };
+  });
+}
+
 export function generateCombinations(params: ThesisParams, count = 3): ThesisCombination[] {
+  if (params.storyLength === 'short') return generateShortCombinations(params, count);
   const {
     mode,
     channel,

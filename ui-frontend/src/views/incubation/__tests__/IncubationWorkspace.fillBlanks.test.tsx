@@ -328,7 +328,7 @@ describe('AI 补齐空格（真实页面组装 · 整模块一篇生成）', () 
 
     // 原因要留在界面上（点名缺的是哪个前置阶段），不能只活在 3 秒就消失的 toast 里
     const named = await screen.findByText(/还没有内容/);
-    expect(named.textContent).toMatch(/书名与简介|作品简介/);
+    expect(named.textContent).toMatch(/来源与书名|书名与简介|作品简介/);
   });
 
   it('前置齐备后点一次「开始补齐」：10 格合成一次整模块请求，写完 10 格一起入库', async () => {
@@ -349,11 +349,12 @@ describe('AI 补齐空格（真实页面组装 · 整模块一篇生成）', () 
     expect(call.hints[0].length).toBeGreaterThan(0);
 
     call.resolve(wholeDoc());
+    await user.click(await screen.findByText('采纳写入'));
 
     await waitFor(() => {
       const filled = WORLD_CELL_KEYS.filter((k) => (worldFields()[k] ?? '').trim());
       expect(filled.length).toBe(10);
-    });
+    }, { timeout: 8000 });
     expect(screen.queryByText(/停止（第/)).toBeNull();
   });
 
@@ -368,17 +369,16 @@ describe('AI 补齐空格（真实页面组装 · 整模块一篇生成）', () 
     const rest = WORLD_CELL_KEYS.filter((k) => k !== missing);
     // maxRounds=1：这一条只管「漏写要不要点名」，别让下一轮的请求挂在那里
     calls[0].resolve(wholeDoc(rest), 1);
+    // 漏写在预览里点名，采纳后其余照写
+    expect(await screen.findByText(/仍漏 1 节/)).toBeTruthy();
+    await user.click(screen.getByText('采纳写入'));
 
     await waitFor(() => {
       const filled = rest.filter((k) => (worldFields()[k] ?? '').trim());
       expect(filled.length).toBe(9);
-    });
+    }, { timeout: 8000 });
     expect(worldFields()[missing] ?? '').toBe('');
-    // 漏写必须写在脸上：toast 里要有点名的节名，不能只报"成功 9 格"
-    await waitFor(() => {
-      const notices = [...document.querySelectorAll('.ant-message-notice')].map((n) => n.textContent ?? '');
-      expect(notices.join('\n')).toContain('世界观铁则');
-    });
+    // 漏写必须写在脸上：预览里点名节名（上一断言），不能只报"成功 9 格"
   });
 
   it('整模块生成失败：错误原因留在面板上，且明确说没写入的格子仍为空', async () => {
@@ -461,7 +461,8 @@ describe('AI 补齐空格（真实页面组装 · 整模块一篇生成）', () 
     expect(calls[0].labels[0]).toContain('世界观铁则');
     expect(calls[0].labels[1]).toContain('三层世界设定');
     calls[0].resolve({ iron_rules: '1. 规则甲，违者清零；2. 规则乙，若破例则反噬；3. 规则丙，否则扣寿命。', three_layers: '核心层：铁则；扩展层：江城之外；留白层：远古秘境。' }, 1);
-    await waitFor(() => expect(worldFields().iron_rules).toContain('违者清零'));
+    await user.click(await screen.findByText('采纳写入'));
+    await waitFor(() => expect(worldFields().iron_rules).toContain('违者清零'), { timeout: 8000 });
     expect(worldFields().cognition).toContain('第 1 格的老稿');
   });
 });

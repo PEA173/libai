@@ -11,7 +11,7 @@ import { useMobileSyncStore } from '@/stores/useMobileSyncStore';
 import { useNovelStore } from '@/stores/useNovelStore';
 
 // 面板里「第三方穿透域名」输入框的占位文案（自建穿透服务场景；前半句随安装态变化，尾句不变）
-const PUBLIC_URL_PLACEHOLDER = /自建穿透请填如/;
+const PUBLIC_URL_PLACEHOLDER = /自建穿透域名/;
 // 公网直达地址尚未建立时的占位文案
 const WAN_EMPTY_HINT = /尚未.*保存公网地址/;
 
@@ -101,6 +101,8 @@ const mockStopTunnel = vi.fn();
 const mockUpdateTunnelPin = vi.fn();
 const mockSetTunnelAutoStart = vi.fn();
 const mockSavePreferredIp = vi.fn();
+const mockSetLanRemote = vi.fn();
+const mockUpdateMobileSyncFeatures = vi.fn();
 
 vi.mock('@/api/mobileSync', () => ({
   getMobileNetworkInfo: () => mockGetMobileNetworkInfo(),
@@ -111,6 +113,8 @@ vi.mock('@/api/mobileSync', () => ({
   updateTunnelPin: (pin?: string) => mockUpdateTunnelPin(pin),
   setTunnelAutoStart: (autoStart: boolean) => mockSetTunnelAutoStart(autoStart),
   savePreferredIp: (ip: string) => mockSavePreferredIp(ip),
+  setLanRemote: (enabled: boolean) => mockSetLanRemote(enabled),
+  updateMobileSyncFeatures: (f: any) => mockUpdateMobileSyncFeatures(f),
 }));
 
 /** 后端 /settings/mobile/network 的真实返回形状（public_url 为自建穿透域名） */
@@ -123,10 +127,14 @@ function networkPayload(publicUrl: string) {
     primaryIp: '192.168.5.8',
     frontendPort: 5200,
     backendPort: 8000,
+    lanPort: 18766,
+    lanRemoteEnabled: true,
+    lanListening: true,
+    customPublicUrl: publicUrl,
     publicUrl,
-    syncEnabled: true,
-    screenMirrorEnabled: true,
-    allowRemoteControl: true,
+    syncEnabled: false,
+    screenMirrorEnabled: false,
+    allowRemoteControl: false,
     roomId: 'default_room',
     connectedDevices: [
       { id: 'dev_iphone_1', type: 'mobile', name: 'iPhone 15 Pro', connectedAt: '2026-10-20T18:00:00Z', latencyMs: 14 }
@@ -188,8 +196,8 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     });
 
     // 检查局域网通道和公网通道
-    expect(screen.getByText(/通道一：局域网/)).toBeInTheDocument();
-    expect(screen.getByText(/通道二：公网访问/)).toBeInTheDocument();
+    expect(screen.getByText(/局域网访问（同一 Wi-Fi）/)).toBeInTheDocument();
+    expect(screen.getByText(/公网访问（4G\/5G 直连）/)).toBeInTheDocument();
 
     // 检查探测到的推荐 IP 是否呈现在页面中
     await waitFor(() => {
@@ -197,11 +205,10 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
       expect(match.length).toBeGreaterThan(0);
     });
 
-    // 局域网二维码的目标地址必须精确可扫：http://<优选IP>:<当前页面端口>/mobile
-    // （面板有意优先采用 window.location.port：手机要访问的是当前真正在跑的那个前端端口）
-    const expectedPort = window.location.port || '5200';
+    // 局域网二维码指向局域网监听端口（显式开启后才监听），不是前端开发端口
+    const expectedPort = '18766'; // 后端返回的 lanPort
     await waitFor(() => {
-      expect(screen.getByText(`http://192.168.5.8:${expectedPort}/mobile`)).toBeInTheDocument();
+      expect(document.body.textContent).toContain(`http://192.168.5.8:${expectedPort}/mobile`);
     });
 
     // 两个通道的二维码都应真实生成（canvas 渲染），而不是空占位
@@ -220,18 +227,20 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     expect(screen.queryByText(WAN_EMPTY_HINT)).not.toBeInTheDocument();
   });
 
-  it('不把 trycloudflare 临时域名当作可用公网地址（后端停止隧道时即已作废该地址）', async () => {
-    mockGetMobileNetworkInfo.mockResolvedValue(networkPayload('https://test-novel.trycloudflare.com'));
+  it('不把 trycloudflare 临时域名当作可用公网地址（自建域名与隧道地址分开）', async () => {
+    const payload: any = networkPayload('');
+    payload.publicUrl = 'https://test-novel.trycloudflare.com';
+    payload.customPublicUrl = '';
+    mockGetMobileNetworkInfo.mockResolvedValue(payload);
     renderPanel();
 
-    // 地址仍会被载入输入框（证明后端数据确实到达了界面）
     await waitFor(() => {
-      expect(screen.getByDisplayValue('https://test-novel.trycloudflare.com')).toBeInTheDocument();
+      expect(screen.getByText(/局域网访问（同一 Wi-Fi）/)).toBeInTheDocument();
     });
 
-    // 但它不会被渲染成可用的公网直达目标：通道二只给出「尚未配置」占位 + 不生成公网二维码
+    // 临时域名不进自建域名输入框，也不渲染成可用公网目标；只有局域网二维码
+    expect(screen.queryByDisplayValue('https://test-novel.trycloudflare.com')).not.toBeInTheDocument();
     expect(screen.getByText(WAN_EMPTY_HINT)).toBeInTheDocument();
-    expect(screen.queryByText(/https:\/\/test-novel\.trycloudflare\.com\/mobile/)).not.toBeInTheDocument();
     expect(document.querySelectorAll('canvas').length).toBe(1);
   });
 
@@ -293,7 +302,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     fireEvent.click(screen.getByRole('button', { name: /公网内网穿透配置教程/ }));
 
     await waitFor(() => {
-      expect(screen.getByText('🌐 公网远程访问快速配置指引')).toBeInTheDocument();
+      expect(screen.getByText('公网远程访问配置指引')).toBeInTheDocument();
     });
 
     // ① 死字段名必须消失，且不再教用户把手动地址“粘贴到上方输入框”后就地生效
@@ -427,7 +436,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /公网内网穿透配置教程/ }));
     await waitFor(() => {
-      expect(screen.getByText('🌐 公网远程访问快速配置指引')).toBeInTheDocument();
+      expect(screen.getByText('公网远程访问配置指引')).toBeInTheDocument();
     });
 
     const bodyHtml = document.body.innerHTML.toLowerCase();
@@ -451,9 +460,17 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
   });
 
   it('停止公网隧道后 PIN 与公网二维码一起消失（不留一个已作废的 PIN）', async () => {
-    mockGetMobileNetworkInfo.mockResolvedValue(
-      tunnelPayload({ installed: true, running: true, url: 'https://alpha-beta.trycloudflare.com', pin: 'AB12CD' }),
-    );
+    const runningPayload: any = tunnelPayload({ installed: true, running: true, url: 'https://alpha-beta.trycloudflare.com', pin: 'AB12CD' });
+    runningPayload.lanRemoteEnabled = false;
+    runningPayload.lanListening = false;
+    runningPayload.customPublicUrl = '';
+    runningPayload.publicUrl = '';
+    const stoppedPayload: any = tunnelPayload({ installed: true, running: false, pin: 'ZZ99YY' });
+    stoppedPayload.lanRemoteEnabled = false;
+    stoppedPayload.lanListening = false;
+    stoppedPayload.customPublicUrl = '';
+    stoppedPayload.publicUrl = '';
+    mockGetMobileNetworkInfo.mockResolvedValueOnce(runningPayload).mockResolvedValue(stoppedPayload);
     mockStopTunnel.mockResolvedValue({ success: true, msg: 'stopped' });
 
     const { container } = renderPanel();
@@ -461,7 +478,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     await waitFor(() => {
       expect(screen.getByText(/安全 PIN: AB12CD/)).toBeInTheDocument();
     });
-    expect(document.querySelectorAll('canvas').length).toBe(2);
+    expect(document.querySelectorAll('canvas').length).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: /停止公网隧道/ }));
 
@@ -474,7 +491,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
 
     // 隧道已关：PIN 数字不该留在界面上，公网二维码退回"未开启"占位
     expect(container.textContent).not.toContain('AB12CD');
-    expect(document.querySelectorAll('canvas').length).toBe(1);
+    expect(document.querySelectorAll('canvas').length).toBe(0);
     expect(screen.getByText(WAN_EMPTY_HINT)).toBeInTheDocument();
   });
 
@@ -513,9 +530,9 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     const streamSwitch = await screen.findByRole('switch', { name: '实时屏幕推流' });
     fireEvent.click(streamSwitch);
 
-    // 先确认真的进了采集态（否则"没有可实时观看"是白证的）
+    // 无设备接入时同屏状态卡不渲染（B19），只以采集态为准
     await waitFor(() => {
-      expect(document.body.textContent).toContain('等待手机连接');
+      expect(useMobileSyncStore.getState().isScreenSharing).toBe(true);
     });
     expect(useMobileSyncStore.getState().isScreenSharing).toBe(true);
     expect(document.body.textContent).not.toContain('可实时观看');
@@ -533,7 +550,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
       await waitFor(() => {
         expect(useMobileSyncStore.getState().connected).toBe(true);
       });
-      const onlineTag = await screen.findByText('● 信令中枢在线');
+      const onlineTag = await screen.findByText('● 已连接');
 
       connectSpy.mockClear();
       fireEvent.click(onlineTag);
@@ -553,7 +570,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     renderPanel();
 
     await waitFor(() => {
-      expect(screen.getByText(/通道二：公网访问/)).toBeInTheDocument();
+      expect(screen.getByText(/公网访问（4G\/5G 直连）/)).toBeInTheDocument();
     });
 
     expect(screen.queryByRole('button', { name: /一键开启公网直连/ })).not.toBeInTheDocument();
@@ -561,7 +578,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     // 连教程弹窗里也不许再承诺这个入口
     fireEvent.click(screen.getByRole('button', { name: /公网内网穿透配置教程/ }));
     await waitFor(() => {
-      expect(screen.getByText('🌐 公网远程访问快速配置指引')).toBeInTheDocument();
+      expect(screen.getByText('公网远程访问配置指引')).toBeInTheDocument();
     });
     expect(document.body.textContent).not.toContain('一键开启公网直连');
   });
@@ -586,6 +603,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
 
     renderPanel();
 
+    fireEvent.click(await screen.findByRole('button', { name: '展开' }));
     await waitFor(() => {
       expect(document.body.textContent).toContain('1200 字');
     });
@@ -639,5 +657,86 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     await waitFor(() => {
       expect(screen.getByText('在线设备 1')).toBeInTheDocument();
     });
+  });
+
+  it('局域网远程默认关闭时不展示二维码，开启后才生成并调用后端', async () => {
+    const payload: any = networkPayload('');
+    payload.lanRemoteEnabled = false;
+    payload.lanListening = false;
+    mockGetMobileNetworkInfo.mockResolvedValue(payload);
+    mockSetLanRemote.mockResolvedValue({ lanRemoteEnabled: true, lanListening: true, lanPort: 18766, pin: 'AB12CD' });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(screen.getByText(/先开启上方「局域网远程」/)).toBeInTheDocument();
+    });
+    expect(document.querySelectorAll('canvas').length).toBe(0);
+    expect(document.body.textContent).not.toContain('http://192.168.5.8:18766/mobile');
+
+    fireEvent.click(screen.getByRole('switch', { name: '开启局域网远程' }));
+
+    await waitFor(() => {
+      expect(mockSetLanRemote).toHaveBeenCalledWith(true);
+    });
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('http://192.168.5.8:18766/mobile?pin=AB12CD');
+    });
+    expect(document.querySelectorAll('canvas').length).toBe(1);
+  });
+
+  it('同步/镜像/远控开关默认关，拨动后写后端才翻状态', async () => {
+    mockUpdateMobileSyncFeatures.mockResolvedValue({
+      syncEnabled: true, screenMirrorEnabled: false, allowRemoteControl: false,
+    });
+    renderPanel();
+
+    const syncSwitch = await screen.findByRole('switch', { name: '实时同步' });
+    expect(syncSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: '屏幕镜像' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: '远程控制' })).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.click(syncSwitch);
+    await waitFor(() => {
+      expect(mockUpdateMobileSyncFeatures).toHaveBeenCalledWith({ syncEnabled: true });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '实时同步' })).toHaveAttribute('aria-checked', 'true');
+    });
+  });
+
+  it('自建域名可清除，清除后公网二维码消失', async () => {
+    mockSaveMobilePublicUrl.mockResolvedValue('');
+    renderPanel();
+
+    await waitFor(() => {
+      expect(screen.getByText('https://my-novel.cpolar.top/mobile')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /清除域名/ }));
+
+    await waitFor(() => {
+      expect(mockSaveMobilePublicUrl).toHaveBeenCalledWith('');
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('https://my-novel.cpolar.top/mobile')).not.toBeInTheDocument();
+    });
+  });
+
+  it('状态轮询：5 秒后自动重新拉取网络状态', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPanel();
+      await waitFor(() => {
+        expect(mockGetMobileNetworkInfo).toHaveBeenCalledTimes(1);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(5100);
+      });
+      await waitFor(() => {
+        expect(mockGetMobileNetworkInfo.mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

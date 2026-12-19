@@ -96,9 +96,6 @@ const fillBtn = () => screen.getByRole('button', { name: /AI 补齐空格/ });
 const reviseBtn = () => screen.getByRole('button', { name: /AI 重写未过的格子/ });
 const valueOf = (placeholder: string) =>
   (screen.getByPlaceholderText(placeholder) as HTMLTextAreaElement).value;
-/** antd message 挂在 body 末尾的容器里，用来读"漏写哪一节"这类收尾提示 */
-const toasts = () =>
-  [...document.querySelectorAll('.ant-message-notice')].map((n) => n.textContent ?? '').join('\n');
 
 beforeEach(() => {
   moduleApi.mockClear();
@@ -138,6 +135,7 @@ describe('AI 重写未过的格子（有字但没过形状）', () => {
     expect(targets.map((t) => t.key)).toEqual(['b']);
     expect(targets[0].current).toBe('乙的旧稿与铁则逐字重复');
     expect(targets[0].revise).toBe(true);
+    fireEvent.click(await screen.findByText('采纳写入'));
     await waitFor(() => expect(valueOf('占位乙')).toBe('重写后的乙格：把抄来的那句换成它带来的新后果'));
     expect(valueOf('占位甲')).toBe('我自己写的甲格');
     expect(valueOf('占位丙')).toBe('丙的旧稿');
@@ -202,11 +200,13 @@ describe('AI 补齐空格（整模块一篇生成）', () => {
     await waitFor(() => expect(moduleApi).toHaveBeenCalledTimes(1));
     const targets = moduleApi.mock.calls[0][1];
     expect(targets.map((t) => t.key)).toEqual(['a', 'c']);
-    await waitFor(() => expect(onSave.schedule).toHaveBeenCalled());
-    expect(valueOf('占位甲')).toBe('整篇生成：a');
+    // 预览采纳口径：生成先进预览，点采纳才写格子
+    fireEvent.click(await screen.findByText('采纳写入'));
+    await waitFor(() => expect(valueOf('占位甲')).toBe('整篇生成：a'));
     expect(valueOf('占位丙')).toBe('整篇生成：c');
     expect(valueOf('占位乙')).toBe('我自己写的乙格');
-    const last = (onSave.schedule as unknown as { mock: { calls: [any][] } }).mock.calls.at(-1)?.[0];
+    const calls = (onSave.schedule as unknown as { mock: { calls: [any][] } }).mock.calls;
+    const last = calls.map((c) => c[0]).filter((x) => x?.stage_contents).at(-1);
     expect(last.stage_contents.gold_finger.fields.b).toBe('我自己写的乙格');
   });
 
@@ -222,10 +222,12 @@ describe('AI 补齐空格（整模块一篇生成）', () => {
     fireEvent.click(fillBtn());
     fireEvent.click(screen.getByText('开始补齐'));
 
+    // 预览里点名漏节，采纳后那格保持空
+    const modalText = await screen.findByText(/仍漏 1 节：乙格/);
+    expect(modalText).toBeTruthy();
+    fireEvent.click(screen.getByText('采纳写入'));
     await waitFor(() => expect(valueOf('占位甲')).toBe('整篇生成：a'));
     expect(valueOf('占位乙')).toBe('');
-    await waitFor(() => expect(toasts()).toContain('乙格'));
-    expect(toasts()).toContain('1');
   });
 
   it('一轮没过要再来一轮，且第二轮要把上一版正文回传成 current', async () => {
@@ -258,6 +260,7 @@ describe('AI 补齐空格（整模块一篇生成）', () => {
     fireEvent.click(fillBtn());
     fireEvent.click(screen.getByText('开始补齐'));
     await waitFor(() => expect(moduleApi).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByText('采纳写入'));
     await waitFor(() => expect(valueOf('占位甲')).toBe('整篇生成：a'));
     await new Promise((r) => setTimeout(r, 60));
     expect(moduleApi).toHaveBeenCalledTimes(1);
@@ -277,8 +280,7 @@ describe('AI 补齐空格（整模块一篇生成）', () => {
     await waitFor(() => expect(moduleApi).toHaveBeenCalledTimes(2));
     await new Promise((r) => setTimeout(r, 60));
     expect(moduleApi).toHaveBeenCalledTimes(2);   // 上限之外一票都不许多打
-    expect(toasts()).toContain('未过形状');
-    expect(toasts()).toContain('2');
+    expect(await screen.findByText(/仍有 3 格未过形状/)).toBeTruthy();
   });
 
   it('中途停止就不许再打下一轮', async () => {
@@ -376,6 +378,7 @@ describe('推翻整模块重写（换线用）', () => {
     fireEvent.click(await screen.findByRole('button', { name: /推翻整模块重写/ }));
     fireEvent.click(screen.getByRole('button', { name: /开始重写/ }));
     await waitFor(() => expect(moduleApi).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByText('采纳写入'));
     await waitFor(() => expect(valueOf('占位甲')).toBe('整篇生成：a'));
     expect(valueOf('占位乙')).toBe('整篇生成：b');
     expect(valueOf('占位丙')).toBe('整篇生成：c');

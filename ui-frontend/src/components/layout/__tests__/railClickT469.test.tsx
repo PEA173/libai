@@ -130,7 +130,7 @@ describe('T-469 ⑤ 错误引证已改成事实描述', () => {
 
   it('handleRailClick 里没有 setSideBarCollapsed(false) 这一句（行为靠代码而不是注释保证）', () => {
     const src = readSource('components/layout/SideBar.tsx');
-    const body = src.slice(src.indexOf('const handleRailClick'), src.indexOf('const body = useMemo'));
+    const body = src.slice(src.indexOf('const handleRailClick'), src.indexOf('if (!showsWorkspacePanelForPath'));
     expect(body).not.toContain('setSideBarCollapsed(false)');
   });
 });

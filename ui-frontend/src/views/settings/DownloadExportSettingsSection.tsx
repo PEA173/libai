@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EmptyState } from '@/design-system/feedback';
 import {
   App,
   Button,
   Card,
-  Empty,
   Input,
   InputNumber,
   Popconfirm,
@@ -16,8 +16,6 @@ import {
 import {
   FolderOpenOutlined,
   ReloadOutlined,
-  SaveOutlined,
-  SearchOutlined,
 } from '@ant-design/icons';
 import {
   getDownloadSettings,
@@ -50,11 +48,9 @@ const DEFAULT_SETTINGS: DownloadExportSettings = {
   epub_paragraph_spacing: 'default',
   epub_embed_cover: true,
   export_save_cover_image: false,
-  auto_check_book_updates: true,
   retry_count: 0,
   retry_interval_seconds: 30,
   notify_on_download_failure: false,
-  batch_download_long_books: false,
 };
 
 interface SettingRowProps {
@@ -151,14 +147,43 @@ export const DownloadExportSettingsSection: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 保存竞态防护：待保存字段累积合并（防抖期间改别的字段不再丢前一个）、
+  // 请求串行发送、旧响应不覆盖更新的本地编辑、卸载时把待保存字段发出去。
+  const pendingPatchRef = useRef<Partial<DownloadExportSettings>>({});
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const editSeqRef = useRef(0);
+
+  const flushPending = useCallback(() => {
+    const patch = pendingPatchRef.current;
+    if (Object.keys(patch).length === 0) return;
+    pendingPatchRef.current = {};
+    const seqAtSend = editSeqRef.current;
+    saveChainRef.current = saveChainRef.current.then(async () => {
+      setSaving(true);
+      try {
+        const res = await updateDownloadSettings(patch);
+        // 发送后又有新编辑时不套用旧响应（新编辑的响应会随后到达并套用）
+        if (res?.settings && editSeqRef.current === seqAtSend) {
+          setSettings({ ...DEFAULT_SETTINGS, ...res.settings });
+        }
+      } catch (err) {
+        console.warn('保存下载与导出设置失败:', err);
+        // 失败字段放回待保存队列（新编辑优先），下次修改/卸载时重试
+        pendingPatchRef.current = { ...patch, ...pendingPatchRef.current };
+        message.error('保存设置失败，请稍后再试');
+      } finally {
+        setSaving(false);
+      }
+    });
+  }, [message]);
 
   const loadSettings = useCallback(async () => {
+    const seqAtLoad = editSeqRef.current;
     setLoading(true);
     try {
       const data = await getDownloadSettings();
-      if (data && typeof data === 'object') {
+      if (data && typeof data === 'object' && editSeqRef.current === seqAtLoad) {
         setSettings({ ...DEFAULT_SETTINGS, ...data });
       }
     } catch (err) {
@@ -175,29 +200,9 @@ export const DownloadExportSettingsSection: React.FC = () => {
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
       }
+      flushPending();
     };
-  }, [loadSettings]);
-
-  const persistPatch = useCallback(
-    async (patch: Partial<DownloadExportSettings>, showToast = false) => {
-      setSaving(true);
-      try {
-        const res = await updateDownloadSettings(patch);
-        if (res?.settings) {
-          setSettings({ ...DEFAULT_SETTINGS, ...res.settings });
-        }
-        if (showToast) {
-          message.success('下载与导出设置已保存');
-        }
-      } catch (err) {
-        console.warn('保存下载与导出设置失败:', err);
-        message.error('保存设置失败，请稍后再试');
-      } finally {
-        setSaving(false);
-      }
-    },
-    [message]
-  );
+  }, [loadSettings, flushPending]);
 
   const patchField = useCallback(
     <K extends keyof DownloadExportSettings>(
@@ -206,31 +211,34 @@ export const DownloadExportSettingsSection: React.FC = () => {
       debounceMs = 0
     ) => {
       setSettings((prev) => ({ ...prev, [key]: value }));
+      editSeqRef.current += 1;
+      pendingPatchRef.current = { ...pendingPatchRef.current, [key]: value };
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
       }
       if (debounceMs > 0) {
-        saveTimerRef.current = setTimeout(() => {
-          void persistPatch({ [key]: value }, false);
-        }, debounceMs);
+        saveTimerRef.current = setTimeout(flushPending, debounceMs);
       } else {
-        void persistPatch({ [key]: value }, false);
+        flushPending();
       }
     },
-    [persistPatch]
+    [flushPending]
   );
 
-  const handleSaveAll = () => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-    }
-    void persistPatch(settings, true);
-  };
 
   const handleReset = async () => {
     setResetting(true);
+    // 恢复默认前丢弃待保存的字段修改，并让在途保存的响应失效
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+    }
+    pendingPatchRef.current = {};
+    editSeqRef.current += 1;
+    const seqAtReset = editSeqRef.current;
     try {
+      await saveChainRef.current;
       const res = await resetDownloadSettings();
+      if (editSeqRef.current !== seqAtReset) return;
       if (res?.settings) {
         setSettings({ ...DEFAULT_SETTINGS, ...res.settings });
       } else {
@@ -292,15 +300,16 @@ export const DownloadExportSettingsSection: React.FC = () => {
             keywords: '保存目录 存储 路径 文件夹 novels 下载目录',
             render: () => (
               <SettingRow
-                title="小说下载默认目录"
-                description="小说下载及导出 TXT / EPUB 的默认目录，默认位于软件根目录下的 novels 专属文件夹。"
+                title="保存位置（下载与导出）"
+                description="下载的小说、导出的 TXT / EPUB 都存到这里（按书名分文件夹）。默认位于软件根目录下的 novels 文件夹；对话记录想单独放，在下方「高级微调」里改。"
                 stacked
                 control={
-                  <Space.Compact style={{ width: '100%' }}>
+                  <Space.Compact style={{ width: '100%', maxWidth: 720 }}>
                     <Input
                       value={settings.download_dir}
                       onChange={(e) => patchField('download_dir', e.target.value, 500)}
                       placeholder="请输入保存目录路径"
+                      title={settings.download_dir}
                     />
                     {hasShellPicker && (
                       <Button onClick={() => void handlePickFolder('download_dir')}>
@@ -320,15 +329,16 @@ export const DownloadExportSettingsSection: React.FC = () => {
             keywords: '导出目录 对话导出 下载目录 exports 路径 文件夹 另存为',
             render: () => (
               <SettingRow
-                title="默认导出与下载目录"
-                description="AI 对话记录导出（Markdown）及软件通用下载的默认目录，默认位于软件根目录下的 exports 专属文件夹。"
+                title="默认导出目录"
+                description="AI 对话记录导出（Markdown）的默认保存目录，默认位于软件根目录下的 exports 专属文件夹。小说下载与 TXT / EPUB 导出走上方的小说下载目录，不走这里。"
                 stacked
                 control={
-                  <Space.Compact style={{ width: '100%' }}>
+                  <Space.Compact style={{ width: '100%', maxWidth: 720 }}>
                     <Input
                       value={settings.export_dir}
                       onChange={(e) => patchField('export_dir', e.target.value, 500)}
                       placeholder="请输入默认导出目录路径"
+                      title={settings.export_dir}
                     />
                     {hasShellPicker && (
                       <Button onClick={() => void handlePickFolder('export_dir')}>
@@ -348,8 +358,8 @@ export const DownloadExportSettingsSection: React.FC = () => {
             keywords: '另存为 弹窗 自选目录 导出路径 询问 保存位置',
             render: () => (
               <SettingRow
-                title="导出或下载时弹出「另存为」对话框"
-                description="开启后，导出对话或下载文件时会弹出系统「另存为」窗口自选目录（默认打开上方导出目录）；关闭后直接保存到默认导出目录。"
+                title="导出对话记录时弹出「另存为」对话框"
+                description="只对 AI 对话记录导出（Markdown）生效：开启后弹出系统「另存为」窗口自选目录，关闭后直接保存到上方默认导出目录。小说下载与 TXT / EPUB 导出不受此开关影响，始终存到小说下载目录（或导出时选的目录）。"
                 control={
                   <Switch
                     checked={settings.export_ask_save_path}
@@ -371,7 +381,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="导出 TXT / EPUB 时附带热门段评"
-                description="默认关闭，无需登录。每章按正文顺序最多收录 30 个有评段落，每段热门前若干条（默认 5 条，可在下方调整），非全量；不含回复和头像。"
+                description="默认关闭，无需登录。仅番茄来源的书可取段评：每章按正文顺序最多收录 30 个有评段落，每段热门前若干条（默认 5 条，可在下方调整），非全量；不含回复和头像。非番茄书或抓取失败时，导出文件里会明示未附带段评。"
                 control={
                   <Switch
                     checked={settings.export_include_comments}
@@ -393,7 +403,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
                   <InputNumber
                     min={0}
                     max={1000000}
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.comment_min_likes}
                     onChange={(v) => patchField('comment_min_likes', Number(v ?? 0), 400)}
                   />
@@ -413,7 +423,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
                   <InputNumber
                     min={1}
                     max={20}
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.comment_max_per_paragraph}
                     onChange={(v) => patchField('comment_max_per_paragraph', Number(v ?? 5), 400)}
                   />
@@ -431,7 +441,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
                 stacked
                 control={
                   <Select
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.comment_marker_style}
                     onChange={(v) => patchField('comment_marker_style', v)}
                     options={[
@@ -454,7 +464,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
                 stacked
                 control={
                   <Select
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.comment_divider}
                     onChange={(v) => patchField('comment_divider', v)}
                     options={[
@@ -478,7 +488,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
                 stacked
                 control={
                   <Select
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.comment_heading_style}
                     onChange={(v) => patchField('comment_heading_style', v)}
                     options={[
@@ -513,7 +523,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="单独显示实际导出的段评数量"
-                description="关闭详细说明后，仍可显示筛选后实际收录的段落数和段评条数。"
+                description="独立于上方说明开关：开启后每章单独显示筛选后实际收录的段落数和段评条数（两个开关可同时开）。"
                 control={
                   <Switch
                     checked={settings.comment_show_exported_count}
@@ -529,7 +539,7 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="EPUB 附带书评页"
-                description="不用开启段评导出也能单独使用。书籍信息页末尾加一行“查看更多书评”，点进去是按热度排序的书评，格式和段评一样。"
+                description="不用开启段评导出也能单独使用。仅番茄来源的书：书籍信息页末尾加一行“查看更多书评”，点进去是按点赞数排序的热门书评（最多 50 条）。非番茄书或抓取失败时，书评页会明示原因。"
                 control={
                   <Switch
                     checked={settings.epub_include_book_reviews}
@@ -585,11 +595,11 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="EPUB 图片兼容模式"
-                description="Kindle 等老阅读器显示不了 WebP 插图时打开。只影响 EPUB，转不了的图保留原样。"
+                description="Kindle 等老阅读器显示不了 WebP 插图时打开。转不了的图保留原样。"
                 stacked
                 control={
                   <Select
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.epub_image_compat_mode}
                     onChange={(v) => patchField('epub_image_compat_mode', v)}
                     options={[
@@ -608,11 +618,11 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="EPUB 分册导出"
-                description="阅读器打不开大文件时，按章数或大小分册，文件名后加“（第 N 册）”，尽量在卷首分开。只影响 EPUB。"
+                description="阅读器打不开大文件时，按章数或大小分册，文件名后加“（第 N 册）”，尽量在卷首分开。"
                 stacked
                 control={
                   <Select
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.epub_split_mode}
                     onChange={(v) => patchField('epub_split_mode', v)}
                     options={[
@@ -633,11 +643,11 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="EPUB 行距"
-                description="留空则用阅读器自己的行距。只影响 EPUB。"
+                description="留空则用阅读器自己的行距。"
                 stacked
                 control={
                   <Select
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.epub_line_height}
                     onChange={(v) => patchField('epub_line_height', v)}
                     options={[
@@ -658,11 +668,11 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="EPUB 段间距"
-                description="默认 0.6em，0 表示段落之间不留空。只影响 EPUB。"
+                description="默认 0.6em，0 表示段落之间不留空。"
                 stacked
                 control={
                   <Select
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.epub_paragraph_spacing}
                     onChange={(v) => patchField('epub_paragraph_spacing', v)}
                     options={[
@@ -718,22 +728,6 @@ export const DownloadExportSettingsSection: React.FC = () => {
               />
             ),
           },
-          {
-            id: 'auto_check_book_updates',
-            keywords: '更新 检查 自动检查 目录 书籍更新',
-            render: () => (
-              <SettingRow
-                title="自动检查已下载书籍更新"
-                description="启动时和之后每小时检查一次在线目录，只提示，不自动重下。"
-                control={
-                  <Switch
-                    checked={settings.auto_check_book_updates}
-                    onChange={(v) => patchField('auto_check_book_updates', v)}
-                  />
-                }
-              />
-            ),
-          },
         ],
       },
       {
@@ -746,13 +740,13 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="重试次数"
-                description="下载出错后自动重试几次，从断点继续，不会重下已完成的章节。默认 0，不自动重试；可填 0-10。"
+                description="整本下载任务失败后自动重试几次（番茄与多平台通道都生效），从断点继续，不会重下已完成的章节。默认 0，不自动重试；可填 0-10。"
                 stacked
                 control={
                   <InputNumber
                     min={0}
                     max={10}
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.retry_count}
                     onChange={(v) => patchField('retry_count', Number(v ?? 0), 400)}
                   />
@@ -766,13 +760,13 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 title="重试间隔（秒）"
-                description="每次重试前等待的秒数，默认 30，可填 5-3600。等待时任务上会显示第几次重试，可随时暂停或取消。"
+                description="每次重试前等待的秒数，默认 30，可填 5-3600。等待时任务上会显示第几次重试，取消下载可立即终止等待。"
                 stacked
                 control={
                   <InputNumber
                     min={5}
                     max={3600}
-                    style={{ width: '100%' }}
+                    style={{ width: 180 }}
                     value={settings.retry_interval_seconds}
                     onChange={(v) => patchField('retry_interval_seconds', Number(v ?? 30), 400)}
                   />
@@ -786,8 +780,8 @@ export const DownloadExportSettingsSection: React.FC = () => {
             render: () => (
               <SettingRow
                 subLabel="失败通知"
-                title="下载失败时弹系统通知"
-                description="重试用完仍失败（或有章节没下成）时弹一条系统通知，写明书名和出错原因。默认关闭。"
+                title="下载失败时弹浏览器通知"
+                description="仅在番茄书籍详情弹窗打开期间、且已允许浏览器通知时生效：下载任务最终失败时弹一条浏览器通知，写明书名和出错原因。关闭弹窗或从其他入口下载时不会通知。默认关闭。"
                 control={
                   <Switch
                     checked={settings.notify_on_download_failure}
@@ -804,46 +798,10 @@ export const DownloadExportSettingsSection: React.FC = () => {
           },
         ],
       },
-      {
-        id: 'download_mode',
-        title: '下载方式',
-        items: [
-          {
-            id: 'batch_download_long_books',
-            keywords: '下载方式 整本 批量 长书 200章 分批',
-            render: () => (
-              <SettingRow
-                subLabel="整本批量下载"
-                title="长书先用整本接口分批取正文"
-                description="200 章以上时一次取整本，出错或缺章自动改回逐章。不带插图，需要插图的 EPUB 仍逐章下载。"
-                control={
-                  <Switch
-                    checked={settings.batch_download_long_books}
-                    onChange={(v) => patchField('batch_download_long_books', v)}
-                  />
-                }
-              />
-            ),
-          },
-        ],
-      },
     ],
     [settings, patchField]
   );
 
-  const filteredGroups = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return groups;
-    return groups
-      .map((g) => ({
-        ...g,
-        items: g.items.filter(
-          (item) =>
-            g.title.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q)
-        ),
-      }))
-      .filter((g) => g.items.length > 0);
-  }, [groups, searchQuery]);
 
   return (
     <Spin spinning={loading}>
@@ -867,26 +825,13 @@ export const DownloadExportSettingsSection: React.FC = () => {
               marginBottom: 12,
             }}
           >
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-                下载与导出设置
-              </div>
-              <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
-                统一管理小说保存目录、段评导出、EPUB 排版、封面更新与出错重试策略
-              </Text>
-            </div>
+            <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
+              小说保存目录、段评导出、EPUB 排版、封面更新与出错重试
+            </Text>
             <Space size={8}>
               <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
                 {saving ? '正在保存...' : '修改后自动保存'}
               </Text>
-              <Button
-                size="small"
-                icon={<SaveOutlined />}
-                loading={saving}
-                onClick={handleSaveAll}
-              >
-                立即保存
-              </Button>
               <Popconfirm
                 title="确认恢复全部下载与导出设置为默认值？"
                 okText="恢复默认"
@@ -894,21 +839,14 @@ export const DownloadExportSettingsSection: React.FC = () => {
                 onConfirm={() => void handleReset()}
               >
                 <Button size="small" icon={<ReloadOutlined />} loading={resetting}>
-                  恢复默认
+                  恢复本页默认
                 </Button>
               </Popconfirm>
             </Space>
           </div>
-          <Input
-            allowClear
-            prefix={<SearchOutlined style={{ color: 'var(--ds-text-tertiary)' }} />}
-            placeholder="搜索设置，例如 存储、段评、EPUB、封面、重试、整本"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
         </Card>
 
-        {filteredGroups.length === 0 ? (
+        {groups.length === 0 ? (
           <Card
             size="small"
             style={{
@@ -916,10 +854,10 @@ export const DownloadExportSettingsSection: React.FC = () => {
               borderColor: 'var(--ds-border)',
             }}
           >
-            <Empty description="未找到匹配的设置项，请尝试其他关键词" />
+            <EmptyState icon="library" title="未找到匹配的设置项，请尝试其他关键词" size="compact" />
           </Card>
         ) : (
-          filteredGroups.map((group) => (
+          groups.map((group) => (
             <Card
               key={group.id}
               size="small"
@@ -930,9 +868,41 @@ export const DownloadExportSettingsSection: React.FC = () => {
               }}
               styles={{ body: { padding: '4px 16px 8px 16px' } }}
             >
-              {group.items.map((item) => (
-                <React.Fragment key={item.id}>{item.render()}</React.Fragment>
-              ))}
+              {(() => {
+                /* 批4A 收敛：常用项常显，微调项（段评样式/EPUB 排版细节/重试/对话导出目录）
+                   折进「高级微调」，默认值即推荐值，一般不用改；已改过的值原样保留。 */
+                const ADVANCED = new Set([
+                  'export_dir', 'export_ask_save_path',
+                  'comment_min_likes', 'comment_max_per_paragraph', 'comment_marker_style',
+                  'comment_divider', 'comment_heading_style', 'comment_write_chapter_note',
+                  'comment_show_exported_count',
+                  'epub_keep_volume_toc', 'epub_image_compat_mode', 'epub_split_mode',
+                  'epub_line_height', 'epub_paragraph_spacing',
+                  'retry_count', 'retry_interval_seconds', 'notify_on_download_failure',
+                ]);
+                const visible = group.id === 'comments' && !settings.export_include_comments
+                  ? group.items.filter((item) => item.id === 'export_include_comments' || item.id === 'epub_include_book_reviews')
+                  : group.items;
+                const main = visible.filter((item) => !ADVANCED.has(item.id));
+                const advanced = visible.filter((item) => ADVANCED.has(item.id));
+                return (
+                  <>
+                    {main.map((item) => (
+                      <React.Fragment key={item.id}>{item.render()}</React.Fragment>
+                    ))}
+                    {advanced.length > 0 && (
+                      <details>
+                        <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--ds-text-tertiary)', padding: '10px 0 2px' }}>
+                          高级微调（{advanced.length} 项，默认就是推荐值，一般不用改）
+                        </summary>
+                        {advanced.map((item) => (
+                          <React.Fragment key={item.id}>{item.render()}</React.Fragment>
+                        ))}
+                      </details>
+                    )}
+                  </>
+                );
+              })()}
             </Card>
           ))
         )}

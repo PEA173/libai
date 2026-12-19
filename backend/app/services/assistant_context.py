@@ -82,6 +82,7 @@ async def recall_episodic_detail(
     user_message: str,
     top_k: int = _MEMORY_TOP_K,
     explicit_top_k: int = _EXPLICIT_TOP_K,
+    scope_key: str = "global",
 ) -> Tuple[str, List[Dict], List[Dict]]:
     """本轮记忆召回：返回 (注入块, 词面命中, 显式跨会话命中)；失败返回 ("", [], [])。
 
@@ -92,6 +93,7 @@ async def recall_episodic_detail(
         （「我让你记的标记是什么」）只有这条通道能答；门槛是问句意图
         （_MEMORY_SEEK_RE），纯闲聊轮次不开。
     注入内容有界：条数 top_k + explicit_top_k，字符 _MEMORY_BLOCK_LIMIT。
+    归属隔离：两条通道都只看 scope_key 当前归属+global，不串台。
     """
     if not (user_message or "").strip():
         return "", [], []
@@ -100,9 +102,11 @@ async def recall_episodic_detail(
     try:
         from app.core.episodic_memory import get_episodic_memory
         mem = await asyncio.to_thread(get_episodic_memory)  # 首次调用在工作线程完成建库
-        lexical = await asyncio.to_thread(mem.get_injection_hits, user_message, top_k) or []
+        lexical = await asyncio.to_thread(
+            mem.get_injection_hits, user_message, top_k, scope_key) or []
         if _MEMORY_SEEK_RE.search(user_message):
-            explicit = await asyncio.to_thread(mem.recall_explicit, explicit_top_k) or []
+            explicit = await asyncio.to_thread(
+                mem.recall_explicit, explicit_top_k, scope_key) or []
     except Exception as e:
         logger.debug("[AssistantContext] 情节记忆召回跳过: %s", e)
         return "", [], []
@@ -125,9 +129,12 @@ async def recall_episodic_detail(
     return "\n\n".join(parts)[:_MEMORY_BLOCK_LIMIT], lexical, explicit
 
 
-async def recall_episodic_block(user_message: str, top_k: int = _MEMORY_TOP_K) -> str:
+async def recall_episodic_block(
+    user_message: str, top_k: int = _MEMORY_TOP_K, scope_key: str = "global"
+) -> str:
     """召回与提问相关的跨会话记忆，返回带标签的注入块；无命中返回 ""。"""
-    block, _lexical, _explicit = await recall_episodic_detail(user_message, top_k=top_k)
+    block, _lexical, _explicit = await recall_episodic_detail(
+        user_message, top_k=top_k, scope_key=scope_key)
     return block
 
 
@@ -193,19 +200,28 @@ async def record_chat_turn_memory(
     assistant_message: str,
     novel_id: Optional[str] = None,
     session_key: str = "",
+    scope_key: Optional[str] = None,
 ) -> bool:
-    """把一轮对话计入情节记忆（写入侧旁路）。重要性打分自动过滤低价值消息。"""
+    """把一轮对话计入情节记忆（写入侧旁路）。重要性打分自动过滤低价值消息。
+
+    scope_key 未给时按 novel_id 推导（旧调用兼容）；给了以它为准
+    （孵化 project / 熔炼 fusion 轮次 novel_id 为空，靠它归属）。
+    """
     if not (user_message or "").strip() or not (assistant_message or "").strip():
         return False
     try:
         from app.core.episodic_memory import get_episodic_memory
         mem = await asyncio.to_thread(get_episodic_memory)
+        from app.core.memory_scope import normalize_scope, resolve_scope
+
+        scope = normalize_scope(scope_key) if scope_key else resolve_scope(novel_id=novel_id)
         tags = [f"novel:{novel_id}"] if novel_id else []
-        meta = {"novel_id": str(novel_id) if novel_id else "", "session_key": session_key or ""}
+        meta = {"novel_id": str(novel_id) if novel_id else "",
+                "session_key": session_key or "", "scope_key": scope}
         await asyncio.to_thread(
-            mem.record_message, "user", user_message[:10000], None, tags, meta)
+            mem.record_message, "user", user_message[:10000], None, tags, meta, scope)
         await asyncio.to_thread(
-            mem.record_message, "assistant", assistant_message[:10000], None, tags, meta)
+            mem.record_message, "assistant", assistant_message[:10000], None, tags, meta, scope)
         return True
     except Exception as e:
         logger.debug("[AssistantContext] 情节记忆写入跳过: %s", e)

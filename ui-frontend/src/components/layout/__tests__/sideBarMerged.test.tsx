@@ -8,7 +8,7 @@
  * c. **侧栏头唯一**：所有视图共用 SideBarHeader（源码 + 参数化 3 例：
  *    子入口 / 设置分组 / 素材功能）。
  * e. **恒空 tree 档不渲染**：整块已删（分支 + 宿主 + provider），任何页面都没有 role=tree。
- * f. **遍历 navigationRegistry 每个条目** ⇒ 侧栏仍在、头部有字、正文有子节点（T-378 根治断言）。
+ * f. **遍历 navigationRegistry 每个条目** ⇒ 侧栏仍在、无重复头、正文有子节点。
  *
  * 断言只落在「用户能看见的东西」+ 源码级「共用一份而不是各写一份」上。
  */
@@ -200,16 +200,10 @@ describe('T-408 c. 三处视图共用同一个侧栏头组件', () => {
     ['/inspirations', '素材功能'],
   ];
 
-  it.each(CASES)('%s（%s）：渲染的是同一个头部组件，标题有字、折叠钮在右端', (pathname, kind) => {
+  it.each(CASES)('%s（%s）：单层顶栏后侧栏无头部重复行，折叠钮在顶栏不在侧栏', (pathname, kind) => {
     renderAt(pathname);
-    const header = document.querySelector<HTMLElement>('[data-side-header="true"]');
-    expect(header, kind).not.toBeNull();
-    expect(header!.querySelector('[data-side-header-title="true"]')?.textContent?.trim().length ?? 0)
-      .toBeGreaterThan(0);
-    const toggle = header!.querySelector<HTMLElement>('button[aria-label="切换主侧栏"]');
-    expect(toggle).not.toBeNull();
-    // 整壳只有这一颗折叠钮（顶栏那颗在 T-378 已撤）
-    expect(screen.getAllByLabelText('切换主侧栏')).toHaveLength(1);
+    expect(document.querySelector('[data-side-header="true"]'), kind).toBeNull();
+    expect(screen.queryByLabelText('切换主侧栏')).not.toBeInTheDocument();
   });
 });
 
@@ -267,20 +261,20 @@ const PAGE_PATHS = navigationItems
   .map((item) => item.path)
   .filter((p): p is string => typeof p === 'string' && p.length > 0);
 
-describe('T-408 f. 遍历 navigationRegistry 每个条目：列还在、头有字、正文有子节点', () => {
+describe('T-408 f. 遍历 navigationRegistry 每个条目：列还在、无重复头、正文有子节点', () => {
   it('registry 里的页面条目不是空清单（否则下面就是空跑）', () => {
     expect(PAGE_PATHS.length).toBeGreaterThan(10);
   });
 
-  it.each(PAGE_PATHS)('%s：侧栏存在 + 头部有字 + 正文非空', (pathname) => {
+  it.each(PAGE_PATHS)('%s：侧栏存在 + 无重复头 + 正文非空', (pathname) => {
     const { unmount } = renderAt(pathname);
     const aside = document.querySelector<HTMLElement>('aside.ds-side-bar');
     expect(aside, `${pathname} 的侧栏不见了`).not.toBeNull();
-    expect(aside!.querySelector('[data-side-header-title="true"]')?.textContent?.trim().length ?? 0)
-      .toBeGreaterThan(0);
+    // 单层顶栏：左栏无头部重复行，导航正文直接起
+    expect(aside!.querySelector('.ds-side-bar-header'), `${pathname} 不该有侧栏头`).toBeNull();
     expect(aside!.querySelector('.ds-side-bar-body')?.children.length ?? 0).toBeGreaterThan(0);
     // 面板行常驻：无论哪一页，左侧都还有完整的 7 个入口
-    expect(aside!.querySelectorAll('.ds-side-panel-item')).toHaveLength(ACTIVITY_ITEMS.length);
+    expect(aside!.querySelectorAll('.ds-side-panel-item[data-activity-id]')).toHaveLength(ACTIVITY_ITEMS.length);
     unmount();
   });
 });

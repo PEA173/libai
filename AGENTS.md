@@ -1,6 +1,6 @@
 # 梨最好食小说创作软件 - Agent 指南
 
-> **开工前必读 `docs/AI协作SOP.md` 与 `ai-handoff/HANDOFF.md`**（所有 AI 工具统一遵守：十条铁律、6 阶段流程、7 条闭环判据、证据规格、交接协议；跨 AI 切换指路目录见 `ai-handoff/INDEX.md`）。
+> **开工前必读 `docs/AI协作SOP.md` 与 `ai-handoff/HANDOFF.md`**（所有 AI 工具统一遵守：十一条铁律、6 阶段流程、7 条闭环判据、证据规格、交接协议；跨 AI 切换指路目录见 `ai-handoff/INDEX.md`）。
 > 任务结束前按该文件 §7 检查是否需要更新 SOP；DSH 二开相关的实测事实与未闭环清单见 `docs/DSH二开-完整修复清单.md` 的「交接须知」。
 
 ## 跨 AI 交接与额度保护纪律（所有 AI 强制执行）
@@ -8,6 +8,7 @@
 1. **里程碑实时更新 `ai-handoff/HANDOFF.md`**：禁止等全部任务做完才写交接单；每完成 **1 个独立修复或验证里程碑**（如修完 1 个 Bug、跑通 1 组测试），在进入下一项前**必须立刻更新 `ai-handoff/HANDOFF.md`**，确保随时断额度都不会丢失已完成进度。
 2. **高消耗任务动工前先报体量（额度门禁）**：遇到高消耗任务（一次改动超过 3 个文件、执行前端构建 + PyInstaller 打包、运行 `release.ps1` 发版、或跑大范围测试）时，**禁止直接执行**；必须先用 2 行说明任务体量与预计步骤，提示用户确认当前客户端剩余额度充足并回复「继续」后再动手（若用户明确表示额度不足则拒绝执行，改为只做最小前置准备并更新 `HANDOFF.md`）。
 3. **紧急口令 `存盘交接`**：一旦用户发送「存盘交接」（或表示额度快耗尽），**立刻停止一切新改动与耗时命令**，仅将当前已改文件、已跑测试、未完成断点与精确下一步命令写入 `ai-handoff/HANDOFF.md` 后结束本轮。
+4. **有同类功能 ≠ 已达标（竞品对照铁律，2026-12-17 新增）**：当竞品/同类软件有同名功能，或用户提到「我们软件里已经有这个功能」时，**禁止**用「搜到文件/接口存在」就判定「不需要优化」。默认假设对方可能做得更完整、更好用，必须按实现深度逐项对比（覆盖范围、默认参数、是否真双模型/真落库/真持久化、失败与降级路径、交互完整度、导出与门禁）后才可下结论；没做深度对比的写「未核查」，不得写「已对齐/不用补」。用户一旦纠正，立刻重查并改正结论，不得辩解。
 
 ## 快速启动
 
@@ -285,9 +286,9 @@ python backend/scripts/git_ref_repair.py --fix    # 写入 ref 并 git reset 对
 |---|---|
 DSH 源码（固定，勿移动） | `G:\梨最好食\.dsh-probe\deepseek-harness-dsh-v0.2.1-rc.3` |
 实测用 DSH_HOME | `G:\梨最好食\.dsh-probe\dsh-home` |
-助手专用 profile（**无工具**） | `lzh-assistant` —— 17 个工具提供方全 `disabled`，模型侧零工具；**不要把用户聊天送进带工具的 profile**（会真的执行 pwsh） |
+助手 profile（按权限档分工） | profile-brain（只读档：13 个梨侧工具 + 8 个内核原生只读工具）/ profile-kernel（5 个只读工具）；full 档工具全开、写操作走工单确认。档位由服务端按入口裁决，不来自请求参数 |
 Python 侧桥 | `backend/app/core/dsh_bridge.py`（`run_dsh_task` / `dsh_available`） |
-开关 | `ASSISTANT_ENGINE=legacy|dsh`（默认 legacy）、`AGENT_TIER_ENFORCEMENT`、`CREATIVE_AI_TIER_ENTRY`、`INCUBATE_TOOL_LOOP` |
+开关 | DSH 为唯一 Agent 对话主引擎（`ASSISTANT_ENGINE` 未设即 dsh，`=legacy` 仅作显式回滚）；DSH 失败默认不回落旧循环，仅 `LZH_LLM_FALLBACK_ON_DSH_ERROR=1` 或请求显式声明时才允许；`AGENT_TIER_ENFORCEMENT`、`CREATIVE_AI_TIER_ENTRY`、`INCUBATE_TOOL_LOOP` 见代码 |
 pnpm 说明 | 本机 `corepack enable` 无权写 Program Files，用 `G:\梨最好食\.dsh-probe\shims` 里的 `pnpm` / `pnpm.cmd` 壳 |
 
 > 安装 DSH 插件：`desktop` profile **只能由桌面应用的「插件」页安装**（CLI 会拒），装完点「立即启用」并重启。

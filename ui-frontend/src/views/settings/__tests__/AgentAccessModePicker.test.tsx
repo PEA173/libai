@@ -1,8 +1,10 @@
 /**
  * @vitest-environment jsdom
  *
- * T-346：设置页**不再**有第二个权限开关（旧三档单选已删）。
- * 现在设置页只做只读回显：「当前：X」+ 一句"在对话面板顶部切换"。
+ * 2026-12-19 瘦身口径：助手与权限页只保留放手程度（直接干/先问我，
+ * 与对话面板同一开关同一真源）、只看不改、永久允许撤销；高级权限折叠区
+ * 含助手模式（恒自适应）/作品范围/外部操控三开关。场景页签、快速预设、
+ * 操作统计/变更记录/工具明细整组已删，页面不展示。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
@@ -10,8 +12,14 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { App as AntApp } from 'antd';
 
-const mockPost = vi.fn(async () => ({ data: { code: 0, success: true, data: {} } }));
+const mockPost = vi.fn(async (url: string) => {
+  if (String(url).includes('revoke-tool')) {
+    return { data: { code: 0, success: true, data: { allowed_tools: [] } } };
+  }
+  return { data: { code: 0, success: true, data: {} } };
+});
 
+let modeData: Record<string, any> = {};
 let policyData: Record<string, any> = {};
 
 function buildPolicy(overrides: Record<string, any> = {}) {
@@ -25,17 +33,10 @@ function buildPolicy(overrides: Record<string, any> = {}) {
         audit_logging_enabled: true,
         allow_terminal: false,
         autonomous_whitelist: [],
-        capabilities: {},
-        access_mode: 'workspace_write',
-        workspace_root: 'G:/ws-root',
+        capabilities: { computer_use: false, browser_control: false, app_launch: false },
+        access_mode: 'full',
+        workspace_root: '',
         workspace_novel_id: '',
-        label: '全局 AI',
-        description: '',
-        ceiling: { capabilities: [], tools: [] },
-        locked_capabilities: [],
-        presets: {},
-        preset_labels: {},
-        effective_note: '保存后将在下次会话生效',
         ...overrides,
       },
     },
@@ -46,12 +47,12 @@ vi.mock('../../../api/client', () => ({
   default: {
     get: vi.fn(async (url: string) => {
       const path = String(url);
-      if (path.includes('agent-policy/audit')) return { data: { data: { entries: [] } } };
-      if (path.includes('audit-stats')) return { data: { data: { total: 0 } } };
-      if (path.includes('tool-registry-matrix')) return { data: { data: { tools: [] } } };
+      if (path.includes('ai-write-permission')) {
+        return { data: { code: 0, success: true, data: modeData } };
+      }
       return policyData;
     }),
-    post: (...args: any[]) => mockPost(...(args as [])),
+    post: (...args: any[]) => mockPost(...(args as [string])),
   },
 }));
 
@@ -67,7 +68,7 @@ function renderSettings() {
   );
 }
 
-describe('AgentSecuritySettings — T-346 只读回显（无第二个权限开关）', () => {
+describe('AgentSecuritySettings — 瘦身后口径', () => {
   beforeEach(() => {
     cleanup();
     mockPost.mockClear();
@@ -86,6 +87,7 @@ describe('AgentSecuritySettings — T-346 只读回显（无第二个权限开�
         })),
       });
     }
+    modeData = { mode: 'full', allowed_tools: [] };
     policyData = buildPolicy();
   });
 
@@ -93,77 +95,49 @@ describe('AgentSecuritySettings — T-346 只读回显（无第二个权限开�
     cleanup();
   });
 
-  it('源码里没有权限档的 Radio / 选项表（第二个入口已删）', () => {
-    expect(SETTINGS_SRC).not.toContain('ACCESS_MODE_OPTIONS');
-    expect(SETTINGS_SRC).not.toContain('handleSelectAccessMode');
-    expect(SETTINGS_SRC).toContain('data-testid="permission-tier-readonly"');
+  it('源码无场景页签/预设/审计三组入口', () => {
+    expect(SETTINGS_SRC).not.toContain('tool-registry-matrix');
+    expect(SETTINGS_SRC).not.toContain('audit-stats');
+    expect(SETTINGS_SRC).not.toContain('agent-policy/audit');
+    expect(SETTINGS_SRC).not.toContain('保守');
+    expect(SETTINGS_SRC).toContain('data-testid="permission-mode-switch"');
+    expect(SETTINGS_SRC).toContain('data-testid="permission-readonly-switch"');
   });
 
-  it('只显示当前档位，且说明切换位置（不做成可选控件）', async () => {
+  it('放手程度可在页面切换，与对话面板同源接口', async () => {
     renderSettings();
-    await waitFor(() => expect(screen.getByText('当前：工作区内修改')).toBeTruthy());
-    expect(screen.getByText(/权限在对话面板顶部切换/)).toBeTruthy();
-    // 面板里不允许出现权限档的单选项
-    expect(screen.queryByRole('radio', { name: /完全权限/ })).toBeNull();
-    expect(screen.queryByRole('radio', { name: /仅可查看/ })).toBeNull();
-  });
-
-  it('四档都能如实回显（auto / full 不再被折成别的档）', async () => {
-    policyData = buildPolicy({ access_mode: 'auto' });
-    renderSettings();
-    await waitFor(() => expect(screen.getByText('当前：自动执行')).toBeTruthy());
-  });
-});
-
-describe('AgentSecuritySettings — T-346 工作区目录（独立设置项）', () => {
-  beforeEach(() => {
-    cleanup();
-    mockPost.mockClear();
-    if (typeof window !== 'undefined' && !window.matchMedia) {
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        value: vi.fn().mockImplementation((query: string) => ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addListener: vi.fn(),
-          removeListener: vi.fn(),
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-          dispatchEvent: vi.fn(),
-        })),
-      });
-    }
-    policyData = buildPolicy({ workspace_root: 'G:/ws-root', workspace_root_default: 'G:/软件根' });
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
-
-  it('t. 显示真实当前路径，且「仅可查看」档下这一节也在', async () => {
-    policyData = buildPolicy({
-      access_mode: 'read_only',
-      workspace_root: 'G:/ws-root',
-      workspace_root_default: 'G:/软件根',
-    });
-    renderSettings();
-    await waitFor(() => expect((screen.getByTestId('workspace-root-input') as HTMLInputElement).value).toBe('G:/ws-root'));
-    expect(screen.getByTestId('workspace-root-change')).toBeTruthy();
-    expect(screen.getByTestId('workspace-root-default')).toBeTruthy();
-    expect(screen.getByText(/AI 只能在这个目录里修改文件；读取不受限/)).toBeTruthy();
-  });
-
-  it('w. 「恢复默认」把后端给的默认值原样提交（前端不写死路径）', async () => {
-    renderSettings();
-    // 等策略灌进表单（此时后端给的默认值才在 state 里），再点按钮
-    await waitFor(() => expect((screen.getByTestId('workspace-root-input') as HTMLInputElement).value).toBe('G:/ws-root'));
-    fireEvent.click(screen.getByTestId('workspace-root-default'));
+    await waitFor(() => expect(screen.getByTestId('permission-mode-switch')).toBeTruthy());
+    fireEvent.click(screen.getByText('先问我'));
     await waitFor(() => {
       const hit = (mockPost.mock.calls as unknown as Array<[string, any]>).some(
-        ([url, payload]) => url === '/settings/agent-policy' && payload?.workspace_root === 'G:/软件根',
+        ([url, payload]) => url === '/settings/ai-write-permission' && payload?.mode === 'workspace_write',
       );
       expect(hit).toBe(true);
     });
+  });
+
+  it('永久允许工具可撤销', async () => {
+    modeData = { mode: 'full', allowed_tools: ['save_chapter_content'] };
+    renderSettings();
+    await waitFor(() => expect(screen.getByTestId('revoke-allowed-tool-save_chapter_content')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('revoke-allowed-tool-save_chapter_content'));
+    await screen.findByText(/撤销「save_chapter_content」的永久允许/);
+    const confirms = screen.getAllByRole('button', { name: /撤\s*销/ });
+    fireEvent.click(confirms[confirms.length - 1]);
+    await waitFor(() => {
+      const hit = (mockPost.mock.calls as unknown as Array<[string, any]>).some(
+        ([url, payload]) => url === '/settings/ai-write-permission/revoke-tool' && payload?.tool === 'save_chapter_content',
+      );
+      expect(hit).toBe(true);
+    });
+  });
+
+  it('高级区外部操控三开关都在，文案明示临时/总是与关=撤销', async () => {
+    renderSettings();
+    await waitFor(() => expect(screen.getByTestId('capability-switch-computer_use')).toBeTruthy());
+    expect(screen.getByTestId('capability-switch-browser_control')).toBeTruthy();
+    expect(screen.getByTestId('capability-switch-app_launch')).toBeTruthy();
+    expect(screen.getByText(/临时允许/)).toBeTruthy();
+    expect(screen.getByText(/撤销总是允许/)).toBeTruthy();
   });
 });

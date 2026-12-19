@@ -53,7 +53,7 @@ playwright-report/
 test-results/
 
 # 排行榜历史数据缓存（体积大、可再生）
-cache/
+/cache/
 ranking_history/
 
 # PUA 映射缓存（运行时动态生成）
@@ -132,7 +132,7 @@ runtime/
 # 一次性排查 / 探针脚本（非测试资产，不入库）
 _tmp_*.py
 _test_chat.py
-check_*.py
+/check_*.py
 scan_errors.py
 scan_quick.py
 test_api.py
@@ -239,8 +239,8 @@ backend/_incubation_shell_backup_*.json
 .uploads/
 .trae-html-share-packages/
 # 更彻底：任何 _ 前缀 / logs_ 前缀的散件（已跟踪的不受影响，照常入库）
-_*.py
-_*.json
+/_*.py
+/_*.json
 _*.png
 logs_*.json
 # 例外：`_*.py` 会连包初始化文件一起吞掉（__init__.py 以 _ 开头），
@@ -325,7 +325,7 @@ dsh/patches/.state.json
 backend/data/tmp/
 backend/data/backups/
 backend/cache/
-cache/
+/cache/
 
 # T-195 上游供应商目录缓存（5.9MB 派生件，可随时重建，不进版本库）
 /backend/data/provider-upstream.json
@@ -356,5 +356,14 @@ id_rsa*
 backend/data/
 exports/
 downloads/
-models/
+/models/
 **/.auth_secret_key
+
+# 便携版打包输出目录（构建产物，不入库）
+/release/
+# 端到端测试运行数据（含登录 cookie 与本地模型配置，不入库）
+backend/data-e2e-skills/
+# 模型配置本地备份（可能含 apiKey，不入库）
+backend/config/model_config.json.bak*
+# 第三方插件本地检出（嵌套仓库对象已损坏，作为运行时数据不入库）
+backend/data/plugins/github-vlln-whale-girl/

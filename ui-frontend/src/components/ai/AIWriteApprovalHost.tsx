@@ -50,7 +50,7 @@ export function nudgeApprovalPull(): void {
 /** 拒绝/允许之后把焦点还给输入框（T-393 ⑥：别让用户的下一句话打在空中） */
 export function focusComposerInput(): boolean {
   if (typeof document === 'undefined') return false;
-  const region = document.querySelector(COMPOSER_SELECTOR) as HTMLElement | null;
+  const region = findVisibleComposer();
   if (!region) return false;
   const editable = region.querySelector(
     'textarea, input, [contenteditable="true"]',
@@ -89,13 +89,43 @@ export const COMPOSER_SELECTOR = '[data-ai-region="composer"]';
 /** 列表里工具名用等宽字（与卡片里的工具名同一套观感） */
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
+/** 面板壳标记（AssistantShell 打的；收起时 data-open="false" 且整块推到视口外） */
+export const SHELL_SELECTOR = '[data-ai-assistant-shell]';
+
 /**
- * 找输入区容器。面板可能后开、也可能被整块卸载，所以除了首帧还要盯 DOM 变化。
+ * 找**真正看得见**的输入区（批2 D-13：工单卡 portal 锚点与 ApprovalHost
+ * placement 共用同一判据，不再选 DOM 第一个 composer 插进隐藏面板）。
+ * 判据：①祖先壳没收起；②量得到尺寸时必须落在视口里。
+ * 量不到尺寸（jsdom/首帧）只认①。
+ */
+export function findVisibleComposer(
+  doc: Document | null = typeof document === 'undefined' ? null : document,
+): HTMLElement | null {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  const nodes = Array.from(doc.querySelectorAll(COMPOSER_SELECTOR)) as HTMLElement[];
+  for (const el of nodes) {
+    const shell = typeof el.closest === 'function' ? el.closest(SHELL_SELECTOR) : null;
+    if (shell && shell.getAttribute('data-open') === 'false') continue;
+    const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      const vw = typeof window === 'undefined' ? 0 : window.innerWidth;
+      const vh = typeof window === 'undefined' ? 0 : window.innerHeight;
+      if (vw > 0 && (rect.right <= 0 || rect.left >= vw)) continue;
+      if (vh > 0 && rect.bottom <= 0) continue;
+    }
+    return el;
+  }
+  return null;
+}
+
+/**
+ * 找可见输入区容器。面板开合只改 data-open/style（无 React 事件），
+ * observer 必须听 attributes 重选锚点，否则卡片留在已收起的面板里。
  */
 export function useComposerAnchor(): HTMLElement | null {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    const pick = () => document.querySelector(COMPOSER_SELECTOR) as HTMLElement | null;
+    const pick = () => findVisibleComposer();
     setAnchor(pick());
     if (typeof MutationObserver === 'undefined') return undefined;
     const observer = new MutationObserver(() => {
@@ -104,7 +134,11 @@ export function useComposerAnchor(): HTMLElement | null {
         return prev === next ? prev : next;
       });
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['data-open', 'class', 'style', 'hidden'],
+    });
+    window.addEventListener('resize', () => setAnchor(pick()));
     return () => observer.disconnect();
   }, []);
   return anchor;

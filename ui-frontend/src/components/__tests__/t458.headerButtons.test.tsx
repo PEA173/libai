@@ -103,6 +103,12 @@ const mount = () => {
   render(<App><MemoryRouter><GlobalAIAssistant /></MemoryRouter></App>);
 };
 
+
+const openMoreMenu = async () => {
+  fireEvent.click(document.querySelector('[data-testid="global-header-more"]') as HTMLElement);
+  await waitFor(() => expect(document.querySelector('[data-testid="memory-capsule-trigger"]')).toBeTruthy());
+};
+
 const header = () => document.querySelector('[data-testid="assistant-shell-header"]') as HTMLElement;
 const tool = (id: string) => header()?.querySelector('button[data-tool="' + id + '"]') as HTMLButtonElement | null;
 const toastText = () => [...document.querySelectorAll('.ant-message-notice')].map((n) => n.textContent || '').join(' | ');
@@ -240,6 +246,7 @@ describe('d 顶部「导出」：真的下载 + 有回执', () => {
   it('点导出 ⇒ 触发一次下载并提示已导出（以前成功是零反馈）', async () => {
     seed();
     mount();
+    await openMoreMenu();
     fireEvent.click(document.querySelector('[data-testid="conversation-export-trigger"]') as HTMLElement);
     await waitFor(() => expect(h.downloads.length).toBe(1));
     await waitFor(() => expect(toastText()).toContain('已导出'));
@@ -272,6 +279,7 @@ describe('f 顶部「搜索」：搜索栏真的打开（能输入）', () => {
   it('点搜索 ⇒ 出现会话内搜索输入框', async () => {
     seed();
     mount();
+    await openMoreMenu();
     fireEvent.click(document.querySelector('[data-testid="message-search-trigger"]') as HTMLElement);
     await waitFor(() => {
       const inputs = [...document.querySelectorAll('input')].map((i) => i.getAttribute('placeholder') || '');
@@ -285,6 +293,7 @@ describe('g 记忆胶囊 / 计划模式 / 成果画布：点开都有东西', ()
   it('记忆胶囊 ⇒ 弹层出现', async () => {
     seed();
     mount();
+    await openMoreMenu();
     fireEvent.click(document.querySelector('[data-testid="memory-capsule-trigger"]') as HTMLElement);
     await waitFor(() => expect(document.querySelector('[data-testid="memory-capsule-panel"]')).toBeTruthy());
   });

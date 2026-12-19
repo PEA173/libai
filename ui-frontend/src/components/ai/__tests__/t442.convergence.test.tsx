@@ -175,10 +175,9 @@ describe('T-442 联网只有一个变量', () => {
     expect(ownKeys).toEqual([]);
   });
 
-  it('源码：三处面板 + 创作面板的宿主都从共享件取同一个开关，请求都走 web_search 字段', () => {
+  it('源码：两处面板 + 创作面板的宿主都从共享件取同一个开关，请求都走 web_search 字段', () => {
     const files = {
       global: stripComments(read('components/GlobalAIAssistant.tsx')),
-      incubation: stripComments(read('components/incubation/AICopilotPanel.tsx')),
       editor: stripComments(read('views/editor/ChapterEditor.tsx')),
     };
     Object.entries(files).forEach(([name, src]) => {

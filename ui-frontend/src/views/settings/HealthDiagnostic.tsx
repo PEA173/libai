@@ -9,7 +9,6 @@ import {
 } from '@ant-design/icons';
 import client from '@/api/client';
 import { healthApi, type HealthIssue, type HealthCheckRecord, type DiagnoseResult } from '@/api/health';
-import { RankingSourceDiagnosticSection } from './RankingSourceDiagnosticSection';
 
 const { Text, Paragraph } = Typography;
 
@@ -93,7 +92,7 @@ const IssueCard: React.FC<{
         display: 'flex',
         gap: 12,
         padding: '14px 16px',
-        borderRadius: 10,
+        borderRadius: 'var(--ds-radius-control)',
         border: isError
           ? '1px solid var(--ds-error-border)'
           : isIncomplete
@@ -160,7 +159,7 @@ const IssueCard: React.FC<{
           >
             {issue.fix_label || '一键修复'}
           </Button>
-        ) : issue.goto ? (
+        ) : issue.goto && !issue.goto.startsWith('/settings/health') ? (
           <Button
             type="primary"
             icon={<ClearOutlined />}
@@ -169,7 +168,7 @@ const IssueCard: React.FC<{
             去处理
           </Button>
         ) : (
-          <Text type="secondary" style={{ fontSize: 12 }}>需手动处理</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>在本页按上方说明手动处理</Text>
         )}
       </div>
     </div>
@@ -183,6 +182,7 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const [loading, setLoading] = useState(true);
   const [scanMode, setScanMode] = useState<'fast' | 'deep'>('fast');
   const [diagFailed, setDiagFailed] = useState(false);
+  const [showCheckDetails, setShowCheckDetails] = useState(false);
   const [result, setResult] = useState<DiagnoseResult | null>(null);
   const [repairingId, setRepairingId] = useState<string | null>(null);
   const [logInfo, setLogInfo] = useState<{ dir: string; files: Record<string, { path: string; exists: boolean }> } | null>(null);
@@ -222,7 +222,9 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
           summary,
           checks: mergedChecks,
           issues: mergedIssues,
-          healthy: summary.error === 0 && summary.warning === 0 && summary.incomplete === 0,
+          // 健康与否以问题条目为准：信息级检查（如未启用本地模型/进程内缓存）不算问题；
+          // 但有未完成检查（incomplete）时不能报运行正常
+          healthy: mergedIssues.length === 0 && summary.incomplete === 0,
         });
       } else {
         setResult(null);
@@ -393,8 +395,15 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
 
   const issues = result?.issues ?? [];
   const checks = result?.checks ?? [];
-  const summary = result?.summary ?? { error: 0, warning: 0, ok: 0, incomplete: 0 };
-  const incompleteCount = summary.incomplete ?? 0;
+  // 顶部计数与问题列表同源：按问题条目计（信息级不进问题列表也不计数），
+  // 「运行正常」按逐项检查的 ok 数计。
+  const summary = {
+    error: issues.filter((i) => i.level === 'error').length,
+    warning: issues.filter((i) => i.level === 'warning').length,
+    incomplete: issues.filter((i) => i.level === 'incomplete').length,
+    ok: checks.filter((c) => c.status === 'ok').length,
+  };
+  const incompleteCount = summary.incomplete;
   const isHealthy = !diagFailed && !!result?.healthy;
   const problemCount = issues.length;
   const safeFixableCount = issues.filter((i) => i.fixable && i.fix_action && i.tier === 'L1').length;
@@ -414,22 +423,16 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
   };
 
   return (
-    <div style={embedded ? undefined : { padding: 24, maxWidth: 980, margin: '0 auto' }}>
+    <div style={embedded ? undefined : { padding: 24 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
         <div>
-          {embedded ? (
-            <Text strong style={{ fontSize: 15, color: 'var(--ds-text-primary)' }}>
-              系统健康诊断
-            </Text>
-          ) : (
-            <h2 style={{ margin: 0 }}>系统健康诊断</h2>
-          )}
+          {embedded ? null : <h2 style={{ margin: 0 }}>系统健康诊断</h2>}
           <Text type="secondary" style={{ fontSize: 13, display: 'block' }}>
             {diagFailed
               ? '本次诊断未能完成，请重试'
               : isHealthy
                 ? `一切正常（已完成${scanMode === 'deep' ? '深度' : '快速'}体检）`
-                : `共发现 ${problemCount} 项需要关注`}
+                : `需要处理 ${summary.error} 项 · 需要注意 ${summary.warning} 项`}
           </Text>
         </div>
         <Space wrap>
@@ -443,8 +446,7 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
             快速检测
           </Button>
           <Button
-            type={scanMode === 'deep' ? 'default' : 'primary'}
-            ghost={scanMode !== 'deep'}
+            type={scanMode === 'deep' ? 'primary' : 'default'}
             onClick={() => void fetchAll('deep')}
             icon={<RadarChartOutlined />}
             loading={loading && scanMode === 'deep'}
@@ -461,7 +463,8 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
 
       {/* 批次 S / P0-1：真实日志落点展示，路径来自后端，不编造 */}
       {logInfo && (
-        <div style={{ marginBottom: 20, padding: '8px 12px', border: '1px solid var(--ds-border)', borderRadius: 6 }}>
+        <details style={{ marginBottom: 20, padding: '8px 12px', border: '1px solid var(--ds-border)', borderRadius: 6 }}>
+          <summary style={{ fontSize: 12, cursor: 'pointer', color: 'var(--ds-text-secondary)' }}>日志位置（排查问题时用）</summary>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
             <Text type="secondary" style={{ fontSize: 12 }}>日志目录</Text>
             <Text copyable style={{ fontSize: 12, wordBreak: 'break-all' }}>{logInfo.dir}</Text>
@@ -469,7 +472,7 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 4 }}>
             {Object.entries(logInfo.files).map(([key, f]) => (
               <Text key={key} type="secondary" style={{ fontSize: 11 }}>
-                {key}：{f.exists ? '已生成' : '尚未生成'}
+                {{ app: '运行日志', startup: '启动日志', exit: '退出日志', backend: '后端日志' }[key] || '日志'}：{f.exists ? '已生成' : '尚未生成'}
               </Text>
             ))}
           </div>
@@ -480,7 +483,7 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
               </Text>
             </div>
           )}
-        </div>
+        </details>
       )}
 
       {diagFailed && (
@@ -604,20 +607,44 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
           size="small"
           style={{ marginBottom: 20 }}
         >
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {checks.map((c) => (
-              <Tag key={c.id} color={checkTagColor(c.status)} style={{ marginInlineEnd: 0, padding: '4px 8px' }}>
-                {checkTagIcon(c.status)}
-                <span>{c.title}：{c.summary}</span>
-                <span style={{ opacity: 0.65, marginLeft: 6 }}>{c.elapsed_ms}ms</span>
-              </Tag>
-            ))}
+          {/* 批3 P2-9：正常项不再一排绿胶囊，汇总一句 + 按需展开；计数以明细本身为准 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <Text type="secondary" style={{ fontSize: 13 }}>
+              共 {checks.length} 项：正常 {checks.filter((c) => c.status === 'ok').length} 项
+              {checks.some((c) => c.status !== 'ok')
+                ? problemCount > 0
+                  ? ` · 未通过 ${checks.filter((c) => c.status !== 'ok').length} 项检查（对应上方 ${problemCount} 项问题）`
+                  : ` · 另有 ${checks.filter((c) => c.status !== 'ok').length} 项信息提示（不算问题）`
+                : ' · 全部通过'}
+            </Text>
+            <Button size="small" type="link" onClick={() => setShowCheckDetails((v) => !v)}>
+              {showCheckDetails ? '收起明细' : '查看逐项明细'}
+            </Button>
           </div>
+          {showCheckDetails && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
+              {checks.map((c) => (
+                <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                  <Tag color={checkTagColor(c.status)} style={{ marginInlineEnd: 0 }}>
+                    {checkTagIcon(c.status)}{c.status === 'ok' ? '正常' : c.status === 'error' ? '异常' : c.status === 'warning' ? '注意' : '未查完'}
+                  </Tag>
+                  <span style={{ color: 'var(--ds-text-primary)' }}>{c.title}</span>
+                  <Text type="secondary">{c.summary}</Text>
+                  <Text type="secondary" style={{ marginLeft: 'auto' }}>{c.elapsed_ms}ms</Text>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
       )}
 
-      {/* 排行榜数据源健康与连通性 */}
-      <RankingSourceDiagnosticSection />
+      {/* 榜单数据源表移回扫榜页（B42）：健康页只留状态摘要 + 跳转，不再塞整表与 8 个同步入口 */}
+      <Card size="small" title="榜单数据源" style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <Text type="secondary" style={{ fontSize: 13 }}>各平台榜单的同步状态与手动同步在「扫榜」页查看。</Text>
+          <Button size="small" onClick={() => navigate('/ranking')}>去扫榜页</Button>
+        </div>
+      </Card>
     </div>
   );
 };

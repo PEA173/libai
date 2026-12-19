@@ -56,8 +56,10 @@
     color: var(--ds-text-primary);
   }
 
+  /* P2 统一焦点环：实色钢蓝（亮色 accent 对白底约 5.9:1），不用半透明弱环；
+     深色 accent 为近白，在深底上同样可见。组件级 :focus-visible 规则须同值。 */
   *:focus-visible {
-    outline: 2px solid var(--ds-focus-ring);
+    outline: 2px solid var(--ds-accent);
     outline-offset: 1px;
   }
 }
@@ -72,13 +74,16 @@
     @apply bg-transparent;
   }
 
+  /* P2 全局细滚动条：6px、令牌色、悬停加深；隐藏滚动条只许用于标签条/
+     页签横滚等有替代导航出口的区域（components.css 内逐处注明）。 */
   ::-webkit-scrollbar-thumb {
-    @apply bg-dark-300 rounded-full;
+    background: var(--ds-border-strong);
+    border-radius: 999px;
     transition: background-color 0.15s ease;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    @apply bg-dark-400;
+    background: var(--ds-text-tertiary);
   }
 
   ::-webkit-scrollbar-corner {

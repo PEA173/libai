@@ -60,7 +60,7 @@ function isDestructiveRequest(config: InternalAxiosRequestConfig): boolean {
   const url = String(config.url || '');
   if (method === 'delete') return true;
   if (method !== 'post') return false;
-  return /(?:batch-delete|audit-clear|audit\/clear|memory\/clear|data\/clear|gene-blocks\/clear|preferences\/settings\/reset|key-pools\/reset|local-models\/(?:delete|cleanup)|import\/delete-document|import-file|cleanup-failed|\/remove\/)(?:\?|$)/.test(url);
+  return /(?:settings\/mobile\/(?:tunnel\/(?:start|stop|pin|auto-start)|features|public-url|lan-remote|preferred-ip|test-url)|settings\/update\/apply|batch-delete|audit-clear|audit\/clear|memory\/clear|data\/clear|gene-blocks\/clear|preferences\/settings\/reset|key-pools\/reset|local-models\/(?:delete|cleanup)|import\/delete-document|import-file|cleanup-failed|\/remove\/)(?:\?|$)/.test(url);
 }
 
 // 请求拦截器（async：删除请求首次发出前可能需要先取本机设备密钥）
@@ -77,6 +77,24 @@ const requestInterceptor = async (config: InternalAxiosRequestConfig) => {
     }
   } catch (err) {
     console.warn('[API] 解析 URL 鉴权参数失败:', err);
+  }
+  // 扫码落地：URL 里的 PIN 一次写入会话并从地址栏清除，之后每个 API 请求
+  // 带 X-Libai-Pin 头（后端同时种 HttpOnly cookie 覆盖 fetch/WS 通道）
+  try {
+    const pinParams = new URLSearchParams(window.location.search);
+    const qPin = pinParams.get('pin');
+    if (qPin && qPin.trim()) {
+      sessionStorage.setItem('lizuihaoshi_mobile_token', qPin.trim());
+      pinParams.delete('pin');
+      const nextUrl = window.location.pathname + (pinParams.toString() ? `?${pinParams.toString()}` : '') + window.location.hash;
+      window.history.replaceState({}, '', nextUrl);
+    }
+    const sessionPin = sessionStorage.getItem('lizuihaoshi_mobile_token');
+    if (sessionPin && config.headers) {
+      config.headers['X-Libai-Pin'] = sessionPin;
+    }
+  } catch (err) {
+    console.warn('[API] 解析 URL PIN 参数失败:', err);
   }
   let token = localStorage.getItem('token');
   if (!token && isDestructiveRequest(config) && !isRemoteAccess()) {
@@ -118,6 +136,8 @@ export function toChineseError(msg: unknown): string {
   if (msg === null || msg === undefined) return '请求失败';
   const text = String(msg).trim();
   if (!text) return '请求失败';
+  // 中英混合的后端原文（如「获取章节内容失败: No module named 'bs4'」）也要翻译尾巴
+  if (/no module named|modulenotfounderror/i.test(text)) return '后端缺少运行组件，请重启软件或重新安装后重试';
   if (containsChinese(text)) return text;
 
   const lower = text.toLowerCase();
@@ -157,6 +177,8 @@ export function toChineseError(msg: unknown): string {
     ['request timeout', '请求超时，请稍后重试'],
     ['timed out', '请求超时，请稍后重试'],
     ['service unavailable', '服务暂时不可用，请稍后重试'],
+    ['no module named', '后端缺少运行组件，请重启软件或重新安装后重试'],
+    ['modulenotfounderror', '后端缺少运行组件，请重启软件或重新安装后重试'],
     ['internal server error', '服务器内部错误'],
     ['too many requests', '请求过于频繁，请稍后再试'],
     ['rate limit', '请求过于频繁，请稍后再试'],

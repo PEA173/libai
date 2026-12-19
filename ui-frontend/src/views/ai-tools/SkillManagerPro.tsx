@@ -27,7 +27,7 @@ import {
 import {
   SKILL_ACTION_DELETE, SKILL_ACTION_DISABLE, SKILL_ACTION_DISCARD, SKILL_ACTION_EDIT_BODY,
   SKILL_ACTION_ENABLE, SKILL_ACTION_RESTORE_DEFAULT, SKILL_ACTION_SAVE_BODY,
-  SKILL_ARCHIVED_EMPTY, SKILL_ARCHIVED_HINT, SKILL_ARCHIVED_SECTION,
+  SKILL_ARCHIVED_HINT, SKILL_ARCHIVED_SECTION,
   SKILL_BUILTIN_UNDELETABLE, SKILL_DELETE_CONFIRM_BODY, SKILL_DELETE_CONFIRM_OK, SKILL_DELETE_OK,
   SKILL_DISABLE_CONFIRM_BODY, SKILL_DISABLE_CONFIRM_TITLE, SKILL_DISABLE_OK, SKILL_ENABLE_OK,
   SKILL_MODIFIED_HINT, SKILL_MODIFIED_TAG, SKILL_ORIGINAL_KEPT_HINT,
@@ -125,6 +125,8 @@ export default function SkillManagerPro() {
   const [skills, setSkills] = useState<BackendSkill[]>([]);
   const [activeIds, setActiveIds] = useState<string[]>([]);
   const [configured, setConfigured] = useState(false);
+  /** 启用状态读不到时为 true：开关状态未知，禁止按「默认全开」谎报（批2D） */
+  const [activeUnknown, setActiveUnknown] = useState(false);
   const [storage, setStorage] = useState<SkillStorageInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -132,6 +134,7 @@ export default function SkillManagerPro() {
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'on' | 'off'>('all');
   const [sortBy, setSortBy] = useState<'default' | 'name' | 'source'>('default');
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [view, setView] = useState<'rows' | 'cards'>('rows');
 
   // 创建
@@ -177,6 +180,8 @@ export default function SkillManagerPro() {
       // 停用列表以后端为准；老后端没有这个字段时按空处理（不谎报）
       setArchived(archivedRes?.data?.items ?? data?.archived ?? []);
       if (storageRes?.data) setStorage(storageRes.data);
+      const activeOk = Boolean(activeRes) && activeRes?.code === 0;
+      setActiveUnknown(!activeOk);
       const configuredNow = Boolean(activeRes?.data?.is_configured);
       setConfigured(configuredNow);
       setActiveIds(activeRes?.data?.active_skill_ids ?? []);
@@ -216,6 +221,7 @@ export default function SkillManagerPro() {
       const r = await skillApi.setActive(nextIds);
       if (r?.code === 0) {
         setConfigured(true);
+        setActiveUnknown(false);
         setActiveIds(nextIds);
       } else {
         message.error(r?.message || '切换失败');
@@ -467,20 +473,22 @@ export default function SkillManagerPro() {
 
   const rescan = useCallback(async () => {
     const r = await skillApi.rescanStorage();
-    if (r?.code === 0) { message.success('已重新扫描技能目录'); await load(); }
-    else message.error(r?.message || '扫描失败');
+    if (r?.code === 0) { message.success('技能列表已刷新'); await load(); }
+    else message.error(r?.message || '刷新失败');
   }, [message, load]);
 
-  const copyRoot = useCallback(async () => {
-    const root = storage?.root || '';
-    if (!root) return;
-    try { await navigator.clipboard.writeText(root); message.success('路径已复制'); }
-    catch { message.warning('复制失败，请手动选择路径'); }
-  }, [storage, message]);
+  /** 批4D 自适应：用户只写中文名，英文编号自动生成（原样英文名保留） */
+  const autoSkillId = (raw: string): string => {
+    const s = String(raw || '').trim();
+    if (/^[a-z0-9][a-z0-9_-]*$/i.test(s)) return s.toLowerCase().replace(/_/g, '-');
+    let h = 0; for (const ch of s) h = ((h * 31) + ch.codePointAt(0)!) >>> 0;
+    const ascii = s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    return `${ascii ? ascii + '-' : 'skill-'}${h.toString(36)}`;
+  };
 
   const submitCreate = useCallback(async () => {
     const v = await createForm.validateFields();
-    const r = await skillApi.save({ name: v.name, description: v.description, when_to_use: v.when_to_use, prompt: v.prompt });
+    const r = await skillApi.save({ name: autoSkillId(v.name), description: v.description, when_to_use: v.when_to_use, prompt: v.prompt });
     if (r?.code === 0) { message.success('技能已创建'); setCreateOpen(false); createForm.resetFields(); await load(); }
     else message.error(r?.message || '创建失败');
   }, [createForm, message, load]);
@@ -524,9 +532,6 @@ export default function SkillManagerPro() {
           <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {s.name}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {s.slug || s.id}
-          </div>
         </div>
         <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.label}</Tag>
         {s.modified && <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>{SKILL_MODIFIED_TAG}</Tag>}
@@ -540,7 +545,7 @@ export default function SkillManagerPro() {
             </div>
           )}
         </div>
-        <Switch size="small" checked={active} disabled={s.tier === 'system'} onChange={(v) => void toggle(s, v)} />
+        <Switch size="small" checked={active} disabled={s.tier === 'system' || activeUnknown} onChange={(v) => void toggle(s, v)} />
         <Space size={2}>
           <Tooltip title="详情">
             <Button size="small" type="text" aria-label="详情" icon={<EyeOutlined />} onClick={() => void openDetail(s)} />
@@ -564,35 +569,40 @@ export default function SkillManagerPro() {
   };
 
   return (
-    <div style={{ padding: '18px 22px', maxWidth: 1280, margin: '0 auto' }}>
+    <div style={{ padding: '18px 24px' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 4 }}>
         <ThunderboltOutlined style={{ color: 'var(--ds-primary)' }} />
         <Text strong style={{ fontSize: 17 }}>技能管理</Text>
         <Text type="secondary" style={{ fontSize: 12 }}>
-          创作技能 {stats.total} 项（已开启 {stats.active}）· 我的 {stats.custom} · 自动学习 {stats.learned}
+          创作技能 {stats.total} 项（{activeUnknown ? '开启状态未知' : `已开启 ${stats.active}`}）· 我的 {stats.custom} · 自动学习 {stats.learned}
         </Text>
       </div>
       <Text type="secondary" style={{ fontSize: 12 }}>
-        开启的创作技能会在写作、拆书、扫榜和封面创作时自动生效；内置技能可以改正文并随时恢复默认，自定义技能支持新建与删除。
+        开启的技能会在相关场景被按需加载（不是每轮全量注入）；关掉的技能不会被加载。内置技能可以改正文并随时恢复默认，自定义技能支持新建与删除。
       </Text>
 
       {loadError && <Alert type="error" showIcon description={loadError} style={{ marginTop: 12 }} />}
+      {activeUnknown && (
+        <Alert
+          type="warning" showIcon style={{ marginTop: 12 }}
+          description="技能开启状态暂时读不到，下面的开关位置不代表真实状态，已暂时禁用切换；点「刷新技能列表」重试。"
+        />
+      )}
 
       {/* 本地技能目录快捷操作（去除技术实现细节与重复冲突统计） */}
       <Card size="small" style={{ marginTop: 12, borderRadius: 10 }} styles={{ body: { padding: '10px 14px' } }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <FolderOpenOutlined style={{ color: 'var(--ds-warning-500)' }} />
           <Text strong style={{ fontSize: 13 }}>技能文件夹</Text>
-          <Tag color={storage?.exists ? 'green' : 'red'} style={{ margin: 0 }}>
-            {storage?.exists ? '已就绪' : '目录缺失'}
+          <Tag color={storage ? (storage.exists ? 'green' : 'red') : 'default'} style={{ margin: 0 }}>
+            {storage ? (storage.exists ? '已就绪' : '目录缺失') : '状态未知'}
           </Tag>
           <Text type="secondary" style={{ fontSize: 12 }}>
             创作技能占用 {fmtBytes(storage?.stats.product_bytes ?? 0)} · 系统提示词 {fmtBytes(storage?.stats.system_bytes ?? 0)}，所有修改均保留历史记录，可随时恢复默认
           </Text>
           <div style={{ flex: 1 }} />
           <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void openStorage()}>打开目录</Button>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => void rescan()}>重新扫描</Button>
-          <Button size="small" onClick={() => void copyRoot()}>复制路径</Button>
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => void rescan()}>刷新技能列表</Button>
           <Button size="small" onClick={() => setSystemDrawerOpen(true)}>系统提示词</Button>
         </div>
       </Card>
@@ -613,6 +623,10 @@ export default function SkillManagerPro() {
             { label: `学习 ${stats.learned}`, value: 'gepa' },
           ]}
         />
+        <Button type="text" size="small" onClick={() => setShowMoreFilters((v) => !v)}>
+          {showMoreFilters ? '收起筛选' : '更多筛选'}
+        </Button>
+        {showMoreFilters && (<>
         <Select
           value={statusFilter} style={{ width: 120 }}
           onChange={(v) => setStatusFilter(v)}
@@ -627,8 +641,8 @@ export default function SkillManagerPro() {
           value={view} onChange={(v) => setView(v as 'rows' | 'cards')}
           options={[{ label: '行列表', value: 'rows' }, { label: '卡片', value: 'cards' }]}
         />
+        </>)}
         <div style={{ flex: 1 }} />
-        <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>刷新</Button>
         <Button icon={<ImportOutlined />} onClick={pickImport} loading={importing}>导入</Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建技能</Button>
       </div>
@@ -646,12 +660,10 @@ export default function SkillManagerPro() {
                 <Space size={6} wrap style={{ marginBottom: 10 }}>
                   <Tag color={sourceMeta(detail.type).color}>{sourceMeta(detail.type).label}</Tag>
                   {detailModified && <Tag color="gold">{SKILL_MODIFIED_TAG}</Tag>}
-                  <Text type="secondary" style={{ fontSize: 12 }}>{detail.slug || detail.id}</Text>
                   {detailKind !== 'learned' && <Tag color="green">{SKILL_ACTION_EDIT_BODY}</Tag>}
                 </Space>
                 <Paragraph style={{ fontSize: 12, marginBottom: 4 }}>{detail.description}</Paragraph>
                 {detail.when_to_use && <div style={{ fontSize: 12, marginBottom: 8 }}>触发时机：{detail.when_to_use}</div>}
-                <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 8 }}>{detail.path}</div>
                 {usedBy.length > 0 && (
                   <div style={{ fontSize: 12, marginBottom: 8 }}>
                     <span style={{ color: 'var(--ds-text-tertiary)', marginRight: 6 }}>被使用于：</span>
@@ -817,9 +829,9 @@ export default function SkillManagerPro() {
               const builtin = isBuiltinSkill(s);
               return (
                 <Card
-                  key={`${s.type}:${s.id}`} size="small" style={{ borderRadius: 10, opacity: isActive(s) ? 1 : 0.55 }}
+                  key={`${s.type}:${s.id}`} size="small" style={{ borderRadius: 'var(--ds-radius-control)', opacity: isActive(s) ? 1 : 0.55 }}
                   title={<span style={{ fontSize: 13 }}>{s.name}</span>}
-                  extra={<Switch size="small" checked={isActive(s)} onChange={(v) => void toggle(s, v)} />}
+                  extra={<Switch size="small" checked={isActive(s)} disabled={activeUnknown} onChange={(v) => void toggle(s, v)} />}
                 >
                   <Space size={4} style={{ marginBottom: 6 }}>
                     <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.label}</Tag>
@@ -864,7 +876,7 @@ export default function SkillManagerPro() {
             return (
               <List.Item
                 key={`${s.type}:${s.id}`}
-                actions={[<Switch key="switch" size="small" checked disabled aria-label={`${s.name}开关`} />]}
+                actions={[<Tag key="always-on" color="blue">系统规则 · 常开</Tag>]}
               >
                 <List.Item.Meta
                   title={<span style={{ fontSize: 13 }}>{s.name}</span>}
@@ -896,9 +908,6 @@ export default function SkillManagerPro() {
           title={<Space size={6}><StopOutlined /><Text strong style={{ fontSize: 13 }}>{SKILL_ARCHIVED_SECTION}（{archived.length}）</Text></Space>}
           extra={<Text type="secondary" style={{ fontSize: 11 }}>{SKILL_ARCHIVED_HINT}</Text>}
         >
-          {archived.length === 0 ? (
-            <Text type="secondary" style={{ fontSize: 12 }}>{SKILL_ARCHIVED_EMPTY}</Text>
-          ) : (
             <List
               size="small"
               dataSource={archived}
@@ -923,7 +932,6 @@ export default function SkillManagerPro() {
                 </List.Item>
               )}
             />
-          )}
         </Card>
       )}
 
@@ -933,13 +941,13 @@ export default function SkillManagerPro() {
         onOk={() => void submitCreate()} okText="创建" width={640} destroyOnClose
       >
         <Form form={createForm} layout="vertical">
-          <Form.Item name="name" label="技能名称（英文 id，小写连字符）" rules={[{ required: true, message: '请输入技能名称' }]}>
-            <Input placeholder="例如：climax_scene_pacer" />
+          <Form.Item name="name" label="技能名称" rules={[{ required: true, message: '请输入技能名称' }]}>
+            <Input placeholder="例如：高潮节奏把控（编号会自动生成）" />
           </Form.Item>
           <Form.Item name="description" label="描述">
             <Input placeholder="一句话说明这个技能做什么" />
           </Form.Item>
-          <Form.Item name="when_to_use" label="触发时机（关键词）">
+          <Form.Item name="when_to_use" label="什么时候用它（可不填）">
             <Input placeholder="例如：高潮设计，伏笔回收" />
           </Form.Item>
           <Form.Item name="prompt" label="技能正文" rules={[{ required: true, message: '请输入正文' }]}>

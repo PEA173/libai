@@ -146,10 +146,9 @@ describe('P1-7 e/f. 全仓唯一真源 + 三面板接线', () => {
     expect(hits[0].replace(/\\/g, '/')).toContain('ComposerAuthorRulesToggle');
   });
 
-  it('三份面板都 import 并渲染 ComposerAuthorRulesToggle；发送方都走 authorRulesPayload', () => {
+  it('两份面板都 import 并渲染 ComposerAuthorRulesToggle；发送方都走 authorRulesPayload', () => {
     for (const rel of [
       'components/GlobalAIAssistant.tsx',
-      'components/incubation/AICopilotPanel.tsx',
       'views/editor/AIChatPanel.tsx',
     ]) {
       const src = stripComments(read(rel));
@@ -159,7 +158,6 @@ describe('P1-7 e/f. 全仓唯一真源 + 三面板接线', () => {
     // AIChatPanel 只消费 props，不持请求，所以不要求它 import payload 映射。
     for (const rel of [
       'components/GlobalAIAssistant.tsx',
-      'components/incubation/AICopilotPanel.tsx',
       'views/editor/ChapterEditor.tsx',
     ]) {
       const src = stripComments(read(rel));

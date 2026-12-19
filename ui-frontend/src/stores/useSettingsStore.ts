@@ -411,6 +411,11 @@ const syncSettingsToBackend = async (
               contextWindow: m.contextWindow || undefined,
               reasoningEfforts: Array.isArray(m.reasoningEfforts) ? m.reasoningEfforts : undefined,
               defaultReasoningEffort: m.reasoningEfforts && m.reasoningEfforts.length > 0 ? (m.defaultReasoningEffort || undefined) : undefined,
+              providerId: m.providerId || undefined,
+              imageParams: m.imageParams || undefined,
+              videoParams: m.videoParams || undefined,
+              architecture: m.architecture || undefined,
+              parameterSchema: m.parameterSchema || undefined,
             };
           }),
         defaultModelId: defaultModelId,
@@ -445,10 +450,28 @@ const syncSettingsToBackend = async (
         // 响应体解析失败：保留脏标记（下次同步重试，幂等 unchanged 无噪声）
       }
     }
+    if (!resp.ok) {
+      console.warn('[useSettingsStore] 同步配置到后端失败: HTTP', resp.status);
+      notifyModelSyncFailure();
+      return false;
+    }
+    return true;
   } catch (e) {
     console.warn('[useSettingsStore] 同步配置到后端失败:', e);
+    notifyModelSyncFailure();
+    return false;
   }
 };
+
+/** 同步失败必须让用户看见，绝不静默假成功。 */
+function notifyModelSyncFailure(): void {
+  try {
+    window.dispatchEvent(new CustomEvent('libai:model-config-sync-failed'));
+  } catch { /* 非浏览器环境 */ }
+  void import('antd').then((m) => {
+    m.message.error('模型配置保存失败，已恢复到保存前状态，请检查后端后重试');
+  }).catch(() => {});
+}
 
 interface SettingsState {
   /** 渲染用的**结果**（两档）：App.tsx 据此同步 data-theme / .dark 与 antd algorithm。 */
@@ -457,7 +480,7 @@ interface SettingsState {
   themeMode: ThemeMode;
   /** 全局界面密度（紧凑 / 标准 / 宽松，对应 --ui-scale 缩放比例） */
   uiDensity: UiDensity;
-  /** 作品封面柔焦氛围背景场开关（默认开启，仅在作品有封面时于编辑器底层柔和显现） */
+  /** 编辑器氛围背景开关（默认开启；封面柔焦或内置渐变，无封面不灰死，来源/强度见 atmospherePrefs） */
   worldBackdropEnabled: boolean;
   language: 'zh-CN' | 'en-US';
   sidebarCollapsed: boolean;
@@ -543,9 +566,9 @@ interface SettingsState {
   setAutoSaveInterval: (interval: number) => void;
 
   setModels: (models: ModelConfig[]) => void;
-  addModel: (model: ModelConfig) => Promise<void>;
-  updateModel: (id: string, data: Partial<ModelConfig>) => Promise<void>;
-  deleteModel: (id: string) => Promise<void>;
+  addModel: (model: ModelConfig) => Promise<boolean>;
+  updateModel: (id: string, data: Partial<ModelConfig>) => Promise<boolean>;
+  deleteModel: (id: string) => Promise<boolean>;
   setCurrentModel: (id: string | null) => void;
   /** 设置当前推理强度（'off' 或模型声明的档位）；切模型时自动收敛到模型默认值 */
   setReasoningEffort: (effort: string) => void;
@@ -724,20 +747,29 @@ export const useSettingsStore = create<SettingsState>()(
       setAutoSaveInterval: (autoSaveInterval) => set({ autoSaveInterval }),
 
       setModels: (models) => set({ models }),
-      addModel: (model) => {
+      addModel: async (model) => {
+        const prev = get().models;
         set((state: SettingsState) => ({ models: [...state.models, model] }));
         const s = get();
-        return syncSettingsToBackend(s.models, s.currentModelId, s.marketAnalysisPrompt, s.rankingAnalysisPrompt, s.deconstructPrompt, s.fusionPrompt, s.rankingScanPrompt, s.featureModelMapping);
+        const ok = await syncSettingsToBackend(s.models, s.currentModelId, s.marketAnalysisPrompt, s.rankingAnalysisPrompt, s.deconstructPrompt, s.fusionPrompt, s.rankingScanPrompt, s.featureModelMapping);
+        if (!ok) set({ models: prev });
+        return ok;
       },
-      updateModel: (id, data) => {
+      updateModel: async (id, data) => {
+        const prev = get().models;
         set((state: SettingsState) => ({ models: state.models.map((m: ModelConfig) => (m.id === id ? { ...m, ...data } : m)) }));
         const s = get();
-        return syncSettingsToBackend(s.models, s.currentModelId, s.marketAnalysisPrompt, s.rankingAnalysisPrompt, s.deconstructPrompt, s.fusionPrompt, s.rankingScanPrompt, s.featureModelMapping);
+        const ok = await syncSettingsToBackend(s.models, s.currentModelId, s.marketAnalysisPrompt, s.rankingAnalysisPrompt, s.deconstructPrompt, s.fusionPrompt, s.rankingScanPrompt, s.featureModelMapping);
+        if (!ok) set({ models: prev });
+        return ok;
       },
-      deleteModel: (id) => {
+      deleteModel: async (id) => {
+        const prev = get().models;
         set((state: SettingsState) => ({ models: state.models.filter((m: ModelConfig) => m.id !== id) }));
         const s = get();
-        return syncSettingsToBackend(s.models, s.currentModelId, s.marketAnalysisPrompt, s.rankingAnalysisPrompt, s.deconstructPrompt, s.fusionPrompt, s.rankingScanPrompt, s.featureModelMapping);
+        const ok = await syncSettingsToBackend(s.models, s.currentModelId, s.marketAnalysisPrompt, s.rankingAnalysisPrompt, s.deconstructPrompt, s.fusionPrompt, s.rankingScanPrompt, s.featureModelMapping);
+        if (!ok) set({ models: prev });
+        return ok;
       },
       setCurrentModel: (currentModelId) => set((state: SettingsState) => {
         const nextModels = state.models.map(m => ({ ...m, isDefault: m.id === currentModelId }));
@@ -1016,6 +1048,10 @@ export const useSettingsStore = create<SettingsState>()(
                 contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
                 reasoningEfforts: Array.isArray(m.reasoningEfforts) ? (m.reasoningEfforts as string[]) : undefined,
                 defaultReasoningEffort: typeof m.defaultReasoningEffort === 'string' ? m.defaultReasoningEffort : undefined,
+                imageParams: m.imageParams && typeof m.imageParams === 'object' ? m.imageParams : undefined,
+                videoParams: m.videoParams && typeof m.videoParams === 'object' ? m.videoParams : undefined,
+                architecture: typeof m.architecture === 'string' ? m.architecture : undefined,
+                parameterSchema: m.parameterSchema && typeof m.parameterSchema === 'object' ? m.parameterSchema : undefined,
               };
             });
 

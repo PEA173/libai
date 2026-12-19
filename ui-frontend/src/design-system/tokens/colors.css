@@ -1,82 +1,127 @@
 /* ========================================
  * Design System V2 — Color Tokens（唯一颜色来源）
- * 典雅工坊风格：宣纸白瓷暖白高阶亮色 + 黑曜石 Obsidian 沉浸深色（VVD 级微光照度）
+ * 典雅工坊风格：中性浅灰高阶亮色 + 黑曜石 Obsidian 沉浸深色（VVD 级微光照度）
  * ======================================== */
 
 :root {
   color-scheme: light;
 
-  /* 画布层级（宣纸白瓷暖白工作室画布：温润护眼，消除纯白眩光与冷钢蓝） */
-  --ds-canvas: #f8f7f4;
-  --ds-canvas-secondary: #f1efe9;
-  --ds-canvas-tertiary: #e7e4dc;
+  /* 画布层级（中性浅灰画布：白色卡片靠细边框与轻阴影分层） */
+  --ds-canvas: #f5f5f7;
+  --ds-canvas-secondary: #eeeef1;
+  --ds-sidebar-bg: #fbfbfd;
+  --ds-canvas-tertiary: #e8e8ed;
 
   /* 表面层级（拉开 L1 卡片 / L2 抬升 / L3 浮层三档微暖景深，解决全 #fff 扁平坍塌） */
   --ds-surface: #ffffff;
-  --ds-surface-elevated: #fffdf9;
-  --ds-surface-raised: #fcfaf5;
-  --ds-paper-editor: #fdfbf7;
-  --ds-surface-hover: rgba(20, 20, 19, 0.038);
-  --ds-surface-pressed: rgba(20, 20, 19, 0.068);
-  --ds-surface-selected: rgba(20, 20, 19, 0.055);
+  --ds-surface-elevated: #ffffff;
+  --ds-surface-raised: #fbfbfd;
+  --ds-paper-editor: #fdfcf8;
+  --ds-surface-hover: rgba(29, 29, 31, 0.03);
+  --ds-surface-pressed: rgba(29, 29, 31, 0.05);
+  --ds-surface-selected: rgba(66, 74, 122, 0.07);
 
-  /* 文字层级（徽墨暖黑高对比阶梯，适配长篇网文沉浸码字） */
-  --ds-text-primary: #141413;
-  --ds-text-prose: #262523;
-  --ds-text-secondary: #65625d;
-  --ds-text-tertiary: #96918a;
-  --ds-text-disabled: #cbc6bc;
+  /* 文字层级（中性墨黑高对比阶梯，适配长篇网文沉浸码字） */
+  --ds-text-primary: #1d1d1f;
+  --ds-text-prose: #2c2c2e;
+  --ds-text-secondary: #515154;
+  /* 三级文字 P2 核对比度：#636368 在白卡 5.97 / 画布 5.49 / 次画布 5.16 /
+     胶囊底 5.07 / 三级画布 4.89，均 ≥4.5:1（旧 #6e6e73 灰底仅 4.15–4.38）。
+     disabled 为不可用态，WCAG 豁免，不在此列。深色三级字不在本批（不动深色）。 */
+  --ds-text-tertiary: #636368;
+  --ds-text-disabled: #aeaeb2;
   --ds-text-inverse: #ffffff;
 
   /* 边框 / 分隔 / 焦点 */
-  --ds-border: rgba(20, 20, 19, 0.08);
-  --ds-border-hover: rgba(20, 20, 19, 0.15);
-  --ds-separator: rgba(20, 20, 19, 0.055);
-  --ds-focus-ring: rgba(37, 99, 235, 0.22);
+  --ds-border: rgba(29, 29, 31, 0.08);
+  --ds-border-hover: rgba(29, 29, 31, 0.14);
+  --ds-separator: rgba(29, 29, 31, 0.06);
+  --ds-focus-ring: rgba(66, 74, 122, 0.22);
 
-  /* 物理内高光体系（白瓷工坊上沿微光） */
+  /* 物理内高光体系（白色表面上沿微光） */
   --ds-edge-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --ds-edge-highlight-hover: inset 0 1px 0 rgba(255, 255, 255, 1);
 
   /* 输入框 / 胶囊底托 */
-  --ds-field-bg: rgba(20, 20, 19, 0.028);
-  --ds-field-border: rgba(20, 20, 19, 0.08);
-  --ds-pill-bg: rgba(20, 20, 19, 0.04);
+  --ds-field-bg: rgba(29, 29, 31, 0.025);
+  --ds-field-border: rgba(29, 29, 31, 0.08);
+  --ds-pill-bg: #ececf0;
   --ds-pill-active-bg: #ffffff;
 
-  /* 强调色（清爽靛蓝主色 + 金番脆梨品牌点缀色） */
-  --ds-accent: #2563eb;
-  --ds-accent-hover: #1d4ed8;
-  --ds-accent-pressed: #1e40af;
-  --ds-accent-soft: rgba(37, 99, 235, 0.08);
-  --ds-brand-pear: #d97706;
-  --ds-brand-pear-soft: rgba(217, 119, 6, 0.12);
+  /* 强调色（深墨靛蓝主色 + 梨金色品牌点缀；2026-12-19 由钢蓝换色） */
+  --ds-accent: #424a7a;
+  --ds-accent-hover: #363d68;
+  --ds-accent-pressed: #2c3257;
+  --ds-accent-soft: rgba(66, 74, 122, 0.07);
+  /* 实心主按钮（2026-12-19 换色）：深墨靛蓝渐变+细阴影，白字对比度>8 */
+  --ds-btn-primary-bg: linear-gradient(180deg, #4a5284 0%, #3a4170 100%);
+  --ds-btn-primary-bg-hover: linear-gradient(180deg, #545d94 0%, #424a7a 100%);
+  --ds-btn-primary-bg-pressed: linear-gradient(180deg, #363d68 0%, #2c3257 100%);
+  --ds-btn-primary-fg: #ffffff;
+  --ds-btn-primary-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 1px 2px rgba(44,50,87,0.25), 0 4px 12px -4px rgba(44,50,87,0.35);
+  --ds-btn-danger-bg: linear-gradient(180deg, #e05a4f 0%, #c93f35 100%);
+  --ds-btn-danger-bg-hover: linear-gradient(180deg, #e96a5f 0%, #d44a3f 100%);
+  --ds-btn-danger-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 1px 2px rgba(160,40,32,0.25);
+  --ds-brand-pear: #b96f0e;
+  /* 无封面占位（C-34）：底/字成对定义，不再借 text-primary/text-inverse——
+     那对在深色下正好反转，封面变纯白大卡 */
+  --ds-cover-placeholder-bg: #232326;
+  --ds-cover-placeholder-fg: #f5f5f7;
+  /* 无封面默认封面配色（2026-12-19）：12 套确定性渐变，题材定色系、书名哈希定款；
+     真封面不随主题反转，深色沿用同一套。fg/chip 两主题共用。 */
+  --ds-cover-fg: #f7f2e7;
+  --ds-cover-chip-bg: rgba(18, 18, 22, 0.42);
+  --ds-cover-1-bg: linear-gradient(160deg, #343c6e 0%, #1d2247 55%, #141733 100%);
+  --ds-cover-1-accent: #c9a86a;
+  --ds-cover-2-bg: linear-gradient(160deg, #17665a 0%, #0e423b 55%, #082b27 100%);
+  --ds-cover-2-accent: #d8c690;
+  --ds-cover-3-bg: linear-gradient(160deg, #7d2735 0%, #521824 55%, #360f18 100%);
+  --ds-cover-3-accent: #e0b184;
+  --ds-cover-4-bg: linear-gradient(160deg, #6b4e2c 0%, #453118 55%, #2c1f0f 100%);
+  --ds-cover-4-accent: #e3c98f;
+  --ds-cover-5-bg: linear-gradient(160deg, #57306b 0%, #3a1e4a 55%, #25122f 100%);
+  --ds-cover-5-accent: #d9a7c7;
+  --ds-cover-6-bg: linear-gradient(160deg, #2e5876 0%, #1c3a4f 55%, #112634 100%);
+  --ds-cover-6-accent: #a8c8dc;
+  --ds-cover-7-bg: linear-gradient(160deg, #355a38 0%, #213d26 55%, #14261a 100%);
+  --ds-cover-7-accent: #cfe0a8;
+  --ds-cover-8-bg: linear-gradient(160deg, #84401f 0%, #5c2a13 55%, #3a1a0b 100%);
+  --ds-cover-8-accent: #eec27f;
+  --ds-cover-9-bg: linear-gradient(160deg, #44337e 0%, #2a1e57 55%, #191136 100%);
+  --ds-cover-9-accent: #9fd8e8;
+  --ds-cover-10-bg: linear-gradient(160deg, #6e2f4a 0%, #4a1e32 55%, #2f1220 100%);
+  --ds-cover-10-accent: #e8b4c4;
+  --ds-cover-11-bg: linear-gradient(160deg, #27474c 0%, #183033 55%, #0d1d20 100%);
+  --ds-cover-11-accent: #8fd0c2;
+  --ds-cover-12-bg: linear-gradient(160deg, #66601f 0%, #454114 55%, #2b280c 100%);
+  --ds-cover-12-accent: #e8dd9a;
+  --ds-brand-pear-soft: rgba(185, 111, 14, 0.1);
 
   /* 语义色 */
-  --ds-success: #10b981;
-  --ds-success-soft: rgba(16, 185, 129, 0.1);
-  --ds-warning: #d97706;
-  --ds-warning-soft: rgba(217, 119, 6, 0.1);
-  --ds-error: #ef4444;
-  --ds-error-soft: rgba(239, 68, 68, 0.1);
-  --ds-info: #0ea5e9;
-  --ds-info-soft: rgba(14, 165, 233, 0.1);
+  --ds-success: #2e9e62;
+  --ds-success-soft: rgba(46, 158, 98, 0.1);
+  --ds-warning: #b96f0e;
+  --ds-warning-soft: rgba(185, 111, 14, 0.1);
+  --ds-error: #d94f45;
+  --ds-error-soft: rgba(217, 79, 69, 0.1);
+  --ds-info: #3d7ea6;
+  --ds-info-soft: rgba(61, 126, 166, 0.1);
 
   /* 玻璃材质 */
-  --ds-glass-bg: rgba(248, 247, 244, 0.88);
-  --ds-glass-border: rgba(20, 20, 19, 0.075);
-  --ds-scrim: rgba(15, 15, 14, 0.38);
+  --ds-glass-bg: rgba(245, 245, 247, 0.88);
+  --ds-glass-border: rgba(29, 29, 31, 0.07);
+  --ds-scrim: rgba(29, 29, 31, 0.32);
 
   /* 启动动画（千字归一 · 梨最好食宣纸墨韵浅色场） */
-  --ds-splash-bg: #f5f2eb;
-  --ds-splash-bg-2: #ebe5d9;
-  --ds-splash-ink: #172033;
-  --ds-splash-soft: #667085;
-  --ds-splash-accent: #c87d12;
-  --ds-splash-glow: rgba(200, 125, 18, 0.22);
+  --ds-splash-bg: #f7f5f0;
+  --ds-splash-bg-2: #eeeae1;
+  --ds-splash-ink: #1d1d1f;
+  --ds-splash-soft: #6b6b66;
+  --ds-splash-accent: #b96f0e;
+  --ds-splash-glow: rgba(185, 111, 14, 0.2);
   --ds-splash-glyph: 48, 44, 38;
-  --ds-splash-glyph-lit: #b4690e;
-  --ds-splash-edge: 200, 125, 18;
+  --ds-splash-glyph-lit: #a5660d;
+  --ds-splash-edge: 185, 111, 14;
 
   /* 语义别名兼容层（消除 1096 处跨组件历史 --ds-* 悬空引用） */
   --ds-primary: var(--ds-accent);
@@ -125,7 +170,7 @@
   --ds-paper-editor: #0e0e11;
   --ds-surface-hover: rgba(250, 250, 250, 0.06);
   --ds-surface-pressed: rgba(250, 250, 250, 0.1);
-  --ds-surface-selected: rgba(250, 250, 250, 0.09);
+  --ds-surface-selected: rgba(139, 147, 201, 0.18);
 
   /* 文字层级（VVD Zinc 纯净高可读阶梯，与 alias 层完全同值对齐） */
   --ds-text-primary: #fafafa;
@@ -151,12 +196,23 @@
   --ds-pill-bg: #27272a;
   --ds-pill-active-bg: #37373d;
 
-  /* 强调色（VVD #f4f4f5 极简主色 + 梨最好食琥珀金品牌点缀） */
-  --ds-accent: #f4f4f5;
-  --ds-accent-hover: #ffffff;
-  --ds-accent-pressed: #e4e4e7;
-  --ds-accent-soft: rgba(250, 250, 250, 0.08);
+  /* 强调色（C-34：深色主色回归品牌蓝——原 #f4f4f5 近白让主按钮变白底黑字，
+     与浅色蓝底不是同一语义色；靛蓝阶为浅色 #424a7a 的暗底提亮版） */
+  --ds-accent: #8b93c9;
+  --ds-accent-hover: #9aa2d4;
+  --ds-accent-pressed: #767fb8;
+  --ds-accent-soft: rgba(139, 147, 201, 0.16);
+  --ds-btn-primary-bg: linear-gradient(180deg, #5f68a6 0%, #4d558c 100%);
+  --ds-btn-primary-bg-hover: linear-gradient(180deg, #6b74b5 0%, #57609a 100%);
+  --ds-btn-primary-bg-pressed: linear-gradient(180deg, #4d558c 0%, #414978 100%);
+  --ds-btn-primary-fg: #ffffff;
+  --ds-btn-primary-shadow: inset 0 1px 0 rgba(255,255,255,0.16), 0 1px 2px rgba(0,0,0,0.4), 0 4px 12px -4px rgba(0,0,0,0.5);
+  --ds-btn-danger-bg: linear-gradient(180deg, #d65045 0%, #b8382f 100%);
+  --ds-btn-danger-bg-hover: linear-gradient(180deg, #e05f53 0%, #c64238 100%);
+  --ds-btn-danger-shadow: inset 0 1px 0 rgba(255,255,255,0.14), 0 1px 2px rgba(0,0,0,0.4);
   --ds-brand-pear: #f59e0b;
+  --ds-cover-placeholder-bg: #26262a;
+  --ds-cover-placeholder-fg: #e4e4e7;
   --ds-brand-pear-soft: rgba(245, 158, 11, 0.14);
 
   /* 语义色（VVD 暗底柔和护眼色阶：翡翠绿 / 琥珀黄 / 柔绯红 / 暮靛蓝） */

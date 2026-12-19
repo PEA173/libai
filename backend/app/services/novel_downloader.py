@@ -202,15 +202,29 @@ def safe_book_dirname(title: str) -> str:
     return re.sub(r'[\\/:*?"<>|]', "_", (title or "").strip()).strip().strip("《》〈〉 \t") or "未命名书籍"
 
 
+def configured_download_dir() -> str:
+    """下载管线落点根目录 = 设置页 download_dir（此前写死 NOVELS_EXPORT_DIR，
+    用户在设置里改目录后下载仍落旧处）。读设置失败时回退 NOVELS_EXPORT_DIR。"""
+    try:
+        from app.services.download_settings_store import get_configured_download_dir
+
+        configured = (get_configured_download_dir() or "").strip()
+        if configured:
+            return os.path.abspath(configured)
+    except Exception as exc:
+        logger.warning(f"[NovelDownloader] 读取 download_dir 设置失败，回退默认目录: {exc}")
+    return NOVELS_EXPORT_DIR
+
+
 def book_export_dir(title: str) -> str:
-    """data/novels/<书名>/ —— 一本书一个文件夹（合并版 + 站点分包都收在这里）。
+    """<download_dir>/<书名>/ —— 一本书一个文件夹（合并版 + 站点分包都收在这里）。
 
     为什么必须分文件夹（用户提出）：分包名用的是站点 anchor 原文，
     《我不是戏神》(1-500章).txt 与 我不是戏神续写(1-300章).txt 同前缀，
     删包/清理靠 startswith + 标题相似度猜归属，实测会跨书误删。
     分目录后「本书的文件」=「本目录的文件」，判定不再靠猜。
     """
-    d = os.path.join(NOVELS_EXPORT_DIR, safe_book_dirname(title))
+    d = os.path.join(configured_download_dir(), safe_book_dirname(title))
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -223,7 +237,23 @@ def migrate_novels_to_book_dirs() -> tuple[int, int]:
 
     Returns: (移动文件数, 跳过数)
     """
-    root = os.path.normpath(NOVELS_EXPORT_DIR)
+    # 配置目录与历史默认目录都扫（改过 download_dir 后旧平铺文件也要归档）
+    roots = []
+    for _r in (configured_download_dir(), NOVELS_EXPORT_DIR):
+        _rn = os.path.normpath(_r)
+        if _rn not in roots:
+            roots.append(_rn)
+    moved = skipped = 0
+    for root in roots:
+        m, s = _migrate_flat_txt_in_root(root)
+        moved += m
+        skipped += s
+    if moved or skipped:
+        logger.info(f"[NovelDownloader] novels 目录按书归档: 移动 {moved} 个文件，跳过 {skipped} 个重名")
+    return (moved, skipped)
+
+
+def _migrate_flat_txt_in_root(root: str) -> tuple[int, int]:
     if not os.path.isdir(root):
         return (0, 0)
     moved = skipped = 0
@@ -251,8 +281,6 @@ def migrate_novels_to_book_dirs() -> tuple[int, int]:
             moved += 1
         except OSError as e:
             logger.warning(f"[NovelDownloader] TXT 迁移失败（保留原位）: {fn} - {e}")
-    if moved or skipped:
-        logger.info(f"[NovelDownloader] novels 目录按书归档: 移动 {moved} 个文件，跳过 {skipped} 个重名")
     return (moved, skipped)
 
 
@@ -655,9 +683,16 @@ def decode_pua_text(text: str) -> str:
 
 
 def _authoritative_pua_map() -> dict:
-    """取按码点索引的权威 PUA 表；不可用时返回空字典（调用方退回位置表）。"""
+    """取按码点索引的权威 PUA 表（唯一真源 pua_mapping，含锁定表）。
+
+    旧实现取字形引擎的 _dynamic_mapping，而它按数据目录优先取首个副本，
+    旧错表（U+E4C5=夫）会成为下载链路权威；现与榜单/爬虫同源。
+    表不可用时返回空字典（调用方退回位置表）。
+    """
     try:
-        return dict(get_glyph_hash_engine()._dynamic_mapping or {})
+        from app.services.pua_mapping import get_pua_mapping_cached
+
+        return dict(get_pua_mapping_cached() or {})
     except Exception as e:  # noqa: BLE001 - 表不可用不能阻断下载
         logger.warning(f"[NovelDownloader] 权威 PUA 表不可用，退回位置表解码: {e}")
         return {}
@@ -3005,6 +3040,30 @@ class NovelDownloader:
         self._progress[book_id].update(updates)
         # V26.5: 心跳时间戳——供「陈旧锁自愈」判定（任务被杀后进度/锁残留的场景）
         self._progress[book_id]["updated_at"] = time.time()
+        # 下载中心：进度同步落后端任务表（历史真源，桌面壳/Edge 同一份；
+        # 后端重启后遗留进行中会被对账标 interrupted，不再是前端僵尸行）。
+        # idle 是「无任务」哨兵不落表；逐章回调节流 2s，终态/状态变化不节流。
+        _status = str(self._progress[book_id].get("status") or "")
+        if _status and _status != "idle":
+            try:
+                from app.services.download_task_store import record_task
+
+                _p = self._progress[book_id]
+                record_task(
+                    kind="novel",
+                    ref_id=book_id,
+                    title=str(_p.get("book_name") or _p.get("title") or ""),
+                    platform=str(_p.get("platform") or ""),
+                    status=_status,
+                    percent=float(_p.get("percent") or 0),
+                    current=int(_p.get("current_chapter") or 0),
+                    total=int(_p.get("total_chapters") or 0),
+                    message=str(_p.get("message") or ""),
+                    dest_path=str(_p.get("dest_path") or ""),
+                    throttle_seconds=2.0,
+                )
+            except Exception as exc:
+                logger.debug("[NovelDownloader] 下载任务落表跳过: %s", exc)
 
     @staticmethod
     def _parse_ld_json(html: str) -> Optional[dict]:

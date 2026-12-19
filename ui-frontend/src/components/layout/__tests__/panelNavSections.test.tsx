@@ -12,7 +12,7 @@
  *    规则是页面项优先（真实路由），分区那一行隐去。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { App } from 'antd';
@@ -21,7 +21,6 @@ import { SIDEBAR_DEFAULT, useLayoutStore } from '@/stores/useLayoutStore';
 import { ACTIVITY_ITEMS } from '@/workspace/activityRegistry';
 import { navigationItems } from '@/navigation/navigationRegistry';
 import { SETTINGS_SECTIONS, SETTINGS_TAB_KEYS } from '@/views/settings/settingsNav';
-import { SETTINGS_SECTION_REPRESENTED_BY } from '@/views/settings/settingsNavGroups';
 import { SOURCE_FILTERS } from '@/views/inspiration/inspirationSources';
 
 class ROStub { observe() {} unobserve() {} disconnect() {} }
@@ -71,7 +70,10 @@ function registryPagesUnder(activityId: string) {
 }
 
 function navByName(ariaLabel: string): HTMLElement {
-  return screen.getByRole('navigation', { name: ariaLabel });
+  // 批3 纯导航：子入口是主入口下展开的 div（aria-label=「<组>子入口」），不再是独立 nav
+  const el = document.querySelector<HTMLElement>(`[aria-label="${ariaLabel}"]`);
+  if (!el) throw new Error(`子入口列表不存在：${ariaLabel}`);
+  return el;
 }
 
 /**
@@ -108,16 +110,9 @@ function sorted(ids: string[]): string[] {
  * 先分组全展开再数——不展开就数，得到的是 5，那条用例会变成假绿。
  */
 function expandSettingsGroups(): HTMLElement {
-  const nav = navByName('设置导航');
-  for (const row of Array.from(nav.querySelectorAll<HTMLElement>(':scope > button'))) {
-    if (row.getAttribute('aria-expanded') === 'false') fireEvent.click(row);
-  }
-  return nav;
+  return navByName('模型与设置子入口');
 }
 
-function settingsNavButtons(): HTMLElement[] {
-  return Array.from(expandSettingsGroups().querySelectorAll<HTMLElement>('button'));
-}
 
 /** 展开后设置族里的**页面**行 id（registry 派生那批；分组行本身也是 data-nav-id，要排掉） */
 function settingPageIds(): string[] {
@@ -127,10 +122,6 @@ function settingPageIds(): string[] {
 }
 
 /** 展开后设置族里的**分区**行 key（?tab= 那批） */
-function settingTabKeys(): string[] {
-  return Array.from(expandSettingsGroups().querySelectorAll<HTMLElement>('button[data-tab-key]'))
-    .map((b) => b.getAttribute('data-tab-key') ?? '');
-}
 
 beforeEach(() => {
   // 左栏父节点的展开状态记在 localStorage：用例之间必须互不串味
@@ -164,12 +155,12 @@ describe('T-368 ② 素材左栏「功能」：集合相等（registry 派生）
   it('渲染集合 == registry 里落在素材管辖前缀内的条目集合', () => {
     renderAt('/inspirations');
     const pageIds = registryPagesUnder('materials').map((n) => n.id);
-    expect(sorted(rowIds('素材功能'))).toEqual(sorted(pageIds));
+    expect(sorted(rowIds('素材与灵感子入口'))).toEqual(sorted(pageIds));
   });
 
   it('字面集合：灵感暂存箱 / 学习引擎 / 熔书库 / 梗库（用户点名的三项都在）', () => {
     renderAt('/inspirations');
-    expect(new Set(rowIds('素材功能'))).toEqual(
+    expect(new Set(rowIds('素材与灵感子入口'))).toEqual(
       new Set(['inspiration', 'meme3', 'melt', 'learning']),
     );
   });
@@ -177,8 +168,8 @@ describe('T-368 ② 素材左栏「功能」：集合相等（registry 派生）
   it('素材左栏只放素材自己的分类：来源筛选（全部来源/我的灵感/阅读收藏…）一条都不许混进「功能」', () => {
     renderAt('/inspirations');
     // 来源行的机器可读标记：素材功能列表里一条都不该有
-    expect(ownRows('素材功能').filter((b) => b.hasAttribute('data-source'))).toHaveLength(0);
-    const labels = rowLabels('素材功能');
+    expect(ownRows('素材与灵感子入口').filter((b) => b.hasAttribute('data-source'))).toHaveLength(0);
+    const labels = rowLabels('素材与灵感子入口');
     for (const sourceLabel of ['全部来源', '我的灵感', '阅读收藏', 'AI-Reader 分析', '来自作品']) {
       expect(labels.some((l) => l.includes(sourceLabel)), sourceLabel).toBe(false);
     }
@@ -187,16 +178,16 @@ describe('T-368 ② 素材左栏「功能」：集合相等（registry 派生）
       expect(labels.some((l) => l.includes(title)), title).toBe(true);
     }
     // 素材页上没有设置那份导航（两处清单各归各页）
-    expect(screen.queryByRole('navigation', { name: '设置相关页面' })).toBeNull();
+    expect(document.querySelector('[aria-label="模型与设置子入口"]')).toBeNull();
   });
 
   it('同组其它页面（/meme3、/melt、/learning）左栏给的是同一份清单', () => {
     const first = renderAt('/inspirations');
-    const baseline = rowIds('素材功能');
+    const baseline = rowIds('素材与灵感子入口');
     first.unmount();
     for (const path of ['/meme3', '/melt', '/learning']) {
       const { unmount } = renderAt(path);
-      expect(rowIds('素材功能'), path).toEqual(baseline);
+      expect(rowIds('素材与灵感子入口'), path).toEqual(baseline);
       unmount();
     }
   });
@@ -204,8 +195,8 @@ describe('T-368 ② 素材左栏「功能」：集合相等（registry 派生）
 
 describe('T-368 ③ 点进功能项后左栏仍在，且当前项高亮（参数化，漏一个就红）', () => {
   const cases = [
-    ...registryPagesUnder('system').map((n) => ({ group: '设置', nav: '设置导航', id: n.id, path: n.path as string })),
-    ...registryPagesUnder('materials').map((n) => ({ group: '素材', nav: '素材功能', id: n.id, path: n.path as string })),
+    ...registryPagesUnder('system').map((n) => ({ group: '设置', nav: '模型与设置子入口', id: n.id, path: n.path as string })),
+    ...registryPagesUnder('materials').map((n) => ({ group: '素材', nav: '素材与灵感子入口', id: n.id, path: n.path as string })),
   ];
 
   it.each(cases.map((c) => [c.group + ' ' + c.id, c.nav, c.id, c.path]))(
@@ -214,9 +205,9 @@ describe('T-368 ③ 点进功能项后左栏仍在，且当前项高亮（参数
       const { unmount } = renderAt(path);
       expect(screen.getByLabelText('侧边栏'), `${path} 该有左栏`).toBeInTheDocument();
       // 设置族要先展开分组才拿得到页面行（一级只有 5 行）
-      const nav = navName === '设置导航'
+      const nav = navName === '模型与设置子入口'
         ? expandSettingsGroups()
-        : screen.getByRole('navigation', { name: navName });
+        : navByName(navName);
       const row = Array.from(nav.querySelectorAll<HTMLElement>('button'))
         .find((b) => b.getAttribute('data-nav-id') === id);
       expect(row, `${path} 的左栏里该有 ${id}`).toBeTruthy();
@@ -237,102 +228,40 @@ describe('T-368 ③ 点进功能项后左栏仍在，且当前项高亮（参数
   });
 });
 
-describe('T-368 ④ 系统设置分区：点一条 ⇒ URL 带 ?tab= 且该条高亮', () => {
-  it('分区集合 == SETTINGS_SECTIONS 减去「由页面代表」的那几条', () => {
-    renderAt('/settings');
-    // T-408：由页面代表的分区（通用/手机访问/插件）不再单独出行，规则写在数据里
-    const expected = SETTINGS_SECTIONS
-      .filter((s) => !SETTINGS_SECTION_REPRESENTED_BY[s.key])
-      .map((s) => s.key);
-    // 顺序由分组顺序决定（不是 SETTINGS_SECTIONS 的原序），集合相等才是防漏判据
-    expect(sorted(settingTabKeys())).toEqual(sorted(expected));
-    // SETTINGS_TAB_KEYS 与分区清单同源（同一条都不许凭空多/少）
-    expect(SETTINGS_SECTIONS.every((s) => SETTINGS_TAB_KEYS.includes(s.key))).toBe(true);
-  });
-
-  it.each(SETTINGS_SECTIONS.map((s) => [s.label, s.key]))(
-    '点「%s」⇒ /settings?tab=%s 且该条 aria-current',
-    (_label, key) => {
-      renderAt('/settings');
-      expandSettingsGroups();
-      const rows = Array.from(settingsNavButtons());
-      const row = rows.find((b) => b.getAttribute('data-tab-key') === key);
-      if (!row) return; // 由页面代表的分区（通用/手机访问/插件）走页面项，见下一条
-      fireEvent.click(row);
-      expect(screen.getByTestId('path').textContent).toBe(`/settings?tab=${key}`);
-      expect(row).toHaveAttribute('aria-current', 'page');
-    },
-  );
-
-  it('同名项只出现一次：手机访问 / 插件 只在「页面」里，分区里不再重复', () => {
-    renderAt('/settings');
-    expect(settingTabKeys()).not.toContain('mobile');
-    expect(settingTabKeys()).not.toContain('plugins');
-    expect(settingPageIds()).toContain('mobile-sync');
-    expect(settingPageIds()).toContain('plugins');
-  });
-
-  it('深链 /settings?tab=agent_security ⇒ 对应分区高亮', () => {
-    renderAt('/settings?tab=agent_security');
-    expandSettingsGroups();
-    const row = Array.from(settingsNavButtons()).find((b) => b.getAttribute('data-tab-key') === 'agent_security');
-    expect(row).toHaveAttribute('aria-current', 'page');
-  });
-});
-
-describe('T-368 ⑤ 素材「来源」只属于灵感暂存箱', () => {
-  it('/inspirations：来源一节 = SOURCE_FILTERS（与主区下拉同源），点一条写进 ?source=', () => {
-    renderAt('/inspirations');
-    const nav = screen.getByRole('navigation', { name: '灵感来源分类' });
-    const rows = within(nav).getAllByRole('button');
-    expect(rows).toHaveLength(SOURCE_FILTERS.length);
-    const ranking = rows.find((b) => b.textContent?.includes('AI扫榜对标')) as HTMLElement;
-    fireEvent.click(ranking);
-    expect(screen.getByTestId('path').textContent).toBe('/inspirations?source=ranking');
-    expect(ranking).toHaveAttribute('aria-current', 'page');
-  });
-
-  it('/meme3、/melt、/learning 上没有来源一节（那是灵感暂存箱的维度，不许挂到别人头上）', () => {
-    for (const path of ['/meme3', '/melt', '/learning']) {
-      const { unmount } = renderAt(path);
-      expect(screen.queryByRole('navigation', { name: '灵感来源分类' }), path).toBeNull();
-      // 连行都不许有：整个左栏里一条 data-source 都没有（不只看那个导航标签在不在）
-      expect(screen.getByLabelText('侧边栏').querySelectorAll('[data-source]'), path).toHaveLength(0);
-      unmount();
+describe('批3 ④ 设置分区迁入设置页内，Aris 五条合并一条', () => {
+  it('分区清单含 Aris 人设与记忆，不含旧五条与 Obsidian 独立分区', () => {
+    const keys = SETTINGS_SECTIONS.map((x) => x.key);
+    expect(keys).toContain('aris');
+    for (const old of ['memory_center', 'persona_hexagon', 'story_ledger', 'connectors_center', 'growth_center', 'obsidian']) {
+      expect(keys, old).not.toContain(old);
     }
+    expect(SETTINGS_SECTIONS.every((x) => SETTINGS_TAB_KEYS.includes(x.key))).toBe(true);
   });
 
-  it('计数只在整份列表都在手上时才给：items 少于 total 时一个数字都不出', () => {
-    inspirationState = { items: [{ source_type: 'ranking' }, { source_type: 'ranking' }], total: 2 };
-    const first = renderAt('/inspirations');
-    const nav = screen.getByRole('navigation', { name: '灵感来源分类' });
-    expect(within(nav).getByText('2')).toBeInTheDocument();
-    first.unmount();
-
-    inspirationState = { items: [{ source_type: 'ranking' }], total: 500 };
-    const second = renderAt('/inspirations');
-    const nav2 = screen.getByRole('navigation', { name: '灵感来源分类' });
-    expect(within(nav2).queryByText('1')).toBeNull();
-    second.unmount();
+  it('左栏系统子入口不重复画设置分区（分区在设置页内左列）', () => {
+    renderAt('/settings');
+    expect(document.querySelectorAll('[data-tab-key]')).toHaveLength(0);
+    expect(settingPageIds()).toContain('settings');
   });
 });
 
-describe('T-368 ⑥ 回归：作品/孵化左栏没变', () => {
-  it('书架与孵化仍是作品列表 / 项目列表', () => {
+describe('批3 ⑤ 素材来源筛选不在左栏（灵感页自带下拉）', () => {
+  it('/inspirations 左栏无来源分类、无 data-source 行', () => {
+    renderAt('/inspirations');
+    expect(screen.queryByRole('navigation', { name: '灵感来源分类' })).toBeNull();
+    expect(screen.getByLabelText('侧边栏').querySelectorAll('[data-source]')).toHaveLength(0);
+    expect(SOURCE_FILTERS.length).toBeGreaterThan(0);
+  });
+});
+
+describe('批3 ⑥ 回归：作品/孵化左栏纯导航', () => {
+  it('书架与孵化左栏无列表上下文区、无设置子入口', () => {
     const shelf = renderAt('/');
-    expect(screen.getByTestId('novel-list')).toBeInTheDocument();
-    expect(screen.queryByRole('navigation', { name: '设置导航' })).toBeNull();
+    expect(screen.queryByTestId('novel-list')).toBeNull();
+    expect(document.querySelector('[aria-label="模型与设置子入口"]')).toBeNull();
     shelf.unmount();
     const incubate = renderAt('/incubate');
-    expect(screen.getByTestId('project-list')).toBeInTheDocument();
+    expect(screen.queryByTestId('project-list')).toBeNull();
     incubate.unmount();
-  });
-
-  it('作品/孵化会永远保持这类面板：不写 panelPaths 的活动项，整组页面都出', () => {
-    for (const id of ['novels', 'incubation']) {
-      const item = ACTIVITY_ITEMS.find((i) => i.id === id);
-      expect(item?.panelPaths, id).toBeUndefined();
-      expect(item?.workspacePanel, id).toBe('show');
-    }
   });
 });

@@ -101,6 +101,7 @@ describe('分格 AI 按钮', () => {
     });
     renderPanel({});
     fireEvent.click(writeBtn(0));
+    fireEvent.click(await screen.findByText('采纳写入'));
     // 第一轮就报「重写 N 遍后仍缺」是假话：轮数由客户端记，第一轮只能说"没过"
     const warn = await screen.findByText(/没过形状检查，缺 2 件/);
     expect(warn.textContent).toContain('写清怎么触发');
@@ -116,7 +117,8 @@ describe('分格 AI 按钮', () => {
     });
     renderPanel({});
     fireEvent.click(writeBtn(0));
-    expect(await screen.findByText(/这格还没有可机械检查的判据/)).toBeTruthy();
+    fireEvent.click(await screen.findByText('采纳写入'));
+    expect((await screen.findAllByText(/这格还没有可机械检查的判据/)).length).toBeGreaterThan(0);
     expect(screen.queryByText(/形状检查通过/)).toBeNull();
   });
 
@@ -126,7 +128,7 @@ describe('分格 AI 按钮', () => {
     expect(writeBtn(1)).toBeTruthy();
   });
 
-  it('空格子：点一下直接写入，并把同模块已填维度一起送去', async () => {
+  it('空格子：生成先进预览，采纳才写入，并把同模块已填维度一起送去', async () => {
     mockApi.mockResolvedValueOnce({
       text: '吞噬的每一份嫉妒都会在心脏上留一道疤，疤满七道就会被反噬。',
       shape: { criteria: true, passed: true, missing: [], rounds: 1 },
@@ -142,13 +144,14 @@ describe('分格 AI 按钮', () => {
     expect(target.hint).toContain('哪些事情金手指做不到');
     expect(target.siblings).toContain('成长方式');
     expect(target.current).toBe('');
+    fireEvent.click(await screen.findByText('采纳写入'));
     await waitFor(() =>
       expect(screen.getByPlaceholderText('边界与不可做的事情')).toHaveValue(
         '吞噬的每一份嫉妒都会在心脏上留一道疤，疤满七道就会被反噬。'
       )
     );
     const schedule = onSave.schedule as unknown as { mock: { calls: [any][] } };
-    const payload = schedule.mock.calls.at(-1)?.[0];
+    const payload = schedule.mock.calls.map((c) => c[0]).filter((x) => x?.stage_contents).at(-1);
     expect(payload.stage_contents.gold_finger.fields.limits).toContain('疤满七道');
     // 不能把同模块其它格子写空：本地已有内容必须一起提交
     expect(payload.stage_contents.gold_finger.fields.growth).toContain('学院大比');
@@ -209,6 +212,7 @@ describe('分格 AI 按钮', () => {
     await waitFor(() => expect(mockApi).toHaveBeenCalledTimes(2));
     await new Promise((r) => setTimeout(r, 80));
     expect(mockApi).toHaveBeenCalledTimes(2);
+    fireEvent.click(await screen.findByText('采纳写入'));
     const card = await screen.findByText(/AI 重写 2 遍后仍缺 2 件/);
     expect(card.textContent).toContain('写清怎么触发');
   });

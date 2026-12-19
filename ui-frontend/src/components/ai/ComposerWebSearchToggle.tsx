@@ -160,7 +160,7 @@ export const ComposerWebSearchToggle: React.FC<{
   const label = COMPOSER_WEB + ' · ' + webSearchStateLabel(mode);
   const hint = webSearchHint(mode);
   return (
-    <Tooltip title={hint} placement="top">
+    <Tooltip title={hint} placement="topLeft" overlayStyle={{ maxWidth: 300 }}>
       <button
         type="button"
         data-testid={testId}
@@ -180,8 +180,8 @@ export const ComposerWebSearchToggle: React.FC<{
           padding: '0 var(--ds-space-2)',
           border: 0,
           borderRadius: AI_COMPOSER_METRICS.radius,
-          background: on ? 'var(--ds-success-soft)' : 'transparent',
-          color: on ? 'var(--ds-success)' : 'var(--ds-text-tertiary)',
+          background: on ? 'var(--ds-accent-soft)' : 'transparent',
+          color: on ? 'var(--ds-accent)' : 'var(--ds-text-tertiary)',
           fontSize: 'var(--ds-text-caption)',
           lineHeight: 1,
           whiteSpace: 'nowrap',
@@ -194,6 +194,8 @@ export const ComposerWebSearchToggle: React.FC<{
       >
         {webSearchIcon}
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
+        {/* C-19：▾ 暗示点按切换档位，下一档写进 aria-label 预告 */}
+        <span aria-hidden="true" style={{ fontSize: 9, opacity: 0.7 }}>▾</span>
       </button>
     </Tooltip>
   );

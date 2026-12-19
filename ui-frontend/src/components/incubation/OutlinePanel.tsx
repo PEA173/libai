@@ -88,7 +88,7 @@ export const SECTIONS: FieldSection[] = [
   },
 ];
 
-const SHORT_SECTIONS: FieldSection[] = [
+export const SHORT_SECTIONS: FieldSection[] = [
   {
     key: 'starting_point',
     label: '开篇切入与导语承接',
@@ -131,7 +131,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({ project, isDark, aut
       stage="outline"
       note={
         isShort
-          ? '短篇节拍大纲 = 直接服务于第 5 步完整短篇成稿（不拆卷、不拆长篇章节）。按纯数字节号 1、2、3… 排清每节的事件推进、信息差反转与情绪落点。'
+          ? '短篇节拍大纲 = 直接服务于第 4 步完整短篇成稿（不拆卷、不拆长篇章节）。按纯数字节号 1、2、3… 排清每节的事件推进、信息差反转与情绪落点。'
           : '主线大纲 = 这个故事如何持续向前发展：起点、目标、冲突、驱动力、阶段、节点、因果链与最终方向。最重要的原则是因果推动而非作者推动。后续正式创作时再逐级拆解：主线 → 卷 → 篇章 → 事件 → 章节 → 正文。'
       }
       sections={isShort ? SHORT_SECTIONS : SECTIONS}

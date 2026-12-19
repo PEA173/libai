@@ -59,18 +59,19 @@ beforeEach(() => {
   useLayoutStore.setState({ sideBarCollapsed: false, sideBarWidth: SIDEBAR_DEFAULT, collapsedSections: {} });
 });
 
-describe('T-429 a · 7 个一级入口用实心图标，标签栏仍用线框', () => {
-  it('七个面板行的图标都是 filled-*，且带 data-filled-icon', () => {
+describe('P0-2 a · 7 个一级入口统一线条图标（取代 T-429 实心图标）', () => {
+  it('七个面板行都是线条图标（无 data-filled-icon），分组小标题齐全', () => {
     renderAt('/market');
     const rows = [...document.querySelectorAll('.ds-side-panel-list .ds-side-panel-item')];
     expect(rows).toHaveLength(7);
     for (const row of rows) {
-      const id = row.getAttribute('data-activity-id')!;
-      const item = ACTIVITY_ITEMS.find((a) => a.id === id)!;
       const svg = row.querySelector('svg')!;
-      expect(item.filledIcon).toBe('filled-' + item.icon);
-      expect(svg.getAttribute('data-filled-icon')).toBe(item.icon);
+      expect(svg.getAttribute('data-filled-icon')).toBeNull();
     }
+    /* C-1：分组标题文字已删（与条目语义重复），分组只剩 aria-label */
+    expect(document.querySelectorAll('.ds-side-panel-group-label')).toHaveLength(0);
+    const groups = [...document.querySelectorAll('.ds-side-panel-group')].map((e) => e.getAttribute('aria-label'));
+    expect(groups).toEqual(['创作', '工具', '系统']);
   });
 
   it('功能页标签继续用线框 icon（子功能不许跟着变实心）', () => {
@@ -95,19 +96,17 @@ describe('T-429 a · 7 个一级入口用实心图标，标签栏仍用线框', 
   });
 });
 
-describe('T-429 b/c · 竖条：7 行都有 3px，选中行满色', () => {
-  it('.ds-side-panel-item 自己带 3px 主色竖条（45%），不是只有选中行才有', () => {
-    const bar = cssRuleBody(COMPONENTS_CSS, '.ds-side-panel-item::before');
-    expect(bar).toContain('width: 3px');
-    expect(bar).toContain('position: absolute');
-    expect(bar).toContain('left: 0');
-    expect(bar).toContain('color-mix(in srgb, var(--ds-accent) 45%, transparent)');
+describe('P0-2 b/c · 激活单强调：浅蓝软底，无橙竖条', () => {
+  it('面板行没有 ::before 竖条规则', () => {
+    expect(COMPONENTS_CSS).not.toContain('.ds-side-panel-item::before');
+    expect(COMPONENTS_CSS).not.toContain('.ds-side-panel-item-active::before');
   });
 
-  it('选中行竖条换成满色（弱屏下「选中」不能变成最难认的一行）', () => {
-    const active = cssRuleBody(COMPONENTS_CSS, '.ds-side-panel-item-active::before');
-    expect(active).toContain('background: var(--ds-accent)');
-    expect(active).not.toContain('color-mix');
+  it('选中行只用 accent-soft 软底，不叠粗字重', () => {
+    const active = cssRuleBody(COMPONENTS_CSS, '.ds-side-panel-item-active');
+    expect(active).toContain('background: var(--ds-accent-soft)');
+    expect(active).not.toContain('font-weight');
+    expect(active).not.toContain('brand-pear');
   });
 
   it('选中行仍然是 aria-current="page" 的那一行（结构没被视觉改动带偏）', () => {
@@ -118,14 +117,14 @@ describe('T-429 b/c · 竖条：7 行都有 3px，选中行满色', () => {
   });
 });
 
-describe('T-429 C · 字重：一级 600 / 子功能 400', () => {
-  it('面板行声明 600（取令牌，不写字面量）', () => {
+describe('P0-2 C · 字重：菜单 medium，激活不加粗', () => {
+  it('面板行声明 medium（取令牌，不写字面量）', () => {
     const body = cssRuleBody(COMPONENTS_CSS, '.ds-side-panel-item');
-    expect(body).toContain('font-weight: var(--ds-weight-semibold)');
+    expect(body).toContain('font-weight: var(--ds-weight-medium)');
   });
 
-  it('子功能行 / 分组标题 / 子项容器都不声明字重（继承 400）', () => {
-    for (const selector of ['.ds-side-row', '.ds-side-nav-row', '.ds-side-nav-children', '.ds-side-section-title']) {
+  it('子项容器 / 段标题不声明字重', () => {
+    for (const selector of ['.ds-side-row', '.ds-side-nav-children', '.ds-side-section-title']) {
       expect(cssRuleBody(COMPONENTS_CSS, selector)).not.toContain('font-weight');
     }
   });
@@ -137,25 +136,24 @@ describe('T-429 C · 字重：一级 600 / 子功能 400', () => {
   });
 });
 
-describe('T-429 d · 几何一个都不许顺手改', () => {
-  it('面板行：min-height 32 / padding 5px 8px / gap 8px / 字号取令牌', () => {
+describe('P0-2 d · 菜单密度收紧', () => {
+  it('面板行：min-height 32 / padding 4px 8px / gap 8px / 字号 13px', () => {
     const body = cssRuleBody(COMPONENTS_CSS, '.ds-side-panel-item');
     expect(body).toContain('min-height: 32px');
-    expect(body).toContain('padding: 5px 8px');
+    expect(body).toContain('padding: 4px 8px');
     expect(body).toContain('gap: 8px');
-    expect(body).toContain('font-size: var(--ds-text-small)');
+    expect(body).toContain('font-size: 13px');
   });
 
-  it('子功能行：min-height 36 / padding 7px 8px / 缩进 24 / 图标位 16', () => {
-    const row = cssRuleBody(COMPONENTS_CSS, '.ds-side-nav-row');
-    expect(row).toContain('min-height: 36px');
-    expect(row).toContain('padding: 7px 8px');
-    expect(row).toContain('gap: 8px');
-    expect(cssRuleBody(COMPONENTS_CSS, '.ds-side-nav-row-nested')).toContain('padding-left: 24px');
-    expect(cssRuleBody(COMPONENTS_CSS, '.ds-side-nav-row-glyph')).toContain('width: 16px');
+  it('子功能行图标位 16，图标单色（徽章无底无边框）', () => {
+    expect(cssRuleBody(COMPONENTS_CSS, '\n.ds-side-nav-row-glyph')).toContain('width: 16px');
+    const badge = cssRuleBody(COMPONENTS_CSS, '.ds-side-panel-badge');
+    expect(badge).toContain('background: transparent');
+    expect(badge).toContain('color: var(--ds-text-tertiary)');
+    expect(COMPONENTS_CSS).not.toMatch(/data-activity-id="\w+"\] \.ds-side-panel-badge \{ background: var\(--ds-(info|error|success|warning)-soft\)/);
   });
 
-  it('面板行图标位 16×16（与改前一致）', () => {
+  it('面板行图标统一 16×16 线条', () => {
     renderAt('/market');
     const svgs = [...document.querySelectorAll('.ds-side-panel-list .ds-side-panel-item svg')];
     expect(svgs).toHaveLength(7);
@@ -205,24 +203,12 @@ describe('T-429 e · 重切参数不许被改回去', () => {
   });
 });
 
-describe('T-429 只动这三处：别的地方没有新规则插进来', () => {
-  it('600 在整个 components.css 里只出现在一级入口这一条规则上', () => {
-    const needle = 'font-weight: var(--ds-weight-semibold)';
-    const owners: string[] = [];
-    for (let at = COMPONENTS_CSS.indexOf(needle); at > -1; at = COMPONENTS_CSS.indexOf(needle, at + 1)) {
-      const ruleStart = COMPONENTS_CSS.lastIndexOf('}', at);
-      const selector = COMPONENTS_CSS.slice(ruleStart + 1, at).replace(/\/\*[\s\S]*?\*\//g, '').trim();
-      if (selector.includes('ds-side')) owners.push(selector.split('\n')[0]!.trim());
-    }
-    // 侧栏里唯一允许 600 的就是一级入口这一条；子功能（nav-row / section / group）一律没有
-    expect(owners).toEqual(['.ds-side-panel-item {']);
-  });
-
-  it('渲染出来的 7 行没有多塞任何元素（仍是一个 svg + 一个 label）', () => {
+describe('P0-2 行结构', () => {
+  it('渲染出来的 7 行仍是图标位 + label（分组标题不在行内）', () => {
     renderAt('/market');
     for (const row of document.querySelectorAll('.ds-side-panel-list .ds-side-panel-item')) {
-      const kids = [...row.children].filter((el) => el.tagName.toLowerCase() === 'svg' || el.classList.contains('ds-side-panel-label'));
-      expect(kids).toHaveLength(2);
+      expect(row.querySelector('.ds-side-panel-badge svg')).not.toBeNull();
+      expect(row.querySelector('.ds-side-panel-label')).not.toBeNull();
       expect(screen.getByLabelText(row.querySelector('.ds-side-panel-label')!.textContent!)).toBe(row);
     }
   });

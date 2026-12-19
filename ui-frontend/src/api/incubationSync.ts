@@ -13,6 +13,8 @@ export interface SyncVersionResp {
 
 export interface SyncProjectsResp {
   version: number;
+  /** project_id → 服务端修订号（CAS base_rev） */
+  revs?: Record<string, number>;
   /** 每个元素是孵化项目 JSON 字符串 */
   projects: string[];
   /**
@@ -26,6 +28,12 @@ export interface SyncProjectsResp {
 export interface SyncWriteResp {
   version: number;
   ok: boolean;
+  /** 本次写入后的服务端修订号 */
+  rev?: number;
+  /** base_rev 过期时服务端字段级合并后的项目 JSON（客户端须应用） */
+  merged?: string;
+  conflict?: boolean;
+  ignored?: string;
 }
 
 /** 项目 JSON 是否可安全同步（结构防御：必须是对象且带 project_id） */
@@ -49,11 +57,11 @@ export const incubationSyncApi = {
     return (await client.get('/incubate/sync/projects')) as SyncProjectsResp;
   },
 
-  /** upsert 单个项目（整对象覆盖，last-write-wins） */
-  async putProject(projectId: string, dataJson: string): Promise<SyncWriteResp> {
+  /** upsert 单个项目（带 base_rev 做 CAS；冲突时服务端字段级合并并回 merged） */
+  async putProject(projectId: string, dataJson: string, baseRev?: number): Promise<SyncWriteResp> {
     return (await client.put(
       `/incubate/sync/projects/${encodeURIComponent(projectId)}`,
-      { data: dataJson },
+      { data: dataJson, base_rev: baseRev ?? null },
     )) as SyncWriteResp;
   },
 

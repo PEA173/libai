@@ -63,10 +63,10 @@ describe('G-16 章节历史快照与双栏对照时光机 (ChapterSnapshotDrawer
       />
     );
 
-    expect(await screen.findByText('章节历史快照与对照 (Snapshots)')).toBeTruthy();
+    expect(await screen.findByText('章节历史版本与对照')).toBeTruthy();
     expect(await screen.findByText('v2')).toBeTruthy();
     expect(screen.getByText('v1')).toBeTruthy();
-    expect(screen.getByText('已发布')).toBeTruthy();
+    expect(screen.getByText('已定稿')).toBeTruthy();
   });
 
   it('2. 默认加载最新快照并渲染双栏并排对照', async () => {

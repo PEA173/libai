@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 左侧工作区面板按页显隐（T-207 立、T-378 翻牌）。
+ * 左侧工作区面板按页显隐（T-207 立、T-378 翻牌；2026-12-18 用户定版只在主页显示）。
  *
  * 本文件钉三件事，其余都交给真实浏览器（jsdom 不做布局，getBoundingClientRect 恒为 0）：
  * ① **默认 show**（T-378）：只有显式声明 workspacePanel: 'hide' 的活动项才不出列——
@@ -18,7 +18,6 @@ import { App } from 'antd';
 import type { ReactNode } from 'react';
 import MainLayout from '@/layouts/MainLayout';
 import {
-  ACTIVITY_ITEMS,
   showsWorkspacePanel,
   showsWorkspacePanelForPath,
   type ActivityItem,
@@ -91,11 +90,6 @@ function renderShell(path: string, child: ReactNode = <div>页面哨兵</div>) {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** 活动项 → 代表地址（用 defaultPath；没主地址的用第一个前缀） */
-function samplePathOf(item: ActivityItem): string {
-  return item.defaultPath ?? item.pathPrefixes[0];
-}
-
 describe('T-378 左侧工作区面板：默认 show', () => {
   it('未声明 workspacePanel 的活动项 ⇒ 面板显示（T-378 反转 T-207 的默认值）', () => {
     const undeclared: ActivityItem = {
@@ -144,79 +138,31 @@ describe('T-378 左侧工作区面板：默认 show', () => {
   });
 });
 
-describe('T-207 逐页判定（声明驱动，不抄名单）', () => {
-  it('今天没有任何活动项声明 hide：功能页一页都不许把左栏丢掉', () => {
-    // 这条是「常驻化」的正面判据：清单为空才说明没有一页还在偷偷 return null。
-    expect(ACTIVITY_ITEMS.filter((item) => !showsWorkspacePanel(item))).toEqual([]);
-  });
-
-  it('每个活动项：面板照常渲染（回归：别把编辑器/书架的树误伤）', () => {
-    const shown = ACTIVITY_ITEMS.filter(showsWorkspacePanel);
-    /* 七条全在：作品（作品树/章节树）、孵化（项目树）、封面/扫榜/漫剧（各自的 nav）、
-       素材（功能 + 来源）、设置（页面 + 分区）。
-       声明驱动：这里只比 id，不去数页面。 */
-    expect(shown.map((i) => i.id)).toEqual(['novels', 'incubation', 'cover', 'market', 'drama', 'materials', 'system']);
-    for (const item of shown) {
-      const { unmount } = renderShell(samplePathOf(item));
-      expect(screen.getByLabelText('侧边栏'), `${item.id} 该有侧栏`).toBeInTheDocument();
-      unmount();
+describe('侧栏只在主页显示（2026-12-18 用户定版）', () => {
+  it('判定口径：只有 / 为 true，其余地址全 false', () => {
+    expect(showsWorkspacePanelForPath('/')).toBe(true);
+    for (const path of ['/incubate', '/incubate/x/workspace', '/market', '/ranking', '/cover',
+      '/creative/drama', '/inspirations', '/fusion', '/settings', '/ai/models', '/plugins',
+      '/history', '/chapters/bridge-42', '/books/1/detail', '/browser/home', '/404']) {
+      expect(showsWorkspacePanelForPath(path), path).toBe(false);
     }
   });
 
-  it('扫榜页 /market：DOM 里有工作区面板，头部写它自己的名字（T-378）', () => {
-    renderShell('/market');
-    expect(document.querySelector('.ds-side-bar')).not.toBeNull();
-    expect(document.querySelector('.ds-side-bar-header')?.textContent).toContain('AI 扫榜');
-    // 正文换成这一组的 nav（本文件把四个正文视图都换成了哨兵）
-    expect(screen.getByTestId('entries-view')).toBeInTheDocument();
-  });
-
-  /* T-368：设置族（/settings、模型配置、技能管理、插件、历史对话、本地推理引擎、手机访问）
-     反过来**必须**有面板——左栏「页面」一节把这些地址都列出来了，点进去却没有左栏
-     就是用户报的「进入后左侧栏就没了」。它们的正文断言在
-     components/layout/__tests__/panelNavSections.test.tsx（按 registry 逐条覆盖）。 */
-  it('设置族页面仍然有面板（T-368 反转 T-207 的旧判定）', () => {
-    for (const path of ['/settings', '/settings/local-engine', '/history', '/ai/models', '/ai/skills', '/plugins', '/settings/mobile']) {
-      const { unmount } = renderShell(path);
-      expect(document.querySelector('.ds-side-bar'), path).not.toBeNull();
-      unmount();
-    }
-  });
-
-  it('扫榜 / 封面 / 漫剧：这一族从 hide 翻成 show，左栏在且正文是各自的 nav（b，T-378 反转）', () => {
-    for (const path of ['/market', '/cover', '/creative/drama']) {
-      const { unmount } = renderShell(path);
-      expect(document.querySelector('.ds-side-bar'), path).not.toBeNull();
-      expect(screen.getByTestId('entries-view'), path).toBeInTheDocument();
-      unmount();
-    }
-  });
-
-  it('作品页与章节编辑器：面板仍在（c，回归）', () => {
+  it('主页：侧栏在，顶栏折叠钮在', () => {
     renderShell('/');
     expect(screen.getByLabelText('侧边栏')).toBeInTheDocument();
-    expect(screen.getByTestId('novel-list')).toBeInTheDocument();
-    renderShell('/chapters/bridge-42');
-    expect(screen.getAllByLabelText('侧边栏').length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('切换主侧栏')).toBeInTheDocument();
   });
 
-  it('折叠钮住在侧栏里（头部右端），标题栏不再留第二颗（e，T-378）', () => {
-    // 原先它在顶栏：面板隐藏的页面就出现「点不动的开关」。现在开关随侧栏一起显隐，
-    // 位置也回到本体的 logoRow 右端。
-    const market = renderShell('/market');
-    const toggle = screen.getByLabelText('切换主侧栏');
-    expect(toggle.closest('aside')).not.toBeNull();
-    expect(toggle.closest('header')).toBeNull();
-    market.unmount();
-    renderShell('/');
-    expect(screen.getByLabelText('切换主侧栏').closest('.ds-side-bar-header')).not.toBeNull();
-  });
-
-  it('无主地址（/404）仍给那句归属说明：那不是空面板，是出路说明', () => {
-    renderShell('/404');
-    expect(showsWorkspacePanelForPath('/404')).toBe(true);
-    expect(screen.getByLabelText('侧边栏')).toBeInTheDocument();
-    expect(screen.getByText(/不属于任何视图/)).toBeInTheDocument();
+  it('非主页：无侧栏、无折叠钮（不留死按钮），内容照常渲染', () => {
+    for (const path of ['/market', '/settings', '/cover', '/chapters/bridge-42', '/404']) {
+      const { unmount } = renderShell(path);
+      expect(document.querySelector('.ds-side-bar'), path).toBeNull();
+      expect(document.querySelector('.ds-side-rail'), path).toBeNull();
+      expect(screen.queryByLabelText('切换主侧栏'), path).toBeNull();
+      expect(screen.getByText('页面哨兵'), path).toBeInTheDocument();
+      unmount();
+    }
   });
 });
 

@@ -530,10 +530,8 @@ def test_作业入口的只读过滤不是门禁_故必须留global():
     assert "delete_novel" not in readonly and "cleanup_test_novels" not in readonly, (
         "删除类工具又回到只读集了 —— 检查 agent_tool_registry 里两处 permission_level"
     )
-    assert "mcp_call_tool" in readonly, (
-        "mcp_call_tool 已不在只读集 —— 请重新核查 job_runtime._execute 是否仍不过门禁，"
-        "若已补门禁则本用例应改为「放行」并同步 agent_tier.SUBTIER_DENY_TOOLS"
-    )
+    # 2026-12-19 分级审计：mcp_call_tool 已改 SYSTEM，不再混在只读集
+    assert "mcp_call_tool" not in readonly
     for name in JOB_ENTRY_KEYS:
         assert name in SUBTIER_DENY_TOOLS, (
             "%s 必须显式留在 SUBTIER_DENY_TOOLS（不得只靠 READ 规则侥幸）" % name

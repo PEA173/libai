@@ -13,11 +13,11 @@ interface SceneItem {
 }
 
 const TONE_COLORS: Record<string, string> = {
-  "战斗": "text-red-600 dark:text-red-400",
-  "紧张": "text-orange-600 dark:text-orange-400",
-  "悲伤": "text-blue-600 dark:text-blue-400",
-  "欢乐": "text-yellow-600 dark:text-yellow-400",
-  "平静": "text-green-600 dark:text-green-400",
+  "战斗": "text-[color:var(--ds-error-500)] dark:text-red-400",
+  "紧张": "text-[color:var(--ds-warning-500)] dark:text-orange-400",
+  "悲伤": "text-[color:var(--ds-brand-600)] dark:text-blue-400",
+  "欢乐": "text-[color:var(--ds-brand-pear)] dark:text-yellow-400",
+  "平静": "text-[color:var(--ds-success-500)] dark:text-green-400",
 }
 
 interface EntityScenesProps {

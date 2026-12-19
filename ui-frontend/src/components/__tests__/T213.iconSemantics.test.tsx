@@ -16,7 +16,7 @@
  * 变更记录（T-268）：d 里原先断言源码含「不能一键撤回」——那是 **T-220 之前**的文案。
  * T-220 已把口径改成「转完还能改 / 想重做可另存一份新项目」，那句只剩在注释里，
  * 被本文件的 stripComments 剥掉 ⇒ 旧断言恒假（不是产品坏了）。现改为守同一条语义的
- * 现在时态：点「一键转正式书架」只开预览框（不直接建书），框里写明不公开 + 转完还能改。
+ * 现在时态：创建正式作品走门禁入口，卡片上写明不公开 + 转完还能改（无门禁一键转已随死面板删除）。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
@@ -31,11 +31,6 @@ import {
   headerToolConfirmProps,
   AssistantHeaderTools,
 } from '../ai/AssistantHeaderTools';
-import {
-  CREATIVE_BODY_COMMANDS,
-  QuickCommandRow,
-  quickCommandTooltip,
-} from '../ai/QuickCommandRow';
 import { CONVERT_TO_NOVEL_CONSEQUENCE } from '@/design-system/copy/plainCopy';
 
 class ROStub {
@@ -107,7 +102,6 @@ function iconOnlyButtons(rel: string): string[] {
 
 const AUDITED_ICON_FILES = [
   'components/incubation/ProjectActionMenu.tsx',
-  'components/incubation/SourcePanel.tsx',
   'components/incubation/IncubationFooter.tsx',
   'views/incubation/IncubationWorkspace.tsx',
 ];
@@ -164,15 +158,6 @@ describe('a · 纯图标控件必须有可读名（aria-label + tooltip）', () 
     }
   });
 
-  it('动作 chip 每颗都有 aria-label 与 title', () => {
-    render(<QuickCommandRow commands={CREATIVE_BODY_COMMANDS} onPick={() => {}} />);
-    for (const cmd of CREATIVE_BODY_COMMANDS) {
-      const chip = screen.getByTestId('quick-command-' + cmd.key);
-      expect((chip.getAttribute('aria-label') ?? '').length).toBeGreaterThan(8);
-      expect(chip.getAttribute('title')).toBe(quickCommandTooltip(cmd));
-    }
-  });
-
   it('审计过的界面里，没有「只有图标、既无 aria-label 又无 title」的按钮', () => {
     const bad = AUDITED_ICON_FILES.flatMap(iconOnlyButtons);
     expect(bad, '这些纯图标按钮没有可读名：\n' + bad.join('\n')).toEqual([]);
@@ -211,21 +196,12 @@ describe('b · 提示写「会发生什么」，不许是名词、不许夹内�
     }
   });
 
-  it('chip 提示同样是人话，且都写了「适合」场景', () => {
-    for (const cmd of CREATIVE_BODY_COMMANDS) {
-      const tip = quickCommandTooltip(cmd);
-      expect(tip).toContain('适合：');
-      expect(hasVerb(tip)).toBe(true);
-      for (const re of INTERNAL_TERMS) expect(tip).not.toMatch(re);
-    }
-  });
 });
 
 describe('c · 同一功能跨面板只有一个名字来源', () => {
-  it('三个面板的头部工具 id 全部来自目录（面板里没有自造 id）', () => {
+  it('现存面板的头部工具 id 全部来自目录（面板里没有自造 id）', () => {
     const panels = [
-      'components/incubation/AICopilotPanel.tsx',
-      'views/editor/ChapterEditor.tsx',
+      'components/GlobalAIAssistant.tsx',
     ];
     for (const rel of panels) {
       const src = stripComments(read(rel));
@@ -241,7 +217,7 @@ describe('c · 同一功能跨面板只有一个名字来源', () => {
     const wiredTips = assistantHeaderToolList().flatMap((s) =>
       [s.tooltip, s.tooltipActive].filter(Boolean) as string[],
     );
-    for (const rel of ['components/incubation/AICopilotPanel.tsx', 'views/editor/ChapterEditor.tsx']) {
+    for (const rel of ['components/GlobalAIAssistant.tsx']) {
       const src = stripComments(read(rel));
       for (const tip of wiredTips) {
         expect(src, rel + ' 里出现了目录里的提示原文「' + tip + '」——说明面板又自己写了一份').not.toContain(tip);
@@ -251,16 +227,16 @@ describe('c · 同一功能跨面板只有一个名字来源', () => {
 
   it('「新对话」这一块文字标签只在目录里定义一次', () => {
     expect(ASSISTANT_HEADER_TOOLS.newChat.label).toBe('新对话');
-    for (const rel of ['components/incubation/AICopilotPanel.tsx', 'views/editor/ChapterEditor.tsx']) {
+    for (const rel of ['components/GlobalAIAssistant.tsx']) {
       expect(stripComments(read(rel))).not.toContain("label: '新对话'");
     }
   });
 });
 
 describe('d · 会丢东西的动作必须先弹确认框', () => {
-  it('目录里会丢东西的两个工具都带完整确认文案', () => {
+  it('目录里会丢东西的工具都带完整确认文案', () => {
     const destructive = destructiveHeaderTools().map((s) => s.id).sort();
-    expect(destructive).toEqual(['clear', 'newChat']);
+    expect(destructive).toEqual(['newChat']);
     for (const spec of destructiveHeaderTools()) {
       const props = headerToolConfirmProps(spec, () => {});
       expect(props, spec.id + ' 没有确认框').toBeTruthy();
@@ -283,38 +259,23 @@ describe('d · 会丢东西的动作必须先弹确认框', () => {
     expect(onNewChat, '确认之前不许真的执行').not.toHaveBeenCalled();
   });
 
-  it('点「清空」先出确认框', async () => {
-    const onClear = vi.fn();
-    render(<AssistantHeaderTools tools={['clear']} handlers={{ clear: onClear }} />);
-    fireEvent.click(screen.getByTestId('assistant-header-tools').querySelector('button')!);
-    await waitFor(() => {
-      expect(document.body.textContent).toContain(ASSISTANT_HEADER_TOOLS.clear.destructive!.title);
-    });
-    expect(onClear).not.toHaveBeenCalled();
-  });
-
   it('删除项目走同一份不可逆确认（身份 + 代价 + 焦点在取消）', () => {
     const src = stripComments(read('components/incubation/ProjectActionMenu.tsx'));
     expect(src).toContain('confirmDestructive(');
     expect(src).toContain('projectDeleteSpec(');
   });
 
-  it('「一键转正式书架」先弹预览框，框里写明不会公开、转完还能改', () => {
-    const src = stripComments(read('components/incubation/IncubationBlueprintDock.tsx'));
-    expect(src).toContain('一键转正式书架');
-    // 点一下只开预览框：不许绕过确认直接建书
-    expect(src).toContain('onClick={() => setPreviewOpen(true)}');
-    expect(src).toMatch(/<Modal[\s\S]*?onOk=\{handleConvertToNovel\}/);
-    expect(src).toContain('确认立即建书并导入设定');
-    // 框里的后果说明挂在 Alert 上（点确认之前就看得到），文案取自唯一真源
-    expect(src).toMatch(/<Alert[\s\S]*?description=\{CONVERT_TO_NOVEL_CONSEQUENCE\}/);
+  it('创建正式作品走门禁入口，卡片写明不会公开、转完还能改', () => {
+    const src = stripComments(read('components/incubation/CurrentStageWorkspace.tsx'));
+    expect(src).toContain('创建正式作品');
+    expect(src).toContain('gateDecision(project');
+    expect(src).toContain('convert-consequence');
+    expect(src).toContain('CONVERT_TO_NOVEL_CONSEQUENCE');
+    expect(src).not.toContain('一键转正式书架');
     expect(CONVERT_TO_NOVEL_CONSEQUENCE).toContain('不公开');
     expect(CONVERT_TO_NOVEL_CONSEQUENCE).toContain('不上传任何平台');
     expect(CONVERT_TO_NOVEL_CONSEQUENCE).toContain('之后可以随时在作品里改');
-    // 反向锁：T-220 之后这句只许活在注释里，不许再回到界面文案
-    expect(src, '「不能一键撤回」是 T-220 之前的旧文案，不许再出现在界面文案里').not.toContain(
-      '不能一键撤回',
-    );
+    expect(src).not.toContain('不能一键撤回');
   });
 
   it('「召开并推进首轮」需要二次确认（评审团面板）', () => {
@@ -326,11 +287,8 @@ describe('d · 会丢东西的动作必须先弹确认框', () => {
 
 describe('e · 清空对话在头部只剩一个入口', () => {
   it('目录里「清空消息」的语义只有一颗（另一颗是真重复才合并）', () => {
-    const clearish = assistantHeaderToolList().filter(
-      (s) => s.id === 'clear' || s.id === 'newChat',
-    );
-    expect(clearish).toHaveLength(2);
-    expect(ASSISTANT_HEADER_TOOLS.clear.label).toBeUndefined();
+    const clearish = assistantHeaderToolList().filter((s) => s.id === 'newChat');
+    expect(clearish).toHaveLength(1);
     expect(ASSISTANT_HEADER_TOOLS.newChat.label).toBe('新对话');
   });
 
@@ -349,38 +307,5 @@ describe('e · 清空对话在头部只剩一个入口', () => {
     // 两颗各自手写 title 的裸图标都不在了（文案与确认改由共享目录给）
     expect(src).not.toContain('title="清空对话"');
     expect(src).not.toContain('title="新对话"');
-  });
-});
-
-describe('f · 一排近义 chip 的提示两两不同，且说清适用场景', () => {
-  it('提示两两不同', () => {
-    const tips = CREATIVE_BODY_COMMANDS.map(quickCommandTooltip);
-    expect(new Set(tips).size).toBe(tips.length);
-  });
-
-  it('适用场景两两不同', () => {
-    const whens = CREATIVE_BODY_COMMANDS.map((c) => c.when);
-    expect(new Set(whens).size).toBe(whens.length);
-    for (const w of whens) expect(w.trim().length).toBeGreaterThan(6);
-  });
-});
-
-describe('g · chip 行不许把最后一项切在可视区外', () => {
-  it('换行而不是横向滚动', () => {
-    render(<QuickCommandRow commands={CREATIVE_BODY_COMMANDS} onPick={() => {}} />);
-    const row = screen.getByTestId('quick-command-row');
-    expect(row.style.flexWrap).toBe('wrap');
-    expect(row.style.overflow).toBe('visible');
-    expect(row.style.overflowX).toBe('');
-  });
-
-  it('最后一项确实渲染在行内（不是被裁掉的）', () => {
-    render(<QuickCommandRow commands={CREATIVE_BODY_COMMANDS} onPick={() => {}} />);
-    const row = screen.getByTestId('quick-command-row');
-    const chips = row.querySelectorAll('button');
-    expect(chips.length).toBe(CREATIVE_BODY_COMMANDS.length);
-    expect(chips[chips.length - 1]).toHaveTextContent(
-      CREATIVE_BODY_COMMANDS[CREATIVE_BODY_COMMANDS.length - 1].short,
-    );
   });
 });

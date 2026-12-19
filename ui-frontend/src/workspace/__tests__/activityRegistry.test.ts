@@ -83,13 +83,13 @@ describe('activityRegistry', () => {
   });
 
   it('有 defaultPath 的项，该路径必须是路由表里的精确条目', () => {
-    // defaultPath 全部写成无参字面量，因此可以精确比对，不必做前缀模糊匹配
+    // defaultPath 可带 query（孵化列表 /?tab=incubation，C-2），比对时剥 query 后精确匹配路由表
     const patterns = routeConfig
       .map((r) => r.path)
       .filter((p): p is string => typeof p === 'string');
     for (const item of ACTIVITY_ITEMS.filter((i) => i.defaultPath)) {
       expect(
-        patterns.includes(item.defaultPath!),
+        patterns.includes(item.defaultPath!.split('?')[0]),
         `${item.id} 的 defaultPath ${item.defaultPath} 不在路由表里`,
       ).toBe(true);
     }
@@ -203,15 +203,17 @@ describe('历史对话（T-206 登记进导航注册表）', () => {
 });
 
 describe('pageTabForPath（功能页标签身份）', () => {
-  it('四组功能页各给出标签身份，/ai/models 归「模型与设置」而不是「AI 能力」', () => {
-    expect(pageTabForPath('/inspirations')).toMatchObject({ key: 'page:materials', title: '素材与灵感' });
-    expect(pageTabForPath('/market')).toMatchObject({ key: 'page:market', title: 'AI 扫榜/排行榜' });
-    expect(pageTabForPath('/meme3/abc')).toMatchObject({ key: 'page:materials', title: '素材与灵感' });
-    expect(pageTabForPath('/learning')).toMatchObject({ key: 'page:materials', title: '素材与灵感' });
-    expect(pageTabForPath('/cover')).toMatchObject({ key: 'page:cover', title: '封面创作' });
-    expect(pageTabForPath('/ai/skills')).toMatchObject({ key: 'page:system', title: '模型与设置' });
-    expect(pageTabForPath('/ai/models')).toMatchObject({ key: 'page:system', title: '模型与设置' });
-    expect(pageTabForPath('/settings')).toMatchObject({ key: 'page:system' });
+  it('功能页按页开标签（C-4：同组子页不共享覆盖），/ai/models 归「模型与设置」', () => {
+    expect(pageTabForPath('/inspirations')).toMatchObject({ key: 'page:/inspirations', id: 'materials', title: '素材与灵感' });
+    expect(pageTabForPath('/market')).toMatchObject({ key: 'page:/market', id: 'market', title: 'AI 扫榜/排行榜' });
+    expect(pageTabForPath('/meme3/abc')).toMatchObject({ key: 'page:/meme3/abc', id: 'materials' });
+    expect(pageTabForPath('/learning')).toMatchObject({ key: 'page:/learning', id: 'materials' });
+    expect(pageTabForPath('/cover')).toMatchObject({ key: 'page:/cover', id: 'cover', title: '封面创作' });
+    expect(pageTabForPath('/ai/skills')).toMatchObject({ key: 'page:/ai/skills', id: 'system' });
+    expect(pageTabForPath('/ai/models')).toMatchObject({ key: 'page:/ai/models', id: 'system' });
+    expect(pageTabForPath('/settings')).toMatchObject({ key: 'page:/settings', id: 'system' });
+    // 同组两页 key 不同，可并存
+    expect(pageTabForPath('/meme3')!.key).not.toBe(pageTabForPath('/melt')!.key);
   });
 
   it('书架与对象页返回 null（对象页走 EditorTabRow 自己的对象标签逻辑）', () => {
@@ -219,7 +221,8 @@ describe('pageTabForPath（功能页标签身份）', () => {
     expect(pageTabForPath('/books/7')).toBeNull();
     expect(pageTabForPath('/chapters/42')).toBeNull();
     expect(pageTabForPath('/incubate/ip_1/workspace')).toBeNull();
-    // /fusion 是素材组的 deep-link（活动栏高亮也归该组），标签同组
-    expect(pageTabForPath('/fusion/fs_9')).toMatchObject({ key: 'page:materials' });
+    // /fusion 是独立工作区（openWorkspaceTab 自开标签），不归素材组共享
+    expect(pageTabForPath('/fusion')).toBeNull();
+    expect(pageTabForPath('/fusion/fs_9')).toMatchObject({ key: 'page:/fusion/fs_9', id: 'materials' });
   });
 });

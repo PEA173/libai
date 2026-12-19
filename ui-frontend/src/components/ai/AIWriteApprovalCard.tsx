@@ -81,7 +81,15 @@ export interface AIWriteTicket {
   arguments_original_length?: number;
   /** 剩余秒数（服务端时钟算的；前端只展示，不自己判过期） */
   expires_in_s?: number;
+  /** 外部操控能力确认：非空 = 问「临时允许 / 总是允许 / 拒绝」该项能力 */
+  capability?: string;
 }
+
+export const CAPABILITY_LABELS: Record<string, string> = {
+  computer_use: '调用电脑软件',
+  browser_control: '控制浏览器',
+  app_launch: '启动第三方软件',
+};
 
 interface AIWriteApprovalCardProps {
   ticket: AIWriteTicket;
@@ -255,6 +263,8 @@ export const AIWriteApprovalCard: React.FC<AIWriteApprovalCardProps> = ({
   onAllowTool,
 }) => {
   const kind = resolveActionKind(ticket);
+  const capability = String(ticket.capability || '');
+  const capabilityLabel = CAPABILITY_LABELS[capability] || capability;
   const titleId = useId();
   const descId = useId();
   const allowRef = useRef<HTMLButtonElement | null>(null);
@@ -418,7 +428,7 @@ export const AIWriteApprovalCard: React.FC<AIWriteApprovalCardProps> = ({
     >
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
         <div id={titleId} data-testid="ai-write-approval-title" style={{ fontSize: 13.5, fontWeight: 600 }}>
-          {actionTitle(kind)}
+          {capability ? `AI 想${capabilityLabel}，需要你的允许` : actionTitle(kind)}
         </div>
         <span
           data-testid="ai-write-approval-tool"
@@ -558,8 +568,17 @@ export const AIWriteApprovalCard: React.FC<AIWriteApprovalCardProps> = ({
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        {scopeLine(AI_WRITE_CARD_SCOPE_ONCE, 'ai-write-scope-once')}
-        {scopeLine(AI_WRITE_CARD_SCOPE_TOOL, 'ai-write-scope-tool')}
+        {capability ? (
+          <>
+            {scopeLine('临时允许：仅本次会话有效，不改设置开关，会话结束失效', 'ai-write-scope-temp')}
+            {scopeLine('总是允许：开启设置里的对应开关，以后不再弹；关开关即撤销', 'ai-write-scope-always')}
+          </>
+        ) : (
+          <>
+            {scopeLine(AI_WRITE_CARD_SCOPE_ONCE, 'ai-write-scope-once')}
+            {scopeLine(AI_WRITE_CARD_SCOPE_TOOL, 'ai-write-scope-tool')}
+          </>
+        )}
       </div>
 
       <button
@@ -662,11 +681,11 @@ export const AIWriteApprovalCard: React.FC<AIWriteApprovalCardProps> = ({
       )}
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        {button(AI_WRITE_CARD_ALLOW, handleAllow, 'primary', 'ai-write-allow', allowRef)}
+        {button(capability ? '临时允许' : AI_WRITE_CARD_ALLOW, handleAllow, 'primary', 'ai-write-allow', allowRef)}
         {button(AI_WRITE_CARD_DENY, handleDeny, 'ghost', 'ai-write-deny')}
         {button(
-          AI_WRITE_CARD_ALLOW_TOOL,
-          () => setConfirmTool(true),
+          capability ? '总是允许' : AI_WRITE_CARD_ALLOW_TOOL,
+          capability ? () => onAllowTool(ticket.ticket_id, ticket.tool) : () => setConfirmTool(true),
           'danger',
           'ai-write-allow-tool',
         )}

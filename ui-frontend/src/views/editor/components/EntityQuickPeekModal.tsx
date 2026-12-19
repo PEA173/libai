@@ -36,6 +36,8 @@ export interface EntityQuickPeekModalProps {
   mode: 'peek' | 'sink';
   entity?: HighlightEntity | null;
   initialName?: string;
+  /** 沉淀模式预选类型（左栏伏笔「+」直达 foreshadow；缺省 character） */
+  initialSinkType?: HighlightEntity['type'];
   contextText?: string;
   novelId: string | number;
   theme: ThemeColors;
@@ -86,6 +88,7 @@ export const EntityQuickPeekModal: React.FC<EntityQuickPeekModalProps> = ({
   mode,
   entity,
   initialName = '',
+  initialSinkType,
   contextText = '',
   novelId,
   theme,
@@ -163,8 +166,15 @@ export const EntityQuickPeekModal: React.FC<EntityQuickPeekModalProps> = ({
     if (mode === 'sink') {
       const cleanName = (initialName || '').trim().slice(0, 30);
       setSinkName(cleanName);
-      setSinkType('character');
-      setSinkSubTag(CHARACTER_ROLES[0]);
+      const sinkType0 = initialSinkType || 'character';
+      setSinkType(sinkType0);
+      setSinkSubTag(
+        sinkType0 === 'foreshadow'
+          ? FORESHADOW_IMPORTANCE[1].value
+          : sinkType0 === 'world'
+            ? WORLD_CATEGORIES[WORLD_CATEGORIES.length - 1]
+            : CHARACTER_ROLES[0],
+      );
       // 自动以划词所在句子作为出场语境初始描述
       const cleanContext = (contextText || '').trim();
       setSinkDesc(cleanContext ? `首次出场语境：${cleanContext}` : '');
@@ -173,7 +183,7 @@ export const EntityQuickPeekModal: React.FC<EntityQuickPeekModalProps> = ({
       setEditSubTag(entity.role || entity.category || entity.status || '');
       setEditDesc(entity.description || entity.rules || entity.personality || '');
     }
-  }, [visible, mode, entity, initialName, contextText]);
+  }, [visible, mode, entity, initialName, initialSinkType, contextText]);
 
   // 类型元数据
   const typeMeta = useMemo(() => {

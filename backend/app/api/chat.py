@@ -506,6 +506,7 @@ async def stream_chat(
                                     "prompt_tokens": data.get("prompt_tokens", 0),
                                     "completion_tokens": data.get("completion_tokens", 0),
                                     "cached_tokens": data.get("cached_tokens", 0),
+                                    "usage_recorded": bool(data.get("usage_recorded")),
                                 }
                     except json.JSONDecodeError as exc:
                         logger.debug("[ChatAPI] Suppressed: %s", exc)
@@ -521,8 +522,12 @@ async def stream_chat(
         if full_reply and session_id:
             await _persist_messages(message, "".join(full_reply))
 
-        # 流结束后记录 Token 用量
-        if usage_info and usage_info.get("prompt_tokens", 0) > 0:
+        # 流结束后记录 Token 用量（usage_recorded = 已自记，不双记；ollama 照旧记）
+        if (
+            usage_info
+            and usage_info.get("prompt_tokens", 0) > 0
+            and not usage_info.get("usage_recorded")
+        ):
             try:
                 import asyncio
                 from app.core.llm_helper import _record_token_usage

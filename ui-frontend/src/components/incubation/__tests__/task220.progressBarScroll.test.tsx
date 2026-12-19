@@ -16,7 +16,6 @@ import IncubationProgress, {
   computeStageScrollLeft,
 } from '@/components/incubation/IncubationProgress';
 import { INCUBATION_STAGES } from '@/constants/incubationStages';
-import { STAGE_CHECK_RULE } from '@/design-system/copy/plainCopy';
 import type { IncubationProject } from '@/types/incubation';
 
 const ORDER = INCUBATION_STAGES.map((s) => String(s.key));
@@ -194,7 +193,7 @@ describe('c 键盘 ←/→ 移动焦点并自动滚到可见', () => {
     installNarrowLayout();
     const { scroller } = renderBar({ current_stage: 'source' });
     stepBtn('source').focus();
-    for (const expected of ['category', 'title', 'world']) {
+    for (const expected of ['world', 'gold_finger', 'characters']) {
       fireEvent.keyDown(scroller, { key: 'ArrowRight' });
       expect(document.activeElement?.getAttribute('data-stage-key')).toBe(expected);
       expectVisible(scroller, expected);
@@ -210,21 +209,16 @@ describe('c 键盘 ←/→ 移动焦点并自动滚到可见', () => {
     fireEvent.keyDown(scroller, { key: 'ArrowRight' });
     fireEvent.keyDown(scroller, { key: 'ArrowRight' });
     fireEvent.keyDown(scroller, { key: 'ArrowLeft' });
-    expect(document.activeElement?.getAttribute('data-stage-key')).toBe('category');
-    expectVisible(scroller, 'category');
+    expect(document.activeElement?.getAttribute('data-stage-key')).toBe('world');
+    expectVisible(scroller, 'world');
   });
 });
 
-describe('f 步骤条下方的口径说明是人话', () => {
-  it('常驻显示「打勾 = 已录入内容，不代表质量通过」且不含内部术语', () => {
+describe('f 打勾口径说明不再常驻占行（只留在质量检查里按需看）', () => {
+  it('步骤条下方没有常驻小字', () => {
     installNarrowLayout();
     renderBar();
-    const rule = screen.getByTestId('stage-check-rule');
-    expect(rule.textContent).toBe(STAGE_CHECK_RULE);
-    expect(rule.textContent).toContain('打勾 = 已录入内容');
-    expect(rule.textContent).toContain('不代表质量通过');
-    expect(rule.textContent).toContain('质量检查');
-    // 内部术语一个都不许出现在界面上
-    expect(rule.textContent).not.toMatch(/stage_progress|stageHasContent|checkStatus|字段|JSON/);
+    expect(screen.queryByTestId('stage-check-rule')).toBeNull();
+    expect(screen.queryByText(/打勾 = 已录入内容/)).toBeNull();
   });
 });

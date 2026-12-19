@@ -1,16 +1,19 @@
 /**
- * EditorToolbar.tsx
- * 编辑器顶部工具栏子组件
+ * EditorToolbar.tsx — 编辑器顶部工具栏（B2 四组收敛）
  *
- * 从 ChapterEditor.tsx 拆分而出（约235行JSX）
+ * 导航（作品选择器；回书架走顶部「主页」标签，工具栏不再放返回箭头）│ 创作（AI续写/大纲/上下文/抽取新设定/平台预设）
+ * │ 编辑（查找/智能排版/撤销重做/加粗斜体）      视图（外观Aa/专注）
+ * │ 交付（审稿/导出/发布）│ 工具（低频三段菜单）+ 保存异常态圆点
+ * 标题在纸面眉题区；保存常态只在底栏，异常态工具栏圆点可点重试；
+ * 行宽/字号/字体/纸面背景/氛围统一在「外观 Aa」浮层。
  *
- * 功能：
- * 1. 返回按钮（导航到 /）
- * 2. 作品选择器 Select（含新建作品功能）
- * 3. 章节标题编辑（inline editable Text）
- * 4. 格式工具栏（撤销/重做/加粗/斜体/下划线/对齐/列表）
- * 5. 保存状态指示 + 保存按钮
- * 6. 策略设置按钮
+ * 标签可发现性（2026-12-19）：图标猜不出的常用动作带文字标签，按工具栏
+ * 实际宽度分档收起（视口 1600 时工具栏仅约 1330、1280 时约 1010、900 时
+ * 约 630，旧阈值 1150/1480/1600 使标签在真实布局里几乎永不出现）：
+ * 核心项（AI续写/大纲/审稿/导出/工具）≥600 带字，外观「Aa外观」≥980，
+ * 次要项（上下文/查找/排版/专注/抽取设定）≥1240 带字；撤销/重做/加粗/
+ * 斜体/版本记录等通用图标保留纯图标 + tooltip + aria-label。窄宽被折叠
+ * 的动作进「工具」菜单（带文字），不横滚、不裁切。
  */
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -29,15 +32,11 @@ import {
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
-import { ToolbarActions } from '../../components/layout/WorkbenchToolbar';
 import { runPersonaReview } from '@/api/creative';
 import { readStoredGenerationStrategy } from './enhancementTypes';
 import {
-  ArrowLeftOutlined,
-  SaveOutlined,
   BoldOutlined,
   ItalicOutlined,
-  UnderlineOutlined,
   AlignLeftOutlined,
   UndoOutlined,
   OrderedListOutlined,
@@ -54,7 +53,6 @@ import {
   FormatPainterOutlined,
   FileTextOutlined,
   BulbOutlined,
-  ShareAltOutlined,
   CopyOutlined,
   RobotOutlined,
   FileMarkdownOutlined,
@@ -62,6 +60,14 @@ import {
   SearchOutlined,
   FullscreenOutlined,
   FieldTimeOutlined,
+  EyeOutlined,
+  CompassOutlined,
+  ProfileOutlined,
+  BarChartOutlined,
+  DatabaseOutlined,
+  SyncOutlined,
+  LinkOutlined,
+  MobileOutlined,
 } from '@ant-design/icons';
 import { useNovelStore } from '../../stores/useNovelStore';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
@@ -74,6 +80,10 @@ import GuardPanel from './GuardPanel';
 import EditorBottomDock from './components/EditorBottomDock';
 import ContextLinkBar from './components/ContextLinkBar';
 import ChapterPublishControls from './components/ChapterPublishControls';
+import { ReadingArticle } from '../reader/ReadingArticle';
+import { resolveReadingTheme, useReadingPrefs } from '../reader/readingPrefs';
+import { useSettingsStore } from '@/stores/useSettingsStore';
+import EditorAppearancePopover from './components/EditorAppearancePopover';
 
 /* ========== Props 接口 ========== */
 
@@ -90,23 +100,34 @@ interface EditorToolbarProps {
   chapterTitle?: string;
   currentChapterIndex: number;
   // 保存
-  saveStatus: 'saved' | 'saving' | 'unsaved';
+  saveStatus: 'saved' | 'saving' | 'unsaved' | 'error';
   handleSave: () => Promise<void>;
   // 策略
   setPolicyPanelOpen: (v: boolean) => void;
-  // 热梗
-  handleAcceptMeme?: (meme: any, adapted?: string) => void;
   // 作品操作
   setCurrentNovel: (novel: any) => void;
   addNovel: (data: any) => Promise<any>;
   loadChapters: (novelId: string) => Promise<any>;
   setSelectedChapter: (v: string) => void;
   setLocalChapterId: (v: string | null) => void;
-  setSaveStatus: (v: 'saved' | 'saving' | 'unsaved') => void;
+  /** P0-1 保存守卫：正文已加载章节（新建作品首章为空章，须同步标记） */
+  setLoadedChapterId?: (v: string | null) => void;
+  setSaveStatus: (v: 'saved' | 'saving' | 'unsaved' | 'error') => void;
   // P0-004 一键排版回调 (可选, 由 ChapterEditor 注入)
-  onFormatOneClick?: () => void;
+  /** 智能排版：keep=保格式（默认）/ full=段落+标点清格式 */
+  onFormatOneClick?: (mode?: 'keep' | 'full') => void;
+  /** B1 抽取新设定（原纸面「更新本章资料」迁入创作组） */
+  onExtractEntities?: () => void;
+  extractingEntities?: boolean;
+  /** 当前作品是否有封面（外观浮层氛围来源；无封面走内置渐变） */
+  hasCover?: boolean;
+  /** 作品封面图（外观浮层氛围预览） */
+  coverUrl?: string;
+  novelTitle?: string;
   // 打开/展开中间 AI 成文工作台（由 ChapterEditor 注入）
   onOpenWorkbench?: () => void;
+  // AI 流式续写（唯一入口在工具栏，正文上方不再重复放）
+  onOpenWriteStream?: () => void;
   // 打开/切换大纲管理面板（由 ChapterEditor 注入）
   onOpenOutline?: () => void;
   // 打开三层因果大纲工业链路
@@ -119,21 +140,19 @@ interface EditorToolbarProps {
   onOpenWorldTimeline?: () => void;
   // 打开灵感暂存箱选择器（由 ChapterEditor 注入）
   onOpenInspiration?: () => void;
-  // 打开移动端灵感闪记与局域网漫游
-  onOpenMobileSync?: () => void;
-  // 打开创作评审团面板（由 ChapterEditor 注入）
-  onOpenSwarmWarRoom?: () => void;
   // 打开章节历史快照时光机与双栏对照 (Snapshots)
   onOpenSnapshots?: () => void;
-  // 打开正文查找与替换栏 (Ctrl+F)
-  onOpenFindReplace?: () => void;
+  // 打开正文查找与替换栏 (Ctrl+F / Ctrl+H 直达替换)
+  onOpenFindReplace?: (mode?: 'find' | 'replace') => void;
   // 打开划段批注三改法红绿 Diff 弹窗
   onOpenThreeWays?: () => void;
   // 打开「人物和账」写后结算确认单
   onOpenLedgerSettle?: () => void;
-  // 打字机垂直居中模式
-  typewriterMode?: boolean;
-  onToggleTypewriterMode?: () => void;
+  // 打开微插件编辑器扩展面板（editor_panel 槽位）
+  onOpenPluginExtensions?: () => void;
+  // 批2B：手机备忘同步/梗建议原先只有弹窗组件、没有任何入口能打开
+  onOpenMobileMemoSync?: () => void;
+  onOpenMemeSuggest?: () => void;
   // 上下文关联（2026-09-30 从正文上方独立行移入工具栏行尾；传入即渲染）
   contextEnabled?: boolean;
   setContextEnabled?: (v: boolean) => void;
@@ -167,9 +186,16 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     loadChapters,
     setSelectedChapter,
     setLocalChapterId,
+    setLoadedChapterId,
     setSaveStatus,
     onFormatOneClick,
+    onExtractEntities,
+    extractingEntities,
+    hasCover,
+    coverUrl,
+    novelTitle,
     onOpenWorkbench,
+    onOpenWriteStream,
     onOpenOutline,
     onOpenInspiration,
     onOpenWorldTimeline,
@@ -177,6 +203,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     onOpenFindReplace,
     onOpenThreeWays,
     onOpenLedgerSettle,
+    onOpenPluginExtensions,
     onOpenThreeTierOutline,
     onOpenMicroAesthetic,
     onOpenStateDelta,
@@ -187,7 +214,13 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     contextChapterCount,
     setContextChapterCount,
     chapterId,
+    onOpenMobileMemoSync,
+    onOpenMemeSuggest,
+    isZenMode,
+    onToggleZenMode,
   } = props;
+  const autoRefresh = useNovelStore((st) => st.autoRefresh);
+  const setAutoRefresh = useNovelStore((st) => st.setAutoRefresh);
 
   const navigate = useNavigate();
 
@@ -206,42 +239,51 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     return () => observer.disconnect();
   }, []);
 
-  // 阈值参考：辅助与上下文控件已上提至面包屑行右侧 ToolbarActions，主工具栏大幅减负
-  // < 720px：次要按钮文字自适应折叠为图标；< 560px：格式/保存进一步紧凑，确保左右双面板全开时永不遮挡
-  const btnTextVisible = toolbarWidth >= 720;
-  const formatCompact = toolbarWidth < 560;
 
-  /* ========== 创作控制（M2）：编辑器内抽屉，别处没有第二个入口 ==========
-   * 这里原来还挂着 7 个「分析工具」（人物关系图谱/世界地图/…），与活动栏「创作工具」
-   * 侧视图是同一批目的地，且名字各抄一份已经漂移（下拉写「人物关系图谱」，
-   * 侧栏与工具条写「人物关系」）。下拉已删：8 个工具的唯一入口在左侧活动栏，
-   * 名字只有一份（reader/toolLabels.ts）。未同步作品的引导由 ToolsLayout 的
-   * ImportPanel 承接，不再由工具条弹确认框。
-   */
+  /* 标签分档（按工具栏实际宽度，量测见文件头）：短标签（大纲/排版/
+     抽取设定，aria 与 tooltip 仍用全称）+ 收紧内边距后，1240 起全标签
+     可容纳；600–1240 核心项带字、次要项纯图标；<600 核心项也收为纯图标（工具菜单内仍带字），
+     导出/工具/标记定稿带字，其余折进「工具」菜单。 */
+  const coreTextVisible = toolbarWidth >= 600;
+  const btnTextVisible = toolbarWidth >= 1240;
+  const appearanceTextVisible = toolbarWidth >= 980;
+  /* 加粗/斜体是通用图标：<1400 折进「工具 > 编辑」段给标签腾位
+     （1600 视口工具栏 1330 时右组含标记定稿/已定稿徽标/保存态，不折会裁左组） */
+  const formatCompact = toolbarWidth < 1400;
+  /* 标签按钮统一内边距：antd small 默认偏宽，收紧后全标签才装得下 */
+  const labelBtnStyle = { color: THEME.textSecondary, flexShrink: 0, padding: '0 5px', gap: 3 } as const;
+  const labelSpan = (text: string) => <span style={{ fontSize: 13 }}>{text}</span>;
+  const dropArrow = <DownOutlined style={{ fontSize: 10, marginLeft: 2 }} />;
+  /* 菜单项两行式：名称 + 一句「查什么/与相邻项区别」，重叠项靠说明划清 */
+  const menuLabel = (name: string, desc?: string) => (
+    <span style={{ display: 'inline-block', lineHeight: 1.35, padding: '1px 0' }}>
+      <span style={{ fontSize: 13 }}>{name}</span>
+      {desc ? <span style={{ display: 'block', fontSize: 11, color: 'var(--ds-text-tertiary)' }}>{desc}</span> : null}
+    </span>
+  );
+
+  /* 创作控制（M2）子项：收进「更多 > 剧情沙盘」 */
+  /* 原「剧情沙盘」六项平铺进工具菜单「推演与检查」段，不再三级嵌套 */
   const creationControlItems = [
-    { key: 'deduce', label: '推演后续剧情', icon: <ForkOutlined /> },
-    { key: 'emerge', label: '模拟角色互动', icon: <PlayCircleOutlined /> },
-    { key: 'consistency', label: '检查剧情漏洞', icon: <SafetyCertificateOutlined /> },
-    ...(onOpenThreeTierOutline || onOpenMicroAesthetic || onOpenStateDelta
-      ? [
-          { type: 'divider' as const },
-          ...(onOpenThreeTierOutline ? [{ key: 'three_tier_outline', label: '章节细纲拆解', icon: <BookOutlined /> }] : []),
-          ...(onOpenMicroAesthetic ? [{ key: 'micro_aesthetic', label: '句段节奏调优', icon: <FormatPainterOutlined /> }] : []),
-          ...(onOpenStateDelta ? [{ key: 'state_delta', label: '人物伤势与物品状态', icon: <HistoryOutlined /> }] : []),
-        ]
-      : []),
+    { key: 'deduce', label: menuLabel('推演后续剧情', '推演还没写的走向，不查已写正文'), icon: <CompassOutlined /> },
+    { key: 'emerge', label: menuLabel('模拟角色互动', '让角色在场景里试演对话'), icon: <PlayCircleOutlined /> },
+    { key: 'consistency', label: menuLabel('检查剧情漏洞', '查因果/设定自相矛盾；文笔问题用「审稿」'), icon: <SafetyCertificateOutlined /> },
+    ...(onOpenThreeTierOutline ? [{ key: 'three_tier_outline', label: menuLabel('章节细纲拆解', '把大纲拆到章级细纲；总览用「大纲管理」'), icon: <ProfileOutlined /> }] : []),
+    ...(onOpenMicroAesthetic ? [{ key: 'micro_aesthetic', label: menuLabel('句段节奏调优', '句长/段落节奏的微观审读'), icon: <BarChartOutlined /> }] : []),
+    ...(onOpenStateDelta ? [{ key: 'state_delta', label: menuLabel('人物伤势与物品状态', '查状态账里伤势/物品的当前值'), icon: <HistoryOutlined /> }] : []),
   ];
   const [m2DrawerOpen, setM2DrawerOpen] = useState(false);
   const [m2ActiveTab, setM2ActiveTab] = useState('deduce');
-  /* 导出面板（编辑器内，三段式 + 路径管理） */
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [readingPrefs, updateReadingPrefs] = useReadingPrefs();
+  const globalTheme = useSettingsStore((s) => s.theme);
   const [guardPanelOpen, setGuardPanelOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewTitle, setReviewTitle] = useState('');
   const [reviewReport, setReviewReport] = useState('');
 
-  /* ---- 文件下载辅助函数 ---- */
   const downloadTextFile = (content: string, filename: string, mimeType = 'text/plain;charset=utf-8') => {
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
@@ -254,45 +296,29 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     URL.revokeObjectURL(url);
   };
 
-  /* ---- 导出当前章节 TXT（规范化段首全角双空格缩进） ---- */
   const handleExportCurrentChapterTxt = () => {
     const text = String(editor?.getText?.() || '').trim();
-    if (!text) {
-      message.warning('当前章节无正文内容，无法导出');
-      return;
-    }
-    const formatted = text
-      .split(/\r?\n/)
-      .map((line: string) => {
-        const trimmed = line.trim().replace(/^[\s\u3000\t]+/, '');
-        return trimmed ? `\u3000\u3000${trimmed}` : '';
-      })
-      .filter(Boolean)
-      .join('\n\n');
+    if (!text) { message.warning('当前章节无正文内容，无法导出'); return; }
+    const formatted = text.split(/\r?\n/).map((line: string) => {
+      const trimmed = line.trim().replace(/^[\s\u3000\t]+/, '');
+      return trimmed ? `\u3000\u3000${trimmed}` : '';
+    }).filter(Boolean).join('\n\n');
     const title = propChapterTitle || '当前章节';
     downloadTextFile(`${title}\n\n${formatted}`, `${title}.txt`);
     message.success(`已导出《${title}》TXT 文件`);
   };
 
-  /* ---- 导出当前章节 Markdown ---- */
   const handleExportCurrentChapterMd = () => {
     const text = String(editor?.getText?.() || '').trim();
-    if (!text) {
-      message.warning('当前章节无正文内容，无法导出');
-      return;
-    }
+    if (!text) { message.warning('当前章节无正文内容，无法导出'); return; }
     const title = propChapterTitle || '当前章节';
     downloadTextFile(`# ${title}\n\n${text}`, `${title}.md`, 'text/markdown;charset=utf-8');
     message.success(`已导出《${title}》Markdown 文件`);
   };
 
-  /* ---- 导出全书 TXT ---- */
   const handleExportBookTxt = async () => {
     const nid = currentNovel?.id || novelId;
-    if (!nid) {
-      message.warning('未选择作品，无法导出');
-      return;
-    }
+    if (!nid) { message.warning('未选择作品，无法导出'); return; }
     const novelTitle = currentNovel?.title || '未命名作品';
     message.loading({ content: '正在打包导出全书 TXT...', key: 'exportBook' });
     try {
@@ -327,14 +353,10 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           .replace(/&gt;/g, '>')
           .replace(/&amp;/g, '&')
           .trim();
-        const formattedPlain = plain
-          .split(/\r?\n/)
-          .map((line: string) => {
-            const trimmed = line.trim().replace(/^[\s\u3000\t]+/, '');
-            return trimmed ? `\u3000\u3000${trimmed}` : '';
-          })
-          .filter(Boolean)
-          .join('\n\n');
+        const formattedPlain = plain.split(/\r?\n/).map((line: string) => {
+          const trimmed = line.trim().replace(/^[\s\u3000\t]+/, '');
+          return trimmed ? `\u3000\u3000${trimmed}` : '';
+        }).filter(Boolean).join('\n\n');
         const chTitle = ch.title || `第${i + 1}章`;
         chunks.push(`${chTitle}\n\n${formattedPlain}\n\n`);
       }
@@ -347,10 +369,7 @@ export default function EditorToolbar(props: EditorToolbarProps) {
 
   const startPersonaReview = async (persona: string, label: string) => {
     const content = String(editor?.getText?.() || '').trim();
-    if (!content) {
-      message.warning('当前章节没有正文，先写内容再审稿');
-      return;
-    }
+    if (!content) { message.warning('当前章节没有正文，先写内容再审稿'); return; }
     setReviewTitle(label);
     setReviewReport('');
     setReviewOpen(true);
@@ -371,12 +390,102 @@ export default function EditorToolbar(props: EditorToolbarProps) {
     }
   };
 
-  /** M2 创作控制入口：打开编辑器内抽屉并切到该 tab */
   const openM2Tool = (tab: string) => {
     setM2ActiveTab(tab);
     setM2DrawerOpen(true);
   };
 
+  const sep = (
+    <span aria-hidden="true" style={{ width: 1, height: 18, background: THEME.border, flexShrink: 0, margin: '0 2px' }} />
+  );
+
+  /* 工具菜单三段（原管理 16 项逐项处置见汇报表）：
+     创作工具 / 推演与检查（沙盘六项平铺，不再三级嵌套）/ 文档与格式。
+     窄宽被折叠的编辑组/创作组项临时进「编辑」段，保证可达。 */
+  const toolMenuItems: any[] = [
+    ...(toolbarWidth < 820 || formatCompact ? [{
+      type: 'group' as const, label: '编辑',
+      children: [
+        ...(onOpenOutline && toolbarWidth < 760 ? [{ key: 'outline', label: '大纲管理', icon: <BookOutlined />, onClick: onOpenOutline }] : []),
+        ...(contextEnabled !== undefined && setContextEnabled && toolbarWidth < 760
+          ? [{ key: 'context_toggle', label: `上下文关联：${contextEnabled ? '开（点关）' : '关（点开）'}`, icon: <LinkOutlined />, onClick: () => setContextEnabled(!contextEnabled) }] : []),
+        ...(onOpenFindReplace && toolbarWidth < 820 ? [{ key: 'find', label: '查找替换', icon: <SearchOutlined />, onClick: () => onOpenFindReplace('find') }] : []),
+        ...(toolbarWidth < 820 ? [
+          { key: 'undo', label: '撤销', icon: <UndoOutlined />, onClick: () => editor?.chain().focus().undo().run() },
+          { key: 'redo', label: '重做', icon: <RedoOutlined />, onClick: () => editor?.chain().focus().redo().run() },
+          ...(onToggleZenMode ? [{ key: 'zen', label: '专注模式', icon: <FullscreenOutlined />, onClick: onToggleZenMode }] : []),
+        ] : []),
+        ...(formatCompact ? [
+          { key: 'bold', label: '加粗', icon: <BoldOutlined />, onClick: () => editor?.chain().focus().toggleBold().run() },
+          { key: 'italic', label: '斜体', icon: <ItalicOutlined />, onClick: () => editor?.chain().focus().toggleItalic().run() },
+        ] : []),
+      ],
+    }] : []),
+    {
+      type: 'group' as const, label: '创作工具',
+      children: [
+        { key: 'workbench', label: menuLabel('AI成文工作台', '整章生成/改写流水线；「AI续写」只是接着往下写'), icon: <FileTextOutlined />, onClick: () => onOpenWorkbench?.() },
+        ...(onExtractEntities && toolbarWidth < 900
+          ? [{ key: 'extract_entities', label: <span data-testid="entity-scan-btn">{menuLabel('抽取新设定', '扫本章新人物/世界观，勾选后入库')}</span>, icon: <DatabaseOutlined />, onClick: onExtractEntities }] : []),
+        { key: 'inspiration', label: menuLabel('灵感暂存箱', '存下来的灵感卡片，取用/插入正文'), icon: <BulbOutlined />, onClick: () => onOpenInspiration?.() },
+        { key: 'three_ways', label: menuLabel('划段给出 3 种改法', '先在正文选中一段，再对比三种改写'), icon: <ForkOutlined />, onClick: () => onOpenThreeWays?.() },
+        { key: 'ledger_settle', label: menuLabel('写完结算人物状态账', '结算已有角色的状态变化；新人物入库用「抽取新设定」'), icon: <FileTextOutlined />, onClick: () => onOpenLedgerSettle?.() },
+        ...(onOpenMemeSuggest ? [{ key: 'meme_suggest', label: menuLabel('梗建议', '按本章内容推荐可用的梗'), icon: <BulbOutlined />, onClick: onOpenMemeSuggest }] : []),
+        ...(onOpenMobileMemoSync ? [{ key: 'mobile_memo_sync', label: menuLabel('手机备忘同步', '把手机端备忘合并进本书'), icon: <MobileOutlined />, onClick: onOpenMobileMemoSync }] : []),
+        ...(onOpenPluginExtensions ? [{ key: 'extensions', label: menuLabel('扩展工具（微插件）', '装了 editor_panel 插件才有内容'), icon: <AppstoreOutlined />, onClick: onOpenPluginExtensions }] : []),
+        { key: 'policy', label: menuLabel('策略与洗稿', '本书创作策略/去AI味边界，注入生成与审稿；平台节奏准则是「平台预设」'), icon: <SafetyOutlined />, onClick: () => setPolicyPanelOpen(true) },
+      ],
+    },
+    {
+      type: 'group' as const, label: '推演与检查',
+      children: [
+        ...creationControlItems.map((item: any) => ({
+          ...item,
+          onClick: () => {
+            if (item.key === 'three_tier_outline') onOpenThreeTierOutline?.();
+            else if (item.key === 'micro_aesthetic') onOpenMicroAesthetic?.();
+            else if (item.key === 'state_delta') onOpenStateDelta?.();
+            else openM2Tool(item.key);
+          },
+        })),
+        ...(onOpenWorldTimeline ? [{ key: 'timeline', label: menuLabel('时间线与地理速览', '查已写内容的时间线/地理，不推演新剧情'), icon: <FieldTimeOutlined />, onClick: onOpenWorldTimeline }] : []),
+      ],
+    },
+    {
+      type: 'group' as const, label: '文档与格式',
+      children: [
+        ...(toolbarWidth < 1240 ? [{
+          key: 'platform_preset',
+          label: (
+            <span onClick={(e) => e.stopPropagation()}>
+              <PlatformPresetDropdown novelId={currentNovel?.id || novelId} textColor={THEME.textSecondary} compact />
+            </span>
+          ),
+        }] : []),
+        { key: 'preview', label: menuLabel('阅读预览', '按读者视角看本章；字号/纸面与写作区共用外观设置'), icon: <EyeOutlined />, onClick: () => setPreviewOpen(true) },
+        ...(onOpenSnapshots ? [{ key: 'snapshots', label: menuLabel('章节快照', '历史版本对照与回滚'), icon: <HistoryOutlined />, onClick: onOpenSnapshots }] : []),
+        {
+          key: 'auto_refresh',
+          label: menuLabel(`目录自动更新：${autoRefresh ? '开（点关）' : '关（点开）'}`, '外部文件变了目录自动刷新；目录列头也有开关'),
+          icon: <SyncOutlined />,
+          onClick: () => setAutoRefresh(!autoRefresh),
+        },
+        {
+          key: 'format_more', label: '格式（对齐 / 列表）', icon: <AlignLeftOutlined />,
+          children: [
+            { key: 'align_left', label: '左对齐', onClick: () => editor?.chain().focus().setTextAlign('left').run() },
+            { key: 'align_center', label: '居中', onClick: () => editor?.chain().focus().setTextAlign('center').run() },
+            { key: 'align_right', label: '右对齐', onClick: () => editor?.chain().focus().setTextAlign('right').run() },
+            { type: 'divider' as const },
+            { key: 'olist', label: '有序列表', icon: <OrderedListOutlined />, onClick: () => editor?.chain().focus().toggleOrderedList().run() },
+            { key: 'bullet', label: '无序列表', icon: <ListIcon />, onClick: () => editor?.chain().focus().toggleBulletList().run() },
+          ],
+        },
+      ],
+    },
+  ];
+
+  /* 双工具栏合并为一行（B48）：不再往面包屑行传送第二栏 */
   return (
     <div
       ref={toolbarRef}
@@ -387,216 +496,71 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 14px',
+        padding: '0 10px',
         background: THEME.toolbarBg,
         flexShrink: 0,
         overflow: 'hidden',
         whiteSpace: 'nowrap',
       }}
     >
-      {/* 上提至面包屑行右侧（充分利用面包屑行空白区域，左右双面板展开时所有功能仍完整可见） */}
-      <ToolbarActions>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap' }}>
-          {/* 平台特化微观节奏一键策略胶囊 */}
-          <PlatformPresetDropdown
-            novelId={currentNovel?.id || novelId}
-            textColor={THEME.textSecondary}
-          />
-
-          {/* 故事时间线与地理格局速览 */}
-          {onOpenWorldTimeline && (
-            <Tooltip title="时间线与地理速览（查看或记录故事时间节点、纪年与世界地理）">
-              <Button
-                type="text"
-                size="small"
-                icon={<FieldTimeOutlined />}
-                onClick={onOpenWorldTimeline}
-                style={{ color: THEME.textSecondary, paddingInline: 6 }}
-                aria-label="时间线与地理速览"
-              >
-                {btnTextVisible && '时间线'}
-              </Button>
-            </Tooltip>
-          )}
-
-          {/* 章节快照时光机与双栏对照 (Snapshots) */}
-          {onOpenSnapshots && (
-            <Tooltip title="章节快照与历史版本双栏对照 (Snapshots)">
-              <Button
-                type="text"
-                size="small"
-                icon={<HistoryOutlined />}
-                onClick={onOpenSnapshots}
-                style={{ color: THEME.textSecondary, paddingInline: 6 }}
-                aria-label="章节快照"
-              >
-                {btnTextVisible && '快照'}
-              </Button>
-            </Tooltip>
-          )}
-
-          {/* AI 增强策略设置（含金手指保密 / 3档去AI味洗稿 / 按目标字数精简 / TXT文风蒸馏） */}
-          <Tooltip title="AI 增强策略设置：金手指保密 / 3档去AI味洗稿 / 按目标字数精简 / 长文蒸馏文风卡">
-            <Button
-              type="text"
-              size="small"
-              data-testid="toolbar-policy-btn"
-              icon={<SafetyOutlined />}
-              onClick={() => setPolicyPanelOpen(true)}
-              style={{ color: THEME.textSecondary, paddingInline: 6 }}
-              aria-label="策略设置"
-            >
-              {btnTextVisible && '策略与洗稿'}
-            </Button>
-          </Tooltip>
-
-          {/* 上下文关联开关 */}
-          {contextEnabled !== undefined && setContextEnabled && (
-            <>
-              <div style={{ width: 1, height: 16, background: THEME.border, margin: '0 4px', flexShrink: 0 }} />
-              <Popover
-                trigger="click"
-                placement="bottomRight"
-                content={
-                  <ContextLinkBar
-                    THEME={THEME}
-                    contextEnabled={contextEnabled}
-                    setContextEnabled={setContextEnabled}
-                    contextCharCount={contextCharCount ?? 2000}
-                    setContextCharCount={setContextCharCount ?? (() => {})}
-                    contextChapterCount={contextChapterCount ?? null}
-                    setContextChapterCount={setContextChapterCount ?? (() => {})}
-                    novelId={currentNovel?.id || novelId}
-                    chapterId={chapterId}
-                  />
-                }
-              >
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<ShareAltOutlined />}
-                  style={{
-                    color: contextEnabled ? THEME.accent : THEME.textSecondary,
-                    fontSize: 12,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    paddingInline: 6,
-                  }}
-                  aria-label="上下文关联选项"
-                >
-                  {btnTextVisible ? '上下文关联' : '上下文'}
-                </Button>
-              </Popover>
-              <Switch
-                size="small"
-                checked={contextEnabled}
-                onChange={setContextEnabled}
-                style={{ background: contextEnabled ? THEME.accent : undefined }}
-                aria-label="上下文关联开关"
-              />
-            </>
-          )}
-        </div>
-      </ToolbarActions>
-
-      {/* 左侧：返回 + 作品名 + 核心工具 + 深度推演下拉（自适应横向微滚动） */}
+      {/* 左组：导航 │ 创作 │ 编辑。窄宽按优先级折叠进「工具」菜单，不再横滚藏按钮 */}
       <div
-        className="ds-mobile-scroll-x"
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 6,
+          gap: 4,
           flex: 1,
           minWidth: 0,
-          overflowX: 'auto',
-          scrollbarWidth: 'none',
+          overflow: 'hidden',
         }}
       >
-        <Tooltip title="返回书架">
-          <Button
-            type="text"
-            icon={<ArrowLeftOutlined />}
-            style={{ color: THEME.textSecondary, flexShrink: 0 }}
-            size="small"
-            onClick={async () => {
-              if (saveStatus === 'unsaved') {
-                try {
-                  message.loading({ content: '正在保存当前章节...', key: 'nav-save', duration: 1 });
-                  await handleSave();
-                } catch (e) {
-                  console.warn('返回书架前自动保存失败:', e);
-                }
-              }
-              navigate('/');
-            }}
-            aria-label="返回书架"
-          />
-        </Tooltip>
-
         <Select
-          value={currentNovel?.id || novelId || undefined}
-          style={{ width: 128, flexShrink: 0 }}
+          value={novels.some((n) => String(n.id) === String(currentNovel?.id || novelId || '')) ? (currentNovel?.id || novelId) : undefined}
+          placeholder="选择作品"
+          aria-label="选择作品"
+          style={{ width: toolbarWidth < 760 ? 76 : 96, flexShrink: 0 }}
           size="small"
           onChange={async (value) => {
             if (value === '__new__') {
-              // 新建作品前先检查并保存当前未保存的章节
-              if (saveStatus === 'unsaved') {
-                try {
-                  await handleSave();
-                } catch (e) {
-                  console.warn('新建作品前自动保存上一作品章节失败:', e);
-                }
+              if (saveStatus === 'unsaved' || saveStatus === 'error') {
+                try { await handleSave(); } catch (e) { console.warn('新建作品前自动保存上一作品章节失败:', e); }
               }
-              // 新建作品
               try {
                 message.loading({ content: '正在创建新作品...', key: 'newNovel' });
                 const newNovel = await addNovel({
-                  title: '未命名作品',
-                  author: '',
-                  synopsis: '',
-                  tags: [],
-                  status: 'writing',
-                  genre: [],
-                  wordCount: 0,
-                  chapterCount: 0,
+                  title: '未命名作品', author: '', synopsis: '', tags: [],
+                  status: 'writing', genre: [], wordCount: 0, chapterCount: 0,
                 });
                 if (newNovel) {
                   setCurrentNovel(newNovel);
                   await loadChapters(newNovel.id);
-                  // 自动选中第一章（刚创建的）
                   const state = useNovelStore.getState();
                   const firstChapter = state.chapters.find(c => c.novelId === newNovel.id);
                   if (firstChapter) {
                     setSelectedChapter(firstChapter.id);
                     setLocalChapterId(firstChapter.id);
+                    setLoadedChapterId?.(String(firstChapter.id));
                     setChapterTitle(firstChapter.title);
                     editor?.commands.setContent('');
                     setSaveStatus('saved');
                   }
                   message.success({ content: '新作品已创建，已自动创建第一章!', key: 'newNovel' });
-                  // P1-1 全入口上下文：同步 URL，保证刷新/恢复后仍停留在新作品
                   navigate(`/chapters/${newNovel.id}`);
                 }
               } catch (err) {
                 message.error({ content: '创建作品失败', key: 'newNovel' });
               }
             } else {
-              // 切换作品前先检查并保存当前未保存的章节
-              if (saveStatus === 'unsaved') {
-                try {
-                  await handleSave();
-                } catch (e) {
-                  console.warn('切换作品前自动保存失败:', e);
-                }
+              if (saveStatus === 'unsaved' || saveStatus === 'error') {
+                try { await handleSave(); } catch (e) { console.warn('切换作品前自动保存失败:', e); }
               }
               const novel = novels.find(n => n.id === value);
               if (novel) {
                 setCurrentNovel(novel);
-                // 非阻塞触发后台章节刷新（已去重）；立刻切换路由由 ChapterEditor 从缓存 0ms 秒开或直拉首章
                 void loadChapters(novel.id);
                 setSelectedChapter('');
                 setLocalChapterId(null);
+                setLoadedChapterId?.(null);
                 setChapterTitle('');
                 navigate(`/chapters/${novel.id}`);
               }
@@ -606,211 +570,232 @@ export default function EditorToolbar(props: EditorToolbarProps) {
           popupMatchSelectWidth={false}
         />
 
-        {/* 剧情沙盘入口（四项推演 + 三层因果细纲/微观美学/物理状态追踪） */}
-        <Dropdown
-          menu={{
-            items: creationControlItems,
-            onClick: ({ key }) => {
-              if (key === 'three_tier_outline') {
-                onOpenThreeTierOutline?.();
-              } else if (key === 'micro_aesthetic') {
-                onOpenMicroAesthetic?.();
-              } else if (key === 'state_delta') {
-                onOpenStateDelta?.();
-              } else {
-                openM2Tool(key);
-              }
-            },
-          }}
-          trigger={['click']}
-          placement="bottomLeft"
-        >
-          <Button
-            type="text"
-            size="small"
-            icon={<AppstoreOutlined />}
-            style={{ color: THEME.accent, flexShrink: 0 }}
-            aria-label="剧情沙盘"
-          >
-            <span style={{ fontSize: 13 }}>{btnTextVisible ? '剧情沙盘' : '沙盘'}</span>
-            <DownOutlined style={{ fontSize: 10 }} />
-          </Button>
-        </Dropdown>
-
-        {/* AI成文工作台入口：明确中文文字按钮，一键展开中间 AI 成文工作台（含连写多章自动驾驶） */}
-        <Tooltip title="打开 AI 成文工作台（含多卡生成与「连写多章」自动驾驶）">
-          <Button
-            type="text"
-            size="small"
-            icon={<FileTextOutlined />}
-            onClick={onOpenWorkbench}
-            style={{ color: THEME.textSecondary, flexShrink: 0 }}
-            aria-label="打开AI成文工作台"
-          >
-            {btnTextVisible && <span style={{ fontSize: 13 }}>AI成文</span>}
-          </Button>
-        </Tooltip>
-
-        {/* 大纲管理入口：一键直达六大维度大纲设定总览 */}
-        {onOpenOutline && (
-          <Tooltip title="大纲设定总览（剧情/百科/人物/空间/时间线/势力）">
-            <Button
-              type="text"
-              size="small"
-              icon={<BookOutlined />}
-              onClick={onOpenOutline}
-              style={{ color: THEME.accent, flexShrink: 0 }}
-              aria-label="大纲管理"
-            >
-              {btnTextVisible && <span style={{ fontSize: 13 }}>大纲管理</span>}
+        {sep}
+        {/* ── 创作组 ── */}
+        {onOpenWriteStream && (
+          <Tooltip title="AI 流式续写：在正文末尾接着写，可停止可撤销">
+            <Button type="text" size="small" icon={<RobotOutlined />} onClick={onOpenWriteStream}
+              style={labelBtnStyle} aria-label="AI 续写">
+              {coreTextVisible && labelSpan('AI续写')}
             </Button>
           </Tooltip>
         )}
+        {onOpenOutline && toolbarWidth >= 760 && (
+          <Tooltip title="大纲设定总览（剧情/百科/人物/空间/时间线/势力）">
+            <Button type="text" size="small" icon={<BookOutlined />} onClick={onOpenOutline}
+              style={{ ...labelBtnStyle, color: THEME.accent }} aria-label="大纲管理">
+              {coreTextVisible && labelSpan('大纲')}
+            </Button>
+          </Tooltip>
+        )}
+        {contextEnabled !== undefined && setContextEnabled && toolbarWidth >= 760 && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <Popover trigger="click" placement="bottomLeft" content={
+              <ContextLinkBar THEME={THEME} contextEnabled={contextEnabled} setContextEnabled={setContextEnabled}
+                contextCharCount={contextCharCount ?? 2000} setContextCharCount={setContextCharCount ?? (() => {})}
+                contextChapterCount={contextChapterCount ?? null} setContextChapterCount={setContextChapterCount ?? (() => {})}
+                novelId={currentNovel?.id || novelId} chapterId={chapterId} />
+            }>
+              <Tooltip title="上下文关联设置：开启后 AI 续写/改写会带前文（点开调字数/章数）">
+                <Button type="text" size="small" icon={<LinkOutlined />}
+                  style={{ color: contextEnabled ? THEME.accent : THEME.textSecondary, padding: '0 6px', gap: 4 }}
+                  aria-label="上下文关联设置">
+                  {btnTextVisible && labelSpan('上下文')}
+                </Button>
+              </Tooltip>
+            </Popover>
+            <Switch size="small" checked={contextEnabled} onChange={setContextEnabled} aria-label="上下文关联开关" />
+          </span>
+        )}
+        {/* B1 抽取新设定：原纸面「更新本章资料」迁入创作组；窄宽收进工具菜单（二选一不双显） */}
+        {onExtractEntities && toolbarWidth >= 900 && (
+          <Tooltip title="扫描本章正文，抽取设定库外的新人物与世界观，勾选确认后写入并支持撤销">
+            <Button type="text" size="small" icon={<DatabaseOutlined />}
+              data-testid="entity-scan-btn" loading={extractingEntities}
+              onClick={onExtractEntities}
+              style={labelBtnStyle} aria-label="抽取新设定">
+              {btnTextVisible && labelSpan('抽取设定')}
+            </Button>
+          </Tooltip>
+        )}
+        {/* 平台预设上提：未设置状态常驻可见，不再藏在菜单底；窄宽收进工具菜单文档段首项 */}
+        {toolbarWidth >= 1240 && (
+          <span style={{ flexShrink: 0 }}>
+            <PlatformPresetDropdown novelId={currentNovel?.id || novelId} textColor={THEME.textSecondary} compact />
+          </span>
+        )}
 
-        {/* 灵感暂存箱入口：打开弹窗选择器，多选灵感临时引用 */}
-        <Tooltip title="灵感暂存箱：选择灵感临时引用给创作AI或评审团讨论">
-          <Button
-            type="text"
-            size="small"
-            icon={<BulbOutlined />}
-            onClick={onOpenInspiration}
-            style={{ color: 'var(--ds-warning)', flexShrink: 0 }}
-            aria-label="灵感暂存箱"
-          >
-            {btnTextVisible && <span style={{ fontSize: 13 }}>灵感</span>}
-          </Button>
+        {sep}
+        {/* ── 编辑组 ── */}
+        {onOpenFindReplace && toolbarWidth >= 820 && (
+          <Tooltip title="正文查找替换 (Ctrl+F / Ctrl+H)">
+            <Button type="text" size="small" icon={<SearchOutlined />}
+              onClick={() => onOpenFindReplace('find')}
+              style={labelBtnStyle} aria-label="查找替换">
+              {btnTextVisible && labelSpan('查找')}
+            </Button>
+          </Tooltip>
+        )}
+        {onFormatOneClick && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+            <Tooltip title="智能排版（默认保格式）：只删空段与段首尾空白，加粗/斜体/列表保留；点右侧箭头可选清格式档">
+              <Button type="text" size="small" icon={<FormatPainterOutlined />}
+                onClick={() => onFormatOneClick('keep')}
+                style={{ color: THEME.textSecondary, padding: '0 2px 0 6px', gap: 4 }} aria-label="智能排版">
+                {btnTextVisible && labelSpan('排版')}
+              </Button>
+            </Tooltip>
+            <Dropdown trigger={['click']} menu={{ items: [
+              { key: 'keep', label: menuLabel('仅整理空行与缩进（保留格式）', '删空段、段首尾空白归一，不动加粗/斜体/列表'), onClick: () => onFormatOneClick('keep') },
+              { key: 'full', label: menuLabel('智能排版（段落+标点，清格式）', '规范化中文标点，但会清除加粗/斜体/对齐/列表，可撤销'), onClick: () => onFormatOneClick('full') },
+            ] }}>
+              <Tooltip title="智能排版选项：保格式 / 清格式两档">
+                <Button type="text" size="small" aria-label="智能排版选项"
+                  style={{ color: THEME.textSecondary, padding: '0 2px', minWidth: 16 }}>
+                  <DownOutlined style={{ fontSize: 10 }} />
+                </Button>
+              </Tooltip>
+            </Dropdown>
+          </span>
+        )}
+        {toolbarWidth >= 820 && (<>
+        <Tooltip title="撤销 (Ctrl+Z)">
+          <Button type="text" size="small" icon={<UndoOutlined />} aria-label="撤销"
+            onClick={() => editor?.chain().focus().undo().run()}
+            style={{ color: THEME.textSecondary, flexShrink: 0, padding: '0 6px' }} />
         </Tooltip>
+        <Tooltip title="重做 (Ctrl+Shift+Z)">
+          <Button type="text" size="small" icon={<RedoOutlined />} aria-label="重做"
+            onClick={() => editor?.chain().focus().redo().run()}
+            style={{ color: THEME.textSecondary, flexShrink: 0, padding: '0 6px' }} />
+        </Tooltip>
+        </>)}
+        {!formatCompact && (
+          <>
+            <Tooltip title="加粗 (Ctrl+B)">
+              <Button type="text" size="small" icon={<BoldOutlined />} aria-label="加粗"
+                onClick={() => editor?.chain().focus().toggleBold().run()}
+                style={{ color: THEME.textSecondary, flexShrink: 0, padding: '0 6px' }} />
+            </Tooltip>
+            <Tooltip title="斜体 (Ctrl+I)">
+              <Button type="text" size="small" icon={<ItalicOutlined />} aria-label="斜体"
+                onClick={() => editor?.chain().focus().toggleItalic().run()}
+                style={{ color: THEME.textSecondary, flexShrink: 0, padding: '0 6px' }} />
+            </Tooltip>
+          </>
+        )}
+      </div>
 
-
-        {/* 章节发布（T-261）：发布入口 + 已发布徽标 + 版本记录。
-            徽标只在确实发布过时出现；未发布这块什么都不显示。 */}
+      {/* 右组常驻：视图（外观/专注）│ 交付（审稿/导出/发布）│ 工具 + 保存异常态 */}
+      <div
+        style={{
+          display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0,
+          marginLeft: 'auto', background: THEME.toolbarBg, paddingLeft: 6,
+          boxShadow: '-8px 0 12px -4px var(--ds-overlay-modal)',
+        }}
+      >
+        <EditorAppearancePopover
+          hasCover={hasCover}
+          coverUrl={coverUrl}
+          novelId={novelId}
+          novelTitle={novelTitle}
+          textColor={THEME.textSecondary}
+          showLabel={appearanceTextVisible}
+        />
+        {onToggleZenMode && toolbarWidth >= 820 && (
+          <Tooltip title={isZenMode ? '退出专注模式 (Esc)' : '专注模式：只留正文 (F11)'}>
+            <Button type="text" size="small" icon={<FullscreenOutlined />}
+              onClick={onToggleZenMode}
+              style={{ ...labelBtnStyle, color: isZenMode ? THEME.accent : THEME.textSecondary }}
+              aria-label={isZenMode ? '退出专注模式' : '专注模式'}>
+              {btnTextVisible && labelSpan('专注')}
+            </Button>
+          </Tooltip>
+        )}
+        {sep}
+        <Dropdown
+          trigger={['click']}
+          placement="bottomRight"
+          menu={{
+            items: [
+              { key: 'review_chief_editor', label: menuLabel('全方位审稿', 'AI 精读：剧情/文笔/人物/过签评级，耗模型') },
+              { key: 'review_de_ai', label: menuLabel('去AI味与毒点质检', 'AI 专项：只查 AI 腔、套话与毒点，耗模型') },
+              { type: 'divider' as const },
+              { key: 'open_guard_panel', label: menuLabel('章节质量体检', '本地规则秒查（0 消耗）：防吃书/错名/已故人物，可再开双模型终审') },
+            ],
+            onClick: ({ key }) => {
+              if (key === 'open_guard_panel') { setGuardPanelOpen(true); return; }
+              void startPersonaReview(key, {
+                review_chief_editor: '全方位审稿',
+                review_de_ai: '去AI味与毒点质检',
+              }[key] || key);
+            },
+          }}
+        >
+          <Tooltip title="审稿：全方位审稿 / 去AI味质检 / 章节质量体检">
+            <Button type="text" size="small" icon={<SafetyCertificateOutlined />}
+              style={labelBtnStyle} aria-label="审稿">
+              {coreTextVisible && labelSpan('审稿')}
+              {dropArrow}
+            </Button>
+          </Tooltip>
+        </Dropdown>
+        <Dropdown
+          trigger={['click']}
+          menu={{ items: [
+            { key: 'export_bible', label: '导出与投稿打包（全书 Word/TXT/MD/EPUB · 投稿ZIP · 建书包）', icon: <ExportOutlined />, onClick: () => setExportModalOpen(true) },
+            { type: 'divider' as const },
+            { key: 'export_chapter_txt', label: '导出本章 TXT', icon: <FileTextOutlined />, onClick: handleExportCurrentChapterTxt },
+            { key: 'export_chapter_md', label: '导出本章 Markdown', icon: <FileMarkdownOutlined />, onClick: handleExportCurrentChapterMd },
+            { key: 'export_book_txt', label: '快速导出全书 TXT（不排版）', icon: <ExportOutlined />, onClick: handleExportBookTxt },
+          ] }}
+        >
+          <Tooltip title="导出：全书打包 / 本章 TXT·Markdown">
+            <Button type="text" size="small" icon={<ExportOutlined />}
+              style={labelBtnStyle} aria-label="导出">
+              {coreTextVisible && labelSpan('导出')}
+              {dropArrow}
+            </Button>
+          </Tooltip>
+        </Dropdown>
         <ChapterPublishControls
+          entryLabel={toolbarWidth < 1240 ? '定稿' : undefined}
           novelId={currentNovel?.id || novelId}
           chapterId={chapterId}
           chapterTitle={propChapterTitle || ''}
           chapterContent={editor?.getHTML?.() || ''}
         />
-
-        <div style={{ width: 1, height: 20, background: THEME.border, flexShrink: 0 }} />
-      </div>
-
-      {/* 右侧：格式工具 + 保存状态 + 快照策略（常驻右侧，确保保存按钮 100% 始终可见） */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 4,
-          flexShrink: 0,
-          marginLeft: 'auto',
-          background: THEME.toolbarBg,
-          paddingLeft: 8,
-          boxShadow: '-8px 0 12px -4px var(--ds-overlay-modal)',
-        }}
-      >
-        {/* 格式工具 + 导出：统一收纳到单个下拉（避免多面板展开时顶部被挤压导致按钮重叠） */}
+        {/* 工具菜单（原「管理」16 项平铺）：按任务三段分组、每项带一句区别说明；
+            行宽已迁外观浮层，格式进编辑段，平台预设宽屏上提工具栏 */}
         <Dropdown
-          menu={{
-            items: [
-              { key: 'export_bible', label: '导出与投稿打包（Word / 投稿ZIP / 建书包）', icon: <ExportOutlined />, onClick: () => setExportModalOpen(true) },
-              { key: 'find_replace', label: '本章 / 全书查找替换 (Ctrl+F)', icon: <SearchOutlined />, onClick: () => onOpenFindReplace?.() },
-              { type: 'divider' },
-              { key: 'undo', label: '撤销', icon: <UndoOutlined />, onClick: () => editor?.chain().focus().undo().run() },
-              { key: 'redo', label: '重做', icon: <RedoOutlined />, onClick: () => editor?.chain().focus().redo().run() },
-              { type: 'divider' },
-              { key: 'bold', label: '加粗', icon: <BoldOutlined />, onClick: () => editor?.chain().focus().toggleBold().run() },
-              { key: 'italic', label: '斜体', icon: <ItalicOutlined />, onClick: () => editor?.chain().focus().toggleItalic().run() },
-              { key: 'underline', label: '下划线', icon: <UnderlineOutlined />, disabled: true },
-              { type: 'divider' },
-              {
-                key: 'align', label: '对齐方式', icon: <AlignLeftOutlined />,
-                children: [
-                  { key: 'left', label: '左对齐', onClick: () => editor?.chain().focus().setTextAlign('left').run() },
-                  { key: 'center', label: '居中', onClick: () => editor?.chain().focus().setTextAlign('center').run() },
-                  { key: 'right', label: '右对齐', onClick: () => editor?.chain().focus().setTextAlign('right').run() },
-                ],
-              },
-              { type: 'divider' },
-              { key: 'olist', label: '有序列表', icon: <OrderedListOutlined />, onClick: () => editor?.chain().focus().toggleOrderedList().run() },
-              { key: 'bullet', label: '无序列表', icon: <ListIcon />, onClick: () => editor?.chain().focus().toggleBulletList().run() },
-              { type: 'divider' },
-              { key: 'three_ways', label: '划段给出 3 种改法', icon: <FormatPainterOutlined />, onClick: () => onOpenThreeWays?.() },
-              { key: 'ledger_settle', label: '写完更新人物状态', icon: <FileTextOutlined />, onClick: () => onOpenLedgerSettle?.() },
-              { key: 'format', label: '一键排版', icon: <FormatPainterOutlined />, onClick: () => onFormatOneClick?.() },
-              { type: 'divider' },
-              {
-                key: 'quick_export_sub',
-                label: '快捷导出单章 / TXT',
-                icon: <FileTextOutlined />,
-                children: [
-                  { key: 'export_chapter_txt', label: '导出本章 TXT', icon: <FileTextOutlined />, onClick: handleExportCurrentChapterTxt },
-                  { key: 'export_chapter_md', label: '导出本章 Markdown', icon: <FileMarkdownOutlined />, onClick: handleExportCurrentChapterMd },
-                  { key: 'export_book_txt', label: '导出全书 TXT', icon: <ExportOutlined />, onClick: handleExportBookTxt },
-                ],
-              },
-              { type: 'divider' },
-              { key: 'zen_mode', label: props.isZenMode ? '退出全屏专注写作' : '全屏专注写作', icon: <FullscreenOutlined />, onClick: () => props.onToggleZenMode?.() },
-            ],
-          }}
           trigger={['click']}
+          placement="bottomRight"
+          menu={{ items: toolMenuItems, style: { maxHeight: '82vh', overflowY: 'auto' } }}
         >
-          <Tooltip title="格式工具与导出">
-            <Button
-              type="text"
-              size="small"
-              icon={<DownOutlined />}
-              style={{ color: THEME.textSecondary, fontSize: 12, display: 'flex', alignItems: 'center', gap: 3 }}
-            >
-              {formatCompact ? '格式' : '格式与导出'}
+          <Tooltip title="工具：创作工具 / 推演与检查 / 文档与格式">
+            <Button type="text" size="small" icon={<AppstoreOutlined />}
+              style={labelBtnStyle} aria-label="工具">
+              {coreTextVisible && labelSpan('工具')}
+              {dropArrow}
             </Button>
           </Tooltip>
         </Dropdown>
-
-        <div style={{ width: 1, height: 20, background: THEME.border, margin: '0 8px' }} />
-
-        {/* 合并保存按钮：单一按钮按状态区分外观（未保存=高亮「保存」/ 已保存=绿色「已保存」/ 保存中=loading） */}
-        <Button
-          type={saveStatus === 'unsaved' ? 'primary' : 'text'}
-          size="small"
-          icon={<SaveOutlined />}
-          onClick={handleSave}
-          loading={saveStatus === 'saving'}
-          aria-label="保存"
-          style={{
-            color: saveStatus === 'saved' ? 'var(--ds-success)' : saveStatus === 'unsaved' ? undefined : THEME.textSecondary,
-            marginRight: 6,
-          }}
-        >
-          {!formatCompact && (saveStatus === 'saved' ? '已保存' : saveStatus === 'saving' ? '保存中' : '保存')}
-        </Button>
-
-        <Dropdown
-          trigger={['click']}
-          menu={{
-            items: [
-              { key: 'review_chief_editor', label: '📝 全方位审稿（剧情/文笔/人物/过签评级）' },
-              { key: 'review_de_ai', label: '🛡️ 去AI味与毒点质检' },
-              { type: 'divider' },
-              { key: 'open_guard_panel', label: '🔍 章节质量体检（本地秒查/防吃书/双模型终审）' },
-            ],
-            onClick: ({ key }) => {
-              if (key === 'open_guard_panel') {
-                setGuardPanelOpen(true);
-                return;
-              }
-              void startPersonaReview(
-                key,
-                {
-                  review_chief_editor: '全方位审稿',
-                  review_de_ai: '去AI味与毒点质检',
-                }[key] || key,
-              );
-            },
-          }}
-        >
-          <Button type="text" size="small" icon={<SafetyCertificateOutlined />} style={{ color: THEME.textSecondary }}>
-            {!formatCompact && '审稿'}
-          </Button>
-        </Dropdown>
+        {/* B4 保存异常态圆点：常态不占位；待保存/失败/同步中才在余光区出现，点击立即保存 */}
+        {saveStatus !== 'saved' && (
+          <Tooltip title={saveStatus === 'error' ? '保存失败，草稿在本地重试中——点这里立即重试' : saveStatus === 'saving' ? '正在保存…' : '有未保存修改——点这里立即保存（或 Ctrl+S）'}>
+            <Button type="text" size="small" data-testid="toolbar-save-status"
+              aria-label={saveStatus === 'error' ? '保存失败，点这里立即重试' : saveStatus === 'saving' ? '正在保存' : '有未保存修改，点这里立即保存'}
+              disabled={saveStatus === 'saving'}
+              onClick={() => void handleSave()}
+              style={{ flexShrink: 0, padding: '0 6px', fontSize: 12,
+                color: saveStatus === 'error' ? 'var(--ds-error)' : saveStatus === 'unsaved' ? 'var(--ds-warning)' : THEME.textTertiary }}>
+              <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%',
+                marginRight: toolbarWidth >= 1400 ? 5 : 0,
+                background: saveStatus === 'error' ? 'var(--ds-error)' : saveStatus === 'unsaved' ? 'var(--ds-warning)' : 'var(--ds-text-tertiary)' }} />
+              {toolbarWidth >= 1400 && (saveStatus === 'error' ? '保存失败' : saveStatus === 'saving' ? '同步中' : '待保存')}
+            </Button>
+          </Tooltip>
+        )}
       </div>
 
       {/* 创作控制抽屉（M2：版本管理/世界分支/剧情模拟/一致性检查，数据走真实端点） */}
@@ -822,6 +807,31 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         getChapterText={() => (editor?.getText ? editor.getText() : '')}
         activeTab={m2ActiveTab}
       />
+
+      <Modal
+        title="阅读预览"
+        open={previewOpen}
+        onCancel={() => setPreviewOpen(false)}
+        footer={null}
+        width={panelWidth(760)}
+        styles={{ body: { padding: 0, maxHeight: '75vh', overflowY: 'auto' } }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 16px', borderBottom: `1px solid ${THEME.border}` }}>
+          <span style={{ fontSize: 12, color: THEME.textSecondary }}>字号</span>
+          <Button size="small" type="text" onClick={() => updateReadingPrefs({ fontSize: Math.max(14, readingPrefs.fontSize - 2) })}>A-</Button>
+          <span style={{ fontSize: 12 }}>{readingPrefs.fontSize}</span>
+          <Button size="small" type="text" onClick={() => updateReadingPrefs({ fontSize: Math.min(28, readingPrefs.fontSize + 2) })}>A+</Button>
+          <span style={{ fontSize: 12, color: THEME.textSecondary }}>
+            阅读主题：{readingPrefs.themeMode === 'follow' ? '跟随全局' : '已单独覆盖'}（在阅读器里切换）
+          </span>
+        </div>
+        <ReadingArticle
+          title={propChapterTitle || '本章'}
+          paragraphs={String(editor?.getText?.() || '').split(/\n+/).map((s: string) => s.trim()).filter(Boolean)}
+          fontSize={readingPrefs.fontSize}
+          theme={resolveReadingTheme(readingPrefs.themeMode, globalTheme === 'dark')}
+        />
+      </Modal>
 
       {/* V23: 导出面板（三段式 + 路径管理） */}
       <ExportModal

@@ -54,14 +54,15 @@ async def ai_memory_list(limit: int = 20):
 
 
 @router.get("/memory/search")
-async def ai_memory_search(query: str = "", limit: int = 40):
+async def ai_memory_search(query: str = "", limit: int = 40, scope_key: str = ""):
     """跨会话全文检索（后台 SQLite FTS5 + LIKE 降级，返回关联会话、片段和相关度评分）"""
     from app.core.episodic_memory import get_episodic_memory
     q = (query or "").strip()
     if not q:
         return {"code": 0, "message": "success", "data": []}
     mem = get_episodic_memory()
-    results = mem.search_fts(query=q, limit=limit)
+    # 管理面默认全量（作者控制权）；传 scope_key 时按该归属+global 过滤
+    results = mem.search_fts(query=q, limit=limit, scope_key=(scope_key or None))
     return {
         "code": 0,
         "message": "success",
@@ -74,6 +75,7 @@ async def ai_memory_search(query: str = "", limit: int = 40):
                 "score": r.score,
                 "snippet": r.snippet,
                 "timestamp": r.episode.timestamp,
+                "scopeKey": getattr(r.episode, "scope_key", "global"),
             }
             for r in results
         ],

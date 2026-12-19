@@ -211,13 +211,16 @@ def test_resident_stream_yields_nothing_when_env_unbuildable(monkeypatch):
     assert asyncio.run(scenario()) == []
 
 
-def test_resident_argv_uses_resident_flag():
-    """f) 命令行必须真的带上 --resident（否则内核只答一轮就退出）。"""
+def test_resident_argv_uses_env_switch():
+    """f) 二开：不再传官方不认的 --resident，改由 LZH_DSH_RESIDENT=1 切常驻循环。"""
     cmd, cwd = dsh_bridge._resident_argv("lzh-assistant")
-    assert "--resident" in cmd
+    assert "--resident" not in cmd
     assert dsh_bridge.DSH_JSON_FLAG in cmd
     assert "--profile" in cmd and "lzh-assistant" in cmd
     assert cwd and isinstance(cwd, str)
+    from app.core import dsh_resident as R
+
+    assert R._resident_env({})["LZH_DSH_RESIDENT"] == "1"
 
 
 
@@ -265,6 +268,79 @@ def test_resident_write_failure_auto_heals(fake_kernel_cmd):
         assert kernel.restarts >= 1
         assert any(e.get("type") == "text" for e in events)
         assert events[-1]["type"] == dsh_resident.TURN_END_EVENT
+        await kernel.stop()
+
+    asyncio.run(scenario())
+
+
+FAKE_ASK_KERNEL = textwrap.dedent(
+    '''
+    import json, os, sys
+
+    def write(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+        sys.stdout.flush()
+
+    write({"type": "resident_ready", "pid": os.getpid()})
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        op = req.get("op")
+        if op == "exit":
+            break
+        if op == "cancel":
+            write({"type": "turn_end", "ok": False, "reason": "cancelled"})
+            continue
+        if op == "answer":
+            write({"type": "user_question_answered", "callId": req.get("callId")})
+            write({"type": "text", "text": "已回答"})
+            write({"type": "turn_end", "ok": True, "reason": "completed"})
+            continue
+        if req.get("sessionId") == "park-question":
+            write({"type": "user_question", "callId": "q-1", "questions": [{"id": "q", "question": "选哪个？", "options": [{"label": "A"}]}]})
+            continue
+        write({"type": "text", "text": "ok"})
+        write({"type": "turn_end", "ok": True, "reason": "completed"})
+    '''
+)
+
+
+def test_resident_new_turn_preempts_question_parked_previous(tmp_path):
+    """上一轮停在 ask_user_question 等回答（无人作答）时，新消息必须自动打断旧轮而不是永远排队。"""
+    script = tmp_path / "fake_ask_resident.py"
+    script.write_text(FAKE_ASK_KERNEL, encoding="utf-8")
+    cmd = [sys.executable, str(script)]
+
+    async def scenario():
+        kernel = _kernel(cmd)
+        ok, why = await kernel.start()
+        assert ok, why
+        pid = kernel.pid
+        parked_seen = []
+
+        async def parked_turn():
+            async for evt in kernel.ask("旧问题", session_id="park-question", timeout_s=20):
+                parked_seen.append(evt)
+
+        parked_task = asyncio.create_task(parked_turn())
+        for _ in range(150):
+            if kernel._question_turn:
+                break
+            await asyncio.sleep(0.02)
+        assert kernel._question_turn, "旧轮应停在提问上"
+
+        events = []
+        async for evt in kernel.ask("用户发来新消息", session_id="fresh", timeout_s=20):
+            events.append(evt)
+
+        await asyncio.wait_for(parked_task, timeout=2)
+        assert kernel.pid == pid, "打断旧轮即可释放锁，不需要重启内核"
+        assert kernel._question_turn == 0
+        assert any(e.get("type") == "text" for e in events)
+        assert events[-1]["type"] == dsh_resident.TURN_END_EVENT
+        assert any(e.get("reason") == "cancelled" for e in parked_seen)
         await kernel.stop()
 
     asyncio.run(scenario())

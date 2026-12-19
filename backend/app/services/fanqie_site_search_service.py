@@ -260,15 +260,18 @@ def build_item(book_id: str, enriched: Optional[dict], raw: dict) -> FanqieSearc
             read_count = int(raw["read_count"])
         except (TypeError, ValueError):
             read_count = None
+    # 明文优先，但 raw 回退可能带 PUA/错解：统一过共享清洗真源
+    from app.services.pua_mapping import clean_ranking_text as _clean
+
     return FanqieSearchItem(
         book_id=book_id,
-        title=title,
-        author=(info.get("author") or "").strip(),
-        description=(info.get("description") or "").strip(),
+        title=_clean(title),
+        author=_clean((info.get("author") or "").strip()),
+        description=_clean((info.get("description") or "").strip()),
         cover_url=(info.get("cover") or raw.get("thumb_url") or "").strip(),
         chapter_count=chapters,
         status=status_text(raw.get("creation_status")),
-        category=str(raw.get("category") or "").strip(),
+        category=_clean(str(raw.get("category") or "").strip()),
         word_count=word_count,
         read_count=read_count,
         source_url=BOOK_PAGE_URL.format(book_id=book_id) if book_id else "",
@@ -539,16 +542,18 @@ class FanqieSiteSearch:
                     if app_books:
                         effective_kw = variant
             if app_books is not None:
+                from app.services.pua_mapping import clean_ranking_text as _clean
+
                 items = [
                     FanqieSearchItem(
                         book_id=b["book_id"],
-                        title=b["title"],
-                        author=b["author"],
-                        description=b.get("abstract", ""),
+                        title=_clean(b["title"]),
+                        author=_clean(b["author"]),
+                        description=_clean(b.get("abstract", "")),
                         cover_url=b.get("cover_url", ""),
                         chapter_count=b.get("chapter_count") or None,
                         status=b.get("status", ""),
-                        category=b.get("category", ""),
+                        category=_clean(b.get("category", "")),
                         word_count=b.get("word_count") or None,
                         read_count=b.get("read_count") or None,
                         source_url=f"https://fanqienovel.com/page/{b['book_id']}",

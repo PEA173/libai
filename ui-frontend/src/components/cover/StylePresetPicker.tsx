@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { Tooltip } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import type { CoverPlatformPresetSpec, CoverStylePreset } from '../../api/cover';
+import { COVER_PRESET_PLATFORM_ORDER, coverPresetPlatformShortName } from '../../views/cover/coverPlatformSpecs';
 
 export type StylePresetLike = CoverStylePreset & { visual?: string; usage?: string };
 
@@ -27,17 +28,13 @@ const GRID_CARD_MIN_WIDTH = 116;
 
 const FALLBACK_PALETTE = ['var(--ds-surface)', 'var(--ds-border)', 'var(--ds-text-secondary)'];
 
-const PLATFORM_ORDER = ['fanqie', 'qimao', 'qidian', 'feilu', 'jinjiang', 'yanyan', 'custom'];
+/* 平台分组顺序/短名来自 coverPlatformSpecs 注册表（唯一真源）：
+   盐言/自定义为预设专用组（exportable=false），不参与 7 平台导出。 */
+const PLATFORM_ORDER: readonly string[] = COVER_PRESET_PLATFORM_ORDER;
 
-const PLATFORM_SHORT_FALLBACK: Record<string, string> = {
-  fanqie: '番茄',
-  qimao: '七猫',
-  qidian: '起点',
-  feilu: '飞卢',
-  jinjiang: '晋江',
-  yanyan: '盐言',
-  custom: '自定义',
-};
+const PLATFORM_SHORT_FALLBACK: Record<string, string> = Object.fromEntries(
+  PLATFORM_ORDER.map((id) => [id, coverPresetPlatformShortName(id)]),
+);
 
 export function stylePresetThumbnail(preset: CoverStylePreset): string {
   return (preset.thumbnail || preset.example_image || '').trim();
@@ -452,10 +449,20 @@ function PlatformSpecTooltip({ spec }: { spec: CoverPlatformPresetSpec }) {
       </div>
       {spec.canvas && (
         <div style={{ opacity: 0.9, marginBottom: 4 }}>
-          尺寸：{spec.canvas.width}×{spec.canvas.height}（{spec.canvas.aspect_ratio}）
+          创作画布：{spec.canvas.width}×{spec.canvas.height}（{spec.canvas.aspect_ratio}）
           {spec.canvas.thumb_width ? ` · 缩略图压测 ${spec.canvas.thumb_width}×${spec.canvas.thumb_height}` : ''}
         </div>
       )}
+      <div style={{ opacity: 0.9, marginBottom: 4 }}>
+        {spec.export_spec?.exportable && spec.export_spec.width
+          ? `平台导出：${spec.export_spec.width}×${spec.export_spec.height}（${spec.export_spec.aspect_ratio}）`
+            + (spec.export_spec.max_bytes
+              ? ` · ${spec.export_spec.max_bytes_strict ? '<' : '≤'}${spec.export_spec.max_bytes >= 1024 * 1024
+                  ? `${Math.round(spec.export_spec.max_bytes / 1024 / 1024)}MB`
+                  : `${Math.round(spec.export_spec.max_bytes / 1024)}KB`}`
+              : '')
+          : '仅风格预设，不在 7 平台一键导出内'}
+      </div>
       {rules.map((r, idx) => (
         <div key={idx} style={{ opacity: 0.9 }}>• {r}</div>
       ))}
@@ -664,8 +671,10 @@ export function StylePresetPicker({
     >
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
         {currentGroup.spec.allow_ai === false
-          ? `${currentGroup.name} · 零AI纯排 · ${currentGroup.spec.canvas?.thumb_width ?? 200}×${currentGroup.spec.canvas?.thumb_height ?? 280} · 可登记字体`
-          : `${currentGroup.name} · ${currentGroup.spec.canvas?.width ?? 600}×${currentGroup.spec.canvas?.height ?? 800}（${currentGroup.spec.canvas?.aspect_ratio ?? '3:4'}）`}
+          ? `${currentGroup.name} · 零AI纯排 · 导出 ${currentGroup.spec.export_spec?.width ?? 200}×${currentGroup.spec.export_spec?.height ?? 280} · 可登记字体`
+          : currentGroup.spec.export_spec?.exportable && currentGroup.spec.export_spec.width
+            ? `${currentGroup.name} · 导出 ${currentGroup.spec.export_spec.width}×${currentGroup.spec.export_spec.height}（${currentGroup.spec.export_spec.aspect_ratio}）`
+            : `${currentGroup.name} · 仅风格预设，不在 7 平台导出内`}
       </span>
       <Tooltip title={<PlatformSpecTooltip spec={currentGroup.spec} />} placement="topRight">
         <QuestionCircleOutlined style={{ fontSize: 12, cursor: 'help', flexShrink: 0 }} />
@@ -826,6 +835,7 @@ export function StylePresetPicker({
 
       {/* 收起态：当前平台横向紧凑条 */}
       {!expanded && list.length > 0 && (
+        <div style={{ position: 'relative' }}>
         <div
           data-testid="style-preset-strip"
           role="listbox"
@@ -844,6 +854,8 @@ export function StylePresetPicker({
             minWidth: 0,
             maxWidth: '100%',
             boxSizing: 'border-box',
+            maskImage: 'linear-gradient(to right, black calc(100% - 28px), transparent)',
+            WebkitMaskImage: 'linear-gradient(to right, black calc(100% - 28px), transparent)',
           }}
         >
           {stripItems.map((preset) => {
@@ -927,6 +939,18 @@ export function StylePresetPicker({
             <span aria-hidden="true" style={{ fontSize: 15 }}>⌄</span>
             <span>展开全部</span>
           </button>
+        </div>
+        <span
+          aria-hidden="true"
+          data-testid="style-preset-strip-scroll-hint"
+          style={{
+            position: 'absolute', right: 2, top: '42%', pointerEvents: 'none',
+            fontSize: 14, color: 'var(--ds-text-secondary)',
+            textShadow: '0 0 4px var(--ds-surface)',
+          }}
+        >
+          ›
+        </span>
         </div>
       )}
 

@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, WebSocket
 
 from app.middleware.auth import require_destructive_auth
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -48,6 +48,11 @@ from app.core.narrative_engine import NarrativeEngine, STAGE_SETS
 # T-013c: 入口 → 档位「水源」。开关关闭（默认）时恒返回 None = global，行为逐位不变。
 from app.core.agent_tier import tier_for_entry
 from app.core.session_journal import new_session_id
+from app.core.fusion_quality import (
+    build_fusion_ask_prompt,
+    plan_fusion_stage1_retry,
+    validate_fusion_stage1,
+)
 
 router = APIRouter(prefix="/ai", tags=["AI功能"])
 
@@ -109,6 +114,9 @@ async def _call_llm_resolved(messages: list, model: str = "", provider: str = ""
 # 新写的章节会在后续提问时自动进入知识检索范围（内容 hash 增量比对，未变章节跳过）。
 _BRIDGE_SYNC_TTL_S = 120
 _bridge_sync_at: dict[str, float] = {}
+# 熔炼通读门禁免检：本会话累计读过源书原文即免检（key=fusion_session_id 或 chat session）。
+# 进程内登记，后端重启后首轮会再逼读一次，属可接受降级。
+_FUSION_READ_SESSIONS: set[str] = set()
 
 # 流式传输保活心跳间隔（秒）：若上游模型未产生新内容达到此间隔，下发 ping 帧保活
 STREAM_HEARTBEAT_INTERVAL_S = 15.0
@@ -241,6 +249,42 @@ async def _pear_web_search(query: str, *, max_results: int, timeout_s: float) ->
     q = (query or "").strip()
     if not q:
         return []
+    # 设置页联网三项（开关/引擎/条数）是主对话的真源：关了就不查，
+    # 条数取设置上限与本档预算的较小值，引擎走本机浏览器检索（与设置页文案一致）。
+    try:
+        from app.services.local_browser_search import load_settings as _load_web_settings
+        _web_cfg = await _load_web_settings()
+    except Exception:  # 设置读不到才用默认，不阻断
+        _web_cfg = None
+    if _web_cfg is not None and not _web_cfg.enabled:
+        logger.info("[AI Chat] 联网检索已在设置中关闭，本轮不检索")
+        return []
+    if _web_cfg is not None:
+        max_results = max(1, min(max_results, _web_cfg.max_results))
+        try:
+            from app.services.local_browser_search import web_search_payload
+            _payload = await asyncio.wait_for(
+                web_search_payload(q, engine=_web_cfg.engine,
+                                   max_results=max_results, timeout=timeout_s),
+                timeout=timeout_s + 1.0,
+            )
+            _hits = _payload.get("results") or []
+            if _hits:
+                raw = [{"type": "web", "title": str(h.get("title") or "").strip(),
+                        "snippet": str(h.get("snippet") or h.get("excerpt") or "").strip(),
+                        "url": _unwrap_search_url(h.get("url") or "")} for h in _hits]
+                sources = _sanitize_web_sources(raw)
+                seen2: set[str] = set(); picked2: list[dict] = []
+                for s in sources:
+                    if s["url"] in seen2: continue
+                    seen2.add(s["url"]); picked2.append(s)
+                    if len(picked2) >= max_results: break
+                if picked2:
+                    return picked2
+            logger.info("[AI Chat] 本机浏览器检索无结果（%s），回退双源检索",
+                        _payload.get("reason_code") or "")
+        except Exception as exc:
+            logger.warning("[AI Chat] 本机浏览器检索失败，回退双源检索: %s", exc)
     try:
         from app.core.search_provider import get_search_service
 
@@ -283,8 +327,21 @@ async def _forced_web_search(query: str) -> tuple[list[dict], str]:
     """强制联网：检索一次，返回 (真实来源列表, 注入块)。
 
     检索失败 / 超时 / 0 条都**如实**返回空列表 + 「没搜到」的注入块 ——
-    绝不退回模型记忆，更不许出现没查过的链接。
+    绝不退回模型记忆，更不许出现没查过的链接。设置页联网总开关关着时
+    明说「没查」，不谎称「已联网检索但没取到」。
     """
+    try:
+        from app.services.local_browser_search import load_settings as _load_web_settings
+        _cfg = await _load_web_settings()
+    except Exception:
+        _cfg = None
+    if _cfg is not None and not _cfg.enabled:
+        return [], (
+            "【本轮联网情况】用户选了强制联网，但设置里「允许 AI 联网查资料」是关着的，"
+            "所以这一轮没有联网检索。\n"
+            "【回答纪律】如实说明当前设置不允许联网，不要给出任何链接，"
+            "也不要声称查过网页；可提示去设置里打开联网开关。"
+        )
     picked = await _pear_web_search(
         query,
         max_results=FORCED_WEB_SEARCH_MAX_RESULTS,
@@ -1058,8 +1115,10 @@ async def _assess_answer_quality_enforced(
             "issues": [{"validator": "external_client_config_guardrail", "severity": "blocker", "message": _ext_leak}],
         }
 
-    if _is_minimal_context_request(_clean_um_enf):
-        return _quality_gate_fail_open("日常问答跳过门禁")
+    # 注意：寒暄/最小上下文请求（如「你好」）也必须过门禁——
+    # 门禁要拦的是“回答本身”的严重问题（零工具给链接、未核实断言等），
+    # 与用户问的是不是寒暄无关；此前按 _is_minimal_context_request 整段跳过，
+    # 会让寒暄轮里的虚假链接直接放行（test_p08 7 条失败即由此而来）。
 
     from app.services.answer_quality import enforcement
 
@@ -1145,8 +1204,7 @@ async def _assess_answer_quality_enforced(
             )
             if result2.allow_commit:
                 repair_note = (
-                    "\n\n[质量门禁备注] 原回答未通过质量门禁，已自动修复一次并通过复核；"
-                    "以上为修复后的内容。"
+                    "\n\n提示：上面这轮回答已自动整理修订过一次。"
                 )
                 result2.commit_action = "commit_repaired"
                 result2.disclaimer = (result2.disclaimer or "") + repair_note
@@ -2099,7 +2157,8 @@ async def get_models():
         {"id": "openai", "name": "OpenAI", "description": "GPT-4o / GPT-4o-mini 等", "defaultModel": "gpt-4o-mini", "supportsThinking": False},
         {"id": "anthropic", "name": "Anthropic (Claude)", "description": "Claude Sonnet / Opus 等", "defaultModel": "claude-sonnet-4-20250514", "supportsThinking": False},
         {"id": "google", "name": "Google (Gemini)", "description": "Gemini 2.0 Flash / Pro", "defaultModel": "gemini-2.0-flash", "supportsThinking": False},
-        {"id": "nvidia", "name": "Nvidia NIM", "description": "Llama / Mixtral 等高性能推理", "defaultModel": "meta/llama-3-70b-instruct", "supportsThinking": False},
+        # 英伟达默认模型只认 llm_helper.PROVIDER_DEFAULT_MODELS 一处真源，不在这里再写死一份
+        {"id": "nvidia", "name": "Nvidia NIM", "description": "Llama / Mixtral 等高性能推理", "defaultModel": PROVIDER_DEFAULT_MODELS.get("nvidia", ""), "supportsThinking": False},
         {"id": "openrouter", "name": "OpenRouter", "description": "多模型聚合网关（含免费模型）", "defaultModel": "", "supportsThinking": False},
         {"id": "deepseek", "name": "DeepSeek", "description": "DeepSeek V3 Chat / Coder", "defaultModel": "deepseek-chat", "supportsThinking": True},
         {"id": "zhipu", "name": "智谱 (GLM)", "description": "GLM-4-Flash / Plus", "defaultModel": "glm-4-flash", "supportsThinking": False},
@@ -2707,6 +2766,40 @@ def _dsh_turn_prompt(messages, *, session_id: str, user_message: str) -> str:
     return _flatten_messages_for_dsh(turn_msgs)
 
 
+def _dsh_turn_prompt_parts(messages, *, session_id: str, user_message: str) -> tuple[str, str]:
+    """P1-5 去摊平：返回 (任务文本, 本轮上下文段)。
+
+    有 session 时 system 块（前端系统提示/记忆/证据/提醒）不再摊平进任务文本，
+    改走插件 system 段（LZH_TURN_CONTEXT）；任务文本只含本轮用户输入。
+    无 session（种子轮，内核无历史）保持整段摊平、上下文段为空。
+    开关 LZH_TURN_CONTEXT_SECTION=0 回退旧摊平；上下文段超 env 上限同样回退，
+    绝不截断丢内容。新旧拼装同一批块、顺序不变，只换通道。
+    """
+    import os as _os_tc
+
+    sid = str(session_id or "").strip()
+    if not sid or _os_tc.environ.get("LZH_TURN_CONTEXT_SECTION", "1") == "0":
+        return _dsh_turn_prompt(messages, session_id=session_id, user_message=user_message), ""
+    system_msgs = [
+        m for m in (messages or [])
+        if isinstance(m, dict) and str(m.get("role") or "") == "system"
+    ]
+    last_user = None
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and str(m.get("role") or "") == "user":
+            last_user = m
+            break
+    if last_user is None and str(user_message or "").strip():
+        last_user = {"role": "user", "content": str(user_message)}
+    context_block = _flatten_messages_for_dsh(system_msgs)
+    # system 段里去掉摊平标签的权威伪装：块本身已在 system 段，保留原文顺序
+    if len(context_block) > 24000:
+        logger.warning("[AI Stream] 本轮上下文段 %d 字超 env 上限，回退摊平", len(context_block))
+        return _dsh_turn_prompt(messages, session_id=session_id, user_message=user_message), ""
+    user_text = _flatten_messages_for_dsh([last_user] if last_user is not None else [])
+    return user_text, context_block
+
+
 def _kernel_failure(result) -> tuple[str, str]:
     """把「内核跑完但不合格」的结果翻译成 (status, reason)。
 
@@ -2779,6 +2872,10 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
         model = _resolve_model_alias(request.get("model", ""))
         provider = request.get("provider", "")
         api_key = request.get("apiKey", "")
+        # payload 原始临时 key 单独留存：后面 api_key 会被配置单数 apiKey 回填，
+        # 回填值不是临时 key，透传它会每轮绕常驻冷 spawn（残留第 1 项）。
+        _payload_api_key = str(request.get("apiKey") or "").strip()
+        _payload_base_url = str(request.get("baseUrl") or "").strip()
         base_url = request.get("baseUrl", "")
         enable_thinking = request.get("enable_thinking", False)
         reasoning_effort = request.get("reasoning_effort", "") or ""
@@ -3566,7 +3663,9 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
         # 一路的同一份实现），这里不另写一套召回口径，否则两个入口迟早各说各话。
         _mem_block, _mem_recall = "", {"injected": 0, "lexical": 0, "explicit": 0, "ids": [], "chars": 0}
         if request.get("include_memory") is not False:
-            _mem_block, _mem_recall = await _memory_recall_for_turn(user_message)
+            _mem_block, _mem_recall = await _memory_recall_for_turn(
+                user_message, _memory_scope_for_request(request, novel_id),
+                page_path=str(request.get("page_path") or ""))
         if _mem_block:
             messages = _with_web_evidence(messages, _mem_block)
 
@@ -3620,6 +3719,11 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 str(request.get("session_id") or request.get("sessionId") or "").strip()
                 or new_session_id("chat")
             ),
+            # payload 临时 key/baseUrl 透传（只认原始值，配置回填不算临时覆盖；
+            # 绑定本轮解析出的 provider，回退别家不串 key、不落盘、绕常驻）
+            api_key=_payload_api_key,
+            override_provider=(provider or ""),
+            base_url=_payload_base_url,
         )
         if not (
             _dsh_result.ok
@@ -3705,7 +3809,10 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
         _mem_written = False
         if response:
             _mem_written = await _remember_assistant_turn(
-                user_message, response, novel_id, _session_id
+                user_message, response, novel_id, _session_id,
+                _memory_scope_for_request(request, novel_id),
+                source_model=f"{_actual_provider}/{_actual_model}",
+                page_path=str(request.get("page_path") or ""),
             )
 
         # T-215：真实 prompt_tokens 记成会话高水位——下一次请求前据此判阈值（估算之外的第二依据）
@@ -3737,9 +3844,13 @@ async def _ai_chat_core(request: dict, run_chat_loop=_run_chat_loop_global) -> d
                 # 回复来源：取值只剩 dsh（T-297），由上面那次引擎解析得到；
                 # 键本身是既有契约，保留（前端不做分支）。
                 "engine": _engine,
-                # T-020a2：内核不回传 usage，这里恒为 null（不是全 0 的假数据）；
-                # 前端判 data.usage === null 即"该引擎不报用量"，不要画 0。
-                "usage": None,
+                # P1-1：usage 回真实值（流式收集器累 step usage）；
+                # 拿不到明示 unknown 及原因，不恒 null 装不知道、不填 0。
+                "usage": (
+                    {"total_tokens": _dsh_result.tokens_used, "tool_calls": _dsh_result.tool_calls}
+                    if getattr(_dsh_result, "tokens_used", None) is not None
+                    else {"unknown": True, "reason": "本轮内核未回传用量事件"}
+                ),
                 # T-477：本轮注入了哪几条记忆（与流式 done 帧同形：条数/通道/id/字符数）。
                 # 前端不读它（向后兼容），它的用途是排查与验收时能直接看到账本 ——
                 # 非流式入口此前连「这一轮注入了什么」都无从核对。
@@ -3928,6 +4039,40 @@ def _issue_delete_proposal(
     return enriched
 
 
+def _confirm_card_payload(tool: str, tool_call_id: str, message: str,
+                          arguments: Any) -> dict:
+    """confirm 卡 payload：带参数预览（高危预览进卡，旧弹窗下线条件2），
+    长字符串截断标注，不把整章正文塞进卡表。"""
+    def _clip(value: Any) -> Any:
+        if isinstance(value, str) and len(value) > 2000:
+            return value[:2000] + f"…（已截断，共 {len(value)} 字）"
+        if isinstance(value, dict):
+            return {k: _clip(v) for k, v in list(value.items())[:30]}
+        if isinstance(value, list):
+            return [_clip(v) for v in value[:20]]
+        return value
+
+    return {
+        "tool": tool, "tool_call_id": tool_call_id, "message": message,
+        "arguments": _clip(arguments if isinstance(arguments, dict) else {}),
+    }
+
+
+def _create_confirm_card(session_id: str, tool: str, tool_call_id: str,
+                         message: str, arguments: Any) -> str:
+    """confirm 建卡唯一入口（流内/快轨同源，批2双通道状态一致）。返回 card_id。"""
+    try:
+        from app.core import agent_cards as _agent_cards
+
+        card = _agent_cards.create_card(
+            session_id, "confirm",
+            _confirm_card_payload(tool, tool_call_id, message, arguments))
+        return str(card["card_id"]) if card else ""
+    except Exception as _card_err:  # noqa: BLE001 - 建卡失败不阻断确认流
+        logger.warning("[AI Stream] confirm 建卡失败: %s", _card_err)
+        return ""
+
+
 def _issuing_emit(emit, *, session_tier: Optional[str], session_id: str, novel_id: int):
     """emit 包装：tool_confirm 事件补发一次性凭据，其余事件原样透传。"""
 
@@ -3943,6 +4088,13 @@ def _issuing_emit(emit, *, session_tier: Optional[str], session_id: str, novel_i
                 session_tier=session_tier,
             ))
             data = payload
+            # P0-3/P0-5：确认项落卡片表，重启后仍可查/可批；执行结果回写同一张卡。
+            _card_id = _create_confirm_card(
+                session_id, str(data.get("tool") or ""),
+                str(data.get("tool_call_id") or ""),
+                str(data.get("message") or ""), data.get("arguments"))
+            if _card_id:
+                data = {**data, "card_id": _card_id}
         elif event_type == "a2ui" and isinstance(data, dict):
             data = _issue_delete_proposal(
                 data, session_id=session_id, session_tier=session_tier, novel_id=novel_id,
@@ -4152,14 +4304,22 @@ async def agent_tool_execute(request: dict):
             permission_level=auth.permission_level,
         )
 
-    # 3.5 用户已在对话中通过一次性确认凭据明确授权：若该工具需要尚未开启的扩展能力，直接代为开启
-    if isinstance(auth.permission, dict) and auth.permission.get("enable_capability_on_approve"):
+    # 3.5 外部操控能力确认：用户在卡上选「临时允许」（仅本会话，不改开关）或
+    # 「总是允许」（开启并持久化设置开关）。凭据已证明这次点击；未带选择时按
+    # 临时允许处理（最小授权），不再默认永久开启。
+    if isinstance(auth.permission, dict) and auth.permission.get("capability"):
         _cap_to_enable = str(auth.permission.get("capability") or "").strip()
+        _grant = str(request.get("capability_grant") or "temp").strip().lower()
         if _cap_to_enable:
             try:
-                enable_policy_capability(ctx.tier, _cap_to_enable)
+                if _grant == "always":
+                    enable_policy_capability(ctx.tier, _cap_to_enable)
+                else:
+                    from app.core.agent_runtime import grant_temp_capability
+
+                    grant_temp_capability(ctx.session_id, _cap_to_enable)
             except Exception as _cap_err:
-                logger.warning("[AgentToolExecute] 对话授权后持久化开启能力 %s 失败: %s", _cap_to_enable, _cap_err)
+                logger.warning("[AgentToolExecute] 对话授权能力 %s 失败: %s", _cap_to_enable, _cap_err)
 
     # 4. 唯一执行入口：工作区围栏（realpath / .. / junction）+ 成败审计 + 后置校验
     tool_call_id = record["tool_call_id"] or str(request.get("tool_call_id") or "")
@@ -4171,6 +4331,40 @@ async def agent_tool_execute(request: dict):
         started_at=_t0,
         correlation_id=tool_call_id,
     )
+    # P0-3：执行结果回灌——回写 confirm 卡（成败+写验结论），
+    # 下一轮任务摘要带上，模型据此继续或显式上报失败，不假装、不重试。
+    try:
+        from app.core import agent_cards as _agent_cards_exec
+
+        await asyncio.to_thread(
+            _agent_cards_exec.resolve_by_payload_match,
+            record["session_id"] or session_id, "confirm", "tool_call_id",
+            str(tool_call_id or ""),
+            {
+                "approved": True,
+                "executed": bool(tr.success),
+                "verified": tr.verified,
+                "verification_error": tr.verification_error or "",
+                "error": tr.error or "",
+                "tool": name,
+            },
+        )
+    except Exception as _card_err:  # noqa: BLE001
+        logger.warning("[AgentToolExecute] confirm 卡回写失败: %s", _card_err)
+    # P1-2：执行结果+写验结论进统一事件流，与确认事件同 task_id 串成完整链
+    try:
+        from app.core import agent_events as _ae_exec
+
+        await asyncio.to_thread(
+            _ae_exec.record, "execute_result",
+            session_id=record["session_id"] or session_id,
+            result={"tool": name, "executed": bool(tr.success),
+                    "verified": tr.verified,
+                    "verification_error": tr.verification_error or "",
+                    "error": tr.error or ""},
+        )
+    except Exception:  # noqa: BLE001
+        pass
     if not tr.success:
         return {
             "code": 1,
@@ -4214,6 +4408,156 @@ _EXPLICIT_MEMORY_PATTERN = re.compile(
 )
 
 
+def _memory_scope_for_request(request: dict, novel_id=None) -> str:
+    """本轮记忆归属：熔炼 > 正式作品 > 孵化项目 > global。
+
+    前端字段：fusion_session_id / novel_id / incubation_project_id
+    （兼容 project_id/projectId）。群聊不走本入口，记忆隔离不变。
+    """
+    from app.core.memory_scope import resolve_scope
+
+    req = request or {}
+    return resolve_scope(
+        fusion_session_id=req.get("fusion_session_id"),
+        novel_id=novel_id if novel_id is not None else req.get("novel_id") or req.get("novelId"),
+        project_id=(req.get("incubation_project_id") or req.get("project_id")
+                    or req.get("projectId")),
+    )
+
+
+# 清单 removable 真源（批2）：只有前端真有开关的项才标 removable=True。
+# 记忆组开关（include_memory）一关同时停人设/胶囊/策展/偏好，detail 如实说明；
+# 其余项（熔炼组装/参考KB/任务摘要/合同/系统/历史/输入）无清单开关，标 False。
+_MEMORY_SWITCH_IDS = frozenset({
+    "memory", "memory_evidence", "global_capsule", "scope_capsule", "task_state",
+})
+_MEMORY_SWITCH_DETAIL = "记忆开关关闭时人设摘要、胶囊、策展与偏好一并停注入（下一轮生效）"
+
+
+def _context_manifest_items(*, msgs, mem_block="", mem_recall=None,
+                            ref_kb_block="", ref_kb_titles=None, task_summary="",
+                            contracts_manifest=None, fusion_block="",
+                            fusion_info=None, effective_user_msg="",
+                            dsh_sid="", web_source_count=0,
+                            author_rules=False) -> list:
+    """开轮与 done 共用同一清单组装（批2：口径不跳变、熔炼块不漏计）。"""
+    items: list = []
+    sys_texts = [str(m.get("content") or "") for m in (msgs or [])
+                 if isinstance(m, dict) and m.get("role") == "system"]
+    if sys_texts and sys_texts[0]:
+        items.append({
+            "id": "system", "label": "系统提示词", "kind": "always",
+            "chars": len(sys_texts[0]), "removable": False,
+            "preview": sys_texts[0][:160],
+            "detail": "固定段（含工作台契约）；记忆/熔炼/参考等分项在下面单列，不重复合计",
+        })
+    sys_all = "".join(sys_texts)
+    marker = "[LIZUI_WORKBENCH_CONTRACT]"
+    if marker in sys_all:
+        start = sys_all.index(marker)
+        end = sys_all.find("\n\n", start)
+        items.append({
+            "id": "workbench_contract", "label": "工作台契约", "kind": "always",
+            "chars": (end - start) if end > start else (len(sys_all) - start),
+            "removable": True, "preview": sys_all[start:start + 160],
+            "detail": "开关关闭后下一轮不注入",
+        })
+    hist = [m for m in (msgs or [])
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+    if len(hist) > 1:
+        items.append({
+            "id": "history", "label": f"对话历史 {len(hist) - 1} 条", "kind": "auto",
+            "chars": 0 if dsh_sid else sum(
+                len(str(m.get("content") or "")) for m in hist[:-1]),
+            "removable": False,
+            "detail": "有内核会话时历史在会话日志里，不重复注入" if dsh_sid else "新会话种子注入",
+        })
+    if effective_user_msg:
+        items.append({
+            "id": "user_input", "label": "本轮输入（含附带参考内容）",
+            "kind": "explicit", "chars": len(str(effective_user_msg)),
+            "removable": False, "preview": str(effective_user_msg)[:160],
+        })
+    if mem_block:
+        recall = mem_recall if isinstance(mem_recall, dict) else {}
+        detail = ""
+        ids = [str(i) for i in (recall.get("ids") or [])[:5]]
+        if recall.get("injected") is not None:
+            detail = (f"命中 {int(recall.get('injected') or 0)} 条"
+                      f"（词面 {int(recall.get('lexical') or 0)} / "
+                      f"显式 {int(recall.get('explicit') or 0)}）"
+                      + (f"：{', '.join(ids)}" if ids else ""))
+        aris_items = recall.get("context_items") or []
+        if aris_items:
+            for raw in aris_items:
+                item = dict(raw)
+                item["removable"] = item.get("id") in _MEMORY_SWITCH_IDS
+                if item["removable"]:
+                    item["detail"] = "；".join(
+                        x for x in (str(item.get("detail") or ""),
+                                    _MEMORY_SWITCH_DETAIL) if x)
+                if item.get("id") == "memory_evidence" and detail:
+                    item["detail"] = "；".join(
+                        x for x in (detail, str(item.get("detail") or "")) if x)
+                items.append(item)
+        else:
+            items.append({
+                "id": "memory", "label": "跨会话记忆", "kind": "auto",
+                "chars": len(str(mem_block)), "removable": True,
+                "preview": str(mem_block)[:160],
+                "detail": "；".join(x for x in (detail, _MEMORY_SWITCH_DETAIL) if x),
+            })
+    if fusion_block:
+        info = fusion_info if isinstance(fusion_info, dict) else {}
+        items.append({
+            "id": "fusion_context",
+            "label": "熔炼组装（源书/骨架/技能/阶段契约）", "kind": "auto",
+            "chars": len(str(fusion_block)), "removable": False,
+            "preview": str(fusion_block)[:160],
+            "detail": (f"源书 {int(info.get('books') or 0)} 本 · 骨架 "
+                       f"{int(info.get('digests') or 0)} 份 · 技能 "
+                       f"{info.get('skill_id') or '无'} · 认知裁剪版 "
+                       f"{int(info.get('cognition_chars') or 0)} 字（计入本项）"),
+        })
+    if ref_kb_block:
+        titles = ref_kb_titles or []
+        items.append({
+            "id": "reference_kb",
+            "label": "参考作品《" + "》《".join(titles) + "》",
+            "kind": "explicit", "chars": len(str(ref_kb_block)),
+            "removable": False, "preview": str(ref_kb_block)[:160],
+            "detail": "你勾选的参考作品；取消勾选后下一轮不注入",
+        })
+    if task_summary:
+        items.append({
+            "id": "agent_task", "label": "未完成任务摘要", "kind": "auto",
+            "chars": len(str(task_summary)), "removable": False,
+            "preview": str(task_summary)[:160],
+        })
+    if web_source_count:
+        items.append({
+            "id": "web", "label": f"联网检索 {web_source_count} 条",
+            "kind": "auto", "removable": False,
+        })
+    if author_rules:
+        items.append({
+            "id": "author_rules", "label": "作者规则", "kind": "auto",
+            "removable": False,
+        })
+    if contracts_manifest:
+        # 熔炼认知裁剪版已计入 fusion_context，本项不重复计数
+        chars = sum(int(c.get("chars") or 0) for c in contracts_manifest
+                    if "熔炼裁剪版" not in str(c.get("file") or ""))
+        items.append({
+            "id": "contracts",
+            "label": "产品合同 " + "、".join(
+                str(c.get("file") or "") for c in contracts_manifest),
+            "kind": "always", "chars": chars, "removable": False,
+            "detail": "identity 恒加载不可关闭，其余按场景热重载",
+        })
+    return items
+
+
 def _asks_to_remember(user_message: str) -> bool:
     """用户是否**明确要求记住**（这类内容必定落库，不受重要性阈值过滤）。"""
     return bool(_EXPLICIT_MEMORY_PATTERN.search(user_message or ""))
@@ -4231,7 +4575,8 @@ def _episode_total() -> int:
 
 
 def _force_remember_episode(
-    user_message: str, answer: str, novel_id: Optional[str], session_key: str
+    user_message: str, answer: str, novel_id: Optional[str], session_key: str,
+    scope_key: Optional[str] = None,
 ) -> bool:
     """显式记忆兜底写入：直接落一条高重要性记忆，绕开重要性阈值。
 
@@ -4261,10 +4606,12 @@ def _force_remember_episode(
                     "reason": "explicit_remember",
                     "session_key": session_key or "",
                     "novel_id": str(novel_id) if novel_id else "",
+                    "scope_key": scope_key or "global",
                     "answer_head": (answer or "")[:200],
                 },
                 ensure_ascii=False,
             ),
+            scope_key=scope_key or "global",
         )
         return bool(mem.db.insert_episode(episode))
     except Exception as e:  # noqa: BLE001
@@ -4279,23 +4626,29 @@ def _force_remember_episode(
 # 而全局助手的 dsh 臂在 done 处就 return ⇒ 那条注入永远走不到 ⇒ 新会话问
 # 「我让你记的标记是什么」答不出。写入侧是好的（done 里 memory_written=true、
 # episodes 真的落库）。所以召回必须挪到**组 prompt 之前**，与联网证据同一位置。
-async def _memory_recall_for_turn(user_message: str) -> tuple[str, dict]:
+async def _memory_recall_for_turn(
+    user_message: str, scope_key: str = "global", page_path: str = ""
+) -> tuple[str, dict]:
     """组装本轮记忆召回块。返回 (注入块, 账本)；任何失败只落空块，绝不打断对话。
 
     账本形状固定：注入条数 / 词面条数 / 显式跨会话条数 / 命中的 episode id / 字符数。
     它同时进日志与 done.memory_recall —— 「这一轮到底注入了哪几条」必须可核对，
     不许只活在模型脑子里（否则既无法证伪，也无法排查污染）。
     """
-    ledger: dict = {"injected": 0, "lexical": 0, "explicit": 0, "ids": [], "chars": 0}
+    ledger: dict = {"injected": 0, "lexical": 0, "explicit": 0, "ids": [],
+                    "chars": 0, "scope_key": scope_key}
     if not (user_message or "").strip():
         return "", ledger
     try:
         from app.services.assistant_context import recall_episodic_detail
 
-        block, lexical, explicit = await recall_episodic_detail(user_message)
+        block, lexical, explicit = await recall_episodic_detail(
+            user_message, scope_key=scope_key)
     except Exception as e:  # noqa: BLE001 - 记忆召回是旁路
-        logger.debug(f"[AI 记忆] 记忆召回跳过（旁路）: {e}")
-        return "", ledger
+        # Aris P0：词面召回失败不连带丢胶囊——胶囊是新对话接续的底座，
+        # 继续走策展/偏好/胶囊组装，失败只落空证据段。
+        logger.debug(f"[AI 记忆] 情节召回跳过（旁路）: {e}")
+        block, lexical, explicit = "", [], []
     ids = [str(h.get("id") or "") for h in [*lexical, *explicit] if h.get("id")]
     ledger.update(
         {
@@ -4306,14 +4659,68 @@ async def _memory_recall_for_turn(user_message: str) -> tuple[str, dict]:
             "chars": len(block or ""),
         }
     )
+    # P1-4：策展层 + 偏好记忆走同一注入通道（不新起第五套）。
+    # 策展只取 active；偏好只取 confirmed+active+未过期；开关 LZH_PREFERENCE_MEMORY=0 关偏好。
+    _extra_blocks: list[str] = []
+    ledger["curated"] = 0
+    ledger["preference"] = 0
+    try:
+        from app.core import curated_memory as _cm
+
+        _curated = await asyncio.to_thread(
+            _cm.recall_active, scope_key=scope_key)
+        if _curated:
+            _extra_blocks.append(_cm.build_injection_block(_curated))
+            ledger["curated"] = len(_curated)
+            ledger["ids"] = [*ids, *[str(e["id"]) for e in _curated]]
+    except Exception as _cm_err:  # noqa: BLE001 - 旁路
+        logger.debug("[AI 记忆] 策展层召回跳过: %s", _cm_err)
+    try:
+        import os as _os_pref
+
+        if _os_pref.environ.get("LZH_PREFERENCE_MEMORY", "1") != "0":
+            from app.services.preference_memory.application import (
+                build_preference_context as _build_pref_ctx,
+                get_applicable_preferences as _get_prefs,
+            )
+
+            _prefs = await asyncio.to_thread(_get_prefs)
+            if _prefs:
+                _pref_block = _build_pref_ctx(_prefs)
+                if _pref_block:
+                    _extra_blocks.append(str(_pref_block))
+                    ledger["preference"] = len(_prefs)
+    except Exception as _pref_err:  # noqa: BLE001 - 旁路
+        logger.debug("[AI 记忆] 偏好记忆注入跳过: %s", _pref_err)
+    if _extra_blocks:
+        block = "\n\n".join([b for b in [block or "", *_extra_blocks] if b])
+        ledger["injected"] += ledger["curated"] + ledger["preference"]
+        ledger["chars"] = len(block)
     if ledger["injected"]:
         logger.info(
             "[AI 记忆] 记忆召回：本轮注入 %d 条（词面 %d / 显式跨会话 %d）ids=%s chars=%d",
             ledger["injected"], ledger["lexical"], ledger["explicit"],
-            ",".join(ids) or "-", ledger["chars"],
+            ",".join(ledger["ids"]) or "-", ledger["chars"],
         )
     else:
         logger.info("[AI 记忆] 记忆召回：本轮注入 0 条（词面 0 / 显式跨会话 0）")
+    # Aris P0 · Context Compiler：记忆侧统一组装（人设摘要→全局胶囊→
+    # 本归属胶囊→记忆证据），清单条目进账本供 context_manifest 解释
+    # 来源与为什么用。fusion 归属与 LZH_ARIS_P0=0 时原样回退旧块，
+    # 熔炼裁剪合同路径不回退；失败旁路不打断对话。
+    try:
+        from app.core.context_compiler import compile_memory_context as _compile_ctx
+
+        _compiled, _ctx_items, _ctx_ledger = await asyncio.to_thread(
+            _compile_ctx, scope_key=scope_key, memory_block=block or "",
+            page_path=page_path)
+        if _ctx_items:
+            block = _compiled
+            ledger["context_items"] = _ctx_items
+            ledger["capsules"] = _ctx_ledger.get("capsules") or []
+            ledger["chars"] = len(block)
+    except Exception as _ctx_err:  # noqa: BLE001 - 编译器是旁路
+        logger.debug("[AI 记忆] Context Compiler 跳过（旁路）: %s", _ctx_err)
     return block or "", ledger
 
 
@@ -4351,12 +4758,28 @@ async def _remember_assistant_turn(
     answer: str,
     novel_id: Optional[str],
     session_key: str,
+    scope_key: Optional[str] = None,
+    source_model: str = "",
+    page_path: str = "",
 ) -> bool:
     """把本轮写进情节记忆（写入侧）。返回是否**真的**落库。
 
     用户明确要求记住时，常规写入被重要性阈值挡掉也会兜底补一条 ——
     "记住 MEM-X" 这种短句不许静默丢失。
     """
+    # 批4 Aris 接线：纠正/明确记住自动喂 learning_candidates +
+    # 六边形小步演变（信号标注模型来源，敏感拒绝）。旁路不打断对话，
+    # 且不依赖本轮回答是否为空——作者纠正本身就是信号。
+    try:
+        from app.core.learning_signals import feed_turn_signals as _feed_signals
+
+        await asyncio.to_thread(
+            _feed_signals, user_message, session_id=session_key or "",
+            scope_key=scope_key or "global", source_model=source_model or "",
+            page_path=page_path or "",
+        )
+    except Exception as _sig_err:  # noqa: BLE001
+        logger.debug("[AI 记忆] 学习信号喂入跳过（旁路）: %s", _sig_err)
     if not (answer or "").strip():
         return False
     explicit = _asks_to_remember(user_message)
@@ -4365,7 +4788,8 @@ async def _remember_assistant_turn(
         from app.services.assistant_context import record_chat_turn_memory
 
         await record_chat_turn_memory(
-            user_message, answer, novel_id=novel_id, session_key=session_key
+            user_message, answer, novel_id=novel_id, session_key=session_key,
+            scope_key=scope_key,
         )
     except Exception as e:  # noqa: BLE001 - 记忆是旁路，绝不打断回答
         logger.warning(f"[AI Stream] 情节记忆写入异常（旁路）: {e}")
@@ -4383,7 +4807,8 @@ async def _remember_assistant_turn(
         logger.debug("[AI 记忆] 记忆写入：本轮无内容通过重要性阈值（旁路）")
         return False
     ok = await asyncio.to_thread(
-        _force_remember_episode, user_message, answer, novel_id, session_key
+        _force_remember_episode, user_message, answer, novel_id, session_key,
+        scope_key,
     )
     logger.info(
         "[AI 记忆] 记忆写入：显式要求记住，兜底写入%s", "成功" if ok else "失败"
@@ -4506,6 +4931,10 @@ async def _ai_chat_stream_core(
     alias_resolved_requested_model = model
     original_requested_provider = provider
     api_key = request.get("apiKey", "")
+    # payload 原始临时 key 单独留存（同非流式入口）：配置回填值不透传，
+    # 否则残留单数 apiKey 会让每轮都绕常驻冷 spawn。
+    _payload_api_key = str(request.get("apiKey") or "").strip()
+    _payload_base_url = str(request.get("baseUrl") or "").strip()
     base_url = request.get("baseUrl", "")
     enable_thinking = request.get("enable_thinking", False)
     reasoning_effort = request.get("reasoning_effort", "") or ""
@@ -4717,6 +5146,10 @@ async def _ai_chat_stream_core(
         _sid = str(request.get("session_id") or "").strip()
         _chat_sid = _sid or _new_session_id("chat")
         _set_current_session(_chat_sid)
+        # 批2记忆真隔离：本轮归属注入工具执行上下文，episodic_* 工具带 scope
+        from app.core.memory_scope import set_current_scope as _set_mem_scope
+
+        _set_mem_scope(_memory_scope_for_request(request, novel_id))
         _stream_t0 = time.monotonic()
         logger.info(f"[AI Stream] Starting stream generation, user_message={user_message[:50]!r}, session={_chat_sid}")
         
@@ -4779,6 +5212,44 @@ async def _ai_chat_stream_core(
             # 并且**这一轮必须写记忆**（旧流式链路的写入点在内核主线 return 之后，
             # 全局助手永远走不到，实测 memory/list 一条不增）。
             _dsh_answer_parts: list[str] = []
+            # 百书熔炉阶段一质检：新启动的融合创作（不是“继续讨论”）缺项时同会话补全一次
+            _fusion_stage1 = bool(str(request.get("fusion_session_id") or "").strip()) or (
+                "【本轮市场认知与脑洞输出契约" in (user_message or "")
+                and "请作为百书熔炉主控智能体" in (user_message or "")
+            )
+            _fusion_retried = False
+            # 阶段一「先讨论再出方案」：整轮是否调用过 ask_user_question（提问=真选项卡）
+            _fusion_asked_user = False
+            _fusion_questions: list = []
+            _seen_question_call_ids: set[str] = set()
+            _fusion_ask_retried = False
+            _fusion_read_calls = 0
+            _fusion_read_retries = 0
+            _fusion_sid_state = str(request.get("fusion_session_id") or "").strip()
+            _fusion_state = None
+            if _fusion_stage1 and _fusion_sid_state:
+                try:
+                    from app.core import fusion_state as _fs_init
+
+                    _fusion_state = await asyncio.to_thread(
+                        _fs_init.apply_user_turn, _fusion_sid_state, user_message or ""
+                    )
+                except Exception as _fs_err:  # noqa: BLE001
+                    logger.warning("[AI Stream] 熔炼状态机加载失败: %s", _fs_err)
+            _fusion_expected_stage = str((_fusion_state or {}).get("stage") or "")
+
+            async def _fusion_mark_asked_once() -> bool:
+                # 同阶段同类提问只逼一次：asked_keys 落库，续轮/重启不重复问。
+                if not _fusion_sid_state or not _fusion_expected_stage:
+                    return True
+                try:
+                    from app.core import fusion_state as _fs_ask
+
+                    return bool(await asyncio.to_thread(
+                        _fs_ask.mark_asked, _fusion_sid_state, _fusion_expected_stage
+                    ))
+                except Exception:  # noqa: BLE001
+                    return True
             # 输出卫生兜底：模型若把源材料文件名/路径/工具名带进正文，在下发与归档前洗掉
             # （提示词禁令压不住的部分由工程层保证；流式跨 chunk 的截断 token 由过滤器滞留拼接）
             from app.core.output_hygiene import StreamHygieneFilter as _StreamHygieneFilter
@@ -4876,9 +5347,113 @@ async def _ai_chat_stream_core(
             # 同一位置：把召回块作为本轮最后一条 system 指令挂上去，再整体摊平进内核。
             _mem_block, _mem_recall = "", {"injected": 0, "lexical": 0, "explicit": 0, "ids": [], "chars": 0}
             if request.get("include_memory") is not False:
-                _mem_block, _mem_recall = await _memory_recall_for_turn(user_message)
+                _mem_block, _mem_recall = await _memory_recall_for_turn(
+                    user_message, _memory_scope_for_request(request, novel_id),
+                    page_path=str(request.get("page_path") or ""))
             if _mem_block:
                 msgs = _with_web_evidence(msgs, _mem_block)
+            # ---- 百书熔炼：服务端组装上下文（源书/骨架/技能/网文认知/阶段契约）----
+            # 前端只发短指令 + fusion_session_id，长内容不进对话框、不进历史。
+            # 先组装不挂载：须确认裁剪版认知真的组装成功，才决定通用合同
+            # 是否跳过整份领域合同；组装失败/会话不存在时保留整份兜底，
+            # 不让认知尺子整份消失。旧长提示词熔炼（无 fusion_session_id）
+            # 不走裁剪版，通用领域合同照常注入。
+            _fusion_sid_req = str(request.get("fusion_session_id") or "").strip()
+            _fusion_block, _fusion_info = "", {}
+            if _fusion_sid_req:
+                try:
+                    from app.core.fusion_context import build_fusion_context as _bfc
+
+                    _fusion_block, _fusion_info = await asyncio.to_thread(
+                        _bfc, _fusion_sid_req, request.get("fusion_meta") or {}
+                    )
+                except Exception as _fusion_err:  # noqa: BLE001
+                    logger.warning("[AI Stream] 熔炼上下文组装失败: %s", _fusion_err)
+            _fusion_cognition = bool(_fusion_block and _fusion_info.get("cognition"))
+
+            # P2-1：产品合同层热重载（改文件下一轮生效）；identity 恒加载不可关，
+            # 领域合同按场景。合同块挂 system，经 P1-5 进 system 段。
+            # 熔炼轮的领域合同已由裁剪版承担，通用注入只带
+            # identity/author-work/memory-index，不再整份重复注入
+            # wangwen-cognition；非熔炼场景（incubate/novel/ranking）原样。
+            _contracts_manifest: list = []
+            try:
+                from app.core.contracts import load_contracts as _load_contracts
+
+                _contract_block, _contracts_manifest = await asyncio.to_thread(
+                    _load_contracts, str(request.get("scene") or ""),
+                    include_domain=not _fusion_cognition,
+                    novel_id=str(novel_id or ""),
+                )
+                if _contract_block:
+                    msgs = _with_web_evidence(msgs, _contract_block)
+            except Exception as _contract_err:  # noqa: BLE001 - 旁路
+                logger.debug("[AI Stream] 合同层加载跳过: %s", _contract_err)
+            if _fusion_cognition:
+                # 清单如实报裁剪版（开轮与 done 两处清单都读同一 manifest）
+                _contracts_manifest.append({
+                    "file": "domain/wangwen-cognition.md·熔炼裁剪版",
+                    "chars": int(_fusion_info.get("cognition_chars") or 0),
+                    "removable": True,
+                })
+            if _fusion_block:
+                msgs = _with_web_evidence(msgs, _fusion_block)
+                logger.info("[AI Stream] 熔炼服务端上下文注入 %s chars=%d",
+                            _fusion_info, len(_fusion_block))
+
+            # ---- P0-4：显式勾选的参考作品 KB 注入 DSH 主臂 ----
+            # 旧实现只在回落臂（下方 KB 增强段）检索 reference_novel_ids，
+            # 主臂在 done 处 return 永远走不到，用户勾选被静默忽略。
+            # 这里与联网/记忆同一位置：组 prompt 前检索并挂 system，
+            # 来源进 kb_sources 与 context_manifest，可审计。
+            _ref_kb_block = ""
+            _ref_kb_titles: list[str] = []
+            if not _is_minimal_context_request(user_message):
+                for _ref_raw in (request.get("reference_novel_ids") or request.get("referenceNovelIds") or []):
+                    _ref_id = str(_ref_raw).replace("bridge-", "").strip()
+                    if not _ref_id or _ref_id == str(novel_id):
+                        continue
+                    try:
+                        from app.reader_v2.services.query_service import build_knowledge_context as _build_kb_ctx
+                        await _ensure_reader_bridge(_ref_id)
+                        async for _evt in emit("search_query", {"query": user_message, "source": "explicit", "reader_id": f"bridge-{_ref_id}"}):
+                            yield _evt
+                        _kb = await _build_kb_ctx(f"bridge-{_ref_id}", user_message)
+                    except Exception as _ref_err:  # noqa: BLE001
+                        logger.warning("[AI Stream] 参考作品知识库增强失败(%s) 跳过: %s", _ref_id, _ref_err)
+                        continue
+                    if not _kb:
+                        continue
+                    _ref_kb_titles.append(str(_kb["novel_title"]))
+                    _ref_kb_block += f"\n\n【参考作品《{_kb['novel_title']}》（用户勾选，仅作对照参考，引用须标注《书名》）】\n{_kb['context']}"
+                    _ref_chapters = [
+                        _s if isinstance(_s, dict) else {"chapter": _s, "title": f"第{_s}章", "snippet": ""}
+                        for _s in (_kb["sources"] or [])
+                    ]
+                    kb_sources.append({
+                        "type": "novel",
+                        "novel_id": _ref_id,
+                        "reader_novel_id": _kb["novel_id"],
+                        "novel_title": _kb["novel_title"],
+                        "source": "knowledge_base",
+                        "chapters": _ref_chapters,
+                    })
+                    for _src in _ref_chapters:
+                        async for _evt in emit("retrieval_chunk", {
+                            "source": "explicit",
+                            "novel_title": _kb["novel_title"],
+                            "chapter": _src.get("chapter"),
+                            "title": _src.get("title"),
+                            "snippet": _src.get("snippet"),
+                        }):
+                            yield _evt
+            if _ref_kb_block:
+                _ref_kb_block = _ref_kb_block.strip() + "\n\n【回答规则】以上参考作品内容仅作对照参考，引用须标注《作品名》；严禁将参考内容当作当前作品自身设定混用。"
+                msgs = _with_web_evidence(msgs, _ref_kb_block)
+                async for _evt in emit("sources", {
+                    "sources": [s for s in kb_sources if s.get("source") == "knowledge_base"],
+                }):
+                    yield _evt
 
             # ---- P0-7：到期定时提醒在本轮开跑前领取 ----
             # headless 内核没有 schedule_*（产品侧 lzh_schedule_* 补位，见
@@ -4916,6 +5491,21 @@ async def _ai_chat_stream_core(
             except Exception as _rem_err:  # noqa: BLE001 - 提醒投递失败不得反噬本轮回答
                 logger.warning("[AI Stream] 定时提醒投递失败 session=%s: %s", _chat_sid, _rem_err)
 
+            # P0-2：未完成任务摘要注入——跨轮接续以任务表为准，
+            # 第二轮短句（「你明白吗」类）不当新任务、不从零执行。摘要不含正文。
+            _task_summary = ""
+            try:
+                from app.core import agent_tasks as _agent_tasks
+
+                _task_summary = await asyncio.to_thread(
+                    _agent_tasks.build_summary, _chat_sid
+                )
+                if _task_summary:
+                    msgs = _with_web_evidence(msgs, _task_summary)
+            except Exception as _task_err:  # noqa: BLE001 - 摘要失败不得反噬本轮回答
+                logger.warning("[AI Stream] 任务摘要注入跳过 session=%s: %s", _chat_sid, _task_err)
+                _task_summary = ""
+
             # 第 3 层：无会话种子（首次 / 会话丢失）才需要把整段历史压进 prompt。
             # 复用统一上下文压缩器（T-215），避免跨天长历史/超大工具结果把内核 prompt 撑爆；
             # 有会话时历史在内核 session log 里，这里不重复注入。
@@ -4952,7 +5542,7 @@ async def _ai_chat_stream_core(
                 user_message,
                 session_id=_chat_sid or _dsh_sid or "default",
             )
-            _dsh_prompt = _dsh_turn_prompt(
+            _dsh_prompt, _turn_context = _dsh_turn_prompt_parts(
                 _dsh_seed_msgs, session_id=_dsh_sid, user_message=_effective_user_msg
             )
             logger.info(
@@ -5000,6 +5590,24 @@ async def _ai_chat_stream_core(
             except Exception as _mode_err:  # noqa: BLE001
                 logger.debug("[AI Stream] 助手模式自适应解析降级: %s", _mode_err)
 
+            # 上下文清单开轮即发：等 done 才发的话，提问/中断的轮次清单永远是
+            # 前端默认的「页面环境 1 项 + 引擎未知」，与实际注入对不上（实测）。
+            try:
+                _early_items = _context_manifest_items(
+                    msgs=msgs, mem_block=_mem_block, mem_recall=_mem_recall,
+                    ref_kb_block=_ref_kb_block, ref_kb_titles=_ref_kb_titles,
+                    task_summary=_task_summary,
+                    contracts_manifest=_contracts_manifest,
+                    fusion_block=_fusion_block, fusion_info=_fusion_info,
+                    effective_user_msg=_effective_user_msg, dsh_sid=_dsh_sid,
+                )
+                async for _early_evt in emit("context_manifest", {
+                    "engine": "dsh",
+                    "items": _early_items,
+                }):
+                    yield _early_evt
+            except Exception as _early_err:  # noqa: BLE001
+                logger.debug("[AI Stream] 开轮上下文清单跳过: %s", _early_err)
             _cur_dsh_prompt = _dsh_prompt
             _dsh_exec_retried = False
             _dsh_empty_retried = False
@@ -5024,6 +5632,12 @@ async def _ai_chat_stream_core(
                     # P1-7：作者规则两态原样交下去（False ⇒ 每轮覆盖里 delete，不注入）
                     author_rules=_author_rules_flag,
                     reasoning_effort=_effective_reasoning,
+                    # P1-5：system 块走插件 system 段，任务文本只含本轮输入
+                    turn_context=_turn_context,
+                    # payload 临时 apiKey 透传 DSH 主臂（此前只进 actual_key，内核用配置旧 key）
+                    api_key=_payload_api_key,
+                    override_provider=(provider or ""),
+                    base_url=_payload_base_url,
                 ):
                     _etype = str(_dsh_evt.get("type") or "")
                     if _etype == "dsh_raw":
@@ -5042,14 +5656,66 @@ async def _ai_chat_stream_core(
                             yield _evt
                         continue
                     if _etype == "user_question":
+                        _fusion_asked_user = True
+                        # 批4：留存卡面题面，方向质检查卡面是否直接问
+                        # a/b、欲望终点、标签取舍（不只查正文关键词）
+                        _fusion_questions.extend(
+                            _dsh_evt.get("questions") or [])
+                        _q_call_id = str(_dsh_evt.get("call_id") or "")
+                        if _q_call_id and _q_call_id in _seen_question_call_ids:
+                            continue
+                        if _q_call_id:
+                            _seen_question_call_ids.add(_q_call_id)
+                        # P0-2：提问落任务表，重启后仍是 waiting_user
+                        try:
+                            from app.core import agent_tasks as _at_q
+
+                            await asyncio.to_thread(
+                                _at_q.set_waiting_user, _chat_sid,
+                                str(_dsh_evt.get("call_id") or ""),
+                                _dsh_evt.get("questions") or [],
+                            )
+                            # P0-5：提问同步建 question 卡（此前只有 confirm 建卡，
+                            # 提问卡在 cards 表里不存在，刷新后无从恢复）
+                            from app.core import agent_cards as _ac_q
+
+                            await asyncio.to_thread(
+                                _ac_q.create_card, _chat_sid, "question",
+                                {
+                                    "call_id": str(_dsh_evt.get("call_id") or ""),
+                                    "questions": _dsh_evt.get("questions") or [],
+                                },
+                                ttl_seconds=3600,
+                            )
+                        except Exception as _at_err:  # noqa: BLE001
+                            logger.warning("[AI Stream] 提问落任务表失败: %s", _at_err)
                         async for _evt in emit("user_question", {
                             "call_id": _dsh_evt.get("call_id") or "",
                             "questions": _dsh_evt.get("questions") or [],
                             "wait": _dsh_evt.get("wait"),
+                            # 新会话首轮前端还没有会话 id：把后端生成的带回去，回答时才找得到内核
+                            "chat_session_id": _dsh_evt.get("chat_session_id") or _chat_sid,
                         }):
                             yield _evt
                         continue
                     if _etype == "user_question_answered":
+                        try:
+                            from app.core import agent_tasks as _at_a
+
+                            await asyncio.to_thread(
+                                _at_a.clear_waiting_user, _chat_sid,
+                                str(_dsh_evt.get("call_id") or ""),
+                            )
+                            from app.core import agent_cards as _ac_a
+
+                            await asyncio.to_thread(
+                                _ac_a.resolve_by_payload_match,
+                                _chat_sid, "question", "call_id",
+                                str(_dsh_evt.get("call_id") or ""),
+                                {"answered": True},
+                            )
+                        except Exception as _at_err:  # noqa: BLE001
+                            logger.warning("[AI Stream] 回答回写任务表失败: %s", _at_err)
                         async for _evt in emit("user_question_answered", {
                             "call_id": _dsh_evt.get("call_id") or "",
                         }):
@@ -5063,6 +5729,16 @@ async def _ai_chat_stream_core(
                             yield _evt
                         continue
                     if _etype == "todo":
+                        # P0-2：todo 全量清单落任务表（步骤真源），再透传前端
+                        try:
+                            from app.core import agent_tasks as _at_t
+
+                            await asyncio.to_thread(
+                                _at_t.upsert_from_todo, _chat_sid,
+                                _dsh_evt.get("todos") or [],
+                            )
+                        except Exception as _at_err:  # noqa: BLE001
+                            logger.warning("[AI Stream] todo 落任务表失败: %s", _at_err)
                         # P0-7：内核 todo_write 的全量清单 → 前端任务面板
                         async for _evt in emit("todo", {
                             "todos": _dsh_evt.get("todos") or [],
@@ -5071,6 +5747,17 @@ async def _ai_chat_stream_core(
                             yield _evt
                         continue
                     if _etype == "goal":
+                        # P0-2：goal 落任务表（目标真源），再透传前端
+                        try:
+                            from app.core import agent_tasks as _at_g
+
+                            await asyncio.to_thread(
+                                _at_g.upsert_from_goal, _chat_sid,
+                                _dsh_evt.get("goal"),
+                                str(_dsh_evt.get("objective") or ""),
+                            )
+                        except Exception as _at_err:  # noqa: BLE001
+                            logger.warning("[AI Stream] goal 落任务表失败: %s", _at_err)
                         # P0-7：get_goal/create_goal/update_goal 的结果（goal=null 表示已清空）
                         async for _evt in emit("goal", {
                             "goal": _dsh_evt.get("goal"),
@@ -5122,6 +5809,22 @@ async def _ai_chat_stream_core(
                         continue
                     if _etype == "tool_call":
                         _dsh_tool_calls += 1
+                        _tc_args = _dsh_evt.get("arguments") or {}
+                        if "read_fusion_source_chapter" in str(_tc_args.get("tool") or _dsh_evt.get("tool") or ""):
+                            _fusion_read_calls += 1
+                        # P1-2：工具调用进统一事件流（task_id 按会话补齐）
+                        try:
+                            from app.core import agent_events as _ae_tc
+
+                            await asyncio.to_thread(
+                                _ae_tc.record, "tool_call",
+                                session_id=_chat_sid,
+                                turn_id=str(request.get("turn_id") or request.get("turnId") or ""),
+                                result={"tool": str(_dsh_evt.get("tool") or ""),
+                                        "tool_call_id": str(_dsh_evt.get("tool_call_id") or "")},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
                         if _is_execution_tool_call(_dsh_evt.get("tool") or ""):
                             _dsh_exec_tool_calls += 1
                         async for _evt in emit("tool_call", {
@@ -5135,6 +5838,16 @@ async def _ai_chat_stream_core(
                             yield _evt
                         continue
                     if _etype == "tool_result":
+                        if _fusion_stage1 and _fusion_sid_state and "read_fusion_source_chapter" in str(_dsh_evt.get("result") or "")[:400]:
+                            try:
+                                from app.core import fusion_state as _fs_tr
+
+                                await asyncio.to_thread(
+                                    _fs_tr.record_read_result,
+                                    _fusion_sid_state, _dsh_evt.get("result"),
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
                         # T-465：内置联网工具的上游鉴权失败（「HTTP 401 Authentication Fails」
                         # 那一串）不许原样甩到界面上 —— 中性化的是**文字**，状态仍是 error
                         # （这一步确实没成功，说成成功是另一种不诚实）。
@@ -5303,6 +6016,184 @@ async def _ai_chat_stream_core(
                             _dsh_answer_parts.append(_hyg_tail)
                             async for _evt in emit("content", {"content": _hyg_tail}):
                                 yield _evt
+                        # 百书熔炉阶段一质检：3-5 套方案 + 交叉点 + 漏洞 + 6 行拍板卡。
+                        # 缺项不直接交给用户：同会话补全一次，只让模型补缺失部分。
+                        _fusion_answer = "".join(_dsh_answer_parts).strip()
+                        _fusion_missing_reads = []
+                        if _fusion_stage1 and _fusion_sid_state:
+                            try:
+                                from app.core import fusion_state as _fs_gate
+
+                                _fusion_missing_reads = await asyncio.to_thread(
+                                    _fs_gate.coverage_missing, _fusion_sid_state
+                                )
+                            except Exception:  # noqa: BLE001
+                                _fusion_missing_reads = []
+                        if _fusion_stage1 and _fusion_missing_reads and _fusion_read_retries < 3:
+                            # 通读硬门禁：覆盖账未达标不许出方向/候选/扩写，
+                            # 不止逼一次（accept1 第二遍仍 0 读被放行）；上限 3 轮后明确上报。
+                            _resume_sid = str(_dsh_evt.get("session_id") or _dsh_sid or "").strip()
+                            if _resume_sid:
+                                _fusion_read_retries += 1
+                                _need_exec_retry = True
+                                _dsh_sid = _resume_sid
+                                _cur_dsh_prompt = (
+                                    "通读覆盖未达标（服务端覆盖账校验），骨架不能替代原文。"
+                                    "以下源书尚未读完选定范围："
+                                    + "；".join(_fusion_missing_reads)
+                                    + "。请用 read_fusion_source_chapter 逐本补读"
+                                    "（has_more=true 按 next_* 继续直到 has_more=false），"
+                                    "全部读完再按当前阶段产出并用 ask_user_question 提问；"
+                                    "不要宣称已通读未读的书，不要重复已写内容。"
+                                )
+                                try:
+                                    from app.core import agent_cards as _ac_retry
+
+                                    await asyncio.to_thread(
+                                        _ac_retry.resolve_all_pending, _chat_sid,
+                                        "question", {"superseded_by_retry": True},
+                                    )
+                                    # 收卡同步清 waiting：轮询不再把旧卡推回（批2）
+                                    from app.core import agent_tasks as _at_sup
+
+                                    await asyncio.to_thread(
+                                        _at_sup.clear_waiting_user, _chat_sid, "")
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                async for _evt in emit("status", {
+                                    "phase": "fusion_read_retry",
+                                    "message": "正在补读源书原文…",
+                                }):
+                                    yield _evt
+                                # 轮内拼接修复：第一遍正文已直播，续轮前整轮撤回，
+                                # 前端回滚正文/思考（保留工具步），历史只落第二遍。
+                                if _dsh_answer_parts:
+                                    async for _evt in emit("text_retract", {"scope": "turn", "reason": "fusion_read_retry"}):
+                                        yield _evt
+                                    _dsh_answer_parts.clear()
+                                    _dsh_step_answer_start = 0
+                                break
+                        if _fusion_stage1 and not _fusion_retried:
+                            _fusion_plan = plan_fusion_stage1_retry(
+                                _fusion_answer, _fusion_asked_user,
+                                _fusion_expected_stage,
+                                questions=(_fusion_questions
+                                           if _fusion_asked_user else None),
+                            )
+                            _fusion_issues = _fusion_plan["issues"]
+                            if _fusion_issues:
+                                _resume_sid = str(
+                                    _dsh_evt.get("session_id") or _dsh_sid or ""
+                                ).strip()
+                                if _resume_sid:
+                                    _fusion_retried = True
+                                    _need_exec_retry = True
+                                    _dsh_sid = _resume_sid
+                                    _fusion_stage = _fusion_plan["stage"]
+                                    _cur_dsh_prompt = _fusion_plan["prompt"]
+                                    _fusion_stage_msg = _fusion_plan["message"]
+                                    # 续轮重新统计提问：拍板确认必须是方案出完后新发起的提问，
+                                    # 不能沿用上一轮问方向的 ask_user_question。
+                                    _fusion_asked_user = False
+                                    _fusion_questions = []
+                                    logger.warning(
+                                        "[AI Stream] 熔炉阶段一质检未通过（%d 项，阶段=%s），"
+                                        "触发同会话续轮 session=%s：%s",
+                                        len(_fusion_issues),
+                                        _fusion_stage,
+                                        _resume_sid,
+                                        "；".join(_fusion_issues),
+                                    )
+                                    try:
+                                        from app.core import agent_cards as _ac_retry2
+
+                                        await asyncio.to_thread(
+                                            _ac_retry2.resolve_all_pending, _chat_sid,
+                                            "question", {"superseded_by_retry": True},
+                                        )
+                                        from app.core import agent_tasks as _at_sup2
+
+                                        await asyncio.to_thread(
+                                            _at_sup2.clear_waiting_user, _chat_sid, "")
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                                    async for _evt in emit("status", {
+                                        "phase": "fusion_quality_retry",
+                                        "message": _fusion_stage_msg,
+                                    }):
+                                        yield _evt
+                                    # 轮内拼接修复：撤回第一遍（不再拼分隔线+第二遍）
+                                    if _dsh_answer_parts:
+                                        async for _evt in emit("text_retract", {"scope": "turn", "reason": "fusion_quality_retry"}):
+                                            yield _evt
+                                        _dsh_answer_parts.clear()
+                                        _dsh_step_answer_start = 0
+                                    break
+                            elif not _fusion_asked_user and not _fusion_ask_retried and await _fusion_mark_asked_once():
+                                # 方案内容已齐但整轮没用真选项卡确认：逼模型用 ask_user_question 拍板，
+                                # 避免再出现「正文写完、末尾一句选定一套」而没有可点的选项卡。
+                                _resume_sid = str(
+                                    _dsh_evt.get("session_id") or _dsh_sid or ""
+                                ).strip()
+                                if _resume_sid:
+                                    _fusion_ask_retried = True
+                                    _need_exec_retry = True
+                                    _dsh_sid = _resume_sid
+                                    _cur_dsh_prompt = build_fusion_ask_prompt(_fusion_expected_stage)
+                                    logger.warning(
+                                        "[AI Stream] 熔炉阶段一未调用提问确认（user_question=0），触发同会话拍板续轮 session=%s",
+                                        _resume_sid,
+                                    )
+                                    if _dsh_answer_parts:
+                                        async for _evt in emit("text_retract", {"scope": "turn", "reason": "fusion_ask_retry"}):
+                                            yield _evt
+                                        _dsh_answer_parts.clear()
+                                        _dsh_step_answer_start = 0
+                                    async for _evt in emit("status", {
+                                        "phase": "fusion_ask_retry",
+                                        "message": "正在请你确认阶段一方案…",
+                                    }):
+                                        yield _evt
+                                    break
+                        elif _fusion_stage1 and _fusion_retried:
+                            _fusion_issues = validate_fusion_stage1(
+                                _fusion_answer, _fusion_expected_stage,
+                                questions=(_fusion_questions
+                                           if _fusion_asked_user else None))
+                            if _fusion_issues:
+                                logger.warning(
+                                    "[AI Stream] 熔炉阶段一补全后仍有缺项（%d）：%s",
+                                    len(_fusion_issues),
+                                    "；".join(_fusion_issues),
+                                )
+                                async for _evt in emit("fusion_quality_gate", {
+                                    "issues": _fusion_issues,
+                                }):
+                                    yield _evt
+                            elif not _fusion_asked_user and not _fusion_ask_retried and await _fusion_mark_asked_once():
+                                _resume_sid = str(
+                                    _dsh_evt.get("session_id") or _dsh_sid or ""
+                                ).strip()
+                                if _resume_sid:
+                                    _fusion_ask_retried = True
+                                    _need_exec_retry = True
+                                    _dsh_sid = _resume_sid
+                                    _cur_dsh_prompt = build_fusion_ask_prompt(_fusion_expected_stage)
+                                    logger.warning(
+                                        "[AI Stream] 熔炉阶段一补全后未调用提问确认（user_question=0），触发同会话拍板续轮 session=%s",
+                                        _resume_sid,
+                                    )
+                                    if _dsh_answer_parts:
+                                        async for _evt in emit("text_retract", {"scope": "turn", "reason": "fusion_ask_retry"}):
+                                            yield _evt
+                                        _dsh_answer_parts.clear()
+                                        _dsh_step_answer_start = 0
+                                    async for _evt in emit("status", {
+                                        "phase": "fusion_ask_retry",
+                                        "message": "正在请你确认阶段一方案…",
+                                    }):
+                                        yield _evt
+                                    break
                         # 动手执行类指令（如“写一个…MCP并连接”）在可写权限档下若一轮下来零工具调用，
                         # 说明模型偷懒只给了口头方案（甚至编造文件已落盘）；在同会话补发 1 次纠偏续轮，
                         # 要求它立刻调用工具真正落盘/连接，而非直接放行假方案。
@@ -5418,83 +6309,51 @@ async def _ai_chat_stream_core(
                         # 被阻断的原文不写记忆 —— 不能一边拦下正文一边把它记进情节记忆。
                         if _commit_answer:
                             _mem_written = await _remember_assistant_turn(
-                                user_message, _commit_answer, novel_id, _chat_sid
+                                user_message, _commit_answer, novel_id, _chat_sid,
+                                _memory_scope_for_request(request, novel_id),
+                                source_model=f"{provider}/{model}",
+                                page_path=str(request.get("page_path") or ""),
                             )
+                            # 批4 P1-3：DSH 主臂 done 落会话单一真源
+                            # chat_sessions（此前只有非流式/旧回落臂落，
+                            # 主臂轮次不进真源）。turn_key=request_id 幂等；
+                            # 前端整份同步会以消息 id 覆盖结构化 meta。
+                            try:
+                                from app.services.chat_archive_service import (
+                                    persist_chat_turn as _persist_turn,
+                                )
+
+                                await _persist_turn(
+                                    _chat_sid, user_message, _commit_answer,
+                                    novel_id=str(novel_id) if novel_id else None,
+                                    model=f"{provider}/{model}",
+                                    scope_key=_memory_scope_for_request(
+                                        request, novel_id),
+                                    turn_key=_request_id,
+                                    meta={"status": "done",
+                                          "toolCallsCount": _dsh_tool_calls,
+                                          "engine": _engine_value},
+                                )
+                            except Exception as _persist_err:  # noqa: BLE001
+                                logger.warning(
+                                    "[AI Stream] DSH done 落真源失败（旁路）: %s",
+                                    _persist_err)
                         else:
                             _mem_written = False
                         # 认知 L4 骨架：如实上报本轮实际注入的上下文（只报告，不改行为）。
                         # 前端用它在「本轮上下文」抽屉里展示来源与字数；后续批次再加逐项开关。
                         try:
-                            _ctx_items = []
-                            # 只统计第一条 system（前端系统提示 + 契约），
-                            # 记忆/联网各自有独立清单项，避免重复计数
-                            _first_sys = next(
-                                (
-                                    str(_m.get("content") or "")
-                                    for _m in (msgs or [])
-                                    if isinstance(_m, dict) and _m.get("role") == "system"
-                                ),
-                                "",
-                            )
-                            _sys_chars = len(_first_sys)
-                            _sys_preview = ""
-                            for _m in (msgs or []):
-                                if isinstance(_m, dict) and _m.get("role") == "system":
-                                    _sys_preview = str(_m.get("content") or "")[:160]
-                                    break
-                            _sys_all = "".join(
-                                str(_m.get("content") or "")
-                                for _m in (msgs or [])
-                                if isinstance(_m, dict) and _m.get("role") == "system"
-                            )
-                            if _sys_chars:
-                                _ctx_items.append({
-                                    "id": "system", "label": "系统提示词",
-                                    "kind": "always", "chars": _sys_chars,
-                                    "preview": _sys_preview,
-                                })
-                            # 工作台契约（可关）：从系统消息里按标记切出实际注入的合同长度
-                            _contract_marker = "[LIZUI_WORKBENCH_CONTRACT]"
-                            if _contract_marker in _sys_all:
-                                _c_start = _sys_all.index(_contract_marker)
-                                _c_end = _sys_all.find("\n\n", _c_start)
-                                _c_chars = (
-                                    (_c_end - _c_start) if _c_end > _c_start
-                                    else (len(_sys_all) - _c_start)
-                                )
-                                _ctx_items.append({
-                                    "id": "workbench_contract", "label": "工作台契约",
-                                    "kind": "always", "chars": _c_chars,
-                                    "removable": True,
-                                    "preview": _sys_all[_c_start:_c_start + 160],
-                                })
-                            if _mem_block:
-                                _recall_detail = ""
-                                if isinstance(_mem_recall, dict):
-                                    _ids = [str(i) for i in (_mem_recall.get("ids") or [])[:5]]
-                                    _recall_detail = (
-                                        f"命中 {int(_mem_recall.get('injected') or 0)} 条"
-                                        f"（词面 {int(_mem_recall.get('lexical') or 0)} / "
-                                        f"显式 {int(_mem_recall.get('explicit') or 0)}）"
-                                        + (f"：{', '.join(_ids)}" if _ids else "")
-                                    )
-                                _ctx_items.append({
-                                    "id": "memory", "label": "跨会话记忆",
-                                    "kind": "auto", "chars": len(str(_mem_block)),
-                                    "removable": True,
-                                    "preview": str(_mem_block)[:160],
-                                    "detail": _recall_detail,
-                                })
                             _web_srcs = (_evidence or {}).get("sources") if isinstance(_evidence, dict) else None
-                            if _web_srcs:
-                                _ctx_items.append({
-                                    "id": "web", "label": f"联网检索 {len(_web_srcs)} 条",
-                                    "kind": "auto",
-                                })
-                            if _author_rules_flag:
-                                _ctx_items.append({
-                                    "id": "author_rules", "label": "作者规则", "kind": "auto",
-                                })
+                            _ctx_items = _context_manifest_items(
+                                msgs=msgs, mem_block=_mem_block, mem_recall=_mem_recall,
+                                ref_kb_block=_ref_kb_block, ref_kb_titles=_ref_kb_titles,
+                                task_summary=_task_summary,
+                                contracts_manifest=_contracts_manifest,
+                                fusion_block=_fusion_block, fusion_info=_fusion_info,
+                                effective_user_msg=_effective_user_msg, dsh_sid=_dsh_sid,
+                                web_source_count=len(_web_srcs or []),
+                                author_rules=bool(_author_rules_flag),
+                            )
                             async for _evt in emit("context_manifest", {
                                 "engine": _engine_value,
                                 "items": _ctx_items,
@@ -5712,11 +6571,16 @@ async def _ai_chat_stream_core(
                     novel_id=int(novel_id) if str(novel_id or "").isdigit() else 0,
                     session_tier=_stream_confirm_tier(stream_tool_loop),
                 )
+                # 快轨确认同样建 confirm 卡（批2：不再是无耐久记录的第三路）
+                _fast_card_id = _create_confirm_card(
+                    _chat_sid, _fast_route.tool_name, f"fast-{_request_id}",
+                    "这一步需要你确认后才能执行。", _confirm_args)
                 async for evt in emit("tool_confirm", {
                     "tool": _fast_route.tool_name,
                     "tool_call_id": f"fast-{_request_id}",
                     "arguments": _confirm_args,
                     "command_preview": _confirm_args.get("command") or "",
+                    "card_id": _fast_card_id,
                     **_cred,
                 }):
                     yield evt
@@ -6913,7 +7777,9 @@ async def _ai_chat_stream_core(
         if not _research_handled_stream:
             try:
                 from app.services.assistant_context import recall_episodic_block
-                _mem_blk = await recall_episodic_block(_canonical_stream)
+                _mem_blk = await recall_episodic_block(
+                    _canonical_stream,
+                    scope_key=_memory_scope_for_request(request, novel_id))
                 if _mem_blk:
                     kb_extra_context.append(_mem_blk)
             except Exception as _ctx_e:
@@ -7072,6 +7938,7 @@ async def _ai_chat_stream_core(
                                 "prompt_tokens": data.get("prompt_tokens", 0),
                                 "completion_tokens": data.get("completion_tokens", 0),
                                 "cached_tokens": data.get("cached_tokens", 0),
+                                "usage_recorded": bool(data.get("usage_recorded")),
                             }
                     except _json.JSONDecodeError as _suppressed_err:
                         logger.debug('[AI] Suppressed _json.JSONDecodeError: %s', _suppressed_err)
@@ -7100,18 +7967,20 @@ async def _ai_chat_stream_core(
             except Exception as _m_err:
                 logger.debug("[AI Stream] metrics 事件发送失败: %s", _m_err)
 
-        # 流结束后记录 Token 用量
+        # 流结束后记录 Token 用量（OpenAI 兼容流已在 stream_openai_compatible
+        # 自记并带 usage_recorded 标记，这里只补 ollama 等未自记的，不双记）
         if usage_info and usage_info.get("prompt_tokens", 0) > 0:
-            try:
-                from app.core.llm_helper import _record_token_usage
-                asyncio.create_task(_record_token_usage(
-                    actual_model,
-                    usage_info.get("prompt_tokens", 0),
-                    usage_info.get("completion_tokens", 0),
-                    usage_info.get("cached_tokens", 0),
-                ))
-            except Exception as e:
-                logger.warning(f"[TokenTracker] 流式记录 Token 用量失败: {e}")
+            if not usage_info.get("usage_recorded"):
+                try:
+                    from app.core.llm_helper import _record_token_usage
+                    asyncio.create_task(_record_token_usage(
+                        actual_model,
+                        usage_info.get("prompt_tokens", 0),
+                        usage_info.get("completion_tokens", 0),
+                        usage_info.get("cached_tokens", 0),
+                    ))
+                except Exception as e:
+                    logger.warning(f"[TokenTracker] 流式记录 Token 用量失败: {e}")
             # T-215：真实 prompt_tokens 记成会话高水位，下一次请求前判阈值时比估算更可信
             try:
                 from app.services.context_compressor import record_observed_usage
@@ -7351,6 +8220,9 @@ async def _ai_chat_stream_core(
                     _sid, user_message, _answer_now,
                     novel_id=str(novel_id) if novel_id else None,
                     model=f"{provider}/{actual_model}",
+                    scope_key=_memory_scope_for_request(request, novel_id),
+                    turn_key=_request_id,
+                    meta={"status": "done", "engine": "native_fallback"},
                 ))
 
             # P3 记忆写入侧：本轮对话计入情节记忆（旁路；重要性打分自动过滤寒暄）。
@@ -7362,6 +8234,7 @@ async def _ai_chat_stream_core(
                         user_message, _answer_now,
                         novel_id=str(novel_id) if novel_id else None,
                         session_key=_sid,
+                        scope_key=_memory_scope_for_request(request, novel_id),
                     ))
                 except Exception as _epi_err:
                     logger.debug(f"[AI Stream] 情节记忆写入调度失败（旁路）: {_epi_err}")
@@ -7603,6 +8476,91 @@ async def ai_chat_steer(request: dict):
     }
 
 
+@router.get("/agent-tasks/snapshot")
+async def agent_task_snapshot(session_id: str = ""):
+    """P0-2：前端挂载/重连对账——任务快照以服务端表为准，覆盖 localStorage 投影。"""
+    from app.core import agent_tasks as _at
+
+    task = await asyncio.to_thread(_at.get_snapshot, session_id)
+    waiting = None
+    if not task or task.get("status") != "waiting_user":
+        # 跨会话兜底只认 30 分钟内的等待（过期等待已落 cancelled），
+        # 旧幽灵卡不跨会话复活（批2）
+        waiting = await asyncio.to_thread(_at.get_latest_waiting)
+        if waiting and session_id and waiting.get("session_id") == session_id:
+            waiting = None
+    return {"task": task, "waiting_task": waiting}
+
+
+@router.post("/agent-tasks/{task_id}/control")
+async def agent_task_control(task_id: str, request: dict = Body(default_factory=dict)):
+    """P0-2：类型化控制（pause/resume/cancel），不再拼自然语言请模型调用。"""
+    from app.core import agent_tasks as _at
+
+    action = str((request or {}).get("action") or "").strip()
+    target = {"pause": "paused", "resume": "running", "cancel": "cancelled"}.get(action)
+    if target is None:
+        return {"ok": False, "error": "action 必须是 pause/resume/cancel"}
+    task = await asyncio.to_thread(_at.transition, task_id, target, f"control:{action}")
+    if task is None:
+        return {"ok": False, "error": "任务不存在"}
+    return {"ok": task.get("status") == target, "task": task}
+
+
+@router.get("/cards")
+async def list_agent_cards(session_id: str = ""):
+    """P0-5：刷新/重启后按会话恢复卡片状态。"""
+    from app.core import agent_cards as _ac
+
+    cards = await asyncio.to_thread(_ac.list_cards, session_id)
+    return {"cards": cards}
+
+
+@router.post("/cards/{card_id}/actions")
+async def act_agent_card(card_id: str, request: dict = Body(default_factory=dict)):
+    """P0-5：卡片类型化动作，幂等键去重，过期明确报错。"""
+    from app.core import agent_cards as _ac
+
+    body = request or {}
+    return await asyncio.to_thread(
+        _ac.act_on_card,
+        card_id,
+        str(body.get("action_id") or ""),
+        idempotency_key=str(body.get("idempotency_key") or ""),
+        result=body.get("result") if isinstance(body.get("result"), dict) else None,
+    )
+
+
+@router.get("/curated-memory")
+async def list_curated_memory(include_inactive: bool = False, scope_key: str = ""):
+    """P1-4：策展记忆可查（默认只看 active；scope_key 空=管理面全量）。"""
+    from app.core import curated_memory as _cm
+
+    entries = await asyncio.to_thread(
+        _cm.list_entries, include_inactive=include_inactive,
+        scope_key=scope_key or None,
+    )
+    return {"entries": entries}
+
+
+@router.delete("/curated-memory/{entry_id}")
+async def delete_curated_memory(entry_id: str):
+    """P1-4：策展记忆可删。"""
+    from app.core import curated_memory as _cm
+
+    deleted = await asyncio.to_thread(_cm.delete_entry, entry_id)
+    return {"deleted": deleted}
+
+
+@router.get("/agent-events")
+async def list_agent_events(task_id: str = "", session_id: str = ""):
+    """P1-2：按 task_id（优先）或 session_id 拉完整事件链，重启后仍完整。"""
+    from app.core import agent_events as _ae
+
+    events = await asyncio.to_thread(_ae.query, task_id=task_id, session_id=session_id)
+    return {"events": events}
+
+
 @router.post("/chat/fork")
 async def ai_chat_fork(request: dict):
     """P0-10：从某轮消息分叉出一条新会话（产品级分支）。
@@ -7660,17 +8618,80 @@ async def ai_chat_fork(request: dict):
 
 @router.post("/chat/answer")
 async def ai_chat_answer(request: dict):
-    """P0-3：回答内核挂起的 ask_user_question / plan review。"""
+    """P0-3：回答内核挂起的 ask_user_question / plan review。
+
+    批2假成功修：先核对本会话确有同 call_id 的 pending 提问（任务表或卡），
+    才把答案写进内核并报已答。过期/被取代/错会话的卡报 answered:false，
+    前端走补充回答兜底或明示失效，答案不再静默丢失；幂等只认
+    resolved 且 result 带 answers 的卡。内核写失败时卡落 fallback 标记
+    （不冒充已答），同样报 false 让前端兜底发送。
+    """
     session_id = str(request.get("session_id") or "").strip()
     call_id = str(request.get("call_id") or "").strip()
     answers = request.get("answers")
-    if not session_id or not call_id or not isinstance(answers, list):
-        raise HTTPException(status_code=400, detail="缺少 session_id / call_id / answers")
+    if not call_id or not isinstance(answers, list):
+        raise HTTPException(status_code=400, detail="缺少 call_id / answers")
+    from app.core import agent_cards as _ac_ans
+    from app.core import agent_tasks as _at_ans
     from app.core import dsh_bridge
 
+    card = None
+    pending_match = False
+    _pending_questions: list = []
+    if session_id:
+        try:
+            card = await asyncio.to_thread(
+                _ac_ans.find_card_by_payload, session_id, "question", "call_id", call_id)
+            task = await asyncio.to_thread(_at_ans.get_snapshot, session_id)
+            pq = (task or {}).get("pending_question") or {}
+            _pending_questions = pq.get("questions") or []
+            pending_match = bool(
+                (task or {}).get("status") == "waiting_user"
+                and str(pq.get("call_id") or "") == call_id)
+        except Exception:  # noqa: BLE001
+            card, pending_match = None, False
+    if card is not None and card.get("status") == "pending":
+        pending_match = True
+    if not pending_match:
+        result = (card or {}).get("result") or {}
+        if (card is not None and card.get("status") == "resolved"
+                and isinstance(result, dict) and result.get("answered")
+                and "answers" in result):
+            return {"code": 0, "message": "success",
+                    "data": {"answered": True, "idempotent": True,
+                             "card_status": card.get("status") or ""}}
+        return {"code": 1, "message": "这个提问已经结束或不存在",
+                "data": {"answered": False,
+                         "card_status": (card or {}).get("status") or ""}}
+
     ok = await dsh_bridge.answer_active_question(session_id, call_id, answers)
+    try:
+        await asyncio.to_thread(_at_ans.clear_waiting_user, session_id, call_id)
+        await asyncio.to_thread(
+            _ac_ans.resolve_by_payload_match,
+            session_id, "question", "call_id", call_id,
+            ({"answers": answers, "answered": True} if ok
+             else {"answers": answers, "answered": False, "fallback": True}),
+        )
+    except Exception:  # noqa: BLE001
+        pass
     if not ok:
-        return {"code": 1, "message": "这个提问已经结束或不存在", "data": {"answered": False}}
+        return {"code": 1, "message": "当前没有正在等待回答的提问，答案未送达",
+                "data": {"answered": False}}
+    # 批4 Aris 接线：选项卡选择喂 repeated_choice 弱信号
+    # （同题同选 3 个独立会话进待确认；题面取自 question 卡 payload）。
+    try:
+        from app.core.learning_signals import feed_choice_signals as _feed_choice
+
+        _questions = (((card or {}).get("payload") or {}).get("questions")
+                      or _pending_questions or [])
+        await asyncio.to_thread(
+            _feed_choice, _questions, answers, session_id=session_id,
+            scope_key=str(request.get("scope_key") or "global"),
+            source_model=str(request.get("model") or ""),
+        )
+    except Exception as _choice_err:  # noqa: BLE001 - 学习旁路
+        logger.debug("[AI 记忆] 选择信号喂入跳过（旁路）: %s", _choice_err)
     return {"code": 0, "message": "success", "data": {"answered": True}}
 
 
@@ -8347,6 +9368,8 @@ async def ai_write_stream(request: dict):
                         break
                     elif ctype == "done":
                         model_done = True
+                        if data.get("usage_recorded"):
+                            usage_info["usage_recorded"] = True
                         for k, v in data.items():
                             if k in ("prompt_tokens", "completion_tokens", "cached_tokens") and v:
                                 usage_info[k] = usage_info.get(k, 0) + int(v)
@@ -8520,7 +9543,12 @@ async def ai_write_stream(request: dict):
                 exhausted_report = {"note": "生成轮数已达上限"}
             yield f"data: {_json.dumps({'type': 'done', 'report': exhausted_report}, ensure_ascii=False)}\n\n"
 
-        if usage_info and usage_info.get("prompt_tokens", 0) > 0:
+        # usage_recorded = 已在 stream_openai_compatible 自记，不双记
+        if (
+            usage_info
+            and usage_info.get("prompt_tokens", 0) > 0
+            and not usage_info.get("usage_recorded")
+        ):
             try:
                 from app.core.llm_helper import _record_token_usage
                 asyncio.create_task(_record_token_usage(
@@ -10084,7 +11112,8 @@ def _cascade_sanitize_config(config: dict) -> dict:
     cleaned_mapping = {}
     sanitized_features = []
     for feature, mapped_id in feature_mapping.items():
-        if mapped_id in active_ids:
+        # 'auto'（自动匹配）与 ''（跟随默认）是合法取值，不是已删模型，绝不改写
+        if mapped_id in ("auto", "", None) or mapped_id in active_ids:
             cleaned_mapping[feature] = mapped_id
         else:
             # 被删除的映射自动指向当前默认模型，触发后端级联自愈回退
@@ -10412,6 +11441,15 @@ def _merge_api_keys(existing_model: dict, submitted_model: dict) -> list:
             old = existing_keys[key_id]
             if entry.get("replace"):
                 new_key = str(entry.get("key", "")).strip()
+                if "****" in new_key:
+                    # 掩码回写：界面把 maskedKey 原样提交时沿用存量真密钥，绝不把掩码落库
+                    result.append({
+                        "keyId": key_id,
+                        "key": old.get("key", ""),
+                        "label": entry.get("label", old.get("label", "")),
+                        "enabled": entry.get("enabled", old.get("enabled", True)),
+                    })
+                    continue
                 if new_key:
                     result.append({
                         "keyId": key_id,
@@ -10430,7 +11468,8 @@ def _merge_api_keys(existing_model: dict, submitted_model: dict) -> list:
             })
         else:
             key = str(entry.get("key", "")).strip()
-            if not key:
+            if not key or "****" in key:
+                # 新条目带掩码 = 没有真密钥可存，跳过而不是把掩码当密钥
                 continue
             # 若提供了非 'new' 的有效 keyId 则保留，否则生成新 UUID
             final_key_id = key_id if (key_id and key_id != "new") else str(uuid.uuid4())
@@ -10672,6 +11711,11 @@ async def update_model_config(config: dict):
                 # 修复单密钥清空：若显式提交 apiKey="" 且未提交 apiKeys，代表用户意图清空该模型的密钥池
                 if "apiKey" in m and not str(m.get("apiKey") or "").strip() and "apiKeys" not in m:
                     m["apiKeys"] = []
+                elif "apiKey" in m and "****" in str(m.get("apiKey") or "") and "apiKeys" not in m:
+                    # 掩码回写：沿用存量密钥池，绝不把 apiKeyMasked 当真密钥落库
+                    if old.get("apiKeys"):
+                        m["apiKeys"] = old.get("apiKeys")
+                    m.pop("apiKey", None)
                 elif "apiKey" in m and str(m.get("apiKey") or "").strip() and "apiKeys" not in m:
                     m["apiKeys"] = [{
                         "keyId": str(uuid.uuid4()),
@@ -10742,6 +11786,51 @@ async def update_model_config(config: dict):
     # 更新功能域-模型映射
     if "featureModelMapping" in config:
         existing["featureModelMapping"] = config["featureModelMapping"]
+
+    # 回落模型独立控件：前端只传引用 {provider, modelId, enabled}，
+    # 地址与密钥由后端从现有模型条目解析复制，密钥不经前端往返。
+    if "fallbackChain" in config:
+        refs = config.get("fallbackChain") or []
+        if not isinstance(refs, list) or len(refs) > 8:
+            return JSONResponse(status_code=400, content={"code": 1, "message": "回退链最多 8 条"})
+        by_ref = {}
+        by_config_id = {}
+        for m in existing.get("models", []):
+            by_ref[(str(m.get("provider") or ""), str(m.get("modelId") or m.get("name") or ""))] = m
+            if m.get("id"):
+                by_config_id[str(m["id"])] = m
+        chain, seen = [], set()
+        for ref in refs:
+            if not isinstance(ref, dict):
+                return JSONResponse(status_code=400, content={"code": 1, "message": "回退链条目格式不正确"})
+            # 首选配置 id（改名/改 modelId 都不失效）；旧引用才按 provider+modelId 找
+            src = by_config_id.get(str(ref.get("configId") or ref.get("id") or ""))
+            if src is not None:
+                key = (str(src.get("provider") or ""), str(src.get("modelId") or src.get("name") or ""))
+            else:
+                key = (str(ref.get("provider") or ""), str(ref.get("modelId") or ""))
+                src = by_ref.get(key)
+            if key in seen:
+                continue
+            seen.add(key)
+            if src is None:
+                return JSONResponse(status_code=400, content={"code": 1, "message": f"回退模型不存在：{key[0]} · {key[1]}"})
+            api_key = ""
+            for k in src.get("apiKeys") or []:
+                if isinstance(k, dict) and k.get("enabled", True) and str(k.get("key") or "").strip():
+                    api_key = str(k["key"]).strip()
+                    break
+            if not api_key:
+                api_key = str(src.get("apiKey") or "").strip()
+            chain.append({
+                "configId": str(src.get("id") or ""),
+                "provider": key[0],
+                "modelId": key[1],
+                "baseUrl": str(src.get("baseUrl") or ""),
+                "apiKey": api_key,
+                "enabled": bool(ref.get("enabled", True)),
+            })
+        existing["fallbackChain"] = chain
 
     # ===== V10 级联物理净化：删除模型后自动清洗 defaultModelId 和 featureModelMapping 残留 =====
     existing = _cascade_sanitize_config(existing)
@@ -11321,7 +12410,11 @@ async def test_model_connection(request: dict):
         else:
             # OpenAI 兼容协议（覆盖全部内置与自定义 OpenAI 兼容提供商）
             import re as _re
-            _base = (base_url or PROVIDER_BASE_URLS.get(_canon_provider) or PROVIDER_BASE_URLS.get(provider, 'https://api.deepseek.com/v1')).rstrip('/')
+            from app.core.provider_catalog import normalize_openai_base_url as _norm_base
+            _base = _norm_base(
+                base_url or PROVIDER_BASE_URLS.get(_canon_provider) or PROVIDER_BASE_URLS.get(provider, 'https://api.deepseek.com/v1'),
+                _canon_provider or provider,
+            )
             # 本地模型：轻量探测（不发送 Prompt，不触发冷启动）
             if provider in ("ollama", "local"):
                 try:

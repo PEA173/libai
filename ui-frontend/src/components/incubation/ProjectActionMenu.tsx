@@ -39,6 +39,8 @@ import { projectDeleteSpec } from './projectDelete';
 interface ProjectActionMenuProps {
   project: IncubationProject;
   isDark: boolean;
+  /** workspace=顶栏菜单（不重复继续/查看资料/转书死入口）；card=书架卡片 */
+  variant?: 'card' | 'workspace';
   onResume: () => void;
   onOpenNovel: () => void;
   onViewMaterial: () => void;
@@ -67,6 +69,7 @@ function resumeLabel(project: IncubationProject): string {
 export const ProjectActionMenu: React.FC<ProjectActionMenuProps> = ({
   project,
   isDark: _isDark,
+  variant = 'card',
   onResume,
   onOpenNovel,
   onViewMaterial,
@@ -122,8 +125,18 @@ export const ProjectActionMenu: React.FC<ProjectActionMenuProps> = ({
     </div>
   );
 
+  const isShort = project.blueprint?.story_length === 'short';
   // 已完成且已关联正式作品：主入口变为「打开正式作品」
-  if (project.status === 'completed_linked') {
+  if (variant === 'workspace') {
+    if (project.status === 'completed_linked' && project.linked_novel_id) {
+      items.push({
+        key: 'open-novel',
+        label: withDesc('打开正式作品', '打开该孵化项目已关联的正式小说编辑页'),
+        icon: <BookOutlined />,
+        onClick: stop(onOpenNovel),
+      });
+    }
+  } else if (project.status === 'completed_linked') {
     items.push({
       key: 'open-novel',
       label: withDesc('打开正式作品', '打开该孵化项目已关联的正式小说编辑页'),
@@ -143,7 +156,7 @@ export const ProjectActionMenu: React.FC<ProjectActionMenuProps> = ({
       icon: <PlayCircleOutlined />,
       onClick: stop(onResume),
     });
-    // 出口常驻而不是走完八阶段才出现：不管进度如何都看得见「转为正式作品」，
+    // 出口常驻而不是走完六步才出现：不管进度如何都看得见「转为正式作品」，
     // 没达标时把缺口直接写在说明行里，用户不用猜为什么点不动
     const blockingCount = report.blocking.length;
     const convertDesc = blockingCount
@@ -152,12 +165,21 @@ export const ProjectActionMenu: React.FC<ProjectActionMenuProps> = ({
           .map((b) => b.module)
           .join('、')}${blockingCount > 2 ? ' 等' : ''}`
       : '孵化成果写入正式作品（人物/世界观/大纲/创作规范）并创建空白第一章';
-    items.push({
-      key: 'to-novel',
-      label: withDesc('转为正式作品', convertDesc),
-      icon: <RocketOutlined />,
-      onClick: stop(goToCreateNovel),
-    });
+    if (!isShort) {
+      items.push({
+        key: 'to-novel',
+        label: withDesc('转为正式作品', convertDesc),
+        icon: <RocketOutlined />,
+        onClick: stop(goToCreateNovel),
+      });
+    } else {
+      items.push({
+        key: 'to-short-draft',
+        label: withDesc('去写完整短篇成稿', blockingCount ? `还差 ${blockingCount} 项检查，先补齐再生成成稿` : '在工作区内生成、修改与导出完整短篇'),
+        icon: <RocketOutlined />,
+        onClick: stop(goToCreateNovel),
+      });
+    }
   }
 
   items.push(

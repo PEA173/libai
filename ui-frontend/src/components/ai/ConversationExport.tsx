@@ -72,6 +72,8 @@ export interface ConversationExportOptions {
   preferDisplay?: boolean;
   /** 角色为 system 的消息是否跳过（默认 false） */
   skipSystem?: boolean;
+  /** 是否导出思考过程（默认 false：思考是内部草稿，与正文重复且含未核实推测） */
+  includeThinking?: boolean;
 }
 
 const DEFAULT_ROLE_LABELS = { user: '我', assistant: 'AI', system: '系统' } as const;
@@ -83,11 +85,9 @@ function formatStamp(at: Date | string): string {
 
 function formatTime(timestamp?: string | number): string {
   if (timestamp == null) return '';
-  if (typeof timestamp === 'number') {
-    const d = new Date(timestamp);
-    return Number.isNaN(d.getTime()) ? String(timestamp) : d.toLocaleString('zh-CN');
-  }
-  return timestamp;
+  const d = new Date(timestamp);
+  // ISO/UTC 时间戳统一转本地时间，不把 2026-12-17T20:39Z 原样导出
+  return Number.isNaN(d.getTime()) ? String(timestamp) : d.toLocaleString('zh-CN', { hour12: false });
 }
 
 function formatExportValue(val: unknown, maxLen = 1500): string {
@@ -157,7 +157,7 @@ function formatToolCallsMarkdown(calls: readonly ExportableToolCall[]): string {
     const dur = tc.durationMs ?? tc.duration_ms;
     const durText = typeof dur === 'number' && Number.isFinite(dur) ? ` · 耗时：${Math.round(dur)}ms` : '';
     const lines: string[] = [`${idx + 1}. **\`${name}\`**${status}${durText}`];
-    const argsStr = formatExportValue(tc.arguments ?? tc.args ?? tc.input, 1200);
+    const argsStr = formatExportValue(tc.arguments ?? tc.args ?? tc.input, 8000);
     if (argsStr && argsStr !== '{}') {
       lines.push(`   - 参数：\n\`\`\`json\n${argsStr}\n\`\`\``);
     }
@@ -186,6 +186,7 @@ export function buildConversationMarkdown(
     roleLabels = {},
     preferDisplay = true,
     skipSystem = false,
+    includeThinking = false,
   } = options;
   const labels = { ...DEFAULT_ROLE_LABELS, ...roleLabels };
 
@@ -197,7 +198,7 @@ export function buildConversationMarkdown(
       const text = preferDisplay && m.display ? m.display : (m.content ?? '');
       const sections: string[] = [`## ${label}${time ? ` (${time})` : ''}`];
       const thought = String(m.thinking || m.reasoning || '').trim();
-      if (m.role === 'assistant' && thought) {
+      if (includeThinking && m.role === 'assistant' && thought) {
         sections.push(`### 思考过程\n\n${thought}`);
       }
       const calls = m.role === 'assistant' ? collectExportToolCalls(m) : [];
@@ -340,7 +341,9 @@ export async function saveMarkdownFile(filename: string, markdown: string): Prom
 
 /** 文件名：前缀 + 日期（yyyy-mm-dd） */
 export function conversationExportFilename(prefix: string, at: Date = new Date()): string {
-  return `${prefix}_${at.toISOString().slice(0, 10)}.md`;
+  // 本地日期：toISOString 是 UTC，凌晨导出会差一天（实测 12-18 导出文件名写 12-17）
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${prefix}_${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}.md`;
 }
 
 export interface ExportConversationButtonProps {
@@ -357,6 +360,8 @@ export interface ExportConversationButtonProps {
   disabled?: boolean;
   triggerTitle?: string;
   testId?: string;
+  /** menu = 收进头部「…」菜单的文字行（Aris 面板优化：头部只留一行，低频入口进菜单） */
+  variant?: 'icon' | 'menu';
 }
 
 export const ExportConversationButton: React.FC<ExportConversationButtonProps> = ({
@@ -369,6 +374,7 @@ export const ExportConversationButton: React.FC<ExportConversationButtonProps> =
   disabled = false,
   triggerTitle = '导出对话 (Markdown)',
   testId = 'conversation-export-trigger',
+  variant = 'icon',
 }) => {
   const count = Array.isArray(messages) ? messages.length : 0;
   const handleClick = () => {
@@ -395,6 +401,31 @@ export const ExportConversationButton: React.FC<ExportConversationButtonProps> =
       else onFailed?.('download');
     });
   };
+  if (variant === 'menu') {
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        title={triggerTitle}
+        disabled={disabled || count === 0}
+        onClick={handleClick}
+        style={{
+          display: 'block',
+          width: '100%',
+          padding: 0,
+          border: 'none',
+          background: 'transparent',
+          color: 'inherit',
+          font: 'inherit',
+          textAlign: 'left',
+          cursor: disabled || count === 0 ? 'not-allowed' : 'pointer',
+          opacity: disabled || count === 0 ? 0.45 : 1,
+        }}
+      >
+        导出对话
+      </button>
+    );
+  }
   return (
     <AssistantHeaderIconButton
       onClick={handleClick}

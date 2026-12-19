@@ -13,11 +13,16 @@ export interface AssistantEmptyStateProps {
   onRecommendationClick: (rec: PageRecommendation) => void;
   onGenerateAIRecommendations: () => void;
   onShuffleRecommendations: () => void;
+  /** Aris 承接摘要（真实计数文案）；无承接记忆时不传，不编造 */
+  carrySummary?: string | null;
+  /** 建议动作：继续上次 / 新开选题 / 查记忆 */
+  onCarryAction?: (kind: 'continue' | 'new' | 'memory') => void;
 }
 
 export const AssistantEmptyState: React.FC<AssistantEmptyStateProps> = ({
-  currentModelId,
-  models,
+  /* currentModelId/models 保留在 props 契约里（调用方照传），空态已不展示模型胶囊 */
+  currentModelId: _currentModelId,
+  models: _models,
   isAiCustomized,
   locationPathname,
   activeTabTitle,
@@ -26,32 +31,29 @@ export const AssistantEmptyState: React.FC<AssistantEmptyStateProps> = ({
   onRecommendationClick,
   onGenerateAIRecommendations,
   onShuffleRecommendations,
+  carrySummary: _carrySummary,
+  onCarryAction: _onCarryAction,
 }) => {
-  const currentModel = currentModelId ? models.find((m) => m.id === currentModelId) : undefined;
   const pageTitle = (activeTabTitle || '').trim() || getPageTitle(locationPathname);
 
   return (
     <div className="ai-panel-empty">
-      <div className="ai-panel-empty-title">AI 写作助手</div>
-      <div
-        className="ai-panel-empty-model-badge"
-        style={currentModelId ? undefined : { background: 'var(--ds-surface-selected)', color: 'var(--ds-warning)' }}
-      >
-        {currentModel ? currentModel.provider : '未设置'}
-        <span style={{ margin: '0 4px', opacity: 0.4 }}>·</span>
-        <span style={{ fontWeight: 400, opacity: 0.8 }}>
-          {currentModel ? currentModel.name || currentModel.model : 'AI 尚未就绪'}
-        </span>
-      </div>
+      {/* C-14/C-16：面板名已在头部、模型名已在输入框底行选择器与状态栏，
+          空态不再重复大字标题与模型胶囊。C-15：承接计数已在上方胶囊，
+          这里只留建议动作，不再同文案第二遍。 */}
+      {/* C-16（2026-12-18 定版）：欢迎区只留推荐卡一层。原三胶囊
+          「继续上次/新开选题/查记忆」与头部新对话、对话列表、记忆胶囊
+          逐一重复，删胶囊留推荐卡，信息不重复。carrySummary/onCarryAction
+          props 保留契约兼容，空态不再渲染。 */}
       <div className="ai-panel-empty-desc">
         {isAiCustomized ? (
           <span style={{ color: 'var(--ds-accent)', fontWeight: 600 }}>
             ✨ 已结合当前屏幕内容为您生成 AI 专属定制推荐：
           </span>
         ) : pageTitle && pageTitle !== '梨最好食' ? (
-          `我是您的AI写作助手，根据当前「${pageTitle}」为您推荐：`
+          `我是 Aris，根据当前「${pageTitle}」为您推荐：`
         ) : (
-          '我是您的AI写作助手，根据当前页面为您推荐：'
+          '我是 Aris，根据当前页面为您推荐：'
         )}
       </div>
       <div className="ai-panel-empty-tips">

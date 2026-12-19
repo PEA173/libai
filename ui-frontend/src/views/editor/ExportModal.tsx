@@ -18,7 +18,7 @@
  *   POST /novels/{id}/export/open-dir            打开本地导出目录
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, Tabs, Radio, InputNumber, Checkbox, Button, Table, Space, Tag, Typography, App as AntdApp, Tooltip, Empty, Input } from 'antd';
+import { Modal, Tabs, Radio, InputNumber, Checkbox, Button, Table, Space, Tag, Typography, App as AntdApp, Tooltip, Empty, Input, Switch, Select } from 'antd';
 import {
   DownloadOutlined,
   FolderOpenOutlined,
@@ -36,7 +36,9 @@ import {
 import type { ThemeColors } from './editorTypes';
 import { fetchChapters, fetchEntities, fetchGraphData, fetchNovel } from '../../reader/api/client';
 import { analyzeLocalProseMetrics } from '../../utils/localProseMetrics';
+import { runOfficialHardChecks } from '../../utils/officialHardChecks';
 import { useNovelStore } from '../../stores/useNovelStore';
+import BookPackChecks, { type PackagingIssue, type VerificationMilestone } from './BookPackChecks';
 
 const { Text } = Typography;
 
@@ -59,14 +61,14 @@ const EXPORT_KINDS: Array<{
   {
     key: 'submission_zip',
     icon: <FileZipOutlined />,
-    title: '投稿资料包 ZIP（含 900×1200 封面）',
-    desc: '一键打包投稿全套资料：书名简介 + 分卷排版 TXT + Word 稿件 + 自动缩放 900×1200 规范封面 JPG，直接发编辑或平台。',
+    title: '通用投稿包 ZIP（番茄口径 + 900×1200 封面）',
+    desc: '通用投稿包（番茄口径正文 + 900×1200 封面），不是 7 平台导出；各平台尺寸请走封面/导出功能按平台生成。含书名简介 + 分卷排版 TXT + Word 稿件 + 封面 JPG。',
   },
   {
     key: 'book_pack',
     icon: <TrophyOutlined />,
     title: '一键建书包（书名 / 简介 / 标签）',
-    desc: '结合作品前 3 章与题材，一键产出 5 个 ≤15 字吸睛书名、3 版手机首屏不折叠简介与推荐标签，支持一键复制。',
+    desc: '按网文认知合同产出 5 个书名（五种取法 + 100 分评分）、3 版简介（逐版检查）与标签；正文默认不带入，可显式开启带入前 3 章节选。',
   },
   {
     key: 'bible',
@@ -145,6 +147,22 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
+/* 批4B 类别1：导出选择记住上次（种类/格式/平台/排版/建书包口径），
+   打开弹窗即上次口径，不再每次从默认重选一遍。章节范围不记（每本不同）。 */
+const EXPORT_PREFS_KEY = 'libai_export_prefs';
+interface ExportPrefs {
+  kind?: string; manuscriptFormat?: string; submissionPlatform?: string;
+  typesettingPreset?: string; editorialMode?: string;
+  manuscriptToc?: boolean; manuscriptSynopsis?: boolean; manuscriptPageBreak?: boolean;
+  bibleTemplate?: string; bibleFormat?: string;
+  bookPackMode?: string; bookPackPlatform?: string; bookPackAuthorStage?: string;
+}
+function loadExportPrefs(): ExportPrefs {
+  try { return JSON.parse(localStorage.getItem(EXPORT_PREFS_KEY) || '{}') as ExportPrefs; } catch { return {}; }
+}
+const pickEnum = <T extends string>(v: string | undefined, allowed: readonly T[], fallback: T): T =>
+  (allowed as readonly string[]).includes(v || '') ? (v as T) : fallback;
+
 /* ========== 组件 ========== */
 
 interface ExportModalProps {
@@ -171,31 +189,73 @@ export default function ExportModal({
 }: ExportModalProps) {
   const { message: appMessage, modal: appModal } = AntdApp.useApp();
   const storeChapters = useNovelStore((s) => s.chapters);
-  const [bookPackMode, setBookPackMode] = useState<'long' | 'short'>('long');
+  const [exportPrefs0] = useState<ExportPrefs>(() => loadExportPrefs());
+  const [bookPackMode, setBookPackMode] = useState<'long' | 'short'>(() => pickEnum(exportPrefs0.bookPackMode, ['long', 'short'] as const, 'long'));
   const [bookPackResult, setBookPackResult] = useState<{
     titles: string[];
     synopses: string[];
     tags: string[];
+    title_scores?: Array<{ title: string; type: string; total: number; expected_effect?: string; deduction_reason?: string }>;
+    synopsis_checks?: Array<{ synopsis_index: number; opening_consistency?: string; issues?: Array<{ level: string; rule: string; evidence: string; fix: string }> }>;
+    missing_evidence?: string[];
+    source?: string;
+    excerpt_included?: boolean;
+    packaging_checks?: PackagingIssue[];
+    cover_checklist?: string[];
+    verification_milestone?: VerificationMilestone | null;
   } | null>(null);
+  const [bookPackIncludeExcerpt, setBookPackIncludeExcerpt] = useState(false);
+  const [bookPackPlatform, setBookPackPlatform] = useState(() => exportPrefs0.bookPackPlatform || 'unknown');
+  const [bookPackAuthorStage, setBookPackAuthorStage] = useState(() => exportPrefs0.bookPackAuthorStage || 'new');
+  const [bookPackExcerptPreview, setBookPackExcerptPreview] = useState<string | null>(null);
+  // 切书/重开弹窗清掉上一本的预览与结果，避免界面残留误读
+  useEffect(() => {
+    if (!open) return;
+    setBookPackExcerptPreview(null);
+    setBookPackResult(null);
+    setBookPackIncludeExcerpt(false);
+  }, [open, novelId, readerNovelId]);
+  const loadBookPackExcerptPreview = async () => {
+    const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
+    if (!rawId) return;
+    try {
+      const res = await fetch(`/api/book/novels/${rawId}/book-pack/excerpt-preview`);
+      const body = await res.json().catch(() => null);
+      setBookPackExcerptPreview(body?.data?.excerpt ?? '');
+    } catch {
+      setBookPackExcerptPreview('');
+    }
+  };
 
   /* ---- 导出内容（默认首选正文排版导出） ---- */
-  const [kind, setKind] = useState<ExportKind>('manuscript');
+  const [kind, setKind] = useState<ExportKind>(() => pickEnum(exportPrefs0.kind, ['manuscript', 'submission_zip', 'book_pack', 'wiki', 'bible', 'air', 'report', 'archive'] as const, 'manuscript'));
 
   /* ---- 正文排版配置 ---- */
-  const [manuscriptFormat, setManuscriptFormat] = useState<'docx' | 'txt' | 'md' | 'epub'>('docx');
-  const [submissionPlatform, setSubmissionPlatform] = useState<'' | 'fanqie' | 'qidian' | 'qimao'>('');
-  const [typesettingPreset, setTypesettingPreset] = useState<'classic' | 'modern' | 'compact'>('classic');
-  const [editorialMode, setEditorialMode] = useState<'clean' | 'annotated'>('clean');
-  const [manuscriptToc, setManuscriptToc] = useState(true);
-  const [manuscriptSynopsis, setManuscriptSynopsis] = useState(true);
-  const [manuscriptPageBreak, setManuscriptPageBreak] = useState(true);
+  const [manuscriptFormat, setManuscriptFormat] = useState<'docx' | 'txt' | 'md' | 'epub'>(() => pickEnum(exportPrefs0.manuscriptFormat, ['docx', 'txt', 'md', 'epub'] as const, 'docx'));
+  const [submissionPlatform, setSubmissionPlatform] = useState<'' | 'fanqie' | 'qidian' | 'qimao'>(() => pickEnum(exportPrefs0.submissionPlatform, ['', 'fanqie', 'qidian', 'qimao'] as const, ''));
+  const [typesettingPreset, setTypesettingPreset] = useState<'classic' | 'modern' | 'compact'>(() => pickEnum(exportPrefs0.typesettingPreset, ['classic', 'modern', 'compact'] as const, 'classic'));
+  const [editorialMode, setEditorialMode] = useState<'clean' | 'annotated'>(() => pickEnum(exportPrefs0.editorialMode, ['clean', 'annotated'] as const, 'clean'));
+  const [manuscriptToc, setManuscriptToc] = useState(() => exportPrefs0.manuscriptToc !== false);
+  const [manuscriptSynopsis, setManuscriptSynopsis] = useState(() => exportPrefs0.manuscriptSynopsis !== false);
+  const [manuscriptPageBreak, setManuscriptPageBreak] = useState(() => exportPrefs0.manuscriptPageBreak !== false);
 
   /* ---- 设定集配置 ---- */
-  const [bibleTemplate, setBibleTemplate] = useState('production');
-  const [bibleFormat, setBibleFormat] = useState('markdown');
+  const [bibleTemplate, setBibleTemplate] = useState(() => exportPrefs0.bibleTemplate || 'production');
+  const [bibleFormat, setBibleFormat] = useState(() => exportPrefs0.bibleFormat || 'markdown');
   const [bibleModules, setBibleModules] = useState<string[]>(
     BIBLE_MODULE_GROUPS.flatMap(g => g.modules.map(m => m.id))
   );
+  useEffect(() => {
+    try {
+      localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify({
+        kind, manuscriptFormat, submissionPlatform, typesettingPreset, editorialMode,
+        manuscriptToc, manuscriptSynopsis, manuscriptPageBreak,
+        bibleTemplate, bibleFormat, bookPackMode, bookPackPlatform, bookPackAuthorStage,
+      } satisfies ExportPrefs));
+    } catch { /* 本页生效 */ }
+  }, [kind, manuscriptFormat, submissionPlatform, typesettingPreset, editorialMode,
+    manuscriptToc, manuscriptSynopsis, manuscriptPageBreak,
+    bibleTemplate, bibleFormat, bookPackMode, bookPackPlatform, bookPackAuthorStage]);
   const [chapterStart, setChapterStart] = useState<number | null>(null);
   const [chapterEnd, setChapterEnd] = useState<number | null>(null);
   const [exportAll, setExportAll] = useState(false);
@@ -317,7 +377,7 @@ export default function ExportModal({
         const res = await fetch(`/api/book/novels/${rawId}/book-pack`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode: bookPackMode }),
+          body: JSON.stringify({ mode: bookPackMode, include_excerpt: bookPackIncludeExcerpt, platform: bookPackPlatform, author_stage: bookPackAuthorStage }),
         });
         if (!res.ok) {
           const body = await res.json().catch(() => null);
@@ -330,6 +390,14 @@ export default function ExportModal({
             titles: Array.isArray(data.titles) ? data.titles : [],
             synopses: Array.isArray(data.synopses) ? data.synopses : [],
             tags: Array.isArray(data.tags) ? data.tags : [],
+            title_scores: Array.isArray(data.title_scores) ? data.title_scores : [],
+            synopsis_checks: Array.isArray(data.synopsis_checks) ? data.synopsis_checks : [],
+            missing_evidence: Array.isArray(data.missing_evidence) ? data.missing_evidence : [],
+            source: data.source,
+            excerpt_included: data.excerpt_included,
+            packaging_checks: Array.isArray(data.packaging_checks) ? data.packaging_checks : undefined,
+            cover_checklist: Array.isArray(data.cover_checklist) ? data.cover_checklist : undefined,
+            verification_milestone: data.verification_milestone ?? null,
           });
           appMessage.success('一键建书包已生成，可直接点击复制');
         }
@@ -490,7 +558,7 @@ export default function ExportModal({
     }
   };
 
-  /** 导出前过签快检（前 3 章 0 成本本地套话/红线词拦截） */
+  /** 导出红绿灯：前 3 章 0 成本本地体检（critical 阻断，二次确认才可放行） */
   const handleExport = async () => {
     if (kind === 'manuscript' || kind === 'submission_zip') {
       const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
@@ -500,19 +568,80 @@ export default function ExportModal({
       const combined = firstThree.map((c: any) => String(c.content || '')).join('\n\n');
       if (combined.trim().length >= 80) {
         const metrics = analyzeLocalProseMetrics(combined);
-        if (metrics.clicheTotalCount >= 3 || metrics.redlineTotalCount > 0) {
+        const hardReport = runOfficialHardChecks(combined);
+        const criticalIssues = hardReport.issues.filter((i) => i.severity === 'critical');
+        const warningIssues = hardReport.issues.filter((i) => i.severity === 'warning');
+        const blockingCount = criticalIssues.length + metrics.redlineTotalCount;
+        const risky =
+          metrics.clicheTotalCount >= 3 ||
+          warningIssues.length > 0 ||
+          hardReport.infoCount > 0;
+
+        if (blockingCount > 0) {
+          appModal.confirm({
+            title: '导出红绿灯：检测到高风险问题（前 3 章）',
+            width: 580,
+            content: (
+              <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+                <div>
+                  前 3 章体检未通过：<b style={{ color: 'var(--ds-error)' }}>阻断项 {blockingCount}</b>
+                  {metrics.redlineTotalCount > 0 ? `（其中红线词 ${metrics.redlineTotalCount} 处）` : ''}。
+                </div>
+                <ul style={{ margin: '8px 0 0 0', paddingLeft: 18 }}>
+                  {criticalIssues.slice(0, 5).map((issue, idx) => (
+                    <li key={`${issue.code}-${issue.paragraph}-${idx}`} style={{ marginBottom: 4 }}>
+                      <b>P{issue.paragraph} {issue.title}</b>：{issue.evidence}
+                    </li>
+                  ))}
+                  {metrics.redlineHits.slice(0, 3).map((hit) => (
+                    <li key={`redline-${hit.word}`} style={{ marginBottom: 4 }}>
+                      <b>平台红线词</b>：{hit.word}×{hit.count}
+                    </li>
+                  ))}
+                </ul>
+                <div style={{ marginTop: 8, color: THEME.textSecondary, fontSize: 12 }}>
+                  建议回到「文风润色体检 → 官方硬检测」逐条定位修改；带高风险内容导出可能导致平台拒稿或限流。
+                </div>
+              </div>
+            ),
+            okText: '返回修改（推荐）',
+            cancelText: '仍要导出',
+            onCancel: () => {
+              appModal.confirm({
+                title: '二次确认：仍要带风险导出？',
+                content: `本次导出仍有 ${blockingCount} 项高风险问题未处理，确认继续吗？`,
+                okText: '确认仍要导出',
+                okButtonProps: { danger: true },
+                cancelText: '我再改改',
+                onOk: () => executeExport(),
+              });
+            },
+          });
+          return;
+        }
+
+        if (risky) {
           appModal.confirm({
             title: '导出前过签快检提醒（前 3 章）',
             content: (
               <div style={{ fontSize: 13, lineHeight: 1.7 }}>
                 <div>
                   前 3 章本地体检：人手写感 <b>{metrics.humanScore ?? '--'}</b> 分，命中 AI 套话{' '}
-                  <b>{metrics.clicheTotalCount}</b> 处
-                  {metrics.redlineTotalCount > 0 ? `，红线词 ${metrics.redlineTotalCount} 处` : ''}。
+                  <b>{metrics.clicheTotalCount}</b> 处，硬检测提醒{' '}
+                  <b>{warningIssues.length + hardReport.infoCount}</b> 项。
                 </div>
                 {metrics.clicheHits.length > 0 && (
                   <div style={{ marginTop: 6, color: THEME.textSecondary, fontSize: 12 }}>
                     高频套话：{metrics.clicheHits.slice(0, 5).map((h) => `${h.phrase}×${h.count}`).join('、')}
+                  </div>
+                )}
+                {(warningIssues.length > 0 || hardReport.infoCount > 0) && (
+                  <div style={{ marginTop: 6, color: THEME.textSecondary, fontSize: 12 }}>
+                    硬检测提醒：{hardReport.issues
+                      .filter((i) => i.severity !== 'critical')
+                      .slice(0, 4)
+                      .map((i) => `${i.title}(P${i.paragraph})`)
+                      .join('、')}
                   </div>
                 )}
                 <div style={{ marginTop: 8 }}>建议先精修黄金三章再投稿，也可以忽略提醒直接导出。</div>
@@ -886,8 +1015,9 @@ export default function ExportModal({
                 {kind === 'submission_zip' && (
                   <div style={{ padding: '16px', borderRadius: 8, border: `1px solid ${darkBorder}`, background: darkCardBg }}>
                     <div style={{ fontSize: 13, fontWeight: 500, color: THEME.textPrimary, marginBottom: 8 }}>
-                      投稿资料包 ZIP（含 900×1200 规范封面）
+                      通用投稿包 ZIP（番茄口径正文 + 900×1200 封面）
                     </div>
+                    <div style={{ fontSize: 12, color: THEME.textSecondary, marginBottom: 6 }}>这是通用投稿包，不是 7 平台导出；各平台尺寸与体积上限请走封面/导出功能按平台生成。</div>
                     <div style={{ fontSize: 12, color: THEME.textSecondary, lineHeight: 1.8 }}>
                       • <code>01_书名与简介.txt</code>：作品书名、题材与简介文案。<br />
                       • <code>02_全书正文_分卷排版.txt</code>：番茄/平台规范首行缩进纯文本。<br />
@@ -914,9 +1044,37 @@ export default function ExportModal({
                         ]}
                       />
                     </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 8, fontSize: 12, color: THEME.textSecondary }}>
+                      <span>
+                        带入正文节选{' '}
+                        <Switch
+                          size="small"
+                          checked={bookPackIncludeExcerpt}
+                          onChange={(v) => { setBookPackIncludeExcerpt(v); if (v && bookPackExcerptPreview === null) void loadBookPackExcerptPreview(); }}
+                        />{' '}
+                        {bookPackIncludeExcerpt ? '将带入前 3 章、每章前 600 字进模型' : '默认关：正文不进模型，只用书名/简介/题材生成'}
+                      </span>
+                      <Select size="small" value={bookPackPlatform} onChange={setBookPackPlatform} style={{ width: 110 }}
+                        options={[
+                          { label: '平台未定', value: 'unknown' }, { label: '起点', value: 'qidian' },
+                          { label: '番茄', value: 'fanqie' }, { label: '七猫', value: 'qimao' },
+                          { label: '晋江', value: 'jjwxc' }, { label: '飞卢', value: 'feilu' },
+                        ]} />
+                      <Select size="small" value={bookPackAuthorStage} onChange={setBookPackAuthorStage} style={{ width: 110 }}
+                        options={[
+                          { label: '新人', value: 'new' }, { label: '已签约', value: 'signed' },
+                          { label: '老作者', value: 'veteran' }, { label: '阶段未定', value: 'unknown' },
+                        ]} />
+                      <Button size="small" type="link" onClick={() => void loadBookPackExcerptPreview()}>预览将带入的节选</Button>
+                    </div>
+                    {bookPackExcerptPreview !== null && (
+                      <div style={{ maxHeight: 140, overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: 11, color: THEME.textSecondary, border: `1px solid ${darkBorder}`, borderRadius: 6, padding: '6px 8px', marginBottom: 8 }}>
+                        {bookPackExcerptPreview || '（前 3 章暂无正文）'}
+                      </div>
+                    )}
                     {!bookPackResult ? (
                       <div style={{ fontSize: 12, color: THEME.textSecondary }}>
-                        点击右下角「开始导出」按钮，即刻结合前 3 章正文生成 5 个 ≤15 字书名、3 版手机首屏不折叠简介与推荐标签。
+                        点击右下角「开始导出」按钮，按网文认知合同生成 5 个书名（五种取法 + 100 分评分）、3 版简介（逐版检查）与推荐标签。
                       </div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -963,6 +1121,27 @@ export default function ExportModal({
                             ))}
                           </div>
                         </div>
+                        {(bookPackResult.missing_evidence ?? []).map((m, i) => (
+                          <div key={i} style={{ fontSize: 11, color: THEME.textSecondary }}>{m}</div>
+                        ))}
+                        {bookPackResult.source === 'fallback' && (
+                          <div style={{ fontSize: 11, color: THEME.textSecondary }}>规则版保底结果（source=fallback），非模型生成。</div>
+                        )}
+                        {(bookPackResult.title_scores ?? []).length > 0 && (
+                          <div style={{ fontSize: 11, color: THEME.textSecondary, lineHeight: 1.7 }}>
+                            {bookPackResult.title_scores!.map((sc, i) => (
+                              <div key={i}>{sc.type}《{sc.title}》{sc.total}/100{sc.expected_effect ? ` · ${sc.expected_effect}` : ''}{sc.deduction_reason ? ` · 扣分：${sc.deduction_reason}` : ''}</div>
+                            ))}
+                          </div>
+                        )}
+                        {(bookPackResult.synopsis_checks ?? []).map((ck) => (
+                          <div key={ck.synopsis_index} style={{ fontSize: 11, color: THEME.textSecondary, lineHeight: 1.7 }}>
+                            版{ck.synopsis_index + 1}检查（与开篇统一：{ck.opening_consistency ?? '未检'}）
+                            {(ck.issues ?? []).map((it, i) => (
+                              <div key={i}>[{it.level}] {it.rule}：{it.evidence} 改法：{it.fix}</div>
+                            ))}
+                          </div>
+                        ))}
                         <div>
                           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>推荐标签</div>
                           <Space wrap size={6}>
@@ -971,6 +1150,13 @@ export default function ExportModal({
                             ))}
                           </Space>
                         </div>
+                        <BookPackChecks
+                          packagingChecks={bookPackResult.packaging_checks}
+                          coverChecklist={bookPackResult.cover_checklist}
+                          verification={bookPackResult.verification_milestone}
+                          theme={THEME}
+                          border={darkBorder}
+                        />
                       </div>
                     )}
                   </div>

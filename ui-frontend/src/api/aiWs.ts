@@ -107,9 +107,15 @@ function storage(): Storage | null {
 }
 
 export function readChatTransportMode(): ChatTransportMode {
+  // 全修批3A：连接方式手动档已移出设置，传输恒为自动判定（被缓冲自动切备用通道）。
+  // 旧版本存下的手动值不再生效，避免用户被一个再也找不到的开关长期钉死在某条通道上。
   if (cachedMode) return cachedMode;
-  const raw = storage()?.getItem(CHAT_TRANSPORT_STORAGE_KEY);
-  cachedMode = isChatTransportMode(raw) ? raw : 'auto';
+  cachedMode = 'auto';
+  try {
+    storage()?.removeItem(CHAT_TRANSPORT_STORAGE_KEY);
+  } catch {
+    // 存储不可用：忽略，本次会话内已是 auto
+  }
   return cachedMode;
 }
 
@@ -221,6 +227,10 @@ export interface ChatStreamTransport {
   state: ChatStreamTransportState;
   /** 立刻停掉本轮（掐断 SSE / 给后端发 cancel 再关 WS） */
   abort: () => void;
+  /** 暂停零帧看门狗（等用户回答提问期间不能按“模型卡死”掐断） */
+  pauseStall: () => void;
+  /** 恢复零帧看门狗并从当前时刻重新计时 */
+  resumeStall: () => void;
 }
 
 /** 建 WS 的注入点（测试替换；生产走真 WebSocket） */
@@ -360,6 +370,18 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
    * 30 秒没有 ⇒ 自动中止 + 给结论（不是用户的「停止」，所以不当 AbortError）
    * 看门狗在整轮结束时停掉，绝不在结束后继续塞帧。 */
   const stall = { lastAliveAt: now(), lastHeartbeatAt: 0, noticedSecs: -1, aborted: false };
+  // 等用户回答提问期间：没有业务帧是正常的，看门狗必须暂停，否则会把 SSE 掐断
+  let stallPaused = false;
+  const pauseStall = () => {
+    stallPaused = true;
+    noteAlive();
+    stopWatchdog();
+  };
+  const resumeStall = () => {
+    stallPaused = false;
+    noteAlive();
+    startWatchdog();
+  };
   // 工具在飞计数：tool_call 之后等 tool_result 期间没有业务帧是正常的，
   // 这期间按 TOOL_RUNNING_ABORT_MS（15 分钟）判死，见其注释。
   let pendingToolCalls = 0;
@@ -425,6 +447,10 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     if (stallTimer) return;
     stallTimer = setInterval(() => {
       if (stopped || closed || stall.aborted) return;
+      if (stallPaused) {
+        noteAlive();
+        return;
+      }
       const nowMs = now();
       const silence = nowMs - stall.lastAliveAt;
       // 工具执行中：15 分钟；否则按请求体量自适应（2.5~4.75 分钟）。
@@ -509,6 +535,8 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
       const limit = sawBusiness ? gapMs : sawAnyByte ? firstBusinessMs : firstMs;
       const remain = Math.max(0, limit - (now() - base));
       timer = setTimeout(() => {
+        // 等用户回答提问期间：静默是业务等待，不判「被缓冲」、不掐断 SSE
+        if (stallPaused) return;
         stallReason = sawBusiness ? 'gap' : 'first-event';
         log('[chat-transport] 判定被缓冲: reason=' + stallReason + ' 已等 ' + (now() - base) + 'ms，掐断 SSE');
         try {
@@ -547,8 +575,9 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
         if (step.done) break;
         lastByteAt = now();
         sawAnyByte = true;
-        // T-451：首字阈值改成「首个字节」——只要这条连接真的在过字节就不算被缓冲
-        if (!sawBusiness) arm();
+        // 任何字节（含 ping 心跳）都证明连接活着：长工具/等回答期间后端只发心跳，
+        // 不重arm 会在 20s 后误判被缓冲、掐断 SSE 切 WS，提问卡随之丢失。
+        arm();
         // 原样转发（SSE 分支一个字节都不改），旁路「探针」只看类型与正文（用于去重锚点）
         const text = decoder.decode(step.value, { stream: true });
         buf += text;
@@ -573,6 +602,7 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
             state.frames += 1;
             if (typeName === 'content' || typeName === 'chunk') shown.content += String(parsed.content ?? '');
             else if (typeName === 'thinking' || typeName === 'reasoning') shown.thinking += String(parsed.content ?? '');
+            else if (typeName === 'text_retract' && parsed.scope === 'turn') { shown.content = ''; shown.thinking = ''; }
           }
           if (typeName === 'ping' || typeName === 'status') {
             noteHeartbeat();
@@ -617,8 +647,8 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     const url = options.wsUrl ?? chatWsUrl();
     // 锚点 = 切换那一刻界面已经显示的字数；重放文本单独累计，别和「已显示」混成一个变量，
     // 否则第二帧就会算错（T-449 实测：混用会多吐一段前缀，正是 4 遍重复的同款症状）。
-    const contentDedupe = new ReplayDedupe(shown.content);
-    const thinkingDedupe = new ReplayDedupe(shown.thinking);
+    let contentDedupe = new ReplayDedupe(shown.content);
+    let thinkingDedupe = new ReplayDedupe(shown.thinking);
     let replayContent = '';
     let replayThinking = '';
     log('[chat-transport] 建立 WS: ' + url + '（已显示 ' + shown.content.length + ' 字，将从头重放并去重）');
@@ -682,6 +712,24 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
         if (eventName) {
           // 带名帧：还原成 SSE 的 event: 行（下游解析器对两条通道一视同仁）
           push('event: ' + eventName + '\ndata: ' + JSON.stringify(parsed) + '\n\n');
+          return;
+        }
+        if (typeName === 'text_retract' && parsed.scope === 'turn') {
+          // 重放中的轮级撤回：shown 仍是第一遍前缀=下游还没撤，转发并全重置；
+          // shown 已是第二遍=切换前已撤过，只重置重放累计、锚点对齐 shown，不重复转发
+          const notYetApplied = !shown.content || replayContent.startsWith(shown.content);
+          replayContent = '';
+          replayThinking = '';
+          if (notYetApplied) {
+            shown.content = '';
+            shown.thinking = '';
+            contentDedupe = new ReplayDedupe('');
+            thinkingDedupe = new ReplayDedupe('');
+            pushFrame(parsed);
+          } else {
+            contentDedupe = new ReplayDedupe(shown.content);
+            thinkingDedupe = new ReplayDedupe(shown.thinking);
+          }
           return;
         }
         if (typeName === 'content' || typeName === 'chunk') {
@@ -777,5 +825,5 @@ export function openChatStreamTransport(options: ChatStreamTransportOptions): Ch
     },
   });
 
-  return { stream, state, abort };
+  return { stream, state, abort, pauseStall, resumeStall };
 }

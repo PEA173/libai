@@ -15,7 +15,7 @@
  * 所有中文文案来自 design-system/copy/plainCopy.ts，本文件不写中文字面量。
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Popover } from 'antd';
+import { Button, Popover, Tooltip } from 'antd';
 import { CloudUploadOutlined, HistoryOutlined } from '@ant-design/icons';
 import { novelApi } from '@/api/novel';
 import type { ChapterVersionDetail, ChapterVersionSummary } from '@/api/novel';
@@ -48,6 +48,8 @@ export interface ChapterPublishControlsProps {
   chapterContent?: string;
   /** 发布成功后通知外层（外层可据此刷新章节数据） */
   onPublished?: (version: number) => void;
+  /** 工具栏窄宽时的短标签（如「定稿」）；aria 与 tooltip 仍用全称 */
+  entryLabel?: string;
 }
 
 /** 版本列表四态：未开始 / 读取中 / 拿到（可能是 0 条）/ 没读通 */
@@ -89,6 +91,7 @@ export default function ChapterPublishControls({
   novelId,
   chapterId,
   onPublished,
+  entryLabel,
 }: ChapterPublishControlsProps) {
   const [published, setPublished] = useState<{ version: number; at: string } | null>(null);
   const [publishing, setPublishing] = useState(false);
@@ -301,18 +304,19 @@ export default function ChapterPublishControls({
       data-testid="chapter-publish-controls"
       style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
     >
-      <Button
-        type="text"
-        size="small"
-        icon={<CloudUploadOutlined />}
-        aria-label={PUBLISH_ENTRY}
-        title={PUBLISH_ENTRY_HINT}
-        loading={publishing}
-        onClick={() => void handlePublish()}
-        style={{ color: 'var(--ds-accent)', flexShrink: 0 }}
-      >
-        <span style={{ fontSize: 13 }}>{PUBLISH_ENTRY}</span>
-      </Button>
+      <Tooltip title={PUBLISH_ENTRY_HINT}>
+        <Button
+          type="text"
+          size="small"
+          icon={<CloudUploadOutlined />}
+          aria-label={PUBLISH_ENTRY}
+          loading={publishing}
+          onClick={() => void handlePublish()}
+          style={{ color: 'var(--ds-accent)', flexShrink: 0, padding: '0 6px', gap: 4 }}
+        >
+          <span style={{ fontSize: 13 }}>{entryLabel || PUBLISH_ENTRY}</span>
+        </Button>
+      </Tooltip>
 
       {/* 已发布徽标：只有这一章确实有已发布版本时才渲染；否则这块什么都不出现 */}
       {published && (
@@ -351,14 +355,15 @@ export default function ChapterPublishControls({
           </div>
         }
       >
-        <Button
-          type="text"
-          size="small"
-          icon={<HistoryOutlined />}
-          aria-label={VERSIONS_PANEL_TITLE}
-          title={VERSIONS_PANEL_TITLE}
-          style={{ color: 'var(--ds-text-secondary)', flexShrink: 0 }}
-        />
+        <Tooltip title={VERSIONS_PANEL_TITLE}>
+          <Button
+            type="text"
+            size="small"
+            icon={<HistoryOutlined />}
+            aria-label={VERSIONS_PANEL_TITLE}
+            style={{ color: 'var(--ds-text-secondary)', flexShrink: 0, padding: '0 6px' }}
+          />
+        </Tooltip>
       </Popover>
     </div>
   );

@@ -56,7 +56,7 @@ if ($env:DEV_RELOAD -eq "0") {
     $reloadArgs = @()
 }
 
-$bindHost = if ($env:LZH_BACKEND_HOST) { $env:LZH_BACKEND_HOST } else { "0.0.0.0" }
+$bindHost = if ($env:LIZUI_LAN_SHARE -eq "1") { "0.0.0.0" } elseif ($env:LZH_BACKEND_HOST) { $env:LZH_BACKEND_HOST } else { "127.0.0.1" }
 $env:LZH_BACKEND_HOST = $bindHost
 
 # 启动前自清残留的旧后端进程树（避免多套 uvicorn --reload 抢占 8000 端口）

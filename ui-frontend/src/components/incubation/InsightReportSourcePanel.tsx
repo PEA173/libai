@@ -96,7 +96,7 @@ export const InsightReportSourcePanel: React.FC<InsightReportSourcePanelProps> =
             label: (
               <span style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
                 <AppstoreOutlined style={{ marginRight: 6 }} />
-                改用百书熔炉 / 灵感工作台（可选）
+                改用百书熔炉（可选）
               </span>
             ),
             children: (

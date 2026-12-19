@@ -5,8 +5,8 @@
  * 不碰作品拆书（deconstruct）、项目素材卡（source_cards）、灵感箱、梗库任何数据。
  *
  * 两条主线：
- * 1) 熔书任务：贴文本/传 txt → AI 按段拆书 → 产出熔卡（7 类型 + 稀有度 + appendTo 迭代）；
- * 2) 熔卡库：筛选/收藏/编辑/删除 + 熔合（多卡 + 提示词 → 一张同类新卡）。
+ * 1) 拆书任务：贴文本/传 txt → AI 按段拆书 → 产出素材卡（7 类型 + 稀有度 + appendTo 迭代）；
+ * 2) 素材卡：筛选/收藏/编辑/删除 + 合并（多卡 + 提示词 → 一张同类新卡）。
  * 提示词走 skill 工程：backend/app/config/skills/melt_split_book、melt_fuse_cards。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,7 +15,6 @@ import {
   Button,
   Card,
   Checkbox,
-  Empty,
   Form,
   Input,
   Modal,
@@ -43,6 +42,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { meltApi, type MeltCard, type MeltMeta, type MeltTask } from '@/api/melt';
+import { EmptyState } from '@/design-system/feedback';
 import { PageHeader } from '@/design-system';
 
 const { Text, Paragraph } = Typography;
@@ -100,7 +100,7 @@ export default function MeltLibrary() {
   const [editing, setEditing] = useState<MeltCard | null>(null);
   const [editForm] = Form.useForm();
 
-  // ---- 熔合 ----
+  // ---- 合并 ----
   const [fuseOpen, setFuseOpen] = useState(false);
   const [fusing, setFusing] = useState(false);
   const [fusePrompt, setFusePrompt] = useState('');
@@ -126,7 +126,7 @@ export default function MeltLibrary() {
     }
   }, []);
 
-  const loadCards = useCallback(async () => {
+  const loadCards = useCallback(async (append = false) => {
     setCardsLoading(true);
     try {
       const resp = await meltApi.listCards({
@@ -136,14 +136,19 @@ export default function MeltLibrary() {
         favorite: filterFavorite || undefined,
         q: keyword.trim() || undefined,
         limit: 200,
+        offset: append ? cards.length : 0,
       });
-      setCards(resp?.data?.items ?? []);
+      const items = resp?.data?.items ?? [];
+      setCards((prev) => (append ? [...prev, ...items.filter((c) => !prev.some((p) => p.id === c.id))] : items));
       setCardsTotal(resp?.data?.total ?? 0);
     } catch (e) {
-      console.warn('[Melt] 熔卡加载失败', e);
+      console.warn('[Melt] 素材卡加载失败', e);
+      message.error('素材卡加载失败，请重试');
     } finally {
       setCardsLoading(false);
     }
+    // cards.length 只在 append 时读当前已加载数，不进依赖避免筛选变化时误触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterTask, filterType, filterRarity, filterFavorite, keyword]);
 
   useEffect(() => {
@@ -231,7 +236,7 @@ export default function MeltLibrary() {
   const handleDeleteTask = async (task: MeltTask) => {
     try {
       await meltApi.deleteTask(task.id, true);
-      message.success('任务与其熔卡已删除');
+      message.success('任务与其素材卡已删除');
       await loadTasks();
       await loadCards();
     } catch (e: any) {
@@ -242,7 +247,7 @@ export default function MeltLibrary() {
   // ---- 卡片操作 ----
   const requestDeleteCard = (card: MeltCard) => {
     modal.confirm({
-      title: '删除这张熔卡？',
+      title: '删除这张素材卡？',
       content: `「${card.title}」删除后不可恢复。`,
       okText: '删除',
       okButtonProps: { danger: true },
@@ -297,13 +302,13 @@ export default function MeltLibrary() {
     setFusing(true);
     try {
       await meltApi.fuse(selectedIds, fusePrompt.trim());
-      message.success('熔合完成，新卡已入熔卡库');
+      message.success('合并完成，新卡已入素材卡');
       setFuseOpen(false);
       setFusePrompt('');
       setSelectedIds([]);
       await loadCards();
     } catch (e: any) {
-      message.error(e?.message || '熔合失败');
+      message.error(e?.message || '合并失败');
     } finally {
       setFusing(false);
     }
@@ -368,7 +373,7 @@ export default function MeltLibrary() {
               {card.content}
             </Paragraph>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
-              <span>{card.source_title ? `来源：${card.source_title}` : '熔合卡'}</span>
+              <span>{card.source_title ? `来源：${card.source_title}` : '合并卡'}</span>
               <span>{card.tags.slice(0, 3).map((t) => `#${t}`).join(' ')}</span>
             </div>
           </Card>
@@ -379,31 +384,17 @@ export default function MeltLibrary() {
 
   const tasksPanel = (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          投书入熔炉：AI 按段拆解成结构化熔卡（7 类 + 稀有度 + 剧情阶段自动迭代合并）
-        </Text>
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => void loadTasks()} loading={tasksLoading}>刷新</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setTaskFormOpen(true)}>新建熔书任务</Button>
-        </Space>
-      </div>
       {tasks.length === 0 ? (
-        <div
-          style={{
-            padding: '48px 24px',
-            borderRadius: 12,
-            border: '1px dashed var(--ds-border)',
-            background: 'var(--ds-surface)',
-            textAlign: 'center',
-          }}
-        >
-          <Empty description="还没有熔书任务——投书入炉，AI 将按段拆解成结构化熔卡">
+        <EmptyState
+          icon="flame"
+          title="还没有拆书任务"
+          description="把一本书贴进来，AI 会拆成一张张可复用的素材卡，写新书时随时取用。"
+          action={(
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setTaskFormOpen(true)}>
-              新建熔书任务
+              新建拆书任务
             </Button>
-          </Empty>
-        </div>
+          )}
+        />
       ) : (
         <Space direction="vertical" size={8} style={{ width: '100%' }}>
           {tasks.map((task) => {
@@ -416,7 +407,7 @@ export default function MeltLibrary() {
                   <Text strong style={{ fontSize: 13 }}>{task.title}</Text>
                   <Tag color={st.color} style={{ margin: 0, fontSize: 11 }}>{st.label}</Tag>
                   <Text type="secondary" style={{ fontSize: 11 }}>
-                    {task.source_name ? `${task.source_name} · ` : ''}{task.source_chars.toLocaleString()} 字 · {task.done_chunks}/{task.total_chunks} 段 · 熔卡 {task.card_count} 张
+                    {task.source_name ? `${task.source_name} · ` : ''}{task.source_chars.toLocaleString()} 字 · {task.done_chunks}/{task.total_chunks} 段 · 素材卡 {task.card_count} 张
                   </Text>
                   <div style={{ flex: 1 }} />
                   <Space size={4}>
@@ -434,11 +425,11 @@ export default function MeltLibrary() {
                         setTimeout(() => void loadCards(), 0);
                       }}
                     >
-                      查看熔卡
+                      查看素材卡
                     </Button>
                     <Popconfirm
                       title="删除任务"
-                      description="任务与其产出的熔卡将一并删除"
+                      description="任务与其产出的素材卡将一并删除"
                       okText="删除"
                       cancelText="取消"
                       okButtonProps={{ danger: true }}
@@ -499,7 +490,6 @@ export default function MeltLibrary() {
           onChange={(v) => setFilterTask(v ?? '')}
         />
         <Checkbox checked={filterFavorite} onChange={(e) => setFilterFavorite(e.target.checked)}>只看收藏</Checkbox>
-        <Button icon={<ReloadOutlined />} onClick={() => void loadCards()} loading={cardsLoading}>刷新</Button>
         <div style={{ flex: 1 }} />
         <Text type="secondary" style={{ fontSize: 12 }}>{cardsTotal} 张</Text>
         <Button
@@ -507,54 +497,61 @@ export default function MeltLibrary() {
           disabled={selectedIds.length < 2}
           onClick={() => setFuseOpen(true)}
         >
-          熔合选中（{selectedIds.length}）
+          合并选中（{selectedIds.length}）
         </Button>
       </div>
       <Spin spinning={cardsLoading}>
         {cards.length === 0 ? (
-          <div
-            style={{
-              padding: '48px 24px',
-              borderRadius: 12,
-              border: '1px dashed var(--ds-border)',
-              background: 'var(--ds-surface)',
-              textAlign: 'center',
-            }}
-          >
-            <Empty description="暂无匹配的熔卡">
+          <EmptyState
+            icon="flame"
+            title="暂无匹配的素材卡"
+            action={(
               <Button type="primary" ghost icon={<PlusOutlined />} onClick={() => setTaskFormOpen(true)}>
-                去新建熔书任务
+                去新建拆书任务
               </Button>
-            </Empty>
-          </div>
-        ) : cardGrid}
+            )}
+          />
+        ) : (
+          <>
+            {cardGrid}
+            {cards.length < cardsTotal && (
+              <div style={{ textAlign: 'center', marginTop: 16 }}>
+                <Button loading={cardsLoading} onClick={() => void loadCards(true)}>
+                  加载更多（已显示 {cards.length} / {cardsTotal} 张）
+                </Button>
+              </div>
+            )}
+          </>
+        )}
       </Spin>
     </div>
   );
 
   return (
-    <div style={{ padding: '20px 24px 48px', maxWidth: 1200, margin: '0 auto' }}>
+    <div style={{ padding: '20px 24px 48px' }}>
       <PageHeader
         eyebrow="素材与灵感"
         title="熔书库"
         description={
-          meta?.stats
-            ? `跨作品拆书卡片库 · 共 ${meta.stats.tasks} 个任务 / ${meta.stats.cards} 张熔卡，支持多卡自由熔合`
-            : '跨作品拆书卡片库，投书入炉拆解结构化熔卡并支持多卡熔合'
+          meta?.stats && (meta.stats.tasks > 0 || meta.stats.cards > 0)
+            ? `共 ${meta.stats.tasks} 个拆书任务 · ${meta.stats.cards} 张素材卡`
+            : undefined
         }
         actions={
-          <Space>
-            <Button
-              icon={<ReloadOutlined />}
-              onClick={() => { void loadTasks(); void loadCards(); }}
-              loading={tasksLoading || cardsLoading}
-            >
-              刷新
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setTaskFormOpen(true)}>
-              新建熔书任务
-            </Button>
-          </Space>
+          tasks.length > 0 || cardsTotal > 0 ? (
+            <Space>
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={() => { void loadTasks(); void loadCards(); }}
+                loading={tasksLoading || cardsLoading}
+              >
+                刷新
+              </Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setTaskFormOpen(true)}>
+                新建拆书任务
+              </Button>
+            </Space>
+          ) : undefined
         }
       />
 
@@ -562,14 +559,14 @@ export default function MeltLibrary() {
         activeKey={activeTab}
         onChange={setActiveTab}
         items={[
-          { key: 'tasks', label: `熔书任务${tasks.length > 0 ? ` (${tasks.length})` : ''}`, children: tasksPanel },
-          { key: 'cards', label: `熔卡库${cardsTotal > 0 ? ` (${cardsTotal})` : ''}`, children: cardsPanel },
+          { key: 'tasks', label: `拆书任务${tasks.length > 0 ? ` (${tasks.length})` : ''}`, children: tasksPanel },
+          { key: 'cards', label: `素材卡${cardsTotal > 0 ? ` (${cardsTotal})` : ''}`, children: cardsPanel },
         ]}
       />
 
       {/* 新建任务 */}
       <Modal
-        title="新建熔书任务"
+        title="新建拆书任务"
         open={taskFormOpen}
         onCancel={() => setTaskFormOpen(false)}
         onOk={() => void handleCreateTask()}
@@ -615,9 +612,9 @@ export default function MeltLibrary() {
         </Form>
       </Modal>
 
-      {/* 编辑熔卡 */}
+      {/* 编辑素材卡 */}
       <Modal
-        title="编辑熔卡"
+        title="编辑素材卡"
         open={!!editing}
         onCancel={() => setEditing(null)}
         onOk={() => void handleSaveEdit()}
@@ -649,18 +646,18 @@ export default function MeltLibrary() {
         </Form>
       </Modal>
 
-      {/* 熔合 */}
+      {/* 合并 */}
       <Modal
-        title={`熔合 ${selectedIds.length} 张熔卡`}
+        title={`合并 ${selectedIds.length} 张素材卡`}
         open={fuseOpen}
         onCancel={() => setFuseOpen(false)}
         onOk={() => void handleFuse()}
-        okText="开始熔合"
+        okText="开始合并"
         confirmLoading={fusing}
         width={560}
       >
         <div style={{ marginBottom: 8, fontSize: 12, color: 'var(--ds-text-secondary)' }}>
-          基于选中卡片与你的意图，AI 融合出一张同类、更完善的新卡（类型锁定继承；融合结果落回熔卡库）。
+          基于选中卡片与你的意图，AI 融合出一张同类、更完善的新卡（类型锁定继承；融合结果落回素材卡）。
         </div>
         <Input.TextArea
           rows={4}

@@ -4,12 +4,23 @@
  */
 
 import { create } from 'zustand';
-import { startDownload, getDownloadProgress, cancelDownload, retryMissingChaptersApi } from '@/api/downloader';
+import {
+  startDownload, getDownloadProgress, cancelDownload, retryMissingChaptersApi,
+  listDownloadTasks, recordDownloadTask, deleteDownloadTaskRecord,
+} from '@/api/downloader';
+import {
+  parseBookId, normalizePlatform, reconcileNovelTasks, keepActiveOnly,
+  type BackendTaskRow,
+} from './downloadCenter';
 
 export interface DownloadTask {
   bookId: string;
   bookName: string;
-  status: 'pending' | 'downloading' | 'completed' | 'completed_with_errors' | 'failed' | 'cancelled' | 'partial' | 'analyzing';
+  status: 'pending' | 'downloading' | 'completed' | 'completed_with_errors' | 'failed' | 'cancelled' | 'partial' | 'analyzing' | 'interrupted';
+  /** 来源平台 fanqie/qidian/jjwxc/qimao/faloo/yanyan；''=未知（存量裸 id 不猜番茄） */
+  platform?: string;
+  /** 落点（书目录），后端任务表登记，供打开文件夹 */
+  destPath?: string;
   percent: number;
   currentChapter: number;
   totalChapters: number;
@@ -31,9 +42,11 @@ interface DownloadState {
   /** V26.8: 清理后端重启导致的孤儿失败任务 */
   cleanupOrphanFailed: () => Promise<void>;
   /** 添加并启动一个下载任务 */
-  addTask: (bookId: string, bookName: string, author?: string, description?: string, maxChapters?: number) => Promise<void>;
+  addTask: (bookId: string, bookName: string, author?: string, description?: string, maxChapters?: number, platform?: string) => Promise<void>;
   /** 注册一个外部启动的下载任务（如拆书解构），仅跟踪进度不触发下载 */
-  registerTask: (bookId: string, bookName: string, maxChapters?: number) => void;
+  registerTask: (bookId: string, bookName: string, maxChapters?: number, platform?: string) => void;
+  /** 历史对账：以后端任务表为准合并（跨客户端同历史、遗留进行中标已中断） */
+  reconcileFromBackend: () => Promise<BackendTaskRow[] | null>;
   /** 取消指定任务 */
   cancelTask: (bookId: string) => Promise<void>;
   /** V11.2: 精准补全缺失/残缺章节（不重复下载已有章节） */
@@ -43,9 +56,9 @@ interface DownloadState {
   /** 由外部管线（如拆书）把真实失败原因写进任务行，
    *  避免只剩「下载任务丢失（服务器重启）」这种误导性文案 */
   markFailed: (bookId: string, message: string) => void;
-  /** 清空所有已完成任务 */
+  /** 清除历史：只清已结束（完成/失败/取消/中断），进行中保留且不停轮询 */
   clearFinished: () => void;
-  /** 清除所有下载历史记录（包括活跃任务） */
+  /** @deprecated 旧「清除全部」会清掉活跃任务却不取消后端（孤儿）；现等同 clearFinished */
   clearAll: () => void;
   /** 轮询所有活跃任务进度 */
   pollProgress: () => Promise<void>;
@@ -56,11 +69,11 @@ interface DownloadState {
 // 轮询定时器
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-// 后端进度存储的键 = 裸书号（拆书/补齐通道按 raw_book_id 写进度，会剥掉平台前缀）。
-// 素材卡里的 book_id 带 fanqie_ 前缀，注册前统一剥离，否则轮询永远读不到进度。
-const PLATFORM_PREFIX_RE = /^(fanqie|qidian|jjwxc)_/;
+// 后端进度键口径：只剥 fanqie_（拆书管线 raw_book_id 同口径）；
+// 起点/晋江/七猫等外部平台保留前缀——旧实现把 qidian_/jjwxc_ 一并剥掉，
+// 平台信息丢失、进度查不到、详情还串台成番茄。平台单独存 task.platform。
 function normalizeBookKey(bookId: string): string {
-  return String(bookId ?? '').replace(PLATFORM_PREFIX_RE, '');
+  return parseBookId(bookId).progressKey;
 }
 
 // 任务刚提交到后端写入进度之间存在空窗（拆书排队 / 请求在途），
@@ -100,7 +113,11 @@ function loadPersistedTasks(): DownloadTask[] {
       const key = normalizeBookKey(t?.bookId);
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      out.push({ ...t, bookId: key });
+      out.push({
+        ...t,
+        bookId: key,
+        platform: normalizePlatform(t?.platform) || parseBookId(t?.bookId).platform || '',
+      });
     }
     return out.slice(0, 40);
   } catch {
@@ -136,6 +153,8 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
 
   // V26.8: 清理「后端重启导致的孤儿失败任务」（后端已无此任务 → 记录无效）
   cleanupOrphanFailed: async () => {
+    // 先与后端任务表对账（历史真源），再做旧的孤儿失败清理
+    await get().reconcileFromBackend();
     const failed = get().tasks.filter((t) => t.status === "failed");
     if (!failed.length) return;
     const orphanIds: string[] = [];
@@ -216,8 +235,10 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
   },
   requestManagerOpen: () => set({ managerOpenRequest: Date.now() }),
 
-  addTask: async (rawBookId: string, bookName: string, author?: string, description?: string, maxChapters?: number) => {
-    const bookId = normalizeBookKey(rawBookId);
+  addTask: async (rawBookId: string, bookName: string, author?: string, description?: string, maxChapters?: number, platform?: string) => {
+    const parsed = parseBookId(rawBookId);
+    const bookId = parsed.progressKey;
+    const taskPlatform = normalizePlatform(platform) || parsed.platform;
     get().requestManagerOpen(); // V26.8: 触发下载 → 自动打开下载管理
     // 同步守卫：同一 bookId 正在添加时直接返回，杜绝双击竞态重复建任务
     if (addingBookIds.has(bookId)) return;
@@ -244,6 +265,7 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
       const task: DownloadTask = {
         bookId,
         bookName,
+        platform: taskPlatform,
         status: 'pending',
         percent: 0,
         currentChapter: 0,
@@ -257,7 +279,11 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
       set({ tasks: [task, ...get().tasks] });
 
       try {
-        await startDownload(bookId, maxChapters, bookName, author, description);
+        // 外部平台带前缀启动，后端据此走多平台管线；番茄/未知用裸 id
+        const startId = taskPlatform && taskPlatform !== 'fanqie' && !bookId.startsWith(`${taskPlatform}_`)
+          ? `${taskPlatform}_${parsed.rawId}`
+          : bookId;
+        await startDownload(startId, maxChapters, bookName, author, description, taskPlatform || undefined);
         set({
           tasks: get().tasks.map(t =>
             t.bookId === bookId ? { ...t, status: 'downloading', message: '下载中...' } : t
@@ -281,8 +307,10 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
     }
   },
 
-  registerTask: (rawBookId: string, bookName: string, maxChapters?: number) => {
-    const bookId = normalizeBookKey(rawBookId);
+  registerTask: (rawBookId: string, bookName: string, maxChapters?: number, platform?: string) => {
+    const parsed = parseBookId(rawBookId);
+    const bookId = parsed.progressKey;
+    const taskPlatform = normalizePlatform(platform) || parsed.platform;
     get().requestManagerOpen();
     // V26.8.3 → V26.9 扩展：registerTask 表示「新一轮管线开跑」，旧行一律替换。
     // 原先只清 failed/cancelled，保留 completed → 实测后果：同一本书第二次点
@@ -296,6 +324,7 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
     const task: DownloadTask = {
       bookId,
       bookName,
+      platform: taskPlatform,
       status: 'pending',
       percent: 0,
       currentChapter: 0,
@@ -307,9 +336,33 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
     };
 
     set({ tasks: [task, ...get().tasks] });
+    // 登记后端任务表（标题/平台），另一客户端打开下载中心能看到同一条
+    void recordDownloadTask({
+      kind: 'novel', ref_id: bookId, title: bookName,
+      platform: taskPlatform, status: 'downloading',
+      message: task.message,
+    }).catch(() => {});
     ensurePolling(get);
     // 立即执行一次轮询，快速获取后端进度
     setTimeout(() => get().pollProgress(), 500);
+  },
+
+  reconcileFromBackend: async () => {
+    try {
+      const { tasks: rows } = await listDownloadTasks(100);
+      const merged = reconcileNovelTasks(get().tasks, rows, Date.now());
+      set({ tasks: merged as DownloadTask[] });
+      persistTasks(get().tasks);
+      if (merged.some((t) => ACTIVE_STATUSES.has(t.status as DownloadTask['status']))) {
+        ensurePolling(get);
+      } else {
+        stopPollingIfIdle(get);
+      }
+      return rows;
+    } catch {
+      // 后端不可达时保留本地缓存，不把历史清掉
+      return null;
+    }
   },
 
   cancelTask: async (rawBookId: string) => {
@@ -369,7 +422,11 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
 
   removeTask: (rawBookId: string) => {
     const bookId = normalizeBookKey(rawBookId);
+    const task = get().tasks.find(t => t.bookId === bookId);
+    // 进行中不移除（先取消），杜绝前端清掉、后端还在跑的孤儿
+    if (task && ACTIVE_STATUSES.has(task.status)) return;
     set({ tasks: get().tasks.filter(t => t.bookId !== bookId) });
+    void deleteDownloadTaskRecord('novel', bookId).catch(() => {});
   },
 
   markFailed: (rawBookId: string, message: string) => {
@@ -383,15 +440,13 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
   },
 
   clearFinished: () => {
-    set({ tasks: get().tasks.filter(t => ACTIVE_STATUSES.has(t.status)) });
+    // 只清已结束；进行中保留、轮询不停（旧 clearAll 清活跃+停轮询是孤儿根源）
+    set({ tasks: keepActiveOnly(get().tasks) });
+    persistTasks(get().tasks);
   },
 
   clearAll: () => {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    set({ tasks: [] });
+    get().clearFinished();
   },
 
   pollProgress: async () => {
@@ -415,8 +470,8 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
         // 空窗内查到 idle 属正常，不能判成「任务丢失」
         if (rawStatus === 'idle' && ACTIVE_STATUSES.has(task.status)) {
           if (Date.now() - task.startedAt > IDLE_GRACE_MS) {
-            status = 'failed';
-            p.message = '下载任务丢失（服务器重启），请重新下载';
+            status = 'interrupted';
+            p.message = '任务已中断（后端已无此任务，可能已重启），可重试';
           } else {
             // 保持原进行中状态继续轮询（idle 不在前端状态枚举里，写入会让任务脱轮）
             status = task.status;
@@ -424,7 +479,7 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
           }
         }
 
-        const isTerminal = ['completed', 'completed_with_errors', 'failed', 'cancelled', 'partial'].includes(status);
+        const isTerminal = ['completed', 'completed_with_errors', 'failed', 'cancelled', 'partial', 'interrupted'].includes(status);
         // 首帧保护：刚注册、且从未见过后端非终态的任务，宽限期内不采信终态——
         // 那一帧读到的极可能是上一条操作（补缺章/上一轮拆书）遗留在同一进度键上的
         // 残留状态，一旦接受就永久停止轮询（实测：拆书正常在跑，面板冻在「下载完成 · 共 100 章」）
@@ -466,6 +521,9 @@ export const useNovelDownloadStore = create<DownloadState>()((set, get) => ({
                   elapsedSeconds: liveElapsed,
                   sawAnalyzing: t.sawAnalyzing || status === 'analyzing',
                   sawLive: t.sawLive || !isTerminal,
+                  platform: normalizePlatform(p.platform) || t.platform || '',
+                  destPath: p.dest_path || t.destPath,
+                  bookName: p.book_name || t.bookName,
                 }
               : t
           ),
@@ -500,3 +558,5 @@ if (useNovelDownloadStore.getState().tasks.some(t => ACTIVE_STATUSES.has(t.statu
   ensurePolling(() => useNovelDownloadStore.getState());
   void useNovelDownloadStore.getState().pollProgress();
 }
+// 刷新/重启恢复：与后端任务表对账（另一客户端的历史、遗留进行中标已中断）
+void useNovelDownloadStore.getState().reconcileFromBackend();

@@ -2,8 +2,9 @@
  * 作品孵化项目类型定义（第一阶段·第二步数据模型）
  *
  * 第一阶段：书架「＋新建作品」→ 创建孵化项目容器 → 选择创作来源。
- * 第二步（作品孵化中心）：在来源处理完成后进入持续自动保存的工作区，
- * 由「孵化进度导航（七大核心信息类）+ 来源资料区 + 当前阶段工作区 + AI助手 + 作品蓝图」组成。
+ * 第二步（作品孵化中心）：在来源处理完成后进入持续自动保存的工作区。
+ * 长篇 6 步（来源与书名→世界观→金手指→核心人设→主线大纲→孵化完成），
+ * 短篇 4 步（来源与标题→核心人设与冲突→节拍与反转大纲→完整短篇成稿）。
  *
  * 七大核心信息类（确认版基线）：分类与标签 / 书名 / 作品简介 / 世界观 / 金手指 / 核心人设 / 主线大纲。
  * AI 不是独立阶段：分析/检查/生成/优化能力贯穿整个孵化中心。
@@ -43,7 +44,7 @@ export type IncubationStageKey =
 /** 阶段进度状态：未开始 / 进行中 / 已完成 */
 export type StageProgressState = 'not_started' | 'in_progress' | 'completed';
 
-/** 阶段内容（本阶段通用结构，具体字段后续确认） */
+/** 阶段内容（draft 草稿 + fields 分区字段） */
 export interface StageContent {
   /** 通用草稿文本 */
   draft?: string;
@@ -98,7 +99,7 @@ export interface ProjectBlueprint {
   selling_point: string;
   /** 故事核心（并入简介「故事核心一致性」检查，字段保留兼容旧数据） */
   story_core: string;
-  /** 世界观方向（世界观模块入口摘要，详细子内容后续确认） */
+  /** 世界观方向（世界观模块入口摘要） */
   world_direction: string;
   /** 人物方向（核心人设模块摘要，字段保留兼容旧数据） */
   character_direction: string;
@@ -179,12 +180,20 @@ export interface ShortDraftData {
   total_words: number;
   updated_at: string;
   model?: string;
+  /** 生成时用的精确目标字数/分节数（与定位卡一致，刷新后仍可核对） */
+  target_words?: number;
+  section_count?: number;
+  /** 单节修改要求（刷新不丢） */
+  rewrite_notes?: Record<string, string>;
 }
 
 /** AI 助手内容（spec 七：AI生成内容与用户内容必须分离，不能互相覆盖） */
 export interface AICopilotContent {
   /** AI 生成的建议内容 */
   generated?: string;
+  /** 全自动孵化结构化字段（与 generated 同步落盘，刷新后采纳仍能写进 fields；
+   *  此前只存格式化文本，刷新后采纳合并空 fields 却报成功） */
+  generated_fields?: Record<string, string>;
   /** 用户接受/确认后的最终内容 */
   accepted?: string;
   /** 结构化素材卡片（V2 新增：替代 sources_text 字符串拼接） */
@@ -207,7 +216,7 @@ export interface AICopilotContent {
   source_card_dims?: Record<string, unknown>;
   source_inject_scale?: string;
   source_materials?: unknown[];
-  /** 短篇孵化第 5 步完整短篇成稿（支持在线阅读、手动修改、单节重写与导出） */
+  /** 短篇孵化第 4 步完整短篇成稿（支持在线阅读、手动修改、单节重写与导出） */
   short_draft?: ShortDraftData;
 }
 
@@ -253,6 +262,20 @@ export function createEmptyBlueprint(): ProjectBlueprint {
 }
 
 export type ProjectAiContent = Partial<Record<IncubationStageKey, AICopilotContent>> & {
+  /** AI 质检结论（带内容指纹，内容改后自动失效；刷新恢复） */
+  quality_gate?: {
+    state: 'passed' | 'failed' | 'unavailable';
+    fingerprint: string;
+    checked_at: string;
+    summary?: string;
+    checks?: Array<{ name: string; passed: boolean; detail?: string }>;
+  };
+  /** 成品质感检查结果（刷新恢复；指纹对不上时标失效） */
+  prose_check?: { fingerprint: string; checked_at: string; result: unknown };
+  /** 封面概念列表（刷新恢复，不再只活在组件 state） */
+  cover_concepts?: Array<Record<string, unknown>>;
+  /** 各阶段 AI 生成预览（未采纳也落盘，刷新可恢复预览；采纳/拒绝后清除） */
+  generated_previews?: Partial<Record<IncubationStageKey, { text: string; fields?: Record<string, string>; created_at: string }>>;
   source_cards?: SourceCardItem[];
   sources_text?: string;
   source_dim_routing?: Record<string, unknown>;
@@ -304,4 +327,8 @@ export interface IncubationProject {
   archived: boolean;
   created_at: string;
   updated_at: string;
+  /** 叶子路径 → 最后修改时间（字段级并发合并依据，见 utils/incubationGate） */
+  _field_ts?: Record<string, string>;
+  /** 服务端同步修订号（CAS：推送带 base_rev，冲突时服务端字段级合并） */
+  _sync_rev?: number;
 }

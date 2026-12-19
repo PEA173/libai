@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Button,
   Tag,
@@ -18,8 +18,18 @@ import {
   OrderedListOutlined,
   ThunderboltOutlined,
   CompassOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { client } from '@/api/client';
+import {
+  applySafeFixes,
+  collectSafeFixKinds,
+  getCategoryLabel,
+  runOfficialHardChecks,
+  type OfficialHardCheckCategory,
+  type OfficialHardCheckFixKind,
+  type OfficialHardCheckSeverity,
+} from '@/utils/officialHardChecks';
 import EditorBottomDock from './components/EditorBottomDock';
 
 export interface MicroAestheticDrawerProps {
@@ -30,7 +40,25 @@ export interface MicroAestheticDrawerProps {
   novelId?: string;
   onJumpToExcerpt?: (excerpt: string) => void;
   onApplyPatch?: (originalText: string, replacementText: string) => boolean | void;
+  /** 整章正文替换通道（一键修正可自动处理项时使用，缺失则回退到 onApplyPatch） */
+  onReplaceContent?: (nextText: string) => void;
 }
+
+/** 官方硬检测分组展示顺序：高敏阻断优先 */
+const HARD_CHECK_CATEGORY_ORDER: readonly OfficialHardCheckCategory[] = [
+  'sensitive',
+  'official',
+  'platform',
+];
+
+const SEVERITY_TAG_META: Record<
+  OfficialHardCheckSeverity,
+  { color: string; label: string }
+> = {
+  critical: { color: 'red', label: '阻断' },
+  warning: { color: 'orange', label: '提醒' },
+  info: { color: 'blue', label: '建议' },
+};
 
 export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
   open,
@@ -40,9 +68,15 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
   novelId,
   onJumpToExcerpt,
   onApplyPatch,
+  onReplaceContent,
 }) => {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
+
+  const hardCheckReport = useMemo(
+    () => runOfficialHardChecks(open ? chapterContent || '' : ''),
+    [chapterContent, open],
+  );
 
   const storageKey = `aesthetic_whitelist_${novelId || 'default'}`;
   const [whitelist, setWhitelist] = useState<string[]>(() => {
@@ -129,6 +163,25 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
       onApplyPatch(previewText, replaced);
       message.success(`已一键去除套话词「${leadingWord}」`);
     }
+  };
+
+  /** 确定性排版修正：只清符号/补引号/接断行/拆长段，绝不改写正文措辞 */
+  const handleApplyHardFix = (kinds: OfficialHardCheckFixKind[]) => {
+    if (!chapterContent || kinds.length === 0) return;
+    const nextText = applySafeFixes(chapterContent, kinds);
+    if (nextText === chapterContent) {
+      message.info('未产生可自动修正的变化，请按证据手工处理');
+      return;
+    }
+    if (onReplaceContent) {
+      onReplaceContent(nextText);
+    } else if (onApplyPatch) {
+      onApplyPatch(chapterContent, nextText);
+    } else {
+      message.warning('当前编辑器未接入正文替换通道，请手工修改');
+      return;
+    }
+    message.success(`已完成 ${kinds.length} 类排版修正，正文文字未做任何改写`);
   };
 
   const score = result?.aesthetic_score ?? 100;
@@ -235,6 +288,169 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
               ))}
             </div>
           )}
+
+          {/* 官方硬检测：16 条平台过签硬规则（本地毫秒级，0 模型调用） */}
+          <div
+            style={{
+              padding: '12px 16px',
+              borderRadius: 8,
+              backgroundColor: 'var(--ds-bg-elevated)',
+              border: `1px solid ${hardCheckReport.criticalCount > 0 ? 'var(--ds-error)' : 'var(--ds-border-subtle)'}`,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <Space size={6} wrap>
+                <SafetyCertificateOutlined
+                  style={{
+                    color: hardCheckReport.criticalCount > 0 ? 'var(--ds-error)' : 'var(--ds-success)',
+                  }}
+                />
+                <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>官方硬检测</span>
+                <Tag color={hardCheckReport.pass ? 'green' : 'red'}>
+                  {hardCheckReport.pass ? '无阻断项' : '阻断导出'}
+                </Tag>
+                {hardCheckReport.criticalCount > 0 && (
+                  <Tag color="red">阻断 {hardCheckReport.criticalCount}</Tag>
+                )}
+                {hardCheckReport.warningCount > 0 && (
+                  <Tag color="orange">提醒 {hardCheckReport.warningCount}</Tag>
+                )}
+                {hardCheckReport.infoCount > 0 && (
+                  <Tag color="blue">建议 {hardCheckReport.infoCount}</Tag>
+                )}
+              </Space>
+              {hardCheckReport.fixableCount > 0 && (
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<ThunderboltOutlined />}
+                  onClick={() => handleApplyHardFix(collectSafeFixKinds(hardCheckReport))}
+                >
+                  一键修正可自动处理项（{hardCheckReport.fixableCount}）
+                </Button>
+              )}
+            </div>
+
+            {hardCheckReport.totalCount === 0 ? (
+              <div style={{ marginTop: 10, fontSize: 12, color: 'var(--ds-text-secondary)' }}>
+                16 条官方硬检测全部通过：无装饰符号、无伪精确量化、无清单体、无引号缺失，未触及暗审高敏词。
+              </div>
+            ) : (
+              <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {HARD_CHECK_CATEGORY_ORDER.map((category) => {
+                  const list = hardCheckReport.issues.filter((issue) => issue.category === category);
+                  if (list.length === 0) return null;
+                  return (
+                    <div key={category}>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 600,
+                          color: 'var(--ds-text-secondary)',
+                          marginBottom: 6,
+                        }}
+                      >
+                        {getCategoryLabel(category)}（{list.length}）
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {list.map((issue, idx) => {
+                          const fixKind =
+                            issue.fixable && issue.fix ? issue.fix : null;
+                          return (
+                            <div
+                              key={`${issue.code}-${issue.paragraph}-${idx}`}
+                              style={{
+                                padding: '8px 10px',
+                                borderRadius: 6,
+                                backgroundColor: 'var(--ds-bg-layout)',
+                                border: '1px solid var(--ds-border-subtle)',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  flexWrap: 'wrap',
+                                }}
+                              >
+                                <Space size={4} wrap style={{ flex: 1, minWidth: 220 }}>
+                                  <Tag color={SEVERITY_TAG_META[issue.severity].color}>
+                                    {SEVERITY_TAG_META[issue.severity].label}
+                                  </Tag>
+                                  <Tag>P{issue.paragraph}</Tag>
+                                  <span
+                                    style={{
+                                      fontSize: 12,
+                                      fontWeight: 600,
+                                      color: 'var(--ds-text-primary)',
+                                    }}
+                                  >
+                                    {issue.title}
+                                  </span>
+                                  <span style={{ fontSize: 12, color: 'var(--ds-error)' }}>
+                                    {issue.evidence}
+                                  </span>
+                                </Space>
+                                <Space size={4}>
+                                  {onJumpToExcerpt && (
+                                    <Button
+                                      size="small"
+                                      icon={<CompassOutlined />}
+                                      onClick={() => onJumpToExcerpt(issue.excerpt)}
+                                    >
+                                      定位
+                                    </Button>
+                                  )}
+                                  {fixKind && (
+                                    <Button
+                                      size="small"
+                                      type="primary"
+                                      icon={<ThunderboltOutlined />}
+                                      onClick={() => handleApplyHardFix([fixKind])}
+                                    >
+                                      一键修正此类
+                                    </Button>
+                                  )}
+                                </Space>
+                              </div>
+                              <div
+                                style={{
+                                  marginTop: 4,
+                                  fontSize: 12,
+                                  color: 'var(--ds-text-secondary)',
+                                }}
+                              >
+                                证据：{issue.excerpt}
+                              </div>
+                              <div
+                                style={{
+                                  marginTop: 2,
+                                  fontSize: 12,
+                                  color: 'var(--ds-text-tertiary)',
+                                }}
+                              >
+                                {issue.suggestion}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* 发现警告统计 */}
           {result.warnings && result.warnings.length > 0 ? (

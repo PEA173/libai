@@ -78,7 +78,7 @@ vi.mock('../MCPSettingsSection', () => ({ MCPSettingsSection: () => <div data-te
 vi.mock('../../plugins/Plugins', () => ({ PluginsSettingsSection: () => <div data-testid="section-plugins" /> }));
 vi.mock('../BeautyFontSection', () => ({ BeautyFontSection: () => <div data-testid="section-fonts" /> }));
 vi.mock('../HealthDiagnostic', () => ({ default: () => <div data-testid="section-health" /> }));
-vi.mock('../ObsidianSettings', () => ({ default: () => <div data-testid="section-obsidian" /> }));
+vi.mock('../ArisSettingsSection', () => ({ default: () => <div data-testid="section-aris" /> }));
 
 import Settings from '../Settings';
 import SideBar from '@/components/layout/SideBar';
@@ -106,25 +106,16 @@ function settingsNav(): HTMLElement {
 }
 
 function topRows(): HTMLElement[] {
-  return Array.from(settingsNav().querySelectorAll<HTMLElement>(':scope > button'));
+  return Array.from(settingsNav().querySelectorAll<HTMLElement>('button[data-settings-section]'));
 }
 
-/** 展开所有分组（一级只有 5 行，子项在分组自己的 nav 里） */
-function expandAll(): void {
-  for (const row of topRows()) {
-    if (row.getAttribute('aria-expanded') === 'false') fireEvent.click(row);
-  }
-}
+function expandAll(): void { /* 批3：分区导航在设置页内左列，全部直接渲染 */ }
 
 function rowByTabKey(key: string): HTMLElement | undefined {
-  return Array.from(settingsNav().querySelectorAll<HTMLElement>('button[data-tab-key]'))
-    .find((b) => b.getAttribute('data-tab-key') === key);
+  return Array.from(settingsNav().querySelectorAll<HTMLElement>('button[data-settings-section]'))
+    .find((b) => b.getAttribute('data-settings-section') === key);
 }
 
-function rowByNavId(id: string): HTMLElement | undefined {
-  return Array.from(settingsNav().querySelectorAll<HTMLElement>('button[data-nav-id]'))
-    .find((b) => b.getAttribute('data-nav-id') === id);
-}
 
 function activeRows(): HTMLElement[] {
   return Array.from(settingsNav().querySelectorAll<HTMLElement>('button[aria-current="page"]'));
@@ -141,39 +132,26 @@ describe('T-368 设置页：主区不再有横向 tab 条', () => {
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryAllByRole('tab')).toHaveLength(0);
     // 页面标题与说明留着（它们回答「这是哪个页面」）
-    expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument();
   });
 });
 
-describe('T-408 设置左栏：一级只有 5 个分组', () => {
-  it('一级行 = SETTINGS_NAV_GROUPS（5 行），不是把清单拆成看起来像 5 组的标题', () => {
+describe('批3 设置页内分区导航', () => {
+  it('分组小标题齐全，分区行全部直接渲染', () => {
     renderPage('/settings');
-    expect(topRows().map((row) => row.textContent?.trim())).toEqual(
-      SETTINGS_NAV_GROUPS.map((group) => group.label),
-    );
-    // 分组行语义按行型分两态（测试债收尾）：
-    //   折叠器行（data-tree-parent）= 有 aria-expanded、没有 aria-current；
-    //   单页直达行（如「远程访问」，SettingsGroupNode 的有意分支：一页零分区不出折叠箭头）
-    //   = 就是一个页面行，反向断言不带 aria-expanded，aria-current 只在真停在那页时出现。
-    for (const row of topRows()) {
-      if (row.getAttribute('data-tree-parent') === 'true') {
-        expect(row).toHaveAttribute('aria-expanded');
-        expect(row).not.toHaveAttribute('aria-current');
-      } else {
-        expect(row).not.toHaveAttribute('aria-expanded');
-      }
+    for (const group of SETTINGS_NAV_GROUPS) {
+      expect(settingsNav().textContent).toContain(group.label);
     }
+    expect(topRows().length).toBe(9);
   });
 });
 
 describe('T-368 设置页：左栏点哪块，主区就换哪块', () => {
   const cases = [
-    ['助手模式', 'assistant_mode'],
-    ['智能体安全与权限', 'agent_security'],
+    ['助手与权限', 'agent_security'],
     ['MCP外部连接服务', 'mcp'],
-    ['字体', 'fonts'],
     ['健康诊断', 'health'],
-    ['Obsidian', 'obsidian'],
+    ['Aris 人设与记忆', 'aris'],
   ] as const;
 
   it.each(cases)('点「%s」⇒ ?tab=%s 且主区渲染该分区', (label, key) => {
@@ -187,26 +165,25 @@ describe('T-368 设置页：左栏点哪块，主区就换哪块', () => {
     expect(rowByTabKey(key)).toHaveAttribute('aria-current', 'page');
   });
 
-  it('点「系统设置」（通用那一组的页面行）回到 general：主区渲染通用分区', () => {
+  it('点「通用」分区行回到 general：主区渲染通用分区', () => {
     renderPage('/settings?tab=agent_security');
-    expandAll();
-    const row = rowByNavId('settings');
+    const row = rowByTabKey('general');
     fireEvent.click(row as HTMLElement);
-    expect(screen.getByTestId('path').textContent).toBe('/settings');
-    expect(screen.getByText('⚙️ 通用与分析策略')).toBeInTheDocument();
+    expect(screen.getByTestId('path').textContent).toBe('/settings?tab=general');
+    expect(screen.getByText('通用与分析策略')).toBeInTheDocument();
   });
 
-  it('深链 /settings?tab=fonts ⇒ 主区是字体分区 + 左栏只高亮一条', () => {
+  it('旧深链 /settings?tab=fonts ⇒ 重定向通用页（字体已并入）+ 左栏只高亮通用', () => {
     renderPage('/settings?tab=fonts');
     expect(screen.getByTestId('section-fonts')).toBeInTheDocument();
     expandAll();
     const active = activeRows();
     expect(active).toHaveLength(1);
-    expect(active[0]).toHaveAttribute('data-tab-key', 'fonts');
+    expect(active[0]).toHaveAttribute('data-settings-section', 'general');
   });
 
   it('落在不存在的 ?tab= 上时夹回「通用」（不留空白主区）', () => {
     renderPage('/settings?tab=nope');
-    expect(screen.getByText('⚙️ 通用与分析策略')).toBeInTheDocument();
+    expect(screen.getByText('通用与分析策略')).toBeInTheDocument();
   });
 });

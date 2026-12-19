@@ -136,6 +136,31 @@ async def append_version(
     return version_no
 
 
+async def annotate_latest_version(
+    db, *, novel_id: str, chapter_id: str, note: str
+) -> Optional[int]:
+    """正文未变时把手动备注写到最新版本上，返回其版本号（无版本返回 None）。
+
+    自动保存留的版本 source 是 manual_save；作者手动标记的备注更有信息量，
+    覆盖之。备注为空/默认「手动快照」时不覆盖已有来源说明。
+    """
+    await ensure_schema(db)
+    async with db.execute(
+        f"""SELECT version_no, source FROM {VERSION_TABLE}
+            WHERE novel_id=? AND chapter_id=? ORDER BY version_no DESC LIMIT 1""",
+        (novel_id, chapter_id),
+    ) as cursor:
+        last = await cursor.fetchone()
+    if last is None:
+        return None
+    if note and note != "手动快照" and (last[1] or "") != note:
+        await db.execute(
+            f"UPDATE {VERSION_TABLE} SET source=? WHERE novel_id=? AND chapter_id=? AND version_no=?",
+            (note, novel_id, chapter_id, int(last[0])),
+        )
+    return int(last[0])
+
+
 async def list_versions(db, novel_id: str, chapter_id: str) -> List[Dict[str, Any]]:
     """版本摘要列表（按 version 倒序），**不返回正文**：避免正文全文把响应撑大。"""
     await ensure_schema(db)

@@ -83,6 +83,19 @@ body {
   font-family: var(--ds-font-sans);
 }
 
+html:not([data-theme='dark']) ::-webkit-scrollbar-thumb {
+  background: var(--ds-border-strong);
+}
+
+html:not([data-theme='dark']) ::-webkit-scrollbar-thumb:hover {
+  background: var(--ds-text-tertiary);
+}
+
+html:not([data-theme='dark']) ::selection {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text-primary);
+}
+
 [data-theme='dark'] ::-webkit-scrollbar-thumb {
   background: var(--ds-border-hover);
 }

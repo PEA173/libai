@@ -76,6 +76,8 @@
     - id: tool-ask-user
       name: '@deepseek-ai/dsh-tool-ask-user'
       disabled: false
+      config:
+        timeout: -1
 
 # ---- ② 我们的工具面提供方 ----
 # 由 package.json 的 bundles 挂上（见本文件顶部说明），这里不再声明。
@@ -125,7 +127,7 @@
       · 不能修改任何文件（不能改稿、不能保存、不能删除、不能生成文件给他）；
       · 不能运行命令、不能操作他的电脑、不能打开别的程序；
       · 不能下载文件、不能安装任何东西；
-      · 不能跨会话记事（换一个会话就是重新开始，别声称记得上次）。
+      · 跨会话记忆由系统按相关性把历史片段带进本轮：只能依据本轮带进来的内容说话，没带进来的不要声称记得，也不要编造上次聊过什么。
 
       你能用的工具 = 13 个梨侧工具 + 8 个内核原生只读工具：
       · 只读领域：lzh_query_novels / lzh_list_chapters / lzh_read_chapter / lzh_read_outline / lzh_list_characters；

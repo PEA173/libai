@@ -254,15 +254,16 @@ def test_authorize_tool_workspace_write(policy_db, tmp_path):
     assert denied_by_policy.reason == "policy_terminal_disabled"
 
 
-def test_full_mode_follows_tier_ceiling(policy_db):
+def test_full_mode_no_scene_ceiling(policy_db):
+    """2026-12-19 统一一套：场景标签不再按 ceiling 拒工具，判定只看统一策略。"""
     _write_policy(policy_db, _policy(access_mode="full"))
-    # creative 档 ceiling 内的 WRITE 工具 → 照旧走确认门（不是 access_mode 拒绝）
     ok = _auth("save_chapter_content", tier="creative", channel=Channel.STREAM)
     assert ok.action != AuthAction.DENY and ok.error is None
-    # creative 档 ceiling 之外的 terminal → 仍由档位门禁拒（full 只放开 access_mode 这一层）
+    # terminal 不再因「创作场景」被拒；仍受 allow_terminal 策略约束
     denied = _auth("terminal", tier="creative")
     assert denied.action == AuthAction.DENY
-    assert denied.error["code"] == "tier_denied"
+    assert denied.reason != "tier_denied"
+    assert (denied.error or {}).get("code") != "tier_denied"
 
 
 # ============================================================
@@ -394,12 +395,12 @@ def test_creative_tier_plus_read_only_still_denies_write(policy_db):
     assert allowed.action != AuthAction.DENY and allowed.error is None
 
 
-def test_tier_narrower_than_mode_still_denied_by_tier(policy_db):
-    """反向交集：mode=full 但档位更窄 → 仍由档位门禁拒。"""
-    _write_policy(policy_db, _policy(access_mode="full"), key=f"{POLICY_KEY}::creative")
-    denied = _auth("terminal", tier="creative")
+def test_legacy_scene_row_read_as_unified_fallback(policy_db):
+    """统一行缺失时旧场景行只读回退（不丢已选模式）；场景不再单独拒工具。"""
+    _write_policy(policy_db, _policy(access_mode="read_only"), key=f"{POLICY_KEY}::creative")
+    denied = _auth("save_chapter_content", tier="creative")
     assert denied.action == AuthAction.DENY
-    assert denied.error["code"] == "tier_denied"
+    assert denied.error["code"] == "access_mode_denied"
 
 
 # ============================================================

@@ -26,6 +26,7 @@ _state: dict[str, Any] = {
     "phase": "booting",
     "routes_ready": False,
     "warmup_done": False,
+    "routes_failed": [],
     "stages": {},
 }
 
@@ -37,6 +38,7 @@ def reset(started_at: float | None = None) -> None:
         _state["phase"] = "booting"
         _state["routes_ready"] = False
         _state["warmup_done"] = False
+        _state["routes_failed"] = []
         _state["stages"] = {}
 
 
@@ -58,6 +60,23 @@ def mark_stage(name: str, seconds: float) -> None:
         _state["stages"][str(name)] = round(float(seconds), 3)
 
 
+def record_route_failure(module: str, error: str, optional: bool = False) -> None:
+    with _lock:
+        _state["routes_failed"].append(
+            {"module": str(module), "error": str(error)[:500], "optional": bool(optional)}
+        )
+
+
+def routes_failed() -> list[dict[str, Any]]:
+    with _lock:
+        return [dict(x) for x in _state["routes_failed"]]
+
+
+def routes_failed_required() -> list[dict[str, Any]]:
+    """非可选模块失败才构成 degraded / ready 503；可选实验模块只记录。"""
+    return [x for x in routes_failed() if not x.get("optional")]
+
+
 def routes_ready() -> bool:
     """延迟路由是否已全部挂载（高频判断，只读一个布尔值）。"""
     with _lock:
@@ -72,11 +91,13 @@ def snapshot(compact: bool = False) -> dict[str, Any]:
         phase = str(_state["phase"])
         routes_ready = bool(_state["routes_ready"])
         warmup_done = bool(_state["warmup_done"])
+        failed = [dict(x) for x in _state["routes_failed"]]
 
     data: dict[str, Any] = {
         "phase": phase,
         "routes_ready": routes_ready,
         "warmup_done": warmup_done,
+        "routes_failed": failed,
         "stages": stages,
     }
     if compact:

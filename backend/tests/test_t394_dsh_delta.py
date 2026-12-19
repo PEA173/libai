@@ -117,6 +117,42 @@ def test_mismatch_falls_back_to_full_event():
     assert _content_of(B.map_dsh_ndjson(text)) == ["AAA", "BBB"]
 
 
+def test_short_streamed_snapshot_is_dropped():
+    """2026-12-17 实测：步骤快照 3273 字 < 已发增量 11372 字，快照只是旧前缀。
+
+    旧实现把短快照当新增量再发一次，前端出现整段重复；声明 streamed 的前缀快照必须吃掉。
+    """
+    text = _ndjson(
+        {"type": "text_delta", "text": "前半", "step": 1},
+        {"type": "text", "text": "前", "streamed": True},
+    )
+    assert _content_of(B.map_dsh_ndjson(text)) == ["前半"]
+
+
+def test_short_unstreamed_snapshot_is_not_dropped():
+    """没声明 streamed 的短整段仍按老路发，不能以「像前缀」为由吞掉正文。"""
+    text = _ndjson(
+        {"type": "text_delta", "text": "前半", "step": 1},
+        {"type": "text", "text": "前", "streamed": False},
+    )
+    assert _content_of(B.map_dsh_ndjson(text)) == ["前半", "前"]
+
+
+def test_final_delta_ignores_previous_step_narration():
+    """多步轮次：final 只与最后一步正文比对，前面工具旁白不能让整篇重发。"""
+    parts = ["已读完第一本，继续第二本。", "已读齐五本。", "### 一、拆解\n正文"]
+    final_text = "### 一、拆解\n正文"
+    assert B._final_delta_for_step(parts, 2, final_text, "正文") == ""
+    # 旧行为用整轮拼接比对；再叠上内核的短快照（脚本末段）后前缀彻底对不上，整篇 final 重发
+    legacy_parts = ["已读齐五本。", final_text, "### 一、拆解"]
+    assert B._compute_final_delta("".join(legacy_parts), final_text, "") == final_text
+
+
+def test_final_delta_appends_only_missing_tail_for_last_step():
+    parts = ["旁白", "第一段。"]
+    assert B._final_delta_for_step(parts, 1, "第一段。第二段。", "第一段。") == "第二段。"
+
+
 # ---------------------------------------------------------------- e. 重试清账
 def test_text_retract_resets_accounting_and_is_not_forwarded():
     text = _ndjson(

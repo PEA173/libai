@@ -74,6 +74,8 @@ export interface EditorEnhancementStrategy {
   locked_spans: LockedSpan[];
   paragraph_policy: ParagraphPolicy;
   custom_prompt: string;
+  goldfinger_secrecy?: GoldfingerSecrecyLevel;
+  only_scene_characters?: boolean;
 }
 
 /** 增强模式 */

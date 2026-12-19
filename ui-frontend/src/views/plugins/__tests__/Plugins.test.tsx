@@ -33,10 +33,6 @@ vi.mock('../../../api/plugins', async () => {
   };
 });
 
-const hooksMock = vi.fn();
-vi.mock('../../../api/agent', () => ({
-  getRegisteredHooks: (...a: any[]) => hooksMock(...a),
-}));
 
 import Plugins from '../Plugins';
 
@@ -94,7 +90,6 @@ beforeEach(() => {
     code: 0, message: '插件已创建',
     data: { success: true, path: 'data/plugins/x', files: ['plugin.json'], kind: 'skill' },
   });
-  hooksMock.mockReset().mockResolvedValue({ hooks: [{ hook_name: 'after_write', handlers: ['h1', 'h2'] }], total: 1 });
   translateMock.mockReset();
   nativeInstallMock.mockReset();
   // 默认本机插件包清单：能用的留下，灰档条目页面不渲染
@@ -179,10 +174,10 @@ describe('宿主原生插件 → 等效插件（可选项 ④）', () => {
 });
 
 describe('Plugins 插件页', () => {
-  it('渲染四个版块与已安装插件的状态标签', async () => {
+  it('渲染版块与已安装插件的状态标签（内置能力第二入口已删，B36）', async () => {
     renderPage();
-    expect(await screen.findByText('梨白内置能力')).toBeInTheDocument();
-    expect(screen.getByText('已安装插件')).toBeInTheDocument();
+    expect(await screen.findByText('已安装插件')).toBeInTheDocument();
+    expect(screen.queryByText('梨白内置能力')).not.toBeInTheDocument();
     expect(screen.getByText('实验性插件')).toBeInTheDocument();
     expect(await screen.findByText('钩子插件')).toBeInTheDocument();
 
@@ -190,18 +185,25 @@ describe('Plugins 插件页', () => {
     // 灰档（当前无可用能力）的插件行不渲染，也不出现失败字样
     expect(screen.queryByText('原生宿主插件')).not.toBeInTheDocument();
     expect(screen.queryByText('启用失败')).not.toBeInTheDocument();
-    // 钩子插件只读汇总
-    expect(screen.getByText('after_write')).toBeInTheDocument();
+    // 钩子插件只读汇总：中文人话名，不露英文 hook_name
+    expect(screen.queryByText('after_write')).not.toBeInTheDocument();
+    expect(screen.getByText('自定义自动化')).toBeInTheDocument();
+    expect(screen.getByText(/已挂载 2 个处理器/)).toBeInTheDocument();
   });
 
-  it('内置插件行整行可点（无按钮），实验性插件不放用不了的开关', async () => {
+  it('插件页不再渲染钩子卡（钩子注册表已下线）', async () => {
     renderPage();
-    await screen.findByText('梨白内置能力 · MCP 协议');
+    expect(await screen.findByText('已安装插件')).toBeInTheDocument();
+    expect(screen.queryByText('钩子插件')).not.toBeInTheDocument();
+  });
+
+  it('实验性插件不放用不了的开关，内置能力不再有第二入口', async () => {
+    renderPage();
+    await screen.findByText('已安装插件');
+    expect(screen.queryByText(/MCP 协议/)).not.toBeInTheDocument();
     // 可见的已安装 1 行有开关（灰档不渲染）；实验性行按「能用的才展示」不再放禁用开关
     expect(screen.getAllByRole('switch')).toHaveLength(1);
     expect(screen.queryByText('已内置')).not.toBeInTheDocument();
-    // 内置可配置行整行是 button 角色（不放「配置」按钮）
-    expect(screen.getByRole('button', { name: /MCP 协议/ })).toBeInTheDocument();
     // 界面上不出现任何禁用的假开关
     const switches = screen.getAllByRole('switch');
     expect(switches.filter((s) => (s as HTMLButtonElement).disabled)).toHaveLength(0);

@@ -432,7 +432,7 @@ export function runAssistantChatStream(
   anchors?: Record<string, unknown>,
   contextText?: string,
   novelId?: string,
-  opts?: { modelId?: string; webSearch?: boolean; authorRules?: boolean; chatSessionId?: string; action?: string },
+  opts?: { modelId?: string; webSearch?: boolean; authorRules?: boolean; chatSessionId?: string; action?: string; incubationProjectId?: string },
   callbacks?: AssistantChatStreamCallbacks,
   signal?: AbortSignal
 ): AbortController {
@@ -459,6 +459,8 @@ export function runAssistantChatStream(
     ...(opts?.authorRules === false ? { author_rules: false } : {}),
     // P1-8：会话账本归属键（孵化面板传项目级稳定键，空则账本不记）
     ...(opts?.chatSessionId ? { chat_session_id: opts.chatSessionId } : {}),
+    // 记忆隔离：项目归属（后端按 project:<id> 召回/写入）
+    ...(opts?.incubationProjectId ? { project_id: opts.incubationProjectId } : {}),
   };
 
   const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -608,7 +610,8 @@ export interface QualityCheckItem {
 
 export interface QualityCheckResult {
   checks: QualityCheckItem[];
-  passed: boolean;
+  /** null = 无结论（解析失败/无检查项），不是未通过 */
+  passed: boolean | null;
   summary: string;
   degraded?: boolean;
 }
@@ -624,7 +627,7 @@ export async function aiQualityCheck(
     if (!d) return null;
     return {
       checks: Array.isArray(d.checks) ? d.checks : [],
-      passed: !!d.passed,
+      passed: d.passed === null || d.passed === undefined ? null : !!d.passed,
       summary: d.summary ?? '',
       degraded: !!d.degraded,
     };
@@ -779,6 +782,32 @@ export interface PoolSourceReason {
   suggestion?: string;
 }
 
+/** 市场分析参考（题材 / 脑洞 / 点子方向）——每次 AI 发散或熔炼附带 */
+export interface MarketAnalysisRef {
+  themes: string[];
+  brainholes: string[];
+  idea_directions: string[];
+  source?: string;
+  note?: string;
+}
+
+/** 脑洞完整概括 20 项中的一项 */
+export interface BrainholeSummaryItem {
+  index: number;
+  field: string;
+  content: string;
+}
+
+export interface MarketCognitionResponse {
+  code: number;
+  message?: string;
+  data: {
+    markdown: string;
+    meta: Record<string, unknown>;
+    market_reference: MarketAnalysisRef;
+  };
+}
+
 export interface PoolSourceResult {
   cards: PoolSourceCard[];
   degraded?: boolean;
@@ -790,6 +819,17 @@ export interface PoolSourceResult {
   /** 本轮生成策略（灵感构思 v2）：what_if / mashup / flip / collision / limit / emotion，仅 ai 来源 */
   strategy?: string;
   strategy_label?: string;
+  /** 市场分析参考（题材/脑洞/点子方向） */
+  market_analysis?: MarketAnalysisRef;
+  /** 模型列出的思考过的脑洞（含淘汰项） */
+  ideas_considered?: string[];
+  /** 选中的脑洞与理由 */
+  chosen_idea?: string;
+  /** 脑洞完整概括（20 项） */
+  brainhole_summary?: BrainholeSummaryItem[];
+  summary_item_count?: number;
+  /** 数据侧市场认知元信息（版块/日期/统计） */
+  market_cognition?: Record<string, unknown>;
 }
 
 /** pool-source 可选的创作约束（用户强制指定的创作要素） */
@@ -877,6 +917,12 @@ export interface PoolSourceStreamEvent {
     degraded?: boolean;
     blocked?: boolean;
     reason?: { code: string; msg: string };
+    market_analysis?: MarketAnalysisRef;
+    ideas_considered?: string[];
+    chosen_idea?: string;
+    brainhole_summary?: BrainholeSummaryItem[];
+    summary_item_count?: number;
+    market_cognition?: Record<string, unknown>;
   };
 }
 
@@ -1016,7 +1062,50 @@ export async function streamPoolSource(
     violations: Array.isArray(d.violations) ? d.violations.map(String) : [],
     strategy: typeof (d as any).strategy === 'string' ? (d as any).strategy : undefined,
     strategy_label: typeof (d as any).strategy_label === 'string' ? (d as any).strategy_label : undefined,
+    market_analysis: d.market_analysis,
+    ideas_considered: Array.isArray(d.ideas_considered) ? d.ideas_considered.map(String) : [],
+    chosen_idea: typeof d.chosen_idea === 'string' ? d.chosen_idea : '',
+    brainhole_summary: Array.isArray(d.brainhole_summary) ? d.brainhole_summary : [],
+    summary_item_count: typeof d.summary_item_count === 'number' ? d.summary_item_count : (Array.isArray(d.brainhole_summary) ? d.brainhole_summary.length : 0),
+    market_cognition: d.market_cognition,
   };
+}
+
+/** AI 熔炼前置：按篇幅分流拉取市场认知数据包（榜单 + 昨日首秀 + 对标书选定章节正文） */
+export async function fetchMarketCognition(params: {
+  story_length?: string;
+  channel?: string;
+  category?: string;
+  genres?: string[];
+  tags?: string[];
+  chapter_start?: number;
+  chapter_end?: number;
+  include_chapters?: boolean;
+  /** 前端等待上限（毫秒），默认 15s；超时返回 null 走降级，不拖住熔炼入口 */
+  timeoutMs?: number;
+}): Promise<MarketCognitionResponse['data'] | null> {
+  try {
+    const res = await client.post(
+      '/incubate/market-cognition',
+      {
+        story_length: params.story_length || 'long',
+        channel: params.channel || '',
+        category: params.category || '',
+        genres: params.genres || [],
+        tags: params.tags || [],
+        chapter_start: params.chapter_start || 1,
+        chapter_end: params.chapter_end || 10,
+        include_chapters: params.include_chapters !== false,
+      },
+      { timeout: params.timeoutMs ?? 15000 },
+    );
+    const data = unwrapPayload(res) as MarketCognitionResponse['data'] | undefined;
+    if (data && typeof data.markdown === 'string') return data;
+    return null;
+  } catch (err) {
+    console.warn('[incubate] market-cognition failed:', err);
+    return null;
+  }
 }
 
 /** 获取拆书历史（用于加载缓存结果）

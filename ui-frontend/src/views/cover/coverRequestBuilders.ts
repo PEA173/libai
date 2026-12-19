@@ -33,6 +33,10 @@ export interface CoverRequestCommon {
   titleText: string;
   authorText: string;
   seed: number;
+  /** 批4-14：排版进 prompt 组装（负空间位置/画幅/平台），后端据此拼子句 */
+  titlePosition?: 'top' | 'center' | 'bottom';
+  verticalTitle?: boolean;
+  targetPlatforms?: string[];
 }
 
 export interface PromptRequestInput extends CoverRequestCommon {
@@ -91,6 +95,9 @@ export function buildPromptRequest(input: PromptRequestInput): Text2ImageRequest
     title: input.showTitle ? input.titleText.trim() : undefined,
     author: input.showTitle ? input.authorText.trim() : undefined,
     seed: input.seed,
+    title_position: input.titlePosition,
+    vertical_title: input.verticalTitle,
+    target_platforms: input.targetPlatforms?.length ? [...input.targetPlatforms] : undefined,
   };
   assertAbsent(body, BANNED_PROMPT_FORM_KEYS, '写描述');
   return body;
@@ -125,6 +132,9 @@ export function buildReferenceRequest(input: ReferenceRequestInput): GenerateV2R
     author: input.showTitle ? input.authorText.trim() : undefined,
     label: input.showTitle && input.labelText?.trim() ? input.labelText.trim() : undefined,
     seed: input.seed,
+    title_position: input.titlePosition,
+    vertical_title: input.verticalTitle,
+    target_platforms: input.targetPlatforms?.length ? [...input.targetPlatforms] : undefined,
   };
   assertAbsent(body, ['prompt'], '用参考图');
   return body;

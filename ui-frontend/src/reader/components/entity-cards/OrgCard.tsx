@@ -14,16 +14,16 @@ interface OrgCardProps {
 const LEAVE_ACTIONS = new Set(["离开", "阵亡", "叛出", "逐出", "退出", "离去", "战死"])
 
 const ORG_REL_COLORS: Record<string, string> = {
-  "盟友": "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300",
-  "联盟": "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300",
-  "友好": "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300",
-  "敌对": "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300",
-  "对立": "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300",
-  "战争": "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300",
-  "从属": "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300",
-  "隶属": "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300",
-  "上下级": "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300",
-  "竞争": "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300",
+  "盟友": "bg-[var(--ds-success-bg)] text-[color:var(--ds-success-500)] dark:bg-green-900/40 dark:text-green-300",
+  "联盟": "bg-[var(--ds-success-bg)] text-[color:var(--ds-success-500)] dark:bg-green-900/40 dark:text-green-300",
+  "友好": "bg-[var(--ds-success-bg)] text-[color:var(--ds-success-500)] dark:bg-green-900/40 dark:text-green-300",
+  "敌对": "bg-[var(--ds-error-bg)] text-[color:var(--ds-error-500)] dark:bg-red-900/40 dark:text-red-300",
+  "对立": "bg-[var(--ds-error-bg)] text-[color:var(--ds-error-500)] dark:bg-red-900/40 dark:text-red-300",
+  "战争": "bg-[var(--ds-error-bg)] text-[color:var(--ds-error-500)] dark:bg-red-900/40 dark:text-red-300",
+  "从属": "bg-[var(--ds-accent-soft)] text-[color:var(--ds-brand-600)] dark:bg-blue-900/40 dark:text-blue-300",
+  "隶属": "bg-[var(--ds-accent-soft)] text-[color:var(--ds-brand-600)] dark:bg-blue-900/40 dark:text-blue-300",
+  "上下级": "bg-[var(--ds-accent-soft)] text-[color:var(--ds-brand-600)] dark:bg-blue-900/40 dark:text-blue-300",
+  "竞争": "bg-[var(--ds-warning-bg)] text-[color:var(--ds-warning-500)] dark:bg-yellow-900/40 dark:text-yellow-300",
 }
 
 export const OrgCard = memo(function OrgCard({ profile, onEntityClick, onChapterClick, novelId }: OrgCardProps) {
@@ -48,7 +48,7 @@ export const OrgCard = memo(function OrgCard({ profile, onEntityClick, onChapter
       {/* Basic Info */}
       <div className="border-b py-3">
         <div className="mb-1 flex items-center gap-3">
-          <div className="bg-purple-100 dark:bg-purple-900/30 flex size-12 items-center justify-center rounded-full text-xl">
+          <div className="bg-[var(--ds-surface-subtle)] dark:bg-purple-900/30 flex size-12 items-center justify-center rounded-full text-xl">
             &#x1F3DB;
           </div>
           <div>
@@ -69,7 +69,7 @@ export const OrgCard = memo(function OrgCard({ profile, onEntityClick, onChapter
               <div key={member} className="text-sm flex items-center gap-1.5">
                 <EntityLink name={member} type="person" onClick={onEntityClick} />
                 {lastEvent.role && (
-                  <span className="text-[10px] px-1 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
+                  <span className="text-[10px] px-1 py-0.5 rounded bg-[var(--ds-surface-subtle)] text-[color:var(--ds-text-secondary)] dark:bg-purple-900/30 dark:text-purple-400">
                     {lastEvent.role}
                   </span>
                 )}

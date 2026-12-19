@@ -333,7 +333,6 @@ describe('e 源码：PASTE_THRESHOLD 与「粘贴转附件」零命中', () => {
       'components/GlobalAIAssistant.tsx',
       'components/ai/ComposerBar.tsx',
       'components/ai/AiPanelAnatomy.tsx',
-      'components/incubation/AICopilotPanel.tsx',
       'views/editor/AIChatPanel.tsx',
     ];
     for (const rel of files) {

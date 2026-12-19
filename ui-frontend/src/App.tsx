@@ -1,7 +1,7 @@
 import { BrowserRouter, useLocation } from 'react-router-dom';
 import { AliveScope } from 'react-activation';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ConfigProvider, App as AntdApp, theme, Alert, Empty, message, notification } from 'antd';
+import { ConfigProvider, App as AntdApp, theme, Alert, message, notification } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { Routes } from './router/index';
@@ -22,6 +22,8 @@ import { DS_Z } from './design-system/tokens/layers';
 import { useReducedMotion } from './design-system/motion/useReducedMotion';
 import { Button } from './design-system/primitives';
 import SafeErrorBoundary from './components/SafeErrorBoundary';
+import { restoreActiveBeautyFont } from './utils/beautyFont';
+import { EmptyState } from './design-system/feedback';
 
 /**
  * antd 静态方法（`Modal.confirm/warning`、`message`、`notification`）**不读**组件树里的
@@ -61,14 +63,14 @@ function App() {
     },
     components: {
       Modal: { borderRadiusLG: 20 },
-      Drawer: { borderRadiusLG: 16, paddingLG: 24 },
+      Drawer: { borderRadiusLG: isDark ? 16 : 20, paddingLG: 24 },
       Card: { borderRadiusLG: 16 },
-      Popover: { borderRadiusLG: 16 },
+      Popover: { borderRadiusLG: isDark ? 16 : 18 },
       Tooltip: { borderRadius: 6 },
-      Button: { borderRadius: 8, controlHeight: 34 },
-      Input: { borderRadius: 8, controlHeight: 34 },
+      Button: { borderRadius: isDark ? 8 : 10, controlHeight: 36 },
+      Input: { borderRadius: isDark ? 8 : 10, controlHeight: 36 },
       Segmented: { borderRadius: 999, borderRadiusSM: 999, borderRadiusLG: 999, controlHeight: 30 },
-      Tabs: { borderRadius: 8 },
+      Tabs: { borderRadius: isDark ? 8 : 999 },
     },
   }), [isDark, uiDensity, reducedMotion]);
 
@@ -118,6 +120,21 @@ function App() {
       return;
     }
     loadModelConfig();
+    // 正文字体恢复：后端 active 为真源，同步回 store 让 Aa 浮层显示实情；
+    // active 无效已被自动清除回退默认，必须明示，不让正文悄悄变样/变细。
+    void restoreActiveBeautyFont().then((r) => {
+      const store = useSettingsStore.getState();
+      if (r.state === 'applied') {
+        if (store.editorFontFamily !== r.family) store.setEditorFontFamily(r.family);
+      } else if (r.state === 'cleared-invalid') {
+        store.setEditorFontFamily('');
+        message.warning(`正文字体「${r.name}」${r.reason}，已自动恢复默认字体`);
+      } else if (r.state === 'none') {
+        if (store.editorFontFamily) store.setEditorFontFamily('');
+      } else if (store.editorFontFamily) {
+        message.warning('正文字体服务暂不可达，已先用默认字体显示');
+      }
+    });
     return scheduleCoreRoutesWarmup();
   }, [loadModelConfig]);
 
@@ -224,20 +241,10 @@ function AppContent({
  * 会退回英文，这里统一接管成中文，一处改完全站生效。
  */
 export const renderEmptyCopy = (componentName?: string) => {
-  // 与 antd 默认 renderEmpty 的分支保持一致，只换文案不换布局
   if (componentName === 'Table.filter') return null;
-  const small = ['Select', 'TreeSelect', 'Cascader', 'Transfer', 'Mentions'].includes(componentName || '');
-  return (
-    // 再包一层 locale：空态的图形自带一个无障碍标题，缺 locale 时会退回英文，
-    // 这一层让它无论挂在谁的子树下都读中文。
-    <ConfigProvider locale={zhCN}>
-      <Empty
-        image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description="暂无数据"
-        className={small ? 'ant-empty-small' : undefined}
-      />
-    </ConfigProvider>
-  );
+  /* 批3 空态统一（P1-3）：全局空态换共享 EmptyState（小图标+一句），
+     不再用 AntD 默认灰色插画大面积复用；下拉类小空态同口径 compact。 */
+  return <EmptyState icon="library" title="暂无数据" size="compact" />;
 };
 
 /**

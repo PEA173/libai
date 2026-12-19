@@ -11,7 +11,7 @@ export const dsAlias = {
   'bg-surface-elevated': 'var(--ds-neutral-0)',
   'bg-surface-hover': 'var(--ds-alpha-black-4)',
   'bg-surface-pressed': 'var(--ds-alpha-black-6)',
-  'bg-surface-selected': 'var(--ds-alpha-black-6)',
+  'bg-surface-selected': 'var(--ds-brand-a10)',
   'bg-inverse': 'var(--ds-neutral-900)',
   'bg-scrim': 'var(--ds-alpha-black-40)',
   'bg-glass': 'var(--ds-alpha-white-78)',
@@ -19,7 +19,7 @@ export const dsAlias = {
   'border-subtle': 'var(--ds-alpha-black-6)',
   'border-strong': 'var(--ds-neutral-200)',
   'border-inverse': 'var(--ds-alpha-white-10)',
-  'text-primary': 'var(--ds-neutral-900)',
+  'text-primary': 'var(--ds-neutral-700)',
   'text-secondary': 'var(--ds-neutral-500)',
   'text-tertiary': 'var(--ds-neutral-400)',
   'text-disabled': 'var(--ds-neutral-300)',
@@ -86,7 +86,7 @@ export const dsAliasDark = {
   'text-tertiary': 'var(--ds-neutral-500)',
   'text-disabled': 'var(--ds-neutral-600)',
   'text-inverse': 'var(--ds-neutral-900)',
-  'text-on-brand': 'var(--ds-neutral-900)',
+  'text-on-brand': 'var(--ds-neutral-0)',
 } as const;
 
 export type DsAliasKey = keyof typeof dsAlias;

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, Card, List, Space, Tag, Typography, message } from 'antd';
 import client from '../../api/client';
 import { useSettingsStore } from '../../stores/useSettingsStore';
+import { loadBeautyFont, applyEditorFontFamily, beautyFontByFamily } from '../../utils/beautyFont';
 
 const { Text } = Typography;
 
@@ -27,6 +28,25 @@ export function BeautyFontSection() {
       const data = res?.data ?? res;
       const list = Array.isArray(data) ? data : data?.data ?? [];
       setFonts(list);
+      // 已下载的真加载进 FontFace，预览与应用才不是系统字体冒充
+      for (const f of list as BeautyFont[]) {
+        if (f.installed) {
+          const ok = await loadBeautyFont(f.id, f.family);
+          if (ok && f.active) {
+            applyEditorFontFamily(f.family);
+            setEditorFontFamily(f.family);
+          }
+          if (!ok) {
+            message.warning(`字体「${f.name}」文件损坏或未真下载，请重新下载`);
+            // 坏字体若是当前 active：自动清除回退默认，不让正文继续用坏字体
+            if (f.active) {
+              applyEditorFontFamily('');
+              setEditorFontFamily('');
+              try { await client.post('/settings/fonts/reset', {}); } catch { /* 下次启动再清 */ }
+            }
+          }
+        }
+      }
     } catch {
       // 静默，编辑器不受阻塞
     }
@@ -53,9 +73,17 @@ export function BeautyFontSection() {
 
   const handleApply = async (f: BeautyFont) => {
     try {
+      // 先真加载再落后端 active，避免加载失败时后端已切换、界面却报「未应用」
+      const loadedOk = await loadBeautyFont(f.id, f.family);
+      if (!loadedOk) {
+        message.error(`「${f.name}」加载失败，未应用（文件可能损坏，请重新下载）`);
+        await load();
+        return;
+      }
       const res: any = await client.post('/settings/fonts/apply', { font_id: f.id });
       if (res?.code === 0) {
         setEditorFontFamily(f.family);
+        applyEditorFontFamily(f.family);
         message.success(`已应用 ${f.name}`);
         await load();
       } else {
@@ -70,6 +98,7 @@ export function BeautyFontSection() {
     try {
       await client.post('/settings/fonts/reset', {});
       setEditorFontFamily('');
+      applyEditorFontFamily('');
       message.success('已恢复默认字体');
       await load();
     } catch {
@@ -80,8 +109,7 @@ export function BeautyFontSection() {
   return (
     <Card style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}>
       <Space direction="vertical" style={{ width: '100%' }} size={12}>
-        <Text style={{ color: 'var(--ds-text-primary)', fontWeight: 600 }}>美观字体（OFL 开源一键应用）</Text>
-        <Text type="secondary" style={{ fontSize: 12 }}>仅收录可确认授权的开源字体；下载失败自动回退，不影响正文与 PUA 能力。当前编辑器字体：{editorFontFamily || '默认'}</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>下载后可应用到编辑器；下载失败自动回退默认字体。当前字体：{beautyFontByFamily(editorFontFamily)?.name || (editorFontFamily ? `异常记录（${editorFontFamily}），打开编辑器外观 Aa 可恢复默认` : '默认')}</Text>
         <List
           dataSource={fonts}
           renderItem={(f) => (
@@ -94,16 +122,21 @@ export function BeautyFontSection() {
             >
               <Space direction="vertical" size={2}>
                 <Space>
-                  <Text strong style={{ fontFamily: f.installed ? f.family : undefined }}>{f.name}</Text>
-                  <Tag>{f.license}</Tag>
-                  {f.installed && <Tag color="blue">已缓存</Tag>}
+                  <Text strong style={{ fontSize: 18, fontFamily: f.installed ? f.family : undefined }}>{f.name}</Text>
+                  {f.installed && <Tag color="blue">已下载</Tag>}
                 </Space>
-                <Text type="secondary" style={{ fontSize: 11 }}>来源：{f.source}</Text>
+                {f.installed ? (
+                  <Text style={{ fontSize: 15, fontFamily: f.family, color: 'var(--ds-text-primary)' }}>山外青山楼外楼，西湖歌舞几时休。</Text>
+                ) : (
+                  <Text type="secondary" style={{ fontSize: 12 }}>下载后可预览并应用</Text>
+                )}
               </Space>
             </List.Item>
           )}
         />
-        <Button size="small" onClick={handleReset}>恢复默认字体</Button>
+        {editorFontFamily ? (
+          <Button size="small" onClick={handleReset}>恢复默认字体</Button>
+        ) : null}
       </Space>
     </Card>
   );

@@ -90,8 +90,27 @@ async def native_plugin_install(payload: dict):
     if err:
         return JSONResponse(status_code=400,
                             content={"code": 400, "success": False, "message": err, "data": None})
-    result = await asyncio.to_thread(np.install, prof, package, bool(payload.get("check_only")))
+    check_only = bool(payload.get("check_only"))
+    result = await asyncio.to_thread(np.install, prof, package, check_only)
     ok = bool(result.get("ok"))
+    if check_only:
+        # 只检查没真装：不登记下载中心，避免「已安装」假成功
+        return JSONResponse(
+            status_code=200 if ok else 502,
+            content={
+                "code": 0 if ok else 502,
+                "success": ok,
+                "message": "检查通过（未安装）" if ok else (result.get("error") or "检查未通过"),
+                "data": result,
+            },
+        )
+    try:
+        from app.services.download_task_store import record_task as _dl_record
+        _dl_record(kind="plugin", ref_id=f"native:{prof}:{package}", title=f"插件 {package}",
+                   status="completed" if ok else "failed", percent=100 if ok else 0,
+                   message="已安装，重启后生效" if ok else str(result.get("error") or "安装失败"))
+    except Exception:
+        pass
     return JSONResponse(
         status_code=200 if ok else 502,
         content={
@@ -186,6 +205,15 @@ class MicroPluginCreateRequest(BaseModel):
     category: str = Field(default="自定义工具", max_length=40)
     template_id: str = Field(default="", max_length=64)
     permissions: Optional[List[str]] = None
+    slots: Optional[List[str]] = None
+
+
+class MicroPluginSlotsRequest(BaseModel):
+    slots: List[str] = Field(..., min_length=1, max_length=4)
+
+
+class MicroPluginInstallRequest(BaseModel):
+    slots: Optional[List[str]] = None
 
 
 class MicroPluginGenerateRequest(BaseModel):
@@ -224,6 +252,9 @@ def _get_bridge_ai_state(slug: str, session_key: Optional[str]) -> Dict[str, Any
     key = f"{slug}:{(session_key or 'default').strip() or 'default'}"
     state = _BRIDGE_AI_SESSIONS.get(key)
     if state is None:
+        # 会话字典设上限防无限增长（每次挂载一个新 session_key）
+        while len(_BRIDGE_AI_SESSIONS) >= 200:
+            _BRIDGE_AI_SESSIONS.pop(next(iter(_BRIDGE_AI_SESSIONS)), None)
         state = {"active": False, "calls": 0, "failures": 0}
         _BRIDGE_AI_SESSIONS[key] = state
     return state
@@ -251,12 +282,15 @@ async def list_installed_micro_plugins_api(slot: Optional[str] = None, _auth: No
 
 
 @plugins_router.get("/workbench/{slug}/runtime")
-async def get_micro_plugin_runtime_api(slug: str, _auth: None = Depends(require_auth)):
+async def get_micro_plugin_runtime_api(slug: str, slot: Optional[str] = None, _auth: None = Depends(require_auth)):
     from app.services import micro_plugin_workbench as mpw
     try:
-        return {"code": 0, "data": mpw.get_micro_plugin_runtime(slug)}
-    except (ValueError, FileNotFoundError) as err:
+        return {"code": 0, "data": mpw.get_micro_plugin_runtime(slug, slot=slot)}
+    except FileNotFoundError as err:
         raise HTTPException(status_code=404, detail=str(err))
+    except ValueError as err:
+        # 非法标识 / 清单无效 / 未过安全自检阻止执行：400 + 可读原因，不伪装成不存在
+        raise HTTPException(status_code=400, detail=str(err))
 
 
 @plugins_router.post("/workbench/create")
@@ -269,6 +303,7 @@ async def create_micro_plugin_api(req: MicroPluginCreateRequest, _auth: None = D
             category=req.category,
             template_id=req.template_id,
             permissions=req.permissions,
+            slots=req.slots,
         )
         return {"code": 0, "message": "已创建微插件", "data": item}
     except Exception as err:
@@ -276,7 +311,7 @@ async def create_micro_plugin_api(req: MicroPluginCreateRequest, _auth: None = D
 
 
 @plugins_router.get("/workbench/{slug}")
-async def get_micro_plugin_api(slug: str):
+async def get_micro_plugin_api(slug: str, _auth: None = Depends(require_auth)):
     from app.services import micro_plugin_workbench as mpw
     try:
         return {"code": 0, "data": mpw.get_micro_plugin(slug)}
@@ -340,11 +375,52 @@ async def restore_builtin_plugin_api(slug: str, _auth: None = Depends(require_au
 
 
 @plugins_router.post("/workbench/{slug}/install")
-async def install_micro_plugin_api(slug: str, _auth: None = Depends(require_auth)):
+async def install_micro_plugin_api(
+    slug: str,
+    req: Optional[MicroPluginInstallRequest] = None,
+    _auth: None = Depends(require_auth),
+):
     from app.services import micro_plugin_workbench as mpw
     try:
-        info = await mpw.install_micro_plugin_to_libai(slug=slug, enable=True)
+        info = await mpw.install_micro_plugin_to_libai(
+            slug=slug, enable=True, slots=(req.slots if req else None)
+        )
+        try:
+            from app.services.download_task_store import record_task as _dl_record
+            _dl_record(kind="plugin", ref_id=f"micro:{slug}",
+                       title=f"插件 {info.get('name') or slug} v{info.get('version') or ''}".strip(),
+                       status="completed", percent=100, message="已安装到插件库")
+        except Exception:
+            pass
         return {"code": 0, "message": f"已登记到梨白插件库（{info['name']} v{info['version']}，可在工作台继续预览、编辑或导出）", "data": info}
+    except Exception as err:
+        try:
+            from app.services.download_task_store import record_task as _dl_record
+            _dl_record(kind="plugin", ref_id=f"micro:{slug}", title=f"插件 {slug}",
+                       status="failed", percent=0, message=f"安装失败：{err}")
+        except Exception:
+            pass
+        _raise_workbench_error(err)
+
+
+@plugins_router.put("/workbench/{slug}/slots")
+async def update_micro_plugin_slots_api(
+    slug: str, req: MicroPluginSlotsRequest, _auth: None = Depends(require_auth)
+):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        item = await mpw.update_micro_plugin_slots(slug, req.slots)
+        return {"code": 0, "message": "已更新安装位置", "data": item}
+    except Exception as err:
+        _raise_workbench_error(err)
+
+
+@plugins_router.post("/workbench/{slug}/duplicate")
+async def duplicate_micro_plugin_api(slug: str, _auth: None = Depends(require_auth)):
+    from app.services import micro_plugin_workbench as mpw
+    try:
+        item = mpw.duplicate_micro_plugin(slug)
+        return {"code": 0, "message": "已复制为我的插件", "data": item}
     except Exception as err:
         _raise_workbench_error(err)
 
@@ -428,6 +504,158 @@ async def sync_cli_skill_api(req: CliSyncSkillRequest, _auth: None = Depends(req
         return {"code": 0, "message": "已同步配套技能到梨白", "data": res}
     except Exception as err:
         _raise_workbench_error(err)
+
+
+# --------------------------------------------------------------------------
+# 内置 GitHub 连接器插件（安装 = 启用 + 引导连接账号；令牌只进加密存储）
+# 注意：静态前缀 /github/* 必须挂在 /{plugin_id} 通配之前
+# --------------------------------------------------------------------------
+
+class GitHubPatRequest(BaseModel):
+    token: str = Field(..., min_length=1, max_length=512)
+
+
+class GitHubOAuthConfigRequest(BaseModel):
+    client_id: str = Field(default="", max_length=128)
+
+
+class GitHubBindingRequest(BaseModel):
+    novel_id: str = Field(..., min_length=1, max_length=128)
+    repo: str = Field(..., min_length=3, max_length=200)
+    branch: str = Field(default="", max_length=200)
+    path_prefix: str = Field(default="", max_length=200)
+
+
+def _github_error_response(err: Exception) -> JSONResponse:
+    from app.services.github_plugin import GitHubError
+
+    if isinstance(err, GitHubError):
+        status = {"unauthorized": 401, "rate_limited": 429, "forbidden": 403,
+                  "not_found": 404}.get(err.code, 400)
+        return JSONResponse(status_code=status, content={
+            "code": status, "success": False, "message": str(err),
+            "data": {"error_code": err.code},
+        })
+    raise err
+
+
+@plugins_router.get("/github/status")
+async def github_status_api():
+    from app.services import github_plugin as ghp
+    data = ghp.status()
+    data["bindings"] = await ghp.list_bindings()
+    return {"code": 0, "message": "success", "data": data}
+
+
+@plugins_router.post("/github/install")
+async def github_install_api(_auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    data = ghp.install()
+    data["bindings"] = await ghp.list_bindings()
+    return {"code": 0, "message": "GitHub 插件已安装，请连接账号", "data": data}
+
+
+@plugins_router.post("/github/uninstall")
+async def github_uninstall_api(_auth: None = Depends(require_auth)):
+    """卸载只删本地令牌/账号/绑定，不动 GitHub 上的远程数据。"""
+    from app.services import github_plugin as ghp
+    await ghp.clear_bindings()
+    data = ghp.uninstall()
+    data["bindings"] = []
+    return {"code": 0, "message": "GitHub 插件已卸载（远程数据未动）", "data": data}
+
+
+@plugins_router.post("/github/disconnect")
+async def github_disconnect_api(_auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    data = ghp.disconnect()
+    data["bindings"] = await ghp.list_bindings()
+    return {"code": 0, "message": "已断开 GitHub 账号，本地令牌已删除", "data": data}
+
+
+@plugins_router.post("/github/connect/pat")
+async def github_connect_pat_api(req: GitHubPatRequest, _auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    try:
+        data = await ghp.connect_pat(req.token)
+    except Exception as err:
+        return _github_error_response(err)
+    data["bindings"] = await ghp.list_bindings()
+    return {"code": 0, "message": "GitHub 账号已连接", "data": data}
+
+
+@plugins_router.post("/github/connect/gh")
+async def github_connect_gh_api(_auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    try:
+        data = await ghp.connect_gh()
+    except Exception as err:
+        return _github_error_response(err)
+    data["bindings"] = await ghp.list_bindings()
+    return {"code": 0, "message": "已复用本机 gh 登录态连接", "data": data}
+
+
+@plugins_router.post("/github/oauth/config")
+async def github_oauth_config_api(req: GitHubOAuthConfigRequest,
+                                  _auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    return {"code": 0, "message": "success", "data": ghp.set_oauth_client_id(req.client_id)}
+
+
+@plugins_router.post("/github/oauth/device/start")
+async def github_device_start_api(_auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    try:
+        return {"code": 0, "message": "success", "data": await ghp.device_flow_start()}
+    except Exception as err:
+        return _github_error_response(err)
+
+
+@plugins_router.post("/github/oauth/device/poll")
+async def github_device_poll_api(_auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    try:
+        data = await ghp.device_flow_poll()
+    except Exception as err:
+        return _github_error_response(err)
+    if data.get("status"):
+        data["status"]["bindings"] = await ghp.list_bindings()
+    return {"code": 0, "message": "success", "data": data}
+
+
+@plugins_router.get("/github/novels")
+async def github_novels_api():
+    from app.services import github_plugin as ghp
+    return {"code": 0, "message": "success", "data": await ghp.list_novels_for_binding()}
+
+
+@plugins_router.post("/github/bindings")
+async def github_bind_api(req: GitHubBindingRequest, _auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    try:
+        data = await ghp.bind_novel(req.novel_id, req.repo, req.branch, req.path_prefix)
+    except Exception as err:
+        return _github_error_response(err)
+    return {"code": 0, "message": "作品已绑定仓库", "data": data}
+
+
+@plugins_router.delete("/github/bindings/{novel_id}")
+async def github_unbind_api(novel_id: str, _auth: None = Depends(require_auth)):
+    from app.services import github_plugin as ghp
+    removed = await ghp.unbind_novel(novel_id)
+    return {"code": 0, "message": "已解除绑定" if removed else "没有这个绑定",
+            "data": {"removed": removed}}
+
+
+@plugins_router.post("/github/bindings/{novel_id}/sync")
+async def github_sync_api(novel_id: str, _auth: None = Depends(require_auth)):
+    """用户点击即确认：把稿件提交到绑定仓库（不自动推送）。"""
+    from app.services import github_plugin as ghp
+    result = await ghp.sync_novel(novel_id)
+    if not result.get("success"):
+        return {"code": 1, "message": result.get("error") or "同步失败", "data": result}
+    return {"code": 0, "message": f"已同步 {result.get('file_count', 0)} 个文件到 {result.get('repo')}",
+            "data": result}
 
 
 @plugins_router.get("/{plugin_id}")
@@ -732,6 +960,8 @@ def register_plugin_agent_tools() -> None:
             permission_level="WRITE",
         )
         _PLUGIN_TOOLS_REGISTERED = True
+        from app.services.github_plugin import register_github_tools
+        register_github_tools()
         logger.info("[Plugins] 已注册 6 个插件管理 Agent 工具（list/install/create/enable/disable/uninstall）")
     except Exception as e:
         logger.warning("[Plugins] 注册 Agent 工具失败（插件页仍可用）: %s", e)

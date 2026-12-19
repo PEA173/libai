@@ -9,13 +9,15 @@
  * 这里用 React 的 onKeyDown + stopPropagation，录制期间不会顺带触发别的快捷键。
  * ======================================== */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Input, Tag, Typography } from 'antd';
+import { EmptyState } from '@/design-system/feedback';
+import { Button, Input, Tag, Typography } from 'antd';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import {
   SHORTCUT_REGISTRY,
   comboFromEvent,
   effectiveCombo,
   findComboConflict,
+  findCrossScopeCombos,
   formatCombo,
   isCustomized,
   isMacPlatform,
@@ -30,7 +32,6 @@ import {
   SHORTCUT_CANCEL,
   SHORTCUT_COL_ACTION,
   SHORTCUT_COL_KEYS,
-  SHORTCUT_COL_SOURCE,
   SHORTCUT_CONFLICT_HINT,
   SHORTCUT_EDIT,
   SHORTCUT_NEEDS_MODIFIER_HINT,
@@ -38,7 +39,6 @@ import {
   SHORTCUT_RESET_ALL,
   SHORTCUT_RESET_DEFAULT,
   SHORTCUT_SOURCE_CUSTOM,
-  SHORTCUT_SOURCE_DEFAULT,
 } from '../../design-system/copy/plainCopy';
 
 const { Text } = Typography;
@@ -123,8 +123,13 @@ export function ShortcutsSection() {
       setHint(SHORTCUT_CONFLICT_HINT);
       return;
     }
+    const cross = findCrossScopeCombos(recordingId, combo, overrides);
     setShortcutOverride(recordingId, combo);
-    stopRecording();
+    setRecordingId(null);
+    // 跨 scope 同键能存，但不能装没事：明说还和谁同键、谁先触发
+    setHint(cross.length > 0
+      ? `已保存。注意：这个组合还用于「${cross.map((d) => d.description).join('」「')}」，不同位置按先后顺序触发，排在前面的先到。`
+      : '');
   };
 
   const renderRow = (row: ShortcutRow) => {
@@ -162,16 +167,19 @@ export function ShortcutsSection() {
             {SHORTCUT_RECORDING_HINT}
           </div>
         ) : (
-          <Text
-            data-testid={'shortcut-combo-' + row.id}
-            style={{ minWidth: 180, fontFamily: 'monospace', color: 'var(--ds-text-primary)' }}
-          >
-            {row.label}
-          </Text>
+          <span data-testid={'shortcut-combo-' + row.id} style={{ minWidth: 180, display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+            {row.label.split('+').map((key, i) => (
+              <kbd key={i} style={{ fontFamily: 'monospace', fontSize: 11, padding: '1px 6px', borderRadius: 4, border: '1px solid var(--ds-border)', borderBottomWidth: 2, background: 'var(--ds-bg-subtle)', color: 'var(--ds-text-primary)' }}>{key.trim()}</kbd>
+            ))}
+          </span>
         )}
-        <Tag data-testid={'shortcut-source-' + row.id} style={{ marginRight: 0 }}>
-          {row.customized ? SHORTCUT_SOURCE_CUSTOM : SHORTCUT_SOURCE_DEFAULT}
-        </Tag>
+        {row.customized ? (
+          <Tag data-testid={'shortcut-source-' + row.id} style={{ marginRight: 0 }}>
+            {SHORTCUT_SOURCE_CUSTOM}
+          </Tag>
+        ) : (
+          <span style={{ minWidth: 44 }} />
+        )}
         <Button size="small" data-testid={'shortcut-record-' + row.id} onClick={() => (isRecording ? stopRecording() : startRecording(row.id))}>
           {isRecording ? SHORTCUT_CANCEL : SHORTCUT_EDIT}
         </Button>
@@ -185,7 +193,7 @@ export function ShortcutsSection() {
   };
 
   return (
-    <div data-testid="shortcuts-section">
+    <div data-testid="shortcuts-section" style={{}}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 13, color: 'var(--ds-text-primary)' }}>{SHORTCUTS_TITLE}</span>
         <Input
@@ -210,10 +218,9 @@ export function ShortcutsSection() {
       <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', display: 'flex', gap: 12, paddingBottom: 4 }}>
         <span style={{ flex: 1 }}>{SHORTCUT_COL_ACTION}</span>
         <span style={{ minWidth: 180 }}>{SHORTCUT_COL_KEYS}</span>
-        <span style={{ minWidth: 44 }}>{SHORTCUT_COL_SOURCE}</span>
       </div>
       {visible.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={SHORTCUTS_EMPTY} />
+        <EmptyState icon="library" title={SHORTCUTS_EMPTY} size="compact" />
       ) : (
         groupOrder().map((group) => {
           const groupRows = visible.filter((row) => row.group === group);

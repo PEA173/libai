@@ -115,10 +115,10 @@ export function shortModelLabel(name: string | null | undefined): string {
 const LEVEL_HINTS: Record<string, string> = {
   auto: '自动：按问题复杂度自动决定是否开启深度思考',
   off: '关闭思考：直接快速回复',
-  low: '轻度思考：速度较快',
-  medium: '适度思考：速度与深度平衡',
-  high: '深度思考：适合复杂推演与长文分析',
-  max: '最大思考深度：最详尽',
+  low: '低：开启思考，不附加要求',
+  medium: '中：开启思考，并要求先列要点再作答（提示层区分）',
+  high: '高：开启思考，并要求列要点后自查一遍（提示层区分）',
+  max: '极高：模型声明的最大档，按声明发送',
 };
 
 export const AIModelControl: React.FC<{
@@ -168,6 +168,10 @@ export const AIModelControl: React.FC<{
   }, [storeModel, effortsMap, activeId]);
 
   const hasModel = Boolean(activeId);
+  const declaredLevels = Boolean(
+    (Array.isArray(storeModel?.reasoningEfforts) && sanitizeEfforts(storeModel.reasoningEfforts).length > 0)
+    || (activeId && effortsMap[activeId] && effortsMap[activeId].length > 0),
+  );
 
   // 仅当未选过（空串）时默认落成 auto；绝不私自覆盖用户已选的档位
   useEffect(() => {
@@ -236,6 +240,11 @@ export const AIModelControl: React.FC<{
             onSelect={setReasoningEffort}
           />
         ))}
+      </div>
+      <div data-testid="effort-truth-note" style={{ color: 'var(--ds-text-tertiary)', fontSize: 11, lineHeight: 1.5 }}>
+        {declaredLevels
+          ? '该模型声明了思考档位，按声明发送；中/高另外附带列要点/自查的提示要求。'
+          : '该模型未声明原生思考档位：低/中/高主要靠提示要求区分（中=先列要点，高=列要点后自查），不是模型自带的推理量档位。'}
       </div>
     </div>
   ) : null;

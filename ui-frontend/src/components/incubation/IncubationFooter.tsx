@@ -13,7 +13,7 @@ import { Button, Divider, Tag, Tooltip, Popover } from 'antd';
 import { ArrowLeftOutlined, ArrowRightOutlined, SaveOutlined, CheckCircleFilled, SafetyCertificateOutlined } from '@ant-design/icons';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 import { nextStageKey, prevStageKey, stageState } from '@/constants/incubationStages';
-import type { IncubationCheckReport } from '@/utils/incubationCheck';
+import type { CompletenessIssue, IncubationCheckReport } from '@/utils/incubationCheck';
 import AutoSaveIndicator from './AutoSaveIndicator';
 import { QUALITY_CHECK, QUALITY_CHECK_HINT, QUALITY_CHECK_TITLE } from '@/design-system/copy/plainCopy';
 import QualityCheckPanel from './QualityCheckPanel';
@@ -31,6 +31,12 @@ export interface IncubationStageActionsProps {
   canComplete?: boolean;
   /** 机械质量报告 */
   report?: IncubationCheckReport | null;
+  /** 取消孵化完成标记 */
+  onCancelComplete?: () => void;
+  /** 门禁阻断原因（逐项，禁用按钮时明示） */
+  gateReasons?: CompletenessIssue[];
+  /** 定位未齐：下一步锁定 */
+  positioningLocked?: boolean;
   /** 第一步（创作来源）无上一步；来源增删在左侧来源面板直接操作 */
 }
 
@@ -40,8 +46,11 @@ export const IncubationStageActions: React.FC<IncubationStageActionsProps> = ({
   autoSave,
   onNavigate,
   onMarkComplete,
+  onCancelComplete,
   canComplete = true,
   report,
+  gateReasons = [],
+  positioningLocked = false,
 }) => {
   const stage = project.current_stage;
   const prev = prevStageKey(stage, project);
@@ -89,21 +98,31 @@ export const IncubationStageActions: React.FC<IncubationStageActionsProps> = ({
         {stage === 'complete' ? (
           <>
             {completeDone ? (
-              <Tag color="green" icon={<CheckCircleFilled />} style={{ margin: 0, fontSize: 12, borderRadius: 8 }}>
-                孵化已完成
-              </Tag>
+              <>
+                <Tag color="green" icon={<CheckCircleFilled />} style={{ margin: 0, fontSize: 12, borderRadius: 8 }}>
+                  孵化已完成
+                </Tag>
+                {onCancelComplete && (
+                  <Button type="text" size="small" onClick={onCancelComplete} style={{ borderRadius: 8 }}>
+                    取消完成
+                  </Button>
+                )}
+              </>
             ) : (
               <Tooltip
-                title={canComplete ? '' : `还有建议补齐的检查项：可点「${QUALITY_CHECK}」查看，或直接标记孵化完成`}
+                title={canComplete ? '' : `检查没过，不能标记完成：${gateReasons.map((r) => `${r.module}：${r.message}`).join('；')}`}
               >
-                <Button
-                  type="primary"
-                  size="small"
-                  onClick={onMarkComplete}
-                  style={{ borderRadius: 8, background: 'var(--ds-success)', borderColor: 'var(--ds-success)' }}
-                >
-                  标记孵化完成
-                </Button>
+                <span>
+                  <Button
+                    type="primary"
+                    size="small"
+                    disabled={!canComplete}
+                    onClick={onMarkComplete}
+                    style={{ borderRadius: 8, background: 'var(--ds-success)', borderColor: 'var(--ds-success)' }}
+                  >
+                    标记孵化完成{!canComplete && gateReasons.length ? `（${gateReasons.length} 项未过）` : ''}
+                  </Button>
+                </span>
               </Tooltip>
             )}
             {/* 「分支与定稿」按钮已移除（2026-09-30）：它跳 /incubate/:id/finalize，
@@ -113,8 +132,8 @@ export const IncubationStageActions: React.FC<IncubationStageActionsProps> = ({
                 「落定稿成书」入口来补，不能靠那个调试控制台。 */}
           </>
         ) : (
-          <Button type="primary" size="small" icon={<ArrowRightOutlined />} onClick={() => next && onNavigate(next)} style={{ borderRadius: 8, background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}>
-            {next === 'complete' ? '下一步 · 孵化完成' : '下一步'}
+          <Button type="primary" size="small" icon={<ArrowRightOutlined />} disabled={!next || positioningLocked} title={positioningLocked ? '先补全定位再进入下一步' : undefined} onClick={() => next && onNavigate(next)} style={{ borderRadius: 8, background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}>
+            {next === 'complete' ? (project.blueprint?.story_length === 'short' ? '下一步 · 完整短篇成稿' : '下一步 · 孵化完成') : '下一步'}
           </Button>
         )}
       </div>
@@ -122,16 +141,18 @@ export const IncubationStageActions: React.FC<IncubationStageActionsProps> = ({
       <Divider type="vertical" style={{ height: 18, margin: 0 }} />
 
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-        <Button
-          type="text"
-          size="small"
-          icon={<SaveOutlined />}
-          onClick={autoSave.flushNow}
-          disabled={autoSave.status === 'saved'}
-          style={{ borderRadius: 8, color: 'var(--ds-text-secondary)' }}
-        >
-          保存
-        </Button>
+        {(autoSave.status === 'saving' || autoSave.status === 'error') && (
+          <Button
+            type="text"
+            size="small"
+            icon={<SaveOutlined />}
+            onClick={autoSave.flushNow}
+            title="有未保存的改动，点这里立即保存"
+            style={{ borderRadius: 8, color: 'var(--ds-text-secondary)' }}
+          >
+            立即保存
+          </Button>
+        )}
         <Popover
           content={
             <QualityCheckPanel

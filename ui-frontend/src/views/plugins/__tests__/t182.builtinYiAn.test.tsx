@@ -13,7 +13,6 @@ import { MemoryRouter } from 'react-router-dom';
 import { App as AntApp } from 'antd';
 
 const listMock = vi.fn();
-const hooksMock = vi.fn();
 const nativeStatusMock = vi.fn();
 
 vi.mock('../../../api/plugins', async () => {
@@ -29,9 +28,6 @@ vi.mock('../../../api/plugins', async () => {
   };
 });
 
-vi.mock('../../../api/agent', () => ({
-  getRegisteredHooks: (...a: any[]) => hooksMock(...a),
-}));
 
 import Plugins from '../Plugins';
 
@@ -102,39 +98,19 @@ function renderPage(mutate?: (p: any) => void) {
 }
 
 beforeEach(() => {
-  hooksMock.mockReset().mockResolvedValue({ hooks: [], total: 0 });
   nativeStatusMock.mockReset().mockResolvedValue({ code: 0, message: 'success', data: { enabled: false, dependencies: [], bundles: [] } });
 });
 
-describe('T-163 乙案：内置能力 = 「梨白内置能力 · 中文名」', () => {
-  it('e. 内置能力行标题就是乙案口径（DOM 断言）', async () => {
+describe('B36：内置能力第二入口已删', () => {
+  it('e. 插件页不再列内置能力（已有设置不另开第二入口）', async () => {
     renderPage();
-    const web = await screen.findByTestId('builtin-name-builtin.web_search');
-    expect(web).toHaveTextContent('梨白内置能力 · 网页搜索');
-    expect(web.textContent).toMatch(/^梨白内置能力 · 网页搜索$/);
-    const mem = await screen.findByTestId('builtin-name-builtin.memory');
-    expect(mem.textContent).toMatch(/^梨白内置能力 · 记忆胶囊$/);
-    // 分组标题与行内口径一致
-    expect(screen.getByText('梨白内置能力')).toBeInTheDocument();
-  });
-
-  it('e3. 无配置入口的内置能力不再占行（纯说明行删掉）', async () => {
-    renderPage((p) => {
-      p.data.builtins.push({
-        id: 'builtin.memory_plain', name: '记忆胶囊', icon: 'brain',
-        description: '跨会话情节记忆。', route: '', experimental: false,
-        configurable: false, hint: '在 AI 助手顶部「记忆胶囊」入口中直接使用',
-      });
-    });
-    await screen.findByTestId('builtin-name-builtin.web_search');
-    // route 为空 = 没有独立设置页 → 不占列表
-    expect(screen.queryByTestId('builtin-name-builtin.memory_plain')).toBeNull();
-    // 那句「在某入口直接用」也不再出现（否则行删了、话还悬着）
-    expect(document.body.textContent || '').not.toContain('「记忆胶囊」入口中直接使用');
+    await screen.findByText('已安装插件');
+    expect(screen.queryByTestId('builtin-name-builtin.web_search')).toBeNull();
+    expect(screen.queryByText('梨白内置能力')).toBeNull();
   });
 
   it('e2. 内置能力行里不出现内部标识（builtin.xxx 只进 tooltip）', async () => {    renderPage();
-    await screen.findByTestId('builtin-name-builtin.web_search');
+    await screen.findByText('已安装插件');
     expect(document.body.textContent || '').not.toContain('builtin.web_search');
   });
 
@@ -153,11 +129,10 @@ describe('T-163 乙案：内置能力 = 「梨白内置能力 · 中文名」', 
     });
   });
 
-  it('d2. 内置能力的 tooltip 里是能力标识（内置子系统没有 npm 包名，不编造）', async () => {
+  it('d2. 内置能力第二入口已删，内部标识也不上屏', async () => {
     renderPage();
-    const web = await screen.findByTestId('builtin-name-builtin.web_search');
-    fireEvent.mouseEnter(web);
-    await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('能力标识：builtin.web_search'));
+    await screen.findByText('已安装插件');
+    expect(document.body.textContent || '').not.toContain('builtin.web_search');
   });
 
   it('版本号保留：已装插件仍显示版本标签', async () => {

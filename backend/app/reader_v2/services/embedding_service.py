@@ -366,6 +366,14 @@ def index_inspiration(
     )
 
 
+def remove_inspiration(object_id: str) -> None:
+    """删除灵感对象时移除其语义索引（灵感箱整批：索引维护闭环）。"""
+    try:
+        _inspiration_collection().delete(ids=[object_id])
+    except Exception as e:
+        logger.warning("remove_inspiration 失败（忽略）: %s", e)
+
+
 def search_inspirations(
     query: str,
     n_results: int = 10,

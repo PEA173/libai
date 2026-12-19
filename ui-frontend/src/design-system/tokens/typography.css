@@ -9,7 +9,25 @@
     "Microsoft YaHei", sans-serif;
   --ds-font-mono: "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
 
-  /* 字号层级（上下文决定，不是全局强制） */
+  /* ── P2 四档字号（2026-12-18 成文）：新代码只用四档，不写裸 px 字号 ──
+   * 页标题 tier-page   22/600：每页至多一个（壳标签已报页名时页内不再重复大标题）
+   * 卡标题 tier-card   17/600：卡片/面板/弹窗标题
+   * 正文   tier-body   14/400：正文、按钮、输入、列表主行
+   * 辅助   tier-aux    12/400：元信息、时间、计数、说明小字（配 text-tertiary，
+   *                              对比度须 ≥4.5:1，见 colors.css 三级文字注）
+   * 例外：编辑器正文（prose 行高）、数据大数字、封面排字——各自领域排版，不套四档。
+   * 下方 display/headline/small/caption/label/mono 为存量别名，值与四档对齐，
+   * 新引用优先 tier-*，存量不批量改名（改名无视觉收益、徒增 diff）。 */
+  --ds-text-tier-page: 22px;
+  --ds-text-tier-card: 17px;
+  --ds-text-tier-body: 14px;
+  --ds-text-tier-aux: 12px;
+  --ds-weight-tier-page: 600;
+  --ds-weight-tier-card: 600;
+  --ds-weight-tier-body: 400;
+  --ds-weight-tier-aux: 400;
+
+  /* 字号层级（存量别名，与四档同值） */
   --ds-text-display: 28px;
   --ds-text-title: 22px;
   --ds-text-headline: 17px;

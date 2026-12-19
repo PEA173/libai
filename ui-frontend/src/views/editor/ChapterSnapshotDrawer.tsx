@@ -207,8 +207,9 @@ export default function ChapterSnapshotDrawer({
     if (!novelId || !chapterId) return;
     setCreatingSnapshot(true);
     try {
-      await novelApi.createSnapshot(novelId, chapterId, snapshotNote.trim() || '手动快照', currentContent);
-      message.success('已成功沉淀当前章节快照');
+      const res: any = await novelApi.createSnapshot(novelId, chapterId, snapshotNote.trim() || '手动快照', currentContent);
+      const deduped = res?.data?.deduped ?? res?.deduped;
+      message.success(deduped ? '正文与最新版本相同，已把备注标到该版本上，没有重复建版' : '已标记当前版本');
       setSnapshotNote('');
       await loadVersionList();
     } catch (err) {
@@ -264,11 +265,11 @@ export default function ChapterSnapshotDrawer({
     setPublishing(true);
     try {
       await novelApi.publishChapter(novelId, chapterId, selectedVersionNo);
-      message.success(`已将版本 v${selectedVersionNo} 标记为正式发布版`);
+      message.success(`已将版本 v${selectedVersionNo} 标记为定稿（内部标记，不会发到任何平台）`);
       await loadVersionList();
     } catch (err) {
       console.error('[ChapterSnapshotDrawer] 发布失败:', err);
-      message.error('标记发布版本失败');
+      message.error('标记定稿失败');
     } finally {
       setPublishing(false);
     }
@@ -298,7 +299,7 @@ export default function ChapterSnapshotDrawer({
       title={
         <Space size={8} align="center">
           <HistoryOutlined style={{ color: 'var(--ds-primary)' }} />
-          <span>章节历史快照与对照</span>
+          <span>章节历史版本与对照</span>
           <Badge count={versions.length} size="small" style={{ backgroundColor: 'var(--ds-primary)' }} />
         </Space>
       }
@@ -379,10 +380,10 @@ export default function ChapterSnapshotDrawer({
         <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--ds-border)' }}>
           <Space direction="vertical" style={{ width: '100%' }} size={8}>
             <Text style={{ fontSize: 12, color: 'var(--ds-text-secondary)', fontWeight: 500 }}>
-              创建即时快照 (Snapshot)
+              保存时已自动留版本；这里只给当前版本加备注标记
             </Text>
             <Input.Search
-              placeholder="快照备注（如：大修前备份）"
+              placeholder="版本备注（如：大修前备份）"
               enterButton={<CameraOutlined />}
               size="small"
               value={snapshotNote}
@@ -424,7 +425,7 @@ export default function ChapterSnapshotDrawer({
                         </Text>
                         {ver.published && (
                           <Tag color="success" style={{ margin: 0, fontSize: 10, padding: '0 4px', lineHeight: '16px' }}>
-                            已发布
+                            已定稿
                           </Tag>
                         )}
                       </Space>
@@ -526,7 +527,7 @@ export default function ChapterSnapshotDrawer({
                     onClick={handlePublish}
                     loading={publishing}
                   >
-                    设为发布版
+                    标记为定稿
                   </Button>
                 )}
                 <Button

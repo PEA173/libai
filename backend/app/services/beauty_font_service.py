@@ -31,7 +31,6 @@ BEAUTY_FONTS: List[Dict] = [
         "license": "OFL-1.1",
         "source": "https://github.com/atelier-anchor/smiley-sans",
         "url": "https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip",
-        "fallback_url": "https://raw.githubusercontent.com/atelier-anchor/smiley-sans/main/README.md",
         "family": "'Smiley Sans', sans-serif",
     },
     {
@@ -76,13 +75,38 @@ def _save_manifest(m: Dict) -> None:
         logger.warning(f"[BeautyFont] 保存清单失败: {e}")
 
 
+_FONT_MAGICS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf", b"wOFF", b"wOF2")
+
+
+def is_valid_font_file(path: Path) -> bool:
+    """真字体才算已下载：文件存在且文件头是字体签名（README/HTML 改名不算）。"""
+    try:
+        if not path.is_file() or path.stat().st_size < 1024:
+            return False
+        with open(path, "rb") as fh:
+            return fh.read(4) in _FONT_MAGICS
+    except OSError:
+        return False
+
+
+def font_file_path(font_id: str) -> Optional[Path]:
+    if font_id not in [f["id"] for f in BEAUTY_FONTS]:
+        return None
+    p = _font_dir() / f"{font_id}.ttf"
+    return p if is_valid_font_file(p) else None
+
+
 def list_fonts() -> List[Dict]:
     manifest = _load_manifest()
     out = []
     for f in BEAUTY_FONTS:
         fid = f["id"]
         st = manifest.get(fid, {})
-        out.append({**f, "installed": bool(st.get("installed")), "active": bool(st.get("active")), "cached": bool((_font_dir() / f"{fid}.ttf").exists())})
+        installed = is_valid_font_file(_font_dir() / f"{fid}.ttf")
+        out.append({**{k: v for k, v in f.items() if k not in ("url", "fallback_url")},
+                    "installed": installed,
+                    "active": bool(st.get("active")) and installed,
+                    "cached": installed})
     return out
 
 
@@ -141,6 +165,10 @@ async def download_font(font_id: str) -> Dict:
                             dest.unlink(missing_ok=True)
                         tmp_dest.rename(dest)
 
+            if not is_valid_font_file(dest):
+                dest.unlink(missing_ok=True)
+                last_err = "下载到的不是字体文件"
+                continue
             manifest = _load_manifest()
             manifest[font_id] = {**manifest.get(font_id, {}), "installed": True}
             _save_manifest(manifest)
@@ -162,7 +190,7 @@ async def apply_font(font_id: Optional[str]) -> Dict:
     if font_id and font_id not in [f["id"] for f in BEAUTY_FONTS]:
         return {"success": False, "msg": "未知字体"}
     # 要求已安装（默认恢复除外）
-    if font_id and not (_font_dir() / f"{font_id}.ttf").exists():
+    if font_id and not is_valid_font_file(_font_dir() / f"{font_id}.ttf"):
         return {"success": False, "msg": "请先下载该字体"}
     for k in list(manifest.keys()):
         manifest[k]["active"] = (k == font_id)
@@ -180,10 +208,21 @@ async def apply_font(font_id: Optional[str]) -> Dict:
 
 
 async def get_active_font() -> Optional[Dict]:
+    """active 必须真校验文件：文件缺失/损坏或 id 未知时如实报 invalid，
+    不再无条件 installed=True（前端据此自动清除回退默认并明示）。
+    这里不直接清 manifest——清掉就没法告诉用户是哪款字体坏了；
+    前端收到 invalid 后调 reset 清除。"""
     manifest = _load_manifest()
     for fid, st in manifest.items():
         if st.get("active"):
             meta = next((f for f in BEAUTY_FONTS if f["id"] == fid), None)
-            if meta:
-                return {**meta, "installed": True, "active": True}
+            if meta is None:
+                return {"id": fid, "name": fid, "family": "",
+                        "installed": False, "active": True, "invalid": True,
+                        "reason": "未知字体"}
+            installed = is_valid_font_file(_font_dir() / f"{fid}.ttf")
+            return {**{k: v for k, v in meta.items() if k not in ("url", "fallback_url")},
+                    "installed": installed, "active": True,
+                    "invalid": not installed,
+                    **({} if installed else {"reason": "字体文件缺失或已损坏"})}
     return None

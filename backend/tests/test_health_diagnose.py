@@ -3,8 +3,7 @@
 
 覆盖：
 - /api/health/diagnose 结构完整性（中文问题清单、级别、修复动作字段）
-- 全绿环境返回 healthy=True（mock Redis 正常响应）
-- Redis 认证失败被识别为可修复问题
+- 缓存判定：未显式配置外部缓存时进程内回退不报假警，显式配置连不上才报
 - /api/health/repair 非法动作返回中文错误
 - 修复动作幂等（重复执行不抛异常）
 """
@@ -94,52 +93,55 @@ class TestRepairEndpoint:
 
 
 class TestDiagnoseWithMocks:
-    """在受控环境下验证诊断判定逻辑（使用内部函数直接调用）"""
+    """受控环境下验证缓存判定（2026-12-19 假报警修复口径）：
+    未显式配置外部缓存时进程内回退正常、不报问题；显式配置却连不上/冲突才报。"""
 
     @pytest.mark.asyncio
-    async def test_redis_ping_failure_detects_auth_problem(self):
-        """Redis 端口占用但认证失败 → 识别为可修复的密码不匹配问题"""
+    async def test_explicit_cache_port_conflict_detected(self):
+        """显式配置外部缓存 + 端口占用但连不上 → cache_port_conflict 警告"""
+        from unittest.mock import AsyncMock
         from app.api import health as health_mod
+        from app.services.health_state import assess_cache
 
-        # 模拟：ping 失败（认证错误），端口被占用，且本地有 redis-server
-        with patch.object(health_mod, "_ping_redis", return_value=(False, "WRONGPASS invalid username-password pair")):
-            with patch.object(health_mod, "_is_port_open", return_value=True):
-                with patch.object(health_mod, "_find_redis_server", return_value="C:/redis/redis-server.exe"):
-                    result = await health_mod.health_diagnose()
-                    ids = {i["id"] for i in result["issues"]}
-                    assert "redis_auth_fail" in ids
-                    redis_issue = next(i for i in result["issues"] if i["id"] == "redis_auth_fail")
-                    assert redis_issue["fixable"] is True
-                    assert redis_issue["fix_action"] == "restart_redis"
-                    # 标题必须是中文
-                    assert "密码" in redis_issue["title"]
+        state = assess_cache(ping_ok=False, port_open=True, explicit_external=True, in_process_ok=True)
+        with patch("app.services.health_state.get_cache_state", new=AsyncMock(return_value=state)):
+            result = await health_mod.health_diagnose()
+        ids = {i["id"] for i in result["issues"]}
+        assert "cache_port_conflict" in ids
+        issue = next(i for i in result["issues"] if i["id"] == "cache_port_conflict")
+        assert issue["level"] == "warning"
+        assert "外部缓存" in issue["title"]
 
     @pytest.mark.asyncio
-    async def test_redis_down_detects_missing_service(self):
-        """Redis 端口空闲 → 识别为服务未启动，可一键启动"""
+    async def test_explicit_cache_down_detects_missing_service(self):
+        """显式配置外部缓存 + 服务未运行 → redis_down，可一键启动"""
+        from unittest.mock import AsyncMock
         from app.api import health as health_mod
+        from app.services.health_state import assess_cache
 
-        with patch.object(health_mod, "_ping_redis", return_value=(False, "Connection refused")):
-            with patch.object(health_mod, "_is_port_open", return_value=False):
-                with patch.object(health_mod, "_find_redis_server", return_value="C:/redis/redis-server.exe"):
-                    result = await health_mod.health_diagnose()
-                    ids = {i["id"] for i in result["issues"]}
-                    assert "redis_down" in ids
-                    redis_issue = next(i for i in result["issues"] if i["id"] == "redis_down")
-                    assert redis_issue["fix_action"] == "start_redis"
+        state = assess_cache(ping_ok=False, port_open=False, explicit_external=True, in_process_ok=True)
+        with patch("app.services.health_state.get_cache_state", new=AsyncMock(return_value=state)):
+            result = await health_mod.health_diagnose()
+        ids = {i["id"] for i in result["issues"]}
+        assert "redis_down" in ids
+        issue = next(i for i in result["issues"] if i["id"] == "redis_down")
+        assert issue["fix_action"] == "start_redis"
 
     @pytest.mark.asyncio
-    async def test_redis_binary_missing_requires_manual_input(self):
-        """Redis 二进制缺失 → 标记为需要人工处理，带中文指引"""
+    async def test_no_external_cache_configured_is_not_a_problem(self):
+        """未显式配置外部缓存 + 服务未运行 → 进程内缓存正常，不进问题列表（假报警回归）"""
+        from unittest.mock import AsyncMock
         from app.api import health as health_mod
+        from app.services.health_state import assess_cache
 
-        with patch.object(health_mod, "_ping_redis", return_value=(False, "Connection refused")):
-            with patch.object(health_mod, "_is_port_open", return_value=False):
-                with patch.object(health_mod, "_find_redis_server", return_value=None):
-                    result = await health_mod.health_diagnose()
-                    ids = {i["id"] for i in result["issues"]}
-                    assert "redis_binary_missing" in ids
-                    issue = next(i for i in result["issues"] if i["id"] == "redis_binary_missing")
-                    assert issue["needs_input"] is True
-                    assert issue["fixable"] is False
-                    assert issue.get("guide"), "必须提供中文修复指引"
+        state = assess_cache(ping_ok=False, port_open=False, explicit_external=False, in_process_ok=True)
+        with patch("app.services.health_state.get_cache_state", new=AsyncMock(return_value=state)):
+            result = await health_mod.health_diagnose()
+        ids = {i["id"] for i in result["issues"]}
+        assert "redis_down" not in ids
+        assert "cache_port_conflict" not in ids
+        cache_check = next(c for c in result["checks"] if c["id"] == "cache_service")
+        assert cache_check["status"] == "ok"
+        assert "进程内缓存" in cache_check["summary"]
+        # 顶部计数与问题列表一致
+        assert sum(result["issue_counts"].values()) == len(result["issues"])

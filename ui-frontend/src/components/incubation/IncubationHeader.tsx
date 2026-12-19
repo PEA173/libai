@@ -133,7 +133,7 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
             <div style={{ width: 230, display: 'flex', flexDirection: 'column', gap: 10 }}>
               {project.blueprint?.story_length !== 'short' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>频道（单选）</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>频道</span>
                   <Radio.Group
                     size="small"
                     value={bpChannel || undefined}
@@ -157,8 +157,8 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
                   {project.blueprint?.story_length === 'short'
-                    ? '短篇题材（单选）'
-                    : `分类（单选${bpChannel ? ` · ${channelName(bpChannel)}` : ''}）`}
+                    ? '短篇题材'
+                    : `分类${bpChannel ? ` · ${channelName(bpChannel)}` : ''}`}
                 </span>
                 <Select
                   size="small"
@@ -207,7 +207,14 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
       </span>
 
       <span className="ds-crumb-optional">
-        <ProjectStatusBadge status={project.status} />
+        <ProjectStatusBadge
+          status={
+            project.status === 'not_started' && project.current_stage !== 'source'
+              ? 'in_progress'
+              : project.status
+          }
+          completeStageDone={project.stage_progress?.complete === 'completed'}
+        />
       </span>
 
       {insight.sourced && (

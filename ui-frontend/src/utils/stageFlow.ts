@@ -103,15 +103,21 @@ export function projectStageFlow(project: IncubationProject): StageFlowItem[] {
 /** 进度摘要：百分比只由这份条目算，不另立口径 */
 export function projectStageFlowSummary(project: IncubationProject): {
   items: StageFlowItem[];
+  /** 已填内容的步数（自动判断，不等于确认/就绪） */
   completed: number;
+  /** 你已确认完成的步数 */
+  confirmed: number;
   total: number;
+  /** 已填占比；展示时必须标「已填」，不得称已就绪/已完成 */
   percent: number;
 } {
   const items = projectStageFlow(project);
   const completed = items.filter((i) => i.state === 'completed').length;
+  const confirmed = items.filter((i) => i.checkStatus === 'confirmed').length;
   return {
     items,
     completed,
+    confirmed,
     total: items.length,
     percent: items.length === 0 ? 0 : Math.round((completed / items.length) * 100),
   };

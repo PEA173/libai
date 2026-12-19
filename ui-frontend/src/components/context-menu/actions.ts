@@ -482,7 +482,8 @@ export function useContextMenuActions() {
         return;
       }
       if (type === 'novel') {
-        navigate(`/books/${encodeURIComponent(id)}/detail`);
+        // 与书架卡片左键同落点：直达编辑器（detail 旧路由只是重定向，多一跳）。
+        navigate(`/chapters/${encodeURIComponent(id)}`);
         return;
       }
       const chapter = useNovelStore.getState().chapters.find((item) => item.id === id);

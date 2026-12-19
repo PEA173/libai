@@ -77,21 +77,52 @@ describe('梗库分区', () => {
 
 describe('每条路由都有名字', () => {
   /**
-   * 路由表和名字表是两处声明，漏一条就是界面上显示品牌名。
-   * 这里用 router/index.tsx 的源码扫一遍静态 path，防止加了页面忘了报名字。
-   * 重定向条目（element 是 <Navigate>）本身不渲染页面，不该有名字，排除掉。
+   * 路由表和名字表是两处声明，漏一条就是顶栏面包屑显示品牌名
+   * （2026-12-19 用户截图：/ranking/insight 标签写「AI 解读」，
+   * 面包屑却写「AI 扫榜/排行榜 › 梨白 · 笔最好使」）。
+   * 旧版只扫静态非重定向 path，动态段（/read/:bookId 等）与重定向条目
+   * 全是盲区；现在遍历 router 全部 path + 旧地址表，一条不漏：
+   * 含动态段、/meme3 嵌套子路由、<Navigate> 重定向（按落点命名）。
    */
-  it('router 里的静态 path 全部能在名字表里查到', async () => {
+  it('router 全部 path（含动态段与重定向）都能查到名字且不是品牌名', async () => {
     const { readFileSync } = await import('node:fs');
-    const src = readFileSync(new URL('../../router/index.tsx', import.meta.url), 'utf8');
-    const routeLines = src.split('\n').filter((line) => /path: '(\/[^':]*)'/.test(line));
-    const staticPaths = routeLines
-      .filter((line) => !line.includes('<Navigate'))
-      .map((line) => /path: '(\/[^']*)'/.exec(line)![1])
-      .filter((p) => p !== '*');
-    // 下限而非精确值：功能是会删的（2026-09-30 删掉创作流水线七页，22→15）。
-    // 它守的是「路由表没解析出来时别让下一条断言空跑通过」。
-    expect(staticPaths.length).toBeGreaterThan(10);
-    expect(staticPaths.filter((p) => lookupPageTitle(p) === null)).toEqual([]);
+    const routerSrc = readFileSync(new URL('../../router/index.tsx', import.meta.url), 'utf8');
+    const routePathsSrc = readFileSync(new URL('../../router/routePaths.ts', import.meta.url), 'utf8');
+
+    const patterns = new Set<string>();
+    for (const m of routerSrc.matchAll(/path: '([^']*)'/g)) {
+      const p = m[1];
+      if (p === '*') continue;
+      // 嵌套子路由是相对段（/meme3 的 workshop/space/apply/incubation）
+      patterns.add(p.startsWith('/') ? p : `/meme3/${p}`);
+    }
+    // 旧地址表展开进 router 的重定向条目（源码里没有 path: 字面量）
+    const legacyBlock = /LEGACY_PATH_REDIRECTS[^=]*=\s*\{([\s\S]*?)\n\};/.exec(routePathsSrc)?.[1] ?? '';
+    for (const m of legacyBlock.matchAll(/'([^']*)':/g)) patterns.add(m[1]);
+
+    // 下限守「解析没跑出来时别空跑通过」；2026-12-19 实测 74 条
+    expect(patterns.size).toBeGreaterThan(60);
+
+    const concrete = (pattern: string) =>
+      pattern
+        .split('/')
+        // :tool 必须换成真工具 key：未知工具故意返回 null（不猜名字），见上方用例
+        .map((seg) => (seg === ':tool' ? 'outline' : seg.startsWith(':') ? 'sample' : seg))
+        .join('/');
+    const missing = [...patterns].filter((p) => {
+      const title = lookupPageTitle(concrete(p));
+      return title === null || title === '梨白 · 笔最好使';
+    });
+    expect(missing).toEqual([]);
+  });
+
+  it('独立工作区标签页的名字与标签标题同值（面包屑靠同名去重）', () => {
+    expect(lookupPageTitle('/ranking/insight')).toBe('AI 解读');
+    expect(lookupPageTitle('/ranking/cross-platform')).toBe('全网趋势与机会');
+    expect(lookupPageTitle('/bookshelf/rag')).toBe('跨书 AI 智能检索');
+    expect(lookupPageTitle('/read/book-1')).toBe('阅读');
+    expect(lookupPageTitle('/fusion/session-1')).toBe('百书熔炉');
+    expect(lookupPageTitle('/bookshelf/downloaded/book-1')).toBe('已下载小说');
+    expect(lookupPageTitle('/plugins/run/some-plugin')).toBe('微插件');
   });
 });

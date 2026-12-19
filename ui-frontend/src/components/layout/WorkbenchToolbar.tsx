@@ -10,28 +10,33 @@
  *   集合/文档级（导入作品、批量管理、新建）→ 本文件的 ToolbarActions，
  *     宿主是编辑区**第二行**（面包屑行）右端，页面没注册动作时不占位
  *
- * 编辑区是两行不是一行：标签行是"我在哪份文档"，面包屑行是"这份文档在哪、
- * 对它做什么"。上一版把页面动作塞进标签行右端，等于占了分组动作的位置。
+ * 编辑区默认两行：标签行是"我在哪份文档"，面包屑行是"这份文档在哪、
+ * 对它做什么"。P0-1 补完（2026-12-18）：无对象上下文的普通页面（书架/扫榜/
+ * 封面/设置等）动作行并入标签行右侧，顶部只剩一行导航；作品页（工具导航+
+ * 文档动作）、认领页头页（孵化工作区/内置浏览器地址栏）、移动端（无标签行）
+ * 仍保留第二行——那几处的第二行装的是宽内容，硬并只会把入口挤没。
  *
  * 动作仍由页面自己渲染（portal 进宿主）：handler 与弹窗状态都归页面所有，
  * 把 handler 搬进壳等于把 47 个页面的状态全抽出来。
  * ======================================== */
-import { startTransition, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { startTransition, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useActivate, useUnactivate } from 'react-activation';
 import { prefetchRoute } from '@/router/routePrefetch';
 import { Icon } from '@/design-system/icons';
 import {
+  CLOSE_COMMAND_PALETTE_EVENT,
   CommandPaletteDropdown,
   OPEN_COMMAND_PALETTE_EVENT,
   useCommandSearchState,
 } from './CommandPalette';
+import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import { Tooltip } from '@/design-system/overlays';
 import { deriveWorkspaceContext, type WorkspaceContext } from '@/workspace/context';
-import { activityItemForPath, pageTabForPath, tabIconFor } from '@/workspace/activityRegistry';
+import { activityItemForPath, LEGACY_SHARED_PAGE_TAB_KEYS, pageTabForPath, tabIconFor } from '@/workspace/activityRegistry';
 import { reconcileTabPaths } from '@/router/routePaths';
-import { getPageTitle } from '@/layouts/pageTitle';
+import { lookupPageTitle } from '@/layouts/pageTitle';
 import { useNovelStore } from '@/stores/useNovelStore';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 import { projectDisplayName } from '@/components/incubation/projectDelete';
@@ -175,8 +180,12 @@ export function CommandCenter() {
   const location = useLocation();
   const ctx = deriveWorkspaceContext(location.pathname);
   const objectLabel = useObjectLabel(ctx);
-  const pageTitle = getPageTitle(location.pathname);
-  const full = objectLabel ? `${pageTitle} › ${objectLabel}` : WORKSPACE_NAME;
+  /* 未登记地址不许拿品牌名冒充页面名（2026-12-19 面包屑红圈同根）：
+     查不到名字就只写对象名，品牌名只在没开对象时作工作区名出现。 */
+  const pageTitle = lookupPageTitle(location.pathname);
+  const full = objectLabel
+    ? (pageTitle ? `${pageTitle} › ${objectLabel}` : objectLabel)
+    : WORKSPACE_NAME;
 
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -196,9 +205,22 @@ export function CommandCenter() {
       setOpen(true);
       setTimeout(() => inputRef.current?.focus(), 0);
     };
+    const onCloseRequest = () => setOpen(false);
     window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpenRequest);
-    return () => window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpenRequest);
+    window.addEventListener(CLOSE_COMMAND_PALETTE_EVENT, onCloseRequest);
+    return () => {
+      window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpenRequest);
+      window.removeEventListener(CLOSE_COMMAND_PALETTE_EVENT, onCloseRequest);
+    };
   }, []);
+
+  /* C-23：命令面板与 AI 悬浮面板互斥——打开其一收起另一个，
+     不再两个浮层叠在一起互相遮住头部。 */
+  const aiPanelOpen = useGlobalAIAssistantStore((s) => s.isOpen);
+  const setAiPanelOpen = useGlobalAIAssistantStore((s) => s.setOpen);
+  useEffect(() => {
+    if (open && aiPanelOpen) setAiPanelOpen(false);
+  }, [open, aiPanelOpen, setAiPanelOpen]);
 
   // 点击搜索框与下拉列表之外的区域自动收起（无全屏灰黑遮罩）
   useEffect(() => {
@@ -223,7 +245,7 @@ export function CommandCenter() {
     <>
       <div
         ref={anchorRef}
-        className="ds-command-center"
+        className={`ds-command-center${open ? ' ds-command-center-open' : ' ds-command-center-compact'}`}
         data-testid="topbar-command-search"
         data-open={open ? 'true' : 'false'}
         role={open ? 'combobox' : 'button'}
@@ -257,7 +279,7 @@ export function CommandCenter() {
               value={state.query}
               onChange={(e) => state.setQuery(e.target.value)}
               onKeyDown={state.onKeyDown}
-              placeholder="搜索作品、章节正文、角色/设定、页面，或输入 > 指令…"
+              placeholder="全站搜索：作品/章节/设定，> 指令"
               aria-label="搜索页面或功能"
               style={{
                 flex: 1,
@@ -271,17 +293,10 @@ export function CommandCenter() {
                 padding: 0,
               }}
             />
-          ) : objectLabel ? (
-            <>
-              <span className="ds-cc-page">{pageTitle}</span>
-              <Icon name="chevron-right" size={10} tone="tertiary" />
-              <span className="ds-cc-object">{objectLabel}</span>
-            </>
-          ) : (
-            <span className="ds-cc-placeholder">
-              {WORKSPACE_NAME} · 搜索作品、章节、设定、功能或输入 &gt; 指令...
-            </span>
-          )}
+          ) : null}
+          {/* C-28：收起态带「搜索」二字——只有图标+快捷键新用户不知道能搜什么；
+              页面名/对象名不在入口里重复，完整上下文保留在 title 悬浮提示里。 */}
+          {!open && <span className="ds-cc-label">搜索</span>}
         </div>
         {open ? (
           state.query ? (
@@ -336,26 +351,47 @@ export function CommandCenter() {
  */
 export function breadcrumbLayers(input: {
   viewTitle: string | null;
-  pageTitle: string;
+  /** 未登记地址为 null：那一层直接不画，永不拿品牌名顶替页面名 */
+  pageTitle: string | null;
   objectLabel: string | null;
 }): string[] {
   const { viewTitle, pageTitle, objectLabel } = input;
   if (objectLabel) return [objectLabel];
+  if (!pageTitle) return viewTitle ? [viewTitle] : [];
   if (viewTitle && viewTitle !== pageTitle) return [viewTitle, pageTitle];
   return [pageTitle];
 }
 
 /** 编辑区第二行左侧：视图 › 页面 · 当前对象（打开对象时收敛成一层） */
-export function PageBreadcrumb() {
+export function PageBreadcrumb({ onlyMulti = false }: { onlyMulti?: boolean } = {}) {
   const location = useLocation();
   const ctx = deriveWorkspaceContext(location.pathname);
   // 视图段只在地址真属于某个活动项时才画。无主地址（/404、/500、拼错的 URL）
   // 以前会回落成「作品」，于是壳替一个没人认领的页面编了一个归属；
   // 这里也不能拿 sideBarTitle 的「工作区」兜底，那会把它当成视图名画进面包屑。
-  const viewTitle = activityItemForPath(location.pathname)?.title ?? null;
-  const pageTitle = getPageTitle(location.pathname);
+  const activityItem = activityItemForPath(location.pathname);
+  const viewTitle = activityItem?.title ?? null;
+  /* 只用 lookup：未登记地址不画页名层，永不回落品牌名（2026-12-19 红圈：
+     /ranking/insight 未登记时顶栏写「AI 扫榜/排行榜 › 梨白 · 笔最好使」） */
+  const pageTitle = lookupPageTitle(location.pathname);
   const objectLabel = useObjectLabel(ctx);
   const layers = breadcrumbLayers({ viewTitle, pageTitle, objectLabel });
+  // P0-1：壳里只在多级页面以小字并入标签行右侧；单级（含打开对象时的一层）
+  // 标题已在标签上，不再重复显示。直接单独渲染时保持原行为。
+  // 活动组首页（如 /、/market、/settings）也是单级：组名+页名只是同一页的两种叫法。
+  // 组名已包含页名（如「AI 扫榜/排行榜」›「排行榜」）同样是同名重复，不显示。
+  const sameName = Boolean(
+    viewTitle && pageTitle && (viewTitle.includes(pageTitle) || pageTitle.includes(viewTitle)),
+  );
+  /* C-07：当前页已有同名标签时，面包屑再写一遍就是同页标题第三遍，直接不画。
+     标签写「页名 · 对象」（阅读 · 书名）也算已写页名，同样不重复。 */
+  const tabTitles = useEditorTabsStore((s) => s.tabs);
+  const tabSameName = Boolean(pageTitle) && tabTitles.some(
+    (t) => t.path.split('?')[0] === location.pathname
+      && (t.title === pageTitle || t.title.startsWith(`${pageTitle} ·`)),
+  );
+  if (layers.length === 0) return null;
+  if (onlyMulti && (layers.length <= 1 || sameName || tabSameName || location.pathname === activityItem?.defaultPath)) return null;
 
   return (
     <span className="ds-breadcrumb" data-crumbs={layers.join('>')}>
@@ -387,8 +423,12 @@ export function PageBreadcrumb() {
  * - 书架 / 孵化项目 / 融合会话：不渲染。
  * 样式跟随本行面包屑的次级文字风格（ds-tool-nav-*，见 components.css）；
  * 名字复用 toolLabels 唯一来源（叶子模块，不把 ToolsLayout 的页面组件拖进主包）。
+ *
+ * 2026-12-19 收敛：顶栏只留「阅读分析」（唯一入口，别处没有）；
+ * 「大纲设定总览」与编辑器左栏作品资料树 / 右栏大纲管理同源重复，顶栏入口删
+ * （独立页路由 /tools/outline 保留，旧链接与分析页跳转仍可达，页内标题一层）。
  */
-const TOOL_KEYS = Object.keys(TOOL_LABELS) as ToolKey[];
+const TOOL_KEYS: ToolKey[] = ['analysis'];
 
 export function ToolNavLinks() {
   const location = useLocation();
@@ -480,7 +520,51 @@ export function tabScrollDelta(
   return 0;
 }
 
-export function EditorTabRow() {
+/**
+ * 标签拖拽的落点模型（2026-12-19 用户：「拖动标签页时其他标签页没有视觉反馈」）。
+ *
+ * 落点用 gap 表达：gap ∈ [0, tabs.length]，表示插到 tabs[gap] 之前
+ * （gap === tabs.length 是末尾、+ 号之前）。鼠标在目标标签左半区 → 插它前面，
+ * 右半区 → 插它后面。拖动中只画反馈（源标签半透明、插入竖线、相邻标签
+ * transform 让位），不重排 DOM、不改 store；松手（drop）才提交顺序并持久化，
+ * Esc / 拖出标签条 / dragEnd 一律恢复原位。
+ */
+export function tabDropGap(rect: { left: number; width: number }, clientX: number, index: number): number {
+  return clientX < rect.left + rect.width / 2 ? index : index + 1;
+}
+
+/** gap → 松手后源标签的最终下标（gap 在源之后时，源抽走会让后面的下标整体减一） */
+export function tabDropFinalIndex(fromIndex: number, gap: number): number {
+  return gap > fromIndex ? gap - 1 : gap;
+}
+
+/**
+ * 拖动中每个非源标签的让位位移（px）：源与 gap 之间的标签朝源的方向挪一个
+ * 源标签宽（含 6px 间距），在插入处腾出空位；其余不动。源本身不位移，
+ * 只半透明——DOM 顺序全程不变，所以不会抖、不会触发重排。
+ */
+export function tabDragShift(index: number, fromIndex: number, gap: number | null, sourceWidth: number): number {
+  if (gap === null || gap === fromIndex || gap === fromIndex + 1 || index === fromIndex) return 0;
+  const step = sourceWidth + 6;
+  if (gap > fromIndex + 1 && index > fromIndex && index < gap) return -step;
+  if (gap < fromIndex && index >= gap && index < fromIndex) return step;
+  return 0;
+}
+
+interface TabDragState {
+  key: string;
+  fromIndex: number;
+  /** 源标签宽（dragStart 时量），让位位移的步长 */
+  sourceWidth: number;
+  /** 当前插入位；null = 还没进入可判定的区域（刚起拖 / 已拖出） */
+  gap: number | null;
+  /** gap 是否可放：主页区与固定区内不可放 */
+  valid: boolean;
+  /** 插入竖线在标签条内容坐标系里的 left（px） */
+  lineLeft: number | null;
+}
+
+export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
   const location = useLocation();
   const navigate = useNavigate();
   const ctx = deriveWorkspaceContext(location.pathname);
@@ -494,6 +578,16 @@ export function EditorTabRow() {
   const togglePin = useEditorTabsStore((s) => s.togglePin);
   const toggleMute = useEditorTabsStore((s) => s.toggleMute);
   const currentName = useObjectName(ctx);
+  const crumbClaimed = usePageCrumbClaimed(location.pathname);
+  const tabRowRight = (
+    <div className="ds-editor-tabrow-right">
+      {crumbClaimed ? null : <PageBreadcrumb onlyMulti />}
+      {/* P0-1 补完：普通页面动作簇（宿主/技能入口；扫榜搜索与技能已移页内）由壳并入本行，
+          顺序在命令入口之前；认领页/作品页/移动端 rightExtra 为空，第二行照旧。 */}
+      {rightExtra}
+      <CommandCenter />
+    </div>
+  );
 
   // 当前 URL 有对象 → 自动开/聚焦标签（effect：opening 由渲染期副作用退化为提交期）
   // 返回目标也一并记到标签上：location.state 只活一次导航，切标签回来就没了，
@@ -522,16 +616,21 @@ export function EditorTabRow() {
   // 要有自己的标签：点活动栏打开 = 单独开一个标签页，原来开着的对象标签保留，
   // 点回去就是原来的位置（2026-09-30 用户拍板，VS Code 设置页同语义）。
   const pageTab = ctx.kind === 'none' ? pageTabForPath(location.pathname) : null;
+  /* C-02/C-07：功能页标签写当前页自己的名字（灵感暂存箱/梗库/模型配置），
+     不再写组名（素材与灵感/模型与设置）——标签、左栏子项、页内标题同名。 */
+  const pageTabTitle = pageTab
+    ? (lookupPageTitle(location.pathname) ?? pageTab.title)
+    : null;
   useEffect(() => {
-    if (!pageTab) return;
+    if (!pageTab || !pageTabTitle) return;
     openTab({
       key: pageTab.key,
       kind: 'page',
       id: pageTab.id,
       path: location.pathname,
-      title: pageTab.title,
+      title: pageTabTitle,
     });
-  }, [pageTab?.key, pageTab?.title, location.pathname, openTab]);
+  }, [pageTab?.key, pageTabTitle, location.pathname, openTab]);
 
   /** 标签实时名：数据层还在 → 用实时名（重命名后跟着变）；已删除 → 名称快照兜底。
    *  selector 只返回 store 里的稳定数组引用（快照缓存要求），Map 在 useMemo 里建。 */
@@ -585,6 +684,9 @@ export function EditorTabRow() {
    * 避免某天一个对象标签存着过期 path 就把别的地址认成自己。
    */
   const fullPath = `${location.pathname}${location.search || ''}`;
+  /* C-2/C-4：主页固定标签只在书架主页高亮；孵化列表（/?tab=incubation）
+     由左栏「孵化项目」指示，不再主页/左栏双高亮。 */
+  const homeActive = location.pathname === '/' && new URLSearchParams(location.search).get('tab') !== 'incubation';
   const activeKey =
     ctx.kind === 'none'
       ? (pageTab
@@ -626,7 +728,11 @@ export function EditorTabRow() {
   useEffect(() => {
     if (pathsChecked.current) return;
     pathsChecked.current = true;
-    const { keep, drop } = reconcileTabPaths(tabs);
+    /* C-4：旧口径同组共享功能页标签（page:market 等）清掉，
+       功能页已改按页开标签（page:/market），两套并存会重复。 */
+    const legacy = tabs.filter((tab) => LEGACY_SHARED_PAGE_TAB_KEYS.includes(tab.key));
+    if (legacy.length) closeTabs(legacy.map((tab) => tab.key));
+    const { keep, drop } = reconcileTabPaths(tabs.filter((tab) => !LEGACY_SHARED_PAGE_TAB_KEYS.includes(tab.key)));
     if (drop.length) {
       for (const key of drop) {
         console.warn('[EditorTabs] 丢弃指向已失效地址的标签，避免恢复后落进 404', key);
@@ -650,8 +756,104 @@ export function EditorTabRow() {
    * 挂进条里会被 overflow-x:auto 裁掉。
    */
   const [tabMenu, setTabMenu] = useState<{ key: string; x: number; y: number } | null>(null);
-  /** 拖拽重排的源标签：用 ref 而不是 state，拖动过程中不需要重渲染 */
-  const draggingKey = useRef<string | null>(null);
+  /**
+   * 拖拽重排状态（2026-12-19 改）：必须进 state 触发渲染——旧版只存 ref，
+   * 拖动中其他标签零反馈，用户不知道会落在哪。ref 镜像给 drop/dragEnd
+   * 这类可能拿到旧闭包的 handler 用；cancelled 记 Esc 取消（原生拖拽
+   * Esc 会直接 dragEnd，这里再兜一层，drop 时绝不提交）。
+   */
+  const [tabDrag, setTabDrag] = useState<TabDragState | null>(null);
+  const tabDragRef = useRef<TabDragState | null>(null);
+  const dragCancelledRef = useRef(false);
+  const updateTabDrag = (next: TabDragState | null) => {
+    tabDragRef.current = next;
+    setTabDrag(next);
+  };
+  const pinnedCount = tabs.filter((t) => t.pinned).length;
+
+  /* 拖动中按 Esc 取消：清掉插入线与让位，顺序不动 */
+  useEffect(() => {
+    if (!tabDrag) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      dragCancelledRef.current = true;
+      const cur = tabDragRef.current;
+      if (cur) updateTabDrag({ ...cur, gap: null, valid: false, lineLeft: null });
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [tabDrag !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * 标签条容器级 dragover：按鼠标 x 算 gap（左/右半区）、可放性与竖线位置。
+   * 挂容器而不是单个标签，标签间 6px 间隙、末尾与 + 号前、主页/固定区
+   * 才都有判定；可放才 preventDefault（浏览器据此显示 move 光标并允许 drop），
+   * 不可放设 dropEffect='none' 显示禁止光标，竖线转红。
+   */
+  const handleTabsDragOver = (e: ReactDragEvent<HTMLDivElement>) => {
+    const drag = tabDragRef.current;
+    if (!drag || dragCancelledRef.current) return;
+    const container = e.currentTarget;
+    const homeNode = container.querySelector<HTMLElement>('.ds-editor-tab-home');
+    const nodes = Array.from(
+      container.querySelectorAll<HTMLElement>('.ds-editor-tab[data-tab-key]:not(.ds-editor-tab-home)'),
+    );
+    let gap: number;
+    let valid: boolean;
+    const homeRect = homeNode?.getBoundingClientRect();
+    if (homeRect && e.clientX >= homeRect.left && e.clientX <= homeRect.right) {
+      /* 主页固定区：不可放，竖线画在主页与第一个标签之间转红示意边界 */
+      gap = 0;
+      valid = false;
+    } else {
+      gap = nodes.length;
+      for (let i = 0; i < nodes.length; i += 1) {
+        const rect = nodes[i].getBoundingClientRect();
+        if (e.clientX < rect.left + rect.width / 2) { gap = i; break; }
+        if (e.clientX <= rect.right) { gap = i + 1; break; }
+      }
+      /* 固定区内（gap 小于固定标签数）不可放；紧贴固定区右侧的边界可放 */
+      valid = gap >= pinnedCount;
+    }
+    let lineLeft: number | null = null;
+    if (nodes.length > 0) {
+      lineLeft = gap < nodes.length
+        ? nodes[gap].offsetLeft - 3
+        : nodes[nodes.length - 1].offsetLeft + nodes[nodes.length - 1].offsetWidth + 3;
+    }
+    if (valid) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    } else {
+      e.dataTransfer.dropEffect = 'none';
+    }
+    /* dragover 高频触发：落点没变就不重渲染，避免让位动画被反复打断发抖 */
+    if (drag.gap !== gap || drag.valid !== valid || drag.lineLeft !== lineLeft) {
+      updateTabDrag({ ...drag, gap, valid, lineLeft });
+    }
+  };
+
+  const handleTabsDragLeave = (e: ReactDragEvent<HTMLDivElement>) => {
+    const drag = tabDragRef.current;
+    if (!drag) return;
+    /* relatedTarget 还在条内只是跨子元素，不算拖出；真拖出才清反馈恢复原位 */
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    if (drag.gap !== null) updateTabDrag({ ...drag, gap: null, valid: false, lineLeft: null });
+  };
+
+  /** 松手才提交：gap 换算成最终下标，moveTab 落位并持久化；取消/不可放不提交 */
+  const handleTabsDrop = (e: ReactDragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const drag = tabDragRef.current;
+    const cancelled = dragCancelledRef.current;
+    dragCancelledRef.current = false;
+    updateTabDrag(null);
+    if (!drag || cancelled || !drag.valid || drag.gap === null) return;
+    const finalIndex = tabDropFinalIndex(drag.fromIndex, drag.gap);
+    if (finalIndex === drag.fromIndex) return;
+    const target = tabs[finalIndex];
+    if (target) moveTab(drag.key, target.key);
+  };
 
   const menuTab = tabMenu ? tabs.find((t) => t.key === tabMenu.key) ?? null : null;
   const menuIdx = menuTab ? tabs.findIndex((t) => t.key === menuTab.key) : -1;
@@ -772,8 +974,23 @@ export function EditorTabRow() {
     };
   }, [listOpen, tabMenu]);
 
-  // 新建标签页
-  const handleNewTab = () => {
+  /* 标签行「+」点击 = 新建内置浏览器标签（2026-12-19 用户纠正恢复）；
+     新建作品保留书架入口与「+」右键菜单项。 */
+  const createProject = useIncubationStore((s) => s.createProject);
+  const [creatingWork, setCreatingWork] = useState(false);
+  const handleNewWork = async () => {
+    if (creatingWork) return;
+    setCreatingWork(true);
+    try {
+      const project = await createProject();
+      navigate(`/incubate/${project.project_id}/workspace`);
+    } catch (err) {
+      console.error('新建作品失败:', err);
+    } finally {
+      setCreatingWork(false);
+    }
+  };
+  const handleNewBrowserTab = () => {
     const id = `browser-${Date.now()}`;
     openTab({
       key: id,
@@ -792,24 +1009,72 @@ export function EditorTabRow() {
     return (
       <div className="ds-editor-tabrow">
         <div className="ds-editor-tabs">
-          <NewTabButton onNewTab={handleNewTab} />
+        {/* 批3 顶栏标签行：主页固定标签（不可关闭），其后是作品/页面标签 */}
+          <span
+          data-tab-key="home"
+          className={`ds-editor-tab ds-editor-tab-home${homeActive ? ' ds-editor-tab-active' : ''}`}
+          title="主页"
+          onClick={() => { if (!homeActive) startTransition(() => navigate('/')); }}
+          >
+            <span className="ds-editor-tab-icon" aria-hidden="true">
+            <img src="/logo.png" alt="" style={{ width: 16, height: 16, borderRadius: 4, display: 'block' }} />
+          </span>
+            <span className="ds-editor-tab-label">主页</span>
+        </span>
+          <NewTabButton onNewWork={() => void handleNewWork()} onNewBrowserTab={handleNewBrowserTab} creating={creatingWork} />
         </div>
+        {tabRowRight}
       </div>
     );
   }
 
   return (
     <div className="ds-editor-tabrow">
-      <div className="ds-editor-tabs" ref={tabsRef}>
-        {tabs.map((t) => {
+      <div
+        className={`ds-editor-tabs${tabDrag && !tabDrag.valid && tabDrag.gap !== null ? ' ds-editor-tabs-drag-invalid' : ''}`}
+        ref={tabsRef}
+        onDragOver={handleTabsDragOver}
+        onDragLeave={handleTabsDragLeave}
+        onDrop={handleTabsDrop}
+      >
+        {/* 拖动插入竖线：只画反馈不重排 DOM；不可放区（主页/固定）转红 */}
+        {tabDrag && tabDrag.gap !== null && tabDrag.lineLeft !== null && (
+          <span
+            className={`ds-editor-tab-insert-line${tabDrag.valid ? '' : ' ds-editor-tab-insert-line-invalid'}`}
+            data-testid="tab-insert-line"
+            data-gap={tabDrag.gap}
+            data-valid={tabDrag.valid ? 'true' : 'false'}
+            style={{ left: tabDrag.lineLeft }}
+            aria-hidden="true"
+          />
+        )}
+        {/* 批3 顶栏标签行：主页固定标签（不可关闭），其后是作品/页面标签 */}
+        <span
+          data-tab-key="home"
+          className={`ds-editor-tab ds-editor-tab-home${homeActive ? ' ds-editor-tab-active' : ''}`}
+          title="主页"
+          onClick={() => { if (!homeActive) startTransition(() => navigate('/')); }}
+        >
+          <span className="ds-editor-tab-icon" aria-hidden="true">
+            <img src="/logo.png" alt="" style={{ width: 16, height: 16, borderRadius: 4, display: 'block' }} />
+          </span>
+          <span className="ds-editor-tab-label">主页</span>
+        </span>
+        {tabs.map((t, tabIndex) => {
           const active = t.key === activeKey;
           const gone = tabGone(t);
           const label = tabLabel(t);
+          const isDragSource = tabDrag?.key === t.key;
+          /* 让位只用 transform（CSS 过渡平滑），DOM 顺序拖动中全程不变 */
+          const shift = tabDrag && tabDrag.valid
+            ? tabDragShift(tabIndex, tabDrag.fromIndex, tabDrag.gap, tabDrag.sourceWidth)
+            : 0;
           return (
             <span
               key={t.key}
               data-tab-key={t.key}
-              className={`ds-editor-tab${active ? ' ds-editor-tab-active' : ''}${gone ? ' ds-editor-tab-ghost' : ''}${t.pinned ? ' ds-editor-tab-pinned' : ''}`}
+              className={`ds-editor-tab${active ? ' ds-editor-tab-active' : ''}${gone ? ' ds-editor-tab-ghost' : ''}${t.pinned ? ' ds-editor-tab-pinned' : ''}${isDragSource ? ' ds-editor-tab-dragging' : ''}`}
+              style={shift !== 0 ? { transform: `translateX(${shift}px)` } : undefined}
               title={t.pinned ? `${label} (已固定)` : label}
               draggable={!t.pinned}
               onMouseEnter={() => { if (!active) prefetchRoute(t.path); }}
@@ -821,19 +1086,22 @@ export function EditorTabRow() {
               }}
               onDragStart={(e) => {
                 if (t.pinned) return;
-                draggingKey.current = t.key;
+                dragCancelledRef.current = false;
+                updateTabDrag({
+                  key: t.key,
+                  fromIndex: tabIndex,
+                  sourceWidth: e.currentTarget.offsetWidth,
+                  gap: null,
+                  valid: false,
+                  lineLeft: null,
+                });
                 e.dataTransfer.effectAllowed = 'move';
                 e.dataTransfer.setData('text/plain', t.key);
               }}
-              onDragEnd={() => { draggingKey.current = null; }}
-              onDragOver={(e) => {
-                if (draggingKey.current && draggingKey.current !== t.key) e.preventDefault();
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const from = draggingKey.current;
-                draggingKey.current = null;
-                if (from && from !== t.key) moveTab(from, t.key);
+              /* dragEnd 是所有出口的收尾：正常 drop 后、Esc 取消、拖到条外松手都走这里清反馈 */
+              onDragEnd={() => {
+                dragCancelledRef.current = false;
+                updateTabDrag(null);
               }}
             >
               <span className="ds-editor-tab-icon" aria-hidden="true">
@@ -869,7 +1137,7 @@ export function EditorTabRow() {
           );
         })}
         {/* 新建标签页按钮（Chrome 同位置：标签条右端的 +） */}
-        <NewTabButton onNewTab={handleNewTab} />
+        <NewTabButton onNewWork={() => void handleNewWork()} onNewBrowserTab={handleNewBrowserTab} creating={creatingWork} />
       </div>
       {overflowing && (
         <div className="ds-editor-tab-overflow">
@@ -922,6 +1190,7 @@ export function EditorTabRow() {
           )}
         </div>
       )}
+      {tabRowRight}
       {tabMenu && menuTab && (
         <div
           className="ds-editor-tab-menu"

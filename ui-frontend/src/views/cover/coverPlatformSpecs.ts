@@ -6,7 +6,7 @@
  * 单测可以在 node 环境直接跑（见 __tests__/t270.coverPlatformSpecs.test.ts）。
  *
  * 用户给的工作流（本模块把这四步落成函数）：
- *  1. 以目标平台里**要求最高**的尺寸当画布（目标含番茄 ⇒ 从 1400×2100 起）→ pickCanvasSize
+ *  1. 以目标平台里**要求最高**的尺寸当画布（目标含番茄 ⇒ 从其首选 600×800 起）→ pickCanvasSize
  *  2. 主流平台锁 **3:4 构图**（晋江 5:7 是唯一例外），保证裁切后人物与书名都在
  *     → 每个平台的 aspect，以及 planExports 里「裁哪条边、裁多少 px」
  *  3. 为缩略图设计：书名字号缩到 200×280 缩略图上还剩多少 px → checkCoverReadability
@@ -35,11 +35,17 @@ export interface CoverAspect {
 export interface CoverPlatformSpec {
   readonly id: CoverPlatformId;
   readonly name: string;
+  /** 界面短名（预设筛选 / chip 共用，不再各维护一份） */
+  readonly shortName: string;
+  /** 风格预设分组的展示序（与导出序不同，数据只存这一处） */
+  readonly presetOrder: number;
   /** 可接受尺寸，**首选在前**（导出用 sizes[0]） */
   readonly sizes: readonly CoverSize[];
   readonly aspect: CoverAspect;
-  /** 单文件体积上限（字节） */
+  /** 单文件体积上限（字节）；数值口径零改动，见优化方案 §9 */
   readonly maxBytes: number;
+  /** 上限是严格小于（<40KB / <100KB）而非 ≤：只影响文案与判定边界，不改数值 */
+  readonly maxBytesStrict?: boolean;
   readonly notes: string;
 }
 
@@ -60,6 +66,8 @@ export const COVER_PLATFORMS: readonly CoverPlatformSpec[] = [
   {
     id: 'qidian',
     name: '起点中文网',
+    shortName: '起点',
+    presetOrder: 2,
     sizes: [{ width: 600, height: 800 }, { width: 120, height: 150 }],
     aspect: A34,
     maxBytes: 5 * MB,
@@ -68,6 +76,8 @@ export const COVER_PLATFORMS: readonly CoverPlatformSpec[] = [
   {
     id: 'fanqie',
     name: '番茄小说',
+    shortName: '番茄',
+    presetOrder: 0,
     sizes: [
       { width: 600, height: 800 },
       { width: 1400, height: 2100 },
@@ -82,6 +92,8 @@ export const COVER_PLATFORMS: readonly CoverPlatformSpec[] = [
   {
     id: 'qimao',
     name: '七猫中文网',
+    shortName: '七猫',
+    presetOrder: 1,
     sizes: [{ width: 600, height: 800 }],
     aspect: A34,
     maxBytes: 5 * MB,
@@ -90,6 +102,8 @@ export const COVER_PLATFORMS: readonly CoverPlatformSpec[] = [
   {
     id: 'jinjiang',
     name: '晋江文学城',
+    shortName: '晋江',
+    presetOrder: 4,
     sizes: [
       { width: 200, height: 280 },
       { width: 500, height: 700 },
@@ -98,33 +112,69 @@ export const COVER_PLATFORMS: readonly CoverPlatformSpec[] = [
     aspect: A57,
     maxBytes: 500 * KB,
     notes:
-      '200×280（5:7），≤500KB —— 六个平台里体积最紧的一个。另有 500×700 与 280×200（横版）两种说法，横版不适合主封面。',
+      '200×280（5:7），≤500KB —— 七个平台里体积偏紧。另有 500×700 与 280×200（横版）两种说法，横版不适合主封面。',
   },
   {
     id: '17k',
     name: '17K小说网',
+    shortName: '17K',
+    presetOrder: 5,
     sizes: [{ width: 188, height: 270 }],
     aspect: { label: '188:270', ratio: 188 / 270 },
     maxBytes: 40 * KB,
+    maxBytesStrict: true,
     notes: '188×270，<40KB。尺寸和非整数比例都偏「窄高」，从 3:4 画布过来要裁上下。',
   },
   {
     id: 'zongheng',
     name: '纵横中文网',
+    shortName: '纵横',
+    presetOrder: 6,
     sizes: [{ width: 210, height: 280 }],
     aspect: A34,
     maxBytes: 100 * KB,
+    maxBytesStrict: true,
     notes: '210×280（3:4），<100KB。比例与起点一致，只是小一号。',
   },
   {
     id: 'feilu',
     name: '飞卢小说',
+    shortName: '飞卢',
+    presetOrder: 3,
     sizes: [{ width: 500, height: 700 }, { width: 167, height: 235 }],
     aspect: A57,
     maxBytes: 100 * KB,
+    maxBytesStrict: true,
     notes: '500×700（5:7，实测原图约 498×705、缩略图 167×235），<100KB；导出不自带水印，标题与重要元素需避开左上角平台 Logo 区。',
   },
 ];
+
+/**
+ * 平台注册表（唯一真源）：导出规格、目标平台 chip、风格预设分组三处界面
+ * 全部从这里派生，不再各维护一份顺序/短名表。盐言/自定义只有风格预设、
+ * 不参与 7 平台导出，标 exportable=false 明示口径，不再靠「那边有这边没有」猜。
+ */
+export interface CoverPresetPlatformGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly shortName: string;
+  readonly exportable: boolean;
+}
+
+export const COVER_PRESET_PLATFORM_GROUPS: readonly CoverPresetPlatformGroup[] = [
+  ...[...COVER_PLATFORMS]
+    .sort((a, b) => a.presetOrder - b.presetOrder)
+    .map((p) => ({ id: p.id as string, name: p.name, shortName: p.shortName, exportable: true })),
+  { id: 'yanyan', name: '盐言故事', shortName: '盐言', exportable: false },
+  { id: 'custom', name: '自定义', shortName: '自定义', exportable: false },
+];
+
+export const COVER_PRESET_PLATFORM_ORDER: readonly string[] =
+  COVER_PRESET_PLATFORM_GROUPS.map((g) => g.id);
+
+export function coverPresetPlatformShortName(id: string): string {
+  return COVER_PRESET_PLATFORM_GROUPS.find((g) => g.id === id)?.shortName ?? id;
+}
 
 /** 按 id 取平台；id 不认识就抛错（宁可直接炸，也不要静默用错尺寸去导图） */
 export function getPlatform(id: CoverPlatformId): CoverPlatformSpec {
@@ -172,6 +222,16 @@ export function humanBytes(bytes: number): string {
   return `${bytes}B`;
 }
 
+/** 体积上限文案：严格小于的平台写 <40KB / <100KB，其余写 ≤（批4-16 口径修正） */
+export function maxBytesLabel(spec: CoverPlatformSpec): string {
+  return `${spec.maxBytesStrict ? '<' : '≤'}${humanBytes(spec.maxBytes)}`;
+}
+
+/** 字节数是否满足某平台上限（严格小于的平台等于上限也算超） */
+export function withinMaxBytes(spec: CoverPlatformSpec, bytes: number): boolean {
+  return spec.maxBytesStrict ? bytes < spec.maxBytes : bytes <= spec.maxBytes;
+}
+
 /* ------------------------------------------------------------------ *
  * 1) 画布选多大 —— 取目标平台里要求最高的那个尺寸
  * ------------------------------------------------------------------ */
@@ -188,8 +248,8 @@ export interface CanvasChoice {
 /**
  * 画布 = 目标平台首选尺寸里**像素面积最大**的那张。
  *
- * 为什么按面积而不是按比例：番茄 1400×2100 面积最大（≈294 万像素），一张 2:3 大图
- * 往下缩到 600×800 / 200×280 / 188×270 都不会出现放大糊边。反过来先按小尺寸画，
+ * 为什么按面积而不是按比例：各平台首选尺寸里 600×800 面积最大，一张 3:4 大图
+ * 往下缩到 500×700 / 200×280 / 188×270 都不会出现放大糊边。反过来先按小尺寸画，
  * 再往上放就是假的清晰度。面积相同则取更宽的那张，再相同取数据表里靠前的，保证纯函数可复现。
  */
 export function pickCanvasSize(targets: readonly CoverPlatformId[]): CanvasChoice {
@@ -505,4 +565,4 @@ export const FORBIDDEN_ELEMENTS: readonly ForbiddenElement[] = [
 
 /** 关于 dpi 的一句话说清：屏幕上按像素看，72dpi 就够 */
 export const DPI_HINT =
-  '屏幕显示 72dpi 足够：封面在平台上是按像素显示的，清晰度由 1400×2100 这个像素尺寸决定，dpi 只是文件里的元数据；番茄要求 72dpi，导出时按 72dpi 写即可。';
+  '屏幕显示 72dpi 足够：封面在平台上是按像素显示的，清晰度由导出像素尺寸决定（如番茄首选 600×800），dpi 只是文件里的元数据；番茄要求 72dpi，导出时按 72dpi 写即可。';

@@ -7,6 +7,9 @@ import {
   DashboardOutlined, RocketOutlined, CopyOutlined, DownSquareOutlined,
 } from '@ant-design/icons';
 import { meme3Api, type ApplyPlan, type WorkContextInput, type UsageTraceView } from '../../api/meme3';
+import { novelApi } from '../../api/novel';
+import { useSearchParams } from 'react-router-dom';
+import { Alert } from 'antd';
 import { classifyFailure, type FailureInfo } from './failure';
 
 const { Title, Text, Paragraph } = Typography;
@@ -67,7 +70,10 @@ const MemeApplyV3: React.FC = () => {
   const [landings, setLandings] = useState<UsageTraceView[]>([]);
   const [landBusy, setLandBusy] = useState(false);
   const [landTarget, setLandTarget] = useState({ chapterId: '', plotNodeId: '', sceneId: '' });
-  const [, setFailure] = useState<FailureInfo | null>(null);
+  const [failure, setFailure] = useState<FailureInfo | null>(null);
+  const [novelOptions, setNovelOptions] = useState<Array<{ value: string; label: string }>>([]);
+  const [chapterOptions, setChapterOptions] = useState<Array<{ value: string; label: string }>>([]);
+  const [searchParams] = useSearchParams();
 
   const loadCandidates = async () => {
     try {
@@ -80,7 +86,9 @@ const MemeApplyV3: React.FC = () => {
         label: `${m.name || '未命名梗'}（${m.mechanism_category || '未分类'}）`,
       })).filter((o: any) => o.value);
       setMemeOptions(opts);
-      if (opts.length > 0 && !memeId) setMemeId(opts[0].value);
+      const wanted = searchParams.get('meme');
+      if (wanted && opts.some((o) => o.value === wanted)) setMemeId(wanted);
+      else if (opts.length > 0 && !memeId) setMemeId(opts[0].value);
     } catch (e: any) {
       setMemeOptions([]);
       setFailure(classifyFailure(e));
@@ -88,6 +96,27 @@ const MemeApplyV3: React.FC = () => {
   };
 
   useEffect(() => { loadCandidates(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, []);
+
+  // 真实作品列表（落地写正文必须选真作品/真章节，不许手填假 ID）
+  useEffect(() => {
+    novelApi.list({ page: 1, pageSize: 200 }).then((res: any) => {
+      const items = res?.data?.items ?? res?.items ?? res?.data ?? [];
+      setNovelOptions((Array.isArray(items) ? items : []).map((n: any) => ({
+        value: String(n.id), label: n.title || String(n.id),
+      })));
+    }).catch(() => setNovelOptions([]));
+  }, []);
+
+  useEffect(() => {
+    if (!work.workId) { setChapterOptions([]); return; }
+    novelApi.listChapters(work.workId).then((res: any) => {
+      const items = res?.data ?? res ?? [];
+      setChapterOptions((Array.isArray(items) ? items : []).map((c: any) => ({
+        value: String(c.id),
+        label: `第${c.chapter_number ?? '?'}章 ${c.title || ''}`,
+      })));
+    }).catch(() => setChapterOptions([]));
+  }, [work.workId]);
 
   const parseJson = (s: string): any[] => {
     if (!s || !s.trim()) return [];
@@ -100,7 +129,7 @@ const MemeApplyV3: React.FC = () => {
   };
 
   const buildCtx = (): WorkContextInput => ({
-    work_id: work.workId || 'default-work',
+    work_id: work.workId || '',
     work_title: work.workTitle,
     positioning: work.positioning,
     worldview: work.worldview,
@@ -152,7 +181,7 @@ const MemeApplyV3: React.FC = () => {
   /** M8 回读某方案的全部落地正文片段 */
   const loadLandings = async (planId: string) => {
     try {
-      const res = await meme3Api.planLandings(planId, work.workId || 'e2e-work');
+      const res = await meme3Api.planLandings(planId, work.workId || '');
       setLandings(Array.isArray(res?.landings) ? res.landings : []);
     } catch (e: any) {
       setLandings([]);
@@ -166,17 +195,23 @@ const MemeApplyV3: React.FC = () => {
     setLandBusy(true);
     setFailure(null);
     try {
-      await meme3Api.landPlan(plan.plan_id, {
-        work_id: work.workId || 'e2e-work',
+      const landed: any = await meme3Api.landPlan(plan.plan_id, {
+        work_id: work.workId || '',
         chapter_id: landTarget.chapterId,
         plot_node_id: landTarget.plotNodeId,
         scene_id: landTarget.sceneId,
         text_segment: plan.original_plan || '',
         adopted_by: 'author',
       });
+      if (landed?.chapter_written) {
+        message.success('方案已追加写入所选章节正文');
+      } else {
+        message.info('已记录采纳追踪（未选章节，未写入正文）');
+      }
       await loadLandings(plan.plan_id);
     } catch (e: any) {
       setFailure(classifyFailure(e));
+      message.error(e?.message || '落地失败，未写入正文');
     } finally {
       setLandBusy(false);
     }
@@ -193,6 +228,11 @@ const MemeApplyV3: React.FC = () => {
         选择梗 → 描述当前作品 → 四维匹配（适配/机会/融合/创作价值）→ 读者认知迁移 → 生成不照搬原梗的原创方案（含反向验证与落地信息）。
       </Paragraph>
 
+      {failure && (
+        <Alert type="error" showIcon style={{ marginBottom: 12 }}
+          message={failure.title}
+          description={`${failure.reason}${failure.advice ? ` ${failure.advice}` : ''}`} />
+      )}
       <Form layout="vertical">
         <Form.Item label={<Text style={{ color: COLOR.text }}>选择梗（候选/已确认）</Text>}>
           <Select
@@ -215,7 +255,11 @@ const MemeApplyV3: React.FC = () => {
         </Divider>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <Form.Item label="作品 ID"><Input value={work.workId} onChange={(e) => set('workId')(e.target.value)} placeholder="如 e2e-work / 小说id" /></Form.Item>
+          <Form.Item label="作品（落地写正文必填）">
+            <Select showSearch allowClear value={work.workId || undefined} options={novelOptions}
+              placeholder="选择你的作品" optionFilterProp="label"
+              onChange={(v) => { set('workId')(v ?? ''); setLandTarget((t) => ({ ...t, chapterId: '' })); }} />
+          </Form.Item>
           <Form.Item label="作品标题"><Input value={work.workTitle} onChange={(e) => set('workTitle')(e.target.value)} /></Form.Item>
           <Form.Item label="定位"><Input value={work.positioning} onChange={(e) => set('positioning')(e.target.value)} placeholder="如 都市轻喜剧" /></Form.Item>
           <Form.Item label="读者定位"><Input value={work.readerPositioning} onChange={(e) => set('readerPositioning')(e.target.value)} /></Form.Item>
@@ -312,8 +356,8 @@ const MemeApplyV3: React.FC = () => {
             {(plan.replacement_slots ?? []).map((s, i) => <Tag key={i} style={{ marginLeft: 4 }}>{s}</Tag>)}
           </div>
           <div style={{ marginTop: 10 }}>
-            <Button size="small" icon={<CopyOutlined />} onClick={() => { navigator.clipboard?.writeText(plan.original_plan || ''); message.success('方案已复制'); }}>
-              复制方案到正文
+            <Button size="small" icon={<CopyOutlined />} onClick={async () => { try { await navigator.clipboard.writeText(plan.original_plan || ''); message.success('方案已复制'); } catch { message.error('复制失败，请手动选中复制'); } }}>
+              复制方案文本
             </Button>
           </div>
 
@@ -321,14 +365,16 @@ const MemeApplyV3: React.FC = () => {
             <Text style={{ color: COLOR.sub }}><DownSquareOutlined /> 落地追踪（M8）</Text>
           </Divider>
           <Space wrap>
-            <Input size="small" placeholder="章节ID（可选）" style={{ width: 140 }}
-              value={landTarget.chapterId} onChange={(e) => setLandTarget((p) => ({ ...p, chapterId: e.target.value }))} />
+            <Select size="small" placeholder="选择章节（选了才写正文）" style={{ width: 220 }} allowClear showSearch
+              options={chapterOptions} optionFilterProp="label"
+              value={landTarget.chapterId || undefined}
+              onChange={(v) => setLandTarget((p) => ({ ...p, chapterId: v ?? '' }))} />
             <Input size="small" placeholder="大纲节点ID（可选）" style={{ width: 140 }}
               value={landTarget.plotNodeId} onChange={(e) => setLandTarget((p) => ({ ...p, plotNodeId: e.target.value }))} />
             <Input size="small" placeholder="场景ID（可选）" style={{ width: 140 }}
               value={landTarget.sceneId} onChange={(e) => setLandTarget((p) => ({ ...p, sceneId: e.target.value }))} />
             <Button size="small" type="primary" icon={<DownSquareOutlined />} loading={landBusy} onClick={handleLand}>
-              确认采纳并落地到正文
+              {landTarget.chapterId ? '确认采纳并写入该章正文' : '仅记录采纳（不写正文）'}
             </Button>
           </Space>
 

@@ -24,13 +24,15 @@ import { Tooltip } from '@/design-system/overlays';
 export const SIDE_SWITCH_ROW_ID = 'ds-side-bar-switch-row';
 
 export interface SideBarHeaderProps {
-  /** 头部标题：视图名（导航型正文用自己的名字，如「设置」） */
-  title: string;
-  /** 收起侧栏（折叠成 56px rail） */
-  onCollapse: () => void;
+  /** 头部标题：视图名（导航型正文用自己的名字，如「设置」）。
+   *  P0-2：作品/孵化视图不再传「工作区」——顶栏已有品牌名，这一行只留分段切换。 */
+  title?: string;
+  /** 收起侧栏（折叠成 56px rail）；单层顶栏后折叠钮在顶栏左端，
+   *  内置浏览器面板头不再传（不渲染第二颗）。 */
+  onCollapse?: () => void;
   /** 视图动作：渲染在第一行右端、折叠钮左边（如「收起作品/孵化切换」） */
   actions?: ReactNode;
-  /** 视图切换槽：只有需要切的视图才传（作品 ↔ 孵化），传了才出第二行 */
+  /** 视图切换槽：只有需要切的视图才传（作品 ↔ 孵化），与标题同行渲染（P0-2 合并一行） */
   children?: ReactNode;
 }
 
@@ -39,28 +41,32 @@ export default function SideBarHeader({ title, onCollapse, actions, children }: 
     <div className="ds-side-bar-header" data-side-header="true">
       <div className="ds-side-bar-head-row">
         <div className="ds-side-bar-head-main">
-          <span className="ds-side-bar-title" data-side-header-title="true">{title}</span>
+          {title ? (
+            <span className="ds-side-bar-title" data-side-header-title="true">{title}</span>
+          ) : null}
+          {/* P0-2：分段切换并入第一行（原第二行独占，侧栏最小宽 200 已容得下
+              分段+开合钮+折叠钮）；id 保留，开合钮 aria-controls 仍指它。 */}
+          {children ? (
+            <span className="ds-side-bar-head-switch" id={SIDE_SWITCH_ROW_ID}>
+              {children}
+            </span>
+          ) : null}
           {actions}
         </div>
-        <Tooltip title="收起侧栏 (Ctrl+B)" placement="bottomRight">
-          <button
-            type="button"
-            className="ds-side-bar-collapse"
-            aria-label="切换主侧栏"
-            aria-expanded
-            onClick={onCollapse}
-          >
-            <Icon name="panel-left" size={16} />
-          </button>
-        </Tooltip>
+        {onCollapse ? (
+          <Tooltip title="收起侧栏 (Ctrl+B)" placement="bottomRight">
+            <button
+              type="button"
+              className="ds-side-bar-collapse"
+              aria-label="切换主侧栏"
+              aria-expanded
+              onClick={onCollapse}
+            >
+              <Icon name="panel-left" size={16} />
+            </button>
+          </Tooltip>
+        ) : null}
       </div>
-      {/* 只有真给了内容才出第二行：调用方写 `condition && <Segmented/>` 时拿到的是 false，
-          用 != null 判断会渲染出一条空的 34px 行（收起态本该整条消失）。 */}
-      {children ? (
-        <div className="ds-side-bar-head-switch" id={SIDE_SWITCH_ROW_ID}>
-          {children}
-        </div>
-      ) : null}
     </div>
   );
 }

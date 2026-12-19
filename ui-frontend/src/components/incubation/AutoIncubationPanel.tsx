@@ -68,7 +68,9 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
     const latestVer = Array.isArray(versions) && versions.length > 0 ? versions[versions.length - 1] : null;
     const text = (generated || latestVer?.content || '').trim();
     if (!text) return null;
-    return { stage, text, degraded: false };
+    // 刷新后带回结构化字段，采纳才能真写进 fields（旧数据无字段时
+    // adoptAiResult 从格式化文本解析，解析不出会明说未写入）
+    return { stage, text, fields: project.ai_content?.[stage]?.generated_fields, degraded: false };
   };
 
   /** 某步是否已生成（hook 结果或项目 AI 版本历史） */
@@ -81,7 +83,12 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
     const r = getStepResult(stage);
     if (!r) return;
     const content = formatStageResult(stage, r);
-    adoptAiResult({ project, stage, content, fields: r.fields, source: 'adopt_ai', autoSave });
+    const { written } = adoptAiResult({ project, stage, content, fields: r.fields, source: 'adopt_ai', autoSave });
+    if (written.length > 0) {
+      message.success(`已采纳到「${stepLabel(stage, isShort)}」（写入 ${written.length} 个字段）`);
+    } else {
+      message.warning(`「${stepLabel(stage, isShort)}」未能解析出可写入字段，原文已留草稿，请到该阶段手动填写`);
+    }
   };
 
   return (
@@ -174,14 +181,19 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
           <Button
             onClick={() => {
               let count = 0;
+              const unwritten: string[] = [];
               for (const st of activeStepOrder) {
                 const r = getStepResult(st);
                 if (!r) continue;
                 const content = formatStageResult(st, r);
-                adoptAiResult({ project, stage: st, content, fields: r.fields, source: 'adopt_ai', autoSave });
-                count += 1;
+                const { written } = adoptAiResult({ project, stage: st, content, fields: r.fields, source: 'adopt_ai', autoSave });
+                if (written.length > 0) count += 1;
+                else unwritten.push(stepLabel(st, isShort));
               }
-              if (count > 0) message.success(`已将 ${count} 个阶段结果写入对应草稿，可随时切到各阶段继续修改`);
+              if (count > 0) message.success(`已将 ${count} 个阶段结果写入对应字段，可随时切到各阶段继续修改`);
+              if (unwritten.length > 0) {
+                message.warning(`${unwritten.join('、')} 未能解析出可写入字段，原文已留草稿，请到对应阶段手动填写`);
+              }
             }}
           >
             一键全部采纳到各阶段
@@ -292,7 +304,7 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
                   },
                 },
               });
-              adoptAiResult({
+              const { written } = adoptAiResult({
                 project,
                 stage: editingStage,
                 content: editDraft,
@@ -300,7 +312,11 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
                 source: 'adopt_ai',
                 autoSave,
               });
-              message.success(`已保存修改并采纳到「${stepLabel(editingStage)}」`);
+              if (written.length > 0) {
+                message.success(`已保存修改并采纳到「${stepLabel(editingStage)}」`);
+              } else {
+                message.warning('已保存修改，但未能解析出可写入字段，原文已留草稿');
+              }
               setEditingStage(null);
             }}
           >

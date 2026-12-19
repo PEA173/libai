@@ -600,41 +600,40 @@ async def get_free_vram_gb() -> float:
         from app.api.health import get_vram_status
         result = await get_vram_status()
         data = result.get("data", {})
-        free = data.get("free_vram_gb") or data.get("available_vram_gb") or data.get("free_gb")
+        total = data.get("total_vram_gb", 0)
+        if not total:
+            return -1  # 无 GPU/探测不到：不拦截（与旧口径一致）
+        # 真源口径：优先 effective_free（已扣统一 OS 预留），与 fits 判定一致
+        free = data.get("effective_free_vram_gb")
+        if free is None:
+            free = data.get("available_vram_gb") or data.get("free_gb")
         if free is not None:
             return float(free)
-        total = data.get("total_vram_gb", 0)
+        from app.services import vram_estimate as _vram
+
         used = data.get("used_vram_gb", 0)
-        if total > 0:
-            return max(0, total - used)
-        return -1
+        return max(0.0, total - used - _vram.OS_RESERVE_GB)
     except Exception:
         return -1
 
 
 def estimate_model_vram_gb(model_id: str) -> float:
-    name = model_id.lower()
-    if "1.5b" in name or "1b" in name:
-        return 2.0
-    if "3b" in name:
-        return 3.0
-    if "7b" in name or "8b" in name or "9b" in name:
-        return 5.5
-    if "13b" in name or "14b" in name:
-        return 8.5
-    if "32b" in name or "34b" in name:
-        return 20.0
-    if "70b" in name or "72b" in name:
-        return 42.0
-    return 6.0
+    """显存需求走 vram_estimate 真源：从名字解析总参数量（MoE 取总量、
+    Scout 按 109B）+ 量化档，需求 = 权重 + KV(4K) + 固定开销。
+    不再名字子串分桶（旧分桶有误判面，如名字含 1b 先命中小桶）。"""
+    from app.services import vram_estimate as _vram
+
+    return _vram.estimate_from_name(model_id)
 
 
 async def check_vram_available(model_id: str) -> Tuple[bool, str]:
     free_vram = await get_free_vram_gb()
     if free_vram < 0:
         return True, ""
-    required = estimate_model_vram_gb(model_id) * 1.2 + 0.5
-    if free_vram < required:
+    from app.services import vram_estimate as _vram
+
+    required = estimate_model_vram_gb(model_id)
+    if not _vram.fits_free(required, free_vram):
         return False, f"显存不足（需要约 {required:.1f}GB，剩余 {free_vram:.1f}GB）"
     return True, ""
 

@@ -40,6 +40,7 @@ import os
 import sys
 import time
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from typing import AsyncIterator, Awaitable, Callable, Iterable
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,23 @@ DEFAULT_READY_S = 180.0         # 挂载等待上限（冷缓存实测 13s，留
 # 一刀切，用户实测长任务必断。这个值只兜住「永远不收尾」的病态回合。
 TURN_HARD_CAP_ENV = "LZH_DSH_TURN_HARD_CAP_S"
 DEFAULT_TURN_HARD_CAP_S = 1800.0
+# 常驻内核对新轮的「等锁」上限（2026-12-17 现场：上一轮停在 ask_user_question 等回答，
+# 用户早已离开该页面 → 该轮永远不结束并占着轮次锁，后续每轮都卡在锁上零事件）。
+LOCK_WAIT_ENV = "LZH_DSH_LOCK_WAIT_S"
+DEFAULT_LOCK_WAIT_S = 90.0
+
+
+def lock_wait_s() -> float:
+    """新轮等待上一轮释放内核轮次锁的上限（秒）；非法值回默认。"""
+    raw = (os.environ.get(LOCK_WAIT_ENV) or "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = 0.0
+        if value > 0:
+            return value
+    return DEFAULT_LOCK_WAIT_S
 
 
 def turn_hard_cap_s() -> float:
@@ -300,6 +318,13 @@ class ResidentTurnTimeout(RuntimeError):
     """这一轮在超时内没有收到 turn_end（进程可能卡死）。"""
 
 
+def _resident_env(base: dict | None) -> dict:
+    """常驻内核的 spawn 环境：在原有 env 上加二开开关（不依赖官方 --resident 参数）。"""
+    env = dict(base or {})
+    env["LZH_DSH_RESIDENT"] = "1"
+    return env
+
+
 class ResidentKernel:
     """一个常驻内核进程。创建后必须 `await start()`，用完 `await stop()`。"""
 
@@ -342,6 +367,11 @@ class ResidentKernel:
         self._profile_generation = 0
         # 每次 start() 递增：旧进程的读循环被 cancel 时不许把新一代标记成"死了"
         self._generation = 0
+        # 轮次归属与「停在提问上」标记：新轮来抢锁时据此判断旧轮是否已被用户放弃
+        self._ask_seq = 0
+        self._question_turn = 0
+        # 内核最近一次吐事件的时刻（stdout 读循环更新）：等锁时区分「还在动」与「真卡死」
+        self._last_activity_at = time.monotonic()
 
     # ---------------- 只读状态 ----------------
     @property
@@ -432,10 +462,11 @@ class ResidentKernel:
         import uuid as _uuid
         boot_id = _uuid.uuid4().hex[:12]
         try:
+            spawn_env = _resident_env(self._env)
             self._proc = await asyncio.create_subprocess_exec(
                 *self._cmd,
                 cwd=self._cwd,
-                env=self._env,
+                env=spawn_env,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -457,6 +488,8 @@ class ResidentKernel:
         self._dead_event = asyncio.Event()
         self._queue = asyncio.Queue()
         self._stderr_tail = []
+        self._question_turn = 0
+        self._last_activity_at = time.monotonic()
         self._generation += 1
         generation = self._generation
         self._reader = asyncio.create_task(self._read_stdout(generation))
@@ -712,6 +745,81 @@ class ResidentKernel:
             if item.get("type") == TURN_END_EVENT:
                 return True
 
+    @asynccontextmanager
+    async def _turn_lock(self):
+        """轮次锁：拿锁前先处理「上一轮停在提问上没人答」与「上一轮长时间无事件」两种占锁。"""
+        await self._acquire_turn_lock()
+        try:
+            yield
+        finally:
+            self._last_used = time.monotonic()
+            self._lock.release()
+
+    async def _acquire_turn_lock(self) -> None:
+        """拿轮次锁（有界等待）。
+
+        2026-12-17 故障：上一轮停在 ask_user_question 等回答（无超时），用户离开后该轮永远
+        占着锁；后续每轮卡在 `async with self._lock` 上零事件零日志，界面只显示「模型还在响应」。
+        规则：
+        - 旧轮停在「等用户回答」⇒ 新消息意味着用户已放弃旧提问：自动 cancel 旧轮，给它 8s 收尾；
+        - 等满 lock_wait_s 且内核静默 ≥ min(lock_wait_s, 60s) ⇒ 视为卡死，重启内核后重来；
+        - 重启后 10s 仍拿不到锁 ⇒ 抛 ResidentTurnTimeout 交给上层换候选/报错，不再无声挂着。
+        """
+        if not self._lock.locked():
+            await self._lock.acquire()
+            return
+        logger.warning(
+            "[dsh] 常驻内核正忙，本轮排队等上一轮结束（pid=%s，等待上限 %.0fs）",
+            self._pid,
+            lock_wait_s(),
+        )
+        preempted = False
+        restarted = False
+        started_wait = time.monotonic()
+        hard_deadline = started_wait + max(5.0, lock_wait_s())
+        while True:
+            try:
+                await asyncio.wait_for(self._lock.acquire(), timeout=0.25)
+            except asyncio.TimeoutError:
+                # 0.25s 轮询未拿到锁：正常等待路径，下面继续检查抢占与重启条件
+                now = time.monotonic()
+            else:
+                if preempted:
+                    # 旧轮已由本轮打断并自行收尾（turn_end 被它消费掉），残留队列是干净的
+                    self._needs_drain = False
+                return
+            if self._question_turn and not preempted:
+                preempted = True
+                logger.warning(
+                    "[dsh] 上一轮停在等待用户回答（pid=%s，已无人应答）⇒ 视为被新消息取代，自动打断旧轮",
+                    self._pid,
+                )
+                self._question_turn = 0
+                await self.cancel(reason="stale_question")
+                hard_deadline = min(hard_deadline, now + 8.0)
+                continue
+            if restarted:
+                if now >= hard_deadline:
+                    raise ResidentTurnTimeout("常驻内核上一轮占用未释放（重启后仍拿不到轮次锁）")
+                continue
+            quiet_s = now - self._last_activity_at
+            if preempted:
+                should_restart = now >= hard_deadline
+            else:
+                should_restart = now >= hard_deadline and quiet_s >= min(lock_wait_s(), 60.0)
+            if should_restart:
+                restarted = True
+                hard_deadline = now + 10.0
+                logger.warning(
+                    "[dsh] 上一轮静默 %.0fs 仍占着内核（pid=%s）⇒ 重启常驻内核后重试",
+                    quiet_s,
+                    self._pid,
+                )
+                re_ok, re_why = await self.restart()
+                self._needs_drain = False
+                if not re_ok:
+                    raise ResidentTurnTimeout("上一轮占用常驻内核，自动重启失败：" + re_why)
+
     async def ask(
         self,
         task: str,
@@ -737,7 +845,9 @@ class ResidentKernel:
         ok, why = await self._ensure_alive()
         if not ok:
             raise ResidentTurnTimeout(why)
-        async with self._lock:
+        self._ask_seq += 1
+        my_seq = self._ask_seq
+        async with self._turn_lock():
             ok, why = await self._ensure_alive()
             if not ok:
                 raise ResidentTurnTimeout(why)
@@ -794,30 +904,35 @@ class ResidentKernel:
             self._turns += 1
             seen_first_event = False
             retried_after_eof = False
+            # 等用户回答 ask_user_question 期间：没有事件是正常的，空闲/总时长都不许杀本轮
+            awaiting_question = False
             try:
                 while True:
-                    now_mono = time.monotonic()
-                    remaining = min(idle_deadline, hard_deadline) - now_mono
-                    if remaining <= 0:
-                        # 卡死的内核不能留：杀掉，下一轮重启（否则后续每一轮都跟着卡）
-                        capped = now_mono >= hard_deadline
-                        await self.stop(
-                            reason="达到单轮总时长上限" if capped else "这一轮超时未收尾"
-                        )
-                        raise ResidentTurnTimeout(
-                            "常驻内核达到单轮总时长上限" if capped else "常驻内核超时未收尾"
-                        )
-                    try:
-                        item = await asyncio.wait_for(self._queue.get(), remaining)
-                    except asyncio.TimeoutError:
-                        # 谁先到期就是谁：硬上限比空闲窗口更早 ⇒ 记成「达到单轮总时长上限」
-                        capped = hard_deadline <= idle_deadline
-                        await self.stop(
-                            reason="达到单轮总时长上限" if capped else "这一轮超时未收尾"
-                        )
-                        raise ResidentTurnTimeout(
-                            "常驻内核达到单轮总时长上限" if capped else "常驻内核超时未收尾"
-                        )
+                    if awaiting_question:
+                        item = await self._queue.get()
+                    else:
+                        now_mono = time.monotonic()
+                        remaining = min(idle_deadline, hard_deadline) - now_mono
+                        if remaining <= 0:
+                            # 卡死的内核不能留：杀掉，下一轮重启（否则后续每一轮都跟着卡）
+                            capped = now_mono >= hard_deadline
+                            await self.stop(
+                                reason="达到单轮总时长上限" if capped else "这一轮超时未收尾"
+                            )
+                            raise ResidentTurnTimeout(
+                                "常驻内核达到单轮总时长上限" if capped else "常驻内核超时未收尾"
+                            )
+                        try:
+                            item = await asyncio.wait_for(self._queue.get(), remaining)
+                        except asyncio.TimeoutError:
+                            # 谁先到期就是谁：硬上限比空闲窗口更早 ⇒ 记成「达到单轮总时长上限」
+                            capped = hard_deadline <= idle_deadline
+                            await self.stop(
+                                reason="达到单轮总时长上限" if capped else "这一轮超时未收尾"
+                            )
+                            raise ResidentTurnTimeout(
+                                "常驻内核达到单轮总时长上限" if capped else "常驻内核超时未收尾"
+                            )
                     if item.get("type") == "__eof__":
                         self._dead = True
                         if not seen_first_event and not retried_after_eof:
@@ -835,14 +950,29 @@ class ResidentKernel:
                                     logger.warning("[dsh] 自愈重启后重写请求失败：%s", write_err)
                         raise ResidentTurnTimeout("常驻内核进程已退出")
                     seen_first_event = True
+                    # 提问挂起 ⇒ 无限等；回答送达 ⇒ 恢复空闲/总时长计时
+                    if item.get("type") == "user_question":
+                        awaiting_question = True
+                        self._question_turn = my_seq
+                        idle_deadline = float("inf")
+                        hard_deadline = float("inf")
+                    elif item.get("type") == "user_question_answered":
+                        awaiting_question = False
+                        if self._question_turn == my_seq:
+                            self._question_turn = 0
+                        idle_deadline = time.monotonic() + idle_s
+                        hard_deadline = time.monotonic() + max(idle_s, turn_hard_cap_s())
                     # 空闲语义：只要还在吐事件（思考 / 工具 / 正文），计时就重置，
                     # 长工具循环不会被「总时长」误杀；只有真正长时间没动静才算卡死。
-                    idle_deadline = time.monotonic() + idle_s
+                    if not awaiting_question:
+                        idle_deadline = time.monotonic() + idle_s
                     yield item
                     if item.get("type") == TURN_END_EVENT:
                         break
             finally:
                 self._last_used = time.monotonic()
+                if self._question_turn == my_seq:
+                    self._question_turn = 0
 
     # ---------------- 内部任务 ----------------
     async def _read_stdout(self, generation: int) -> None:
@@ -869,6 +999,7 @@ class ResidentKernel:
                     self._pid = int(obj.get("pid") or self._pid or 0)
                     self._ready.set()
                     continue
+                self._last_activity_at = time.monotonic()
                 self._queue.put_nowait(obj)
         except (asyncio.CancelledError, OSError, ValueError) as exc:
             logger.debug("[dsh] 常驻内核 stdout 读循环结束：%s", type(exc).__name__)
@@ -1095,7 +1226,12 @@ async def check_and_heal_all() -> dict[str, bool]:
     async with _MANAGER_LOCK:
         for key, kernel in list(_KERNELS.items()):
             if not kernel.alive:
-                logger.info("[dsh] 心跳巡检发现内核已消亡，启动自愈：%s (key=%s)", kernel.label, key)
+                logger.info(
+                    "[dsh] 心跳巡检发现内核已消亡：%s (key=%s) pid=%s dead=%s proc_none=%s rc=%s ready=%s",
+                    kernel.label, key, kernel.pid, kernel._dead, kernel._proc is None,
+                    None if kernel._proc is None else kernel._proc.returncode,
+                    kernel._ready.is_set(),
+                )
                 factory = _FACTORIES.get(key)
                 if factory:
                     res = factory()

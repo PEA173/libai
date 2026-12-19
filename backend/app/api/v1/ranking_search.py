@@ -24,6 +24,24 @@ from app.services.nyxz188_client import nyxz188_client
 from app.core.paths import CRAWLER_DB_PATH
 
 logger = logging.getLogger(__name__)
+
+
+def _clean_book_dict(book: dict) -> dict:
+    """榜单书文本共享清洗（PUA 解密+形近纠偏，唯一真源 pua_mapping）。
+
+    本地库直读/App 明文/外部补充三轨此前都不清洗，存量「让我夫考试」
+    在全局搜索里原样透传；现三轨合并后统一过这一份。
+    """
+    try:
+        from app.services.pua_mapping import clean_ranking_text
+
+        for key in ("title", "author", "category", "sub_category",
+                    "synopsis", "last_chapter_title", "status"):
+            if isinstance(book.get(key), str) and book[key]:
+                book[key] = clean_ranking_text(book[key])
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[RankingSearch] 文本清洗忽略: %s", exc)
+    return book
 router = APIRouter(prefix="/ranking", tags=["双轨搜索"])
 
 
@@ -310,7 +328,7 @@ async def search_ranking_books_and_authors(
 
         response = {
             "success": True,
-            "results": results,
+            "results": [_clean_book_dict(b) for b in results],
             "author_metadata": author_metadata,
         }
         _cache_put(cache_key, response)
@@ -400,7 +418,7 @@ async def search_by_author(
             return {
                 "success": True,
                 "author_info": author_info,
-                "books": books,
+                "books": [_clean_book_dict(b) for b in books],
                 "is_exact_match": True,
             }
 
@@ -503,7 +521,7 @@ async def search_by_author(
             return {
                 "success": True,
                 "author_info": author_info,
-                "books": local_books,
+                "books": [_clean_book_dict(b) for b in local_books],
                 "is_exact_match": True,
             }
 
@@ -761,13 +779,11 @@ async def proxy_cover_image(
 
 @router.post("/{book_id}/upload-fulltext")
 async def upload_fulltext_for_analysis(book_id: str):
-    """触发全文深度拆书分析（异步）。"""
-    return {
-        "success": True,
-        "message": "全文分析任务已提交",
-        "analysis_phase": "fulltext_processing",
-        "book_id": book_id,
-    }
+    """已下线：此前为空端点假成功，现明确 410，不再假装提交拆书任务。"""
+    raise HTTPException(
+        status_code=410,
+        detail="全文拆书入口已下线，请使用拆书功能重新发起",
+    )
 
 
 # ============================================================

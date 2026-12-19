@@ -148,6 +148,16 @@ def _caps_local():
         return _ServiceUnavailable()
 
 
+@router.get("/skills/health")
+async def skills_health():
+    """P2-2：技能静态体检 + 触发词重叠 + 作者/内部分类（技能页消费）。"""
+    import asyncio as _asyncio
+
+    from app.core.skill_governance import health_report
+
+    return await _asyncio.to_thread(health_report)
+
+
 @router.get("/prompts")
 async def list_prompts(
     feature: str = Query(default=""),

@@ -15,7 +15,6 @@ const enableMock = vi.fn();
 const disableMock = vi.fn();
 const uninstallMock = vi.fn();
 const nativeStatusMock = vi.fn();
-const hooksMock = vi.fn();
 
 vi.mock('../../../api/plugins', async () => {
   const actual = await vi.importActual<any>('../../../api/plugins');
@@ -36,9 +35,6 @@ vi.mock('../../../api/plugins', async () => {
   };
 });
 
-vi.mock('../../../api/agent', () => ({
-  getRegisteredHooks: (...a: any[]) => hooksMock(...a),
-}));
 
 import Plugins from '../Plugins';
 
@@ -113,7 +109,6 @@ beforeEach(() => {
   enableMock.mockReset().mockResolvedValue({ code: 0, message: 'success', data: { success: true, plugin: { ...REC, enabled: true } } });
   disableMock.mockReset().mockResolvedValue({ code: 0, message: 'success', data: { success: true, plugin: { ...REC, enabled: false } } });
   uninstallMock.mockReset();
-  hooksMock.mockReset().mockResolvedValue({ hooks: [], total: 0 });
   nativeStatusMock.mockReset().mockResolvedValue({
     code: 0,
     message: 'success',
@@ -138,7 +133,8 @@ describe('h. 插件页三项可用 + 零厂商包名', () => {
     const row = await screen.findByTestId('plugin-package-whale-girl');
     expect(row).toBeInTheDocument();
     expect(screen.getByText('0.2.0')).toBeInTheDocument();
-    expect(screen.getByText('GitHub')).toBeInTheDocument();
+    // 内置 GitHub 连接器卡与已装 GitHub 插件行同名，至少两处
+    expect(screen.getAllByText('GitHub').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('鲸鱼挂件')).toBeInTheDocument();
   });
 
@@ -170,12 +166,11 @@ describe('h. 插件页三项可用 + 零厂商包名', () => {
     expect(document.body.textContent || '').not.toContain('@deepseek-ai');
   });
 
-  it('内置能力按「梨白内置能力 · 中文名」显示，内部标识收进 tooltip', async () => {
+  it('内置能力第二入口已删（B36）：插件页不再列网页搜索等已有设置的入口', async () => {
     renderPage();
-    const builtin = await screen.findByTestId('builtin-name-builtin.web_search');
-    expect(builtin).toHaveTextContent('梨白内置能力 · 网页搜索');
-    fireEvent.mouseEnter(builtin);
-    await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('能力标识：builtin.web_search'));
+    await screen.findByTestId('plugin-package-whale-girl');
+    expect(screen.queryByTestId('builtin-name-builtin.web_search')).not.toBeInTheDocument();
+    expect(document.body.textContent || '').not.toContain('梨白内置能力');
   });
 
   it('已装插件的 tooltip 里能看到真包名', async () => {

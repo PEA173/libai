@@ -35,11 +35,11 @@ export interface ShortcutDefinition {
   group: string;
   /**
    * 作用域（P1-9）：global 全局 / panel 面板（全局助手抽屉）/ editor 编辑器 /
-   * approval 审批（模态）。冲突检测只在同 scope 内生效 —— 跨 scope 允许同默认键
-   * （如 Mod+F 在 panel=全局助手 / editor=创作面板 各一条），同键互斥由
-   * 派发顺序 + handler 返回 false 让位保证。
+   * approval 审批（模态）/ manuscript 正文（P1-3：正文查找与创作面板对话查找
+   * 同为 Mod+F 但作用域不同，靠派发顺序分层）。冲突检测只在同 scope 内生效 ——
+   * 跨 scope 允许同默认键，同键互斥由派发顺序 + handler 返回 false 让位保证。
    */
-  scope?: 'global' | 'panel' | 'editor' | 'approval';
+  scope?: 'global' | 'panel' | 'editor' | 'approval' | 'manuscript';
   /** 默认组合，加号连接，修饰键写 Mod/Alt/Shift，键位写字面量（K、F1、Enter、Backquote） */
   defaultCombo: string;
   /** 人话说明（清单页显示的就是它） */
@@ -149,6 +149,43 @@ export const SHORTCUT_REGISTRY: ShortcutDefinition[] = [
     description: '消息搜索（全局助手开着时）',
     // 迁移等价：抽屉里输入框打字时按 Ctrl+F 也开搜索 → 显式 true；
     // 「抽屉没开就让位」由 handler 返回 false 表达（fall through 到 editor 的查找）。
+    allowInInput: true,
+  },
+  // ── 编辑器（P1-3 收编）：此前编辑器自有三处 window keydown（Ctrl+F / F11 / Esc）
+  //    与注册表互不知情，Ctrl+F 可能与助手搜索双开、Esc 四层靠条件勉强分工。
+  //    派发顺序即分层：assistant.find（面板开着时先到）→ editor.find/replace
+  //    → editor.esc（查找栏/选区浮层/专注逐层关，没层可关返回 false 让位）
+  //    → assistant.esc（关面板）。
+  {
+    id: 'editor.find',
+    group: '写作',
+    scope: 'manuscript',
+    defaultCombo: 'Mod+F',
+    description: '正文查找（编辑器内；AI 助手开着时先开助手消息搜索）',
+    allowInInput: true,
+  },
+  {
+    id: 'editor.replace',
+    group: '写作',
+    scope: 'manuscript',
+    defaultCombo: 'Mod+H',
+    description: '正文查找并替换（直达替换行）',
+    allowInInput: true,
+  },
+  {
+    id: 'editor.zen',
+    group: '写作',
+    scope: 'manuscript',
+    defaultCombo: 'F11',
+    description: '专注模式开关（编辑器内）',
+    allowInInput: true,
+  },
+  {
+    id: 'editor.esc',
+    group: '写作',
+    scope: 'manuscript',
+    defaultCombo: 'Escape',
+    description: '逐层关闭：选区浮层 → 查找栏 → 退出专注（无可关时让位）',
     allowInInput: true,
   },
   {
@@ -341,6 +378,21 @@ export function findComboConflict(
   const selfScope = self?.scope ?? 'global';
   return SHORTCUT_REGISTRY.find(
     (d) => d.id !== id && (d.scope ?? 'global') === selfScope && effectiveCombo(d.id, overrides) === target,
+  );
+}
+
+/** 跨 scope 同键（允许保存，但必须明示）：返回会被同一组合触发的其他条目，
+ *  派发按注册表顺序、handler 返回 false 让位，所以排在前面的先到。 */
+export function findCrossScopeCombos(
+  id: string,
+  combo: string,
+  overrides: ShortcutOverrides,
+): ShortcutDefinition[] {
+  const target = normalizeCombo(combo);
+  const self = findShortcut(id);
+  const selfScope = self?.scope ?? 'global';
+  return SHORTCUT_REGISTRY.filter(
+    (d) => d.id !== id && (d.scope ?? 'global') !== selfScope && effectiveCombo(d.id, overrides) === target,
   );
 }
 

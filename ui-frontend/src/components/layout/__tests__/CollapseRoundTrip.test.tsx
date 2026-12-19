@@ -75,8 +75,8 @@ describe('侧栏折叠往返', () => {
   });
 
   it('标题栏开关收起 → 展开，宽度还是用户拖出来的值', () => {
-    // 300 = 用户拖过的宽度（在 SIDEBAR_MIN/MAX 区间内）
-    useLayoutStore.getState().setSideBarWidth(300);
+    // 270 = 用户拖过的宽度（在 SIDEBAR_MIN/MAX 区间内）
+    useLayoutStore.getState().setSideBarWidth(270);
     renderShell('/');
 
     const toggle = screen.getByLabelText('切换主侧栏');
@@ -92,7 +92,7 @@ describe('侧栏折叠往返', () => {
 
     fireEvent.click(screen.getByLabelText('切换主侧栏'));
     expect(useLayoutStore.getState().sideBarCollapsed).toBe(false);
-    expect(screen.getByLabelText('侧边栏')).toHaveStyle({ width: '300px' });
+    expect(screen.getByLabelText('侧边栏')).toHaveStyle({ width: '270px' });
     expect(screen.getByText('页面哨兵')).toBeInTheDocument();
   });
 

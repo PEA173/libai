@@ -52,8 +52,8 @@ const RAGSearchPage: React.FC = () => {
           >
             返回
           </Button>
+          {/* C-07：标题已在标签上，页头只留返回，不再同名第三遍 */}
           <DatabaseOutlined style={{ color: 'var(--ds-accent)' }} />
-          <span style={{ fontWeight: 600, fontSize: 14.5 }}>跨书 AI 智能检索</span>
         </Space>
       </div>
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>

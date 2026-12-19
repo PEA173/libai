@@ -49,7 +49,8 @@ export interface MobileSyncState {
     scrollRatio: number;
     wordCount: number;
   }>) => void;
-  sendRemoteAction: (action: string, payload?: any) => void;
+  /** 发遥控并等电脑端执行回执：只有 ok 回执才 resolve，超时/拒绝/未连接 reject */
+  sendRemoteAction: (action: string, payload?: any) => Promise<{ ok: boolean; message?: string }>;
   /** 返回是否真的送进了信令通道；false 表示这一帧被丢弃（手机端不可能收到） */
   sendScreenFrame: (frameBase64: string) => boolean;
   /** 用后端快照初始化设备名单（不发实时标记） */
@@ -57,6 +58,42 @@ export interface MobileSyncState {
   setIsScreenSharing: (val: boolean) => void;
   actionListeners: Array<(action: string, payload: any) => void>;
   addActionListener: (fn: (action: string, payload: any) => void) => () => void;
+}
+
+const pendingActions = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void; timer: any }>();
+const NAV_WHITELIST = new Set(['/', '/browser', '/ranking', '/incubate', '/melt', '/history']);
+
+/** 电脑端遥控消费方：只执行能真做到的动作，其余回 ok:false 明说未接通 */
+function executeRemoteAction(action: string, payload: any): { ok: boolean; message: string } {
+  switch (action) {
+    case 'NAVIGATE': {
+      const path = String(payload?.path || '');
+      if (!NAV_WHITELIST.has(path)) return { ok: false, message: `不允许遥控跳转到 ${path || '空路径'}` };
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      return { ok: true, message: `电脑已打开 ${path}` };
+    }
+    case 'scroll_top':
+    case 'scroll_bottom': {
+      const top = action === 'scroll_top';
+      const scrollers = Array.from(document.querySelectorAll<HTMLElement>('*')).filter(
+        (el) => el.scrollHeight > el.clientHeight + 40 && getComputedStyle(el).overflowY !== 'visible',
+      );
+      scrollers.sort((a, b) => b.clientHeight - a.clientHeight);
+      const el = scrollers[0];
+      if (el) el.scrollTo({ top: top ? 0 : el.scrollHeight, behavior: 'smooth' });
+      else window.scrollTo({ top: top ? 0 : document.body.scrollHeight, behavior: 'smooth' });
+      return { ok: true, message: top ? '电脑已滚到顶部' : '电脑已滚到底部' };
+    }
+    case 'save': {
+      const hasEditor = Boolean(document.querySelector('[contenteditable="true"], .tiptap, textarea'));
+      if (!hasEditor) return { ok: false, message: '电脑当前没有打开的编辑器，未保存' };
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));
+      return { ok: true, message: '已向电脑编辑器发送保存' };
+    }
+    default:
+      return { ok: false, message: `动作「${action}」在电脑端未接通，未执行` };
+  }
 }
 
 export const useMobileSyncStore = create<MobileSyncState>((set, get) => {
@@ -208,10 +245,28 @@ export const useMobileSyncStore = create<MobileSyncState>((set, get) => {
                     console.error('[MobileSync] Action listener error:', err);
                   }
                 });
+                // 电脑端身份：真执行并回执（手机页自己不执行，避免同机自演）
+                if (role === 'pc' && socket.readyState === WebSocket.OPEN) {
+                  const result = executeRemoteAction(String(action || ''), payload);
+                  socket.send(JSON.stringify({ type: 'REMOTE_ACTION_RESULT', action, ...result }));
+                }
+                break;
+              }
+              case 'REMOTE_ACTION_RESULT': {
+                const pending = pendingActions.get(String(msg.action || ''));
+                if (pending) {
+                  pendingActions.delete(String(msg.action || ''));
+                  clearTimeout(pending.timer);
+                  if (msg.ok) pending.resolve({ ok: true, message: msg.message });
+                  else pending.reject(new Error(msg.message || '电脑端未执行'));
+                }
                 break;
               }
               case 'SCREEN_FRAME': {
-                if (msg.frame) {
+                // 镜像帧只给移动端渲染；PC 端收到一律忽略，绝不污染本机画面。
+                // 坏帧（非图片 data URL）不进状态，保留上一帧不闪烁。
+                if (role !== 'mobile') break;
+                if (typeof msg.frame === 'string' && /^data:image\/(jpeg|png);base64,/.test(msg.frame)) {
                   set({ latestScreenFrame: msg.frame });
                 }
                 break;
@@ -304,12 +359,21 @@ export const useMobileSyncStore = create<MobileSyncState>((set, get) => {
       }
     },
 
-    sendRemoteAction: (action, payload) => {
+    sendRemoteAction: (action, payload) => new Promise((resolve, reject) => {
       const socket = get().ws;
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'REMOTE_ACTION', action, payload }));
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        reject(new Error('未连接到同步服务，指令未发送'));
+        return;
       }
-    },
+      const prev = pendingActions.get(action);
+      if (prev) { clearTimeout(prev.timer); prev.reject(new Error('已被新指令取代')); }
+      const timer = setTimeout(() => {
+        pendingActions.delete(action);
+        reject(new Error('电脑端没有回执（可能未连接或未执行）'));
+      }, 6000);
+      pendingActions.set(action, { resolve, reject, timer });
+      socket.send(JSON.stringify({ type: 'REMOTE_ACTION', action, payload }));
+    }),
 
     sendScreenFrame: (frameBase64) => {
       const socket = get().ws;

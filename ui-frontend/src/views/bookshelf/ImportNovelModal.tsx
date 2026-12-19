@@ -1,11 +1,9 @@
-import { Modal, Space, Typography, Upload, Progress, Tag, Select, Divider, Switch } from 'antd';
+import { Button, Modal, Space, Typography, Upload, Progress, Select, Divider, Switch } from 'antd';
 import {
   ImportOutlined,
   ThunderboltOutlined,
   InboxOutlined,
   FileTextOutlined,
-  FileWordOutlined,
-  BookOutlined,
 } from '@ant-design/icons';
 
 const { Text } = Typography;
@@ -48,7 +46,11 @@ export function ImportNovelModal({
       }
       open={open}
       onCancel={onCancel}
-      footer={null}
+      footer={
+        <Button onClick={onCancel} disabled={importUploading}>
+          取消
+        </Button>
+      }
       width={560}
       destroyOnHidden
     >
@@ -120,23 +122,16 @@ export function ImportNovelModal({
         </div>
       )}
 
-      {/* 支持的格式 */}
-      <div style={{ marginBottom: 16, display: 'flex', gap: 12 }}>
-        {[
-          { name: 'TXT', icon: <FileTextOutlined />, desc: '纯文本', color: 'var(--ds-info)' },
-          { name: 'DOCX', icon: <FileWordOutlined />, desc: 'Word文档', color: 'var(--ds-success)' },
-          { name: 'EPUB', icon: <BookOutlined />, desc: '电子书', color: 'var(--ds-accent)' },
-        ].map(f => (
-          <Tag key={f.name} icon={f.icon} color={f.color} style={{ margin: 0 }}>
-            {f.name} {f.desc}
-          </Tag>
-        ))}
-      </div>
+      {/* C-31：格式只在拖拽区文案说一遍（TXT/MD/DOCX 与 accept 同口径），不再另摆芯片行 */}
 
       {/* 导入选项 */}
       <div style={{ background: 'var(--ds-surface-secondary)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <details>
+            <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--ds-text-secondary)' }}>
+              高级选项（文件编码，乱码时再改）
+            </summary>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
             <Space>
               <FileTextOutlined style={{ color: 'var(--ds-accent)' }} />
               <Text style={{ color: 'var(--ds-text-primary)', fontSize: 13 }}>文件编码</Text>
@@ -147,6 +142,7 @@ export function ImportNovelModal({
               size="small"
               style={{ width: 140 }}
               options={[
+                { value: 'auto', label: '自动检测（推荐，含 GBK）' },
                 { value: 'utf-8', label: 'UTF-8' },
                 { value: 'gbk', label: 'GBK / GB2312' },
                 { value: 'gb18030', label: 'GB18030' },
@@ -154,6 +150,7 @@ export function ImportNovelModal({
               ]}
             />
           </div>
+          </details>
           <Divider style={{ margin: '2px 0', borderColor: 'var(--ds-border)' }} />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <Space>

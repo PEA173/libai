@@ -14,69 +14,45 @@ import subprocess
 import threading
 import shutil
 import re
-import secrets
-import string
 import time
 from typing import Dict, List, Any, Optional
 from datetime import datetime
 
 import psutil
 import httpx
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Body
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Body, Depends, Request
+from app.middleware.auth import require_destructive_auth, _is_remote, _client_key, pin_cookie_header
 from pydantic import BaseModel, Field
 
-from app.core.paths import REPO_ROOT, ROOT_DIR
+from app.core import remote_access
+from app.core.paths import REPO_ROOT
+from app.core.remote_access import DEFAULT_FRONTEND_PORT
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["手机访问与同屏"])
 
-CONFIG_PATH = os.path.join(str(REPO_ROOT), "backend", "data", "mobile_sync_config.json")
-# T-445：过去这里拼在 ROOT_DIR(=backend/) 下，实际落在 backend/backend/data/，
-# 那份配置永远读不到（PIN 每次重新生成）。保留旧路径仅用于一次性并回来。
-_LEGACY_CONFIG_PATH = os.path.join(str(ROOT_DIR), "backend", "data", "mobile_sync_config.json")
+# 配置与 PIN 真源在 app.core.remote_access（哈希存储/限流/迁移/默认关）；
+# 这里保留旧名字供本模块内部与既有测试使用。
+CONFIG_PATH = remote_access.CONFIG_PATH
 
 
 def _load_config() -> Dict[str, Any]:
-    if not os.path.exists(CONFIG_PATH) and os.path.exists(_LEGACY_CONFIG_PATH):
-        # 旧版本把配置写到了 backend/backend/data/，首次读到就搬回正确位置
-        try:
-            with open(_LEGACY_CONFIG_PATH, "r", encoding="utf-8") as f:
-                legacy = json.load(f)
-            _save_config(legacy)
-            logger.info("[MobileSync] 已把历史配置文件迁移到 %s", CONFIG_PATH)
-        except Exception as e_migrate:
-            logger.debug("[MobileSync] 历史配置迁移失败: %s", e_migrate)
-
-    if os.path.exists(CONFIG_PATH):
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.warning(f"[MobileSync] 读取配置文件异常: {e}")
-    return {
-        "public_url": "",
-        "sync_enabled": True,
-        "screen_mirror_enabled": True,
-        "auto_scroll_sync": True,
-        "allow_remote_control": True,
-        # T-445 隧道参数：默认值来自实测（docs/T-445-远程访问优化.md）
-        "tunnel_target": "auto",          # auto | dev | prod
-        "tunnel_protocol": "http2",       # http2 | quic（SSE 只有 http2 能出帧，见 docs/T-445）
-        "tunnel_ha_connections": 4,
-        "tunnel_retries": 5,
-        "tunnel_edge_ip_version": "",     # "" | "4" | "6"
-        "frontend_port": DEFAULT_FRONTEND_PORT,
-    }
+    return remote_access.load_config()
 
 
 def _save_config(data: Dict[str, Any]) -> None:
-    try:
-        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        logger.error(f"[MobileSync] 保存配置文件异常: {e}")
+    remote_access.save_config(data)
+
+
+_MAX_SCREEN_FRAME_CHARS = 2_000_000
+
+
+def _valid_screen_frame(frame: str) -> bool:
+    """镜像帧只认 jpeg/png data URL，体积封顶，空帧/坏帧不转发。"""
+    if len(frame) < 100 or len(frame) > _MAX_SCREEN_FRAME_CHARS:
+        return False
+    return frame.startswith("data:image/jpeg;base64,") or frame.startswith("data:image/png;base64,")
 
 
 VIRTUAL_ADAPTER_PATTERNS = [
@@ -217,7 +193,7 @@ class MobileSyncHub:
         }, exclude_device_id=None)
 
         # 如果房间有最新状态，推送给新加入的设备
-        if room_id in self.last_room_states:
+        if device_type == "mobile" and _load_config().get("sync_enabled", False) and room_id in self.last_room_states:
             try:
                 await ws.send_json({
                     "type": "SYNC_STATE",
@@ -247,9 +223,15 @@ class MobileSyncHub:
                         "device_count": len(self.rooms[room_id]),
                     })
 
-    async def broadcast_to_room(self, room_id: str, message: Dict[str, Any], exclude_device_id: Optional[str] = None):
+    async def broadcast_to_room(self, room_id: str, message: Dict[str, Any], exclude_device_id: Optional[str] = None, only_device_types: Optional[set] = None) -> int:
+        """广播并返回真正送达的设备数（遥控回执靠它，0=没人收到）。
+
+        only_device_types 非空时只发给该类型设备：镜像帧只给移动端，
+        绝不回灌 PC 端污染本机画面（2026-12-19 纯色空白闪烁事故）。
+        """
         device_ids = self.rooms.get(room_id, set()).copy()
         dead_devices = []
+        delivered = 0
         for did in device_ids:
             if did == exclude_device_id:
                 continue
@@ -257,14 +239,18 @@ class MobileSyncHub:
             if not conn:
                 dead_devices.append(did)
                 continue
+            if only_device_types and conn.device_type not in only_device_types:
+                continue
             try:
                 await conn.ws.send_json(message)
+                delivered += 1
             except Exception as e:
                 logger.debug(f"[MobileSync] broadcast send error: {e}")
                 dead_devices.append(did)
 
         for did in dead_devices:
             await self.disconnect(did)
+        return delivered
 
     def get_room_devices(self, room_id: str = "default_room") -> List[Dict[str, Any]]:
         device_ids = self.rooms.get(room_id, set())
@@ -287,7 +273,6 @@ sync_hub = MobileSyncHub()
 # ============================================================
 # 远程访问目标端口解析（T-445）
 # ============================================================
-DEFAULT_FRONTEND_PORT = 5200
 # 界面文案纪律：中性、不说内部名词
 _RECONNECT_NOTICE = "线路不稳定，正在重连"
 
@@ -412,14 +397,11 @@ class CloudflareTunnelManager:
 
         return None
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self, include_pin: bool = False) -> Dict[str, Any]:
         bin_path = self.find_binary()
-        config = _load_config()
-        pin = config.get("pin")
-        if not pin:
-            pin = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
-            config["pin"] = pin
-            _save_config(config)
+        # PIN 明文只在本进程内存；本机回环请求展示时确保有一个可用 PIN
+        # （重启后首次展示自动轮换，旧二维码失效），远程请求绝不下发明文。
+        pin = remote_access.ensure_pin() if include_pin else remote_access.current_pin_if_known()
 
         if self._proc is not None and self._proc.poll() is not None:
             # 进程已退出但守护线程还没接管：这里只反映事实，不在这里抢着重连
@@ -431,7 +413,8 @@ class CloudflareTunnelManager:
             "running": self._running,
             "url": self._url if self._running else "",
             "last_url": self._last_url,
-            "pin": pin,
+            "pin": pin if include_pin else "",
+            "pin_set": remote_access.pin_is_set(),
             "error": self._error,
             "notice": self._notice,
             "phase": self._phase,
@@ -441,14 +424,9 @@ class CloudflareTunnelManager:
         }
 
     def update_pin(self, custom_pin: Optional[str] = None) -> str:
-        config = _load_config()
         if custom_pin and str(custom_pin).strip():
-            pin = str(custom_pin).strip()
-        else:
-            pin = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
-        config["pin"] = pin
-        _save_config(config)
-        return pin
+            return remote_access.set_custom_pin(str(custom_pin).strip())
+        return remote_access.rotate_pin()
 
     # ------------------------------------------------------------------
     # 启动参数装配
@@ -524,6 +502,13 @@ class CloudflareTunnelManager:
 
         self._proc = proc
         self._running = True
+        remote_access.ensure_pin()
+        remote_access.update_config(tunnel_active=True)
+        try:
+            from app.core.pipeline_config import settings as _s
+            _s.TUNNEL_AUTH_REQUIRED = True
+        except Exception:
+            pass
         self._phase = "connecting"
         logger.info(f"[MobileSync] cloudflared 已启动 → 127.0.0.1:{port}（模式={mode}，{' '.join(cmd[1:])}）")
         self._thread = threading.Thread(target=self._read_logs, args=(proc,), daemon=True)
@@ -549,9 +534,8 @@ class CloudflareTunnelManager:
                     self._last_url = self._url
                     self._error = ""
                     logger.info(f"[MobileSync] Cloudflare Quick Tunnel 捕获到公网地址: {self._url}")
-                    cfg = _load_config()
-                    cfg["public_url"] = self._url
-                    _save_config(cfg)
+                    # 临时隧道地址只写 tunnel_url，绝不覆盖用户自建域名
+                    remote_access.update_config(tunnel_url=self._url, tunnel_active=True)
         except Exception as ex:
             logger.debug(f"[MobileSync] 读取 stderr 异常: {ex}")
         finally:
@@ -612,7 +596,7 @@ class CloudflareTunnelManager:
                 return {
                     "success": True,
                     "url": self._url,
-                    "pin": _load_config().get("pin", ""),
+                    "pin": remote_access.ensure_pin(),
                     "msg": "隧道已在运行中",
                 }
 
@@ -644,12 +628,11 @@ class CloudflareTunnelManager:
                 break
             time.sleep(0.5)
 
-        config = _load_config()
         if self._url:
             return {
                 "success": True,
                 "url": self._url,
-                "pin": config.get("pin", ""),
+                "pin": remote_access.ensure_pin(),
                 "target_port": self._target_port,
                 "target_mode": self._target_mode,
                 "msg": f"公网隧道已就绪: {self._url}",
@@ -664,6 +647,7 @@ class CloudflareTunnelManager:
         }
 
     def stop_tunnel(self) -> Dict[str, Any]:
+        was_running = self._running or bool(_load_config().get("tunnel_active"))
         with self._lock:
             self._stopping = True
             self._phase = "idle"
@@ -682,13 +666,175 @@ class CloudflareTunnelManager:
                     self._proc = None
             self._running = False
             self._url = ""
-            cfg = _load_config()
-            if "trycloudflare.com" in cfg.get("public_url", ""):
-                cfg["public_url"] = ""
-                _save_config(cfg)
-            return {"success": True, "msg": "Cloudflare 隧道已停止"}
+            try:
+                from app.core.pipeline_config import settings as _s
+                _s.TUNNEL_AUTH_REQUIRED = False
+            except Exception:
+                pass
+            remote_access.update_config(tunnel_active=False, tunnel_url="")
+            # 停隧道即轮换 PIN：已扫码/已泄露的旧 PIN 立即失效
+            if was_running:
+                remote_access.rotate_pin()
+            return {"success": True, "msg": "公网隧道已停止", "pin_rotated": was_running}
 
 tunnel_manager = CloudflareTunnelManager()
+
+# ============================================================
+# 局域网远程监听（显式开启才绑 0.0.0.0，默认回环红线不放松）
+# ============================================================
+class LanRemoteListener:
+    """独立局域网监听：主后端始终绑 127.0.0.1，用户显式开启局域网远程后，
+    这里另起一个 0.0.0.0 监听（独立端口）服务同一 ASGI 应用；关闭即停监听。
+    鉴权由 AuthMiddleware 统一执行（远程 /api 必须 PIN 或设备密钥）。
+    开发模式无静态构建产物时，非 /api 页面请求代理到 Vite 开发服，
+    使扫码打开的页面能真正加载；打包模式静态托管已在主应用内，直接透传。
+    """
+
+    def __init__(self):
+        self._server = None
+        self._thread: Optional[threading.Thread] = None
+        self._port: int = 0
+        self._lock = threading.Lock()
+
+    @property
+    def running(self) -> bool:
+        return bool(self._server is not None and self._thread is not None and self._thread.is_alive())
+
+    @property
+    def port(self) -> int:
+        return self._port if self.running else 0
+
+    def _gateway(self, app, frontend_port: int):
+        async def gateway(scope, receive, send):
+            path = scope.get("path") or "/"
+            if scope.get("type") == "http" and not _static_host_ready() \
+                    and not path.startswith(("/api", "/ws", "/health")):
+                await self._proxy_to_frontend(scope, receive, send, frontend_port)
+                return
+            if scope.get("type") == "websocket" and not path.startswith("/api"):
+                # 开发服 HMR 通道不对外开放；页面本身不依赖它
+                await send({"type": "websocket.close", "code": 4404})
+                return
+            await app(scope, receive, send)
+        return gateway
+
+    async def _proxy_to_frontend(self, scope, receive, send, frontend_port: int):
+        body = b""
+        while True:
+            message = await receive()
+            if message["type"] == "http.request":
+                body += message.get("body", b"")
+                if not message.get("more_body"):
+                    break
+            elif message["type"] == "http.disconnect":
+                return
+        path = scope.get("path") or "/"
+        qs = (scope.get("query_string") or b"").decode("latin-1")
+        url = f"http://127.0.0.1:{frontend_port}{path}" + (f"?{qs}" if qs else "")
+        headers = {
+            k.decode("latin-1"): v.decode("latin-1")
+            for k, v in scope.get("headers", [])
+            if k.decode("latin-1").lower() not in ("host", "content-length", "accept-encoding")
+        }
+        try:
+            async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+                async with client.stream(scope.get("method", "GET"), url, headers=headers, content=body) as resp:
+                    resp_headers = [
+                        (k.lower().encode("latin-1"), v.encode("latin-1"))
+                        for k, v in resp.headers.items()
+                        if k.lower() not in ("content-length", "content-encoding", "transfer-encoding", "connection")
+                    ]
+                    # 扫码落地页经代理返回时同样种 PIN cookie（与静态托管口径一致）
+                    cookie = pin_cookie_header(scope)
+                    if cookie:
+                        resp_headers.append((b"set-cookie", cookie.encode("latin-1")))
+                    await send({"type": "http.response.start", "status": resp.status_code, "headers": resp_headers})
+                    async for chunk in resp.aiter_raw():
+                        await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+        except Exception as e:
+            logger.warning("[MobileSync] 局域网页面代理到前端开发服失败: %s", e)
+            payload = json.dumps({"detail": "页面暂时打不开，请确认电脑端软件正在运行"}, ensure_ascii=False).encode("utf-8")
+            await send({"type": "http.response.start", "status": 502,
+                        "headers": [(b"content-type", b"application/json; charset=utf-8")]})
+            await send({"type": "http.response.body", "body": payload})
+
+    def start(self, app, preferred_port: int, frontend_port: int) -> Dict[str, Any]:
+        with self._lock:
+            if self.running:
+                return {"success": True, "port": self._port, "msg": "局域网远程已在运行"}
+            import uvicorn
+
+            last_err = ""
+            for port in range(preferred_port, preferred_port + 20):
+                config = uvicorn.Config(
+                    self._gateway(app, frontend_port),
+                    host="0.0.0.0",
+                    port=port,
+                    log_level="warning",
+                    access_log=False,
+                    lifespan="off",  # 主应用启动事件已在主监听跑过，禁止重跑
+                )
+                server = uvicorn.Server(config)
+                thread = threading.Thread(target=server.run, daemon=True, name=f"lan-remote-{port}")
+                thread.start()
+                for _ in range(60):
+                    if getattr(server, "started", False):
+                        break
+                    if not thread.is_alive():
+                        break
+                    time.sleep(0.05)
+                if getattr(server, "started", False) and thread.is_alive():
+                    self._server, self._thread, self._port = server, thread, port
+                    logger.info("[MobileSync] 局域网远程监听已开启 0.0.0.0:%s（PIN 鉴权）", port)
+                    return {"success": True, "port": port, "msg": "局域网远程已开启"}
+                last_err = f"端口 {port} 不可用"
+                try:
+                    server.should_exit = True
+                except Exception:
+                    pass
+            return {"success": False, "port": 0, "msg": f"局域网远程开启失败：{last_err}"}
+
+    def stop(self) -> None:
+        with self._lock:
+            server, thread = self._server, self._thread
+            self._server, self._thread, self._port = None, None, 0
+        if server is not None:
+            server.should_exit = True
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3)
+        logger.info("[MobileSync] 局域网远程监听已关闭")
+
+
+lan_listener = LanRemoteListener()
+
+
+def auto_start_remote_access(app) -> Dict[str, Any]:
+    """后端启动时按配置开启远程访问（不依赖打开设置页）。
+
+    由 main.py 启动事件在后台线程调用：复位崩溃残留的 tunnel_active，
+    局域网远程已开启则拉起监听，随启动自动开启隧道则拉起隧道。
+    """
+    result: Dict[str, Any] = {"lan": None, "tunnel": None}
+    try:
+        cfg = _load_config()
+        if cfg.get("tunnel_active") and not tunnel_manager._running:
+            remote_access.update_config(tunnel_active=False, tunnel_url="")
+            cfg = _load_config()
+        if cfg.get("lan_remote_enabled"):
+            remote_access.ensure_pin()
+            frontend_port = int(os.environ.get("FRONTEND_PORT", cfg.get("frontend_port") or DEFAULT_FRONTEND_PORT))
+            result["lan"] = lan_listener.start(app, int(cfg.get("lan_port") or remote_access.DEFAULT_LAN_PORT), frontend_port)
+            if result["lan"].get("success"):
+                remote_access.update_config(lan_port=result["lan"]["port"])
+        if cfg.get("auto_start_tunnel"):
+            remote_access.ensure_pin()
+            result["tunnel"] = tunnel_manager.start_tunnel()
+    except Exception as e:
+        logger.warning("[MobileSync] 远程访问自启异常: %s", e)
+        result["error"] = str(e)
+    return result
+
 
 
 
@@ -698,29 +844,21 @@ tunnel_manager = CloudflareTunnelManager()
 
 @router.get("/network")
 @router.get("/ips")
-async def get_network_info():
-    """获取本机局域网 IP 列表、公网地址与同步状态"""
+async def get_network_info(request: Request):
+    """获取本机局域网 IP 列表、远程访问状态与同步开关（只读，不再有自启副作用；
+    随启动自动开启由后端启动钩子 auto_start_remote_access 负责）。"""
     ips = _detect_network_ips()
     config = _load_config()
     preferred_ip = config.get("preferred_ip", "")
     matched_pref = next((i["ip"] for i in ips if i["ip"] == preferred_ip), None)
     primary_ip = matched_pref or (ips[0]["ip"] if ips else "127.0.0.1")
-
-    # 自动保活/自启：若配置了自动开启公网隧道且当前未运行，触发异步启动
-    if config.get("auto_start_tunnel", False) and not tunnel_manager.get_status()["running"]:
-        try:
-            threading.Thread(target=tunnel_manager.start_tunnel, kwargs={}, daemon=True).start()
-        except Exception as e_start:
-            logger.debug(f"[MobileSync] 自动启动隧道异常: {e_start}")
-
     devices = sync_hub.get_room_devices("default_room")
-
-    port_val = int(os.environ.get("FRONTEND_PORT", 5200))
-    static_ready = _static_host_ready()
-    bind_host = (os.environ.get("LZH_BACKEND_HOST") or "0.0.0.0").strip().lower()
-    backend_lan_accessible = bind_host not in ("127.0.0.1", "localhost", "::1")
-    # 局域网扫码优先直连后端预压缩静态托管端口（8000），避免手机端连 Vite 开发服拉取数百个未打包 ES 模块
-    lan_port = _backend_port() if (static_ready and backend_lan_accessible) else port_val
+    port_val = int(os.environ.get("FRONTEND_PORT", config.get("frontend_port") or DEFAULT_FRONTEND_PORT))
+    tunnel_status = tunnel_manager.get_status(include_pin=not _is_remote(request.scope))
+    lan_enabled = bool(config.get("lan_remote_enabled"))
+    # 二维码端口 = 局域网监听实际端口；未开启时回配置优选端口供界面展示状态，
+    # 界面在未开启时不展示二维码（扫了连不上不许装能用）。
+    lan_port = lan_listener.port or int(config.get("lan_port") or remote_access.DEFAULT_LAN_PORT)
     return {
         "success": True,
         "data": {
@@ -729,22 +867,57 @@ async def get_network_info():
             "preferred_ip": preferred_ip,
             "port": lan_port,
             "lan_port": lan_port,
+            "lan_remote_enabled": lan_enabled,
+            "lan_listening": lan_listener.running,
             "frontend_port": port_val,
             "backend_port": _backend_port(),
-            # T-445：隧道实际指向哪个端口由 _resolve_tunnel_target 决定
-            "static_host_enabled": static_ready,
-            "tunnel_target_port": tunnel_manager.get_status()["target_port"] or _resolve_tunnel_target(config)[0],
-            "public_url": config.get("public_url", ""),
-            "auto_start_tunnel": config.get("auto_start_tunnel", False),
-            "sync_enabled": config.get("sync_enabled", True),
-            "screen_mirror_enabled": config.get("screen_mirror_enabled", True),
-            "allow_remote_control": config.get("allow_remote_control", True),
+            "static_host_enabled": _static_host_ready(),
+            "tunnel_target_port": tunnel_status["target_port"] or _resolve_tunnel_target(config)[0],
+            # 自建域名与临时隧道地址分开下发，互不覆盖
+            "custom_public_url": config.get("custom_public_url", ""),
+            "public_url": config.get("custom_public_url", ""),
+            "tunnel_url": tunnel_status["url"] or config.get("tunnel_url", ""),
+            "auto_start_tunnel": bool(config.get("auto_start_tunnel", False)),
+            "sync_enabled": bool(config.get("sync_enabled", False)),
+            "screen_mirror_enabled": bool(config.get("screen_mirror_enabled", False)),
+            "allow_remote_control": bool(config.get("allow_remote_control", False)),
             "room_id": "default_room",
             "connected_devices": devices,
             "device_count": len(devices),
-            "tunnel": tunnel_manager.get_status(),
+            "tunnel": tunnel_status,
         }
     }
+
+
+class LanRemoteRequest(BaseModel):
+    enabled: bool = Field(..., description="是否开启局域网远程访问")
+
+
+@router.post("/lan-remote", dependencies=[Depends(require_destructive_auth)])
+def set_lan_remote(payload: LanRemoteRequest, request: Request):
+    """显式开启/关闭局域网远程：开启才监听 0.0.0.0 且 PIN 鉴权自动生效；
+    关闭停监听并轮换 PIN（旧二维码立即失效）。同步 def 走线程池，不堵事件循环。"""
+    config = _load_config()
+    if payload.enabled:
+        pin = remote_access.ensure_pin()
+        frontend_port = int(os.environ.get("FRONTEND_PORT", config.get("frontend_port") or DEFAULT_FRONTEND_PORT))
+        res = lan_listener.start(
+            request.app,
+            int(config.get("lan_port") or remote_access.DEFAULT_LAN_PORT),
+            frontend_port,
+        )
+        if not res.get("success"):
+            return {"success": False, "msg": res.get("msg", "局域网远程开启失败"),
+                    "data": {"lan_remote_enabled": False, "lan_listening": False}}
+        remote_access.update_config(lan_remote_enabled=True, lan_port=res["port"])
+        return {"success": True, "msg": "局域网远程已开启，扫码即可连接",
+                "data": {"lan_remote_enabled": True, "lan_listening": True,
+                         "lan_port": res["port"], "pin": pin}}
+    lan_listener.stop()
+    remote_access.update_config(lan_remote_enabled=False)
+    remote_access.rotate_pin()
+    return {"success": True, "msg": "局域网远程已关闭，旧二维码已失效",
+            "data": {"lan_remote_enabled": False, "lan_listening": False, "pin_rotated": True}}
 
 
 class SavePublicUrlRequest(BaseModel):
@@ -755,24 +928,26 @@ class SavePublicUrlRequest(BaseModel):
         return (self.public_url or self.publicUrl or "").strip()
 
 
-@router.post("/public-url")
+@router.post("/public-url", dependencies=[Depends(require_destructive_auth)])
 async def save_public_url(payload: SavePublicUrlRequest):
-    """保存或更新公网访问地址"""
+    """保存/清除用户自建公网域名。空值=清除；临时隧道域名拒绝保存为固定域名；
+    隧道启停只动 tunnel_url，永不覆盖这里。"""
     url = payload.get_url()
     if url and not (url.startswith("http://") or url.startswith("https://")):
         url = "https://" + url
-
-    config = _load_config()
-    config["public_url"] = url
-    _save_config(config)
-
+    if url and "trycloudflare.com" in url:
+        return {"success": False,
+                "data": {"custom_public_url": _load_config().get("custom_public_url", "")},
+                "msg": "这个地址是临时分配的，隧道关闭后即失效，不能保存为固定公网域名"}
+    previous = _load_config().get("custom_public_url", "")
+    remote_access.update_config(custom_public_url=url, public_url=url)
+    if previous and not url:
+        # 清除自建域名 = 关掉这一路远程，轮换 PIN 使旧二维码失效
+        remote_access.rotate_pin()
     return {
         "success": True,
-        "data": {
-            "public_url": url,
-            "publicUrl": url,
-        },
-        "msg": "公网访问地址已更新"
+        "data": {"custom_public_url": url, "public_url": url, "publicUrl": url},
+        "msg": "公网访问地址已清除" if not url else "公网访问地址已更新",
     }
 
 
@@ -784,7 +959,7 @@ class TestUrlRequest(BaseModel):
         return (self.url or self.target_url or "").strip()
 
 
-@router.post("/test-url")
+@router.post("/test-url", dependencies=[Depends(require_destructive_auth)])
 async def test_url_connectivity(payload: TestUrlRequest):
     """测试指定 URL 的网络连通性（含 SSRF 协议与敏感目标校验）"""
     from urllib.parse import urlparse
@@ -848,7 +1023,7 @@ class SavePreferredIpRequest(BaseModel):
     ip: str = Field(..., description="用户偏好的局域网 IP")
 
 
-@router.post("/preferred-ip")
+@router.post("/preferred-ip", dependencies=[Depends(require_destructive_auth)])
 async def save_preferred_ip(payload: SavePreferredIpRequest):
     """保存用户偏好的局域网 IP，免除每次手动点选"""
     config = _load_config()
@@ -861,7 +1036,7 @@ class ToggleAutoTunnelRequest(BaseModel):
     auto_start: bool = Field(..., description="是否随服务自动启动公网隧道")
 
 
-@router.post("/tunnel/auto-start")
+@router.post("/tunnel/auto-start", dependencies=[Depends(require_destructive_auth)])
 async def set_tunnel_auto_start(payload: ToggleAutoTunnelRequest):
     """设置是否随服务自动开启公网隧道"""
     config = _load_config()
@@ -874,12 +1049,9 @@ async def set_tunnel_auto_start(payload: ToggleAutoTunnelRequest):
 # ============================================================
 
 @router.get("/tunnel/status")
-async def get_tunnel_status():
-    """获取 Cloudflare 快速隧道运行状态与安全 PIN"""
-    return {
-        "success": True,
-        "data": tunnel_manager.get_status()
-    }
+async def get_tunnel_status(request: Request):
+    """隧道状态；PIN 仅直连回环可见，远程只回 pin_set。"""
+    return {"success": True, "data": tunnel_manager.get_status(include_pin=not _is_remote(request.scope))}
 
 
 class StartTunnelRequest(BaseModel):
@@ -892,14 +1064,14 @@ class StartTunnelRequest(BaseModel):
         return self.frontend_port or self.frontendPort or None
 
 
-@router.post("/tunnel/start")
+@router.post("/tunnel/start", dependencies=[Depends(require_destructive_auth)])
 async def start_tunnel(payload: StartTunnelRequest = Body(default_factory=StartTunnelRequest)):
     """一键开启 Cloudflare 快速隧道 (手机直连 4G/5G)"""
     res = tunnel_manager.start_tunnel(frontend_port=payload.get_frontend_port())
     return res
 
 
-@router.post("/tunnel/stop")
+@router.post("/tunnel/stop", dependencies=[Depends(require_destructive_auth)])
 async def stop_tunnel():
     """停止 Cloudflare 公网隧道"""
     res = tunnel_manager.stop_tunnel()
@@ -910,7 +1082,7 @@ class UpdatePinRequest(BaseModel):
     pin: Optional[str] = Field(None, description="自定义安全 PIN 码")
 
 
-@router.post("/tunnel/pin")
+@router.post("/tunnel/pin", dependencies=[Depends(require_destructive_auth)])
 async def update_pin(payload: UpdatePinRequest = Body(...)):
     """更新或重置公网访问安全 PIN 码"""
     new_pin = tunnel_manager.update_pin(payload.pin)
@@ -932,7 +1104,7 @@ class UpdateMobileSyncFeaturesRequest(BaseModel):
     allowRemoteControl: Optional[bool] = None
 
 
-@router.post("/features")
+@router.post("/features", dependencies=[Depends(require_destructive_auth)])
 async def update_mobile_sync_features(payload: UpdateMobileSyncFeaturesRequest):
     """更新并持久化手机同步/同屏/远控三大开关"""
     config = _load_config()
@@ -951,13 +1123,15 @@ async def update_mobile_sync_features(payload: UpdateMobileSyncFeaturesRequest):
     elif payload.allowRemoteControl is not None:
         config["allow_remote_control"] = payload.allowRemoteControl
 
+
     _save_config(config)
+    saved = _load_config()
     return {
         "success": True,
         "data": {
-            "sync_enabled": config.get("sync_enabled", True),
-            "screen_mirror_enabled": config.get("screen_mirror_enabled", True),
-            "allow_remote_control": config.get("allow_remote_control", True),
+            "sync_enabled": bool(saved.get("sync_enabled", False)),
+            "screen_mirror_enabled": bool(saved.get("screen_mirror_enabled", False)),
+            "allow_remote_control": bool(saved.get("allow_remote_control", False)),
         },
         "msg": "同步设置已保存",
     }
@@ -978,25 +1152,28 @@ async def websocket_mobile_sync(websocket: WebSocket):
     """
     query_params = websocket.query_params
     device_id = query_params.get("device_id", f"dev_{int(datetime.now().timestamp()*1000)}")
-    device_type = query_params.get("device_type", "mobile")
+    device_type = query_params.get("device_type", "pc")
+    if device_type not in ("pc", "mobile"):
+        device_type = "pc"
+    if _is_remote(websocket.scope):
+        device_type = "mobile"  # 远程来源强制移动端，自报 pc 也不能推帧/收遥控
     device_name = query_params.get("device_name", "移动设备")
     room_id = query_params.get("room_id", "default_room")
     pin = query_params.get("pin") or query_params.get("token") or ""
 
-    config = _load_config()
-    # 非本机回环连接（或经 Vite 代理转发的局域网请求/携带公网隧道头）时强制校验安全 PIN
-    client_host = (websocket.client.host if websocket.client else "") or ""
-    forwarded_ip = (
-        websocket.headers.get("cf-connecting-ip")
-        or websocket.headers.get("x-forwarded-for")
-        or ""
-    ).split(",")[0].strip()
-    _loopbacks = ("127.0.0.1", "::1", "localhost", "testclient", "")
-    is_remote = (client_host not in _loopbacks) or (forwarded_ip not in _loopbacks)
-    if is_remote and device_type == "mobile":
-        expected_pin = str(config.get("pin", "")).strip()
-        if expected_pin and pin.strip() != expected_pin:
-            logger.warning(f"[MobileSync] 移动设备 PIN 校验失败: host={client_host}, id={device_id}")
+    if not pin:
+        # 扫码落地时种的 cookie 也可作凭据（页面内 WS 自动携带）
+        for part in (websocket.headers.get("cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "libai_pin" and value.strip():
+                pin = value.strip()
+                break
+    if _is_remote(websocket.scope):
+        ok = False
+        if remote_access.remote_access_enabled():
+            ok, _locked = remote_access.verify_pin(pin, _client_key(websocket.scope))
+        if not ok:
+            logger.warning("[MobileSync] 移动设备 PIN 校验失败: id=%s", device_id)
             await websocket.close(code=4003, reason="PIN 码校验失败")
             return
 
@@ -1016,44 +1193,68 @@ async def websocket_mobile_sync(websocket: WebSocket):
 
             # 1. 状态同步 (从电脑广播到手机，或反之)
             if msg_type == "SYNC_STATE":
-                if not curr_cfg.get("sync_enabled", True):
+                if not curr_cfg.get("sync_enabled", False):
                     continue
                 payload = data.get("payload", {})
                 sync_hub.last_room_states[room_id] = payload
+                if device_type != "pc":
+                    continue
                 await sync_hub.broadcast_to_room(room_id, {
                     "type": "SYNC_STATE",
                     "payload": payload,
                     "sender_id": device_id,
-                }, exclude_device_id=device_id)
+                }, exclude_device_id=device_id, only_device_types={"mobile"})
 
             # 2. 遥控动作 (如手机翻页、保存、插入笔记)
             elif msg_type == "REMOTE_ACTION":
-                if not curr_cfg.get("allow_remote_control", True):
+                action = data.get("action")
+                if not curr_cfg.get("allow_remote_control", False):
                     await websocket.send_json({
-                        "type": "ERROR",
+                        "type": "REMOTE_ACTION_RESULT",
+                        "action": action, "ok": False,
                         "message": "桌面端已关闭远程控制权限",
                     })
                     continue
-                action = data.get("action")
                 payload = data.get("payload")
-                await sync_hub.broadcast_to_room(room_id, {
+                delivered = await sync_hub.broadcast_to_room(room_id, {
                     "type": "REMOTE_ACTION",
                     "action": action,
                     "payload": payload,
                     "sender_id": device_id,
                 }, exclude_device_id=device_id)
+                if delivered == 0:
+                    await websocket.send_json({
+                        "type": "REMOTE_ACTION_RESULT",
+                        "action": action, "ok": False,
+                        "message": "电脑端未连接，指令没有送达",
+                    })
+
+            # 2b. 电脑端执行回执 → 转发回手机（成功只认这条，不认发送本身）
+            elif msg_type == "REMOTE_ACTION_RESULT":
+                await sync_hub.broadcast_to_room(room_id, {
+                    "type": "REMOTE_ACTION_RESULT",
+                    "action": data.get("action"),
+                    "ok": bool(data.get("ok")),
+                    "message": str(data.get("message") or ""),
+                    "sender_id": device_id,
+                }, exclude_device_id=device_id)
 
             # 3. 屏幕实时流帧 (PC 捕获的实时画布帧或屏幕截图)
             elif msg_type == "SCREEN_FRAME":
-                if not curr_cfg.get("screen_mirror_enabled", True):
+                if not curr_cfg.get("screen_mirror_enabled", False):
+                    continue
+                # 只有 PC 端能推帧；帧必须是图片 data URL 且体积有上限，
+                # 坏帧/超大帧直接丢弃，不让远程端闪纯色空白页。
+                if device_type != "pc":
                     continue
                 frame_data = data.get("frame")
-                if frame_data:
-                    await sync_hub.broadcast_to_room(room_id, {
-                        "type": "SCREEN_FRAME",
-                        "frame": frame_data,
-                        "sender_id": device_id,
-                    }, exclude_device_id=device_id)
+                if not isinstance(frame_data, str) or not _valid_screen_frame(frame_data):
+                    continue
+                await sync_hub.broadcast_to_room(room_id, {
+                    "type": "SCREEN_FRAME",
+                    "frame": frame_data,
+                    "sender_id": device_id,
+                }, exclude_device_id=device_id, only_device_types={"mobile"})
 
             # 4. 心跳保活与测速
             elif msg_type == "PING":
@@ -1112,11 +1313,13 @@ async def merge_mobile_memo_to_novel(req: MobileMemoMergeRequest):
     """将移动端闪记灵感一键并入小说创作灵感知识库"""
     try:
         from app.services.mobile_memo_service import MobileMemoService
-        res = MobileMemoService.merge_to_novel_inspiration(
+        res = await MobileMemoService.merge_to_novel_inspiration(
             memo_id=req.memo_id,
             target_novel_id=req.novel_id,
             chapter_id=req.chapter_id,
         )
+        if not res.get("success"):
+            return {"code": 400, "message": res.get("message") or "并入失败", "data": res}
         return {"code": 0, "message": "success", "data": res}
     except Exception as e:
         logger.error(f"[MobileSync] 并入小说灵感库失败: {e}", exc_info=True)

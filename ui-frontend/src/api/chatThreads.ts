@@ -2,7 +2,8 @@
  * T-217 统一对话线程 API 客户端
  *
  * 三个入口（全局 AI 助手 / 孵化 AI / 创作面板）共用同一套端点，
- * 落库位置统一为 backend/data/app.db 的 chat_threads + chat_messages。
+ * 批4 P1-3：会话单一真源是 chat_sessions + chat_messages；
+ * chat_threads 是范围镜像，localStorage 是前端缓存。
  *
  * 注：responseInterceptor 已把响应解包成 {code, message, data}，
  * 所以这里用 unwrapData 取负载，不要写 resp.data.data。
@@ -188,6 +189,26 @@ export const chatThreads = {
   },
 
   /** 关键词搜历史消息（含命中片段与所属线程） */
+  /** 批4 P1-3：整份会话幂等同步进真源 chat_sessions（含结构化 meta） */
+  syncCanonical: async (session: unknown, messages: unknown[]): Promise<boolean> => {
+    try {
+      await client.post<any, any>('/chat/canonical/sync', { session, messages });
+      return true;
+    } catch (e) {
+      console.warn('[chatThreads] 真源同步失败（本地缓存仍在）:', e);
+      return false;
+    }
+  },
+
+  /** 批4 P1-3：读真源会话供启动对账合并 */
+  listCanonical: async (limit = 50): Promise<any[]> => {
+    const resp = await client.get<any, any>('/chat/canonical/sessions', {
+      params: { limit },
+    });
+    const data = unwrapData<any[]>(resp);
+    return Array.isArray(data) ? data : [];
+  },
+
   search: async (
     keyword: string,
     options: { scope?: ChatScope; projectId?: string | number | null; limit?: number } = {},

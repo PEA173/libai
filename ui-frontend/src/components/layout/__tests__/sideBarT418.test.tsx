@@ -16,7 +16,7 @@
  * e. **历史超窄宽度**：localStorage 里的 177 必须被 merge 的 clamp 纠正成 200。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { App } from 'antd';
@@ -76,124 +76,43 @@ function cssRuleBody(selector: string): string {
   return css.slice(start, css.indexOf('}', start));
 }
 
-describe('T-418 侧栏头部两行', () => {
+describe('批3 侧栏头部：品牌行 + 折叠钮，无作品/孵化切换', () => {
   beforeEach(resetStore);
 
-  it('作品/孵化视图：第一行标题 + 折叠钮，第二行才是分段控件', () => {
+  it('头部只有品牌名与折叠钮，无分段切换', () => {
     renderSideBar('/');
     const header = document.querySelector('.ds-side-bar-header')!;
-    const firstRow = header.querySelector('.ds-side-bar-head-row')!;
-    const switchRow = header.querySelector('.ds-side-bar-head-switch')!;
-
-    expect(firstRow).not.toBeNull();
-    expect(switchRow).not.toBeNull();
-    // 标题与折叠钮都在第一行；分段只在第二行（第一行里不许有 radio）
-    expect(firstRow.querySelector('.ds-side-bar-title')?.textContent).toBe('工作区');
-    expect(firstRow.contains(screen.getByLabelText('切换主侧栏'))).toBe(true);
-    // antd 的 radio 是 input[type=radio]（隐式 role），按可访问性语义查更稳
-    expect(within(firstRow as HTMLElement).queryAllByRole('radio')).toHaveLength(0);
-    expect(within(switchRow as HTMLElement).getAllByRole('radio')).toHaveLength(2);
+    expect(header.textContent).toContain('梨白');
+    expect(header.querySelector('.ds-side-bar-head-switch')).toBeNull();
+    expect(screen.queryByRole('radio', { name: '孵化' })).toBeNull();
+    expect(screen.getAllByLabelText('切换主侧栏')).toHaveLength(1);
+    expect(hiddenByAncestor(header)).toBe(false);
+    expect(SWITCH_KEY).toBe('workspace-switch');
+    expect(within(header as HTMLElement).queryByText('工作区')).toBeNull();
   });
 
-  it('不可互换的视图没有第二行（设置/扫榜这类只留一行标题）', () => {
-    renderSideBar('/market');
-    expect(document.querySelector('.ds-side-bar-head-switch')).toBeNull();
-    expect(document.querySelector('.ds-side-bar-head-row')).not.toBeNull();
-  });
-
-  it('CSS 契约：折叠钮 28×28 + 层级令牌，头部纵向两行且子项可裁', () => {
-    // 折叠钮与切换钮共用一条规则：28×28 命中区 + position/z-index（防未来被定位元素压住）
+  it('CSS 契约：折叠钮 28×28 + 层级令牌', () => {
     const btn = cssRuleBody('.ds-side-bar-collapse,\n.ds-side-bar-switch-toggle');
     expect(btn).toContain('width: 28px');
     expect(btn).toContain('height: 28px');
-    expect(btn).toContain('position: relative');
-    expect(btn).toContain('z-index: var(--ds-z-base)');
-    // 头部是纵向两行，第一行主体不再把溢出的子项画到行外（那是压盖折叠钮的真因）
     expect(cssRuleBody('.ds-side-bar-header')).toContain('flex-direction: column');
-    const headMain = cssRuleBody('.ds-side-bar-head-main');
-    expect(headMain).toContain('overflow: hidden');
-    expect(headMain).toContain('min-width: 0');
-    // 第二行的分段自己也不许溢出
-    expect(cssRuleBody('.ds-side-bar-head-switch .ant-segmented')).toContain('max-width: 100%');
   });
 });
 
-describe('T-418 作品/孵化切换行可收起（恢复 T-408 之前的老入口）', () => {
-  beforeEach(resetStore);
-
-  it('收起：第二行消失、作品列表与作品名收走、章节段保留；再点展开恢复', () => {
-    renderSideBar('/');
-    expect(screen.getByTestId('novel-list')).toBeInTheDocument();
-
-    const collapse = screen.getByLabelText('收起作品/孵化切换');
-    expect(collapse).toHaveAttribute('aria-expanded', 'true');
-    // 命中区落在第一行（与折叠钮同一行），不是藏在正文里
-    expect(collapse.closest('.ds-side-bar-head-row')).not.toBeNull();
-
-    fireEvent.click(collapse);
-    expect(useLayoutStore.getState().collapsedSections[SWITCH_KEY]).toBe(true);
-    expect(document.querySelector('.ds-side-bar-head-switch')).toBeNull();
-    // 老行为：compact 收起「作品名 + 作品列表」
-    expect(screen.queryByTestId('novel-list')).toBeNull();
-    // 章节目录必须继续在（它是 portal 宿主，收起不等于卸载）
-    expect(screen.getByText(/章节部分/)).toBeInTheDocument();
-
-    const expand = screen.getByLabelText('展开作品/孵化切换');
-    expect(expand).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(expand);
-    expect(useLayoutStore.getState().collapsedSections[SWITCH_KEY]).toBe(false);
-    expect(screen.getByTestId('novel-list')).toBeInTheDocument();
-    expect(document.querySelector('.ds-side-bar-head-switch')).not.toBeNull();
-  });
-
-  it('刷新后仍记得：持久化里已经是收起态时首帧就是收起态', () => {
-    useLayoutStore.setState({ collapsedSections: { [SWITCH_KEY]: true } });
-    renderSideBar('/');
-    expect(document.querySelector('.ds-side-bar-head-switch')).toBeNull();
-    expect(screen.queryByTestId('novel-list')).toBeNull();
-    expect(screen.getByLabelText('展开作品/孵化切换')).toHaveAttribute('aria-expanded', 'false');
-  });
-
-  it('不可互换的视图没有这颗钮（扫榜/设置不该出现作品/孵化开关）', () => {
-    renderSideBar('/market');
-    expect(screen.queryByLabelText('收起作品/孵化切换')).toBeNull();
-    expect(screen.queryByLabelText('展开作品/孵化切换')).toBeNull();
-  });
-});
-
-describe('T-418 活动项变化即清除 作品/孵化 override', () => {
-  beforeEach(resetStore);
-
-  it('切到孵化 → 去素材 → 再点回作品：侧栏回到作品列表，不拿孵化列表冒充', () => {
-    renderSideBar('/');
-    // 1) 侧栏内切到孵化（导航到 /incubate，override = projects）
-    fireEvent.click(screen.getByRole('radio', { name: '孵化' }));
-    expect(hiddenByAncestor(screen.queryByTestId('project-list'))).toBe(false);
-
-    // 2) 换活动项（素材与灵感）：override 必须在这一步被清掉
-    fireEvent.click(screen.getByLabelText('素材与灵感'));
-
-    // 3) 点回作品
-    fireEvent.click(screen.getByLabelText('作品'));
-    expect(hiddenByAncestor(screen.queryByTestId('novel-list'))).toBe(false);
-    expect(hiddenByAncestor(screen.queryByTestId('project-list'))).toBe(true);
-  });
-});
-
-describe('T-418 侧栏最小宽 200 与持久化 clamp', () => {
+describe('批3 侧栏宽 240–280 与持久化 clamp', () => {
   beforeEach(() => {
     localStorage.clear();
     resetStore();
   });
 
-  it('SIDEBAR_MIN 是 200', () => {
-    expect(SIDEBAR_MIN).toBe(200);
+  it('SIDEBAR_MIN 是 240', () => {
+    expect(SIDEBAR_MIN).toBe(240);
     // setter 同口径：拖到 50 也会被夹回下限
     useLayoutStore.getState().setSideBarWidth(50);
-    expect(useLayoutStore.getState().sideBarWidth).toBe(200);
+    expect(useLayoutStore.getState().sideBarWidth).toBe(240);
   });
 
-  it('localStorage 里 177 这类历史值，rehydrate 后是 200', async () => {
+  it('localStorage 里 177 这类历史值，rehydrate 后是 240', async () => {
     localStorage.setItem(
       'lizuihaoshi-layout-v1',
       JSON.stringify({
@@ -203,6 +122,6 @@ describe('T-418 侧栏最小宽 200 与持久化 clamp', () => {
     );
     await (useLayoutStore as unknown as { persist: { rehydrate: () => Promise<void> | void } })
       .persist.rehydrate();
-    expect(useLayoutStore.getState().sideBarWidth).toBe(200);
+    expect(useLayoutStore.getState().sideBarWidth).toBe(240);
   });
 });

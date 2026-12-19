@@ -15,47 +15,47 @@ import logging
 import threading
 from typing import Dict, Optional, Tuple, List
 
+from app.services import vram_estimate as _vram
+
 logger = logging.getLogger(__name__)
 
 # ========== 五级模型降级链 ==========
 # 按显存需求从大到小排列，自动选择能装入当前显存的最大模型
 MODEL_CHAIN: Dict[str, List[Dict]] = {
     "chat": [
-        {"name": "qwen2.5-7b-instruct", "vram_gb": 4.8, "tag": "对话(7B)"},
-        {"name": "qwen2.5-3b-instruct", "vram_gb": 2.1, "tag": "对话(3B)"},
-        {"name": "qwen2.5-1.5b-instruct", "vram_gb": 1.2, "tag": "对话(1.5B)"},
-        {"name": "qwen2.5-0.5b-instruct", "vram_gb": 0.5, "tag": "对话(0.5B)"},
+        {"name": "qwen2.5-7b-instruct", "tag": "对话(7B)"},
+        {"name": "qwen2.5-3b-instruct", "tag": "对话(3B)"},
+        {"name": "qwen2.5-1.5b-instruct", "tag": "对话(1.5B)"},
+        {"name": "qwen2.5-0.5b-instruct", "tag": "对话(0.5B)"},
     ],
     "writing": [
-        {"name": "qwen2.5-7b-instruct", "vram_gb": 4.8, "tag": "极速续写(7B)"},
-        {"name": "qwen2.5-3b-instruct", "vram_gb": 2.1, "tag": "轻量续写(3B)"},
-        {"name": "qwen2.5-1.5b-instruct", "vram_gb": 1.2, "tag": "极速草稿(1.5B)"},
-        {"name": "qwen2.5-0.5b-instruct", "vram_gb": 0.5, "tag": "极速响应(0.5B)"},
+        {"name": "qwen2.5-7b-instruct", "tag": "极速续写(7B)"},
+        {"name": "qwen2.5-3b-instruct", "tag": "轻量续写(3B)"},
+        {"name": "qwen2.5-1.5b-instruct", "tag": "极速草稿(1.5B)"},
+        {"name": "qwen2.5-0.5b-instruct", "tag": "极速响应(0.5B)"},
     ],
     "analysis": [
-        {"name": "glm-4-9b-chat-1m", "vram_gb": 5.8, "tag": "深度分析(9B)"},
-        {"name": "qwen2.5-7b-instruct", "vram_gb": 4.8, "tag": "标准分析(7B)"},
-        {"name": "qwen2.5-3b-instruct", "vram_gb": 2.1, "tag": "轻量分析(3B)"},
-        {"name": "qwen2.5-1.5b-instruct", "vram_gb": 1.2, "tag": "快速分析(1.5B)"},
+        {"name": "glm-4-9b-chat-1m", "tag": "深度分析(9B)"},
+        {"name": "qwen2.5-7b-instruct", "tag": "标准分析(7B)"},
+        {"name": "qwen2.5-3b-instruct", "tag": "轻量分析(3B)"},
+        {"name": "qwen2.5-1.5b-instruct", "tag": "快速分析(1.5B)"},
     ],
     "learning": [
-        {"name": "glm-4-9b-chat-1m", "vram_gb": 5.8, "tag": "百万上下文(9B)"},
-        {"name": "qwen2.5-7b-instruct", "vram_gb": 4.8, "tag": "标准学习(7B)"},
-        {"name": "minicpm3-4b", "vram_gb": 2.6, "tag": "轻量学习(4B)"},
-        {"name": "qwen2.5-3b-instruct", "vram_gb": 2.1, "tag": "快速学习(3B)"},
+        {"name": "glm-4-9b-chat-1m", "tag": "百万上下文(9B)"},
+        {"name": "qwen2.5-7b-instruct", "tag": "标准学习(7B)"},
+        {"name": "minicpm3-4b", "tag": "轻量学习(4B)"},
+        {"name": "qwen2.5-3b-instruct", "tag": "快速学习(3B)"},
     ],
     "market_radar": [
-        {"name": "qwen2.5-7b-instruct", "vram_gb": 4.8, "tag": "深度扫榜(7B)"},
-        {"name": "qwen2.5-3b-instruct", "vram_gb": 2.1, "tag": "标准扫榜(3B)"},
-        {"name": "qwen2.5-1.5b-instruct", "vram_gb": 1.2, "tag": "快速扫榜(1.5B)"},
+        {"name": "qwen2.5-7b-instruct", "tag": "深度扫榜(7B)"},
+        {"name": "qwen2.5-3b-instruct", "tag": "标准扫榜(3B)"},
+        {"name": "qwen2.5-1.5b-instruct", "tag": "快速扫榜(1.5B)"},
     ],
 }
 
-# 上下文窗口额外显存开销估算 (GB per 1K tokens)
-CTX_OVERHEAD_PER_1K_TOKENS = 0.2
-
-# GPU 显存预留（系统 + 桌面占用）
-VRAM_RESERVED_GB = 1.5
+# GPU 显存预留（系统 + 桌面占用）：与 vram_estimate 真源统一，
+# effective_free = 空闲显存 − OS_RESERVE_GB，与各展示/推荐口径同源。
+VRAM_RESERVED_GB = _vram.OS_RESERVE_GB
 
 
 class GPUInfo:
@@ -219,14 +219,13 @@ def select_best_model(
         gpu_info = detect_gpu()
 
     free_vram = get_effective_free_vram(gpu_info)
-    ctx_overhead = (max_tokens / 1024) * CTX_OVERHEAD_PER_1K_TOKENS
 
     chain = MODEL_CHAIN.get(task_type, MODEL_CHAIN.get("chat", MODEL_CHAIN["writing"]))
 
-    # 策略1：从预定义降级链中匹配已注册模型
+    # 策略1：从预定义降级链中匹配已注册模型（需求走真源：权重+KV(ctx)+固定开销）
     for tier in chain:
-        required = tier["vram_gb"] + ctx_overhead
-        if required <= free_vram:
+        required = _vram.estimate_from_name(tier["name"], context_length=max_tokens)
+        if _vram.fits_free(required, free_vram):
             if registered_models is not None:
                 import re
                 tier_norm = re.sub(r'[^a-z0-9]', '', tier["name"].lower())
@@ -238,66 +237,20 @@ def select_best_model(
                     continue
             return tier["name"], tier["tag"]
 
-    # 策略2：预定义链无匹配，从已注册模型中按模型大小（参数量）降级选择
+    # 策略2：预定义链无匹配，从已注册模型中按参数量降级选择（估算走真源）
     if registered_models:
-        # 模型大小估算：基于模型名中的参数量标识
-        import re
         model_sizes = []
         for m in registered_models:
             name = m.split(":")[0] if ":" in m else m
-            name_lower = name.lower()
-            # 估算参数量
-            params_b = 0
-            vram_est = 0
-            if "0.5b" in name_lower:
-                params_b = 0.5
-                vram_est = 0.5
-            elif "1.5b" in name_lower or "1.6b" in name_lower:
-                params_b = 1.5
-                vram_est = 1.2
-            elif "3b" in name_lower:
-                params_b = 3
-                vram_est = 2.1
-            elif "e4b" in name_lower or "a4b" in name_lower:
-                # MoE 模型：E4B=4B 有效参数，A4B=4B 活跃参数
-                params_b = 4
-                vram_est = 3.0
-            elif "4b" in name_lower:
-                params_b = 4
-                vram_est = 2.6
-            elif "7b" in name_lower:
-                params_b = 7
-                vram_est = 4.8
-            elif "8b" in name_lower:
-                params_b = 8
-                vram_est = 5.5
-            elif "9b" in name_lower:
-                params_b = 9
-                vram_est = 5.8
-            elif "14b" in name_lower:
-                params_b = 14
-                vram_est = 9.0
-            elif "26b" in name_lower or "27b" in name_lower:
-                params_b = 26
-                vram_est = 16.0
-            elif "32b" in name_lower:
-                params_b = 32
-                vram_est = 20.0
-            elif "70b" in name_lower or "72b" in name_lower:
-                params_b = 70
-                vram_est = 40.0
-            else:
-                # 未知大小，保守估计 7B
-                params_b = 7
-                vram_est = 5.0
-
+            params_b = _vram.parse_params_b(m) or _vram.UNKNOWN_PARAMS_B
+            vram_est = _vram.estimate_from_name(m, context_length=max_tokens)
             model_sizes.append((name, params_b, vram_est))
 
         # 按参数量从大到小排序，选能装入显存的最大模型
         model_sizes.sort(key=lambda x: x[1], reverse=True)
         for name, params_b, vram_est in model_sizes:
-            if vram_est + ctx_overhead <= free_vram:
-                return name, f"已注册模型({params_b}B)"
+            if _vram.fits_free(vram_est, free_vram):
+                return name, f"已注册模型({params_b:g}B)"
 
     # 五级全部失败：尝试 CPU 推理
     return "", "显存不足，需使用云端模型或 CPU 推理"
@@ -476,7 +429,7 @@ def get_vram_status_bar_cached(ttl: float = _VRAM_STATUS_TTL) -> Dict:
 # 估算链：
 #   可用显存   = get_effective_free_vram(detect_gpu())（拿不到 → 0 → 纯 CPU）
 #   单层显存   ≈ 模型文件字节数 × 量化权重字节占比 / 总层数(block_count)
-#   预留       = GPU_LAYERS_RESERVE_GB（KV cache + 计算缓冲）
+#   预留       = runtime_reserve_gb（KV cache + 固定开销，与 vram_estimate 真源对齐）
 #   offload    = clamp(floor((可用显存 − 预留) / 单层显存), 0, 总层数)
 #
 # 为什么单层要乘「量化权重字节占比」：GGUF 里除了重复的分块权重，
@@ -487,8 +440,9 @@ def get_vram_status_bar_cached(ttl: float = _VRAM_STATUS_TTL) -> Dict:
 
 GB = 1024 ** 3
 
-# KV cache / 计算缓冲预留（GB）
-GPU_LAYERS_RESERVE_GB = 0.5
+# KV cache / 计算缓冲预留（GB）：真源 runtime_reserve_gb 的默认档（8B/4K ctx），
+# 仅作兼容常量；estimate_gpu_layers 实际按模型体积推参数量现算预留。
+GPU_LAYERS_RESERVE_GB = _vram.runtime_reserve_gb()
 # 模型信息读不到时的回退层数（llama.cpp 会自行截断到真实层数）
 GPU_LAYERS_FALLBACK = 999
 # 分块权重字节占整个 GGUF 文件的比例
@@ -641,18 +595,24 @@ def estimate_gpu_layers(
     model_bytes: int,
     block_count: int,
     weight_share: float = PER_LAYER_WEIGHT_SHARE,
-    reserve_gb: float = GPU_LAYERS_RESERVE_GB,
+    reserve_gb: Optional[float] = None,
     fallback_layers: int = GPU_LAYERS_FALLBACK,
+    context_length: int = _vram.DEFAULT_CONTEXT_LENGTH,
 ) -> Dict:
     """按显存估算可卸载层数（**纯函数**：不探测硬件、不读文件，便于单测）。
+
+    逐层决策保留运行时口径，但预算预留与真源对齐：
+    预留 = KV(ctx) + 固定开销（vram_estimate.runtime_reserve_gb），
+    这样「全层卸载」与各展示口径的 fits 结论一致，不再预留 0.5GB 低估 KV。
 
     Args:
         available_vram_gb: 有效可用显存（get_effective_free_vram 的结果，拿不到传 0）
         model_bytes: 模型文件字节数（<=0 视为模型信息缺失）
         block_count: GGUF 里的总层数（<=0 视为模型信息缺失）
         weight_share: 分块权重字节占文件比例
-        reserve_gb: KV cache / 计算缓冲预留
+        reserve_gb: KV cache / 固定开销预留；None 时按模型体积推参数量现算
         fallback_layers: 模型信息缺失时的回退层数
+        context_length: KV 预留按此 ctx 估
 
     Returns:
         {"offloaded": int, "total": int, "estimated": bool, "per_layer_gb": float,
@@ -660,7 +620,13 @@ def estimate_gpu_layers(
     """
     total = int(block_count or 0)
     vram = max(0.0, float(available_vram_gb or 0.0))
-    reserve = max(0.0, float(reserve_gb))
+    if reserve_gb is None:
+        reserve = _vram.runtime_reserve_gb(
+            context_length=context_length,
+            file_size_gb=(int(model_bytes or 0) / GB) or None,
+        )
+    else:
+        reserve = max(0.0, float(reserve_gb))
     budget = vram - reserve
 
     if total <= 0 or int(model_bytes or 0) <= 0:

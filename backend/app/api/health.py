@@ -75,8 +75,15 @@ async def health_check():
 
 @router.get("/api/health/ready")
 async def health_ready():
-    """启动就绪度快照（不返回错误码：未就绪也是正常状态，调用方自行决定等待）。"""
-    return {"status": "ok", "warmup": startup_state.snapshot()}
+    """启动就绪度：degraded 或有路由挂载失败时返 503，body 保持快照结构。"""
+    from fastapi.responses import JSONResponse
+
+    snap = startup_state.snapshot()
+    degraded = snap.get("phase") == "degraded" or bool(startup_state.routes_failed_required())
+    return JSONResponse(
+        status_code=503 if degraded else 200,
+        content={"status": "degraded" if degraded else "ok", "warmup": snap},
+    )
 
 
 @router.get("/api/health/status")
@@ -138,22 +145,35 @@ async def health_status(include_row_counts: bool = False):
             crawler_db_info["error"] = str(exc)
     data["crawler_db"] = crawler_db_info
 
-    # ---------- Redis ----------
-    redis_info: dict = {}
-    try:
-        r = redis.from_url(
-            pipeline_settings.REDIS_URL,
-            decode_responses=True,
-            socket_timeout=3,
-            protocol=2,
+    # ---------- 缓存 / 本地模型引擎（与健康诊断同真源 health_state，措辞分级一致） ----------
+    from app.services.health_state import get_cache_state, get_local_engine_state
+
+    cache_state, local_engine_state = await asyncio.gather(
+        get_cache_state(), get_local_engine_state()
+    )
+    data["cache"] = {
+        k: cache_state.get(k)
+        for k in ("mode", "state", "label", "summary", "level", "is_problem", "explicit_external", "used_memory_human")
+    }
+    data["local_engine"] = {
+        k: local_engine_state.get(k)
+        for k in (
+            "state", "label", "summary", "level", "is_problem", "wanted",
+            # 模型真状态五态：状态详情只许用 model_label 报本地模型，不拿引擎在线冒充就绪
+            "model_state", "model_label", "model_tone",
+            "installed_count", "loaded_count", "loaded_models",
         )
-        r.ping()
-        redis_info["status"] = "connected"
-        info = r.info("memory")
-        redis_info["used_memory_human"] = info.get("used_memory_human", "unknown")
-    except Exception as exc:
-        redis_info["status"] = "disconnected"
-        redis_info["error"] = str(exc)
+    }
+    data["local_engine"]["downloaded_count"] = local_engine_state["intent"]["downloaded_count"]
+    data["local_engine"]["selected_local"] = local_engine_state["intent"]["selected_local"]
+    # 旧字段保留兼容：status 只表示外部缓存是否连通，不再单独作为「缓存是否正常」的判据
+    redis_info: dict = {
+        "status": "connected" if cache_state["state"] == "external_connected" else "disconnected",
+    }
+    if cache_state.get("used_memory_human"):
+        redis_info["used_memory_human"] = cache_state["used_memory_human"]
+    if cache_state.get("ping_error"):
+        redis_info["error"] = cache_state["ping_error"]
     data["redis"] = redis_info
 
     # ---------- disk space ----------

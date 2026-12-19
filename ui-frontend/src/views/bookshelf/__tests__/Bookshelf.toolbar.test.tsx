@@ -146,7 +146,8 @@ function makeHost() {
 /* 2026-10-04：「学习引擎」从书架动作区搬走（活动栏第 9 项 + /learning 独立页面），
    宿主按钮数回到 4。注意上一版这个常量叫 FOUR_ACTIONS 却装着 5 个——名字先撒过谎，
    改按钮的人只改数组不改名，数错的时候没人看得出来。 */
-const FOUR_ACTIONS = [/导入作品/, /批量管理/, /AI 智能检索/, /新建作品/];
+/* P0-3：批量管理与番茄作家平台收进「更多」菜单，宿主常驻四钮为导入/AI检索/更多/新建 */
+const FOUR_ACTIONS = [/导入作品/, /AI 智能检索/, /更多/, /新建作品/];
 
 describe('Bookshelf 顶部动作 — 收编进壳顶栏后功能不丢', () => {
   beforeEach(() => {
@@ -175,6 +176,7 @@ describe('Bookshelf 顶部动作 — 收编进壳顶栏后功能不丢', () => {
       };
     }
     novelState.currentNovel = null;
+    novelState.novels = [];
     vi.clearAllMocks();
   });
 
@@ -196,6 +198,12 @@ describe('Bookshelf 顶部动作 — 收编进壳顶栏后功能不丢', () => {
     // 宿主里恰好只有这四个动作，没有把别的页面按钮误搬进来
     expect(within(host).getAllByRole('button')).toHaveLength(4);
 
+    // 「更多」菜单里批量管理与番茄作家平台仍可达
+    fireEvent.click(within(host).getByRole('button', { name: /更多/ }));
+    expect(await screen.findByRole('menuitem', { name: /批量管理/ })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /番茄作家平台/ })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+
     fireEvent.click(within(host).getByRole('button', { name: /新建作品/ }));
     // C1 后「新建作品」就地创建孵化项目并直达工作区，不再经过 /incubate 中转页
     await waitFor(() => {
@@ -204,7 +212,12 @@ describe('Bookshelf 顶部动作 — 收编进壳顶栏后功能不丢', () => {
     });
   });
 
-  it('宿主缺失时：退回原地渲染，点击「批量管理」仍进入批量模式', async () => {
+  it('宿主缺失时：退回原地渲染，「更多 → 批量管理」仍进入批量模式', async () => {
+    // 0 部作品时批量管理禁用（无事可管）；有作品时仍可进入批量模式
+    novelState.novels = [{
+      id: 'n1', title: '测试书', genre: '男频-传统玄幻', status: 'draft',
+      wordCount: 100, chapterCount: 1, updatedAt: new Date().toISOString(),
+    }];
     renderBookshelf(null);
 
     const importBtn = await screen.findByRole('button', { name: /导入作品/ });
@@ -213,7 +226,8 @@ describe('Bookshelf 顶部动作 — 收编进壳顶栏后功能不丢', () => {
       expect(screen.getByRole('button', { name })).toBeInTheDocument();
     }
 
-    fireEvent.click(screen.getByRole('button', { name: /批量管理/ }));
+    fireEvent.click(screen.getByRole('button', { name: /更多/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /批量管理/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: /退出批量/ })).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: /新建作品/ })).toBeNull();
   });

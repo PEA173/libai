@@ -59,9 +59,15 @@ const MemeDetailV3: React.FC = () => {
 
   return (
     <div style={{ padding: 16 }}>
-      <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/meme3')} style={{ marginBottom: 12 }}>
-        返回梗库
-      </Button>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/meme3')}>
+          返回梗库
+        </Button>
+        <Button type="primary" onClick={() => navigate(
+          cand.meme_id ? `/meme3/apply?meme=${encodeURIComponent(cand.meme_id)}` : '/meme3/apply')}>
+          去作品应用{cand.meme_id ? '' : '（先确认成正式梗才能选）'}
+        </Button>
+      </div>
 
       <Card bordered={false} style={{ background: 'transparent', border: `1px solid ${COLOR.border}`, borderRadius: 12 }}>
         <Title level={4} style={{ color: COLOR.text, marginTop: 0 }}>

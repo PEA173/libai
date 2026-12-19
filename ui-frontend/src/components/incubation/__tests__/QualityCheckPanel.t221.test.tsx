@@ -241,7 +241,7 @@ describe('T-221 质量检查浮层', () => {
     );
     fireEvent.click(within(groupOf(container, 'world')!).getByRole('button', { name: /让 AI 补齐这一阶段/ }));
     await waitFor(() =>
-      expect(container.querySelector('[data-qc-fill-note="world"]')!.textContent).toContain('先完成「书名与简介」'),
+      expect(container.querySelector('[data-qc-fill-note="world"]')!.textContent).toContain('先完成「来源与书名」'),
     );
     expect(generateStageModule).not.toHaveBeenCalled();
   });

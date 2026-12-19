@@ -150,6 +150,21 @@ def _fetch_orderstr(orderstr: int, timeout: float) -> List[Dict[str, Any]]:
     return _parse_rank_html(resp.text)
 
 
+def fetch_publish_dates(list_key: str, *, timeout: float = 12.0) -> Dict[str, str]:
+    """只抓榜单页并解析「book_id -> 发表日期(YYYY-MM-DD)」，不做文案/封面补全（轻量）。
+
+    用于市场认知里筛选「近两年在榜新书」；不落库、不改同步链路。
+    """
+    if list_key not in _LIST_ROUTES:
+        raise AdapterError(f"晋江未登记榜单元型: {list_key}")
+    books = _fetch_orderstr(_LIST_ROUTES[list_key], timeout)
+    return {
+        str(b.get("book_id") or ""): str(b.get("publish_date") or "")
+        for b in books
+        if b.get("book_id") and b.get("publish_date")
+    }
+
+
 def fetch_list(list_key: str, *, timeout: float = 25.0) -> List[Dict[str, Any]]:
     """抓一个晋江榜。晋江无男女频（言情站），故无 gender 参数。"""
     if list_key not in _LIST_ROUTES:
@@ -198,6 +213,9 @@ def _parse_rank_html(html: str) -> List[Dict[str, Any]]:
         status = _clean(cells[4])
         words_txt = _clean(cells[5]).replace(",", "")
         points_txt = _clean(cells[6]).replace(",", "")
+        # 第 8 列 = 发表时间（如 2018-10-24 00:00:00）；仅认 YYYY-MM-DD，其余留空
+        pub_raw = _clean(cells[7])
+        publish_date = pub_raw[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", pub_raw) else ""
 
         anchor = _ONEBOOK_TAG_RE.search(row)
         if not anchor:
@@ -227,6 +245,7 @@ def _parse_rank_html(html: str) -> List[Dict[str, Any]]:
             "sub_category": "",
             "tags": [p for p in (category or "").split("-") if p],
             "description": description,
+            "publish_date": publish_date,
             "source": "jjwxc_html",
         })
     return books

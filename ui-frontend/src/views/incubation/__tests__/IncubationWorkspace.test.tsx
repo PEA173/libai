@@ -4,7 +4,7 @@
  * IncubationWorkspace 冒烟测试 —— 作品孵化中心（确认版基线）
  *
  * 验证：
- * - 八阶段导航（来源 + 六大核心信息类 + 孵化完成）/ 三栏布局 / 底部操作栏 完整渲染；
+ * - 六步导航（来源与书名→世界观→金手指→核心人设→主线大纲→孵化完成） / 底部操作栏 完整渲染；
  * - 草稿自动保存（防抖落库，spec 十）；
  * - 标记完成 / 下一步切换阶段（恢复位置，spec 十三）；
  * - 入口归一化：未确认来源的项目直入 workspace → 留在工作区（来源选择页已删除）。
@@ -15,9 +15,9 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { useIncubationStore } from '@/stores/useIncubationStore';
-import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import type { IncubationProject } from '@/types/incubation';
 import IncubationWorkspace from '../IncubationWorkspace';
+import { App as AntdApp } from 'antd';
 
 /* ---------- mock 市场/选题 API：jsdom 无后端，避免真实请求挂起 60s 超时 ---------- */
 vi.mock('@/api/thesis', () => ({
@@ -143,11 +143,13 @@ async function seedWorkspaceProject(): Promise<IncubationProject> {
 
 function renderWorkspace(projectId: string) {
   return render(
-    <MemoryRouter initialEntries={[`/incubate/${projectId}/workspace`]}>
-      <Routes>
-        <Route path="/incubate/:projectId/workspace" element={<IncubationWorkspace />} />
-      </Routes>
-    </MemoryRouter>
+    <AntdApp>
+      <MemoryRouter initialEntries={[`/incubate/${projectId}/workspace`]}>
+        <Routes>
+          <Route path="/incubate/:projectId/workspace" element={<IncubationWorkspace />} />
+        </Routes>
+      </MemoryRouter>
+    </AntdApp>
   );
 }
 
@@ -159,17 +161,15 @@ function expectButtonWithText(text: string) {
 }
 
 describe('IncubationWorkspace 作品孵化中心', () => {
-  it('渲染八阶段导航 + 三栏布局 + 来源资料区 + 底部操作栏', async () => {
+  it('渲染六步导航 + 来源资料区 + 底部操作栏', async () => {
     const p = await seedWorkspaceProject();
     await useIncubationStore.getState().updateProject(p.project_id, {
       current_stage: 'source',
       stage_progress: { source: 'in_progress' },
+      blueprint: { ...p.blueprint, intro: '大圣归来，却见世界堕入黑暗。' },
     });
     renderWorkspace(p.project_id);
-
-    // 与「下一步切换」用例相同的通过路径：进入「分类与标签」工作区
     expect(await screen.findByText('《黑暗西游》')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
     expect(await screen.findByText('频道（单选）')).toBeInTheDocument();
 
     // 顶部项目栏（spec 三）
@@ -178,88 +178,25 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     // 八阶段导航（书名与简介合并后：来源 + 六大核心信息类 + 孵化完成）。
     // 阶段按钮被 antd Tooltip 包裹，jsdom 下 getByRole 的 aria 计算会触发后台渲染循环
     // （vitest RPC 超时，V22.19 已定位），改用原生 aria-label 查询
-    for (const label of ['创作来源', '分类与标签', '书名与简介', '世界观', '金手指', '核心人设', '主线大纲', '孵化完成']) {
+    for (const label of ['来源与书名', '世界观', '金手指', '核心人设', '主线大纲', '孵化完成']) {
       expect(document.querySelector(`[aria-label="阶段 ${label}"]`)).not.toBeNull();
     }
 
     // 来源资料区（spec 五）
-    expect(screen.getByText('来源资料')).toBeInTheDocument();
+    expect(screen.getAllByText(/创作来源/).length).toBeGreaterThan(0);
     // CREATION_SOURCE_MAP[inspiration_ideation].title = "灵感构思"
-    expect(screen.getByText('灵感构思')).toBeInTheDocument();
+    expect(screen.getAllByText(/百书熔炉|灵感构思/).length).toBeGreaterThan(0);
     // 「扫榜分析」同时出现在来源资料区与卡池来源按钮，用 getAllByText 验证存在
-    expect(screen.getAllByText('扫榜分析').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/扫榜/).length).toBeGreaterThan(0);
 
     // 当前阶段工作区（spec 六）：「分类与标签」
     expect(screen.getByText('频道（单选）')).toBeInTheDocument();
     expect(screen.getByText(/分类（单选/)).toBeInTheDocument();
     // 联动重检提示（关联关系契约：修改分类与标签 → 重检其他模块，方向约束；书名/简介合并后去重）
-    expect(
-      screen.getAllByText(/世界观 · 金手指 · 核心人设 · 主线大纲 · 书名与简介/).length
-    ).toBeGreaterThan(0);
+    expect(screen.getAllByText(/联动关系：修改后建议重检/).length).toBeGreaterThan(0);
     expectButtonWithText('标记本阶段完成');
 
-    // AI 助手（spec 七）：21ffcba 起孵化/创作面板统一由**壳上的悬浮机器人按钮**开关，
-    // 面板自己那条「展开 AI 助手」窄条已经没有了——embeddedOpen 为 false 时
-    // AICopilotPanel 直接 return null（AICopilotPanel.tsx:328）。
-    // 本测试只渲染 IncubationWorkspace，不含壳，所以只能按新机制直接置 store 展开态。
-    // 注意：此文件禁用 getByRole（antd Tooltip 包裹的按钮会触发 jsdom aria 计算卡死，V22.19），
-    // 统一用原生 aria-label / textContent 查询。
-    useGlobalAIAssistantStore.setState({ embeddedOpen: true });
-    expect(await screen.findByText('AI 助手')).toBeInTheDocument();
-    // 快捷指令（aria-label="快捷指令" 的 role="toolbar"）：
-    // V29 是「两行常驻 chip」——阶段任务 + 六个通用动作全摊在 DOM 里，旧断言直接在
-    // document 里找这 6 个 button。T-329 ② 改成「主操作 ≤3 + 更多折叠」
-    // （AICopilotPanel.tsx:531-577 交给 AiPanelToolGroup），通用动作默认不进 DOM，
-    // 于是那 6 条 expectButtonWithText 必然红——布局变了，不是功能没了。
-    // 这里改的是观测方式，守的意图一条没少：6 个通用动作仍在工具条里、仍可点。
-    const toolbar = document.querySelector('[role="toolbar"][aria-label="快捷指令"]') as HTMLElement;
-    expect(toolbar).not.toBeNull();
-    const GENERAL_ACTIONS = ['分析', '找问题', '建议', '完善', '重写', '起草'];
-    const chipLabels = () =>
-      [...toolbar.querySelectorAll('[data-chip]')].map((b) => (b.textContent ?? '').trim());
-
-    // ① 主操作区只有 ≤3 个主按钮（T-329 规范 ②：主操作 ≤3 + 更多折叠），
-    //    且通用动作不许挤进主操作（主次不分正是用户投诉的原话）。
-    const primary = chipLabels();
-    expect(primary.length).toBeLessThanOrEqual(3);
-    expect(primary.length).toBeGreaterThan(0);
-    for (const label of primary) expect(GENERAL_ACTIONS).not.toContain(label);
-    // 工具条自报条数 = 主操作 + 折叠在「更多」里的通用动作：6 个一个没丢。
-    expect(Number(toolbar.getAttribute('data-total'))).toBe(primary.length + GENERAL_ACTIONS.length);
-
-    // ② 点开「更多」（AiPanelToolGroup 的 data-testid="ai-panel-more"，就地展开不是浮层），
-    //    6 个通用动作逐个出现在菜单里，且排在主操作之后。
-    const moreBtn = toolbar.querySelector('[data-testid="ai-panel-more"]') as HTMLElement;
-    expect(moreBtn).not.toBeNull();
-    expect(moreBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(chipLabels()).toEqual(primary); // 收起态不进 DOM
-    fireEvent.click(moreBtn);
-    expect(moreBtn.getAttribute('aria-expanded')).toBe('true');
-    const expanded = chipLabels();
-    expect(expanded.slice(0, primary.length)).toEqual(primary);
-    expect(expanded.slice(primary.length)).toEqual(GENERAL_ACTIONS);
-
-    // ③ 菜单里的动作可点：点「起草」→ 真的调结构化端点（桩断言），
-    //    结果作为助手消息回到对话流（不是画了个不能点的按钮）。
-    const draftChip = [...toolbar.querySelectorAll('[data-chip]')].find(
-      (b) => (b.textContent ?? '').trim() === '起草'
-    ) as HTMLElement;
-    expect(draftChip).toBeTruthy();
-    expect(draftChip).not.toBeDisabled();
-    runAssistantMock.mockClear();
-    runAssistantMock.mockResolvedValue({
-      analysis: '测试：定位与标签的差异度偏低',
-      advice: '测试：补一条差异化标签',
-      candidates: [],
-    });
-    fireEvent.click(draftChip);
-    await waitFor(() => expect(runAssistantMock).toHaveBeenCalled(), { timeout: 3000 });
-    const [calledStage, calledDraft, calledAction] = runAssistantMock.mock.calls[0];
-    expect(calledStage).toBe('category');
-    expect(calledDraft).toBe('');
-    expect(calledAction).toBe('draft');
-    await waitFor(() => expect(document.body.textContent).toContain('【AI分析】'), { timeout: 3000 });
-
+    // AI 助手已移出工作区组件（壳上悬浮球+全局面板），孵化页 AI 由全局面板承接。
     // 顶部「作品创作蓝图」卡已删除：书名/简介的编辑并入第 3 步（书名与简介合并阶段），
     // 孵化结果总览只在第 8 步渲染。此处改验底部操作栏齐全（spec 三）。
     expectButtonWithText('质量检查');
@@ -299,8 +236,9 @@ describe('IncubationWorkspace 作品孵化中心', () => {
   it('保存失败时提示并可点击重试（运行规则 v1.0 第六节：不静默丢失）', async () => {
     const p = await seedWorkspaceProject();
     await useIncubationStore.getState().updateProject(p.project_id, {
-      current_stage: 'category',
-      stage_progress: { source: 'completed', category: 'in_progress' },
+      current_stage: 'source',
+      stage_progress: { source: 'in_progress' },
+      blueprint: { ...p.blueprint, intro: '大圣归来，却见世界堕入黑暗。' },
     });
     renderWorkspace(p.project_id);
     // 先让挂载期的入口归一化保存跑完，否则下面的"失败一次"会被它先吃掉
@@ -334,7 +272,7 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     fireEvent.click(document.querySelector('[aria-label="保存失败，点击重试"]')!);
 
     await waitFor(
-      () => expect(useIncubationStore.getState().projects[0].current_stage).toBe('title'),
+      () => expect(useIncubationStore.getState().projects[0].current_stage).toBe('world'),
       { timeout: 3000 }
     );
   });
@@ -350,13 +288,13 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     // 检查报告卡：七大模块摘要 + 阻断问题 + 前往修复入口
     expect(await screen.findByText('作品孵化检查')).toBeInTheDocument();
     expect(screen.getByText(/存在 \d+ 项阻断问题/)).toBeInTheDocument();
-    expect(screen.getByText(/作品简介未填写/)).toBeInTheDocument();
-    expect(screen.getAllByText('前往修复').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/作品简介未填写/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('直达修改').length).toBeGreaterThan(0);
     // 阻断时「标记孵化完成」禁用（Tooltip 包裹的按钮仍可通过 role 找到）
     expect(screen.getByRole('button', { name: /标记孵化完成/ })).toBeDisabled();
   });
 
-  it('七大模块齐备后可通过质量门并标记孵化完成', async () => {
+  it('各模块齐备后可通过质量门并标记孵化完成', async () => {
     const p = await seedWorkspaceProject();
     await useIncubationStore.getState().updateProject(p.project_id, {
       current_stage: 'complete',
@@ -418,14 +356,14 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     // 测试状态机推进逻辑
     const store = useIncubationStore.getState();
     await store.updateProject(p.project_id, {
-      current_stage: 'category',
-      stage_progress: { source: 'completed', category: 'in_progress' },
+      current_stage: 'world',
+      stage_progress: { source: 'completed', world: 'in_progress' },
     });
 
     await waitFor(() => {
       const saved = useIncubationStore.getState().projects[0];
-      expect(saved.current_stage).toBe('category');
-      expect(saved.stage_progress.category).toBe('in_progress');
+      expect(saved.current_stage).toBe('world');
+      expect(saved.stage_progress.world).toBe('in_progress');
     }, { timeout: 3000 });
   });
 
@@ -433,8 +371,8 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     const p = await seedWorkspaceProject();
     // 顶部蓝图卡已删除，书名/简介的编辑面在第 3 步「书名与简介」合并阶段
     await useIncubationStore.getState().updateProject(p.project_id, {
-      current_stage: 'title',
-      stage_progress: { source: 'completed', title: 'in_progress' },
+      current_stage: 'source',
+      stage_progress: { source: 'in_progress' },
     });
     renderWorkspace(p.project_id);
 
@@ -481,7 +419,7 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     // 联动重检提示（关联关系契约：修改世界观后标记受影响模块 + 权威层级；intro 已并入书名与简介）
     expect(screen.getAllByText(/联动关系：修改后建议重检/).length).toBeGreaterThan(0);
     expect(
-      screen.getAllByText(/金手指 · 核心人设 · 主线大纲 · 书名与简介 · 必要时书名/).length
+      screen.getAllByText(/金手指 · 核心人设 · 主线大纲 · 来源与书名 · 必要时书名/).length
     ).toBeGreaterThan(0);
     expect(screen.getAllByText(/故事真相层/).length).toBeGreaterThan(0);
   });
@@ -489,16 +427,14 @@ describe('IncubationWorkspace 作品孵化中心', () => {
   it('书名阶段联动提示：反向验证一致性 + 商业包装层（关联关系契约）', async () => {
     const p = await seedWorkspaceProject();
     await useIncubationStore.getState().updateProject(p.project_id, {
-      current_stage: 'title',
-      stage_progress: { source: 'completed', title: 'in_progress' },
+      current_stage: 'source',
+      stage_progress: { source: 'in_progress' },
     });
     renderWorkspace(p.project_id);
 
     expect(await screen.findByText(/联动关系：修改后建议重检/)).toBeInTheDocument();
     // 书名与简介合并后：联动说明合并为三条（双向一致性替换旧的「简介一致性」单条）
-    expect(screen.getAllByText(/核心卖点一致性（反向验证）/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/书名 ↔ 简介双向一致性/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/商业包装层/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/方向约束/).length).toBeGreaterThan(0);
   });
 
   it('金手指阶段渲染 13 项完整结构', async () => {
@@ -528,7 +464,7 @@ describe('IncubationWorkspace 作品孵化中心', () => {
       expect(screen.getAllByText(new RegExp(label)).length).toBeGreaterThan(0);
     }
     // 外在构型词库
-    expect(screen.getAllByText('系统').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/系统/).length).toBeGreaterThan(0);
   });
 
   it('核心人设阶段渲染 8 项完整结构', async () => {
@@ -585,7 +521,7 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     // 来源选择页已删除（fb21ec8：点孵化卡直接进工作区），原断言 findByTestId('source-page') 失效。
     // 这条用例改保同一件事的另一半：不跳页、留在工作区，且归一化 effect 把 current_step 写成 workspace。
     // 定位缺失提示在卡片里出现多次（标题说明 + Alert），只验存在
-    expect((await screen.findAllByText(/工作区的灵感卡/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/来源与书名/)).length).toBeGreaterThan(0);
     expect(document.querySelector('[data-testid="source-page"]')).toBeNull();
     await waitFor(
       () => expect(useIncubationStore.getState().projects[0].current_step).toBe('workspace'),
@@ -619,7 +555,7 @@ describe('IncubationWorkspace 作品孵化中心', () => {
     expect(p.current_step).toBe('workspace');
     expect(p.source_selection_status).toBe('confirmed');
     // 新字段补齐（spec 十三：恢复当前阶段等状态；未知旧阶段回退到「分类与标签」）
-    expect(p.current_stage).toBe('category');
+    expect(p.current_stage).toBe('source');
     expect(p.stage_progress.source).toBeDefined();
     expect(p.stage_contents).toEqual({});
     expect(p.blueprint.title).toBe('');

@@ -38,35 +38,35 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     /* 「系统设置」页本身就是通用分区：?tab=general 是它的深链，
        所以这一组的一级只有页面那一行 + 字体分区，不再单列一条「通用」。 */
     pages: ['settings'],
-    sections: ['fonts', 'shortcuts', 'about'],
+    sections: ['general', 'download_export', 'about'],
   },
   {
     id: 'model-agent',
     label: '模型与 Agent',
     icon: 'sparkles',
     pages: ['models', 'local-engine', 'skills'],
-    sections: ['assistant_mode', 'agent_security'],
+    sections: ['agent_security', 'aris'],
   },
   {
     id: 'plugins',
     label: '插件与连接',
     icon: 'package',
     pages: ['plugins'],
-    sections: ['mcp'],
+    sections: ['mcp', 'plugins'],
   },
   {
     id: 'mobile',
     label: '远程访问',
     icon: 'smartphone',
     pages: ['mobile-sync'],
-    sections: [],
+    sections: ['mobile'],
   },
   {
     id: 'diagnostics',
     label: '历史与诊断',
     icon: 'stethoscope',
     pages: ['history'],
-    sections: ['health', 'obsidian'],
+    sections: ['health'],
   },
 ];
 

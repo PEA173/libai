@@ -22,12 +22,12 @@ import { useAiPanelDensity, type AiPanelDensity } from './AssistantShell';
 export function summarizeContextUsage(text?: string | null): string {
   const t = String(text ?? '');
   if (!t) return '上下文用量';
-  if (t.includes('读取中')) return '读取中…';
+  if (t.includes('读取中')) return '用量读取中…';
   if (t.includes('未选择模型')) return '未选模型';
   if (t.includes('未识别到模型窗口')) return '未知';
   if (t.includes('读取失败') || t.includes('没取到')) return '读取失败';
   const pct = t.match(/(\d+(?:\.\d+)?%)/);
-  if (pct) return `上下文 ${pct[1]}`;
+  if (pct) return `上下文用量 ${pct[1]}`;
   return '上下文用量';
 }
 

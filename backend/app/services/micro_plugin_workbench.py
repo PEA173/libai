@@ -5,10 +5,16 @@
   - `manifest.json`（严格白名单字段 + 7 项声明式权限 + 版本号 + 迭代与自检历史）
   - `index.html`（及可选相对路径 `style.css` / `app.js` / 辅助文本文件）
   - `snapshots/<version>.html`（每版真实内容快照，最多保留 20 版，支持一键回滚）
-- 首次访问自动初始化 3 个精选内置模板：
+- 首次访问自动初始化 8 个精选内置模板（已有用户目录不覆盖）：
   1. `fanqie-feed-sim`：番茄风向标推荐模拟器（支持绑定当前小说 + `window.libai` 实时预演）
   2. `world-map-sandbox`：互动世界地图与势力沙盘（可拖拽据点、新增节点与持久化保存）
   3. `realm-power-calc`：境界战力与经济账本沙盘（防战力崩坏与金钱算错账）
+  4. `word-goal`：字数目标（storage 存目标/今日字数，读 context.stats.read）
+  5. `pomodoro`：番茄钟（计时/轮次/storage 持久化）
+  6. `character-relations`：人物关系（读 context.characters.read 渲染，无数据明示）
+  7. `foreshadow-tracker`：伏笔追踪（storage 增删、标记回收）
+  8. `inspiration-dice`：灵感骰子（随机组合题材/冲突/钩子，可复制）
+- 分级授权：context.*.read 默认只读；唯一写回 context.chapter.write 须用户逐次确认。
 - 并发安全与落盘原子性：全部写操作共用 per-slug `asyncio.Lock`（忙时抛 `BUSY:` -> HTTP 409）+ 临时文件 `os.replace` 原子写。
 - HTMLParser + JS 规则双层安全自检：拦截外域脚本/iframe/form/link、内联 `on*` 事件、实体编码 `javascript:`、`data:` 脚本、动态 `import(`、裸 `Function(`、`setTimeout/setInterval` 字符串、`fetch/XHR/WebSocket/sendBeacon` 与截断 HTML。
 """
@@ -37,23 +43,64 @@ VALID_SLOTS = (
     "nav_page",
     "editor_panel",
     "incubation_widget",
+    "command",
 )
 _VALID_SLOT_SET = set(VALID_SLOTS)
 DEFAULT_SLOTS = ["nav_page"]
 
+# 权限白名单只保留宿主桥（MicroPluginHost）真实实现的能力。
+# 历史幽灵权限 fs.write / net.fetch 已移除：宿主从未实现，声明了也只会
+# 在运行时回「未知宿主能力」；net 代理还会引入 SSRF 面，不做假权限。
+# 旧 manifest 里残留的这两个名字会被 _normalize_permissions 静默剔除。
 VALID_PERMISSIONS = (
     "fs.read",
-    "fs.write",
     "ai.chat",
     "storage",
     "ui.toast",
     "clipboard.write",
-    "net.fetch",
     "context.book.read",
     "context.chapter.read",
     "context.selection.read",
+    "context.characters.read",
+    "context.outline.read",
+    "context.stats.read",
     "context.chapter.write",
 )
+
+# 只读上下文权限（分级授权的默认档）：只能读，不能改作品任何数据。
+READONLY_CONTEXT_PERMISSIONS = (
+    "context.book.read",
+    "context.chapter.read",
+    "context.selection.read",
+    "context.characters.read",
+    "context.outline.read",
+    "context.stats.read",
+)
+# 唯一写回权限：仅 editor_panel，且每次落字须用户在确认弹窗里逐次批准。
+WRITE_CONTEXT_PERMISSIONS = ("context.chapter.write",)
+
+# 选槽位即明示授予该槽位宿主只读上下文权限（界面文案同步说明）：
+# editor_panel / incubation_widget 默认授予全部只读上下文（作品/人物/大纲/统计，
+# editor_panel 另含章节与划词）。写回 context.chapter.write 永不槽位隐含：
+# 只有代码实际调用 chapter.write 时才进入有效权限（见 _effective_permissions），
+# 避免字数目标这类只读模板被标「可写回正文」；落字仍须用户逐次确认。
+# nav_page / command 不隐含任何上下文权限，须在 manifest 里显式声明（生成时按代码推断补全）。
+SLOT_IMPLIED_PERMISSIONS: Dict[str, Tuple[str, ...]] = {
+    "editor_panel": (
+        "context.book.read",
+        "context.chapter.read",
+        "context.selection.read",
+        "context.characters.read",
+        "context.outline.read",
+        "context.stats.read",
+    ),
+    "incubation_widget": (
+        "context.book.read",
+        "context.characters.read",
+        "context.outline.read",
+        "context.stats.read",
+    ),
+}
 _VALID_PERM_SET = set(VALID_PERMISSIONS)
 
 _MAX_HTML_BYTES = 2 * 1024 * 1024  # 2 MB
@@ -259,6 +306,29 @@ def _normalize_slots(slots: Any) -> List[str]:
     return out or list(DEFAULT_SLOTS)
 
 
+def _validate_slots_input(slots: Any) -> List[str]:
+    """用户显式提交的槽位必须全在白名单内，写错直接报错而不是静默回退默认。"""
+    if slots is None:
+        return list(DEFAULT_SLOTS)
+    if isinstance(slots, str):
+        slots = [slots]
+    if not isinstance(slots, list) or not slots:
+        raise ValueError(f"请至少选择一个安装位置（可选：{', '.join(VALID_SLOTS)}）")
+    bad = [str(s) for s in slots if str(s or "").strip() not in _VALID_SLOT_SET]
+    if bad:
+        raise ValueError(f"存在未受支持的槽位名：{', '.join(bad)}（仅支持 {', '.join(VALID_SLOTS)}）")
+    return _normalize_slots(slots)
+
+
+def _merge_slot_permissions(perms: List[str], slots: List[str]) -> List[str]:
+    out = list(perms)
+    for slot in slots:
+        for perm in SLOT_IMPLIED_PERMISSIONS.get(slot, ()):
+            if perm not in out:
+                out.append(perm)
+    return out
+
+
 def _normalize_nav_order(raw_order: Any) -> int:
     try:
         val = int(raw_order)
@@ -275,16 +345,17 @@ def _normalize_icon(raw_icon: Any) -> str:
 
 
 _PERMISSION_CODE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("fs.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?(?:novels\s*\.\s*list|fs\s*\.\s*(?:read|list|pick))\s*\(")),
-    ("fs.write", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?fs\s*\.\s*write\s*\(")),
+    ("fs.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?novels\s*\.\s*list\s*\(")),
     ("ai.chat", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?ai\s*\.\s*chat\s*\(")),
     ("storage", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?storage\s*\.\s*(?:get|set|remove)\s*\(")),
     ("ui.toast", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?ui\s*\.\s*toast\s*\(")),
     ("clipboard.write", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?clipboard\s*\.\s*write\s*\(")),
-    ("net.fetch", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?net\s*\.\s*fetch\s*\(")),
     ("context.book.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*book\s*\.\s*read\s*\(")),
     ("context.chapter.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*chapter\s*\.\s*read\s*\(")),
     ("context.selection.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*selection\s*\.\s*read\s*\(")),
+    ("context.characters.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*characters\s*\.\s*read\s*\(")),
+    ("context.outline.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*outline\s*\.\s*read\s*\(")),
+    ("context.stats.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*stats\s*\.\s*read\s*\(")),
     ("context.chapter.write", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*chapter\s*\.\s*write\s*\(")),
 )
 
@@ -296,6 +367,34 @@ def _infer_required_permissions(code_text: str) -> List[str]:
         if pat.search(text) and perm not in inferred:
             inferred.append(perm)
     return inferred
+
+
+def _effective_permissions(perms: List[str], slots: List[str], code_text: str = "") -> List[str]:
+    """有效权限 = 声明 + 槽位隐含只读；写回仅当代码实际调用 chapter.write 才保留。
+
+    存量 manifest 里被旧版槽位隐含落盘的 chapter.write，若代码从未调用，
+    在此过滤掉（官方只读模板不再误标写回）；真写回插件代码里必有调用，不受影响。
+    """
+    out = _merge_slot_permissions(_normalize_permissions(perms), slots)
+    if "context.chapter.write" in out and "context.chapter.write" not in _infer_required_permissions(code_text):
+        out = [x for x in out if x != "context.chapter.write"]
+    return out
+
+
+def _check_project_files(file_contents: Dict[str, str]) -> Optional[str]:
+    """附带文件自检（与安装同口径）：返回首个失败原因，全过返回 None。"""
+    for fname, content in (file_contents or {}).items():
+        low = fname.lower()
+        if low in ("index.html", "manifest.json", "plugin.json"):
+            continue
+        text = str(content)
+        if low.endswith((".html", ".htm")) and not _static_self_check(text)["passed"]:
+            return f"附带页面 {fname} 未通过安全自检"
+        if low.endswith(".css") and _CSS_EXTERNAL_RE.search(text):
+            return f"样式文件 {fname} 包含外链 @import/url()"
+        if low.endswith(".js") and (_NETWORK_API_RE.search(text) or _DANGEROUS_EXEC_RE.search(text)):
+            return f"脚本文件 {fname} 包含禁止语法"
+    return None
 
 
 def _static_self_check(html_text: str) -> Dict[str, Any]:
@@ -444,6 +543,7 @@ def _safe_load_manifest(mpath: Path, slug: str) -> Tuple[Dict[str, Any], bool]:
     if not _SAFE_REL_FILE_RE.match(entry):
         entry = "index.html"
 
+    slots = _normalize_slots(raw.get("slots"))
     clean = {
         "id": slug,
         "name": str(raw.get("name") or slug)[:32],
@@ -451,10 +551,12 @@ def _safe_load_manifest(mpath: Path, slug: str) -> Tuple[Dict[str, Any], bool]:
         "category": str(raw.get("category") or "自定义工具")[:40],
         "version": str(raw.get("version") or "1.0.0")[:24],
         "entry": entry,
-        "slots": _normalize_slots(raw.get("slots")),
+        "slots": slots,
         "nav_order": _normalize_nav_order(raw.get("nav_order")),
         "icon": _normalize_icon(raw.get("icon")),
-        "permissions": _normalize_permissions(raw.get("permissions")),
+        # 权限清单完整返回：显式声明 + 槽位隐含合并（旧 manifest 缺新只读权限时在此补齐，
+        # 不回写用户文件；下次保存/生成/改槽位时会自然落盘）。
+        "permissions": _merge_slot_permissions(_normalize_permissions(raw.get("permissions")), slots),
         "builtin": bool(raw.get("builtin", slug in _STARTER_MAP)),
         "updated_at": str(raw.get("updated_at") or ""),
         "history": history,
@@ -876,13 +978,908 @@ _STARTER_REALM_CALC_HTML = """<!DOCTYPE html>
 </body>
 </html>"""
 
+_STARTER_WORD_GOAL_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>字数目标</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f8fafc; color: #0f172a; padding: 16px; }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  h2 { font-size: 17px; margin-bottom: 6px; }
+  .sub { font-size: 12.5px; color: #64748b; line-height: 1.7; }
+  .big { font-size: 34px; font-weight: 800; margin: 10px 0 2px; }
+  .big small { font-size: 14px; color: #64748b; font-weight: 600; }
+  .bar { height: 12px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin: 10px 0; }
+  .fill { height: 100%; width: 0; background: #2563eb; border-radius: 999px; transition: width .3s; }
+  .fill.done { background: #16a34a; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  label { font-size: 13px; color: #334155; }
+  input { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; width: 120px; }
+  button { padding: 7px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; font-size: 13px; }
+  button.ghost { background: #e2e8f0; color: #0f172a; }
+  .hint { font-size: 12px; color: #b45309; margin-top: 8px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h2>字数目标</h2>
+    <div class="sub" id="sourceText">正在读取今日字数…</div>
+    <div class="big"><span id="todayNum">0</span> <small>/ <span id="goalNum">3000</span> 字</small></div>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+    <div class="sub" id="remainText"></div>
+    <div class="sub" id="totalText"></div>
+    <div class="hint" id="hintText"></div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <label>每日目标（字）</label>
+      <input id="goalInput" type="number" min="100" step="100" value="3000" />
+    </div>
+    <div class="row">
+      <label>手动今日字数</label>
+      <input id="manualInput" type="number" min="0" step="100" value="0" />
+      <span class="sub">读不到作品统计时用这个数，次日自动清零</span>
+    </div>
+    <div class="row">
+      <button id="saveBtn">保存目标</button>
+      <button id="refreshBtn" class="ghost">重新读取统计</button>
+    </div>
+  </div>
+</div>
+<script>
+  var state = { goal: 3000, manualDate: "", manualWords: 0 };
+  var statsToday = null;
+  var statsTotal = null;
+  function todayKey() {
+    var d = new Date();
+    var m = String(d.getMonth() + 1).padStart(2, "0");
+    var day = String(d.getDate()).padStart(2, "0");
+    return d.getFullYear() + "-" + m + "-" + day;
+  }
+  function toast(msg) {
+    if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
+  }
+  function pickNum(obj, keys) {
+    if (!obj || typeof obj !== "object") return null;
+    for (var i = 0; i < keys.length; i++) {
+      var v = obj[keys[i]];
+      if (typeof v === "number" && isFinite(v)) return v;
+      if (typeof v === "string" && v.trim() !== "" && isFinite(Number(v))) return Number(v);
+    }
+    return null;
+  }
+  function render() {
+    var manual = state.manualDate === todayKey() ? state.manualWords : 0;
+    var today = statsToday !== null ? statsToday : manual;
+    var goal = state.goal > 0 ? state.goal : 3000;
+    var pct = Math.min(100, Math.round(today * 100 / goal));
+    document.getElementById("todayNum").textContent = String(today);
+    document.getElementById("goalNum").textContent = String(goal);
+    var fill = document.getElementById("fill");
+    fill.style.width = pct + "%";
+    fill.className = "fill" + (today >= goal ? " done" : "");
+    document.getElementById("remainText").textContent = today >= goal
+      ? "今日目标已达成（" + pct + "%），可以收工或再冲一章。"
+      : "已完成 " + pct + "%，还差 " + (goal - today) + " 字。";
+    document.getElementById("totalText").textContent = statsTotal !== null
+      ? "全书累计约 " + statsTotal + " 字。"
+      : "";
+    document.getElementById("sourceText").textContent = statsToday !== null
+      ? "今日字数来自当前作品统计（只读）。"
+      : "未读到作品统计，下方显示的是手动填写的今日字数。";
+    document.getElementById("goalInput").value = String(goal);
+    document.getElementById("manualInput").value = String(manual);
+  }
+  async function readStats() {
+    statsToday = null;
+    statsTotal = null;
+    var hint = document.getElementById("hintText");
+    hint.textContent = "";
+    if (!window.libai || !window.libai.context || !window.libai.context.stats) {
+      hint.textContent = "当前环境没有作品统计桥接（请在编辑器扩展面板或绑定作品后打开），先用手动字数。";
+      render();
+      return;
+    }
+    try {
+      var res = await window.libai.context.stats.read();
+      var data = res && res.stats && typeof res.stats === "object" ? res.stats : res;
+      statsToday = pickNum(data, ["todayWords", "today_words", "wordsToday", "dailyWords", "today"]);
+      statsTotal = pickNum(data, ["totalWords", "totalWordCount", "total_words", "wordCount", "words", "total"]);
+      if (statsToday === null) {
+        hint.textContent = "已连接作品，但统计里没有今日字数，先用手动字数。";
+      }
+    } catch (e) {
+      hint.textContent = "读取作品统计失败：" + (e && e.message ? e.message : "未知原因") + "。先用手动字数。";
+    }
+    render();
+  }
+  async function save() {
+    var goal = Number(document.getElementById("goalInput").value) || 3000;
+    var manual = Number(document.getElementById("manualInput").value) || 0;
+    state.goal = Math.max(100, Math.round(goal));
+    state.manualWords = Math.max(0, Math.round(manual));
+    state.manualDate = todayKey();
+    render();
+    if (window.libai && window.libai.storage) {
+      try {
+        await window.libai.storage.set("word_goal_state", state);
+        toast("字数目标已保存");
+      } catch (e) {
+        toast("保存失败：" + (e && e.message ? e.message : "未知原因"));
+      }
+    } else {
+      toast("当前环境无插件存储，目标只在本次打开期间有效");
+    }
+  }
+  document.getElementById("saveBtn").addEventListener("click", save);
+  document.getElementById("refreshBtn").addEventListener("click", readStats);
+  (async function init() {
+    if (window.libai && window.libai.storage) {
+      try {
+        var saved = await window.libai.storage.get("word_goal_state");
+        var data = saved && saved.value && typeof saved.value === "object" ? saved.value : saved;
+        if (data && typeof data === "object") {
+          if (Number(data.goal) > 0) state.goal = Number(data.goal);
+          state.manualDate = String(data.manualDate || "");
+          state.manualWords = Math.max(0, Number(data.manualWords) || 0);
+        }
+      } catch (e) { /* 首次无数据忽略 */ }
+    }
+    render();
+    readStats();
+  })();
+</script>
+</body>
+</html>"""
+
+_STARTER_POMODORO_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>番茄钟</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #fff7ed; color: #1c1917; padding: 16px; }
+  .wrap { max-width: 480px; margin: 0 auto; text-align: center; }
+  .card { background: #fff; border: 1px solid #fed7aa; border-radius: 16px; padding: 20px 16px; margin-bottom: 12px; }
+  h2 { font-size: 17px; }
+  .mode { font-size: 14px; font-weight: 700; color: #ea580c; margin-top: 8px; }
+  .mode.break { color: #16a34a; }
+  .clock { font-size: 64px; font-weight: 800; letter-spacing: 2px; margin: 6px 0; font-variant-numeric: tabular-nums; }
+  .bar { height: 10px; background: #ffedd5; border-radius: 999px; overflow: hidden; margin: 10px 0; }
+  .fill { height: 100%; width: 0; background: #f97316; border-radius: 999px; }
+  .fill.break { background: #22c55e; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; margin-top: 12px; }
+  button { padding: 8px 16px; border: none; border-radius: 8px; background: #ea580c; color: #fff; cursor: pointer; font-size: 14px; }
+  button.ghost { background: #e7e5e4; color: #1c1917; }
+  button.small { padding: 5px 10px; font-size: 12.5px; }
+  label { font-size: 13px; color: #44403c; }
+  input { padding: 6px 8px; border: 1px solid #d6d3d1; border-radius: 8px; font-size: 13px; width: 72px; text-align: center; }
+  .sub { font-size: 13px; color: #78716c; line-height: 1.8; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h2>番茄钟</h2>
+    <div class="mode" id="modeText">专注写作</div>
+    <div class="clock" id="clock">25:00</div>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+    <div class="row">
+      <button id="toggleBtn">开始</button>
+      <button id="resetBtn" class="ghost">重置本轮</button>
+      <button id="skipBtn" class="ghost">跳过</button>
+    </div>
+    <div class="sub" id="roundText"></div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <label>专注（分钟）</label>
+      <input id="focusInput" type="number" min="1" max="180" value="25" />
+      <label>休息（分钟）</label>
+      <input id="breakInput" type="number" min="1" max="60" value="5" />
+      <button id="applyBtn" class="small">应用</button>
+    </div>
+    <div class="row">
+      <button class="ghost small preset" data-focus="25" data-break="5">25 / 5</button>
+      <button class="ghost small preset" data-focus="50" data-break="10">50 / 10</button>
+      <button class="ghost small preset" data-focus="15" data-break="3">15 / 3 碎片</button>
+    </div>
+    <div class="sub">一轮专注结束自动记一轮并切到休息，不会自动开下一轮，回来点「开始」即可。</div>
+  </div>
+</div>
+<script>
+  var state = { focusMin: 25, breakMin: 5, date: "", todayRounds: 0, totalRounds: 0, totalFocusMin: 0 };
+  var mode = "focus";
+  var remaining = 25 * 60;
+  var running = false;
+  var endAt = 0;
+  var timerId = null;
+  function todayKey() {
+    var d = new Date();
+    var m = String(d.getMonth() + 1).padStart(2, "0");
+    var day = String(d.getDate()).padStart(2, "0");
+    return d.getFullYear() + "-" + m + "-" + day;
+  }
+  function toast(msg) {
+    if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
+  }
+  function phaseSeconds() {
+    return (mode === "focus" ? state.focusMin : state.breakMin) * 60;
+  }
+  function render() {
+    var mm = String(Math.floor(remaining / 60)).padStart(2, "0");
+    var ss = String(remaining % 60).padStart(2, "0");
+    document.getElementById("clock").textContent = mm + ":" + ss;
+    var modeEl = document.getElementById("modeText");
+    modeEl.textContent = mode === "focus" ? "专注写作" : "休息一下";
+    modeEl.className = "mode" + (mode === "break" ? " break" : "");
+    var total = phaseSeconds();
+    var pct = total > 0 ? Math.round((total - remaining) * 100 / total) : 0;
+    var fill = document.getElementById("fill");
+    fill.style.width = pct + "%";
+    fill.className = "fill" + (mode === "break" ? " break" : "");
+    document.getElementById("toggleBtn").textContent = running ? "暂停" : (remaining < total ? "继续" : "开始");
+    document.getElementById("roundText").textContent =
+      "今日已完成 " + state.todayRounds + " 轮 · 累计 " + state.totalRounds + " 轮 · 累计专注 " + state.totalFocusMin + " 分钟";
+    document.getElementById("focusInput").value = String(state.focusMin);
+    document.getElementById("breakInput").value = String(state.breakMin);
+  }
+  async function persist() {
+    if (window.libai && window.libai.storage) {
+      try { await window.libai.storage.set("pomodoro_state", state); } catch (e) { /* 存储失败不打断计时 */ }
+    }
+  }
+  function stopTimer() {
+    running = false;
+    if (timerId !== null) { clearInterval(timerId); timerId = null; }
+  }
+  function finishPhase(countIt) {
+    stopTimer();
+    if (mode === "focus") {
+      if (countIt) {
+        if (state.date !== todayKey()) { state.date = todayKey(); state.todayRounds = 0; }
+        state.todayRounds += 1;
+        state.totalRounds += 1;
+        state.totalFocusMin += state.focusMin;
+        persist();
+        toast("专注完成，已记第 " + state.todayRounds + " 轮，休息一下");
+      }
+      mode = "break";
+    } else {
+      if (countIt) toast("休息结束，点开始进入下一轮专注");
+      mode = "focus";
+    }
+    remaining = phaseSeconds();
+    render();
+  }
+  function tick() {
+    remaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+    if (remaining <= 0) { finishPhase(true); return; }
+    render();
+  }
+  function toggle() {
+    if (running) {
+      remaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      stopTimer();
+      render();
+      return;
+    }
+    endAt = Date.now() + remaining * 1000;
+    running = true;
+    timerId = setInterval(tick, 250);
+    render();
+  }
+  function applyDurations(focusMin, breakMin) {
+    state.focusMin = Math.max(1, Math.min(180, Math.round(focusMin) || 25));
+    state.breakMin = Math.max(1, Math.min(60, Math.round(breakMin) || 5));
+    stopTimer();
+    mode = "focus";
+    remaining = phaseSeconds();
+    persist();
+    render();
+    toast("已应用 " + state.focusMin + " / " + state.breakMin + " 分钟");
+  }
+  document.getElementById("toggleBtn").addEventListener("click", toggle);
+  document.getElementById("resetBtn").addEventListener("click", function () {
+    stopTimer();
+    remaining = phaseSeconds();
+    render();
+  });
+  document.getElementById("skipBtn").addEventListener("click", function () { finishPhase(false); });
+  document.getElementById("applyBtn").addEventListener("click", function () {
+    applyDurations(Number(document.getElementById("focusInput").value), Number(document.getElementById("breakInput").value));
+  });
+  document.querySelectorAll(".preset").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      applyDurations(Number(btn.getAttribute("data-focus")), Number(btn.getAttribute("data-break")));
+    });
+  });
+  (async function init() {
+    if (window.libai && window.libai.storage) {
+      try {
+        var saved = await window.libai.storage.get("pomodoro_state");
+        var data = saved && saved.value && typeof saved.value === "object" ? saved.value : saved;
+        if (data && typeof data === "object") {
+          if (Number(data.focusMin) > 0) state.focusMin = Math.min(180, Number(data.focusMin));
+          if (Number(data.breakMin) > 0) state.breakMin = Math.min(60, Number(data.breakMin));
+          state.date = String(data.date || "");
+          state.todayRounds = Math.max(0, Number(data.todayRounds) || 0);
+          state.totalRounds = Math.max(0, Number(data.totalRounds) || 0);
+          state.totalFocusMin = Math.max(0, Number(data.totalFocusMin) || 0);
+        }
+      } catch (e) { /* 首次无数据忽略 */ }
+    }
+    if (state.date !== todayKey()) { state.date = todayKey(); state.todayRounds = 0; }
+    remaining = phaseSeconds();
+    render();
+  })();
+</script>
+</body>
+</html>"""
+
+_STARTER_CHARACTER_RELATIONS_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>人物关系</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f8fafc; color: #0f172a; padding: 16px; }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  h2 { font-size: 17px; margin-bottom: 6px; }
+  .sub { font-size: 12.5px; color: #64748b; line-height: 1.7; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  input { flex: 1; min-width: 160px; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; }
+  button { padding: 7px 14px; border: none; border-radius: 8px; background: #7c3aed; color: #fff; cursor: pointer; font-size: 13px; }
+  .person { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; margin-top: 10px; }
+  .pname { font-size: 15px; font-weight: 700; }
+  .tag { font-size: 11px; color: #7c3aed; background: #f5f3ff; padding: 1px 7px; border-radius: 999px; margin-left: 8px; font-weight: 600; }
+  .desc { font-size: 13px; color: #475569; line-height: 1.7; margin-top: 4px; }
+  .rel { font-size: 13px; color: #334155; line-height: 1.8; }
+  .rel strong { color: #7c3aed; }
+  .empty { font-size: 13.5px; color: #b45309; line-height: 1.8; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h2>人物关系</h2>
+    <div class="sub" id="summary">正在读取当前作品人物…（只读，不会改动人物库）</div>
+    <div class="row">
+      <input id="searchInput" placeholder="按姓名 / 身份 / 关系搜索…" />
+      <button id="refreshBtn">重新读取</button>
+    </div>
+    <div id="list"></div>
+  </div>
+</div>
+<script>
+  var people = [];
+  var loadError = "";
+  function toast(msg) {
+    if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
+  }
+  function textOf(v) { return v === null || v === undefined ? "" : String(v).trim(); }
+  function normalizePeople(res) {
+    if (Array.isArray(res)) return res;
+    if (!res || typeof res !== "object") return [];
+    var keys = ["characters", "items", "list", "data", "people"];
+    for (var i = 0; i < keys.length; i++) {
+      if (Array.isArray(res[keys[i]])) return res[keys[i]];
+    }
+    return [];
+  }
+  function relationsOf(p) {
+    var raw = p.relations || p.relationships || p.relationList || [];
+    var out = [];
+    if (typeof raw === "string" && raw.trim()) out.push({ target: "", label: raw.trim(), note: "" });
+    if (Array.isArray(raw)) {
+      raw.forEach(function (r) {
+        if (typeof r === "string") { out.push({ target: "", label: r, note: "" }); return; }
+        if (!r || typeof r !== "object") return;
+        out.push({
+          target: textOf(r.target || r.targetName || r.name || r.to || r.character || r.other),
+          label: textOf(r.relation || r.type || r.label || r.relationship || r.kind),
+          note: textOf(r.description || r.note || r.desc)
+        });
+      });
+    }
+    var single = textOf(p.relation || p.relationship);
+    if (single && out.length === 0) out.push({ target: "", label: single, note: "" });
+    return out;
+  }
+  function render() {
+    var list = document.getElementById("list");
+    list.textContent = "";
+    var summary = document.getElementById("summary");
+    if (loadError) {
+      summary.textContent = "没有读到人物数据。";
+      var e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = loadError;
+      list.appendChild(e);
+      return;
+    }
+    if (people.length === 0) {
+      summary.textContent = "当前作品还没有人物数据。";
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "人物库是空的：先到作品的人物页添加人物（姓名、身份、关系），再回来点「重新读取」。这里不会拿示例人物冒充你的设定。";
+      list.appendChild(empty);
+      return;
+    }
+    var totalRel = 0;
+    people.forEach(function (p) { totalRel += relationsOf(p).length; });
+    var kw = document.getElementById("searchInput").value.trim();
+    var shown = people.filter(function (p) {
+      if (!kw) return true;
+      var hay = [p.name, p.title, p.role, p.identity, p.type, p.description, p.desc].map(textOf).join(" ");
+      relationsOf(p).forEach(function (r) { hay += " " + r.target + " " + r.label; });
+      return hay.indexOf(kw) >= 0;
+    });
+    summary.textContent = "共 " + people.length + " 人 · " + totalRel + " 条关系" + (kw ? " · 搜索命中 " + shown.length + " 人" : "") + "（只读）";
+    if (shown.length === 0) {
+      var none = document.createElement("div");
+      none.className = "empty";
+      none.textContent = "没有匹配「" + kw + "」的人物，换个关键词试试。";
+      list.appendChild(none);
+      return;
+    }
+    shown.forEach(function (p) {
+      var card = document.createElement("div");
+      card.className = "person";
+      var head = document.createElement("div");
+      var name = document.createElement("span");
+      name.className = "pname";
+      name.textContent = textOf(p.name || p.title) || "未命名人物";
+      head.appendChild(name);
+      var role = textOf(p.role || p.identity || p.type || p.faction);
+      if (role) {
+        var tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = role;
+        head.appendChild(tag);
+      }
+      card.appendChild(head);
+      var desc = textOf(p.description || p.desc || p.summary || p.profile || p.content);
+      if (desc) {
+        var d = document.createElement("div");
+        d.className = "desc";
+        d.textContent = desc;
+        card.appendChild(d);
+      }
+      var rels = relationsOf(p);
+      if (rels.length === 0) {
+        var nr = document.createElement("div");
+        nr.className = "desc";
+        nr.textContent = "暂无关系记录。";
+        card.appendChild(nr);
+      } else {
+        rels.forEach(function (r) {
+          var line = document.createElement("div");
+          line.className = "rel";
+          var arrow = document.createElement("span");
+          arrow.textContent = "→ ";
+          line.appendChild(arrow);
+          if (r.target) {
+            var b = document.createElement("strong");
+            b.textContent = r.target;
+            line.appendChild(b);
+          }
+          var rest = document.createElement("span");
+          rest.textContent = (r.target && r.label ? "：" : "") + r.label + (r.note ? "（" + r.note + "）" : "");
+          line.appendChild(rest);
+          card.appendChild(line);
+        });
+      }
+      list.appendChild(card);
+    });
+  }
+  async function load() {
+    loadError = "";
+    if (!window.libai || !window.libai.context || !window.libai.context.characters) {
+      people = [];
+      loadError = "当前环境没有人物桥接：请在章节编辑器的「扩展」面板、孵化工作区，或绑定作品后打开本插件。";
+      render();
+      return;
+    }
+    try {
+      var res = await window.libai.context.characters.read();
+      if (res === null || res === undefined) {
+        people = [];
+        loadError = "宿主返回为空：可能还没绑定作品，或当前作品没有人物库。绑定作品后再点「重新读取」。";
+      } else {
+        people = normalizePeople(res).filter(function (p) { return p && typeof p === "object"; });
+      }
+    } catch (e) {
+      people = [];
+      loadError = "读取人物失败：" + (e && e.message ? e.message : "未知原因") + "。请确认已绑定作品且插件有「读人物」权限。";
+    }
+    render();
+  }
+  document.getElementById("refreshBtn").addEventListener("click", function () { load(); toast("已重新读取人物"); });
+  document.getElementById("searchInput").addEventListener("input", render);
+  load();
+</script>
+</body>
+</html>"""
+
+_STARTER_FORESHADOW_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>伏笔追踪</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f8fafc; color: #0f172a; padding: 16px; }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  h2 { font-size: 17px; margin-bottom: 6px; }
+  .sub { font-size: 12.5px; color: #64748b; line-height: 1.7; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  input { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; }
+  input.wide { flex: 1; min-width: 200px; }
+  input.mid { width: 150px; }
+  button { padding: 7px 13px; border: none; border-radius: 8px; background: #0f766e; color: #fff; cursor: pointer; font-size: 13px; }
+  button.ghost { background: #e2e8f0; color: #0f172a; }
+  button.danger { background: #fee2e2; color: #b91c1c; }
+  button.on { background: #0f766e; color: #fff; }
+  .item { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; margin-top: 10px; }
+  .item.done { opacity: .62; }
+  .main { flex: 1; min-width: 0; }
+  .title { font-size: 14.5px; font-weight: 700; }
+  .item.done .title { text-decoration: line-through; }
+  .meta { font-size: 12.5px; color: #64748b; line-height: 1.7; margin-top: 2px; }
+  .badge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-left: 8px; }
+  .badge.open { color: #b45309; background: #fef3c7; }
+  .badge.done { color: #15803d; background: #dcfce7; }
+  .empty { font-size: 13.5px; color: #64748b; line-height: 1.8; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h2>伏笔追踪</h2>
+    <div class="sub" id="summary">埋了别忘回收。数据只存在本插件的隔离存储里。</div>
+    <div class="row">
+      <input id="titleInput" class="wide" placeholder="伏笔内容（如：主角左手腕的旧伤疤）" />
+    </div>
+    <div class="row">
+      <input id="plantedInput" class="mid" placeholder="埋设章节（如：第3章）" />
+      <input id="payoffInput" class="mid" placeholder="计划回收（如：第40章）" />
+      <input id="noteInput" class="wide" placeholder="备注（回收方式 / 关联人物，可空）" />
+      <button id="addBtn">+ 记一条</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <button class="ghost filter on" data-filter="all">全部</button>
+      <button class="ghost filter" data-filter="open">未回收</button>
+      <button class="ghost filter" data-filter="done">已回收</button>
+    </div>
+    <div id="list"></div>
+  </div>
+</div>
+<script>
+  var items = [];
+  var filter = "all";
+  function toast(msg) {
+    if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
+  }
+  async function persist() {
+    if (window.libai && window.libai.storage) {
+      try { await window.libai.storage.set("foreshadow_items", items); }
+      catch (e) { toast("保存失败：" + (e && e.message ? e.message : "未知原因")); }
+    }
+  }
+  function render() {
+    var openCount = items.filter(function (it) { return !it.done; }).length;
+    document.getElementById("summary").textContent =
+      "共 " + items.length + " 条伏笔 · 未回收 " + openCount + " 条 · 已回收 " + (items.length - openCount) + " 条。数据只存在本插件的隔离存储里。";
+    document.querySelectorAll(".filter").forEach(function (btn) {
+      btn.className = "ghost filter" + (btn.getAttribute("data-filter") === filter ? " on" : "");
+    });
+    var list = document.getElementById("list");
+    list.textContent = "";
+    var shown = items.filter(function (it) {
+      if (filter === "open") return !it.done;
+      if (filter === "done") return !!it.done;
+      return true;
+    });
+    if (shown.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = items.length === 0
+        ? "还没有记录。写到埋伏笔的地方，顺手在上方记一条，免得后面忘了回收。"
+        : "这个筛选下没有伏笔。";
+      list.appendChild(empty);
+      return;
+    }
+    shown.forEach(function (it) {
+      var row = document.createElement("div");
+      row.className = "item" + (it.done ? " done" : "");
+      var main = document.createElement("div");
+      main.className = "main";
+      var head = document.createElement("div");
+      var title = document.createElement("span");
+      title.className = "title";
+      title.textContent = it.title;
+      var badge = document.createElement("span");
+      badge.className = "badge " + (it.done ? "done" : "open");
+      badge.textContent = it.done ? "已回收" : "未回收";
+      head.append(title, badge);
+      main.appendChild(head);
+      var metaParts = [];
+      if (it.planted) metaParts.push("埋设：" + it.planted);
+      if (it.payoff) metaParts.push("计划回收：" + it.payoff);
+      if (it.note) metaParts.push(it.note);
+      if (metaParts.length) {
+        var meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = metaParts.join(" · ");
+        main.appendChild(meta);
+      }
+      row.appendChild(main);
+      var toggleBtn = document.createElement("button");
+      toggleBtn.className = it.done ? "ghost" : "";
+      toggleBtn.textContent = it.done ? "恢复未回收" : "标记回收";
+      toggleBtn.addEventListener("click", function () {
+        it.done = !it.done;
+        persist();
+        render();
+        toast(it.done ? "已标记回收：" + it.title : "已恢复未回收：" + it.title);
+      });
+      var delBtn = document.createElement("button");
+      delBtn.className = "danger";
+      delBtn.textContent = "删除";
+      delBtn.addEventListener("click", function () {
+        items = items.filter(function (x) { return x.id !== it.id; });
+        persist();
+        render();
+        toast("已删除伏笔：" + it.title);
+      });
+      row.append(toggleBtn, delBtn);
+      list.appendChild(row);
+    });
+  }
+  function addItem() {
+    var title = document.getElementById("titleInput").value.trim();
+    if (!title) { toast("先写伏笔内容再记"); return; }
+    items.unshift({
+      id: String(Date.now()) + "-" + Math.floor(Math.random() * 100000),
+      title: title,
+      planted: document.getElementById("plantedInput").value.trim(),
+      payoff: document.getElementById("payoffInput").value.trim(),
+      note: document.getElementById("noteInput").value.trim(),
+      done: false
+    });
+    document.getElementById("titleInput").value = "";
+    document.getElementById("noteInput").value = "";
+    persist();
+    render();
+    toast("已记下伏笔：" + title);
+  }
+  document.getElementById("addBtn").addEventListener("click", addItem);
+  document.getElementById("titleInput").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") addItem();
+  });
+  document.querySelectorAll(".filter").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      filter = btn.getAttribute("data-filter") || "all";
+      render();
+    });
+  });
+  (async function init() {
+    if (window.libai && window.libai.storage) {
+      try {
+        var saved = await window.libai.storage.get("foreshadow_items");
+        var data = saved && saved.value && Array.isArray(saved.value) ? saved.value : saved;
+        if (Array.isArray(data)) {
+          items = data.filter(function (it) { return it && typeof it === "object" && it.title; });
+        }
+      } catch (e) { /* 首次无数据忽略 */ }
+    }
+    render();
+  })();
+</script>
+</body>
+</html>"""
+
+_STARTER_INSPIRATION_DICE_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>灵感骰子</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #fdf4ff; color: #1e1b2e; padding: 16px; }
+  .wrap { max-width: 680px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #f0abfc; border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  h2 { font-size: 17px; margin-bottom: 6px; }
+  .sub { font-size: 12.5px; color: #6b7280; line-height: 1.7; }
+  .dice { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+  .die { border: 2px solid #e9d5ff; border-radius: 12px; padding: 12px; cursor: pointer; background: #faf5ff; min-height: 96px; }
+  .die:hover { border-color: #a855f7; }
+  .die .k { font-size: 11px; font-weight: 700; color: #9333ea; letter-spacing: 1px; }
+  .die .v { font-size: 15.5px; font-weight: 700; line-height: 1.55; margin-top: 5px; }
+  .die .tip { font-size: 11px; color: #9ca3af; margin-top: 5px; }
+  .pitch { font-size: 15px; line-height: 1.9; background: #fdf4ff; border: 1px dashed #d8b4fe; border-radius: 10px; padding: 12px; margin-top: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  button { padding: 8px 15px; border: none; border-radius: 8px; background: #9333ea; color: #fff; cursor: pointer; font-size: 13.5px; }
+  button.ghost { background: #f3e8ff; color: #6b21a8; }
+  button.danger { background: #fee2e2; color: #b91c1c; padding: 4px 10px; font-size: 12px; }
+  input { flex: 1; min-width: 220px; padding: 8px 10px; border: 1px solid #e9d5ff; border-radius: 8px; font-size: 13px; }
+  .fav { display: flex; gap: 10px; align-items: flex-start; border-top: 1px solid #f3e8ff; padding: 10px 0; }
+  .fav .t { flex: 1; font-size: 13.5px; line-height: 1.7; }
+  .empty { font-size: 13px; color: #9ca3af; line-height: 1.8; margin-top: 8px; }
+  @media (max-width: 560px) { .dice { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h2>灵感骰子</h2>
+    <div class="sub">题材 × 冲突 × 钩子随机组合，卡文时摇一把。点任意一颗骰子只重摇那一颗。</div>
+    <div class="dice">
+      <div class="die" id="dieGenre"><div class="k">题材</div><div class="v" id="vGenre">？</div><div class="tip">点击重摇</div></div>
+      <div class="die" id="dieConflict"><div class="k">冲突</div><div class="v" id="vConflict">？</div><div class="tip">点击重摇</div></div>
+      <div class="die" id="dieHook"><div class="k">钩子 / 金手指</div><div class="v" id="vHook">？</div><div class="tip">点击重摇</div></div>
+    </div>
+    <div class="pitch" id="pitch">点「摇一把」生成一句选题。</div>
+    <div class="row">
+      <button id="rollBtn">摇一把</button>
+      <button id="copyBtn" class="ghost">复制这句</button>
+      <button id="favBtn" class="ghost">收藏</button>
+    </div>
+    <div class="row">
+      <input id="copyInput" readonly placeholder="复制失败时可选中这里的文字手动复制" />
+    </div>
+    <div class="sub" id="copyHint"></div>
+  </div>
+  <div class="card">
+    <h2 style="font-size:15px">我的收藏</h2>
+    <div id="favList"></div>
+  </div>
+</div>
+<script>
+  var GENRES = ["都市重生", "玄幻升级", "仙侠宗门", "末世囤货", "悬疑规则怪谈", "历史权谋", "星际机甲", "校园日常", "武侠江湖", "科幻废土", "种田经营", "无限副本"];
+  var CONFLICTS = ["开局被退婚并当众羞辱", "只剩三天寿命必须续命", "全宗门只有主角是正常人", "欠下天价债务被全城追讨", "身份曝光会被满门抄斩", "最信任的人其实是卧底", "资源断供、势力即将崩盘", "被迫接手一个烂摊子", "对手提前知道了主角的底牌", "每升一级就失去一段记忆", "救的人转头就要杀主角", "规则每天都在变、错一步就死"];
+  var HOOKS = ["能看见所有人的剩余寿命", "签到就送失传功法", "把废品合成出神器", "听得懂动物和器物的心声", "死亡后回到当天清晨", "账本上记谁谁倒霉", "梦里修炼、醒来同步修为", "能复制别人的天赋但要付代价", "直播间观众能打赏真实道具", "每救一人就多一条命", "地图上能看到隐藏机缘", "说谎的人在他面前会发光"];
+  var current = { genre: "", conflict: "", hook: "", pitch: "" };
+  var favorites = [];
+  function toast(msg) {
+    if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
+  }
+  function pick(pool, avoid) {
+    var v = pool[Math.floor(Math.random() * pool.length)];
+    var guard = 0;
+    while (pool.length > 1 && v === avoid && guard < 8) {
+      v = pool[Math.floor(Math.random() * pool.length)];
+      guard += 1;
+    }
+    return v;
+  }
+  function render() {
+    document.getElementById("vGenre").textContent = current.genre || "？";
+    document.getElementById("vConflict").textContent = current.conflict || "？";
+    document.getElementById("vHook").textContent = current.hook || "？";
+    document.getElementById("pitch").textContent = current.pitch || "点「摇一把」生成一句选题。";
+    document.getElementById("copyInput").value = current.pitch;
+    var list = document.getElementById("favList");
+    list.textContent = "";
+    if (favorites.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "还没有收藏。摇到顺眼的组合点「收藏」，会存在本插件存储里。";
+      list.appendChild(empty);
+      return;
+    }
+    favorites.forEach(function (fav) {
+      var row = document.createElement("div");
+      row.className = "fav";
+      var t = document.createElement("div");
+      t.className = "t";
+      t.textContent = fav;
+      var del = document.createElement("button");
+      del.className = "danger";
+      del.textContent = "删除";
+      del.addEventListener("click", function () {
+        favorites = favorites.filter(function (x) { return x !== fav; });
+        persistFavs();
+        render();
+      });
+      row.append(t, del);
+      list.appendChild(row);
+    });
+  }
+  function compose() {
+    current.pitch = "【" + current.genre + "】主角" + current.conflict + "，却意外获得能力：" + current.hook + "。";
+  }
+  function rollAll() {
+    current.genre = pick(GENRES, current.genre);
+    current.conflict = pick(CONFLICTS, current.conflict);
+    current.hook = pick(HOOKS, current.hook);
+    compose();
+    document.getElementById("copyHint").textContent = "";
+    render();
+  }
+  function rollOne(kind) {
+    if (!current.genre) { rollAll(); return; }
+    if (kind === "genre") current.genre = pick(GENRES, current.genre);
+    if (kind === "conflict") current.conflict = pick(CONFLICTS, current.conflict);
+    if (kind === "hook") current.hook = pick(HOOKS, current.hook);
+    compose();
+    render();
+  }
+  async function persistFavs() {
+    if (window.libai && window.libai.storage) {
+      try { await window.libai.storage.set("inspiration_favorites", favorites); } catch (e) { /* 收藏保存失败不打断摇骰 */ }
+    }
+  }
+  async function copyPitch() {
+    if (!current.pitch) { toast("先摇一把再复制"); return; }
+    var hint = document.getElementById("copyHint");
+    if (window.libai && window.libai.clipboard && window.libai.clipboard.write) {
+      try {
+        await window.libai.clipboard.write(current.pitch);
+        hint.textContent = "";
+        toast("已复制到剪贴板");
+        return;
+      } catch (e) {
+        hint.textContent = "宿主复制失败（" + (e && e.message ? e.message : "未知原因") + "），请选中下方输入框文字手动复制。";
+      }
+    } else {
+      hint.textContent = "当前环境没有剪贴板桥接（需 clipboard.write 权限），请选中下方输入框文字手动复制。";
+    }
+    var input = document.getElementById("copyInput");
+    input.focus();
+    input.select();
+  }
+  document.getElementById("rollBtn").addEventListener("click", rollAll);
+  document.getElementById("copyBtn").addEventListener("click", copyPitch);
+  document.getElementById("favBtn").addEventListener("click", function () {
+    if (!current.pitch) { toast("先摇一把再收藏"); return; }
+    if (favorites.indexOf(current.pitch) >= 0) { toast("这句已经收藏过了"); return; }
+    favorites.unshift(current.pitch);
+    favorites = favorites.slice(0, 50);
+    persistFavs();
+    render();
+    toast("已收藏");
+  });
+  document.getElementById("dieGenre").addEventListener("click", function () { rollOne("genre"); });
+  document.getElementById("dieConflict").addEventListener("click", function () { rollOne("conflict"); });
+  document.getElementById("dieHook").addEventListener("click", function () { rollOne("hook"); });
+  (async function init() {
+    if (window.libai && window.libai.storage) {
+      try {
+        var saved = await window.libai.storage.get("inspiration_favorites");
+        var data = saved && saved.value && Array.isArray(saved.value) ? saved.value : saved;
+        if (Array.isArray(data)) favorites = data.filter(function (x) { return typeof x === "string"; });
+      } catch (e) { /* 首次无数据忽略 */ }
+    }
+    rollAll();
+  })();
+</script>
+</body>
+</html>"""
+
 STARTER_TEMPLATES: List[Dict[str, Any]] = [
     {
         "slug": "fanqie-feed-sim",
         "name": "番茄风向标推荐模拟器",
         "description": "将书名、标签与第一章投射到移动端书城 2×4 推荐流，支持绑定当前作品实时预演。",
         "category": "发布预演",
-        "permissions": ["fs.read", "ui.toast"],
+        "permissions": ["fs.read", "ui.toast", "context.book.read", "context.chapter.read"],
         "html": _STARTER_FANQIE_HTML,
     },
     {
@@ -901,25 +1898,85 @@ STARTER_TEMPLATES: List[Dict[str, Any]] = [
         "permissions": ["storage", "ui.toast"],
         "html": _STARTER_REALM_CALC_HTML,
     },
+    {
+        "slug": "word-goal",
+        "name": "字数目标",
+        "description": "设定每日字数目标，读取当前作品今日字数统计看进度；读不到统计时可手动填写，目标与手动字数存插件隔离存储。",
+        "category": "写作工具",
+        "slots": ["editor_panel", "nav_page"],
+        "permissions": ["storage", "ui.toast", "context.stats.read"],
+        "html": _STARTER_WORD_GOAL_HTML,
+    },
+    {
+        "slug": "pomodoro",
+        "name": "番茄钟",
+        "description": "专注/休息计时与轮次统计，时长可调（25/5、50/10、15/3），今日轮次与累计专注分钟存插件隔离存储。",
+        "category": "写作工具",
+        "slots": ["nav_page", "command"],
+        "permissions": ["storage", "ui.toast"],
+        "html": _STARTER_POMODORO_HTML,
+    },
+    {
+        "slug": "character-relations",
+        "name": "人物关系",
+        "description": "只读当前作品人物库，渲染人物列表与关系并可搜索；未绑定作品或人物库为空时明示原因，不拿示例数据冒充。",
+        "category": "写作工具",
+        "slots": ["editor_panel", "nav_page"],
+        "permissions": ["ui.toast", "context.book.read", "context.characters.read"],
+        "html": _STARTER_CHARACTER_RELATIONS_HTML,
+    },
+    {
+        "slug": "foreshadow-tracker",
+        "name": "伏笔追踪",
+        "description": "记录伏笔的埋设章节与计划回收章节，标记回收/恢复、删除与按状态筛选，数据存插件隔离存储。",
+        "category": "写作工具",
+        "slots": ["editor_panel", "nav_page"],
+        "permissions": ["storage", "ui.toast"],
+        "html": _STARTER_FORESHADOW_HTML,
+    },
+    {
+        "slug": "inspiration-dice",
+        "name": "灵感骰子",
+        "description": "随机组合题材、冲突与钩子/金手指生成一句选题，可单颗重摇、复制（需剪贴板权限，失败可手动复制）与收藏。",
+        "category": "写作工具",
+        "slots": ["nav_page", "command"],
+        "permissions": ["storage", "ui.toast", "clipboard.write"],
+        "html": _STARTER_INSPIRATION_DICE_HTML,
+    },
 ]
 
 _STARTER_MAP: Dict[str, Dict[str, Any]] = {tpl["slug"]: tpl for tpl in STARTER_TEMPLATES}
 
 
 def ensure_starter_plugins() -> None:
+    """初始化内置模板：只补缺失文件，已有用户改动（html/manifest）绝不覆盖。
+
+    模板源码先过静态自检，未通过的模板不落盘（宁缺毋滥，避免把坏代码装进用户目录）。
+    manifest 写入完整权限清单：模板显式声明 + 槽位隐含权限合并去重。
+    """
     root = workbench_root()
     now = datetime.now().isoformat(timespec="seconds")
     for tpl in STARTER_TEMPLATES:
         pdir = root / tpl["slug"]
         mpath = pdir / "manifest.json"
         hpath = pdir / "index.html"
+        if hpath.is_file() and mpath.is_file():
+            continue
+        check_res = _static_self_check(tpl["html"])
+        if not check_res["passed"]:
+            logger.error(
+                "[MicroPluginWorkbench] 内置模板 %s 未通过安全自检，已跳过初始化: %s",
+                tpl["slug"],
+                [c["detail"] for c in check_res["checks"] if not c["ok"]],
+            )
+            continue
         if not pdir.exists():
             pdir.mkdir(parents=True, exist_ok=True)
         if not hpath.is_file():
             _atomic_write_text(hpath, tpl["html"])
             _save_snapshot(pdir, "1.0.0", tpl["html"])
         if not mpath.is_file():
-            check_res = _static_self_check(tpl["html"])
+            slots = _normalize_slots(tpl.get("slots"))
             meta = {
                 "id": tpl["slug"],
                 "name": tpl["name"][:32],
@@ -927,7 +1984,12 @@ def ensure_starter_plugins() -> None:
                 "category": tpl["category"],
                 "version": "1.0.0",
                 "entry": "index.html",
-                "permissions": tpl["permissions"],
+                "slots": slots,
+                "nav_order": 100,
+                "icon": "",
+                "permissions": _merge_slot_permissions(
+                    _normalize_permissions(tpl.get("permissions")), slots
+                ),
                 "builtin": True,
                 "updated_at": now,
                 "history": [
@@ -970,13 +2032,20 @@ def list_micro_plugins() -> List[Dict[str, Any]]:
             "builtin": child.name in _STARTER_MAP, "updated_at": "", "history": [],
         }, True)
         files = _list_project_files(child)
+        _code = ""
+        if hpath.is_file():
+            try:
+                _code = hpath.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                _code = ""
         items.append({
             "id": meta["id"],
             "name": meta["name"],
             "description": meta["description"],
             "category": meta["category"],
             "version": meta["version"],
-            "permissions": meta["permissions"],
+            "permissions": _effective_permissions(meta["permissions"], _normalize_slots(meta.get("slots")), _code),
+            "slots": _normalize_slots(meta.get("slots")),
             "builtin": meta["builtin"],
             "corrupted": corrupted,
             "file_count": len(files),
@@ -1016,6 +2085,11 @@ def get_micro_plugin(slug: str) -> Dict[str, Any]:
         except Exception as err:
             logger.debug("[MicroPluginWorkbench] 读取文件 %s 失败: %s", fname, err)
 
+    meta["permissions"] = _effective_permissions(
+        meta.get("permissions") or [],
+        _normalize_slots(meta.get("slots")),
+        "\n".join(str(v) for v in file_contents.values()),
+    )
     return {
         **meta,
         "id": slug,
@@ -1034,7 +2108,9 @@ def create_micro_plugin(
     category: str = "自定义工具",
     template_id: str = "",
     permissions: Optional[List[str]] = None,
+    slots: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
+    clean_slots = _validate_slots_input(slots)
     ensure_starter_plugins()
     clean_name = (name or "").strip()[:32]
     clean_desc = (description or "").strip()[:500]
@@ -1043,10 +2119,12 @@ def create_micro_plugin(
         raise ValueError("微插件名称不能为空")
     slug = _sanitize_slug(clean_name if re.search(r"[a-zA-Z0-9]", clean_name) else f"plugin-{int(datetime.now().timestamp())}")
     pdir = workbench_root() / slug
-    if pdir.exists():
-        slug = f"{slug[:38]}-{int(datetime.now().timestamp()) % 10000}"
+    _suffix = 0
+    while pdir.exists():
+        # 同秒连建/同名连建必须换唯一 slug，绝不覆盖已有插件目录
+        _suffix += 1
+        slug = f"{slug[:36]}-{int(datetime.now().timestamp()) % 100000}-{_suffix}"
         pdir = workbench_root() / slug
-    pdir.mkdir(parents=True, exist_ok=True)
 
     escaped_name = html_lib.escape(clean_name, quote=True)
     escaped_desc = html_lib.escape(clean_desc or "在中间对话栏输入你的创意或附带参考图，AI 将自动生成可交互界面。", quote=True)
@@ -1072,11 +2150,20 @@ def create_micro_plugin(
 </html>"""
     perms = _normalize_permissions(permissions if permissions is not None else ["storage", "ui.toast"])
     if template_id and template_id in _STARTER_MAP:
-        base_html = _STARTER_MAP[template_id]["html"]
-        perms = list(_STARTER_MAP[template_id]["permissions"])
+        tpl = _STARTER_MAP[template_id]
+        base_html = tpl["html"]
+        perms = list(tpl["permissions"])
+        if slots is None:
+            # 从官方模板新建且用户没选槽位时，沿用模板的推荐槽位
+            clean_slots = _normalize_slots(tpl.get("slots"))
+    perms = _merge_slot_permissions(perms, clean_slots)
 
     now = datetime.now().isoformat(timespec="seconds")
     check_res = _static_self_check(base_html)
+    if not check_res["passed"]:
+        failed = [c["detail"] for c in check_res["checks"] if not c["ok"]]
+        raise ValueError("初始源码未通过安全/结构自检（未落盘）：" + "；".join(failed))
+    pdir.mkdir(parents=True, exist_ok=True)
     meta = {
         "id": slug,
         "name": clean_name,
@@ -1084,7 +2171,7 @@ def create_micro_plugin(
         "category": clean_cat,
         "version": "1.0.0",
         "entry": "index.html",
-        "slots": list(DEFAULT_SLOTS),
+        "slots": clean_slots,
         "nav_order": 100,
         "icon": "",
         "permissions": perms,
@@ -1106,6 +2193,76 @@ def create_micro_plugin(
     _save_snapshot(pdir, "1.0.0", base_html)
     _atomic_write_text(pdir / "manifest.json", json.dumps(meta, ensure_ascii=False, indent=2))
     return get_micro_plugin(slug)
+
+
+def duplicate_micro_plugin(slug: str) -> Dict[str, Any]:
+    """复制任意微插件（含内置模板）为一份可自由改的「我的插件」。
+
+    源源码与附带文件先过与安装相同的自检，未通过不复制、不落盘
+    （防止磁盘上被篡改的坏代码借复制洗白）。
+    """
+    source = get_micro_plugin(slug)
+    if not source.get("html"):
+        raise ValueError("源微插件缺少 index.html，无法复制")
+    src_check = _static_self_check(str(source["html"]))
+    if not src_check["passed"]:
+        failed = [c["detail"] for c in src_check["checks"] if not c["ok"]]
+        raise ValueError("源微插件未通过安全/结构自检，禁止复制：" + "；".join(failed))
+    for fname, content in (source.get("file_contents") or {}).items():
+        if fname in ("index.html", "manifest.json"):
+            continue
+        low = fname.lower()
+        text = str(content)
+        if low.endswith((".html", ".htm")) and not _static_self_check(text)["passed"]:
+            raise ValueError(f"附带页面 {fname} 未通过安全自检，禁止复制")
+        if low.endswith(".css") and _CSS_EXTERNAL_RE.search(text):
+            raise ValueError(f"样式文件 {fname} 包含外链 @import/url()，禁止复制")
+        if low.endswith(".js") and (_NETWORK_API_RE.search(text) or _DANGEROUS_EXEC_RE.search(text)):
+            raise ValueError(f"脚本文件 {fname} 包含禁止语法，禁止复制")
+    copy = create_micro_plugin(
+        name=f"{source.get('name') or slug} 副本"[:32],
+        description=str(source.get("description") or ""),
+        category=str(source.get("category") or "自定义工具"),
+        permissions=list(source.get("permissions") or []),
+        slots=_normalize_slots(source.get("slots")),
+    )
+    pdir = workbench_root() / copy["id"]
+    for fname, content in (source.get("file_contents") or {}).items():
+        if fname in ("index.html", "manifest.json"):
+            continue
+        if _SAFE_REL_FILE_RE.match(fname) and Path(fname).suffix.lower() in _ALLOWED_FILE_EXTS:
+            _atomic_write_text(pdir / fname, str(content))
+    _atomic_write_text(pdir / "index.html", str(source["html"]))
+    _save_snapshot(pdir, "1.0.0", str(source["html"]))
+    return get_micro_plugin(copy["id"])
+
+
+async def update_micro_plugin_slots(slug: str, slots: Any) -> Dict[str, Any]:
+    """改安装位置（槽位）：校验白名单，并补齐槽位上下文权限。"""
+    if not _SLUG_RE.match(slug or ""):
+        raise ValueError("非法的微插件标识")
+    clean_slots = _validate_slots_input(slots)
+    lock = _get_slug_lock(slug)
+    if lock.locked():
+        raise RuntimeError("BUSY:该微插件正在处理中，请稍候再改安装位置")
+    async with lock:
+        pdir = workbench_root() / slug
+        mpath = pdir / "manifest.json"
+        if not pdir.is_dir():
+            raise FileNotFoundError(f"未找到微插件：{slug}")
+        meta, _ = _safe_load_manifest(mpath, slug) if mpath.is_file() else ({
+            "id": slug, "name": slug[:32], "description": "", "category": "自定义工具",
+            "version": "1.0.0", "entry": "index.html", "slots": list(DEFAULT_SLOTS),
+            "nav_order": 100, "icon": "", "permissions": [],
+            "builtin": slug in _STARTER_MAP, "updated_at": "", "history": [],
+        }, True)
+        meta["slots"] = clean_slots
+        meta["permissions"] = _merge_slot_permissions(
+            _normalize_permissions(meta.get("permissions")), clean_slots
+        )
+        meta["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        _atomic_write_text(mpath, json.dumps(meta, ensure_ascii=False, indent=2))
+        return get_micro_plugin(slug)
 
 
 async def save_micro_plugin_source(slug: str, html_text: str, summary: str = "手动编辑源码") -> Dict[str, Any]:
@@ -1145,6 +2302,14 @@ async def save_micro_plugin_source(slug: str, html_text: str, summary: str = "�
         meta["version"] = new_ver
         meta["updated_at"] = now
         meta["history"] = history[-30:]
+        # 手改源码加了新宿主 API 调用时按代码补权限（与 AI 生成同口径），
+        # 否则运行时必被拒绝且界面无处改权限；未再调用的写回权限同步回收。
+        _inferred = _infer_required_permissions(html_text)
+        meta["permissions"] = _effective_permissions(
+            list(meta.get("permissions") or []) + [x for x in _inferred if x not in (meta.get("permissions") or [])],
+            _normalize_slots(meta.get("slots")),
+            html_text,
+        )
 
         _atomic_write_text(pdir / "index.html", html_text)
         _save_snapshot(pdir, new_ver, html_text)
@@ -1191,6 +2356,11 @@ async def save_micro_plugin_file(slug: str, filename: str, content: str) -> Dict
             bad_perms = [str(p) for p in raw_perms if str(p) not in _VALID_PERM_SET]
             if bad_perms:
                 raise ValueError(f"存在未受支持的权限名：{', '.join(bad_perms)}（仅支持 {', '.join(VALID_PERMISSIONS)}）")
+            if "slots" in parsed:
+                parsed["slots"] = _validate_slots_input(parsed.get("slots"))
+                parsed["permissions"] = _merge_slot_permissions(
+                    _normalize_permissions(raw_perms), parsed["slots"]
+                )
             _atomic_write_text(pdir / "manifest.json", json.dumps(parsed, ensure_ascii=False, indent=2))
             return get_micro_plugin(slug)
 
@@ -1273,18 +2443,43 @@ async def restore_builtin_plugin(slug: str) -> Dict[str, Any]:
 async def delete_micro_plugin(slug: str) -> bool:
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("非法的微插件标识")
+    if slug in _STARTER_MAP:
+        raise ValueError("官方模板不能删除（删了也会自动恢复）；不用可不安装，想改请先复制为我的插件")
     lock = _get_slug_lock(slug)
     if lock.locked():
         raise RuntimeError("BUSY:该微插件正在生成或保存中，请先停止后再删除")
     async with lock:
         pdir = workbench_root() / slug
-        if not pdir.exists():
+        existed = pdir.exists()
+        # 同步卸载已安装副本，否则删了源插件仍在四槽位继续运行
+        try:
+            from app.core.paths import DATA_DIR
+            from app.services import plugin_manager as pm
+
+            for rec in await pm.list_plugins():
+                manifest = rec.manifest if isinstance(rec.manifest, dict) else {}
+                if str(manifest.get("micro_workbench_slug") or "") == slug:
+                    await pm.uninstall_plugin(rec.id)
+            install_dir = Path(DATA_DIR) / "plugins" / slug
+            pj = install_dir / "plugin.json"
+            if pj.is_file():
+                try:
+                    raw_pj = json.loads(pj.read_text(encoding="utf-8"))
+                except Exception:
+                    raw_pj = {}
+                if isinstance(raw_pj, dict) and raw_pj.get("micro_workbench_slug") == slug:
+                    shutil.rmtree(install_dir, ignore_errors=True)
+        except Exception as err:
+            logger.warning("[MicroPluginWorkbench] 删除 %s 时卸载已安装副本失败: %s", slug, err)
+        if not existed:
             return False
         shutil.rmtree(pdir)
         return True
 
 
-async def install_micro_plugin_to_libai(slug: str, *, enable: bool = False) -> Dict[str, Any]:
+async def install_micro_plugin_to_libai(
+    slug: str, *, enable: bool = False, slots: Optional[List[str]] = None
+) -> Dict[str, Any]:
     """将工作台通过自检的微插件正式安装到梨白插件目录（`DATA_DIR/plugins/<slug>`）。"""
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("非法的微插件标识")
@@ -1293,9 +2488,26 @@ async def install_micro_plugin_to_libai(slug: str, *, enable: bool = False) -> D
         raise RuntimeError("BUSY:该微插件正在处理中，请稍候再安装")
 
     async with lock:
+        # 先自检再落槽位：安装失败不能顺带改掉工作台槽位/权限
         plugin = get_micro_plugin(slug)
         if not plugin.get("checks", {}).get("passed"):
             raise ValueError("当前微插件未通过安全与结构自检，禁止安装")
+        _bad_file = _check_project_files(plugin.get("file_contents") or {})
+        if _bad_file:
+            raise ValueError(_bad_file + "，禁止安装")
+        if slots is not None:
+            clean_slots = _validate_slots_input(slots)
+            mpath = workbench_root() / slug / "manifest.json"
+            meta, _ = _safe_load_manifest(mpath, slug) if mpath.is_file() else ({}, True)
+            if meta:
+                meta["slots"] = clean_slots
+                meta["permissions"] = _effective_permissions(
+                    meta.get("permissions") or [], clean_slots,
+                    "\n".join(str(v) for v in (plugin.get("file_contents") or {}).values()),
+                )
+                meta["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                _atomic_write_text(mpath, json.dumps(meta, ensure_ascii=False, indent=2))
+            plugin = get_micro_plugin(slug)
 
         # 安装前对磁盘上完整工程文件逐一执行安全检查（不截断）
         src_dir = workbench_root() / slug
@@ -1334,11 +2546,20 @@ async def install_micro_plugin_to_libai(slug: str, *, enable: bool = False) -> D
                 if not is_workbench_dir:
                     raise ValueError(f"目标目录 plugins/{slug} 已被其他非工作台插件占用，为避免覆盖已拒绝安装")
 
+        _had_prior_install = existing_pj.is_file()
         install_dir.mkdir(parents=True, exist_ok=True)
         for fname in plugin.get("files", []):
             src_file = src_dir / fname
             if src_file.is_file():
                 shutil.copy2(str(src_file), str(install_dir / fname))
+        # 清理上一版残留文件：工程里已删的旧 js/css 不能继续被内联执行
+        _keep = set(plugin.get("files", [])) | {"plugin.json"}
+        for _old in install_dir.iterdir():
+            if _old.is_file() and _old.name not in _keep:
+                try:
+                    _old.unlink()
+                except Exception as err:
+                    logger.debug("[MicroPluginWorkbench] 清理旧安装文件 %s 失败: %s", _old, err)
 
         # 使用 plugin_manager 支持的合法 kind="package" 写入 plugin.json，并严格校验入库结果
         slots = _normalize_slots(plugin.get("slots"))
@@ -1362,6 +2583,9 @@ async def install_micro_plugin_to_libai(slug: str, *, enable: bool = False) -> D
         from app.services import plugin_manager as pm
         reg = await pm.install_plugin(source=str(install_dir), source_type=pm.SOURCE_LOCAL, enable=enable)
         if not isinstance(reg, dict) or not reg.get("success"):
+            if not _had_prior_install:
+                # 首次安装登记失败：清掉半成品目录，runtime 不能跑未登记插件
+                shutil.rmtree(install_dir, ignore_errors=True)
             raise ValueError(str((reg or {}).get("message") or "微插件入库登记失败"))
         return {
             "slug": slug,
@@ -1374,6 +2598,16 @@ async def install_micro_plugin_to_libai(slug: str, *, enable: bool = False) -> D
             "icon": icon,
             "permissions": libai_manifest["permissions"],
         }
+
+
+def _installed_code_text(slug: str) -> str:
+    try:
+        from app.core.paths import DATA_DIR
+
+        entry = Path(DATA_DIR) / "plugins" / slug / "index.html"
+        return entry.read_text(encoding="utf-8", errors="replace") if entry.is_file() else ""
+    except Exception:
+        return ""
 
 
 async def list_installed_micro_plugins(slot: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -1403,14 +2637,16 @@ async def list_installed_micro_plugins(slot: Optional[str] = None) -> List[Dict[
             "slots": slots,
             "nav_order": _normalize_nav_order(manifest.get("nav_order")),
             "icon": _normalize_icon(manifest.get("icon")),
-            "permissions": _normalize_permissions(manifest.get("permissions")),
-            "installed_at": rec.installed_at or "",
+            "permissions": _effective_permissions(
+                manifest.get("permissions") or [], slots, _installed_code_text(slug)
+            ),
+            "installed_at": rec.created_at or 0,
         })
     items.sort(key=lambda x: (x["nav_order"], x["installed_at"], x["slug"]))
     return items
 
 
-def get_micro_plugin_runtime(slug: str) -> Dict[str, Any]:
+def get_micro_plugin_runtime(slug: str, slot: Optional[str] = None) -> Dict[str, Any]:
     """加载已安装（优先）或工作台中的微插件运行时产物与清单（供公共宿主安全渲染）。"""
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("非法的微插件标识")
@@ -1440,20 +2676,45 @@ def get_micro_plugin_runtime(slug: str) -> Dict[str, Any]:
         html = file_contents.get(entry) or file_contents.get("index.html") or ""
         if not html:
             raise ValueError(f"已安装微插件 {slug} 缺少有效入口文件")
+        # 执行入口再验一次：磁盘上被篡改/旧版坏代码未过自检不下发执行
+        # （工作台 get 仍可查看源码修复，runtime 只负责「能跑的才给」）。
+        runtime_check = _static_self_check(html)
+        if not runtime_check["passed"]:
+            failed = [c["detail"] for c in runtime_check["checks"] if not c["ok"]]
+            raise ValueError(f"微插件 {slug} 未通过安全自检，已阻止执行：" + "；".join(failed))
+        _bad = _check_project_files(file_contents)
+        if _bad:
+            raise ValueError(f"微插件 {slug} {_bad}，已阻止执行")
+        runtime_slots = _normalize_slots(raw_pj.get("slots"))
+        if slot and slot not in runtime_slots:
+            raise ValueError(f"微插件 {slug} 未安装到该位置（{slot}），已阻止在此运行")
         return {
             "slug": slug,
             "name": str(raw_pj.get("displayName") or raw_pj.get("name") or slug),
             "description": str(raw_pj.get("description") or ""),
             "version": str(raw_pj.get("version") or "1.0.0"),
             "entry": entry,
-            "slots": _normalize_slots(raw_pj.get("slots")),
+            "slots": runtime_slots,
             "nav_order": _normalize_nav_order(raw_pj.get("nav_order")),
             "icon": _normalize_icon(raw_pj.get("icon")),
-            "permissions": _normalize_permissions(raw_pj.get("permissions")),
+            "permissions": _effective_permissions(
+                raw_pj.get("permissions") or [], runtime_slots,
+                "\n".join(str(v) for v in file_contents.values()),
+            ),
             "html": html,
             "file_contents": file_contents,
         }
-    return get_micro_plugin(slug)
+    plugin = get_micro_plugin(slug)
+    if not plugin.get("checks", {}).get("passed"):
+        failed = [c["detail"] for c in plugin.get("checks", {}).get("checks", []) if not c["ok"]]
+        raise ValueError(f"微插件 {slug} 未通过安全自检，已阻止执行：" + "；".join(failed))
+    _bad = _check_project_files(plugin.get("file_contents") or {})
+    if _bad:
+        raise ValueError(f"微插件 {slug} {_bad}，已阻止执行")
+    if slot and slot not in _normalize_slots(plugin.get("slots")):
+        raise ValueError(f"微插件 {slug} 未安装到该位置（{slot}），已阻止在此运行")
+    # 与已安装分支同口径带 slug（宿主按 runtime.slug 取 pluginId，原工作台分支只有 id）
+    return {**plugin, "slug": slug}
 
 
 def _extract_html_from_llm(raw_text: str) -> str:
@@ -1506,9 +2767,23 @@ async def ai_generate_micro_plugin(
             "2. 所有 CSS 与 JavaScript 必须内联在当前 HTML 内，禁止引用任何外部 CDN / 外域脚本 / 外域 iframe。\n"
             "3. 禁止使用 fetch / XMLHttpRequest / WebSocket / navigator.sendBeacon / import() / eval / Function() / on* 内联事件 / javascript: 协议。\n"
             "4. 优先使用 addEventListener 与 textContent 安全渲染，避免 innerHTML 拼接原始用户输入。\n"
-            "5. 可调用宿主注入的 Promise 接口 window.libai（含 novels.list(), storage.get/set(), ai.chat({prompt}), ui.toast(msg), clipboard.write(txt)）与只读 window.__LIBAI_CONTEXT__。\n"
-            "6. 页面需适配桌面宽屏与 390px 手机端预览，确保零 JS 报错且交互顺滑。\n"
-            "7. 严禁在 setInterval / setTimeout / requestAnimationFrame 或页面加载时循环自动调用 window.libai.ai.chat()；所有 AI 调用必须由用户明确点击按钮触发，并展示进度、支持停止与报错提示。"
+            "5. 可调用宿主注入的 Promise 接口 window.libai（全部接口如下，没有 fs.write / net.fetch，不要臆造）：\n"
+            "   - novels.list() -> {novels:[{id,title,description}]}（需 fs.read 权限）\n"
+            "   - storage.get(key) / storage.set(key, value) / storage.remove(key)（需 storage）\n"
+            "   - ai.chat({prompt}) -> {text}（需 ai.chat）\n"
+            "   - ui.toast(msg)（需 ui.toast）；ui.theme() -> {dark}；clipboard.write(txt)（需 clipboard.write）\n"
+            "   - window.libai.context.book.read() -> 当前作品/孵化项目信息或 null（需 context.book.read；编辑器、孵化、绑定作品时可用）\n"
+            "   - window.libai.context.chapter.read({offset, limit}) -> {chapterTitle, content, totalLength, truncated}（需 context.chapter.read；仅编辑器扩展槽位 editor_panel 有章节上下文，其他槽位会拒绝，必须做降级提示）\n"
+            "   - window.libai.context.selection.read() -> {text, from, to}（需 context.selection.read；仅 editor_panel）\n"
+            "   - window.libai.context.characters.read() -> 当前作品人物列表（含姓名/身份/关系）或空/null（需 context.characters.read；editor_panel 与 incubation_widget 默认授予，绑定作品时可用；无人物或未绑定时必须明示，禁止编造示例人物冒充）\n"
+            "   - window.libai.context.outline.read() -> 当前作品大纲（卷/章结构与要点）或空/null（需 context.outline.read；editor_panel 与 incubation_widget 默认授予；无大纲时明示降级）\n"
+            "   - window.libai.context.stats.read() -> 当前作品字数统计（今日字数/全书累计等）或 null（需 context.stats.read；editor_panel 与 incubation_widget 默认授予；读不到时明示并提供手动填写等降级）\n"
+            "   - window.libai.context.chapter.write({mode:'replace_selection'|'replace_text'|'insert_cursor'|'append', targetText, replacementText, reason}) -> {applied}（需 context.chapter.write；仅 editor_panel，且每次都要用户在确认弹窗里批准后才落字，必须由按钮点击触发并处理 applied=false）\n"
+            "   分级授权：以上 context.*.read 全部是默认只读权限，只能读取、不能改动作品任何数据；唯一写回通道是 context.chapter.write，且须用户逐次确认后才落字。不要臆造 characters.write / outline.write 等不存在的写接口；插件自己的数据用 storage 存。\n"
+            "   另有只读 window.__LIBAI_CONTEXT__（绑定作品/项目信息，可能为 null）。\n"
+            "6. 安装槽位决定插件出现在哪：nav_page=左侧导航独立页；editor_panel=章节编辑器「扩展」面板（带章节读/划词/人物/大纲/统计只读，代码调用 chapter.write 后系统自动补写回权限且落字须用户逐次确认，界面要紧凑）；incubation_widget=孵化项目工作区小部件（带作品/人物/大纲/统计只读上下文，无章节写回）；command=命令面板（Ctrl+Shift+P）触发的弹窗工具。nav_page/command 不隐含上下文权限，用到 context 接口时靠 manifest 声明（生成后系统会按代码自动补全权限清单）。按用户需求里提到的槽位设计界面密度与上下文用法，没提到的槽位不要假设有章节上下文。\n"
+            "7. 页面需适配桌面宽屏与 390px 手机端预览，确保零 JS 报错且交互顺滑。\n"
+            "8. 严禁在 setInterval / setTimeout / requestAnimationFrame 或页面加载时循环自动调用 window.libai.ai.chat()；所有 AI 调用必须由用户明确点击按钮触发，并展示进度、支持停止与报错提示。"
         )
 
         ctx_block = ""
@@ -1527,6 +2802,7 @@ async def ai_generate_micro_plugin(
         user_prompt = (
             f"微插件名称：{plugin.get('name')}\n"
             f"当前版本：{plugin.get('version')}\n"
+            f"安装槽位：{', '.join(_normalize_slots(plugin.get('slots')))}\n"
             f"已声明权限：{', '.join(plugin.get('permissions') or []) or '无'}\n"
             f"用户迭代需求：{clean_prompt}"
             f"{ctx_block}\n\n"
@@ -1540,6 +2816,7 @@ async def ai_generate_micro_plugin(
             for img_url in valid_imgs:
                 user_content.append({"type": "image_url", "image_url": {"url": img_url}})
 
+        reference_image_fallback = False
         try:
             raw = await call_llm(
                 messages=[
@@ -1552,6 +2829,7 @@ async def ai_generate_micro_plugin(
         except Exception as img_err:
             if not valid_imgs:
                 raise
+            reference_image_fallback = True
             logger.info("[MicroPluginWorkbench] 当前模型可能不支持图片输入，回退纯文本重试: %s", img_err)
             raw = await call_llm(
                 messages=[
@@ -1577,8 +2855,11 @@ async def ai_generate_micro_plugin(
         }, True)
         existing_perms = _normalize_permissions(meta.get("permissions"))
         inferred_perms = _infer_required_permissions(new_html)
-        added_perms = [p for p in inferred_perms if p not in existing_perms]
-        merged_perms = existing_perms + added_perms
+        merged_perms = _merge_slot_permissions(
+            existing_perms + [p for p in inferred_perms if p not in existing_perms],
+            _normalize_slots(meta.get("slots")),
+        )
+        added_perms = [p for p in merged_perms if p not in existing_perms]
         meta["permissions"] = merged_perms
 
         now = datetime.now().isoformat(timespec="seconds")
@@ -1605,4 +2886,6 @@ async def ai_generate_micro_plugin(
             "plugin": get_micro_plugin(slug),
             "checks": check_res,
             "truncated_context_warning": truncated_ctx_warn,
+            "reference_images_used": bool(valid_imgs) and not reference_image_fallback,
+            "reference_image_fallback": reference_image_fallback,
         }

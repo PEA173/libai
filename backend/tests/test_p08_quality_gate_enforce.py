@@ -84,7 +84,8 @@ def test_MINOR_附声明提交():
     result = build_enforcement_result(_report("PARTIAL", [verdict]))
     assert result.allow_commit is True
     assert result.commit_action == "commit_with_disclaimer"
-    assert "次要问题" in result.disclaimer
+    assert "处细节" in result.disclaimer
+    assert "freshness" not in result.disclaimer
     assert result.decision == "PARTIAL"
 
 
@@ -112,7 +113,7 @@ def test_零工具的研究型回答_附声明():
     result = build_enforcement_result(_report("PASS", contract=contract), tool_calls=0)
     assert result.allow_commit is True
     assert result.commit_action == "commit_with_disclaimer"
-    assert "没有调用任何工具" in result.disclaimer
+    assert "没有经过工具核查" in result.disclaimer
 
 
 def test_守卫失败只标注不阻断():
@@ -127,8 +128,9 @@ def test_守卫失败只标注不阻断():
     assert merged.allow_commit is True
     assert merged.commit_action == "commit_with_disclaimer"
     assert merged.decision == "PARTIAL"
-    assert "ProseForge" in merged.disclaimer
-    assert "人物状态与设定不符" in merged.disclaimer
+    assert "ProseForge" not in merged.disclaimer
+    assert "人物状态与设定不符" not in merged.disclaimer
+    assert "[质量" not in merged.disclaimer
 
 
 @pytest.mark.asyncio
@@ -194,7 +196,7 @@ async def test_自动修复通过复核_commit_repaired(monkeypatch):
     assert payload["repaired"] is True
     assert payload["repaired_answer"] == repaired
     assert payload["repair_count"] == 1
-    assert "自动修复" in payload["disclaimer"]
+    assert "自动整理修订" in payload["disclaimer"]
 
 
 @pytest.mark.asyncio
@@ -267,8 +269,9 @@ async def test_DSH流式_done前下发阻断裁决(tmp_path, monkeypatch):
     monkeypatch.setattr(ai_api, "_done_citation_fields", no_citations)
     monkeypatch.setattr(ai_api, "_repair_answer_once", no_repair)
 
+    # 输入不能用「你好」：寒暄会命中极简快轨（不走 DSH 假流式桩），测不到本用例要验的接线
     body = await _run_stream_body({
-        "messages": [{"role": "user", "content": "你好"}],
+        "messages": [{"role": "user", "content": "帮我分析一下这段设定的伏笔是否合理"}],
         "session_id": "chat-p08-block",
     })
 
@@ -295,8 +298,9 @@ async def test_DSH流式_正常回答允许提交(tmp_path, monkeypatch):
     monkeypatch.setattr(dsh_bridge, "run_assistant_stream", fake_stream)
     monkeypatch.setattr(ai_api, "_done_citation_fields", no_citations)
 
+    # 同上：避开寒暄快轨，确保走 DSH 假流式桩，质量门禁才会以 enforce 模式下发
     body = await _run_stream_body({
-        "messages": [{"role": "user", "content": "你好"}],
+        "messages": [{"role": "user", "content": "帮我分析一下这段设定的伏笔是否合理"}],
         "session_id": "chat-p08-ok",
     })
 

@@ -31,15 +31,19 @@ export function useAssistantPanelResize({
       setIsResizingPanel(true);
       document.documentElement.classList.add('ds-resizing');
 
+      let lastDelta = 0;
       const onMove = (ev: MouseEvent) => {
-        const delta = startX - ev.clientX;
-        if (rafPanelRef.current) cancelAnimationFrame(rafPanelRef.current);
+        lastDelta = startX - ev.clientX;
+        if (rafPanelRef.current) return; // 本帧已排队，只更新终点
         rafPanelRef.current = requestAnimationFrame(() => {
-          setPanelWidth(startWidth + delta);
+          rafPanelRef.current = null;
+          setPanelWidth(startWidth + lastDelta);
         });
       };
 
-      const onUp = () => {
+      const onUp = (ev: MouseEvent) => {
+        // 松手补提交最后坐标，rAF 里排队的中间值不丢终点
+        setPanelWidth(startWidth + (startX - ev.clientX));
         setIsResizingPanel(false);
         document.documentElement.classList.remove('ds-resizing');
         document.body.style.userSelect = '';

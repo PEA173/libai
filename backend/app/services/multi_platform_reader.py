@@ -25,7 +25,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from app.services.novel_database import get_novel_database
-from app.services.novel_downloader import NOVELS_EXPORT_DIR, safe_book_dirname
+from app.services.novel_downloader import book_export_dir, safe_book_dirname
 
 EXTERNAL_PLATFORMS = ("qidian", "faloo", "jjwxc", "yanyan", "qimao")
 
@@ -153,7 +153,14 @@ def _lookup_ranking_book_meta(book_id: str) -> Optional[Dict[str, Any]]:
                 (book_id,),
             ).fetchone()
             if row is not None:
-                return dict(row)
+                meta = dict(row)
+                from app.services.pua_mapping import clean_ranking_text as _clean
+
+                for key in ("name", "author", "category", "sub_category",
+                            "description", "tags", "last_chapter_title", "status"):
+                    if isinstance(meta.get(key), str) and meta[key]:
+                        meta[key] = _clean(meta[key])
+                return meta
         finally:
             conn.close()
     except Exception as exc:
@@ -1009,10 +1016,9 @@ async def get_platform_book_detail(book_id: str) -> Dict[str, Any]:
 
 
 def _export_novel_txt_file(title: str, author: str, description: str, chapters: List[Dict[str, Any]]) -> str:
-    """将已入库章节导出为 novels/<书名>/<书名>.txt。"""
+    """将已入库章节导出为 <download_dir>/<书名>/<书名>.txt（与设置落点一致）。"""
     safe = safe_book_dirname(title or "未命名小说")
-    book_dir = os.path.join(NOVELS_EXPORT_DIR, safe)
-    os.makedirs(book_dir, exist_ok=True)
+    book_dir = book_export_dir(title or "未命名小说")
     out_path = os.path.join(book_dir, f"{safe}.txt")
     lines = [f"《{title}》", f"作者：{author or '佚名'}"]
     if description:

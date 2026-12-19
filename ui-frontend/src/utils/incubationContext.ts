@@ -428,6 +428,8 @@ export function stageHasContent(project: IncubationProject, stage: IncubationSta
   if (typeof ai.generated === 'string' && ai.generated.trim()) return true;
   if (stage === 'category') {
     const bp = (project.blueprint ?? {}) as Record<string, any>;
+    // 短篇不分男女频：只要求题材（此前要求频道，短篇标题生成被误拦）
+    if (bp.story_length === 'short') return Boolean(String(bp.category ?? '').trim());
     return Boolean(String(bp.channel ?? '').trim() && String(bp.category ?? '').trim());
   }
   const c = (project.stage_contents as Record<string, any>)?.[stage] ?? {};
@@ -439,14 +441,17 @@ export function stageHasContent(project: IncubationProject, stage: IncubationSta
   }
   const bp = (project.blueprint ?? {}) as Record<string, any>;
   if (stage === 'title') return Boolean(String(bp.title ?? '').trim());
-  if (stage === 'intro') return Boolean(String(bp.intro ?? '').trim());
+  if (stage === 'intro') return Boolean(String(bp.lead ?? bp.intro ?? '').trim());
   return false;
 }
 
 /** 检查阶段生成的前置：返回未满足的前置阶段中文名（空数组 = 可生成） */
 export function checkStagePrereqs(project: IncubationProject, stage: IncubationStageKey): string[] {
   const missing: string[] = [];
+  const isShort = project.blueprint?.story_length === 'short';
   for (const pre of STAGE_PREREQS[stage] ?? []) {
+    // 短篇没有世界观/金手指：人设前置金手指是误拦（后端早已豁免，前端没同步）
+    if (isShort && (pre === 'world' || pre === 'gold_finger')) continue;
     if (!stageHasContent(project, pre)) missing.push(stageLabel(pre));
   }
   // 书名与简介合并成一个 UI 阶段后，title/intro 两个数据键映射到同一个中文名，

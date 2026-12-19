@@ -151,7 +151,7 @@ export default function HunkDiffReviewCard({
         borderRadius: 12,
         background: themeStyles.cardBg,
         border: `1px solid ${themeStyles.border}`,
-        boxShadow: '0 12px 36px var(--ds-alias-border-default)',
+        boxShadow: 'var(--ds-shadow-floating)',
         zIndex: DS_Z.panel,
         overflow: 'hidden',
       }}

@@ -82,7 +82,7 @@ export const SECTIONS: FieldSection[] = [
   },
 ];
 
-const SHORT_SECTIONS: FieldSection[] = [
+export const SHORT_SECTIONS: FieldSection[] = [
   {
     key: 'protagonist',
     label: '主角人设（第一人称视角 / 核心困境与底牌）',
@@ -120,7 +120,7 @@ export const CharactersPanel: React.FC<CharactersPanelProps> = ({ project, isDar
       note={
         isShort
           ? '短篇核心人设 = 精简聚焦 2~4 个核心人物，不铺长篇群像与金手指绑定。重点写清主角困境与底牌、对手压迫逻辑，以及决定反转的隐藏秘密与信息差。'
-          : '核心人设 = 有了金手指以后，为什么偏偏这个人能把它变成这个故事。主角负责读者情绪兑现，配角各有生态位，对手提供持续压迫感，关系动态变化而非静止。金手指-人设绑定检查：把这个金手指换给另一个主角，故事是否仍完全成立？完全一样 → 绑定不足。后续补充：呼吸场景、对话风格模板 与 人物关系网（为正式创作的知识图谱提供基础）。'
+          : '核心人设 = 有了金手指以后，为什么偏偏这个人能把它变成这个故事。主角负责读者情绪兑现，配角各有生态位，对手提供持续压迫感，关系动态变化而非静止。金手指-人设绑定检查：把这个金手指换给另一个主角，故事是否仍完全成立？完全一样 → 绑定不足。'
       }
       sections={isShort ? SHORT_SECTIONS : SECTIONS}
       aiGenerate

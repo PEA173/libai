@@ -359,6 +359,13 @@ class FanqieAppClient:
 
     async def get_chapter_paragraph_comment_counts(self, item_id: str, book_id: str = "") -> Dict[int, int]:
         """获取章节内各段落的段评数量映射 {para_index: comment_count}"""
+        counts, _ok = await self.get_chapter_paragraph_comment_counts_result(item_id, book_id=book_id)
+        return counts
+
+    async def get_chapter_paragraph_comment_counts_result(
+        self, item_id: str, book_id: str = ""
+    ) -> "tuple[Dict[int, int], bool]":
+        """同上，但区分「接口成功且无段评」与「全部主机失败」：返回 (counts, ok)。"""
         base_params = self._get_app_query_params()
         params = {
             **base_params,
@@ -391,10 +398,10 @@ class FanqieAppClient:
                             counts[p_idx] = cnt
                     except (ValueError, TypeError) as conv_err:
                         logger.debug(f"[FanqieAppClient] 段评序号转换忽略: {conv_err}")
-                return counts
+                return counts, True
             except Exception as e:
                 logger.warning(f"[FanqieAppClient] 段评统计主备切换 ({host}, item={item_id}): {e}")
-        return {}
+        return {}, False
 
     async def get_paragraph_comments(
         self,
@@ -405,6 +412,20 @@ class FanqieAppClient:
         book_id: str = "",
     ) -> List[Dict[str, Any]]:
         """获取某段落的具体读者段评列表（真机实测 170KB 真实评论流）"""
+        comments, _ok = await self.get_paragraph_comments_result(
+            item_id, para_index, offset=offset, count=count, book_id=book_id
+        )
+        return comments
+
+    async def get_paragraph_comments_result(
+        self,
+        item_id: str,
+        para_index: int,
+        offset: int = 0,
+        count: int = 20,
+        book_id: str = "",
+    ) -> "tuple[List[Dict[str, Any]], bool]":
+        """同上，但区分「成功且无段评」与「全部主机失败」：返回 (comments, ok)。"""
         base_params = self._get_app_query_params()
         params = {
             **base_params,
@@ -453,11 +474,83 @@ class FanqieAppClient:
                         "is_hot": bool(c.get("is_hot", False)) or digg >= 50,
                     })
                 comments.sort(key=lambda x: x["digg_count"], reverse=True)
-                return comments
+                return comments, True
             except Exception as e:
                 logger.warning(f"[FanqieAppClient] 获取段落评论主备切换 ({host}, item={item_id}, p={para_index}): {e}")
 
-        return []
+        return [], False
+
+    async def get_book_reviews_result(
+        self, book_id: str, offset: int = 0, count: int = 50
+    ) -> "tuple[List[Dict[str, Any]], bool]":
+        """获取整本书热门书评（UGC novel_comment 接口），返回 (reviews, ok)。
+
+        与段评同族主机；响应结构多形态兼容解析（data.comments / comment_list /
+        list），按点赞降序。ok=False 表示全部主机失败，调用方须明示而非假装无书评。
+        """
+        clean_id = str(book_id).replace("fanqie_", "").strip()
+        if not clean_id.isdigit():
+            return [], False
+        params = {
+            **self._get_app_query_params(),
+            "book_id": clean_id,
+            "offset": str(max(0, offset)),
+            "count": str(max(1, min(100, count))),
+        }
+        headers = self._get_headers()
+        hosts = (
+            "https://api3-normal-sinfonlineb.fqnovel.com",
+            *self.COMMENT_HOSTS,
+        )
+        for host in hosts:
+            url = f"{host}/reading/ugc/novel_comment/book/v/"
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
+                    resp = await client.get(url, params=params, headers=headers)
+                if resp.status_code != 200:
+                    continue
+                res_json = resp.json() or {}
+                if res_json.get("code") not in (0, None):
+                    continue
+                data = res_json.get("data") or {}
+                if isinstance(data, list):
+                    raw_list = data
+                elif isinstance(data, dict):
+                    raw_list = (
+                        data.get("comments")
+                        or data.get("comment_list")
+                        or data.get("list")
+                        or []
+                    )
+                else:
+                    continue
+                if not isinstance(raw_list, list):
+                    continue
+                reviews: List[Dict[str, Any]] = []
+                for c in raw_list:
+                    if not isinstance(c, dict):
+                        continue
+                    user = c.get("user_info") or c.get("user") or {}
+                    if not isinstance(user, dict):
+                        user = {}
+                    text = str(c.get("text") or c.get("content") or "").strip()
+                    if not text:
+                        continue
+                    try:
+                        digg = int(c.get("digg_count") or c.get("like_count") or 0)
+                    except (TypeError, ValueError):
+                        digg = 0
+                    reviews.append({
+                        "comment_id": str(c.get("comment_id") or c.get("id") or ""),
+                        "user_name": user.get("user_name") or user.get("name") or "书友",
+                        "content": text,
+                        "digg_count": digg,
+                    })
+                reviews.sort(key=lambda x: x["digg_count"], reverse=True)
+                return reviews, True
+            except Exception as e:
+                logger.warning(f"[FanqieAppClient] 获取书评主备切换 ({host}, book={clean_id}): {e}")
+        return [], False
 
     # ──────────────────────────────────────────────────────────────────────────
     # 3.5 App 端搜索（明文返回，无需无头浏览器 / a_bogus 签名）

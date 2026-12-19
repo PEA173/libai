@@ -214,7 +214,16 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
 
   const [state, setState] = useState<BrowserPageState | null>(null);
   const [address, setAddress] = useState(initialUrl);
-  const [connecting, setConnecting] = useState(true);
+  /* C-06：空白新标签先只显示起始页，不急着连后端浏览器引擎——
+     原先一开「+」就 create 会话，引擎起不来时起始页被「无法启动」错误页盖掉，
+     用户以为新标签内容还是书架/坏了。第一次真正导航时才启动引擎。 */
+  const [engineStarted, setEngineStarted] = useState(
+    Boolean(initialUrl && !initialUrl.startsWith('about:')),
+  );
+  const pendingUrlRef = useRef('');
+  const [connecting, setConnecting] = useState(
+    Boolean(initialUrl && !initialUrl.startsWith('about:')),
+  );
   const [fatal, setFatal] = useState<string | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
   const [viewport, setViewport] = useState({ w: 0, h: 0 });
@@ -353,6 +362,8 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
   }, [state?.url, address]);
 
   const addressInputRef = useRef<any>(null);
+  /** 地址栏容器：联想下拉传送到 body 后靠它的矩形定位（见 OmniboxSuggestions） */
+  const addressWrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -459,6 +470,13 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
         webviewCtl.current?.loadURL(url);
         return;
       }
+      if (!engineStarted) {
+        /* 首次导航：把目标地址交给连接 effect 的 create，引擎起来即达 */
+        pendingUrlRef.current = url;
+        setEngineStarted(true);
+        setConnecting(true);
+        return;
+      }
       try {
         const res: any = await webBrowserApi.navigate(sessionId, url);
         setState(toBrowserPageState(res?.data ?? res));
@@ -469,7 +487,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
         setIsNavigating(false);
       }
     },
-    [bumpNav, sessionId, shellMode],
+    [bumpNav, sessionId, shellMode, engineStarted],
   );
 
   const removeBookmark = useCallback((url: string) => {
@@ -482,7 +500,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
 
   /* ---------- 屏幕流连接（仅 web 模式；桌面壳里由 Chromium 自己渲染） ---------- */
   useEffect(() => {
-    if (shellMode) return;
+    if (shellMode || !engineStarted) return;
     let disposed = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let ws: WebSocket | null = null;
@@ -581,7 +599,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
         const w0 = el0 ? Math.round(el0.clientWidth) : 0;
         const h0 = el0 ? Math.round(el0.clientHeight) : 0;
         const vp0 = calcTargetViewport(w0, h0, zoomModeRef.current);
-        await webBrowserApi.create(sessionId, initialUrl, vp0?.w ?? w0, vp0?.h ?? h0);
+        await webBrowserApi.create(sessionId, pendingUrlRef.current || initialUrl, vp0?.w ?? w0, vp0?.h ?? h0);
         if (disposed) return;
 
         ws = new WebSocket(browserStreamUrl(sessionId));
@@ -625,6 +643,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
             if (!next.loading && next.url && next.url !== 'about:blank' && !next.url.startsWith('about:')) {
               hasRealUrlRef.current = true;
               isNavigatingRef.current = false;
+              setIsNavigating(false);
               recordHistory(next.url, next.title);
             }
             const isBlank = !next.url || next.url === 'about:blank';
@@ -698,7 +717,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
         void webBrowserApi.close(sessionId).catch(() => undefined);
       }
     };
-  }, [sessionId, initialUrl, onTitleChange, reconnectNonce, shellMode]);
+  }, [sessionId, initialUrl, onTitleChange, reconnectNonce, shellMode, engineStarted]);
 
   useEffect(() => {
     const onRestarted = () => setReconnectNonce((n) => n + 1);
@@ -1743,7 +1762,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
         </Tooltip>
 
         {/* 现代胶囊 Omnibox 地址栏容器 */}
-        <div style={{ flex: 1, minWidth: 0, position: 'relative' }}>
+        <div ref={addressWrapRef} style={{ flex: 1, minWidth: 0, position: 'relative' }}>
           <Input
             ref={addressInputRef}
             size="small"
@@ -1753,6 +1772,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
               setSuggestionsOpen(true);
             }}
             onFocus={() => setSuggestionsOpen(true)}
+            onBlur={() => setSuggestionsOpen(false)}
             onCompositionStart={() => {
               isComposingRef.current = true;
             }}
@@ -1984,6 +2004,7 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
           <OmniboxSuggestions
             open={suggestionsOpen}
             query={address}
+            anchorRef={addressWrapRef}
             onSelect={(target) => {
               void navigateTo(target);
             }}
@@ -2569,7 +2590,10 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
             onState={handleWebviewState}
             onLoadFail={(msg) => message.error(msg)}
             controller={webviewCtl}
-            visible={!showInstantNewTab && !suggestionsOpen && !deconstructModalOpen && !captureOpen}
+            /* 联想下拉打开时**不能**藏 guest：藏了整页变空白（用户原话「再点击地址栏
+               时页面会显示空白」）。下拉已传送到 body、层级高于 webview 保活层，
+               浮在页面上方即可，和 Chrome 一样页面照常可见。 */
+            visible={!showInstantNewTab && !deconstructModalOpen && !captureOpen}
           />
         ) : (
         <canvas

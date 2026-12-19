@@ -112,3 +112,36 @@ def test_search_respects_bracket_title(tools):
     assert "error" not in res
     assert res["hit_count"] >= 1
     assert all(h["book_title"] == "恐怖游戏：开局皮嫁骨吓哭全球！" for h in res["hits"])
+
+
+def test_pagination_never_skips_a_chapter_that_does_not_fit(tools, monkeypatch):
+    """预算装不下第 5 章时，不能跳过它去装更短的第 6 章（旧实现会返回 1-4、6）。"""
+    from app.services import fusion_workspace_service
+
+    sizes = [1000, 1000, 1000, 1000, 1500, 500, 500, 500]
+    content = "\n\n".join(
+        f"第 {n} 章 标题{n}\n\n" + ("正" * size) for n, size in enumerate(sizes, start=1)
+    )
+    session = {
+        "id": "fses_size",
+        "assets": [{
+            "id": "as_size",
+            "source_work_title": "尺寸书",
+            "title": "《尺寸书》第 1-8 章",
+            "source_ref": "chapters:1-8",
+            "content": content,
+            "selected": True,
+        }],
+    }
+
+    async def _get_session(_sid):
+        return session
+
+    monkeypatch.setattr(fusion_workspace_service, "get_session", _get_session)
+    read_chapter, _ = tools
+    res = _call(read_chapter, session_id="fses_size", book_title="尺寸书", max_chars=5000)
+
+    assert "error" not in res, res
+    assert res["chapters_returned"] == [1, 2, 3, 4], res
+    assert res["next_chapter"] == 5
+    assert res["chapters_remaining"] == [5, 6, 7, 8]

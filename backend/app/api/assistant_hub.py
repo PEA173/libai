@@ -122,7 +122,7 @@ async def create_session(request: CreateSessionRequest):
             db,
             title=request.title or "",
             model=request.model or "",
-            mode=request.mode or await hub.get_current_mode(db),
+            mode=(request.mode if hub.is_selectable(request.mode) else hub.MODE_AUTO),
         )
         return _ok({"session": session})
     finally:
@@ -137,7 +137,8 @@ async def continue_session(session_id: str, request: Optional[ContinueSessionReq
     """
     requested_mode = (request.mode if request else "") or ""
     if requested_mode and not hub.is_selectable(requested_mode):
-        raise HTTPException(status_code=409, detail="这个模式暂时不可用")
+        # 手动档位已下线：旧客户端/旧存量传来的手动值收敛为智能自适应，不报错卡死
+        requested_mode = hub.MODE_AUTO
     if session_id.startswith(hub.KERNEL_ID_PREFIX):
         kernel_session = hub.find_kernel_session(session_id)
         if kernel_session is None:
@@ -201,8 +202,8 @@ async def rename_session(session_id: str, request: RenameSessionRequest):
 async def clear_sessions():
     db = await _db()
     try:
-        removed = await hub.clear_sessions(db)
-        return _ok({"removed": removed})
+        result = await hub.clear_sessions(db)
+        return _ok(result)
     finally:
         await db.close()
 

@@ -62,8 +62,6 @@ export const meltApi = {
   listTasks: (limit = 50) =>
     client.get('/melt/tasks', { params: { limit } }) as Promise<Envelope<{ items: MeltTask[] }>>,
 
-  getTask: (taskId: string) =>
-    client.get(`/melt/tasks/${taskId}`) as Promise<Envelope<MeltTask>>,
 
   deleteTask: (taskId: string, withCards = true) =>
     client.delete(`/melt/tasks/${taskId}`, { params: { with_cards: withCards } }) as Promise<Envelope<unknown>>,
@@ -78,8 +76,6 @@ export const meltApi = {
     offset?: number;
   }) => client.get('/melt/cards', { params }) as Promise<Envelope<{ items: MeltCard[]; total: number }>>,
 
-  createCard: (body: Partial<MeltCard> & { type: string; title: string }) =>
-    client.post('/melt/cards', body) as Promise<Envelope<{ id: string }>>,
 
   updateCard: (cardId: string, patch: Partial<MeltCard>) =>
     client.put(`/melt/cards/${cardId}`, patch) as Promise<Envelope<unknown>>,
@@ -87,14 +83,10 @@ export const meltApi = {
   deleteCard: (cardId: string) =>
     client.delete(`/melt/cards/${cardId}`) as Promise<Envelope<unknown>>,
 
-  batchDelete: (ids: string[]) =>
-    client.post('/melt/cards/batch-delete', { ids }) as Promise<Envelope<{ deleted: number }>>,
 
   favorite: (cardId: string, favorite: boolean) =>
     client.post(`/melt/cards/${cardId}/favorite`, { favorite }) as Promise<Envelope<unknown>>,
 
-  toFusion: (cardId: string) =>
-    client.post(`/melt/cards/${cardId}/to-fusion`) as Promise<Envelope<{ session_id: string; asset_ids: string[] }>>,
 
   fuse: (ids: string[], prompt: string) =>
     aiClient.post('/melt/fuse', { ids, prompt }) as Promise<Envelope<{ id: string }>>,

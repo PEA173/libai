@@ -36,10 +36,6 @@ vi.mock('../../../api/plugins', async () => {
   };
 });
 
-const hooksMock = vi.fn();
-vi.mock('../../../api/agent', () => ({
-  getRegisteredHooks: (...a: any[]) => hooksMock(...a),
-}));
 
 import Plugins from '../Plugins';
 import { formatSpawnCommand, isSpawnBlocked, pluginSpawnCommands } from '../../../api/plugins';
@@ -126,7 +122,6 @@ beforeEach(() => {
   uninstallMock.mockReset();
   detectMock.mockReset();
   nativeStatusMock.mockReset().mockResolvedValue(profileStatus(['dsh-plugin-demo-mcp']));
-  hooksMock.mockReset().mockResolvedValue({ hooks: [], total: 0 });
 });
 
 describe('spawn_commands：插件会跑哪条命令，界面上看得见', () => {

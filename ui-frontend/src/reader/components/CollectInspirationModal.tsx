@@ -133,7 +133,7 @@ export default function CollectInspirationModal({
     try {
       const res = await createInspiration({
         title: t,
-        source_type: (defaults?.source_type as any) || "imported_work",
+        source_type: (defaults?.source_type as any) || "reading",
         user_note: note.trim(),
         evidence: [evidencePayload()],
       });

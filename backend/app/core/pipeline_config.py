@@ -67,7 +67,9 @@ class Settings(BaseSettings):
 
         # 安全边界：只要实际有效绑定地址是 0.0.0.0 / ::（含 HOST / LIZUI_HOST），默认强制开启鉴权，
         # 并持久化 AUTH_SECRET_KEY 供本机前端回环引导，防止重启失效或局域网裸奔。
-        effective_host = (os.getenv("LIZUI_HOST") or self.HOST or "127.0.0.1").strip()
+        effective_host = (os.getenv("LIZUI_HOST") or os.getenv("LZH_BACKEND_HOST") or self.HOST or "127.0.0.1").strip()
+        if os.getenv("LIZUI_LAN_SHARE", "").strip() == "1":
+            effective_host = "0.0.0.0"
         auth_env = os.getenv("AUTH_ENABLED")
         if effective_host in ("0.0.0.0", "::"):
             if auth_env is None or auth_env.strip().lower() not in ("0", "false", "no"):
@@ -140,6 +142,7 @@ class Settings(BaseSettings):
 
     # 安全配置
     AUTH_ENABLED: bool = False
+    TUNNEL_AUTH_REQUIRED: bool = False
     AUTH_SECRET_KEY: str = ""
     AUTH_SKIP_PATHS: list = ["/health", "/api/health", "/api/health/vram-status", "/api/auth/local-bootstrap", "/docs", "/redoc", "/openapi.json", "/ws/notifications"]
 

@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { EmptyState } from '@/design-system/feedback';
 import { useSearchParams } from 'react-router-dom';
 import {
   Card, Button, Tag, Modal, Form, Input, Select, Switch,
   Space, Typography, Popconfirm, Tooltip, App,
-  Row, Col, Empty, Spin, Tabs, Alert
+  Row, Col, Spin, Tabs, Alert
 } from 'antd';
 import {
   PlusOutlined, ReloadOutlined, DeleteOutlined,
@@ -23,7 +24,7 @@ import {
 } from '../../api/mcp';
 import { renderMessageContent } from '../../components/ai/chat-renderer';
 
-const { Title, Text, Paragraph } = Typography;
+const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
 
 function maskSensitiveValue(val: string): string {
@@ -164,6 +165,15 @@ export const MCPSettingsSection: React.FC = () => {
     return { argsArray, envObj };
   };
 
+  /* 批4A：网址类型自动识别——用户只选「本机程序 / 网址」，具体协议按网址形态判定 */
+  const inferTransport = (values: Record<string, any>): string => {
+    if (values.transport_type === 'stdio') return 'stdio';
+    const url = String(values.url || '').trim().toLowerCase();
+    if (url.startsWith('ws://') || url.startsWith('wss://')) return 'websocket';
+    if (url.includes('/mcp')) return 'streamable_http';
+    return 'sse';
+  };
+
   const handleTestConnection = async () => {
     try {
       const values = await form.validateFields();
@@ -171,7 +181,7 @@ export const MCPSettingsSection: React.FC = () => {
       const { argsArray, envObj } = parseFormEnvAndArgs(values);
       const params: CreateMCPServerParams = {
         name: values.name?.trim() || 'probe_test',
-        transport_type: values.transport_type,
+        transport_type: inferTransport(values) as CreateMCPServerParams['transport_type'],
         command: values.command?.trim() || '',
         args: argsArray,
         url: values.url?.trim() || '',
@@ -199,7 +209,7 @@ export const MCPSettingsSection: React.FC = () => {
       const transport = (server.transportType || server.transport_type || 'stdio') as CreateMCPServerParams['transport_type'];
       const params: CreateMCPServerParams = {
         name: server.name,
-        transport_type: transport,
+        transport_type: transport === 'stdio' ? 'stdio' : 'sse', // 表单只分本机/网址，具体协议保存时按网址自动识别
         command: server.command || '',
         args: server.args || [],
         url: server.url || '',
@@ -355,7 +365,7 @@ export const MCPSettingsSection: React.FC = () => {
 
       const params: CreateMCPServerParams = {
         name: values.name.trim(),
-        transport_type: values.transport_type,
+        transport_type: inferTransport(values) as CreateMCPServerParams['transport_type'],
         command: values.command?.trim() || '',
         args: argsArray,
         url: values.url?.trim() || '',
@@ -364,9 +374,13 @@ export const MCPSettingsSection: React.FC = () => {
         timeout: values.timeout ? Number(values.timeout) : 30.0,
       };
 
-      const res = await mcpApi.addServer(params);
+      const res: any = await mcpApi.addServer(params);
       applySyncNotice(res?.data?.dsh_sync);
-      message.success(editingServer ? `服务 [${params.name}] 配置已更新` : `服务 [${params.name}] 已添加并尝试连接`);
+      if (res?.data?.connected) {
+        message.success(`服务 [${params.name}] 已保存并连接成功（${res.data.tools_registered ?? 0} 个工具）`);
+      } else {
+        message.warning(res?.message || `服务 [${params.name}] 配置已保存，但未能连接，请检查后重试连接`);
+      }
       setIsModalOpen(false);
       setEditingServer(null);
       form.resetFields();
@@ -400,9 +414,10 @@ export const MCPSettingsSection: React.FC = () => {
         applySyncNotice(res?.data?.dsh_sync);
         message.info(`已断开服务器 [${server.name}] 连接`);
       } else {
-        const res = await mcpApi.connectServer(server.name);
+        const res: any = await mcpApi.connectServer(server.name);
         applySyncNotice(res?.data?.dsh_sync);
-        message.success(`已连接服务器 [${server.name}]`);
+        if (res?.data?.connected) message.success(`已连接服务器 [${server.name}]`);
+        else message.error(res?.message || `服务器 [${server.name}] 未能连接`);
       }
       await fetchServersAndTools();
     } catch (err: unknown) {
@@ -416,7 +431,8 @@ export const MCPSettingsSection: React.FC = () => {
       const res = await mcpApi.refreshTools(name);
       applySyncNotice(res?.data?.dsh_sync);
       const count = res?.data?.tools_registered ?? 0;
-      message.success(`刷新成功，已注册 ${count} 个工具`);
+      if (count > 0) message.success(`刷新成功，已注册 ${count} 个工具`);
+      else message.warning(`刷新完成，但服务器 [${name}] 没有可用工具（0 个），请检查其 tools/list 实现`);
       await fetchServersAndTools();
     } catch (err: unknown) {
       const e = err as { message?: string };
@@ -462,24 +478,19 @@ export const MCPSettingsSection: React.FC = () => {
       streamable_http: 'cyan',
       websocket: 'geekblue',
     };
-    return <Tag color={colors[rawType] || 'default'}>{rawType.toUpperCase()}</Tag>;
+    const label = rawType === 'stdio' ? '本机程序' : rawType === 'websocket' ? '网址（实时双向）' : '网址连接';
+    return <Tag color={colors[rawType] || 'default'}>{label}</Tag>;
   };
 
   return (
     <div style={{ padding: '8px 0' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <div>
-          <Title level={5} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>
-            🔌 MCP外部连接服务
-          </Title>
           <Text type="secondary" style={{ fontSize: 13 }}>
-            接入外部服务（如 GitHub、文件系统、数据库、搜索服务等），把它提供的能力接进 AI 助手。
+            接入外部服务（如 GitHub、文件系统、数据库），把它提供的能力接进 AI 助手。
           </Text>
         </div>
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={fetchServersAndTools} loading={loading}>
-            刷新状态
-          </Button>
           {servers.length > 0 && (
             <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAdd}>
               添加外部服务
@@ -500,7 +511,7 @@ export const MCPSettingsSection: React.FC = () => {
         />
       )}
 
-      {/* 状态统计卡片 */}
+      {servers.length > 0 ? (
       <Card size="small" style={{ marginBottom: 16, background: 'var(--ds-surface)' }}>
         <Row gutter={16}>
           <Col span={8}>
@@ -514,28 +525,25 @@ export const MCPSettingsSection: React.FC = () => {
             </Text>
           </Col>
           <Col span={8}>
-            <Text type="secondary">就绪 Agent 工具：</Text>
+            <Text type="secondary">外部服务提供的工具：</Text>
             <Text strong style={{ fontSize: 16, marginLeft: 8, color: 'var(--ds-accent)' }}>
               {allTools.length}
             </Text>
           </Col>
         </Row>
       </Card>
+      ) : null}
 
       {/* 服务器列表 */}
       {loading && servers.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 40 }}><Spin /></div>
       ) : servers.length === 0 ? (
-        <Card style={{ textAlign: 'center', padding: 24, background: 'var(--ds-surface)' }}>
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="暂未配置任何外部服务。既可连接本机程序，也可连接网络地址。"
-          >
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAdd}>
-              添加外部服务
-            </Button>
-          </Empty>
-        </Card>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <Text type="secondary">还没有配置外部服务。</Text>
+          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={handleOpenAdd}>
+            添加外部服务
+          </Button>
+        </div>
       ) : (
         <Row gutter={[16, 16]}>
           {servers.map(server => (
@@ -723,7 +731,7 @@ export const MCPSettingsSection: React.FC = () => {
                         disabled={disabled}
                         onClick={() => form.setFieldsValue({
                           name: preset.name,
-                          transport_type: preset.transport_type,
+                          transport_type: preset.transport_type === 'stdio' ? 'stdio' : 'sse',
                           command: preset.command,
                           args: (preset.args || []).join(' '),
                         })}
@@ -745,23 +753,21 @@ export const MCPSettingsSection: React.FC = () => {
 
           <Form.Item
             name="name"
-            label="服务器标识名称"
-            rules={[{ required: true, message: '请输入唯一的服务器英文/拼音标识' }]}
+            label="给这个服务起个名字（英文或拼音，不能重名）"
+            rules={[{ required: true, message: '请起个英文或拼音名字，不能和已有的重名' }]}
           >
             <Input placeholder="例如: github_tools 或 local_sqlite" disabled={!!editingServer} />
           </Form.Item>
 
           <Form.Item
             name="transport_type"
-            label="传输协议类型"
+            label="这个服务怎么连？（网址的具体类型会自动识别）"
             rules={[{ required: true }]}
           >
             <Select
               options={[
-                { label: 'STDIO（本地子进程命令）', value: 'stdio' },
-                { label: 'SSE（Server-Sent Events HTTP）', value: 'sse' },
-                { label: 'Streamable HTTP（流式 HTTP）', value: 'streamable_http' },
-                { label: 'WebSocket（双向通信）', value: 'websocket' },
+                { label: '在本机运行一个程序', value: 'stdio' },
+                { label: '连接一个网址', value: 'sse' },
               ]}
             />
           </Form.Item>
@@ -770,22 +776,22 @@ export const MCPSettingsSection: React.FC = () => {
             <>
               <Form.Item
                 name="command"
-                label="启动命令 (Command)"
-                rules={[{ required: true, message: '请输入可执行命令（如 npx, node, python）' }]}
+                label="要运行的程序"
+                rules={[{ required: true, message: '请填写要运行的程序（如 npx、node、python）' }]}
               >
                 <Input placeholder="例如: npx 或 python" />
               </Form.Item>
               <Form.Item
                 name="args"
-                label="命令参数 (Arguments)"
+                label="程序参数（没有就留空）"
                 tooltip="空格分隔参数，例如: -y @modelcontextprotocol/server-filesystem D:\novels"
               >
                 <Input placeholder="例如: -y @modelcontextprotocol/server-everything" />
               </Form.Item>
               <Form.Item
                 name="env"
-                label="环境变量 (可选)"
-                tooltip="支持 JSON 格式或每行 KEY=VALUE"
+                label="密钥等附加设置（可选）"
+                tooltip="每行一个，格式 名字=值；服务商给的密钥填这里"
               >
                 <TextArea rows={2} placeholder="例如: GITHUB_TOKEN=ghp_xxx" />
               </Form.Item>
@@ -803,25 +809,30 @@ export const MCPSettingsSection: React.FC = () => {
           ) : (
             <Form.Item
               name="url"
-              label="服务器 URL 地址"
-              rules={[{ required: true, message: '请输入服务器端点 URL' }]}
+              label="服务网址（粘贴即可，类型自动识别）"
+              rules={[{ required: true, message: '请粘贴服务网址' }]}
             >
               <Input placeholder="例如: http://localhost:8000/sse 或 https://mcp.exa.ai/mcp" />
             </Form.Item>
           )}
 
-          <Row gutter={16}>
+          <details>
+            <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
+              高级（等待时长 / 断开重连，默认就好）
+            </summary>
+          <Row gutter={16} style={{ marginTop: 12 }}>
             <Col span={12}>
-              <Form.Item name="timeout" label="请求超时时间 (秒)">
+              <Form.Item name="timeout" label="最多等多久（秒）">
                 <Input type="number" min={5} max={300} />
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item name="auto_reconnect" label="断开自动重连" valuePropName="checked">
+              <Form.Item name="auto_reconnect" label="断开后自动重连" valuePropName="checked">
                 <Switch />
               </Form.Item>
             </Col>
           </Row>
+          </details>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 }}>
             <Button
@@ -868,7 +879,7 @@ export const MCPSettingsSection: React.FC = () => {
                   </div>
                 </div>
               ) : serverDrawerTools.length === 0 ? (
-                <Empty description="该服务器暂无已发现的工具或尚未建立连接" />
+                <EmptyState icon="library" title="该服务器暂无已发现的工具或尚未建立连接" size="compact" />
               ) : (
                 <Space direction="vertical" style={{ width: '100%' }} size="middle">
                   <div style={{ marginBottom: 4 }}>
@@ -904,7 +915,7 @@ export const MCPSettingsSection: React.FC = () => {
                     <Alert type="info" showIcon message={resourceNotice} />
                   )}
                   {serverResources.length === 0 ? (
-                    <Empty description="该服务没有声明可浏览的资源（resources/list 为空）" />
+                    <EmptyState icon="library" title="该服务没有声明可浏览的资源（resources/list 为空）" size="compact" />
                   ) : (
                     serverResources.map(item => {
                       const view = resourceViews[item.uri];
@@ -993,7 +1004,7 @@ export const MCPSettingsSection: React.FC = () => {
                   </div>
                 </div>
               ) : resourceTemplates.length === 0 ? (
-                <Empty description="该服务没有声明资源模板（resources/templates/list 为空）" />
+                <EmptyState icon="library" title="该服务没有声明资源模板（resources/templates/list 为空）" size="compact" />
               ) : (
                 <Space direction="vertical" style={{ width: '100%' }} size="middle">
                   <Text type="secondary" style={{ fontSize: 12 }}>

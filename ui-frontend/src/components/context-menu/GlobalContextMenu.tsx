@@ -60,7 +60,9 @@ export const GlobalContextMenu: React.FC<GlobalContextMenuProps> = ({ actions: _
 
       const eventTarget = e.target instanceof Element ? e.target as HTMLElement : null;
       if (eventTarget?.closest(OWN_CONTEXT_MENU_SELECTORS)) {
-        e.preventDefault();
+        // 批2B：这些区域有自己的右键菜单（或浏览器原生菜单），只收起全局
+        // 菜单、不拦截事件。原实现 preventDefault 后什么都不显示，
+        // 右键像失灵。
         hide();
         return;
       }
@@ -72,6 +74,16 @@ export const GlobalContextMenu: React.FC<GlobalContextMenuProps> = ({ actions: _
         return;
       }
 
+      // 批2B：该目标类型没有菜单项（如普通按钮/开关 interactive-control
+      // 注册表为空）就不拦截，放行浏览器原生右键菜单；原实现先
+      // preventDefault 再因 items 为空渲染 null，右键被吞、无菜单。
+      const menuItems = (registry[detected.target] ?? []).filter(
+        (item) => !item.editorOnly || isEditor,
+      );
+      if (menuItems.length === 0) {
+        hide();
+        return;
+      }
       e.preventDefault();
       // 通知编辑器内联划词浮层等互斥浮层收起，避免同时叠在屏幕上
       window.dispatchEvent(new CustomEvent('ctx-menu:opened'));
@@ -129,7 +141,7 @@ export const GlobalContextMenu: React.FC<GlobalContextMenuProps> = ({ actions: _
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
     };
-  }, [disabled, hide]);
+  }, [disabled, hide, registry, isEditor]);
 
   const rawItems = state.target ? registry[state.target] : [];
   /* editorOnly 过滤：非编辑器页面不显示正文专属动作，避免出现无对象可操作的按钮。 */
@@ -168,7 +180,7 @@ export const GlobalContextMenu: React.FC<GlobalContextMenuProps> = ({ actions: _
     };
   }, [state.visible, state.x, state.y, items.length]);
 
-  if (!state.visible || !state.target) return null;
+  if (!state.visible || !state.target || items.length === 0) return null;
 
   const handleItemClick = (item: MenuItem) => {
     hide();

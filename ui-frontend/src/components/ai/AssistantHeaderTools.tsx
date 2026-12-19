@@ -1,81 +1,40 @@
 /**
  * AssistantHeaderTools —— AI 面板头部工具集的**唯一真源**。
  *
- * 背景：三处 AI 面板（全局 / 孵化 / 创作）原本各自手写一排图标按钮，同一功能在不同
- * 面板里图标不同、位置不同、有的面板干脆没有（创作面板就没有搜索/导出），于是出现了
- * 「一排 8 个图标，看不懂是干什么的」。
+ * 全修批3A 清理：目录原有 12 件，活面板实际只用 2 件（全局 newChat、
+ * 孵化 sessions+newChat）；其余 10 件（council/plan/artifacts/memory/
+ * search/export/copyAll/stats/refresh/clear）要么只出现在写死关闭的
+ * ChapterAiPanel 里，要么已迁入各面板「⋯ 更多」菜单手写入口，目录里
+ * 留着就是假目录 —— 已删。新增工具先有活面板真用，再进目录。
  *
- * 现在只有这一份目录：图标、顺序、tooltip 文案都写在这里，面板只报「我要哪几个工具」
- * 和「点了做什么」。面板里不再允许出现图标数组。
- *
- * 文案纪律（用户明确要求）：tooltip 一律人话 —— 不许出现「记忆胶囊」「规划模式」
- * 「画布」这类没解释的术语，也不许出现任务号/开关名/英文缩写。看不懂的图标不放进来。
- * 提示写「点了会发生什么」而不是「它叫什么」（T-213）：
- *   反例：记忆 / 规划 / 扩展能力　　正例：查看过去的对话 / 先让它做计划再动手
- *
- * 两种升级手段（T-213，替代「一眼看不出用途就直接删」的一刀切）：
- *   1. label —— 高频且后果不清的动作给一块文字，不悬停也看得懂；
- *   2. destructive —— 会丢东西的动作在组件层做二次确认，面板不可能忘。
- *
- * 三处面板（全局 / 封面停靠 / 孵化）从 T-329 起全部接线完毕（3/3）：
- * 全局面板原本自己手写「任务规划 / 成果画布 / 新对话 / 清空对话」四颗图标，
- * 其中后两颗点下去是同一个动作（归档当前对话再另起一条）却画成铅笔和垃圾桶，
- * 于是同时出现「图标与功能不符」和「同一件事两个名字」。现在它也只报 id。
+ * 文案纪律：tooltip 一律人话，写「点了会发生什么」而不是「它叫什么」；
+ * 会丢东西的动作在组件层做二次确认，面板不可能忘。
  */
 import React from 'react';
 import { App, Modal, Tooltip } from 'antd';
 import type { ModalFuncProps } from 'antd';
 import { destructiveModalProps } from '@/design-system/confirmDestructive';
-import {
-  AI_MEMORY_ENTRY_HINT,
-  MEMORY_CAPSULE_CLOSE,
-  HEADER_TOOL_COPY_ALL,
-  HEADER_TOOL_STATS,
-  HEADER_TOOL_REFRESH,
-} from '@/design-system/copy/plainCopy';
-import { MemoryCapsuleIcon } from './MemoryCapsule';
 import { useAiPanelWidth } from './AssistantShell';
 
 /** 头部工具 id：新增工具只能加在这里，位置由 ORDER 决定 */
 export type AssistantHeaderToolId =
-  | 'council'
-  | 'plan'
-  | 'artifacts'
-  | 'memory'
-  | 'search'
-  | 'export'
-  /** T-458：整段会话复制（用户读作「剪贴板」的那颗） */
-  | 'copyAll'
-  /** T-458：本会话用量（轮次 / tokens / 首字延迟） */
-  | 'stats'
-  /** T-458：重新读取当前会话（不清空对话） */
-  | 'refresh'
-  | 'newChat'
   | 'sessions'
-  | 'clear';
+  | 'newChat';
 
-/** 会丢东西的动作：点之前必须二次确认，并说清丢了什么（T-213 危险动作统一走这里） */
+/** 会丢东西的动作：点之前必须二次确认，并说清丢了什么 */
 export interface AssistantToolDestructiveSpec {
-  /** 确认框标题：一个问句，说清要做什么 */
   title: string;
-  /** 核对身份：确认操作的是这一条 */
   identity: string;
-  /** 代价：会清掉什么 */
   consequence: string;
-  /** 红字：能不能撤回 */
   warning: string;
   okText: string;
 }
 
 export interface AssistantHeaderToolSpec {
   id: AssistantHeaderToolId;
-  /** 悬停提示（人话，说不清用途的图标不许进目录） */
   tooltip: string;
-  /** 已经开启时的提示：说「再点一下会发生什么」，不是把名字重复一遍 */
   tooltipActive?: string;
-  /** 图标旁常驻的文字标签：高频且后果不清的动作必须有（T-213） */
   label?: string;
-  /** 会丢东西的动作：二次确认的文案（不给就等于一次点击生效，不允许） */
   destructive?: AssistantToolDestructiveSpec;
   icon: React.ReactNode;
 }
@@ -96,138 +55,22 @@ const svg = (children: React.ReactNode) => (
   </svg>
 );
 
-/**
- * 渲染顺序的唯一真源：同一功能在三处面板里位置一致。
- * （面板只能决定「要哪些」，不能决定「放哪」——否则又会长出三套顺序。）
- */
+/** 渲染顺序的唯一真源：同一功能在各面板里位置一致 */
 export const ASSISTANT_HEADER_TOOL_ORDER: readonly AssistantHeaderToolId[] = [
-  'council',
-  'plan',
-  'artifacts',
-  'memory',
-  'search',
-  'export',
-  'copyAll',
-  'stats',
-  'refresh',
-  'newChat',
   'sessions',
-  'clear',
+  'newChat',
 ];
 
 export const ASSISTANT_HEADER_TOOLS: Record<AssistantHeaderToolId, AssistantHeaderToolSpec> = {
-  council: {
-    id: 'council',
-    tooltip: '打开创作评审团：让人物开会替你推演剧情',
+  sessions: {
+    id: 'sessions',
+    // 原来三种说法（切换以前的对话 / 查看历史对话 / 对话记录）各写各的，T-213 统一一句。
+    tooltip: '查看过去的对话',
     icon: svg(
       <>
-        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-        <circle cx="9" cy="7" r="4" />
-        <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-      </>,
-    ),
-  },
-  plan: {
-    id: 'plan',
-    // 原来写「让它先写出步骤，再一步步动手」——长句读着像说明书；T-213 按用户口径压成一句。
-    tooltip: '先让它做计划再动手',
-    tooltipActive: '不再先列计划，直接动手',
-    // T-458：原来这颗画的是「带勾的剪贴板」，用户在一排图标里把它读成「剪贴板/复制」（截图原话），
-    // 于是点下去以为没反应。改成「带序号的条目」——一眼是计划，不是复制。
-    icon: svg(
-      <>
-        <line x1="8" y1="6" x2="20" y2="6" />
-        <line x1="8" y1="12" x2="20" y2="12" />
-        <line x1="8" y1="18" x2="20" y2="18" />
-        <circle cx="4" cy="6" r="1" />
-        <circle cx="4" cy="12" r="1" />
-        <circle cx="4" cy="18" r="1" />
-      </>,
-    ),
-  },
-  copyAll: {
-    id: 'copyAll',
-    // 用户看这一颗就是「剪贴板」（截图里那句「📋 剪贴板」）：那它就该是真的剪贴板动作。
-    tooltip: HEADER_TOOL_COPY_ALL,
-    icon: svg(
-      <>
-        <path d="M9 3h6a1 1 0 0 1 1 1v2H8V4a1 1 0 0 1 1-1z" />
-        <path d="M8 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3" />
-        <rect x="13" y="9" width="8" height="10" rx="1.5" />
-      </>,
-    ),
-  },
-  stats: {
-    id: 'stats',
-    // 用户读作「📊 统计」：那就给真实的用量数字（没有数据就不显示数字）。
-    tooltip: HEADER_TOOL_STATS,
-    tooltipActive: '收起用量',
-    icon: svg(
-      <>
-        <polyline points="3 17 7 11 11 14 15 7 21 10" />
-        <line x1="3" y1="21" x2="21" y2="21" />
-      </>,
-    ),
-  },
-  refresh: {
-    id: 'refresh',
-    // 用户读作「↻ 刷新」：重新读一遍这段对话（不清空）。
-    tooltip: HEADER_TOOL_REFRESH,
-    icon: svg(
-      <>
-        <polyline points="23 4 23 10 17 10" />
-        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-      </>,
-    ),
-  },
-  artifacts: {
-    id: 'artifacts',
-    // T-213：原来用的是「图片」那颗图标（方框 + 小圆 + 山峰折线），15px 下被用户读成
-    // 电池 / 相机。换成长条图（两根柱 + 基线）—— 它摊开的本来就是图表 / 大纲这类成果。
-    tooltip: '看它生成的图表、大纲等成果',
-    tooltipActive: '收起成果面板',
-    icon: svg(
-      <>
-        <line x1="4" y1="20" x2="20" y2="20" />
-        <rect x="6" y="11" width="4" height="9" rx="1" />
-        <rect x="14" y="5" width="4" height="15" rx="1" />
-      </>,
-    ),
-  },
-  memory: {
-    id: 'memory',
-    // T-348：原来这本「翻开的书」在本软件里已经表示作品/文档，15px 下一眼看不出是记忆。
-    // 图标换成「书签 + 星」，并且图标本体只有一份（MemoryCapsuleIcon）——
-    // 头部目录和触发器不会各画一个。
-    // T-213（提示要写「点了会发生什么」）修正了 T-348 里「提示就是面板名」那半句：
-    // 「记忆胶囊」是名词，悬停时说不清点开能看到什么，改用共享件那句人话；
-    // 「点开后标题一致」由面板标题本身保证（弹层标题仍是 MEMORY_CAPSULE），不再由悬停文案兼任。
-    tooltip: AI_MEMORY_ENTRY_HINT,
-    tooltipActive: MEMORY_CAPSULE_CLOSE,
-    // 图标来自 MemoryCapsuleIcon（同一套 24 网格 / 描边 2 / currentColor）
-    icon: <MemoryCapsuleIcon />,
-  },
-  search: {
-    id: 'search',
-    // 原来写「在这段对话里搜索关键字」——「这段对话」和浏览器搜索栏撞语义。
-    tooltip: '搜索这段对话里的字',
-    tooltipActive: '收起搜索框',
-    icon: svg(
-      <>
-        <circle cx="11" cy="11" r="8" />
-        <line x1="21" y1="21" x2="16.65" y2="16.65" />
-      </>,
-    ),
-  },
-  export: {
-    id: 'export',
-    tooltip: '把这段对话存成文件',
-    icon: svg(
-      <>
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-        <polyline points="7 10 12 15 17 10" />
-        <line x1="12" y1="15" x2="12" y2="3" />
+        <path d="M3 12a9 9 0 1 0 3-6.7" />
+        <polyline points="3 4 3 10 9 10" />
+        <polyline points="12 8 12 12 15 14" />
       </>,
     ),
   },
@@ -248,39 +91,6 @@ export const ASSISTANT_HEADER_TOOLS: Record<AssistantHeaderToolId, AssistantHead
       <>
         <line x1="12" y1="5" x2="12" y2="19" />
         <line x1="5" y1="12" x2="19" y2="12" />
-      </>,
-    ),
-  },
-  sessions: {
-    id: 'sessions',
-    // 原来三种说法（切换以前的对话 / 查看历史对话 / 对话记录）各写各的，T-213 统一一句。
-    tooltip: '查看过去的对话',
-    icon: svg(
-      <>
-        <path d="M3 12a9 9 0 1 0 3-6.7" />
-        <polyline points="3 4 3 10 9 10" />
-        <polyline points="12 8 12 12 15 14" />
-      </>,
-    ),
-  },
-  clear: {
-    id: 'clear',
-    // 原来用的是「清空」那颗图标，15px 下像个电池 —— 用户截图里认不出来。换成垃圾桶。
-    tooltip: '清空当前这条对话的消息（其它对话留着）',
-    destructive: {
-      title: '清空这条对话的消息？',
-      identity: '这条对话里的消息会全部消失',
-      consequence: '其它对话不受影响，仍可在「查看过去的对话」里找到',
-      warning: '消息清空后不能撤回。',
-      okText: '清空消息',
-    },
-    icon: svg(
-      <>
-        <polyline points="3 6 5 6 21 6" />
-        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-        <line x1="10" y1="11" x2="10" y2="17" />
-        <line x1="14" y1="11" x2="14" y2="17" />
       </>,
     ),
   },
@@ -419,7 +229,6 @@ export const AssistantHeaderTools: React.FC<AssistantHeaderToolsProps> = ({
             key={spec.id}
             type="button"
             data-tool={spec.id}
-            data-ai-capability={spec.id === 'memory' ? 'memory' : undefined}
             data-tooltip={tip}
             data-destructive={spec.destructive ? 'true' : undefined}
             aria-label={st.label ?? tip}

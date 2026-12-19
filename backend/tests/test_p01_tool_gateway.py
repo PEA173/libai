@@ -110,6 +110,26 @@ def test_catalog_denies_unknown_profile(client):
     assert body["message"] == agent_api.DENY_BLOCKED_MESSAGE
 
 
+def test_gateway_query_tokens_splits_underscores_and_keeps_full_query():
+    tokens = agent_api._gateway_query_tokens(
+        "read_fusion_source_chapter search_fusion_source fusion"
+    )
+    assert tokens[0] == "read_fusion_source_chapter search_fusion_source fusion"
+    for expected in ("read_fusion_source_chapter", "read", "fusion", "source", "chapter"):
+        assert expected in tokens
+
+
+def test_catalog_multi_token_query_is_not_empty(client, probes):
+    """旧实现要求整串是子串，多关键词查询会 0 命中；现在按拆词兜底。"""
+    body = _catalog(client, query="p01 probe write")
+    assert body["allowed"] is True
+    names = [item["name"] for item in body["data"]["items"]]
+    assert "p01.probe_write" in names, body["data"]
+
+    exact = _catalog(client, query="p01.probe_read")
+    assert [item["name"] for item in exact["data"]["items"]][0] == "p01.probe_read"
+
+
 # ---------------------------------------------------------------- ② 执行
 def test_execute_read_tool_runs_and_audits(client, probes, _quiet_audit):
     body = _execute(client, tool="p01.probe_read", arguments={"keyword": "梨"})

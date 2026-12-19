@@ -8,7 +8,6 @@
  *   3) 跨页 · 模型配置中心：ModelSwitcherPanel「打开模型配置中心」 vs
  *      OllamaStatusPopover「打开模型库配置中心」——同一个 /ai/models
  *   4) 推荐频率：MemeSuggestCard tooltip「频率设置」 vs 弹层标题「推荐频率设置」；
- *      MemePanel tooltip 又是「推荐频率设置」
  *   5) SkillManagerPro 图例还在用退役叫法「内置/提示词技能」
  *
  * 反向验证见交付报告：把任一旧名字加回去 → f 红；编辑器加回第二处入口 → b 红。
@@ -205,11 +204,10 @@ describe('T-224 · 模型配置中心只有一种叫法', () => {
 /* ══ 4（要求 d）：推荐频率只有一个名字 ═══════════════════════════ */
 describe('T-224 · 推荐频率只有一个名字', () => {
   const CARD = 'views/editor/MemeSuggestCard.tsx';
-  const PANEL = 'views/editor/MemePanel.tsx';
 
-  it('d. 推荐卡片与热点面板的 tooltip / 弹层标题 === MEME_FREQUENCY_SETTINGS', () => {
+  it('d. 推荐卡片的 tooltip / 弹层标题 === MEME_FREQUENCY_SETTINGS', () => {
     expect(MEME_FREQUENCY_SETTINGS).toBe('推荐频率设置');
-    for (const f of [CARD, PANEL]) {
+    for (const f of [CARD]) {
       const code = stripComments(read(f));
       const tips = code.match(/<Tooltip title=\{MEME_FREQUENCY_SETTINGS\}>/g) || [];
       expect(tips.length, `${f} 的频率入口 tooltip 应当正好 1 处且用常量`).toBe(1);

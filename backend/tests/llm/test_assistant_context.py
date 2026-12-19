@@ -31,18 +31,18 @@ class _FakeMem:
         self.recorded = []
         self.queries = []
 
-    def get_injection_hits(self, query, top_k=5):
+    def get_injection_hits(self, query, top_k=5, scope_key="global"):
         if self.raise_on_get:
             raise RuntimeError("boom")
         self.queries.append(query)
         return self.hits
 
-    def recall_explicit(self, limit=3):
+    def recall_explicit(self, limit=3, scope_key="global"):
         if self.raise_on_get:
             raise RuntimeError("boom")
         return self.explicit
 
-    def record_message(self, role, content, tool_calls=None, tags=None, metadata=None):
+    def record_message(self, role, content, tool_calls=None, tags=None, metadata=None, scope_key="global"):
         self.recorded.append((role, content, tags, metadata))
         return f"ep_{len(self.recorded)}"
 
@@ -183,7 +183,7 @@ def test_memory_recall_ledger_shape(monkeypatch):
     import app.api.ai as ai_mod
     import app.services.assistant_context as ctx_mod
 
-    async def _fake_detail(user_message, top_k=4, explicit_top_k=3):
+    async def _fake_detail(user_message, top_k=4, explicit_top_k=3, scope_key="global"):
         return "【跨会话记忆】block", [{"id": "ep_a"}], [{"id": "ep_b"}]
 
     monkeypatch.setattr(ctx_mod, "recall_episodic_detail", _fake_detail)
@@ -508,7 +508,7 @@ def _endpoint_isolation(monkeypatch, writes=None, patch_record=True):
     if not patch_record:
         return
 
-    async def _record(user_message, answer, novel_id=None, session_key=""):
+    async def _record(user_message, answer, novel_id=None, session_key="", scope_key="global"):
         if writes is not None:
             writes.append((user_message, answer, session_key))
         return True
@@ -521,7 +521,7 @@ def test_nonstream_chat_injects_memory_block(monkeypatch):
     import app.api.ai as ai_api
     import app.services.assistant_context as ctx_mod
 
-    async def _fake_detail(user_message, top_k=4, explicit_top_k=3):
+    async def _fake_detail(user_message, top_k=4, explicit_top_k=3, scope_key="global"):
         return ("【作者明确要求记住的条目】\n  - [ep_x] 记住 MEM-RECALL-777",
                 [{"id": "ep_y"}], [{"id": "ep_x"}])
 
@@ -545,7 +545,7 @@ def test_nonstream_chat_reports_zero_ledger(monkeypatch):
     import app.api.ai as ai_api
     import app.services.assistant_context as ctx_mod
 
-    async def _empty(user_message, top_k=4, explicit_top_k=3):
+    async def _empty(user_message, top_k=4, explicit_top_k=3, scope_key="global"):
         return "", [], []
 
     monkeypatch.setattr(ctx_mod, "recall_episodic_detail", _empty)
@@ -556,7 +556,8 @@ def test_nonstream_chat_reports_zero_ledger(monkeypatch):
     body = asyncio.run(ai_api._ai_chat_core(dict(_NONSTREAM_REQUEST)))
 
     assert body["data"]["memory_recall"] == {
-        "injected": 0, "lexical": 0, "explicit": 0, "ids": [], "chars": 0}
+        "injected": 0, "lexical": 0, "explicit": 0, "ids": [], "chars": 0,
+        "scope_key": "global", "curated": 0, "preference": 0}
     assert "跨会话记忆" not in seen[0]
 
 def test_nonstream_chat_writes_memory_before_return(tmp_path, monkeypatch):
@@ -569,7 +570,7 @@ def test_nonstream_chat_writes_memory_before_return(tmp_path, monkeypatch):
     import app.core.episodic_memory as em
     import app.services.assistant_context as ctx_mod
 
-    async def _empty(user_message, top_k=4, explicit_top_k=3):
+    async def _empty(user_message, top_k=4, explicit_top_k=3, scope_key="global"):
         return "", [], []
 
     monkeypatch.setattr(ctx_mod, "recall_episodic_detail", _empty)

@@ -1,12 +1,22 @@
 /**
  * 灵感暂存箱 Store（冻结工程链 MVP）
  * 列表 / 详情 / 搜索 / 反馈 / 魔改 / 转大纲 状态统一
+ *
+ * 2026-12-19 整批：过滤（状态/来源/用途/已使用/关键词）全下推后端 + 分页
+ * 加载更多；页签/来源计数以后端 counts 为准（不再受 100 条截断）；扫榜查重
+ * 走后端 external_id 幂等（删后可再收、换浏览器不重复）；对标分析 loading
+ * 按条目 id；去向多值回写（recordUsage）。
  */
 import { create } from 'zustand';
 import {
+  type CreateInspirationResult,
+  type InspirationFeedbackAction,
   type InspirationObject,
   type InspirationSearchItem,
+  type InspirationSourceType,
   type InspirationStatus,
+  type InspirationTabCounts,
+  batchInspirationFeedback,
   createInspiration,
   listInspirations,
   getInspirationDetail,
@@ -18,37 +28,57 @@ import {
   benchmarkAnalyze,
   deleteInspiration,
   deleteInspirationsBatch,
+  reinterpretInspiration,
+  updateInspiration,
 } from '@/api/inspirationBox';
 import { message } from 'antd';
 import { zhErr } from '@/api/client';
 import { getGeneBlocks } from '@/api/inspiration';
 
+export interface InspirationListFilters {
+  keyword: string;
+  status: InspirationStatus | undefined;
+  source: string;
+  usage: string;
+  used: boolean;
+  order: 'created' | 'updated';
+}
+
+const PAGE_SIZE = 50;
+
 interface InspirationBoxState {
-  // 列表
   items: InspirationObject[];
   total: number;
+  counts: InspirationTabCounts | null;
+  sourceCounts: Record<string, number>;
   loading: boolean;
+  loadingMore: boolean;
+  filters: InspirationListFilters;
   keyword: string;
   statusFilter: InspirationStatus | undefined;
-  // 详情
   detail: InspirationObject | null;
   detailLoading: boolean;
-  // 操作状态
   creating: boolean;
   transforming: boolean;
   converting: boolean;
+  /** 正在对标分析的条目 id 集合（按条 loading，不再全局锁死所有卡） */
+  analyzingIds: Record<string, boolean>;
   analyzingBenchmark: boolean;
 
-  // ===== Actions =====
-  fetchList: (params?: { keyword?: string; status?: InspirationStatus }) => Promise<void>;
+  fetchList: (params?: Partial<InspirationListFilters> & { append?: boolean }) => Promise<void>;
+  loadMore: () => Promise<void>;
+  /** 只刷新计数（左栏分类计数，不动当前列表） */
+  fetchCounts: () => Promise<void>;
   fetchDetail: (objectId: string) => Promise<void>;
   createObject: (payload: {
     title: string;
     user_note?: string;
     source_type?: string;
+    source_work?: string;
+    external_id?: string;
     evidence?: Array<{ raw_text: string; source_work_id?: string; chapter_id?: string }>;
-  }) => Promise<string | null>;
-  /** AI扫榜/排行榜 +对标：保存对标书为灵感资产（source_type=ranking, usage=fusion）。幂等：同一本书只保存一次 */
+  }) => Promise<CreateInspirationResult | null>;
+  /** AI扫榜/排行榜 +对标：幂等真源在后端 external_id={platform}:{book_id} */
   saveRankingBook: (book: {
     book_id: string;
     name: string;
@@ -58,30 +88,33 @@ interface InspirationBoxState {
     heat?: number | null;
     description?: string;
   }) => Promise<'saved' | 'exists' | 'error'>;
-  /** 开始对标分析：15 字段市场对标分析（失败保持未分析） */
   analyzeBenchmark: (objectId: string) => Promise<boolean>;
   appendEvidence: (objectId: string, evidence: { raw_text: string; source_work_id?: string; chapter_id?: string }) => Promise<boolean>;
-  feedback: (objectId: string, action: string, context?: Record<string, unknown>) => Promise<boolean>;
+  feedback: (objectId: string, action: InspirationFeedbackAction, context?: Record<string, unknown>) => Promise<boolean>;
+  /** 回写去向（多值）：incubate/fusion/outline/transform 都算已使用 */
+  recordUsage: (objectId: string, usage: string, extra?: Record<string, unknown>) => Promise<boolean>;
+  batchFeedback: (objectIds: string[], action: 'suppress' | 'restore' | 'dormant') => Promise<number>;
+  updateObject: (objectId: string, payload: { title?: string; user_note?: string }) => Promise<boolean>;
+  reinterpret: (objectId: string) => Promise<boolean>;
   transform: (objectId: string, payload: { target_work_id?: string; instruction?: string }) => Promise<boolean>;
-  convert: (objectId: string, targetWorkId: string, transformationId?: number) => Promise<boolean>;
-  /** 删除单个灵感对象（物理删除，级联清理证据/魔改/反馈/FTS） */
+  convert: (objectId: string, targetWorkId: string, transformationId?: number, useTransformation?: boolean) => Promise<boolean>;
   deleteObject: (objectId: string) => Promise<boolean>;
-  /** 批量删除灵感对象（物理删除），返回成功删除条数 */
   deleteObjectsBatch: (objectIds: string[]) => Promise<number>;
   search: (query: string) => Promise<InspirationSearchItem[]>;
   setKeyword: (keyword: string) => void;
   setStatusFilter: (status: InspirationStatus | undefined) => void;
-  /** 旧系统一次性迁移（幂等 + 版本标记）：
-   * 1. 旧灵感购物车（localStorage inspiration-cart）→ 灵感箱（imported_work/fusion）
-   * 2. 旧基因积木（gene-blocks）→ 灵感箱（book_analysis，Asset Picker 可映射为 writing_mechanism 资产）
-   * 标记 'fusion-cart-migrated' 防止重复执行 */
+  /** 旧系统一次性迁移（幂等标记 + 每条 external_id 后端幂等兜底） */
   migrateLegacyCart: () => Promise<void>;
 }
 
 export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => ({
   items: [],
   total: 0,
+  counts: null,
+  sourceCounts: {},
   loading: false,
+  loadingMore: false,
+  filters: { keyword: '', status: undefined, source: '', usage: '', used: false, order: 'updated' },
   keyword: '',
   statusFilter: undefined,
   detail: null,
@@ -89,25 +122,59 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
   creating: false,
   transforming: false,
   converting: false,
+  analyzingIds: {},
   analyzingBenchmark: false,
 
   fetchList: async (params) => {
-    const { keyword: k, statusFilter: s } = get();
-    const keyword = params?.keyword !== undefined ? params.keyword : k;
-    const status = params?.status !== undefined ? params.status : s;
-    set({ loading: true });
+    const append = params?.append === true;
+    const filters: InspirationListFilters = { ...get().filters, ...params };
+    delete (filters as { append?: boolean }).append;
+    set({
+      filters,
+      keyword: filters.keyword,
+      statusFilter: filters.status,
+      loading: !append,
+      loadingMore: append,
+    });
     try {
       const res = await listInspirations({
-        keyword: keyword || undefined,
-        status,
-        limit: 100,
+        keyword: filters.keyword || undefined,
+        status: filters.status,
+        source_type: filters.source || undefined,
+        usage: filters.usage || undefined,
+        used: filters.used || undefined,
+        order: filters.order,
+        limit: PAGE_SIZE,
+        offset: append ? get().items.length : 0,
       });
-      const items = Array.isArray(res?.items) ? res.items : [];
-      set({ items, total: typeof res?.total === 'number' ? res.total : items.length });
+      const page = Array.isArray(res?.items) ? res.items : [];
+      set({
+        items: append ? [...get().items, ...page] : page,
+        total: typeof res?.total === 'number' ? res.total : page.length,
+        counts: res?.counts ?? get().counts,
+        sourceCounts: res?.source_counts ?? get().sourceCounts,
+      });
     } catch (e) {
       message.error(`加载灵感失败：${zhErr(e)}`);
     } finally {
-      set({ loading: false });
+      set({ loading: false, loadingMore: false });
+    }
+  },
+
+  loadMore: async () => {
+    if (get().loadingMore || get().items.length >= get().total) return;
+    await get().fetchList({ append: true });
+  },
+
+  fetchCounts: async () => {
+    try {
+      const res = await listInspirations({ limit: 1 });
+      set({
+        counts: res?.counts ?? get().counts,
+        sourceCounts: res?.source_counts ?? get().sourceCounts,
+      });
+    } catch {
+      /* 计数失败不打扰：左栏不出数 */
     }
   },
 
@@ -129,11 +196,13 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
       const res = await createInspiration({
         title: payload.title,
         user_note: payload.user_note,
-        source_type: (payload.source_type as 'manual' | 'imported_work' | 'ai_generated' | 'analysis_result' | 'mixed') || 'manual',
+        source_type: (payload.source_type as InspirationSourceType) || 'manual',
+        source_work: payload.source_work,
+        external_id: payload.external_id,
         evidence: payload.evidence,
       });
       await get().fetchList();
-      return res.id;
+      return res;
     } catch (e) {
       message.error(`收藏失败：${zhErr(e)}`);
       return null;
@@ -143,21 +212,13 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
   },
 
   saveRankingBook: async (book) => {
-    const SAVED_KEY = 'inspiration-box-ranking-saved';
-    const readSaved = (): Set<string> => {
-      try {
-        return new Set<string>(JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'));
-      } catch {
-        return new Set<string>();
-      }
-    };
-    if (readSaved().has(book.book_id)) return 'exists';
     try {
-      await createInspiration({
+      const res = await createInspiration({
         title: `对标：《${book.name}》`,
         source_type: 'ranking',
         usage: 'fusion',
         source_work: book.name,
+        external_id: `${book.platform || 'unknown'}:${book.book_id}`,
         user_note: [
           book.author ? `作者：${book.author}` : '',
           book.platform ? `平台：${book.platform}` : '',
@@ -166,10 +227,8 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
           book.description ? `简介：${book.description}` : '',
         ].filter(Boolean).join('\n') || '（来自 AI 扫榜 / 排行榜的融合对标资产）',
       });
-      const saved = readSaved();
-      saved.add(book.book_id);
-      localStorage.setItem(SAVED_KEY, JSON.stringify([...saved]));
-      return 'saved';
+      void get().fetchCounts();
+      return res.exists ? 'exists' : 'saved';
     } catch (e) {
       message.warning(`保存到灵感资产中心失败：${zhErr(e)}`);
       return 'error';
@@ -177,7 +236,10 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
   },
 
   analyzeBenchmark: async (objectId) => {
-    set({ analyzingBenchmark: true });
+    set((st) => ({
+      analyzingIds: { ...st.analyzingIds, [objectId]: true },
+      analyzingBenchmark: true,
+    }));
     try {
       const res = await benchmarkAnalyze(objectId);
       await get().fetchDetail(objectId);
@@ -188,7 +250,11 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
       message.error(`对标分析失败：${zhErr(e)}`);
       return false;
     } finally {
-      set({ analyzingBenchmark: false });
+      set((st) => {
+        const next = { ...st.analyzingIds };
+        delete next[objectId];
+        return { analyzingIds: next, analyzingBenchmark: Object.keys(next).length > 0 };
+      });
     }
   },
 
@@ -206,7 +272,7 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
 
   feedback: async (objectId, action, context) => {
     try {
-      await sendInspirationFeedback(objectId, action as 'not_relevant' | 'suppress' | 'use' | 'ignore' | 'discard', context);
+      await sendInspirationFeedback(objectId, action, context);
       await get().fetchList();
       if (get().detail?.id === objectId) {
         await get().fetchDetail(objectId);
@@ -218,11 +284,56 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
     }
   },
 
+  recordUsage: async (objectId, usage, extra) => {
+    return get().feedback(objectId, 'use', { usage, ...extra });
+  },
+
+  batchFeedback: async (objectIds, action) => {
+    if (objectIds.length === 0) return 0;
+    try {
+      const res = await batchInspirationFeedback(objectIds, action);
+      await get().fetchList();
+      return res.updated;
+    } catch (e) {
+      message.error(`批量操作失败：${zhErr(e)}`);
+      return 0;
+    }
+  },
+
+  updateObject: async (objectId, payload) => {
+    try {
+      await updateInspiration(objectId, payload);
+      await get().fetchList();
+      if (get().detail?.id === objectId) {
+        await get().fetchDetail(objectId);
+      }
+      message.success('已保存');
+      return true;
+    } catch (e) {
+      message.error(`保存失败：${zhErr(e)}`);
+      return false;
+    }
+  },
+
+  reinterpret: async (objectId) => {
+    try {
+      await reinterpretInspiration(objectId);
+      await get().fetchDetail(objectId);
+      await get().fetchList();
+      message.success('AI 理解已更新');
+      return true;
+    } catch (e) {
+      message.error(`重新理解失败：${zhErr(e)}`);
+      return false;
+    }
+  },
+
   transform: async (objectId, payload) => {
     set({ transforming: true });
     try {
       await transformInspiration(objectId, payload);
       await get().fetchDetail(objectId);
+      await get().fetchList();
       message.success('魔改方案已生成（独立变体，原灵感未改动）');
       return true;
     } catch (e) {
@@ -233,12 +344,13 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
     }
   },
 
-  convert: async (objectId, targetWorkId, transformationId) => {
+  convert: async (objectId, targetWorkId, transformationId, useTransformation) => {
     set({ converting: true });
     try {
       const res = await convertInspirationToOutline(objectId, {
         target_work_id: targetWorkId,
         transformation_id: transformationId,
+        use_transformation: useTransformation,
       });
       await get().fetchDetail(objectId);
       await get().fetchList();
@@ -255,7 +367,6 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
   deleteObject: async (objectId) => {
     try {
       await deleteInspiration(objectId);
-      // 详情抽屉若是被删对象，同步关闭（由页面调用方处理 UI，这里只清状态）
       if (get().detail?.id === objectId) set({ detail: null });
       await get().fetchList();
       message.success('灵感已删除');
@@ -272,7 +383,6 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
       const res = await deleteInspirationsBatch(objectIds);
       const deleted = typeof res?.deleted === 'number' ? res.deleted : 0;
       const notFound = Array.isArray(res?.not_found) ? res.not_found : [];
-      // 被删详情对象清状态
       const curDetail = get().detail;
       if (curDetail && objectIds.includes(curDetail.id)) set({ detail: null });
       await get().fetchList();
@@ -299,12 +409,10 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
   },
 
   setKeyword: (keyword) => {
-    set({ keyword });
     void get().fetchList({ keyword });
   },
 
   setStatusFilter: (status) => {
-    set({ statusFilter: status });
     void get().fetchList({ status });
   },
 
@@ -312,7 +420,6 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
     const MIGRATED_KEY = 'inspiration-cart-migrated-v1';
     const FUSION_MIGRATED_KEY = 'fusion-cart-migrated';
     try {
-      // 版本标记幂等：任一标记存在即视为已完成（两个标记同时写，防旧版本回退遗漏）
       if (localStorage.getItem(MIGRATED_KEY) || localStorage.getItem(FUSION_MIGRATED_KEY)) return;
       const raw = localStorage.getItem('inspiration-cart') || '[]';
       let cart: Array<{ name?: string; author?: string; category?: string; platform?: string; heat?: number; description?: string }> = [];
@@ -334,9 +441,10 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
         try {
           await createInspiration({
             title: `对标：《${b.name}》`,
-            source_type: 'imported_work',
+            source_type: 'ranking',
             usage: 'fusion',
             source_work: b.name,
+            external_id: `legacy-cart:${b.platform || 'unknown'}:${b.name}`,
             user_note: [
               b.author ? `作者：${b.author}` : '',
               b.platform ? `平台：${b.platform}` : '',
@@ -350,12 +458,10 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
           // 单条失败不阻塞整体，未打标记下次刷新重试
         }
       }
-      // 旧基因积木（gene-blocks）→ 灵感箱 book_analysis 对象（可被 Asset Picker 拆为 writing_mechanism 资产）
       try {
         const box = await getGeneBlocks();
         const blocks = Array.isArray(box?.blocks) ? box.blocks : [];
         if (blocks.length > 0) {
-          // 按书聚合：每本书的基因块合并为一条「拆书分析」灵感
           const byBook = new Map<string, typeof blocks>();
           for (const b of blocks) {
             const key = b.source_book_id || b.source_book_name || '拆书';
@@ -373,6 +479,7 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
                 source_type: 'book_analysis',
                 usage: 'fusion',
                 source_work: bookKey,
+                external_id: `legacy-gene:${bookKey}`,
                 user_note: lines.join('\n'),
               });
               geneOk++;
@@ -389,8 +496,6 @@ export const useInspirationBoxStore = create<InspirationBoxState>((set, get) => 
         localStorage.setItem(MIGRATED_KEY, '1');
         localStorage.setItem(FUSION_MIGRATED_KEY, '1');
         message.success(`灵感资产中心已就绪（购物车 ${cart.length} 本对标书 + 基因积木），可在灵感箱「选择资产」进入融合工作台`);
-      } else {
-        // 全部失败不标记，下次刷新重试
       }
     } catch {
       // 迁移失败静默，不阻塞灵感箱使用

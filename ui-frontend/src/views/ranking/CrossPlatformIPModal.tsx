@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Empty, Input, Modal, Select, Spin, Tag, Tooltip } from 'antd';
 import {
   ArrowLeftOutlined,
@@ -17,6 +17,7 @@ import { DS_Z } from '@/design-system/tokens/layers';
 import { panelWidth } from '@/design-system/layout/panelBounds';
 import { bookCoverSrc } from '@/utils/cover';
 import { isPlatformAvailable } from '@/lib/platformAvailability';
+import { triggerLiveSync } from '@/services/rankingApi';
 
 interface PlatformItem {
   platform: string;
@@ -150,6 +151,112 @@ const MIGRATION_PLATFORM_OPTIONS = [
   { label: '红果短剧', value: 'hongguo' },
 ].filter((opt) => !opt.value || isPlatformAvailable(opt.value));
 
+
+// ---- 空因诊断（后端 diagnostics）：空态按真因说话，真没同步才提示同步 ----
+export interface MigrationDiagnostics {
+  reason: string;
+  sourcePlatform?: string;
+  targetPlatform?: string;
+  sourceBookCount?: number;
+  targetBookCount?: number;
+  activePlatformCount?: number;
+  evaluatedTermCount?: number;
+  nearestCandidates?: Array<{
+    trope: string; sourceCount: number; sourceShare: number;
+    targetCount: number; targetShare: number; shareRatio: number;
+  }>;
+}
+
+export interface SimpleDiagnostics {
+  reason: string;
+  totalBooks?: number;
+  platformCount?: number;
+  search?: string;
+  searchMatchedBooks?: number;
+  snapshotDays?: number;
+}
+
+const PLATFORM_LABELS: Record<string, string> = {
+  fanqie: '番茄小说', qimao: '七猫小说', qidian: '起点中文网',
+  faloo: '飞卢小说', jjwxc: '晋江文学城', zhihu_yanyan: '盐言故事',
+  hongguo: '红果短剧',
+};
+
+export function migrationEmptyText(
+  diag: MigrationDiagnostics | null,
+  meta: DatasetMeta | null,
+): string {
+  if (!diag) {
+    return meta && meta.totalBooks > 0
+      ? `已聚合 ${meta.platformCount} 个平台、${meta.totalBooks} 本在榜，但当前筛选下没有达到门槛的跨平台机会，换一组来源/目标平台试试`
+      : '暂无跨平台机会数据，请先同步至少 2 个平台的排行榜';
+  }
+  const src = PLATFORM_LABELS[diag.sourcePlatform || ''] || '来源平台';
+  const tgt = PLATFORM_LABELS[diag.targetPlatform || ''] || '目标平台';
+  switch (diag.reason) {
+    case 'no_database':
+    case 'no_books':
+      return '本地还没有已同步的榜单数据，请先在排行榜页面同步至少 2 个平台的排行榜';
+    case 'insufficient_active_platforms':
+      return `当前只有 ${diag.activePlatformCount ?? 0} 个平台样本足够（每平台至少 5 本），请再同步一个平台的排行榜`;
+    case 'source_not_active':
+      return `${src}在榜样本只有 ${diag.sourceBookCount ?? 0} 本（不足 5 本），先同步${src}排行榜再看迁移机会`;
+    case 'target_not_active':
+      return `${tgt}在榜样本只有 ${diag.targetBookCount ?? 0} 本（不足 5 本），先同步${tgt}排行榜再看迁移机会`;
+    case 'same_platform':
+      return '来源与目标是同一个平台，换一个目标平台再看跨平台机会';
+    case 'no_evaluated_terms':
+      return `${src}样本 ${diag.sourceBookCount ?? 0} 本，但没有出现至少 2 本同题材/热梗的候选词，暂时算不出迁移机会；同步更多${src}榜单后再试`;
+    case 'below_threshold': {
+      const near = diag.nearestCandidates?.[0];
+      const nearText = near
+        ? `最接近的是「${near.trope}」：${src} ${near.sourceCount} 本（${near.sourceShare}%） vs ${tgt} ${near.targetCount} 本（${near.targetShare}%），占比差 ${near.shareRatio} 倍，还没到机会门槛。`
+        : '';
+      return `${src}（${diag.sourceBookCount ?? 0} 本）→ ${tgt}（${diag.targetBookCount ?? 0} 本）已评估 ${diag.evaluatedTermCount ?? 0} 个题材/热梗，暂无达到蓝海/萌芽/高势能差门槛的机会——不是没同步，是两边密度太接近。${nearText}换一组来源/目标平台试试`;
+    }
+    default:
+      return '暂无跨平台机会数据，换一组来源/目标平台试试';
+  }
+}
+
+export function entitiesEmptyText(
+  diag: SimpleDiagnostics | null,
+  meta: DatasetMeta | null,
+): string {
+  if (!diag) {
+    return meta && meta.totalBooks === 0
+      ? '本地还没有已同步的榜单数据，请先在排行榜页面同步各平台榜单'
+      : '未在已同步的榜单中匹配到相关跨平台作品，换个关键词试试';
+  }
+  switch (diag.reason) {
+    case 'no_books':
+      return '本地还没有已同步的榜单数据，请先在排行榜页面同步各平台榜单';
+    case 'search_no_match':
+      return `已同步 ${diag.totalBooks ?? 0} 本在榜书里没有「${diag.search || ''}」相关作品，换个关键词试试`;
+    case 'search_no_cross_platform':
+      return `找到 ${diag.searchMatchedBooks ?? 0} 本「${diag.search || ''}」相关作品，但都只在单个平台上榜，没有跨平台对齐结果`;
+    case 'filtered_by_match_type':
+      return '当前类型筛选下没有结果，切回「全部」看看';
+    default:
+      return `已聚合 ${diag.platformCount ?? 0} 个平台、${diag.totalBooks ?? 0} 本在榜，但暂未发现同书/同作者/热点概念的跨平台对齐，同步更多平台榜单后再试`;
+  }
+}
+
+export function macroEmptyText(
+  diag: SimpleDiagnostics | null,
+  meta: DatasetMeta | null,
+): string {
+  if (!diag) {
+    return meta && meta.totalBooks > 0
+      ? `已聚合 ${meta.platformCount} 个平台、${meta.totalBooks} 本在榜，但当前周期暂无宏观题材聚合结果`
+      : '暂无宏观大盘统计数据，请先同步排行榜数据';
+  }
+  if (diag.reason === 'no_books') {
+    return '本地还没有已同步的榜单数据，请先在排行榜页面同步排行榜数据';
+  }
+  return `已聚合 ${diag.platformCount ?? 0} 个平台、${diag.totalBooks ?? 0} 本在榜（${diag.snapshotDays ?? 0} 天快照），但当前周期暂无宏观题材聚合结果，同步更多榜单后再试`;
+}
+
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -272,6 +379,15 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
   const [macroTrends, setMacroTrends] = useState<MacroGenreItem[]>([]);
   const [migrations, setMigrations] = useState<MigrationOpportunity[]>([]);
   const [meta, setMeta] = useState<DatasetMeta | null>(null);
+  const [migDiag, setMigDiag] = useState<MigrationDiagnostics | null>(null);
+  const [entDiag, setEntDiag] = useState<SimpleDiagnostics | null>(null);
+  const [macroDiag, setMacroDiag] = useState<SimpleDiagnostics | null>(null);
+  // 批1B：加载失败明示；有旧数据时标注为上次数据，不冒充本次结果
+  const [loadError, setLoadError] = useState<string>('');
+  /* 批4B 类别1：样本不足时自动同步所需平台（每组平台每会话一次），
+     不再只留一句「请先去排行榜页面手动同步」。 */
+  const [autoSyncing, setAutoSyncing] = useState<string>('');
+  const autoSyncTriedRef = useRef<Set<string>>(new Set());
 
   const loadEntities = useCallback(async (kw?: string, force = false) => {
     setLoading(true);
@@ -287,8 +403,11 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
         setHotKeywords(payload.hotKeywords);
       }
       if (payload.meta) setMeta(payload.meta);
+      setEntDiag(payload.diagnostics ?? null);
+      setLoadError('');
     } catch (err) {
       console.warn('[CrossPlatformIPModal] 加载跨平台 IP 失败:', err);
+      setLoadError('跨平台 IP 数据加载失败，下方为上次成功加载的数据（如有），请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -304,8 +423,11 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
       const trends = Array.isArray(payload.trends) ? payload.trends : [];
       setMacroTrends(trends);
       if (payload.meta) setMeta(payload.meta);
+      setMacroDiag(payload.diagnostics ?? null);
+      setLoadError('');
     } catch (err) {
       console.warn('[CrossPlatformIPModal] 加载宏观大盘失败:', err);
+      setLoadError('宏观趋势数据加载失败，下方为上次成功加载的数据（如有），请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -322,8 +444,11 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
       const list = Array.isArray(payload.opportunities) ? payload.opportunities : [];
       setMigrations(list);
       if (payload.meta) setMeta(payload.meta);
+      setMigDiag(payload.diagnostics ?? null);
+      setLoadError('');
     } catch (err) {
-      console.warn('[CrossPlatformIPModal] 加载跨平台迁移机会失败:', err);
+      console.warn('[CrossPlatformIPModal] 加载跨平台机会失败:', err);
+      setLoadError('跨平台机会数据加载失败，下方为上次成功加载的数据（如有），请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -339,6 +464,33 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
       void loadMacroTrends(period);
     }
   }, [open, activeTab, period, appliedSearch, migSource, migTarget, loadEntities, loadMigrations, loadMacroTrends]);
+
+  useEffect(() => {
+    if (!open || loading || autoSyncing) return;
+    const need = new Set<string>();
+    const migReason = migDiag?.reason;
+    if (migReason === 'no_database' || migReason === 'no_books' || migReason === 'insufficient_active_platforms') {
+      need.add('fanqie'); need.add('qidian');
+    }
+    if (migReason === 'source_not_active' && migDiag?.sourcePlatform) need.add(migDiag.sourcePlatform);
+    if (migReason === 'target_not_active' && migDiag?.targetPlatform) need.add(migDiag.targetPlatform);
+    if ((entDiag?.reason === 'no_books' || macroDiag?.reason === 'no_books') && need.size === 0) {
+      need.add('fanqie'); need.add('qidian');
+    }
+    const targets = [...need].filter((id) => isPlatformAvailable(id) && !autoSyncTriedRef.current.has(id));
+    if (targets.length === 0) return;
+    targets.forEach((id) => autoSyncTriedRef.current.add(id));
+    setAutoSyncing(targets.map((id) => PLATFORM_LABELS[id] || id).join('、'));
+    void (async () => {
+      for (const id of targets) {
+        try { await triggerLiveSync(id); } catch { /* 单平台失败不阻塞其余，空态文案仍按真因说话 */ }
+      }
+      setAutoSyncing('');
+      if (activeTab === 'entities') void loadEntities(appliedSearch, true);
+      else if (activeTab === 'macro') void loadMacroTrends(period, true);
+      else void loadMigrations(migSource, migTarget);
+    })();
+  }, [open, loading, autoSyncing, migDiag, entDiag, macroDiag, activeTab, appliedSearch, period, migSource, migTarget, loadEntities, loadMacroTrends, loadMigrations]);
 
   const handleOpenMigrationInsight = (op: MigrationOpportunity) => {
     const focus = `评估将「${op.trope}」热梗/题材从${op.sourcePlatformName}（已有 ${op.sourceCount} 本上榜）迁移到${op.targetPlatformName}（当前 ${op.targetCount} 本）的可行性，并给出针对${op.targetPlatformName}读者的本土化改写方案、书名方向、前三章钩子设计，以及微短剧改编深度评估（拆解为什么易被片方选中改编、改编后数据成败分化与低收益/扑街风险、前3集卡点与控成本策略）`;
@@ -401,7 +553,7 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
           </Button>
         )}
         <GlobalOutlined style={{ color: 'var(--ds-accent)' }} />
-        <span>全网趋势与跨平台迁移</span>
+        <span>全网趋势与跨平台机会</span>
       </div>
       {meta && meta.totalBooks > 0 && (
         <span
@@ -423,6 +575,18 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
 
   const mainBody = (
     <>
+      {autoSyncing && (
+        <div style={{ marginBottom: 10, padding: '8px 12px', borderRadius: 8, fontSize: 12.5,
+          color: 'var(--ds-accent)', border: '1px solid var(--ds-accent)', background: 'var(--ds-accent-soft)' }}>
+          榜单样本不足，正在自动同步{autoSyncing}，同步完会自动刷新本页，不用去排行榜页手动同步。
+        </div>
+      )}
+      {loadError && (
+        <div style={{ marginBottom: 10, padding: '8px 12px', borderRadius: 8, fontSize: 12.5,
+          color: 'var(--ds-warning)', border: '1px solid var(--ds-warning)', background: 'var(--ds-warning-soft)' }}>
+          {loadError}
+        </div>
+      )}
       {/* 顶栏三功能胶囊切换（与 AI 扫榜统一视觉） */}
       <div
         style={{
@@ -445,7 +609,7 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
           }}
         >
           {[
-            { key: 'migration' as const, label: '跨平台迁移机会', icon: <SwapOutlined /> },
+            { key: 'migration' as const, label: '跨平台机会', icon: <SwapOutlined /> },
             { key: 'entities' as const, label: '跨平台 IP 对齐', icon: <CompassOutlined /> },
             { key: 'macro' as const, label: '宏观题材大盘', icon: <RiseOutlined /> },
           ].map((tab) => {
@@ -589,7 +753,7 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
             {migrations.length === 0 ? (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="暂无跨平台迁移机会数据，请先同步至少 2 个平台的排行榜"
+                description={migrationEmptyText(migDiag, meta)}
                 style={{ padding: '48px 0' }}
               />
             ) : (
@@ -752,7 +916,7 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
                           icon={<ThunderboltOutlined />}
                           onClick={() => handleOpenMigrationInsight(op)}
                         >
-                          AI 拆解迁移方案
+                          AI 拆解改写方案
                         </Button>
                       </div>
                     </div>
@@ -867,11 +1031,7 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
           <Spin spinning={loading}>
             {filteredEntities.length === 0 && !loading ? (
               <Empty
-                description={
-                  meta && meta.totalBooks === 0
-                    ? '本地还没有已同步的榜单数据，请先在排行榜页面同步各平台榜单'
-                    : '未在已同步的榜单中匹配到相关跨平台作品，换个关键词试试'
-                }
+                description={entitiesEmptyText(entDiag, meta)}
                 style={{ padding: '44px 0' }}
               />
             ) : (
@@ -1092,7 +1252,7 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
           <Spin spinning={loading}>
             {macroTrends.length === 0 && !loading ? (
               <Empty
-                description="暂无宏观大盘统计数据，请先同步排行榜数据"
+                description={macroEmptyText(macroDiag, meta)}
                 style={{ padding: '44px 0' }}
               />
             ) : (

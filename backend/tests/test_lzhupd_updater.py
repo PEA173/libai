@@ -16,6 +16,18 @@ import tempfile
 from pathlib import Path
 import pytest
 
+@pytest.fixture(autouse=True)
+def _signing_keys(monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    priv = Ed25519PrivateKey.generate()
+    seed = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+    pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    monkeypatch.setenv("LZH_UPDATE_SIGNING_KEY", base64.b64encode(seed).decode())
+    monkeypatch.setenv("LZH_UPDATE_PUBLIC_KEY", base64.b64encode(pub).decode())
+
+
 from app.services.updater import (
     LzhUpdater,
     UpdateManifest,
@@ -231,3 +243,50 @@ async def test_update_http_endpoints():
         assert feed_data["data"]["has_update"] is True
         assert feed_data["data"]["latest_version"] == "1.3.0"
 
+
+
+def test_unsigned_bundle_rejected(tmp_path, monkeypatch):
+    monkeypatch.delenv("LZH_UPDATE_SIGNING_KEY", raising=False)
+    bundle = tmp_path / "unsigned.lzhupd"
+    LzhUpdater.create_bundle({"a.txt": b"x"}, {"version": "1.1.0"}, bundle)
+    with pytest.raises(UpdateVerificationError, match="签名"):
+        LzhUpdater.verify_bundle(bundle)
+
+
+def test_path_traversal_rejected(tmp_path):
+    bundle = tmp_path / "evil.lzhupd"
+    LzhUpdater.create_bundle({"../evil.txt": b"x"}, {"version": "1.1.0"}, bundle)
+    with pytest.raises(UpdateVerificationError, match="路径"):
+        LzhUpdater.apply_bundle(bundle, tmp_path / "root")
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_no_public_key_rejected(tmp_path, monkeypatch):
+    """未配公钥 fail-closed：有签名也拒绝。"""
+    bundle = tmp_path / "signed.lzhupd"
+    LzhUpdater.create_bundle({"a.txt": b"x"}, {"version": "1.1.0"}, bundle)
+    monkeypatch.delenv("LZH_UPDATE_PUBLIC_KEY", raising=False)
+    # 沙箱/仓库未 provisioning 公钥文件时应拒绝；若已配公钥则签名不匹配同样拒绝
+    with pytest.raises(UpdateVerificationError):
+        LzhUpdater.verify_bundle(bundle)
+
+
+def test_invalid_public_key_rejected(tmp_path, monkeypatch):
+    bundle = tmp_path / "signed.lzhupd"
+    LzhUpdater.create_bundle({"a.txt": b"x"}, {"version": "1.1.0"}, bundle)
+    monkeypatch.setenv("LZH_UPDATE_PUBLIC_KEY", "not-base64!!")
+    with pytest.raises(UpdateVerificationError, match="公钥"):
+        LzhUpdater.verify_bundle(bundle)
+
+
+def test_wrong_public_key_signature_rejected(tmp_path, monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    bundle = tmp_path / "signed.lzhupd"
+    LzhUpdater.create_bundle({"a.txt": b"x"}, {"version": "1.1.0"}, bundle)
+    other_pub = Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    monkeypatch.setenv("LZH_UPDATE_PUBLIC_KEY", base64.b64encode(other_pub).decode())
+    with pytest.raises(UpdateVerificationError, match="签名"):
+        LzhUpdater.verify_bundle(bundle)

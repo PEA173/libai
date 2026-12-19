@@ -159,8 +159,9 @@ const pickCover = async (analyze: boolean, slot: 0 | 1 = 0) => {
 /* ── a 状态块在参考图槽位之前 ─────────────────────────────────── */
 
 describe('a 状态块位置：参考图区第一块，不用滚就看得见', () => {
-  it('DOM 顺序：状态块在参考图块与两个槽位之前', () => {
+  it('DOM 顺序：状态块在参考图块与两个槽位之前', async () => {
     renderStudio('style_and_comp');
+    await pickCover(false);
     const state = screen.getByTestId('cover-analysis-state');
     const group = screen.getByTestId('cover-group-reference');
     const slot0 = screen.getByTestId('cover-ref-slot-0');
@@ -194,13 +195,12 @@ describe('a 状态块位置：参考图区第一块，不用滚就看得见', ()
 /* ── b 四态文案 ───────────────────────────────────────────────── */
 
 describe('b 四态：每态都有话说，不留白', () => {
-  it('idle 且没图：把下一步动作说全，但不给假按钮', () => {
+  it('idle 且没图：状态区不占位，下一步动作就在槽位上，不给假按钮', () => {
     renderStudio('style_and_comp');
-    expect(analysisState()).toBe('idle');
-    const box = screen.getByTestId('cover-analysis-state');
-    expect(box.textContent).toContain('选一张封面或自己上传');
-    expect(box.textContent).toContain('分析风格');
-    expect(within(box).queryByRole('button')).toBeNull();
+    expect(screen.queryByTestId('cover-analysis-state')).not.toBeInTheDocument();
+    expect(screen.getByTestId('cover-ref-slot-0')).toBeInTheDocument();
+    expect(screen.getByTestId('cover-ref-slot-1')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /排行榜/ }).length).toBeGreaterThan(0);
   });
 
   it('idle 且有图：给出「分析风格」按钮 + 明确的动作句', async () => {
@@ -295,9 +295,7 @@ describe('f 手写提示词 ⇒ 英文=原文、中文=如实标注', () => {
     renderStudio('style_and_comp');
     await pickCover(true);
     await waitFor(() => expect(analysisState()).toBe('done'));
-    fireEvent.click(screen.getByRole('button', { name: /生成概念/ }));
-    await waitFor(() => expect(h.coverDirector).toHaveBeenCalled());
-    fireEvent.click(await screen.findByText(CONCEPT.title));
+    // 不再强制先生成概念：自动组装基础概念后直接生成
     fireEvent.click(screen.getByTestId('cover-generate-button'));
     await waitFor(() => expect(h.generateCoverV2).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId('cover-prompt-used-zh')).toHaveTextContent(ZH_GENERATED);

@@ -94,13 +94,21 @@ export function useWordCountStats(
       setCurrentChapterText(text);
     }
 
-    editor.on('update', updateText);
-    editor.on('selectionUpdate', updateText);
+    /* P1-4：selectionUpdate 只在文档真的变过时才排 getText（内容异步载入
+       后选区事件是字数刷新的兜底触发，但光标移动不该全量取文） */
+    let lastDoc: unknown = editor.state.doc;
+    const updateIfDocChanged = () => {
+      if (editor.state.doc === lastDoc) return;
+      lastDoc = editor.state.doc;
+      updateText();
+    };
+    editor.on('update', updateIfDocChanged);
+    editor.on('selectionUpdate', updateIfDocChanged);
 
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
-      editor.off('update', updateText);
-      editor.off('selectionUpdate', updateText);
+      editor.off('update', updateIfDocChanged);
+      editor.off('selectionUpdate', updateIfDocChanged);
     };
   }, [editor, selectedChapter]);
 

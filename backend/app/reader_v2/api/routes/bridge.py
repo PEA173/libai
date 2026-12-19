@@ -11,8 +11,9 @@ router = APIRouter(tags=["reader-bridge"])
 class ImportFromNovelRequest(BaseModel):
     novel_id: str
     # purpose: 作品用途标签。creative=创作作品（用户逐章写，可自动分析）；
-    #          reference=参考作品（导入的大神书，仅作检索参考，永不自动分析）
-    purpose: str = "creative"
+    #          reference=参考作品（导入的大神书，仅作检索参考，永不自动分析）。
+    #          不传（None）= 保持已有用途，自动同步不得覆盖用户标的参考作品。
+    purpose: str | None = None
 
 
 @router.post("/import-from-novel")

@@ -329,6 +329,12 @@ export interface ProceduralCoverOptions {
   title?: string;
   author?: string;
   subtitle?: string;
+  /** 分层小字（书名上方一行） */
+  layeredSubtitle?: string;
+  /** 印章小字（右下角，≤4 字） */
+  sealText?: string;
+  /** 覆盖字体族（用户选的叠字字体） */
+  fontFamilyOverride?: string;
   width?: number;
   height?: number;
   includeTypography?: boolean;
@@ -384,12 +390,12 @@ export function renderProceduralCoverDataUrl(
 
   if (opts.includeTypography !== false) {
     const typo = preset.typography || {};
-    const titleRaw = (opts.title || typo.sample_title || '未命名作品').trim();
-    const authorRaw = (opts.author || typo.sample_author || '').trim();
+    const titleRaw = (opts.title || '未命名作品').trim();
+    const authorRaw = (opts.author || '').trim();
     const subtitleRaw = (opts.subtitle || '').trim();
 
     const scaleRatio = w / 600;
-    const fontFamily = resolveCanvasFont(opts.fontIdOverride || typo.font_id, typo.font_family);
+    const fontFamily = opts.fontFamilyOverride || resolveCanvasFont(opts.fontIdOverride || typo.font_id, typo.font_family);
     const subFontFamily = resolveCanvasFont(typo.sub_font_id);
     const titleColor = opts.titleColorOverride || typo.title_color || hexColor('2C221E');
     const highlightColor = typo.highlight_color || preset.background?.accent_color || titleColor;
@@ -399,7 +405,21 @@ export function renderProceduralCoverDataUrl(
     const glowBlur = typo.glow_blur || 0;
     const layout = opts.layoutOverride || typo.layout || 'center_bold';
     const baseSize = Math.round(54 * (typo.title_scale || 1.0) * scaleRatio);
-    const lines = parseHighlightLines(titleRaw);
+    let lines = parseHighlightLines(titleRaw);
+    if (!layout.startsWith('vertical') && lines.length === 1 && lines[0].length === 1) {
+      const plain = lines[0][0].text;
+      ctx.font = `800 ${baseSize}px ${fontFamily}`;
+      if (ctx.measureText(plain).width > w * 0.82) {
+        const wrapped: string[] = [];
+        let cur = '';
+        for (const ch of plain) {
+          if (cur && ctx.measureText(cur + ch).width > w * 0.82) { wrapped.push(cur); cur = ch; }
+          else cur += ch;
+        }
+        if (cur) wrapped.push(cur);
+        if (wrapped.length > 1) lines = wrapped.map((s) => [{ text: s, highlight: false }]);
+      }
+    }
 
     const drawChar = (ch: string, x: number, y: number, isHi: boolean, align: CanvasTextAlign) => {
       ctx.save();
@@ -496,6 +516,38 @@ export function renderProceduralCoverDataUrl(
         ctx.fillStyle = withAlphaHex(titleColor, 'DD');
         ctx.fillText(`${authorRaw} · 著`, anchorX, h * 0.89);
       }
+      ctx.restore();
+    }
+
+    const layered = (opts.layeredSubtitle || '').trim();
+    if (layered) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `600 ${Math.round(22 * scaleRatio)}px ${subFontFamily}`;
+      ctx.fillStyle = withAlphaHex(titleColor, 'E6');
+      const ly = layout === 'bottom_center' ? h * 0.60 : h * 0.13;
+      ctx.fillText(layered, w * 0.5, ly);
+      ctx.restore();
+    }
+    const seal = Array.from((opts.sealText || '').trim()).slice(0, 4);
+    if (seal.length) {
+      const box = Math.round(54 * scaleRatio);
+      const sx = w - box * 0.9;
+      const sy = h - box * 0.9;
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = hexColor('B03A2E');
+      ctx.fillRect(sx - box / 2, sy - box / 2, box, box);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = hexColor('FFFFFF');
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const sealFont = Math.min(22 * scaleRatio, (box / seal.length) * 0.92);
+      ctx.font = `bold ${Math.max(8, Math.round(sealFont))}px ${fontFamily}`;
+      seal.forEach((ch, idx) => {
+        ctx.fillText(ch, sx, sy + (idx - (seal.length - 1) / 2) * sealFont * 1.05);
+      });
       ctx.restore();
     }
   }

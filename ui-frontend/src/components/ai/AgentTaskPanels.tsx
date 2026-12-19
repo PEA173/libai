@@ -20,6 +20,8 @@ export interface AgentTaskStripProps {
   scheduleCount: number;
   onOpenSchedule: () => void;
   onGoalAction: (action: 'pause' | 'resume' | 'complete') => void;
+  /** 定时提醒入口已移到面板顶栏时传 true，任务条不再重复显示 */
+  hideSchedule?: boolean;
 }
 
 const GOAL_PHASE_LABEL: Record<string, string> = {
@@ -49,6 +51,7 @@ export const AgentTaskStrip: React.FC<AgentTaskStripProps> = ({
   scheduleCount,
   onOpenSchedule,
   onGoalAction,
+  hideSchedule,
 }) => {
   const todoSummary = useMemo(() => {
     const items = todo?.todos || [];
@@ -65,6 +68,8 @@ export const AgentTaskStrip: React.FC<AgentTaskStripProps> = ({
       detail: items.map((x) => `${x.status === 'completed' ? '✓' : x.status === 'in_progress' ? '●' : '○'} ${x.content}`).join('\n'),
     };
   }, [todo]);
+
+  if (!todoSummary && !goal && !goalPending && hideSchedule) return null;
 
   return (
     <div
@@ -135,9 +140,11 @@ export const AgentTaskStrip: React.FC<AgentTaskStripProps> = ({
         </Space>
       )}
 
-      <Button size="small" type="text" onClick={onOpenSchedule} data-testid="global-open-schedule">
-        定时提醒{scheduleCount > 0 ? ` ${scheduleCount}` : ''}
-      </Button>
+      {!hideSchedule && (
+        <Button size="small" type="text" onClick={onOpenSchedule} data-testid="global-open-schedule">
+          定时提醒{scheduleCount > 0 ? ` ${scheduleCount}` : ''}
+        </Button>
+      )}
     </div>
   );
 };

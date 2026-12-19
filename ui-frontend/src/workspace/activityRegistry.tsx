@@ -160,10 +160,12 @@ export const ACTIVITY_ITEMS: ActivityItem[] = [
        代价是 /incubate/:id/workspace 那一页壳侧栏与页面自带来源栏并存（双层左栏）——
        这一条列进交付报告的「待确认」，改回 hide 只需把下面这个词换掉。 */
     workspacePanel: 'show',
-    // defaultPath 指向 /incubate 承载页（重定向最近项目 / 空态引导）；
-    // 中转页 IncubationCenter 已退役（2026-09-30 C1），侧栏列表是主入口
+    /* 待拍板全改 C-2（2026-12-18）：左栏点「孵化项目」进项目列表页
+       （书架「作品孵化」页签），导航不带写副作用——不再直达 /incubate
+       承载页重定向最近项目、更不直接新建；新建走列表页主按钮。
+       /incubate 路由保留给 deep-link/扫榜回跳兜底。 */
     pathPrefixes: ['/incubate'],
-    defaultPath: '/incubate',
+    defaultPath: '/?tab=incubation',
   },
   {
     id: 'cover',
@@ -315,13 +317,15 @@ export function showsWorkspacePanel(item: ActivityItem | undefined): boolean {
 /**
  * 按地址判定（壳的两个消费方共用的唯一口径）。
  *
- * 无主地址（/404、拼错的 URL、/browser/*）返回 true：这些页面的侧栏不是「空面板」，
- * 是那句「这条地址不属于任何视图，从活动栏选一个入口」的出路说明；
- * 内置浏览器更是自带常用网站/书签面板。撤掉它们不在本任务的判定范围内。
+ * 2026-12-18 用户定版：左侧栏只在主页（/ 书架，含 /?tab=incubation 孵化页签）
+ * 显示；其他所有页面（孵化工作区、扫榜/市场、封面、漫剧、素材、设置、编辑器、
+ * 内置浏览器、无主地址）一律不出列，内容区全宽，回主页靠顶栏主页标签。
+ * 章节树/设置分区/灵感来源筛选早已迁入各页内左列，不依赖本列；
+ * 折叠状态存 layout store 不动，回主页恢复上次形态。
+ * 活动项的 workspacePanel/panelPaths 声明保留作归属数据，不再决定显隐。
  */
 export function showsWorkspacePanelForPath(pathname: string): boolean {
-  const item = activityItemForPath(pathname);
-  return item ? showsWorkspacePanelAt(item, pathname) : true;
+  return pathname === '/';
 }
 
 /**
@@ -361,6 +365,8 @@ export function panelTitleForPath(pathname: string): string {
  */
 /** 封面创作（/cover）：与「AI 扫榜/排行榜」同为用户明确要求保留的功能页标签 */
 const PAGE_TAB_ITEM_IDS = ['cover', 'market', 'drama', 'materials', 'system'];
+/** 旧口径同组共享标签的 key（page:market 等）：恢复时清掉，避免与按页标签并存重复 */
+export const LEGACY_SHARED_PAGE_TAB_KEYS = PAGE_TAB_ITEM_IDS.map((id) => `page:${id}`);
 
 export interface PageTabIdentity {
   key: string;
@@ -394,7 +400,12 @@ export function pageTabForPath(pathname: string): PageTabIdentity | null {
       }
     }
   }
-  return best ? { key: `page:${best.id}`, id: best.id, title: best.title } : null;
+  /* 待拍板全改 C-4（2026-12-18）标签统一规则：对象页（作品/孵化项目/
+     浏览器/独立工作区）按对象开标签；工作台型功能页（封面/扫榜/漫剧/
+     素材/系统）按**页**开标签——旧口径同组共享一个标签，梗库打开后点
+     熔书库会把标签原地改名换址，两个工作台没法并存。主页与孵化列表
+     不开标签（主页固定标签 + 左栏高亮已指示位置）。 */
+  return best ? { key: `page:${pathname}`, id: best.id, title: best.title } : null;
 }
 
 /**

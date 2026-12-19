@@ -11,7 +11,6 @@ Agent 权限三档分层（global / incubation / creative）—— 层级不可�
 runtime 校验入口：
   - `ceiling_for(tier)`            该档允许出现的键上限
   - `is_key_allowed(tier, key)`    单键是否在上限内
-  - `validate_grants(...)`         把一份策略请求折算成逐项超限/未知键清单（供 400 响应体）
 
 键名来源（T-013e 起以注册表为唯一真源；T-013f 起按业务域分集）：
   - 能力键取自 backend/app/api/settings.py 的 _DEFAULT_CAPABILITIES
@@ -131,7 +130,7 @@ REGISTRATION_HOOKS: Tuple[Tuple[str, str], ...] = (
 # 出处：main.py:2377 swarm.delegate / main.py:2451 market.check_compatibility /
 #       main.py:2497 a2ui.emit（三处 permission_level 均为 READ）。
 MAIN_INLINE_TOOLS: Dict[str, str] = {
-    "swarm.delegate": "READ",
+    "swarm.delegate": "WRITE",  # 2026-12-19 分级审计：派发子 Agent 非只读
     "market.check_compatibility": "READ",
     "a2ui.emit": "READ",
 }
@@ -337,8 +336,6 @@ SHARED_CAPABILITY_TOOL_KEYS: Dict[str, str] = {
     "read_page_state": "读前端运行态：自省用，不驱动 UI",
     "ui_plan_workflow": "可视化 AI 自动操作：声明动态跨页操作步骤与进度",
     "ui_inspect_page": "可视化 AI 自动操作：动态扫描当前页面可交互元素",
-    "ui_click_element": "可视化 AI 自动操作：高亮目标并滑入虚拟光标点击元素",
-    "ui_type_text": "可视化 AI 自动操作：高亮输入框并滑入虚拟光标填入内容",
     "ui_finish_workflow": "可视化 AI 自动操作：结束接管态并关闭覆盖层",
     # ③ 子 Agent 派生与生命周期 5 个
     #    T-013h 核查（先查后放）：派生不出任意工具 ——
@@ -356,15 +353,18 @@ SHARED_CAPABILITY_TOOL_KEYS: Dict[str, str] = {
     #    agent_spawn 构造的 parent_context 不含 "tier"（sub_agent.py:960）→ 落到
     #    sub_agent.py:241-247 的 tier_for_entry("sub_agent")，即 ENTRY_TIERS 里的 global。
     #    冒泡面被上面的类型白名单挡住，仍建议后续把父 tier 显式传下去。
-    "agent_spawn": "派生自己的子 Agent：工具集按类型白名单，派生不出任意工具",
-    "agent_spawn_and_wait": "派生并等待自己的子 Agent：同上，白名单受限",
-    "agent_cancel": "中止自己派出的子 Agent：生命周期管理",
-    "agent_pause_all": "全局暂停子 Agent（管理面，只挂起不执行任何工具）",
-    "agent_resume_all": "全局恢复子 Agent（管理面，只是让挂起的实例继续跑）",
 }
 
 # 创作正常流程的写工具：WRITE 默认只有 global，这些例外必须进 creative（否则创作残废）。
 CREATIVE_WRITE_ALLOW: Dict[str, str] = {
+    "add_outline": "大纲条目落库（2026-12-19 分级审计：写工具改 WRITE，仍须在域内可用）",
+    "ui_click_element": "可视化 AI 自动操作：点击元素会触发页面动作（2026-12-19 分级审计改 WRITE）",
+    "ui_type_text": "可视化 AI 自动操作：向输入框填内容（2026-12-19 分级审计改 WRITE）",
+    "agent_spawn": "派生自己的子 Agent：工具集按类型白名单（2026-12-19 分级审计改 WRITE）",
+    "agent_spawn_and_wait": "派生并等待自己的子 Agent（2026-12-19 分级审计改 WRITE）",
+    "agent_cancel": "中止自己派出的子 Agent（2026-12-19 分级审计改 WRITE）",
+    "agent_pause_all": "全局暂停子 Agent（2026-12-19 分级审计改 WRITE）",
+    "agent_resume_all": "全局恢复子 Agent（2026-12-19 分级审计改 WRITE）",
     "character.create": "创作核心：新建角色卡",
     "character.update": "创作核心：改角色卡",
     "update_character": "创作核心：更新角色信息（v10 现役名，本任务点名放开）",
@@ -391,6 +391,14 @@ CREATIVE_WRITE_ALLOW: Dict[str, str] = {
 # T-013f 按业务域重判：伏笔 / 时间线（foreshadowing.* / timeline.*）是**正文推进时**的动作，
 # 已移出孵化（见 CREATIVE_ONLY_TOOL_KEYS），孵化期只做设定录入与技能沉淀。
 INCUBATION_WRITE_ALLOW: Dict[str, str] = {
+    "add_outline": "大纲条目落库（2026-12-19 分级审计：写工具改 WRITE，仍须在域内可用）",
+    "ui_click_element": "可视化 AI 自动操作：点击元素会触发页面动作（2026-12-19 分级审计改 WRITE）",
+    "ui_type_text": "可视化 AI 自动操作：向输入框填内容（2026-12-19 分级审计改 WRITE）",
+    "agent_spawn": "派生自己的子 Agent：工具集按类型白名单（2026-12-19 分级审计改 WRITE）",
+    "agent_spawn_and_wait": "派生并等待自己的子 Agent（2026-12-19 分级审计改 WRITE）",
+    "agent_cancel": "中止自己派出的子 Agent（2026-12-19 分级审计改 WRITE）",
+    "agent_pause_all": "全局暂停子 Agent（2026-12-19 分级审计改 WRITE）",
+    "agent_resume_all": "全局恢复子 Agent（2026-12-19 分级审计改 WRITE）",
     "world_setting.create": "孵化域：录入世界观设定（立项期把设定落库）",
     "world_setting.update": "孵化域：修订世界观设定",
     "skill.save": "孵化域：方法论沉淀为技能",
@@ -787,166 +795,14 @@ def is_key_allowed(tier: AgentTier, key: str) -> bool:
     return ceiling_for(tier).allows(key, kind)
 
 
-def _denial_reason(tier: AgentTier, key: str, kind: KeyKind) -> Dict[str, str]:
-    higher = higher_tier_granting(key, kind)
-    label = TIER_LABELS[tier]
-    if higher is None:
-        return {
-            "key": key,
-            "kind": kind.value,
-            "reason": "'%s' 不是已注册的能力/工具键（登记于 agent_tier.GLOBAL_TOOL_KEYS / CAPABILITY_KEYS）" % key,
-            "granted_by": "",
-        }
-    return {
-        "key": key,
-        "kind": kind.value,
-        "reason": "'%s' 属于%s（%s）档能力，%s 只能在本档上限内收窄，不能放开"
-                  % (key, TIER_LABELS[higher], higher.value, label),
-        "granted_by": higher.value,
-    }
-
-
-def validate_grants(
-    tier: AgentTier,
-    capabilities: Optional[Dict[str, object]] = None,
-    tools: Optional[Iterable[str]] = None,
-    allow_terminal: bool = False,
-) -> List[Dict[str, str]]:
-    """把一份策略请求折算成逐项超限清单（空列表 = 全部在上限内）。
-
-    只校验「放开」方向（capabilities 值为真的键、白名单工具、allow_terminal），
-    关闭动作永远合法 —— 收窄不受限。
-    """
-    ceiling = ceiling_for(tier)
-    violations: List[Dict[str, str]] = []
-
-    for key, value in (capabilities or {}).items():
-        if not bool(value):
-            continue
-        if key not in CAPABILITY_KEYS:
-            item = _denial_reason(tier, key, KeyKind.CAPABILITY)
-            item["field"] = "capabilities"
-            violations.append(item)
-            continue
-        if key not in ceiling.capabilities:
-            item = _denial_reason(tier, key, KeyKind.CAPABILITY)
-            item["field"] = "capabilities"
-            violations.append(item)
-
-    seen = set()
-    for raw in (tools or []):
-        key = str(raw)
-        if key in seen:
-            continue
-        seen.add(key)
-        if key not in _global_tool_keys():
-            item = _denial_reason(tier, key, KeyKind.TOOL)
-            item["field"] = "autonomous_whitelist"
-            violations.append(item)
-            continue
-        if key not in ceiling.tools:
-            item = _denial_reason(tier, key, KeyKind.TOOL)
-            item["field"] = "autonomous_whitelist"
-            violations.append(item)
-
-    if allow_terminal and "terminal" not in ceiling.tools:
-        item = _denial_reason(tier, "terminal", KeyKind.TOOL)
-        item["field"] = "allow_terminal"
-        violations.append(item)
-
-    return violations
-
-
 # ============================================================
-# 风险分级（只用于把 ceiling 切成三档预设，不参与权限判定）
-# ============================================================
-
-# T-350 已把这两个在注册表里的等级从 READ 改成 DELETE（删档与语义一致）。
-# 本表保留为纵深防御：注册表若将来又被改回 READ，风险分级仍按语义纠正为 DESTRUCTIVE，
-# 不至于因为一行登记把删除类工具当只读（T-013e 同源校验的兜底）。
-_READ_MISLABELED_DESTRUCTIVE: FrozenSet[str] = frozenset({
-    "delete_novel", "cleanup_test_novels",
-})
-
-# 注册表权限 → 风险等级（不再手抄风险清单：改注册表权限即自动同步）
-_PERMISSION_TO_RISK: Dict[str, KeyRisk] = {
-    "READ": KeyRisk.READ,
-    "WRITE": KeyRisk.WRITE,
-    "DELETE": KeyRisk.DESTRUCTIVE,
-    "SYSTEM": KeyRisk.SYSTEM,
-}
-
-
-def risk_of(key: str) -> KeyRisk:
-    if key in CAPABILITY_KEYS:
-        return KeyRisk.HIGH_PRIVILEGE
-    if key in _READ_MISLABELED_DESTRUCTIVE:
-        return KeyRisk.DESTRUCTIVE
-    if key in SUBTIER_DENY_TOOLS:
-        # 伪只读 / 外设面 / 运维面：语义上按系统级对待（不只读无风险）
-        return KeyRisk.SYSTEM
-    permission = registry_tool_index().get(key)
-    return _PERMISSION_TO_RISK.get(str(permission or ""), KeyRisk.WRITE)
-
-
-def presets_for(tier: AgentTier) -> Dict[str, Dict[str, object]]:
-    """该档 ceiling 内的三档预设：保守（只读）/ 推荐（只读+普通写入）/ 宽松（本档全量）。"""
-    ceiling = ceiling_for(tier)
-    read_keys = sorted(k for k in ceiling.tools if risk_of(k) is KeyRisk.READ)
-    safe_write_keys = sorted(
-        k for k in ceiling.tools if risk_of(k) in (KeyRisk.READ, KeyRisk.WRITE)
-    )
-    return {
-        "conservative": {"capabilities": [], "tools": read_keys},
-        "recommended": {"capabilities": [], "tools": safe_write_keys},
-        "loose": {
-            "capabilities": sorted(ceiling.capabilities),
-            "tools": sorted(ceiling.tools),
-        },
-    }
-
-
-PRESET_LABELS: Dict[str, str] = {
-    "conservative": "保守",
-    "recommended": "推荐",
-    "loose": "宽松",
-}
-
-
-def describe_tier(tier: AgentTier) -> Dict[str, object]:
-    """档位元信息 + ceiling + 本档内被锁（显示但禁用）的键清单。"""
-    ceiling = ceiling_for(tier)
-    locked: List[Dict[str, str]] = []
-    if tier is not AgentTier.GLOBAL:
-        for key in CAPABILITY_KEYS:
-            if key not in ceiling.capabilities:
-                item = _denial_reason(tier, key, KeyKind.CAPABILITY)
-                locked.append(item)
-    return {
-        "tier": tier.value,
-        "label": TIER_LABELS[tier],
-        "description": TIER_DESCRIPTIONS[tier],
-        "ceiling": ceiling.to_dict(),
-        "locked_capabilities": locked,
-        "presets": presets_for(tier),
-        "preset_labels": dict(PRESET_LABELS),
-    }
-
-
-# ============================================================
-# 入口开关与入口 → 档位映射（T-013c）
+# 入口档位（已统一）
 # ------------------------------------------------------------
-# 三档门禁（T-013b）已就位，但「水源」在调用方：只有入口在建立会话时显式声明
-# tier，authorize_tool 才看得到档位。本段是唯一阀门：
-#   tier_enforcement_enabled()  开关解析（纯函数，env 可注入 → 可单测）
-#   ENTRY_TIERS                 入口名 → 档位（登记在案；未登记一律 global）
-#   resolve_entry_tier(entry)   入口 → AgentTier
-#   tier_for_entry(entry)       入口 → 传给 run_*_loop 的 tier 实参（开关关 → None）
-# 开关默认 "0"（关闭）：一律 global，线上行为与三档分层前逐位一致。
+# 权限只有一套（放手程度 + 只看不改 + 工单确认），不再分全局/孵化/创作场景，
+# 也不再有 AGENT_TIER_ENFORCEMENT 开关：所有入口一律 global 统一判定。
+# tier_for_entry 保留为唯一入口形态（调用方不写死档位），恒返回 None（= global）。
+# 内部 profile/会话作品围栏（防写串作品）与此无关，仍在 agent_runtime。
 # ============================================================
-
-TIER_ENFORCEMENT_ENV = "AGENT_TIER_ENFORCEMENT"
-
 _TRUTHY_ENV_VALUES: FrozenSet[str] = frozenset({"1", "true", "yes", "on"})
 
 
@@ -980,23 +836,8 @@ def _dotenv_lookup(key: str) -> Optional[str]:
     return _DOTENV_CACHE.get(key)
 
 
-def tier_enforcement_enabled(env: Optional[Dict[str, str]] = None) -> bool:
-    """AGENT_TIER_ENFORCEMENT 开关解析（纯函数；env 参数仅为单测注入，缺省读进程环境）。
-
-    默认关闭：未设置 / "0" / 空串 / 任何非真值 → False。
-    关闭态 = 一律 global（与三档分层前逐位一致）；只有显式 "1"/true/yes/on 才生效。
-    """
-    source = os.environ if env is None else env
-    raw = source.get(TIER_ENFORCEMENT_ENV)
-    if raw is None and env is None:
-        # 本仓没有 load_dotenv（backend/app 内零引用），pydantic 读 .env 并不会写进
-        # os.environ —— 所以直接读 .env 兜底，否则写进 .env 的开关会静默失效。
-        raw = _dotenv_lookup(TIER_ENFORCEMENT_ENV)
-    return str(raw or "0").strip().lower() in _TRUTHY_ENV_VALUES
-
-
 # T-013o：创作 AI 面板是否切到「服务端固定 creative 档」的新入口（默认 "0" = 走老路径）。
-# 与 AGENT_TIER_ENFORCEMENT 正交：这个开关只决定前端调哪个入口，不参与档位判定本身。
+# 这个开关只决定前端调哪个入口，不参与权限判定（权限已统一一套）。
 CREATIVE_AI_TIER_ENTRY_ENV = "CREATIVE_AI_TIER_ENTRY"
 
 
@@ -1005,7 +846,6 @@ def creative_ai_tier_entry_enabled(env: Optional[Dict[str, str]] = None) -> bool
 
     默认关闭：未设置 / "0" / 空串 / 任何非真值 → False，前端仍走 /api/ai/chat/stream，
     行为与今天逐位一致；只有显式 "1"/true/yes/on 才切到 /api/agent/chat*（creative 档）。
-    真值表与 .env 兜底和 tier_enforcement_enabled 完全一致，避免两个开关口径分叉。
     """
     source = os.environ if env is None else env
     raw = source.get(CREATIVE_AI_TIER_ENTRY_ENV)
@@ -1014,35 +854,9 @@ def creative_ai_tier_entry_enabled(env: Optional[Dict[str, str]] = None) -> bool
     return str(raw or "0").strip().lower() in _TRUTHY_ENV_VALUES
 
 
-# 入口名 → 档位。**只登记已核实归属的入口**；未登记入口一律 global（不猜、不放宽）。
-ENTRY_TIERS: Dict[str, AgentTier] = {
-    # /api/ai/*：全局 AI 助手（对话 / 流式工具循环 / 抽卡对比上下文增强）
-    "ai_chat": AgentTier.GLOBAL,
-    "ai_chat_stream": AgentTier.GLOBAL,
-    "ai_draw_card_compare": AgentTier.GLOBAL,
-    # 孵化域：/api/incubate/assistant（今天只 call_llm + 单次 web_search，不走工具循环，
-    # 此处为接线预留；一旦该入口改为工具循环，传入本键即得 incubation）
-    "incubate_assistant": AgentTier.INCUBATION,
-    # 创作域：creative_agent_loop 阻塞通道（/api/agent/run 等）
-    "agent_run": AgentTier.CREATIVE,
-    "agent_blocking_loop": AgentTier.CREATIVE,
-    # 子 Agent：由父会话派生，父档位未接线前按 global
-    "sub_agent": AgentTier.GLOBAL,
-}
-
-
-def resolve_entry_tier(entry: str) -> AgentTier:
-    """入口名 → 档位。未登记入口一律 global（默认档即全量上限，不会误伤）。"""
-    return ENTRY_TIERS.get(str(entry or "").strip(), AgentTier.GLOBAL)
-
-
 def tier_for_entry(entry: str) -> Optional[str]:
-    """入口 → 传给 run_assistant_tool_loop / CreativeAgentLoop.run 的 tier 实参。
+    """入口 → tier 实参。权限已统一一套，所有入口恒为 global（None）。
 
-    开关关闭 → None（= global，与今天逐位一致）；开关开启 → 该入口登记的档位字符串。
-    只返回字符串，不做任何运行时门禁判断（门禁仍在 agent_runtime.authorize_tool）。
+    entry 参数仅保留调用形态（入口名登记在调用处便于追溯），不再映射场景档位。
     """
-    if not tier_enforcement_enabled():
-        return None
-    return resolve_entry_tier(entry).value
-
+    return None

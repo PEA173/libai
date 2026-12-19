@@ -1,12 +1,11 @@
 """
 download_settings_store.py - 小说下载与导出全局配置存储（唯一真源）
 
-覆盖 5 大分组 + 默认保存目录：
+覆盖 4 大分组 + 默认保存目录：
 1. 段评导出（开关 / 最低点赞 / 每段条数 / EPUB 标记样式 / 分隔线 / 标题格式 / 导出说明 / 实际条数 / 书评页）
 2. EPUB 排版（卷目录分组 / 内嵌插图 / 图片兼容模式 / 分册导出 / 行距 / 段间距 / 封面首页）
-3. 封面与更新（导出时另存封面图片 / 自动检查已下载书籍更新）
+3. 封面（导出时另存封面图片）
 4. 出错重试与通知（重试次数 / 重试间隔 / 下载失败系统通知）
-5. 下载方式（长书整本批量接口分批取正文）
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 from typing import Any, Dict, Literal, Optional
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -111,17 +111,14 @@ class DownloadExportSettings(BaseModel):
     )
     epub_embed_cover: bool = Field(default=True, description="将封面内嵌到 EPUB 并作为第一页")
 
-    # 3. 封面与更新
+    # 3. 封面
     export_save_cover_image: bool = Field(default=False, description="导出时同时保存封面图片")
-    auto_check_book_updates: bool = Field(default=True, description="自动检查已下载书籍更新")
 
     # 4. 出错重试与通知
     retry_count: int = Field(default=0, ge=0, le=10, description="下载出错自动重试次数")
     retry_interval_seconds: int = Field(default=30, ge=5, le=3600, description="每次重试前等待秒数")
     notify_on_download_failure: bool = Field(default=False, description="下载失败时弹系统通知")
 
-    # 5. 下载方式
-    batch_download_long_books: bool = Field(default=False, description="长书先用整本接口分批取正文（200章以上）")
 
 
 class DownloadExportSettingsUpdate(BaseModel):
@@ -149,17 +146,22 @@ class DownloadExportSettingsUpdate(BaseModel):
     epub_paragraph_spacing: Optional[Literal["default", "0", "0.4", "0.6", "0.8", "1.0"]] = None
     epub_embed_cover: Optional[bool] = None
     export_save_cover_image: Optional[bool] = None
-    auto_check_book_updates: Optional[bool] = None
     retry_count: Optional[int] = Field(default=None, ge=0, le=10)
     retry_interval_seconds: Optional[int] = Field(default=None, ge=5, le=3600)
     notify_on_download_failure: Optional[bool] = None
-    batch_download_long_books: Optional[bool] = None
+
+
+# 读-改-写必须串行：设置页每个字段独立 PUT，并发到达时无锁会互相覆盖丢改动
+_SETTINGS_LOCK = threading.RLock()
 
 
 def _save_settings_to_disk(settings: DownloadExportSettings) -> None:
     os.makedirs(os.path.dirname(PREFERENCES_FILE), exist_ok=True)
-    with open(PREFERENCES_FILE, "w", encoding="utf-8") as f:
+    # 原子落盘：先写临时文件再替换，防并发/崩溃写出半截 JSON
+    tmp_path = f"{PREFERENCES_FILE}.tmp-{os.getpid()}-{threading.get_ident()}"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(settings.model_dump(), f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, PREFERENCES_FILE)
 
 
 def get_download_settings() -> DownloadExportSettings:
@@ -183,25 +185,37 @@ def get_download_settings() -> DownloadExportSettings:
 
 
 def update_download_settings(patch: Dict[str, Any]) -> DownloadExportSettings:
-    """合并更新并落盘保存下载与导出设置。"""
-    current = get_download_settings().model_dump()
-    for k, v in patch.items():
-        if v is not None:
-            current[k] = v
-    if not str(current.get("download_dir") or "").strip():
-        current["download_dir"] = ensure_root_novels_dir()
-    if not str(current.get("export_dir") or "").strip():
-        current["export_dir"] = ensure_root_exports_dir()
-    updated = DownloadExportSettings(**current)
-    _save_settings_to_disk(updated)
-    return updated
+    """合并更新并落盘保存下载与导出设置（加锁串行，防并发 PUT 互相覆盖）。"""
+    with _SETTINGS_LOCK:
+        current = get_download_settings().model_dump()
+        for k, v in patch.items():
+            if v is not None:
+                current[k] = v
+        if not str(current.get("download_dir") or "").strip():
+            current["download_dir"] = ensure_root_novels_dir()
+        if not str(current.get("export_dir") or "").strip():
+            current["export_dir"] = ensure_root_exports_dir()
+        updated = DownloadExportSettings(**current)
+        _save_settings_to_disk(updated)
+        return updated
 
 
 def reset_download_settings() -> DownloadExportSettings:
     """恢复全部下载与导出设置为默认值并落盘。"""
-    defaults = DownloadExportSettings(
-        download_dir=ensure_root_novels_dir(),
-        export_dir=ensure_root_exports_dir(),
-    )
-    _save_settings_to_disk(defaults)
-    return defaults
+    with _SETTINGS_LOCK:
+        defaults = DownloadExportSettings(
+            download_dir=ensure_root_novels_dir(),
+            export_dir=ensure_root_exports_dir(),
+        )
+        _save_settings_to_disk(defaults)
+        return defaults
+
+
+def get_configured_download_dir() -> str:
+    """用户在设置里选的小说下载目录（下载管线与 TXT/EPUB 导出共用此落点）。"""
+    return get_download_settings().download_dir
+
+
+def get_configured_export_dir() -> str:
+    """用户在设置里选的通用导出目录（对话导出等）。"""
+    return get_download_settings().export_dir

@@ -65,10 +65,11 @@ def test_estimate_ample_vram_offloads_all():
 def test_estimate_tight_vram_offloads_partial():
     out = vd.estimate_gpu_layers(1.5, int(4.4 * GB), 28)
     assert 0 < out["offloaded"] < 28
-    # 单层 ≈ 4.4GB × 0.9 / 28 = 0.141GB；预算 = 1.5 - 0.5 = 1.0GB → 7 层
+    # 单层 ≈ 4.4GB × 0.9 / 28 = 0.141GB；预留与真源对齐 = KV(4K)+固定开销 = 1.25GB
+    # 预算 = 1.5 - 1.25 = 0.25GB → 1 层
     assert out["per_layer_gb"] == pytest.approx(0.141, abs=0.002)
-    assert out["budget_gb"] == pytest.approx(1.0, abs=0.01)
-    assert out["offloaded"] == 7
+    assert out["budget_gb"] == pytest.approx(0.25, abs=0.01)
+    assert out["offloaded"] == 1
 
 
 # ---------- T-026-04 估算：模型信息缺失 → 回退 999 且 estimated=True ----------
@@ -161,7 +162,7 @@ def test_runtime_sentinel_999_estimates_instead(monkeypatch):
     info = rt.resolved_gpu_layers()
     assert info["estimated"] is True
     assert info["total"] == 28
-    assert info["offloaded"] == 26  # (4.3 - 0.5) / 0.141 = 26
+    assert info["offloaded"] == 21  # (4.3 - 1.25 真源预留) / 0.141 = 21
     assert info["offloaded"] < info["total"]
 
 
@@ -208,7 +209,7 @@ def test_start_passes_estimated_gpu_layers(monkeypatch):
     cmd = captured["cmd"]
     assert "--gpu-layers" in cmd
     layers = int(cmd[cmd.index("--gpu-layers") + 1])
-    assert layers == 26  # 估算值，不再是硬编码 999
+    assert layers == 21  # 估算值（真源预留口径），不再是硬编码 999
     assert rt.gpu_layers["total"] == 28
     assert rt.gpu_layers["estimated"] is True
 

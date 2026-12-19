@@ -11,7 +11,7 @@
  *
  * 断言口径（a–h 逐条真跑，不靠"源码看着像"）：
  *   a. 三个面板底行**都有**这颗控件（各自真挂载，DOM 断言 testid + 位置在 data-composer-row 里）；
- *   b. 三处来自**同一个**共享件（源码断言：三份面板都 import 并渲染 ComposerWebSearchToggle）；
+ *   b. 三处来自**同一个**共享件（源码断言：现存面板都 import 并渲染 ComposerWebSearchToggle）；
  *   c. 旧位置（全局顶部工具区 / 孵化工具区）**0 命中**，且每面板只有一颗（不许复制成两颗）；
  *   d. 请求体 web_search 三态映射正确（true / false / 不传）；
  *   e. 状态持久化**共用一个存储键**（三面板读同一个 store，切换即刻同步）；
@@ -45,11 +45,8 @@ vi.mock('@/components/ContextBudgetBar', () => ({
 }));
 
 import AIChatPanel from '@/views/editor/AIChatPanel';
-import AICopilotPanel from '@/components/incubation/AICopilotPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
-import type { IncubationProject } from '@/types/incubation';
-import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import {
   COMPOSER_WEB_TESTID,
   WEB_SEARCH_STORAGE_KEY,
@@ -73,7 +70,6 @@ const readSrc = (rel: string) => readFileSync(resolve(SRC, rel), 'utf-8');
 const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const GLOBAL_SRC = readSrc('components/GlobalAIAssistant.tsx');
-const INCUBATION_SRC = readSrc('components/incubation/AICopilotPanel.tsx');
 const CREATIVE_SRC = readSrc('views/editor/AIChatPanel.tsx');
 const SHARED_SRC = readSrc('components/ai/ComposerWebSearchToggle.tsx');
 
@@ -110,26 +106,6 @@ const theme = {
   accentHover: 'var(--ds-accent-hover)',
 };
 
-const project = () =>
-  ({
-    project_id: 'ip_t364',
-    current_stage: 'world',
-    blueprint: { channel: 'male', category: '都市高武', title: '测试项目' },
-    stage_contents: { world: { fields: { cognition: '单一变量推演' } } },
-    ai_content: {},
-    ai_versions: {},
-    user_versions: {},
-    stage_progress: {},
-    source_processing_status: {},
-    selected_sources: [],
-    created_at: '2026-09-30T00:00:00.000Z',
-    updated_at: '2026-09-30T00:00:00.000Z',
-  }) as unknown as IncubationProject;
-
-const autoSave = () =>
-  ({ schedule: vi.fn(), status: 'idle', flushNow: vi.fn(), retry: vi.fn() }) as unknown as ReturnType<
-    typeof useAutoSaveIncubation
-  >;
 
 /** 三个面板各自真挂载（全局/孵化是 portal 到 body，故一律在 document.body 上查） */
 const PANELS = [
@@ -145,21 +121,6 @@ const PANELS = [
         <MemoryRouter>
           <App>
             <GlobalAIAssistant />
-          </App>
-        </MemoryRouter>,
-      );
-    },
-  },
-  {
-    id: 'incubation',
-    label: '孵化面板',
-    composer: 'incubation-composer',
-    mount: () => {
-      useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-      return render(
-        <MemoryRouter>
-          <App>
-            <AICopilotPanel project={project()} isDark autoSave={autoSave()} />
           </App>
         </MemoryRouter>,
       );
@@ -215,7 +176,7 @@ afterEach(async () => {
   await new Promise((r) => setTimeout(r, 0));
 });
 
-describe('T-364 a) 三个面板的输入卡底行都有联网控件（参数化 3 例）', () => {
+describe('T-364 a) 现存面板的输入卡底行都有联网控件', () => {
   it.each(PANELS.map((p) => [p.id, p] as const))('%s：底行出现 ai-composer-web-search，且位于 data-composer-row 里', (_id, panel) => {
     panel.mount();
 
@@ -233,9 +194,9 @@ describe('T-364 a) 三个面板的输入卡底行都有联网控件（参数化 
   });
 });
 
-describe('T-364 b) 三处控件来自同一个共享件（源码断言）', () => {
-  it('三份面板都 import 并渲染 ComposerWebSearchToggle，且没有第二份实现', () => {
-    for (const src of [GLOBAL_SRC, INCUBATION_SRC, CREATIVE_SRC]) {
+describe('T-364 b) 控件来自同一个共享件（源码断言）', () => {
+  it('现存面板都 import 并渲染 ComposerWebSearchToggle，且没有第二份实现', () => {
+    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
       const code = stripComments(src);
       // 三处路径写法不同（同级 / 别名 / 上两级），但模块只有一个
       const fromShared =
@@ -248,7 +209,7 @@ describe('T-364 b) 三处控件来自同一个共享件（源码断言）', () =
     // 共享件是唯一实现：联网图标只画在共享件里，面板不得自己再画一颗联网按钮
     const paths = 'M12 2a15.3 15.3 0 0 1 4 10';
     expect(SHARED_SRC.split(paths).length - 1).toBe(1);
-    for (const src of [GLOBAL_SRC, INCUBATION_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
       const code = stripComments(src);
       // 面板不许手写 DOM 标记（标记由共享件自己写，漏接共享件就查不到）
       expect(code).not.toContain('data-ai-capability="web-search"');
@@ -281,11 +242,6 @@ describe('T-364 c) 旧位置 0 命中，且每个面板只有一颗', () => {
     expect(code).not.toContain('webSearchMode: s.webSearchMode');
   });
 
-  it('孵化工具区不再有联网按钮（源码 0 命中）', () => {
-    const code = stripComments(INCUBATION_SRC);
-    expect(code).not.toContain('incubation-web-search');
-    expect(code).not.toContain('handleToggleWebSearch');
-  });
 });
 
 describe('T-364 d) 请求体 web_search 三态（开 / 关 / 自判）', () => {
@@ -301,11 +257,9 @@ describe('T-364 d) 请求体 web_search 三态（开 / 关 / 自判）', () => {
     expect(nextWebSearchMode('off')).toBe('auto');
   });
 
-  it('三处调用点都把三态映射进请求体（源码断言，防"D 档硬编码 true"）', () => {
+  it('两处调用点都把三态映射进请求体（源码断言，防"D 档硬编码 true"）', () => {
     // 创作：ChapterEditor → aiApi（webSearch）
     expect(stripComments(readSrc('views/editor/ChapterEditor.tsx'))).toContain('webSearch: webSearchPayload(webSearchMode)');
-    // 孵化：AICopilotPanel → runAssistantChat
-    expect(stripComments(INCUBATION_SRC)).toContain('webSearch: webSearchPayload(webSearchMode)');
     // 全局：入口 3 处
     const g = stripComments(GLOBAL_SRC);
     const hits = (g.match(/webSearch: webSearchPayload\(webSearchMode\)/g) || []).length;
@@ -358,16 +312,14 @@ describe('T-364 e) 状态持久化共用一个存储键', () => {
     expect(localStorage.getItem(WEB_SEARCH_STORAGE_KEY)).toBe('on');
   });
 
-  it('三份面板源码里没有各自的私有键（旧的 incubate_copilot_web_search 已消失）', () => {
-    expect(stripComments(INCUBATION_SRC)).not.toContain('incubate_copilot_web_search');
-    expect(stripComments(INCUBATION_SRC)).toContain('useWebSearchMode');
+  it('面板源码里没有各自的私有键', () => {
     expect(stripComments(readSrc('views/editor/ChapterEditor.tsx'))).toContain('useWebSearchMode');
     expect(stripComments(GLOBAL_SRC)).toContain('useWebSearchMode');
   });
 });
 
 describe('T-364 f) 文案与图标一致', () => {
-  it('三个面板底行那颗的文案/提示逐字来自 plainCopy，同一句', () => {
+  it('现存面板底行那颗的文案/提示逐字来自 plainCopy，同一句', () => {
     for (const panel of PANELS) {
       panel.mount();
       const toggle = document.body.querySelector('[data-testid="' + COMPOSER_WEB_TESTID + '"]') as HTMLElement;
@@ -403,7 +355,7 @@ describe('T-364 g) 窄屏 320px 底行不溢出（结构契约）', () => {
     expect(anatomy).toContain('data-composer-row');
 
     // 真挂载一例，量一下文本长度上限：底行那颗的字面量必须短（最长 6 个字符 + 分隔符）
-    PANELS[2].mount();
+    PANELS[1].mount();
     const toggle = document.body.querySelector('[data-testid="' + COMPOSER_WEB_TESTID + '"]') as HTMLElement;
     const text = (toggle.textContent || '').trim();
     expect(text.length).toBeLessThanOrEqual(8);
@@ -413,12 +365,12 @@ describe('T-364 g) 窄屏 320px 底行不溢出（结构契约）', () => {
 });
 
 describe('T-364 共享能力清单登记', () => {
-  it('webSearch 登记为 shared：owner 是共享件，三面板都必需（无豁免）', () => {
+  it('webSearch 登记为 shared：owner 是共享件，现存面板都必需（无豁免）', () => {
     const spec = AI_PANEL_CAPABILITIES.find((c) => c.key === 'web-search');
     expect(spec).toBeTruthy();
     expect(spec!.owner).toBe('components/ai/ComposerWebSearchToggle.tsx');
     expect(spec!.dom).toEqual({ kind: 'capability', value: 'web-search' });
-    for (const panel of ['global', 'incubation', 'creative'] as const) {
+    for (const panel of ['global', 'creative'] as const) {
       expect(capabilityExemption(spec!, panel)).toBeNull();
       expect(requiredCapabilities(panel).some((c) => c.key === 'web-search')).toBe(true);
     }

@@ -23,10 +23,43 @@ export interface DiskHealthInfo {
   error?: string;
 }
 
+export interface CacheHealthInfo {
+  mode: 'external' | 'in_process';
+  state: 'external_connected' | 'in_process' | 'external_unreachable' | 'external_conflict' | 'in_process_failed';
+  label: string;
+  summary: string;
+  level: 'ok' | 'warning';
+  is_problem: boolean;
+  explicit_external: boolean;
+  used_memory_human?: string;
+}
+
+export interface LocalEngineHealthInfo {
+  state: 'running' | 'installed_not_running' | 'not_installed';
+  label: string;
+  summary: string;
+  level: 'ok' | 'warning';
+  is_problem: boolean;
+  wanted: boolean;
+  downloaded_count?: number;
+  selected_local?: boolean;
+  /** 模型真状态五态（与健康诊断同真源 health_state）：引擎在线 ≠ 有模型可用 */
+  model_state?: 'no_model' | 'installed_not_loaded' | 'loading' | 'running' | 'engine_not_running' | 'engine_not_installed';
+  model_label?: string;
+  model_tone?: 'neutral' | 'processing' | 'success' | 'warning';
+  installed_count?: number;
+  loaded_count?: number;
+  loaded_models?: string[];
+}
+
 export interface HealthStatus {
   app_db: DbHealthInfo;
   crawler_db: DbHealthInfo;
   redis: RedisHealthInfo;
+  /** 与健康诊断同真源的缓存判定（进程内/外部）；旧后端可能缺失 */
+  cache?: CacheHealthInfo;
+  /** 与健康诊断同真源的本地引擎判定（运行中/已安装未启动/未安装） */
+  local_engine?: LocalEngineHealthInfo;
   disk: DiskHealthInfo;
 }
 
@@ -64,6 +97,8 @@ export interface DiagnoseResult {
   healthy: boolean;
   checked_at: string;
   summary: { error: number; warning: number; ok: number; incomplete?: number };
+  /** 按问题条目计的顶部计数（与问题列表一致，信息级不计） */
+  issue_counts?: { error: number; warning: number; incomplete: number };
   checks?: HealthCheckRecord[];
   issues: HealthIssue[];
 }

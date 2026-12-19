@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { Card, Button, Tag, Typography, Empty, Collapse, message } from 'antd';
+import { Card, Button, Tag, Typography, Collapse, message } from 'antd';
 import {
   DEFAULT_REFINE_DIMS, REFINE_DIM_DEFS,
   buildBookDimSections, buildBookHeadline,
@@ -25,6 +25,7 @@ import InspirationSourceProcessor from '@/views/incubation/InspirationSourceProc
 import AIIdeationSourceProcessor from '@/views/incubation/AIIdeationSourceProcessor';
 import AutoIncubationPanel from '@/components/incubation/AutoIncubationPanel';
 import { readInsightSource } from '@/utils/insightSource';
+import { shouldAutoCompleteSource } from '@/utils/incubationAdaptive';
 import InsightReportSourcePanel from './InsightReportSourcePanel';
 
 const { Text, Paragraph } = Typography;
@@ -267,12 +268,12 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
       }
       for (const s of dimSections) parts.push(`〔${s.label}〕${s.text}`);
       if (!dimSections.length) parts.push(`《${title}》（所选维度在本书均无数据）`);
-      // V26.6: 稀有度——按拆书资产丰富度自动评定（事件卡+结构报告=SSR；仅结构报告=SR；仅基因=R）
+      // V26.6: 拆解完整度（不是品质评级）：事件卡+结构报告=拆得全；仅结构报告=拆了结构；只有要点=只有要点
       const evN = deconCard ? ((deconCard.coverage?.eventCards ?? deconCard.coverage?.event_cards ?? []).length) : 0;
       const deconTechN = deconCard
         ? ((deconCard.coverage?.report?.reusable_techniques ?? deconCard.coverage?.report?.reusableTechniques ?? []) as unknown[]).length
         : 0;
-      const rarity = !deconCard ? undefined : (evN > 0 && deconTechN > 0 ? 'SSR' : deconTechN > 0 ? 'SR' : 'R');
+      const rarity = !deconCard ? undefined : (evN > 0 && deconTechN > 0 ? '拆得全' : deconTechN > 0 ? '拆了结构' : '只有要点');
       out.push({
         id: `book:${title}`,
         type: rankingCard ? 'ranking' : 'book_analysis',
@@ -302,6 +303,30 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
     }
     return out;
   }, [project.ai_content, cardToText, refineDims, bookDimOverrides]);
+
+  // 批4C 自适应：来源已有产出素材即自动标已处理，不再等作者手动点「确认完成」；
+  // 无产出仍走手动「确认跳过」，不冒充已产出。每来源只自动写一次。
+  const autoCompletedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const status = project.source_processing_status ?? {};
+    const next = { ...status };
+    let changed = false;
+    for (const key of selectedSources) {
+      const produced = materials.filter((m) => {
+        if (key === 'inspiration_ideation') return m.type === 'inspiration' || m.type === 'ai_ideation';
+        if (key === 'ranking') return m.hasRanking || m.type === 'ranking' || m.origin === 'ranking';
+        if (key === 'book_analysis') return Boolean(m.hasDecon && m.origin !== 'ranking') || (m.type === 'book_analysis' && m.origin !== 'ranking');
+        return false;
+      }).length;
+      if (shouldAutoCompleteSource(produced, status[key] === 'completed') && !autoCompletedRef.current.has(key)) {
+        autoCompletedRef.current.add(key);
+        next[key] = 'completed';
+        changed = true;
+      }
+    }
+    if (changed) autoSave.schedule({ source_processing_status: next }, { flush: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [materials, selectedSources, project.source_processing_status]);
 
   // 来源数量上抛到外层阶段标题（双层标题合并后由外层统一展示）
   useEffect(() => {
@@ -362,7 +387,8 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
     window.open(path, '_blank');
   };
 
-  /** 来源处理器完成后标记该来源为「已完成」（左栏来源资料同步显示 ✓） */
+  /** 来源处理器完成/跳过：手动确认记录。产出计数按素材自动算，
+   *  手动确认但无产出时界面标「已确认跳过」，不冒充已产出。 */
   const handleSourceComplete = (sourceKey: CreationSourceKey) => {
     autoSave.schedule(
       {
@@ -373,42 +399,43 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
       },
       { flush: true }
     );
-    message.success(`「${CREATION_SOURCE_MAP[sourceKey]?.title || sourceKey}」已标记完成`);
+    message.success(`「${CREATION_SOURCE_MAP[sourceKey]?.title || sourceKey}」已确认处理完毕`);
   };
 
-  if (selectedSources.length === 0) {
-    return (
-      <Card
-        style={{
-          borderRadius: 12,
-          border: '1px solid var(--ds-border)',
-          background: 'var(--ds-surface)',
-          padding: '24px',
-        }}
-      >
-        <Empty
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description="尚未选择创作来源"
-        >
-          <Button
-            type="primary"
-            onClick={() => {
-              // V28: 修复死按钮——原 onNavigate('source') 在已处于来源阶段时循环指向自身，
-              // 毫无反应。现在打开左侧「添加创作来源」Modal（CustomEvent → SourcePanel 监听）
-              window.dispatchEvent(new CustomEvent('incubation:open-add-source'));
-            }}
-            style={{ background: 'var(--ds-primary)', borderColor: 'var(--ds-primary)' }}
-          >
-            添加创作来源
-          </Button>
-        </Empty>
-      </Card>
-    );
-  }
+  const toggleSourceSelection = (key: CreationSourceKey) => {
+    const has = selectedSources.includes(key);
+    const next = has
+      ? selectedSources.filter((k) => k !== key)
+      : [...selectedSources, key];
+    if (next.length === 0) {
+      message.warning('至少保留一个创作来源');
+      return;
+    }
+    autoSave.schedule({ selected_sources: next }, { flush: true });
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* 各来源专属工作台（灵感双输入 / 扫榜选书 / 拆书上传+解构）。
+      {/* 添加/移除创作来源（此前扫榜/拆书处理器在但工作区无添加入口，空态事件无人监听） */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ds-text-primary)' }}>创作来源</span>
+        {(['inspiration_ideation', 'ranking', 'book_analysis'] as CreationSourceKey[]).map((key) => {
+          const active = selectedSources.includes(key);
+          return (
+            <Button
+              key={key}
+              size="small"
+              type={active ? 'primary' : 'default'}
+              onClick={() => toggleSourceSelection(key)}
+              style={{ borderRadius: 999 }}
+            >
+              {active ? '✓ ' : '+ '}{CREATION_SOURCE_MAP[key]?.title || key}
+            </Button>
+          );
+        })}
+        <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>点选添加/移除来源工作台</span>
+      </div>
+      {/* 各来源专属工作台（灵感双输入 / 扫榜选书 / 拆书上传+拆解）。
           标题已合并到外层阶段标题「创作来源」——原先内外两层标题+说明重复占约 145px，
           来源数量改由 onSourceCountChange 上抛到外层标题旁展示。 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -473,15 +500,14 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
                   >
                     <span style={{ lineHeight: 1 }}>{SOURCE_TYPE_ICONS[sourceKey] || <FileTextOutlined />}</span>
                     <Text strong style={{ fontSize: 15 }}>{meta?.title || sourceKey}</Text>
-                    {done ? (
-                      <Tag color="green" style={{ margin: 0, fontSize: 10 }}>已完成</Tag>
+                    {produced > 0 ? (
+                      <Tag color="success" style={{ margin: 0, fontSize: 10 }}>已产出 {produced} 份素材</Tag>
+                    ) : done ? (
+                      <Tag color="default" style={{ margin: 0, fontSize: 10 }}>已确认跳过（无产出）</Tag>
                     ) : hasContent ? (
                       <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>已有内容</Tag>
                     ) : (
                       <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>待处理</Tag>
-                    )}
-                    {produced > 0 && (
-                      <Tag color="success" style={{ margin: 0, fontSize: 10 }}>已产出 {produced} 份素材</Tag>
                     )}
                     {!open && meta?.description && (
                       <Text type="secondary" style={{ fontSize: 12 }}>{meta.description}</Text>
@@ -520,7 +546,7 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
                         处理 / 补充
                       </Button>
                       <Button size="small" style={{ marginLeft: 8 }} onClick={() => handleSourceComplete(sourceKey)}>
-                        标记完成
+                        确认跳过此来源
                       </Button>
                     </div>
                   </div>
@@ -542,7 +568,7 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
                 <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ds-text-secondary)' }}>
                   {project.blueprint?.story_length === 'short'
                     ? 'AI 全自动孵化（一键生成短篇骨架：定位 → 标题与导语 → 人设 → 节拍大纲）'
-                    : 'AI 全自动孵化（一键生成后续 7 步 · 支持手动修改）'}
+                    : 'AI 全自动孵化（一键生成长篇后续骨架 · 支持手动修改）'}
                 </span>
               ),
               children: <AutoIncubationPanel project={project} isDark={isDark} autoSave={autoSave} />,

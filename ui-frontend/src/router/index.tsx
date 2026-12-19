@@ -133,7 +133,7 @@ const routeConfig = [
   /* 创作中心 - 统一编辑器入口 */
   { path: '/chapters/:id', element: <SuspenseWrap><ChapterEditor /></SuspenseWrap> },
   /* 创作中心 - 核心工具工作台（novelId 即 reader 库小说 id，缺省落到人物关系） */
-  { path: '/chapters/:novelId/tools', element: <Navigate to="graph" replace /> },
+  { path: '/chapters/:novelId/tools', element: <Navigate to="outline" replace /> },
   { path: '/chapters/:novelId/tools/:tool', element: <SuspenseWrap><ToolsLayout /></SuspenseWrap> },
 
   /* AI工具箱 */
@@ -160,8 +160,7 @@ const routeConfig = [
   { path: '/market', element: <SuspenseWrap><MarketRadar /></SuspenseWrap> },
 
   /* 漫剧工坊（旧 /ai/comic 空壳已删，这里是带后端支撑的新实现，不复用旧地址） */
-  /* 漫剧工坊：入口上锁时两条地址都只渲染锁屏页（手打 projectId 也一样落到锁屏）。
-     开关在 constants/dramaAccess.ts，是唯一一处判据。 */
+  /* 漫剧工坊：已全链路放行，两条地址直接渲染工坊（旧锁屏页/开关常量已删）。 */
   {
     path: '/creative/drama',
     element: <KeepAliveRoute cacheKey="route:drama"><DramaWorkshop /></KeepAliveRoute>,

@@ -11,3 +11,6 @@ openpyxl==3.1.5
 
 # 设定集 pdf 导出（含中文 CID 字体）
 reportlab==4.2.5
+
+# 小说 EPUB 导出（epub_exporter；缺失时导出端点导入即失败）
+EbookLib==0.21

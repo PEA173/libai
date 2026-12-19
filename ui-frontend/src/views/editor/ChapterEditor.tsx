@@ -2,28 +2,15 @@
 import { useDebouncedCallback } from '../../hooks/useDebounce';
 import {
   Button,
-  Tooltip,
+  Popover,
   Input,
   Modal as AntModal,
   Skeleton,
 } from 'antd';
-import {
-  DatabaseOutlined,
-  RobotOutlined,
-} from '@ant-design/icons';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useNovelStore, getCachedChapterContent, setCachedChapterContent } from '../../stores/useNovelStore';
 import SafeErrorBoundary from '../../components/SafeErrorBoundary';
-import { useWorkbenchConsoleStore } from '../../stores/useWorkbenchConsoleStore';
 import { useWordCountStats } from '../../hooks/useWordCountStats';
-import {
-  loadNovelChatSessions,
-  saveNovelChatSessions,
-  newNovelSession,
-  MAX_NOVEL_CHAT_SESSIONS,
-  type NovelChatSession,
-} from '../../stores/useChatHistoryStore';
-import { deriveChatTitle } from '../../components/ai/chatSessionModel';
 import { CTX_ACTION_EVENT, type ContextActionDetail } from '../../components/context-menu/actions';
 
 import { usePageCapability } from '../../hooks/usePageCapability';
@@ -33,7 +20,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import ExternalChangeBanner from '@/components/editor/ExternalChangeBanner';
 import AutoRefreshToggle from '@/components/editor/AutoRefreshToggle';
 import StarterKit from '@tiptap/starter-kit';
-import { smartFormatNovelContent } from '../../utils/textFormatter';
+import { planKeepFormatCleanup, smartFormatNovelContent } from '../../utils/textFormatter';
 import Highlight from '@tiptap/extension-highlight';
 import TextAlign from '@tiptap/extension-text-align';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -51,18 +38,14 @@ import EditorDrawerCluster from './components/EditorDrawerCluster';
 import EditorPluginDrawer from './components/EditorPluginDrawer';
 import FloatingOutlinePanel from './components/FloatingOutlinePanel';
 import OutlineManagementPanel from './OutlineManagementPanel';
-import { AssistantHeaderTools } from '@/components/ai/AssistantHeaderTools';
 import EditorFindReplaceBar from './EditorFindReplaceBar';
 import { getGovernanceRules, deleteGovernanceRule } from '../../utils/governance';
 import { policyApi } from '../../api/policy';
 import type { ExtractedCharacter, ExtractedWorldNode } from '../../api/creative';
-import { aiChat, aiChatStream } from '../../api/ai';
-import { resolveCreativePanelEndpoint } from '../../api/agentTierEntry';
 import { type Meme } from '../../api/meme';
 import {
   getActiveStyleProfile,
   setActiveStyleProfile,
-  injectStyleToPrompt,
   type StyleProfile,
 } from '../../utils/styleProfile';
 import { DS_Z } from '@/design-system/tokens/layers';
@@ -70,7 +53,7 @@ import { DS_Z } from '@/design-system/tokens/layers';
 /* ========== 共享类型与常量 ========== */
 import type {
   ChapterItem,
-  MemoItem, AIMessage, ChatAnchor,
+  MemoItem,
 } from './editorTypes';
 import {
   mockMemos, getThemedColors,
@@ -87,56 +70,68 @@ import {
   ChapterContinuationModal,
   ChapterWorkbenchResizer,
   ChapterWorkbenchPanel,
-  ChapterAiPanel,
 } from './chapter';
-import { useWebSearchMode, webSearchPayload } from '@/components/ai/ComposerWebSearchToggle';
+import { useWebSearchMode } from '@/components/ai/ComposerWebSearchToggle';
+import { useLeaderMode } from '@/components/ai/ComposerLeaderModeToggle';
 // P1-7：作者规则两态 —— 与联网同一颗家族、同一份存储纪律（真源在共享件）
-import { useAuthorRulesMode, authorRulesPayload } from '@/components/ai/ComposerAuthorRulesToggle';
-import { useGlobalAIAssistantStore, computeEffectivePanelWidth } from '@/stores/useGlobalAIAssistantStore';
-import InlineAIPopup from './InlineAIPopup';
+import { useAuthorRulesMode } from '@/components/ai/ComposerAuthorRulesToggle';
+import { useGlobalAIAssistantStore, computeEffectivePanelWidth, chatListWidthFor } from '@/stores/useGlobalAIAssistantStore';
+import InlineAIPopup, { INLINE_POPUP_CLOSE_EVENT } from './InlineAIPopup';
+import { useRegisterShortcutHandler } from '../../hooks/useKeyboardShortcuts';
+import { editorLineWidthOption, useEditorLineWidth } from './lineWidthPrefs';
+import {
+  atmosphereOpacity, atmosphereOption, effectiveAtmosphereSource, useAtmospherePrefs,
+} from './atmospherePrefs';
+import { readAtmosphereImage, fetchAtmosphereImage, uploadAtmosphereFile, ATMOSPHERE_IMG_EVENT } from './atmosphereImage';
 import { AnnotationThreeWaysModal, ChapterLedgerSettleModal } from './AnnotationThreeWaysModal';
 import AiChangeBar from './AiChangeBar';
 import EntityWritebackCard from './EntityWritebackCard';
 import EditorMemoPanel from './EditorMemoPanel';
+import EditorAppearancePopover from './components/EditorAppearancePopover';
+import { useReadingPrefs } from '../reader/readingPrefs';
 
 /* ========== 提取的自定义 Hooks ========== */
 import { useInlineAI } from './hooks/useInlineAI';
 import { useChapterSave } from './hooks/useChapterSave';
 import { useWriteStream } from './hooks/useWriteStream';
 import { useDebateStore } from '../../stores/useDebateStore';
-import { debateApi } from '../../api/debate';
 
 /* ========== 提取的子面板组件 ========== */
 import { SwarmRoundtablePanel } from './SwarmRoundtablePanel';
 
 /* ========== 编辑器侧边栏面板组件 ========== */
 import SidebarDirectory from './SidebarDirectory';
-import { ExplorerSlot } from '../../components/layout/ExplorerHost';
+import WorkMaterialsTree from './WorkMaterialsTree';
+import type { OutlinePanelTab } from './workMaterials';
 import { StatusBarSlot } from '../../components/layout/StatusBarHost';
 import EditorStatusBar from './EditorStatusBar';
+import EditorHealthStrip, { EDITOR_HEALTH_PINNED_KEY } from './EditorHealthStrip';
+import EditorBottomDock from './components/EditorBottomDock';
+const GuardPanel = lazy(() => import('./GuardPanel'));
 import ChapterNavigationFooter from './components/ChapterNavigationFooter';
 import PolicySettingsDrawer from './components/PolicySettingsDrawer';
 import {
   P1_PANEL_AI_WIDTH_KEY,
   readP1Number,
   writeP1,
-  buildSmartChapterContext,
 } from './chapterEditorHelpers';
 const InspirationSelectorDrawer = lazy(() => import('./InspirationSelectorDrawer'));
 import { createInspiration } from '../../api/inspirationBox';
-import { classifyAIError } from '@/utils/aiErrorHandler';
-import { buildFailureInfo } from '@/components/ai/failureCopy';
-import { useConnectionStore } from '@/stores/useConnectionStore';
 import { useEditorAIAdapter } from './hooks/useEditorAIAdapter';
 
 /* ========== 主组件 ========== */
 function ChapterEditorInner() {
   /* ---- 主题状态（Selector 模式，避免不必要的重渲染） ---- */
   const currentTheme = useSettingsStore((state) => state.theme);
-  const uiDensity = useSettingsStore((state) => state.uiDensity);
-  const setUiDensity = useSettingsStore((state) => state.setUiDensity);
   const worldBackdropEnabled = useSettingsStore((state) => state.worldBackdropEnabled);
-  const setWorldBackdropEnabled = useSettingsStore((state) => state.setWorldBackdropEnabled);
+  /* B3 纸面字号/背景真源 readingPrefs（与阅读预览共用）；B1 目录自动更新
+     订阅提升到顶层，开关 UI 随目录列折叠卸载也不丢订阅 */
+  const [readingPrefs] = useReadingPrefs();
+  const autoRefresh = useNovelStore((state) => state.autoRefresh);
+  const startAutoRefresh = useNovelStore((state) => state.startAutoRefresh);
+  useEffect(() => {
+    if (autoRefresh) startAutoRefresh();
+  }, [autoRefresh, startAutoRefresh]);
   const isDark = currentTheme === 'dark';
   const THEME = useMemo(() => getThemedColors(isDark), [isDark]);
 
@@ -225,15 +220,21 @@ function ChapterEditorInner() {
      （2026-09-30 用户实测：切书后目录与正文仍是《人在高武》内容）。
      改为按 nid 记录已加载书目；切书时同步 currentNovel 并清选中态。 ---- */
   const hydratedNovelIdRef = useRef<string>('');
+  // P0-5：URL 书 id 为真源。loadNovels 后到时会把 currentNovel 设成列表第一本，
+  // 旧守卫（hydrated 已记录）便不再同步 → 直达/刷新打开错书、误报无章节。
+  // 同步与「加载守卫」拆开：只要 URL 有 id 且 currentNovel 不是它、且书目已到，就强制同步。
+  useEffect(() => {
+    if (!novelId) return;
+    if (String(currentNovel?.id || '') === String(novelId)) return;
+    const meta = novels.find((n) => String(n.id) === String(novelId));
+    if (meta) setCurrentNovel(meta);
+  }, [novelId, currentNovel?.id, novels, setCurrentNovel]);
   useEffect(() => {
     const nid = novelId || currentNovel?.id;
     if (!nid) return;
     const nidStr = String(nid);
     if (hydratedNovelIdRef.current !== nidStr) {
       hydratedNovelIdRef.current = nidStr;
-      // 同步当前书：chapterList 过滤以 currentNovel?.id 优先，旧值会让目录停留在旧书
-      const meta = novels.find((n) => String(n.id) === nidStr) || null;
-      if (String(currentNovel?.id || '') !== nidStr) setCurrentNovel(meta);
       // 清选中态：自动选章 effect 会立即选中新书上次编辑章或第一章
       setSelectedChapter('');
       setLocalChapterId(null);
@@ -253,9 +254,10 @@ function ChapterEditorInner() {
 
   /* ---- 扁平章节列表（仅当前小说） ---- */
   const chapterList = useMemo(() => {
-    const activeNovelId = currentNovel?.id || novelId || '';
+    // P0-5：URL 书 id 优先于 currentNovel（后者可能被 loadNovels 设成第一本）
+    const activeNovelId = novelId || currentNovel?.id || '';
     return chapters
-      .filter((ch) => ch.novelId === activeNovelId)
+      .filter((ch) => String(ch.novelId) === String(activeNovelId))
       // 按 order 稳定排序：新章节虽追加到 store 数组末尾，目录/E.current_index 都按此顺序呈现，
       // 避免"在此后新建章节"的新章节被排到列表底部、序号与位置错位
       .sort((a, b) => ((a.order || 0) - (b.order || 0)) || String(a.id).localeCompare(String(b.id)))
@@ -270,26 +272,108 @@ function ChapterEditorInner() {
 
   /* ---- 章节选中状态 ---- */
   const [selectedChapter, setSelectedChapter] = useState<string>('');
+  // P0-1：正文已加载进编辑器的章节（保存守卫：未加载完的空编辑器不许落盘覆写）
+  const [loadedChapterId, setLoadedChapterId] = useState<string | null>(null);
+  const loadedChapterIdRef = useRef<string | null>(null);
+  loadedChapterIdRef.current = loadedChapterId;
+  // 上次成功加载的章节：连续切章中途失败时编辑面仍是它，loaded 恢复到它
+  const lastLoadedChapterIdRef = useRef<string | null>(null);
+  if (loadedChapterId) lastLoadedChapterIdRef.current = loadedChapterId;
 
   /* ---- 纯净沉浸心流模式 (Zen Mode, 阶段 L.2) ---- */
   const [isZenMode, setIsZenMode] = useState<boolean>(false);
+  /* 批3：章节目录列迁入编辑器内（左栏纯导航后不再 portal 进壳侧栏），可折叠 */
+  const [chapterColumnOpen, setChapterColumnOpen] = useState<boolean>(true);
+  /* 左栏分段：章节目录｜作品资料（默认章节目录，正文优先；按作品记 localStorage，切书不串）。
+     两边都保持挂载（display 隐藏），保住目录搜索/改名态与资料树展开态。 */
+  const [leftSegment, setLeftSegment] = useState<'chapters' | 'materials'>('chapters');
+  const leftSegmentNovelRef = useRef('');
+  useEffect(() => {
+    const key = String(novelId || currentNovel?.id || '');
+    if (!key || leftSegmentNovelRef.current === key) return;
+    leftSegmentNovelRef.current = key;
+    try {
+      setLeftSegment(
+        localStorage.getItem(`lzh_editor_left_segment_${key}`) === 'materials'
+          ? 'materials'
+          : 'chapters',
+      );
+    } catch {
+      setLeftSegment('chapters');
+    }
+  }, [novelId, currentNovel?.id]);
+  const handleLeftSegmentChange = useCallback(
+    (seg: 'chapters' | 'materials') => {
+      setLeftSegment(seg);
+      const key = String(novelId || currentNovel?.id || '');
+      if (!key) return;
+      leftSegmentNovelRef.current = key;
+      try {
+        localStorage.setItem(`lzh_editor_left_segment_${key}`, seg);
+      } catch {
+        /* localStorage 不可用时分段只活在内存 */
+      }
+    },
+    [novelId, currentNovel?.id],
+  );
   /* ---- 划段批注三改法 Diff 与写后「人物和账」结算弹窗 ---- */
   const [threeWaysOpen, setThreeWaysOpen] = useState(false);
   const [threeWaysTarget, setThreeWaysTarget] = useState<{ text: string; from: number; to: number }>({ text: '', from: 0, to: 0 });
   const [ledgerSettleOpen, setLedgerSettleOpen] = useState(false);
 
-  useEffect(() => {
-    const handleGlobalZenKey = (e: KeyboardEvent) => {
-      if (e.key === 'F11') {
-        e.preventDefault();
-        setIsZenMode(prev => !prev);
-      } else if (e.key === 'Escape' && isZenMode) {
-        setIsZenMode(false);
+  /* P1-2/P1-3：专注开关统一入口（工具栏按钮 + 注册表 F11 共用）；
+     进专注时关 AI 悬浮面板（只留正文与胶囊）并提示退出方式。 */
+  const handleToggleZenMode = useCallback(() => {
+    setIsZenMode((prev) => {
+      if (!prev) {
+        useGlobalAIAssistantStore.getState().setOpen(false);
+        message.info('专注模式：按 Esc 或点胶囊「退出沉浸」离开');
       }
-    };
-    window.addEventListener('keydown', handleGlobalZenKey);
-    return () => window.removeEventListener('keydown', handleGlobalZenKey);
-  }, [isZenMode]);
+      return !prev;
+    });
+  }, []);
+  /* P0-6 正文行宽档位（工具栏「管理 > 正文行宽」改，纸面容器消费） */
+  const [lineWidthKey] = useEditorLineWidth();
+  const atmosphere = useAtmospherePrefs();
+  const [atmosphereCustomImg, setAtmosphereCustomImg] = useState<string | null>(() => readAtmosphereImage(novelId));
+  const [atmosphereDragOver, setAtmosphereDragOver] = useState(false);
+  useEffect(() => {
+    const sync = () => setAtmosphereCustomImg(readAtmosphereImage(novelId));
+    sync();
+    void fetchAtmosphereImage(novelId).then(sync).catch(() => {});
+    window.addEventListener(ATMOSPHERE_IMG_EVENT, sync);
+    return () => window.removeEventListener(ATMOSPHERE_IMG_EVENT, sync);
+  }, [novelId]);
+  // 拖拽图片到编辑器任意处 → 设为本作品氛围图（只拦图片文件，文本拖拽不受影响）
+  const handleAtmosphereDragOver = (e: React.DragEvent) => {
+    if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+      e.preventDefault();
+      setAtmosphereDragOver(true);
+    }
+  };
+  const handleAtmosphereDrop = (e: React.DragEvent) => {
+    const file = Array.from(e.dataTransfer.files || []).find((f) => f.type.startsWith('image/'));
+    setAtmosphereDragOver(false);
+    if (!file) return;
+    e.preventDefault();
+    const nid = novelId || currentNovel?.id;
+    if (!nid) { message.warning('未关联作品，无法保存氛围图'); return; }
+    void uploadAtmosphereFile(String(nid), file)
+      .then(() => { atmosphere.setSource('custom'); message.success('氛围图已应用（本作品）'); })
+      .catch((err: any) => message.error(err?.message || '氛围图上传失败'));
+  };
+  const paperMaxWidth = editorLineWidthOption(lineWidthKey).paperMaxWidth;
+  /* AI 面板避让：全局悬浮面板默认右下锚定时正文区 marginRight 让位（见中央编辑区） */
+  const assistantOpen = useGlobalAIAssistantStore((st) => st.isOpen);
+  const assistantFloatMode = useGlobalAIAssistantStore((st) => st.floatMode);
+  const assistantPanelPos = useGlobalAIAssistantStore((st) => st.panelPos);
+  const assistantBallPos = useGlobalAIAssistantStore((st) => st.ballPos);
+  const assistantSidebarCollapsed = useGlobalAIAssistantStore((st) => st.sidebarCollapsed);
+  /* AI 面板避让 CSS 只在编辑器页生效（见 ChapterEditorStyles 的 ds-editor-route） */
+  useEffect(() => {
+    document.documentElement.classList.add('ds-editor-route');
+    return () => document.documentElement.classList.remove('ds-editor-route');
+  }, []);
 
   // 计算当前章节序号
   const currentChapterIndex = useMemo(() => {
@@ -298,8 +382,9 @@ function ChapterEditorInner() {
     return idx >= 0 ? idx + 1 : 0;
   }, [selectedChapter, chapterList]);
 
-  // 章节序号输入编辑态（防抖与失焦/回车提交，杜绝单字击键并发写库与刷屏弹窗）
-  const [editingOrder, setEditingOrder] = useState<string | null>(null);
+  // B1 眉题改序 Popover（低频路径；平时纸面零表单感，改序走全表连续编号）
+  const [moveChapterOpen, setMoveChapterOpen] = useState(false);
+  const [moveChapterTarget, setMoveChapterTarget] = useState('');
 
   /* ---- 最近删除章节缓存（用于删除撤回） ---- */
   const [lastDeletedChapter, setLastDeletedChapter] = useState<
@@ -315,54 +400,18 @@ function ChapterEditorInner() {
      rightCollapsed 的唯一真相 = store.embeddedOpen：由标题栏悬浮 AI 机器人按钮
      开关（与全局 AI 面板同一交互），面板头部收起按钮也写回它；本组件只读派生。 */
   const embeddedOpen = useGlobalAIAssistantStore((s) => s.embeddedOpen);
-  const setEmbeddedOpen = useGlobalAIAssistantStore((s) => s.setEmbeddedOpen);
   const rightCollapsed = !embeddedOpen;
   /* 面板显隐状态受 embeddedOpen 驱动；避免在组件瞬时重渲染或微刷新时粗暴收起（DEF-02） */
   /* P1-003 契约标记：p1_panel_leftCollapsed 与 p1_panel_aiWidth 已合流至全局统一 Store 状态持久化 */
   /* AI 面板宽度与全局 AI 面板同源（useGlobalAIAssistantStore.panelWidth，[380,1200]），
      三处面板（全局/孵化/创作）拖任意一处宽度全局一致；此处仅做视口约束展示。 */
-  const { panelWidth: aiPanelWStore, setPanelWidth: setAiPanelWStore } = useGlobalAIAssistantStore();
+  const { panelWidth: aiPanelWStore } = useGlobalAIAssistantStore();
   /* 与全局 AI 面板同款宽度公式（同 store、同实参），三面板的**聊天列**严格一致：
      全局面板展开对话列表时总宽会多出那一列（AI_CHAT_LIST_WIDTH），
      聊天列本身不变——所以这里第二参数传 0（创作面板的会话列表走 Popover，不常驻占位）。
      窗口宽度走 useViewportWidth：与壳的 marginRight 同源同时机，
      拖窗口时两者才会一起变（各读 window.innerWidth 会算出不同的让位量）。 */
   const viewportWidth = useViewportWidth();
-  const aiPanelW = computeEffectivePanelWidth(aiPanelWStore, 0, viewportWidth);
-  const aiPanelDragRef = useRef<{ startX: number; startW: number } | null>(null);
-  const aiPanelRafRef = useRef<number | null>(null);
-  const aiPanelPendingX = useRef(0);
-  const handleAiPanelDragStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    aiPanelDragRef.current = { startX: e.clientX, startW: aiPanelWStore };
-    aiPanelPendingX.current = e.clientX;
-    // 拖拽期间全站动画抑制 + rAF 节流：每帧最多一次 store 写（无卡顿专项）
-    document.documentElement.classList.add('ds-resizing');
-    const onMove = (ev: MouseEvent) => {
-      if (!aiPanelDragRef.current) return;
-      aiPanelPendingX.current = ev.clientX;
-      if (aiPanelRafRef.current != null) return;
-      aiPanelRafRef.current = requestAnimationFrame(() => {
-        aiPanelRafRef.current = null;
-        if (!aiPanelDragRef.current) return;
-        // 右侧栏：向左拖 = 变宽（store 内夹取 [380,1200]）
-        const next = aiPanelDragRef.current.startW + (aiPanelDragRef.current.startX - aiPanelPendingX.current);
-        setAiPanelWStore(next);
-      });
-    };
-    const onUp = () => {
-      aiPanelDragRef.current = null;
-      if (aiPanelRafRef.current != null) {
-        cancelAnimationFrame(aiPanelRafRef.current);
-        aiPanelRafRef.current = null;
-      }
-      document.documentElement.classList.remove('ds-resizing');
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
-  }, [aiPanelWStore, setAiPanelWStore]);
   // 每次进入章节编辑器时 AI 成文工作台默认关闭，用户需要时再手动展开
   const [workbenchCollapsed, setWorkbenchCollapsed] = useState(true);
   const [workbenchWidth, setWorkbenchWidth] = useState(() => readP1Number(P1_PANEL_AI_WIDTH_KEY, 420));
@@ -381,7 +430,7 @@ function ChapterEditorInner() {
   /* ---- 章节标题编辑 ---- */
   const [chapterTitle, setChapterTitle] = useState('');
   /* ---- 保存状态 ---- */
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'unsaved'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'unsaved' | 'error'>('saved');
   /* ---- 内容版本计数器（DEF-01：用于防抖自动保存感知连续输入并顺延定时器） ---- */
   const contentVersionRef = useRef<number>(0);
   const [contentVersion, setContentVersion] = useState<number>(0);
@@ -409,6 +458,31 @@ function ChapterEditorInner() {
   const [workbenchView, setWorkbenchView] = useState<'workbench' | 'outline'>('workbench');
   const [workbenchInstruction, setWorkbenchInstruction] = useState('');
   const outlinePanelRef = useRef<HTMLDivElement | null>(null);
+  /* 大纲管理面板受控 Tab/视图/新建信号：左栏资料树叶子点击直达对应 Tab
+     （defaultActiveTab 只在挂载时生效，不受控切不了 Tab，plan-left §4 坑 4）。
+     停靠（左/右）与悬浮三处挂载共用同一份状态。 */
+  const [outlinePanelTab, setOutlinePanelTab] = useState<string>('outline');
+  const [outlinePanelViewMode, setOutlinePanelViewMode] =
+    useState<'card' | 'markdown' | 'canvas'>('card');
+  const [outlineCreateSignal, setOutlineCreateSignal] = useState(0);
+  const openOutlinePanelFromMaterials = useCallback(
+    (
+      tab: OutlinePanelTab,
+      opts?: { create?: boolean; viewMode?: 'card' | 'markdown' | 'canvas' },
+    ) => {
+      setOutlinePanelTab(tab);
+      setOutlinePanelViewMode(opts?.viewMode ?? 'card');
+      setWorkbenchView('outline');
+      setWorkbenchCollapsed(false);
+      setOutlineDocked(true);
+      setOutlineOpen(true);
+      // 单一入口不双占：左资料树是导航，点叶子开右栏大纲后左列收成窄轨，
+      // 正文拿回 232px；点窄轨「作品资料 ›」回来时右栏大纲自动收起（见窄轨 onClick）。
+      setChapterColumnOpen(false);
+      if (opts?.create) setOutlineCreateSignal((n) => n + 1);
+    },
+    [],
+  );
 
   /* ---- 大纲面板鼠标拖拽（仅顶部拖柄区域启动，按钮/输入控件除外） ---- */
   const handleOutlineDragStart = useCallback((e: React.MouseEvent) => {
@@ -525,7 +599,8 @@ function ChapterEditorInner() {
     // 顺手打开它反而把 800px 让给助手面板，编辑器被挤到没法用
     setWorkbenchView('outline');  // 默认切到大纲页
     setOutlineOpen(true);
-  }, []);
+    if (leftSegment === 'materials') setChapterColumnOpen(false);
+  }, [leftSegment]);
 
   const handleOutlineUndock = useCallback(() => {
     setOutlineDocked(false);
@@ -542,70 +617,47 @@ function ChapterEditorInner() {
   const [policyPanelOpen, setPolicyPanelOpen] = useState(false);
   const [threeTierDrawerOpen, setThreeTierDrawerOpen] = useState(false);
   const [microAestheticDrawerOpen, setMicroAestheticDrawerOpen] = useState(false);
+  /* 本地实时体检展开条（in-flow 不遮挡）：状态真源在此，底栏徽章与展开条共用。
+     三态：closed / open 临时展开（Esc 可收）/ pinned 钉住常开（持久化、Esc 不关）。
+     钉住态刷新/重进编辑器自动恢复展开，跨切章保持（组件不随切章卸载）。 */
+  const [healthPinned, setHealthPinned] = useState<boolean>(() => {
+    try { return localStorage.getItem(EDITOR_HEALTH_PINNED_KEY) === 'true'; } catch { return false; }
+  });
+  const [healthOpen, setHealthOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem(EDITOR_HEALTH_PINNED_KEY) === 'true'; } catch { return false; }
+  });
+  /* 体检跨链「章节质量体检」：工具栏那份 GuardPanel 状态在 EditorToolbar 内
+     （并行线文件不碰），这里复用同一 GuardPanel 组件另挂一份入口。 */
+  const [healthGuardOpen, setHealthGuardOpen] = useState(false);
   const [mobileSyncModalOpen, setMobileSyncModalOpen] = useState(false);
   const [stateDeltaDrawerOpen, setStateDeltaDrawerOpen] = useState(false);
   const [snapshotDrawerOpen, setSnapshotDrawerOpen] = useState(false);
   const [worldTimelineDrawerOpen, setWorldTimelineDrawerOpen] = useState(false);
   const [pluginDrawerOpen, setPluginDrawerOpen] = useState(false);
   const [findReplaceOpen, setFindReplaceOpen] = useState(false);
-
-  // Ctrl+F / Cmd+F 快捷键唤起正文查找与替换栏
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        const target = e.target as HTMLElement | null;
-        if (!target || !target.matches('input[type="search"], [data-testid="global-input"] textarea')) {
-          e.preventDefault();
-          setFindReplaceOpen(true);
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+  /* P1-3：Ctrl+F/Ctrl+H 已收编进快捷键注册表（editor.find/editor.replace，
+     注册点在 useInlineAI 之后与 Esc 分层同处）；信号驱动查找栏聚焦/展开替换 */
+  const [findFocusSignal, setFindFocusSignal] = useState(0);
+  const [replaceSignal, setReplaceSignal] = useState(0);
+  const openFindReplace = useCallback((mode: 'find' | 'replace' = 'find') => {
+    setFindReplaceOpen(true);
+    if (mode === 'replace') setReplaceSignal((n) => n + 1);
+    else setFindFocusSignal((n) => n + 1);
   }, []);
   const editorScrollRef = useRef<HTMLDivElement>(null);
-  const [typewriterMode, setTypewriterMode] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('lzh_typewriter_mode') === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  const handleToggleTypewriterMode = () => {
-    setTypewriterMode((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('lzh_typewriter_mode', String(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
 
   /* ---- AI 助手 ---- */
-  const [aiTab, setAiTab] = useState('chat');
-  const [aiMessages, setAiMessages] = useState<AIMessage[]>([]);
-  const [aiInput, setAiInput] = useState('');
-  const [referenceNovelIds, setReferenceNovelIds] = useState<number[]>([]);
+  const [, setAiTab] = useState('chat');
   /* T-364：联网三态与孵化/全局面板**共用同一个存储键**（共享件里的模块级 store），
      不再是本文件的一份私有 useState。 */
-  const [webSearchMode, setWebSearchMode] = useWebSearchMode();
-  // P1-7：作者规则两态 —— 持有真源并下传创作 AI 面板（AIChatPanel 只消费）
-  const [authorRulesMode, setAuthorRulesMode] = useAuthorRulesMode();
-
-  /* ---- 创作 AI 的会话层（各面板自己存 sessions，按作品分键） ----
-     aiMessages 恒等于「当前会话的消息」，所以 AIChatPanel 的 props 契约不用动。
-     ref 是写路径的真相（不在 setState 更新函数里做副作用，StrictMode 双跑会写两遍），
-     state 只用来渲染列表。 */
-  const [aiSessions, setAiSessions] = useState<NovelChatSession[]>([]);
-  const aiSessionsRef = useRef<NovelChatSession[]>([]);
+  useWebSearchMode();
+  useLeaderMode();
+  useAuthorRulesMode();
 
   /* ---- 双流派融合①：选区一键送进 AI 助手对话 ------------------------------
      内联浮层「问 AI」把选中的原文连同章节出处塞进对话输入框，作者自己补一句问题再发送。
      属引用上下文，不替用户改稿，也不直接调用模型。 */
-  const [sendToChatSignal, setSendToChatSignal] = useState(0);
+  const [, setSendToChatSignal] = useState(0);
   const handleSendSelectionToChat = useCallback((text: string) => {
     const t = (text || '').trim();
     if (!t) return;
@@ -614,6 +666,8 @@ function ChapterEditorInner() {
     const aiStore = useGlobalAIAssistantStore.getState();
     aiStore.setPendingPrompt(`【引用《${title}》选区】\n${snippet}\n\n`);
     aiStore.setOpen(true);
+    // 批2B 明示：只预填输入框、不自动发送，别让作者以为已经问出去了
+    message.info('已把选区引用到对话输入框，补一句问题再点发送');
     setSendToChatSignal((n) => n + 1);
   }, [chapterTitle]);
 
@@ -643,6 +697,9 @@ function ChapterEditorInner() {
          2026-09-30 卡骨架屏修复：远程拉取路径此前从不关 pageLoading——章节列表先于
          编辑器就绪时（二次进入/缓存命中）必然卡死在骨架屏，只能刷新页面。 ---- */
   const chapterLoadSeqRef = useRef(0);
+  // P0-1：加载失败必须抛给调用方（切章守卫据此不切 selectedChapter、不标 saved），
+  // 旧实现无 catch 且调用方无条件 setSaveStatus('saved')，打字会把旧章覆写进新章。
+  // 打开时若 IDB 有未同步草稿（_offlineModified 且与服务端版不同），明示恢复选择。
   const loadChapterContent = useCallback(async (ed: any, chapterKey: string) => {
     const seq = ++chapterLoadSeqRef.current;
     const ch = chapters.find((c: any) => String(c.id) === String(chapterKey));
@@ -650,211 +707,84 @@ function ChapterEditorInner() {
     const chNovelId = ch?.novelId || activeNovelId;
     if (!chNovelId || !chapters.length || !ed) {
       setPageLoading(false);
-      return;
+      throw new Error('章节数据未就绪');
     }
-    // 1. 优先命中内存正文缓存（0ms 秒开，切书切章无等待）
-    const cachedText = getCachedChapterContent(String(chNovelId), String(chapterKey)) ?? (ch?.content || undefined);
-    if (cachedText !== undefined && cachedText !== '') {
-      ed.commands.setContent(plainTextToHtml(cachedText), false);
+    // P0-1 加载窗口禁存：目标章正文进编辑器之前，编辑面还是旧章内容而
+    // localChapterId 未切——此间自动保存/离开 flush 若触发会把旧章覆写进
+    // 旧章 id 之外的位置或与新章串稿。先把 loaded 置空挡住保存，
+    // 加载失败再恢复旧值（旧章仍可正常保存），成功由 applyContent 置新值。
+    const prevLoadedChapterId = loadedChapterIdRef.current;
+    if (String(prevLoadedChapterId || '') !== String(chapterKey)) {
+      setLoadedChapterId(null);
+    }
+    const applyContent = async (serverText: string) => {
+      let draft: any = null;
+      try {
+        const { get, STORES } = await import('../../utils/idb');
+        draft = await get(STORES.CHAPTERS, String(chapterKey));
+      } catch { /* IDB 不可用则按服务端版打开 */ }
+      if (seq !== chapterLoadSeqRef.current) return;
+      const hasDraft = draft?._offlineModified && typeof draft.content === 'string'
+        && draft.content !== serverText && String(draft.novelId) === String(chNovelId);
+      if (hasDraft) {
+        const restore = await new Promise<boolean>((resolve) => {
+          AntModal.confirm({
+            title: '发现未保存到服务端的本地草稿',
+            content: `本章有一份本地草稿（${draft.updatedAt ? new Date(draft.updatedAt).toLocaleString('zh-CN') : '时间未知'}）与服务端版本不同，可能是上次保存失败或异常退出留下的。恢复草稿后请确认内容再保存。`,
+            okText: '恢复本地草稿',
+            cancelText: '用服务端版本',
+            onOk: () => resolve(true),
+            onCancel: () => resolve(false),
+          });
+        });
+        if (seq !== chapterLoadSeqRef.current) return;
+        if (restore) {
+          ed.commands.setContent(plainTextToHtml(draft.content), false);
+          setLoadedChapterId(String(chapterKey));
+          setSaveStatus('unsaved');
+          saveStatusRef.current = 'unsaved';
+          notifyContentChanged();
+          return;
+        }
+      }
+      ed.commands.setContent(plainTextToHtml(serverText), false);
+      setLoadedChapterId(String(chapterKey));
       setSaveStatus('saved');
       saveStatusRef.current = 'saved';
-      setPageLoading(false);
-      return;
-    }
+    };
     try {
+      // 1. 优先命中内存正文缓存（0ms 秒开，切书切章无等待）
+      const cachedText = getCachedChapterContent(String(chNovelId), String(chapterKey)) ?? (ch?.content || undefined);
+      if (cachedText !== undefined && cachedText !== '') {
+        await applyContent(cachedText);
+        return;
+      }
       const res: any = await client.get(`/novel/${chNovelId}/chapters/${chapterKey}`);
       // 快速连续切书/切章时丢弃过期响应，杜绝旧书正文覆写新书
       if (seq !== chapterLoadSeqRef.current) return;
       const data = res?.data || res;
-      if (data?.content !== undefined) {
-        const text = data.content || '';
-        setCachedChapterContent(String(chNovelId), String(chapterKey), text);
-        ed.commands.setContent(plainTextToHtml(text), false);
-        setSaveStatus('saved');
-        saveStatusRef.current = 'saved';
+      if (data?.content === undefined) {
+        throw new Error('章节正文响应为空');
       }
+      const text = data.content || '';
+      setCachedChapterContent(String(chNovelId), String(chapterKey), text);
+      await applyContent(text);
+    } catch (err) {
+      // 加载失败：编辑面仍是旧章，恢复旧 loaded id 让旧章能继续保存
+      // （过期 seq 的失败不碰——更新的加载正在接管）。
+      if (seq === chapterLoadSeqRef.current) {
+        setLoadedChapterId(prevLoadedChapterId ?? lastLoadedChapterIdRef.current);
+      }
+      throw err;
     } finally {
       if (seq === chapterLoadSeqRef.current) {
         setPageLoading(false);
       }
     }
-  }, [chapters, activeNovelId]);
+  }, [chapters, activeNovelId, notifyContentChanged]);
 
-  /* ===== 创作 AI 的会话层：加载 / 落盘 / 新建 / 切换 / 删除 / 重命名 =====
-     当前会话 = 数组里最近更新的那一条（切换与写入都会把对应会话顶到前面），
-     所以不需要额外的 active 指针，也不会出现"active 指向一条不存在的会话"。 */
-  const welcomeMessage = useCallback(
-    (): AIMessage[] => [
-      {
-        id: 'welcome',
-        role: 'assistant',
-        content: '你好！我是你的AI写作助手。我可以帮你续写剧情、分析角色、检查逻辑漏洞，或者只是聊聊创作灵感。有什么我可以帮你的吗？',
-        timestamp: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-      },
-    ],
-    []
-  );
-
-  /** 写路径唯一出口：ref 立即生效（同一轮里连续调用不会读到旧值），state 只为渲染列表 */
-  const commitAiSessions = useCallback(
-    async (nid: string, next: NovelChatSession[]) => {
-      aiSessionsRef.current = next;
-      setAiSessions(next);
-      await saveNovelChatSessions(nid, next);
-    },
-    []
-  );
-
-  // 加载本作品的会话（旧版线性历史在读取时迁移成「对话 1」，不回写）
-  useEffect(() => {
-    const nid = activeNovelId;
-    if (!nid) {
-      aiSessionsRef.current = [];
-      setAiSessions([]);
-      setAiMessages([]);
-      return;
-    }
-    let cancelled = false;
-    void loadNovelChatSessions(nid).then(({ sessions }) => {
-      if (cancelled) return;
-      aiSessionsRef.current = sessions;
-      setAiSessions(sessions);
-      const active = sessions[0];
-      // 上次若在回复中途关页，isStreaming 占位会被存进会话——读取时丢弃，
-      // 否则加载出一条永远转圈的空回复（还会作为空 assistant 轮次进历史）
-      const restored = (active?.messages ?? []).filter((m) => !(m as AIMessage).isStreaming) as AIMessage[];
-      setAiMessages(active && restored.length > 0 ? restored : welcomeMessage());
-    });
-    return () => { cancelled = true; };
-  }, [activeNovelId, welcomeMessage]);
-
-  // 消息变化 → 写进当前会话（没有当前会话就建一条），并落盘
-  useEffect(() => {
-    const nid = activeNovelId;
-    if (!nid || aiMessages.length === 0) return;
-    // 只有欢迎语时不建会话：否则每开一本书都攒出一条"新对话 1 条"的垃圾记录
-    if (aiMessages.length === 1 && aiMessages[0]?.id === 'welcome') return;
-    const now = new Date().toISOString();
-    const prev = aiSessionsRef.current;
-    const active = prev[0];
-    let next: NovelChatSession[];
-    if (active) {
-      // 当前会话就是数组第一条（新建/切换都会把它放到最前），直接覆盖它的消息
-      const bumped: NovelChatSession = {
-        ...active,
-        messages: aiMessages,
-        title: active.title === '新对话' ? deriveChatTitle(aiMessages) : active.title,
-        updated_at: now,
-      };
-      next = [bumped, ...prev.slice(1)];
-    } else {
-      const fresh: NovelChatSession = {
-        id: `cs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-        title: deriveChatTitle(aiMessages),
-        messages: aiMessages,
-        created_at: now,
-        updated_at: now,
-      };
-      next = [fresh];
-    }
-    void commitAiSessions(nid, next);
-  }, [aiMessages, activeNovelId, commitAiSessions]);
-
-  /** 新建一条对话：当前这条留在列表里，一条都不丢 */
-  const handleNewAiChat = useCallback(async () => {
-    const nid = activeNovelId;
-    if (!nid) return;
-    if (aiSessionsRef.current.length >= MAX_NOVEL_CHAT_SESSIONS) {
-      message.warning(`这部作品已有 ${MAX_NOVEL_CHAT_SESSIONS} 条对话，请在对话列表里先删一条再新建`);
-      return;
-    }
-    await commitAiSessions(nid, [newNovelSession(), ...aiSessionsRef.current]);
-    setAiMessages(welcomeMessage());
-  }, [activeNovelId, commitAiSessions, welcomeMessage]);
-
-  /** 切换到某条对话：把它顶成当前会话（落盘，下次打开还是它） */
-  const handleSwitchAiChat = useCallback(
-    async (sessionId: string) => {
-      const nid = activeNovelId;
-      if (!nid) return;
-      const target = aiSessionsRef.current.find((s) => s.id === sessionId);
-      if (!target) return;
-      const bumped: NovelChatSession = { ...target, updated_at: new Date().toISOString() };
-      await commitAiSessions(nid, [bumped, ...aiSessionsRef.current.filter((s) => s.id !== sessionId)]);
-      setAiMessages(bumped.messages.length > 0 ? (bumped.messages as AIMessage[]) : welcomeMessage());
-    },
-    [activeNovelId, commitAiSessions, welcomeMessage]
-  );
-
-  const handleDeleteAiChat = useCallback(
-    async (sessionId: string) => {
-      const nid = activeNovelId;
-      if (!nid) return;
-      const remaining = aiSessionsRef.current.filter((s) => s.id !== sessionId);
-      await commitAiSessions(nid, remaining);
-      if (aiSessionsRef.current[0]?.id === sessionId) {
-        const nextActive = remaining[0];
-        setAiMessages(nextActive && nextActive.messages.length > 0 ? (nextActive.messages as AIMessage[]) : welcomeMessage());
-      }
-      message.success('已删除该对话');
-    },
-    [activeNovelId, commitAiSessions, welcomeMessage]
-  );
-
-  const handleRenameAiChat = useCallback(
-    async (sessionId: string, title: string) => {
-      const nid = activeNovelId;
-      if (!nid) return;
-      const clean = title.trim().slice(0, 24);
-      if (!clean) return;
-      await commitAiSessions(
-        nid,
-        aiSessionsRef.current.map((s) => (s.id === sessionId ? { ...s, title: clean } : s))
-      );
-    },
-    [activeNovelId, commitAiSessions]
-  );
-
-  // 清空 = 只清当前这条对话（其它对话在列表里还在；要彻底删某条用列表里的 ✕）
-  const handleClearChatHistory = useCallback(async () => {
-    const nid = activeNovelId;
-    const active = aiSessionsRef.current[0];
-    if (!nid || !active) {
-      setAiMessages(welcomeMessage());
-      return;
-    }
-    await commitAiSessions(
-      nid,
-      aiSessionsRef.current.map((s) => (s.id === active.id ? { ...s, messages: [], title: '新对话' } : s))
-    );
-    setAiMessages(welcomeMessage());
-    message.success('本条对话已清空');
-  }, [activeNovelId, commitAiSessions, welcomeMessage]);
-  const models = useSettingsStore(state => state.models);
   const currentModelId = useSettingsStore(state => state.currentModelId);
-  const setCurrentModel = useSettingsStore(state => state.setCurrentModel);
-  const modelConnectionStatus = useSettingsStore(state => state.modelConnectionStatus);
-  const modelConnectionErrors = useSettingsStore(state => state.modelConnectionErrors);
   const [selectedModel, setSelectedModel] = useState(currentModelId || '');
-  const [modelConfigOpen, setModelConfigOpen] = useState(false);
-
-  // 从全局 Store 派生连接状态（与全局AI助手、模型配置页同步）
-  // 底部状态栏为权威源：currentModelId 为 null 时，AI 助手也显示"未就绪"
-  const connectionStatus = useMemo(() => {
-    if (!currentModelId) return 'idle'; // 未设置默认模型 → 与底部状态栏一致
-    const status = modelConnectionStatus[selectedModel];
-    if (status === 'connected') return 'success';
-    if (status === 'error') return 'error';
-    return 'idle';
-  }, [modelConnectionStatus, selectedModel, currentModelId]);
-  const connectionMessage = useMemo(() => {
-    if (!currentModelId) return 'AI 尚未就绪 (未设置默认模型)';
-    const status = modelConnectionStatus[selectedModel];
-    if (status === 'connected') return '已连接';
-    if (status === 'error') return modelConnectionErrors[selectedModel] || '连接失败';
-    if (status === 'disconnected') return '未连接';
-    return '';
-  }, [modelConnectionStatus, modelConnectionErrors, selectedModel, currentModelId]);
 
   // 同步全局模型变更到本地选择器（解决 stale closure 问题）
   useEffect(() => {
@@ -863,20 +793,16 @@ function ChapterEditorInner() {
     }
   }, [currentModelId]);
 
-  // 同步模型配置到全局设置
-  const handleModelChange = useCallback((modelId: string) => {
-    setSelectedModel(modelId);
-    setCurrentModel(modelId);
-  }, [setCurrentModel]);
-
   /* ---- 上下文关联（持久化存储至 localStorage，切章/刷新不丢失） ---- */
   const [contextEnabled, setContextEnabledState] = useState<boolean>(() => {
     try {
       const v = localStorage.getItem('lzh_editor_context_enabled');
-      return v !== null ? v === 'true' : true;
+      // P0-1：默认关——章节正文不自动进模型，显式开开关或引用选区/本章才带。
+      // 已存偏好不动：存过 true 是用户显式选的，开关在工具栏可见可关。
+      return v !== null ? v === 'true' : false;
     } catch (err) {
       console.warn('[ChapterEditor] 读取 context_enabled 偏好失败:', err);
-      return true;
+      return false;
     }
   });
   const [contextCharCount, setContextCharCountState] = useState<number>(() => {
@@ -1062,7 +988,7 @@ function ChapterEditorInner() {
     // P2 确认门：通用 Agent 审查面板批准执行后，将变更回填到编辑器并同步对话卡片状态
     const handleActionExecuted = (e: Event) => {
       const ce = e as CustomEvent;
-      const { tool, arguments: args, result } = ce.detail || {};
+      const { tool, arguments: args } = ce.detail || {};
 
       if (tool === 'save_chapter_content' && editor) {
         if (!args?.chapter_id || String(args.chapter_id) === String(currentChapter?.id)) {
@@ -1073,33 +999,6 @@ function ChapterEditorInner() {
         }
       }
 
-      setAiMessages(prev => prev.map(m => {
-        if (!m.toolCalls?.some(t => t.name === tool && t.status === 'pending_confirm')) return m;
-        return {
-          ...m,
-          toolCalls: m.toolCalls.map(t =>
-            t.name === tool && t.status === 'pending_confirm'
-              ? { ...t, status: 'success' as const, result, message: '用户已批准并执行成功' }
-              : t
-          ),
-        };
-      }));
-    };
-
-    const handleActionRejected = (e: Event) => {
-      const ce = e as CustomEvent;
-      const { tool } = ce.detail || {};
-      setAiMessages(prev => prev.map(m => {
-        if (!m.toolCalls?.some(t => t.name === tool && t.status === 'pending_confirm')) return m;
-        return {
-          ...m,
-          toolCalls: m.toolCalls.map(t =>
-            t.name === tool && t.status === 'pending_confirm'
-              ? { ...t, status: 'error' as const, message: '用户已取消此项操作' }
-              : t
-          ),
-        };
-      }));
     };
 
     if (editor) {
@@ -1109,54 +1008,13 @@ function ChapterEditorInner() {
     window.addEventListener('agent-page-action', handlePageAction);
     window.addEventListener('editor-scene-jump', handleSceneJump);
     window.addEventListener('agent-action-executed', handleActionExecuted);
-    window.addEventListener('agent-action-rejected', handleActionRejected);
     return () => {
       window.removeEventListener('agent-text-insert', handleTextInsert);
       window.removeEventListener('agent-page-action', handlePageAction);
       window.removeEventListener('editor-scene-jump', handleSceneJump);
       window.removeEventListener('agent-action-executed', handleActionExecuted);
-      window.removeEventListener('agent-action-rejected', handleActionRejected);
     };
   }, [editor, currentChapter, plainTextToHtml]);
-
-  /* ---- 打字机模式垂直居中滚动 (Typewriter Mode) ---- */
-  useEffect(() => {
-    if (!editor || !typewriterMode) return;
-    let rafId: number | null = null;
-    const handleScrollToCenter = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        const scrollContainer = editorScrollRef.current;
-        if (!scrollContainer) return;
-        try {
-          const { from } = editor.state.selection;
-          const coords = editor.view.coordsAtPos(from);
-          if (!coords) return;
-          const containerRect = scrollContainer.getBoundingClientRect();
-          const cursorY = coords.top - containerRect.top;
-          const targetY = containerRect.height * 0.45;
-          const diff = cursorY - targetY;
-          if (Math.abs(diff) > 16) {
-            scrollContainer.scrollBy({
-              top: diff,
-              behavior: 'smooth',
-            });
-          }
-        } catch {
-          // ignore
-        }
-      });
-    };
-
-    editor.on('selectionUpdate', handleScrollToCenter);
-    editor.on('update', handleScrollToCenter);
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      editor.off('selectionUpdate', handleScrollToCenter);
-      editor.off('update', handleScrollToCenter);
-    };
-  }, [editor, typewriterMode]);
 
   /* ---- 热梗推荐状态 ---- */
   const [memeSuggestVisible, setMemeSuggestVisible] = useState(false);
@@ -1194,6 +1052,7 @@ function ChapterEditorInner() {
   // 自动选中章节：优先 URL ?chapter= 参数，否则选第一章
   // 守卫：chapterList 的章节必须属于当前 novelId——切书瞬间 chapters 还是旧书的，
   // 此时选中旧书章节会加载旧书正文（2026-09-30 切书串内容修复的一部分）
+  const autoLoadFailedKeyRef = useRef<string>('');
   useEffect(() => {
     if (!selectedChapter && editor) {
       const listBelongsToCurrent = chapterList.length === 0 || chapterList.every((c) => {
@@ -1215,23 +1074,29 @@ function ChapterEditorInner() {
           : (lastKey ? chapterList.find(c => c.key === lastKey) : undefined);
         const firstKey = targetChapter?.key || chapterList[0].key;
         const chosenChapter = chapterList.find(c => c.key === firstKey);
-
-        setSelectedChapter(firstKey);
-        setLocalChapterId(firstKey);
-        if (novelId || currentNovel?.id) {
-          try {
-            localStorage.setItem(`lzh_last_chapter_${novelId || currentNovel?.id}`, firstKey);
-          } catch (storageErr) {
-            console.warn('[ChapterEditor] 写入最后章节记忆轻微异常:', storageErr);
+        if (autoLoadFailedKeyRef.current === firstKey) {
+          setPageLoading(false);
+          return;
+        }
+        // P0-1 切章守卫：正文加载成功才切 selectedChapter/标题，失败停在原地明示重试，
+        // 绝不出现「目录是新章、正文是旧章、一打字覆写新章」。
+        loadChapterContent(editor, firstKey).then(() => {
+          setSelectedChapter(firstKey);
+          setLocalChapterId(firstKey);
+          if (novelId || currentNovel?.id) {
+            try {
+              localStorage.setItem(`lzh_last_chapter_${novelId || currentNovel?.id}`, firstKey);
+            } catch (storageErr) {
+              console.warn('[ChapterEditor] 写入最后章节记忆轻微异常:', storageErr);
+            }
           }
-        }
-        if (chosenChapter) {
-          setChapterTitle(chosenChapter.title);
-        }
-        // 加载章节正文：以章节自身归属的小说为准，本地有缓存正文直接用，避免走后端 404
-        loadChapterContent(editor, firstKey).catch((err) => {
+          if (chosenChapter) {
+            setChapterTitle(chosenChapter.title);
+          }
+        }).catch((err) => {
           console.error('[ChapterEditor] 首章正文加载失败:', err);
-          message.error('章节正文加载失败，请点击目录中的章节重试');
+          autoLoadFailedKeyRef.current = firstKey;
+          message.error('章节正文加载失败，未切换章节，请点击目录中的章节重试');
           setPageLoading(false);
         });
       } else {
@@ -1428,11 +1293,7 @@ function ChapterEditorInner() {
   /* ---- 内联 AI + 润色（提取到 useInlineAI Hook） ---- */
   const {
     inlineAIPopup, inlineAIResult, setInlineAIResult,
-    polishMode, polishStyle, setPolishStyle,
-    polishResult, polishThinking, polishLoading, polishSelectedText,
-    setPolishMode, setPolishResult, setPolishSelectedText,
     handleInlineAI, stopInlineAI, applyInlineResult,
-    handlePolish, stopPolish, applyPolishResult, openPolishWithSelection,
     // 双流派融合②③：AI 改动可对比、可回滚
     aiChangeSnapshots, rollbackLastAiChange, dismissAiChange,
     applyWholeDocumentAiEdit,
@@ -1446,8 +1307,102 @@ function ChapterEditorInner() {
     workbenchCollapsed,
     workbenchWidth,
     lockedSelectedText,
+    novelId: currentNovel?.id != null ? String(currentNovel.id) : undefined,
+    // P0-2：划词/润色与对话链同一上下文开关，关时只送选区本身
+    contextEnabled,
     // 双流派融合⑤：AI 改动采纳后自动触发设定扫描
     onAiEditApplied: handleAiEditApplied,
+  });
+
+  /* P1-3 快捷键收编：编辑器键全部走注册表统一分发（改键/冲突检测一份）。
+     Esc 分层：选区结果浮层 → 选区浮层 → 查找栏 → 退出专注；无可关返回
+     false 让位给助手面板的 Esc，不再四层各自挂 keydown 双触发。 */
+  useRegisterShortcutHandler('editor.find', () => { openFindReplace('find'); });
+  useRegisterShortcutHandler('editor.replace', () => { openFindReplace('replace'); });
+  useRegisterShortcutHandler('editor.zen', () => { handleToggleZenMode(); });
+  /* 选区浮层本地收起（Esc/面板互斥）后 state.visible 仍为 true，
+     记下收起态避免 Esc 被已不可见的浮层白吃一层（专注退不出） */
+  const inlinePopupDismissedRef = useRef(false);
+  useEffect(() => { inlinePopupDismissedRef.current = false; }, [inlineAIPopup.x, inlineAIPopup.y, inlineAIPopup.text]);
+  useEffect(() => {
+    const onClose = () => { inlinePopupDismissedRef.current = true; };
+    window.addEventListener(INLINE_POPUP_CLOSE_EVENT, onClose);
+    return () => window.removeEventListener(INLINE_POPUP_CLOSE_EVENT, onClose);
+  }, []);
+  useEffect(() => {
+    if (assistantOpen && inlineAIPopup.visible) inlinePopupDismissedRef.current = true;
+  }, [assistantOpen, inlineAIPopup.visible]);
+  /* 体检展开条开合：展开/收起瞬间若光标在文末附近，保持距底距离，
+     避免展开条顶起正文后末行跳走；中段阅读不干预滚动位置。 */
+  const healthScrollDistRef = useRef<number | null>(null);
+  const captureHealthScrollDist = useCallback(() => {
+    const el = editorScrollRef.current;
+    healthScrollDistRef.current = el ? el.scrollHeight - el.scrollTop - el.clientHeight : null;
+  }, []);
+  useEffect(() => {
+    const dist = healthScrollDistRef.current;
+    healthScrollDistRef.current = null;
+    if (dist === null || dist > 240) return;
+    const raf = requestAnimationFrame(() => {
+      const el = editorScrollRef.current;
+      if (el) el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - dist);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [healthOpen]);
+  const persistHealthPinned = useCallback((pinned: boolean) => {
+    try { localStorage.setItem(EDITOR_HEALTH_PINNED_KEY, String(pinned)); } catch { /* ignore */ }
+  }, []);
+  const focusHealthBadge = useCallback(() => {
+    document.querySelector<HTMLElement>('[data-testid="local-prose-metrics-badge"]')?.focus();
+  }, []);
+  const handleToggleHealth = useCallback(() => {
+    captureHealthScrollDist();
+    if (healthOpen) {
+      /* 徽章再点 = 收起；钉住态同时取消钉住（Esc 才是钉住态不关的那条路） */
+      setHealthOpen(false);
+      if (healthPinned) { setHealthPinned(false); persistHealthPinned(false); }
+    } else {
+      setHealthOpen(true);
+    }
+  }, [healthOpen, healthPinned, captureHealthScrollDist, persistHealthPinned]);
+  const handleCloseHealth = useCallback(() => {
+    captureHealthScrollDist();
+    setHealthOpen(false);
+    if (healthPinned) { setHealthPinned(false); persistHealthPinned(false); }
+    focusHealthBadge();
+  }, [healthPinned, captureHealthScrollDist, persistHealthPinned, focusHealthBadge]);
+  const handleToggleHealthPin = useCallback(() => {
+    const next = !healthPinned;
+    setHealthPinned(next);
+    persistHealthPinned(next);
+    if (next) setHealthOpen(true);
+  }, [healthPinned, persistHealthPinned]);
+  useRegisterShortcutHandler('editor.esc', () => {
+    // AI 悬浮面板开着时它是最上层（选区浮层已被互斥收起），Esc 先关它
+    if (useGlobalAIAssistantStore.getState().isOpen) return false;
+    if (inlineAIResult.visible) {
+      if (inlineAIResult.loading) stopInlineAI();
+      setInlineAIResult({ visible: false, x: 0, y: 0, title: '', content: '', originalText: '', loading: false });
+      return true;
+    }
+    if (inlineAIPopup.visible && !inlinePopupDismissedRef.current) {
+      window.dispatchEvent(new Event(INLINE_POPUP_CLOSE_EVENT));
+      return true;
+    }
+    if (findReplaceOpen) {
+      setFindReplaceOpen(false);
+      return true;
+    }
+    /* 体检展开条临时展开时 Esc 收起并回焦徽章；钉住态 Esc 不关（须取消钉住/点关闭） */
+    if (healthOpen && !healthPinned) {
+      handleCloseHealth();
+      return true;
+    }
+    if (isZenMode) {
+      setIsZenMode(false);
+      return true;
+    }
+    return false;
   });
 
   const handleToggleLock = useCallback(() => {
@@ -1460,275 +1415,33 @@ function ChapterEditorInner() {
     }
   }, [lockedSelectedText, inlineAIPopup.text]);
 
-  /* ---- 评审团讨论内联模式状态 ---- */
-  const [debateMode, setDebateMode] = useState(false);
   /* ---- 创作评审团 Drawer 状态 ---- */
   const [swarmWarRoomOpen, setSwarmWarRoomOpen] = useState(false);
 
   /* ---- 灵感暂存箱选择器 ---- */
   const [inspirationDrawerOpen, setInspirationDrawerOpen] = useState(false);
   const currentDebateId = useDebateStore((s) => s.debateId);
-  const debateTopic = useDebateStore((s) => s.topic);
-  const debateMessagesRaw = useDebateStore((s) => s.history);
-  const debateStatus = useDebateStore((s) => s.status);
-  const debateLoading = useDebateStore((s) => s.loading);
-  const debateStreamingAgent = useDebateStore((s) => s.streamingAgent);
-  const debateStreamingContent = useDebateStore((s) => s.streamingContent);
-  // 合并流式增量，保证 AIChatPanel 实时显示
-  const debateMessages = React.useMemo(() => {
-    if (debateMessagesRaw.length > 0) {
-      if (debateStreamingAgent && debateStreamingContent) {
-        return [...debateMessagesRaw, { agent_name: debateStreamingAgent, content: debateStreamingContent, color: THEME.accent, is_oracle: 0 } as any];
-      }
-      return debateMessagesRaw;
-    }
-    if (debateStreamingAgent && debateStreamingContent) {
-      return [{ agent_name: debateStreamingAgent, content: debateStreamingContent, color: THEME.accent, is_oracle: 0 } as any];
-    }
-    return [];
-  }, [debateMessagesRaw, debateStreamingAgent, debateStreamingContent, THEME.accent]);
-  // 流式增量合并已在上面完成；debateId/snapshot 仅 SwarmRoundtablePanel 需要，此处无需读取
-
-  const fetchDebateHistory = useCallback(async () => {
-    const did = useDebateStore.getState().debateId;
-    if (!did) return;
-    useDebateStore.getState().setLoading(true);
-    try {
-      const data = await debateApi.history(did);
-      if (data?.success) {
-        useDebateStore.getState().setHistory(data.messages || [], data.status || 'unknown', (data as any).active_round || 0, (data as any).silenced_agents || [], (data as any).snapshot || null);
-      }
-    } catch { /* keep existing */ } finally {
-      useDebateStore.getState().setLoading(false);
-    }
-  }, []);
-
-  const handleDebateStep = useCallback(async () => {
-    const did = useDebateStore.getState().debateId;
-    if (!did) return;
-    useDebateStore.getState().setLoading(true);
-    useDebateStore.getState().setError(null);
-    // 真·圆桌：持续推进到本轮多轮讨论结束，而非只让一位议员发言一次
-    const MAX_LOOP = 16; // 保险丝，防止意外死循环
-    let loop = 0;
-    try {
-      while (loop < MAX_LOOP) {
-        loop += 1;
-        const stepResult = await new Promise<'done' | 'has_next' | 'error' | 'timeout'>((resolve) => {
-          const timer = setTimeout(() => resolve('timeout'), 120000);
-          debateApi.stepStream(did, currentNovel?.id || 0, {
-            onAgentStarted: (agent) => {
-              useDebateStore.getState().startStream(agent);
-            },
-            onChunk: (chunk) => useDebateStore.getState().appendChunk(chunk),
-            onAgentCompleted: async () => {
-              await fetchDebateHistory();
-            },
-            onError: (err, type) => {
-              clearTimeout(timer);
-              if (type === 'CONFLICT') {
-                message.warning('并发冲突，已刷新');
-                fetchDebateHistory();
-                resolve('error');
-              } else if (type !== 'CANCELLED') {
-                useDebateStore.getState().setError(err);
-                message.error(err);
-                resolve('error');
-              } else {
-                resolve('error');
-              }
-            },
-            onComplete: (status) => {
-              clearTimeout(timer);
-              useDebateStore.getState().setStatus(status);
-              if (status === 'completed') {
-                // 本轮圆桌全部完成
-                resolve('done');
-              } else {
-                // 还有下一位议员（status==='debating'）→ 继续循环
-                resolve('has_next');
-              }
-            },
-          });
-        });
-        if (stepResult === 'done' || stepResult === 'error' || stepResult === 'timeout') {
-          if (stepResult === 'timeout') message.warning('讨论较长已自动停止，可再次点击发送继续剩余讨论。');
-          if (stepResult === 'done') message.success('本轮圆桌讨论已完成');
-          break;
-        }
-        // has_next：短暂让下一流式事件有机会注册，避免同一帧内重复发起
-        await new Promise((r) => setTimeout(r, 80));
-      }
-    } catch { /* handled */ } finally {
-      useDebateStore.getState().setLoading(false);
-      if (useDebateStore.getState().streamingAgent) {
-        useDebateStore.setState({ streamingAgent: null, streamingContent: '' });
-      }
-    }
-  }, [currentNovel?.id, fetchDebateHistory]);
-
-  const handleDebateOracle = useCallback(async (oracle: string): Promise<boolean> => {
-    const did = useDebateStore.getState().debateId;
-    if (!did || !oracle.trim()) return false;
-    useDebateStore.getState().setLoading(true);
-    // 立即回显用户自己的意见（乐观插入），避免要等整轮评审团发言结束才显示。
-    // 成功后 fetchDebateHistory 会用后端历史整体替换，自动去掉占位、不会重复。
-    const optimisticId = -Date.now();
-    useDebateStore.setState({
-      history: [...useDebateStore.getState().history, {
-        id: optimisticId,
-        agent_name: 'AuthorOracle',
-        color: THEME.accent,
-        content: oracle.trim(),
-        round_number: useDebateStore.getState().activeRound,
-        created_at: new Date().toISOString(),
-        is_oracle: 1,
-      }],
-    });
-    try {
-      await debateApi.intervene(did, currentNovel?.id || 0, oracle.trim());
-      // 成功路径：意见已提交并完成本轮发言
-      await fetchDebateHistory();
-      return true;
-    } catch (e: any) {
-      // 失败路径：移除刚才的乐观占位，避免前端残留一条未成功发送的消息
-      useDebateStore.setState({
-        history: useDebateStore.getState().history.filter(m => m.id !== optimisticId),
-      });
-      const errText = e?.message || String(e || '');
-      if (errText.includes('并发冲突')) {
-        message.warning('发送发生并发冲突，本次最高指示已自动回滚，请重试或点击刷新。');
-      } else {
-        message.error(
-          `评审团发言生成失败，你的意见没发出去：${errText}。` +
-          `可能原因：AI 模型超时、凭证失效、限流或网络异常。请重试，或更换 AI 模型后再发送。`,
-          6,
-        );
-      }
-      return false;
-    } finally {
-      useDebateStore.getState().setLoading(false);
-    }
-  }, [currentNovel?.id, fetchDebateHistory]);
-
-  const handleStartDebate = useCallback(async (topic: string): Promise<boolean> => {
-    if (!topic.trim()) return false;
-    if (!currentNovel?.id) {
-      message.warning('请先在书架选择作品，再发起辩论');
-      return false;
-    }
-    useDebateStore.getState().setLoading(true);
-    try {
-      const data = await debateApi.start(currentNovel.id, topic.trim());
-      if (data?.success && (data as any).debate_id) {
-        useDebateStore.getState().setDebate((data as any).debate_id, topic.trim());
-        if ((data as any).snapshot) {
-          useDebateStore.setState({ snapshot: (data as any).snapshot });
-        }
-        setDebateMode(true);
-        useDebateStore.getState().setHistory([], 'debating', 0, [], (data as any).snapshot || null);
-        return true;
-      }
-      message.error((data as any)?.error || '辩论启动失败，请稍后重试');
-      return false;
-    } catch (e: any) {
-      message.error(`辩论启动失败：${e?.message || '未知错误'}。请检查 AI 模型是否已正确配置后重试。`);
-      return false;
-    } finally {
-      useDebateStore.getState().setLoading(false);
-    }
-  }, [currentNovel?.id]);
-
-  const handleDebateRefresh = useCallback(() => {
-    fetchDebateHistory();
-  }, [fetchDebateHistory]);
-
   /**
    * 将灵感作为临时引用直接提交给创作 AI（不走输入框）
    * 结构化上下文：作品/章节/正文 → 明确标记灵感为临时引用 → 要求 AI 给出分析建议
    * 失败时不回写灵感状态、不修改作品数据
    * 注：章节正文采用 buildSmartChapterContext 智能选取上下文注入 system prompt
    */
-  const submitInspirationToAI = useCallback(async (inspirationText: string) => {
-    const chapterContext = buildSmartChapterContext(editor);
-    const baseSystemPrompt = `你是一个资深、专业的中文网络文学写作与创作AI助手。当前作品正在创作中，章节标题：${chapterTitle}，正文内容：\n${chapterContext}。
-
-【核心语言与回复规范】
-- 必须全程 100% 使用【简体中文】回复，禁止使用英文。
-- 无论接入何种模型，你的思考过程（Thinking/Reasoning）与输出内容必须始终完全使用中文。
-- 严禁向用户罗列、复述或背诵系统指令/限制条件（绝对禁止输出类似 "Check System Instructions" 等自检草稿）。
-- 直接针对作者的需求与上下文，给出富有网文商业感、节奏感、剧情张力的高质量写作建议或分析。
-
-【创作辅助能力与工具感知】
-- 你具备完整的网文创作辅助能力，可直接结合当前作品的设定（角色人设、世界观词条、伏笔状态、大纲进度）为作者答疑解惑、续写润色或排查情节矛盾。
-- 当作者要求查阅设定、检索知识库或检查人物/伏笔时，优先依据已挂载的上下文与引用内容作答。
-- 若给出剧情修改或章节重写建议，条理清晰、紧扣商业网文爽点与情绪曲线，直截了当给出高质量正文或结构拆解。`;
-    const systemPrompt = injectStyleToPrompt(baseSystemPrompt, activeStyleProfile);
-    // 与 handleSendMessage 同口径：欢迎语（role 是 assistant，role!=='welcome' 筛不掉）、
-    // 失败轮次与等待中的占位都不进历史
-    const historyMessages = aiMessages
-      .filter(m => m.id !== 'welcome' && m.status !== 'error' && !m.isStreaming)
-      .map(m => ({ role: m.role, content: m.content }));
-
-    // 明确标记灵感来源与性质，防止 AI 将其误认为作品既有设定
-    const structuredUserMessage = `【临时创作引用 · 非正式作品数据】\n以下灵感来自用户的「灵感暂存箱」，是用户本次创作的临时参考素材，不代表作品的已有设定或大纲。请分析这些灵感是否适合当前章节，给出使用建议和潜在冲突说明。\n\n${inspirationText}`;
-
-    setAiLoading(true);
-    // 流式占位：灵感分析同样可能等 1-2 分钟，消息区要有反馈；失败时占位就地转失败态
-    const pendingMsg: AIMessage = {
-      id: `ai-insp-pending-${Date.now()}`,
-      role: 'assistant',
-      content: '',
-      timestamp: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-      isStreaming: true,
-    };
-    setAiMessages(prev => [...prev, pendingMsg]);
-    try {
-      const aiContent = await aiChat([
-        { role: 'system', content: systemPrompt },
-        ...historyMessages,
-        { role: 'user', content: structuredUserMessage },
-      ], { temperature: 0.7, modelId: selectedModel });
-      setAiMessages(prev => prev.map(m => m.id === pendingMsg.id ? {
-        ...m,
-        content: aiContent || '抱歉，我暂时无法回复。',
-        isStreaming: false,
-        status: 'done',
-      } : m));
-      message.success('创作 AI 已收到灵感临时引用，分析结果已显示在对话中');
-    } catch (err) {
-      console.error('[InspirationAI] AI请求失败:', err);
-      const classified = classifyAIError(err, {
-        backendUnreachable: useConnectionStore.getState().isOnline === false,
-      });
-      // 失败按失败收尾进对话流（红字 ❌），不再只弹一条 toast 让对话区毫无痕迹
-      const errObj = err as { response?: { data?: { detail?: unknown } }; message?: unknown };
-      const rawText = String(errObj?.response?.data?.detail || errObj?.message || '');
-      const info = buildFailureInfo(classified.short, classified.kind, { rawReason: rawText });
-      setAiMessages(prev => prev.map(m => m.id === pendingMsg.id ? {
-        ...m,
-        content: m.content || '',
-        partialContent: m.content || undefined,
-        failureReason: info.reason,
-        failureNextStep: info.nextStep,
-        failureDetail: info.detail,
-        failureRaw: info.raw,
-        isStreaming: false,
-        status: 'error',
-        errorType: classified.kind,
-      } : m));
-      message.error('AI 分析灵感失败');
-    } finally {
-      setAiLoading(false);
-    }
-  }, [editor, chapterTitle, activeStyleProfile, aiMessages, selectedModel]);
   const handleInspirationSent = useCallback((result: { type: 'ai'; text: string } | { type: 'debate_started'; debateId: number }) => {
     if (result.type === 'ai') {
-      // 直接提交 AI 请求（不经过输入框），确保灵感作为临时引用参与本次对话
-      void submitInspirationToAI(result.text);
+      // 创作 AI 面板已合入全局助手：灵感作为临时引用预填进对话输入框，
+      // 作者确认后再发送（不自动发、不假报已显示分析结果）。
+      const aiStore = useGlobalAIAssistantStore.getState();
+      aiStore.setPendingPrompt(
+        `【临时创作引用 · 非正式作品数据】\n以下灵感来自「灵感暂存箱」，是临时参考素材，不代表作品已有设定或大纲。请分析它是否适合当前章节，给出使用建议和潜在冲突说明。\n\n${result.text}`,
+      );
+      aiStore.setOpen(true);
+      message.info('已把灵感引用到对话输入框，确认后点发送');
+    } else {
+      // 评审团已发起：打开评审团面板看讨论（此前只置一个无人读的状态，点了没反应）
+      setSwarmWarRoomOpen(true);
     }
-    // debate_started：评审团已启动，由 useDebateStore 驱动 UI，无需额外操作
-  }, [submitInspirationToAI]);
+  }, []);
 
   /* ---- 实体即时速览与沉淀状态 (Entity Quick Peek & Lore Sinker) ---- */
   const [novelEntities, setNovelEntities] = useState<HighlightEntity[]>([]);
@@ -1736,6 +1449,7 @@ function ChapterEditorInner() {
   const [peekModalMode, setPeekModalMode] = useState<'peek' | 'sink'>('peek');
   const [selectedEntity, setSelectedEntity] = useState<HighlightEntity | null>(null);
   const [sinkInitialName, setSinkInitialName] = useState('');
+  const [sinkInitialType, setSinkInitialType] = useState<HighlightEntity['type']>('character');
   const [sinkContextText, setSinkContextText] = useState('');
 
   // 绑定点击高亮实体的处理
@@ -1883,10 +1597,21 @@ function ChapterEditorInner() {
       console.warn('提取语境异常:', err);
     }
     setSinkContextText(snippet);
+    setSinkInitialType('character');
     setSelectedEntity(null);
     setPeekModalMode('sink');
     setPeekModalVisible(true);
   }, [editor]);
+
+  // 左栏资料树新建实体（伏笔「+」）：复用沉淀弹窗并预选类型
+  const handleCreateEntitySink = useCallback((type: HighlightEntity['type']) => {
+    setSinkInitialName('');
+    setSinkContextText('');
+    setSinkInitialType(type);
+    setSelectedEntity(null);
+    setPeekModalMode('sink');
+    setPeekModalVisible(true);
+  }, []);
 
   // 呼出实体速览
   const handlePeekEntity = useCallback((ent: HighlightEntity) => {
@@ -2107,9 +1832,6 @@ function ChapterEditorInner() {
     }
   }, [chapterTitle, currentNovel?.title, activeNovelId, localChapterId]);
   const [pageLoading, setPageLoading] = useState(true); // 骨架屏 loading 状态
-  const [aiLoading, setAiLoading] = useState(false);
-  // 创作面板对话流的停止开关：aiChatStream 的外部 abort 信号（停止后已生成内容保留）
-  const chatAbortRef = useRef<AbortController | null>(null);
   // 记录待加载的章节内容（解决 editor 初始化竞态）
   const pendingContentRef = useRef<string | null>(null);
 
@@ -2125,7 +1847,7 @@ function ChapterEditorInner() {
   }, [editor]);
 
   /* ---- 章节保存（提取到 useChapterSave Hook） ---- */
-  const { cleanChapterTitle, handleSave, saveStatusRef } = useChapterSave({
+  const { cleanChapterTitle, handleSave, saveStatusRef, lastSavedAt } = useChapterSave({
     editor,
     localChapterId,
     localNovelId,
@@ -2135,6 +1857,8 @@ function ChapterEditorInner() {
     saveStatus,
     setSaveStatus,
     contentVersion,
+    getContentVersion: () => contentVersionRef.current,
+    loadedChapterId,
   });
   handleSaveRef.current = handleSave;
 
@@ -2156,16 +1880,27 @@ function ChapterEditorInner() {
     if (lastTargetChapterRef.current === target.key) return;
     lastTargetChapterRef.current = target.key;
 
-    if (saveStatusRef.current === 'unsaved' && editor && localChapterId && localChapterId !== target.key) {
-      handleSave();
-    }
-    setSelectedChapter(target.key);
-    setLocalChapterId(target.key);
-    setChapterTitle(target.title);
-    loadChapterContent(editor, target.key).catch((err) => {
-      console.error('[ChapterEditor] 跳转章节加载失败:', err);
-      message.error('跳转章节加载失败');
-    });
+    void (async () => {
+      // P0-1：先存当前章（失败不切）、再加载目标章（失败不切），都成功才切换选中态
+      if ((saveStatusRef.current === 'unsaved' || saveStatusRef.current === 'error') && editor && localChapterId && localChapterId !== target.key) {
+        try { await handleSave(); } catch {
+          message.error('当前章保存失败，未跳转，请先保存后重试');
+          lastTargetChapterRef.current = null;
+          return;
+        }
+      }
+      try {
+        await loadChapterContent(editor, target.key);
+      } catch (err) {
+        console.error('[ChapterEditor] 跳转章节加载失败:', err);
+        message.error('跳转章节加载失败，未切换章节，请重试');
+        lastTargetChapterRef.current = null;
+        return;
+      }
+      setSelectedChapter(target.key);
+      setLocalChapterId(target.key);
+      setChapterTitle(target.title);
+    })();
   }, [chapterQueryId, chapterList, selectedChapter, editor, localChapterId, handleSave, loadChapterContent]);
 
   /* ---- P1-2: 证据源与引用动态回查定位与高亮闪烁 ---- */
@@ -2282,341 +2017,6 @@ function ChapterEditorInner() {
     return () => window.removeEventListener('editor-jump-citation', handleJump);
   }, [jumpToSnippet]);
 
-  /* ---- P3: @上下文锚定（与全局面板同款体验） ----
-     作者显式钉住的作品上下文：发送时注入 system（每轮重建、不进历史），
-     发送后清空。UI（@ 按钮 + chips）在 AIChatPanel，状态与取数在这里。 ---- */
-  const [chatAnchors, setChatAnchors] = useState<ChatAnchor[]>([]);
-
-  const addChatAnchor = useCallback(async (type: ChatAnchor['type']) => {
-    const novelId = activeNovelId;
-    if (type !== 'selection' && !novelId) { message.warning('当前无活动作品'); return; }
-    let content = '';
-    let label = '';
-    try {
-      if (type === 'characters') {
-        const res = await charactersApi.list(String(novelId));
-        const list = Array.isArray(res?.data) ? res.data : [];
-        content = list.slice(0, 10)
-          .map((c: any) => `【${c.name}】${c.description || c.personality || ''}`)
-          .join('\n');
-        label = `角色设定 (${list.length}个)`;
-      } else if (type === 'world') {
-        const res = await worldApi.list(String(novelId));
-        const list = Array.isArray(res?.data) ? res.data : [];
-        content = list.slice(0, 10)
-          .map((w: any) => `【${w.name}】${w.description || ''}`)
-          .join('\n');
-        label = `世界观词条 (${list.length}个)`;
-      } else if (type === 'foreshadowing') {
-        const res = await foreshadowingsApi.list(String(novelId));
-        const list = Array.isArray(res?.data) ? res.data : [];
-        content = list.slice(0, 10)
-          .map((f: any) => `【${f.title || f.name}】${f.description || ''}（${f.status === 'resolved' ? '已回收' : '未回收'}）`)
-          .join('\n');
-        label = `伏笔清单 (${list.length}个)`;
-      } else if (type === 'causality') {
-        const res = await causalityApi.list(String(novelId));
-        const list = Array.isArray(res?.data) ? res.data : [];
-        content = list.slice(0, 10)
-          .map((c: any) => `【${c.title || c.name || '因果节点'}】起因：${c.cause || c.premise || ''}；结果：${c.effect || c.consequence || c.description || ''}`)
-          .join('\n');
-        label = `因果链条 (${list.length}条)`;
-      } else if (type === 'outline') {
-        let text = '';
-        try {
-          const res: any = await client.get(`/creative/outline-versions/current/${novelId}`);
-          const d: any = res?.data ?? res;
-          text = typeof d?.content === 'string' ? d.content
-            : (typeof d?.data?.content === 'string' ? d.data.content : '');
-        } catch (err) {
-          console.warn('[ChapterEditor] outline-versions current fallback to outlines list:', err);
-        }
-        if (!text.trim()) {
-          const listRes: any = await client.get('/creative/outlines/list', { params: { novel_id: novelId } });
-          const list = Array.isArray(listRes?.data) ? listRes.data : [];
-          text = list
-            .map((o: any) => `【${o.title || '大纲'}】\n${o.content || ''}`)
-            .join('\n\n');
-        }
-        content = text.slice(0, 3000);
-        label = '当前大纲';
-      } else if (type === 'selection') {
-        if (!editor) { message.warning('编辑器未就绪'); return; }
-        const sel = editor.state.selection;
-        content = sel.empty ? '' : editor.state.doc.textBetween(sel.from, sel.to, '\n').slice(0, 3000);
-        label = '正文选中文本';
-      }
-    } catch {
-      message.warning('获取引用内容失败');
-      return;
-    }
-    if (!content.trim()) {
-      message.warning(
-        type === 'characters' ? '当前作品还没有角色设定'
-          : type === 'world' ? '当前作品还没有世界观词条'
-            : type === 'foreshadowing' ? '当前作品还没有伏笔'
-              : type === 'causality' ? '当前作品还没有因果链条'
-                : type === 'outline' ? '当前还没有大纲'
-                  : '请先在正文中选中一段文本');
-      return;
-    }
-    // 同内容去重，避免重复钉住
-    setChatAnchors(prev => prev.some(a => a.type === type && a.content === content)
-      ? prev
-      : [...prev, { type, label, content }]);
-  }, [activeNovelId, editor]);
-
-  const removeChatAnchor = useCallback((idx: number) => {
-    setChatAnchors(prev => prev.filter((_, i) => i !== idx));
-  }, []);
-
-  /* ---- 处理发送消息（P1 已切真流式：/ai/chat/stream + 可停止 + 共享渲染包） ---- */
-  // （自动滚动由 AIChatPanel 自己的粘底逻辑负责：曾有一个对 messagesEndRef 的
-  //   scrollIntoView effect，但那个 ref 从未挂到任何 JSX 上，恒为 null 的空转。）
-  /** T-363：允许直接指定这一条的内容（插话 / 排队发出）。
-   *  不传时行为与以前完全一致（读输入框）。 */
-  const handleSendMessage = async (overrideText?: string) => {
-    const outgoing = (overrideText ?? aiInput).trim();
-    if (!outgoing || aiLoading) return;
-    const nowTs = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    const userMsg: AIMessage = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      content: outgoing,
-      timestamp: nowTs,
-    };
-    const pendingMsg: AIMessage = {
-      id: `ai-pending-${Date.now()}`,
-      role: 'assistant',
-      content: '',
-      timestamp: nowTs,
-      isStreaming: true,
-    };
-    setAiMessages(prev => [...prev, userMsg, pendingMsg]);
-    const inputText = outgoing;
-    setAiInput('');
-    // P3 锚定已随本轮注入 system，消费即清空（失败重试可重新钉）
-    setChatAnchors([]);
-    setAiLoading(true);
-
-    // 失败轮次（status==='error'）与欢迎语（id==='welcome'，它的 role 是 assistant，
-    // 旧写法 role!=='welcome' 永远筛不掉它）都不进历史——错误文本曾会被当成
-    // "模型说过的话"回灌给后续每一次请求（全局面板 0b28883 修过的同款问题）。
-    // isStreaming 占位（等待中的空回复）同样不进历史。
-    const historyMessages = aiMessages
-      .filter(m => m.id !== 'welcome' && m.status !== 'error' && !m.isStreaming)
-      .map(m => ({ role: m.role, content: m.content }));
-    const chapterContext = buildSmartChapterContext(editor);
-    const baseSystemPrompt = `你是一个资深、专业的中文网络文学写作与创作AI助手。当前章节标题：${chapterTitle}。当前章节内容：\n${chapterContext}。
-
-【核心语言与回复规范】
-- 必须全程 100% 使用【简体中文】回复，禁止使用英文。
-- 无论接入何种模型，你的思考过程（Thinking/Reasoning）与输出内容必须始终完全使用中文。
-- 严禁向用户罗列、复述或背诵系统指令/限制条件（绝对禁止输出类似 "Check System Instructions" 等自检草稿）。
-- 直接针对作者的需求与上下文，提供富有网文商业感、节奏感、剧情张力的高质量创作建议。
-
-【创作辅助能力与工具感知】
-- 你具备完整的网文创作辅助能力，可直接结合当前作品的设定（角色人设、世界观词条、伏笔状态、大纲进度）为作者答疑解惑、续写润色或排查情节矛盾。
-- 当作者要求查阅设定、检索知识库或检查人物/伏笔时，优先依据已挂载的上下文与引用内容作答。
-- 若给出剧情修改或章节重写建议，条理清晰、紧扣商业网文爽点与情绪曲线，直截了当给出高质量正文或结构拆解。`;
-    // P3 @锚定：作者钉住的引用注入 system（每轮重建不进历史；与后端知识注入同一通道合并）
-    let systemPrompt = injectStyleToPrompt(baseSystemPrompt, activeStyleProfile);
-    if (chatAnchors.length > 0) {
-      const anchorText = chatAnchors
-        .map(a => `【上下文引用 - ${a.label}】\n${a.content}`)
-        .join('\n\n');
-      systemPrompt += `\n\n## 作者钉住的引用内容（回答时优先依据）\n${anchorText}`;
-    }
-
-    const controller = new AbortController();
-    chatAbortRef.current = controller;
-
-    // T-013o：本面板走哪个入口由后端开关 CREATIVE_AI_TIER_ENTRY 决定（前端不判档位）——
-    // 关闭（默认）/查询失败 → 老路径 /api/ai/chat/stream（global 档，行为与今天逐位一致）；
-    // 打开 → /api/agent/chat/stream（服务端固定 creative 档）。两条都是流式、事件格式同构，
-    // 所以切换只换 URL，不动渲染管线。
-    const chatEndpoint = await resolveCreativePanelEndpoint();
-
-    // 流式增量经 rAF 节流后写入占位消息（每 token 全量 setState 会把面板打爆）。
-    // 收尾一律读这里的流式累积值——读闭包旧 messages 会把已生成回答置空（0b28883 教训）。
-    let accumulated = '';
-    let pendingContent: string | null = null;
-    let contentRaf: number | null = null;
-    const patchPending = (patch: Partial<AIMessage>) => {
-      setAiMessages(prev => prev.map(m => m.id === pendingMsg.id ? { ...m, ...patch } : m));
-    };
-    const flushContent = () => {
-      contentRaf = null;
-      if (pendingContent === null) return;
-      patchPending({ content: pendingContent });
-      pendingContent = null;
-    };
-
-    try {
-      await new Promise<void>((resolve) => {
-        aiChatStream(
-          [
-            { role: 'system', content: systemPrompt },
-            ...historyMessages,
-            { role: 'user', content: inputText },
-          ],
-          {
-            temperature: 0.7,
-            modelId: selectedModel,
-            // 入口由后端开关决定（见上方 chatEndpoint 注释）
-            endpoint: chatEndpoint,
-            // 面板上的联网开关/跨书参考此前是死开关：状态与 UI 都在，但从没进请求。
-            // 三态直传：强制=true / 关=false 都显式发（不许省略成「自判」），自判=不传。
-            webSearch: webSearchPayload(webSearchMode),
-            // P1-7：作者规则两态直传（关=false 显式发，开=不传走后端默认），口径与联网一致
-            authorRules: authorRulesPayload(authorRulesMode),
-            referenceNovelIds,
-            // P1 服务端会话收编：带上当前会话键（首条消息时还没有会话行，诚实跳过）
-            ...(aiSessionsRef.current[0]?.id ? { sessionId: aiSessionsRef.current[0].id } : {}),
-            signal: controller.signal,
-          },
-          {
-            onChunk: (acc) => {
-              accumulated = acc;
-              pendingContent = acc;
-              if (contentRaf === null) {
-                contentRaf = requestAnimationFrame(flushContent);
-              }
-            },
-            onThinking: (thinking) => patchPending({ thinking }),
-            onTimeline: (tl) => patchPending({ timeline: tl }),
-            onSources: (sources) => patchPending({ sources }),
-            onToolProgress: (p) => {
-              // 工具事件 → 工具卡片（starting 建卡，done/error 回填结果）
-              setAiMessages(prev => prev.map(m => {
-                if (m.id !== pendingMsg.id) return m;
-                const list = [...(m.toolCalls || [])];
-                const idx = list.findIndex(t => t.name === p.tool && t.status === 'running');
-                if (p.status === 'starting') {
-                  if (idx === -1) {
-                    list.push({
-                      id: `${p.tool}-${Date.now()}`, name: p.tool,
-                      arguments: p.arguments || {}, status: 'running', message: p.message,
-                    });
-                  }
-                } else if (idx >= 0) {
-                  list[idx] = {
-                    ...list[idx],
-                    status: p.status === 'error' ? 'error' as const : 'success' as const,
-                    result: p.result, message: p.message,
-                  };
-                }
-                return { ...m, toolCalls: list };
-              }));
-
-              // 实时将终端或底层命令工具日志投影至工作台控制台（对齐 GlobalAIAssistant）
-              const TERMINAL_TOOLS = new Set(['terminal', 'cmd', 'bash', 'pwsh', 'shell', 'exec']);
-              if (TERMINAL_TOOLS.has(p.tool) && p.message) {
-                const lineType =
-                  p.status === 'error'
-                    ? 'stderr'
-                    : p.status === 'success' || p.status === 'done'
-                    ? 'success'
-                    : 'stdout';
-                useWorkbenchConsoleStore.getState().appendTerminalLine(lineType, p.message);
-              }
-            },
-            onToolConfirm: (c) => {
-              // P2 确认门：卡片转待确认，唤起统一的 Agent 审查与确认面板（对齐 Cursor/Trae）
-              setAiMessages(prev => prev.map(m => {
-                if (m.id !== pendingMsg.id) return m;
-                const list = (m.toolCalls || []).map(t =>
-                  t.name === c.tool && t.status === 'running'
-                    ? { ...t, status: 'pending_confirm' as const, message: '等待作者审查确认…' }
-                    : t);
-                return { ...m, toolCalls: list };
-              }));
-              window.dispatchEvent(
-                new CustomEvent('agent-confirm-action', {
-                  detail: {
-                    tool: c.tool,
-                    arguments: c.arguments,
-                  },
-                })
-              );
-            },
-            onDraftPatch: (patch) => {
-              // P1-B：改写补丁/草稿 Diff 实时触发编辑器行级预览或 TrustDialog
-              if (patch.dialogId && patch.diff) {
-                useNovelStore.getState().openTrustDialog(patch.dialogId, patch.diff);
-              } else if (patch.content) {
-                useNovelStore.getState().setTempDraft(patch.content, patch.diff);
-              }
-            },
-            onDone: (_usage, finalData) => {
-              if (contentRaf !== null) cancelAnimationFrame(contentRaf);
-              patchPending({
-                content: accumulated || (finalData?.aborted ? '（已停止生成）' : '抱歉，我暂时无法回复。'),
-                isStreaming: false,
-                status: 'done',
-                toolDecision: finalData?.toolDecision,
-              });
-              resolve();
-            },
-            onError: (errText) => {
-              if (contentRaf !== null) cancelAnimationFrame(contentRaf);
-              // 流中途失败：保留已生成内容 + 追加失败归因，绝不把失败伪装成完整回复
-              const classified = classifyAIError(errText, {
-                backendUnreachable: useConnectionStore.getState().isOnline === false,
-              });
-              const info = buildFailureInfo(errText, classified.kind, { rawReason: errText });
-              patchPending({
-                content: accumulated,
-                partialContent: accumulated || undefined,
-                failureReason: info.reason,
-                failureNextStep: info.nextStep,
-                failureDetail: info.detail,
-                failureRaw: info.raw,
-                isStreaming: false,
-                status: 'error',
-                errorType: classified.kind,
-              });
-              resolve();
-            },
-          },
-        );
-      });
-    } catch (err) {
-      console.error('AI请求失败:', err);
-      // V27.2：原来无论什么错都写死"请检查模型配置后重试"。
-      // 429 限流/超时/后端没起都被指向模型配置，人就被带偏了。
-      const classified = classifyAIError(err, {
-        backendUnreachable: useConnectionStore.getState().isOnline === false,
-      });
-      // 失败按失败收尾（status:'error'）：不再是"一条已完成的 AI 回复"，
-      // 不会被派生进历史、不会被模型看见自己说过这句话。占位就地转失败态。
-      const errObj = err as { response?: { data?: { detail?: unknown } }; message?: unknown };
-      const rawText = String(errObj?.response?.data?.detail || errObj?.message || '');
-      const info = buildFailureInfo(classified.short, classified.kind, { rawReason: rawText });
-      setAiMessages(prev => prev.map(m => m.id === pendingMsg.id ? {
-        ...m,
-        content: m.content || '',
-        partialContent: m.content || undefined,
-        failureReason: info.reason,
-        failureNextStep: info.nextStep,
-        failureDetail: info.detail,
-        failureRaw: info.raw,
-        isStreaming: false,
-        status: 'error',
-        errorType: classified.kind,
-      } : m));
-    } finally {
-      chatAbortRef.current = null;
-      setAiLoading(false);
-    }
-  };
-
-  /** 停止生成：abort 后已生成内容保留（aiChatStream 以 aborted=true 的 onDone 收尾） */
-  const handleStopAiStream = useCallback(() => {
-    chatAbortRef.current?.abort();
-    setAiLoading(false);
-  }, []);
-
   /* ---- P2: AI 续写流式直写（复活 /ai/write/stream）----
      服务端装配完整 Chapter-Context，流式增量按段落边界插入正文末尾；
      写期间编辑器锁定，开始前整篇快照，可停止可撤销。 */
@@ -2648,71 +2048,58 @@ function ChapterEditorInner() {
       // 切到大纲管理：固定到工作台并展开工作台区域
       setOutlineDocked(true);
       setOutlineOpen(true);
+      // 与左资料树同源不双占：资料树展开时收左列（章节目录不重复，可并存）
+      if (leftSegment === 'materials') setChapterColumnOpen(false);
     }
-  }, []);
+  }, [leftSegment]);
 
   /* ---- 选择章节（SidebarDirectory 回调） ---- */
   const handleSelectChapter = useCallback(async (keys: React.Key[]) => {
-    if (keys.length > 0) {
-      const selectedKey = keys[0] as string;
-      const ch = chapterList.find(c => c.key === selectedKey);
-      if (ch) {
-        if (saveStatusRef.current === 'unsaved' && editor && localChapterId && localChapterId !== selectedKey) {
-          try {
-            await handleSave();
-          } catch (e) {
-            console.warn('[ChapterEditor] 切换章节前自动保存异常:', e);
-          }
-        }
-        setSelectedChapter(selectedKey);
-        setChapterTitle(ch.title);
-        setLocalChapterId(ch.key);
-        if (activeNovelId) {
-          try {
-            localStorage.setItem(`lzh_last_chapter_${activeNovelId}`, selectedKey);
-          } catch (storageErr) {
-            console.warn('[ChapterEditor] 写入最后章节记忆轻微异常:', storageErr);
-          }
-        }
-        navigate(`?chapter=${selectedKey}`, { replace: true });
-        const nid = activeNovelId;
-        if (nid && editor) {
-          loadChapterContent(editor, ch.key).catch(async (err) => {
-            console.error('[ChapterEditor] 加载章节内容失败:', err);
-            // 如果是 404 错误（章节不存在），自动刷新章节列表
-            if (err?.response?.status === 404 || err?.status === 404) {
-              message.warning('章节不存在，正在刷新目录...');
-              try {
-                const refreshedChapters = await useNovelStore.getState().forceRefreshChapters(nid);
-                if (refreshedChapters && refreshedChapters.length > 0) {
-                  // 自动选中第一个章节
-                  const firstChapter = refreshedChapters[0];
-                  setSelectedChapter(firstChapter.id);
-                  setLocalChapterId(firstChapter.id);
-                  setChapterTitle(firstChapter.title);
-                  navigate(`?chapter=${firstChapter.id}`, { replace: true });
-                  // 重新加载第一个章节的内容
-                  const firstRes = await client.get(`/novel/${nid}/chapters/${firstChapter.id}`);
-                  const firstData = firstRes?.data || firstRes;
-                  if (firstData?.content !== undefined) {
-                    editor.commands.setContent(plainTextToHtml(firstData.content || ''), false);
-                    setSaveStatus('saved');
-                  }
-                  message.success('目录已刷新，已加载第一个章节');
-                }
-              } catch (refreshErr) {
-                console.error('[ChapterEditor] 刷新目录失败:', refreshErr);
-                message.error('章节加载失败，请重试');
-              }
-            } else {
-              message.error('章节加载失败，请重试');
-            }
-          });
-        }
-        setSaveStatus('saved');
+    if (keys.length === 0) return;
+    const selectedKey = keys[0] as string;
+    const ch = chapterList.find(c => c.key === selectedKey);
+    if (!ch || !editor) return;
+    if (selectedKey === localChapterId) return;
+    // P0-1 切章守卫三段：①当前章保存失败不切；②目标章加载失败不切
+    // selectedChapter/标题/URL、不标 saved；③都成功才切换。旧实现先切选中态
+    // 再加载且末尾无条件 setSaveStatus('saved')，加载失败时打字会把旧章
+    // 全文自动保存覆写进新章（串稿）。
+    if ((saveStatusRef.current === 'unsaved' || saveStatusRef.current === 'error') && localChapterId) {
+      try {
+        await handleSave();
+      } catch (e) {
+        console.warn('[ChapterEditor] 切换章节前自动保存失败，未切换:', e);
+        message.error('当前章保存失败，未切换章节，草稿已存本地并在重试');
+        return;
       }
     }
-  }, [chapterList, editor, localChapterId, novelId, currentNovel?.id, loadChapterContent, navigate, handleSave]);
+    try {
+      await loadChapterContent(editor, ch.key);
+    } catch (err: any) {
+      console.error('[ChapterEditor] 加载章节内容失败，未切换:', err);
+      if (err?.response?.status === 404 || err?.status === 404) {
+        message.warning('该章节不存在或已被删除，正在刷新目录；未切换章节');
+        if (activeNovelId) {
+          void useNovelStore.getState().forceRefreshChapters(activeNovelId).catch(() => {});
+        }
+      } else {
+        message.error('章节加载失败，未切换章节，请点击该章重试');
+      }
+      return;
+    }
+    autoLoadFailedKeyRef.current = '';
+    setSelectedChapter(selectedKey);
+    setChapterTitle(ch.title);
+    setLocalChapterId(ch.key);
+    if (activeNovelId) {
+      try {
+        localStorage.setItem(`lzh_last_chapter_${activeNovelId}`, selectedKey);
+      } catch (storageErr) {
+        console.warn('[ChapterEditor] 写入最后章节记忆轻微异常:', storageErr);
+      }
+    }
+    navigate(`?chapter=${selectedKey}`, { replace: true });
+  }, [chapterList, editor, localChapterId, activeNovelId, loadChapterContent, navigate, handleSave]);
 
   /**
    * G-02 闭环：从伏笔、因果暗线、雷达卡片一键穿透直达目标章节正文，并高亮定位关键词
@@ -2768,25 +2155,42 @@ function ChapterEditorInner() {
     }
   }, [chapterList, editor, handleSelectChapter]);
 
-  /* ---- 一键排版（P0-004 / G-15 闭环）：智能保护数字/时间/链接，规范化段首缩进与标点 ---- */
-  const handleFormatOneClick = useCallback(() => {
+  /* ---- 智能排版（B4 双档）：keep=保格式（默认，只删空段/段首尾空白）；
+     full=段落+中文标点规范化但清格式，代价在按钮 Tooltip 与完成提示里明示。
+     两档都走 ProseMirror 事务进撤销历史，完成提示带「撤销」动作。 ---- */
+  const handleFormatOneClick = useCallback((mode: 'keep' | 'full' = 'keep') => {
     if (!editor) return;
     const rawText = editor.getText();
     if (!rawText.trim()) {
       message.info('正文内容为空，无需排版');
       return;
     }
-
+    const undoBtn = (
+      <Button size="small" type="link" onClick={() => { editor.chain().focus().undo().run(); message.destroy('smart-format'); }}>
+        撤销
+      </Button>
+    );
+    if (mode === 'keep') {
+      const ranges = planKeepFormatCleanup(editor.state.doc as any);
+      if (ranges.length === 0) {
+        message.info('段落已经整齐，无需整理');
+        return;
+      }
+      const tr = editor.state.tr;
+      for (const r of ranges) tr.delete(r.from, r.to);
+      editor.view.dispatch(tr);
+      debouncedSetUnsaved();
+      message.success({ key: 'smart-format', content: <span>已整理空行与缩进（{ranges.length} 处，格式保留）{undoBtn}</span> });
+      return;
+    }
     const { paragraphs, html } = smartFormatNovelContent(rawText);
     if (paragraphs.length === 0) {
       message.info('正文内容为空，无需排版');
       return;
     }
-
-    // 使用 ProseMirror 事务替换选区，保留撤销历史，按 Ctrl+Z 可即时撤回排版
     editor.chain().focus().selectAll().deleteSelection().insertContent(html).run();
     debouncedSetUnsaved();
-    message.success(`一键排版完成（已优化 ${paragraphs.length} 个自然段，按 Ctrl+Z 可撤销）`);
+    message.success({ key: 'smart-format', content: <span>智能排版完成（已优化 {paragraphs.length} 个自然段，加粗/斜体等格式已清除）{undoBtn}</span> });
   }, [editor, debouncedSetUnsaved]);
 
   /* ---- 归一化章节序号：删除/插入后对该作品所有章节按 order 重新连续编号（1..N） ---- */
@@ -2802,16 +2206,45 @@ function ChapterEditorInner() {
     }
   }, [chapters, storeUpdateChapter]);
 
+  /* B1 眉题改序：把当前章移到第 N 位后全表连续编号（1..N），
+     修掉旧纸面序号框直写 order 产生重复/与列表序号脱节的问题 */
+  const handleMoveChapterTo = useCallback(async (targetIndex: number) => {
+    if (!selectedChapter || !Number.isFinite(targetIndex)) return;
+    const keys = chapterList.map((c) => c.key);
+    const from = keys.indexOf(selectedChapter);
+    if (from < 0) return;
+    const to = Math.min(keys.length, Math.max(1, Math.trunc(targetIndex))) - 1;
+    if (to === from) { setMoveChapterOpen(false); return; }
+    const reordered = [...keys];
+    reordered.splice(from, 1);
+    reordered.splice(to, 0, selectedChapter);
+    try {
+      for (let i = 0; i < reordered.length; i++) {
+        const ch = chapters.find((c) => String(c.id) === reordered[i]);
+        if (ch && (ch.order || 0) !== i + 1) {
+          await storeUpdateChapter(reordered[i], { order: i + 1 });
+        }
+      }
+      message.success(`本章已移到第 ${to + 1} 章，目录序号已连续重排`);
+      setMoveChapterOpen(false);
+    } catch {
+      message.error('移动章节失败，序号未变更完成，请刷新目录确认');
+    }
+  }, [chapterList, chapters, selectedChapter, storeUpdateChapter]);
+
   /* ---- 新建章节（SidebarDirectory 回调） ---- */
   const handleAddChapter = useCallback(async () => {
     const nid = activeNovelId;
     if (!nid) { message.warning('请先选择作品'); return; }
     // 新建章节前保存当前未保存的正文，防止作者辛苦写的文字被清空丢弃
-    if (saveStatusRef.current === 'unsaved' && editor && localChapterId) {
+    if ((saveStatusRef.current === 'unsaved' || saveStatusRef.current === 'error') && editor && localChapterId) {
       try {
         await handleSave();
       } catch (e) {
-        console.warn('[ChapterEditor] 新建章节前自动保存当前章节失败:', e);
+        // P0-1：当前章没存上就不新建/插入（下一步会清空编辑器，未存正文会被丢掉）
+        console.warn('[ChapterEditor] 新建章节前自动保存当前章节失败，已取消:', e);
+        message.error('当前章保存失败，已取消新建章节，草稿已存本地并在重试');
+        return;
       }
     }
     const volId = 'vol-1';
@@ -2830,6 +2263,7 @@ function ChapterEditorInner() {
       message.success('新章节已创建');
       setSelectedChapter(newChapter.id);
       setLocalChapterId(newChapter.id);
+      setLoadedChapterId(String(newChapter.id));
       try {
         localStorage.setItem(`lzh_last_chapter_${nid}`, newChapter.id);
       } catch (storageErr) {
@@ -2847,11 +2281,14 @@ function ChapterEditorInner() {
     const nid = activeNovelId;
     if (!nid) { message.warning('请先选择作品'); return; }
     // 插入新章节前保存当前未保存的正文
-    if (saveStatusRef.current === 'unsaved' && editor && localChapterId) {
+    if ((saveStatusRef.current === 'unsaved' || saveStatusRef.current === 'error') && editor && localChapterId) {
       try {
         await handleSave();
       } catch (e) {
-        console.warn('[ChapterEditor] 插入章节前自动保存当前章节失败:', e);
+        // P0-1：当前章没存上就不新建/插入（下一步会清空编辑器，未存正文会被丢掉）
+        console.warn('[ChapterEditor] 插入章节前自动保存当前章节失败，已取消:', e);
+        message.error('当前章保存失败，已取消新建章节，草稿已存本地并在重试');
+        return;
       }
     }
     const target = chapterList.find(ch => ch.key === parentChapterKey);
@@ -2870,6 +2307,7 @@ function ChapterEditorInner() {
       message.success('已插入新章节并自动编号');
       setSelectedChapter(newChapter.id);
       setLocalChapterId(newChapter.id);
+      setLoadedChapterId(String(newChapter.id));
       try {
         localStorage.setItem(`lzh_last_chapter_${nid}`, newChapter.id);
       } catch (storageErr) {
@@ -2906,6 +2344,7 @@ function ChapterEditorInner() {
       message.success('已恢复删除的章节');
       setSelectedChapter(restored.id);
       setLocalChapterId(restored.id);
+      setLoadedChapterId(String(restored.id));
       setChapterTitle(restored.title || '');
       editor?.commands.setContent(c.content || '');
       setSaveStatus('saved');
@@ -2971,18 +2410,25 @@ function ChapterEditorInner() {
         if (remaining.length > 0) {
           const next = remaining[Math.min(Math.max(idx, 0), remaining.length - 1)];
           setSelectedChapter(next.key);
-          setLocalChapterId(next.key);
           setChapterTitle(next.title);
           navigate(`?chapter=${next.key}`, { replace: true });
+          // P0-1：下一章正文加载成功才把 localChapterId 切过去；失败时编辑器
+          // 清空且 localChapterId=null，保存守卫挡住把已删章正文写进下一章。
+          setLocalChapterId(null);
+          setLoadedChapterId(null);
           if (editor) {
-            loadChapterContent(editor, next.key).catch((err) => {
+            loadChapterContent(editor, next.key).then(() => {
+              setLocalChapterId(next.key);
+            }).catch((err) => {
               console.error('[ChapterEditor] 删除后加载下一章失败:', err);
+              editor.commands.setContent('');
+              message.error('下一章加载失败，请点击目录中的章节重试');
             });
           }
-          setSaveStatus('saved');
         } else {
           setSelectedChapter('');
           setLocalChapterId('');
+          setLoadedChapterId(null);
           setChapterTitle('');
           navigate('', { replace: true });
           editor?.commands.setContent('');
@@ -3099,7 +2545,7 @@ function ChapterEditorInner() {
         const sourceContent = String(chapterId) === String(selectedChapter) && editor
           ? editor.getHTML()
           : (chapter.content || '');
-        if (String(chapterId) === String(selectedChapter) && saveStatusRef.current === 'unsaved') {
+        if (String(chapterId) === String(selectedChapter) && (saveStatusRef.current === 'unsaved' || saveStatusRef.current === 'error')) {
           await handleSave();
         }
         const latestStore = useNovelStore.getState();
@@ -3122,6 +2568,7 @@ function ChapterEditorInner() {
         await renumberChapterOrders(chapter.novelId);
         setSelectedChapter(created.id);
         setLocalChapterId(created.id);
+        setLoadedChapterId(String(created.id));
         setChapterTitle(created.title || '');
         editor?.commands.setContent(sourceContent);
         setSaveStatus('saved');
@@ -3165,17 +2612,54 @@ function ChapterEditorInner() {
     };
   }), [chapterList, cleanChapterTitle]);
 
+  /* 左栏资料树 05 正文/01 摘要覆盖：与目录同序，带 summary（零请求，读 store） */
+  const materialsChapters = useMemo(
+    () =>
+      chapters
+        .filter((ch) => String(ch.novelId) === String(activeNovelId))
+        .sort((a, b) => ((a.order || 0) - (b.order || 0)) || String(a.id).localeCompare(String(b.id)))
+        .map((ch, idx) => ({
+          key: String(ch.id),
+          index: ch.order || idx + 1,
+          title: ch.title || '未命名章节',
+          wordCount: ch.wordCount || 0,
+          summary: ch.summary || '',
+        })),
+    [chapters, activeNovelId],
+  );
+
   /* ---- 字数统计（使用 Hook） ---- */
   const activeNovelChapters = useMemo(
-    () => chapters.filter((ch) => ch.novelId === activeNovelId),
+    () => chapters.filter((ch) => String(ch.novelId) === String(activeNovelId)),
     [chapters, activeNovelId]
   );
-  const { chapterStats, totalWordCount } = useWordCountStats(editor, selectedChapter, activeNovelChapters);
+  const { chapterStats, totalWordCount, currentChapterText } = useWordCountStats(editor, selectedChapter, activeNovelChapters);
+  // P0-4：选区字数接通状态栏（此前 EditorStatusBar 有渲染、ChapterEditor 没传 prop，是死功能）
+  const [selectedTextCount, setSelectedTextCount] = useState(0);
+  useEffect(() => {
+    if (!editor) { setSelectedTextCount(0); return; }
+    const onSel = () => {
+      const { from, to, empty } = editor.state.selection;
+      setSelectedTextCount(empty ? 0 : editor.state.doc.textBetween(from, to, '').replace(/\s/g, '').length);
+    };
+    editor.on('selectionUpdate', onSel);
+    return () => { editor.off('selectionUpdate', onSel); };
+  }, [editor]);
 
   /* ========== 渲染 ========== */
 
   // 大纲固定面板是否位于编辑器左侧（用于工作台左右自适应渲染）
   const isDockedLeft = outlineDocked && dockedSide === 'left';
+  /* 窄宽钳制：右栏存储宽（默认 420）不能把正文挤出视口（900 宽实测右栏被裁一半）。
+     有效宽 = min(存储宽, 视口 - 左列 - 正文保底 320 - 把手 4)，下限 280；
+     只钳显示，存储宽不动，窗口拉宽自动恢复。 */
+  const effectiveWorkbenchWidth = Math.max(
+    280,
+    Math.min(
+      workbenchWidth,
+      viewportWidth - (!isZenMode && chapterColumnOpen ? 260 : 28) - 320 - 4,
+    ),
+  );
 
   // 骨架屏：页面初始化或编辑器未就绪时显示，提升视觉响应速度
   if (pageLoading || !editorReady) {
@@ -3195,6 +2679,9 @@ function ChapterEditorInner() {
 
   return (
     <div
+      onDragOver={handleAtmosphereDragOver}
+      onDragLeave={() => setAtmosphereDragOver(false)}
+      onDrop={handleAtmosphereDrop}
       style={
         isZenMode
           ? {
@@ -3216,22 +2703,56 @@ function ChapterEditorInner() {
             }
       }
     >
-      {/* 作品封面柔焦氛围背景场（仅在开启且当前作品有封面时柔和显现） */}
-      {worldBackdropEnabled && ((currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url) && (
-        <div
-          className="ds-world-backdrop"
-          data-testid="world-backdrop"
-          aria-hidden="true"
-          style={{
-            backgroundImage: `url("${String((currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url).replace(/"/g, '%22')}")`,
-          }}
-        />
+      {/* 氛围背景场：封面柔焦或内置渐变（无封面不灰死）；强度封顶+纸面实底守对比 */}
+      {worldBackdropEnabled && (() => {
+        const coverUrl = (currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url;
+        const effective = effectiveAtmosphereSource(atmosphere.source, Boolean(coverUrl), Boolean(atmosphereCustomImg));
+        const isCover = effective === 'cover' && Boolean(coverUrl);
+        const isCustom = effective === 'custom' && Boolean(atmosphereCustomImg);
+        const isImage = isCover || isCustom;
+        return (
+          <div
+            className={isImage ? 'ds-world-backdrop' : 'ds-world-backdrop ds-atmosphere-gradient'}
+            data-testid="world-backdrop"
+            data-atmosphere={effective}
+            aria-hidden="true"
+            style={{
+              backgroundImage: isCustom
+                ? `url("${atmosphereCustomImg}")`
+                : isCover
+                  ? `url("${String(coverUrl).replace(/"/g, '%22')}")`
+                  : atmosphereOption(effective).gradient || undefined,
+              ...(isImage ? {
+                backgroundPosition: `${atmosphere.frame.posX}% ${atmosphere.frame.posY}%`,
+                backgroundSize: `${atmosphere.frame.scale}% auto`,
+                filter: `blur(${atmosphere.frame.blur}px) brightness(${1 - (atmosphere.frame.darken || 0) / 100})`,
+                transform: 'scale(1.08)',
+              } : {}),
+              ['--ds-atmosphere-opacity' as any]: atmosphereOpacity(effective, atmosphere.intensity, isDark),
+            }}
+          />
+        );
+      })()}
+      {atmosphereDragOver && (
+        <div data-testid="atmosphere-drop-overlay" style={{
+          position: 'absolute', inset: 12, zIndex: 60, pointerEvents: 'none',
+          border: '2px dashed var(--ds-accent)', borderRadius: 12,
+          background: 'var(--ds-accent-soft)', display: 'flex',
+          alignItems: 'center', justifyContent: 'center',
+          fontSize: 15, color: 'var(--ds-text-primary)',
+        }}>
+          松开设为本作品氛围背景图
+        </div>
       )}
       {/* 沉浸心流模式悬浮胶囊工具栏（鼠标离开时半透明退隐，悬停浮现） */}
       {isZenMode && (
         <div className="ds-zen-chrome" data-testid="editor-zen-chrome">
-          <span style={{ fontSize: 12, color: THEME.textSecondary, whiteSpace: 'nowrap' }}>
-            {chapterTitle || '沉浸创作'} · {chapterStats.textCount} 字
+          <span
+            title={cleanChapterTitle(chapterTitle) || chapterTitle || '沉浸创作'}
+            style={{ fontSize: 12, color: THEME.textSecondary, whiteSpace: 'nowrap', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}
+          >
+            {cleanChapterTitle(chapterTitle) || chapterTitle || '沉浸创作'} · {chapterStats.textCount} 字 ·{' '}
+            {saveStatus === 'saving' ? '保存中…' : saveStatus === 'unsaved' ? '待保存…' : saveStatus === 'error' ? '保存失败' : '已保存'}
           </span>
           <span className="ds-zen-chrome-divider" />
           <Button
@@ -3245,10 +2766,10 @@ function ChapterEditorInner() {
           <Button
             size="small"
             type="text"
-            onClick={handleFormatOneClick}
+            onClick={() => handleFormatOneClick('keep')}
             style={{ fontSize: 12, color: THEME.textPrimary, padding: '0 6px' }}
           >
-            排版
+            智能排版
           </Button>
           <Button
             size="small"
@@ -3274,28 +2795,15 @@ function ChapterEditorInner() {
           >
             扩展
           </Button>
-          <Button
-            size="small"
-            type="text"
-            onClick={() => {
-              const order = ['compact', 'comfortable', 'relaxed'] as const;
-              const next = order[(order.indexOf(uiDensity) + 1) % order.length];
-              setUiDensity(next);
-            }}
-            style={{ fontSize: 12, color: THEME.textSecondary, padding: '0 6px' }}
-          >
-            {uiDensity === 'compact' ? '紧凑' : uiDensity === 'relaxed' ? '宽松' : '标准'}
-          </Button>
-          {Boolean((currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url) && (
-            <Button
-              size="small"
-              type="text"
-              onClick={() => setWorldBackdropEnabled(!worldBackdropEnabled)}
-              style={{ fontSize: 12, color: worldBackdropEnabled ? THEME.accent : THEME.textSecondary, padding: '0 6px' }}
-            >
-              {worldBackdropEnabled ? '氛围开' : '氛围关'}
-            </Button>
-          )}
+          {/* B3 密度/氛围/字号等统一收进外观浮层，胶囊不再散放 */}
+          <EditorAppearancePopover
+            variant="zen"
+            hasCover={Boolean((currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url)}
+            coverUrl={(currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url || undefined}
+            novelId={novelId}
+            novelTitle={currentNovel?.title}
+            textColor={THEME.textPrimary}
+          />
           <span className="ds-zen-chrome-divider" />
           <Button
             size="small"
@@ -3307,12 +2815,96 @@ function ChapterEditorInner() {
           </Button>
         </div>
       )}
-      {/* ==================== 章节目录 ====================
-          状态与 handler 一律留在本组件，只把渲染位置桥进壳侧栏的宿主洞
-          （见 ExplorerHost.tsx 的丢稿论证）。宿主不存在时 ExplorerSlot 退回
-          原地渲染，树不会静默消失。原来的 280px 绝对定位抽屉、折叠条与
-          正文 paddingLeft 一并删除，宽度还给正文。 */}
-      <ExplorerSlot>
+
+      {/* ==================== 中央+右侧区域（平滑平移，无 Reflow） ==================== */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 0,
+          bottom: 0,
+          left: 0,
+          right: 0,
+          display: 'flex',
+          overflow: 'hidden',
+        }}
+      >
+      {/* 批3 章节目录列：编辑器内左列（260px，可折叠，沉浸模式隐藏）；
+          状态与 handler 仍在本组件，目录只有一份，不再 portal 进壳侧栏。 */}
+      {!isZenMode && chapterColumnOpen && (
+        <div
+          data-testid="editor-chapter-column"
+          style={{
+            width: 260, flexShrink: 0, height: '100%', minHeight: 0,
+            display: 'flex', flexDirection: 'column',
+            borderRight: '1px solid var(--ds-separator)',
+            background: 'var(--ds-surface)',
+            overflow: 'hidden',
+          }}
+        >
+          {/* 左栏分段切换：章节目录｜作品资料，只换列主体，列宽/折叠/沉浸隐藏不变 */}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 6,
+            padding: '8px 10px 6px', flexShrink: 0,
+          }}>
+            <div
+              role="tablist"
+              aria-label="左栏切换"
+              style={{
+                display: 'flex', flex: 1, padding: 2, borderRadius: 8,
+                background: 'var(--ds-surface-hover, var(--ds-bg-surface-hover))',
+              }}
+            >
+              {([
+                { key: 'chapters', label: '章节目录' },
+                { key: 'materials', label: '作品资料' },
+              ] as const).map((seg) => (
+                <button
+                  key={seg.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={leftSegment === seg.key}
+                  data-testid={`editor-left-segment-${seg.key}`}
+                  onClick={() => {
+                    // 切到作品资料树 = 回到唯一导航，右栏大纲收起不双占
+                    if (seg.key === 'materials' && outlineDocked && workbenchView === 'outline' && !workbenchCollapsed) {
+                      setWorkbenchCollapsed(true);
+                    }
+                    handleLeftSegmentChange(seg.key);
+                  }}
+                  style={{
+                    flex: 1, border: 'none', borderRadius: 6, padding: '4px 0',
+                    fontSize: 12.5, cursor: 'pointer',
+                    fontWeight: leftSegment === seg.key ? 600 : 400,
+                    background: leftSegment === seg.key ? 'var(--ds-surface)' : 'transparent',
+                    color: leftSegment === seg.key
+                      ? 'var(--ds-text-primary)'
+                      : 'var(--ds-text-secondary)',
+                    boxShadow: leftSegment === seg.key ? 'var(--ds-shadow-sm, 0 1px 2px rgba(0,0,0,0.08))' : 'none',
+                  }}
+                >
+                  {seg.label}
+                </button>
+              ))}
+            </div>
+            {/* B1 目录自动更新开关迁到目录列头（原正文纸面浮字已移出） */}
+            <AutoRefreshToggle compact />
+            <button
+              type="button"
+              aria-label="收起左栏"
+              title="收起左栏"
+              onClick={() => setChapterColumnOpen(false)}
+              style={{
+                width: 24, height: 24, border: 'none', borderRadius: 6, flexShrink: 0,
+                background: 'transparent', color: 'var(--ds-text-tertiary)', cursor: 'pointer',
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 13,
+              }}
+            >‹</button>
+          </div>
+          {/* 两边保持挂载（display 隐藏而非卸载）：保住目录搜索/改名/滚动与资料树展开态 */}
+          <div style={{
+            flex: 1, minHeight: 0, overflowY: 'auto',
+            display: leftSegment === 'chapters' ? 'block' : 'none',
+          }}>
         <SidebarDirectory
           treeData={treeData}
           chapterList={chapterList}
@@ -3327,30 +2919,63 @@ function ChapterEditorInner() {
           onRestoreDeleted={handleRestoreLastDeleted}
           theme={THEME}
         />
-      </ExplorerSlot>
-
-      {/* ==================== 中央+右侧区域（平滑平移，无 Reflow） ==================== */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          left: 0,
-          right: 0,
-          display: 'flex',
-          overflow: 'hidden',
-        }}
-      >
+          </div>
+          <div style={{
+            flex: 1, minHeight: 0, overflow: 'hidden',
+            display: leftSegment === 'materials' ? 'flex' : 'none',
+            flexDirection: 'column',
+          }}>
+            <WorkMaterialsTree
+              novelId={String(activeNovelId || '')}
+              active={leftSegment === 'materials'}
+              theme={THEME}
+              chapters={materialsChapters}
+              currentChapterId={localChapterId || selectedChapter || undefined}
+              currentChapterIndex={currentChapterIndex}
+              onOpenOutlinePanel={openOutlinePanelFromMaterials}
+              onOpenTimeline={() => setWorldTimelineDrawerOpen(true)}
+              onOpenThreeTier={() => setThreeTierDrawerOpen(true)}
+              onOpenStateDelta={() => setStateDeltaDrawerOpen(true)}
+              onPeekEntity={handlePeekEntity}
+              onCreateEntitySink={handleCreateEntitySink}
+              onJumpToOccurrence={handleJumpToOccurrence}
+              onShowChapters={() => handleLeftSegmentChange('chapters')}
+              onAddChapter={handleAddChapter}
+              onSelectChapter={(key) => void handleSelectChapter([key])}
+            />
+          </div>
+        </div>
+      )}
+      {!isZenMode && !chapterColumnOpen && (
+        <button
+          type="button"
+          data-testid="editor-chapter-column-open"
+          aria-label={leftSegment === 'materials' ? '展开作品资料' : '展开章节目录'}
+          title={leftSegment === 'materials' ? '展开作品资料' : '展开章节目录'}
+          onClick={() => {
+            if (leftSegment === 'materials' && outlineDocked && workbenchView === 'outline' && !workbenchCollapsed) {
+              setWorkbenchCollapsed(true);
+            }
+            setChapterColumnOpen(true);
+          }}
+          style={{
+            width: 28, flexShrink: 0, height: '100%', border: 'none',
+            borderRight: '1px solid var(--ds-separator)', background: 'var(--ds-surface)',
+            color: 'var(--ds-text-tertiary)', cursor: 'pointer', fontSize: 13,
+            writingMode: 'vertical-rl', letterSpacing: '0.2em', padding: '12px 0',
+          }}
+        >{leftSegment === 'materials' ? '作品资料' : '章节目录'} ›</button>
+      )}
       {/* 大纲固定面板位于编辑器左侧时，工作台整体渲染到左侧。
           刻意不再带 !rightCollapsed：rightCollapsed 从 21ffcba 起等于「AI 助手面板没开」，
           留着它的后果是工具条「打开AI成文工作台」点了没任何反应（工作台被别人的开关管着），
           而要让工作台出现就得把 800px 的 AI 助手面板一起打开——实测那样编辑器只剩 328px，
           大纲悬浮面板按 30% 算出来只有 98px、拖柄也点不动。两列各自独立开关。 */}
-      {isDockedLeft && !workbenchCollapsed && (
+      {!isZenMode && isDockedLeft && !workbenchCollapsed && (
         <>
           <ChapterWorkbenchPanel
             side="left"
-            workbenchWidth={workbenchWidth}
+            workbenchWidth={effectiveWorkbenchWidth}
             workbenchView={workbenchView}
             onSwitchWorkbenchPage={handleSwitchWorkbenchPage}
             outlineDocked={outlineDocked}
@@ -3380,10 +3005,16 @@ function ChapterEditorInner() {
             }}
             theme={THEME}
             isDark={isDark}
+            outlineActiveTab={outlinePanelTab}
+            onOutlineActiveTabChange={setOutlinePanelTab}
+            outlineViewMode={outlinePanelViewMode}
+            onOutlineViewModeChange={setOutlinePanelViewMode}
+            outlineCreateSignal={outlineCreateSignal}
+            onOutlineCreateHandled={() => setOutlineCreateSignal(0)}
           />
           <ChapterWorkbenchResizer
             side="left"
-            workbenchWidth={workbenchWidth}
+            workbenchWidth={effectiveWorkbenchWidth}
             setWorkbenchWidth={setWorkbenchWidth}
             theme={THEME}
           />
@@ -3391,18 +3022,39 @@ function ChapterEditorInner() {
       )}
       {/* ==================== 中央编辑区 ==================== */}
       <div
+        data-testid="editor-central-column"
         style={{
           flex: 1,
           display: 'flex',
           flexDirection: 'column',
-          minWidth: 420,
+          minWidth: !isZenMode && !workbenchCollapsed ? 320 : 420,
           overflow: 'hidden',
           position: 'relative',
+          /* AI 面板避让：面板默认右下锚定（未拖动/非居中/球不在左）时，
+             正文区按面板有效宽 + 18px 边距让位，不再盖住 41% 正文；
+             <=1400px 面板被 CSS 钳到 480px，这里同口径。用户拖走面板后
+             不强制让位（位置是用户自己定的）。 */
+          marginRight:
+            !isZenMode && assistantOpen && assistantFloatMode === 'panel' && !assistantPanelPos &&
+            !(assistantBallPos && assistantBallPos.x + 26 < viewportWidth / 2)
+              ? Math.min(
+                  Math.min(
+                    computeEffectivePanelWidth(aiPanelWStore, chatListWidthFor(assistantSidebarCollapsed, viewportWidth), viewportWidth),
+                    880,
+                    Math.max(360, viewportWidth - 24),
+                    viewportWidth <= 1400 ? 480 : 880,
+                  ) + 18,
+                  Math.max(0, Math.floor(viewportWidth * 0.46)),
+                )
+              : 0,
+          transition: 'margin-right 0.25s ease',
         }}
       >
         {/* 正文专属浮动查找与替换栏 */}
         <EditorFindReplaceBar
           open={findReplaceOpen}
+          focusSignal={findFocusSignal}
+          replaceSignal={replaceSignal}
           editor={editor}
           novelId={activeNovelId ? String(activeNovelId) : undefined}
           onClose={() => setFindReplaceOpen(false)}
@@ -3415,7 +3067,8 @@ function ChapterEditorInner() {
             }
           }}
         />
-        {/* --- 顶部工具栏（固定展开，不再提供收起） --- */}
+        {/* --- 顶部工具栏（P1-2 专注模式真隐藏，只留正文与胶囊） --- */}
+        {!isZenMode && (
         <div style={{ position: 'relative', flexShrink: 0 }}>
           <EditorToolbar
           editor={editor}
@@ -3430,7 +3083,12 @@ function ChapterEditorInner() {
           saveStatus={saveStatus}
           handleSave={handleSave}
           onFormatOneClick={handleFormatOneClick}
-          onToggleZenMode={() => setIsZenMode(prev => !prev)}
+          onExtractEntities={handleManualExtract}
+          extractingEntities={wbAnalyzing}
+          hasCover={Boolean((currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url)}
+          coverUrl={(currentNovel as any)?.coverUrl || (currentNovel as any)?.cover_url || undefined}
+          novelTitle={currentNovel?.title}
+          onToggleZenMode={handleToggleZenMode}
           isZenMode={isZenMode}
           setPolicyPanelOpen={setPolicyPanelOpen}
           setCurrentNovel={setCurrentNovel}
@@ -3438,9 +3096,11 @@ function ChapterEditorInner() {
           loadChapters={loadChapters}
           setSelectedChapter={setSelectedChapter}
           setLocalChapterId={setLocalChapterId}
+          setLoadedChapterId={setLoadedChapterId}
           setSaveStatus={setSaveStatus}
-          handleAcceptMeme={handleAcceptMeme}
           onOpenWorkbench={() => setWorkbenchCollapsed(false)}
+          onOpenPluginExtensions={() => setPluginDrawerOpen(true)}
+          onOpenWriteStream={() => setWriteModalOpen(true)}
           onOpenOutline={() => {
             if (workbenchView === 'outline' && !workbenchCollapsed) {
               setWorkbenchCollapsed(true);
@@ -3449,6 +3109,7 @@ function ChapterEditorInner() {
               setWorkbenchCollapsed(false);
               setOutlineDocked(true);
               setOutlineOpen(true);
+              if (leftSegment === 'materials') setChapterColumnOpen(false);
             }
           }}
           onOpenThreeTierOutline={() => setThreeTierDrawerOpen(true)}
@@ -3456,10 +3117,8 @@ function ChapterEditorInner() {
           onOpenStateDelta={() => setStateDeltaDrawerOpen(true)}
           onOpenWorldTimeline={() => setWorldTimelineDrawerOpen(true)}
           onOpenInspiration={() => setInspirationDrawerOpen(true)}
-          onOpenMobileSync={() => setMobileSyncModalOpen(true)}
-          onOpenSwarmWarRoom={() => setSwarmWarRoomOpen(true)}
           onOpenSnapshots={() => setSnapshotDrawerOpen(true)}
-          onOpenFindReplace={() => setFindReplaceOpen(true)}
+          onOpenFindReplace={openFindReplace}
           onOpenThreeWays={() => {
             if (!editor) return;
             const { from, to } = editor.state.selection;
@@ -3472,8 +3131,8 @@ function ChapterEditorInner() {
             setThreeWaysOpen(true);
           }}
           onOpenLedgerSettle={() => setLedgerSettleOpen(true)}
-          typewriterMode={typewriterMode}
-          onToggleTypewriterMode={handleToggleTypewriterMode}
+          onOpenMobileMemoSync={() => setMobileSyncModalOpen(true)}
+          onOpenMemeSuggest={() => setMemeSuggestVisible(true)}
           contextEnabled={contextEnabled}
           setContextEnabled={setContextEnabled}
           contextCharCount={contextCharCount}
@@ -3483,109 +3142,99 @@ function ChapterEditorInner() {
           chapterId={localChapterId || undefined}
         />
         </div>
+        )}
 
         {/* 上下文关联面板已并入上方工具栏行尾（2026-09-30）：正文上方不再占独立一行 */}
 
         {/* --- 编辑器区域 --- */}
         <div
           ref={editorScrollRef}
-          className="ds-mobile-editor-paper"
+          className="ds-mobile-editor-paper ds-editor-scroll"
           style={{
             flex: 1,
             overflow: 'auto',
-            padding: '12px 20px',
-            paddingBottom: typewriterMode ? '50vh' : '40px',
-            background: THEME.editorBg,
+            paddingTop: isZenMode ? 56 : 16,
+            paddingLeft: 20,
+            paddingRight: 20,
+            paddingBottom: 40,
             transition: 'padding 0.3s ease',
           }}
         >
-          {/* 内容贴合面板边缘，不再用 maxWidth 居中，避免左右大面积留白 */}
+          {/* P0-6 纸面：限宽居中（默认 760px ≈ 42 字/行，档位在外观浮层）；
+              B3 字号/纸面背景经 readingPrefs 写到纸面变量与 data 属性 */}
           <div
+            className="ds-editor-paper"
+            data-testid="editor-paper"
+            data-paper-theme={readingPrefs.themeMode === 'follow' ? undefined : readingPrefs.themeMode}
             style={{
               minHeight: '100%',
+              maxWidth: paperMaxWidth ?? undefined,
+              ['--ds-editor-font-size' as any]: `${readingPrefs.fontSize}px`,
             }}
           >
-            {/* 章节标题 - 第 __ 章 __ 格式 */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 12,
-                marginBottom: 16,
-              }}
-            >
-              <span style={{ color: THEME.textPrimary, fontSize: 18, fontWeight: 600 }}>第</span>
-              <Input
-                value={editingOrder !== null ? editingOrder : (currentChapterIndex > 0 ? String(currentChapterIndex) : '')}
-                onChange={(e) => {
-                  setEditingOrder(e.target.value.replace(/\D/g, ''));
-                }}
-                onBlur={() => {
-                  if (editingOrder === null) return;
-                  const newIndex = parseInt(editingOrder, 10);
-                  setEditingOrder(null);
-                  if (!isNaN(newIndex) && newIndex > 0 && selectedChapter && newIndex !== currentChapterIndex) {
-                    storeUpdateChapter(selectedChapter, { order: newIndex }).then(() => {
-                      message.success(`章节序号已更新为 ${newIndex}`);
-                    }).catch(() => {
-                      message.error('更新章节序号失败');
-                    });
+            {/* B1 标题自然化：眉题「第 X 章」静态行（点开改序）+ 无边框章名，
+                不再是「第 __ 章 ______」填空表单 */}
+            <div style={{ textAlign: 'center', marginBottom: 18 }}>
+              <Popover
+                trigger="click"
+                open={moveChapterOpen}
+                onOpenChange={(open) => { setMoveChapterOpen(open); if (open) setMoveChapterTarget(String(currentChapterIndex || '')); }}
+                content={(
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 13 }}>移动到第</span>
+                    <Input
+                      size="small"
+                      style={{ width: 64, textAlign: 'center' }}
+                      value={moveChapterTarget}
+                      onChange={(e) => setMoveChapterTarget(e.target.value.replace(/\D/g, ''))}
+                      onPressEnter={() => void handleMoveChapterTo(parseInt(moveChapterTarget, 10))}
+                      aria-label="移动到第几章"
+                    />
+                    <span style={{ fontSize: 13 }}>章</span>
+                    <Button size="small" type="primary"
+                      onClick={() => void handleMoveChapterTo(parseInt(moveChapterTarget, 10))}>
+                      确认
+                    </Button>
+                  </div>
+                )}
+              >
+                <button
+                  type="button"
+                  className="ds-chapter-eyebrow"
+                  data-testid="chapter-eyebrow"
+                  title="点击调整本章在目录中的位置（也可直接在目录拖拽排序）"
+                >
+                  {currentChapterIndex > 0 ? `第 ${currentChapterIndex} 章` : '未选章节'}
+                </button>
+              </Popover>
+              <div style={{ display: 'flex', justifyContent: 'center' }}>
+                <Input
+                  className="ds-chapter-title-input"
+                  variant="borderless"
+                  data-testid="chapter-title-input"
+                  value={
+                    /^第\s*[\d一二三四五六七八九十百千零两]+\s*[章话卷]\s*/i.test(chapterTitle) ||
+                    /^chapter\s*\d+\s*/i.test(chapterTitle)
+                      ? cleanChapterTitle(chapterTitle)
+                      : chapterTitle
                   }
-                }}
-                onPressEnter={() => {
-                  if (editingOrder === null) return;
-                  const newIndex = parseInt(editingOrder, 10);
-                  setEditingOrder(null);
-                  if (!isNaN(newIndex) && newIndex > 0 && selectedChapter && newIndex !== currentChapterIndex) {
-                    storeUpdateChapter(selectedChapter, { order: newIndex }).then(() => {
-                      message.success(`章节序号已更新为 ${newIndex}`);
-                    }).catch(() => {
-                      message.error('更新章节序号失败');
-                    });
-                  }
-                }}
-                style={{
-                  width: 60,
-                  textAlign: 'center',
-                  fontSize: 18,
-                  fontWeight: 600,
-                  color: THEME.textPrimary,
-                  background: 'transparent',
-                  border: 'none',
-                  borderBottom: `1px solid ${THEME.border}`,
-                  borderRadius: 0,
-                  padding: '4px 8px',
-                }}
-              />
-              <span style={{ color: THEME.textPrimary, fontSize: 18, fontWeight: 600 }}>章</span>
-              <Input
-                value={chapterTitle}
-                onChange={(e) => {
-                  setChapterTitle(e.target.value);
-                  setSaveStatus('unsaved');
-                }}
-                onBlur={() => {
-                  // 智能去重：失焦时智能剥离手误输入的重复前缀（如"第1章 "、"Chapter 1 "等），保留作者本意
-                  const cleaned = cleanChapterTitle(chapterTitle);
-                  if (cleaned && cleaned !== chapterTitle) {
-                    setChapterTitle(cleaned);
-                    setSaveStatus('unsaved');
-                  }
-                }}
-                placeholder="请输入标题"
-                style={{
-                  width: 300,
-                  fontSize: 18,
-                  fontWeight: 600,
-                  color: THEME.textPrimary,
-                  background: 'transparent',
-                  border: 'none',
-                  borderBottom: `1px solid ${THEME.border}`,
-                  borderRadius: 0,
-                  padding: '4px 8px',
-                }}
-              />
+                  onChange={(e) => {
+                    setChapterTitle(e.target.value);
+                    // P0-1：标题改动同样 bump 内容版本，否则保存飞行回包可能把标题改动标成已保存
+                    notifyContentChanged();
+                  }}
+                  onBlur={() => {
+                    // 智能去重：失焦时智能剥离手误输入的重复前缀（如"第1章 "、"Chapter 1 "等），保留作者本意
+                    const cleaned = cleanChapterTitle(chapterTitle);
+                    if (cleaned && cleaned !== chapterTitle) {
+                      setChapterTitle(cleaned);
+                      notifyContentChanged();
+                    }
+                  }}
+                  placeholder="给这一章起个名字"
+                  style={{ flex: 1, maxWidth: 640 }}
+                />
+              </div>
             </div>
 
             {/* 双流派融合②③：AI 改动留痕条——改完立刻能对比、能回滚，
@@ -3597,30 +3246,11 @@ function ChapterEditorInner() {
               onDismiss={() => dismissAiChange()}
             />
 
-            {/* 双流派融合⑤：创作后回写人物库/世界观——扫出库里还没有的新设定让作者勾选 */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: wbResult || wbAnalyzing ? 0 : 8 }}>
-              <Tooltip title="AI 流式续写：服务端装配完整章节上下文（上章衔接/大纲/人物/世界观），正文末尾流式直写，可停止可撤销">
-                <Button
-                  size="small"
-                  icon={<RobotOutlined />}
-                  disabled={writeStreamState.active}
-                  onClick={() => setWriteModalOpen(true)}
-                >
-                  AI 续写
-                </Button>
-              </Tooltip>
-              <Tooltip title="扫描本章正文，抽取设定库外的新人物与世界观，勾选确认后写入并支持撤销">
-                <Button
-                  size="small"
-                  data-testid="entity-scan-btn"
-                  icon={<DatabaseOutlined />}
-                  loading={wbAnalyzing}
-                  onClick={handleManualExtract}
-                >
-                  更新本章资料
-                </Button>
-              </Tooltip>
-              {wbLastCreated && (
+            {/* B1 抽取入口已迁工具栏创作组「抽取新设定」；纸面只留条件结果卡，
+                撤销写入跟着结果走（写入后才出现，可关闭放弃撤销） */}
+            {wbLastCreated && !wbResult && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, fontSize: 12, color: THEME.textTertiary }}>
+                <span>已写入 {wbLastCreated.count} 项新设定</span>
                 <Button
                   size="small"
                   type="link"
@@ -3631,13 +3261,11 @@ function ChapterEditorInner() {
                 >
                   撤销上次写入（{wbLastCreated.count}）
                 </Button>
-              )}
-              {wbAnalyzing && (
-                <span style={{ fontSize: 12, color: THEME.textTertiary }}>
-                  正在抽取正文里还没入库的人物/世界观…
-                </span>
-              )}
-            </div>
+                <Button size="small" type="text" onClick={() => setWbLastCreated(null)} style={{ paddingInline: 4 }}>
+                  知道了
+                </Button>
+              </div>
+            )}
             {wbResult && (
               <EntityWritebackCard
                 theme={THEME}
@@ -3680,9 +3308,6 @@ function ChapterEditorInner() {
                   })();
                 }}
               />
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <AutoRefreshToggle />
-              </div>
               {!editorReady ? (
                 <div style={{ padding: '40px 0' }}>
                   <Skeleton active title={{ width: '40%' }} paragraph={{ rows: 8, width: ['100%', '98%', '96%', '94%', '100%', '98%', '96%', '94%'] }} />
@@ -3699,10 +3324,7 @@ function ChapterEditorInner() {
               ) : (
                 <EditorContent
                   editor={editor}
-                  style={{
-                    color: THEME.textPrimary,
-                    minHeight: 500,
-                  }}
+                  style={{ minHeight: 500 }}
                 />
               )}
 
@@ -3726,10 +3348,14 @@ function ChapterEditorInner() {
                 onSendToChat={handleSendSelectionToChat}
                 lockedText={lockedSelectedText}
                 onToggleLock={handleToggleLock}
+                contextNote={contextEnabled
+                  ? '本轮将带选区 + 前文 + 章首 · 上下文关联已开'
+                  : '本轮仅带选区 · 上下文关联已关，未带本章正文'}
               />
             </div>
 
-            {/* 章节末尾快捷翻章与续写入口 */}
+            {/* 章节末尾快捷翻章与续写入口（专注模式隐藏） */}
+            {!isZenMode && (
             <ChapterNavigationFooter
               selectedChapter={selectedChapter}
               chapterList={chapterList}
@@ -3738,10 +3364,53 @@ function ChapterEditorInner() {
               handleAddChapter={handleAddChapter}
               theme={THEME}
             />
+            )}
           </div>
         </div>
 
-        {/* --- 备忘录面板（编辑区下方） --- */}
+        {/* --- 本地实时体检展开条（in-flow：展开时正文滚动区被顶起，永不遮挡；
+            专注模式维持现状不显） --- */}
+        {!isZenMode && (
+        <EditorHealthStrip
+          open={healthOpen}
+          pinned={healthPinned}
+          chapterText={currentChapterText}
+          totalWordCount={totalWordCount}
+          shortStorySpec={
+            String(currentNovel?.genre || '').includes('短篇')
+              ? {
+                  targetWords: 12000,
+                  totalSections: Math.max(8, activeNovelChapters.length),
+                  completedSections: activeNovelChapters.filter((c: any) => (c.wordCount || 0) >= 300).length,
+                }
+              : undefined
+          }
+          theme={THEME}
+          onClose={handleCloseHealth}
+          onTogglePin={handleToggleHealthPin}
+          onOpenMicroAesthetic={() => setMicroAestheticDrawerOpen(true)}
+          onOpenGuardPanel={() => setHealthGuardOpen(true)}
+        />
+        )}
+        {/* 体检跨链的章节质量体检（与工具栏入口同一 GuardPanel 组件） */}
+        <EditorBottomDock
+          dockId="guard-panel-health"
+          open={healthGuardOpen}
+          onClose={() => setHealthGuardOpen(false)}
+          title="全章质量体检"
+          defaultHeight={400}
+        >
+          <Suspense fallback={null}>
+            <GuardPanel
+              text={editor?.getText?.() || currentChapterText || ''}
+              chapterNo={currentChapter?.order || currentChapterIndex || 1}
+              novelId={String(currentNovel?.id || novelId || '')}
+            />
+          </Suspense>
+        </EditorBottomDock>
+
+        {/* --- 备忘录面板（编辑区下方，专注模式隐藏） --- */}
+        {!isZenMode && (
         <EditorMemoPanel
           theme={THEME}
           memos={memos}
@@ -3762,13 +3431,18 @@ function ChapterEditorInner() {
             }
           }}
         />
+        )}
 
         {/* --- 字数统计：数据留在这里，渲染位置桥进壳的底部状态栏（全应用只有一条状态栏） --- */}
+        {!isZenMode && (
         <StatusBarSlot>
           <EditorStatusBar
             chapterStats={chapterStats}
             totalWordCount={totalWordCount}
-            chapterText={editor?.getText?.() || ''}
+            chapterText={currentChapterText}
+            healthOpen={healthOpen}
+            healthPinned={healthPinned}
+            onToggleHealth={handleToggleHealth}
             shortStorySpec={
               String(currentNovel?.genre || '').includes('短篇')
                 ? {
@@ -3787,24 +3461,29 @@ function ChapterEditorInner() {
               return '--';
             })()}
             saveStatus={saveStatus}
+            lastSavedAt={lastSavedAt}
+            onSave={() => void handleSave()}
+            selectedTextCount={selectedTextCount}
+            lockedText={lockedSelectedText}
             theme={THEME}
           />
         </StatusBarSlot>
+        )}
       </div>
 
       {/* ==================== 中间 AI 成文工作台 ====================
           与右侧 AI 助手面板各自独立开关（理由见上面左侧分支的注释） */}
-      {!isDockedLeft && !workbenchCollapsed && (
+      {!isZenMode && !isDockedLeft && !workbenchCollapsed && (
         <>
           <ChapterWorkbenchResizer
             side="right"
-            workbenchWidth={workbenchWidth}
+            workbenchWidth={effectiveWorkbenchWidth}
             setWorkbenchWidth={setWorkbenchWidth}
             theme={THEME}
           />
           <ChapterWorkbenchPanel
             side="right"
-            workbenchWidth={workbenchWidth}
+            workbenchWidth={effectiveWorkbenchWidth}
             workbenchView={workbenchView}
             onSwitchWorkbenchPage={handleSwitchWorkbenchPage}
             outlineDocked={outlineDocked}
@@ -3841,6 +3520,13 @@ function ChapterEditorInner() {
                 isDark={isDark}
                 onClose={() => { handleOutlineUndock(); setOutlineOpen(false); }}
                 docked
+                hideTitle
+                activeTab={outlinePanelTab}
+                onActiveTabChange={setOutlinePanelTab}
+                viewMode={outlinePanelViewMode}
+                onViewModeChange={setOutlinePanelViewMode}
+                createRequestSignal={outlineCreateSignal}
+                onCreateRequestHandled={() => setOutlineCreateSignal(0)}
                 onWriteWithOutline={(item) => {
                   setWorkbenchView('workbench');
                   setWorkbenchCollapsed(false);
@@ -3853,99 +3539,6 @@ function ChapterEditorInner() {
         </>
       )}
 
-      {/* ==================== 右侧AI助手面板（阶段 2 已合入唯一统一 AI 助手） ==================== */}
-      {false && (
-      <ChapterAiPanel
-        rightCollapsed={rightCollapsed}
-        aiPanelW={aiPanelW}
-        onClose={() => setEmbeddedOpen(false)}
-        onResize={handleAiPanelDragStart}
-        theme={THEME}
-        isDark={isDark}
-        headerActions={
-          <AssistantHeaderTools
-            testId="creation-header-tools"
-            tools={['council', 'newChat', 'sessions', 'clear']}
-            handlers={{
-              council: () => setSwarmWarRoomOpen(true),
-              newChat: () => { void handleNewAiChat(); },
-              clear: () => { void handleClearChatHistory(); },
-            }}
-            state={{
-              clear: { disabled: aiMessages.length === 0 },
-            }}
-          />
-        }
-        activeStyleProfile={activeStyleProfile}
-        onOpenStyleProfileSelector={() => setStyleProfileSelectorOpen(true)}
-        aiLoading={aiLoading}
-        setAiInput={setAiInput}
-        onOpenSwarmWarRoom={() => setSwarmWarRoomOpen(true)}
-        onNewAiChat={handleNewAiChat}
-        onClearChatHistory={handleClearChatHistory}
-        aiMessages={aiMessages}
-        aiSessions={aiSessions}
-        onSwitchAiChat={handleSwitchAiChat}
-        onDeleteAiChat={handleDeleteAiChat}
-        onRenameAiChat={handleRenameAiChat}
-        currentNovel={currentNovel}
-        currentChapter={currentChapter}
-        selectedModel={selectedModel}
-        aiInput={aiInput}
-        aiTab={aiTab}
-        setAiTab={setAiTab}
-        polishMode={polishMode}
-        setPolishMode={setPolishMode}
-        polishSelectedText={polishSelectedText}
-        setPolishSelectedText={setPolishSelectedText}
-        editor={editor}
-        setSelectedModel={setSelectedModel}
-        models={models}
-        handleModelChange={handleModelChange}
-        connectionStatus={connectionStatus}
-        connectionMessage={connectionMessage}
-        modelConfigOpen={modelConfigOpen}
-        setModelConfigOpen={setModelConfigOpen}
-        setAiMessages={setAiMessages}
-        activeNovelId={activeNovelId}
-        localChapterId={localChapterId || ''}
-        handleSendMessage={handleSendMessage}
-        handleStopAiStream={handleStopAiStream}
-        chatAnchors={chatAnchors}
-        addChatAnchor={addChatAnchor}
-        removeChatAnchor={removeChatAnchor}
-        sendToChatSignal={sendToChatSignal}
-        navigate={navigate}
-        referenceNovelIds={referenceNovelIds}
-        setReferenceNovelIds={setReferenceNovelIds}
-        webSearchMode={webSearchMode}
-        setWebSearchMode={setWebSearchMode}
-        authorRulesMode={authorRulesMode}
-        setAuthorRulesMode={setAuthorRulesMode}
-        debateMode={debateMode}
-        setDebateMode={setDebateMode}
-        debateTopic={debateTopic}
-        debateMessages={debateMessages}
-        debateStatus={debateStatus}
-        debateLoading={debateLoading}
-        chapterTitle={chapterTitle || currentChapter?.title || ''}
-        debouncedSetUnsaved={debouncedSetUnsaved}
-        handleStartDebate={handleStartDebate}
-        handleDebateStep={handleDebateStep}
-        handleDebateOracle={handleDebateOracle}
-        handleDebateRefresh={handleDebateRefresh}
-        polishResult={polishResult}
-        polishThinking={polishThinking}
-        setPolishResult={setPolishResult}
-        polishLoading={polishLoading}
-        polishStyle={polishStyle}
-        setPolishStyle={setPolishStyle}
-        handlePolish={handlePolish}
-        onStopPolish={stopPolish}
-        applyPolishResult={applyPolishResult}
-        openPolishWithSelection={openPolishWithSelection}
-      />
-      )}
 
       {/* P2：AI 续写指令弹窗——挂在根层（右侧面板收起时也能发起续写） */}
       <ChapterContinuationModal
@@ -3969,12 +3562,18 @@ function ChapterEditorInner() {
         handleOutlineResizeStart={handleOutlineResizeStart}
         outlineFreePos={outlineFreePos}
         outlinePosition={outlinePosition}
-        workbenchWidth={workbenchWidth}
+        workbenchWidth={workbenchCollapsed ? 0 : effectiveWorkbenchWidth}
         theme={THEME}
         isDark={isDark}
         activeNovelId={String(activeNovelId)}
         setOutlineOpen={setOutlineOpen}
         handleOutlineDock={handleOutlineDock}
+        outlineActiveTab={outlinePanelTab}
+        onOutlineActiveTabChange={setOutlinePanelTab}
+        outlineViewMode={outlinePanelViewMode}
+        onOutlineViewModeChange={setOutlinePanelViewMode}
+        outlineCreateSignal={outlineCreateSignal}
+        onOutlineCreateHandled={() => setOutlineCreateSignal(0)}
         onWriteWithOutline={(item) => {
           setWorkbenchView('workbench');
           setWorkbenchCollapsed(false);
@@ -4014,6 +3613,11 @@ function ChapterEditorInner() {
         chapterContent={editor?.getText() || ''}
         jumpToSnippet={jumpToSnippet}
         handleAestheticApplyPatch={handleAestheticApplyPatch}
+        onReplaceChapterContent={(nextText) => {
+          if (!editor) return;
+          editor.commands.setContent(plainTextToHtml(nextText));
+          void handleSave();
+        }}
         mobileSyncModalOpen={mobileSyncModalOpen}
         setMobileSyncModalOpen={setMobileSyncModalOpen}
         localChapterId={localChapterId || ''}
@@ -4034,13 +3638,14 @@ function ChapterEditorInner() {
         onOpenFullMap={() => {
           setWorldTimelineDrawerOpen(false);
           const nid = currentNovel?.id || novelId;
-          navigate(nid ? `/tools/map?novelId=bridge-${nid}` : '/tools/map');
+          navigate(nid ? `/chapters/bridge-${nid}/tools/outline?from=map` : '/');
         }}
         peekModalVisible={peekModalVisible}
         setPeekModalVisible={setPeekModalVisible}
         peekModalMode={peekModalMode}
         selectedEntity={selectedEntity}
         sinkInitialName={sinkInitialName}
+        sinkInitialType={sinkInitialType}
         sinkContextText={sinkContextText}
         activeNovelId={String(activeNovelId)}
         theme={THEME}
@@ -4114,7 +3719,7 @@ function ChapterEditorInner() {
         novelId={currentNovel?.id ? Number(currentNovel.id) : 0}
         chapterTitle={chapterTitle}
         chapterContent={editor?.getText?.() || ''}
-        onDebateStarted={() => setDebateMode(true)}
+        onDebateStarted={() => { /* 评审团状态由 useDebateStore 驱动 */ }}
         onApplyRevision={(revisedText) => {
           if (editor) {
             applyWholeDocumentAiEdit(plainTextToHtml(revisedText), '评审团终审润色');

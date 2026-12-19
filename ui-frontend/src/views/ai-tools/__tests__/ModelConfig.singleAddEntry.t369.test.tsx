@@ -174,12 +174,12 @@ describe('T-369 a. 顶栏不再有第二个添加入口', () => {
 });
 
 describe('T-369 b. 其余三个入口仍在且可用', () => {
-  it('连接提供商 / 一键拉取模型 / 一键修复 三个按钮都在，且都没被禁用', async () => {
+  it('连接提供商 / 一键拉取模型 / 补齐缺失配置 三个按钮都在，且都没被禁用', async () => {
     await renderPage();
 
     const connect = screen.getByRole('button', { name: /连接提供商/ });
     const fetchAll = screen.getByRole('button', { name: /一键拉取模型/ });
-    const repair = screen.getByRole('button', { name: /一键修复/ });
+    const repair = screen.getByRole('button', { name: /补齐缺失配置/ });
 
     for (const btn of [connect, fetchAll, repair]) {
       expect(btn).toBeInTheDocument();

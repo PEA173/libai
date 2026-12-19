@@ -7,7 +7,6 @@ import {
   Input,
   Select,
   Modal,
-  Empty,
   Tag,
   Row,
   Col,
@@ -16,11 +15,11 @@ import {
   Progress,
   App as AntdApp,
   Spin,
-  Segmented,
   Popconfirm,
   Checkbox,
   Space,
   InputNumber,
+  Dropdown,
 } from 'antd';
 import {
   PlusOutlined,
@@ -38,6 +37,7 @@ import {
   RobotOutlined,
   CloudDownloadOutlined,
   ArrowLeftOutlined,
+  EllipsisOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
@@ -53,9 +53,9 @@ import { useIncubationStore } from '../../stores/useIncubationStore';
 import IncubationCard from '../../components/incubation/IncubationCard';
 import ProjectFilter, { type IncubationFilter } from '../../components/incubation/ProjectFilter';
 import EmptyIncubationState from '../../components/incubation/EmptyIncubationState';
+import { EmptyState, LoadingSkeleton } from '../../design-system/feedback';
 import CreateProjectButton from '../../components/incubation/CreateProjectButton';
 import { projectDisplayName } from '../../components/incubation/projectDelete';
-import { ToolbarActions } from '../../components/layout/WorkbenchToolbar';
 import type { IncubationProject } from '../../types/incubation';
 import { KeepAlive } from 'react-activation';
 
@@ -106,7 +106,7 @@ class BookshelfErrorBoundary extends React.Component<
             style={{
               marginTop: 16,
               padding: '8px 20px',
-              borderRadius: 8,
+              borderRadius: 'var(--ds-radius-small)',
               border: '1px solid var(--ds-border)',
               background: 'var(--ds-surface)',
               color: 'var(--ds-text-primary)',
@@ -169,6 +169,7 @@ export default function Bookshelf() {
   /* ==================== 作品孵化区（第一阶段·第一步） ==================== */
   const incubationProjects = useIncubationStore((s) => s.projects);
   const loadIncubationProjects = useIncubationStore((s) => s.loadProjects);
+  const incubationLoaded = useIncubationStore((s) => s.isLoaded);
   const renameProject = useIncubationStore((s) => s.renameProject);
   const duplicateProject = useIncubationStore((s) => s.duplicateProject);
   const archiveProject = useIncubationStore((s) => s.archiveProject);
@@ -355,12 +356,19 @@ export default function Bookshelf() {
 
   // 搜索、筛选、排序状态
   const [searchText, setSearchText] = useState('');
-  const [channelFilter, setChannelFilter] = useState('all');
-  const [sortBy, setSortBy] = useState<string>('updatedAt');
+  /* 批4B 类别1：频道筛选与排序记住上次选择，进书架不用每次重选 */
+  const [channelFilter, setChannelFilterState] = useState<string>(() => {
+    try { const v = localStorage.getItem('libai_bookshelf_channel') || 'all'; return ['all', '男频', '女频', '短篇', '剧本'].includes(v) ? v : 'all'; } catch { return 'all'; }
+  });
+  const setChannelFilter = (v: string) => { setChannelFilterState(v); try { localStorage.setItem('libai_bookshelf_channel', v); } catch { /* 本页生效 */ } };
+  const [sortBy, setSortByState] = useState<string>(() => {
+    try { const v = localStorage.getItem('libai_bookshelf_sort') || 'updatedAt'; return SORT_OPTIONS.some((o: any) => o.value === v) ? v : 'updatedAt'; } catch { return 'updatedAt'; }
+  });
+  const setSortBy = (v: string) => { setSortByState(v); try { localStorage.setItem('libai_bookshelf_sort', v); } catch { /* 本页生效 */ } };
 
   // 导入作品弹窗状态
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importEncoding, setImportEncoding] = useState('utf-8');
+  const [importEncoding, setImportEncoding] = useState('auto'); // 批2B 默认自动检测，原默认 utf-8 绕过后端检测、GBK 文件导入乱码
   const [importAutoChapter, setImportAutoChapter] = useState(true);
   const [importUploading, setImportUploading] = useState(false);
   const [importProgress, setImportProgress] = useState(0);
@@ -373,7 +381,6 @@ export default function Bookshelf() {
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
-  const { batchDeleteNovels } = useNovelStore();
 
   // 孵化项目批量管理
   const [incubationBatch, setIncubationBatch] = useState(false);
@@ -443,13 +450,13 @@ export default function Bookshelf() {
     if (creatingRef.current) return;
     creatingRef.current = true;
     setCreatingProject(true);
-    messageApi.loading({ content: '正在创建新作品工作区…', key: 'create-project-loading', duration: 0 });
+    messageApi.loading?.({ content: '正在创建新作品工作区…', key: 'create-project-loading', duration: 0 });
     try {
       const project = await createProject();
-      messageApi.destroy('create-project-loading');
+      messageApi.destroy?.('create-project-loading');
       navigate(`/incubate/${project.project_id}/workspace`);
     } catch (err) {
-      messageApi.destroy('create-project-loading');
+      messageApi.destroy?.('create-project-loading');
       console.error('创建孵化项目失败:', err);
       messageApi.error('创建孵化项目失败，请重试');
     } finally {
@@ -458,14 +465,14 @@ export default function Bookshelf() {
     }
   }, [createProject, navigate, messageApi]);
 
-  /** 点击卡片 - 跳转到作品详情页 */
+  /** 点击卡片 - 直达编辑器（详情页已删） */
   const handleViewNovel = useCallback(
     (novelId: string) => {
       const novel = novels.find((n) => n.id === novelId);
       if (novel) {
         setCurrentNovel(novel);
       }
-      navigate(`/books/${novelId}/detail`);
+      navigate(`/chapters/${novelId}`);
     },
     [novels, setCurrentNovel, navigate]
   );
@@ -608,30 +615,22 @@ export default function Bookshelf() {
       setIsDeleting(true);
       try {
         const novel = novels.find((n) => n.id === novelId);
-        let movedToTrash = false;
+        // 批2B 删除语义统一：单删/批量/作品设置三处全走 30 天回收站。
+        // 原实现移入回收站失败会静默回退物理删除（不可恢复），与确认
+        // 文案说的「可恢复」相反；现在失败就明示未删除，绝不硬删。
         try {
           await client.post(`/novel/${encodeURIComponent(novelId)}/trash`);
-          movedToTrash = true;
         } catch (trashErr) {
-          console.warn('[Bookshelf] 移入回收站失败，回退常规删除:', trashErr);
+          console.warn('[Bookshelf] 移入回收站失败:', trashErr);
+          messageApi.error(`作品「${novel?.title || ''}」移入回收站失败，未删除，请稍后再试`);
+          return;
         }
-        if (movedToTrash) {
-          if (currentNovel?.id === novelId) {
-            setCurrentNovel(null);
-            navigate('/');
-          }
-          await loadNovels();
-          messageApi.success(`作品「${novel?.title || ''}」已移入 30 天回收站，可随时恢复`);
-        } else {
-          const success = await deleteNovel(novelId);
-          if (success) {
-            if (currentNovel?.id === novelId) {
-              setCurrentNovel(null);
-              navigate('/');
-            }
-            messageApi.success(`作品「${novel?.title || ''}」已删除`);
-          }
+        if (currentNovel?.id === novelId) {
+          setCurrentNovel(null);
+          navigate('/');
         }
+        await loadNovels();
+        messageApi.success(`作品「${novel?.title || ''}」已移入 30 天回收站，可随时恢复`);
       } finally {
         setIsDeleting(false);
       }
@@ -673,9 +672,23 @@ export default function Bookshelf() {
     setBatchDeleteModalOpen(false);
     setIsDeleting(true);
     try {
-      const success = await batchDeleteNovels(ids);
-      if (success) {
-        messageApi.success(`已删除 ${ids.length} 部作品`);
+      // 批2B：批量删除与单删同语义，逐本移入 30 天回收站（原走物理
+      // 批量删除、不可恢复，与单删可恢复自相矛盾）。失败逐本计数明示。
+      let ok = 0;
+      let failed = 0;
+      for (const id of ids) {
+        try {
+          await client.post(`/novel/${encodeURIComponent(id)}/trash`);
+          ok += 1;
+        } catch (err) {
+          console.warn('[Bookshelf] 批量移入回收站失败:', id, err);
+          failed += 1;
+        }
+      }
+      await loadNovels();
+      if (ok > 0) messageApi.success(`已将 ${ok} 部作品移入 30 天回收站，可随时恢复`);
+      if (failed > 0) messageApi.error(`${failed} 部作品移入回收站失败，未删除`);
+      if (ok > 0) {
         setSelectedIds(new Set());
         setBatchMode(false);
         if (currentNovel && ids.includes(currentNovel.id)) {
@@ -686,7 +699,7 @@ export default function Bookshelf() {
     } finally {
       setIsDeleting(false);
     }
-  }, [selectedIds, batchDeleteNovels, messageApi, currentNovel, setCurrentNovel, navigate, isDeleting]);
+  }, [selectedIds, loadNovels, messageApi, currentNovel, setCurrentNovel, navigate, isDeleting]);
 
   /** 孵化项目批量模式切换（退出时清空选择） */
   const toggleIncubationBatch = useCallback(() => {
@@ -797,7 +810,7 @@ export default function Bookshelf() {
         if (res.message === 'already_running') {
           messageApi.info({ content: 'AI 识别已在后台运行中', key: msgKey });
         } else {
-          messageApi.loading({ content: 'AI 正在识别全文设定…', key: msgKey, duration: 0 });
+          messageApi.loading?.({ content: 'AI 正在识别全文设定…', key: msgKey, duration: 0 });
         }
 
         // 轮询进度（4s 间隔，最长 10 分钟）
@@ -819,7 +832,7 @@ export default function Bookshelf() {
             messageApi.error({ content: status.message || 'AI 识别失败', key: msgKey, duration: 6 });
             return;
           }
-          messageApi.loading({
+          messageApi.loading?.({
             content: `AI 识别中 ${status.progress || 0}%：${status.message || ''}`,
             key: msgKey,
             duration: 0,
@@ -866,7 +879,7 @@ export default function Bookshelf() {
         }
 
         try {
-          messageApi.loading({ content: `正在导入 ${file.name}...`, key: 'import-novel' });
+          messageApi.loading?.({ content: `正在导入 ${file.name}...`, key: 'import-novel' });
 
           // 调用后端 API（后端负责编码检测、章节解析、数据库写入）
           const response = await novelApi.importFile(novelId, file);
@@ -918,7 +931,7 @@ export default function Bookshelf() {
     let createdNovelId: string | null = null;
     try {
       // 1. 先创建空白小说记录，获取真实的 novel_id
-      messageApi.loading({ content: '正在创建作品...', key: 'import-upload' });
+      messageApi.loading?.({ content: '正在创建作品...', key: 'import-upload' });
       setImportProgress(10);
 
       const newNovel = await addNovel({
@@ -941,9 +954,9 @@ export default function Bookshelf() {
       setImportProgress(30);
 
       // 2. 用 import-file API 导入文件（传递编码与分章设置，支持上传进度追踪）
-      messageApi.loading({ content: '正在上传并解析文件...', key: 'import-upload' });
+      messageApi.loading?.({ content: '正在上传并解析文件...', key: 'import-upload' });
       const importResult = await novelApi.importFile(newNovel.id, file, {
-        encoding: importEncoding || undefined,
+        encoding: importEncoding && importEncoding !== 'auto' ? importEncoding : undefined,
         autoChapter: importAutoChapter,
         onUploadProgress: (progressEvent) => {
           if (progressEvent.total) {
@@ -958,7 +971,7 @@ export default function Bookshelf() {
       if (importResult.code === 0 && importResult.data) {
         createdNovelId = null; // 导入成功，保留该作品
         const { title, chapter_count, total_words } = importResult.data;
-        messageApi.loading({ content: `已解析 ${chapter_count} 章，正在加载...`, key: 'import-upload' });
+        messageApi.loading?.({ content: `已解析 ${chapter_count} 章，正在加载...`, key: 'import-upload' });
 
         // 3. 加载章节到 store（确保创作页面能立即看到所有章节）
         await loadChapters(newNovel.id);
@@ -1113,7 +1126,7 @@ export default function Bookshelf() {
       const creativeNovel = novels.find((n) => n.id === novelId);
       if (creativeNovel) {
         const novelTitle = creativeNovel.title || '未命名作品';
-        messageApi.loading({ content: `正在打包《${novelTitle}》全书 TXT...`, key: `export-txt-${novelId}` });
+        messageApi.loading?.({ content: `正在打包《${novelTitle}》全书 TXT...`, key: `export-txt-${novelId}` });
         try {
           const res: any = await client.get(`/novel/${novelId}/chapters`);
           const chaptersData = Array.isArray(res) ? res : (res?.data?.chapters || res?.chapters || []);
@@ -1239,14 +1252,69 @@ export default function Bookshelf() {
           icon: <FileTextOutlined />,
           ...stopAndRun(() => handleExportTxt(novelId)),
         },
+        { type: 'divider' as const },
+        {
+          // 批2B：单书删除入口原先不存在（onDelete 传了但菜单里没有，
+          // 回收站只能看不能进），补齐并与批量/设置页同语义。
+          key: 'trash',
+          label: '移入回收站',
+          icon: <DeleteOutlined />,
+          danger: true,
+          ...stopAndRun(() => {
+            Modal.confirm({
+              title: `把《${novel?.title || '未命名作品'}》移入回收站？`,
+              content: '作品和全部章节会保留在回收站 30 天，期间可随时恢复；30 天后自动彻底清除。',
+              okText: '移入回收站',
+              okType: 'danger',
+              cancelText: '取消',
+              onOk: () => handleDeleteNovel(novelId),
+            });
+          }),
+        },
       );
 
       return items;
     },
-    [novels, setCurrentNovel, navigate, handleSettings, handleExport, handleExportTxt, handleImportToNovel, handleAiScan]
+    [novels, setCurrentNovel, navigate, handleSettings, handleExport, handleExportTxt, handleImportToNovel, handleAiScan, handleDeleteNovel]
   );
 
   // ==================== 渲染 ====================
+
+  /* P0-1 补完：页签胶囊并入筛选行（书架态一行：页签+搜索+分类+排序/动作+统计）；
+     孵化/下载/番茄平台态没有筛选行，页签仍独立成行保证可切回。 */
+  const tabSwitcher = (
+      <div className="ds-pill-switcher">
+        <button
+          type="button"
+          onClick={() => { setActiveTab('bookshelf'); setShowAuthorPlatform(false); }}
+          className={`ds-pill-switcher-item${activeTab === 'bookshelf' && !showAuthorPlatform ? ' ds-pill-switcher-item-active' : ''}`}
+        >
+          <BookOutlined />
+          <span>书架主页</span>
+          {novels.length > 0 && <span className="ds-pill-badge">{novels.length}</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => { setActiveTab('incubation'); setShowAuthorPlatform(false); }}
+          className={`ds-pill-switcher-item${activeTab === 'incubation' && !showAuthorPlatform ? ' ds-pill-switcher-item-active' : ''}`}
+        >
+          <RocketOutlined />
+          <span>作品孵化</span>
+          {incubationProjects.filter((p) => !p.archived).length > 0 && (
+            <span className="ds-pill-badge">{incubationProjects.filter((p) => !p.archived).length}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => { setActiveTab('download'); setShowAuthorPlatform(false); }}
+          className={`ds-pill-switcher-item${activeTab === 'download' && !showAuthorPlatform ? ' ds-pill-switcher-item-active' : ''}`}
+        >
+          <FileTextOutlined />
+          <span>下载书库</span>
+          {downloadedNovels.length > 0 && <span className="ds-pill-badge">{downloadedNovels.length}</span>}
+        </button>
+      </div>
+  );
 
   return (
     <KeepAlive id="bookshelf" saveScrollPosition>
@@ -1281,119 +1349,6 @@ export default function Bookshelf() {
         </div>
       )}
 
-      {activeTab === 'bookshelf' && !showAuthorPlatform && (
-      <BookshelfErrorBoundary>
-      {/* ====== 顶部动作区（原页面自有头部卡已收编进工作区外壳）======
-          标题与副标题不再由本页渲染：壳顶栏的面包屑已经显示「书架主页」，
-          同一个页面出现两个标题就是缺陷。
-          按钮的 handler、批量选中态、弹窗开关仍归本页所有，只是借 ToolbarActions
-          把渲染位置 portal 进壳顶栏右侧宿主；宿主缺失时原地渲染，按钮绝不会丢。 */}
-      <ToolbarActions>
-        {!batchMode ? (
-          /* 普通模式：导入 + 批量 + 搜索 + 新建 */
-          <>
-            <Button
-              icon={<ImportOutlined />}
-              onClick={handleImport}
-              style={{
-                borderColor: 'var(--ds-border)',
-                color: 'var(--ds-text-primary)',
-                background: 'var(--ds-surface)',
-                borderRadius: 8,
-              }}
-            >
-              导入作品
-            </Button>
-            <Button
-              icon={<CheckSquareOutlined />}
-              onClick={toggleBatchMode}
-              style={{
-                borderColor: 'var(--ds-border)',
-                color: 'var(--ds-text-primary)',
-                background: 'var(--ds-surface)',
-                borderRadius: 8,
-              }}
-            >
-              批量管理
-            </Button>
-            <Button
-              icon={<DatabaseOutlined />}
-              onClick={openRagTab}
-              style={{
-                borderColor: 'var(--ds-border)',
-                color: 'var(--ds-text-primary)',
-                background: 'var(--ds-surface)',
-                borderRadius: 8,
-              }}
-            >
-              🔍 AI 智能检索
-            </Button>
-            <button
-              type="button"
-              className="ds-btn-luxury-primary"
-              onClick={handleOpenCreate}
-              disabled={creatingProject}
-              style={{ opacity: creatingProject ? 0.7 : 1, cursor: creatingProject ? 'wait' : 'pointer' }}
-            >
-              <PlusOutlined spin={creatingProject} />
-              <span>{creatingProject ? '正在创建…' : '新建作品'}</span>
-            </button>
-          </>
-        ) : (
-          /* 批量模式：全选(文字按钮) + 删除(红色描边) + 退出(次要) */
-          <>
-            {selectedIds.size > 0 && (
-              <span style={{
-                fontSize: 13,
-                color: 'var(--ds-accent)',
-                fontWeight: 500,
-                whiteSpace: 'nowrap',
-                marginRight: 4,
-              }}>
-                已选中 {selectedIds.size} 部
-              </span>
-            )}
-            <Button
-              type="text"
-              size="small"
-              onClick={toggleSelectAll}
-              icon={<CheckSquareOutlined />}
-              style={{
-                color: 'var(--ds-accent)',
-              }}
-            >
-              {filteredNovels.every((n) => selectedIds.has(n.id)) ? '取消全选' : '全选'}
-            </Button>
-            {selectedIds.size > 0 && (
-              <Button
-                danger
-                icon={<DeleteOutlined />}
-                onClick={() => setBatchDeleteModalOpen(true)}
-                style={{
-                  borderColor: 'var(--ds-error)',
-                  color: 'var(--ds-error)',
-                  background: 'var(--ds-surface-hover)',
-                }}
-              >
-                删除选中
-              </Button>
-            )}
-            <Button
-              icon={<CloseSquareOutlined />}
-              onClick={toggleBatchMode}
-              style={{
-                borderColor: 'var(--ds-border)',
-                color: 'var(--ds-text-secondary)',
-                background: 'var(--ds-surface)',
-              }}
-            >
-              退出批量
-            </Button>
-          </>
-        )}
-      </ToolbarActions>
-      </BookshelfErrorBoundary>
-      )}
 
       {/* ====== 作品孵化顶部头卡 ====== */}
       {activeTab === 'incubation' && !showAuthorPlatform && (
@@ -1420,7 +1375,7 @@ export default function Bookshelf() {
               <Text style={styles.headerSubtitle}>
                 {incubationBatch
                   ? `已选中 ${selectedPids.size} / ${filteredIncubation.length} 个项目`
-                  : `共 ${incubationProjects.filter((p) => !p.archived).length} 个项目 · 在正式创作前先孵化你的作品想法`}
+                  : `共 ${incubationProjects.filter((p) => !p.archived).length} 个项目`}
               </Text>
             </div>
           </div>
@@ -1429,6 +1384,7 @@ export default function Bookshelf() {
               <>
                 <Button
                   icon={<CheckSquareOutlined />}
+                  disabled={filteredIncubation.length === 0}
                   onClick={toggleIncubationBatch}
                   style={{
                     borderColor: 'var(--ds-border)',
@@ -1438,7 +1394,7 @@ export default function Bookshelf() {
                 >
                   批量管理
                 </Button>
-                {filteredIncubation.length > 0 && (
+                {incubationProjects.length > 0 && (
                   <CreateProjectButton isDark={isDark} onCreated={handleIncubationCreated} />
                 )}
               </>
@@ -1537,6 +1493,7 @@ export default function Bookshelf() {
             {!downloadBatch ? (
               <Button
                 icon={<CheckSquareOutlined />}
+                disabled={downloadedNovels.length === 0}
                 onClick={toggleDownloadBatch}
                 style={{
                   borderColor: 'var(--ds-border)',
@@ -1608,7 +1565,8 @@ export default function Bookshelf() {
       </Card>
       )}
 
-      {/* ====== 顶部主导航 Tab 栏（vvd 质感胶囊按钮） ====== */}
+      {/* ====== 顶部主导航 Tab 栏：书架态并入下方筛选行，此处只在无筛选行时渲染 ====== */}
+      {!(activeTab === 'bookshelf' && !showAuthorPlatform) && (
       <div
         className="ds-mobile-scroll-x"
         style={{
@@ -1626,55 +1584,146 @@ export default function Bookshelf() {
           scrollbarWidth: 'none',
         }}
       >
-        <div className="ds-pill-switcher">
-          <button
-            type="button"
-            onClick={() => { setActiveTab('bookshelf'); setShowAuthorPlatform(false); }}
-            className={`ds-pill-switcher-item${activeTab === 'bookshelf' && !showAuthorPlatform ? ' ds-pill-switcher-item-active' : ''}`}
-          >
-            <BookOutlined />
-            <span>书架主页</span>
-            {novels.length > 0 && <span className="ds-pill-badge">{novels.length}</span>}
-          </button>
-          <button
-            type="button"
-            onClick={() => { setActiveTab('incubation'); setShowAuthorPlatform(false); }}
-            className={`ds-pill-switcher-item${activeTab === 'incubation' && !showAuthorPlatform ? ' ds-pill-switcher-item-active' : ''}`}
-          >
-            <RocketOutlined />
-            <span>作品孵化</span>
-            <span className="ds-pill-badge">{incubationProjects.filter((p) => !p.archived).length}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => { setActiveTab('download'); setShowAuthorPlatform(false); }}
-            className={`ds-pill-switcher-item${activeTab === 'download' && !showAuthorPlatform ? ' ds-pill-switcher-item-active' : ''}`}
-          >
-            <FileTextOutlined />
-            <span>下载书库</span>
-            <span className="ds-pill-badge">{downloadedNovels.length}</span>
-          </button>
-        </div>
-
-        <Button
-          icon={<CloudDownloadOutlined />}
-          onClick={() => setShowAuthorPlatform(true)}
-          style={{
-            flexShrink: 0,
-            borderColor: 'var(--ds-border)',
-            color: 'var(--ds-text-primary)',
-            background: 'var(--ds-surface)',
-            borderRadius: 8,
-            boxShadow: 'var(--ds-shadow-xs)',
-          }}
-        >
-          番茄作家平台
-        </Button>
+        {tabSwitcher}
       </div>
+      )}
 
       {activeTab === 'bookshelf' && !showAuthorPlatform && (
       <BookshelfErrorBoundary>
       <>
+      {/* ====== 页头三层（批3 小改）：眉题 / 大标题 / 副信息；书架仍是首屏内容 ====== */}
+      <div style={{ padding: '26px 4px 2px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+        <div>
+          <h1 style={{
+            margin: 0, fontSize: 38, lineHeight: 1.15, fontWeight: 700,
+            color: 'var(--ds-text-primary)',
+            fontFamily: '"Noto Serif SC", "Songti SC", "SimSun", serif',
+          }}>我的作品</h1>
+          {isInitialized && novels.length > 1 && (
+            <div style={{ fontSize: 13, color: 'var(--ds-text-secondary)', marginTop: 8 }}>
+              {novels.length} 部作品 · 共 {formatWordCount(stats.totalWords)} · {novels.reduce((sum, n) => sum + (n.chapterCount || 0), 0)} 章
+            </div>
+          )}
+        </div>
+      {/* 书架操作回主页页头（2026-12-19 用户：不要堆顶栏） */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      {!batchMode ? (
+        /* P0-3 普通模式分权重：新建作品唯一实心主按钮；导入/AI检索次级描边；
+           低频的批量管理与番茄作家平台收进「更多」菜单，原动作全可达 */
+        <>
+          <Button
+            className="ds-bookshelf-tool-secondary"
+            icon={<ImportOutlined />}
+            onClick={handleImport}
+          >
+            导入作品
+          </Button>
+          <Button
+            className="ds-bookshelf-tool-secondary"
+            icon={<DatabaseOutlined />}
+            onClick={openRagTab}
+          >
+            AI 智能检索
+          </Button>
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                {
+                  key: 'batch',
+                  label: '批量管理',
+                  icon: <CheckSquareOutlined />,
+                  disabled: novels.length === 0,
+                  onClick: toggleBatchMode,
+                },
+                {
+                  key: 'author-platform',
+                  label: '番茄作家平台',
+                  icon: <CloudDownloadOutlined />,
+                  onClick: () => setShowAuthorPlatform(true),
+                },
+              ],
+            }}
+          >
+            <Button
+              className="ds-bookshelf-tool-secondary"
+              icon={<EllipsisOutlined />}
+              aria-label="更多"
+              style={{
+                borderColor: 'transparent',
+                color: 'var(--ds-text-secondary)',
+                background: 'transparent',
+                borderRadius: 'var(--ds-radius-small)',
+              }}
+            >
+              更多
+            </Button>
+          </Dropdown>
+          <button
+            type="button"
+            className="ds-btn-luxury-primary"
+            onClick={handleOpenCreate}
+            disabled={creatingProject}
+            style={{ opacity: creatingProject ? 0.7 : 1, cursor: creatingProject ? 'wait' : 'pointer' }}
+          >
+            <PlusOutlined spin={creatingProject} />
+            <span>{creatingProject ? '正在创建…' : '新建作品'}</span>
+          </button>
+        </>
+      ) : (
+        /* 批量模式：全选(文字按钮) + 删除(红色描边) + 退出(次要) */
+        <>
+          {selectedIds.size > 0 && (
+            <span style={{
+              fontSize: 13,
+              color: 'var(--ds-accent)',
+              fontWeight: 500,
+              whiteSpace: 'nowrap',
+              marginRight: 4,
+            }}>
+              已选中 {selectedIds.size} 部
+            </span>
+          )}
+          <Button
+            type="text"
+            size="small"
+            onClick={toggleSelectAll}
+            icon={<CheckSquareOutlined />}
+            style={{
+              color: 'var(--ds-accent)',
+            }}
+          >
+            {filteredNovels.every((n) => selectedIds.has(n.id)) ? '取消全选' : '全选'}
+          </Button>
+          {selectedIds.size > 0 && (
+            <Button
+              danger
+              icon={<DeleteOutlined />}
+              onClick={() => setBatchDeleteModalOpen(true)}
+              style={{
+                borderColor: 'var(--ds-error)',
+                color: 'var(--ds-error)',
+                background: 'var(--ds-surface-hover)',
+              }}
+            >
+              删除选中
+            </Button>
+          )}
+          <Button
+            icon={<CloseSquareOutlined />}
+            onClick={toggleBatchMode}
+            style={{
+              borderColor: 'var(--ds-border)',
+              color: 'var(--ds-text-secondary)',
+              background: 'var(--ds-surface)',
+            }}
+          >
+            退出批量
+          </Button>
+        </>
+      )}
+      </div>
+      </div>
       {/* ====== 筛选/搜索与统计集成栏（VVD 极简高效工作区） ====== */}
       <div
         style={{
@@ -1682,50 +1731,78 @@ export default function Bookshelf() {
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 12,
-          marginBottom: 2,
+          marginTop: 18,
+          marginBottom: 22,
+          paddingBottom: 14,
+          borderBottom: '1px solid var(--ds-separator)',
           flexWrap: 'wrap',
+          rowGap: 10,
         }}
         className="ds-bookshelf-filter-bar"
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: 1, minWidth: 260 }}>
+        {/* 左：页签 + 搜索 + 分类胶囊（页签行与筛选行合并为一行，窄宽自动换行） */}
+        <div className="ds-bookshelf-filter-left" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap', minWidth: 0, flexShrink: 1 }}>
+          {tabSwitcher}
           <Input
-            placeholder="搜索作品名称..."
+            placeholder="筛选作品"
+            aria-label="筛选本页作品（与全局搜索区分）"
             prefix={<SearchOutlined style={{ color: 'var(--ds-text-tertiary)' }} />}
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             allowClear
             style={{
-              width: 220,
+              width: 150,
+              flexShrink: 1,
+              minWidth: 84,
               background: 'var(--ds-field-bg)',
               borderColor: 'var(--ds-border)',
               color: 'var(--ds-text-primary)',
-              borderRadius: 8,
+              borderRadius: 'var(--ds-radius-small)',
             }}
           />
-          <Segmented
-            value={channelFilter}
-            onChange={(val: string | number) => setChannelFilter(String(val))}
-            options={[
-              { value: 'all', label: '全部' },
-              { value: '男频', label: '男频' },
-              { value: '女频', label: '女频' },
-              { value: '短篇', label: '短篇' },
-              { value: '剧本', label: '剧本' },
-            ]}
-            style={{
-              background: 'var(--ds-field-bg)',
-              border: '1px solid var(--ds-border)',
-              borderRadius: 8,
-              padding: 2,
-            }}
-          />
+          {/* 分组胶囊带计数（批3 小改）：频道筛选只留主区这一套，左栏不再重复 */}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }} role="tablist" aria-label="频道筛选">
+            {([
+              { value: 'all', label: '全部', count: novels.length },
+              { value: '男频', label: '男频', count: novels.filter((n) => getNovelChannel(n) === '男频').length },
+              { value: '女频', label: '女频', count: novels.filter((n) => getNovelChannel(n) === '女频').length },
+              { value: '短篇', label: '短篇', count: novels.filter((n) => getNovelChannel(n) === '短篇').length },
+              { value: '剧本', label: '剧本', count: novels.filter((n) => getNovelChannel(n) === '剧本').length },
+            ] as const).map((opt) => {
+              const active = channelFilter === opt.value;
+              const empty = opt.value !== 'all' && opt.count === 0 && !active;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  disabled={empty}
+                  title={empty ? `还没有${opt.label}作品` : undefined}
+                  onClick={() => setChannelFilter(opt.value)}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 5,
+                    height: 30, padding: '0 10px', borderRadius: 'var(--ds-radius-pill)', cursor: empty ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
+                    fontSize: 13, fontWeight: active ? 600 : 500, opacity: empty ? 0.45 : 1,
+                    border: active ? '1px solid var(--ds-accent)' : '1px solid var(--ds-border)',
+                    background: active ? 'var(--ds-accent-soft)' : 'var(--ds-surface)',
+                    color: active ? 'var(--ds-accent)' : 'var(--ds-text-secondary)',
+                  }}
+                >
+                  {opt.label}
+                  <span style={{ fontSize: 11, opacity: 0.75 }}>{opt.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap', marginLeft: 'auto', flexShrink: 0 }}>
           <Select
             value={sortBy}
             onChange={(val) => setSortBy(val)}
             options={SORT_OPTIONS}
             style={{
-              minWidth: 110,
-              borderRadius: 8,
+              minWidth: 88,
+              borderRadius: 'var(--ds-radius-small)',
             }}
             popupMatchSelectWidth={false}
           />
@@ -1749,58 +1826,38 @@ export default function Bookshelf() {
             回收站
           </Button>
         </div>
-
-        {novels.length > 0 && (
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '5px 14px',
-              borderRadius: 20,
-              background: 'var(--ds-surface)',
-              border: '1px solid var(--ds-border)',
-              color: 'var(--ds-text-secondary)',
-              fontSize: 12,
-              fontWeight: 500,
-              boxShadow: 'var(--ds-shadow-xs)',
-              userSelect: 'none',
-            }}
-          >
-            <span><strong style={{ color: 'var(--ds-text-primary)', fontWeight: 600 }}>{stats.totalNovels}</strong> 部作品</span>
-            <span style={{ color: 'var(--ds-separator)' }}>·</span>
-            <span><strong style={{ color: 'var(--ds-text-primary)', fontWeight: 600 }}>{formatWordCount(stats.totalWords)}</strong></span>
-            <span style={{ color: 'var(--ds-separator)' }}>·</span>
-            <span><strong style={{ color: 'var(--ds-text-primary)', fontWeight: 600 }}>{novels.reduce((sum, n) => sum + (n.chapterCount || 0), 0)}</strong> 章节</span>
-          </div>
-        )}
+        </div>
       </div>
 
       {/* ====== 内容区域：100% 宽屏书架列表 ====== */}
       {(!isInitialized || (isLoading && novels.length === 0)) ? (
         // 首次加载/冷启动重试期间显示骨架，不能先甩「还没有作品」——
         // 那会让用户以为数据丢了（2026-10-21 一键启动复盘）。
-        <div style={styles.emptyContainer}>
-          <Spin size="large">
-            <div style={{ width: 200, height: 80 }} />
-          </Spin>
-          <div style={{ marginTop: 12, color: 'var(--ds-text-secondary)', fontSize: 13 }}>正在加载作品…</div>
+        <div className="bookshelf-home-skeleton">
+          <style>{`.bookshelf-home-skeleton .ds-skeleton-grid{grid-template-columns:repeat(auto-fill,minmax(216px,1fr));gap:26px}.bookshelf-home-skeleton .ds-skeleton-cover{height:auto;aspect-ratio:3/4}`}</style>
+          <LoadingSkeleton variant="cards" count={5} />
         </div>
       ) : filteredNovels.length === 0 ? (
-        <div style={styles.emptyContainer}>
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={
-              <span style={styles.emptyDescription}>
-                {novels.length === 0
-                  ? '还没有作品，点击上方按钮创建你的第一部作品'
-                  : '没有找到匹配的作品，试试其他搜索条件'}
-              </span>
-            }
-          />
-        </div>
+        <EmptyState
+          icon="library"
+          title={novels.length === 0
+            ? '还没有作品，点击上方按钮创建你的第一部作品'
+            : '没有找到匹配的作品，试试其他搜索条件'}
+          action={novels.length === 0 ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenCreate} disabled={creatingProject}>
+              新建作品
+            </Button>
+          ) : undefined}
+        />
       ) : (
-        <Row gutter={[14, 14]} align="top" style={{ alignContent: 'flex-start' }}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(216px, 1fr))',
+            gap: 26,
+            alignItems: 'stretch',
+          }}
+        >
           {filteredNovels.map((novel) => (
             <NovelCard
               key={novel.id}
@@ -1815,7 +1872,8 @@ export default function Bookshelf() {
               onToggleSelect={toggleSelect}
             />
           ))}
-        </Row>
+          {/* 批4B 类别4：原网格末尾虚线「新建作品」卡与页头主按钮同屏重复，删一处 */}
+        </div>
       )}
       </>
       </BookshelfErrorBoundary>
@@ -1843,22 +1901,26 @@ export default function Bookshelf() {
           />
         </div>
 
-        {/* 说明文字 */}
-        <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 16 }}>
-          在正式创作前，先孵化你的作品想法：选择创作来源（灵感 / 扫榜 / 拆书 / AI构思），完成后再创建正式作品。
-        </Text>
-
         {/* 项目卡片列表 / 空态 */}
-        {filteredIncubation.length === 0 ? (
+        {!incubationLoaded && incubationProjects.length === 0 ? (
+          <LoadingSkeleton variant="cards" count={3} />
+        ) : filteredIncubation.length === 0 ? (
           <EmptyIncubationState
             isDark={isDark}
             filtered={incubationProjects.length > 0}
             onCreate={handleIncubationCreated}
           />
         ) : (
-          <Row gutter={[16, 16]}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+              gap: 16,
+              alignItems: 'stretch',
+            }}
+          >
             {filteredIncubation.map((project) => (
-              <Col key={project.project_id} xs={24} sm={12} xl={8}>
+              <div key={project.project_id} style={{ minWidth: 0 }}>
                 <IncubationCard
                   project={project}
                   isDark={isDark}
@@ -1875,9 +1937,9 @@ export default function Bookshelf() {
                   onToggleArchive={handleToggleArchive}
                   onDelete={handleDeleteIncubation}
                 />
-              </Col>
+              </div>
             ))}
-          </Row>
+          </div>
         )}
       </Card>
 
@@ -1937,12 +1999,19 @@ export default function Bookshelf() {
         // ——此前「failedCount===0 && len>0」条件把混合场景（有失败也有正常书）误入空态分支
         return (
         <Card
-          style={{ ...styles.headerCard, marginTop: 24 }}
+          style={{
+            ...styles.headerCard, marginTop: 24,
+            ...(visible.length === 0 && failedCount === 0
+              ? { background: 'transparent', border: 'none', boxShadow: 'none' }
+              : {}),
+          }}
           styles={{ body: { padding: '20px 24px' } }}
         >
-          <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-            从番茄小说下载的作品，点击卡片查看质检报告与章节阅读；支持自愈型 TXT 导出（导出前自动检测并补齐缺失章节）
-          </Text>
+          {visible.length > 0 && (
+            <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+              从番茄小说下载的作品，点击卡片阅读章节；导出 TXT 时会自动补齐缺失章节。
+            </Text>
+          )}
           {failedCount > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -1961,9 +2030,10 @@ export default function Bookshelf() {
             </div>
           )}
           {visible.length === 0 ? (
-            <Empty
-              description={showFailedRecords ? '暂无记录' : '暂无作品（失败记录已隐藏，可打开开关查看）'}
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
+            <EmptyState
+              icon="download"
+              title={failedCount > 0 && !showFailedRecords ? '暂无作品（失败记录已隐藏）' : '暂无作品'}
+              description={failedCount > 0 && !showFailedRecords ? '打开上方开关可以查看失败记录。' : '下载的作品会存放在这里。'}
             />
           ) : (
           <Row gutter={[16, 16]}>
@@ -2265,11 +2335,9 @@ export default function Bookshelf() {
         zIndex={DS_Z.modal}
       >
         {trashLoading ? (
-          <div style={{ textAlign: 'center', padding: 40 }}>
-            <Spin />
-          </div>
+          <LoadingSkeleton variant="list" count={3} />
         ) : trashItems.length === 0 ? (
-          <Empty description="回收站空空如也" />
+          <EmptyState icon="trash" title="回收站空空如也" size="compact" />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {trashItems.map((item) => (
@@ -2277,7 +2345,7 @@ export default function Bookshelf() {
                 key={item.id}
                 style={{
                   padding: '10px 12px',
-                  borderRadius: 8,
+                  borderRadius: 'var(--ds-radius-small)',
                   border: '1px solid var(--ds-border)',
                   background: 'var(--ds-surface)',
                 }}

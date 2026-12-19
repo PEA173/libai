@@ -572,7 +572,7 @@ function LocationTreeTab({
               <span className="w-4 flex-shrink-0" />
             )}
             {node.isOverridden && (
-              <span className="size-1.5 rounded-full bg-amber-500 flex-shrink-0" />
+              <span className="size-1.5 rounded-full bg-[var(--ds-warning)] flex-shrink-0 dark:bg-amber-500" />
             )}
             <span className={cn("truncate flex-1", node.tier === "invalid" && "line-through text-muted-foreground/50")}>{node.name}</span>
             {node.childCount > 0 && (
@@ -784,7 +784,7 @@ function DetailPanel({
         <Button
           variant="outline"
           size="xs"
-          className="text-[10px] h-6 text-red-500 border-red-500/30 hover:bg-red-500/10"
+          className="text-[10px] h-6 text-[color:var(--ds-error-500)] border-[var(--ds-error-500)]/30 hover:bg-[var(--ds-error)]/10 dark:text-red-500 dark:border-red-500/30 dark:hover:bg-red-500/10"
           onClick={() => {
             onFieldChange(locationName, "tier", "invalid")
             onFieldChange(locationName, "parent", "")
@@ -794,14 +794,14 @@ function DetailPanel({
         </Button>
       )}
       {currentTier === "invalid" && (
-        <div className="flex items-center gap-2 rounded bg-red-500/10 px-2 py-1">
-          <span className="text-[10px] text-red-500">已标记为无效地点</span>
+        <div className="flex items-center gap-2 rounded bg-[var(--ds-error)]/10 px-2 py-1 dark:bg-red-500/10">
+          <span className="text-[10px] text-[color:var(--ds-error-500)] dark:text-red-500">已标记为无效地点</span>
         </div>
       )}
 
       {relevantOverrides.length > 0 && (
         <div className="flex items-center gap-2 pt-1">
-          <span className="text-[10px] text-amber-600">
+          <span className="text-[10px] text-[color:var(--ds-warning-500)] dark:text-amber-600">
             {relevantOverrides.length} 项已修改
           </span>
           {relevantOverrides.map((ov) => (
@@ -1001,7 +1001,7 @@ function PortalEditor({
               className={cn(
                 "flex items-center gap-2 rounded border px-2 py-1.5",
                 isDeleted && "opacity-30 line-through",
-                isOverridden && "border-amber-300 bg-amber-50 dark:bg-amber-950/20",
+                isOverridden && "border-[color:var(--ds-border)] bg-[var(--ds-warning-bg)] dark:bg-amber-950/20 dark:border-amber-300",
               )}
             >
               <div className="min-w-0 flex-1">
@@ -1015,7 +1015,7 @@ function PortalEditor({
                   {portal.target_location ? `(${portal.target_location})` : ""}
                 </div>
               </div>
-              {isOverridden && <span className="text-[10px] text-amber-600 flex-shrink-0">已修改</span>}
+              {isOverridden && <span className="text-[10px] text-[color:var(--ds-warning-500)] flex-shrink-0 dark:text-amber-600">已修改</span>}
               {isOverridden && overrideItem && (
                 <Button variant="ghost" size="icon-xs" title="重置" onClick={() => onDeleteOverride(overrideItem.id)}>
                   <ResetIcon className="size-3.5 text-muted-foreground" />
@@ -1030,12 +1030,12 @@ function PortalEditor({
           )
         })}
         {pendingAdds.map((portal) => (
-          <div key={portal.name} className="flex items-center gap-2 rounded border border-blue-300 bg-blue-50 px-2 py-1.5 dark:bg-blue-950/20">
+          <div key={portal.name} className="flex items-center gap-2 rounded border border-[color:var(--ds-border)] bg-[var(--ds-accent-soft)] px-2 py-1.5 dark:bg-blue-950/20 dark:border-blue-300">
             <div className="min-w-0 flex-1">
               <div className="text-xs font-medium truncate">{portal.name} (新增)</div>
               <div className="text-[10px] text-muted-foreground truncate">{portal.source_layer} → {portal.target_layer}</div>
             </div>
-            <span className="text-[10px] text-blue-600 flex-shrink-0">待保存</span>
+            <span className="text-[10px] text-[color:var(--ds-brand-600)] flex-shrink-0 dark:text-blue-600">待保存</span>
           </div>
         ))}
       </div>

@@ -1581,9 +1581,21 @@ async def _init_triggers_logs(db) -> None:
             total_tokens INTEGER NOT NULL DEFAULT 0,
             cost_cny REAL NOT NULL DEFAULT 0.0,
             request_duration_ms INTEGER,
-            success INTEGER DEFAULT 1
+            success INTEGER DEFAULT 1,
+            estimated INTEGER NOT NULL DEFAULT 0
         )
     """)
+    # estimated 幂等迁移：1 = token 数是字符估算（非上游真实 usage），
+    # 成本展示据此标注「估算」，不与真实账混记（残留第 6 项）。
+    try:
+        _cloud_cur = await db.execute("PRAGMA table_info(cloud_usage_logs)")
+        _cloud_cols = {r[1] for r in await _cloud_cur.fetchall()}
+        if "estimated" not in _cloud_cols:
+            await db.execute(
+                "ALTER TABLE cloud_usage_logs ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0"
+            )
+    except Exception as _cloud_mig_err:
+        logger.debug("[数据库自愈] cloud_usage_logs.estimated 迁移跳过: %s", _cloud_mig_err)
 
     # ========== 本地模型推理日志（v10.0 双轨制） ==========
     await db.execute("""
@@ -1690,6 +1702,7 @@ async def _init_review_cards(db) -> None:
     await db.execute("""
         CREATE TABLE IF NOT EXISTS learning_book_cards (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            novel_id TEXT DEFAULT '',
             book_title TEXT NOT NULL,
             author TEXT DEFAULT '',
             chapter_title TEXT DEFAULT '',
@@ -1702,6 +1715,11 @@ async def _init_review_cards(db) -> None:
 
     await db.execute("CREATE INDEX IF NOT EXISTS idx_review_reports_novel ON review_reports(novel_id, chapter_id)")
     await db.execute("CREATE INDEX IF NOT EXISTS idx_learning_cards_title ON learning_book_cards(book_title)")
+    # 存量表迁移：旧表无 novel_id，学习卡按书查询恒空（批1D 修）
+    _lc_cols = [r[1] for r in await (await db.execute("PRAGMA table_info(learning_book_cards)")).fetchall()]
+    if "novel_id" not in _lc_cols:
+        await db.execute("ALTER TABLE learning_book_cards ADD COLUMN novel_id TEXT DEFAULT ''")
+    await db.execute("CREATE INDEX IF NOT EXISTS idx_learning_cards_novel ON learning_book_cards(novel_id)")
 
     # ========== 学习来源库（创作思想与方法学习引擎的原文层）==========
     # 通用设计：容纳任何思想/文学/理论来源（经典著作、文学、叙事学、创作技法…），

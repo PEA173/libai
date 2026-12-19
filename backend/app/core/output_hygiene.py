@@ -61,11 +61,21 @@ _PATH_RE = re.compile(
 
 # 4) 内部工具名（含整段调用括号），如 read_fusion_source_chapter(session_id=...)
 _TOOL_CALL_RE = re.compile(
-    r"(?:read_fusion|search_fusion)_[A-Za-z0-9_]+\s*\([^()\n]{0,500}\)",
+    r"(?:(?:read_fusion|search_fusion)_[A-Za-z0-9_]+|lzh_tools_(?:search|call)|skill_(?:load|lookup))"
+    r"\s*\([^()\n]{0,500}\)",
     re.IGNORECASE,
 )
 _TOOL_NAME_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:read_fusion|search_fusion)_[A-Za-z0-9_]+(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:(?:read_fusion|search_fusion)_[A-Za-z0-9_]+"
+    r"|lzh_tools_(?:search|call)|skill_(?:load|lookup))(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+
+# 4b) 工具协议词（模型把调用参数抄进正文）：has_more=false / next_chapter=5 / start_char=0
+_PROTOCOL_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:has_more\s*=\s*(?:true|false)"
+    r"|next_chapter\s*=\s*\d+|next_end_chapter\s*=\s*\d+"
+    r"|next_start_char\s*=\s*\d+|start_char\s*=\s*\d+)",
     re.IGNORECASE,
 )
 
@@ -86,8 +96,12 @@ _EMPTY_BRACKET_RE = re.compile(
     r"[（(【\[]\s*(?:(?:见|参见|依据|来自|出处|附件名?|文件名?|文件|附件|路径|来源|[，,、;；:：\-—])[ \t]*){0,4}[）)】\]]"
 )
 _DANGLING_LABEL_RE = re.compile(r"(?:附件名?|文件名?|路径|来源)\s*[:：]\s*(?=[）)】，。；、\s]|$)")
+# 工具名被摘掉后残留的空行内代码：`` / ` ` / `  `（成对反引号才算，不碰代码块 ```）
+_EMPTY_CODE_SPAN_RE = re.compile(r"(?<!`)``(?!`)|(?<!`)`[ \t]+`(?!`)")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"[ \t]+([，。；、：）)】》])")
+# 摘掉工具名后中文之间留下的悬空空格（「先用  逐本通读」→「先用逐本通读」）
+_SPACE_BETWEEN_CJK_RE = re.compile(r"(?<=[\u4e00-\u9fff])[ \t]+(?=[\u4e00-\u9fff])")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
 
 
@@ -122,6 +136,11 @@ def scrub_internal_handles(text: str) -> Tuple[str, int]:
     out = _sub(_INTERNAL_KV_RE, out)
     out = _sub(_INTERNAL_PREFIX_RE, out)
     out = _sub(_TOOL_NAME_RE, out)
+    out = _sub(_PROTOCOL_TOKEN_RE, out)
+    # 工具名被摘掉后常留下空反引号（`` ）：无论是否命中其它规则都收干净
+    out, _empty_n = _EMPTY_CODE_SPAN_RE.subn(" ", out)
+    if _empty_n:
+        hits += _empty_n
     if hits:
         # 清理摘掉后残留的空括号、孤立标签与多余空格/空行
         prev = None
@@ -130,11 +149,15 @@ def scrub_internal_handles(text: str) -> Tuple[str, int]:
             out = _EMPTY_BRACKET_RE.sub("", out)
             out = _DANGLING_LABEL_RE.sub("", out)
         out = _MULTI_SPACE_RE.sub(" ", out)
+        out = _SPACE_BETWEEN_CJK_RE.sub("", out)
         out = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", out)
         out = _MULTI_NEWLINE_RE.sub("\n\n", out)
 
     if protected:
         out = _PROTECT_RE.sub(lambda m: protected[int(m.group(1))], out)
+    # 无论有没有摘除内部标识，都把「空格 + 中文标点」收紧一次：
+    # 摘掉工具名/协议词后常留下「逐本 ，每本」这种悬空空格，正文读起来像断字。
+    out = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", out)
     return out, hits
 
 
@@ -169,8 +192,10 @@ def scrub_internal_handles_obj(obj: Any) -> Tuple[Any, int]:
     return obj, 0
 
 
-# 流式尾巴：可组成文件名/路径/URL 的 ASCII 字符（含冒号以保住 https://）
-_TAIL_ASCII_RE = re.compile(r"[A-Za-z0-9_./\\:%?#=&+@~\-]*$")
+# 流式尾巴：可组成文件名/路径/URL/行内反引号的 ASCII 字符（含冒号以保住 https://）
+_TAIL_ASCII_RE = re.compile(r"[A-Za-z0-9_./\\:%?#=&+@~\-`]*$")
+_TRAILING_WS_AFTER_CJK_RE = re.compile(r"(?<=[\u4e00-\u9fff])[ \t]+$")
+_CJK_HEAD_RE = re.compile(r"^[\u4e00-\u9fff]")
 _TAIL_URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*$", re.IGNORECASE)
 _MAX_TAIL_HOLD = 120
 _MAX_URL_HOLD = 2000
@@ -181,8 +206,22 @@ class StreamHygieneFilter:
 
     def __init__(self) -> None:
         self._pending = ""
+        self._pending_ws = ""
         self.hits = 0
         self._ends_space = False
+
+    def _release_ws(self, cleaned: str) -> str:
+        """滞留的「中文后的空格」：下一段仍以中文开头就收紧，否则原样补回。"""
+        if not self._pending_ws:
+            return cleaned
+        ws, self._pending_ws = self._pending_ws, ""
+        if not cleaned:
+            self._pending_ws = ws
+            return cleaned
+        stripped = cleaned.lstrip(" \t")
+        if stripped and _CJK_HEAD_RE.match(stripped):
+            return stripped
+        return ws + cleaned
 
     def _join_dedupe(self, cleaned: str) -> str:
         if cleaned and self._ends_space and cleaned[0] in " \t":
@@ -212,12 +251,20 @@ class StreamHygieneFilter:
             head, self._pending = buf, ""
         cleaned, n = scrub_internal_handles(head)
         self.hits += n
+        cleaned = self._release_ws(cleaned)
+        if cleaned:
+            tw = _TRAILING_WS_AFTER_CJK_RE.search(cleaned)
+            if tw:
+                self._pending_ws += tw.group(0)
+                cleaned = cleaned[:tw.start()]
         return self._join_dedupe(cleaned)
 
     def flush(self) -> str:
         if not self._pending:
-            return ""
+            ws, self._pending_ws = self._pending_ws, ""
+            return ws
         buf, self._pending = self._pending, ""
         cleaned, n = scrub_internal_handles(buf)
         self.hits += n
+        cleaned = self._release_ws(cleaned)
         return self._join_dedupe(cleaned)

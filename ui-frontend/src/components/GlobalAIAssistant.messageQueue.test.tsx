@@ -15,7 +15,7 @@
  *   i. 布局：队列在输入框上方、走布局流（不与审批卡片重叠）、空队列整块不渲染；
  *   j. 文案来自 plainCopy、尺寸/颜色走令牌、id 不碰 Date.now。
  */
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { useCallback, useState } from 'react';
 import { render, cleanup, act, fireEvent, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
@@ -36,8 +36,14 @@ const read = (rel: string) => readFileSync(resolve(SRC, rel), 'utf-8');
 const stripComments = (src: string) =>
   src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
+beforeEach(() => {
+  // 队列持久化落地后必须隔离存储，否则同 sessionKey 跨用例累积（批2 B19）
+  try { localStorage.removeItem('lzh:message-queue:v1'); } catch { /* ignore */ }
+});
+
 afterEach(async () => {
   cleanup();
+  try { localStorage.removeItem('lzh:message-queue:v1'); } catch { /* ignore */ }
   await new Promise((r) => setTimeout(r, 0));
 });
 

@@ -158,6 +158,13 @@ class PluginManifest:
     # 本软件**无法执行**它们，只能登记；这里记录具体原因，供界面与助手如实说明。
     host_native: bool = False
     host_native_reasons: List[str] = field(default_factory=list)
+    # 微插件工作台字段：丢了它们，装完的微插件在任何槽位都查不到、也启用不了
+    micro_workbench_slug: str = ""
+    slots: List[str] = field(default_factory=list)
+    entry: str = ""
+    permissions: List[str] = field(default_factory=list)
+    nav_order: int = 100
+    icon: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -177,6 +184,12 @@ class PluginManifest:
             "spawn_commands": [dict(c) for c in (self.spawn_commands or [])],
             "host_native": bool(self.host_native),
             "host_native_reasons": list(self.host_native_reasons or []),
+            "micro_workbench_slug": self.micro_workbench_slug,
+            "slots": list(self.slots or []),
+            "entry": self.entry,
+            "permissions": list(self.permissions or []),
+            "nav_order": self.nav_order,
+            "icon": self.icon,
         }
 
     @classmethod
@@ -200,6 +213,12 @@ class PluginManifest:
             spawn_commands=[c for c in (data.get("spawn_commands") or []) if isinstance(c, dict)],
             host_native=bool(data.get("host_native") or data.get("hostNative")),
             host_native_reasons=[str(r) for r in (data.get("host_native_reasons") or data.get("hostNativeReasons") or [])],
+            micro_workbench_slug=str(data.get("micro_workbench_slug") or ""),
+            slots=[str(x) for x in (data.get("slots") or []) if isinstance(x, str)],
+            entry=str(data.get("entry") or ""),
+            permissions=[str(x) for x in (data.get("permissions") or []) if isinstance(x, str)],
+            nav_order=int(data.get("nav_order") or 100) if str(data.get("nav_order") or "").isdigit() else 100,
+            icon=str(data.get("icon") or ""),
         )
 
 
@@ -485,6 +504,15 @@ def detect_manifest(base_dir: Path, source_ref: str = "") -> PluginManifest:
         homepage=str(merged.get("homepage") or ""),
         experimental=bool(merged.get("experimental")),
         tags=[str(t) for t in (merged.get("tags") or merged.get("keywords") or []) if isinstance(t, (str, int))],
+        micro_workbench_slug=str(merged.get("micro_workbench_slug") or ""),
+        slots=[
+            str(x) for x in (merged.get("slots") or [])
+            if x in ("nav_page", "editor_panel", "incubation_widget", "command")
+        ],
+        entry=str(merged.get("entry") or ""),
+        permissions=[str(x) for x in (merged.get("permissions") or []) if isinstance(x, str)],
+        nav_order=int(merged.get("nav_order")) if str(merged.get("nav_order") or "").isdigit() else 100,
+        icon=str(merged.get("icon") or ""),
     )
 
     mcp_cfg = _extract_mcp(merged)
@@ -527,7 +555,7 @@ def detect_manifest(base_dir: Path, source_ref: str = "") -> PluginManifest:
         manifest.homepage = source_ref
 
     # 宿主原生判定：只在**没有任何可移植能力**时才算（有 MCP/Skill/tools 就有救）
-    if manifest.kind == KIND_PACKAGE:
+    if manifest.kind == KIND_PACKAGE and not manifest.micro_workbench_slug:
         reasons = _detect_host_native(base_dir, merged)
         if reasons:
             manifest.host_native = True
@@ -1416,6 +1444,11 @@ async def plugin_stats() -> Dict[str, Any]:
 # 内置插件配置目录（对标 DSH「内置插件配置」：这些是软件自带子系统，不是第三方安装物；
 # 这里只做「状态 + 配置入口」的诚实映射，不假装可以卸载）
 BUILTIN_PLUGINS: List[Dict[str, Any]] = [
+    {
+        "id": "builtin.github", "name": "GitHub", "icon": "github",
+        "description": "借助 GitHub 连接器与 CLI 的混合工作流，完成仓库检查、Pull Request、Issues 与稿件同步。",
+        "route": "/plugins", "experimental": False, "configurable": True,
+    },
     {
         "id": "builtin.web_search", "name": "网页搜索", "icon": "globe",
         "description": "设置联网搜索提供方、结果条数与触发策略。",

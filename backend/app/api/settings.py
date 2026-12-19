@@ -222,7 +222,7 @@ REM Redis 与 Celery Worker 由 FastAPI startup_event 自动静默拉起，无�
 cd /d "%~dp0"
 
 REM 启动 FastAPI 后端（静默模式，无窗口）
-start "" /b pythonw -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+start "" /b pythonw -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
     try:
         with open(bat_path, "w", encoding="utf-8") as f:
@@ -309,7 +309,8 @@ class AgentSecurityPolicyRequest(BaseModel):
     # 扩展能力预留（computer_use / browser_control / app_launch）：
     # 开启后 AI 仍需逐次人工确认才能执行，任何权限档位下均不豁免
     capabilities: Dict[str, bool] = Field(default_factory=dict)
-    # 三档分层（global|incubation|creative）；不传 = global，四个既有调用方行为完全不变
+    # 旧场景字段（global|incubation|creative）：权限已统一一套，服务端忽略该字段，
+    # 仅为兼容旧客户端保留接收，不再按场景分行存储。
     tier: Optional[str] = None
     # 权限选择器（read_only | workspace_write | full）。None = 保持既有值：
     # 老客户端不传该字段时既不会被静默收紧，也不会被静默放开。
@@ -333,10 +334,11 @@ _DEFAULT_CAPABILITIES: Dict[str, bool] = {
 
 
 # ============================================================
-# 三档分层：存储键 / 审计
+# 统一权限策略：存储键 / 审计
 # ============================================================
-# global 档沿用历史存储键（四个既有调用方读写同一行，行为不变）；
-# incubation / creative 各自一行同构记录，互不覆盖。
+# 权限只有一套（放手程度 + 只看不改 + 工单确认），不再分全局/孵化/创作场景：
+# 所有读写都落同一行 agent_security_policy。旧的场景行（::incubation / ::creative）
+# 只在统一行缺失时做一次迁移来源（见 _load_agent_policy_with_source）。
 _AGENT_POLICY_KEY = agent_access_mode.POLICY_STORAGE_KEY  # 唯一真源键（agent_access_mode）
 _AGENT_POLICY_AUDIT_KEY = "agent_policy_audit_log"
 _AGENT_POLICY_AUDIT_LIMIT = 100
@@ -350,22 +352,20 @@ _POLICY_SCALAR_FIELDS = (
     "access_mode",
     "workspace_root",
     "workspace_novel_id",
+    # 永久允许工具清单（撤销时逐条进变更记录；策略行本身不存这个字段，
+    # before/after 由撤销端点显式构造，diff 时两边都缺失则无变化）
+    "permanent_allowed_tools",
 )
 
 
-def _agent_policy_storage_key(tier: "agent_tier.AgentTier") -> str:
-    """tier → settings 表存储键（global 复用历史键，保证老调用方读写同一行）"""
-    if tier is agent_tier.AgentTier.GLOBAL:
-        return _AGENT_POLICY_KEY
-    return f"{_AGENT_POLICY_KEY}::{tier.value}"
+def _agent_policy_storage_key(tier: "agent_tier.AgentTier" = None) -> str:
+    """统一权限策略的唯一存储键（旧场景参数忽略，永远同一行）。"""
+    return _AGENT_POLICY_KEY
 
 
 def _default_agent_policy(tier: "agent_tier.AgentTier" = None) -> Dict[str, Any]:
-    """某档策略行的基座。access_mode 取**该档内置默认**（T-177），不是统一的 full。
-
-    global=full / incubation=workspace_write / creative=workspace_write：
-    缺行是发行状态（用户没配过），不是"用户可以装插件、跑终端"的授权。
-    """
+    """统一策略行的基座。缺行 = 用户没配过，access_mode 取统一默认（直接干，
+    与对话面板默认一致）；危险操作仍由工单确认与安全保护层兜底。"""
     return {
         "mutation_gate_mode": "always_ask",
         "plan_approval_enforced": True,
@@ -373,8 +373,7 @@ def _default_agent_policy(tier: "agent_tier.AgentTier" = None) -> Dict[str, Any]
         "allow_terminal": False,
         "autonomous_whitelist": [],
         "capabilities": dict(_DEFAULT_CAPABILITIES),
-        # T-177：策略行缺失 → 本档内置默认（孵化 / 创作 = 工作区内修改）
-        "access_mode": agent_access_mode.default_access_mode_for_tier(tier),
+        "access_mode": agent_access_mode.ACCESS_MODE_FULL,
         # 默认工作区目录（backend/data/ai-workspace，首次使用时创建）
         "workspace_root": agent_access_mode.default_workspace_root(),
         "workspace_novel_id": "",
@@ -414,6 +413,52 @@ async def _load_agent_policy_with_source(
             await db.close()
     except Exception as e:
         logger.warning(f"[Settings] 读取智能体策略失败({storage_key}): {e}")
+    if not loaded:
+        # 旧场景行迁移：统一行缺失但旧孵化/创作行有用户选过的放手程度时，
+        # 取更窄的一档迁入统一行并写回，不丢已选档位、也不静默放宽。
+        try:
+            import json as _json
+
+            legacy_rows = []
+            db = await get_standalone_db("app")
+            try:
+                for legacy_key in (f"{_AGENT_POLICY_KEY}::incubation", f"{_AGENT_POLICY_KEY}::creative"):
+                    cursor = await db.execute(
+                        "SELECT value FROM settings WHERE key = ?", (legacy_key,)
+                    )
+                    row = await cursor.fetchone()
+                    if row and row[0]:
+                        parsed = _json.loads(row[0])
+                        if isinstance(parsed, dict):
+                            legacy_rows.append(parsed)
+                if legacy_rows:
+                    rank = {"read_only": 0, "workspace_write": 1, "auto": 2, "full": 3}
+                    legacy_rows.sort(
+                        key=lambda r: rank.get(str(r.get("access_mode") or "full"), 3)
+                    )
+                    chosen = dict(legacy_rows[0])
+                    merged_caps = dict(_DEFAULT_CAPABILITIES)
+                    for legacy in legacy_rows:
+                        caps = legacy.get("capabilities")
+                        if isinstance(caps, dict):
+                            for k, v in caps.items():
+                                if k in merged_caps:
+                                    merged_caps[k] = merged_caps[k] or bool(v)
+                    chosen.pop("capabilities", None)
+                    default_policy.update(chosen)
+                    default_policy["capabilities"] = merged_caps
+                    loaded = True
+                    await db.execute(
+                        "INSERT INTO settings (key, value, category) VALUES (?, ?, 'agent') "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (_AGENT_POLICY_KEY, _json.dumps(default_policy, ensure_ascii=False)),
+                    )
+                    await db.commit()
+                    logger.info("[Settings] 旧场景权限行已迁移为统一策略 access_mode=%s", default_policy.get("access_mode"))
+            finally:
+                await db.close()
+        except Exception as e:
+            logger.warning(f"[Settings] 旧场景权限行迁移失败（按统一默认）: {e}")
     # T-346 围栏统一：老库里存着旧默认 backend/data/ai-workspace 时，读出来就是软件根
     # （与 DSH 内核 cwd / 写门禁同一个值）。设置页显示、以及之后任何一次保存落库的都是这个值。
     default_policy["workspace_root"] = (
@@ -515,63 +560,27 @@ async def _append_agent_policy_audit(
 
 @router.get("/api/settings/agent-policy")
 async def get_agent_security_policy(tier: Optional[str] = None):
-    """获取智能体执行与写入安全策略。
+    """获取统一权限策略（旧 tier 参数忽略，永远同一套）。
 
-    - 不传 tier：等同 global，返回体与三档分层前逐字段一致（四个既有调用方零改动）
-    - 传 tier：该档已存策略 + 本档 ceiling / 三档预设 / 被锁键 / 生效时机
+    返回统一策略 + 工作区默认值等字段；不再返回场景 ceiling / 预设。
     """
-    try:
-        resolved = agent_tier.AgentTier.parse(tier)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": 400,
-                "success": False,
-                "message": str(e),
-                "data": {"allowed_tiers": [t.value for t in agent_tier.AgentTier]},
-            },
-        )
-    policy, policy_saved = await _load_agent_policy_with_source(
-        _agent_policy_storage_key(resolved), resolved
-    )
-    if tier is None or str(tier).strip() == "":
-        # 不传 tier = 三档分层前的历史契约：顶层字段一个不多一个不少（四个既有调用方依赖）
-        return {"code": 0, "success": True, "data": policy}
-
+    policy, policy_saved = await _load_agent_policy_with_source(_AGENT_POLICY_KEY)
     data: Dict[str, Any] = dict(policy)
-    data.update(agent_tier.describe_tier(resolved))
-    # T-346：工作区目录的默认值一并返回（设置页「恢复默认」用它，避免前端写死路径）。
-    # 该默认值与 agent_runtime 的围栏、ai_write_permission 的写门禁同源（软件根）。
     data["workspace_root_default"] = agent_access_mode.default_workspace_root()
-    data["storage_key"] = _agent_policy_storage_key(resolved)
-    # T-177：三档各自的默认值 + 本档当前值是不是"还没存过、读的是内置默认"
-    data["access_mode_default"] = agent_access_mode.default_access_mode_for_tier(resolved)
+    data["storage_key"] = _AGENT_POLICY_KEY
+    data["access_mode_default"] = agent_access_mode.ACCESS_MODE_FULL
     data["access_mode_source"] = (
         "saved"
         if policy_saved and agent_access_mode.is_valid_access_mode(policy.get("access_mode"))
         else "builtin_default"
     )
-    data["tier_default_access_modes"] = dict(agent_access_mode.TIER_DEFAULT_ACCESS_MODE)
-    data["takes_effect"] = "next_session"
-    data["effective_note"] = "保存后将在下次会话生效：运行中的会话沿用建立时的策略快照"
     return {"code": 0, "success": True, "data": data}
 
 
 @router.get("/api/settings/agent-policy/audit")
 async def get_agent_policy_audit(limit: int = 20, tier: Optional[str] = None):
-    """读取策略变更审计流水（who / when / tier / from→to），最新在前"""
+    """读取策略变更审计流水（who / when / from→to），最新在前；旧 tier 过滤参数忽略。"""
     import json
-
-    resolved: Optional[agent_tier.AgentTier] = None
-    if tier is not None and str(tier).strip() != "":
-        try:
-            resolved = agent_tier.AgentTier.parse(tier)
-        except ValueError as e:
-            raise HTTPException(
-                status_code=400,
-                detail={"code": 400, "success": False, "message": str(e)},
-            )
 
     entries: List[Dict[str, Any]] = []
     try:
@@ -589,8 +598,6 @@ async def get_agent_policy_audit(limit: int = 20, tier: Optional[str] = None):
             await db.close()
     except Exception as e:
         logger.warning(f"[Settings] 读取智能体策略审计失败: {e}")
-    if resolved is not None:
-        entries = [item for item in entries if item.get("tier") == resolved.value]
     entries = list(reversed(entries))
     try:
         safe_limit = max(1, min(int(limit or 20), 200))
@@ -608,23 +615,11 @@ async def update_agent_security_policy(
     request: AgentSecurityPolicyRequest,
     http_request: Request = None,  # type: ignore[assignment]  # 直接函数调用（既有单测）无需 Request
 ):
-    """更新智能体执行与写入安全策略（按 tier 持久化；不传 tier = global，历史行为不变）"""
+    """更新统一权限策略（旧 tier 字段忽略，永远写同一行）。"""
     import json
     from app.core.agent_tool_registry import AgentToolRegistry
 
-    legacy_call = request.tier is None or str(request.tier).strip() == ""
-    try:
-        tier = agent_tier.AgentTier.parse(request.tier)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": 400,
-                "success": False,
-                "message": str(e),
-                "data": {"allowed_tiers": [t.value for t in agent_tier.AgentTier]},
-            },
-        )
+    tier = agent_tier.AgentTier.GLOBAL
 
     # 4 档权限白名单校验（对标 Claude Code plan/default/acceptEdits/bypassPermissions）
     if request.mutation_gate_mode not in _VALID_MUTATION_GATE_MODES:
@@ -636,14 +631,12 @@ async def update_agent_security_policy(
 
     # T-035 权限选择器 + 工作区两层：逐字段校验（非法 → 400 且逐字段说明）。
     # None = 请求没带这个字段 → 沿用 DB 里的既有值（老客户端既不放宽也不收紧）。
-    # 只读写**本档**那一行（T-174 的坑：request.tier 决定存储键，任何时候都不许改成
-    # 别的档位；写 creative 绝不碰 global 那一行）
-    storage_key = _agent_policy_storage_key(tier)
-    before_policy = await _load_agent_policy(storage_key, tier)
+    storage_key = _AGENT_POLICY_KEY
+    before_policy = await _load_agent_policy(storage_key)
     field_errors: List[Dict[str, str]] = []
 
     # 请求没带 access_mode = 沿用本档既有值；本档没存过 → 沿用该档内置默认（T-177）
-    resolved_access_mode = agent_access_mode.access_mode_from_policy(before_policy, tier)
+    resolved_access_mode = agent_access_mode.access_mode_from_policy(before_policy)
     if request.access_mode is not None:
         if not agent_access_mode.is_valid_access_mode(request.access_mode):
             field_errors.append({
@@ -715,35 +708,7 @@ async def update_agent_security_policy(
         if k in _VALID_CAPABILITY_KEYS
     }
 
-    # 三档分层：请求里的「放开」动作必须落在本档 ceiling 之内；
-    # 超限逐项返回 400（禁止静默忽略），层级关系不可配置、只能在上限内收窄。
-    if not legacy_call:
-        violations = agent_tier.validate_grants(
-            tier,
-            capabilities=request.capabilities,
-            tools=request.autonomous_whitelist,
-            allow_terminal=request.allow_terminal,
-        )
-        if violations:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": 400,
-                    "success": False,
-                    "message": (
-                        f"{agent_tier.TIER_LABELS[tier]} 档能力集超出本档上限 "
-                        f"({len(violations)} 项)，已拒绝保存：层级关系不可配置，只能在上限内收窄"
-                    ),
-                    "data": {
-                        "tier": tier.value,
-                        "violations": violations,
-                        "ceiling": agent_tier.ceiling_for(tier).to_dict(),
-                    },
-                },
-            )
-
     req_dict = request.model_dump()
-    # tier 只体现在存储键上：不写进 value，保证 global 档落库 JSON 与三档分层前逐字段一致
     req_dict.pop("tier", None)
     req_dict["autonomous_whitelist"] = filtered_whitelist
     req_dict["capabilities"] = filtered_capabilities
@@ -785,18 +750,7 @@ async def update_agent_security_policy(
 
     await _append_agent_policy_audit(tier, _resolve_operator(http_request), before_policy, req_dict)
 
-    if legacy_call:
-        return {"code": 0, "success": True, "message": "智能体安全策略已更新并生效", "data": req_dict}
-
-    data: Dict[str, Any] = dict(req_dict)
-    data["tier"] = tier.value
-    data["takes_effect"] = "next_session"
-    return {
-        "code": 0,
-        "success": True,
-        "message": f"{agent_tier.TIER_LABELS[tier]} 策略已保存，将在下次会话生效",
-        "data": data,
-    }
+    return {"code": 0, "success": True, "message": "权限策略已保存，立即生效", "data": req_dict}
 
 
 @router.get("/api/settings/audit-stats")
@@ -1048,8 +1002,17 @@ async def save_ai_write_permission(payload: AIWritePermissionRequest, request: R
         )
     try:
         operator = _resolve_operator(request)
+        # 切档必须进变更记录（此前只有 agent-policy 端点记账，对话面板/设置页
+        # 切「直接干 / 先问我 / 只看不改」不留痕，设置页变更记录看不到）。
+        before_mode = await _ai_write_permission.get_mode()
         mode = await _ai_write_permission.set_mode(
             raw or _ai_write_permission.DEFAULT_MODE, operator=operator
+        )
+        await _append_agent_policy_audit(
+            agent_tier.AgentTier.GLOBAL,
+            operator,
+            {"access_mode": before_mode},
+            {"access_mode": mode},
         )
         snapshot = _ai_write_permission.mode_snapshot(mode)
         snapshot["allowed_tools"] = await _ai_write_permission.get_allowed_tools()
@@ -1057,6 +1020,47 @@ async def save_ai_write_permission(payload: AIWritePermissionRequest, request: R
     except Exception as e:
         logger.error(f"[Settings] 保存 AI 写权限失败: {e}")
         return {"success": False, "message": "保存失败，请稍后再试"}
+
+
+class AIWritePermissionRevokeToolRequest(BaseModel):
+    tool: str = Field("", description="要撤销永久允许的工具名（具体工具，不接受通配符）")
+
+
+@router.post("/api/settings/ai-write-permission/revoke-tool")
+async def revoke_ai_write_permission_tool(
+    payload: AIWritePermissionRevokeToolRequest, request: Request = None
+):
+    """撤销某个工具的「永久允许」：此后该工具的写操作恢复按档位确认。
+
+    永久允许在对话确认里按工具授予（settings 键 ai_write_permission_tools），
+    此前没有任何撤销入口；这里补齐列表撤销并写变更记录。
+    """
+    tool = str(payload.tool or "").strip()
+    if not tool or tool in ("*", "all", "ALL"):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": 400, "success": False, "message": "请给出要撤销的具体工具名"},
+        )
+    try:
+        before_tools = await _ai_write_permission.get_allowed_tools()
+        after_tools = await _ai_write_permission.revoke_tool(tool)
+        if before_tools != after_tools:
+            await _append_agent_policy_audit(
+                agent_tier.AgentTier.GLOBAL,
+                _resolve_operator(request),
+                {"permanent_allowed_tools": before_tools},
+                {"permanent_allowed_tools": after_tools},
+            )
+        mode = await _ai_write_permission.get_mode()
+        snapshot = _ai_write_permission.mode_snapshot(mode)
+        snapshot["allowed_tools"] = after_tools
+        snapshot["revoked"] = tool if before_tools != after_tools else ""
+        return {"success": True, "data": snapshot}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[Settings] 撤销永久允许失败: {e}")
+        return {"success": False, "message": "撤销失败，请稍后再试"}
 
 
 # ============================================================
@@ -1098,7 +1102,7 @@ async def check_for_updates_feed(req: UpdateFeedCheckRequest):
     return {"success": True, "data": res.model_dump()}
 
 
-@router.post("/api/settings/update/apply")
+@router.post("/api/settings/update/apply", dependencies=[Depends(require_destructive_auth)])
 async def apply_update_package(file: UploadFile = File(...)):
     """上传并应用 .lzhupd 增量差分更新包"""
     if not (file.filename or "").endswith(".lzhupd"):
@@ -1113,13 +1117,33 @@ async def apply_update_package(file: UploadFile = File(...)):
         content = await file.read()
         tmp_path.write_bytes(content)
 
+    import time as _time
+
+    _update_ref = f"{file.filename or 'update.lzhupd'}#{int(_time.time())}"
+
+    def _record_update(status: str, message: str) -> None:
+        try:
+            from app.services.download_task_store import record_task as _dl_record
+            _dl_record(kind="update", ref_id=_update_ref,
+                       title=f"软件更新 {file.filename or ''}".strip(), status=status,
+                       percent=100 if status == "completed" else 0, message=message,
+                       file_size=len(content))
+        except Exception:
+            pass
+
     try:
         from app.core.paths import ROOT_DIR
         res = LzhUpdater.apply_bundle(tmp_path, ROOT_DIR, current_version=CURRENT_APP_VERSION)
+        _record_update("completed", "更新包已应用")
         return {"success": True, "data": res}
     except (UpdateVerificationError, UpdateApplyError) as err:
         logger.error(f"[Updater] 更新包执行失败: {err}")
+        _record_update("failed", f"更新失败：{err}")
         return {"success": False, "message": str(err)}
+    except Exception as err:
+        logger.error(f"[Updater] 更新包执行异常: {err}")
+        _record_update("failed", f"更新失败：{err}")
+        return {"success": False, "message": f"更新失败：{err}"}
     finally:
         if tmp_path.exists():
             try:

@@ -297,6 +297,19 @@ _WRITE_CREATE_TOOLS = frozenset({
     "plugin_create", "write", "edit", "patch",
 })
 _SESSION_DISCOVERY: Dict[str, set] = {}
+# P2-3：目标路径级已读记录（会话 -> 已读路径集合，归一化小写正斜杠）
+_SESSION_READ_PATHS: Dict[str, set] = {}
+
+
+def _norm_path(value: Any) -> str:
+    return str(value or "").strip().replace("\\", "/").lower()
+
+
+def record_session_read_path(session_id: str, path: Any) -> None:
+    sid = str(session_id or "").strip()
+    norm = _norm_path(path)
+    if sid and norm:
+        _SESSION_READ_PATHS.setdefault(sid, set()).add(norm)
 _MAX_DISCOVERY_SESSIONS = 512
 
 
@@ -347,6 +360,30 @@ def check_read_before_write(
     if args.get("explicit_new_file") is True or args.get("create_new") is True:
         logger.info("[ReadBeforeWrite] 豁免放行 session=%s tool=%s reason=explicit_new_file", sid, tname)
         return None
+    # P2-3：写已有文件须本会话读过目标文件（新建豁免在上方 explicit_new_file；
+    # 目标不存在视为新建同样豁免）。只读检索不设限。
+    _target = _norm_path(args.get("path") or args.get("file_path") or args.get("filepath"))
+    if _target:
+        from pathlib import Path as _Path
+
+        if _Path(str(args.get("path") or args.get("file_path") or "")).exists():
+            read_paths = _SESSION_READ_PATHS.get(sid) or set()
+            if _target not in read_paths and not any(
+                _target.endswith("/" + rp) or rp.endswith("/" + _target)
+                for rp in read_paths
+            ):
+                logger.warning(
+                    "[ReadBeforeWrite] 拦截未读目标文件的写 session=%s tool=%s path=%s",
+                    sid, tname, _target,
+                )
+                return HardVetoHit(
+                    rule_id="veto_write_without_reading_target",
+                    category="read_before_write",
+                    message=(
+                        f"先查后写门禁拦截：本会话尚未读过目标文件 {_target}，"
+                        "请先读取该文件确认现有内容后再写入。"
+                    ),
+                )
     if _SESSION_DISCOVERY.get(sid):
         return None
     logger.warning("[ReadBeforeWrite] 拦截未先检索的写操作 session=%s tool=%s", sid, tname)

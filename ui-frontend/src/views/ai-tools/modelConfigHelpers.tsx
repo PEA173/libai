@@ -260,7 +260,10 @@ export const PRESET_MODEL_DEFAULTS: Record<string, { modelId: string; maxTokens?
   kimi:               { modelId: 'moonshot-v1-8k', maxTokens: 8192 },
   doubao:             { modelId: 'doubao-pro-4k', maxTokens: 4096 },
   qianwen:            { modelId: 'qwen-plus', maxTokens: 8192 },
-  nvidia:             { modelId: 'meta/llama-3-70b-instruct', maxTokens: 4096 },
+  // 与后端 PROVIDER_DEFAULT_MODELS / provider 列表 defaultModel 收敛同一值：
+  // 旧 meta/llama-3-70b-instruct 已不在英伟达预设货架（providerPresets nvidia 首选）中，
+  // 改用货架首选且回退链实测在用的 nemotron-3.5-lightning，避免默认名 404/410。
+  nvidia:             { modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', maxTokens: 8192 },
   mimo:               { modelId: 'mimo-v2.5-pro', maxTokens: 8192 },
   meituan:            { modelId: 'LongCat-2.0', maxTokens: 8192, temperature: 0.8 },
   baichuan:           { modelId: 'Baichuan4-Turbo', maxTokens: 4096 },
@@ -285,15 +288,60 @@ export const providerColorMap: Record<string, string> = Object.fromEntries(
   Object.entries(PROVIDER_LOGOS).map(([key, value]) => [key, value.color])
 );
 
+/**
+ * 功能域模型绑定（featureModelMapping）的可编辑域。
+ * 键集合与 useSettingsStore.setFeatureModelMapping 的 VALID_DOMAINS 一致，
+ * 保存走既有 PUT /api/ai/model-config 的 featureModelMapping 字段。
+ * 值语义（后端 llm_helper.validate_and_resolve_model）：缺省=跟随默认模型，
+ * 'auto'=按场景智能匹配，其余为模型配置 id，失效时级联退回当前模型。
+ */
 export const FEATURE_DOMAINS = [
+  { key: 'main_creation', label: '主力创作', description: '正文创作优先用的模型', icon: 'play' as const },
+  { key: 'lightweight_inspiration', label: '轻量灵感', description: '起名、灵感、快速检查等轻量任务', icon: 'play' as const },
+  { key: 'super_brain', label: '超级大脑', description: '大纲推演、因果与世界观等重推理任务', icon: 'play' as const },
   { key: 'cover_design', label: '封面设计', description: '文生图/图生图，支持多种图片模型', icon: 'image' as const },
   { key: 'video_gen', label: '视频生成', description: '文生视频/图生视频，支持 Sora、Kling 等', icon: 'play' as const },
 ];
 
 export const FEATURE_DOMAIN_CAPABILITY: Record<string, string | null> = {
+  main_creation: 'chat',
+  lightweight_inspiration: 'chat',
+  super_brain: 'chat',
   cover_design: 'image',
   video_gen: 'video',
 };
+
+/** 回退链条目的展示形态：只保留 provider/modelId，绝不把 apiKey 带进界面状态。 */
+export interface FallbackChainEntry {
+  configId?: string;
+  provider: string;
+  modelId: string;
+  enabled: boolean;
+}
+
+/**
+ * 从 GET /api/ai/model-config 返回里读 fallbackChain（只读展示）。
+ * 后端 PUT /model-config 目前不接收 fallbackChain/fallbackConfig，
+ * 且链条目自带 apiKey/baseUrl，故前端不提供编辑、不编造保存接口。
+ * 返回 null = 后端没给该段（老后端/拉取失败），[] = 明确为空链。
+ */
+export function readFallbackChain(payload: unknown): FallbackChainEntry[] | null {
+  const root: any = payload ?? null;
+  const data: any = root && typeof root === 'object' && 'data' in root ? root.data : root;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const raw = data.fallbackChain;
+  if (!Array.isArray(raw)) return null;
+  const out: FallbackChainEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const provider = String((item as any).provider || '').trim();
+    const modelId = String((item as any).modelId || (item as any).id || '').trim();
+    if (!provider || !modelId) continue;
+    out.push({ configId: String((item as any).configId || '') || undefined,
+               provider, modelId, enabled: (item as any).enabled !== false });
+  }
+  return out;
+}
 
 export const getLaymanVerdict = (diag: any, success: boolean) => {
   if (!success) {
@@ -353,17 +401,15 @@ export const getThemedStyles = (isDark: boolean): Record<string, React.CSSProper
   container: {
     background: isDark ? 'var(--ds-bg-elevated, var(--ds-bg-base))' : 'var(--ds-bg-layout, var(--ds-bg-base))',
     minHeight: '100%',
-    padding: 24,
-    maxWidth: 1440,
-    margin: '0 auto',
+    padding: '28px 32px 40px',
   },
   header: {
     background: isDark
       ? 'linear-gradient(135deg, var(--ds-bg-spotlight) 0%, var(--ds-bg-container) 60%)'
-      : 'linear-gradient(135deg, var(--ds-accent-soft) 0%, var(--ds-bg-container) 55%)',
-    borderRadius: 12,
-    padding: '18px 22px',
-    marginBottom: 16,
+      : 'var(--ds-bg-container)',
+    borderRadius: 16,
+    padding: '20px 24px',
+    marginBottom: 20,
     border: isDark ? '1px solid var(--ds-border-strong)' : '1px solid var(--ds-border-soft)',
     display: 'flex',
     alignItems: 'center',
@@ -374,8 +420,8 @@ export const getThemedStyles = (isDark: boolean): Record<string, React.CSSProper
   headerIcon: {
     width: 42,
     height: 42,
-    borderRadius: 11,
-    background: 'linear-gradient(135deg, var(--ds-accent) 0%, var(--ds-accent-hover) 100%)',
+    borderRadius: 12,
+    background: isDark ? 'linear-gradient(135deg, var(--ds-accent) 0%, var(--ds-accent-hover) 100%)' : 'var(--ds-accent)',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -385,7 +431,7 @@ export const getThemedStyles = (isDark: boolean): Record<string, React.CSSProper
   },
   modelCard: {
     background: 'var(--ds-bg-container)',
-    borderRadius: 12,
+    borderRadius: 16,
     border: isDark ? '1px solid var(--ds-border-strong)' : '1px solid var(--ds-border-soft)',
   },
   modelCardDefault: {

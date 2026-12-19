@@ -139,7 +139,10 @@ export function getThemedStyles(isDark: boolean) {
       display: 'flex',
       flexDirection: 'column' as const,
       gap: 10,
-      padding: 4,
+      // 全宽（2026-12-19）：书架铺满可用宽，左右只留 padding
+      padding: '4px 24px 32px',
+      width: '100%',
+      boxSizing: 'border-box' as const,
       minHeight: '100%',
     },
     headerCard: {

@@ -2462,11 +2462,13 @@ async def _lookup_book_info(book_id: str, platform: str = "fanqie") -> dict | No
         row = await cursor.fetchone()
 
         if row:
+            from app.services.pua_mapping import clean_ranking_text as _clean
+
             return {
-                "name": row[0] or "",
-                "author": row[1] or "",
-                "category": row[2] or "",
-                "description": row[3] or "",
+                "name": _clean(row[0] or ""),
+                "author": _clean(row[1] or ""),
+                "category": _clean(row[2] or ""),
+                "description": _clean(row[3] or ""),
             }
         return None
     except Exception as e:
@@ -2484,7 +2486,10 @@ async def _lookup_book_info(book_id: str, platform: str = "fanqie") -> dict | No
 
 @router.post("/objects")
 async def inspiration_create(payload: dict):
-    """创建灵感对象（收藏立即完成）。body: {title, source_type, user_note, evidence?, usage?, source_work?}"""
+    """创建灵感对象（收藏立即完成）。body: {title, source_type, user_note, evidence?, usage?, source_work?, external_id?}
+
+    external_id 为幂等键（扫榜 fanqie:{book_id}）：重复收藏返回 exists=true 不建第二条。
+    """
     from app.services.inspiration_box_service import create_inspiration
     try:
         result = await create_inspiration(
@@ -2494,6 +2499,7 @@ async def inspiration_create(payload: dict):
             evidence=payload.get("evidence"),
             usage=payload.get("usage", ""),
             source_work=payload.get("source_work", ""),
+            external_id=payload.get("external_id", ""),
         )
         return {"code": 0, "data": result}
     except ValueError as e:
@@ -2507,14 +2513,51 @@ async def inspiration_list(
     keyword: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    usage: str | None = None,
+    used: bool | None = None,
+    order: str | None = None,
 ):
-    """灵感列表：结构化过滤 + 可选关键词（FTS）。"""
+    """灵感列表：结构化过滤全下推（状态/来源别名/用途多值/已使用）+ 关键词 + 分页。
+
+    返回带 counts（页签计数）/ source_counts（左栏分类计数）。
+    """
     from app.services.inspiration_box_service import list_inspirations
     data = await list_inspirations(
         status=status, source_type=source_type, keyword=keyword,
         limit=min(max(limit, 1), 200), offset=max(offset, 0),
+        usage=usage, used=used, order=order,
     )
     return {"code": 0, "data": data}
+
+
+@router.post("/objects/from-fusion")
+async def inspiration_from_fusion(payload: dict):
+    """融合工作台产物回流灵感箱。body: {session_id, title, content, user_note?}（幂等）。"""
+    from app.services.inspiration_box_service import create_from_fusion
+    try:
+        result = await create_from_fusion(
+            session_id=str(payload.get("session_id", "")),
+            title=payload.get("title", ""),
+            content=payload.get("content", ""),
+            user_note=payload.get("user_note", ""),
+        )
+        return {"code": 0, "data": result}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.post("/objects/batch-feedback")
+async def inspiration_batch_feedback(payload: dict):
+    """批量反馈（抑制/恢复/沉淀）。body: {object_ids, action}。"""
+    from app.services.inspiration_box_service import batch_feedback
+    action = payload.get("action", "")
+    if action not in ("suppress", "restore", "dormant"):
+        raise HTTPException(status_code=400, detail=f"非法批量动作: {action}")
+    ids = payload.get("object_ids", [])
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(status_code=400, detail="object_ids 不能为空")
+    result = await batch_feedback([str(i) for i in ids][:200], action)
+    return {"code": 0, "data": result}
 
 
 @router.get("/objects/{object_id}")
@@ -2527,7 +2570,7 @@ async def inspiration_detail(object_id: str):
     return {"code": 0, "data": data}
 
 
-@router.delete("/objects/{object_id}")
+@router.delete("/objects/{object_id}", dependencies=[Depends(require_destructive_auth)])
 async def inspiration_delete(object_id: str):
     """删除单个灵感对象（物理删除，级联清理证据/魔改/反馈/FTS）。
 
@@ -2550,6 +2593,21 @@ async def inspiration_batch_delete(payload: dict):
     ids = [str(i) for i in ids][:200]
     result = await delete_inspirations_batch(ids)
     return {"code": 0, "data": result}
+
+
+@router.patch("/objects/{object_id}")
+async def inspiration_update(object_id: str, payload: dict):
+    """编辑标题/备注。body: {title?, user_note?}。"""
+    from app.services.inspiration_box_service import update_inspiration
+    try:
+        result = await update_inspiration(
+            object_id, title=payload.get("title"), user_note=payload.get("user_note")
+        )
+        return {"code": 0, "data": result}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.post("/objects/{object_id}/benchmark-analyze")
@@ -2584,7 +2642,8 @@ async def inspiration_feedback(object_id: str, payload: dict):
     """行为反馈。body: {action, context?}；区分 当前不用(ignore) 与 不相关(not_relevant)。"""
     from app.services.inspiration_box_service import add_feedback
     action = payload.get("action", "")
-    if action not in ("view", "retrieve", "ignore", "not_relevant", "suppress", "transform", "use", "discard"):
+    if action not in ("view", "retrieve", "ignore", "not_relevant", "undo_not_relevant",
+                      "suppress", "restore", "dormant", "transform", "use", "discard"):
         raise HTTPException(status_code=400, detail=f"非法反馈动作: {action}")
     try:
         result = await add_feedback(object_id, action, payload.get("context"))
@@ -2612,7 +2671,10 @@ async def inspiration_transform(object_id: str, payload: dict):
 
 @router.post("/objects/{object_id}/convert")
 async def inspiration_convert(object_id: str, payload: dict):
-    """魔改结果加入大纲（T7 溯源）。body: {target_work_id, transformation_id?}"""
+    """魔改结果加入大纲（T7 溯源）。body: {target_work_id, transformation_id?, use_transformation?}
+
+    目标作品须真实存在；未指定 transformation_id 时默认带最新魔改版本。
+    """
     from app.services.inspiration_box_service import convert_to_outline
     target_work_id = payload.get("target_work_id", "")
     if not target_work_id:
@@ -2622,10 +2684,13 @@ async def inspiration_convert(object_id: str, payload: dict):
             object_id,
             target_work_id,
             transformation_id=payload.get("transformation_id"),
+            use_transformation=payload.get("use_transformation", True) is not False,
         )
         return {"code": 0, "data": result}
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.post("/objects/{object_id}/reinterpret")

@@ -17,6 +17,8 @@ import type { EditorTab } from '@/stores/useEditorTabsStore';
 export interface FollowUpSuggestion {
   label: string;
   prompt: string;
+  /** P0-5：生成来源，落审计便于排查误推。decision=待决策选项本身，heuristic=关键词兜底 */
+  source?: 'decision' | 'task' | 'function' | 'model' | 'heuristic';
 }
 
 const MAX_FOLLOW_UPS = 3;
@@ -47,6 +49,29 @@ function keywordScore(text: string, words: string[]): number {
  * 回复里明确写了「下一步：回复“登录”…」时，推荐必须优先承接这个动作。
  * 否则用户还得自己从长文里找下一步，底部却给三个无关的小说建议。
  */
+/**
+ * P0-5：枚举式待决策解析——「下一步二选一：①…②…」「二选一：1. … 2. …」。
+ * 2026-12-17 截图实证：模型给二选一，胶囊却因关键词命中人物组给平行话题。
+ * 解析出的选项就是胶囊本身（source=decision），且抑制一切启发式胶囊。
+ */
+function enumeratedChoicePicks(text: string): FollowUpSuggestion[] {
+  const marker = text.search(/二选一|下一步|接下来|请选择|你选/);
+  if (marker < 0) return [];
+  const tail = text.slice(marker, marker + 600);
+  const circled = [...tail.matchAll(/[①②③]\s*([^①②③\n]{2,60})/g)]
+    .map((m) => m[1].trim().replace(/[。；;，,]$/, ''));
+  const numbered = circled.length >= 2 ? circled
+    : [...tail.matchAll(/(?:^|\n)\s*[12][.、)]\s*([^\n]{2,60})/g)]
+      .map((m) => m[1].trim().replace(/[。；;，,]$/, ''));
+  const options = [...new Set(numbered.filter(Boolean))].slice(0, 2);
+  if (options.length < 2) return [];
+  return options.map((option) => ({
+    label: option.length > 18 ? `${option.slice(0, 17)}…` : option,
+    prompt: option,
+    source: 'decision' as const,
+  }));
+}
+
 function explicitNextStepPicks(text: string): FollowUpSuggestion[] {
   const out: FollowUpSuggestion[] = [];
   const push = (label: string, prompt: string) => {
@@ -203,6 +228,11 @@ export function deriveFollowUpSuggestions(
     picks.push(p);
   };
 
+  // 0) P0-5 待决策优先：枚举式二选一的选项就是胶囊本身，
+  //    禁止再给平行话题胶囊（截图回归：二选一时不得出现人物组预置文案）。
+  const decisionPicks = enumeratedChoicePicks(text);
+  if (decisionPicks.length > 0) return decisionPicks;
+
   // 1) 明确写出的“下一步”优先级最高；其次是回复中列出的可执行示例原话。
   explicitNextStepPicks(text).forEach(push);
   if (picks.length < MAX_FOLLOW_UPS) quotedExamplePicks(text).forEach(push);
@@ -221,6 +251,8 @@ export function deriveFollowUpSuggestions(
 
   const winner = scored[0];
   if (winner) {
+    // P0-5：关键词启发式只作兜底并标 source=heuristic，可查误推来源
+    winner.group.picks.forEach((p) => { p.source = p.source ?? 'heuristic'; });
     // 只补同一主题的建议；第二名除非分数接近（说明确实是复合任务），否则不混域。
     winner.group.picks.forEach(push);
     if (picks.length < MAX_FOLLOW_UPS && scored[1] && scored[1].score >= winner.score * 0.75) {

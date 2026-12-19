@@ -1,3 +1,4 @@
+import { EmptyState } from '@/design-system/feedback';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { openBookReadTab } from '@/utils/openBookReadTab';
@@ -22,7 +23,6 @@ import {
   Tooltip,
   Spin,
   Segmented,
-  Empty,
   Alert,
   Select,
   Switch,
@@ -32,7 +32,7 @@ import {
   Popover,
 } from 'antd';
 import { showGuidance } from '../../utils/guidance';
-import { DECONSTRUCT_DEPTHS, findDeconstructDepth } from '../../constants/deconstructDepth';
+import { DECONSTRUCT_DEPTHS, findDeconstructDepth, loadDeconstructDepthKey, saveDeconstructDepthKey } from '../../constants/deconstructDepth';
 import {
   SearchOutlined,
   RobotOutlined,
@@ -70,14 +70,14 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { aiChat } from '@/api/ai';
 import { deconstructFull } from '@/api/inspiration';
-import { downloadWithProgress, exportNovelTxt } from '@/api/downloader';
+import { coverageReportMarkdown } from '@/utils/deconstructReport';
+import { createInspiration } from '@/api/inspirationBox';
+import { downloadWithProgress } from '@/api/downloader';
 import { client, clientV1 } from '@/api/client';
 import { getCoverPrompt, clearRankingCache, type CoverPromptResult } from '../../services/rankingApi';
 import type { RankedBook } from '../../stores/useRankingStore';
 import { ensureModelReady, withTimeout } from '../../lib/modelReadyGuard';
-import DownloadedNovelDrawer from '../../views/bookshelf/DownloadedNovelDrawer';
 import HongguoAuthModal from '../../components/ranking/HongguoAuthModal';
-import { FanqieNovelDetailModal } from '../../components/downloader/FanqieNovelDetailModal';
 import { getScrollContainer } from '../../lib/scroll';
 import { KeepAlive } from 'react-activation';
 import CreationTrendPanel from '../../components/ranking/CreationTrendPanel';
@@ -93,6 +93,8 @@ import { useRankingSyncStatus } from '../../components/ranking/useRankingSyncSta
 import { startRankingSyncWatch } from '../../components/ranking/rankingSyncWatch';
 import type { SyncProgressPoller } from '../../components/ranking/syncProgressPoller';
 import { SYNC_NEVER_RUN_HINT, SYNC_UPDATING_AFTER } from '../../design-system/copy/plainCopy';
+import { UnifiedSearchBar } from '../../components/UnifiedSearchBar';
+import SkillSettingButton from '../../components/skill/SkillSettingButton';
 
 const { Title, Text } = Typography;
 const { Search } = Input;
@@ -100,7 +102,7 @@ const { Search } = Input;
 // ===== 主题感知样式 =====
 function getStyles(_isDark?: boolean) {
   return {
-    container: { padding: '16px 24px', minHeight: '100%', background: 'var(--ds-canvas)' },
+    container: { padding: '16px 24px', minHeight: '100%', background: 'var(--ds-canvas)', width: '100%', boxSizing: 'border-box' as const },
     textPrimary: 'var(--ds-text-primary)',
     textSecondary: 'var(--ds-text-secondary)',
     textTertiary: 'var(--ds-text-tertiary)',
@@ -112,8 +114,9 @@ function getStyles(_isDark?: boolean) {
     divider: 'var(--ds-border)',
     modalBg: 'var(--ds-canvas)',
     modalBorder: 'var(--ds-border)',
-    accent: 'var(--ds-success)',
-    accentHover: 'var(--ds-success)',
+    /* 批3 旧色收敛：市场页主色回归全站 accent，success 只表状态 */
+    accent: 'var(--ds-accent)',
+    accentHover: 'var(--ds-accent)',
     platformBarBg: 'var(--ds-surface)',
   };
 }
@@ -131,8 +134,8 @@ function getRankColor(rank: number) {
 
 
 // ===== 封面颜色生成 =====
-function getCoverGradient(rank: number) {
-  const gradients = [
+function getCoverGradient(rank: number, isDark = true) {
+  const gradients = isDark ? [
     'linear-gradient(135deg, var(--ds-accent) 0%, var(--ds-accent-soft) 100%)',
     'linear-gradient(135deg, var(--ds-error-soft) 0%, var(--ds-error) 100%)',
     'linear-gradient(135deg, var(--ds-info) 0%, var(--ds-info-soft) 100%)',
@@ -141,6 +144,15 @@ function getCoverGradient(rank: number) {
     'linear-gradient(135deg, var(--ds-accent-soft) 0%, var(--ds-accent) 100%)',
     'linear-gradient(135deg, var(--ds-warning) 0%, var(--ds-accent) 100%)',
     'linear-gradient(135deg, var(--ds-info-soft) 0%, var(--ds-accent-soft) 100%)',
+  ] : [
+    'linear-gradient(145deg, var(--ds-accent-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-error-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-info-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-success-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-warning-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-accent-soft) 0%, var(--ds-surface) 100%)',
+    'linear-gradient(145deg, var(--ds-brand-pear-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-info-soft) 0%, var(--ds-surface) 100%)',
   ];
   return gradients[(rank - 1) % gradients.length];
 }
@@ -255,9 +267,6 @@ function renderPlatformOption(id: string, fallbackName: string) {
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, width: '100%' }}>
       <PlatformLogo platformId={id} size={18} fallbackMark={meta.mark} />
       <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--ds-text-primary)' }}>
-        {meta.short}
-      </span>
-      <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
         {meta.full}
       </span>
     </span>
@@ -343,17 +352,16 @@ export default function MarketRadar() {
   // 门槛由本次榜单的在读数分布在下面算出来。
   // 在读人数显示：0 是"平台没回传"，不是"零个人读"（实测修复前有 2222 本 heat=0）
   const formatReadCount = (readCount?: number | null): string =>
-    (readCount && readCount > 0) ? formatNumber(readCount) : '未取到在读';
+    (readCount && readCount > 0) ? formatNumber(readCount) : '未取到';
 
   // 本地状态
   const [searchText, setSearchText] = useState('');
   const [onlyDarkHorse, setOnlyDarkHorse] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const [isManualRefreshing] = useState(false);
   // 搜索抽屉状态 + 搜索历史记录
   const [searchDrawerOpen, setSearchDrawerOpen] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>(() => getFanqieSearchHistory());
-  // 红果短剧创作者中心扫码登录（选中红果平台时给出入口）
+  // 红果短剧创作者中心官方登录（选中红果平台时给出入口）
   const [hongguoLoggedIn, setHongguoLoggedIn] = useState(false);
   const [hongguoAuthOpen, setHongguoAuthOpen] = useState(false);
 
@@ -381,8 +389,8 @@ export default function MarketRadar() {
   // 预测训练状态
   const [bookModalOpen, setBookModalOpen] = useState(false);
   const [selectedBook, setSelectedBook] = useState<RankedBook | null>(null);
-  const [depthMode, setDepthMode] = useState('deep');
-  const [, setBookAnalysisTab] = useState('all');
+  const [depthMode, setDepthModeState] = useState(() => loadDeconstructDepthKey());
+  const setDepthMode = (v: string) => { setDepthModeState(v); saveDeconstructDepthKey(v); };
   const [bookAnalysis, setBookAnalysis] = useState<string | null>(null);
   const [bookAnalysisMode, setBookAnalysisMode] = useState<'all' | 'title' | 'intro' | 'brain'>('all');
   const [bookAnalysisLoading, setBookAnalysisLoading] = useState(false);
@@ -401,17 +409,7 @@ export default function MarketRadar() {
   const [selectedBookIds, setSelectedBookIds] = useState<Set<string>>(new Set());
   const [batchLoading, setBatchLoading] = useState(false);
 
-  // V22.24 应用内试读兼容状态
-  const [previewNovel] = useState<any | null>(null);
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewLoading] = useState(false);
-
-  // V27.0 官方 1:1 小说详情弹窗
-  const [detailModalOpen, setDetailModalOpen] = useState(false);
-  const [detailBookId] = useState('');
-  const [detailBookTitle] = useState('');
-  const [detailBookAuthor] = useState('');
-  const [detailBookCover] = useState('');
+  // 批3C：试读抽屉/官方详情弹窗兼容状态已删（恒 null/false/''，永不打开；阅读走独立标签页）。
 
   const handlePreviewRead = useCallback(
     async (bookId: string, bookName: string, _author?: string, _coverUrl?: string) => {
@@ -430,22 +428,6 @@ export default function MarketRadar() {
     [message, navigate]
   );
 
-  /** 试读抽屉的 TXT 导出（简化版：无缺失直接导出，缺失则后台补齐并提示） */
-  const handlePreviewExportTxt = useCallback(
-    async (novelId: string) => {
-      try {
-        const res = await exportNovelTxt(novelId);
-        if ('success' in res && res.success) {
-          message.success(`「${res.title}」TXT 导出成功（${res.chapter_count} 章）`);
-        } else if ('status' in res && res.status === 'healing') {
-          message.info(`检测到 ${res.missing_count} 章缺失，正在后台自动补齐并导出（可稍后在下载书库查看）`);
-        }
-      } catch (e: any) {
-        showGuidance(`导出失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
-      }
-    },
-    [message]
-  );
 
   // 阅读量统计（实时从后端聚合）
   const [readerStats, setReaderStats] = useState<{ total: number; channels: { gender: string; rank_type: string; total_readers: number; book_count: number }[] }>({ total: 0, channels: [] });
@@ -532,7 +514,13 @@ export default function MarketRadar() {
     client
       .get('/ranking/hongguo-auth/status', { headers: { 'X-Silent-Error': '1' } })
       .then((res: any) => {
-        if (alive) setHongguoLoggedIn(Boolean(res?.loggedIn ?? res?.logged_in));
+        const body = res?.data ?? res;
+        if (alive) {
+          setHongguoLoggedIn(
+            Boolean(body?.loggedIn ?? body?.logged_in)
+            && !Boolean(body?.needsRelogin ?? body?.needs_relogin),
+          );
+        }
       })
       .catch(() => {
         if (alive) setHongguoLoggedIn(false);
@@ -541,13 +529,6 @@ export default function MarketRadar() {
       alive = false;
     };
   }, [selectedPlatform]);
-
-  // 其它位置（榜单同步条）的「去连接」入口 → 打开本页的扫码登录弹窗
-  useEffect(() => {
-    const openAuth = () => setHongguoAuthOpen(true);
-    window.addEventListener('ranking:open-hongguo-auth', openAuth as EventListener);
-    return () => window.removeEventListener('ranking:open-hongguo-auth', openAuth as EventListener);
-  }, []);
 
   // 「需要登录」是预期状态，不是加载失败：这类提示不挂红字
   const authRequiredHint =
@@ -560,6 +541,19 @@ export default function MarketRadar() {
   // 获取当前频道的二级分类
   const currentChannelData = currentChannels.find(ch => ch.id === selectedChannel);
   const subCategories = currentChannelData?.subCategories || [];
+  /* 展示顺序按热度：榜单按在读总数降序、分类按在读数降序（无统计时保持原序，
+     不动共享频道数据本身，融合选书等其它消费方不受影响）。 */
+  const channelHeat = (ch: (typeof currentChannels)[number]) => {
+    const rankTypeMap: Record<string, string> = { read: '阅读榜', new: '新书榜' };
+    const statRankType = ch.rankType === '短故事' ? '短故事' : rankTypeMap[ch.rankType];
+    return readerStats.channels.find(
+      (c) => c.gender === ch.gender && c.rank_type === statRankType,
+    )?.total_readers ?? 0;
+  };
+  const displayChannels = [...currentChannels].sort((a, b) => channelHeat(b) - channelHeat(a));
+  const displaySubCategories = [...subCategories].sort(
+    (a, b) => (b.readerCount ?? -1) - (a.readerCount ?? -1),
+  );
 
   // ===== V21.0: 分类自动进入 =====
   // 需求：进入 AI 扫榜页面必须自动进入一个分类；重启/切页后恢复用户上次所在分类。
@@ -644,12 +638,15 @@ export default function MarketRadar() {
       try { useDownloadStore.getState().registerTask(bookId, (book as any).title || book.name || ''); } catch { /* 忽略 */ }
       // V26.8: 使用弹窗内选择的拆书范围档位（选定后下载也仅下选定章节数）
       const depth = findDeconstructDepth(depthMode);
+      // 批1B：sampleWindows 是第 9 个参数，原少传一位落进 chunkConcurrency，
+      // 「长线抽样」档从题材雷达发起时根本不生效。
       const res = await deconstructFull([
         toDeconstructBook(book, gender),
-      ], undefined /* 提示词统一由 skills/deconstruct_prompt 提供 */, depth.channel, depth.max, depth.timeout, undefined, undefined, depth.sampleWindows);
+      ], undefined /* 提示词统一由 skills/deconstruct_prompt 提供 */, depth.channel, depth.max, depth.timeout, undefined, undefined, undefined, depth.sampleWindows);
 
       const genes = res?.results?.[bookId] || Object.values(res?.results || {})[0];
-      const content = formatGenesAsMarkdown(genes);
+      const reportMd = coverageReportMarkdown(res?.coverage?.[bookId]);
+      const content = formatGenesAsMarkdown(genes) + (reportMd ? `\n\n${reportMd}` : '');
       setBookAnalysis(content);
       cacheBookAnalysis(book, 'all', content);
     } catch (e) {
@@ -741,7 +738,7 @@ export default function MarketRadar() {
       const result = await withTimeout(
         aiChat([
           { role: 'system', content: '你是网文标题优化专家。根据原书名和简介，生成5个具有爆款潜力的替代标题。要求：1）吸引眼球但不低俗 2）体现核心卖点 3）符合番茄小说平台调性。直接输出5个标题，每行一个，不要编号。' },
-          { role: 'user', content: `原书名：${book.name}\n作者：${book.author}\n简介：${book.description || '暂无简介'}\n分类：${categoryForPrompt(book.category)}\n在读：${book.readCount && book.readCount > 0 ? formatNumber(book.readCount) : '未取到（禁止臆造该数值）'}` },
+          { role: 'user', content: `原书名：${book.name}\n作者：${book.author}\n简介：${book.description || '暂无简介'}\n分类：${categoryForPrompt(book.category)}\n热度（${book.heatLabel || '口径未知'}）：${book.readCount && book.readCount > 0 ? formatNumber(book.readCount) : '未取到（禁止臆造该数值）'}` },
         ]),
         60_000,
         'AI 标题仿写',
@@ -795,7 +792,7 @@ export default function MarketRadar() {
       const result = await withTimeout(
         aiChat([
           { role: 'system', content: '你是网文创意策划专家。根据给定书籍信息，生成3个同类型但有差异化创新的脑洞方案。每个方案包含：1）What-If核心假设 2）金手指设计 3）人设核心 4）一句话简介。直接输出3个方案，用---分隔。' },
-          { role: 'user', content: `参考书籍：${book.name}\n作者：${book.author}\n简介：${book.description || '暂无简介'}\n分类：${categoryForPrompt(book.category)}\n在读：${book.readCount && book.readCount > 0 ? formatNumber(book.readCount) : '未取到（禁止臆造该数值）'}\n\n请基于此书的类型和卖点，生成3个去同质化的创新脑洞。` },
+          { role: 'user', content: `参考书籍：${book.name}\n作者：${book.author}\n简介：${book.description || '暂无简介'}\n分类：${categoryForPrompt(book.category)}\n热度（${book.heatLabel || '口径未知'}）：${book.readCount && book.readCount > 0 ? formatNumber(book.readCount) : '未取到（禁止臆造该数值）'}\n\n请基于此书的类型和卖点，生成3个去同质化的创新脑洞。` },
         ]),
         60_000,
         'AI 脑洞仿写',
@@ -857,6 +854,7 @@ export default function MarketRadar() {
           status: (book.status === '完本' ? '已完结' : '连载中') as '连载中' | '已完结',
           platform: book.platform || selectedPlatform,
           readCount: book.heat || book.read_count || 0,
+          heatLabel: book.heat_label || book.heatLabel || undefined,
           rankChange: 0,
           lastChapter: book.last_chapter_title || '',
           coverUrl: book.cover_url
@@ -865,12 +863,11 @@ export default function MarketRadar() {
           description: book.synopsis || '',
           lastUpdated: book.updated_at || new Date().toISOString(),
         };
-        handleAiBookAnalysis(rankedBook);
-        if (i < selectedBooks.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
+        // 批1B：逐本等拆完再下一本（原不 await 连发、立刻报已开始，
+        // 弹窗结果互相覆盖看不到）。失败由 handleAiBookAnalysis 内明示。
+        await handleAiBookAnalysis(rankedBook);
       }
-      message.success(`已开始批量拆书解构 ${selectedBooks.length} 本作品`);
+      message.success(`批量拆书解构完成 ${selectedBooks.length} 本作品（结果见弹窗，逐本已展示）`);
     } catch (e) {
       showGuidance('批量拆书解构失败');
     } finally {
@@ -890,13 +887,25 @@ export default function MarketRadar() {
     if (uniqueAuthors.length === 0) return;
     setBatchLoading(true);
     try {
-      for (let i = 0; i < uniqueAuthors.length; i++) {
-        searchAuthor(uniqueAuthors[i], selectedPlatform);
-        if (i < uniqueAuthors.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, 100));
+      // 批1B：原实现不 await 连发 searchAuthor，结果互相覆盖、请求还没回来
+      // 就报「已开始批量评级」。现在逐个等结果、收集真实段位再汇报。
+      const rated: string[] = [];
+      const failed: string[] = [];
+      for (const author of uniqueAuthors) {
+        await searchAuthor(author, selectedPlatform);
+        const info = useRankingStore.getState().searchedAuthorInfo;
+        if (info && (info.name === author || info.tier)) {
+          rated.push(`${author}：${info.tier || '未评级'}`);
+        } else {
+          failed.push(author);
         }
       }
-      message.success(`已开始批量评级 ${uniqueAuthors.length} 位作者`);
+      if (rated.length) {
+        message.success(`批量评级完成 ${rated.length}/${uniqueAuthors.length} 位：${rated.join('；')}`);
+      }
+      if (failed.length) {
+        message.warning(`以下作者评级失败（未查到）：${failed.join('、')}`);
+      }
     } catch (e) {
       showGuidance('批量评级失败');
     } finally {
@@ -990,7 +999,7 @@ export default function MarketRadar() {
         }
         open={bookModalOpen}
         centered
-        onCancel={() => { setBookModalOpen(false); setBookAnalysisTab('all'); }}
+        onCancel={() => setBookModalOpen(false)}
         width="min(860px, 94vw)"
         footer={null}
         styles={{
@@ -1015,7 +1024,7 @@ export default function MarketRadar() {
                     src={selectedBook.coverUrl}
                     alt={selectedBook.name}
                     style={{
-                      width: 90, height: 124, borderRadius: 8,
+                      width: 90, height: 124, borderRadius: 'var(--ds-radius-small)',
                       objectFit: 'cover',
                       boxShadow: 'var(--ds-shadow-card)',
                     }}
@@ -1026,8 +1035,8 @@ export default function MarketRadar() {
                   />
                 ) : null}
                 <div style={{
-                  width: 90, height: 124, borderRadius: 8,
-                  background: getCoverGradient(selectedBook.rank),
+                  width: 90, height: 124, borderRadius: 'var(--ds-radius-small)',
+                  background: getCoverGradient(selectedBook.rank, isDark),
                   display: selectedBook.coverUrl ? 'none' : 'flex',
                   alignItems: 'center', justifyContent: 'center',
                   boxShadow: 'var(--ds-shadow-card)',
@@ -1070,7 +1079,7 @@ export default function MarketRadar() {
                 <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
                   <Text type="secondary">
                     <EyeOutlined style={{ marginRight: 4, color: 'var(--ds-accent)' }} />
-                    <strong style={{ color: styles.textPrimary }}>{formatReadCount(selectedBook.readCount)}</strong>在读
+                    <strong style={{ color: styles.textPrimary }}>{formatReadCount(selectedBook.readCount)}</strong>{selectedBook.heatLabel || '热度'}
                   </Text>
                   <Text type="secondary">
                     <ReadOutlined style={{ marginRight: 4, color: 'var(--ds-info)' }} />
@@ -1101,7 +1110,6 @@ export default function MarketRadar() {
                     type="primary"
                     icon={<ReadOutlined />}
                     style={{ background: styles.accent, borderColor: styles.accent, borderRadius: 6 }}
-                    loading={previewLoading}
                     onClick={() => handlePreviewRead(selectedBook.id, selectedBook.name, selectedBook.author)}
                   >
                     阅读
@@ -1126,7 +1134,7 @@ export default function MarketRadar() {
                   <Button
                     icon={<ThunderboltOutlined />}
                     style={{
-                      background: 'linear-gradient(135deg, var(--ds-warning) 0%, var(--ds-accent) 100%)',
+                      background: isDark ? 'linear-gradient(135deg, var(--ds-warning) 0%, var(--ds-accent) 100%)' : 'var(--ds-accent)',
                       borderColor: 'var(--ds-warning)',
                       color: 'var(--ds-text-inverse)',
                       fontWeight: 600,
@@ -1193,7 +1201,7 @@ export default function MarketRadar() {
               <div style={{
                 padding: '14px 18px',
                 background: 'var(--ds-surface-elevated)',
-                borderRadius: 8,
+                borderRadius: 'var(--ds-radius-small)',
                 border: '1px solid var(--ds-border)',
               }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: styles.accent, marginBottom: 6 }}>
@@ -1386,6 +1394,27 @@ export default function MarketRadar() {
                 </Button>
                 <Button
                   size="small"
+                  onClick={async () => {
+                    try {
+                      const platform = selectedBook.platform || selectedPlatform || 'fanqie';
+                      const res = await createInspiration({
+                        title: `拆书报告：《${selectedBook.name}》`,
+                        source_type: 'book_analysis',
+                        usage: 'fusion',
+                        source_work: selectedBook.name,
+                        external_id: `deconstruct:${platform}:${selectedBook.id || selectedBook.name}`,
+                        user_note: bookAnalysis || '',
+                      });
+                      message.success(res.exists ? '该拆书报告已在灵感箱中' : '拆书报告已存入灵感箱');
+                    } catch (e: any) {
+                      message.error(`存入灵感箱失败：${e?.message || '请稍后重试'}`);
+                    }
+                  }}
+                >
+                  存拆书报告到灵感箱
+                </Button>
+                <Button
+                  size="small"
                   type="primary"
                   icon={<ThunderboltOutlined />}
                   style={{ background: 'var(--ds-success)', borderColor: 'var(--ds-success)' }}
@@ -1525,7 +1554,7 @@ export default function MarketRadar() {
             lastSyncError,
           });
           if (notice.kind !== 'none') {
-            message.warning({ content: notice.text, key: 'sync', duration: 5 });
+            // 页面内黄条已经播报同一件事，不再叠 toast 压标签栏
             return;
           }
           setSyncRequestedThisRound(false);
@@ -1566,9 +1595,9 @@ export default function MarketRadar() {
       const result = await triggerManualSync(selectedPlatform, selectedSubCategory || undefined);
       if (result.alreadyRunning) {
         // 正常态：后台真有一个同步在跑 ⇒ 接上它的进度，不弹红
-        message.info({ content: result.message, key: 'sync', duration: 2 });
+        message.info({ content: '同步正在进行', key: 'sync', duration: 2 });
       } else if (!result.success) {
-        message.warning({ content: result.message, key: 'sync', duration: 3 });
+        message.warning({ content: '这次没同步起来，请稍后再试', key: 'sync', duration: 3 });
         setSyncRequestedThisRound(false);
         return;
       }
@@ -1615,7 +1644,7 @@ export default function MarketRadar() {
         minHeight: 48,
         padding: '8px 12px',
         background: styles.platformBarBg,
-        borderRadius: 10,
+        borderRadius: 'var(--ds-radius-control)',
         border: `1px solid ${styles.cardBorder}`,
       }}>
         <Space size={12} align="center" wrap>
@@ -1632,6 +1661,8 @@ export default function MarketRadar() {
             type="primary"
             size="small"
             icon={<BulbOutlined />}
+            disabled={rankedBooks.length === 0}
+            title={rankedBooks.length === 0 ? '榜单有数据后才能解读' : undefined}
             style={{ background: styles.accent, borderColor: styles.accent, borderRadius: 6 }}
             onClick={openInsightTab}
           >
@@ -1670,23 +1701,25 @@ export default function MarketRadar() {
         {/* 同步状态与一体化同步按钮组（立即同步 + 轻量下拉设置面板） */}
         <Space size={10} align="center">
           <SyncProgressPanel compact onRetry={handleTriggerSync} />
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            <ClockCircleOutlined style={{ marginRight: 4 }} />
-            {isSyncRunning ? SYNC_UPDATING_AFTER : ('更新: ' + (dataAsOf ? formatSyncTime(dataAsOf) : '时间未知'))}
-            {!isSyncRunning && dataAsOf && !dataIsFresh && (
-              <Tooltip title="这批数据已超过 24 小时，后端正在后台补同步">
-                <Tag color="warning" style={{ marginLeft: 6, fontSize: 10, lineHeight: '16px' }}>旧榜</Tag>
-              </Tooltip>
-            )}
-          </Text>
+          {(isSyncRunning || dataAsOf) && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              <ClockCircleOutlined style={{ marginRight: 4 }} />
+              {isSyncRunning ? SYNC_UPDATING_AFTER : ('更新: ' + formatSyncTime(dataAsOf as string))}
+              {!isSyncRunning && dataAsOf && !dataIsFresh && (
+                <Tooltip title="这批数据已超过 24 小时，正在后台补同步">
+                  <Tag color="warning" style={{ marginLeft: 6, fontSize: 11, lineHeight: '16px' }}>旧榜</Tag>
+                </Tooltip>
+              )}
+            </Text>
+          )}
           <Space.Compact size="small">
             <Tooltip title={neverSynced ? SYNC_NEVER_RUN_HINT : '立即同步所有分类'}>
               <Button
                 data-testid="market-sync-now"
                 size="small"
-                icon={<ReloadOutlined spin={isManualRefreshing || isSyncRunning} />}
+                icon={<ReloadOutlined spin={isSyncRunning} />}
                 onClick={handleTriggerSync}
-                loading={isManualRefreshing || isSyncRunning}
+                loading={isSyncRunning}
                 style={{ fontSize: 12 }}
               >
                 {isSyncRunning ? '同步中' : '同步'}
@@ -1743,7 +1776,7 @@ export default function MarketRadar() {
                   <div
                     style={{
                       padding: '8px 10px',
-                      borderRadius: 8,
+                      borderRadius: 'var(--ds-radius-small)',
                       background: 'var(--ds-surface-hover)',
                       fontSize: 11.5,
                       display: 'flex',
@@ -1807,11 +1840,13 @@ export default function MarketRadar() {
       </div>
 
       {/* T-241：同步黄条 —— 只有"发起过但没推进"才出现；idle（从没跑过）什么都不显示；可关闭 */}
-      <SyncOutcomeNotice
-        notice={syncNotice}
-        onRetry={handleTriggerSync}
-        onClose={() => setSyncRequestedThisRound(false)}
-      />
+      {rankedBooks.length > 0 && (
+        <SyncOutcomeNotice
+          notice={syncNotice}
+          onRetry={handleTriggerSync}
+          onClose={() => setSyncRequestedThisRound(false)}
+        />
+      )}
 
       {/* ===== 一级分类栏 + 搜索（次级筛选条标准 40px，与 /ranking 榜单条同档） ===== */}
       <div style={{
@@ -1819,7 +1854,7 @@ export default function MarketRadar() {
         marginBottom: 10, flexWrap: 'wrap', gap: 12, minHeight: 40,
       }}>
         <Space size={4} wrap>
-          {currentChannels.map(ch => {
+          {displayChannels.map(ch => {
             const rankTypeMap: Record<string, string> = { read: '阅读榜', new: '新书榜' };
             const statRankType = ch.rankType === '短故事' ? '短故事' : rankTypeMap[ch.rankType];
             const chStat = readerStats.channels.find(
@@ -1834,14 +1869,14 @@ export default function MarketRadar() {
                   borderColor: selectedChannel === ch.id ? 'var(--ds-border)' : 'transparent',
                   color: selectedChannel === ch.id ? styles.textPrimary : styles.textSecondary,
                   fontWeight: selectedChannel === ch.id ? 600 : 400,
-                  borderRadius: 8,
+                  borderRadius: 'var(--ds-radius-small)',
                   boxShadow: selectedChannel === ch.id ? 'var(--ds-shadow-card)' : 'none',
                 }}
                 onClick={() => handleChannelChange(ch.id)}
               >
                 {ch.name}
                 {chStat && chStat.total_readers > 0 && (
-                  <span style={{ fontSize: 10, opacity: 0.6, marginLeft: 4 }}>
+                  <span style={{ fontSize: 11, opacity: 0.6, marginLeft: 4 }}>
                     {formatNumber(chStat.total_readers)}
                   </span>
                 )}
@@ -1850,6 +1885,18 @@ export default function MarketRadar() {
           })}
         </Space>
         <Space size={8} align="center">
+          {/* 搜榜单 + 本页技能（2026-12-19 自顶栏移回页内）：顶栏只留标签+全局图标；
+              搜索逻辑原样迁移（UnifiedSearchBar → 作品/作者检索弹窗），
+              技能入口仍是全站唯一 SkillSettingButton，一页只挂这一处。 */}
+          <UnifiedSearchBar />
+          <Button
+            size="small"
+            icon={<SearchOutlined />}
+            onClick={() => setSearchDrawerOpen(true)}
+          >
+            作品/作者检索
+          </Button>
+          <SkillSettingButton featureKey="market" variant="header" />
           {(hasRankDiffData && (darkHorseMatches.length > 0 || onlyDarkHorse)) && (
             <Tooltip title="同分类内名次上升 ≥5 位的作品（按涨幅从高到低排序）">
               <Button
@@ -1878,18 +1925,21 @@ export default function MarketRadar() {
         marginBottom: 10, gap: 12,
       }}>
         <div
+          role="tablist"
+          aria-label="分类（横向滚动）"
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: 6,
-            flexWrap: 'wrap',
+            flexWrap: 'nowrap',
+            overflowX: 'auto',
+            scrollbarWidth: 'thin',
             flex: '1 1 auto',
             minWidth: 0,
-            paddingBottom: 2,
-            rowGap: 2,
+            paddingBottom: 4,
           }}
         >
-          {subCategories.map(cat => (
+          {displaySubCategories.map(cat => (
             <Button
               key={cat.name}
               type="text"
@@ -1898,9 +1948,10 @@ export default function MarketRadar() {
                 flexShrink: 0,
                 color: selectedSubCategory === cat.name ? styles.accent : styles.textSecondary,
                 fontWeight: selectedSubCategory === cat.name ? 600 : 400,
-                borderBottom: selectedSubCategory === cat.name ? `2px solid ${styles.accent}` : '2px solid transparent',
-                borderRadius: 0,
-                padding: '4px 8px',
+                border: `1px solid ${selectedSubCategory === cat.name ? styles.accent : styles.cardBorder}`,
+                background: selectedSubCategory === cat.name ? 'var(--ds-accent-soft)' : 'transparent',
+                borderRadius: 999,
+                padding: '2px 10px',
                 fontSize: 13,
               }}
               onClick={() => handleSubCategoryChange(cat.name)}
@@ -1938,6 +1989,7 @@ export default function MarketRadar() {
       {/* ===== 题材潜力差额雷达：网文蓝海挖掘 + 全网热点研究双视角 ===== */}
       <TopicHotspotRadarPanel
         books={filteredBooks}
+        onOpenCrossPlatform={() => openWorkspaceTab(navigate, '/ranking/cross-platform', '全网趋势与机会', 'page:/ranking/cross-platform')}
         modelId={currentModelId || undefined}
         onSendToIncubation={async (card) => {
           // 旧实现跳 /incubation（不存在）且 seedPrompt 没有任何接收方 ⇒ 404 + 上下文丢失。
@@ -1973,7 +2025,7 @@ export default function MarketRadar() {
                 hoverable
                 styles={{ body: { padding: 0 } }}
                 style={{
-                  borderRadius: 10,
+                  borderRadius: 'var(--ds-radius-control)',
                   border: `1px solid ${styles.cardBorder}`,
                   background: styles.cardBg,
                   height: '100%',
@@ -1997,7 +2049,7 @@ export default function MarketRadar() {
                       {/* 底层常驻渐变占位图：无封面或图片加载失败时自动露出，避免卡片左侧塌陷 */}
                       <div style={{
                         width: 85, height: 114, borderRadius: 6,
-                        background: getCoverGradient(book.rank),
+                        background: getCoverGradient(book.rank, isDark),
                         display: 'flex', alignItems: 'center', justifyContent: 'center',
                         boxShadow: 'var(--ds-shadow-card)',
                         transition: 'transform 0.2s',
@@ -2050,7 +2102,7 @@ export default function MarketRadar() {
                       {book.category && (
                         <Tag
                           style={{
-                            borderRadius: 10,
+                            borderRadius: 'var(--ds-radius-control)',
                             fontSize: 11,
                             background: styles.tagBg,
                             borderColor: styles.tagBorder,
@@ -2063,7 +2115,7 @@ export default function MarketRadar() {
                       )}
                       <Tag
                         color={book.status === '连载中' ? 'processing' : 'success'}
-                        style={{ borderRadius: 10, fontSize: 11, margin: 0 }}
+                        style={{ borderRadius: 'var(--ds-radius-control)', fontSize: 11, margin: 0 }}
                       >
                         {book.status}
                       </Tag>
@@ -2132,7 +2184,7 @@ export default function MarketRadar() {
                           return (
                             <Tooltip title={badge.tip}>
                               <Tag style={{
-                                fontSize: 9, lineHeight: '14px', padding: '0 4px',
+                                fontSize: 11, lineHeight: '14px', padding: '0 4px',
                                 borderRadius: 4, margin: 0,
                                 background: badge.color + '15', color: badge.color,
                                 border: `1px solid ${badge.color}30`,
@@ -2147,7 +2199,7 @@ export default function MarketRadar() {
                       {/* 在读人数（万） */}
                       <Text type="secondary" style={{ fontSize: 12 }}>
                         <EyeOutlined style={{ marginRight: 4 }} />
-                        {formatReadCount(book.readCount)}在读
+                        {formatReadCount(book.readCount)}{book.heatLabel || '热度'}
                       </Text>
 
                       {/* 字数（万） */}
@@ -2188,7 +2240,6 @@ export default function MarketRadar() {
                       type="link"
                       size="small"
                       style={{ fontSize: 11, color: styles.accent, padding: '0 4px' }}
-                      loading={previewLoading}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handlePreviewRead(book.id, book.name, book.author);
@@ -2272,7 +2323,7 @@ export default function MarketRadar() {
           ))}
         </div>
         {pagedBooks.length === 0 && (
-          <div style={{ textAlign: 'center', padding: 60 }}>
+          <div style={{ padding: '24px 0' }}>
             {/* V27.0：三种"空"分开说。原来一律「暂无数据」，
                 后端挂了、这个榜确实没书、搜索没匹配上，看起来是同一件事。 */}
             {lastError ? (
@@ -2282,55 +2333,38 @@ export default function MarketRadar() {
                   type="info"
                   showIcon
                   icon={<LoginOutlined />}
-                  style={{ maxWidth: 560, margin: '0 auto', textAlign: 'left' }}
+                  style={{ textAlign: 'left' }}
                   message="还没有连接红果短剧创作者中心"
-                  description="登录一次创作者账号，榜单会自动同步到这里；当前显示的是上次取到的数据。"
-                  action={(
-                    <Space direction="vertical" size={6}>
-                      <Button
-                        size="small"
-                        type="primary"
-                        icon={<LoginOutlined />}
-                        onClick={() => setHongguoAuthOpen(true)}
-                      >
-                        登录连接账号
-                      </Button>
-                      <Button
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        onClick={() => fetchRankingData(selectedPlatform, selectedChannel)}
-                      >
-                        重试
-                      </Button>
-                    </Space>
-                  )}
+                  description="点页面顶栏「连接短剧创作者」登录一次，榜单会自动同步到这里。"
                 />
               ) : (
                 <Alert
-                  type="error"
+                  type="warning"
                   showIcon
-                  style={{ maxWidth: 560, margin: '0 auto', textAlign: 'left' }}
-                  message="榜单数据加载失败"
-                  description={lastError}
+                  style={{ textAlign: 'left' }}
+                  message="榜单还没同步下来"
+                  description="本地还没有这个榜的数据，同步一次就会有。"
                   action={(
                     <Button
                       size="small"
-                      icon={<ReloadOutlined />}
-                      onClick={() => fetchRankingData(selectedPlatform, selectedChannel)}
+                      type="primary"
+                      icon={<SyncOutlined />}
+                      loading={isSyncRunning}
+                      onClick={handleTriggerSync}
                     >
-                      重试
+                      同步榜单
                     </Button>
                   )}
                 />
               )
             ) : rankedBooks.length === 0 ? (
-              <Empty description={`「${selectedSubCategory || '当前'}」这个榜后端没有返回任何书目——通常是还没同步过，可直接发起一次同步`} >
+              <EmptyState icon="trending" title={`「${selectedSubCategory || '当前'}」这个榜还没有书目`} description="通常是还没同步过，可直接发起一次同步。" action={(
                 <Button type="primary" size="small" icon={<SyncOutlined />} onClick={handleTriggerSync}>
                   立即同步该分类
                 </Button>
-              </Empty>
+              )} />
             ) : (
-              <Empty description={`没有匹配「${searchText}」的书目（当前榜共 ${rankedBooks.length} 本）`} />
+              <EmptyState icon="trending" title={`没有匹配「${searchText}」的书目`} description={`当前榜共 ${rankedBooks.length} 本。`} size="compact" />
             )}
           </div>
         )}
@@ -2484,7 +2518,7 @@ export default function MarketRadar() {
               size="small"
               style={{
                 marginBottom: 12,
-                borderRadius: 10,
+                borderRadius: 'var(--ds-radius-control)',
                 background: isDark
                   ? 'var(--ds-surface-elevated)'
                   : 'var(--ds-surface-elevated)',
@@ -2517,8 +2551,8 @@ export default function MarketRadar() {
                   <div style={{
                     position: 'absolute', bottom: -4, right: -4,
                     background: styles.accent, color: 'var(--ds-text-inverse)',
-                    fontSize: 10, fontWeight: 700,
-                    padding: '2px 6px', borderRadius: 8,
+                    fontSize: 11, fontWeight: 700,
+                    padding: '2px 6px', borderRadius: 'var(--ds-radius-small)',
                     boxShadow: 'var(--ds-shadow-subtle)',
                     whiteSpace: 'nowrap',
                   }}>
@@ -2627,6 +2661,7 @@ export default function MarketRadar() {
                     status: (book.status === '完本' ? '已完结' : '连载中') as '连载中' | '已完结',
                     platform: book.platform || selectedPlatform,
                     readCount: book.heat || book.read_count || 0,
+                    heatLabel: book.heat_label || book.heatLabel || undefined,
                     rankChange: 0,
                     lastChapter: book.last_chapter_title || '',
                     coverUrl: book.cover_url
@@ -2644,7 +2679,7 @@ export default function MarketRadar() {
                         hoverable
                         onClick={() => showBookDetail(rankedBook)}
                         style={{
-                          borderRadius: 8,
+                          borderRadius: 'var(--ds-radius-small)',
                           border: isSelected ? '2px solid var(--ds-accent)' : '1px solid var(--ant-color-border)',
                           background: isSelected ? 'var(--ds-accent-soft)' : 'var(--ant-color-bg-container)',
                           position: 'relative',
@@ -2672,7 +2707,7 @@ export default function MarketRadar() {
                             ) : (
                               <div style={{
                                 width: 50, height: 68, borderRadius: 4,
-                                background: getCoverGradient(rankedBook.rank),
+                                background: getCoverGradient(rankedBook.rank, isDark),
                                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                                 color: 'var(--ds-text-inverse)', fontWeight: 'bold', fontSize: 18,
                               }}>
@@ -2684,7 +2719,7 @@ export default function MarketRadar() {
                               position: 'absolute', top: -4, left: -4,
                               width: 20, height: 20, borderRadius: '50%',
                               background: getRankColor(rankedBook.rank),
-                              color: 'var(--ds-text-inverse)', fontSize: 10, fontWeight: 700,
+                              color: 'var(--ds-text-inverse)', fontSize: 11, fontWeight: 700,
                               display: 'flex', alignItems: 'center', justifyContent: 'center',
                               border: '1px solid var(--ant-color-bg-container)',
                             }}>
@@ -2711,7 +2746,7 @@ export default function MarketRadar() {
                                 return (
                                   <Tooltip title={tierBadge ? `作者实力评级：${searchedAuthorInfo?.tier}（综合字数/产出/上榜/人气多维评分）` : heatBadge?.tip}>
                                     <Tag style={{
-                                      fontSize: 9, lineHeight: '14px', padding: '0 4px',
+                                      fontSize: 11, lineHeight: '14px', padding: '0 4px',
                                       borderRadius: 4, margin: 0,
                                       background: badge.color + '15', color: badge.color,
                                       border: `1px solid ${badge.color}30`,
@@ -2723,9 +2758,9 @@ export default function MarketRadar() {
                               })()}
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}>
-                              <span><EyeOutlined style={{ marginRight: 2 }} />{rankedBook.readCount ? `${formatReadCount(rankedBook.readCount)}在读` : '暂无在读数据'}</span>
+                              <span><EyeOutlined style={{ marginRight: 2 }} />{rankedBook.readCount ? `${formatReadCount(rankedBook.readCount)}${rankedBook.heatLabel || '热度'}` : '暂无热度数据'}</span>
                               <span><ReadOutlined style={{ marginRight: 2 }} />{rankedBook.wordCount}</span>
-                              <Tag style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', borderRadius: 4, margin: 0,
+                              <Tag style={{ fontSize: 11, lineHeight: '14px', padding: '0 4px', borderRadius: 4, margin: 0,
                                 color: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
                                 borderColor: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
                                 background: rankedBook.status === '已完结' ? 'var(--ds-success-soft)' : 'var(--ds-info-soft)',
@@ -2748,7 +2783,6 @@ export default function MarketRadar() {
                                 type="link"
                                 size="small"
                                 style={{ fontSize: 11, color: styles.textSecondary, padding: '0 4px' }}
-                                loading={previewLoading}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   // 应用内试读前十章（不直接跳番茄）
@@ -2841,6 +2875,7 @@ export default function MarketRadar() {
                     status: (book.status === '完本' ? '已完结' : '连载中') as '连载中' | '已完结',
                     platform: book.platform || selectedPlatform,
                     readCount: book.heat || 0,
+                    heatLabel: book.heat_label || book.heatLabel || undefined,
                     rankChange: 0,
                     lastChapter: book.last_chapter_title || '',
                     coverUrl: book.cover_url
@@ -2858,7 +2893,7 @@ export default function MarketRadar() {
                         hoverable
                         onClick={() => showBookDetail(rankedBook)}
                         style={{
-                          borderRadius: 8,
+                          borderRadius: 'var(--ds-radius-small)',
                           border: isSelected ? '2px solid var(--ds-accent)' : '1px solid var(--ant-color-border)',
                           background: isSelected ? 'var(--ds-accent-soft)' : 'var(--ant-color-bg-container)',
                           position: 'relative',
@@ -2886,7 +2921,7 @@ export default function MarketRadar() {
                             ) : (
                               <div style={{
                                 width: 50, height: 68, borderRadius: 4,
-                                background: getCoverGradient(rankedBook.rank),
+                                background: getCoverGradient(rankedBook.rank, isDark),
                                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                                 color: 'var(--ds-text-inverse)', fontWeight: 'bold', fontSize: 18,
                               }}>
@@ -2898,7 +2933,7 @@ export default function MarketRadar() {
                               position: 'absolute', top: -4, left: -4,
                               width: 20, height: 20, borderRadius: '50%',
                               background: getRankColor(rankedBook.rank),
-                              color: 'var(--ds-text-inverse)', fontSize: 10, fontWeight: 700,
+                              color: 'var(--ds-text-inverse)', fontSize: 11, fontWeight: 700,
                               display: 'flex', alignItems: 'center', justifyContent: 'center',
                               border: '1px solid var(--ant-color-bg-container)',
                             }}>
@@ -2925,7 +2960,7 @@ export default function MarketRadar() {
                                 return (
                                   <Tooltip title={tierBadge ? `作者实力评级：${tier}（综合字数/产出/上榜/人气多维评分）` : heatBadge?.tip}>
                                     <Tag style={{
-                                      fontSize: 9, lineHeight: '14px', padding: '0 4px',
+                                      fontSize: 11, lineHeight: '14px', padding: '0 4px',
                                       borderRadius: 4, margin: 0,
                                       background: badge.color + '15', color: badge.color,
                                       border: `1px solid ${badge.color}30`,
@@ -2937,9 +2972,9 @@ export default function MarketRadar() {
                               })()}
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}>
-                              <span><EyeOutlined style={{ marginRight: 2 }} />{rankedBook.readCount ? `${formatReadCount(rankedBook.readCount)}在读` : '暂无在读数据'}</span>
+                              <span><EyeOutlined style={{ marginRight: 2 }} />{rankedBook.readCount ? `${formatReadCount(rankedBook.readCount)}${rankedBook.heatLabel || '热度'}` : '暂无热度数据'}</span>
                               <span><ReadOutlined style={{ marginRight: 2 }} />{rankedBook.wordCount}</span>
-                              <Tag style={{ fontSize: 9, lineHeight: '14px', padding: '0 4px', borderRadius: 4, margin: 0,
+                              <Tag style={{ fontSize: 11, lineHeight: '14px', padding: '0 4px', borderRadius: 4, margin: 0,
                                 color: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
                                 borderColor: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
                                 background: rankedBook.status === '已完结' ? 'var(--ds-success-soft)' : 'var(--ds-info-soft)',
@@ -2962,7 +2997,6 @@ export default function MarketRadar() {
                                 type="link"
                                 size="small"
                                 style={{ fontSize: 11, color: styles.textSecondary, padding: '0 4px' }}
-                                loading={previewLoading}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   // 应用内试读前十章（不直接跳番茄）
@@ -3046,29 +3080,8 @@ export default function MarketRadar() {
         </Spin>
       </Modal>
 
-      {/* V22.24 应用内试读抽屉（复用下载书库阅读器：前十章 + 上一章/下一章 + 番茄原文跳转） */}
-      <DownloadedNovelDrawer
-        open={previewOpen}
-        novel={previewNovel}
-        isDark={isDark}
-        exporting={false}
-        autoOpenChapter={1}
-        onClose={() => setPreviewOpen(false)}
-        onDeleted={() => setPreviewOpen(false)}
-        onExportTxt={(novelId) => void handlePreviewExportTxt(novelId)}
-      />
 
-      {/* V27.0 官方 1:1 小说详情弹窗（双版本封面、离线可读、段评互动与沉浸阅读） */}
-      <FanqieNovelDetailModal
-        open={detailModalOpen}
-        bookId={detailBookId}
-        initialTitle={detailBookTitle}
-        initialAuthor={detailBookAuthor}
-        initialCover={detailBookCover}
-        onClose={() => setDetailModalOpen(false)}
-      />
-
-      {/* 红果短剧扫码登录：连上后刷新当前榜并触发一次同步，把红果数据入库 */}
+      {/* 红果短剧官方登录：连上后刷新当前榜并触发一次同步，把红果数据入库 */}
       <HongguoAuthModal
         open={hongguoAuthOpen}
         onClose={() => setHongguoAuthOpen(false)}

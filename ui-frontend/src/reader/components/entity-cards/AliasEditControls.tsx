@@ -194,7 +194,7 @@ export function AliasEditControls({ novelId, profile }: Props) {
   return (
     <div className="flex items-center gap-1">
       {profile.conflict && (
-        <Badge variant="outline" className="border-amber-500 text-amber-600 gap-1" title="新章节的自动识别与你的修正存在分歧；你的修正仍然生效">
+        <Badge variant="outline" className="border-[color:var(--ds-warning-500)] text-[color:var(--ds-warning-500)] gap-1 dark:border-amber-500 dark:text-amber-600" title="新章节的自动识别与你的修正存在分歧；你的修正仍然生效">
           <AlertTriangleIcon className="size-3" />
           冲突
         </Badge>

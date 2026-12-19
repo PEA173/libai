@@ -65,15 +65,17 @@ export async function getImportStatus(
   return res.json() as Promise<BrdigeImportStatus>
 }
 
-/** 一键同步创作小说章节到 reader 库（幂等）；purpose 指定作品用途标签（默认创作作品） */
+/** 一键同步创作小说章节到 reader 库（幂等）。
+ * purpose 只在用户明确选择用途时传；不传 = 保持 reader 库里已有的用途
+ * （批2B：原默认 'creative'，自动同步会把已标「参考作品」覆盖回创作作品）。 */
 export async function importFromNovel(
   creativeNovelId: string,
-  purpose: 'creative' | 'reference' = 'creative',
+  purpose?: 'creative' | 'reference',
 ): Promise<BridgeImportResult> {
   const res = await fetch("/api/reader/import-from-novel", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ novel_id: creativeNovelId, purpose }),
+    body: JSON.stringify(purpose ? { novel_id: creativeNovelId, purpose } : { novel_id: creativeNovelId }),
   })
   if (!res.ok) {
     let detail = `同步失败: ${res.status}`

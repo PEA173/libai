@@ -70,19 +70,65 @@ export function getMarkdownCSS(isDark: boolean): string {
       font-family: 'Consolas', 'Monaco', monospace;
       & code { background: none; padding: 0; }
     }
-    /* 表格 */
-    .ai-md-table-wrap { overflow-x: auto; margin: 0; }
+    /* 表格（P0-2）：横向滚动容器 + 列宽下限 + 表头不逐字竖排 + 溢出阴影提示。
+       宽表靠横滚看全，不再被面板宽度截断；展开浮层见 MarkdownTable。 */
+    .ai-md-table-shell { position: relative; min-width: 0; }
+    .ai-md-table-wrap {
+      overflow-x: auto;
+      margin: 0;
+      max-width: 100%;
+      border: 1px solid var(--ds-border);
+      border-radius: var(--ds-radius-card);
+      background:
+        linear-gradient(to right, var(--ds-surface) 30%, transparent),
+        linear-gradient(to left, var(--ds-surface) 30%, transparent) 100% 0,
+        radial-gradient(farthest-side at 0 50%, var(--ds-border-hover), transparent),
+        radial-gradient(farthest-side at 100% 50%, var(--ds-border-hover), transparent) 100% 0;
+      background-repeat: no-repeat;
+      background-size: 28px 100%, 28px 100%, 10px 100%, 10px 100%;
+      background-attachment: local, local, scroll, scroll;
+      scrollbar-width: thin;
+    }
+    .ai-md-table-wrap::-webkit-scrollbar { height: 6px; }
+    .ai-md-table-wrap::-webkit-scrollbar-thumb { background: var(--ds-border-hover); border-radius: 3px; }
     .ai-md-table {
       border-collapse: collapse;
-      width: 100%;
+      width: max-content;
+      min-width: 100%;
       font-size: 13px;
       & th, & td {
         border: 1px solid var(--ds-border);
         padding: 6px 10px;
         text-align: left;
+        min-width: 112px;
+        max-width: 320px;
+        word-break: break-word;
+        vertical-align: top;
       }
-      & th { background: var(--ds-surface-hover); font-weight: 600; }
+      & th {
+        background: var(--ds-surface-hover);
+        font-weight: 600;
+        white-space: nowrap;
+      }
     }
+    .ai-md-table-expanded { width: max-content; }
+    .ai-md-table-expand {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--ds-border);
+      background: var(--ds-surface);
+      color: var(--ds-text-secondary);
+      font-size: 11px;
+      line-height: 18px;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+    .ai-md-table-shell:hover .ai-md-table-expand,
+    .ai-md-table-expand:focus-visible { opacity: 1; }
     /* 引用 */
     .ai-md-blockquote {
       margin: 0;
@@ -118,12 +164,18 @@ export function getMarkdownCSS(isDark: boolean): string {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 13px;
+      font-size: 12px;
       color: ${textSecondary};
-      padding: 6px 12px;
-      border-radius: 8px;
-      background: var(--ds-surface-hover);
-      border: 1px solid ${border};
+      padding: 2px 0;
+    }
+    .ai-tool-calling-hint::before {
+      content: '';
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ds-accent);
+      animation: aiPulse 1s infinite;
+      flex-shrink: 0;
     }
     /* T-391：全局 reset 把 list-style 清成 none，列表只剩缩进、看不到项目符号/序号。
        这里按语义把标记显式装回来（含嵌套层），正文才真的「看得见是列表」。 */
@@ -142,7 +194,7 @@ export function getMarkdownCSS(isDark: boolean): string {
     .ai-md-root > hr { border: none; border-top: 1px solid ${border}; }
     .ai-md-root > blockquote { margin: 0; }
     .ai-md-root > .ai-md-codeblock { margin: 0; }
-    .ai-md-root > .ai-md-table-wrap { margin: 0; }
+    .ai-md-root > .ai-md-table-shell { margin: 0; min-width: 0; }
     /* ===== 共享执行步骤：图标 + 人话名称，原始工具名只进展开详情 ===== */
     .ai-step-tool-icon {
       display: inline-flex;
@@ -183,9 +235,11 @@ export function getCSS(isDark: boolean): string {
   const accent = 'var(--ds-accent)';
   const accentLight = 'var(--ds-accent-soft)';
   const accentBorder = 'var(--ds-focus-ring)';
-  // 用户气泡：对齐中性底（浅色：极淡灰，深色：半透白）
-  const userBubble = 'var(--ds-surface-hover)';
-  const userText = isDark ? 'var(--ds-text-primary)' : 'var(--ds-text-primary)';
+  // 用户气泡：accent 12% 软底 + 主色字（深蓝实底太重）；深色用令牌软底保持可读
+  const userBubble = isDark
+    ? 'var(--ds-info-soft)'
+    : 'color-mix(in srgb, var(--ds-accent) 12%, var(--ds-surface))';
+  const userText = 'var(--ds-text-primary)';
   const shadow = 'var(--ds-shadow-floating)';
   const shadowSm = 'var(--ds-shadow-card)';
 
@@ -295,6 +349,21 @@ export function getCSS(isDark: boolean): string {
        合法的第二个宽度来源——留着它，改宽度的人就会去改错地方。 */
     .ai-panel.ai-panel-dragging {
       transition: none;
+      will-change: transform;
+      /* 拖拽中降级大阴影（内联 boxShadow 需 !important 才压得住），松手恢复 */
+      box-shadow: var(--ds-shadow-card) !important;
+    }
+    /* 拖拽中子树不做玻璃模糊/动画/hover 命中：面板在合成层上平移，
+       这些每帧重绘是拖拽掉帧的主因之一；松手摘类即恢复。 */
+    .ai-panel.ai-panel-dragging *,
+    .ai-panel.ai-panel-dragging *::before,
+    .ai-panel.ai-panel-dragging *::after {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      animation-play-state: paused !important;
+    }
+    .ai-panel.ai-panel-dragging * {
+      pointer-events: none !important;
     }
     .ai-panel-resizer {
       position: absolute;
@@ -554,16 +623,18 @@ export function getCSS(isDark: boolean): string {
     .ai-panel-messages {
       flex: 1;
       overflow-y: auto;
-      padding: 10px 12px;
+      padding: 10px var(--ai-panel-gutter, 12px);
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--ds-border-hover) transparent;
     }
-    .ai-panel-messages::-webkit-scrollbar { width: 4px; }
+    .ai-panel-messages::-webkit-scrollbar { width: 6px; }
     .ai-panel-messages::-webkit-scrollbar-track { background: transparent; }
     .ai-panel-messages::-webkit-scrollbar-thumb {
-      background: ${border};
-      border-radius: 2px;
+      background: var(--ds-border-hover);
+      border-radius: 3px;
     }
     .ai-panel-messages::-webkit-scrollbar-thumb:hover {
       background: ${borderHover};
@@ -679,9 +750,9 @@ export function getCSS(isDark: boolean): string {
       background: var(--ds-surface-hover);
     }
     .ai-msg-meta-token-real {
-      color: var(--ds-success);
-      background: var(--ds-success-soft);
-      font-weight: 500;
+      color: inherit;
+      background: var(--ds-surface-hover);
+      font-weight: 400;
     }
 
     /* ===== 滚动到最新消息（T-348） =====
@@ -772,11 +843,42 @@ export function getCSS(isDark: boolean): string {
     .ai-panel-empty {
       display: flex;
       flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      height: 100%;
-      text-align: center;
-      padding: 16px 12px;
+      align-items: stretch;
+      justify-content: flex-start;
+      min-height: 100%;
+      text-align: left;
+      padding: 18px 2px 16px;
+    }
+    .ai-panel-empty-carry {
+      padding: 10px 12px;
+      border: 1px solid var(--ds-border);
+      border-radius: var(--ds-radius-card);
+      background: var(--ds-surface);
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--ds-text-secondary);
+      margin-bottom: 10px;
+    }
+    .ai-panel-empty-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .ai-panel-empty-action {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--ds-border);
+      background: var(--ds-surface);
+      color: var(--ds-text-primary);
+      font-size: 12px;
+      line-height: 20px;
+      cursor: pointer;
+    }
+    .ai-panel-empty-action:hover {
+      border-color: var(--ds-accent);
+      color: var(--ds-accent);
+      background: var(--ds-accent-soft);
     }
     /* 空态的头像行样式（.ai-panel-empty-avatar-row / -icon / -status-dot 与
        statusPulse 关键帧）随「AI 助手形象」一并删除（2026-10-02）：
@@ -886,17 +988,25 @@ export function getCSS(isDark: boolean): string {
       flex-direction: row-reverse;
     }
     .ai-message-avatar {
-      width: 24px;
-      height: 24px;
+      width: 22px;
+      height: 22px;
       border-radius: 50%;
-      background: transparent;
+      background: var(--ds-surface-hover);
       display: flex;
       align-items: center;
       justify-content: center;
       font-size: 14px;
       flex-shrink: 0;
-      border: none;
+      border: 1px solid var(--ds-border);
       margin-top: 1px;
+      overflow: hidden;
+    }
+    /* 中性小标：供应商图标去饱和，不与正文抢色（绿色只留状态点） */
+    .ai-message-avatar img,
+    .ai-message-avatar svg,
+    .ai-message-avatar > span {
+      filter: grayscale(1);
+      opacity: 0.8;
     }
     .ai-message-body {
       flex: 1;
@@ -943,7 +1053,7 @@ export function getCSS(isDark: boolean): string {
       font-size: 10px;
       text-align: center;
     }
-    .ai-message-user .ai-message-body { flex: 0 1 auto; align-items: flex-end; max-width: 88%; }
+    .ai-message-user .ai-message-body { flex: 0 1 auto; align-items: flex-end; max-width: 85%; }
     .ai-message-content {
       padding: 0;
       border-radius: 0;
@@ -952,13 +1062,14 @@ export function getCSS(isDark: boolean): string {
       word-break: break-word;
       letter-spacing: 0.005em;
     }
-    /* 助手回复不套气泡：文字直接铺在面板底色上 */
+    /* 助手白卡（P1-2）：浅色白卡与蓝气泡对照；深色保持原直排不动 */
     .ai-message-assistant .ai-message-content {
-      background: transparent;
-      border: none;
+      background: ${isDark ? 'transparent' : 'var(--ds-surface)'};
+      border: ${isDark ? 'none' : '1px solid var(--ds-border)'};
       color: ${textPrimary};
-      border-radius: 0;
-      padding: 0;
+      border-radius: ${isDark ? '0' : 'var(--ds-radius-card)'};
+      padding: ${isDark ? '0' : '10px 12px'};
+      min-width: 0;
     }
     /* 用户消息保留右侧轻气泡 */
     .ai-message-user .ai-message-content {
@@ -1003,10 +1114,17 @@ export function getCSS(isDark: boolean): string {
       flex-wrap: wrap;
       align-items: center;
       gap: 6px 8px;
-      margin-top: 16px;
+      margin-top: 6px;
       padding: 0;
       margin-left: -4px;
     }
+    /* 时间戳并入气泡角：用户消息时间贴气泡右下，与操作按钮同一行，不孤悬 */
+    .ai-message-user .ai-message-footer {
+      justify-content: flex-end;
+      margin-left: 0;
+      margin-top: 4px;
+    }
+    .ai-message-user .ai-message-time { color: var(--ds-text-tertiary); }
     .ai-message-actions {
       display: flex;
       align-items: center;
@@ -1039,6 +1157,31 @@ export function getCSS(isDark: boolean): string {
     .ai-msg-action-btn.ai-msg-action-danger:hover {
       background: var(--ds-error-soft);
       color: var(--ds-error);
+    }
+
+    /* 提问卡内嵌消息流（P0-1）：不再浮层遮挡正文，卡片在流里占位 */
+    .ai-live-question-inline {
+      /* 提问卡自带边框/圆角；外层只留间距，overflow:hidden 会裁掉卡顶 */
+      margin-top: 4px;
+      scroll-margin-top: 16px;
+      flex-shrink: 0;
+    }
+    .ai-live-question-inline > * { margin-top: 0 !important; }
+    .ai-pending-answer-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 12px;
+      margin-bottom: 6px;
+      border-radius: 999px;
+      border: 1px solid var(--ds-warning);
+      background: var(--ds-warning-soft);
+      color: var(--ds-text-primary);
+      font-size: 12px;
+      line-height: 20px;
+      cursor: pointer;
+      text-align: left;
     }
 
     /* ===== 流式打字光标 ===== */
@@ -1158,9 +1301,15 @@ export function getCSS(isDark: boolean): string {
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
       padding: 0 2px;
+      opacity: 0.55;
+      transition: opacity 0.2s;
     }
+    .ai-message-with-actions:hover .ai-msg-meta {
+      opacity: 1;
+    }
+    /* 实耗与估算同为中性小字：绿色只留状态点，不给 token 元信息上色 */
     .ai-msg-meta-real {
-      color: var(--ds-success);
+      color: ${textTertiary};
     }
 
     ${getMarkdownCSS(isDark)}

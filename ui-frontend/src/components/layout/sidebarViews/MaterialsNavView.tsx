@@ -9,10 +9,10 @@
  *   再点一次＝收起。来源维度只属于灵感暂存箱，别的页面（梗库/熔书库/学习引擎）
  *   当然不展开它（它们连的是各自页面，不是它的分区）。
  *
- * 计数只在「整份列表都在手上」时给：listInspirations 只取前 100 条，
- * 超过 100 时分出来的数字是少算的——宁可不出，也不出一个看起来像真的数字。
+ * 计数走后端 source_counts（全库口径）：此前只数已加载的前 100 条、
+ * 且「全部来源」恒为 0；2026-12-19 整批改后端计数，不受分页截断。
  * ======================================== */
-import { startTransition } from 'react';
+import { startTransition, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { prefetchRoute } from '@/router/routePrefetch';
 import { useInspirationBoxStore } from '@/stores/useInspirationBoxStore';
@@ -35,8 +35,12 @@ const INSPIRATION_PATH = '/inspirations';
 export default function MaterialsNavView({ item }: { item: ActivityItem }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const items = useInspirationBoxStore((s) => s.items);
-  const total = useInspirationBoxStore((s) => s.total);
+  const sourceCounts = useInspirationBoxStore((s) => s.sourceCounts) ?? {};
+  const fetchCounts = useInspirationBoxStore((s) => s.fetchCounts);
+
+  useEffect(() => {
+    void fetchCounts?.();
+  }, [fetchCounts]);
 
   const onInspirationPage = location.pathname === INSPIRATION_PATH;
   const activeSource = onInspirationPage
@@ -45,9 +49,7 @@ export default function MaterialsNavView({ item }: { item: ActivityItem }) {
   const pages = pageEntriesFor(item);
   const tree = usePanelNodeOpen('ds-left-nav:inspiration-sources', onInspirationPage);
 
-  const countable = total > 0 && items.length >= total;
-  const countOf = (value: string) =>
-    countable ? items.filter((i) => (i.source_type ?? '') === value).length : 0;
+  const countOf = (value: string) => sourceCounts[value] ?? 0;
 
   const selectSource = (value: string) => {
     const next = new URLSearchParams(location.search);

@@ -28,8 +28,8 @@ import type { RoutedStage } from '@/lib/deconDimensions';
 import type { FieldSection } from './FrameworkFieldsPanel';
 import { SECTIONS as WORLD_SECTIONS } from './WorldViewPanel';
 import { SECTIONS as GOLD_FINGER_SECTIONS } from './GoldFingerPanel';
-import { SECTIONS as CHARACTER_SECTIONS } from './CharactersPanel';
-import { SECTIONS as OUTLINE_SECTIONS } from './OutlinePanel';
+import { SECTIONS as CHARACTER_SECTIONS, SHORT_SECTIONS as SHORT_CHARACTER_SECTIONS } from './CharactersPanel';
+import { SECTIONS as OUTLINE_SECTIONS, SHORT_SECTIONS as SHORT_OUTLINE_SECTIONS } from './OutlinePanel';
 import {
   QUALITY_CHECK_ALL_PASSED,
   QUALITY_CHECK_FILL_STAGE,
@@ -114,6 +114,45 @@ export const STAGE_REQUIREMENTS: StageRequirement[] = [
   },
 ];
 
+/** 短篇检查口径：无世界观/金手指，标题导语/人设含对手/大纲五格（与 incubationCheck 同尺） */
+export const SHORT_STAGE_REQUIREMENTS: StageRequirement[] = [
+  {
+    stage: 'category',
+    fields: [{ key: 'category', label: '短篇题材' }],
+    min: 1,
+    fillable: false,
+    sections: [],
+  },
+  {
+    stage: 'title',
+    fields: [
+      { key: 'title', label: '短篇标题' },
+      { key: 'intro', label: '开篇导语' },
+    ],
+    min: 2,
+    fillable: false,
+    sections: [],
+  },
+  {
+    stage: 'characters',
+    fields: pick(SHORT_CHARACTER_SECTIONS, ['protagonist', 'antagonist', 'growth_path']),
+    min: 3,
+    fillable: true,
+    sections: SHORT_CHARACTER_SECTIONS,
+  },
+  {
+    stage: 'outline',
+    fields: pick(SHORT_OUTLINE_SECTIONS, OUTLINE_KEYS),
+    min: OUTLINE_KEYS.length,
+    fillable: true,
+    sections: SHORT_OUTLINE_SECTIONS,
+  },
+];
+
+export function requirementsFor(project: IncubationProject): StageRequirement[] {
+  return project.blueprint?.story_length === 'short' ? SHORT_STAGE_REQUIREMENTS : STAGE_REQUIREMENTS;
+}
+
 /** 与 utils/incubationCheck 同一口径：这些都是"写了等于没写"的占位 */
 const PLACEHOLDER_RE = /^(暂无|无|没有|未定|待定|不适用|无传统金手指|暂不采用|无)$/;
 
@@ -132,7 +171,7 @@ export function stageValues(project: IncubationProject, stage: IncubationStageKe
   if (stage === 'title') {
     return {
       title: String(project.blueprint.title ?? ''),
-      intro: String(project.blueprint.intro ?? ''),
+      intro: String(project.blueprint.lead ?? project.blueprint.intro ?? ''),
     };
   }
   const fields = project.stage_contents?.[stage]?.fields ?? {};
@@ -204,7 +243,7 @@ function clockText(d: Date): string {
 
 /** 报告里的一条问题落在哪一格：阶段级问题就归到这一阶段第一个没填的项 */
 export function fieldOfIssue(project: IncubationProject, issue: CompletenessIssue): { key: string; label: string } {
-  const req = STAGE_REQUIREMENTS.find((r) => r.stage === issue.stage);
+  const req = requirementsFor(project).find((r) => r.stage === issue.stage);
   if (!req) return { key: '', label: '' };
   if (issue.stage === 'title') {
     return issue.message.includes('简介') ? req.fields[1] : req.fields[0];
@@ -254,9 +293,10 @@ export const QualityCheckPanel: React.FC<QualityCheckPanelProps> = ({
   const blocking = report.blocking;
   const suggestions = report.suggestions;
 
+  const requirements = requirementsFor(project);
   const groups = useMemo(
     () =>
-      STAGE_REQUIREMENTS.map((req) => ({
+      requirements.map((req) => ({
         req,
         progress: stageProgress(project, req),
         blocking: blocking.filter((b) => b.stage === req.stage),
@@ -266,7 +306,8 @@ export const QualityCheckPanel: React.FC<QualityCheckPanelProps> = ({
   );
 
   const passedStages = useMemo(
-    () => STAGE_REQUIREMENTS.filter((req) => stageProgress(project, req).satisfied).length,
+    () => requirements.filter((req) => stageProgress(project, req).satisfied).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [project]
   );
 
@@ -375,7 +416,7 @@ export const QualityCheckPanel: React.FC<QualityCheckPanelProps> = ({
           <WarningFilled /> 提醒 {suggestions.length} 项
         </span>
         <span data-qc-stat="passed" style={{ color: muted }}>
-          已通过 {passedStages} / {STAGE_REQUIREMENTS.length} 个阶段
+          已通过 {passedStages} / {requirements.length} 个阶段
         </span>
         <span data-qc-stat="checked-at" style={{ color: muted, marginLeft: 'auto' }}>
           检查于 {clockText(checkedAt)}
@@ -421,7 +462,7 @@ export const QualityCheckPanel: React.FC<QualityCheckPanelProps> = ({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <span style={{ fontWeight: 700 }}>{stageLabel(req.stage)}</span>
+            <span style={{ fontWeight: 700 }}>{project.blueprint?.story_length === 'short' && req.stage === 'category' ? '短篇定位与题材' : project.blueprint?.story_length === 'short' && req.stage === 'title' ? '标题与导语' : project.blueprint?.story_length === 'short' && req.stage === 'characters' ? '核心人设与冲突' : project.blueprint?.story_length === 'short' && req.stage === 'outline' ? '节拍与反转大纲' : stageLabel(req.stage)}</span>
             {rows.length > 0 && (
               <span style={{ color: 'var(--ds-status-error-fg)' }}>阻断 {rows.length}</span>
             )}

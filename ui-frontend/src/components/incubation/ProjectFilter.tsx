@@ -29,7 +29,8 @@ export const ProjectFilter: React.FC<ProjectFilterProps> = ({ value, onChange, c
     onChange={(v) => onChange(v as IncubationFilter)}
     options={FILTER_OPTIONS.map((f) => ({
       value: f.value,
-      label: `${f.label}${counts[f.value] ? ` ${counts[f.value]}` : ''}`,
+      label: `${f.label} ${counts[f.value]}`,
+      disabled: f.value !== 'all' && counts[f.value] === 0 && value !== f.value,
     }))}
   />
 );

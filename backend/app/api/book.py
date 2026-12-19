@@ -314,16 +314,43 @@ async def restore_snapshot_archive(
 
 class BookPackRequest(BaseModel):
     mode: str = Field("long", description="long（长篇建书包）| short（短故事投稿包）")
+    include_excerpt: bool = Field(
+        False,
+        description="是否把前 3 章每章前 600 字带入模型；默认关，正文不自动进模型，须用户显式开启",
+    )
+    platform: str = Field("unknown", description="qidian|fanqie|qimao|jjwxc|feilu|unknown")
+    author_stage: str = Field("new", description="new|signed|veteran|unknown")
 
 
-@router.post("/novels/{novel_id}/book-pack")
-async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackRequest] = None):
-    """一键建书包：产出 5 个 ≤15 字书名 + 3 版首屏不折叠简介 + 推荐标签。"""
-    import json as _json
-    import re as _re
+_BOOK_PACK_PLATFORMS = {"qidian", "fanqie", "qimao", "jjwxc", "feilu", "unknown"}
+_BOOK_PACK_STAGES = {"new", "signed", "veteran", "unknown"}
+_BOOK_PACK_TITLE_TYPES = ["清晰型", "反差型", "疑问递进型", "妙手偶得型", "半同人型"]
+# 合同 §4.2 评分表分项上限（后端只钳制范围，不自创评分逻辑）
+_BOOK_PACK_SCORE_CAPS = {
+    "hook": 20,
+    "genre_signal": 20,
+    "information": 15,
+    "selling_point": 15,
+    "differentiation": 10,
+    "pronounceability": 10,
+    "tone_consistency": 10,
+}
+_BOOK_PACK_MISSING_EVIDENCE = {
+    "fanqie": "番茄官方课堂口径（合同 v2 F 级）：验证期等节点可能随平台调整，不承诺流量；编辑审稿口径仍非一手。",
+    "jjwxc": "晋江编辑一手材料缺失：本合同编辑材料以起点为主，涉及晋江收藏与频道规则只能给通用判断，不编平台阈值与热词。",
+}
+
+
+def _book_pack_excerpt(ch_rows) -> str:
+    """前 3 章、每章前 600 字、总截断 1800 字。预览与进 prompt 用同一函数，保证一致。"""
+    return "\n\n".join(
+        f"{r[0] or ''}\n{(r[1] or '')[:600]}" for r in ch_rows if (r[1] or "").strip()
+    )[:1800]
+
+
+async def _book_pack_rows(novel_id: str):
     from app.core.database import get_standalone_db
 
-    mode = (req.mode if req else "long") or "long"
     db = await get_standalone_db()
     try:
         cur = await db.execute(
@@ -333,10 +360,6 @@ async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackReque
         n_row = await cur.fetchone()
         if not n_row:
             raise HTTPException(status_code=404, detail="作品不存在")
-        novel_title = n_row[1] or "未命名作品"
-        genre = n_row[2] or "网文"
-        desc = n_row[3] or ""
-
         ch_cur = await db.execute(
             "SELECT title, content FROM chapters WHERE novel_id = ? ORDER BY chapter_num ASC, id ASC LIMIT 3",
             (str(novel_id),),
@@ -344,53 +367,246 @@ async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackReque
         ch_rows = await ch_cur.fetchall()
     finally:
         await db.close()
+    return n_row, ch_rows
 
-    excerpt = "\n\n".join(
-        f"{r[0] or ''}\n{(r[1] or '')[:600]}" for r in ch_rows if (r[1] or "").strip()
-    )[:1800]
 
-    # 保底结果（无模型/超时时依然返回合规结构）
-    base_name = novel_title[:12]
+@router.get("/novels/{novel_id}/book-pack/excerpt-preview")
+async def book_pack_excerpt_preview_endpoint(novel_id: str):
+    """生成前预览：将带入模型的前 3 章节选原文（与开启开关后进 prompt 的片段逐字一致）。"""
+    _n_row, ch_rows = await _book_pack_rows(novel_id)
+    excerpt = _book_pack_excerpt(ch_rows)
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "novel_id": str(novel_id),
+            "chapter_count": len([r for r in ch_rows if (r[1] or "").strip()]),
+            "per_chapter_chars": 600,
+            "excerpt": excerpt,
+            "excerpt_chars": len(excerpt),
+        },
+    }
+
+
+def _clamp_book_pack_scores(raw_scores, titles):
+    """结构校验+分值钳制：5 条与 titles 对齐，五种取法按序标注，总分=分项和钳 0-100。"""
+    raw_list = raw_scores if isinstance(raw_scores, list) else []
+    out = []
+    for idx, title in enumerate(titles[:5]):
+        raw = raw_list[idx] if idx < len(raw_list) and isinstance(raw_list[idx], dict) else {}
+        scores = {}
+        for key, cap in _BOOK_PACK_SCORE_CAPS.items():
+            try:
+                val = float(raw.get(key, 0) or 0)
+            except (TypeError, ValueError):
+                val = 0.0
+            scores[key] = int(max(0, min(cap, round(val))))
+        out.append(
+            {
+                "title": title,
+                "type": str(raw.get("type") or _BOOK_PACK_TITLE_TYPES[idx]),
+                "scores": scores,
+                "total": int(max(0, min(100, sum(scores.values())))),
+                "expected_effect": str(raw.get("expected_effect") or "")[:120],
+                "deduction_reason": str(raw.get("deduction_reason") or "")[:200],
+            }
+        )
+    return out
+
+
+def _clamp_book_pack_synopsis_checks(raw_checks, synopses, excerpt_included: bool):
+    """逐版检查结构钳制；关正文时「与开篇统一」强制标未检，不假装检过。"""
+    raw_list = raw_checks if isinstance(raw_checks, list) else []
+    out = []
+    for idx in range(len(synopses[:3])):
+        raw = raw_list[idx] if idx < len(raw_list) and isinstance(raw_list[idx], dict) else {}
+        issues = []
+        for it in raw.get("issues") or []:
+            if not isinstance(it, dict):
+                continue
+            level = str(it.get("level") or "P2").upper()
+            if level not in ("P0", "P1", "P2"):
+                level = "P2"
+            issues.append(
+                {
+                    "level": level,
+                    "rule": str(it.get("rule") or "")[:80],
+                    "evidence": str(it.get("evidence") or "")[:200],
+                    "fix": str(it.get("fix") or "")[:200],
+                }
+            )
+        out.append(
+            {
+                "synopsis_index": idx,
+                "issues": issues[:8],
+                "opening_consistency": (
+                    str(raw.get("opening_consistency") or "已检")[:40]
+                    if excerpt_included
+                    else "未检（缺正文证据）"
+                ),
+            }
+        )
+    return out
+
+
+def _wangwen_packaging_checks(title, intro, tags, genre):
+    try:
+        from app.core.wangwen_checks import check_packaging
+        return check_packaging(title or "", intro or "", tags or [], genre or "")
+    except Exception:
+        return []
+
+
+async def _wangwen_verification(novel_id, platform):
+    """作品总字数→番茄验证期节点提醒（合同 v2 检查项14，课堂口径）。"""
+    if platform != "fanqie":
+        return None
+    try:
+        from app.core.database import get_standalone_db
+        from app.core.wangwen_checks import verification_milestone
+        db = await get_standalone_db()
+        try:
+            cur = await db.execute(
+                "SELECT COALESCE(SUM(LENGTH(content)),0) FROM chapters WHERE novel_id = ?",
+                (str(novel_id),),
+            )
+            row = await cur.fetchone()
+        finally:
+            await db.close()
+        return verification_milestone(int(row[0] or 0), platform)
+    except Exception:
+        return None
+
+
+@router.post("/novels/{novel_id}/book-pack")
+async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackRequest] = None):
+    """一键建书包：按网文认知合同 §4.2/§4.3/§5 生成 5 书名（五种取法+100 分评分）
+    + 3 版简介（逐版检查）+ 标签。正文默认不带入，include_excerpt 显式开启才拼节选。"""
+    import json as _json
+    import re as _re
+
+    mode = ((req.mode if req else "long") or "long").strip()
+    if mode not in ("long", "short"):
+        mode = "long"
+    include_excerpt = bool(req.include_excerpt) if req else False
+    platform = ((req.platform if req else "unknown") or "unknown").strip().lower()
+    if platform not in _BOOK_PACK_PLATFORMS:
+        platform = "unknown"
+    author_stage = ((req.author_stage if req else "new") or "new").strip().lower()
+    if author_stage not in _BOOK_PACK_STAGES:
+        author_stage = "new"
+    missing_evidence = (
+        [_BOOK_PACK_MISSING_EVIDENCE[platform]] if platform in _BOOK_PACK_MISSING_EVIDENCE else []
+    )
+
+    n_row, ch_rows = await _book_pack_rows(novel_id)
+    novel_title = n_row[1] or "未命名作品"
+    genre = n_row[2] or "网文"
+    desc = n_row[3] or ""
+    excerpt = _book_pack_excerpt(ch_rows) if include_excerpt else ""
+
+    # 保底结果（无模型/超时）：同样受合同约束——书名带品类信号、简介提炼卖点不写谜语，
+    # 五种取法各一，评分标 source=fallback 的保守估分并写明扣分理由。
+    base_name = novel_title[:10]
     fallback_titles = [
-        f"{base_name}"[:15],
-        f"开局{base_name}"[:15],
         f"{genre}：{base_name}"[:15],
-        f"逆命{base_name}"[:15],
+        f"弃子{base_name}，全族悔疯了"[:15],
+        f"{base_name}为何人人喊打"[:15],
+        f"开局{base_name}逆天改命"[:15],
         f"从零开始的{base_name}"[:15],
     ]
     fallback_synopses = [
         (desc or f"【{genre}·强冲突开局】{novel_title}，一朝变故打破平静，主角手握底牌步步逆袭，揭开尘封真相。").strip()[:260],
-        f"所有人都以为他只是个弃子，直到那天真相揭开……（《{novel_title}》高能反转版简介）"[:260],
-        f"如果重来一次，绝不再退让半步。{genre}热血爽文，节奏紧凑无尿点。"[:260],
+        f"所有人都以为他只是个弃子，直到那天真相揭开，曾经轻视他的人排队认错。{genre}反转爽文，主角当场打脸、步步登顶。"[:260],
+        f"如果重来一次，绝不再退让半步。{genre}热血爽文，主角开局立威、仇敌上门送脸，节奏紧凑无尿点。"[:260],
     ]
     fallback_tags = [t for t in [genre, "强冲突", "快节奏", "反转", "无敌流" if mode == "long" else "短篇爽文"] if t][:5]
+    fallback_scores = [
+        {
+            "title": t,
+            "type": _BOOK_PACK_TITLE_TYPES[i],
+            "scores": {"hook": 10, "genre_signal": 14, "information": 9, "selling_point": 10,
+                       "differentiation": 4, "pronounceability": 7, "tone_consistency": 7},
+            "expected_effect": "规则版保底：带品类信号与卖点直给，先保证能被目标读者识别。",
+            "deduction_reason": "规则版估分：钩子与差异化偏弱，卖点直给未拉满，建议模型生成后复评。",
+        }
+        for i, t in enumerate(fallback_titles)
+    ]
+    # _clamp 期望分项在顶层，保底分项摊平传入
+    fallback_scores = [{**{k: v for k, v in fs.items() if k != "scores"}, **fs["scores"]} for fs in fallback_scores]
+    fallback_checks = [
+        {
+            "synopsis_index": i,
+            "issues": [{
+                "level": "P2",
+                "rule": "规则版保底",
+                "evidence": "无模型生成，简介为模板拼装",
+                "fix": "配置模型后重新生成并逐版复检卖点与开篇统一性",
+            }],
+            "opening_consistency": "已检" if include_excerpt else "未检（缺正文证据）",
+        }
+        for i in range(len(fallback_synopses))
+    ]
 
     titles = fallback_titles
     synopses = fallback_synopses
     tags = fallback_tags
+    title_scores = _clamp_book_pack_scores(fallback_scores, titles)
+    synopsis_checks = _clamp_book_pack_synopsis_checks(fallback_checks, synopses, include_excerpt)
+    source = "fallback"
 
     try:
+        from app.core.contracts import load_contract_sections
         from app.core.llm_helper import call_llm
+
+        contract_text = load_contract_sections(
+            "domain/wangwen-cognition.md",
+            ["### 4.2 书名（评分 100）", "### 4.3 简介与封面", "### 4.10 运营、短故事与版权合规（v2 新增，F 级）", "## 5. 模型提示词片段（可直接嵌入）"],
+        )
+        excerpt_block = f"前3章节选（用户已显式开启带入）：\n{excerpt}" if include_excerpt else (
+            "正文未带入（用户未开启）：简介检查的「与开篇统一」一项必须标未检，不得假装检过。"
+        )
         prompt = (
-            f"你是番茄/起点资深签约责编。请为这部{'短故事' if mode == 'short' else '长篇网文'}生成一键建书包，严格输出 JSON：\n"
-            '{"titles": ["5个15字以内吸睛书名"], "synopses": ["3版120-220字手机首屏不折叠强钩子简介"], "tags": ["5个平台热门标签"]}\n'
-            f"原书名：{novel_title}\n题材：{genre}\n现有简介：{desc[:300]}\n前3章节选：\n{excerpt}"
+            "你是梨白的网文编辑认知模块。严格按下方网文认知合同相关章节生成一键建书包。\n"
+            f"平台：{platform}；作者阶段：{author_stage}；模式：{'短故事' if mode == 'short' else '长篇网文'}。\n"
+            + ("该平台一手编辑材料缺失：只给通用判断，不编平台阈值、首秀/完读规则与热词。\n" if missing_evidence else "")
+            + "新人阶段禁止无品类信号无信息量的玄虚短名，卖点必须直给；简介禁止谜语式，必须提炼卖点、含背景/主角/当前矛盾、"
+              "配角反应与爽点预告；简介卖点与所带正文割裂判 P0 并指出证据。\n"
+            "5 个候选书名按星河五种取法各一：清晰型、反差型、疑问递进型、妙手偶得型、半同人型，"
+            "每个附 §4.2 七项评分（hook/20、genre_signal/20、information/15、selling_point/15、"
+            "differentiation/10、pronounceability/10、tone_consistency/10）、一句话预期效果与扣分理由。\n"
+            "3 版简介逐版过 §4.3 检查，每版附 issues（level P0/P1/P2、rule、evidence、fix）。\n"
+            "严格输出 JSON：\n"
+            '{"titles":["5个15字以内书名"],"title_scores":[{"type":"清晰型","hook":0,"genre_signal":0,'
+            '"information":0,"selling_point":0,"differentiation":0,"pronounceability":0,"tone_consistency":0,'
+            '"expected_effect":"","deduction_reason":""}],'
+            '"synopses":["3版120-220字简介"],"synopsis_checks":[{"issues":[{"level":"P1","rule":"","evidence":"","fix":""}],'
+            '"opening_consistency":"已检或未检（缺正文证据）"}],"tags":["5个标签"]}\n'
+            f"原书名：{novel_title}\n题材：{genre}\n现有简介：{desc[:300]}\n{excerpt_block}\n\n"
+            f"[网文认知合同·相关章节]\n{contract_text}"
         )
         out = await call_llm(
             messages=[{"role": "user", "content": prompt}],
             temperature=0.7,
-            max_tokens=900,
+            max_tokens=2200,
         )
         if isinstance(out, str) and "{" in out:
             m = _re.search(r"\{[\s\S]*\}", out)
             if m:
                 parsed = _json.loads(m.group(0))
-                if isinstance(parsed.get("titles"), list) and parsed["titles"]:
-                    titles = [str(t).strip()[:15] for t in parsed["titles"] if str(t).strip()][:5]
-                if isinstance(parsed.get("synopses"), list) and parsed["synopses"]:
-                    synopses = [str(s).strip()[:320] for s in parsed["synopses"] if str(s).strip()][:3]
-                if isinstance(parsed.get("tags"), list) and parsed["tags"]:
-                    tags = [str(t).strip()[:16] for t in parsed["tags"] if str(t).strip()][:6]
+                got_titles = [str(t).strip()[:15] for t in parsed.get("titles") or [] if str(t).strip()][:5]
+                got_synopses = [str(s).strip()[:320] for s in parsed.get("synopses") or [] if str(s).strip()][:3]
+                if got_titles and got_synopses:
+                    titles = (got_titles + fallback_titles)[:5]
+                    synopses = (got_synopses + fallback_synopses)[:3]
+                    got_tags = [str(t).strip()[:16] for t in parsed.get("tags") or [] if str(t).strip()][:6]
+                    if got_tags:
+                        tags = got_tags
+                    title_scores = _clamp_book_pack_scores(parsed.get("title_scores"), titles)
+                    synopsis_checks = _clamp_book_pack_synopsis_checks(
+                        parsed.get("synopsis_checks"), synopses, include_excerpt
+                    )
+                    source = "model"
     except Exception as e:
         logger.warning(f"[BookPack] LLM 生成建书包降级为规则版: {e}")
 
@@ -403,6 +619,21 @@ async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackReque
             "titles": titles,
             "synopses": synopses,
             "tags": tags,
+            "title_scores": title_scores,
+            "synopsis_checks": synopsis_checks,
+            "platform": platform,
+            "author_stage": author_stage,
+            "missing_evidence": missing_evidence,
+            "source": source,
+            "packaging_checks": _wangwen_packaging_checks(titles[0] if titles else novel_title,
+                                                          synopses[0] if synopses else desc, tags, genre),
+            "cover_checklist": ["书名最大、品类符号第二、笔名最小可辨",
+                                "缩略图尺寸下能读出书名与品类",
+                                "非模板封面（含书名笔名、无遮挡，验证期要求）",
+                                "配色与品类情绪一致，与简介元素呼应/情绪同频/信息互补"],
+            "verification_milestone": await _wangwen_verification(novel_id, platform),
+            "excerpt_included": include_excerpt,
+            "excerpt_chars": len(excerpt) if include_excerpt else 0,
         },
     }
 
@@ -491,6 +722,8 @@ async def export_submission_zip_endpoint(novel_id: str):
     zip_path = exports_dir / zip_name
 
     intro_text = (
+        "说明：本包为通用投稿包（番茄口径正文 + 900×1200 封面），不是 7 平台导出；"
+        "各平台尺寸与体积上限请走封面/导出功能按平台生成。\n\n"
         f"书名：{novel_title}\n"
         f"题材：{genre or '未分类'}\n"
         f"导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n"
@@ -522,5 +755,6 @@ async def export_submission_zip_endpoint(novel_id: str):
             "size_bytes": zip_path.stat().st_size,
             "files": files_included,
             "cover_size": "900x1200" if cover_bytes else None,
+            "note": "通用投稿包（番茄口径正文 + 900×1200 封面），不是 7 平台导出；各平台尺寸请走封面/导出功能按平台生成。",
         },
     }

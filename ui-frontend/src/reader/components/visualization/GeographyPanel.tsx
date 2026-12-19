@@ -78,9 +78,9 @@ export function GeographyPanel({ context, onLocationClick }: GeographyPanelProps
                     >
                       <span className="mt-0.5 shrink-0">
                         {entry.type === "location" ? (
-                          <MapPin className="h-3 w-3 text-green-600" />
+                          <MapPin className="h-3 w-3 text-[color:var(--ds-success-500)] dark:text-green-600" />
                         ) : (
-                          <ArrowRight className="h-3 w-3 text-blue-600" />
+                          <ArrowRight className="h-3 w-3 text-[color:var(--ds-brand-600)] dark:text-blue-600" />
                         )}
                       </span>
                       <div>

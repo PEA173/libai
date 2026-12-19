@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  *
- * T-216 / S-11 修复：移动端同屏伴侣三模视图（审批与指令 / 码字与审阅 / 实时同屏）
+ * T-216 / S-11 修复：移动端同屏伴侣三模视图（灵感速记 / 码字与审阅 / 实时同屏）
  * 顶栏支持呼出侧滑目录抽屉（含「切换至完整工作台」），三模通过横向滑动 Segmented 无缝切换。
  * 同时断言旧版双模式文案（「专属移动同屏端 / 完整 Web 工作区」）已彻底不在页面上，杜绝倒车。
  */
@@ -82,7 +82,8 @@ describe('MobileCompanionView (手机同屏伴侣与三大同屏功能)', () => 
     expect(screen.getAllByText('未命名章节').length).toBeGreaterThan(0);
 
     // 三大核心模式切换项
-    expect(screen.getByText('审批与指令')).toBeInTheDocument();
+    expect(screen.getByText('灵感速记')).toBeInTheDocument();
+    expect(screen.queryByText('审批与指令')).toBeNull();
     expect(screen.getByText('码字与审阅')).toBeInTheDocument();
     expect(screen.getByText('实时同屏')).toBeInTheDocument();
 
@@ -107,18 +108,19 @@ describe('MobileCompanionView (手机同屏伴侣与三大同屏功能)', () => 
     expect(mockNavigate).toHaveBeenCalledWith('/?from=mobile');
   });
 
-  it('支持在码字与审阅、审批与指令、实时同屏之间无缝切换子页面', () => {
+  it('支持在码字与审阅、灵感速记、实时同屏之间无缝切换子页面', () => {
     renderView();
 
     // 默认落在码字与审阅
     expect(screen.getByText('审阅排版')).toBeInTheDocument();
     expect(screen.getByText('快速编辑')).toBeInTheDocument();
-    expect(screen.getByText('电脑端当前未打开章节或正文为空，开始输入将自动随动同步')).toBeInTheDocument();
+    expect(screen.getByText('电脑端当前未打开章节或正文为空')).toBeInTheDocument();
 
-    // 切换到审批与指令
-    fireEvent.click(screen.getByText('审批与指令'));
-    expect(screen.getByText(/已连接至电脑端创作工作台/)).toBeInTheDocument();
-    expect(screen.getByText('生成本章大纲')).toBeInTheDocument();
+    // 切换到灵感速记（无假审批卡/假 AI 指令）
+    fireEvent.click(screen.getByText('灵感速记'));
+    expect(screen.getAllByText(/发送即同步到电脑备忘/).length).toBeGreaterThan(0);
+    expect(screen.queryByText('生成本章大纲')).toBeNull();
+    expect(screen.queryByText('允许执行')).toBeNull();
 
     // 切换到实时同屏
     fireEvent.click(screen.getByText('实时同屏'));

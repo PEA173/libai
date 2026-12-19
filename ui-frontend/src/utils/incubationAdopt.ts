@@ -31,76 +31,116 @@ export interface AdoptInput {
   autoSave: ReturnType<typeof useAutoSaveIncubation>;
 }
 
-export function adoptAiResult({ project, stage, content, fields, source, autoSave }: AdoptInput): void {
+export interface AdoptResult {
+  /** 实际写入的字段（蓝图键或 stage fields 键）；空 = 没写进任何字段 */
+  written: string[];
+}
+
+/** 刷新后旧数据只有格式化文本（key：value 逐行）时，从文本还原 fields */
+export function parseFieldsFromText(content: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of (content || '').split('\n')) {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*[：:]\s*(.+)$/);
+    if (m && m[2].trim()) out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
+export function adoptAiResult({ project, stage, content, fields, source, autoSave }: AdoptInput): AdoptResult {
   const now = new Date().toISOString();
+  // 最小 patch：只带本阶段，避免一键全部采纳时后一个 patch 用旧快照
+  // 整包 stage_contents/ai_content 覆盖前一个阶段刚写的内容
   const patch: Partial<IncubationProject> = {
     ai_content: {
-      ...project.ai_content,
       [stage]: {
         ...project.ai_content[stage],
         accepted: content,
       },
-    },
+    } as IncubationProject['ai_content'],
     user_versions: {
-      ...project.user_versions,
       [stage]: [
         ...(project.user_versions?.[stage] ?? []),
         { id: genVersionId(), source, content, created_at: now },
       ],
-    },
+    } as IncubationProject['user_versions'],
   };
+  const written: string[] = [];
+  // fields 缺失（刷新后回退文本）时从文本解析，不再合并空对象报成功
+  const effectiveFields =
+    fields && Object.keys(fields).length > 0 ? fields : parseFieldsFromText(content);
 
   const isShort = project.blueprint?.story_length === 'short';
   if (stage === 'title') {
     const next = truncateTitle(content.replace(/[《》]/g, ''), isShort ? MAX_TITLE_SHORT : MAX_TITLE_LONG);
-    patch.blueprint = { ...project.blueprint, title: next };
+    patch.blueprint = { title: next } as IncubationProject['blueprint'];
     patch.stage_contents = {
-      ...project.stage_contents,
       title: { ...project.stage_contents.title, draft: next },
-    };
+    } as IncubationProject['stage_contents'];
+    if (next) written.push('title');
   } else if (stage === 'intro') {
     const next = content.slice(0, isShort ? MAX_INTRO_SHORT : MAX_INTRO_LONG);
-    patch.blueprint = isShort
-      ? { ...project.blueprint, lead: next, intro: next }
-      : { ...project.blueprint, intro: next };
+    patch.blueprint = (isShort
+      ? { lead: next, intro: next }
+      : { intro: next }) as IncubationProject['blueprint'];
     patch.stage_contents = {
-      ...project.stage_contents,
       intro: { ...project.stage_contents.intro, draft: next },
-    };
+    } as IncubationProject['stage_contents'];
+    if (next.trim()) written.push('intro');
   } else if (stage === 'category') {
     const existing = project.stage_contents.category?.fields ?? {};
-    const mergedFields = { ...existing, ...(fields ?? {}) };
+    const mergedFields = { ...existing, ...effectiveFields };
     const splitTokens = (raw?: string) =>
       (raw ?? '')
         .split(/[、，,/\s]+/)
         .map((s) => s.trim())
         .filter(Boolean);
-    const parsedGenres = splitTokens(mergedFields.core_genres);
-    const parsedTags = splitTokens(mergedFields.key_tags);
+    const parsedGenres = splitTokens(mergedFields.core_genres || mergedFields.genres);
+    const parsedTags = splitTokens(mergedFields.key_tags || mergedFields.tags);
+    const adoptChannel =
+      mergedFields.channel === '男频' || mergedFields.channel === 'male'
+        ? 'male'
+        : mergedFields.channel === '女频' || mergedFields.channel === 'female'
+          ? 'female'
+          : '';
+    const adoptCategory = (mergedFields.category || '').trim();
     patch.blueprint = {
-      ...project.blueprint,
-      ...(parsedGenres.length > 0 ? { core_genres: parsedGenres.slice(0, 2) } : {}),
-      ...(parsedTags.length > 0 ? { key_tags: parsedTags.slice(0, 3) } : {}),
-    };
+      ...(parsedGenres.length > 0 ? { core_genres: parsedGenres.slice(0, 6) } : {}),
+      ...(parsedTags.length > 0 ? { key_tags: parsedTags.slice(0, 8) } : {}),
+      ...(!isShort && adoptChannel && !project.blueprint.channel ? { channel: adoptChannel as 'male' | 'female' } : {}),
+      ...(adoptCategory && !project.blueprint.category
+        ? {
+            category: adoptCategory,
+            genre: isShort
+              ? `短篇-${adoptCategory}`
+              : project.blueprint.genre || adoptCategory,
+          }
+        : {}),
+    } as IncubationProject['blueprint'];
     patch.stage_contents = {
-      ...project.stage_contents,
       category: {
         ...project.stage_contents.category,
         fields: mergedFields,
       },
-    };
+    } as IncubationProject['stage_contents'];
+    written.push(...Object.keys(effectiveFields).filter((k) => effectiveFields[k]?.trim()));
   } else {
     const existing = project.stage_contents[stage]?.fields ?? {};
+    const merged = { ...existing, ...effectiveFields };
     patch.stage_contents = {
-      ...project.stage_contents,
       [stage]: {
         ...project.stage_contents[stage],
-        fields: { ...existing, ...(fields ?? {}) },
+        fields: merged,
+        // 解析不出结构化字段时把全文落 draft 留痕，不假装写进了字段
+        ...(Object.keys(effectiveFields).length === 0 && content.trim()
+          ? { draft: content }
+          : {}),
       },
-    };
+    } as IncubationProject['stage_contents'];
+    written.push(...Object.keys(effectiveFields).filter((k) => effectiveFields[k]?.trim()));
   }
 
   autoSave.schedule(patch, { flush: true });
+  return { written };
 }
 
 /** 版本数量展示辅助（AI 版本历史） */

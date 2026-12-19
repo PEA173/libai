@@ -1,7 +1,8 @@
 /**
  * SecurityInfoPopover.tsx — 对标 Chrome / Edge 的网站信息与安全标识弹窗
  *
- * 点击地址栏锁标时展开，展示证书加密状态、协议信息，并提供「在系统默认浏览器中打开」等快捷操作。
+ * 点击地址栏锁标时展开，展示协议信息，并提供「在系统默认浏览器中打开」等快捷操作。
+ * 本应用拿不到证书链与 TLS 版本，只报地址栏协议本身，不编造证书有效性。
  */
 
 import React from 'react';
@@ -89,7 +90,7 @@ export default function SecurityInfoPopover({ url, children }: SecurityInfoPopov
             {hostname}
           </div>
           <div style={{ fontSize: 11, color: isHttps ? 'var(--ds-success)' : 'var(--ds-warning)' }}>
-            {isHttps ? '连接是安全的' : '非安全连接 (HTTP)'}
+            {isHttps ? 'HTTPS 连接（加密传输）' : '非安全连接 (HTTP)'}
           </div>
         </div>
       </div>
@@ -108,11 +109,11 @@ export default function SecurityInfoPopover({ url, children }: SecurityInfoPopov
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <SafetyCertificateOutlined style={{ color: isHttps ? 'var(--ds-success)' : 'var(--ds-text-tertiary)' }} />
-          <span>{isHttps ? '证书有效 (由受信任机构签发)' : '未启用 SSL/TLS 加密'}</span>
+          <span>{isHttps ? '证书详情本应用未读取，无法在此核验' : '未启用 SSL/TLS 加密'}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--ds-text-secondary)' }}>
           <LockFilled style={{ fontSize: 11 }} />
-          <span>协议: {isHttps ? 'HTTPS (TLS 1.3 传输加密)' : 'HTTP (明文传输)'}</span>
+          <span>协议: {isHttps ? 'HTTPS（TLS 版本未读取）' : 'HTTP (明文传输)'}</span>
         </div>
       </div>
 

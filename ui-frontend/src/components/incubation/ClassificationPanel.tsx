@@ -8,7 +8,7 @@
  * genre 自动生成「频道-分类」组合串，兼容书架等下游模块展示。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App, Radio, Select, Tag, Tooltip, Alert, Button, Modal, Spin, Input, Space, Segmented, Checkbox } from 'antd';
+import { App, Radio, Select, Tag, Tooltip, Alert, Button, Modal, Spin, Input, InputNumber, Space, Segmented, Checkbox } from 'antd';
 import { TagsOutlined, LockOutlined, RobotOutlined, ReloadOutlined, CheckOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import type { IncubationProject, ProjectBlueprint } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
@@ -197,7 +197,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   const marketLoadedKeyRef = useRef('');
   const [customGenres, setCustomGenres] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem('libai_custom_thesis_genres');
+      const raw = localStorage.getItem(`libai_custom_thesis_genres_${bp.story_length === 'short' ? 'short' : 'long'}`);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
     } catch {
@@ -206,7 +206,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
   });
   const [customTags, setCustomTags] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem('libai_custom_thesis_tags');
+      const raw = localStorage.getItem(`libai_custom_thesis_tags_${bp.story_length === 'short' ? 'short' : 'long'}`);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
     } catch {
@@ -296,6 +296,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
       const combos = generateCombinations(
         {
           mode: targetMode,
+          storyLength: bp.story_length === 'short' ? 'short' : 'long',
           channel,
           category: bp.category,
           lockedGenres: effLockedG,
@@ -325,7 +326,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
       setPickedGenres(keepG);
       setPickedTags(keepT);
     },
-    [exploreMode, channel, bp.category, bp.core_genres, bp.key_tags, marketHeat, marketSampleCount, customGenres, customTags],
+    [exploreMode, channel, bp.category, bp.core_genres, bp.key_tags, bp.story_length, marketHeat, marketSampleCount, customGenres, customTags],
   );
 
   const handleAddCustomTerm = () => {
@@ -334,7 +335,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     if (customKind === 'genre') {
       const nextCustom = Array.from(new Set([...customGenres, term]));
       setCustomGenres(nextCustom);
-      try { localStorage.setItem('libai_custom_thesis_genres', JSON.stringify(nextCustom)); } catch (err) { console.warn('保存自定义流派失败:', err); }
+      try { localStorage.setItem(`libai_custom_thesis_genres_${bp.story_length === 'short' ? 'short' : 'long'}`, JSON.stringify(nextCustom)); } catch (err) { console.warn('保存自定义流派失败:', err); }
       const nextLocked = Array.from(new Set([...lockedGenresRef.current, term]));
       lockedGenresRef.current = nextLocked;
       setLockedExploreGenres(nextLocked);
@@ -345,7 +346,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     } else {
       const nextCustom = Array.from(new Set([...customTags, term]));
       setCustomTags(nextCustom);
-      try { localStorage.setItem('libai_custom_thesis_tags', JSON.stringify(nextCustom)); } catch (err) { console.warn('保存自定义标签失败:', err); }
+      try { localStorage.setItem(`libai_custom_thesis_tags_${bp.story_length === 'short' ? 'short' : 'long'}`, JSON.stringify(nextCustom)); } catch (err) { console.warn('保存自定义标签失败:', err); }
       const nextLocked = Array.from(new Set([...lockedTagsRef.current, term]));
       lockedTagsRef.current = nextLocked;
       setLockedExploreTags(nextLocked);
@@ -406,7 +407,8 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     const len = next.story_length ?? storyLength;
     const ch = (next.channel ?? channel) as ChannelKey | '';
     const cat = next.category !== undefined ? next.category : bp.category;
-    next.genre = ch && cat ? (len === 'short' ? cat : `${channelName(ch)}-${cat}`) : '';
+    // genre 全线同一口径：短篇「短篇-题材」（不依赖频道），长篇「频道-分类」
+    next.genre = len === 'short' ? (cat ? `短篇-${cat}` : '') : (ch && cat ? `${channelName(ch)}-${cat}` : '');
     autoSave.schedule({ blueprint: next as ProjectBlueprint });
   };
 
@@ -729,6 +731,33 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
                 size="small"
               />
             </div>
+          )}
+          {storyLength === 'short' && (
+            <>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>目标总字数（真生效）</span>
+                <InputNumber
+                  size="small"
+                  min={3000}
+                  max={50000}
+                  step={1000}
+                  value={bp.short_target_words || 12000}
+                  onChange={(v) => savePatch({ short_target_words: Number(v) || 12000 })}
+                  style={{ width: 130 }}
+                />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>分节数（真生效）</span>
+                <InputNumber
+                  size="small"
+                  min={3}
+                  max={30}
+                  value={bp.short_section_count || 8}
+                  onChange={(v) => savePatch({ short_section_count: Number(v) || 8 })}
+                  style={{ width: 90 }}
+                />
+              </div>
+            </>
           )}
           {storyLength !== 'short' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

@@ -158,15 +158,19 @@ class LearningPipelineService:
             all_relations: List[Dict[str, Any]] = []
             all_worldview: List[Dict[str, Any]] = []
             chapter_reports: List[Dict[str, Any]] = []
+            failed_chapters: List[int] = []
 
             for ch_num in sampled_chapters:
                 try:
                     chapter_data = await self._ndb.get_chapter(novel_id, ch_num)
                     if not chapter_data:
+                        failed_chapters.append(ch_num)
                         continue
 
                     analysis = await self._analyze_chapter(chapter_data, novel_info)
 
+                    if not analysis:
+                        failed_chapters.append(ch_num)
                     if analysis:
                         chapter_reports.append(
                             {
@@ -214,6 +218,7 @@ class LearningPipelineService:
 
                 except Exception as e:
                     logger.error(f"[LearnPipeline] 章节 {ch_num} 分析失败: {e}")
+                    failed_chapters.append(ch_num)
                     continue
 
             # ── 5. 入库（原子事务） ──
@@ -227,9 +232,19 @@ class LearningPipelineService:
             )
 
             elapsed = round(time.time() - start_time, 2)
+            # 全军覆没不许报成功（批2D 前每章都失败也 success=True + 「战略分析完成」）
+            all_failed = bool(sampled_chapters) and len(chapter_reports) == 0
+            fail_note = (
+                f"其中 {len(failed_chapters)} 章分析失败（第"
+                + "、".join(str(c) for c in failed_chapters[:10])
+                + ("章等" if len(failed_chapters) > 10 else "章")
+                + "），未产出结果。"
+            ) if failed_chapters else ""
 
             return {
-                "success": True,
+                "success": not all_failed,
+                "failed_chapters": failed_chapters,
+                "analyzed_chapters_count": len(chapter_reports),
                 "novel_id": novel_id,
                 "novel_title": novel_title,
                 "total_chapters": total_chapters,
@@ -241,9 +256,11 @@ class LearningPipelineService:
                 "saved_records": saved_count,
                 "elapsed_seconds": elapsed,
                 "msg": (
-                    f"战略分析完成！共抽样 {len(sampled_chapters)} 章进行深度反向解构，"
+                    f"分析未完成：抽样 {len(sampled_chapters)} 章全部失败，没有产出。{fail_note}"
+                    if all_failed else
+                    f"分析完成：抽样 {len(sampled_chapters)} 章，成功分析 {len(chapter_reports)} 章，"
                     f"提取伏笔 {len(all_foreshadowings)} 条、人物关系 {len(all_relations)} 条，"
-                    f"耗时 {elapsed}s。"
+                    f"耗时 {elapsed}s。{fail_note}"
                 ),
             }
 
@@ -595,14 +612,19 @@ class LearningPipelineService:
                 book_title = novel_info.get("title", "")
                 author = novel_info.get("author", "")
 
+                _lc = await db.execute("PRAGMA table_info(learning_book_cards)")
+                if "novel_id" not in [r["name"] for r in await _lc.fetchall()]:
+                    await db.execute(
+                        "ALTER TABLE learning_book_cards ADD COLUMN novel_id TEXT DEFAULT ''")
                 await db.execute(
                     """
                     INSERT INTO learning_book_cards
-                        (book_title, author, chapter_title, structure_analysis,
+                        (novel_id, book_title, author, chapter_title, structure_analysis,
                          character_arcs, writing_techniques)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
+                        novel_id,
                         book_title,
                         author,
                         f"战略抽样分析（{len(chapter_reports)}章）",

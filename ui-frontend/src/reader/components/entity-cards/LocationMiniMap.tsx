@@ -86,7 +86,7 @@ export function LocationMiniMap({ profile, onEntityClick }: LocationMiniMapProps
                   cx={cx}
                   cy={childY - 4}
                   r={4}
-                  className={item.isCurrent ? "fill-green-500" : "fill-muted-foreground/50"}
+                  className={item.isCurrent ? "fill-[var(--ds-success)] dark:fill-green-500" : "fill-muted-foreground/50"}
                 />
                 <text
                   x={cx}

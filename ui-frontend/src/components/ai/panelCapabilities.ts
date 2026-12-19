@@ -19,7 +19,7 @@
  * 测试立刻红——这样「一致」是被结构保证的，不是靠人记得。
  */
 
-export type AiPanelId = 'global' | 'incubation' | 'creative';
+export type AiPanelId = 'global' | 'creative';
 
 export interface AiPanelFileSpec {
   id: AiPanelId;
@@ -31,7 +31,6 @@ export interface AiPanelFileSpec {
 
 export const AI_PANEL_FILES: readonly AiPanelFileSpec[] = [
   { id: 'global', label: '全局 AI 面板', file: 'components/GlobalAIAssistant.tsx' },
-  { id: 'incubation', label: '孵化 AI 副驾', file: 'components/incubation/AICopilotPanel.tsx' },
   { id: 'creative', label: '创作 AI 面板', file: 'views/editor/AIChatPanel.tsx' },
 ] as const;
 
@@ -92,15 +91,6 @@ export const AI_PANEL_CAPABILITIES: readonly AiPanelCapabilitySpec[] = [
     importFrom: ['@/components/ai/ComposerBar', '@/components/ai/AiPanelAnatomy', './AiPanelAnatomy'],
     dom: { kind: 'capability', value: 'attach' },
     exempt: {
-      // T-375：豁免原来是漏的 —— 孵化面板同样没有附件通道（AICopilotPanel 的 ComposerBar
-      // 不传 onAttach），清单却只给创作写了豁免。补上后「声明 = 事实」由测试保证。
-      // T-409：这两条**复核后仍然成立**（不是没人修）：豁免的成立条件是「后端通道能不能收附件」，
-      // 而 /incubate/assistant/chat 与 /ai/chat 至今都没有附件入参。卡号写进理由里，
-      // 由 t409 的测试强制「每条豁免都必须带卡号」，免得以后变成无主的永久豁免。
-      incubation:
-        '孵化对话通道（runAssistantChat → /incubate/assistant/chat）没有附件传输能力；' +
-        '按「能用的才展示」纪律不放大按钮，也不假装能传。要补就先补后端通道，再删掉这条豁免。' +
-        '［卡号 T-375（补记豁免）/ T-409（复核仍成立）］',
       creative:
         '创作面板的发送通道（ChapterEditor.handleSendMessage → /ai/chat）没有附件传输能力；' +
         '按「能用的才展示」纪律不放大按钮，也不假装能传。要补就先补后端通道，再删掉这条豁免。' +
@@ -116,7 +106,7 @@ export const AI_PANEL_CAPABILITIES: readonly AiPanelCapabilitySpec[] = [
   },
   {
     key: 'web-search',
-    name: '联网开关（输入卡底行 · 自判 / 强制 / 关）',
+    name: '联网开关（输入卡底行 · 自动 / 强制 / 关）',
     owner: 'components/ai/ComposerWebSearchToggle.tsx',
     importFrom: ['@/components/ai/ComposerWebSearchToggle'],
     // 三态照后端 ai.py:1889 的 web_flag（None / True / False），DOM 标记由共享件自己写
@@ -172,7 +162,7 @@ export const AI_PANEL_CAPABILITIES: readonly AiPanelCapabilitySpec[] = [
     key: 'memory',
     name: '记忆胶囊入口',
     owner: 'components/ai/MemoryCapsule.tsx',
-    importFrom: ['@/components/ai/MemoryCapsuleEntry', '@/components/ai/MemoryCapsule', './MemoryCapsule'],
+    importFrom: ['@/components/ai/MemoryCapsuleEntry', '@/components/ai/MemoryCapsule', './MemoryCapsule', '@/components/ai/assistant/AssistantMemoryDrawer', './ai/assistant'],
     dom: { kind: 'capability', value: 'memory' },
   },
 ] as const;
@@ -183,26 +173,21 @@ export const AI_PANEL_CAPABILITIES: readonly AiPanelCapabilitySpec[] = [
  */
 export const AI_PANEL_BUSINESS_DIFFS: readonly { key: string; name: string; why: string }[] = [
   {
-    key: 'stage-tasks',
-    name: '阶段任务 chip（孵化）',
-    why: '孵化按阶段给 3 个预置任务，任务内容来自 constants/incubationStageTasks，属业务数据，三处不可能同名',
-  },
-  {
     key: 'context-inject',
     name: '上下文注入（引用上文 / @锚定 / 跨书参考）',
-    why: '三处读的上下文不同：全局读当前页面，孵化读阶段草稿 + 全项目诊断，创作读章节正文 + 锚定',
+    why: '两处读的上下文不同：全局读当前页面（孵化页由全局面板承接阶段上下文），创作读章节正文 + 锚定',
   },
   {
     key: 'anchors',
     name: '引用上文 / 群聊胶囊',
     why:
-      '创作面板是 @锚定 + 跨书参考，全局面板是引用上下文 + 群聊，孵化是阶段任务；能力集不同，不统一。' +
+      '创作面板是 @锚定 + 跨书参考，全局面板是引用上下文 + 群聊；能力集不同，不统一。' +
       '（联网曾经也在这条差异里 —— T-364 已统一成输入卡底行的共享件，见上面的 web-search）',
   },
   {
     key: 'business-actions',
     name: '业务动作（采纳候选 / 插入正文 / 生图）',
-    why: '各面板的落点不同：孵化写阶段草稿，创作插入章节正文，全局只做对话',
+    why: '各面板的落点不同：创作插入章节正文，全局只做对话（孵化页亦走全局面板）',
   },
 ] as const;
 

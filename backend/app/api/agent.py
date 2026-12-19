@@ -18,6 +18,7 @@ V15.0 统一 Agent API 端点
 import asyncio
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,6 +116,21 @@ async def authorize_tool_call(payload: dict):
     if not tool:
         return _deny(400, "missing_tool", "缺少 tool 参数")
 
+    # P2-2：技能 allowed-tools 收窄——请求带技能名时，声明外工具拒绝并审计；
+    # 未声明 allowed_tools 的技能不收窄（治理层审计标注，逐步补元数据）。
+    _skill_name = str(payload.get("skill") or "").strip()
+    if _skill_name:
+        from app.core.skill_governance import check_tool_allowed
+
+        _skill_ok, _skill_reason = await asyncio.to_thread(
+            check_tool_allowed, _skill_name, tool
+        )
+        if not _skill_ok:
+            logger.warning("[authorize] 技能越权拒绝 skill=%s tool=%s", _skill_name, tool)
+            return _deny(403, "skill_tool_denied", DENY_BLOCKED_MESSAGE,
+                         {"tool": tool, "skill": _skill_name,
+                          "reason_code": "skill_tool_denied", "reason": _skill_reason})
+
     # T-175：来源标记。插件侧已去掉自调 authorize（避免双重授权/两次往返），
     # 5 条梨侧工具改由内核统一拦，这里用**内核工具名**发起 —— 判定前映射回领域工具名，
     # 保证档位 ceiling / 权限级 / 工作区围栏与 T-045A 逐位一致（同一张表、同一个函数）。
@@ -175,33 +191,70 @@ async def authorize_tool_call(payload: dict):
     #     命中已批准工单（单次有效 + 过期作废）⇒ 放行；永久允许只按工具，没有"全部允许"；
     #   · 免确认档：直接放行，但每一次写操作都落审计（工具名 / 参数摘要 / 路径 / 结果）。
     # 档位只来自服务端 settings（每次现读），请求体里任何 "mode"/"permission" 字段都不采信。
-    # T-142 的两个领域写工具（save_chapter_content / outline.update）在非只读档下仍走它们
-    # 自己的**一次性凭据**通道：执行端点核销凭据那一关不能被我方放行绕过去。
+    # T-142 的两个领域写工具（save_chapter_content / outline.update）批2起与其它写
+    # 同走工单裁决；执行端点仍须核销批准后签发的一次性凭据，不能被放行绕过去。
+    # 外部操控能力未开启：挡下并生成权限确认工单（临时允许 / 总是允许 / 拒绝），
+    # 不走 decide_write（直接干档会误放行），也不让用户去设置页手动开。
+    # 只看不改档下不弹卡：上一层 access_mode 已判死时 err 非空，不进这里；
+    # 这里再显式核一遍档位，只读时硬拒绝不给临时放行后门。
+    if reason == "capability_disabled" and not err:
+        _cap = str((getattr(result, "permission", None) or {}).get("capability") or "")
+        _cap_label = str((getattr(result, "permission", None) or {}).get("capability_label") or _cap)
+        _mode_now = await ai_write_permission.get_mode()
+        if _mode_now == ai_write_permission.MODE_READ_ONLY:
+            return JSONResponse(status_code=200, content={
+                "code": 0, "success": False, "allowed": False,
+                "message": ai_write_permission.TEXT_READ_ONLY,
+                "data": {**payload_data, "reason_code": "read_only_denied", "capability": _cap},
+            })
+        _ticket = ai_write_permission.write_tickets.open(
+            tool=tool_for_gate,
+            arguments=gate_arguments if isinstance(gate_arguments, dict) else {},
+            profile=profile,
+            tier=tier_name,
+            session_id=str(payload.get("session_id") or ""),
+            capability=_cap,
+            summary=f"工具 {tool_for_gate} 属于「{_cap_label}」，当前开关关闭",
+        )
+        await ai_write_permission.audit_write_decision(
+            tool=tool_for_gate,
+            arguments=gate_arguments if isinstance(gate_arguments, dict) else {},
+            mode=_mode_now, outcome="capability_pending_approval", success=False,
+            ticket=_ticket,
+        )
+        return _ai_write_permission_response(
+            {
+                "allowed": False,
+                "code": ai_write_permission.CODE_PENDING_APPROVAL,
+                "message": f"AI 想{_cap_label}，已把确认发到界面上：可选临时允许（仅本次会话）、总是允许或拒绝。",
+                "data": {
+                    "allowed": False,
+                    "permission_mode": _mode_now,
+                    "reason_code": ai_write_permission.CODE_PENDING_APPROVAL,
+                    "outcome": "capability_pending_approval",
+                    "capability": _cap,
+                    "ticket": _ticket.to_public(),
+                },
+            },
+            payload_data,
+        )
     is_write_level = ai_write_permission.is_write_level(
         getattr(result, "permission_level", "")
     )
     if not err and is_write_level:
-        mode_now = await ai_write_permission.get_mode()
-        keep_t142 = (tool_for_gate in DOMAIN_WRITE_TOOLS
-                     and mode_now != ai_write_permission.MODE_READ_ONLY)
-        if not keep_t142:
-            decision = await ai_write_permission.decide_write(
-                tool=tool_for_gate,
-                arguments=gate_arguments if isinstance(gate_arguments, dict) else {},
-                profile=profile,
-                session_id=str(payload.get("session_id") or ""),
-                **{"tier": tier_name},
-            )
-            return _ai_write_permission_response(decision, payload_data)
-
-    # T-142 写面确认通道（甲）：写工具在**门禁判过档位之后**才有资格弹确认框 ——
-    # 只读档 / 档位 ceiling 的拒绝走下面的常规拒绝分支，绝不会因为"要不要确认"被绕过。
-    # 只认显式声明 await_approval=true 的调用方（插件）：老调用方行为逐位不变，
-    # 忘了声明就退化成既有的"需要确认 ⇒ 拒绝"（fail-closed）。
-    if (not err and allowed is False and action_name.startswith("confirm")
-            and payload.get("await_approval") is True
-            and tool_for_gate in DOMAIN_WRITE_TOOLS):
-        return await _authorize_write_with_approval(tool_for_gate, payload, result)
+        if tool_for_gate in DOMAIN_WRITE_TOOLS:
+            # 批2确认链收敛：领域写与其它写同一条工单通道（decide_write），
+            # 甲通道（agent/approvals 挂起等界面订阅）已删。工单批准/免确认
+            # 放行后签发一次性执行凭据，write-tools 核销才执行。
+            return await _authorize_domain_write(tool_for_gate, payload, payload_data)
+        decision = await ai_write_permission.decide_write(
+            tool=tool_for_gate,
+            arguments=gate_arguments if isinstance(gate_arguments, dict) else {},
+            profile=profile,
+            session_id=str(payload.get("session_id") or ""),
+            **{"tier": tier_name},
+        )
+        return _ai_write_permission_response(decision, payload_data)
 
     if err:
         # T-180：err 里的技术原因（如「该工具属于更高档（创作（creative））…」）只进
@@ -975,9 +1028,33 @@ def _gateway_item(meta: dict) -> dict:
     }
 
 
-def _gateway_match_rank(item: dict, query: str) -> tuple:
-    """精确名 > 前缀 > 包含 > 其它；同级按名字排，保证目录顺序稳定可测。"""
+def _gateway_query_tokens(query: str) -> list[str]:
+    """把查询拆成可做包含匹配的词。
+
+    旧实现要求整串 query 是目录项的子串，模型按工具名/多关键词检索时（如
+    ``read_fusion_source_chapter search_fusion_source fusion``）会 0 命中；
+    这里保留整串（精确优先），同时按空格与下划线/连字符/斜杠拆词做兜底。
+    """
+    q = str(query or "").strip().lower()
+    if not q:
+        return []
+    tokens: list[str] = []
+    # 整串优先（精确名/短语）；再按空格切段（保留完整工具名）；最后按下划线等再拆词
+    candidates = [q]
+    for segment in re.split(r"\s+", q):
+        candidates.append(segment)
+        candidates.extend(re.split(r"[_\-/.,:;，。：；、]+", segment))
+    for part in candidates:
+        part = part.strip()
+        if part and len(part) >= 2 and part not in tokens:
+            tokens.append(part)
+    return tokens
+
+
+def _gateway_match_rank(item: dict, query: str, tokens: list[str] | None = None) -> tuple:
+    """精确名 > 前缀 > 包含 > 命中词数（多者优先）；同级按名字排，保证目录顺序稳定可测。"""
     name = item["name"].lower()
+    tokens = _gateway_query_tokens(query) if tokens is None else tokens
     if query and name == query:
         rank = 0
     elif query and name.startswith(query):
@@ -985,7 +1062,12 @@ def _gateway_match_rank(item: dict, query: str) -> tuple:
     elif query and query in name:
         rank = 2
     else:
-        rank = 3
+        hit = sum(1 for tok in tokens if tok in name)
+        if hit == 0:
+            haystack = " ".join((item["name"], item["description"], item["category"])).lower()
+            hit = sum(1 for tok in tokens if tok in haystack)
+        # 命中词越多越靠前；一个都没命中排在最后（调用方已过滤，正常不会出现）
+        rank = 3 + max(0, len(tokens) - hit)
     return (rank, name)
 
 
@@ -1099,6 +1181,7 @@ async def agent_tools_catalog(payload: Optional[dict] = None):
         permissions[item["permission_level"]] = permissions.get(item["permission_level"], 0) + 1
 
     matches = []
+    tokens = _gateway_query_tokens(query)
     for item in all_items:
         if category and item["category"] != category:
             continue
@@ -1106,11 +1189,11 @@ async def agent_tools_catalog(payload: Optional[dict] = None):
             continue
         if query:
             haystack = " ".join((item["name"], item["description"], item["category"])).lower()
-            if query not in haystack:
+            if query not in haystack and not any(tok in haystack for tok in tokens):
                 continue
         matches.append(item)
 
-    matches.sort(key=lambda item: _gateway_match_rank(item, query))
+    matches.sort(key=lambda item: _gateway_match_rank(item, query, tokens))
     selected = matches[:limit]
     if not include_schema:
         selected = [{k: v for k, v in item.items() if k != "parameters"} for item in selected]
@@ -1671,8 +1754,9 @@ class AgentRunResponse(BaseModel):
     success: bool
     response: str = ""
     turn_count: int = 0
-    tool_calls: int = 0
-    tokens_used: int = 0
+    # P1-1：真实计数；None = unknown（拿不到），不填 0 冒充
+    tool_calls: int | None = None
+    tokens_used: int | None = None
     goal_status: str = ""
     session_type: str = ""
     error: str = ""
@@ -1707,7 +1791,7 @@ async def agent_run(request: AgentRunRequest):
     try:
         from app.core import dsh_bridge
         from app.core.agent_tier import tier_for_entry
-        from app.api.ai import _detect_external_client_config_leak
+        from app.api.ai import _detect_external_client_config_leak, _engine_user_message
 
         session_type_str = "conversational" if request.session_type == "chat" else "creative"
         prompt_parts: list[str] = []
@@ -1726,17 +1810,23 @@ async def agent_run(request: AgentRunRequest):
         prompt_parts.append(str(request.message or "").strip())
         full_prompt = "\n\n".join(p for p in prompt_parts if p)
 
+        # T-013c：档位只能来自服务端入口键（tier_for_entry("agent_run")），
+        # 不得按请求体 session_type 自报；开关关闭时为 None（走默认档）。
         dsh_res = await dsh_bridge.run_assistant_task(
             full_prompt,
-            tier=tier_for_entry("agent_run") or ("global" if request.session_type == "chat" else "creative"),
+            tier=tier_for_entry("agent_run"),
             novel_id=request.novel_id,
             chat_session_id=str(request.session_id or ""),
         )
         if not dsh_res.ok:
+            _status = str(getattr(dsh_res, "status", "") or "")
+            # 界面文案纪律：失败提示中性化，不回显端点 / 状态码 / 内部原因
+            neutral = _engine_user_message(_status)
             return AgentRunResponse(
                 success=False,
-                error=str(dsh_res.reason or dsh_res.status or "内核执行失败"),
-                goal_status="failed",
+                response=neutral if _status == dsh_bridge.STATUS_GATE_UNREACHABLE else "",
+                error=neutral,
+                goal_status="error",
                 session_type=session_type_str,
             )
 
@@ -1755,9 +1845,9 @@ async def agent_run(request: AgentRunRequest):
             success=True,
             response=reply,
             turn_count=max(1, len(dsh_res.attempts or ())),
-            tool_calls=0,
-            tokens_used=0,
-            goal_status="completed",
+            tool_calls=getattr(dsh_res, "tool_calls", None),
+            tokens_used=getattr(dsh_res, "tokens_used", None),
+            goal_status="complete",
             session_type=session_type_str,
         )
 
@@ -1979,123 +2069,6 @@ async def update_custom_author_rules(payload: CustomAuthorRulesUpdate):
         raise HTTPException(status_code=500, detail="保存规则失败，请稍后再试")
 
 
-# ============================================================
-# 钩子管理端点
-# ============================================================
-
-@agent_router.get("/agent/hooks")
-async def agent_hooks():
-    """获取已注册钩子列表"""
-    try:
-        from app.core.plugin_hooks import get_hook_manager
-
-        hooks = get_hook_manager()
-        registered = hooks.get_registered_hooks()
-
-        hook_list = [
-            {"hook_name": name, "handlers": handlers}
-            for name, handlers in registered.items()
-        ]
-        total = sum(len(h) for h in registered.values())
-
-        return {
-            "success": True,
-            "hooks": hook_list,
-            "total": total,
-        }
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-class HookRegisterRequest(BaseModel):
-    """注册自定义钩子请求"""
-    hook_name: str = Field(..., description="钩子点名称 (如 pre_llm_call, on_compact 等)")
-    handler_name: str = Field(..., description="处理器名称 (唯一标识)")
-    action_type: str = Field(..., description="动作类型: prompt_inject / log")
-    params: dict = Field(default_factory=dict, description="动作参数")
-    priority: int = Field(default=50, description="优先级 (数字越小越先执行)")
-
-
-class HookUnregisterRequest(BaseModel):
-    """注销自定义钩子请求"""
-    handler_name: str = Field(..., description="要注销的处理器名称")
-
-
-@agent_router.post("/agent/hooks")
-async def agent_hook_register(request: HookRegisterRequest):
-    """注册自定义钩子处理器"""
-    try:
-        from app.core.plugin_hooks import register_custom_hook, get_hook_manager
-
-        # 验证钩子点名称
-        valid_names = get_hook_manager()._valid_hook_names
-        if request.hook_name not in valid_names:
-            return {
-                "success": False,
-                "error": f"未知钩子点: {request.hook_name}",
-                "valid_hook_names": list(valid_names),
-            }
-
-        # 验证动作类型
-        valid_actions = ("prompt_inject", "log")
-        if request.action_type not in valid_actions:
-            return {
-                "success": False,
-                "error": f"未知动作类型: {request.action_type}",
-                "valid_actions": list(valid_actions),
-            }
-
-        ok = register_custom_hook(
-            hook_name=request.hook_name,
-            handler_name=request.handler_name,
-            action_type=request.action_type,
-            params=request.params,
-            priority=request.priority,
-        )
-
-        if ok:
-            return {"success": True, "message": f"钩子 {request.handler_name} 已注册到 {request.hook_name}"}
-        else:
-            return {"success": False, "error": "注册失败，请检查参数"}
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-@agent_router.delete("/agent/hooks/{handler_name}")
-async def agent_hook_unregister(handler_name: str):
-    """注销自定义钩子处理器"""
-    try:
-        from app.core.plugin_hooks import unregister_custom_hook
-
-        ok = unregister_custom_hook(handler_name)
-        if ok:
-            return {"success": True, "message": f"钩子 {handler_name} 已注销"}
-        else:
-            return {"success": False, "error": f"未找到自定义钩子: {handler_name}（内置钩子不可注销）"}
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-@agent_router.get("/agent/hooks/custom")
-async def agent_hooks_custom():
-    """获取所有自定义注册的钩子"""
-    try:
-        from app.core.plugin_hooks import get_custom_hooks
-
-        custom = get_custom_hooks()
-        return {
-            "success": True,
-            "custom_hooks": custom,
-            "total": len(custom),
-        }
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
 @agent_router.get("/agent/status")
 async def agent_status():
     """获取 Agent 完整状态"""
@@ -2103,25 +2076,11 @@ async def agent_status():
         from app.core.creative_agent_loop import get_agent_loop
         from app.services.goal_manager import get_goal_manager
         from app.core.tool_policy import get_tool_policy_pipeline
-        from app.core.plugin_hooks import get_hook_manager
 
         loop = get_agent_loop()
         gm = get_goal_manager()
         pipeline = get_tool_policy_pipeline()
-        hooks = get_hook_manager()
 
-        # V16: 获取新钩子系统的统计信息
-        hook_stats = hooks.get_stats()
-        total_hooks = sum(s.get("registered", 0) for s in hook_stats.values())
-        hooks_by_name = {name: s.get("registered", 0) for name, s in hook_stats.items() if s.get("registered", 0) > 0}
-
-        # V16: 尝试获取新 hook_system 的统计
-        new_hook_stats = {}
-        try:
-            from app.services.hook_system import hook_system
-            new_hook_stats = hook_system.get_stats()
-        except Exception as exc:
-            logger.debug("[agent] Suppressed: %s", exc)
 
         return {
             "success": True,
@@ -2135,12 +2094,6 @@ async def agent_status():
             },
             "goal_manager": gm.get_status(),
             "tool_policy": pipeline.get_status(),
-            "hooks": {
-                "total_hooks": total_hooks,
-                "hooks_by_name": hooks_by_name,
-                "hook_details": hook_stats,
-                "new_hook_system": new_hook_stats,
-            },
         }
 
     except Exception as e:
@@ -2351,7 +2304,7 @@ async def agent_audit_stats():
 
 
 # ============================================================
-# T-142 写面确认通道（甲：门禁挂起等人工确认）
+# T-142 领域写面（批2：确认并入工单通道，执行凭据一次性核销）
 # ------------------------------------------------------------
 # 本段是"AI 真的能改稿"的唯一入口。三条硬边界写在这里，别处不许开口子：
 #   ① 写工具的**执行**只有一个端点：POST /api/agent/write-tools/{tool}，
@@ -2383,7 +2336,6 @@ WRITE_NEED_CONFIRM_TEXT = "这一步需要你确认后才能执行"
 WRITE_TIMEOUT_TEXT = "等了太久没有确认，这次改动没有执行"
 WRITE_REJECTED_TEXT = "你拒绝了这次改动，没有执行"
 WRITE_NOT_RUN_TEXT = "这次改动没有执行"
-WRITE_NO_WINDOW_TEXT = "这一步需要你确认后才能执行（现在没有可用的界面在等确认）"
 WRITE_TARGET_CHANGED_TEXT = "原来要改的内容已经变了，请重新发起这次改动"
 
 
@@ -2426,34 +2378,21 @@ async def _pre_image_fingerprint(tool_name: str, arguments: Dict) -> str:
     return write_approval_fingerprint((pre or {}).get("before") or {})
 
 
-async def _start_write_approval(*, tool_name: str, arguments: Dict, profile: str,
-                                tier_name: str, session_id: str, novel_id: int,
-                                scope_novel_id: str):
-    """登记一条待确认写操作（摘要 + 目标指纹 + 落库 + 广播给界面）。"""
-    from app.core.agent_runtime import describe_write_action, write_approvals
+async def _authorize_domain_write(tool_for_gate: str, payload: dict,
+                                  payload_data: Dict) -> JSONResponse:
+    """领域写裁决（批2收敛）：decide_write 工单是唯一确认通道。
 
-    summary = await describe_write_action(tool_name, arguments)
-    summary["pre_image_fp"] = await _pre_image_fingerprint(tool_name, arguments)
-    return await write_approvals.open(
-        tool_name=tool_name, arguments=arguments, summary=summary,
-        profile=profile, session_id=session_id,
-        novel_id=novel_id or str(summary.get("novel_id") or ""),
-        scope_novel_id=scope_novel_id,
-        **{"tier": tier_name},
-    )
-
-
-async def _authorize_write_with_approval(tool_for_gate: str, payload: dict, verdict) -> JSONResponse:
-    """写工具的确认通道（甲）：登记 → 广播 → 挂起等 → 确认签发一次性凭据。
-
-    · 没有界面在等（listener_count==0）⇒ **不等**，立刻按"需要确认"拒绝：
-      每个写调用空转 60 秒会把 AI 变成一个看起来卡死的助手，而结论不会更好。
-      记录已经落库，用户在界面上能看到它，并用「重试」重新提起。
-    · 超时 ⇒ 拒绝（fail-closed），记录留 timeout，handler 一次都没被调用。
+    · 免确认/永久允许/已批准重试 ⇒ 当场签发一次性执行凭据放行；
+    · 需确认 ⇒ 开工单（界面工单卡轮询 pending 上屏，不依赖任何订阅）；
+      调用方声明 await_approval 时挂起等工单裁决，批准即 claim 并签凭据，
+      拒绝/超时不执行（超时工单仍 pending，用户之后批准、模型重试可 claim）；
+    · 只读/越界等拒绝原样返回 decide_write 结论。
+    pre-image 指纹在裁决前捕获：确认期间目标被改，执行端点拒绝硬改。
     """
+    import asyncio as _asyncio
+
     from app.core.agent_runtime import (
-        WRITE_APPROVAL_AUDIT_TEXT,
-        WriteApprovalStatus,
+        describe_write_action,
         write_approval_timeout_s,
         write_approvals,
     )
@@ -2465,72 +2404,104 @@ async def _authorize_write_with_approval(tool_for_gate: str, payload: dict, verd
     session_id = str(body.get("session_id") or "").strip()
     scope_novel_id = str(body.get("scope_novel_id") or "").strip()
     tier_name = PROFILE_TIERS.get(profile, "")
-    novel_id = str(arguments.get("novel_id") or "").strip()
+    summary = await describe_write_action(tool_for_gate, arguments)
+    summary["pre_image_fp"] = await _pre_image_fingerprint(tool_for_gate, arguments)
 
-    record = await _start_write_approval(
-        tool_name=tool_for_gate, arguments=arguments, profile=profile, tier_name=tier_name,
-        session_id=session_id, novel_id=novel_id, scope_novel_id=scope_novel_id,
-    )
-    public = record.to_public()
-
-    if write_approvals.listener_count() == 0:
+    async def _mint(ticket_id: str = "") -> JSONResponse:
+        record = await write_approvals.mint_confirmed(
+            tool_name=tool_for_gate, arguments=arguments, summary=summary,
+            profile=profile, session_id=session_id,
+            novel_id=str(arguments.get("novel_id") or summary.get("novel_id") or ""),
+            scope_novel_id=scope_novel_id, **{"tier": tier_name},
+        )
         await _audit_write_approval(
-            record, outcome="未确认", message="没有界面在等确认，未执行", success=False,
-        )
-        logger.warning(
-            "[WriteApproval] 无监听界面，直接按需要确认拒绝 tool=%s approval=%s",
-            tool_for_gate, record.approval_id,
-        )
-        return JSONResponse(status_code=200, content={
-            "code": 0, "success": False, "allowed": False,
-            "message": WRITE_NO_WINDOW_TEXT,
-            "data": {"need_approval": True, "approval": public,
-                     "reason_code": "needs_human_approval"},
+            record, outcome="已确认并执行", message="", success=True)
+        data = dict(payload_data)
+        data.update({
+            "permission_level": "WRITE",
+            "approval_token": record.token,
+            "approval": record.to_public(),
+            "ticket_id": ticket_id,
+            "reason": "已确认",
         })
-
-    decided = await write_approvals.wait(record, timeout_s=write_approval_timeout_s())
-    status = decided.status
-    public = decided.to_public()
-
-    if status == WriteApprovalStatus.CONFIRMED.value:
-        await _audit_write_approval(
-            decided,
-            outcome=WRITE_APPROVAL_AUDIT_TEXT.get(status, "已确认并执行"),
-            message="", success=True,
-        )
-        logger.info("[WriteApproval] 已确认 tool=%s approval=%s", tool_for_gate, record.approval_id)
         return JSONResponse(status_code=200, content={
             "code": 0, "success": True, "allowed": True, "message": "放行",
-            "data": {
-                "tool": record.tool_name,
-                "gated_tool": tool_for_gate,
-                "profile": profile,
-                "tier": tier_name,
-                "permission_level": "WRITE",
-                "approval_token": decided.token,
-                "approval": public,
-                "reason": "已确认",
-            },
+            "verdict": "approved", "ticket_id": ticket_id, "data": data,
         })
 
-    message = WRITE_TIMEOUT_TEXT if status == WriteApprovalStatus.TIMEOUT.value else WRITE_REJECTED_TEXT
-    # 审计用「哪一种结局」（已拒绝 / 确认超时），不借界面文案 —— 界面那句说的是
-    # "你看到什么"，事后复核要的是能分辨"拒绝"和"没人点"，两者不许混成一句话。
-    await _audit_write_approval(
-        decided,
-        outcome=WRITE_APPROVAL_AUDIT_TEXT.get(status, "未执行"),
-        message=message, success=False,
+    decision = await ai_write_permission.decide_write(
+        tool=tool_for_gate, arguments=arguments, profile=profile,
+        session_id=session_id, summary=str(summary.get("digest") or ""),
+        **{"tier": tier_name},
     )
-    logger.warning(
-        "[WriteApproval] 未执行 tool=%s approval=%s status=%s",
-        tool_for_gate, record.approval_id, status,
-    )
-    return JSONResponse(status_code=200, content={
-        "code": 0, "success": False, "allowed": False,
-        "message": message,
-        "data": {"need_approval": status == WriteApprovalStatus.TIMEOUT.value,
-                 "approval": public, "reason_code": status},
-    })
+    if decision.get("allowed"):
+        ticket = (decision.get("data") or {}).get("ticket") or {}
+        return await _mint(str(ticket.get("ticket_id") or ""))
+    if decision.get("code") != ai_write_permission.CODE_PENDING_APPROVAL:
+        return _ai_write_permission_response(decision, payload_data)
+
+    ticket = (decision.get("data") or {}).get("ticket") or {}
+    ticket_id = str(ticket.get("ticket_id") or "")
+    if body.get("await_approval") is not True or not ticket_id:
+        resp = _ai_write_permission_response(decision, payload_data)
+        return resp
+
+    deadline = time.monotonic() + write_approval_timeout_s()
+    while True:
+        status, live = ai_write_permission.write_tickets.poll(ticket_id)
+        if status == ai_write_permission.STATUS_APPROVED:
+            claimed = ai_write_permission.write_tickets.claim(
+                tool_for_gate, arguments, session_id=session_id)
+            if claimed is not None:
+                return await _mint(ticket_id)
+            break
+        if status == ai_write_permission.STATUS_DENIED:
+            await _audit_domain_write_outcome(
+                tool_for_gate, summary, session_id, outcome="已拒绝",
+                message=WRITE_REJECTED_TEXT)
+            return JSONResponse(status_code=200, content={
+                "code": 0, "success": False, "allowed": False,
+                "message": WRITE_REJECTED_TEXT, "verdict": "denied",
+                "ticket_id": ticket_id,
+                "data": {**payload_data, "need_approval": False,
+                         "ticket": live.to_public() if live else ticket,
+                         "reason_code": "denied"},
+            })
+        if status in (ai_write_permission.STATUS_EXPIRED,
+                      ai_write_permission.STATUS_CONSUMED) or live is None:
+            break
+        if time.monotonic() >= deadline:
+            await _audit_domain_write_outcome(
+                tool_for_gate, summary, session_id, outcome="确认超时",
+                message=WRITE_TIMEOUT_TEXT)
+            return JSONResponse(status_code=200, content={
+                "code": 0, "success": False, "allowed": False,
+                "message": WRITE_TIMEOUT_TEXT, "verdict": "approval_timeout",
+                "ticket_id": ticket_id,
+                "data": {**payload_data, "need_approval": True,
+                         "ticket": live.to_public() if live else ticket,
+                         "reason_code": "approval_timeout"},
+            })
+        await _asyncio.sleep(0.2)
+    return _ai_write_permission_response(decision, payload_data)
+
+
+async def _audit_domain_write_outcome(tool_name: str, summary: Dict, session_id: str,
+                                      *, outcome: str, message: str) -> None:
+    """拒绝/超时审计（无执行凭据记录时的人话审计行）。"""
+    from app.core.agent_runtime import audit_tool_call
+
+    try:
+        await audit_tool_call(
+            tool_name=tool_name,
+            arguments={"summary": str(summary.get("digest") or "")},
+            result={"outcome": outcome, "target": summary.get("target", "")},
+            error=message, success=False, session_id=session_id,
+            novel_id=_coerce_int(summary.get("novel_id")),
+            permission_level="WRITE",
+        )
+    except Exception as exc:  # noqa: BLE001 - 审计旁路
+        logger.warning("[DomainWrite] 审计写入失败 tool=%s: %s", tool_name, exc)
 
 
 # ------------------------------------------------------------
@@ -2680,182 +2651,6 @@ async def agent_domain_write_tool(tool_name: str, payload: Optional[dict] = None
 
 
 # ------------------------------------------------------------
-# 待确认记录：回看 / 确认 / 拒绝 / 重试 / 丢弃
-# ------------------------------------------------------------
-
-@agent_router.get("/agent/approvals")
-async def agent_approval_list(status: str = "", limit: int = 20):
-    """待确认/已超时记录列表（界面回看与重试都读这里；丢弃过的不再提示）。"""
-    from app.core.agent_runtime import write_approvals
-
-    records = await write_approvals.list(status=status.strip() or None,
-                                         limit=max(1, min(int(limit or 20), 100)))
-    return JSONResponse(status_code=200, content={
-        "code": 0, "success": True,
-        "data": {"count": len(records), "items": [r.to_public() for r in records]},
-    })
-
-
-@agent_router.get("/agent/approvals/stream")
-async def agent_approval_stream():
-    """确认事件流：界面上那张确认框的数据源（SSE）。
-
-    订阅本身就等于"有一个界面在等确认" —— 没有订阅者时门禁不会挂起（见
-    _authorize_write_with_approval）：宁可立刻说"需要你确认"，也不空转 60 秒。
-    """
-    import json as _json
-
-    from fastapi.responses import StreamingResponse
-
-    from app.core.agent_runtime import write_approvals
-
-    queue = write_approvals.subscribe()
-
-    async def _events():
-        try:
-            yield "data: " + _json.dumps({"type": "ready"}, ensure_ascii=False) + "\n\n"
-            while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except asyncio.TimeoutError:
-                    yield ": keep-alive\n\n"  # 心跳，兼作断线探测
-                    continue
-                yield "data: " + _json.dumps(event, ensure_ascii=False) + "\n\n"
-        finally:
-            write_approvals.unsubscribe(queue)
-
-    return StreamingResponse(_events(), media_type="text/event-stream",
-                             headers={"cache-control": "no-cache",
-                                      "x-accel-buffering": "no"})
-
-
-@agent_router.post("/agent/approvals/{approval_id}/decision")
-async def agent_approval_decision(approval_id: str, payload: Optional[dict] = None):
-    """界面上的「确认」/「拒绝」。
-
-    · 有人正在等（甲：门禁挂起中）⇒ 只做决定，凭据随挂起的那次调用返回；
-    · 没人等（「重试」重新提起的记录）⇒ 由服务端代执行：核销新凭据 → 同一条
-      写链路（门禁/围栏/pre-image/审计），用户点确认就是这次执行的授权。
-    """
-    from app.core.agent_runtime import WriteApprovalStatus, write_approvals
-
-    body = payload if isinstance(payload, dict) else {}
-    decision = str(body.get("decision") or "approve").strip().lower()
-    approve = decision in ("approve", "approved", "confirm", "yes", "确认", "允许")
-    if decision in ("reject", "rejected", "deny", "no", "拒绝"):
-        approve = False
-
-    live_waiter = approval_id in getattr(write_approvals, "_waiters", {})
-    record = await write_approvals.decide(approval_id, approve)
-    if record is None:
-        return JSONResponse(status_code=404, content={
-            "code": 404, "success": False, "message": "这条待确认记录已经不在了，请重新发起",
-            "data": {},
-        })
-
-    if not approve:
-        await _audit_write_approval(record, outcome="已拒绝", message=WRITE_REJECTED_TEXT,
-                                    success=False)
-        return JSONResponse(status_code=200, content={
-            "code": 0, "success": True, "message": WRITE_REJECTED_TEXT,
-            "data": {"approval": record.to_public(), "executed": False},
-        })
-
-    if live_waiter:
-        return JSONResponse(status_code=200, content={
-            "code": 0, "success": True, "message": "已确认",
-            "data": {"approval": record.to_public(), "executed": False,
-                     "note": "确认已生效，正在由发起方执行"},
-        })
-
-    # 无人等待 ⇒ 服务端代执行（重试路径）
-    outcome = await _execute_approved_record(record)
-    return JSONResponse(status_code=200, content={
-        "code": 0 if outcome.get("ok") else 1,
-        "success": bool(outcome.get("ok")),
-        "message": outcome.get("message") or "",
-        "data": {"approval": (await write_approvals.get(approval_id)).to_public(),
-                 "executed": bool(outcome.get("ok")), "result": outcome.get("data")},
-    }) if outcome.get("ok") else JSONResponse(status_code=200, content={
-        "code": 1, "success": False, "message": outcome.get("message") or WRITE_NOT_RUN_TEXT,
-        "data": {"approval": (await write_approvals.get(approval_id)).to_public(),
-                 "executed": False, "result": outcome.get("data")},
-    })
-
-
-async def _execute_approved_record(record) -> Dict:
-    """服务端代执行（仅「重试后确认」这一条路）：复用写工具执行端点的同一套判定。"""
-    body = {"profile": record.profile, "session_id": record.session_id,
-            "scope_novel_id": record.scope_novel_id, "approval_token": record.token}
-    body.update(record.arguments or {})
-    response = await agent_domain_write_tool(record.tool_name, body)
-    import json as _json
-
-    try:
-        payload = _json.loads(response.body.decode("utf-8"))
-    except (AttributeError, ValueError):
-        return {"ok": False, "message": WRITE_NOT_RUN_TEXT, "data": {}}
-    return {"ok": bool(payload.get("allowed")), "message": payload.get("message") or "",
-            "data": payload.get("data") or {}}
-
-
-@agent_router.post("/agent/approvals/{approval_id}/retry")
-async def agent_approval_retry(approval_id: str, payload: Optional[dict] = None):
-    """重新提起一条没确认的改动：新记录 + 新凭据；旧凭据作废。
-
-    重试前**重新校验目标**：原来要改的内容已经变了 ⇒ 明确拒绝（不按旧参数硬改）。
-    """
-    from app.core.agent_runtime import write_approvals
-
-    old = await write_approvals.get(approval_id)
-    if old is None:
-        return JSONResponse(status_code=404, content={
-            "code": 404, "success": False, "message": "这条待确认记录已经不在了，请重新发起",
-            "data": {},
-        })
-    fingerprint_now = await _pre_image_fingerprint(old.tool_name, old.arguments)
-    if old.summary.get("pre_image_fp") and fingerprint_now != old.summary["pre_image_fp"]:
-        await _audit_write_approval(old, outcome="内容已变化", message=WRITE_TARGET_CHANGED_TEXT,
-                                    success=False)
-        return JSONResponse(status_code=200, content={
-            "code": 1, "success": False, "message": WRITE_TARGET_CHANGED_TEXT,
-            "data": {"needs_restart": True, "approval": old.to_public()},
-        })
-
-    fresh = await write_approvals.retry(approval_id)
-    if fresh is None:
-        return JSONResponse(status_code=404, content={
-            "code": 404, "success": False, "message": "这条待确认记录已经不在了，请重新发起",
-            "data": {},
-        })
-    # 重试后的摘要沿用原目标指纹：目标变了就在这里被拦下（比对的是"用户当初看到的那份"）
-    fresh.summary["pre_image_fp"] = old.summary.get("pre_image_fp", "")
-    await _audit_write_approval(fresh, outcome="已重新提起", message="", success=True)
-    return JSONResponse(status_code=200, content={
-        "code": 0, "success": True, "message": "已重新提起，请在界面上确认",
-        "data": {"approval": fresh.to_public()},
-    })
-
-
-@agent_router.post("/agent/approvals/{approval_id}/discard")
-async def agent_approval_discard(approval_id: str):
-    """丢弃一条待确认改动：作废、不再提示、留审计。"""
-    from app.core.agent_runtime import write_approvals
-
-    record = await write_approvals.discard(approval_id)
-    if record is None:
-        return JSONResponse(status_code=404, content={
-            "code": 404, "success": False, "message": "这条待确认记录已经不在了", "data": {},
-        })
-    await _audit_write_approval(record, outcome="已丢弃", message="已丢弃，不会再提示",
-                                success=False)
-    return JSONResponse(status_code=200, content={
-        "code": 0, "success": True, "message": "已丢弃，不会再提示",
-        "data": {"approval": record.to_public()},
-    })
-
-
-# ------------------------------------------------------------
 # 撤回：最近 N 次写改动可以反悔
 # ------------------------------------------------------------
 
@@ -2985,12 +2780,20 @@ async def agent_write_permission_approve(ticket_id: str):
                      else "ticket_gone")
         return _ticket_deny(200, error or ai_write_permission.TEXT_TICKET_GONE,
                             {"ticket_id": ticket_id, "reason_code": gone_code})
+    # 外部操控卡点「临时允许」= 本会话内授予该能力（不改设置开关，会话结束失效）
+    _cap = str(getattr(ticket, "capability", "") or "")
+    if _cap:
+        from app.core.agent_runtime import grant_temp_capability
+
+        grant_temp_capability(ticket.session_id, _cap)
     await ai_write_permission.audit_write_decision(
         tool=ticket.tool, arguments=ticket.arguments, mode=await ai_write_permission.get_mode(),
-        outcome="approved_by_user", success=True, ticket=ticket,
+        outcome="capability_temp_allowed" if _cap else "approved_by_user",
+        success=True, ticket=ticket,
     )
     return JSONResponse(status_code=200, content={
-        "code": 0, "success": True, "message": "已允许，AI 会继续执行这一步",
+        "code": 0, "success": True,
+        "message": "已临时允许（仅本次会话），AI 会继续执行这一步" if _cap else "已允许，AI 会继续执行这一步",
         "data": {"ticket": ticket.to_public()},
     })
 
@@ -3078,7 +2881,8 @@ async def authorize_await(payload: Optional[dict] = None):
             # 工单不是这一步的 ⇒ 不采信（防"拿别处的批准去放行这次调用"）
             return _reply(False, ai_write_permission.TEXT_TICKET_GONE, "ticket_mismatch")
         if status == ai_write_permission.STATUS_APPROVED:
-            claimed = ai_write_permission.write_tickets.claim(ticket.tool, ticket.arguments)
+            claimed = ai_write_permission.write_tickets.claim(
+                    ticket.tool, ticket.arguments, session_id=ticket.session_id)
             if claimed is not None:
                 await ai_write_permission.audit_write_decision(
                     tool=claimed.tool, arguments=claimed.arguments,
@@ -3110,6 +2914,28 @@ async def agent_write_permission_allow_tool(ticket_id: str, payload: Optional[di
     """
     body = payload if isinstance(payload, dict) else {}
     ticket = ai_write_permission.write_tickets.get(ticket_id)
+    # 外部操控卡点「总是允许」= 开启并持久化对应设置开关 + 批准本工单继续本轮；
+    # 设置页手动关开关即撤销，后续调用会重新弹卡。
+    _cap = str(getattr(ticket, "capability", "") or "") if ticket else ""
+    if _cap:
+        from app.core.agent_runtime import enable_policy_capability
+        from app.core.agent_tier import AgentTier
+
+        if not enable_policy_capability(AgentTier.GLOBAL, _cap):
+            return _ticket_deny(500, "开启失败，请稍后再试", {"ticket_id": ticket_id})
+        approved, approval_error = ai_write_permission.write_tickets.approve(ticket_id)
+        if approved is None:
+            return _ticket_deny(200, approval_error or ai_write_permission.TEXT_TICKET_GONE,
+                                {"ticket_id": ticket_id})
+        await ai_write_permission.audit_write_decision(
+            tool=ticket.tool, arguments=ticket.arguments,
+            mode=await ai_write_permission.get_mode(),
+            outcome="capability_always_allowed", success=True, ticket=ticket,
+        )
+        return JSONResponse(status_code=200, content={
+            "code": 0, "success": True, "message": "已总是允许，设置页开关已开启，AI 会继续执行这一步",
+            "data": {"ticket": ticket.to_public(), "capability": _cap},
+        })
     tool_name = str(body.get("tool") or (ticket.tool if ticket else "")).strip()
     try:
         allowed = await ai_write_permission.allow_tool(tool_name)

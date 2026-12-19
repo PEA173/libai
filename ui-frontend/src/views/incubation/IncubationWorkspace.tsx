@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { App as AntdApp, Spin, Result, Button, Modal, Input, Alert } from 'antd';
+import { App as AntdApp, Spin, Result, Button, Modal, Input } from 'antd';
 import { Link } from 'react-router-dom';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useIncubationStore } from '@/stores/useIncubationStore';
@@ -22,7 +22,7 @@ import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import { useIncubationProject } from '@/hooks/useIncubationProject';
 import { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import type { AiCheckUiState } from '@/components/incubation/AICheckPanel';
-import { stageState } from '@/constants/incubationStages';
+import { stageState, stagesForProject } from '@/constants/incubationStages';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 import IncubationHeader from '@/components/incubation/IncubationHeader';
 import { PageCrumbBar, ToolbarActions } from '@/components/layout/WorkbenchToolbar';
@@ -32,6 +32,9 @@ import CurrentStageWorkspace from '@/components/incubation/CurrentStageWorkspace
 import { useIncubationAIAdapter } from './hooks/useIncubationAIAdapter';
 import { IncubationStageActions } from '@/components/incubation/IncubationFooter';
 import { checkIncubationCompleteness } from '@/utils/incubationCheck';
+import { aiGateStateOf, gateDecision, stageBlockingIssues } from '@/utils/incubationGate';
+import { shouldAutoCompleteStage } from '@/utils/incubationAdaptive';
+import { stageCheckStatus } from '@/utils/stageFlow';
 import SourcePositioningCard, { isPositioningComplete } from '@/components/incubation/SourcePositioningCard';
 import { channelName } from '@/constants/creationLexicon';
 import type { ChannelKey } from '@/constants/creationLexicon';
@@ -39,6 +42,7 @@ import type { ChannelKey } from '@/constants/creationLexicon';
 import type { ProjectBlueprint as BlueprintData } from '@/types/incubation';
 import { KeepAlive } from 'react-activation';
 import SafeErrorBoundary from '@/components/SafeErrorBoundary';
+import { IncubationPluginWidgets } from '@/components/plugins/IncubationPluginWidgets';
 
 function IncubationWorkspaceInner() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -109,7 +113,7 @@ function IncubationWorkspaceInner() {
     Boolean(project) &&
     !isPositioningComplete(project?.blueprint) &&
     !isPositioningComplete(positionDraft);
-  /* 嵌入式 AI 面板让位安全阀：定位缺失分支不挂载 AICopilotPanel，若用户之前开了面板，
+  /* 嵌入式 AI 面板让位安全阀：定位缺失分支不挂载嵌入式 AI 面板，若用户之前开了面板，
      embeddedOpen 残留会让壳体让位却没有面板（右侧大片空白）——此处强制收起。
      组件卸载同样复位，避免跨页残留（进页面默认收起，由悬浮按钮展开）。 */
   const setEmbeddedOpen = useGlobalAIAssistantStore((s) => s.setEmbeddedOpen);
@@ -160,23 +164,61 @@ function IncubationWorkspaceInner() {
   useEffect(() => {
     if (loading || !project) return;
     if (project.current_step !== 'workspace' && project.current_step !== 'incubation_complete') {
-      schedule({ current_step: 'workspace', status: 'in_progress' }, { flush: true });
+      // 打开项目不等于开始创作：只归一化 current_step，不把 not_started 刷成 in_progress
+      schedule({ current_step: 'workspace' }, { flush: true });
+    }
+    // 短篇旧数据停在 world/gold_finger（短篇无此步）：归一化到人设步，下一步不再无反应
+    if (
+      project.blueprint?.story_length === 'short' &&
+      (project.current_stage === 'world' || project.current_stage === 'gold_finger')
+    ) {
+      schedule({ current_stage: 'characters' }, { flush: true });
     }
   }, [loading, project, navigate, schedule]);
 
   /** 切换阶段：先保存当前编辑，再记录新位置；未开始阶段自动转为进行中 */
+  const [focusAnchor, setFocusAnchor] = useState<string | null>(null);
   const handleNavigate = useCallback(
-    (stage: IncubationStageKey) => {
+    (stage: IncubationStageKey, anchor?: string) => {
       if (!project) return;
       const targetStage: IncubationStageKey =
         stage === 'category' || stage === 'title' || stage === 'intro' ? 'source' : stage;
+      // 定位门不可绕：定位未齐时顶栏/步骤条/菜单都不能跳去别的步
+      if (positioningMissing && targetStage !== 'source') {
+        messageApi.warning('先补全定位（长篇频道+分类 / 短篇题材），再进入后续步骤');
+        return;
+      }
+      if (anchor) setFocusAnchor(anchor);
       const patch: Partial<IncubationProject> = { current_stage: targetStage };
+      const progress = { ...project.stage_progress };
       if (stageState(project.stage_progress, targetStage) === 'not_started') {
-        patch.stage_progress = { ...project.stage_progress, [targetStage]: 'in_progress' };
+        progress[targetStage] = 'in_progress';
+      }
+      // 批4C 自适应：向前推进且本阶段有内容、检查无阻断时自动确认完成，
+      // 不再要求先点「确认本阶段完成」再点「下一步」；有阻断绝不自动（blocking 不回退）。
+      const order = stagesForProject(project).map((s) => s.key);
+      const cur = project.current_stage;
+      const movingForward = order.indexOf(targetStage) > order.indexOf(cur);
+      const curStatus = stageCheckStatus(project, cur);
+      if (shouldAutoCompleteStage({
+        hasContent: curStatus === 'content_only' || curStatus === 'confirmed',
+        blockingCount: stageBlockingIssues(project, cur).length,
+        alreadyCompleted: stageState(project.stage_progress, cur) === 'completed',
+        movingForward,
+      })) {
+        progress[cur] = 'completed';
+        if ((cur === 'source' || cur === 'category') && project.selected_sources?.length) {
+          const nextStatus = { ...(project.source_processing_status ?? {}) };
+          for (const sk of project.selected_sources) nextStatus[sk] = 'completed';
+          patch.source_processing_status = nextStatus;
+        }
+      }
+      if (JSON.stringify(progress) !== JSON.stringify(project.stage_progress)) {
+        patch.stage_progress = progress;
       }
       schedule(patch, { flush: true });
     },
-    [project, schedule]
+    [project, schedule, positioningMissing, messageApi]
   );
 
   /** 「孵化完成」阶段：标记完成 → 先过质量门（机械检查 + AI 检查），阻断则不执行 */
@@ -187,28 +229,48 @@ function IncubationWorkspaceInner() {
 
   /** AI 质量检查状态（Phase 7：机械 + AI + 用户确认 = 完成孵化；AI 未执行/不可用不阻断） */
   const [aiCheckState, setAiCheckState] = useState<AiCheckUiState>('idle');
-  useEffect(() => {
-    setAiCheckState('idle');
-  }, [project?.project_id]);
-  const aiBlocked = aiCheckState === 'failed';
-  const canComplete = Boolean(checkReport?.passed && !aiBlocked);
+  // AI 结论以落盘记录 + 内容指纹为准：刷新恢复，改过内容旧结论失效（stale 不阻断也不冒充）
+  const persistedAiState = project ? aiGateStateOf(project) : 'idle';
+  const effectiveAiState: AiCheckUiState =
+    aiCheckState === 'pending' ? 'pending' : persistedAiState === 'stale' ? 'idle' : persistedAiState;
+  const aiBlocked = effectiveAiState === 'failed';
+  const gate = project ? gateDecision(project, effectiveAiState) : null;
+  const canComplete = Boolean(gate?.allowed);
 
   const handleMarkComplete = useCallback(() => {
     if (!project) return;
-    // 总成级置换：移除阻断拦截，作者可随时标记孵化完成
-    if ((checkReport && !checkReport.passed) || aiBlocked) {
-      messageApi.info('已携带当前设定直接标记孵化完成');
+    // 门禁硬阻断：blocking / AI 质检 failed 时禁止标记完成，逐项明示
+    const decision = gateDecision(project, effectiveAiState);
+    if (!decision.allowed) {
+      messageApi.error(
+        `还有 ${decision.reasons.length} 项检查没过，不能标记完成：${decision.reasons.map((r) => `${r.module}：${r.message}`).join('；')}`,
+      );
+      return;
     }
     schedule(
       {
         stage_progress: { ...project.stage_progress, complete: 'completed' },
-        status: 'completed_pending',
+        status: project.status === 'completed_linked' ? 'completed_linked' : 'completed_pending',
         current_step: 'incubation_complete',
       },
       { flush: true }
     );
-    messageApi.success('孵化完成！可在书架中打开孵化结果继续完善');
-  }, [project, checkReport, aiBlocked, schedule, messageApi]);
+    messageApi.success(project.status === 'completed_linked' ? '已标记孵化完成，关联作品不变' : '已标记孵化完成。还没建正式作品——点「立项开写/转为正式作品」才会建书');
+  }, [project, effectiveAiState, schedule, messageApi]);
+
+  const handleCancelComplete = useCallback(() => {
+    if (!project) return;
+    schedule(
+      {
+        stage_progress: { ...project.stage_progress, complete: 'in_progress' },
+        // 取消完成就回到进行中；已关联作品的关联不解绑，但徽章不再报已完成
+        status: 'in_progress',
+        current_step: 'workspace',
+      },
+      { flush: true }
+    );
+    messageApi.info(project.linked_novel_id ? '已取消完成标记（已关联的作品保留），改完需重新标记完成' : '已取消孵化完成标记，可继续修改');
+  }, [project, schedule, messageApi]);
 
   const handleRename = useCallback(() => {
     setRenameDraft(project?.project_name ?? '');
@@ -245,8 +307,9 @@ function IncubationWorkspaceInner() {
   // 同上：加载态也不该按视口算高度，否则它自己就把内容区撑高、壳开始滚
   if (loading) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, alignItems: 'center', justifyContent: 'center', height: '100%' }}>
         <Spin size="large" />
+        <div style={{ fontSize: 13, color: 'var(--ds-text-secondary)' }}>正在打开孵化项目…</div>
       </div>
     );
   }
@@ -311,17 +374,14 @@ function IncubationWorkspaceInner() {
         <IncubationHeader project={project} isDark={isDark} />
       </PageCrumbBar>
       <ToolbarActions>
-        <IncubationStageActions project={project} isDark={isDark} autoSave={{ status, schedule, flushNow, retry }} onNavigate={handleNavigate} onMarkComplete={handleMarkComplete} canComplete={canComplete} report={checkReport} />
+        <IncubationStageActions project={project} isDark={isDark} autoSave={{ status, schedule, flushNow, retry }} onNavigate={handleNavigate} onMarkComplete={handleMarkComplete} onCancelComplete={handleCancelComplete} canComplete={canComplete} report={checkReport} gateReasons={gate?.reasons ?? []} positioningLocked={positioningMissing} />
         <ProjectActionMenu
           project={project}
           isDark={isDark}
-          onResume={() => {
-            /* 顶栏 ⋯ 中的「继续孵化」仅保留在卡片菜单；顶栏操作由按钮承担 */
-          }}
+          variant="workspace"
+          onResume={() => handleNavigate(project.current_stage)}
           onOpenNovel={() => project.linked_novel_id && navigate(`/chapters/${project.linked_novel_id}`)}
-          onViewMaterial={() => {
-            /* 已在孵化资料视图中 */
-          }}
+          onViewMaterial={() => handleNavigate('source')}
           onRename={handleRename}
           onDuplicate={handleDuplicate}
           onToggleArchive={handleToggleArchive}
@@ -333,6 +393,7 @@ function IncubationWorkspaceInner() {
         isDark={isDark}
         currentStage={project.current_stage}
         onSelect={handleNavigate}
+        locked={positioningMissing}
       />
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         {/* 孵化定位缺失（旧项目）：阻断工作区，先补全频道与分类 */}
@@ -364,23 +425,39 @@ function IncubationWorkspaceInner() {
               onChange={handlePositioningChange}
               showValidation
             />
-            <Alert
-              type="info"
-              showIcon
-              style={{ borderRadius: 10 }}
-              description="工作区的灵感卡、AI 选题、扫榜与质量检查都以此频道与分类为基准，因此必须先完成定位。设定后立即进入工作区。"
-            />
           </div>
         ) : (
-          <CurrentStageWorkspace
-            project={project}
-            isDark={isDark}
-            autoSave={{ status, schedule, flushNow, retry }}
-            onGotoStage={handleNavigate}
-            onAiCheckChange={setAiCheckState}
-            canComplete={canComplete}
-            aiBlocked={aiBlocked}
-          />
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+              <CurrentStageWorkspace
+                project={project}
+                isDark={isDark}
+                autoSave={{ status, schedule, flushNow, retry }}
+                onGotoStage={handleNavigate}
+                onAiCheckChange={setAiCheckState}
+                canComplete={canComplete}
+                aiBlocked={aiBlocked}
+                gateReasons={gate?.reasons ?? []}
+                focusAnchor={focusAnchor}
+                onCancelComplete={handleCancelComplete}
+              />
+            </div>
+            {/* 微插件孵化槽位：无此类插件时组件返回 null，不占高度 */}
+            <div style={{ maxHeight: '46%', overflowY: 'auto', flexShrink: 0 }}>
+              <IncubationPluginWidgets
+                projectId={project.project_id}
+                projectName={projectDisplayName(project)}
+                currentStage={project.current_stage}
+                blueprintSummary={{
+                  title: project.blueprint?.title || '',
+                  genre: project.blueprint?.genre || '',
+                  channel: project.blueprint?.channel || '',
+                  category: project.blueprint?.category || '',
+                  storyLength: project.blueprint?.story_length || '',
+                }}
+              />
+            </div>
+          </div>
         )}
       </div>
 

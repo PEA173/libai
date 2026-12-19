@@ -2,12 +2,12 @@
 /**
  * T-278 · 平台尺寸接进封面创作界面（T-270 只做了纯函数）
  *
- * 用户给的规格与工作流：起点 600×800、番茄 1400×2100（2:3）首选、晋江 200×280（≤500KB）、
+ * 用户给的规格与工作流：起点/番茄/七猫 600×800（3:4）首选、晋江 200×280（≤500KB）、
  * 17K 188×270（<40KB）、纵横 210×280、飞卢 120×160；**以最高需求尺寸为画布 → 按目标裁边
  * → 缩小**；为缩略图设计（书名够大）；避坑（禁二维码/水印/真人露脸，72dpi 足够，稳妥 ≤2MB）。
  *
  * 本文件锁这些事（一条一个断言点，编号对齐任务书）：
- *  a. 多选平台 ⇒ 画布 1400×2100、理由原样可见、出图请求就用这个尺寸，且手动比例/分辨率整块消失；
+ *  a. 多选平台 ⇒ 画布取首选面积最大者（600×800）、理由原样可见、出图请求就用这个尺寸，且手动比例/分辨率整块消失；
  *  b. 纯数据：RATIO_OPTIONS 含 2:3；RESOLUTION_PRESETS 有 ≥1400×2100 的 2:3 档；
  *  c. 导出面板逐平台一行（3 个平台 ⇒ 3 行），每行有尺寸 + 裁切说明（含像素数）；
  *  d. 画布选小 ⇒ upscaled 显式警告（组件级，因为界面画布恒取最大尺寸）；
@@ -160,7 +160,7 @@ const makeDataUrl = (bytes: number, mime: string) =>
 /* ══ a 多选平台 ⇒ 画布尺寸正确 + 理由可见 ══════════════════════════ */
 
 describe('a 多选平台定画布', () => {
-  it('a1 勾起点+番茄+晋江 ⇒ 画布 1400×2100，理由文本原样可见', () => {
+  it('a1 勾起点+番茄+晋江 ⇒ 画布 600×800（3:4），理由文本原样可见', () => {
     renderStudio();
     selectPlatforms(['qidian', 'fanqie', 'jinjiang']);
 
@@ -168,33 +168,33 @@ describe('a 多选平台定画布', () => {
     const expected = pickCanvasSize(['qidian', 'fanqie', 'jinjiang']).reason;
     // 原样显示：不改写、不截断
     expect(reason.textContent).toBe(expected);
-    expect(reason.textContent).toContain('1400×2100');
-    expect(reason.textContent).toContain('番茄小说');
+    expect(reason.textContent).toContain('600×800');
+    expect(reason.textContent).toContain('起点中文网');
     expect(screen.getByTestId('cover-canvas-reason')).toHaveTextContent(COVER_CANVAS_REASON_LABEL);
 
     const follow = screen.getByTestId('cover-canvas-follow').textContent || '';
-    expect(follow).toBe(COVER_CANVAS_FOLLOW('1400 × 2100', '2:3'));
+    expect(follow).toBe(COVER_CANVAS_FOLLOW('600 × 800', '3:4'));
   });
 
   it('a2 勾上平台后，手动的比例/分辨率不再出现（没有和平台矛盾的选项）', () => {
     renderStudio();
     // 没选平台时手动项在
-    expect(screen.getByText('生成图片比例')).toBeInTheDocument();
+    expect(screen.getByText('图片比例')).toBeInTheDocument();
     expect(screen.getByText('分辨率')).toBeInTheDocument();
     expect(screen.getByTestId('cover-platform-empty')).toHaveTextContent(COVER_PLATFORM_EMPTY_HINT);
 
     selectPlatforms(['fanqie']);
-    expect(screen.queryByText('生成图片比例')).not.toBeInTheDocument();
+    expect(screen.queryByText('图片比例')).not.toBeInTheDocument();
     expect(screen.queryByText('分辨率')).not.toBeInTheDocument();
     expect(screen.queryByTestId('cover-platform-empty')).not.toBeInTheDocument();
   });
 
-  it('a3 出图请求直接使用画布尺寸（1400×2100），不是手动档', async () => {
+  it('a3 出图请求直接使用画布尺寸（600×800），不是手动档', async () => {
     renderStudio();
     selectPlatforms(['qidian', 'fanqie']);
     const body = await clickGenerate();
-    expect(body.width).toBe(1400);
-    expect(body.height).toBe(2100);
+    expect(body.width).toBe(600);
+    expect(body.height).toBe(800);
   });
 
   it('a4 取消勾选回到手动模式，chip 状态可读', () => {
@@ -203,7 +203,7 @@ describe('a 多选平台定画布', () => {
     expect(screen.getByTestId('cover-platform-chip-fanqie')).toHaveAttribute('aria-checked', 'true');
     toggleChip('fanqie');
     expect(screen.getByTestId('cover-platform-chip-fanqie')).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByText('生成图片比例')).toBeInTheDocument();
+    expect(screen.getByText('图片比例')).toBeInTheDocument();
   });
 });
 
@@ -250,19 +250,21 @@ describe('c 导出面板', () => {
     expect(rows).toHaveLength(3);
     expect(group).toContainElement(rows[0]);
 
-    expect(screen.getByTestId('cover-export-size-fanqie')).toHaveTextContent('1400 × 2100');
+    expect(screen.getByTestId('cover-export-size-fanqie')).toHaveTextContent('600 × 800');
     expect(screen.getByTestId('cover-export-size-qidian')).toHaveTextContent('600 × 800');
     expect(screen.getByTestId('cover-export-size-jinjiang')).toHaveTextContent('200 × 280');
 
-    // 裁切说明：起点（3:4）从 2:3 画布过来必须裁上下，并写清多少 px
-    const cropQidian = screen.getByTestId('cover-export-crop-qidian').textContent || '';
-    expect(cropQidian).toContain('画布偏高');
-    expect(cropQidian).toMatch(/\d+px/);
-    // 番茄与画布同比例：无需裁切
+    // 裁切说明：晋江（5:7）从 3:4 画布过来必须裁左右，并写清多少 px
+    const cropJinjiang = screen.getByTestId('cover-export-crop-jinjiang').textContent || '';
+    expect(cropJinjiang).toContain('画布偏宽');
+    expect(cropJinjiang).toMatch(/\d+px/);
+    // 起点/番茄与画布同为 3:4：无需裁切
+    expect(screen.getByTestId('cover-export-crop-qidian').textContent).toContain('无需裁切');
     expect(screen.getByTestId('cover-export-crop-fanqie').textContent).toContain('无需裁切');
 
-    // 缩放因子：都是往下缩（没有放大）
-    expect(screen.getByTestId('cover-export-scale-qidian').textContent).toContain('缩小到');
+    // 缩放：起点与画布同尺寸原样导出，晋江往下缩（没有放大）
+    expect(screen.getByTestId('cover-export-scale-qidian').textContent).toContain('原尺寸');
+    expect(screen.getByTestId('cover-export-scale-jinjiang').textContent).toContain('缩小到');
     expect(screen.queryByTestId('cover-export-upscaled-qidian')).not.toBeInTheDocument();
   });
 
@@ -279,16 +281,16 @@ describe('c 导出面板', () => {
 /* ══ d upscaled 显式警告 ═════════════════════════════════════════ */
 
 describe('d 画布选小了必须明说', () => {
-  it('d1 画布 600×800 导番茄 1400×2100 ⇒ 出现放大警告（组件级）', () => {
-    const plans = planExports({ width: 600, height: 800 }, ['fanqie', 'qidian']);
+  it('d1 画布 500×700 导番茄 600×800 ⇒ 出现放大警告（组件级）', () => {
+    const plans = planExports({ width: 500, height: 700 }, ['fanqie', 'feilu']);
     expect(plans.find((p) => p.platform === 'fanqie')?.upscaled).toBe(true);
 
     render(<CoverExportPlanBlock plans={plans} theme={THEME} />);
     const warn = screen.getByTestId('cover-export-upscaled-fanqie');
     expect(warn).toHaveTextContent(COVER_EXPORT_UPSCALED);
     expect(screen.getByTestId('cover-export-scale-fanqie').textContent).toContain('要放大到');
-    // 同比例的起点不需要放大，不许一起报警
-    expect(screen.queryByTestId('cover-export-upscaled-qidian')).not.toBeInTheDocument();
+    // 与画布同尺寸的飞卢不需要放大，不许一起报警
+    expect(screen.queryByTestId('cover-export-upscaled-feilu')).not.toBeInTheDocument();
   });
 
   it('d2 界面画布恒取目标里最大的那张 ⇒ 正常路径不会触发放大', () => {
@@ -387,8 +389,9 @@ describe('e 体积闸门', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/views/cover/CoverStudio.tsx'), 'utf8');
     expect(src).toContain('runCoverExport(');
     expect(src).toContain('browserCoverExportIo');
-    // 旧实现里那句「link.download = ...; canvas.toDataURL('image/png')」不许回来
-    expect(src).not.toContain('canvas.toDataURL');
+    // 下载不许绕过体积闸门自己拼 a.download（canvas.toDataURL 只许给缩略图/参考槽用）
+    expect(src).not.toContain('.download =');
+    expect(src).not.toContain('resizeImageToDataUrl(currentImage');
   });
 
   it('e6 dataURL 字节反推是纯算术（不 decode）', () => {
@@ -403,7 +406,7 @@ describe('e 体积闸门', () => {
 describe('f 缩略图可读性提示', () => {
   it('f1 小字号 + 长书名 ⇒ 提示出现并给出建议字号', () => {
     renderStudio();
-    selectPlatforms(['fanqie']); // 画布 1400 宽，阈值换算下来 ≈ 98px
+    selectPlatforms(['fanqie']); // 画布 600 宽，阈值换算下来 = 42px
     fireEvent.change(screen.getByTestId('cover-title-input'), { target: { value: '长夜行归途无人的旷野' } });
 
     const fontInput = fontInputElement();
@@ -412,11 +415,11 @@ describe('f 缩略图可读性提示', () => {
 
     const hint = screen.getByTestId('cover-title-thumb-hint');
     expect(hint.textContent).toContain('缩略图上会看不清');
-    expect(hint.textContent).toContain('建议字号 ≥ 98 px');
-    expect(hint.textContent).toBe(COVER_READABILITY_TOO_SMALL(98));
+    expect(hint.textContent).toContain('建议字号 ≥ 42 px');
+    expect(hint.textContent).toBe(COVER_READABILITY_TOO_SMALL(42));
   });
 
-  it('f2 字号达标（跟画布自动 98px）⇒ 不出现提示', () => {
+  it('f2 字号达标（跟画布自动 42px）⇒ 不出现提示', () => {
     renderStudio();
     selectPlatforms(['fanqie']);
     fireEvent.change(screen.getByTestId('cover-title-input'), { target: { value: '长夜行' } });
@@ -476,7 +479,7 @@ describe('i 两种创作形态下都在', () => {
     expect(screen.getByTestId('cover-group-platforms')).toBeInTheDocument();
     expect(screen.getByTestId('cover-export-row-fanqie')).toBeInTheDocument();
     expect(screen.getByTestId('cover-platform-chip-fanqie')).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByTestId('cover-canvas-reason-text').textContent).toContain('1400×2100');
+    expect(screen.getByTestId('cover-canvas-reason-text').textContent).toContain('600×800');
   });
 });
 

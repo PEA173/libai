@@ -206,17 +206,17 @@ describe('a 渲染互斥', () => {
     expect(screen.queryByTestId('cover-group-director')).not.toBeInTheDocument();
   });
 
-  it('用参考图形态：没有提示词输入框，只有只读说明卡；两槽都在', () => {
+  it('用参考图形态：没有提示词输入框、没有只读说明卡（已删）；两槽都在', () => {
     renderStudio('style_and_comp');
     expect(approachChecked()).toBe('reference');
     expect(screen.queryByTestId('cover-prompt-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('cover-negative-input')).not.toBeInTheDocument();
-    expect(screen.getByTestId('cover-prompt-readonly')).toHaveTextContent('提示词由系统自动生成');
-    // 只读卡里不许有输入控件
-    expect(within(screen.getByTestId('cover-prompt-readonly')).queryByRole('textbox')).toBeNull();
+    // 只读说明卡已删：形态状态在封面文字步的状态条里说，不再单独占一块
+    expect(screen.queryByTestId('cover-prompt-readonly')).not.toBeInTheDocument();
     expect(screen.getByTestId('cover-ref-slot-0')).toBeInTheDocument();
     expect(screen.getByTestId('cover-ref-slot-1')).toBeInTheDocument();
-    expect(screen.getByTestId('cover-group-director')).toBeInTheDocument();
+    // AI 艺术总监在第 4 步「风格与参数」，两形态共用
+    expect(screen.getByTestId('cover-director-button')).toBeInTheDocument();
   });
 });
 
@@ -243,13 +243,10 @@ describe('b/c 请求体与端点互斥', () => {
     await pickCover(true, 0);
     await waitFor(() => expect(analysisState()).toBe('done'));
     await pickCover(false, 1);
-    fireEvent.click(screen.getByRole('button', { name: /生成概念/ }));
-    await waitFor(() => expect(h.coverDirector).toHaveBeenCalled());
-    fireEvent.click(await screen.findByText(CONCEPT.title));
-
+    // 不再强制先生成概念：生成时按作品/题材自动组装基础概念
     const body = await clickGenerate(h.generateCoverV2);
     expect(Object.keys(body)).not.toContain('prompt');
-    expect(body.concept.title).toBe(CONCEPT.title);
+    expect(body.concept.title).toContain('参考图方案');
     expect(body.creation_mode).toBe('style_and_comp');
     expect(body.reference_image).toBe(BOOK.coverUrl);
     expect(body.style_reference_image).toBe(BOOK.coverUrl);
@@ -459,12 +456,12 @@ describe('i/j sticky 与滚动、窄面板、键盘可达', () => {
 /* ── m-p 分析状态区四态 ──────────────────────────────────────────── */
 
 describe('m-p 参考图分析状态区四态常驻（用户第二次提的同一件事）', () => {
-  it('m 未分析 ⇒ data-state=idle 且给「分析风格」按钮，不留白', async () => {
+  it('m 未分析 ⇒ 选图后 data-state=idle 且给「分析风格」按钮，不留白', async () => {
     renderStudio('style_and_comp');
     switchTo(COVER_APPROACH_REFERENCE);
-    expect(analysisState()).toBe('idle');
-    // 还没选图：不给假按钮，只说明要先选图
-    expect(within(screen.getByTestId('cover-analysis-state')).queryByRole('button')).toBeNull();
+    // 还没选图：状态区不占位，下一步动作就在两个槽位的「排行榜/上传」上
+    expect(screen.queryByTestId('cover-analysis-state')).not.toBeInTheDocument();
+    expect(screen.getByTestId('cover-ref-slot-0')).toBeInTheDocument();
     await pickCover(false);
     expect(analysisState()).toBe('idle');
     expect(within(screen.getByTestId('cover-analysis-state')).getByRole('button', { name: '分析风格' })).toBeInTheDocument();

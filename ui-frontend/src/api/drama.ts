@@ -147,6 +147,17 @@ export async function listProjects(limit = 50): Promise<DramaProject[]> {
   return Array.isArray(data?.items) ? data.items : [];
 }
 
+export async function addRightsRecord(
+  projectId: string,
+  payload: { rights_holder: string; authorization_type: string; evidence_path: string; scope: string; rights_status: string },
+): Promise<{ id: string }> {
+  const resp = await client.post(
+    `/creative/drama/projects/${encodeURIComponent(projectId)}/rights`, payload);
+  const data = unwrapData<{ id: string }>(resp);
+  if (!data?.id) throw new Error('后端未返回记录 id，补录未落库');
+  return data;
+}
+
 export async function getProject(projectId: string): Promise<DramaProjectDetail | null> {
   const resp = await client.get(`/creative/drama/projects/${encodeURIComponent(projectId)}`);
   return unwrapData<DramaProjectDetail>(resp) ?? null;

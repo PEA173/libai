@@ -108,7 +108,7 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
         story_length: isShort ? 'short' : 'long',
       });
       setResult(res);
-      // 持久化诊断结果（刷新不丢）+ 卖点写回作品蓝图（仅原字段为空，不覆盖用户内容）
+      // 持久化诊断结果（刷新不丢）；不再把 advice 塞进无 UI 的 selling_point（看不见字段不自动塞值）
       autoSave.schedule({
         stage_contents: {
           ...project.stage_contents,
@@ -125,9 +125,6 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
               }),
             },
           },
-        },
-        blueprint: {
-          selling_point: project.blueprint.selling_point || (res.advice || '').slice(0, 200),
         },
       });
     } catch (err) {
@@ -235,7 +232,7 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
         <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
           {isShort
             ? '基于短篇题材、流派与标签生成（不依赖长篇世界观/金手指）；诊断后可一键采纳优化候选'
-            : '生成基于前面流程（来源/定位/分类/世界观/金手指等）；诊断评级：不合格 / 合格 / 优秀，可一键采用优化候选'}
+            : '生成基于创作来源与定位分类（此时世界观/金手指还没做，不假装已基于它们）；诊断评级：不合格 / 合格 / 优秀，可一键采用优化候选'}
         </span>
       </div>
 

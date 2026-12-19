@@ -8,6 +8,8 @@
  * 4. renderMessageContent: 统一 Markdown 与代码块渲染管线
  */
 import React, { useState, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { DS_Z } from '../../design-system/tokens/layers';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Highlight, themes } from 'prism-react-renderer';
@@ -203,6 +205,7 @@ export const TOOL_SEMANTIC_MAP: Record<string, ToolSemanticInfo> = {
   'lzh_browser_screenshot': { label: '网页截图', category: '网页', emoji: '📸', iconName: 'image', themeColor: 'var(--ds-accent)' },
   'lzh_tools_search': { label: '检索创作工具', category: '工具', emoji: '🧰', iconName: 'search', themeColor: 'var(--ds-accent)' },
   'lzh_tools_call': { label: '调用创作工具', category: '工具', emoji: '⚙️', iconName: 'settings', themeColor: 'var(--ds-accent)' },
+  'skill': { label: '加载技能', category: '技能', emoji: '🧩', iconName: 'appstore', themeColor: 'var(--ds-accent)' },
 };
 
 /** 解析工具的友好语义化信息 */
@@ -234,12 +237,48 @@ export function getToolSemanticInfo(toolName: string): ToolSemanticInfo {
   return { label: normalized, category: '操作', emoji: '⚙️', iconName: 'settings', themeColor: 'var(--ds-text-tertiary)' };
 }
 
+/** 后端/内核给的 summary 偶尔是原始参数串（arguments={...} / name=deconstruct /
+ * fusion read_x search_y），直接上屏很难看。命中原始形态就不用它，回落人话摘要。 */
+export function isRawStepSummary(summary: string | undefined): boolean {
+  if (!summary) return true;
+  const t = summary.trim();
+  if (!t) return true;
+  if (/\barguments\s*=/.test(t)) return true;
+  if (/^[a-z_]+=\[/.test(t)) return true;
+  if (/=\[\{/.test(t)) return true;
+  if (/'[a-z_]+':/.test(t)) return true;
+  if (/^[a-z_]+=[^\s]+$/.test(t)) return true;
+  if (/^[a-z][a-z0-9_]*(\s+[a-z][a-z0-9_]*(_[a-z0-9]+)+)+$/.test(t)) return true;
+  if (/^\{/.test(t)) return true;
+  return false;
+}
+
+/** 网关元工具的人话摘要：内层工具名映射 + 书名，不露原始参数 */
+export function gatewayCallSummary(
+  args: Record<string, unknown> | undefined,
+): string {
+  if (!args) return '';
+  const inner = (args.name || args.tool || args.tool_name) as string | undefined;
+  const innerArgs = (args.arguments && typeof args.arguments === 'object'
+    ? (args.arguments as Record<string, unknown>)
+    : args) as Record<string, unknown>;
+  const book = (innerArgs.book_title || innerArgs.title) as string | undefined;
+  const innerLabel = inner ? getToolSemanticInfo(String(inner)).label : '';
+  const usableLabel = innerLabel && innerLabel !== String(inner) ? innerLabel : '';
+  if (usableLabel && book) return `${usableLabel}《${book}》`;
+  if (book) return `《${book}》`;
+  if (usableLabel) return usableLabel;
+  const skillName = (args.name && !innerArgs.book_title) ? String(args.name) : '';
+  if (skillName && /^[a-z][a-z0-9_-]*$/.test(skillName)) return skillName;
+  return '';
+}
+
 /** 智能推导步骤的精简人话总结，拒绝机械化冗余 */
 export function getFriendlySummary(
   info: ToolSemanticInfo,
   tc: { arguments?: Record<string, unknown>; message?: string; result?: string; status?: string }
 ): string {
-  if (tc.message && tc.message !== tc.result && !tc.message.includes('完成') && !tc.message.endsWith('…')) {
+  if (tc.message && !isRawStepSummary(tc.message) && tc.message !== tc.result && !tc.message.includes('完成') && !tc.message.endsWith('…')) {
     // 后端偶尔把「原始工具名 + 状态词」当 message 抛过来（实测："navigate_to_page 失败"）。
     // 那既不人话、又和右侧状态微标**重复显示失败**。这里逐条剔掉：原始 snake_case 工具名、
     // 纯状态词；剔完还剩内容才用它，否则往下走（由状态微标表达结果）。
@@ -251,7 +290,7 @@ export function getFriendlySummary(
     if (cleaned) return cleaned;
   }
   if (tc.status === 'running') {
-    return `正在执行 ${info.label}…`;
+    return info.label === '向你提问' ? '等你回答' : '执行中…';
   }
   if (tc.status === 'error') {
     // 有真实错误详情就显示详情；没有就**返回空**——状态微标已经写着「失败」，
@@ -1214,6 +1253,19 @@ export function AdaptiveStepDetail({
   );
 }
 
+/**
+ * 步骤行单行摘要的工具链（Aris 面板优化 P1-1）：语义标签按序去重相邻重复，
+ * 「读章节 → 查记忆 → 写文件」一眼看出调了什么；原始工具名仍只进展开详情。
+ */
+export function stepChainLabel(toolNames: string[]): string {
+  const labels: string[] = [];
+  for (const name of toolNames) {
+    const label = getToolSemanticInfo(name).label;
+    if (label && labels[labels.length - 1] !== label) labels.push(label);
+  }
+  return labels.join(' → ');
+}
+
 export interface ExecutionProcessBlockProps {
   toolCalls?: ChatToolCallEntry[];
   toolProgress?: { tool: string; status: string; message: string; timestamp: number };
@@ -1293,11 +1345,6 @@ export function ExecutionProcessBlock({
   const runningIdx = steps.findIndex((s) => s.status === 'running');
   const leadKind = runningIdx >= 0 ? stepKinds[runningIdx] : (stepKinds[stepKinds.length - 1] || 'tools');
 
-  // 活跃或最新完成的步骤（用于折叠时的极简一句话摘要）
-  const activeStep = steps.find((s) => s.status === 'running') || steps[steps.length - 1];
-  const activeInfo = activeStep ? getToolSemanticInfo(activeStep.name) : null;
-  const activeSummary = activeStep && activeInfo ? getFriendlySummary(activeInfo, activeStep) : '';
-
   return (
     <div
       style={{
@@ -1330,7 +1377,7 @@ export function ExecutionProcessBlock({
         onClick={() => setExpanded((prev) => !prev)}
         title={expanded ? '点击收起步骤详情' : '点击展开步骤详情'}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', minWidth: 0, flex: 1 }}>
           {isRunning ? (
             <span
               style={{
@@ -1374,6 +1421,22 @@ export function ExecutionProcessBlock({
           >
             {totalCount} 个操作{completedCount < totalCount && isRunning ? ` (${completedCount}/${totalCount})` : ''}{durationText ? ` · ${durationText}` : ''}
           </span>
+
+          {/* P1-1 单行摘要工具链：不展开也看得出调了什么（成败/耗时在左侧状态与胶囊里） */}
+          <span
+            data-testid="execution-steps-chain"
+            title={stepChainLabel(steps.map((s) => s.name))}
+            style={{
+              fontSize: 11.5,
+              color: 'var(--ds-text-tertiary)',
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {stepChainLabel(steps.map((s) => s.name))}
+          </span>
         </div>
 
         {/* 右侧展开收起按钮 */}
@@ -1391,7 +1454,7 @@ export function ExecutionProcessBlock({
         </span>
       </div>
 
-      {/* 折叠时的单行人话预览：失败时醒目提取首行错误摘要，正常时展示步骤摘要 */}
+      {/* 折叠时只剩头部单行摘要；失败额外一行错误摘要（正常态不再占第二行） */}
       {!expanded && (
         hasError && failedInfo ? (
           <div
@@ -1442,40 +1505,6 @@ export function ExecutionProcessBlock({
                 {assistantStepExitCode(failedInfo.exitCode)}
               </span>
             )}
-          </div>
-        ) : activeStep && activeInfo ? (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '4px 10px 6px',
-              fontSize: 11.5,
-              color: 'var(--ds-text-secondary)',
-              cursor: 'pointer',
-            }}
-            onClick={() => setExpanded(true)}
-          >
-            <span style={{ fontSize: 12 }}>{activeInfo.emoji}</span>
-            <span
-              style={{
-                fontWeight: 500,
-                color: activeInfo.themeColor,
-                background: `${activeInfo.themeColor}15`,
-                padding: '1px 5px',
-                borderRadius: 3,
-                fontSize: 10.5,
-              }}
-            >
-              {activeInfo.category}
-            </span>
-            <span style={{ fontWeight: 500, color: 'var(--ds-text-primary)' }}>
-              {activeInfo.label}
-            </span>
-            <span style={{ color: 'var(--ds-text-tertiary)' }}>·</span>
-            <span style={{ color: 'var(--ds-text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {activeSummary}
-            </span>
           </div>
         ) : null
       )}
@@ -1856,6 +1885,107 @@ function CodeBlock({ language, children }: { language?: string; children: string
   );
 }
 
+/**
+ * Markdown 表格（Aris 面板优化 P0-2/P2-1）：横向滚动容器 + 列宽下限（CSS），
+ * 右上「展开」开全屏浮层看宽表。展开钮在滚动容器外，不随横滚跑掉；
+ * 浮层 portal 到 body，不被面板裁切，点遮罩/关闭/Esc 退出。
+ */
+function MarkdownTable({ children }: { children?: React.ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  React.useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
+  return (
+    <div className="ai-md-table-shell">
+      <div className="ai-md-table-wrap">
+        <table className="ai-md-table">{children}</table>
+      </div>
+      <button
+        type="button"
+        className="ai-md-table-expand"
+        data-testid="ai-md-table-expand"
+        title="展开查看这张表"
+        aria-label="展开查看这张表"
+        onClick={() => setExpanded(true)}
+      >
+        展开
+      </button>
+      {expanded &&
+        createPortal(
+          <div
+            data-testid="ai-md-table-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="表格展开查看"
+            onClick={() => setExpanded(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: DS_Z.modal,
+              background: 'var(--ds-scrim)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 24,
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                maxWidth: 'min(1200px, 96vw)',
+                maxHeight: '92vh',
+                overflow: 'auto',
+                borderRadius: 'var(--ds-radius-card)',
+                border: '1px solid var(--ds-border)',
+                background: 'var(--ds-surface)',
+                boxShadow: 'var(--ds-shadow-floating)',
+                padding: 16,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  marginBottom: 10,
+                }}
+              >
+                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)' }}>
+                  表格展开查看
+                </span>
+                <button
+                  type="button"
+                  data-testid="ai-md-table-overlay-close"
+                  aria-label="关闭展开查看"
+                  onClick={() => setExpanded(false)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--ds-text-secondary)',
+                    fontSize: 16,
+                    lineHeight: 1,
+                    cursor: 'pointer',
+                    padding: 4,
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              <table className="ai-md-table ai-md-table-expanded">{children}</table>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
 /** 自定义 markdown 组件映射 */
 const markdownComponents: Record<string, React.ComponentType<Record<string, unknown>>> = {
   // T-391：react-markdown 默认把代码块包在 <pre> 里，而下面的 code 自定义件自己就带
@@ -1882,7 +2012,7 @@ const markdownComponents: Record<string, React.ComponentType<Record<string, unkn
     return <CodeBlock language={match?.[1]}>{codeStr.replace(/\n$/, '')}</CodeBlock>;
   },
   table({ children }: Record<string, unknown>) {
-    return <div className="ai-md-table-wrap"><table className="ai-md-table">{children as React.ReactNode}</table></div>;
+    return <MarkdownTable>{children as React.ReactNode}</MarkdownTable>;
   },
   blockquote({ children }: Record<string, unknown>) {
     return <blockquote className="ai-md-blockquote">{children as React.ReactNode}</blockquote>;
@@ -1987,7 +2117,9 @@ function TimelineToolRow({
     ? 'var(--ds-warning)'
     : 'var(--ds-success)';
 
-  const statusNode = call.status === 'running' ? (
+  const statusNode = call.status === 'running' && info.label === '向你提问' ? (
+    <span style={{ fontSize: 10, fontWeight: 600, color: 'var(--ds-accent)', flexShrink: 0 }}>待回答</span>
+  ) : call.status === 'running' ? (
     <span
       title="执行中"
       style={{
@@ -2032,7 +2164,15 @@ function TimelineToolRow({
   // 失败一步（T-395）：卡片头给「中性一句 + 错误首行」，退出码另起一颗胶囊；
   // 堆栈/路径/内部代号在 stepFailure 里已经洗掉了，原文只留在展开区。
   // 正常一步：优先用后端按真实参数生成的一行摘要；没有才回落到本地友好摘要
-  const headline = failure ? failure.headline : (call.summary || summary);
+  const rawHeadline = failure
+    ? failure.headline
+    : (!isRawStepSummary(call.summary)
+        ? call.summary!
+        : (gatewayCallSummary(call.arguments) || summary));
+  // label 已显示工具名，headline 再复述一遍就是「向你提问 正在执行 向你提问…」
+  const headline = rawHeadline === info.label || rawHeadline === `正在执行 ${info.label}…`
+    ? (call.status === 'running' ? (info.label === '向你提问' ? '等你回答' : '执行中…') : '')
+    : rawHeadline;
 
   return (
     <div
@@ -2302,8 +2442,13 @@ export function MessageTimelineBlock({
   // T-342 → Trae 形态：步骤不再统一堆在正文上方。
   // 时间线按 SSE 到达序穿插渲染：思考 / 工具 / 正文各段谁先到谁在前；
   // 整体折叠只隐藏「过程」（思考与工具），正文段始终保留。
+  // 空思考段与空正文段都不渲染：多步 Agent 里「只有工具调用、没有正文」的步骤
+  // 会生成空 text 时间线项，旧逻辑会把它渲染成「未产生文本回复」，一步一条，满屏误导。
+  const hasSteps = items.some((it) => it.kind !== 'text');
   const isPlaceholder = (it: MessageTimelineItem): boolean =>
-    it.kind === 'thinking' && it.text.trim() === '';
+    (it.kind === 'thinking' && it.text.trim() === '') ||
+    (it.kind === 'text' && it.text.trim() === '') ||
+    (it.kind === 'text' && hasSteps && sanitizeForRender(it.text).hint);
   const visibleItems = items.filter((it) => !isPlaceholder(it));
   const steps = visibleItems.filter((it) => it.kind !== 'text');
   const textItems = visibleItems.filter(
@@ -2317,14 +2462,18 @@ export function MessageTimelineBlock({
     && (lastStep as Extract<MessageTimelineItem, { kind: 'tool' }>).call.status === 'running';
   // T-441：运行中只有一行 —— 一个运行指示 + 已用时（本体 RunningStatus.tsx:20-40）。
   // 不再按事件切阶段、也不再预报「还要 N 秒」；秒数只来自本地计时器。
-  const liveText = liveRunningText(liveSecs);
+  const waitingForUser = runningStep
+    && ['ask_user_question', 'user_question'].includes(
+      String((lastStep as Extract<MessageTimelineItem, { kind: 'tool' }>).call.name || ''),
+    );
+  const liveText = waitingForUser ? '等你回答上面的问题' : liveRunningText(liveSecs);
   // 在跑工具时补一句「正在调用工具」（statusHint 由调用方给，不在这里拼中文）
   const liveHint = runningStep && statusHint ? statusHint : '';
   /* T-451：「多久没有新内容」是另一件事，单独读数、单独一行。
      timeline 引用变了就归零（新内容到了），15 秒没变就把这一行换成分段说明 ——
      用户从此能分清「在动但很慢」和「一个字都没来」。 */
   const stallSecs = useStallSeconds(isStreaming, timeline);
-  const stalled = isStreaming && stallSecs >= STALL_NOTICE_AFTER_S;
+  const stalled = isStreaming && !waitingForUser && stallSecs >= STALL_NOTICE_AFTER_S;
 
   /** 时间线本体：按真实顺序穿插；折叠时只藏过程，正文照常显示。 */
   const timelineFlow = visibleItems.map((item, idx) => {
@@ -2390,10 +2539,59 @@ export function MessageTimelineBlock({
             <span style={{ fontSize: 12, color: 'var(--ds-text-secondary)', flexShrink: 0 }}>
               {ASSISTANT_STEPS} · {steps.length}
             </span>
+            {/* P1-1 单行摘要：工具链 + 耗时 + 成败，不展开也看得清 */}
+            {(() => {
+              const chain = stepChainLabel(
+                steps
+                  .filter((it) => it.kind === 'tool')
+                  .map((it) => String((it as Extract<MessageTimelineItem, { kind: 'tool' }>).call.name || '')),
+              );
+              return chain ? (
+                <span
+                  data-testid="assistant-steps-chain"
+                  title={chain}
+                  style={{
+                    fontSize: 11.5,
+                    color: 'var(--ds-text-tertiary)',
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {chain}
+                </span>
+              ) : null;
+            })()}
+            {!isStreaming && turnElapsed !== null && (
+              <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', flexShrink: 0 }}>
+                {assistantTurnElapsed(turnElapsed)}
+              </span>
+            )}
+            {isStreaming && liveSecs > 0 && (
+              <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', flexShrink: 0 }}>
+                {liveSecs}s
+              </span>
+            )}
+            {!isStreaming && failedSteps > 0 && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  fontSize: 11,
+                  color: 'var(--ds-status-error-fg)',
+                  flexShrink: 0,
+                }}
+              >
+                <Icon name="x-circle" size={11} style={{ flexShrink: 0 }} />
+                {assistantFailedSteps(failedSteps)}
+              </span>
+            )}
             {!isStreaming && failedSteps === 0 && (
               <span className="ai-process-summary-done">已完成</span>
             )}
-            {isStreaming && runningStep && (
+            {isStreaming && runningStep && !waitingForUser && (
               <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', flexShrink: 0 }}>
                 {ASSISTANT_STEP_RUNNING}
               </span>
@@ -2477,7 +2675,7 @@ export function MessageTimelineBlock({
       )}
       {trailer}
       {/* T-441：运行中状态行固定在整条消息最底部（置于失败步数、文件卡片与附加内容之后） */}
-      {isStreaming && !stalled && (
+      {isStreaming && !stalled && !waitingForUser && (
         <div
           className="ai-breath"
           role="status"

@@ -9,8 +9,9 @@
 import { bookCoverSrc } from '../../utils/cover';
 import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import {
-  App, Typography, Select, Segmented, Input, InputNumber, Slider, Button, Spin, Empty, Tooltip, Popover,
-  Tag, Modal, Checkbox, Switch, Progress,
+  App, Typography, Select, Segmented, Input, InputNumber, Slider, Button, Spin, Tooltip, Popover,
+  message as antdMessage,
+  Tag, Modal, Checkbox, Switch,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
@@ -21,6 +22,7 @@ import {
   ThunderboltOutlined, BookOutlined, RobotOutlined,
   StarOutlined, StarFilled, CheckSquareOutlined, QuestionCircleOutlined,
   BorderOuterOutlined, EyeOutlined, CopyOutlined, UploadOutlined, DownOutlined, UpOutlined,
+  LeftOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useNovelStore } from '../../stores/useNovelStore';
@@ -30,13 +32,13 @@ import { STORES, put } from '../../utils/idb';
 import { getRanking } from '../../services/rankingApi';
 import type { Book } from '../../services/rankingApi';
 import { coverFailureCopy, coverFailureLine } from '../../design-system/copy/plainCopy';
+import { EmptyState } from '../../design-system/feedback';
 import { coverFailureKindFromError } from './coverFailureKind';
 import { generateText2Image, analyzeCoverStyle, generateCoverV2, generateCoverPrompt, coverDirector, getCoverStylePresets, trainCoverStylePreset } from '../../api/cover';
 import type { CoverRatio, CoverQuality, CreationMode, CoverConcept, StyleData, CompositionData, CoverStylePreset, CoverTitleZoneCheck } from '../../api/cover';
 import { sdEngineApi, type SDEngineStatus } from '../../api/sdEngine';
 import {
   renderProceduralCoverDataUrl,
-  resizeImageToDataUrl,
   buildJinjiangFontRegistryText,
 } from './proceduralCoverCanvas';
 import { CoverParamResizeHandle } from '../../components/cover/CoverParamResizeHandle';
@@ -66,7 +68,6 @@ import {
   COVER_EXPORT_FAILED,
   COVER_READABILITY_TOO_MANY_LINES,
   COVER_READABILITY_TOO_SMALL,
-  COVER_TITLE_FONT_AUTO,
   COVER_TITLE_FONT_LABEL,
   COVER_SELECTED_CONCEPT_LABEL,
   COVER_STATUS_COMP_DONE,
@@ -100,8 +101,11 @@ import {
   resolveGenerationSize,
 } from './coverCanvasOptions';
 import { COVER_PLATFORMS, humanBytes, pickCanvasSize, planExports, type CoverPlatformId } from './coverPlatformSpecs';
-import { autoTitleFontPx, readTitleReadability } from './coverTitleReadability';
-import { browserCoverExportIo, runCoverExport, runMultiPlatformCoverExport } from './coverExportDownload';
+import { readTitleReadability } from './coverTitleReadability';
+import { browserCoverExportIo, runCoverExport, runMultiPlatformCoverExportZip } from './coverExportDownload';
+import { layoutCoverOverlay, layoutPresetEffect } from './coverOverlayLayout';
+import { COVER_FONT_OPTIONS, coverFontById, detectInstalledFont, loadCoverWebFont } from './coverFonts';
+import { coverPromptLayoutClause, stripConflictingNegativeSpace } from './coverPromptLayout';
 import CoverPlatformTargetsBlock from './blocks/CoverPlatformTargetsBlock';
 import CoverExportPlanBlock from './blocks/CoverExportPlanBlock';
 import { CoverTextStyleBlock } from './blocks/CoverTextStyleBlock';
@@ -187,6 +191,20 @@ interface CoverRecord {
   titleText?: string;
   authorText?: string;
   labelText?: string;
+  subtitleText?: string;
+  sealText?: string;
+  textBaked?: boolean;
+  titlePosition?: 'top' | 'center' | 'bottom';
+  verticalLayout?: boolean;
+  titleColor?: string;
+  labelBgColor?: string;
+  labelFgColor?: string;
+  authorColor?: string;
+  targetPlatforms?: CoverPlatformId[];
+  fontId?: string;
+  layoutOverride?: string;
+  texturePreset?: string;
+  modelName?: string;
   createdAt: number;
 }
 
@@ -231,12 +249,81 @@ function savePickerScroll(map: Record<string, number>): void {
   try { localStorage.setItem(PICKER_SCROLL_KEY, JSON.stringify(map)); } catch { /* ignore */ }
 }
 
+/** 后端种子/质量回执：只有真发到上游才回显。被忽略时记录里必须留空并提示，
+ * 绝不能拿请求值冒充已生效（否则复现/锁种子全是假的）。 */
+export function coverReceipt(data: any): { seed: number | null; quality?: CoverQuality; ignored: string[] } {
+  const ignored: string[] = [];
+  if (data?.seed_ignored) ignored.push('复现编号未被当前模型通道接受，本次未生效');
+  if (data?.quality_ignored) ignored.push('清晰度未被当前模型通道接受，本次未生效');
+  return {
+    seed: typeof data?.seed === 'number' ? data.seed : null,
+    quality: data?.quality_used === 'standard' || data?.quality_used === 'high' ? data.quality_used : undefined,
+    ignored,
+  };
+}
+
 /**
  * embedded = 内嵌在「作品设置」页里，novelId 由该页直接给定。
  * 独立页时本组件自带 calc(100vh - 108px) 的全屏高度与作品下拉；
  * 内嵌时高度交回父容器（父页面自己有滚动区），作品下拉也不再出现——
  * 用户在作品设置页里已经选定了一本书，再让他选一次是多余的、也容易选错。
  */
+
+/** 右栏分步折叠：按生成流程分组，默认只展开当前步（手风琴，一次一步）。 */
+function CoverStepSection({ step, title, summary, open, onToggle, children }: {
+  step: number;
+  title: string;
+  summary?: string;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-testid={`cover-step-${step}`}
+      data-open={open ? 'true' : 'false'}
+      style={{
+        border: '1px solid var(--ds-border)',
+        borderRadius: 10,
+        marginBottom: 10,
+        overflow: 'hidden',
+        background: 'var(--ds-surface)',
+      }}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        style={{
+          width: '100%', display: 'flex', alignItems: 'center', gap: 8,
+          padding: '9px 12px', background: 'transparent', border: 'none',
+          cursor: 'pointer', textAlign: 'left', font: 'inherit',
+        }}
+      >
+        <span style={{
+          width: 20, height: 20, borderRadius: '50%', flexShrink: 0,
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          fontSize: 11, fontWeight: 700,
+          background: open ? 'var(--ds-accent)' : 'var(--ds-surface-secondary)',
+          color: open ? 'var(--ds-text-on-accent)' : 'var(--ds-text-secondary)',
+        }}>{step}</span>
+        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)' }}>{title}</span>
+        {!open && summary && (
+          <span style={{
+            marginLeft: 'auto', fontSize: 11, color: 'var(--ds-text-tertiary)',
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '55%',
+          }}>{summary}</span>
+        )}
+        <span style={{ marginLeft: open || !summary ? 'auto' : 0, color: 'var(--ds-text-tertiary)', fontSize: 10 }}>
+          {open ? <UpOutlined /> : <DownOutlined />}
+        </span>
+      </button>
+      {/* 折叠只藏不卸：参数状态/滚动位置不丢，展开即回原样 */}
+      <div style={{ padding: '2px 10px 4px', display: open ? 'block' : 'none' }}>{children}</div>
+    </div>
+  );
+}
+
 export default function CoverStudio({ embedded = false, novelId, initialMode }: {
   embedded?: boolean;
   novelId?: string;
@@ -246,7 +333,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
    */
   initialMode?: CreationMode;
 }) {
-  const { message } = App.useApp();
+  const appContext = App.useApp();
+  // 无 <App> 祖先时 useApp 的 message/modal 可能不完整（测试/内嵌场景），回退静态 API
+  const message = typeof appContext.message?.success === 'function' ? appContext.message : antdMessage;
+  const modal = typeof appContext.modal?.confirm === 'function' ? appContext.modal : Modal;
   const { theme, models } = useSettingsStore();
   const isDark = theme === 'dark';
   const s = getStyles(isDark);
@@ -264,29 +354,33 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       if (typo.decoration) setTitleScrim(typo.decoration === 'bottom_scrim');
     }
     const pid = preset.platform_id;
+    // 批3-10：目标平台（步5）是真源，选风格预设只决定风格/排版，
+    // 不再静默覆盖用户多选的目标平台；配色平台仅在未选目标平台时跟随预设。
     if (pid === 'fanqie' || pid === 'qimao' || pid === 'qidian' || pid === 'feilu' || pid === 'jinjiang') {
-      setTextPlatform(pid);
-      setTargetPlatforms([pid]);
+      setTargetPlatforms((prev) => {
+        if (prev.length === 0) setTextPlatform(pid);
+        return prev;
+      });
     }
   };
 
   const handleTrainStyle = async () => {
     if (refImages.length === 0) {
-      message.warning('先用「排行榜」选择 1~6 张封面作训练参考');
+      message.warning('先切到「用参考图」，用「排行榜」选择 1~6 张封面作提取参考');
       return;
     }
     setTrainLoading(true);
     try {
-      const name = trainName.trim() || `训练风格 ${new Date().toLocaleDateString('zh-CN')}`;
+      const name = trainName.trim() || `提取风格 ${new Date().toLocaleDateString('zh-CN')}`;
       const preset = await trainCoverStylePreset({ name, reference_images: refImages.slice(0, 6) });
       setStylePresets((prev) => [...prev.filter((p) => p.id !== preset.id), preset]);
       setStylePreset(preset.id);
       applyPresetTypography(preset);
       setTrainOpen(false);
       setTrainName('');
-      message.success('训练完成：风格 + 构图 + 文字排版已写入预设');
+      message.success('提取完成：风格 + 构图 + 文字排版已写入预设（像素统计提取，非模型训练）');
     } catch (e: any) {
-      message.error(e?.response?.data?.detail || e?.message || '训练失败');
+      message.error(e?.response?.data?.detail || e?.message || '提取风格失败');
     } finally {
       setTrainLoading(false);
     }
@@ -313,6 +407,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   /* ===== 模型选择（云端生图模型 + 本地运行的 sd-server） ===== */
   const [sdStatus, setSdStatus] = useState<SDEngineStatus | null>(null);
   const [showSafeZone, setShowSafeZone] = useState(false);
+  const [safeZoneIdx, setSafeZoneIdx] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -330,9 +425,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const imageModels = useMemo(() => {
     const cloud = models.filter((m) => (m.capabilities || []).includes('image'));
     if (sdStatus?.running) {
-      const localLabel = sdStatus.activeModelName
-        ? `本地生图 · ${sdStatus.activeModelName}`
-        : '本地生图 · sd-server';
+      const localLabel = '本地生图（已就绪）';
       return [
         ...cloud,
         {
@@ -393,6 +486,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   );
   const isZeroAiPreset = activeStylePreset?.platform_spec?.allow_ai === false;
   // 融合 cover_studio.html 实时排字控制：底图压暗/柔焦/8 种排版布局
+  const [presetTuneOpen, setPresetTuneOpen] = useState(false);
   const [bgScrimPct, setBgScrimPct] = useState(0);
   const [bgBlurPx, setBgBlurPx] = useState(0);
   const [presetLayoutOverride, setPresetLayoutOverride] = useState<string>('');
@@ -420,6 +514,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const [labelFgColor, setLabelFgColor] = useState(DEFAULT_COVER_TEXT_STYLE.labelFgColor);
   const [authorColor, setAuthorColor] = useState(DEFAULT_COVER_TEXT_STYLE.authorColor);
   const [labelText, setLabelText] = useState('');
+  /** 分层标题小字行 + 印章小字（批4-15） */
+  const [subtitleText, setSubtitleText] = useState('');
+  const [sealText, setSealText] = useState('');
+  /** 叠字字体（批4-15：系统已装检测 + 免费字体清单，预览/烘焙共用） */
+  const [fontId, setFontId] = useState('system');
+  const [fontInstalled, setFontInstalled] = useState<Record<string, boolean>>({});
   const [verticalLayout, setVerticalLayout] = useState(false);
   const [texturePreset, setTexturePreset] = useState<'none' | 'paper' | 'grain' | 'bokeh'>('none');
   const [textPlatform, setTextPlatform] = useState<CoverTextPlatformId>(() => {
@@ -476,7 +576,6 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     () => readTitleReadability({ titleText, canvasWidth: generationSize.width, titleFontPx }),
     [titleText, generationSize.width, titleFontPx],
   );
-  const autoFontPx = useMemo(() => autoTitleFontPx(generationSize.width), [generationSize.width]);
 
   /* ===== T-230：右侧「封面参数」面板宽度可拖拽（手感对齐 T-229 对话列表） ===== */
   const {
@@ -611,12 +710,41 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   }, [generating]);
   const [aiWritingPrompt, setAiWritingPrompt] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  /* 右栏分步：默认只展开当前步——没配生图模型先停在第 1 步，配好了直接进第 2 步写描述；
+     初始就是「用参考图」形态时直接展开第 2 步（与切形态展开步2 同口径，不把参考槽藏起来） */
+  const initialApproachRef = useRef(deriveApproach(resolveInitialMode(initialMode)));
+  const [openCoverStep, setOpenCoverStep] = useState<string>(() =>
+    initialApproachRef.current === 'reference' || imageModels.length > 0 ? 'describe' : 'model');
+  const coverStepTouchedRef = useRef(false);
+  const toggleCoverStep = (key: string) => {
+    coverStepTouchedRef.current = true;
+    setOpenCoverStep((prev) => (prev === key ? '' : key));
+  };
+  /* 批3-12：初始展开步等模型异步加载完再定（用户手动切过就不再干预） */
+  useEffect(() => {
+    if (coverStepTouchedRef.current) return;
+    if (models.length > 0 || sdStatus) {
+      setOpenCoverStep(
+        initialApproachRef.current === 'reference' || imageModels.length > 0 ? 'describe' : 'model',
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [models.length, sdStatus?.running]);
   const baseCoverInputRef = useRef<HTMLInputElement | null>(null);
   /* T-451：上一次生成失败「卡在哪一步 + 下一步做什么」。
      为什么要留一个常驻状态：toast 会自己消失，用户回头看不到「下一步做什么」就等于没提示。 */
   const [genFailure, setGenFailure] = useState<{ step: string; next: string } | null>(null);
   const [currentImage, setCurrentImage] = useState<string>('');
+  /** 预览图实际显示尺寸（批2-6：DOM 叠字按显示宽等比，与烘焙同布局） */
+  const [previewSize, setPreviewSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const previewImgRef = useRef<HTMLImageElement | null>(null);
+  /** 小图压测成品图（批2-7：离屏烘焙后缩到 thumb，不再 DOM 近似） */
+  const [thumbImage, setThumbImage] = useState('');
   const [records, setRecords] = useState<CoverRecord[]>([]);
+  /* P1-5 左栏折叠：null 表示还没手动切过——空记录默认收成窄条，有记录展开；
+     手动点过展开/收起后就听用户的，不再被记录增减带着跑。 */
+  const [recordsCollapsedChoice, setRecordsCollapsedChoice] = useState<boolean | null>(null);
+  const recordsCollapsed = recordsCollapsedChoice ?? records.length === 0;
   const [previewRecord, setPreviewRecord] = useState<CoverRecord | null>(null);
   const [hoveredRecId, setHoveredRecId] = useState<string | null>(null);
   const [isCover, setIsCover] = useState(false);
@@ -695,6 +823,18 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     return () => { cancelled = true; };
   }, [currentImage, refImages]);
 
+  /* 字体已装检测（批4-15）：挂载时测一遍清单，选字体时如实标注 */
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next: Record<string, boolean> = {};
+      for (const opt of COVER_FONT_OPTIONS) {
+        next[opt.id] = opt.id === 'system' ? true : detectInstalledFont(opt.family);
+      }
+      setFontInstalled(next);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   /* ===== V2 状态 ===== */
   /** 唯一真源：既有的 creationMode（枚举值一个不改，老记录与深链照旧可读）。
    *  形态只是它的派生视图，所以切换形态只改这一个 state（T-274）。 */
@@ -704,6 +844,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const [concepts, setConcepts] = useState<CoverConcept[]>([]);
   const [directorLoading, setDirectorLoading] = useState(false);
   const [exportingAll, setExportingAll] = useState(false);
+  /* 导出不再弹框再问一遍平台（批2D）：目标平台创作时已选，点导出直接按所选导出；
+     一个都没选时按全部 7 平台导出，按钮文案把套数写明。 */
   const [selectedConcept, setSelectedConcept] = useState<CoverConcept | null>(null);
   const [styleAnalysisLoading, setStyleAnalysisLoading] = useState(false);
   const [v2Style, setV2Style] = useState<StyleData | null>(null);
@@ -722,6 +864,16 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const [analysisFailure, setAnalysisFailure] = useState<CoverAnalyzeFailureKind>('unknown');
   /** 用户点了取消：结果回来也不再写进界面（不假装后端停下了） */
   const analysisCancelledRef = useRef(false);
+  /** 分析请求代次（批1-2）：换图/取消/新分析都自增，旧结果回来直接丢弃 */
+  const analysisGenRef = useRef(0);
+  const analysisAbortRef = useRef<AbortController | null>(null);
+  /** 来源文案按后端 source+实际模型名（批1-4），不写死「本地」 */
+  const [v2StyleSourceLabel, setV2StyleSourceLabel] = useState('');
+  /** 生成取消（批3-13） */
+  const genAbortRef = useRef<AbortController | null>(null);
+  const genCancelledRef = useRef(false);
+  /** 最近一次生成失败类别（批量分类停/续，批3-13） */
+  const lastGenFailureKindRef = useRef('');
 
   /* ===== 形态：真源是 creationMode，approach 只是派生视图（T-274） ===== */
   const approach: CreationApproach = deriveApproach(creationMode);
@@ -739,6 +891,35 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       : v2Style
         ? 'done'
         : 'idle';
+
+  /** 清分析态（批1-2）：换图/删槽/选图/清空都走这里，旧图风格不许串到新图 */
+  const clearAnalysisState = useCallback(() => {
+    analysisGenRef.current += 1;
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    analysisCancelledRef.current = true;
+    setV2Style(null);
+    setV2Composition(null);
+    setV2StyleSource('');
+    setV2StyleSourceLabel('');
+    setAnalysisFailed(false);
+    setAnalysisFailure('unknown');
+    setAnalysisAttemptSource('');
+    setStyleAnalysisLoading(false);
+  }, []);
+
+  /** 来源文案：按后端 source + 实际模型名渲染（批1-4） */
+  const analysisSourceLabelOf = useCallback((source: string, actualModel?: string) => {
+    if (source === 'color_stats') return '色彩统计估算（未经模型看图）';
+    const picked = visionModels.find((m) => m.id === analysisModel);
+    const name = (actualModel || picked?.name || picked?.model || '').trim();
+    const isLocal = picked
+      ? picked.provider === 'local' || picked.provider === 'ollama'
+        || /localhost|127\.0\.0\.1/.test(picked.baseUrl || '')
+        || (picked.name || '').includes('本地')
+      : /local|ollama|qwen2\.5-vl/i.test(name);
+    return name ? `${isLocal ? '本地' : '云端'}视觉模型 · ${name}` : '视觉模型看图';
+  }, [visionModels, analysisModel]);
 
   /** 复制英文行 / 中文行（T-280）：拿到的就是界面上显示的那一串，不另算一条 */
   const copyPromptRow = useCallback(async (which: 'en' | 'zh') => {
@@ -775,6 +956,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
    * 也不许滚动、不许碰 analysisRevealToken —— 否则切换会把面板拉到底部。
    */
   const switchApproach = useCallback((next: CreationApproach) => {
+    // 批3-12：切形态自动展开步2（上传槽/描述框直接可见，不藏着）
+    coverStepTouchedRef.current = true;
+    setOpenCoverStep('describe');
     if (next === deriveApproach(creationMode)) return;
     if (next === 'prompt') {
       if (creationMode !== 'full_creation') referenceModeMemory.current = creationMode;
@@ -811,6 +995,26 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         titleText: r.title_text || '',
         authorText: r.author_text || '',
         labelText: r.label_text || '',
+        subtitleText: r.subtitle_text || '',
+        sealText: r.seal_text || '',
+        // 旧记录无 text_baked 字段时按来源推断（晋江零 AI 已烘字，恢复不双叠）
+        textBaked: r.text_baked != null
+          ? Boolean(r.text_baked)
+          : r.model_id === 'procedural-zero-ai'
+            || String(r.prompt || '').startsWith('[晋江零 AI 排版]'),
+        titlePosition: ['top', 'center', 'bottom'].includes(r.title_position)
+          ? r.title_position : undefined,
+        verticalLayout: r.vertical_layout != null ? Boolean(r.vertical_layout) : undefined,
+        titleColor: r.title_color || undefined,
+        labelBgColor: r.label_bg_color || undefined,
+        labelFgColor: r.label_fg_color || undefined,
+        authorColor: r.author_color || undefined,
+        targetPlatforms: String(r.target_platforms || '')
+          .split(',').map((s: string) => s.trim()).filter(Boolean) as CoverPlatformId[],
+        fontId: r.font_id || undefined,
+        layoutOverride: r.layout_override || undefined,
+        texturePreset: r.texture_preset || undefined,
+        modelName: r.model_name || '',
         createdAt: r.created_at,
       }));
       setRecords(mapped);
@@ -926,7 +1130,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       message.warning(COVER_ANALYZE_NO_VISION_REASON);
       return;
     }
+    const gen = ++analysisGenRef.current;
     analysisCancelledRef.current = false;
+    const abort = new AbortController();
+    analysisAbortRef.current = abort;
     setAnalysisFailed(false);
     setAnalysisFailure('unknown');
     setAnalysisAttemptSource(mode === 'color_stats' ? 'color_stats' : 'vision');
@@ -938,10 +1145,17 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         // 色彩统计不看图，绑定视觉模型没有意义
         model_id: mode === 'vision' ? analysisModel : undefined,
         mode,
-      });
-      if (analysisCancelledRef.current) return;
-      const source = res?.data?.source === 'color_stats' ? 'color_stats' : 'vision';
+      }, { signal: abort.signal });
+      if (analysisCancelledRef.current || gen !== analysisGenRef.current) return;
+      // 以回包 source 为准；没回 source 不默认当 vision（批1-4，防 color_stats 被标成看图）
+      const rawSource = res?.data?.source;
+      const source = rawSource === 'color_stats' || rawSource === 'vision'
+        ? rawSource
+        : (mode === 'color_stats' ? 'color_stats' : '');
       setV2StyleSource(source);
+      setV2StyleSourceLabel(
+        source ? analysisSourceLabelOf(source, res?.data?.actual_model) : '分析来源未回传（后端未标注）',
+      );
       if (res?.data?.style) {
         setAnalysisFailed(false);
         setAnalysisFailure('unknown');
@@ -968,8 +1182,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         setAnalysisFailure('reply_unusable');
       }
     } catch (err: unknown) {
-      if (analysisCancelledRef.current) return;
+      if (analysisCancelledRef.current || gen !== analysisGenRef.current) return;
       setV2StyleSource('');
+      setV2StyleSourceLabel('');
       setAnalysisFailed(true);
       // 只说「哪一类失败」，说法与下一步都来自 plainCopy；
       // 上游原文/端点/状态码由后端折掉，这里也绝不把它当人话显示（T-425）。
@@ -977,7 +1192,40 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     } finally {
       setStyleAnalysisLoading(false);
     }
-  }, [analysisModel, canAnalyzeImage, refImages, toAnalysisDataUrl]);
+  }, [analysisModel, canAnalyzeImage, refImages, toAnalysisDataUrl, analysisSourceLabelOf]);
+
+  /** 记录恢复所需的排版状态（批4-17）：落记录时一并保存 */
+  const recordLayoutExtras = useCallback((baked: boolean) => ({
+    subtitle_text: subtitleText,
+    seal_text: sealText,
+    text_baked: baked,
+    title_position: titlePosition,
+    vertical_layout: verticalLayout,
+    title_color: titleColor,
+    label_bg_color: labelBgColor,
+    label_fg_color: labelFgColor,
+    author_color: authorColor,
+    target_platforms: targetPlatforms.join(','),
+    font_id: fontId,
+    layout_override: presetLayoutOverride,
+    texture_preset: texturePreset,
+  }), [subtitleText, sealText, titlePosition, verticalLayout, titleColor, labelBgColor, labelFgColor, authorColor, targetPlatforms, fontId, presetLayoutOverride, texturePreset]);
+
+  const recordLayoutFields = useCallback((baked: boolean) => ({
+    subtitleText,
+    sealText,
+    textBaked: baked,
+    titlePosition,
+    verticalLayout,
+    titleColor,
+    labelBgColor,
+    labelFgColor,
+    authorColor,
+    targetPlatforms: [...targetPlatforms],
+    fontId,
+    layoutOverride: presetLayoutOverride,
+    texturePreset,
+  }), [subtitleText, sealText, titlePosition, verticalLayout, titleColor, labelBgColor, labelFgColor, authorColor, targetPlatforms, fontId, presetLayoutOverride, texturePreset]);
 
   /* ===== 用参考图形态：V2 /cover/generate-v2（请求体由 builder 拼，形态之外没有第二条判断） ===== */
   const generateWithReference = useCallback(async (overrideSeed?: number): Promise<boolean> => {
@@ -1029,6 +1277,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           if (sRes?.data?.style) {
             effectiveStyle = sRes.data.style;
             setV2Style(sRes.data.style);
+            setV2StyleSource('color_stats');
+            setV2StyleSourceLabel('色彩统计估算（未经模型看图）');
             if (!compSlot && sRes.data.composition && !effectiveComp) {
               effectiveComp = sRes.data.composition;
               setV2Composition(sRes.data.composition);
@@ -1070,6 +1320,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     if (typeof overrideSeed === 'number' || !lockSeed) setSeed(actualSeed);
     setGenerating(true);
     setGenFailure(null);
+    const abort = new AbortController();
+    genAbortRef.current = abort;
     try {
       const res = await generateCoverV2(buildReferenceRequest({
         concept: activeConcept,
@@ -1092,9 +1344,14 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         authorText,
         labelText,
         seed: actualSeed,
-      }));
+        titlePosition,
+        verticalTitle: verticalLayout,
+        targetPlatforms,
+      }), { signal: abort.signal });
       const imageUrl = res?.data?.image_url;
       if (!imageUrl) throw new Error('V2 生成结果缺少图片地址');
+      const receipt = coverReceipt(res?.data);
+      if (receipt.ignored.length) message.warning(receipt.ignored.join('；'));
       setCurrentImage(imageUrl);
       setTextBaked(false);
       setIsCover(false);
@@ -1113,7 +1370,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             negative_prompt: res?.data?.negative_prompt_used || '',
             model_id: selectedModel || '',
             model_name: imageModels.find((m) => m.id === selectedModel)?.name || '',
-            quality,
+            quality: receipt.quality ?? '',
             width: preset.width,
             height: preset.height,
             ratio: effectiveRatio,
@@ -1121,11 +1378,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             concept_type: activeConcept.concept_type,
             concept_title: activeConcept.title,
             creation_mode: referenceMode,
-            seed: typeof res?.data?.seed === 'number' ? res.data.seed : (lockSeed && seed != null ? seed : null),
+            seed: receipt.seed,
             style_preset: stylePreset || '',
             title_text: titleText,
             author_text: authorText,
             label_text: labelText,
+            ...recordLayoutExtras(false),
           });
       const zoneCheck = res?.data?.title_zone_check ?? null;
       setTitleZoneCheck(zoneCheck);
@@ -1140,9 +1398,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         prompt: res?.data?.prompt_used || '',
         negativePrompt: res?.data?.negative_prompt_used || negativePrompt.trim() || '',
         modelId: selectedModel || '',
-        quality,
+        quality: receipt.quality,
         ratio: effectiveRatio,
-        seed: typeof res?.data?.seed === 'number' ? res.data.seed : actualSeed,
+        seed: receipt.seed,
         stylePreset: stylePreset || '',
         conceptId: activeConcept.concept_id || '',
         conceptType: activeConcept.concept_type || '',
@@ -1151,6 +1409,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         titleText,
         authorText,
         labelText,
+        ...recordLayoutFields(false),
         createdAt: Date.now(),
       };
       setRecords(prev => [rec, ...prev]);
@@ -1160,16 +1419,21 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       }
       return true;
     } catch (err) {
+      if (genCancelledRef.current || abort.signal.aborted) {
+        lastGenFailureKindRef.current = 'cancelled';
+        return false;
+      }
       console.warn('[cover] 封面生成失败', err);
       // T-451：不许只留一句「请稍后再试」——要说清哪一步不行 + 下一步做什么
       const kind = coverFailureKindFromError(err);
+      lastGenFailureKindRef.current = kind;
       setGenFailure(coverFailureCopy(kind));
       message.error(coverFailureLine(kind));
       return false;
     } finally {
       setGenerating(false);
     }
-  }, [selectedConcept, prompt, shelfNovels, textCategory, v2Style, v2Composition, refImages, generationSize, effectiveRatio, quality, selectedModel, selectedNovel, negativePrompt, stylePreset, styleStrength, refWeight, titleText, authorText, labelText, showTitle, seed, lockSeed, imageModels, toAnalysisDataUrl]);
+  }, [selectedConcept, prompt, shelfNovels, textCategory, v2Style, v2Composition, refImages, generationSize, effectiveRatio, quality, selectedModel, selectedNovel, negativePrompt, stylePreset, styleStrength, refWeight, titleText, authorText, labelText, showTitle, seed, lockSeed, imageModels, toAnalysisDataUrl, titlePosition, verticalLayout, targetPlatforms, recordLayoutExtras, recordLayoutFields]);
 
   /* ===== 写描述形态：V1 /cover/generate ===== */
   const generateWithPrompt = useCallback(async (overrideSeed?: number): Promise<boolean> => {
@@ -1181,6 +1445,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     if (typeof overrideSeed === 'number' || !lockSeed) setSeed(actualSeed);
     setGenerating(true);
     setGenFailure(null);
+    const abort = new AbortController();
+    genAbortRef.current = abort;
     try {
       const res = await generateText2Image(buildPromptRequest({
         prompt,
@@ -1196,9 +1462,14 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         titleText,
         authorText,
         seed: actualSeed,
-      }));
+        titlePosition,
+        verticalTitle: verticalLayout,
+        targetPlatforms,
+      }), { signal: abort.signal });
       const imageUrl = res?.data?.image_url;
       if (!imageUrl) throw new Error('生成结果缺少图片地址');
+      const receipt = coverReceipt(res?.data);
+      if (receipt.ignored.length) message.warning(receipt.ignored.join('；'));
       setCurrentImage(imageUrl);
       setTextBaked(false);
       setIsCover(false);
@@ -1214,12 +1485,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         negative_prompt: negativePrompt.trim() || '',
         model_id: selectedModel || '',
         model_name: imageModels.find((m) => m.id === selectedModel)?.name || '',
-        quality,
+        quality: receipt.quality ?? '',
         width: preset.width,
         height: preset.height,
         ratio: effectiveRatio,
         creation_mode: 'full_creation',
-        seed: typeof res?.data?.seed === 'number' ? res.data.seed : (lockSeed && seed != null ? seed : null),
+        seed: receipt.seed,
         style_preset: stylePreset || '',
         concept_id: selectedConcept?.concept_id || '',
         concept_type: selectedConcept?.concept_type || '',
@@ -1227,6 +1498,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         title_text: titleText,
         author_text: authorText,
         label_text: labelText,
+        ...recordLayoutExtras(false),
       });
       const zoneCheck = res?.data?.title_zone_check ?? null;
       setTitleZoneCheck(zoneCheck);
@@ -1241,9 +1513,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         prompt: usedPrompt || prompt.trim(),
         negativePrompt: negativePrompt.trim() || '',
         modelId: selectedModel || '',
-        quality,
+        quality: receipt.quality,
         ratio: effectiveRatio,
-        seed: typeof res?.data?.seed === 'number' ? res.data.seed : actualSeed,
+        seed: receipt.seed,
         stylePreset: stylePreset || '',
         conceptId: selectedConcept?.concept_id || '',
         conceptType: selectedConcept?.concept_type || '',
@@ -1252,6 +1524,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         titleText,
         authorText,
         labelText,
+        ...recordLayoutFields(false),
         createdAt: Date.now(),
       };
       setRecords(prev => [rec, ...prev]);
@@ -1261,15 +1534,20 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       }
       return true;
     } catch (err) {
+      if (genCancelledRef.current || abort.signal.aborted) {
+        lastGenFailureKindRef.current = 'cancelled';
+        return false;
+      }
       console.warn('[cover] 封面生成失败', err);
       const kind = coverFailureKindFromError(err);
+      lastGenFailureKindRef.current = kind;
       setGenFailure(coverFailureCopy(kind));
       message.error(coverFailureLine(kind));
       return false;
     } finally {
       setGenerating(false);
     }
-  }, [prompt, negativePrompt, engine, quality, generationSize, effectiveRatio, selectedModel, selectedNovel, stylePreset, styleStrength, selectedConcept, titleText, authorText, labelText, showTitle, seed, lockSeed, imageModels]);
+  }, [prompt, negativePrompt, engine, quality, generationSize, effectiveRatio, selectedModel, selectedNovel, stylePreset, styleStrength, selectedConcept, titleText, authorText, labelText, showTitle, seed, lockSeed, imageModels, titlePosition, verticalLayout, targetPlatforms, recordLayoutExtras, recordLayoutFields]);
 
   /* ===== 晋江零 AI 纯矢量程序化排版封面（完全不调用 AI 生图） ===== */
   const generateProceduralCover = useCallback(async () => {
@@ -1278,7 +1556,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     setGenFailure(null);
     try {
       const novelObj = shelfNovels.find((n) => n.id === selectedNovel);
-      const effectiveTitle = (titleText || cleanNovelTitle(novelObj?.title || '') || activeStylePreset.typography?.sample_title || '未命名作品').trim();
+      const effectiveTitle = (titleText || cleanNovelTitle(novelObj?.title || '') || '未命名作品').trim();
       const effectiveAuthor = (authorText || novelObj?.author || '').trim();
       const canvasW = activeStylePreset.platform_spec?.canvas?.width || 1000;
       const canvasH = activeStylePreset.platform_spec?.canvas?.height || 1400;
@@ -1288,6 +1566,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         width: canvasW,
         height: canvasH,
         includeTypography: true,
+        subtitle: labelText || '',
+        layeredSubtitle: subtitleText || '',
+        sealText: sealText || '',
+        fontFamilyOverride: coverFontById(fontId).cssFamily,
       });
       if (!imageUrl) throw new Error('程序化画布渲染失败');
       setCurrentImage(imageUrl);
@@ -1308,6 +1590,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         height: canvasH,
         ratio: '5:7',
         creation_mode: 'full_creation',
+        title_text: effectiveTitle,
+        author_text: effectiveAuthor,
+        label_text: labelText,
+        ...recordLayoutExtras(true),
       });
       const rec: CoverRecord = {
         id: saved?.id || String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8),
@@ -1315,6 +1601,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         imageUrl,
         prompt: `[晋江零 AI 排版] ${activeStylePreset.label} · ${effectiveTitle}`,
         ratio: '5:7',
+        titleText: effectiveTitle,
+        authorText: effectiveAuthor,
+        labelText,
+        ...recordLayoutFields(true),
         createdAt: Date.now(),
       };
       setRecords((prev) => [rec, ...prev]);
@@ -1326,10 +1616,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     } finally {
       setGenerating(false);
     }
-  }, [activeStylePreset, shelfNovels, selectedNovel, titleText, authorText, quality, message]);
+  }, [activeStylePreset, shelfNovels, selectedNovel, titleText, authorText, labelText, quality, message, recordLayoutExtras, recordLayoutFields]);
 
   /* ===== 生成：晋江零 AI 预设直出程序化画布；其余形态按写描述/用参考图分流 ===== */
   const handleGenerate = useCallback(async (overrideSeed?: number): Promise<boolean> => {
+    if (typeof overrideSeed !== 'number') genCancelledRef.current = false;
+    lastGenFailureKindRef.current = '';
     if (isZeroAiPreset && activeStylePreset) {
       await generateProceduralCover();
       return true;
@@ -1339,11 +1631,22 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       : generateWithReference(overrideSeed);
   }, [isZeroAiPreset, activeStylePreset, generateProceduralCover, approach, generateWithPrompt, generateWithReference]);
 
+  /** 取消生成（批3-13）：界面先停，后端不强求真停；批量随之停 */
+  const cancelGenerate = useCallback(() => {
+    genCancelledRef.current = true;
+    genAbortRef.current?.abort();
+    setGenerating(false);
+    setBatchProgress(null);
+    message.info('已取消生成（后端任务可能仍在跑，结果不会写回界面）');
+  }, [message]);
+
   /* ===== 一键出 4 张候选（将每轮随机种子作为参数直接透传，避免固定种子闭包复现同一张） ===== */
   const handleGenerateBatch4 = useCallback(async () => {
     if (generating) return;
+    genCancelledRef.current = false;
     const total = 4;
     let succeeded = 0;
+    let stoppedEarly = false;
     const usedSeeds = new Set<number>();
     try {
       for (let i = 0; i < total; i += 1) {
@@ -1355,8 +1658,21 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         usedSeeds.add(nextSeed);
         const ok = await handleGenerate(nextSeed);
         if (ok) succeeded += 1;
+        // 批3-13：配置类失败（无模型/模型不存在/参数错）立即停，不重复失败 4 次；
+        // 取消也停；偶发上游失败继续下一张。
+        const kind = lastGenFailureKindRef.current;
+        if (!ok && (genCancelledRef.current || kind === 'cancelled'
+          || kind === 'no_image_model' || kind === 'image_model_missing'
+          || kind === 'request_invalid' || kind === 'local_engine_down')) {
+          stoppedEarly = true;
+          break;
+        }
       }
-      if (succeeded === total) {
+      if (genCancelledRef.current) {
+        message.info(`已取消批量生成（已出 ${succeeded} 张）`);
+      } else if (stoppedEarly && succeeded === 0) {
+        // 失败原因已由单张 toast+横幅说明，不再叠一句笼统错误
+      } else if (succeeded === total) {
         message.success(`已完成 ${succeeded}/${total} 张候选封面生成，可在左侧记录栏点选切换`);
       } else if (succeeded > 0) {
         message.warning(`已生成 ${succeeded}/${total} 张候选封面，其余生成失败请查看上方提示`);
@@ -1377,7 +1693,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       return;
     }
     clearRefSlot(0); clearRefSlot(1);
-    setV2Style(null); setV2Composition(null); setV2StyleSource('');
+    clearAnalysisState();
     setConcepts([]); setSelectedConcept(null);
   }, [approach]);
 
@@ -1412,22 +1728,91 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    // 批2-9：与参考图上传同一口径校验（类型/大小），SVG/GIF 不收（设为封面会存成名实不符）
+    const okTypes = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!okTypes.includes(file.type)) {
+      message.warning('底图只支持 PNG / JPG / WebP，请换一张图片');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      message.warning('底图不能超过 15 MB，请压缩后再上传');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       if (!dataUrl) return;
-      setCurrentImage(dataUrl);
-      setPreviewRecord(null);
-      setIsCover(false);
-      setGenFailure(null);
-      message.success('已导入封面底图，可直接调整书名排版并下载或设为封面');
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || 0;
+        const h = img.naturalHeight || 0;
+        if (w < 100 || h < 100) {
+          message.warning(`底图太小（${w}×${h}），至少需要 100×100，导出会糊`);
+          return;
+        }
+        // 重置旧状态：textBaked 残留会让叠字消失，旧提示词卡不许挂在新图下
+        setCurrentImage(dataUrl);
+        setTextBaked(false);
+        setPromptUsed('');
+        setPromptUsedZh('');
+        setTitleZoneCheck(null);
+        setIsCover(false);
+        setGenFailure(null);
+        const targetRatio = generationSize.width / generationSize.height;
+        const imgRatio = w / h;
+        if (Math.abs(imgRatio - targetRatio) / targetRatio > 0.08) {
+          message.warning(
+            `底图是 ${w}×${h}，与当前画布比例不一致，导出时会中心裁切，重要内容别贴边`,
+          );
+        } else {
+          message.success('已导入封面底图，可直接调整书名排版并下载或设为封面');
+        }
+        // 落一条记录可恢复（刷新不丢）
+        void apiSaveRecord({
+          novel_id: selectedNovel || '',
+          engine: 'text2img',
+          image_url: dataUrl,
+          prompt: '[上传底图排版]',
+          model_id: 'upload-base',
+          model_name: '上传底图',
+          quality,
+          width: w,
+          height: h,
+          ratio: effectiveRatio,
+          creation_mode: 'full_creation',
+          title_text: titleText,
+          author_text: authorText,
+          label_text: labelText,
+          ...recordLayoutExtras(false),
+        }).then((saved) => {
+          const rec: CoverRecord = {
+            id: saved?.id || String(Date.now()),
+            novelId: selectedNovel || '',
+            engine: 'text2img',
+            imageUrl: dataUrl,
+            prompt: '[上传底图排版]',
+            modelId: 'upload-base',
+            quality,
+            ratio: effectiveRatio,
+            titleText,
+            authorText,
+            labelText,
+            ...recordLayoutFields(false),
+            createdAt: Date.now(),
+          };
+          setRecords((prev) => [rec, ...prev]);
+          setPreviewRecord(rec);
+        }).catch(() => setPreviewRecord(null));
+      };
+      img.onerror = () => message.error('读取图片失败，请重试');
+      img.src = dataUrl;
     };
     reader.onerror = () => {
       console.warn('[CoverStudio] 读取本地底图失败');
       message.error('读取图片失败，请重试');
     };
     reader.readAsDataURL(file);
-  }, [message]);
+  }, [message, generationSize, selectedNovel, quality, effectiveRatio, titleText, authorText, labelText, recordLayoutExtras, recordLayoutFields]);
 
   /* ===== 风格+构图：两张参考图分别分析，再合并 ===== */
   const handlePairAnalysis = useCallback(async (mode: 'vision' | 'color_stats' = 'vision') => {
@@ -1441,7 +1826,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       message.warning(COVER_ANALYZE_NO_VISION_REASON);
       return;
     }
+    const gen = ++analysisGenRef.current;
     analysisCancelledRef.current = false;
+    const abort = new AbortController();
+    analysisAbortRef.current = abort;
     setAnalysisFailed(false);
     setAnalysisFailure('unknown');
     setAnalysisAttemptSource(mode);
@@ -1452,14 +1840,24 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         compUrl === styleUrl ? toAnalysisDataUrl(styleUrl) : toAnalysisDataUrl(compUrl),
       ]);
       const [styleRes, compRes] = await Promise.all([
-        analyzeCoverStyle({ reference_image: proxiedStyle, model_id: mode === 'vision' ? analysisModel : undefined, mode }),
-        analyzeCoverStyle({ reference_image: proxiedComp, model_id: mode === 'vision' ? analysisModel : undefined, mode }),
+        analyzeCoverStyle({ reference_image: proxiedStyle, model_id: mode === 'vision' ? analysisModel : undefined, mode }, { signal: abort.signal }),
+        analyzeCoverStyle({ reference_image: proxiedComp, model_id: mode === 'vision' ? analysisModel : undefined, mode }, { signal: abort.signal }),
       ]);
-      if (analysisCancelledRef.current) return;
+      if (analysisCancelledRef.current || gen !== analysisGenRef.current) return;
       if (styleRes?.data?.style && compRes?.data?.composition) {
         setV2Style(styleRes.data.style);
         setV2Composition(compRes.data.composition);
-        setV2StyleSource(mode);
+        // 双槽也以回包 source 为准，不直接写尝试模式（批1-4）
+        const rawSource = styleRes?.data?.source || compRes?.data?.source;
+        const source = rawSource === 'color_stats' || rawSource === 'vision'
+          ? rawSource
+          : (mode === 'color_stats' ? 'color_stats' : '');
+        setV2StyleSource(source);
+        setV2StyleSourceLabel(
+          source
+            ? analysisSourceLabelOf(source, styleRes?.data?.actual_model || compRes?.data?.actual_model)
+            : '分析来源未回传（后端未标注）',
+        );
         setAnalysisRevealToken((token) => token + 1);
         if (mode === 'color_stats') {
           message.warning(COVER_ANALYZE_COLOR_STATS_NOTICE);
@@ -1471,17 +1869,21 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         setAnalysisFailure('reply_unusable');
       }
     } catch (err: unknown) {
-      if (analysisCancelledRef.current) return;
+      if (analysisCancelledRef.current || gen !== analysisGenRef.current) return;
       setAnalysisFailed(true);
       setAnalysisFailure(classifyAnalyzeFailure(err));
     } finally {
-      setStyleAnalysisLoading(false);
+      if (gen === analysisGenRef.current) setStyleAnalysisLoading(false);
     }
-  }, [refImages, analysisModel, canAnalyzeImage, toAnalysisDataUrl]);
+  }, [refImages, analysisModel, canAnalyzeImage, toAnalysisDataUrl, analysisSourceLabelOf]);
 
   /* 取消：立刻停止等待（结果回来也不再写进界面），不假装后端停下了 */
   const cancelAnalysis = useCallback(() => {
+    // 代次自增 + AbortController：旧请求回来不覆盖新结果（批1-2/P2）
+    analysisGenRef.current += 1;
     analysisCancelledRef.current = true;
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
     setStyleAnalysisLoading(false);
   }, []);
 
@@ -1499,31 +1901,46 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
 
   const paintOverlayToCanvas = useCallback(
     (ctx: CanvasRenderingContext2D, w: number, h: number) => {
-      if (textBaked || !showTitle || (!titleText && !authorText && !labelText)) return;
-      const canvasWidth = generationSize.width;
-      const titleSizeBase =
-        titleFontPx != null && Number.isFinite(titleFontPx) && titleFontPx > 0
-          ? titleFontPx
-          : autoTitleFontPx(canvasWidth);
-      const scale = canvasWidth > 0 ? w / canvasWidth : 1;
-      const titleSize = Math.max(1, Math.round(titleSizeBase * scale));
-      const authorSize = Math.max(1, Math.round(titleSize * 0.5));
-      const labelSize = Math.max(1, Math.round(titleSize * 0.32));
+      if (textBaked) return;
       const blackInk = hexColor('000000');
+      // 批3-11：版式/微调常驻且进烘焙（压暗/柔焦不再只活在预设模式）
+      if (bgBlurPx > 0 && typeof document !== 'undefined') {
+        try {
+          const copy = document.createElement('canvas');
+          copy.width = w;
+          copy.height = h;
+          const copyCtx = copy.getContext('2d');
+          if (copyCtx) {
+            copyCtx.drawImage(ctx.canvas, 0, 0);
+            const scale = Math.max(1, Math.round((bgBlurPx / Math.max(1, generationSize.width)) * w));
+            ctx.save();
+            ctx.filter = `blur(${scale}px)`;
+            ctx.drawImage(copy, -scale * 2, -scale * 2, w + scale * 4, h + scale * 4);
+            ctx.restore();
+            ctx.filter = 'none';
+          }
+        } catch {
+          // 柔焦失败不阻断导出（预览侧 CSS 柔焦仍可见，属降级）
+        }
+      }
+      if (bgScrimPct > 0) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.85, bgScrimPct / 100);
+        ctx.fillStyle = blackInk;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+      const hasText = showTitle && Boolean(titleText || authorText || labelText || subtitleText || sealText);
+      if (!hasText && texturePreset === 'none' && !titleScrim) return;
 
-      let titleY: number;
-      if (titlePosition === 'top') titleY = h * 0.12;
-      else if (titlePosition === 'bottom') titleY = h * 0.88;
-      else titleY = h * 0.5;
-
-      if (titleScrim) {
+      if (titleScrim && showTitle) {
         ctx.globalAlpha = scrimOpacity;
         ctx.fillStyle = blackInk;
         ctx.fillRect(0, 0, w, h);
         ctx.globalAlpha = 1;
       }
 
-      // P2-5：三档轻量质感叠加（纸纹 / 颗粒 / 光斑），在底图与文字之间绘制
+      // P2-5：三档轻量质感叠加（纸纹 / 颗粒 / 光斑），预览侧同档可见（批2-6）
       if (texturePreset === 'paper') {
         ctx.save();
         ctx.globalAlpha = 0.08;
@@ -1567,137 +1984,107 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         }
         ctx.restore();
       }
+      if (!hasText) return;
 
-      if (labelText) {
-        const labelY = titleY - titleSize * 0.95;
-        ctx.font = `bold ${labelSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-        const labelWidth = ctx.measureText(labelText).width + labelSize * 1.2;
-        ctx.fillStyle = labelBgColor;
-        ctx.fillRect(w / 2 - labelWidth / 2, labelY - labelSize * 0.75, labelWidth, labelSize * 1.5);
-        ctx.fillStyle = labelFgColor;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(labelText, w / 2, labelY);
-      }
+      // 批2-6：布局单一真源（与 DOM 预览/小图共用 layoutCoverOverlay）
+      const effect = layoutPresetEffect(presetLayoutOverride);
+      const fontFamily = coverFontById(fontId).cssFamily;
+      const scaledTitleFontPx = titleFontPx != null && generationSize.width > 0
+        ? Math.round(titleFontPx * (w / generationSize.width))
+        : null;
+      const layout = layoutCoverOverlay({
+        width: w,
+        height: h,
+        titleText,
+        subtitleText,
+        labelText,
+        authorText,
+        sealText,
+        position: effect?.position ?? titlePosition,
+        vertical: effect?.vertical ?? verticalLayout,
+        verticalColumn: effect?.verticalColumn ?? 'right',
+        titleFontPx: scaledTitleFontPx,
+        titleScale: effect?.titleScale ?? 1,
+        measure: (text, fontPx, bold) => {
+          ctx.font = `${bold ? 'bold ' : ''}${fontPx}px ${fontFamily}`;
+          return ctx.measureText(text).width;
+        },
+      });
 
-      if (titleText) {
-        const fontFamily = '"PingFang SC", "Microsoft YaHei", sans-serif';
-        if (verticalLayout) {
-          // 竖排书名（晋江/古风常用）：逐字从上到下排列在右侧视觉重心
-          const chars = Array.from(titleText);
-          const maxColH = h * 0.68;
-          let vSize = titleSize;
-          while (vSize > 16 && chars.length * vSize * 1.15 > maxColH) {
-            vSize -= 2;
-          }
-          const colX = w * 0.78;
-          const stepY = vSize * 1.12;
-          const startY = Math.max(h * 0.14, (h - chars.length * stepY) / 2 + vSize * 0.5);
-          ctx.font = `bold ${vSize}px ${fontFamily}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          chars.forEach((ch, idx) => {
-            const cy = startY + idx * stepY;
-            if (titleStroke) {
-              ctx.strokeStyle = blackInk;
-              ctx.globalAlpha = 0.8;
-              ctx.lineWidth = Math.max(1, Math.round(vSize * strokeWidth));
-              ctx.strokeText(ch, colX, cy);
-              ctx.globalAlpha = 1;
-            }
-            if (titleGlow) {
-              ctx.shadowColor = titleColor;
-              ctx.shadowBlur = Math.round(vSize * 0.35);
-            }
-            ctx.fillStyle = titleColor;
-            ctx.fillText(ch, colX, cy);
-            ctx.shadowBlur = 0;
-          });
-        } else {
-          // 横排书名：自动缩字 + 多行折行测宽（与 DOM 预览换行一致）
-          const maxLineWidth = w * 0.84;
-          let drawSize = titleSize;
-          const minShrink = Math.max(16, Math.round(titleSize * 0.62));
-          ctx.font = `bold ${drawSize}px ${fontFamily}`;
-          while (drawSize > minShrink && ctx.measureText(titleText).width > maxLineWidth * 1.9) {
-            drawSize -= 2;
-            ctx.font = `bold ${drawSize}px ${fontFamily}`;
-          }
-          const lines: string[] = [];
-          let cur = '';
-          for (const ch of Array.from(titleText)) {
-            const test = cur + ch;
-            if (cur && ctx.measureText(test).width > maxLineWidth) {
-              lines.push(cur);
-              cur = ch;
-            } else {
-              cur = test;
-            }
-          }
-          if (cur) lines.push(cur);
-          const lineHeight = drawSize * 1.26;
-          const firstY = titleY - ((lines.length - 1) * lineHeight) / 2;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          lines.forEach((line, idx) => {
-            const ly = firstY + idx * lineHeight;
-            if (titleStroke) {
-              ctx.strokeStyle = blackInk;
-              ctx.globalAlpha = 0.8;
-              ctx.lineWidth = Math.max(1, Math.round(drawSize * strokeWidth));
-              ctx.strokeText(line, w / 2, ly);
-              ctx.globalAlpha = 1;
-            }
-            if (titleGlow) {
-              ctx.shadowColor = titleColor;
-              ctx.shadowBlur = Math.round(drawSize * 0.35);
-            }
-            ctx.fillStyle = titleColor;
-            ctx.fillText(line, w / 2, ly);
-            ctx.shadowBlur = 0;
-          });
-        }
-      }
-
-      if (authorText) {
-        const authorY = titleText ? titleY + titleSize * 1.4 : titleY;
-        ctx.font = `${authorSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const drawCentered = (
+        text: string, x: number, y: number, size: number,
+        color: string, bold: boolean, alpha = 1,
+      ) => {
+        ctx.font = `${bold ? 'bold ' : ''}${size}px ${fontFamily}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         if (titleStroke) {
           ctx.strokeStyle = blackInk;
-          ctx.globalAlpha = 0.6;
-          ctx.lineWidth = Math.max(1, Math.round(authorSize * strokeWidth));
-          ctx.strokeText(authorText, w / 2, authorY);
-          ctx.globalAlpha = 1;
+          ctx.globalAlpha = 0.8 * alpha;
+          ctx.lineWidth = Math.max(1, Math.round(size * strokeWidth));
+          ctx.strokeText(text, x, y);
         }
-        ctx.fillStyle = authorColor;
-        ctx.globalAlpha = 0.85;
-        ctx.fillText(authorText, w / 2, authorY);
+        if (titleGlow) {
+          ctx.shadowColor = titleColor;
+          ctx.shadowBlur = Math.round(size * 0.35);
+        }
+        ctx.fillStyle = color;
+        ctx.globalAlpha = alpha;
+        ctx.fillText(text, x, y);
+        ctx.shadowBlur = 0;
         ctx.globalAlpha = 1;
+      };
+
+      if (labelText && layout.labelY != null) {
+        ctx.font = `bold ${layout.labelSize}px ${fontFamily}`;
+        const labelWidth = ctx.measureText(labelText).width + layout.labelSize * 1.2;
+        ctx.fillStyle = labelBgColor;
+        ctx.fillRect(w / 2 - labelWidth / 2, layout.labelY - layout.labelSize * 0.75, labelWidth, layout.labelSize * 1.5);
+        ctx.fillStyle = labelFgColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(labelText, w / 2, layout.labelY);
+      }
+      if (subtitleText && layout.subtitleY != null) {
+        drawCentered(subtitleText, w / 2, layout.subtitleY, layout.subtitleSize, authorColor, false, 0.92);
+      }
+      if (layout.vertical) {
+        layout.vertical.chars.forEach((ch, idx) => {
+          drawCentered(ch, layout.vertical!.colX, layout.vertical!.startY + idx * layout.vertical!.stepY, layout.vertical!.size, titleColor, true);
+        });
+      } else {
+        layout.titleLines.forEach((line, idx) => {
+          drawCentered(line, w / 2, layout.firstLineY + idx * layout.lineHeight, layout.titleSize, titleColor, true);
+        });
+      }
+      if (authorText && layout.authorY != null) {
+        drawCentered(authorText, w / 2, layout.authorY, layout.authorSize, authorColor, false, 0.88);
+      }
+      if (sealText && layout.seal) {
+        const { x, y, box } = layout.seal;
+        ctx.save();
+        ctx.fillStyle = hexColor('B03A2E');
+        ctx.globalAlpha = 0.92;
+        ctx.fillRect(x - box / 2, y - box / 2, box, box);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = hexColor('FFFFFF');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const chars = Array.from(sealText).slice(0, 4);
+        const sealFont = Math.min(layout.sealSize, box / Math.max(1, chars.length) * 0.92);
+        ctx.font = `bold ${Math.max(8, Math.round(sealFont))}px ${fontFamily}`;
+        chars.forEach((ch, idx) => {
+          const cy = y + (idx - (chars.length - 1) / 2) * sealFont * 1.05;
+          ctx.fillText(ch, x, cy);
+        });
+        ctx.restore();
       }
     },
     [
-      textBaked,
-      showTitle,
-      titleText,
-      labelText,
-      verticalLayout,
-      texturePreset,
-      authorText,
-      labelText,
-      generationSize.width,
-      titleFontPx,
-      titlePosition,
-      titleScrim,
-      scrimOpacity,
-      labelBgColor,
-      labelFgColor,
-      titleStroke,
-      strokeWidth,
-      titleGlow,
-      titleColor,
-      authorColor,
+      textBaked, showTitle, titleText, subtitleText, sealText, labelText, authorText,
+      verticalLayout, texturePreset, generationSize.width, titleFontPx, titlePosition,
+      titleScrim, scrimOpacity, labelBgColor, labelFgColor, titleStroke, strokeWidth,
+      titleGlow, titleColor, authorColor, bgScrimPct, bgBlurPx, presetLayoutOverride, fontId,
     ],
   );
 
@@ -1707,9 +2094,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     if (!activeStylePreset || typeof document === 'undefined') return '';
     try {
       return renderProceduralCoverDataUrl(activeStylePreset, {
-        title: titleText || activeStylePreset.typography?.sample_title || '未命名作品',
-        author: authorText || activeStylePreset.typography?.sample_author || '',
+        title: titleText || '未命名作品',
+        author: authorText || '',
         subtitle: labelText || '',
+        layeredSubtitle: subtitleText || '',
+        sealText: sealText || '',
+        fontFamilyOverride: coverFontById(fontId).cssFamily,
         scrimOpacity: bgScrimPct,
         blurRadius: bgBlurPx,
         layoutOverride: presetLayoutOverride || undefined,
@@ -1720,9 +2110,69 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       console.warn('[CoverStudio] 实时预设预览渲染失败:', e);
       return '';
     }
-  }, [activeStylePreset, titleText, authorText, labelText, bgScrimPct, bgBlurPx, presetLayoutOverride, titleColor, titleStroke, strokeWidth]);
+  }, [activeStylePreset, titleText, authorText, labelText, subtitleText, sealText, fontId, bgScrimPct, bgBlurPx, presetLayoutOverride, titleColor, titleStroke, strokeWidth]);
   const displayImage = currentImage || livePresetImage;
   const isLivePresetMode = !currentImage && Boolean(livePresetImage);
+
+  /* 预览显示尺寸测量（批2-6）：ResizeObserver 跟随图片实际渲染宽高 */
+  useEffect(() => {
+    const el = previewImgRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPreviewSize((prev) =>
+          Math.abs(prev.w - rect.width) < 1 && Math.abs(prev.h - rect.height) < 1
+            ? prev
+            : { w: rect.width, h: rect.height });
+      }
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [displayImage]);
+
+  /* 小图压测成品图（批2-7）：离屏 Canvas 按平台 thumb 尺寸中心裁切+烘焙叠字，
+     与导出同一 paint 路径，不再 DOM 近似。 */
+  useEffect(() => {
+    if (!displayImage) { setThumbImage(''); return undefined; }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const thumbW = activeStylePreset?.platform_spec?.canvas?.thumb_width || 160;
+      const thumbH = activeStylePreset?.platform_spec?.canvas?.thumb_height || 213;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (cancelled) return;
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = thumbW;
+          canvas.height = thumbH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          const targetRatio = thumbW / thumbH;
+          const srcRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+          let sw = img.naturalWidth;
+          let sh = img.naturalHeight;
+          if (srcRatio > targetRatio) sw = img.naturalHeight * targetRatio;
+          else sh = img.naturalWidth / targetRatio;
+          ctx.drawImage(
+            img,
+            (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh,
+            0, 0, thumbW, thumbH,
+          );
+          if (!isLivePresetMode) paintOverlayToCanvas(ctx, thumbW, thumbH);
+          if (!cancelled) setThumbImage(canvas.toDataURL('image/png'));
+        } catch {
+          if (!cancelled) setThumbImage(displayImage);
+        }
+      };
+      img.onerror = () => { if (!cancelled) setThumbImage(displayImage); };
+      img.src = displayImage;
+    }, 180);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [displayImage, isLivePresetMode, paintOverlayToCanvas, activeStylePreset]);
 
   /* ===== P2-1：AI 艺术总监（调用 /cover/director 生成 4 个视觉方向） ===== */
   const handleRunDirector = useCallback(async () => {
@@ -1759,31 +2209,41 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   }, [shelfNovels, selectedNovel, titleText, textCategory, prompt, v2Style, v2Composition, message]);
 
   const handleApplyConcept = useCallback((c: CoverConcept) => {
+    // 批1-5：真正选中方案（参考图形态生成用 selectedConcept，高亮与生成一致）
     setSelectedConcept(c);
+    // 批4-14：负空间/画幅按当前标题位置与目标平台，不写死 top 30%/3:4
+    const platformName = targetPlatforms.length > 0
+      ? COVER_PLATFORMS.find((spec) => spec.id === targetPlatforms[0])?.name
+      : undefined;
     const composed = [
-      c.visual_story,
-      c.subject,
-      c.environment,
-      c.composition,
-      c.lighting,
-      c.mood,
-      'clean darkened negative space at top 30% for book title, no text, no watermark',
+      stripConflictingNegativeSpace([
+        c.visual_story, c.subject, c.environment, c.composition, c.lighting, c.mood,
+      ].filter(Boolean).join(', ')),
+      coverPromptLayoutClause({
+        position: titlePosition,
+        vertical: verticalLayout,
+        width: generationSize.width,
+        height: generationSize.height,
+        platformName,
+      }),
     ].filter(Boolean).join(', ');
     if (composed) setPrompt(composed);
     if (c.negative_constraints) setNegativePrompt(c.negative_constraints);
     message.info(`已应用方案「${c.title}」`);
-  }, [message]);
+  }, [message, targetPlatforms, titlePosition, verticalLayout, generationSize]);
 
   /* ===== P2-4：按每个平台规范尺寸与体积上限一键导出 ===== */
-  const handleExportAllPlatforms = useCallback(async (allSeven = false) => {
+  const handleExportAllPlatforms = useCallback(async (picked?: CoverPlatformId[]) => {
     if (!displayImage || exportingAll) return;
-    const platforms: CoverPlatformId[] = allSeven || targetPlatforms.length === 0
-      ? COVER_PLATFORMS.map((p) => p.id)
-      : [...targetPlatforms];
+    const platforms: CoverPlatformId[] = picked && picked.length > 0
+      ? [...picked]
+      : targetPlatforms.length === 0
+        ? COVER_PLATFORMS.map((p) => p.id)
+        : [...targetPlatforms];
     setExportingAll(true);
     try {
       const base = (titleText.trim() || 'cover').replace(/[\\/:*?"<>|]+/g, '_') + '-' + Date.now();
-      const results = await runMultiPlatformCoverExport(
+      const { items: results, failures, zipFileName } = await runMultiPlatformCoverExportZip(
         {
           imageUrl: displayImage,
           fileBaseName: base,
@@ -1793,8 +2253,20 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         browserCoverExportIo,
       );
       const overList = results.filter((r) => r.stillOver);
-      if (overList.length === 0) {
-        message.success(`已按各平台尺寸与体积上限导出 ${results.length} 套封面`);
+      const failNames = failures
+        .map((f) => COVER_PLATFORMS.find((spec) => spec.id === f.platform)?.shortName || f.platform)
+        .join('、');
+      if (failures.length > 0) {
+        message.warning(
+          `已导出 ${results.length} 套封面，${failures.length} 套失败（${failNames}）`
+          + (overList.length > 0 ? `；其中 ${overList.length} 套仍超过体积上限` : ''),
+        );
+      } else if (overList.length === 0) {
+        message.success(
+          zipFileName
+            ? `已按各平台尺寸与体积上限打包导出 ${results.length} 套封面（zip）`
+            : `已按各平台尺寸与体积上限导出 ${results.length} 套封面`,
+        );
       } else {
         message.warning(`已导出 ${results.length} 套封面（其中 ${overList.length} 套仍超过体积上限，建议适当精简画面细节）`);
       }
@@ -1837,6 +2309,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
 
   /* ===== 风格+构图：两个固定槽位（0=风格，1=构图） ===== */
   const setRefSlot = (slot: 0 | 1, url: string) => {
+    // 批1-2：换图/删槽清分析态，旧图风格不许串到新图（同图重复设置不清）
+    if ((refImages[slot] || '') !== url) clearAnalysisState();
     setRefImages((prev) => {
       const next = [prev[0] || '', prev[1] || ''];
       next[slot] = url;
@@ -1983,6 +2457,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       return;
     }
     if (selected.length >= 2) {
+      clearAnalysisState();
       setRefImages([selected[0].imageUrl, selected[1].imageUrl]);
       setPickerOpen(false);
       message.success('已分别放入风格与构图参考槽位');
@@ -2058,35 +2533,77 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         background: s.bg,
       }}
     >
-      {/* ============ 左：生成记录栏 ============ */}
-      <div style={{ ...panelStyle, width: 220, flexShrink: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {/* ============ 左：生成记录栏（0 条时整栏不占宽，有记录才出现） ============ */}
+      {records.length > 0 && (
+      <div
+        data-testid="cover-records-panel"
+        data-collapsed={recordsCollapsed}
+        style={{ ...panelStyle, width: recordsCollapsed ? 44 : 220, flexShrink: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', transition: 'width 0.2s ease' }}
+      >
+        {recordsCollapsed ? (
+          <button
+            type="button"
+            data-testid="cover-records-expand"
+            aria-label={`展开生成记录（${records.length} 条）`}
+            title={`展开生成记录（${records.length} 条）`}
+            onClick={() => setRecordsCollapsedChoice(false)}
+            style={{
+              flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10,
+              padding: '12px 0', border: 'none', background: 'transparent', cursor: 'pointer',
+              color: s.textSecondary,
+            }}
+          >
+            <RightOutlined style={{ fontSize: 11 }} />
+            <HistoryOutlined style={{ fontSize: 14, color: s.accent }} />
+            <span style={{ writingMode: 'vertical-rl', fontSize: 12, letterSpacing: 2 }}>生成记录</span>
+            <Tag style={{ margin: 0, borderRadius: 10 }}>{records.length}</Tag>
+          </button>
+        ) : (
+        <>
         {panelHeader(
           <HistoryOutlined />,
           '生成记录',
           <>
             <Tag style={{ marginLeft: 'auto', borderRadius: 10 }}>{records.length}</Tag>
             {records.length > 0 && (
-              <Button type="text" size="small" style={{ fontSize: 11, color: s.textSecondary }} onClick={() => { apiClearRecords().catch(() => {}); setRecords([]); setPreviewRecord(null); setCurrentImage(''); }}>
+              <Button
+                type="text" size="small" style={{ fontSize: 11, color: s.textSecondary }}
+                data-testid="cover-records-clear"
+                onClick={() => {
+                  // 批4-17：清空带 novelId 并二次确认，不误清其他作品
+                  modal.confirm({
+                    title: selectedNovel ? '清空当前作品的生成记录？' : '清空全部生成记录？',
+                    content: selectedNovel
+                      ? `只清当前作品的 ${records.length} 条记录，其他作品不受影响。此操作不可恢复。`
+                      : `未选择作品，将清空全部 ${records.length} 条记录。此操作不可恢复。`,
+                    okText: '清空',
+                    okButtonProps: { danger: true },
+                    cancelText: '取消',
+                    onOk: async () => {
+                      await apiClearRecords(selectedNovel || undefined, !selectedNovel).catch(() => {});
+                      setRecords([]);
+                      setPreviewRecord(null);
+                      setCurrentImage('');
+                    },
+                  });
+                }}
+              >
                 清空
               </Button>
             )}
+            <Tooltip title="收起生成记录栏">
+              <Button
+                type="text" size="small" icon={<LeftOutlined style={{ fontSize: 11 }} />}
+                aria-label="收起生成记录栏"
+                data-testid="cover-records-collapse"
+                onClick={() => setRecordsCollapsedChoice(true)}
+              />
+            </Tooltip>
           </>
         )}
         <div style={{ flex: 1, overflowY: 'auto', padding: 10 }}>
-          {records.length === 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, paddingTop: 24 }}>
-              <Empty description="暂无生成记录" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-              <Button
-                type="primary"
-                size="small"
-                icon={<ThunderboltOutlined />}
-                loading={generating}
-                onClick={() => void handleGenerate()}
-              >
-                一键生成首张
-              </Button>
-            </div>
-          ) : (
+          {(
+
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {records.map((rec) => (
                 <div
@@ -2095,7 +2612,24 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     setCurrentImage(rec.imageUrl);
                     setPreviewRecord(rec);
                     setIsCover(false);
-                    setTextBaked(false);
+                    // 批4-17：恢复 textBaked/配色/位置/目标平台等排版状态，不双叠字
+                    setTextBaked(Boolean(rec.textBaked));
+                    if (rec.subtitleText !== undefined) setSubtitleText(rec.subtitleText);
+                    if (rec.sealText !== undefined) setSealText(rec.sealText);
+                    if (rec.titlePosition) setTitlePosition(rec.titlePosition);
+                    if (rec.verticalLayout !== undefined) setVerticalLayout(rec.verticalLayout);
+                    if (rec.titleColor) setTitleColor(rec.titleColor);
+                    if (rec.labelBgColor) setLabelBgColor(rec.labelBgColor);
+                    if (rec.labelFgColor) setLabelFgColor(rec.labelFgColor);
+                    if (rec.authorColor) setAuthorColor(rec.authorColor);
+                    if (rec.targetPlatforms && rec.targetPlatforms.length > 0) {
+                      setTargetPlatforms(rec.targetPlatforms);
+                    }
+                    if (rec.fontId) setFontId(rec.fontId);
+                    if (rec.layoutOverride !== undefined) setPresetLayoutOverride(rec.layoutOverride);
+                    if (rec.texturePreset) {
+                      setTexturePreset(rec.texturePreset as 'none' | 'paper' | 'grain' | 'bokeh');
+                    }
                     if (rec.prompt) setPrompt(rec.prompt);
                     if (rec.negativePrompt !== undefined) setNegativePrompt(rec.negativePrompt);
                     if (rec.modelId && imageModels.some((m) => m.id === rec.modelId)) {
@@ -2105,7 +2639,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                       setQuality(rec.quality);
                     }
                     if (rec.ratio) setRatio(rec.ratio);
-                    if (typeof rec.seed === 'number') setSeed(rec.seed);
+                    if (typeof rec.seed === 'number') { setSeed(rec.seed); setLockSeed(true); }
                     if (rec.stylePreset) setStylePreset(rec.stylePreset);
                     if (rec.titleText !== undefined && rec.titleText !== '') setTitleText(rec.titleText);
                     if (rec.authorText !== undefined && rec.authorText !== '') setAuthorText(rec.authorText);
@@ -2183,7 +2717,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             </div>
           )}
         </div>
+        </>
+        )}
       </div>
+      )}
 
       {/* ============ 中：封面预览区（宽度自适应：参数面板变宽它就变窄） ============ */}
       <div
@@ -2210,13 +2747,15 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   </Button>
                 </Tooltip>
               )}
-              <Tooltip title="叠加当前平台裁切安全区辅助线（导出时不包含辅助线）">
+              <Tooltip title="安全区：叠加当前平台裁切安全区辅助线（导出时不包含辅助线）">
                 <Button
                   size="small"
-                  type={showSafeZone ? 'primary' : 'default'}
+                  type={showSafeZone ? 'primary' : 'text'}
                   ghost={showSafeZone}
                   icon={<BorderOuterOutlined />}
                   disabled={!displayImage}
+                  aria-label="安全区"
+                  aria-pressed={showSafeZone}
                   onClick={() => setShowSafeZone((v) => !v)}
                 >
                   安全区
@@ -2235,6 +2774,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   displayImage ? (
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                       <div
+                        data-testid="cover-thumb-baked"
                         style={{
                           position: 'relative',
                           width: activeStylePreset?.platform_spec?.canvas?.thumb_width || 160,
@@ -2246,85 +2786,49 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                         }}
                       >
                         <img
-                          src={displayImage}
-                          alt="缩略图压测"
+                          src={thumbImage || displayImage}
+                          alt="缩略图压测（烘焙成品）"
                           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                         />
-                        {!isLivePresetMode && !textBaked && showTitle && (titleText || authorText || labelText) && (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              inset: 0,
-                              pointerEvents: 'none',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              alignItems: 'center',
-                              justifyContent: titlePosition === 'top' ? 'flex-start' : titlePosition === 'bottom' ? 'flex-end' : 'center',
-                              padding: '10% 8%',
-                              background: titleScrim ? `rgba(0, 0, 0, ${scrimOpacity})` : 'transparent',
-                              textAlign: 'center',
-                            }}
-                          >
-                            {labelText && (
-                              <span
-                                style={{
-                                  display: 'inline-block',
-                                  padding: '1px 5px',
-                                  marginBottom: 3,
-                                  borderRadius: 3,
-                                  background: labelBgColor,
-                                  color: labelFgColor,
-                                  fontSize: 8,
-                                  fontWeight: 700,
-                                }}
-                              >
-                                {labelText}
-                              </span>
-                            )}
-                            {titleText && (
-                              <div
-                                style={{
-                                  fontSize: 15,
-                                  fontWeight: 800,
-                                  lineHeight: 1.2,
-                                  color: titleColor,
-                                  writingMode: verticalLayout ? 'vertical-rl' : undefined,
-                                  WebkitTextStroke: titleStroke ? '0.6px ' + hexColor('000000') : undefined,
-                                  textShadow: titleGlow ? '0 0 4px ' + titleColor : undefined,
-                                  wordBreak: 'break-word',
-                                }}
-                              >
-                                {titleText}
-                              </div>
-                            )}
-                            {authorText && (
-                              <div style={{ fontSize: 9, color: authorColor, opacity: 0.88, marginTop: 2 }}>
-                                {authorText}
-                              </div>
-                            )}
-                          </div>
-                        )}
                       </div>
                       <Text style={{ fontSize: 11, color: s.textSecondary }}>
-                        按真实榜单小图尺寸渲染，1 秒内看清书名即合格
+                        烘焙成品缩到真实榜单小图尺寸，1 秒内看清书名即合格
                       </Text>
                     </div>
                   ) : null
                 }
               >
-                <Button size="small" icon={<EyeOutlined />} disabled={!displayImage}>
-                  小图压测
-                </Button>
+                <Tooltip title="小图压测">
+                  <Button size="small" type="text" icon={<EyeOutlined />} disabled={!displayImage} aria-label="小图压测">
+                    小图
+                  </Button>
+                </Tooltip>
               </Popover>
-              <Button size="small" icon={<DownloadOutlined />} disabled={!displayImage} onClick={() => void handleDownload()}>下载</Button>
-              <Tooltip title="按 7 大平台各自规范尺寸（起点/番茄/七猫 600×800、晋江 200×280、飞卢 500×700、17K 188×270、纵横 210×280）与体积上限一键裁切导出">
-                <Button size="small" icon={<DownloadOutlined />} loading={exportingAll} disabled={!displayImage} onClick={() => void handleExportAllPlatforms(true)}>
-                  7平台导出
-                </Button>
-              </Tooltip>
               <Button
-                size="small" type="primary" icon={<CheckOutlined />}
+                size="small" icon={<DownloadOutlined />}
+                loading={exportingAll}
+                disabled={!displayImage}
+                title={!displayImage
+                  ? '先生成或上传一张封面图，再导出'
+                  : targetPlatforms.length > 0
+                    ? `直接按已选的 ${targetPlatforms.length} 个目标平台尺寸与体积上限导出（zip），不再弹框重选`
+                    : '未选目标平台：直接按全部 7 平台尺寸与体积上限导出（zip）'}
+                onClick={() => { void handleExportAllPlatforms(); }}
+              >
+                导出（{targetPlatforms.length > 0 ? targetPlatforms.length : COVER_PLATFORMS.length} 套）
+              </Button>
+              <Button
+                size="small"
+                disabled={!displayImage}
+                title={!displayImage ? '先生成或上传一张封面图，再下载' : '只下载当前这张带字封面图，不按平台裁切'}
+                onClick={() => { void handleDownload(); }}
+              >
+                下载当前图
+              </Button>
+              <Button
+                type="primary" icon={<CheckOutlined />}
                 disabled={!displayImage || !selectedNovel || savingCover}
+                title={!displayImage ? '先生成或上传一张封面图，再设为封面' : (!selectedNovel ? '先选择作品' : undefined)}
                 loading={savingCover}
                 onClick={async () => {
                   if (!selectedNovel || !displayImage) {
@@ -2349,7 +2853,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     let extension = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' } as Record<string, string>)[uploadMime] || 'jpg';
 
                     // 决策 3A：通过 Canvas 统一合成当前文字排版并自动压缩到 ≤2MB（避免自产无损 PNG 被 2MB 限制拦截且保留全部排版）
-                    const needBakeOverlay = !isLivePresetMode && !textBaked && showTitle && Boolean(titleText || authorText || labelText);
+                    const needBakeOverlay = !isLivePresetMode && !textBaked && showTitle && Boolean(titleText || authorText || labelText || subtitleText || sealText);
                     if (needBakeOverlay || rawBlob.size > 1.9 * 1024 * 1024) {
                       const bmpUrl = URL.createObjectURL(rawBlob);
                       try {
@@ -2361,22 +2865,29 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                         });
                         const w = imgEl.naturalWidth || generationSize.width || 900;
                         const h = imgEl.naturalHeight || generationSize.height || 1200;
-                        const canvas = document.createElement('canvas');
-                        canvas.width = w;
-                        canvas.height = h;
-                        const ctx = canvas.getContext('2d');
-                        if (ctx) {
-                          ctx.drawImage(imgEl, 0, 0, w, h);
-                          paintOverlayToCanvas(ctx, w, h);
-                          for (const q of [0.92, 0.85, 0.76, 0.65]) {
+                        // 批4-16：超限自动降分辨率（质量梯度不够时逐档缩小），不甩给用户自己压
+                        for (const scale of [1, 0.85, 0.7, 0.55, 0.42]) {
+                          const cw = Math.max(200, Math.round(w * scale));
+                          const ch = Math.max(200, Math.round(h * scale));
+                          const canvas = document.createElement('canvas');
+                          canvas.width = cw;
+                          canvas.height = ch;
+                          const ctx = canvas.getContext('2d');
+                          if (!ctx) break;
+                          ctx.drawImage(imgEl, 0, 0, cw, ch);
+                          if (needBakeOverlay) paintOverlayToCanvas(ctx, cw, ch);
+                          let fitted = false;
+                          for (const q of [0.92, 0.85, 0.76, 0.65, 0.55]) {
                             const candidate = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', q));
                             if (candidate && candidate.size <= 1.95 * 1024 * 1024) {
                               uploadBlob = candidate;
                               uploadMime = 'image/jpeg';
                               extension = 'jpg';
+                              fitted = true;
                               break;
                             }
                           }
+                          if (fitted) break;
                         }
                       } finally {
                         URL.revokeObjectURL(bmpUrl);
@@ -2384,7 +2895,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     }
 
                     if (uploadBlob.size > 2 * 1024 * 1024) {
-                      throw new Error('封面图片不能超过 2 MB，请先压缩图片');
+                      throw new Error('封面图片压缩后仍超过 2 MB，请换一张细节更少的图');
                     }
                     const file = new File([uploadBlob], `cover-${selectedNovel}.${extension}`, { type: uploadMime });
                     const result = await novelApi.uploadCover(selectedNovel, file);
@@ -2424,29 +2935,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           backgroundImage: 'radial-gradient(var(--ds-border-subtle) 1px, transparent 1px)',
           backgroundSize: '20px 20px',
         }}>
-          {generating ? (
-            <div style={{ margin: 'auto', textAlign: 'center', width: 280, maxWidth: '90%' }}>
-              <Spin size="large" />
-              <div style={{ marginTop: 12, color: s.textPrimary, fontWeight: 500 }}>
-                {batchProgress
-                  ? `正在生成第 ${batchProgress.current}/${batchProgress.total} 张候选封面…（已耗时 ${genElapsedSec} 秒）`
-                  : `正在生成封面…（已耗时 ${genElapsedSec} 秒）`}
-              </div>
-              <Progress
-                percent={Math.min(95, Math.round((1 - Math.exp(-genElapsedSec / 35)) * 96))}
-                status="active"
-                showInfo={false}
-                size="small"
-                style={{ marginTop: 10 }}
-              />
-              <div style={{ marginTop: 6, fontSize: 11.5, color: s.textSecondary }}>
-                本地生图约需 20~90 秒，显存不足时将自动降档重试
-              </div>
-            </div>
-          ) : displayImage ? (
+          {displayImage ? (
             <div style={{ margin: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, width: '100%' }}>
-              {/* 融合 cover_studio.html 实时预设排字控制条 */}
-              {isLivePresetMode && (
+              {/* 版式/微调常驻（批3-11）：生成/上传后保留，映射到烘焙布局 */}
+              {(
                 <div
                   data-testid="cover-live-preset-toolbar"
                   style={{
@@ -2463,14 +2955,22 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     maxWidth: '100%',
                   }}
                 >
-                  <Tag color={isZeroAiPreset ? 'green' : 'blue'} style={{ margin: 0, fontSize: 11 }}>
-                    {isZeroAiPreset ? '纯排合规预览（零AI）' : '预设实时排字预览'}
+                  <Tag color={isZeroAiPreset ? 'green' : 'blue'} style={{ margin: 0, fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    {isLivePresetMode ? (isZeroAiPreset ? '纯排版预览' : '预设预览') : '版式微调'}
                   </Tag>
                   <Select
                     size="small"
                     value={presetLayoutOverride}
-                    onChange={setPresetLayoutOverride}
-                    style={{ width: 136 }}
+                    data-testid="cover-layout-select"
+                    onChange={(v) => {
+                      setPresetLayoutOverride(v);
+                      const effect = layoutPresetEffect(v);
+                      if (effect) {
+                        setTitlePosition(effect.position);
+                        setVerticalLayout(effect.vertical);
+                      }
+                    }}
+                    style={{ width: 152 }}
                     options={[
                       { value: '', label: '版式：跟随预设' },
                       { value: 'top_center', label: '顶部居中' },
@@ -2483,28 +2983,35 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                       { value: 'diagonal_badge', label: '轻小说斜切标签' },
                     ]}
                   />
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: s.textSecondary }}>
-                    压暗
+                  <Button size="small" type="text" onClick={() => setPresetTuneOpen((v) => !v)} aria-expanded={presetTuneOpen}>
+                    微调{presetTuneOpen ? ' ▴' : ' ▾'}
+                  </Button>
+                  {presetTuneOpen && (<>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 28, color: s.textSecondary, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    底图压暗
                     <Slider
                       min={0}
                       max={85}
                       value={bgScrimPct}
                       onChange={setBgScrimPct}
-                      style={{ width: 64, margin: '0 4px' }}
+                      tooltip={{ formatter: (v) => `${v ?? 0}%` }}
+                      style={{ width: 84, margin: '0 4px' }}
                     />
-                    {bgScrimPct}%
+                    <span style={{ minWidth: 34, fontVariantNumeric: 'tabular-nums' }}>{bgScrimPct}%</span>
                   </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: s.textSecondary }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 28, color: s.textSecondary, whiteSpace: 'nowrap', flexShrink: 0 }}>
                     柔焦
                     <Slider
                       min={0}
                       max={16}
                       value={bgBlurPx}
                       onChange={setBgBlurPx}
-                      style={{ width: 56, margin: '0 4px' }}
+                      tooltip={{ formatter: (v) => `${v ?? 0}px` }}
+                      style={{ width: 72, margin: '0 4px' }}
                     />
-                    {bgBlurPx}px
+                    <span style={{ minWidth: 34, fontVariantNumeric: 'tabular-nums' }}>{bgBlurPx}px</span>
                   </span>
+                  </>)}
                 </div>
               )}
               <div style={{
@@ -2512,11 +3019,25 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 borderRadius: 8, overflow: 'hidden', boxShadow: 'var(--ds-shadow-lg)',
               }}>
                 <img
+                  ref={previewImgRef}
                   src={displayImage}
                   alt="封面预览"
-                  style={{ maxWidth: '100%', maxHeight: 'calc(100vh - 240px)', objectFit: 'contain', display: 'block' }}
+                  onLoad={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (rect.width > 0) setPreviewSize({ w: rect.width, h: rect.height });
+                  }}
+                  style={{
+                    maxWidth: '100%', maxHeight: 'calc(100vh - 240px)', objectFit: 'contain', display: 'block',
+                    filter: !isLivePresetMode && bgBlurPx > 0 ? `blur(${bgBlurPx / 4}px)` : undefined,
+                  }}
                 />
-                {/* T-313：预览按三层叠（压暗块 → 标签 → 书名 → 作者名），textBaked 或实时预设 Canvas 已烧字时不重复叠加 */}
+                {/* 底图压暗预览（与烘焙同档） */}
+                {!isLivePresetMode && !textBaked && bgScrimPct > 0 && (
+                  <div style={{
+                    position: 'absolute', inset: 0, pointerEvents: 'none',
+                    background: hexColor('000000'), opacity: Math.min(0.85, bgScrimPct / 100),
+                  }} />
+                )}
                 {!isLivePresetMode && !textBaked && showTitle && titleScrim && (
                   <div
                     data-testid="cover-preview-scrim"
@@ -2528,81 +3049,177 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     }}
                   />
                 )}
-                {!isLivePresetMode && !textBaked && showTitle && (titleText || labelText) && (
-                  <div style={{
-                    position: 'absolute',
-                    left: 0, right: 0,
-                    padding: '0 6px',
-                    ...(titlePosition === 'top' ? { top: '8%' } : titlePosition === 'bottom' ? { bottom: '8%' } : { top: '42%' }),
-                    textAlign: 'center',
-                    pointerEvents: 'none',
-                  }}>
-                    {labelText && (
+                {/* 质感叠加预览（批2-6：选了能看见，与烘焙同档） */}
+                {!isLivePresetMode && !textBaked && texturePreset !== 'none' && (
+                  <div
+                    data-testid="cover-preview-texture"
+                    data-texture={texturePreset}
+                    style={{
+                      position: 'absolute', inset: 0, pointerEvents: 'none',
+                      opacity: texturePreset === 'bokeh' ? 0.35 : 0.5,
+                      backgroundImage: texturePreset === 'paper'
+                        ? `repeating-linear-gradient(0deg, ${hexColor('F5EFE6')} 0 1px, transparent 1px 6px)`
+                        : texturePreset === 'grain'
+                          ? `radial-gradient(${hexColor('FFFFFF')} 0.6px, transparent 0.7px)`
+                          : `radial-gradient(circle at 18% 22%, ${hexColor('FFF0C8')} 0 9%, transparent 16%), radial-gradient(circle at 82% 28%, ${hexColor('FFF0C8')} 0 7%, transparent 13%), radial-gradient(circle at 25% 78%, ${hexColor('FFF0C8')} 0 10%, transparent 17%)`,
+                      backgroundSize: texturePreset === 'grain' ? '5px 5px' : undefined,
+                    }}
+                  />
+                )}
+                {/* 叠字预览：与烘焙共用 layoutCoverOverlay，按显示宽等比（批2-6） */}
+                {!isLivePresetMode && !textBaked && showTitle
+                  && (titleText || labelText || authorText || subtitleText || sealText)
+                  && previewSize.w > 0 && (() => {
+                    const effect = layoutPresetEffect(presetLayoutOverride);
+                    const fontFamily = coverFontById(fontId).cssFamily;
+                    const measureCanvas = document.createElement('canvas');
+                    const measureCtx = measureCanvas.getContext('2d');
+                    const layout = layoutCoverOverlay({
+                      width: previewSize.w,
+                      height: previewSize.h,
+                      titleText, subtitleText, labelText, authorText, sealText,
+                      position: effect?.position ?? titlePosition,
+                      vertical: effect?.vertical ?? verticalLayout,
+                      verticalColumn: effect?.verticalColumn ?? 'right',
+                      titleFontPx: titleFontPx != null && generationSize.width > 0
+                        ? Math.round(titleFontPx * (previewSize.w / generationSize.width))
+                        : null,
+                      titleScale: effect?.titleScale ?? 1,
+                      measure: (text, fontPx, bold) => {
+                        if (!measureCtx) return text.length * fontPx;
+                        measureCtx.font = `${bold ? 'bold ' : ''}${fontPx}px ${fontFamily}`;
+                        return measureCtx.measureText(text).width;
+                      },
+                    });
+                    const centerText = (
+                      text: string, y: number, size: number, color: string,
+                      bold: boolean, testId: string, opacity = 1,
+                    ) => (
                       <div
-                        data-testid="cover-preview-label"
+                        key={testId}
+                        data-testid={testId}
                         style={{
-                          display: 'inline-block',
-                          maxWidth: '100%',
-                          padding: '2px 10px',
-                          marginBottom: 6,
-                          borderRadius: 4,
-                          background: labelBgColor,
-                          color: labelFgColor,
-                          fontSize: 'clamp(10px, 1.4vw, 15px)',
-                          fontWeight: 700,
-                          letterSpacing: '0.06em',
-                          whiteSpace: 'normal',
-                          wordBreak: 'break-word',
-                          fontFamily: '"PingFang SC", "Microsoft YaHei", sans-serif',
+                          position: 'absolute', left: 0, right: 0, top: y,
+                          transform: 'translateY(-50%)', textAlign: 'center',
+                          fontSize: size, fontWeight: bold ? 800 : 400, color, opacity,
+                          lineHeight: 1.15, fontFamily, pointerEvents: 'none',
+                          WebkitTextStroke: titleStroke
+                            ? `${Math.max(0.5, size * strokeWidth * 2)}px ${hexColor('000000')}`
+                            : undefined,
+                          filter: titleGlow ? `drop-shadow(0 0 6px ${titleColor})` : undefined,
                         }}
                       >
-                        {labelText}
+                        {text}
                       </div>
-                    )}
-                    {titleText && (
-                      <div data-testid="cover-preview-title" style={{
-                        fontSize: 'clamp(18px, 3.5vw, 42px)',
-                        fontWeight: 800,
-                        color: titleColor,
-                        WebkitTextStroke: titleStroke
-                          ? Math.max(1, Math.round(strokeWidth * 12)) + 'px ' + hexColor('000000')
-                          : undefined,
-                        filter: titleGlow ? 'drop-shadow(0 0 6px ' + titleColor + ')' : undefined,
-                        letterSpacing: '0.08em',
-                        lineHeight: 1.3,
-                        writingMode: verticalLayout ? 'vertical-rl' : undefined,
-                        whiteSpace: 'normal',
-                        wordBreak: 'break-word',
-                        fontFamily: '"PingFang SC", "Microsoft YaHei", sans-serif',
-                      }}>
-                        {titleText}
+                    );
+                    return (
+                      <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+                        {labelText && layout.labelY != null && (
+                          <div
+                            data-testid="cover-preview-label"
+                            style={{
+                              position: 'absolute', left: '50%', top: layout.labelY,
+                              transform: 'translate(-50%, -50%)',
+                              padding: '1px 8px', borderRadius: 3,
+                              background: labelBgColor, color: labelFgColor,
+                              fontSize: layout.labelSize, fontWeight: 700, fontFamily,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {labelText}
+                          </div>
+                        )}
+                        {subtitleText && layout.subtitleY != null
+                          && centerText(subtitleText, layout.subtitleY, layout.subtitleSize, authorColor, false, 'cover-preview-subtitle', 0.92)}
+                        {layout.vertical ? (
+                          <div data-testid="cover-preview-title">
+                            {layout.vertical.chars.map((ch, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  position: 'absolute',
+                                  left: layout.vertical!.colX,
+                                  top: layout.vertical!.startY + idx * layout.vertical!.stepY,
+                                  transform: 'translate(-50%, -50%)',
+                                  fontSize: layout.vertical!.size, fontWeight: 800,
+                                  color: titleColor, fontFamily, lineHeight: 1,
+                                  WebkitTextStroke: titleStroke
+                                    ? `${Math.max(0.5, layout.vertical!.size * strokeWidth * 2)}px ${hexColor('000000')}`
+                                    : undefined,
+                                }}
+                              >
+                                {ch}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div data-testid="cover-preview-title">
+                            {layout.titleLines.map((line, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  position: 'absolute', left: 0, right: 0,
+                                  top: layout.firstLineY + idx * layout.lineHeight,
+                                  transform: 'translateY(-50%)', textAlign: 'center',
+                                  fontSize: layout.titleSize, fontWeight: 800,
+                                  color: titleColor, fontFamily, lineHeight: 1.15,
+                                  whiteSpace: 'nowrap',
+                                  WebkitTextStroke: titleStroke
+                                    ? `${Math.max(0.5, layout.titleSize * strokeWidth * 2)}px ${hexColor('000000')}`
+                                    : undefined,
+                                  filter: titleGlow ? `drop-shadow(0 0 6px ${titleColor})` : undefined,
+                                }}
+                              >
+                                {line}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {authorText && layout.authorY != null
+                          && centerText(authorText, layout.authorY, layout.authorSize, authorColor, false, 'cover-preview-author', 0.88)}
+                        {sealText && layout.seal && (
+                          <div
+                            data-testid="cover-preview-seal"
+                            style={{
+                              position: 'absolute',
+                              left: layout.seal.x, top: layout.seal.y,
+                              width: layout.seal.box, height: layout.seal.box,
+                              transform: 'translate(-50%, -50%)',
+                              background: hexColor('B03A2E'), color: hexColor('FFFFFF'),
+                              display: 'flex', flexDirection: 'column',
+                              alignItems: 'center', justifyContent: 'center',
+                              fontSize: Math.min(layout.sealSize, layout.seal.box / Math.max(1, Array.from(sealText).slice(0, 4).length) * 0.92),
+                              fontWeight: 700, fontFamily, lineHeight: 1.05, opacity: 0.92,
+                            }}
+                          >
+                            {Array.from(sealText).slice(0, 4).map((ch, idx) => (
+                              <span key={idx}>{ch}</span>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {authorText && (
-                      <div data-testid="cover-preview-author" style={{
-                        fontSize: 'clamp(11px, 1.8vw, 20px)',
-                        color: authorColor,
-                        opacity: 0.85,
-                        marginTop: 6,
-                        whiteSpace: 'normal',
-                        wordBreak: 'break-word',
-                        fontFamily: '"PingFang SC", "Microsoft YaHei", sans-serif',
-                      }}>
-                        {authorText}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {/* 平台安全区辅助线（预览层叠加，导出不含） */}
+                    );
+                  })()}
+                {/* 平台安全区（批2-8：按步5目标平台，多选可切换，带图例） */}
                 {showSafeZone && (() => {
+                  const targetId = targetPlatforms.length > 0
+                    ? targetPlatforms[Math.min(safeZoneIdx, targetPlatforms.length - 1)]
+                    : null;
+                  const targetSpec = targetId
+                    ? COVER_PLATFORMS.find((spec) => spec.id === targetId)
+                    : null;
                   const sz = activeStylePreset?.platform_spec?.safe_zone;
                   const topPct = sz?.top_pct ?? 6;
                   const bottomPct = sz?.bottom_pct ?? 8;
                   const leftPct = sz?.left_pct ?? 6;
                   const rightPct = sz?.right_pct ?? 6;
-                  const isFeilu = activeStylePreset?.platform_id === 'feilu';
+                  const isFeilu = targetId === 'feilu'
+                    || (!targetId && activeStylePreset?.platform_id === 'feilu');
+                  const platformLabel = targetSpec?.name
+                    || activeStylePreset?.platform_name
+                    || '当前预设平台';
                   return (
-                    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+                    <div data-testid="cover-safe-zone" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
                       <div
                         style={{
                           position: 'absolute',
@@ -2626,9 +3243,63 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                           }}
                         />
                       )}
+                      <div
+                        data-testid="cover-safe-zone-legend"
+                        style={{
+                          position: 'absolute', left: 6, bottom: 6, maxWidth: '92%',
+                          padding: '3px 8px', borderRadius: 6, fontSize: 11,
+                          background: 'var(--ds-surface)', color: 'var(--ds-text-primary)',
+                          border: '1px solid var(--ds-border)', pointerEvents: 'auto',
+                          display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap',
+                        }}
+                      >
+                        <span>
+                          {platformLabel} 安全区：上{topPct}% 下{bottomPct}% 左{leftPct}% 右{rightPct}%
+                          {isFeilu ? '；黄线为左上 Logo 区/标题避让（上42%）' : ''}
+                        </span>
+                        {targetPlatforms.length > 1 && (
+                          <Select
+                            size="small"
+                            value={Math.min(safeZoneIdx, targetPlatforms.length - 1)}
+                            onChange={setSafeZoneIdx}
+                            style={{ width: 92 }}
+                            options={targetPlatforms.map((id, idx) => ({
+                              value: idx,
+                              label: COVER_PLATFORMS.find((spec) => spec.id === id)?.shortName || id,
+                            }))}
+                          />
+                        )}
+                      </div>
                     </div>
                   );
                 })()}
+                {/* 生成中覆盖层（批3-13：保留上一张预览，可取消，无假进度） */}
+                {generating && (
+                  <div
+                    data-testid="cover-generating-overlay"
+                    style={{
+                      position: 'absolute', left: 10, right: 10, bottom: 10,
+                      padding: '8px 12px', borderRadius: 8,
+                      background: 'var(--ds-surface)', border: `1px solid ${s.panelBorder}`,
+                      display: 'flex', alignItems: 'center', gap: 10, fontSize: 12,
+                      color: s.textPrimary, boxShadow: 'var(--ds-shadow-sm)',
+                    }}
+                  >
+                    <Spin size="small" />
+                    <span style={{ flex: 1 }}>
+                      {batchProgress
+                        ? `正在生成第 ${batchProgress.current}/${batchProgress.total} 张候选封面…已耗时 ${genElapsedSec} 秒`
+                        : `正在生成封面…已耗时 ${genElapsedSec} 秒`}
+                      {' · '}
+                      {selectedModel === 'sd-server-local'
+                        ? '本地生图通常 20~90 秒'
+                        : '云端生图耗时随模型而定'}
+                    </span>
+                    <Button size="small" danger onClick={cancelGenerate} data-testid="cover-generate-cancel">
+                      取消生成
+                    </Button>
+                  </div>
+                )}
               </div>
               {/* 晋江零 AI 合规栏：一键复制字体登记 + 导出 200×280 晋江标准尺寸 */}
               {isZeroAiPreset && activeStylePreset && (
@@ -2676,12 +3347,21 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                       onClick={async () => {
                         if (!currentImage) return;
                         try {
-                          const dataUrl = await resizeImageToDataUrl(currentImage, 200, 280);
-                          const a = document.createElement('a');
-                          a.href = dataUrl;
-                          a.download = `晋江标准_200x280_${(titleText || 'cover').replace(/[\\/:*?"<>|]/g, '')}.png`;
-                          a.click();
-                          message.success('已导出 200×280 晋江官方标准尺寸');
+                          // 与其它下载同一条体积闸门：200×280 + ≤500KB，超限自动转 JPEG 压档
+                          const { items, failures } = await runMultiPlatformCoverExportZip(
+                            {
+                              imageUrl: currentImage,
+                              fileBaseName: `晋江标准_200x280_${(titleText || 'cover').replace(/[\\/:*?"<>|]/g, '')}`,
+                              platforms: ['jinjiang'],
+                            },
+                            browserCoverExportIo,
+                          );
+                          if (failures.length > 0 || items.length === 0) throw new Error('晋江导出失败');
+                          if (items[0].stillOver) {
+                            message.warning('已导出 200×280，但仍超过晋江 500KB 上限，建议精简画面细节');
+                          } else {
+                            message.success('已导出 200×280 晋江官方标准尺寸');
+                          }
                         } catch (err) {
                           console.warn('[cover] 晋江 200x280 导出失败', err);
                           message.error('导出失败，请稍后重试');
@@ -2780,7 +3460,19 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
               )}
             </div>
           ) : (
-            <Empty description="在右侧配置参数后点击「生成封面」" style={{ margin: 'auto', color: s.textSecondary }} />
+            generating ? (
+              <div style={{ margin: 'auto', textAlign: 'center' }} data-testid="cover-generating-empty">
+                <Spin />
+                <div style={{ marginTop: 10, color: s.textPrimary, fontSize: 13 }}>
+                  正在生成封面…已耗时 {genElapsedSec} 秒
+                </div>
+                <Button size="small" danger style={{ marginTop: 10 }} onClick={cancelGenerate}>
+                  取消生成
+                </Button>
+              </div>
+            ) : (
+              <div style={{ margin: 'auto' }}><EmptyState icon="image" title="还没有封面" description="在右侧按步骤配置后点击「生成封面」" /></div>
+            )
           )}
         </div>
       </div>
@@ -2824,10 +3516,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         {/* 形态二选一：sticky 在滚动区顶部，切换时视口不动、控件始终在手边（T-274） */}
         <CoverApproachSwitch approach={approach} onChange={switchApproach} theme={s} />
 
+        <CoverStepSection step={1} title="作品与模型" summary={imageModels.length === 0 ? '未配置生图模型' : (imageModels.find((m) => m.id === selectedModel)?.name || '已配置')} open={openCoverStep === 'model'} onToggle={() => toggleCoverStep('model')}>
         {/* 作品与模型（T-319）：切换器之后第一块——先确认画谁/用哪个模型，再谈怎么写 */}
         {/* 作品与模型 */}
         <div style={groupStyle} data-testid="cover-group-novel-model">
-          <Text style={groupTitleStyle}>作品与模型</Text>
 
           {/* 作品选择（同步书架）。内嵌进「作品设置」时隐藏：当前作品由该页给定，
               再让用户选一次既多余又容易选到别的书，生成结果会落到错误的作品上 */}
@@ -2839,7 +3531,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 value={selectedNovel} onChange={setSelectedNovel}
                 showSearch optionFilterProp="label"
                 options={shelfNovels.map((n) => ({ label: n.title || '未命名作品', value: n.id }))}
-                suffixIcon={<BookOutlined />}
+                suffix={<BookOutlined />}
               />
             </div>
           )}
@@ -2848,7 +3540,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           <input
             ref={baseCoverInputRef}
             type="file"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp"
             style={{ display: 'none' }}
             onChange={handleBaseCoverFileChange}
           />
@@ -2857,16 +3549,18 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           <div style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
               <Text style={{ ...labelStyle, marginBottom: 0 }}>生图模型</Text>
-              <Button
-                size="small"
-                type="link"
-                icon={<UploadOutlined />}
-                data-testid="cover-upload-base-btn"
-                style={{ padding: 0, height: 18, fontSize: 11 }}
-                onClick={() => baseCoverInputRef.current?.click()}
-              >
-                上传底图排版
-              </Button>
+              {imageModels.length > 0 && (
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<UploadOutlined />}
+                  data-testid="cover-upload-base-btn"
+                  style={{ padding: 0, height: 18, fontSize: 11 }}
+                  onClick={() => baseCoverInputRef.current?.click()}
+                >
+                  上传图片排版
+                </Button>
+              )}
             </div>
             {isZeroAiPreset ? (
               <div
@@ -2882,7 +3576,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 }}
               >
                 <Text style={{ fontSize: 12, color: s.textPrimary }}>
-                  纯矢量程序化排版（零 AI）
+                  纯排版封面（不用 AI 生图）
                 </Text>
                 <Tag color="success" style={{ margin: 0, fontSize: 11 }}>
                   晋江合规
@@ -2904,11 +3598,11 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 }}>
                   <PictureOutlined />
                 </div>
-                <Text strong style={{ fontSize: 13, color: s.textPrimary }}>未配置生图模型</Text>
+                <Text strong style={{ fontSize: 13, color: s.textPrimary }}>还没配置生图模型</Text>
                 <Text style={{
                   fontSize: 11, color: s.textSecondary, lineHeight: 1.6, textAlign: 'center',
                 }}>
-                  支持云端生图 API 或本地 Vulkan 生图引擎
+                  可以先上传一张图片排版，或配置生图模型后让 AI 生成。
                 </Text>
                 <div style={{ display: 'flex', gap: 6, width: '100%', marginTop: 2 }}>
                   <Button
@@ -2916,14 +3610,14 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     icon={<SettingOutlined />}
                     onClick={() => navigate('/ai/models', { state: { from: 'cover-studio' } })}
                   >
-                    云端模型
+                    配置云端生图
                   </Button>
                   <Button
                     size="small" style={{ flex: 1 }}
                     icon={<ThunderboltOutlined />}
                     onClick={() => navigate('/settings/local-engine')}
                   >
-                    本地生图
+                    配置本地生图
                   </Button>
                 </div>
                 <Button
@@ -2932,7 +3626,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   icon={<UploadOutlined />}
                   onClick={() => baseCoverInputRef.current?.click()}
                 >
-                  上传现有底图直接排版（无需生图模型）
+                  上传图片排版
                 </Button>
               </div>
             ) : (
@@ -2940,7 +3634,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 size="small" style={{ width: '100%' }} placeholder="选择模型"
                 value={selectedModel} onChange={setSelectedModel}
                 options={imageModels.map((m) => ({ label: m.name || m.model, value: m.id }))}
-                suffixIcon={<RobotOutlined />}
+                suffix={<RobotOutlined />}
               />
             )}
           </div>
@@ -2949,22 +3643,40 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           {visionModels.length > 0 && (
             <div style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 4 }}>
-                <Text style={{ ...labelStyle, marginBottom: 0 }}>分析模型</Text>
-                <Tooltip title="用于分析参考图的画风与构图（需视觉识别模型）">
+                <Text style={{ ...labelStyle, marginBottom: 0 }}>参考图分析</Text>
+                <Tooltip title="用于分析参考图的画风与构图">
                   <QuestionCircleOutlined style={{ fontSize: 12, color: s.textSecondary, cursor: 'help' }} />
                 </Tooltip>
               </div>
-              <Select
-                size="small" style={{ width: '100%' }} placeholder="选择分析模型"
-                data-testid="cover-analysis-model-select"
-                value={analysisModel} onChange={handleAnalysisModelChange}
-                options={visionModels.map((m) => ({ label: m.name || m.model, value: m.id }))}
-                suffixIcon={<RobotOutlined />}
-              />
+              {visionModels.length === 1 ? (
+                <Text data-testid="cover-analysis-model-name" style={{ fontSize: 12, color: s.textSecondary }}>
+                  {(() => {
+                    const m = visionModels[0];
+                    const isLocal = m.provider === 'local' || m.provider === 'ollama'
+                      || /localhost|127\.0\.0\.1/.test(m.baseUrl || '')
+                      || (m.name || '').includes('本地');
+                    if (isLocal && sdStatus && !sdStatus.running) {
+                      return `已配置：${m.name || m.model}（本地视觉模型未启动，点分析可能失败，可改用色彩估算）`;
+                    }
+                    return `已配置：${m.name || m.model}（${isLocal ? '本地' : '云端'}，点分析时验证可用性）`;
+                  })()}
+                </Text>
+              ) : (
+                <Select
+                  size="small" style={{ width: '100%' }} placeholder="选择分析模型"
+                  data-testid="cover-analysis-model-select"
+                  value={analysisModel} onChange={handleAnalysisModelChange}
+                  options={visionModels.map((m) => ({ label: m.name || m.model, value: m.id }))}
+                  suffix={<RobotOutlined />}
+                />
+              )}
             </div>
           )}
         </div>
 
+        </CoverStepSection>
+
+        <CoverStepSection step={2} title={approach === 'prompt' ? '画面描述' : '参考图'} summary={approach === 'prompt' ? (prompt.trim() ? '已写描述' : '留空自动生成') : `${refImages.filter(Boolean).length} 张参考图`} open={openCoverStep === 'describe'} onToggle={() => toggleCoverStep('describe')}>
         {/* 专属块（T-319）：切换器 → 作品与模型 → **本形态专属块** → 封面文字。
             写描述形态给提示词块（用参考图没有提示词输入框，T-274）；两形态互斥渲染，永远只有一份。 */}
         {approach === 'prompt' && (
@@ -2996,6 +3708,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 elapsedSeconds={analysisElapsed}
                 hasImage={hasRefImage}
                 source={analysisState === 'failed' ? analysisAttemptSource : v2StyleSource}
+                sourceLabel={analysisState === 'failed' ? undefined : v2StyleSourceLabel || undefined}
                 failureMessage={analysisState === 'failed' ? analyzeFailureCopyOf(analysisFailure).message : undefined}
                 failureAction={analysisState === 'failed' ? analyzeFailureCopyOf(analysisFailure).action : undefined}
                 onAnalyze={() => runAnalysisFromState('vision')}
@@ -3020,16 +3733,20 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 style={v2Style}
                 composition={v2Composition}
                 source={v2StyleSource}
+                sourceLabel={v2StyleSourceLabel || undefined}
                 revealToken={analysisRevealToken}
               />
             )}
           </>
         )}
 
+        </CoverStepSection>
+
+        <CoverStepSection step={3} title="封面文字" summary={showTitle ? (titleText.trim() || '未填书名') : '不显示文字'} open={openCoverStep === 'text'} onToggle={() => toggleCoverStep('text')}>
         {/* 封面文字：紧跟本形态专属块——每次生成都要看一眼/可能改，不该埋在滑杆后面（T-266） */}
         <div style={groupStyle} data-testid="cover-group-cover-text">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <Text style={groupTitleStyle}>封面文字</Text>
+            <Text style={{ ...groupTitleStyle, marginBottom: 0 }}>显示书名与作者名</Text>
             <Switch size="small" data-testid="cover-title-toggle" checked={showTitle} onChange={setShowTitle} />
           </div>
 
@@ -3043,6 +3760,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   value={titleText} onChange={(e) => setTitleText(e.target.value)}
                   allowClear
                 />
+                <Text style={{ display: 'block', marginTop: 3, fontSize: 10, color: s.textSecondary }}>
+                  只改封面上的字，不改作品名；作者名留空则封面不显示署名。
+                </Text>
                 {/* 缩略图可读性：只为「真的看不清」说一句，达标就闭嘴 */}
                 {titleText.trim() && !titleReadability.ok && (
                   <Text
@@ -3068,8 +3788,17 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   size="small" style={{ width: '100%' }} min={8} max={600}
                   data-testid="cover-title-font-input"
                   value={titleFontPx ?? undefined}
-                  placeholder={COVER_TITLE_FONT_AUTO(autoFontPx)}
+                  placeholder="留空自动"
                   onChange={(v) => setTitleFontPx(typeof v === 'number' ? v : null)}
+                />
+              </div>
+              <div style={{ marginBottom: 10 }}>
+                <Text style={labelStyle}>分层小字（书名上方一行，可选）</Text>
+                <Input
+                  size="small" placeholder="如：都市高武 · 热血升级"
+                  data-testid="cover-subtitle-input"
+                  value={subtitleText} onChange={(e) => setSubtitleText(e.target.value)}
+                  allowClear
                 />
               </div>
               <div style={{ marginBottom: 10 }}>
@@ -3096,11 +3825,59 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 </div>
                 <Tooltip title="晋江/古风常用竖排书名排版">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, paddingBottom: 3 }}>
-                    <Switch size="small" checked={verticalLayout} onChange={setVerticalLayout} />
+                    <Switch
+                      size="small" checked={verticalLayout}
+                      onChange={(v) => { setVerticalLayout(v); setPresetLayoutOverride(''); }}
+                    />
                     <Text style={{ fontSize: 11, color: s.textSecondary }}>竖排</Text>
                   </div>
                 </Tooltip>
               </div>
+              <div style={{ marginBottom: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ flex: '1 1 120px', minWidth: 0 }}>
+                  <Text style={labelStyle}>印章小字（右下角，可选）</Text>
+                  <Input
+                    size="small" placeholder="如：精品"
+                    maxLength={4}
+                    data-testid="cover-seal-input"
+                    value={sealText} onChange={(e) => setSealText(e.target.value)}
+                    allowClear
+                  />
+                </div>
+                <div style={{ flex: 1.4 }}>
+                  <Text style={labelStyle}>叠字字体</Text>
+                  <Select
+                    size="small" style={{ width: '100%' }}
+                    data-testid="cover-font-select"
+                    value={fontId}
+                    onChange={setFontId}
+                    options={COVER_FONT_OPTIONS.map((opt) => ({
+                      value: opt.id,
+                      label: `${opt.name}${opt.id === 'system' ? '' : fontInstalled[opt.id] ? '（已装）' : '（未装）'}`,
+                    }))}
+                  />
+                </div>
+              </div>
+              {fontId !== 'system' && !fontInstalled[fontId] && (
+                <div style={{ marginBottom: 10, fontSize: 11, color: s.textSecondary, lineHeight: 1.6 }}>
+                  {coverFontById(fontId).note}。当前未检测到该字体，预览/导出回退近似字体。
+                  {coverFontById(fontId).webCssUrl ? (
+                    <Button
+                      size="small" type="link" style={{ padding: '0 4px', height: 18, fontSize: 11 }}
+                      data-testid="cover-font-load"
+                      onClick={async () => {
+                        const ok = await loadCoverWebFont(coverFontById(fontId));
+                        setFontInstalled((prev) => ({ ...prev, [fontId]: ok }));
+                        message[ok ? 'success' : 'warning'](
+                          ok ? '字体已在线加载（不下载进仓库）' : '在线加载失败，请检查网络或系统安装该字体',
+                        );
+                      }}
+                    >
+                      在线加载（Google Fonts）
+                    </Button>
+                  ) : '请在系统安装该字体后刷新页面。'}
+                </div>
+              )}
               <div style={{ marginBottom: 10 }}>
                 <Text style={labelStyle}>画面质感叠加</Text>
                 <Segmented
@@ -3135,7 +3912,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 <Text style={labelStyle}>位置</Text>
                 <div data-testid="cover-title-position">
                   <Segmented size="small" block value={titlePosition}
-                    onChange={(v) => setTitlePosition(v as any)}
+                    onChange={(v) => { setTitlePosition(v as any); setPresetLayoutOverride(''); }}
                     options={[
                       { label: '顶部', value: 'top' },
                       { label: '居中', value: 'center' },
@@ -3190,12 +3967,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           <div data-testid="cover-ref-weight-block" style={{ marginTop: 4, marginBottom: 14 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                <Text style={{ ...labelStyle, marginBottom: 0, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>参考图权重</Text>
+                <Text style={{ ...labelStyle, marginBottom: 0, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>贴近参考图程度</Text>
                 <Tooltip title="越高越贴近参考封面的人物造型、服装、背景与场景；80% 以上会强约束同款布局">
                   <QuestionCircleOutlined style={{ fontSize: 12, color: s.textSecondary, cursor: 'help', flexShrink: 0 }} />
                 </Tooltip>
               </div>
-              <Text style={{ fontSize: 10, color: s.textSecondary, flexShrink: 0, whiteSpace: 'nowrap' }}>{Math.round(refWeight * 100)}%</Text>
+              <Text style={{ fontSize: 11, color: s.textSecondary, flexShrink: 0, whiteSpace: 'nowrap', minWidth: 36, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round(refWeight * 100)}%</Text>
             </div>
             <Slider
               min={0}
@@ -3208,13 +3985,18 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           </div>
         )}
 
+        </CoverStepSection>
+
+        <CoverStepSection step={4} title="风格与参数" summary={activeStylePreset ? `${activeStylePreset.platform_name || ''} ${activeStylePreset.label}`.trim() : '默认风格'} open={openCoverStep === 'style'} onToggle={() => toggleCoverStep('style')}>
           {/* 风格预设（独立于参考图） */}
           <div style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <Text style={labelStyle}>风格预设</Text>
-              <Button size="small" type="link" style={{ padding: 0, height: 18, fontSize: 11 }} onClick={() => setTrainOpen(true)}>
-                训练
-              </Button>
+              {approach === 'reference' && (
+                <Button size="small" type="link" style={{ padding: 0, height: 18, fontSize: 11 }} onClick={() => setTrainOpen(true)}>
+                  提取风格
+                </Button>
+              )}
             </div>
             {/* T-236：预设的视觉细节已在卡片悬停提示里，这里不再单独占一行说明 */}
             <StylePresetPicker
@@ -3243,7 +4025,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 fontWeight: 600,
               }}
             >
-              <span>高级参数（默认已优化）</span>
+              <span>生成参数（可不调）</span>
               {advancedOpen ? <UpOutlined style={{ fontSize: 10 }} /> : <DownOutlined style={{ fontSize: 10 }} />}
             </button>
             {advancedOpen && (
@@ -3252,8 +4034,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 {creationMode !== 'comp_reference' && (
                   <div style={{ marginBottom: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <Text style={labelStyle}>风格强度</Text>
-                      <Text style={{ fontSize: 10, color: s.textSecondary }}>{Math.round(styleStrength * 100)}%</Text>
+                      <Text style={labelStyle}>风格明显程度</Text>
+                      <Text style={{ fontSize: 11, color: s.textSecondary, minWidth: 36, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{Math.round(styleStrength * 100)}%</Text>
                     </div>
                     <Slider
                       min={0.2}
@@ -3268,7 +4050,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
 
                 {/* 种子：固定后可复现同一张图 */}
                 <div style={{ marginBottom: 12 }}>
-                  <Text style={labelStyle}>种子</Text>
+                  <Text style={labelStyle}>复现编号（想再出同一张图时用）</Text>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <InputNumber
                       size="small"
@@ -3288,13 +4070,13 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     />
                   </div>
                   <Text style={{ display: 'block', marginTop: 4, fontSize: 10, color: s.textSecondary }}>
-                    {lockSeed ? '固定种子：同 prompt/风格可复现；模型不支持 seed 时自动忽略。' : '每次生成随机种子；锁定后可复现。'}
+                    {lockSeed ? '已锁定：相同描述和风格能再出同一张图。' : '每次生成都不一样；锁定后能再出同一张图。'}
                   </Text>
                 </div>
 
                 {/* 生成质量 */}
                 <div style={{ marginBottom: 4 }}>
-                  <Text style={labelStyle}>生成图片质量</Text>
+                  <Text style={labelStyle}>图片清晰度</Text>
                   <Select size="small" style={{ width: '100%' }} value={quality} onChange={setQuality}
                     options={QUALITY_OPTIONS} />
                 </div>
@@ -3302,12 +4084,84 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             )}
           </div>
 
+          {/* P2-1：AI 艺术总监（一键规划 4 个差异化视觉方向） */}
+          <div
+            style={{
+              background: s.groupBg,
+              borderRadius: 8,
+              padding: '10px 12px',
+              marginBottom: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <Text strong style={{ fontSize: 11.5, color: s.textPrimary }}>AI 艺术总监（4 方案）</Text>
+              <Button
+                size="small"
+                icon={<RobotOutlined />}
+                loading={directorLoading}
+                data-testid="cover-director-button"
+                onClick={() => void handleRunDirector()}
+              >
+                {concepts.length > 0 ? '重新规划' : '规划 4 个方向'}
+              </Button>
+            </div>
+            {concepts.length === 0 ? (
+              <Text style={{ fontSize: 10.5, color: s.textSecondary, display: 'block', lineHeight: 1.5 }}>
+                先想 4 个画面方向，点选一个填入描述，再点下方生成封面。
+              </Text>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                {concepts.slice(0, 4).map((c) => {
+                  const active = selectedConcept?.concept_id === c.concept_id;
+                  return (
+                    <button
+                      key={c.concept_id}
+                      type="button"
+                      onClick={() => handleApplyConcept(c)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        cursor: 'pointer',
+                        border: active ? `1.5px solid ${s.accent}` : `1px solid ${s.panelBorder}`,
+                        background: active ? 'var(--ds-accent-subtle)' : s.panelBg,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                        <Text strong style={{ fontSize: 11, color: s.textPrimary }} ellipsis>
+                          {c.title}
+                        </Text>
+                        <Tag style={{ margin: 0, fontSize: 9.5 }}>{c.concept_type}</Tag>
+                      </div>
+                      <Text style={{ fontSize: 10, color: s.textSecondary, lineHeight: 1.35 }} ellipsis={{ tooltip: c.visual_story }}>
+                        {c.visual_story}
+                      </Text>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+        </CoverStepSection>
+
+        <CoverStepSection step={5} title="平台与尺寸" summary={targetPlatforms.length > 0 ? targetPlatforms.map((id) => COVER_PLATFORMS.find((p) => p.id === id)?.shortName).filter(Boolean).join('、') : `手动 ${ratio}`} open={openCoverStep === 'platform'} onToggle={() => toggleCoverStep('platform')}>
           {/* 目标平台（T-278）：选了它，画布/比例/分辨率全部跟随，手调项整块不渲染 */}
           <CoverPlatformTargetsBlock
             selected={targetPlatforms}
             canvas={canvasChoice}
             theme={s}
-            onChange={setTargetPlatforms}
+            onChange={(next) => {
+              setTargetPlatforms(next);
+              // 批3-10：配色平台跟随目标平台首选（真源是步5）
+              const first = next[0];
+              if (first === 'fanqie' || first === 'qimao' || first === 'qidian' || first === 'feilu' || first === 'jinjiang') {
+                setTextPlatform(first);
+              }
+            }}
           />
 
           {targetPlatforms.length === 0 && (
@@ -3370,94 +4224,65 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             </>
           )}
 
-          {/* P2-1：AI 艺术总监（一键规划 4 个差异化视觉方向） */}
-          <div
-            style={{
-              background: s.groupBg,
-              borderRadius: 8,
-              padding: '10px 12px',
-              marginBottom: 12,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <Text strong style={{ fontSize: 11.5, color: s.textPrimary }}>AI 艺术总监（4 方案）</Text>
-              <Button
-                size="small"
-                icon={<RobotOutlined />}
-                loading={directorLoading}
-                data-testid="cover-director-button"
-                onClick={() => void handleRunDirector()}
-              >
-                {concepts.length > 0 ? '重新规划' : '规划 4 个方向'}
-              </Button>
-            </div>
-            {concepts.length === 0 ? (
-              <Text style={{ fontSize: 10.5, color: s.textSecondary, display: 'block', lineHeight: 1.5 }}>
-                根据作品简介自动生成人物 / 场景 / 冲突 / 概念 4 套差异化视觉方案，点选即可填入提示词与负向约束，再点下方生成封面。
-              </Text>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                {concepts.slice(0, 4).map((c) => {
-                  const active = selectedConcept?.concept_id === c.concept_id;
-                  return (
-                    <button
-                      key={c.concept_id}
-                      type="button"
-                      onClick={() => handleApplyConcept(c)}
-                      style={{
-                        textAlign: 'left',
-                        padding: '6px 8px',
-                        borderRadius: 6,
-                        cursor: 'pointer',
-                        border: active ? `1.5px solid ${s.accent}` : `1px solid ${s.panelBorder}`,
-                        background: active ? 'var(--ds-accent-subtle)' : s.panelBg,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 3,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                        <Text strong style={{ fontSize: 11, color: s.textPrimary }} ellipsis>
-                          {c.title}
-                        </Text>
-                        <Tag style={{ margin: 0, fontSize: 9.5 }}>{c.concept_type}</Tag>
-                      </div>
-                      <Text style={{ fontSize: 10, color: s.textSecondary, lineHeight: 1.35 }} ellipsis={{ tooltip: c.visual_story }}>
-                        {c.visual_story}
-                      </Text>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
           {/* 导出面板（T-278）：逐平台尺寸 / 裁切像素 / 缩放倍数 + 一键按各平台规范导出 */}
           <CoverExportPlanBlock
             plans={exportPlans}
             theme={s}
             verdict={exportOutcome ? { bytesLabel: humanBytes(exportOutcome.bytes), quality: exportOutcome.quality, stillOver: exportOutcome.stillOver } : null}
-            onExportAll={() => void handleExportAllPlatforms(false)}
-            exportingAll={exportingAll}
-            canExport={Boolean(displayImage)}
           />
 
-        {/* 吸底操作栏：生成封面 + 一键出 4 张候选，首屏常驻可见 */}
+        </CoverStepSection>
+
+        {approach === 'reference' && selectedConcept && (
+          <div style={{ marginTop: 6, padding: '6px 10px', background: s.softBg, borderRadius: 6, fontSize: 11 }}>
+            <Text style={{ color: s.accent }}>{COVER_SELECTED_CONCEPT_LABEL}</Text>
+            <Text style={{ color: s.textPrimary }}>{selectedConcept.title}</Text>
+            <Text style={{ color: s.textSecondary, marginLeft: 4 }}>{selectedConcept.concept_type}</Text>
+          </div>
+        )}
+        <div style={{ marginTop: 10, textAlign: 'center' }}>
+          <Button type="text" size="small" icon={<ReloadOutlined />} onClick={clearCurrentForm}>
+            {approach === 'prompt' ? COVER_CLEAR_PROMPT : COVER_CLEAR_REFERENCE}
+          </Button>
+        </div>
+        </div>
+        {/* 吸底操作栏（P1-5）：生成封面 + 一键出 4 张候选。
+            挂在滚动区之外、面板底部常驻——任意滚动位置都完整可见，
+            失败行/清空等滚动内容在它上方，不再把它顶出视口。 */}
         <div
+          data-testid="cover-generate-dock"
           style={{
-            position: 'sticky',
-            bottom: 0,
-            marginTop: 8,
-            paddingTop: 10,
-            paddingBottom: 6,
+            flexShrink: 0,
+            padding: '10px 88px 12px 10px',
             background: s.panelBg,
             borderTop: `1px solid ${s.panelBorder}`,
           }}
         >
+        {/* T-451：失败常驻一行（toast 会消失，这一行不会）——哪一步不行 + 下一步做什么 */}
+        {genFailure && (
+          <div
+            data-testid="cover-generate-failure"
+            role="alert"
+            style={{
+              marginBottom: 8,
+              padding: '8px 10px',
+              borderRadius: 6,
+              border: '1px solid ' + s.panelBorder,
+              background: s.softBg,
+              fontSize: 12,
+              color: s.textPrimary,
+              lineHeight: 1.6,
+            }}
+          >
+            <div style={{ fontWeight: 600 }}>{genFailure.step}</div>
+            <div style={{ color: s.textSecondary }}>{genFailure.next}</div>
+          </div>
+        )}
           <div style={{ display: 'flex', gap: 8 }}>
             <Button
               type="primary" block icon={<ThunderboltOutlined />} loading={generating && !batchProgress}
-              disabled={generating}
+              disabled={generating || (imageModels.length === 0 && !isZeroAiPreset)}
+              title={imageModels.length === 0 && !isZeroAiPreset ? '还没有能出图的模型，先在第 1 步配置，或用零 AI 预设排版导出' : undefined}
               data-testid="cover-generate-button"
               data-generate-route={generateRoute}
               onClick={() => void handleGenerate()}
@@ -3472,11 +4297,11 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     : COVER_GENERATE_BUTTON}
             </Button>
             {!isZeroAiPreset && (
-              <Tooltip title="按 4 个不同随机种子依次生成 4 张候选封面，便于对比挑选">
+              <Tooltip title="一次生成 4 张不一样的候选封面，便于对比挑选">
                 <Button
                   icon={<PictureOutlined />}
                   loading={Boolean(batchProgress)}
-                  disabled={generating}
+                  disabled={generating || imageModels.length === 0}
                   data-testid="cover-generate-batch4-button"
                   onClick={() => void handleGenerateBatch4()}
                 >
@@ -3485,39 +4310,6 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
               </Tooltip>
             )}
           </div>
-        </div>
-        {/* T-451：失败常驻一行（toast 会消失，这一行不会）——哪一步不行 + 下一步做什么 */}
-        {genFailure && (
-          <div
-            data-testid="cover-generate-failure"
-            role="alert"
-            style={{
-              marginTop: 8,
-              padding: '8px 10px',
-              borderRadius: 6,
-              border: '1px solid ' + s.panelBorder,
-              background: s.softBg,
-              fontSize: 12,
-              color: s.textPrimary,
-              lineHeight: 1.6,
-            }}
-          >
-            <div style={{ fontWeight: 600 }}>{genFailure.step}</div>
-            <div style={{ color: s.textSecondary }}>{genFailure.next}</div>
-          </div>
-        )}
-        {approach === 'reference' && selectedConcept && (
-          <div style={{ marginTop: 6, padding: '6px 10px', background: s.softBg, borderRadius: 6, fontSize: 11 }}>
-            <Text style={{ color: s.accent }}>{COVER_SELECTED_CONCEPT_LABEL}</Text>
-            <Text style={{ color: s.textPrimary }}>{selectedConcept.title}</Text>
-            <Text style={{ color: s.textSecondary, marginLeft: 4 }}>{selectedConcept.concept_type}</Text>
-          </div>
-        )}
-        <div style={{ marginTop: 10, textAlign: 'center' }}>
-          <Button type="text" size="small" icon={<ReloadOutlined />} onClick={clearCurrentForm}>
-            {approach === 'prompt' ? COVER_CLEAR_PROMPT : COVER_CLEAR_REFERENCE}
-          </Button>
-        </div>
         </div>
       </div>
 
@@ -3563,7 +4355,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             {pickerLoading ? (
               <div style={{ textAlign: 'center', padding: 40 }}><Spin /></div>
             ) : pickerBooks.length === 0 ? (
-              <Empty description="暂无榜单数据，请稍后重试" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              <EmptyState size="compact" icon="trending" title="暂无榜单数据" description="请稍后重试" />
             ) : (
               <div
                 ref={pickerScrollRef}
@@ -3713,7 +4505,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
               </Button>
             </div>
             {favorites.length === 0 ? (
-              <Empty description="暂无收藏封面，可在排行榜中点击星标收藏" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              <EmptyState size="compact" icon="image" title="暂无收藏封面" description="可在排行榜中点击星标收藏" />
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
                 {favorites.map((item) => {
@@ -3767,16 +4559,16 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
           </>
         )}
       </Modal>      <Modal
-        title="用榜单封面训练风格"
+        title="用榜单封面提取风格"
         open={trainOpen}
         onCancel={() => setTrainOpen(false)}
         onOk={() => void handleTrainStyle()}
-        okText="开始训练"
+        okText="开始提取"
         confirmLoading={trainLoading}
-        destroyOnClose
+        destroyOnHidden
       >
         <Text style={{ fontSize: 12, color: s.textSecondary }}>
-          当前参考图 {refImages.length} 张。训练会提取：色彩/光影/质感（风格）、主体位置/景别/留白（构图）、标题区/字色/描边（文字排版）。
+          当前参考图 {refImages.length} 张。提取（像素统计，非模型训练）会得到：色彩/光影/质感（风格）、主体位置/景别/留白（构图）、标题区/字色/描边（文字排版）。
         </Text>
         <Input
           style={{ marginTop: 12 }}

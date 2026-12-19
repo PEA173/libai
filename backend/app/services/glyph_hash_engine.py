@@ -311,22 +311,16 @@ class GlyphHashEngine:
             self._hash_dict = {}
 
     def _load_dynamic_mapping(self):
-        """加载动态 PUA 映射表（优先用户数据目录，其次源码根目录与打包内置 bundled_data）。"""
+        """加载动态映射（唯一真源 pua_mapping：合并全部副本+锁定表）。
+
+        旧实现按 数据目录→仓库根→bundled 取首个存在副本且不叠加锁定表，
+        数据目录/backend 的旧错表（U+E4C5=夫）会直接成为下载器权威表。
+        """
         try:
-            candidates = [
-                _DATA_DIR / "pua_mapping_dynamic.json",
-                Path(__file__).resolve().parent.parent.parent.parent / "pua_mapping_dynamic.json",
-                _bundled_data_dir() / "pua_mapping_dynamic.json",
-            ]
-            for dyn_path in candidates:
-                if dyn_path.exists():
-                    with open(dyn_path, "r", encoding="utf-8") as f:
-                        loaded = json.load(f)
-                    if isinstance(loaded, dict) and loaded:
-                        self._dynamic_mapping = loaded
-                        logger.info(f"[GlyphHash] 加载动态映射: {len(self._dynamic_mapping)} 条 ({dyn_path})")
-                        return
-            self._dynamic_mapping = {}
+            from app.services.pua_mapping import load_pua_mapping
+
+            self._dynamic_mapping = load_pua_mapping()
+            logger.info(f"[GlyphHash] 加载动态映射: {len(self._dynamic_mapping)} 条 (共享真源)")
         except Exception as e:
             logger.warning(f"[GlyphHash] 加载动态映射失败: {e}")
             self._dynamic_mapping = {}
@@ -381,9 +375,12 @@ class GlyphHashEngine:
         也会扫描动态表并恢复被污染的裁决键（与爬虫 _restore_whitelist_mapping
         全量检查行为一致），防止污染残留到下一轮。
         """
-        pua_dynamic_path = os.path.normpath(
-            os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
+        from app.services.pua_mapping import (
+            primary_dynamic_mapping_path,
+            save_dynamic_mapping,
         )
+
+        pua_dynamic_path = str(primary_dynamic_mapping_path())
         try:
             existing: dict = {}
             # 非轮换时：全量裁决键自愈（不依赖候选，先于候选处理执行）
@@ -401,8 +398,7 @@ class GlyphHashEngine:
                         existing[_pua] = _want
                         healed += 1
                 if healed > 0:
-                    with open(pua_dynamic_path, 'w', encoding='utf-8') as f:
-                        json.dump(existing, f, ensure_ascii=False, indent=2)
+                    save_dynamic_mapping(existing)
                     logger.info(f"[GlyphHash] 全量自愈 {healed} 个裁决键 → pua_mapping_dynamic.json")
 
             # 结构体检：自愈只能保证裁决键没被外部覆盖，管不了裁决键自己判错
@@ -519,8 +515,7 @@ class GlyphHashEngine:
                             new_count += 1
 
                 if new_count > 0 or overridden_count > 0:
-                    with open(pua_dynamic_path, 'w', encoding='utf-8') as f:
-                        json.dump(existing, f, ensure_ascii=False, indent=2)
+                    save_dynamic_mapping(existing)
                     logger.info(
                         f"[GlyphHash] 已同步 {new_count} 个新映射 + 覆盖 {overridden_count} 个轮换映射"
                         f"到 pua_mapping_dynamic.json (总计 {len(existing)} 条)"
@@ -1480,9 +1475,12 @@ class GlyphHashEngine:
             return 0
         
         promoted = 0
-        pua_dynamic_path = os.path.normpath(
-            os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
+        from app.services.pua_mapping import (
+            primary_dynamic_mapping_path,
+            save_dynamic_mapping,
         )
+
+        pua_dynamic_path = str(primary_dynamic_mapping_path())
         
         # 读取当前权威映射
         existing = {}
@@ -1534,9 +1532,8 @@ class GlyphHashEngine:
                 del self._pending_mapping[pua_char]
                 promoted += 1
         
-        # 保存权威映射
-        with open(pua_dynamic_path, 'w', encoding='utf-8') as f:
-            json.dump(existing, f, ensure_ascii=False, indent=2)
+        # 保存权威映射（唯一主写路径+锁定叠加）
+        save_dynamic_mapping(existing)
         
         # 保存 pending 映射（移除已提升的）
         self._save_pending_mapping()

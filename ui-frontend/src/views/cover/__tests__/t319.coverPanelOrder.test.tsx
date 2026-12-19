@@ -18,7 +18,7 @@
  * 反向验证（改完后手工做过，见交付说明）：把专属块挪回切换器正下方 ⇒ a 与 c 立刻红。
  */
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { readFileSync } from 'fs';
@@ -115,7 +115,10 @@ beforeEach(() => {
 /* ── 取「块」序列：只看顶层兄弟里带块级 testid 的那些 ─────────────── */
 
 const panel = () => screen.getByTestId('cover-param-scroll');
-const topLevel = () => Array.from(panel().children) as HTMLElement[];
+/* 右栏已分步折叠（5 步手风琴）：块不再是滚动区顶层子节点，
+   按文档序取全部块级 testid，顺序语义不变。 */
+const topLevel = () =>
+  Array.from(panel().querySelectorAll('[data-testid]')) as HTMLElement[];
 const isBlock = (id: string | null): boolean =>
   !!id && /^(cover-group-|cover-approach-)/.test(id);
 const blockIds = () => topLevel().map((el) => el.getAttribute('data-testid')).filter(isBlock) as string[];
@@ -140,6 +143,19 @@ const expectPair = (leftId: string, rightId: string, allowed: string[] = []) => 
 // 切换到指定形态：只在切换器内部找文字，避免命中形态状态卡里的同名文案
 const switchTo = (label: '写描述' | '用参考图') =>
   fireEvent.click(within(screen.getByTestId('cover-approach-switch')).getByText(label));
+
+/** 选一张参考图（仅作参考）：状态区在有图后才出现 */
+const pickCoverOnly = async () => {
+  const openers = await screen.findAllByRole('button', { name: /排行榜/ });
+  fireEvent.click(openers[0]);
+  const card = await waitFor(() => {
+    const el = document.querySelector('[title^="长夜行 · "]') as HTMLElement | null;
+    if (!el) throw new Error('picker card not ready');
+    return el;
+  });
+  fireEvent.click(card);
+  fireEvent.click(await screen.findByRole('button', { name: /仅作参考/ }));
+};
 
 /* ── a 写描述形态的 DOM 顺序 ───────────────────────────────────── */
 
@@ -168,9 +184,8 @@ describe('b 用参考图：切换器 → 作品与模型 → 参考图块 → �
     switchTo('用参考图');
     expectPair('cover-approach-switch', 'cover-group-novel-model');
     expectPair('cover-group-novel-model', 'cover-group-reference');
-    // 参考图形态的专属区不止一块：概念入口（cover-group-director）也挂在区里，
-    // 所以「参考图块 → 封面文字」之间允许它，别的块一概不许。
-    expectPair('cover-group-reference', 'cover-group-cover-text', ['cover-group-director']);
+    // AI 艺术总监已随分步折叠移入第 4 步「风格与参数」，参考图块与封面文字之间不夹块。
+    expectPair('cover-group-reference', 'cover-group-cover-text');
     expectPair('cover-group-cover-text', 'cover-approach-status');
   });
 
@@ -264,9 +279,10 @@ describe('e 来回切两次，顺序每次都成立', () => {
 /* ── f 分析状态区仍不用滚就看得见 ───────────────────────────────── */
 
 describe('f 分析状态区：仍在参考图区最前，且上面只压着一个块', () => {
-  it('结构断言（T-280 不倒退）：状态区在参考图块与两个槽位之前', () => {
+  it('结构断言（T-280 不倒退）：状态区在参考图块与两个槽位之前', async () => {
     renderStudio();
     switchTo('用参考图');
+    await pickCoverOnly();
     const state = screen.getByTestId('cover-analysis-state');
     expect(state.compareDocumentPosition(screen.getByTestId('cover-group-reference')) & 4).toBeTruthy();
     expect(state.compareDocumentPosition(screen.getByTestId('cover-ref-slot-0')) & 4).toBeTruthy();
@@ -279,9 +295,10 @@ describe('f 分析状态区：仍在参考图区最前，且上面只压着一�
    * 状态区上面压着的块只能是「切换器 + 作品与模型」这两个，多一个就说明第一屏被挤下去了。
    * 真实像素（top/bottom vs 视口高度）由浏览器实测，数字见交付说明。
    */
-  it('几何前提：状态区上方只有切换器 + 作品与模型两块（不多压一块）', () => {
+  it('几何前提：状态区上方只有切换器 + 作品与模型两块（不多压一块）', async () => {
     renderStudio();
     switchTo('用参考图');
+    await pickCoverOnly();
     const state = screen.getByTestId('cover-analysis-state');
     const above = topLevel()
       .filter((el) => el.compareDocumentPosition(state) & Node.DOCUMENT_POSITION_FOLLOWING)

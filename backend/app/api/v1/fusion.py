@@ -386,6 +386,16 @@ async def adopt_blueprint(session_id: str, payload: dict | None = None):
     if not blueprint_id:
         raise HTTPException(status_code=400, detail="请先生成融合方案")
 
+    current = await svc.get_blueprint(session_id, blueprint_id)
+    if not current:
+        raise HTTPException(status_code=404, detail=f"方案不存在: {blueprint_id}")
+    missing = svc.unconfirmed_modules(current)
+    if missing:
+        # 逐模块采用是整体固化的前置：没逐项看过的模块不许被一键固化冒充确认
+        raise HTTPException(
+            status_code=409,
+            detail=f"还有 {len(missing)} 个模块未逐项采用（{', '.join(missing)}），请逐项采用/修改/丢弃后再确认固化",
+        )
     bp = await svc.update_blueprint(session_id, blueprint_id, {"status": svc.BP_ADOPTED})
     version = await svc.create_version(session_id, blueprint_id, version="")
     return {"blueprint": bp, "version": version}
@@ -455,7 +465,19 @@ async def incubate_blueprint(blueprint_id: str, payload: IncubateRequest):
     if not project_id:
         raise HTTPException(status_code=400, detail="请先创建孵化项目容器")
     result = await svc.mark_incubated(bp["session_id"], blueprint_id, project_id)
-    return {"blueprint": result, "project_id": project_id}
+    # 记忆转化继承：熔炼期 fusion 归属改挂孵化项目（best-effort，不阻断写回）
+    memory_inherited = {}
+    try:
+        from app.core.memory_scope import inherit_memory_scope
+
+        memory_inherited = inherit_memory_scope(
+            f"fusion:{bp['session_id']}", f"project:{project_id}")
+    except Exception as exc:  # noqa: BLE001
+        memory_inherited = {"errors": [str(exc)]}
+    effective_project_id = str((result or {}).get("incubation_project_id") or project_id)
+    return {"blueprint": result, "project_id": effective_project_id,
+            "already_incubated": bool((result or {}).get("already_incubated")),
+            "memory_inherited": memory_inherited}
 
 
 class MaterializeRequest(BaseModel):
@@ -488,6 +510,13 @@ async def materialize_blueprint(blueprint_id: str, payload: MaterializeRequest):
             )
             row = await cur.fetchone()
             if row:
+                # 幂等重试补记忆继承（熔炼 -> 作品）
+                try:
+                    from app.core.memory_scope import inherit_memory_scope
+
+                    inherit_memory_scope(f"fusion:{bp['session_id']}", f"novel:{row[0]}")
+                except Exception:
+                    pass
                 return {
                     "code": 0, "message": "already_materialized",
                     "novel_id": row[0], "title": row[1], "idempotent": True,
@@ -584,7 +613,7 @@ async def digest_session_sources(session_id: str, payload: FusionDigestRequest |
         return {"code": 0, "data": {"session_id": session_id, "digests": [], "total_source_chars": 0}}
 
     max_chunk = max(12000, min(60000, int((payload.max_chunk_chars if payload else 32000) or 32000)))
-    sem = asyncio.Semaphore(3)
+    sem = asyncio.Semaphore(5)
 
     async def _digest_chunk(book_title: str, chunk_idx: int, total_chunks: int, chunk_text: str) -> str:
         async with sem:
@@ -607,7 +636,27 @@ async def digest_session_sources(session_id: str, payload: FusionDigestRequest |
                     max_tokens=1200,
                 )
                 txt = str(res or "").strip()
+                if len(txt) >= 300:
+                    return txt
                 if txt:
+                    # 骨架下限：太短的提炼（实测 103 字）重试一次，仍短则带标记返回，
+                    # 不让薄骨架静默进提示词冒充拆完
+                    logger.warning(
+                        "[fusion digest] 骨架过短重试 (%s #%d): %d 字",
+                        book_title, chunk_idx, len(txt))
+                    res2 = await call_llm(
+                        messages=[
+                            {"role": "system", "content": "你是资深网文主编，只输出高密度结构化拆书干货。"},
+                            {"role": "user", "content": prompt + "\n\n注意：上一版提炼过短不合格，本次必须写满 500~700 字，四项逐项展开。"},
+                        ],
+                        temperature=0.3,
+                        max_tokens=1200,
+                    )
+                    txt2 = str(res2 or "").strip()
+                    if len(txt2) > len(txt):
+                        txt = txt2
+                    if len(txt) < 300:
+                        return f"【骨架偏薄：本段提炼仅 {len(txt)} 字，引用时须回原文查证】\n{txt}"
                     return txt
             except Exception as exc:
                 logger.warning("[fusion digest] 分批提炼降级 (%s #%d): %s", book_title, chunk_idx, exc)
@@ -640,7 +689,42 @@ async def digest_session_sources(session_id: str, payload: FusionDigestRequest |
             "opening_sample": opening_sample,
         }
 
-    digests = await asyncio.gather(*[_digest_one_asset(a) for a in book_assets])
+    # 骨架缓存：已提炼且原文未变的资产直接复用，不再每轮重跑模型提炼
+    digests = []
+    pending = []
+    for a in book_assets:
+        cached = str(a.get("modified_content") or "").strip()
+        hit = None
+        if cached.startswith("{"):
+            try:
+                import json as _json
+                d = _json.loads(cached)
+                if d.get("digest") and d.get("content_len") == len(str(a.get("content") or "").strip()):
+                    hit = d
+            except Exception:
+                hit = None
+        if hit:
+            digests.append(hit)
+        else:
+            pending.append(a)
+    if pending:
+        fresh = await asyncio.gather(*[_digest_one_asset(a) for a in pending])
+        # 落库缓存（modified_content 存 JSON：digest+content_len 校验原文未变）
+        try:
+            import json as _json
+            import sqlite3 as _sq
+            from app.core.paths import DATABASE_PATH as _DB
+            _conn = _sq.connect(str(_DB), timeout=5)
+            for d in fresh:
+                d["content_len"] = d["total_chars"]
+                _conn.execute(
+                    "UPDATE fusion_assets SET modified_content=? WHERE id=?",
+                    (_json.dumps(d, ensure_ascii=False), d.get("asset_id", "")),
+                )
+            _conn.commit(); _conn.close()
+        except Exception:
+            pass
+        digests.extend(fresh)
     total_chars = sum(d["total_chars"] for d in digests)
     return {
         "code": 0,

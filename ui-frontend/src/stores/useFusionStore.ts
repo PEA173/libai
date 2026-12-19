@@ -276,7 +276,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
     set({ loading: true });
     try {
       const session = await apiCreateSession({
-        name: name || '新建融合工作台',
+        name: name || '新建方案',
         initial_assets: initialAssets ?? [],
         ...(extra?.skill_id ? { skill_id: extra.skill_id, skill_title: extra.skill_title || '' } : {}),
       });
@@ -285,7 +285,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
       return session;
     } catch (err) {
       console.error('[融合工作台] 创建会话失败:', err);
-      message.error('创建融合工作台失败');
+      message.error('创建方案失败');
       return null;
     } finally {
       set({ loading: false });
@@ -315,7 +315,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
       return session;
     } catch (err) {
       console.error('[融合工作台] 打开会话失败:', err);
-      message.error('打开融合工作台失败');
+      message.error('打开方案失败');
       return null;
     } finally {
       set({ loading: false });
@@ -339,7 +339,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
             ? { session: null, blueprint: null, blueprints: [], versions: [], proposals: [] }
             : {}),
         }));
-        message.success('已删除熔炉记录');
+        message.success('已删除方案记录');
       }
       return ok;
     } catch (e) {
@@ -392,7 +392,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
   addAsset: async (payload) => {
     const { session } = get();
     if (!session) {
-      message.warning('请先创建融合工作台');
+      message.warning('请先新建一个方案');
       return { asset: null, duplicate: false };
     }
     // 本地幂等预检：同一 session 已有「同来源灵感 + 同对标字段 + 同资产类型」→ 不重复添加
@@ -472,12 +472,12 @@ export const useFusionStore = create<FusionState>((set, get) => ({
   propose: async (need, operator) => {
     const { session } = get();
     if (!session) {
-      message.warning('请先创建融合工作台');
+      message.warning('请先新建一个方案');
       return [];
     }
     const selectedAssets = session.assets.filter((a) => a.selected);
     if (selectedAssets.length === 0) {
-      message.warning('请先在素材池勾选要融合的书或熔卡');
+      message.warning('请先勾选要用的参考书或素材卡');
       return [];
     }
     set({ proposing: true });
@@ -538,7 +538,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
   generate: async (recipe) => {
     const { session } = get();
     if (!session) {
-      message.warning('请先创建融合工作台');
+      message.warning('请先新建一个方案');
       return null;
     }
     const selectedAssets = session.assets.filter((a) => a.selected);
@@ -586,7 +586,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
       if (!res.ai_available) {
         message.warning('AI 暂不可用：已保留你的资产与内容，可稍后重新生成或手动编辑方案');
       } else {
-        message.success('融合方案生成成功（AI 建议草稿）');
+        message.success('方案已生成（AI 草稿，可继续改）');
       }
       return bp;
     } catch (err) {
@@ -608,7 +608,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
   generateStream: async (recipe) => {
     const { session } = get();
     if (!session) {
-      message.warning('请先创建融合工作台');
+      message.warning('请先新建一个方案');
       return null;
     }
     if (get().run.status === 'running') {
@@ -671,7 +671,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
       if (!res.ai_available) {
         message.warning('AI 暂不可用：已保留你的资产与内容，可稍后重新生成或手动编辑方案');
       } else {
-        message.success('融合方案生成成功（AI 建议草稿）');
+        message.success('方案已生成（AI 草稿，可继续改）');
       }
       return bp;
     } catch (err) {
@@ -726,8 +726,23 @@ export const useFusionStore = create<FusionState>((set, get) => ({
   },
 
   adopt: async (blueprintId) => {
-    const { session } = get();
+    const { session, blueprint } = get();
     if (!session) return null;
+    // 逐模块采用门禁（与后端 409 同口径）：有内容未逐项采用的模块
+    // 不许被整体固化冒充已确认
+    if (blueprint) {
+      const confirmed = new Set(
+        ((blueprint.traceability?.confirmed_modules as string[] | undefined) ?? []),
+      );
+      const moduleKeys = ['positioning','target_reader','selling_points','story_core','worldview','characters','main_conflict','plot_framework','opening_hook','pleasure_mechanism','rhythm','commercial_strategy','writing_rules'] as const;
+      const missing = moduleKeys.filter(
+        (k) => String(blueprint[k] || '').trim() && !confirmed.has(k),
+      );
+      if (missing.length > 0) {
+        message.warning(`还有 ${missing.length} 个模块未逐项采用，请逐项采用/修改/丢弃后再确认固化`);
+        return null;
+      }
+    }
     set({ adopting: true });
     try {
       const res = await apiAdopt(session.id, blueprintId || get().blueprint?.id);
@@ -735,9 +750,9 @@ export const useFusionStore = create<FusionState>((set, get) => ({
       await get().loadVersions();
       message.success(`方案已确认，版本 ${res.version?.version || ''} 已固化`);
       return res.blueprint;
-    } catch (err) {
+    } catch (err: any) {
       console.error('[融合工作台] 确认采用失败:', err);
-      message.error('确认采用失败');
+      message.error(err?.response?.data?.detail || '确认采用失败');
       return null;
     } finally {
       set({ adopting: false });

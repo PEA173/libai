@@ -11,6 +11,7 @@ from typing import Dict, List
 import httpx
 
 from app.core.paths import DATA_DIR, ROOT_DIR
+from app.services import vram_estimate as _vram
 
 logger = logging.getLogger(__name__)
 
@@ -55,21 +56,20 @@ async def get_latest_model_registry() -> Dict:
     return {"version": "fallback", "registry": []}
 
 
-def estimate_vram_gb(params_b: float, bits: int = 4) -> float:
+def estimate_vram_gb(
+    params_b: float,
+    bits: int = 4,
+    quant: str = None,
+    context_length: int = _vram.DEFAULT_CONTEXT_LENGTH,
+) -> float:
     """
-    估算模型运行所需显存 (GB)。
+    估算模型运行所需显存 (GB)，走 vram_estimate 真源：
+    需求 = 权重 + KV Cache(ctx) + 固定开销。
+    bits 为名义量化档（4 = Q4_K_M），也可直接传 quant 量化名。
 
-    公式: vram = (params_b * bits / 8) * 1.25
-    - params_b: 参数量（单位：十亿）
-    - bits: 量化位数（默认 Q4 = 4bit）
-    - 1.25: KV Cache 等上下文缓冲系统开销系数
-
-    示例:
-      Qwen2.5-7B Q4: (7 * 4 / 8) * 1.25 = 4.375 GB
-      Qwen2.5-14B Q4: (14 * 4 / 8) * 1.25 = 8.75 GB
-      Qwen2.5-32B Q4: (32 * 4 / 8) * 1.25 = 20.0 GB
+    示例: 8B Q4_K_M 4K ctx ≈ 5.98 GB（与推荐/预算器/群聊同口径）。
     """
-    return round((params_b * bits / 8) * 1.25, 2)
+    return _vram.estimate_vram_gb(params_b, quant=quant, context_length=context_length, bits=bits)
 
 
 def match_models_to_hardware(
@@ -91,17 +91,17 @@ def match_models_to_hardware(
 
     for model in registry_list:
         params_b = model.get("params_b", 0)
-        bits = 4  # 默认 Q4 量化
-
-        required_vram = estimate_vram_gb(params_b, bits)
+        # 按条目声明的量化档估（缺省 Q4_K_M），不再写死 bits=4
+        required_vram = estimate_vram_gb(params_b, quant=model.get("quantization") or "Q4_K_M")
 
         status = "overloaded"
         reason = ""
 
-        if vram_gb >= required_vram:
+        # 入选门槛与 fits 同口径：需求 ≤ 总显存 − OS 预留
+        if _vram.fits_total(required_vram, vram_gb):
             status = "perfect"
             reason = f"完美适配您的 {vram_gb}GB 显存！模型将全部加载到独立显卡中，推理速度极快。"
-        elif ram_gb >= required_vram + 4.0:
+        elif _vram.available_ram_gb(ram_gb) >= required_vram:
             status = "standard"
             reason = f"显存不足以全量装载（需 {required_vram}GB），将使用 CPU+GPU 混合推理，速度稍慢但可顺畅运行。"
         else:

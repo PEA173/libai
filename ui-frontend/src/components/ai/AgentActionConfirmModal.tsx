@@ -13,7 +13,7 @@ import {
   ApiOutlined,
 } from '@ant-design/icons';
 import client from '../../api/client';
-import { executeAgentTool } from '../../api/ai';
+import { executeAgentTool, hasToolConfirmToken } from '../../api/ai';
 import { useNovelStore } from '../../stores/useNovelStore';
 
 const { Text, Title } = Typography;
@@ -34,6 +34,11 @@ export interface AgentActionRequest {
   novels?: TargetNovelItem[]; // 针对批量清理/删除
   proposalToken?: string;
   proposalIds?: string[];
+  /** confirm 卡 id：拒绝时回写卡面（双通道状态一致） */
+  cardId?: string;
+  /** 外部操控能力确认：非空时出「临时允许 / 总是允许 / 拒绝」 */
+  capability?: string;
+  capabilityLabel?: string;
 }
 
 interface AgentActionConfirmModalProps {
@@ -249,7 +254,14 @@ export const AgentActionConfirmModal: React.FC<AgentActionConfirmModalProps> = (
   };
 
   // 执行批准
-  const handleApprove = async () => {
+  const handleApprove = async (capabilityGrant?: 'temp' | 'always') => {
+    // 凭据只活内存：刷新后重开的待确认步没有凭据，执行必被服务端拒。
+    // 前置明示失效，不让用户点完才看到一句拒绝（批2 A8）。
+    if (!isDeleteAction && !request.proposalToken
+        && !hasToolConfirmToken(tool, args)) {
+      antdMessage.warning('这次确认已失效（刷新后凭据不再保留），请重新发起这一步');
+      return;
+    }
     setSubmitting(true);
     try {
       let resultData: any = null;
@@ -299,7 +311,7 @@ export const AgentActionConfirmModal: React.FC<AgentActionConfirmModalProps> = (
           }
         }
         // 2. 其它通用 WRITE / SYSTEM 工具（终端执行/正文修改/角色更新/大纲修改等）
-        const res: any = await executeAgentTool(tool, args);
+        const res: any = await executeAgentTool(tool, args, undefined, capabilityGrant);
         if (res && res.success === false) {
           const failMsg = res.error || res.stderr || res.message || '执行操作失败';
           throw new Error(failMsg);
@@ -339,6 +351,14 @@ export const AgentActionConfirmModal: React.FC<AgentActionConfirmModalProps> = (
   };
 
   const handleDeny = () => {
+    // 拒绝回写 confirm 卡：不再 pending 到过期才变状态（批2 D-12）
+    if (request?.cardId) {
+      void client.post(`/ai/cards/${request.cardId}/actions`, {
+        action_id: 'deny',
+        idempotency_key: `${request.cardId}:deny`,
+        result: { action_id: 'deny', approved: false, denied: true, executed: false, tool },
+      }).catch(() => { /* 卡回写失败不阻断拒绝本身 */ });
+    }
     onReject?.();
     window.dispatchEvent(
       new CustomEvent('agent-action-rejected', {
@@ -763,7 +783,9 @@ export const AgentActionConfirmModal: React.FC<AgentActionConfirmModalProps> = (
         }}
       >
         <Text type="secondary" style={{ fontSize: 12 }}>
-          {isDeleteAction
+          {request.capability
+            ? `AI 想${request.capabilityLabel || '使用外部操控'}：临时允许仅本次会话，总是允许会开启设置开关（关开关即撤销）`
+            : isDeleteAction
             ? '⚠️ 执行后数据不可恢复'
             : tool === 'terminal'
             ? '将在受限沙箱终端中运行该系统指令'
@@ -775,12 +797,22 @@ export const AgentActionConfirmModal: React.FC<AgentActionConfirmModalProps> = (
         </Text>
         <div style={{ display: 'flex', gap: 10 }}>
           <Button onClick={handleDeny} disabled={submitting}>
-            拒绝 / 放弃
+            {request.capability ? '拒绝' : '拒绝 / 放弃'}
           </Button>
+          {request.capability ? (
+            <Button
+              type="primary"
+              onClick={() => { void handleApprove('always'); }}
+              loading={submitting}
+              data-testid="capability-always-allow"
+            >
+              总是允许
+            </Button>
+          ) : null}
           <Button
             type="primary"
             danger={isDeleteAction}
-            onClick={handleApprove}
+            onClick={() => { void handleApprove(request.capability ? 'temp' : undefined); }}
             loading={submitting}
             icon={<CheckOutlined />}
             style={
@@ -791,7 +823,9 @@ export const AgentActionConfirmModal: React.FC<AgentActionConfirmModalProps> = (
                 : { backgroundColor: 'var(--ds-success)', borderColor: 'var(--ds-success)' }
             }
           >
-            {isDeleteAction
+            {request.capability
+              ? '临时允许'
+              : isDeleteAction
               ? '确认彻底删除'
               : tool === 'terminal'
               ? '批准执行'

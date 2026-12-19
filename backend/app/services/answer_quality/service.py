@@ -309,11 +309,9 @@ def build_commit_instruction(decision: str, verdicts: List[ValidationResult]) ->
             blocker_count=len(blockers), major_count=len(majors), minor_count=len(minors),
         )
     if decision == "PARTIAL" and minors:
-        minor_bits = "; ".join(f"[{v.validator_name}] {v.message}" for v in minors[:3])
+        # 面向用户只给中性提示：不回显内部校验器名与规则明细
         disclaimer = (
-            f"\n\n[质量门禁备注] 检测到 {len(minors)} 个次要问题"
-            + (f"：{minor_bits}" if minor_bits else "")
-            + "，以上内容已部分确认。"
+            f"\n\n提示：这轮回答有 {len(minors)} 处细节尚未完全核实，请核对后再采用。"
         )
         return CommitInstruction(
             allow_commit=True, commit_action="commit_with_disclaimer", disclaimer=disclaimer,

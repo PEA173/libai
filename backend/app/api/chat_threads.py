@@ -314,3 +314,48 @@ async def search(
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         await db.close()
+
+
+# ---------- P1-3 会话单一真源（批4）----------
+# 真源 = chat_sessions(session_key) + chat_messages(msg_key/meta)；
+# localStorage 是前端缓存、chat_threads 是范围镜像、磁盘归档是备份。
+
+class CanonicalSyncRequest(BaseModel):
+    session: dict = Field(..., description="前端 ChatSession（含 id/title/scope 等）")
+    messages: List[dict] = Field(default_factory=list, description="整份消息（含结构化字段）")
+
+
+@router.post("/canonical/sync")
+async def canonical_sync(request: CanonicalSyncRequest):
+    """前端会话整份幂等同步进真源（流式快照/终稿同行演进）。"""
+    import asyncio as _asyncio
+
+    from app.core import session_canonical as _canon
+
+    result = await _asyncio.to_thread(
+        _canon.sync_session, request.session, request.messages)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error") or "sync failed")
+    return {"code": 0, "message": "success", "data": result}
+
+
+@router.get("/canonical/sessions")
+async def canonical_sessions(limit: int = Query(50, ge=1, le=200)):
+    """读真源会话供前端启动对账合并（本地缓存不再是恢复依据）。"""
+    import asyncio as _asyncio
+
+    from app.core import session_canonical as _canon
+
+    data = await _asyncio.to_thread(_canon.list_canonical_sessions, limit)
+    return {"code": 0, "message": "success", "data": data}
+
+
+@router.post("/canonical/migrate")
+async def canonical_migrate(body: Optional[dict] = None):
+    """四份存储收敛迁移（幂等，先备份 app.db 再迁）。"""
+    import asyncio as _asyncio
+
+    from app.core import session_canonical as _canon
+
+    result = await _asyncio.to_thread(_canon.migrate_single_source)
+    return {"code": 0, "message": "success", "data": result}

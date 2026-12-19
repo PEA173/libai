@@ -460,8 +460,40 @@ async def create_novel(request: CreateNovelRequest, mode: str = Query("full", de
         await db.close()
 
 
+def _inherit_incubation_memory(request: "FromIncubationRequest", novel_id: str) -> dict:
+    """孵化/熔炼记忆改挂正式作品。source 可能是 project id 或熔炼 session id，
+    两种归属都试（命不中的为 0）。失败只记日志，不影响建书结果。"""
+    from app.core.memory_scope import inherit_memory_scope
+
+    total = {"episodes": 0, "curated": 0, "errors": []}
+    src = (request.source_incubation_id or "").strip()
+    if not src or not novel_id:
+        return total
+    for prefix in ("project", "fusion"):
+        try:
+            got = inherit_memory_scope(f"{prefix}:{src}", f"novel:{novel_id}")
+            total["episodes"] += got.get("episodes", 0)
+            total["curated"] += got.get("curated", 0)
+            total["errors"].extend(got.get("errors", []))
+        except Exception as exc:  # noqa: BLE001
+            total["errors"].append(str(exc))
+    if total["episodes"] or total["curated"] or total["errors"]:
+        logger.info("[NovelAPI] 记忆转化继承 %s -> novel:%s %s", src, novel_id, total)
+    return total
+
+
+_from_incubation_lock = asyncio.Lock()
+
+
 @router.post("/from-incubation")
 async def create_novel_from_incubation(request: FromIncubationRequest):
+    # 幂等竞态：并发连点/跨入口同时创建时，事务外查重会双双落库。
+    # 单进程锁串行化 + 唯一索引兜底 + 事务内复查，三层一起才算修好。
+    async with _from_incubation_lock:
+        return await _create_novel_from_incubation_locked(request)
+
+
+async def _create_novel_from_incubation_locked(request: FromIncubationRequest):
     """
     孵化项目落地为正式作品（V22.20：孵化完成 → 创建小说闭环）。
 
@@ -476,6 +508,19 @@ async def create_novel_from_incubation(request: FromIncubationRequest):
     """
     db = await get_db()
     try:
+        # 唯一索引兜底（已有重复行时建索引会失败，记日志不阻断，靠锁+复查）
+        try:
+            await db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_novels_source_incubation "
+                "ON novels(source_incubation_id) WHERE source_incubation_id <> ''"
+            )
+            await db.commit()
+        except Exception as _idx_err:
+            logger.warning("[NovelAPI] source_incubation 唯一索引未建成（可能已有重复行）: %s", _idx_err)
+        # 门禁后备：书名/简介为空不落正式作品（前端门禁之外再拦一道）
+        if not (request.title or "").strip() or not (request.description or "").strip():
+            from fastapi import HTTPException as _HE
+            raise _HE(status_code=422, detail="书名与简介未填写完整，不能创建正式作品：请先在孵化第 1 步补齐并过质量门。")
         # 幂等检查：若提供了 source_incubation_final_id 或 source_incubation_id（批次 S 放宽），
         # 且数据库中已存在对应作品，直接返回已有作品，防止重试/连点创建重复小说
         existing_row = None
@@ -495,6 +540,8 @@ async def create_novel_from_incubation(request: FromIncubationRequest):
             ) as cur:
                 existing_row = await cur.fetchone()
         if existing_row is not None:
+            # 幂等重试也补记忆继承：上次建书成功但改挂失败时，这里补上
+            _inherit_incubation_memory(request, str(existing_row[0]))
             return {
                 "code": 0,
                 "message": "success",
@@ -802,6 +849,10 @@ async def create_novel_from_incubation(request: FromIncubationRequest):
 
         await db.execute("COMMIT")
 
+        # 记忆转化继承：孵化期 project 归属（熔炼直达时 fusion 归属）改挂作品。
+        # best-effort：失败只警告，绝不回滚已建成的书。
+        summary["memory_inherited"] = _inherit_incubation_memory(request, novel_id)
+
         # 事务提交后同步写入大纲版本库（OutlineManager）与三层大纲（ThreeTierOutline），
         # 打通编辑器 @引用大纲、大纲分支管理、AI 工具链与三层细纲抽屉的联动
         if ol_text:
@@ -1086,27 +1137,35 @@ async def get_learning_results(novel_id: str):
             except Exception as _suppressed_err:
                 logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
 
-            # 人物关系
-            try:
-                async with db.execute(
-                    "SELECT * FROM character_relationships WHERE novel_id = ?",
-                    (novel_id,)
-                ) as cursor:
-                    rows = await cursor.fetchall()
-                    data["character_relations"] = [dict(r) for r in rows]
-            except Exception as _suppressed_err:
-                logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+            # 人物关系（JOIN 出角色名，前端标题不再恒为 ? ↔ ?）
+            async with db.execute(
+                """SELECT cr.*, sc.name AS source_character, tc.name AS target_character
+                   FROM character_relationships cr
+                   LEFT JOIN characters sc ON sc.id = cr.source_character_id
+                   LEFT JOIN characters tc ON tc.id = cr.target_character_id
+                   WHERE cr.novel_id = ?""",
+                (novel_id,)
+            ) as cursor:
+                rows = await cursor.fetchall()
+                data["character_relations"] = [dict(r) for r in rows]
 
-            # 学习卡片
-            try:
-                async with db.execute(
-                    "SELECT * FROM learning_book_cards WHERE novel_id = ? ORDER BY created_at DESC",
-                    (novel_id,)
-                ) as cursor:
-                    rows = await cursor.fetchall()
-                    data["learning_cards"] = [dict(r) for r in rows]
-            except Exception as _suppressed_err:
-                logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+            # 学习卡片：novel_id 为准；存量旧卡无 novel_id，按本书书名回退匹配
+            _lc_cols = [r[1] for r in await (
+                await db.execute("PRAGMA table_info(learning_book_cards)")).fetchall()]
+            if "novel_id" in _lc_cols:
+                _card_sql = (
+                    "SELECT * FROM learning_book_cards WHERE novel_id = ? "
+                    "OR (COALESCE(novel_id,'') = '' AND book_title = "
+                    "(SELECT title FROM novels WHERE id = ?)) ORDER BY created_at DESC")
+                _card_params = (novel_id, novel_id)
+            else:
+                _card_sql = (
+                    "SELECT * FROM learning_book_cards WHERE book_title = "
+                    "(SELECT title FROM novels WHERE id = ?) ORDER BY created_at DESC")
+                _card_params = (novel_id,)
+            async with db.execute(_card_sql, _card_params) as cursor:
+                rows = await cursor.fetchall()
+                data["learning_cards"] = [dict(r) for r in rows]
 
     except Exception as e:
         logger.error(f"获取学习结果失败: {e}", exc_info=True)
@@ -1117,8 +1176,11 @@ async def get_learning_results(novel_id: str):
         from app.core.gepa_learner import SkillRepository
         repo = SkillRepository()
         learned = repo.load_all_skills()
+        # GEPA 技能是全局的、不是本书成果，标注 scope 供前端如实展示
+        data["gepa_skills_scope"] = "global"
         data["gepa_skills"] = [
             {
+                "scope": "global",
                 "id": s.id,
                 "name": s.name,
                 "description": s.description,
@@ -1527,12 +1589,26 @@ class MultiBookBatchRequest(BaseModel):
 
 @router.get("/batch-write/tasks")
 async def list_batch_write_tasks(novel_id: Optional[str] = Query(None)):
-    """查询连写多章 / 多书并行任务进度列表。"""
+    """查询连写多章 / 多书并行任务进度列表（来自落库任务，重启后仍可见）。"""
     from app.services.batch_writer_service import batch_writer_service
     return {
         "code": 0,
         "message": "success",
-        "data": batch_writer_service.list_tasks(novel_id=novel_id),
+        "data": await batch_writer_service.list_tasks(novel_id=novel_id),
+    }
+
+
+@router.get("/batch-write/memory")
+async def list_batch_write_memory(
+    novel_id: str = Query(...),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """连写总控台：按章返回 AI 摘要 / 人物状态 / 设定 / 伏笔追踪。"""
+    from app.services.batch_writer_service import batch_writer_service
+    return {
+        "code": 0,
+        "message": "success",
+        "data": await batch_writer_service.list_memory(novel_id, limit=limit),
     }
 
 
@@ -1541,7 +1617,7 @@ async def start_multi_book_batch_write(req: MultiBookBatchRequest):
     """启动最多 4 本作品的隔离并行写作。"""
     from app.services.batch_writer_service import batch_writer_service
     try:
-        tasks = batch_writer_service.start_multi_book_batch_write(
+        tasks = await batch_writer_service.start_multi_book_batch_write_async(
             [b.model_dump() for b in req.books]
         )
         return {"code": 0, "message": "success", "data": tasks}
@@ -1553,7 +1629,17 @@ async def start_multi_book_batch_write(req: MultiBookBatchRequest):
 async def pause_batch_write_task(task_id: str):
     """安全暂停指定连写任务（停在当前章不丢稿）。"""
     from app.services.batch_writer_service import batch_writer_service
-    task = batch_writer_service.pause_task(task_id)
+    task = await batch_writer_service.pause_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="未找到该连写任务")
+    return {"code": 0, "message": "success", "data": task}
+
+
+@router.post("/batch-write/{task_id}/resume")
+async def resume_batch_write_task(task_id: str):
+    """从断点继续连写（进程重启/暂停/失败后均可）。"""
+    from app.services.batch_writer_service import batch_writer_service
+    task = await batch_writer_service.resume_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="未找到该连写任务")
     return {"code": 0, "message": "success", "data": task}
@@ -1563,7 +1649,7 @@ async def pause_batch_write_task(task_id: str):
 async def start_single_novel_batch_write(novel_id: str, req: BatchWriteRequest):
     """启动单本作品连写多章自动驾驶任务。"""
     from app.services.batch_writer_service import batch_writer_service
-    task = batch_writer_service.start_batch_write(
+    task = await batch_writer_service.start_batch_write_async(
         novel_id=str(novel_id),
         chapter_count=req.chapter_count,
         target_words=req.target_words,
@@ -2238,6 +2324,18 @@ async def update_chapter(
         await db.close()
 
 
+@router.post("/{novel_id}/chapters/{chapter_id}/save-beacon")
+async def save_chapter_beacon(
+    novel_id: str,
+    chapter_id: str,
+    request: UpdateChapterRequest,
+    background_tasks: BackgroundTasks,
+):
+    """P0-1 离开兜底：sendBeacon 只能 POST，大章正文离开页面时走这里，
+    语义与 PUT 更新章节完全一致（同一实现，不另写一份保存逻辑）。"""
+    return await update_chapter(novel_id, chapter_id, request, background_tasks)
+
+
 async def _run_silverfish_scan(novel_id: int, chapter_id: int, chapter_content: str):
     """Silverfish 后台静默扫描任务包装器"""
     from app.core.database import get_standalone_db
@@ -2352,7 +2450,11 @@ async def create_chapter_snapshot(
     chapter_id: str,
     request: Optional[CreateSnapshotRequest] = None,
 ):
-    """手动沉淀章节历史快照：记录当前正文与备注 note，返回新版本号。"""
+    """手动标记章节版本：保存时已自动留版本，这里只给当前正文加备注标记。
+
+    批4B 类别1/4：正文与最新版本相同不再重复建一版（原 skip_if_same=False
+    每次点都堆一版相同内容）；改为把备注写到最新版本上并返回 deduped。
+    """
     db = await get_db()
     try:
         await _require_chapter(db, novel_id, chapter_id)
@@ -2371,10 +2473,15 @@ async def create_chapter_snapshot(
             chapter_id=chapter_id,
             content=content,
             source=note,
-            skip_if_same=False,
+            skip_if_same=True,
         )
+        deduped = version_no is None
+        if deduped:
+            version_no = await chapter_versions.annotate_latest_version(
+                db, novel_id=novel_id, chapter_id=chapter_id, note=note,
+            )
         await db.commit()
-        return {"code": 0, "message": "success", "data": {"version": version_no}}
+        return {"code": 0, "message": "success", "data": {"version": version_no, "deduped": deduped}}
     except HTTPException:
         raise
     except Exception as e:
@@ -3272,6 +3379,154 @@ def _cleanup_novel_files(novel_id: str) -> int:
             logger.warning(f"[文件清理] 删除 Vault 目录失败 {vault_dir}: {e}")
 
     return deleted
+
+
+# ---------- 编辑器氛围背景图（作品级：上传/采用生成图/删除） ----------
+
+_ATMOSPHERE_MAX_BYTES = 8 * 1024 * 1024
+_ATMOSPHERE_MAGICS = (
+    (b"\xff\xd8\xff", "jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "png"),
+    (b"RIFF", "webp"),  # 另校验 bytes[8:12] == WEBP
+)
+
+
+def _atmosphere_image_kind(content: bytes) -> Optional[str]:
+    for magic, kind in _ATMOSPHERE_MAGICS:
+        if content.startswith(magic):
+            if kind == "webp" and content[8:12] != b"WEBP":
+                return None
+            return kind
+    return None
+
+
+async def _ensure_atmosphere_column(db) -> None:
+    """自愈补列：旧库无 atmosphere_image_url 时补上（与 cover_records 补列同口径）。"""
+    cursor = await db.execute("PRAGMA table_info(novels)")
+    cols = {row[1] for row in await cursor.fetchall()}
+    if "atmosphere_image_url" not in cols:
+        await db.execute("ALTER TABLE novels ADD COLUMN atmosphere_image_url TEXT DEFAULT ''")
+
+
+def _process_atmosphere_image(content: bytes) -> bytes:
+    """真校验 + 归一化：PIL 解码验图、限尺寸、转 JPEG（氛围底图不需要原图体积）。"""
+    from io import BytesIO
+    from PIL import Image
+
+    try:
+        with Image.open(BytesIO(content)) as img:
+            img.verify()
+        with Image.open(BytesIO(content)) as img:
+            if img.width > 8000 or img.height > 8000:
+                raise HTTPException(status_code=400, detail="图片尺寸过大（单边不能超过 8000px）")
+            img = img.convert("RGB")
+            img.thumbnail((1920, 1920))
+            out = BytesIO()
+            img.save(out, format="JPEG", quality=85)
+            return out.getvalue()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="图片文件已损坏或不是有效图片")
+
+
+async def _save_atmosphere_image(novel_id: str, content: bytes) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", novel_id or ""):
+        raise HTTPException(status_code=400, detail="作品 id 不合法")
+    if len(content) > _ATMOSPHERE_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="图片大小不能超过 8MB")
+    if _atmosphere_image_kind(content) is None:
+        raise HTTPException(status_code=400, detail="不支持的图片类型，仅支持 JPG/PNG/WEBP")
+    jpeg = _process_atmosphere_image(content)
+    db = await get_db()
+    try:
+        await _ensure_atmosphere_column(db)
+        async with db.execute("SELECT id FROM novels WHERE id=?", (novel_id,)) as cursor:
+            if not await cursor.fetchone():
+                raise HTTPException(status_code=404, detail="作品不存在")
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        filename = f"atmosphere_{novel_id}.jpg"
+        (UPLOAD_DIR / filename).write_bytes(jpeg)
+        url = f"/api/uploads/{filename}?v={int(datetime.now().timestamp())}"
+        await db.execute(
+            "UPDATE novels SET atmosphere_image_url=?, updated_at=? WHERE id=?",
+            (url, datetime.now().isoformat(), novel_id),
+        )
+        await db.commit()
+        return url
+    finally:
+        await db.close()
+
+
+@router.get("/{novel_id}/atmosphere")
+async def get_novel_atmosphere(novel_id: str):
+    """作品级氛围配置：自定义图 + 封面（前端据此决定有效来源）。"""
+    db = await get_db()
+    try:
+        await _ensure_atmosphere_column(db)
+        async with db.execute(
+            "SELECT atmosphere_image_url FROM novels WHERE id=?", (novel_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="作品不存在")
+        return {"code": 0, "message": "success",
+                "data": {"imageUrl": row[0] or ""}}
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/atmosphere-image")
+async def upload_novel_atmosphere_image(novel_id: str, file: UploadFile = File(...)):
+    """上传自定义氛围背景图（本地选择/拖拽/粘贴共用此链路）。"""
+    if file.content_type not in ("image/jpeg", "image/png", "image/webp"):
+        raise HTTPException(status_code=400, detail="不支持的图片类型，仅支持 JPG/PNG/WEBP")
+    content = await file.read()
+    url = await _save_atmosphere_image(novel_id, content)
+    return {"code": 0, "message": "success", "data": {"imageUrl": url}}
+
+
+class AtmosphereAdoptRequest(BaseModel):
+    image_url: str
+
+
+@router.post("/{novel_id}/atmosphere-image/adopt")
+async def adopt_novel_atmosphere_image(novel_id: str, req: AtmosphereAdoptRequest):
+    """采用站内已生成图（如 AI 封面生图产物）为氛围图；只认 /api/uploads/ 内文件，防 SSRF。"""
+    raw = (req.image_url or "").split("?")[0]
+    if not raw.startswith("/api/uploads/"):
+        raise HTTPException(status_code=400, detail="只能采用站内已生成的图片")
+    rel = raw[len("/api/uploads/"):]
+    target = (UPLOAD_DIR / rel).resolve()
+    if UPLOAD_DIR.resolve() not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="图片文件不存在")
+    url = await _save_atmosphere_image(novel_id, target.read_bytes())
+    return {"code": 0, "message": "success", "data": {"imageUrl": url}}
+
+
+# 删除走 POST：全局中间件对 DELETE 要求设备密钥，氛围图删除是普通设置操作
+@router.post("/{novel_id}/atmosphere-image/delete")
+async def delete_novel_atmosphere_image(novel_id: str):
+    """删除自定义氛围图，恢复默认（封面/内置渐变）。"""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", novel_id or ""):
+        raise HTTPException(status_code=400, detail="作品 id 不合法")
+    db = await get_db()
+    try:
+        await _ensure_atmosphere_column(db)
+        async with db.execute("SELECT id FROM novels WHERE id=?", (novel_id,)) as cursor:
+            if not await cursor.fetchone():
+                raise HTTPException(status_code=404, detail="作品不存在")
+        await db.execute(
+            "UPDATE novels SET atmosphere_image_url='', updated_at=? WHERE id=?",
+            (datetime.now().isoformat(), novel_id),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+    path = UPLOAD_DIR / f"atmosphere_{novel_id}.jpg"
+    if path.exists():
+        path.unlink()
+    return {"code": 0, "message": "success", "data": {"imageUrl": ""}}
 
 
 @router.post("/{novel_id}/upload-cover")

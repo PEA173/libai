@@ -151,6 +151,10 @@ export interface GenerateV2Request {
   author?: string;
   label?: string;
   seed?: number;
+  /** 标题位置/竖排/目标平台：prompt 负空间与画幅按排版组装（批4-14） */
+  title_position?: 'top' | 'center' | 'bottom';
+  vertical_title?: boolean;
+  target_platforms?: string[];
 }
 
 export interface CoverPlatformPresetSpec {
@@ -168,6 +172,17 @@ export interface CoverPlatformPresetSpec {
   };
   allow_ai?: boolean;
   require_font_registry?: boolean;
+  /** 7 平台导出规格（与前端注册表 coverPlatformSpecs 逐值一致）；盐言 exportable=false */
+  export_spec?: {
+    id: string;
+    name?: string;
+    exportable: boolean;
+    width: number | null;
+    height: number | null;
+    aspect_ratio: string | null;
+    max_bytes: number | null;
+    max_bytes_strict?: boolean;
+  };
   rules?: string[];
   safe_zone?: {
     top_pct?: number;
@@ -285,7 +300,10 @@ export async function coverDirector(req: DirectorRequest): Promise<{
 }
 
 /** 参考图视觉风格+构图分析 */
-export async function analyzeCoverStyle(req: StyleAnalysisRequest): Promise<{
+export async function analyzeCoverStyle(
+  req: StyleAnalysisRequest,
+  options?: { signal?: AbortSignal },
+): Promise<{
   code: number;
   message: string;
   data: StyleAnalysisResponse;
@@ -293,7 +311,7 @@ export async function analyzeCoverStyle(req: StyleAnalysisRequest): Promise<{
   // T-265 → T-282：本地视觉模型（qwen2.5-vl-3b-instruct）只有 1.3–4 token/秒，
   // 一次分析（12+ 字段）轻松 50–120s。后端这条链路已单独放宽到 300s，
   // 前端必须 ≥ 后端，否则请求还在跑、界面先判死（看上去像「无响应」）。
-  const res = await client.post<any>('/cover/analyze-style', req, { timeout: 300_000 });
+  const res = await client.post<any>('/cover/analyze-style', req, { timeout: 300_000, signal: options?.signal });
   // 响应拦截器已把 axios 响应解包成 {code,message,data}；老写法又解了一层
   // （res.data.data），于是恒为 undefined ⇒ 界面永远拿到空兜底、用户「看不到分析内容」。
   // 现在兼容「已解包/未解包」两种形态，payload 只从 body.data 取一次。
@@ -313,12 +331,15 @@ export async function analyzeCoverStyle(req: StyleAnalysisRequest): Promise<{
 }
 
 /** V2 封面生成（text2img only，绝不接收 reference image） */
-export async function generateCoverV2(req: GenerateV2Request): Promise<{
+export async function generateCoverV2(
+  req: GenerateV2Request,
+  options?: { signal?: AbortSignal },
+): Promise<{
   code: number;
   message: string;
   data: GenerateV2Response;
 }> {
-  const res = await aiClient.post<any>('/cover/generate-v2', req, { timeout: 300000 });
+  const res = await aiClient.post<any>('/cover/generate-v2', req, { timeout: 300000, signal: options?.signal });
   // 同上（T-265）：拦截器已解包，不许再取一层 .data
   const body = res?.data?.data !== undefined ? res.data : res;
   const payload = (body?.data ?? {}) as Partial<GenerateV2Response>;
@@ -371,6 +392,9 @@ export interface Text2ImageRequest {
   author?: string;
   label?: string;
   seed?: number;
+  title_position?: 'top' | 'center' | 'bottom';
+  vertical_title?: boolean;
+  target_platforms?: string[];
 }
 
 export interface Image2ImageRequest {
@@ -404,8 +428,11 @@ export interface CoverGenerateResponse {
   };
 }
 
-export async function generateText2Image(req: Text2ImageRequest): Promise<CoverGenerateResponse> {
-  const res = await aiClient.post<any, CoverGenerateResponse>('/cover/generate', { engine: 'text2img', ...req }, { timeout: 300000 });
+export async function generateText2Image(
+  req: Text2ImageRequest,
+  options?: { signal?: AbortSignal },
+): Promise<CoverGenerateResponse> {
+  const res = await aiClient.post<any, CoverGenerateResponse>('/cover/generate', { engine: 'text2img', ...req }, { timeout: 300000, signal: options?.signal });
   return res;
 }
 
@@ -457,6 +484,20 @@ export interface CoverRecord {
   title_text?: string;
   author_text?: string;
   label_text?: string;
+  /** 批4-17：恢复所需的排版状态（旧记录无此字段时前端按来源推断） */
+  subtitle_text?: string;
+  seal_text?: string;
+  text_baked?: number | boolean;
+  title_position?: string;
+  vertical_layout?: number | boolean;
+  title_color?: string;
+  label_bg_color?: string;
+  label_fg_color?: string;
+  author_color?: string;
+  target_platforms?: string;
+  font_id?: string;
+  layout_override?: string;
+  texture_preset?: string;
 }
 
 export async function listCoverRecords(novelId?: string): Promise<CoverRecord[]> {
@@ -472,6 +513,10 @@ export async function saveCoverRecord(record: {
   concept_id?: string; concept_type?: string; concept_title?: string; creation_mode?: string;
   seed?: number | null; style_preset?: string;
   title_text?: string; author_text?: string; label_text?: string;
+  subtitle_text?: string; seal_text?: string; text_baked?: boolean;
+  title_position?: string; vertical_layout?: boolean;
+  title_color?: string; label_bg_color?: string; label_fg_color?: string; author_color?: string;
+  target_platforms?: string; font_id?: string; layout_override?: string; texture_preset?: string;
 }): Promise<{ id: string } | null> {
   const res = await client.post<any>('/cover/records', record);
   return res?.data ?? null;
@@ -482,8 +527,11 @@ export async function deleteCoverRecord(recordId: string): Promise<boolean> {
   return res?.code === 0;
 }
 
-export async function clearCoverRecords(novelId?: string): Promise<boolean> {
-  const params = novelId ? `?novel_id=${encodeURIComponent(novelId)}` : '';
+export async function clearCoverRecords(novelId?: string, all = false): Promise<boolean> {
+  // 批4-17：不带 novel_id 时后端拒绝清空全库，除非显式 all=true（已二次确认）
+  const params = novelId
+    ? `?novel_id=${encodeURIComponent(novelId)}`
+    : all ? '?all=true' : '';
   const res: any = await client.delete(`/cover/records${params}`);
   return res?.code === 0;
 }

@@ -974,8 +974,8 @@ def _write_text_atomic(path: Path, text: str) -> None:
         if os.path.exists(tmp_name):
             try:
                 os.unlink(tmp_name)
-            except OSError:
-                pass
+            except OSError as exc:
+                logger.debug("[paths] 清理临时文件失败 %s: %s", tmp_name, exc)
 
 
 def heal_stale_project_paths(
@@ -1031,8 +1031,8 @@ def heal_stale_project_paths(
     try:
         if profiles_dir.is_dir():
             json_targets.extend(sorted(profiles_dir.glob("*/package.json")))
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("[路径自愈] 读取 profiles 目录失败 %s: %s", profiles_dir, exc)
     for target in json_targets:
         try:
             if not target.is_file():

@@ -18,8 +18,21 @@ export function useAutoCollapseSideBar(): void {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia(`(max-width: ${SIDEBAR_AUTO_COLLAPSE_MAX}px)`);
+    /* C-1/C-5：自动折叠不是用户偏好——变窄时自动收的，变宽时自动还；
+       用户自己在宽屏折的（autoCollapsed=false）不替他展开。旧实现只收不还，
+       800px 拖过一次回 1600 仍是图标条，像设置被改了。 */
+    let autoCollapsed = false;
     const collapseIfNarrow = () => {
-      if (mq.matches) useLayoutStore.getState().setSideBarCollapsed(true);
+      const st = useLayoutStore.getState();
+      if (mq.matches) {
+        if (!st.sideBarCollapsed) {
+          autoCollapsed = true;
+          st.setSideBarCollapsed(true);
+        }
+      } else if (autoCollapsed) {
+        autoCollapsed = false;
+        st.setSideBarCollapsed(false);
+      }
     };
     collapseIfNarrow();
     // addEventListener 不是所有旧内核都有；拿不到就退化成「只在挂载/每页切换时判断」

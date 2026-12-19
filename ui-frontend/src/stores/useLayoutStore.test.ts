@@ -28,8 +28,8 @@ describe('useLayoutStore', () => {
     });
   });
 
-  it('默认宽度 260', () => {
-    expect(SIDEBAR_DEFAULT).toBe(260);
+  it('默认宽度 248（C-1 定版）', () => {
+    expect(SIDEBAR_DEFAULT).toBe(248);
   });
 
   it('最窄宽度 200：用户 2026-11-03 拍板允许更窄（原 240，本体 264）', () => {

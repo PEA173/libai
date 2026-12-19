@@ -31,7 +31,6 @@ import {
   openDownloadFolder,
   type OfflineBookItem,
 } from '../../api/downloader';
-import { NovelReaderModal } from './NovelReaderModal';
 import { FanqieNovelDetailModal } from './FanqieNovelDetailModal';
 import { DS_Z } from '../../design-system/tokens/layers';
 
@@ -67,22 +66,22 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchImporting, setBatchImporting] = useState(false);
 
-  // 联动弹窗
-  const [readerOpen, setReaderOpen] = useState(false);
-  const [activeBookForReader] = useState<OfflineBookItem | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [busyBookId, setBusyBookId] = useState('');
 
   const [detailOpen, setDetailOpen] = useState(false);
   const [activeBookForDetail, setActiveBookForDetail] = useState<OfflineBookItem | null>(null);
 
   const loadOfflineBooks = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await listOfflineBooks();
       setBooks(Array.isArray(res?.books) ? res.books : []);
     } catch (err: any) {
       console.warn('获取离线书库失败:', err);
-      message.error(`读取离线书库失败: ${err?.message || '请稍后再试'}`);
-      setBooks([]);
+      // 读失败与真空分开：保留已有列表，错误态明示原因可重试
+      setLoadError(err?.response?.data?.detail || err?.message || '请稍后再试');
     } finally {
       setLoading(false);
     }
@@ -121,10 +120,20 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
     try {
       message.loading({ content: `正在批量导入 ${selectedIds.length} 本小说...`, key: 'batch_imp' });
       const res = await batchImportOfflineBooks(selectedIds);
-      message.success({
-        content: `批量导入完成！成功 ${res.imported_count} 本，失败 ${res.failed_count} 本`,
-        key: 'batch_imp',
-      });
+      const firstErr = Array.isArray(res.errors) && res.errors.length > 0
+        ? `；首个失败：${res.errors[0]?.error || '未知原因'}`
+        : '';
+      if (res.failed_count > 0) {
+        message.warning({
+          content: `批量导入完成：成功 ${res.imported_count} 本，失败 ${res.failed_count} 本${firstErr}`,
+          key: 'batch_imp',
+        });
+      } else {
+        message.success({
+          content: `批量导入完成！成功 ${res.imported_count} 本`,
+          key: 'batch_imp',
+        });
+      }
 
       // 刷新本地全局小说 Store
       try {
@@ -143,6 +152,8 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
 
   // 单本导入书架
   const handleSingleImport = async (book: OfflineBookItem) => {
+    if (busyBookId) return;
+    setBusyBookId(book.book_id);
     try {
       message.loading({ content: `正在将《${book.title}》导入书架...`, key: 'single_imp' });
       const res = await importNovelToBookshelf(book.book_id, {
@@ -167,18 +178,24 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
         key: 'single_imp',
       });
     } catch (err: any) {
-      message.error({ content: `导入失败: ${err?.message || '请稍后再试'}`, key: 'single_imp' });
+      message.error({ content: `导入失败: ${err?.response?.data?.detail || err?.message || '请稍后再试'}`, key: 'single_imp' });
+    } finally {
+      setBusyBookId('');
     }
   };
 
   // 导出 EPUB
   const handleExportEpub = async (book: OfflineBookItem) => {
+    if (busyBookId) return;
+    setBusyBookId(book.book_id);
     try {
       message.loading({ content: `正在打包《${book.title}》为 EPUB...`, key: 'exp_epub' });
       const res = await exportNovelEpub(book.book_id, { include_comments: true });
       message.success({ content: `EPUB 导出成功: ${res.file_name}`, key: 'exp_epub' });
     } catch (err: any) {
-      message.error({ content: `EPUB 导出失败: ${err?.message || '请稍后再试'}`, key: 'exp_epub' });
+      message.error({ content: `EPUB 导出失败: ${err?.response?.data?.detail || err?.message || '请稍后再试'}`, key: 'exp_epub' });
+    } finally {
+      setBusyBookId('');
     }
   };
 
@@ -189,7 +206,7 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
       message.success('已调起资源管理器打开默认保存目录');
     } catch (e: any) {
       console.warn('调起资源管理器失败:', e);
-      message.info('打开下载目录失败，请检查文件夹路径权限');
+      message.error('打开下载目录失败，请检查文件夹路径权限');
     }
   };
 
@@ -199,7 +216,7 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
         open={open}
         onCancel={onClose}
         footer={null}
-        width={920}
+        width="min(920px, calc(100vw - 32px))"
         zIndex={DS_Z.inPanel}
         styles={{
           body: {
@@ -228,6 +245,8 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 8,
             marginBottom: 16,
             paddingBottom: 12,
             borderBottom: '1px solid var(--ds-border)',
@@ -288,6 +307,13 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
             <div style={{ padding: '60px 0', textAlign: 'center' }}>
               <Spin tip="正在扫描宿主机已缓存离线书籍..." />
             </div>
+          ) : loadError && books.length === 0 ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={`读取离线书库失败：${loadError}`}
+            >
+              <Button size="small" type="primary" onClick={() => void loadOfflineBooks()}>重试</Button>
+            </Empty>
           ) : books.length === 0 ? (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -304,6 +330,7 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
                     style={{
                       display: 'flex',
                       alignItems: 'center',
+                      flexWrap: 'wrap',
                       gap: 14,
                       padding: '12px 16px',
                       borderRadius: 8,
@@ -337,6 +364,7 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
                         <img
                           src={book.cover_url}
                           alt={book.title}
+                          onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
                           style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                         />
                       ) : (
@@ -357,7 +385,7 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
 
                     {/* 详情 */}
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
                         <Text strong style={{ fontSize: 15, color: 'var(--ds-text-primary)' }}>
                           {book.title}
                         </Text>
@@ -406,6 +434,8 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
                       <Button
                         size="small"
                         icon={<BookOutlined />}
+                        loading={busyBookId === book.book_id}
+                        disabled={Boolean(busyBookId) && busyBookId !== book.book_id}
                         onClick={() => handleSingleImport(book)}
                         style={{
                           backgroundColor: 'var(--ds-bg-container-secondary)',
@@ -420,6 +450,8 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
                         <Button
                           size="small"
                           icon={<ExportOutlined />}
+                          loading={busyBookId === book.book_id}
+                          disabled={Boolean(busyBookId) && busyBookId !== book.book_id}
                           onClick={() => handleExportEpub(book)}
                           style={{
                             backgroundColor: 'var(--ds-bg-container-secondary)',
@@ -452,16 +484,6 @@ export const OfflineBooksDashboardModal: React.FC<OfflineBooksDashboardModalProp
           )}
         </div>
       </Modal>
-
-      {/* 联动沉浸式阅读器 */}
-      {activeBookForReader && (
-        <NovelReaderModal
-          open={readerOpen}
-          novelId={activeBookForReader.book_id}
-          bookTitle={activeBookForReader.title}
-          onClose={() => setReaderOpen(false)}
-        />
-      )}
 
       {/* 联动 1:1 详情弹窗 */}
       {activeBookForDetail && (

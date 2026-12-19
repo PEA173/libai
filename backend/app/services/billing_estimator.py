@@ -26,6 +26,16 @@ class BillingEstimator:
             cloud_cost = float(cloud_stats["total_cost"] or 0.0)
             cloud_prompt = int(cloud_stats["total_prompt"] or 0)
             cloud_completion = int(cloud_stats["total_completion"] or 0)
+            # estimated 行数：字符估算成本须标注，不冒充真实账（旧库无列按 0）
+            cloud_estimated_requests = 0
+            try:
+                _est_cursor = await db.execute(
+                    "SELECT COALESCE(SUM(estimated),0) as est_count FROM cloud_usage_logs"
+                )
+                _est_row = await _est_cursor.fetchone()
+                cloud_estimated_requests = int(_est_row["est_count"] or 0)
+            except Exception:
+                cloud_estimated_requests = 0
             
             # 2. 汇总本地边车（Ollama）推理数据 (从 local_inference_logs 中累计)
             cursor2 = await db.execute(
@@ -94,7 +104,9 @@ class BillingEstimator:
                     "total_saved_usd": round(usd_saved, 4),
                     "total_saved_cny": round(cny_saved, 2),
                     "local_tokens": local_prompt + local_completion,
-                    "cloud_tokens": cloud_prompt + cloud_completion
+                    "cloud_tokens": cloud_prompt + cloud_completion,
+                    "cloud_cost_estimated": bool(cloud_estimated_requests),
+                    "cloud_estimated_requests": cloud_estimated_requests
                 },
                 "performance": {
                     "avg_ttft_ms": round(avg_ttft, 1),

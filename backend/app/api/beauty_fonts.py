@@ -2,7 +2,8 @@
 ADOPT-010 美观字体 API（挂入 settings 域，复用现有前缀/存储/错误处理）
 路由：/api/settings/fonts/*（不建独立前缀系统）
 """
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Optional
 import logging
@@ -46,6 +47,16 @@ async def reset_beauty_font():
     from app.services.beauty_font_service import apply_font
     r = await apply_font(None)
     return {"code": 0, "message": "success", "data": r}
+
+
+@router.get("/file/{font_id}")
+async def beauty_font_file(font_id: str):
+    """把已下载的真字体文件发给前端 FontFace 加载；没下载/不是字体就 404，不假装。"""
+    from app.services.beauty_font_service import font_file_path
+    path = font_file_path(font_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="该字体尚未下载")
+    return FileResponse(path, media_type="font/ttf")
 
 
 @router.get("/active")

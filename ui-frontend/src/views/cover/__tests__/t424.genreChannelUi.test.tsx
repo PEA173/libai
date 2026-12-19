@@ -190,7 +190,7 @@ describe('c 切频道不动已选题材', () => {
 });
 
 describe('d 生成请求体：一个字段都没多', () => {
-  it('选完女频题材再生成，请求体仍是原来那 12 个键，没有 category/genre', async () => {
+  it('选完女频题材再生成，请求体仍是那 15 个键（批4 排版三键在内），没有 category/genre', async () => {
     sessionStorage.setItem('cover-prompt-prefill', JSON.stringify({ prompt: '一个少年站在山崖上' }));
     render(
       <MemoryRouter>
@@ -207,7 +207,8 @@ describe('d 生成请求体：一个字段都没多', () => {
     const body = h.generateText2Image.mock.calls[0][0];
     expect(Object.keys(body).sort()).toEqual([
       'author', 'height', 'model_id', 'negative_prompt', 'novel_id', 'prompt',
-      'quality', 'seed', 'style_preset', 'style_strength', 'title', 'width',
+      'quality', 'seed', 'style_preset', 'style_strength', 'target_platforms',
+      'title', 'title_position', 'vertical_title', 'width',
     ]);
     expect(body.category).toBeUndefined();
     expect(body.genre).toBeUndefined();

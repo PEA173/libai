@@ -27,38 +27,87 @@ vi.mock('@/api/health', () => ({
   },
 }));
 
-import { BackendStatusPopover } from '../BackendStatusPopover';
+import { BackendStatusDetail, localModelTruth } from '../BackendStatusPopover';
 import { useConnectionStore } from '@/stores/useConnectionStore';
 
+const baseData = {
+  app_db: { exists: true, size_mb: 3.55, tables: Array.from({ length: 186 }, (_, i) => `t${i}`) },
+  crawler_db: { exists: true, size_mb: 12 },
+  redis: { status: 'disconnected' },
+  cache: { mode: 'in_process', state: 'in_process', label: '进程内缓存（正常）', summary: '进程内缓存可用', level: 'ok', is_problem: false, explicit_external: false },
+  disk: { free_gb: 123.4, total_gb: 500 },
+};
+
 beforeEach(() => {
-  getStatus.mockReset().mockResolvedValue({
-    data: {
-      app_db: { exists: true, size_mb: 12, tables: ['novels'] },
-      crawler_db: { exists: false },
-      redis: { status: 'disconnected' },
-      disk: { free_gb: 100, total_gb: 500 },
-    },
-  });
+  getStatus.mockReset();
   useConnectionStore.setState({ cloudStatus: 'connected' as never });
 });
 
-describe('后端状态气泡：不出现基础设施品牌名', () => {
-  it('缓存状态只说「缓存服务 / 本地缓存」，不出现 Redis、SQLite', async () => {
+describe('状态详情：本地模型真状态 + 黑话折叠', () => {
+  it('0 模型引擎空转：报未安装本地模型，不报运行中/已就绪，黑话只在高级折叠里', async () => {
+    getStatus.mockResolvedValue({
+      data: {
+        ...baseData,
+        local_engine: {
+          state: 'running', label: '本地模型引擎运行中', summary: '未安装本地模型（云端正常）',
+          level: 'ok', is_problem: false, wanted: false, downloaded_count: 0,
+          model_state: 'no_model', model_label: '未安装本地模型', model_tone: 'neutral',
+          installed_count: 0, loaded_count: 0, loaded_models: [],
+        },
+      },
+    });
+    const onOpenLocal = vi.fn();
     render(
       <AntdApp>
-        <BackendStatusPopover>
-          <button type="button">状态</button>
-        </BackendStatusPopover>
+        <BackendStatusDetail onOpenLocal={onOpenLocal} onOpenHealth={vi.fn()} />
       </AntdApp>,
     );
-    fireEvent.click(screen.getByRole('button', { name: '状态' }));
+    expect(await screen.findByText('未安装本地模型')).toBeInTheDocument();
+    expect(screen.getByText('123.4 GB')).toBeInTheDocument();
+    // 高级折叠默认收起，黑话不在展开面
+    const details = document.querySelector('[data-status-advanced="true"]') as HTMLDetailsElement;
+    expect(details).not.toBeNull();
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain('通信架构');
+    expect(details.textContent).toContain('创作核心库');
+    expect(details.textContent).toContain('缓存服务');
+    expect(details.textContent).toContain('进程内缓存（正常）');
+    // 展开面（折叠外）不出现就绪/运行中冒充
+    const localRow = document.querySelector('[data-status-id="status.connection.local"]');
+    expect(localRow?.textContent).not.toMatch(/已就绪|运行中/);
+    // 点本地模型行走同层切换回调，不自己弹第二层
+    fireEvent.click(localRow!);
+    expect(onOpenLocal).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toMatch(/Redis|SQLite/i);
+  });
 
-    expect(await screen.findByText(/缓存服务/)).toBeInTheDocument();
-    expect(await screen.findByText(/本地缓存/)).toBeInTheDocument();
-
-    const body = document.body.textContent || '';
-    expect(body).not.toMatch(/Redis/i);
-    expect(body).not.toMatch(/SQLite/i);
+  it('已安装未加载中性、真驻留才运行中', async () => {
+    getStatus.mockResolvedValue({
+      data: {
+        ...baseData,
+        local_engine: {
+          state: 'running', label: '本地模型引擎运行中', summary: '已安装未加载（2 个模型，调用时自动载入）',
+          level: 'ok', is_problem: false, wanted: true, downloaded_count: 2,
+          model_state: 'installed_not_loaded', model_label: '已安装未加载（2 个模型，调用时自动载入）',
+          model_tone: 'neutral', installed_count: 2, loaded_count: 0, loaded_models: [],
+        },
+      },
+    });
+    render(<AntdApp><BackendStatusDetail onOpenLocal={vi.fn()} /></AntdApp>);
+    expect(await screen.findByText(/已安装未加载/)).toBeInTheDocument();
     await waitFor(() => expect(getStatus).toHaveBeenCalled());
+  });
+
+  it('旧后端无 model_label 时回退也不说谎：0 下载=未安装，有下载=已安装未加载', () => {
+    const mk = (downloaded: number) => ({
+      ...baseData,
+      local_engine: {
+        state: 'running', label: '本地模型引擎运行中', summary: '', level: 'ok',
+        is_problem: false, wanted: false, downloaded_count: downloaded,
+      },
+    }) as never;
+    expect(localModelTruth(mk(0))).toEqual({ label: '未安装本地模型', tone: 'neutral', state: 'no_model' });
+    expect(localModelTruth(mk(3))?.tone).toBe('neutral');
+    expect(localModelTruth(mk(3))?.label).toMatch(/已安装未加载/);
   });
 });

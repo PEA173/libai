@@ -1,5 +1,5 @@
 /**
- * ShortDraftPanel - 短篇孵化第 5 步「完整短篇成稿」闭环工作台
+ * ShortDraftPanel - 短篇孵化第 4 步「完整短篇成稿」闭环工作台
  *
  * 特点（对齐 19 篇真实知乎盐选/番茄短篇）：
  * - 不建正式作品、不写 chapters 表、不跳长篇编辑器；成稿直接存在孵化项目 ai_content.short_draft；
@@ -8,8 +8,8 @@
  * - 支持阅读模式（竖屏短句排版）与编辑模式（标题、导语、每节正文均可手动直接修改，自动保存）；
  * - 支持单节 AI 按意见重写、一键复制全文、导出 .txt / .md。
  */
-import React, { useMemo, useRef, useState } from 'react';
-import { App as AntdApp, Button, Input, Progress, Segmented, Space, Tag, Typography } from 'antd';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App as AntdApp, Alert, Button, Input, Progress, Segmented, Space, Tag, Typography } from 'antd';
 import {
   CopyOutlined,
   DownloadOutlined,
@@ -20,8 +20,11 @@ import {
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
+import type { CompletenessIssue } from '@/utils/incubationCheck';
+import { uiStageForIssue } from '@/utils/incubationGate';
 import type {
   IncubationProject,
+  IncubationStageKey,
   ShortDraftData,
   ShortDraftSection,
   ShortWordTier,
@@ -36,6 +39,9 @@ interface ShortDraftPanelProps {
   project: IncubationProject;
   isDark: boolean;
   autoSave: ReturnType<typeof useAutoSaveIncubation>;
+  /** 门禁阻断原因：非空时禁止生成/重写完整成稿 */
+  gateReasons?: CompletenessIssue[];
+  onGotoStage?: (stage: IncubationStageKey, anchor?: string) => void;
 }
 
 const TIER_TOTAL_SECTIONS: Record<ShortWordTier, number> = {
@@ -100,19 +106,38 @@ function buildExportMarkdown(title: string, lead: string, sections: ShortDraftSe
 export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
   project,
   autoSave,
+  gateReasons = [],
+  onGotoStage,
 }) => {
-  const { message } = AntdApp.useApp();
+  const { message, modal } = AntdApp.useApp();
   const bp = project.blueprint;
   const wordTier: ShortWordTier = bp.word_count_tier || '1w_3w';
-  const expectedTotal = TIER_TOTAL_SECTIONS[wordTier] || 12;
+  // 精确分节/字数真生效：定位卡设了就按它，不再只认档位固定节数
+  const expectedTotal = Math.max(3, Math.min(30, Number(bp.short_section_count) || TIER_TOTAL_SECTIONS[wordTier] || 12));
+  const targetWords = Math.max(3000, Math.min(50000, Number(bp.short_target_words) || 12000));
+  const gateBlocked = gateReasons.length > 0;
 
   const savedDraft: ShortDraftData | undefined = project.ai_content?.short_draft;
   const [sections, setSections] = useState<ShortDraftSection[]>(() => savedDraft?.sections || []);
   const [viewMode, setViewMode] = useState<'edit' | 'read'>('edit');
   const [generating, setGenerating] = useState(false);
   const [rewritingSec, setRewritingSec] = useState<number | null>(null);
-  const [rewriteNotes, setRewriteNotes] = useState<Record<number, string>>({});
-  const [progress, setProgress] = useState<{ percent: number; message: string } | null>(null);
+  const [rewriteNotes, setRewriteNotes] = useState<Record<number, string>>(() =>
+    Object.fromEntries(
+      Object.entries(savedDraft?.rewrite_notes ?? {}).map(([k, v]) => [Number(k), String(v)]),
+    ),
+  );
+  // 外部同步：另一页面/合并回来的成稿要进界面（生成中不打断本地流）
+  const savedUpdatedAt = savedDraft?.updated_at;
+  useEffect(() => {
+    if (generating || rewritingSec !== null) return;
+    const incoming = project.ai_content?.short_draft?.sections ?? [];
+    setSections((prev) =>
+      JSON.stringify(prev) === JSON.stringify(incoming) ? prev : incoming,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedUpdatedAt]);
+  const [progress, setProgress] = useState<{ percent: number | null; message: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const title = (bp.title || savedDraft?.title || project.project_name || '').trim();
@@ -134,6 +159,11 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
       sections: sorted,
       total_words: total,
       updated_at: new Date().toISOString(),
+      target_words: targetWords,
+      section_count: expectedTotal,
+      rewrite_notes: Object.fromEntries(
+        Object.entries(rewriteNotes).map(([k, v]) => [String(k), v]),
+      ),
     };
     autoSave.schedule(
       {
@@ -147,8 +177,12 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
 
   const runStream = async (opts: { startSection?: number; onlySection?: number; instruction?: string }) => {
     if (generating || rewritingSec !== null) return;
-    if (!title) {
-      message.warning('请先在第 2 步填写短篇标题');
+    if (gateBlocked) {
+      message.error(`检查没过，不能生成完整成稿：${gateReasons.map((r) => `${r.module}：${r.message}`).join('；')}`);
+      return;
+    }
+    if (!bp.title?.trim()) {
+      message.warning('请先在第 1 步填写短篇标题');
       return;
     }
 
@@ -159,7 +193,7 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
     } else {
       setGenerating(true);
     }
-    setProgress({ percent: 4, message: '正在连接 AI 生成短篇正文...' });
+    setProgress({ percent: null, message: '正在连接 AI 生成短篇正文…' });
 
     let workingSections = [...sections];
     try {
@@ -174,6 +208,8 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
           core_genres: bp.core_genres || [],
           key_tags: bp.key_tags || [],
           word_count_tier: wordTier,
+          target_words: targetWords,
+          section_count: expectedTotal,
           characters: stageTextOf(project, 'characters'),
           outline: stageTextOf(project, 'outline'),
           start_section: opts.startSection ?? 1,
@@ -209,8 +245,8 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
               const evt = JSON.parse(rawData);
               if (eventName === 'progress') {
                 setProgress({
-                  percent: Number(evt.percent || 10),
-                  message: String(evt.message || '正在撰写短篇...'),
+                  percent: typeof evt.percent === 'number' ? evt.percent : null,
+                  message: String(evt.message || '正在撰写短篇…'),
                 });
               } else if (eventName === 'section') {
                 const nextItem: ShortDraftSection = {
@@ -224,8 +260,8 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
                 setSections(workingSections);
                 persistDraft(workingSections, true);
                 setProgress({
-                  percent: Number(evt.percent || 50),
-                  message: String(evt.message || `已完成第 ${nextItem.index} 节`),
+                  percent: typeof evt.percent === 'number' ? evt.percent : null,
+                  message: String(evt.message || `已写完第 ${nextItem.index} 节`),
                 });
               } else if (eventName === 'error') {
                 sawDoneOrError = true;
@@ -280,11 +316,12 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
     });
   };
 
+  const isCompleteDraft = sections.length >= expectedTotal && sections.every((s) => countNetWords(s.content) > 0);
   const handleCopyAll = () => {
     const txt = buildExportPlainText(title, lead, sections);
     navigator.clipboard
       .writeText(txt)
-      .then(() => message.success(`已复制完整短篇（约 ${totalWords} 字）`))
+      .then(() => message.success(isCompleteDraft ? `已复制完整短篇（约 ${totalWords} 字）` : `已复制已成稿部分（${sections.length}/${expectedTotal} 节，约 ${totalWords} 字）`))
       .catch(() => message.warning('复制失败，请手动选中复制'));
   };
 
@@ -331,7 +368,7 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
             完整短篇成稿
           </span>
           <Tag color="blue" style={{ margin: 0 }}>
-            {shortWordTierLabel(wordTier)} · 共 {expectedTotal} 节
+            {shortWordTierLabel(wordTier)} · 目标 {targetWords} 字 · 共 {expectedTotal} 节
           </Tag>
           <Tag color={sections.length >= expectedTotal ? 'green' : 'default'} style={{ margin: 0 }}>
             已成稿 {sections.length}/{expectedTotal} 节 · 约 {totalWords} 字
@@ -349,14 +386,17 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
                 <Button
                   type="primary"
                   icon={<RocketOutlined />}
+                  disabled={gateBlocked}
+                  title={gateBlocked ? `检查没过：${gateReasons.map((r) => r.message).join('；')}` : undefined}
                   onClick={() => void runStream({ startSection: 1 })}
                 >
-                  一键生成完整短篇
+                  一键生成完整短篇{gateBlocked ? `（${gateReasons.length} 项检查没过）` : ''}
                 </Button>
               ) : nextMissingSection !== null ? (
                 <Button
                   type="primary"
                   icon={<RocketOutlined />}
+                  disabled={gateBlocked}
                   onClick={() => void runStream({ startSection: nextMissingSection })}
                 >
                   继续生成第 {nextMissingSection}~{expectedTotal} 节
@@ -366,7 +406,16 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
                 <Button
                   size="small"
                   icon={<ReloadOutlined />}
-                  onClick={() => void runStream({ startSection: 1 })}
+                  disabled={gateBlocked}
+                  onClick={() =>
+                    modal.confirm({
+                      title: '重新生成全文？',
+                      content: `现有 ${sections.length} 节成稿将被新生成内容逐节覆盖（手动改过的也会被盖掉）。`,
+                      okText: '重新生成',
+                      cancelText: '取消',
+                      onOk: () => void runStream({ startSection: 1 }),
+                    })
+                  }
                 >
                   重新生成全文
                 </Button>
@@ -388,7 +437,7 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
             disabled={sections.length === 0}
             onClick={handleCopyAll}
           >
-            复制全文
+            {isCompleteDraft ? '复制全文' : '复制已成稿部分'}
           </Button>
           <Button
             size="small"
@@ -412,13 +461,53 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
       <Text type="secondary" style={{ fontSize: 12 }}>
         按知乎盐选 / 番茄爆款短篇标准直接成稿（导语 + 纯数字分节 1/2/3…，无需转入长篇正式作品）。生成后可随时手动修改任意段落或让 AI 重写单节，修改自动保存。
       </Text>
+      {gateBlocked && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ borderRadius: 10 }}
+          message={`检查没过（${gateReasons.length} 项），不能生成完整成稿`}
+          description={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {gateReasons.map((r, i) => (
+                <span key={i}>
+                  ✕ {r.module}：{r.message}{' '}
+                  <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => onGotoStage?.(uiStageForIssue(r), r.anchor)}>
+                    直达修改
+                  </Button>
+                </span>
+              ))}
+            </div>
+          }
+        />
+      )}
+      {sections.length > expectedTotal && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ borderRadius: 10 }}
+          message={`现有 ${sections.length} 节超过当前分节数 ${expectedTotal} 节（改过分节设置）`}
+          description={
+            <Button
+              size="small"
+              onClick={() => {
+                const trimmed = sections.filter((sec) => sec.index <= expectedTotal);
+                setSections(trimmed);
+                persistDraft(trimmed, true);
+              }}
+            >
+              裁掉超出部分（保留前 {expectedTotal} 节）
+            </Button>
+          }
+        />
+      )}
 
       {progress && (
         <div>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {progress.message}
           </Text>
-          <Progress percent={progress.percent} size="small" style={{ marginTop: 4 }} />
+          {progress.percent !== null && <Progress percent={progress.percent} size="small" style={{ marginTop: 4 }} />}
         </div>
       )}
 
@@ -481,6 +570,15 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ padding: 12, borderRadius: 10, background: 'var(--ds-canvas)', border: '1px solid var(--ds-border)' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--ds-text-primary)' }}>短篇标题（可直接修改）</div>
+            <Input
+              value={bp.title || ''}
+              maxLength={25}
+              onChange={(e) => autoSave.schedule({ blueprint: { title: e.target.value } })}
+              placeholder="短篇标题（≤25 字）"
+            />
+          </div>
           {/* 开篇导语（可直接修改） */}
           <div
             style={{
@@ -537,16 +635,25 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
                     size="small"
                     placeholder="可选：本节修改要求（如加强冲突/加反转）"
                     value={rewriteNotes[sec.index] || ''}
-                    onChange={(e) =>
-                      setRewriteNotes((prev) => ({ ...prev, [sec.index]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const nextNotes = { ...rewriteNotes, [sec.index]: e.target.value };
+                      setRewriteNotes(nextNotes);
+                      autoSave.schedule({
+                        ai_content: {
+                          short_draft: {
+                            ...(savedDraft ?? { title, lead, word_count_tier: wordTier, sections, total_words: totalWords, updated_at: new Date().toISOString() }),
+                            rewrite_notes: Object.fromEntries(Object.entries(nextNotes).map(([k, v]) => [String(k), v])),
+                          },
+                        },
+                      });
+                    }}
                     style={{ width: 240 }}
                   />
                   <Button
                     size="small"
                     icon={<ThunderboltOutlined />}
                     loading={rewritingSec === sec.index}
-                    disabled={busy && rewritingSec !== sec.index}
+                    disabled={gateBlocked || (busy && rewritingSec !== sec.index)}
                     onClick={() =>
                       void runStream({
                         onlySection: sec.index,

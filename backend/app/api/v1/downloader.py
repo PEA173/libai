@@ -50,32 +50,39 @@ def _remove_book_txt_files(title: str) -> list[str]:
     from app.services.txt_site_source import find_book_packages
 
     safe = safe_book_dirname(title)
-    book_dir = os.path.join(NOVELS_EXPORT_DIR, safe)
     removed: list[str] = []
+    # 下载落点已随设置 download_dir 走；历史文件可能还在默认目录，两处都清
+    from app.services.novel_downloader import configured_download_dir
 
-    if os.path.isdir(book_dir):
-        pkg_names = {fn for fn, _lo, _hi in find_book_packages(book_dir, title)}
-        if f"{safe}.txt" in os.listdir(book_dir):
-            pkg_names.add(f"{safe}.txt")
-        for fn in sorted(pkg_names):
+    roots = []
+    for _r in (configured_download_dir(), NOVELS_EXPORT_DIR):
+        _rn = os.path.normpath(_r)
+        if _rn not in roots:
+            roots.append(_rn)
+    for root in roots:
+        book_dir = os.path.join(root, safe)
+        if os.path.isdir(book_dir):
+            pkg_names = {fn for fn, _lo, _hi in find_book_packages(book_dir, title)}
+            if f"{safe}.txt" in os.listdir(book_dir):
+                pkg_names.add(f"{safe}.txt")
+            for fn in sorted(pkg_names):
+                try:
+                    os.remove(os.path.join(book_dir, fn))
+                    removed.append(f"{safe}/{fn}")
+                except OSError as e:
+                    logger.warning(f"[Downloader] 删除本书 TXT 失败（忽略）: {fn} - {e}")
             try:
-                os.remove(os.path.join(book_dir, fn))
-                removed.append(f"{safe}/{fn}")
+                if not os.listdir(book_dir):
+                    os.rmdir(book_dir)
+            except OSError as exc:
+                logger.debug("[downloader] Suppressed: %s", exc)
+        legacy = os.path.join(root, f"{safe}.txt")
+        if os.path.isfile(legacy):
+            try:
+                os.remove(legacy)
+                removed.append(f"{safe}.txt")
             except OSError as e:
-                logger.warning(f"[Downloader] 删除本书 TXT 失败（忽略）: {fn} - {e}")
-        try:
-            if not os.listdir(book_dir):
-                os.rmdir(book_dir)
-        except OSError as exc:
-            logger.debug("[downloader] Suppressed: %s", exc)
-
-    legacy = os.path.join(NOVELS_EXPORT_DIR, f"{safe}.txt")
-    if os.path.isfile(legacy):
-        try:
-            os.remove(legacy)
-            removed.append(f"{safe}.txt")
-        except OSError as e:
-            logger.warning(f"[Downloader] 清理历史平铺 TXT 失败（忽略）: {e}")
+                logger.warning(f"[Downloader] 清理历史平铺 TXT 失败（忽略）: {e}")
 
     if removed:
         logger.info(f"[Downloader] 同步清理本地 TXT: {removed}")
@@ -89,6 +96,28 @@ _catalog_cache: dict = {}
 # ============================================================
 # Pydantic 模型
 # ============================================================
+
+
+def _record_export_task(title: str, file_path: str, file_size: int, chapter_count: int = 0) -> None:
+    """导出文件登记进下载中心（kind=export），落点/大小如实记录。"""
+    try:
+        from app.services.download_task_store import record_task as _record_dl_task
+
+        _record_dl_task(
+            kind="export",
+            ref_id=file_path,
+            title=title or os.path.basename(file_path),
+            status="completed",
+            percent=100,
+            current=int(chapter_count or 0),
+            total=int(chapter_count or 0),
+            message=f"导出完成 · {os.path.basename(file_path)}",
+            dest_path=file_path,
+            file_size=int(file_size or 0),
+        )
+    except Exception as exc:
+        logger.debug(f"[Downloader API] 导出任务登记跳过: {exc}")
+
 
 class CookieSaveRequest(BaseModel):
     """保存 Cookie 请求体"""
@@ -133,6 +162,7 @@ class DownloadStartRequest(BaseModel):
     book_name: Optional[str] = Field(None, description="调用方已知的干净书名，优先用于文件命名，避免 SEO 污染标题")
     author: Optional[str] = Field(None, description="调用方已知的干净作者名，优先用于导出头部")
     description: Optional[str] = Field(None, description="调用方已知的内容简介，优先用于导出头部")
+    platform: Optional[str] = Field(None, description="来源平台 fanqie/qidian/jjwxc/qimao/faloo/yanyan，留空按 book_id 前缀解析，裸 id 不猜")
 
 
 class DownloadStartResponse(BaseModel):
@@ -151,6 +181,9 @@ class DownloadProgressResponse(BaseModel):
     message: str
     started_at: Optional[str] = None
     elapsed_seconds: float = 0.0  # V10.2: 已用时间（秒），供前端展示 ETA
+    platform: str = ""  # 来源平台，''=未知（存量裸 id 不猜番茄）
+    book_name: str = ""
+    dest_path: str = ""  # 落点（书目录/文件），供下载中心打开文件/文件夹
 
 
 class DownloadCancelResponse(BaseModel):
@@ -340,6 +373,23 @@ async def start_download(payload: DownloadStartRequest, auth: None = Depends(req
 
     book_id = payload.book_id.strip()
 
+    # 下载中心登记：标题/平台/落点落后端任务表（进度由 _update_progress 同步）
+    try:
+        from app.services.download_task_store import record_task as _record_dl_task
+        from app.services.novel_downloader import configured_download_dir as _dl_dir
+
+        _record_dl_task(
+            kind="novel",
+            ref_id=book_id[len("fanqie_"):] if book_id.startswith("fanqie_") else book_id,
+            title=payload.book_name or "",
+            platform=payload.platform or "",
+            status="starting",
+            message="正在启动下载...",
+            dest_path=os.path.join(_dl_dir(), safe_book_dirname(payload.book_name)) if payload.book_name else _dl_dir(),
+        )
+    except Exception as _rec_exc:
+        logger.debug(f"[Downloader API] 下载任务登记跳过: {_rec_exc}")
+
     # V31 通道：番茄官方免登/Cookie 通道 + TXT 全本站优先，不再强制要求配置旧版规则书源
     from app.services.rule_importer import RuleStore
     _store = RuleStore()
@@ -370,27 +420,63 @@ async def start_download(payload: DownloadStartRequest, auth: None = Depends(req
 
     try:
         from app.services.multi_platform_reader import is_external_platform, download_platform_book
+        from app.services.download_settings_store import get_download_settings as _get_dl_cfg
+
+        dl_cfg = _get_dl_cfg()
+        max_retries = max(0, min(10, int(dl_cfg.retry_count or 0)))
+        retry_interval = max(5, min(3600, int(dl_cfg.retry_interval_seconds or 30)))
+
+        async def _wait_before_retry(attempt: int) -> bool:
+            """重试前等待（分段睡，取消可及时生效）；返回 False 表示不再重试。"""
+            if book_id in getattr(novel_downloader, "_cancelled", set()):
+                return False
+            logger.info(
+                f"[Downloader API] 下载失败，{retry_interval}s 后自动进行第 {attempt}/{max_retries} 次断点重试: {book_id}"
+            )
+            if book_id in novel_downloader._progress:
+                novel_downloader._progress[book_id]["status"] = "downloading"
+                novel_downloader._progress[book_id]["message"] = (
+                    f"下载出错，{retry_interval} 秒后进行第 {attempt}/{max_retries} 次断点重试..."
+                )
+            waited = 0.0
+            while waited < retry_interval:
+                if book_id in getattr(novel_downloader, "_cancelled", set()):
+                    return False
+                step = min(1.0, retry_interval - waited)
+                await asyncio.sleep(step)
+                waited += step
+            if book_id in getattr(novel_downloader, "_cancelled", set()):
+                return False
+            return novel_downloader.try_reserve(book_id)
 
         # 非番茄平台（起点/飞卢/晋江/盐言）走多平台下载管线（开放 TXT 书源优先 → 官方免费章兜底）
         if is_external_platform(book_id):
             async def _run_external_download():
-                try:
-                    await download_platform_book(
-                        book_id=book_id,
-                        book_name=payload.book_name or "",
-                        author=payload.author or "",
-                        description=payload.description or "",
-                        max_chapters=payload.max_chapters,
-                        progress_cb=lambda updates: novel_downloader._update_progress(book_id, updates),
-                    )
-                except Exception as ext_err:
-                    logger.error(f"[Downloader API] 多平台下载异常 ({book_id}): {ext_err}")
-                    novel_downloader._update_progress(book_id, {
-                        "status": "failed",
-                        "message": f"下载失败：{ext_err}",
-                    })
-                finally:
-                    novel_downloader.release(book_id)
+                attempt = 0
+                while True:
+                    attempt += 1
+                    try:
+                        await download_platform_book(
+                            book_id=book_id,
+                            book_name=payload.book_name or "",
+                            author=payload.author or "",
+                            description=payload.description or "",
+                            max_chapters=payload.max_chapters,
+                            progress_cb=lambda updates: novel_downloader._update_progress(book_id, updates),
+                        )
+                    except Exception as ext_err:
+                        logger.error(f"[Downloader API] 多平台下载异常 ({book_id}): {ext_err}")
+                        novel_downloader._update_progress(book_id, {
+                            "status": "failed",
+                            "message": f"下载失败：{ext_err}",
+                        })
+                    finally:
+                        novel_downloader.release(book_id)
+                    prog = await novel_downloader.get_download_progress(book_id)
+                    if (prog or {}).get("status", "") != "failed" or attempt > max_retries:
+                        break
+                    if not await _wait_before_retry(attempt):
+                        break
 
             asyncio.create_task(_run_external_download())
             await notify_intention(f"正在为「{payload.book_name or book_id}」开启下载…")
@@ -403,12 +489,7 @@ async def start_download(payload: DownloadStartRequest, auth: None = Depends(req
             and cookie_status.get("has_cookies", False)
         )
 
-        from app.services.download_settings_store import get_download_settings as _get_dl_cfg
-        dl_cfg = _get_dl_cfg()
-
         async def _run_download_with_retry():
-            max_retries = max(0, min(10, int(dl_cfg.retry_count or 0)))
-            retry_interval = max(5, min(3600, int(dl_cfg.retry_interval_seconds or 30)))
             attempt = 0
             while True:
                 attempt += 1
@@ -425,20 +506,7 @@ async def start_download(payload: DownloadStartRequest, auth: None = Depends(req
                 status_now = (prog or {}).get("status", "")
                 if status_now != "failed" or attempt > max_retries:
                     break
-                if book_id in getattr(novel_downloader, "_cancelled", set()):
-                    break
-                logger.info(
-                    f"[Downloader API] 下载失败，{retry_interval}s 后自动进行第 {attempt}/{max_retries} 次断点重试: {book_id}"
-                )
-                if book_id in novel_downloader._progress:
-                    novel_downloader._progress[book_id]["status"] = "downloading"
-                    novel_downloader._progress[book_id]["message"] = (
-                        f"下载出错，{retry_interval} 秒后进行第 {attempt}/{max_retries} 次断点重试..."
-                    )
-                await asyncio.sleep(retry_interval)
-                if book_id in getattr(novel_downloader, "_cancelled", set()):
-                    break
-                if not novel_downloader.try_reserve(book_id):
+                if not await _wait_before_retry(attempt):
                     break
 
         asyncio.create_task(_run_download_with_retry())
@@ -460,9 +528,41 @@ async def start_download(payload: DownloadStartRequest, auth: None = Depends(req
 
 @router.get("/download/progress/{book_id}", response_model=DownloadProgressResponse)
 async def get_download_progress(book_id: str):
-    """获取指定书籍的下载进度"""
+    """获取指定书籍的下载进度（内存进度 + 任务表对账：后端重启遗留的进行中如实报 interrupted）"""
     try:
         progress = await novel_downloader.get_download_progress(book_id)
+        try:
+            from app.services.download_task_store import (
+                get_task as _get_dl_task,
+                reconcile_interrupted as _reconcile_dl,
+                task_key as _dl_task_key,
+            )
+
+            if progress.get("status") == "idle":
+                _active = {
+                    _dl_task_key("novel", k)
+                    for k in list(getattr(novel_downloader, "_inflight", set()))
+                }
+                _reconcile_dl(_active)
+            _row = _get_dl_task("novel", book_id)
+            if _row:
+                progress.setdefault("platform", _row.get("platform") or "")
+                if not progress.get("platform"):
+                    progress["platform"] = _row.get("platform") or ""
+                progress["book_name"] = _row.get("title") or ""
+                progress["dest_path"] = _row.get("dest_path") or ""
+                if progress.get("status") == "idle" and _row.get("status") not in (None, "", "idle"):
+                    # 内存已无此任务（重启/已结束）：以任务表为准，不报 idle 假装没下载过
+                    progress.update({
+                        "status": _row["status"],
+                        "current_chapter": int(_row.get("current") or 0),
+                        "total_chapters": int(_row.get("total") or 0),
+                        "percent": float(_row.get("percent") or 0),
+                        "message": _row.get("message") or progress.get("message") or "",
+                    })
+        except Exception as _merge_exc:
+            logger.debug(f"[Downloader API] 进度对账合并跳过: {_merge_exc}")
+        progress = {k: v for k, v in progress.items() if k in DownloadProgressResponse.model_fields}
         return DownloadProgressResponse(**progress)
     except Exception as e:
         logger.error(f"[Downloader API] 获取下载进度失败: {e}")
@@ -477,6 +577,12 @@ async def cancel_download(book_id: str):
         novel_downloader.cancel_download(book_id)
         if not novel_downloader.is_downloading(book_id):
             novel_downloader.release(book_id)
+            # 无协程在跑时 cancelling 不会有人收尾，直接落 cancelled，
+            # 否则任务表/面板永远停在「正在取消」
+            novel_downloader._update_progress(book_id, {
+                "status": "cancelled",
+                "message": "已取消",
+            })
         logger.info(f"[Downloader API] 下载取消请求已发送: book_id={book_id}")
         return DownloadCancelResponse(success=True, message="取消请求已发送")
     except Exception as e:
@@ -513,6 +619,183 @@ async def list_downloads():
     except Exception as e:
         logger.error(f"[Downloader API] 获取下载列表失败: {e}")
         raise HTTPException(status_code=500, detail=f"获取下载列表失败: {str(e)}")
+
+
+# ============================================================
+# 下载中心（统一任务表：小说/模型/封面/导出，后端为准）
+# ============================================================
+
+class DownloadTaskRecordRequest(BaseModel):
+    """前端通道（模型/封面/小说注册）登记任务到下载中心。"""
+    kind: str = Field(..., description="novel/model/cover/export/other")
+    ref_id: str
+    title: str = ""
+    platform: str = ""
+    status: str = "pending"
+    percent: float = 0
+    current: int = 0
+    total: int = 0
+    message: str = ""
+    dest_path: str = ""
+    file_size: int = 0
+
+
+class DownloadTaskOpenRequest(BaseModel):
+    task_key: str
+    mode: str = "folder"  # file=打开文件本身，folder=打开所在文件夹
+
+
+_summary_cache: dict = {"at": 0.0, "value": None}
+
+
+def _download_center_summary() -> dict:
+    """小说下载目录路径与占用（空态展示用；遍历设上限防大目录卡死，结果缓存 30 秒，
+    面板 4 秒轮询不重复 walk 全目录）。"""
+    import time as _time
+
+    if _summary_cache["value"] is not None and _time.time() - _summary_cache["at"] < 30:
+        return _summary_cache["value"]
+    from app.services.novel_downloader import configured_download_dir
+
+    root = os.path.normpath(configured_download_dir())
+    total_bytes = 0
+    file_count = 0
+    try:
+        os.makedirs(root, exist_ok=True)
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                file_count += 1
+                try:
+                    total_bytes += os.path.getsize(os.path.join(dirpath, fn))
+                except OSError:
+                    pass
+                if file_count >= 20000:
+                    break
+            if file_count >= 20000:
+                break
+    except OSError as exc:
+        logger.debug(f"[Downloader API] 下载目录占用统计跳过: {exc}")
+    value = {"download_dir": root, "total_bytes": total_bytes, "file_count": file_count}
+    _summary_cache["at"] = _time.time()
+    _summary_cache["value"] = value
+    return value
+
+
+@router.get("/tasks")
+async def list_download_tasks(limit: int = Query(100), kind: str = Query("")):
+    """下载中心任务列表（后端真源）。先对账：旧进程遗留的进行中标 interrupted。"""
+    from app.services.download_task_store import list_tasks, reconcile_interrupted, task_key
+
+    active = {
+        task_key("novel", k)
+        for k in list(getattr(novel_downloader, "_inflight", set()))
+    }
+    # 模型下载进行中由 health 通道内存维护，登记行在本进程内更新过则不会被误标；
+    # 跨重启遗留的模型行 updated_at 早于进程启动且无协程，如实标中断。
+    reconcile_interrupted(active)
+    return {"tasks": list_tasks(limit=limit, kind=kind), "summary": _download_center_summary()}
+
+
+@router.post("/tasks/record")
+async def record_download_task(payload: DownloadTaskRecordRequest, auth: None = Depends(require_auth)):
+    from app.services.download_task_store import record_task
+
+    kind = (payload.kind or "").strip().lower()
+    if kind not in ("novel", "model", "cover", "export", "plugin", "update", "browser", "other"):
+        raise HTTPException(status_code=400, detail=f"未知下载类型: {payload.kind}")
+    status = (payload.status or "").strip().lower()
+    _valid_statuses = (
+        "pending", "starting", "downloading", "analyzing", "cancelling", "paused", "running",
+        "completed", "completed_with_errors", "partial", "failed", "cancelled", "interrupted", "success",
+    )
+    if status not in _valid_statuses:
+        raise HTTPException(status_code=400, detail=f"未知下载状态: {payload.status}")
+    if len(payload.ref_id or "") > 512 or len(payload.dest_path or "") > 2048:
+        raise HTTPException(status_code=400, detail="任务标识或落点路径过长")
+    row = record_task(
+        kind=kind,
+        ref_id=payload.ref_id,
+        title=(payload.title or "")[:300],
+        platform=payload.platform,
+        status=status,
+        percent=max(0.0, min(100.0, float(payload.percent or 0))),
+        current=max(0, int(payload.current or 0)),
+        total=max(0, int(payload.total or 0)),
+        message=(payload.message or "")[:1000],
+        dest_path=payload.dest_path,
+        file_size=max(0, int(payload.file_size or 0)),
+    )
+    if row is None:
+        raise HTTPException(status_code=400, detail="任务登记失败：ref_id 不能为空")
+    return {"success": True, "task": row}
+
+
+@router.post("/tasks/clear-finished")
+async def clear_finished_download_tasks(auth: None = Depends(require_auth)):
+    """清除历史：只删已结束（完成/失败/取消/中断），进行中永不删、不停。"""
+    from app.services.download_task_store import clear_finished
+
+    return {"success": True, "removed": clear_finished()}
+
+
+@router.delete("/tasks")
+async def delete_download_task(kind: str = Query(...), ref_id: str = Query(...), auth: None = Depends(require_auth)):
+    """移除单条记录；进行中拒绝（先取消），杜绝前端清掉后端还在跑的孤儿。"""
+    from app.services.download_task_store import delete_task, get_task
+
+    row = get_task(kind, ref_id)
+    if row is None:
+        return {"success": True, "removed": False, "message": "记录不存在"}
+    if not delete_task(kind, ref_id):
+        raise HTTPException(status_code=409, detail="任务进行中，不能移除记录；请先取消下载")
+    return {"success": True, "removed": True}
+
+
+@router.post("/tasks/open")
+async def open_download_task_path(payload: DownloadTaskOpenRequest, auth: None = Depends(require_auth)):
+    """打开任务落点（文件/所在文件夹）。只认任务表里登记的 dest_path，不接受任意路径。"""
+    import subprocess
+    import sys
+
+    from app.services.download_task_store import get_task
+
+    if payload.mode not in ("file", "folder"):
+        raise HTTPException(status_code=400, detail=f"未知打开方式: {payload.mode}")
+    _kind, _, _ref = (payload.task_key or "").partition(":")
+    row = get_task(_kind, _ref) if _kind and _ref else None
+    if row is None:
+        raise HTTPException(status_code=404, detail="任务记录不存在")
+    dest = (row.get("dest_path") or "").strip()
+    if not dest:
+        raise HTTPException(status_code=400, detail="该任务没有登记落点路径（浏览器下载落点由浏览器决定）")
+    if not os.path.exists(dest):
+        raise HTTPException(status_code=404, detail=f"落点已不存在: {dest}")
+    # 登记的落点不可信：可执行文件绝不直接打开（防登记任意路径后借打开执行），只开所在文件夹
+    _exec_exts = {".exe", ".bat", ".cmd", ".com", ".scr", ".msi", ".ps1", ".vbs", ".js", ".jse",
+                  ".wsf", ".wsh", ".jar", ".lnk", ".url", ".reg", ".hta", ".cpl", ".inf"}
+    if payload.mode == "file" and os.path.isfile(dest) and os.path.splitext(dest)[1].lower() in _exec_exts:
+        raise HTTPException(
+            status_code=400,
+            detail="该落点是可执行文件，已拒绝直接打开；请用「打开文件夹」在资源管理器里确认后再处理",
+        )
+    target = dest
+    if payload.mode == "folder" and os.path.isfile(dest):
+        target = os.path.dirname(dest)
+    try:
+        if sys.platform == "win32":
+            if payload.mode == "file" and os.path.isfile(dest):
+                os.startfile(dest)  # noqa: S606 - 打开用户自己的下载文件
+            elif os.path.isfile(dest):
+                subprocess.Popen(["explorer", f"/select,{dest}"])
+            else:
+                os.startfile(target)  # noqa: S606
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", dest] if payload.mode == "folder" and os.path.isfile(dest) else ["open", target])
+        else:
+            subprocess.Popen(["xdg-open", target])
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"打开失败: {exc}")
+    return {"success": True, "path": target}
 
 
 # ============================================================
@@ -1311,11 +1594,11 @@ async def cancel_browser_login():
 # ============================================================
 
 @router.post("/open-directory")
-async def open_novels_directory():
+async def open_novels_directory(auth: None = Depends(require_auth)):
     """在文件管理器中打开小说保存目录"""
     import subprocess, sys, os
-    from app.services.novel_downloader import NOVELS_EXPORT_DIR
-    novels_dir = os.path.normpath(NOVELS_EXPORT_DIR)
+    from app.services.novel_downloader import configured_download_dir
+    novels_dir = os.path.normpath(configured_download_dir())
     os.makedirs(novels_dir, exist_ok=True)
 
     if sys.platform == 'win32':
@@ -1332,8 +1615,8 @@ async def open_novels_directory():
 async def get_novels_directory():
     """获取小说保存目录路径"""
     import os
-    from app.services.novel_downloader import NOVELS_EXPORT_DIR
-    novels_dir = os.path.normpath(NOVELS_EXPORT_DIR)
+    from app.services.novel_downloader import configured_download_dir
+    novels_dir = os.path.normpath(configured_download_dir())
     os.makedirs(novels_dir, exist_ok=True)
     # Count files
     txt_files = [f for f in os.listdir(novels_dir) if f.endswith('.txt')] if os.path.exists(novels_dir) else []
@@ -1350,6 +1633,7 @@ async def _do_export_txt(
     novel_id: str,
     custom_dir: Optional[str] = None,
     custom_filename: Optional[str] = None,
+    include_comments: Optional[bool] = None,
 ) -> dict:
     """
     V11.3: 纯导出逻辑（无自愈检测），从数据库（或宿主机离线库）读取章节并写入 .txt 文件。
@@ -1433,6 +1717,7 @@ async def _do_export_txt(
                     "chapter_number": ch.get("index", 0) + 1,
                     "title": ch.get("title", ""),
                     "content": c_content,
+                    "item_id": ch.get("item_id", ""),
                 })
     if not chapters:
         raise HTTPException(status_code=404, detail=f"该小说暂无章节内容: {novel_id}")
@@ -1450,6 +1735,24 @@ async def _do_export_txt(
     file_path = os.path.join(save_dir, safe_filename)
 
     indent = "\u3000\u3000"
+
+    # 段评导出：开关（请求参数优先，否则设置页）开启时真抓取喂入；
+    # 无数据/失败由 comment_export 明示进文件与返回 stats，不假装附带。
+    from app.services.download_settings_store import get_download_settings as _get_dl_settings
+
+    dl_settings = _get_dl_settings()
+    eff_include_comments = (
+        bool(include_comments) if include_comments is not None
+        else bool(dl_settings.export_include_comments)
+    )
+    comment_stats = None
+    if eff_include_comments:
+        from app.services.comment_export import fetch_paragraph_comments_for_chapters
+
+        source_book_id = (novel.get("source_book_id", "") if novel else "") or clean_book_id
+        comment_stats = await fetch_paragraph_comments_for_chapters(
+            chapters, source_book_id, settings=dl_settings.model_dump()
+        )
 
     lines = []
     lines.append(f"小说名：{title}")
@@ -1489,15 +1792,24 @@ async def _do_export_txt(
                 lines.append(f"{indent}{text}")
         lines.append("")
 
+        # 3. 段评块（开启段评导出时）：标题/分隔线/说明/条数均按设置渲染
+        if eff_include_comments:
+            from app.services.comment_export import render_txt_chapter_comments
+
+            comment_lines, _cp, _cn = render_txt_chapter_comments(
+                ch, settings=dl_settings.model_dump()
+            )
+            lines.extend(comment_lines)
+            if comment_lines and comment_lines[-1] != "":
+                lines.append("")
+
     with open(file_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines).rstrip() + "\n")
 
     # 若用户开启「导出时同时保存封面图片」，在同目录另存封面图片
     try:
-        from app.services.download_settings_store import get_download_settings
         from app.services.epub_exporter import _download_bytes, _convert_image_compat
 
-        dl_settings = get_download_settings()
         if dl_settings.export_save_cover_image:
             cover_url = (novel.get("cover_url", "") if novel else "") or book_meta.get("cover_url", "")
             if cover_url:
@@ -1514,7 +1826,7 @@ async def _do_export_txt(
     file_size = os.path.getsize(file_path)
     logger.info(f"[Downloader API] TXT 导出成功: {file_path} ({file_size} bytes, {len(chapters)} chapters)")
 
-    return {
+    result = {
         "success": True,
         "file_path": file_path,
         "file_name": safe_filename,
@@ -1522,7 +1834,12 @@ async def _do_export_txt(
         "chapter_count": len(chapters),
         "title": title,
         "author": author,
+        "include_comments": eff_include_comments,
     }
+    if comment_stats is not None:
+        result["comment_stats"] = comment_stats
+    _record_export_task(title, file_path, file_size, len(chapters))
+    return result
 
 
 @router.post("/library/novel/{novel_id}/export-txt")
@@ -1544,6 +1861,7 @@ async def export_novel_txt(
         db = get_novel_database()
         custom_dir = payload.custom_dir if payload else None
         custom_filename = payload.custom_filename if payload else None
+        include_comments = payload.include_comments if payload else None
 
         novel = await db.get_novel(novel_id)
         clean_book_id = str(novel_id).replace("fanqie_", "").strip()
@@ -1592,7 +1910,7 @@ async def export_novel_txt(
                             book_id=source_book_id,
                             max_chapters=0,
                         )
-                        await _do_export_txt(novel_id, custom_dir=custom_dir, custom_filename=custom_filename)
+                        await _do_export_txt(novel_id, custom_dir=custom_dir, custom_filename=custom_filename, include_comments=include_comments)
                         logger.info(f"[Downloader API] 后台自愈+导出完成: 《{title}》")
                     except Exception as e:
                         logger.error(f"[Downloader API] 后台自愈+导出失败: {e}")
@@ -1611,7 +1929,7 @@ async def export_novel_txt(
                 }
 
         # ── 快速路径：无缺失，直接导出 ──
-        return await _do_export_txt(novel_id, custom_dir=custom_dir, custom_filename=custom_filename)
+        return await _do_export_txt(novel_id, custom_dir=custom_dir, custom_filename=custom_filename, include_comments=include_comments)
 
     except HTTPException:
         raise
@@ -2807,13 +3125,26 @@ async def list_exported_txt_files(auth: None = Depends(require_auth)):
                 "kind": "segment" if re.search(r"\(\d+-\d+章\)\.txt$", fn) else "merged",
             })
 
-        for d in sorted(os.listdir(NOVELS_EXPORT_DIR)):
-            sub = os.path.join(NOVELS_EXPORT_DIR, d)
-            if os.path.isdir(sub):
-                for fn in sorted(os.listdir(sub)):
-                    _add(sub, fn, f"{d}/{fn}")
-            elif os.path.isfile(sub):
-                _add(NOVELS_EXPORT_DIR, d, d)
+        from app.services.novel_downloader import configured_download_dir
+
+        _roots = []
+        for _r in (configured_download_dir(), NOVELS_EXPORT_DIR):
+            _rn = os.path.normpath(_r)
+            if _rn not in _roots and os.path.isdir(_rn):
+                _roots.append(_rn)
+        _seen_rel = set()
+        for _root in _roots:
+            for d in sorted(os.listdir(_root)):
+                sub = os.path.join(_root, d)
+                if os.path.isdir(sub):
+                    for fn in sorted(os.listdir(sub)):
+                        if f"{d}/{fn}" in _seen_rel:
+                            continue
+                        _seen_rel.add(f"{d}/{fn}")
+                        _add(sub, fn, f"{d}/{fn}")
+                elif os.path.isfile(sub) and d not in _seen_rel:
+                    _seen_rel.add(d)
+                    _add(_root, d, d)
         files.sort(key=lambda f: (f["file"]))
         return {"code": 0, "message": "success", "data": {"files": files}}
     except Exception as e:
@@ -3017,7 +3348,7 @@ async def set_download_dir_preference(payload: DownloadDirPayload):
 
 @router.get("/preferences/settings")
 async def get_download_export_settings():
-    """获取完整的下载与导出全局设置（段评导出 / EPUB 排版 / 封面与更新 / 重试与通知 / 下载方式）。"""
+    """获取完整的下载与导出全局设置（段评导出 / EPUB 排版 / 封面 / 重试与通知）。"""
     return get_download_settings().model_dump()
 
 
@@ -3059,6 +3390,10 @@ async def save_export_text_file(payload: SaveExportTextPayload):
     except OSError as exc:
         logger.warning(f"[Downloader] 写入导出文件失败 path={target_path}: {exc}")
         raise HTTPException(status_code=500, detail="写入导出文件失败，请检查导出目录权限")
+    try:
+        _record_export_task(safe_name, target_path, os.path.getsize(target_path))
+    except OSError:
+        pass
     return {"success": True, "file_path": target_path, "filename": safe_name}
 
 
@@ -3168,6 +3503,22 @@ async def export_novel_epub_endpoint(novel_id: str, payload: Optional[ExportEpub
         else dl_settings.export_include_comments
     )
 
+    # 段评/书评真抓取喂入（此前端点从不抓，开关开了也不产出）；
+    # 无数据/失败明示进 EPUB 与返回 stats，不假装附带。
+    comment_stats = None
+    if include_comments:
+        from app.services.comment_export import fetch_paragraph_comments_for_chapters
+
+        comment_stats = await fetch_paragraph_comments_for_chapters(
+            chapters_db, source_book_id, settings=dl_settings.model_dump()
+        )
+    book_reviews = None
+    book_reviews_note = ""
+    if dl_settings.epub_include_book_reviews:
+        from app.services.comment_export import fetch_book_reviews
+
+        book_reviews, book_reviews_note = await fetch_book_reviews(source_book_id)
+
     ok = epub_exporter.export_novel_epub(
         output_path=output_path,
         title=title,
@@ -3177,19 +3528,38 @@ async def export_novel_epub_endpoint(novel_id: str, payload: Optional[ExportEpub
         cover_url=cover_url,
         include_comments=include_comments,
         settings=dl_settings.model_dump(),
+        book_reviews=book_reviews,
+        book_reviews_note=book_reviews_note,
     )
 
     if not ok:
         raise HTTPException(status_code=500, detail="EPUB 电子书生成失败")
 
     file_size = os.path.getsize(output_path) if os.path.exists(output_path) else 0
-    return {
+    # 完整性如实回报：残本导出不许冒充全本
+    _total = int((novel or {}).get("total_chapters") or 0)
+    _empty = sum(1 for c in chapters_db if not str(c.get("content") or "").strip())
+    _missing = max(0, _total - len(chapters_db)) if _total else 0
+    result = {
         "success": True,
         "file_path": output_path,
         "file_name": filename,
         "file_size": file_size,
         "chapter_count": len(chapters_db),
+        "total_chapters": _total or None,
+        "missing_chapters": _missing,
+        "empty_chapters": _empty,
+        "complete": _missing == 0 and _empty == 0,
+        "include_comments": include_comments,
     }
+    if comment_stats is not None:
+        result["comment_stats"] = comment_stats
+    if dl_settings.epub_include_book_reviews:
+        result["book_reviews_count"] = len(book_reviews or [])
+        if book_reviews_note:
+            result["book_reviews_note"] = book_reviews_note
+    _record_export_task(title, output_path, file_size, len(chapters_db))
+    return result
 
 
 class OpenFolderPayload(BaseModel):
@@ -3197,10 +3567,15 @@ class OpenFolderPayload(BaseModel):
 
 
 @router.post("/preferences/open-folder")
-async def open_folder_endpoint(payload: Optional[OpenFolderPayload] = None):
+async def open_folder_endpoint(payload: Optional[OpenFolderPayload] = None, auth: None = Depends(require_auth)):
     """在操作系统资源管理器中打开指定目录（默认下载目录）"""
     target_dir = (payload and payload.folder_path) or _get_configured_download_dir()
+    if os.path.isfile(target_dir):
+        raise HTTPException(status_code=400, detail="目标是文件而不是文件夹，已拒绝打开")
     if not os.path.exists(target_dir):
+        # 只允许自动创建下载目录本身，任意路径不存在就明示，不替调用方建目录
+        if os.path.normpath(target_dir) != os.path.normpath(_get_configured_download_dir()):
+            raise HTTPException(status_code=404, detail=f"目录不存在: {target_dir}")
         try:
             os.makedirs(target_dir, exist_ok=True)
         except Exception as e:
@@ -3226,7 +3601,7 @@ class ImportBookshelfPayload(BaseModel):
 
 
 @router.post("/library/novel/{novel_id}/import-to-bookshelf")
-async def import_novel_to_bookshelf(novel_id: str, payload: Optional[ImportBookshelfPayload] = None):
+async def import_novel_to_bookshelf(novel_id: str, payload: Optional[ImportBookshelfPayload] = None, auth: None = Depends(require_auth)):
     """
     将下载/离线的小说完整导入至软件本地正式工作台书架中。
     自动在主库创建作品记录并批量写入所有已解析章节，可直接用于 AI 拆书、分析与写作改写。
@@ -3384,7 +3759,7 @@ async def import_novel_to_bookshelf(novel_id: str, payload: Optional[ImportBooks
 
 
 @router.get("/library/offline-books")
-async def list_offline_books_endpoint():
+async def list_offline_books_endpoint(auth: None = Depends(require_auth)):
     """扫描宿主机中所有由 Fanqie Downloader 离线保存的完整小说"""
     from app.services.fanqie_app_client import fanqie_app_client
     books = fanqie_app_client.list_all_offline_books()
@@ -3396,7 +3771,7 @@ class BatchImportOfflinePayload(BaseModel):
 
 
 @router.post("/library/offline-books/batch-import")
-async def batch_import_offline_books(payload: BatchImportOfflinePayload):
+async def batch_import_offline_books(payload: BatchImportOfflinePayload, auth: None = Depends(require_auth)):
     """批量将多个离线小说导入工作台主书架中"""
     results = []
     errors = []

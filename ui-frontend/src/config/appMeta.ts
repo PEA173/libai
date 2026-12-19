@@ -5,7 +5,10 @@
 export const APP_FULL_NAME = '梨白 · 笔最好使';
 export const APP_SHORT_NAME = '梨白';
 export const APP_TAGLINE = 'AI 小说创作工作台';
-export const APP_VERSION_FALLBACK = '1.0.0';
+declare const __APP_VERSION__: string | undefined;
+/** 构建注入的真实版本（vite 读 desktop/package.json）；桌面壳 getAppInfo 优先。 */
+export const APP_VERSION_FALLBACK =
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '未知';
 
 export const GITHUB_OWNER = 'PEA173';
 export const GITHUB_REPO = 'libai';

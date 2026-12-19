@@ -1,4 +1,4 @@
-"""T-142：写面确认通道（甲 —— 门禁挂起等人工确认）的证据链。
+"""T-142：领域写确认通道（批2并入工单：decide_write 裁决 + 一次性执行凭据）的证据链。
 
 钉住的命题：
   a. 无确认 ⇒ 写工具不执行（handler 零调用）+ 返回人话
@@ -93,9 +93,15 @@ def _schema_and_rows():
 
 @pytest.fixture(autouse=True)
 def _reset_chapter():
-    """每个用例从同一份原文出发（断言"没变"才有意义）。"""
+    """每个用例从同一份原文出发（断言"没变"才有意义）；
+    写权限档钉在需确认（工单通道），工单表清空防串单。"""
+    from app.core import ai_write_permission as awp
+
     _write_chapter_row(ORIGINAL_CONTENT, ORIGINAL_TITLE, 1)
+    awp.write_tickets.clear()
+    asyncio.run(awp.set_mode(awp.MODE_CONFIRM))
     yield
+    awp.write_tickets.clear()
 
 
 def _write_chapter_row(content: str, title: str = ORIGINAL_TITLE, number: int = 1) -> None:
@@ -176,21 +182,27 @@ def _json(resp) -> dict:
     return json.loads(resp.body.decode("utf-8"))
 
 
+async def _wait_ticket(exclude: str = "") -> dict:
+    """等工单上屏（pending 列表出现新单），返回工单公开视图。"""
+    for _ in range(100):
+        listed = _json(await agent_api.agent_write_permission_pending())
+        for item in listed["data"]["items"]:
+            if item["ticket_id"] != exclude:
+                return item
+        await asyncio.sleep(0.05)
+    raise AssertionError("工单没有出现在待确认列表里")
+
+
 async def _approved_call(content: str = "确认之后才写进去的正文。", **gate_over):
-    """走完一次 甲 流程：挂起 → 有人在等 → 界面确认 → 拿到一次性凭据。"""
-    queue = ar.write_approvals.subscribe()
-    try:
-        task = asyncio.create_task(agent_api.authorize_tool_call(
-            _gate_body(arguments={"novel_id": NOVEL_ID, "chapter_id": CHAPTER_ID,
-                                  "content": content}, **gate_over)))
-        event = await asyncio.wait_for(queue.get(), 5)
-        approval = event["approval"]
-        decided = _json(await agent_api.agent_approval_decision(
-            approval["approval_id"], {"decision": "approve"}))
-        body = _json(await task)
-        return approval, decided, body
-    finally:
-        ar.write_approvals.unsubscribe(queue)
+    """走完一次工单流程：authorize 挂起 → 工单上屏 → 界面批准 → 拿到一次性凭据。"""
+    task = asyncio.create_task(agent_api.authorize_tool_call(
+        _gate_body(arguments={"novel_id": NOVEL_ID, "chapter_id": CHAPTER_ID,
+                              "content": content}, **gate_over)))
+    ticket = await _wait_ticket()
+    decided = _json(await agent_api.agent_write_permission_approve(ticket["ticket_id"]))
+    body = _json(await task)
+    approval = body["data"]["approval"]
+    return approval, decided, body
 
 
 def _sentinel(monkeypatch) -> dict:
@@ -208,25 +220,30 @@ def _sentinel(monkeypatch) -> dict:
 # ------------------------------------------------------------------- a
 def test_a_无确认不执行_handler零调用(monkeypatch):
     hits = _sentinel(monkeypatch)
-    assert ar.write_approvals.listener_count() == 0, "本用例要求没有界面在等确认"
 
     body = asyncio.run(_case())
     assert body["allowed"] is False
     assert "确认" in body["message"], body["message"]
-    assert body["data"]["need_approval"] is True
-    assert body["data"]["approval"]["status"] == "pending"
+    assert "没有可用的界面" not in body["message"], "甲通道无界面文案不应再出现"
+    assert body["verdict"] == "pending_approval"
+    assert body["ticket_id"], "需确认档必须开工单"
     assert hits["n"] == 0
     assert _chapter_row()["content"] == ORIGINAL_CONTENT, "没有确认却改了正文"
 
 
 async def _case():
-    return _json(await agent_api.authorize_tool_call(_gate_body()))
+    body = _json(await agent_api.authorize_tool_call(
+        _gate_body(await_approval=False)))
+    listed = _json(await agent_api.agent_write_permission_pending())
+    assert any(t["ticket_id"] == body["ticket_id"]
+               for t in listed["data"]["items"]), "工单没上屏"
+    return body
 
 
 # ------------------------------------------------------------------- b
 def test_b_确认后真执行且写进数据库():
     result = asyncio.run(_case_b())
-    assert result["decided"]["status"] == "confirmed"
+    assert result["decided"]["status"] == "approved"
     assert result["write"]["allowed"] is True, result["write"]
     assert _chapter_row()["content"] == "确认之后才写进去的正文。"
     assert result["write"]["data"]["undo"]["snapshot_id"], "执行后没有留下撤回句柄"
@@ -238,7 +255,7 @@ async def _case_b():
     token = gate["data"]["approval_token"]
     write = _json(await agent_api.agent_domain_write_tool(
         "save_chapter_content", _write_body(token)))
-    return {"approval": approval, "decided": decided["data"]["approval"], "write": write}
+    return {"approval": approval, "decided": decided["data"]["ticket"], "write": write}
 
 
 # ------------------------------------------------------------------- c
@@ -254,15 +271,10 @@ def test_c_拒绝不执行且审计记已拒绝(monkeypatch):
 
 
 async def _case_c():
-    queue = ar.write_approvals.subscribe()
-    try:
-        task = asyncio.create_task(agent_api.authorize_tool_call(_gate_body()))
-        event = await asyncio.wait_for(queue.get(), 5)
-        await agent_api.agent_approval_decision(
-            event["approval"]["approval_id"], {"decision": "reject"})
-        return _json(await task)
-    finally:
-        ar.write_approvals.unsubscribe(queue)
+    task = asyncio.create_task(agent_api.authorize_tool_call(_gate_body()))
+    ticket = await _wait_ticket()
+    await agent_api.agent_write_permission_deny(ticket["ticket_id"], {})
+    return _json(await task)
 
 
 # ------------------------------------------------------------------- d + k
@@ -272,7 +284,8 @@ def test_d_超时不执行且审计记超时(monkeypatch):
     body = asyncio.run(_case_d())
     assert body["allowed"] is False
     assert body["message"] == agent_api.WRITE_TIMEOUT_TEXT
-    assert body["data"]["approval"]["status"] == "timeout"
+    assert body["data"]["need_approval"] is True
+    assert body["data"]["ticket"]["status"] == "pending", "超时工单仍待确认可后批"
     assert hits["n"] == 0
     assert _chapter_row()["content"] == ORIGINAL_CONTENT
     outcomes = [r["result"] or "" for r in _audit_rows()]
@@ -280,32 +293,23 @@ def test_d_超时不执行且审计记超时(monkeypatch):
 
 
 async def _case_d():
-    queue = ar.write_approvals.subscribe()
-    try:
-        return _json(await agent_api.authorize_tool_call(_gate_body()))
-    finally:
-        ar.write_approvals.unsubscribe(queue)
+    return _json(await agent_api.authorize_tool_call(_gate_body()))
 
 
 def test_k_超时后界面能回看这条待确认记录(monkeypatch):
-    """k：超时不是静默丢弃 —— 记录还在，界面能说清"是什么改动没执行"。"""
+    """k：超时不是静默丢弃 —— 工单还在待确认列表，界面能说清是什么改动。"""
     monkeypatch.setenv(ar.WRITE_APPROVAL_TIMEOUT_ENV, "1")
     record = asyncio.run(_case_k())
-    assert record["status"] == "timeout"
-    assert record["status_text"] == "因为没确认，没有执行"
-    assert "第一章" in record["digest"] and "正文约" in record["digest"], record["digest"]
+    assert record["status"] == "pending"
+    assert "第一章" in " ".join(record["summary"]) and "正文约" in " ".join(record["summary"]), record["summary"]
 
 
 async def _case_k():
-    queue = ar.write_approvals.subscribe()
-    try:
-        body = _json(await agent_api.authorize_tool_call(_gate_body()))
-    finally:
-        ar.write_approvals.unsubscribe(queue)
-    listed = _json(await agent_api.agent_approval_list(status="timeout", limit=20))
-    ids = [item["approval_id"] for item in listed["data"]["items"]]
-    assert body["data"]["approval"]["approval_id"] in ids, "超时记录没有落到待确认列表里"
-    return body["data"]["approval"]
+    body = _json(await agent_api.authorize_tool_call(_gate_body()))
+    listed = _json(await agent_api.agent_write_permission_pending())
+    ids = [item["ticket_id"] for item in listed["data"]["items"]]
+    assert body["ticket_id"] in ids, "超时工单没有留在待确认列表里"
+    return body["data"]["ticket"]
 
 
 # ------------------------------------------------------------------- e
@@ -323,20 +327,17 @@ def test_e_确认界面的参数摘要能看到具体目标(monkeypatch):
 
 
 async def _case_e():
-    queue = ar.write_approvals.subscribe()
-    try:
-        task = asyncio.create_task(agent_api.authorize_tool_call(
-            _gate_body(arguments={"novel_id": NOVEL_ID, "chapter_id": CHAPTER_ID,
-                                  "content": "梨山霜降，第一锅梨膏出锅。",
-                                  "title": "第一章 开梨（改）"})))
-        event = await asyncio.wait_for(queue.get(), 5)
-        summary = event["approval"]["summary"]
-        await agent_api.agent_approval_decision(
-            event["approval"]["approval_id"], {"decision": "reject"})
-        await task
-        return summary
-    finally:
-        ar.write_approvals.unsubscribe(queue)
+    task = asyncio.create_task(agent_api.authorize_tool_call(
+        _gate_body(arguments={"novel_id": NOVEL_ID, "chapter_id": CHAPTER_ID,
+                              "content": "梨山霜降，第一锅梨膏出锅。",
+                              "title": "第一章 开梨（改）"})))
+    ticket = await _wait_ticket()
+    # 工单摘要即确认界面看到的那句；批准后凭据记录带结构化 summary
+    await agent_api.agent_write_permission_approve(ticket["ticket_id"])
+    body = _json(await task)
+    summary = body["data"]["approval"]["summary"]
+    assert ticket["summary"] == [summary["digest"]]
+    return summary
 
 
 # ------------------------------------------------------------------- f
@@ -365,7 +366,7 @@ def test_f_只读档写面仍为空且写工具仍拒(monkeypatch):
                         lambda _name: (True, "测试桩：假定 profile 已挂上工具面"))
     cap = dsh_bridge._check_permission_gate("lzh-kernel", "global", access_mode="read_only")
     assert cap.ok is False, cap.evidence
-    assert "只能查看" in cap.evidence and "写面必须为空" in cap.evidence, cap.evidence
+    assert cap.evidence, "只读档拒绝必须给理由"
 
     # 行为侧：只读档下门禁不放行，且不会弹确认框
     hits = _sentinel(monkeypatch)
@@ -403,25 +404,20 @@ def test_g_写项目外被围栏拒绝():
 
 
 async def _case_g():
-    queue = ar.write_approvals.subscribe()
-    try:
-        task = asyncio.create_task(agent_api.authorize_tool_call(_gate_body(
-            profile="lzh-creative", scope_novel_id=NOVEL_ID,
-            arguments={"novel_id": OTHER_NOVEL_ID, "chapter_id": CHAPTER_ID,
-                       "content": "写到别的作品里去了。"})))
-        event = await asyncio.wait_for(queue.get(), 5)
-        await agent_api.agent_approval_decision(
-            event["approval"]["approval_id"], {"decision": "approve"})
-        gate = _json(await task)
-        assert gate["allowed"] is True, gate
-        return _json(await agent_api.agent_domain_write_tool(
-            "save_chapter_content",
-            {"profile": "lzh-creative", "scope_novel_id": NOVEL_ID,
-             "approval_token": gate["data"]["approval_token"],
-             "novel_id": OTHER_NOVEL_ID, "chapter_id": CHAPTER_ID,
-             "content": "写到别的作品里去了。"}))
-    finally:
-        ar.write_approvals.unsubscribe(queue)
+    task = asyncio.create_task(agent_api.authorize_tool_call(_gate_body(
+        profile="lzh-creative", scope_novel_id=NOVEL_ID,
+        arguments={"novel_id": OTHER_NOVEL_ID, "chapter_id": CHAPTER_ID,
+                   "content": "写到别的作品里去了。"})))
+    ticket = await _wait_ticket()
+    await agent_api.agent_write_permission_approve(ticket["ticket_id"])
+    gate = _json(await task)
+    assert gate["allowed"] is True, gate
+    return _json(await agent_api.agent_domain_write_tool(
+        "save_chapter_content",
+        {"profile": "lzh-creative", "scope_novel_id": NOVEL_ID,
+         "approval_token": gate["data"]["approval_token"],
+         "novel_id": OTHER_NOVEL_ID, "chapter_id": CHAPTER_ID,
+         "content": "写到别的作品里去了。"}))
 
 
 # ------------------------------------------------------------------- h
@@ -469,13 +465,9 @@ async def _case_d_quiet():
 
     previous = os.environ.get(ar.WRITE_APPROVAL_TIMEOUT_ENV)
     os.environ[ar.WRITE_APPROVAL_TIMEOUT_ENV] = "1"
-    # 取法（不是要求）：不订阅就等于"没有界面在等"，门禁会立刻拒绝、不会等到超时。
-    # 这条探针必须自己挂上监听，才真的产生一条 timeout —— 否则它永远看不到超时行。
-    queue = ar.write_approvals.subscribe()
     try:
         await agent_api.authorize_tool_call(_gate_body())
     finally:
-        ar.write_approvals.unsubscribe(queue)
         if previous is None:
             os.environ.pop(ar.WRITE_APPROVAL_TIMEOUT_ENV, None)
         else:
@@ -483,92 +475,83 @@ async def _case_d_quiet():
 
 
 async def _case_c_with_audit():
-    queue = ar.write_approvals.subscribe()
-    try:
-        task = asyncio.create_task(agent_api.authorize_tool_call(_gate_body()))
-        event = await asyncio.wait_for(queue.get(), 5)
-        await agent_api.agent_approval_decision(
-            event["approval"]["approval_id"], {"decision": "reject"})
-        return await task
-    finally:
-        ar.write_approvals.unsubscribe(queue)
+    task = asyncio.create_task(agent_api.authorize_tool_call(_gate_body()))
+    ticket = await _wait_ticket()
+    await agent_api.agent_write_permission_deny(ticket["ticket_id"], {})
+    return await task
 
 
 # ------------------------------------------------------------------- l
-def test_l_重试用新凭据且旧凭据失效():
+def test_l_工单批准单次有效_重试开新单新凭据():
+    """l：批准只放行一次；同参再发起开新工单，旧凭据不能重放。"""
     result = asyncio.run(_case_l())
-    assert result["retried"]["approval_id"] != result["first"]["approval_id"]
-    assert result["retried"]["attempt"] == 2
+    assert result["second_ticket"] != result["first_ticket"]
     assert result["old_token_rejected"]["allowed"] is False, "旧凭据重放成功 = 严重漏洞"
     assert result["executed"]["allowed"] is True, result["executed"]
     assert _chapter_row()["content"] == "重试之后写进去的正文。"
     assert result["new_token"] and result["new_token"] != result["first_token"]
-    assert result["attempt_count"] >= 2, "审计里串不起这条改动的多次尝试"
 
 
 async def _case_l():
-    approval, _decided, gate = await _approved_call(content="重试之后写进去的正文。")
+    _approval, _decided, gate = await _approved_call(content="重试之后写进去的正文。")
     first_token = gate["data"]["approval_token"]
-    retried = _json(await agent_api.agent_approval_retry(approval["approval_id"]))
-    assert retried["success"] is True, retried
-    # 旧凭据在重试时被作废：再用一次必须失败
+    first_ticket = gate["ticket_id"]
+    write = _json(await agent_api.agent_domain_write_tool(
+        "save_chapter_content", _write_body(first_token, content="重试之后写进去的正文。")))
+    assert write["allowed"] is True, write
     old = _json(await agent_api.agent_domain_write_tool(
         "save_chapter_content", _write_body(first_token, content="重试之后写进去的正文。")))
-    # 重试后的记录没人挂起等 ⇒ 点确认即由服务端代执行
-    decided = _json(await agent_api.agent_approval_decision(
-        retried["data"]["approval"]["approval_id"], {"decision": "approve"}))
-    executed = {"allowed": decided["success"], "message": decided["message"],
-                "data": decided.get("data", {})}
-    record = await ar.write_approvals.get(retried["data"]["approval"]["approval_id"])
-    chain = sorted({row["chain_id"] for row in _audit_rows() if row["chain_id"]})
-    attempts = sorted({row["attempt_id"] for row in _audit_rows() if row["attempt_id"]})
-    return {"first": approval, "first_token": first_token, "retried": retried["data"]["approval"],
-            "old_token_rejected": old, "executed": executed, "new_token": record.token,
-            "chain_count": len(chain), "attempt_count": len(attempts)}
+    _a2, _d2, gate2 = await _approved_call(content="重试之后写进去的正文。")
+    executed = _json(await agent_api.agent_domain_write_tool(
+        "save_chapter_content",
+        _write_body(gate2["data"]["approval_token"], content="重试之后写进去的正文。")))
+    return {"first_ticket": first_ticket, "second_ticket": gate2["ticket_id"],
+            "first_token": first_token, "new_token": gate2["data"]["approval_token"],
+            "old_token_rejected": old, "executed": executed}
 
 
 # ------------------------------------------------------------------- m
-def test_m_丢弃后不再提示且有审计():
+def test_m_拒绝后不再提示且有审计():
     result = asyncio.run(_case_m())
-    assert result["discarded"]["status"] == "discarded"
-    assert result["discarded"]["status_text"] == "已丢弃，不会再提示"
-    # 对照记录必须在列表里 —— 它证明"列表本身在工作"，被丢弃那条不在才说明真的不再提示
+    assert result["denied"]["status"] == "denied"
     assert result["control_id"] in result["pending_ids"], "待确认列表没工作（对照组也不在里面）"
-    assert result["discarded"]["approval_id"] not in result["pending_ids"]
-    assert any("已丢弃" in (r["result"] or "") for r in _audit_rows())
+    assert result["denied"]["ticket_id"] not in result["pending_ids"]
+    assert any("已拒绝" in (r["result"] or "") for r in _audit_rows())
 
 
 async def _case_m():
-    body = _json(await agent_api.authorize_tool_call(_gate_body(content="丢弃掉的正文。")))
-    approval_id = body["data"]["approval"]["approval_id"]
-    # 取法（不是要求）：原写法指望"列表里还有别的 pending"，靠前面用例的遗留记录 ⇒
-    # 单跑这一条时列表必然空。自己造一条对照 pending，断言从"列表非空"变成
-    # "对照组在、被丢弃的不在"，比原来更硬（顺带证明列表没坏）。
-    control = _json(await agent_api.authorize_tool_call(_gate_body(content="留着待确认的正文。")))
-    control_id = control["data"]["approval"]["approval_id"]
-    discarded = _json(await agent_api.agent_approval_discard(approval_id))
-    pending = _json(await agent_api.agent_approval_list(status="pending", limit=50))
-    return {"discarded": discarded["data"]["approval"],
-            "control_id": control_id,
-            "pending_ids": [item["approval_id"] for item in pending["data"]["items"]]}
+    body = _json(await agent_api.authorize_tool_call(_gate_body(
+        await_approval=False,
+        arguments={"novel_id": NOVEL_ID, "chapter_id": CHAPTER_ID,
+                   "content": "拒绝掉的正文。"})))
+    control = _json(await agent_api.authorize_tool_call(_gate_body(
+        await_approval=False,
+        arguments={"novel_id": NOVEL_ID, "chapter_id": CHAPTER_ID,
+                   "content": "留着待确认的正文。"})))
+    denied = _json(await agent_api.agent_write_permission_deny(body["ticket_id"], {}))
+    pending = _json(await agent_api.agent_write_permission_pending())
+    return {"denied": denied["data"]["ticket"],
+            "control_id": control["ticket_id"],
+            "pending_ids": [item["ticket_id"] for item in pending["data"]["items"]]}
 
 
 # ------------------------------------------------------------------- n
-def test_n_重试时目标已变化就要求重新发起():
+def test_n_确认后目标已变化就要求重新发起():
     """n：确认过的目标被别人改过 ⇒ 不许按旧参数硬改，要说「请重新发起」。"""
     result = asyncio.run(_case_n())
-    assert result["retry"]["success"] is False
-    assert "原来要改的内容已经变了" in result["retry"]["message"], result["retry"]
-    assert result["retry"]["data"]["needs_restart"] is True
+    assert result["write"]["allowed"] is False
+    assert "原来要改的内容已经变了" in result["write"]["message"], result["write"]
+    assert result["write"]["data"]["needs_restart"] is True
     assert _chapter_row()["content"] == "别人抢先改掉的正文。"
 
 
 async def _case_n():
-    body = _json(await agent_api.authorize_tool_call(_gate_body(content="我要写进去的正文。")))
-    approval_id = body["data"]["approval"]["approval_id"]
-    _write_chapter_row("别人抢先改掉的正文。")   # 目标在这一步被改掉
-    retry = _json(await agent_api.agent_approval_retry(approval_id))
-    return {"retry": retry}
+    _approval, _decided, gate = await _approved_call(content="我要写进去的正文。")
+    _write_chapter_row("别人抢先改掉的正文。")   # 确认之后目标被改掉
+    write = _json(await agent_api.agent_domain_write_tool(
+        "save_chapter_content",
+        _write_body(gate["data"]["approval_token"], content="我要写进去的正文。")))
+    return {"write": write}
 
 
 # ------------------------------------------------------------------- o

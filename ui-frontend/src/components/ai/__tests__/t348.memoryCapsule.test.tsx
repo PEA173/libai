@@ -27,7 +27,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  AI_MEMORY_ENTRY_HINT,
   MEMORY_CAPSULE,
   MEMORY_CAPSULE_CLOSE,
   MEMORY_CAPSULE_SEARCH_PLACEHOLDER,
@@ -43,7 +42,6 @@ import {
   MEMORY_POPOVER_VIEWPORT_PAD,
   MEMORY_POPOVER_WIDTH,
 } from '../MemoryCapsule';
-import { ASSISTANT_HEADER_TOOLS, AssistantHeaderTools } from '../AssistantHeaderTools';
 import { ScrollToLatestButton, SCROLL_TO_LATEST_BOTTOM } from '../ScrollToLatestButton';
 import { AgentActionBottomDock } from '../InlineActionConfirmCard';
 
@@ -78,10 +76,9 @@ afterEach(() => cleanup());
 /* ==================== a. 图标语义 ==================== */
 
 describe('a 图标：书签 + 星，不是书/文档', () => {
-  it('头部目录里的「记忆」用的是共享图标组件，不再内联书形 SVG', () => {
+  it('记忆已不在头部目录（入口在各面板 ⋯ 菜单），目录不许再内联书形 SVG', () => {
     const catalog = read('components/ai/AssistantHeaderTools.tsx');
-    expect(catalog).toContain('MemoryCapsuleIcon');
-    // 老图标（翻开的书）两段 path 都不许再出现在目录里
+    expect(catalog).not.toContain('MemoryCapsuleIcon');
     expect(catalog).not.toContain('M2 3h6a4 4 0 0 1 4 4v14');
     expect(catalog).not.toContain('M22 3h-6a4 4 0 0 0-4 4v14');
   });
@@ -96,39 +93,6 @@ describe('a 图标：书签 + 星，不是书/文档', () => {
     for (const bookPath of ['M2 3h6a4 4 0 0 1 4 4v14', 'M14 2H6a2 2 0 0 0-2 2v16']) {
       expect(src, `记忆图标不应再画书：${bookPath}`).not.toContain(bookPath);
     }
-  });
-
-  it('渲染出来的记忆图标带 bookmark-star 标记；其它工具图标仍是同一套 15px / 描边 2', () => {
-    render(<AssistantHeaderTools tools={['memory', 'search']} handlers={{ memory: () => {}, search: () => {} }} />);
-    const memBtn = document.querySelector('[data-tool="memory"]') as HTMLElement;
-    const icon = memBtn.querySelector('svg[data-memory-icon="bookmark-star"]') as SVGElement;
-    expect(icon).toBeTruthy();
-    expect(icon.getAttribute('width')).toBe('15');
-    expect(icon.getAttribute('stroke-width')).toBe('2');
-    expect(icon.getAttribute('stroke')).toBe('currentColor');
-
-    // 与隔壁工具图标同尺寸同描边 —— 视觉权重一致
-    const searchIcon = document.querySelector('[data-tool="search"] svg') as SVGElement;
-    expect(searchIcon.getAttribute('width')).toBe(icon.getAttribute('width'));
-    expect(searchIcon.getAttribute('stroke-width')).toBe(icon.getAttribute('stroke-width'));
-    expect(searchIcon.getAttribute('stroke')).toBe(icon.getAttribute('stroke'));
-  });
-
-  it('悬停是「点了会发生什么」，面板名仍是「记忆胶囊」（两句话都来自 plainCopy）', () => {
-    render(<AssistantHeaderTools tools={['memory']} handlers={{ memory: () => {} }} />);
-    const btn = document.querySelector('[data-tool="memory"]') as HTMLElement;
-    /* T-213：悬停提示写「点了会发生什么」而不是「它叫什么」——「记忆胶囊」是名词，
-       说不出点开能看到什么，所以悬停取共享件那句人话（与三处面板的记忆入口同一个名字来源）。
-       T-348 要的「点开后与按钮对得上」改由弹层标题保证：标题仍是 MEMORY_CAPSULE。 */
-    expect(btn.getAttribute('data-tooltip')).toBe(AI_MEMORY_ENTRY_HINT);
-    // 无障碍名照旧非空且是人话（T-213 a：纯图标控件必须有可读名）
-    expect(btn.getAttribute('aria-label')).toBe(AI_MEMORY_ENTRY_HINT);
-    expect(AI_MEMORY_ENTRY_HINT).toBe('看它记住的关键设定与结论');
-    expect(MEMORY_CAPSULE).toBe('记忆胶囊');
-    // 目录里的规格也指向同一条文案（不是各处手打的字符串）
-    expect(ASSISTANT_HEADER_TOOLS.memory.tooltip).toBe(AI_MEMORY_ENTRY_HINT);
-    // 已经打开时说「再点一下会发生什么」，不是把名字重复一遍
-    expect(ASSISTANT_HEADER_TOOLS.memory.tooltipActive).toBe(MEMORY_CAPSULE_CLOSE);
   });
 
   it('触发器按钮同样带这句名字（读屏可达）', () => {

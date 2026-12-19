@@ -1,5 +1,8 @@
 """
-chat_archive_service.py — 单书专属文件夹持久化对话（Local-First）
+chat_archive_service.py — 会话磁盘归档（备份）+ 真源落库入口
+
+批4 P1-3：会话单一真源是服务端 chat_sessions/chat_messages
+（app.core.session_canonical）；本模块的磁盘 JSON/MD 只是人类可读备份。
 
 设计理念:
   对话上下文不再仅依赖前端 localStorage，落盘到书籍专属工作区目录:
@@ -181,51 +184,22 @@ async def persist_chat_turn(
     novel_id: Optional[str] = None,
     title: str = "",
     model: str = "",
+    scope_key: str = "global",
+    turn_key: str = "",
+    meta: Optional[dict] = None,
+    db_path: Any = None,
 ) -> bool:
-    """服务端会话收编（P1 基座）：把一轮对话（用户提问 + 助手回答）写入 SQLite。
+    """一轮对话落会话单一真源（chat_sessions/chat_messages，批4 P1-3）。
 
-    chat_sessions 主键是自增整数而前端会话键是 uuid——用 session_key 列映射前端键，
-    消息行仍挂内部 id（外键不变）。这是「会话真相收编服务端」的第一步：
-    有了服务端逐轮流水，P3 才能做服务端续聊与跨端历史。
-
-    纪律：
-      - session_id 为空 → 返回 False（前端没接入服务端会话就不落库，不编造）；
-      - 持久化是旁路：任何失败只记日志返回 False，绝不抛给对话链路。
+    幂等：turn_key 相同重复调用不重复落行（msg_key 唯一）；
+    磁盘归档（flush_session）只是人类可读备份，不是真源。
+    session_id 为空返回 False；失败只记日志，绝不抛给对话链路。
     """
-    key = str(session_id or "").strip()
-    if not key or not (user_message or "").strip() or not (assistant_message or "").strip():
-        return False
-    try:
-        from app.core.database import get_standalone_db
-        db = await get_standalone_db()
-        try:
-            now = datetime.now().isoformat()
-            cursor = await db.execute(
-                "SELECT id FROM chat_sessions WHERE session_key = ?", (key,)
-            )
-            row = await cursor.fetchone()
-            if row:
-                chat_pk = row[0]
-            else:
-                cursor = await db.execute(
-                    "INSERT INTO chat_sessions (title, novel_id, model, session_key, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (title or "新对话", novel_id, model or "", key, now, now),
-                )
-                chat_pk = cursor.lastrowid
-            for role, content in (("user", user_message), ("assistant", assistant_message)):
-                await db.execute(
-                    "INSERT INTO chat_messages (session_id, role, content, model, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (chat_pk, role, content, model or "", now),
-                )
-            await db.execute(
-                "UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, chat_pk)
-            )
-            await db.commit()
-            return True
-        finally:
-            await db.close()
-    except Exception as e:
-        logger.warning(f"[ChatPersist] 会话轮次落库失败（旁路，不影响对话）: {e}")
-        return False
+    import asyncio
+
+    from app.core.session_canonical import persist_turn_sync
+
+    return await asyncio.to_thread(
+        persist_turn_sync, str(session_id or ""), user_message,
+        assistant_message, novel_id=novel_id, title=title, model=model,
+        scope_key=scope_key, turn_key=turn_key, meta=meta, db_path=db_path)

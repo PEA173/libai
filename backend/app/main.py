@@ -116,6 +116,11 @@ from app.api.v1.pipeline import router as pipeline_router
 from app.api.novel import router as novel_router
 
 from app.api.ai import router as ai_router
+from app.api.memory_center import router as memory_center_router
+from app.api.persona_center import router as persona_center_router
+from app.api.story_ledger import router as story_ledger_router
+from app.api.connectors_center import router as connectors_center_router
+from app.api.growth_center import router as growth_center_router
 
 from app.api.chat import router as chat_router
 # T-217：三个入口（全局/孵化/创作面板）统一对话线程落库
@@ -1394,6 +1399,11 @@ app.include_router(pipeline_router, prefix="/api/v1", include_in_schema=False)
 app.include_router(novel_router, prefix="/api")
 
 app.include_router(ai_router, prefix="/api")
+app.include_router(memory_center_router, prefix="/api")
+app.include_router(persona_center_router, prefix="/api")
+app.include_router(story_ledger_router, prefix="/api")
+app.include_router(connectors_center_router, prefix="/api")
+app.include_router(growth_center_router, prefix="/api")
 
 app.include_router(chat_router, prefix="/api")
 app.include_router(chat_threads_router, prefix="/api")
@@ -1532,6 +1542,8 @@ _DEFERRED_ROUTER_MODULES = (
     "app.reader_v2.api.router",
 
     "app.reader_v2.api.websocket",
+    "app.api.sd_engine",
+    "app.api.platform_auth",
 
 )
 
@@ -1548,6 +1560,8 @@ def _preimport_deferred_router_modules() -> None:
     failures = []
 
     for module_name in _DEFERRED_ROUTER_MODULES:
+        if module_name == "app.api.creation" and not _creation_pipeline_enabled():
+            continue
 
         m_start = _time.perf_counter()
 
@@ -1633,297 +1647,108 @@ async def _add_llm_learn_skills_generated_column() -> None:
 _deferred_routers_mounted = False
 
 
+_DEFERRED_ROUTER_TABLE = (
+    ('app.api.creative', 'router', '/api', False, True),
+    ('app.api.v1.ranking_search', 'router', '/api/v1', False, False),
+    ('app.api.v1.ranking_fanqie_search', 'router', '/api/v1', False, False),
+    ('app.api.ranking', 'router', '/api', False, True),
+    ('app.api.ranking', 'router', '/api/v1', False, False),
+    ('app.api.billing', 'router', '/api', False, True),
+    ('app.api.book', 'router', '/api', False, True),
+    ('app.api.tasks', 'router', '/api', False, True),
+    ('app.api.discovery', 'router', '/api', False, True),
+    ('app.api.guard', 'router', '/api', False, True),
+    ('app.api.presets', 'router', '/api', False, True),
+    ('app.api.search', 'router', '/api', False, True),
+    ('app.api.agent', 'agent_router', '/api', False, True),
+    ('app.api.v1.memory_engine', 'router', '/api/v1', False, False),
+    ('app.api.v1.meme_export', 'router', '/api/v1', False, False),
+    ('app.api.v1.inspiration', 'router', '/api/v1', False, False),
+    ('app.api.v1.fusion', 'router', '/api/v1', False, False),
+    ('app.api.enhancement', 'router', '/api', False, True),
+    ('app.api.drama', 'router', '/api', False, True),
+    ('app.api.thesis', 'router', '/api', False, True),
+    ('app.world_model.api', 'router', '/api', False, True),
+    ('app.api.book', 'exports_download_router', '/api', False, True),
+    ('app.api.meme', 'router', '/api', False, True),
+    ('app.api.meme3', 'router', '/api', False, True),
+    ('app.api.melt', 'router', '/api', False, True),
+    ('app.api.policy', 'router', '/api', False, True),
+    ('app.api.narrative', 'router', '/api', False, True),
+    ('app.api.ollama', 'router', '/api', False, True),
+    ('app.api.cover', 'router', '/api', False, True),
+    ('app.api.sd_engine', 'router', '/api', True, True),
+    ('app.api.group_chat', 'router', '/api', False, True),
+    ('app.api.platform_auth', 'router', '/api', False, True),
+    ('app.api.v13_features', 'router', None, False, True),
+    ('app.api.market', 'market_router', None, False, True),
+    ('app.api.sync', 'router', '/api', False, True),
+    ('app.api.skill_api', 'router', None, False, True),
+    ('app.api.prompt_ops', 'router', None, False, True),
+    ('app.api.learning_sources', 'router', None, False, True),
+    ('app.api.learning_methods', 'router', None, False, True),
+    ('app.api.context_budget', 'router', None, False, True),
+    ('app.api.beauty_fonts', 'router', '/api', False, True),
+    ('app.api.web_browser', 'router', '/api', False, True),
+    ('app.api.mcp', 'mcp_router', '/api', False, True),
+    ('app.api.plugins', 'plugins_router', '/api', False, True),
+    ('app.api.terminal', 'terminal_router', '/api', False, True),
+    ('app.api.mobile_sync', 'router', '/api/settings/mobile', False, True),
+    ('app.api.m2_17', 'enhancement_router', None, True, True),
+    ('app.api.m2_17', 'summary_router', None, True, True),
+    ('app.api.domain_api', 'router', None, False, True),
+    ('app.api.canonical', 'router', '/api', False, True),
+    ('app.api.creation', 'router', '/api/creation', True, True),
+    ('app.services.m2_18.api.routes', 'router', None, True, True),
+    ('app.m2_19.api.routes', 'router', None, True, True),
+    ('app.world_model.m2_15.simulation_api', 'router', None, True, True),
+    ('app.world_model.m2_10.causality_api', 'router', None, True, True),
+    ('app.world_model.m2_11.narrative_api', 'router', None, True, True),
+    ('app.world_model.m2_16.intervention_api', 'router', None, True, True),
+    ('app.m2_20.api.routes', 'router', None, True, True),
+    ('app.api.obsidian', 'router', None, False, True),
+    ('app.reader_v2.api.router', 'reader_router', '/api/reader', False, False),
+    ('app.reader_v2.api.websocket.analysis_ws', 'router', None, False, True),
+    ('app.reader_v2.api.websocket.chat_ws', 'router', None, False, True),
+    ('app.api.v1.downloader', 'router', '/api/v1', True, False),
+)
+
+
 async def _mount_deferred_routers() -> None:
+    """表驱动逐条挂载：单模块失败记入 startup_state.routes_failed，其余照常。
+
+    顺序即原挂载顺序（ranking 通配红线：search 子路由在 ranking 之前）。
+    挂完（哪怕有失败）也置 mounted，调用方置 routes_ready 并按失败清单降级。
+    """
     global _deferred_routers_mounted
     if _deferred_routers_mounted:
         return
+    import importlib
 
-    from app.api.creative import router as creative_router
-    app.include_router(creative_router, prefix="/api")
-    await asyncio.sleep(0)
-
-    """后台异步流式挂载重型辅助路由，将应用冷启动首包时间压缩至极限"""
-
-    from app.api.ranking import router as ranking_router
-
-    from app.api.billing import router as billing_router
-
-    from app.api.book import router as book_router
-
-    from app.api.tasks import router as tasks_router
-
-    from app.api.discovery import router as discovery_router
-
-    from app.api.guard import router as guard_router
-
-    from app.api.presets import router as presets_router
-
-    from app.api.search import router as search_router
-
-    from app.api.agent import agent_router
-
-
-
-    # 榜单服务标准主路由（规则 A：统一收敛于 /api/ranking/*；保留 /api/v1/ranking 作为 clientV1 向后兼容通道）
-    # 路由顺序红线：ranking_router 含通配 /ranking/{platform}，具体子路径（search / search-author /
-    # fanqie 搜索）必须先于它挂载，否则会被通配吞掉并报「不支持的平台: search-author」。
-    from app.api.v1.ranking_search import router as _early_ranking_search_router
-    from app.api.v1.ranking_fanqie_search import router as _early_ranking_fanqie_search_router
-    app.include_router(_early_ranking_search_router, prefix="/api/v1", include_in_schema=False)
-    app.include_router(_early_ranking_fanqie_search_router, prefix="/api/v1", include_in_schema=False)
-    app.include_router(ranking_router, prefix="/api")
-    app.include_router(ranking_router, prefix="/api/v1", include_in_schema=False)
-
-    # 本地 Token 计量与用量指标路由（供内部云模型调用计量与健康诊断，无外部在线计费）
-    app.include_router(billing_router, prefix="/api")
-
-    app.include_router(book_router, prefix="/api")
-
-    app.include_router(tasks_router, prefix="/api")
-
-    app.include_router(discovery_router, prefix="/api")
-
-    app.include_router(guard_router, prefix="/api")
-
-    app.include_router(presets_router, prefix="/api")
-
-    app.include_router(search_router, prefix="/api")
-
-    app.include_router(agent_router, prefix="/api")
-    await asyncio.sleep(0)
-
-    from app.api.v1.memory_engine import router as memory_router
-
-    from app.api.v1.meme_export import router as meme_export_router
-
-    from app.api.v1.ranking_search import router as ranking_search_router
-
-    from app.api.v1.ranking_fanqie_search import router as ranking_fanqie_search_router
-
-    from app.api.v1.inspiration import router as inspiration_router
-
-    from app.api.v1.fusion import router as fusion_router
-
-    from app.api.enhancement import router as enhancement_strategy_router
-
-    from app.api.drama import router as drama_router
-
-    from app.api.thesis import router as thesis_router
-
-    from app.world_model.api import router as world_model_router
-
-    from app.api.book import exports_download_router
-
-    from app.api.meme import router as meme_router
-
-    from app.api.meme3 import router as meme3_router
-
-    from app.api.melt import router as melt_router
-
-    from app.api.policy import router as policy_router
-
-    from app.api.narrative import router as narrative_router
-
-    from app.api.ollama import router as ollama_router
-
-    from app.api.cover import router as cover_router
-    try:
-        from app.api.sd_engine import router as sd_engine_router
-    except Exception as _sd_err:
-        sd_engine_router = None
-        logger.warning(f"⚠️ sd_engine 路由跳过（不影响主业务与其余路由挂载）: {_sd_err}")
-
-    from app.api.group_chat import router as group_chat_router
-
-    from app.api.v13_features import router as v13_features_router
-
-
-    from app.api.domain_api import router as domain_router
-
-    from app.api.canonical import router as canonical_router
-
-    # 创作流水线（/api/creation/*，99 条路由）默认**不注册**：前端零引用、30 张表历史上全为 0 行、
-    # 启动迁移纯属白干活。代码保留，需要时设 CREATION_PIPELINE=1 重新启用（届时要做的是作者能用的界面，
-    # 不是当年那个手填 draft_id/fencing_token 的调试控制台）。
-    if _creation_pipeline_enabled():
-        from app.api.creation import router as creation_pipeline_router
-
-    from app.api.market import market_router
-
-    from app.api.sync import router as sync_router
-
-    from app.api.skill_api import router as skill_api_router
-
-    from app.api.prompt_ops import router as prompt_ops_router
-
-    from app.api.learning_sources import router as learning_sources_router
-
-    from app.api.learning_methods import router as learning_methods_router
-
-    try:
-        from app.api.m2_17 import enhancement_router, summary_router
-    except Exception as _m217_err:
-        enhancement_router = None
-        summary_router = None
-        logger.warning(f"⚠️ m2_17 路由跳过（不影响主业务与数据库初始化）: {_m217_err}")
-
-    try:
-        from app.services.m2_18.api.routes import router as m2_18_router
-    except Exception as _m218_err:
-        m2_18_router = None
-        logger.warning(f"⚠️ m2_18 路由跳过（不影响主业务与数据库初始化）: {_m218_err}")
-
-    def _safe_import_router(mod_path: str, attr: str = "router", label: str = ""):
+    for module_name, attr, prefix, optional, in_schema in _DEFERRED_ROUTER_TABLE:
+        if module_name == "app.api.creation" and not _creation_pipeline_enabled():
+            continue
         try:
-            import importlib
-            mod = importlib.import_module(mod_path)
-            return getattr(mod, attr, None)
-        except Exception as _mod_err:
-            logger.warning(f"⚠️ {label or mod_path} 路由跳过（不影响主业务与数据库初始化）: {_mod_err}")
-            return None
-
-    m2_19_router = _safe_import_router("app.m2_19.api.routes", "router", "m2_19")
-    m2_15_router = _safe_import_router("app.world_model.m2_15.simulation_api", "router", "m2_15")
-    m2_10_router = _safe_import_router("app.world_model.m2_10.causality_api", "router", "m2_10")
-    m2_11_router = _safe_import_router("app.world_model.m2_11.narrative_api", "router", "m2_11")
-    m2_16_router = _safe_import_router("app.world_model.m2_16.intervention_api", "router", "m2_16")
-    m2_20_router = _safe_import_router("app.m2_20.api.routes", "router", "m2_20")
-
-    from app.api.obsidian import router as obsidian_router
-
-    from app.api.context_budget import router as context_budget_router
-
-    from app.api.beauty_fonts import router as beauty_fonts_router
-
-    from app.api.web_browser import router as web_browser_router
-
-    from app.api.mcp import mcp_router
-
-    from app.api.plugins import plugins_router
-
-    from app.api.terminal import terminal_router
-
-    from app.api.mobile_sync import router as mobile_sync_router
-
-    from app.reader_v2.api.router import reader_router
-
-    from app.reader_v2.api.websocket import analysis_ws as reader_analysis_ws
-
-    from app.reader_v2.api.websocket import chat_ws as reader_chat_ws
-
-
-
-    app.include_router(memory_router, prefix="/api/v1", include_in_schema=False)
-
-    app.include_router(meme_export_router, prefix="/api/v1", include_in_schema=False)
-
-    app.include_router(inspiration_router, prefix="/api/v1", include_in_schema=False)
-
-    app.include_router(fusion_router, prefix="/api/v1", include_in_schema=False)
-
-    app.include_router(enhancement_strategy_router, prefix="/api")
-
-    app.include_router(drama_router, prefix="/api")
-
-    app.include_router(thesis_router, prefix="/api")
-
-    app.include_router(world_model_router, prefix="/api")
-
-    app.include_router(exports_download_router, prefix="/api")
-
-    app.include_router(meme_router, prefix="/api")
-
-    app.include_router(meme3_router, prefix="/api")
-
-    app.include_router(melt_router, prefix="/api")
-
-    app.include_router(policy_router, prefix="/api")
-
-    app.include_router(narrative_router, prefix="/api")
-
-    app.include_router(ollama_router, prefix="/api")
-
-    app.include_router(cover_router, prefix="/api")
-    if sd_engine_router is not None:
-        app.include_router(sd_engine_router, prefix="/api")
-
-    app.include_router(group_chat_router, prefix="/api")
-
-    from app.api.platform_auth import router as platform_auth_router
-
-    app.include_router(platform_auth_router, prefix="/api")
-
-    app.include_router(v13_features_router)
-
-    app.include_router(market_router)
-
-    app.include_router(sync_router, prefix="/api")
-
-    app.include_router(skill_api_router)
-
-    app.include_router(prompt_ops_router)
-
-    app.include_router(learning_sources_router)
-
-    app.include_router(learning_methods_router)
-
-    app.include_router(context_budget_router)
-
-    app.include_router(beauty_fonts_router, prefix="/api")
-
-    app.include_router(web_browser_router, prefix="/api")
-
-    app.include_router(mcp_router, prefix="/api")
-
-    app.include_router(plugins_router, prefix="/api")
-
-    app.include_router(terminal_router, prefix="/api")
-
-    app.include_router(mobile_sync_router, prefix="/api/settings/mobile")
-    await asyncio.sleep(0)
-
-    if enhancement_router is not None:
-        app.include_router(enhancement_router)
-
-    if summary_router is not None:
-        app.include_router(summary_router)
-
-
-    app.include_router(domain_router)
-
-    app.include_router(canonical_router, prefix="/api")
-
-    if _creation_pipeline_enabled():
-        app.include_router(creation_pipeline_router, prefix="/api/creation")
-
-    for _opt_router in (m2_18_router, m2_19_router, m2_15_router, m2_10_router, m2_11_router, m2_16_router, m2_20_router):
-        if _opt_router is not None:
-            app.include_router(_opt_router)
-
-    app.include_router(obsidian_router)
-
-    app.include_router(reader_router, prefix="/api/reader", include_in_schema=False)
-
-    app.include_router(reader_analysis_ws.router)
-
-    app.include_router(reader_chat_ws.router)
-
-    # T-365：下载器路由原本在模块级导入（311ms），这里后台挂载；
-
-    # 首次访问下载管理可能比主界面晚几百毫秒，行为与其它延迟路由一致。
-
-    try:
-        from app.api.v1.downloader import router as downloader_router
-
-        app.include_router(downloader_router, prefix="/api/v1", include_in_schema=False)
-    except Exception as _dl_err:
-        logger.error(f"⚠️ 下载器路由挂载失败（跳过以保障工具总线与其余服务就绪）: {_dl_err}", exc_info=True)
-
-    logger.info("✅ 深度领域与扩展 API 路由已全部流式就绪")
+            mod = importlib.import_module(module_name)
+            router = mod
+            for part in attr.split("."):
+                router = getattr(router, part)
+            kwargs = {}
+            if prefix:
+                kwargs["prefix"] = prefix
+            if not in_schema:
+                kwargs["include_in_schema"] = False
+            app.include_router(router, **kwargs)
+        except Exception as exc:  # 逐条容错：一模块坏不陪葬其余路由
+            startup_state.record_route_failure(module_name, f"{type(exc).__name__}: {exc}", optional)
+            logger.warning("[Startup] 路由挂载失败（跳过）%s: %s", module_name, exc)
+        await asyncio.sleep(0)
+    failed = startup_state.routes_failed()
+    if failed:
+        logger.warning("[Startup] 延迟路由挂载完成，%d 组失败: %s", len(failed), failed)
+    else:
+        logger.info("✅ 深度领域与扩展 API 路由已全部流式就绪")
     _deferred_routers_mounted = True
-
-
-
 
 
 # 启动阶段「发射后不管」的后台任务强引用容器。
@@ -2034,6 +1859,16 @@ async def startup_event():
     logger.info(f"Celery Broker: {settings.CELERY_BROKER_URL}")
 
 
+
+    # ===== 远程访问随启动自动开启（局域网监听/公网隧道按配置，不依赖打开设置页）=====
+    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("TESTING") == "1"):
+        def _auto_start_remote():
+            try:
+                from app.api.mobile_sync import auto_start_remote_access
+                auto_start_remote_access(app)
+            except Exception as _remote_err:
+                logger.warning("[RemoteAccess] 随启动自动开启失败: %s", _remote_err)
+        threading.Thread(target=_auto_start_remote, name="remote-access-autostart", daemon=True).start()
 
     # ===== 内置浏览器预热（后台并发，不阻塞启动） =====
 
@@ -3165,35 +3000,6 @@ async def startup_event():
 
 
 
-            # ===== V16.0 插件钩子系统初始化（对标 OpenClaw/Hermes/Claude Code） =====
-
-            try:
-
-                from app.services.hook_system import hook_system
-
-                from app.services.builtin_hooks import register_builtin_hooks
-
-
-
-                hook_system.initialize()
-
-                register_builtin_hooks()
-
-
-
-                stats = hook_system.get_stats()
-
-                logger.info(
-
-                    f"✅ V16.0 插件钩子系统已就绪 "
-
-                    f"(钩子={stats['total_hooks']}, 插件={stats['total_plugins']})"
-
-                )
-
-            except Exception as e:
-
-                logger.warning(f"⚠ 插件钩子系统初始化失败: {e}")
 
 
 
@@ -3275,7 +3081,7 @@ async def startup_event():
 
             startup_state.set_flag("warmup_done", True)
 
-            startup_state.set_phase("ready")
+            startup_state.set_phase("degraded" if startup_state.routes_failed_required() else "ready")
 
             logger.info(f"✅ 后台扩展初始化全部完成（{startup_state.snapshot().get('elapsed_seconds', 0)}s），服务全功能就绪")
 

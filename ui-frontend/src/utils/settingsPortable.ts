@@ -95,7 +95,7 @@ const FIELD_LABELS: Record<DiffKey, string> = {
 };
 
 const THEME_LABELS: Record<string, string> = { light: '浅色', dark: '深色', system: '跟随系统' };
-const WEB_SEARCH_LABELS: Record<string, string> = { auto: '自判', on: '常开', off: '关闭' };
+const WEB_SEARCH_LABELS: Record<string, string> = { auto: '自动', on: '强制', off: '关闭' };
 
 /* ────────────────────────── 2. 脱敏 ────────────────────────── */
 

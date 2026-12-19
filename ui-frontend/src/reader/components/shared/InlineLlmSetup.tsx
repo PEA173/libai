@@ -118,12 +118,12 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
           {/* Cloud card */}
           <button
             onClick={() => setMode("cloud")}
-            className="group relative rounded-lg border-2 border-transparent bg-muted/50 p-5 text-left transition hover:border-blue-500/50 hover:bg-blue-500/5"
+            className="group relative rounded-lg border-2 border-transparent bg-muted/50 p-5 text-left transition hover:border-[var(--ds-brand-500)]/50 hover:bg-[var(--ds-accent)]/5 dark:hover:border-blue-500/50 dark:hover:bg-blue-500/5"
           >
-            <div className="absolute top-3 right-3 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+            <div className="absolute top-3 right-3 rounded-full bg-[var(--ds-accent)]/10 px-2 py-0.5 text-[10px] font-medium text-[color:var(--ds-brand-600)] dark:text-blue-400 dark:bg-blue-500/10">
               推荐
             </div>
-            <Cloud className="h-8 w-8 text-blue-500 mb-3" />
+            <Cloud className="h-8 w-8 text-[color:var(--ds-brand-600)] mb-3 dark:text-blue-500" />
             <h4 className="font-semibold">☁️ 云端 API</h4>
             <p className="text-xs text-muted-foreground mt-1">
               30 秒配置，无需安装，分析速度快
@@ -133,9 +133,9 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
           {/* Local card */}
           <button
             onClick={() => setMode("local")}
-            className="group rounded-lg border-2 border-transparent bg-muted/50 p-5 text-left transition hover:border-green-500/50 hover:bg-green-500/5"
+            className="group rounded-lg border-2 border-transparent bg-muted/50 p-5 text-left transition hover:border-[var(--ds-success-500)]/50 hover:bg-[var(--ds-success)]/5 dark:hover:border-green-500/50 dark:hover:bg-green-500/5"
           >
-            <HardDrive className="h-8 w-8 text-green-500 mb-3" />
+            <HardDrive className="h-8 w-8 text-[color:var(--ds-success-500)] mb-3 dark:text-green-500" />
             <h4 className="font-semibold">💻 本地 Ollama</h4>
             <p className="text-xs text-muted-foreground mt-1">
               隐私优先，数据不出本机
@@ -213,8 +213,8 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
             <div
               className={`rounded-md px-3 py-2 text-sm ${
                 validResult.valid
-                  ? "bg-green-500/10 text-green-700 dark:text-green-400"
-                  : "bg-red-500/10 text-red-700 dark:text-red-400"
+                  ? "bg-[var(--ds-success)]/10 text-[color:var(--ds-success-500)] dark:text-green-400 dark:bg-green-500/10"
+                  : "bg-[var(--ds-error)]/10 text-[color:var(--ds-error-500)] dark:text-red-400 dark:bg-red-500/10"
               }`}
             >
               {validResult.valid ? (
@@ -263,10 +263,10 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
           <span
             className={`inline-block h-2 w-2 rounded-full ${
               ollamaStatus === "running"
-                ? "bg-green-500"
+                ? "bg-[var(--ds-success)] dark:bg-green-500"
                 : ollamaStatus === "installed_not_running"
-                  ? "bg-yellow-500"
-                  : "bg-red-500"
+                  ? "bg-[var(--ds-warning)] dark:bg-yellow-500"
+                  : "bg-[var(--ds-error)] dark:bg-red-500"
             }`}
           />
           <span className="text-sm">
@@ -305,7 +305,7 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
         )}
 
         {ollamaStatus === "installed_not_running" && (
-          <div className="rounded-md bg-yellow-500/10 p-3 text-sm text-yellow-700 dark:text-yellow-400">
+          <div className="rounded-md bg-[var(--ds-warning)]/10 p-3 text-sm text-[color:var(--ds-warning-500)] dark:text-yellow-400 dark:bg-yellow-500/10">
             请启动 Ollama 应用，然后点击下方按钮重新检测
           </div>
         )}
@@ -320,7 +320,7 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
           // State A: recommended model is installed → green, use it
           if (recommendedInstalled) {
             return (
-              <div className="rounded-md bg-green-500/10 p-3 text-sm text-green-700 dark:text-green-400 flex items-center gap-1.5">
+              <div className="rounded-md bg-[var(--ds-success)]/10 p-3 text-sm text-[color:var(--ds-success-500)] dark:text-green-400 flex items-center gap-1.5 dark:bg-green-500/10">
                 <Check className="h-4 w-4" /> Ollama 就绪，模型：{recommended}
               </div>
             )
@@ -328,7 +328,7 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
           // State B: some other model is installed but not the recommended one
           if (env?.model_available && availableList.length > 0) {
             return (
-              <div className="rounded-md bg-green-500/10 p-3 text-sm text-green-700 dark:text-green-400 space-y-1">
+              <div className="rounded-md bg-[var(--ds-success)]/10 p-3 text-sm text-[color:var(--ds-success-500)] dark:text-green-400 space-y-1 dark:bg-green-500/10">
                 <div className="flex items-center gap-1.5">
                   <Check className="h-4 w-4" /> 检测到已安装 {availableList.length} 个本地模型
                 </div>
@@ -345,7 +345,7 @@ export function InlineLlmSetup({ onReady }: InlineLlmSetupProps) {
           }
           // State C: no models installed
           return (
-            <div className="rounded-md bg-yellow-500/10 p-3 text-sm text-yellow-700 dark:text-yellow-400">
+            <div className="rounded-md bg-[var(--ds-warning)]/10 p-3 text-sm text-[color:var(--ds-warning-500)] dark:text-yellow-400 dark:bg-yellow-500/10">
               Ollama 运行中，但未检测到已安装模型。
               请运行：<code className="bg-muted rounded px-1 text-xs">ollama pull {recommended}</code>
             </div>

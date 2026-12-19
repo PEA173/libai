@@ -461,6 +461,7 @@ export const useRankingStore = create<RankingState>()(
                   platform: book.platform,
                   // T-107：平台没给在读就是 null（未知），不许写 0 让界面/提示词当成"没人看"
                   readCount: book.heat ?? null,
+                  heatLabel: book.heatLabel || undefined,
                   // V27.1：幅度真正入库了（rank_pos_diff 列），不再恒 0。
                   // 拿不到的老数据仍是 0，界面此时退回 heatTrend 的方向。
                   rankChange: book.rankPosDiff ?? 0,
@@ -592,6 +593,10 @@ export const useRankingStore = create<RankingState>()(
         }
       },
 
+      // 批1B：这只是页面停留期间的榜单刷新定时器，不是自动同步本身。
+      // 原实现挂载就 set isAutoSync=true、卸载 set false，与后端配置互相覆盖
+      // （用户关了自动同步，进页面界面又显示开着）。开关只认后端配置
+      // （fetchSyncConfig/updateSyncFrequency 写），这里只启停刷新。
       startAutoSync: () => {
         if (syncTimer) clearInterval(syncTimer);
         syncTimer = setInterval(() => {
@@ -600,7 +605,6 @@ export const useRankingStore = create<RankingState>()(
             get().fetchRankingData(selectedPlatform, selectedChannel);
           }
         }, get().syncInterval * 1000);
-        set({ isAutoSync: true });
       },
 
       stopAutoSync: () => {
@@ -608,7 +612,6 @@ export const useRankingStore = create<RankingState>()(
           clearInterval(syncTimer);
           syncTimer = null;
         }
-        set({ isAutoSync: false });
       },
 
       // 同步配置管理
@@ -787,16 +790,8 @@ export const useRankingStore = create<RankingState>()(
 
       clearAuthorSearch: () => set({ authorSearchResults: [], searchedAuthorInfo: null }),
 
-      uploadFulltext: async (bookId) => {
-        try {
-          await clientV1.post(`/ranking/${bookId}/upload-fulltext`);
-          set((state) => ({ isLocalTextImported: { ...state.isLocalTextImported, [bookId]: true } }));
-          return true;
-        } catch (error) {
-          console.error('[useRankingStore] uploadFulltext 失败:', error);
-          return false;
-        }
-      },
+      // 已下线：后端 upload-fulltext 为 410 空端点，前端不再发起、不再假标记已导入
+      uploadFulltext: async () => false,
 
       // V10 SWR：一键清空所有缓存
       clearCache: () => {

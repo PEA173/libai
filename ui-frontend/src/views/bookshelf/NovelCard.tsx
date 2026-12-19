@@ -1,23 +1,11 @@
 import { useState, useMemo, memo } from 'react';
-import { Col, Card, Dropdown, Typography, Tag } from 'antd';
-import {
-  MoreOutlined,
-  FileTextOutlined,
-  BookOutlined,
-  ClockCircleOutlined,
-} from '@ant-design/icons';
+import { Dropdown, Tag } from 'antd';
+import { MoreOutlined } from '@ant-design/icons';
 import { DS_Z } from '@/design-system/tokens/layers';
 import {
-  getThemedStyles,
-  getNovelCoverGradient,
   STATUS_TAG_CONFIG,
-  getNovelChannel,
-  getGenreIcon,
   formatWordCount,
-  formatCreatedTime,
 } from './bookshelfHelpers';
-
-const { Paragraph } = Typography;
 
 export interface NovelCardProps {
   novel: any;
@@ -29,6 +17,52 @@ export interface NovelCardProps {
   batchMode?: boolean;
   selected?: boolean;
   onToggleSelect?: (id: string) => void;
+}
+
+/** 相对更新时间：「刚刚」/「3 小时前」/「昨天」/「3 天前」/「2 个月前」/「2026-01-02」 */
+export function formatRelativeUpdate(value?: string): string {
+  if (!value) return '';
+  const t = new Date(value).getTime();
+  if (Number.isNaN(t)) return '';
+  const diff = Date.now() - t;
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (diff < minute) return '刚刚';
+  if (diff < hour) return `${Math.floor(diff / minute)} 分钟前`;
+  if (diff < day) return `${Math.floor(diff / hour)} 小时前`;
+  if (diff < 2 * day) return '昨天';
+  if (diff < 30 * day) return `${Math.floor(diff / day)} 天前`;
+  if (diff < 365 * day) return `${Math.floor(diff / (30 * day))} 个月前`;
+  const d = new Date(t);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const SERIF = '"Noto Serif SC", "Songti SC", "SimSun", serif, system-ui';
+
+/** 无封面默认封面：题材定色系（colors.css --ds-cover-N-* 共 12 套），书名哈希定款。
+ *  同书恒定、多书分散，不再整排纯黑。 */
+const GENRE_COVER_SETS: Array<{ keywords: string[]; covers: number[] }> = [
+  { keywords: ['仙侠', '玄幻', '修真', '修仙', '武侠', '洪荒'], covers: [2, 1, 7, 6] },
+  { keywords: ['科幻', '末世', '星际', '机甲', '赛博'], covers: [9, 11, 1, 6] },
+  { keywords: ['都市', '现实', '职场', '商战', '重生'], covers: [6, 1, 3, 11] },
+  { keywords: ['历史', '军事', '古代', '朝堂', '三国'], covers: [4, 3, 12, 8] },
+  { keywords: ['言情', '甜宠', '豪门', '婚恋', '女频', '宫斗', '宅斗'], covers: [10, 5, 3, 8] },
+  { keywords: ['悬疑', '恐怖', '灵异', '推理', '惊悚', '怪谈'], covers: [11, 5, 3, 1] },
+  { keywords: ['游戏', '竞技', '电竞', '体育'], covers: [9, 2, 6, 1] },
+  { keywords: ['奇幻', '西方', '魔法', '异界'], covers: [7, 5, 2, 9] },
+];
+
+export function pickCoverPalette(title: string, genre: string): number {
+  let hash = 0;
+  const seed = `${title || ''}|${genre || ''}`;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  const set = GENRE_COVER_SETS.find((s) => s.keywords.some((k) => (genre || '').includes(k)));
+  if (set) return set.covers[hash % set.covers.length];
+  return (hash % 12) + 1;
 }
 
 export const NovelCard = memo(function NovelCard({
@@ -43,7 +77,7 @@ export const NovelCard = memo(function NovelCard({
   onToggleSelect,
 }: NovelCardProps) {
   const [isHovered, setIsHovered] = useState(false);
-  const styles = getThemedStyles(isDark);
+  void isDark; // 封面占位走令牌随主题，isDark 保留在 props 兼容调用方
   const genre = useMemo(() => {
     if (Array.isArray(novel?.genre) && novel.genre.length > 0 && novel.genre[0]) {
       return String(novel.genre[0]);
@@ -54,28 +88,38 @@ export const NovelCard = memo(function NovelCard({
     return '男频-传统玄幻';
   }, [novel?.genre]);
 
-  const displayGenre = useMemo(() => {
-    return genre.replace(/^(男频|女频|剧本)-/, '') || '作品';
-  }, [genre]);
-
-  const coverGradient = useMemo(() => getNovelCoverGradient(novel, isDark), [novel, isDark]);
+  const displayGenre = useMemo(
+    () => genre.replace(/^(男频|女频|剧本)-/, '') || '作品',
+    [genre],
+  );
   const statusConfig = STATUS_TAG_CONFIG[novel?.status] || STATUS_TAG_CONFIG['draft'];
-  const channel = getNovelChannel(novel);
+  const coverUrl = novel.coverUrl || novel.cover_url;
+  const hasCover = Boolean(coverUrl);
 
-  const cleanSynopsis = useMemo(() => {
-    let desc = (novel.description || '').trim();
-    if (!desc) return '暂无作品设定与简介…';
-    if (novel.title && desc.startsWith(`《${novel.title}》`)) {
-      desc = desc.slice(novel.title.length + 2).trim();
-    }
-    desc = desc.replace(/^(?:小说名|作品名|书名)[:：][^\n\r]+\s*/i, '');
-    desc = desc.replace(/^(?:作者|著者)[:：][^\n\r]+\s*/i, '');
-    desc = desc.replace(/^(?:内容简介|文案|简介)[:：]\s*/i, '');
-    return desc.trim() || '暂无作品设定与简介…';
-  }, [novel.description, novel.title]);
+  const coverPalette = useMemo(
+    () => pickCoverPalette(String(novel.title || ''), genre),
+    [novel.title, genre],
+  );
+  const titleText = String(novel.title || '未命名作品');
+  const titleFontSize = titleText.length <= 4 ? 34 : titleText.length <= 8 ? 28 : titleText.length <= 14 ? 23 : 19;
+
+  const relativeUpdate = formatRelativeUpdate(novel.updatedAt || novel.createdAt);
+  const statsLeft = [
+    novel.wordCount !== undefined ? formatWordCount(novel.wordCount) : '–',
+    novel.chapterCount !== undefined ? `${novel.chapterCount} 章` : '–',
+  ].join(' · ');
+  const statsRight = relativeUpdate ? `${relativeUpdate}更新` : '';
+
+  const showActions = isHovered && !batchMode;
 
   return (
-    <Col xs={24} sm={12} md={8} lg={6} xl={6} xxl={4} style={{ position: 'relative' }}>
+    <div
+      style={{ position: 'relative', minWidth: 0, display: 'flex', flexDirection: 'column' }}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      onFocus={() => setIsHovered(true)}
+      onBlur={() => setIsHovered(false)}
+    >
       {/* 批量选择复选框 */}
       {batchMode && (
         <div
@@ -92,184 +136,204 @@ export const NovelCard = memo(function NovelCard({
           {selected && <span style={{ color: 'var(--ds-text-inverse)', fontSize: 13, fontWeight: 700 }}>✓</span>}
         </div>
       )}
-      <Card
+
+      {/* 封面做主角（批3 小改）：3:4 封面独立成卡，信息移到卡下，不再有卡内白信息区。
+          无封面用深色排版占位（令牌随主题：亮色深底、深色反转为浅底），书名衬线排版。 */}
+      <div
         data-novel-id={String(novel.id)}
-        style={{
-          ...styles.novelCard,
-          ...(isHovered ? styles.novelCardHover : {}),
-          ...(selected ? { outline: '2px solid var(--ds-accent)', outlineOffset: -2 } : {}),
-        }}
-        styles={{ body: { padding: 0, flex: 1, display: 'flex', flexDirection: 'column' } }}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
+        role="button"
+        tabIndex={0}
+        aria-label={novel.title}
         onClick={batchMode ? () => onToggleSelect?.(novel.id) : () => onViewNovel(novel.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (batchMode) onToggleSelect?.(novel.id);
+            else onViewNovel(novel.id);
+          }
+        }}
+        style={{
+          position: 'relative',
+          aspectRatio: '3 / 4',
+          overflow: 'hidden',
+          flexShrink: 0,
+          cursor: 'pointer',
+          borderRadius: 'var(--ds-radius-card)',
+          border: selected ? '1px solid var(--ds-accent)' : '1px solid var(--ds-border)',
+          background: hasCover
+            ? `url(${coverUrl}) center/cover no-repeat`
+            : `var(--ds-cover-${coverPalette}-bg)`,
+          boxShadow: isHovered ? 'var(--ds-shadow-floating)' : 'var(--ds-shadow-card)',
+          transform: isHovered && !batchMode ? 'translateY(-4px)' : 'none',
+          transition: 'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease',
+        }}
       >
-        {/* VVD 沉浸式实体精装书封区域（智能优先渲染自定义封面图，缺省回退质感渐变） */}
+        {/* 左侧书脊折痕 */}
         <div
           style={{
-            ...styles.coverArea,
-            background: (novel.coverUrl || novel.cover_url)
-              ? `url(${novel.coverUrl || novel.cover_url}) center/cover no-repeat`
-              : coverGradient,
+            position: 'absolute', left: 0, top: 0, bottom: 0, width: 10,
+            background: 'linear-gradient(90deg, var(--ds-alpha-black-12) 0%, transparent 100%)',
+            pointerEvents: 'none',
           }}
-        >
-          {/* 左侧书脊立体折痕光影 (Book Spine 3D Crease) */}
-          <div
-            style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: 14,
-              background: 'linear-gradient(90deg, var(--ds-alpha-black-40) 0%, var(--ds-alpha-white-6) 40%, var(--ds-alpha-black-12) 100%)',
-              pointerEvents: 'none',
-            }}
-          />
+        />
 
-          {/* 细腻微磨砂噪点薄膜 */}
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              backgroundImage: 'url(/textures/noise.svg)',
-              backgroundSize: '160px 160px',
-              opacity: isDark ? 0.22 : 0.12,
-              mixBlendMode: 'overlay',
-              pointerEvents: 'none',
-            }}
-          />
-
-          {/* 顶部标签行：分类晶莹玻璃胶囊与快捷更多菜单 */}
-          <div style={{ position: 'relative', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span
+        {!hasCover && (
+          <>
+            {/* 水印大字：书名首字衬线巨字，低透明压底 */}
+            <div
+              aria-hidden
               style={{
-                fontSize: 10,
-                fontWeight: 600,
-                padding: '2px 8px',
-                borderRadius: 9999,
-                background: 'var(--ds-surface-secondary)',
-                color: isDark ? 'var(--ds-text-primary)' : 'var(--ds-text-secondary)',
-                border: '1px solid var(--ds-border)',
-                backdropFilter: 'blur(8px)',
-                letterSpacing: '0.04em',
+                position: 'absolute', right: -18, bottom: -34,
+                fontSize: 168, lineHeight: 1, fontWeight: 700, fontFamily: SERIF,
+                color: 'color-mix(in srgb, var(--ds-cover-fg) 9%, transparent)',
+                pointerEvents: 'none', userSelect: 'none',
               }}
             >
-              {displayGenre}
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center' }}>{getGenreIcon(genre)}</span>
-            <div
-              onClick={(e) => e.stopPropagation()}
-              style={{ display: 'inline-flex', alignItems: 'center' }}
-            >
-              <Dropdown menu={{ items: getMoreMenuItems(novel.id) }} trigger={['click']}>
-                <button
-                  type="button"
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 6,
-                    border: 'none',
-                    background: 'var(--ds-surface-secondary)',
-                    color: 'var(--ds-text-secondary)',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: 13,
-                    transition: 'all 0.18s ease',
-                  }}
-                  title="更多操作"
-                >
-                  <MoreOutlined />
-                </button>
-              </Dropdown>
+              {titleText.charAt(0)}
             </div>
-          </div>
-
-          {/* 封面上典雅书名排版 */}
-          <div style={{ position: 'relative', paddingLeft: 4 }}>
+            {/* 内框线 */}
+            <div
+              aria-hidden
+              style={{
+                position: 'absolute', inset: 10, borderRadius: 10,
+                border: '1px solid color-mix(in srgb, var(--ds-cover-fg) 22%, transparent)',
+                pointerEvents: 'none',
+              }}
+            />
             <div
               style={{
-                fontSize: 14.5,
-                fontWeight: 700,
-                color: 'var(--ds-text-primary)',
-                fontFamily: '"Noto Serif SC", "Songti SC", "SimSun", serif, system-ui',
-                lineHeight: 1.35,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                display: '-webkit-box',
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: 'vertical',
-                letterSpacing: '0.02em',
+                position: 'absolute', inset: 0,
+                display: 'flex', flexDirection: 'column', alignItems: 'center',
+                padding: '42px 22px 20px', textAlign: 'center',
               }}
             >
-              {novel.title}
-            </div>
-            {novel.author ? (
+              <div style={{ fontSize: 11, letterSpacing: '0.32em', textIndent: '0.32em', color: `var(--ds-cover-${coverPalette}-accent)`, fontWeight: 600 }}>
+                {displayGenre}
+              </div>
               <div
                 style={{
-                  fontSize: 11,
-                  color: 'var(--ds-text-secondary)',
-                  marginTop: 4,
-                  fontWeight: 500,
+                  marginTop: '16%', fontSize: titleFontSize, fontWeight: 700, lineHeight: 1.4,
+                  color: 'var(--ds-cover-fg)', fontFamily: SERIF, letterSpacing: '0.06em',
+                  display: '-webkit-box', WebkitLineClamp: 3,
+                  WebkitBoxOrient: 'vertical', overflow: 'hidden',
                 }}
               >
-                著 · {novel.author}
+                {titleText}
               </div>
-            ) : null}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 }} aria-hidden>
+                <span style={{ width: 26, height: 1, background: `var(--ds-cover-${coverPalette}-accent)`, opacity: 0.75 }} />
+                <span style={{ width: 5, height: 5, transform: 'rotate(45deg)', background: `var(--ds-cover-${coverPalette}-accent)` }} />
+                <span style={{ width: 26, height: 1, background: `var(--ds-cover-${coverPalette}-accent)`, opacity: 0.75 }} />
+              </div>
+              <div style={{ marginTop: 'auto', fontSize: 12, letterSpacing: '0.14em', color: 'color-mix(in srgb, var(--ds-cover-fg) 78%, transparent)', fontWeight: 500 }}>
+                {novel.author ? `${novel.author} 著` : '梨白出品'}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* 顶部行：状态胶囊（左）+ 更多菜单（右，hover/焦点时出现） */}
+        <div
+          style={{
+            position: 'absolute', top: 8, left: 14, right: 8,
+            display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+          }}
+        >
+          <Tag
+            style={{
+              margin: 0, fontSize: 11, lineHeight: '18px', padding: '0 8px', borderRadius: 999,
+              background: 'var(--ds-cover-chip-bg)', color: 'var(--ds-cover-fg)',
+              border: '1px solid color-mix(in srgb, var(--ds-cover-fg) 28%, transparent)',
+              backdropFilter: 'blur(6px)',
+            }}
+          >
+            {statusConfig.text}
+          </Tag>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              display: 'inline-flex', alignItems: 'center',
+              opacity: showActions ? 1 : 0,
+              pointerEvents: showActions ? 'auto' : 'none',
+              transition: 'opacity 0.18s ease',
+            }}
+          >
+            <Dropdown menu={{ items: getMoreMenuItems(novel.id) }} trigger={['click']}>
+              <button
+                type="button"
+                style={{
+                  width: 26, height: 26, borderRadius: 8,
+                  background: 'var(--ds-cover-chip-bg)',
+                  color: 'var(--ds-cover-fg)', cursor: 'pointer',
+                  border: '1px solid color-mix(in srgb, var(--ds-cover-fg) 28%, transparent)',
+                  backdropFilter: 'blur(6px)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  fontSize: 13,
+                }}
+                title="更多操作"
+                aria-label="更多操作"
+              >
+                <MoreOutlined />
+              </button>
+            </Dropdown>
           </div>
         </div>
 
-        {/* 卡片下半部：简介与元数据信息（不再重复展示书名标题） */}
-        <section style={styles.cardBody}>
-          <Paragraph
+        {/* hover 操作：右下小胶囊「继续写」（三点菜单在右上），不遮封面主体 */}
+        {!batchMode && (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onViewNovel(novel.id); }}
             style={{
-              ...styles.cardDescription,
-              margin: 0,
-              minHeight: 34,
-              fontSize: 12,
-              lineHeight: 1.45,
+              position: 'absolute', right: 10, bottom: 10, height: 30, padding: '0 14px',
+              borderRadius: 999, border: 'none', cursor: 'pointer',
+              background: 'var(--ds-btn-primary-bg)', color: 'var(--ds-btn-primary-fg)',
+              boxShadow: 'var(--ds-btn-primary-shadow)',
+              fontSize: 12, fontWeight: 600,
+              opacity: showActions ? 1 : 0,
+              transform: showActions ? 'translateY(0)' : 'translateY(4px)',
+              pointerEvents: showActions ? 'auto' : 'none',
+              transition: 'opacity 0.18s ease, transform 0.18s ease',
             }}
-            ellipsis={{ rows: 2 }}
           >
-            {cleanSynopsis}
-          </Paragraph>
-          <footer style={styles.cardFooter}>
-            <span style={styles.cardFooterInfo}>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  padding: '1px 6px',
-                  borderRadius: 4,
-                  background: 'var(--ds-field-bg)',
-                  border: '1px solid var(--ds-border)',
-                  color: 'var(--ds-text-secondary)',
-                }}
-              >
-                {channel}
-              </span>
-              <span style={styles.cardFooterInfoItem}>
-                <FileTextOutlined />
-                {novel.wordCount !== undefined ? formatWordCount(novel.wordCount) : '–'}
-              </span>
-              <span style={styles.cardFooterInfoItem}>
-                <BookOutlined />
-                {novel.chapterCount !== undefined ? `${novel.chapterCount}章` : '–'}
-              </span>
-            </span>
-            <Tag color={statusConfig.color} style={{ margin: 0, fontSize: 11, lineHeight: '18px', padding: '0 6px', borderRadius: 4 }}>
-              {statusConfig.text}
-            </Tag>
-          </footer>
-          {formatCreatedTime(novel.createdAt) && (
-            <div style={{ marginTop: 6, fontSize: 11, color: 'var(--ds-text-tertiary)', display: 'flex', alignItems: 'center', gap: 4 }}>
-              <ClockCircleOutlined />
-              创建于 {formatCreatedTime(novel.createdAt)}
-            </div>
-          )}
-        </section>
-      </Card>
-    </Col>
+            继续写
+          </button>
+        )}
+      </div>
+
+      {/* 卡下信息（批3 小改）：书名两行省略 / 频道·分类 / 字数·章节 与 更新时间左右分列 */}
+      <section
+        style={{
+          padding: '12px 2px 0',
+          display: 'flex', flexDirection: 'column', gap: 2,
+          cursor: 'pointer',
+        }}
+        onClick={batchMode ? () => onToggleSelect?.(novel.id) : () => onViewNovel(novel.id)}
+      >
+        {hasCover && (
+          <div
+            title={novel.title}
+            style={{
+              fontSize: 15, fontWeight: 650, lineHeight: 1.45,
+              color: 'var(--ds-text-primary)',
+              display: '-webkit-box', WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical', overflow: 'hidden',
+              minHeight: '2.8em',
+            }}
+          >
+            {novel.title}
+          </div>
+        )}
+        <div
+          style={{
+            display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8,
+            fontSize: 12, color: 'var(--ds-text-tertiary)',
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{statsLeft}</span>
+          {statsRight && <span style={{ flexShrink: 0 }}>{statsRight}</span>}
+        </div>
+      </section>
+    </div>
   );
 });

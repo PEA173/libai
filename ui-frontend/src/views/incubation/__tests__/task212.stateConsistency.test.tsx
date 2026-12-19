@@ -16,7 +16,6 @@ import '@testing-library/jest-dom/vitest';
 import { App as AntdApp } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 import { AGENT_MEMBERS, SwarmRoundtablePanel } from '@/views/editor/SwarmRoundtablePanel';
-import { IncubationBlueprintDock } from '@/components/incubation/IncubationBlueprintDock';
 import IncubationProgress from '@/components/incubation/IncubationProgress';
 import AutoSaveIndicator, { STALE_SAVE_DAYS } from '@/components/incubation/AutoSaveIndicator';
 import SourceStagePanel from '@/components/incubation/SourceStagePanel';
@@ -25,7 +24,6 @@ import { useIncubationStore } from '@/stores/useIncubationStore';
 import { useDebateStore } from '@/stores/useDebateStore';
 import { debateApi } from '@/api/debate';
 import { INCUBATION_STAGES } from '@/constants/incubationStages';
-import { assertStageFlowParity } from '@/utils/stageFlow';
 import type { IncubationProject } from '@/types/incubation';
 
 /* 孵化页的每个子工作台都会伸手要后端；这里只测静态文案与计数，一律不真发请求 */
@@ -192,50 +190,34 @@ describe('d 面包屑：只留一层，且不含系统自动编号', () => {
   });
 });
 
-describe('e 蓝图卡与左侧流程：项数与状态逐一相等', () => {
-  it('两处渲染出来的条目数量、顺序、状态完全一致', async () => {
+describe('e 左侧流程：项数与状态真值（蓝图死面板已删，只剩一处）', () => {
+  it('渲染条目与 INCUBATION_STAGES 一一对应', async () => {
     const project = emptyProject({
       current_stage: 'title',
       stage_progress: { source: 'completed' },
-      // 只给读书名/定位三键：其余蓝图字段本用例用不到，按 Partial 夹具处理
       blueprint: { title: '黑暗西游', intro: '', genre: '', channel: 'male', category: '东方玄幻' } as never,
     });
     render(
       <MemoryRouter>
-        <div>
-          <IncubationProgress project={project} isDark={false} currentStage={project.current_stage} onSelect={vi.fn()} />
-          <IncubationBlueprintDock project={project} isDark={false} />
-        </div>
+        <IncubationProgress project={project} isDark={false} currentStage={project.current_stage} onSelect={vi.fn()} />
       </MemoryRouter>
     );
     const all = [...document.querySelectorAll('[data-flow="stage"]')] as HTMLElement[];
-    // 前 8 个是左侧流程条，后 8 个是蓝图胶囊（单源之后两边都是 8 项）
-    expect(all.length).toBe(INCUBATION_STAGES.length * 2);
-    const pick = (slice: HTMLElement[]) => slice.map((el) => ({
-      key: el.getAttribute('data-stage-key') || '',
-      state: el.getAttribute('data-stage-state') || '',
-    }));
-    const left = pick(all.slice(0, INCUBATION_STAGES.length));
-    const right = pick(all.slice(INCUBATION_STAGES.length));
-    expect(left.map((i) => i.key)).toEqual(INCUBATION_STAGES.map((s) => s.key));
-    assertStageFlowParity(left, right);
+    expect(all.length).toBe(INCUBATION_STAGES.length);
+    expect(all.map((el) => el.getAttribute('data-stage-key'))).toEqual(INCUBATION_STAGES.map((s) => s.key));
   });
 });
 
-describe('f 「一键转正式书架」点击前就说清后果', () => {
-  /* T-220 改口径：只说「不能一键撤回」等于没回答"想改怎么办"，
-     所以 T-212 这条跟着收口——保留"不公开"（后果），追加"之后怎么改"（出路）。 */
-  it('后果说明常驻可见：不公开、且说清之后可以改、可以另存重做', () => {
-    render(
-      <MemoryRouter>
-        <IncubationBlueprintDock project={emptyProject()} isDark={false} />
-      </MemoryRouter>
-    );
-    const note = screen.getByTestId('convert-consequence');
-    expect(note.textContent).toMatch(/不公开/);
-    expect(note.textContent).toContain('之后可以随时在作品里改');
-    expect(note.textContent).toContain('另存一份新项目');
-    expect(note.textContent).not.toContain('不能一键撤回');
+describe('f 创建正式作品点击前就说清后果（活入口 CurrentStageWorkspace）', () => {
+  it('后果说明常驻卡片且建书过门禁，无无门禁一键转', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const src = readFileSync(resolve(__dirname, '../../../components/incubation/CurrentStageWorkspace.tsx'), 'utf-8');
+    expect(src).toContain('convert-consequence');
+    expect(src).toContain('CONVERT_TO_NOVEL_CONSEQUENCE');
+    expect(src).toContain('gateDecision(project');
+    expect(src).not.toContain('一键转正式书架');
+    expect(src).not.toContain('不能一键撤回');
   });
 });
 

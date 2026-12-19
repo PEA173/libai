@@ -414,13 +414,15 @@ def _route_for(model: dict, all_models: list[dict]) -> tuple[dict | None, str]:
     if api not in SUPPORTED_APIS:
         return None, f"provider={provider!r} 的协议 {api!r} 不被 profile 接受（仅 {'/'.join(SUPPORTED_APIS)}）"
 
-    # T-486：openai-completions 的内核调用是 {baseURL}/chat/completions；而 ollama 的
-    # OpenAI 兼容面挂在 /v1 下（模型配置里通常只写根地址 `http://127.0.0.1:11434`），
-    # 直接拼就成了 /chat/completions → 404 page not found。
-    # 只对「本地无密钥家族 + 路径里没有版本段」补 /v1，云端地址本来就带 /v1，不碰。
-    if api == "openai-completions" and provider in _bridge().NO_KEY_PROVIDERS:
-        if urlsplit(base_url).path.rstrip("/") in ("", "/"):
-            base_url = base_url.rstrip("/") + "/v1"
+    # T-486 + 模型引擎残留第 2 项：openai-completions 的内核调用是
+    # {baseURL}/chat/completions。baseUrl 归一化与直连 llm_helper 共用
+    # provider_catalog.normalize_openai_base_url 一份口径：云端少 /v1 自动补
+    # （nvidia 存成根地址不再拼出纯文本 404）、带 /chat/completions 全路径
+    # 去重、ollama 根地址补 /v1；已带版本段/挂载路径原样保留。
+    if api == "openai-completions":
+        from app.core.provider_catalog import normalize_openai_base_url
+
+        base_url = normalize_openai_base_url(base_url, provider)
 
     # Google Gemini 的 OpenAI 兼容协议端点位于 /v1beta/openai（直接用 /v1beta 拼 /chat/completions 会 404，
     # 导致 DSH 内核每次失败并静默回落无工具的基础对话）。

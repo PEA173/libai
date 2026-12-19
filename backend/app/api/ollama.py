@@ -2125,7 +2125,8 @@ def _ollama_manifest_models(models_dir: str) -> list:
 
 def _engine_recommendations(total_vram_gb: float, free_vram_gb: Optional[float]) -> list:
     """按显存档位推荐 GGUF（复用 model_recommend_engine，不另造推荐表）。"""
-    from app.services.model_recommend_engine import get_recommendations
+    from app.services import vram_estimate as _vram
+    from app.services.model_recommend_engine import entry_vram_requirement_gb, get_recommendations
 
     zone_map = (("writing", "写作"), ("analysis", "分析"), ("learning", "学习"))
     try:
@@ -2141,8 +2142,10 @@ def _engine_recommendations(total_vram_gb: float, free_vram_gb: Optional[float])
             if not name or name in seen:
                 continue
             seen.add(name)
-            model_size_gb = _parse_gb(entry.get("vram_required"))
-            vram_estimate_gb = round(model_size_gb * 1.15, 1)
+            # 体积 = 条目声明的约文件体积；显存需求走真源（文件+KV+固定开销），
+            # 不再对已含余量的 vram_required 二次 ×1.15
+            model_size_gb = float(entry.get("file_size_gb") or entry.get("size_gb") or _parse_gb(entry.get("vram_required")))
+            vram_estimate_gb = float(entry.get("vram_estimate_gb") or entry_vram_requirement_gb(entry))
             files = []
             for item in entry.get("files") or []:
                 filename = str(item.get("filename") or "")
@@ -2172,7 +2175,7 @@ def _engine_recommendations(total_vram_gb: float, free_vram_gb: Optional[float])
                 "params": entry.get("size", ""),
                 "size_gb": round(model_size_gb, 1),
                 "vram_estimate_gb": vram_estimate_gb,
-                "fits_free_vram": None if free_vram_gb is None else (free_vram_gb > 0 and vram_estimate_gb <= free_vram_gb),
+                "fits_free_vram": None if free_vram_gb is None else (free_vram_gb > 0 and _vram.fits_free(vram_estimate_gb, free_vram_gb)),
                 "download_url": entry.get("download_url", ""),
                 "repo_path": entry.get("repo_path", ""),
                 # 分片模型（modelscope 上按 -0000N-of-0000M 发布）必须逐片下发，

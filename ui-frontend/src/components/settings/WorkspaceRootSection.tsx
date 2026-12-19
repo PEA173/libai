@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App, Button, Input, Space, Typography } from 'antd';
+import { App, Button, Input, Select, Space, Typography } from 'antd';
 import type { InputRef } from 'antd';
 import { FolderOpenOutlined } from '@ant-design/icons';
-import { useWorkspaceRoot, type WorkspaceTier } from './useWorkspaceRoot';
+import { useWorkspaceRoot } from './useWorkspaceRoot';
+import { useNovelStore } from '../../stores/useNovelStore';
 import { pickDirectory } from './pickDirectory';
 import {
   WORKSPACE_ROOT_NOTE,
   WORKSPACE_ROOT_CHANGE,
-  WORKSPACE_ROOT_SAVE,
   WORKSPACE_ROOT_RESTORE,
   WORKSPACE_ROOT_COPY,
   WORKSPACE_ROOT_COPIED,
@@ -20,20 +20,17 @@ import {
   WORKSPACE_ROOT_DEFAULT_MISSING,
   WORKSPACE_ROOT_TITLE,
   WORKSPACE_NOVEL_TITLE,
-  WORKSPACE_NOVEL_NOTE,
-  WORKSPACE_NOVEL_PLACEHOLDER,
-  WORKSPACE_NOVEL_SAVE,
 } from '../../design-system/copy/plainCopy';
 
 const { Text, Paragraph } = Typography;
 
 interface WorkspaceRootSectionProps {
-  /** 工作区策略按档位存储；设置页「通用」用默认的 global */
-  tier?: WorkspaceTier;
   /** 小节标题；不传则不画标题（由外层 Card 标题承担），避免同一个标题出现两次 */
   title?: string;
   /** 作品范围（数据结构层围栏）：权限语境里一并展示 */
   showNovel?: boolean;
+  /** 只显示作品范围，不重复显示工作区目录（B11：目录只在「通用」一处可改） */
+  hideRoot?: boolean;
 }
 
 /**
@@ -47,27 +44,25 @@ interface WorkspaceRootSectionProps {
  * 不再另画一个只读长条框（那会和输入框叠成两条一样的路径，看着像坏了）。
  */
 export const WorkspaceRootSection: React.FC<WorkspaceRootSectionProps> = ({
-  tier = 'global',
   title,
   showNovel = false,
+  hideRoot = false,
 }) => {
   const { message } = App.useApp();
   const { root, novelId, defaultRoot, loading, saving, unavailable, saveRoot, saveNovelId } =
-    useWorkspaceRoot(tier);
+    useWorkspaceRoot();
   const [draft, setDraft] = useState<string>(root);
-  const [novelDraft, setNovelDraft] = useState<string>(novelId);
   const inputRef = useRef<InputRef>(null);
 
   useEffect(() => {
     setDraft(root);
   }, [root]);
-  useEffect(() => {
-    setNovelDraft(novelId);
-  }, [novelId]);
 
+  const novels = useNovelStore((st) => st.novels);
+  const loadNovels = useNovelStore((st) => st.loadNovels);
+  useEffect(() => { if (showNovel && novels.length === 0) void loadNovels(); }, [showNovel, novels.length, loadNovels]);
   const busy = loading || saving;
   const dirty = draft.trim() !== root.trim();
-  const novelDirty = novelDraft.trim() !== novelId.trim();
   const placeholder = unavailable
     ? WORKSPACE_ROOT_UNAVAILABLE
     : root
@@ -106,25 +101,27 @@ export const WorkspaceRootSection: React.FC<WorkspaceRootSectionProps> = ({
     }
   };
 
-  /** 「更改…」：有目录选择器就回填选中的目录；没有的话就把这个输入框交给用户直接编辑 */
+  /** 「更改…」：选完即保存（B60 即时保存）；没有选择器时把输入框交给用户编辑，失焦/回车即存 */
   const handleChange = async () => {
     const picked = await pickDirectory();
-    if (picked) setDraft(picked);
+    if (picked) {
+      setDraft(picked);
+      try {
+        await saveRoot(picked);
+        message.success(WORKSPACE_ROOT_SAVED);
+      } catch {
+        message.error(WORKSPACE_ROOT_SAVE_FAILED);
+      }
+      return;
+    }
     inputRef.current?.focus();
     inputRef.current?.select();
   };
 
-  const handleSaveNovel = async () => {
-    try {
-      await saveNovelId(novelDraft);
-      message.success(WORKSPACE_ROOT_SAVED);
-    } catch {
-      message.error(WORKSPACE_ROOT_SAVE_FAILED);
-    }
-  };
 
   return (
     <div data-testid="workspace-root-section">
+      {!hideRoot && (<>
       {title ? (
         <Space size={6} style={{ marginBottom: 8 }}>
           <FolderOpenOutlined style={{ color: 'var(--ds-accent)' }} />
@@ -146,6 +143,9 @@ export const WorkspaceRootSection: React.FC<WorkspaceRootSectionProps> = ({
           onPressEnter={() => {
             if (dirty && !busy) void handleSave();
           }}
+          onBlur={() => {
+            if (dirty && !busy) void handleSave();
+          }}
           placeholder={placeholder}
           disabled={busy}
           allowClear
@@ -165,64 +165,58 @@ export const WorkspaceRootSection: React.FC<WorkspaceRootSectionProps> = ({
           >
             {WORKSPACE_ROOT_CHANGE}
           </Button>
-          <Button
-            data-testid="workspace-root-save"
-            type="primary"
-            loading={saving}
-            disabled={busy || !dirty}
-            onClick={() => { void handleSave(); }}
-          >
-            {WORKSPACE_ROOT_SAVE}
-          </Button>
-          <Button
-            data-testid="workspace-root-default"
-            disabled={busy}
-            onClick={() => { void handleRestoreDefault(); }}
-          >
-            {WORKSPACE_ROOT_RESTORE}
-          </Button>
-          <Button
-            data-testid="workspace-root-copy"
-            disabled={!root}
-            onClick={() => { void handleCopy(); }}
-          >
-            {WORKSPACE_ROOT_COPY}
-          </Button>
+          <Text type="secondary" style={{ fontSize: 12 }} data-testid="workspace-root-save-status">
+            {saving ? '保存中…' : dirty ? '改完失焦即保存' : '已保存'}
+          </Text>
+          {defaultRoot && root.trim() !== defaultRoot.trim() ? (
+            <Button
+              data-testid="workspace-root-default"
+              disabled={busy}
+              onClick={() => { void handleRestoreDefault(); }}
+            >
+              {WORKSPACE_ROOT_RESTORE}
+            </Button>
+          ) : null}
+          {root ? (
+            <Button
+              data-testid="workspace-root-copy"
+              onClick={() => { void handleCopy(); }}
+            >
+              {WORKSPACE_ROOT_COPY}
+            </Button>
+          ) : null}
         </Space>
       </div>
+      </>)}
       {showNovel ? (
         <div style={{ marginTop: 12 }}>
           <Text strong style={{ fontSize: 13 }}>{WORKSPACE_NOVEL_TITLE}</Text>
           <Paragraph type="secondary" style={{ fontSize: 12, margin: '4px 0 8px 0' }}>
-            {WORKSPACE_NOVEL_NOTE}
+            {'选定后 AI 读写只限这部作品；不选则不限。'}
           </Paragraph>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Input
-              data-testid="workspace-novel-input"
-              value={novelDraft}
-              onChange={(e) => setNovelDraft(e.target.value)}
-              onPressEnter={() => {
-                if (novelDirty && !busy) void handleSaveNovel();
-              }}
-              placeholder={WORKSPACE_NOVEL_PLACEHOLDER}
-              style={{
-                width: 220,
-                fontFamily: 'monospace',
-                fontSize: 12,
-                background: novelDirty ? 'var(--ds-surface)' : 'var(--ds-canvas-secondary)',
-              }}
-              disabled={busy}
-              allowClear
-            />
-            <Button
-              data-testid="workspace-novel-save"
-              loading={saving}
-              disabled={busy || !novelDirty}
-              onClick={() => { void handleSaveNovel(); }}
-            >
-              {WORKSPACE_NOVEL_SAVE}
-            </Button>
-          </div>
+          <Select
+            data-testid="workspace-novel-select"
+            value={novelId || ''}
+            onChange={(v) => {
+              void (async () => {
+                try {
+                  await saveNovelId(v);
+                  message.success(WORKSPACE_ROOT_SAVED);
+                } catch {
+                  message.error(WORKSPACE_ROOT_SAVE_FAILED);
+                }
+              })();
+            }}
+            style={{ width: 280 }}
+            disabled={busy}
+            showSearch
+            optionFilterProp="label"
+            options={[
+              { value: '', label: '不限（全部作品）' },
+              ...novels.map((n) => ({ value: String(n.id), label: n.title || '未命名作品' })),
+            ]}
+            aria-label="作品范围"
+          />
         </div>
       ) : null}
     </div>

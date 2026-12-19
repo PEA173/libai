@@ -51,7 +51,9 @@ export function detectContextMenuTarget(e: MouseEvent): DetectedContext {
       target: 'chapter-card',
       itemId: chapterCard.getAttribute('data-chapter-id') || '',
       itemType: 'chapter',
-      contextText: ((chapterCard as HTMLElement).innerText || chapterCard.textContent || '').trim().slice(0, 300),
+      // 复制项文案是「复制章节名」：只取标题，不带字数徽标等整行文字
+      contextText: (chapterCard.getAttribute('data-context-title') || '').trim()
+        || ((chapterCard as HTMLElement).innerText || chapterCard.textContent || '').trim().slice(0, 300),
     };
   }
 
@@ -63,7 +65,9 @@ export function detectContextMenuTarget(e: MouseEvent): DetectedContext {
       target: 'novel-card',
       itemId: novelCard.getAttribute('data-novel-id') || novelCard.getAttribute('data-id') || '',
       itemType: 'novel',
-      contextText: ((novelCard as HTMLElement).innerText || novelCard.textContent || '').trim().slice(0, 300),
+      // 复制项文案是「复制书名」：只取书名（aria-label），不带题材/状态/按钮整卡文字
+      contextText: (novelCard.getAttribute('data-context-title') || novelCard.getAttribute('aria-label') || '').trim()
+        || ((novelCard as HTMLElement).innerText || novelCard.textContent || '').trim().slice(0, 300),
     };
   }
 

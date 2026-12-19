@@ -8,12 +8,10 @@
  * 不再提供自动下载或补缺入口。
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { App, Button, Card, Divider, Input, List, Modal, Space, Switch, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Divider, Input, List, Modal, Space, Spin, Switch, Tag, Tooltip, Typography } from 'antd';
 import {
-  CloudDownloadOutlined,
   DeleteOutlined,
   EditOutlined,
-  GlobalOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
@@ -41,6 +39,7 @@ interface TxtSite {
 export const DownloadSettings: React.FC = () => {
   const { message, modal } = App.useApp();
   const [sites, setSites] = useState<TxtSite[]>([]);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<TxtSite | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -95,7 +94,8 @@ export const DownloadSettings: React.FC = () => {
       const payload = {
         name: name.trim(),
         base_url: baseUrl.trim(),
-        enabled: true,
+        // 编辑保留原启用状态，新增才默认启用；不能编辑一次就把停用的站点偷偷打开
+        enabled: editing ? editing.enabled !== false : true,
         mode: txtUrl.trim() ? 'direct_txt' : 'shudugu',
         txt_url: txtUrl.trim(),
       };
@@ -150,22 +150,15 @@ export const DownloadSettings: React.FC = () => {
   };
 
   return (
-    <div style={{ maxWidth: 820 }}>
-      <Card
-        size="small"
-        title={
-          <Space>
-            <CloudDownloadOutlined />
-            <span>TXT 下载站点（{sites.length}）</span>
-          </Space>
-        }
-        loading={loading}
-        extra={
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openAdd}>
-            新增 TXT 站点
-          </Button>
-        }
-      >
+    <div>
+      {/* P1-2：不再套内层卡——外层「数据源」分组卡就是这一组唯一的卡 */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+        <Text style={{ color: 'var(--ds-text-primary)' }}>TXT 下载站点（{sites.length}）</Text>
+        <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openAdd}>
+          新增 TXT 站点
+        </Button>
+      </div>
+      <Spin spinning={loading}>
         {sites.length === 0 ? (
           <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--ds-text-tertiary)' }}>
             暂无 TXT 站点，点击右上角新增
@@ -207,7 +200,6 @@ export const DownloadSettings: React.FC = () => {
                   }
                   description={
                     <span style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>
-                      <GlobalOutlined style={{ marginRight: 4 }} />
                       {site.base_url}
                       {site.txt_url ? ` · ${site.txt_url}` : ''}
                     </span>
@@ -218,7 +210,19 @@ export const DownloadSettings: React.FC = () => {
           />
         )}
         <Divider style={{ margin: '12px 0' }} />
-        <Paragraph style={{ marginBottom: 0, color: 'var(--ds-text-tertiary)', fontSize: 11.5, lineHeight: 1.7 }}>
+        <button
+          type="button"
+          aria-expanded={helpOpen}
+          onClick={() => setHelpOpen((v) => !v)}
+          style={{
+            border: 'none', background: 'transparent', padding: 0,
+            color: 'var(--ds-accent)', fontSize: 12, cursor: 'pointer',
+          }}
+        >
+          {helpOpen ? '收起下载说明' : '了解更多：下载说明'}
+        </button>
+        {helpOpen && (
+        <Paragraph style={{ marginTop: 8, marginBottom: 0, color: 'var(--ds-text-tertiary)', fontSize: 11.5, lineHeight: 1.7 }}>
           下载只走 TXT 全本站：同构站点或直接 <Text code>.txt</Text> 链接。
           <br />
           站点没有收录或更新慢时，下载会在缺失章节处停止，并在下载管理提示“请补充 TXT 站点”。
@@ -229,7 +233,8 @@ export const DownloadSettings: React.FC = () => {
           <br />
           站点换域名时直接编辑地址，不用删除重建。
         </Paragraph>
-      </Card>
+        )}
+      </Spin>
 
       <Modal
         title={editing ? '编辑 TXT 站点' : '新增 TXT 站点'}

@@ -29,13 +29,20 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import { projectDisplayName } from '@/components/incubation/projectDelete';
 import { Icon } from '@/design-system/icons';
-import client from '@/api/client';
+import client, { unwrapData } from '@/api/client';
+import { openMicroPluginCommand } from '@/components/plugins/MicroPluginCommandHost';
 
 /** 打开顶栏搜索下拉的窗口事件名：快捷键与外部调用都发它 */
 export const OPEN_COMMAND_PALETTE_EVENT = 'ds:open-command-palette';
+/** C-23：AI 面板打开时先收起命令面板，两浮层互斥不叠压 */
+export const CLOSE_COMMAND_PALETTE_EVENT = 'ds:close-command-palette';
 
 export function openCommandPalette(): void {
   window.dispatchEvent(new CustomEvent(OPEN_COMMAND_PALETTE_EVENT));
+}
+
+export function closeCommandPalette(): void {
+  window.dispatchEvent(new CustomEvent(CLOSE_COMMAND_PALETTE_EVENT));
 }
 
 export type PaletteScope = 'all' | 'pages' | 'novels' | 'chapters' | 'entities' | 'commands';
@@ -117,7 +124,7 @@ function buildEntries(): PaletteEntry[] {
       key: `activity:${item.id}`,
       title: item.title,
       path: item.defaultPath,
-      hint: '活动栏',
+      hint: '导航',
     });
   }
   for (const item of navigationItems) {
@@ -197,6 +204,9 @@ export function useCommandSearchState(open: boolean, onClose: () => void) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [remoteData, setRemoteData] = useState<GlobalSearchPayload | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
+  const [pluginCommands, setPluginCommands] = useState<
+    Array<{ slug: string; name: string; description?: string }>
+  >([]);
   const [recentItems, setRecentItems] = useState<RecentItem[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -231,6 +241,30 @@ export function useCommandSearchState(open: boolean, onClose: () => void) {
     }
   }, [open]);
 
+  // 微插件 command 槽位：打开面板时拉一次，安装/启停后靠事件刷新
+  useEffect(() => {
+    if (!open) return undefined;
+    let alive = true;
+    const loadPluginCommands = () => {
+      client
+        .get('/plugins/workbench/installed', { params: { slot: 'command' } })
+        .then((resp: any) => {
+          if (!alive) return;
+          const raw = unwrapData(resp);
+          setPluginCommands(Array.isArray(raw) ? raw : []);
+        })
+        .catch(() => {
+          if (alive) setPluginCommands([]);
+        });
+    };
+    loadPluginCommands();
+    window.addEventListener('libai:micro-plugins-changed', loadPluginCommands);
+    return () => {
+      alive = false;
+      window.removeEventListener('libai:micro-plugins-changed', loadPluginCommands);
+    };
+  }, [open]);
+
   // 远程全站搜索（章节正文 / 角色 / 伏笔 / 世界观），防抖 220ms
   useEffect(() => {
     if (!open) return undefined;
@@ -247,6 +281,11 @@ export function useCommandSearchState(open: boolean, onClose: () => void) {
     }
     let alive = true;
     setRemoteLoading(true);
+    /* C-27：远程检索超过 5 秒还没回来就撤掉「正在检索」——本地结果早已出齐，
+       指示器常驻只会让人以为没搜完。请求本身不取消，回来照常填充。 */
+    const loadingGuard = setTimeout(() => {
+      if (alive) setRemoteLoading(false);
+    }, 5000);
     const timer = setTimeout(() => {
       client
         .get('/novel/global-search', { params: { q: effectiveQuery, limit: 8 } })
@@ -265,6 +304,7 @@ export function useCommandSearchState(open: boolean, onClose: () => void) {
     return () => {
       alive = false;
       clearTimeout(timer);
+      clearTimeout(loadingGuard);
     };
   }, [open, effectiveQuery, effectiveScope]);
 
@@ -302,9 +342,9 @@ export function useCommandSearchState(open: boolean, onClose: () => void) {
       },
       {
         key: 'cmd:settings-plugins',
-        title: '打开插件与外部 MCP 服务连接',
+        title: '打开插件与外部服务连接',
         path: '/settings?tab=plugins',
-        hint: '管理外部 MCP 服务与已安装插件',
+        hint: '管理外部服务与已安装插件',
         badge: '指令',
       },
       {
@@ -317,12 +357,20 @@ export function useCommandSearchState(open: boolean, onClose: () => void) {
       {
         key: 'cmd:skills',
         title: '打开技能管理',
-        path: '/skills',
+        path: '/ai/skills',
         hint: '查看与管理写作方法卡与 AI 技能',
         badge: '指令',
       },
+      ...pluginCommands.map((p) => ({
+        key: `cmd:micro-plugin:${p.slug}`,
+        title: p.name,
+        path: `#micro-plugin-command:${p.slug}`,
+        hint: p.description ? `微插件 · ${p.description}` : '微插件 · 点击弹窗运行',
+        badge: '插件',
+        action: () => openMicroPluginCommand(p.slug),
+      })),
     ],
-    [isDark, toggleTheme, toggleAiPanel],
+    [isDark, toggleTheme, toggleAiPanel, pluginCommands],
   );
 
   const localWorkEntries = useMemo<PaletteEntry[]>(() => {
@@ -453,14 +501,21 @@ export function useCommandSearchState(open: boolean, onClose: () => void) {
 
     const pageMatches: DisplayRow[] = rankPaletteEntries(COMMAND_PALETTE_ENTRIES, effectiveQuery);
     if (!effectiveQuery) {
+      /* C-25：空查询不再把左栏 7 项原样复制一遍——最近访问在上方胶囊，
+         列表给作品与常用指令；页面靠输入或「页面」范围找。 */
       const workRows: DisplayRow[] = localWorkEntries.slice(0, 6).map((item) => ({ item }));
-      return [...pageMatches, ...workRows];
+      const cmdRows: DisplayRow[] = commandEntries.map((item) => ({ item }));
+      return [...workRows, ...cmdRows];
     }
 
     const workMatches: DisplayRow[] = rankPaletteEntries([...localWorkEntries, ...remoteNovelEntries], effectiveQuery);
     const chapterRows: DisplayRow[] = remoteChapterEntries.map((item) => ({ item }));
     const entityRows: DisplayRow[] = remoteEntityEntries.map((item) => ({ item }));
-    return [...pageMatches, ...workMatches, ...chapterRows, ...entityRows];
+    const pluginCmdMatches: DisplayRow[] = rankPaletteEntries(
+      commandEntries.filter((e) => e.key.startsWith('cmd:micro-plugin:')),
+      effectiveQuery,
+    );
+    return [...pageMatches, ...pluginCmdMatches, ...workMatches, ...chapterRows, ...entityRows];
   }, [
     effectiveScope,
     effectiveQuery,
@@ -672,7 +727,7 @@ export function CommandPaletteDropdown({
           );
         })}
         {remoteLoading && (
-          <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--ds-text-tertiary)' }}>正在检索…</span>
+          <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--ds-text-tertiary)' }}>正在检索正文…</span>
         )}
       </div>
 
@@ -824,7 +879,6 @@ export function CommandPaletteDropdown({
         }}
       >
         <span>↑↓ 选择 · Enter 打开 · Tab 切换范围 · Esc 关闭</span>
-        <span>&gt; 指令 · # 章节 · @ 设定</span>
       </div>
     </div>
   );
@@ -848,7 +902,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
         value={state.query}
         onChange={(e) => state.setQuery(e.target.value)}
         onKeyDown={state.onKeyDown}
-        placeholder="搜索作品、章节正文、角色/设定、页面，或输入 > 执行指令"
+        placeholder="全站搜索：作品/章节/设定，> 指令"
         aria-label="搜索页面或功能"
         prefix={<Icon name="search" size={14} tone="secondary" />}
         allowClear

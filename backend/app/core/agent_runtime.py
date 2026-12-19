@@ -394,21 +394,16 @@ class AuthResult:
 _AGENT_POLICY_KEY = "agent_security_policy"
 
 
-def agent_policy_storage_key(tier: "AgentTier") -> str:
-    """tier → settings 表存储键（与 settings.py 同构：global 复用历史键）。"""
-    if tier is AgentTier.GLOBAL:
-        return _AGENT_POLICY_KEY
-    return f"{_AGENT_POLICY_KEY}::{tier.value}"
+def agent_policy_storage_key(tier: "AgentTier" = None) -> str:
+    """统一权限策略的唯一存储键（旧场景标识忽略，永远同一行）。"""
+    return _AGENT_POLICY_KEY
 
 
 def _default_policy_snapshot(tier: "AgentTier" = None) -> Dict[str, Any]:
-    """无 DB 行 / 读失败时的策略基座（与 settings._default_agent_policy 同构）。
+    """无 DB 行 / 读失败时的统一策略基座（与 settings._default_agent_policy 同构）。
 
-    T-177：access_mode 的口径是**按档位的内置默认**，不是统一的 full（那是缺行=最宽的旧兜底）：
-    global=full / incubation=workspace_write / creative=workspace_write。理由见
-    agent_access_mode.TIER_DEFAULT_ACCESS_MODE 上方的注释。
-    行内缺该字段（老策略 JSON）仍读作 full：由 agent_access_mode.normalize_access_mode 负责。
-    缺失 workspace_root 用默认工作区目录（backend/data/ai-workspace）。
+    权限只有一套：access_mode 统一默认直接干（与对话面板默认一致），
+    不再按全局/孵化/创作场景给不同默认值。
     """
     return {
         "mutation_gate_mode": "always_ask",
@@ -417,7 +412,7 @@ def _default_policy_snapshot(tier: "AgentTier" = None) -> Dict[str, Any]:
         "allow_terminal": False,
         "autonomous_whitelist": [],
         "capabilities": {},
-        "access_mode": agent_access_mode.default_access_mode_for_tier(tier),
+        "access_mode": agent_access_mode.ACCESS_MODE_FULL,
         "workspace_root": agent_access_mode.default_workspace_root(),
         "workspace_novel_id": "",
     }
@@ -436,12 +431,29 @@ def _load_runtime_policy(tier: "AgentTier") -> Tuple[Dict[str, Any], bool]:
     if DATABASE_PATH.exists():
         with sqlite3.connect(str(DATABASE_PATH)) as conn:
             cur = conn.cursor()
-            # 按档位读策略行：global 用历史键，孵化/创作各读自己那一行
             cur.execute(
                 "SELECT value FROM settings WHERE key = ?",
-                (agent_policy_storage_key(tier),),
+                (_AGENT_POLICY_KEY,),
             )
             row = cur.fetchone()
+            if not (row and row[0]):
+                # 旧场景行迁移兜底（统一行缺失时取更窄的旧档位，不丢已选、不放宽；
+                # 写回统一行由 settings 加载路径完成，这里只读不写）
+                legacy = []
+                for legacy_key in (f"{_AGENT_POLICY_KEY}::incubation", f"{_AGENT_POLICY_KEY}::creative"):
+                    cur.execute("SELECT value FROM settings WHERE key = ?", (legacy_key,))
+                    legacy_row = cur.fetchone()
+                    if legacy_row and legacy_row[0]:
+                        try:
+                            parsed = _json.loads(legacy_row[0])
+                        except Exception:
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            legacy.append(parsed)
+                if legacy:
+                    rank = {"read_only": 0, "workspace_write": 1, "auto": 2, "full": 3}
+                    legacy.sort(key=lambda r: rank.get(str(r.get("access_mode") or "full"), 3))
+                    row = (_json.dumps(legacy[0], ensure_ascii=False),)
             if row and row[0]:
                 stored = _json.loads(row[0])
                 if isinstance(stored, dict):
@@ -457,13 +469,13 @@ def enable_policy_capability(tier: "AgentTier", capability: str) -> bool:
     """用户在对话确认卡中点击允许后，自动开启对应的扩展能力并持久化到策略表。"""
     import sqlite3
     import json as _json
-    from app.core.agent_tier import CAPABILITY_KEYS, resolve_tier
+    from app.core.agent_tier import CAPABILITY_KEYS
     from app.core.paths import DATABASE_PATH, assert_not_production_db
 
     cap = str(capability or "").strip()
     if cap not in CAPABILITY_KEYS:
         return False
-    resolved = resolve_tier(tier)
+    resolved = AgentTier.GLOBAL
     policy, _ = _load_runtime_policy(resolved)
     caps = dict(policy.get("capabilities") or {})
     if caps.get(cap) is True:
@@ -957,49 +969,69 @@ def resolve_session_tier(ctx: Any) -> "AgentTier":
 
 
 def tier_denied_error(tier: "AgentTier", tool_name: str) -> Optional[Dict[str, Any]]:
-    """档位 ceiling 判定：不允许 → 结构化 tier_denied 错误体；允许 → None。
+    """场景工具上限判定：已取消——权限统一一套，不再按全局/孵化/创作区分工具面。
 
-    global 是全量上限 → 一律放行（不新增任何拦截，老调用方零影响）。
-    孵化 / 创作两档只放行本档 ceiling 内**已登记**的键：未登记的键（web_search、
-    外部 MCP 工具等）同样拒绝——本档无权使用本档上限之外的任何东西。
-    键名归一（下划线 / 点号互转）与注册表查找同一套，避免 character_create 与
-    character.create 被误判。
+    保留函数形态供既有调用方使用，恒放行；真正的判定在 authorize_tool 的
+    access_mode / 外部操控能力 / 工单确认 / 作品围栏 / 硬否决各层。
+    内部 tier 标识仅用于会话作品围栏（防写串作品），不参与权限区分。
     """
-    if tier is AgentTier.GLOBAL:
-        return None
+    return None
 
-    normalized = {tool_name, tool_name.replace("_", "."), tool_name.replace(".", "_")}
-    if any(is_key_allowed(tier, name) for name in normalized):
-        return None
 
-    label = TIER_LABELS[tier]
-    granting = [
-        t for t in AgentTier
-        if any(is_key_allowed(t, name) for name in normalized)
-    ]
-    if granting:
-        owners = "、".join(f"{TIER_LABELS[t]}（{t.value}）" for t in granting)
-        reason = (
-            f"该工具属于更高档（{owners}），{label}（{tier.value}）只能在自身上限内收窄，"
-            "不能调用本档上限之外的工具"
-        )
-    else:
-        reason = (
-            f"该工具未登记在任何档的键上限内（见 agent_tier.GLOBAL_TOOL_KEYS），"
-            f"{label}（{tier.value}）只能使用本档已登记的工具"
-        )
-    return {
-        "code": "tier_denied",
-        "success": False,
-        "error_code": "tier_denied",
-        "message": f"{label} 无权调用工具 '{tool_name}'：{reason}",
-        "data": {
-            "tier": tier.value,
-            "tool": tool_name,
-            "reason": reason,
-            "granted_by": [t.value for t in granting],
-        },
-    }
+
+# ============================================================
+# 外部操控能力「临时允许」：仅当前会话有效，不落设置开关
+# ------------------------------------------------------------
+# 对话确认卡三选项：临时允许（本会话内不再弹，会话结束/过期失效）、
+# 总是允许（enable_policy_capability 持久化开关，后续不再弹）、拒绝。
+# 临时授权只存进程内存并带过期时间，重启即失效（fail-closed）。
+# ============================================================
+import threading as _threading
+
+_TEMP_CAPABILITY_GRANTS: Dict[str, Dict[str, float]] = {}
+_TEMP_CAPABILITY_LOCK = _threading.Lock()
+TEMP_CAPABILITY_TTL_S = 4 * 3600.0
+
+CAPABILITY_LABELS = {
+    "computer_use": "调用电脑软件",
+    "browser_control": "控制浏览器",
+    "app_launch": "启动第三方软件",
+}
+
+
+def grant_temp_capability(session_id: str, capability: str, ttl_s: float = TEMP_CAPABILITY_TTL_S) -> bool:
+    sid = str(session_id or "").strip()
+    cap = str(capability or "").strip()
+    if not sid or cap not in CAPABILITY_LABELS:
+        return False
+    with _TEMP_CAPABILITY_LOCK:
+        _TEMP_CAPABILITY_GRANTS.setdefault(sid, {})[cap] = time.time() + max(60.0, float(ttl_s))
+    logger.info("[AgentRuntime] 外部操控临时允许 session=%s capability=%s", sid, cap)
+    return True
+
+
+def has_temp_capability(session_id: str, capability: str) -> bool:
+    sid = str(session_id or "").strip()
+    cap = str(capability or "").strip()
+    if not sid or not cap:
+        return False
+    now = time.time()
+    with _TEMP_CAPABILITY_LOCK:
+        grants = _TEMP_CAPABILITY_GRANTS.get(sid) or {}
+        expiry = float(grants.get(cap) or 0)
+        if expiry > now:
+            return True
+        if cap in grants:
+            grants.pop(cap, None)
+        return False
+
+
+def clear_temp_capabilities(session_id: str = "") -> None:
+    with _TEMP_CAPABILITY_LOCK:
+        if session_id:
+            _TEMP_CAPABILITY_GRANTS.pop(str(session_id), None)
+        else:
+            _TEMP_CAPABILITY_GRANTS.clear()
 
 
 def authorize_tool(tool_name: str, ctx: Any, *,
@@ -1044,6 +1076,12 @@ def authorize_tool(tool_name: str, ctx: Any, *,
     from app.core import agent_guardrails as _guardrails
     _sid_for_guard = str(getattr(ctx, "session_id", "") or "").strip()
     _guardrails.record_session_discovery(_sid_for_guard, tool_name)
+    # P2-3：读/检索带路径时记录已读目标，供写前目标级门禁核对
+    if isinstance(arguments, dict):
+        _guardrails.record_session_read_path(
+            _sid_for_guard,
+            arguments.get("path") or arguments.get("file_path") or "",
+        )
     _veto = _guardrails.hard_veto_check(tool_name, arguments)
     if _veto is None:
         _veto = _guardrails.check_read_before_write(_sid_for_guard, tool_name, arguments)
@@ -1088,7 +1126,7 @@ def authorize_tool(tool_name: str, ctx: Any, *,
     #     full（含老策略缺字段）→ 整层跳过，逐位保持 T-035 之前的行为。
     #     T-177：缺失 / 非法一律按**本档内置默认**解（孵化 / 创作 = workspace_write，
     #     不是 full）；整行缺失与缺字段两种情形都在 access_mode_from_policy 里收敛。
-    _access_mode = agent_access_mode.access_mode_from_policy(policy, session_tier)
+    _access_mode = agent_access_mode.access_mode_from_policy(policy)
     if _access_mode != agent_access_mode.ACCESS_MODE_FULL:
         _am_registry = getattr(registry, "_registry", {}) or {}
         _am_meta = (
@@ -1118,9 +1156,10 @@ def authorize_tool(tool_name: str, ctx: Any, *,
                 ),
             )
 
-    # 0.5 扩展能力门禁（computer_use / browser_control / app_launch 等预留能力标签）：
-    #     未开启 → DENY；已开启 → 无论任何权限档位（含完全权限）都强制人工确认。
-    #     对标主流 Agent 对 Computer Use / MCP 高危工具的常开确认门。
+    # 0.5 外部操控能力门禁（调用电脑软件 / 控制浏览器 / 启动第三方软件）：
+    #     开关已开（总是允许）或本会话已临时允许 → 不再弹确认，继续其余判定；
+    #     未开启且未临时允许 → 挡下并触发权限确认卡（临时允许 / 总是允许 / 拒绝），
+    #     绝不静默执行。只看不改等更严档位已在上一层判死，这里不放宽。
     _cap_tool_meta = (
         registry._registry.get(tool_name)
         or registry._registry.get(tool_name.replace('_', '.'))
@@ -1130,9 +1169,12 @@ def authorize_tool(tool_name: str, ctx: Any, *,
     _tool_capability = _cap_tool_meta.get("capability")
     if _tool_capability:
         _caps = policy.get("capabilities") or {}
-        if not isinstance(_caps, dict) or not _caps.get(_tool_capability, False):
-            # 对话流通道（Channel.STREAM）：不硬拒绝让用户自己跑设置页，而是弹对话内确认卡，
-            # 用户在对话中点击允许后自动开启该能力并继续执行；非交互/后台通道仍 fail-closed。
+        _cap_enabled = isinstance(_caps, dict) and bool(_caps.get(_tool_capability, False))
+        _cap_temp = has_temp_capability(
+            str(getattr(ctx, "session_id", "") or ""), str(_tool_capability)
+        )
+        if not _cap_enabled and not _cap_temp:
+            _cap_label = CAPABILITY_LABELS.get(str(_tool_capability), str(_tool_capability))
             if channel == Channel.STREAM:
                 return AuthResult(
                     action=AuthAction.CONFIRM_SSE,
@@ -1141,25 +1183,21 @@ def authorize_tool(tool_name: str, ctx: Any, *,
                         "level": "SYSTEM",
                         "needs_confirmation": True,
                         "capability": _tool_capability,
-                        "enable_capability_on_approve": True,
+                        "capability_label": _cap_label,
+                        "capability_grant_options": ["temp", "always", "deny"],
                     },
                 )
             return AuthResult(
                 action=AuthAction.DENY,
                 reason="capability_disabled",
-                permission={"level": "SYSTEM", "needs_confirmation": True},
+                permission={
+                    "level": "SYSTEM",
+                    "needs_confirmation": True,
+                    "capability": _tool_capability,
+                    "capability_label": _cap_label,
+                    "capability_grant_options": ["temp", "always", "deny"],
+                },
             )
-        if channel == Channel.STREAM:
-            return AuthResult(
-                action=AuthAction.CONFIRM_SSE,
-                reason="capability_needs_confirmation",
-                permission={"level": "SYSTEM", "needs_confirmation": True, "capability": _tool_capability},
-            )
-        return AuthResult(
-            action=AuthAction.CONFIRM_TRUST_DIALOG,
-            reason="capability_needs_confirmation",
-            permission={"level": "SYSTEM", "needs_confirmation": True},
-        )
 
     # 1. 终端执行受控门禁：两通道统一策略（含 host.run_command 等全部终端工具）
     is_terminal = (
@@ -1534,9 +1572,43 @@ async def _verify_write_result(
         "relationship.create": ("character_relationships", "id"),
     }
 
+    # P1-6：文件类写补写后哈希核对（参数带路径+预期内容时重读比对）
+    _file_path = arguments.get("path") or arguments.get("file_path") or arguments.get("filepath")
+    _expected = arguments.get("content")
+    if _expected is None:
+        _expected = arguments.get("text")
+    if _file_path and isinstance(_expected, str):
+        try:
+            import hashlib as _hashlib
+            from pathlib import Path as _Path
+
+            _p = _Path(str(_file_path))
+            if not _p.is_file():
+                return False, f"验证失败：文件未落盘 {_file_path}"
+            _actual = _p.read_bytes()
+            _want = _expected.encode("utf-8")
+            if _hashlib.sha256(_actual).hexdigest() != _hashlib.sha256(_want).hexdigest():
+                # 换行差异（CRLF/LF）不算写坏：归一后再比一次
+                if _actual.replace(b"\r\n", b"\n") != _want.replace(b"\r\n", b"\n"):
+                    return False, f"验证失败：文件内容哈希不符 {_file_path}"
+            return True, None
+        except Exception as e:  # noqa: BLE001
+            return False, f"文件验证异常: {e}"
+
     norm_name = tool_name.replace("_", ".")
     if tool_name not in table_map and norm_name not in table_map:
-        return True, None  # 非关键写操作或未映射工具，放行
+        # P1-6：未映射写工具不许静默放行当已验证——明示未验证并落审计。
+        # 调用方据 verify_unmapped 前缀保持执行成功、verified=False。
+        try:
+            from app.core import agent_events as _ae_unmapped
+
+            _ae_unmapped.record(
+                "verify_unmapped",
+                result={"tool": tool_name},
+            )
+        except Exception:  # noqa: BLE001 - 审计失败不反噬
+            pass
+        return False, f"verify_unmapped: 工具 {tool_name} 未映射写验，结果未验证"
 
     table, id_field = table_map.get(tool_name) or table_map.get(norm_name)
 
@@ -1914,7 +1986,10 @@ async def execute_and_audit(tool_call: Dict, ctx: Any, *,
             verified, verr = await _verify_write_result(tool_name, arguments, registry, exec_result=result)
             tr.verified = verified
             tr.verification_error = verr
-            if not verified:
+            if not verified and str(verr or "").startswith("verify_unmapped:"):
+                # P1-6：未映射≠执行失败——成功保留，verified=False 明示未验证
+                logger.warning("[S5] %s", verr)
+            elif not verified:
                 tr.success = False
                 tr.error = verr or "结果验证失败"
                 tr.status = ToolExecutionStatus.COMPLETED
@@ -2031,6 +2106,7 @@ class RuntimeContext:
         budget: Optional[IterationBudget] = None,
         tier: Optional[str] = None,
         novel_id_is_session_context: bool = False,
+        session_id: str = "",
     ):
         self.state = state
         self.last_transition = last_transition
@@ -2047,6 +2123,8 @@ class RuntimeContext:
         # 端点请求体里的 novel_id 仍是模型自报（api/agent.py 显式写 False）。
         # 缺省 False：没声明过的地方一律不放宽，语义与新增本字段之前逐位一致。
         self.novel_id_is_session_context = novel_id_is_session_context
+        # 会话标识：外部操控临时允许按会话隔离（调用方建立会话时声明）
+        self.session_id = str(session_id or "")
 
 
 # ============================================================
@@ -2779,59 +2857,32 @@ async def _load_approval(approval_id: str) -> Optional[WriteApproval]:
 # ------------------------------------------------------------
 
 class WriteApprovalRegistry:
-    """待确认写操作的中枢。
+    """领域写执行凭据登记（批2：确认通道已并入工单，这里只签发/核销一次性凭据）。
 
-    并发模型：一个 approval 一个 asyncio.Future；确认/拒绝/超时**只有**一个地方
-    能 set_result（_finish），重复 set 会被状态机挡住 —— 双击确认不会执行两次。
+    确认决定只来自 ai_write_permission 工单（界面卡片）；本注册表在工单批准
+    （或免确认档直接放行）后签发绑定工具+参数指纹+pre-image 指纹的一次性
+    token，write-tools 端点核销后才执行，并留记录供快照撤回/审计串链。
+    不再有 pending 待确认态、SSE 订阅或界面决定入口（甲通道已删）。
     """
 
     def __init__(self) -> None:
         self._pending: Dict[str, WriteApproval] = {}
-        self._waiters: Dict[str, asyncio.Future] = {}
-        self._listeners: List[asyncio.Queue] = []
         self._counter = 0
 
-    # ---- 事件广播（前端 SSE） ----
-    def subscribe(self) -> asyncio.Queue:
-        queue: asyncio.Queue = asyncio.Queue(maxsize=32)
-        self._listeners.append(queue)
-        return queue
-
-    def unsubscribe(self, queue: asyncio.Queue) -> None:
-        try:
-            self._listeners.remove(queue)
-        except ValueError:
-            return
-
-    def listener_count(self) -> int:
-        return len(self._listeners)
-
-    def _publish(self, event: Dict[str, Any]) -> None:
-        for queue in list(self._listeners):
-            try:
-                queue.put_nowait(event)
-            except asyncio.QueueFull:  # 界面卡住不该反噬门禁
-                try:
-                    queue.get_nowait()
-                    queue.put_nowait(event)
-                except (asyncio.QueueEmpty, asyncio.QueueFull):
-                    logger.debug("[WriteApproval] 事件队列已满，丢弃一条")
-            except Exception as exc:  # noqa: BLE001 - 广播失败只告警
-                logger.debug("[WriteApproval] 广播失败: %s", exc)
-
-    # ---- 生命周期 ----
     def _new_id(self, prefix: str) -> str:
         import secrets as _secrets
 
         self._counter += 1
         return "%s-%d-%s" % (prefix, self._counter, _secrets.token_hex(6))
 
-    async def open(
+    async def mint_confirmed(
         self, *, tool_name: str, arguments: Any, summary: Dict[str, Any],
         tier: str = "", profile: str = "", session_id: str = "", novel_id: int = 0,
-        scope_novel_id: str = "", chain_id: str = "", attempt: int = 1,
+        scope_novel_id: str = "",
     ) -> WriteApproval:
-        """登记一条待确认写操作（不等待）：广播给界面，并落库。"""
+        """工单已批准/免确认放行后签发一次性执行凭据（status=confirmed）。"""
+        import secrets as _secrets
+
         now = time.time()
         record = WriteApproval(
             approval_id=self._new_id("apv"),
@@ -2841,166 +2892,27 @@ class WriteApprovalRegistry:
             summary=summary or {},
             tier=tier, profile=profile, session_id=session_id,
             novel_id=str(novel_id or ""), scope_novel_id=str(scope_novel_id or ""),
-            chain_id=chain_id or self._new_id("chain"),
-            attempt=int(attempt or 1),
+            chain_id=self._new_id("chain"), attempt=1,
+            status=WriteApprovalStatus.CONFIRMED.value,
+            token=_secrets.token_urlsafe(24), token_used=False,
             created_at=now, expires_at=now + write_approval_timeout_s(),
+            decided_at=now, result={"decision": "已确认"},
         )
         self._pending[record.approval_id] = record
-        # 只留最近 WRITE_APPROVAL_MAX_PENDING 条在内存（库里仍可回看）
         if len(self._pending) > WRITE_APPROVAL_MAX_PENDING:
             for stale in sorted(self._pending.values(), key=lambda r: r.created_at)[:8]:
-                if stale.status != WriteApprovalStatus.PENDING.value:
+                if stale.token_used:
                     self._pending.pop(stale.approval_id, None)
         await _persist_approval(record)
-        self._publish({"type": "approval_request", "approval": record.to_public()})
         return record
-
-    def has_waiter(self, approval_id: str) -> bool:
-        """有没有人正挂起等这条记录（甲：门禁在等；重试路径则没有）。"""
-        return approval_id in self._waiters
-
-    def _waiter(self, approval_id: str) -> asyncio.Future:
-        loop = asyncio.get_running_loop()
-        fut = self._waiters.get(approval_id)
-        if fut is None:
-            fut = loop.create_future()
-            self._waiters[approval_id] = fut
-        return fut
-
-    async def _finish(self, approval_id: str, status: str, *, error: str = "",
-                      result: Optional[Dict[str, Any]] = None) -> Optional[WriteApproval]:
-        """唯一的终态入口：状态机只允许从 pending 出发，重复决定直接返回当前状态。"""
-        record = self._pending.get(approval_id)
-        if record is None:
-            record = await _load_approval(approval_id)
-        if record is None:
-            return None
-        if record.status != WriteApprovalStatus.PENDING.value:
-            return record
-        record.status = status
-        record.decided_at = time.time()
-        if error:
-            record.error = error
-        if result is not None:
-            record.result = result
-        self._pending[approval_id] = record
-        await _persist_approval(record)
-        fut = self._waiters.get(approval_id)
-        if fut is not None and not fut.done():
-            fut.set_result(record)
-        self._publish({"type": "approval_update", "approval": record.to_public()})
-        return record
-
-    async def wait(self, record: WriteApproval, timeout_s: Optional[float] = None) -> WriteApproval:
-        """挂起等待人工决定；超时 = 拒绝（fail-closed），并在库里留下 timeout。"""
-        budget = write_approval_timeout_s() if timeout_s is None else float(timeout_s)
-        fut = self._waiter(record.approval_id)
-        try:
-            await asyncio.wait_for(fut, timeout=budget)
-        except asyncio.TimeoutError:
-            return await self._finish(
-                record.approval_id, WriteApprovalStatus.TIMEOUT.value,
-                error="确认超时，没有执行",
-            ) or record
-        except asyncio.CancelledError:
-            await self._finish(
-                record.approval_id, WriteApprovalStatus.TIMEOUT.value,
-                error="确认被中断，没有执行",
-            )
-            raise
-        finally:
-            self._waiters.pop(record.approval_id, None)
-        return await self.get(record.approval_id) or record
-
-    async def decide(self, approval_id: str, approve: bool) -> Optional[WriteApproval]:
-        """界面上的「确认」/「拒绝」。确认即签发一次性 token（只有这一条记录能用）。"""
-        import secrets as _secrets
-
-        record = self._pending.get(approval_id)
-        if record is None:
-            record = await _load_approval(approval_id)
-        if record is None:
-            return None
-        if record.status != WriteApprovalStatus.PENDING.value:
-            return record  # 幂等：第二次点击不改变结论，也不会签发第二个 token
-        if approve:
-            record.token = _secrets.token_urlsafe(24)
-            record.token_used = False
-            return await self._finish(
-                approval_id, WriteApprovalStatus.CONFIRMED.value,
-                result={"decision": "已确认"},
-            )
-        return await self._finish(
-            approval_id, WriteApprovalStatus.DENIED.value, error="已拒绝，没有执行",
-        )
-
-    async def discard(self, approval_id: str) -> Optional[WriteApproval]:
-        """用户明确作废这条待确认记录：之后不再提示、token 作废。"""
-        record = self._pending.get(approval_id)
-        if record is None:
-            record = await _load_approval(approval_id)
-        if record is None:
-            return None
-        if record.status in (WriteApprovalStatus.CONFIRMED.value,):
-            return record  # 已执行的不能"丢弃"（要么撤回，要么什么都不做）
-        record.token = ""
-        record.token_used = True
-        return await self._finish(
-            approval_id, WriteApprovalStatus.DISCARDED.value, error="已丢弃，不会再提示",
-        )
-
-    async def retry(self, approval_id: str, *, arguments: Any = None) -> Optional[WriteApproval]:
-        """重新提起：**新记录 + 新 token + 新指纹**，旧记录与旧 token 一并作废。"""
-        old = self._pending.get(approval_id) or await _load_approval(approval_id)
-        if old is None:
-            return None
-        if old.status == WriteApprovalStatus.CONFIRMED.value and old.token_used:
-            return old  # 已执行过的改动不重试（要改回来用撤回）
-        old.token = ""
-        old.token_used = True
-        if old.status == WriteApprovalStatus.PENDING.value:
-            await self._finish(
-                approval_id, WriteApprovalStatus.DISCARDED.value, error="已重新提起，本条作废",
-            )
-        args = arguments if isinstance(arguments, dict) else old.arguments
-        summary = await describe_write_action(old.tool_name, args)
-        return await self.open(
-            tool_name=old.tool_name, arguments=args, summary=summary,
-            tier=old.tier, profile=old.profile, session_id=old.session_id,
-            novel_id=old.novel_id, scope_novel_id=old.scope_novel_id,
-            chain_id=old.chain_id, attempt=old.attempt + 1,
-        )
 
     async def get(self, approval_id: str) -> Optional[WriteApproval]:
         record = self._pending.get(approval_id)
         return record if record is not None else await _load_approval(approval_id)
 
-    async def list(self, *, status: Optional[str] = None, limit: int = 20) -> List[WriteApproval]:
-        """最近 N 条记录（含已超时/已丢弃的）——界面回看与重试都读它。"""
-        from app.core.database import get_standalone_db
-
-        await ensure_write_approval_tables()
-        db = await get_standalone_db()
-        try:
-            sql = ("SELECT approval_id FROM agent_write_approval %s"
-                   " ORDER BY created_at DESC LIMIT ?")
-            if status:
-                cursor = await db.execute(sql % "WHERE status = ?", (status, int(limit)))
-            else:
-                cursor = await db.execute(sql % "", (int(limit),))
-            ids = [str(row[0]) for row in (await cursor.fetchall() or [])]
-        finally:
-            await db.close()
-        records: List[WriteApproval] = []
-        for approval_id in ids:
-            record = self._pending.get(approval_id) or await _load_approval(approval_id)
-            if record is not None:
-                records.append(record)
-        return records
-
     def consume_token(self, token: str, *, tool_name: str,
                       arguments: Any) -> Tuple[Optional[WriteApproval], str]:
-        """核销一次性 token：存在 / 未用过 / 工具名一致 / 参数指纹一致。**先在锁外做同步判定**。
+        """核销一次性 token：存在 / 未用过 / 工具名一致 / 参数指纹一致。
 
         判定与置 used 之间没有 await —— 事件循环里不会有第二个协程插进来，
         因此"同一 token 两次请求"里只有一次能拿到 record（重放必失败）。

@@ -27,6 +27,8 @@ export interface HistorySession {
   /** local = 本软件自己的会话库；kernel = 只读导入的既有会话记录 */
   source: 'local' | 'kernel';
   readOnly: boolean;
+  /** 三路去重指纹：首条用户消息归一化（后端 session_fingerprint 同口径） */
+  fingerprint?: string;
   messages?: HistoryMessage[];
 }
 
@@ -105,6 +107,7 @@ function mapSession(raw: unknown): HistorySession {
     updatedAt: String(r.updated_at ?? r.updatedAt ?? ''),
     source,
     readOnly: Boolean(r.read_only ?? r.readOnly ?? source === 'kernel'),
+    fingerprint: String(r.fingerprint ?? ''),
     messages: Array.isArray(r.messages) ? r.messages.map(mapMessage) : undefined,
   };
 }
@@ -225,18 +228,15 @@ export const assistantHubApi = {
   clearSessions: async () => {
     const resp = await client.delete<Envelope<Record<string, unknown>>>('/assistant-hub/sessions');
     const data = unwrap<Record<string, unknown>>(resp);
-    return Number(data.removed ?? 0);
+    return {
+      removed: Number(data.removed ?? 0),
+      canonicalRemoved: Number(data.canonical_removed ?? 0),
+      kernelRemaining: Number(data.kernel_remaining ?? 0),
+    };
   },
 
   listModes: async () => {
     const resp = await client.get<Envelope<Record<string, unknown>>>('/assistant-hub/modes');
-    return mapModeState(unwrap<Record<string, unknown>>(resp));
-  },
-
-  setCurrentMode: async (modeId: string) => {
-    const resp = await client.put<Envelope<Record<string, unknown>>>('/assistant-hub/modes/current', {
-      mode_id: modeId,
-    });
     return mapModeState(unwrap<Record<string, unknown>>(resp));
   },
 };

@@ -1254,14 +1254,6 @@ const WorkbenchConsoleInner: React.FC = () => {
                   清空终端内容
                 </button>
               )}
-              <button
-                type="button"
-                role="menuitem"
-                className="ctx-menu-item"
-                onClick={() => void copyContextText(CONSOLE_TAB_LABELS[contextMenu.tab])}
-              >
-                复制面板名称
-              </button>
               <div className="ctx-menu-divider" role="separator" />
               <button
                 type="button"

@@ -50,6 +50,9 @@ export interface MessageQueueItem extends MessageQueueSendOptions {
   content: string;
   /** 正在发送中：这一条已经交给发送通道，还没确认进入生成 */
   sending?: boolean;
+  /** 入队时带 ephemeral 长上下文（熔炼短指令）：刷新后上下文已丢，
+   *  这条不许自动发，须用户确认（立即发送/编辑重发） */
+  contextLost?: boolean;
 }
 
 let queueSeq = 0;
@@ -156,13 +159,102 @@ export interface MessageQueueApi {
   resume: () => void;
 }
 
+/** 队列持久化（刷新/关前端不丢，批2恢复语义）：
+ *  - paused 随队列落盘：停止后刷新不自动开跑；
+ *  - ephemeralContext 本体不落盘，但落 contextLost 标记：熔炼短指令
+ *    恢复后不自动发（无源书/骨架的裸指令不许静默发出）；
+ *  - sending 项落盘，恢复为待确认（paused）而非消失或自动重发。
+ *  v2 形状 {queues, paused}；v1 裸 queues 形状兼容读。 */
+const QUEUE_STORAGE_KEY = 'lzh:message-queue:v1';
+
+export interface PersistedQueueState {
+  queues: Record<string, MessageQueueItem[]>;
+  paused: Record<string, boolean>;
+}
+
+export function loadPersistedQueueState(): PersistedQueueState {
+  try {
+    const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+    if (!raw) return { queues: {}, paused: {} };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const rawQueues = (parsed && typeof parsed === 'object' && 'queues' in parsed
+      ? (parsed as { queues?: unknown }).queues
+      : parsed) as Record<string, unknown>;
+    const rawPaused = (parsed as { paused?: unknown })?.paused as
+      Record<string, unknown> | undefined;
+    const queues: Record<string, MessageQueueItem[]> = {};
+    const paused: Record<string, boolean> = {};
+    for (const [key, list] of Object.entries(rawQueues || {})) {
+      if (!Array.isArray(list)) continue;
+      let needsPause = Boolean(rawPaused && rawPaused[key]);
+      const items = list
+        .filter((it): it is MessageQueueItem =>
+          Boolean(it) && typeof (it as MessageQueueItem).content === 'string')
+        .map((it) => {
+          const restored: MessageQueueItem = {
+            id: String(it.id || createQueueId()),
+            content: it.content,
+            displayContent: it.displayContent,
+          };
+          if ((it as MessageQueueItem).contextLost) {
+            restored.contextLost = true;
+            needsPause = true;
+          }
+          if ((it as MessageQueueItem).sending) needsPause = true;
+          return restored;
+        });
+      if (items.length > 0) {
+        queues[key] = items;
+        if (needsPause) paused[key] = true;
+      }
+    }
+    return { queues, paused };
+  } catch {
+    return { queues: {}, paused: {} };
+  }
+}
+
+export function loadPersistedQueues(): Record<string, MessageQueueItem[]> {
+  return loadPersistedQueueState().queues;
+}
+
+export function persistQueueState(
+  queues: Record<string, MessageQueueItem[]>,
+  paused: Record<string, boolean>,
+): void {
+  try {
+    const slim: Record<string, MessageQueueItem[]> = {};
+    for (const [key, list] of Object.entries(queues)) {
+      const items = list.map((it) => ({
+        id: it.id,
+        content: it.content,
+        displayContent: it.displayContent,
+        ...(it.contextLost || it.ephemeralContext ? { contextLost: true } : {}),
+        ...(it.sending ? { sending: true } : {}),
+      }));
+      if (items.length > 0) slim[key] = items;
+    }
+    if (Object.keys(slim).length === 0) localStorage.removeItem(QUEUE_STORAGE_KEY);
+    else localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify({ queues: slim, paused }));
+  } catch {
+    /* 存储不可用时队列退回内存级，不打断发送 */
+  }
+}
+
+export function persistQueues(queues: Record<string, MessageQueueItem[]>): void {
+  persistQueueState(queues, loadPersistedQueueState().paused);
+}
+
 export function useMessageQueue({
   sessionKey,
   isStreaming,
   send,
 }: UseMessageQueueOptions): MessageQueueApi {
-  const [queues, setQueues] = useState<Record<string, MessageQueueItem[]>>({});
-  const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
+  const [initialPersisted] = useState<PersistedQueueState>(() => loadPersistedQueueState());
+  const [queues, setQueues] = useState<Record<string, MessageQueueItem[]>>(
+    initialPersisted.queues,
+  );
+  const [pausedMap, setPausedMap] = useState<Record<string, boolean>>(initialPersisted.paused);
 
   /** ref 是唯一真源：drain 在同一个 tick 里要读到「刚刚入队 / 刚刚出队」的结果 */
   const queuesRef = useRef<Record<string, MessageQueueItem[]>>(queues);
@@ -189,6 +281,7 @@ export function useMessageQueue({
       else delete next[key];
       queuesRef.current = next;
       setQueues(next);
+      persistQueueState(next, pausedRef.current);
       return nextList;
     },
     [],
@@ -200,6 +293,7 @@ export function useMessageQueue({
     else delete next[key];
     pausedRef.current = next;
     setPausedMap(next);
+    persistQueueState(queuesRef.current, next);
   }, []);
 
   /** 这条发送已经收尾：放开铁门，把它从「正在发送中」摘掉 */
@@ -227,6 +321,11 @@ export function useMessageQueue({
       if (inflightRef.current[key]) return;
       const head = (queuesRef.current[key] ?? [])[0];
       if (!head) return;
+      // 上下文已失效的短指令不自动发：暂停等用户确认（批2）
+      if (head.contextLost && !head.ephemeralContext) {
+        setPaused(key, true);
+        return;
+      }
 
       inflightRef.current = { ...inflightRef.current, [key]: head.id };
       applyQueue(key, (list) => list.map((it) => (it.id === head.id ? { ...it, sending: true } : it)));
@@ -260,7 +359,7 @@ export function useMessageQueue({
           }, 0);
         });
     },
-    [applyQueue, releaseSend],
+    [applyQueue, releaseSend, setPaused],
   );
 
   /* 流式开始 = 这一条真的变成了一次生成：铁门交给「流式结束」那一拍。 */
@@ -605,6 +704,11 @@ export function MessageQueuePanel({ items, paused, onEdit, onSendNow, onDelete }
                 }}
               >
                 {item.content}
+                {item.contextLost && !item.ephemeralContext && (
+                  <span style={{ display: 'block', color: 'var(--ds-status-warning-fg)', fontSize: 11 }}>
+                    上下文已失效，发送前请确认内容
+                  </span>
+                )}
               </span>
             )}
             {item.sending ? (

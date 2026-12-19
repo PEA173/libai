@@ -4,12 +4,12 @@ import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   SearchOutlined, UserOutlined, BookOutlined, FireOutlined,
   EyeOutlined, ClockCircleOutlined, ReadOutlined,
-  ExclamationCircleOutlined,
   TeamOutlined, CalendarOutlined, FileTextOutlined,
   ThunderboltOutlined, ProfileOutlined,
   DeleteOutlined,
 } from '@ant-design/icons';
 import { useRankingStore } from '../stores/useRankingStore';
+import { clientV1 } from '../api/client';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { FanqieNovelDetailModal } from './downloader/FanqieNovelDetailModal';
@@ -70,14 +70,21 @@ function proxyCoverUrl(url: string | undefined): string {
   return url;
 }
 
-function getCoverGradient(seed: number) {
-  const gradients = [
+function getCoverGradient(seed: number, isDark = true) {
+  const gradients = isDark ? [
     'linear-gradient(135deg, var(--ds-primary) 0%, var(--ds-purple-6, var(--ds-primary)) 100%)',
     'linear-gradient(135deg, var(--ds-magenta-5, var(--ds-primary)) 0%, var(--ds-red-5, var(--ds-error)) 100%)',
     'linear-gradient(135deg, var(--ds-cyan-5, var(--ds-info)) 0%, var(--ds-blue-5, var(--ds-primary)) 100%)',
     'linear-gradient(135deg, var(--ds-green-5, var(--ds-success)) 0%, var(--ds-teal-5, var(--ds-success)) 100%)',
     'linear-gradient(135deg, var(--ds-orange-5, var(--ds-warning)) 0%, var(--ds-gold-5, var(--ds-warning)) 100%)',
     'linear-gradient(135deg, var(--ds-purple-5, var(--ds-primary)) 0%, var(--ds-magenta-4, var(--ds-primary)) 100%)',
+  ] : [
+    'linear-gradient(145deg, var(--ds-accent-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-warning-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-info-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-success-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-error-soft) 0%, var(--ds-canvas-secondary) 100%)',
+    'linear-gradient(145deg, var(--ds-canvas-tertiary) 0%, var(--ds-surface) 100%)',
   ];
   return gradients[seed % gradients.length];
 }
@@ -101,7 +108,6 @@ export const UnifiedSearchBar: React.FC = () => {
     searchResults, searchLoading, searchBooks,
     authorSearchResults, authorSearchLoading, searchedAuthorInfo,
     searchAuthor, clearAuthorSearch,
-    uploadFulltext,
   } = useRankingStore();
 
   const activePlatform = selectedPlatform || platform;
@@ -124,29 +130,8 @@ export const UnifiedSearchBar: React.FC = () => {
     setBookDetailOpen(true);
   };
 
-  const handleUploadFulltext = (book: any) => {
-    Modal.confirm({
-      title: '全文深度拆解',
-      icon: <ExclamationCircleOutlined />,
-      content: (
-        <div>
-          <Paragraph>即将对《{book?.title || '未知'}》发起全文拆解分析。</Paragraph>
-          <Paragraph type="secondary" style={{ fontSize: 12 }}>
-            分析将消耗 AI 模型 Token，耗时约 30 秒 ~ 2 分钟。
-          </Paragraph>
-        </div>
-      ),
-      okText: '确认拆解',
-      cancelText: '取消',
-      onOk: async () => {
-        try {
-          const success = await uploadFulltext(book?.platform_book_id || '');
-          if (success) message.success('全文拆解任务已提交');
-        } catch {
-          message.error('提交失败');
-        }
-      },
-    });
+  const handleUploadFulltext = (_book: any) => {
+    message.info('全文拆解入口已下线，请使用拆书功能重新发起');
   };
 
   // ===== 多选批量操作 =====
@@ -169,38 +154,43 @@ export const UnifiedSearchBar: React.FC = () => {
   };
 
   const handleBatchDeconstruction = async () => {
-    const selectedBooks = safeBooks.filter((b: any) => selectedBookIds.has(b.platform_book_id || ''));
-    if (selectedBooks.length === 0) return;
-    setBatchLoading(true);
-    let success = 0;
-    for (const book of selectedBooks) {
-      try {
-        await uploadFulltext(book.platform_book_id || '');
-        success++;
-        await new Promise(r => setTimeout(r, 100));
-      } catch { /* continue */ }
-    }
-    setBatchLoading(false);
-    message.success(`已提交 ${success}/${selectedBooks.length} 本作品拆解`);
+    message.info('全文拆解入口已下线，请使用拆书功能重新发起');
   };
 
+  const [batchRatings, setBatchRatings] = useState<Array<{ author: string; tier: string }>>([]);
   const handleBatchProfile = async () => {
     const selectedBooks = safeBooks.filter((b: any) => selectedBookIds.has(b.platform_book_id || ''));
     if (selectedBooks.length === 0) return;
     const uniqueAuthors = Array.from(new Set(selectedBooks.map((b: any) => b.author).filter(Boolean)));
     setBatchLoading(true);
-    let success = 0;
+    // 批1B：原实现 fetch 错端点（/api/ranking/search）、不查状态码、结果丢弃，
+    // 只要没抛异常就计数报成功。现在真调作者评级端点，只认返回的段位。
+    const rated: Array<{ author: string; tier: string }> = [];
+    const failed: string[] = [];
     for (const author of uniqueAuthors) {
       try {
-        await fetch(`/api/ranking/search?query=${encodeURIComponent(author)}&platform=${platform}`);
-        success++;
-        await new Promise(r => setTimeout(r, 100));
+        const res: any = await clientV1.get('/ranking/search-author', {
+          params: { author, platform: activePlatform },
+        });
+        const tier = res?.author_info?.tier;
+        if (tier) {
+          rated.push({ author, tier });
+        } else {
+          failed.push(author);
+        }
       } catch (err) {
         console.warn('Batch author rating query failed for', author, err);
+        failed.push(author);
       }
     }
+    setBatchRatings(rated);
     setBatchLoading(false);
-    message.success(`已完成 ${success}/${uniqueAuthors.length} 位作者实力评级`);
+    if (rated.length) {
+      message.success(`批量评级完成 ${rated.length}/${uniqueAuthors.length} 位：${rated.map((r) => `${r.author} ${r.tier}`).join('；')}`);
+    }
+    if (failed.length) {
+      message.warning(`以下作者评级失败（未查到段位）：${failed.join('、')}`);
+    }
   };
 
   const safeBooks = React.useMemo(() => {
@@ -226,7 +216,7 @@ export const UnifiedSearchBar: React.FC = () => {
 
   return (
     <>
-      {/* 统一搜索栏（置于顶部面包屑栏右侧） */}
+      {/* 统一搜索栏（扫榜页内工具栏，2026-12-19 自顶栏移回；顶栏只留全局命令搜索） */}
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginRight: 8 }}>
         <Popover
           trigger="focus"
@@ -270,7 +260,7 @@ export const UnifiedSearchBar: React.FC = () => {
           }
         >
           <Search
-            placeholder="搜索作品或作者..."
+            placeholder="搜榜单作品或作者..."
             enterButton={<SearchOutlined />}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -301,7 +291,7 @@ export const UnifiedSearchBar: React.FC = () => {
         }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <Search
-              placeholder="重新搜索作品或作者..."
+              placeholder="重新搜榜单作品或作者..."
               enterButton={<SearchOutlined />}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -361,7 +351,7 @@ export const UnifiedSearchBar: React.FC = () => {
                   style={{
                     marginBottom: 16,
                     borderRadius: 12,
-                    background: isDark ? 'linear-gradient(135deg, var(--ds-surface-elevated) 0%, var(--ds-surface) 100%)' : 'linear-gradient(135deg, var(--ds-primary-bg) 0%, var(--ds-bg-layout) 100%)',
+                    background: isDark ? 'linear-gradient(135deg, var(--ds-surface-elevated) 0%, var(--ds-surface) 100%)' : 'var(--ds-surface)',
                     border: `1px solid ${styles.cardBorder}`,
                   }}
                   styles={{ body: { padding: 16 } }}
@@ -375,7 +365,7 @@ export const UnifiedSearchBar: React.FC = () => {
                         borderRadius: 12,
                         background: authorInfo.avatar_url
                           ? undefined
-                          : getCoverGradient((authorInfo.name || '').charCodeAt(0) || 0),
+                          : getCoverGradient((authorInfo.name || '').charCodeAt(0) || 0, isDark),
                         flexShrink: 0,
                         boxShadow: 'var(--ds-shadow-md)',
                       }}
@@ -466,6 +456,16 @@ export const UnifiedSearchBar: React.FC = () => {
                 </Card>
               )}
 
+              {batchRatings.length > 0 && (
+                <div style={{ marginBottom: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                  <Text type="secondary" style={{ fontSize: 12 }}>批量评级结果：</Text>
+                  {batchRatings.map((r) => (
+                    <Tag key={r.author} color="purple" style={{ margin: 0, fontSize: 11 }}>
+                      {r.author} · {r.tier}
+                    </Tag>
+                  ))}
+                </div>
+              )}
               {/* 作品列表标题 + 批量操作 */}
               <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <Text strong style={{ fontSize: 14, color: styles.textPrimary }}>
@@ -477,14 +477,13 @@ export const UnifiedSearchBar: React.FC = () => {
                   )}
                 </Text>
                 <Space size={4}>
-                  <Tooltip title="批量拆解：对选中作品逐一做爆款结构拆解（卖点 / 爽点 / 节奏）">
+                  <Tooltip title="全文拆解入口已下线">
                   <Button
                     size="small"
                     type="primary"
                     ghost
                     icon={<ThunderboltOutlined />}
-                    disabled={selectedBookIds.size === 0 || batchLoading}
-                    loading={batchLoading}
+                    disabled
                     onClick={handleBatchDeconstruction}
                     style={{ fontSize: 12, borderColor: 'var(--ds-accent)', color: 'var(--ds-accent)' }}
                   >
@@ -565,7 +564,7 @@ export const UnifiedSearchBar: React.FC = () => {
                             borderRadius: 6,
                             overflow: 'hidden',
                             flexShrink: 0,
-                            background: book.cover_url ? undefined : getCoverGradient(coverSeed),
+                            background: book.cover_url ? undefined : getCoverGradient(coverSeed, isDark),
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -580,7 +579,7 @@ export const UnifiedSearchBar: React.FC = () => {
                               onError={(e) => {
                                 (e.target as HTMLImageElement).style.display = 'none';
                                 const parent = (e.target as HTMLImageElement).parentElement;
-                                if (parent) parent.style.background = getCoverGradient(coverSeed);
+                                if (parent) parent.style.background = getCoverGradient(coverSeed, isDark);
                               }}
                             />
                           ) : (

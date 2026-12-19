@@ -90,11 +90,31 @@ router = APIRouter(prefix="/incubate", tags=["作品孵化中心"])
 
 
 async def _call_llm_active(messages: List[Dict[str, str]], **kwargs) -> str:
-    """使用系统当前激活的默认模型调用 LLM，杜绝硬编码 deepseek 导致的鉴权/模型不匹配"""
+    """使用系统当前激活的默认模型调用 LLM，杜绝硬编码 deepseek 导致的鉴权/模型不匹配。
+
+    payload 临时覆盖经 kwargs 传入：api_key_override / base_url_override 只在
+    解析出的 provider 与绑定 provider 一致（或未声明绑定）时才盖上去，
+    解析落到别家时不串 key，改用该家配置凭据。
+    """
+    _override_key = str(kwargs.pop("api_key_override", "") or "").strip()
+    _override_url = str(kwargs.pop("base_url_override", "") or "").strip()
+    _bound_provider = str(kwargs.get("provider", "") or "").strip().lower()
     prov, m_id, a_key, b_url, _ = validate_and_resolve_model(
         model_id=kwargs.pop("model", ""),
         provider=kwargs.pop("provider", ""),
     )
+    if (_override_key or _override_url) and (
+        not _bound_provider or _bound_provider == str(prov or "").strip().lower()
+    ):
+        if _override_key:
+            a_key = _override_key
+        if _override_url:
+            b_url = _override_url
+    elif _override_key or _override_url:
+        logger.warning(
+            "[Incubate] payload 临时覆盖绑定 provider=%s，解析落到 %s，未注入（不串 key）",
+            _bound_provider, prov,
+        )
     return await call_llm(
         messages,
         model=m_id or DEFAULT_MODEL,
@@ -110,33 +130,33 @@ async def _call_llm_active(messages: List[Dict[str, str]], **kwargs) -> str:
 # T-297 把助手引擎收敛成只剩 dsh 之后，孵化 chat 整轮交给内核，那条 Python 循环
 # 再没有调用方 ⇒ 开关与函数同刀删除（留着一个拧不动的开关就是会撒谎的开关）。
 
-# 本文件唯一的入口名（T-174）：档位由它在 agent_tier.ENTRY_TIERS 里查出来，
-# 本文件里不再出现任何写死的档位字面量，请求体里的 tier 字段没有任何代码读取。
+# 孵化会话标识：仅用于会话作品围栏（防写串作品）与内核 profile 选择，
+# 不是用户权限档位——权限已统一一套（放手程度 + 只看不改 + 工单确认）。
 INCUBATE_ENTRY = "incubate_assistant"
 
 
 def _incubate_entry_tier() -> str:
-    """孵化入口档位：只由入口名决定（与 tier_for_entry 同源，同一张 ENTRY_TIERS 表）。
-
-    这里用 resolve_entry_tier 而不是 tier_for_entry，只有一个理由：本入口的只读工具
-    循环从 T-013d 起就**显式声明** incubation，档位天花板是既有行为，不受
-    AGENT_TIER_ENFORCEMENT 开关影响——关掉全局闸门不该把它降级成「无档位」
-    （那会让只读循环失去档位兜底）。两条入口名 → 档位的映射仍是同一份，不造第二套。
-    """
-    from app.core.agent_tier import resolve_entry_tier
-
-    return resolve_entry_tier(INCUBATE_ENTRY).value
+    return "incubation"
 
 
 # INCUBATE_TOOL_LOOP：阶段生成是否接入 DSH 内核工具循环（灰度开关，默认 0 / 关闭）
 INCUBATE_TOOL_LOOP = os.getenv("INCUBATE_TOOL_LOOP", "0").lower() in ("1", "true", "yes")
 
 
-async def _call_incubate_generation(messages: List[Dict[str, str]], **kwargs) -> str:
+async def _call_incubate_generation(
+    messages: List[Dict[str, str]],
+    *,
+    model_id: str = "",
+    provider: str = "",
+    api_key_override: str = "",
+    base_url_override: str = "",
+    **kwargs,
+) -> str:
     """孵化生成统一调用网关：
     支持 INCUBATE_TOOL_LOOP 灰度开关：
     - 开启时，优先走 DSH 内核任务循环（具备 Agent 工具感知能力）；
     - 关闭或 DSH 返回非成功状态时，平滑降级至基础 _call_llm_active。
+    payload 临时 key/baseUrl 两条路都带（不落盘、按 provider 绑定）。
     """
     if INCUBATE_TOOL_LOOP:
         try:
@@ -148,6 +168,11 @@ async def _call_incubate_generation(messages: List[Dict[str, str]], **kwargs) ->
                 tier=_incubate_entry_tier(),
                 timeout_s=float(kwargs.get("timeout_seconds", 120.0)),
                 novel_id=None,
+                model_id=(model_id or "").strip() or None,
+                provider=(provider or "").strip() or None,
+                api_key=api_key_override,
+                override_provider=(provider or "").strip(),
+                base_url=base_url_override,
             )
             if (
                 _dsh_res.ok
@@ -162,7 +187,14 @@ async def _call_incubate_generation(messages: List[Dict[str, str]], **kwargs) ->
         except Exception as e:
             logger.warning("[IncubateGeneration] DSH 执行异常 (%s)，平滑回退至基础调用", e)
 
-    return await _call_llm_active(messages, **kwargs)
+    return await _call_llm_active(
+        messages,
+        model=model_id,
+        provider=provider,
+        api_key_override=api_key_override,
+        base_url_override=base_url_override,
+        **kwargs,
+    )
 
 
 def _engine_neutral_text(status: str) -> str:
@@ -556,6 +588,12 @@ class GenerateStageRequest(BaseModel):
     fuse_books: List[str] = []
     # 书名：本轮要几条；0 = 沿用提示词默认 12 条，只认 3 / 6 / 12 三档
     title_count: int = 0
+    # 模型选择 + payload 临时覆盖（与 AssistantRequest 同口径）：apiKey/baseUrl
+    # 只进本轮子进程 env/直连请求、不落盘，按 provider 绑定，回退别家不串。
+    model_id: str = ""
+    provider: str = ""
+    apiKey: str = ""
+    baseUrl: str = ""
 
 
 class AssistantRequest(BaseModel):
@@ -575,6 +613,11 @@ class AssistantRequest(BaseModel):
     novel_id: str = ""
     # 模型选择（与全局/创作 AI 同步能力）：空串 = 用系统激活的默认模型
     model_id: str = ""
+    # payload 临时覆盖（此前无字段、带了也被 pydantic 忽略，孵化永远用配置
+    # key）：apiKey/baseUrl 只进本轮、不落盘、绕常驻，按 provider 绑定。
+    provider: str = ""
+    apiKey: str = ""
+    baseUrl: str = ""
     # 联网搜索（与全局/创作 AI 同步能力）：三态与全局 ai.py 的 web_flag 同口径 ——
     #   None（不传）= 自判：检索由内核工具面按需发起，本进程不预取；
     #   True        = 强制：本进程先检索，把真实来源注入 system（与全局面板「强制」同一件事）；
@@ -587,6 +630,8 @@ class AssistantRequest(BaseModel):
     # P1-8：会话账本的归属键（与全局/创作 AI 同一语义）——
     #   空串 = 本轮没有可归属的会话，账本拒绝无主记录（等于没记，不是悄悄丢进公共池）。
     chat_session_id: str = ""
+    # 记忆隔离：孵化项目 id（召回/写入按 project:<id> 归属；已转化带 novel_id 时 novel 优先）
+    project_id: str = ""
     # 注：长素材瘦身曾计划新增（熔炉借鉴 P2-③），审查发现既有 _assistant_map_reduce
     # 已对来源提炼的超长素材做分块提取+压缩，功能重复，故不再实现。
 
@@ -645,6 +690,18 @@ class PoolSourceRequest(BaseModel):
     # 生成策略（灵感构思 v2）：what_if / mashup / flip / collision / limit / emotion。
     # 空串 = 后端按请求自动轮换（再生成 = 换视角，而不是同一路径重摇骰子）。
     strategy: str = ""
+
+
+class MarketCognitionRequest(BaseModel):
+    """市场认知数据包请求（AI 熔炼前端预取）：按篇幅分流读榜单 + 昨日首秀 + 对标书正文。"""
+    story_length: str = "long"
+    channel: str = ""
+    category: str = ""
+    genres: List[str] = []
+    tags: List[str] = []
+    chapter_start: int = 1
+    chapter_end: int = 10
+    include_chapters: bool = True
 
 
 # ---------- 工具 ----------
@@ -1012,6 +1069,9 @@ def _stage_has_content(ctx: IncubateContext, stage: str) -> bool:
         return True
     if stage == "category":
         bp = ctx.blueprint or {}
+        if bp.get("story_length") == "short":
+            # 短篇不分男女频：只要求题材，频道为空不是缺前置
+            return bool(str(bp.get("category") or "").strip())
         return bool(str(bp.get("channel") or "").strip() and str(bp.get("category") or "").strip())
     sc = ctx.stage_contents.get(stage) or {}
     if str(sc.get("draft") or "").strip():
@@ -1021,6 +1081,8 @@ def _stage_has_content(ctx: IncubateContext, stage: str) -> bool:
         return True
     # 书名/简介的正式内容在蓝图上
     bp = ctx.blueprint or {}
+    if stage == "intro" and bp.get("story_length") == "short":
+        return bool(str(bp.get("lead") or bp.get("intro") or "").strip())
     return bool(str(bp.get(stage) or "").strip()) if stage in ("title", "intro") else False
 
 
@@ -1417,7 +1479,11 @@ async def _generate_one_field(request: GenerateStageRequest) -> Dict[str, Any]:
         {"role": "system", "content": get_prompt("novel_creation_output_only", "你是专业的中文网文创作助手，只输出要求的内容，不要解释。")},
         {"role": "user", "content": _field_prompt(stage, target, request.context, prev_directive)},
     ]
-    raw = await _call_incubate_generation(messages)
+    raw = await _call_incubate_generation(
+        messages,
+        model_id=request.model_id, provider=request.provider,
+        api_key_override=request.apiKey, base_url_override=request.baseUrl,
+    )
     text = _strip_field_echo(raw, label)
     if _is_meta_output(text):
         raise HTTPException(
@@ -1546,6 +1612,8 @@ async def _generate_module(request: GenerateStageRequest):
     try:
         raw = await _call_incubate_generation(
             messages,
+            model_id=request.model_id, provider=request.provider,
+            api_key_override=request.apiKey, base_url_override=request.baseUrl,
             max_tokens=STAGE_GEN_MAX_TOKENS, timeout_seconds=MODULE_ROUND_TIMEOUT_SECONDS,
         )
     except Exception as e:
@@ -2078,6 +2146,18 @@ async def generate_stage(request: GenerateStageRequest):
         # 书名阶段：钩子三问（全给不截断）+ 分批条数 + 参考书名结构指纹
         title_extra = _title_stage_extra(request) if stage == "title" else ""
         short_directive = _short_story_directive(request.context, stage)
+        if is_short_req and stage == "characters":
+            # 短篇人设必填四格：基础提示词只产 protagonist/growth_path，
+            # 必填的 antagonist（核心对手）永远缺席——短篇换专用提示词。
+            prompt = (
+                "你是短篇人物设计专家。请生成【核心人设与冲突】（与标题、导语一致，2~4 人聚焦）。\n"
+                "输出 JSON，键必须严格为以下 4 个（缺一不可）：\n"
+                "- protagonist：主角人设（第一人称困境、身份落差、真实欲望、不可逆底线，50-150 字）\n"
+                "- antagonist：核心对手与压迫源（贴身关系、具体利益诉求、恐惧软肋与体面需求，50-150 字）\n"
+                "- relationships：关系网（主角与对手/证人/盟友的利益与情感对立）\n"
+                "- growth_path：隐藏秘密与信息差（决定中后段反转的前置物证/秘密）\n"
+                "只输出 JSON 对象，不要输出其他文字。"
+            )
         messages = [
             {
                 "role": "system",
@@ -2104,7 +2184,10 @@ async def generate_stage(request: GenerateStageRequest):
         ]
         stage_max_tokens = 3072 if stage == "category" else STAGE_GEN_MAX_TOKENS
         raw = await _call_incubate_generation(
-            messages, max_tokens=stage_max_tokens
+            messages,
+            model_id=request.model_id, provider=request.provider,
+            api_key_override=request.apiKey, base_url_override=request.baseUrl,
+            max_tokens=stage_max_tokens,
         )
         data: Dict[str, Any] = {"stage": stage}
         if stage == "title":
@@ -2251,6 +2334,21 @@ async def generate_stage(request: GenerateStageRequest):
                     detail=f"AI 这次给的「简介」只有 {len(intro_text)} 字，短得不可能是能用的简介"
                     "（本分类在榜简介普遍 100 字起）。请点「重新生成」。",
                 )
+            if (request.context.blueprint or {}).get("story_length") == "short":
+                # 短篇导语硬口径与完成检查同一把尺：100~300 字、第一人称、无长篇套话。
+                _banned = [t for t in ("金手指", "系统", "签到", "连载", "百万字", "日更", "世界观", "境界突破", "苟道流", "无毒不慢热") if t in intro_text]
+                _problems = []
+                if len(intro_text) < 100:
+                    _problems.append(f"只有 {len(intro_text)} 字（须 100~300 字）")
+                if _banned:
+                    _problems.append("含长篇套话「" + "」「".join(_banned) + "」")
+                if intro_text.count("我") < 2 or "我" not in intro_text[:30]:
+                    _problems.append("未用第一人称「我」（须出现至少 2 次且前 30 字内出现）")
+                if _problems:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="AI 这次的短篇导语不合格：" + "；".join(_problems) + "。请点「重新生成」。",
+                    )
             # V28: 模型偶发把换行双重转义成字面 "\n"（JSON 解析后仍是反斜杠+n 两个字符），
             # 不解码就会原样渲染进简介。解码一次（真实的 "\n" 字面量在本阶段不该出现）。
             if "\\n" in intro_text:
@@ -2325,13 +2423,24 @@ async def generate_stage(request: GenerateStageRequest):
                     data["fields"] = {
                         "channel": str(obj.get("channel", "")),
                         "category": str(obj.get("category", "")),
+                        # 两套键名同时给：采纳逻辑认 core_genres/key_tags，
+                        # 只给 genres/tags 时全自动分类采纳不回填蓝图（字段名不对齐）
                         "genres": top_genres,
                         "tags": top_tags,
+                        "core_genres": top_genres,
+                        "key_tags": top_tags,
                     }
                     if schemes_out:
                         data["schemes"] = schemes_out
                 else:
                     data["fields"] = {k: str(v) for k, v in obj.items() if isinstance(v, (str, int, float)) and str(v).strip()}
+                    if is_short_req and stage == "characters":
+                        _missing_keys = [k for k in ("protagonist", "antagonist", "growth_path") if not str(data["fields"].get(k) or "").strip()]
+                        if _missing_keys:
+                            raise HTTPException(
+                                status_code=502,
+                                detail=f"AI 这次的短篇人设缺必填格：{'、'.join(_missing_keys)}（核心对手 antagonist 是必填）。请点「重新生成」。",
+                            )
         return {"code": 0, "message": "success", "data": data}
     except HTTPException:
         # 前置门禁 400 / 输出无效 502 是**故意抛给前端看**的，不能被下面的兜底改写成 500
@@ -2771,6 +2880,21 @@ async def _forced_web_evidence(query: str) -> str:
     return "\n".join(lines)
 
 
+def _incubate_memory_scope(request: "AssistantRequest") -> str:
+    """孵化面板本轮记忆归属：已转化 novel 优先，其次 project，兜底解析会话键。"""
+    from app.core.memory_scope import resolve_scope
+
+    project_id = (getattr(request, "project_id", "") or "").strip()
+    if not project_id:
+        csid = (getattr(request, "chat_session_id", "") or "").strip()
+        if csid.startswith("incubation-"):
+            project_id = csid[len("incubation-"):]
+    return resolve_scope(
+        novel_id=(getattr(request, "novel_id", "") or "").strip() or None,
+        project_id=project_id or None,
+    )
+
+
 async def _prepare_incubate_chat_messages(request: AssistantRequest) -> tuple[list[dict[str, str]], str]:
     """组装孵化助手对话的完整上下文与提示词（供流式与非流式统一共用）。"""
     anchors = request.anchors or {}
@@ -2854,6 +2978,17 @@ async def _prepare_incubate_chat_messages(request: AssistantRequest) -> tuple[li
         except Exception as e:
             logger.warning("assistant chat 注入方法论上下文失败 novel_id=%s: %s", request.novel_id, e)
 
+    # 记忆隔离：同项目新对话共享 project 归属情节+策展+global 作者级记忆，
+    # 不同项目互不可见（此前孵化面板完全不注入长期记忆）。
+    memory_block = ""
+    try:
+        from app.api.ai import _memory_recall_for_turn
+
+        memory_block, _mem_ledger = _memory_recall_for_turn(
+            user_msg, scope_key=_incubate_memory_scope(request))
+    except Exception as e:
+        logger.warning("assistant chat 注入记忆失败: %s", e)
+
     web_evidence_block = ""
     if request.web_search is True:
         web_evidence_block = await _forced_web_evidence(user_msg)
@@ -2880,6 +3015,7 @@ async def _prepare_incubate_chat_messages(request: AssistantRequest) -> tuple[li
         + context_block
         + summary_block
         + methodology_block
+        + (f"\n\n{memory_block}" if memory_block else "")
         + web_evidence_block
         + _critic_preamble
         + _action_extra
@@ -2933,6 +3069,12 @@ async def assistant_stream(request: AssistantRequest):
             if target_id and (m.get("id") == target_id or m.get("modelId") == target_id):
                 matched = m
                 break
+        _want_provider = (request.provider or "").strip().lower()
+        if matched is None and _want_provider:
+            for m in cfg.get("models", []):
+                if str(m.get("provider") or "").strip().lower() == _want_provider:
+                    matched = m
+                    break
         if matched is None:
             for m in cfg.get("models", []):
                 if m.get("isDefault"):
@@ -2945,11 +3087,20 @@ async def assistant_stream(request: AssistantRequest):
         key = str((matched or {}).get("apiKey") or "")
         url = str((matched or {}).get("baseUrl") or "")
         actual_key, actual_url, actual_model = get_model_credentials(prov, mod)
-        return prov, (key or actual_key), (url or actual_url), (actual_model or mod)
+        _key_out = key or actual_key
+        _url_out = url or actual_url
+        # payload 临时覆盖只盖绑定 provider（未声明绑定则盖解析出的这家）
+        if not _want_provider or _want_provider == prov.strip().lower():
+            if (request.apiKey or "").strip():
+                _key_out = request.apiKey.strip()
+            if (request.baseUrl or "").strip():
+                _url_out = request.baseUrl.strip()
+        return prov, _key_out, _url_out, (actual_model or mod)
 
     async def _event_generator():
         emitted_content = False
         need_fallback = False
+        answer_parts: list[str] = []
         try:
             async for evt in dsh_bridge.run_assistant_stream(
                 _flatten_messages_for_dsh(messages),
@@ -2963,10 +3114,27 @@ async def assistant_stream(request: AssistantRequest):
                     or new_session_id("incubate")
                 ),
                 model_id=(request.model_id or "").strip() or None,
+                model_provider=(request.provider or "").strip() or None,
+                api_key=(request.apiKey or "").strip(),
+                override_provider=(request.provider or "").strip(),
+                base_url=(request.baseUrl or "").strip(),
             ):
                 evt_type = (evt or {}).get("type") if isinstance(evt, dict) else ""
+                # 孵化流式 step usage 落账（残留第 6 项）：此前消费端不处理
+                # step_end，孵化流量整段不进 llm_token_logs。
+                if (
+                    evt_type == "status"
+                    and str((evt or {}).get("phase") or "") == "step_end"
+                    and isinstance((evt or {}).get("usage"), dict)
+                ):
+                    dsh_bridge.record_dsh_step_usage(
+                        evt.get("usage"),
+                        model_id=(request.model_id or "").strip(),
+                        provider=(request.provider or "").strip(),
+                    )
                 if evt_type == "content" and (evt or {}).get("content"):
                     emitted_content = True
+                    answer_parts.append(str(evt.get("content") or ""))
                 if (
                     evt_type == "error"
                     and not emitted_content
@@ -2993,6 +3161,19 @@ async def assistant_stream(request: AssistantRequest):
                 return
 
         if not need_fallback:
+            # 记忆写入按项目归属（同项目新对话可召回；失败不影响已下发回复）
+            try:
+                from app.api.ai import _remember_assistant_turn
+
+                _remember_assistant_turn(
+                    (request.content or "").strip(),
+                    "".join(answer_parts),
+                    novel_id=(request.novel_id or "").strip() or None,
+                    session_key=(request.chat_session_id or "").strip() or None,
+                    scope_key=_incubate_memory_scope(request),
+                )
+            except Exception as e:
+                logger.warning("assistant stream 记忆写入失败: %s", e)
             return
 
         # 降级通道：直接走 llm_helper 统一流式网关
@@ -3171,6 +3352,10 @@ async def assistant(request: AssistantRequest):
                     (request.chat_session_id or "").strip()
                     or new_session_id("incubate")
                 ),
+                provider=(request.provider or "").strip() or None,
+                api_key=(request.apiKey or "").strip(),
+                override_provider=(request.provider or "").strip(),
+                base_url=(request.baseUrl or "").strip(),
             )
             if not (
                 _dsh_res.ok
@@ -3190,6 +3375,18 @@ async def assistant(request: AssistantRequest):
                     status_code=502, detail=_engine_neutral_text(_k_status)
                 )
             logger.info("[IncubateChat] 回复来源=内核 DSH（%.1fs）", _dsh_res.elapsed_s)
+            try:
+                from app.api.ai import _remember_assistant_turn
+
+                _remember_assistant_turn(
+                    (request.content or "").strip(),
+                    _dsh_res.text.strip(),
+                    novel_id=(request.novel_id or "").strip() or None,
+                    session_key=(request.chat_session_id or "").strip() or None,
+                    scope_key=_incubate_memory_scope(request),
+                )
+            except Exception as e:
+                logger.warning("assistant chat 记忆写入失败: %s", e)
             return {
                 "code": 0,
                 "message": "success",
@@ -3276,6 +3473,10 @@ async def assistant(request: AssistantRequest):
         _temperature = 0.9 if (request.action == "draft" and request.stage == "source") else 0.7
         raw = await _call_llm_active(
             messages,
+            model=request.model_id,
+            provider=request.provider,
+            api_key_override=request.apiKey,
+            base_url_override=request.baseUrl,
             temperature=_temperature,
             max_tokens=ASSISTANT_MAX_TOKENS,
         )
@@ -3364,10 +3565,15 @@ async def quality_check(request: QualityCheckRequest):
         raw = await _call_llm_active(messages)
         obj = _json_from_llm(raw)
         if obj is None:
+            # 解析失败 ≠ 检查未通过：标 degraded，passed=None，
+            # 前端按 unavailable 处理（不阻断建书，可重试）。
+            # 此前 passed=False 被当硬失败拦住标记完成/建书。
             return {
                 "code": 0,
                 "message": "success",
-                "data": {"checks": [], "passed": False, "summary": raw.strip()[:500], "degraded": True},
+                "data": {"checks": [], "passed": None,
+                         "summary": "AI 质检结果解析失败，未得出结论（不阻断，可重新检查）",
+                         "degraded": True},
             }
         checks_raw = obj.get("checks") or []
         checks = []
@@ -3380,7 +3586,16 @@ async def quality_check(request: QualityCheckRequest):
                         "detail": str(c.get("detail", "")).strip()[:300],
                     }
                 )
-        overall_passed = bool(obj.get("passed", False)) and bool(checks) and all(
+        if not checks:
+            # 模型回了 JSON 但没有可判读的检查项：同样是无结论，不是未通过
+            return {
+                "code": 0,
+                "message": "success",
+                "data": {"checks": [], "passed": None,
+                         "summary": "AI 质检未返回可判读的检查项，未得出结论（不阻断，可重新检查）",
+                         "degraded": True},
+            }
+        overall_passed = bool(obj.get("passed", False)) and all(
             c.get("passed", False) for c in checks
         )
         return {
@@ -3602,16 +3817,18 @@ async def _fetch_ranking_evidence(
             rows = await (await db.execute(sql, (*terms, *seed_like, limit))).fetchall()
         if not rows:
             return [], []
+        from app.services.pua_mapping import clean_ranking_text as _clean
+
         materials = []
         evidence = []
         for r in rows:
-            name = str(r["name"] or "")
-            author = str(r["author"] or "")
-            category = str(r["category"] or "")
+            name = _clean(str(r["name"] or ""))
+            author = _clean(str(r["author"] or ""))
+            category = _clean(str(r["category"] or ""))
             words = r["words"] or 0
             heat = r["heat"] or 0
-            desc = (str(r["description"] or "")).strip().replace("\n", " ")[:80]
-            tags = str(r["tags"] or "")
+            desc = _clean(str(r["description"] or "")).strip().replace("\n", " ")[:80]
+            tags = _clean(str(r["tags"] or ""))
             heat_txt = f"热度{heat}" if heat else "热度未知"
             words_txt = f"{round(int(words) / 10000, 1)}万字" if words else ""
             line = f"《{name}》(作者:{author}, 分类:{category}, 字数:{words_txt}, {heat_txt}, 标签:{tags}, 简介:{desc})"
@@ -3745,6 +3962,27 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
                 "reason": {"code": "no_data", "msg": "暂无该分类的真实榜单数据；可先到「扫榜」页触发一次实时抓取后重试。"},
             },
         }
+    # AI 发散：自动拉取市场认知数据包（榜单 + 昨日首秀 + 对标书选定章节正文），失败不影响生成
+    market_cognition_meta: Optional[Dict[str, Any]] = None
+    market_cognition_text = ""
+    if source == "ai":
+        try:
+            from app.services.wangwen_cognition import build_market_cognition
+
+            _pack = await build_market_cognition(
+                story_length=str(anchors.get("story_length") or "long"),
+                channel=str(anchors.get("channel") or ""),
+                category=str(anchors.get("category") or ""),
+                genres=[str(x) for x in (anchors.get("genres") or [])],
+                tags=[str(x) for x in (anchors.get("tags") or [])],
+                chapter_start=int(anchors.get("chapter_start") or 1),
+                chapter_end=int(anchors.get("chapter_end") or anchors.get("chapter_range_end") or 10),
+            )
+            market_cognition_text = str(_pack.get("markdown") or "")
+            market_cognition_meta = _pack.get("meta") or {}
+        except Exception as _mc_exc:
+            logger.warning("[pool-source] 市场认知数据包构建失败（降级为无数据包）: %s", _mc_exc)
+
     source_meta = {
         "ai": ("AI 脑洞构思", "新书立项前的多维度脑洞发散（仅创意素材，不含书名与简介）"),
         "scan_ranking": ("扫榜分析", "基于真实榜单TOP书，做竞品爆款结构分析与差异化机会"),
@@ -3838,10 +4076,19 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
                 for m in materials[:30]
             )
         )
+    if market_cognition_text:
+        materials_prompt += (
+            "\n\n（以下是本次生成自动检索的市场认知数据包：必须作为八大维度拆解与市场分析参考的唯一数据依据，"
+            "引用时使用其中真实书名/数字，禁止编造数据外内容）\n"
+            + market_cognition_text[:22000]
+        )
     # 期望数量：支持 1~30 个（不再硬卡 3~12 导致选 1/2 或 15/20 退回默认）
     want = max(1, min(30, int(request.count))) if (request.count or 0) > 0 else 0
     return {
         "source": source,
+        "market_cognition": market_cognition_meta,
+        "market_reference": (market_cognition_meta or {}).get("market_reference") or {},
+        "market_cognition_text": market_cognition_text,
         "anchors": anchors,
         "evidence": evidence,
         "meta": meta,
@@ -3856,6 +4103,7 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
         "strategy": strategy_info.get("key", ""),
         "strategy_label": strategy_info.get("label", ""),
         "strategy_text": strategy_text,
+        "include_meta": source == "ai",
         "blocked": blocked,
     }
 
@@ -4174,6 +4422,18 @@ def _pool_source_messages(
                     "===PITCH_END==="
                 )
             )
+            + ("" if not ctx.get("include_meta") else (
+                "\n【本轮市场认知输出契约 —— 必须遵守，顺序不可乱】\n"
+                "第 1 步（整轮只输出一次，放在所有选题之前）：先输出 ===META_START=== ... ===META_END=== 包裹的市场认知块，内含：\n"
+                "① 【市场分析参考】\n题材：…\n脑洞：…\n点子方向：…（各写 2~4 条，必须引用数据包里的真实书名/分类/标签；区分「数据侧参考」与你的判断）\n"
+                "② 【思考过的脑洞清单】列出 6~10 个你考虑过的脑洞方向，逐条写一句「留着/淘汰 + 理由」\n"
+                "③ 【选中最合适的脑洞】说明为什么选它（结合八大维度：题材风口/书名包装/简介卖点/开篇黄金三章/金手指机制/主角人设/世界观规则/剧情循环与爽点节奏）\n"
+                "④ 【脑洞完整概括（20项）】严格按以下 20 项逐条编号输出，缺项视为不合格：\n"
+                "1.书名  2.一句话高概念  3.频道与分类标签  4.目标读者与情绪代偿  5.核心卖点  6.200字简介  7.世界观  8.金手指（含触发条件/限制/代价）"
+                "  9.主角（欲望/恐惧/缺陷）  10.核心反差  11.核心对手  12.关键配角关系  13.开篇危机  14.黄金前三章节奏  15.剧情循环框架"
+                "  16.爽点机制与频率  17.长线期待  18.成长体系  19.中后期高潮与地图  20.商业评估（含短剧/漫剧改编适配）\n"
+                "第 2 步：再按下方 ===PITCH_START=== 模板输出选题方案卡（每张卡的书名/机制必须与第④块选中的脑洞一致）。\n"
+            ))
             + (ctx.get("strategy_text") or "")
             + creativity_guard
         )
@@ -4274,6 +4534,136 @@ def _trim_title_to_limit(raw_title: str, limit: int) -> str:
     if len(t) <= limit:
         return t
     return t[:limit].rstrip("，,、：:。！？!?. ")
+
+
+def _split_list_lines(block: str) -> List[str]:
+    out: List[str] = []
+    for line in (block or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        s = re.sub(r"^(?:[-*·•]+|\d+[.、)）])\s*", "", s).strip()
+        if not s:
+            continue
+        out.append(s[:300])
+    return out
+
+
+def _extract_ideation_meta(raw_text: str) -> Optional[Dict[str, Any]]:
+    """解析 AI 发散的 ===META_START=== 块：市场分析参考 / 思考过的脑洞 / 选中理由 / 20项概括。
+
+    模型没按 META 标记输出但写了这些小节时，从首个 ===PITCH_START=== 之前尽力提取；都没有返回 None。
+    """
+    text = raw_text or ""
+    start_tok, end_tok = "===META_START===", "===META_END==="
+    block = ""
+    i = text.find(start_tok)
+    if i >= 0:
+        j = text.find(end_tok, i)
+        if j > i:
+            block = text[i + len(start_tok): j]
+        else:
+            k = text.find("===PITCH_START===", i)
+            block = text[i + len(start_tok): k if k > i else len(text)]
+    else:
+        k = text.find("===PITCH_START===")
+        head = text[:k] if k > 0 else text
+        if ("脑洞完整概括" in head or "市场分析参考" in head) and "===PITCH_START===" not in head[:50]:
+            block = head
+    if not block.strip() or ("市场分析" not in block and "脑洞" not in block):
+        return None
+
+    def _section(names: List[str]) -> str:
+        for name in names:
+            m = re.search(r"【" + re.escape(name) + r"[^】]*】", block)
+            if not m:
+                continue
+            rest = block[m.end():]
+            nxt = re.search(r"\n\s*【[^】]+】", rest)
+            return (rest[: nxt.start()] if nxt else rest).strip()
+        return ""
+
+    market_block = _section(["市场分析参考", "市场分析"])
+    themes: List[str] = []
+    brainholes_model: List[str] = []
+    directions: List[str] = []
+    if market_block:
+        parts = re.split(r"\n\s*(?=(?:题材|类型|脑洞|点子方向|方向)[：:])", market_block)
+        for part in parts:
+            s = part.strip()
+            if not s:
+                continue
+            m = re.match(r"^(题材|类型|脑洞|点子方向|方向)[：:]\s*(.*)$", s, re.S)
+            if not m:
+                continue
+            label, body = m.group(1), m.group(2).strip()
+            items = _split_list_lines(body)
+            if label in ("题材", "类型"):
+                # 「都市高武、玄幻脑洞」这种单行并列要拆开
+                for it in items:
+                    parts_list = [x.strip() for x in re.split(r"[、；;]|(?<=\S)\s{2,}", it) if x.strip()]
+                    themes.extend(parts_list or [it])
+            elif label == "脑洞":
+                brainholes_model.extend(items)
+            else:
+                directions.extend(items)
+    ideas = _split_list_lines(_section(["思考过的脑洞清单", "思考过的脑洞", "脑洞清单"]))
+    chosen = _section(["选中最合适的脑洞", "选中的脑洞", "最终选择", "选中理由"]).strip()[:1200]
+    summary_block = _section(["脑洞完整概括（20项）", "脑洞完整概括(20项)", "脑洞完整概括", "脑洞概况"])
+    summary: List[Dict[str, Any]] = []
+    for line in (summary_block or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        m = re.match(r"^(\d+)\s*[.、:：)）]\s*(.+)$", s)
+        if not m:
+            continue
+        idx = int(m.group(1))
+        body = m.group(2).strip()
+        fm = re.match(r"^([^：:]{1,20})[：:]\s*(.*)$", body)
+        if fm:
+            summary.append({"index": idx, "field": fm.group(1).strip(), "content": fm.group(2).strip()[:600]})
+        else:
+            summary.append({"index": idx, "field": "", "content": body[:600]})
+        if len(summary) >= 20:
+            break
+    if not (themes or brainholes_model or directions or ideas or chosen or summary):
+        return None
+    return {
+        "themes": themes[:8],
+        "brainholes": brainholes_model[:8],
+        "idea_directions": directions[:8],
+        "ideas_considered": ideas[:15],
+        "chosen_idea": chosen,
+        "brainhole_summary": summary,
+        "summary_item_count": len(summary),
+        "raw": block.strip()[:8000],
+    }
+
+
+def _market_extras(ctx: Dict[str, Any], meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """把数据侧市场参考与模型 META 块合并成可回传前端的附加字段。"""
+    data_ref = ctx.get("market_reference") or {}
+    meta = meta or {}
+    analysis = {
+        "themes": meta.get("themes") or data_ref.get("themes") or [],
+        "brainholes": meta.get("brainholes") or data_ref.get("brainholes") or [],
+        "idea_directions": meta.get("idea_directions") or data_ref.get("idea_directions") or [],
+        "source": "model+database" if meta else "database",
+        "note": "市场分析参考（题材/脑洞/点子方向），数据侧来自真实榜单与昨日首秀统计",
+    }
+    out: Dict[str, Any] = {
+        "market_analysis": analysis,
+        "market_cognition": ctx.get("market_cognition") or {},
+    }
+    if meta:
+        out.update({
+            "ideas_considered": meta.get("ideas_considered") or [],
+            "chosen_idea": meta.get("chosen_idea") or "",
+            "brainhole_summary": meta.get("brainhole_summary") or [],
+            "summary_item_count": meta.get("summary_item_count") or len(meta.get("brainhole_summary") or []),
+        })
+    return out
 
 
 def _finalize_pool_cards(
@@ -4563,8 +4953,12 @@ async def pool_source(request: PoolSourceRequest):
             if hb_task:
                 hb_task.cancel()
         _report_progress("AI 生成完成，正在解析与查重…")
-        obj = _json_from_llm(raw)
-        cards_raw = (obj or {}).get("cards") if obj else None
+        # AI 发散走 ===PITCH_START=== 纯文本协议（提示词明确禁止 JSON）：
+        # 先按分隔块解析，避免把 META 块交给 JSON 修复模型（多一次调用且可能污染卡片）。
+        cards_raw = _parse_pitch_blocks(raw) if source == "ai" else None
+        if not cards_raw:
+            obj = _json_from_llm(raw)
+            cards_raw = (obj or {}).get("cards") if obj else None
         if not cards_raw:
             # V26.5: JSON 被输出 token 截断时按括号配对抢救已完成的卡片
             cards_raw = _salvage_truncated_cards(raw)
@@ -4592,6 +4986,8 @@ async def pool_source(request: PoolSourceRequest):
             logger.info("pool-source 查重过滤 %d 张重复卡片（source=%s）", data["deduped"], source)
         if data["violations"]:
             logger.info("pool-source 约束自检发现 %d 项偏差（source=%s）", len(data["violations"]), source)
+        _sync_meta = _extract_ideation_meta(raw) if source == "ai" else None
+        data.update(_market_extras(ctx, _sync_meta))
         return {"code": 0, "message": "success", "data": data}
     except Exception as e:
         logger.warning("pool-source LLM 失败（source=%s）: %s", source, e)
@@ -4645,6 +5041,32 @@ def _normalize_benchmark_novel_id(book_id: str, platform: str) -> Tuple[str, str
     if p in ("qidian", "faloo", "jjwxc", "qimao", "yanyan"):
         return f"{p}_{raw_id}", p
     return raw_id, (p or "fanqie")
+
+
+@router.post("/market-cognition")
+async def get_market_cognition(request: MarketCognitionRequest):
+    """AI 熔炼前置：按篇幅分流读榜单 + 昨日首秀统计 + 对标书选定章节正文，返回市场认知数据包。"""
+    from app.services.wangwen_cognition import build_market_cognition
+
+    pack = await build_market_cognition(
+        story_length=request.story_length,
+        channel=request.channel,
+        category=request.category,
+        genres=list(request.genres or []),
+        tags=list(request.tags or []),
+        chapter_start=request.chapter_start,
+        chapter_end=request.chapter_end,
+        include_chapters=bool(request.include_chapters),
+    )
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {
+            "markdown": pack["markdown"],
+            "meta": pack["meta"],
+            "market_reference": (pack["meta"] or {}).get("market_reference") or {},
+        },
+    }
 
 
 @router.post("/benchmark-chapters")
@@ -4782,12 +5204,14 @@ async def pool_source_stream(request: PoolSourceRequest):
                 data: Dict[str, Any] = {
                     "cards": [], "evidence": ctx["evidence"], "deduped": 0, "violations": [],
                 }
+                market_extra: Dict[str, Any] = _market_extras(ctx)
+                data.update(market_extra)
 
                 while len(data["cards"]) < want_n and round_idx < max_rounds and consecutive_empty < 3:
                     round_idx += 1
                     remaining = want_n - len(data["cards"])
                     batch_n = min(batch_cap, remaining)
-                    round_ctx = {**ctx, "want": batch_n}
+                    round_ctx = {**ctx, "want": batch_n, "include_meta": round_idx == 1}
                     round_msgs = _pool_source_messages(round_ctx, creativity_guard=creativity_guard)
                     if data["cards"]:
                         existing_titles = [c["title"] for c in data["cards"]]
@@ -4856,6 +5280,11 @@ async def pool_source_stream(request: PoolSourceRequest):
                                 timeout_seconds=120,
                             ) or ""
 
+                    if round_idx == 1 and round_raw.strip():
+                        _meta = _extract_ideation_meta(round_raw)
+                        if _meta:
+                            market_extra = _market_extras(ctx, _meta)
+                            data.update(market_extra)
                     parsed_cards = _parse_pitch_blocks(round_raw)
                     if not parsed_cards and round_raw.strip():
                         yield "data: " + json.dumps({
@@ -4875,6 +5304,7 @@ async def pool_source_stream(request: PoolSourceRequest):
                         )
                         new_added = len(merged["cards"]) - prev_count
                         if new_added > 0:
+                            merged.update(market_extra)
                             data = merged
                             consecutive_empty = 0
                             # 逐批实时推给前端展示，选 10/20 个时不用干等全部完成
@@ -4976,6 +5406,8 @@ async def pool_source_stream(request: PoolSourceRequest):
             if ctx.get("strategy"):
                 data["strategy"] = ctx["strategy"]
                 data["strategy_label"] = ctx["strategy_label"]
+            if ctx["source"] != "ai":
+                data.update(_market_extras(ctx))
             if ctx["source"] == "ai" and data.get("cards"):
                 flagged_cnt = sum(1 for c in data["cards"] if _card_needs_de_ai_wash(str(c.get("content") or ""))[0])
                 if flagged_cnt > 0:
@@ -5005,7 +5437,7 @@ async def pool_source_stream(request: PoolSourceRequest):
 # 协议约定：项目体以 JSON 字符串透传（data 字段），后端不解析不转换字段名，
 # 前端序列化/反序列化——防止任何 axios 拦截器 key 转换破坏数据结构。
 # 删除使用墓碑（is_deleted=1）+ 版本递增，使其它页面/浏览器能感知删除。
-# 冲突策略：整对象 last-write-wins（单用户工具，粒度=项目级）。
+# 冲突策略：字段级合并 + rev CAS（_field_ts 逐叶子比时间，不同阶段并发编辑互不覆盖）。
 
 from app.core.paths import DATA_DIR  # noqa: E402  （模块级常量，置于本段顶部便于维护）
 
@@ -5039,6 +5471,8 @@ async def _open_incubation_sync_db() -> aiosqlite.Connection:
     _cols = {r[1] for r in await (await db.execute("PRAGMA table_info(incubation_projects)")).fetchall()}
     if "deleted_at" not in _cols:
         await db.execute("ALTER TABLE incubation_projects ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''")
+    if "rev" not in _cols:
+        await db.execute("ALTER TABLE incubation_projects ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
     await db.execute(
         "INSERT OR IGNORE INTO incubation_meta(key, value) VALUES('version', '1')"
     )
@@ -5065,11 +5499,123 @@ async def _bump_sync_version(db: aiosqlite.Connection) -> int:
 class IncubationSyncPutBody(BaseModel):
     """项目体 JSON 字符串（前端 JSON.stringify 的原样透传，后端不转换任何字段名）"""
     data: str
+    # CAS：客户端上次同步到的服务端修订号；过期则服务端字段级合并，不整包覆盖
+    base_rev: Optional[int] = None
+
+
+# 同步体积上限：真实项目（含素材卡）实测数百 KB；16MB 是防滥用天花板，不是正常额度
+_SYNC_MAX_BYTES = 16 * 1024 * 1024
+_SYNC_MAX_STRING = 2 * 1024 * 1024
+_SYNC_STATUSES = {"not_started", "in_progress", "completed_pending", "completed_linked"}
+
+
+def _validate_sync_project(parsed: Any, project_id: str) -> None:
+    """sync PUT 的 schema 校验：结构不对/体积超限直接 400/413，不落库。"""
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="data 必须是 JSON 对象")
+    inner_id = str(parsed.get("project_id") or "")
+    if not inner_id or inner_id != project_id:
+        raise HTTPException(status_code=400, detail="data.project_id 与 URL project_id 不一致")
+    for key in ("blueprint", "stage_contents", "ai_content", "stage_progress"):
+        if key in parsed and parsed[key] is not None and not isinstance(parsed[key], dict):
+            raise HTTPException(status_code=400, detail=f"data.{key} 必须是对象")
+    status = parsed.get("status")
+    if status is not None and status not in _SYNC_STATUSES:
+        raise HTTPException(status_code=400, detail="data.status 不在允许状态集内")
+    bp = parsed.get("blueprint") or {}
+    if isinstance(bp, dict):
+        sl = bp.get("story_length")
+        if sl is not None and sl not in ("long", "short"):
+            raise HTTPException(status_code=400, detail="blueprint.story_length 只能是 long/short")
+        for key in ("core_genres", "key_tags"):
+            if key in bp and bp[key] is not None and not isinstance(bp[key], list):
+                raise HTTPException(status_code=400, detail=f"blueprint.{key} 必须是数组")
+    # 深度/字符串体积巡检（防嵌套炸弹与单字段灌爆）
+    stack = [(parsed, 0)]
+    seen = 0
+    while stack:
+        node, depth = stack.pop()
+        seen += 1
+        if seen > 200000 or depth > 24:
+            raise HTTPException(status_code=413, detail="项目数据结构过深或节点过多")
+        if isinstance(node, str):
+            if len(node.encode("utf-8", "ignore")) > _SYNC_MAX_STRING:
+                raise HTTPException(status_code=413, detail="项目数据单字段过大")
+        elif isinstance(node, dict):
+            stack.extend((v, depth + 1) for v in node.values())
+        elif isinstance(node, list):
+            if len(node) > 5000:
+                raise HTTPException(status_code=413, detail="项目数据数组过长")
+            stack.extend((v, depth + 1) for v in node)
+
+
+def _flatten_leaves(obj: Any, prefix: str = "", out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if out is None:
+        out = {}
+    if isinstance(obj, dict):
+        if not obj and prefix:
+            out[prefix] = obj
+        for k, v in obj.items():
+            if not prefix and k in ("_field_ts", "_sync_rev", "updated_at", "last_saved_at"):
+                continue
+            _flatten_leaves(v, f"{prefix}\x1f{k}" if prefix else str(k), out)
+        return out
+    if prefix:
+        out[prefix] = obj
+    return out
+
+
+def _set_leaf(root: Dict[str, Any], path: str, value: Any) -> None:
+    parts = path.split("\x1f")
+    cur = root
+    for k in parts[:-1]:
+        if not isinstance(cur.get(k), dict):
+            cur[k] = {}
+        cur = cur[k]
+    cur[parts[-1]] = value
+
+
+def _merge_sync_projects(stored: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, Any]:
+    """字段级合并（与前端 utils/incubationGate.mergeIncubationProjects 同口径）：
+    每片叶子比 _field_ts，新者胜；缺时间戳时取 updated_at 新的一边。"""
+    a = _flatten_leaves(stored)
+    b = _flatten_leaves(incoming)
+    a_ts = stored.get("_field_ts") or {}
+    b_ts = incoming.get("_field_ts") or {}
+    incoming_newer = str(incoming.get("updated_at") or "") >= str(stored.get("updated_at") or "")
+    merged: Dict[str, Any] = {}
+    merged_ts: Dict[str, str] = {}
+    for path in set(a) | set(b):
+        if path in a and path not in b:
+            winner, wts = a[path], str(a_ts.get(path) or "")
+        elif path in b and path not in a:
+            winner, wts = b[path], str(b_ts.get(path) or "")
+        elif a[path] == b[path]:
+            winner = a[path]
+            wts = max(str(a_ts.get(path) or ""), str(b_ts.get(path) or ""))
+        else:
+            at, bt = str(a_ts.get(path) or ""), str(b_ts.get(path) or "")
+            if at and bt and at != bt:
+                winner, wts = (a[path], at) if at > bt else (b[path], bt)
+            elif at and not bt:
+                winner, wts = a[path], at
+            elif bt and not at:
+                winner, wts = b[path], bt
+            else:
+                winner, wts = (b[path], bt) if incoming_newer else (a[path], at)
+        _set_leaf(merged, path, winner)
+        if wts:
+            merged_ts[path] = wts
+    merged["project_id"] = incoming.get("project_id") or stored.get("project_id")
+    merged["_field_ts"] = merged_ts
+    merged["updated_at"] = max(str(stored.get("updated_at") or ""), str(incoming.get("updated_at") or ""))
+    merged["last_saved_at"] = max(str(stored.get("last_saved_at") or ""), str(incoming.get("last_saved_at") or "")) or None
+    return merged
 
 
 @router.get("/sync/version")
 async def incubation_sync_version():
-    """全局数据版本号：前端每 4 秒轮询，变化即全量拉取（多页面/多浏览器同步的心跳）"""
+    """全局数据版本号：前端每 15 秒轮询，变化即全量拉取（多页面/多浏览器同步的心跳）"""
     async with _incubation_sync_lock:
         db = await _open_incubation_sync_db()
         try:
@@ -5082,16 +5628,14 @@ async def incubation_sync_version():
 async def incubation_sync_projects():
     """全量拉取所有未删除孵化项目（projects 为 JSON 字符串数组，前端自行解析）
 
-    同时给出**墓碑清单** `deleted`：前端据此精确删除，而不是"远端没有 = 本地抹掉"。
-    少了这份清单，一次后端被清空就会顺着镜像把每个浏览器的本地副本一起抹了
-    （2026-10-04 实测：库里 74 条全是墓碑，一个都没剩下）。
+    同时给出**墓碑清单** `deleted` 与每项目修订号 `revs`（CAS base_rev）。
     """
     async with _incubation_sync_lock:
         db = await _open_incubation_sync_db()
         try:
             rows = await (
                 await db.execute(
-                    "SELECT project_id, data, updated_at FROM incubation_projects "
+                    "SELECT project_id, data, updated_at, rev FROM incubation_projects "
                     "WHERE is_deleted=0 ORDER BY updated_at DESC"
                 )
             ).fetchall()
@@ -5104,6 +5648,7 @@ async def incubation_sync_projects():
             return {
                 "version": await _read_sync_version(db),
                 "projects": [r[1] for r in rows],
+                "revs": {r[0]: int(r[3] or 0) for r in rows},
                 "deleted": [{"project_id": g[0], "deleted_at": g[1] or ""} for g in gone],
             }
         finally:
@@ -5112,69 +5657,92 @@ async def incubation_sync_projects():
 
 @router.put("/sync/projects/{project_id}", dependencies=[Depends(require_destructive_auth)])
 async def incubation_sync_put(project_id: str, body: IncubationSyncPutBody):
-    """upsert 单个项目（整对象覆盖，last-write-wins）；data 必须是合法 JSON 且 project_id 一致"""
+    """upsert 单个项目。base_rev 与服务端一致才整包写入；过期（并发改过）
+    则字段级合并后落库并把合并结果回给客户端应用——不再整对象 last-write-wins。"""
+    if len(body.data.encode("utf-8", "ignore")) > _SYNC_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="项目数据超过 16MB 上限")
     try:
         parsed = json.loads(body.data)
     except ValueError:
         raise HTTPException(status_code=400, detail="data 不是合法 JSON")
-    if not isinstance(parsed, dict):
-        raise HTTPException(status_code=400, detail="data 必须是 JSON 对象")
-    inner_id = str(parsed.get("project_id") or "")
-    if inner_id and inner_id != project_id:
-        raise HTTPException(status_code=400, detail="data.project_id 与 URL project_id 不一致")
+    _validate_sync_project(parsed, project_id)
     updated_at = str(parsed.get("updated_at") or "")
     async with _incubation_sync_lock:
         db = await _open_incubation_sync_db()
         try:
             cur_row = await (
                 await db.execute(
-                    "SELECT updated_at, is_deleted, deleted_at FROM incubation_projects WHERE project_id=?",
+                    "SELECT data, updated_at, is_deleted, deleted_at, rev FROM incubation_projects WHERE project_id=?",
                     (project_id,),
                 )
             ).fetchone()
+            merged_json: Optional[str] = None
+            conflict = False
+            data_to_store = body.data
+            store_updated_at = updated_at
+            cur_rev = 0
             if cur_row is not None:
-                cur_updated_at, cur_deleted, cur_deleted_at = (
+                cur_data, cur_updated_at, cur_deleted, cur_deleted_at, cur_rev = (
                     str(cur_row[0] or ""),
-                    int(cur_row[1] or 0),
-                    str(cur_row[2] or ""),
+                    str(cur_row[1] or ""),
+                    int(cur_row[2] or 0),
+                    str(cur_row[3] or ""),
+                    int(cur_row[4] or 0),
                 )
                 # 防止已删除的项目被另一个后台标签页迟到的防抖请求静默复活
                 if cur_deleted == 1 and cur_deleted_at and (not updated_at or updated_at <= cur_deleted_at):
-                    return {"version": await _read_sync_version(db), "ok": True, "ignored": "tombstone"}
-                # 防止乱序的旧时间戳覆盖更新的数据
-                if cur_deleted == 0 and cur_updated_at and updated_at and updated_at < cur_updated_at:
-                    return {"version": await _read_sync_version(db), "ok": True, "ignored": "stale"}
+                    return {"version": await _read_sync_version(db), "ok": True, "ignored": "tombstone", "rev": cur_rev}
+                if cur_deleted == 0:
+                    stale_base = body.base_rev is not None and int(body.base_rev) != cur_rev
+                    # 老客户端不带 base_rev：只要两边都有字段时间戳也走合并，不整包盖
+                    try:
+                        stored_obj = json.loads(cur_data) if cur_data else {}
+                    except ValueError:
+                        stored_obj = {}
+                    both_stamped = bool((stored_obj.get("_field_ts") or {})) and bool((parsed.get("_field_ts") or {}))
+                    if stale_base or (body.base_rev is None and both_stamped and cur_data != body.data):
+                        merged_obj = _merge_sync_projects(stored_obj, parsed)
+                        merged_obj["_sync_rev"] = cur_rev + 1
+                        merged_json = json.dumps(merged_obj, ensure_ascii=False)
+                        data_to_store = merged_json
+                        store_updated_at = str(merged_obj.get("updated_at") or updated_at)
+                        conflict = True
+                    elif cur_updated_at and updated_at and updated_at < cur_updated_at and body.base_rev is None and not both_stamped:
+                        return {"version": await _read_sync_version(db), "ok": True, "ignored": "stale", "rev": cur_rev}
+            new_rev = cur_rev + 1
+            if not conflict:
+                # 整包写入也要把 _sync_rev 对齐到新修订号，客户端下次 CAS 才对得上
+                parsed["_sync_rev"] = new_rev
+                data_to_store = json.dumps(parsed, ensure_ascii=False)
             await db.execute(
-                "INSERT INTO incubation_projects(project_id, data, updated_at, is_deleted) "
-                "VALUES(?, ?, ?, 0) "
+                "INSERT INTO incubation_projects(project_id, data, updated_at, is_deleted, rev) "
+                "VALUES(?, ?, ?, 0, ?) "
                 "ON CONFLICT(project_id) DO UPDATE SET data=excluded.data, "
-                # 复活也要把墓碑时间清掉，否则一条"活着但带 deleted_at"的记录会同时出现在两份清单里
-                "updated_at=excluded.updated_at, is_deleted=0, deleted_at=''",
-                (project_id, body.data, updated_at),
+                "updated_at=excluded.updated_at, is_deleted=0, deleted_at='', rev=excluded.rev",
+                (project_id, data_to_store, store_updated_at, new_rev),
             )
             version = await _bump_sync_version(db)
-            return {"version": version, "ok": True}
+            resp: Dict[str, Any] = {"version": version, "ok": True, "rev": new_rev}
+            if conflict and merged_json is not None:
+                resp["conflict"] = True
+                resp["merged"] = merged_json
+            return resp
         finally:
             await db.close()
 
 
-@router.delete("/sync/projects/{project_id}")
+@router.delete("/sync/projects/{project_id}", dependencies=[Depends(require_destructive_auth)])
 async def incubation_sync_delete(project_id: str):
-    """墓碑删除：其它页面轮询到版本变化后全量拉取即不再含该项目
-
-    **不再把 data 写成 '{}'**（旧做法）：正文留在墓碑行里，删错了还能从服务端捞回来。
-    2026-10-04 那次事故里，库里 74 条的 data 全是 '{}' —— 删除动作本身把最后一份
-    正文也顺手清了，等于"删除即不可恢复"被写进了存储层。
-    行不存在时补一条空墓碑（它从没被推送上来过，本来就没有正文）。
-    """
+    """墓碑删除（与 GET/PUT 同鉴权）：其它页面轮询到版本变化后精确删除本地副本。
+    正文留在墓碑行里，删错了还能从服务端捞回来。"""
     async with _incubation_sync_lock:
         db = await _open_incubation_sync_db()
         try:
             now = _sync_now()
             await db.execute(
-                "INSERT INTO incubation_projects(project_id, data, updated_at, is_deleted, deleted_at) "
-                "VALUES(?, '{}', ?, 1, ?) "
-                "ON CONFLICT(project_id) DO UPDATE SET is_deleted=1, deleted_at=?",
+                "INSERT INTO incubation_projects(project_id, data, updated_at, is_deleted, deleted_at, rev) "
+                "VALUES(?, '{}', ?, 1, ?, 1) "
+                "ON CONFLICT(project_id) DO UPDATE SET is_deleted=1, deleted_at=?, rev=rev+1",
                 (project_id, now, now, now),
             )
             version = await _bump_sync_version(db)
@@ -5512,179 +6080,9 @@ class GenerateShortDraftRequest(BaseModel):
 
 @router.post("/generate-short-draft")
 async def generate_short_draft(body: GenerateShortDraftRequest):
-    """短篇孵化完成后「一键生成短篇全稿」：按字数档位分节顺序生成完整正文并落库章节表（SSE 实时推进度）。"""
-    from fastapi.responses import StreamingResponse
-    from app.core.database import get_standalone_db
-    from app.core.llm_helper import call_llm
-
-    novel_id = str(body.novel_id or "").strip()
-    if not novel_id:
-        raise HTTPException(status_code=400, detail="缺少 novel_id")
-
-    tier_cfg = {
-        "under_1w": (4, 2200, ["开篇钩子与危机爆发", "矛盾激化与试探反击", "核心反转与真相揭露", "高潮清算与情绪闭环"]),
-        "1w_3w": (
-            6,
-            3000,
-            ["黄金开篇与强冲突入局", "步步紧逼与初次反杀", "隐藏秘密与信息差反转", "局势失控与绝境博弈", "终极底牌与高能逆转", "余韵收束与情感闭环"],
-        ),
-        "3w_8w": (
-            10,
-            3800,
-            [
-                "开篇强钩子与危机降临", "人物入局与初次交锋", "小高潮与隐藏线索", "局势升级与利益对立",
-                "中段第一重核心反转", "真相撕裂与阵营洗牌", "绝境反扑与伏笔回收", "第二重高能反转",
-                "终极对决与彻底清算", "结局收束与情绪余韵",
-            ],
-        ),
-    }
-    total_sections, words_per_sec, beat_names = tier_cfg.get(
-        str(body.word_count_tier or "1w_3w"),
-        tier_cfg["1w_3w"],
-    )
-
-    def _ev(name: str, data: Dict[str, Any]) -> str:
-        return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    async def _stream():
-        prev_tail = ""
-        total_words = 0
-        generated_count = 0
-        now_iso = datetime.now().isoformat()
-
-        yield _ev("progress", {
-            "current": 0,
-            "total": total_sections,
-            "percent": 5,
-            "message": f"正在准备生成全稿（共 {total_sections} 节，每节约 {words_per_sec} 字）...",
-        })
-
-        for sec_idx in range(1, total_sections + 1):
-            beat = beat_names[sec_idx - 1]
-            sec_title = f"第{sec_idx}节 {beat}"
-            yield _ev("progress", {
-                "current": sec_idx,
-                "total": total_sections,
-                "percent": min(95, int((sec_idx - 1) / total_sections * 90) + 8),
-                "message": f"正在撰写 {sec_title}（{sec_idx}/{total_sections}）...",
-            })
-
-            user_prompt = (
-                f"请直接撰写短篇小说《{body.title or '未命名短篇'}》的【{sec_title}】正文（共 {total_sections} 节中的第 {sec_idx} 节）。\n"
-                f"- 题材定位：{body.genre or '短篇小说'}\n"
-                f"- 本节目标字数：约 {words_per_sec} 字（直接输出纯小说正文，不要写标题、不要写章节号、不要写任何解释或总结）\n"
-                f"- 开篇导语：{body.intro[:800] or '无'}\n"
-                f"- 核心人设与伏笔：{body.characters[:1500] or '无'}\n"
-                f"- 节拍与反转大纲：{body.outline[:2200] or '无'}\n"
-                + (
-                    f"- 上一节结尾衔接（必须自然承接，严禁重复描写）：\n{prev_tail}\n"
-                    if prev_tail
-                    else "- 这是开篇第 1 节：前 100 字必须直入异常事件或冲突现场，严禁用天气、梦境、长段身世说明书开场；本节内必须亮出主角反击态度或底牌端倪，拒绝干憋屈。\n"
-                )
-                + (
-                    "- 这是大结局一节：必须完成核心反转回收与干脆清算，最后用一个具体短场景收束余味，严禁讲大道理或哲理升华。\n"
-                    if sec_idx == total_sections
-                    else "- 本节每 600~800 字至少推进一次场景动作、对话施压或信息反转，严禁连续三段纯心理独白；节尾必须留强悬念或情绪钩子。\n"
-                )
-                + "- 竖屏排版硬规：优先第一人称「我」与中文引号“”，单段不超过 3 行（约 60 字），两行一行交替换行，强情绪单句可独立成行，拒绝砖块大段。\n"
-            )
-
-            try:
-                from app.core.enhancement_prompts import DE_AI_WRITING_DISCIPLINE
-                reply = await call_llm(
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "你是擅长知乎盐言与番茄爆款短篇的一线网文作家。"
-                                "擅长第一人称强代入叙事、高密度动作与对话交锋、有物证铺垫的硬核反转，反派有真实利益算计而非纸片人咆哮；"
-                                "只输出纯小说正文，严禁任何解释、标题或章节号。\n"
-                                + DE_AI_WRITING_DISCIPLINE
-                            ),
-                        },
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    model=body.model or None,
-                    temperature=0.72,
-                    max_tokens=4500,
-                    novel_id=novel_id,
-                    feature_domain="short_draft",
-                    skip_auto_injection=True,
-                    use_cache=False,
-                )
-                content = (reply if isinstance(reply, str) else str((reply or {}).get("content", ""))).strip()
-            except Exception as exc:
-                logger.warning("[ShortDraft] 第 %d 节生成失败: %s", sec_idx, exc)
-                yield _ev("error", {"message": f"第 {sec_idx} 节生成失败（已保存前 {generated_count} 节），请稍后进入编辑器继续续写"})
-                return
-
-            if not content:
-                yield _ev("error", {"message": f"第 {sec_idx} 节返回为空（已保存前 {generated_count} 节）"})
-                return
-
-            wc = len(re.sub(r"\s+", "", content))
-            total_words += wc
-            generated_count += 1
-            prev_tail = content[-650:]
-
-            db = await get_standalone_db()
-            try:
-                ch_id = f"{novel_id}_ch{sec_idx}"
-                if sec_idx == 1:
-                    cur = await db.execute(
-                        "SELECT id FROM chapters WHERE novel_id = ? AND chapter_number = 1 LIMIT 1",
-                        (novel_id,),
-                    )
-                    row = await cur.fetchone()
-                    if row:
-                        await db.execute(
-                            "UPDATE chapters SET title = ?, content = ?, word_count = ?, updated_at = ? WHERE id = ?",
-                            (sec_title, content, wc, now_iso, row[0]),
-                        )
-                    else:
-                        await db.execute(
-                            """INSERT INTO chapters (id, novel_id, title, content, chapter_number, word_count, status, created_at, updated_at)
-                               VALUES (?, ?, ?, ?, 1, ?, 'draft', ?, ?)""",
-                            (ch_id, novel_id, sec_title, content, wc, now_iso, now_iso),
-                        )
-                else:
-                    await db.execute(
-                        """INSERT OR REPLACE INTO chapters (id, novel_id, title, content, chapter_number, word_count, status, created_at, updated_at)
-                           VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)""",
-                        (ch_id, novel_id, sec_title, content, sec_idx, wc, now_iso, now_iso),
-                    )
-                await db.execute(
-                    "UPDATE novels SET word_count = ?, chapter_count = ?, updated_at = ? WHERE id = ?",
-                    (total_words, generated_count, now_iso, novel_id),
-                )
-                await db.commit()
-            finally:
-                await db.close()
-
-            yield _ev("progress", {
-                "current": sec_idx,
-                "total": total_sections,
-                "percent": min(99, int(sec_idx / total_sections * 95) + 4),
-                "word_count": total_words,
-                "message": f"已完成 {sec_title}（累计 {total_words} 字）",
-            })
-
-        yield _ev("done", {
-            "novel_id": novel_id,
-            "chapters": generated_count,
-            "word_count": total_words,
-            "message": f"短篇全稿生成完成：共 {generated_count} 节，约 {total_words} 字",
-        })
-
-    return StreamingResponse(
-        _stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    """已下线：旧版写 chapters 表、节数 4/6/10 与工作区版两套口径，前端零调用。
+    短篇成稿统一走 /short-draft/stream（工作区内成稿，不建正式作品）。"""
+    raise HTTPException(status_code=410, detail="该端点已下线：短篇成稿请走孵化工作区「完整短篇成稿」（/incubate/short-draft/stream）")
 
 
 class ShortDraftWorkspaceRequest(BaseModel):
@@ -5695,6 +6093,9 @@ class ShortDraftWorkspaceRequest(BaseModel):
     core_genres: List[str] = []
     key_tags: List[str] = []
     word_count_tier: str = "1w_3w"
+    # 精确目标字数/分节数（定位卡设置，真生效；缺省才回退档位固定值）
+    target_words: int = 0
+    section_count: int = 0
     characters: str = ""
     outline: str = ""
     model: str = ""
@@ -5706,7 +6107,8 @@ class ShortDraftWorkspaceRequest(BaseModel):
 
 @router.post("/short-draft/stream")
 async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_request: Request):
-    """短篇孵化第 5 步专属：按知乎盐选/番茄短篇真实格式（无章节标题、纯数字分节 1/2/3…）流式生成完整短篇，支持断点续写与单节重写。"""
+    """短篇孵化第 4 步专属：按知乎盐选/番茄短篇真实格式（无章节标题、纯数字分节 1/2/3…）流式生成完整短篇，支持断点续写与单节重写。
+    门禁后备：标题/导语/人设/大纲缺一不生成（前端门禁之外再拦一道，防绕过）。"""
     from fastapi.responses import StreamingResponse
     from app.core.llm_helper import call_llm
 
@@ -5743,10 +6145,38 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
             ],
         ),
     }
+    # 入参校验（门禁后备 + 体积上限）
+    if not str(body.title or "").strip():
+        raise HTTPException(status_code=400, detail="短篇标题未填写，不能生成成稿")
+    _lead = str(body.lead or "").strip()
+    if len(_lead) < 100 or len(_lead) > 300:
+        raise HTTPException(status_code=400, detail=f"开篇导语须 100~300 字（当前 {len(_lead)} 字），不能生成成稿")
+    if not str(body.characters or "").strip():
+        raise HTTPException(status_code=400, detail="核心人设与冲突未填写，不能生成成稿")
+    if not str(body.outline or "").strip():
+        raise HTTPException(status_code=400, detail="节拍与反转大纲未填写，不能生成成稿")
+    if len(body.existing_sections or []) > 60 or len(str(body.instruction or "")) > 2000:
+        raise HTTPException(status_code=413, detail="请求体积超限")
     total_sections, words_per_sec, beat_names = tier_cfg.get(
         str(body.word_count_tier or "1w_3w"),
         tier_cfg["1w_3w"],
     )
+    # 精确字数/分节真生效：定位卡设了就按它走，不再只认档位固定 8/12/18
+    if body.section_count and int(body.section_count) > 0:
+        total_sections = max(3, min(30, int(body.section_count)))
+    if body.target_words and int(body.target_words) > 0:
+        _target = max(3000, min(50000, int(body.target_words)))
+        words_per_sec = max(400, round(_target / total_sections))
+    if total_sections > len(beat_names):
+        beat_names = list(beat_names) + [
+            f"推进与反转（第 {i} 节）" for i in range(len(beat_names) + 1, total_sections + 1)
+        ]
+    elif total_sections < len(beat_names):
+        # 节数变少时保留首尾节拍（承接导语…情绪闭环），中间均匀抽取
+        _idx = sorted({round(i * (len(beat_names) - 1) / max(1, total_sections - 1)) for i in range(total_sections)})
+        while len(_idx) < total_sections:
+            _idx.append(_idx[-1])
+        beat_names = [beat_names[i] for i in _idx[:total_sections]]
 
     existing_map: Dict[int, str] = {}
     for item in body.existing_sections or []:

@@ -136,6 +136,8 @@ async def test_stream_done_usage_is_recorded_once(monkeypatch):
     assert calls == [("test-model", 11, 7, 3, "openrouter")]
     assert _done_frame(chunks).get("prompt_tokens") == 11
     assert _done_frame(chunks).get("completion_tokens") == 7
+    # 已自记标记：调用方（ai 原生流/续写流/chat）见此不再二次记账
+    assert _done_frame(chunks).get("usage_recorded") is True
 
 
 @pytest.mark.asyncio
@@ -147,9 +149,10 @@ async def test_stream_without_usage_records_nothing(monkeypatch):
         calls.append((args, kwargs))
 
     monkeypatch.setattr(llm_helper, "_record_token_usage", _fake_record)
-    await _consume(monkeypatch, _NoUsageResponse())
+    chunks, _ = await _consume(monkeypatch, _NoUsageResponse())
 
     assert calls == []
+    assert not _done_frame(chunks).get("usage_recorded")
 
 
 @pytest.mark.asyncio

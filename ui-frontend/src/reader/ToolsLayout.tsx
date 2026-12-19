@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react"
-import { Navigate, useNavigate, useParams } from "react-router-dom"
+import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   ArrowLeft,
   BarChart3,
   BookOpen,
   Loader2,
 } from "lucide-react"
-import { TOOL_LABELS } from "@/reader/toolLabels"
+import { LEGACY_TOOL_LABELS, TOOL_LABELS } from "@/reader/toolLabels"
 import { fetchNovel, getLatestAnalysisTask, startAnalysis } from "@/reader/api/client"
 import {
   creativeIdFor,
@@ -18,7 +18,6 @@ import {
 } from "@/reader/api/bridge"
 import type { Novel } from "@/reader/api/types"
 import { useSettingsStore } from "@/stores/useSettingsStore"
-import AnalysisGatePanel from "@/reader/components/AnalysisGatePanel"
 
 const AnalysisPage = lazy(() => import("@/reader/pages/AnalysisPage"))
 const OutlinePage = lazy(() => import("@/reader/pages/OutlinePage"))
@@ -28,13 +27,11 @@ interface ToolDef {
   label: string
   icon: React.ComponentType<{ className?: string }>
   page: React.LazyExoticComponent<React.ComponentType>
-  /** 不需要等待分析完成即可访问（阅读页仅需章节已导入） */
-  noAnalysisGate?: boolean
 }
 
 export const TOOLS: ToolDef[] = [
   { key: "analysis", label: TOOL_LABELS.analysis, icon: BarChart3, page: AnalysisPage },
-  { key: "outline", label: TOOL_LABELS.outline, icon: BookOpen, page: OutlinePage, noAnalysisGate: true },
+  { key: "outline", label: TOOL_LABELS.outline, icon: BookOpen, page: OutlinePage },
 ]
 
 /** 兼容旧链接：所有六大维度旧链接均平滑合流映射至大纲设定总览 */
@@ -147,10 +144,11 @@ export default function ToolsLayout() {
   const [missing, setMissing] = useState(false)
   const [loading, setLoading] = useState(true)
 
-  // 作品用途标签 + 是否已分析（三级门控）
+  // 作品用途标签 + 分析状态（只报真值，不做门控）
   const [purpose, setPurpose] = useState<Purpose | null>(null)
-  const [analyzed, setAnalyzed] = useState(false)
-  const [gateChecking, setGateChecking] = useState(true)
+  const [analysisStatus, setAnalysisStatus] = useState<
+    "checking" | "none" | "running" | "paused" | "done" | "unknown"
+  >("checking")
 
   const autoAnalyzeUpTo = useSettingsStore((s) => s.autoAnalyzeUpTo)
 
@@ -170,11 +168,11 @@ export default function ToolsLayout() {
     loadMeta()
   }, [loadMeta])
 
-  // 三级门控：导入状态 → 用途 → 是否已分析（含进行中任务）
+  // 分析状态真值：用途 + 最近任务/已有分析数据（读不到就明说未知，不谎报未分析）
   useEffect(() => {
     if (missing || !readerNovelId) return
     let cancelled = false
-    setGateChecking(true)
+    setAnalysisStatus("checking")
     async function check() {
       try {
         const status = await getImportStatus(creativeIdFor(readerNovelId))
@@ -184,11 +182,13 @@ export default function ToolsLayout() {
         if (cancelled) return
         const hasData = (stats && (stats.entities > 0 || stats.relations > 0 || stats.events > 0)) ||
           task?.status === "completed" || task?.status === "completed_with_errors"
-        setAnalyzed(Boolean(hasData))
+        setAnalysisStatus(
+          task?.status === "running" ? "running"
+            : task?.status === "paused" ? "paused"
+              : hasData ? "done" : "none",
+        )
       } catch {
-        if (!cancelled) setAnalyzed(false)
-      } finally {
-        if (!cancelled) setGateChecking(false)
+        if (!cancelled) setAnalysisStatus("unknown")
       }
     }
     check()
@@ -200,8 +200,7 @@ export default function ToolsLayout() {
     async (importedPurpose: Purpose) => {
       setPurpose(importedPurpose)
       setMissing(false)
-      setAnalyzed(false)
-      setGateChecking(false)
+      setAnalysisStatus("none")
       loadMeta()
       if (importedPurpose !== "creative") return
       // V26.8: 云端自动分析开关真实化（此前为摆设）——
@@ -225,15 +224,16 @@ export default function ToolsLayout() {
     [autoAnalyzeUpTo, readerNovelId, loadMeta],
   )
 
-  // 分析完成（AnalysisGatePanel 广播后）→ 门控刷新，工具页可渲染
-  const handleAnalyzed = useCallback(() => {
-    setAnalyzed(true)
-    setGateChecking(false)
-  }, [])
-
   const creativeId = creativeIdFor(novelId)
+  const [searchParams] = useSearchParams()
+  const mergedFrom = searchParams.get("from") || ""
 
   if (!novelId) return <Navigate to="/" replace />
+  // 六个旧维度（人物关系/地图/时间线/百科/势力/冲突）已合并为大纲设定总览：
+  // 旧链接重定向到真落点并带上来源，页面顶部明示合并，不再静默换页（批2D）
+  if (TOOL_ALIASES[rawTool]) {
+    return <Navigate to={`/chapters/${novelId}/tools/outline?from=${rawTool}`} replace />
+  }
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
@@ -263,6 +263,19 @@ export default function ToolsLayout() {
                 {PURPOSE_LABEL[purpose]}
               </span>
             )}
+            {!missing && (
+              <span
+                className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                title="阅读分析的真实状态：未分析时大纲总览照常可用，分析在「阅读分析」页启动"
+              >
+                {analysisStatus === "checking" ? "分析状态确认中…"
+                  : analysisStatus === "running" ? "分析进行中"
+                    : analysisStatus === "paused" ? "分析已暂停"
+                      : analysisStatus === "done" ? "已分析"
+                        : analysisStatus === "none" ? "尚未分析"
+                          : "分析状态未知"}
+              </span>
+            )}
           </div>
         </div>
 
@@ -273,7 +286,13 @@ export default function ToolsLayout() {
             侧栏折叠时点活动栏的「创作工具」图标就会把列表带回来，不需要在页面里再养一份。 */}
       </header>
 
-      {/* 内容区：三级门控（未导入 → 未分析 → 工具页） */}
+      {mergedFrom && LEGACY_TOOL_LABELS[mergedFrom] && (
+        <div className="shrink-0 border-b border-border bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
+          「{LEGACY_TOOL_LABELS[mergedFrom]}」已合并到大纲设定总览，这一页就是合并后的落点。
+        </div>
+      )}
+
+      {/* 内容区：未导入先引导导入（大纲总览不依赖分析库，照常打开） */}
       <div className="relative min-h-0 flex-1">
         {loading ? (
           <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -282,32 +301,13 @@ export default function ToolsLayout() {
           </div>
         ) : missing && tool !== "outline" ? (
           <ImportPanel readerNovelId={readerNovelId} onImported={handleImported} />
-        ) : gateChecking && tool !== "outline" ? (
-          <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            检查分析状态…
-          </div>
-        ) : toolDef?.noAnalysisGate || toolDef?.key === "analysis" || tool === "outline" || analyzed ? (
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">加载中…</div>
-            }
-          >
-            {toolDef ? <toolDef.page /> : <Navigate to={`/chapters/${novelId}/tools/analysis`} replace />}
-          </Suspense>
         ) : toolDef ? (
           <Suspense
             fallback={
               <div className="flex h-full items-center justify-center text-sm text-muted-foreground">加载中…</div>
             }
           >
-            <AnalysisGatePanel
-              novelId={readerNovelId}
-              novelTitle={meta?.title ?? ""}
-              totalChapters={meta?.total_chapters ?? 0}
-              purpose={purpose ?? "creative"}
-              onAnalyzed={handleAnalyzed}
-            />
+            <toolDef.page />
           </Suspense>
         ) : (
           <Navigate to={`/chapters/${novelId}/tools/analysis`} replace />

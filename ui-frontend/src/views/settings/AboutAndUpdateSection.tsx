@@ -374,7 +374,7 @@ export const AboutAndUpdateSection: React.FC = () => {
             {updater.stage === 'available' && (
               <Space direction="vertical" size={8} style={{ width: '100%' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <Text strong>发现新版本 v{updater.version}</Text>
+                  <Text strong>发现新版本 v{updater.version}（尚未下载，点「立即下载」才开始）</Text>
                   {isPackaged ? (
                     <Button
                       type="primary"
@@ -500,7 +500,7 @@ export const AboutAndUpdateSection: React.FC = () => {
                 lineHeight: 1,
               }}
             >
-              {feedbackText.length} 字
+              {feedbackText.length > 0 ? `${feedbackText.length} 字` : ''}
             </span>
           </div>
 
@@ -529,9 +529,11 @@ export const AboutAndUpdateSection: React.FC = () => {
                   支持任意文件（日志 / 压缩包 / 文档 / 图片）拖拽、多选或 Ctrl+V 粘贴
                 </Text>
               </Space>
-              <Text type={overLimit ? 'danger' : 'secondary'} style={{ fontSize: 11.5 }}>
-                已选 {attachments.length} 个 · {formatBytes(totalPayloadBytes)} / {formatBytes(FEEDBACK_MAX_TOTAL_BYTES)}
-              </Text>
+              {attachments.length > 0 ? (
+                <Text type={overLimit ? 'danger' : 'secondary'} style={{ fontSize: 11.5 }}>
+                  已选 {attachments.length} 个 · {formatBytes(totalPayloadBytes)} / {formatBytes(FEEDBACK_MAX_TOTAL_BYTES)}
+                </Text>
+              ) : null}
             </div>
 
             <input
@@ -681,17 +683,10 @@ export const AboutAndUpdateSection: React.FC = () => {
               </Checkbox>
             </Tooltip>
 
-            <Space size={8}>
-              <Button
-                disabled={sending || (!feedbackText.trim() && attachments.length === 0)}
-                onClick={handleOpenMailFallback}
-              >
-                用邮箱发送
-              </Button>
-              <Button type="primary" loading={sending} disabled={overLimit} onClick={handleSendFeedback}>
-                发送反馈
-              </Button>
-            </Space>
+            {/* 发送方式只留一处（B43）：点「发送反馈」直连发送，失败时上方才出现邮箱兜底 */}
+            <Button type="primary" loading={sending} disabled={overLimit} onClick={handleSendFeedback}>
+              发送反馈
+            </Button>
           </div>
         </Space>
       </Card>

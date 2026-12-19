@@ -130,6 +130,7 @@ const SidebarDirectory = memo(function SidebarDirectory({
           key={`row-${key}`}
           className="vram-tree-title"
           data-chapter-id={key}
+          data-context-title={String(node.title)}
           style={{ display: 'flex', alignItems: 'center', gap: 4, width: '100%', paddingRight: 4 }}
         >
           <Input
@@ -177,6 +178,7 @@ const SidebarDirectory = memo(function SidebarDirectory({
     const titleNode = (
       <span
         key={`title-${key}`}
+        title={String(node.title)}
         style={{
           flex: 1,
           minWidth: 0,
@@ -195,6 +197,7 @@ const SidebarDirectory = memo(function SidebarDirectory({
         key={`row-${key}`}
         className="vram-tree-title"
         data-chapter-id={key}
+          data-context-title={String(node.title)}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -367,6 +370,8 @@ const SidebarDirectory = memo(function SidebarDirectory({
           font-weight: 600;
         }
         .vram-dir-tree.ant-tree .ant-tree-node-content-wrapper .vram-tree-title { flex: 1 1 auto; min-width: 0; }
+        /* 长章名省略号：antd 的 .ant-tree-title 默认不参与 flex 收缩，标题 span 的 ellipsis 落不了地 */
+        .vram-dir-tree.ant-tree .ant-tree-title { flex: 1 1 auto; min-width: 0; display: flex; }
       `}</style>
 
       {/* 目录章节关键字快速搜索过滤 */}
@@ -425,6 +430,20 @@ const SidebarDirectory = memo(function SidebarDirectory({
         />
       </div>
 
+      {/* 目录底部新建章（此前目录区无新建入口，只能靠章末翻页区/行内 +） */}
+      <div className="flex-none px-3 pb-3 pt-1">
+        <Button
+          block
+          size="small"
+          icon={<PlusOutlined />}
+          onClick={onAddChapter}
+          data-testid="sidebar-add-chapter"
+          style={{ fontSize: 12 }}
+        >
+          新建章节
+        </Button>
+      </div>
+
       {/* 删除撤回条 */}
       {lastDeletedTitle && onRestoreDeleted && (
         <div className="flex-none px-3 pb-2" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -437,23 +456,6 @@ const SidebarDirectory = memo(function SidebarDirectory({
         </div>
       )}
 
-      {/* 新建章节按钮 */}
-      <div className="flex-none px-3 pb-3">
-        <Button
-          type="dashed"
-          block
-          icon={<PlusOutlined />}
-          onClick={onAddChapter}
-          style={{
-            borderColor: theme.border,
-            color: theme.textSecondary,
-            borderRadius: 6,
-            height: 34,
-          }}
-        >
-          新建章节
-        </Button>
-      </div>
     </div>
   );
 });

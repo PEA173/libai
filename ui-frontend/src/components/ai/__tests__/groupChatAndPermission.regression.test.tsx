@@ -187,10 +187,9 @@ describe('多模型群聊就绪检查与选择器回归', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('group-chat-mode-serial'));
-    expect(onSelectGroupMode).toHaveBeenCalledWith('serial');
-    fireEvent.click(screen.getByTestId('group-chat-mode-auto'));
-    expect(onSelectGroupMode).toHaveBeenCalledWith('auto');
+    // 批4A：协作方式自动决定，不再有手动模式按钮
+    expect(screen.queryByTestId('group-chat-mode-serial')).toBeNull();
+    expect(screen.getByText(/协作方式自动决定/)).toBeTruthy();
 
     const reviewer = screen.getByTestId('group-chat-reviewer-select') as HTMLSelectElement;
     expect(reviewer.value).toBe('m-multi-key');
@@ -201,7 +200,7 @@ describe('多模型群聊就绪检查与选择器回归', () => {
     expect(onSelectReviewerModel).toHaveBeenCalledWith('');
   });
 
-  it('评审模型在串行/并行模式下仍可见但置灰（避免误以为没有该设置）', () => {
+  it('评审模型常显可用（自动协作下需要汇总时启用）', () => {
     render(
       <GroupModelSelectorModal
         open={true}
@@ -229,7 +228,6 @@ describe('多模型群聊就绪检查与选择器回归', () => {
 
     const reviewer = screen.getByTestId('group-chat-reviewer-select') as HTMLSelectElement;
     expect(reviewer).toBeTruthy();
-    expect(reviewer.disabled).toBe(true);
-    expect(screen.queryByText('仅自动 / 混合模式使用')).not.toBeNull();
+    expect(reviewer.disabled).toBe(false);
   });
 });

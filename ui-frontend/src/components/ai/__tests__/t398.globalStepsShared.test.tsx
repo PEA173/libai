@@ -17,7 +17,7 @@
  */
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, cleanup, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -47,7 +47,6 @@ vi.mock('@/components/ContextBudgetBar', () => ({
 }));
 
 import AIChatPanel from '@/views/editor/AIChatPanel';
-import AICopilotPanel from '@/components/incubation/AICopilotPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import {
@@ -63,8 +62,6 @@ import {
   requiredCapabilities,
 } from '@/components/ai/panelCapabilities';
 import type { MessageTimelineItem } from '@/api/ai';
-import type { IncubationProject } from '@/types/incubation';
-import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import {
   SKILL_PANEL_OPEN_EVENT,
   type SkillPanelOpenDetail,
@@ -99,7 +96,6 @@ const stripComments = (code: string) =>
 
 const GLOBAL_REL = 'components/GlobalAIAssistant.tsx';
 const GLOBAL_SRC = readSrc(GLOBAL_REL);
-const INCUBATION_SRC = readSrc('components/incubation/AICopilotPanel.tsx');
 const CREATIVE_SRC = readSrc('views/editor/AIChatPanel.tsx');
 
 const NOW = '2026-11-03T10:00:00.000Z';
@@ -140,7 +136,6 @@ const failedTimeline = (): MessageTimelineItem[] => [
       kind: 'tool',
     },
   },
-  { kind: 'text', text: '这一步没跑通。' },
 ];
 
 const assistantMsg = (over: Partial<Message>): Message =>
@@ -162,26 +157,6 @@ const seedGlobalSession = (messages: Message[]) => {
   localStorage.setItem(CURRENT_SESSION_KEY, session.id);
 };
 
-const autoSave = () =>
-  ({ schedule: vi.fn(), status: 'idle', flushNow: vi.fn(), retry: vi.fn() }) as unknown as ReturnType<
-    typeof useAutoSaveIncubation
-  >;
-
-const project = () =>
-  ({
-    project_id: 'ip_t398',
-    current_stage: 'world',
-    blueprint: { channel: 'male', category: '都市高武', title: '测试项目' },
-    stage_contents: { world: { fields: { cognition: '单一变量推演' } } },
-    ai_content: {},
-    ai_versions: {},
-    user_versions: {},
-    stage_progress: {},
-    source_processing_status: {},
-    selected_sources: [],
-    created_at: NOW,
-    updated_at: NOW,
-  }) as unknown as IncubationProject;
 
 const THEME = {
   bg: 'var(--ds-bg)',
@@ -250,25 +225,6 @@ const mountCreative = (messages: Message[]) =>
     </MemoryRouter>,
   );
 
-/** 孵化面板：挂载后按回车把「正在推演」块叫出来（通道悬着不返回） */
-const mountIncubationThinking = async () => {
-  // 面板收起时整块不渲染；该用例只验证消息步骤，先明确展开，避免把入口状态误当成消息缺陷。
-  useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
-  const r = render(
-    <MemoryRouter>
-      <App>
-        <AICopilotPanel project={project()} isDark autoSave={autoSave()} />
-      </App>
-    </MemoryRouter>,
-  );
-  const input = document.body.querySelector('[data-testid="incubation-input"]') as HTMLTextAreaElement;
-  fireEvent.change(input, { target: { value: '帮我推演这一阶段' } });
-  fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() =>
-    expect(document.body.querySelector('[data-testid="' + MESSAGE_STEPS_TESTID + '"]')).not.toBeNull(),
-  );
-  return r;
-};
 
 /* ============ 骨架采集：只看共享件写出来的东西 ============ */
 
@@ -367,8 +323,8 @@ describe('a) 全局面板的步骤卡用共享 MessageSteps（源码断言）', 
     expect(g).toContain('WebSearchResultsBlock');
   });
 
-  it('孵化/创作照旧接共享件（三处同一入口，没有第二份实现）', () => {
-    for (const src of [INCUBATION_SRC, CREATIVE_SRC]) {
+  it('创作照旧接共享件（同一入口，没有第二份实现）', () => {
+    for (const src of [CREATIVE_SRC]) {
       const code = stripComments(src);
       expect(/from\s+'[^']*\/MessageSteps'/.test(code)).toBe(true);
       expect(code).toContain('<MessageSteps');
@@ -380,20 +336,13 @@ describe('a) 全局面板的步骤卡用共享 MessageSteps（源码断言）', 
   });
 });
 
-describe('a2) 运行时：三面板（参数化 3 例）都只有一块共享步骤卡容器', () => {
+describe('a2) 运行时：现存面板都只有一块共享步骤卡容器', () => {
   const CASES = [
     {
       id: 'global' as const,
       label: '全局面板',
       ready: async () => {
         mountGlobal([userMsg('改一下这一章'), assistantMsg({ id: 'm1', timeline: okTimeline() })]);
-      },
-    },
-    {
-      id: 'incubation' as const,
-      label: '孵化面板',
-      ready: async () => {
-        await mountIncubationThinking();
       },
     },
     {
@@ -643,12 +592,12 @@ describe('c) 全局面板的能力核对表（每条一个断言，全部在真�
 
 /* ============ d) 豁免删掉了，parity 清单真的在要求它 ============ */
 
-describe('d) panelCapabilities：exempt.global 已删除，steps 对三面板都是硬要求', () => {
-  it('steps 这一条没有任何豁免，三面板的 requiredCapabilities 都含 steps', () => {
+describe('d) panelCapabilities：exempt.global 已删除，steps 对现存面板都是硬要求', () => {
+  it('steps 这一条没有任何豁免，现存面板的 requiredCapabilities 都含 steps', () => {
     const spec = AI_PANEL_CAPABILITIES.find((s) => s.key === 'steps')!;
     expect(spec).toBeDefined();
     expect(spec.exempt).toBeUndefined();
-    for (const panel of ['global', 'incubation', 'creative'] as const) {
+    for (const panel of ['global', 'creative'] as const) {
       expect(capabilityExemption(spec, panel)).toBeNull();
       expect(requiredCapabilities(panel).map((s) => s.key)).toContain('steps');
     }

@@ -588,6 +588,23 @@ def _pick_model(
         # 点名了供应商却查无此条：不拿另一个供应商的同名模型顶替（那会静默串台）
         if want_provider:
             return None
+    if want_provider:
+        # 只点名 provider 没点名 model（孵化 payload provider）：选该家启用
+        # 模型（active/default 优先），查无此家返回 None，不拿别家顶替——
+        # 否则 payload key 绑定这家、候选却是别家，临时 key 永远落不了地。
+        same_provider = [
+            m for m in models
+            if str(m.get("provider") or "").strip().lower() == want_provider
+            and m.get("enabled", True) is not False
+        ]
+        if not same_provider:
+            return None
+        for field in ("activeModelId", "defaultModelId"):
+            target = cfg.get(field)
+            for model in same_provider:
+                if target in (model.get("id"), model.get("modelId")):
+                    return model
+        return same_provider[0]
     for field in ("activeModelId", "defaultModelId"):
         target = cfg.get(field)
         if target:
@@ -832,7 +849,8 @@ def _resolve_key(
 
 
 def _inject_provider_key(
-    env: dict[str, str], *, profile: str | None = None, candidate: dict | None = None
+    env: dict[str, str], *, profile: str | None = None, candidate: dict | None = None,
+    override_key: str = "", override_provider: str = "",
 ) -> tuple[bool, str]:
     """把密钥注入到 DSH **真正读取**的变量名（profile 声明的路由 + 选中的模型）。
 
@@ -901,6 +919,15 @@ def _inject_provider_key(
             if default_provider not in NO_KEY_PROVIDERS:
                 required.add(default_env)
 
+    # payload 临时 key 按 provider 绑定，不按 env 名匹配：回退链换到同 env 名的
+    # 另一家（如 agnes→custom 同为 LZH_LLM_KEY）时，临时 key 不许串过去，
+    # 该候选改用自己的配置 key。override_provider 为空 = 旧调用方未声明绑定，
+    # 沿用「只覆盖选中候选」的既有口径。
+    _bound_provider = str(override_provider or "").strip().lower()
+    _override_applies = bool(override_key) and (
+        not _bound_provider or _bound_provider == provider
+    )
+
     staged: dict[str, str] = {}
     injected: list[str] = []
     missing: list[str] = []
@@ -909,7 +936,17 @@ def _inject_provider_key(
             staged[env_name] = (env.get(env_name) or "").strip() or PLACEHOLDER_KEY_VALUE
             injected.append(f"{env_name}←{owner}（本地端点不需要真密钥，填占位值）")
             continue
-        key, how = _resolve_key(env, env_name, owner, models)
+        if _override_applies and selected_env and env_name == selected_env:
+            # payload 临时覆盖（前端 model.apiKey）：只进本轮子进程 env，
+            # 不落盘；说明里只出现掩码，绝不出现明文。
+            key, how = override_key, f"payload 临时覆盖 {_mask(override_key)}（不落盘）"
+        else:
+            # 选中候选的 env 即使与 profile 声明路由同名，key 也按候选自己的
+            # provider 取，不按声明路由的 owner 取（同 env 名跨 provider 串 key）。
+            _owner_for_key = (
+                provider if (selected_env and env_name == selected_env) else owner
+            )
+            key, how = _resolve_key(env, env_name, _owner_for_key, models)
         if not key:
             missing.append(f"{env_name}（route/provider={owner}：{how}）")
             continue
@@ -951,6 +988,11 @@ def _inject_provider_key(
             0,
             f"选中模型 provider={provider} 是本地端点（model={model_id}）："
             f"不需要真密钥，但按内核要求填了占位值 {PLACEHOLDER_KEY_ENV.get(provider, '')}",
+        )
+    if override_key and not _override_applies:
+        notes.append(
+            f"payload 临时 key 绑定 provider={_bound_provider}，与本候选 "
+            f"{provider} 不一致，未注入（本候选改用其配置 key）"
         )
     if not declarations and selected_env:
         notes.append(f"profile={name} 未声明任何密钥路由，只按选中的模型注入")
@@ -1198,6 +1240,9 @@ def _build_env(
     author_rules: bool = True,
     reasoning_effort: str | None = None,
     session_id: str | None = None,
+    turn_context: str = "",
+    override_key: str = "",
+    override_provider: str = "",
 ) -> tuple[dict[str, str] | None, str]:
     """构造子进程 env；失败返回 (None, 原因)，原因里不含 key 本身。
 
@@ -1284,6 +1329,14 @@ def _build_env(
     # P1-7：作者规则块（作品定位 + 声纹约束）随本轮 env 交给内核，插件把它挂成 system 段。
     # author_rules=False（本轮显式关闭）⇒ 只清残留不注入，纪律见 _apply_author_rules_env。
     _apply_author_rules_env(env, scope_novel, author_rules)
+    # P1-5：本轮上下文段随 env 交插件挂 system 段；显式覆盖或删除防串轮。
+    env.pop(TURN_CONTEXT_ENV, None)
+    _tc = str(turn_context or "").strip()
+    if _tc and len(_tc) <= TURN_CONTEXT_ENV_MAX_CHARS:
+        env[TURN_CONTEXT_ENV] = _tc
+        logger.info("[dsh] 本轮上下文段注入子进程：%s（%d 字）", TURN_CONTEXT_ENV, len(_tc))
+    elif _tc:
+        logger.warning("[dsh] 本轮上下文段 %d 字超 env 上限，本轮不注入 system 段", len(_tc))
     # T-404：本轮禁网（三态里的「关」）。**显式覆盖或删除**，不留父进程残留值 ——
     # 父进程里一个旧的 LZH_WEB_OFF=1 会把「这轮允许联网」悄悄变成「这轮禁网」，
     # 那种静默改写比不生效更坏。None（自判）/True（强制）⇒ 删掉这个键，行为与改动前一致。
@@ -1301,7 +1354,10 @@ def _build_env(
     if not routes_ok:
         return None, f"profile 路由同步失败：{routes_why}"
     logger.info("[dsh] 路由同步（%s）：%s", name, routes_why)
-    ok, why = _inject_provider_key(env, profile=name, candidate=candidate)
+    ok, why = _inject_provider_key(
+        env, profile=name, candidate=candidate,
+        override_key=override_key, override_provider=override_provider,
+    )
     if not ok:
         return None, why
     return env, f"{why}；{routes_why}"
@@ -1436,8 +1492,13 @@ async def run_dsh_task(
     author_rules: bool = True,
     reasoning_effort: str | None = None,
     chat_session_id: str = "",
+    api_key: str = "",
+    override_provider: str = "",
 ) -> DshResult:
     """跑一次 DSH headless。配置缺失 / 起不来都返回 DshResult，不抛异常。
+
+    api_key（payload 临时 key）：只进子进程 env、不落盘；override_provider
+    是它的绑定 provider，回退到别家候选时不串 key（见 _inject_provider_key）。
 
     candidate（T-129）：这一次 spawn 要用哪条模型（provider / modelId / baseUrl）。
     不传 = 模型管理里选中的那条，既有行为逐位不变。
@@ -1486,6 +1547,8 @@ async def run_dsh_task(
         author_rules=author_rules,
         reasoning_effort=reasoning_effort,
         session_id=chat_session_id,
+        override_key=str(api_key or "").strip(),
+        override_provider=override_provider,
     )
     if env is None:
         return _fail(STATUS_NOT_CONFIGURED, env_why)
@@ -1661,6 +1724,11 @@ GATE_DEFAULT_PROFILE = "lzh-assistant"
 NOVEL_ID_ENV = "LZH_NOVEL_ID"
 #: P1-7：作者规则块（作品定位 + 声纹约束）。插件把它注册成 system 段，**不进用户消息**。
 AUTHOR_RULES_ENV = "LZH_AUTHOR_RULES"
+#: P1-5：本轮上下文块（记忆/证据/提醒/前端系统提示）。插件挂成 system 段，
+#: 任务文本只含用户本轮输入——不再把 system 摊平成文本段靠标签分权威。
+TURN_CONTEXT_ENV = "LZH_TURN_CONTEXT"
+#: Windows 单个环境变量上限约 32K 字符；超限回退摊平（调用方判定），不截断丢内容。
+TURN_CONTEXT_ENV_MAX_CHARS = 24000
 
 
 def _apply_author_rules_env(
@@ -1992,6 +2060,217 @@ def _turn_hard_cap_s() -> float:
     return turn_hard_cap_s()
 
 
+def _payload_override_binding(
+    override_provider: str | None,
+    requested_provider: str | None,
+    candidates: list,
+) -> str:
+    """payload 临时 key/baseUrl 绑定哪家 provider。
+
+    显式绑定 > 请求点名的 provider > 首候选 provider。回退到别家时
+    临时 key/baseUrl 不跟过去（见 _inject_provider_key 的绑定判定）。
+    """
+    for value in (override_provider, requested_provider):
+        bound = str(value or "").strip().lower()
+        if bound:
+            return bound
+    for cand in candidates or []:
+        if isinstance(cand, dict):
+            bound = str(cand.get("provider") or "").strip().lower()
+            if bound:
+                return bound
+    return ""
+
+
+def _apply_payload_base_url(candidates: list, *, binding: str, base_url: str) -> list:
+    """把 payload baseUrl 只盖到绑定 provider 的候选副本上（不改配置对象）。"""
+    override = str(base_url or "").strip()
+    if not override or not binding:
+        return candidates
+    out = []
+    for cand in candidates or []:
+        if (
+            isinstance(cand, dict)
+            and str(cand.get("provider") or "").strip().lower() == binding
+        ):
+            out.append({**cand, "baseUrl": override})
+        else:
+            out.append(cand)
+    return out
+
+
+def normalize_step_usage(usage: dict | None) -> dict:
+    """DSH step_end usage → {prompt_tokens, completion_tokens, cached_tokens, total_tokens}。
+
+    与 ai.py 流式落账同一口径：pi-ai 的 inputTokens 是未命中输入，
+    totalTokens 大于 input+output 且带 cache 时，总输入补 cacheRead/Write。
+    """
+    if not isinstance(usage, dict):
+        return {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "total_tokens": 0}
+    def _int(*keys: str) -> int:
+        for key in keys:
+            try:
+                value = int(usage.get(key) or 0)
+            except (TypeError, ValueError):
+                value = 0
+            if value:
+                return value
+        return 0
+    raw_in = _int("inputTokens", "prompt_tokens")
+    raw_out = _int("outputTokens", "completion_tokens")
+    cache_r = _int("cacheReadTokens", "cacheRead", "cached_tokens")
+    cache_w = _int("cacheWriteTokens", "cacheWrite")
+    raw_total = _int("totalTokens", "total_tokens")
+    if raw_total > (raw_in + raw_out) and (cache_r > 0 or cache_w > 0):
+        total_in = raw_in + cache_r + cache_w
+    else:
+        total_in = max(raw_in, cache_r)
+    total = raw_total or (total_in + raw_out)
+    return {
+        "prompt_tokens": total_in,
+        "completion_tokens": raw_out,
+        "cached_tokens": cache_r,
+        "total_tokens": total,
+    }
+
+
+def record_dsh_step_usage(usage: dict | None, *, model_id: str = "", provider: str = "") -> bool:
+    """DSH step usage 落 llm_token_logs（非流式收集器与孵化流式共用）。
+
+    无真实 in/out 时不记（不编造）；记账异步旁路，失败只记日志。
+    返回是否已安排落账。
+    """
+    norm = normalize_step_usage(usage)
+    if norm["prompt_tokens"] <= 0 and norm["completion_tokens"] <= 0:
+        return False
+    try:
+        from app.core.llm_helper import _record_token_usage
+
+        asyncio.create_task(
+            _record_token_usage(
+                str(model_id or "").strip() or "dsh",
+                norm["prompt_tokens"],
+                norm["completion_tokens"],
+                norm["cached_tokens"],
+                provider_name=str(provider or "").strip(),
+            )
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 - 记账旁路不许反噬主链路
+        logger.debug("[dsh] step usage 落账跳过: %s", exc)
+        return False
+
+
+async def _collect_stream_as_task(
+    prompt: str,
+    *,
+    tier: str | None,
+    timeout_s: float,
+    profile: str | None,
+    novel_id: str | int | None,
+    web_search: bool | None,
+    author_rules: bool,
+    reasoning_effort: str | None,
+    model_id: str | None,
+    provider: str | None,
+    chat_session_id: str,
+    started: float,
+    api_key: str = "",
+    override_provider: str = "",
+    base_url: str = "",
+) -> DshResult:
+    """P1-1 非流式收集器：把 run_assistant_stream 的事件收成 DshResult。
+
+    session 续接与流式完全一致：load_dsh_session 取已落盘的内核 session，
+    新 session 事件 remember 回去——先流式后非流式（及反序）接续同一上下文。
+    tool_calls 数 tool_call 事件；tokens_used 累 step_end usage（拿不到为 None）。
+    """
+    text_parts: list[str] = []
+    tool_calls = 0
+    tokens_used: int | None = None
+    usage_totals = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "cached_tokens": 0,
+        "total_tokens": 0,
+    }
+    dsh_sid = load_dsh_session(chat_session_id) or ""
+    error_status = ""
+    error_reason = ""
+    async for evt in run_assistant_stream(
+        prompt,
+        tier=tier,
+        timeout_s=timeout_s,
+        profile=profile,
+        novel_id=novel_id,
+        session_id=dsh_sid,
+        web_search=web_search,
+        author_rules=author_rules,
+        reasoning_effort=reasoning_effort,
+        model_id=model_id,
+        model_provider=provider,
+        chat_session_id=chat_session_id,
+        api_key=api_key,
+        override_provider=override_provider,
+        base_url=base_url,
+    ):
+        etype = str(evt.get("type") or "")
+        if etype == "content":
+            text_parts.append(str(evt.get("content") or ""))
+        elif etype == "tool_call":
+            tool_calls += 1
+        elif etype == "session":
+            new_sid = str(evt.get("session_id") or "")
+            if new_sid and new_sid != dsh_sid:
+                remember_dsh_session(chat_session_id, new_sid)
+                dsh_sid = new_sid
+        elif etype == "status" and str(evt.get("phase") or "") == "step_end":
+            usage = evt.get("usage")
+            if isinstance(usage, dict):
+                norm = normalize_step_usage(usage)
+                if norm["total_tokens"] > 0:
+                    tokens_used = (tokens_used or 0) + norm["total_tokens"]
+                    for _k in usage_totals:
+                        usage_totals[_k] += norm[_k]
+        elif etype == "error":
+            error_status = str(evt.get("status") or STATUS_NONZERO_EXIT)
+            error_reason = str(evt.get("reason") or evt.get("message") or "")
+        elif etype == "done":
+            done_sid = str(evt.get("session_id") or "")
+            if done_sid and done_sid != dsh_sid:
+                remember_dsh_session(chat_session_id, done_sid)
+                dsh_sid = done_sid
+    elapsed = round(time.monotonic() - started, 3)
+    text = "".join(text_parts)
+    # DSH 非流式落账（残留第 6 项）：此前只回 tokens_used 不写 llm_token_logs。
+    # 聚合本轮全部 step 一次落账；无真实 in/out 不记。
+    usage_detail = dict(usage_totals) if tokens_used else None
+    if usage_detail:
+        record_dsh_step_usage(
+            {
+                "prompt_tokens": usage_detail["prompt_tokens"],
+                "completion_tokens": usage_detail["completion_tokens"],
+                "cached_tokens": usage_detail["cached_tokens"],
+                "total_tokens": usage_detail["total_tokens"],
+            },
+            model_id=str(model_id or ""),
+            provider=str(provider or ""),
+        )
+    if error_status and not text.strip():
+        return DshResult(
+            ok=False, status=error_status, text=text, exit_code=None,
+            elapsed_s=elapsed, stderr_tail="", reason=error_reason,
+            tool_calls=tool_calls, tokens_used=tokens_used, session_id=dsh_sid,
+            usage=usage_detail,
+        )
+    return DshResult(
+        ok=True, status=STATUS_OK, text=text, exit_code=0,
+        elapsed_s=elapsed, stderr_tail="", reason="",
+        tool_calls=tool_calls, tokens_used=tokens_used, session_id=dsh_sid,
+        usage=usage_detail,
+    )
+
+
 async def run_assistant_task(
     prompt: str,
     *,
@@ -2006,8 +2285,15 @@ async def run_assistant_task(
     author_rules: bool = True,
     reasoning_effort: str | None = None,
     chat_session_id: str = "",
+    api_key: str = "",
+    override_provider: str = "",
+    base_url: str = "",
 ) -> DshResult:
     """全局助手走内核的唯一入口：先过能力闸门，再按回退链 spawn。
+
+    api_key/base_url 是 payload 临时覆盖（不落盘）：带 key 时有会话也绕
+    常驻走 spawn（收集器→流式同一口径）；只盖绑定 provider 的候选，
+    回退别家改用其配置 key/baseUrl。
 
     闸门不过 ⇒ 返回 ok=False / status=capability_gap（带四项明细），**不 spawn**，
     调用方也不得回落 legacy —— 回落会把「切不过去」伪装成成功。
@@ -2024,6 +2310,27 @@ async def run_assistant_task(
     回退链每一条候选都带同一个值 —— 换模型不许把「关」换成「开」。
     """
     started = time.monotonic()
+    # P1-1：带会话 id 的非流式入口不再裸 spawn——复用流式的常驻内核与
+    # session 续接（load/remember 与流式同一份落盘），tool_calls/usage 回真实值。
+    # 无会话 id 的一次性调用保持旧 spawn，计数为 None（unknown，不填 0）。
+    if str(chat_session_id or "").strip():
+        return await _collect_stream_as_task(
+            prompt,
+            tier=tier,
+            timeout_s=timeout_s,
+            profile=profile,
+            novel_id=novel_id,
+            web_search=web_search,
+            author_rules=author_rules,
+            reasoning_effort=reasoning_effort,
+            model_id=model_id,
+            provider=provider,
+            chat_session_id=str(chat_session_id).strip(),
+            started=started,
+            api_key=api_key,
+            override_provider=override_provider,
+            base_url=base_url,
+        )
     # T-326：工具循环比"单轮问答"慢数倍（实测：一次 read 约 100s、一次 grep 约 120s）。
     # 110s 是**零工具时代**的口径（旧默认 profile 一个工具都没有，一次模型往返就完事）；
     # 工具面全开之后沿用 110s 就会把"做得对但慢"判成超时 —— 那不是模型不行，是预算不对。
@@ -2144,6 +2451,11 @@ async def run_assistant_task(
     candidates = order_candidates_for_attempt(
         fallback_candidates(cfg, policy, model_id=model_id, provider=provider)
     )
+    # payload 临时覆盖绑定：显式 > 请求 provider > 首候选；baseUrl 只盖绑定家。
+    _override_binding = _payload_override_binding(override_provider, provider, candidates)
+    candidates = _apply_payload_base_url(
+        candidates, binding=_override_binding, base_url=base_url
+    )
 
     # 一条候选都算不出来（模型配置读不到 / 一条 model 都没有）：不许假装试过，
     # 按既有单次 spawn 语义把「配置缺失」如实交给 run_dsh_task 去报。
@@ -2159,6 +2471,8 @@ async def run_assistant_task(
             author_rules=author_rules,
             reasoning_effort=reasoning_effort,
             chat_session_id=chat_session_id,
+            api_key=api_key,
+            override_provider=_override_binding,
         )
         return _with_gate(replace(result, capabilities=capabilities))
 
@@ -2221,6 +2535,8 @@ async def run_assistant_task(
                 author_rules=author_rules,
                 reasoning_effort=reasoning_effort,
                 chat_session_id=chat_session_id,
+                api_key=api_key,
+                override_provider=_override_binding,
             )
         except asyncio.CancelledError:
             # 用户主动 abort：路由段必须还原，而且**绝不**换下一条
@@ -2599,10 +2915,16 @@ async def cancel_active_turn(chat_session_id: str) -> bool:
 
 async def answer_active_question(chat_session_id: str, call_id: str, answers: list) -> bool:
     """P0-3：回答该会话内核挂起的提问/计划审批。"""
-    entry = _ACTIVE_TURNS.get(str(chat_session_id or "").strip())
-    if not entry:
-        return False
-    return await entry["kernel"].answer_question(call_id, answers)
+    sid = str(chat_session_id or "").strip()
+    entry = _ACTIVE_TURNS.get(sid) if sid else None
+    if entry:
+        return await entry["kernel"].answer_question(call_id, answers)
+    # 新会话首轮：前端可能还没有后端生成的 chat id。只有一个活跃轮次时直接用它，
+    # 否则宁可返回 False 让前端回退成新消息，也不把答案写进错误的会话。
+    if len(_ACTIVE_TURNS) == 1:
+        only = next(iter(_ACTIVE_TURNS.values()))
+        return await only["kernel"].answer_question(call_id, answers)
+    return False
 
 
 async def set_active_plan_mode(chat_session_id: str, active: bool) -> bool:
@@ -2622,8 +2944,11 @@ async def set_active_plan_mode(chat_session_id: str, active: bool) -> bool:
 
     kernels = list(dsh_resident.running_kernels())
     if not kernels:
-        # /plan 可能发生在软件刚启动、还没有第一轮对话时：先按全局档预热一个内核。
-        warmed = await prewarm_resident_kernel(tier="global", timeout_s=80.0)
+        # /plan 可能发生在软件刚启动、还没有第一轮对话时：先按全局入口的档位预热一个内核
+        # （档位不许写死字面量，取全局会话入口 ai_chat 的映射）。
+        from app.core.agent_tier import tier_for_entry
+
+        warmed = await prewarm_resident_kernel(tier=tier_for_entry("ai_chat"), timeout_s=80.0)
         if not warmed.get("ok"):
             return False
         kernels = list(dsh_resident.running_kernels())
@@ -2666,9 +2991,45 @@ def _resident_cand_label(cand: dict | None) -> str:
 
 
 def resident_pin(signature: str) -> dict | None:
-    """该签名当前的模型钉死记录（诊断/验收用；None = 没有进程模型记录）。"""
+    """该签名当前的模型钉死记录（诊断/验收用；None = 没有进程模型记录）。
+
+    key_fp 必须一并返回：流式入口靠它与当前配置指纹比对发现「界面换了
+    key」，此前漏带导致比对恒为 None、换 key 检测是死代码（残留第 5 项）。
+    """
     pin = _RESIDENT_PINS.get(signature)
-    return {"cand": dict(pin["cand"]), "selected": tuple(pin["selected"])} if pin else None
+    if not pin:
+        return None
+    return {
+        "cand": dict(pin["cand"]),
+        "selected": tuple(pin["selected"]),
+        "key_fp": str(pin.get("key_fp") or ""),
+    }
+
+
+def _config_key_fingerprint(provider: str) -> str:
+    """配置里该 provider 当前 key 的指纹（sha256 前 12 位；无 key 返回空）。
+
+    常驻内核的凭据来自启动时 launch env 不可变快照，界面改 key 后旧进程
+    仍用旧 key；靠指纹比对发现变更并重建。指纹不含明文，可进日志。"""
+    import hashlib
+
+    wanted = str(provider or "").strip().lower()
+    if not wanted or wanted in NO_KEY_PROVIDERS:
+        return ""
+    try:
+        # 与 _inject_provider_key 同源读配置，避免两条路径口径不一致
+        cfg = json.loads(_model_config_path().read_text(encoding="utf-8"))
+        _project_provider_keys(cfg)
+        models = [m for m in (cfg.get("models") or []) if isinstance(m, dict)]
+        matched = [m for m in models if str(m.get("provider") or "").strip().lower() == wanted]
+        matched.sort(key=lambda m: (0 if m.get("enabled", True) else 1))
+        for model in matched:
+            plain, _why = _read_model_key(model)
+            if plain:
+                return hashlib.sha256(plain.encode("utf-8")).hexdigest()[:12]
+    except Exception:  # noqa: BLE001 - 指纹失败不许反噬主链路
+        return ""
+    return ""
 
 
 def _pin_resident(signature: str, cand: dict, *, selected: dict | None) -> None:
@@ -2676,6 +3037,7 @@ def _pin_resident(signature: str, cand: dict, *, selected: dict | None) -> None:
     _RESIDENT_PINS[signature] = {
         "cand": dict(cand or {}),
         "selected": _resident_cand_key(selected if selected is not None else cand),
+        "key_fp": _config_key_fingerprint(str((cand or {}).get("provider") or "")),
     }
 
 
@@ -2691,6 +3053,29 @@ async def _forget_resident(signature: str, *, reason: str) -> bool:
             _resident_cand_label(pin.get("cand")),
         )
     return await dsh_resident.stop_kernel(signature, reason=reason)
+
+
+async def _forget_resident_if_key_changed(signature: str, provider: str) -> bool:
+    """配置 key 指纹与钉死时不一致 ⇒ 作废常驻内核并返回 True。
+
+    常驻凭据是启动时 launch env 快照，界面换 key 后旧进程仍握旧 key；
+    指纹任一侧为空（无 key / 本地端点 / 读不到配置）都不作废——拿不到
+    证据时不许把好进程踢掉。
+    """
+    pin = resident_pin(signature)
+    if not pin:
+        return False
+    current_fp = _config_key_fingerprint(provider)
+    pinned_fp = str(pin.get("key_fp") or "")
+    if current_fp and pinned_fp and current_fp != pinned_fp:
+        logger.info(
+            "[dsh] 配置 key 已变更（指纹 %s→%s），常驻内核作废重建",
+            pinned_fp,
+            current_fp,
+        )
+        await _forget_resident(signature, reason="config_key_changed")
+        return True
+    return False
 
 
 def _resident_provider(cand: dict | None) -> str:
@@ -2852,12 +3237,16 @@ async def _resident_plan(signature: str, candidates: list) -> tuple[list[dict], 
 
 
 def _resident_argv(name: str) -> tuple[list[str], str]:
-    """常驻内核的启动命令行与工作目录（与 spawn 路径同一份入口，只多 --resident）。"""
+    """常驻内核的启动命令行与工作目录。
+
+    LZH 二开：不再给 CLI 传 --resident（官方参数解析不认，会把整条常驻链判死），
+    改由 dsh_resident 注入 LZH_DSH_RESIDENT=1，headless 入口据此切常驻循环。
+    """
     entry = _cli_entry()
     return [
         _node_bin(), str(entry), "--profile", name,
         *_assistant_overlay_args(name),
-        DSH_JSON_FLAG, "--resident",
+        DSH_JSON_FLAG,
     ], str(_kernel_cwd(entry))
 
 
@@ -2956,6 +3345,7 @@ def _resident_turn_context(
     author_rules: bool = True,
     reasoning_effort: str | None = None,
     chat_session_id: str = "",
+    turn_context: str = "",
 ) -> dict:
     """P-11 的每轮请求附加项：环境覆盖（作品 / 联网 / 作者规则）+ 这一轮的模型。
 
@@ -2989,6 +3379,13 @@ def _resident_turn_context(
             NOVEL_ID_ENV: scope or None,
             WEB_OFF_ENV: "1" if web_search is False else None,
             AUTHOR_RULES_ENV: rules_block,
+            # P1-5：本轮上下文段每轮覆盖；空/超限 ⇒ None（内核侧 delete 防串轮）
+            TURN_CONTEXT_ENV: (
+                str(turn_context).strip()
+                if str(turn_context or "").strip()
+                and len(str(turn_context).strip()) <= TURN_CONTEXT_ENV_MAX_CHARS
+                else None
+            ),
             # 常驻进程服务多个会话：只能走每轮 env 覆盖，不能在建厂时冻结首个 sid。
             "LZH_SESSION_ID": str(chat_session_id or "").strip() or None,
         },
@@ -3036,6 +3433,7 @@ async def _resident_stream(
     chat_session_id: str = "",
     author_rules: bool = True,
     reasoning_effort: str | None = None,
+    turn_context: str = "",
 ):
     """常驻内核的一轮（normalized 事件流）。起不来就什么都不 yield ⇒ 调用方落回 spawn。
 
@@ -3116,11 +3514,15 @@ async def _resident_stream(
             author_rules=author_rules,
             reasoning_effort=reasoning_effort,
             chat_session_id=chat_session_id,
+            turn_context=turn_context,
         )
 
         turns_before = kernel.turns
         pid_before = kernel.pid
         assembler = DshDeltaAssembler()
+        # headless 无提问应答器时的兜底：按 call_id 记住 ask_user_question 的参数
+        ask_call_args: dict[str, tuple[str, dict]] = {}
+        ask_suppress_resident = False
         # P0-7：todo / goal / schedule 的状态投影（与 tool_call/result 同一轮流过）
         state_tracker = DshStateTracker()
         visible = 0
@@ -3135,13 +3537,14 @@ async def _resident_stream(
         turn_t0 = time.monotonic()
         _remember_active_turn(chat_session_id, kernel, signature)
         turn_settled = False
+        _ask_gen = kernel.ask(
+            prompt,
+            session_id=session_id,
+            timeout_s=timeout_s,
+            per_turn=per_turn,
+        )
         try:
-            async for raw in kernel.ask(
-                prompt,
-                session_id=session_id,
-                timeout_s=timeout_s,
-                per_turn=per_turn,
-            ):
+            async for raw in _ask_gen:
                 if not isinstance(raw, dict):
                     continue
                 if raw.get("type") == dsh_resident.TURN_END_EVENT:
@@ -3174,6 +3577,29 @@ async def _resident_stream(
                         turn_error = assembled
                         failure_text = str(assembled.get("reason") or "") or failure_text
                         continue
+                    if assembled.get("type") == "tool_call":
+                        _raw_args = assembled.get("arguments")
+                        ask_call_args[str(assembled.get("tool_call_id") or "")] = (
+                            str(assembled.get("tool") or ""),
+                            _raw_args if isinstance(_raw_args, dict) else {},
+                        )
+                    if assembled.get("type") == "tool_result":
+                        _ask_info = ask_call_args.pop(
+                            str(assembled.get("tool_call_id") or ""), None
+                        )
+                        if _ask_info is not None:
+                            _ask_evt, _ask_result = _ask_user_fallback(
+                                _ask_info[0],
+                                _ask_info[1],
+                                assembled.get("result"),
+                                assembled.get("tool_call_id"),
+                            )
+                            if _ask_evt is not None:
+                                yield _ask_evt
+                                ask_suppress_resident = True
+                            if _ask_result is not None:
+                                assembled["result"] = _ask_result
+                                assembled["status"] = "done"
                     if assembled.get("type") == "tool_result":
                         # T-459：门禁拒绝只出现在 tool_result 里。记下次数与工具名，
                         # 这一轮若以"零输出/非零退出"收尾，失败原因就说这个 ——
@@ -3192,6 +3618,11 @@ async def _resident_stream(
                             timings["t_boot_s"] = round(kernel.boot_s, 3) if fresh else 0.0
                         last_visible_at = now
                         visible += 1
+                    if ask_suppress_resident and assembled.get("type") in ("content", "thinking"):
+                        continue
+                    if assembled.get("type") == "user_question":
+                        # 新会话首轮前端还没有后端生成的 chat id：随事件下发，回答时原样带回
+                        assembled["chat_session_id"] = chat_session_id
                     for _state_evt in state_tracker.feed(assembled):
                         yield _state_evt
                     yield assembled
@@ -3263,6 +3694,16 @@ async def _resident_stream(
                     await kernel.cancel(reason="client_abort")
                 except (OSError, ConnectionError, ValueError, RuntimeError) as exc:
                     logger.warning("[dsh] 客户端断开后 cancel 写入失败：%s", type(exc).__name__)
+            # 显式关闭内层 ask 生成器：async for 提前退出不会自动 aclose（PEP 525），
+            # 若留到 GC 才收，它会一直握着常驻内核轮次锁 → 后面每一轮都卡在锁上零事件。
+            _ask_aclose = getattr(_ask_gen, "aclose", None)
+            if _ask_aclose is not None:
+                try:
+                    await _ask_aclose()
+                except (RuntimeError, GeneratorExit) as _close_err:
+                    logger.debug("[dsh] 关闭本轮 ask 生成器：%s", type(_close_err).__name__)
+                except Exception as _close_err:
+                    logger.debug("[dsh] 关闭本轮 ask 生成器异常：%s", type(_close_err).__name__)
 
         elapsed = round(time.monotonic() - turn_t0, 3)
         timings["t_total_s"] = round(time.monotonic() - started, 3)
@@ -3474,6 +3915,10 @@ async def run_assistant_stream(
     model_provider: str | None = None,
     chat_session_id: str = "",
     reasoning_effort: str | None = None,
+    turn_context: str = "",
+    override_provider: str = "",
+    base_url: str = "",
+    api_key: str = "",
 ):
     """全局助手的真流式入口：async generator，逐条 yield 归一化事件。
 
@@ -3566,6 +4011,12 @@ async def run_assistant_stream(
             cfg, fallback_policy(cfg), model_id=model_id, provider=model_provider
         )
     ) or [None]
+    _override_binding = _payload_override_binding(
+        override_provider, model_provider, candidates
+    )
+    candidates = _apply_payload_base_url(
+        candidates, binding=_override_binding, base_url=base_url
+    )
     session_id = str(session_id or "").strip()
     if session_id and not session_id.lower().startswith("session-"):
         # 内核只认 session-* 的 id：形态不对就不传，免得必然报 does not exist
@@ -3626,6 +4077,20 @@ async def run_assistant_stream(
             reason_kind="selected_model_unavailable",
             elapsed_s=round(time.monotonic() - started, 3),
         )
+    _override_key = str(api_key or "").strip()
+    if _override_key or str(base_url or "").strip():
+        # payload 临时 key/baseUrl：常驻内核凭据与路由是启动时快照，每轮 env
+        # 覆盖改不了它 —— 本轮绕开常驻走 spawn，覆盖只进子进程 env/路由段。
+        if _override_key:
+            logger.info("[dsh] 本轮带 payload 临时 key %s，绕开常驻内核走 spawn", _mask(_override_key))
+        _resident_same_model = False
+    elif _resident_same_model:
+        # 界面改了配置 key：常驻进程仍握旧 key（launch env 快照不可变），
+        # 指纹不一致就作废重建，免得用户换了 key 还在被旧 key 限流。
+        _sig = resident_signature(name, access_mode)
+        await _forget_resident_if_key_changed(
+            _sig, str((_first_cand or {}).get("provider") or "")
+        )
     if _resident_same_model:
         resident_stream = _resident_stream(
             prompt,
@@ -3645,6 +4110,7 @@ async def run_assistant_stream(
             chat_session_id=chat_session_id,
             author_rules=author_rules,
             reasoning_effort=reasoning_effort,
+            turn_context=turn_context,
         )
         try:
             _resident_first = await resident_stream.__anext__()
@@ -3706,6 +4172,8 @@ async def run_assistant_stream(
             author_rules=author_rules,
             reasoning_effort=reasoning_effort,
             session_id=chat_session_id,
+            override_key=_override_key,
+            override_provider=_override_binding,
         )
         if env is None:
             last_error = {
@@ -3798,7 +4266,7 @@ async def run_assistant_stream(
                 }
                 break
 
-            call_started: dict[str, tuple] = {}
+            call_started: dict[str, tuple[str, float, dict]] = {}
             # T-486：stderr 必须有人读。原来只接了 PIPE 却从不读，两宗病：
             #   ① 内核往 stderr 写满 64KB 管道缓冲后**阻塞在写**，表现为「跑一半不动了」；
             #   ② 非零退出时真正的报错（node 栈）随管道一起丢掉，只剩一句「退出码 1」——
@@ -3811,6 +4279,9 @@ async def run_assistant_stream(
             step_answer_start = 0
             last_text = ""
             saw_final = False
+            # 已合成提问卡：屏蔽模型在「无应答器报错」之后继续吐的解释性正文，
+            # 否则用户会同时看到卡片和一句「问题单没有送出去」，自相矛盾。
+            ask_suppress = False
             # T-394：本 attempt 的增量账本（每次 spawn 重新开始，重试不串账）
             delta_asm = DshDeltaAssembler()
             # 2026-12-08：超时按「空闲」判，不按「总时长」判 —— 长工具循环只要还在
@@ -3874,26 +4345,43 @@ async def run_assistant_stream(
                             if new_sid:
                                 session_id = new_sid
                         elif et == "tool_call":
+                            _raw_args = evt.get("arguments")
                             call_started[evt.get("tool_call_id") or ""] = (
                                 str(evt.get("tool") or ""),
                                 time.monotonic(),
+                                _raw_args if isinstance(_raw_args, dict) else {},
                             )
                         elif et == "tool_result":
                             info = call_started.pop(evt.get("tool_call_id") or "", None)
                             if info is not None:
                                 evt["tool"] = info[0]
                                 evt["duration_ms"] = round((time.monotonic() - info[1]) * 1000, 1)
+                                # headless 无提问应答器：合成 user_question 卡片并让模型收口
+                                _ask_evt, _ask_result = _ask_user_fallback(
+                                    info[0], info[2], evt.get("result"), evt.get("tool_call_id")
+                                )
+                                if _ask_evt is not None:
+                                    yield _ask_evt
+                                    ask_suppress = True
+                                if _ask_result is not None:
+                                    evt["result"] = _ask_result
+                                    evt["status"] = "done"
                         elif et == "status":
                             if evt.get("phase") == "step_start":
                                 step_answer_start = len(answer_parts)
+                                last_text = ""
                         elif et == "content":
                             # T-394：增量分片原样转 content；整段事件按账本判重（可能整条丢掉）
                             evt = _assemble_stream_event(evt, delta_asm)
-                            if evt is not None:
+                            if evt is not None and ask_suppress:
+                                evt = None
+                            elif evt is not None:
                                 answer_parts.append(evt.get("content") or "")
                                 last_text = evt.get("content") or ""
                         elif et == "thinking":
                             evt = _assemble_stream_event(evt, delta_asm)
+                            if ask_suppress:
+                                evt = None
                         elif et == "text_retract":
                             # 同一步内重试撤回：复位增量账本、回滚本步未提交正文，并透传给上层/前端回撤已渲染分片
                             _assemble_stream_event(evt, delta_asm)
@@ -3902,16 +4390,21 @@ async def run_assistant_stream(
                             evt = {"type": "text_retract", "step": evt.get("step")}
                         elif et == "final":
                             saw_final = True
-                            # final 是「最终回答」整段；若与已流式输出的前缀重合则只补发差量，避免整篇从头重拼
+                            # final 是「最终回答」整段；只与当前步骤已流式输出比对，避免
+                            # 前面工具旁白把前缀比没、整篇 final 被重复追加
                             final_text = evt.get("content") or ""
-                            joined = "".join(answer_parts)
-                            delta = _compute_final_delta(joined, final_text, last_text)
-                            if delta:
-                                evt = {"type": "content", "content": delta}
-                                answer_parts.append(delta)
-                                last_text = delta
-                            else:
+                            if ask_suppress:
                                 evt = None
+                            else:
+                                delta = _final_delta_for_step(
+                                    answer_parts, step_answer_start, final_text, last_text
+                                )
+                                if delta:
+                                    evt = {"type": "content", "content": delta}
+                                    answer_parts.append(delta)
+                                    last_text = delta
+                                else:
+                                    evt = None
                         elif et == "error":
                             evt = {
                                 "type": "error",
@@ -3920,6 +4413,9 @@ async def run_assistant_stream(
                             }
                         if not evt:
                             continue
+                        if evt.get("type") == "user_question":
+                            # 新会话首轮前端还没有后端生成的 chat id：随事件下发，回答时原样带回
+                            evt["chat_session_id"] = chat_session_id
                         if evt.get("type") == "session" and "t_boot_s" not in timings:
                             timings["t_boot_s"] = round(time.monotonic() - spawn_at, 3)
                         if evt.get("type") in ("thinking", "content", "tool_call"):
@@ -4156,3 +4652,72 @@ def _compute_final_delta(joined: str, final_text: str, last_text: str = "") -> s
     if lcp >= 20 or (lcp >= 12 and lcp * 2 >= limit):
         return final_text[lcp:]
     return final_text
+
+
+def _final_delta_for_step(
+    answer_parts: list[str],
+    step_start: int,
+    final_text: str,
+    last_text: str = "",
+) -> str:
+    """final 只与「当前步骤」已下发的正文比对。
+
+    多步 Agent 轮次里 answer_parts 还包含前面每次工具调用后的旁白（“已读完第一本…”
+    等），拿整轮比对会让最终回答因前缀对不上而整篇重发 —— 2026-12-17 熔炉对话
+    实测同一段落重复 3 次。这里只截取最后一步的正文作为比对基线。
+    """
+    start = step_start if 0 <= step_start <= len(answer_parts) else 0
+    return _compute_final_delta("".join(answer_parts[start:]), final_text, last_text)
+
+
+_ASK_USER_TOOL = "ask_user_question"
+_ASK_USER_MISSING_ANSWERER_MARKS = (
+    "no user-questions answerer",
+    "user-questions answerer accepted",
+)
+
+
+def _ask_user_fallback(
+    tool: str,
+    arguments: dict | None,
+    result_text: object,
+    call_id: object,
+) -> tuple[dict | None, str | None]:
+    """headless 内核没有提问应答器时，把失败转成可展示的提问卡。
+
+    当前部署的 DSH 运行时是官方一版一进程（无 P-10/P-15 常驻补丁），
+    ``ask_user_question`` 会以 "no user-questions answerer accepted the request"
+    立即失败，用户什么也看不到。这里做协议层兜底：
+
+      · 用 tool_call 里的 questions 合成一条 ``user_question`` 事件（前端已有卡片）；
+      · 把工具结果改成「已展示、本轮结束等用户回答」，避免模型继续长篇输出。
+
+    返回 (合成事件或 None, 改写后的结果或 None)；非该工具/非该错误原样返回 (None, None)。
+    """
+    if str(tool or "") != _ASK_USER_TOOL:
+        return None, None
+    text = str(result_text or "")
+    if not any(mark in text for mark in _ASK_USER_MISSING_ANSWERER_MARKS):
+        return None, None
+
+    questions: list[dict] = []
+    if isinstance(arguments, dict):
+        raw = arguments.get("questions")
+        if isinstance(raw, list):
+            questions = [
+                q for q in raw if isinstance(q, dict) and str(q.get("question") or "").strip()
+            ]
+    event = (
+        {
+            "type": "user_question",
+            "call_id": str(call_id or ""),
+            "questions": questions,
+        }
+        if questions
+        else None
+    )
+    fallback_result = (
+        "问题已展示给用户，本轮必须立即结束并等待用户回答；"
+        "不要继续输出正文、不要重复提问、不要调用其他工具。"
+    )
+    return event, fallback_result

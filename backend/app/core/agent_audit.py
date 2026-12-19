@@ -88,9 +88,23 @@ class AgentAuditService:
     # ============================================================
 
     def _append(self, entry: AuditEntry) -> None:
-        """统一入口：入环形缓冲 + 递增 total（各 record_* 都走这里，不许各自 append）。"""
+        """统一入口：入环形缓冲 + 递增 total（各 record_* 都走这里，不许各自 append）。
+
+        P1-2：同步镜像到统一事件流 agent_events（落库真源）；内存缓冲只作
+        热缓存，重启后事件链以表为准，不再是唯一依据。
+        """
         self._entries.append(entry)
         self._stats["total"] += 1
+        try:
+            from app.core import agent_events
+
+            agent_events.record(
+                str(getattr(entry, "event_type", "") or "audit"),
+                session_id=str(getattr(entry, "session_id", "") or ""),
+                result=entry.to_dict() if hasattr(entry, "to_dict") else str(entry),
+            )
+        except Exception:  # noqa: BLE001 - 镜像失败不反噬审计入口
+            pass
 
     def record_dispatch(self, command_id: str, command_type: str, target_page: str = "") -> None:
         """记录命令下发"""

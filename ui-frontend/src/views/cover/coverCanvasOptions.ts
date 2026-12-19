@@ -15,7 +15,7 @@
  * 这些都是**纯数据 + 纯函数**：没有 IO，不改入参，测试可在 node 环境直接跑。
  */
 import type { CoverRatio } from '../../api/cover';
-import { getPlatform, pickCanvasSize, type CoverPlatformId } from './coverPlatformSpecs';
+import { COVER_PLATFORMS, getPlatform, pickCanvasSize, type CoverPlatformId } from './coverPlatformSpecs';
 
 export interface RatioOption {
   readonly label: string;
@@ -147,16 +147,8 @@ export function resolveGenerationSize(
   return { width: hit.width, height: hit.height, fromCanvas: false };
 }
 
-/** 平台 chip 的展示顺序与名字（顺序即界面顺序：起点 → 番茄 → 七猫 → 晋江 → 17K → 纵横 → 飞卢） */
-export const PLATFORM_CHIP_ORDER: readonly CoverPlatformId[] = [
-  'qidian',
-  'fanqie',
-  'qimao',
-  'jinjiang',
-  '17k',
-  'zongheng',
-  'feilu',
-];
+/** 平台 chip 顺序 = 注册表 COVER_PLATFORMS 顺序（起点→番茄→七猫→晋江→17K→纵横→飞卢），不再另维护一份 */
+export const PLATFORM_CHIP_ORDER: readonly CoverPlatformId[] = COVER_PLATFORMS.map((p) => p.id);
 
 /** 平台名（界面 chip 与导出行共用） */
 export function platformName(id: CoverPlatformId): string {

@@ -610,6 +610,7 @@ def model_config_file():
 from app.core.provider_catalog import (  # noqa: E402 - 与下方各表的定义顺序保持一致
     derived_env_key_map as _derived_env_key_map,
     derived_provider_base_urls as _derived_provider_base_urls,
+    normalize_openai_base_url,
 )
 
 PROVIDER_BASE_URLS: dict = _derived_provider_base_urls()
@@ -2638,7 +2639,7 @@ async def stream_llm(
     """
     if provider != "openai":
         raise ValueError(f"stream_llm 暂只支持 OpenAI 兼容协议，收到 provider={provider}")
-    base = (base_url or "https://api.openai.com/v1").rstrip("/")
+    base = normalize_openai_base_url(base_url or "https://api.openai.com/v1", provider)
     url = f"{base}/chat/completions"
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -3506,10 +3507,13 @@ async def call_llm(
                 _capture_usage(est_input, est_output, 0)
             else:
                 from app.api.billing import record_cloud_usage
+                # est_* 是字符估算（total_chars//2），不是上游真实 usage：
+                # 标 estimated，成本展示不与 llm_token_logs 真实账混记。
                 asyncio.create_task(record_cloud_usage(
                     model_id=actual_model, provider=provider,
                     input_tokens=est_input, output_tokens=est_output,
                     duration_ms=_duration_ms,
+                    estimated=True,
                 ))
         except Exception as e:
             logger.warning(f"[Billing] 埋点失败: {e}")
@@ -3735,12 +3739,11 @@ async def _call_llm_inner(
 
     # ===== 统一化 OpenAI 兼容路由调用 =====
     if provider in OPENAI_COMPATIBLE_PROVIDERS:
-        base = actual_base_url.rstrip("/")
-        # llama-server 需要 /v1/chat/completions 端点（base_url 可能不含 /v1）
-        if provider in ("llama_server", STRATA_PROVIDER) and not base.endswith("/v1"):
-            url = f"{base}/v1/chat/completions"
-        else:
-            url = f"{base}/chat/completions"
+        # baseUrl 归一化与 DSH 路由同一份口径（provider_catalog）：云端少 /v1
+        # 自动补、带 /chat/completions 全路径去重；llama-server/strata 根地址
+        # 同样由它补 /v1，不再在这里单独拼。
+        base = normalize_openai_base_url(actual_base_url, provider)
+        url = f"{base}/chat/completions"
         headers = {"Content-Type": "application/json"}
         if actual_api_key:
             headers["Authorization"] = f"Bearer {actual_api_key}"
@@ -3969,7 +3972,7 @@ async def _call_llm_inner(
         # 检测 baseUrl 是否为 OpenAI 兼容端点（含 /openai）
         if "/openai" in actual_base_url.lower():
             # 走 OpenAI 兼容协议（和 nvidia/deepseek 一样）
-            url = f"{actual_base_url.rstrip('/')}/chat/completions"
+            url = f"{normalize_openai_base_url(actual_base_url, provider)}/chat/completions"
             headers = {"Content-Type": "application/json"}
             if actual_api_key:
                 headers["Authorization"] = f"Bearer {actual_api_key}"
@@ -4162,7 +4165,7 @@ class ThinkingNormalizer:
         return res
 
 
-def _record_stream_token_usage(model: str, usage: Any, provider: str) -> None:
+def _record_stream_token_usage(model: str, usage: Any, provider: str) -> bool:
     """流式 done 帧带回 usage 时记账。
 
     非流式路径各自在解析完响应后记账；流式路径过去只把 token 数塞进 done 帧，
@@ -4175,18 +4178,18 @@ def _record_stream_token_usage(model: str, usage: Any, provider: str) -> None:
             "[stream_openai_compatible] 上游未回传 usage，本次不记账（model=%s provider=%s）",
             model, provider,
         )
-        return
+        return False
     try:
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         completion_tokens = int(usage.get("completion_tokens") or 0)
     except (TypeError, ValueError):
-        return
+        return False
     if prompt_tokens <= 0 and completion_tokens <= 0:
         logger.warning(
             "[stream_openai_compatible] 上游 usage 全为 0，本次不记账（model=%s provider=%s）",
             model, provider,
         )
-        return
+        return False
     asyncio.create_task(
         _record_token_usage(
             model or DEFAULT_MODEL,
@@ -4196,6 +4199,7 @@ def _record_stream_token_usage(model: str, usage: Any, provider: str) -> None:
             provider_name=provider,
         )
     )
+    return True
 
 
 @contextlib.asynccontextmanager
@@ -4259,7 +4263,7 @@ async def stream_openai_compatible(
     provider: str = "",
 ):
     """OpenAI 兼容协议的流式生成器（覆盖所有 OPENAI_COMPATIBLE_PROVIDERS）"""
-    url = f"{base_url.rstrip('/')}/chat/completions"
+    url = f"{normalize_openai_base_url(base_url, provider)}/chat/completions"
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -4482,7 +4486,11 @@ async def stream_openai_compatible(
             done_data["prompt_tokens"] = _total_usage.get("prompt_tokens", 0)
             done_data["completion_tokens"] = _total_usage.get("completion_tokens", 0)
             done_data["cached_tokens"] = _total_usage.get("cached_tokens", 0)
-        _record_stream_token_usage(model, _total_usage, provider)
+        # 记账真源只此一处：done 帧带 usage_recorded，调用方（ai 原生流/
+        # 续写流/chat）见标记不再二次记账（此前双记翻倍，残留第 6 项）。
+        # ollama 流不自记、done 无此标记，调用方照旧记。
+        if _record_stream_token_usage(model, _total_usage, provider):
+            done_data["usage_recorded"] = True
         yield f"data: {_json.dumps(done_data, ensure_ascii=False)}\n\n"
     except (httpx.TimeoutException, asyncio.TimeoutError) as te:
         logger.error(f"[stream_openai_compatible] 请求超时: {te}")

@@ -148,7 +148,7 @@ export default function RAGSearch() {
   const [lowConfidence, setLowConfidence] = useState(false);
   const [groups, setGroups] = useState<CrossBookGroup[]>([]);
   const [searchStatus, setSearchStatus] = useState<SearchStatus | null>(null);
-  const [scopeCollapsed, setScopeCollapsed] = useState(false);
+  const [scopeCollapsed, setScopeCollapsed] = useState(true);
 
   useEffect(() => {
     if (novels.length === 0) loadNovels();
@@ -230,8 +230,9 @@ export default function RAGSearch() {
     setSearchStatus(null);
   };
 
-  const matchPercent = (score: number) =>
-    Math.max(0, Math.min(100, Math.round(score * 100)));
+  // 批4D：后端 score 量纲随召回路而变、不是百分比；只按本次结果内相对位置说人话
+  const scoreLabel = (score: number, rank: number, total: number) =>
+    !Number.isFinite(score) ? '相关程度未知' : total <= 1 || rank < Math.ceil(total / 3) ? '很相关' : rank < Math.ceil((total * 2) / 3) ? '比较相关' : '可能相关';
 
   const isAllSelected = novels.length > 0 && selectedNovelIds.length === novels.length;
   const displayCount = selectedNovelIds.length > 0 ? selectedNovelIds.length : novels.length;
@@ -243,10 +244,10 @@ export default function RAGSearch() {
         <Space align="center" size={8}>
           <SearchOutlined style={{ fontSize: 18, color: 'var(--ds-accent)' }} />
           <Text strong style={{ fontSize: 15, color: 'var(--ds-text-primary)' }}>
-            跨书 AI 智能检索
+            跨书检索
           </Text>
-          <Text style={styles.textMuted}>只返回可定位的原文证据，不编造答案</Text>
-          <Tooltip title="流程：理解问题 → 同义扩展 → 全文/语义/实体/关系四路召回 → 合并去重排序 → 定位原文。每条结果都可跳回章节。">
+          <Text style={styles.textMuted}>在你所有书里找原文出处（不调用大模型），点结果能跳回章节</Text>
+          <Tooltip title="会按原词、同义说法、人名地名和人物关系一起找，再按相关程度排好；每条结果都可跳回章节。">
             <QuestionCircleOutlined style={{ color: 'var(--ds-text-tertiary)', fontSize: 14, cursor: 'pointer' }} />
           </Tooltip>
         </Space>
@@ -402,14 +403,14 @@ export default function RAGSearch() {
                   来自 {new Set(results.map((r) => r.novelId)).size} 部作品
                 </Text>
               </Text>
-              <Text style={styles.textSecondary}>按相关度排序</Text>
+              <Text style={styles.textSecondary}>越靠前越相关</Text>
             </div>
             {lowConfidence && (
               <Alert
                 type="warning"
                 showIcon
                 style={{ marginBottom: 12, fontSize: 12 }}
-                description="只找到可能相关的内容，证据相关性较低，建议换更具体的关键词或人名再试。"
+                description="只找到可能相关的内容，建议换更具体的关键词或人名再试。"
               />
             )}
             {/* Book → Chapter → Evidence 分组 */}
@@ -464,17 +465,17 @@ export default function RAGSearch() {
                         </Text>
                       </Space>
                       <Tag
-                        color={matchPercent(item.score) >= 85 ? 'green' : matchPercent(item.score) >= 70 ? 'orange' : 'default'}
+                        color="default"
                         style={{ fontSize: 11 }}
                       >
-                        {matchPercent(item.score)}%
+                        {scoreLabel(item.score, Math.max(0, results.findIndex((r) => r.id === item.id)), results.length)}
                       </Tag>
                     </div>
                     <Space size={4} wrap style={{ marginBottom: 6 }}>
                       <Text style={{ ...styles.textSecondary, fontSize: 11 }}>匹配：</Text>
                       {(item.match_labels || []).map((lb) => (
                         <Tag key={lb} color={labelColor(lb)} style={{ fontSize: 10, margin: 0 }}>
-                          {lb}
+                          {{ '精确命中': '原词出现', '实体': '人名地名', '人物关系': '人物关系', '事件': '事件', '语义': '意思相近', '全文': '正文里有' }[lb] || lb}
                         </Tag>
                       ))}
                     </Space>

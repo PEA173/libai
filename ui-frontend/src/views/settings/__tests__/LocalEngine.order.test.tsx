@@ -192,7 +192,7 @@ describe('本地推理引擎：分区顺序', () => {
     }
 
     // 三个分段同在一张卡里，且面板内容按 zone → all → search 排下来（都属于这张卡内部）
-    ['按显存分级', '完整模型库', '全网检索'].forEach((label) => expect(text).toContain(label));
+    ['完整模型库', '全网检索'].forEach((label) => expect(text).toContain(label)); // 批4A：按显存推荐为主路，完整库/全网折叠兜底
     const cardAt = text.indexOf('GGUF 模型推荐与检索');
     const zoneAt = text.indexOf('按用途分三档');
     const allAt = text.indexOf('完整清单：可按用途筛选');
@@ -311,11 +311,15 @@ describe('本地推理引擎：分区顺序', () => {
     const searchInput = screen.getByPlaceholderText('输入模型关键词，如 gemma、qwen、llama...');
     expect(searchInput).not.toBeVisible();
 
+    // 批4A：完整库/全网折叠兜底，先展开再切到全网检索
+    const summary = screen.getByText(/推荐里没有合适的/);
+    let node: HTMLElement | null = summary;
+    while (node) { if (node.tagName === 'DETAILS') (node as HTMLDetailsElement).open = true; node = node.parentElement; }
     fireEvent.click(screen.getByText('全网检索'));
     await waitFor(() => expect(searchInput).toBeVisible());
 
-    // 切回来还在，不是重新挂载
-    fireEvent.click(screen.getByText('按显存分级'));
+    // 切回完整模型库，检索框隐藏但不卸载
+    fireEvent.click(screen.getByText('完整模型库'));
     await waitFor(() => expect(searchInput).not.toBeVisible());
   });
 });

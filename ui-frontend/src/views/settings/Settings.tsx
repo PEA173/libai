@@ -1,9 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { usePageCapability } from '../../hooks/usePageCapability';
 import {
   Typography,
-  Tooltip,
   Card,
   Switch,
   Tag,
@@ -14,14 +13,7 @@ import {
   Row,
   Col,
 } from 'antd';
-import {
-  QuestionCircleOutlined,
-  GlobalOutlined,
-  PoweroffOutlined,
-  BarChartOutlined,
-} from '@ant-design/icons';
 import { useSettingsStore } from '../../stores/useSettingsStore';
-import { TokenSavingsRadar } from './TokenSavingsRadar';
 import { WebSearchSettings } from '@/components/ai/WebSearchSettings';
 import client from '../../api/client';
 import { DownloadSettings } from './DownloadSettings';
@@ -32,22 +24,27 @@ import { ShortcutsSection } from './ShortcutsSection';
    于是同一个功能有两个落点、侧栏还各占一行，用户分不清自己在哪。
    VS Code 的语义是「设置是一个视图，里面分区」，不是「每个设置项一条路由」。 */
 import HealthDiagnostic from './HealthDiagnostic';
-import ObsidianSettings from './ObsidianSettings';
 import AboutAndUpdateSection from './AboutAndUpdateSection';
 import { MCPSettingsSection } from './MCPSettingsSection';
 import { PluginsSettingsSection } from '../plugins/Plugins';
 import { AgentSecuritySettings } from './AgentSecuritySettings';
-import { AssistantModeSettings } from './AssistantModeSettings';
+import ArisSettingsSection from './ArisSettingsSection';
 import { MobileSyncSection } from './MobileSyncSection';
 import { BrowserDataSection } from './BrowserDataSection';
 import { SettingsTransferSection } from './SettingsTransferSection';
 import { WorkspaceRootSection } from '../../components/settings/WorkspaceRootSection';
 import { DownloadExportSettingsSection } from './DownloadExportSettingsSection';
 import { WORKSPACE_SECTION_TITLE } from '../../design-system/copy/plainCopy';
-import { normalizeSettingsTab } from './settingsNav';
+import {
+  LEGACY_ARIS_TAB_MAP,
+  SETTINGS_SECTIONS,
+  normalizeSettingsTab,
+  settingsSectionLabel,
+} from './settingsNav';
+import { SETTINGS_NAV_GROUPS } from './settingsNavGroups';
 import { Icon } from '../../design-system/icons';
 
-const { Title, Text, Paragraph } = Typography;
+const { Title, Text } = Typography;
 
 /* ========== 主题感知样式函数 ========== */
 function getStyles() {
@@ -56,9 +53,12 @@ function getStyles() {
       padding: 24,
       minHeight: '100%',
       background: 'var(--ds-canvas-secondary)',
+      /* 全宽（2026-12-19 用户红圈留白）：不设内容列上限，左右只留 padding */
+      width: '100%',
+      boxSizing: 'border-box' as const,
     },
     header: {
-      marginBottom: 24,
+      marginBottom: 16,
     },
     titleRow: {
       display: 'flex',
@@ -74,13 +74,14 @@ function getStyles() {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'space-between',
+      flexWrap: 'wrap' as const,
+      gap: '6px 16px',
       padding: '12px 0',
       borderBottom: '1px solid var(--ds-separator)',
     },
     settingLabel: {
-      display: 'flex',
-      alignItems: 'center',
-      gap: 8,
+      flex: '1 1 220px',
+      minWidth: 0,
     },
     divider: {
       margin: '4px 0',
@@ -109,10 +110,18 @@ const UI_DENSITY_OPTIONS = [
   { label: '宽松', value: 'relaxed' },
 ];
 
+/* 说明常显全文（B12）：不再截半句 + 「了解更多」绕弯。 */
+function SettingDesc({ text }: { text: string }) {
+  return (
+    <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>{text}</Text>
+  );
+}
+
 export default function Settings() {
   const { theme: currentTheme, themeMode, uiDensity, worldBackdropEnabled } = useSettingsStore();
   const styles = getStyles();
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   /**
    * `?tab=` 是**唯一**的分区状态（T-368）：左栏分区导航与深链都写它，主区只读它。
    * 以前它还另存一份 useState、再拿 effect 往回同步——两份真源在「点左栏」和
@@ -122,7 +131,19 @@ export default function Settings() {
    * /settings/health、/settings/obsidian 由 router 重定向带 ?tab= 进来，
    * 所以这两个 key 仍在 settingsNav 的清单里，不会静默落到 general。
    */
-  const activeTab = normalizeSettingsTab(searchParams.get('tab'));
+  const rawTab = searchParams.get('tab');
+  const activeTab = normalizeSettingsTab(rawTab);
+  // F1/旧深链 tab=shortcuts|fonts 落通用页后滚到对应卡，不停在页顶让人自己找
+  useEffect(() => {
+    if (rawTab !== 'shortcuts' && rawTab !== 'fonts') return;
+    const id = rawTab === 'shortcuts' ? 'settings-shortcuts' : 'settings-fonts';
+    const t = window.setTimeout(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [rawTab]);
+  /* 旧 Aris 五分区/Obsidian 深链 → 合并页对应内页签 */
+  const legacyArisSubTab = rawTab ? LEGACY_ARIS_TAB_MAP[rawTab] : undefined;
 
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [autostartLoading, setAutostartLoading] = useState(false);
@@ -195,19 +216,14 @@ export default function Settings() {
 
   const { autoAnalyzeUpTo, autoAnalyzeCloud } = useSettingsStore();
 
+  /* 控件规则（P1-2 / §2 第 4 条）：多选一用分段（主题/密度），二值即时生效用开关
+     （自启动/托盘/氛围背景/云端分析），数值用数字输入——本页不混用胶囊当开关。 */
   const renderGeneral = () => (
     <div>
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
-          <PoweroffOutlined style={{ color: 'var(--ds-accent)' }} />
-          <div>
-            <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>开机自启动</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {autostartSupported
-                ? '系统启动时自动打开软件主界面'
-                : '当前系统不支持开机自启动'}
-            </Text>
-          </div>
+          <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>开机自启动</Text>
+          <SettingDesc text={autostartSupported ? '系统启动时自动打开软件主界面' : '当前系统不支持开机自启动'} />
         </div>
         {autostartSupported ? (
           <Switch
@@ -225,13 +241,8 @@ export default function Settings() {
           <Divider style={styles.divider} />
           <div style={styles.settingRow}>
             <div style={styles.settingLabel}>
-              <PoweroffOutlined style={{ color: 'var(--ds-accent)' }} />
-              <div>
-                <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>后台运行（系统托盘）</Text>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  关闭窗口时退到电脑右下角系统托盘继续后台运行，点击托盘图标可随时唤回
-                </Text>
-              </div>
+              <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>后台运行（系统托盘）</Text>
+              <SettingDesc text="关闭窗口时退到电脑右下角系统托盘继续后台运行，点击托盘图标可随时唤回" />
             </div>
             <Switch
               checked={closeToTray}
@@ -244,11 +255,8 @@ export default function Settings() {
       <Divider style={styles.divider} />
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
-          <GlobalOutlined style={{ color: 'var(--ds-accent)' }} />
-          <div>
-            <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>界面主题</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>浅色 / 深色 / 跟随系统（全站即时生效）</Text>
-          </div>
+          <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>界面主题</Text>
+          <SettingDesc text="浅色 / 深色 / 跟随系统（全站即时生效）" />
         </div>
         {/* T-469：三档（浅色 / 深色 / 跟随系统），默认跟随系统。
             选「跟随系统」后系统切换即时生效（不需要刷新）；选浅/深则是显式选择，不被系统覆盖。 */}
@@ -262,11 +270,8 @@ export default function Settings() {
       <Divider style={styles.divider} />
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
-          <GlobalOutlined style={{ color: 'var(--ds-accent)' }} />
-          <div>
-            <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>界面密度</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>紧凑 / 标准 / 宽松（调整全局控件与工作台间距）</Text>
-          </div>
+          <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>界面密度</Text>
+          <SettingDesc text="紧凑 / 标准 / 宽松（调整全局控件与工作台间距）" />
         </div>
         <Segmented
           value={uiDensity}
@@ -278,16 +283,13 @@ export default function Settings() {
       <Divider style={styles.divider} />
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
-          <GlobalOutlined style={{ color: 'var(--ds-accent)' }} />
-          <div>
-            <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>作品封面氛围背景</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>创作时在工作台边缘透出当前作品封面的极淡柔焦光晕（正文区保持实底护眼）</Text>
-          </div>
+          <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>编辑器氛围背景</Text>
+          <SettingDesc text="创作时在编辑器边缘透出封面柔焦或内置渐变（无封面也能用，外观 Aa 可调来源与强度；正文纸面保持实底护眼）" />
         </div>
         <Switch
           checked={worldBackdropEnabled}
           onChange={(v) => useSettingsStore.getState().setWorldBackdropEnabled(v)}
-          aria-label="作品封面氛围背景"
+          aria-label="编辑器氛围背景"
         />
       </div>
       <Divider style={styles.divider} />
@@ -303,13 +305,8 @@ export default function Settings() {
     <div>
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
-          <BarChartOutlined style={{ color: 'var(--ds-accent)' }} />
-          <div>
-            <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>自动分析阈值（章节数）</Text>
-            <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
-              创作作品总章节 ≤ 该阈值时，导入分析引擎后自动逐章分析（图谱/时间线等工具才能展示数据）
-            </Text>
-          </div>
+          <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>自动分析阈值（章节数）</Text>
+          <SettingDesc text="创作作品总章节 ≤ 该阈值时，导入分析引擎后自动逐章分析（图谱/时间线等工具才能展示数据）" />
         </div>
         <InputNumber
           min={1}
@@ -323,33 +320,14 @@ export default function Settings() {
       <Divider style={styles.divider} />
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
-          <GlobalOutlined style={{ color: 'var(--ds-accent)' }} />
-          <div>
-            <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>允许云端模型自动分析</Text>
-            <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
-              关闭后自动分析仅在本地模型可用时触发（避免静默消耗云端 token 用量）；手动分析不受影响
-            </Text>
-          </div>
+          <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>允许云端模型自动分析</Text>
+          <SettingDesc text="关闭后自动分析仅在本地模型可用时触发（避免静默消耗云端 token 用量）；手动分析不受影响" />
         </div>
         <Switch
           checked={autoAnalyzeCloud}
           onChange={(v) => useSettingsStore.getState().setAutoAnalyzeCloud(v)}
           aria-label="云端模型自动分析开关"
         />
-      </div>
-      <Divider style={styles.divider} />
-      <div style={{ padding: '8px 0 4px' }}>
-        <Text style={{ color: 'var(--ds-text-primary)', display: 'block', marginBottom: 8 }}>
-          作品用途说明（导入时选择，中文标注）
-        </Text>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          <Tag color="blue" style={{ marginRight: 0 }}>创作作品</Tag>
-          <Text type="secondary" style={{ fontSize: 12, flex: 1, minWidth: 200 }}>我自己在写的小说：逐章创作，可自动分析；保存章节后增量分析最新章节</Text>
-        </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'flex-start' }}>
-          <Tag style={{ marginRight: 0 }}>参考作品</Tag>
-          <Text type="secondary" style={{ fontSize: 12, flex: 1, minWidth: 200 }}>导入的大神作品：仅作检索/问答参考，永不自动分析、不消耗模型用量；深度分析需手动启动</Text>
-        </div>
       </div>
     </div>
   );
@@ -367,15 +345,14 @@ export default function Settings() {
         // V26.8.3: 「通用」与「分析策略」合并为一个面板（用户要求）；数据源独立
         <>
           <Row gutter={[16, 16]} align="stretch">
-            <Col xs={24} xl={16} style={{ display: 'flex' }}>
+            <Col xs={24} style={{ display: 'flex' }}>
               <Card
                 size="small"
                 style={{ ...styles.card, flex: 1, width: '100%' }}
                 styles={{ body: { padding: 16 } }}
-                title={<span style={{ fontSize: 13 }}>⚙️ 通用与分析策略</span>}
+                title={<span style={{ fontSize: 13 }}>通用与分析策略</span>}
               >
                 <div style={{ marginBottom: 20 }}>
-                  <Text style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', display: 'block', marginBottom: 8 }}>通用</Text>
                   {renderGeneral()}
                 </div>
                 <div>
@@ -384,46 +361,53 @@ export default function Settings() {
                 </div>
               </Card>
             </Col>
-            <Col xs={24} xl={8} style={{ display: 'flex' }}>
-              <Card size="small" style={{ ...styles.card, flex: 1, width: '100%' }} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>🌐 数据源</span>}>
-                {renderDataSource()}
-              </Card>
-            </Col>
           </Row>
+          {/* 批4A：用量大盘只在「模型配置」页一处，通用页不再留跳转卡（重复入口） */}
           <div style={{ marginTop: 16 }}>
-            <Card size="small" style={styles.card} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>📡 Token 雷达</span>}>
-              <TokenSavingsRadar />
-            </Card>
-          </div>
-          <div style={{ marginTop: 16 }}>
-            <Card size="small" style={styles.card} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>🔎 联网检索</span>}>
+            <Card size="small" style={styles.card} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>联网检索</span>}>
               <WebSearchSettings />
             </Card>
           </div>
           <div style={{ marginTop: 16 }}>
-            <Card size="small" style={styles.card} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>🧹 浏览数据</span>}>
-              <BrowserDataSection />
-            </Card>
+            <details>
+              <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)', padding: '4px 0' }}>浏览数据（低频，点开设置）</summary>
+              <div style={{ marginTop: 12 }}><BrowserDataSection /></div>
+            </details>
           </div>
           {/* T-476 · D1-8：偏好只活在 localStorage 时换机就全丢，这里给一条落盘/搬家的路 */}
           <div style={{ marginTop: 16 }}>
-            <Card size="small" style={styles.card} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>🔄 设置导出与导入</span>}>
-              <SettingsTransferSection />
-            </Card>
+            <details>
+              <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)', padding: '4px 0' }}>设置导出与导入（低频，点开设置）</summary>
+              <div style={{ marginTop: 12 }}><SettingsTransferSection /></div>
+            </details>
+          </div>
+          {/* 小分区并入通用（B64）：字体/快捷键不再各占一分区，旧 ?tab=fonts|shortcuts 重定向到本页 */}
+          <div style={{ marginTop: 16 }} id="settings-fonts">
+            <details open={typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'fonts'}>
+              <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)', padding: '4px 0' }}>字体（低频，点开设置）</summary>
+              <div style={{ marginTop: 12 }}><BeautyFontSection /></div>
+            </details>
+          </div>
+          <div style={{ marginTop: 16 }} id="settings-shortcuts">
+            <details open={typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'shortcuts'}>
+              <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)', padding: '4px 0' }}>快捷键（低频，点开设置）</summary>
+              <div style={{ marginTop: 12 }}><ShortcutsSection /></div>
+            </details>
           </div>
         </>
       ),
     },
     {
       key: 'download_export',
-      children: <DownloadExportSettingsSection />,
-    },
-    {
-      key: 'assistant_mode',
       children: (
-        <Card size="small" style={styles.card} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>🧭 助手模式</span>}>
-          <AssistantModeSettings />
-        </Card>
+        <>
+          <DownloadExportSettingsSection />
+          <div style={{ marginTop: 16 }}>
+            <Card size="small" style={styles.card} styles={{ body: { padding: 16 } }} title={<span style={{ fontSize: 13 }}>下载站点</span>}>
+              {renderDataSource()}
+            </Card>
+          </div>
+        </>
       ),
     },
     {
@@ -435,6 +419,11 @@ export default function Settings() {
       children: <AgentSecuritySettings />,
     },
     {
+      // 批3 Aris 合并：五分区+Obsidian → 单页内页签
+      key: 'aris',
+      children: <ArisSettingsSection initialSubTab={legacyArisSubTab} />,
+    },
+    {
       key: 'mcp',
       children: <MCPSettingsSection />,
     },
@@ -443,30 +432,8 @@ export default function Settings() {
       children: <PluginsSettingsSection />,
     },
     {
-      key: 'fonts',
-      children: <BeautyFontSection />,
-    },
-    {
-      // T-473：快捷键清单与改键（与本体 Ctrl+, 的分区同义）
-      key: 'shortcuts',
-      children: (
-        <Card
-          size="small"
-          style={styles.card}
-          styles={{ body: { padding: 16 } }}
-          title={<span style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}><Icon name="keyboard" size={14} />快捷键</span>}
-        >
-          <ShortcutsSection />
-        </Card>
-      ),
-    },
-    {
       key: 'health',
       children: <HealthDiagnostic embedded />,
-    },
-    {
-      key: 'obsidian',
-      children: <ObsidianSettings embedded />,
     },
     {
       key: 'about',
@@ -480,23 +447,71 @@ export default function Settings() {
      这里的兜底只为防「清单删了一项、深链还留着老 key」。 */
   const activeSection = tabItems.find((t) => t.key === activeTab) ?? tabItems[0];
 
+  const sectionLabel = settingsSectionLabel(activeTab);
   return (
     <div style={styles.container}>
+      {/* 页头（P1-1）：标题是当前分区名，「系统设置」降为面包屑，不再 17 页同名 */}
       <div style={styles.header}>
-        <div style={styles.titleRow}>
-          <Title level={4} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>系统设置</Title>
-          <Tooltip title="配置应用偏好、数据源与下载授权等全局设置">
-            <QuestionCircleOutlined style={{ color: 'var(--ds-text-secondary)', cursor: 'pointer' }} />
-          </Tooltip>
+        <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}>
+          系统设置{activeTab !== 'general' ? ` / ${sectionLabel}` : ''}
         </div>
-        <Paragraph type="secondary" style={{ margin: '4px 0 0', fontSize: 13 }}>
-          配置应用偏好、数据源与下载授权等全局设置
-        </Paragraph>
+        <div style={styles.titleRow}>
+          <Title level={4} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>{sectionLabel}</Title>
+        </div>
       </div>
 
-      <Card style={styles.card} styles={{ body: { padding: 24 } }}>
-        {activeSection.children}
-      </Card>
+      {/* 批3：分区导航迁入设置页内左列（左栏纯导航后上下文区取消）；
+          分组与分区清单仍是 settingsNavGroups/settingsNav 唯一真源。 */}
+      <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
+        <nav
+          aria-label="设置导航"
+          data-nav="settings-sections"
+          style={{
+            width: 208, flexShrink: 0, position: 'sticky', top: 16,
+            display: 'flex', flexDirection: 'column', gap: 2,
+            maxHeight: 'calc(100vh - 160px)', overflowY: 'auto',
+          }}
+        >
+          {SETTINGS_NAV_GROUPS.map((group) => {
+            const sections = SETTINGS_SECTIONS.filter((sec) => group.sections.includes(sec.key));
+            if (sections.length === 0) return null;
+            return (
+              <div key={group.id} style={{ marginBottom: 8 }}>
+                <div style={{
+                  padding: '6px 10px 3px', fontSize: 11, fontWeight: 600,
+                  letterSpacing: '0.06em', color: 'var(--ds-text-tertiary)',
+                }}>{group.label}</div>
+                {sections.map((sec) => {
+                  const active = sec.key === activeTab;
+                  return (
+                    <button
+                      key={sec.key}
+                      type="button"
+                      data-settings-section={sec.key}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => navigate(`/settings?tab=${sec.key}`)}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+                        minHeight: 32, padding: '4px 10px', border: '1px solid transparent',
+                        borderRadius: 'var(--ds-radius-control)', cursor: 'pointer',
+                        background: active ? 'var(--ds-accent-soft)' : 'transparent',
+                        color: active ? 'var(--ds-text-primary)' : 'var(--ds-text-secondary)',
+                        fontSize: 13, fontWeight: active ? 600 : 500, textAlign: 'left',
+                      }}
+                    >
+                      <Icon name={sec.icon} size={15} tone={active ? 'accent' : 'tertiary'} />
+                      {sec.label}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </nav>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {activeSection.children}
+        </div>
+      </div>
     </div>
   );
 }

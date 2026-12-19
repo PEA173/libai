@@ -2,14 +2,13 @@
  * EmptyIncubationState - 孵化区空态
  *
  * spec 八：不能留空白。展示「从一个想法开始你的作品」+ 新建作品入口。
+ * 走共享 EmptyState 一行式（图标+一句话+一个主按钮）；流程只用一句话说明，
+ * 不再摆不可点的 01/02/03 流程卡，创建入口全站只此一处（+有项目时列表头）。
  */
 import React from 'react';
-import { Typography } from 'antd';
-import { BulbOutlined } from '@ant-design/icons';
 import CreateProjectButton from './CreateProjectButton';
+import { EmptyState } from '../../design-system/feedback';
 import type { IncubationProject } from '@/types/incubation';
-
-const { Text } = Typography;
 
 interface EmptyIncubationStateProps {
   isDark: boolean;
@@ -18,49 +17,17 @@ interface EmptyIncubationStateProps {
   onCreate: (project: IncubationProject) => void;
 }
 
-export const EmptyIncubationState: React.FC<EmptyIncubationStateProps> = ({ isDark, filtered, onCreate }) => (
-  <div
-    style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 12,
-      padding: '48px 24px',
-      borderRadius: 12,
-      background: 'var(--ds-bg-subtle)',
-      border: '1px dashed var(--ds-border)',
-    }}
-  >
-    <div
-      style={{
-        width: 56,
-        height: 56,
-        borderRadius: '50%',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'linear-gradient(135deg, var(--ds-accent) 0%, var(--ds-primary) 100%)',
-        color: 'var(--ds-text-inverse)',
-        fontSize: 24,
-      }}
-    >
-      <BulbOutlined />
-    </div>
-    {filtered ? (
-      <Text style={{ color: 'var(--ds-text-secondary)' }}>当前筛选下没有孵化项目</Text>
-    ) : (
-      <>
-        <Text strong style={{ fontSize: 16, color: 'var(--ds-text-primary)' }}>
-          从一个想法开始你的作品
-        </Text>
-        <Text style={{ fontSize: 13, color: 'var(--ds-text-tertiary)' }}>
-          灵感、扫榜、拆书都可以从这里开始
-        </Text>
-        <CreateProjectButton isDark={isDark} onCreated={onCreate} />
-      </>
-    )}
-  </div>
-);
+export const EmptyIncubationState: React.FC<EmptyIncubationStateProps> = ({ isDark, filtered, onCreate }) =>
+  filtered ? (
+    <EmptyState icon="lightbulb" title="当前筛选下没有孵化项目" size="compact" />
+  ) : (
+    <EmptyState
+      size="compact"
+      icon="lightbulb"
+      title="从一个想法开始你的作品"
+      description="选参考书定方向，在工作区里打磨世界观、人设与大纲，定稿后立项开写。"
+      action={<CreateProjectButton isDark={isDark} onCreated={onCreate} />}
+    />
+  );
 
 export default EmptyIncubationState;

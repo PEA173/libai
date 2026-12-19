@@ -19,6 +19,7 @@ import {
   Space,
   Spin,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { assistantHubApi } from '../../api/assistantHub';
@@ -28,6 +29,36 @@ import { Icon } from '../../design-system/icons';
 import { loadSessions, saveSessions, type ChatSession } from '../../components/GlobalAIAssistant.types';
 
 const LOCAL_PREFIX = 'local-chat:';
+
+/** 三路去重指纹：与后端 session_fingerprint 逐字同口径（首条用户消息归一化前 120 字） */
+export function sessionFingerprint(firstUserText: string): string {
+  return String(firstUserText || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+/**
+ * 同一段对话可能同时出现在本软件会话库、内核只读文件、前端 localStorage 三处，
+ * 三处 id 互不相同（批2D 前合并时不去重，列表里同一段对话出现两三遍）。
+ * 按指纹认亲只留一条：优先能继续写的，其次消息更多的；指纹为空不参与去重（宁可重复不误删）。
+ */
+export function dedupeHistorySessions(list: HistorySession[]): { sessions: HistorySession[]; merged: number } {
+  const byFingerprint = new Map<string, HistorySession>();
+  const out: HistorySession[] = [];
+  let merged = 0;
+  const score = (s: HistorySession) =>
+    (s.readOnly ? 0 : 100000) + (s.messageCount || 0) * 10 + (isLocalSessionId(s.id) ? 1 : 0);
+  for (const item of list) {
+    const fp = (item.fingerprint || '').trim();
+    if (!fp) { out.push(item); continue; }
+    const prev = byFingerprint.get(fp);
+    if (!prev) { byFingerprint.set(fp, item); out.push(item); continue; }
+    merged += 1;
+    if (score(item) > score(prev)) {
+      out[out.indexOf(prev)] = item;
+      byFingerprint.set(fp, item);
+    }
+  }
+  return { sessions: out, merged };
+}
 
 function isLocalSessionId(id: string): boolean {
   return id.startsWith(LOCAL_PREFIX);
@@ -62,6 +93,9 @@ function toHistorySession(s: ChatSession): HistorySession {
     updatedAt: s.updatedAt || s.createdAt || '',
     messageCount: msgs.length,
     readOnly: false,
+    fingerprint: sessionFingerprint(
+      (s.messages || []).find((m) => m.role === 'user')?.content || '',
+    ),
     messages: msgs,
   } as HistorySession;
 }
@@ -80,13 +114,6 @@ function listLocalHistorySessions(keyword = ''): HistorySession[] {
 }
 
 const { Title, Text, Paragraph } = Typography;
-
-/** 模式 id → 界面名（后端给的是 id，只有这里负责翻译） */
-const MODE_LABELS: Record<string, string> = {
-  minimal: '精简',
-  standard: '标准',
-  custom: '定制模式',
-};
 
 const ROLE_LABELS: Record<string, string> = { user: '我', assistant: 'AI', system: '系统' };
 
@@ -113,6 +140,8 @@ export default function HistoryConsole() {
   const [renaming, setRenaming] = useState<HistorySession | null>(null);
   const [renameText, setRenameText] = useState('');
   const [busyId, setBusyId] = useState('');
+  /** 本次合并时认亲合并掉的重复条数（同一段对话在三处各存一份） */
+  const [mergedDuplicates, setMergedDuplicates] = useState(0);
   /** 当前助手模式：续聊这条新建路径把它带进请求（切换后新开对话就按新模式走） */
   const [currentMode, setMode] = useState('');
 
@@ -123,12 +152,16 @@ export default function HistoryConsole() {
       const data = await assistantHubApi.listSessions({ query: keyword });
       const remoteSessions = Array.isArray(data.sessions) ? data.sessions : [];
       const localSessions = listLocalHistorySessions(keyword);
-      const merged = [...remoteSessions, ...localSessions].sort((a, b) => {
+      const { sessions: deduped, merged: mergedCount } = dedupeHistorySessions(
+        [...remoteSessions, ...localSessions],
+      );
+      deduped.sort((a, b) => {
         const ta = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
         const tb = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
         return tb - ta;
       });
-      setSessions(merged);
+      setMergedDuplicates(mergedCount);
+      setSessions(deduped);
       setStorage(data.storage);
     } catch {
       const localSessions = listLocalHistorySessions(keyword);
@@ -303,10 +336,16 @@ export default function HistoryConsole() {
 
   const clearAll = useCallback(async () => {
     try {
-      await assistantHubApi.clearSessions();
+      const result = await assistantHubApi.clearSessions();
       saveSessions([]);
-      message.success('已清空');
       await load(query);
+      if (result.kernelRemaining > 0) {
+        message.warning(
+          `本软件记录已清空；内核只读记录 ${result.kernelRemaining} 条仍保留（不可在此删除）`,
+        );
+      } else {
+        message.success('已清空');
+      }
     } catch {
       message.error('没能清空，请稍后再试');
     }
@@ -315,13 +354,15 @@ export default function HistoryConsole() {
   const messages = active?.messages ?? [];
 
   return (
-    <div style={{ maxWidth: drawerOpen ? 1280 : 980, margin: '0 auto', padding: '20px 24px 40px' }}>
+    <div style={{ padding: '20px 24px 40px' }}>
       <div style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Title level={4} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>历史对话</Title>
-          <span style={{ color: 'var(--ds-text-tertiary)', display: 'inline-flex' }}>
-            <Icon name="info" size={14} />
-          </span>
+          <Tooltip title="只读记录只能看；能继续写的对话点开后可接着说，新内容记在新对话里">
+            <span style={{ color: 'var(--ds-text-tertiary)', display: 'inline-flex', cursor: 'help' }}>
+              <Icon name="info" size={14} />
+            </span>
+          </Tooltip>
         </div>
         <Text type="secondary" style={{ fontSize: 13 }}>
           过去的对话都在这里：可以搜索、接着上次继续说、改名或删除
@@ -345,7 +386,7 @@ export default function HistoryConsole() {
           disabled={localCount === 0}
           onConfirm={() => void clearAll()}
         >
-          <Button danger disabled={localCount === 0} data-testid="history-clear">清空</Button>
+          <Button type="text" danger disabled={localCount === 0} data-testid="history-clear">清空</Button>
         </Popconfirm>
         <Text
           type="secondary"
@@ -353,7 +394,10 @@ export default function HistoryConsole() {
           data-testid="history-storage"
           title={storage ? `数据位置：${storage.dataDir}` : undefined}
         >
-          {storage?.dataDir ? '会话记录保存在本机软件目录内' : '会话记录保存在本机软件目录内'}
+          {storage?.dataDir
+            ? `共 ${sessions.length} 段对话，保存在本机软件目录内`
+              + (mergedDuplicates > 0 ? `（已合并 ${mergedDuplicates} 条重复记录）` : '')
+            : `共 ${sessions.length} 段对话（本机浏览器记录；软件会话库暂时读不到）`}
         </Text>
       </Space>
 
@@ -465,7 +509,6 @@ export default function HistoryConsole() {
                 title={(
                   <Space size={6} wrap>
                     <span style={{ color: 'var(--ds-text-primary)' }}>{item.title || '未命名对话'}</span>
-                    {MODE_LABELS[item.mode] ? <Tag>{MODE_LABELS[item.mode]}</Tag> : null}
                     {item.readOnly ? <Tag>只读</Tag> : null}
                   </Space>
                 )}

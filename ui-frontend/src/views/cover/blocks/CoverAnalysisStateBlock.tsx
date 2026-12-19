@@ -40,6 +40,8 @@ export interface CoverAnalysisStateBlockProps {
   hasImage: boolean;
   /** 上次尝试的来源，失败时也要如实标注 */
   source: '' | 'vision' | 'color_stats';
+  /** 按后端 source+实际模型名渲染的来源文案（批1-4，不写死「本地」） */
+  sourceLabel?: string;
   /** 失败的中性说法（T-425：来自 plainCopy，绝不回显上游原文） */
   failureMessage?: string;
   /** 失败后用户能做的那一件事（T-425：一句可执行下一步） */
@@ -61,6 +63,7 @@ export const CoverAnalysisStateBlock: React.FC<CoverAnalysisStateBlockProps> = (
   elapsedSeconds,
   hasImage,
   source,
+  sourceLabel,
   failureMessage,
   failureAction,
   onAnalyze,
@@ -132,7 +135,7 @@ export const CoverAnalysisStateBlock: React.FC<CoverAnalysisStateBlockProps> = (
           )}
           {source && (
             <Text data-testid="cover-analysis-failed-source" style={{ fontSize: 10, color: theme.textSecondary, width: '100%' }}>
-              {SOURCE_LABEL[source]}
+              {sourceLabel || SOURCE_LABEL[source]}
             </Text>
           )}
         </div>
@@ -140,7 +143,7 @@ export const CoverAnalysisStateBlock: React.FC<CoverAnalysisStateBlockProps> = (
 
       {state === 'done' && (
         <Text style={{ fontSize: 11, color: theme.textSecondary }}>
-          {source ? SOURCE_LABEL[source] : ''}
+          {source ? `分析完成 · ${sourceLabel || SOURCE_LABEL[source]}` : '分析完成'}
         </Text>
       )}
     </div>

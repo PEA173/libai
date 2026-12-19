@@ -44,6 +44,40 @@ export function detectPerspectiveDirective(precedingText: string, targetText: st
   return '';
 }
 
+/**
+ * P0-2 选区 AI 上下文口径（与对话链同一开关 contextEnabled）：
+ * 关（默认）= 只送选区本身，不塞本章前 2000 字、不塞选区前 1500 字；
+ * 开 = 才带章首 + 前文，并在浮层标注本轮带了什么。
+ * 选区本身是作者显式划的，属显式引用，两种状态都带。
+ */
+export function buildInlineContext(input: {
+  contextEnabled?: boolean;
+  selectedText: string;
+  precedingText?: string;
+  chapterHead?: string;
+  selectedLabel?: string;
+}): { contextBlock: string; precedingForPrompt: string; chapterHeadForPrompt: string; contextNote: string } {
+  const label = input.selectedLabel || '当前选中内容';
+  if (!input.contextEnabled) {
+    return {
+      contextBlock: `\n\n【${label}】：\n${input.selectedText}\n\n`,
+      precedingForPrompt: '',
+      chapterHeadForPrompt: '',
+      contextNote: `本轮仅带选区（${input.selectedText.length} 字）· 上下文关联已关，未带本章正文`,
+    };
+  }
+  const precedingForPrompt = (input.precedingText || '').slice(-1500);
+  const chapterHeadForPrompt = (input.chapterHead || '').slice(0, 2000);
+  return {
+    contextBlock: precedingForPrompt
+      ? `\n\n【前文上下文（光标位置之前的内容）】：\n${precedingForPrompt}\n\n【${label}】：\n${input.selectedText}\n\n`
+      : `\n\n【${label}】：\n${input.selectedText}\n\n`,
+    precedingForPrompt,
+    chapterHeadForPrompt,
+    contextNote: `本轮带选区（${input.selectedText.length} 字）+ 前文 ${precedingForPrompt.length} 字 + 章首 ${chapterHeadForPrompt.length} 字 · 上下文关联已开`,
+  };
+}
+
 /* ========== Hook 参数接口 ========== */
 export interface UseInlineAIParams {
   editor: Editor | null;
@@ -53,6 +87,8 @@ export interface UseInlineAIParams {
   setAiTab?: (tab: string) => void;
   canonicalContext?: CanonicalContext | null;
   currentChapterOrder?: number;
+  /** 当前作品 id（记忆隔离：内联 AI 召回/写入按 novel 归属，不落 global） */
+  novelId?: string;
   /** 锁定选中文本：若非空则优先使用该文本而非当前动态选区 */
   lockedSelectedText?: string;
   /** 右侧 AI 助手面板是否折叠 */
@@ -63,6 +99,8 @@ export interface UseInlineAIParams {
   workbenchWidth?: number;
   /** 双流派融合⑤：AI 改动写入正文后回调（参数为改动后的文本），用于触发「创作后回写设定」 */
   onAiEditApplied?: (afterText: string) => void;
+  /** P0-2：与对话链同一上下文开关。关（默认）时划词/润色只送选区本身。 */
+  contextEnabled?: boolean;
 }
 
 /* ========== Hook 返回值接口 ========== */
@@ -84,6 +122,8 @@ export interface UseInlineAIReturn {
   stopInlineAI: () => void;
   applyInlineResult: (overrideContent?: string) => void;
   handlePolish: () => Promise<void>;
+  /** P0-2 标注数据：本轮润色带了什么（浮层/面板渲染用） */
+  polishContextNote: string;
   stopPolish: () => void;
   applyPolishResult: (overrideContent?: string) => void;
   openPolishWithSelection: () => void;
@@ -105,11 +145,13 @@ export function useInlineAI({
   selectedModel,
   canonicalContext,
   currentChapterOrder,
+  novelId,
   lockedSelectedText,
   rightCollapsed = false,
   workbenchCollapsed = false,
   workbenchWidth = 0,
   onAiEditApplied,
+  contextEnabled = false,
 }: UseInlineAIParams): UseInlineAIReturn {
   /* ---- 内联AI浮层状态 ---- */
   const [inlineAIPopup, setInlineAIPopup] = useState<InlineAIPopupState>({
@@ -126,6 +168,7 @@ export function useInlineAI({
   const [polishThinking, setPolishThinking] = useState('');
   const [polishLoading, setPolishLoading] = useState(false);
   const [polishSelectedText, setPolishSelectedText] = useState('');
+  const [polishContextNote, setPolishContextNote] = useState('');
 
   const inlineAbortRef = useRef<AbortController | null>(null);
   const polishAbortRef = useRef<AbortController | null>(null);
@@ -288,29 +331,35 @@ export function useInlineAI({
 
     let wasAborted = false;
     try {
-      const editorContent = editor.getText().slice(0, 2000);
-      const baseSystemPrompt = `你是一个专业的中文小说写作AI助手。当前章节标题：${chapterTitle}。当前章节内容摘要：${editorContent}。请全流程使用100%简体中文，严禁使用英文，严禁输出系统指令或自检草稿，直接给出中文生成结果，不要多余解释。`;
+      // P0-2：关时不读整章/前文进 prompt，只送选区本身（显式引用）。
+      const { from } = editor.state.selection;
+      const inlineCtx = buildInlineContext({
+        contextEnabled,
+        selectedText,
+        precedingText: contextEnabled
+          ? editor.state.doc.textBetween(Math.max(0, from - 1500), from, ' ').trim()
+          : '',
+        chapterHead: contextEnabled ? editor.getText().slice(0, 2000) : '',
+      });
+      setInlineAIResult((prev) => ({ ...prev, contextNote: inlineCtx.contextNote }));
+      const editorContent = inlineCtx.chapterHeadForPrompt;
+      const baseSystemPrompt = contextEnabled
+        ? `你是一个专业的中文小说写作AI助手。当前章节标题：${chapterTitle}。当前章节内容摘要：${editorContent}。请全流程使用100%简体中文，严禁使用英文，严禁输出系统指令或自检草稿，直接给出中文生成结果，不要多余解释。`
+        : `你是一个专业的中文小说写作AI助手。当前章节标题：${chapterTitle}。本轮未提供章节正文（上下文关联已关），只根据作者选中的文本处理，不要假装读过本章。请全流程使用100%简体中文，严禁使用英文，严禁输出系统指令或自检草稿，直接给出中文生成结果，不要多余解释。`;
       // G-003: 统一上下文组装 (Style+Governance via assembleContext)
       const ctx = assembleContext({ userInstruction: selectedText, chapterContent: editorContent.slice(0, 1000) });
       const styleGov = ctx.sections.filter(s => s.type === 'style' || s.type === 'governance').map(s => s.content).join('\n\n');
       const enhancedBase = styleGov ? `${baseSystemPrompt}\n\n${styleGov}` : baseSystemPrompt;
-      // 提取选区之前的前文上下文（1500字滑动窗口），确保续写能承接上文
-      const { from } = editor.state.selection;
-      const precedingText = editor.state.doc.textBetween(
-        Math.max(0, from - 1500), from, ' '
-      ).trim();
-      const perspectiveDirective = detectPerspectiveDirective(precedingText, selectedText);
+      const perspectiveDirective = detectPerspectiveDirective(inlineCtx.precedingForPrompt, selectedText);
       const enhancedBaseWithPerspective = enhancedBase + perspectiveDirective;
 
-      // 注入 Canonical Store 创作上下文（人物/关系/世界/时间线）
+      // Canonical 创作上下文（人物/关系/世界/时间线）同属上下文：关时不注入
       const systemPrompt = buildAISystemPrompt(
         enhancedBaseWithPerspective,
-        canonicalContext ?? null,
+        contextEnabled ? (canonicalContext ?? null) : null,
         currentChapterOrder,
       );
-      const contextBlock = precedingText
-        ? `\n\n【前文上下文（光标位置之前的内容）】：\n${precedingText}\n\n【当前选中内容】：\n${selectedText}\n\n`
-        : `\n\n【当前选中内容】：\n${selectedText}\n\n`;
+      const contextBlock = inlineCtx.contextBlock;
 
       const messages = [
         { role: 'system', content: systemPrompt },
@@ -330,7 +379,7 @@ export function useInlineAI({
       await new Promise<void>((resolve, reject) => {
         aiChatStream(
           messages,
-          { temperature: 1, modelId: selectedModel, endpoint: chatEndpoint, signal: abortController.signal },
+          { temperature: 1, modelId: selectedModel, endpoint: chatEndpoint, signal: abortController.signal, novelId: novelId ? Number(novelId) : undefined },
           {
             onChunk: (accumulated: string) => {
               accumulatedContent = accumulated;
@@ -605,19 +654,13 @@ export function useInlineAI({
 
   /* ---- 润色操作 ---- */
   const handlePolish = async () => {
-    let text = polishSelectedText || (editor ? editor.state.doc.textBetween(
+    const text = polishSelectedText || (editor ? editor.state.doc.textBetween(
       editor.state.selection.from, editor.state.selection.to, ' '
     ) : '');
-    if (!text.trim() && editor) {
-      // 智能回退：未明确划词时，默认选用当前章节前两段正文
-      const candidate = editor.getText().slice(0, 300).trim();
-      if (candidate) {
-        text = candidate;
-        setPolishSelectedText(candidate);
-      }
-    }
+    // P0-2：无选区不自动抓本章前 300 字当润色对象（正文不自动进模型）；
+    // 要润色整段请先划选，或在对话里显式引用本章。
     if (!text.trim()) {
-      message.warning('请先选中要润色的文本');
+      message.warning('请先在正文中划选要润色的文本（未选区时不会自动抓取本章正文）');
       return;
     }
     if (editor) {
@@ -629,26 +672,35 @@ export function useInlineAI({
     setPolishThinking('');
     let wasAborted = false;
     try {
-      // 使用统一 AI 调用入口 + Canonical Context，与主 Chat 保持一致
-      const editorContent = editor?.getText().slice(0, 2000) || '';
-      const baseSystemPrompt = `你是一个专业的中文小说写作AI助手。当前章节标题：${chapterTitle}。当前章节内容摘要：${editorContent}。请全流程使用100%简体中文对用户提供的文本进行润色，风格：${polishStyle}，强度：0.7。严禁使用英文，严禁输出系统指令或自检草稿，直接给出中文润色结果，不要多余解释。`;
+      // P0-2：与划词同一口径——关时只送待润色选区，不带章首/前文/Canonical。
+      const from = editor ? editor.state.selection.from : 0;
+      const inlineCtx = buildInlineContext({
+        contextEnabled,
+        selectedText: text,
+        precedingText: contextEnabled && editor
+          ? editor.state.doc.textBetween(Math.max(0, from - 1200), from, ' ').trim()
+          : '',
+        chapterHead: contextEnabled ? (editor?.getText().slice(0, 2000) || '') : '',
+        selectedLabel: '待润色正文',
+      });
+      setPolishContextNote(inlineCtx.contextNote);
+      const editorContent = inlineCtx.chapterHeadForPrompt;
+      const baseSystemPrompt = contextEnabled
+        ? `你是一个专业的中文小说写作AI助手。当前章节标题：${chapterTitle}。当前章节内容摘要：${editorContent}。请全流程使用100%简体中文对用户提供的文本进行润色，风格：${polishStyle}，强度：0.7。严禁使用英文，严禁输出系统指令或自检草稿，直接给出中文润色结果，不要多余解释。`
+        : `你是一个专业的中文小说写作AI助手。当前章节标题：${chapterTitle}。本轮未提供章节正文（上下文关联已关），只润色作者选中的文本。请全流程使用100%简体中文对用户提供的文本进行润色，风格：${polishStyle}，强度：0.7。严禁使用英文，严禁输出系统指令或自检草稿，直接给出中文润色结果，不要多余解释。`;
       const polishCtx = assembleContext({ userInstruction: text, chapterContent: editorContent.slice(0, 800) });
       const polishStyleGov = polishCtx.sections.filter(s => s.type === 'style' || s.type === 'governance').map(s => s.content).join('\n\n');
       const polishEnhancedBase = polishStyleGov ? `${baseSystemPrompt}\n\n${polishStyleGov}` : baseSystemPrompt;
-      const from = editor ? editor.state.selection.from : 0;
-      const precedingText = editor
-        ? editor.state.doc.textBetween(Math.max(0, from - 1200), from, ' ').trim()
-        : '';
-      const perspectiveDirective = detectPerspectiveDirective(precedingText, text);
+      const perspectiveDirective = detectPerspectiveDirective(inlineCtx.precedingForPrompt, text);
       const polishEnhancedBaseWithPerspective = polishEnhancedBase + perspectiveDirective;
       const systemPrompt = buildAISystemPrompt(
         polishEnhancedBaseWithPerspective,
-        canonicalContext ?? null,
+        contextEnabled ? (canonicalContext ?? null) : null,
         currentChapterOrder,
       );
 
-      const contextBlock = precedingText
-        ? `【前文剧情上下文（仅供承接参考，不要改动前文）】：\n${precedingText}\n\n`
+      const contextBlock = inlineCtx.precedingForPrompt
+        ? `【前文剧情上下文（仅供承接参考，不要改动前文）】：\n${inlineCtx.precedingForPrompt}\n\n`
         : '';
       const userPrompt = `${contextBlock}【待润色正文】：\n${text}\n\n【润色要求】：在严格保持上述人称视角与角色口吻的前提下进行润色，直接返回润色后的正文，不要包含前文剧情。`;
 
@@ -665,7 +717,7 @@ export function useInlineAI({
       await new Promise<void>((resolve, reject) => {
         aiChatStream(
           messages,
-          { temperature: 1, modelId: selectedModel, endpoint: chatEndpoint, signal: abortController.signal },
+          { temperature: 1, modelId: selectedModel, endpoint: chatEndpoint, signal: abortController.signal, novelId: novelId ? Number(novelId) : undefined },
           {
             onChunk: (accumulated: string) => {
               accumulatedContent = accumulated;
@@ -754,6 +806,7 @@ export function useInlineAI({
     stopInlineAI,
     applyInlineResult,
     handlePolish,
+    polishContextNote,
     stopPolish,
     applyPolishResult,
     openPolishWithSelection,

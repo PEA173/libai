@@ -327,7 +327,8 @@ describe('g. 参数面板底部安全区', () => {
     const start = src.indexOf('data-testid="cover-ref-weight-block"');
     expect(start).toBeGreaterThan(0);
     const block = src.slice(start, start + 900);
-    expect(block).toMatch(/marginBottom:\s*16/);
+    // 分步折叠后权重块在第 3 步内，底部间距 14 + 步内边距，仍留得出安全区
+    expect(block).toMatch(/marginBottom:\s*(1[2-9]|[2-9]\d)/);
     expect(block).toMatch(/whiteSpace:\s*'nowrap'/);
     expect(block).toMatch(/textOverflow:\s*'ellipsis'/);
     expect(block).toMatch(/flexShrink:\s*0/); // 「80%」不参与压缩

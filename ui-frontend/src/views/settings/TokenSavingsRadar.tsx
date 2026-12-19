@@ -2,17 +2,15 @@
 
 import React, { useEffect, useState, useRef } from 'react';
 import { usePageCapability } from '../../hooks/usePageCapability';
-import { Card, Row, Col, Statistic, Progress, Spin, Alert, Typography, Space } from 'antd';
-import { SafetyCertificateOutlined } from '@ant-design/icons';
+import { Card, Row, Col, Statistic, Progress, Spin, Space } from 'antd';
 import * as echarts from 'echarts';
 import client from '../../api/client';
 import { dsStatic } from '@/design-system/tokens';
 
-const { Title } = Typography;
-
 export const TokenSavingsRadar: React.FC = () => {
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const chartRef = useRef<HTMLDivElement>(null);
   const chartInstanceRef = useRef<echarts.ECharts | null>(null);
 
@@ -29,8 +27,11 @@ export const TokenSavingsRadar: React.FC = () => {
       .then((res: any) => {
         if (res.success) {
           setStats(res);
+        } else {
+          setLoadFailed(true);
         }
       })
+      .catch(() => setLoadFailed(true))
       .finally(() => setLoading(false));
   }, []);
 
@@ -64,7 +65,7 @@ export const TokenSavingsRadar: React.FC = () => {
         axisPointer: { type: 'shadow' },
         valueFormatter: (v: unknown) => `${fmtToken(v)} tkn`,
       },
-      legend: { data: ['本地推理 (零成本)', '云端 API 调用'], textStyle: { color: dsStatic['neutral-400'] } },
+      legend: { data: ['本地模型', '云端模型'], textStyle: { color: dsStatic['neutral-400'] } },
       xAxis: { type: 'category', data: dates, axisLine: { lineStyle: { color: dsStatic['neutral-700'] } } },
       yAxis: {
         type: 'value',
@@ -75,8 +76,8 @@ export const TokenSavingsRadar: React.FC = () => {
         splitLine: { lineStyle: { color: dsStatic['alpha-white-15'] } },
       },
       series: [
-        { name: '本地推理 (零成本)', type: 'line', data: locals, smooth: true, itemStyle: { color: dsStatic['success-bright'] } },
-        { name: '云端 API 调用', type: 'line', data: clouds, smooth: true, itemStyle: { color: dsStatic['brand-600'] } }
+        { name: '本地模型', type: 'line', data: locals, smooth: true, itemStyle: { color: dsStatic['success-bright'] } },
+        { name: '云端模型', type: 'line', data: clouds, smooth: true, itemStyle: { color: dsStatic['brand-600'] } }
       ]
     });
 
@@ -90,12 +91,20 @@ export const TokenSavingsRadar: React.FC = () => {
     };
   }, [stats]);
 
+  if (!loading && loadFailed) {
+    return (
+      <div style={{ textAlign: 'center', padding: '100px 0', color: 'var(--ds-text-secondary)', fontSize: 13 }}>
+        用量读取失败，请稍后刷新重试。
+      </div>
+    );
+  }
+
   if (loading || !stats) {
     return (
       <div style={{ textAlign: 'center', padding: '100px 0' }}>
         <Spin size="large" />
         <div style={{ marginTop: 14, color: 'var(--ds-text-secondary)', fontSize: 13 }}>
-          正在读取双轨计费与成本节约雷达数据...
+          正在读取用量…
         </div>
       </div>
     );
@@ -104,21 +113,16 @@ export const TokenSavingsRadar: React.FC = () => {
   return (
     <div style={{ padding: '0 8px' }}>
       {/* 1. 物理成本节约横幅 */}
-      <Alert
-        message={<Title level={5} style={{ margin: 0 }}>物理成本大幅缩减中！</Title>}
-        description={`恭喜！你在本地 Ollama 边车中累计运行了 ${(stats.summary.local_tokens / 10000).toFixed(1)} 万个 Local Tokens。这为你直接省下了 ${stats.summary.total_saved_usd} 美元（等效折合约 ￥${stats.summary.total_saved_cny} 元人民币）的云端调用成本！`}
-        type="success"
-        showIcon
-        icon={<SafetyCertificateOutlined />}
-        style={{ marginBottom: 24, borderRadius: '8px' }}
-      />
+      <div style={{ marginBottom: 16, fontSize: 13, color: 'var(--ds-text-secondary)' }}>
+        本地模型累计用量 {(stats.summary.local_tokens / 10000).toFixed(1)} 万 Token，约省 ￥{stats.summary.total_saved_cny} 云端费用。
+      </div>
 
       <Row gutter={[16, 16]}>
         {/* 数据面板卡 */}
         <Col span={8}>
           <Card style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}>
             <Statistic 
-              title="已省人民币 (CNY Saved)" 
+              title="约省费用" 
               value={stats.summary.total_saved_cny} 
               prefix="￥" 
               valueStyle={{ color: 'var(--ds-accent)', fontWeight: 700 }} 
@@ -128,7 +132,7 @@ export const TokenSavingsRadar: React.FC = () => {
         <Col span={8}>
           <Card style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}>
             <Statistic 
-              title="云端实际开销 (Cloud Cost)" 
+              title="云端开销（美元）" 
               value={stats.summary.total_cloud_cost_usd} 
               prefix="$" 
               valueStyle={{ color: 'var(--ds-error)' }} 
@@ -138,9 +142,9 @@ export const TokenSavingsRadar: React.FC = () => {
         <Col span={8}>
           <Card style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}>
             <Statistic 
-              title="本地边车平均速度 (Inference Speed)" 
+              title="本地模型平均速度" 
               value={stats.performance.avg_tps} 
-              suffix="Token/s" 
+              suffix="token/秒" 
               valueStyle={{ color: 'var(--ds-accent)' }} 
             />
           </Card>
@@ -148,24 +152,26 @@ export const TokenSavingsRadar: React.FC = () => {
 
         {/* 趋势图 */}
         <Col span={16}>
-          <Card title="双轨用量 7 日趋势雷达" style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}>
+          <Card title="近 7 日用量" style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}>
             <div ref={chartRef} style={{ height: '300px' }} />
           </Card>
         </Col>
 
         {/* 本地边车性能指标 */}
         <Col span={8}>
-          <Card title="本地边车物理体征" style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', height: '100%' }}>
+          <Card title="本地模型响应" style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', height: '100%' }}>
             <Space direction="vertical" style={{ width: '100%' }} size="middle">
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: 4 }}>
-                  <span>首次 Token 响应延迟 (TTFT)</span>
-                  <strong>{stats.performance.avg_ttft_ms} ms</strong>
+                  <span>首字响应时间</span>
+                  <strong>{stats.performance.avg_ttft_ms ? `${stats.performance.avg_ttft_ms} ms` : '暂无数据'}</strong>
                 </div>
-                <Progress percent={Math.max(10, 100 - (stats.performance.avg_ttft_ms / 30))} showInfo={false} strokeColor="var(--ds-accent)" />
+                {stats.performance.avg_ttft_ms ? (
+                  <Progress percent={Math.max(10, 100 - (stats.performance.avg_ttft_ms / 30))} showInfo={false} strokeColor="var(--ds-accent)" />
+                ) : null}
               </div>
               <div style={{ fontSize: '11px', color: 'var(--ds-text-secondary)' }}>
-                *TTFT（Time To First Token）越低，代表本地模型冷启动越快，创作时几乎没有"思维断裂感"。
+                数值越低，本地模型开口越快。
               </div>
             </Space>
           </Card>

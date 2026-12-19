@@ -41,51 +41,76 @@ const PRESET_ICONS: Record<string, React.ReactNode> = {
 interface Props {
   novelId?: string | number;
   textColor?: string;
+  /** 工具栏紧凑态：未设置时警示色短标签常驻可见，不藏菜单底；隐藏详情钮 */
+  compact?: boolean;
 }
 
-export const PlatformPresetDropdown: React.FC<Props> = ({ novelId, textColor }) => {
+export const PlatformPresetDropdown: React.FC<Props> = ({ novelId, textColor, compact }) => {
+  // 按作品存（此前全局一个 key，所有书共用、互相串）；真源是后端
+  // novel_platform_presets 表，localStorage 只作本机缓存。
+  const storageKey = novelId ? `lzh_platform_preset_${novelId}` : '';
   const [activePresetId, setActivePresetId] = useState<string>(() => {
-    return localStorage.getItem('lzh_active_platform_preset') || 'fanqie_burst';
+    return (storageKey && localStorage.getItem(storageKey)) || '';
   });
   const [presets, setPresets] = useState<PresetData[]>([]);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [currentPreset, setCurrentPreset] = useState<PresetData | null>(null);
 
-  // 加载预设列表
+  // 加载预设列表 + 本书当前生效预设（后端真源；未设置就明说未设置，
+  // 不拿番茄默认冒充已注入）
   useEffect(() => {
+    let cancelled = false;
     client
       .get('/creative/platform-presets')
-      .then((res: any) => {
+      .then(async (res: any) => {
         const presetsData = res?.data?.presets || res?.data?.data?.presets || res?.presets;
-        if (presetsData && Array.isArray(presetsData)) {
-          const list: PresetData[] = presetsData;
-          setPresets(list);
-          const found = list.find((p) => p.presetId === activePresetId) || list[0];
-          setCurrentPreset(found);
+        if (!presetsData || !Array.isArray(presetsData) || cancelled) return;
+        const list: PresetData[] = presetsData;
+        setPresets(list);
+        let activeId = '';
+        if (novelId) {
+          try {
+            const act: any = await client.get('/creative/platform-presets/active', {
+              params: { novel_id: String(novelId) },
+            });
+            activeId = act?.data?.data?.presetId || act?.data?.presetId || '';
+          } catch { /* 读不到按未设置处理，不冒充 */ }
+        }
+        if (cancelled) return;
+        setActivePresetId(activeId);
+        setCurrentPreset(list.find((p) => p.presetId === activeId) || null);
+        if (storageKey) {
+          if (activeId) localStorage.setItem(storageKey, activeId);
+          else localStorage.removeItem(storageKey);
         }
       })
-      .catch(() => {
-        // 降级兜底
-      });
-  }, [activePresetId]);
+      .catch(() => { /* 列表读不到时按钮保持未设置态 */ });
+    return () => { cancelled = true; };
+  }, [novelId, storageKey]);
 
   const handleSelectPreset = async (presetId: string) => {
+    if (!novelId) {
+      message.warning('当前没有打开的作品，平台预设无处落库，未切换');
+      return;
+    }
     try {
       const res: any = await client.post('/creative/platform-presets/apply', {
         preset_id: presetId,
         novel_id: novelId,
       });
-      if (res?.data?.data) {
+      const applied: PresetData & { persisted?: boolean } = res?.data?.data;
+      if (applied?.persisted) {
         setActivePresetId(presetId);
-        localStorage.setItem('lzh_active_platform_preset', presetId);
-        const applied: PresetData = res.data.data;
+        if (storageKey) localStorage.setItem(storageKey, presetId);
         setCurrentPreset(applied);
         message.success(
-          `已一键切换至【${applied.name}】：${applied.badge}。开篇准则与单章微观配额已注入 AI 写作管线！`
+          `本书已切换至【${applied.name}】，开篇准则与单章配额将随本书的 AI 写作注入`
         );
+      } else {
+        message.warning(res?.data?.message || '切换未落库，未生效');
       }
     } catch {
-      message.warning('切换平台策略失败，请稍后重试');
+      message.warning('切换平台策略失败，未生效');
     }
   };
 
@@ -110,9 +135,11 @@ export const PlatformPresetDropdown: React.FC<Props> = ({ novelId, textColor }) 
     <>
       <Space size={4}>
         <Dropdown menu={{ items: menuItems }} trigger={['click', 'hover']} placement="bottomLeft">
+          <Tooltip title="平台预设：选目标平台，节奏/爽点准则随之注入生成与审稿">
           <Button
             size="small"
             type="text"
+            aria-label={currentPreset ? `平台预设：${currentPreset.name}` : '平台预设：未设置'}
             style={{
               color: textColor || 'var(--ds-text-primary)',
               display: 'flex',
@@ -121,24 +148,30 @@ export const PlatformPresetDropdown: React.FC<Props> = ({ novelId, textColor }) 
               border: '1px solid var(--ds-border)',
               background: 'var(--ds-bg-subtle)',
               borderRadius: 6,
-              padding: '0 8px',
+              padding: '0 6px',
               fontSize: 12,
             }}
           >
             {PRESET_ICONS[activePresetId] || <CompassOutlined />}
-            <span>{currentPreset?.name || '平台微观节奏'}</span>
+            <span style={!currentPreset ? { color: 'var(--ds-warning)', fontWeight: 600 } : undefined}>
+              {currentPreset?.name || (compact ? '平台未设' : '平台预设未设置')}
+            </span>
           </Button>
+          </Tooltip>
         </Dropdown>
 
+        {!compact && currentPreset && (
         <Tooltip title="查看当前平台微观爽点配额与开篇准则">
           <Button
             type="text"
             size="small"
+            aria-label="查看当前平台微观爽点配额与开篇准则"
             icon={<InfoCircleOutlined />}
             onClick={() => setDetailModalOpen(true)}
             style={{ color: 'var(--ds-text-secondary)', padding: 0, width: 22 }}
           />
         </Tooltip>
+        )}
       </Space>
 
       {/* 平台微观策略蓝图弹窗 */}
@@ -227,7 +260,7 @@ export const PlatformPresetDropdown: React.FC<Props> = ({ novelId, textColor }) 
               color: 'var(--ds-text-muted)',
             }}>
               <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--ds-text-secondary)' }}>
-                🤖 AI 创作管线 System Prompt 实时注入片段：
+                本书 AI 写作时注入的准则片段（选定后按作品落库）：
               </div>
               <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'monospace' }}>
                 {currentPreset.systemPromptFragment}

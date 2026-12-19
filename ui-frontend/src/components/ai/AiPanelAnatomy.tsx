@@ -43,12 +43,32 @@ export function readAiPanelRegionOrder(root: ParentNode): string[] {
   );
 }
 
-/** 面板名：三处头部左侧同一句。「· 当前页面 / 当前阶段」是上下文，不是第二个名字 */
-export const AiPanelTitle: React.FC<{ context?: string | null }> = ({ context }) => {
+/** 面板名：三处头部左侧同一句。「· 当前页面 / 当前阶段」是上下文，不是第二个名字。
+ *  Aris 文字承接（2026-12-18）：全局面板传 name/status 后头部是
+ *  「Aris · 梨白助手 ● 状态一行」——身份与真实状态同行，无角色/头像。
+ *  窄面板只留身份+状态点，状态文字进 title。 */
+export const AiPanelTitle: React.FC<{
+  context?: string | null;
+  /** 身份名（全局面板 = Aris）；不传沿用三处统一面板名 */
+  name?: string;
+  /** 状态一行（待机/思考中/等你拍板…+承接范围），只展示真实状态 */
+  status?: string | null;
+  /** 状态点色调：idle 待机 / busy 在干活 / waiting 等用户 / error 出错 */
+  statusTone?: 'idle' | 'busy' | 'waiting' | 'error';
+}> = ({ context, name, status, statusTone = 'idle' }) => {
   const density = useAiPanelDensity();
+  const dotColor =
+    statusTone === 'busy'
+      ? 'var(--ds-info)'
+      : statusTone === 'waiting'
+        ? 'var(--ds-warning)'
+        : statusTone === 'error'
+          ? 'var(--ds-error)'
+          : 'var(--ds-success)';
   return (
     <span
       data-testid="ai-panel-title"
+      title={status || undefined}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -59,8 +79,31 @@ export const AiPanelTitle: React.FC<{ context?: string | null }> = ({ context })
       }}
     >
       <span style={{ fontWeight: 600, fontSize: 'var(--ds-text-small)', whiteSpace: 'nowrap' }}>
-        {AI_PANEL_TITLE}
+        {name || AI_PANEL_TITLE}
       </span>
+      {status != null && (
+        <span
+          data-testid="ai-panel-status"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            minWidth: 0,
+            fontSize: 'var(--ds-text-caption)',
+            fontWeight: 400,
+            color: 'var(--ds-text-tertiary)',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{ width: 7, height: 7, borderRadius: '50%', background: dotColor, flexShrink: 0 }}
+          />
+          {density !== 'narrow' && (
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{status}</span>
+          )}
+        </span>
+      )}
       {context && density !== 'narrow' && (
         <span
           data-testid="ai-panel-title-context"
@@ -470,9 +513,10 @@ export const AiPanelSendButton: React.FC<{
           padding: 0,
           border: 0,
           borderRadius: AI_COMPOSER_METRICS.radius,
-          // 可用 = 强调色实心；禁用 = 灰底灰字（不写死色值，走令牌）
-          background: inactive ? 'var(--ds-bg-canvas-secondary)' : 'var(--ds-accent)',
-          color: inactive ? 'var(--ds-text-disabled)' : 'var(--ds-text-on-brand)',
+          // 可用 = 强调色实心；禁用 = 强调色软底（主色可辨但明确不可点，不再灰成背景）
+          background: inactive ? 'var(--ds-accent-soft)' : 'var(--ds-accent)',
+          color: inactive ? 'var(--ds-accent)' : 'var(--ds-text-on-brand)',
+          opacity: inactive ? 0.55 : 1,
           cursor: disabled ? 'not-allowed' : 'pointer',
           flexShrink: 0,
           transition: 'background-color 0.15s ease, opacity 0.15s ease',

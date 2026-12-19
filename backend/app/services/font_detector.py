@@ -299,9 +299,9 @@ class MappingRebuilder:
         self._static_mapping_path = os.path.normpath(
             os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_cache.json')
         )
-        self._dynamic_mapping_path = os.path.normpath(
-            os.path.join(os.path.dirname(__file__), '..', '..', '..', 'pua_mapping_dynamic.json')
-        )
+        from app.services.pua_mapping import primary_dynamic_mapping_path
+
+        self._dynamic_mapping_path = str(primary_dynamic_mapping_path())
 
     def _load_static_mapping(self) -> Dict[str, str]:
         """加载静态映射"""
@@ -321,12 +321,12 @@ class MappingRebuilder:
             logger.warning(f"保存静态映射失败: {e}")
 
     def _save_dynamic_mapping(self, mapping: Dict[str, str]):
-        """保存动态映射"""
+        """保存动态映射（唯一主写路径+锁定叠加，见 pua_mapping 真源）"""
         try:
-            os.makedirs(os.path.dirname(self._dynamic_mapping_path), exist_ok=True)
-            with open(self._dynamic_mapping_path, 'w', encoding='utf-8') as f:
-                json.dump(mapping, f, ensure_ascii=False, indent=2)
-            logger.info(f"动态映射已保存: {len(mapping)} 个")
+            from app.services.pua_mapping import save_dynamic_mapping
+
+            path = save_dynamic_mapping(mapping)
+            logger.info(f"动态映射已保存: {len(mapping)} 个 -> {path}")
         except Exception as e:
             logger.warning(f"保存动态映射失败: {e}")
 

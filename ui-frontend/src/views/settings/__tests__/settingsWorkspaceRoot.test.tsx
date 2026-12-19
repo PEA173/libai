@@ -104,7 +104,6 @@ vi.mock('../TokenSavingsRadar', () => ({ TokenSavingsRadar: () => null }));
 vi.mock('../DownloadSettings', () => ({ DownloadSettings: () => null }));
 vi.mock('../BeautyFontSection', () => ({ BeautyFontSection: () => null }));
 vi.mock('../HealthDiagnostic', () => ({ default: () => null }));
-vi.mock('../ObsidianSettings', () => ({ default: () => null }));
 vi.mock('../MCPSettingsSection', () => ({ MCPSettingsSection: () => null }));
 vi.mock('../AssistantModeSettings', () => ({ AssistantModeSettings: () => null }));
 vi.mock('../MobileSyncSection', () => ({ MobileSyncSection: () => null }));
@@ -122,7 +121,6 @@ const ROStub = class {
 import Settings from '../Settings';
 
 const SETTINGS_SRC = readFileSync(resolve(__dirname, '../Settings.tsx'), 'utf-8');
-const SECURITY_SRC = readFileSync(resolve(__dirname, '../AgentSecuritySettings.tsx'), 'utf-8');
 const NAV_SRC = readFileSync(resolve(__dirname, '../../../navigation/navigationRegistry.tsx'), 'utf-8');
 
 /** 路径输入框（T-367 之后每个工作区小节里有且只有这一个 input） */
@@ -185,25 +183,15 @@ describe('T-362 ①「通用」里的工作区目录', () => {
     expect(screen.getByTestId('workspace-root-copy')).toBeTruthy();
   });
 
-  it('b. 与「智能体安全与权限」里那处同源：一处保存，另一处读到同一个值', async () => {
-    // ① 在「智能体安全与权限」那一处点「恢复默认」
+  it('b. 工作区目录只在「通用」一处可改，安全页只剩作品范围', async () => {
     const security = renderSettings('agent_security');
-    await waitFor(() => expect(workspaceSections().length).toBe(1));
-    expect(editableInputCount(workspaceSections()[0])).toBe(1);
-    await waitFor(() => expect(rootInput().value).toBe('G:/ws-root'));
-    fireEvent.click(screen.getByTestId('workspace-root-default'));
-    await waitFor(() => expect(rootInput().value).toBe('G:/软件根'));
+    // 2026-12-19 瘦身：安全页只剩作品范围（高级区），无工作区目录输入
+    await waitFor(() => expect(screen.getByText(/作品范围/)).toBeTruthy());
+    expect(screen.queryByTestId('workspace-root-input')).toBeNull();
     security.unmount();
-
-    // ② 重新挂载「通用」：它读到的是同一份策略（同一个端点、同一个默认值来源）
     renderSettings();
-    await waitFor(() => expect(rootInput().value).toBe('G:/软件根'));
+    await waitFor(() => expect(rootInput().value).toBe('G:/ws-root'));
     expect(editableInputCount(workspaceSections()[0])).toBe(1);
-    // 两处都只有一份实现：路径控件的 data-testid 只由共享组件产出
-    expect(SETTINGS_SRC).toContain('<WorkspaceRootSection');
-    expect(SECURITY_SRC).toContain('<WorkspaceRootSection');
-    expect(SECURITY_SRC).not.toContain('data-testid="workspace-root-input"');
-    expect(SETTINGS_SRC).not.toContain('data-testid="workspace-root-input"');
   });
 
   it('c1. 「通用」里改路径走同一个端点，且回传整份策略（不只发工作区字段）', async () => {
@@ -213,14 +201,14 @@ describe('T-362 ①「通用」里的工作区目录', () => {
     fireEvent.change(rootInput(), {
       target: { value: 'G:/新工作区' },
     });
-    fireEvent.click(screen.getByTestId('workspace-root-save'));
+    fireEvent.blur(rootInput());
     await waitFor(() => expect(mockPost).toHaveBeenCalled());
     const [url, payload] = (mockPost.mock.calls as unknown as Array<[string, any]>).find(
       ([u]) => u === '/settings/agent-policy',
     ) as [string, any];
     expect(url).toBe('/settings/agent-policy');
     expect(payload.workspace_root).toBe('G:/新工作区');
-    expect(payload.tier).toBe('global');
+    expect(payload.tier).toBeUndefined(); // 2026-12-19 取消三场景，不再回传 tier
     // 只发工作区一个字段会把别的开关打回默认值，所以必须整份回传
     expect(payload.mutation_gate_mode).toBe('always_ask');
     expect(payload.audit_logging_enabled).toBe(true);
@@ -252,10 +240,9 @@ describe('T-362 ②「快捷入口」整块删除', () => {
   });
 
   it('e. 设置页里不再有离开设置页的跳转（源码断言）', () => {
-    expect(SETTINGS_SRC).not.toMatch(/navigate\(\s*['"`]\/ai\/models/);
+    // 「查看用量」跳模型页是保留入口；快捷入口式的历史/插件跳转不得回来
     expect(SETTINGS_SRC).not.toMatch(/navigate\(\s*['"`]\/history/);
     expect(SETTINGS_SRC).not.toMatch(/navigate\(\s*['"`]\/plugins/);
-    expect(SETTINGS_SRC).not.toContain('useNavigate');
   });
 
   it('f. 被删的 9 个入口在左侧栏或本页标签里本来就有落点', () => {
@@ -264,7 +251,7 @@ describe('T-362 ②「快捷入口」整块删除', () => {
       expect(NAV_SRC).toContain(`path: '${path}'`);
     }
     // 其余都在本页标签条上（点一下就在当前页，不用被带走）
-    for (const key of ['assistant_mode', 'agent_security', 'mcp', 'plugins', 'health', 'obsidian']) {
+    for (const key of ['agent_security', 'mcp', 'plugins', 'health']) {
       expect(SETTINGS_SRC).toContain(`key: '${key}'`);
     }
   });
@@ -276,7 +263,7 @@ describe('T-362 ②「快捷入口」整块删除', () => {
     console.log('BODY_TEXT_PREFIX>>>', text.slice(0, 400));
     const iTheme = text.indexOf('界面主题');
     const iWorkspace = text.indexOf('AI 只能在这个目录里修改文件；读取不受限');
-    // 锚点用「分析策略」那一节里的唯一行：卡片标题 `⚙️ 通用与分析策略` 也会命中「分析策略」，
+    // 锚点用「分析策略」那一节里的唯一行：卡片标题 `通用与分析策略` 也会命中「分析策略」，
     // 用它当坐标会把标签栏算成正文（T-367 修正锚点，顺序意图不变）。
     const iStrategy = text.indexOf('自动分析阈值（章节数）');
     expect(iTheme).toBeGreaterThanOrEqual(0);
@@ -318,19 +305,17 @@ describe('T-367 工作区收敛成一个路径控件（不再叠两条一样的�
     expect(screen.getByText(/AI 只能在这个目录里修改文件；读取不受限/)).toBeTruthy();
   });
 
-  it('c. 未编辑时「保存」禁用且点了不发请求；编辑后可用并只提交改动后的路径', async () => {
+  it('c. 无「保存」按钮；编辑后失焦即提交改动后的路径', async () => {
     renderSettings();
     await waitFor(() => expect(rootInput().value).toBe('G:/ws-root'));
-    const saveButton = () => screen.getByTestId('workspace-root-save') as HTMLButtonElement;
-    expect(saveButton().disabled).toBe(true);
-    fireEvent.click(saveButton());
+    expect(screen.queryByTestId('workspace-root-save')).toBeNull();
     expect(
       (mockPost.mock.calls as unknown as Array<[string, any]>).some(([u]) => u === '/settings/agent-policy'),
     ).toBe(false);
 
+    fireEvent.click(screen.getByTestId('workspace-root-change'));
     fireEvent.change(rootInput(), { target: { value: 'G:/改过的目录' } });
-    await waitFor(() => expect(saveButton().disabled).toBe(false));
-    fireEvent.click(saveButton());
+    fireEvent.blur(rootInput());
     await waitFor(() => expect(mockPost).toHaveBeenCalled());
     const [, payload] = (mockPost.mock.calls as unknown as Array<[string, any]>).find(
       ([u]) => u === '/settings/agent-policy',
@@ -338,7 +323,7 @@ describe('T-367 工作区收敛成一个路径控件（不再叠两条一样的�
     expect(payload.workspace_root).toBe('G:/改过的目录');
     // 存完就回到「未改动」状态：框仍只有一个，值就是新路径
     await waitFor(() => expect(rootInput().value).toBe('G:/改过的目录'));
-    expect(saveButton().disabled).toBe(true);
+    expect(screen.queryByTestId('workspace-root-save')).toBeNull();
   });
 
   it('d. 「更改…」调目录选择器，并把选中的目录回填进同一个输入框', async () => {
@@ -350,8 +335,7 @@ describe('T-367 工作区收敛成一个路径控件（不再叠两条一样的�
       fireEvent.click(screen.getByTestId('workspace-root-change'));
       await waitFor(() => expect(rootInput().value).toBe('G:/用户选的目录'));
       expect(picker).toHaveBeenCalledTimes(1);
-      // 回填后「保存」立刻可用，一次请求就能落库
-      fireEvent.click(screen.getByTestId('workspace-root-save'));
+      // 选完即保存，一次请求落库
       await waitFor(() => {
         const hit = (mockPost.mock.calls as unknown as Array<[string, any]>).some(
           ([u, body]) => u === '/settings/agent-policy' && body?.workspace_root === 'G:/用户选的目录',
@@ -371,21 +355,13 @@ describe('T-367 工作区收敛成一个路径控件（不再叠两条一样的�
     expect(workspaceSections()[0].querySelectorAll('input').length).toBe(1);
   });
 
-  it('f. 「智能体安全与权限」里的同一节也是 1 个输入框（同组件，不叠框）', async () => {
+  it('f. 「智能体安全与权限」只剩作品范围下拉，工作区目录只在通用一处可改（B11/B21）', async () => {
     renderSettings('agent_security');
     await waitFor(() => expect(workspaceSections().length).toBe(1));
-    for (const section of workspaceSections()) {
-      expect(editableInputCount(section)).toBe(1);
-      expect((section.querySelector('input[data-testid="workspace-root-input"]') as HTMLInputElement).value)
-        .toBe('G:/ws-root');
-    }
-    // 权限那一处多带「作品范围」（showNovel），它同样是单个输入框 + 保存
-    const novelHosts = workspaceSections().filter(
-      (s) => s.querySelector('[data-testid="workspace-novel-input"]') !== null,
-    );
-    expect(novelHosts.length).toBe(1);
-    expect(novelHosts[0].querySelectorAll('input[data-testid="workspace-novel-input"]').length).toBe(1);
-    // 整棵树里没有第二个只读展示块
+    const section = workspaceSections()[0];
+    expect(section.querySelector('[data-testid="workspace-root-input"]')).toBeNull();
+    expect(section.querySelector('[data-testid="workspace-novel-select"]')).not.toBeNull();
+    expect(section.querySelector('[data-testid="workspace-novel-input"]')).toBeNull();
     expect(document.querySelectorAll('[data-testid="workspace-root-current"]').length).toBe(0);
   });
 

@@ -18,7 +18,7 @@ export const ItemCard = memo(function ItemCard({ profile, onEntityClick, onChapt
       {/* Basic Info */}
       <div className="border-b py-3">
         <div className="mb-1 flex items-center gap-3">
-          <div className="bg-orange-100 dark:bg-orange-900/30 flex size-12 items-center justify-center rounded-full text-xl">
+          <div className="bg-[var(--ds-warning-bg)] dark:bg-orange-900/30 flex size-12 items-center justify-center rounded-full text-xl">
             &#x2728;
           </div>
           <div>

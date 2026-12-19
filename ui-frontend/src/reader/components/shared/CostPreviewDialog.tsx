@@ -90,7 +90,7 @@ export function CostPreviewDialog({
 
             {/* Budget info */}
             {budgetEnabled && (
-              <div className={`rounded-md p-3 text-sm space-y-1 ${exceedsBudget ? "bg-red-50 border border-red-200 dark:bg-red-950/20 dark:border-red-900" : "bg-muted/30"}`}>
+              <div className={`rounded-md p-3 text-sm space-y-1 ${exceedsBudget ? "bg-[var(--ds-error-bg)] border border-[color:var(--ds-border)] dark:bg-red-950/20 dark:border-red-900" : "bg-muted/30"}`}>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">本月已用</span>
                   <span>¥{estimate.monthly_used_cny.toFixed(2)}</span>
@@ -101,12 +101,12 @@ export function CostPreviewDialog({
                 </div>
                 <div className="flex justify-between font-medium">
                   <span>剩余预算</span>
-                  <span className={remaining <= 0 ? "text-red-600" : ""}>
+                  <span className={remaining <= 0 ? "text-[color:var(--ds-error-500)] dark:text-red-600" : ""}>
                     ¥{Math.max(0, remaining).toFixed(2)}
                   </span>
                 </div>
                 {exceedsBudget && (
-                  <p className="text-xs text-red-600 pt-1">
+                  <p className="text-xs text-[color:var(--ds-error-500)] pt-1 dark:text-red-600">
                     本次预估费用 (¥{estimate.estimated_cost_cny}) 超出剩余预算，继续分析可能导致超支。
                   </p>
                 )}

@@ -21,6 +21,21 @@ export interface CompletenessIssue {
   module: string;
   message: string;
   hint: string;
+  /** 第 1 步五面板锚点 id（点问题直达对应面板）；非第 1 步为空 */
+  anchor?: string;
+}
+
+/** 短篇导语长篇套话黑名单（10 词，命中即阻断；多词命中全部报出） */
+export const SHORT_LEAD_BANNED_TERMS = ['金手指', '系统', '签到', '连载', '百万字', '日更', '世界观', '境界突破', '苟道流', '无毒不慢热'] as const;
+
+/**
+ * 强冲突的机械信号词：只证明「文本里出现了冲突/ stakes 的字面信号」，
+ * 不证明冲突真的强——强弱是语义判断，机械检查没有这个能力，不假装判定。
+ * 无信号时只给建议（不阻断），并明说需人工/AI 判断。
+ */
+const LEAD_CONFLICT_SIGNALS = ['逼', '夺', '抢', '赶出', '离婚', '退婚', '背叛', '威胁', '打', '骂', '死', '病', '欠', '曝光', '秘密', '弹幕', '离婚协议', '净身出户', '断绝', '下跪', '报警', '证据', '录音', '遗物', '火葬场', '反杀', '清算', '滚', '不许', '必须', '否则'];
+export function leadConflictSignals(text: string): string[] {
+  return LEAD_CONFLICT_SIGNALS.filter((w) => text.includes(w));
 }
 
 export interface IncubationCheckReport {
@@ -75,8 +90,9 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
     stage: IncubationStageKey,
     module: string,
     message: string,
-    hint: string
-  ): CompletenessIssue => ({ stage, module, message, hint });
+    hint: string,
+    anchor?: string
+  ): CompletenessIssue => ({ stage, module, message, hint, anchor });
 
   // ── 3.1 分类与标签：长篇要求频道+分类；短篇不分男女频，仅要求选定短篇题材 ──
   const bp = project.blueprint;
@@ -90,7 +106,8 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
         isShort ? '未选择短篇题材' : (bp.channel ? '未选择分类' : '未选择频道'),
         isShort
           ? '在顶部「分类与标签」卡片中选择短篇题材；核心流派与关键标签可以为空。'
-          : '在顶部「分类与标签」卡片中选择频道与分类；核心流派与关键标签可以为空。'
+          : '在顶部「分类与标签」卡片中选择频道与分类；核心流派与关键标签可以为空。',
+        'inc-anchor-classification'
       )
     );
     okMap.set('分类与标签', false);
@@ -106,42 +123,55 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
   let titleIntroOk = true;
   if (!bp.title.trim()) {
     blocking.push(
-      issue('title', titleModLabel, isShort ? '短篇标题未填写' : '书名未填写', `前往「${titleModLabel}」拟定标题（最大 ${maxTitleLen} 字）。`)
+      issue('title', titleModLabel, isShort ? '短篇标题未填写' : '书名未填写', `前往「${titleModLabel}」拟定标题（最大 ${maxTitleLen} 字）。`, 'inc-anchor-title')
     );
     titleIntroOk = false;
   } else if (countTitleChars(bp.title) > maxTitleLen) {
     blocking.push(
-      issue('title', titleModLabel, `标题超长：${countTitleChars(bp.title)}/${maxTitleLen} 字`, `前往「${titleModLabel}」缩短到 ${maxTitleLen} 字以内。`)
+      issue('title', titleModLabel, `标题超长：${countTitleChars(bp.title)}/${maxTitleLen} 字`, `前往「${titleModLabel}」缩短到 ${maxTitleLen} 字以内。`, 'inc-anchor-title')
     );
     titleIntroOk = false;
   }
+  // 导语/简介各子项独立判定、互不遮蔽：偏短时黑名单与第一人称照样查，
+  // 否则作者补到 100 字才发现还有两项不过（分支互斥漏检）。
   if (!introText) {
     blocking.push(
-      issue('title', titleModLabel, isShort ? '开篇导语未填写' : '作品简介未填写', `前往「${titleModLabel}」撰写${isShort ? '开篇导语（100~300 字）' : '简介（最大 500 字）'}。`)
+      issue('title', titleModLabel, isShort ? '开篇导语未填写' : '作品简介未填写', `前往「${titleModLabel}」撰写${isShort ? '开篇导语（100~300 字）' : '简介（最大 500 字）'}。`, 'inc-anchor-intro')
     );
     titleIntroOk = false;
-  } else if (introText.length > maxIntroLen) {
-    blocking.push(
-      issue('title', titleModLabel, `${isShort ? '导语' : '简介'}超长：${introText.length}/${maxIntroLen} 字`, `前往「${titleModLabel}」压缩到 ${maxIntroLen} 字以内。`)
-    );
-    titleIntroOk = false;
-  } else if (isShort && introText.length < 100) {
-    blocking.push(
-      issue('title', titleModLabel, `开篇导语偏短：${introText.length}/100 字起`, '短篇开篇导语建议 100~300 字，请补足第一人称现场冲突与悬念钩子。')
-    );
-    titleIntroOk = false;
-  } else if (isShort) {
-    const bannedTerms = ['金手指', '系统流', '苟道流', '无毒不慢热', '世界观', '百万字'];
-    const hitTerm = bannedTerms.find((t) => introText.includes(t));
-    if (hitTerm) {
-      suggestions.push(
-        issue('title', titleModLabel, `导语包含长篇套话「${hitTerm}」`, '短篇导语直接用第一人称抛出现场冲突与反转钩子，不要写长篇网文套话。')
+  } else {
+    if (introText.length > maxIntroLen) {
+      blocking.push(
+        issue('title', titleModLabel, `${isShort ? '导语' : '简介'}超长：${introText.length}/${maxIntroLen} 字`, `前往「${titleModLabel}」压缩到 ${maxIntroLen} 字以内。`, 'inc-anchor-intro')
       );
+      titleIntroOk = false;
     }
-    if (!introText.includes('我')) {
-      suggestions.push(
-        issue('title', titleModLabel, '导语建议使用第一人称「我」', '知乎盐选/番茄短篇开篇用第一人称切入代入感更强。')
+    if (isShort && introText.length < 100) {
+      blocking.push(
+        issue('title', titleModLabel, `开篇导语偏短：${introText.length}/100 字起`, '短篇开篇导语须 100~300 字，请补足第一人称现场冲突与悬念钩子。', 'inc-anchor-intro')
       );
+      titleIntroOk = false;
+    }
+    if (isShort) {
+      const hitTerms = SHORT_LEAD_BANNED_TERMS.filter((t) => introText.includes(t));
+      if (hitTerms.length > 0) {
+        blocking.push(
+          issue('title', titleModLabel, `导语包含长篇套话「${hitTerms.join('」「')}」`, '短篇导语直接用第一人称抛出现场冲突与反转钩子，不要写长篇网文套话；把设定词换成「我」当下遭遇的具体困境与选择。', 'inc-anchor-intro')
+        );
+        titleIntroOk = false;
+      }
+      const woCount = (introText.match(/我/g) ?? []).length;
+      if (woCount < 2 || !introText.slice(0, 30).includes('我')) {
+        blocking.push(
+          issue('title', titleModLabel, '导语须使用第一人称「我」', '「我」须出现至少 2 次，且前 30 字内出现一次；知乎盐选/番茄短篇开篇用第一人称切入代入感更强。', 'inc-anchor-intro')
+        );
+        titleIntroOk = false;
+      }
+      if (leadConflictSignals(introText).length === 0) {
+        suggestions.push(
+          issue('title', titleModLabel, '导语未检出冲突信号词（强冲突无法机械判定）', '机械检查只能看字面信号，不能判定冲突强不强；未检出逼/夺/背叛/证据等信号词时，请人工确认导语是否真有贴身压迫与退无可退的 stakes，或跑 AI 质检。', 'inc-anchor-intro')
+        );
+      }
     }
   }
   okMap.set(titleModLabel, titleIntroOk);
@@ -264,11 +294,36 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
     okMap.set('主线大纲', true);
   }
 
+  // ── 番茄课堂接入（合同 v2 §4.10 检查项 1/2/4）：机械层建议，不阻断 ──
+  if (!isShort) {
+    const sixPrep: Array<[string, boolean]> = [
+      ['主线', nonEmpty(fieldsOf(project, 'outline').core_conflict ?? '')],
+      ['世界观', nonEmpty(fieldsOf(project, 'world').cognition ?? '')],
+      ['体系', nonEmpty(fieldsOf(project, 'world').iron_rules ?? '')],
+      ['金手指', ['external_form', 'mechanism'].some((k) => nonEmpty(fieldsOf(project, 'gold_finger')[k] ?? ''))],
+      ['人设', nonEmpty(fieldsOf(project, 'characters').protagonist ?? '')],
+      ['卷纲', nonEmpty(fieldsOf(project, 'outline').development_stages ?? '')],
+    ];
+    const missingPrep = sixPrep.filter(([, ok]) => !ok).map(([n]) => n);
+    if (missingPrep.length > 0 && missingPrep.length < 6) {
+      suggestions.push(issue('outline', '开书六筹备', `六筹备未齐：缺${missingPrep.join('、')}`,
+        '番茄课堂开书六筹备（主线/世界观/体系/金手指/人设/卷纲）缺项先补再开，避免中期崩盘。'));
+    }
+    if ((bp.key_tags ?? []).length === 0) {
+      suggestions.push(issue('category', '分类与标签', '未选关键标签',
+        '标签决定推荐人群（番茄课堂）：选与正文强相关的主/副标签，蹭热标签反噬读完。', 'inc-anchor-classification'));
+    }
+    if ((bp.core_genres ?? []).length >= 4) {
+      suggestions.push(issue('category', '分类与标签', `核心流派选了 ${(bp.core_genres ?? []).length} 个，疑似强行混搭`,
+        '选题三雷自查：题材内容脱节、无辨识度、强行混搭；流派收敛到主卖点。', 'inc-anchor-classification'));
+    }
+  }
+
   const activeModules = isShort
     ? ['分类与标签', '标题与导语', '核心人设', '主线大纲']
     : MODULE_ORDER.map(({ module }) => module);
   const summary = activeModules.map((module) => ({
-    module: isShort && module === '主线大纲' ? '节拍与反转大纲' : isShort && module === '核心人设' ? '核心人设与冲突' : module,
+    module: isShort && module === '主线大纲' ? '节拍与反转大纲' : isShort && module === '核心人设' ? '核心人设与冲突' : isShort && module === '分类与标签' ? '短篇定位与题材' : module,
     ok: okMap.get(module) ?? true,
   }));
   return {

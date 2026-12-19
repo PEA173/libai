@@ -330,6 +330,26 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
       }
       setSelCand(0);
       setResult(res);
+      // 生成产出即时落盘：未采纳预览刷新可恢复，不再只活在组件 state
+      autoSave.schedule(
+        {
+          ai_content: {
+            generated_previews: {
+              ...((project.ai_content as Record<string, any> | undefined)?.generated_previews ?? {}),
+              [stage]: {
+                text: res.text ?? '',
+                fields: res.fields ?? undefined,
+                created_at: new Date().toISOString(),
+              },
+            },
+            [stage]: {
+              ...project.ai_content[stage],
+              generated: res.text || Object.entries(res.fields ?? {}).map(([k, v]) => `${k}：${v}`).join('\n'),
+            },
+          },
+        },
+        { flush: true },
+      );
       // 注入对话流：用户可在右侧 AI 助手里对这份结果追问/要改写，不必关掉弹窗再开
       injectStageGenToChat(res, 1);
     } catch (e) {
@@ -466,6 +486,13 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
       return;
     }
     if (!result) {
+      const savedPreview = (project.ai_content as Record<string, any> | undefined)?.generated_previews?.[stage];
+      if (savedPreview && (savedPreview.text || savedPreview.fields)) {
+        // 刷新后恢复上次未采纳预览（不重新花钱生成）
+        setResult({ text: savedPreview.text || undefined, fields: savedPreview.fields } as unknown as typeof result);
+        setOpen(true);
+        return;
+      }
       setOpen(true);
       void run();
       return;
@@ -530,9 +557,11 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
           blueprint: {
             channel,
             category,
-            core_genres: splitList(f.genres),
-            key_tags: splitList(f.tags),
-            genre: channel && category ? `${channelName(channel as 'male' | 'female')}-${category}` : cur.genre,
+            core_genres: splitList(f.core_genres ?? f.genres),
+            key_tags: splitList(f.key_tags ?? f.tags),
+            genre: isShort
+              ? (category ? `短篇-${category}` : cur.genre)
+              : channel && category ? `${channelName(channel as 'male' | 'female')}-${category}` : cur.genre,
           },
         },
         { flush: true }
@@ -554,6 +583,10 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
       );
       onAdopted?.(result.fields);
     }
+    // 采纳后清掉预览记录，避免刷新后把已采纳的旧预览又摆出来
+    const previews = { ...((project.ai_content as Record<string, any> | undefined)?.generated_previews ?? {}) };
+    delete previews[stage];
+    autoSave.schedule({ ai_content: { generated_previews: previews } }, { flush: true });
     message.success(`已写入「${stageName}」，可直接修改`);
     setOpen(false);
   };
@@ -766,7 +799,7 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
                   >
                     {result.fusion.enabled ? (
                       <>
-                        <b style={{ color: 'var(--ds-accent)' }}>爆款熔炉</b>
+                        <b style={{ color: 'var(--ds-accent)' }}>借爆款套路</b>
                         {'：'}
                         {result.fusion.books
                           .map((b) => `《${b.title}》${b.materials.length > 0 ? `（${b.materials.join('、')}）` : '（仅书名/简介）'}`)

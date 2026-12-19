@@ -5,6 +5,8 @@
 
 import json
 import logging
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from pydantic import BaseModel
@@ -177,16 +179,86 @@ def get_platform_preset(preset_id: str) -> Optional[PlatformPreset]:
             return p
     return None
 
+def _preset_db_path() -> Path:
+    from app.core.paths import DATABASE_PATH
+    return Path(DATABASE_PATH)
+
+
+def _ensure_preset_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS novel_platform_presets (
+               novel_id TEXT PRIMARY KEY,
+               preset_id TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+           )"""
+    )
+
+
 def apply_platform_preset(novel_id: str, preset_id: str) -> Optional[Dict[str, Any]]:
+    """把平台预设按作品落库（此前 pass 假注入 + 前端全局 localStorage 串书）。
+
+    无 novel_id 直接抛 ValueError——没有作品就没有「注入到哪本书」，
+    不许再报已注入。返回带 novel_id/persisted 的预设 dict。
+    """
     preset = get_platform_preset(preset_id)
     if not preset:
         return None
-    # 可以在此处持久化到 novel 偏好或 SQLite 表
+    nid = str(novel_id or "").strip()
+    if not nid:
+        raise ValueError("未指定作品，平台预设无处落库")
+    now = datetime.now(timezone.utc).isoformat()
+    conn = sqlite3.connect(str(_preset_db_path()))
     try:
-        from app.services.novel_database import NovelDatabase
-        db = NovelDatabase()
-        # 记录到配置中
-        pass
-    except Exception as e:
-        logger.warning(f"Failed to record platform preset for novel {novel_id}: {e}")
-    return preset.model_dump()
+        _ensure_preset_table(conn)
+        conn.execute(
+            "INSERT INTO novel_platform_presets(novel_id, preset_id, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(novel_id) DO UPDATE SET preset_id=excluded.preset_id, updated_at=excluded.updated_at",
+            (nid, preset.presetId, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    out = preset.model_dump()
+    out.update({"novel_id": nid, "persisted": True, "updated_at": now})
+    return out
+
+
+def get_active_platform_preset(novel_id: str) -> Optional[Dict[str, Any]]:
+    """读某本书当前生效的平台预设（无记录返回 None，不拿全局默认冒充）。"""
+    nid = str(novel_id or "").strip()
+    if not nid:
+        return None
+    try:
+        conn = sqlite3.connect(str(_preset_db_path()))
+        try:
+            _ensure_preset_table(conn)
+            row = conn.execute(
+                "SELECT preset_id, updated_at FROM novel_platform_presets WHERE novel_id=?",
+                (nid,),
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取平台预设失败 novel=%s: %s", nid, e)
+        return None
+    if not row:
+        return None
+    preset = get_platform_preset(row[0])
+    if not preset:
+        return None
+    out = preset.model_dump()
+    out.update({"novel_id": nid, "persisted": True, "updated_at": row[1]})
+    return out
+
+
+def platform_preset_prompt_fragment(novel_id: str) -> str:
+    """生成管线消费方：本书预设的 systemPromptFragment（未设置返回空串）。"""
+    active = get_active_platform_preset(novel_id)
+    if not active:
+        return ""
+    parts = [str(active.get("systemPromptFragment") or "").strip()]
+    if active.get("openingGoldenRule"):
+        parts.append(f"开篇准则：{active['openingGoldenRule']}")
+    if active.get("chapterPacingQuota"):
+        parts.append(f"单章配额：{active['chapterPacingQuota']}")
+    return "\n".join(x for x in parts if x)

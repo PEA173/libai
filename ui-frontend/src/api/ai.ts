@@ -782,6 +782,8 @@ export async function aiChatWithUsage(
     stream?: boolean;
     modelId?: string;
     novelId?: number;
+    /** 记忆归属：孵化项目 id（后端按 project:<id> 隔离召回/写入） */
+    incubationProjectId?: string;
     referenceNovelIds?: number[];
     webSearch?: boolean;
     authorRules?: boolean;
@@ -807,6 +809,8 @@ export async function aiChatWithUsage(
     temperature: options?.temperature ?? model?.temperature ?? 1,
     max_tokens: options?.maxTokens ?? model?.maxTokens ?? 0,
     stream: options?.stream ?? false,
+    // 性格场景自适应：后端按当前页面自动判定，不手动设置
+    page_path: typeof window !== 'undefined' ? window.location.pathname : '',
   };
 
   // V19: 传递 novel_id 以启用 CreativeAgentLoop 的创作语境自动注入
@@ -814,6 +818,10 @@ export async function aiChatWithUsage(
     payload.novel_id = options.novelId;
     const strategy = readStoredGenerationStrategy(String(options.novelId));
     if (strategy) payload.strategy = strategy;
+  }
+  if (options?.incubationProjectId) {
+    payload.incubation_project_id = options.incubationProjectId;
+    payload.scene = 'incubate';
   }
 
   // V27: 跨书参考通道（AI 助手勾选的其他作品，后端经 build_knowledge_context 检索并标注来源）
@@ -950,6 +958,11 @@ export type MessageTimelineItem =
         error_kind?: string;
       };
     };
+
+/** 轮级撤回（熔炼续轮）：删全部 text/thinking 段，保留工具步（交错边界不丢工具记录） */
+export function retractTurnTimeline(timeline: MessageTimelineItem[]): MessageTimelineItem[] {
+  return timeline.filter((it) => it.kind === 'tool');
+}
 
 /** appendTimelineEvent 接受的 SSE 事件（字段与后端 chat/stream 事件载荷对齐） */
 export interface TimelineEvent {
@@ -1161,6 +1174,12 @@ function rememberToolConfirm(tool: string, args: Record<string, unknown> | undef
   while (pendingToolConfirms.length > PENDING_TOOL_CONFIRM_LIMIT) pendingToolConfirms.shift();
 }
 
+/** 刷新后 pending_confirm 步骤的凭据是否还在（不在=已失效，界面明示重发） */
+export function hasToolConfirmToken(tool: string, args: Record<string, unknown> | undefined): boolean {
+  const key = toolConfirmArgsKey(args);
+  return pendingToolConfirms.some((item) => item.tool === tool && item.argumentsKey === key);
+}
+
 function takeToolConfirmToken(tool: string, args: Record<string, unknown> | undefined): string | undefined {
   const key = toolConfirmArgsKey(args);
   for (let i = pendingToolConfirms.length - 1; i >= 0; i -= 1) {
@@ -1190,6 +1209,8 @@ export function aiChatStream(
     maxTokens?: number;
     modelId?: string;
     novelId?: number;
+    /** 记忆归属：孵化项目 id（后端按 project:<id> 隔离召回/写入） */
+    incubationProjectId?: string;
     referenceNovelIds?: number[];
     webSearch?: boolean;
     authorRules?: boolean;
@@ -1199,6 +1220,9 @@ export function aiChatStream(
     workbenchContract?: boolean;
     leaderMode?: boolean;
     sessionId?: string;
+    /** 百书熔炼：只传会话 id，上下文由服务端组装 */
+    fusionSessionId?: string;
+    fusionMeta?: Record<string, unknown>;
     signal?: AbortSignal;
     /**
      * T-013o：流式端点（不传 = 老路径 /api/ai/chat/stream，行为与改造前完全一致）。
@@ -1221,9 +1245,9 @@ export function aiChatStream(
      */
     onPresented?: (frame: { turn?: number; tool_call_id?: string; files?: unknown }) => void;
     /** P2 确认门：模型请求执行 WRITE 工具（前端确认后经 executeAgentTool 执行） */
-    onToolConfirm?: (c: { tool: string; tool_call_id?: string; arguments: Record<string, unknown>; confirm_token?: string }) => void;
+    onToolConfirm?: (c: { tool: string; tool_call_id?: string; arguments: Record<string, unknown>; confirm_token?: string; card_id?: string; capability?: string; capability_label?: string }) => void;
     /** P0-3：内核挂起提问（ask_user_question / plan review），本轮仍在等回答 */
-    onUserQuestion?: (questions: ChatUserQuestion[], callId: string) => void;
+    onUserQuestion?: (questions: ChatUserQuestion[], callId: string, chatSessionId?: string) => void;
     /** P0-7：todo_write 的全量清单（任务面板实时数据源） */
     onTodo?: (todos: ChatTodoItem[], counts: ChatTodoCounts) => void;
     /** P0-7：goal 状态（goal=null 表示没有目标/已清空） */
@@ -1278,11 +1302,16 @@ export function aiChatStream(
     messages,
     temperature: options.temperature ?? model?.temperature ?? 1,
     max_tokens: options.maxTokens ?? model?.maxTokens ?? 0,
+    page_path: typeof window !== 'undefined' ? window.location.pathname : '',
   };
   if (options.novelId) {
     payload.novel_id = options.novelId;
     const strategy = readStoredGenerationStrategy(String(options.novelId));
     if (strategy) payload.strategy = strategy;
+  }
+  if (options.incubationProjectId) {
+    payload.incubation_project_id = options.incubationProjectId;
+    payload.scene = 'incubate';
   }
   if (options.referenceNovelIds?.length) payload.reference_novel_ids = options.referenceNovelIds;
   // 与 aiChatWithUsage 同款三态语义：true=强制联网 / false=明确关闭 / 不传=后端 ToolDecision 自动
@@ -1295,6 +1324,11 @@ export function aiChatStream(
   if (options.leaderMode === true) payload.leader_mode = true;
   // P1 服务端会话收编：带 session_id 的轮次由后端写入 SQLite（旁路）
   if (options.sessionId) payload.session_id = options.sessionId;
+  if (options.fusionSessionId) {
+    payload.fusion_session_id = options.fusionSessionId;
+    payload.fusion_meta = options.fusionMeta || {};
+    payload.scene = 'incubate';
+  }
   // 批次 D：客户端回合号。同一轮的 SSE→WS 重放 / 断线重连复用同一个 turn_id，
   // 后端据此附着到原回合（回放+续传），绝不重复执行工具；新发送 = 新的 turn_id。
   payload.turn_id = (() => {
@@ -1321,6 +1355,8 @@ export function aiChatStream(
     let settled = false;
     let idleTimer: ReturnType<typeof setTimeout>;
     let hasToolActivity = false;
+    // 等用户回答 ask_user_question 期间：可能几分钟没有新帧，不能按“模型超时”中止
+    let awaitingUserQuestion = false;
     const settleDone = (usage: ChatUsage | null, finalData?: ChatStreamFinalData) => {
       if (settled) return;
       settled = true;
@@ -1348,6 +1384,11 @@ export function aiChatStream(
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       if (settled) return;
+      // 提问等待是业务上的静默：继续等，不中止本轮
+      if (awaitingUserQuestion) {
+        resetIdleTimer();
+        return;
+      }
       settled = true;
       controller.abort();
       markChatModelFailure(model, new Error('AI 响应超时（长时间无新内容）'));
@@ -1559,6 +1600,23 @@ export function aiChatStream(
               timeline = appendTimelineEvent(timeline, { type: 'content', content: data.content || '' }, lastKind);
               lastKind = kindOfEvent(data.type);
               callbacks.onChunk(accumulated);
+              pushTimeline();
+              resetIdleTimer();
+            } else if (data.type === 'text_retract' && data.scope === 'turn') {
+              // 熔炼续轮整轮撤回：第一遍正文/思考清掉只留工具步，第二遍从零渲染，防轮内拼接
+              const keptIdx = timeline.map((it, i) => (it.kind === 'tool' ? i : -1)).filter((i) => i >= 0);
+              timeline = retractTurnTimeline(timeline);
+              itemSeq = keptIdx.map((i) => itemSeq[i] ?? 0);
+              itemAt = keptIdx.map((i) => itemAt[i] ?? 0);
+              accumulated = '';
+              accumulatedThinking = '';
+              stepAccumulatedStart = 0;
+              stepThinkingStart = 0;
+              stepTimelineStart = timeline.length;
+              stepTailTextLen = 0;
+              lastKind = timeline.length ? 'tool' : null;
+              callbacks.onChunk(accumulated);
+              callbacks.onThinking?.(accumulatedThinking);
               pushTimeline();
               resetIdleTimer();
             } else if (data.type === 'text_retract') {
@@ -1865,6 +1923,9 @@ export function aiChatStream(
                 tool_call_id: data.tool_call_id || data.id,
                 arguments: confirmArgs,
                 confirm_token: confirmToken || undefined,
+                card_id: typeof data.card_id === 'string' ? data.card_id : undefined,
+                capability: typeof data.capability === 'string' ? data.capability : undefined,
+                capability_label: typeof data.capability_label === 'string' ? data.capability_label : undefined,
               });
             } else if (data.type === 'draft_patch' || data.type === 'draft_diff' || data.type === 'trust_dialog') {
               // P1-B：改写补丁/草稿 Diff 事件，实时驱动无损预览与审批流
@@ -1959,13 +2020,21 @@ export function aiChatStream(
             } else if (data.type === 'user_question') {
               // 助手主动提问（ask_user_question，对齐 DSH）：先让面板立刻显示卡片，
               // 本轮仍在等回答（不是“提问即结束”）。
+              awaitingUserQuestion = true;
+              transport.pauseStall();
               finalUserQuestions = Array.isArray(data.questions)
                 ? data.questions.filter((q: any) => q && typeof q === 'object' && q.question)
                 : null;
               callbacks.onUserQuestion?.(
                 finalUserQuestions || [],
                 String(data.call_id || ''),
+                String(data.chat_session_id || ''),
               );
+              resetIdleTimer();
+            } else if (data.type === 'user_question_answered') {
+              // 回答已送达内核：恢复空闲计时与零帧看门狗
+              awaitingUserQuestion = false;
+              transport.resumeStall();
               resetIdleTimer();
             } else if (data.type === 'research_status') {
               // V3：研究完成状态（DONE/TIMEOUT/ERROR），直接回答，不拦截
@@ -2300,8 +2369,9 @@ export async function steerChat(sessionId: string, message: string): Promise<boo
       session_id: sid,
       message: text,
     });
-    const body = resp?.data ?? resp;
-    return Boolean(body?.code === 0 && body?.data?.steered === true);
+    // client 拦截器已返回信封 { code, message, data }：负载在 resp.data（resp?.data?.data 是空层）
+    const payload = unwrapPayload<{ steered?: boolean }>(resp);
+    return Boolean(resp?.code === 0 && payload?.steered === true);
   } catch {
     return false;
   }
@@ -2318,34 +2388,20 @@ export async function answerChatQuestion(
 ): Promise<boolean> {
   const sid = String(sessionId || '').trim();
   const cid = String(callId || '').trim();
-  if (!sid || !cid || !Array.isArray(answers)) return false;
+  if (!cid || !Array.isArray(answers)) return false;
   try {
     const resp = await client.post<any, any>('/ai/chat/answer', {
       session_id: sid,
       call_id: cid,
       answers,
     });
-    const body = resp?.data ?? resp;
-    return Boolean(body?.code === 0 && body?.data?.answered === true);
+    const payload = unwrapPayload<{ answered?: boolean }>(resp);
+    return Boolean(resp?.code === 0 && payload?.answered === true);
   } catch {
     return false;
   }
 }
 
-/** P0-3：进入/退出 DSH Plan Mode。 */
-export async function setChatPlanMode(sessionId: string, active: boolean): Promise<boolean> {
-  const sid = String(sessionId || '').trim() || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `session-${Date.now()}`);
-  try {
-    const resp = await client.post<any, any>('/ai/chat/plan', {
-      session_id: sid,
-      active: Boolean(active),
-    });
-    const body = resp?.data ?? resp;
-    return Boolean(body?.code === 0 && body?.data?.active === Boolean(active));
-  } catch {
-    return false;
-  }
-}
 
 /** P0-10：产品级会话分支的结果（后端明确 kernel_fork=false，不谎称内核 fork）。 */
 export interface ChatForkResult {
@@ -2385,10 +2441,9 @@ export async function forkChatSession(params: {
     model: params.model ?? '',
     mode: params.mode ?? '',
   });
-  const body = resp?.data ?? resp;
-  const data = body?.data;
-  if (!body || body.code !== 0 || !data?.session_id) {
-    throw new Error(typeof body?.message === 'string' ? body.message : '分叉失败');
+  const data = unwrapPayload<any>(resp);
+  if (!resp || resp.code !== 0 || !data?.session_id) {
+    throw new Error(typeof resp?.message === 'string' ? resp.message : '分叉失败');
   }
   const session = data.session ?? {};
   return {
@@ -2421,6 +2476,7 @@ export async function executeAgentTool(
   name: string,
   args: Record<string, unknown>,
   confirmToken?: string,
+  capabilityGrant?: 'temp' | 'always',
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   const token = confirmToken || takeToolConfirmToken(name, args);
   if (!token) {
@@ -2429,6 +2485,7 @@ export async function executeAgentTool(
   const resp = await client.post<any, any>('/ai/agent-tool/execute', {
     name,
     arguments: args,
+    ...(capabilityGrant ? { capability_grant: capabilityGrant } : {}),
     confirm_token: token,
   });
   return resp?.data ?? resp;
