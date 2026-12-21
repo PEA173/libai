@@ -4,8 +4,16 @@
  * 合二为一，客户端零密钥：
  * 1. POST /                    : 接收用户图文与附件反馈，经 Resend 转发至 915376513@qq.com
  * 2. GET  /updates/latest-meta : 返回最新版本元数据 JSON（兼容私有 GitHub 仓库）
- * 3. GET  /updates/<file>      : 代理 electron-updater 拉取私有/公开 GitHub Releases 里的
- *                                latest.yml / *.blockmap / *.exe（大文件 302 跳转至 GitHub 临时签名直链）
+ * 3. GET  /updates/hot-meta    : 返回热更新补丁元数据（代理 latest Release 的 hot-meta.json
+ *                                资产，由 scripts/release/publish_hot_patch.py 上传到基线版
+ *                                Release；无补丁时 404 {ok:false,error:"No hot patch published"}）
+ * 4. GET  /updates/<file>      : 代理 electron-updater 拉取私有/公开 GitHub Releases 里的
+ *                                latest.yml / *.blockmap / *.exe / hotpatch-*.lzhupd
+ *                                （大文件 302 跳转至 GitHub 临时签名直链）
+ *
+ * 部署说明：改完本文件须部署才生效——在 deploy/feedback-worker 目录执行
+ * `wrangler deploy`，或把本文件全文粘贴到 Cloudflare 控制台对应 Worker 后保存部署。
+ * 未部署前客户端查 /updates/hot-meta 会 404、查不到补丁，属预期（整包更新不受影响）。
  *
  * Cloudflare 环境变量配置（Settings -> Variables and Secrets）：
  *   RESEND_API_KEY    : Resend API Key（Secret）
@@ -101,6 +109,33 @@ function parseLatestYml(ymlText) {
   };
 }
 
+function hotMetaNotFound() {
+  return new Response(JSON.stringify({ ok: false, error: 'No hot patch published' }), {
+    status: 404,
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+  });
+}
+
+// hot-meta.json 原样返回（缺 ok 时补 ok:true）；内容不是合法 JSON 视为上游损坏
+function hotMetaResponse(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return new Response(JSON.stringify({ ok: false, error: 'Invalid hot-meta.json' }), {
+      status: 502,
+      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    });
+  }
+  if (data && typeof data === 'object' && data.ok === undefined) {
+    data = { ok: true, ...data };
+  }
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+  });
+}
+
 async function handleUpdates(pathname, env) {
   const publicBase = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download`;
 
@@ -131,6 +166,23 @@ async function handleUpdates(pathname, env) {
           headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
         },
       );
+    }
+
+    if (pathname === '/updates/hot-meta') {
+      const metaResp = await fetch(`${publicBase}/hot-meta.json`, {
+        headers: { 'User-Agent': 'libai-update-proxy', 'Cache-Control': 'no-cache' },
+        redirect: 'follow',
+      });
+      if (metaResp.status === 404) {
+        return hotMetaNotFound();
+      }
+      if (!metaResp.ok) {
+        return new Response(JSON.stringify({ ok: false, error: `Upstream ${metaResp.status}` }), {
+          status: 502,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+      return hotMetaResponse(await metaResp.text());
     }
 
     const requestedFile = decodeURIComponent(pathname.replace(/^\/updates\//, '')).trim();
@@ -186,6 +238,37 @@ async function handleUpdates(pathname, env) {
         headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
       },
     );
+  }
+
+  if (pathname === '/updates/hot-meta') {
+    const metaAsset = assets.find((a) => a.name === 'hot-meta.json');
+    if (!metaAsset) {
+      return hotMetaNotFound();
+    }
+    const metaResp = await fetch(metaAsset.url, {
+      headers: githubHeaders(env, 'application/octet-stream'),
+      redirect: 'manual',
+    });
+    if (metaResp.status >= 300 && metaResp.status < 400) {
+      const signedUrl = metaResp.headers.get('location');
+      if (signedUrl) {
+        const signedResp = await fetch(signedUrl);
+        if (!signedResp.ok) {
+          return new Response(JSON.stringify({ ok: false, error: `Upstream ${signedResp.status}` }), {
+            status: 502,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        return hotMetaResponse(await signedResp.text());
+      }
+    }
+    if (!metaResp.ok) {
+      return new Response(JSON.stringify({ ok: false, error: `GitHub API ${metaResp.status}` }), {
+        status: 502,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+    return hotMetaResponse(await metaResp.text());
   }
 
   const requestedFile = decodeURIComponent(pathname.replace(/^\/updates\//, '')).trim();

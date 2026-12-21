@@ -346,10 +346,10 @@ export const aiApi = {
       body_revision_id: string;
       chapter_id: string;
       word_count: number;
-      updated_at?: string;
       transitions_confirmed: number;
       transitions?: Array<{ entity_type: string; entity_name: string; from_state: string; to_state: string; evidence_span: string; risk_level: string }>;
       warnings: string[];
+      updated_at?: string;
     }>>('/ai/commit-card', params),
 
   // 风格技能自动生成：从小说文本分析风格，生成可复用的风格技能指南

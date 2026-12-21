@@ -136,6 +136,16 @@ def main() -> None:
 
     _BOOT_LOGGER.info("START pid=%s port=%s host=%s", os.getpid(), port, host)
 
+    # 热更新 overlay：必须在 import app.* 之前装，后端代码补丁才生效
+    try:
+        from hotpatch_boot import install_hotpatch_overlay
+
+        _patch_ver = install_hotpatch_overlay()
+        if _patch_ver:
+            _BOOT_LOGGER.info("HOTPATCH_OVERLAY patch=%s", _patch_ver)
+    except Exception as _hp_exc:  # noqa: BLE001 - overlay 失败退回整包代码
+        _BOOT_LOGGER.warning("HOTPATCH_OVERLAY_FAILED %s", _hp_exc)
+
     import uvicorn
     from app.main import app
 

@@ -1,0 +1,8 @@
+# 梨白更新/反馈 Worker 部署配置（2026-12-22 首次 wrangler 部署时按线上现状核实）
+# 线上绑定现状：仅密钥 RESEND_API_KEY（值在 Cloudflare，不进仓库）；
+# 无 KV 绑定（RATE_LIMIT_KV 未绑，反馈限流未启用）、无普通变量。
+# keep_vars=true：部署时保留线上已有变量/密钥，不覆盖。
+name = "libai-feedback"
+main = "worker.js"
+compatibility_date = "2026-11-22"
+keep_vars = true

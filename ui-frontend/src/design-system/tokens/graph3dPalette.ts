@@ -100,6 +100,16 @@ export const GRAPH3D_SCENE = {
   transparent: 'rgba(0, 0, 0, 0)',
 } as const;
 
+/** 按当前主题取场景令牌（形状与 GRAPH3D_SCENE 一致） */
+export function graph3dScene(isDark: boolean): typeof GRAPH3D_SCENE {
+  return {
+    ...(isDark ? GRAPH3D_THEMES.dark : GRAPH3D_THEMES.light),
+    darkBg: GRAPH3D_THEMES.dark.bg,
+    lightBg: GRAPH3D_THEMES.light.bg,
+    transparent: 'rgba(0, 0, 0, 0)',
+  };
+}
+
 /** 深色主题势力色盘（深空背景下发色通透） */
 export const GRAPH3D_FACTION_PALETTE = [
   '#38bdf8', // 天青蓝

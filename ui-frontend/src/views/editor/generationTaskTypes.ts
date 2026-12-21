@@ -122,6 +122,7 @@ export interface CommitResult {
   transitions_confirmed: number;
   transitions: StateTransition[];
   warnings: string[];
+  updated_at?: string;
 }
 
 /** Workbench 当前工作状态 */

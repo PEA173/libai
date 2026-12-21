@@ -8,6 +8,15 @@
  *    - 鼠标悬停：弹出可滚动的更新日志卡片（版本号、发布日期、更新内容、重启安装提示）；
  *    - 点击「更新」：立即重启并安装；
  *    - 不点击：退出/重启软件时自动安装（autoInstallOnAppQuit = true）。
+ *
+ * 热更新小补丁并入同一入口（不新开按钮/页面）：
+ * 4. 整包优先：有整包新版（available/downloading/downloaded）时不查不应用补丁；
+ *    整包检查结果 up-to-date 后才自动查一次补丁（每会话自动一次，自动应用，
+ *    签名校验在后端）；用户手动点检查更新时，整包查完无新版也顺带查补丁。
+ * 5. 补丁已应用：同一位置变「补丁已应用 · 重启生效」胶囊，悬停看版本号与更新说明，
+ *    点击只提示、不强制重启；查到未应用：变可点击的「应用补丁」胶囊；
+ *    失败：message.warning 明示中文原因 + 「重试补丁」胶囊，不静默、不假成功；
+ *    补丁已是最新：不打扰（手动检查时与整包合并提示「已是最新」）。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntdApp, Popover, Tooltip } from 'antd';
@@ -33,6 +42,69 @@ interface UpdaterShellBridge {
   updaterDownload?: () => Promise<{ ok: boolean; error?: string }>;
   updaterInstall?: () => Promise<{ ok: boolean; error?: string }>;
   onUpdaterStatus?: (handler: (payload: UpdaterStatusPayload) => void) => () => void;
+}
+
+/** 热更新小补丁状态（后端 /api/settings/update/hot-check、hot-status 契约） */
+type HotPatchStage = 'up-to-date' | 'available' | 'applied' | 'incompatible' | 'error';
+
+interface HotPatchState {
+  stage: HotPatchStage;
+  version?: string;
+  baseVersion?: string;
+  releaseNotes?: string;
+  message?: string;
+  needsRestart?: boolean;
+  currentVersion?: string;
+  effectiveVersion?: string;
+}
+
+interface HotPatchResponseData {
+  stage?: string;
+  version?: string;
+  base_version?: string;
+  release_notes?: string;
+  message?: string;
+  needs_restart?: boolean;
+  current_version?: string;
+  effective_version?: string;
+  applied_patch_version?: string;
+}
+
+interface HotPatchResponse {
+  success?: boolean;
+  message?: string;
+  data?: HotPatchResponseData;
+}
+
+const HOT_PATCH_STAGES: readonly string[] = ['up-to-date', 'available', 'applied', 'incompatible', 'error'];
+
+/** 把后端 data 归一成前端状态；stage 不认识时返回 null（hot-status 的待重启态兜底认 applied） */
+function normalizeHotPatch(data: HotPatchResponseData | undefined, fallbackMessage?: string): HotPatchState | null {
+  if (!data) return null;
+  let stage = data.stage || '';
+  if (!HOT_PATCH_STAGES.includes(stage)) {
+    if (data.needs_restart && (data.applied_patch_version || data.version)) {
+      stage = 'applied';
+    } else {
+      return null;
+    }
+  }
+  return {
+    stage: stage as HotPatchStage,
+    version: data.version || data.applied_patch_version || undefined,
+    baseVersion: data.base_version || undefined,
+    releaseNotes: data.release_notes || undefined,
+    message: data.message || fallbackMessage || undefined,
+    needsRestart: data.needs_restart,
+    currentVersion: data.current_version || undefined,
+    effectiveVersion: data.effective_version || undefined,
+  };
+}
+
+/** 补丁版本号展示：纯数字开头补 v 前缀，其余（如日期型版本号）原样显示 */
+function formatPatchVersion(version?: string): string {
+  if (!version) return '';
+  return /^\d/.test(version) ? `v${version}` : version;
 }
 
 function getUpdaterShell(): UpdaterShellBridge | undefined {
@@ -161,6 +233,13 @@ export const MandatoryUpdateGuard: React.FC = () => {
   const manualCheckRef = useRef(false);
   /** 已下载待安装状态快照：复核「有没有更新的版本」时用它把界面恢复回「更新」按钮 */
   const downloadedStageRef = useRef<UpdaterStatusPayload | null>(null);
+  /** 热更新小补丁状态（与整包共用顶栏同一入口，整包优先展示） */
+  const [hotPatch, setHotPatch] = useState<HotPatchState | null>(null);
+  const [hotChecking, setHotChecking] = useState(false);
+  const hotPatchRef = useRef<HotPatchState | null>(null);
+  const hotCheckingRef = useRef(false);
+  /** 补丁自动检查每会话只跑一次；手动查过也算数，避免自动再查一遍重复提示 */
+  const hotAutoCheckedRef = useRef(false);
 
   const fetchReleaseMeta = useCallback(async () => {
     if (metaFetchedRef.current) return;
@@ -177,6 +256,114 @@ export const MandatoryUpdateGuard: React.FC = () => {
       console.warn('[AutoUpdate] 读取更新日志失败:', err);
     }
   }, []);
+
+  const applyHotPatchState = useCallback((next: HotPatchState | null) => {
+    hotPatchRef.current = next;
+    setHotPatch(next);
+  }, []);
+
+  /**
+   * 查热更新小补丁并自动应用（apply: true，签名校验在后端，用户只需重启生效）。
+   * 只在整包确认无新版后调用：有整包新版时直接跳过（整包优先，不查不应用）。
+   * 自动调用每会话只跑一次；手动调用（手动检查更新顺带 / 点「应用补丁」）每次都跑。
+   */
+  const checkHotPatch = useCallback(async (manual: boolean, wholeVersion?: string) => {
+    if (hasUpdateRef.current) return;
+    const curStage = stageRef.current;
+    if (curStage === 'available' || curStage === 'downloading' || curStage === 'downloaded') return;
+    if (hotCheckingRef.current) return;
+    if (!manual && hotAutoCheckedRef.current) return;
+    hotAutoCheckedRef.current = true;
+    hotCheckingRef.current = true;
+    setHotChecking(true);
+    try {
+      const resp = await fetch('/api/settings/update/hot-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apply: true }),
+      });
+      const payload = (await resp.json().catch(() => null)) as HotPatchResponse | null;
+      const data = payload?.data;
+      const normalized = normalizeHotPatch(data, payload?.message);
+      if (!resp.ok || payload?.success === false || !normalized) {
+        const errMsg = data?.message || payload?.message || '补丁检查失败，请稍后重试';
+        applyHotPatchState({
+          stage: 'error',
+          message: errMsg,
+          version: data?.version || data?.applied_patch_version || undefined,
+          currentVersion: data?.current_version || undefined,
+          effectiveVersion: data?.effective_version || undefined,
+        });
+        message.warning(errMsg);
+        return;
+      }
+      const prev = hotPatchRef.current;
+      applyHotPatchState(normalized);
+      const versionLabel = normalized.version ? ` ${formatPatchVersion(normalized.version)}` : '';
+      if (normalized.stage === 'applied') {
+        // 同一补丁重复查到已应用时不重复弹（胶囊常驻明示）；新应用或手动查才提示
+        const isNewlyApplied = !(prev?.stage === 'applied' && prev.version === normalized.version);
+        if (manual || isNewlyApplied) {
+          message.success(`补丁${versionLabel}已应用，重启软件后生效`);
+        }
+      } else if (normalized.stage === 'available') {
+        // 已带 apply:true 仍返回 available = 查到但未应用，顶栏变可点击「应用补丁」胶囊
+        if (manual) {
+          message.info(normalized.message || `发现补丁${versionLabel}，点击顶栏「应用补丁」即可应用`);
+        }
+      } else if (normalized.stage === 'incompatible') {
+        // 与当前整包版本不兼容的补丁用户无从处理（整包更新时会一并带上）：
+        // 自动查只在图标悬停提示里明示不弹警告，手动查才明示原因
+        if (manual) {
+          message.warning(normalized.message || '补丁与当前版本不兼容，已跳过');
+        }
+      } else if (normalized.stage === 'error') {
+        message.warning(normalized.message || '补丁检查失败，请稍后重试');
+      } else if (normalized.stage === 'up-to-date' && manual) {
+        // 与整包手动检查合并成一条「已是最新」，不各弹一条
+        const verLabel = normalized.effectiveVersion
+          ? formatPatchVersion(normalized.effectiveVersion)
+          : `v${wholeVersion || normalized.currentVersion || currentVersionRef.current}`;
+        message.success(`当前已是最新版本 ${verLabel}`);
+      }
+    } catch (err) {
+      console.warn('[AutoUpdate] 补丁检查异常:', err);
+      const errMsg = '补丁检查失败：无法连接本地服务，请稍后重试';
+      applyHotPatchState({ stage: 'error', message: errMsg });
+      message.warning(errMsg);
+    } finally {
+      hotCheckingRef.current = false;
+      setHotChecking(false);
+    }
+  }, [message, applyHotPatchState]);
+
+  /**
+   * 启动时读一次补丁状态：只承接「已应用待重启」（立刻明示胶囊）和生效版本号。
+   * available 不在此承接——整包检查未出结果前不能抢先应用，等整包 up-to-date 后
+   * 由 checkHotPatch 自动应用；error 多为上次残留，也等本轮检查结果说话。
+   * 读取失败不弹提示（随后的 hot-check 会明示），只记日志。
+   */
+  const fetchHotStatus = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/settings/update/hot-status', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const payload = (await resp.json().catch(() => null)) as HotPatchResponse | null;
+      if (!payload || payload.success === false) return;
+      const normalized = normalizeHotPatch(payload.data, payload.message);
+      if (!normalized || hotPatchRef.current) return;
+      if (normalized.stage === 'applied' && normalized.needsRestart !== false) {
+        applyHotPatchState(normalized);
+      } else if (normalized.effectiveVersion) {
+        applyHotPatchState({
+          stage: 'up-to-date',
+          currentVersion: normalized.currentVersion,
+          effectiveVersion: normalized.effectiveVersion,
+        });
+      }
+    } catch (err) {
+      console.warn('[AutoUpdate] 读取补丁状态失败:', err);
+    }
+  }, [applyHotPatchState]);
 
   const triggerCheck = useCallback(async (manual = false) => {
     const shell = getUpdaterShell();
@@ -259,14 +446,21 @@ export const MandatoryUpdateGuard: React.FC = () => {
         setHasUpdate(true);
         void fetchReleaseMeta();
       } else if (payload.stage === 'up-to-date') {
+        const wasManual = manualCheckRef.current;
+        manualCheckRef.current = false;
         // 待装包还在，只是复核后没有更新的版本：恢复「下载完成」态。
         // 不恢复的话界面会被降级成「重试更新」，已下载的更新被藏起来。
         if (hasUpdateRef.current && prevStage === 'downloaded' && downloadedStageRef.current) {
           stageRef.current = 'downloaded';
           setStatus(downloadedStageRef.current);
-        }
-        if (manualCheckRef.current) {
-          manualCheckRef.current = false;
+          if (wasManual) {
+            message.success(`当前已是最新版本 v${payload.version || currentVersionRef.current}`);
+          }
+        } else if (!hasUpdateRef.current) {
+          // 整包无新版才顺带查补丁：自动每会话一次，手动每次都查；
+          // 手动的「已是最新」提示等补丁结果合并成一条（checkHotPatch 内弹）
+          void checkHotPatch(wasManual, payload.version);
+        } else if (wasManual) {
           message.success(`当前已是最新版本 v${payload.version || currentVersionRef.current}`);
         }
       } else if (payload.stage === 'error') {
@@ -289,6 +483,8 @@ export const MandatoryUpdateGuard: React.FC = () => {
       }
       if (info.isPackaged) {
         setIsPackaged(true);
+        // 先读补丁状态：上次已应用待重启的补丁立刻在顶栏明示，不等整包检查
+        void fetchHotStatus();
         bootTimer = window.setTimeout(() => {
           void triggerCheck(false);
         }, 2000);
@@ -316,16 +512,178 @@ export const MandatoryUpdateGuard: React.FC = () => {
         document.removeEventListener('visibilitychange', handleResumeCheck);
       }
     };
-  }, [triggerCheck, fetchReleaseMeta, message]);
+  }, [triggerCheck, fetchReleaseMeta, fetchHotStatus, checkHotPatch, message]);
 
   if (!isPackaged) {
     return null;
   }
 
-  // 0. 暂无新版本（常驻「检查更新」图标按钮，样式与右侧 GitHub/主题按钮对齐，点击可手动检查）
+  // 0. 暂无整包新版本：同一入口按补丁状态明示（已应用待重启 / 可应用 / 失败重试），
+  //    无补丁动态时是常驻「检查更新」图标按钮（样式与右侧 GitHub/主题按钮对齐，
+  //    点击手动检查整包，查完无新版顺带查补丁）
   if (!hasUpdate) {
-    const isChecking = status.stage === 'checking';
-    const idleTip = isChecking ? '正在检查更新...' : `检查更新（当前 v${currentVersion}）`;
+    const isChecking = status.stage === 'checking' || hotChecking;
+    const hotVersionLabel = hotPatch?.version ? formatPatchVersion(hotPatch.version) : '';
+
+    const hotPopover = (title: string, footer: string) => (
+      <div style={{ width: 316, maxWidth: '80vw' }}>
+        <div
+          style={{
+            paddingBottom: 10,
+            marginBottom: 10,
+            borderBottom: '1px solid var(--ds-border)',
+          }}
+        >
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ds-text-primary)' }}>{title}</div>
+          {hotPatch?.baseVersion && (
+            <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginTop: 2 }}>
+              适用于 v{hotPatch.baseVersion}
+            </div>
+          )}
+        </div>
+        <div style={{ maxHeight: 260, overflowY: 'auto', paddingRight: 4 }}>
+          <ReleaseNotesView notes={hotPatch?.releaseNotes || ''} />
+        </div>
+        <div
+          style={{
+            marginTop: 10,
+            paddingTop: 8,
+            borderTop: '1px solid var(--ds-border)',
+            fontSize: 11.5,
+            color: 'var(--ds-text-tertiary)',
+          }}
+        >
+          {footer}
+        </div>
+      </div>
+    );
+
+    const hotCapsuleStyle: React.CSSProperties = {
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      height: 22,
+      padding: '0 10px',
+      borderRadius: 999,
+      fontSize: 11.5,
+      fontWeight: 600,
+      lineHeight: 1,
+      whiteSpace: 'nowrap',
+      flexShrink: 0,
+      transition: 'opacity 150ms ease, transform 120ms ease',
+    };
+
+    // 0a. 补丁已应用、重启生效：悬停看版本号与更新说明，点击只提示、不强制重启
+    if (hotPatch?.stage === 'applied' && hotPatch.needsRestart !== false) {
+      return (
+        <Popover
+          content={hotPopover(
+            hotVersionLabel ? `补丁 ${hotVersionLabel} 已应用` : '补丁已应用',
+            '重启软件后生效。不会强制重启，可继续写作，方便时再重启即可',
+          )}
+          trigger="hover"
+          placement="bottomRight"
+          mouseEnterDelay={0.12}
+          mouseLeaveDelay={0.2}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              message.success(
+                `补丁${hotVersionLabel ? ` ${hotVersionLabel}` : ''}已应用，重启软件后生效（不会强制重启）`,
+              );
+            }}
+            style={{
+              ...hotCapsuleStyle,
+              border: '1px solid var(--ds-success-border)',
+              background: 'var(--ds-success-bg)',
+              color: 'var(--ds-success)',
+              cursor: 'pointer',
+            }}
+          >
+            补丁已应用 · 重启生效
+          </button>
+        </Popover>
+      );
+    }
+
+    // 0b. 查到补丁但未应用：可点击应用（应用后同样重启生效）
+    if (hotPatch?.stage === 'available') {
+      return (
+        <Popover
+          content={hotPopover(
+            hotVersionLabel ? `发现补丁 ${hotVersionLabel}` : '发现可用补丁',
+            hotPatch.message || '点击「应用补丁」立即应用，应用后重启软件生效',
+          )}
+          trigger="hover"
+          placement="bottomRight"
+          mouseEnterDelay={0.12}
+          mouseLeaveDelay={0.2}
+        >
+          <button
+            type="button"
+            disabled={hotChecking}
+            onClick={() => void checkHotPatch(true)}
+            style={{
+              ...hotCapsuleStyle,
+              border: 'none',
+              background: 'var(--ds-success)',
+              color: 'var(--ds-text-inverse)',
+              fontSize: 12,
+              cursor: hotChecking ? 'wait' : 'pointer',
+              opacity: hotChecking ? 0.8 : 1,
+            }}
+          >
+            {hotChecking ? '应用中...' : '应用补丁'}
+          </button>
+        </Popover>
+      );
+    }
+
+    // 0c. 补丁检查/应用失败：原因已 message.warning 明示，这里常驻重试入口（整包先行再补丁）
+    if (hotPatch?.stage === 'error') {
+      const errorTip = hotPatch.message || '补丁检查失败，点击重试';
+      return (
+        <Tooltip title={errorTip} placement="bottomRight">
+          <button
+            type="button"
+            disabled={isChecking}
+            onClick={() => void triggerCheck(true)}
+            aria-label={errorTip}
+            style={{
+              ...hotCapsuleStyle,
+              padding: '0 8px',
+              border: '1px solid var(--ds-warning-border)',
+              background: 'var(--ds-warning-bg)',
+              color: 'var(--ds-text-secondary)',
+              fontWeight: 500,
+              cursor: isChecking ? 'wait' : 'pointer',
+            }}
+          >
+            {isChecking ? (
+              <SyncOutlined spin style={{ fontSize: 11 }} />
+            ) : (
+              <ReloadOutlined style={{ fontSize: 11 }} />
+            )}
+            <span>重试补丁</span>
+          </button>
+        </Tooltip>
+      );
+    }
+
+    // 0d. 无补丁动态：常驻检查更新图标；悬停提示带上补丁生效版本 / 不兼容说明
+    const patchNote =
+      hotPatch?.stage === 'incompatible'
+        ? `；${hotPatch.message || '补丁与当前版本不兼容，已跳过'}`
+        : hotPatch?.effectiveVersion && hotPatch.effectiveVersion !== currentVersion
+          ? `，补丁 ${formatPatchVersion(hotPatch.effectiveVersion)}`
+          : '';
+    const idleTip = isChecking
+      ? hotChecking && status.stage !== 'checking'
+        ? '正在检查补丁...'
+        : '正在检查更新...'
+      : `检查更新（当前 v${currentVersion}${patchNote}）`;
     return (
       <Tooltip title={idleTip} placement="bottomRight" mouseEnterDelay={0.35}>
         <button

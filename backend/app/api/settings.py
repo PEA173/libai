@@ -1106,6 +1106,33 @@ async def check_for_updates_feed(req: UpdateFeedCheckRequest):
     return {"success": True, "data": res.model_dump()}
 
 
+class HotPatchCheckRequest(BaseModel):
+    apply: bool = True
+
+
+@router.get("/api/settings/update/hot-status")
+async def hot_patch_status():
+    """热补丁状态：整包版本/已应用补丁/是否待重启（界面明示用）。"""
+    from app.services.updater import hotpatch_status
+
+    return {"success": True, "data": hotpatch_status()}
+
+
+@router.post("/api/settings/update/hot-check")
+async def hot_patch_check(req: HotPatchCheckRequest):
+    """查 Worker hot-meta，有同基线小补丁则下载→验签→应用。
+
+    整包优先：前端只在整包无新版时调本端点。失败如实返回 stage=error。
+    """
+    import asyncio
+
+    from app.services.updater import check_and_apply_hot_patch
+
+    data = await asyncio.to_thread(check_and_apply_hot_patch, req.apply)
+    return {"success": data.get("stage") != "error", "data": data,
+            "message": data.get("message") or ""}
+
+
 @router.post("/api/settings/update/apply", dependencies=[Depends(require_destructive_auth)])
 async def apply_update_package(file: UploadFile = File(...)):
     """上传并应用 .lzhupd 增量差分更新包"""
@@ -1136,8 +1163,12 @@ async def apply_update_package(file: UploadFile = File(...)):
             pass
 
     try:
-        from app.core.paths import ROOT_DIR
-        res = LzhUpdater.apply_bundle(tmp_path, ROOT_DIR, current_version=CURRENT_APP_VERSION)
+        from app.services.updater import hotpatch_install_root
+
+        res = LzhUpdater.apply_bundle(
+            tmp_path, hotpatch_install_root(),
+            current_version=CURRENT_APP_VERSION, enforce_patch_whitelist=True,
+        )
         _record_update("completed", "更新包已应用")
         return {"success": True, "data": res}
     except (UpdateVerificationError, UpdateApplyError) as err:

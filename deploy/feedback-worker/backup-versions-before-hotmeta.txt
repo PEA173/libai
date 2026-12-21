@@ -1,0 +1,66 @@
+﻿
+ 鉀咃笍 wrangler 4.176.2
+鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+Version ID:  8d714a63-861f-4069-a07f-70fb4c59c735
+Created:     2026-11-22T00:23:51.148Z
+Author:      915376513@qq.com
+Source:      Upload
+Tag:         -
+Message:     -
+
+Version ID:  947439f9-d77d-4f32-bdd8-d493ab0d0ca8
+Created:     2026-11-22T00:28:05.490Z
+Author:      915376513@qq.com
+Source:      Upload
+Tag:         -
+Message:     -
+
+Version ID:  d35100b5-2c75-4a66-9f0b-7ddff91274e6
+Created:     2026-11-22T00:34:02.636Z
+Author:      915376513@qq.com
+Source:      Unknown (version_upload)
+Tag:         -
+Message:     Add secret: RESEND_API_KEY
+
+Version ID:  b3c5d8a7-384d-4b6a-baf9-5590d83571d9
+Created:     2026-11-22T00:48:31.489Z
+Author:      915376513@qq.com
+Source:      Upload
+Tag:         -
+Message:     -
+
+Version ID:  0b6c0cca-4d04-4ec2-9911-fb799d1c3149
+Created:     2026-11-22T10:38:07.412Z
+Author:      915376513@qq.com
+Source:      Upload
+Tag:         -
+Message:     -
+
+Version ID:  fb1fa13d-9d67-4857-98bd-8321a33fa8ba
+Created:     2026-11-22T10:39:50.962Z
+Author:      915376513@qq.com
+Source:      Unknown (version_upload)
+Tag:         -
+Message:     Add secret: GITHUB_READ_TOKEN
+
+Version ID:  e30b0fc6-96b0-4dce-a73c-be62440421e7
+Created:     2026-12-03T02:59:19.765Z
+Author:      915376513@qq.com
+Source:      Unknown (version_upload)
+Tag:         -
+Message:     Deleted Secret binding GITHUB_READ_TOKEN
+
+Version ID:  e310d810-7ae0-4f7b-8161-cfd7bc71139d
+Created:     2026-12-03T03:34:40.764Z
+Author:      915376513@qq.com
+Source:      Upload
+Tag:         -
+Message:     -
+
+Version ID:  c6ab7bdd-5d66-431a-87b6-6fbed4248ee1
+Created:     2026-12-03T03:37:55.860Z
+Author:      915376513@qq.com
+Source:      Upload
+Tag:         -
+Message:     -
+

@@ -206,6 +206,8 @@ async function startPackagedBackendIfNeeded() {
       LIZUI_EXPORTS_DIR: exportsDir,
       LZH_WEB_STATIC: 'on',
       LZH_WEB_DIST: frontendDist,
+      // 后端热更新兼容判断的版本真源（冻结版读不到 desktop/package.json）
+      LZH_APP_VERSION: app.getVersion(),
       LIBAI_DESKTOP_EXE: app.getPath('exe'),
       PYTHONIOENCODING: 'utf-8',
     },
