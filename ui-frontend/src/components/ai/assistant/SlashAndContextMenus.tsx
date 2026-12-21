@@ -16,14 +16,7 @@ export interface SlashAndContextMenusProps {
   onExecuteSlashCommand: (name: string) => void;
   onSelectCustomCommand: (prompt: string) => void;
 
-  // # 上下文选择器菜单
-  showContextPicker: boolean;
-  contextPickerIdx: number;
-  contextPickerOptions: Array<{ id: string; title: string; desc: string; icon: string }>;
-  onSelectContextPickerIdx: (idx: number) => void;
-  onSelectContextPickerItem: (item: any) => void;
-
-  // @ 标签页共享与专家角色提及菜单
+  // @ 标签页共享菜单（专家角色已下线）
   showMentionMenu: boolean;
   mentionIdx: number;
   mentionOptions: Array<{
@@ -31,7 +24,7 @@ export interface SlashAndContextMenusProps {
     name: string;
     desc: string;
     icon: string;
-    kind?: 'tab' | 'expert';
+    kind?: 'tab';
     tabKey?: string;
     isCurrent?: boolean;
     alreadyShared?: boolean;
@@ -50,11 +43,6 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
   onSelectSlashIdx,
   onExecuteSlashCommand,
   onSelectCustomCommand,
-  showContextPicker,
-  contextPickerIdx,
-  contextPickerOptions,
-  onSelectContextPickerIdx,
-  onSelectContextPickerItem,
   showMentionMenu,
   mentionIdx,
   mentionOptions,
@@ -154,51 +142,7 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
           document.body
         )}
 
-      {/* # 上下文选择器菜单 - 使用 Portal 渲染 (Item 6 & 8 对标 TRAE / Cursor) */}
-      {showContextPicker &&
-        createPortal(
-          <div
-            className="ai-slash-menu-portal"
-            style={{
-              position: 'fixed',
-              bottom: window.innerHeight - slashMenuPos.top + 8,
-              left: slashMenuPos.left,
-              width: Math.min(slashMenuPos.width, 380),
-              zIndex: DS_Z.slashMenu,
-            }}
-          >
-            <div className="ai-slash-menu">
-              <div className="ai-slash-menu-title">
-                <span>
-                  📎 引用上下文{' '}
-                  <span style={{ fontWeight: 400, opacity: 0.5 }}>
-                    ↑↓ 导航 · Enter 插入 · Esc 关闭
-                  </span>
-                </span>
-              </div>
-              {contextPickerOptions.map((opt, idx) => (
-                <div
-                  key={opt.id}
-                  className={`ai-slash-menu-item ${idx === contextPickerIdx ? 'ai-slash-menu-item-active' : ''}`}
-                  onMouseEnter={() => onSelectContextPickerIdx(idx)}
-                  onClick={() => onSelectContextPickerItem(opt as any)}
-                >
-                  <span className="ai-slash-menu-icon">{opt.icon}</span>
-                  <div className="ai-slash-menu-text">
-                    <span className="ai-slash-menu-name">{opt.title}</span>
-                    <span className="ai-slash-menu-desc">{opt.desc}</span>
-                  </div>
-                </div>
-              ))}
-              {contextPickerOptions.length === 0 && (
-                <div className="ai-slash-menu-empty">没有匹配的上下文资源</div>
-              )}
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* @ 添加打开的标签页 & 提及专家角色菜单 - 使用 Portal 渲染 */}
+      {/* @ 添加打开的标签页菜单 - 使用 Portal 渲染 */}
       {showMentionMenu &&
         createPortal(
           <div
@@ -214,7 +158,7 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
             <div className="ai-slash-menu">
               <div className="ai-slash-menu-title">
                 <span>
-                  📑 添加标签页 / 提及专家{' '}
+                  📑 添加标签页{' '}
                   <span style={{ fontWeight: 400, opacity: 0.5 }}>
                     ↑↓ 导航 · Enter 选择 · Esc 关闭
                   </span>
@@ -223,7 +167,6 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
               {mentionOptions.map((opt, idx) => {
                 const prevOpt = idx > 0 ? mentionOptions[idx - 1] : null;
                 const showTabHeader = opt.kind === 'tab' && (!prevOpt || prevOpt.kind !== 'tab');
-                const showExpertHeader = opt.kind !== 'tab' && prevOpt?.kind === 'tab';
                 return (
                   <React.Fragment key={opt.id}>
                     {showTabHeader && (
@@ -238,21 +181,6 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
                         打开的标签页（点击分享到对话）
                       </div>
                     )}
-                    {showExpertHeader && (
-                      <>
-                        <div className="ai-slash-menu-divider" />
-                        <div
-                          style={{
-                            padding: '4px 10px 2px',
-                            fontSize: 10,
-                            fontWeight: 600,
-                            color: 'var(--ds-text-tertiary)',
-                          }}
-                        >
-                          专家角色
-                        </div>
-                      </>
-                    )}
                     <div
                       className={`ai-slash-menu-item ${idx === mentionIdx ? 'ai-slash-menu-item-active' : ''}`}
                       onMouseEnter={() => onSelectMentionIdx(idx)}
@@ -261,7 +189,7 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
                       <span className="ai-slash-menu-icon">{opt.icon}</span>
                       <div className="ai-slash-menu-text">
                         <span className="ai-slash-menu-name">
-                          {opt.kind === 'tab' ? opt.name : `@${opt.name}`}
+                          {opt.name}
                         </span>
                         <span className="ai-slash-menu-desc">{opt.desc}</span>
                       </div>
@@ -284,7 +212,7 @@ export const SlashAndContextMenus: React.FC<SlashAndContextMenusProps> = ({
                 );
               })}
               {mentionOptions.length === 0 && (
-                <div className="ai-slash-menu-empty">没有匹配的标签页或专家角色</div>
+                <div className="ai-slash-menu-empty">没有匹配的标签页</div>
               )}
             </div>
           </div>,

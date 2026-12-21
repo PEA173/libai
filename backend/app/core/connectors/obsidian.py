@@ -744,7 +744,13 @@ class ObsidianConnector(BaseConnector):
             )
             self.store.index_delete(self.connector_id, self.binding_id, old_rel)
             moved.append({"from": old_rel, "to": new_rel, "libai_id": libai_id})
-        return {"ok": True, "from_scope": src, "to_scope": dst, "moved": moved}
+        binding_updated = 0
+        if self.scope_key == src:
+            binding_updated = self.store.update_binding_scope(self.binding_id, dst)
+            if binding_updated:
+                self.scope_key = dst
+        return {"ok": True, "from_scope": src, "to_scope": dst,
+                "moved": moved, "binding_updated": binding_updated}
 
 
 __all__ = [

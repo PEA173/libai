@@ -50,7 +50,7 @@ const SkillEntryGlobal: React.FC = () => {
 
   if (keys.length === 0) return null;
   return (
-    <div style={{ marginLeft: 4, display: 'inline-flex', alignItems: 'center' }}>
+    <div style={{ marginLeft: 4, display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
       <SkillSettingButton featureKey={keys} variant="header" />
     </div>
   );

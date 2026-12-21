@@ -702,12 +702,12 @@ async def system_install(software: str, package_manager: str = "") -> str:
 _last_update_check: float = 0
 _UPDATE_INTERVAL = 6 * 3600  # 6 小时
 
-async def check_and_update() -> Dict[str, Any]:
-    """检查并更新 Agent-Reach 仓库(git pull)。"""
+async def check_and_update(force: bool = False) -> Dict[str, Any]:
+    """检查并更新 Agent-Reach 仓库(git pull)。force=True 为手动触发，绕过 6 小时节流。"""
     global _last_update_check
     import time
     now = time.time()
-    if now - _last_update_check < _UPDATE_INTERVAL:
+    if not force and now - _last_update_check < _UPDATE_INTERVAL:
         return {"status": "skipped", "reason": "not_due"}
     _last_update_check = now
     try:

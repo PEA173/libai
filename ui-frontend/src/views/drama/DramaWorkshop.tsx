@@ -269,7 +269,7 @@ export default function DramaWorkshop() {
         size="small"
         style={{ marginTop: 16 }}
         title={`项目（${projects.length}）`}
-        extra={<Button size="small" loading={loadingList} onClick={() => void loadProjects()}>刷新</Button>}
+        extra={<Button size="small" autoInsertSpace={false} loading={loadingList} onClick={() => void loadProjects()}>刷新</Button>}
       >
         {!loadingList && projects.length === 0 ? (
           <EmptyState icon="library" title="还没有项目 —— 用上方表单选一个输入源立项" size="compact" />

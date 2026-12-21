@@ -38,7 +38,8 @@ async def test_ai_audit_unparseable_reply_reports_no_score(monkeypatch):
     assert payload["data"]["available"] is False
     assert payload["data"]["audit_results"] == []
     assert payload["data"]["overall_score"] is None
-    assert payload["message"] == "暂无评分"
+    assert payload["message"] == "未评分（暂无评分）"
+    assert payload["data"]["score_status"] == "unparsed"
     assert payload["reason"]
 
 

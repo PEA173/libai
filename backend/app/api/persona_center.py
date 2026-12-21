@@ -127,6 +127,20 @@ async def author_profile_put(body: Optional[dict] = Body(None)):
     return {"profile": profile, "markdown": markdown}
 
 
+@router.post("/author-profile/guide")
+async def author_profile_guide(body: Optional[dict] = Body(None)):
+    """首次引导卡：action=complete 保存三项（可部分空）/ skip 别再问。"""
+    from app.core import author_profile as ap
+
+    b = body or {}
+    if str(b.get("action") or "") == "skip":
+        profile = await asyncio.to_thread(ap.skip_guide)
+    else:
+        profile = await asyncio.to_thread(
+            ap.complete_guide, b.get("fields") or {})
+    return {"profile": profile}
+
+
 @router.get("/author-profile/versions")
 async def author_profile_versions(limit: int = 30):
     from app.core import author_profile as ap

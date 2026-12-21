@@ -500,9 +500,17 @@ export interface CoverRecord {
   texture_preset?: string;
 }
 
+function assertCoverOk(res: any, what: string): void {
+  // 后端业务失败是 HTTP 200 + code:1，拦截器不抛；不查就假成功
+  if (res && typeof res === 'object' && 'code' in res && res.code !== 0) {
+    throw new Error(res.message || `${what}失败`);
+  }
+}
+
 export async function listCoverRecords(novelId?: string): Promise<CoverRecord[]> {
   const params = novelId ? `?novel_id=${encodeURIComponent(novelId)}` : '';
   const res = await client.get<any>(`/cover/records${params}`);
+  assertCoverOk(res, '读取封面记录');
   return res?.data ?? [];
 }
 
@@ -519,12 +527,15 @@ export async function saveCoverRecord(record: {
   target_platforms?: string; font_id?: string; layout_override?: string; texture_preset?: string;
 }): Promise<{ id: string } | null> {
   const res = await client.post<any>('/cover/records', record);
-  return res?.data ?? null;
+  assertCoverOk(res, '保存封面记录');
+  if (!res?.data?.id) throw new Error('保存封面记录失败：后端没回记录编号');
+  return res.data;
 }
 
 export async function deleteCoverRecord(recordId: string): Promise<boolean> {
   const res: any = await client.delete(`/cover/records/${recordId}`);
-  return res?.code === 0;
+  assertCoverOk(res, '删除封面记录');
+  return true;
 }
 
 export async function clearCoverRecords(novelId?: string, all = false): Promise<boolean> {
@@ -533,7 +544,8 @@ export async function clearCoverRecords(novelId?: string, all = false): Promise<
     ? `?novel_id=${encodeURIComponent(novelId)}`
     : all ? '?all=true' : '';
   const res: any = await client.delete(`/cover/records${params}`);
-  return res?.code === 0;
+  assertCoverOk(res, '清空封面记录');
+  return true;
 }
 
 
@@ -544,5 +556,8 @@ export async function trainCoverStylePreset(params: {
   model_id?: string;
 }): Promise<CoverStylePreset> {
   const res: any = await aiClient.post('/cover/style-presets/train', params);
-  return (res?.data ?? res) as CoverStylePreset;
+  assertCoverOk(res, '训练风格预设');
+  const preset = (res?.data ?? res) as CoverStylePreset;
+  if (!preset?.id) throw new Error('训练风格预设失败：后端没回预设');
+  return preset;
 }

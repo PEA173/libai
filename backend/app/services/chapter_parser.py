@@ -461,6 +461,84 @@ def parse_chapters(text: str) -> Tuple[List[Dict], str]:
     return parsed_chapters, synopsis
 
 
+
+def extract_epub_text_from_bytes(file_bytes: bytes) -> Tuple[str, str]:
+    """EPUB 提取纯文本（书架严查1 新增）：标准库 zip + XML，零新依赖。
+
+    按 OPF spine 顺序读各 XHTML，块级标签转换行、去脚本样式；
+    返回 (全文, dc:title 书名)。结构损坏抛 ValueError 明示，不静默空导入。
+    """
+    import html as _html
+    import io
+    import posixpath
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(file_bytes))
+    except Exception as e:
+        raise ValueError(f"EPUB 文件损坏，无法打开：{e}")
+    names = set(zf.namelist())
+    if 'META-INF/container.xml' not in names:
+        raise ValueError("EPUB 缺少 META-INF/container.xml，不是有效的 EPUB 文件")
+    try:
+        container = ET.fromstring(zf.read('META-INF/container.xml'))
+    except Exception as e:
+        raise ValueError(f"EPUB container.xml 解析失败：{e}")
+    opf_path = ''
+    for el in container.iter():
+        if el.tag.endswith('rootfile') and el.get('full-path'):
+            opf_path = el.get('full-path')
+            break
+    if not opf_path or opf_path not in names:
+        raise ValueError("EPUB 找不到内容清单（OPF），文件可能损坏")
+    try:
+        opf = ET.fromstring(zf.read(opf_path))
+    except Exception as e:
+        raise ValueError(f"EPUB 内容清单解析失败：{e}")
+    base = posixpath.dirname(opf_path)
+    book_title = ''
+    manifest = {}
+    spine_ids = []
+    for el in opf.iter():
+        tag = el.tag.rsplit('}', 1)[-1]
+        if tag == 'title' and el.text and not book_title:
+            book_title = el.text.strip()
+        elif tag == 'item' and el.get('id') and el.get('href'):
+            manifest[el.get('id')] = el.get('href')
+        elif tag == 'itemref' and el.get('idref'):
+            spine_ids.append(el.get('idref'))
+    if not spine_ids:
+        raise ValueError("EPUB 没有可读章节（spine 为空）")
+    parts = []
+    for idref in spine_ids:
+        href = manifest.get(idref)
+        if not href:
+            continue
+        href = _html.unescape(href).split('#')[0]
+        path = posixpath.normpath(posixpath.join(base, href)) if base else href
+        if path not in names:
+            continue
+        raw = zf.read(path)
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            text, _enc = detect_encoding(raw)
+        text = re.sub(r'<head[^>]*>.*?</head>', '', text, flags=re.S | re.I)
+        text = re.sub(r'<(script|style)[^>]*>.*?</\1>', '', text, flags=re.S | re.I)
+        text = re.sub(r'<br\s*/?>', '\n', text, flags=re.I)
+        text = re.sub(r'</(p|h[1-6]|div|li|tr|blockquote)>', '\n\n', text, flags=re.I)
+        text = re.sub(r'<[^>]+>', '', text)
+        text = _html.unescape(text)
+        text = re.sub(r'[ \t\u3000]+', ' ', text)
+        text = re.sub(r'\n{3,}', '\n\n', text).strip()
+        if text:
+            parts.append(text)
+    if not parts:
+        raise ValueError("EPUB 里没有提取到正文内容")
+    return '\n\n'.join(parts), book_title
+
+
 def parse_file_to_chapters(
     file_bytes: bytes,
     filename: str,
@@ -470,7 +548,7 @@ def parse_file_to_chapters(
     """
     从上传的文件字节流解析章节。
 
-    支持 .txt / .md / .docx 格式。
+    支持 .txt / .md / .docx / .epub 格式。
 
     Args:
         file_bytes: 文件原始字节
@@ -492,6 +570,12 @@ def parse_file_to_chapters(
         # DOCX 格式（内部为 UTF-8 XML，不受 encoding 参数影响）
         text = extract_docx_text_from_bytes(file_bytes)
         logger.info(f"[文件导入] DOCX 解析完成，文本长度: {len(text)} 字符")
+    elif file_ext == '.epub':
+        # EPUB：按 spine 顺序提取正文，书名优先用 EPUB 内 dc:title
+        text, epub_title = extract_epub_text_from_bytes(file_bytes)
+        if epub_title:
+            file_title = epub_title
+        logger.info(f"[文件导入] EPUB 解析完成，文本长度: {len(text)} 字符")
     elif file_ext in ('.txt', '.md', ''):
         # TXT / MD 格式 — 显式编码优先，否则多编码自动检测
         if encoding:
@@ -514,7 +598,7 @@ def parse_file_to_chapters(
             else:
                 logger.warning("[文件导入] 编码检测失败，使用 latin-1 fallback")
     else:
-        raise ValueError(f"不支持的文件格式: {file_ext}（仅支持 .txt / .md / .docx）")
+        raise ValueError(f"不支持的文件格式: {file_ext}（仅支持 .txt / .md / .docx / .epub）")
 
     if not text.strip():
         raise ValueError("文件内容为空")

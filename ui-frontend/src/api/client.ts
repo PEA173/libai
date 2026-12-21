@@ -62,7 +62,7 @@ function isDestructiveRequest(config: InternalAxiosRequestConfig): boolean {
   // 功能漏修复批2：GET 导出全部项目包同样只认设备密钥
   if (method === 'get') return /sync\/lan\/pack(?:\?|$)/.test(url);
   if (method !== 'post') return false;
-  return /(?:settings\/mobile\/(?:tunnel\/(?:start|stop|pin|auto-start)|features|public-url|lan-remote|preferred-ip|test-url)|settings\/update\/apply|batch-delete|audit-clear|audit\/clear|memory\/clear|data\/clear|gene-blocks\/clear|preferences\/settings\/reset|key-pools\/reset|local-models\/(?:delete|cleanup)|import\/delete-document|import-file|cleanup-failed|\/remove\/|ai\/model-config\/reveal-key|ai\/agent-reach\/update|sync\/webdav\/(?:upload|download|test)|sync\/lan\/toggle|ranking\/font-health\/rebuild|obsidian\/(?:vault\/config|sync\/export))(?:\?|$)/.test(url);
+  return /(?:settings\/mobile\/(?:tunnel\/(?:start|stop|pin|auto-start)|features|public-url|lan-remote|preferred-ip|test-url)|settings\/update\/apply|batch-delete|audit-clear|audit\/clear|memory\/clear|data\/clear|gene-blocks\/clear|preferences\/settings\/reset|key-pools\/reset|local-models\/(?:delete|cleanup)|import\/delete-document|import-file|cleanup-failed|\/remove\/|ai\/model-config\/reveal-key|ai\/agent-reach\/update|health\/db\/maintenance|sync\/webdav\/(?:upload|download|test)|sync\/lan\/toggle|ranking\/font-health\/rebuild|obsidian\/(?:vault\/config|sync\/(?:export|import)))(?:\?|$)/.test(url);
 }
 
 // 请求拦截器（async：删除请求首次发出前可能需要先取本机设备密钥）

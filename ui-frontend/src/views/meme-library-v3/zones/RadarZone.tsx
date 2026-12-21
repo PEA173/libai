@@ -8,7 +8,8 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Spin, Empty, Alert } from 'antd';
+import { Spin, Alert } from 'antd';
+import { EmptyState } from '../../../design-system/feedback';
 import { meme3Api } from '../../../api/meme3';
 import { mechanismLabel } from '../mechanics/mappings';
 import RadarFocusCard from '../RadarFocusCard';
@@ -163,8 +164,8 @@ const RadarZone: React.FC = () => {
   const total = items.forming.length + items.confirmed.length + items.legacy.length;
   if (total === 0) {
     return (
-      <div className="ds-panel">
-        <Empty description="暂无值得关注的现象。先到「梗分析台」上传市场内容，识别出真正有认知机制的现象才会出现在雷达。" />
+      <div className="ds-panel" style={{ padding: '16px 24px' }}>
+        <EmptyState icon="trending" title="暂无值得关注的现象" description="先到「梗分析台」上传市场内容，识别出真正有认知机制的现象才会出现在雷达。" />
       </div>
     );
   }

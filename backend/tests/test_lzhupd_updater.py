@@ -223,7 +223,10 @@ async def test_update_http_endpoints():
         chk_resp = await client.get("/api/settings/update/check")
         assert chk_resp.status_code == 200
         chk_data = chk_resp.json()
-        assert chk_data["success"] is True
+        # 铁律：该端点不联网未检查，不许报 success/has_update=False 冒充已检查
+        assert chk_data["success"] is False
+        assert chk_data["data"]["checked"] is False
+        assert chk_data["data"]["has_update"] is None
         assert "current_version" in chk_data["data"]
 
         # 2. 基于 Feed 查询

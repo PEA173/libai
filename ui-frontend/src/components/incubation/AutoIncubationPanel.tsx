@@ -1,101 +1,68 @@
 /**
- * AutoIncubationPanel - AI 全自动孵化启动台（Phase 1）
- *
- * 挂在「创作来源」阶段：一键跑完 分类与标签 → 书名与简介（书名→简介）→
- * 世界观 → 金手指 → 核心人设 → 主线大纲 的生成流水线。
- * - 每步结果写入 ai_content[stage].generated（AI 版本），不覆盖用户内容；
- * - 支持 暂停 / 继续 / 单步重新生成；失败步骤可单独重试；
- * - 「采纳」按钮把该步结果写入对应阶段内容（fields/蓝图），并记录 user_versions。
+ * AutoIncubationPanel - AI 全自动孵化（真自动）
+ * 一次点击跑完：生成→质检→不合格自动重生成→自动写入各阶段。
+ * 无手动继续/采纳；降级步明示原因；熔炼蓝图覆盖步标「熔炼蓝图」不重复生成。
  */
 import React, { useState } from 'react';
 import { Button, Tag, Alert, Spin, Tooltip, Modal, Input, message } from 'antd';
 import {
-  RobotOutlined,
-  PlayCircleOutlined,
-  PauseCircleOutlined,
-  ReloadOutlined,
-  CheckOutlined,
-  LoadingOutlined,
-  EditOutlined,
+  RobotOutlined, PlayCircleOutlined, PauseCircleOutlined,
+  ReloadOutlined, CheckOutlined, LoadingOutlined, EditOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
-import { useAutoIncubation, AUTO_STEP_ORDER, SHORT_AUTO_STEP_ORDER, formatStageResult } from '@/hooks/useAutoIncubation';
+import {
+  useAutoIncubation, AUTO_STEP_GROUPS, SHORT_AUTO_STEP_GROUPS, formatStageResult,
+} from '@/hooks/useAutoIncubation';
 import { adoptAiResult } from '@/utils/incubationAdopt';
 import { stageLabel } from '@/constants/incubationStages';
 import { useFusionStore } from '@/stores/useFusionStore';
 
-interface AutoIncubationPanelProps {
+interface Props {
   project: IncubationProject;
   isDark: boolean;
   autoSave: ReturnType<typeof useAutoSaveIncubation>;
 }
 
-/**
- * 步骤显示名：书名与简介是合并 UI 阶段（数据层分 title/intro 两个 key），
- * 不能直接读 INCUBATION_STAGE_MAP['intro']（不存在，会崩）；统一走 stageLabel 兜底，
- * 并给两步加子标签区分。
- */
 function stepLabel(stage: IncubationStageKey, isShort = false): string {
-  if (isShort) {
-    if (stage === 'title') return '标题与导语 · 标题';
-    if (stage === 'intro') return '标题与导语 · 开篇导语';
-    if (stage === 'characters') return '核心人设与冲突';
-    if (stage === 'outline') return '节拍与反转大纲';
-  }
-  if (stage === 'title') return '书名与简介 · 书名';
-  if (stage === 'intro') return '书名与简介 · 简介';
+  if (stage === 'category') return '定位';
+  if (stage === 'title') return isShort ? '标题' : '书名';
+  if (stage === 'intro') return isShort ? '导语' : '简介';
   return stageLabel(stage);
 }
 
-export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ project, isDark, autoSave }) => {
+export const AutoIncubationPanel: React.FC<Props> = ({ project, isDark, autoSave }) => {
   const isShort = project.blueprint?.story_length === 'short';
-  const activeStepOrder = isShort ? SHORT_AUTO_STEP_ORDER : AUTO_STEP_ORDER;
+  const groups = isShort ? SHORT_AUTO_STEP_GROUPS : AUTO_STEP_GROUPS;
+  const order = groups.flatMap((g) => g.stages);
   const { state, start, pause, resume, regenerate } = useAutoIncubation({ project, autoSave });
-  const { status, currentIndex, results, error } = state;
+  const { status, currentIndex, results, stepInfo, error } = state;
   const running = status === 'running';
-  const fusionSession = useFusionStore((s) => s.session);
   const fusionBlueprint = useFusionStore((s) => s.blueprint);
   const [editingStage, setEditingStage] = useState<IncubationStageKey | null>(null);
   const [editDraft, setEditDraft] = useState('');
 
-  /** 获取某步的最新可采纳结果（优先本次会话内存结果，回退项目持久化的 AI 版本 / generated） */
-  const getStepResult = (stage: IncubationStageKey) => {
+  const getText = (stage: IncubationStageKey): string => {
     const r = results[stage];
-    if (r) return r;
-    const generated = project.ai_content?.[stage]?.generated;
-    const versions = project.ai_versions?.[stage];
-    const latestVer = Array.isArray(versions) && versions.length > 0 ? versions[versions.length - 1] : null;
-    const text = (generated || latestVer?.content || '').trim();
-    if (!text) return null;
-    // 刷新后带回结构化字段，采纳才能真写进 fields（旧数据无字段时
-    // adoptAiResult 从格式化文本解析，解析不出会明说未写入）
-    return { stage, text, fields: project.ai_content?.[stage]?.generated_fields, degraded: false };
+    if (r) return formatStageResult(stage, r);
+    return String(project.ai_content?.[stage]?.accepted || project.ai_content?.[stage]?.generated || '').trim();
   };
+  const degradedSteps = order.filter((st) => stepInfo[st]?.outcome === 'degraded');
+  const doneCount = order.filter((st) => stepInfo[st] || getText(st)).length;
 
-  /** 某步是否已生成（hook 结果或项目 AI 版本历史） */
-  const stepDone = (stage: IncubationStageKey): boolean =>
-    Boolean(getStepResult(stage));
-  const stepRunning = (i: number): boolean => running && currentIndex === i;
-
-  /** 采纳某步结果 → 写入对应阶段（用户确认，AI 不覆盖用户内容） */
-  const handleAdopt = (stage: IncubationStageKey) => {
-    const r = getStepResult(stage);
-    if (!r) return;
-    const content = formatStageResult(stage, r);
-    const { written } = adoptAiResult({ project, stage, content, fields: r.fields, source: 'adopt_ai', autoSave });
-    if (written.length > 0) {
-      message.success(`已采纳到「${stepLabel(stage, isShort)}」（写入 ${written.length} 个字段）`);
-    } else {
-      message.warning(`「${stepLabel(stage, isShort)}」未能解析出可写入字段，原文已留草稿，请到该阶段手动填写`);
-    }
-  };
+  const statusTag = status === 'done'
+    ? (degradedSteps.length ? <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>已跑完 · {degradedSteps.length} 步降级</Tag>
+      : <Tag color="green" style={{ margin: 0, fontSize: 11 }}>已跑完并写入各阶段</Tag>)
+    : status === 'running'
+      ? <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>自动生成中 {doneCount}/{order.length}</Tag>
+      : status === 'paused'
+        ? <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>已暂停（原因见下）</Tag>
+        : <Tag style={{ margin: 0, fontSize: 11 }}>未开始</Tag>;
 
   return (
     <section
       style={{
-        borderRadius: 12,
-        border: '1px solid var(--ds-border)',
+        borderRadius: 12, border: '1px solid var(--ds-border)',
         background: isDark ? 'var(--ds-surface)' : 'var(--ds-bg-container)',
         padding: '14px 16px 16px',
       }}
@@ -103,233 +70,128 @@ export const AutoIncubationPanel: React.FC<AutoIncubationPanelProps> = ({ projec
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
         <RobotOutlined style={{ color: 'var(--ds-primary)' }} />
-        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--ds-text-primary)' }}>
-          AI 全自动孵化
-        </span>
-        <Tag
-          color={status === 'done' ? 'green' : status === 'running' ? 'blue' : status === 'paused' ? 'orange' : 'default'}
-          style={{ margin: 0, fontSize: 11 }}
-        >
-          {status === 'done' ? '已完成' : status === 'running' ? '生成中' : status === 'paused' ? '已暂停' : '未开始'}
-        </Tag>
-        {(fusionBlueprint || fusionSession) && (
-          <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-            已关联百书熔炉{fusionBlueprint ? '蓝图' : '原料'}
-          </Tag>
+        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--ds-text-primary)' }}>AI 全自动孵化</span>
+        {statusTag}
+        {fusionBlueprint && (
+          <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>熔炼蓝图已覆盖的步不重复生成</Tag>
         )}
         {running && <Spin size="small" />}
       </div>
 
-      {/* 步骤进度条 */}
+      {/* 合并步骤组 */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
-        {activeStepOrder.map((stage, i) => {
-          const done = stepDone(stage);
-          const isRunning = stepRunning(i);
+        {groups.map((g) => {
+          const infos = g.stages.map((st) => stepInfo[st]);
+          const isRunning = running && g.stages.includes(order[currentIndex]);
+          const allDone = g.stages.every((st) => stepInfo[st] || getText(st));
+          const hasDegraded = infos.some((i) => i?.outcome === 'degraded');
+          const tip = g.stages.map((st) => {
+            const i = stepInfo[st];
+            if (!i) return `${stepLabel(st, isShort)}：未跑`;
+            const base = i.outcome === 'fusion' ? '熔炼蓝图落盘'
+              : i.outcome === 'skipped' ? '已有内容跳过'
+              : i.outcome === 'degraded' ? `降级：${i.issues.join('；')}`
+              : `质检通过${i.attempts > 1 ? `（第 ${i.attempts} 次）` : ''}`;
+            return `${stepLabel(st, isShort)}：${base}`;
+          }).join('\n');
           return (
-            <Tooltip key={stage} title={stepLabel(stage, isShort)}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  padding: '3px 8px',
-                  borderRadius: 12,
-                  fontSize: 11.5,
-                  border: `1px solid ${
-                    isRunning
-                      ? 'var(--ds-primary)'
-                      : done
-                        ? 'var(--ds-success-border)'
-                        : 'var(--ds-border)'
-                  }`,
-                  background: isRunning
-                    ? 'var(--ds-primary-bg)'
-                    : done
-                      ? 'var(--ds-success-bg)'
-                      : 'transparent',
-                  color: isRunning ? 'var(--ds-primary)' : done ? 'var(--ds-success)' : isDark ? 'var(--ds-text-tertiary)' : 'var(--ds-text-secondary)',
-                }}
-              >
-                {isRunning ? <LoadingOutlined /> : done ? <CheckOutlined /> : <span>{i + 1}</span>}
-                {stepLabel(stage)}
+            <Tooltip key={g.label} title={<span style={{ whiteSpace: 'pre-line' }}>{tip}</span>}>
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: 4, padding: '3px 8px',
+                borderRadius: 12, fontSize: 11.5,
+                border: `1px solid ${isRunning ? 'var(--ds-primary)' : hasDegraded ? 'var(--ds-warning-border, #faad14)' : allDone ? 'var(--ds-success-border)' : 'var(--ds-border)'}`,
+                background: isRunning ? 'var(--ds-primary-bg)' : allDone ? 'var(--ds-success-bg)' : 'transparent',
+                color: isRunning ? 'var(--ds-primary)' : allDone ? 'var(--ds-success)' : 'var(--ds-text-secondary)',
+              }}>
+                {isRunning ? <LoadingOutlined /> : hasDegraded ? <WarningOutlined /> : allDone ? <CheckOutlined /> : null}
+                {g.label}
               </div>
             </Tooltip>
           );
         })}
       </div>
 
-      {/* 操作区 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-        {status === 'idle' || status === 'done' ? (
-          <Button
-            type="primary"
-            icon={<PlayCircleOutlined />}
-            onClick={start}
-          >
-            {status === 'done' ? '全部已生成 · 重新开始' : '开始全自动孵化'}
-          </Button>
-        ) : running ? (
-          <Button icon={<PauseCircleOutlined />} onClick={pause}>
-            暂停
-          </Button>
-        ) : (
-          <Button type="primary" icon={<PlayCircleOutlined />} onClick={resume}>
-            继续生成
+        {status === 'idle' && (
+          <Button type="primary" icon={<PlayCircleOutlined />} onClick={start}>
+            一键全自动孵化（生成→质检→自动写入）
           </Button>
         )}
-        {activeStepOrder.some(stepDone) && !running && (
-          <Button
-            onClick={() => {
-              let count = 0;
-              const unwritten: string[] = [];
-              for (const st of activeStepOrder) {
-                const r = getStepResult(st);
-                if (!r) continue;
-                const content = formatStageResult(st, r);
-                const { written } = adoptAiResult({ project, stage: st, content, fields: r.fields, source: 'adopt_ai', autoSave });
-                if (written.length > 0) count += 1;
-                else unwritten.push(stepLabel(st, isShort));
-              }
-              if (count > 0) message.success(`已将 ${count} 个阶段结果写入对应字段，可随时切到各阶段继续修改`);
-              if (unwritten.length > 0) {
-                message.warning(`${unwritten.join('、')} 未能解析出可写入字段，原文已留草稿，请到对应阶段手动填写`);
-              }
-            }}
-          >
-            一键全部采纳到各阶段
-          </Button>
+        {status === 'done' && (
+          <Button icon={<ReloadOutlined />} onClick={start}>全部重新生成</Button>
         )}
-        {error && (
-          <span style={{ fontSize: 12, color: 'var(--ds-error)' }}>{error}</span>
+        {running && <Button icon={<PauseCircleOutlined />} onClick={pause}>暂停</Button>}
+        {status === 'paused' && (
+          <Button type="primary" icon={<PlayCircleOutlined />} onClick={resume}>从这一步继续</Button>
         )}
+        {error && <span style={{ fontSize: 12, color: 'var(--ds-error)' }}>{error}</span>}
       </div>
 
-      {/* 单步操作：查看/修改 / 采纳 / 重新生成 */}
-      {activeStepOrder.some(stepDone) && (
+      {degradedSteps.length > 0 && (
+        <Alert
+          type="warning" showIcon style={{ borderRadius: 8, padding: '6px 12px', fontSize: 11.5, marginBottom: 8 }}
+          description={degradedSteps.map((st) =>
+            `${stepLabel(st, isShort)}降级（重试 ${stepInfo[st]?.attempts} 次仍不合格，已写入）：${stepInfo[st]?.issues.join('；')}`,
+          ).join('。')}
+        />
+      )}
+
+      {/* 已写入步：查看/修改/单步重生成（无采纳按钮，结果已自动写入） */}
+      {order.some((st) => getText(st)) && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-          {activeStepOrder.filter(stepDone).map((stage) => {
-            const r = getStepResult(stage);
-            const preview = r ? formatStageResult(stage, r).slice(0, 60) : '';
-            return (
-              <div
-                key={stage}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '5px 10px',
-                  borderRadius: 8,
-                  border: '1px solid var(--ds-border)',
-                  background: isDark ? 'var(--ds-surface)' : 'var(--ds-bg-layout)',
-                }}
-              >
-                <Tooltip title={preview || stepLabel(stage)}>
-                  <span style={{ fontSize: 11.5, color: isDark ? 'var(--ds-text-tertiary)' : 'var(--ds-text-secondary)', whiteSpace: 'nowrap' }}>
-                    {stepLabel(stage)}
-                  </span>
-                </Tooltip>
-                {r && (
-                  <>
-                    <Button
-                      size="small"
-                      icon={<EditOutlined />}
-                      disabled={running}
-                      onClick={() => {
-                        setEditingStage(stage);
-                        setEditDraft(formatStageResult(stage, r));
-                      }}
-                      style={{ fontSize: 11 }}
-                    >
-                      修改
-                    </Button>
-                    <Button size="small" type="primary" ghost icon={<CheckOutlined />} disabled={running} onClick={() => handleAdopt(stage)} style={{ fontSize: 11 }}>
-                      采纳
-                    </Button>
-                  </>
-                )}
-                <Button size="small" icon={<ReloadOutlined />} disabled={running} onClick={() => regenerate(stage)} style={{ fontSize: 11 }}>
-                  重生成
-                </Button>
-              </div>
-            );
-          })}
+          {order.filter((st) => getText(st)).map((stage) => (
+            <div key={stage} style={{
+              display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px',
+              borderRadius: 8, border: '1px solid var(--ds-border)',
+              background: isDark ? 'var(--ds-surface)' : 'var(--ds-bg-layout)',
+            }}>
+              <Tooltip title={getText(stage).slice(0, 120)}>
+                <span style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap' }}>
+                  {stepLabel(stage, isShort)}
+                  {stepInfo[stage]?.outcome === 'fusion' ? ' · 熔炼蓝图' : ''}
+                  {stepInfo[stage]?.outcome === 'degraded' ? ' · 降级' : ''}
+                </span>
+              </Tooltip>
+              <Button size="small" icon={<EditOutlined />} disabled={running} style={{ fontSize: 11 }}
+                onClick={() => { setEditingStage(stage); setEditDraft(getText(stage)); }}>
+                修改
+              </Button>
+              <Button size="small" icon={<ReloadOutlined />} disabled={running} style={{ fontSize: 11 }}
+                onClick={() => regenerate(stage)}>
+                重生成
+              </Button>
+            </div>
+          ))}
         </div>
       )}
 
       <Alert
-        type="info"
-        showIcon
-        description="全自动孵化会自动读取百书熔炉原料与蓝图。生成结果保存在「AI 版本」中，可点「修改」手动微调后再「采纳」写入各阶段，也可随时切到对应阶段继续编辑。"
+        type="info" showIcon
+        description="点一次自动跑完：每步过合同质检，不合格自动重生成（最多 3 次），合格自动写入对应阶段；重试仍不合格会写入并标降级原因。熔炼蓝图已有的世界观/人设/大纲直接落盘，不重复生成。已有正式内容的步跳过不覆盖。"
         style={{ borderRadius: 8, padding: '6px 12px', fontSize: 11.5 }}
       />
 
       <Modal
-        title={editingStage ? `修改「${stepLabel(editingStage)}」生成内容` : '修改生成内容'}
+        title={editingStage ? `修改「${stepLabel(editingStage, isShort)}」` : '修改'}
         open={Boolean(editingStage)}
         onCancel={() => setEditingStage(null)}
         width={640}
         footer={[
           <Button key="cancel" onClick={() => setEditingStage(null)}>取消</Button>,
-          <Button
-            key="save"
-            onClick={() => {
-              if (!editingStage) return;
-              autoSave.schedule({
-                ai_content: {
-                  ...project.ai_content,
-                  [editingStage]: {
-                    ...project.ai_content?.[editingStage],
-                    generated: editDraft,
-                  },
-                },
-              });
-              message.success('已保存修改');
-              setEditingStage(null);
-            }}
-          >
-            仅保存修改
-          </Button>,
-          <Button
-            key="adopt"
-            type="primary"
-            onClick={() => {
-              if (!editingStage) return;
-              const r = getStepResult(editingStage);
-              autoSave.schedule({
-                ai_content: {
-                  ...project.ai_content,
-                  [editingStage]: {
-                    ...project.ai_content?.[editingStage],
-                    generated: editDraft,
-                  },
-                },
-              });
-              const { written } = adoptAiResult({
-                project,
-                stage: editingStage,
-                content: editDraft,
-                fields: r?.fields,
-                source: 'adopt_ai',
-                autoSave,
-              });
-              if (written.length > 0) {
-                message.success(`已保存修改并采纳到「${stepLabel(editingStage)}」`);
-              } else {
-                message.warning('已保存修改，但未能解析出可写入字段，原文已留草稿');
-              }
-              setEditingStage(null);
-            }}
-          >
-            保存并采纳到该阶段
-          </Button>,
+          <Button key="save" type="primary" onClick={() => {
+            if (!editingStage) return;
+            const r = results[editingStage];
+            const { written } = adoptAiResult({
+              project, stage: editingStage, content: editDraft,
+              fields: r?.fields, source: 'adopt_ai', autoSave,
+            });
+            if (written.length) message.success(`已保存并写入「${stepLabel(editingStage, isShort)}」`);
+            else message.warning('已保存草稿，未能解析出可写入字段');
+            setEditingStage(null);
+          }}>保存并写入该阶段</Button>,
         ]}
       >
-        <Input.TextArea
-          rows={12}
-          value={editDraft}
-          onChange={(e) => setEditDraft(e.target.value)}
-          placeholder="在此手动修改 AI 生成的内容..."
-        />
+        <Input.TextArea rows={12} value={editDraft} onChange={(e) => setEditDraft(e.target.value)} />
       </Modal>
     </section>
   );

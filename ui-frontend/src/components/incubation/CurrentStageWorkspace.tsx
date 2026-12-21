@@ -402,7 +402,7 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
             description={
               checkReport.passed && !aiBlocked
                 ? isShort
-                  ? '短篇核心设定检查已过。可在下方直接流式生成完整短篇成稿，并在线阅读、手动修改、单节重写或导出，无需转为正式作品。'
+                  ? '短篇核心设定检查已过。可在下方直接流式生成完整短篇成稿，并在线阅读、手动修改、单节重写、导出，或送编辑器继续改。'
                   : '各阶段内容检查已过。完成下方质量检查后，可一键创建正式作品并直接进入创作中心。'
                 : `还有 ${(gateReasons ?? checkReport.blocking).length} 项检查没过：${(gateReasons ?? checkReport.blocking).map((r) => `${r.module}：${r.message}`).join('；')}。补齐前不能${isShort ? '生成完整成稿' : '标记完成或创建正式作品'}，点下方问题可直达修改。`
             }
@@ -526,7 +526,16 @@ export const CurrentStageWorkspace: React.FC<CurrentStageWorkspaceProps> = ({
           {!isShort && <ProseQualityPanel project={project} isDark={isDark} title="成品质感检查" autoSave={autoSave} />}
           {/* 短篇第 4 步：直接在孵化工作区内生成、阅读、修改与导出完整短篇成稿（不转正式作品）；长篇保留创建正式作品卡片 */}
           {isShort ? (
-            <ShortDraftPanel project={project} isDark={isDark} autoSave={autoSave} gateReasons={gateReasons ?? checkReport.blocking} onGotoStage={onGotoStage} />
+            <ShortDraftPanel
+              project={project}
+              isDark={isDark}
+              autoSave={autoSave}
+              gateReasons={gateReasons ?? checkReport.blocking}
+              onGotoStage={onGotoStage}
+              onSendToEditor={() => void handleCreateNovel()}
+              sendingToEditor={creating}
+              linkedNovelId={project.status === 'completed_linked' ? (project.linked_novel_id ?? undefined) : undefined}
+            />
           ) : (
           <div
             style={{

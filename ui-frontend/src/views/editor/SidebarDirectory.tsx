@@ -10,7 +10,7 @@
  * 5. 标题智能清洗（去除重复的"第xxx章"前缀）
  */
 import React, { memo, useRef, useCallback, useEffect, useState, useMemo } from 'react';
-import { Button, Tree, Popconfirm, Tooltip, Input } from 'antd';
+import { Button, Tree, Popconfirm, Input } from 'antd';
 import { PlusOutlined, DeleteOutlined, EditOutlined, SearchOutlined, RollbackOutlined } from '@ant-design/icons';
 import { novelApi, type RecycleChapterItem } from '@/api/novel';
 
@@ -24,15 +24,13 @@ export interface SidebarDirectoryProps {
   onRenameChapter: (chapterId: string, newTitle: string) => void;
   /** 拖拽章节重新排序 */
   onReorderChapters?: (dragKey: string, targetKey: string, dropPosition: number) => void;
-  /** 在指定章节之后新建章节（中间插入） */
-  onAddChapterAfter: (chapterId: string) => void;
   /** 最近删除的章节标题（存在时展示撤回入口） */
   lastDeletedTitle?: string;
   onRestoreDeleted?: () => void;
   /** 当前作品 id：给了才展示「已删除章节」回收站区（B-01） */
   novelId?: string;
   /** 回收站恢复成功后回调（父级重载章节列表） */
-  onChaptersRestored?: () => void;
+  onChaptersRestored?: (restoredChapterId?: string) => void;
   theme: {
     border: string;
     activeBg: string;
@@ -54,7 +52,6 @@ const SidebarDirectory = memo(function SidebarDirectory({
   onDeleteChapter,
   onRenameChapter,
   onReorderChapters,
-  onAddChapterAfter,
   lastDeletedTitle,
   onRestoreDeleted,
   novelId,
@@ -160,8 +157,8 @@ const SidebarDirectory = memo(function SidebarDirectory({
 
     const wordCount = typeof node.wordCount === 'number' ? node.wordCount : 0;
     const wordCountBadge = (
-      <Tooltip title={`本章实际字数：${wordCount.toLocaleString()} 字`}>
         <span
+          title={`本章实际字数：${wordCount.toLocaleString()} 字`}
           style={{
             fontSize: 11,
             color: wordCount > 0 ? theme.textTertiary : 'var(--ds-text-disabled)',
@@ -169,17 +166,13 @@ const SidebarDirectory = memo(function SidebarDirectory({
             marginRight: 2,
             flexShrink: 0,
             userSelect: 'none',
+            whiteSpace: 'nowrap',
+            fontVariantNumeric: 'tabular-nums',
           }}
         >
-          {wordCount >= 10000
-            ? `${(wordCount / 10000).toFixed(1)}万`
-            : wordCount >= 1000
-            ? `${(wordCount / 1000).toFixed(1)}k`
-            : wordCount > 0
-            ? `${wordCount}`
-            : '0'}
+          {/* 字数精确到个位（用户 2026-12-21 要求，不用 2.3k 约数） */}
+          {`${wordCount.toLocaleString()}字`}
         </span>
-      </Tooltip>
     );
 
     const titleNode = (
@@ -211,35 +204,14 @@ const SidebarDirectory = memo(function SidebarDirectory({
           gap: 4,
           width: '100%',
           paddingRight: 4,
+          position: 'relative',
         }}
       >
         {titleNode}
         {wordCountBadge}
-        <Tooltip title="在此后新建章节">
           <span
             role="button"
-            tabIndex={-1}
-            onClick={(e) => { e.stopPropagation(); onAddChapterAfter(key); }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: isSelected ? theme.accent : theme.textTertiary,
-              fontSize: 11,
-              height: 18,
-              minWidth: 18,
-              flexShrink: 0,
-              cursor: 'pointer',
-              borderRadius: 3,
-            }}
-            className={`vram-tree-action-btn ${isSelected ? 'is-selected' : ''}`}
-          >
-            <PlusOutlined />
-          </span>
-        </Tooltip>
-        <Tooltip title="修改章节名">
-          <span
-            role="button"
+            title="修改章节名"
             tabIndex={-1}
             onClick={(e) => {
               e.stopPropagation();
@@ -258,12 +230,12 @@ const SidebarDirectory = memo(function SidebarDirectory({
               flexShrink: 0,
               cursor: 'pointer',
               borderRadius: 3,
+              position: 'absolute', right: 24, top: '50%', transform: 'translateY(-50%)',
             }}
             className={`vram-tree-action-btn ${isSelected ? 'is-selected' : ''}`}
           >
             <EditOutlined />
           </span>
-        </Tooltip>
         <Popconfirm
           title={`确认删除「${String(node.title)}」？`}
           description="删除后可在下方「已删除章节」里恢复"
@@ -272,9 +244,9 @@ const SidebarDirectory = memo(function SidebarDirectory({
           cancelButtonProps={{ size: 'small' }}
           onConfirm={() => onDeleteChapter(key)}
         >
-          <Tooltip title="删除章节">
             <span
               role="button"
+              title="删除章节"
               tabIndex={-1}
               onClick={(e) => e.stopPropagation()}
               style={{
@@ -288,17 +260,16 @@ const SidebarDirectory = memo(function SidebarDirectory({
                 flexShrink: 0,
                 cursor: 'pointer',
                 borderRadius: 3,
-                marginLeft: 2,
+                position: 'absolute', right: 2, top: '50%', transform: 'translateY(-50%)',
               }}
               className={`vram-tree-action-btn ${isSelected ? 'is-selected' : ''}`}
             >
               <DeleteOutlined />
             </span>
-          </Tooltip>
         </Popconfirm>
       </span>
     );
-  }, [onDeleteChapter, onRenameChapter, onAddChapterAfter, selectedChapter, editingKey, editValue, commitRename,
+  }, [onDeleteChapter, onRenameChapter, selectedChapter, editingKey, editValue, commitRename,
       theme.textPrimary, theme.accent, theme.textTertiary]);
   useEffect(() => {
     return scrollToSelected();
@@ -337,26 +308,31 @@ const SidebarDirectory = memo(function SidebarDirectory({
     >
       {/* 章节行悬停时展开编辑/删除/插入按钮（默认不占宽度，避免窄侧栏裁切章节名与字数）；选中行改用浅色高亮，保持文字与图标清晰可读 */}
       <style>{`
+        /* 悬停按钮覆盖式显示：只改透明度、不改宽度。
+           旧版 width 0->18px，滚动时行从鼠标下经过逐行展开/收起，
+           章名与字数被反复挤压重排，是目录滚动卡顿的主因之一。 */
         .vram-tree-action-btn {
           opacity: 0;
-          width: 0;
-          min-width: 0 !important;
-          overflow: hidden;
+          width: 18px;
+          min-width: 18px !important;
           margin-left: 0 !important;
           pointer-events: none;
           transition: opacity 0.12s ease;
+          background: var(--ds-surface, #ffffff); box-shadow: 0 0 0 2px var(--ds-surface, #ffffff);
+          z-index: 1;
         }
         .ant-tree-treenode:hover .vram-tree-action-btn,
         .ant-tree-node-content-wrapper:hover .vram-tree-action-btn,
         .vram-tree-title:hover .vram-tree-action-btn {
           opacity: 1;
-          width: 18px;
-          min-width: 18px !important;
           pointer-events: auto;
         }
 
         /* 目录整体左移：层级选择器权重覆盖 antd 默认样式，无需强制提权 */
-        .vram-dir-tree.ant-tree .ant-tree-treenode { width: 100%; }
+        /* 行高固定 28px，与下方 Tree itemHeight=28 一致：
+           旧版 itemHeight=34 而实际行高 28，虚拟列表按 34 算位置，
+           滚动时落点/滚动条/滚到选中章全部错位、画面跳动。 */
+        .vram-dir-tree.ant-tree .ant-tree-treenode { width: 100%; height: 28px; min-height: 28px; }
         .vram-dir-tree.ant-tree .ant-tree-treenode .ant-tree-indent { display: none; }
         .vram-dir-tree.ant-tree .ant-tree-treenode .ant-tree-switcher { display: none; }
         .vram-dir-tree.ant-tree .ant-tree-treenode .ant-tree-node-content-wrapper {
@@ -381,10 +357,12 @@ const SidebarDirectory = memo(function SidebarDirectory({
         .vram-dir-tree.ant-tree .ant-tree-title { flex: 1 1 auto; min-width: 0; display: flex; }
       `}</style>
 
-      {/* 目录章节关键字快速搜索过滤 */}
-      {treeData.length > 5 && (
+      {/* 目录章节关键字快速搜索过滤：统一显示，5章以内也显示，
+          不让用户猜搜索框为什么不见了 */}
+      {(
         <div className="flex-none px-3 pt-2 pb-2">
           <Input
+            aria-label="搜索章节"
             placeholder="搜索章节 (Esc清空)..."
             allowClear
             size="small"
@@ -406,10 +384,18 @@ const SidebarDirectory = memo(function SidebarDirectory({
         </div>
       )}
 
-      {/* 章节列表区域 */}
+      {/* 章节列表区域：只让 Tree 虚拟列表自己滚（唯一滚动条）。
+          外层再 overflow-y-auto 会与虚拟列表的滚动条并排出现双滚动条；
+          pb 也会让 Tree 高度超出可视区。底部新建/回收站是 flex-none 固定区，
+          列表滚到底能看到最后一章，不被裁。 */}
+      {filterKeyword.trim() && filteredTreeData.length === 0 && (
+        <div className="flex-none px-3 pb-2" style={{ fontSize: 12, color: theme.textTertiary }}>
+          没有匹配「{filterKeyword.trim()}」的章节
+        </div>
+      )}
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-0 overflow-y-auto px-2 pb-4"
+        className="flex-1 min-h-0 overflow-hidden px-2"
       >
         <Tree
           ref={treeRef}
@@ -417,10 +403,21 @@ const SidebarDirectory = memo(function SidebarDirectory({
           treeData={filteredTreeData}
           selectedKeys={[selectedChapter]}
           draggable={!editingKey && !filterKeyword ? { icon: false, nodeDraggable: () => true } : false}
+          // 章节是平级列表：只许拖到行间缝隙（前/后），不许「拖进某一章」
+          // （dropPosition=0）。不禁的话拖到行身中部会被判成拖进，
+          // 落点与指示线不一致、看起来错位一格。
+          allowDrop={({ dropPosition }: any) => dropPosition !== 0}
           onDrop={(info: any) => {
             const dragKey = String(info.dragNode.key);
             const dropKey = String(info.node.key);
-            onReorderChapters?.(dragKey, dropKey, info.dropPosition);
+            // antd/rc-tree 的 info.dropPosition 是绝对值（目标序号 -1/0/+1），
+            // 不是相对的 -1/0/1：直接传给编辑器按相对值算，落点必然错位。
+            // 用 info.node.pos（形如 "0-4"）里的序号换算回相对值再传。
+            const posIdx = Number(String(info.node.pos || '').split('-').pop());
+            const relative = Number.isFinite(posIdx)
+              ? info.dropPosition - posIdx
+              : info.dropPosition;
+            onReorderChapters?.(dragKey, dropKey, relative);
           }}
           onSelect={(keys) => {
             // 点击已选节点时忽略 deselect，防止高亮丢失
@@ -432,7 +429,7 @@ const SidebarDirectory = memo(function SidebarDirectory({
           style={{ background: 'transparent' }}
           virtual={true}
           height={containerHeight}
-          itemHeight={34}
+          itemHeight={28}
           titleRender={titleRender}
         />
       </div>
@@ -493,7 +490,7 @@ function ChapterRecycleSection({
   theme: SidebarDirectoryProps['theme'];
   /** 章节数变化（删/增章）时重读计数 */
   refreshKey: number;
-  onRestored?: () => void;
+  onRestored?: (restoredChapterId?: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<RecycleChapterItem[] | null>(null);
@@ -579,7 +576,7 @@ function ChapterRecycleSection({
                 style={{ fontSize: 12, padding: 0 }}
                 onClick={() => void act(it.id, async () => {
                   await novelApi.restoreRecycleChapter(novelId, it.id);
-                  onRestored?.();
+                  onRestored?.(it.chapterId);
                 }, '恢复失败，请重试')}
               >
                 恢复

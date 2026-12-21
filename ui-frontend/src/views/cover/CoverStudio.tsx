@@ -37,6 +37,7 @@ import { coverFailureKindFromError } from './coverFailureKind';
 import { generateText2Image, analyzeCoverStyle, generateCoverV2, generateCoverPrompt, coverDirector, getCoverStylePresets, trainCoverStylePreset } from '../../api/cover';
 import type { CoverRatio, CoverQuality, CreationMode, CoverConcept, StyleData, CompositionData, CoverStylePreset, CoverTitleZoneCheck } from '../../api/cover';
 import { sdEngineApi, type SDEngineStatus } from '../../api/sdEngine';
+import { describeCoverModelMissing } from './coverModelMissing';
 import {
   renderProceduralCoverDataUrl,
   buildJinjiangFontRegistryText,
@@ -444,6 +445,49 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   }, [models, sdStatus]);
   const [selectedModel, setSelectedModel] = useState<string | undefined>(undefined);
 
+  /* 质量环 P0-4：无生图模型时明示缺什么 + 一键补齐（下载引擎/模型/启动），
+     补齐动作走既有 sd-engine 接口，进度与失败都明示，不静默消失。 */
+  const [sdFixing, setSdFixing] = useState(false);
+  const [sdFixMsg, setSdFixMsg] = useState('');
+  const cloudImageCount = models.filter((m) => (m.capabilities || []).includes('image')).length;
+  const coverMissing = describeCoverModelMissing(sdStatus, cloudImageCount);
+  const handleCoverModelFix = useCallback(async () => {
+    if (coverMissing.action === 'none') {
+      navigate('/settings/local-engine');
+      return;
+    }
+    setSdFixing(true);
+    setSdFixMsg('');
+    try {
+      if (coverMissing.action === 'download-binary') {
+        const r = await sdEngineApi.downloadBinary(sdStatus?.recommendedBinaryVariant || 'auto');
+        setSdFixMsg(r.success
+          ? '本地生图引擎已开始下载，下载进度在「本地推理引擎」设置页；下完再回来点一键下载模型。'
+          : `引擎下载未启动：${r.message || '后端未返回原因'}`);
+      } else if (coverMissing.action === 'download-model') {
+        const r = await sdEngineApi.downloadModel(coverMissing.recommendedModelId);
+        setSdFixMsg(r.success
+          ? `推荐模型${coverMissing.recommendedModelName ? `（${coverMissing.recommendedModelName}）` : ''}已开始下载，进度在「本地推理引擎」设置页；下完点一键启动即可生图。`
+          : `模型下载未启动：${r.message || '后端未返回原因'}`);
+      } else if (coverMissing.action === 'start-engine') {
+        const modelPath = sdStatus?.scannedModels?.[0]?.path || '';
+        if (!modelPath) {
+          setSdFixMsg('没找到可启动的本地模型文件，请去「本地推理引擎」设置页选择模型。');
+          return;
+        }
+        const r = await sdEngineApi.start({ modelPath, lowVram: sdStatus?.lowVramRecommended });
+        setSdStatus(r.status);
+        setSdFixMsg(r.success ? '本地生图已启动，可以生成封面了。' : `本地生图启动失败：${r.message || '后端未返回原因'}`);
+      }
+      const st = await sdEngineApi.status().catch(() => null);
+      if (st) setSdStatus(st);
+    } catch (e: any) {
+      setSdFixMsg(`一键补齐失败：${e?.response?.data?.detail || e?.message || String(e)}。可去「本地推理引擎」设置页手动处理。`);
+    } finally {
+      setSdFixing(false);
+    }
+  }, [coverMissing, navigate, sdStatus]);
+
   /* ===== 风格分析/Director模型选择 =====
    * T-255：参考图分析要模型「看得见图」，所以分析模型只从声明了 vision 的模型里选；
    * 本机一个都没有时，界面上不下拉、不假装能分析（见 COVER_ANALYZE_NO_VISION_REASON）。
@@ -476,6 +520,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
   const [quality, setQuality] = useState<CoverQuality>('high');
   // 风格可控 + 种子复现
   const [stylePresets, setStylePresets] = useState<CoverStylePreset[]>([]);
+  const [stylePresetsError, setStylePresetsError] = useState('');
+  const [stylePresetsReload, setStylePresetsReload] = useState(0);
   const [trainOpen, setTrainOpen] = useState(false);
   const [trainName, setTrainName] = useState('');
   const [trainLoading, setTrainLoading] = useState(false);
@@ -1020,6 +1066,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       setRecords(mapped);
     }).catch((err) => {
       console.warn('[CoverStudio] 加载历史生成记录失败:', err);
+      message.warning('生成记录没取到，左侧记录栏暂时为空（不等于没有记录），稍后刷新重试');
     });
   }, [selectedNovel]);
 
@@ -1061,16 +1108,22 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
 
   useEffect(() => {
     let cancelled = false;
+    setStylePresetsError('');
     getCoverStylePresets()
       .then((list) => {
         if (cancelled) return;
         setStylePresets(list);
         if (list.length && !list.some((p) => p.id === stylePreset)) setStylePreset(list[0].id);
+        if (!list.length) setStylePresetsError('后端返回了空清单');
       })
-      .catch((err) => console.warn('[CoverStudio] 风格预设加载失败', err));
+      .catch((err: any) => {
+        if (cancelled) return;
+        // 加载失败必须上屏明示，不能只打控制台让界面一直转「加载中」
+        setStylePresetsError(err?.response?.data?.detail || err?.message || '未知错误');
+      });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [stylePresetsReload]);
 
   useEffect(() => {
     const vision = pickVisionModels(models);
@@ -1616,7 +1669,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
     } finally {
       setGenerating(false);
     }
-  }, [activeStylePreset, shelfNovels, selectedNovel, titleText, authorText, labelText, quality, message, recordLayoutExtras, recordLayoutFields]);
+  }, [activeStylePreset, shelfNovels, selectedNovel, titleText, authorText, labelText, subtitleText, sealText, fontId, quality, message, recordLayoutExtras, recordLayoutFields]);
 
   /* ===== 生成：晋江零 AI 预设直出程序化画布；其余形态按写描述/用参考图分流 ===== */
   const handleGenerate = useCallback(async (overrideSeed?: number): Promise<boolean> => {
@@ -2298,8 +2351,13 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       message.error(COVER_EXPORT_FAILED);
     }
   }, [displayImage, isLivePresetMode, paintOverlayToCanvas, targetPlatforms]);
-  const handleDeleteRecord = (id: string) => {
-    apiDeleteRecord(id).catch(() => {});
+  const handleDeleteRecord = async (id: string) => {
+    try {
+      await apiDeleteRecord(id);
+    } catch {
+      message.error('删除生成记录失败，记录还在，请重试');
+      return;
+    }
     setRecords(prev => prev.filter((r) => r.id !== id));
     if (previewRecord?.id === id) {
       setPreviewRecord(null);
@@ -2520,7 +2578,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
       className="ds-cover-studio-container"
       style={{
         display: 'flex',
-        gap: 6,
+        gap: 12,
         // 页面本身不再产生第二层滚动：高度吃满父容器，横向溢出裁掉，
         // 只让右侧参数栏内部纵向滚动。
         height: embedded ? 'auto' : '100%',
@@ -2528,7 +2586,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
         width: '100%',
         maxWidth: '100%',
         boxSizing: 'border-box',
-        padding: 0,
+        padding: 12,
         overflow: 'hidden',
         background: s.bg,
       }}
@@ -2580,7 +2638,12 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                     okButtonProps: { danger: true },
                     cancelText: '取消',
                     onOk: async () => {
-                      await apiClearRecords(selectedNovel || undefined, !selectedNovel).catch(() => {});
+                      try {
+                        await apiClearRecords(selectedNovel || undefined, !selectedNovel);
+                      } catch {
+                        message.error('清空生成记录失败，记录还在，请重试');
+                        return;
+                      }
                       setRecords([]);
                       setPreviewRecord(null);
                       setCurrentImage('');
@@ -2750,7 +2813,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
               <Tooltip title="安全区：叠加当前平台裁切安全区辅助线（导出时不包含辅助线）">
                 <Button
                   size="small"
-                  type={showSafeZone ? 'primary' : 'text'}
+                  type={showSafeZone ? 'primary' : 'default'}
                   ghost={showSafeZone}
                   icon={<BorderOuterOutlined />}
                   disabled={!displayImage}
@@ -2799,7 +2862,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 }
               >
                 <Tooltip title="小图压测">
-                  <Button size="small" type="text" icon={<EyeOutlined />} disabled={!displayImage} aria-label="小图压测">
+                  <Button size="small" icon={<EyeOutlined />} disabled={!displayImage} aria-label="小图压测">
                     小图
                   </Button>
                 </Tooltip>
@@ -3353,6 +3416,9 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                               imageUrl: currentImage,
                               fileBaseName: `晋江标准_200x280_${(titleText || 'cover').replace(/[\\/:*?"<>|]/g, '')}`,
                               platforms: ['jinjiang'],
+                              // 与其它导出同一口径：书名/作者叠字必须烧进导出图，
+                              // 否则预览有字、导出的 200×280 没字（paint 内部会跳过已烧字图）
+                              paint: paintOverlayToCanvas,
                             },
                             browserCoverExportIo,
                           );
@@ -3599,14 +3665,29 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   <PictureOutlined />
                 </div>
                 <Text strong style={{ fontSize: 13, color: s.textPrimary }}>还没配置生图模型</Text>
-                <Text style={{
-                  fontSize: 11, color: s.textSecondary, lineHeight: 1.6, textAlign: 'center',
-                }}>
-                  可以先上传一张图片排版，或配置生图模型后让 AI 生成。
-                </Text>
+                <div style={{ fontSize: 11, color: s.textSecondary, lineHeight: 1.7, maxWidth: 300 }}>
+                  <div>现在缺：</div>
+                  {coverMissing.missing.map((m) => (
+                    <div key={m}>· {m}</div>
+                  ))}
+                  <div>补齐任一路径即可 AI 生图；也可以先上传图片排版。</div>
+                </div>
+                {sdFixMsg && (
+                  <div role="status" style={{ fontSize: 11, color: s.textSecondary, lineHeight: 1.6, maxWidth: 300 }}>
+                    {sdFixMsg}
+                  </div>
+                )}
+                <Button
+                  type="primary" size="small" block
+                  icon={<ThunderboltOutlined />}
+                  loading={sdFixing}
+                  onClick={() => void handleCoverModelFix()}
+                >
+                  {coverMissing.actionLabel}
+                </Button>
                 <div style={{ display: 'flex', gap: 6, width: '100%', marginTop: 2 }}>
                   <Button
-                    type="primary" size="small" style={{ flex: 1 }}
+                    size="small" style={{ flex: 1 }}
                     icon={<SettingOutlined />}
                     onClick={() => navigate('/ai/models', { state: { from: 'cover-studio' } })}
                   >
@@ -3614,10 +3695,10 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                   </Button>
                   <Button
                     size="small" style={{ flex: 1 }}
-                    icon={<ThunderboltOutlined />}
+                    icon={<SettingOutlined />}
                     onClick={() => navigate('/settings/local-engine')}
                   >
-                    配置本地生图
+                    本地引擎设置
                   </Button>
                 </div>
                 <Button
@@ -4001,6 +4082,8 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
             {/* T-236：预设的视觉细节已在卡片悬停提示里，这里不再单独占一行说明 */}
             <StylePresetPicker
               presets={stylePresets}
+              loadError={stylePresetsError}
+              onRetryLoad={() => setStylePresetsReload((v) => v + 1)}
               value={stylePreset}
               onChange={(id) => { setStylePreset(id); applyPresetTypography(stylePresets.find((p) => p.id === id)); }}
             />

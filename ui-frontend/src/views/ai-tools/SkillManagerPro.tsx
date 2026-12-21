@@ -541,13 +541,15 @@ export default function SkillManagerPro() {
           width: 7, height: 7, borderRadius: '50%', flex: '0 0 7px',
           background: active ? 'var(--ds-success-500)' : 'var(--ds-neutral-400)',
         }} />
-        <div style={{ width: 210, minWidth: 140 }}>
+        <div style={{ width: 210, flexShrink: 0, minWidth: 0 }}>
           <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {s.name}
           </div>
         </div>
-        <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.label}</Tag>
-        {s.modified && <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>{SKILL_MODIFIED_TAG}</Tag>}
+        <span style={{ width: 88, flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4, overflow: 'hidden' }}>
+          <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.label}</Tag>
+          {s.modified && <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>{SKILL_MODIFIED_TAG}</Tag>}
+        </span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {s.description || '（无描述）'}
@@ -558,12 +560,14 @@ export default function SkillManagerPro() {
             </div>
           )}
         </div>
-        {s.dialogue_available ? (
-          <Switch size="small" checked={active} disabled={s.tier === 'system' || activeUnknown} onChange={(v) => void toggle(s, v)} />
-        ) : (
-          <Tag style={{ margin: 0, fontSize: 11 }}>内部流水线</Tag>
-        )}
-        <Space size={2}>
+        <span style={{ width: 72, flexShrink: 0, display: 'inline-flex', justifyContent: 'center' }}>
+          {s.dialogue_available ? (
+            <Switch size="small" checked={active} disabled={s.tier === 'system' || activeUnknown} onChange={(v) => void toggle(s, v)} />
+          ) : (
+            <Tag style={{ margin: 0, fontSize: 11 }}>内部流水线</Tag>
+          )}
+        </span>
+        <Space size={2} style={{ width: 96, flexShrink: 0, justifyContent: 'flex-end' }}>
           <Tooltip title="详情">
             <Button size="small" type="text" aria-label="详情" icon={<EyeOutlined />} onClick={() => void openDetail(s)} />
           </Tooltip>
@@ -853,12 +857,12 @@ export default function SkillManagerPro() {
               display: 'flex', gap: 10, padding: '7px 12px', fontSize: 11,
               color: 'var(--ds-text-tertiary)', borderBottom: '1px solid var(--ds-border-subtle)',
             }}>
-              <span style={{ width: 7 }} />
-              <span style={{ width: 210 }}>技能名称</span>
-              <span style={{ width: 60 }}>来源</span>
-              <span style={{ flex: 1 }}>用途说明</span>
-              <span style={{ width: 44 }}>开关</span>
-              <span style={{ width: 96 }}>操作</span>
+              <span style={{ width: 7, flexShrink: 0 }} />
+              <span style={{ width: 210, flexShrink: 0 }}>技能名称</span>
+              <span style={{ width: 88, flexShrink: 0 }}>来源</span>
+              <span style={{ flex: 1, minWidth: 0 }}>用途说明</span>
+              <span style={{ width: 72, flexShrink: 0, textAlign: 'center' }}>开关</span>
+              <span style={{ width: 96, flexShrink: 0, textAlign: 'right' }}>操作</span>
             </div>
             {list.map(renderRow)}
           </Card>

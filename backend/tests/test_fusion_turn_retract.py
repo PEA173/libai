@@ -12,7 +12,7 @@ SRC = AI_PY.read_text(encoding="utf-8")
 
 
 def test_read_and_quality_retry_emit_turn_retract_and_clear_parts():
-    assert SRC.count('emit("text_retract", {"scope": "turn"') == 2
+    assert SRC.count('emit("text_retract", {"scope": "turn"') == 3
     assert '"reason": "fusion_read_retry"' in SRC
     assert '"reason": "fusion_quality_retry"' in SRC
     # 质检续轮不再拼分隔线
@@ -50,3 +50,15 @@ def test_replay_single_pass_after_retract():
         {"type": "content", "content": "第二遍方向判断"},
     ]
     assert _replay(events) == "第二遍方向判断"
+
+
+def test_quality_supplement_and_degraded_wiring():
+    # 复测A：扩写缺项只补缺项（保留正文+接缝）、续轮上限2、
+    # 耗尽降级明示+撤卡+quality_issues落库+done degraded
+    assert "_fusion_retry_count < 2" in SRC
+    assert "build_fusion_supplement_prompt" in SRC
+    assert "【质检补齐】" in SRC
+    assert "build_fusion_degraded_notice" in SRC
+    assert "false_readthrough_issues" in SRC
+    assert '"degraded": True' in SRC
+    assert "quality_issues=_fusion_issues" in SRC

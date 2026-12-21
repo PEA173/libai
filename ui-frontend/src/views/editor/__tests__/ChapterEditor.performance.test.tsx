@@ -10,7 +10,8 @@ describe('G-14: 编辑器大字数渲染卡顿与输入重排优化', () => {
 
     expect(cssContent).toContain('.ProseMirror p');
     expect(cssContent).toContain('content-visibility: auto');
-    expect(cssContent).toContain('contain-intrinsic-size: auto 2.5em');
+    // 估高宁高勿低（低估会让滚到底时最后一行被体检条挡半行）
+    expect(cssContent).toContain('contain-intrinsic-size: auto 4.5em');
   });
 
   it('验证 ChapterEditor 中使用 O(1) doc.content.size 追踪删除而非全篇 getText()', () => {

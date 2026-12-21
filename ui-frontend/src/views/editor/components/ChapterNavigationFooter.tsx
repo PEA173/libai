@@ -3,6 +3,17 @@ import { Button } from 'antd';
 import { LeftOutlined, RightOutlined, PlusOutlined } from '@ant-design/icons';
 import type { ThemeColors } from '../editorTypes';
 
+/** 页脚章名与目录同口径：「第{位置}章 + 纯章名」。
+ * 原始标题可能内嵌旧章号（插章/删章后未改名，如排第 2 的章题为「第一章 雨夜车站」），
+ * 直接显示会与目录「第2章 雨夜车站」对不上、看似章号错位。剥掉内嵌序号，按位置重编。 */
+export function chapterNavLabel(position: number, title?: string): string {
+  const plain = (title || '')
+    .replace(/^第\s*[\d一二三四五六七八九十百千零两]+\s*[章话卷]\s*/i, '')
+    .replace(/^chapter\s*\d+\s*/i, '')
+    .trim();
+  return plain ? `第${position}章 ${plain}` : `第${position}章`;
+}
+
 export interface ChapterNavigationFooterProps {
   selectedChapter: string | null;
   chapterList: Array<{ key: string; title?: string }>;
@@ -46,7 +57,7 @@ export const ChapterNavigationFooter: React.FC<ChapterNavigationFooterProps> = (
           }}
           style={{ color: theme.textSecondary }}
         >
-          上一章：{chapterList[currentChapterIndex - 2]?.title || '上一章'}
+          上一章：{chapterNavLabel(currentChapterIndex - 1, chapterList[currentChapterIndex - 2]?.title)}
         </Button>
       ) : (
         <span style={{ fontSize: 12, color: theme.textTertiary }}>已经是第一章</span>
@@ -66,7 +77,7 @@ export const ChapterNavigationFooter: React.FC<ChapterNavigationFooterProps> = (
           }}
           style={{ color: theme.accent }}
         >
-          下一章：{chapterList[currentChapterIndex]?.title || '下一章'} <RightOutlined />
+          下一章：{chapterNavLabel(currentChapterIndex + 1, chapterList[currentChapterIndex]?.title)} <RightOutlined />
         </Button>
       ) : (
         <Button

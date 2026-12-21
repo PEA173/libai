@@ -3,6 +3,8 @@
  *
  * 形态（借竞品交互思路，梨白自研实现）：
  * - 默认右下角圆形悬浮球，布局占宽 0，内容区不再被常驻右栏挤压；
+ * - 编辑器正文纸面在场时自动避让纸面（挪到纸面外空带，两侧无空带贴边半球），
+ *   用户亲手拖到纸面上则本张纸面内尊重；
  * - 按住拖动改位置（位置持久化在 useGlobalAIAssistantStore.ballPos）；
  * - 拖到左/右边缘松手 → 贴边隐藏成半球，点半球恢复悬浮球；
  * - 双击恢复右下角默认位；单击打开悬浮卡片面板；
@@ -19,10 +21,66 @@ import {
 } from '@/stores/useGlobalAIAssistantStore';
 
 export const BALL_SIZE = 52;
-/** 默认位距右/下边缘 */
-export const BALL_MARGIN = 22;
-/** C-6：默认位抬高到状态栏+页脚动作条之上，右下角不再压住页面主按钮（如封面「出图」） */
-export const BALL_BOTTOM_MARGIN = 96;
+
+/**
+ * 球必须让位的上层浮层：antd Modal/Drawer（含 DS Dialog/Sheet，底层同为 antd）
+ * 打开时球被遮罩盖住——只降 z 档还不够，半透明遮罩下球仍透出来且键盘可达，
+ * 所以检测到这类浮层在场就整球隐藏（visibility + pointer-events + tabIndex）。
+ * 同角落的临时浮层（熔炼运行状态条、待审批通知）与球重叠，同样让位，
+ * 它们本身就是当时的信号/入口，球的呼吸点不重复占位。
+ */
+export const BALL_YIELD_SELECTORS = [
+  '.ant-modal-wrap',
+  '.ant-drawer',
+  // 自定义弹窗（非 antd）同样让位：球 890 档低于遮罩，弹窗在场整球隐藏
+  '[role="dialog"][aria-modal="true"]',
+  '[data-ball-yield="true"]',
+  '[data-testid="fusion-run-fab"]',
+  '[data-testid="ai-write-approval-notice"]',
+] as const;
+
+export function ballCoveredByOverlay(doc: Document = document): boolean {
+  // jsdom 无布局：所有 rect 恒 0，此时以「元素在场且未 display:none」判定
+  const noLayout = doc.documentElement.getBoundingClientRect().width === 0;
+  for (const sel of BALL_YIELD_SELECTORS) {
+    for (const el of doc.querySelectorAll(sel)) {
+      const cs = doc.defaultView?.getComputedStyle(el as HTMLElement);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+      if (noLayout) return true;
+      const r = (el as HTMLElement).getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return true;
+    }
+  }
+  return false;
+}
+
+function useBallCovered(): boolean {
+  const [covered, setCovered] = useState(() =>
+    typeof document !== 'undefined' ? ballCoveredByOverlay() : false,
+  );
+  useEffect(() => {
+    let raf: number | null = null;
+    const check = () => {
+      raf = null;
+      setCovered((prev) => {
+        const next = ballCoveredByOverlay();
+        return prev === next ? prev : next;
+      });
+    };
+    const schedule = () => { if (raf === null) raf = requestAnimationFrame(check); };
+    schedule();
+    const mo = new MutationObserver(schedule);
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+    return () => { mo.disconnect(); if (raf !== null) cancelAnimationFrame(raf); };
+  }, []);
+  return covered;
+}
+/** 默认位距右边缘：贴近右下角落，只占角落一条窄带，不压右缘操作列的内侧 */
+export const BALL_MARGIN = 14;
+/** 默认位距下边缘：状态栏（28px）上方留 14px，球沉到角落避让正文右缘
+ *  （边角批1 第9项：原 96px 把球抬进封面参数面板/技能表操作行/设置卡右上角；
+ *  页脚主按钮多在左段，角落位只压页脚右端空段）。仍可拖动/贴边半球/双击回位。 */
+export const BALL_BOTTOM_MARGIN = 42;
 /** 贴边判定：球心距边缘小于此值即吸附隐藏 */
 const EDGE_SNAP = 36;
 /** 拖动判定阈值（px） */
@@ -47,6 +105,33 @@ export function edgeSnapFor(pos: AssistantBallPos, vw: number): 'left' | 'right'
   return null;
 }
 
+/** 正文纸面矩形（视口坐标，取 getBoundingClientRect 的四边） */
+export interface PaperRect { left: number; right: number; top: number; bottom: number }
+
+/**
+ * 正文纸面避让（2026-12-20 截图：球停在纸面中央右下压正文）。
+ * 默认位虽在右下角，但窄窗/宽纸面时角落仍压纸面，旧拖拽记忆位也可能
+ * 正落在纸面上。球与纸面相交时挪到纸面外：优先右侧空带，其次左侧空带，
+ * 两侧都放不下（纸面铺满宽度）则贴右边缘半球。未相交返回 null 不动。
+ */
+export function avoidEditorPaperPos(
+  pos: AssistantBallPos,
+  paper: PaperRect,
+  vw: number,
+  vh: number,
+): { pos: AssistantBallPos; edge: 'right' | null } | null {
+  const overlaps =
+    pos.x < paper.right && pos.x + BALL_SIZE > paper.left &&
+    pos.y < paper.bottom && pos.y + BALL_SIZE > paper.top;
+  if (!overlaps) return null;
+  const y = clampBallPos(pos, vw, vh).y;
+  const rightX = Math.round(paper.right) + 10;
+  if (rightX + BALL_SIZE <= vw - 4) return { pos: { x: rightX, y }, edge: null };
+  const leftX = Math.round(paper.left) - BALL_SIZE - 10;
+  if (leftX >= 4) return { pos: { x: leftX, y }, edge: null };
+  return { pos: { x: vw - BALL_SIZE - BALL_MARGIN, y }, edge: 'right' };
+}
+
 export default function FloatingAssistantBall({
   onOpen,
   waiting = false,
@@ -58,6 +143,7 @@ export default function FloatingAssistantBall({
   /** A1：待审批工单数（>0 同样亮点，tooltip 明说几条） */
   pendingApprovalCount?: number;
 }) {
+  const covered = useBallCovered();
   const ballPos = useGlobalAIAssistantStore((s) => s.ballPos);
   const ballEdge = useGlobalAIAssistantStore((s) => s.ballEdge);
   const setBallPos = useGlobalAIAssistantStore((s) => s.setBallPos);
@@ -66,6 +152,18 @@ export default function FloatingAssistantBall({
      重渲染 + 布局 + 大阴影重绘全压在主线程。现拖拽中零 setState（dragging
      只在起/止各翻一次），松手才提交位置到 store。 */
   const [dragging, setDragging] = useState(false);
+  /* 松手落位后压住 transition 两帧（2026-12-20 用户报松手弹跳）：
+     拖拽靠 transform、落位靠 left/top，松手同帧恢复 transition 时，
+     浏览器以帧首样式（left=拖拽原点）为动画起点，球先跳回原位再
+     滑回落点。压两帧等 left/top 落稳后再恢复，贴边滑入则延迟一帧
+     提交 edge，让它从落点滑向半球位而不是从原点滑。 */
+  const [suppressTransition, setSuppressTransition] = useState(false);
+  const settleRafRef = useRef<number | null>(null);
+  const cancelSettle = useCallback(() => {
+    if (settleRafRef.current !== null) cancelAnimationFrame(settleRafRef.current);
+    settleRafRef.current = null;
+  }, []);
+  useEffect(() => cancelSettle, [cancelSettle]);
   const btnRef = useRef<HTMLButtonElement>(null);
   const dragRef = useRef<{
     startX: number; startY: number; origin: AssistantBallPos; moved: boolean;
@@ -74,11 +172,54 @@ export default function FloatingAssistantBall({
   /* 单击打开延迟一拍：双击回位要能抢在打开之前取消它，否则第一击就开面板、双击永远到不了 */
   const openTimerRef = useRef<number | null>(null);
   useEffect(() => () => { if (openTimerRef.current) window.clearTimeout(openTimerRef.current); }, []);
+  // 弹窗打开瞬间若正排队延迟打开，取消它——不能在遮罩下把面板顶出来
+  useEffect(() => {
+    if (covered && openTimerRef.current) { window.clearTimeout(openTimerRef.current); openTimerRef.current = null; }
+  }, [covered]);
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1600;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 1000;
   const basePos = ballPos ? clampBallPos(ballPos, vw, vh) : defaultBallPos(vw, vh);
   const pos = basePos;
+
+  /* 正文纸面避让：编辑器纸面在场且球压纸面时自动挪到纸面外空带/贴边。
+     用户亲手把球拖到纸面上则本张纸面内尊重其选择（manualOverride），
+     换章/换页纸面重挂后重新避让；双击回默认位同样重新避让。 */
+  const paperElRef = useRef<Element | null>(null);
+  const manualPaperOverrideRef = useRef(false);
+  const draggingRef = useRef(false);
+  draggingRef.current = dragging;
+  useEffect(() => {
+    let raf: number | null = null;
+    const check = () => {
+      raf = null;
+      const paper = document.querySelector('[data-testid="editor-paper"]');
+      if (paper !== paperElRef.current) {
+        paperElRef.current = paper;
+        manualPaperOverrideRef.current = false;
+      }
+      if (!paper || draggingRef.current || manualPaperOverrideRef.current) return;
+      const st = useGlobalAIAssistantStore.getState();
+      if (st.ballEdge) return;
+      const rect = paper.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const cur = st.ballPos
+        ? clampBallPos(st.ballPos, window.innerWidth, window.innerHeight)
+        : defaultBallPos(window.innerWidth, window.innerHeight);
+      const nudged = avoidEditorPaperPos(cur, rect, window.innerWidth, window.innerHeight);
+      if (nudged) st.setBallPos(nudged.pos, nudged.edge);
+    };
+    const schedule = () => { if (raf === null) raf = requestAnimationFrame(check); };
+    schedule();
+    const mo = new MutationObserver(schedule);
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+    window.addEventListener('resize', schedule);
+    return () => {
+      mo.disconnect();
+      window.removeEventListener('resize', schedule);
+      if (raf !== null) cancelAnimationFrame(raf);
+    };
+  }, []);
 
   // 窗口缩放后球别停在视口外：渲染期 clamp 已兜底，这里把持久化值也收回来
   useEffect(() => {
@@ -113,6 +254,8 @@ export default function FloatingAssistantBall({
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => {
       if (e.button !== 0) return;
+      cancelSettle();
+      setSuppressTransition(false);
       // origin 用当前显示位（含贴边半球），transform 相对它偏移
       dragRef.current = {
         startX: e.clientX, startY: e.clientY,
@@ -121,7 +264,7 @@ export default function FloatingAssistantBall({
       };
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     },
-    [displayX, pos.y],
+    [cancelSettle, displayX, pos.y],
   );
 
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
@@ -157,6 +300,7 @@ export default function FloatingAssistantBall({
       if (!drag.moved) {
         if (!commit) return;
         if (ballEdge) {
+          manualPaperOverrideRef.current = true; // 用户点开半球，本纸面内不再被避让弹回
           setBallPos(clampBallPos(basePos, window.innerWidth, window.innerHeight), null);
           return;
         }
@@ -165,18 +309,57 @@ export default function FloatingAssistantBall({
         return;
       }
       setDragging(false);
-      if (!commit) { clearDragVisual(null); const el = btnRef.current; if (el) el.style.opacity = hidden ? '0.55' : '1'; return; }
+      if (!commit) {
+        // 取消拖拽同样压 transition，避免 left/top 回原位时被动画拖着滑
+        setSuppressTransition(true);
+        clearDragVisual(null);
+        const el = btnRef.current; if (el) el.style.opacity = hidden ? '0.55' : '1';
+        settleRafRef.current = requestAnimationFrame(() => {
+          settleRafRef.current = requestAnimationFrame(() => {
+            settleRafRef.current = null;
+            setSuppressTransition(false);
+          });
+        });
+        return;
+      }
       const finalPos = clampBallPos(
         { x: drag.origin.x + (clientX - drag.startX), y: drag.origin.y + (clientY - drag.startY) },
         window.innerWidth, window.innerHeight,
       );
       const edge = edgeSnapFor(finalPos, window.innerWidth);
-      // 先把 left/top 落到终点再清 transform，避免 React 重渲染前一帧跳回原位；
-      // 贴边时随后渲染的半球位靠 transition 滑过去（与旧行为一致）。
+      // 用户亲手把球放到纸面上：本张纸面内尊重，不被避让立刻弹走
+      const paper = document.querySelector('[data-testid="editor-paper"]');
+      if (paper && !edge) {
+        const rect = paper.getBoundingClientRect();
+        if (rect.width > 0 && avoidEditorPaperPos(finalPos, rect, window.innerWidth, window.innerHeight)) {
+          manualPaperOverrideRef.current = true;
+        }
+      }
+      // 先把 left/top 落到终点再清 transform，并压住 transition 两帧，
+      // 否则浏览器以拖拽原点为动画起点，松手先跳回原位再滑回来（弹跳）。
+      setSuppressTransition(true);
       clearDragVisual(finalPos);
       const el = btnRef.current;
       if (el) el.style.opacity = edge ? '0.55' : '1';
-      setBallPos(finalPos, edge);
+      if (edge) {
+        // 先落位不贴边，下一帧恢复 transition 再提交 edge，从落点滑入半球
+        setBallPos(finalPos, null);
+        settleRafRef.current = requestAnimationFrame(() => {
+          settleRafRef.current = requestAnimationFrame(() => {
+            settleRafRef.current = null;
+            setSuppressTransition(false);
+            setBallPos(finalPos, edge);
+          });
+        });
+      } else {
+        setBallPos(finalPos, null);
+        settleRafRef.current = requestAnimationFrame(() => {
+          settleRafRef.current = requestAnimationFrame(() => {
+            settleRafRef.current = null;
+            setSuppressTransition(false);
+          });
+        });
+      }
     },
     [ballEdge, basePos, clearDragVisual, hidden, onOpen, setBallPos],
   );
@@ -191,15 +374,20 @@ export default function FloatingAssistantBall({
   );
 
   const onDoubleClick = useCallback(() => {
+    manualPaperOverrideRef.current = false; // 回默认位后重新走纸面避让
     if (openTimerRef.current) { window.clearTimeout(openTimerRef.current); openTimerRef.current = null; }
+    cancelSettle();
+    setSuppressTransition(false);
     clearDragVisual(null);
     setDragging(false);
     setBallPos(null, null);
-  }, [clearDragVisual, setBallPos]);
+  }, [cancelSettle, clearDragVisual, setBallPos]);
 
+  // 2026-12-20 用户要求去掉悬停注释：常态/贴边不再弹 tooltip，
+  // 只保留待审批/等拍板这类必要信号提示；aria-label 无障碍保留。
   return (
     <Tooltip
-      title={hidden ? '恢复 Aris 悬浮球' : pendingApprovalCount > 0 ? `有 ${pendingApprovalCount} 条待审批工单 · 点击查看` : waiting ? 'Aris 等你拍板 · 点击查看' : 'Aris 助手 · Ctrl+K 打开，可拖动'}
+      title={pendingApprovalCount > 0 ? `有 ${pendingApprovalCount} 条待审批工单 · 点击查看` : waiting ? 'Aris 等你拍板 · 点击查看' : undefined}
       placement="left"
       mouseEnterDelay={0.15}
     >
@@ -208,6 +396,9 @@ export default function FloatingAssistantBall({
       type="button"
       data-testid="assistant-floating-ball"
       data-edge={hidden ? ballEdge : undefined}
+      data-covered={covered || undefined}
+      aria-hidden={covered || undefined}
+      tabIndex={covered ? -1 : undefined}
       aria-label={hidden ? '恢复 Aris 悬浮球' : '打开 Aris · 梨白助手（可拖动，双击回位）'}
       onClick={(e) => {
         // 批2B：键盘 Enter/空格只发 click(detail=0)、不发 pointer 事件，
@@ -215,6 +406,7 @@ export default function FloatingAssistantBall({
         // 已由 pointerup 的延迟打开处理，这里不重复触发。
         if (e.detail !== 0) return;
         if (ballEdge) {
+          manualPaperOverrideRef.current = true; // 用户点开半球，本纸面内不再被避让弹回
           setBallPos(clampBallPos(basePos, window.innerWidth, window.innerHeight), null);
           return;
         }
@@ -232,12 +424,14 @@ export default function FloatingAssistantBall({
         width: BALL_SIZE,
         height: BALL_SIZE,
         borderRadius: '50%',
-        border: '1px solid var(--ds-border)',
-        background: 'var(--ds-surface)',
-        overflow: 'hidden',
-        boxShadow: 'var(--ds-shadow-floating)',
+        // 新 logo 为透明底符号（Antigravity 式只显示符号）：无底图圆盘/边框，
+        // 靠符号自身投影保证深浅背景都可辨；贴边半球即符号被视口裁一半。
+        border: 'none',
+        background: 'transparent',
+        overflow: 'visible',
+        boxShadow: 'none',
         cursor: dragging ? 'grabbing' : 'grab',
-        zIndex: DS_Z.fab,
+        zIndex: DS_Z.assistantBall,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -245,11 +439,13 @@ export default function FloatingAssistantBall({
         touchAction: 'none',
         userSelect: 'none',
         opacity: hidden ? 0.55 : 1,
-        transition: dragging ? 'none' : 'left 0.22s ease, top 0.22s ease, opacity 0.22s ease',
+        visibility: covered ? 'hidden' : 'visible',
+        pointerEvents: covered ? 'none' : 'auto',
+        transition: dragging || suppressTransition ? 'none' : 'left 0.22s ease, top 0.22s ease, opacity 0.22s ease',
       }}
     >
-      {/* 梨白品牌图标（笔尖宝石标），圆形满幅裁切；非角色形象 */}
-      <img src="/logo.png" alt="" aria-hidden="true" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', pointerEvents: 'none' }} />
+      {/* 梨白品牌图标（蓝紫渐变梨符号，透明底）；非角色形象 */}
+      <img src="/logo.png" alt="" aria-hidden="true" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none', filter: 'drop-shadow(0 2px 6px rgba(60,40,160,0.35))' }} />
       {(waiting || pendingApprovalCount > 0) && (
         <span
           aria-hidden="true"

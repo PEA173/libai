@@ -324,7 +324,7 @@ describe('e 体积闸门', () => {
         toDataUrl: (mime, quality) => {
           calls.push({ mime, quality });
           if (mime === 'image/jpeg') {
-            const bytes = quality === 60 ? 380 * 1024 : 900 * 1024;
+            const bytes = quality === 0.6 ? 380 * 1024 : 900 * 1024;
             return makeDataUrl(bytes, 'image/jpeg');
           }
           return makeDataUrl(3 * 1024 * 1024, 'image/png');
@@ -340,7 +340,8 @@ describe('e 体积闸门', () => {
 
     // 1) 先量 PNG，2) 再按建议档重编码成 JPEG，3) 存的是 JPEG
     expect(calls[0]).toEqual({ mime: 'image/png', quality: undefined });
-    expect(calls[1]).toEqual({ mime: 'image/jpeg', quality: 60 });
+    // canvas.toDataURL 的 quality 是 0~1，不是 0~100
+    expect(calls[1]).toEqual({ mime: 'image/jpeg', quality: 0.6 });
     expect(outcome.mime).toBe('image/jpeg');
     expect(outcome.quality).toBe(60);
     expect(outcome.stillOver).toBe(false);

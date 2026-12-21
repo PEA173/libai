@@ -196,6 +196,34 @@ def render_profile_package(text: str) -> str:
     return str(text).replace("__REPO__", repo)
 
 
+ROUTER_LAYA_PACKAGE = "dsh-router-laya"
+_ROUTER_LAYA_BEGIN = "# ---- T-235 router-laya"
+_ROUTER_LAYA_END = "# ---- end T-235 router-laya ----"
+
+
+def strip_router_laya_block(text: str) -> str:
+    """去掉模板里的 router-laya insert 段（标记注释之间，含标记行）。
+
+    模板无条件带这一段，但插件包只由 router_laya_setup.py 从桌面 profile
+    复制安装；包不在 profile 的 node_modules 里时，内核启动报
+    ERR_MODULE_NOT_FOUND 且**永不 ready**——常驻等满 180s 才降级 spawn，
+    spawn 同样带这一段再等一轮（2026-12-20 沙箱实测 chat 首个正文事件
+    290s）。manual 档下该插件本就不干预请求，缺包时剥段是零行为变化的
+    降级；装好包后下一次落盘自动恢复该段。
+    """
+    lines = text.splitlines(keepends=True)
+    begin = next(
+        (i for i, ln in enumerate(lines) if ln.strip().startswith(_ROUTER_LAYA_BEGIN)),
+        None,
+    )
+    end = next(
+        (i for i, ln in enumerate(lines) if ln.strip() == _ROUTER_LAYA_END), None
+    )
+    if begin is None or end is None or end < begin:
+        return text
+    return "".join(lines[:begin] + lines[end + 1 :])
+
+
 def _strip_managed_block(text: str) -> str:
     """去掉受管路由段（标记段由本模块生成，不属于静态部分）。"""
     lines = text.splitlines(keepends=True)
@@ -242,6 +270,19 @@ def materialize_tier_profile(
         target.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return False, f"创建 profile 目录失败（{type(exc).__name__}）：{target}"
+
+    # router-laya 包没装进这个 profile 时剥掉模板里的 insert 段，
+    # 否则内核永不 ready（见 strip_router_laya_block）。装好后自动恢复。
+    if not (target / "node_modules" / ROUTER_LAYA_PACKAGE).is_dir():
+        stripped = strip_router_laya_block(patch_text)
+        if stripped != patch_text:
+            logger.warning(
+                "[dsh-profile] %s 未安装 %s，本次落盘剥掉 router-laya 段"
+                "（manual 档零行为变化；装好后自动恢复）",
+                name,
+                ROUTER_LAYA_PACKAGE,
+            )
+            patch_text = stripped
 
     writes: list[str] = []
     patch_path = target / PATCH_FILE_NAME

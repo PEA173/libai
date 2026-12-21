@@ -33,7 +33,7 @@ import {
   AppstoreOutlined,
   ExpandOutlined,
 } from '@ant-design/icons';
-import client, { aiClient } from '../../api/client';
+import client from '../../api/client';
 import { commitCard, generateCards } from '../../api/ai';
 import { runPersonaReview } from '@/api/creative';
 import { revisionApi } from '@/api/proseforgeApi';
@@ -46,6 +46,7 @@ import type {
   CardStatus, RiskLevel, GenerationMode,
 } from './generationTaskTypes';
 import { readStoredGenerationStrategy } from './enhancementTypes';
+import { writeClipboardText } from '@/components/ai/messageClipboard';
 
 const { Text, Paragraph } = Typography;
 
@@ -135,7 +136,7 @@ const CardCell: React.FC<CardCellProps> = ({
             {RISK_LABEL[card.risk_level]}
           </Tag>
           <Tag color={CONTINUITY_COLOR[card.continuity.status]} icon={card.continuity.status === 'PASS' ? <CheckOutlined /> : card.continuity.status === 'FAIL' ? <CloseOutlined /> : <BugOutlined />} style={{ margin: 0, fontSize: 9, padding: '0 3px' }}>
-            {card.continuity.status}
+            {{ PASS: '连续性过', WARN: '连续性警告', FAIL: '连续性不过' }[card.continuity.status] || card.continuity.status}
           </Tag>
         </Space>
       </div>
@@ -195,8 +196,8 @@ const CardCell: React.FC<CardCellProps> = ({
             </Tooltip>
           )}
           {(card.status === 'READY' || card.status === 'FAILED' || card.status === 'CANCELLED') && (
-            <Tooltip title={isMultiModel ? '仅重新生成此模型列' : '重新生成此卡'}>
-              <Button size="small" type="text" icon={<ReloadOutlined spin={isRerolling} />} disabled={isRerolling} onClick={() => onReroll(card.card_id)} style={{ color: theme.textTertiary, padding: '0 3px' }} />
+            <Tooltip title={isLocked ? '已锁定，解锁后才能重抽' : isMultiModel ? '仅重新生成此模型列' : '仅重新生成此卡，其他卡保留'}>
+              <Button size="small" type="text" icon={<ReloadOutlined spin={isRerolling} />} disabled={isRerolling || isLocked} onClick={() => onReroll(card.card_id)} style={{ color: theme.textTertiary, padding: '0 3px' }} />
             </Tooltip>
           )}
           {card.status === 'READY' && (
@@ -211,7 +212,7 @@ const CardCell: React.FC<CardCellProps> = ({
           )}
         </div>
         {card.status === 'READY' && (
-          <Tooltip title="采纳此卡并写入正文">
+          <Tooltip title="选中此卡（底部确认后才写入正文）">
             <Button size="small" type="text" icon={<TrophyOutlined />} onClick={() => onSelect(card)} style={{ color: isSelected ? 'var(--ds-status-success-fg)' : theme.textTertiary, padding: '0 3px', fontWeight: 600 }} />
           </Tooltip>
         )}
@@ -233,19 +234,17 @@ export interface AIWritingWorkbenchProps {
   targetWordCount: number;
   selectedModel: string;
   /** 提交成功后回调（将 Committed Result 与正文内容通知父组件） */
-  onCommitted: (chapterId: string, wordCount: number, transitionsCount: number, cardContent?: string) => void;
+  onCommitted: (chapterId: string, wordCount: number, transitionsCount: number, cardContent?: string, updatedAt?: string) => void;
   /** 收起工作台（外层页签行统一收起，本组件不再自带收起钮；保留入参兼容调用方） */
   onCollapse?: () => void;
   /** 初始剧情指导/大纲要点 */
   initialInstruction?: string;
-  /** 打开 AI 安全策略面板 */
-  onOpenPolicy?: () => void;
 }
 
 export default function AIWritingWorkbench({
   theme, isDark, novelId, chapterId, chapterNumber, chapterTitle,
   existingText, targetWordCount, selectedModel, onCommitted,
-  initialInstruction, onOpenPolicy,
+  initialInstruction,
 }: AIWritingWorkbenchProps) {
   const [task, setTask] = useState<GenerationTask | null>(null);
   const [cardCount, setCardCount] = useState(3);
@@ -255,6 +254,15 @@ export default function AIWritingWorkbench({
   const [committing, setCommitting] = useState(false);
   const [lastCommit, setLastCommit] = useState<CommitResult | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [genElapsed, setGenElapsed] = useState(0);
+  useEffect(() => {
+    if (!generating) { setGenElapsed(0); return; }
+    const t0 = Date.now();
+    const timer = window.setInterval(() => setGenElapsed(Math.floor((Date.now() - t0) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [generating]);
+  // 目标字数自适应：入参曾误传全书总字数（几十万），钳到单章合理档
+  const effectiveTarget = Math.min(3000, Math.max(1800, (existingText?.length || 0) + 800, targetWordCount > 0 && targetWordCount <= 6000 ? targetWordCount : 0));
   const [instruction, setInstruction] = useState(initialInstruction || '');
   const [multiModelOpen, setMultiModelOpen] = useState(false);
   const [expandedCard, setExpandedCard] = useState<GenerationCard | null>(null);
@@ -326,7 +334,7 @@ export default function AIWritingWorkbench({
   // 审稿模态框状态与改写管线
   const [reviewingCard, setReviewingCard] = useState<GenerationCard | null>(null);
   const [revising, setRevising] = useState(false);
-  const [cardReviewModal, setCardReviewModal] = useState<{ open: boolean; loading: boolean; report: string; title: string }>({
+  const [cardReviewModal, setCardReviewModal] = useState<{ open: boolean; loading: boolean; report: string; title: string; scoreNote?: string }>({
     open: false,
     loading: false,
     report: '',
@@ -389,8 +397,8 @@ export default function AIWritingWorkbench({
     abortControllerRef.current = controller;
     setGenerating(true);
     setSelectedId(null);
-    setLockedIds(new Set());
     setLastCommit(null);
+    const preservedLocked = task ? task.cards.filter((c) => lockedIds.has(c.card_id) && c.status === 'READY') : [];
 
     const strategyPayload = policySummary.rawPolicy ? {
       goals: policySummary.rawPolicy.goals,
@@ -435,7 +443,7 @@ export default function AIWritingWorkbench({
         model: multiSpecs[0].model || selectedModel,
         temperature: 0.85,
         instruction: instruction.trim(),
-        target_word_count: targetWordCount,
+        target_word_count: effectiveTarget,
         status: 'RUNNING',
         cards: initialCards,
         created_at: new Date().toISOString(),
@@ -454,7 +462,7 @@ export default function AIWritingWorkbench({
                 title: chapterTitle,
                 existing_text: existingText,
                 card_count: 1,
-                target_word_count: targetWordCount,
+                target_word_count: effectiveTarget,
                 instruction: instruction.trim() || undefined,
                 models: [spec],
                 strategy: strategyPayload,
@@ -529,12 +537,14 @@ export default function AIWritingWorkbench({
         title: chapterTitle,
         existing_text: existingText,
         card_count: mode === 'CARD' ? cardCount : 1,
-        target_word_count: targetWordCount,
+        target_word_count: effectiveTarget,
         instruction: instruction.trim() || undefined,
         model: selectedModel,
         strategy: strategyPayload,
       }, { signal: controller.signal });
       const data = res?.data;
+      if ((res as any)?.code && (res as any).code !== 0) throw new Error((res as any)?.message || '生成失败');
+      if (!data?.cards?.length) throw new Error('模型未返回候选卡，请检查模型配置后重试');
       if (data) {
         const cards: GenerationCard[] = (data.cards || []).map((c: any, idx: number) => ({
           card_id: `${data.task_id}-${c.id}`,
@@ -570,9 +580,9 @@ export default function AIWritingWorkbench({
           model: data.model || selectedModel,
           temperature: data.temperature || 0.85,
           instruction: instruction.trim(),
-          target_word_count: targetWordCount,
+          target_word_count: effectiveTarget,
           status: 'COMPLETED' as const,
-          cards,
+          cards: [...preservedLocked, ...cards],
           created_at: new Date().toISOString(),
         });
       }
@@ -581,14 +591,14 @@ export default function AIWritingWorkbench({
         return;
       }
       console.error('[AIWritingWorkbench] 生成失败:', err);
-      message.error('生成失败，请稍后再试');
+      message.error(`生成失败：${err?.response?.data?.detail || err?.message || '未知错误'}`);
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
       setGenerating(false);
     }
-  }, [generating, novelId, chapterId, chapterNumber, chapterTitle, existingText, targetWordCount, selectedModel, cardCount, instruction, policySummary, selectedModelIds, availableModels]);
+  }, [generating, novelId, chapterId, chapterNumber, chapterTitle, existingText, targetWordCount, selectedModel, cardCount, instruction, policySummary, selectedModelIds, availableModels, task, lockedIds, effectiveTarget]);
 
   const handleRerollOne = useCallback(async (cardId: string) => {
     if (!task || rerolling.has(cardId) || generating) return;
@@ -604,7 +614,7 @@ export default function AIWritingWorkbench({
           title: chapterTitle,
           existing_text: existingText,
           card_count: 1,
-          target_word_count: targetWordCount,
+          target_word_count: effectiveTarget,
           instruction: instruction.trim() || undefined,
           models: [{
             model: targetCard.model,
@@ -653,19 +663,45 @@ export default function AIWritingWorkbench({
         return;
       }
 
-      await aiClient.post<any, any>('/ai/reroll-card', { card_id: cardId, task_id: task.task_id });
-      // 重新抽卡整体重跑
-      await handleGenerate(task.generation_mode);
+      const res = await generateCards({
+        novel_id: novelId, chapter_id: chapterId, chapter_number: chapterNumber,
+        title: chapterTitle, existing_text: existingText, card_count: 1,
+        target_word_count: effectiveTarget, instruction: instruction.trim() || undefined,
+        model: selectedModel,
+        strategy: policySummary.rawPolicy ? {
+          goals: policySummary.rawPolicy.goals, boundaries: policySummary.rawPolicy.boundaries,
+          locked_spans: policySummary.rawPolicy.locked_spans, pacing: policySummary.rawPolicy.pacing,
+          intensity: policySummary.rawPolicy.intensity, custom_prompt: policySummary.rawPolicy.custom_prompt,
+        } : undefined,
+      });
+      const nd = res?.data; const fresh = nd?.cards?.[0];
+      if (!nd || !fresh || fresh.status === 'FAILED') throw new Error(fresh?.error || (res as any)?.message || '重新生成未返回内容');
+      setTask((prev) => prev ? { ...prev, cards: prev.cards.map((c) => c.card_id === cardId ? {
+        card_id: `${nd.task_id}-${fresh.id}`, task_id: nd.task_id, card_letter: c.card_letter,
+        direction: fresh.direction || c.direction, content: fresh.content || '', preview: fresh.preview || '',
+        word_count: fresh.word_count || 0, continuity: (fresh.continuity as any) || { status: 'PASS', issues: [] },
+        risk_level: (fresh.risk_level as RiskLevel) || 'LOW_RISK', model: fresh.model || c.model,
+        provider: fresh.provider, model_label: fresh.model_label, elapsed_ms: fresh.elapsed_ms,
+        temperature: fresh.temperature || 0.85, status: 'READY', transitions: (fresh.transitions as any) || [],
+      } : c) } : prev);
+      message.success('此卡已重新生成，其他卡保留');
     } catch (err) {
       console.error(`[AIWritingWorkbench] 重抽 ${cardId} 失败:`, err);
-      message.error('重新生成失败，请稍后再试');
+      message.error(`重新生成失败：${(err as any)?.response?.data?.detail || (err as any)?.message || '未知错误'}`);
     } finally {
       setRerolling(prev => { const n = new Set(prev); n.delete(cardId); return n; });
     }
   }, [task, rerolling, generating, handleGenerate, novelId, chapterId, chapterNumber, chapterTitle, existingText, targetWordCount, instruction, policySummary]);
 
-  const handleSelect = useCallback(async (card: GenerationCard) => {
-    if (!task) return;
+  const handleSelect = useCallback((card: GenerationCard) => {
+    // 点奖杯只选中，不直接写正文；写入走底部「采纳写入正文」确认，避免误触与重复提交
+    setSelectedId(card.card_id);
+    setLastCommit(null);
+  }, []);
+
+  const handleCommit = useCallback(async (card: GenerationCard) => {
+    if (!task || committing) return;
+    if (card.status === 'COMMITTED') { message.info('此卡已写入正文，不重复提交'); return; }
     const cardId = card.card_id;
     setSelectedId(cardId);
     setCommitting(true);
@@ -675,7 +711,7 @@ export default function AIWritingWorkbench({
       const data = res?.data;
       setLastCommit(data as CommitResult);
       if (data?.atomic_commit) {
-        onCommitted(data.chapter_id, data.word_count, data.transitions_confirmed || 0, card.content);
+        onCommitted(data.chapter_id, data.word_count, data.transitions_confirmed || 0, card.content, data.updated_at);
         // 更新卡片状态
         setTask(prev => {
           if (!prev) return prev;
@@ -685,12 +721,16 @@ export default function AIWritingWorkbench({
           };
         });
       }
+      if (!data?.atomic_commit) {
+        message.warning(`未写入正文：${(res as any)?.message || data?.warnings?.[0] || data?.compatibility || '提交被拦截'}`);
+      }
     } catch (err: any) {
       console.error('[AIWritingWorkbench] 提交失败:', err);
+      message.error(`写入失败：${err?.response?.data?.detail || err?.message || '未知错误'}，正文未改动`);
     } finally {
       setCommitting(false);
     }
-  }, [task, onCommitted]);
+  }, [task, onCommitted, committing]);
 
   const handleLock = useCallback((cardId: string) => {
     setLockedIds(prev => {
@@ -704,11 +744,11 @@ export default function AIWritingWorkbench({
     });
   }, []);
 
-  const handleRefineWithAssistant = useCallback((card: GenerationCard) => {
+  const handleRefineWithAssistant = useCallback(async (card: GenerationCard) => {
     const prompt = `请对以下《${chapterTitle || '本章'}》AI 候选卡正文进行深度精修，消除 AI 味、润色遣词造句并增强沉浸感：\n\n【方向】${card.direction}\n【正文】\n${card.content}`;
-    navigator.clipboard.writeText(prompt);
+    useGlobalAIAssistantStore.getState().setPendingPrompt(prompt);
     useGlobalAIAssistantStore.getState().setOpen(true);
-    message.success('已复制候选卡内容并展开 AI 助手，可直接粘贴精修');
+    message.success('已带入 AI 助手输入框，确认后发送精修');
   }, [chapterTitle]);
 
   const handleRunRevision = useCallback(async (targetCard: GenerationCard, reviewReport?: string) => {
@@ -769,7 +809,11 @@ export default function AIWritingWorkbench({
       setCardReviewModal(prev => ({
         ...prev,
         loading: false,
-        report: res.report || '审查完成，未发现明显AI味或毒点。',
+        // 空报告/无分必须明示未评分，不能报「未发现问题」冒充审查通过
+        report: res.report || '未评分：审查未返回报告，无法判断有无 AI 味或毒点，请重新审查。',
+        scoreNote: res.overallScore !== null
+          ? `综合分 ${res.overallScore} / 100。${res.scoreNote || ''}`
+          : `未评分：${res.scoreNote || '报告未给出可解析的综合分，不以默认分冒充'}`,
       }));
     } catch (e: any) {
       console.error('[AIWritingWorkbench] 去AI味审查失败:', e);
@@ -827,10 +871,22 @@ export default function AIWritingWorkbench({
 
   const handleStartBatchWrite = async () => {
     if (!novelId) return;
+    // 小批量审批（≤5章）：生成前先明示范围，作者确认才启动，避免一口气连写失控
+    const approved = await new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: '连写前审批',
+        content: `将连写 ${Math.min(5, batchCount)} 章，单章目标约 ${batchTargetWords} 字。生成中可安全暂停，已写章节保留为草稿，写完逐章质检。确认开始？`,
+        okText: '确认开始',
+        cancelText: '再想想',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      });
+    });
+    if (!approved) return;
     setBatchSubmitting(true);
     try {
       const res: any = await client.post(`/novel/${encodeURIComponent(novelId)}/batch-write`, {
-        chapter_count: batchCount,
+        chapter_count: Math.min(5, batchCount),
         target_words: batchTargetWords,
         flagship_first3: batchFlagshipFirst3,
         instruction,
@@ -856,6 +912,21 @@ export default function AIWritingWorkbench({
     } catch (err) {
       console.error('[AIWritingWorkbench] 暂停连写失败:', err);
       message.error('暂停失败，请稍后再试');
+    }
+  };
+
+  const handleCancelBatchWrite = async () => {
+    if (!batchTask?.task_id) return;
+    try {
+      const res: any = await client.post(`/novel/batch-write/${encodeURIComponent(batchTask.task_id)}/cancel`);
+      const task = res?.data ?? res;
+      setBatchTask(task);
+      message.info(task?.status === 'cancelling'
+        ? '已请求取消，当前章写完后停止（已写章节保留）'
+        : '连写任务已取消（已写章节保留）');
+    } catch (err) {
+      console.error('[AIWritingWorkbench] 取消连写失败:', err);
+      message.error('取消失败，请稍后再试');
     }
   };
 
@@ -895,12 +966,11 @@ export default function AIWritingWorkbench({
       }}>
         <Space size={8}>
           {policySummary.boundaryCount > 0 && (
-            <Tooltip title={`AI 增强策略生效中：已锁 ${policySummary.lockedCount} 段文字，执行 ${policySummary.boundaryCount} 项创作边界`}>
+            <Tooltip title={`AI 增强策略生效中：已锁 ${policySummary.lockedCount} 段文字，执行 ${policySummary.boundaryCount} 项创作边界。改策略去工具栏「工具 → 策略与洗稿」（唯一入口），这里只显示状态。`}>
               <Tag
                 icon={<SafetyCertificateOutlined />}
                 color="cyan"
-                style={{ margin: 0, fontSize: 10, cursor: onOpenPolicy ? 'pointer' : 'default' }}
-                onClick={onOpenPolicy}
+                style={{ margin: 0, fontSize: 10 }}
               >
                 策略生效({policySummary.boundaryCount})
               </Tag>
@@ -1025,13 +1095,13 @@ export default function AIWritingWorkbench({
       {/* 卡片区 */}
       <div style={{ flex: 1, overflow: 'auto', padding: 10 }}>
         {!task && !generating && (
-          <Empty description="点击上方按钮开始 AI 成文" style={{ marginTop: 60 }} />
+          <Empty description="还没有候选卡。写一句剧情指导（可空），点直接成文或抽卡成文" style={{ marginTop: 60 }}><Button type="primary" size="small" onClick={() => handleGenerate('CARD')}>抽卡成文</Button></Empty>
         )}
         {generating && !task && (
           <div style={{ textAlign: 'center', padding: '60px 0' }}>
             <Spin size="large" />
             <div style={{ marginTop: 12, color: theme.textSecondary, fontSize: 13 }}>
-              正在根据大纲与安全策略并发生成...
+              正在生成候选卡…已等 {genElapsed} 秒（可点上方停止生成）
             </div>
           </div>
         )}
@@ -1122,7 +1192,7 @@ export default function AIWritingWorkbench({
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
             <Button
-              size="small" type="primary" onClick={() => handleSelect(selectedCard)}
+              size="small" type="primary" onClick={() => handleCommit(selectedCard)}
               loading={committing} disabled={committing}
             >
               {committing ? '提交中…' : '采纳写入正文'}
@@ -1154,9 +1224,9 @@ export default function AIWritingWorkbench({
           <Button
             key="copy"
             icon={<CopyOutlined />}
-            onClick={() => {
-              navigator.clipboard.writeText(expandedCard.content);
-              message.success('已复制正文');
+            onClick={async () => {
+              if (await writeClipboardText(expandedCard.content)) message.success('已复制正文');
+              else message.error('复制失败，请手动选中正文复制');
             }}
           >
             复制正文
@@ -1168,7 +1238,7 @@ export default function AIWritingWorkbench({
             onClick={() => {
               const target = expandedCard;
               setExpandedCard(null);
-              handleSelect(target);
+              handleCommit(target);
             }}
           >
             采纳写入正文
@@ -1191,9 +1261,9 @@ export default function AIWritingWorkbench({
         open={cardReviewModal.open}
         onCancel={() => setCardReviewModal(prev => ({ ...prev, open: false }))}
         footer={[
-          <Button key="copy" icon={<CopyOutlined />} onClick={() => {
-            navigator.clipboard.writeText(cardReviewModal.report);
-            message.success('已复制审查报告');
+          <Button key="copy" icon={<CopyOutlined />} onClick={async () => {
+            if (await writeClipboardText(cardReviewModal.report)) message.success('已复制审查报告');
+            else message.error('复制失败，请手动选中报告文本复制');
           }}>
             复制报告
           </Button>,
@@ -1207,9 +1277,12 @@ export default function AIWritingWorkbench({
           >
             执行自动改写
           </Button>,
-          <Button key="assistant" icon={<RobotOutlined />} onClick={() => {
+          <Button key="assistant" icon={<RobotOutlined />} onClick={async () => {
             const p = `请根据以下审查报告对该候选卡片段进行修改优化：\n\n${cardReviewModal.report}`;
-            navigator.clipboard.writeText(p);
+            if (!(await writeClipboardText(p))) {
+              message.error('复制失败，未打开 AI 助手——请手动选中报告文本复制');
+              return;
+            }
             useGlobalAIAssistantStore.getState().setOpen(true);
             setCardReviewModal(prev => ({ ...prev, open: false }));
             message.success('已复制修改指令并展开 AI 助手');
@@ -1230,8 +1303,15 @@ export default function AIWritingWorkbench({
             </div>
           </div>
         ) : (
-          <div style={{ maxHeight: 420, overflow: 'auto', whiteSpace: 'pre-wrap', lineHeight: 1.8, fontSize: 13 }}>
-            {cardReviewModal.report}
+          <div>
+            {cardReviewModal.scoreNote && (
+              <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginBottom: 8, lineHeight: 1.6 }}>
+                {cardReviewModal.scoreNote}
+              </div>
+            )}
+            <div style={{ maxHeight: 420, overflow: 'auto', whiteSpace: 'pre-wrap', lineHeight: 1.8, fontSize: 13 }}>
+              {cardReviewModal.report}
+            </div>
           </div>
         )}
       </Modal>
@@ -1264,6 +1344,11 @@ export default function AIWritingWorkbench({
               开始连写
             </Button>
           ),
+          batchTask && ['running', 'pausing', 'paused', 'interrupted', 'failed'].includes(batchTask.status) ? (
+            <Button key="cancel" danger onClick={() => void handleCancelBatchWrite()}>
+              取消任务
+            </Button>
+          ) : null,
           <Button key="close" onClick={() => setBatchModalOpen(false)}>
             关闭
           </Button>,
@@ -1277,24 +1362,23 @@ export default function AIWritingWorkbench({
                 size="small"
                 optionType="button"
                 buttonStyle="solid"
-                value={[3, 5, 10, 20].includes(batchCount) ? batchCount : -1}
+                value={[1, 3, 5].includes(batchCount) ? batchCount : -1}
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   if (v > 0) setBatchCount(v);
                 }}
                 options={[
+                  { label: '1 章', value: 1 },
                   { label: '3 章', value: 3 },
-                  { label: '5 章', value: 5 },
-                  { label: '10 章', value: 10 },
-                  { label: '20 章', value: 20 },
+                  { label: '5 章（上限）', value: 5 },
                 ]}
               />
               <InputNumber
                 size="small"
                 min={1}
-                max={50}
+                max={5}
                 value={batchCount}
-                onChange={(v) => setBatchCount(Number(v) || 3)}
+                onChange={(v) => setBatchCount(Math.min(5, Math.max(1, Number(v) || 3)))}
                 style={{ width: 76 }}
               />
             </Space>
@@ -1323,15 +1407,24 @@ export default function AIWritingWorkbench({
           {batchTask && (
             <div style={{ padding: '10px 12px', borderRadius: 8, border: `1px solid ${theme.border}`, background: 'var(--ds-surface-elevated)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 12.5 }}>
-                <span>进度：{batchTask.completed_chapters} / {batchTask.total_chapters} 章</span>
-                <Tag color={batchTask.status === 'completed' ? 'success' : batchTask.status === 'failed' ? 'error' : batchTask.status === 'interrupted' ? 'warning' : 'processing'} style={{ marginInlineEnd: 0 }}>
-                  {{ running: '运行中', pausing: '暂停中', paused: '已暂停', completed: '已完成', failed: '失败', interrupted: '已中断' }[batchTask.status as string] || batchTask.status}
+                <span>达标进度：{batchTask.completed_chapters} / {batchTask.total_chapters} 章{batchTask.degraded_count ? `（降级 ${batchTask.degraded_count} 项，不计完成）` : ''}</span>
+                <Tag color={batchTask.status === 'completed' ? 'success' : batchTask.status === 'failed' ? 'error' : ['interrupted', 'degraded'].includes(batchTask.status) ? 'warning' : 'processing'} style={{ marginInlineEnd: 0 }}>
+                  {{ running: '运行中', pausing: '暂停中', paused: '已暂停', completed: '已完成', degraded: '未达标（降级）', failed: '失败', interrupted: '已中断', cancelling: '取消中（当前章写完停）', cancelled: '已取消' }[batchTask.status as string] || batchTask.status}
                 </Tag>
               </div>
               <Progress
                 percent={Math.round((batchTask.completed_chapters / Math.max(1, batchTask.total_chapters)) * 100)}
                 size="small"
               />
+              {batchTask.status === 'degraded' && (
+                <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--ds-status-warning-fg)', lineHeight: 1.6 }}>
+                  本次连写未达标，降级章节已落库为草稿供人工修改，不计入完成：
+                  {(batchTask.quality_issues || []).map((q: any, i: number) => (
+                    <div key={i}>{q.chapter_no ? `第 ${q.chapter_no} 章：` : ''}{(q.issues || []).map((x: any) => x.message).join('；')}</div>
+                  ))}
+                  {!batchTask.quality_issues?.length && batchTask.degraded_reason ? <div>{batchTask.degraded_reason}</div> : null}
+                </div>
+              )}
               {batchTask.memory_count > 0 && (
                 <div style={{ marginTop: 8, fontSize: 11.5, color: theme.textSecondary, lineHeight: 1.6 }}>
                   已积累 <b>{batchTask.memory_count}</b> 章 AI 摘要与人物/伏笔追踪

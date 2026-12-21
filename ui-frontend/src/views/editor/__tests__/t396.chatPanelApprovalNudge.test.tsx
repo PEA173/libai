@@ -1,18 +1,17 @@
 // @vitest-environment jsdom
 /**
- * T-396（T-393 遗留）：创作面板的工具进度一有动静就拉审批工单。
+ * T-396（T-393 遗留）：工具进度一有动静就拉审批工单。
  *
  * 病史：T-393 只把「发消息 + 工具动静 → nudgeApprovalPull()」接进了全局面板；
- * 创作面板（AIChatPanel）不在名单里，于是这里的写权限审批卡只能等 4 秒一轮的稳态轮询，
- * 首卡最坏要 4s+。本文件钉住两件事：
- *   ① 源码断言：文件真的从 AIWriteApprovalHost 导出里取了这个函数，且在"工具条目变化"
- *      的那条 effect 里调用它（不是写在注释里、不是只 import 不用）；
- *   ② 行为断言：给面板一条带工具调用的消息，窗口上真的出现唤醒事件。
+ * 旧创作面板不在名单里，写权限审批卡只能等 4 秒一轮的稳态轮询，首卡最坏 4s+。
+ * 2026-12-20 死代码清理：旧创作面板 AIChatPanel 已删，创作即统一面板
+ * GlobalAIAssistant 切上下文，本文件改钉现行两条 nudge 路径：
+ *   ① 工具进度公共入口 onToolProgressShared（assistantUtils）真的叫醒审批宿主；
+ *   ② 统一面板 sendMessage 一发消息就 nudge（源码断言，防只 import 不调用）。
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
-import { render, cleanup, act } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 
 vi.mock('@/api/client', () => ({
@@ -23,98 +22,34 @@ vi.mock('@/api/client', () => ({
   zhErr: (e: unknown) => String(e),
 }));
 
-import AIChatPanel from '../AIChatPanel';
 import { APPROVAL_NUDGE_EVENT } from '@/components/ai/AIWriteApprovalHost';
+import { onToolProgressShared } from '@/components/ai/assistant/assistantUtils';
 
-beforeAll(() => {
-  class ResizeObserverMock {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  global.ResizeObserver = ResizeObserverMock as unknown as typeof ResizeObserver;
-  (window as any).matchMedia = (query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  });
-});
+describe('T-396 统一面板 nudge（创作上下文同路）', () => {
+  it('源码断言：发送与工具进度两处都调了 nudgeApprovalPull（不是只 import）', () => {
+    const panel = readFileSync(
+      resolve(__dirname, '../../../components/GlobalAIAssistant.tsx'),
+      'utf-8',
+    );
+    expect(panel).toContain("from '@/components/ai/AIWriteApprovalHost'");
+    const sendBlock = panel.slice(panel.indexOf('const sendMessage'));
+    expect(sendBlock.slice(0, 2000)).toContain('nudgeApprovalPull()');
 
-afterEach(() => cleanup());
-
-const theme = {
-  bg: 'var(--ds-bg)', cardBg: 'var(--ds-surface)', border: 'var(--ds-border)',
-  textPrimary: 'var(--ds-text-primary)', textSecondary: 'var(--ds-text-secondary)',
-  textTertiary: 'var(--ds-text-tertiary)', accent: 'var(--ds-accent)', accentHover: 'var(--ds-accent-hover)',
-};
-
-const baseProps = {
-  theme: theme as any,
-  isDark: false,
-  selectedModel: 'm1',
-  setSelectedModel: () => {},
-  models: [{ id: 'm1', name: '测试模型', model: 'test-model', provider: 'local' }],
-  handleModelChange: () => {},
-  connectionStatus: 'success' as const,
-  connectionMessage: '已连接',
-  modelConfigOpen: false,
-  setModelConfigOpen: () => {},
-  setAiMessages: (() => {}) as any,
-  aiInput: '',
-  setAiInput: () => {},
-  aiLoading: false,
-  handleSendMessage: async () => {},
-  handleClearChatHistory: async () => {},
-  navigate: () => {},
-  referenceNovelIds: [],
-  setReferenceNovelIds: () => {},
-  webSearchMode: 'off' as const,
-  setWebSearchMode: () => {},
-};
-
-const msg = (id: string, toolCount: number) => ({
-  id,
-  role: 'assistant' as const,
-  content: '正在查你的作品列表',
-  timestamp: '2026-10-26T00:00:00.000Z',
-  isStreaming: true,
-  toolCalls: Array.from({ length: toolCount }, (_, i) => ({
-    id: 'call-' + i,
-    name: 'novel_list',
-    status: 'done',
-    arguments: {},
-  })) as any,
-});
-
-describe('T-396 创作面板 nudge', () => {
-  it('源码断言：工具动静处调了 nudgeApprovalPull（不是只 import）', () => {
-    const src = readFileSync(resolve(__dirname, '../AIChatPanel.tsx'), 'utf-8');
-    expect(src).toContain("from '../../components/ai/AIWriteApprovalHost'");
-    expect(src).toContain('nudgeApprovalPull');
-    // 调用必须发生在 aiMessages 的 effect 里、且与工具条目数量绑定
-    expect(src).toMatch(/toolCalls\?\.length/);
-    const effectBlock = src.slice(src.indexOf('toolActivityRef'));
-    expect(effectBlock.slice(0, 600)).toContain('nudgeApprovalPull()');
+    const utils = readFileSync(
+      resolve(__dirname, '../../../components/ai/assistant/assistantUtils.ts'),
+      'utf-8',
+    );
+    const progressBlock = utils.slice(utils.indexOf('export function onToolProgressShared'));
+    expect(progressBlock.slice(0, 300)).toContain('nudgeApprovalPull()');
   });
 
-  it('行为断言：工具条目变多 ⇒ 窗口上真的出现唤醒事件', async () => {
+  it('行为断言：工具进度一到 ⇒ 窗口上真的出现唤醒事件', () => {
     const nudges: string[] = [];
     const onNudge = (e: Event) => nudges.push(e.type);
     window.addEventListener(APPROVAL_NUDGE_EVENT, onNudge);
     try {
-      const { rerender } = render(
-        <AIChatPanel {...(baseProps as any)} aiMessages={[msg('a1', 0)] as any} />,
-      );
       expect(nudges.length, '没有工具动静时不该乱叫醒').toBe(0);
-
-      act(() => {
-        rerender(<AIChatPanel {...(baseProps as any)} aiMessages={[msg('a1', 1)] as any} />);
-      });
+      onToolProgressShared({ tool: 'novel_list', status: 'done' } as any);
       expect(nudges, '工具一有动静必须叫醒审批宿主').toEqual([APPROVAL_NUDGE_EVENT]);
     } finally {
       window.removeEventListener(APPROVAL_NUDGE_EVENT, onNudge);

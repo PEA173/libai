@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """功能漏修复批2：后端假成功 501 + 危险裸端点鉴权 + Obsidian 旧域弃用明示。
 
-- B-02 m2_17 五端点：禁止假 accepted/恒空/恒 404，统一 501 明示未实现。
-- B-03 m2_19 三端点：禁止 200 空数据与假 activated_at，统一 501；422 校验不变。
+- B-02/B-03 m2_17/m2_19：2026-12-20 m2 处置批A 整组下线（路由+死代码删除），
+  原 501 明示测试随域删除；下线后路由表无该域由批A冒烟核。
 - 危险面：reveal-key / sync 整库上传下载 / lan 开关与导出 / settings update-apply /
   agent-reach update / font-health rebuild / obsidian 写端点，只认设备密钥。
-- Obsidian 旧域：不删路由，deprecated 标记 + 弃用响应头，导入维持 501。
+- Obsidian 旧域：不删路由，deprecated 标记 + 弃用响应头；导入已接 m2_13 真实现并挂 destructive 鉴权。
 """
 from __future__ import annotations
 
@@ -37,56 +37,6 @@ def _client(*routers_with_prefix) -> TestClient:
     for router, prefix in routers_with_prefix:
         app.include_router(router, prefix=prefix)
     return TestClient(app, raise_server_exceptions=False)
-
-
-# ---------------------------------------------------------------- B-02
-def test_m2_17_all_endpoints_501_no_fake_success():
-    from app.api.m2_17.enhancement import router as enh_router
-    from app.api.m2_17.summary import router as sum_router
-
-    client = _client((enh_router, ""), (sum_router, ""))
-    cases = [
-        ("POST", "/api/m2_17/enhance", {"narrative_id": "x", "analysis_types": ["emotion"]}),
-        ("GET", "/api/m2_17/enhancement", None),
-        ("GET", "/api/m2_17/enhancement/abc", None),
-        ("GET", "/api/m2_17/summary/abc", None),
-        ("POST", "/api/m2_17/summary/abc/regenerate", None),
-    ]
-    for method, url, body in cases:
-        resp = client.request(method, url, json=body)
-        assert resp.status_code == 501, (method, url, resp.status_code, resp.text)
-        assert "尚未实现" in resp.json()["detail"]
-        assert "accepted" not in resp.text
-        assert "enh_placeholder" not in resp.text
-
-
-# ---------------------------------------------------------------- B-03
-def test_m2_19_all_endpoints_501_no_fake_timestamp():
-    from app.m2_19.api.routes import router
-
-    client = _client((router, ""))
-    resp = client.post("/api/v1/m2-19/generate", json={"request_id": "r1", "num_candidates": 3})
-    assert resp.status_code == 501 and "尚未实现" in resp.json()["detail"]
-
-    resp = client.get("/api/v1/m2-19/plot-plans")
-    assert resp.status_code == 501 and "尚未实现" in resp.json()["detail"]
-
-    resp = client.put("/api/v1/m2-19/plot-plans/plan_1/activate", json={"approved_by": "author"})
-    assert resp.status_code == 501 and "尚未实现" in resp.json()["detail"]
-    assert "activated_at" not in resp.text
-
-
-def test_m2_19_request_validation_still_422():
-    from app.m2_19.api.routes import router
-
-    client = _client((router, ""))
-    assert client.post("/api/v1/m2-19/generate", json={"num_candidates": 3}).status_code == 422
-    assert client.post(
-        "/api/v1/m2-19/generate", json={"request_id": "r", "num_candidates": 99}
-    ).status_code == 422
-    assert client.put(
-        "/api/v1/m2-19/plot-plans/p/activate", json={"approved_by": "a", "extra": 1}
-    ).status_code == 422
 
 
 # ---------------------------------------------------------------- 危险面依赖清单
@@ -121,6 +71,7 @@ def test_dangerous_endpoints_require_destructive_auth(monkeypatch):
         (ranking_module.router, "/ranking/font-health/rebuild", "POST"),
         (obsidian_module.router, "/api/obsidian/vault/config", "POST"),
         (obsidian_module.router, "/api/obsidian/sync/export", "POST"),
+        (obsidian_module.router, "/api/obsidian/sync/import", "POST"),
     ]
     for router, path, method in cases:
         assert require_destructive_auth in _route_deps(router, path, method), (method, path)
@@ -209,10 +160,16 @@ def test_obsidian_legacy_domain_deprecated_but_routes_kept(auth_settings):
     assert resp.status_code == 200, resp.text
     assert resp.headers.get("x-libai-deprecated", "").startswith("obsidian-legacy")
 
+    # 导入已接真实现：无设备密钥拒绝（destructive 鉴权），不再 501
     resp = client.post("/api/obsidian/sync/import")
-    assert resp.status_code == 501
-    assert "不可用" in resp.json()["detail"]
-    assert resp.headers.get("x-libai-deprecated", "").startswith("obsidian-legacy")
+    assert resp.status_code == 401
+    # 带密钥但缺 novel_id 明示 400，不假成功
+    resp = client.post(
+        "/api/obsidian/sync/import",
+        headers={"Authorization": f"Bearer {DEVICE_TOKEN}"},
+    )
+    assert resp.status_code == 400
+    assert "novel_id" in resp.json()["detail"]
 
     # 写端点无设备密钥拒绝
     assert client.post("/api/obsidian/vault/config", json={"vault_path": "/tmp"}).status_code == 401
@@ -220,3 +177,71 @@ def test_obsidian_legacy_domain_deprecated_but_routes_kept(auth_settings):
     schema = app.openapi()
     assert schema["paths"]["/api/obsidian/detect"]["get"].get("deprecated") is True
     assert schema["paths"]["/api/obsidian/sync/import"]["post"].get("deprecated") is True
+
+
+def test_obsidian_import_wired_to_m2_13_pipeline(auth_settings, tmp_path, monkeypatch):
+    """导入端点真接 m2_13：Vault 笔记落 per-novel world_model.db 实体表。"""
+    import sqlite3
+
+    from app.api import obsidian as obsidian_module
+    from app.world_model import init_db as world_init_db
+
+    vault = tmp_path / "vault"
+    (vault / "Characters").mkdir(parents=True)
+    (vault / "Locations").mkdir(parents=True)
+    (vault / "Characters" / "张三.md").write_text(
+        "---\ntype: character\nname: 张三\n---\n# 张三\n住在 [[长安]]\n",
+        encoding="utf-8",
+    )
+    (vault / "Locations" / "长安.md").write_text(
+        "---\ntype: location\nname: 长安\n---\n# 长安\n", encoding="utf-8"
+    )
+    world_db = tmp_path / "world_model.db"
+
+    class _Cursor:
+        def __init__(self, row):
+            self._row = row
+
+        async def fetchone(self):
+            return self._row
+
+    class _FakeDb:
+        async def execute(self, sql, params=()):
+            if "obsidian_vault_path" in sql:
+                return _Cursor({"value": str(vault)})
+            if "FROM novels" in sql:
+                return _Cursor({"title": "测试书"})
+            raise AssertionError(sql)
+
+    async def _fake_get_db():
+        yield _FakeDb()
+
+    monkeypatch.setattr(obsidian_module, "get_db", _fake_get_db)
+    monkeypatch.setattr(
+        world_init_db, "ensure_world_model_db", lambda nid, name="": world_db
+    )
+
+    client = _client((obsidian_module.router, ""))
+    resp = client.post(
+        "/api/obsidian/sync/import?novel_id=novel-1",
+        headers={"Authorization": f"Bearer {DEVICE_TOKEN}"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert resp.json()["success"] is True
+    assert data["total_files"] == 2 and data["processed_files"] == 2
+    assert data["created_entities"] == 2
+    assert data["created_relationships"] == 1
+    assert data["errors"] == []
+
+    with sqlite3.connect(world_db) as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM entities_index")}
+    assert names == {"张三", "长安"}
+
+    # 重复导入走 upsert，不重复建实体
+    resp = client.post(
+        "/api/obsidian/sync/import?novel_id=novel-1",
+        headers={"Authorization": f"Bearer {DEVICE_TOKEN}"},
+    )
+    data = resp.json()["data"]
+    assert data["created_entities"] == 0 and data["updated_entities"] == 2

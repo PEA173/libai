@@ -85,16 +85,20 @@ export const NovelCard = memo(function NovelCard({
     if (typeof novel?.genre === 'string' && novel.genre.trim()) {
       return novel.genre.trim();
     }
-    return '男频-传统玄幻';
+    // 书架严查1：没填题材就明说未分类，原默认编造「传统玄幻」印在封面上是假数据
+    return '';
   }, [novel?.genre]);
 
   const displayGenre = useMemo(
-    () => genre.replace(/^(男频|女频|剧本)-/, '') || '作品',
+    () => genre.replace(/^(男频|女频|剧本)-/, '') || '未分类',
     [genre],
   );
   const statusConfig = STATUS_TAG_CONFIG[novel?.status] || STATUS_TAG_CONFIG['draft'];
-  const coverUrl = novel.coverUrl || novel.cover_url;
-  const hasCover = Boolean(coverUrl);
+  // 书架严查1：store 把后端 cover_url 映射为 cover，卡片原只读 coverUrl/cover_url，
+  // 真封面永远不显示、整排都是占位封面。三个字段名都认。
+  const coverUrl = novel.coverUrl || novel.cover_url || novel.cover;
+  const [coverBroken, setCoverBroken] = useState(false);
+  const hasCover = Boolean(coverUrl) && !coverBroken;
 
   const coverPalette = useMemo(
     () => pickCoverPalette(String(novel.title || ''), genre),
@@ -160,14 +164,22 @@ export const NovelCard = memo(function NovelCard({
           cursor: 'pointer',
           borderRadius: 'var(--ds-radius-card)',
           border: selected ? '1px solid var(--ds-accent)' : '1px solid var(--ds-border)',
-          background: hasCover
-            ? `url(${coverUrl}) center/cover no-repeat`
-            : `var(--ds-cover-${coverPalette}-bg)`,
+          background: `var(--ds-cover-${coverPalette}-bg)`,
           boxShadow: isHovered ? 'var(--ds-shadow-floating)' : 'var(--ds-shadow-card)',
           transform: isHovered && !batchMode ? 'translateY(-4px)' : 'none',
           transition: 'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease',
         }}
       >
+        {/* 真封面用 img 渲染：加载失败回退排版占位，不再 background 静默空白 */}
+        {hasCover && (
+          <img
+            src={coverUrl}
+            alt=""
+            loading="lazy"
+            onError={() => setCoverBroken(true)}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }}
+          />
+        )}
         {/* 左侧书脊折痕 */}
         <div
           style={{
@@ -183,9 +195,9 @@ export const NovelCard = memo(function NovelCard({
             <div
               aria-hidden
               style={{
-                position: 'absolute', right: -18, bottom: -34,
+                position: 'absolute', right: -36, bottom: -46,
                 fontSize: 168, lineHeight: 1, fontWeight: 700, fontFamily: SERIF,
-                color: 'color-mix(in srgb, var(--ds-cover-fg) 9%, transparent)',
+                color: 'color-mix(in srgb, var(--ds-cover-fg) 6%, transparent)',
                 pointerEvents: 'none', userSelect: 'none',
               }}
             >
@@ -225,9 +237,12 @@ export const NovelCard = memo(function NovelCard({
                 <span style={{ width: 5, height: 5, transform: 'rotate(45deg)', background: `var(--ds-cover-${coverPalette}-accent)` }} />
                 <span style={{ width: 26, height: 1, background: `var(--ds-cover-${coverPalette}-accent)`, opacity: 0.75 }} />
               </div>
-              <div style={{ marginTop: 'auto', fontSize: 12, letterSpacing: '0.14em', color: 'color-mix(in srgb, var(--ds-cover-fg) 78%, transparent)', fontWeight: 500 }}>
-                {novel.author ? `${novel.author} 著` : '梨白出品'}
-              </div>
+              {/* 没填作者就不印署名，原「梨白出品」是编造署名 */}
+              {novel.author ? (
+                <div style={{ marginTop: 'auto', fontSize: 12, letterSpacing: '0.14em', color: 'color-mix(in srgb, var(--ds-cover-fg) 78%, transparent)', fontWeight: 500 }}>
+                  {`${novel.author} 著`}
+                </div>
+              ) : null}
             </div>
           </>
         )}
@@ -235,7 +250,7 @@ export const NovelCard = memo(function NovelCard({
         {/* 顶部行：状态胶囊（左）+ 更多菜单（右，hover/焦点时出现） */}
         <div
           style={{
-            position: 'absolute', top: 8, left: 14, right: 8,
+            position: 'absolute', top: 16, left: 18, right: 16,
             display: 'flex', justifyContent: 'space-between', alignItems: 'center',
           }}
         >
@@ -305,7 +320,7 @@ export const NovelCard = memo(function NovelCard({
       <section
         style={{
           padding: '12px 2px 0',
-          display: 'flex', flexDirection: 'column', gap: 2,
+          display: 'flex', flexDirection: 'column', gap: 2, flex: 1,
           cursor: 'pointer',
         }}
         onClick={batchMode ? () => onToggleSelect?.(novel.id) : () => onViewNovel(novel.id)}
@@ -327,7 +342,7 @@ export const NovelCard = memo(function NovelCard({
         <div
           style={{
             display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8,
-            fontSize: 12, color: 'var(--ds-text-tertiary)',
+            fontSize: 12, color: 'var(--ds-text-tertiary)', marginTop: 'auto', paddingTop: 2,
           }}
         >
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{statsLeft}</span>

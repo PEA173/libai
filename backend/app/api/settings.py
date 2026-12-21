@@ -1082,14 +1082,18 @@ class UpdateFeedCheckRequest(BaseModel):
 
 @router.get("/api/settings/update/check")
 async def check_for_updates():
-    """检查系统当前版本与可用热更新（离线默认就绪）"""
+    """只报当前版本。此端点不联网、不读 Feed，未做更新检查——
+    不许写死 has_update=False/latest=当前版冒充「已检查无更新」。
+    真检查走 POST /api/settings/update/check-feed 或桌面更新通道。"""
     return {
-        "success": True,
+        "success": False,
+        "message": "此端点未执行更新检查（不联网），仅返回当前版本；请走更新通道检查",
         "data": {
             "current_version": CURRENT_APP_VERSION,
-            "has_update": False,
-            "latest_version": CURRENT_APP_VERSION,
-            "is_compatible": True,
+            "checked": False,
+            "has_update": None,
+            "latest_version": None,
+            "is_compatible": None,
         },
     }
 

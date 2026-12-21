@@ -12,6 +12,12 @@ hook_tension_service.py
   2. 生成开篇张力心电图数据点（每章 4 个关键节拍：开局爆发、危机升级、阶段对抗、章尾强钩子）；
   3. 诊断全书前三章的流失风险点，输出针对性网文商业留存改写策略；
   4. 支持 SQLite 历史诊断持久化。
+
+分数校准（2026-12-20 P0）：旧版空章/平淡章/真章 EKG 恒为 40/55/60/45、
+hook_score 45 分基准起加、无前三章时拿演示章冒充诊断、再映射成
+「S-爆款首日高留存」。现改为：无依据不给分（空/过短 = 未评分）、
+EKG 按各段实际信号计算并附证据、没有真实章节就不诊断、
+等级只说钩子信号强弱并明示未经读者数据校准、不是留存预测。
 """
 
 import os
@@ -82,19 +88,53 @@ class HookTensionService:
 
     # 金手指/金手指觉醒标志词
     CHEAT_DEBUT_PATTERNS = [
-        r"(?:系统绑定|金手指|金光一闪|脑海中突然响起|叮！|觉醒|残卷|识海中|天道神鼎|无字天书|至尊神体|金丹异象|气运词条)",
+        r"(?:系统绑定|金手指|金光一闪|脑海中突然响起|叮[，！]|觉醒|残卷|识海中|天道神鼎|无字天书|至尊神体|金丹异象|气运词条|词条[:：]|拆解获得|检测到可拆解|合成[！？]|提示音)",
         r"(?:新手大礼包|天降异象|古老符印|面板|宿主|获得天阶)"
     ]
 
     # 冲突/受压迫标志词
     OPPRESSION_PATTERNS = [
-        r"(?:退婚|废柴|杂役|剥夺|嘲讽|冷嘲热讽|冷笑|蝼蚁|逐出|生死危机|重伤|吐血|逼迫|陷害|耻辱|跪下|死期到了)"
+        r"(?:退婚|废柴|杂役|剥夺|嘲讽|冷嘲热讽|冷笑|蝼蚁|逐出|赶出|扔出|生死危机|重伤|吐血|逼迫|陷害|耻辱|跪下|死期到了|踩进|压价|悬赏|发烧|不见了|别回来了|威胁|抢夺)"
     ]
 
     # 章尾悬念钩子标志词（常出现在章节末尾 15% 区域）
     HOOK_PATTERNS = [
-        r"(?:然而就在此时|突变骤起|下一刻，异变突生|谁能想到|他万万没想到|就在这时|一道阴冷的声音|门外传来|究竟是|难道说|杀意骤起|\?\?\?|！\?|怎么可能|死局)"
+        r"(?:然而就在此时|突变骤起|下一刻，异变突生|谁能想到|他万万没想到|就在这时|一道阴冷的声音|门外传来|究竟是|难道说|杀意骤起|\?\?\?|！\?|怎么可能|死局|不见了|别回来了|悬赏令|警钟|脚步声|背后传来)"
     ]
+
+    MIN_CHARS_TO_SCORE = 200
+    SCORE_BASIS = (
+        "关键词信号启发式：只数章尾钩子词/问号感叹/压迫冲突/金手指显露等显性信号，"
+        "未经读者留存或榜单数据校准，不是留存率或上榜预测；无信号不给基准分，"
+        "空章或不足 200 字未评分"
+    )
+
+    @classmethod
+    def _segment_signals(cls, segment: str) -> Dict[str, int]:
+        return {
+            "hook": sum(len(re.findall(p, segment)) for p in cls.HOOK_PATTERNS),
+            "oppression": sum(len(re.findall(p, segment)) for p in cls.OPPRESSION_PATTERNS),
+            "cheat": sum(len(re.findall(p, segment)) for p in cls.CHEAT_DEBUT_PATTERNS),
+            "exposition": sum(len(re.findall(p, segment)) for p in cls.EXPOSITION_PATTERNS),
+            "dialogue": segment.count("“") + segment.count("「") + segment.count("『"),
+            "punct": len(re.findall(r"[？！?!]", segment)),
+            "ellipsis": segment.count("……") + segment.count("..."),
+        }
+
+    @classmethod
+    def _segment_tension(cls, segment: str) -> tuple:
+        """按本段实际信号算张力：无信号就是低分，不给模板基准分。"""
+        sig = cls._segment_signals(segment)
+        tension = 8
+        tension += min(36, sig["hook"] * 18)
+        tension += min(24, sig["oppression"] * 8)
+        tension += min(20, sig["cheat"] * 10)
+        tension += min(10, sig["dialogue"] * 3)
+        tension += min(8, sig["punct"] * 2)
+        tension += min(6, sig["ellipsis"] * 3)
+        tension -= min(25, sig["exposition"] * 10)
+        evidence = [f"{k}×{v}" for k, v in sig.items() if v]
+        return max(5, min(95, tension)), evidence
 
     @classmethod
     def _fetch_active_foreshadowings(cls, novel_id: str, limit: int = 5) -> List[Dict[str, Any]]:
@@ -138,7 +178,7 @@ class HookTensionService:
         cls,
         novel_id: str,
         chapter_no: int,
-        hook_score: int,
+        hook_score: Optional[int],
         chapter_content: str,
         active_foreshadowings: Optional[List[Dict[str, Any]]] = None
     ) -> List[Dict[str, Any]]:
@@ -220,9 +260,34 @@ class HookTensionService:
         """
         单章节奏张力心电图与指标扫描（快速启发式内核）
         """
+        chapter_content = chapter_content or ""
         lines = [line.strip() for line in chapter_content.splitlines() if line.strip()]
-        total_chars = len(chapter_content)
+        total_chars = len(chapter_content.strip())
         total_lines = len(lines)
+
+        if total_chars < cls.MIN_CHARS_TO_SCORE:
+            # 无依据不给分：空章/过短样本此前也拿 45 分 + 模板 EKG，是固定假分。
+            phases = ["开局切入 (0-20%)", "危机升级 (20-50%)", "高潮/破局 (50-80%)", "章尾悬崖 (80-100%)"]
+            return {
+                "chapter_no": chapter_no,
+                "chapter_title": chapter_title or f"第{chapter_no}章",
+                "word_count": total_chars,
+                "hook_score": None,
+                "score_status": "insufficient_data",
+                "score_basis": cls.SCORE_BASIS,
+                "metrics": {"oppression_score": None, "exposition_score": None,
+                            "cheat_detected": False, "cheat_debut_line": -1,
+                            "cheat_debut_percent": -1},
+                "ekg_points": [{"phase": ph, "tension": None,
+                                "description": "样本不足，未评分", "evidence": []} for ph in phases],
+                "retention_risks": [{
+                    "level": "high", "point": "样本不足，未评分",
+                    "detail": f"本章可检测内容 {total_chars} 字，不足 {cls.MIN_CHARS_TO_SCORE} 字，"
+                              "钩子诊断不给分——未评分不等于通过，先把正文写够再诊断。",
+                }],
+                "revision_advice": "先补足本章正文（至少 200 字）再跑钩子诊断；当前无分可参考。",
+                "causality_hook_suggestions": [],
+            }
 
         # 1. 检测设定说明书堆砌比例 (Exposition Ratio)
         exposition_matches = 0
@@ -248,37 +313,43 @@ class HookTensionService:
             oppression_count += len(re.findall(p, chapter_content))
         oppression_score = min(100, int((oppression_count * 1500 / max(1, total_chars)) * 100))
 
-        # 4. 分析章尾悬念钩子 (末尾 20% 文本)
-        tail_chars = chapter_content[int(total_chars * 0.8):] if total_chars > 200 else chapter_content
+        # 4. 章尾钩子只看真章尾：最后两句（20% 窗口会把章中信号误算成章尾，
+        #    短样本又会把章尾钩子切掉）。至少覆盖末尾 15% 以免一句超长句独占。
+        _sent_parts = [x for x in re.split(r"(?<=[。！？!?])", chapter_content) if x.strip()]
+        _tail_by_sentence = "".join(_sent_parts[-2:]) if _sent_parts else chapter_content
+        _tail_by_ratio = chapter_content[int(total_chars * 0.85):]
+        tail_chars = _tail_by_sentence if len(_tail_by_sentence) >= len(_tail_by_ratio) else _tail_by_ratio
         tail_hooks_count = sum(len(re.findall(p, tail_chars)) for p in cls.HOOK_PATTERNS)
         has_question_or_excl = bool(re.search(r"[？！\?!]{1,}", tail_chars[-100:] if len(tail_chars) >= 100 else tail_chars))
 
-        # 钩子留存度评分 (0~100)
-        hook_score = 45  # 基准分
-        if tail_hooks_count >= 1:
-            hook_score += 30
+        # 钩子信号分：从 0 起按章尾实际信号累加，无信号就是低分（旧版 45 基准分起加）。
+        tail_sig = cls._segment_signals(tail_chars)
+        hook_score = 0
+        hook_score += min(45, tail_hooks_count * 30)
         if has_question_or_excl:
             hook_score += 15
-        if oppression_score > 40:
-            hook_score += 10
-        hook_score = min(100, max(20, hook_score))
+        hook_score += min(15, tail_sig["oppression"] * 8)
+        hook_score += min(10, tail_sig["dialogue"] * 5)
+        hook_score += min(10, tail_sig["ellipsis"] * 5)
+        hook_score = max(0, min(95, hook_score))
 
-        # 5. 构建章节内部 4 阶段张力心电图 (EKG Points)
-        # 节拍 1: 开局 20%（引子切入）
-        # 节拍 2: 发展 40%（危机/压迫上升）
-        # 节拍 3: 高潮 75%（金手指显露或对抗爆发）
-        # 节拍 4: 章尾 100%（悬念悬崖/钩子留存）
-        p1 = min(95, max(30, 40 + (25 if oppression_score > 30 else 0) - (20 if exposition_score > 40 else 0)))
-        p2 = min(95, max(35, 55 + int(oppression_score * 0.3)))
-        p3 = min(100, max(45, 75 if cheat_detected else 60))
-        p4 = hook_score
-
-        ekg_points = [
-            {"phase": "开局切入 (0-20%)", "tension": p1, "description": "开篇切入节奏，检查是否存在大量设定说明轰炸"},
-            {"phase": "危机升级 (20-50%)", "tension": p2, "description": "主角遭遇外界压迫或困境升级，拉升读者同理心与期待"},
-            {"phase": "高潮/破局 (50-80%)", "tension": p3, "description": "金手指显露、关键反击或战局异变，提供正向即时反馈"},
-            {"phase": "章尾悬崖 (80-100%)", "tension": p4, "description": "生死钩子与断章悬念，决定读者是否付费/点击下一章"}
+        # 5. EKG 四段按各段实际信号计算并附证据，不再是 40/55/60/45 模板数。
+        bounds = [(0.0, 0.2), (0.2, 0.5), (0.5, 0.8), (0.8, 1.0)]
+        phase_meta = [
+            ("开局切入 (0-20%)", "开篇切入节奏，检查是否存在大量设定说明轰炸"),
+            ("危机升级 (20-50%)", "主角遭遇外界压迫或困境升级"),
+            ("高潮/破局 (50-80%)", "金手指显露、关键反击或战局异变"),
+            ("章尾悬崖 (80-100%)", "章尾钩子与断章悬念信号"),
         ]
+        ekg_points = []
+        for (lo, hi), (phase, desc) in zip(bounds, phase_meta):
+            segment = chapter_content[int(total_chars * lo):int(total_chars * hi)] or chapter_content[-1:]
+            tension, evidence = cls._segment_tension(segment)
+            if phase.startswith("章尾"):
+                tension = hook_score
+                evidence = [f"{k}×{v}" for k, v in tail_sig.items() if v]
+            ekg_points.append({"phase": phase, "tension": tension,
+                               "description": desc, "evidence": evidence})
 
         # 综合留存风险识别
         risks = []
@@ -317,7 +388,7 @@ class HookTensionService:
             if any("金手指" in r["point"] for r in risks):
                 advice_list.append("【前置金手指钩子】哪怕不在首章彻底觉醒，也应在前 1000 字留下本命金手指的微弱异动暗示。")
         else:
-            advice_list.append("【节奏极佳】开篇冲突充沛，金手指切入顺畅，章尾具备很强的点击拉力，保持当前呼吸节奏！")
+            advice_list.append("【信号齐全】本章检出了冲突/金手指/章尾钩子等显性信号；这只是关键词信号齐全，未经读者数据校准，不等于留存有保证。")
 
         # 生成因果伏笔联动与可落地的断章钩子桥段建议
         causality_hook_suggestions = cls.generate_causality_hook_suggestions(
@@ -332,12 +403,15 @@ class HookTensionService:
             "chapter_title": chapter_title or f"第{chapter_no}章",
             "word_count": total_chars,
             "hook_score": hook_score,
+            "score_status": "heuristic",
+            "score_basis": cls.SCORE_BASIS,
             "metrics": {
                 "oppression_score": oppression_score,
                 "exposition_score": exposition_score,
                 "cheat_detected": cheat_detected,
                 "cheat_debut_line": cheat_debut_line,
                 "cheat_debut_percent": cheat_debut_percent,
+                "tail_signals": tail_sig,
             },
             "ekg_points": ekg_points,
             "retention_risks": risks,
@@ -428,19 +502,23 @@ class HookTensionService:
                 except Exception as e_close:
                     logger.debug(f"[HookTension] 关闭连接降级: {e_close}")
 
-        # 如果数据库没有前三章内容，提供基准模板演示
+        # 没有真实前三章就不诊断：旧版拿三章演示文冒充本书诊断并给留存等级。
         if not chapters_data:
-            demo_chapters = [
-                (1, "第一章：废柴杂役与古碑异动", "青云宗杂役峰上，林云被同门师兄一脚踹翻在地。'区区五品杂灵根，也配染指灵田？'林云咬碎钢牙，指节泛白。深夜后山古洞，祖传的神秘铁片突然爆发出一阵滚烫金光……"),
-                (2, "第二章：金手指觉醒，百倍修炼", "脑海中一声苍凉龙吟骤然炸响！林云睁开眼，视线中浮现出一枚暗金色命轮。'这就是我的金手指？'然而就在林云刚突破练气二层之时，门外执法堂的脚步声轰然而至……"),
-                (3, "第三章：擂台初啼，谁敢言废！", "外门考核大典上，赵执事眼神阴冷如毒蛇。林云缓步走上生死台，长剑出鞘，剑芒寒彻三丈！众人骇然，然而天边一道血色雷劫正悄然锁定了整座演武场……")
-            ]
-            for c_no, c_title, c_text in demo_chapters:
-                chapters_data.append({
-                    "chapter_no": c_no,
-                    "title": c_title,
-                    "content": c_text
-                })
+            return {
+                "novel_id": str(novel_id),
+                "analyzed_chapters_count": 0,
+                "scored_chapters_count": 0,
+                "insufficient_chapters_count": 0,
+                "retention_tier": "未评分（无前三章正文，未做钩子诊断）",
+                "average_hook_score": None,
+                "score_status": "insufficient_data",
+                "score_basis": cls.SCORE_BASIS,
+                "total_risks_count": 0,
+                "overall_ekg_series": [],
+                "chapter_reports": [],
+                "golden_rules_summary": [],
+                "notes": ["未找到前三章正文，钩子诊断未评分——先写出前三章再诊断，不拿演示章冒充。"],
+            }
 
         chapter_reports = []
         overall_ekg_series = []
@@ -459,24 +537,33 @@ class HookTensionService:
                     "chapter_no": ch["chapter_no"]
                 })
 
-        avg_hook = int(sum(r["hook_score"] for r in chapter_reports) / max(1, len(chapter_reports)))
+        scored = [r for r in chapter_reports if isinstance(r.get("hook_score"), (int, float))]
+        insufficient = len(chapter_reports) - len(scored)
+        avg_hook = int(sum(r["hook_score"] for r in scored) / len(scored)) if scored else None
         total_risks = sum(len(r["retention_risks"]) for r in chapter_reports)
 
-        # 智能宏观留存评级
-        if avg_hook >= 80 and total_risks <= 1:
-            retention_tier = "S - 爆款首日高留存（追读转化率极高）"
-        elif avg_hook >= 65:
-            retention_tier = "A - 优良开篇（具备持续追更拉力）"
-        elif avg_hook >= 50:
-            retention_tier = "B - 节奏平稳（存在个别跳读流失点）"
+        # 只说钩子信号强弱，不冒充留存预测（无读者数据校准，不给 S/A/B/C 爆款等级）。
+        if avg_hook is None:
+            retention_tier = "未评分（前三章样本不足，未做钩子诊断）"
+        elif avg_hook >= 70:
+            retention_tier = "钩子信号强（关键词启发式，未经读者数据校准，非留存预测）"
+        elif avg_hook >= 45:
+            retention_tier = "钩子信号中（关键词启发式，未经读者数据校准，非留存预测）"
+        elif avg_hook >= 20:
+            retention_tier = "钩子信号弱（关键词启发式，未经读者数据校准，非留存预测）"
         else:
-            retention_tier = "C - 亟需急救重构（开局沉闷无期待）"
+            retention_tier = "几乎无钩子信号（关键词启发式，未经读者数据校准，非留存预测）"
 
         return {
             "novel_id": str(novel_id),
             "analyzed_chapters_count": len(chapter_reports),
+            "scored_chapters_count": len(scored),
+            "insufficient_chapters_count": insufficient,
             "retention_tier": retention_tier,
             "average_hook_score": avg_hook,
+            "score_status": "heuristic" if scored else "insufficient_data",
+            "score_basis": cls.SCORE_BASIS,
+            "notes": ([f"{insufficient} 章样本不足未评分，未计入平均分"] if insufficient else []),
             "total_risks_count": total_risks,
             "overall_ekg_series": overall_ekg_series,
             "chapter_reports": chapter_reports,

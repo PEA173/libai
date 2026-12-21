@@ -64,11 +64,6 @@ describe('批3A 自定义指令管理有真入口', () => {
         onSelectSlashIdx={() => {}}
         onExecuteSlashCommand={() => {}}
         onSelectCustomCommand={() => {}}
-        showContextPicker={false}
-        contextPickerIdx={0}
-        contextPickerOptions={[]}
-        onSelectContextPickerIdx={() => {}}
-        onSelectContextPickerItem={() => {}}
         showMentionMenu={false}
         mentionIdx={0}
         mentionOptions={[]}

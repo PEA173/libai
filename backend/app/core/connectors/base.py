@@ -443,6 +443,16 @@ class ConnectorStore:
             )
             conn.commit()
 
+    def update_binding_scope(self, binding_id: str, scope_key: str) -> int:
+        """改挂后同步绑定本身的归属，避免卡片仍显示旧归属。"""
+        with _connect(self.db_path) as conn:
+            cur = conn.execute(
+                "UPDATE connector_bindings SET scope_key=?, updated_at=? WHERE id=?",
+                (normalize_scope(scope_key), time.time(), binding_id),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
     # -- 映射 -------------------------------------------------------------
     def upsert_mapping(
         self, *, connector_id: str, external_id: str, binding_id: str = "",

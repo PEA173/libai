@@ -447,7 +447,7 @@ def _compute_breakout_score(
     score += max(0, 26 - min(26, max(1, best_rank) - 1))
     score += min(16, matched_count * 2)
     score += min(10, snapshot_pts)
-    return max(35, min(99, score))
+    return max(0, min(99, score))  # 不设地板分：证据弱就低分
 
 
 def _stage_from_score(score: int, platform_count: int) -> str:
@@ -1273,7 +1273,9 @@ def _score_short_drama_adaptation(
     if any(k in text for k in ("反转", "系统", "绑定", "重生", "穿书", "规则", "悬疑")):
         score += 5
 
-    score = max(48, min(98, score))
+    if not (is_low or is_mid or is_high_vfx):
+        score -= 26  # 无任何适配信号不许停在 66 基线冒充 B 级上限
+    score = max(0, min(98, score))
     if score >= 85:
         tier = "S 级短剧爆款胚"
     elif score >= 72:

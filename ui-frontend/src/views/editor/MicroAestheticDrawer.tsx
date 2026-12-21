@@ -38,6 +38,7 @@ export interface MicroAestheticDrawerProps {
   chapterTitle?: string;
   chapterContent: string;
   novelId?: string;
+  chapterNo?: number;
   onJumpToExcerpt?: (excerpt: string) => void;
   onApplyPatch?: (originalText: string, replacementText: string) => boolean | void;
   /** 整章正文替换通道（一键修正可自动处理项时使用，缺失则回退到 onApplyPatch） */
@@ -66,6 +67,7 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
   chapterTitle,
   chapterContent,
   novelId,
+  chapterNo,
   onJumpToExcerpt,
   onApplyPatch,
   onReplaceContent,
@@ -99,7 +101,7 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
     try {
       const res: any = await client.post('/guard/aesthetic/inspect', {
         text: chapterContent,
-        chapter_no: 1,
+        chapter_no: chapterNo || 1,
         novel_id: novelId,
         whitelist_patterns: wl,
       });
@@ -184,8 +186,12 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
     message.success(`已完成 ${kinds.length} 类排版修正，正文文字未做任何改写`);
   };
 
-  const score = result?.aesthetic_score ?? 100;
-  const scoreStatus = score >= 85 ? 'success' : score >= 70 ? 'normal' : 'exception';
+  // P0-3：无数据不评分——后端 aesthetic_score 可为 null，禁止 ?? 100 冒充满分。
+  const score: number | null =
+    typeof result?.aesthetic_score === 'number' ? result.aesthetic_score : null;
+  const scoreStatus =
+    score === null ? 'normal' : score >= 85 ? 'success' : score >= 70 ? 'normal' : 'exception';
+  const dialogueUnscored = result?.dialogue_analysis?.data_status !== 'ok';
 
   return (
     <EditorBottomDock
@@ -194,7 +200,7 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
         <Space>
           <EyeOutlined style={{ color: 'var(--ds-primary)' }} />
           <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-            文风润色体检
+            句段节奏调优
           </span>
           <Tag color="cyan">去AI八股文</Tag>
         </Space>
@@ -245,23 +251,33 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
                 章节：《{chapterTitle || '未命名章节'}》
               </div>
               <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4, color: 'var(--ds-text-primary)' }}>
-                文字美学综合分：{score} / 100
+                {score === null ? '句段节奏：数据不足，不评分' : `句段节奏参考分：${score} / 100`}
               </div>
-              <div style={{ fontSize: 12, marginTop: 4, color: 'var(--ds-text-tertiary)' }}>
-                {score >= 85
-                  ? '行文节奏生动自然，对白有反差，句式丰富'
+              <div style={{ fontSize: 12, marginTop: 4, color: 'var(--ds-text-tertiary)', lineHeight: 1.6 }}>
+                {score === null
+                  ? '正文太短且无可比对白，测不准就不给分；写长一些或有两位以上角色对白后再看。'
+                  : dialogueUnscored
+                  ? '对白维度数据不足未评分，此为句式/段首两维的部分分（封顶 89），不能据此判断性格反差。'
+                  : score >= 85
+                  ? '未检出明显同模/撞车（启发式结论，不等于文笔优秀）'
                   : score >= 70
                   ? '存在局部AI同模排比或段首连环撞车，建议微调'
                   : '检测到显著的AI说明书体八股文特征，需重点消融'}
+                <br />
+                口径：启发式分，只测对白同质/句式同构/段首复现；与本地文风体检、AI 审稿分不同维度，不可直接比较，非过签预测。
               </div>
             </div>
-            <Progress
-              type="circle"
-              percent={score}
-              size={76}
-              status={scoreStatus}
-              format={(p) => `${p}分`}
-            />
+            {score !== null ? (
+              <Progress
+                type="circle"
+                percent={score}
+                size={76}
+                status={scoreStatus}
+                format={(p) => `${p}分`}
+              />
+            ) : (
+              <Tag>不评分</Tag>
+            )}
           </div>
 
           {/* 用户免检白名单条目 */}
@@ -455,9 +471,9 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
           {/* 发现警告统计 */}
           {result.warnings && result.warnings.length > 0 ? (
             <Alert
-              type={score >= 70 ? 'warning' : 'error'}
+              type={score === null || score >= 70 ? 'warning' : 'error'}
               showIcon
-              icon={score >= 70 ? <WarningOutlined /> : <WarningOutlined />}
+              icon={<WarningOutlined />}
               description={
                 <div>
                   <strong style={{ fontSize: 13 }}>发现 {result.warnings.length} 处微观文字美学优化点</strong>
@@ -492,7 +508,11 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
               description={
                 <div>
                   <strong style={{ fontSize: 13 }}>未检测到微观美学缺陷</strong>
-                  <div style={{ marginTop: 4, fontSize: 12 }}>本章未发现对白千人一面、句式同构排比或段首撞车，行文质感优秀！</div>
+                  <div style={{ marginTop: 4, fontSize: 12 }}>
+                    {dialogueUnscored
+                      ? '句式/段首未检出问题；对白数据不足，该维未评分，不能据此判断性格反差。'
+                      : '本章未发现对白千人一面、句式同构排比或段首撞车（启发式未检出，不等于行文质感优秀）。'}
+                  </div>
                 </div>
               }
             />
@@ -533,9 +553,13 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
                   <Space>
                     <SoundOutlined style={{ color: 'var(--ds-primary)' }} />
                     <span style={{ fontWeight: 600 }}>角色对白声音反差分析</span>
-                    <Tag color={result.dialogue_analysis?.warnings?.length > 0 ? 'orange' : 'green'}>
-                      {result.dialogue_analysis?.warnings?.length > 0 ? '口吻偏向雷同' : '性格反差明显'}
-                    </Tag>
+                    {dialogueUnscored ? (
+                      <Tag>对白数据不足 · 不评分</Tag>
+                    ) : (
+                      <Tag color={result.dialogue_analysis?.warnings?.length > 0 ? 'orange' : 'green'}>
+                        {result.dialogue_analysis?.warnings?.length > 0 ? '口吻偏向雷同' : '未检出口吻雷同'}
+                      </Tag>
+                    )}
                   </Space>
                 ),
                 children: (
@@ -572,7 +596,7 @@ export const MicroAestheticDrawer: React.FC<MicroAestheticDrawerProps> = ({
                       ))
                     ) : (
                       <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
-                        本章无跨多角色的密集对白对比。
+                        对白数据不足（需两位以上角色各至少 2 句可归属台词），本维不评分，不判断性格反差。
                       </div>
                     )}
                   </div>

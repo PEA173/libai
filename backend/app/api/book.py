@@ -336,7 +336,7 @@ _BOOK_PACK_SCORE_CAPS = {
     "tone_consistency": 10,
 }
 _BOOK_PACK_MISSING_EVIDENCE = {
-    "fanqie": "番茄官方课堂口径（合同 v2 F 级）：验证期等节点可能随平台调整，不承诺流量；编辑审稿口径仍非一手。",
+    "fanqie": "番茄编辑一手材料缺失：现有为官方课堂口径（合同 v2 F 级），验证期等节点可能随平台调整，不承诺流量；编辑审稿口径仍非一手。",
     "jjwxc": "晋江编辑一手材料缺失：本合同编辑材料以起点为主，涉及晋江收藏与频道规则只能给通用判断，不编平台阈值与热词。",
 }
 
@@ -360,11 +360,18 @@ async def _book_pack_rows(novel_id: str):
         n_row = await cur.fetchone()
         if not n_row:
             raise HTTPException(status_code=404, detail="作品不存在")
+        # chapters 真列名是 chapter_number（写 chapter_num 会整接口 500，质量环 P0-4）
         ch_cur = await db.execute(
-            "SELECT title, content FROM chapters WHERE novel_id = ? ORDER BY chapter_num ASC, id ASC LIMIT 3",
+            "SELECT title, content FROM chapters WHERE novel_id = ? ORDER BY chapter_number ASC, id ASC LIMIT 3",
             (str(novel_id),),
         )
         ch_rows = await ch_cur.fetchall()
+    except HTTPException:
+        raise
+    except Exception as e:
+        # 失败明示根因，不让全局安全网吞成「服务器内部错误」无从排查
+        logger.error(f"[BookPack] 读取作品/章节失败 novel={novel_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"建书包读取作品失败：{e}")
     finally:
         await db.close()
     return n_row, ch_rows
@@ -478,6 +485,59 @@ async def _wangwen_verification(novel_id, platform):
         return None
 
 
+def _extract_book_pack_json(out):
+    """从模型输出里提取建书包 JSON：容忍推理泄漏/代码围栏/前后废话。
+
+    旧实现 re.search(r"\\{[\\s\\S]*\\}") 贪婪匹配首尾大括号，模型在 JSON 前后
+    多写一段带 {} 的推理就整段解析失败 → 静默降级规则版。改为逐个平衡
+    大括号候选解析，取带 titles/synopses 的那个。
+    """
+    import json as _json
+
+    if not isinstance(out, str) or "{" not in out:
+        return None
+    text = out.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+    try:
+        parsed = _json.loads(text)
+        if isinstance(parsed, dict) and (parsed.get("titles") or parsed.get("synopses")):
+            return parsed
+    except Exception:
+        pass
+    for start in (i for i, ch in enumerate(text) if ch == "{"):
+        depth = 0
+        in_str = False
+        esc = False
+        for end in range(start, len(text)):
+            ch = text[end]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        parsed = _json.loads(text[start:end + 1])
+                    except Exception:
+                        break
+                    if isinstance(parsed, dict) and (parsed.get("titles") or parsed.get("synopses")):
+                        return parsed
+                    break
+    return None
+
+
 @router.post("/novels/{novel_id}/book-pack")
 async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackRequest] = None):
     """一键建书包：按网文认知合同 §4.2/§4.3/§5 生成 5 书名（五种取法+100 分评分）
@@ -554,6 +614,7 @@ async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackReque
     title_scores = _clamp_book_pack_scores(fallback_scores, titles)
     synopsis_checks = _clamp_book_pack_synopsis_checks(fallback_checks, synopses, include_excerpt)
     source = "fallback"
+    generation_error = None
 
     try:
         from app.core.contracts import load_contract_sections
@@ -590,24 +651,25 @@ async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackReque
             temperature=0.7,
             max_tokens=2200,
         )
-        if isinstance(out, str) and "{" in out:
-            m = _re.search(r"\{[\s\S]*\}", out)
-            if m:
-                parsed = _json.loads(m.group(0))
-                got_titles = [str(t).strip()[:15] for t in parsed.get("titles") or [] if str(t).strip()][:5]
-                got_synopses = [str(s).strip()[:320] for s in parsed.get("synopses") or [] if str(s).strip()][:3]
-                if got_titles and got_synopses:
-                    titles = (got_titles + fallback_titles)[:5]
-                    synopses = (got_synopses + fallback_synopses)[:3]
-                    got_tags = [str(t).strip()[:16] for t in parsed.get("tags") or [] if str(t).strip()][:6]
-                    if got_tags:
-                        tags = got_tags
-                    title_scores = _clamp_book_pack_scores(parsed.get("title_scores"), titles)
-                    synopsis_checks = _clamp_book_pack_synopsis_checks(
-                        parsed.get("synopsis_checks"), synopses, include_excerpt
-                    )
-                    source = "model"
+        parsed = _extract_book_pack_json(out)
+        if parsed is not None:
+            got_titles = [str(t).strip()[:15] for t in parsed.get("titles") or [] if str(t).strip()][:5]
+            got_synopses = [str(s).strip()[:320] for s in parsed.get("synopses") or [] if str(s).strip()][:3]
+            if got_titles and got_synopses:
+                titles = (got_titles + fallback_titles)[:5]
+                synopses = (got_synopses + fallback_synopses)[:3]
+                got_tags = [str(t).strip()[:16] for t in parsed.get("tags") or [] if str(t).strip()][:6]
+                if got_tags:
+                    tags = got_tags
+                title_scores = _clamp_book_pack_scores(parsed.get("title_scores"), titles)
+                synopsis_checks = _clamp_book_pack_synopsis_checks(
+                    parsed.get("synopsis_checks"), synopses, include_excerpt
+                )
+                source = "model"
+        if source != "model" and generation_error is None:
+            generation_error = "模型未返回可解析的书名/简介 JSON，已降级为规则版保底（非模型生成）"
     except Exception as e:
+        generation_error = f"模型生成失败，已降级为规则版保底（非模型生成）：{e}"
         logger.warning(f"[BookPack] LLM 生成建书包降级为规则版: {e}")
 
     return {
@@ -625,6 +687,7 @@ async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackReque
             "author_stage": author_stage,
             "missing_evidence": missing_evidence,
             "source": source,
+            "generation_error": generation_error,
             "packaging_checks": _wangwen_packaging_checks(titles[0] if titles else novel_title,
                                                           synopses[0] if synopses else desc, tags, genre),
             "cover_checklist": ["书名最大、品类符号第二、笔名最小可辨",
@@ -714,7 +777,9 @@ async def export_submission_zip_endpoint(novel_id: str):
     except Exception as e:
         logger.warning(f"[SubmissionZip] 封面处理降级: {e}")
 
-    exports_dir = Path(__file__).resolve().parents[2] / "exports"
+    # 下载端点 /api/exports/{filename} 读 settings.data_path/exports；此前 zip 写
+    # backend/exports，download_url 必 404。写读必须同目录。
+    exports_dir = settings.data_path / "exports"
     exports_dir.mkdir(parents=True, exist_ok=True)
     safe_title = "".join(c for c in novel_title if c not in r'\/:*?"<>|')[:30] or "novel"
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")

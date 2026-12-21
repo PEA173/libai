@@ -2,8 +2,8 @@
 /**
  * ToolNavLinks — 面包屑行左组的创作工具文字导航。
  *
- * 2026-12-19 收敛：顶栏只留「阅读分析」（唯一入口）；「大纲设定总览」
- * 与左栏作品资料树 / 右栏大纲管理同源重复，顶栏入口已删（独立页路由保留）。
+ * 2026-12-19 收敛：顶栏只留「阅读分析」；「大纲设定总览」入口已删（路由保留）。
+ * 2026-12-20 菜单合并线A：章节编辑器页不常驻阅读分析，作品页/工具页保留。
  */
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -31,14 +31,14 @@ function renderAt(pathname: string) {
 }
 
 describe('ToolNavLinks', () => {
-  it('作品上下文（章节编辑器）顶栏只留阅读分析，不再重复大纲设定总览', () => {
+  it('章节编辑器页顶栏不常驻阅读分析（菜单合并线A）', () => {
     renderAt('/chapters/42');
-    expect(screen.getByRole('button', { name: TOOL_LABELS.analysis })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: TOOL_LABELS.outline })).toBeNull();
+    expect(screen.queryByRole('button', { name: TOOL_LABELS.analysis })).toBeNull();
+    expect(screen.queryByLabelText('创作工具')).toBeNull();
   });
 
   it('点击阅读分析导航到 reader 库路由（创作 id → bridge 前缀）', () => {
-    renderAt('/chapters/42');
+    renderAt('/books/42/detail');
     fireEvent.click(screen.getByRole('button', { name: '阅读分析' }));
     expect(screen.getByTestId('loc').textContent).toBe('/chapters/bridge-42/tools/analysis');
   });

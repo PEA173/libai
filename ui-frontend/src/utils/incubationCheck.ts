@@ -33,9 +33,18 @@ export const SHORT_LEAD_BANNED_TERMS = ['金手指', '系统', '签到', '连载
  * 不证明冲突真的强——强弱是语义判断，机械检查没有这个能力，不假装判定。
  * 无信号时只给建议（不阻断），并明说需人工/AI 判断。
  */
-const LEAD_CONFLICT_SIGNALS = ['逼', '夺', '抢', '赶出', '离婚', '退婚', '背叛', '威胁', '打', '骂', '死', '病', '欠', '曝光', '秘密', '弹幕', '离婚协议', '净身出户', '断绝', '下跪', '报警', '证据', '录音', '遗物', '火葬场', '反杀', '清算', '滚', '不许', '必须', '否则'];
+// 单字「打/死/病/欠」会误触打扫/打算等日常词，只收复合信号（与后端同口径）
+const LEAD_CONFLICT_SIGNALS = ['逼', '夺', '抢', '赶出', '离婚', '退婚', '背叛', '威胁', '打骂', '殴打', '打我', '骂我', '去死', '死后', '重病', '病危', '欠债', '欠钱', '曝光', '秘密', '弹幕', '净身出户', '断绝', '下跪', '报警', '证据', '录音', '遗物', '火葬场', '反杀', '清算', '滚出', '不许', '必须', '否则', '火灾', '逃命', '反咬', '算计', '陷害', '污蔑'];
+const LEAD_HOOK_SIGNALS = ['没想到', '直到', '原来', '竟然', '忽然', '突然', '却', '真相', '秘密', '证据', '录音', '账本', '遗物', '弹幕', '不要', '千万别', '最后', '消失', '尸体', '遗照', '求救', '敲门', '一模一样', '反杀', '清算', '当众', '婚礼', '协议', '藏了', '等了', '那一刻', '才明白', '才知道', '上辈子', '重生', '再睁眼', '惊醒', '浓烟'];
 export function leadConflictSignals(text: string): string[] {
   return LEAD_CONFLICT_SIGNALS.filter((w) => text.includes(w));
+}
+export function leadHookSignals(text: string): string[] {
+  return LEAD_HOOK_SIGNALS.filter((w) => text.includes(w));
+}
+/** 流水账判定：冲突与钩子信号双零。只查字面信号，不给假分、不判强弱。 */
+export function isLeadFlat(text: string): boolean {
+  return Boolean(text.trim()) && leadConflictSignals(text).length === 0 && leadHookSignals(text).length === 0;
 }
 
 export interface IncubationCheckReport {
@@ -167,9 +176,16 @@ export function checkIncubationCompleteness(project: IncubationProject): Incubat
         );
         titleIntroOk = false;
       }
-      if (leadConflictSignals(introText).length === 0) {
+      if (isLeadFlat(introText)) {
+        // 合同 4.10：第一人称强冲突、现场困境、反转钩子前置。双零信号判疑似
+        // 流水账阻断（实测平庸导语曾直接放行）；有信号不等于过关，不造假分。
+        blocking.push(
+          issue('title', titleModLabel, '导语未检出强冲突与反转钩子信号（疑似流水账）', '前三句直给贴身压迫/退无可退的现场困境，末句卡在证据底牌或悬念反转上。机械检查只看字面信号（逼/背叛/证据/录音/没想到等），有信号也不等于冲突够强，强弱仍需人工/AI 判断。', 'inc-anchor-intro')
+        );
+        titleIntroOk = false;
+      } else if (leadConflictSignals(introText).length === 0 || leadHookSignals(introText).length === 0) {
         suggestions.push(
-          issue('title', titleModLabel, '导语未检出冲突信号词（强冲突无法机械判定）', '机械检查只能看字面信号，不能判定冲突强不强；未检出逼/夺/背叛/证据等信号词时，请人工确认导语是否真有贴身压迫与退无可退的 stakes，或跑 AI 质检。', 'inc-anchor-intro')
+          issue('title', titleModLabel, '导语冲突/钩子信号只检出一类（强冲突无法机械判定）', '机械检查只能看字面信号，不能判定冲突强不强；请人工确认导语是否真有贴身压迫、退无可退与末句悬念，或跑 AI 诊断。', 'inc-anchor-intro')
         );
       }
     }

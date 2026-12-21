@@ -105,6 +105,8 @@ export interface InlineAIPopupState {
   x: number;
   y: number;
   text: string;
+  /** 选区贴近视口顶部时浮层翻到选区下方，避免被工具栏/滚动容器裁掉（铁律严查B） */
+  below?: boolean;
 }
 
 export interface InlineAIResultState {
@@ -156,8 +158,8 @@ export interface ThemeColors {
 
 /* ========== 常量 ========== */
 
+/** 选区浮条动作表（唯一选区改写入口；续写只留工具栏门禁版，此处不设续写） */
 export const INLINE_AI_ACTIONS = [
-  { label: '续写', icon: '✍️', prompt: '请基于以下内容续写200-300字，保持风格和语调一致：\n\n' },
   { label: '改写', icon: '🔄', prompt: '请用不同的表达方式改写以下内容，保持原意不变：\n\n' },
   { label: '扩写', icon: '📖', prompt: '请将以下内容扩写为更详细的版本，增加细节描写：\n\n' },
   { label: '缩写', icon: '✂️', prompt: '请将以下内容精简缩写，保留核心信息：\n\n' },

@@ -154,7 +154,7 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
       color={state === 'passed' ? 'green' : state === 'failed' ? 'red' : state === 'pending' ? 'blue' : 'default'}
       style={{ margin: 0, fontSize: 11 }}
     >
-      {state === 'passed' ? '✓ AI 检查通过' : state === 'failed' ? '存在未通过项' : state === 'pending' ? '检查中…' : state === 'unavailable' ? 'AI 不可用（已跳过）' : '未执行'}
+      {state === 'passed' ? '✓ AI 检查通过' : state === 'failed' ? '存在未通过项' : state === 'pending' ? '检查中…' : state === 'unavailable' ? '未评分 · AI 无结论（已跳过）' : '未执行'}
     </Tag>
   );
 
@@ -237,6 +237,14 @@ export const AICheckPanel: React.FC<AICheckPanelProps> = ({ project, isDark: _is
         </div>
       )}
 
+      {state === 'unavailable' && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 8, borderRadius: 8, padding: '6px 12px', fontSize: 11.5 }}
+          description={summary || '未评分：AI 质检未得出结论（结果解析失败或服务不可用），已跳过不阻断；这不等于检查通过，可重新检查。'}
+        />
+      )}
       {state === 'failed' && (
         <Alert
           type="warning"

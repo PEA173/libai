@@ -2,10 +2,10 @@
  * CreateProjectButton - 「＋ 新建作品」按钮
  *
  * spec 九：点击不直接进入来源页面内部，先创建孵化项目容器（status=未开始），
- * 再进入「选择作品创作来源」。创建结果经 onCreated 回调交给父级导航。
+ * 再进入孵化工作区（创作来源由路径自动判定，无选择器）。创建结果经 onCreated 回调交给父级导航。
  */
 import React, { useState } from 'react';
-import { Button } from 'antd';
+import { Button, message } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 import type { IncubationProject } from '@/types/incubation';
@@ -34,6 +34,7 @@ export const CreateProjectButton: React.FC<CreateProjectButtonProps> = ({
       onCreated(project);
     } catch (err) {
       console.error('创建孵化项目失败:', err);
+      message.error('创建新作品失败，请重试');
     } finally {
       setCreating(false);
     }

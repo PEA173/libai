@@ -56,15 +56,15 @@ export default function ContextLinkBar({
         <Space size={6} align="center">
           <ShareAltOutlined style={{ color: contextEnabled ? THEME.accent : THEME.textTertiary, fontSize: 14 }} />
           <Text style={{ color: contextEnabled ? THEME.textPrimary : THEME.textSecondary, fontSize: 13, fontWeight: 600 }}>
-            前文上下文关联
+            正文前文关联
           </Text>
-          <Tooltip title="开启后，AI 写作与续写时将自动关联前文内容作为剧情参考。现代大模型拥有数十万字窗口容量，前文提取不受模型硬件窗口限制。">
+          <Tooltip title="关：续写/改写不带前面章节的正文。开：按下面字数和章节范围带。平台、大纲、人物设定一直带，不受这个开关影响。">
             <QuestionCircleOutlined style={{ color: THEME.textTertiary, fontSize: 12, cursor: 'pointer' }} />
           </Tooltip>
         </Space>
         <Space size={6} align="center">
           <Text style={{ fontSize: 12, color: contextEnabled ? THEME.accent : THEME.textTertiary }}>
-            {contextEnabled ? '已开启' : '已暂停'}
+            {contextEnabled ? '已开启' : '已关闭'}
           </Text>
           <Switch
             size="small"
@@ -73,6 +73,11 @@ export default function ContextLinkBar({
             style={{ background: contextEnabled ? THEME.accent : undefined }}
           />
         </Space>
+      </div>
+
+      <div style={{ fontSize: 12, color: THEME.textSecondary, lineHeight: 1.6 }}>
+        平台、大纲、人物设定一直带给 AI。这个开关只管前面章节的正文：关了不带，开了才带。
+        你点续写会带本章已写的结尾，点审稿会带本章，划选会带选中的一段——这是你点的，不受开关影响。
       </div>
 
       {contextEnabled && (
@@ -181,8 +186,8 @@ export default function ContextLinkBar({
             <ContextBudgetBar novelId={novelId} chapterId={chapterId} />
             <Text style={{ color: THEME.textTertiary, fontSize: 11, display: 'block', marginTop: 6, lineHeight: 1.4 }}>
               {useSettingsStore.getState().currentModelId
-                ? '💡 当前模型拥有大窗口容量，前文剧情与设定均可完整容纳，无截断瓶颈。'
-                : '💡 尚未选择默认模型，请先在「模型配置」中添加并设为默认模型。'}
+                ? '带得越多越耗 token，也越慢；够用就行。'
+                : '尚未选择默认模型，请先在「模型配置」中添加并设为默认模型。'}
             </Text>
           </div>
         </>
@@ -191,7 +196,7 @@ export default function ContextLinkBar({
       {!contextEnabled && (
         <div style={{ padding: '8px 0', textAlign: 'center' }}>
           <Text style={{ color: THEME.textTertiary, fontSize: 12 }}>
-            已暂停前文关联。AI 创作时将仅基于当前章节与大纲独立生成，不拼接前文历史。
+            前面章节的正文不会带给 AI。每本书单独记这个开关，刷新、切章都保持。
           </Text>
         </div>
       )}

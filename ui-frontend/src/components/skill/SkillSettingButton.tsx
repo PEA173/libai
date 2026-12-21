@@ -137,18 +137,19 @@ const SkillSettingButton: React.FC<SkillSettingButtonProps> = ({
         </Badge>
       );
     }
-    /* C-11：header 形态带文字「本页技能」——孤零零一个齿轮与全局设置撞脸，
-       用户分不清是本页技能还是系统设置。 */
+    /* C-11：header 形态带文字——孤零零一个齿轮与全局设置撞脸；
+       文字用全站唯一名字 SKILL_SETTINGS，不再另起叫法。 */
     return (
       <Button
         size={size}
         type="text"
         icon={icon}
-        style={style}
+        /* 边角批1 第17项：顶栏窄宽时按钮整字保留，让标签条/面包屑先收缩 */
+        style={{ whiteSpace: 'nowrap', flexShrink: 0, ...style }}
         aria-label={title}
         data-skill-entry="1"
       >
-        本页技能
+        {SKILL_SETTINGS}
       </Button>
     );
   };

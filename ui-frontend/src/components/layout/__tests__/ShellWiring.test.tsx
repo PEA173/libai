@@ -167,6 +167,14 @@ describe('工作区外壳接线', () => {
     },
   );
 
+  it('菜单合并线A：章节编辑器页顶栏不常驻本页技能与阅读分析', async () => {
+    renderShell('/chapters/42');
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(document.querySelector('[data-skill-entry]')).toBeNull();
+    expect(screen.queryByRole('button', { name: '阅读分析' })).toBeNull();
+  });
+
   it('扫榜顶栏清理阳性对照：非扫榜登记页（/cover）顶栏本页技能照旧', async () => {
     renderShell('/cover');
     await act(async () => { await Promise.resolve(); });
@@ -285,14 +293,14 @@ describe('状态栏分组', () => {
 
     const ids = Array.from(footer!.querySelectorAll('[data-status-id]'))
       .map((n) => n.getAttribute('data-status-id'));
-    // P0-5：常驻只留状态点+当前模型名+展开入口（下载槽无下载时为空）
+    // 常驻状态点+当前模型名+今日用量+展开入口（用量 2026-12-20 整件在底栏）
     expect(ids).toContain('status.summary');
     expect(ids).toContain('status.model.current');
     expect(ids).toContain('status.expand');
     expect(ids).not.toContain('status.connection.local');
     expect(ids).not.toContain('status.connection.backend');
-    expect(ids).not.toContain('status.token.usage');
-    // 点击展开后原全部信息可见（本地/后端/测速/用量/控制台）
+    expect(ids).toContain('status.token.usage');
+    // 点击展开后其余信息可见（本地/后端/测速/控制台；用量已在底栏不重复藏）
     fireEvent.click(screen.getByRole('button', { name: '状态详情' }));
     const detailIds = Array.from(document.querySelectorAll('[data-status-id]'))
       .map((n) => n.getAttribute('data-status-id'));
@@ -300,6 +308,8 @@ describe('状态栏分组', () => {
     expect(detailIds).toContain('status.connection.backend');
     expect(detailIds).toContain('status.model.speed');
     expect(detailIds).toContain('status.token.usage');
+    // 用量只在底栏一份，状态详情里不许再藏一份
+    expect(detailIds.filter((id) => id === 'status.token.usage')).toHaveLength(1);
     expect(document.querySelector('[data-status-detail="true"]')?.textContent).toContain('控制台');
     ids.forEach((id) => expect(id).toMatch(/^status\.[a-z][\w.]*$/));
     // 「当前上下文」标签已删除（2026-09-30 用户要求）：当前对象在标签行/页头可见，
@@ -314,19 +324,20 @@ describe('状态栏分组', () => {
     // 现场缺陷：后端 5s 内没回答（多半是正在忙）却被写成 disconnected，
     // 状态栏喊「连接异常」，用户照着提示去重启一个没坏的服务。
     // 这里钉"取值与文案一一对应"，任何一项掉回兜底三元都会被拦下。
-    const cases: Array<[string, string]> = [
-      ['connected', '后端服务: 运行中'],
-      ['testing', '后端服务: 检测中...'],
-      ['unresponsive', '后端服务: 响应超时'],
-      ['disconnected', '后端服务: 连接异常'],
+    // 边角批3：底栏常驻标签用短文案防窄宽截断，全称只在状态详情里
+    const cases: Array<[string, string, string]> = [
+      ['connected', '后端服务: 运行中', '后端服务: 运行中'],
+      ['testing', '后端服务: 检测中...', '后端检测中'],
+      ['unresponsive', '后端服务: 响应超时', '后端响应超时'],
+      ['disconnected', '后端服务: 连接异常', '后端连接异常'],
     ];
-    for (const [status, text] of cases) {
+    for (const [status, text, shortText] of cases) {
       connState.cloudStatus = status;
       const { unmount } = renderShell('/');
       // P0-5：异常态不展开也可见（常驻语义小标签），正常态不占位
       const summary = document.querySelector('[data-status-id="status.summary"]');
       if (status === 'connected') expect(summary?.textContent).not.toContain(text);
-      else expect(summary?.textContent).toContain(text);
+      else expect(summary?.textContent).toContain(shortText);
       fireEvent.click(screen.getByRole('button', { name: '状态详情' }));
       const cell = document.querySelector('[data-status-id="status.connection.backend"]');
       expect(cell?.textContent).toContain(text);

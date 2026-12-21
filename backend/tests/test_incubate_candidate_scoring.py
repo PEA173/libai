@@ -44,7 +44,7 @@ async def _run_title(cands: List[Union[str, dict]], category: str = CATEGORY) ->
 
     with patch("app.api.incubate.call_llm", new=AsyncMock(side_effect=fake)):
         res = await generate_stage(
-            GenerateStageRequest(stage="title", context=_ctx(category))
+            GenerateStageRequest(stage="title", context=_ctx(category), reasoning_pilot=False)
         )
     return res["data"] if "data" in res else res
 
@@ -55,7 +55,7 @@ async def _run_intro(text: str, category: str = CATEGORY) -> dict:
 
     with patch("app.api.incubate.call_llm", new=AsyncMock(side_effect=fake)):
         res = await generate_stage(
-            GenerateStageRequest(stage="intro", context=_ctx(category))
+            GenerateStageRequest(stage="intro", context=_ctx(category), reasoning_pilot=False)
         )
     return res["data"] if "data" in res else res
 

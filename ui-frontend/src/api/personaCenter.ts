@@ -59,6 +59,7 @@ export interface AuthorProfile {
   version: number;
   updated_at: number;
   field_meta?: Record<string, { source: string; manual_locked?: boolean; updated_at?: number }>;
+  guide?: { status: 'pending' | 'done' | 'skipped'; fields: string[]; skipped_fields: string[] };
 }
 
 export interface LearningCandidate {
@@ -127,6 +128,8 @@ export const personaCenterApi = {
     client.get('/ai/persona-center/author-profile') as Promise<{ profile: AuthorProfile; markdown: string }>,
   saveAuthorProfile: (fields: Record<string, string | string[]>) =>
     client.put('/ai/persona-center/author-profile', { fields }) as Promise<{ profile: AuthorProfile; markdown: string }>,
+  guideAuthorProfile: (action: 'complete' | 'skip', fields?: Record<string, string | string[]>) =>
+    client.post('/ai/persona-center/author-profile/guide', { action, fields }) as Promise<{ profile: AuthorProfile }>,
   candidates: (status = '') =>
     client.get('/ai/persona-center/candidates', { params: { status } }) as Promise<{ candidates: LearningCandidate[] }>,
   acceptCandidate: (id: string) =>

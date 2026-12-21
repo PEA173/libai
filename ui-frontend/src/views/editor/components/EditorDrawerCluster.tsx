@@ -1,11 +1,9 @@
 import React, { Suspense, lazy } from 'react';
 import type { ThemeColors } from '../editorTypes';
-import MemeSuggestCard from '../MemeSuggestCard';
-import StyleProfileSelector from '../StyleProfileSelector';
-import type { StyleProfile } from '../../../utils/styleProfile';
 import type { HighlightEntity } from '../extensions/EntityHighlighter';
 import type { TabooWordItem } from '../extensions/TabooWordHighlighter';
-import type { Meme } from '../../../api/meme';
+import type { StateLedgerTab } from '../StateDeltaDrawer';
+import type { WorldTimelineTab } from './WorldTimelineDrawer';
 
 /* ========== 工业级深水区大型抽屉：按需代码分割（Code Splitting） ========== */
 const ThreeTierOutlineDrawer = lazy(() =>
@@ -13,9 +11,6 @@ const ThreeTierOutlineDrawer = lazy(() =>
 );
 const MicroAestheticDrawer = lazy(() =>
   import('../MicroAestheticDrawer').then((m) => ({ default: m.MicroAestheticDrawer }))
-);
-const MobileMemoSyncModal = lazy(() =>
-  import('../MobileMemoSyncModal').then((m) => ({ default: m.MobileMemoSyncModal }))
 );
 const StateDeltaDrawer = lazy(() =>
   import('../StateDeltaDrawer').then((m) => ({ default: m.StateDeltaDrawer }))
@@ -41,13 +36,12 @@ export interface EditorDrawerClusterProps {
   /** 整章正文替换（官方硬检测一键修正用） */
   onReplaceChapterContent: (nextText: string) => void;
 
-  mobileSyncModalOpen: boolean;
-  setMobileSyncModalOpen: (open: boolean) => void;
   localChapterId: string;
-  handleInsertMemoToEditor: (memoContent: string) => void;
 
   stateDeltaDrawerOpen: boolean;
   setStateDeltaDrawerOpen: (open: boolean) => void;
+  /** 状态账打开时落到的页签（查账/结算） */
+  stateDeltaTab: StateLedgerTab;
   currentChapterIndex: number;
 
   snapshotDrawerOpen: boolean;
@@ -56,7 +50,14 @@ export interface EditorDrawerClusterProps {
 
   worldTimelineDrawerOpen: boolean;
   setWorldTimelineDrawerOpen: (open: boolean) => void;
+  /** 世界观地图/时间线抽屉打开时落到的页签 + 每次打开递增的信号（直达落位） */
+  worldTimelineTab: Extract<WorldTimelineTab, 'map' | 'timeline'>;
+  worldTimelineTabSignal: number;
+  /** 批5 完整度去修定位：地图定位地点 / 时间线定位事件 */
+  worldTimelineFocus?: { kind: 'location' | 'event'; id: number; seq: number } | null;
   onOpenFullMap?: () => void;
+  /** 地图空态「从本章抽取设定」入口 */
+  onExtractSettings?: () => void;
 
   peekModalVisible: boolean;
   setPeekModalVisible: (visible: boolean) => void;
@@ -79,15 +80,6 @@ export interface EditorDrawerClusterProps {
   tabooInitialWord: string;
   handleTabooSinkerSuccess: (newItem: TabooWordItem) => void;
 
-  memeSuggestVisible: boolean;
-  setMemeSuggestVisible: (visible: boolean) => void;
-  handleAcceptMeme: (meme: Meme, adapted?: string) => void;
-
-  styleProfileSelectorOpen: boolean;
-  setStyleProfileSelectorOpen: (open: boolean) => void;
-  activeStyleProfile: StyleProfile | null;
-  setActiveStyleProfileState: (v: StyleProfile | null) => void;
-  setActiveStyleProfile: (id: string | null) => void;
 }
 
 export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
@@ -105,13 +97,11 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
   handleAestheticApplyPatch,
   onReplaceChapterContent,
 
-  mobileSyncModalOpen,
-  setMobileSyncModalOpen,
   localChapterId,
-  handleInsertMemoToEditor,
 
   stateDeltaDrawerOpen,
   setStateDeltaDrawerOpen,
+  stateDeltaTab,
   currentChapterIndex,
 
   snapshotDrawerOpen,
@@ -120,7 +110,11 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
 
   worldTimelineDrawerOpen,
   setWorldTimelineDrawerOpen,
+  worldTimelineTab,
+  worldTimelineTabSignal,
+  worldTimelineFocus,
   onOpenFullMap,
+  onExtractSettings,
 
   peekModalVisible,
   setPeekModalVisible,
@@ -142,15 +136,6 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
   tabooInitialWord,
   handleTabooSinkerSuccess,
 
-  memeSuggestVisible,
-  setMemeSuggestVisible,
-  handleAcceptMeme,
-
-  styleProfileSelectorOpen,
-  setStyleProfileSelectorOpen,
-  activeStyleProfile,
-  setActiveStyleProfileState,
-  setActiveStyleProfile,
 }) => {
   return (
     <>
@@ -171,24 +156,16 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           chapterTitle={chapterTitle}
           chapterContent={chapterContent}
           novelId={String(novelId)}
+          chapterNo={currentChapterIndex}
           onJumpToExcerpt={jumpToSnippet}
           onApplyPatch={handleAestheticApplyPatch}
           onReplaceContent={onReplaceChapterContent}
         />
 
-        {/* 移动端随身灵感闪记与局域网漫游弹窗 */}
-        <MobileMemoSyncModal
-          open={mobileSyncModalOpen}
-          onClose={() => setMobileSyncModalOpen(false)}
-          novelId={String(novelId)}
-          currentChapterId={localChapterId}
-          currentChapterTitle={chapterTitle}
-          onInsertToEditor={handleInsertMemoToEditor}
-        />
-
-        {/* 跨章节物理状态增量版本机 */}
+        {/* 状态账一账（伤势与物品 / 写完结算两页签；手机备忘已并入素材箱） */}
         <StateDeltaDrawer
           open={stateDeltaDrawerOpen}
+          initialTab={stateDeltaTab}
           onClose={() => setStateDeltaDrawerOpen(false)}
           novelId={String(novelId)}
           currentChapterNo={currentChapterIndex}
@@ -235,9 +212,12 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           onSuccess={handleTabooSinkerSuccess}
         />
 
-        {/* 故事时间线与地理格局抽屉 */}
+        {/* 时间线与世界观地图抽屉 */}
         <WorldTimelineDrawer
           open={worldTimelineDrawerOpen}
+          requestedTab={worldTimelineTab}
+          requestedTabSignal={worldTimelineTabSignal}
+          focusTarget={worldTimelineFocus}
           onClose={() => setWorldTimelineDrawerOpen(false)}
           novelId={String(activeNovelId || novelId)}
           theme={theme}
@@ -245,29 +225,14 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           chapterContent={chapterContent}
           onSendToChat={handleSendSelectionToChat}
           onOpenFullMap={onOpenFullMap}
+          onExtractSettings={onExtractSettings}
           onJumpToChapter={handleJumpToChapter}
         />
       </Suspense>
 
-      {/* 热梗推荐浮层 */}
-      <MemeSuggestCard
-        theme={theme}
-        isDark={isDark}
-        editorContent={chapterContent}
-        visible={memeSuggestVisible}
-        onClose={() => setMemeSuggestVisible(false)}
-        onAcceptMeme={handleAcceptMeme}
-      />
+      {/* 热梗推荐浮层已整删（梗建议下线后挂载没人能打开，不留死功能） */}
 
-      {/* 风格配置选择器浮层 */}
-      <StyleProfileSelector
-        theme={theme}
-        open={styleProfileSelectorOpen}
-        onClose={() => setStyleProfileSelectorOpen(false)}
-        activeStyleProfile={activeStyleProfile}
-        setActiveStyleProfileState={setActiveStyleProfileState}
-        setActiveStyleProfile={setActiveStyleProfile}
-      />
+      {/* 菜单合并：风格配置并入「策略与洗稿」面板，独立浮层下线 */}
     </>
   );
 };

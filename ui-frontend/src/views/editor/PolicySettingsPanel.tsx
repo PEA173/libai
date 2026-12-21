@@ -41,6 +41,8 @@ import type { Editor } from '@tiptap/react';
 import type { ThemeColors } from './editorTypes';
 import { useEnhancement } from './hooks/useEnhancement';
 import EnhancementResultPanel from './EnhancementResultPanel';
+import StyleProfileSelector from './StyleProfileSelector';
+import { getActiveStyleProfile, setActiveStyleProfile, type StyleProfile } from '../../utils/styleProfile';
 import type {
   EditorEnhancementStrategy,
   EnhanceMode,
@@ -214,6 +216,8 @@ export default function PolicySettingsPanel({
   editor,
   theme,
 }: PolicySettingsPanelProps) {
+  // 菜单合并：风格配置并入策略（原工具菜单独立浮层下线）；选择写 localStorage，编辑器轮询同步到选区 AI
+  const [activeStyleProfile, setActiveStyleProfileState] = useState<StyleProfile | null>(() => getActiveStyleProfile());
   /* ---------------- 策略状态（V2 §15：localStorage 持久化，含初始恢复；每次增强时整体下发） ---------------- */
   const storedPolicy = useMemo(() => loadStoredPolicy(novelId), [novelId]);
   const [goals, setGoals] = useState<EnhancementGoal[]>(
@@ -660,6 +664,20 @@ export default function PolicySettingsPanel({
           </Text>
         )}
       </div>
+
+      {/* ===== 0.4 文风（风格配置并入策略，菜单合并） ===== */}
+      <details style={{ marginBottom: 14 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 500, color: theme.textSecondary, padding: '6px 0' }}>
+          文风（风格配置{activeStyleProfile ? `：${activeStyleProfile.name}` : '：未启用'}，点开选预设/学习到的文风）
+        </summary>
+        <StyleProfileSelector
+          theme={theme}
+          embedded
+          activeStyleProfile={activeStyleProfile}
+          setActiveStyleProfileState={setActiveStyleProfileState}
+          setActiveStyleProfile={setActiveStyleProfile}
+        />
+      </details>
 
       {/* ===== 0.5 专项 AI 味体检与一键消除 ===== */}
       <div
@@ -1362,6 +1380,7 @@ function Section({
   children: React.ReactNode;
   theme: ThemeColors;
 }) {
+
   return (
     <div style={{ marginBottom: 20 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>

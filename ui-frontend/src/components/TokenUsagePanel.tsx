@@ -73,6 +73,13 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
   const [dateDetail, setDateDetail] = useState<TokenLogResponse[]>([]);
   const [historyDetails, setHistoryDetails] = useState<TokenLogResponse[]>([]);
   const [loading, setLoading] = useState(false);
+  /* 拉不到用量 ≠ 用量为 0：后端忙/超时时旧实现 data=[] 显示「今日用量 0」假报。
+     hasLoaded 区分真 0 与未知；拉取失败保留上次真值并标 stale。 */
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [fetchFailed, setFetchFailed] = useState(false);
+  /* 后端明示今日有没有记账行：无行 ≠ 用量 0（尚未调用或记账没落），
+     显示「—」并在 title 明示，不假报 0（2026-12-20）。 */
+  const [hasData, setHasData] = useState(false);
   const [beijingTime, setBeijingTime] = useState('');
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -168,15 +175,27 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
   const fetchUsage = async () => {
     setLoading(true);
     try {
-      const [todayRes, historyRes] = await Promise.all([
+      // 今日与历史解耦：历史拉不到不许拖住今日真值（旧 Promise.all 一失败
+      // 整批作废），今日拉不到才算失败并保留上次真值。
+      const [todayRes, historyRes] = await Promise.allSettled([
         tokenApi.getTodayUsage(),
         tokenApi.getHistoryUsage(7, selectedModel || undefined),
       ]);
-      setData(todayRes.data || []);
-      setHistory(historyRes || []);
-      if (todayRes.timestamp) setBeijingTime(formatBeijingTime(todayRes.timestamp));
-    } catch (e) {
-      console.warn("Failed to fetch token usage", e);
+      if (historyRes.status === 'fulfilled') {
+        setHistory(historyRes.value || []);
+      } else {
+        console.warn("Failed to fetch token usage history", historyRes.reason);
+      }
+      if (todayRes.status === 'fulfilled') {
+        setData(todayRes.value.data || []);
+        setHasData(todayRes.value.hasData);
+        setHasLoaded(true);
+        setFetchFailed(false);
+        if (todayRes.value.timestamp) setBeijingTime(formatBeijingTime(todayRes.value.timestamp));
+      } else {
+        setFetchFailed(true);
+        console.warn("Failed to fetch token usage", todayRes.reason);
+      }
     } finally {
       setLoading(false);
     }
@@ -191,6 +210,24 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
   }, []);
 
   const totalTodayTokens = data.reduce((acc, curr) => acc + curr.total_tokens, 0);
+  const totalTodayRequests = data.reduce((acc, curr) => acc + (curr.request_count || 0), 0);
+  /* 底栏数字口径：真有记账且总量>0 才显数字；无记账行、或有请求却总量 0
+     （记账异常）都显「—」并明示，绝不假报 0。 */
+  const usageState: 'unknown' | 'no-data' | 'anomaly' | 'ok' =
+    !hasLoaded ? 'unknown'
+    : !hasData ? 'no-data'
+    : totalTodayTokens <= 0 ? 'anomaly'
+    : 'ok';
+  const usageTitle =
+    usageState === 'unknown'
+      ? (fetchFailed ? '用量暂时拉不到（后端忙或未响应），不是 0' : '用量加载中…')
+      : usageState === 'no-data'
+        ? '今日暂无用量记录（尚未调用模型，或记账未落），不是 0；点击看明细'
+        : usageState === 'anomaly'
+          ? `今日有 ${totalTodayRequests} 次请求但记账总量为 0（记账异常），不是真 0；点击看明细`
+          : fetchFailed
+            ? '用量刷新失败，显示上次数据；点击看明细'
+            : '今日 Token 用量，点击看明细';
 
   // 拖拽上/左边框缩放（rAF 节流 + DOM 直写，消除 React 每像素重渲染卡顿）
   const startDrag = useCallback((mode: 'left' | 'top' | 'corner', e: React.MouseEvent) => {
@@ -567,10 +604,12 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
         scroll={{ x: undefined }}
         locale={{
           emptyText: selectedDate
-            ? `${selectedDate} 暂无模型用量`
-            : (history.length > 0 && filteredHistoryDetails.length === 0
-              ? '近7天暂无模型用量（已过滤空日期）'
-              : '暂无数据'),
+            ? `${selectedDate} 暂无模型用量记录`
+            : (!hasLoaded
+              ? '用量暂时拉不到（后端忙或未响应），不是 0'
+              : history.length > 0 && filteredHistoryDetails.length === 0
+                ? '近7天暂无模型用量记录（已过滤空日期）'
+                : '暂无用量记录（尚未调用模型，或记账未落）'),
         }}
         onRow={selectedDate ? undefined : (record: any) => ({
           onClick: () => handleModelClick(record.model_name),
@@ -638,6 +677,10 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
     >
       <div
         className="ds-token-usage-trigger"
+        data-usage-loaded={hasLoaded ? 'true' : 'false'}
+        data-usage-stale={fetchFailed && hasLoaded ? 'true' : 'false'}
+        data-usage-state={usageState}
+        title={usageTitle}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
@@ -684,7 +727,9 @@ const TokenUsagePanel = memo(function TokenUsagePanel() {
         >
           今日用量{' '}
           <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-            {totalTodayTokens >= 1e6
+            {usageState !== 'ok'
+              ? '—'
+              : totalTodayTokens >= 1e6
               ? `${(totalTodayTokens / 1e6).toFixed(2)}M`
               : totalTodayTokens >= 1000
                 ? `${(totalTodayTokens / 1000).toFixed(1)}k`

@@ -29,7 +29,9 @@ STAGE_CONTRACT = """【熔炼阶段契约（服务端注入，严格执行）】
 不适用于新书熔炼（题材定位/声纹禁忌不带入），除非作者在本轮明说沿用。
 阶段一分四步，禁止一次写完再问：
 1. 先用 read_fusion_source_chapter 逐本读完选定范围原文（has_more=true 按 next_* 继续），
-   只许读选定范围；骨架不是原文，不能替代通读。
+   只许读选定范围；骨架不是原文，不能替代通读。无正文章节的源书（只有简介样本/骨架）
+   未通读、降级为样本级/骨架级判断：明示未通读，基因标[推断]、不标章节证据[事实]，
+   禁止宣称已通读、禁止编造章节情节。
 2. 方向判断（≤15 行）必须含：可迁移基因、关键分歧、读者承诺一句（读者想看的 a /
    恐惧的 b）、主角欲望与终点一句、标签一致性自查（目标标签互相冲突时选边或写明转变弧，
    不许两个都挂）。基因交代用三列映射：源书机制（带章节证据位，标[事实]）/
@@ -48,7 +50,7 @@ STAGE_CONTRACT = """【熔炼阶段契约（服务端注入，严格执行）】
 4. 作者挑定后只扩写那一个，交付清单缺任一不算完成：核心脑洞/梗概；
    书名（按认知合同 100 分表逐项自评给分与依据）+ 简介（卖点、主角、当前矛盾齐全）；
    第 1 章微试演（前 300 字立主角与贴身危机、1000 字内给爽点或强期待、人物≤3、
-   首冲突主角主动用金手指破局，拆 6-9 步节拍并附变量清单）；
+   首冲突主角主动用金手指破局且首秀带悬念线（合同4.14八股+：异常信息绑亲近之人/身份、过悬念四问、第一章只抛不解），拆 6-9 步节拍并附变量清单）；
    一卷循环表（大循环主题 + 实力/地位/宝物三条中循环 + 地图势力三层）+ 三轮升级预演
    （每轮回报如何变成下一轮压力）；≥2 个五段式 1+1>2 交叉点（删任一源机制场面即不成立）；
    ≥3 类漏洞各给修复 A/B 与采纳建议；基因三列映射表（源书机制/抽象内核/新映射，
@@ -111,7 +113,10 @@ def _skill_text(skill_id: str) -> str:
 # 验收用例与熔炼无关，整份注入只会稀释契约并与通用合同注入重复。
 _COGNITION_KEEP = ("## 2. 核心原则", "### 4.2 书名", "### 4.3 简介与封面",
                    "### 4.4 开篇与代入感", "### 4.5 爽点与期待感",
-                   "### 4.9 资料库增补", "### 4.13 脑洞拆解")
+                   "### 4.6 大纲决策树",
+                   "### 4.9 资料库增补", "### 4.13 脑洞拆解", "### 4.14 八股+",
+                   "### 4.15 新人开篇", "### 4.16 题材先行",
+                   "### 4.17 开篇三模板", "### 4.18 群像", "### 4.19 单元叙事", "### 4.20 黄金一句")
 
 
 def _cognition_block() -> str:
@@ -226,13 +231,26 @@ def build_fusion_context(session_id: str, meta: Optional[dict] = None) -> tuple[
     except sqlite3.Error:
         return "", {}
 
+    from app.core.fusion_state import has_real_chapters as _has_chapters
+
     books, digests, total = [], [], 0
     for a in assets:
         title = a["source_work_title"] or a["title"] or "未命名作品"
+        try:
+            from app.services.pua_mapping import clean_ranking_text as _clean_title
+            title = _clean_title(title)
+        except Exception:
+            pass
         ref = a["source_ref"] or ""
         content_len = len(a["content"] or "")
         total += content_len
-        books.append(f"- 《{title}》范围 {ref}，已落库 {content_len} 字")
+        if _has_chapters(a["content"] or ""):
+            books.append(f"- 《{title}》范围 {ref}，已落库正文 {content_len} 字")
+        else:
+            # 无正文章节不许写成「已落库X字」冒充原文：明示降级未通读
+            books.append(
+                f"- 《{title}》范围 {ref}，仅简介/素材样本 {content_len} 字，"
+                "无正文章节，未通读（降级为样本级/骨架级判断）")
         cached = (a["modified_content"] or "").strip()
         if cached.startswith("{"):
             try:
@@ -278,8 +296,9 @@ def build_fusion_context(session_id: str, meta: Optional[dict] = None) -> tuple[
             _hg_terms = [str(v) for v in [cls.get("genre"), cls.get("category"),
                         *(cls.get("coreGenres") or []), *(cls.get("keyTags") or [])] if v]
             blocks.append(_hg_evidence(terms=_hg_terms))
-        except Exception:  # noqa: BLE001 - 信号注入失败不阻断熔炼
-            pass
+        except Exception:  # noqa: BLE001 - 信号注入失败不阻断熔炼，但必须明说缺失
+            blocks.append("【红果跨媒介信号】本次读取失败，无红果信号可用；"
+                          "市场判断只用榜单证据，不许编造红果数据。")
     if meta.get("prompt"):
         blocks.append(f"【作者补充要求】\n{meta['prompt']}")
     try:
@@ -289,11 +308,17 @@ def build_fusion_context(session_id: str, meta: Optional[dict] = None) -> tuple[
         if _state_blk:
             blocks.append(_state_blk)
         _missing = _fs_ctx.coverage_missing(session_id)
+        _degraded = _fs_ctx.coverage_degraded(session_id)
         if _missing:
             blocks.append("【通读覆盖账（服务端校验）】以下源书尚未通读完成，"
                           "先用 read_fusion_source_chapter 补读到达标再产出：\n"
                           + "\n".join(f"- {m}" for m in _missing))
-        elif books:
+        if _degraded:
+            blocks.append("【通读降级（服务端校验）】以下源书无正文章节、未通读，"
+                          "不记通读覆盖：产出时明示降级，基因标[推断]，"
+                          "禁止宣称已通读、禁止编造章节情节：\n"
+                          + "\n".join(f"- {d['note']}" for d in _degraded))
+        if books and not _missing and not _degraded:
             blocks.append("【通读覆盖账（服务端校验）】选定源书已全部通读达标，"
                           "不要重复补读，直接按当前阶段产出。")
     except Exception:  # noqa: BLE001 - 状态注入失败不阻断熔炼上下文组装
@@ -305,7 +330,14 @@ def build_fusion_context(session_id: str, meta: Optional[dict] = None) -> tuple[
     if cognition:
         blocks.append(cognition)
     blocks.append(STAGE_CONTRACT)
+    try:
+        from app.core import fusion_state as _fs_info
+
+        _degraded_titles = [d["title"] for d in _fs_info.coverage_degraded(session_id)]
+    except Exception:  # noqa: BLE001
+        _degraded_titles = []
     info = {"books": len(books), "total_chars": total, "digests": len(digests),
             "skill_id": skill_id, "cognition": bool(cognition),
-            "cognition_chars": len(cognition)}
+            "cognition_chars": len(cognition),
+            "degraded_books": _degraded_titles}
     return "\n\n".join(blocks), info

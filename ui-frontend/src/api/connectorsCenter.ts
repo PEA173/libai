@@ -132,6 +132,10 @@ export const connectorsCenterApi = {
     client.get('/ai/connectors-center/tombstones') as Promise<{
       tombstones: ConnectorTombstone[];
     }>,
+  reassignScope: (bindingId: string, fromScope: string, toScope: string, label = '') =>
+    client.post(`/ai/connectors-center/bindings/${bindingId}/reassign-scope`, {
+      from_scope: fromScope, to_scope: toScope, label,
+    }) as Promise<{ ok: boolean; reason?: string; moved?: unknown[]; binding_updated?: number }>,
   confirmTombstone: (mappingId: string, deleteMemory = false) =>
     client.post(`/ai/connectors-center/tombstones/${mappingId}/confirm`, {
       delete_memory: deleteMemory,

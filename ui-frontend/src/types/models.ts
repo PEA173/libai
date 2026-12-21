@@ -40,6 +40,8 @@ export interface Novel {
   createdAt: string;
   updatedAt: string;
   cover?: string;
+  /** 与 cover 同值别名：书架卡片/封面工作室读此名（书架严查1 字段对齐） */
+  coverUrl?: string;
   description?: string;
   targetWordCount?: number;
   synopsis?: string;

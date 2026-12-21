@@ -13,7 +13,7 @@ export interface ImportNovelModalProps {
   open: boolean;
   onCancel: () => void;
   isDark?: boolean;
-  handleImportUpload: (file: any) => Promise<boolean>;
+  handleImportUpload: (file: any, fileList?: any[]) => Promise<boolean>;
   importUploading: boolean;
   importFileName: string;
   importProgress: number;
@@ -56,7 +56,7 @@ export function ImportNovelModal({
     >
       {/* 拖拽上传区域（支持批量多文件） */}
       <Dragger
-        accept=".txt,.md,.docx"
+        accept=".txt,.md,.docx,.epub"
         multiple
         beforeUpload={handleImportUpload}
         showUploadList={false}
@@ -79,7 +79,7 @@ export function ImportNovelModal({
         <p style={{ color: 'var(--ds-text-primary)', fontSize: 15, margin: '8px 0 4px' }}>
           {importUploading ? `正在导入 ${importFileName}...` : '点击或拖拽文件到此区域上传'}
         </p>
-        <Text type="secondary">支持 TXT、MD、DOCX 格式，可同时拖入多个文件批量导入</Text>
+        <Text type="secondary">支持 TXT、MD、DOCX、EPUB 格式，可同时拖入多个文件批量导入（逐本导入，留在书架）</Text>
       </Dragger>
 
       {/* 上传进度条 */}
@@ -87,7 +87,7 @@ export function ImportNovelModal({
         <div style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
             <Text style={{ color: 'var(--ds-text-primary)', fontSize: 13 }}>
-              上传进度
+              导入进度
             </Text>
             <Text style={{ color: 'var(--ds-accent)', fontSize: 13, fontWeight: 600 }}>
               {importProgress}%

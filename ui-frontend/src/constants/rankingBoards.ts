@@ -57,6 +57,7 @@ export const RANKING_PLATFORMS: RankingPlatform[] = [
       qm_update_date: { label: '更新榜', gender: 'male', rankType: '更新榜' },
       qm_over_date: { label: '完结榜', gender: 'male', rankType: '完结榜' },
       qm_hot_female: { label: '女频大热榜', gender: 'female', rankType: '大热榜·日' },
+      qm_hot_month_female: { label: '女频大热榜·月', gender: 'female', rankType: '大热榜·月' },
       qm_new_female: { label: '女频新书榜', gender: 'female', rankType: '新书榜' },
       qm_collect_female: { label: '女频收藏榜', gender: 'female', rankType: '收藏榜' },
       qm_update_female: { label: '女频更新榜', gender: 'female', rankType: '更新榜' },

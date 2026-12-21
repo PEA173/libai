@@ -1,30 +1,36 @@
 /**
- * WorkMaterialsTree.tsx — 左栏「作品资料」树（编辑器优化 A，plan-left §5 落地）。
+ * WorkMaterialsTree.tsx — 左栏「作品资料」树。
  *
- * 8 个一级节点（01–08）全部接现有真实数据，叶子点击复用现有面板/抽屉/速览弹窗，
- * 左栏不内联编辑、不新造详情页：
- * - 01 剧情日志 = timeline_events 视图 + 章节摘要覆盖数（无同名表，来源在空态写清）
- * - 02 大纲 = 条目大纲 + 三层细纲卷（分组；三层仅点开分组时拉）
- * - 03 设定 = world_settings（按 category 分组）+ 物品（与大纲面板百科同口径并入）
- * - 04 人物详档 / 07 人物速查 = 同一份 characters 列表的两个视图（不二次请求）
- * - 05 正文 = store 章节计数，点击切回章节目录（不重复渲染第二份章节列表）
- * - 06 当前状态 = 物理增量快照计数 + 故事状态账计数（两套账分行标注，禁止合并计数）
- * - 08 伏笔 = creative 伏笔（创作库），展开时并拉生命周期健康（失败降级只显示列表）
+ * 2026-12-20 菜单合并线B：8 节点收至 5 节点——
+ * - 01 大纲 = 一行入口（条数常显，点行跳右栏唯一管理页；箭头展开三层细纲卷）
+ * - 02 设定 = world_settings（按 category 分组）+ 物品
+ * - 03 人物 = 详档+速查合并一节点（叶子进大纲面板人物页签，行内「速览/定位」）
+ * - 04 当前状态 = 一账一行（物理增量+故事状态账合并计数，点开状态账抽屉）
+ * - 05 伏笔 = 伏笔唯一住所（状态账行不再重复未回收数）
+ * 已下线：剧情日志（时间线只留时间线抽屉）、正文节点（与章节目录重复）、人物速查独立节点。
+ * 搜索框下方常驻三图直达（人物图谱/世界观地图/时间线），不展开节点即可见、点击直达对应图；
+ * 人物节点底部旧「人物关系图」小字链接已删，人物图谱只留这一处入口。
  *
  * 数据纪律：懒加载（切到资料分段/展开节点/首次搜索才拉，首屏不抢跑）；
  * 未加载计数徽标显示「—」不显示假 0；单路失败只坏该节点（可重试），不拖垮整树；
  * 空态明示真空，不造假数据；切书整表失效；监听 novel-entities-changed 广播失效。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Input, Spin } from 'antd';
-import { PlusOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  BranchesOutlined,
+  ClockCircleOutlined,
+  EnvironmentOutlined,
+  PlusOutlined,
+  RightOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import client from '@/api/client';
 import {
   charactersApi,
   creativeApi,
   foreshadowingsApi,
   outlinesApi,
-  timelineApi,
   worldApi,
 } from '@/api/creative';
 import { storyLedgerApi, type StoryOverview } from '@/api/storyLedger';
@@ -41,27 +47,17 @@ import {
   normalizeItemLeaf,
   normalizeOutlineLeaf,
   normalizeThreeTierVolumes,
-  normalizeTimelineLeaf,
   normalizeWorldLeaf,
   type MaterialLeaf,
   type MaterialNodeKey,
   type OutlinePanelTab,
 } from './workMaterials';
 
-export interface WorkMaterialsChapter {
-  key: string;
-  index: number;
-  title: string;
-  wordCount: number;
-  summary?: string;
-}
-
 export interface WorkMaterialsTreeProps {
   novelId: string;
   /** 是否为当前可见分段（不可见时不拉数据；组件保持挂载保展开态） */
   active: boolean;
   theme: ThemeColors;
-  chapters: WorkMaterialsChapter[];
   currentChapterId?: string;
   currentChapterIndex: number;
   /** 打开大纲管理面板并切到指定 Tab（受控 tab）；create=true 时同时打开新增弹窗 */
@@ -69,20 +65,17 @@ export interface WorkMaterialsTreeProps {
     tab: OutlinePanelTab,
     opts?: { create?: boolean; viewMode?: 'card' | 'markdown' | 'canvas' },
   ) => void;
-  onOpenTimeline: () => void;
+  /** 打开世界观地图/时间线抽屉并落到指定页签（搜索框下方常驻直达入口） */
+  onOpenWorldTimeline: (tab: 'map' | 'timeline') => void;
   onOpenThreeTier: () => void;
   onOpenStateDelta: () => void;
   onPeekEntity: (entity: HighlightEntity) => void;
   /** 沉淀模式新建实体（伏笔新建走这里，预选类型） */
   onCreateEntitySink: (type: HighlightEntity['type']) => void;
   onJumpToOccurrence?: (keyword: string) => void;
-  onShowChapters: () => void;
-  onAddChapter: () => void;
-  onSelectChapter: (chapterKey: string) => void;
 }
 
 type SourceKey =
-  | 'timeline'
   | 'outlines'
   | 'threeTier'
   | 'world'
@@ -105,30 +98,24 @@ interface SourceData {
 const idleSource = (): SourceData => ({ state: 'idle', leaves: [] });
 
 const NODE_DEFS: Array<{ key: MaterialNodeKey; code: string; title: string }> = [
-  { key: 'log', code: '01', title: '剧情日志' },
-  { key: 'outline', code: '02', title: '大纲' },
-  { key: 'world', code: '03', title: '设定' },
-  { key: 'characters', code: '04', title: '人物详档' },
-  { key: 'body', code: '05', title: '正文' },
-  { key: 'state', code: '06', title: '当前状态' },
-  { key: 'quick', code: '07', title: '人物速查' },
-  { key: 'foreshadow', code: '08', title: '伏笔' },
+  { key: 'outline', code: '01', title: '大纲' },
+  { key: 'world', code: '02', title: '设定' },
+  { key: 'characters', code: '03', title: '人物' },
+  { key: 'state', code: '04', title: '当前状态' },
+  { key: 'foreshadow', code: '05', title: '伏笔' },
 ];
 
-/** 节点展开时需要加载的数据源（05 正文零请求；06 两源、02 三层单独懒加载） */
+/** 节点展开时需要加载的数据源（04 状态两源、01 三层单独懒加载） */
 const NODE_SOURCES: Record<MaterialNodeKey, SourceKey[]> = {
-  log: ['timeline'],
   outline: ['outlines'],
   world: ['world', 'items'],
   characters: ['characters'],
-  body: [],
   state: ['physical', 'ledger'],
-  quick: ['characters'],
   foreshadow: ['foreshadow', 'lifecycle'],
 };
 
-/** 首次搜索时全量加载的五路（06 与三层不参与搜索，保持懒加载，plan-left §5.3） */
-const SEARCH_SOURCES: SourceKey[] = ['timeline', 'outlines', 'world', 'items', 'characters', 'foreshadow'];
+/** 首次搜索时全量加载的各路（04 状态与三层不参与搜索，保持懒加载） */
+const SEARCH_SOURCES: SourceKey[] = ['outlines', 'world', 'items', 'characters', 'foreshadow'];
 
 const expandedStorageKey = (novelId: string) => `lzh_editor_materials_expanded_${novelId}`;
 
@@ -146,23 +133,18 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
     novelId,
     active,
     theme,
-    chapters,
     currentChapterId,
     currentChapterIndex,
     onOpenOutlinePanel,
-    onOpenTimeline,
+    onOpenWorldTimeline,
     onOpenThreeTier,
     onOpenStateDelta,
     onPeekEntity,
     onCreateEntitySink,
     onJumpToOccurrence,
-    onShowChapters,
-    onAddChapter,
-    onSelectChapter,
   } = props;
 
   const [sources, setSources] = useState<Record<SourceKey, SourceData>>(() => ({
-    timeline: idleSource(),
     outlines: idleSource(),
     threeTier: idleSource(),
     world: idleSource(),
@@ -175,14 +157,13 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
   }));
   const [expanded, setExpanded] = useState<MaterialNodeKey | null>(null);
   const [threeTierOpen, setThreeTierOpen] = useState(false);
-  const [outlineEntriesOpen, setOutlineEntriesOpen] = useState(true);
   const [resolvedOpen, setResolvedOpen] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [hoverNode, setHoverNode] = useState<MaterialNodeKey | null>(null);
 
   // 每源请求序号：切书/失效后旧请求回来不许写进新书的树，也不许把状态卡在 loading
   const requestSeqRef = useRef<Record<SourceKey, number>>({
-    timeline: 0, outlines: 0, threeTier: 0, world: 0, items: 0,
+    outlines: 0, threeTier: 0, world: 0, items: 0,
     characters: 0, foreshadow: 0, lifecycle: 0, physical: 0, ledger: 0,
   });
   const sourcesRef = useRef(sources);
@@ -208,12 +189,6 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
         let leaves: MaterialLeaf[] = [];
         let payload: any;
         switch (key) {
-          case 'timeline': {
-            const list = extractList(await timelineApi.list(nid));
-            if (!list) throw new Error('timeline shape');
-            leaves = list.map(normalizeTimelineLeaf);
-            break;
-          }
           case 'outlines': {
             const list = extractList(await outlinesApi.list(nid));
             if (!list) throw new Error('outlines shape');
@@ -252,7 +227,7 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
             break;
           }
           case 'lifecycle': {
-            // 健康分是增强信息：失败降级为「无健康数据」，不让 08 节点整体报错
+            // 健康分是增强信息：失败降级为「无健康数据」，不让伏笔节点整体报错
             try {
               payload = extractObject(await foreshadowingsApi.checkLifecycle(nid));
             } catch {
@@ -298,8 +273,7 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
       requestSeqRef.current[k] += 1;
     });
     const fresh: Record<SourceKey, SourceData> = {
-      timeline: idleSource(),
-      outlines: idleSource(),
+        outlines: idleSource(),
       threeTier: idleSource(),
       world: idleSource(),
       items: idleSource(),
@@ -323,7 +297,7 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, expanded, novelId]);
 
-  /* 切章：06 物理快照依赖当前章号，失效重拉（仅当已展开/已加载过） */
+  /* 切章：状态物理快照依赖当前章号，失效重拉（仅当已展开/已加载过） */
   const prevChapterIndexRef = useRef(currentChapterIndex);
   useEffect(() => {
     if (prevChapterIndexRef.current === currentChapterIndex) return;
@@ -334,18 +308,27 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
     }
   }, [currentChapterIndex, active, expanded, loadSource, patchSource]);
 
+  /* 大纲行条数常显：资料分段可见时拉一次大纲计数（点行跳右栏，不靠展开触发） */
+  useEffect(() => {
+    if (active && novelId) void loadSource('outlines');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, novelId]);
+
   /* 失效广播：面板/速览增删改后派发 novel-entities-changed（大纲增删排序亦派发） */
   useEffect(() => {
     const onChanged = (e: Event) => {
       const target = (e as CustomEvent)?.detail?.novelId;
       if (target && String(target) !== String(novelIdRef.current)) return;
-      (['timeline', 'outlines', 'world', 'items', 'characters', 'foreshadow', 'lifecycle'] as SourceKey[])
+      (['outlines', 'world', 'items', 'characters', 'foreshadow', 'lifecycle'] as SourceKey[])
         .forEach((s) => {
           requestSeqRef.current[s] += 1;
           if (sourcesRef.current[s].state !== 'idle') patchSource(s, { state: 'idle' });
         });
-      if (active && expanded) {
-        NODE_SOURCES[expanded].forEach((s) => void loadSource(s, true));
+      if (active) {
+        void loadSource('outlines', true);
+        if (expanded && expanded !== 'outline') {
+          NODE_SOURCES[expanded].forEach((s) => void loadSource(s, true));
+        }
       }
     };
     window.addEventListener('novel-entities-changed', onChanged);
@@ -374,22 +357,10 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
   }, [searching, loadSource]);
 
   /* ---------- 派生数据 ---------- */
-  const summaryCount = useMemo(
-    () => chapters.filter((c) => (c.summary || '').trim().length > 0).length,
-    [chapters],
-  );
-  const totalWords = useMemo(
-    () => chapters.reduce((n, c) => n + (c.wordCount || 0), 0),
-    [chapters],
-  );
 
   const badgeFor = (node: MaterialNodeKey): string => {
     const s = sources;
     switch (node) {
-      case 'log':
-        return s.timeline.state === 'ready'
-          ? `事件 ${s.timeline.leaves.length} · 已摘要 ${summaryCount}/${chapters.length}`
-          : '—';
       case 'outline':
         return s.outlines.state === 'ready' ? String(s.outlines.leaves.length) : '—';
       case 'world': {
@@ -400,10 +371,7 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
         return String(n);
       }
       case 'characters':
-      case 'quick':
         return s.characters.state === 'ready' ? String(s.characters.leaves.length) : '—';
-      case 'body':
-        return `${chapters.length} 章`;
       case 'state': {
         const pending = s.ledger.state === 'ready' ? Number(s.ledger.payload?.pending_changes || 0) : 0;
         if (pending > 0) return `待确认 ${pending}`;
@@ -422,12 +390,10 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
   const nodeLoading = (node: MaterialNodeKey): boolean =>
     NODE_SOURCES[node].some((s) => sources[s].state === 'loading');
 
-  /** 搜索时该节点是否有命中（05 只匹配章名；06/三层不参与搜索） */
+  /** 搜索时该节点是否有命中（04 状态/三层不参与搜索） */
   const searchHits = (node: MaterialNodeKey): MaterialLeaf[] | null => {
     if (!searching) return null;
     switch (node) {
-      case 'log':
-        return sources.timeline.leaves.filter((l) => leafMatches(l, keyword));
       case 'outline':
         return sources.outlines.leaves.filter((l) => leafMatches(l, keyword));
       case 'world':
@@ -435,7 +401,6 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
           leafMatches(l, keyword),
         );
       case 'characters':
-      case 'quick':
         return sources.characters.leaves.filter((l) => leafMatches(l, keyword));
       case 'foreshadow':
         return sources.foreshadow.leaves.filter((l) => leafMatches(l, keyword));
@@ -444,11 +409,6 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
     }
   };
 
-  const chapterSearchHits = useMemo(() => {
-    if (!searching) return [];
-    const kw = keyword.trim().toLowerCase();
-    return chapters.filter((c) => c.title.toLowerCase().includes(kw));
-  }, [searching, keyword, chapters]);
 
   /* ---------- 叶子点击（复用现有入口） ---------- */
   const peekCharacter = (leaf: MaterialLeaf) => {
@@ -476,9 +436,6 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
 
   const leafClick = (node: MaterialNodeKey, leaf: MaterialLeaf) => {
     switch (node) {
-      case 'log':
-        onOpenTimeline();
-        break;
       case 'outline':
         onOpenOutlinePanel('outline');
         break;
@@ -487,9 +444,6 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
         break;
       case 'characters':
         onOpenOutlinePanel('character');
-        break;
-      case 'quick':
-        peekCharacter(leaf);
         break;
       case 'foreshadow':
         peekForeshadow(leaf);
@@ -502,20 +456,14 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
   /** 节点行悬停「+」新建（无新建语义的节点不显示） */
   const createAction = (node: MaterialNodeKey): (() => void) | null => {
     switch (node) {
-      case 'log':
-        return onOpenTimeline;
-      case 'outline':
-        return () => onOpenOutlinePanel('outline', { create: true });
       case 'world':
         return () => onOpenOutlinePanel('world', { create: true });
       case 'characters':
         return () => onOpenOutlinePanel('character', { create: true });
-      case 'body':
-        return onAddChapter;
       case 'foreshadow':
         return () => onCreateEntitySink('foreshadow');
       default:
-        return null; // 06 状态由抽取/结算产生；07 去 04 新建，避免两处建人
+        return null; // 状态由抽取/结算产生，不在此新建
     }
   };
 
@@ -582,7 +530,12 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
     </div>
   );
 
-  const noteRow = (text: string, action?: { label: string; onClick: () => void }) => (
+  const noteRow = (
+    text: string,
+    action?:
+      | { label: string; onClick: () => void; disabled?: boolean }
+      | Array<{ label: string; onClick: () => void; disabled?: boolean }>,
+  ) => (
     <div
       style={{
         padding: '5px 10px 5px 30px',
@@ -592,23 +545,25 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
       }}
     >
       {text}
-      {action && (
+      {(Array.isArray(action) ? action : action ? [action] : []).map((a) => (
         <button
+          key={a.label}
           type="button"
-          onClick={action.onClick}
+          disabled={a.disabled}
+          onClick={a.onClick}
           style={{
             marginLeft: 6,
             border: 'none',
             background: 'transparent',
-            color: theme.accent,
-            cursor: 'pointer',
+            color: a.disabled ? theme.textTertiary : theme.accent,
+            cursor: a.disabled ? 'default' : 'pointer',
             fontSize: 12,
             padding: 0,
           }}
         >
-          {action.label}
+          {a.label}
         </button>
-      )}
+      ))}
     </div>
   );
 
@@ -656,90 +611,25 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
     ) : null;
 
   /* ---------- 各节点主体 ---------- */
-  const renderLog = () => {
-    const hits = searchHits('log');
-    const leaves = hits ?? sources.timeline.leaves;
-    return (
-      <>
-        {loadingRow('log')}
-        {sourceErrorRow('timeline', '剧情事件')}
-        {sources.timeline.state === 'ready' && leaves.length === 0 &&
-          noteRow(
-            searching
-              ? '无匹配的剧情事件'
-              : '暂无剧情事件（来源：时间线事件）',
-            searching ? undefined : { label: '打开时间线', onClick: onOpenTimeline },
-          )}
-        {leaves.map((l) => leafRow('log', l))}
-        {!searching && (
-          <>
-            {summaryCount === 0
-              ? noteRow(
-                  chapters.length === 0
-                    ? '暂无章节，章节摘要未生成'
-                    : `章节摘要未生成（0/${chapters.length}）`,
-                )
-              : chapters
-                  .filter((c) => (c.summary || '').trim())
-                  .slice(0, 20)
-                  .map((c) => (
-                    <div
-                      key={`summary-${c.key}`}
-                      role="button"
-                      tabIndex={0}
-                      title={c.summary}
-                      onClick={() => onSelectChapter(c.key)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') onSelectChapter(c.key);
-                      }}
-                      style={{
-                        padding: '4px 10px 4px 30px',
-                        cursor: 'pointer',
-                        fontSize: 12.5,
-                        color: theme.textPrimary,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        borderRadius: 6,
-                      }}
-                      onMouseEnter={(e) => {
-                        (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
-                      }}
-                      onMouseLeave={(e) => {
-                        (e.currentTarget as HTMLElement).style.background = 'transparent';
-                      }}
-                    >
-                      第{c.index}章摘要
-                      <span style={{ color: theme.textTertiary, fontSize: 11, marginLeft: 6 }}>
-                        {(c.summary || '').slice(0, 24)}
-                      </span>
-                    </div>
-                  ))}
-          </>
-        )}
-      </>
-    );
-  };
-
   const renderOutline = () => {
-    const hits = searchHits('outline');
-    const leaves = hits ?? sources.outlines.leaves;
+    /* 大纲唯一管理页在右栏（2026-12-21 合并）：左栏只留一行入口，
+       点行跳右栏；展开区只剩三层细纲，搜索时仍列命中条目点跳右栏。
+       空态三按钮（AI 生成/同步推演/新增）已删，AI 生成挪右栏空态，
+       同步推演只留右栏面板头一个。 */
+    if (searching) {
+      const hits = searchHits('outline') ?? [];
+      return (
+        <>
+          {loadingRow('outline')}
+          {sourceErrorRow('outlines', '大纲条目')}
+          {sources.outlines.state === 'ready' && hits.length === 0 &&
+            noteRow('无匹配的大纲条目')}
+          {hits.map((l) => leafRow('outline', l))}
+        </>
+      );
+    }
     return (
       <>
-        {groupRow('条目大纲', outlineEntriesOpen || searching, () => setOutlineEntriesOpen((v) => !v),
-          sources.outlines.state === 'ready' ? `${sources.outlines.leaves.length} 条` : undefined)}
-        {(outlineEntriesOpen || searching) && (
-          <>
-            {loadingRow('outline')}
-            {sourceErrorRow('outlines', '大纲条目')}
-            {sources.outlines.state === 'ready' && leaves.length === 0 &&
-              noteRow(searching ? '无匹配的大纲条目' : '暂无大纲条目',
-                searching ? undefined : { label: '新增大纲', onClick: () => onOpenOutlinePanel('outline', { create: true }) })}
-            {leaves.map((l) => leafRow('outline', l))}
-          </>
-        )}
-        {!searching && (
-          <>
             {groupRow('三层细纲（卷/块）', threeTierOpen, () => {
               const next = !threeTierOpen;
               setThreeTierOpen(next);
@@ -802,8 +692,6 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
             >
               章节细纲拆解（三层）· 大纲版本
             </div>
-          </>
-        )}
       </>
     );
   };
@@ -868,85 +756,38 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
         {sources.characters.state === 'ready' && leaves.length === 0 &&
           noteRow(searching ? '无匹配的人物' : '暂无人物档案',
             searching ? undefined : { label: '新增人物', onClick: () => onOpenOutlinePanel('character', { create: true }) })}
-        {leaves.map((l) => leafRow('characters', l))}
-        {!searching && (
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => onOpenOutlinePanel('character', { viewMode: 'canvas' })}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') onOpenOutlinePanel('character', { viewMode: 'canvas' });
-            }}
-            style={{ padding: '4px 10px 4px 30px', cursor: 'pointer', fontSize: 12.5, color: theme.accent, borderRadius: 6 }}
-            onMouseEnter={(e) => {
-              (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLElement).style.background = 'transparent';
-            }}
-          >
-            人物关系图
-          </div>
-        )}
-      </>
-    );
-  };
-
-  const renderBody = () => {
-    if (searching) {
-      return (
-        <>
-          {chapterSearchHits.length === 0 && noteRow('无匹配的章节')}
-          {chapterSearchHits.slice(0, 30).map((c) => (
-            <div
-              key={c.key}
-              role="button"
-              tabIndex={0}
-              onClick={() => onSelectChapter(c.key)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') onSelectChapter(c.key);
-              }}
-              style={{
-                padding: '4px 10px 4px 30px', cursor: 'pointer', fontSize: 12.5,
-                color: theme.textPrimary, whiteSpace: 'nowrap', overflow: 'hidden',
-                textOverflow: 'ellipsis', borderRadius: 6,
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLElement).style.background = 'transparent';
-              }}
-            >
-              第{c.index}章 {c.title}
-            </div>
-          ))}
-        </>
-      );
-    }
-    if (chapters.length === 0) {
-      return noteRow('暂无章节', { label: '新建章节', onClick: onAddChapter });
-    }
-    return (
-      <>
-        {noteRow(`共 ${chapters.length} 章 · 总字数 ${totalWords.toLocaleString()}`)}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={onShowChapters}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') onShowChapters();
-          }}
-          style={{ padding: '4px 10px 4px 30px', cursor: 'pointer', fontSize: 12.5, color: theme.accent, borderRadius: 6 }}
-          onMouseEnter={(e) => {
-            (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
-          }}
-          onMouseLeave={(e) => {
-            (e.currentTarget as HTMLElement).style.background = 'transparent';
-          }}
-        >
-          打开章节目录
-        </div>
+        {leaves.map((l) => {
+          const personality = String(l.raw?.personality || '').trim();
+          const rowBtn = {
+            border: 'none', background: 'transparent',
+            color: theme.textTertiary, cursor: 'pointer', fontSize: 11, padding: '0 2px',
+            flexShrink: 0,
+          } as const;
+          return leafRow('characters', { ...l, meta: [l.meta, personality].filter(Boolean).join('｜') }, {
+            extra: (
+              <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 2, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  title="实体速览"
+                  onClick={(e) => { e.stopPropagation(); peekCharacter(l); }}
+                  style={rowBtn}
+                >
+                  速览
+                </button>
+                {onJumpToOccurrence && (
+                  <button
+                    type="button"
+                    title="在本章定位出场"
+                    onClick={(e) => { e.stopPropagation(); onJumpToOccurrence(l.label); }}
+                    style={rowBtn}
+                  >
+                    定位
+                  </button>
+                )}
+              </span>
+            ),
+          });
+        })}
       </>
     );
   };
@@ -1003,63 +844,19 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
         {sourceErrorRow('physical', '物理状态')}
         {sourceErrorRow('ledger', '状态账')}
         {physicalEmpty && ledgerEmpty &&
-          noteRow('暂无状态记录，写完一章后在状态抽屉抽取沉淀', { label: '打开状态抽屉', onClick: onOpenStateDelta })}
-        {physical.state === 'ready' && !physicalEmpty && (
-          <>
-            {countRow(`境界锚点 ${realms}（物理增量）`, onOpenStateDelta)}
-            {countRow(`未愈伤势 ${injuries}`, onOpenStateDelta, injuries > 0)}
-            {countRow(`道具账 ${inventory.length}（已损毁 ${consumed}）`, onOpenStateDelta)}
-          </>
-        )}
-        {physicalEmpty && !ledgerEmpty && noteRow('物理增量：暂无记录')}
-        {ledger.state === 'ready' && ov && !ledgerEmpty && (
-          <>
-            {countRow(
-              `状态账：实体 ${ov.entities} · 未回收伏笔 ${ov.foreshadows_open} · 待确认变更 ${ov.pending_changes}`,
-              undefined,
-              ov.pending_changes > 0,
-            )}
-            {noteRow('状态账详情在设置页「Aris 人设与记忆」查看')}
-          </>
-        )}
-        {ledgerEmpty && !physicalEmpty && noteRow('状态账：暂无记录')}
-      </>
-    );
-  };
-
-  const renderQuick = () => {
-    const hits = searchHits('quick');
-    const base = hits ?? sources.characters.leaves;
-    // 与 04 同源、排序不同才有存在意义：速查按名序，详档保持创建序
-    const leaves = [...base].sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'));
-    return (
-      <>
-        {loadingRow('quick')}
-        {sourceErrorRow('characters', '人物档案')}
-        {sources.characters.state === 'ready' && leaves.length === 0 &&
-          noteRow(searching ? '无匹配的人物' : '暂无人物，先在人物详档新增')}
-        {leaves.map((l) => {
-          const personality = String(l.raw?.personality || '').trim();
-          return leafRow('quick', { ...l, meta: [l.meta, personality].filter(Boolean).join('｜') }, {
-            extra: onJumpToOccurrence ? (
-              <button
-                type="button"
-                title="在本章定位出场"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onJumpToOccurrence(l.label);
-                }}
-                style={{
-                  marginLeft: 'auto', border: 'none', background: 'transparent',
-                  color: theme.textTertiary, cursor: 'pointer', fontSize: 11, padding: '0 2px',
-                  flexShrink: 0,
-                }}
-              >
-                定位
-              </button>
-            ) : undefined,
-          });
-        })}
+          noteRow('暂无状态记录，写完一章后在状态账抽屉结算/抽取沉淀', { label: '打开状态账', onClick: onOpenStateDelta })}
+        {/* 一账一行：物理增量（境界/伤势/道具）与故事状态账（实体/待确认）合并展示，
+            整行点开状态账抽屉（结算+伤势物品两页签）；伏笔只在 05 节点，不在此重复计数 */}
+        {(physical.state === 'ready' || ledger.state === 'ready') && !(physicalEmpty && ledgerEmpty) &&
+          countRow(
+            [
+              '状态账',
+              physical.state === 'ready' ? `境界 ${realms} · 伤势 ${injuries} · 道具 ${inventory.length}（已损毁 ${consumed}）` : null,
+              ledger.state === 'ready' && ov ? `实体 ${ov.entities} · 待确认 ${ov.pending_changes}` : null,
+            ].filter(Boolean).join(' · '),
+            onOpenStateDelta,
+            injuries > 0 || (ov?.pending_changes ?? 0) > 0,
+          )}
       </>
     );
   };
@@ -1096,20 +893,14 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
 
   const renderNodeBody = (node: MaterialNodeKey) => {
     switch (node) {
-      case 'log':
-        return renderLog();
       case 'outline':
         return renderOutline();
       case 'world':
         return renderWorld();
       case 'characters':
         return renderCharacters();
-      case 'body':
-        return renderBody();
       case 'state':
         return renderState();
-      case 'quick':
-        return renderQuick();
       case 'foreshadow':
         return renderForeshadow();
       default:
@@ -1117,10 +908,9 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
     }
   };
 
-  /* 搜索时自动展开命中节点；无命中节点折叠并在展开区显示「无匹配」（06 不参与搜索） */
+  /* 搜索时自动展开命中节点；无命中节点折叠并在展开区显示「无匹配」（04 状态不参与搜索） */
   const isNodeOpen = (node: MaterialNodeKey): boolean => {
     if (searching) {
-      if (node === 'body') return chapterSearchHits.length > 0;
       if (node === 'state') return false;
       const hits = searchHits(node);
       return !!hits && hits.length > 0;
@@ -1144,6 +934,74 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
           aria-label="搜索作品资料"
         />
       </div>
+      {/* 三图常驻直达：不展开任何节点就能看见（此前人物图谱藏在人物节点
+          展开后最底部、地图/时间线只在工具菜单里，用户两次找不到）。
+          单一入口：人物节点底部旧小字链接已删，只留这一排。 */}
+      <div
+        data-testid="material-graph-entries"
+        style={{ display: 'flex', gap: 6, padding: '0 10px 8px', flexShrink: 0 }}
+      >
+        {(
+          [
+            {
+              testId: 'material-graph-characters',
+              label: '人物图谱',
+              icon: <BranchesOutlined style={{ fontSize: 15 }} />,
+              onClick: () => onOpenOutlinePanel('character', { viewMode: 'canvas' }),
+            },
+            {
+              testId: 'material-graph-map',
+              label: '世界观地图',
+              icon: <EnvironmentOutlined style={{ fontSize: 15 }} />,
+              onClick: () => onOpenWorldTimeline('map'),
+            },
+            {
+              testId: 'material-graph-timeline',
+              label: '时间线',
+              icon: <ClockCircleOutlined style={{ fontSize: 15 }} />,
+              onClick: () => onOpenWorldTimeline('timeline'),
+            },
+          ] as const
+        ).map((entry) => (
+          <button
+            key={entry.testId}
+            type="button"
+            data-testid={entry.testId}
+            aria-label={entry.label}
+            title={novelId ? entry.label : '未关联作品，暂无资料'}
+            disabled={!novelId}
+            onClick={entry.onClick}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 3,
+              padding: '7px 2px 6px',
+              border: `1px solid ${theme.border}`,
+              borderRadius: 8,
+              background: theme.cardBg,
+              color: novelId ? theme.accent : theme.textTertiary,
+              cursor: novelId ? 'pointer' : 'default',
+              fontSize: 11.5,
+              lineHeight: 1.2,
+              whiteSpace: 'nowrap',
+            }}
+            onMouseEnter={(e) => {
+              if (novelId) (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
+            }}
+            onMouseLeave={(e) => {
+              (e.currentTarget as HTMLElement).style.background = theme.cardBg;
+            }}
+          >
+            {entry.icon}
+            <span style={{ color: novelId ? theme.textPrimary : theme.textTertiary }}>
+              {entry.label}
+            </span>
+          </button>
+        ))}
+      </div>
       <div style={{ overflowY: 'auto', minHeight: 0, paddingBottom: 12 }}>
         {!novelId && noteRow('未关联作品，暂无资料')}
         {novelId &&
@@ -1160,10 +1018,15 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
                   tabIndex={0}
                   aria-expanded={open}
                   onClick={() => {
-                    if (!searching) toggleNode(key);
+                    if (searching) return;
+                    // 大纲行是唯一入口：点行直达右栏管理页，不在左栏展开条目
+                    if (key === 'outline') onOpenOutlinePanel('outline');
+                    else toggleNode(key);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !searching) toggleNode(key);
+                    if (e.key !== 'Enter' || searching) return;
+                    if (key === 'outline') onOpenOutlinePanel('outline');
+                    else toggleNode(key);
                   }}
                   onMouseEnter={() => setHoverNode(key)}
                   onMouseLeave={() => setHoverNode(null)}
@@ -1178,15 +1041,40 @@ export default function WorkMaterialsTree(props: WorkMaterialsTreeProps) {
                     minWidth: 0,
                   }}
                 >
-                  <RightOutlined
-                    style={{
-                      fontSize: 9,
-                      color: theme.textTertiary,
-                      transition: 'transform 0.15s',
-                      transform: open ? 'rotate(90deg)' : 'none',
-                      flexShrink: 0,
-                    }}
-                  />
+                  {key === 'outline' && !searching ? (
+                    <button
+                      type="button"
+                      aria-label={open ? '收起三层细纲' : '展开三层细纲'}
+                      title="三层细纲"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleNode(key);
+                      }}
+                      style={{
+                        border: 'none', background: 'transparent', cursor: 'pointer',
+                        padding: '2px 3px', display: 'inline-flex', alignItems: 'center', flexShrink: 0,
+                      }}
+                    >
+                      <RightOutlined
+                        style={{
+                          fontSize: 9,
+                          color: theme.textTertiary,
+                          transition: 'transform 0.15s',
+                          transform: open ? 'rotate(90deg)' : 'none',
+                        }}
+                      />
+                    </button>
+                  ) : (
+                    <RightOutlined
+                      style={{
+                        fontSize: 9,
+                        color: theme.textTertiary,
+                        transition: 'transform 0.15s',
+                        transform: open ? 'rotate(90deg)' : 'none',
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
                   <span style={{ fontSize: 11, color: theme.textTertiary, fontVariantNumeric: 'tabular-nums' }}>
                     {code}
                   </span>

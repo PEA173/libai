@@ -23,6 +23,7 @@
 import React from 'react';
 import { DS_Z } from '@/design-system/tokens/layers';
 import PanelSidebarToggleIcon from '@/components/icons/PanelSidebarToggleIcon';
+import type { PanelFrameDir } from './panelDragGeometry';
 
 /**
  * 面板左右内边距的唯一真源（T-228）。
@@ -71,8 +72,19 @@ export interface AssistantShellProps {
   open?: boolean;
   /** 收起/关闭：壳负责画按钮，业务动作由调用方给 */
   onClose: () => void;
-  /** 左缘拖拽手柄；不传则不渲染手柄（面板不可拖宽） */
-  onResize?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  /**
+   * 全框 resize 把手（四边 + 四角，窗口式放大缩小）；不传则一根都不渲染
+   * （孵化/创作面板不传 = 无把手不回归）。壳只画把手，几何/提交全在调用方。
+   * 边/角 = resize、头部 = 移动，窗口惯例，互不抢。
+   */
+  onFrameResizeStart?: (dir: PanelFrameDir, e: React.PointerEvent<HTMLDivElement>) => void;
+  /** 双击任意帧把手复位默认宽高 */
+  onFrameResizeReset?: () => void;
+  /**
+   * 渲染哪几向把手（默认八向全给）。全局面板列表展开时左缘归
+   * ChatListResizeHandle 独占，调用方传不含 w/nw/sw 的子集，防双把手。
+   */
+  frameResizeDirs?: PanelFrameDir[];
   /** 拖拽中：关掉宽度过渡，避免跟手时抖动 */
   resizing?: boolean;
   /** 头部右侧操作区（各面板自己塞：新建 / 对话列表 / 清空 / gear …） */
@@ -227,12 +239,29 @@ function AssistantTabs({ tabs, activeTab, onTabChange, variant, pushRight = true
   );
 }
 
+/** 全框把手几何：边 8px 条（两端让出角区）、角 16px 方块，cursor 按窗口惯例 */
+const FRAME_HANDLE_EDGE = 8;
+const FRAME_HANDLE_CORNER = 16;
+const FRAME_HANDLES: Record<PanelFrameDir, { cursor: string; style: React.CSSProperties; hoverShadow?: string }> = {
+  n: { cursor: 'ns-resize', style: { top: 0, left: FRAME_HANDLE_CORNER, right: FRAME_HANDLE_CORNER, height: FRAME_HANDLE_EDGE } },
+  s: { cursor: 'ns-resize', style: { bottom: 0, left: FRAME_HANDLE_CORNER, right: FRAME_HANDLE_CORNER, height: FRAME_HANDLE_EDGE } },
+  e: { cursor: 'ew-resize', style: { right: 0, top: FRAME_HANDLE_CORNER, bottom: FRAME_HANDLE_CORNER, width: FRAME_HANDLE_EDGE } },
+  w: { cursor: 'ew-resize', style: { left: 0, top: FRAME_HANDLE_CORNER, bottom: FRAME_HANDLE_CORNER, width: FRAME_HANDLE_EDGE } },
+  ne: { cursor: 'nesw-resize', style: { top: 0, right: 0, width: FRAME_HANDLE_CORNER, height: FRAME_HANDLE_CORNER }, hoverShadow: 'inset -2px 2px 0 var(--ds-accent)' },
+  sw: { cursor: 'nesw-resize', style: { bottom: 0, left: 0, width: FRAME_HANDLE_CORNER, height: FRAME_HANDLE_CORNER }, hoverShadow: 'inset 2px -2px 0 var(--ds-accent)' },
+  nw: { cursor: 'nwse-resize', style: { top: 0, left: 0, width: FRAME_HANDLE_CORNER, height: FRAME_HANDLE_CORNER }, hoverShadow: 'inset 2px 2px 0 var(--ds-accent)' },
+  se: { cursor: 'nwse-resize', style: { bottom: 0, right: 0, width: FRAME_HANDLE_CORNER, height: FRAME_HANDLE_CORNER }, hoverShadow: 'inset -2px -2px 0 var(--ds-accent)' },
+};
+const ALL_FRAME_DIRS = Object.keys(FRAME_HANDLES) as PanelFrameDir[];
+
 export const AssistantShell: React.FC<AssistantShellProps> = ({
   title,
   width,
   open = true,
   onClose,
-  onResize,
+  onFrameResizeStart,
+  onFrameResizeReset,
+  frameResizeDirs,
   resizing = false,
   headerActions,
   statusSlot,
@@ -309,72 +338,6 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
         ...style,
       }}
     >
-      {open && onResize && (
-        <div
-          data-testid="assistant-shell-resizer"
-          onMouseDown={onResize}
-          title="拖拽调整面板宽度"
-          style={{
-            position: 'absolute',
-            left: -5,
-            top: 0,
-            bottom: 0,
-            width: 10,
-            cursor: 'col-resize',
-            zIndex: DS_Z.panel,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.background = 'var(--ds-accent-soft)';
-            const grip = e.currentTarget.firstElementChild as HTMLElement | null;
-            if (grip) {
-              grip.style.background = 'var(--ds-accent)';
-              grip.style.color = 'var(--ds-text-inverse)';
-              grip.style.height = '72px';
-            }
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = 'transparent';
-            const grip = e.currentTarget.firstElementChild as HTMLElement | null;
-            if (grip) {
-              grip.style.background = 'var(--ds-surface-hover)';
-              grip.style.color = 'var(--ds-text-secondary)';
-              grip.style.height = '56px';
-            }
-          }}
-        >
-          {/* 常驻可见的拖拽把手：竖胶囊 + 三点，不悬停也能找到 */}
-          <div
-            aria-hidden="true"
-            style={{
-              width: 14,
-              height: 56,
-              borderRadius: 999,
-              background: 'var(--ds-surface-hover)',
-              border: '1px solid var(--ds-border)',
-              boxShadow: 'var(--ds-shadow-sm)',
-              color: 'var(--ds-text-secondary)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 3,
-              fontSize: 8,
-              lineHeight: 1,
-              transition: 'background 0.15s ease, height 0.15s ease, color 0.15s ease',
-              pointerEvents: 'none',
-              userSelect: 'none',
-            }}
-          >
-            <span>●</span>
-            <span>●</span>
-            <span>●</span>
-          </div>
-        </div>
-      )}
-
       {sidebar != null && (
         <div
           data-testid="assistant-shell-sidebar"
@@ -412,7 +375,6 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
           data-testid="assistant-shell-header"
           onPointerDown={onHeaderPointerDown}
           onDoubleClick={onHeaderDoubleClick}
-          title={onHeaderPointerDown ? '拖动移动面板，双击回右下角' : undefined}
           /* 分区顺序（T-329）：header → tools → conversation → composer。
              四个标记与 AiPanelAnatomy.AI_PANEL_REGION_ORDER 同序，测试按 DOM 顺序断言。 */
           data-ai-region="header"
@@ -696,6 +658,42 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
         </AiPanelWidthContext.Provider>
         </AiPanelDensityContext.Provider>
       </div>
+      {open && onFrameResizeStart && (frameResizeDirs ?? ALL_FRAME_DIRS).map((dir) => {
+        const h = FRAME_HANDLES[dir];
+        return (
+          <div
+            key={dir}
+            data-testid={`assistant-shell-frame-${dir}`}
+            data-frame-dir={dir}
+            title="拖拽放大缩小面板（双击恢复默认宽高）"
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onFrameResizeStart(dir, e);
+            }}
+            onDoubleClick={(e) => { e.preventDefault(); e.stopPropagation(); onFrameResizeReset?.(); }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'var(--ds-accent-soft)';
+              if (h.hoverShadow) e.currentTarget.style.boxShadow = h.hoverShadow;
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.boxShadow = 'none';
+            }}
+            style={{
+              position: 'absolute',
+              ...h.style,
+              cursor: h.cursor,
+              zIndex: DS_Z.panel,
+              touchAction: 'none',
+              userSelect: 'none',
+              background: 'transparent',
+              transition: 'background 0.15s ease',
+            }}
+          />
+        );
+      })}
     </aside>
   );
 };

@@ -51,8 +51,8 @@ def test_basket_distinct_and_source_resolution(tmp_path):
     assert hs.list_basket_cards(db_path=db) == []
 
 def test_brainhole_order_risk_and_outdated_window():
-    full = ("脑洞核心元素拆解 适配赛道 世界背景设定 故事基础设定 主角完整设定 姓名 身份 年龄 "
-            "性格 核心动机 行动动力 缺陷 主角核心目标 开篇设计 故事整体发展方向 单元剧 "
+    full = ("脑洞核心元素拆解 适配赛道 题材四格 唯一平台分类 世界背景设定 故事基础设定 主角完整设定 姓名 身份 年龄 "
+            "性格 核心动机 行动动力 缺陷 主角核心目标 开篇设计 金手指首秀悬念线 故事整体发展方向 单元剧 "
             "场景 冲突 行动 结局 差异化清单 风险与排雷")
     assert check_brainhole_framework(full) == []
     rules = [i["rule"] for i in check_brainhole_framework(full.replace("风险与排雷", ""))]

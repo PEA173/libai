@@ -1090,21 +1090,6 @@ async def get_novel_state_snapshot(novel_id: str,
     })
 
 
-# ==================== Novel State Snapshot ====================
-
-@router.get("/novels/{novel_id}/state-snapshot")
-async def get_novel_state_snapshot(novel_id: str,
-                                    revision_id: str = Query(...)):
-    snap = await svc.NovelStateSnapshotService.build(novel_id, revision_id)
-    return _ok({
-        "novel_id": snap.novel_id,
-        "revision_id": snap.revision_id,
-        "state_fingerprint": snap.state_fingerprint,
-        "entity_revision_set": snap.entity_revision_set,
-        "created_at": snap.created_at,
-    })
-
-
 def _map_exc(e: Exception) -> HTTPException:
     """统一错误映射：CAS→409，缺失→404，越权→400，校验→422。"""
     if isinstance(e, svc.CASConflict):

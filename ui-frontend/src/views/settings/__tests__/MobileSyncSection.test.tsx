@@ -564,7 +564,7 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     }
   });
 
-  it('本机没有公网直连组件时，「一键开启公网直连」整块不渲染', async () => {
+  it('本机没有公网直连组件时入口常驻：明示未下载 + 去一键补齐，不给必失败的开启按钮', async () => {
     mockGetMobileNetworkInfo.mockResolvedValue(tunnelPayload({ installed: false, running: false }));
 
     renderPanel();
@@ -574,6 +574,8 @@ describe('MobileSyncSection (手机访问与实时同屏配置面板)', () => {
     });
 
     expect(screen.queryByRole('button', { name: /一键开启公网直连/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/未下载 · 公网直连组件/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /去一键补齐（约 53 MB）/ })).toBeInTheDocument();
 
     // 连教程弹窗里也不许再承诺这个入口
     fireEvent.click(screen.getByRole('button', { name: /公网内网穿透配置教程/ }));

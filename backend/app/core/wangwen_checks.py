@@ -70,6 +70,15 @@ def check_opening(text: str) -> list[dict]:
     if setting_hits >= 4 and not any(s in first_page for s in _HOOK_SIGNALS):
         issues.append(_issue("P1", "开篇三病-设定倾倒(F)", f"第一页设定词命中 {setting_hits} 次且无钩子信号",
                              "删环境铺陈，冲突前置，第一页见冲突非背景介绍"))
+    # 黄金一句(合同4.20)：楔子/序章开局、第一句过长无钩，只字面提示
+    head = body[:40]
+    if any(k in head for k in ("楔子", "序章", "引子")):
+        issues.append(_issue("P2", "黄金一句-楔子序章(4.20)", "以楔子/序章/引子开局",
+                             "删楔子序章，看点前置到第一句，背景信息跟着事件释放"))
+    first_sentence = re.split(r"[。！？!?\n]", body, maxsplit=1)[0]
+    if len(first_sentence) > 120 and not any(x in first_sentence for x in _HOOK_SIGNALS):
+        issues.append(_issue("P2", "黄金一句(4.20)", f"第一句 {len(first_sentence)} 字且无钩子信号",
+                             "第一句/前两句亮看点或危机，不先铺垫背景；卖点金手指不拖过第三章"))
     names = set(re.findall(r"[“\"]([^”\"]{1,6})[”\"]", first_page))
     if len(names) > 6:
         issues.append(_issue("P2", "期待感禁忌-人物过多(F)", f"第一页对话称呼 {len(names)} 种",
@@ -354,7 +363,7 @@ def check_excluded_content(text: str) -> list[dict]:
 
 _BRAINHOLE_MODULES = ["脑洞核心元素拆解", "适配赛道", "世界背景设定", "故事基础设定",
                       "主角完整设定", "主角核心目标", "开篇设计", "故事整体发展方向", "单元剧"]
-_OUTDATED_OPENINGS = ["退婚流", "测天赋", "被踢出宗门", "被踢出队伍", "濒死获机缘", "废柴逆袭"]
+_OUTDATED_OPENINGS = ["退婚流", "测天赋", "被踢出宗门", "被踢出队伍", "濒死获机缘", "废柴逆袭", "失忆开局", "失忆醒来"]
 _PROTAGONIST_FIELDS = ["姓名", "身份", "年龄", "性格", "核心动机", "行动动力", "缺陷"]
 
 
@@ -390,8 +399,302 @@ def check_brainhole_framework(text: str) -> list[dict]:
     if not any(k in t for k in ("风险", "排雷")):
         issues.append(_issue("P1", "风险与排雷(4.13)", "未见风险/排雷段",
                              "末尾附差异化清单+风险与排雷至少2条"))
+    # 八股+悬念线(合同4.14)：开篇设计须见悬念线字面信号，只查有无，语义按合同判
+    if "开篇设计" in t and not any(k in t for k in ("悬念线", "悬念源")):
+        issues.append(_issue("P2", "八股+悬念线(4.14)", "开篇设计未见悬念线/悬念源",
+                             "金手指首秀加具体反常、与主角切身相关的悬念线，过悬念四问，第一章只抛不解"))
+    # 题材先行四格+唯一平台分类(合同4.16)：适配赛道须见四格/分类字面信号，只查有无
+    if "适配赛道" in t and not any(k in t for k in ("题材四格", "唯一平台分类", "平台分类")):
+        issues.append(_issue("P2", "题材四格(4.16)", "适配赛道未见题材四格/唯一平台分类",
+                             "写大纲前过四格：大方向剧情/感情、时代背景≤3收敛1、必选剧情设定+性向、按需时空/金手指/世界观，组合出唯一平台分类"))
+    # 禁区分级(合同4.16)：提及禁区/灵异须见分级或改造手法字面信号
+    if any(k in t for k in ("禁区", "灵异")) and not any(
+            k in t for k in ("红线级", "可改造", "易扑", "规则怪谈", "改造手法")):
+        issues.append(_issue("P2", "禁区分级(4.16)", "提及禁区/灵异但未见分级或改造手法",
+                             "红线级默认不碰、可改造级写改造手法（如灵异改规则怪谈）、易扑级与审核禁区分开"))
+    # 开篇三模板+五禁忌(合同4.17)：开篇设计须见三型之一与禁忌自查字面信号
+    if "开篇设计" in t and not any(k in t for k in ("复仇升级", "关系张力", "环境压迫")):
+        issues.append(_issue("P2", "开篇三模板(4.17)", "开篇设计未见复仇升级/关系张力/环境压迫选型",
+                             "三章先选一型写明理由不混搭，三章内完成小结算/关系变化/换到第一份资源"))
+    if "开篇设计" in t and "禁忌" not in t:
+        issues.append(_issue("P2", "开篇五禁忌(4.17)", "开篇设计未见五禁忌自查",
+                             "逐项查：设定倾倒/主角被动/报菜名介绍/误会硬拖/章末无钩子"))
+    # 群像/反派(合同4.18)：提及群像须见四查信号，提及反派须见三模型/结构性困境信号
+    if "群像" in t and not any(k in t for k in ("双面性", "独立主线", "功能分工")):
+        issues.append(_issue("P2", "群像四查(4.18)", "提及群像但未见双面性/独立主线/功能分工",
+                             "群像查双面性、独立主线、细节留白、功能分工与死亡节点"))
+    if "反派" in t and not any(k in t for k in ("信念型", "创伤型", "利益型", "结构性困境")):
+        issues.append(_issue("P2", "反派三模型(4.18)", "提及反派但未见信念/创伤/利益选型或结构性困境",
+                             "反派选一型立住，强大来自结构性困境，留一处柔软不降智"))
+    # 单元叙事/设定边界(合同4.19)：单元剧须见痛点步数结果信号，金手指须见代价/边界信号
+    if "单元剧" in t and not any(k in t for k in ("痛点", "步数", "一集一问题", "核心问题")):
+        issues.append(_issue("P2", "单元三件套(4.19)", "单元剧未见痛点+步数+结果/一集一问题",
+                             "单元开局落具体痛点、解决步数、可见结果，一章只主攻一个核心问题"))
+    if "金手指" in t and not any(k in t for k in ("代价", "边界", "不能", "失效", "克制")):
+        issues.append(_issue("P2", "金手指边界(4.19)", "提及金手指但未见代价/边界",
+                             "金手指四边界齐全：能做什么、不能做什么、成长条件、失效/被克制，设定代价须真支付"))
+    if "差异化" in t and not any(k in t for k in ("抄骨", "学骨", "骨架", "换皮")):
+        issues.append(_issue("P2", "抄骨不抄皮(4.19)", "差异化清单未见学骨换皮说明",
+                             "对标只学骨架节拍情绪曲线，不抄桥段关系配置标志性设定，逐项标明学骨换皮"))
+    # 245条全量补全(合同4.19)：场景六格/爽点多层/期待危机/反派长线/开篇麻烦
+    if "单元剧" in t and not any(k in t for k in ("选择", "代价", "钩子")):
+        issues.append(_issue("P2", "场景六格(4.19)", "单元剧未见目标-麻烦-选择-代价-后果-钩子",
+                             "重要场景过六格，无选择或无代价判无力，后果落到具体人/资源/关系"))
+    if "爽点" in t and not any(k in t for k in ("多层", "旧账", "身份", "地位", "余波", "压抑")):
+        issues.append(_issue("P2", "爽点多层(4.19)", "提及爽点但未见多层结算/压抑余波",
+                             "高潮一次解决多层（麻烦+旧账+身份地位+关系+资源），爽前压抑爽后余波"))
+    if "开篇设计" in t and not any(k in t for k in ("麻烦", "危机", "期限", "倒计时", "期待")):
+        issues.append(_issue("P2", "期待危机(4.19)", "开篇设计未见麻烦/危机/期限与期待安排",
+                             "开篇先给麻烦目标卖点，读者明确在等什么、可能失去什么、期限代价是什么"))
+    if "反派" in t and not any(k in t for k in ("长线", "阶段", "清算", "压迫", "动机")):
+        issues.append(_issue("P2", "反派长线(4.19)", "提及反派但未见长线经营/阶段交锋",
+                             "反派自洽动机持续压迫，阶段交锋抬高期待，最终清算才够爽"))
+    # 黄金一句/代入/创新/关系反馈/赛道适配(合同4.20)：只查字面信号有无
+    if "开篇设计" in t and not any(k in t for k in ("黄金一句", "第一句", "前两句")):
+        issues.append(_issue("P2", "黄金一句(4.20)", "开篇设计未见黄金一句/第一句安排",
+                             "第一句/前两句亮看点不铺垫，卖点金手指不拖过第三章，楔子序章开局判毒点"))
+    if "开篇设计" in t and not any(k in t for k in ("代入感", "代入")):
+        issues.append(_issue("P2", "代入感三要素(4.20)", "开篇设计未见代入感安排",
+                             "开篇查人设/代入/期待三要素且代入优先，身份处境具体可代入"))
+    if "差异化" in t and not any(k in t for k in ("人物", "剧情", "关系")):
+        issues.append(_issue("P2", "创新在人物剧情(4.20)", "差异化未见人物/剧情/关系层创新",
+                             "换设定名词不算创新，创新落到人物关系、切入角度与剧情走向"))
+    if "爽点" in t and not any(k in t for k in ("关系反馈", "夸奖", "羡慕", "崇拜", "态度", "震惊", "反应")):
+        issues.append(_issue("P2", "爽点关系反馈(4.20)", "提及爽点但未见关系反馈信号",
+                             "爽在事后关系变化：夸奖/羡慕/崇拜/态度翻转/地位话语权变化，结算落到具体人的反应"))
+    if "适配赛道" in t and not any(k in t for k in ("平台适配", "适配", "选站")):
+        issues.append(_issue("P2", "赛道平台适配(4.20)", "适配赛道未见平台适配判断",
+                             "先查赛道题材切入与平台是否适配，错位先给换站/换切入，不只劝努力"))
     unit_fields = [f for f in ("场景", "冲突", "行动", "结局") if f not in t]
     if "单元剧" in t and unit_fields:
         issues.append(_issue("P2", "单元五格(4.13)", f"单元剧缺字段：{'、'.join(unit_fields)}",
                              "单元剧至少1个：场景/冲突/行动/结局/对主线作用"))
+    return issues
+
+
+def plan_length(target_words: int, chapter_words: int = 3000,
+                chapters_per_volume: int = 120) -> dict:
+    """篇幅公式反推（太白金番对照补缺，线A）：目标总字数→总章数/卷数/
+    每卷字数，数字自洽（线A实测模型给200~300万字+3卷+每卷100~150章，
+    乘出来只有约122万，自相矛盾）。只做算术，不替作者定目标。"""
+    tw = max(0, int(target_words or 0))
+    cw = max(500, int(chapter_words or 3000))
+    cpv = max(10, int(chapters_per_volume or 120))
+    chapters = -(-tw // cw) if tw else 0
+    volumes = -(-chapters // cpv) if chapters else 0
+    return {"target_words": tw, "chapter_words": cw, "total_chapters": chapters,
+            "chapters_per_volume": cpv, "volumes": volumes,
+            "words_per_volume": cw * cpv,
+            "check": chapters * cw >= tw}
+
+
+def check_length_plan(target_words: int, volumes: int, chapters_per_volume: int,
+                      chapter_words: int = 3000) -> list[dict]:
+    """核对作者/模型给的篇幅三数是否自洽，偏差>20%报P1。"""
+    if not target_words or not volumes or not chapters_per_volume:
+        return [_issue("P2", "篇幅公式", "目标字数/卷数/每卷章数缺项",
+                       "先定目标总字数，再反推卷数与章数（plan_length）")]
+    implied = volumes * chapters_per_volume * max(500, chapter_words)
+    if abs(implied - target_words) / target_words > 0.2:
+        return [_issue("P1", "篇幅公式自洽",
+                       f"{volumes}卷×{chapters_per_volume}章×{chapter_words}字≈{implied}字，"
+                       f"与目标{target_words}字偏差超20%",
+                       "按 plan_length 反推：总章数=目标字数/章字数，卷数=总章数/每卷章数")]
+    return []
+
+
+_OUTLINE_FIELDS = ("目标", "冲突", "爽点", "章末钩")
+_CHAPTER_HEAD_RE = re.compile(r"(?m)^\s*(?:#{1,4}\s*)?(?:\*\*)?第\s*(\d+)\s*章(?:\*\*)?")
+
+
+def _chapter_blocks(text: str) -> list[tuple[int, str]]:
+    """逐章切块：只认行首章题（**第 1 章**/第1章），正文里提及的
+    「第3章兑现」不算新章；同章号多块取最长（章纲块胜过提及句）。"""
+    t = text or ""
+    heads = list(_CHAPTER_HEAD_RE.finditer(t))
+    best: dict[int, str] = {}
+    order: list[int] = []
+    for i, m in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(t)
+        num, block = int(m.group(1)), t[m.start():end]
+        if num not in best:
+            order.append(num)
+            best[num] = block
+        elif len(block) > len(best[num]):
+            best[num] = block
+    return [(n, best[n]) for n in order]
+
+
+def check_chapter_outline_fields(text: str) -> list[dict]:
+    """章纲字段化自检（太白金番对照补缺）：逐章查目标/冲突/爽点兑现/
+    章末钩四字段，缺字段的章逐章报，不以全篇含关键词冒充逐章齐全。
+    爽点字段另查承诺-兑现账（见 check_payoff_ledger）：只有围观变色/
+    算清/倒计时这类弱兑现、又没明示延期期限的，逐章报 P1。"""
+    chapters = _chapter_blocks(text or "")
+    if not chapters:
+        return [_issue("P2", "章纲字段化", "未识别到逐章章纲",
+                       "每章一行：目标/冲突/爽点兑现/章末钩")]
+    issues = []
+    for num, b in chapters:
+        missing = [f for f in _OUTLINE_FIELDS
+                   if f not in b and not (f == "章末钩" and "钩子" in b)]
+        if missing:
+            issues.append(_issue("P1", "章纲字段化",
+                                 f"第{num}章缺字段：{'、'.join(missing)}",
+                                 "补齐目标/冲突/爽点兑现/章末钩四字段再生成正文"))
+    # 承诺-兑现账：爽点字段弱兑现且无延期期限逐章报（字段齐全不等于兑现）
+    issues += check_payoff_ledger(text)
+    return issues
+
+
+def check_batch_generation_gate(chapter_count: int, approved: bool = False) -> list[dict]:
+    """小批量生成前审批（太白金番对照补缺）：单批>5章须作者审批，
+    防连写跑偏整批返工。approved=作者已确认本批章纲。"""
+    n = int(chapter_count or 0)
+    if n > 5 and not approved:
+        return [_issue("P1", "小批量生成审批", f"本批 {n} 章超过5章且未审批",
+                       "拆成≤5章一批，先批章纲再生成；或作者明确批准整批")]
+    return []
+
+
+def check_publish_gate(chapters: list[dict]) -> list[dict]:
+    """目录状态发布门禁（太白金番对照补缺）：发布前查空章/字数过短/
+    章号不连续。chapters=[{number, word_count}]，只查结构不查语义。"""
+    issues = []
+    nums = []
+    for c in chapters or []:
+        n = int(c.get("number") or 0)
+        nums.append(n)
+        wc = int(c.get("word_count") or 0)
+        if wc <= 0:
+            issues.append(_issue("P0", "发布门禁-空章", f"第{n}章0字", "补正文或移出发布目录"))
+        elif wc < 800:
+            issues.append(_issue("P1", "发布门禁-短章", f"第{n}章仅{wc}字",
+                                 "确认是刻意短章还是未写完"))
+    if nums and nums != list(range(min(nums), max(nums) + 1)):
+        issues.append(_issue("P1", "发布门禁-章号连续", f"章号 {nums} 不连续",
+                             "补缺章或重排目录后再发布"))
+    return issues
+
+
+# ---- 承诺-兑现账（线C：爽点兑现是长篇熔炼最大短板）----
+# 合同口径：EC-08 爽点落在主角身上、期待要加期限与兑现；4.5 只吊不给
+# P1、爽点四拍压抑蓄势→反转释放→围观确认→新期待；4.9 精准打脸须由
+# 主角主动操作触发、围观反应分层；4.14 每章推进悬念一小步同时兑现
+# 一个小爽点。机械层只查：爽点字段是否只有弱兑现、承诺是否在章内
+# 落地或明示延期（带期限）、压力是否免费化解、兑现是否落在主角身上。
+# 语义强弱（打脸够不够疼）不假装程序化，留合同清单由模型判。
+
+# 弱兑现信号：只有情绪/认知变化或准备动作，没有结算（资源/地位/名声
+# 迁移、对手付出代价）。单独出现且无结算信号 = 本章没兑现。
+_WEAK_PAYOFF_SIGNALS = ("围观", "变色", "愣住", "愣了", "倒吸", "震惊", "算清",
+                        "研究", "倒计时", "亮起", "期待", "意识到", "察觉",
+                        "脸色变", "咽了回去", "没说话", "沉默")
+# 结算信号：对手付出代价 / 主角拿到回报 / 格局改变（单元五格的结算）。
+_SETTLEMENT_SIGNALS = ("赔偿", "赔付", "交出", "认输", "认错", "道歉", "下跪",
+                       "被抓", "被捕", "拉走", "带走", "夺回", "拿回", "到手",
+                       "晋升", "突破", "升级", "获胜", "打赢", "击退", "反杀",
+                       "清算", "打脸", "社死", "身败名裂", "滚出", "退位",
+                       "让位", "归还", "奖励", "奖金", "升职",
+                       "翻盘", "逆转", "揭穿", "实价", "偿还", "赔钱", "拉回",
+                       "跃升", "话语权", "认怂", "低头", "服软", "求饶")
+# 明示延期：必须带期限（第N章/三天后/到期/午时等时间锁），只说"以后"
+# 不算（合同4.5：期待要有时间锁，只吊不给 P1）。
+_DEFER_RE = re.compile(
+    r"(延期|延后|推迟|留到|等到|到期|倒计时)[^。\n]{0,24}?"
+    r"(第\s*\d+\s*章|\d+\s*(?:天|日|章|小时)后|三天后|午时|明日|明天|今晚|期限)"
+    r"|(第\s*\d+\s*章|\d+\s*(?:天|日|章)后|三天后)[^。\n]{0,16}?(兑现|结算|清算|到期)"
+)
+# 压力免费化解：对手无因退让/放过，没有主角操作与代价交换的因果。
+_FREE_RESOLVE_RES = [
+    re.compile(r"(突然|莫名|无缘无故|不知为何|鬼使神差)[^。\n]{0,24}?"
+               r"(退后|退让|收手|放过|算了|道歉|离开|转身走|不再追究|放他一马)"),
+    re.compile(r"(算了|放他一马|放你一马|不再追究|就此作罢|既往不咎)"
+               r"[^。\n]{0,20}?(转身|离开|走了|收手|放人)"),
+    re.compile(r"(对手|反派|强者|豪门|敌人)[^。\n]{0,16}?"
+               r"(突然|莫名|无故)[^。\n]{0,16}?(忌惮|退缩|不敢|放过)"),
+]
+# 兑现不在场：结算发生时主角明确不在现场（线A第3章实测形态）。
+_ABSENT_RE = re.compile(r"(没去现场|不在场|不在现场|没到场|未到场|坐在[^。\n]{0,8}?(后屋|家里|屋里)[^。\n]{0,12}?等)")
+
+
+def _payoff_field(block: str) -> str:
+    """抽章纲块的爽点字段（爽点兑现：…到下一字段/句号后字段为止）。"""
+    m = re.search(r"爽点(?:兑现)?\s*[：:]\s*(.+?)(?=(?:目标|冲突|章末钩|钩子)\s*[：:]|$)",
+                  block, re.S)
+    return m.group(1).strip() if m else ""
+
+
+def _has_settlement(text: str) -> bool:
+    return any(s in (text or "") for s in _SETTLEMENT_SIGNALS)
+
+
+def _is_weak_payoff(field: str) -> bool:
+    """爽点字段只有弱兑现信号、无结算信号 = 没兑现（围观变色不算爽点）。"""
+    f = field or ""
+    return bool(f) and not _has_settlement(f) and any(
+        s in f for s in _WEAK_PAYOFF_SIGNALS)
+
+
+def _bigrams_zh(s: str) -> set:
+    s = re.sub(r"[\s，。；：、！？“”‘’「」『』（）()《》…—·,.!?;:\\'\"]", "", s or "")
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def check_payoff_ledger(outline_text: str = "", chapters=None,
+                        protagonist: str = "") -> list[dict]:
+    """承诺-兑现账：章纲承诺的爽点须章内兑现或明示延期（带期限）。
+
+    outline_text：逐章章纲（第N章…爽点兑现：…）。chapters：正文章节
+    [{number, text}] 或纯文本列表，与章纲同章号对账；无章纲时只查
+    正文的压力免费化解/兑现不在场。protagonist：主角名，查爽点是否
+    落在主角身上（EC-08）。全部 P1（只吊不给/爽点不在主角身上），
+    接现有门禁作降级/续轮依据，不另起一套。"""
+    issues: list[dict] = []
+    promises: dict[int, str] = {}
+    for num, b in _chapter_blocks(outline_text or ""):
+        field = _payoff_field(b)
+        if field:
+            promises[num] = field
+            if _is_weak_payoff(field):
+                # 大兑现可明示延期（时间锁），但每章仍须一个小爽点
+                # （合同4.14）；延期只免"只吊不给"，不免本章弱兑现。
+                deferred = bool(_DEFER_RE.search(b))
+                issues.append(_issue(
+                    "P1", "承诺-兑现账·弱兑现(EC-08/4.5)",
+                    f"第{num}章爽点只有「{field[:40]}」，无结算（对手代价/主角回报）"
+                    + ("，大兑现已明示延期但本章无小兑现" if deferred
+                       else "且未明示延期期限"),
+                    "本章给一个小兑现（主角主动触发、围观分层确认）；大兑现延期须明示到第几章/何时到期（时间锁）"))
+    for idx, ch in enumerate(chapters or [], 1):
+        if isinstance(ch, dict):
+            num = int(ch.get("number") or idx)
+            text = str(ch.get("text") or ch.get("content") or "")
+        else:
+            num, text = idx, str(ch or "")
+        if not text.strip():
+            continue
+        for rx in _FREE_RESOLVE_RES:
+            m = rx.search(text)
+            if m:
+                issues.append(_issue(
+                    "P1", "承诺-兑现账·压力免费化解(4.5/4.9)",
+                    f"第{num}章压力无因化解：「{m.group(0)[:40]}」",
+                    "退让须由主角主动操作/底牌/代价交换触发并写明因果，不许对手突然忌惮收手"))
+                break
+        if protagonist and _has_settlement(text) and (
+                _ABSENT_RE.search(text) or protagonist not in text):
+            issues.append(_issue(
+                "P1", "承诺-兑现账·爽点不在主角身上(EC-08)",
+                f"第{num}章有结算但主角「{protagonist}」不在场/未出现",
+                "兑现帧主角须在场并由其主动操作触发，围观反应分层（对手/同伴/旁观者至少两类）"))
+        promise = promises.get(num, "")
+        if promise and not _is_weak_payoff(promise):
+            grams = _bigrams_zh(promise)
+            covered = len(grams & _bigrams_zh(text)) / len(grams) if grams else 1.0
+            if covered < 0.15 and not _DEFER_RE.search(text):
+                issues.append(_issue(
+                    "P1", "承诺-兑现账·章内未兑现(EC-08/4.14)",
+                    f"第{num}章章纲承诺「{promise[:40]}」在正文无落地且未明示延期",
+                    "章内兑现承诺的爽点，或在正文/章末钩明示延期期限（第几章/何时到期）"))
     return issues

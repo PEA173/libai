@@ -120,8 +120,8 @@ const DYNAMIC_TITLES: Array<readonly [RegExp, string]> = [
   [/^\/plugins\/run\/[^/]+$/, '微插件'],
   /* 梗库旧详情地址重定向到 /meme3，落点名同上 */
   [/^\/meme2\/[^/]+$/, '梗雷达'],
-  /* 工具根地址重定向到 tools/outline（六旧维度已合并），落点名与真实页面一致 */
-  [/^\/chapters\/[^/]+\/tools$/, '大纲设定总览'],
+  /* 工具根地址重定向到 tools/analysis，落点名与真实页面一致 */
+  [/^\/chapters\/[^/]+\/tools$/, '阅读分析'],
 ];
 
 /** 未命中返回 null，由调用方决定兜底：路径 * 兜底渲染的就是 404 页 */

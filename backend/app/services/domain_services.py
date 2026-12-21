@@ -129,6 +129,13 @@ class CreativeService(CreativeLongTailService):
                 ),
             )
             await db.commit()
+            # 批1打通：地理类设定（地理空间建/抽取回写）立刻进地图真源
+            try:
+                from app.services.world_data_unify import sync_geography_to_map
+
+                await sync_geography_to_map(db, str(data.get("novel_id")))
+            except Exception as _sync_err:
+                logger.warning("地理设定同步进地图失败（打开地图时懒同步兜底）: %s", _sync_err)
             return {
                 "id": cursor.lastrowid, "novel_id": data.get("novel_id"),
                 "category": data.get("category"), "name": data.get("name"),
@@ -146,9 +153,11 @@ class CreativeService(CreativeLongTailService):
 
         db = await get_standalone_db("app")
         try:
-            async with db.execute("SELECT id FROM world_settings WHERE id=?", (setting_id,)) as cursor:
-                if not await cursor.fetchone():
+            async with db.execute("SELECT id, novel_id FROM world_settings WHERE id=?", (setting_id,)) as cursor:
+                _row = await cursor.fetchone()
+                if not _row:
                     return None
+                _novel_id = str(_row[1])
             updates = [f"{k}=?" for k in fields]
             values = list(fields.values())
             if not updates:
@@ -157,6 +166,13 @@ class CreativeService(CreativeLongTailService):
             values.extend([datetime.now().isoformat(), setting_id])
             await db.execute(f"UPDATE world_settings SET {', '.join(updates)} WHERE id=?", values)
             await db.commit()
+            # 批1打通：改名/改分类/改描述后地图真源跟着走（改出地理类则下图）
+            try:
+                from app.services.world_data_unify import sync_geography_to_map
+
+                await sync_geography_to_map(db, _novel_id)
+            except Exception as _sync_err:
+                logger.warning("地理设定同步进地图失败（打开地图时懒同步兜底）: %s", _sync_err)
             return {"id": setting_id, "updated_fields": fields}
         finally:
             await db.close()
@@ -177,6 +193,15 @@ class CreativeService(CreativeLongTailService):
             await db.close()
 
     @staticmethod
+    async def _ensure_memo_chapter_key(db) -> None:
+        # 章节备忘录按章归属：旧 memos 表无 chapter_key，幂等补列
+        async with db.execute("PRAGMA table_info(memos)") as cursor:
+            cols = {r[1] for r in await cursor.fetchall()}
+        if "chapter_key" not in cols:
+            await db.execute("ALTER TABLE memos ADD COLUMN chapter_key TEXT DEFAULT ''")
+            await db.commit()
+
+    @staticmethod
     async def create_memo(data: Dict[str, Any]) -> Dict[str, Any]:
         from datetime import datetime
 
@@ -185,19 +210,21 @@ class CreativeService(CreativeLongTailService):
         now = datetime.now().isoformat()
         db = await get_standalone_db("app")
         try:
+            await CreativeService._ensure_memo_chapter_key(db)
             cursor = await db.execute(
-                """INSERT INTO memos (novel_id, title, content, category, is_pinned, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO memos (novel_id, title, content, category, is_pinned, chapter_key, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    data.get("novel_id"), data.get("title"), data.get("content"),
-                    data.get("category"), data.get("is_pinned"), now, now,
+                    str(data.get("novel_id")), data.get("title"), data.get("content"),
+                    data.get("category"), data.get("is_pinned"), data.get("chapter_key") or "", now, now,
                 ),
             )
             await db.commit()
             return {
-                "id": cursor.lastrowid, "novel_id": data.get("novel_id"),
+                "id": cursor.lastrowid, "novel_id": str(data.get("novel_id")),
                 "title": data.get("title"), "content": data.get("content"),
                 "category": data.get("category"), "is_pinned": data.get("is_pinned"),
+                "chapter_key": data.get("chapter_key") or "",
                 "created_at": now, "updated_at": now,
             }
         finally:
@@ -211,6 +238,7 @@ class CreativeService(CreativeLongTailService):
 
         db = await get_standalone_db("app")
         try:
+            await CreativeService._ensure_memo_chapter_key(db)
             async with db.execute("SELECT id FROM memos WHERE id=?", (memo_id,)) as cursor:
                 if not await cursor.fetchone():
                     return None
@@ -232,6 +260,7 @@ class CreativeService(CreativeLongTailService):
 
         db = await get_standalone_db("app")
         try:
+            await CreativeService._ensure_memo_chapter_key(db)
             async with db.execute(
                 "SELECT * FROM memos WHERE novel_id=? ORDER BY is_pinned DESC, created_at DESC",
                 (novel_id,),
@@ -889,9 +918,23 @@ class CreativeService(CreativeLongTailService):
                     data.get("owner_id") or "", data.get("location_id") or "", now, now,
                 ),
             )
+            item_id = cursor.lastrowid
+            # 新建时已带主人/地点 → 记首条轨迹流水（之后换主人/换地点继续追加）
+            if data.get("owner_id") or data.get("location_id"):
+                from app.services.creative_service import record_item_change
+
+                await record_item_change(
+                    db,
+                    {"id": item_id, "novel_id": data.get("novel_id"),
+                     "name": data.get("name"), "owner_id": "", "location_id": "",
+                     "effect": data.get("effect") or "", "status": data.get("status") or ""},
+                    {"name": data.get("name"), "owner_id": data.get("owner_id") or "",
+                     "location_id": data.get("location_id") or "",
+                     "status": data.get("status") or ""},
+                )
             await db.commit()
             return {
-                "id": cursor.lastrowid, "novel_id": data.get("novel_id"),
+                "id": item_id, "novel_id": data.get("novel_id"),
                 "name": data.get("name"), "icon": data.get("icon") or "",
                 "category": data.get("category") or "装备",
                 "sub_category": data.get("sub_category") or "",
@@ -907,16 +950,30 @@ class CreativeService(CreativeLongTailService):
             await db.close()
 
     @staticmethod
-    async def update_item(item_id: int, fields: Dict[str, Any]):
+    async def update_item(item_id: int, fields: Dict[str, Any], expected_novel_id=None):
+        """更新物品；expected_novel_id 给定时校验归属（不符返回 None→404，不跨作品改）。
+
+        换主人（owner_id）/换地点（location_id）自动记一条轨迹流水；
+        改名同步轨迹显示名（关联靠 item_id，历史不断链）。
+        """
         from datetime import datetime
 
         from app.core.database import get_standalone_db
 
+        allowed = {
+            "name", "icon", "category", "sub_category", "rarity", "effect",
+            "acquisition", "status", "owner_id", "location_id",
+        }
+        fields = {k: v for k, v in (fields or {}).items() if k in allowed}
         db = await get_standalone_db("app")
         try:
-            async with db.execute("SELECT id FROM items WHERE id=?", (item_id,)) as cursor:
-                if not await cursor.fetchone():
-                    return None
+            async with db.execute("SELECT * FROM items WHERE id=?", (item_id,)) as cursor:
+                before_row = await cursor.fetchone()
+            if not before_row:
+                return None
+            before = dict(before_row)
+            if expected_novel_id not in (None, "") and str(before.get("novel_id")) != str(expected_novel_id):
+                return None
             if not fields:
                 return {}
             updates = [f"{k}=?" for k in fields]
@@ -924,6 +981,18 @@ class CreativeService(CreativeLongTailService):
             updates.append("updated_at=?")
             values.extend([datetime.now().isoformat(), item_id])
             await db.execute(f"UPDATE items SET {', '.join(updates)} WHERE id=?", values)
+            from app.services.creative_service import (
+                record_item_change,
+                sync_item_trajectory_name,
+            )
+
+            after = {**before, **fields}
+            await record_item_change(db, before, after)
+            if fields.get("name"):
+                await sync_item_trajectory_name(
+                    db, item_id, before.get("novel_id"),
+                    str(before.get("name") or ""), str(fields["name"]),
+                )
             await db.commit()
             async with db.execute("SELECT * FROM items WHERE id=?", (item_id,)) as cursor:
                 row = await cursor.fetchone()

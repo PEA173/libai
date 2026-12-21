@@ -94,7 +94,7 @@ function renderPicker() {
 }
 
 async function typeKeyword(text: string) {
-  const input = screen.getByPlaceholderText('书名 / 作者 / 标签 / 简介');
+  const input = screen.getByPlaceholderText(/搜番茄全站/);
   fireEvent.change(input, { target: { value: text } });
   return input;
 }
@@ -229,8 +229,8 @@ describe('百书熔炉确认页的章节范围', () => {
     expect((await screen.findAllByText('AI 读取章节')).length).toBeGreaterThanOrEqual(2);
     await waitFor(() => expect(screen.getByLabelText('第一本结束章')).toHaveValue('1'));
     expect(screen.getByLabelText('第一本起始章')).toHaveValue('1');
-    expect(screen.getAllByText(/目录 1 章/).length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText(/每段≤50章/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/共 1 章/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/每本最多 100 章/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('仅简介/已有样本').length).toBeGreaterThanOrEqual(2);
 
     fireEvent.click(screen.getByRole('button', { name: /全\s*文/ }));

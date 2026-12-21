@@ -429,7 +429,8 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
       });
     });
     setInstalledEntries([...map.values()]);
-    setInstalledLoadFailed(results.every((r) => r.status !== 'fulfilled'));
+    // 任一槽位没读到都明示：只读到一部分时「已安装」清单不完整，不能装全
+    setInstalledLoadFailed(results.some((r) => r.status !== 'fulfilled'));
   }, []);
 
   useEffect(() => {
@@ -523,6 +524,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         slots: newSlots,
       });
       const created = unwrapData(resp);
+      if (!created?.id) throw new Error('后端没回新插件，创建未完成');
       setCreateOpen(false);
       setNewName('');
       setNewDesc('');
@@ -641,6 +643,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         void loadList(targetSlug);
         return targetSlug;
       }
+      antdMessage.error('AI 生成没返回可用插件，本次未升级，请重试');
       return null;
     } catch (err: any) {
       if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
@@ -679,7 +682,8 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
     const slots = templateSlots[it.id] ?? normalizeSlots(it.slots);
     setInstallingTemplateId(it.id);
     try {
-      await client.post(`/plugins/workbench/${encodeURIComponent(it.id)}/install`, { slots });
+      const resp: any = await client.post(`/plugins/workbench/${encodeURIComponent(it.id)}/install`, { slots });
+      if (!unwrapData(resp)) throw new Error('后端没回安装结果，安装未确认');
       const permNote = (it.permissions || []).map(microPluginPermissionLabel).join('、');
       antdMessage.success(
         `已安装官方模板「${it.name}」到${slots.map((x) => MICRO_PLUGIN_SLOT_LABEL[x] || x).join('、')}${permNote ? `（权限：${permNote}）` : ''}`,
@@ -715,6 +719,8 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         setPreviewNonce(`n_${Date.now()}`);
         antdMessage.success(`${activeFile} 已保存（v${updated.version}）`);
         void loadList(selectedId);
+      } else {
+        antdMessage.error('保存没得到后端确认，源码可能没存上，请重试');
       }
     } catch (err: any) {
       antdMessage.error(err?.response?.data?.detail || '保存失败，请检查文件内容是否通过安全与格式校验');
@@ -748,6 +754,8 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         setNewFileOpen(false);
         setNewFileName('');
         antdMessage.success(`已新建文件 ${fname}`);
+      } else {
+        antdMessage.error('新建文件没得到后端确认，请重试');
       }
     } catch (err: any) {
       antdMessage.error(err?.response?.data?.detail || '新建文件失败');
@@ -825,9 +833,13 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
       if (updated) {
         setDetail(updated);
         void loadList(selectedId);
+        void loadInstalled();
+        window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
         antdMessage.success(
-          `安装位置已更新：${next.map((s) => MICRO_PLUGIN_SLOT_LABEL[s] || s).join('、')}（重新安装后生效）`,
+          `安装位置已更新：${next.map((s) => MICRO_PLUGIN_SLOT_LABEL[s] || s).join('、')}（已安装的要重新安装后才搬到新位置）`,
         );
+      } else {
+        antdMessage.error('更新安装位置没得到后端确认，请重试');
       }
     } catch (err: any) {
       antdMessage.error(err?.response?.data?.detail || '更新安装位置失败');
@@ -840,6 +852,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
     try {
       const resp: any = await client.post(`/plugins/workbench/${encodeURIComponent(slug)}/duplicate`);
       const created = unwrapData(resp);
+      if (!created?.id) throw new Error('后端没回新插件，复制未完成');
       antdMessage.success('已复制为我的插件，可以随便改');
       await loadList(created?.id);
       if (switchToManage) setTopTab('manage');
@@ -863,6 +876,8 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         setPreviewNonce(`n_${Date.now()}`);
         antdMessage.success(`已回滚至快照 v${targetVersion}（当前版本 v${updated.version}）`);
         void loadList(selectedId);
+      } else {
+        antdMessage.error('回滚没得到后端确认，请重试');
       }
     } catch (err: any) {
       antdMessage.error(err?.response?.data?.detail || '回滚失败，请稍后再试');
@@ -882,6 +897,8 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
         setPreviewNonce(`n_${Date.now()}`);
         antdMessage.success('已恢复内置模板出厂默认源码');
         void loadList(selectedId);
+      } else {
+        antdMessage.error('恢复默认没得到后端确认，请重试');
       }
     } catch (err: any) {
       antdMessage.error(err?.response?.data?.detail || '恢复默认失败');
@@ -894,8 +911,11 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
       if (selectedIdRef.current === slug) {
         abortCtrlRef.current?.abort();
       }
-      await client.delete(`/plugins/workbench/${encodeURIComponent(slug)}`);
+      const resp: any = await client.delete(`/plugins/workbench/${encodeURIComponent(slug)}`);
+      const data = unwrapData(resp);
+      if (data && data.deleted === false) throw new Error('后端说这个插件不存在，没删掉任何东西');
       antdMessage.success('已删除微插件');
+      window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
       await loadList();
     } catch (err) {
       // 删除失败必须恢复守卫，否则后续对同一插件点生成会被静默吞掉
@@ -1027,7 +1047,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
             <strong style={{ fontSize: 12.5 }}>已安装到梨白（{installedEntries.length}）</strong>
             {installedLoadFailed ? (
               <Text type="danger" style={{ fontSize: 12 }}>
-                已安装清单加载失败（后端不可达），下方暂未安装的说法不作数，请稍后刷新
+                已安装清单没读全（有槽位读取失败），下方清单可能不完整，请稍后刷新
               </Text>
             ) : installedEntries.length === 0 ? (
               <Text type="secondary" style={{ fontSize: 12 }}>

@@ -31,6 +31,7 @@ from pydantic import BaseModel
 from app.core.llm_helper import (
     DEFAULT_MODEL,
     call_llm,
+    fallback_candidate_labels,
     validate_and_resolve_model,
     _stream_with_key_rotation,
 )
@@ -83,6 +84,18 @@ from app.services.title_fusion import (
     normalize_title_count,
 )
 from app.core.prompt_registry import get_prompt
+from app.core.reasoning_quality_pilot import (
+    check_prose_section_guard,
+    run_focused_pilot,
+)
+from app.services.incubation_channel_guards import (
+    anchors_no_cp,
+    blueprint_no_cp,
+    cp_filter_note,
+    filter_cp_evidence,
+    intro_channel_directive,
+    title_channel_directive,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -588,6 +601,9 @@ class GenerateStageRequest(BaseModel):
     fuse_books: List[str] = []
     # 书名：本轮要几条；0 = 沿用提示词默认 12 条，只认 3 / 6 / 12 三档
     title_count: int = 0
+    # 推理模型高质量办法（瘦身提示词+独立评审证据校验+定向重写）：默认开，
+    # 只有显式 False 才关（短篇/熔炉等专用路不走这条，见 generate_stage）。
+    reasoning_pilot: Optional[bool] = None
     # 模型选择 + payload 临时覆盖（与 AssistantRequest 同口径）：apiKey/baseUrl
     # 只进本轮子进程 env/直连请求、不落盘，按 provider 绑定，回退别家不串。
     model_id: str = ""
@@ -729,6 +745,116 @@ def _json_from_llm(text: str) -> Optional[Dict[str, Any]]:
         except json.JSONDecodeError as exc:
             logger.debug("[Incubate] Suppressed: %s", exc)
     return None
+
+
+# 短篇导语机械信号（与前端 incubationCheck 同口径）：只证明字面信号存在，
+# 不给假分、不判定「冲突够不够强」；零冲突+零钩子才判疑似流水账拦截。
+_SHORT_LEAD_BANNED = ("金手指", "系统", "签到", "连载", "百万字", "日更", "世界观", "境界突破", "苟道流", "无毒不慢热")
+_SHORT_LEAD_CONFLICT = ("逼", "夺", "抢", "赶出", "离婚", "退婚", "背叛", "威胁", "打骂", "殴打", "打我", "骂我", "去死", "死后", "重病", "病危", "欠债", "欠钱", "曝光", "秘密", "弹幕", "净身出户", "断绝", "下跪", "报警", "证据", "录音", "遗物", "火葬场", "反杀", "清算", "滚出", "不许", "必须", "否则", "火灾", "逃命", "反咬", "算计", "陷害", "污蔑")
+_SHORT_LEAD_HOOK = ("没想到", "直到", "原来", "竟然", "忽然", "突然", "却", "真相", "秘密", "证据", "录音", "账本", "遗物", "弹幕", "不要", "千万别", "最后", "消失", "尸体", "遗照", "求救", "敲门", "一模一样", "反杀", "清算", "当众", "婚礼", "协议", "藏了", "等了", "那一刻", "才明白", "才知道", "上辈子", "重生", "再睁眼", "惊醒", "浓烟")
+
+
+def _short_lead_problems(text: str) -> List[str]:
+    """短篇导语硬口径（合同 4.10：第一人称强冲突、现场困境、反转钩子前置）。
+
+    机械层只查可核信号：字数/黑名单/第一人称 + 冲突与钩子信号是否双零。
+    双零判疑似流水账拦截并明示补法；有信号不等于质量过关，不造假分。
+    """
+    t = str(text or "").strip()
+    problems: List[str] = []
+    if len(t) < 100 or len(t) > 300:
+        problems.append(f"导语须 100~300 字（当前 {len(t)} 字）")
+    banned = [w for w in _SHORT_LEAD_BANNED if w in t]
+    if banned:
+        problems.append("含长篇套话「" + "」「".join(banned) + "」")
+    if t.count("我") < 2 or "我" not in t[:30]:
+        problems.append("未用第一人称「我」（须出现至少 2 次且前 30 字内出现）")
+    if t and not any(w in t for w in _SHORT_LEAD_CONFLICT) and not any(w in t for w in _SHORT_LEAD_HOOK):
+        problems.append(
+            "未检出强冲突与反转钩子信号（疑似流水账）：前三句须直给贴身压迫/退无可退的现场困境，"
+            "末句卡在证据底牌或悬念反转上；机械检查只看字面信号，有信号也不等于冲突够强"
+        )
+    return problems
+
+
+def _salvage_fields_json(text: str) -> Dict[str, str]:
+    """抢救被截断/带说明前缀的 fields JSON：逐个抽已写完的 "key":"value"。
+
+    实测模型输出「JSON 合法。直接输出结果：{...」且中途截断，整段解析失败后
+    旧兜底把原文前 300 字塞进付费卡点格（JSON 污染需人工救火）。这里只救
+    完整闭合的字符串值，截断的最后一格丢弃，宁缺毋污染。
+    """
+    if not text or "{" not in text:
+        return {}
+    out: Dict[str, str] = {}
+    i = text.find("{")
+    n = len(text)
+    while i < n:
+        while i < n and text[i] != '"':
+            i += 1
+        if i >= n:
+            break
+        j = i + 1
+        while j < n:
+            if text[j] == "\\":
+                j += 2
+                continue
+            if text[j] == '"':
+                break
+            j += 1
+        if j >= n:
+            break
+        try:
+            key = json.loads(text[i:j + 1])
+        except json.JSONDecodeError:
+            break
+        k = j + 1
+        while k < n and text[k] in " \t\r\n":
+            k += 1
+        if k >= n or text[k] != ":":
+            i = j + 1
+            continue
+        k += 1
+        while k < n and text[k] in " \t\r\n":
+            k += 1
+        if k >= n or text[k] != '"':
+            i = k
+            continue
+        m = k + 1
+        closed = False
+        while m < n:
+            if text[m] == "\\":
+                m += 2
+                continue
+            if text[m] == '"':
+                closed = True
+                break
+            m += 1
+        if not closed:
+            break
+        try:
+            val = json.loads(text[k:m + 1])
+        except json.JSONDecodeError:
+            i = m + 1
+            continue
+        if isinstance(key, str) and isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+        i = m + 1
+    return out
+
+
+def _looks_like_raw_json(text: str) -> bool:
+    t = str(text or "")
+    return "{" in t and bool(re.search(r'"[A-Za-z_][A-Za-z0-9_]*"\s*:', t))
+
+
+def _clean_field_value(val: str) -> str:
+    """剥字段值里的说明前缀/围栏；值本身是嵌套 JSON 时由调用方抢救合并。"""
+    v = str(val or "").strip()
+    v = re.sub(r"^```(?:json)?\s*", "", v)
+    v = re.sub(r"\s*```$", "", v)
+    v = re.sub(r"^(?:JSON\s*合法[。.]?\s*)?(?:直接输出结果|输出结果|结果如下|以下是[^：:]{0,12})[：:]\s*", "", v)
+    return v.strip()
 
 
 def _salvage_truncated_cards(text: str) -> List[Dict[str, Any]]:
@@ -1770,7 +1896,7 @@ def _score_pack(s: Score) -> Dict[str, Any]:
 
 
 def _title_verdicts(
-    category: str, cand_list: List[Dict[str, Any]], incumbent: str = ""
+    category: str, cand_list: List[Dict[str, Any]], incumbent: str = "", is_short: bool = False
 ) -> Dict[str, Any]:
     """给这一批书名候选打榜上结构分 + 判撞梗/同质（0 token），并按"能不能进推荐"排序。
 
@@ -1788,6 +1914,9 @@ def _title_verdicts(
         t = c["title"]
         image = str(c.get("image", "")).strip()
         row = dict(c)
+        # 短篇自定公式 16~25 字（人物关系+核心事件+情绪结果）：机械校验写到脸上，
+        # 偏离公式的候选不进推荐并排后面，不靠提示词自觉（实测 12 条多为 8~13 字）。
+        row["length_ok"] = (16 <= len(t) <= 25) if is_short else None
         # 模型自称的"钩子意象"要在书名里真找得到，否则等于让它随便编一个词交差
         row["image_ok"] = bool(image) and image in t
         row["has_colon"] = bool(_COLON_PAT.search(t))
@@ -1802,9 +1931,21 @@ def _title_verdicts(
         dup_of = h["duplicate_of"] if h else None
         row["clash"] = clash
         row["duplicate_of"] = dup_of
-        if p is None:
+        if p is None or is_short:
+            # 短篇无短故事榜单基准时不借长篇分类榜给假评级；只按 16~25 公式+
+            # 撞梗/同质/意象真伪机械判定推荐与否，明示不给榜上分。
+            detail: List[str] = []
+            if is_short and not row["length_ok"]:
+                detail.append(f"偏离短篇公式：{len(t)} 字，须 16~25 字（人物关系+核心事件+情绪结果），补上关系与结果再采纳")
+            if is_short and image and not row["image_ok"]:
+                detail.append(f"钩子意象「{image}」不在标题里，算空话")
+            if dup_of:
+                detail.append(f"与同批《{dup_of}》同质")
             row.update({"score": None, "max_score": None, "line": None, "percentile": None,
-                        "missing": [], "missing_detail": [], "recommended": None})
+                        "missing": [], "missing_detail": detail,
+                        "recommended": bool(row["length_ok"]) and dup_of is None
+                        and not (clash["sim"] or 0) >= CLASH_FAIL and not row.get("truncated")
+                        if is_short else None})
         else:
             s = score_title(p, t)
             row.update(_score_pack(s))
@@ -1821,7 +1962,9 @@ def _title_verdicts(
                 and not row.get("soul_defects")
             )
         rows.append(row)
-    if p is not None:
+    if is_short:
+        rows.sort(key=lambda r: (not r["recommended"], not r.get("length_ok")))
+    elif p is not None:
         rows.sort(key=lambda r: (not r["recommended"], -r["score"], -r["percentile"]))
     directive = ""
     if p is not None and rows and not any(r["recommended"] for r in rows):
@@ -1845,12 +1988,19 @@ def _title_verdicts(
                 "删掉一个修饰语或把前半句换成更短的说法，不许砍尾留半句话"
             )
         directive = "；".join(bits)
+    if is_short and rows and not any(r["recommended"] for r in rows):
+        lens = "、".join(str(len(r["title"])) for r in rows[:6])
+        directive = (
+            f"上一批标题字数（{lens}）偏离短篇公式：每条必须 16~25 字，"
+            "按「人物关系+核心事件+情绪结果」写满（如关系冲突在前、反杀/清算结果在后），"
+            "逐条数字数，标点也算 1 字；不许交 8~13 字短题"
+        )
     # 整批覆盖度：某手法在本分类是主流（≥20%）而一批 12 条里一条都没有，那是"没尽力"。
     # 它只进批次提示与处方，**绝不罚单独某条**（把低先例当缺陷已经错过四次）。
     cov: List[str] = []
     # 5 条是第一批的条数（T-199 分批之后每批只有 5 条）：批次级覆盖提示必须在这条线上就生效，
     # 否则第一批永远拿不到「整批零冒号式」这类处方，补批也无从补起。
-    if p is not None and len(rows) >= TITLE_BATCH_FIRST:
+    if p is not None and not is_short and len(rows) >= TITLE_BATCH_FIRST:
         for rate, key, tip in (
             (p.colon_rate, "has_colon",
              "一批 %d 条里没有一条用「题材：卖点」冒号分段——本分类 %.0f%% 的在榜书名这么写"),
@@ -1861,7 +2011,7 @@ def _title_verdicts(
                 continue
             cov.append(tip % (len(rows), rate * 100))
     # 第一人称挤满一批 = 最刺眼的模板指纹（榜上只有 33%，我们 8/8 全带「我」）
-    if p is not None and len(rows) >= TITLE_BATCH_FIRST:
+    if p is not None and not is_short and len(rows) >= TITLE_BATCH_FIRST:
         mine = sum(1 for r in rows if _PERSON.search(r["title"]))
         if mine == len(rows):
             cov.append(
@@ -1880,7 +2030,7 @@ def _title_verdicts(
     inc_soul: List[str] = []
     downgrade_head = ""
     downgrade_note = ""
-    if p is not None and incumbent:
+    if p is not None and incumbent and not is_short:
         si = score_title(p, incumbent)
         inc_soul = soul_defects(category, incumbent)
         inc_pack = {"title": incumbent, **_score_pack(si)}
@@ -1936,7 +2086,11 @@ def _title_verdicts(
     return {
         "candidates": rows,
         "text": inc_pack["title"] if downgrade and inc_pack else default_title,
-        "benchmark": _benchmark_meta(p, "title"),
+        "benchmark": (
+            {"available": False,
+             "reason": "短篇暂无短故事/盐言榜单基准，本批只按自定 16~25 字公式与撞梗机械校验，不给榜上评级。"}
+            if is_short else _benchmark_meta(p, "title")
+        ),
         "directive": directive,
         "incumbent": inc_pack,
         "downgrade": downgrade,
@@ -2051,8 +2205,10 @@ def _title_stage_extra(request: GenerateStageRequest) -> str:
     """
     hook = _title_hook_of(request)
     batch, existing = _title_batch_of(request)
+    is_short = (request.context.blueprint or {}).get("story_length") == "short"
     blocks = [
-        hook_prompt_block(hook),
+        # 钩子三问是长篇世界/能力口径，短篇标题走 16~25 公式，不注入
+        "" if is_short else hook_prompt_block(hook),
         # 不分批时这里为空：走 STAGE_PROMPTS 里整轮「12 个」的口径，
         # 不许留「只要 5 条」的收口——那句话会让模型自己只交 5 条（T-248 修的回归）。
         batch_block(batch, existing, _title_formula_mix(request)) if batch else "",
@@ -2060,7 +2216,7 @@ def _title_stage_extra(request: GenerateStageRequest) -> str:
     # 熔炉：书不够两本时 fusion_block 返回空串，这里就什么也不加（不硬熔、不编书）
     if request.fuse:
         blocks.append(fusion_block(_fusion_books_of(request)))
-    fp_block = fingerprint_block(reference_fingerprint(request.reference_titles))
+    fp_block = "" if is_short else fingerprint_block(reference_fingerprint(request.reference_titles))
     if fp_block:
         blocks.append(fp_block)
     blocks.append(count_block(normalize_title_count(request.title_count)))
@@ -2105,6 +2261,61 @@ def _apply_title_count(request: GenerateStageRequest, cand_list: List[Dict[str, 
     return list(cand_list)[:count]
 
 
+# 全自动孵化每步质检门：合同机械检查（完整性/降级/榜上判据），不合格由前端自动重生成，
+# 重试耗尽明示降级——不许低质静默进阶段。只判结构与既有判据，不编造质量分。
+_STAGE_REQUIRED_FIELDS: Dict[str, List[str]] = {
+    "world": ["cognition", "core_variable", "iron_rules", "three_layers",
+              "rule_story_binding", "protagonist_binding", "society_life"],
+    "gold_finger": ["external_form", "mechanism", "inner_core", "protagonist_fit"],
+    "characters": ["protagonist", "growth_path"],
+    "outline": ["starting_point", "core_conflict", "main_goal",
+                "development_stages", "final_direction"],
+}
+_STAGE_REQUIRED_SHORT: Dict[str, List[str]] = {
+    "characters": ["protagonist", "antagonist", "relationships", "growth_path"],
+    "outline": ["starting_point", "core_conflict", "main_goal",
+                "development_stages", "final_direction"],
+}
+
+
+def _stage_quality(stage: str, data: Dict[str, Any], is_short: bool = False) -> Dict[str, Any]:
+    issues: List[str] = []
+    if data.get("degraded"):
+        issues.append("本步为降级产出（结构不完整或抢救回填）")
+    if data.get("missing_fields"):
+        issues.append("缺字段：" + "、".join(str(x) for x in data["missing_fields"]))
+    if stage == "category":
+        f = data.get("fields") or {}
+        if not str(f.get("core_genres") or f.get("genres") or "").strip():
+            issues.append("缺流派搭配")
+        if not str(f.get("key_tags") or f.get("tags") or "").strip():
+            issues.append("缺标签")
+        if not data.get("schemes"):
+            issues.append("未产出差异化方案组")
+    elif stage == "title":
+        cands = data.get("candidates") or []
+        if cands:
+            if not any(c.get("recommended") for c in cands):
+                issues.append("本批书名无一进推荐（榜上结构/撞梗/公式未过）")
+        elif not str(data.get("text") or "").strip():
+            issues.append("未产出书名")
+    elif stage == "intro":
+        if data.get("intro_defects"):
+            issues.append("简介硬缺陷：" + "；".join(str(x) for x in data["intro_defects"][:3]))
+        sc = data.get("intro_score") or {}
+        if sc.get("line") == "below":
+            issues.append("简介未达本分类榜上线")
+        if len(str(data.get("text") or "")) < _INTRO_MIN_CHARS:
+            issues.append("简介过短")
+    else:
+        req = (_STAGE_REQUIRED_SHORT if is_short else _STAGE_REQUIRED_FIELDS).get(stage, [])
+        f = data.get("fields") or {}
+        missing = [k for k in req if len(str(f.get(k) or "").strip()) < 20]
+        if missing:
+            issues.append("必填格缺失或过薄：" + "、".join(missing))
+    return {"passed": not issues, "issues": issues, "degraded": bool(issues)}
+
+
 @router.post("/generate-stage")
 async def generate_stage(request: GenerateStageRequest):
     """AI 全自动孵化单步生成：按阶段生成内容（前端流水线逐步调用，支持暂停/继续/重新生成）
@@ -2114,7 +2325,7 @@ async def generate_stage(request: GenerateStageRequest):
     """
     stage = request.stage
     prompt = STAGE_PROMPTS.get(stage)
-    if not prompt:
+    if not prompt and stage != "opening":
         raise HTTPException(status_code=400, detail=f"未知阶段: {stage}")
     is_short_req = (request.context.blueprint or {}).get("story_length") == "short"
     if is_short_req and stage in ("world", "gold_finger"):
@@ -2139,13 +2350,193 @@ async def generate_stage(request: GenerateStageRequest):
     # 前端按空格子清单过滤后写入 0 格却仍报"全部通过"。
     if request.targets:
         return await _generate_module(request)
+    # 推理模型高质量办法（默认开）：书名/简介/开篇走瘦身提示词+好坏样板+
+    # 独立评审抄原文证据+程序校验引文+不合格定向重写。开篇重写上限 1 次
+    # （用户定），书名/简介上限 2 次。短篇有专用公式提示词、熔炉有专用
+    # 融合路，这两条不走试点；显式 reasoning_pilot=False 或环境变量设 0 才关。
+    _pilot_on = (
+        stage in ("title", "intro", "opening")
+        and not is_short_req
+        and not request.fuse
+        and request.reasoning_pilot is not False
+        and os.getenv("LZH_REASONING_QUALITY_PILOT", "1").lower() not in ("0", "false", "no")
+    )
+    if _pilot_on:
+        bp_p = request.context.blueprint or {}
+        _hook = _title_hook_of(request) if stage == "title" else {}
+        _hook_txt = "；".join(
+            str(_hook.get(k) or "") for k in ("stage", "hook", "conflict") if _hook.get(k)
+        )
+        _avoid = "、".join(
+            [str(x)[:20] for x in ((request.revise.rejected if request.revise else []) or [])[:6]]
+            + [str(x)[:20] for x in (request.existing_titles or [])[:8]]
+        )
+        _facts = {
+            "channel": str(bp_p.get("channel") or ""),
+            "category": str(bp_p.get("category") or ""),
+            "no_cp": blueprint_no_cp(bp_p),
+            "title": str(bp_p.get("title") or ""),
+            "premise": str(bp_p.get("concept") or bp_p.get("one_liner") or request.context.sources_text or "")[:320],
+            "protagonist": str(((request.context.stage_contents.get("characters") or {}).get("fields") or {}).get("protagonist") or "")[:180],
+            "gold_finger": str(((request.context.stage_contents.get("gold_finger") or {}).get("fields") or {}).get("mechanism") or "")[:180],
+            "board_shape": _board_brief(stage, request.context)[:360] if stage in ("title", "intro") else "",
+            "avoid": _avoid,
+            "revise": str(request.revise.directive or "")[:240] if request.revise else "",
+            "title_count": normalize_title_count(request.title_count) or 12,
+            # 钩子三问原样全给不截断；参考书名只给结构指纹数字不给原文；
+            # 分批说明与频道口径覆盖段照旧注入，试点瘦身不丢这些真约束。
+            "hook_block": hook_prompt_block(_hook) if stage == "title" and _hook else "",
+            "fingerprint_block": (
+                fingerprint_block(reference_fingerprint(request.reference_titles))
+                if stage == "title" and request.reference_titles else ""
+            ),
+            "batch_note": (
+                "【分批】本轮是第一批：先出精修候选，补批再出剩余条数。"
+                if stage == "title" and _title_batch_of(request)[0] == "first"
+                else "【分批】本轮是补批：避开已有候选，不许同名或一字之差。"
+                if stage == "title" and _title_batch_of(request)[0] == "supplement"
+                else ""
+            ),
+            "channel_directive": (
+                title_channel_directive(
+                    str(bp_p.get("channel") or ""), story_length="long",
+                    no_cp=blueprint_no_cp(bp_p),
+                ) if stage == "title" else
+                intro_channel_directive(
+                    str(bp_p.get("channel") or ""), story_length="long",
+                    no_cp=blueprint_no_cp(bp_p),
+                ) if stage == "intro" else ""
+            ),
+        }
+
+        async def _pilot_call(msgs: List[Dict[str, str]], kw: Dict[str, Any]) -> str:
+            return await _call_incubate_generation(
+                msgs,
+                model_id=request.model_id, provider=request.provider,
+                api_key_override=request.apiKey, base_url_override=request.baseUrl,
+                **kw,
+            )
+
+        pilot_res = await run_focused_pilot(
+            stage, _facts, _pilot_call,
+            max_rewrites=1 if stage == "opening" else 2,
+        )
+        data_p: Dict[str, Any] = {
+            "stage": stage,
+            "text": pilot_res["output_text"],
+            "degraded": pilot_res["degraded"],
+            "degraded_reasons": pilot_res["degraded_reasons"],
+            "pilot_gate": {
+                "passed": pilot_res["passed"],
+                "degraded": pilot_res["degraded"],
+                "degraded_reasons": pilot_res["degraded_reasons"],
+                "rewrite_count": pilot_res["rewrite_count"],
+                "llm_calls": pilot_res["llm_calls"],
+                "elapsed_s": pilot_res["elapsed_s"],
+                "history": pilot_res["history"],
+                "verdict": pilot_res["verdict"],
+            },
+            "quality": {
+                "passed": pilot_res["passed"],
+                "issues": pilot_res["degraded_reasons"],
+                "degraded": pilot_res["degraded"],
+            },
+        }
+        if stage == "title":
+            cand_list = [
+                {"title": c[:15], "formula": "", "hook": "", "image": "",
+                 "truncated": len(c) > 15, "raw_len": len(c),
+                 "truncated_detail": "", "fusion": ""}
+                for c in (pilot_res["candidates"] or [])
+                if c and not any(m in c for m in _META_OUTPUT_MARKERS)
+            ]
+            if not cand_list:
+                raise HTTPException(
+                    status_code=502,
+                    detail="AI 这次没有给出可用书名候选（独立评审与机械守卫均未放行），请点「重新生成」。",
+                )
+            cand_list = _apply_title_count(request, cand_list)
+            cand_list, batch_dropped, batch = _apply_title_batch(request, cand_list)
+            hook_pack = hook_state(_title_hook_of(request))
+            data_p["title_ready"] = hook_pack["title_ready"]
+            data_p["title_hook_missing"] = hook_pack["missing"]
+            data_p["title_hook_skipped"] = hook_pack["skipped"]
+            data_p["title_batch"] = batch
+            data_p["title_batch_count"] = len(cand_list)
+            data_p["title_total_target"] = TITLE_TOTAL
+            data_p["title_count_target"] = normalize_title_count(request.title_count) or TITLE_COUNT_DEFAULT
+            data_p["batch_dropped"] = batch_dropped
+            data_p["fusion"] = fusion_meta(_fusion_books_of(request), request.fuse)
+            data_p["reference_fingerprint"] = reference_fingerprint(request.reference_titles)
+            category_t = str(bp_p.get("category") or "")
+            data_p.update(_title_verdicts(
+                category_t, cand_list, str(bp_p.get("title") or "").strip(), is_short=False,
+            ))
+            clash = title_vote_svc.guards_report(
+                cand_list,
+                normalize_reference_titles(request.reference_titles),
+                board_title_pool(category_t) if category_t else [],
+            )
+            data_p["clash_guard"] = clash
+            blocked_titles = {str(cand_list[h["index"]].get("title")) for h in clash["dup_hit"]}
+            if blocked_titles:
+                for row in data_p["candidates"]:
+                    if row["title"] in blocked_titles:
+                        row["recommended"] = False
+                        row["missing_detail"] = list(row.get("missing_detail") or []) + [
+                            "撞梗：与参考书名/榜书同名或一字之差，先换掉这一条"
+                        ]
+            # 试点评审挑中的那条优先作 text（没撞梗时），否则用打分推荐
+            if pilot_res["output_text"][:15] in {c["title"] for c in cand_list} \
+                    and pilot_res["output_text"][:15] not in blocked_titles:
+                data_p["text"] = pilot_res["output_text"][:15]
+            data_p["degraded"] = bool(pilot_res["degraded"] or data_p.get("degraded"))
+        elif stage == "intro":
+            intro_text = pilot_res["output_text"].strip()
+            if len(intro_text) < _INTRO_MIN_CHARS:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"AI 这次给的「简介」只有 {len(intro_text)} 字，短得不可能是能用的简介，请点「重新生成」。",
+                )
+            data_p["text"] = intro_text[:500]
+            data_p.update(_intro_verdict(
+                str(bp_p.get("category") or ""), str(bp_p.get("title") or ""), data_p["text"],
+            ))
+            data_p["degraded"] = bool(pilot_res["degraded"] or data_p.get("degraded"))
+        return {"code": 0, "message": "success", "data": data_p}
     try:
         context_text = _ctx_text(request.context, stage)
-        board_brief = _board_brief(stage, request.context)
+        # 短篇分类不是长篇榜分类，借长篇榜形状会把标题拉回 15 字内；短篇不注入
+        board_brief = "" if is_short_req else _board_brief(stage, request.context)
         revise_block = _revise_block(request.revise)
         # 书名阶段：钩子三问（全给不截断）+ 分批条数 + 参考书名结构指纹
         title_extra = _title_stage_extra(request) if stage == "title" else ""
         short_directive = _short_story_directive(request.context, stage)
+        if is_short_req and stage == "title":
+            # 短篇标题专用提示词：长篇提示词写死 15 字/番茄八股，与短篇 16~25 公式
+            # 自相矛盾（实测候选多为 8~13 字）。整段替换，不叠加冲突指令。
+            prompt = (
+                "你是知乎盐选/番茄短故事爆款标题专家。请生成短篇标题候选（输出 JSON 数组，不要其他文字）。\n"
+                "硬性公式：每条 16~25 字（汉字+数字+标点都算 1 字，不含《》），结构=人物关系 + 核心事件 + 情绪结果，"
+                "保留自然逗号停顿；鼓励第一人称「我」与贴身关系（丈夫/婆婆/闺蜜/上司/亲妈等），"
+                "结果须直给反杀/清算/社死/抽身等情绪落点，杜绝 8~13 字短题与抽象文艺谜语标题。\n"
+                "输出前逐条数字数：不足 16 字补关系或结果，超 25 字删修饰语，不许留半句话。\n"
+                "每条字段：title（标题）、formula（写「人物关系+核心事件+情绪结果」）、"
+                "hook（一句话钩子，须落到标题里的具体事件）、image（标题里真有的具体意象词 2-6 字，必须原样出现在标题里）。\n"
+                '输出格式：[{"title":"...","formula":"人物关系+核心事件+情绪结果","hook":"...","image":"..."}]，只输出 JSON 数组。'
+            )
+        if is_short_req and stage == "outline":
+            _sec = int((request.context.blueprint or {}).get("short_section_count") or 8)
+            prompt = (
+                "你是短篇节拍大纲专家。请生成【节拍与反转大纲】（与标题、导语、人设一致）。\n"
+                "输出 JSON，键必须严格为以下 5 个（缺一不可）：\n"
+                "- starting_point：开篇切入与导语承接（第 1 节前 100 字直入冲突的现场与对话）\n"
+                "- core_conflict：核心矛盾与情绪拉扯（单一主冲突、退无可退的原因）\n"
+                "- main_goal：中段付费卡点与核心反转（全文 35%~45% 的颠覆揭秘/初次反杀 + 终局底牌）\n"
+                f"- development_stages：纯数字分节节拍表（共 {_sec} 节，逐节写「N：事件+情绪+节尾钩子」，严禁章节标题）\n"
+                "- final_direction：高潮清算与情绪闭环结局（当众清算/抽身收束）\n"
+                "每格 80~400 字（节拍表可更长）；只输出 JSON 对象，第一个字符必须是 {，不要任何说明文字。"
+            )
         if is_short_req and stage == "characters":
             # 短篇人设必填四格：基础提示词只产 protagonist/growth_path，
             # 必填的 antagonist（核心对手）永远缺席——短篇换专用提示词。
@@ -2158,6 +2549,24 @@ async def generate_stage(request: GenerateStageRequest):
                 "- growth_path：隐藏秘密与信息差（决定中后段反转的前置物证/秘密）\n"
                 "只输出 JSON 对象，不要输出其他文字。"
             )
+        if stage in ("title", "intro"):
+            _bp_ch = request.context.blueprint or {}
+            _no_cp_ch = blueprint_no_cp(_bp_ch)
+            _directive = (
+                title_channel_directive(
+                    str(_bp_ch.get("channel") or ""),
+                    story_length=str(_bp_ch.get("story_length") or "long"),
+                    no_cp=_no_cp_ch,
+                )
+                if stage == "title"
+                else intro_channel_directive(
+                    str(_bp_ch.get("channel") or ""),
+                    story_length=str(_bp_ch.get("story_length") or "long"),
+                    no_cp=_no_cp_ch,
+                )
+            )
+            if _directive:
+                prompt = prompt + "\n\n" + _directive
         messages = [
             {
                 "role": "system",
@@ -2252,6 +2661,7 @@ async def generate_stage(request: GenerateStageRequest):
                         category_t,
                         cand_list,
                         str(bp_t.get("title") or "").strip(),
+                        is_short=is_short_req,
                     )
                 )
                 # 参考书名 + 榜池的撞梗硬闸门（T-199）：同名/一字之差一律不进推荐。
@@ -2335,15 +2745,8 @@ async def generate_stage(request: GenerateStageRequest):
                     "（本分类在榜简介普遍 100 字起）。请点「重新生成」。",
                 )
             if (request.context.blueprint or {}).get("story_length") == "short":
-                # 短篇导语硬口径与完成检查同一把尺：100~300 字、第一人称、无长篇套话。
-                _banned = [t for t in ("金手指", "系统", "签到", "连载", "百万字", "日更", "世界观", "境界突破", "苟道流", "无毒不慢热") if t in intro_text]
-                _problems = []
-                if len(intro_text) < 100:
-                    _problems.append(f"只有 {len(intro_text)} 字（须 100~300 字）")
-                if _banned:
-                    _problems.append("含长篇套话「" + "」「".join(_banned) + "」")
-                if intro_text.count("我") < 2 or "我" not in intro_text[:30]:
-                    _problems.append("未用第一人称「我」（须出现至少 2 次且前 30 字内出现）")
+                # 短篇导语硬口径与完成检查同一把尺（含流水账双零信号拦截）
+                _problems = _short_lead_problems(intro_text)
                 if _problems:
                     raise HTTPException(
                         status_code=502,
@@ -2365,18 +2768,26 @@ async def generate_stage(request: GenerateStageRequest):
         else:
             obj = _json_from_llm(raw)
             if obj is None:
-                # 元话守卫（title/intro 早就有，fields 型漏了）：模型没出 JSON 时，
-                # 把原文塞进 self_check/main_goal 等于让作者一按"采纳"就把思考过程写进设定框。
-                if _is_meta_output(raw):
+                # 自动清洗/抢救：带说明前缀或中途截断的 JSON 先逐格救回完整字段，
+                # 不再把原文塞进某一格等人工救火（实测付费卡点格装满原始 JSON）。
+                salvaged = _salvage_fields_json(raw)
+                if len(salvaged) >= 2:
+                    obj = salvaged
+                    data["degraded"] = True
+                    data["salvaged"] = True
+                elif _is_meta_output(raw) or _looks_like_raw_json(raw) or is_short_req:
+                    # 救不回足够字段：明示失败让用户重新生成，绝不污染格子
                     raise HTTPException(
                         status_code=502,
-                        detail=f"AI 未返回「{_stage_label(stage)}」的结构化内容——输出是思考过程或说明文字，"
-                        f"不是 JSON。请重新生成；若反复出现，请缩短「创作来源资料」后重试。",
+                        detail=f"AI 未返回「{'节拍与反转大纲' if is_short_req and stage == 'outline' else _stage_label(stage)}」的完整结构化内容"
+                        f"（输出疑似截断/说明文字，只救回 {len(salvaged)} 格，已拦截未写入）。"
+                        "请点「重新生成」；若反复出现，请缩短「创作来源资料」后重试。",
                     )
-                # 确实是"用散文写的设计内容"才兜底入库，并如实标 degraded
-                data["fields"] = {"self_check": raw.strip()[:500]} if stage == "world" else {"main_goal": raw.strip()[:300]}
-                data["degraded"] = True
-            else:
+                else:
+                    # 长篇散文式设计内容才兜底入库，并如实标 degraded
+                    data["fields"] = {"self_check": raw.strip()[:500]} if stage == "world" else {"main_goal": raw.strip()[:300]}
+                    data["degraded"] = True
+            if obj is not None:
                 if stage == "category":
                     def _join_tag_field(val: Any) -> str:
                         if isinstance(val, list):
@@ -2433,7 +2844,28 @@ async def generate_stage(request: GenerateStageRequest):
                     if schemes_out:
                         data["schemes"] = schemes_out
                 else:
-                    data["fields"] = {k: str(v) for k, v in obj.items() if isinstance(v, (str, int, float)) and str(v).strip()}
+                    _cleaned: Dict[str, str] = {}
+                    for _k, _v in obj.items():
+                        if not isinstance(_v, (str, int, float)) or not str(_v).strip():
+                            continue
+                        _val = _clean_field_value(str(_v))
+                        if _looks_like_raw_json(_val):
+                            # 值里嵌了整段 JSON：抢救合并到各格，本格不留原始 JSON
+                            for _sk, _sv in _salvage_fields_json(_val).items():
+                                _cleaned.setdefault(_sk, _clean_field_value(_sv))
+                            continue
+                        _cleaned[_k] = _val
+                    data["fields"] = _cleaned
+                    if is_short_req and stage == "outline":
+                        _miss = [k for k in ("starting_point", "core_conflict", "main_goal", "development_stages", "final_direction") if not str(data["fields"].get(k) or "").strip()]
+                        if len(_miss) >= 4:
+                            raise HTTPException(
+                                status_code=502,
+                                detail=f"AI 这次的短篇大纲只救回 {5 - len(_miss)}/5 格（缺 {'、'.join(_miss)}），已拦截未写入。请点「重新生成」。",
+                            )
+                        if _miss:
+                            data["degraded"] = True
+                            data["missing_fields"] = _miss
                     if is_short_req and stage == "characters":
                         _missing_keys = [k for k in ("protagonist", "antagonist", "growth_path") if not str(data["fields"].get(k) or "").strip()]
                         if _missing_keys:
@@ -2441,6 +2873,7 @@ async def generate_stage(request: GenerateStageRequest):
                                 status_code=502,
                                 detail=f"AI 这次的短篇人设缺必填格：{'、'.join(_missing_keys)}（核心对手 antagonist 是必填）。请点「重新生成」。",
                             )
+        data["quality"] = _stage_quality(stage, data, is_short_req)
         return {"code": 0, "message": "success", "data": data}
     except HTTPException:
         # 前置门禁 400 / 输出无效 502 是**故意抛给前端看**的，不能被下面的兜底改写成 500
@@ -3125,7 +3558,6 @@ async def assistant_stream(request: AssistantRequest):
                 if (
                     evt_type == "status"
                     and str((evt or {}).get("phase") or "") == "step_end"
-                    and isinstance((evt or {}).get("usage"), dict)
                 ):
                     dsh_bridge.record_dsh_step_usage(
                         evt.get("usage"),
@@ -3572,8 +4004,8 @@ async def quality_check(request: QualityCheckRequest):
                 "code": 0,
                 "message": "success",
                 "data": {"checks": [], "passed": None,
-                         "summary": "AI 质检结果解析失败，未得出结论（不阻断，可重新检查）",
-                         "degraded": True},
+                         "summary": "未评分：AI 质检结果解析失败，未得出结论（不阻断，可重新检查）",
+                         "degraded": True, "score_status": "unparsed"},
             }
         checks_raw = obj.get("checks") or []
         checks = []
@@ -3592,8 +4024,8 @@ async def quality_check(request: QualityCheckRequest):
                 "code": 0,
                 "message": "success",
                 "data": {"checks": [], "passed": None,
-                         "summary": "AI 质检未返回可判读的检查项，未得出结论（不阻断，可重新检查）",
-                         "degraded": True},
+                         "summary": "未评分：AI 质检未返回可判读的检查项，未得出结论（不阻断，可重新检查）",
+                         "degraded": True, "score_status": "unparsed"},
             }
         overall_passed = bool(obj.get("passed", False)) and all(
             c.get("passed", False) for c in checks
@@ -3605,11 +4037,29 @@ async def quality_check(request: QualityCheckRequest):
                 "checks": checks,
                 "passed": overall_passed,
                 "summary": str(obj.get("summary", "")).strip()[:300],
+                "score_status": "parsed",
             },
         }
     except Exception as e:
+        # 模型不可用（503/熔断）≠ 检查未通过：明示降级未评分，不阻断建书，可重试。
+        # 此前直接 500，前端只能报「检查失败」，与解析失败的 degraded 口径不一致。
         logger.error("quality-check 失败: %s", e)
-        raise HTTPException(status_code=500, detail=f"AI质量检查失败: {str(e)}")
+        _code, _msg = _classify_llm_error(e)
+        try:
+            _fb_labels = fallback_candidate_labels()
+        except Exception:
+            _fb_labels = []
+        return {
+            "code": 0,
+            "message": "success",
+            "data": {
+                "checks": [], "passed": None,
+                "summary": f"未评分：{_msg}（已尝试回退链与备用池，未得出结论，不阻断，可重新检查）",
+                "degraded": True, "score_status": "unavailable",
+                "reason": {"code": _code, "msg": _msg},
+                "fallback": {"attempted": True, "candidates": _fb_labels},
+            },
+        }
 
 
 _PROSE_STAGE_LABELS = {
@@ -3851,6 +4301,10 @@ async def _fetch_ranking_evidence(
 def _classify_llm_error(e: Exception) -> "tuple[str, str]":
     """把 LLM 失败归类为可对用户解释的 (code, 中文原因)，用于「宁缺毋滥」阻断提示。"""
     low = str(e).lower()
+    if "circuit" in low or "熔断" in str(e) or "冷却" in str(e):
+        _m = re.search(r"冷却剩余约\s*(\d+)\s*秒", str(e))
+        _wait = f"（冷却剩余约{_m.group(1)}秒）" if _m else ""
+        return ("circuit", f"模型服务连续失败正在熔断冷却{_wait}：已尝试回退链与备用池，仍不可用")
     if any(k in low for k in ("429", "rate", "限流", "too many", "quota", "thrott", "frequency")):
         return ("rate_limit", "模型限流(429)：请求过于频繁或额度用尽")
     if any(k in low for k in ("503", "服务暂时不可用", "暂时不可用", "service unavailable", "temporarily", "暂不可用", "高峰")):
@@ -3895,6 +4349,30 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
     anchors = request.anchors or {}
     # 商业级：所有来源都自动拉取目标分类真实榜单书作为实证依据（扫榜/排行榜为核心必用）
     real_materials, evidence = await _fetch_ranking_evidence(anchors, limit=12)
+    # 无CP发散：CP向榜单书不得污染证据（B线实测 12 本多为 CP 言情）。
+    # 剔除必须明示（进 constraint_text 给模型 + cp_filter 回前端），不静默。
+    no_cp = anchors_no_cp(anchors, request.must_include, request.custom_prompt)
+    cp_filter: Dict[str, Any] = {"no_cp": no_cp, "removed": [], "kept": len(evidence), "note": ""}
+    if no_cp and evidence:
+        _kept_ev, _removed_ev = filter_cp_evidence(evidence)
+        if _removed_ev:
+            _kept_names = {str(k.get('name') or '') for k in _kept_ev}
+            real_materials = [
+                m for m in real_materials
+                if any(f"《{n}》" in m for n in _kept_names if n)
+            ]
+            evidence = _kept_ev
+            cp_filter = {
+                "no_cp": True,
+                "removed": [
+                    {"name": r.get("name") or r.get("title") or "", "cp_signal": r.get("cp_signal") or ""}
+                    for r in _removed_ev
+                ],
+                "kept": len(_kept_ev),
+                "note": cp_filter_note(_removed_ev, len(_kept_ev)),
+            }
+            logger.info("[pool-source] 无CP过滤：剔除 CP 向证据 %d 本，剩余 %d 本",
+                        len(_removed_ev), len(_kept_ev))
     frontend_materials = [m.strip() for m in (request.materials or []) if m and m.strip()]
     # 扫榜/排行榜：真实榜单即主证据；灵感构思：真实榜单提供「榜热绑定」，前端素材作补充
     is_scan = source in ("scan_ranking", "ranking")
@@ -3945,6 +4423,14 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
             + "」「没有"
             + must_exclude[0]
             + "」这类否定式提及——只要字面出现即视为不合格，请直接绕开该概念。"
+        )
+    if cp_filter.get("note"):
+        constraint_text += "\n" + str(cp_filter["note"])
+    if no_cp:
+        constraint_text += (
+            "\n【无CP硬约束】本轮定位无CP大女主：创意卖点不得落在感情线上，"
+            "不得设计男主/夫君/追妻/宠溺类结构；榜单证据已按此过滤，"
+            "剩余证据只借题材热度与非感情线结构。"
         )
     custom_prompt = (request.custom_prompt or "").strip()
     if custom_prompt:
@@ -4004,7 +4490,10 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
         )
     system_prompt_map = {
         "ai": (
-            "你是男频网文资深主编，正在帮作者做新书立项前的【脑洞构思】。目标分类："
+            "你是" + ("女频" if ("女" in str(anchors.get('channel') or '')
+                                 or str(anchors.get('channel') or '').strip().lower() == "female")
+                      else "男频")
+            + "网文资深主编，正在帮作者做新书立项前的【脑洞构思】。目标分类："
             + f"{anchors.get('category','')}（频道 {anchors.get('channel','')}）。"
             "基于【真实热门题材热度】与【真实榜单代表书目】的市场认知，"
             "围绕同一个核心创意，产出 6-8 张【不同设计维度】的脑洞卡"
@@ -4105,6 +4594,8 @@ async def _prepare_pool_source(request: "PoolSourceRequest") -> Dict[str, Any]:
         "strategy_text": strategy_text,
         "include_meta": source == "ai",
         "blocked": blocked,
+        "no_cp": no_cp,
+        "cp_filter": cp_filter,
     }
 
 
@@ -4653,6 +5144,7 @@ def _market_extras(ctx: Dict[str, Any], meta: Optional[Dict[str, Any]] = None) -
         "note": "市场分析参考（题材/脑洞/点子方向），数据侧来自真实榜单与昨日首秀统计",
     }
     out: Dict[str, Any] = {
+        "cp_filter": ctx.get("cp_filter") or {},
         "market_analysis": analysis,
         "market_cognition": ctx.get("market_cognition") or {},
     }
@@ -4992,7 +5484,19 @@ async def pool_source(request: PoolSourceRequest):
     except Exception as e:
         logger.warning("pool-source LLM 失败（source=%s）: %s", source, e)
         code, msg = _classify_llm_error(e)
-        # 宁缺毋滥：不产占位/充数卡片，明确阻断并给出原因与建议
+        # 回退链明示：主模型失败后 call_llm 已依次尝试手写回退链 + 备用池派生候选，
+        # 仍失败才到这里。把尝试过的候选与本地证据如实回传，绝不编造候选卡片充数。
+        try:
+            _fb_labels = fallback_candidate_labels()
+        except Exception:
+            _fb_labels = []
+        _suggestion = (
+            "回退链与备用池均已尝试仍不可用：请等冷却结束或检查模型配置后重试；"
+            "下方仅为本地榜单证据（未生成候选，未编造）。"
+            if code == "circuit"
+            else "已尝试回退链与备用池仍失败：请检查 AI 模型配置后稍后重试；"
+                 "下方仅为本地榜单证据（未生成候选，未编造）。"
+        )
         return {
             "code": 1,
             "message": msg,
@@ -5001,12 +5505,17 @@ async def pool_source(request: PoolSourceRequest):
                 "evidence": evidence,
                 "degraded": True,
                 "blocked": True,
+                "cp_filter": ctx.get("cp_filter") or {},
+                "fallback": {
+                    "attempted": True,
+                    "candidates": _fb_labels,
+                    "local_evidence_count": len(evidence),
+                    "note": "主模型与回退候选均不可用，已降级为仅返回本地榜单证据，未编造候选。",
+                },
                 "reason": {
                     "code": code,
                     "msg": msg,
-                    "suggestion": (
-                        "请检查 AI 模型配置后稍后重试；若持续限流，可减少并发请求或更换模型。"
-                    ),
+                    "suggestion": _suggestion,
                 },
             },
         }
@@ -5425,7 +5934,26 @@ async def pool_source_stream(request: PoolSourceRequest):
             yield "data: " + json.dumps({"type": "done", "data": data}, ensure_ascii=False) + "\n\n"
         except Exception as e:
             logger.warning("pool-source/stream 失败（source=%s）: %s", ctx["source"], e)
-            yield "data: " + json.dumps({"type": "error", "detail": str(e)}, ensure_ascii=False) + "\n\n"
+            _code, _msg = _classify_llm_error(e)
+            try:
+                _fb_labels = fallback_candidate_labels()
+            except Exception:
+                _fb_labels = []
+            yield "data: " + json.dumps({
+                "type": "error",
+                "detail": _msg,
+                "data": {
+                    "cards": [], "evidence": ctx.get("evidence") or [],
+                    "degraded": True, "blocked": True,
+                    "cp_filter": ctx.get("cp_filter") or {},
+                    "fallback": {
+                        "attempted": True, "candidates": _fb_labels,
+                        "local_evidence_count": len(ctx.get("evidence") or []),
+                        "note": "主模型与回退候选均不可用，已降级为仅返回本地榜单证据，未编造候选。",
+                    },
+                    "reason": {"code": _code, "msg": _msg},
+                },
+            }, ensure_ascii=False) + "\n\n"
 
     return StreamingResponse(event_gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
@@ -6111,6 +6639,12 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
     门禁后备：标题/导语/人设/大纲缺一不生成（前端门禁之外再拦一道，防绕过）。"""
     from fastapi.responses import StreamingResponse
     from app.core.llm_helper import call_llm
+    from app.services.prose_quality_gate import (
+        net_words as _net_words,
+        select_short_beats,
+        validate_prose,
+        word_deviation_issue,
+    )
 
     tier_cfg = {
         "under_1w": (
@@ -6149,8 +6683,9 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
     if not str(body.title or "").strip():
         raise HTTPException(status_code=400, detail="短篇标题未填写，不能生成成稿")
     _lead = str(body.lead or "").strip()
-    if len(_lead) < 100 or len(_lead) > 300:
-        raise HTTPException(status_code=400, detail=f"开篇导语须 100~300 字（当前 {len(_lead)} 字），不能生成成稿")
+    _lead_problems = _short_lead_problems(_lead)
+    if _lead_problems:
+        raise HTTPException(status_code=400, detail="开篇导语未过短篇门禁：" + "；".join(_lead_problems) + "，不能生成成稿")
     if not str(body.characters or "").strip():
         raise HTTPException(status_code=400, detail="核心人设与冲突未填写，不能生成成稿")
     if not str(body.outline or "").strip():
@@ -6164,28 +6699,32 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
     # 精确字数/分节真生效：定位卡设了就按它走，不再只认档位固定 8/12/18
     if body.section_count and int(body.section_count) > 0:
         total_sections = max(3, min(30, int(body.section_count)))
+    target_total_words = words_per_sec * total_sections
     if body.target_words and int(body.target_words) > 0:
-        _target = max(3000, min(50000, int(body.target_words)))
-        words_per_sec = max(400, round(_target / total_sections))
-    if total_sections > len(beat_names):
-        beat_names = list(beat_names) + [
-            f"推进与反转（第 {i} 节）" for i in range(len(beat_names) + 1, total_sections + 1)
-        ]
-    elif total_sections < len(beat_names):
-        # 节数变少时保留首尾节拍（承接导语…情绪闭环），中间均匀抽取
-        _idx = sorted({round(i * (len(beat_names) - 1) / max(1, total_sections - 1)) for i in range(total_sections)})
-        while len(_idx) < total_sections:
-            _idx.append(_idx[-1])
-        beat_names = [beat_names[i] for i in _idx[:total_sections]]
+        target_total_words = max(3000, min(50000, int(body.target_words)))
+        words_per_sec = max(400, round(target_total_words / total_sections))
+    # 节拍抽样：首节/付费卡点节/末节必选（旧均匀抽样 12 选 8 会抽掉付费卡点）
+    beat_names = select_short_beats(beat_names, total_sections)
 
     existing_map: Dict[int, str] = {}
+    existing_issues: List[Dict[str, Any]] = []
     for item in body.existing_sections or []:
         if isinstance(item, dict) and item.get("index"):
             try:
                 idx_num = int(item["index"])
                 txt = str(item.get("content") or "").strip()
-                if txt:
-                    existing_map[idx_num] = txt
+                if not txt:
+                    continue
+                # 存量成稿同样过质检：思考稿节不计入有效节数/字数，
+                # 也不拿去做上一节承接（防思考稿污染后续生成）
+                _check = validate_prose(txt, words_per_sec, min_ratio=0.3, max_ratio=2.2)
+                if _check["blocking"]:
+                    existing_issues.append({
+                        "section": idx_num,
+                        "issues": _check["issues"],
+                    })
+                    continue
+                existing_map[idx_num] = _check["content"]
             except (TypeError, ValueError):
                 continue
 
@@ -6200,14 +6739,19 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
         return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
     async def _stream():
-        total_words = sum(
-            len(re.sub(r"\s+", "", txt))
-            for idx_k, txt in existing_map.items()
-            if idx_k not in target_indices
-        )
+        from app.core.enhancement_prompts import DE_AI_WRITING_DISCIPLINE
+        # 有效节数只数质检通过（非 blocking）的节：存量有效节 + 本轮新成节
+        valid_existing = {k: v for k, v in existing_map.items() if k not in target_indices}
+        total_words = sum(_net_words(txt) for txt in valid_existing.values())
         done_count = 0
         total_todo = len(target_indices)
-
+        degraded_issues: List[Dict[str, Any]] = [
+            {"section": e["section"], "issues": e["issues"]} for e in existing_issues
+        ]
+    
+        def _valid_count() -> int:
+            return len(valid_existing) + done_count
+    
         for pos, sec_idx in enumerate(target_indices, start=1):
             if await http_request.is_disconnected():
                 logger.info("[ShortDraftWorkspace] 客户端已断开连接，停止后续分节生成（止于第 %d 节）", sec_idx)
@@ -6220,80 +6764,134 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
                 "percent": min(95, int(((pos - 1) / max(1, total_todo)) * 90) + 5),
                 "message": f"正在撰写第 {sec_idx}/{total_sections} 节（{beat}）...",
             })
-
             prev_text = existing_map.get(sec_idx - 1, "")
             prev_tail = prev_text[-650:] if prev_text else ""
             next_text = existing_map.get(sec_idx + 1, "")
             next_head = next_text[:400] if next_text else ""
-
             prompt_parts = [
-                f"【短篇标题】{body.title or '未命名短篇'}",
-                f"【短篇定位】{body.genre or '短篇'}"
+                f"{body.title or '未命名短篇'}",
+                f"{body.genre or '短篇'}"
                 + (f"｜流派：{'、'.join(body.core_genres)}" if body.core_genres else "")
                 + (f"｜标签：{'、'.join(body.key_tags)}" if body.key_tags else ""),
-                f"【开篇导语（已位于第 1 节之前，请无缝承接，不要重复导语原句）】\n{body.lead or '（无）'}",
-                f"【核心人设与冲突】\n{(body.characters or '')[:1600]}",
-                f"【节拍与反转大纲】\n{(body.outline or '')[:2200]}",
-                f"【当前写作任务】撰写纯数字第 {sec_idx} 节（共 {total_sections} 节），本节节拍目标：{beat}，目标净字数约 {words_per_sec} 字。",
+                f"\n{body.lead or '（无）'}",
+                f"\n{(body.characters or '')[:1600]}",
+                f"\n{(body.outline or '')[:2200]}",
+                f"撰写纯数字第 {sec_idx} 节（共 {total_sections} 节），本节节拍目标：{beat}，目标净字数 {words_per_sec} 字，须写满 {int(words_per_sec * 0.85)}~{int(words_per_sec * 1.15)} 字（低于 {int(words_per_sec * 0.7)} 字判不合格重写；分 4 拍推进、每拍约 {max(1, words_per_sec // 4)} 字，不要提前收尾）。",
             ]
             if prev_tail:
-                prompt_parts.append(f"【上一节（第 {sec_idx - 1} 节）结尾承接】\n{prev_tail}")
+                prompt_parts.append(f"\n{prev_tail}")
             if next_head and body.only_section is not None:
-                prompt_parts.append(f"【下一节（第 {sec_idx + 1} 节）开头衔接】\n{next_head}")
+                prompt_parts.append(f"\n{next_head}")
             if body.instruction and body.instruction.strip():
-                prompt_parts.append(f"【作者本节修改要求】\n{body.instruction.strip()}")
+                prompt_parts.append(f"\n{body.instruction.strip()}")
             prompt_parts.append(
-                "【严格排版与2026爆款短篇文风铁律】\n"
+                "\n"
                 "1. 竖屏呼吸排版：第一人称「我」强代入 + 中文引号“”，单段不超过 3 行（约 60 字），两行一行交替换行，强情绪单句独立成行，拒绝砖块大段。\n"
                 "2. 高密度节拍：开篇前 100 字直入冲突/异常（严禁用天气、梦境、身世背景开场）；每 600~800 字至少换一个场景动作、对话施压或信息反转，严禁连续三段纯心理独白；反派要有真实利益算计与恐惧软肋，不写成只会吼叫的纸片人。\n"
-                "3. 纯净输出：严禁输出「第X章」「第X节」「标题：」等任何章节头或元解释，只输出本节纯小说正文。\n"
-                "4. 爽点与收尾：杜绝注水说教与圣母原谅，每次大反转均须依托具体物证/言行伏笔；每节结尾留强悬念或情绪钩子（末节除外，末节干脆清算后用具体短场景收束余味，严禁章末讲大道理）。"
+                "3. 纯净输出：只输出本节纯小说正文。严禁输出思考过程、分析、构思、规划、节拍拆解、段落字数估算、自我纠正，以及「第X章」「第X节」「标题：」等章节头或任何元解释；第一个字就必须是小说正文。\n"
+                "4. 爽点与收尾：杜绝注水说教与圣母原谅，每次大反转均须依托具体物证/言行伏笔；每节结尾留强悬念或情绪钩子且必须是完整句（末节除外，末节干脆清算后用具体短场景收束余味，严禁章末讲大道理）。"
             )
-
-            try:
-                from app.core.enhancement_prompts import DE_AI_WRITING_DISCIPLINE
-                reply = await call_llm(
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "你是知乎盐选与番茄短篇一线爆款作者。"
-                                "擅长第一人称强冲突叙事、竖屏两行一行交替排版、高密度对话交锋与物证级反转节奏，只输出纯小说正文。\n"
-                                + DE_AI_WRITING_DISCIPLINE
-                            ),
-                        },
-                        {"role": "user", "content": "\n\n".join(prompt_parts)},
-                    ],
-                    model=body.model or None,
-                    temperature=0.72,
-                    max_tokens=4500,
-                    novel_id="incubation_short_draft",
-                    feature_domain="short_draft",
-                    skip_auto_injection=True,
-                    use_cache=False,
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "你是知乎盐选与番茄短篇一线爆款作者。"
+                        "擅长第一人称强冲突叙事、竖屏两行一行交替排版、高密度对话交锋与物证级反转节奏，只输出纯小说正文，绝不输出思考或规划。\n"
+                        + DE_AI_WRITING_DISCIPLINE
+                    ),
+                },
+                {"role": "user", "content": "\n\n".join(prompt_parts)},
+            ]
+            check = None
+            for attempt in range(3):
+                try:
+                    reply = await call_llm(
+                        messages=messages,
+                        model=body.model or None,
+                        temperature=0.72,
+                        # 推理模型先耗思考预算：给足思考+正文总预算并压低推理档，
+                        # 防思考耗尽吐空/泄漏（试点实测 max_tokens<=2000 必空）。
+                        max_tokens=max(6000, int(words_per_sec * 3)),
+                        reasoning_effort="low",
+                        novel_id="incubation_short_draft",
+                        feature_domain="short_draft",
+                        skip_auto_injection=True,
+                        use_cache=False,
+                    )
+                    content = (reply if isinstance(reply, str) else str((reply or {}).get("content", ""))).strip()
+                    content = re.sub(r"^(?:第\s*\d+\s*[章节][^\n]*|#+\s*[^\n]*|\d+)\s*\n+", "", content).strip()
+                except Exception as exc:
+                    logger.warning("[ShortDraftWorkspace] 第 %d 节生成失败: %s", sec_idx, exc)
+                    yield _ev("error", {
+                        "section": sec_idx,
+                        "status": "incomplete",
+                        "valid_sections": _valid_count(),
+                        "total_sections": total_sections,
+                        "total_words": total_words,
+                        "target_words": target_total_words,
+                        "message": f"第 {sec_idx} 节生成失败（有效 {_valid_count()}/{total_sections} 节，已保留前序已成稿节，可点击继续生成）",
+                    })
+                    return
+                check = validate_prose(content, words_per_sec, min_ratio=0.45, max_ratio=1.7)
+                # 推理模型试点守卫叠加：思考稿泄漏/半句截断整节拦截；
+                # 字数低于目标 70% 触发重写，耗尽仍短则明示降级不假报达标。
+                _guard_clean, _guard_issues = check_prose_section_guard(
+                    check["content"], target_words=words_per_sec,
                 )
-                content = (reply if isinstance(reply, str) else str((reply or {}).get("content", ""))).strip()
-                content = re.sub(r"^(?:第\s*\d+\s*[章节][^\n]*|#+\s*[^\n]*|\d+)\s*\n+", "", content).strip()
-            except Exception as exc:
-                logger.warning("[ShortDraftWorkspace] 第 %d 节生成失败: %s", sec_idx, exc)
+                for _gi in _guard_issues:
+                    _code = (
+                        "thinking_leak" if "泄漏" in _gi
+                        else "truncated" if "截断" in _gi and "过短" not in _gi
+                        else "word_count_low"
+                    )
+                    if not any(i["code"] == _code for i in check["issues"]):
+                        check["issues"].append({
+                            "code": _code,
+                            "message": _gi,
+                            "severity": "blocking" if _code == "thinking_leak" else "degrading",
+                        })
+                check["blocking"] = any(i["severity"] == "blocking" for i in check["issues"])
+                check["ok"] = not check["issues"]
+                if not check["issues"] or attempt == 2:
+                    break
+                reasons = "；".join(i["message"] for i in check["issues"])
+                logger.info("[ShortDraftWorkspace] 第 %d 节质检未过（第 %d 次），重写：%s", sec_idx, attempt + 1, reasons)
+                yield _ev("progress", {
+                    "section": sec_idx,
+                    "total": total_sections,
+                    "beat": beat,
+                    "percent": min(95, int(((pos - 1) / max(1, total_todo)) * 90) + 5),
+                    "message": f"第 {sec_idx} 节质检未过（{reasons}），正在重写…",
+                })
+                messages = messages + [{
+                    "role": "system",
+                    "content": (
+                        f"上一次输出质检未过：{reasons}。整段作废重写本节："
+                        f"只输出纯小说正文（第一个字就是正文，禁止思考/分析/规划/字数估算/自我纠正），"
+                        f"净字数须落在 {int(words_per_sec * 0.7)}~{int(words_per_sec * 1.3)} 字，结尾必须是完整句。"
+                    ),
+                }]
+            if check is None or check["blocking"]:
+                reasons = "；".join(i["message"] for i in (check or {}).get("issues", [])) or "返回为空"
                 yield _ev("error", {
                     "section": sec_idx,
-                    "message": f"第 {sec_idx} 节生成失败（已保留前序已成稿节，可点击继续生成）",
+                    "status": "incomplete",
+                    "valid_sections": _valid_count(),
+                    "total_sections": total_sections,
+                    "total_words": total_words,
+                    "target_words": target_total_words,
+                    "issues": (check or {}).get("issues", []),
+                    "message": f"第 {sec_idx} 节多次生成仍不合格（{reasons}），已拦截未进成稿；当前有效 {_valid_count()}/{total_sections} 节、{total_words} 字，请点击继续生成重试本节",
                 })
                 return
-
-            if not content:
-                yield _ev("error", {
-                    "section": sec_idx,
-                    "message": f"第 {sec_idx} 节返回为空，请点击重试",
-                })
-                return
-
-            wc = len(re.sub(r"\s+", "", content))
+            content = check["content"]
+            wc = check["words"]
             existing_map[sec_idx] = content
             total_words += wc
             done_count += 1
-
+            sec_status = "degraded" if check["issues"] else "ok"
+            if check["issues"]:
+                degraded_issues.append({"section": sec_idx, "issues": check["issues"]})
             yield _ev("section", {
                 "section": sec_idx,
                 "total": total_sections,
@@ -6301,17 +6899,50 @@ async def stream_workspace_short_draft(body: ShortDraftWorkspaceRequest, http_re
                 "content": content,
                 "words": wc,
                 "total_words": total_words,
+                "quality_status": sec_status,
+                "issues": check["issues"],
                 "percent": min(99, int((pos / max(1, total_todo)) * 95) + 4),
-                "message": f"已完成第 {sec_idx}/{total_sections} 节（本节 {wc} 字，累计 {total_words} 字）",
+                "message": (
+                    f"已完成第 {sec_idx}/{total_sections} 节（本节 {wc} 字，累计 {total_words} 字）"
+                    if sec_status == "ok" else
+                    f"第 {sec_idx} 节已保留但降级（本节 {wc} 字）："
+                    + "；".join(i["message"] for i in check["issues"])
+                ),
             })
-
+        valid = _valid_count()
+        all_issues = list(degraded_issues)
+        if valid >= total_sections:
+            dev = word_deviation_issue(total_words, target_total_words)
+            if dev:
+                all_issues.append({"section": None, "issues": [dev]})
+        if valid < total_sections:
+            status = "incomplete"
+            message = (
+                f"短篇成稿未完成：有效 {valid}/{total_sections} 节、{total_words} 字"
+                f"（目标 {target_total_words} 字），缺节或不合格节请继续生成/重写"
+            )
+        elif all_issues:
+            status = "degraded"
+            flat = [i["message"] for e in all_issues for i in e["issues"]]
+            message = (
+                f"短篇成稿已生成但未达标（降级）：有效 {valid}/{total_sections} 节、"
+                f"{total_words} 字（目标 {target_total_words} 字）；" + "；".join(flat[:4])
+            )
+        else:
+            status = "completed"
+            message = f"短篇成稿已完成（有效 {valid}/{total_sections} 节，共 {total_words} 字，目标 {target_total_words} 字）"
         yield _ev("done", {
-            "completed_sections": done_count,
+            "status": status,
+            "completed_sections": valid,
+            "valid_sections": valid,
+            "generated_sections": done_count,
             "total_sections": total_sections,
             "total_words": total_words,
-            "message": f"短篇成稿已完成（共 {total_words} 字）",
+            "target_words": target_total_words,
+            "issues": all_issues,
+            "message": message,
         })
-
+    
     return StreamingResponse(
         _stream(),
         media_type="text/event-stream",

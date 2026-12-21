@@ -13,6 +13,7 @@ import {
   aiWritePendingWait,
 } from '../../design-system/copy/plainCopy';
 import { AIWriteApprovalCard, type AIWriteTicket } from './AIWriteApprovalCard';
+import { AIUndoChanges, type AIUndoItem } from './AIUndoChanges';
 
 /**
  * 确认卡片宿主（T-332 起，T-347 改版）。
@@ -175,6 +176,10 @@ export function useComposerAnchor(): HTMLElement | null {
 
 export interface AIWriteApprovalStackProps {
   tickets: AIWriteTicket[];
+  /** AI 最近改动（可撤回记录，40簇线A）：与工单同区，单一入口 */
+  undoItems?: AIUndoItem[];
+  undoKeepRecent?: number;
+  onUndoRefresh?: () => void;
   busy?: boolean;
   onAllow: (ticketId: string) => void;
   onDeny: (ticketId: string, reason?: string) => void;
@@ -187,6 +192,9 @@ export interface AIWriteApprovalStackProps {
  */
 export const AIWriteApprovalStack: React.FC<AIWriteApprovalStackProps> = ({
   tickets,
+  undoItems = [],
+  undoKeepRecent = 5,
+  onUndoRefresh,
   busy = false,
   onAllow,
   onDeny,
@@ -265,7 +273,7 @@ export const AIWriteApprovalStack: React.FC<AIWriteApprovalStackProps> = ({
     }
   }, [pickedId, tickets]);
 
-  if (tickets.length === 0) return null;
+  if (tickets.length === 0 && undoItems.length === 0) return null;
   /* 有输入区但 dock 还没插进 DOM（首帧）⇒ 什么都不画，避免先闪一下悬浮再跳位置 */
   if (anchor && !dock) return null;
 
@@ -376,6 +384,13 @@ export const AIWriteApprovalStack: React.FC<AIWriteApprovalStackProps> = ({
           })}
         </ul>
       )}
+      {undoItems.length > 0 && (
+        <AIUndoChanges
+          items={undoItems}
+          keepRecent={undoKeepRecent}
+          onRefresh={() => onUndoRefresh?.()}
+        />
+      )}
     </>
   );
 
@@ -427,6 +442,8 @@ export const AIWriteApprovalStack: React.FC<AIWriteApprovalStackProps> = ({
 export const AIWriteApprovalHost: React.FC = () => {
   const { message: antdMessage } = App.useApp();
   const [tickets, setTickets] = useState<AIWriteTicket[]>([]);
+  const [undoItems, setUndoItems] = useState<AIUndoItem[]>([]);
+  const [undoKeepRecent, setUndoKeepRecent] = useState(5);
   const [busy, setBusy] = useState(false);
   const aliveRef = useRef(true);
   useEffect(() => {
@@ -437,6 +454,16 @@ export const AIWriteApprovalHost: React.FC = () => {
 
   /** 拉一次待确认工单：返回「有没有工单」（决定下一步该退避还是回稳态）。失败静默。 */
   const load = useCallback(async (): Promise<boolean> => {
+    /* AI 改动记录与工单同轮拉（40簇线A）：记录落库，刷新后还在；
+       拉不到只保留旧列表，不弹错、不清掉已上屏的撤回入口。 */
+    void client.get('/agent/undo/list', { params: { limit: 5 } })
+      .then((resp: any) => {
+        const data = resp?.data?.data ?? resp?.data ?? {};
+        if (!aliveRef.current) return;
+        if (Array.isArray(data.items)) setUndoItems(data.items as AIUndoItem[]);
+        if (Number(data.keep_recent) > 0) setUndoKeepRecent(Number(data.keep_recent));
+      })
+      .catch(() => { /* 后台探测，静默 */ });
     try {
       const resp: any = await client.get('/agent/write-permission/pending');
       const data = resp?.data?.data ?? resp?.data ?? {};
@@ -541,11 +568,14 @@ export const AIWriteApprovalHost: React.FC = () => {
     [antdMessage, load],
   );
 
-  if (tickets.length === 0) return null;
+  if (tickets.length === 0 && undoItems.length === 0) return null;
 
   return (
     <AIWriteApprovalStack
       tickets={tickets}
+      undoItems={undoItems}
+      undoKeepRecent={undoKeepRecent}
+      onUndoRefresh={() => { void load(); }}
       busy={busy}
       onAllow={(id) => void decide(id, 'approve')}
       onDeny={(id, reason) => void decide(id, 'deny', undefined, reason)}

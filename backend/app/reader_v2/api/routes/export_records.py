@@ -40,7 +40,10 @@ async def get_export_root():
         writable = True
     except OSError:
         writable = False
-    return {"root": str(root), "writable": writable}
+    # is_default：默认目录是程序数据目录下的 exports，界面只说「程序数据目录/exports」，
+    # 不把服务器绝对路径摆给用户；用户自设目录才原样显示（那是他自己的路径管理）。
+    return {"root": str(root), "writable": writable,
+            "is_default": root.resolve() == eps.DEFAULT_EXPORT_ROOT.resolve()}
 
 
 @router.put("/settings/export-root")
@@ -50,7 +53,8 @@ async def set_export_root(req: ExportRootRequest):
         root = await eps.set_export_root_dir(req.root)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return {"root": str(root), "writable": True}
+    return {"root": str(root), "writable": True,
+            "is_default": root.resolve() == eps.DEFAULT_EXPORT_ROOT.resolve()}
 
 
 @router.get("/novels/{novel_id}/export/records")

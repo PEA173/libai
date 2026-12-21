@@ -476,14 +476,16 @@ export const useRankingStore = create<RankingState>()(
                   lastUpdated: dataAsOf || '',
                 }));
 
-                // T-203：后端说 stale=true（无快照 / 快照过期 / 拉取失败）时，
-                // 这批书目**不得**当正常数据渲染，也**不得**写进"看起来新鲜"的缓存。
+                // T-203 + 质量环 P0-3：后端 stale=true（快照过期 / 拉取失败）时
+                // 这批书目不得当新鲜数据、不得写进"看起来新鲜"的缓存，但也不得
+                // 清空藏成空榜——库里有 1903 本却显示没数据比过期更误导。
+                // 保留展示 + tier=expired + 过期横幅（RankingSyncStamp）明示。
                 backendStaleFlag = response.stale === true;
                 backendStaleWhy = response.stale_reason ?? null;
                 const tier: RankingFreshnessTier = backendStaleFlag ? 'expired' : 'fresh';
 
                 set((s) => ({
-                  rankedBooks: backendStaleFlag ? [] : rankedBooks,
+                  rankedBooks,
                   rankingCache: backendStaleFlag
                     ? s.rankingCache
                     : {

@@ -233,6 +233,11 @@ interface GlobalAIAssistantStore {
   /** 悬浮面板位置（视口坐标，null=右下角默认锚定）；头部拖动改它，双击头部清回默认 */
   panelPos: AssistantBallPos | null;
   setPanelPos: (pos: AssistantBallPos | null) => void;
+  /** 悬浮面板高度（全框 resize 拖边改它；null=默认高 min(760, vh-110)，渲染时按视口钳制） */
+  panelHeight: number | null;
+  setPanelHeight: (h: number | null) => void;
+  /** 全框 resize 松手一次提交：位置 + 存储宽 + 高度同一帧落地，不许分三次 set 闪跳 */
+  setPanelFrame: (frame: { pos: AssistantBallPos; width: number; height: number }) => void;
   sidebarCollapsed: boolean;
   panelWidth: number;
   /** 对话列表这一列的用户宽度（T-229，拖拽/键盘/双击复位都改它） */
@@ -264,6 +269,14 @@ export const useGlobalAIAssistantStore = create<GlobalAIAssistantStore>()(
       ballEdge: null,
       panelPos: null,
       setPanelPos: (pos) => set({ panelPos: pos }),
+      panelHeight: null,
+      /* 视口上限在渲染侧夹（store 没有视口高），这里只守静态下限与 sanity 上限 */
+      setPanelHeight: (h) => set({ panelHeight: h == null ? null : Math.max(420, Math.min(2400, Math.round(h))) }),
+      setPanelFrame: ({ pos, width, height }) => set({
+        panelPos: pos,
+        panelWidth: Math.max(AI_PANEL_MIN_WIDTH, Math.min(AI_PANEL_MAX_WIDTH, Math.round(width))),
+        panelHeight: Math.max(420, Math.min(2400, Math.round(height))),
+      }),
       setFloatMode: (m) => set({ floatMode: m }),
       setBallPos: (pos, edge = null) => set({ ballPos: pos, ballEdge: edge }),
       sidebarCollapsed: true,
@@ -299,6 +312,7 @@ export const useGlobalAIAssistantStore = create<GlobalAIAssistantStore>()(
         ballPos: s.ballPos,
         ballEdge: s.ballEdge,
         panelPos: s.panelPos,
+        panelHeight: s.panelHeight,
       }),
     }
   )

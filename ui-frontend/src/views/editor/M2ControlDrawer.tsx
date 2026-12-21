@@ -49,7 +49,8 @@ const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
 
 const SANDBOX_DRAWER_WIDTH_KEY = 'lizui_sandbox_drawer_width_v1';
-const DEFAULT_SANDBOX_WIDTH = 740;
+/** 与此前 EditorBottomDock 对 m2-control 的固定宽一致，调宽真生效后默认观感不变 */
+const DEFAULT_SANDBOX_WIDTH = 900;
 
 const QUICK_HYPOTHESES = [
   '主角在绝境中利用对手信息差完成高燃反杀',
@@ -74,10 +75,10 @@ interface M2ControlDrawerProps {
   currentChapterNo?: number;
   /** 获取当前章节实时正文 */
   getChapterText?: () => string;
-  /** 初始页签（deduce / emerge / consistency；兼容旧键 versions/branches/simulation） */
+  /** 初始页签（deduce / emerge / consistency；旧键 versions/branches/simulation 一律落推演页） */
   activeTab?: string;
-  /** 打开世界观冲突智能消解矩阵 */
-  onOpenWorldviewContradiction?: () => void;
+  /** 只露逻辑一致性页（审稿菜单「检查剧情漏洞」入口；推演/模拟菜单项已下线，不再从抽屉页签绕回） */
+  onlyConsistency?: boolean;
 }
 
 function normalizeTab(raw?: string): 'deduce' | 'emerge' | 'consistency' {
@@ -93,11 +94,12 @@ export default function M2ControlDrawer({
   currentChapterNo = 1,
   getChapterText,
   activeTab,
+  onlyConsistency = false,
 }: M2ControlDrawerProps) {
   const { message } = AntdApp.useApp();
   const [tab, setTab] = useState<'deduce' | 'emerge' | 'consistency'>(() => normalizeTab(activeTab));
 
-  // 可拖拽调宽（默认 740px，持久化）
+  // 可拖拽调宽（默认 900px，持久化；经 width 传给 EditorBottomDock 真生效）
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     if (typeof window === 'undefined') return DEFAULT_SANDBOX_WIDTH;
     try {
@@ -112,8 +114,8 @@ export default function M2ControlDrawer({
   const dragRef = useRef({ startX: 0, startW: DEFAULT_SANDBOX_WIDTH });
 
   useEffect(() => {
-    if (open) setTab(normalizeTab(activeTab));
-  }, [open, activeTab]);
+    if (open) setTab(onlyConsistency ? 'consistency' : normalizeTab(activeTab));
+  }, [open, activeTab, onlyConsistency]);
 
   useEffect(() => {
     if (!resizing) return;
@@ -123,7 +125,8 @@ export default function M2ControlDrawer({
     document.body.style.userSelect = 'none';
     const onMove = (e: MouseEvent) => {
       const maxW = Math.max(580, Math.floor(window.innerWidth * 0.92));
-      const next = Math.max(540, Math.min(maxW, Math.round(dragRef.current.startW + (dragRef.current.startX - e.clientX))));
+      // 弹窗居中：左边缘移动量 = 宽度变化量的一半，乘 2 才让手柄跟住光标
+      const next = Math.max(540, Math.min(maxW, Math.round(dragRef.current.startW + (dragRef.current.startX - e.clientX) * 2)));
       setDrawerWidth(next);
     };
     const onUp = () => setResizing(false);
@@ -146,22 +149,25 @@ export default function M2ControlDrawer({
     }
   }, [drawerWidth, resizing]);
 
-  /** 把沙盘方案直接送入全局 AI 助手输入框（闭环联动） */
+  /**
+   * 把沙盘方案送入统一 AI 助手输入框（闭环联动）。
+   * 真通道是 store.setPendingPrompt（GlobalAIAssistant 消费后填入输入框），
+   * 与选区问 AI / 大纲讨论同一口径；送达后关抽屉，让作者直接看到输入框里的提示词。
+   * 只预填、不自动发送；确认 pendingPrompt 真写入后才报成功，失败走剪贴板兜底并明说。
+   */
   const sendToAssistant = (promptText: string, toastMsg: string) => {
     try {
-      const store = useGlobalAIAssistantStore.getState() as any;
-      if (typeof store.setPrefillPrompt === 'function') {
-        store.setPrefillPrompt(promptText);
-      } else if (typeof store.setInputText === 'function') {
-        store.setInputText(promptText);
+      const store = useGlobalAIAssistantStore.getState();
+      store.setPendingPrompt(promptText);
+      if (useGlobalAIAssistantStore.getState().pendingPrompt !== promptText) {
+        throw new Error('pendingPrompt 未写入');
       }
-      if (typeof store.open === 'function') store.open();
-      else if (typeof store.setOpen === 'function') store.setOpen(true);
-      window.dispatchEvent(new CustomEvent('ctx-action:prefill-ai', { detail: { prompt: promptText } }));
+      store.setOpen(true);
+      onClose();
       message.success(toastMsg);
     } catch {
       void navigator.clipboard?.writeText(promptText);
-      message.info('已复制到剪贴板，可直接粘贴给 AI 助手');
+      message.warning('未能送入 AI 助手，提示词已复制到剪贴板，请手动粘贴');
     }
   };
 
@@ -280,6 +286,14 @@ export default function M2ControlDrawer({
 
   /* ========== 3. 逻辑一致性体检状态 ========== */
   const [checking, setChecking] = useState(false);
+  const [checkElapsed, setCheckElapsed] = useState(0);
+  const checkAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!checking) { setCheckElapsed(0); return; }
+    const start = Date.now();
+    const t = window.setInterval(() => setCheckElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(t);
+  }, [checking]);
   const [consistencyResult, setConsistencyResult] = useState<SandboxConsistencyResult | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchSummary, setBatchSummary] = useState<{ checked: number; issueCount: number } | null>(null);
@@ -291,16 +305,20 @@ export default function M2ControlDrawer({
       return;
     }
     setChecking(true);
+    const abort = new AbortController();
+    checkAbortRef.current = abort;
     try {
       const res = await storySandboxApi.consistency({
-        novel_id: String(novelId),
+        novel_id: String(novelId || ''),
         chapter_no: currentChapterNo,
         chapter_content: content,
-      });
+      }, abort.signal);
       setConsistencyResult(res);
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || err?.message || '一致性体检失败，请检查模型连接');
+      if (abort.signal.aborted) message.info('已取消检查，可重新发起');
+      else message.error(err?.response?.data?.detail || '一致性体检没跑成，请重试；一直失败就换个快模型');
     } finally {
+      checkAbortRef.current = null;
       setChecking(false);
     }
   };
@@ -357,7 +375,7 @@ export default function M2ControlDrawer({
           rows={2}
           value={hypothesis}
           onChange={(e) => setHypothesis(e.target.value)}
-          placeholder="留空则直接紧接当前第 1 章末尾推演 3 条走向；也可输入具体假设，如：主角故意露出破绽引蛇出洞…"
+          placeholder={`留空则直接紧接当前第 ${currentChapterNo} 章末尾推演 3 条走向；也可输入具体假设，如：主角故意露出破绽引蛇出洞…`}
         />
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {QUICK_HYPOTHESES.map((q) => (
@@ -394,7 +412,8 @@ export default function M2ControlDrawer({
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {branches.map((b, idx) => {
-            const score = b.hookScore ?? b.hook_score ?? 85;
+            const rawScore = b.hookScore ?? b.hook_score;
+            const score = typeof rawScore === 'number' && Number.isFinite(rawScore) ? rawScore : null;
             const dialogue = b.keyDialogue ?? b.key_dialogue ?? '';
             const ripple = b.rippleEffects ?? b.ripple_effects ?? '';
             const risk = b.riskNote ?? b.risk_note ?? '';
@@ -424,7 +443,11 @@ export default function M2ControlDrawer({
                       {b.tone || `方案 ${idx + 1}`}
                     </Tag>
                     <Text strong style={{ fontSize: 14 }}>{b.title}</Text>
-                    <Tag color="green" style={{ margin: 0 }}>张力 {score}</Tag>
+                    {score != null ? (
+                      <Tag color="green" style={{ margin: 0 }}>张力 {score}</Tag>
+                    ) : (
+                      <Tag style={{ margin: 0 }}>张力 未评分</Tag>
+                    )}
                   </Space>
                   <Space size={6}>
                     <Button size="small" icon={<CopyOutlined />} onClick={() => copyPlain(outlineText)}>
@@ -716,7 +739,7 @@ export default function M2ControlDrawer({
         <div>
           <Text strong style={{ fontSize: 13 }}>第 {currentChapterNo} 章 · AI 深度逻辑体检</Text>
           <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginTop: 2 }}>
-            自动审校人物 OOC、时间/空间穿帮、战力与物品前后矛盾及未闭合漏洞
+            耗一次模型：审校人物 OOC、时间/空间穿帮、战力与物品矛盾；本地体检已先查过机械项
           </div>
         </div>
         <Button
@@ -731,7 +754,10 @@ export default function M2ControlDrawer({
 
       {checking ? (
         <div style={{ textAlign: 'center', padding: '48px 0' }}>
-          <Spin description="正在深度扫描本章逻辑与一致性…" />
+          <Spin description={`正在扫描本章逻辑与一致性…已等 ${checkElapsed} 秒，前面有任务占模型会排队`} />
+          <div style={{ marginTop: 16 }}>
+            <Button danger onClick={() => checkAbortRef.current?.abort()}>取消检查</Button>
+          </div>
         </div>
       ) : !consistencyResult ? (
         <Empty
@@ -760,7 +786,9 @@ export default function M2ControlDrawer({
               )}
               <div>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>
-                  逻辑健康分：{consistencyResult.score} 分（发现 {consistencyResult.issues.length} 处问题）
+                  {consistencyResult.score != null
+                    ? `逻辑健康分：${consistencyResult.score} 分（发现 ${consistencyResult.issues.length} 处问题）`
+                    : `逻辑健康分：未评分（模型未给出分数；发现 ${consistencyResult.issues.length} 处问题）`}
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>{consistencyResult.summary}</div>
               </div>
@@ -846,11 +874,12 @@ export default function M2ControlDrawer({
       title={
         <Space size={8}>
           <BranchesOutlined style={{ color: 'var(--ds-accent)' }} />
-          <span>剧情沙盘 · 第 {currentChapterNo} 章</span>
+          <span>{onlyConsistency ? '检查剧情漏洞' : '剧情沙盘'} · 第 {currentChapterNo} 章</span>
         </Space>
       }
       open={open}
       onClose={onClose}
+      width={drawerWidth}
       defaultHeight={400}
       bodyPadding="12px 18px"
     >
@@ -873,7 +902,7 @@ export default function M2ControlDrawer({
           bottom: 0,
           width: 6,
           cursor: 'col-resize',
-          zIndex: DS_Z.panel,
+          zIndex: DS_Z.control,
           background: resizing ? 'var(--ds-accent)' : 'transparent',
           transition: 'background 0.15s ease',
         }}
@@ -886,9 +915,20 @@ export default function M2ControlDrawer({
       />
 
       <Tabs
-        activeKey={tab}
+        activeKey={onlyConsistency ? 'consistency' : tab}
         onChange={(k) => setTab(normalizeTab(k))}
-        items={[
+        items={(onlyConsistency ? [
+          {
+            key: 'consistency',
+            label: (
+              <Space size={5}>
+                <SafetyCertificateOutlined />
+                <span>逻辑一致性体检</span>
+              </Space>
+            ),
+            children: renderConsistencyTab(),
+          },
+        ] : [
           {
             key: 'deduce',
             label: (
@@ -919,7 +959,7 @@ export default function M2ControlDrawer({
             ),
             children: renderConsistencyTab(),
           },
-        ]}
+        ])}
       />
     </EditorBottomDock>
   );

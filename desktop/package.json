@@ -1,6 +1,6 @@
 {
   "name": "libai-desktop",
-  "version": "1.0.71",
+  "version": "1.0.72",
   "private": true,
   "description": "梨白 · 笔最好使 — AI 小说创作工作台桌面端",
   "type": "module",
@@ -10,6 +10,7 @@
     "smoke": "electron . --smoke",
     "smoke:built": "npm --prefix ../ui-frontend run build && electron . --smoke",
     "verify:pdf-lazy": "node verify-pdf-lazy.mjs",
+    "test": "node --test \"tests/*.test.mjs\"",
     "build": "electron-builder"
   },
   "dependencies": {
@@ -36,6 +37,7 @@
       "windowOpenPolicy.mjs",
       "shortcutPolicy.mjs",
       "pdfProxyPolicy.mjs",
+      "extensions.mjs",
       "assets/**/*"
     ],
     "extraResources": [

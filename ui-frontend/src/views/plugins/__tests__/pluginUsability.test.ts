@@ -71,11 +71,12 @@ describe('插件可用性判定（事实驱动，T-093）', () => {
     expect(u.reason).toContain('转换成等效插件');
   });
 
-  it('既没工具也没界面 ⇒ 不可用，且被过滤掉（页面上不出现）', () => {
+  it('既没工具也没界面 ⇒ 不可用，但仍上屏（标明原因、能卸载，不静默消失）', () => {
     const u = usabilityOf(EMPTY_PLUGIN);
     expect(u.scope).toBe('unusable');
     expect(u.label).toBe(PLUGIN_SCOPE_LABEL.unusable);
-    expect(filterDisplayableEntries(buildPluginEntries([EMPTY_PLUGIN]))).toEqual([]);
+    expect(filterDisplayableEntries(buildPluginEntries([EMPTY_PLUGIN])).map((e) => e.key))
+      .toEqual(['empty']);
   });
 
   it('纯技能插件必须可见：已安装 active、18 条 skill 能力不得被当成「不可用」过滤', () => {
@@ -96,11 +97,11 @@ describe('插件可用性判定（事实驱动，T-093）', () => {
     expect(resolvePluginUsability(facts).scope).toBe('unusable');
   });
 
-  it('清单只来自登记表：能用的三类留下，不可用的丢掉', () => {
+  it('清单只来自登记表：四类全上屏，不可用的标明原因不藏', () => {
     const entries = buildPluginEntries([TOOL_PLUGIN, EMPTY_PLUGIN, UI_PLUGIN, OTHER_SOFTWARE_PLUGIN]);
     expect(entries.map((e) => e.key)).toEqual(['tooling', 'empty', 'widget', 'foreign']);
     expect(filterDisplayableEntries(entries).map((e) => e.key))
-      .toEqual(['tooling', 'widget', 'foreign']);
+      .toEqual(['tooling', 'empty', 'widget', 'foreign']);
   });
 
   it('声明了本机命令的插件即使没启用也上屏，并说清是权限档不允许', () => {

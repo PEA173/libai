@@ -27,6 +27,11 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import aiosqlite
 
+from app.services.incubation_channel_guards import (
+    filter_cp_evidence,
+    is_no_cp_positioning,
+)
+
 logger = logging.getLogger(__name__)
 
 CRAWLER_DB_PATH_STR = None  # 延迟导入，避免循环依赖
@@ -653,6 +658,9 @@ async def build_market_cognition(
 ) -> Dict[str, Any]:
     """构建市场认知数据包（供 /api/incubate/market-cognition 与 AI 发散共用）。"""
     sl = _norm_story_length(story_length)
+    # 无CP定位：榜单展示书/对标书先剔 CP 向并明示（B线污染修复），统计口径不变
+    no_cp = is_no_cp_positioning(channel, category, genres or [], tags or [])
+    cp_removed_total = 0
     terms = _build_terms(channel, category, genres or [], tags or [])
     start = max(1, int(chapter_start or 1))
     end = max(start, min(30, int(chapter_end or 10)))
@@ -760,7 +768,11 @@ async def build_market_cognition(
                                "channel": use_channel,
                                "mode": "full" if platform == JJWXC_LIGHT_PLATFORM else ""})
             matched = [r for r in rows if _match_category(r, terms)]
-            picks = (matched or rows)[:5]
+            _pick_pool = matched or rows
+            if no_cp:
+                _pick_pool, _cp_removed = filter_cp_evidence(_pick_pool)
+                cp_removed_total += len(_cp_removed)
+            picks = _pick_pool[:5]
             if picks:
                 board_digest_lines.append(
                     f"- {label}（{d}，在榜 {len(rows)} 本，展示{'匹配定位' if matched else '榜单头部'}前 {len(picks)} 本）："
@@ -772,6 +784,9 @@ async def build_market_cognition(
                 trends.append(t)
 
         debut_stats, debut_rows = await _debut_stats(db, sl, terms, today, channel=channel)
+        if no_cp and debut_rows:
+            debut_rows, _cp_removed_debut = filter_cp_evidence(debut_rows)
+            cp_removed_total += len(_cp_removed_debut)
 
     # 男频晋江轻量参考：两榜合并去重（按 book_id，无 id 用书名），截断到总上限
     jjwxc_light_reference: Optional[Dict[str, Any]] = None
@@ -827,6 +842,11 @@ async def build_market_cognition(
         benchmark_meta, chap_warns = await _fetch_benchmark_chapters(books, start, end)
         warnings.extend(chap_warns)
 
+    if no_cp:
+        warnings.append(
+            f"无CP定位：榜单展示书与对标书已剔除 CP 向书目共 {cp_removed_total} 本，"
+            "剩余样本只借题材热度与非感情线结构；若样本为空则按无榜单证据处理，禁止编造。"
+        )
     ref = _build_market_reference(debut_stats if debut_stats.get("available") else {"top_categories": [], "top_tags": [], "top_risers": []}, {})
     pack: Dict[str, Any] = {
         "story_length": sl,
@@ -843,6 +863,7 @@ async def build_market_cognition(
             "jjwxc_light_reference": jjwxc_light_reference,
             "market_reference": ref,
             "warnings": warnings,
+            "cp_filter": {"no_cp": no_cp, "removed": cp_removed_total},
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "data_date": today.isoformat(),
             "note": "数据来自本地 crawler.db 的 daily_ranking_snapshots / ranking_books 与公开章节抓取；无平台官方接口数据时以实际日期标注",

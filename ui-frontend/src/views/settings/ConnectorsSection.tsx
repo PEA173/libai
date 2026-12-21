@@ -52,6 +52,7 @@ export default function ConnectorsSection() {
   const [busy, setBusy] = useState('');
   const [rootPath, setRootPath] = useState('');
   const [scopeKey, setScopeKey] = useState('global');
+  const [reassignTarget, setReassignTarget] = useState<Record<string, string>>({});
   const [direction, setDirection] = useState<ConnectorDirection>('read_only');
   const novels = useNovelStore((st) => st.novels);
   const loadNovels = useNovelStore((st) => st.loadNovels);
@@ -266,6 +267,48 @@ export default function ConnectorsSection() {
             <Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
               {b.root_path}
             </Paragraph>
+            {b.scope_key !== 'global' ? (
+              <Space wrap style={{ marginTop: 8 }}>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  孵化转正式作品后，把笔记改挂到作品（文件随之迁移，内容不变）：
+                </Text>
+                <Select
+                  size="small"
+                  style={{ width: 220 }}
+                  placeholder="改挂到作品"
+                  aria-label="改挂目标作品"
+                  value={reassignTarget[b.id]}
+                  onChange={(v) => setReassignTarget((prev) => ({ ...prev, [b.id]: v }))}
+                  options={novels
+                    .filter((n) => `novel:${n.id}` !== b.scope_key)
+                    .map((n) => ({ value: `novel:${n.id}`, label: `作品《${n.title || '未命名'}》` }))}
+                />
+                <Button
+                  size="small"
+                  disabled={!reassignTarget[b.id]}
+                  loading={busy === `reassign-${b.id}`}
+                  onClick={() =>
+                    run(`reassign-${b.id}`, async () => {
+                      const to = reassignTarget[b.id];
+                      const label = novels.find((n) => `novel:${n.id}` === to)?.title || '';
+                      const r = await connectorsCenterApi.reassignScope(
+                        b.id, b.scope_key, to, label);
+                      if (!r.ok) throw new Error(
+                        r.reason === 'invalid_scope_pair'
+                          ? '该归属不能这样改挂（全局归属不参与改挂）'
+                          : `改挂失败：${r.reason || '后台未返回成功'}`);
+                      return `已改挂到作品，迁移笔记 ${r.moved?.length || 0} 篇`;
+                    })
+                  }
+                >
+                  改挂归属
+                </Button>
+              </Space>
+            ) : (
+              <Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
+                作者全局归属不参与改挂；要挂到某部作品请按作品归属重新绑定该文件夹。
+              </Text>
+            )}
           </Card>
         ))
       )}

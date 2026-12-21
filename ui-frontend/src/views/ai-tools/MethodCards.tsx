@@ -194,7 +194,13 @@ export default function MethodCards({ initialSourceId = null }: { initialSourceI
           okText: '知道了',
         });
       }
-      message.success(`《${out.source_title}》${parts.join('，')}`);
+      if (s.cards_new === 0 && (s.chunks_failed > 0 || s.chunks_empty > 0)) {
+        message.warning(`《${out.source_title}》这次没提炼出可用卡：${parts.join('，')}`);
+      } else if (s.cards_new > 0 && !out.persisted) {
+        message.warning(`《${out.source_title}》提炼出 ${s.cards_new} 张卡但没落库，请重试`);
+      } else {
+        message.success(`《${out.source_title}》${parts.join('，')}`);
+      }
       await Promise.all([loadAll(), runEstimate()]);
     } catch (e: any) {
       setError(`提炼失败：${apiReason(e)}`);
@@ -252,7 +258,8 @@ export default function MethodCards({ initialSourceId = null }: { initialSourceI
     // 未展开就先展开：没看过原文证据的确认不算确认
     if (!expanded.includes(card.id)) { expand(card.id); return; }
     try {
-      await methodCardsApi.resolve(card.id, decision, reason);
+      const out = await methodCardsApi.resolve(card.id, decision, reason);
+      if (!out?.id) throw new Error('后端没回裁决结果');
       message.success(decision === 'confirmed' ? `「${card.title}」已确认` : `「${card.title}」已驳回`);
       if (decision === 'rejected') { setRejectingId(null); setRejectReason(''); }
       await loadAll();
@@ -265,6 +272,7 @@ export default function MethodCards({ initialSourceId = null }: { initialSourceI
   const doPromote = async (card: MethodCard) => {
     try {
       const out = await methodCardsApi.promote(card.id);
+      if (!out?.skill_name) throw new Error('后端没回技能名，登记未确认');
       message.success(`已登记为技能 ${out.skill_name}`);
       await loadAll();
     } catch (e: any) {

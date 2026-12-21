@@ -114,5 +114,5 @@ def run_micro_aesthetic_check(
             'aesthetic_score': audit_result["aesthetic_score"]
         },
         'actionable_suggestions': audit_result["actionable_suggestions"],
-        'summary': f"微观文字美学审读: {status.upper()} (美学健康分: {audit_result['aesthetic_score']}, 发现 {len(findings)} 项优化点)"
+        'summary': f"微观文字美学审读: {status.upper()} (美学健康分: {audit_result['aesthetic_score'] if audit_result['aesthetic_score'] is not None else '数据不足不评分'}, 发现 {len(findings)} 项优化点)"
     }

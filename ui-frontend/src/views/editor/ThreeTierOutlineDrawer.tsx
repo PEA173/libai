@@ -23,10 +23,7 @@ import {
   CompassOutlined,
   BookOutlined,
   BranchesOutlined,
-  DeploymentUnitOutlined,
-  RadarChartOutlined,
   ProjectOutlined,
-  HistoryOutlined,
   UnorderedListOutlined,
   FileAddOutlined,
   SwapOutlined,
@@ -87,13 +84,23 @@ export interface ThreeTierOutlineData {
   updatedAt: string;
 }
 
+/** 后端三层大纲返回 snake_case，前端类型是 camelCase：递归归一，否则细纲整面空白（D线真跑实证） */
+function normalizeOutlineKeys(v: any): any {
+  if (Array.isArray(v)) return v.map(normalizeOutlineKeys);
+  if (v && typeof v === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, val] of Object.entries(v)) {
+      out[k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase())] = normalizeOutlineKeys(val);
+    }
+    return out;
+  }
+  return v;
+}
+
 interface Props {
   open: boolean;
   onClose: () => void;
   novelId: string | number;
-  onOpenCausalityHealing?: () => void;
-  onOpenBattleChoreographer?: () => void;
-  onOpenDormantRadar?: () => void;
   onJumpToChapter?: (chapterNumber: number, keyword?: string) => void;
   /** 将本章因果大纲提纲一键插入至编辑器开头，作为码字脚手架 */
   onInsertOutlinePrompt?: (promptText: string) => void;
@@ -103,9 +110,6 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
   open,
   onClose,
   novelId,
-  onOpenCausalityHealing,
-  onOpenBattleChoreographer,
-  onOpenDormantRadar,
   onJumpToChapter,
   onInsertOutlinePrompt,
 }) => {
@@ -114,8 +118,9 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
   const [verifyReport, setVerifyReport] = useState<any>(null);
   const [generatingChunkId, setGeneratingChunkId] = useState<string | null>(null);
 
-  // 视图模式：tree (层级大纲) | kanban (拖拽看板) | timeline (时序轴) | branches (推演分支树)
-  const [viewMode, setViewMode] = useState<'tree' | 'kanban' | 'timeline' | 'branches'>('tree');
+  // 视图模式：tree (层级大纲) | kanban (拖拽看板) | branches (推演分支树)
+  // 故事时序轴已下线（时间线只留时间线抽屉）
+  const [viewMode, setViewMode] = useState<'tree' | 'kanban' | 'branches'>('tree');
   const [activeVolumeIdx, setActiveVolumeIdx] = useState<number>(1);
   const [draggedChapter, setDraggedChapter] = useState<{
     sourceVolumeIdx: number;
@@ -301,12 +306,15 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
     setLoading(true);
     try {
       const res: any = await client.get(`/creative/three-tier-outline/${novelId}`);
-      if (res?.data?.data) {
-        setPlan(res.data.data);
+      // client 拦截器已解包一层：负载在 res.data，不是 res.data.data（D线真跑细纲空白根因）
+      const planData = res?.data?.data ?? res?.data;
+      if (planData?.volumes) {
+        setPlan(normalizeOutlineKeys(planData));
       }
       const rep: any = await client.get(`/creative/three-tier-outline/verify/${novelId}`);
-      if (rep?.data?.data) {
-        setVerifyReport(rep.data.data);
+      const repData = rep?.data?.data ?? rep?.data;
+      if (repData) {
+        setVerifyReport(repData);
       }
     } catch {
       // 降级兜底
@@ -350,7 +358,11 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
   const handleSave = async () => {
     if (!plan) return;
     try {
-      await client.post('/creative/three-tier-outline/save', plan);
+      const res: any = await client.post('/creative/three-tier-outline/save', plan);
+      if (res?.data?.saved === false || res?.saved === false) {
+        message.error('保存大纲失败（后端未落库），请重试');
+        return;
+      }
       message.success('三层因果大纲已成功保存！');
       loadData();
     } catch {
@@ -368,51 +380,23 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
         <Space>
           <ApartmentOutlined style={{ color: 'var(--ds-accent)' }} />
           <span style={{ fontWeight: 700, fontSize: 14 }}>三层大纲规划</span>
-          <Tag color="cyan">不足 1 闭环</Tag>
         </Space>
       }
       extra={
         <Space size={6}>
-          {onOpenCausalityHealing && (
-            <Button
-              size="small"
-              icon={<BranchesOutlined />}
-              onClick={onOpenCausalityHealing}
-              style={{ color: 'var(--ds-accent)' }}
-            >
-              暗线自愈
-            </Button>
-          )}
-          {onOpenBattleChoreographer && (
-            <Button
-              size="small"
-              icon={<DeploymentUnitOutlined />}
-              onClick={onOpenBattleChoreographer}
-              style={{ color: 'var(--ds-accent)' }}
-            >
-              决战多线
-            </Button>
-          )}
-          {onOpenDormantRadar && (
-            <Button
-              size="small"
-              icon={<RadarChartOutlined />}
-              onClick={onOpenDormantRadar}
-              style={{ color: 'var(--ds-accent)' }}
-            >
-              休眠雷达
-            </Button>
-          )}
           <Button size="small" icon={<ReloadOutlined />} onClick={loadData}>
             刷新
           </Button>
-          <Button size="small" type="primary" icon={<SaveOutlined />} onClick={handleSave}>
+          <Button size="small" type="primary" icon={<SaveOutlined />} disabled={!plan} onClick={handleSave}>
             保存全案
           </Button>
         </Space>
       }
     >
       <Spin spinning={loading}>
+        {!loading && !plan && (
+          <Empty description="暂无三层大纲数据：先在「大纲」里写总纲，或点刷新重试。篇幅反推：总字数 ÷ 单章字数 = 章数，约 30 章一卷、8 章一个剧情块。" />
+        )}
         {plan && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {/* 顶层健康度与因果闭环看板 */}
@@ -457,7 +441,7 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
               />
             </div>
 
-            {/* 视图模式切换：大纲 | 看板 | 时序轴 */}
+            {/* 视图模式切换：大纲 | 看板 | 分支树 */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <Radio.Group
                 value={viewMode}
@@ -473,10 +457,6 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
                   <ProjectOutlined style={{ marginRight: 4 }} />
                   情节拖拽看板
                 </Radio.Button>
-                <Radio.Button value="timeline">
-                  <HistoryOutlined style={{ marginRight: 4 }} />
-                  故事时序轴
-                </Radio.Button>
                 <Radio.Button value="branches">
                   <BranchesOutlined style={{ marginRight: 4 }} />
                   平行推演分支树
@@ -485,8 +465,6 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
               <span style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>
                 {viewMode === 'kanban'
                   ? '按剧情块泳道排列，拖拽卡片调整因果归属'
-                  : viewMode === 'timeline'
-                  ? '长篇章节起承转合与伏笔时序流水线'
                   : viewMode === 'branches'
                   ? '平行世界多线推演，正文快照无损切换'
                   : '全书三层因果嵌套总览'}
@@ -845,129 +823,7 @@ export const ThreeTierOutlineDrawer: React.FC<Props> = ({
               </div>
             )}
 
-            {/* ================= 模式 3：故事因果时序轴 (Timeline View) ================= */}
-            {viewMode === 'timeline' && (
-              <div style={{ padding: '8px 12px' }}>
-                {(() => {
-                  const allTimelineChapters: Array<{
-                    volTitle: string;
-                    chunkName: string;
-                    chapter: ChapterCausalSentence;
-                  }> = [];
-
-                  plan.volumes.forEach((v) => {
-                    v.chunks.forEach((c) => {
-                      c.chapters?.forEach((ch) => {
-                        allTimelineChapters.push({
-                          volTitle: v.volumeTitle,
-                          chunkName: c.chunkName,
-                          chapter: ch,
-                        });
-                      });
-                    });
-                  });
-
-                  if (allTimelineChapters.length === 0) {
-                    return (
-                      <div style={{ textAlign: 'center', color: 'var(--ds-text-muted)', padding: 32 }}>
-                        暂无章节因果时序数据
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <Timeline
-                      mode="start"
-                      items={allTimelineChapters.map((item) => ({
-                        color: item.chapter.isCompleted ? 'green' : 'blue',
-                        content: (
-                          <div
-                            key={`tl_${item.chapter.chapterIndex}`}
-                            style={{
-                              padding: '10px 14px',
-                              background: 'var(--ds-card-bg)',
-                              borderRadius: 8,
-                              border: '1px solid var(--ds-border)',
-                              marginBottom: 8,
-                            }}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <Space>
-                                <strong style={{ fontSize: 13, color: 'var(--ds-text-primary)' }}>
-                                  {item.chapter.chapterTitle}
-                                </strong>
-                                <Tag color="purple" style={{ fontSize: 10 }}>
-                                  {item.volTitle}
-                                </Tag>
-                                <Tag color="geekblue" style={{ fontSize: 10 }}>
-                                  {item.chunkName}
-                                </Tag>
-                              </Space>
-                              <Space size={6}>
-                                {onInsertOutlinePrompt && (
-                                  <Button
-                                    size="small"
-                                    icon={<FileAddOutlined />}
-                                    onClick={() => {
-                                      const text = [
-                                        `【第${item.chapter.chapterIndex}章 ${item.chapter.chapterTitle} · 提纲脚手架】`,
-                                        item.chapter.causalStatement ? `因果目标：${item.chapter.causalStatement}` : '',
-                                        item.chapter.incident ? `起因：${item.chapter.incident}` : '',
-                                        item.chapter.confrontation ? `对抗：${item.chapter.confrontation}` : '',
-                                        item.chapter.result ? `结果：${item.chapter.result}` : '',
-                                        item.chapter.hook ? `留钩：${item.chapter.hook}` : '',
-                                        item.chapter.povCharacter ? `视角：${item.chapter.povCharacter}` : '',
-                                      ].filter(Boolean).join('\n');
-                                      onInsertOutlinePrompt(text);
-                                      message.success('已将本章大纲提纲插入正文');
-                                    }}
-                                  >
-                                    插入提纲
-                                  </Button>
-                                )}
-                                {onJumpToChapter && (
-                                  <Button
-                                    size="small"
-                                    icon={<CompassOutlined />}
-                                    onClick={() => onJumpToChapter(item.chapter.chapterIndex, item.chapter.chapterTitle)}
-                                  >
-                                    定位正文
-                                  </Button>
-                                )}
-                              </Space>
-                            </div>
-
-                            <div style={{ fontSize: 12, color: 'var(--ds-success)', fontWeight: 600, marginTop: 4 }}>
-                              ⚡ 因果结果：{item.chapter.causalStatement}
-                            </div>
-
-                            {item.chapter.incident && (
-                              <div style={{ fontSize: 11, color: 'var(--ds-text-secondary)', marginTop: 2 }}>
-                                🔹 起因触机：{item.chapter.incident}
-                              </div>
-                            )}
-
-                            {item.chapter.confrontation && (
-                              <div style={{ fontSize: 11, color: 'var(--ds-text-secondary)', marginTop: 2 }}>
-                                ⚔️ 冲突交锋：{item.chapter.confrontation}
-                              </div>
-                            )}
-
-                            {item.chapter.hook && (
-                              <div style={{ fontSize: 11, color: 'var(--ds-text-muted)', marginTop: 2 }}>
-                                🎣 章末留钩：{item.chapter.hook}
-                              </div>
-                            )}
-                          </div>
-                        ),
-                      }))}
-                    />
-                  );
-                })()}
-              </div>
-            )}
-
-            {/* ================= 模式 4：平行剧情推演分支树 (Branches View) ================= */}
+            {/* ================= 模式 3：平行剧情推演分支树 (Branches View) ================= */}
             {viewMode === 'branches' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div

@@ -1,22 +1,20 @@
 /**
  * SecurityInfoPopover.tsx — 对标 Chrome / Edge 的网站信息与安全标识弹窗
  *
- * 点击地址栏锁标时展开，展示协议信息，并提供「在系统默认浏览器中打开」等快捷操作。
+ * 点击地址栏锁标时展开，展示协议信息。用系统浏览器打开当前页的入口在工具栏拼图旁（单一入口，这里不重复放）。
  * 本应用拿不到证书链与 TLS 版本，只报地址栏协议本身，不编造证书有效性。
  */
 
 import React from 'react';
-import { Button, Popover, Tooltip, message } from 'antd';
+import { Button, Popover, message } from 'antd';
 import {
   CheckCircleFilled,
   ExclamationCircleFilled,
   GlobalOutlined,
   LockFilled,
   CopyOutlined,
-  ExportOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
-import { webBrowserApi } from '@/api/webBrowser';
 
 export interface SecurityInfoPopoverProps {
   url: string;
@@ -47,14 +45,6 @@ export default function SecurityInfoPopover({ url, children }: SecurityInfoPopov
       .writeText(url)
       .then(() => message.success('已复制网址到剪贴板'))
       .catch(() => message.error('复制失败'));
-  };
-
-  const openInSystemBrowser = () => {
-    if (!url || isBlank) return;
-    webBrowserApi
-      .openExternal(url)
-      .then(() => message.success('已调用系统默认浏览器打开'))
-      .catch((err) => message.error(`打开失败: ${err?.message || err}`));
   };
 
   const content = isBlank ? (
@@ -127,16 +117,6 @@ export default function SecurityInfoPopover({ url, children }: SecurityInfoPopov
         >
           复制完整网址
         </Button>
-        <Tooltip title="在 Windows 默认外部浏览器 (Edge / Chrome) 中打开">
-          <Button
-            size="small"
-            icon={<ExportOutlined />}
-            onClick={openInSystemBrowser}
-            style={{ justifyContent: 'flex-start', textAlign: 'left', fontSize: 12 }}
-          >
-            在外部浏览器中打开
-          </Button>
-        </Tooltip>
       </div>
     </div>
   );

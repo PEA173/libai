@@ -19,13 +19,14 @@ interface EmptyIncubationStateProps {
 
 export const EmptyIncubationState: React.FC<EmptyIncubationStateProps> = ({ isDark, filtered, onCreate }) =>
   filtered ? (
-    <EmptyState icon="lightbulb" title="当前筛选下没有孵化项目" size="compact" />
+    <EmptyState className="ds-empty-state-fill" icon="lightbulb" title="当前筛选下没有孵化项目" size="compact" />
   ) : (
     <EmptyState
+      className="ds-empty-state-fill"
       size="compact"
       icon="lightbulb"
       title="从一个想法开始你的作品"
-      description="选参考书定方向，在工作区里打磨世界观、人设与大纲，定稿后立项开写。"
+      description="长篇：选参考书定方向，打磨世界观、人设与大纲，定稿后立项开写。短篇：定标题导语后直接生成完整成稿。"
       action={<CreateProjectButton isDark={isDark} onCreated={onCreate} />}
     />
   );

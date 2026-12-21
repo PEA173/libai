@@ -549,12 +549,19 @@ def run_guards(
         if "findings" in result:
             all_findings.extend(result["findings"])
 
-    avg_score = total_score / len(results) if results else 0
+    # 平均分只算真给了分的守卫并按各自满分归一；旧版除以守卫总数，
+    # 没给分的守卫被当 0 分拉低总分，还出现 24 分却 PASS 的自相矛盾。
+    scored = [r for r in results if isinstance(r.get("score"), (int, float))]
+    avg_score = (
+        sum(float(r["score"]) / float(r.get("max_score", 100) or 100) * 100 for r in scored) / len(scored)
+        if scored else 0
+    )
 
     statuses = [r.get("status", "pass") for r in results]
-    if "fail" in statuses:
+    finding_levels = [f.get("level") for f in all_findings]
+    if "fail" in statuses or "error" in finding_levels or (scored and avg_score < 40):
         overall_status = "fail"
-    elif "warning" in statuses:
+    elif "warning" in statuses or "warning" in finding_levels or (scored and avg_score < 70):
         overall_status = "warning"
     else:
         overall_status = "pass"
@@ -575,7 +582,7 @@ def run_guards(
             "warning": len([f for f in all_findings if f.get("level") == "warning"]),
             "info": len([f for f in all_findings if f.get("level") == "info"]),
         },
-        "summary": f"Guard检查: {overall_status.upper()} ({len(results)}个Guard, 平均分{avg_score:.1f}/100)",
+        "summary": f"本地规则体检: {overall_status.upper()}（{len(results)}项规则，参考分{avg_score:.1f}/100；只查机械项，不等于质量结论）",
     }
 
 

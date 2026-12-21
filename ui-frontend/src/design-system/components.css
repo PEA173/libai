@@ -1151,8 +1151,8 @@ header .ant-badge { display: inline-flex; align-items: center; }
   /* 68px 时图标+关闭×吃掉大半，标题只剩 1 字（2026-12-19 排查）；92px 至少露 2-3 字，
      再放不下走横滚 + ▼ 列表 */
   min-width: 92px;
-  /* C-06：标签上限 260→200，关闭 × 不再离标题老远 */
-  max-width: 200px;
+  /* C-06：标签上限 260→200→164，关闭 × 不再离标题老远（边角批3） */
+  max-width: 164px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1562,6 +1562,11 @@ html.ds-resizing *::after {
    主区 default 上下 24px，卡内/窄栏 compact 上下 16px。 */
 .ds-empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: var(--ds-space-6) var(--ds-space-6); text-align: center; }
 .ds-empty-state-compact { padding: var(--ds-space-4) var(--ds-space-3); }
+/* 边角批1 第11项：整页空态在剩余高度里居中，不贴工具栏下方留大半屏空白。
+   只给高度下限（随视口收），不套大白卡、不撑满屏。 */
+.ds-empty-state-fill { min-height: min(52vh, 520px); width: 100%; box-sizing: border-box; }
+/* 卡内空态（learning 来源列表）：下限收一档，不把卡撑成大白卡 */
+.ds-empty-state-fill-card { min-height: 260px; width: 100%; box-sizing: border-box; }
 .ds-empty-icon { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; background: var(--ds-bg-subtle); }
 .ds-empty-state-compact .ds-empty-icon { width: 36px; height: 36px; }
 .ds-empty-title { font-size: var(--ds-text-tier-body); font-weight: var(--ds-weight-medium); color: var(--ds-text-primary); margin: var(--ds-space-2) 0 0; line-height: var(--ds-leading-ui); }
@@ -2023,6 +2028,17 @@ html.ds-resizing *::after {
   box-shadow: var(--ds-edge-highlight), var(--ds-shadow-floating);
   opacity: 0.58;
   transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+  /* 窄窗不裁字：胶囊钳在视口内，按钮不挤压，标题省略号截断 */
+  max-width: calc(100vw - 32px);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ds-zen-chrome::-webkit-scrollbar { display: none; }
+.ds-zen-chrome .ant-btn { flex-shrink: 0; white-space: nowrap; }
+/* 桌面版窗口按钮（— □ ×）在右上角，沉浸胶囊下移避让，不压窗口按钮 */
+[data-electron-shell='true'] .ds-zen-chrome {
+  top: 52px;
 }
 .ds-zen-chrome:hover,
 .ds-zen-chrome:focus-within {
@@ -2346,9 +2362,13 @@ html.ds-resizing *::after {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex-shrink: 1;
+  /* 边角批1 第17项：右侧簇只许面包屑收缩，动作簇/命令入口不许被压截
+     （原 flex-shrink:1 把「本页技能」压到只剩「本」）；标签条 flex:1 先收缩横滚。 */
+  flex: 0 1 auto;
   padding-left: 8px;
 }
+.ds-editor-tabrow-right .ds-breadcrumb { flex: 0 1 auto; min-width: 0; }
+.ds-editor-tabrow-right .ds-command-center { flex-shrink: 0; }
 /* P0-1 补完：页面动作行并入标签行右侧（MainLayout mergeActions 分支）。
    动作簇可横滚（隐藏滚动条，标签条同例）：窄宽时按钮不压扁、不换行，
    全部入口仍可达；标签条先收缩到下限再轮到动作簇滚动。 */
@@ -2362,18 +2382,26 @@ html.ds-resizing *::after {
   scrollbar-width: none;
 }
 .ds-tabrow-actions::-webkit-scrollbar { display: none; }
+.ds-tabrow-actions { flex-shrink: 0; }
+.ds-tabrow-actions > * { flex-shrink: 0; }
 .ds-tabrow-actions .ds-toolbar-host { flex-shrink: 0; }
 .ds-tabrow-actions button { flex-shrink: 0; white-space: nowrap; }
-/* 多级面包屑并入标签行右侧：小字次级色，窄宽先省略自己不挤标签 */
+/* 多级面包屑并入标签行右侧：小字次级色，窄宽先省略自己不挤标签。
+   边角批1 第17项：各段 min-width:0 才肯收缩省略（flex 项默认 min-width:auto
+   会把整段撑住挤截相邻的「本页技能」/搜索钮，rag 页实测）。 */
 .ds-editor-tabrow .ds-breadcrumb { min-width: 0; overflow: hidden; }
 .ds-editor-tabrow .ds-breadcrumb-item,
-.ds-editor-tabrow .ds-breadcrumb-current {
+.ds-editor-tabrow .ds-breadcrumb-current,
+.ds-editor-tabrow .ds-breadcrumb-obj {
   font-size: var(--ds-text-caption);
   font-weight: var(--ds-weight-regular);
   color: var(--ds-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
+.ds-editor-tabrow .ds-breadcrumb-current { flex: 0 1 auto; }
+.ds-editor-tabrow .ds-breadcrumb-item { flex: 0 2 auto; }
 
 /* 编辑区第二行：面包屑（左）+ 页面动作宿主（右）
    高度 32px 与标签行等高（双行等高、全站每页一致）。
@@ -2606,7 +2634,10 @@ html.ds-resizing *::after {
 }
 .ProseMirror p {
   content-visibility: auto;
-  contain-intrinsic-size: auto 2.5em;
+  /* 估高宁高勿低：2.5em≈45px 远低于真实段高（2-3 行≈80-114px），
+     scrollHeight 被低估，滚到「底」时最后一行还半截压在体检条上；
+     4.5em≈81px 接近平均段高，高估只会让底部多留白，不遮字 */
+  contain-intrinsic-size: auto 4.5em;
   text-indent: 2em;
   margin-bottom: 0.75em;
 }
@@ -3014,9 +3045,30 @@ html:not([data-theme='dark']) .ant-alert-info .ant-alert-icon {
 .ds-bookshelf-filter-bar .ds-pill-switcher-item { padding: 5px 10px; gap: 4px; }
 .ds-bookshelf-filter-bar .ant-segmented-item-label { padding: 0 9px; }
 
-/* 书架筛选行窄宽：整行改两段（筛选段/动作段右对齐），胶囊不许挤成竖排字 */
+/* 书架筛选行窄宽（边角批1 第10项）：保持一行骨架——左组内部换行（分类胶囊掉到
+   第二行靠左），右组（排序/多书并行/回收站）留在第一行右端与页头右边缘对齐，
+   不再整行改纵向让右组独占第二行靠右成孤行。胶囊不许挤成竖排字。 */
 @media (max-width: 1420px) {
-  .ds-bookshelf-filter-bar { flex-direction: column; align-items: stretch !important; }
+  .ds-bookshelf-filter-bar { flex-wrap: nowrap !important; align-items: flex-start !important; }
   .ds-bookshelf-filter-left { flex-wrap: wrap !important; row-gap: 8px; }
-  .ds-bookshelf-filter-bar > div:last-child { align-self: flex-end; }
+  .ds-bookshelf-filter-right { flex-shrink: 0; padding-top: 1px; }
+}
+
+/* 边角批3 P2：Input.Search 拼接处双圆角/双边框凹口——输入框右端与搜索钮左端拉直、边框合一 */
+.ant-input-search .ant-input-affix-wrapper,
+.ant-input-search > .ant-input {
+  border-start-end-radius: 0 !important;
+  border-end-end-radius: 0 !important;
+}
+.ant-input-search .ant-input-group-addon .ant-btn,
+.ant-input-search .ant-input-search-button {
+  border-start-start-radius: 0 !important;
+  border-end-start-radius: 0 !important;
+  margin-inline-start: -1px;
+}
+/* 边角批3 P2：Select 清除 × 过小（12px）放大命中区 */
+.ant-select .ant-select-clear {
+  width: 18px; height: 18px; margin-top: -9px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px;
 }

@@ -45,11 +45,18 @@ from app.services import provider_sync
 # T-276：本机视觉引擎（llama-server 边车）的托管探针 —— 模块导入即注册退出钩子
 from app.services import vision_engine
 from app.core.narrative_engine import NarrativeEngine, STAGE_SETS
+from app.core.continuation_quality import (
+    PROMPT_DISCIPLINE as _CONTINUATION_DISCIPLINE,
+    check_continuation_quality,
+)
 # T-013c: 入口 → 档位「水源」。开关关闭（默认）时恒返回 None = global，行为逐位不变。
 from app.core.agent_tier import tier_for_entry
 from app.core.session_journal import new_session_id
 from app.core.fusion_quality import (
     build_fusion_ask_prompt,
+    build_fusion_degraded_notice,
+    build_fusion_supplement_prompt,
+    false_readthrough_issues,
     plan_fusion_stage1_retry,
     validate_fusion_stage1,
 )
@@ -95,17 +102,33 @@ def _build_web_search_evidence_header() -> str:
     return build_web_search_evidence_header()
 
 
-async def _call_llm_resolved(messages: list, model: str = "", provider: str = "", **kwargs):
-    """动态解析模型凭证与供应商，杜绝硬编码 deepseek 导致的密钥/地址不匹配"""
+async def _call_llm_resolved_with_meta(messages: list, model: str = "", provider: str = "", **kwargs):
+    """同 _call_llm_resolved，但连同解析后的实际 (provider, model) 一并返回。
+
+    长篇残留线C：请求模型默认值（如 qwen2.5:7b）常被解析器改道到配置里的
+    实际模型，端点再回显 request.model 就是假回显、误导排查。凡是要在响应里
+    报模型名的端点必须用本函数报实际值。
+    """
     _prov, _m_id, _a_key, _b_url, _ = validate_and_resolve_model(model_id=model, provider=provider)
-    return await call_llm(
+    actual_provider = _prov or "deepseek"
+    actual_model = _m_id or DEFAULT_MODEL
+    text = await call_llm(
         messages,
-        model=_m_id or DEFAULT_MODEL,
-        provider=_prov or "deepseek",
+        model=actual_model,
+        provider=actual_provider,
         api_key=_a_key,
         base_url=_b_url,
         **kwargs,
     )
+    return text, actual_provider, actual_model
+
+
+async def _call_llm_resolved(messages: list, model: str = "", provider: str = "", **kwargs):
+    """动态解析模型凭证与供应商，杜绝硬编码 deepseek 导致的密钥/地址不匹配"""
+    text, _prov, _model = await _call_llm_resolved_with_meta(
+        messages, model=model, provider=provider, **kwargs
+    )
+    return text
 
 
 # ---------- 创作库 → AI-Reader 桥接自动同步（知识库/全文检索数据源保鲜） ----------
@@ -642,6 +665,18 @@ async def _assess_answer_quality(user_message: str, answer: str) -> dict:
                 for v in blocked[:8]
             ],
         }
+        _wc_obs = _chapter_word_count_check(_clean_um, answer)
+        if _wc_obs.get("applicable"):
+            payload["word_count_check"] = _wc_obs
+            if not _wc_obs.get("ok"):
+                payload["issues"] = list(payload.get("issues") or []) + [{
+                    "validator": "chapter_word_count",
+                    "severity": "MAJOR",
+                    "message": str(_wc_obs.get("message") or "")[:200],
+                }]
+                payload["issue_count"] = int(payload.get("issue_count") or 0) + 1
+                if payload.get("decision") == "PASS":
+                    payload["decision"] = "PARTIAL"
         if blocked:
             logger.warning(
                 "[AnswerQuality/observe] decision=%s blocker=%s major=%s（未改写）: %s",
@@ -1078,6 +1113,56 @@ async def _repair_answer_once(user_message: str, answer: str, report) -> str:
     return str(text or "").strip()
 
 
+def _chapter_word_count_check(user_message: str, answer: str) -> dict:
+    """开篇/章节字数机械核（B线：宣称每章1800-2200实际三章共约1500）。
+
+    纯规则计数，不调模型；核查自身异常时 fail-open（available=False），
+    不能因为计数器坏了拦死对话。
+    """
+    try:
+        from app.services.prose_quality_gate import check_chapter_word_claim
+
+        return check_chapter_word_claim(user_message or "", answer or "")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[WordCountGate] 机械核失败，按未核处理: %s", e)
+        return {"applicable": False, "ok": True, "issues": [], "message": "",
+                "error": str(e)[:200]}
+
+
+def _word_count_mismatch_payload(answer: str, check: dict) -> dict:
+    """宣称与实际不符：拦截虚假达标宣称，附机械核注脚明示后才允许提交。
+
+    不烧模型修复（整章重写既慢又可能截断），也不静默放行——提交的文本
+    末尾带系统机械计数与「未达标」结论，用户看到的达标宣称被当场纠正。
+    """
+    footer = "\n\n---\n【系统字数机械核】" + str(check.get("message") or "")
+    return {
+        "available": True,
+        "mode": "enforce",
+        "rewritten": True,
+        "decision": "PARTIAL",
+        "gate_decision": "WORD_COUNT_MISMATCH",
+        "allow_commit": True,
+        "commit_action": "commit_repaired",
+        "disclaimer": "字数宣称与机械计数不符，已附机械核注脚，未达标。",
+        "block_reason": "",
+        "blocker_count": 0,
+        "major_count": 1,
+        "minor_count": 0,
+        "repair_count": 0,
+        "issue_count": 1,
+        "issues": [{
+            "validator": "chapter_word_count",
+            "severity": "major",
+            "message": str(check.get("message") or "")[:300],
+        }],
+        "severe": False,
+        "repaired": True,
+        "repaired_answer": (answer or "").rstrip() + footer,
+        "word_count_check": check,
+    }
+
+
 async def _assess_answer_quality_enforced(
     user_message: str,
     answer: str,
@@ -1140,6 +1225,13 @@ async def _assess_answer_quality_enforced(
     )
 
     if result.allow_commit:
+        _wc_check = _chapter_word_count_check(_clean_um_enf, answer)
+        if _wc_check.get("applicable") and not _wc_check.get("ok"):
+            logger.warning(
+                "[WordCountGate] 字数宣称与实际不符，附机械核注脚明示: %s",
+                _wc_check.get("message", "")[:160],
+            )
+            return _word_count_mismatch_payload(answer, _wc_check)
         guard = await _run_proseforge_guards(user_message, answer)
         result = enforcement.merge_guard_result(result, guard)
         logger.info(
@@ -1773,6 +1865,7 @@ async def ai_continue_write(request: ContinueWriteRequest):
                     f"- 禁止使用排比句式堆砌、禁止空洞的抒情议论。\n"
                     f"- 对话必须有具体的人物动作、微表情、潜台词，禁止纯对话堆叠。\n"
                     f"- 场景描写必须使用低维感官（触觉、温差、气味、特定痛觉），禁止空泛的环境描写。\n"
+                    + _CONTINUATION_DISCIPLINE
                 )
             },
             {
@@ -1781,8 +1874,13 @@ async def ai_continue_write(request: ContinueWriteRequest):
             }
         ]
 
-        continued_text = await _call_llm_resolved(messages, model=request.model, enable_thinking=request.enable_thinking)
+        continued_text, actual_provider, actual_model = await _call_llm_resolved_with_meta(
+            messages, model=request.model, enable_thinking=request.enable_thinking
+        )
         word_count = len(continued_text)
+        # 爽点质检明示：免费化解压力/无兑现/编造前文不再静默放行，
+        # quality.passed=false 时调用方必须明示作者确认，不得当合格续写落稿。
+        quality = check_continuation_quality(request.context or "", continued_text)
 
         return {
             "code": 0,
@@ -1791,7 +1889,9 @@ async def ai_continue_write(request: ContinueWriteRequest):
                 "continued_text": continued_text,
                 "content": continued_text,
                 "word_count": word_count,
-                "model": request.model,
+                "model": actual_model,
+                "provider": actual_provider,
+                "quality": quality,
             }
         }
     except Exception as e:
@@ -1825,7 +1925,7 @@ async def ai_polish(request: PolishRequest):
             }
         ]
 
-        polished_text = await _call_llm_resolved(messages, model=request.model, enable_thinking=request.enable_thinking)
+        polished_text, actual_provider, actual_model = await _call_llm_resolved_with_meta(messages, model=request.model, enable_thinking=request.enable_thinking)
 
         changes = [f"优化了{focus_str}等方面"]
 
@@ -1837,7 +1937,8 @@ async def ai_polish(request: PolishRequest):
                 "content": polished_text,
                 "changes": changes,
                 "suggestions": changes,
-                "model": request.model,
+                "model": actual_model,
+                "provider": actual_provider,
             }
         }
     except Exception as e:
@@ -1880,7 +1981,7 @@ async def ai_optimize(request: OptimizeRequest):
             }
         ]
 
-        result = await _call_llm_resolved(messages, model=request.model, enable_thinking=request.enable_thinking)
+        result, actual_provider, actual_model = await _call_llm_resolved_with_meta(messages, model=request.model, enable_thinking=request.enable_thinking)
 
         return {
             "code": 0,
@@ -1890,7 +1991,8 @@ async def ai_optimize(request: OptimizeRequest):
                 "content": result,
                 "optimize_type": opt_type,
                 "suggestions": ["已根据要求完成优化"],
-                "model": request.model,
+                "model": actual_model,
+                "provider": actual_provider,
             }
         }
     except Exception as e:
@@ -1904,9 +2006,10 @@ def _audit_unavailable(reason: str, dimensions: List[str], model: Optional[str])
         "success": False,
         "available": False,
         "reason": reason,
-        "message": "暂无评分",
+        "message": "未评分（暂无评分）",
         "data": {
             "available": False,
+            "score_status": "unparsed",
             "reason": reason,
             "audit_results": [],
             "overall_score": None,
@@ -1989,13 +2092,13 @@ async def ai_audit(request: AuditRequest):
             }
         ]
 
-        result = await _call_llm_resolved(messages, model=request.model, temperature=0.3, enable_thinking=request.enable_thinking)
+        result, actual_provider, actual_model = await _call_llm_resolved_with_meta(messages, model=request.model, temperature=0.3, enable_thinking=request.enable_thinking)
 
         # 评分必须来自评审模型的真实返回：解析不出来就如实说「暂无评分」，
         # 不能按维度名 hash 凑一个 7~9 分——那会让用户以为 80 多分是真实评审结论。
         audit_results = _parse_audit_scores(result, check_dimensions)
         if not audit_results:
-            return _audit_unavailable("评审模型未返回可解析的评分", check_dimensions, request.model)
+            return _audit_unavailable("评审模型未返回可解析的评分", check_dimensions, actual_model)
 
         overall_score = sum(r["score"] for r in audit_results) / len(audit_results)
 
@@ -2005,10 +2108,12 @@ async def ai_audit(request: AuditRequest):
             "available": True,
             "data": {
                 "available": True,
+                "score_status": "parsed",
                 "audit_results": audit_results,
                 "overall_score": round(overall_score, 1),
                 "dimensions_checked": check_dimensions,
-                "model": request.model,
+                "model": actual_model,
+                "provider": actual_provider,
             }
         }
     except Exception as e:
@@ -2022,31 +2127,13 @@ async def ai_humanize(request: HumanizeRequest):
     - 基于 24 类中文 AI 写作痕迹模式进行双阶段审计重写
     - 返回 50 分制（5 维度）写作质量评分 + 审计日志 + 重写文本
     - 内置 JSON 安全解析兜底，LLM 输出异常时返回降级结果而非 500
-    - 支持 novel_id 参数：传入后自动从数据库拉取小说全部章节内容
+    - 正文不自动进模型：只处理调用方显式传入的 text，不按 novel_id 自动拉章节。
     """
     try:
         from app.core.humanizer import humanize_text
 
-        # 自动检测：如果传了 novel_id 但没传 text，自动拉取全文
         text_to_process = request.text or ""
         auto_loaded = False
-        if not text_to_process and request.novel_id:
-            from app.core.database import get_standalone_db
-            db = await get_standalone_db()
-            try:
-                async with db.execute(
-                    "SELECT content FROM chapters WHERE novel_id=? ORDER BY chapter_number ASC",
-                    (request.novel_id,),
-                ) as cursor:
-                    rows = await cursor.fetchall()
-                parts = []
-                for row in rows:
-                    if row[0]:
-                        parts.append(row[0])
-                text_to_process = "\n\n".join(parts)
-                auto_loaded = bool(text_to_process)
-            finally:
-                await db.close()
 
         if not text_to_process.strip():
             return {
@@ -2093,22 +2180,13 @@ async def ai_humanize(request: HumanizeRequest):
             "message": "success",
             "data": resp_data,
         }
+    except HTTPException:
+        raise
     except Exception as e:
+        # 铁律：失败不报成功、不编分数。原文未被处理，如实 502。
         import logging
         logging.error(f"[ai_humanize] 异常: {e}")
-        return {
-            "code": 0,
-            "message": "处理完成（降级模式）",
-            "data": {
-                "score": {"conciseness": 5, "flow": 5, "directness": 5, "rhythm": 5, "trust": 5},
-                "total_score": 25,
-                "audit_log": [{"pattern": "系统异常", "raw": "-", "fixed": "-", "reason": f"服务异常: {str(e)[:80]}"}],
-                "humanized_text": request.text or "",
-                "is_fallback": True,
-                "auto_loaded": False,
-                "style_preset": request.style_preset,
-            }
-        }
+        raise HTTPException(status_code=502, detail=f"去AI味处理失败，原文未改动：{str(e)[:120]}")
 
 
 @router.get("/models")
@@ -5227,6 +5305,8 @@ async def _ai_chat_stream_core(
                 and "请作为百书熔炉主控智能体" in (user_message or "")
             )
             _fusion_retried = False
+            _fusion_retry_count = 0
+            _fusion_degraded_issues: list = []
             # 阶段一「先讨论再出方案」：整轮是否调用过 ask_user_question（提问=真选项卡）
             _fusion_asked_user = False
             _fusion_questions: list = []
@@ -5917,23 +5997,28 @@ async def _ai_chat_stream_core(
                         if _phase == "step_start":
                             _dsh_step_answer_start = len(_dsh_answer_parts)
                         _step_usage = _dsh_evt.get("usage")
+                        if _phase == "step_end" and not isinstance(_step_usage, dict):
+                            # step 结束了却没带 usage：记账无从落，底栏会假 0，
+                            # 必须留痕（此前静默跳过，排查无门，2026-12-20）
+                            logger.warning(
+                                "[AI Stream] step_end 无 usage，本步不记账（model=%s）",
+                                model or "dsh",
+                            )
                         if _phase == "step_end" and isinstance(_step_usage, dict):
                             try:
-                                _raw_in = int(_step_usage.get("inputTokens") or _step_usage.get("prompt_tokens") or 0)
-                                _raw_out = int(_step_usage.get("outputTokens") or _step_usage.get("completion_tokens") or 0)
-                                _raw_cache_r = int(
-                                    _step_usage.get("cacheReadTokens")
-                                    or _step_usage.get("cacheRead")
-                                    or _step_usage.get("cached_tokens")
-                                    or 0
-                                )
-                                _raw_cache_w = int(_step_usage.get("cacheWriteTokens") or _step_usage.get("cacheWrite") or 0)
-                                _raw_total = int(_step_usage.get("totalTokens") or 0)
-                                # pi-ai 的 inputTokens 为未命中输入；若 totalTokens 大于 input+output 则补加 cacheRead/Write 为总输入
-                                if _raw_total > (_raw_in + _raw_out) and (_raw_cache_r > 0 or _raw_cache_w > 0):
-                                    _total_in = _raw_in + _raw_cache_r + _raw_cache_w
-                                else:
-                                    _total_in = max(_raw_in, _raw_cache_r)
+                                # 与 dsh_bridge.normalize_step_usage 同一口径（含 snake_case 变体，
+                                # 此前手写解析漏 input_tokens/output_tokens 会记成 0）
+                                from app.core.dsh_bridge import normalize_step_usage as _norm_usage
+                                _norm = _norm_usage(_step_usage)
+                                _total_in = _norm["prompt_tokens"]
+                                _raw_out = _norm["completion_tokens"]
+                                _raw_cache_r = _norm["cached_tokens"]
+                                if _total_in <= 0 and _raw_out <= 0:
+                                    logger.warning(
+                                        "[AI Stream] step_end usage 解析为 0，本步不记账"
+                                        "（model=%s usage_keys=%s）",
+                                        model or "dsh", sorted(_step_usage.keys()),
+                                    )
                                 if _total_in > 0 or _raw_out > 0:
                                     from app.core.llm_helper import _record_token_usage
                                     _step_model = str(model or "dsh")
@@ -6084,12 +6169,29 @@ async def _ai_chat_stream_core(
                                     _dsh_answer_parts.clear()
                                     _dsh_step_answer_start = 0
                                 break
-                        if _fusion_stage1 and not _fusion_retried:
+                        # 质检接线（复测A补齐）：假通读 extra 与缺项同等阻断；
+                        # 扩写缺项只补缺项续写（保留正文+【质检补齐】接缝，
+                        # 合并校验），不整篇重写撞截断；续轮上限 2 次，
+                        # 耗尽仍缺项降级明示、不提交为完成（见 done 处）。
+                        _fusion_extra_issues: list = []
+                        if _fusion_stage1 and _fusion_sid_state:
+                            try:
+                                from app.core import fusion_state as _fs_deg
+
+                                _deg = await asyncio.to_thread(
+                                    _fs_deg.coverage_degraded, _fusion_sid_state)
+                                _fusion_extra_issues = false_readthrough_issues(
+                                    _fusion_answer,
+                                    [d.get("title") for d in _deg])
+                            except Exception:  # noqa: BLE001
+                                _fusion_extra_issues = []
+                        if _fusion_stage1 and _fusion_retry_count < 2:
                             _fusion_plan = plan_fusion_stage1_retry(
                                 _fusion_answer, _fusion_asked_user,
                                 _fusion_expected_stage,
                                 questions=(_fusion_questions
                                            if _fusion_asked_user else None),
+                                extra_issues=_fusion_extra_issues,
                             )
                             _fusion_issues = _fusion_plan["issues"]
                             if _fusion_issues:
@@ -6098,22 +6200,35 @@ async def _ai_chat_stream_core(
                                 ).strip()
                                 if _resume_sid:
                                     _fusion_retried = True
+                                    _fusion_retry_count += 1
                                     _need_exec_retry = True
                                     _dsh_sid = _resume_sid
                                     _fusion_stage = _fusion_plan["stage"]
-                                    _cur_dsh_prompt = _fusion_plan["prompt"]
+                                    _supplement = (
+                                        _fusion_expected_stage == "expansion"
+                                        or _fusion_stage.endswith("_incomplete")
+                                        and bool(_fusion_extra_issues)
+                                        and not validate_fusion_stage1(
+                                            _fusion_answer,
+                                            _fusion_expected_stage,
+                                            questions=(_fusion_questions
+                                                       if _fusion_asked_user
+                                                       else None)))
+                                    _cur_dsh_prompt = (
+                                        build_fusion_supplement_prompt(
+                                            _fusion_issues,
+                                            _fusion_expected_stage)
+                                        if _supplement
+                                        else _fusion_plan["prompt"])
                                     _fusion_stage_msg = _fusion_plan["message"]
-                                    # 续轮重新统计提问：拍板确认必须是方案出完后新发起的提问，
-                                    # 不能沿用上一轮问方向的 ask_user_question。
                                     _fusion_asked_user = False
                                     _fusion_questions = []
                                     logger.warning(
-                                        "[AI Stream] 熔炉阶段一质检未通过（%d 项，阶段=%s），"
-                                        "触发同会话续轮 session=%s：%s",
-                                        len(_fusion_issues),
-                                        _fusion_stage,
-                                        _resume_sid,
-                                        "；".join(_fusion_issues),
+                                        "[AI Stream] 熔炉阶段一质检未通过（%d 项，阶段=%s，"
+                                        "续轮 %d/2，补缺项=%s），触发同会话续轮 session=%s：%s",
+                                        len(_fusion_issues), _fusion_stage,
+                                        _fusion_retry_count, _supplement,
+                                        _resume_sid, "；".join(_fusion_issues),
                                     )
                                     try:
                                         from app.core import agent_cards as _ac_retry2
@@ -6133,16 +6248,21 @@ async def _ai_chat_stream_core(
                                         "message": _fusion_stage_msg,
                                     }):
                                         yield _evt
-                                    # 轮内拼接修复：撤回第一遍（不再拼分隔线+第二遍）
-                                    if _dsh_answer_parts:
+                                    if _supplement:
+                                        # 保留已直播正文，补件追加在接缝后；
+                                        # 合并文本在下一轮 done 统一校验
+                                        _sep = "\n\n【质检补齐】\n"
+                                        _dsh_answer_parts.append(_sep)
+                                        async for _evt in emit(
+                                                "content", {"content": _sep}):
+                                            yield _evt
+                                    elif _dsh_answer_parts:
                                         async for _evt in emit("text_retract", {"scope": "turn", "reason": "fusion_quality_retry"}):
                                             yield _evt
                                         _dsh_answer_parts.clear()
                                         _dsh_step_answer_start = 0
                                     break
                             elif not _fusion_asked_user and not _fusion_ask_retried and await _fusion_mark_asked_once():
-                                # 方案内容已齐但整轮没用真选项卡确认：逼模型用 ask_user_question 拍板，
-                                # 避免再出现「正文写完、末尾一句选定一套」而没有可点的选项卡。
                                 _resume_sid = str(
                                     _dsh_evt.get("session_id") or _dsh_sid or ""
                                 ).strip()
@@ -6166,45 +6286,77 @@ async def _ai_chat_stream_core(
                                     }):
                                         yield _evt
                                     break
-                        elif _fusion_stage1 and _fusion_retried:
+                        elif _fusion_stage1 and _fusion_retry_count >= 2:
                             _fusion_issues = validate_fusion_stage1(
                                 _fusion_answer, _fusion_expected_stage,
                                 questions=(_fusion_questions
-                                           if _fusion_asked_user else None))
+                                           if _fusion_asked_user else None)
+                            ) + _fusion_extra_issues
                             if _fusion_issues:
+                                # 续轮耗尽仍缺项：降级明示落正文、撤卡、
+                                # 状态机记 quality_issues 阻断推进，
+                                # done 带 degraded 且不写情节记忆
+                                _fusion_degraded_issues = list(_fusion_issues)
                                 logger.warning(
-                                    "[AI Stream] 熔炉阶段一补全后仍有缺项（%d）：%s",
+                                    "[AI Stream] 熔炉质检续轮耗尽仍缺项（%d），"
+                                    "降级明示不提交为完成：%s",
                                     len(_fusion_issues),
                                     "；".join(_fusion_issues),
                                 )
+                                _notice = build_fusion_degraded_notice(
+                                    _fusion_issues, _fusion_expected_stage)
+                                _dsh_answer_parts.append(_notice)
+                                async for _evt in emit(
+                                        "content", {"content": _notice}):
+                                    yield _evt
+                                try:
+                                    from app.core import agent_cards as _ac_deg
+
+                                    await asyncio.to_thread(
+                                        _ac_deg.resolve_all_pending, _chat_sid,
+                                        "question",
+                                        {"superseded_by_quality_degraded": True})
+                                    from app.core import agent_tasks as _at_deg
+
+                                    await asyncio.to_thread(
+                                        _at_deg.clear_waiting_user, _chat_sid, "")
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                if _fusion_sid_state:
+                                    try:
+                                        from app.core import fusion_state as _fs_q
+
+                                        await asyncio.to_thread(
+                                            _fs_q.save_state, _fusion_sid_state,
+                                            quality_issues=_fusion_issues)
+                                    except Exception:  # noqa: BLE001
+                                        pass
                                 async for _evt in emit("fusion_quality_gate", {
+                                    "passed": False,
+                                    "degraded": True,
                                     "issues": _fusion_issues,
+                                    "stage": _fusion_expected_stage,
                                 }):
                                     yield _evt
-                            elif not _fusion_asked_user and not _fusion_ask_retried and await _fusion_mark_asked_once():
-                                _resume_sid = str(
-                                    _dsh_evt.get("session_id") or _dsh_sid or ""
-                                ).strip()
-                                if _resume_sid:
-                                    _fusion_ask_retried = True
-                                    _need_exec_retry = True
-                                    _dsh_sid = _resume_sid
-                                    _cur_dsh_prompt = build_fusion_ask_prompt(_fusion_expected_stage)
-                                    logger.warning(
-                                        "[AI Stream] 熔炉阶段一补全后未调用提问确认（user_question=0），触发同会话拍板续轮 session=%s",
-                                        _resume_sid,
-                                    )
-                                    if _dsh_answer_parts:
-                                        async for _evt in emit("text_retract", {"scope": "turn", "reason": "fusion_ask_retry"}):
-                                            yield _evt
-                                        _dsh_answer_parts.clear()
-                                        _dsh_step_answer_start = 0
-                                    async for _evt in emit("status", {
-                                        "phase": "fusion_ask_retry",
-                                        "message": "正在请你确认阶段一方案…",
-                                    }):
-                                        yield _evt
-                                    break
+                            elif _fusion_sid_state:
+                                try:
+                                    from app.core import fusion_state as _fs_ok
+
+                                    await asyncio.to_thread(
+                                        _fs_ok.save_state, _fusion_sid_state,
+                                        quality_issues="")
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        elif _fusion_stage1 and _fusion_sid_state:
+                            # 一次过关也清旧阻断账
+                            try:
+                                from app.core import fusion_state as _fs_ok2
+
+                                await asyncio.to_thread(
+                                    _fs_ok2.save_state, _fusion_sid_state,
+                                    quality_issues="")
+                            except Exception:  # noqa: BLE001
+                                pass
                         # 动手执行类指令（如“写一个…MCP并连接”）在可写权限档下若一轮下来零工具调用，
                         # 说明模型偷懒只给了口头方案（甚至编造文件已落盘）；在同会话补发 1 次纠偏续轮，
                         # 要求它立刻调用工具真正落盘/连接，而非直接放行假方案。
@@ -6318,7 +6470,31 @@ async def _ai_chat_stream_core(
                             _commit_answer = _dsh_answer
                         # 记忆写入必须在 done 之前完成：客户端收到 done 就立刻能查 memory/list。
                         # 被阻断的原文不写记忆 —— 不能一边拦下正文一边把它记进情节记忆。
-                        if _commit_answer:
+                        if _commit_answer and _fusion_degraded_issues:
+                            _mem_written = False
+                            try:
+                                from app.services.chat_archive_service import (
+                                    persist_chat_turn as _persist_turn_deg,
+                                )
+
+                                await _persist_turn_deg(
+                                    _chat_sid, user_message, _commit_answer,
+                                    novel_id=str(novel_id) if novel_id else None,
+                                    model=f"{provider}/{model}",
+                                    scope_key=_memory_scope_for_request(
+                                        request, novel_id),
+                                    turn_key=_request_id,
+                                    meta={"status": "degraded",
+                                          "toolCallsCount": _dsh_tool_calls,
+                                          "engine": _engine_value,
+                                          "fusion_quality_issues":
+                                              _fusion_degraded_issues},
+                                )
+                            except Exception as _persist_err:  # noqa: BLE001
+                                logger.warning(
+                                    "[AI Stream] 降级轮落真源失败（旁路）: %s",
+                                    _persist_err)
+                        elif _commit_answer:
                             _mem_written = await _remember_assistant_turn(
                                 user_message, _commit_answer, novel_id, _chat_sid,
                                 _memory_scope_for_request(request, novel_id),
@@ -6382,6 +6558,12 @@ async def _ai_chat_stream_core(
                             **_evidence,
                             "citations": _citations,
                             "quality_gate": _dsh_quality,
+                            "fusion_quality": {
+                                "passed": not _fusion_degraded_issues,
+                                "degraded": bool(_fusion_degraded_issues),
+                                "issues": _fusion_degraded_issues,
+                                "stage": _fusion_expected_stage,
+                            } if _fusion_stage1 else None,
                             "memory_written": _mem_written,
                             # T-467：本轮注入了哪几条记忆（条数/通道/id）——可核对，不只是日志
                             "memory_recall": _mem_recall,
@@ -8560,7 +8742,12 @@ async def delete_curated_memory(entry_id: str):
     from app.core import curated_memory as _cm
 
     deleted = await asyncio.to_thread(_cm.delete_entry, entry_id)
-    return {"deleted": deleted}
+    registry_deleted = 0
+    if deleted:
+        from app.core import memory_registry as _reg
+        registry_deleted = await asyncio.to_thread(
+            _reg.delete_by_source_ref, entry_id)
+    return {"deleted": deleted, "registry_deleted": registry_deleted}
 
 
 @router.get("/agent-events")
@@ -8856,7 +9043,8 @@ async def _build_write_context(request: dict) -> Optional[dict]:
     # 2) 上一章/多章前文衔接（根据前端传入的 context_enabled, context_char_count, context_chapter_count 动态装配）
     context_enabled = request.get("context_enabled")
     if context_enabled is None:
-        context_enabled = True
+        # 铁律：正文不自动进模型。前端默认关；调用方没传 = 没显式开启，不得默认带前文。
+        context_enabled = False
     else:
         context_enabled = bool(context_enabled)
 
@@ -8877,17 +9065,28 @@ async def _build_write_context(request: dict) -> Optional[dict]:
             from app.core.database import get_standalone_db
             db = await get_standalone_db()
             try:
-                if context_chapter_count and context_chapter_count > 1:
-                    min_ch = max(1, chapter_number - context_chapter_count)
-                    cursor = await db.execute(
-                        "SELECT chapter_number, title, content FROM chapters "
-                        "WHERE novel_id = ? AND chapter_number >= ? AND chapter_number < ? "
-                        "ORDER BY chapter_number ASC",
-                        (novel_id, min_ch, chapter_number))
+                if context_chapter_count != 1:
+                    # count>1 取最近 N 章；None=不限制章节数，只受总字数上限约束
+                    # （旧实现 None 落到只取上一章，与界面「不限制」不符）
+                    if context_chapter_count and context_chapter_count > 1:
+                        min_ch = max(1, chapter_number - context_chapter_count)
+                        cursor = await db.execute(
+                            "SELECT chapter_number, title, content FROM chapters "
+                            "WHERE novel_id = ? AND chapter_number >= ? AND chapter_number < ? "
+                            "ORDER BY chapter_number ASC",
+                            (novel_id, min_ch, chapter_number))
+                    else:
+                        cursor = await db.execute(
+                            "SELECT chapter_number, title, content FROM chapters "
+                            "WHERE novel_id = ? AND chapter_number < ? "
+                            "ORDER BY chapter_number DESC LIMIT 200",
+                            (novel_id, chapter_number))
                     rows = await cursor.fetchall()
                     if rows:
+                        if not (context_chapter_count and context_chapter_count > 1):
+                            rows = list(reversed(rows))
                         parts = []
-                        per_ch_limit = max(400, context_char_count // len(rows))
+                        per_ch_limit = max(400, context_char_count // max(1, min(len(rows), 10)))
                         for r_num, r_title, r_content in rows:
                             txt = str(r_content or "").strip()
                             if txt:
@@ -9012,7 +9211,10 @@ async def _build_write_context(request: dict) -> Optional[dict]:
     # 复用现有 Chroma + query_service，不新建 Vector Store/Pipeline；enabled 语义 via app_settings rag_enabled
     try:
         from app.reader_v2.services.rag_config import is_rag_enabled
-        if not await is_rag_enabled():
+        if not context_enabled:
+            # 铁律：RAG 是历史正文片段，上下文关时不得自动进模型
+            logger.debug("[AIWrite] context_enabled=false, skip RAG 正文片段")
+        elif not await is_rag_enabled():
             logger.debug("[AIWrite] RAG disabled (rag_enabled=false), skip")
         else:
             rag_query = (existing_text[-500:] or ctx.get("outline_text", "")[:500] or title)[:500]
@@ -9099,13 +9301,39 @@ async def ai_write_stream(request: dict):
         return _error_stream("缺少作品信息，请切换回当前章节后重试。")
     # 批次 G：创作策略（作者锁定内容 / 9 条边界 / 去 AI 味 / 补充要求）接入直写链路
     _strategy = _normalize_generation_strategy(request.get("strategy"))
+    # 平台预设准则接通续写生成链（线C发现：此前只有对话 contracts 与审稿消费，
+    # /ai/write/stream 自建 system prompt 未读本书平台预设，选了平台续写也不生效）。
+    # 准则属非正文上下文：按请求 novel_id 从落库真源读 fragment 注入，
+    # 不改变「章节正文只有显式引用才进模型」原则；未设置/读取失败不阻断生成。
+    _platform_fragment = ""
+    _platform_preset_applied = None
+    try:
+        from app.services.platform_preset_service import (
+            get_active_platform_preset,
+            platform_preset_prompt_fragment,
+        )
+        _write_novel_id = str(request.get("novel_id") or "")
+        _platform_fragment = platform_preset_prompt_fragment(_write_novel_id)
+        if _platform_fragment:
+            _active_preset = get_active_platform_preset(_write_novel_id) or {}
+            _platform_preset_applied = {
+                "preset_id": _active_preset.get("presetId"),
+                "name": _active_preset.get("name"),
+                "target_platform": _active_preset.get("targetPlatform"),
+                "chars": len(_platform_fragment),
+            }
+    except Exception as _preset_exc:  # noqa: BLE001 - 旁路不阻断生成
+        logger.warning("[AIWrite] 平台预设准则读取失败，按未设置处理: %s", _preset_exc)
+        _platform_fragment = ""
+        _platform_preset_applied = None
 
     model = _resolve_model_alias(request.get("model", ""))
     provider = request.get("provider", "")
     api_key = request.get("apiKey", "")
     base_url = request.get("baseUrl", "")
     enable_thinking = request.get("enable_thinking", False)
-    reasoning_effort = request.get("reasoning_effort", "") or ""
+    # 续写是流式正文：推理档默认 low，思考太久会吃光预算导致正文半截
+    reasoning_effort = request.get("reasoning_effort", "") or "low"
     try:
         temperature = float(request.get("temperature", 0.7))
     except (TypeError, ValueError):
@@ -9193,10 +9421,12 @@ async def ai_write_stream(request: dict):
     novel_title = ctx.get("novel_title") or "当前作品"
     already = len(existing_text)
     if target > 0:
-        remain = max(target - already, 0)
+        # target 是本次续写字数（与前端门禁同口径），不是本章总字数；
+        # 旧口径已有正文超目标时 remain=0，模型被要求补 0 字却被门禁按目标拦截。
         target_line = (
-            f"本章目标字数约 {target} 字，当前正文已有 {already} 字，"
-            f"本次生成需补足约 {remain} 字（可略超，结尾务必留悬念钩子，禁止灌水空转）"
+            f"本次续写严格控制在 {int(target*0.8)}~{int(target*1.2)} 字（目标 {target} 字，"
+            f"当前正文已有 {already} 字不计入本次），约 {max(2, round(target/90))} 段；"
+            f"写到上限附近必须收尾留悬念钩子，禁止超长展开、禁止灌水空转"
         )
     else:
         target_line = "本次生成约 1000~1800 字正文，推进到至少一个完整情节节拍后自然收尾"
@@ -9232,6 +9462,11 @@ async def ai_write_stream(request: dict):
             f"任何单个段落不要超过 {para_profile['long_threshold']} 字，"
             "连续出现 3 个以上超长段会被判定为段落节奏缺陷"
         )
+    if _platform_fragment:
+        sys_parts.append("# 平台预设准则（本书当前平台，写作须遵守）")
+        sys_parts.append(_platform_fragment)
+    # 爽点纪律随组装注入（不只靠骨架模板，Registry 覆盖骨架时也不丢）
+    sys_parts.append(_CONTINUATION_DISCIPLINE)
     sys_parts.append("# 当前已写正文（结尾处即续写起点）")
     sys_parts.append(f"{ctx['existing_text']}")
     if ctx.get("prev_tail"):
@@ -9332,10 +9567,14 @@ async def ai_write_stream(request: dict):
                     _w_trimmed = _w_url.rstrip("/")
                     if not _w_trimmed.endswith("/openai"):
                         _w_url = _w_trimmed + ("/v1beta/openai" if _w_trimmed.endswith(".com") else "/openai")
+                # 推理模型思考也占输出预算：按本次目标字数给足，
+                # 否则默认 4096 常在思考阶段耗尽、正文吐空或半截。
+                _eff_max = max(max_tokens or 0, 8192, min(20000, (target or 1500) * 3 + 4000))
                 return _stream_with_key_rotation(
                     actual_key, _w_url, actual_model, messages, temperature,
                     enable_thinking=enable_thinking,
                     reasoning_effort=reasoning_effort,
+                    max_tokens=_eff_max,
                 )
             return None
 
@@ -9368,8 +9607,13 @@ async def ai_write_stream(request: dict):
                             card.preview = accumulated[:400] + ("…" if len(accumulated) > 400 else "")
                             card.word_count = len(accumulated)
                         trip = engine.trip_reason()
+                        if not trip and target and len(accumulated) >= target * 1.1 and any(ch in c for ch in "。！？"):
+                            trip = "length_cap"
                         if trip:
                             break  # 撞闸 → 中止本轮模型流，注入干预指令重启
+                    elif ctype == "thinking":
+                        # 思考帧只作保活/进度信号透传，绝不进 accumulated 正文
+                        yield chunk
                     elif ctype == "loading":
                         if _round_idx == 0:
                             yield chunk
@@ -9393,6 +9637,11 @@ async def ai_write_stream(request: dict):
             if fatal_error:
                 break
 
+            if trip == "length_cap":
+                # 到字数上限且句子完整：直接进审计收尾，不再让模型补收尾句
+                # （真跑补句会碎片重复）；钩子等缺陷照常上报待采纳。
+                model_done = True
+                trip = None
             if trip:
                 round_text = accumulated[round_start:]
                 if round_text.strip():
@@ -9450,7 +9699,9 @@ async def ai_write_stream(request: dict):
                     logger.warning("[NarrativeEngine] AI 语义评估跳过或超时，仅用程序硬指标: %s", e)
 
                 defects = engine.defects(audit, ai_audit)
-                if defects and fix_rounds < 3:
+                # 已超目标字数 130% 时不再追加修复轮（修复是续写追加，只会越写越长，
+                # 真跑目标800出1898）；缺陷照常上报，前端隔离待采纳。
+                if defects and fix_rounds < 3 and len(accumulated) < (target or 1500) * 1.3:
                     fix_rounds += 1
                     round_text = accumulated[round_start:]
                     if round_text.strip():
@@ -9487,6 +9738,11 @@ async def ai_write_stream(request: dict):
                     report.setdefault("defects", []).append(_strategy_defect)
                 if report.get("defects"):
                     report["note"] = "以下门禁未通过：" + "、".join(report["defects"])
+                # P0-2 门禁契约显式化：前端隔离预览靠此裁决是否落稿，
+                # 未过门禁的文本不得直接插入正文自动保存（待作者采纳）。
+                report["gate_passed"] = not report.get("defects")
+                report["generated_chars"] = len(accumulated)
+                report["platform_preset_applied"] = _platform_preset_applied
 
                 # ===== 统一 Card 终态：Continuity + Transition + Persist =====
                 if card is not None:
@@ -9549,9 +9805,17 @@ async def ai_write_stream(request: dict):
                 exhausted_report: Dict[str, Any] = dict(engine.audit_sync())
                 exhausted_report["defects"] = [d[0] for d in engine.defects(exhausted_report)]
                 exhausted_report["note"] = "生成轮数已达上限"
+                exhausted_report["gate_passed"] = False
+                exhausted_report["generated_chars"] = len(accumulated)
+                exhausted_report["platform_preset_applied"] = _platform_preset_applied
             except Exception as _e:
                 logger.warning("[NarrativeEngine] 轮数耗尽报告生成失败: %s", _e)
-                exhausted_report = {"note": "生成轮数已达上限"}
+                exhausted_report = {
+                    "note": "生成轮数已达上限",
+                    "gate_passed": False,
+                    "generated_chars": len(accumulated),
+                    "platform_preset_applied": _platform_preset_applied,
+                }
             yield f"data: {_json.dumps({'type': 'done', 'report': exhausted_report}, ensure_ascii=False)}\n\n"
 
         # usage_recorded = 已在 stream_openai_compatible 自记，不双记
@@ -9610,7 +9874,14 @@ async def ai_write_stream(request: dict):
         card = None
         task_id = ""
 
-    return StreamingResponse(_stream(), media_type="text/event-stream")
+    async def _tracked_stream():
+        from app.core.model_queue import tracked as _mq_tracked
+
+        with _mq_tracked("AI 续写"):
+            async for _chunk in _stream():
+                yield _chunk
+
+    return StreamingResponse(_tracked_stream(), media_type="text/event-stream")
 
 
 # ---------- 抽卡对比模式 ----------
@@ -9769,7 +10040,7 @@ class GenerateCardsRequest(BaseModel):
     target_word_count: Optional[int] = 3000
     instruction: Optional[str] = ""
     model: Optional[str] = DEFAULT_MODEL
-    provider: Optional[str] = "deepseek"
+    provider: Optional[str] = ""
     temperature: Optional[float] = 0.85
     max_tokens: Optional[int] = 2000
     enable_thinking: Optional[bool] = False
@@ -9838,6 +10109,8 @@ async def generate_cards(request: GenerateCardsRequest):
         max_tokens = int(request.max_tokens or 0)
     except (TypeError, ValueError):
         max_tokens = 0
+    if max_tokens < 4096:
+        max_tokens = 4096  # 推理模型思考耗预算，2000必吐空正文
 
     refresh_credentials()
     _model_config = load_model_config()
@@ -9945,6 +10218,8 @@ async def generate_cards(request: GenerateCardsRequest):
     title = request.title or ""
     novel_title = ctx.get("novel_title", "当前作品")
     target = request.target_word_count or 0
+    if target > 6000:  # 防前端误传全书总字数，单章目标钳到合理档
+        target = 2200
     already = len(existing_text)
     if target > 0:
         remain = max(target - already, 0)
@@ -10020,7 +10295,7 @@ async def generate_cards(request: GenerateCardsRequest):
             direction_prefix = "请严格依据上述大纲、人物设定与剧情上下文，保持叙事流畅与强画面感，自然推进本章核心情节。"
         else:
             direction = direction_prompts[direction_idx % len(direction_prompts)]
-            direction_label = direction.split("】")[0].replace("【", "") + "方向"
+            direction_label = direction.split("】")[0].replace("【", "")
             direction_prefix = direction
 
         # P0 纠偏：空正文时任务类型切换为"创作"而非"续写"
@@ -10046,6 +10321,9 @@ async def generate_cards(request: GenerateCardsRequest):
                 api_key=c_key,
                 base_url=c_url,
                 enable_thinking=enable_thinking,
+                # 抽卡总预算封顶 180s：默认预算是单家超时×2（≥240s），
+                # 模型限流时用户干等 4-5 分钟像卡死；到点返回 FAILED 卡明示。
+                timeout_seconds=180,
             )
             elapsed_ms = int((_time.monotonic() - t0) * 1000)
             content = result_text.strip() if result_text else ""
@@ -10148,9 +10426,11 @@ async def generate_cards(request: GenerateCardsRequest):
     failed_count = count - success_count
 
     # ── 服务层：Generation Base Freeze + Card 持久化 ──
+    from app.services.generation_card_service import get_card_service
+    from app.services.revision_service import get_revision_service
     card_svc = get_card_service()
     rev_svc = get_revision_service()
-    task_id = await card_svc.create_task(
+    task_id = card_svc.create_task(
         novel_id=str(request.novel_id),
         chapter_id=request.chapter_id,
         chapter_number=request.chapter_number or 0,
@@ -10282,7 +10562,8 @@ async def _store_generation_task(
 
 def _hash_text(text: str) -> str:
     """章节正文 hash，用于 base_revision_set 变更检测"""
-    return _hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    import hashlib as _hl
+    return _hl.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 async def _extract_state_transitions(
@@ -10536,6 +10817,7 @@ async def commit_card(request: CommitCardRequest):
             "body_revision_id": result.body_revision_id,
             "chapter_id": result.chapter_id,
             "word_count": result.word_count,
+            "updated_at": result.updated_at,
             "transitions_confirmed": result.transitions_confirmed,
             "transitions": result.transitions,
             "warnings": result.warnings,
@@ -10735,8 +11017,9 @@ async def historical_cards(request: HistoricalCardsRequest):
         finally:
             await db.close()
     except Exception as e:
+        # 查询失败 ≠ 无历史卡：不许用空成功掩盖（调用方会误判可直接复用/无冲突）。
         logger.warning(f"[HistoricalCards] 查询失败: {e}")
-        return {"code": 0, "data": {"cards": [], "total": 0}}
+        raise HTTPException(status_code=500, detail="历史候选卡查询失败，请稍后再试")
 
 
 class GenerateStyleSkillRequest(BaseModel):

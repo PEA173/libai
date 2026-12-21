@@ -223,37 +223,50 @@ if ($TargetVersion -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
 }
 
 # 防撞号门禁：非 -ForceOverwrite 且非 -UploadOnly 时，校验目标版本必须高于 GitHub 最新 tag 且不覆盖已有 tag
+# 注：本机 PowerShell 5.1 的 Invoke-RestMethod / curl schannel 连 api.github.com 会被关连接，
+# 改走 venv python httpx（publish/sync 同通道已验证可达），防撞号判定逻辑不变。
 if (-not $ForceOverwrite -and -not $UploadOnly) {
-    $ghHeaders = @{
-        "Authorization"        = "Bearer $env:GH_TOKEN"
-        "Accept"               = "application/vnd.github+json"
-        "X-GitHub-Api-Version" = "2022-11-28"
-        "User-Agent"           = "libai-release-script"
-    }
+    $ghCheckPy = @'
+import httpx, os, sys
+h = {"Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""), "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "libai-release-script"}
+try:
+    r1 = httpx.get("https://api.github.com/repos/PEA173/libai/releases/latest", headers=h, timeout=15)
+    print("LATEST_STATUS", r1.status_code)
+    if r1.status_code == 200:
+        print("LATEST_TAG", r1.json().get("tag_name", ""))
+    r2 = httpx.get("https://api.github.com/repos/PEA173/libai/git/ref/tags/v" + sys.argv[1], headers=h, timeout=15)
+    print("TAG_STATUS", r2.status_code)
+except Exception as e:
+    print("GH_ERROR", type(e).__name__, e)
+    sys.exit(2)
+'@
+    $ghTmp = Join-Path $RepoRoot ".tmp_gh_version_check.py"
+    [System.IO.File]::WriteAllText($ghTmp, $ghCheckPy, (New-Object System.Text.UTF8Encoding($false)))
     try {
-        $latestRel = Invoke-RestMethod -Uri "https://api.github.com/repos/PEA173/libai/releases/latest" -Headers $ghHeaders -TimeoutSec 15
-        $latestVerStr = ([string]$latestRel.tag_name) -replace '^v', ''
+        $ghOut = & $PythonExe $ghTmp $TargetVersion 2>&1
+        $ghExit = $LASTEXITCODE
+    } finally { Remove-Item $ghTmp -ErrorAction SilentlyContinue }
+    $ghText = ($ghOut | Out-String)
+    if ($ghExit -ne 0) {
+        throw "版本门禁拦截：无法连接 GitHub 校验最新版本号（$ghText）。为防撞号已中止，如需强制继续请传入 -ForceOverwrite。"
+    }
+    $latestStatus = if ($ghText -match 'LATEST_STATUS\s+(\d+)') { [int]$Matches[1] } else { 0 }
+    $tagStatus = if ($ghText -match 'TAG_STATUS\s+(\d+)') { [int]$Matches[1] } else { 0 }
+    if ($latestStatus -eq 200) {
+        $latestVerStr = if ($ghText -match 'LATEST_TAG\s+v?([0-9.]+)') { $Matches[1] } else { "" }
         if ($latestVerStr -match '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
             if ([version]$TargetVersion -le [version]$latestVerStr) {
                 throw "版本门禁拦截：目标版本 v$TargetVersion 未高于当前最新线上版本 v$latestVerStr。若确需覆盖同一版本，请显式传入 -ForceOverwrite。"
             }
+            Write-Host "[release] 版本门禁通过：目标 v$TargetVersion 高于线上最新 v$latestVerStr。" -ForegroundColor Cyan
         }
-    } catch {
-        if ($_.Exception.Message -like "版本门禁拦截*") { throw }
-        $statusCode = $_.Exception.Response.StatusCode.value__
-        if ($statusCode -ne 404) {
-            throw "版本门禁拦截：无法连接 GitHub 校验最新版本号（HTTP $statusCode / $($_.Exception.Message)）。为防撞号已中止，如需强制继续请传入 -ForceOverwrite。"
-        }
+    } elseif ($latestStatus -ne 404) {
+        throw "版本门禁拦截：无法连接 GitHub 校验最新版本号（HTTP $latestStatus）。为防撞号已中止，如需强制继续请传入 -ForceOverwrite。"
     }
-    try {
-        $null = Invoke-RestMethod -Uri "https://api.github.com/repos/PEA173/libai/git/ref/tags/v$TargetVersion" -Headers $ghHeaders -TimeoutSec 15
+    if ($tagStatus -eq 200) {
         throw "版本门禁拦截：GitHub 上已存在 git tag v$TargetVersion。若确需覆盖重传，请显式传入 -ForceOverwrite。"
-    } catch {
-        if ($_.Exception.Message -like "版本门禁拦截*") { throw }
-        $statusCode = $_.Exception.Response.StatusCode.value__
-        if ($statusCode -ne 404) {
-            throw "版本门禁拦截：无法校验 tag v$TargetVersion 唯一性（HTTP $statusCode / $($_.Exception.Message)）。如需强制继续请传入 -ForceOverwrite。"
-        }
+    } elseif ($tagStatus -ne 404) {
+        throw "版本门禁拦截：无法校验 tag v$TargetVersion 唯一性（HTTP $tagStatus）。如需强制继续请传入 -ForceOverwrite。"
     }
 }
 

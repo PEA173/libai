@@ -36,7 +36,7 @@ import { useLayoutStore } from '../stores/useLayoutStore';
 import { lookupPageTitle } from './pageTitle';
 import { DraftPreviewPanel } from '../components/DraftPreviewPanel';
 import { useAgentSync } from '../hooks/useAgentSync';
-import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { useKeyboardShortcuts, useRegisterShortcutHandler } from '../hooks/useKeyboardShortcuts';
 import { useViewportWidth } from '../hooks/useViewportWidth';
 import { useGlobalAIAssistantStore } from '../stores/useGlobalAIAssistantStore';
 import { useWorkbenchConsoleStore } from '../stores/useWorkbenchConsoleStore';
@@ -253,13 +253,14 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
     setStatusExpanded(false);
     setStatusView('status');
   }, []);
-  /* Esc 全关状态详情（本地模型视图也一并关，不留残层） */
-  useEffect(() => {
-    if (!statusExpanded) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeStatusDetail(); };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [statusExpanded, closeStatusDetail]);
+  /* Esc 全关状态详情（本地模型视图也一并关，不留残层）：
+     走快捷键注册表 shell.status.esc，不再自己挂 keydown（注册表是唯一真源）；
+     没开就让位，不吃编辑器/助手的 Esc。 */
+  useRegisterShortcutHandler('shell.status.esc', () => {
+    if (!statusExpanded) return false;
+    closeStatusDetail();
+    return true;
+  });
   const crumbClaimed = usePageCrumbClaimed(location.pathname);
 
   const isElectronShell =
@@ -324,10 +325,13 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
      在顶栏挂这两件；其余登记技能的页面暂维持 SkillEntryGlobal 全局挂载。 */
   const isRankingSurface =
     location.pathname === '/market' || location.pathname.startsWith('/ranking');
+  /* 2026-12-20 菜单合并线A：章节编辑器页顶栏不常驻「本页技能」（写作时无帮助，
+     与阅读分析同口径收起）；其余页面照常全局挂载，技能设置本身不下线。 */
+  const isChapterEditorPage = /^\/chapters\/[^/]+$/.test(location.pathname);
   const actionCluster = (
     <div className="ds-tabrow-actions">
       <div className="ds-toolbar-host" ref={publishActionsHost} />
-      {!isRankingSurface && <SkillEntryGlobal />}
+      {!isRankingSurface && !isChapterEditorPage && <SkillEntryGlobal />}
     </div>
   );
 
@@ -463,8 +467,8 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
     </Header>
   );
 
-  /* P0-5 底部状态栏收敛（2026-12-18）：常驻只留状态点+当前模型名+展开入口；
-     本地模型/后端/测速/用量/控制台收进点击展开浮层，信息与功能不删。
+  /* P0-5 底部状态栏收敛（2026-12-18）：常驻状态点+当前模型名+今日用量+展开入口（用量 2026-12-20 用户要求整件在底栏）；
+     本地模型/后端/测速/控制台收进点击展开浮层，信息与功能不删。
      异常态仍常驻可见：后端非 connected、或当前模型是本地模型但未启动时，
      状态点变语义色并带一句小标签（原文案），不展开也看得见。 */
   const currentModel = models.find((m) => m.id === currentModelId);
@@ -480,8 +484,11 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
       : cloudStatus === 'testing' ? '后端服务: 检测中...'
         : cloudStatus === 'unresponsive' ? '后端服务: 响应超时（可能正在忙）'
           : '后端服务: 连接异常');
+  /* 底栏常驻标签用短文案（全称在 title/状态详情里），窄宽不截断成半截字 */
+  const backendShortText = cloudStatus === 'testing' ? '后端检测中'
+    : cloudStatus === 'unresponsive' ? '后端响应超时' : '后端连接异常';
   const statusAlert = backendAbnormal
-    ? { text: backendStatusText, tone: cloudStatus === 'unresponsive' ? 'warning' : cloudStatus === 'testing' ? 'processing' : 'error' }
+    ? { text: backendShortText, tone: cloudStatus === 'unresponsive' ? 'warning' : cloudStatus === 'testing' ? 'processing' : 'error' }
     : localAbnormal
       ? { text: localStatus === 'loading' ? LOCAL_MODEL_STARTING : LOCAL_MODEL_OFFLINE, tone: localStatus === 'loading' ? 'processing' : 'warning' }
       : null;
@@ -490,7 +497,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
       : statusAlert ? 'processing'
         : cloudStatus === 'connected' ? 'success' : 'default';
   /* 状态详情单浮层（2026-12-19）：点本地模型在同层切视图，不叠第二层；
-     只留运行状态/当前模型/本地模型真状态/磁盘/今日用量/控制台，黑话折高级。 */
+     只留运行状态/当前模型/本地模型真状态/磁盘/控制台，黑话折高级（用量在底栏）。 */
   const statusDetailContent = statusView === 'local' ? (
     <div className="ds-status-detail" data-status-detail="true" style={{ width: 340, maxWidth: '92vw' }}>
       <OllamaStatusDetail onBack={() => setStatusView('status')} onClose={closeStatusDetail} />
@@ -519,7 +526,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
       <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
         <Text type="secondary" style={{ fontSize: 12 }}>当前模型</Text>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-          <Text style={{ fontSize: 12, maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <Text style={{ fontSize: 12, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {currentModel?.name || currentModel?.model || currentModelId || '未选定'}
           </Text>
           {currentModelId ? (
@@ -533,12 +540,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
         onOpenLocal={() => setStatusView('local')}
         onOpenHealth={() => { closeStatusDetail(); navigate('/settings/health'); }}
       />
-      <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
-        <Text type="secondary" style={{ fontSize: 12 }}>用量</Text>
-        <span className="ds-status-slot" data-status-id="status.token.usage">
-          <TokenUsagePanel />
-        </span>
-      </div>
+      {/* 用量整件常驻底部状态栏（2026-12-20 用户要求），状态详情里不再藏一份 */}
       <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
         <Text type="secondary" style={{ fontSize: 12 }}>控制台</Text>
         <span
@@ -651,7 +653,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                 <div className="ds-toolbar-host" ref={publishActionsHost} />
                 {/* 技能设置唯一入口：全局挂载，按路由反查本页技能组（T-014b）；
                     扫榜面已移页内工具栏（见 isRankingSurface），此处不重复挂 */}
-                {!isRankingSurface && <SkillEntryGlobal />}
+                {!isRankingSurface && !isChapterEditorPage && <SkillEntryGlobal />}
               </div>
               )}
 
@@ -715,7 +717,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                   role="button"
                   tabIndex={0}
                   className="status-item-interactive"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer', padding: '2px 6px', borderRadius: 6, minWidth: 0 }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer', padding: '2px 6px', borderRadius: 6, minWidth: 0, flexShrink: 1 }}
                   title={`${currentModel?.name || currentModel?.model || '已配置模型'}\n点击切换已配置的模型`}
                 >
                   <Icon name="bot" size={13} tone="secondary" />
@@ -724,7 +726,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                       fontWeight: 500,
                       fontFamily: 'var(--ds-font-mono)',
                       fontSize: 12,
-                      maxWidth: 180,
+                      maxWidth: 'min(300px, 32vw)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -752,7 +754,15 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                 </span>
               </ModelSwitcherPanel>
             )}
-            {/* 常驻元素 3：展开入口（本地/后端/测速/用量/控制台都在浮层里） */}
+            {/* 常驻元素 3：今日用量整件在底栏（2026-12-20 用户要求），点击看大盘明细 */}
+            <span
+              className="ds-status-slot"
+              data-status-id="status.token.usage"
+              style={{ display: 'inline-flex', flexShrink: 0 }}
+            >
+              <TokenUsagePanel />
+            </span>
+            {/* 常驻元素 4：展开入口（本地/后端/测速/控制台都在浮层里） */}
             <Popover
               content={statusDetailContent}
               trigger="click"

@@ -4,7 +4,7 @@
  *
  * 用户原话：「站在用户的角度去找，尤其是小白用户」⇒ 以第一次用、不懂 AI 术语的人为标准。
  * 本文件是「源码正则」这一半闸门（另一半是渲染后文本：
- * views/editor/__tests__/SwarmRoundtablePanel.plainCopy.test.tsx）。
+ * 评审团面板已下线）。
  *
  * 锁四件事：
  *  a. 被点名的术语在**界面可见文本**里 0 命中（注释不算 —— 内部叫法只能留在注释里）；
@@ -76,20 +76,18 @@ const SURFACES = [
   'layouts/MainLayout.tsx',
   'lib/reasoning.ts',
   'design-system/copy/plainCopy.ts',
-  'views/editor/SwarmRoundtablePanel.tsx',
   'views/editor/EditorToolbar.tsx',
-  'views/editor/AIChatPanel.tsx',
   'views/editor/ChapterEditor.tsx',
   'views/editor/InspirationSelectorDrawer.tsx',
   'views/incubation/IncubationWorkspace.tsx',
 ];
 
 /**
- * 唯一允许保留旧措辞的地方，且都不是界面文案：
- * AIChatPanel 用后端事件消息的正文做归类（能不能点开面板），这两个字从不渲染给用户；
- * 真要改这句判定得先改后端文案，而本任务的边界禁止碰 backend/**。
+ * 唯一允许保留旧措辞的地方，且都不是界面文案。
+ * 旧豁免（死面板 AIChatPanel 用后端事件正文做归类）已随该文件
+ * 2026-12-20 删除而清零：现无任何豁免，新增豁免必须在此登记理由。
  */
-const NON_UI_ALLOWED = ["msg.content.includes('神谕')"];
+const NON_UI_ALLOWED: string[] = [];
 
 /** 去掉注释再扫：内部叫法允许留在注释里，不允许出现在界面文本里 */
 function stripComments(src: string): string {
@@ -122,20 +120,13 @@ describe('T-211 a) 界面可见文本里内部术语 0 命中', () => {
     });
   }
 
-  it('豁免清单本身必须真实存在（不能拿豁免当挡箭牌）', () => {
-    const src = readSrc('views/editor/AIChatPanel.tsx');
-    for (const allowed of NON_UI_ALLOWED) expect(src).toContain(allowed);
+  it('豁免清单已清零（不能拿豁免当挡箭牌）', () => {
+    expect(NON_UI_ALLOWED).toEqual([]);
   });
 });
 
 describe('T-211 b) 换上去的说法是白名单里的具体字符串，且真被组件用上', () => {
   it('文案常量逐字对得上', () => {
-    expect(PLAIN.REVIEW_TEAM).toBe('评审团');
-    expect(PLAIN.REVIEW_TEAM_PANEL_TITLE).toBe('创作评审团（推演 + 辩论）');
-    expect(PLAIN.JUDGE).toBe('评委');
-    expect(PLAIN.JUDGES_SPOKEN).toBe('已发言评委');
-    expect(PLAIN.MY_OPINION).toBe('你的意见');
-    expect(PLAIN.SUBMIT_OPINION).toBe('提交意见');
     expect(PLAIN.QUALITY_CHECK).toBe('质量检查');
     expect(PLAIN.QUALITY_CHECK_TITLE).toBe('作品孵化质量检查');
     expect(PLAIN.QUALITY_CHECK_HINT).toContain('点它会检查');
@@ -150,7 +141,6 @@ describe('T-211 b) 换上去的说法是白名单里的具体字符串，且真�
 
   it('每个文案都真的被对应界面引用（常量必须出现在引用文件里）', () => {
     const wiring: Array<[string, string[]]> = [
-      ['views/editor/SwarmRoundtablePanel.tsx', ['REVIEW_TEAM_PANEL_TITLE', 'JUDGE', 'JUDGES_SPOKEN', 'MY_OPINION', 'SUBMIT_OPINION']],
       ['components/incubation/IncubationFooter.tsx', ['QUALITY_CHECK', 'QUALITY_CHECK_TITLE', 'QUALITY_CHECK_HINT']],
       ['components/ai/AIModelControl.tsx', ['THINKING_STRENGTH']],
       ['components/ai/AgentPermissionPicker.tsx', ['EXTENSION_PERMISSION_HINT']],

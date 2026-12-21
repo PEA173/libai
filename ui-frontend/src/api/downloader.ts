@@ -149,10 +149,11 @@ export async function getNovelChapters(novelId: string, page?: number, pageSize?
 export async function getChapterContent(
   novelId: string,
   chapterNumber: number,
-  options?: { silent?: boolean },
+  options?: { silent?: boolean; signal?: AbortSignal },
 ) {
   return clientV1.get(`/downloader/library/novel/${novelId}/chapter/${chapterNumber}`, {
     timeout: 180000,
+    ...(options?.signal ? { signal: options.signal } : {}),
     ...(options?.silent ? { skipGlobalError: true } : {}),
   } as any);
 }

@@ -66,17 +66,14 @@ vi.mock('@/views/editor/extensions/CreativeTrackExtension', () => ({ CreativeTra
 /* ---- 与目录树无关的重型面板：全部 stub，避免把它们各自的 API 依赖拖进来 ----
    注意：SidebarDirectory 绝不 mock——它就是被测对象。 */
 vi.mock('@/views/editor/EditorToolbar', () => ({ __esModule: true, default: () => null }));
-vi.mock('@/views/editor/AIChatPanel', () => ({ __esModule: true, default: () => null }));
-vi.mock('@/views/editor/InlineAIPopup', () => ({ __esModule: true, default: () => null }));
+vi.mock('@/views/editor/InlineAIPopup', () => ({ __esModule: true, default: () => null, INLINE_POPUP_CLOSE_EVENT: 'editor:inline-popup-close' }));
 vi.mock('@/views/editor/EditorMemoPanel', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/views/editor/StyleProfileSelector', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/views/editor/AIWritingWorkbench', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/views/editor/OutlineManagementPanel', () => ({ __esModule: true, default: () => null }));
-vi.mock('@/views/editor/MemeSuggestCard', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/views/editor/PolicySettingsPanel', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/views/editor/InspirationSelectorDrawer', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/views/editor/components/ContextLinkBar', () => ({ __esModule: true, default: () => null }));
-vi.mock('@/views/editor/components/CreativeToolsPanel', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/views/editor/EditorStatusBar', () => ({ __esModule: true, default: () => null }));
 
 /* ---- 网络层：client.put 的入参就是本用例的判决点 ----
@@ -84,8 +81,19 @@ vi.mock('@/views/editor/EditorStatusBar', () => ({ __esModule: true, default: ()
    只把三个 axios 实例换成同一份 spy 对象，保证零真实网络。 */
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
+  // 编辑器进书会后台刷新章节列表（loadChapters 始终对齐后端）：
+  // mock 必须把两章真返回，否则刷新把灌进 store 的章节冲成空、树渲染不出章节。
+  const backendChapters = [
+    { id: 'c1', novel_id: '42', title: '第一章 起风', content: '甲正文', chapter_number: 1, word_count: 10, status: 'draft' },
+    { id: 'c2', novel_id: '42', title: '第二章 落雨', content: '乙正文', chapter_number: 2, word_count: 20, status: 'draft' },
+  ];
   const fake = {
-    get: vi.fn(async () => ({})),
+    get: vi.fn(async (url: string) => {
+      if (url === '/novel/42/chapters') return { data: backendChapters };
+      const m = /^\/novel\/42\/chapters\/(c\d)$/.exec(url);
+      if (m) return { data: backendChapters.find((c) => c.id === m[1]) };
+      return {};
+    }),
     put: vi.fn(async () => ({})),
     post: vi.fn(async () => ({ data: {} })),
     patch: vi.fn(async () => ({})),

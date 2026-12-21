@@ -8,22 +8,12 @@ import { DS_Z } from '../../design-system/tokens/layers';
 import type { ThemeColors, InlineAIPopupState, InlineAIResultState } from './editorTypes';
 import { INLINE_AI_ACTIONS } from './editorTypes';
 import type { HighlightEntity } from './extensions/EntityHighlighter';
-import { createInspiration } from '../../api/inspirationBox';
-import { zhErr } from '../../api/client';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 
 /** P1-3：ChapterEditor 的 editor.esc 分层派发用此事件关选区浮层（浮层状态在 useInlineAI 内，外部无 setter） */
 export const INLINE_POPUP_CLOSE_EVENT = 'editor:inline-popup-close';
 
 const { Text } = Typography;
-
-/* 选中文字可创建的设定类型 */
-const CREATE_ENTITY_ACTIONS: { type: HighlightEntity['type']; label: string; icon: 'user' | 'flag' | 'globe' | 'link' }[] = [
-  { type: 'character', label: '角色', icon: 'user' },
-  { type: 'foreshadow', label: '伏笔', icon: 'flag' },
-  { type: 'causality', label: '因果', icon: 'link' },
-  { type: 'world', label: '世界观', icon: 'globe' },
-];
 
 interface InlineAIPopupProps {
   editor: any;
@@ -35,8 +25,6 @@ interface InlineAIPopupProps {
   handleInlineAI: (action: any) => Promise<void>;
   onStop?: () => void;
   applyInlineResult: (overrideContent?: string) => void;
-  /** 选中文字一键创建设定（角色/伏笔/世界观） */
-  onCreateEntity?: (type: HighlightEntity['type']) => Promise<void>;
   /** 打开即时设定沉淀器 (Lore Sinker) */
   onOpenLoreSinker?: (text: string, type?: HighlightEntity['type']) => void;
   /** 打开避讳词沉淀器 (Blacklist Sinker) */
@@ -69,7 +57,6 @@ function InlineAIPopup({
   handleInlineAI,
   onStop,
   applyInlineResult,
-  onCreateEntity,
   onOpenLoreSinker,
   onOpenTabooSinker,
   matchedEntity,
@@ -83,8 +70,6 @@ function InlineAIPopup({
 }: InlineAIPopupProps) {
   // 对比原有文本生成改写时，默认展示精细化 Hunk 差异采纳审查卡
   const [showHunkReview, setShowHunkReview] = useState(true);
-  /* 创建设定子菜单开关（浮层隐藏时自动收起） */
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [savingInspiration, setSavingInspiration] = useState(false);
   /* P1-1 分组收敛：改写类一行常显，收藏/设定类收进「更多」 */
   const [moreOpen, setMoreOpen] = useState(false);
@@ -94,7 +79,6 @@ function InlineAIPopup({
   const assistantOpen = useGlobalAIAssistantStore((st) => st.isOpen);
   useEffect(() => {
     if (!popup.visible) {
-      setCreateMenuOpen(false);
       setMoreOpen(false);
     }
   }, [popup.visible]);
@@ -117,16 +101,8 @@ function InlineAIPopup({
     }
     setSavingInspiration(true);
     try {
-      const selected = popup.text.trim();
-      const title = selected.slice(0, 20) + (selected.length > 20 ? '…' : '');
-      const res = await createInspiration({
-        title: `灵感：${title}`,
-        source_type: 'manual',
-        evidence: [{ raw_text: selected }],
-      });
-      message.success(`已收藏进灵感箱（${res.id.slice(-6)}），AI 理解后台进行中`);
-    } catch (e) {
-      message.error(`收藏失败：${zhErr(e)}`);
+      // 必须走宿主回调：它带书名+章节出处落库；浮层自己裸调接口会丢出处
+      await onSaveToInspiration(popup.text.trim());
     } finally {
       setSavingInspiration(false);
     }
@@ -153,8 +129,8 @@ function InlineAIPopup({
             flexDirection: 'column',
             maxWidth: 'min(540px, calc(100% - 24px))',
             gap: 2,
-            transform: 'translate(-50%, -100%)',
-            marginTop: -8,
+            transform: popup.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+            marginTop: popup.below ? 30 : -8,
             animation: 'inlineAIFadeIn 0.15s ease-out',
           }}
         >
@@ -371,13 +347,13 @@ function InlineAIPopup({
             </>
           )}
 
-          {/* ===== 即时设定沉淀器 (Lore Sinker) / 创建设定 ===== */}
-          {onOpenLoreSinker ? (
+          {/* ===== 即时设定沉淀器 (Lore Sinker)：存设定唯一入口（弹窗内选角色/世界观/伏笔/因果） ===== */}
+          {onOpenLoreSinker && (
             <>
               <div style={{ width: 1, alignSelf: 'stretch', margin: '4px 2px', background: theme.border }} />
               <button
                 data-testid="inline-ai-lore-sinker"
-                title="将划词一键沉淀为角色/世界观/伏笔设定并高亮"
+                title="将划词一键沉淀为角色/世界观/伏笔/因果设定并高亮"
                 onClick={() => onOpenLoreSinker(popup.text || '')}
                 style={{
                   display: 'flex',
@@ -404,87 +380,7 @@ function InlineAIPopup({
                 <span>存进设定库</span>
               </button>
             </>
-          ) : onCreateEntity ? (
-            <>
-              <div style={{ width: 1, alignSelf: 'stretch', margin: '4px 2px', background: theme.border }} />
-              <div style={{ position: 'relative' }}>
-                <button
-                  onClick={() => setCreateMenuOpen((v) => !v)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '6px 10px',
-                    border: 'none',
-                    background: createMenuOpen ? theme.hoverBg : 'transparent',
-                    color: theme.textPrimary,
-                    fontSize: 12,
-                    borderRadius: 8,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    transition: 'background 0.1s',
-                  }}
-                >
-                  <span><Icon name="circle-dot" size={13} tone="accent" /></span>
-                  <span>创建设定</span>
-                </button>
-                {createMenuOpen && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '100%',
-                      right: 0,
-                      marginTop: 6,
-                      background: theme.cardBg,
-                      border: `1px solid ${theme.border}`,
-                      borderRadius: 10,
-                      boxShadow: 'var(--ds-shadow-card)',
-                      padding: 4,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      minWidth: 110,
-                    }}
-                  >
-                    {CREATE_ENTITY_ACTIONS.map((item) => (
-                      <button
-                        key={item.type}
-                        onClick={() => {
-                          setCreateMenuOpen(false);
-                          onCreateEntity(item.type);
-                        }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '6px 10px',
-                          border: 'none',
-                          background: 'transparent',
-                          color: theme.textPrimary,
-                          fontSize: 12,
-                          borderRadius: 6,
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                          textAlign: 'left',
-                          transition: 'background 0.1s',
-                        }}
-                        onMouseEnter={(e) => {
-                          (e.currentTarget as HTMLElement).style.background = theme.hoverBg;
-                        }}
-                        onMouseLeave={(e) => {
-                          (e.currentTarget as HTMLElement).style.background = 'transparent';
-                        }}
-                      >
-                        <span style={{ display: 'inline-flex' }}>
-                          <Icon name={item.icon} size={13} tone="tertiary" />
-                        </span>
-                        <span>创建为{item.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          ) : null}
+          )}
           </div>
           )}
         </div>
@@ -500,7 +396,7 @@ function InlineAIPopup({
             left: popup.x + sidebarOffset,
             top: popup.y,
             zIndex: DS_Z.antdPopupBase,
-            transform: 'translate(-50%, 6px)',
+            transform: popup.below ? 'translate(-50%, 112px)' : 'translate(-50%, 6px)',
             fontSize: 11,
             color: theme.textSecondary,
             background: theme.cardBg,

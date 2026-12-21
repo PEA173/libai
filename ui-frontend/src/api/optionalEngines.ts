@@ -1,5 +1,6 @@
 /**
- * optionalEngines.ts — 可选引擎（LibreOffice 文档预览 / Ollama 本地模型 / 语音输入模型）客户端。
+ * optionalEngines.ts — 可选引擎客户端（Ollama / LibreOffice / 语音模型 /
+ * llama 视觉模型 / cloudflared 隧道 / Playwright 浏览器内核）。
  *
  * 安装包瘦身后两引擎不再内置：首次安装勾选或在本页一键下载。
  * 状态以后端为准：未下载就是未下载，页面不猜、不假装可用。
@@ -8,7 +9,8 @@
 import client from './client';
 import { unwrapPayload } from './unwrap';
 
-export type OptionalEngineId = 'ollama' | 'libreoffice' | 'asr';
+export type OptionalEngineId =
+  | 'ollama' | 'libreoffice' | 'asr' | 'vision' | 'cloudflared' | 'browser';
 export type OptionalEngineState =
   | 'not_installed'
   | 'downloading'
@@ -29,6 +31,8 @@ export interface OptionalEngineStatus {
   /** downloaded=已下载那份 / bundled=随包内置（旧包）/ system=系统已装 / missing=没有 */
   availabilitySource: 'downloaded' | 'bundled' | 'system' | 'missing';
   installPath: string;
+  /** 明示缺什么（未装/残缺时非空，如「mmproj 视觉投影文件」）；齐全为空数组 */
+  missingFiles: string[];
   percent: number;
   downloadedBytes: number;
   totalBytes: number;
@@ -52,7 +56,9 @@ export function mapOptionalEngine(raw: Record<string, any>): OptionalEngineStatu
     ? raw.availability_source
     : 'missing';
   return {
-    id: (['ollama', 'libreoffice', 'asr'].includes(raw?.id) ? raw.id : 'ollama') as OptionalEngineId,
+    id: (['ollama', 'libreoffice', 'asr', 'vision', 'cloudflared', 'browser'].includes(raw?.id)
+      ? raw.id
+      : 'ollama') as OptionalEngineId,
     title: str(raw?.title, '可选引擎'),
     purpose: str(raw?.purpose),
     approxSizeMb: num(raw?.approx_size_mb),
@@ -62,6 +68,9 @@ export function mapOptionalEngine(raw: Record<string, any>): OptionalEngineStatu
     available: bool(raw?.available),
     availabilitySource: source,
     installPath: str(raw?.install_path),
+    missingFiles: Array.isArray(raw?.missing_files)
+      ? raw.missing_files.filter((x: unknown): x is string => typeof x === 'string')
+      : [],
     percent: Math.max(0, Math.min(100, num(raw?.percent))),
     downloadedBytes: num(raw?.downloaded_bytes),
     totalBytes: num(raw?.total_bytes),

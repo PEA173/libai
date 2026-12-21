@@ -3126,17 +3126,18 @@ def initialize_v10_tools():
         from app.services import fusion_workspace_service as _fusion_svc
 
         def _parse_asset_chapters(content: str) -> list[tuple[int, str, str]]:
+            # 只认真实正文章节（「第N章」标题）。简介样本/骨架/素材
+            # 片段没有章节标题，旧实现切成「片段1」冒充第1章记通读
+            # （线A假通读），现在返回空、由调用方走降级明示。
             parts = _re.split(r"(?=^第\s*\d+\s*章)", content or "", flags=_re.MULTILINE)
             out: list[tuple[int, str, str]] = []
-            for idx, p in enumerate(parts):
+            for p in parts:
                 s = p.strip()
                 if not s:
                     continue
                 m = _re.match(r"^第\s*(\d+)\s*章([^\n]*)", s)
                 if m:
                     out.append((int(m.group(1)), m.group(0).strip(), s))
-                else:
-                    out.append((idx + 1, f"片段 {idx + 1}", s))
             return out
 
         def _norm_title(s: str) -> str:
@@ -3160,13 +3161,18 @@ def initialize_v10_tools():
             available = [str(a.get("source_work_title") or a.get("title") or a.get("id") or "")[:60] for a in assets]
             return None, f"未找到书名匹配的参考书：《{book_title}》。当前会话已落库：{'、'.join('《' + x + '》' for x in available)}"
 
-        def _asset_selected_range(asset: dict) -> tuple[int, int, str]:
-            """返回资产落库的选定章节范围 (start, end, 展示文案)。"""
+        def _asset_selected_range(asset: dict, chapters=None) -> tuple[int, int, str]:
+            """返回资产落库的选定章节范围 (start, end, 展示文案)。
+
+            chapters 已切好就传进来：此前每次读原文都把整书正则切两遍
+            （本函数一遍 + 调用方一遍），百万字源书 × 逐章通读几十次，
+            全在事件循环里同步跑。"""
             ref = str(asset.get("source_ref") or "")
             m = _re.search(r"chapters?:(\d+)\s*-\s*(\d+)", ref, flags=_re.I)
             if m:
                 return int(m.group(1)), int(m.group(2)), f"第 {m.group(1)}-{m.group(2)} 章"
-            chapters = _parse_asset_chapters(str(asset.get("content") or ""))
+            if chapters is None:
+                chapters = _parse_asset_chapters(str(asset.get("content") or ""))
             if chapters:
                 lo, hi = min(c[0] for c in chapters), max(c[0] for c in chapters)
                 return lo, hi, f"第 {lo}-{hi} 章"
@@ -3190,10 +3196,37 @@ def initialize_v10_tools():
             if target is None:
                 return {"error": miss or f"未找到参考书：{book_title}"}
             book_name = str(target.get("source_work_title") or target.get("title") or "")
-            chapters = _parse_asset_chapters(str(target.get("content") or ""))
+            # 整书切章是纯 CPU 同步活，走线程不堵事件循环（health/其他请求）
+            chapters = await asyncio.to_thread(
+                _parse_asset_chapters, str(target.get("content") or "")
+            )
             if not chapters:
-                return {"error": f"《{book_name}》已落库正文中没有可识别的章节结构"}
-            sel_lo, sel_hi, sel_label = _asset_selected_range(target)
+                # 无正文章节（只有简介样本/骨架）：降级明示，不记通读。
+                # 内容照给（样本可作判断材料），但 chapters_returned 为空、
+                # read_level=sample，覆盖账不计、禁止宣称已通读。
+                _sample = str(target.get("content") or "").strip()
+                _budget = max(1500, min(16000, int(max_chars or 12000)))
+                return {
+                    "session_id": session_id,
+                    "book_title": book_name,
+                    "degraded": True,
+                    "read_level": "sample",
+                    "selected_range": "无正文章节（未通读）",
+                    "available_chapters": "无（只有简介/素材样本或骨架）",
+                    "chapter_index": [],
+                    "chapters_returned": [],
+                    "chapters_remaining": [],
+                    "has_more": False,
+                    "returned_chars": min(len(_sample), _budget),
+                    "truncated": len(_sample) > _budget,
+                    "content": _sample[:_budget],
+                    "note": (
+                        f"《{book_name}》无正文章节，只有简介/素材样本或骨架，"
+                        "未通读（降级为样本级判断）：禁止宣称已通读该书、"
+                        "禁止编造章节情节，基因标注[推断]不得标章节证据[事实]；"
+                        "需要原文请提示作者先下载/导入正文。"),
+                }
+            sel_lo, sel_hi, sel_label = _asset_selected_range(target, chapters)
             avail_lo = min(c[0] for c in chapters)
             avail_hi = max(c[0] for c in chapters)
             start_no = int(chapter_number or 0)
@@ -3266,6 +3299,8 @@ def initialize_v10_tools():
             _read_result = {
                 "session_id": session_id,
                 "book_title": book_name,
+                "degraded": False,
+                "read_level": "full_text",
                 "selected_range": sel_label,
                 "available_chapters": f"{avail_lo}-{avail_hi}（共 {len(chapters)} 章）",
                 "requested_range": f"第 {start_no}-{end_no} 章",
@@ -3329,13 +3364,21 @@ def initialize_v10_tools():
             b_filter = _norm_title(book_title)
             max_hits = max(1, min(15, int(limit or 8)))
             hits = []
+            degraded_books = []
             for a in assets:
                 title = str(a.get("source_work_title") or a.get("title") or "")
                 norm_title = _norm_title(f"{a.get('source_work_title') or ''} {a.get('title') or ''}")
                 if b_filter and b_filter not in norm_title:
                     continue
-                sel_lo, sel_hi, _sel_label = _asset_selected_range(a)
-                for ch_no, ch_head, ch_text in _parse_asset_chapters(str(a.get("content") or "")):
+                _chapters = await asyncio.to_thread(
+                    _parse_asset_chapters, str(a.get("content") or "")
+                )
+                if not _chapters:
+                    # 无正文章节不参与原文检索，也不冒充已通读
+                    degraded_books.append(title)
+                    continue
+                sel_lo, sel_hi, _sel_label = _asset_selected_range(a, _chapters)
+                for ch_no, ch_head, ch_text in _chapters:
                     idx = ch_text.find(q)
                     if idx >= 0:
                         left = max(0, idx - 100)
@@ -3356,7 +3399,10 @@ def initialize_v10_tools():
                 "query": q,
                 "hit_count": len(hits),
                 "hits": hits,
-                "scope_note": "检索范围仅限当前会话已落库的作者选定章节；未命中的章节不在选定范围内。",
+                "degraded_books": degraded_books,
+                "scope_note": "检索范围仅限当前会话已落库的作者选定章节；未命中的章节不在选定范围内。"
+                + (f"以下源书无正文章节、未通读，未参与原文检索：{'、'.join('《' + t + '》' for t in degraded_books)}。"
+                   if degraded_books else ""),
             }
 
         AgentToolRegistry.register_tool(

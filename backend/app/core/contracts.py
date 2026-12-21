@@ -40,8 +40,10 @@ BRAINHOLE_INTENT_KEYWORDS: tuple[str, ...] = (
     "单元剧设计", "帮我想选题", "选题", "开新书", "新书题材", "想个题材",
 )
 BRAINHOLE_SECTION_PREFIX = "### 4.13"
+BAGU_PLUS_SECTION_PREFIX = "### 4.14"
+NEWBIE_SECTION_PREFIX = "### 4.15"
 BRAINHOLE_GLOBAL_HINT = (
-    "【全局写脑洞提示】本轮按网文认知合同 4.13 走：可加载技能 "
+    "【全局写脑洞提示】本轮按网文认知合同 4.13+4.14（八股+悬念线）+4.15（新人开篇/对标选书）走：可加载技能 "
     "brainhole-framework 按九模块拆解（拆解→赛道匹配→开篇→框架→校验，"
     "过差异化/DNA 闸门）；需要市场信号时调用 get_hongguo_signal 查红果"
     "短剧信号作跨媒介参考并标注来源，查不到就明说缺失，禁止编造榜单"
@@ -212,9 +214,19 @@ def load_contracts(
             section = _load_section_by_prefix(
                 "domain/wangwen-cognition.md", BRAINHOLE_SECTION_PREFIX,
                 base_dir=root)
+            bagu = _load_section_by_prefix(
+                "domain/wangwen-cognition.md", BAGU_PLUS_SECTION_PREFIX,
+                base_dir=root)
+            if bagu:
+                section = (section + "\n\n" + bagu) if section else bagu
+            newbie = _load_section_by_prefix(
+                "domain/wangwen-cognition.md", NEWBIE_SECTION_PREFIX,
+                base_dir=root)
+            if newbie:
+                section = (section + "\n\n" + newbie) if section else newbie
             if section:
                 _append(
-                    "domain/wangwen-cognition.md·4.13裁剪版",
+                    "domain/wangwen-cognition.md·4.13+4.14+4.15裁剪版",
                     section + "\n\n" + BRAINHOLE_GLOBAL_HINT, True)
     if enabled:
         # 人设方法：正文场景只带硬边界节，其余场景全量。

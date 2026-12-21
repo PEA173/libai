@@ -87,6 +87,45 @@ export const FIELD_LABELS: Record<string, Record<string, string>> = {
  * 为什么要专门说：采纳后用户看到表单大半空着，会以为 AI 生成失败了；不说则容易
  * 误以为「AI 已经把这一阶段设计完了」，直接标完成往下走。
  */
+/** 短篇格名与 OutlinePanel.SHORT_SECTIONS / 人设四格一致，预览不许叫长篇名 */
+export const SHORT_FIELD_LABELS: Record<string, Record<string, string>> = {
+  characters: {
+    protagonist: '主角人设', antagonist: '核心对手与压迫源',
+    relationships: '对立关系网', growth_path: '隐藏秘密与信息差',
+  },
+  outline: {
+    starting_point: '开篇切入与导语承接', core_conflict: '核心矛盾与情绪拉扯',
+    main_goal: '中段付费卡点与核心反转', development_stages: '纯数字分节节拍表',
+    final_direction: '高潮清算与情绪闭环结局',
+  },
+};
+
+/**
+ * 采纳前最后一道清洗：字段值里混进原始 JSON/说明前缀时逐格抢救，
+ * 救不回的格子丢弃并报出——绝不把「JSON 合法。{starting_point:…」写进表单。
+ */
+export function cleanStageFields(fields: Record<string, string>): { cleaned: Record<string, string>; dropped: string[] } {
+  const cleaned: Record<string, string> = {};
+  const dropped: string[] = [];
+  const looksJson = (v: string) => v.includes('{') && /"[A-Za-z_][A-Za-z0-9_]*"\s*:/.test(v);
+  for (const [k, raw] of Object.entries(fields)) {
+    const v = String(raw ?? '').trim()
+      .replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '')
+      .replace(/^(?:JSON\s*合法[。.]?\s*)?(?:直接输出结果|输出结果|结果如下)[：:]\s*/, '').trim();
+    if (!v) continue;
+    if (!looksJson(v)) { cleaned[k] = v; continue; }
+    let salvaged = 0;
+    for (const m of v.matchAll(/"([A-Za-z_][A-Za-z0-9_]*)"\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
+      try {
+        const val = JSON.parse(`"${m[2]}"`) as string;
+        if (val.trim() && !cleaned[m[1]]) { cleaned[m[1]] = val.trim(); salvaged += 1; }
+      } catch { /* 截断残格丢弃 */ }
+    }
+    if (!salvaged) dropped.push(k);
+  }
+  return { cleaned, dropped };
+}
+
 export const STAGE_FORM_DIMENSIONS: Partial<Record<string, number>> = {
   gold_finger: 13,
   characters: 10,
@@ -252,6 +291,17 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
   /** 「重写到达标」的轮次与中断：轮次必须显示成真的，用户才知道在烧第几次调用 */
   const [round, setRound] = useState(0);
   const [maxRounds, setMaxRounds] = useState(5);
+  /** 本轮生成已等待秒数：后端书名/简介要生成+独立评审+不合格重写，
+   *  一次请求里跑完，不显示秒数用户只看见转圈以为卡死。 */
+  const [genElapsed, setGenElapsed] = useState(0);
+  useEffect(() => {
+    if (!generating) { setGenElapsed(0); return; }
+    const t0 = Date.now();
+    const timer = window.setInterval(() => {
+      setGenElapsed(Math.floor((Date.now() - t0) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [generating]);
   const stopRef = useRef(false);
   /* 卸载守卫。这条链是多轮 await，每轮一次付费 LLM 调用：
      ① 组件已经不在了还往它身上 setState，React 会把这次 flush 排进调度器；
@@ -568,20 +618,28 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
       );
       onAdopted?.(result.fields);
     } else if (result.fields) {
-      // fields 型阶段：AI 结果写入各分区字段（覆盖同 key，但经用户显式「采纳写入」）
+      // fields 型阶段：采纳前清洗 JSON 污染，救不回的格子不写并明示
+      const { cleaned, dropped } = cleanStageFields(result.fields);
+      if (Object.keys(cleaned).length === 0) {
+        message.error('这份生成结果是未解析的原始 JSON，已拦截未写入，请点「重新生成」');
+        return;
+      }
+      if (dropped.length > 0) {
+        message.warning(`有 ${dropped.length} 格是原始 JSON 残片，已丢弃未写入，其余格子正常采纳`);
+      }
       autoSave.schedule(
         {
           stage_contents: {
             ...project.stage_contents,
             [stage]: {
               ...project.stage_contents[stage],
-              fields: { ...(project.stage_contents[stage]?.fields ?? {}), ...result.fields },
+              fields: { ...(project.stage_contents[stage]?.fields ?? {}), ...cleaned },
             },
           },
         },
         { flush: true }
       );
-      onAdopted?.(result.fields);
+      onAdopted?.(cleaned);
     }
     // 采纳后清掉预览记录，避免刷新后把已采纳的旧预览又摆出来
     const previews = { ...((project.ai_content as Record<string, any> | undefined)?.generated_previews ?? {}) };
@@ -717,8 +775,10 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
             <Spin />
             <div style={{ fontSize: 12.5, color: 'var(--ds-text-muted)', marginTop: 10 }}>
               {round > 1
-                ? `第 ${round}/${maxRounds} 轮重写：上一版的缺项处方已随提示词带回模型（每轮一次调用，可中途停止）`
-                : '正在基于前面流程的内容（来源 / 定位 / 蓝图 / 已填阶段）生成…'}
+                ? `第 ${round}/${maxRounds} 轮重写：上一版的缺项处方已随提示词带回模型（每轮一次调用，可中途停止）· 已等待 ${genElapsed} 秒`
+                : (stage === 'title' || stage === 'intro')
+                  ? `正在生成，并由独立评审逐项检查（不合格自动重写，最多 2 次）· 已等待 ${genElapsed} 秒`
+                  : `正在基于前面流程的内容（来源 / 定位 / 蓝图 / 已填阶段）生成… · 已等待 ${genElapsed} 秒`}
             </div>
           </div>
         )}
@@ -747,8 +807,9 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
             {/* 内容排在检测之前：实测把 340px 的质感检测压在前面，570px 视口里
                 用户打开弹窗后整段生成内容都在屏幕外，连「采纳写入」都看不见。 */}
             {(() => {
-              const total = STAGE_FORM_DIMENSIONS[stage];
-              const declared = FIELD_LABELS[stage] ?? {};
+              const isShortStage = project.blueprint?.story_length === 'short' && SHORT_FIELD_LABELS[stage];
+              const declared = isShortStage ? SHORT_FIELD_LABELS[stage] : (FIELD_LABELS[stage] ?? {});
+              const total = isShortStage ? Object.keys(declared).length : STAGE_FORM_DIMENSIONS[stage];
               const produced = result.fields ?? {};
               // 分子取「这次结果里真正有字的键」，不取 FIELD_LABELS 的声明键数：
               // 实测主线大纲漏答 development_stages 时，按声明数会报 5/8，
@@ -853,7 +914,9 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
                         <Tag style={{ fontSize: 11, marginInlineEnd: 0 }} color={active ? 'indigo' : 'default'}>
                           {c.formula || '公式未标注'}
                         </Tag>
-                        <Tag style={{ fontSize: 11, marginInlineEnd: 0 }}>{c.title.length} 字</Tag>
+                        <Tag style={{ fontSize: 11, marginInlineEnd: 0 }} color={c.length_ok === false ? 'error' : c.length_ok === true ? 'success' : undefined}>
+                          {c.title.length} 字{c.length_ok === false ? ' · 偏离16~25公式' : ''}
+                        </Tag>
                         {c.fusion && (
                           <Tag style={{ fontSize: 11, marginInlineEnd: 0 }} color="orange">
                             熔：{c.fusion}
@@ -924,7 +987,7 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
               Object.entries(result.fields).map(([k, v]) => (
                 <div key={k} style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid var(--ds-border-soft)', background: 'var(--ds-bg-container)' }}>
                   <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ds-accent)', marginBottom: 4 }}>
-                    {FIELD_LABELS[stage]?.[k] ?? k}
+                    {(project.blueprint?.story_length === 'short' ? SHORT_FIELD_LABELS[stage]?.[k] : undefined) ?? FIELD_LABELS[stage]?.[k] ?? k}
                   </div>
                   <div style={{ fontSize: 13, lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>{v}</div>
                 </div>
@@ -983,10 +1046,18 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
                 type="warning"
                 showIcon
                 style={{ marginTop: 8, fontSize: 12 }}
-                message={`模型这次没按规定结构返回，下面这些格子里装的是它的原文：${
-                  Object.keys(result.fields ?? {}).join('、') || '本阶段内容'
-                }`}
-                description="可以先采纳再手工改写，但别当成「AI 已经把这一格设计好了」——重新生成一次通常就能拿到正常结构。"
+                message={result.pilot_gate?.degraded
+                  ? `独立评审没过，定向重写 ${result.pilot_gate.rewrite_count} 次后仍未达标，下面是降级产出，别当成已过关`
+                  : result.salvaged
+                    ? '模型这次输出被截断/带说明前缀，已自动清洗并逐格抢救完整字段（原始 JSON 不会写入）'
+                    : `模型这次没按规定结构返回，下面这些格子里装的是它的原文：${
+                      Object.keys(result.fields ?? {}).join('、') || '本阶段内容'
+                    }`}
+                description={result.pilot_gate?.degraded
+                  ? `评审没过的项：${(result.degraded_reasons ?? result.pilot_gate.degraded_reasons).join('；') || '未给出具体原因'}。可以采纳后手工改，或重新生成。`
+                  : result.missing_fields?.length
+                    ? `还缺 ${result.missing_fields.length} 格未救回，采纳后用「AI 补齐空格」或手工补；别当成已设计完。`
+                    : '采纳前请逐格核对，别当成「AI 已经把这一格设计好了」——重新生成一次通常就能拿到正常结构。'}
               />
             )}
             {/* 不达标写到脸上，但不拦：作者仍是拍板的人（用户口径：黄牌不阻断） */}
@@ -995,11 +1066,13 @@ export const StageAiGenerateButton: React.FC<StageAiGenerateButtonProps> = ({
                 type="error"
                 showIcon
                 style={{ borderRadius: 8 }}
-                message={round >= maxRounds
-                  ? `重写 ${round} 轮后形状仍不合群（本分类：${project.blueprint?.category ?? '未定'}）`
-                  : (result.intro_score && result.intro_score.line !== 'below')
-                    ? `结构分已到线，但还有 ${result.intro_defects?.length ?? 0} 处病句没消（第 ${round || 1}/${maxRounds} 轮）`
-                    : `这一批不合本分类形状（第 ${round || 1}/${maxRounds} 轮）`}
+                message={project.blueprint?.story_length === 'short' && stage === 'title'
+                  ? `这一批短篇标题未达 16~25 字公式（第 ${round || 1}/${maxRounds} 轮，可重写到达标）`
+                  : round >= maxRounds
+                    ? `重写 ${round} 轮后形状仍不合群（本分类：${project.blueprint?.category ?? '未定'}）`
+                    : (result.intro_score && result.intro_score.line !== 'below')
+                      ? `结构分已到线，但还有 ${result.intro_defects?.length ?? 0} 处病句没消（第 ${round || 1}/${maxRounds} 轮）`
+                      : `这一批不合本分类形状（第 ${round || 1}/${maxRounds} 轮）`}
                 description={result.directive
                   || '没有可直接回灌的处方：可能是本分类榜单基准缺项，请对照上面的缺项手工改。'}
               />

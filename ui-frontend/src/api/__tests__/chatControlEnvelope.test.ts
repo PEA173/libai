@@ -16,7 +16,7 @@ vi.mock('../client', () => ({
   unwrapData: (resp: any) => resp?.data ?? resp,
 }));
 
-import { answerChatQuestion, forkChatSession, steerChat } from '../ai';
+import { answerChatQuestion, answerChatQuestionDetailed, forkChatSession, steerChat } from '../ai';
 
 beforeEach(() => {
   hoisted.post.mockReset();
@@ -32,6 +32,15 @@ describe('聊天控制接口信封解包', () => {
   it('answerChatQuestion：后端说提问已结束 ⇒ false（保留新消息兜底）', async () => {
     hoisted.post.mockResolvedValue({ code: 1, message: '这个提问已经结束或不存在', data: { answered: false } });
     await expect(answerChatQuestion('chat-1', 'q-1', [{ id: 'a', selected: ['x'] }])).resolves.toBe(false);
+  });
+
+  it('answerChatQuestionDetailed：已结束 ⇒ ended（取消可收卡），没送到 ⇒ failed（卡保留）', async () => {
+    hoisted.post.mockResolvedValue({ code: 1, message: '这个提问已经结束或不存在', data: { answered: false } });
+    await expect(answerChatQuestionDetailed('chat-1', 'q-1', [])).resolves.toBe('ended');
+    hoisted.post.mockRejectedValue(new Error('network down'));
+    await expect(answerChatQuestionDetailed('chat-1', 'q-1', [])).resolves.toBe('failed');
+    hoisted.post.mockResolvedValue({ code: 0, message: 'success', data: { answered: true } });
+    await expect(answerChatQuestionDetailed('chat-1', 'q-1', [])).resolves.toBe('answered');
   });
 
   it('steerChat：{code:0,data:{steered:true}} ⇒ true', async () => {

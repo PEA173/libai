@@ -153,6 +153,9 @@ def _build_import_analysis_prompt(chunk_text: str, chunk_title: str, strategy: s
 ## 已有知识摘要
 {existing_summary if existing_summary else "暂无已有知识，这是首次分析"}
 
+## 章节正文（只依据正文提取，正文没有的不要编）
+{chunk_text}
+
 ## 请提取以下 9 类创作要素，以 JSON 格式输出：
 
 1. **characters** (数组): 出场或提及的角色
@@ -183,7 +186,7 @@ def _build_import_analysis_prompt(chunk_text: str, chunk_title: str, strategy: s
    - 每项: {{"trope_name": "梗名称", "description": "在本片段中的体现", "confidence": 0.8}}
 
 ## 输出格式
-严格输出 JSON，不要添加任何其他文字：
+每类最多5项、每项描述不超过60字；没有的类给空数组。严格输出 JSON，不要添加任何其他文字：
 ```json
 {{"characters": [], "world_settings": [], "foreshadowings": [], "causality_chains": [], "truth_files": [], "timeline_events": [], "emotion_curves": [], "memos": [], "trope_matches": []}}
 ```"""
@@ -198,6 +201,9 @@ def _build_incremental_analysis_prompt(chapter_text: str, chapter_title: str, ac
 
 ## 已有知识上下文
 {active_context if active_context else "暂无已有知识"}
+
+## 章节正文（只依据正文提取，正文没有的不要编）
+{chapter_text}
 
 ## 请提取以下信息，以 JSON 格式输出：
 
@@ -753,7 +759,7 @@ class DiscoveryEngine:
             existing_summary = await self.hub.get_active_context(novel_id)
 
             # 3. 并行分析采样片段
-            model_config = _load_model_config()
+            model_config = {**_load_model_config(), "maxTokens": 2500}
 
             async def analyze_chunk(chunk_info: Dict) -> List[DiscoveryResult]:
                 idx = chunk_info["chapter_index"]
@@ -764,7 +770,7 @@ class DiscoveryEngine:
 
                 plain_text = _strip_html_tags(content)
                 # 截断过长文本
-                max_len = 15000
+                max_len = 8000
                 text = plain_text[:max_len]
                 if len(plain_text) > max_len:
                     text += f"\n[截断，原文{len(plain_text)}字]"
@@ -788,7 +794,7 @@ class DiscoveryEngine:
                     return []
 
             # 并行执行（限制并发数）
-            semaphore = asyncio.Semaphore(5)
+            semaphore = asyncio.Semaphore(2)  # 推理模型慢，并发太高互相拖到超时
             done_count = 0
 
             async def limited_analyze(chunk_info: Dict) -> List[DiscoveryResult]:
@@ -860,7 +866,7 @@ class DiscoveryEngine:
             active_context = await self.hub.get_active_context(novel_id)
 
             # 截断
-            max_len = 12000
+            max_len = 8000
             text = plain_text[:max_len]
             if len(plain_text) > max_len:
                 text += f"\n[截断，原文{len(plain_text)}字]"

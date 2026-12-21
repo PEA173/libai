@@ -10,6 +10,8 @@ import { act, renderHook } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   put: vi.fn(),
+  modalConfirm: vi.fn(),
+  incrementalDiscovery: vi.fn(),
   setCached: vi.fn(),
   storeState: { chapters: [] as any[] },
   setState: vi.fn(),
@@ -17,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../../api/client', () => ({ default: { put: mocks.put } }));
 vi.mock('../../../../api/discovery', () => ({
-  discoveryApi: { incrementalDiscovery: vi.fn().mockResolvedValue({ data: {} }) },
+  discoveryApi: { incrementalDiscovery: mocks.incrementalDiscovery },
 }));
 vi.mock('../../../../stores/useNovelStore', () => ({
   useNovelStore: Object.assign(() => ({}), {
@@ -35,7 +37,7 @@ vi.mock('../../../../hooks/useAutoSave', () => ({
 vi.mock('../../../../hooks/useKeyboardShortcuts', () => ({
   useRegisterShortcutHandler: () => {},
 }));
-vi.mock('antd', () => ({ message: { warning: vi.fn(), error: vi.fn(), success: vi.fn() } }));
+vi.mock('antd', () => ({ message: { warning: vi.fn(), error: vi.fn(), success: vi.fn() }, Modal: { confirm: mocks.modalConfirm } }));
 
 import { useChapterSave } from '../useChapterSave';
 
@@ -61,6 +63,7 @@ function baseProps(over: any = {}) {
 describe('useChapterSave P0-1', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.incrementalDiscovery.mockResolvedValue({ data: {} });
     mocks.storeState.chapters = [
       { id: 'c1', novelId: 'n1', title: '第一章', content: '旧', wordCount: 1 },
       { id: 'c2', novelId: 'n1', title: '第二章', content: '二', wordCount: 1 },
@@ -160,5 +163,52 @@ describe('useChapterSave P0-1', () => {
     localStorage.removeItem('token');
     sessionStorage.removeItem('lizuihaoshi_mobile_token');
     vi.unstubAllGlobals();
+  });
+});
+
+describe('P0-1 空章保存守卫', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.incrementalDiscovery.mockResolvedValue({ data: {} });
+    mocks.storeState.chapters = [
+      { id: 'c1', novelId: 'n1', title: '第一章', content: '<p>原正文三百字</p>', wordCount: 296 },
+    ];
+  });
+
+  it('正文清空后自动保存弹确认，取消则不落盘且同版本不再弹窗', async () => {
+    mocks.put.mockResolvedValue({});
+    mocks.modalConfirm.mockImplementation((opts: any) => opts.onCancel());
+    const { result } = renderHook(() => useChapterSave(baseProps({ editor: makeEditor('<p></p>') })));
+    await act(async () => {
+      await expect(result.current.handleSave({ source: 'auto' })).rejects.toMatchObject({ name: 'EmptyChapterSaveBlocked' });
+    });
+    expect(mocks.modalConfirm).toHaveBeenCalledTimes(1);
+    expect(mocks.put).not.toHaveBeenCalled();
+    // 同一内容版本的自动保存重试：直接暂停，不反复弹窗、不落盘
+    await act(async () => {
+      await expect(result.current.handleSave({ source: 'auto' })).rejects.toMatchObject({ name: 'EmptyChapterSaveBlocked' });
+    });
+    expect(mocks.modalConfirm).toHaveBeenCalledTimes(1);
+    expect(mocks.put).not.toHaveBeenCalled();
+  });
+
+  it('作者确认清空后手动保存照常落盘', async () => {
+    mocks.put.mockResolvedValue({});
+    mocks.modalConfirm.mockImplementation((opts: any) => opts.onOk());
+    const { result } = renderHook(() => useChapterSave(baseProps({ editor: makeEditor('<p></p>') })));
+    await act(async () => { await result.current.handleSave({ source: 'manual' }); });
+    expect(mocks.modalConfirm).toHaveBeenCalledTimes(1);
+    expect(mocks.put).toHaveBeenCalledWith('/novel/n1/chapters/c1', expect.objectContaining({ content: '<p></p>' }));
+  });
+
+  it('新建空章（服务端本就为空）保存不弹窗', async () => {
+    mocks.put.mockResolvedValue({});
+    mocks.storeState.chapters = [
+      { id: 'c1', novelId: 'n1', title: '第一章', content: '', wordCount: 0 },
+    ];
+    const { result } = renderHook(() => useChapterSave(baseProps({ editor: makeEditor('<p></p>') })));
+    await act(async () => { await result.current.handleSave({ source: 'auto' }); });
+    expect(mocks.modalConfirm).not.toHaveBeenCalled();
+    expect(mocks.put).toHaveBeenCalled();
   });
 });

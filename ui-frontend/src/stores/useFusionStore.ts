@@ -43,6 +43,8 @@ import {
   runOriginalityCheck as apiOriginalityCheck,
   incubateFusionBlueprint as apiIncubate,
   materializeFusionBlueprint as apiMaterialize,
+  getFusionChatStage as apiGetChatStage,
+  type FusionChatStage,
 } from '@/api/fusion';
 
 /** 保存状态（顶部栏展示：● 已保存 / ● 正在保存 / ● 保存失败，点击重试） */
@@ -97,6 +99,9 @@ interface FusionState {
   session: FusionSession | null;
   // 当前方案（当前版本）
   blueprint: FusionBlueprint | null;
+  /** AI 聊天熔炼阶段（页签联动：聊天走完方向/候选/扩写，页签同步显示，不再零状态） */
+  chatStage: FusionChatStage | null;
+  loadChatStage: () => Promise<void>;
   blueprints: FusionBlueprint[];
   versions: FusionVersion[];
   // 状态
@@ -245,6 +250,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
   sessionsLoaded: false,
   session: null,
   blueprint: null,
+  chatStage: null,
   blueprints: [],
   versions: [],
   loading: false,
@@ -306,8 +312,10 @@ export const useFusionStore = create<FusionState>((set, get) => ({
         versions,
         blueprint,
         proposals: [],
+        chatStage: null,
         saveStatus: 'saved',
       });
+      void get().loadChatStage();
       // 切到另一个会话：上一次「已经结束」的生成记录不属于当前视图。
       // 还在跑的保留——它确实在跑，收起成状态条才是实话。
       const prevRun = get().run;
@@ -326,7 +334,15 @@ export const useFusionStore = create<FusionState>((set, get) => ({
     if (get()._saveTimer) {
       clearTimeout(get()._saveTimer!);
     }
-    set({ session: null, blueprint: null, blueprints: [], versions: [], proposals: [], saveStatus: 'saved' });
+    set({ session: null, blueprint: null, chatStage: null, blueprints: [], versions: [], proposals: [], saveStatus: 'saved' });
+  },
+
+  loadChatStage: async () => {
+    const sid = get().session?.id;
+    if (!sid) return;
+    const stage = await apiGetChatStage(sid);
+    // 会话已切换时丢弃旧回包，不串话
+    if (stage && get().session?.id === sid) set({ chatStage: stage });
   },
 
   deleteSession: async (sessionId) => {
@@ -336,7 +352,7 @@ export const useFusionStore = create<FusionState>((set, get) => ({
         set((state) => ({
           sessions: state.sessions.filter((s) => s.id !== sessionId),
           ...(state.session?.id === sessionId
-            ? { session: null, blueprint: null, blueprints: [], versions: [], proposals: [] }
+            ? { session: null, blueprint: null, chatStage: null, blueprints: [], versions: [], proposals: [] }
             : {}),
         }));
         message.success('已删除方案记录');

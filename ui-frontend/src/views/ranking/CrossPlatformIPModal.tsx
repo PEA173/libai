@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Input, Modal, Select, Spin, Tag, Tooltip } from 'antd';
+import { Button, Input, Modal, Select, Spin, Tag, Tooltip } from 'antd';
 import {
   ArrowLeftOutlined,
   CompassOutlined,
@@ -18,6 +18,7 @@ import { panelWidth } from '@/design-system/layout/panelBounds';
 import { bookCoverSrc } from '@/utils/cover';
 import { isPlatformAvailable } from '@/lib/platformAvailability';
 import { triggerLiveSync } from '@/services/rankingApi';
+import { EmptyState } from '@/design-system/feedback';
 
 interface PlatformItem {
   platform: string;
@@ -255,6 +256,14 @@ export function macroEmptyText(
     return '本地还没有已同步的榜单数据，请先在排行榜页面同步排行榜数据';
   }
   return `已聚合 ${diag.platformCount ?? 0} 个平台、${diag.totalBooks ?? 0} 本在榜（${diag.snapshotDays ?? 0} 天快照），但当前周期暂无宏观题材聚合结果，同步更多榜单后再试`;
+}
+
+/** 空态文案在喊「去同步」时，空态就必须给得出同步入口（边角批2 第12项：
+ * 原 antd Empty 只有一句话、无按钮，加载失败 diag 为空时自动同步也不触发，
+ * 用户被晾在近隐形的大白卡前）。below_threshold 明说「不是没同步」，不给。 */
+export function emptyNeedsSync(text: string): boolean {
+  /* 只认祈使式「去同步」短语：「已同步 3004 本里没有…」「不是没同步」不算。 */
+  return /请先同步|先同步|再同步|同步至少|同步更多|同步各平台|同步排行榜/.test(text);
 }
 
 interface Props {
@@ -538,6 +547,20 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
 
   const periodLabel = period === '7d' ? '近 7 天' : period === '30d' ? '近 30 天' : '近 90 天';
 
+  /* 空态主行动：文案喊同步就给「去同步排行榜」跳 AI 扫榜页（顶栏一体化同步组在那）；
+     自动同步进行中则按钮禁用明示，不再让人干等一句提示。 */
+  const syncEmptyAction = (text: string) => (emptyNeedsSync(text) ? (
+    <Button
+      type="primary"
+      loading={Boolean(autoSyncing)}
+      disabled={Boolean(autoSyncing)}
+      style={autoSyncing ? { color: 'var(--ds-text-secondary)' } : undefined}
+      onClick={() => { if (!asPage) onClose(); navigate('/market'); }}
+    >
+      {autoSyncing ? '正在自动同步榜单…' : '去同步排行榜'}
+    </Button>
+  ) : undefined);
+
   const headerNode = (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingRight: asPage ? 0 : 28, flexWrap: 'wrap' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15.5, fontWeight: 700 }}>
@@ -578,7 +601,7 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
       {autoSyncing && (
         <div style={{ marginBottom: 10, padding: '8px 12px', borderRadius: 8, fontSize: 12.5,
           color: 'var(--ds-accent)', border: '1px solid var(--ds-accent)', background: 'var(--ds-accent-soft)' }}>
-          榜单样本不足，正在自动同步{autoSyncing}，同步完会自动刷新本页，不用去排行榜页手动同步。
+          榜单样本不足，正在自动同步，同步完会自动刷新本页，不用去排行榜页手动同步。
         </div>
       )}
       {loadError && (
@@ -751,10 +774,12 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
 
           <Spin spinning={loading}>
             {migrations.length === 0 ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              <EmptyState
+                className="ds-empty-state-fill"
+                icon="trending"
+                title="暂无跨平台机会"
                 description={migrationEmptyText(migDiag, meta)}
-                style={{ padding: '48px 0' }}
+                action={syncEmptyAction(migrationEmptyText(migDiag, meta))}
               />
             ) : (
               <div
@@ -1030,9 +1055,12 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
 
           <Spin spinning={loading}>
             {filteredEntities.length === 0 && !loading ? (
-              <Empty
+              <EmptyState
+                className="ds-empty-state-fill"
+                icon="trending"
+                title="暂无跨平台对齐结果"
                 description={entitiesEmptyText(entDiag, meta)}
-                style={{ padding: '44px 0' }}
+                action={syncEmptyAction(entitiesEmptyText(entDiag, meta))}
               />
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 540, overflowY: 'auto', paddingRight: 4 }}>
@@ -1251,9 +1279,12 @@ export const CrossPlatformIPModal: React.FC<Props> = ({ open, onClose, asPage = 
 
           <Spin spinning={loading}>
             {macroTrends.length === 0 && !loading ? (
-              <Empty
+              <EmptyState
+                className="ds-empty-state-fill"
+                icon="trending"
+                title="暂无宏观题材数据"
                 description={macroEmptyText(macroDiag, meta)}
-                style={{ padding: '44px 0' }}
+                action={syncEmptyAction(macroEmptyText(macroDiag, meta))}
               />
             ) : (
               <div

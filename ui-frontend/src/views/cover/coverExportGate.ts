@@ -21,6 +21,23 @@ import {
  * 一次导出要满足的最紧上限 = 目标平台里最严的那个（晋江 500KB / 17K 40KB）。
  * 没选平台返回 null：没有依据就不判定。
  */
+/** 最紧上限 + 是否严格小于（17K/纵横/飞卢恰好等于上限也算超） */
+export function strictestLimit(
+  targets: readonly CoverPlatformId[],
+): { bytes: number; strict: boolean } | null {
+  if (!Array.isArray(targets) || targets.length === 0) return null;
+  let best: { bytes: number; strict: boolean } | null = null;
+  for (const id of targets) {
+    const spec = getPlatform(id);
+    if (best === null || spec.maxBytes < best.bytes) {
+      best = { bytes: spec.maxBytes, strict: Boolean(spec.maxBytesStrict) };
+    } else if (spec.maxBytes === best.bytes && spec.maxBytesStrict) {
+      best = { bytes: best.bytes, strict: true };
+    }
+  }
+  return best;
+}
+
 export function strictestLimitBytes(targets: readonly CoverPlatformId[]): number | null {
   if (!Array.isArray(targets) || targets.length === 0) return null;
   let limit: number | null = null;

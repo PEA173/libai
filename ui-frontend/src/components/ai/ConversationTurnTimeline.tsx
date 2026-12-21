@@ -50,7 +50,10 @@ export const ConversationTurnTimeline: React.FC<ConversationTurnTimelineProps> =
         flexShrink: 0,
         userSelect: 'none',
         zIndex: DS_Z.control,
-        borderLeft: '1px solid var(--ds-border-subtle)',
+        /* 点轨内缩：不贴面板右缘/圆角，四周留白成浮轨 */
+        margin: '8px 8px 8px 0',
+        border: '1px solid var(--ds-border-subtle)',
+        borderRadius: 10,
         background: 'var(--ds-surface-subtle)',
       }}
       onMouseLeave={() => onHoverTurn(null)}

@@ -32,6 +32,34 @@ def get_novel_assistant_db_path() -> str:
 
 _DB_PATH = get_novel_assistant_db_path()
 
+# 书库元数据清洗字段：与榜单同口径过 pua_mapping.clean_ranking_text。
+# 存量行可能已被旧 PUA 错表解成正常汉字（如 U+E4C5 误解「夫」，
+# 「让我去考试」入库成「让我夫考试」），输出层不清洗就会原样透传到
+# /library/novels、/download/list 与熔炼选书；入库侧同样清洗，
+# 新数据不再把错字固化进库。正常词（大夫/夫妇/功夫）由纠偏语境规则保护。
+_CLEAN_FIELDS = ("title", "author", "description")
+
+
+def _clean_novel_text(value):
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        from app.services.pua_mapping import clean_ranking_text
+
+        return clean_ranking_text(value)
+    except Exception as e:  # 清洗失败不能阻断书库读写
+        logger.debug(f"novel text clean skipped: {e}")
+        return value
+
+
+def _clean_novel_row(row: dict) -> dict:
+    cleaned = dict(row)
+    for field in _CLEAN_FIELDS:
+        if field in cleaned:
+            cleaned[field] = _clean_novel_text(cleaned[field])
+    return cleaned
+
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS novels (
     id TEXT PRIMARY KEY,
@@ -208,6 +236,9 @@ class NovelDatabase:
     async def add_novel(self, novel_data: dict) -> str:
         """Insert a novel record and return its id."""
         novel_id = novel_data.get("id") or str(uuid.uuid4())
+        clean_title = _clean_novel_text(novel_data.get("title", ""))
+        clean_author = _clean_novel_text(novel_data.get("author", ""))
+        clean_description = _clean_novel_text(novel_data.get("description", ""))
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 await db.execute("PRAGMA foreign_keys=ON")
@@ -220,9 +251,9 @@ class NovelDatabase:
                     """,
                     (
                         novel_id,
-                        novel_data.get("title", ""),
-                        novel_data.get("author", ""),
-                        novel_data.get("description", ""),
+                        clean_title,
+                        clean_author,
+                        clean_description,
                         novel_data.get("cover_url"),
                         novel_data.get("genre", ""),
                         novel_data.get("status", "draft"),
@@ -233,7 +264,7 @@ class NovelDatabase:
                     ),
                 )
                 await db.commit()
-            logger.info(f"Novel added: {novel_id} - {novel_data.get('title', '')}")
+            logger.info(f"Novel added: {novel_id} - {clean_title}")
             return novel_id
         except Exception as e:
             logger.error(f"Failed to add novel '{novel_data.get('title', '')}': {e}")
@@ -250,7 +281,7 @@ class NovelDatabase:
                 row = await cursor.fetchone()
                 if row is None:
                     return None
-                return dict(row)
+                return _clean_novel_row(dict(row))
             finally:
                 await db.close()
         except Exception as e:
@@ -268,7 +299,7 @@ class NovelDatabase:
                 row = await cursor.fetchone()
                 if row is None:
                     return None
-                return dict(row)
+                return _clean_novel_row(dict(row))
             finally:
                 await db.close()
         except Exception as e:
@@ -290,7 +321,7 @@ class NovelDatabase:
                         "SELECT * FROM novels ORDER BY updated_at DESC"
                     )
                 rows = await cursor.fetchall()
-                return [dict(row) for row in rows]
+                return [_clean_novel_row(dict(row)) for row in rows]
             finally:
                 await db.close()
         except Exception as e:

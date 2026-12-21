@@ -4,6 +4,7 @@ import {
   Tag,
   Space,
   Spin,
+  Tabs,
   Timeline,
   Alert,
   message,
@@ -20,10 +21,17 @@ import {
 } from '@ant-design/icons';
 import { client } from '@/api/client';
 import EditorBottomDock from './components/EditorBottomDock';
+import { writeClipboardText } from '@/components/ai/messageClipboard';
+import { ChapterLedgerSettlePanel } from './AnnotationThreeWaysModal';
+
+/** 状态账一账两页签：check=伤势与物品（查账）/ settle=写完结算（写账） */
+export type StateLedgerTab = 'check' | 'settle';
 
 export interface StateDeltaDrawerProps {
   open: boolean;
   onClose: () => void;
+  /** 打开时落到的页签（工具菜单两个入口分别直达） */
+  initialTab?: StateLedgerTab;
   novelId: string;
   currentChapterNo: number;
   chapterTitle?: string;
@@ -33,11 +41,13 @@ export interface StateDeltaDrawerProps {
 export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
   open,
   onClose,
+  initialTab = 'check',
   novelId,
   currentChapterNo,
   chapterTitle,
   chapterContent,
 }) => {
+  const [activeTab, setActiveTab] = useState<StateLedgerTab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -69,9 +79,11 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
 
   useEffect(() => {
     if (open) {
+      setActiveTab(initialTab);
       fetchData();
       setVerifyReport(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, novelId, currentChapterNo]);
 
   // 1. 物理连续性刚性核验
@@ -138,8 +150,8 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
       const res: any = await client.get(`/creative/state-delta/prompt-injection/${novelId}?next_chapter_no=${currentChapterNo}`);
       const text = res?.data?.injection ?? res?.data?.data?.injection ?? '';
       if (text) {
-        navigator.clipboard.writeText(text);
-        message.success('已复制物理法则约束提示词，可直接注入 AI 上下文！');
+        if (await writeClipboardText(text)) message.success('已复制物理法则约束提示词，可直接注入 AI 上下文！');
+        else message.error('复制失败，请手动选中提示词复制');
       } else {
         message.info('当前暂无物理法则约束');
       }
@@ -155,7 +167,7 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
         <Space>
           <BranchesOutlined style={{ color: 'var(--ds-primary)' }} />
           <span style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}>
-            人物与设定状态变更
+            状态账
           </span>
           <Tag color="purple">防物理吃书</Tag>
         </Space>
@@ -175,6 +187,14 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
       defaultHeight={380}
       bodyPadding="16px 20px"
     >
+      <Tabs
+        activeKey={activeTab}
+        onChange={(k) => setActiveTab(k as StateLedgerTab)}
+        items={[
+          {
+            key: 'check',
+            label: '伤势与物品',
+            children: (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {/* 操作快捷工具条 */}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
@@ -267,10 +287,10 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
               {/* 伤势 */}
               <div style={{ padding: '8px 10px', borderRadius: 6, backgroundColor: 'var(--ds-bg-layout)' }}>
                 <div style={{ fontSize: 11, color: 'var(--ds-text-tertiary)' }}>未愈身体伤势</div>
-                <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--ds-error)', marginTop: 2 }}>
+                <div style={{ fontSize: 12, fontWeight: 500, color: accumulated.active_injuries?.length > 0 ? 'var(--ds-error)' : 'var(--ds-text-tertiary)', marginTop: 2 }}>
                   {accumulated.active_injuries?.length > 0
                     ? accumulated.active_injuries.map((i: any) => `第${i.from_chapter}章: ${i.injury}`).join('; ')
-                    : '状态良好，无严重骨折重创'}
+                    : '暂无未愈伤势记录'}
                 </div>
               </div>
 
@@ -336,6 +356,22 @@ export const StateDeltaDrawer: React.FC<StateDeltaDrawerProps> = ({
           )}
         </div>
       </div>
+            ),
+          },
+          {
+            key: 'settle',
+            label: '写完结算',
+            children: (
+              <ChapterLedgerSettlePanel
+                active={open && activeTab === 'settle'}
+                chapterTitle={chapterTitle || ''}
+                chapterContent={chapterContent}
+                novelId={novelId}
+              />
+            ),
+          },
+        ]}
+      />
     </EditorBottomDock>
   );
 };

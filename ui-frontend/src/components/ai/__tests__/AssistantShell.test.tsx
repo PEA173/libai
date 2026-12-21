@@ -122,12 +122,43 @@ describe('AssistantShell 共享壳', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('给了 onResize 才渲染左缘拖拽手柄', () => {
+  it('给了 onFrameResizeStart 才渲染全框把手（四边+四角八向，旧左缘胶囊退役）', () => {
     const { rerender } = render(<AssistantShell {...baseProps} />);
     expect(screen.queryByTestId('assistant-shell-resizer')).toBeNull();
-    const onResize = vi.fn();
-    rerender(<AssistantShell {...baseProps} onResize={onResize} />);
-    expect(screen.getByTestId('assistant-shell-resizer')).toBeInTheDocument();
+    expect(screen.queryByTestId('assistant-shell-frame-e')).toBeNull();
+    const onFrameResizeStart = vi.fn();
+    const onFrameResizeReset = vi.fn();
+    rerender(
+      <AssistantShell
+        {...baseProps}
+        onFrameResizeStart={onFrameResizeStart}
+        onFrameResizeReset={onFrameResizeReset}
+      />,
+    );
+    for (const dir of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
+      expect(screen.getByTestId(`assistant-shell-frame-${dir}`), dir).toBeInTheDocument();
+    }
+    expect(screen.queryByTestId('assistant-shell-resizer')).toBeNull();
+    fireEvent.pointerDown(screen.getByTestId('assistant-shell-frame-se'), { button: 0 });
+    expect(onFrameResizeStart).toHaveBeenCalledWith('se', expect.anything());
+    fireEvent.doubleClick(screen.getByTestId('assistant-shell-frame-w'));
+    expect(onFrameResizeReset).toHaveBeenCalledTimes(1);
+  });
+
+  it('frameResizeDirs 子集只渲染给的方向（列表展开时左三向让给列表把手）', () => {
+    render(
+      <AssistantShell
+        {...baseProps}
+        onFrameResizeStart={vi.fn()}
+        frameResizeDirs={['n', 's', 'e', 'ne', 'se']}
+      />,
+    );
+    for (const dir of ['n', 's', 'e', 'ne', 'se']) {
+      expect(screen.getByTestId(`assistant-shell-frame-${dir}`), dir).toBeInTheDocument();
+    }
+    for (const dir of ['w', 'nw', 'sw']) {
+      expect(screen.queryByTestId(`assistant-shell-frame-${dir}`), dir).toBeNull();
+    }
   });
 
   /**

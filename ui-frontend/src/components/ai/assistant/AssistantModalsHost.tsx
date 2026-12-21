@@ -1,13 +1,12 @@
 import React from 'react';
 import { message as antdMessage } from 'antd';
 import CustomCommandModals from '../CustomCommandModals';
-import SelectionSmartMenu from '../SelectionSmartMenu';
 import { AgentActionModal } from '../InlineActionConfirmCard';
 import { AgentArtifactCanvasDrawer, type ArtifactDeliverable } from '../AgentArtifactCanvasDrawer';
 import { ModelManagerModal } from '@/components/ai/ModelManagerModal';
 import { outlineApi } from '@/api/proseforgeApi';
 import { createInspiration } from '@/api/inspirationBox';
-import type { Message, SelectionAction } from '../../GlobalAIAssistant.types';
+import type { Message } from '../../GlobalAIAssistant.types';
 import type { CustomSlashCommand } from '@/stores/useSettingsStore';
 
 export interface AssistantModalsHostProps {
@@ -22,10 +21,6 @@ export interface AssistantModalsHostProps {
   setEditForm: React.Dispatch<React.SetStateAction<{ label: string; desc: string; prompt: string }>>;
   customSlashCommands: CustomSlashCommand[];
   setCustomSlashCommands: (cmds: CustomSlashCommand[]) => void;
-
-  // 划词菜单
-  selectionPopup: any;
-  onSelectAction: (action: SelectionAction) => void;
 
   // 居中交互选择弹窗
   actionModalOpen: boolean;
@@ -60,8 +55,6 @@ export const AssistantModalsHost: React.FC<AssistantModalsHostProps> = ({
   setEditForm,
   customSlashCommands,
   setCustomSlashCommands,
-  selectionPopup,
-  onSelectAction,
   actionModalOpen,
   setActionModalOpen,
   latestPendingMsg,
@@ -96,11 +89,7 @@ export const AssistantModalsHost: React.FC<AssistantModalsHostProps> = ({
         setCustomSlashCommands={setCustomSlashCommands}
       />
 
-      {/* 划词智能菜单 */}
-      <SelectionSmartMenu
-        selectionPopup={selectionPopup}
-        onSelectAction={onSelectAction}
-      />
+      {/* 菜单合并：面板选区智能菜单下线，改写只留正文选区浮条 */}
 
       {/* 居中交互选择弹窗 */}
       <AgentActionModal

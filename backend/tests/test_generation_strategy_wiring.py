@@ -152,6 +152,18 @@ async def test_write_stream_injects_strategy_and_reports_it(monkeypatch):
         raise RuntimeError("测试环境不落库")
 
     monkeypatch.setattr("app.services.generation_card_service.get_card_service", _no_card_service)
+    # 平台预设准则：本书选了番茄预设，续写 system prompt 必须带准则（线C接通）
+    monkeypatch.setattr(
+        "app.services.platform_preset_service.platform_preset_prompt_fragment",
+        lambda novel_id: "【番茄平台写作准则】章尾严格卡在情绪悬念最高点。" if novel_id == "novel-strategy-test" else "",
+    )
+    monkeypatch.setattr(
+        "app.services.platform_preset_service.get_active_platform_preset",
+        lambda novel_id: {
+            "presetId": "fanqie_burst", "name": "番茄新媒体爆款流",
+            "targetPlatform": "番茄小说",
+        },
+    )
 
     response = await ai_write_stream({
         "novel_id": "novel-strategy-test",
@@ -181,6 +193,14 @@ async def test_write_stream_injects_strategy_and_reports_it(monkeypatch):
     assert report["strategy_applied"]["locked_spans"] == 1
     assert report["strategy_applied"]["boundaries"] == ["pov"]
     assert "locked_violation" not in report  # 追加式续写不会破坏已有锁定句
+    # P0-2 门禁契约：前端隔离预览靠 gate_passed 裁决落稿，必须显式给出
+    assert report["generated_chars"] >= len("新正文继续推进。")  # 含定向修正轮追加
+    assert report["gate_passed"] == (not report.get("defects"))
+    # 平台准则真注入证据：system prompt 带准则 + report 明示应用的预设
+    assert "平台预设准则" in system_prompt and "番茄平台写作准则" in system_prompt
+    assert report["platform_preset_applied"]["preset_id"] == "fanqie_burst"
+    assert report["platform_preset_applied"]["target_platform"] == "番茄小说"
+    assert report["platform_preset_applied"]["chars"] > 0
 
 
 @pytest.mark.asyncio

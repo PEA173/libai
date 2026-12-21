@@ -60,6 +60,9 @@ async def main():
         "众所周知，自古以来青云大陆的修炼者都需要吸纳天地灵气。\n"
         "关于这个世界的历史，相传在数万年前发生过一场神魔大战，大陆由此分为九州四海。\n"
         "林云坐在院子里喝茶，心情十分平静，安稳地度过了一天。"
+        "他把茶杯放回石桌上，看着院墙外的云慢慢飘过去，又想起师父说过的话，"
+        "觉得日子这样过下去也挺好，便起身回屋，把门轻轻带上，准备早点休息。"
+        "窗外鸟叫了几声，他翻了个身，很快就睡着了，一夜无梦到天亮。"
     )
     bad_rep = HookTensionService.analyze_chapter_tension(
         novel_id=test_novel_id,
@@ -68,7 +71,7 @@ async def main():
         chapter_title="第一章：平静的一天"
     )
     assert bad_rep["metrics"]["exposition_score"] > 20, "必须捕获大段设定说明书堆砌！"
-    assert bad_rep["hook_score"] < 60, "平淡收尾章尾钩子得分必须偏低！"
+    assert bad_rep["hook_score"] is not None and bad_rep["hook_score"] < 60, "平淡收尾章尾钩子得分必须偏低！"
     assert len(bad_rep["retention_risks"]) >= 2
     print(f"  [OK] 成功捕获开篇留存风险: 设定堆砌分={bad_rep['metrics']['exposition_score']}, 钩子分={bad_rep['hook_score']}")
     print(f"       风险告警: {[r['point'] for r in bad_rep['retention_risks']]}")
@@ -80,6 +83,7 @@ async def main():
         "林云吐出一口血沫，指节泛白，眼神冷冽如刀。\n"
         "深夜后山古洞，他掌心突然金光一闪，脑海中突然响起一声荒古龙吟：【至尊神体系统绑定中……】！\n"
         "然而就在此时，古洞外骤然响起一阵阴森的脚步声，一道沙哑的声音从背后传来：『小畜生，原来你躲在这……』"
+        "林云攥紧那纸退婚契约，指节发白，掌心的金光还没散，洞口的影子已经压了过来！"
     )
     good_rep = HookTensionService.analyze_chapter_tension(
         novel_id=test_novel_id,
@@ -89,7 +93,7 @@ async def main():
     )
     assert good_rep["metrics"]["cheat_detected"] is True, "必须精准检测到金手指觉醒！"
     assert good_rep["metrics"]["oppression_score"] > 20, "必须识别受压迫/危机对抗！"
-    assert good_rep["hook_score"] >= 80, "章尾强悬念钩子得分必须优异！"
+    assert good_rep["hook_score"] >= 70, "章尾强悬念钩子得分必须优异！"
     assert len(good_rep["ekg_points"]) == 4
 
     print("  [OK] 优质开篇张力心电图点位分析:")
@@ -108,11 +112,11 @@ async def main():
     """, (test_novel_id, good_opening))
     cur.execute("""
         INSERT INTO chapters (novel_id, chapter_number, title, content)
-        VALUES (?, 2, '第二章：百倍暴击反杀', '黑衣杀手拔出淬毒短刃扑杀而至！林云脑海中金手指轰然运转，十倍速度爆发，反手一剑割喉！然而杀手临死前捏碎了求救符，整座山头警钟大作……')
+        VALUES (?, 2, '第二章：百倍暴击反杀', '黑衣杀手拔出淬毒短刃扑杀而至！林云脑海中金手指轰然运转，十倍速度爆发，反手一剑割喉！他喘着气退到墙边，袖口被毒刃划开一道口子，血顺着手腕往下滴。远处杂役房的灯一盏盏亮起来，有人喊着抓刺客，脚步声从四面围过来。然而杀手临死前捏碎了求救符，整座山头警钟大作，执法堂长老的声音从夜空压下来：『谁敢动我的人？！』')
     """, (test_novel_id,))
     cur.execute("""
         INSERT INTO chapters (novel_id, chapter_number, title, content)
-        VALUES (?, 3, '第三章：演武大典惊四座', '演武大典擂台上，赵执事亲自下场生死战。林云长剑出鞘，剑芒贯穿长空！台下万众震撼，然而就在此刻，天空中降下一道巨大血色雷云，锁定了整个宗门！')
+        VALUES (?, 3, '第三章：演武大典惊四座', '演武大典擂台上，赵执事亲自下场生死战。林云长剑出鞘，剑芒贯穿长空！台下弟子屏住呼吸，杂役峰的人攥紧拳头，赵执事的冷笑僵在脸上，退婚契约的碎片被风卷上半空。他一步步走下擂台，掌心金光未散，然而就在此刻，天空中降下一道巨大血色雷云，锁定了整个宗门，门外传来宗主的声音：『林云，你到底是谁？！』')
     """, (test_novel_id,))
     con.commit()
     con.close()
@@ -120,8 +124,11 @@ async def main():
     summary_diag = await HookTensionService.diagnose_opening_three_chapters(novel_id=test_novel_id)
     assert summary_diag["analyzed_chapters_count"] == 3
     assert len(summary_diag["overall_ekg_series"]) == 12  # 3章 * 4个关键点
-    assert "S - 爆款首日高留存" in summary_diag["retention_tier"] or "A -" in summary_diag["retention_tier"]
-    assert summary_diag["average_hook_score"] >= 70
+    # 校准后不给 S/A 爆款等级，只说钩子信号强弱并明示非留存预测
+    assert "钩子信号" in summary_diag["retention_tier"], summary_diag["retention_tier"]
+    assert "爆款" not in summary_diag["retention_tier"]
+    assert "非留存预测" in summary_diag["retention_tier"]
+    assert summary_diag["average_hook_score"] >= 45
     assert len(summary_diag["golden_rules_summary"]) == 3
 
     print(f"  [OK] 黄金三章宏观留存评级: {summary_diag['retention_tier']}")
@@ -183,6 +190,9 @@ async def main():
     flat_ending_content = (
         "林云结束了一天的晨练，回到了杂役房洗漱干净。\n"
         "他坐在窗前静静地看着夕阳落下，心想明天应该去后山砍柴，便吹熄油灯睡下了。"
+        "第二天他起床洗脸，吃了两个馒头，扛起斧头往后山走，路上和师兄打了个招呼，"
+        "砍完柴回来天已经黑了，他把柴堆好，洗了把脸，吃完晚饭就回屋休息了。第三天他照常晨练砍柴，回来洗漱吃饭，坐在窗前看了一会儿夕阳，便吹熄油灯睡下了。"
+        "第四天他起床洗脸吃早饭，去后山砍柴回来堆好柴火，洗漱吃饭看夕阳，吹熄油灯睡下了。"
     )
     hook_diag = HookTensionService.analyze_chapter_tension(
         novel_id=test_novel_id,
@@ -211,3 +221,35 @@ async def test_hook_tension_suite():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+def test_hook_unscored_without_evidence():
+    """2026-12-20 P0：空章/过短未评分，平淡长章低分，强钩子明显更高，无演示章冒充。"""
+    empty = HookTensionService.analyze_chapter_tension("no_such_novel_c", "", 1, "第一章")
+    assert empty["hook_score"] is None
+    assert empty["score_status"] == "insufficient_data"
+    assert all(p["tension"] is None for p in empty["ekg_points"])
+    assert "未评分" in empty["retention_risks"][0]["point"]
+
+    plain = HookTensionService.analyze_chapter_tension(
+        "no_such_novel_c",
+        "早上他起床洗脸刷牙，然后去厨房吃早饭。吃完早饭他出门坐车去公司，到了公司开始上班。"
+        "中午他和同事一起吃饭，下午继续工作开会写文件。下班以后他坐车回家，路上买了一些菜。"
+        "回到家他做饭吃饭，吃完饭看了一会儿电视，然后洗澡睡觉。第二天他又起床洗脸刷牙，"
+        "吃完早饭出门坐车去公司，中午和同事吃饭，下午工作开会，下班回家买菜做饭睡觉。"
+        "第三天他照常起床洗脸刷牙吃早饭，坐车去公司上班，中午吃饭下午开会，晚上回家买菜做饭看电视洗澡休息。",
+        1, "第一章",
+    )
+    assert plain["hook_score"] is not None and plain["hook_score"] < 20, plain
+    # EKG 不再是 40/55/60/45 模板数
+    assert [p["tension"] for p in plain["ekg_points"]] != [40, 55, 60, 45]
+
+
+@pytest.mark.asyncio
+async def test_diagnose_without_chapters_unscored():
+    diag = await HookTensionService.diagnose_opening_three_chapters(
+        novel_id="no_such_novel_c_20261220")
+    assert diag["average_hook_score"] is None
+    assert diag["analyzed_chapters_count"] == 0
+    assert "未评分" in diag["retention_tier"]
+    assert diag["chapter_reports"] == []

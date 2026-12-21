@@ -32,7 +32,7 @@ export const UPDATE_PROXY_BASE = `${FEEDBACK_ENDPOINT.replace(/\/+$/, '')}/updat
 /**
  * 统一打开外部链接：桌面壳走系统默认浏览器（shell.openExternal），浏览器环境走新标签。
  *
- * 返回「到底有没有交出去」：桌面壳那边只放行 https/mailto，其它协议会回 false；
+ * 返回「到底有没有交出去」：桌面壳那边只放行 http/https/mailto，其它协议会回 false；
  * 调用方要据此给反馈，否则界面会替一个没发生的动作说「已开始下载」。
  */
 export function openExternalUrl(url: string): Promise<boolean> {

@@ -11,7 +11,6 @@ import {
   Alert,
   App as AntApp,
   Button,
-  Empty,
   Input,
   List,
   Modal,
@@ -23,6 +22,7 @@ import {
   Typography,
 } from 'antd';
 import { assistantHubApi } from '../../api/assistantHub';
+import { EmptyState } from '../../design-system/feedback';
 import type { HistoryMessage, HistorySession, HistoryStorage } from '../../api/assistantHub';
 import { aiChatWithUsage } from '../../api/ai';
 import { Icon } from '../../design-system/icons';
@@ -378,7 +378,7 @@ export default function HistoryConsole() {
           onSearch={(value) => { setQuery(value); void load(value); }}
           onChange={(e) => { if (!e.target.value) { setQuery(''); void load(''); } }}
         />
-        <Button onClick={() => void load(query)} data-testid="history-refresh">刷新</Button>
+        <Button autoInsertSpace={false} onClick={() => void load(query)} data-testid="history-refresh">刷新</Button>
         <Popconfirm
           title="清空全部对话？"
           okText="清空"
@@ -386,7 +386,7 @@ export default function HistoryConsole() {
           disabled={localCount === 0}
           onConfirm={() => void clearAll()}
         >
-          <Button type="text" danger disabled={localCount === 0} data-testid="history-clear">清空</Button>
+          <Button autoInsertSpace={false} danger disabled={localCount === 0} data-testid="history-clear">清空</Button>
         </Popconfirm>
         <Text
           type="secondary"
@@ -414,7 +414,7 @@ export default function HistoryConsole() {
             <>
               <div data-testid="history-messages" style={{ maxHeight: 420, overflowY: 'auto', marginBottom: 16 }}>
                 {messages.length === 0 ? (
-                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这条对话还没有内容" />
+                  <EmptyState icon="library" size="compact" title="这条对话还没有内容" />
                 ) : (
                   messages.map((m) => (
                     <div key={m.seq} data-testid="history-msg" style={{ marginBottom: 12 }}>
@@ -467,7 +467,7 @@ export default function HistoryConsole() {
         />
       ) : sessions.length === 0 ? (
         <div data-testid="history-empty">
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有对话" />
+          <EmptyState icon="library" title="还没有对话" description="在 AI 助手中开始一段对话后，会记录在这里" />
         </div>
       ) : (
         <List
@@ -507,8 +507,16 @@ export default function HistoryConsole() {
             >
               <List.Item.Meta
                 title={(
-                  <Space size={6} wrap>
-                    <span style={{ color: 'var(--ds-text-primary)' }}>{item.title || '未命名对话'}</span>
+                  <Space size={6} style={{ maxWidth: '100%', minWidth: 0 }}>
+                    <span
+                      title={item.title || '未命名对话'}
+                      style={{
+                        color: 'var(--ds-text-primary)', display: 'block', minWidth: 0,
+                        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.title || '未命名对话'}
+                    </span>
                     {item.readOnly ? <Tag>只读</Tag> : null}
                   </Space>
                 )}

@@ -1,8 +1,12 @@
 """单文件离线交互式设定集 Wiki（.html）导出服务。
 
-直接从主库读取作品的 novels / characters / world_settings / foreshadowings /
-causality_chains / item_trajectories / chapters，生成零外部依赖、双击即开、
-自带 VVD 黑曜石暗色与宣纸浅色切换、即时搜索与分类筛选的单文件 HTML 设定集。
+直接从主库读取作品的全部设定真源：novels / characters / character_relationships /
+world_settings / world_entities(location 地点) / timeline_events / foreshadowings /
+outlines / items + item_trajectories / causality_chains / chapters，生成零外部
+依赖、双击即开、自带 VVD 黑曜石暗色与宣纸浅色切换、即时搜索与分类筛选的
+单文件 HTML 设定集。已删行（deleted_at / status=deleted）不进导出。
+入口在编辑器大纲管理面板头「设定完整度」按钮（批5 接通，此前后端有、前端无入口，
+且不含地点/事件/关系/大纲，汇编不全）。
 """
 
 from __future__ import annotations
@@ -51,36 +55,155 @@ async def collect_novel_wiki_data(db, novel_id: str) -> Dict[str, Any]:
         except Exception:
             return []
 
+    # 老库/测试库表可能缺可选列（faction/deleted_at 等）：按实际列拼查询，
+    # 缺列给 NULL、缺 deleted_at 不加过滤，不能整表吞成空（假缺数据）。
+    _col_cache: Dict[str, set] = {}
+
+    async def _cols(table: str) -> set:
+        if table not in _col_cache:
+            rows = await _fetch_all(f"PRAGMA table_info({table})", ())
+            _col_cache[table] = {str(r.get("name")) for r in rows}
+        return _col_cache[table]
+
+    async def _sel(table: str, wanted: List[str]) -> str:
+        cols = await _cols(table)
+        return ", ".join(c if c in cols else f"NULL AS {c}" for c in wanted)
+
+    async def _alive(table: str) -> str:
+        cols = await _cols(table)
+        parts = []
+        if "deleted_at" in cols:
+            parts.append("deleted_at IS NULL")
+        if "status" in cols:
+            parts.append("COALESCE(status, 'active') != 'deleted'")
+        return (" AND " + " AND ".join(parts)) if parts else ""
+
+    nid = str(novel_id)
     characters = await _fetch_all(
-        "SELECT id, name, alias, description, personality, background FROM characters WHERE novel_id = ? ORDER BY id ASC",
-        (novel_id,),
+        f"SELECT {await _sel('characters', ['id', 'name', 'alias', 'description', 'personality', 'background', 'faction', 'identity'])} "
+        f"FROM characters WHERE CAST(novel_id AS TEXT) = ?{await _alive('characters')} ORDER BY id ASC",
+        (nid,),
+    )
+    relationships = await _fetch_all(
+        "SELECT r.id, r.relation_type, r.description, "
+        "c1.name AS source_name, c2.name AS target_name "
+        "FROM character_relationships r "
+        "JOIN characters c1 ON c1.id = r.source_character_id "
+        "JOIN characters c2 ON c2.id = r.target_character_id "
+        "WHERE CAST(r.novel_id AS TEXT) = ? ORDER BY r.id ASC",
+        (nid,),
     )
     world_settings = await _fetch_all(
-        "SELECT id, category, name, description, rules FROM world_settings WHERE novel_id = ? ORDER BY category ASC, id ASC",
-        (novel_id,),
+        f"SELECT {await _sel('world_settings', ['id', 'category', 'name', 'description', 'rules'])} "
+        f"FROM world_settings WHERE CAST(novel_id AS TEXT) = ?{await _alive('world_settings')} "
+        "ORDER BY category ASC, id ASC",
+        (nid,),
+    )
+    loc_status = (" AND COALESCE(entity_status, 'active') = 'active'"
+                  if "entity_status" in await _cols("world_entities") else "")
+    locations = await _fetch_all(
+        f"SELECT {await _sel('world_entities', ['id', 'name', 'summary', 'description', 'properties'])} "
+        "FROM world_entities WHERE CAST(novel_id AS TEXT) = ? AND entity_type = 'location'"
+        f"{loc_status} ORDER BY id ASC",
+        (nid,),
+    )
+    # 地点父级（located_in/contains 空间关系），导出里写明「位于 X」
+    parent_names: Dict[int, str] = {}
+    loc_name_by_id = {int(l["id"]): _safe_str(l.get("name")) for l in locations}
+    for rel in await _fetch_all(
+        "SELECT source_id, target_id, predicate FROM world_relationships "
+        "WHERE CAST(novel_id AS TEXT) = ? AND predicate IN ('located_in', 'contains') "
+        "AND COALESCE(status, 'active') = 'active'",
+        (nid,),
+    ):
+        if rel.get("predicate") == "contains":
+            child, parent = rel.get("target_id"), rel.get("source_id")
+        else:
+            child, parent = rel.get("source_id"), rel.get("target_id")
+        if child is not None and parent is not None and int(parent) in loc_name_by_id:
+            parent_names[int(child)] = loc_name_by_id[int(parent)]
+    for loc in locations:
+        loc["parent_name"] = parent_names.get(int(loc["id"]), "")
+    ev_order = ("COALESCE(sort_order, 0) ASC, id ASC"
+                if "sort_order" in await _cols("timeline_events") else "id ASC")
+    events = await _fetch_all(
+        f"SELECT {await _sel('timeline_events', ['id', 'title', 'description', 'time_label', 'chapter', 'era', 'linked_entities'])} "
+        f"FROM timeline_events WHERE CAST(novel_id AS TEXT) = ?{await _alive('timeline_events')} "
+        f"ORDER BY {ev_order}",
+        (nid,),
     )
     foreshadowings = await _fetch_all(
-        "SELECT id, title, description, category, status, plant_chapter, resolve_chapter FROM foreshadowings WHERE novel_id = ? ORDER BY id ASC",
-        (novel_id,),
+        f"SELECT {await _sel('foreshadowings', ['id', 'title', 'description', 'category', 'status', 'plant_chapter', 'resolve_chapter'])} "
+        f"FROM foreshadowings WHERE CAST(novel_id AS TEXT) = ?{await _alive('foreshadowings')} ORDER BY id ASC",
+        (nid,),
+    )
+    ol_order = ("COALESCE(sort_order, 0) ASC, id ASC"
+                if "sort_order" in await _cols("outlines") else "id ASC")
+    outlines = await _fetch_all(
+        f"SELECT {await _sel('outlines', ['id', 'title', 'content', 'chapter_range'])} "
+        f"FROM outlines WHERE CAST(novel_id AS TEXT) = ?{await _alive('outlines')} ORDER BY {ol_order}",
+        (nid,),
     )
     causalities = await _fetch_all(
-        "SELECT id, cause, effect, description, chapter FROM causality_chains WHERE novel_id = ? ORDER BY sort_order ASC, id ASC",
-        (novel_id,),
+        "SELECT id, cause, effect, description, chapter FROM causality_chains "
+        "WHERE CAST(novel_id AS TEXT) = ? ORDER BY sort_order ASC, id ASC",
+        (nid,),
     )
-    items = await _fetch_all(
-        "SELECT id, item_name, description, current_holder, current_location, status FROM item_trajectories WHERE novel_id = ? ORDER BY id ASC",
-        (novel_id,),
+    # 物品两处真源合并：items 档案 + item_trajectories 轨迹（同名以轨迹流水补充）
+    item_rows = await _fetch_all(
+        "SELECT id, name, category, rarity, effect, acquisition, status FROM items "
+        "WHERE CAST(novel_id AS TEXT) = ? ORDER BY id ASC",
+        (nid,),
     )
+    trajectories = await _fetch_all(
+        "SELECT id, item_name, description, current_holder, current_location, status "
+        "FROM item_trajectories WHERE CAST(novel_id AS TEXT) = ? ORDER BY id ASC",
+        (nid,),
+    )
+    items: List[Dict[str, Any]] = []
+    traj_by_name = {_safe_str(t.get("item_name")): t for t in trajectories}
+    seen_item_names = set()
+    for it in item_rows:
+        name = _safe_str(it.get("name"))
+        seen_item_names.add(name)
+        traj = traj_by_name.get(name) or {}
+        desc_parts = [
+            _safe_str(it.get("effect")),
+            f"来历：{_safe_str(it.get('acquisition'))}" if _safe_str(it.get("acquisition")) else "",
+            _safe_str(traj.get("description")),
+        ]
+        items.append({
+            "item_name": name or "未命名物品",
+            "description": "\n".join(p for p in desc_parts if p),
+            "current_holder": _safe_str(traj.get("current_holder")),
+            "current_location": _safe_str(traj.get("current_location")),
+            "status": _safe_str(it.get("category")) or _safe_str(it.get("status")) or "物品",
+        })
+    for traj in trajectories:
+        if _safe_str(traj.get("item_name")) in seen_item_names:
+            continue
+        items.append({
+            "item_name": _safe_str(traj.get("item_name")) or "未命名道具",
+            "description": _safe_str(traj.get("description")),
+            "current_holder": _safe_str(traj.get("current_holder")),
+            "current_location": _safe_str(traj.get("current_location")),
+            "status": _safe_str(traj.get("status")) or "道具",
+        })
     chapters = await _fetch_all(
-        "SELECT id, chapter_number, title, word_count FROM chapters WHERE novel_id = ? ORDER BY COALESCE(chapter_number, 0) ASC, id ASC",
-        (novel_id,),
+        "SELECT id, chapter_number, title, word_count FROM chapters "
+        "WHERE CAST(novel_id AS TEXT) = ? ORDER BY COALESCE(chapter_number, 0) ASC, id ASC",
+        (nid,),
     )
 
     return {
         "novel": dict(novel_row),
         "characters": characters,
+        "relationships": relationships,
         "world_settings": world_settings,
+        "locations": locations,
+        "events": events,
         "foreshadowings": foreshadowings,
+        "outlines": outlines,
         "causalities": causalities,
         "items": items,
         "chapters": chapters,
@@ -109,12 +232,85 @@ def render_wiki_html(data: Dict[str, Any]) -> str:
             parts.append(f"性格特点：{_safe_str(ch.get('personality'))}")
         if _safe_str(ch.get("background")):
             parts.append(f"背景经历：{_safe_str(ch.get('background'))}")
+        if _safe_str(ch.get("faction")):
+            parts.append(f"势力：{_safe_str(ch.get('faction'))}")
+        if _safe_str(ch.get("identity")):
+            parts.append(f"身份：{_safe_str(ch.get('identity'))}")
         cards.append({
             "kind": "character",
             "kindLabel": "角色档案",
             "title": _safe_str(ch.get("name")) or "未命名角色",
             "tag": _safe_str(ch.get("alias")) or "角色",
             "body": "\n".join(parts) or "暂无详细设定",
+        })
+
+    for rel in data.get("relationships") or []:
+        source = _safe_str(rel.get("source_name"))
+        target = _safe_str(rel.get("target_name"))
+        relation = _safe_str(rel.get("relation_type")) or "关系"
+        cards.append({
+            "kind": "relationship",
+            "kindLabel": "人物关系",
+            "title": f"{source} — {relation} — {target}",
+            "tag": relation,
+            "body": _safe_str(rel.get("description")) or f"{source} 与 {target}：{relation}",
+        })
+
+    for loc in data.get("locations") or []:
+        props: Dict[str, Any] = {}
+        try:
+            parsed = json.loads(loc.get("properties") or "{}")
+            if isinstance(parsed, dict):
+                props = parsed
+        except (ValueError, TypeError):
+            props = {}
+        loc_type = _safe_str(props.get("location_type")) or "地点"
+        parts = []
+        if _safe_str(loc.get("parent_name")):
+            parts.append(f"位于：{_safe_str(loc.get('parent_name'))}")
+        desc = _safe_str(loc.get("description")) or _safe_str(loc.get("summary"))
+        if desc:
+            parts.append(desc)
+        cards.append({
+            "kind": "location",
+            "kindLabel": "地点",
+            "title": _safe_str(loc.get("name")) or "未命名地点",
+            "tag": loc_type,
+            "body": "\n".join(parts) or "暂无地点描述",
+        })
+
+    for ev in data.get("events") or []:
+        linked_raw = ev.get("linked_entities")
+        try:
+            linked = json.loads(linked_raw) if isinstance(linked_raw, str) else (linked_raw or [])
+        except (ValueError, TypeError):
+            linked = []
+        linked_text = "、".join(str(x) for x in linked if str(x).strip()) if isinstance(linked, list) else ""
+        meta = []
+        if _safe_str(ev.get("era")):
+            meta.append(f"分支：{_safe_str(ev.get('era'))}")
+        if _safe_str(ev.get("time_label")):
+            meta.append(f"时间：{_safe_str(ev.get('time_label'))}")
+        if _safe_str(ev.get("chapter")):
+            meta.append(f"章节：{_safe_str(ev.get('chapter'))}")
+        if linked_text:
+            meta.append(f"关联：{linked_text}")
+        body = "\n".join([p for p in [_safe_str(ev.get("description")), " · ".join(meta)] if p])
+        cards.append({
+            "kind": "event",
+            "kindLabel": "时间线事件",
+            "title": _safe_str(ev.get("title")) or "未命名事件",
+            "tag": _safe_str(ev.get("time_label")) or _safe_str(ev.get("chapter")) or "事件",
+            "body": body or "暂无事件说明",
+        })
+
+    for ol in data.get("outlines") or []:
+        cards.append({
+            "kind": "outline",
+            "kindLabel": "大纲",
+            "title": _safe_str(ol.get("title")) or "未命名大纲",
+            "tag": _safe_str(ol.get("chapter_range")) or "大纲",
+            "body": _safe_str(ol.get("content")) or "暂无大纲内容",
         })
 
     for ws in data.get("world_settings") or []:
@@ -264,6 +460,10 @@ def render_wiki_html(data: Dict[str, Any]) -> str:
     .card-head {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
     .badge {{ font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; }}
     .badge-character {{ background: rgba(138, 150, 216, 0.16); color: #8a96d8; }}
+    .badge-relationship {{ background: rgba(244, 114, 182, 0.14); color: #f472b6; }}
+    .badge-location {{ background: rgba(45, 212, 191, 0.14); color: #2dd4bf; }}
+    .badge-event {{ background: rgba(96, 165, 250, 0.14); color: #60a5fa; }}
+    .badge-outline {{ background: rgba(192, 132, 252, 0.14); color: #c084fc; }}
     .badge-world {{ background: rgba(52, 211, 153, 0.14); color: #34d399; }}
     .badge-foreshadow {{ background: rgba(251, 191, 36, 0.14); color: #fbbf24; }}
     .badge-causality {{ background: rgba(248, 113, 113, 0.14); color: #f87171; }}
@@ -300,6 +500,10 @@ def render_wiki_html(data: Dict[str, Any]) -> str:
       <nav id="wiki-nav">
         <button class="nav-btn active" data-filter="all"><span>全部设定</span><span>{len(cards)}</span></button>
         <button class="nav-btn" data-filter="character"><span>角色档案</span><span>{len(data.get("characters") or [])}</span></button>
+        <button class="nav-btn" data-filter="relationship"><span>人物关系</span><span>{len(data.get("relationships") or [])}</span></button>
+        <button class="nav-btn" data-filter="location"><span>地点</span><span>{len(data.get("locations") or [])}</span></button>
+        <button class="nav-btn" data-filter="event"><span>时间线事件</span><span>{len(data.get("events") or [])}</span></button>
+        <button class="nav-btn" data-filter="outline"><span>大纲</span><span>{len(data.get("outlines") or [])}</span></button>
         <button class="nav-btn" data-filter="world"><span>世界观设定</span><span>{len(data.get("world_settings") or [])}</span></button>
         <button class="nav-btn" data-filter="foreshadow"><span>剧情伏笔</span><span>{len(data.get("foreshadowings") or [])}</span></button>
         <button class="nav-btn" data-filter="causality"><span>因果脉络</span><span>{len(data.get("causalities") or [])}</span></button>

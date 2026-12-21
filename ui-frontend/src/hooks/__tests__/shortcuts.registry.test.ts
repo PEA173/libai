@@ -71,7 +71,6 @@ describe('T-473 ① 注册表是唯一真源', () => {
       ...walk(join(SRC, 'views/settings')),
       // P1-9 迁移的四个组件/hook：keydown 监听收编进注册表后不得回潮
       join(SRC, 'components/GlobalAIAssistant.tsx'),
-      join(SRC, 'views/editor/AIChatPanel.tsx'),
       join(SRC, 'views/editor/hooks/useChapterSave.ts'),
       join(SRC, 'components/ai/AIWriteApprovalCard.tsx'),
     ];
@@ -134,19 +133,21 @@ describe('T-473 ① 注册表是唯一真源', () => {
     const comboOf = (id: string) => SHORTCUT_REGISTRY.find((d) => d.id === id)?.defaultCombo;
     expect(comboOf('assistant.toggle')).toBe('Mod+K');
     expect(comboOf('assistant.find')).toBe('Mod+F');
-    expect(comboOf('chat.find')).toBe('Mod+F');
+    expect(comboOf('editor.find')).toBe('Mod+F');
+    // chat.find 已删：统一面板消息搜索只有 assistant.find 一条，不留死条目
+    expect(comboOf('chat.find')).toBeUndefined();
     expect(comboOf('chapter.save')).toBe('Mod+S');
     expect(comboOf('approval.allow')).toBe('Enter');
     expect(comboOf('approval.deny')).toBe('Escape');
-    // 作用域：审批模态 > 面板 > 全局；查找在 panel/editor 各一条（跨 scope 同键共存）
+    // 作用域：审批模态 > 面板 > 全局；查找在 panel/manuscript 各一条（跨 scope 同键共存）
     const scopeOf = (id: string) => SHORTCUT_REGISTRY.find((d) => d.id === id)?.scope;
     expect(scopeOf('approval.deny')).toBe('approval');
     expect(scopeOf('assistant.find')).toBe('panel');
-    expect(scopeOf('chat.find')).toBe('editor');
+    expect(scopeOf('editor.find')).toBe('manuscript');
     // 派发顺序：审批在助手前面（Esc 优先给模态的拒绝，修掉双触发）
     const order = SHORTCUT_REGISTRY.map((d) => d.id);
     expect(order.indexOf('approval.deny')).toBeLessThan(order.indexOf('assistant.esc'));
-    expect(order.indexOf('assistant.find')).toBeLessThan(order.indexOf('chat.find'));
+    expect(order.indexOf('assistant.find')).toBeLessThan(order.indexOf('editor.find'));
   });
 });
 
@@ -290,7 +291,7 @@ describe('P1-9 ⑤ 派发：fall-through、动态注册与审批优先', () => {
 
   it('动态注册的动作能接住按键；消费才 preventDefault', () => {
     let calls = 0;
-    render(React.createElement(Harness, { d1: ['chat.find', () => { calls += 1; }] }));
+    render(React.createElement(Harness, { d1: ['editor.find', () => { calls += 1; }] }));
     const ev = modF();
     window.dispatchEvent(ev);
     expect(calls).toBe(1);
@@ -302,7 +303,7 @@ describe('P1-9 ⑤ 派发：fall-through、动态注册与审批优先', () => {
     let second = 0;
     render(React.createElement(Harness, {
       d1: ['assistant.find', () => { first += 1; return false; }],
-      d2: ['chat.find', () => { second += 1; }],
+      d2: ['editor.find', () => { second += 1; }],
     }));
     const ev = modF();
     window.dispatchEvent(ev);
@@ -314,7 +315,7 @@ describe('P1-9 ⑤ 派发：fall-through、动态注册与审批优先', () => {
   it('所有同键位条目都让位 = 不消费（defaultPrevented 保持 false）', () => {
     render(React.createElement(Harness, {
       d1: ['assistant.find', () => false],
-      d2: ['chat.find', () => false],
+      d2: ['editor.find', () => false],
     }));
     const ev = modF();
     window.dispatchEvent(ev);
@@ -347,7 +348,7 @@ describe('P1-9 ⑤ 派发：fall-through、动态注册与审批优先', () => {
 
   it('组件卸载后动态动作注销，键位回到无动作', () => {
     let calls = 0;
-    const { unmount } = render(React.createElement(Harness, { d1: ['chat.find', () => { calls += 1; }] }));
+    const { unmount } = render(React.createElement(Harness, { d1: ['editor.find', () => { calls += 1; }] }));
     window.dispatchEvent(modF());
     expect(calls).toBe(1);
     unmount();

@@ -47,7 +47,6 @@ import {
   ThunderboltOutlined,
   BulbOutlined,
   ClockCircleOutlined,
-  SyncOutlined,
   ReloadOutlined,
   SettingOutlined,
   FireOutlined,
@@ -621,9 +620,9 @@ export default function MarketRadar() {
 
   void formatGenesAsMarkdown; // 保留：拆书 Markdown 渲染备用（V26.8 起走异步管线）
   // ===== AI拆书分析（仅用户主动点击"AI 一键拆书"时触发，使用全本解构） =====
-  const handleAiBookAnalysis = async (book: RankedBook) => {
+  const handleAiBookAnalysis = async (book: RankedBook): Promise<boolean> => {
     // 前置守卫：模型未就绪直接 return，避免无意义 loading 转圈
-    if (!ensureModelReady('AI 拆书解构')) return;
+    if (!ensureModelReady('AI 拆书解构')) return false;
     // V26.8: 走孵化中心异步管线——详情面板显示进度→完成后显示拆书报告；registerTask 自动展开下载管理
     setSelectedBook(book);
     setBookModalOpen(true);
@@ -644,14 +643,21 @@ export default function MarketRadar() {
         toDeconstructBook(book, gender),
       ], undefined /* 提示词统一由 skills/deconstruct_prompt 提供 */, depth.channel, depth.max, depth.timeout, undefined, undefined, undefined, depth.sampleWindows);
 
-      const genes = res?.results?.[bookId] || Object.values(res?.results || {})[0];
+      // 只认本书结果，失败明说原因（原拿别本基因顶替 + 批量无条件报完成）
+      const genes = res?.results?.[bookId];
+      if (!genes) {
+        setBookAnalysis(`拆书失败：${res?.errors?.[bookId] || '后端未返回本书拆解结果（正文残缺或模型无有效输出）'}`);
+        return false;
+      }
       const reportMd = coverageReportMarkdown(res?.coverage?.[bookId]);
       const content = formatGenesAsMarkdown(genes) + (reportMd ? `\n\n${reportMd}` : '');
       setBookAnalysis(content);
       cacheBookAnalysis(book, 'all', content);
+      return true;
     } catch (e) {
       console.error('AI拆书分析失败:', e);
       setBookAnalysis('AI分析失败，请检查模型配置后重试。');
+      return false;
     } finally {
       setBookAnalysisLoading(false);
     }
@@ -841,6 +847,7 @@ export default function MarketRadar() {
     );
     if (selectedBooks.length === 0) return;
     setBatchLoading(true);
+    let batchOk = 0;
     try {
       for (let i = 0; i < selectedBooks.length; i++) {
         const book = selectedBooks[i];
@@ -865,9 +872,16 @@ export default function MarketRadar() {
         };
         // 批1B：逐本等拆完再下一本（原不 await 连发、立刻报已开始，
         // 弹窗结果互相覆盖看不到）。失败由 handleAiBookAnalysis 内明示。
-        await handleAiBookAnalysis(rankedBook);
+        if (await handleAiBookAnalysis(rankedBook)) batchOk += 1;
       }
-      message.success(`批量拆书解构完成 ${selectedBooks.length} 本作品（结果见弹窗，逐本已展示）`);
+      // 逐本成败如实报：原无条件「完成 N 本」，全失败也报成功
+      if (batchOk === selectedBooks.length) {
+        message.success(`批量拆书解构完成 ${batchOk} 本作品（结果见弹窗，最后一本）`);
+      } else if (batchOk > 0) {
+        message.warning(`批量拆书部分完成：成功 ${batchOk}/${selectedBooks.length} 本，失败原因见弹窗/下载管理`);
+      } else {
+        message.error(`批量拆书全部失败（${selectedBooks.length} 本），原因见弹窗/下载管理`);
+      }
     } catch (e) {
       showGuidance('批量拆书解构失败');
     } finally {
@@ -1886,16 +1900,22 @@ export default function MarketRadar() {
         </Space>
         <Space size={8} align="center">
           {/* 搜榜单 + 本页技能（2026-12-19 自顶栏移回页内）：顶栏只留标签+全局图标；
-              搜索逻辑原样迁移（UnifiedSearchBar → 作品/作者检索弹窗），
-              技能入口仍是全站唯一 SkillSettingButton，一页只挂这一处。 */}
-          <UnifiedSearchBar />
-          <Button
-            size="small"
-            icon={<SearchOutlined />}
-            onClick={() => setSearchDrawerOpen(true)}
-          >
-            作品/作者检索
-          </Button>
+              技能入口仍是全站唯一 SkillSettingButton，一页只挂这一处。
+              边角批2 第14项：原搜索框与「作品/作者检索」按钮并排是双入口且同查
+              searchBooks/searchAuthor，现只留搜索框，提交打开本页检索弹窗
+              （批量拆书/批量评级只在这个弹窗里，不丢功能）。 */}
+          <UnifiedSearchBar
+            onSearch={(keyword) => {
+              setSearchText(keyword);
+              setSearchHistory(addFanqieSearchHistory(keyword));
+              setSelectedBookIds(new Set());
+              /* 延迟一帧再开弹窗：同一次回车/点击若与弹窗挂载同帧，
+                 antd mask 会把这次点击当成点遮罩立刻关掉（实测开后 500ms 内自关）。 */
+              requestAnimationFrame(() => setSearchDrawerOpen(true));
+              searchBooks(keyword, selectedPlatform);
+              searchAuthor(keyword, selectedPlatform);
+            }}
+          />
           <SkillSettingButton featureKey="market" variant="header" />
           {(hasRankDiffData && (darkHorseMatches.length > 0 || onlyDarkHorse)) && (
             <Tooltip title="同分类内名次上升 ≥5 位的作品（按涨幅从高到低排序）">
@@ -1934,6 +1954,9 @@ export default function MarketRadar() {
             flexWrap: 'nowrap',
             overflowX: 'auto',
             scrollbarWidth: 'thin',
+            /* 右缘渐隐提示还能横滚（19 个分类 pill 排满时看不出可滚） */
+            maskImage: 'linear-gradient(90deg, black calc(100% - 24px), transparent)',
+            WebkitMaskImage: 'linear-gradient(90deg, black calc(100% - 24px), transparent)',
             flex: '1 1 auto',
             minWidth: 0,
             paddingBottom: 4,
@@ -1967,7 +1990,11 @@ export default function MarketRadar() {
         </div>
       </div>
 
-      {/* ===== 今日创作风向标：榜单数据 → 市场简报 / 热词 / 灵感 ===== */}
+      {/* ===== 今日创作风向标：榜单数据 → 市场简报 / 热词 / 灵感 =====
+          边角批2 第14项：当前榜一本没同步下来时风向标只能报错，与题材潜力折叠条、
+          榜单空态三条堆叠。无书且非加载中时不渲染风向标，空态只留榜单一条；
+          同步出书后自动恢复（组件重新挂载自会拉数）。 */}
+      {(isLoading || rankedBooks.length > 0) && (
       <CreationTrendPanel
         platform={selectedPlatform}
         rankType={
@@ -1985,6 +2012,7 @@ export default function MarketRadar() {
         modelId={currentModelId || undefined}
         onOpenFullInsight={openInsightTab}
       />
+      )}
 
       {/* ===== 题材潜力差额雷达：网文蓝海挖掘 + 全网热点研究双视角 ===== */}
       <TopicHotspotRadarPanel
@@ -2343,26 +2371,11 @@ export default function MarketRadar() {
                   showIcon
                   style={{ textAlign: 'left' }}
                   message="榜单还没同步下来"
-                  description="本地还没有这个榜的数据，同步一次就会有。"
-                  action={(
-                    <Button
-                      size="small"
-                      type="primary"
-                      icon={<SyncOutlined />}
-                      loading={isSyncRunning}
-                      onClick={handleTriggerSync}
-                    >
-                      同步榜单
-                    </Button>
-                  )}
+                  description="本地还没有这个榜的数据，点页面右上角「同步」同步一次就会有。"
                 />
               )
             ) : rankedBooks.length === 0 ? (
-              <EmptyState icon="trending" title={`「${selectedSubCategory || '当前'}」这个榜还没有书目`} description="通常是还没同步过，可直接发起一次同步。" action={(
-                <Button type="primary" size="small" icon={<SyncOutlined />} onClick={handleTriggerSync}>
-                  立即同步该分类
-                </Button>
-              )} />
+              <EmptyState icon="trending" title={`「${selectedSubCategory || '当前'}」这个榜还没有书目`} description="通常是还没同步过，点页面右上角「同步」同步一次就会有。" />
             ) : (
               <EmptyState icon="trending" title={`没有匹配「${searchText}」的书目`} description={`当前榜共 ${rankedBooks.length} 本。`} size="compact" />
             )}

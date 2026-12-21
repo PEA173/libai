@@ -131,6 +131,17 @@ export default function EnhancementResultPanel({
         </div>
       )}
 
+      {/* 无理由数据时明示，不编造「为什么这样改」 */}
+      {issues.length === 0 && resolvedNotes.length === 0 && !error && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 10 }}
+          message="本次没有检测到可优化点"
+          description="程序化诊断没有给出改动理由；如仍生成改写，请逐段对照下方差异再决定是否采纳。"
+        />
+      )}
+
       {/* ===== 流式正文预览（只读，永不写回编辑器） ===== */}
       {content && (
         <div

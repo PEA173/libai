@@ -74,9 +74,6 @@ export const CREATION_SOURCES: CreationSourceMeta[] = [
   },
 ];
 
-/** 过滤掉废弃项，仅展示活跃来源 */
-export const ACTIVE_CREATION_SOURCES = CREATION_SOURCES.filter(s => !s.deprecated);
-
 export const CREATION_SOURCE_MAP: Record<CreationSourceKey, CreationSourceMeta> = CREATION_SOURCES.reduce(
   (acc, meta) => {
     acc[meta.key] = meta;

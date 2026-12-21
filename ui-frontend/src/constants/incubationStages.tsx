@@ -96,7 +96,7 @@ export const SHORT_STORY_STAGES: StageMeta[] = [
   {
     key: 'complete',
     label: '完整短篇成稿',
-    hint: '直接在孵化工作区内生成、阅读、修改与导出完整短篇成稿，无需转入长篇正式作品。',
+    hint: '直接在孵化工作区内生成、阅读、修改与导出完整短篇成稿，也可以送编辑器继续改。',
     icon: <CheckCircleOutlined />,
   },
 ];

@@ -187,3 +187,18 @@ describe('T-368 设置页：左栏点哪块，主区就换哪块', () => {
     expect(screen.getByText('通用与分析策略')).toBeInTheDocument();
   });
 });
+
+describe('设置页左栏固定（2026-12-20 用户截图：上下滑左栏跟着滑）', () => {
+  it('左栏与主区是两个独立滚动窗格，左栏不用 sticky 吸顶', () => {
+    const { container } = renderPage('/settings');
+    const nav = settingsNav();
+    const content = container.querySelector<HTMLElement>('[data-settings-content]');
+    expect(content).toBeTruthy();
+    // 左栏自身可独立滚动、不是 sticky（sticky 吸住前会随主区滑一段）
+    expect(nav.style.overflowY).toBe('auto');
+    expect(nav.style.position).not.toBe('sticky');
+    // 主区是自己的滚动容器，滚动不带动左栏
+    expect(content?.style.overflowY).toBe('auto');
+    expect(content?.contains(nav)).toBe(false);
+  });
+});

@@ -15,7 +15,7 @@ import { diagnoseThesis, type DiagnoseResult } from '@/api/thesis';
 import { zhErr } from '@/api/client';
 import { countChars } from '@/utils/textCount';
 import BusinessDiagnosis, { DiagnosisLoading } from './BusinessDiagnosis';
-import { SHORT_LEAD_BANNED_TERMS, leadConflictSignals } from '@/utils/incubationCheck';
+import { SHORT_LEAD_BANNED_TERMS, isLeadFlat, leadConflictSignals, leadHookSignals } from '@/utils/incubationCheck';
 import StageAiGenerateButton from './StageAiGenerateButton';
 
 interface IntroPanelProps {
@@ -203,12 +203,15 @@ export const IntroPanel: React.FC<IntroPanelProps> = ({ project, isDark, autoSav
             {((intro.match(/我/g) ?? []).length < 2 || !intro.slice(0, 30).includes('我')) && (
               <span style={{ color: 'var(--ds-error)' }}>✕ 须第一人称「我」至少 2 次且前 30 字内出现（检查没过，不能继续）</span>
             )}
-            {leadConflictSignals(intro).length === 0 && (
-              <span style={{ color: 'var(--ds-warning)' }}>! 未检出冲突信号词——强冲突无法机械判定，请人工确认贴身压迫与 stakes</span>
+            {isLeadFlat(intro) && (
+              <span style={{ color: 'var(--ds-error)' }}>✕ 未检出强冲突与反转钩子信号（疑似流水账，检查没过）：前三句直给贴身压迫，末句卡证据底牌/悬念</span>
+            )}
+            {!isLeadFlat(intro) && (leadConflictSignals(intro).length === 0 || leadHookSignals(intro).length === 0) && (
+              <span style={{ color: 'var(--ds-warning)' }}>! 冲突/钩子信号只检出一类——强冲突无法机械判定，请人工确认贴身压迫与末句悬念</span>
             )}
             {count >= 100 && SHORT_LEAD_BANNED_TERMS.every((t) => !intro.includes(t)) &&
-              (intro.match(/我/g) ?? []).length >= 2 && intro.slice(0, 30).includes('我') && (
-              <span style={{ color: 'var(--ds-success)' }}>✓ 导语基本检查已过（强冲突仍需人工/AI 判断）</span>
+              (intro.match(/我/g) ?? []).length >= 2 && intro.slice(0, 30).includes('我') && !isLeadFlat(intro) && (
+              <span style={{ color: 'var(--ds-success)' }}>✓ 导语基本检查已过（只查字面信号，强冲突仍需人工/AI 判断）</span>
             )}
           </div>
         )}

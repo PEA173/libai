@@ -9,6 +9,5 @@ export * from './AssistantMessageItem';
 export * from './AssistantMemoryDrawer';
 export * from './AssistantModalsHost';
 export * from './AssistantComposerArea';
-export * from './useAssistantPanelResize';
 export * from './useAssistantScrollAndStats';
 export * from './useAssistantInputContextMenu';

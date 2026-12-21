@@ -76,6 +76,29 @@ export const worldApi = {
     client.delete<any, ApiResponse<void>>(`/creative/world/${id}`),
 };
 
+// ==================== 3b. 物品道具（items 表，与 world_settings 分开） ====================
+
+/**
+ * 世界观百科页混排世界观设定与物品，但两者是两张表：
+ * 物品改/删必须走这里（/creative/items），走 worldApi 会打错 world_settings。
+ */
+export const itemsApi = {
+  list: (novelId: string) =>
+    client.get<any, ApiResponse<any[]>>('/creative/items/list', {
+      params: { novel_id: novelId },
+    }),
+
+  create: (data: Record<string, any>) =>
+    client.post<any, ApiResponse<any>>('/creative/items', data),
+
+  /** novel_id 一并传给后端做归属校验（不符 404，不跨作品改） */
+  update: (id: string, data: Record<string, any>) =>
+    client.put<any, ApiResponse<any>>(`/creative/items/${id}`, data),
+
+  remove: (id: string) =>
+    client.delete<any, ApiResponse<any>>(`/creative/items/${id}`),
+};
+
 // ==================== 4. 伏笔系统 ====================
 
 export const foreshadowingsApi = {
@@ -143,6 +166,61 @@ export const causalityApi = {
     client.delete<any, ApiResponse<void>>(`/creative/causality/${id}`),
 };
 
+
+// ==================== 5b. 世界模型事件因果视图（m2_10） ====================
+// 与上方 causalityApi（因果条目 CRUD）是两套数据：这里读 per-novel
+// world_model.db 的 events 表，parent_event_id 为因果边，查前因后果。
+
+export interface CausalEvent {
+  id: string;
+  novel_id?: string;
+  branch_id?: string;
+  event_type?: string;
+  occurred_at?: string | null;
+  story_position?: string | null;
+  description: string;
+  parent_event_id?: string | null;
+  status?: string;
+  created_at?: string;
+  child_count?: number;
+}
+
+export interface CausalEventList {
+  events: CausalEvent[];
+  total: number;
+  linked_total: number;
+  branch_id: string;
+  truncated: boolean;
+}
+
+export interface CausalViewData {
+  event: CausalEvent;
+  ancestors: CausalEvent[];
+  descendants: CausalEvent[];
+  branch_id: string;
+  ancestors_truncated: boolean;
+  descendants_truncated: boolean;
+  integrity: { is_valid: boolean; error_code: string | null; message: string | null };
+}
+
+export const eventCausalityApi = {
+  listEvents: async (novelId: string): Promise<CausalEventList> => {
+    const res = await client.get<any, any>(
+      `/m2_10/${encodeURIComponent(novelId)}/events`,
+      { params: { branch_id: 'main', limit: 200 } },
+    );
+    return unwrapPayload(res) as CausalEventList;
+  },
+
+  causalView: async (novelId: string, eventId: string): Promise<CausalViewData> => {
+    const res = await client.get<any, any>(
+      `/m2_10/${encodeURIComponent(novelId)}/event/${encodeURIComponent(eventId)}/causal-view`,
+      { params: { branch_id: 'main', max_depth: 10 } },
+    );
+    return unwrapPayload(res) as CausalViewData;
+  },
+};
+
 // ==================== 6. 真相文件 ====================
 
 export const truthsApi = {
@@ -206,7 +284,7 @@ export const memosApi = {
     }),
 
   create: (data: Partial<CreativeItem>) =>
-    client.post<any, ApiResponse<CreativeItem>>('/creative/memos/', data),
+    client.post<any, ApiResponse<CreativeItem>>('/creative/memos', data),
 
   update: (id: string, data: Partial<CreativeItem>) =>
     client.put<any, ApiResponse<CreativeItem>>(`/creative/memos/${id}`, data),
@@ -269,6 +347,7 @@ export const creativeApi = {
    */
   createItemTrajectory: (data: {
     novel_id: number;
+    item_id?: number;
     item_name: string;
     description?: string;
     current_holder?: string;
@@ -294,6 +373,19 @@ export const creativeApi = {
    */
   deleteItemTrajectory: (id: number) =>
     client.delete<any, ApiResponse<{ deletedId: number }>>(`/creative/item-trajectories/${id}`),
+
+  /** 追加一条轨迹流水（换主人/换地点）；novel_id 做归属校验，同步回物品主人/地点 */
+  appendItemTrajectoryEvent: (id: number, data: {
+    novel_id?: string | number;
+    chapter: string;
+    holder?: string;
+    location?: string;
+    event?: string;
+    status?: string;
+  }) =>
+    client.post<any, ApiResponse<{ id: number; event_count: number }>>(
+      `/creative/item-trajectories/${id}/events`, data,
+    ),
 
   /**
    * AI 全书实体提取（V22.8 后台异步版）：端点秒回 task_id，
@@ -576,13 +668,18 @@ export interface ExtractEntitiesResult {
 }
 
 export const entitiesApi = {
-  /** 从正文中抽取「库里还没有」的人物 / 世界观设定（AI 推理，走 aiClient 300s 超时） */
-  extract: (novelId: number | string, content: string, maxChars?: number) =>
-    aiClient.post<any, ApiResponse<ExtractEntitiesResult>>('/creative/entities/extract', {
-      novel_id: Number(novelId),
-      content,
-      max_chars: maxChars ?? 6000,
-    }),
+  /** 从正文中抽取「库里还没有」的人物 / 世界观设定。
+   *  后端 150 秒超时明示失败；前端 160 秒兜底 + 可取消，不许干等四分钟。 */
+  extract: (novelId: number | string, content: string, maxChars?: number, signal?: AbortSignal) =>
+    aiClient.post<any, ApiResponse<ExtractEntitiesResult>>(
+      '/creative/entities/extract',
+      {
+        novel_id: Number(novelId),
+        content,
+        max_chars: maxChars ?? 6000,
+      },
+      { timeout: 160_000, ...(signal ? { signal } : {}) },
+    ),
 };
 
 /** 单人格审稿（7 个审稿技能共用；AI 推理端点，走 aiClient） */
@@ -593,10 +690,34 @@ export async function runPersonaReview(params: {
   novel_id?: string;
   /** 批次 H：作者创作策略（锁定内容/边界/去AI味/补充要求），审稿按同一份策略判定 */
   strategy?: Record<string, any>;
-}): Promise<{ persona: string; report: string }> {
-  const res: any = await aiClient.post('/creative/persona-review', params);
+  /** 取消审稿（不进请求体） */
+  signal?: AbortSignal;
+}): Promise<{
+  persona: string;
+  report: string;
+  /** 解析不到分数时为 null（明示无分，不造默认分） */
+  overallScore: number | null;
+  scoreStatus: string;
+  scoreNote: string;
+  truncated: boolean;
+  reasoningStripped: boolean;
+  fallback: boolean;
+  contextManifest?: Record<string, any>;
+}> {
+  const { signal, ...body } = params;
+  const res: any = await aiClient.post('/creative/persona-review', body, signal ? { signal } : undefined);
   const data = unwrapPayload(res);
-  return { persona: data?.persona || params.persona, report: data?.report || '' };
+  return {
+    persona: data?.persona || params.persona,
+    report: data?.report || '',
+    overallScore: typeof data?.overall_score === 'number' ? data.overall_score : null,
+    scoreStatus: data?.score_status || 'unparsed',
+    scoreNote: data?.score_note || '',
+    truncated: Boolean(data?.truncated),
+    reasoningStripped: Boolean(data?.reasoning_stripped),
+    fallback: Boolean(data?.fallback),
+    contextManifest: data?.context_manifest,
+  };
 }
 
 // ==================== 剧情沙盘实战推演 API（走 aiClient 300s 超时） ====================
@@ -647,7 +768,8 @@ export interface SandboxConsistencyIssue {
 }
 
 export interface SandboxConsistencyResult {
-  score: number;
+  /** 模型未给出分数时为 null，界面显示「未评分」，不拿默认分冒充 */
+  score: number | null;
   summary: string;
   issues: SandboxConsistencyIssue[];
 }
@@ -679,11 +801,11 @@ export const storySandboxApi = {
     novel_id: string;
     chapter_no?: number;
     chapter_content: string;
-  }): Promise<SandboxConsistencyResult> => {
-    const res: any = await aiClient.post('/creative/sandbox/consistency', params);
+  }, signal?: AbortSignal): Promise<SandboxConsistencyResult> => {
+    const res: any = await aiClient.post('/creative/sandbox/consistency', params, signal ? { signal } : undefined);
     const data = unwrapPayload(res);
     return {
-      score: Number(data?.score ?? 85),
+      score: typeof data?.score === 'number' && Number.isFinite(data.score) ? data.score : null,
       summary: String(data?.summary || '体检完成'),
       issues: Array.isArray(data?.issues) ? data.issues : [],
     };
@@ -695,7 +817,7 @@ export const storySandboxApi = {
     chapter_content: string;
     known_characters?: string[];
     known_locations?: string[];
-  }): Promise<{
+  }, signal?: AbortSignal): Promise<{
     events: Array<{
       era: string;
       time_label?: string;
@@ -708,7 +830,7 @@ export const storySandboxApi = {
       chapterNo?: number;
     }>;
   }> => {
-    const res: any = await aiClient.post('/creative/timeline/extract', params);
+    const res: any = await aiClient.post('/creative/timeline/extract', params, { signal });
     const data = unwrapPayload(res);
     return { events: Array.isArray(data?.events) ? data.events : [] };
   },
@@ -726,15 +848,51 @@ export interface CharacterGraph3DData {
   [key: string]: any;
 }
 
+export interface GraphExtractResult {
+  characters: Array<{ name: string; faction?: string; identity?: string; description?: string; exists?: boolean }>;
+  relationships: Array<{ source: string; target: string; relation_type: string; category?: string; description?: string }>;
+}
+
 export const characterGraph3DApi = {
   getGraph: (novelId: string | number) =>
     client.get<any, ApiResponse<CharacterGraph3DData>>(`/creative/character-graph-3d/${novelId}`),
+  // 批4 改错：真源 characters + character_relationships
+  createCharacter: (novelId: string | number, data: { name: string; description?: string; faction?: string; role?: string }) =>
+    client.post<any, ApiResponse<any>>('/creative/character-graph/characters', { novel_id: novelId, ...data }),
+  updateCharacter: (novelId: string | number, characterId: number, data: { name?: string; description?: string; faction?: string; role?: string }) =>
+    client.put<any, ApiResponse<any>>(`/creative/character-graph/characters/${characterId}`, { novel_id: novelId, ...data }),
+  deleteCharacter: (novelId: string | number, characterId: number) =>
+    client.delete<any, ApiResponse<any>>(`/creative/character-graph/characters/${characterId}`, { params: { novel_id: novelId } }),
+  createRelation: (novelId: string | number, data: { source: string; target: string; relation_type: string; description?: string }) =>
+    client.post<any, ApiResponse<any>>('/creative/character-graph/relations', { novel_id: novelId, ...data }),
+  updateRelation: (novelId: string | number, relationId: number, data: { relation_type?: string; description?: string }) =>
+    client.put<any, ApiResponse<any>>(`/creative/character-graph/relations/${relationId}`, { novel_id: novelId, ...data }),
+  deleteRelation: (novelId: string | number, relationId: number) =>
+    client.delete<any, ApiResponse<any>>(`/creative/character-graph/relations/${relationId}`, { params: { novel_id: novelId } }),
+  hideReaderItem: (novelId: string | number, data: { kind: 'person' | 'relation'; name?: string; source?: string; target?: string; relation_type?: string }) =>
+    client.post<any, ApiResponse<any>>('/creative/character-graph/hide', { novel_id: novelId, ...data }),
+  importExtracted: (novelId: string | number, characters: any[], relationships: any[]) =>
+    client.post<any, ApiResponse<any>>('/creative/character-graph/import', { novel_id: novelId, characters, relationships }),
+  /** 单章抽取（AI 端点）：前端逐章分批跑进度/取消，结果预览确认后才 importExtracted */
+  extractChapter: async (params: {
+    novel_id: string; chapter_no: number; chapter_title: string;
+    chapter_content: string; known_characters: string[];
+  }, signal?: AbortSignal): Promise<GraphExtractResult> => {
+    const res: any = await aiClient.post('/creative/character-graph/extract', params, { signal });
+    const data = unwrapPayload(res);
+    return {
+      characters: Array.isArray(data?.characters) ? data.characters : [],
+      relationships: Array.isArray(data?.relationships) ? data.relationships : [],
+    };
+  },
   syncAnalysisToOutline: (novelId: string | number) =>
     client.post<any, ApiResponse<{
       characters_synced: number;
       relationships_synced: number;
       world_synced: number;
       outlines_synced: number;
+      total_synced: number;
+      status: 'synced' | 'nothing_new' | 'no_data';
       message: string;
     }>>('/creative/sync-analysis-to-outline', { novel_id: novelId }),
 };

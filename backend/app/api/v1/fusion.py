@@ -76,6 +76,32 @@ async def get_session(session_id: str):
     return {"session": session}
 
 
+@router.get("/sessions/{session_id}/chat-stage")
+async def get_chat_stage(session_id: str):
+    """AI 聊天熔炼阶段状态（页签联动真源）。
+
+    聊天熔炼的方向/候选/挑定/扩写/蓝图阶段落 fusion_stage_state，
+    此前融合方案页签读不到，用户在聊天走完仍看到「已拍板 0 条/尚未生成」。
+    无记录 = 聊天还没开始（started=false），不编造阶段。
+    """
+    session = await svc.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail=f"融合会话不存在: {session_id}")
+    from app.core import fusion_state as fs
+    state = fs.load_state(session_id)
+    if not state:
+        return {"chat_stage": {"started": False, "stage": "", "direction_answers": "",
+                                "picked_no": 0, "picked_title": "", "coverage_missing": []}}
+    return {"chat_stage": {
+        "started": True,
+        "stage": state.get("stage") or "direction",
+        "direction_answers": state.get("direction_answers") or "",
+        "picked_no": int(state.get("picked_no") or 0),
+        "picked_title": state.get("picked_title") or "",
+        "coverage_missing": fs.coverage_missing(session_id),
+    }}
+
+
 @router.patch("/sessions/{session_id}")
 async def update_session(session_id: str, payload: FusionSessionUpdate):
     """局部更新会话（自动保存语义：更新即刷新 saved_at）"""
@@ -634,6 +660,7 @@ async def digest_session_sources(session_id: str, payload: FusionDigestRequest |
                     ],
                     temperature=0.3,
                     max_tokens=1200,
+                    timeout_seconds=120,
                 )
                 txt = str(res or "").strip()
                 if len(txt) >= 300:
@@ -710,18 +737,25 @@ async def digest_session_sources(session_id: str, payload: FusionDigestRequest |
     if pending:
         fresh = await asyncio.gather(*[_digest_one_asset(a) for a in pending])
         # 落库缓存（modified_content 存 JSON：digest+content_len 校验原文未变）
-        try:
+        # 同步 sqlite 写走 to_thread：此前在 async 里直写，库锁时 timeout=5
+        # 能把事件循环堵满 5s（全站请求一起卡）。
+        def _write_digest_cache() -> None:
             import json as _json
             import sqlite3 as _sq
             from app.core.paths import DATABASE_PATH as _DB
             _conn = _sq.connect(str(_DB), timeout=5)
-            for d in fresh:
-                d["content_len"] = d["total_chars"]
-                _conn.execute(
-                    "UPDATE fusion_assets SET modified_content=? WHERE id=?",
-                    (_json.dumps(d, ensure_ascii=False), d.get("asset_id", "")),
-                )
-            _conn.commit(); _conn.close()
+            try:
+                for d in fresh:
+                    d["content_len"] = d["total_chars"]
+                    _conn.execute(
+                        "UPDATE fusion_assets SET modified_content=? WHERE id=?",
+                        (_json.dumps(d, ensure_ascii=False), d.get("asset_id", "")),
+                    )
+                _conn.commit()
+            finally:
+                _conn.close()
+        try:
+            await asyncio.to_thread(_write_digest_cache)
         except Exception:
             pass
         digests.extend(fresh)

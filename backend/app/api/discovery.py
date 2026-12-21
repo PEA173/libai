@@ -5,7 +5,9 @@
 from fastapi import APIRouter, Query, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 from typing import Optional, List, Union
+import asyncio
 import logging
+import time
 import jieba
 
 logger = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ async def run_import_discovery(request: ImportDiscoveryRequest):
 
 # novel_id -> {"phase": "running/done/failed/idle", "progress": 0-100, "message": str, "result": dict|None}
 _import_scan_status: dict = {}
+_import_scan_tasks: dict = {}
 
 
 class ImportScanRequest(BaseModel):
@@ -104,12 +107,12 @@ async def _run_import_scan(novel_id: str):
             return
 
         total_words = sum(len(ch["content"]) for ch in chapters)
-        status.update(message=f"共 {len(chapters)} 章 {total_words} 字，开始采样分析…")
+        status.update(message=f"共 {len(chapters)} 章 {total_words} 字，开始采样分析…", updated_at=time.time())
 
         # 2. 进度回调
         def on_progress(done: int, total: int, msg: str):
             pct = int(done / max(total, 1) * 100)
-            status.update(progress=pct, message=f"{msg}（{done}/{total}）")
+            status.update(progress=pct, message=f"{msg}（{done}/{total}）", updated_at=time.time())
 
         # 3. 执行采样分析（写库使用与创作轨相同的合并器）
         summary = await discovery_engine.run_import_discovery(
@@ -119,10 +122,22 @@ async def _run_import_scan(novel_id: str):
             progress_cb=on_progress,
         )
 
+        errors = summary.errors or []
+        if errors and summary.total_items == 0:
+            phase = "failed"
+            message = (f"AI 分析失败：{len(errors)} 个采样片段全部没跑成（多为模型超时）。"
+                       "换一个更快的模型，或稍后在书架菜单点「AI 识别设定」重试。")
+        elif errors:
+            phase = "partial"
+            message = f"AI 分析部分完成：发现 {summary.total_items} 项，{len(errors)} 个片段失败，可重试补齐"
+        else:
+            phase = "done"
+            message = f"识别完成：共发现 {summary.total_items} 项设定"
         status.update(
-            phase="done",
+            phase=phase,
             progress=100,
-            message=f"识别完成：共发现 {summary.total_items} 项设定",
+            message=message,
+            updated_at=time.time(),
             result={
                 "total_chapters": summary.total_chapters,
                 "sampled_chunks": summary.sampled_chunks,
@@ -143,7 +158,7 @@ async def _run_import_scan(novel_id: str):
         )
     except Exception as e:
         logger.error(f"[import-scan] 后台扫描失败 novel={novel_id}: {e}")
-        status.update(phase="failed", message=f"扫描失败: {e}")
+        status.update(phase="failed", message=f"AI 分析失败：{e}。可稍后在书架菜单点「AI 识别设定」重试。", updated_at=time.time())
 
 
 @router.post("/import/start")
@@ -159,8 +174,10 @@ async def start_import_scan(request: ImportScanRequest, background_tasks: Backgr
         "progress": 0,
         "message": "正在读取章节…",
         "result": None,
+        "started_at": time.time(),
+        "updated_at": time.time(),
     }
-    background_tasks.add_task(_run_import_scan, novel_id)
+    _import_scan_tasks[novel_id] = asyncio.create_task(_run_import_scan(novel_id))
     return {"code": 0, "message": "started", "data": _import_scan_status[novel_id]}
 
 
@@ -171,6 +188,19 @@ async def get_import_scan_status(novel_id: str):
         "phase": "idle", "progress": 0, "message": "", "result": None
     }
     return {"code": 0, "message": "success", "data": status}
+
+
+@router.post("/import/cancel/{novel_id}")
+async def cancel_import_scan(novel_id: str):
+    """取消正在跑的后台全文识别"""
+    task = _import_scan_tasks.get(novel_id)
+    status = _import_scan_status.get(novel_id)
+    if not task or task.done() or not status or status.get("phase") != "running":
+        return {"code": 0, "message": "not_running", "data": status or {"phase": "idle"}}
+    task.cancel()
+    status.update(phase="cancelled", message="AI 分析已取消，可在书架菜单点「AI 识别设定」重新开始",
+                  updated_at=time.time())
+    return {"code": 0, "message": "cancelled", "data": status}
 
 
 @router.post("/incremental")

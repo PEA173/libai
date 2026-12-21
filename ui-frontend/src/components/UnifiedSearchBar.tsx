@@ -89,7 +89,9 @@ function getCoverGradient(seed: number, isDark = true) {
   return gradients[seed % gradients.length];
 }
 
-export const UnifiedSearchBar: React.FC = () => {
+/** onSearch：宿主页已有更全的检索结果弹窗时委托过去（如 AI 扫榜页的批量拆书弹窗），
+ * 本组件只留一个搜索框入口，不再与宿主按钮并排成双搜索入口（边角批2 第14项）。 */
+export const UnifiedSearchBar: React.FC<{ onSearch?: (query: string) => void }> = ({ onSearch }) => {
   const { theme: currentTheme } = useSettingsStore();
   const isDark = currentTheme === 'dark';
   const styles = getStyles(isDark);
@@ -118,6 +120,7 @@ export const UnifiedSearchBar: React.FC = () => {
     setQuery(q);
     setSearchHistory(addFanqieSearchHistory(q));
     setSelectedBookIds(new Set());
+    if (onSearch) { onSearch(q); return; }
     setDrawerOpen(true);
     await Promise.allSettled([
       searchBooks(q, activePlatform),

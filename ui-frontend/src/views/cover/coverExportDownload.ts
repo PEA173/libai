@@ -10,7 +10,7 @@
  *      → 仍然超限也只提示，不拦人（用户要的就是能下载下来）
  */
 import { estimateFileSize, getPlatform, planExports, withinMaxBytes, type CoverPlatformId } from './coverPlatformSpecs';
-import { dataUrlBytes, planExportEncoding, strictestLimitBytes } from './coverExportGate';
+import { dataUrlBytes, planExportEncoding, strictestLimit } from './coverExportGate';
 
 export interface CoverExportCanvas {
   ctx: CanvasRenderingContext2D;
@@ -59,7 +59,8 @@ export async function runCoverExport(
   request: CoverExportRequest,
   io: CoverExportIo,
 ): Promise<CoverExportOutcome> {
-  const limit = strictestLimitBytes(request.targets);
+  const limitSpec = strictestLimit(request.targets);
+  const limit = limitSpec?.bytes ?? null;
   const image = await io.load(request.imageUrl);
   const { ctx, toDataUrl } = io.createCanvas(image.width, image.height);
   ctx.drawImage(image.element, 0, 0);
@@ -70,13 +71,18 @@ export async function runCoverExport(
   let quality: number | null = null;
   let bytes = dataUrlBytes(dataUrl);
 
-  const plan = planExportEncoding(bytes, limit);
+  let plan = planExportEncoding(bytes, limit);
+  // 严格小于的平台（17K/纵横/飞卢）：恰好等于上限也算超，必须重编码
+  if (plan.action === 'keep' && limitSpec?.strict && limit !== null && bytes >= limit) {
+    plan = { ...plan, action: 'reencode', quality: 82 };
+  }
   let notice = plan.notice;
   let stillOver = false;
 
   if (plan.action === 'reencode') {
     let attempt = plan.quality == null ? 82 : plan.quality;
-    dataUrl = toDataUrl('image/jpeg', attempt);
+    // canvas.toDataURL 的 quality 是 0~1；传 82 会被当成最高质量，压缩等于没压
+    dataUrl = toDataUrl('image/jpeg', attempt / 100);
     mime = 'image/jpeg';
     quality = attempt;
     bytes = dataUrlBytes(dataUrl);
@@ -86,7 +92,7 @@ export async function runCoverExport(
       const verdict = estimateFileSize(bytes, limit);
       if (verdict.ok) break;
       attempt = Math.max(MIN_QUALITY, attempt - QUALITY_STEP);
-      dataUrl = toDataUrl('image/jpeg', attempt);
+      dataUrl = toDataUrl('image/jpeg', attempt / 100);
       quality = attempt;
       bytes = dataUrlBytes(dataUrl);
     }
@@ -94,7 +100,8 @@ export async function runCoverExport(
     if (limit !== null) {
       const finalVerdict = estimateFileSize(bytes, limit);
       notice = finalVerdict.hint;
-      stillOver = !finalVerdict.ok;
+      stillOver = !finalVerdict.ok || Boolean(limitSpec?.strict && bytes >= limit);
+      if (stillOver && !notice) notice = '压到最后一档仍未低于平台体积上限（严格小于），建议精简画面细节后重试';
     }
   }
 

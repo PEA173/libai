@@ -147,3 +147,35 @@ def test_cover_typography_and_excluded():
     assert check_cover_typography("巨字书名", "") == []
     assert check_excluded_content("逻辑无所谓先爽")[0]["level"] == "P2"
     assert check_excluded_content("正常大纲") == []
+
+
+def test_brainhole_419_unit_goldfinger_bone():
+    from app.core.wangwen_checks import check_brainhole_framework
+    bad = check_brainhole_framework("单元剧：打怪升级。金手指：无限合成。差异化清单：换个职业。")
+    rules = [i["rule"] for i in bad]
+    assert any("单元三件套(4.19)" in r for r in rules)
+    assert any("金手指边界(4.19)" in r for r in rules)
+    assert any("抄骨不抄皮(4.19)" in r for r in rules)
+    good = check_brainhole_framework(
+        "单元剧痛点步数结果一集一问题场景冲突行动结局；金手指代价边界不能失效；差异化抄骨换皮骨架")
+    assert not any("(4.19)" in i["rule"] for i in good)
+
+
+def test_brainhole_420_golden_sentence():
+    from app.core.wangwen_checks import check_brainhole_framework
+    bad = check_brainhole_framework("适配赛道：玄幻。开篇设计：慢慢铺垫。差异化清单：换境界名。爽点：打怪升级。")
+    rules = [i["rule"] for i in bad]
+    assert any("黄金一句(4.20)" in r for r in rules)
+    assert any("代入感三要素(4.20)" in r for r in rules)
+    assert any("创新在人物剧情(4.20)" in r for r in rules)
+    assert any("爽点关系反馈(4.20)" in r for r in rules)
+    good = check_brainhole_framework(
+    "适配赛道平台适配选站；开篇设计黄金一句第一句代入感；差异化人物剧情关系抄骨换皮；爽点关系反馈羡慕崇拜")
+    assert not any("(4.20)" in i["rule"] for i in good)
+
+
+def test_opening_420_prologue_and_long_first_sentence():
+    assert any("楔子序章(4.20)" in i["rule"] for i in check_opening("楔子\n很久以前的故事。"))
+    long_first = "这是一个" + "非常遥远而古老的大陆上流传着许多传说与故事的" * 6 + "世界。"
+    assert any(i["rule"] == "黄金一句(4.20)" for i in check_opening(long_first))
+    assert not any("(4.20)" in i["rule"] for i in check_opening("他刚睁眼，刀已经架在脖子上了。忽然有人喊他的名字？"))

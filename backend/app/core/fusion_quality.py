@@ -38,7 +38,7 @@ _NARRATIVE_NUMBER_RES = [
     re.compile(r"冷却\s*\d+(?:\.\d+)?\s*(?:章|天|小时|分钟|次)"),
     re.compile(r"(?:压抑|释放|爽点|配比|比例)[^。\n]{0,10}?\d+\s*[:：]\s*\d+"),
 ]
-_JUSTIFY_WORDS = ("推导", "依据", "试演", "测算", "因为", "按前", "实测")
+_JUSTIFY_WORDS = ("推导", "依据", "试演", "测算", "因为", "按前", "实测", "改定性", "作废", "更正")
 # 候选标题实际形态（accept1 实测模型输出 **候选 1｜灵感类型：设定**，
 # 旧正则只认 1. **标题**，抽块为 0 后差异度检被短路）：
 #   1. **标题** / **候选 1｜标题** / **候选1：标题** / ### 候选 1 标题
@@ -226,6 +226,46 @@ def direction_question_issues(questions) -> list[str]:
             "（须在 ask_user_question 题面问作者，不许只在正文自填）"] if missing else []
 
 
+_RECOMMEND_WORDS = ("最强", "最贴", "推荐", "首选", "最优", "最好")
+
+
+def candidate_question_issues(body: str, blocks, questions) -> list[str]:
+    """候选挑选题卡与正文一致性（线A实测：质检续轮重列8候选后，
+    旧卡仍写10个、选项含已不存在的候选且描述带推荐语，作者挑的是
+    过期卡）。卡面选项须能在正文候选标题中找到，题面候选数须与正文
+    一致，选项描述禁止推荐语（禁止自己推荐自己拍板）。"""
+    if questions is None:
+        return []
+    issues: list[str] = []
+    titles = [t for t, _ in blocks]
+    norm = lambda s: re.sub(r"[\s《》「」『』【】（）()：:·\-—–,.，。!！?？、/\\|“”\"'‘’]+", "", str(s or "")).lower()
+    body_norm = norm(body)
+    for q in questions or []:
+        if not isinstance(q, dict):
+            continue
+        qtext = str(q.get("question") or "")
+        m = re.search(r"(\d{1,2})\s*个候选", qtext)
+        if m and titles and int(m.group(1)) != len(titles):
+            issues.append(
+                f"挑选题卡候选数与正文不一致：卡面 {m.group(1)} 个、正文 {len(titles)} 个，"
+                "须按本轮正文重新调用 ask_user_question 发卡")
+        for opt in q.get("options") or []:
+            if not isinstance(opt, dict):
+                continue
+            label = str(opt.get("label") or "")
+            desc = str(opt.get("description") or "")
+            # 选项标签去掉「候选N｜」前缀后须出现在正文候选标题中
+            core = re.sub(r"^候选\s*\d{1,2}\s*[｜|:：、.]\s*", "", label).strip()
+            if core and norm(core) not in body_norm:
+                issues.append(
+                    f"挑选题卡选项「{label}」不在本轮正文候选中（过期卡），"
+                    "须按本轮正文重新调用 ask_user_question 发卡")
+            if any(w in desc or w in label for w in _RECOMMEND_WORDS):
+                issues.append(
+                    f"挑选题卡选项「{label}」含推荐语：禁止自己推荐自己拍板，"
+                    "选项只写机制/舞台/代价的客观区别")
+    return issues
+
 
 def _expansion_issues(body: str) -> list[str]:
     checks = [
@@ -239,14 +279,25 @@ def _expansion_issues(body: str) -> list[str]:
         ("≥3 类漏洞", body.count("漏洞") >= 3),
         ("基因三列映射", any(k in body for k in ("三列映射", "抽象内核"))),
         ("语义自检证据句", sum(1 for k in _SEMANTIC_CHECKS if k in body or k.replace(" ", "") in body) >= 3),
+        ("八股+悬念线（金手指首秀悬念源，合同4.14）",
+         any(k in body for k in ("悬念线", "悬念源"))),
     ]
     missing = [name for name, ok in checks if not ok]
     issues = [f"单方案扩写缺交付项：{'、'.join(missing)}（缺任一不算扩写完成）"] if missing else []
     # 脑洞九模块机械检查（合同4.13）：扩写与对话写脑洞同口径，P1 项进质检续轮
     try:
-        from app.core.wangwen_checks import check_brainhole_framework
+        from app.core.wangwen_checks import (check_brainhole_framework,
+                                             check_payoff_ledger)
         for it in check_brainhole_framework(body):
             if it.get("level") == "P1":
+                # 质检补齐段是服务端追加的接缝：补件模块必然出现在
+                # 已写模块之后，顺序检按首次出现判会误杀补齐合并；
+                # 缺模块仍拦，只豁免接缝造成的顺序项
+                if "【质检补齐】" in body and "九模块顺序" in it["rule"]:
+                    continue
+                issues.append(f"{it['rule']}：{it['evidence']}。{it['fix']}")
+        if "爽点" in body and "章" in body:
+            for it in check_payoff_ledger(body):
                 issues.append(f"{it['rule']}：{it['evidence']}。{it['fix']}")
     except Exception:
         pass
@@ -277,9 +328,18 @@ def _global_issues(body: str) -> list[str]:
         issues.append("出现源书角色标签：改写成原创欲望/恐惧/缺陷，并自检是否沿用源书人名/地名/金手指原名/原样桥段（机制换皮）")
     if _FAKE_PRECISION_RE.search(body):
         issues.append("出现伪精确数值：改成定性代价")
+    seam = body.find("【质检补齐】")
+    supplement = body[seam:] if seam >= 0 else ""
     for pattern in _NARRATIVE_NUMBER_RES:
         for m in pattern.finditer(body):
             window = body[max(0, m.start() - 60):m.end() + 60]
+            # 补件已声明该数值改定性/作废：基底旧值靠更正段纠正，
+            # 追加补件删不掉基底文本，不无限续轮（复测A实测）
+            core = re.sub(r"\s+", "", m.group(0))
+            if seam >= 0 and core in re.sub(
+                    r"\s+", "", supplement) and any(
+                    w in supplement for w in ("改定性", "作废", "更正")):
+                continue
             if not any(w in window for w in _JUSTIFY_WORDS):
                 issues.append(f"叙事数值无依据：「{m.group(0)}」须附推导或试演位置，无依据改定性")
                 return issues
@@ -297,16 +357,34 @@ def validate_fusion_stage1(text: str, expected_stage: str = "", questions=None) 
     if expected_stage in ("blueprint", "done"):
         # 阶段二蓝图不走阶段一清单（accept2 round4 实测：蓝图文本被
         # 文本推断成 candidates，质检续轮把流程拉回重列候选）。
-        return _global_issues(body)
+        # 但章纲承诺-兑现账要查（线C：爽点兑现最大短板，章纲弱兑现/
+        # 只吊不给在蓝图阶段拦下，不等正文写完才发现）。
+        issues = _global_issues(body)
+        if "爽点" in body and "章" in body:
+            try:
+                from app.core.wangwen_checks import check_payoff_ledger
+                for it in check_payoff_ledger(body):
+                    issues.append(f"{it['rule']}：{it['evidence']}。{it['fix']}")
+            except Exception:
+                pass
+        return issues
     issues = _global_issues(body)
     blocks = _candidate_blocks(body)
     stage = expected_stage if expected_stage in (
         "direction", "candidates", "expansion") else _stage_of(body, blocks)
     if expected_stage == "expansion" and len(blocks) >= 4:
-        issues.append("已挑定候选后重列了候选清单：禁止回退，只扩写挑定的那一个并补齐交付项")
-        return issues
+        # 编号加粗标题（九模块/漏洞编号等）会被误抽成候选块；
+        # 扩写交付项齐全时不判回退，补齐接缝后基底块数也不再阻断
+        # （追加补件删不掉基底，复测A实测合并校验永远不过）。
+        # 只有扩写缺项且未进补齐时才判重列，并同时报缺项不掩盖。
+        exp_issues = _expansion_issues(body)
+        if exp_issues and "【质检补齐】" not in body:
+            issues.append("已挑定候选后重列了候选清单：禁止回退，只扩写挑定的那一个并补齐交付项")
+            issues += exp_issues
+            return issues
     if stage == "candidates":
         issues += _candidate_issues(body, blocks)
+        issues += candidate_question_issues(body, blocks, questions)
     elif stage == "expansion":
         issues += _expansion_issues(body)
     elif stage == "direction":
@@ -366,12 +444,18 @@ def build_fusion_expansion_prompt(issues: list[str]) -> str:
     return (
         "挑定的单方案还缺交付项。上一遍已被系统撤回、作者看不到：请输出补齐后的完整扩写全文（全部交付项都在这一遍里），不要只写缺件、不要引用「上轮已交付」，不要重列候选、不要重复方向判断、不要换方案：\n"
         f"{lines}\n"
+        "篇幅纪律（线A实测扩写在约3000字处截断丢书名简介）：全文控制在4500字内，"
+        "每模块只写结论句不展开论证，书名+简介放在全文最前面先交付，"
+        "写完全部交付项之前禁止调用 ask_user_question（提前发卡=截断）；"
         "补全标准：书名按认知合同 100 分表逐项自评 + 简介（卖点/主角/当前矛盾）；"
         "第 1 章微试演（300 字立主角与危机、1000 字内爽点或强期待、人物≤3、"
-        "首冲突主动用金手指，6-9 步节拍 + 变量清单）；一卷循环表（大循环主题 + "
+        "首冲突主动用金手指且首秀带悬念线（合同4.14八股+：异常信息绑亲近之人/身份、过悬念四问、第一章只抛不解），6-9 步节拍 + 变量清单）；一卷循环表（大循环主题 + "
         "实力/地位/宝物三中循环 + 地图势力三层）+ 三轮升级预演；≥2 个五段式交叉点；"
         "≥3 类漏洞各给修复 A/B；基因三列映射表（带章节证据位与[事实]/[推断]标注）；"
-        "数字规则附推导或试演位置，无依据改定性。补完调用 ask_user_question 让我拍板"
+        "数字规则附推导或试演位置，无依据改定性；章纲逐章过承诺-兑现账：每章爽点须有结算"
+        "（对手付出代价/主角拿到回报，围观变色、算清规则、倒计时亮起不算兑现），大兑现延期须明示"
+        "到第几章/何时到期且本章仍给小兑现，兑现须落在主角身上由其主动触发（合同EC-08/4.5/4.14）。"
+        "补完调用 ask_user_question 让我拍板"
         "（进入阶段二 / 换备选候选 / 微调），提完结束本轮等我回答。\n" + _SEMANTIC_TAIL
     )
 
@@ -387,6 +471,76 @@ def build_fusion_completion_prompt(issues: list[str], plan_count: int) -> str:
         "列完调用 ask_user_question 让我挑 1 个，提完结束本轮等我回答。\n"
         f"当前未达标项：\n{lines}\n"
         "不要重复已有方案正文，不要进入阶段二，不要提前展开 20 项。\n" + _SEMANTIC_TAIL
+    )
+
+
+# 假通读宣称：源书无正文章节（只有简介样本/骨架）时，正文里出现
+# 「已通读/通读第N章」即假报。否定式（未通读/没有通读）是诚实明示，不拦。
+_FALSE_READ_RE = re.compile(
+    r"(?<!未)(?<!没)(?<!无)(?:已通读|通读了|通读第|通读完|读完了第|已读完第)"
+)
+
+
+def false_readthrough_issues(text: str, degraded_titles) -> list[str]:
+    """无正文源书被宣称通读 => 质检问题（线A：简介样本切成「片段1」
+    记 lo=hi=1，模型称「已通读第1-1章」）。degraded_titles 为服务端
+    判定无正文章节的源书名清单；为空不查。"""
+    titles = [str(t).strip() for t in (degraded_titles or []) if str(t).strip()]
+    if not titles:
+        return []
+    body = str(text or "")
+    if not _FALSE_READ_RE.search(body):
+        return []
+    # 补齐接缝后的显式更正（【更正】…未通读）使合并文本整体诚实：
+    # 旧宣称保留在上文时靠更正段纠正，不再无限续轮
+    seam = body.rfind("【质检补齐】")
+    if seam >= 0 and "更正" in body[seam:] and "未通读" in body[seam:]:
+        return []
+    return [
+        "假通读宣称：源书《" + "》《".join(titles) + "》无正文章节"
+        "（只有简介样本/骨架），未通读；删除「已通读」表述，"
+        "明示降级为样本级/骨架级判断，基因标注[推断]不得标章节证据[事实]"
+    ]
+
+
+def build_fusion_supplement_prompt(issues: list[str], expected_stage: str = "") -> str:
+    """只补缺项续写：上一遍正文保留在作者眼前，不整篇重写。
+
+    线A实测整篇重写在同一位置再次截断（每轮约3050字）；补缺项篇幅
+    短得多，且已写部分不丢。"""
+    lines = "\n".join(f"- {item}" for item in issues) or "- 阶段一交付项未齐"
+    return (
+        "上一遍正文已保留、作者看得到，不要重写已写部分，不要重复已交付的模块，"
+        "不要重列候选、不要重复方向判断、不要换方案。本轮只补下面缺失/不合格的项，"
+        "每项以小标题起头写结论句即可，控制篇幅、先补最靠前的缺项：\n"
+        f"{lines}\n"
+        "补齐标准与原契约一致（书名100分表自评/简介/微试演/循环表/三轮预演/"
+        "≥2交叉点/≥3漏洞/基因三列映射/语义自检证据句等缺哪项补哪项）。"
+        "没补齐之前禁止调用 ask_user_question、禁止宣称「已全项交付/已完成」；"
+        "若缺项含假通读宣称，在补件开头写「【更正】源书无正文章节、未通读，此前通读表述作废，基因均为样本级[推断]」再补其余缺项。"
+        "全部补齐并自检无缺后，才可调用 ask_user_question 让作者拍板"
+        "（进入阶段二 / 换备选候选 / 微调），提完结束本轮等我回答。\n"
+        + _SEMANTIC_TAIL
+    )
+
+
+def build_fusion_degraded_notice(issues: list[str], expected_stage: str = "") -> str:
+    """质检重试耗尽后的服务端降级明示（拼在正文末尾落历史）。
+
+    不是模型自述：系统明说未完成、缺什么、怎么续，拍板卡已撤，
+    阶段不推进，禁止把本轮当完成交付。"""
+    stage_label = {
+        "direction": "方向判断", "candidates": "候选清单",
+        "expansion": "单方案扩写",
+    }.get(expected_stage or "", "本阶段")
+    lines = "\n".join(f"- {item}" for item in issues) or "- 交付项未齐"
+    return (
+        f"\n\n---\n\n【系统质检未通过 · {stage_label}未完成（降级明示）】\n"
+        "上面内容经系统质检仍缺项（可能被截断），不算完成交付，"
+        "拍板/挑选卡已撤下，阶段不会自动推进。缺项：\n"
+        f"{lines}\n"
+        "回复「补齐」可只补缺项续写（不重写已写部分）；"
+        "回复「不管缺项，就这样继续」则按现有内容强制推进，后果自负。"
     )
 
 
@@ -409,21 +563,32 @@ def build_fusion_ask_prompt(expected_stage: str = "") -> str:
 
 
 def plan_fusion_stage1_retry(answer: str, asked_user: bool,
-                             expected_stage: str = "", questions=None) -> dict:
+                             expected_stage: str = "", questions=None,
+                             extra_issues=None) -> dict:
     """按阶段决定质检续轮动作（不调模型、不改状态）。
 
     complete / waiting_user（方向已问等答，禁止替作者选）/
     direction_pending / candidates_incomplete / expansion_incomplete /
     plans_incomplete（旧多套形态）。候选与扩写缺项即使已提问也续轮补件，
     否则假候选会带着选项卡直接交给作者挑。
+    extra_issues 为服务端附加问题（如假通读宣称）：与清单问题同等
+    阻断，不许被 waiting_user 吞掉。
     """
     body = str(answer or "")
+    extra = [str(i) for i in (extra_issues or []) if str(i).strip()]
     issues = validate_fusion_stage1(body, expected_stage, questions=questions)
-    if not issues:
+    if not issues and not extra:
         return {"issues": [], "stage": "complete", "prompt": "", "message": ""}
     plans = fusion_plan_count(body)
     stage = expected_stage if expected_stage in (
         "direction", "candidates", "expansion") else _stage_of(body, _candidate_blocks(body))
+    if not issues and extra:
+        # 清单齐全但有服务端问题（如假通读）：只修正问题处，不重写全文
+        return {"issues": extra,
+                "stage": f"{stage}_incomplete" if stage != "none" else "direction_pending",
+                "prompt": build_fusion_supplement_prompt(extra, expected_stage),
+                "message": "正在修正质检问题…"}
+    issues = issues + extra
     if plans >= 2 and stage != "candidates":
         return {"issues": issues, "stage": "plans_incomplete",
                 "prompt": build_fusion_completion_prompt(issues, plans),
@@ -436,7 +601,7 @@ def plan_fusion_stage1_retry(answer: str, asked_user: bool,
         return {"issues": issues, "stage": "expansion_incomplete",
                 "prompt": build_fusion_expansion_prompt(issues),
                 "message": "正在补齐单方案交付项…"}
-    if asked_user and not direction_question_issues(questions):
+    if asked_user and not extra and not direction_question_issues(questions):
         return {"issues": [], "stage": "waiting_user", "prompt": "", "message": ""}
     # 卡面没直接问 a/b/欲望终点/标签：即使已提问也续轮重问（批4），
     # 否则作者拍的是形态/基调，情绪承诺与标签取舍被模型自填。

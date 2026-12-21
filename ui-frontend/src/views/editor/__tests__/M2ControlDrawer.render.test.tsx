@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
 /**
- * 临时渲染验证：M2ControlDrawer 四个页签（版本管理/世界分支/剧情模拟/一致性检查）
- * 目的：证明编辑器工具条「创作控制」菜单的 4 项 → 抽屉各 tab 能真实渲染出预期 UI。
- * 数据按真实后端空库基线 mock（main 根版本 + 无持久分支 + 无矛盾）。
+ * M2ControlDrawer 剧情沙盘抽屉渲染与回归验证（现三页签：多线剧情推演/角色碰撞涌现/逻辑一致性体检）。
+ * 重点回归 m2 处置批C 三处假成功：
+ * 1. 「送入 AI 续写/转写正文/让 AI 修复」必须真写进统一助手 pendingPrompt 并打开助手（旧版调不存在的方法+无人监听的事件，提示词丢失却弹成功）；
+ * 2. 拖拽调宽必须真传 width 给容器（旧版宽度状态没传，拖了没反应）；
+ * 3. 张力/健康分缺失显示「未评分」（旧版默认 85 冒充分数）。
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { App as AntdApp } from 'antd';
 import M2ControlDrawer from '../M2ControlDrawer';
-import { m2ControlApi } from '@/api/creative';
+import { storySandboxApi, characterGraph3DApi } from '@/api/creative';
+import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
+
+const CHAPTER_TEXT = '林澈推开祠堂的门，雨声一下子涌进来。他看见供桌上的族谱被人翻到了最后一页，墨迹未干。'.repeat(2);
 
 beforeAll(() => {
   class ResizeObserverMock {
@@ -18,24 +23,10 @@ beforeAll(() => {
     disconnect() {}
   }
   global.ResizeObserver = ResizeObserverMock as unknown as typeof ResizeObserver;
-  if (!window.getComputedStyle) {
-    (window as any).getComputedStyle = (el: Element) => (el as any).style;
-  }
-  // 直接赋值：antd responsiveObserver 依赖 window.matchMedia，jsdom 未实现
-  (window as any).matchMedia = (query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  });
+  Object.defineProperty(window, 'innerWidth', { value: 1600, configurable: true });
 });
 
 beforeEach(() => {
-  // 确保每个用例渲染前 matchMedia 仍被替换（避免别的 restore 影响）
   (window as any).matchMedia = (query: string) => ({
     matches: false,
     media: query,
@@ -46,29 +37,9 @@ beforeEach(() => {
     removeEventListener: () => {},
     dispatchEvent: () => false,
   });
-  // 真实后端基线：main 根版本 + 空持久分支 + 空矛盾列表
-  vi.spyOn(m2ControlApi, 'listSimulationBranches').mockResolvedValue({
-    branches: [{ id: 'main', parent: null }],
-  } as any);
-  vi.spyOn(m2ControlApi, 'listWorldBranches').mockResolvedValue({
-    success: true,
-    branches: [],
-  } as any);
-  vi.spyOn(m2ControlApi, 'detectContradictions').mockResolvedValue({
-    success: true,
-    contradictions: [],
-  } as any);
-  vi.spyOn(m2ControlApi, 'previewSimulation').mockResolvedValue({
-    simulation_id: 'sim_test',
-    diff: { entity_changes: [], relationship_changes: [] },
-    causal_chain: [],
-    metrics: { changed_entities: 0, changed_relationships: 0 },
-  } as any);
-  vi.spyOn(m2ControlApi, 'commitSimulation').mockResolvedValue({
-    branch_id: 'what_if_test',
-    simulation_id: 'sim_test',
-    result: { diff: { entity_changes: [], relationship_changes: [] } },
-  } as any);
+  localStorage.removeItem('lizui_sandbox_drawer_width_v1');
+  useGlobalAIAssistantStore.setState({ pendingPrompt: '', isOpen: false });
+  vi.spyOn(characterGraph3DApi, 'getGraph').mockResolvedValue({ data: { nodes: [] } } as any);
 });
 
 afterEach(() => {
@@ -76,88 +47,125 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderDrawer(activeTab: string) {
-  return render(
+function renderDrawer(activeTab = 'deduce') {
+  const onClose = vi.fn();
+  const utils = render(
     <AntdApp>
-      <M2ControlDrawer open onClose={() => {}} novelId={1782408427313} currentChapterNo={1} activeTab={activeTab} getChapterText={() => '测试正文内容。'} />
-    </AntdApp>
+      <M2ControlDrawer
+        open
+        onClose={onClose}
+        novelId={123}
+        currentChapterNo={3}
+        activeTab={activeTab}
+        getChapterText={() => CHAPTER_TEXT}
+      />
+    </AntdApp>,
   );
+  return { ...utils, onClose };
 }
 
-describe('M2ControlDrawer 四个页签渲染验证', () => {
-  it('versions 页签：版本管理 + 持久化版本库说明 + 版本计数', async () => {
+describe('M2ControlDrawer 剧情沙盘抽屉', () => {
+  it('三页签渲染；旧页签键 versions 落到推演页', async () => {
     renderDrawer('versions');
-    expect(await screen.findByText('剧情沙盘（世界版本 / 分支 / 剧情模拟 / 一致性检查）')).toBeInTheDocument();
-    expect(screen.getByText('持久化版本库（SQLite，刷新不丢）')).toBeInTheDocument();
-    expect(screen.getByText(/已提交版本 1 个/)).toBeInTheDocument();
-    expect(screen.getByText('main')).toBeInTheDocument();
+    expect(await screen.findByText(/剧情沙盘 · 第 3 章/, undefined, { timeout: 20000 })).toBeInTheDocument();
+    expect(screen.getByText('多线剧情推演')).toBeInTheDocument();
+    expect(screen.getByText('角色碰撞涌现')).toBeInTheDocument();
+    expect(screen.getByText('逻辑一致性体检')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /推演 3 条剧情走向/ })).toBeInTheDocument();
   });
 
-  it('branches 页签：持久化平行线路列表 + 创建表单', async () => {
-    renderDrawer('branches');
-    expect(await screen.findByText('创建新世界分支')).toBeInTheDocument();
-    expect(screen.getByText('持久化平行线路 0 条')).toBeInTheDocument();
-    // 分支列表由 mount effect 异步加载；等待真实空态，不在初始 Spin 帧上抢查。
-    expect(await screen.findByText('暂无平行世界分支，使用下方表单创建第一条线路')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('分支名称（如：重生逆袭线）')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /创\s*建/ })).toBeInTheDocument();
+  it('推演分支缺张力分显示未评分；送入 AI 续写真写 pendingPrompt 并打开助手、关抽屉', async () => {
+    vi.spyOn(storySandboxApi, 'deduce').mockResolvedValue({
+      branches: [
+        {
+          id: 'b1', title: '雨夜反杀', tone: '高燃反杀', summary: '主角借雨势反杀',
+          beats: ['埋伏', '反杀'], key_dialogue: '你来晚了',
+          // 故意不给 hook_score：必须显示未评分，不得默认 85
+        },
+        {
+          id: 'b2', title: '智斗周旋', tone: '悬疑智斗', summary: '主角周旋套话',
+          beats: ['试探'], hook_score: 92,
+        },
+      ],
+    } as any);
+    const { onClose } = renderDrawer('deduce');
+    fireEvent.click(screen.getByRole('button', { name: /推演 3 条剧情走向/ }));
+
+    expect(await screen.findByText('雨夜反杀', undefined, { timeout: 20000 })).toBeInTheDocument();
+    expect(screen.getByText('张力 未评分')).toBeInTheDocument();
+    expect(screen.getByText('张力 92')).toBeInTheDocument();
+    expect(screen.queryByText('张力 85')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /送入 AI 续写/ })[0]);
+    const store = useGlobalAIAssistantStore.getState();
+    expect(store.pendingPrompt).toContain('雨夜反杀');
+    expect(store.pendingPrompt).toContain('紧接第 3 章末尾直接续写');
+    expect(store.isOpen).toBe(true);
+    expect(onClose).toHaveBeenCalled();
   });
 
-  it('simulation 页签：推演引擎说明 + 向导第 1 步源分支 + 下一步', async () => {
-    renderDrawer('simulation');
-    expect(await screen.findByText('推演引擎说明')).toBeInTheDocument();
-    expect(screen.getByText('源分支（从此世界线派生推演）')).toBeInTheDocument();
-    expect(screen.getByText('选择要推演的起点：main 为主流主线；其他选项为之前提交的模拟版本。')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /下一步/ })).toBeInTheDocument();
+  it('角色碰撞转写正文真送达 pendingPrompt', async () => {
+    vi.spyOn(storySandboxApi, 'emerge').mockResolvedValue({
+      scene_summary: '祠堂对峙',
+      turns: [{ round: 1, actor: '主角', action: '推门', dialogue: '谁动了族谱' }],
+      emerged_twist: '族长现身',
+      relation_shifts: [],
+      new_hooks: [],
+      draft_outline: '对峙—揭底—反转',
+    } as any);
+    const { onClose } = renderDrawer('emerge');
+    fireEvent.click(screen.getByRole('button', { name: /开始角色碰撞推演/ }));
+    expect(await screen.findByText(/族长现身/, undefined, { timeout: 20000 })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /送入 AI 转写正文/ }));
+    const store = useGlobalAIAssistantStore.getState();
+    expect(store.pendingPrompt).toContain('角色碰撞涌现');
+    expect(store.pendingPrompt).toContain('族长现身');
+    expect(store.isOpen).toBe(true);
+    expect(onClose).toHaveBeenCalled();
   });
 
-  it('consistency 页签：时空守卫质检 + 拉取正文 + 开始单章检查按钮', async () => {
-    renderDrawer('consistency');
-    expect(await screen.findByText(/时空守卫质检/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /获取当前章节正文/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /开始单章检查/ })).toBeInTheDocument();
-    const pull = screen.getByRole('button', { name: /获取当前章节正文/ });
-    expect(pull).toBeEnabled();
-    const textarea = screen.getByPlaceholderText(/待检正文/);
-    expect(textarea).toBeInTheDocument();
+  it('体检健康分缺失显示未评分（不冒充 85）；让 AI 修复真送达', async () => {
+    vi.spyOn(storySandboxApi, 'consistency').mockResolvedValue({
+      score: null,
+      summary: '发现一处穿帮',
+      issues: [
+        {
+          severity: 'high', category: '时间线', quote: '墨迹未干',
+          problem: '族谱墨迹未干与前文时间矛盾', suggestion: '改成墨迹已干',
+        },
+      ],
+    } as any);
+    const { onClose } = renderDrawer('consistency');
+    fireEvent.click(screen.getByRole('button', { name: /开始本章体检/ }));
+
+    expect(await screen.findByText(/逻辑健康分：未评分/, undefined, { timeout: 20000 })).toBeInTheDocument();
+    expect(screen.queryByText(/85 分/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /让 AI 修复/ }));
+    const store = useGlobalAIAssistantStore.getState();
+    expect(store.pendingPrompt).toContain('请修复第 3 章的以下逻辑问题');
+    expect(store.pendingPrompt).toContain('族谱墨迹未干与前文时间矛盾');
+    expect(store.isOpen).toBe(true);
+    expect(onClose).toHaveBeenCalled();
   });
 
-  it('simulation 交互：向导逐步（源分支→干预→预览→提交）→ 提交为新版本出提交提示', async () => {
-    renderDrawer('simulation');
-    await screen.findByText('推演引擎说明');
-    // ① 选源分支 → ② 干预条件
-    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
-    // 添加干预
-    fireEvent.click(screen.getByRole('button', { name: /添加干预/ }));
-    const target = screen.getByPlaceholderText('目标标识（实体/关系ID）');
-    fireEvent.change(target, { target: { value: '江贺' } });
-    const field = screen.getByPlaceholderText('字段（如 status）');
-    fireEvent.change(field, { target: { value: 'status' } });
-    const newVal = screen.getByPlaceholderText('新值（如 dead）');
-    fireEvent.change(newVal, { target: { value: 'awakened' } });
-    // ② 干预条件 → ③ 差异对比：预览推演
-    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
-    fireEvent.click(screen.getByRole('button', { name: /预览推演/ }));
-    expect(await screen.findByText('本次推演无差异输出（干预未命中变化字段）')).toBeInTheDocument();
-    // ③ 差异对比 → ④ 提交版本：填写版本名并提交
-    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
-    fireEvent.change(screen.getByPlaceholderText('如：主角提前觉醒线'), { target: { value: '测试版本' } });
-    fireEvent.click(screen.getByRole('button', { name: /提交为新版本/ }));
-    expect(await screen.findByText(/已提交版本 what_if_test/)).toBeInTheDocument();
-    expect(m2ControlApi.previewSimulation).toHaveBeenCalledWith(1782408427313, expect.objectContaining({ interventions: [{ type: 'entity_override', entity_id: '江贺', field: 'status', old_value: '', new_value: 'awakened' }] }));
-    expect(m2ControlApi.commitSimulation).toHaveBeenCalledWith(1782408427313, expect.objectContaining({ name: '测试版本' }));
-  });
+  it('拖拽左边缘真调宽（宽度状态变化并持久化），双击复位 900', async () => {
+    // 注：width 经 EditorBottomDock 以 panelWidth() 的 min(设计宽, 100vw-32px) 落到 antd Modal，
+    // jsdom 的 CSSOM 读不回 min() 宽度（见 panelBounds.render.test 同注），故此处断言宽度状态的
+    // 持久化值；弹窗实际像素宽变化由 Playwright 真浏览器拖拽量测。
+    renderDrawer('deduce');
+    await screen.findByText(/剧情沙盘 · 第 3 章/, undefined, { timeout: 20000 });
+    expect(localStorage.getItem('lizui_sandbox_drawer_width_v1')).toBe('900');
 
-  it('consistency 交互：获取当前章节正文填充 → 开始单章检查 → 显示无冲突结果', async () => {
-    renderDrawer('consistency');
-    await screen.findByText(/时空守卫质检/);
-    // 拉取编辑器正文
-    fireEvent.click(screen.getByRole('button', { name: /获取当前章节正文/ }));
-    const textarea = screen.getByPlaceholderText(/待检正文/);
-    expect((textarea as HTMLTextAreaElement).value).toContain('测试正文内容');
-    // 执行一致性检查
-    fireEvent.click(screen.getByRole('button', { name: /开始单章检查/ }));
-    expect(await screen.findByText('暂无检测结果（输入正文并点击「开始单章检查」）')).toBeInTheDocument();
-    expect(m2ControlApi.detectContradictions).toHaveBeenCalledWith(expect.objectContaining({ novel_id: 1782408427313, text: '测试正文内容。' }));
+    const handle = screen.getByLabelText('拖拽调整剧情沙盘宽度');
+    fireEvent.mouseDown(handle, { clientX: 500 });
+    // 居中弹窗左边缘左移 50px => 宽度 +100
+    fireEvent.mouseMove(window, { clientX: 450 });
+    fireEvent.mouseUp(window);
+    expect(localStorage.getItem('lizui_sandbox_drawer_width_v1')).toBe('1000');
+
+    fireEvent.doubleClick(handle);
+    expect(localStorage.getItem('lizui_sandbox_drawer_width_v1')).toBe('900');
   });
 });

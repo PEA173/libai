@@ -230,6 +230,7 @@ const qimaoChannels: PlatformChannel[] = [
   { id: 'qimao-update_date', name: '更新榜', gender: 'male', rankType: '更新榜', subCategories: qimaoMaleSubCategories },
   { id: 'qimao-over_date', name: '完结榜', gender: 'male', rankType: '完结榜', subCategories: qimaoMaleSubCategories },
   { id: 'qimao-hot_date-female', name: '女频大热榜', gender: 'female', rankType: '大热榜·日', subCategories: qimaoFemaleSubCategories },
+  { id: 'qimao-hot_month-female', name: '女频大热榜·月', gender: 'female', rankType: '大热榜·月', subCategories: qimaoFemaleSubCategories },
   { id: 'qimao-new_date-female', name: '女频新书榜', gender: 'female', rankType: '新书榜', subCategories: qimaoFemaleSubCategories },
   { id: 'qimao-collect_date-female', name: '女频收藏榜', gender: 'female', rankType: '收藏榜', subCategories: qimaoFemaleSubCategories },
   { id: 'qimao-update_date-female', name: '女频更新榜', gender: 'female', rankType: '更新榜', subCategories: qimaoFemaleSubCategories },

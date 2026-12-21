@@ -2652,7 +2652,7 @@ async def describe_write_action(tool_name: str, arguments: Any) -> Dict[str, Any
         if row:
             target = "第%s章《%s》" % (number if number is not None else "?", title_now or "无标题")
             target_id = str(row.get("id"))
-            if novel_id == 0:
+            if novel_id in ("", "0"):  # novel_id 是 str，与 int 0 比恒假会丢归属
                 novel_id = str(row.get("novel_id") or "")
         else:
             target = "第%s章（新建）" % (number if number is not None else "?")
@@ -2673,7 +2673,7 @@ async def describe_write_action(tool_name: str, arguments: Any) -> Dict[str, Any
         row = await _fetch_row("outlines", outline_id) if outline_id else None
         if row:
             target_id = str(row.get("id"))
-            if novel_id == 0:
+            if novel_id in ("", "0"):  # novel_id 是 str，与 int 0 比恒假会丢归属
                 novel_id = str(row.get("novel_id") or "")
             target = "大纲条目《%s》" % (row.get("title") or ("#" + target_id))
         else:
@@ -3036,15 +3036,15 @@ async def list_write_snapshots(*, novel_id: Optional[int] = None,
         if novel_id:
             cursor = await db.execute(
                 "SELECT snapshot_id, approval_id, chain_id, tool_name, row_id, target, digest,"
-                " before_json, status, created_at FROM agent_write_snapshot"
-                " WHERE novel_id = ? ORDER BY created_at DESC LIMIT ?",
+                " before_json, status, created_at, novel_id FROM agent_write_snapshot"
+                " WHERE novel_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (str(novel_id), int(limit)),
             )
         else:
             cursor = await db.execute(
                 "SELECT snapshot_id, approval_id, chain_id, tool_name, row_id, target, digest,"
-                " before_json, status, created_at FROM agent_write_snapshot"
-                " ORDER BY created_at DESC LIMIT ?",
+                " before_json, status, created_at, novel_id FROM agent_write_snapshot"
+                " ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (int(limit),),
             )
         rows = await cursor.fetchall() or []
@@ -3059,7 +3059,8 @@ async def list_write_snapshots(*, novel_id: Optional[int] = None,
         items.append({
             "snapshot_id": row[0], "approval_id": row[1], "chain_id": row[2],
             "tool": row[3], "row_id": row[4], "target": row[5], "digest": row[6],
-            "status": row[8], "created_at": row[9],
+            "status": row[8], "created_at": row[9], "novel_id": str(row[10] or ""),
+            "tool_label": WRITE_TOOL_LABELS.get(str(row[3]), "修改内容"),
             "restore_summary": "恢复成：" + _restore_summary(before),
             "undoable": str(row[8]) == "open",
         })
@@ -3178,6 +3179,10 @@ async def undo_write_snapshot(snapshot_id: str, *, confirm_overwrite: bool = Fal
             "byte_identical": byte_identical,
             "restore_summary": "恢复成：" + _restore_summary(before),
             "overwrote_newer_content": bool(conflict and confirm_overwrite),
+            "tool": snapshot["tool_name"], "row_id": snapshot["row_id"],
+            "novel_id": snapshot["novel_id"],
+            "restored_title": before.get("title") or "",
+            "restored_content": before.get("content") or "",
         },
     }
 

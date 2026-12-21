@@ -262,6 +262,11 @@ export default function ChapterSnapshotDrawer({
 
   const handlePublish = async () => {
     if (!selectedVersionNo || !novelId || !chapterId) return;
+    // P0-1 空章定稿拦截：该版正文为空不发请求（后端 publish 同步校验）
+    if (versionDetail && !stripHtmlToCleanText(versionDetail.content || '')) {
+      message.warning('这一版正文是空的，不能标记定稿');
+      return;
+    }
     setPublishing(true);
     try {
       await novelApi.publishChapter(novelId, chapterId, selectedVersionNo);
@@ -311,6 +316,7 @@ export default function ChapterSnapshotDrawer({
       extra={
         <Space size={8}>
           <Radio.Group
+            disabled={versions.length === 0}
             value={viewMode}
             onChange={(e) => setViewMode(e.target.value)}
             size="small"
@@ -355,7 +361,7 @@ export default function ChapterSnapshotDrawer({
           bottom: 0,
           width: 6,
           cursor: 'col-resize',
-          zIndex: DS_Z.panel,
+          zIndex: DS_Z.control,
           background: draggingTarget === 'drawer' ? 'var(--ds-accent)' : 'transparent',
           transition: 'background 0.15s ease',
         }}
@@ -484,7 +490,7 @@ export default function ChapterSnapshotDrawer({
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {selectedVersionNo === null || !versionDetail ? (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            {loadingDetail ? <Spin description="正在载入快照正文..." /> : <Empty description="请在左侧选择一个历史快照" />}
+            {loadingDetail ? <Spin description="正在载入快照正文..." /> : <Empty description={versions.length === 0 ? "暂无快照可对照，保存正文或给当前版本加备注标记后，这里显示版本正文" : "请在左侧选择一个历史快照"} />}
           </div>
         ) : (
           <>

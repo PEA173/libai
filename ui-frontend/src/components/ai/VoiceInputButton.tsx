@@ -73,12 +73,25 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
       const status = await installOptionalEngine('asr');
       setRepair({ kind: 'working', percent: status.percent, message: status.message || '正在补齐…' });
       if (pollRef.current) clearInterval(pollRef.current);
+      let polls = 0;
       pollRef.current = setInterval(() => {
+        polls += 1;
         void (async () => {
           try {
             const engines = await fetchOptionalEngines();
             const asr = engines.find((e) => e.id === 'asr');
-            if (!asr) return;
+            if (!asr) {
+              if (polls > 20) {
+                if (pollRef.current) clearInterval(pollRef.current);
+                setRepair({ kind: 'failed', message: '补齐状态查不到（后端没回语音引擎），请到设置-可选引擎查看' });
+              }
+              return;
+            }
+            if (polls > 400) { // 约 10 分钟还没完，不无限转圈
+              if (pollRef.current) clearInterval(pollRef.current);
+              setRepair({ kind: 'failed', message: '补齐超时还没完成，请到设置-可选引擎看进度或重试' });
+              return;
+            }
             if (isEngineBusy(asr)) {
               setRepair({ kind: 'working', percent: asr.percent, message: asr.message || '正在补齐…' });
               return;
@@ -262,8 +275,10 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     ? `缺模型文件：${detail.missing.join('、')}。`
     : '语音模型不完整。';
   const body = detail.reason === 'dependency_missing'
-    ? '语音识别引擎组件缺失，下载模型也救不了——请更新或重新安装梨白后再试。'
-    : `${missingText}点「一键补齐」只下载缺的文件（本机已有的不重下），补齐后立即可用、无需重启。`;
+    ? `语音识别引擎组件缺失${detail.missing.length ? `，模型文件也缺：${detail.missing.join('、')}` : ''}。光下载模型救不了——请更新或重新安装梨白后再试。`
+    : detail.reason === 'unknown'
+      ? '语音状态没确认到（后端没回原因），先刷新或重启后端再试；入口保留在这里，不会消失。'
+      : `${missingText}点「一键补齐」只下载缺的文件（本机已有的不重下），补齐后立即可用、无需重启。`;
 
   return (
     <Popover
@@ -291,7 +306,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
           )}
           {repair.kind === 'done' && (
             <div style={{ marginTop: 10, color: 'var(--ds-text-secondary)' }}>
-              已补齐，正在确认可用…
+              文件已补齐，但语音还没确认可用（可能还缺引擎组件）。关掉这个提示再点一次麦克风看最新原因。
             </div>
           )}
           {detail.canRepair && repair.kind !== 'working' && (

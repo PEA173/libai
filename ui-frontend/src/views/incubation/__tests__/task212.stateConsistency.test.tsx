@@ -1,28 +1,22 @@
 // @vitest-environment jsdom
 /**
  * T-212：状态与流程一致性（六处「自相矛盾 / 会把小白带坑里」）
- *   a 评审团分母 = 下方真实渲染的席位卡数（动态）
  *   b 创作来源空内容时主按钮 disabled，并给出「先去补充来源」引导按钮
  *   c 允许跳过时必须有二次确认（确认框出现且写明后果）
  *   d 面包屑只留一层，且不显示系统自动编号
  *   e 蓝图卡与左侧流程项逐一相等（数量 + 顺序 + 状态）
  *   f 「一键转正式书架」点击前就有后果说明（公开 / 撤回）
- *   g 「召开并推进首轮」标注预计耗时与消耗
  *   h 最后一次保存超过 3 天时给一句中性提示
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { App as AntdApp } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
-import { AGENT_MEMBERS, SwarmRoundtablePanel } from '@/views/editor/SwarmRoundtablePanel';
 import IncubationProgress from '@/components/incubation/IncubationProgress';
 import AutoSaveIndicator, { STALE_SAVE_DAYS } from '@/components/incubation/AutoSaveIndicator';
 import SourceStagePanel from '@/components/incubation/SourceStagePanel';
 import { breadcrumbLayers, PageBreadcrumb } from '@/components/layout/WorkbenchToolbar';
 import { useIncubationStore } from '@/stores/useIncubationStore';
-import { useDebateStore } from '@/stores/useDebateStore';
-import { debateApi } from '@/api/debate';
 import { INCUBATION_STAGES } from '@/constants/incubationStages';
 import type { IncubationProject } from '@/types/incubation';
 
@@ -87,46 +81,6 @@ function emptyProject(over: Partial<IncubationProject> = {}): IncubationProject 
 function stubAutoSave() {
   return { status: 'idle', schedule: vi.fn(), flushNow: vi.fn(), retry: vi.fn() } as never;
 }
-
-describe('a 评审团分母 = 真实渲染的席位卡数', () => {
-  beforeEach(() => {
-    useDebateStore.setState({ debateId: null, status: 'unknown', history: [], loading: false, mutedAgents: [] });
-    vi.spyOn(debateApi, 'history').mockResolvedValue({ success: true, messages: [], status: 'debating' } as never);
-  });
-
-  it('分母等于 [data-cabinet-seat] 的卡片数，且等于 AGENT_MEMBERS.length', async () => {
-    render(
-      <AntdApp>
-        <SwarmRoundtablePanel visible onClose={vi.fn()} novelId={1} chapterTitle="第一章" />
-      </AntdApp>
-    );
-    const seats = await waitFor(() => {
-      const list = document.querySelectorAll('[data-cabinet-seat]');
-      expect(list.length).toBeGreaterThan(0);
-      return list;
-    });
-    const counter = document.querySelector('[data-testid="cabinet-counter"]');
-    expect(counter).not.toBeNull();
-    const shown = (counter?.textContent || '').replace(/\s+/g, ' ').trim();
-    const total = Number(shown.split('/')[1].replace(/[^0-9]/g, ''));
-    // 三条口径必须同一个数：卡片数 / 分母 / 成员表长度
-    expect(total).toBe(seats.length);
-    expect(total).toBe(AGENT_MEMBERS.length);
-  });
-
-  it('g 主按钮旁的耗时与消耗说明是可见文字（不是只有悬停提示）', async () => {
-    render(
-      <AntdApp>
-        <SwarmRoundtablePanel visible onClose={vi.fn()} novelId={1} chapterTitle="第一章" />
-      </AntdApp>
-    );
-    const hint = await screen.findByTestId('debate-cost-hint');
-    expect(hint.textContent).toMatch(/一到三分钟/);
-    expect(hint.textContent).toContain(AGENT_MEMBERS.length + ' 位评委');
-    // 有耗时/消耗，也要说清花的是什么
-    expect(hint.textContent).toMatch(/模型额度/);
-  });
-});
 
 describe('b/c 创作来源空内容：主按钮不可点，跳过要二次确认', () => {
   /** 来源已选、但一条产物都还没有（正是截图里「暂无产物」那种项目） */

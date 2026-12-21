@@ -2,7 +2,7 @@
  * 小说 API 客户端
  * 使用统一的 HTTP 客户端和类型定义
  */
-import client, { unwrapData } from './client';
+import client, { aiClient, unwrapData } from './client';
 import type { AxiosRequestConfig } from 'axios';
 import type { ApiResponse, PaginatedResponse } from '../types/api';
 import type { Novel, NovelDetail, Chapter, CreateNovelRequest, UpdateNovelRequest, CreateChapterRequest, UpdateChapterRequest } from '../types/models';
@@ -10,6 +10,188 @@ import type { FromIncubationPayload } from '../utils/incubationToNovel';
 
 // Re-export types for backward compatibility
 export type { Novel, NovelDetail, Chapter, CreateNovelRequest, UpdateNovelRequest, CreateChapterRequest, UpdateChapterRequest };
+
+/* ===== 世界观地图概览（world_engine.get_world_map 透传）=====
+ * 后端节点 id 是字符串「entity:5」，绝不能 Number() 转（会变 0 且全撞）；
+ * 节点正文在 summary（description 后端不下发）；空间关系在 links
+ * （端点也可能叫 edges，两者都兼容）；图层在 layers。
+ */
+export interface WorldMapNode {
+  /** 原样保留后端 id，如 'entity:5' */
+  id: string;
+  entityId: number | null;
+  name: string;
+  entityType: string;
+  /** 取 summary，缺失时回退 description */
+  description: string;
+  summary: string;
+  importance: number;
+  mapLayerId: number | string | null;
+  /** 后端坐标（固定虚拟画布）；x/y 任一缺失为 null，前端走层级布局 */
+  position: { x: number; y: number } | null;
+  /** 地点类型（大陆/城市/宗门…，清单编辑用） */
+  locationType: string;
+  /** 父级地点 entity_id，顶级为 null */
+  parentId: number | null;
+  /** 出现章节（来源章节 + 关联事件章节） */
+  chapters: number[];
+  /** 关联人物（关系实体 + 同事件角色） */
+  characters: Array<{ name: string; relation: string }>;
+  /** 在此发生的事件（时间线真源） */
+  events: Array<{ id: number; title: string; chapterNo: number | null }>;
+}
+
+/** 地图变更记录一条（新增/编辑/删除/移动/重新布局） */
+export interface WorldMapChange {
+  id: number;
+  entityId: number | null;
+  action: string;
+  summary: string;
+  createdAt: string;
+}
+
+/** 空间连贯性提醒一条（后端 detect_spatial_gaps 的 name/reason 口径） */
+export interface WorldSpatialGap {
+  entityId: number | null;
+  name: string;
+  gapType: string;
+  reason: string;
+}
+
+/** AI 补地点建议一条（预览确认后才入库） */
+export interface WorldLocationSuggestion {
+  name: string;
+  locationType: string;
+  parentName: string;
+  description: string;
+  reason: string;
+}
+
+export interface WorldMapEdge {
+  id: string;
+  source: string;
+  target: string;
+  /** located_in / contains / adjacent_to / route / portal */
+  predicate: string;
+  label: string;
+  weight: number;
+  description: string;
+}
+
+export interface WorldMapLayer {
+  id: number | string;
+  name: string;
+  description: string;
+  backgroundImageUrl: string;
+  width: number | null;
+  height: number | null;
+  mapStyle: string;
+}
+
+export interface WorldMapOverview {
+  nodes: WorldMapNode[];
+  edges: WorldMapEdge[];
+  layers: WorldMapLayer[];
+  spatialGaps: WorldSpatialGap[];
+  /** 待确认提案（抽取的实体/关系/空间缺口）：地图页给确认/拒绝入口，不再堆死信 */
+  pendingProposals: WorldProposal[];
+  /** 最近变更记录 */
+  changeLog: WorldMapChange[];
+}
+
+/** 一条待确认的世界观提案（world_change_proposals pending 行） */
+export interface WorldProposal {
+  id: number;
+  chapterId: number | null;
+  proposalType: string;
+  payload: any;
+  confidence: number;
+  status: string;
+  createdAt: string;
+  /** 给人看的一行摘要（实体名/关系/缺口地点） */
+  summary: string;
+}
+
+export function summarizeWorldProposal(raw: any): WorldProposal {
+  const payload = raw?.payload ?? {};
+  const parts: string[] = [];
+  if (Array.isArray(payload?.entities)) {
+    for (const e of payload.entities) {
+      if (e?.name) parts.push(`${e.name}${e?.type ? `（${e.type}）` : ''}`);
+    }
+  }
+  if (Array.isArray(payload?.relationships)) {
+    for (const r of payload.relationships) {
+      if (r?.source && r?.target) parts.push(`${r.source} → ${r.target}${r?.predicate ? `（${r.predicate}）` : ''}`);
+    }
+  }
+  if (Array.isArray(payload?.gaps)) {
+    for (const g of payload.gaps) {
+      if (g?.name) parts.push(`${g.name}（空间关系缺口）`);
+    }
+  }
+  if (payload?.name) parts.push(String(payload.name));
+  return {
+    id: Number(raw?.id ?? 0),
+    chapterId: raw?.chapter_id ?? raw?.chapterId ?? null,
+    proposalType: String(raw?.proposal_type ?? raw?.proposalType ?? ''),
+    payload,
+    confidence: Number(raw?.confidence ?? 0),
+    status: String(raw?.status ?? 'pending'),
+    createdAt: String(raw?.created_at ?? raw?.createdAt ?? ''),
+    summary: parts.length > 0 ? parts.join('、') : '（无摘要）',
+  };
+}
+
+/* ===== 设定完整度检查（批5）=====
+ * 后端一处算分（setting_completeness.py），口径随数据下发、界面明示，
+ * 前端不另算一份免得两边对不上。每条问题带 fix 落点，点「去修」直达定位。 */
+export interface SettingCompletenessFix {
+  type: 'map' | 'timeline' | 'graph' | 'outline_tab' | 'foreshadow' | 'aspect_create';
+  label: string;
+  entity_id?: number;
+  event_id?: number;
+  foreshadow_id?: number;
+  aspect_key?: string;
+  tab?: string;
+  keyword?: string;
+  name?: string;
+  description?: string;
+  status?: string;
+  importance?: string;
+}
+
+export interface SettingCompletenessIssue {
+  kind: string;
+  id: number | string;
+  name: string;
+  detail: string;
+  fix: SettingCompletenessFix;
+}
+
+export interface SettingCompletenessDomain {
+  key: string;
+  label: string;
+  score: number;
+  total: number;
+  ok: number;
+  formula: string;
+  summary: string;
+  emptyHint: string;
+  applicable: boolean;
+  issues: SettingCompletenessIssue[];
+  issueCount: number;
+}
+
+export interface SettingCompleteness {
+  novelId: string;
+  title: string;
+  overallScore: number;
+  formula: string;
+  domains: SettingCompletenessDomain[];
+  issueTotal: number;
+  counts: Record<string, number>;
+}
 
 /* ===== 章节版本与发布（T-261）=====
  * 后端字段一律 snake_case（client.ts 只解包信封，不做键名转换），
@@ -155,6 +337,16 @@ export const novelApi = {
   
   deleteChapter: (novelId: string, chapterId: string) =>
     client.delete<any, ApiResponse<void>>(`/novel/${novelId}/chapters/${chapterId}`),
+
+  /** 批量重排：一次请求单事务写完 1..N（拖拽/删章/恢复后连续编号） */
+  reorderChapters: async (novelId: string, chapterIds: string[]): Promise<void> => {
+    const resp: any = await client.post(`/novel/${novelId}/chapters/reorder`, {
+      chapter_ids: chapterIds,
+    });
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(resp?.message || '章节顺序保存失败');
+    }
+  },
 
   // ===== 章节回收站：列表 / 恢复 / 彻底删除 / 清空 =====
   // 失败一律抛错让界面明示，不塌成「回收站是空的」。
@@ -558,6 +750,11 @@ export const novelApi = {
     linkedEntities: string[];
     sortOrder: number;
     autoExtracted: boolean;
+    isTurningPoint: boolean;
+    /** 挂轴上/轴下，''=自动交错 */
+    side: string;
+    /** 故事年份（年单位刻度），未填为 null */
+    storyYear: number | null;
   }>> => {
     const resp: any = await client.get(`/novel/${novelId}/timeline-events`);
     const rows = unwrapData<any[]>(resp);
@@ -574,6 +771,10 @@ export const novelApi = {
         : [],
       sortOrder: Number(r?.sortOrder ?? r?.sort_order ?? 0),
       autoExtracted: Boolean(r?.autoExtracted ?? r?.auto_extracted),
+      isTurningPoint: Boolean(r?.isTurningPoint ?? r?.is_turning_point),
+      side: String(r?.side ?? ''),
+      storyYear: r?.storyYear ?? r?.story_year ?? null,
+      causedBy: String(r?.causedBy ?? r?.caused_by ?? ''),
     }));
   },
 
@@ -586,6 +787,10 @@ export const novelApi = {
       description?: string;
       linkedEntities?: string[];
       sortOrder?: number;
+      isTurningPoint?: boolean;
+      side?: string;
+      storyYear?: number | null;
+      causedBy?: string;
     },
   ) => {
     const resp: any = await client.post(`/novel/${novelId}/timeline-events`, {
@@ -595,6 +800,10 @@ export const novelApi = {
       description: payload.description ?? '',
       linked_entities: payload.linkedEntities ?? [],
       sort_order: payload.sortOrder,
+      is_turning_point: payload.isTurningPoint ?? false,
+      side: payload.side ?? '',
+      story_year: payload.storyYear ?? null,
+      caused_by: payload.causedBy ?? '',
     });
     return unwrapData<any>(resp);
   },
@@ -609,6 +818,10 @@ export const novelApi = {
       description?: string;
       linkedEntities?: string[];
       sortOrder?: number;
+      isTurningPoint?: boolean;
+      side?: string;
+      storyYear?: number | null;
+      causedBy?: string;
     },
   ) => {
     const resp: any = await client.put(`/novel/${novelId}/timeline-events/${eventId}`, {
@@ -618,6 +831,10 @@ export const novelApi = {
       description: payload.description,
       linked_entities: payload.linkedEntities,
       sort_order: payload.sortOrder,
+      is_turning_point: payload.isTurningPoint,
+      side: payload.side,
+      story_year: payload.storyYear,
+      caused_by: payload.causedBy,
     });
     return unwrapData<any>(resp);
   },
@@ -627,25 +844,365 @@ export const novelApi = {
     return unwrapData<any>(resp);
   },
 
-  /** 创作侧世界观地图概览（地点节点 + 空间连续性缺口） */
-  getWorldMapOverview: async (novelId: string): Promise<{
-    nodes: Array<{ id: number; name: string; entityType: string; description?: string }>;
-    spatialGaps: Array<{ title?: string; message?: string; description?: string; severity?: string }>;
-  }> => {
+  /** 分支列表（主线/暗线…，空分支也留住） */
+  listTimelineBranches: async (novelId: string): Promise<string[]> => {
+    const resp: any = await client.get(`/novel/${novelId}/timeline-branches`);
+    const data: any = unwrapData<any>(resp) ?? {};
+    return Array.isArray(data.branches) ? data.branches.map(String) : ['主线'];
+  },
+
+  createTimelineBranch: async (novelId: string, name: string) => {
+    const resp: any = await client.post(`/novel/${novelId}/timeline-branches`, { name });
+    return unwrapData<any>(resp);
+  },
+
+  deleteTimelineBranch: async (novelId: string, name: string) => {
+    const resp: any = await client.delete(
+      `/novel/${novelId}/timeline-branches/${encodeURIComponent(name)}`,
+    );
+    return unwrapData<any>(resp);
+  },
+
+  /** 伏笔埋收（伏笔表 + 故事账合并，未收明示） */
+  listTimelineForeshadows: async (novelId: string): Promise<Array<{
+    id: string;
+    title: string;
+    description: string;
+    plantChapter: number | null;
+    resolveChapter: number | null;
+    resolved: boolean;
+    status: string;
+  }>> => {
+    const resp: any = await client.get(`/novel/${novelId}/timeline-foreshadows`);
+    const data: any = unwrapData<any>(resp) ?? {};
+    const items = Array.isArray(data.items) ? data.items : [];
+    return items.map((it: any) => ({
+      id: String(it?.id ?? ''),
+      title: String(it?.title ?? ''),
+      description: String(it?.description ?? ''),
+      plantChapter: it?.plant_chapter ?? it?.plantChapter ?? null,
+      resolveChapter: it?.resolve_chapter ?? it?.resolveChapter ?? null,
+      resolved: Boolean(it?.resolved),
+      status: String(it?.status ?? ''),
+    }));
+  },
+
+  /** 创作侧世界观地图概览（地点节点 + 空间关系 + 图层 + 空间连续性缺口，完整透传） */
+  getWorldMapOverview: async (novelId: string): Promise<WorldMapOverview> => {
     const resp: any = await client.get(`/novel/${novelId}/world-map-overview`);
     const data: any = unwrapData<any>(resp) ?? {};
     const rawNodes = Array.isArray(data.nodes) ? data.nodes : [];
+    // 后端 get_world_map 的关系字段叫 links，端点层可能改名 edges —— 两边都认
+    const rawEdges = Array.isArray(data.edges)
+      ? data.edges
+      : Array.isArray(data.links)
+        ? data.links
+        : [];
+    const rawLayers = Array.isArray(data.layers) ? data.layers : [];
     const rawGaps = Array.isArray(data.spatialGaps ?? data.spatial_gaps)
       ? (data.spatialGaps ?? data.spatial_gaps)
       : [];
-    return {
-      nodes: rawNodes.map((n: any) => ({
-        id: Number(n?.id ?? 0),
-        name: String(n?.name ?? n?.label ?? ''),
-        entityType: String(n?.entityType ?? n?.entity_type ?? n?.type ?? 'location'),
-        description: String(n?.description ?? ''),
-      })),
-      spatialGaps: rawGaps,
+    const nodeIdOf = (v: any): string => {
+      if (v === null || v === undefined || v === '') return '';
+      // 裸数字 id 归一成后端同款 entity:N，才能和关系端点对上
+      return typeof v === 'number' || /^\d+$/.test(String(v)) ? `entity:${v}` : String(v);
     };
+    const numOrNull = (v: any): number | null => {
+      const n = Number(v);
+      return v === null || v === undefined || v === '' || !Number.isFinite(n) ? null : n;
+    };
+    const rawProposals = Array.isArray(data.pendingProposals ?? data.pending_proposals)
+      ? (data.pendingProposals ?? data.pending_proposals)
+      : [];
+    const rawChanges = Array.isArray(data.changeLog ?? data.change_log)
+      ? (data.changeLog ?? data.change_log)
+      : [];
+    return {
+      pendingProposals: rawProposals.map(summarizeWorldProposal),
+      changeLog: rawChanges.map((c: any) => ({
+        id: Number(c?.id ?? 0),
+        entityId: numOrNull(c?.entity_id ?? c?.entityId),
+        action: String(c?.action ?? ''),
+        summary: String(c?.summary ?? ''),
+        createdAt: String(c?.created_at ?? c?.createdAt ?? ''),
+      })),
+      nodes: rawNodes.map((n: any) => {
+        const summary = String(n?.summary ?? '');
+        const px = numOrNull(n?.position?.x ?? n?.map_x ?? n?.x);
+        const py = numOrNull(n?.position?.y ?? n?.map_y ?? n?.y);
+        const entityId = numOrNull(n?.entity_id ?? n?.entityId);
+        return {
+          id: nodeIdOf(n?.id) || (entityId !== null ? `entity:${entityId}` : ''),
+          entityId,
+          name: String(n?.name ?? n?.label ?? n?.canonical_name ?? ''),
+          entityType: String(n?.entityType ?? n?.entity_type ?? n?.type ?? 'location'),
+          description: summary || String(n?.description ?? ''),
+          summary,
+          importance: numOrNull(n?.importance) ?? 3,
+          mapLayerId: n?.map_layer_id ?? n?.mapLayerId ?? n?.layer_id ?? n?.layerId ?? null,
+          position: px !== null && py !== null ? { x: px, y: py } : null,
+          locationType: String(n?.location_type ?? n?.locationType ?? '其他'),
+          parentId: numOrNull(n?.parent_id ?? n?.parentId),
+          chapters: Array.isArray(n?.chapters)
+            ? n.chapters.map((c: any) => Number(c)).filter((c: number) => c > 0)
+            : [],
+          characters: Array.isArray(n?.characters)
+            ? n.characters.map((c: any) => ({
+                name: String(c?.name ?? ''),
+                relation: String(c?.relation ?? ''),
+              })).filter((c: any) => c.name)
+            : [],
+          events: Array.isArray(n?.events)
+            ? n.events.map((e: any) => ({
+                id: Number(e?.id ?? 0),
+                title: String(e?.title ?? ''),
+                chapterNo: numOrNull(e?.chapter_no ?? e?.chapterNo),
+              }))
+            : [],
+        };
+      }),
+      edges: rawEdges
+        .map((e: any, i: number) => ({
+          id: String(e?.id ?? `edge:${i}`),
+          source: nodeIdOf(e?.source ?? e?.source_id ?? e?.sourceId),
+          target: nodeIdOf(e?.target ?? e?.target_id ?? e?.targetId),
+          predicate: String(e?.predicate ?? e?.relation_type ?? e?.type ?? ''),
+          label: String(e?.label ?? ''),
+          weight: numOrNull(e?.weight) ?? 1,
+          description: String(e?.description ?? ''),
+        }))
+        .filter((e: WorldMapEdge) => e.source && e.target),
+      layers: rawLayers.map((l: any) => ({
+        id: l?.id ?? '',
+        name: String(l?.name ?? ''),
+        description: String(l?.description ?? ''),
+        backgroundImageUrl: String(l?.background_image_url ?? l?.backgroundImageUrl ?? ''),
+        width: numOrNull(l?.width),
+        height: numOrNull(l?.height),
+        mapStyle: String(l?.map_style ?? l?.mapStyle ?? 'grid'),
+      })),
+      // 后端缺口字段是 name/reason/gap_type（此前前端只认 title/message，
+      // 提醒条渲染成空白橙条）——这里完整映射，空白条不再出现
+      spatialGaps: rawGaps
+        .map((g: any) => ({
+          entityId: numOrNull(g?.entity_id ?? g?.entityId),
+          name: String(g?.name ?? g?.title ?? ''),
+          gapType: String(g?.gap_type ?? g?.gapType ?? ''),
+          reason: String(g?.reason ?? g?.message ?? g?.description ?? ''),
+        }))
+        .filter((g: WorldSpatialGap) => g.name || g.reason),
+    };
+  },
+
+  /** 设定完整度检查（批5）：六方面完成度 + 逐项问题清单 */
+  getSettingCompleteness: async (novelId: string): Promise<SettingCompleteness> => {
+    const resp: any = await client.get(`/novel/${novelId}/setting-completeness`);
+    const data: any = unwrapData<any>(resp) ?? {};
+    return {
+      novelId: String(data.novel_id ?? novelId),
+      title: String(data.title ?? ''),
+      overallScore: Number(data.overall_score ?? 0),
+      formula: String(data.formula ?? ''),
+      issueTotal: Number(data.issue_total ?? 0),
+      counts: (data.counts ?? {}) as Record<string, number>,
+      domains: (Array.isArray(data.domains) ? data.domains : []).map((d: any) => ({
+        key: String(d?.key ?? ''),
+        label: String(d?.label ?? ''),
+        score: Number(d?.score ?? 0),
+        total: Number(d?.total ?? 0),
+        ok: Number(d?.ok ?? 0),
+        formula: String(d?.formula ?? ''),
+        summary: String(d?.summary ?? ''),
+        emptyHint: String(d?.empty_hint ?? ''),
+        applicable: d?.applicable !== false,
+        issueCount: Number(d?.issue_count ?? (Array.isArray(d?.issues) ? d.issues.length : 0)),
+        issues: (Array.isArray(d?.issues) ? d.issues : []).map((i: any) => ({
+          kind: String(i?.kind ?? ''),
+          id: i?.id ?? '',
+          name: String(i?.name ?? ''),
+          detail: String(i?.detail ?? ''),
+          fix: (i?.fix ?? { type: 'outline_tab', label: '去修' }) as SettingCompletenessFix,
+        })),
+      })),
+    };
+  },
+
+  /** 导出设定书（离线 Wiki .html，汇编全部设定真源）；返回 Blob 由界面触发下载 */
+  exportSettingBookWiki: async (novelId: string): Promise<Blob> => {
+    const resp: any = await client.get(`/novel/${novelId}/export-wiki`, {
+      responseType: 'blob',
+    });
+    const blob = resp instanceof Blob ? resp : resp?.data;
+    if (!(blob instanceof Blob) || blob.size === 0) {
+      throw new Error('设定书导出没有生成文件，请稍后再试');
+    }
+    return blob;
+  },
+
+  /** 待确认提案列表（地图页确认入口） */
+  listWorldProposals: async (novelId: string): Promise<WorldProposal[]> => {
+    const resp: any = await client.get(`/novel/${novelId}/world-proposals`);
+    const rows = unwrapData<any[]>(resp);
+    return Array.isArray(rows) ? rows.map(summarizeWorldProposal) : [];
+  },
+
+  /** 确认一条提案：实体/关系真进图 */
+  applyWorldProposal: async (novelId: string, proposalId: number) => {
+    const resp: any = await client.post(`/novel/${novelId}/world-proposals/${proposalId}/apply`);
+    return unwrapData<any>(resp);
+  },
+
+  /** 拒绝一条提案 */
+  rejectWorldProposal: async (novelId: string, proposalId: number) => {
+    const resp: any = await client.post(`/novel/${novelId}/world-proposals/${proposalId}/reject`);
+    return unwrapData<any>(resp);
+  },
+
+  /** 三视图数据层·分档 1：本地零 token 粗扫候选人名/地名 + 深度精抽预算估算 */
+  autoCompleteCoarseScan: async (
+    novelId: string,
+    opts?: { targetInputTokens?: number },
+  ) => {
+    const resp: any = await client.post(`/novel/${novelId}/auto-complete/coarse-scan`, {
+      target_input_tokens: opts?.targetInputTokens ?? 40000,
+    });
+    return unwrapData<any>(resp);
+  },
+
+  /** 三视图数据层·分档 2：模型分段精抽预览（必须 confirmSendText=true 显式授权，走 aiClient 300s 超时） */
+  autoCompleteDeepExtract: async (
+    novelId: string,
+    params: {
+      confirmSendText: boolean;
+      targetInputTokens?: number;
+      model?: string;
+      provider?: string;
+      maxConcurrency?: number;
+    },
+  ) => {
+    const resp: any = await aiClient.post(`/novel/${novelId}/auto-complete/deep-extract`, {
+      confirm_send_text: params.confirmSendText,
+      target_input_tokens: params.targetInputTokens ?? 40000,
+      model: params.model,
+      provider: params.provider,
+      max_concurrency: params.maxConcurrency ?? 2,
+    });
+    return unwrapData<any>(resp);
+  },
+
+  /** 三视图数据层·分档 3：预览确认后单事务原子入库 */
+  autoCompleteApply: async (
+    novelId: string,
+    params: {
+      previewId?: string;
+      selections?: Record<string, number[]>;
+      payload?: Record<string, any[]>;
+    },
+  ) => {
+    const resp: any = await client.post(`/novel/${novelId}/auto-complete/apply`, {
+      preview_id: params.previewId,
+      selections: params.selections,
+      payload: params.payload,
+    });
+    return unwrapData<any>(resp);
+  },
+
+  /** 批量确认/拒绝提案 */
+  batchWorldProposals: async (novelId: string, ids: number[], action: 'apply' | 'reject') => {
+    const resp: any = await client.post(`/novel/${novelId}/world-proposals/batch`, { ids, action });
+    return unwrapData<{ action: string; done: number; failed: number[] }>(resp);
+  },
+
+  /* ===== 地点清单（批3：清单先行，增删改/存位/AI 补全预览）===== */
+
+  createWorldLocation: async (
+    novelId: string,
+    payload: { name: string; locationType?: string; parentId?: number | null; description?: string },
+  ) => {
+    const resp: any = await client.post(`/novel/${novelId}/world-locations`, {
+      name: payload.name,
+      location_type: payload.locationType ?? '',
+      parent_id: payload.parentId ?? null,
+      description: payload.description ?? '',
+    });
+    return unwrapData<{ entity_id: number; name: string }>(resp);
+  },
+
+  updateWorldLocation: async (
+    novelId: string,
+    entityId: number,
+    payload: {
+      name?: string;
+      locationType?: string;
+      /** 传 null = 改成顶级；不传 = 不改父级 */
+      parentId?: number | null;
+      description?: string;
+    },
+  ) => {
+    const body: Record<string, unknown> = {};
+    if (payload.name !== undefined) body.name = payload.name;
+    if (payload.locationType !== undefined) body.location_type = payload.locationType;
+    if ('parentId' in payload) body.parent_id = payload.parentId ?? null;
+    if (payload.description !== undefined) body.description = payload.description;
+    const resp: any = await client.put(`/novel/${novelId}/world-locations/${entityId}`, body);
+    return unwrapData<{ entity_id: number; name: string }>(resp);
+  },
+
+  deleteWorldLocation: async (novelId: string, entityId: number) => {
+    const resp: any = await client.delete(`/novel/${novelId}/world-locations/${entityId}`);
+    return unwrapData<{ entity_id: number; name: string; children_reparented: number }>(resp);
+  },
+
+  /** 保存图钉位置（拖动单个或重新布局批量），刷新还在 */
+  saveWorldMapPositions: async (
+    novelId: string,
+    positions: Array<{ entityId: number; x: number; y: number }>,
+  ) => {
+    const resp: any = await client.put(`/novel/${novelId}/world-map-positions`, {
+      positions: positions.map((p) => ({ entity_id: p.entityId, x: p.x, y: p.y })),
+    });
+    return unwrapData<{ saved: number }>(resp);
+  },
+
+  /** AI 补地点建议（耗模型一次，只建议不入库，预览确认后 batch 入库） */
+  aiSuggestWorldLocations: async (novelId: string): Promise<WorldLocationSuggestion[]> => {
+    const resp: any = await client.post(`/novel/${novelId}/world-locations/ai-suggest`);
+    const data: any = unwrapData<any>(resp) ?? {};
+    const rows = Array.isArray(data.suggestions) ? data.suggestions : [];
+    return rows.map((r: any) => ({
+      name: String(r?.name ?? ''),
+      locationType: String(r?.location_type ?? r?.locationType ?? '其他'),
+      parentName: String(r?.parent_name ?? r?.parentName ?? ''),
+      description: String(r?.description ?? ''),
+      reason: String(r?.reason ?? ''),
+    })).filter((r: WorldLocationSuggestion) => r.name);
+  },
+
+  /** 批量确认入库（AI 预览确认；父级可按名称引用本批新地点） */
+  batchCreateWorldLocations: async (
+    novelId: string,
+    items: Array<{
+      name: string;
+      locationType?: string;
+      parentId?: number | null;
+      parentName?: string;
+      description?: string;
+    }>,
+    source: 'manual' | 'ai' = 'manual',
+  ) => {
+    const resp: any = await client.post(`/novel/${novelId}/world-locations/batch`, {
+      source,
+      items: items.map((it) => ({
+        name: it.name,
+        location_type: it.locationType ?? '',
+        parent_id: it.parentId ?? null,
+        parent_name: it.parentName ?? '',
+        description: it.description ?? '',
+      })),
+    });
+    return unwrapData<{
+      created: Array<{ entity_id: number; name: string }>;
+      failed: Array<{ name: string; error: string }>;
+    }>(resp);
   },
 };

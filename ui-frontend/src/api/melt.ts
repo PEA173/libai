@@ -83,6 +83,14 @@ export const meltApi = {
   deleteCard: (cardId: string) =>
     client.delete(`/melt/cards/${cardId}`) as Promise<Envelope<unknown>>,
 
+  /** 批量删除素材卡（后端去重+上限；已送熔炼的方案资产是独立副本，不受影响） */
+  batchDeleteCards: (ids: string[]) =>
+    client.post('/melt/cards/batch-delete', { ids }) as Promise<Envelope<{ deleted: number }>>,
+
+  /** 一键送去百书熔炼：后端建融合会话 + 一条创作资产，返回 session_id */
+  toFusion: (cardId: string) =>
+    client.post(`/melt/cards/${cardId}/to-fusion`) as Promise<Envelope<{ session_id: string; asset_ids: string[] }>>,
+
 
   favorite: (cardId: string, favorite: boolean) =>
     client.post(`/melt/cards/${cardId}/favorite`, { favorite }) as Promise<Envelope<unknown>>,

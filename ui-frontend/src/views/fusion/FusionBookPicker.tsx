@@ -22,6 +22,11 @@ import { getChapterContent, getNovelChapters } from '@/api/downloader';
 import { digestFusionSources, type FusionAssetPayload, type FusionSourceDigestItem } from '@/api/fusion';
 import { splitBookText, type BookSegment } from './splitBookText';
 import {
+  dispatchFusionPreparing,
+  FUSION_PREPARING_CANCEL_EVENT,
+  FUSION_REOPEN_PICKER_EVENT,
+} from './fusionLaunch';
+import {
   FUSION_DEFAULT_CHAPTERS,
   FUSION_MAX_CHAPTERS,
   FUSION_TEXT_BUDGET,
@@ -154,6 +159,64 @@ function savePickerDraft(draft: PickerPersistedDraft) {
   }
 }
 
+/**
+ * 草稿已选书与新列表按 id 对账：后端修好书名错字（如「让我夫考试」→
+ * 「让我去考试」）后，localStorage 草稿里固化的旧 title/author/description
+ * 不能继续显示。新列表（榜单/全站搜索/我的书籍）里同 id（平台都已知时
+ * 还须同平台，防跨平台 id 撞车）的书，用新元数据刷新已选书；本地导入的
+ * text/segments 与 source 保留，空字段不覆盖已有值。无变化时返回原引用，
+ * 避免 setState 循环。
+ */
+export function reconcilePickerSelectedData(
+  selectedData: Record<string, PickerBook>,
+  freshBooks: PickerBook[],
+): Record<string, PickerBook> {
+  if (!freshBooks.length || !Object.keys(selectedData).length) return selectedData;
+  const freshByKey = new Map<string, PickerBook>();
+  for (const book of freshBooks) {
+    if (!book?.id) continue;
+    const key = `${book.source || ''}:${book.id}`;
+    if (!freshByKey.has(key)) freshByKey.set(key, book);
+    if (!freshByKey.has(`:${book.id}`)) freshByKey.set(`:${book.id}`, book);
+  }
+  let changed = false;
+  const next: Record<string, PickerBook> = {};
+  for (const [id, old] of Object.entries(selectedData)) {
+    const fresh = freshByKey.get(`${old.source || ''}:${id}`) ?? freshByKey.get(`:${id}`);
+    if (
+      !fresh
+      || (old.source && fresh.source && old.source !== fresh.source)
+      || (old.platform && fresh.platform && old.platform !== fresh.platform)
+    ) {
+      next[id] = old;
+      continue;
+    }
+    const merged: PickerBook = { ...old };
+    const refresh = <K extends keyof PickerBook>(key: K) => {
+      const value = fresh[key];
+      if (value === undefined || value === null || value === '') return;
+      if (Array.isArray(value) && value.length === 0) return;
+      if (JSON.stringify(merged[key]) !== JSON.stringify(value)) {
+        merged[key] = value;
+        changed = true;
+      }
+    };
+    refresh('title');
+    refresh('author');
+    refresh('category');
+    refresh('description');
+    refresh('cover');
+    refresh('rank');
+    refresh('chapterCount');
+    refresh('statusText');
+    refresh('platform');
+    refresh('heat');
+    refresh('tags');
+    next[id] = merged;
+  }
+  return changed ? next : selectedData;
+}
+
 // 跨孵化项目/刷新/重启持久化保留当前选书、章节范围、挂载技能与补充要求；只有用户点“清空已选”才重置。
 let _pickerSelectionMemory: PickerPersistedDraft = loadPickerDraft();
 
@@ -237,6 +300,29 @@ export default function FusionBookPicker({
   const [selectedData, setSelectedData] = useState<Record<string, PickerBook>>(_pickerSelectionMemory.data);
   const [creating, setCreating] = useState(false);
   const [creatingProgress, setCreatingProgress] = useState('');
+  // 点「开始熔炼」立即收起弹窗、把进度交给 AI 面板；不用 onClose 收起，
+  // 避免触发父级「无会话就关工作台」的副作用。失败后在面板点「重新选书」再展开。
+  const [dismissed, setDismissed] = useState(false);
+  // 已读完的书默认收起章节参数，只留一行摘要；点「改范围」才展开
+  const [expandedScopes, setExpandedScopes] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    if (!open) setDismissed(false);
+  }, [open]);
+  useEffect(() => {
+    const onReopen = () => setDismissed(false);
+    window.addEventListener(FUSION_REOPEN_PICKER_EVENT, onReopen);
+    return () => window.removeEventListener(FUSION_REOPEN_PICKER_EVENT, onReopen);
+  }, []);
+  /* 读取/提炼可取消 + 已耗时：单章最长 180s、提炼单请求最长 300s，
+     没有取消与计时就等于假死（流程卡死排查）。 */
+  const createAbortRef = useRef<AbortController | null>(null);
+  const [creatingElapsed, setCreatingElapsed] = useState(0);
+  useEffect(() => {
+    if (!creating) { setCreatingElapsed(0); return; }
+    const start = Date.now();
+    const t = window.setInterval(() => setCreatingElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(t);
+  }, [creating]);
   const [error, setError] = useState('');
   const [localBooks, setLocalBooks] = useState<PickerBook[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -338,7 +424,8 @@ export default function FusionBookPicker({
       setBoardTotal(Number.isFinite(total) && total > 0 ? total : offset + list.length);
     } catch (e: any) {
       if (seq !== boardReqSeq.current) return;
-      setError(e?.message || '榜单加载失败');
+      // 不把英文原始报错甩给用户；失败与「没有匹配」严格分开（见空态分支）
+      setError('榜单加载失败，请检查网络后重试');
       if (!append) {
         setBooks([]);
         setBoardTotal(0);
@@ -481,6 +568,15 @@ export default function FusionBookPicker({
   }))], [localBooks, novels]);
 
   const sourceBooks = tab === 'ranking' ? books : mineBooks;
+
+  // 草稿对账：任一新列表（榜单/全站搜索/我的书籍）到达后，按 id 刷新
+  // 已选书元数据，后端修好的书名不再被 localStorage 旧草稿盖住；
+  // 对账结果经下方持久化 effect 写回草稿，旧错字就此消失。
+  useEffect(() => {
+    const fresh = [...books, ...searchItems, ...mineBooks];
+    if (!fresh.length) return;
+    setSelectedData((prev) => reconcilePickerSelectedData(prev, fresh));
+  }, [books, searchItems, mineBooks]);
   const bookCategories = useMemo(() => {
     const set = new Set<string>();
     sourceBooks.forEach((b) => b.category && set.add(b.category));
@@ -716,11 +812,12 @@ export default function FusionBookPicker({
   const loadChapterRange = useCallback(async (
     b: PickerBook,
     onChapterDone?: (done: number, total: number) => void,
+    signal?: AbortSignal,
   ): Promise<FusionChapterAttachment | null> => {
     const cur = chapterScopes[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
     const range = normalizeChapterRange(cur.start, cur.end, cur.total);
     if (range.invalid) {
-      updateScope(b.id, { error: `每段最多选择 ${FUSION_MAX_CHAPTERS} 章，请缩小范围` });
+      updateScope(b.id, { error: `每本最多选择 ${FUSION_MAX_CHAPTERS} 章，请缩小范围` });
       return null;
     }
     const novelId = novelIdForBook(b);
@@ -737,7 +834,7 @@ export default function FusionBookPicker({
         const batchRes = await Promise.all(
           batch.map(async (n) => {
             try {
-              const res: any = await getChapterContent(novelId, n, { silent: true });
+              const res: any = await getChapterContent(novelId, n, { silent: true, signal });
               const data = res?.data ?? res;
               const items = Array.isArray(data?.paragraphs) ? data.paragraphs : [];
               const text = items.length > 0
@@ -756,6 +853,7 @@ export default function FusionBookPicker({
           }),
         );
         results.push(...batchRes);
+        if (signal?.aborted) throw new Error('已取消读取');
       }
       results.sort((a, bItem) => a.n - bItem.n);
       const paragraphs: string[] = [];
@@ -782,32 +880,64 @@ export default function FusionBookPicker({
       updateScope(b.id, { loadingText: false, loadedChars: attachment.text.length, missing, truncated });
       return attachment;
     } catch (err: any) {
-      updateScope(b.id, { loadingText: false, error: err?.response?.data?.detail || err?.message || '正文读取失败' });
+      updateScope(b.id, { loadingText: false, error: signal?.aborted ? '已取消读取，可重新开始' : (err?.response?.data?.detail || err?.message || '正文读取失败') });
       return null;
     }
   }, [chapterScopes, novelIdForBook]);
 
   const create = async () => {
-    if (selectedBooks.length < 2) return;
+    if (selectedBooks.length < 2 || creating) return;
+    const abort = new AbortController();
+    createAbortRef.current = abort;
     setCreating(true);
-    setCreatingProgress('准备读取源作品章节…');
     setError('');
+    const bookTitles = selectedBooks.map((b) => b.title);
+    // 进度双写：弹窗内（重开时可见）+ AI 面板（点击后立即打开显示）
+    const report = (text: string, percent?: number) => {
+      setCreatingProgress(text);
+      dispatchFusionPreparing({ phase: 'preparing', text, percent, books: bookTitles });
+    };
+    const fail = (msg: string) => {
+      setError(msg);
+      dispatchFusionPreparing({ phase: 'failed', text: `${msg}熔炼未开始。`, books: bookTitles });
+    };
+    const onPanelCancel = () => abort.abort();
+    window.addEventListener(FUSION_PREPARING_CANCEL_EVENT, onPanelCancel);
+    // 点击瞬间：收起弹窗、打开 AI 面板显示进度；读章节/落库/提炼在后台继续
+    setDismissed(true);
+    report('准备读取源作品章节…', 0);
     try {
       // 先取用户确认的章节范围；任何一本失败都停止创建，避免又退化成“只看书名”。
       const needBooks = selectedBooks.filter((b) => !(b.source === 'local' || b.text || introOnly[b.id]));
+      const totalChapters = needBooks.reduce((sum, b) => {
+        const scope = chapterScopes[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
+        return sum + Math.max(0, scope.end - scope.start + 1);
+      }, 0);
+      let doneChapters = 0;
       const chapterAttachments: FusionChapterAttachment[] = [];
       for (let bi = 0; bi < needBooks.length; bi += 1) {
         const b = needBooks[bi];
-        setCreatingProgress(`正在读取《${b.title}》（第 ${bi + 1}/${needBooks.length} 本）…`);
+        report(
+          `正在读取《${b.title}》（第 ${bi + 1}/${needBooks.length} 本）…`,
+          totalChapters > 0 ? (doneChapters / totalChapters) * 80 : undefined,
+        );
         const loaded = await loadChapterRange(b, (done, total) => {
-          setCreatingProgress(`正在读取《${b.title}》第 ${done}/${total} 章（第 ${bi + 1}/${needBooks.length} 本）`);
-        });
+          report(
+            `正在读取《${b.title}》第 ${done}/${total} 章（第 ${bi + 1}/${needBooks.length} 本）`,
+            totalChapters > 0 ? ((doneChapters + done) / totalChapters) * 80 : undefined,
+          );
+        }, abort.signal);
         if (!loaded) {
+          if (abort.signal.aborted) {
+            dispatchFusionPreparing({ phase: 'cancelled', text: '已取消读取，未开始熔炼。可重新选书调整后重试。', books: bookTitles });
+            return;
+          }
           const msg = `《${b.title}》的选定章节未就绪。请缩小/调整范围，或勾选“仅简介/已有样本”。`;
-          setError(msg);
+          fail(msg);
           message.warning(msg);
           return;
         }
+        doneChapters += loaded.end - loaded.start + 1;
         chapterAttachments.push(loaded);
       }
       const missingItems = chapterAttachments
@@ -815,16 +945,17 @@ export default function FusionBookPicker({
         .map((item) => `《${item.title}》缺第 ${item.missing.join('、')} 章`);
       if (missingItems.length > 0) {
         const msg = `存在未获取到正文的章节（${missingItems.join('；')}），请调整章节范围或勾选「仅简介/已有样本」。`;
-        setError(msg);
+        fail(msg);
         message.warning(msg);
         return;
       }
       const totalChars = chapterAttachments.reduce((s, item) => s + item.text.length, 0);
       const useDigestMode = totalChars > FUSION_TEXT_BUDGET;
-      setCreatingProgress(
+      report(
         useDigestMode
           ? `共约 ${(totalChars / 10000).toFixed(1)} 万字，正在写入会话库并准备分批提炼…`
           : '正在加载挂载技能并创建融合会话…',
+        85,
       );
       const pickedSkill = skills.find((s) => s.id === selectedSkillId);
       const pickedSkillTitle = pickedSkill ? (pickedSkill.display_name || pickedSkill.name) : undefined;
@@ -835,12 +966,12 @@ export default function FusionBookPicker({
           skillContent = String(detailRes?.data?.content || '');
         } catch (err) {
           console.warn('[FusionBookPicker] load skill detail failed:', err);
-          setError('所选 Skill 全文读取失败，请重试或取消挂载后再开始。');
+          fail('所选 Skill 全文读取失败，请重试或取消挂载后再开始。');
           return;
         }
         if (!skillContent.trim()) {
           const msg = '所选 Skill 正文为空，无法挂载；请换一个 Skill 或取消挂载后再开始。';
-          setError(msg);
+          fail(msg);
           message.warning(msg);
           return;
         }
@@ -891,8 +1022,8 @@ export default function FusionBookPicker({
       if (!session) throw new Error('开始熔炼失败');
       let sourceDigests: FusionSourceDigestItem[] | undefined;
       if (useDigestMode) {
-        setCreatingProgress(`已将 ${(totalChars / 10000).toFixed(1)} 万字原文落库，正在分批提炼全书结构骨架（不限模型上下文）…`);
-        const digestRes = await digestFusionSources(session.id);
+        report(`已将 ${(totalChars / 10000).toFixed(1)} 万字原文落库，正在分批提炼全书结构骨架（单次请求最长约 5 分钟，可取消）…`, 90);
+        const digestRes = await digestFusionSources(session.id, 32000, { signal: abort.signal });
         sourceDigests = digestRes.digests;
       }
       const meta: FusionStartMeta = {
@@ -935,10 +1066,17 @@ export default function FusionBookPicker({
         );
       }
     } catch (e: any) {
-      const msg = e?.message || '开始熔炼失败';
-      setError(msg);
-      message.error(msg);
+      if (abort.signal.aborted) {
+        setError('已取消：读取/提炼已停止，未开始熔炼，可调整后重新开始。');
+        dispatchFusionPreparing({ phase: 'cancelled', text: '已取消：读取/提炼已停止，未开始熔炼。可重新选书调整后重试。', books: bookTitles });
+      } else {
+        const msg = e?.message || '开始熔炼失败';
+        fail(msg);
+        message.error(msg);
+      }
     } finally {
+      window.removeEventListener(FUSION_PREPARING_CANCEL_EVENT, onPanelCancel);
+      createAbortRef.current = null;
       setCreating(false);
       setCreatingProgress('');
     }
@@ -947,7 +1085,7 @@ export default function FusionBookPicker({
   return (
     <>
     <Modal
-      open={open}
+      open={open && !dismissed}
       onCancel={onClose}
       footer={null}
       centered
@@ -969,15 +1107,16 @@ export default function FusionBookPicker({
         <Space align="center" style={{ width: '100%' }}>
           <Button type="text" icon={<ArrowLeftOutlined />} onClick={step === 1 ? () => setStep(0) : onClose} />
           <Title level={4} style={{ margin: 0 }}>{isBenchmark ? '选择对标作品' : '选择融合源作品'}</Title>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {searching ? FUSION_SEARCH_SCOPE_HINT : '榜单作品信息由智能体实时采集自网络公开信息'}
-          </Text>
+          {searching && (
+            <Text type="secondary" style={{ fontSize: 12 }}>{FUSION_SEARCH_SCOPE_HINT}</Text>
+          )}
           <div style={{ flex: 1 }} />
           <Text type="secondary" style={{ fontSize: 12 }}>{isBenchmark ? '选 1–5 本' : `第 ${step + 1}/2 步`}</Text>
         </Space>
       </div>
 
-      {error && <Alert type="error" showIcon message={error} style={{ margin: '10px 20px 0' }} />}
+      {/* 第 2 步底部已有状态 Alert，顶部不再重复同一条错误 */}
+      {error && step === 0 && <Alert type="error" showIcon message={error} style={{ margin: '10px 20px 0' }} />}
 
       {step === 0 ? (
         <div style={{ display: 'flex', flex: 1, minHeight: 0, height: 'min(540px, calc(100vh - 300px))' }}>
@@ -990,7 +1129,7 @@ export default function FusionBookPicker({
                 key={x.key}
                 block
                 type={tab === x.key ? 'primary' : 'text'}
-                onClick={() => { setTab(x.key); setSelected([]); }}
+                onClick={() => setTab(x.key)}
                 style={{ justifyContent: 'flex-start', marginBottom: 6 }}
               >
                 {x.label}
@@ -1067,24 +1206,25 @@ export default function FusionBookPicker({
                         </Button>
                       ))}
                 </Space>
-                <Space wrap style={{ marginBottom: 10 }}>
-                  <Button size="small" type={!category ? 'primary' : 'default'} onClick={() => setCategory('')}>全部分类</Button>
+                {/* 分类单行横滚，不再铺三行墙挤占书单 */}
+                <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4, marginBottom: 6 }}>
+                  <Button size="small" style={{ flexShrink: 0 }} type={!category ? 'primary' : 'default'} onClick={() => setCategory('')}>全部分类</Button>
                   {categories.map((c) => (
-                    <Button key={c} size="small" type={category === c ? 'primary' : 'default'} onClick={() => setCategory(c)}>{c}</Button>
+                    <Button key={c} size="small" style={{ flexShrink: 0 }} type={category === c ? 'primary' : 'default'} onClick={() => setCategory(c)}>{c}</Button>
                   ))}
-                </Space>
-                {/* 数量口径与 AI 扫榜对齐：说清「整张榜多少本 / 已经取到多少本」 */}
-                <div data-testid="fusion-board-count" style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 6 }}>
-                  {boardTotal > 0
-                    ? `当前榜单共 ${boardTotal} 本${books.length < boardTotal ? `，已载入 ${books.length} 本（滚到底自动继续）` : '，已全部载入'}`
-                    : '榜单条数未知'}
                 </div>
+                {/* 数量口径与 AI 扫榜对齐：说清「整张榜多少本 / 已经取到多少本」；未知时不摆噪音 */}
+                {boardTotal > 0 && (
+                  <div data-testid="fusion-board-count" style={{ fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 6 }}>
+                    {`当前榜单共 ${boardTotal} 本${books.length < boardTotal ? `，已载入 ${books.length} 本（滚到底自动继续）` : '，已全部载入'}`}
+                  </div>
+                )}
               </>
             )}
             <Input
               allowClear
               prefix={<SearchOutlined />}
-              placeholder="书名 / 作者 / 标签 / 简介"
+              placeholder={tab === 'ranking' ? '搜番茄全站：书名 / 作者' : '书名 / 作者 / 标签 / 简介'}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               style={{ marginBottom: 12 }}
@@ -1106,6 +1246,9 @@ export default function FusionBookPicker({
             ) : searching && searchError && searchItems.length === 0 ? (
               // 搜索失败：中性提示 + 重试，绝不写"没有匹配"（那是把故障说成没结果）
               <EmptyState size="compact" icon="search" title={searchError} action={<Button size="small" onClick={retrySearch}>{FUSION_SEARCH_RETRY}</Button>} />
+            ) : visible.length === 0 && !searching && tab === 'ranking' && error ? (
+              // 榜单请求失败 ≠ 没有匹配的书：明示失败 + 重试
+              <EmptyState size="compact" icon="book" title="榜单加载失败" action={<Button size="small" onClick={() => void loadRanking()}>重试</Button>} />
             ) : visible.length === 0 ? (
               <EmptyState
                 size="compact"
@@ -1200,7 +1343,7 @@ export default function FusionBookPicker({
         </div>
       ) : (
         <div style={{ padding: '16px 24px 8px', flex: 1, minHeight: 0, overflowY: 'auto' }}>
-          <Text type="secondary">已选 {selectedBooks.length} 本参考书，可以补充要求；点「开始熔炼」后 AI 会先拆书，再和你讨论方向。</Text>
+          <Text type="secondary">确认每本读哪几章，点「开始熔炼」后进 AI 对话拆书讨论。</Text>
           <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             {selectedBooks.map((b, i) => {
               const scope = chapterScopes[b.id] || { start: 1, end: FUSION_DEFAULT_CHAPTERS };
@@ -1212,12 +1355,18 @@ export default function FusionBookPicker({
                     <Text strong>{b.title}</Text>
                     <Text type="secondary" style={{ fontSize: 12 }}>{b.author} · {b.category || '未分类'}</Text>
                     <div style={{ flex: 1 }} />
-                    <Button size="small" type="text" danger onClick={() => { setSelected((prev) => prev.filter((x) => x !== b.id)); setSelectedData((prev) => { const next = { ...prev }; delete next[b.id]; return next; }); }}>移除</Button>
+                    <Button size="small" type="text" title={`移除《${b.title}》`} style={{ color: 'var(--ds-text-secondary)' }} onClick={() => { setSelected((prev) => prev.filter((x) => x !== b.id)); setSelectedData((prev) => { const next = { ...prev }; delete next[b.id]; return next; }); }}>× 移除</Button>
                   </div>
                   {localFullText ? (
                     <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 5 }}>
                       已导入全文，拆书时直接用这份文本。
                     </Text>
+                  ) : scope.loadedChars && !expandedScopes[b.id] && !introOnly[b.id] ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 7 }}>
+                      <Tag color="green" style={{ margin: 0 }}>已读第 {scope.start}–{scope.end} 章 · 约 {scope.loadedChars} 字</Tag>
+                      {scope.missing?.length ? <Tag color="orange" style={{ margin: 0 }}>缺 {scope.missing.length} 章</Tag> : null}
+                      <Button size="small" type="link" style={{ padding: 0, fontSize: 12 }} onClick={() => setExpandedScopes((prev) => ({ ...prev, [b.id]: true }))}>改范围</Button>
+                    </div>
                   ) : (
                     <div data-testid={`fusion-scope-${b.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
                       <Text type="secondary" style={{ fontSize: 12 }}>AI 读取章节</Text>
@@ -1245,9 +1394,9 @@ export default function FusionBookPicker({
                         onChange={(v) => updateScope(b.id, { end: Number(v) || scope.start + FUSION_DEFAULT_CHAPTERS - 1 })}
                       />
                       <Text type="secondary" style={{ fontSize: 11 }}>
-                        章{scope.total ? ` · 目录 ${scope.total} 章` : ''} · 每段≤{FUSION_MAX_CHAPTERS}章
+                        章{scope.total ? ` · 共 ${scope.total} 章` : ''} · 每本最多 {FUSION_MAX_CHAPTERS} 章
                       </Text>
-                      {scope.loadingCatalog && <Spin size="small" />}
+                      {scope.loadingCatalog && <Text type="secondary" style={{ fontSize: 11 }}><Spin size="small" /> 读目录中…</Text>}
                       {scope.loadedChars ? <Tag color="green" style={{ margin: 0 }}>已读约 {scope.loadedChars} 字</Tag> : null}
                       {scope.missing?.length ? <Tag color="orange" style={{ margin: 0 }}>缺 {scope.missing.length} 章</Tag> : null}
                       {scope.truncated?.length ? <Tag color="red" style={{ margin: 0 }}>残章/摘要 {scope.truncated.length}</Tag> : null}
@@ -1299,13 +1448,13 @@ export default function FusionBookPicker({
                 })}
               </Space>
               <Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 4 }}>
-                登录成功只代表身份已确认；是否有会员或已购买某章，以平台页面为准。
+                会员/已购章节以平台为准。
               </Text>
             </div>
           )}
           <div style={{ marginTop: 14 }}>
             <Text strong style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
-              挂载创作 Skill（可选{skills.length > 0 ? ` · 已筛选 ${skills.length} 个创作技能` : ''}）
+              挂载创作 Skill（可选）
             </Text>
             <Space.Compact style={{ width: '100%' }}>
               <Select
@@ -1314,7 +1463,7 @@ export default function FusionBookPicker({
                 loading={skillsLoading}
                 value={selectedSkillId}
                 onChange={(v) => setSelectedSkillId(v)}
-                placeholder="选择拆书/熔书、人物世界观、剧情改编技能"
+                placeholder="不挂载也可以，AI 按默认熔炼流程走"
                 filterOption={(input, option) => {
                   const q = input.trim().toLowerCase();
                   if (!q) return true;
@@ -1328,11 +1477,13 @@ export default function FusionBookPicker({
                   label: `${s.display_name || s.name}${s.category ? ` · ${s.category}` : ''}`,
                 }))}
               />
-              <Tooltip title="查看完整 Skill 正文">
-                <Button icon={<EyeOutlined />} disabled={!selectedSkillId} onClick={() => void openSkillDetail()}>
-                  全文
-                </Button>
-              </Tooltip>
+              {selectedSkillId && (
+                <Tooltip title="查看完整 Skill 正文">
+                  <Button icon={<EyeOutlined />} onClick={() => void openSkillDetail()}>
+                    全文
+                  </Button>
+                </Tooltip>
+              )}
             </Space.Compact>
           </div>
           <div style={{ marginTop: 12 }}>
@@ -1352,8 +1503,8 @@ export default function FusionBookPicker({
               error
                 ? error
                 : creating && creatingProgress
-                  ? creatingProgress
-                  : '点「开始熔炼」后，AI 会接手拆书和讨论，过程中会向你提问，也可以随时打断。'
+                  ? `${creatingProgress}（已耗时 ${creatingElapsed} 秒）`
+                  : '点「开始熔炼」后立即进 AI 对话，读取进度在对话里显示，可随时取消。'
             }
           />
         </div>
@@ -1394,8 +1545,8 @@ export default function FusionBookPicker({
           )}
         </div>
 
-        {/* 已选书籍封面缩略图 */}
-        {selectedBooks.length > 0 && (
+        {/* 已选书籍封面缩略图：第 2 步列表已逐本展示，不再重复摆一排 */}
+        {selectedBooks.length > 0 && step === 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflowX: 'auto', padding: '2px 4px' }}>
             {selectedBooks.map((b, idx) => (
               <Tooltip
@@ -1404,32 +1555,20 @@ export default function FusionBookPicker({
                   <div>
                     <div style={{ fontWeight: 600 }}>{b.title}</div>
                     <div style={{ fontSize: 11, opacity: 0.85 }}>{b.author} · {b.category || '未分类'}</div>
-                    <div style={{ fontSize: 11, color: 'var(--ds-status-error-fg)', marginTop: 2 }}>点击移除</div>
                   </div>
                 }
               >
                 <div
-                  onClick={() => toggle(b)}
-                  role="button"
-                  tabIndex={0}
                   style={{
                     position: 'relative',
                     width: 32,
                     height: 44,
                     borderRadius: 4,
                     overflow: 'hidden',
-                    cursor: 'pointer',
                     border: '1px solid var(--ds-border-default)',
                     boxShadow: 'var(--ds-shadow-sm)',
                     flexShrink: 0,
                     background: 'var(--ds-bg-canvas-secondary)',
-                    transition: 'transform 0.15s ease',
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.transform = 'translateY(-2px)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.transform = 'translateY(0)';
                   }}
                 >
                   <div
@@ -1496,28 +1635,6 @@ export default function FusionBookPicker({
                   >
                     {idx + 1}
                   </span>
-
-                  {/* 移除角标 (右上角) */}
-                  <span
-                    title="移除"
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      right: 0,
-                      width: 14,
-                      height: 14,
-                      borderBottomLeftRadius: 4,
-                      background: 'var(--ds-bg-scrim)',
-                      color: 'var(--ds-text-on-brand)',
-                      fontSize: 9,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      lineHeight: 1,
-                    }}
-                  >
-                    ×
-                  </span>
                 </div>
               </Tooltip>
             ))}
@@ -1541,13 +1658,20 @@ export default function FusionBookPicker({
             用这 {selected.length} 本做对标
           </Button>
         ) : step === 0 ? (
-          <Button type="primary" size="large" disabled={selected.length < 2 || selected.length > 5} onClick={() => setStep(1)}>
+          <Button type="primary" size="large" disabled={selected.length < 2 || selected.length > 5} onClick={() => { setError(''); setStep(1); }}>
             下一步：确认融合源
           </Button>
         ) : (
-          <Button type="primary" size="large" loading={creating} onClick={() => void create()}>
-            {creating && creatingProgress ? '正在读取章节…' : '开始熔炼'}
-          </Button>
+          <>
+            {creating && (
+              <Button size="large" danger onClick={() => createAbortRef.current?.abort()}>
+                取消读取/提炼
+              </Button>
+            )}
+            <Button type="primary" size="large" loading={creating} disabled={creating} onClick={() => void create()}>
+              {creating ? `处理中… ${creatingElapsed} 秒` : '开始熔炼'}
+            </Button>
+          </>
         )}
       </div>
     </Modal>

@@ -180,6 +180,7 @@ class CreateItemRequest(BaseModel):
 
 
 class UpdateItemRequest(BaseModel):
+    novel_id: Optional[Union[int, str]] = None  # 归属校验（给了才验，不符 404）
     name: Optional[str] = None
     icon: Optional[str] = None
     category: Optional[str] = None
@@ -388,6 +389,7 @@ async def continue_outline_volumes(req: ContinueVolumesRequest):
             messages=[{"role": "user", "content": prompt}],
             temperature=0.7,
             max_tokens=1600,
+            timeout_seconds=150,  # 到点走模板降级，不让前端先超时误报失败
         )
         if isinstance(out, str) and "[" in out:
             m = _re.search(r"\[[\s\S]*\]", out)
@@ -485,6 +487,7 @@ async def plan_outline_finale(req: PlanFinaleRequest):
             messages=[{"role": "user", "content": prompt}],
             temperature=0.6,
             max_tokens=600,
+            timeout_seconds=150,
         )
         if isinstance(out, str) and len(out.strip()) >= 60:
             finale_content = out.strip()[:1500]
@@ -893,11 +896,13 @@ async def delete_timeline_event(event_id: int):
 # ============================================================
 
 class CreateMemoRequest(BaseModel):
-    novel_id: int
+    # novels.id 是 TEXT，非数字 id 此前被 int 校验挡成 422，章节备忘落不了库
+    novel_id: str
     title: str
     content: Optional[str] = ""
     category: Optional[str] = "general"
     is_pinned: Optional[int] = 0
+    chapter_key: Optional[str] = ""
 
 
 class UpdateMemoRequest(BaseModel):
@@ -905,6 +910,7 @@ class UpdateMemoRequest(BaseModel):
     content: Optional[str] = None
     category: Optional[str] = None
     is_pinned: Optional[int] = None
+    chapter_key: Optional[str] = None
 
 
 @router.get("/memos/list")
@@ -934,9 +940,13 @@ async def delete_memo(memo_id: int):
     """删除备忘录（含 world_model.db 同步）"""
     try:
         result = await CREATIVE.delete_memo(memo_id)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"删除备忘录失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+    if isinstance(result, dict) and result.get("deleted") is False:
+        raise HTTPException(status_code=404, detail="备忘录不存在，未删除任何记录")
     return {"code": 0, "message": "success", "data": result}
 
 
@@ -1042,6 +1052,13 @@ class PersonaReviewRequest(BaseModel):
     strategy: Optional[dict] = None
 
 
+@router.get("/model-queue", summary="正在占用模型的任务（AI 等待明示：前面有什么在跑、已等多久）")
+async def model_queue_status():
+    from app.core.model_queue import snapshot
+
+    return {"code": 0, "message": "success", "data": {"active": snapshot()}}
+
+
 @router.post("/persona-review")
 async def persona_review(request: PersonaReviewRequest):
     """按统一创作审稿总成审稿，融合三大核心维度（因果连续性、人物动作质感、行文节奏美学）。"""
@@ -1103,7 +1120,8 @@ async def create_item(request: CreateItemRequest):
 async def update_item(item_id: int, request: UpdateItemRequest):
     """更新道具物品"""
     fields = request.model_dump(exclude_none=True)
-    data = await CREATIVE.update_item(item_id, fields)
+    expected_novel_id = fields.pop("novel_id", None)
+    data = await CREATIVE.update_item(item_id, fields, expected_novel_id=expected_novel_id)
     if data is None:
         raise HTTPException(status_code=404, detail="道具不存在")
     if not data:
@@ -2000,6 +2018,9 @@ async def start_swarm_debate(payload: dict):
 
 # ============================================================
 # V13.1 4D 时空分支引擎 API（SpatiotemporalEngine）
+# 分支概念唯一现役实现在此（timeline_branches + 剧情沙盘推演）；
+# m2_12 What-If 内核 / m2_15 剧情模拟 API 已于 2026-12-20 m2 处置批A
+# 整组下线（空基线伪推演、与本域重复两套分支），不要再复活平行分支域。
 # ============================================================
 
 @router.post("/world/branches")
@@ -2403,6 +2424,7 @@ async def post_writing_state_feedback_endpoint(payload: FeedbackRequest):
 
 class CreateItemTrajectoryRequest(BaseModel):
     novel_id: int
+    item_id: Optional[int] = None  # 关联 items.id（改名不断链）
     item_name: str
     description: Optional[str] = ""
     current_holder: Optional[str] = ""
@@ -2423,6 +2445,7 @@ class UpdateItemTrajectoryRequest(BaseModel):
 
 
 class AppendTrajectoryEventRequest(BaseModel):
+    novel_id: Optional[Union[int, str]] = None  # 归属校验（给了才验）
     chapter: str
     holder: Optional[str] = ""
     location: Optional[str] = ""
@@ -2564,8 +2587,9 @@ def _build_extract_chunks(chapters: List[Dict[str, Any]]) -> List[str]:
 async def _llm_extract_chunk(chunk_text: str, semaphore: asyncio.Semaphore) -> Dict[str, Any]:
     """单块 LLM 提取（统一网关，低温保证 JSON 稳定）；解析失败返回空结果不中断整体"""
     from app.core.llm_helper import call_llm
+    from app.core.model_queue import tracked as _mq_tracked
     response = None
-    async with semaphore:
+    async with semaphore, _mq_tracked("导入识别（全书设定抽取）"):
         # 瞬时传输层异常（如 httpcore HTTP/2 并发流竞态 KeyError(stream_id)）重试一次，
         # 重试走新连接可恢复；两次都失败才抛给上层分块容错
         for attempt in (1, 2):
@@ -3082,8 +3106,18 @@ async def extract_entities_for_writeback(request: ExtractEntitiesRequest):
     # 长文截断：优先保留尾部（刚写/刚改的内容最可能含新设定）
     snippet = content if len(content) <= max_chars else content[-max_chars:]
 
+    from app.core.model_queue import tracked as _mq_tracked
     try:
-        raw = await AIService.extract_entities_from_chapter(snippet)
+        with _mq_tracked("抽取设定"):
+            raw = await asyncio.wait_for(
+                AIService.extract_entities_from_chapter(snippet), timeout=150.0
+            )
+    except asyncio.TimeoutError:
+        logger.error("抽取实体超时（150s）")
+        raise HTTPException(
+            status_code=504,
+            detail="抽取设定超时：模型 150 秒未返回（可能正被导入识别等后台任务占用），可稍后重试",
+        )
     except Exception as e:
         logger.error(f"抽取实体失败: {e}")
         raise HTTPException(status_code=502, detail=f"AI 抽取失败: {e}")
@@ -3219,6 +3253,161 @@ async def get_character_graph_3d_endpoint(novel_id: str):
     return {"code": 0, "message": "success", "data": res}
 
 
+# ---- 人物图谱改错/抽取（批4：真源 characters + character_relationships，薄接线） ----
+
+class GraphCharacterRequest(BaseModel):
+    novel_id: Union[int, str]
+    name: str = ""
+    description: Optional[str] = None
+    faction: Optional[str] = None
+    role: Optional[str] = None
+
+
+class GraphRelationRequest(BaseModel):
+    novel_id: Union[int, str]
+    source: str = ""
+    target: str = ""
+    relation_type: Optional[str] = None
+    description: Optional[str] = None
+
+
+class GraphHideRequest(BaseModel):
+    novel_id: Union[int, str]
+    kind: str  # person | relation
+    name: str = ""
+    source: str = ""
+    target: str = ""
+    relation_type: str = ""
+
+
+class GraphImportRequest(BaseModel):
+    novel_id: Union[int, str]
+    characters: List[Dict[str, Any]] = Field(default_factory=list)
+    relationships: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class GraphExtractRequest(BaseModel):
+    novel_id: Union[int, str]
+    chapter_no: int = 1
+    chapter_title: str = ""
+    chapter_content: str = ""
+    known_characters: List[str] = Field(default_factory=list)
+
+
+async def _graph_db_call(fn):
+    from app.core.database import get_standalone_db
+    from app.services.character_graph import GraphError
+
+    db = await get_standalone_db("app")
+    try:
+        result = await fn(db)
+        await db.commit()
+        return {"code": 0, "message": "success", "data": result}
+    except GraphError as e:
+        await db.rollback()
+        raise HTTPException(status_code=e.status, detail=str(e))
+    finally:
+        await db.close()
+
+
+@router.post("/character-graph/characters", summary="人物图谱：加人（同名报错不重复建）")
+async def graph_create_character(req: GraphCharacterRequest):
+    from app.services import character_graph as cg
+    return await _graph_db_call(lambda db: cg.create_character(
+        db, str(req.novel_id), req.name, req.description or "", req.faction or "", req.role or ""))
+
+
+@router.put("/character-graph/characters/{character_id}", summary="人物图谱：改名/改简介/改势力/改定位")
+async def graph_update_character(character_id: int, req: GraphCharacterRequest):
+    from app.services import character_graph as cg
+    fields = {k: getattr(req, k) for k in ("name", "description", "faction", "role")
+              if getattr(req, k) not in (None, "") or k != "name"}
+    fields = {k: v for k, v in fields.items() if v is not None}
+    return await _graph_db_call(lambda db: cg.update_character(
+        db, str(req.novel_id), character_id, fields))
+
+
+@router.delete("/character-graph/characters/{character_id}", summary="人物图谱：删人（只删人物库与关系，不碰正文）")
+async def graph_delete_character(character_id: int, novel_id: str = Query(...)):
+    from app.services import character_graph as cg
+    return await _graph_db_call(lambda db: cg.delete_character(db, novel_id, character_id))
+
+
+@router.post("/character-graph/relations", summary="人物图谱：加关系（两端不在库自动建并明示）")
+async def graph_create_relation(req: GraphRelationRequest):
+    from app.services import character_graph as cg
+    return await _graph_db_call(lambda db: cg.create_relation(
+        db, str(req.novel_id), req.source, req.target, req.relation_type or "关联",
+        req.description or ""))
+
+
+@router.put("/character-graph/relations/{relation_id}", summary="人物图谱：改关系类型")
+async def graph_update_relation(relation_id: int, req: GraphRelationRequest):
+    from app.services import character_graph as cg
+    fields = {k: getattr(req, k) for k in ("relation_type", "description")
+              if getattr(req, k) is not None}
+    return await _graph_db_call(lambda db: cg.update_relation(
+        db, str(req.novel_id), relation_id, fields))
+
+
+@router.delete("/character-graph/relations/{relation_id}", summary="人物图谱：删关系")
+async def graph_delete_relation(relation_id: int, novel_id: str = Query(...)):
+    from app.services import character_graph as cg
+    return await _graph_db_call(lambda db: cg.delete_relation(db, novel_id, relation_id))
+
+
+@router.post("/character-graph/hide", summary="人物图谱：移除推演识别的人/关系（记抑制不复活）")
+async def graph_hide(req: GraphHideRequest):
+    from app.services import character_graph as cg
+
+    async def _do(db):
+        if req.kind == "person":
+            await cg.hide(db, str(req.novel_id), "person", cg.person_key(req.name))
+        elif req.kind == "relation":
+            await cg.hide(db, str(req.novel_id), "relation",
+                          cg.relation_key(req.source, req.target, req.relation_type))
+        else:
+            raise cg.GraphError("kind 只能是 person 或 relation")
+        return {"hidden": True}
+
+    return await _graph_db_call(_do)
+
+
+@router.post("/character-graph/import", summary="人物图谱：抽取预览确认后入库（同名合并去重）")
+async def graph_import(req: GraphImportRequest):
+    from app.services import character_graph as cg
+    return await _graph_db_call(lambda db: cg.import_extracted(
+        db, str(req.novel_id), req.characters, req.relationships))
+
+
+@router.post("/character-graph/extract", summary="人物图谱：单章 AI 抽人物关系（前端逐章分批，预览确认再入库）")
+async def graph_extract(req: GraphExtractRequest):
+    import asyncio as _asyncio
+
+    from app.services import character_graph as cg
+
+    text = (req.chapter_content or "").strip()
+    if len(text) < 30:
+        raise HTTPException(status_code=400, detail="这一章正文过短（少于 30 字），跳过抽取")
+    from app.core.model_queue import tracked as _mq_tracked
+    try:
+        with _mq_tracked("人物图谱抽取"):
+            result = await _asyncio.wait_for(
+                cg.extract_from_chapter(text, req.chapter_no, req.chapter_title,
+                                        req.known_characters),
+                timeout=120.0,
+            )
+    except _asyncio.TimeoutError:
+        raise HTTPException(status_code=504,
+                            detail="抽取超时：模型 120 秒未返回（可能正被后台任务占用），可稍后重试")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[CharacterGraph] 抽取失败: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"AI 抽取失败：{str(e)[:120]}")
+    return {"code": 0, "message": "success", "data": result}
+
+
 # ==================== 1. 三层细纲与因果蓝图 ====================
 
 @router.get("/three-tier-outline/{novel_id}", summary="获取三层递进细纲蓝图")
@@ -3233,6 +3422,8 @@ async def save_three_tier_outline_endpoint(plan_data: Dict[str, Any]):
     from app.services.three_tier_outline_service import save_three_tier_outline, ThreeTierOutline
     parsed = ThreeTierOutline(**plan_data)
     ok = save_three_tier_outline(parsed)
+    if not ok:
+        raise HTTPException(status_code=500, detail="三层细纲保存失败（落库未成功），请重试")
     return {"code": 0, "message": "success", "data": {"saved": ok}}
 
 
@@ -3799,7 +3990,7 @@ async def analyze_chapter_tension_endpoint(req: ChapterTensionAnalyzeRequest):
         return {"code": 200, "message": "success", "data": report}
     except Exception as e:
         logger.error(f"[HookTension] 单章张力分析失败: {e}", exc_info=True)
-        return {"code": 500, "message": str(e), "data": None}
+        raise HTTPException(status_code=500, detail=f"钩子诊断失败: {e}")
 
 
 @router.get("/hook-tension/diagnose-opening/{novel_id}", summary="黄金前三章联动心电图与首日留存诊断总览")
@@ -3811,7 +4002,7 @@ async def diagnose_opening_three_endpoint(novel_id: str):
         return {"code": 200, "message": "success", "data": res}
     except Exception as e:
         logger.error(f"[HookTension] 黄金三章诊断失败: {e}", exc_info=True)
-        return {"code": 500, "message": str(e), "data": None}
+        raise HTTPException(status_code=500, detail=f"钩子诊断失败: {e}")
 
 
 @router.post("/hook-tension/diagnose-opening", summary="黄金前三章联动心电图与首日留存诊断总览(POST)")
@@ -3826,7 +4017,7 @@ async def diagnose_opening_three_post_endpoint(req: OpeningTensionDiagnoseReques
         return {"code": 200, "message": "success", "data": res}
     except Exception as e:
         logger.error(f"[HookTension] 黄金三章诊断失败: {e}", exc_info=True)
-        return {"code": 500, "message": str(e), "data": None}
+        raise HTTPException(status_code=500, detail=f"钩子诊断失败: {e}")
 
 
 # ============================================================
@@ -4520,18 +4711,24 @@ async def sandbox_consistency_endpoint(req: SandboxConsistencyRequest):
         issues = parsed.get("issues")
         if not isinstance(issues, list):
             issues = []
+        # 模型没给分就如实回 null（前端显示「未评分」），不拿默认 85 冒充体检分数；
+        # 给了非数字也按未评分处理，不让整次体检因分数格式崩掉。
+        try:
+            score = int(float(parsed.get("score")))
+        except (TypeError, ValueError):
+            score = None
         return {
             "code": 0,
             "message": "success",
             "data": {
-                "score": int(parsed.get("score") or 85),
+                "score": score,
                 "summary": str(parsed.get("summary") or "体检完成"),
                 "issues": issues,
             },
         }
     except Exception as e:
         logger.error(f"[Sandbox] AI 一致性体检失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"一致性体检失败：{str(e)[:120]}")
+        raise HTTPException(status_code=503, detail="一致性体检没跑成：模型没返回可读结果（可能超时或格式坏了），请重试；一直失败就换个快模型。")
 
 
 class TimelineExtractRequest(BaseModel):

@@ -115,7 +115,9 @@ const PluginRow: React.FC<{
     onClick={onClick}
     onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
     style={{
-      display: 'flex', alignItems: 'center', gap: dense ? 10 : 12, padding: dense ? '7px 6px' : '12px 6px',
+      // 图标与右侧控件对齐标题行（flex-start），不用 center：
+      // 高卡（多行描述/徽章）时 center 会把图标沉到第三行、标题悬空（careless P1-13）
+      display: 'flex', alignItems: 'flex-start', gap: dense ? 10 : 12, padding: dense ? '7px 6px' : '12px 6px',
       borderBottom: last ? 'none' : '1px solid var(--ds-separator)',
     }}
   >
@@ -176,6 +178,7 @@ const GITHUB_AUTH_LABEL: Record<string, string> = {
 const GitHubPluginCard: React.FC = () => {
   const { message } = App.useApp();
   const [status, setStatus] = useState<GitHubPluginStatus | null>(null);
+  const [statusLoadFailed, setStatusLoadFailed] = useState(false);
   const [busy, setBusy] = useState('');
   const [viewOpen, setViewOpen] = useState(false);
   const [pat, setPat] = useState('');
@@ -195,9 +198,12 @@ const GitHubPluginCard: React.FC = () => {
   const loadStatus = useCallback(async () => {
     try {
       const res = await githubPluginApi.status();
+      if (res?.code !== undefined && res.code !== 0) throw new Error(res?.message || '状态读取失败');
       setStatus(res?.data ?? null);
+      setStatusLoadFailed(false);
     } catch (err) {
       console.warn('[Plugins] GitHub 插件状态加载失败:', err);
+      setStatusLoadFailed(true);
     }
   }, []);
 
@@ -236,6 +242,10 @@ const GitHubPluginCard: React.FC = () => {
     setBusy(key);
     try {
       const res = await fn();
+      if ((res?.code !== undefined && res.code !== 0) || res?.success === false || res?.data?.success === false) {
+        message.error(res?.message || res?.data?.message || '操作失败，请稍后再试');
+        return null;
+      }
       if (res?.data && typeof res.data === 'object' && 'installed' in res.data) {
         setStatus(res.data as GitHubPluginStatus);
       }
@@ -288,7 +298,12 @@ const GitHubPluginCard: React.FC = () => {
           description="借助 GitHub 连接器与 CLI 的混合工作流，完成仓库检查、Pull Request、Issues 与稿件同步。"
           control={(
             <Space size={8}>
-              {!installed ? (
+              {statusLoadFailed && !status ? (
+                <>
+                  <Tag color="error" style={{ margin: 0, fontSize: 10 }}>状态没读到</Tag>
+                  <Button size="small" onClick={() => void loadStatus()}>重试</Button>
+                </>
+              ) : !installed ? (
                 <Button type="primary" size="small" loading={busy === 'install'}
                   data-testid="github-install" onClick={() => void handleInstall()}>
                   ＋安装
@@ -541,6 +556,8 @@ export const PluginsSettingsSection: React.FC = () => {
 
   const [data, setData] = useState<PluginListData>(EMPTY_DATA);
   const [cliTools, setCliTools] = useState<any[]>([]);
+  const [cliProbeError, setCliProbeError] = useState('');
+  const [cliProbeLoading, setCliProbeLoading] = useState(true);
   const [syncingCliId, setSyncingCliId] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
@@ -606,16 +623,22 @@ export const PluginsSettingsSection: React.FC = () => {
 
   useEffect(() => { load(); }, [load]);
 
-  useEffect(() => {
-    client.get('/plugins/cli/status')
-      .then((resp: any) => {
-        const raw = unwrapData(resp);
-        setCliTools(Array.isArray(raw) ? raw : []);
-      })
-      .catch((err: unknown) => {
-        console.warn('[Plugins] 本机 CLI 工具探测失败:', err);
-      });
+  const loadCliTools = useCallback(async () => {
+    setCliProbeLoading(true);
+    try {
+      const resp: any = await client.get('/plugins/cli/status');
+      const raw = unwrapData(resp);
+      setCliTools(Array.isArray(raw) ? raw : []);
+      setCliProbeError('');
+    } catch (err: any) {
+      // 探测失败要上屏明示，不能只打控制台让整块静默消失、冒充「本机没装工具」
+      setCliProbeError(err?.response?.data?.detail || err?.message || '未知错误');
+    } finally {
+      setCliProbeLoading(false);
+    }
   }, []);
+
+  useEffect(() => { loadCliTools(); }, [loadCliTools]);
 
   const builtinExperimental = useMemo(() => data.builtins.filter((b) => b.experimental), [data.builtins]);
 
@@ -1037,6 +1060,35 @@ export const PluginsSettingsSection: React.FC = () => {
       ) : (
         <>
 
+          {/* 已装页签先列已装（careless P1-13）：已安装在最前，内置（可能未装）与高级安装在其后单独分区，不混进已装列表 */}
+          {/* 已安装插件（T-044：每一项都标使用范围 + 一句原因 + 「为什么」判定依据） */}
+          <SectionCard
+            title="已安装插件"
+            extra={<Text type="secondary" style={{ fontSize: 12 }}>{pluginEntries.length} 个 · 已启用 {data.stats.enabled}</Text>}
+          >
+            {pluginEntries.length === 0 ? (
+              <Text type="secondary" style={{ fontSize: 13 }}>还没有安装插件，点右上角「添加插件」开始。</Text>
+            ) : (
+              pluginEntries.map((entry, idx) => (
+                <InstalledPluginRow
+                  key={entry.key}
+                  entry={entry}
+                  toneIndex={idx}
+                  last={idx === pluginEntries.length - 1}
+                  busy={Boolean(entry.record && busyId === entry.record.id)}
+                  translating={Boolean(entry.record && translatingId === entry.record.id)}
+                  spawnAllowed={spawnAllowed}
+                  onToggle={handleToggle}
+                  onUninstall={handleUninstall}
+                  onTranslate={handleTranslate}
+                  onOpenMicro={(slug) => navigate(`/plugins/run/${encodeURIComponent(slug)}`)}
+                  onGotoSkills={() => navigate('/ai/skills')}
+                />
+              ))
+            )}
+          </SectionCard>
+
+
           {/* 内置 GitHub 连接器插件卡（安装/连接/查看） */}
           <GitHubPluginCard />
 
@@ -1099,34 +1151,6 @@ export const PluginsSettingsSection: React.FC = () => {
             </details>
           )}
 
-          {/* 已安装插件（T-044：每一项都标使用范围 + 一句原因 + 「为什么」判定依据） */}
-          <SectionCard
-            title="已安装插件"
-            extra={<Text type="secondary" style={{ fontSize: 12 }}>{pluginEntries.length} 个 · 已启用 {data.stats.enabled}</Text>}
-          >
-            {pluginEntries.length === 0 ? (
-              <Text type="secondary" style={{ fontSize: 13 }}>还没有安装插件，点右上角「添加插件」开始。</Text>
-            ) : (
-              pluginEntries.map((entry, idx) => (
-                <InstalledPluginRow
-                  key={entry.key}
-                  entry={entry}
-                  toneIndex={idx}
-                  last={idx === pluginEntries.length - 1}
-                  busy={Boolean(entry.record && busyId === entry.record.id)}
-                  translating={Boolean(entry.record && translatingId === entry.record.id)}
-                  spawnAllowed={spawnAllowed}
-                  onToggle={handleToggle}
-                  onUninstall={handleUninstall}
-                  onTranslate={handleTranslate}
-                  onOpenMicro={(slug) => navigate(`/plugins/run/${encodeURIComponent(slug)}`)}
-                  onGotoSkills={() => navigate('/ai/skills')}
-                />
-              ))
-            )}
-          </SectionCard>
-
-
           {/* 3. 实验性插件：仅当确实存在实验性项时才展示 */}
           {builtinExperimental.length > 0 ? (
             <SectionCard
@@ -1146,10 +1170,24 @@ export const PluginsSettingsSection: React.FC = () => {
 
 
           {/* 本机 CLI 移到页尾高级折叠（B37）：不占插件主流程，技能同步功能保留 */}
-          {cliTools.length > 0 && (
+          {(
             <details style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
-              <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>高级：本机命令行工具（{cliTools.length} 个已就绪）</summary>
+              <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                高级：本机命令行工具（{cliProbeLoading ? '探测中…' : cliProbeError ? '探测失败' : `${cliTools.length} 个已就绪`}）
+              </summary>
               <div style={{ marginTop: 8 }}>
+              {cliProbeError ? (
+                <div style={{ fontSize: 12, color: 'var(--ds-error, #cf1322)' }}>
+                  本机命令行工具没探测成功（{cliProbeError}），不等于本机没装。
+                  <Button size="small" type="link" loading={cliProbeLoading} onClick={loadCliTools}>重新探测</Button>
+                </div>
+              ) : !cliProbeLoading && cliTools.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)' }}>
+                  本机暂时没探测到可接入的命令行工具；装好对应工具后点
+                  <Button size="small" type="link" loading={cliProbeLoading} onClick={loadCliTools}>重新探测</Button>
+                  即可。
+                </div>
+              ) : null}
               {cliTools.map((cli, idx) => (
                 <PluginRow
                   key={cli.id}
@@ -1175,7 +1213,10 @@ export const PluginsSettingsSection: React.FC = () => {
                         onClick={async () => {
                           setSyncingCliId(cli.id);
                           try {
-                            await client.post('/plugins/cli/sync-skill', { cli_id: cli.id });
+                            const syncRes: any = await client.post('/plugins/cli/sync-skill', { cli_id: cli.id });
+                            if (syncRes?.code !== undefined && syncRes.code !== 0) {
+                              throw new Error(syncRes?.message || '后端没有确认同步成功');
+                            }
                             message.success(`已将 ${cli.name} 技能同步到梨白`);
                             const resp: any = await client.get('/plugins/cli/status');
                             const raw = unwrapData(resp);
@@ -1519,6 +1560,20 @@ const InstalledPluginRow: React.FC<{
   /** 授权可见性：它会在本机跑哪条命令 / 这个权限档允不允许跑 */
   const spawnCommands = pluginSpawnCommands(rec);
   const spawnBlocked = isSpawnBlocked(rec, spawnAllowed);
+  // 徽章去重（careless P1-13）：微插件只留 范围+版本+一个合并的出现位置 pill，
+  // 不再叠「普通包/来源」与四槽位四 pill；来源只认已知映射，空/「—」等占位不渲染空 pill。
+  const microSlug = (rec?.manifest as any)?.microWorkbenchSlug || (rec?.manifest as any)?.micro_workbench_slug;
+  const slotLabels = microSlug
+    ? normalizeSlots((rec?.manifest as any)?.slots).map((s) => MICRO_PLUGIN_SLOT_LABEL[s] || s)
+    : [];
+  const isMicro = slotLabels.length > 0;
+  const versionLabel = rec?.version && !['—', '-', ''].includes(rec.version.trim()) ? rec.version : '';
+  const kindLabel = !isMicro && rec && rec.kind !== 'package' ? (KIND_LABEL[rec.kind] || '') : '';
+  const sourceLabel = !isMicro && rec ? (SOURCE_LABEL[rec.sourceType] || '') : '';
+  const descText = rec ? (rec.description || '').trim() : '';
+  // 正文只留一处：微插件的出现位置已在合并 pill 里，reason 不再复述四槽位；
+  // 描述与 reason 逐字相同也不重复渲染第二遍。
+  const showReason = !isMicro && usability.reason.trim() !== descText;
 
   /** 后端原文只进控制台：界面统一说「请稍后再试」，不回显内部开关名与命令 */
   useEffect(() => {
@@ -1546,16 +1601,15 @@ const InstalledPluginRow: React.FC<{
           <Tag color={PLUGIN_SCOPE_TAG[usability.scope]} style={{ margin: 0, fontSize: 10 }}>
             {usability.label}
           </Tag>
-          {rec?.version && <Tag style={{ margin: 0, fontSize: 10 }}>{rec.version}</Tag>}
-          {rec && <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>{KIND_LABEL[rec.kind] || rec.kind}</Tag>}
-          {rec && <Tag style={{ margin: 0, fontSize: 10 }}>{SOURCE_LABEL[rec.sourceType] || rec.sourceType}</Tag>}
+          {versionLabel && <Tag style={{ margin: 0, fontSize: 10 }}>{versionLabel}</Tag>}
+          {kindLabel && <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>{kindLabel}</Tag>}
+          {sourceLabel && <Tag style={{ margin: 0, fontSize: 10 }}>{sourceLabel}</Tag>}
           {rec?.status === 'registered' && <Tag style={{ margin: 0, fontSize: 10 }}>仅登记</Tag>}
-          {((rec?.manifest as any)?.microWorkbenchSlug || (rec?.manifest as any)?.micro_workbench_slug) &&
-            normalizeSlots((rec?.manifest as any)?.slots).map((s) => (
-              <Tag key={s} color="purple" style={{ margin: 0, fontSize: 10 }}>
-                {MICRO_PLUGIN_SLOT_LABEL[s] || s}
-              </Tag>
-            ))}
+          {isMicro && (
+            <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
+              出现位置：{slotLabels.join('、')}
+            </Tag>
+          )}
           {rec?.status === 'error' && (
             <Tag color={spawnBlocked ? 'orange' : 'red'} style={{ margin: 0, fontSize: 10 }}>
               {spawnBlocked ? '需要本地命令' : '启用失败'}
@@ -1565,8 +1619,10 @@ const InstalledPluginRow: React.FC<{
       )}
       description={(
         <>
-          <div>{rec ? (rec.description || rec.sourceRef || '—') : '—'}</div>
-          <div style={{ marginTop: 2, color: 'var(--ds-text-secondary)' }}>{usability.reason}</div>
+          {descText && descText !== '—' && <div>{descText}</div>}
+          {showReason && (
+            <div style={{ marginTop: descText ? 2 : 0, color: 'var(--ds-text-secondary)' }}>{usability.reason}</div>
+          )}
           {spawnCommands.length > 0 && (
             <div data-testid={`spawn-cmd-${entry.key}`} style={{ marginTop: 4 }}>
               <span style={{ color: 'var(--ds-text-secondary)' }}>会在本机运行：</span>
@@ -1620,7 +1676,8 @@ const InstalledPluginRow: React.FC<{
               <FactLine fact="client" state={usability.facts.clientUi} text="自带界面 —— 装好后重启生效" />
             </div>
           )}
-          {rec && rec.capabilities.length > 0 && (
+          {/* 微插件的能力就是界面本身、纯技能的项数已在 reason 里说过，不再第三遍复述 */}
+          {rec && !isMicro && usability.facts.skillCount === 0 && rec.capabilities.length > 0 && (
             <div style={{ marginTop: 2, opacity: 0.85 }}>
               已启用 {rec.capabilities.length} 项能力
             </div>

@@ -350,6 +350,12 @@ async def get_world_map(
             eid = row[0]
             entity_ids.add(eid)
             position = await _get_entity_position(db, eid, "map")
+            # 批3：坐标缺一不可——x/y 任一为 None 就算没存过位置，
+            # 前端走层级布局；此前 {"x": None} 也下发，前端归一化会算出 NaN。
+            if position and (position.get("x") is None or position.get("y") is None):
+                position = None
+            if not position and row[9] is not None and row[10] is not None:
+                position = {"x": row[9], "y": row[10], "z": None, "pinned": True}
             nodes.append({
                 "id": f"entity:{eid}",
                 "entity_id": eid,
@@ -357,11 +363,12 @@ async def get_world_map(
                 "canonical_name": row[2] or row[1],
                 "type": "location",
                 "summary": row[4] or "",
+                "description": row[5] or row[4] or "",
                 "aliases": _safe_json(row[3], []),
                 "image_url": row[7] or "",
                 "map_layer_id": row[8],
                 "importance": row[11] or 3,
-                "position": position or {"x": row[9], "y": row[10], "z": None, "pinned": bool(row[9])},
+                "position": position,
             })
 
         # 仅空间关系
@@ -443,7 +450,9 @@ async def upsert_entity(
     db = await get_standalone_db()
     try:
         cursor = await db.execute(
-            "SELECT id, locked_by_user, source_chapters, last_seen_chapter FROM world_entities WHERE novel_id = ? AND canonical_name = ?",
+            "SELECT id, locked_by_user, source_chapters, last_seen_chapter, "
+            "properties, summary, description, entity_type, user_confirmed "
+            "FROM world_entities WHERE novel_id = ? AND canonical_name = ?",
             (novel_id, canonical),
         )
         existing = await cursor.fetchone()
@@ -464,6 +473,24 @@ async def upsert_entity(
             if merged_chapters:
                 last_seen_cands.append(merged_chapters[-1])
             merged_last_seen = max(last_seen_cands) if last_seen_cands else None
+            # 批3：properties 合并而非整包覆盖——抽取回写不许冲掉地图清单的
+            # location_type / source_world_setting_id（冲掉后改名同步就断了）；
+            # 用户确认过的地点类型/描述也不被抽取的空值/猜测覆盖。
+            existing_props = _safe_json(existing[4], {})
+            if not isinstance(existing_props, dict):
+                existing_props = {}
+            merged_props = {**existing_props, **(payload.get("properties") or {})}
+            for keep_key in ("location_type", "source_world_setting_id", "source_category"):
+                if existing_props.get(keep_key) and not merged_props.get(keep_key):
+                    merged_props[keep_key] = existing_props[keep_key]
+            user_confirmed = bool(existing[8])
+            next_summary = payload.get("summary", "") or existing[5] or ""
+            next_description = payload.get("description", "") or existing[6] or ""
+            if user_confirmed and existing[6]:
+                next_description = existing[6]
+                next_summary = existing[5] or next_summary
+            # 已确认的地点不被抽取改成别的实体类型（反之亦然）
+            next_type = existing[7] if user_confirmed and existing[7] else entity_type
             await db.execute(
                 """UPDATE world_entities SET
                     entity_type = ?, aliases = ?, summary = ?, description = ?,
@@ -473,11 +500,11 @@ async def upsert_entity(
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?""",
                 (
-                    entity_type,
+                    next_type,
                     json.dumps(payload.get("aliases", []), ensure_ascii=False),
-                    payload.get("summary", ""),
-                    payload.get("description", ""),
-                    json.dumps(payload.get("properties", {}), ensure_ascii=False),
+                    next_summary,
+                    next_description,
+                    json.dumps(merged_props, ensure_ascii=False),
                     payload.get("image_url", ""),
                     payload.get("importance", 3),
                     payload.get("confidence", 1.0),

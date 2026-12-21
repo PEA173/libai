@@ -69,7 +69,7 @@ def _rows(path, sql, args=()):
 @pytest.mark.asyncio
 async def test_金手指逐项落行而不是压成一条(tmp_db):
     req = FromIncubationRequest(
-        title="测试书",
+        title="测试书", description="测试简介：主角在青云城讨生活。",
         gold_finger_fields={
             "mechanism": "灵石即寿命",
             "external_form": "左手掌纹会发光",
@@ -87,7 +87,7 @@ async def test_金手指逐项落行而不是压成一条(tmp_db):
 @pytest.mark.asyncio
 async def test_人设五项补充字段不再丢失(tmp_db):
     req = FromIncubationRequest(
-        title="测试书",
+        title="测试书", description="测试简介：主角在青云城讨生活。",
         characters_fields={
             "protagonist": "「陈默」，冷面毒舌",
             "relationship_dynamics": "与师妹互相利用",
@@ -108,7 +108,7 @@ async def test_人设五项补充字段不再丢失(tmp_db):
 @pytest.mark.asyncio
 async def test_大纲三项补充字段进outlines(tmp_db):
     req = FromIncubationRequest(
-        title="测试书",
+        title="测试书", description="测试简介：主角在青云城讨生活。",
         outline_fields={
             "core_conflict": "主角与宗门的三次对决",
             "payoff_rhythm": "每 3 章一次爽点",
@@ -152,7 +152,7 @@ async def test_空白孵化项目转正式作品被拦截(tmp_db):
     with pytest.raises(HTTPException) as exc:
         await create_novel_from_incubation(req)
     assert exc.value.status_code == 422
-    assert "孵化项目还没有可落地的内容" in str(exc.value.detail)
+    assert "不能创建正式作品" in str(exc.value.detail)
     assert _rows(tmp_db, "SELECT * FROM novels") == [], "拦截时不应写任何书"
 
 

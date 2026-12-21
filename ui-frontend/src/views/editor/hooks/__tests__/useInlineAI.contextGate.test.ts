@@ -17,7 +17,8 @@ describe('buildInlineContext (P0-2)', () => {
     expect(ctx.chapterHeadForPrompt).toBe('');
     expect(ctx.precedingForPrompt).toBe('');
     expect(ctx.contextNote).toContain('仅带选区');
-    expect(ctx.contextNote).toContain('上下文关联已关');
+    expect(ctx.contextNote).toContain('正文前文未带入');
+    expect(ctx.contextNote).toContain('非正文上下文');
   });
 
   it('开：带前文与章首（截断），标注写清字数', () => {
@@ -26,6 +27,14 @@ describe('buildInlineContext (P0-2)', () => {
     expect(ctx.chapterHeadForPrompt.length).toBeLessThanOrEqual(2000);
     expect(ctx.contextBlock).toContain('前文上下文');
     expect(ctx.contextNote).toContain('上下文关联已开');
+  });
+
+  it('开：前文字数按面板设定走，不写死 1500', () => {
+    const ctx = buildInlineContext({ contextEnabled: true, contextCharCount: 5000, selectedText: selected, precedingText: '前'.repeat(6000), chapterHead });
+    expect(ctx.precedingForPrompt.length).toBe(5000);
+    const small = buildInlineContext({ contextEnabled: true, contextCharCount: 500, selectedText: selected, precedingText: preceding, chapterHead });
+    expect(small.precedingForPrompt.length).toBe(500);
+    expect(small.chapterHeadForPrompt.length).toBeLessThanOrEqual(500);
   });
 
   it('默认（未传开关）按关处理：正文不自动进模型', () => {

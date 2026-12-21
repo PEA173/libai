@@ -9,7 +9,7 @@
  */
 
 import { memo, useState, useEffect, useRef, useCallback } from 'react';
-import { Button, Input, Tooltip, message, Space, Segmented } from 'antd';
+import { Button, Input, Tooltip, message, Space, Segmented, Modal } from 'antd';
 import {
   SearchOutlined,
   ArrowUpOutlined,
@@ -57,6 +57,18 @@ function EditorFindReplaceBar({
   const [currentIndex, setCurrentIndex] = useState(-1);
   const [bookMatchSummary, setBookMatchSummary] = useState<{ chapters: number; total: number } | null>(null);
   const [bookBusy, setBookBusy] = useState(false);
+  const [bookScanFailed, setBookScanFailed] = useState(false);
+  const bookScanSeqRef = useRef(0);
+
+  /* 查找栏开着时抑制选区 AI 浮层：跳转匹配会程序化选中正文，
+     不抑制就会弹改写浮层挡字（实测截图）。关栏自动恢复。 */
+  useEffect(() => {
+    if (!open) return;
+    (window as any).__libaiFindReplaceOpen = true;
+    return () => {
+      (window as any).__libaiFindReplaceOpen = false;
+    };
+  }, [open]);
 
   const queryInputRef = useRef<any>(null);
   const replaceInputRef = useRef<any>(null);
@@ -86,6 +98,35 @@ function EditorFindReplaceBar({
 
     return list;
   }, [editor]);
+
+  /* 正文被改动后匹配位置会过期：旧实现只在 query 变化时扫描，
+     开着查找栏改正文再点替换，会按旧位置换错地方。现在监听文档
+     更新重扫（不跳转、不抢焦点），当前序号钳制在新结果内。 */
+  useEffect(() => {
+    if (!open || !editor) return;
+    const onUpdate = () => {
+      if (!query.trim()) return;
+      const found = scanMatches(query);
+      setMatches(found);
+      setCurrentIndex((prev) =>
+        found.length === 0 ? -1 : Math.min(Math.max(prev, 0), found.length - 1),
+      );
+    };
+    editor.on('update', onUpdate);
+    return () => {
+      editor.off('update', onUpdate);
+    };
+  }, [open, editor, query, scanMatches]);
+
+  /** 替换前核对该位置现在还是查找词，防过期位置换错字 */
+  const matchStillValid = (m: MatchPosition): boolean => {
+    if (!editor) return false;
+    try {
+      return editor.state.doc.textBetween(m.from, m.to) === query;
+    } catch {
+      return false;
+    }
+  };
 
   // 当 query 或文档变化时重新扫描
   useEffect(() => {
@@ -128,6 +169,11 @@ function EditorFindReplaceBar({
   const handleReplaceOne = () => {
     if (!editor || matches.length === 0 || currentIndex < 0) return;
     const curr = matches[currentIndex];
+    if (!matchStillValid(curr)) {
+      setMatches(scanMatches(query));
+      message.warning('正文已变化，匹配位置已刷新，请再点一次替换');
+      return;
+    }
     editor.chain().focus().insertContentAt({ from: curr.from, to: curr.to }, replaceText).run();
     onChanged?.();
     // 重新扫描并跳到下一个
@@ -146,6 +192,11 @@ function EditorFindReplaceBar({
   // 全部替换（单事务原子批量替换，避免拆散撤销历史，按一次 Ctrl+Z 即可全部回滚）
   const handleReplaceAll = () => {
     if (!editor || !query.trim() || matches.length === 0) return;
+    if (!matches.every(matchStillValid)) {
+      setMatches(scanMatches(query));
+      message.warning('正文已变化，匹配位置已刷新，请再点一次全部替换');
+      return;
+    }
     const count = matches.length;
     // 从后往前替换，保证前面的 offset 不发生漂移
     const reversed = [...matches].reverse();
@@ -155,6 +206,9 @@ function EditorFindReplaceBar({
     });
     editor.view.dispatch(tr);
     onChanged?.();
+    // 按钮随匹配清零变灰、焦点会丢到 body，Ctrl+Z 就到不了正文；
+    // 焦点还给正文，提示的「按 Ctrl+Z 撤销」才真能用。
+    editor.commands.focus();
     setMatches([]);
     setCurrentIndex(-1);
     message.success(`已全部替换 ${count} 处（按 Ctrl+Z 可一键撤销）`);
@@ -203,6 +257,8 @@ function EditorFindReplaceBar({
       setBookMatchSummary(null);
       return;
     }
+    const seq = ++bookScanSeqRef.current;
+    setBookScanFailed(false);
     const timer = window.setTimeout(() => {
       void client
         .post(`/novel/${encodeURIComponent(novelId)}/replace-all`, {
@@ -211,6 +267,7 @@ function EditorFindReplaceBar({
           dry_run: true,
         })
         .then((res: any) => {
+          if (bookScanSeqRef.current !== seq) return; // 旧请求不覆盖新词结果
           const d = res?.data ?? res;
           setBookMatchSummary({
             chapters: Array.isArray(d?.matched_chapters) ? d.matched_chapters.length : 0,
@@ -218,8 +275,10 @@ function EditorFindReplaceBar({
           });
         })
         .catch((err) => {
+          if (bookScanSeqRef.current !== seq) return;
           console.warn('[FindReplaceBar] 全书搜词失败:', err);
           setBookMatchSummary(null);
+          setBookScanFailed(true);
         });
     }, 300);
     return () => window.clearTimeout(timer);
@@ -227,7 +286,7 @@ function EditorFindReplaceBar({
 
   if (!open) return null;
 
-  const handleBookReplaceAll = async () => {
+  const doBookReplaceAll = async () => {
     if (!novelId || !query.trim() || bookBusy) return;
     setBookBusy(true);
     try {
@@ -255,15 +314,40 @@ function EditorFindReplaceBar({
     }
   };
 
+  /* 全书替换不可 Ctrl+Z 撤销（靠改前快照回滚），执行前必须确认范围；
+     替换词为空等于删掉全书所有命中，必须明说。 */
+  const handleBookReplaceAll = () => {
+    if (!bookMatchSummary || bookMatchSummary.total === 0) return;
+    Modal.confirm({
+      title: '确认全书替换？',
+      content: replaceText
+        ? `将把全书 ${bookMatchSummary.chapters} 章共 ${bookMatchSummary.total} 处「${query}」替换为「${replaceText}」。每章改前自动存快照，可在版本记录里回滚。`
+        : `替换词为空，将删掉全书 ${bookMatchSummary.chapters} 章共 ${bookMatchSummary.total} 处「${query}」。每章改前自动存快照，可在版本记录里回滚。`,
+      okText: '确认替换',
+      okButtonProps: { danger: !replaceText },
+      cancelText: '取消',
+      onOk: () => doBookReplaceAll(),
+    });
+  };
+
   return (
     <div
       role="search"
       aria-label="编辑器查找与替换"
+      onKeyDown={(e) => {
+        // 焦点在查找栏时 Ctrl+Z 默认撤销的是输入框文字，正文替换撤不回；
+        // 明确转给正文撤销栈，提示文案才算数。
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) editor?.chain().focus().redo().run();
+          else editor?.chain().focus().undo().run();
+        }
+      }}
       style={{
         position: 'absolute',
         top: 10,
         right: 28,
-        zIndex: DS_Z.panel,
+        zIndex: DS_Z.sticky,
         display: 'flex',
         flexDirection: 'column',
         gap: 6,
@@ -308,34 +392,36 @@ function EditorFindReplaceBar({
         {query.trim() && (
           <span style={{ fontSize: 11, color: 'var(--ds-text-secondary)', minWidth: 52, textAlign: 'center' }}>
             {scope === 'book'
-              ? bookMatchSummary
-                ? `${bookMatchSummary.chapters}章/${bookMatchSummary.total}处`
-                : '扫描中'
+              ? bookScanFailed
+                ? '扫描失败'
+                : bookMatchSummary
+                  ? `${bookMatchSummary.chapters}章/${bookMatchSummary.total}处`
+                  : '扫描中'
               : matches.length > 0
                 ? `${currentIndex + 1}/${matches.length}`
                 : '无匹配'}
           </span>
         )}
 
-        <Tooltip title="上一个 (Shift+Enter)">
+        <Tooltip title={scope === 'book' ? '全书模式只报总数，逐处跳转请切回本章' : '上一个 (Shift+Enter)'}>
           <Button
             size="small"
             type="text"
             icon={<ArrowUpOutlined />}
             aria-label="上一个匹配"
             onClick={handlePrev}
-            disabled={matches.length === 0}
+            disabled={scope === 'book' || matches.length === 0}
           />
         </Tooltip>
 
-        <Tooltip title="下一个 (Enter)">
+        <Tooltip title={scope === 'book' ? '全书模式只报总数，逐处跳转请切回本章' : '下一个 (Enter)'}>
           <Button
             size="small"
             type="text"
             icon={<ArrowDownOutlined />}
             aria-label="下一个匹配"
             onClick={handleNext}
-            disabled={matches.length === 0}
+            disabled={scope === 'book' || matches.length === 0}
           />
         </Tooltip>
 
@@ -399,7 +485,7 @@ function EditorFindReplaceBar({
                 type="primary"
                 loading={bookBusy}
                 disabled={!bookMatchSummary || bookMatchSummary.total === 0}
-                onClick={() => void handleBookReplaceAll()}
+                onClick={handleBookReplaceAll}
                 style={{ fontSize: 12, padding: '0 8px' }}
               >
                 全书替换（先存快照）

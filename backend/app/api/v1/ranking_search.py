@@ -159,14 +159,16 @@ async def _search_local_db(query: str, platform: str, limit: int = 30) -> list[d
         async with aiosqlite.connect(str(CRAWLER_DB_PATH)) as db:
             db.row_factory = aiosqlite.Row
 
-            # 模糊匹配书名或作者名
-            like_query = f"%{query}%"
+            # 模糊匹配书名或作者名（%/_/\ 是 LIKE 通配符，用户搜「%」
+            # 不许变成全表匹配；转义后按字面搜）
+            _esc = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_query = f"%{_esc}%"
             rows = await db.execute(
                 """SELECT book_id, name, author, category, sub_category, words, status,
                           platform, heat, cover_url, description, rank, rank_type, gender,
                           weekly_clicks, collection_count, updated_at, last_chapter_title
                    FROM ranking_books
-                   WHERE (name LIKE ? OR author LIKE ?) AND platform = ?
+                   WHERE (name LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\') AND platform = ?
                    ORDER BY heat DESC
                    LIMIT ?""",
                 (like_query, like_query, platform, limit)
@@ -223,6 +225,9 @@ async def search_ranking_books_and_authors(
     - 作者画像：并行获取（总超时3s）
     - 搜索结果缓存5分钟
     """
+    query = (query or "").strip()
+    if not query:
+        return {"success": True, "results": [], "author_metadata": {}}
     cache_key = f"{platform}:{query}"
     cached = _cache_get(cache_key)
     if cached:
@@ -233,9 +238,16 @@ async def search_ranking_books_and_authors(
         local_book_ids = set()
 
         # 1. 第一轨：本地数据库精确检索保底（<5ms，永远执行）
+        def _canon(bid: str) -> str:
+            s = str(bid or "").strip()
+            for _pfx in ("fanqie_", "qidian_", "jjwxc_", "qimao_", "faloo_", "yanyan_", "zhihu_yanyan_"):
+                if s.startswith(_pfx):
+                    return s[len(_pfx):]
+            return s
+
         local_books = await _search_local_db(query, platform)
         for book in local_books:
-            local_book_ids.add(book["platform_book_id"])
+            local_book_ids.add(_canon(book["platform_book_id"]))
             results.append(book)
 
         # 2. 主实时通道：番茄 App 端搜索协议（明文、零 PUA、无需浏览器）
@@ -270,7 +282,7 @@ async def search_ranking_books_and_authors(
 
         # 合并番茄 App 端实时结果（优先放在结果中，去重）
         for book in app_search_books:
-            bid = book.get("platform_book_id", "")
+            bid = _canon(book.get("platform_book_id", ""))
             if bid and bid not in local_book_ids:
                 results.append(book)
                 local_book_ids.add(bid)
@@ -295,7 +307,7 @@ async def search_ranking_books_and_authors(
 
         # 合并nyxz188结果
         for book in (nyxz_books or []):
-            bid = book.get("platform_book_id", "")
+            bid = _canon(book.get("platform_book_id", ""))
             if bid and bid not in local_book_ids:
                 book_title = (book.get("title") or "").strip()
                 book_author = (book.get("author") or "").strip()

@@ -32,7 +32,6 @@ import {
   Badge,
   Modal,
   Collapse,
-  Dropdown,
 } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
 import { panelWidth } from '@/design-system/layout/panelBounds';
@@ -78,6 +77,7 @@ import {
   type FusionSourceDigestItem,
 } from '@/api/fusion';
 import { FUSION_TEXT_BUDGET, isFusionCreationSkill } from './fusionSourceScope';
+import { dispatchFusionPreparing, FUSION_REOPEN_PICKER_EVENT } from './fusionLaunch';
 import { createInspirationFromFusion } from '@/api/inspirationBox';
 import type { IncubationProject, ProjectBlueprint, IncubationStageKey } from '@/types/incubation';
 
@@ -216,6 +216,21 @@ function buildMarketCognitionParams(
   };
 }
 
+/** 会话行身份：源书 + 聊天阶段 + 已挑定，同名方案也能分清是哪次 */
+export function fusionSessionMetaText(s: {
+  source_titles?: string[]; chat_stage?: string; picked_title?: string;
+}): string {
+  const stageLabel: Record<string, string> = {
+    direction: '定方向中', candidates: '候选待挑', expansion: '扩写中',
+    blueprint: '出蓝图中', done: '聊天已完成',
+  };
+  const parts: string[] = [];
+  if (s.source_titles?.length) parts.push(`源书：${s.source_titles.map((t) => `《${t}》`).join('、')}`);
+  if (s.chat_stage && stageLabel[s.chat_stage]) parts.push(stageLabel[s.chat_stage]);
+  if (s.picked_title) parts.push(`已挑《${s.picked_title}》`);
+  return parts.join(' · ');
+}
+
 /** 保存时间说人话：「刚刚保存 / 3 小时前保存 / 2 天前保存」，不摆秒级时间戳 */
 function relativeSavedText(value?: string | null): string {
   if (!value) return '尚未保存';
@@ -260,6 +275,7 @@ export default function FusionWorkspace({
     versions,
     saveStatus,
     saveErrorMsg,
+    chatStage,
   } = fusionStore;
 
   const [activeTab, setActiveTab] = useState(embedded ? 'blueprint' : 'assets');
@@ -278,6 +294,12 @@ export default function FusionWorkspace({
   const [smeltPreparing, setSmeltPreparing] = useState(false);
   // 防止「开始熔炼」连点重复发消息
   const launchingRef = useRef(false);
+  // 准备失败后在 AI 面板点「重新选书」：重开选书弹窗（已选草稿保留，可改范围重试）
+  useEffect(() => {
+    const onReopen = () => setBookPickerOpen(true);
+    window.addEventListener(FUSION_REOPEN_PICKER_EVENT, onReopen);
+    return () => window.removeEventListener(FUSION_REOPEN_PICKER_EVENT, onReopen);
+  }, []);
   // 后台预热市场认知数据包：点击「开始熔炼」时直接取用，不让榜单检索阻塞 AI 启动
   const marketPrefetchRef = useRef<{
     key: string;
@@ -404,6 +426,21 @@ export default function FusionWorkspace({
     void ensureMarketPrefetch(marketCognitionKey, marketCognitionParams);
   }, [session?.id, marketCognitionKey]);
 
+  // 页签↔聊天联动刷新：聊天在面板里推进阶段后，页签进度条同步
+  // （挂载/切会话即拉；窗口聚焦 + 10 秒轮询兜底，聊天轮次结束无专属事件）
+  useEffect(() => {
+    if (!session?.id) return;
+    void fusionStore.loadChatStage();
+    const t = window.setInterval(() => void fusionStore.loadChatStage(), 10_000);
+    const onFocus = () => void fusionStore.loadChatStage();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener('focus', onFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.id]);
+
   // 超长源书（超过直达预算）后台预取提炼骨架：点「开始熔炼」时命中带骨架，不再阻塞
   useEffect(() => {
     if (!session?.id || !digestCacheKey) return;
@@ -512,9 +549,22 @@ export default function FusionWorkspace({
     }
     launchingRef.current = true;
     setSmeltPreparing(true);
+    // 点击即打开统一 AI 面板显示准备进度，长准备（Skill/市场数据）不再堵在按钮转圈上
+    dispatchFusionPreparing({
+      phase: 'preparing',
+      text: mode === 'discuss' ? '正在准备讨论上下文…' : '正在准备源书与熔炼上下文…',
+      books: sourceBooks.map((b) => b.title),
+    });
     try {
       const skill = await resolveSessionSkillFor(session);
-      if (!skill.ok) return;
+      if (!skill.ok) {
+        dispatchFusionPreparing({
+          phase: 'failed',
+          text: '挂载的 Skill 读取失败或正文为空，熔炼未开始。请更换或取消挂载 Skill 后重试。',
+          books: sourceBooks.map((b) => b.title),
+        });
+        return;
+      }
       let chapterAttachments:
         | Array<{
             bookId: string;
@@ -620,6 +670,11 @@ export default function FusionWorkspace({
     totalSourceChars?: number;
   }) => {
     setBookPickerOpen(false);
+    dispatchFusionPreparing({
+      phase: 'preparing',
+      text: '源书已落库，正在打开熔炼会话…',
+      books: (meta?.books ?? []).map((b) => b.title),
+    });
     void (async () => {
       await fusionStore.openSession(id);
       onSessionChange?.(id);
@@ -810,6 +865,11 @@ export default function FusionWorkspace({
                     >
                       <Space size={6} style={{ minWidth: 0 }}>
                         <Text ellipsis style={{ fontSize: 12.5, maxWidth: 320 }}>{s.name}</Text>
+                        {fusionSessionMetaText(s) && (
+                          <Text type="secondary" ellipsis style={{ fontSize: 11.5, maxWidth: 360 }}>
+                            {fusionSessionMetaText(s)}
+                          </Text>
+                        )}
                         {s.current_version && <Tag style={{ margin: 0, fontSize: 11 }}>{s.current_version}</Tag>}
                         {s.status === 'completed' && <Tag color="green" style={{ margin: 0, fontSize: 11 }}>已完成</Tag>}
                       </Space>
@@ -833,7 +893,7 @@ export default function FusionWorkspace({
           </Card>
         ) : (
           <>
-            <Card style={{ marginTop: 16, borderColor: 'var(--ds-primary)' }}>
+            <Card style={{ marginTop: 16, borderColor: 'var(--ds-border)', boxShadow: 'var(--ds-shadow-card)' }}>
               <Space wrap>
                 <Button type="primary" size="large" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
                   选参考书开始
@@ -899,7 +959,7 @@ export default function FusionWorkspace({
                     >
                       <List.Item.Meta
                         title={<Space><Text strong>{s.name}</Text>{s.status === 'completed' && <Tag color="green">已完成</Tag>}</Space>}
-                        description={`${relativeSavedText(s.saved_at || s.updated_at)}${s.current_version ? ` · 当前版本 ${s.current_version}` : ''}`}
+                        description={[fusionSessionMetaText(s), relativeSavedText(s.saved_at || s.updated_at), s.current_version ? `当前版本 ${s.current_version}` : ''].filter(Boolean).join(' · ')}
                       />
                     </List.Item>
                   )}
@@ -957,7 +1017,8 @@ export default function FusionWorkspace({
           onChange={(v) => void handleSkillChange(v)}
           placeholder="挂载创作 Skill（可选）"
           optionFilterProp="label"
-          style={{ width: 200 }}
+          style={{ width: 340, maxWidth: '100%' }}
+          popupMatchSelectWidth={false}
           options={skillOptions}
         />
       </Tooltip>
@@ -976,7 +1037,7 @@ export default function FusionWorkspace({
 
   /* ===== 渲染：有会话（工作台主体） ===== */
   return (
-    <div style={embedded ? { padding: '4px 0 8px' } : { padding: 24 }}>
+    <div style={embedded ? { padding: '4px 0 12px' } : { padding: 24 }}>
       {/* 顶部：紧凑状态与操作栏 */}
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px', marginBottom: 8, minWidth: 0 }}>
         <Tooltip title={session.name}>
@@ -995,7 +1056,8 @@ export default function FusionWorkspace({
           </Button>
         )}
         {!embedded && skillSelectNode}
-        {!embedded && (
+        {/* 进度条已带同入口，顶栏只在进度读不到时兜底，避免同屏双入口 */}
+        {!embedded && !chatStage && (
           <Button
             size="small"
             type="primary"
@@ -1014,19 +1076,9 @@ export default function FusionWorkspace({
             注入当前孵化项目
           </Button>
         )}
-        {/* 批4C 重复入口合并：选书/选素材卡同为「添加素材」，收进一个下拉 */}
-        <Dropdown
-          menu={{
-            items: [
-              { key: 'books', label: '选参考书' },
-              { key: 'cards', label: '选素材卡' },
-            ],
-            onClick: ({ key }) => (key === 'books' ? setBookPickerOpen(true) : setMeltPickerOpen(true)),
-          }}
-          trigger={['click']}
-        >
-          <Button size="small" icon={<PlusOutlined />}>添加素材</Button>
-        </Dropdown>
+        <Button size="small" icon={<PlusOutlined />} onClick={() => setBookPickerOpen(true)}>
+          选参考书
+        </Button>
         <Button size="small" icon={<HistoryOutlined />} onClick={() => setVersionsOpen(true)}>
           版本
         </Button>
@@ -1074,6 +1126,14 @@ export default function FusionWorkspace({
         )}
       </div>
 
+      {/* 聊天熔炼进度同步到页签（状态/跳转互通） */}
+      {/* 单一入口：内嵌模式只留下方快捷栏按钮（按状态变文案），进度条不再带同义按钮；
+          非内嵌无快捷栏，进度条按钮是唯一入口。 */}
+      <FusionChatProgress
+        opening={smeltPreparing}
+        onOpenChat={embedded ? undefined : () => void triggerOpenAIPanel('smelt', quickPrompt)}
+        onReadSources={() => void triggerOpenAIPanel('discuss', '先把还没通读完的源书逐本通读完（用 read_fusion_source_chapter 读满选定章节范围），读完再继续熔炼，不要跳过。')}
+      />
       {/* 生成进度：每一步都来自后端 stage 事件（真实事件，不是前端演的） */}
       <GenerationRunPanel />
 
@@ -1105,6 +1165,7 @@ export default function FusionWorkspace({
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <Input
               size="small"
+              style={{ flex: 1, minWidth: 0 }}
               value={quickPrompt}
               disabled={smeltPreparing}
               onChange={(e) => setQuickPrompt(e.target.value)}
@@ -1119,6 +1180,7 @@ export default function FusionWorkspace({
               type="primary"
               icon={<RobotOutlined />}
               loading={smeltPreparing}
+              style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
               onClick={() => {
                 void triggerOpenAIPanel(quickPrompt.trim() ? 'discuss' : 'smelt', quickPrompt);
                 setQuickPrompt('');
@@ -1126,7 +1188,11 @@ export default function FusionWorkspace({
             >
               {smeltPreparing
                 ? smeltPreparingText
-                : (quickPrompt.trim() ? '带要求熔炼' : '开始 AI 熔炼')}
+                : quickPrompt.trim()
+                  ? '带要求熔炼'
+                  : chatStage?.started
+                    ? '回 AI 面板继续熔炼'
+                    : '开始 AI 熔炼'}
             </Button>
           </div>
 
@@ -1139,7 +1205,7 @@ export default function FusionWorkspace({
                 key: 'details',
                 label: (
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    查看源书素材与原创检查（素材池 {selectedAssetCount}/{session.assets.length}）
+                    查看源书素材与原创检查（已选源书素材 {selectedAssetCount}/{session.assets.length} 份）
                   </Text>
                 ),
                 children: (
@@ -1338,6 +1404,103 @@ function RunStepIcon({ state }: { state: FusionRunStep['state'] }) {
   if (state === 'running') return <LoadingOutlined />;
   if (state === 'done') return <Text type="success"><CheckCircleOutlined /></Text>;
   return <Text type="danger"><CloseCircleOutlined /></Text>;
+}
+
+/* ===== AI 聊天熔炼进度（页签↔聊天联动） =====
+ * 聊天是熔炼主线（方向→候选→挑定扩写→蓝图），阶段真值在后端
+ * fusion_stage_state；本条把聊天进度同步到页签，用户不用猜做到哪、
+ * 也不必把页签里三条手动路径当成必须再走一遍。 */
+export const FUSION_CHAT_STAGES = [
+  { key: 'direction', label: '定方向' },
+  { key: 'candidates', label: '列候选' },
+  { key: 'expansion', label: '挑定扩写' },
+  { key: 'blueprint', label: '出蓝图' },
+  { key: 'done', label: '已完成' },
+] as const;
+
+export function FusionChatProgress({ onOpenChat, opening, onReadSources }: {
+  onOpenChat?: () => void;
+  opening?: boolean;
+  /** 一键让 AI 先通读未读完的源书（警告旁直接给动作，不让用户自己找） */
+  onReadSources?: () => void;
+}) {
+  const chatStage = useFusionStore((st) => st.chatStage);
+  const decisions = useFusionStore((st) => st.session?.decisions ?? []);
+  if (!chatStage) return null;
+  const started = chatStage.started;
+  const idx = started ? FUSION_CHAT_STAGES.findIndex((x) => x.key === chatStage.stage) : -1;
+  return (
+    <div
+      data-testid="fusion-chat-progress"
+      style={{
+        display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 10px',
+        padding: '8px 12px', marginBottom: 10, borderRadius: 8,
+        border: '1px solid var(--ds-border)', background: 'var(--ds-surface-secondary)',
+        fontSize: 12.5,
+      }}
+    >
+      <Text strong style={{ fontSize: 12.5 }}>AI 聊天熔炼</Text>
+      {started ? (
+        <>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            {FUSION_CHAT_STAGES.map((st, i) => (
+              <span key={st.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                {i > 0 && <span style={{ color: 'var(--ds-text-tertiary)' }}>→</span>}
+                <Tag
+                  color={i === idx ? 'blue' : i < idx ? 'green' : undefined}
+                  style={{ margin: 0, fontSize: 11.5, opacity: i > idx ? 0.55 : 1 }}
+                >
+                  {i < idx ? '✓ ' : ''}{st.label}
+                </Tag>
+              </span>
+            ))}
+          </span>
+          {chatStage.picked_title && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              已挑定{chatStage.picked_no > 0 ? `候选 ${chatStage.picked_no}` : ''}《{chatStage.picked_title}》
+            </Text>
+          )}
+          {decisions.length > 0 && (
+            <Text type="secondary" style={{ fontSize: 12 }}>页签已拍板 {decisions.length} 条</Text>
+          )}
+          {chatStage.coverage_missing.length > 0 && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text type="warning" style={{ fontSize: 12, fontFamily: 'inherit' }}>
+                还有 {chatStage.coverage_missing.length} 本源书 AI 没通读完：
+              </Text>
+              {chatStage.coverage_missing.map((item) => (
+                <Tag key={item} color="orange" style={{ margin: 0, fontSize: 11.5, fontFamily: 'inherit', whiteSpace: 'normal' }}>
+                  {item}
+                </Tag>
+              ))}
+              {onReadSources && (
+                <Button size="small" loading={opening} onClick={onReadSources}>
+                  让 AI 先通读源书
+                </Button>
+              )}
+            </span>
+          )}
+        </>
+      ) : (
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          还没开始：点下方「开始 AI 熔炼」，AI 会先通读源书、问方向、列候选让你挑；进度会同步显示在这里。
+        </Text>
+      )}
+      {onOpenChat && (
+        <Button
+          size="small"
+          type={started ? 'default' : 'primary'}
+          icon={<RobotOutlined />}
+          loading={opening}
+          data-testid="fusion-chat-progress-open"
+          onClick={onOpenChat}
+          style={{ marginLeft: 'auto' }}
+        >
+          {started ? '回 AI 面板继续熔炼' : '打开 AI 面板熔炼'}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 function GenerationRunPanel() {
@@ -1600,7 +1763,7 @@ function AssetPoolTab() {
 
       {/* 紧凑素材列表行（取代旧版双层嵌套大卡片） */}
       {assets.length === 0 ? (
-        <EmptyState size="compact" icon="library" title="暂无素材" description="可点击上方「补充素材」「重新选书」或「选素材卡」加入。" />
+        <EmptyState size="compact" icon="library" title="暂无素材" description="可点击上方「选参考书」加入。" />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {assets.map((a) => {
@@ -2043,7 +2206,7 @@ function DiscussBlock({ operator, need, onNeedChange }: {
 function BlueprintTab() {
   const {
     session: s, blueprint: bp, generating, adopting, adopt,
-    generateStream, updateBlueprintFields, incubate, materialize,
+    generateStream, updateBlueprintFields, incubate, materialize, chatStage,
   } = useFusionStore();
   const navigate = useNavigate();
   const assets = (s?.assets ?? []).filter((a) => a.selected);
@@ -2121,6 +2284,7 @@ function BlueprintTab() {
   };
 
   const [incubating, setIncubating] = useState(false);
+  const [materializing, setMaterializing] = useState(false);
   const handleIncubate = async () => {
     if (incubating) return; // 防双击重复建项目
     const { isLoaded, loadProjects, createProject, updateProject, projects } = useIncubationStore.getState();
@@ -2178,14 +2342,31 @@ function BlueprintTab() {
   };
 
   const handleMaterialize = async () => {
-    const res = await materialize();
-    if (res?.novel_id) {
-      navigate(`/chapters/${res.novel_id}`);
+    if (materializing) return; // 落地最长 120s，无 loading 时双击=重复请求
+    setMaterializing(true);
+    try {
+      const res = await materialize();
+      if (res?.novel_id) {
+        navigate(`/chapters/${res.novel_id}`);
+      }
+    } finally {
+      setMaterializing(false);
     }
   };
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
+      {/* 聊天已挑定时先说清状态，别让用户滚过三张手动卡才看到（复测D） */}
+      {!bp && chatStage?.started && chatStage.stage !== 'direction' && (
+        <EmptyState
+          size="compact"
+          icon="lightbulb"
+          title={chatStage.picked_title
+            ? `聊天里已挑定《${chatStage.picked_title}》，方案还没落到本页`
+            : '聊天熔炼已在推进，方案还没落到本页'}
+          description="不用在本页从头再走一遍：回 AI 面板继续扩写/出蓝图即可；下方三条是手动备选路径，想自己生成时再用。生成后仍需作者逐项确认。"
+        />
+      )}
       {/* 第一阶段：自动拆书提纯 + 3 套带评分原创方向比选 */}
       <Card
         size="small"
@@ -2210,7 +2391,7 @@ function BlueprintTab() {
       >
         <Space direction="vertical" style={{ width: '100%' }} size="small">
           <Text type="secondary" style={{ fontSize: 12 }}>
-            无需手工拆书：AI 自动从已选源书中剥离「可借鉴通用技巧」与「必须舍弃的独有设定」，给出 3 套带评分的原创融合方向，点选后即刻展开完整蓝图与前 10 章骨架。
+            无需手工拆书：AI 自动从已选源书中剥离「可借鉴通用技巧」与「必须舍弃的独有设定」，给出 3 套原创融合方向（结构分只算完备度+可执行度−来源重合，不是商业潜力预测），点选后即刻展开完整蓝图与前 10 章骨架。这是手动备选路；主线候选制（8-12 个候选挑 1 个扩写）在上方 AI 面板。
           </Text>
 
           {deconstruction.length > 0 && (
@@ -2276,7 +2457,7 @@ function BlueprintTab() {
                     title={
                       <Space size={6}>
                         <Tag color={idx === 0 ? 'gold' : 'blue'} style={{ margin: 0, fontWeight: 700 }}>
-                          {cand.score}分
+                          结构分 {cand.score}
                         </Tag>
                         <Text strong ellipsis style={{ maxWidth: 150 }}>《{cand.title}》</Text>
                       </Space>
@@ -2367,7 +2548,9 @@ function BlueprintTab() {
 
       {/* 方案模块（14 个结构化字段） */}
       {!bp ? (
-        <EmptyState size="compact" icon="lightbulb" title="尚未生成方案" description="先「和 AI 讨论」逐条拍板，再点「生成融合方案」；AI 建议生成后仍需作者逐项确认。" />
+        chatStage?.started && chatStage.stage !== 'direction' ? null : (
+          <EmptyState size="compact" icon="lightbulb" title="尚未生成方案" description="主线是 AI 聊天熔炼（上方进度条）；也可以先「和 AI 讨论」逐条拍板，再点「生成融合方案」。AI 建议生成后仍需作者逐项确认。" />
+        )
       ) : (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           {bp.status === 'adopted' ? (
@@ -2400,8 +2583,8 @@ function BlueprintTab() {
                 {(bp.legacy_seed_json as Record<string, unknown> | undefined)?.incubation_project_id
                   ? '打开孵化项目' : '进入孵化'}
               </Button>
-              <Button type="primary" disabled={bp.status !== 'adopted'} onClick={() => void handleMaterialize()}>
-                落地成书
+              <Button type="primary" loading={materializing} disabled={materializing || bp.status !== 'adopted'} onClick={() => void handleMaterialize()}>
+                {materializing ? '落地成书中…' : '落地成书'}
               </Button>
               {bp.status !== 'adopted' && (
                 <Text type="secondary" style={{ fontSize: 12 }}>
@@ -2785,8 +2968,15 @@ function OriginalityTab() {
     r === 'high' ? '高风险' : r === 'medium' ? '中风险' : r === 'low' ? '低风险' : r || '—';
 
   const openAIOriginalityCheck = async (suggestions?: string[]) => {
+    dispatchFusionPreparing({ phase: 'preparing', text: '正在准备原创度体检上下文…' });
     const skill = await resolveSessionSkillFor(session);
-    if (!skill.ok) return;
+    if (!skill.ok) {
+      dispatchFusionPreparing({
+        phase: 'failed',
+        text: '挂载的 Skill 读取失败或正文为空，原创度体检未开始。请更换或取消挂载 Skill 后重试。',
+      });
+      return;
+    }
     const books = Array.from(
       new Map(
         (session?.assets ?? [])

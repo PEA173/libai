@@ -91,18 +91,22 @@ export const ChapterEditorStyles: React.FC<ChapterEditorStylesProps> = React.mem
         background: var(--ds-neutral-900); color: var(--ds-neutral-50);
         border-color: var(--ds-border-inverse);
       }
-      /* B1 标题自然化：眉题静态行 + 无边框章名，hover 淡底、focus accent 细线 */
-      .ds-chapter-eyebrow {
-        text-align: center; font-size: 13px; letter-spacing: 0.35em;
-        text-indent: 0.35em; opacity: 0.55; margin-bottom: 6px;
-        background: none; border: none; padding: 2px 8px; cursor: pointer;
-        color: inherit; font-family: inherit; border-radius: 6px;
+      /* 标题一行式（番茄作家后台同款）：第 X 章 + 章名输入 + 字数/30，
+         靠左与正文左边缘对齐；章号点开仍是移动章节弹窗 */
+      .ds-chapter-title-row {
+        display: flex; align-items: center; gap: 10px; margin-bottom: 18px;
       }
-      .ds-chapter-eyebrow:hover { background: var(--ds-accent-soft); opacity: 0.85; }
+      .ds-chapter-eyebrow {
+        flex: none; font-size: 20px; font-weight: 600; line-height: 1.4;
+        opacity: 0.75; background: none; border: none; padding: 4px 2px;
+        cursor: pointer; color: inherit; font-family: inherit; border-radius: 6px;
+        white-space: nowrap;
+      }
+      .ds-chapter-eyebrow:hover { background: var(--ds-accent-soft); opacity: 1; }
       .ds-chapter-title-input.ant-input {
-        text-align: center; font-size: 24px; font-weight: 600; line-height: 1.4;
+        text-align: left; font-size: 20px; font-weight: 600; line-height: 1.4;
         color: inherit; background: transparent !important; border: none !important; border-radius: 6px;
-        border-bottom: 1px solid transparent !important; padding: 4px 12px; box-shadow: none;
+        border-bottom: 1px solid transparent !important; padding: 4px 8px; box-shadow: none;
         font-family: var(--ds-editor-font-family, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif);
         -webkit-text-stroke: 0;
       }
@@ -110,10 +114,11 @@ export const ChapterEditorStyles: React.FC<ChapterEditorStylesProps> = React.mem
       .ds-chapter-title-input.ant-input:focus {
         background: transparent !important; border-bottom-color: var(--ds-accent) !important; box-shadow: none;
       }
-      /* 空章名不催填：placeholder 只在 hover/focus 时显形 */
-      .ds-chapter-title-input.ant-input::placeholder { color: currentColor; opacity: 0; }
-      .ds-chapter-title-input.ant-input:hover::placeholder,
-      .ds-chapter-title-input.ant-input:focus::placeholder { opacity: 0.4; }
+      .ds-chapter-title-input.ant-input::placeholder { color: currentColor; opacity: 0.35; font-weight: 400; }
+      .ds-chapter-title-count {
+        flex: none; font-size: 12px; opacity: 0.45; white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
       .ds-editor-scroll {
         background: var(--ds-canvas-secondary);
       }

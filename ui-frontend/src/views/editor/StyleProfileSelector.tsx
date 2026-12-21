@@ -7,8 +7,10 @@ const { Text } = Typography;
 
 interface StyleProfileSelectorProps {
   theme: ThemeColors;
-  open: boolean;
-  onClose: () => void;
+  /** 菜单合并：风格配置并入「策略与洗稿」面板，embedded 时内嵌渲染、不弹浮层、选完不关闭 */
+  embedded?: boolean;
+  open?: boolean;
+  onClose?: () => void;
   activeStyleProfile: StyleProfile | null;
   setActiveStyleProfileState: (v: StyleProfile | null) => void;
   setActiveStyleProfile: (id: string | null) => void;
@@ -16,20 +18,22 @@ interface StyleProfileSelectorProps {
 
 export default function StyleProfileSelector({
   theme,
+  embedded,
   open,
   onClose,
   activeStyleProfile,
   setActiveStyleProfileState,
   setActiveStyleProfile,
 }: StyleProfileSelectorProps) {
-  if (!open) return null;
+  if (!embedded && !open) return null;
+  const closeAfterSelect = () => { if (!embedded) onClose?.(); };
 
   const presetPacks = getPresetStylePacks();
   const dynamicProfiles = getStyleProfiles();
 
   return (
     <div
-      style={{
+      style={embedded ? undefined : {
         position: 'fixed',
         top: 0,
         left: 0,
@@ -41,12 +45,12 @@ export default function StyleProfileSelector({
         alignItems: 'center',
         justifyContent: 'center',
       }}
-      onClick={onClose}
+      onClick={embedded ? undefined : onClose}
     >
       <div
         style={{
-          width: 560,
-          maxHeight: '78vh',
+          width: embedded ? '100%' : 560,
+          maxHeight: embedded ? undefined : '78vh',
           background: theme.cardBg,
           borderRadius: 12,
           border: `1px solid ${theme.border}`,
@@ -61,7 +65,7 @@ export default function StyleProfileSelector({
           style={{
             padding: '16px 20px',
             borderBottom: `1px solid ${theme.border}`,
-            display: 'flex',
+            display: embedded ? 'none' : 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
           }}
@@ -82,7 +86,7 @@ export default function StyleProfileSelector({
             ✕
           </button>
         </div>
-        <div style={{ flex: 1, overflow: 'auto', padding: '12px 20px' }}>
+        <div style={{ flex: 1, overflow: embedded ? 'visible' : 'auto', padding: embedded ? '4px 0' : '12px 20px' }}>
           {/* 无风格选项 */}
           <div
             style={{
@@ -97,7 +101,7 @@ export default function StyleProfileSelector({
             onClick={() => {
               setActiveStyleProfile(null);
               setActiveStyleProfileState(null);
-              onClose();
+              closeAfterSelect();
               message.success('已关闭风格配置');
             }}
           >
@@ -128,7 +132,7 @@ export default function StyleProfileSelector({
                 onClick={() => {
                   setActiveStyleProfile(profile.id);
                   setActiveStyleProfileState(profile);
-                  onClose();
+                  closeAfterSelect();
                   message.success(`已应用风格：${profile.name}`);
                 }}
                 title={profile.overallStyleSummary}
@@ -169,7 +173,7 @@ export default function StyleProfileSelector({
               onClick={() => {
                 setActiveStyleProfile(profile.id);
                 setActiveStyleProfileState(profile);
-                onClose();
+                closeAfterSelect();
                 message.success(`已应用风格配置：${profile.name}`);
               }}
             >

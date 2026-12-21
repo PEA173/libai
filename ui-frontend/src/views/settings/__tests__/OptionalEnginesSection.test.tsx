@@ -44,6 +44,7 @@ const makeEngine = (over: Partial<OptionalEngineStatus> = {}): OptionalEngineSta
   available: false,
   availabilitySource: 'missing',
   installPath: 'G:/app/data/engines/ollama',
+  missingFiles: [],
   percent: 0,
   downloadedBytes: 0,
   totalBytes: 0,
@@ -81,8 +82,8 @@ describe('OptionalEnginesSection', () => {
     renderSection();
     expect(await screen.findByText('未下载 · 约 35 MB')).toBeInTheDocument();
     expect(screen.getByText('未下载 · 约 145 MB')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /一键下载安装（约 35 MB）/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /一键下载安装（约 145 MB）/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /一键补齐（约 35 MB）/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /一键补齐（约 145 MB）/ })).toBeInTheDocument();
     expect(screen.queryByText('已可用')).not.toBeInTheDocument();
   });
 
@@ -90,7 +91,7 @@ describe('OptionalEnginesSection', () => {
     mockFetch.mockResolvedValue([makeEngine(), libreoffice()]);
     mockInstall.mockResolvedValue(makeEngine({ state: 'downloading', percent: 3 }));
     renderSection();
-    const btn = await screen.findByRole('button', { name: /一键下载安装（约 35 MB）/ });
+    const btn = await screen.findByRole('button', { name: /一键补齐（约 35 MB）/ });
     await userEvent.click(btn);
     await waitFor(() => expect(mockInstall).toHaveBeenCalledWith('ollama'));
     expect(await screen.findByText(/下载中/)).toBeInTheDocument();
@@ -130,6 +131,75 @@ describe('OptionalEnginesSection', () => {
     expect(await screen.findAllByText('已可用')).toHaveLength(2);
     expect(screen.getByText(/已复用系统已安装的版本/)).toBeInTheDocument();
     expect(screen.getByText(/已下载并可用（无需重启梨白）/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /一键下载安装/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /一键补齐/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('OptionalEnginesSection 新增三项', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockInstall.mockReset();
+  });
+
+  it('视觉/cloudflared/浏览器未装：明示缺什么与体积（GB 展示），给一键补齐', async () => {
+    mockFetch.mockResolvedValue([
+      makeEngine({
+        id: 'vision', title: '本地视觉模型（llama 视觉）', approxSizeMb: 2650,
+        missingFiles: ['mmproj 视觉投影文件（约 0.8 GB）'],
+      }),
+      makeEngine({
+        id: 'cloudflared', title: '公网隧道组件（cloudflared）', approxSizeMb: 53,
+        missingFiles: ['cloudflared 隧道二进制（约 53 MB，官方 v2026.11.2）'],
+      }),
+      makeEngine({
+        id: 'browser', title: '浏览器内核（Playwright Chromium）', approxSizeMb: 310,
+        missingFiles: ['Chromium 内核（约 200 MB）', 'Chromium 无头壳 Headless Shell（约 110 MB）'],
+      }),
+    ]);
+    renderSection();
+    expect(await screen.findByText('未下载 · 约 2.6 GB')).toBeInTheDocument();
+    expect(screen.getByText(/缺：mmproj 视觉投影文件/)).toBeInTheDocument();
+    expect(screen.getByText(/缺：cloudflared 隧道二进制/)).toBeInTheDocument();
+    expect(screen.getByText(/缺：Chromium 内核.*无头壳/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /一键补齐（约 2\.6 GB）/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /一键补齐（约 53 MB）/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /一键补齐（约 310 MB）/ })).toBeInTheDocument();
+    expect(screen.queryByText('已可用')).not.toBeInTheDocument();
+  });
+
+  it('视觉已下载但缺 llama-server：已下载·待就绪 + 缺件明示 + 可重试补齐，不假装已可用', async () => {
+    mockFetch.mockResolvedValue([
+      makeEngine({
+        id: 'vision', title: '本地视觉模型（llama 视觉）', approxSizeMb: 2650,
+        state: 'installed', installed: true, available: false,
+        availabilitySource: 'downloaded',
+        missingFiles: ['llama-server 引擎二进制（随包内置，缺失请修复/重装梨白）'],
+      }),
+    ]);
+    renderSection();
+    expect(await screen.findByText('已下载 · 待就绪')).toBeInTheDocument();
+    expect(screen.getByText(/缺：llama-server 引擎二进制/)).toBeInTheDocument();
+    expect(screen.queryByText('已可用')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /一键补齐/ })).toBeInTheDocument();
+  });
+
+  it('浏览器下载中与 cloudflared 失败重试四态', async () => {
+    mockFetch.mockResolvedValue([
+      makeEngine({
+        id: 'browser', title: '浏览器内核（Playwright Chromium）', approxSizeMb: 310,
+        state: 'downloading', percent: 55,
+        downloadedBytes: 110 * 1024 * 1024, totalBytes: 200 * 1024 * 1024,
+        message: '正在下载Chromium 内核… 110 / 200 MB',
+      }),
+      makeEngine({
+        id: 'cloudflared', title: '公网隧道组件（cloudflared）', approxSizeMb: 53,
+        state: 'failed', error: '下载失败：哈希校验不通过',
+        missingFiles: ['cloudflared 隧道二进制（约 53 MB，官方 v2026.11.2）'],
+      }),
+    ]);
+    renderSection();
+    expect(await screen.findByText('下载中 55%')).toBeInTheDocument();
+    expect(screen.getByText(/哈希校验不通过/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /重试下载（约 53 MB）/ })).toBeInTheDocument();
   });
 });

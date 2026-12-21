@@ -152,6 +152,19 @@ describe('P1-1 选区浮层分组与互斥', () => {
     expect(screen.getByText('存进设定库')).toBeTruthy();
     expect(screen.getByText('设为禁用词')).toBeTruthy();
   });
+  it('收藏为灵感走宿主回调（带书名/章节出处），浮层不裸调接口丢出处', async () => {
+    const onSaveToInspiration = vi.fn(async () => {});
+    render(<InlineAIPopup {...baseProps} onSaveToInspiration={onSaveToInspiration} />);
+    fireEvent.click(screen.getByTestId('inline-ai-more-toggle'));
+    await act(async () => { fireEvent.click(screen.getByText('收藏为灵感')); });
+    expect(onSaveToInspiration).toHaveBeenCalledWith('一段选中的文字');
+  });
+  it('没有永远打不开的「创建设定」死子菜单，存设定只留沉淀弹窗一个入口', () => {
+    render(<InlineAIPopup {...baseProps} />);
+    fireEvent.click(screen.getByTestId('inline-ai-more-toggle'));
+    expect(screen.queryByText('创建设定')).toBeNull();
+    expect(screen.getByTestId('inline-ai-lore-sinker')).toBeTruthy();
+  });
   it('Esc 关闭事件收起浮层', () => {
     render(<InlineAIPopup {...baseProps} />);
     expect(screen.getByTestId('inline-ai-popup')).toBeTruthy();

@@ -471,7 +471,10 @@ export const HongguoSignalPanel: React.FC = () => {
           motif: toStr(asRaw(r.card).motif),
         };
       }).filter((c) => c.card_id > 0));
-    } catch { /* 旧后端无此端点时不展示 */ }
+    } catch {
+      // 读不到已存选题卡不许静默装作「没有卡」：明说读取失败（卡可能还在库里）
+      setBasketError('已存灵感篮选题卡读取失败，暂时看不到已存的卡（不等于没有）；稍后刷新重试。');
+    }
   }, []);
 
   const deleteSavedCard = useCallback(async (cardId: number) => {
@@ -755,7 +758,7 @@ export const HongguoSignalPanel: React.FC = () => {
                 连接入口在页面顶栏「连接短剧创作者账号」
               </span>
               <Button size="small" onClick={() => void recheck()}>
-                已连接，重新检查
+                连接后点此重新检查
               </Button>
             </span>
           </div>

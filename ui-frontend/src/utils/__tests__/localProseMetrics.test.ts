@@ -13,7 +13,7 @@ describe('localProseMetrics', () => {
     expect(res.redlineTotalCount).toBe(0);
   });
 
-  it('能精准识别高 AI 套话密度并拉低人手写感分', () => {
+  it('能精准识别高 AI 套话密度并拉低通顺度分', () => {
     const aiText = [
       '空气仿佛凝固了一般，林尘深吸一口气，眼中闪过一丝不易察觉的寒芒。',
       '他嘴角勾起一抹冷笑，心中涌起一股难以言喻的情绪，不由自主地握紧了拳头。',
@@ -26,7 +26,7 @@ describe('localProseMetrics', () => {
     expect(res.humanScore!).toBeLessThan(70);
   });
 
-  it('自然参差句长与适度对话的正文获得较高人手写感分', () => {
+  it('自然参差句长与适度对话的正文获得较高通顺度分', () => {
     const humanText = [
       '门撞开了。',
       '老周拎着半壶冷酒，门槛也没跨，先拿脚尖把地上那张泛黄的欠条踢到桌底。',
@@ -37,7 +37,8 @@ describe('localProseMetrics', () => {
     ].join('\n');
     const res = analyzeLocalProseMetrics(humanText);
     expect(res.humanScore).not.toBeNull();
-    expect(res.humanScore!).toBeGreaterThanOrEqual(78);
+    expect(res.humanScore!).toBeGreaterThanOrEqual(75);
+    expect(res.humanScore!).toBeLessThanOrEqual(88); // 封顶：没毛病也不给 93
     expect(res.clicheTotalCount).toBe(0);
     expect(res.dialoguePercent).toBeGreaterThan(20);
     expect(res.gradeLabel).toBe('自然');
@@ -66,5 +67,27 @@ describe('localProseMetrics', () => {
     expect(s3.stageLabel).toBe('已达首秀');
     expect(s3.completedAll).toBe(true);
     expect(s3.percent).toBe(100);
+  });
+});
+
+describe('通顺度诚实口径（2026-12-21 校准）', () => {
+  const mediocre = Array.from({ length: 8 }, () =>
+    '他走进了房间里面，看了看周围的环境情况，心里想着今天发生的事情，觉得有些不太对劲的地方需要仔细想想。',
+  ).join('\n');
+  it('平庸复读文本落在 50–65，不再 90+', () => {
+    const res = analyzeLocalProseMetrics(mediocre);
+    expect(res.humanScore!).toBeGreaterThanOrEqual(50);
+    expect(res.humanScore!).toBeLessThanOrEqual(65);
+    expect(res.scoreLabel).toContain('非质量分');
+  });
+  it('红线命中必须扣分并列出命中词', () => {
+    const clean = analyzeLocalProseMetrics(mediocre);
+    const dirty = analyzeLocalProseMetrics(mediocre + '\n他听说有人在搞网络赌博平台和洗钱渠道。');
+    expect(dirty.redlineTotalCount).toBe(2);
+    expect(dirty.redlinePenalty).toBe(28);
+    expect(dirty.humanScore!).toBeLessThan(clean.humanScore! - 15);
+    expect(dirty.redlineHits.map((h) => h.word)).toEqual(
+      expect.arrayContaining(['网络赌博平台', '洗钱渠道']),
+    );
   });
 });

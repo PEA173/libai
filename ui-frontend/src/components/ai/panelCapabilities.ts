@@ -3,8 +3,8 @@
  *
  * 口径（2026-12-19 用户纠正）：AI 面板只有一个（GlobalAIAssistant），
  * 全局 / 孵化 / 创作是同一面板切换上下文，不是三处独立面板。旧创作面板
- * views/editor/AIChatPanel.tsx 已无生产引用（死文件，标注废弃待删），
- * 本清单不再指向它——此前 parity 测试逐条断言死文件 import 共享件，
+ * 旧创作面板 views/editor/AIChatPanel.tsx 已于 2026-12-20 死代码清理批删除，
+ * 本清单不指向它——此前 parity 测试逐条断言死文件 import 共享件，
  * 给的是假保证，上下文切换漏接（如全局写脑洞没合同）测不出来。
  *
  * 用法：
@@ -121,8 +121,8 @@ export const AI_PANEL_CAPABILITIES: readonly AiPanelCapabilitySpec[] = [
   {
     key: 'model-effort',
     name: '模型 + 思考强度',
-    // 真实现 AiPanelModelBar 在 AiPanelAnatomy；ModelEffortControl.tsx
-    // 只是转出口且零生产引用（已标废弃），清单不再指向它。
+    // 真实现 AiPanelModelBar 在 AiPanelAnatomy；旧转出口 ModelEffortControl.tsx
+    // 已于 2026-12-20 死代码清理批删除，清单不指向它。
     owner: 'components/ai/AiPanelAnatomy.tsx',
     importFrom: [
       '@/components/ai/AiPanelAnatomy',

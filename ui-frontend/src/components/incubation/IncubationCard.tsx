@@ -62,7 +62,9 @@ export function genreSummaryText(project: IncubationProject): string {
 export function sourcesSummary(project: IncubationProject): string {
   if (!project.selected_sources.length) return '';
   return project.selected_sources
-    .map((k) => CREATION_SOURCE_MAP[k]?.title || k)
+    // inspiration_ideation 是两条路径共用的工作台容器（①自由发散 ②百书熔炼），
+    // 建项目时默认就带它；卡片直接写「百书熔炉」会把没选熔炼的项目也说成熔炼。
+    .map((k) => (k === 'inspiration_ideation' ? '自由发散 / 百书熔炼' : CREATION_SOURCE_MAP[k]?.title || k))
     .join(' + ');
 }
 
@@ -83,6 +85,23 @@ export function formatRelativeTime(iso: string): string {
   if (dayDiff === 1) return `昨天 ${hhmm}`;
   if (dayDiff > 1 && dayDiff < 30) return `${dayDiff} 天前`;
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`;
+}
+
+/** 身份行：长篇/短篇 · 第几步阶段 · 建于时间——同名「新建孵化项目」靠这行分清 */
+export function identityLineText(project: IncubationProject): string {
+  const kind = project.blueprint?.story_length === 'short' ? '短篇' : '长篇';
+  const items = railItemsForProject(project);
+  const idx = railIndexForProject(project);
+  const stage = items[idx]?.label || currentStageText(project);
+  const created = formatRelativeTime(project.created_at);
+  const parts = [kind, `${idx + 1}/${items.length} ${stage}`];
+  if (created) {
+    // 同小时建的同名卡相对时间一模一样，补时刻才分得清（复测D）
+    const d = new Date(project.created_at);
+    const clock = Number.isNaN(d.getTime()) ? '' : ` ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    parts.push(`建于${created}${/分钟前|小时前|刚刚/.test(created) ? clock : ''}`);
+  }
+  return parts.join(' · ');
 }
 
 /**
@@ -165,7 +184,8 @@ export const IncubationCard: React.FC<IncubationCardProps> = ({
   const railItems = railItemsForProject(project);
   const railIndex = railIndexForProject(project);
   const railDone = project.status === 'completed_linked';
-  const secondLine = [genre, sources].filter(Boolean).join(' · ');
+  // 部分未选也明说：只选了来源时不能只剩「百书熔炉」让人猜频道（复测D）
+  const secondLine = [genre || '未选频道分类', sources || '未选创作来源'].join(' · ');
   const nextText = nextActionText(project);
 
   const handleNext = (e: React.MouseEvent) => {
@@ -270,20 +290,27 @@ export const IncubationCard: React.FC<IncubationCardProps> = ({
             );
           })}
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 5 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: `repeat(${railItems.length}, minmax(0, 1fr))`, marginTop: 5 }}>
           {railItems.map((item, i) => (
             <span
               key={item.key}
               style={{
-                fontSize: 11,
+                textAlign: i === 0 ? 'left' : i === railItems.length - 1 ? 'right' : 'center',
+                fontSize: 10,
                 fontWeight: i === railIndex ? 600 : 400,
                 color: i === railIndex
                   ? 'var(--ds-accent)'
                   : item.hasContent || railDone
                     ? 'var(--ds-text-secondary)'
                     : 'var(--ds-text-tertiary)',
-                whiteSpace: 'nowrap',
+                lineHeight: 1.25,
+                minWidth: 0,
+                padding: '0 1px',
+                // 标签整词不拆，避免「核心人设与/冲突」孤字换行（复测D）
+                wordBreak: 'keep-all',
+                overflowWrap: 'normal',
               }}
+              title={item.label}
             >
               {item.label}
             </span>
@@ -308,17 +335,25 @@ export const IncubationCard: React.FC<IncubationCardProps> = ({
             <ProjectStatusBadge status={project.status} archived={archived} completeStageDone={project.stage_progress?.complete === 'completed'} />
           </div>
 
-          {/* 第二行：频道 · 分类 · 来源（来源并入，不单独占行） */}
-          {secondLine && (
-            <div
-              style={{
-                marginTop: 5, fontSize: 12, color: 'var(--ds-text-secondary)',
-                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              }}
-            >
-              {secondLine}
-            </div>
-          )}
+          {/* 身份行常驻：类型 · 阶段 · 建于（同名卡靠它区分） */}
+          <div
+            data-testid="incubation-card-identity"
+            style={{
+              marginTop: 5, fontSize: 12, color: 'var(--ds-text-secondary)',
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}
+          >
+            {identityLineText(project)}
+          </div>
+          {/* 第二行：频道 · 分类 · 来源；都没选时明说未选，不留空白让人猜 */}
+          <div
+            style={{
+              marginTop: 2, fontSize: 12, color: 'var(--ds-text-tertiary)',
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}
+          >
+            {secondLine}
+          </div>
 
           {/* 简介两行省略 */}
           {introExcerpt && (
@@ -356,7 +391,7 @@ export const IncubationCard: React.FC<IncubationCardProps> = ({
         }}
       >
         <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', whiteSpace: 'nowrap' }}>
-          {formatRelativeTime(project.updated_at)}
+          {formatRelativeTime(project.updated_at) ? `更新 ${formatRelativeTime(project.updated_at)}` : ''}
         </span>
         <button
           type="button"

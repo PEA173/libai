@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { Tooltip } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import type { CoverPlatformPresetSpec, CoverStylePreset } from '../../api/cover';
-import { COVER_PRESET_PLATFORM_ORDER, coverPresetPlatformShortName } from '../../views/cover/coverPlatformSpecs';
+import { COVER_PRESET_PLATFORM_GROUPS, COVER_PRESET_PLATFORM_ORDER, coverPresetPlatformShortName } from '../../views/cover/coverPlatformSpecs';
 
 export type StylePresetLike = CoverStylePreset & { visual?: string; usage?: string };
 
@@ -476,6 +476,9 @@ export interface StylePresetPickerProps {
   onChange: (id: string) => void;
   defaultExpanded?: boolean;
   disabled?: boolean;
+  /** 预设加载失败原因；给了就明示失败，不再一直显示「加载中」 */
+  loadError?: string;
+  onRetryLoad?: () => void;
 }
 
 export function StylePresetPicker({
@@ -484,6 +487,8 @@ export function StylePresetPicker({
   onChange,
   defaultExpanded = false,
   disabled = false,
+  loadError = '',
+  onRetryLoad,
 }: StylePresetPickerProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [query, setQuery] = useState('');
@@ -500,6 +505,11 @@ export function StylePresetPicker({
     const hasPlatform = list.some((p) => Boolean(p.platform_id));
     if (!hasPlatform) return [];
     const map = new Map<string, { id: string; shortName: string; name: string; spec?: CoverPlatformPresetSpec; items: CoverStylePreset[] }>();
+    // 7 个可导出平台常驻成标签：后端暂时没给某平台预设（如 17K/纵横）也要看得见、点得开，
+    // 明示暂无预设，而不是整组静默消失让人以为不支持这个平台。
+    for (const g of COVER_PRESET_PLATFORM_GROUPS) {
+      if (g.exportable) map.set(g.id, { id: g.id, shortName: g.shortName, name: g.name, items: [] });
+    }
     for (const p of list) {
       const pid = p.platform_id || 'custom';
       if (!map.has(pid)) {
@@ -510,6 +520,9 @@ export function StylePresetPicker({
           spec: p.platform_spec,
           items: [],
         });
+      } else if (!map.get(pid)!.spec && p.platform_spec) {
+        map.get(pid)!.spec = p.platform_spec;
+        if (p.platform_name) map.get(pid)!.name = p.platform_name;
       }
       map.get(pid)!.items.push(p);
     }
@@ -824,8 +837,23 @@ export function StylePresetPicker({
       </button>
 
       {list.length === 0 && (
-        <div data-testid="style-preset-empty" style={{ marginTop: 6, fontSize: 11, color: 'var(--ds-text-secondary)' }}>
-          风格预设加载中，请稍候
+        <div data-testid="style-preset-empty" style={{ marginTop: 6, fontSize: 11, color: loadError ? 'var(--ds-error)' : 'var(--ds-text-secondary)' }}>
+          {loadError ? (
+            <>
+              风格预设没加载出来（{loadError}），不是没有预设。
+              {onRetryLoad && (
+                <button type="button" onClick={onRetryLoad} style={{ marginLeft: 6, padding: '1px 8px', borderRadius: 6, border: '1px solid var(--ds-border)', background: 'var(--ds-surface)', color: 'var(--ds-accent)', cursor: 'pointer', fontSize: 11 }}>
+                  重新加载
+                </button>
+              )}
+            </>
+          ) : '风格预设加载中，请稍候'}
+        </div>
+      )}
+
+      {list.length > 0 && !q && currentGroup && currentGroup.items.length === 0 && (
+        <div data-testid="style-preset-group-empty" style={{ marginTop: 6, fontSize: 11, color: 'var(--ds-text-secondary)' }}>
+          {currentGroup.name}暂时没有专属风格预设；导出尺寸和体积仍按该平台规格走，可以先用其它平台的预设或手动排版。
         </div>
       )}
 

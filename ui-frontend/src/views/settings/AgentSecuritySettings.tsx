@@ -3,7 +3,7 @@ import { App, Button, Card, Popconfirm, Radio, Space, Switch, Tag, Typography } 
 import { LockOutlined } from '@ant-design/icons';
 import client from '../../api/client';
 import { WorkspaceRootSection } from '../../components/settings/WorkspaceRootSection';
-import { AssistantModeSettings } from './AssistantModeSettings';
+import { AssistantModeSettings, RagSwitchSettings } from './AssistantModeSettings';
 import {
   PERMISSION_PICKER_ORDER,
   PERMISSION_TIER_DESCRIPTIONS,
@@ -109,8 +109,14 @@ export const AgentSecuritySettings: React.FC = () => {
   const switchMode = useCallback(async (nextMode: PermissionTier, successText?: string) => {
     setSaving(true);
     try {
-      await client.post('/settings/ai-write-permission', { mode: nextMode });
-      setGlobalMode(nextMode);
+      const res: any = await client.post('/settings/ai-write-permission', { mode: nextMode });
+      const payload = res?.data?.data ?? res?.data ?? res;
+      // 后端失败时回 success:false（HTTP 仍 200）：不查就报「已切换」是假成功
+      if (res?.success === false || payload?.success === false || (payload?.mode && payload.mode !== nextMode)) {
+        message.error(res?.message || payload?.message || '切换失败，后台没有确认新档位');
+        return;
+      }
+      setGlobalMode((payload?.mode as PermissionTier) || nextMode);
       window.dispatchEvent(new CustomEvent('agent-permission-changed', { detail: { mode: nextMode } }));
       message.success(successText || `已切换：${permissionTierLabel(nextMode)}`);
     } catch {
@@ -141,9 +147,13 @@ export const AgentSecuritySettings: React.FC = () => {
     try {
       const res: any = await client.post('/settings/ai-write-permission/revoke-tool', { tool });
       const data = res?.data?.data ?? res?.data ?? {};
+      if (res?.success === false || data?.success === false) {
+        message.error(res?.message || data?.message || '撤销失败，后台没有确认');
+        return;
+      }
       if (Array.isArray(data.allowed_tools)) setAllowedTools(data.allowed_tools.map(String));
       else setAllowedTools((prev) => prev.filter((t) => t !== tool));
-      message.success(`已撤销「${tool}」的永久允许`);
+      message.success(data.revoked === '' ? `「${tool}」本来就不在永久允许名单里` : `已撤销「${tool}」的永久允许`);
     } catch {
       message.error('撤销失败，请稍后再试');
     } finally {
@@ -283,6 +293,10 @@ export const AgentSecuritySettings: React.FC = () => {
             </Space>
           )}
         </div>
+      </Card>
+
+      <Card size="small" style={{ marginTop: 16 }}>
+        <RagSwitchSettings />
       </Card>
 
       <details

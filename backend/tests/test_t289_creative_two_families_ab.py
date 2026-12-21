@@ -134,7 +134,7 @@ TIMELINE_ROWS = [
 
 #: 表全集键（SELECT * ⇒ 一行就是整张表的列）
 TRAJ_ROW_KEYS = frozenset({
-    "id", "novel_id", "item_name", "description", "current_holder", "current_location",
+    "id", "novel_id", "item_id", "item_name", "description", "current_holder", "current_location",
     "status", "first_chapter", "last_chapter", "timeline", "created_at", "updated_at",
 })
 TIMELINE_BASE_KEYS = frozenset({
@@ -500,20 +500,20 @@ def test_b_trajectories_read_absolute(build_arm) -> None:
     trajs = body["data"]["trajectories"]
     assert body["data"]["total"] == len(trajs) == 2
 
-    # 行键集合是表全集（SELECT * ⇒ 12 列），少一列就红
+    # 行键集合是表全集（SELECT * ⇒ 13 列，含 item_id 关联列），少一列就红
     assert_row_keys("item-trajectories/list", trajs, TRAJ_ROW_KEYS)
 
     # 排序契约 + 逐字段绝对值
     assert [row["item_name"] for row in trajs] == ["断魂剑", "听雪灯"], "ORDER BY updated_at DESC"
     assert_exact("traj[0]", trajs[0], {
-        "id": trajs[0]["id"], "novel_id": str(NOVEL_ID), "item_name": "断魂剑",
+        "id": trajs[0]["id"], "novel_id": str(NOVEL_ID), "item_id": None, "item_name": "断魂剑",
         "description": "斩魂之刃", "current_holder": "林寒", "current_location": "剑冢",
         "status": "active", "first_chapter": "1", "last_chapter": "3",
         "timeline": TRAJ_ROWS[0][7], "created_at": "2026-05-01T00:00:01",
         "updated_at": "2026-05-01T00:00:03",
     })
     assert_exact("traj[1]", trajs[1], {
-        "id": trajs[1]["id"], "novel_id": str(NOVEL_ID), "item_name": "听雪灯",
+        "id": trajs[1]["id"], "novel_id": str(NOVEL_ID), "item_id": None, "item_name": "听雪灯",
         "description": "照见旧事", "current_holder": "沈砚", "current_location": "城南",
         "status": "lost", "first_chapter": "2", "last_chapter": "4",
         "timeline": "[]", "created_at": "2026-05-01T00:00:02",

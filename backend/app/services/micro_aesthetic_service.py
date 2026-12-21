@@ -42,8 +42,11 @@ class MicroAestheticService:
         if not text or not text.strip():
             return {
                 "character_count": 0,
+                "active_character_count": 0,
                 "dialogue_total": 0,
-                "homogeneity_score": 0.0,
+                # 无对白数据：不评分（None），不拿 0/满分冒充已测（P0-3）
+                "homogeneity_score": None,
+                "data_status": "insufficient_dialogue",
                 "character_profiles": {},
                 "pair_comparisons": [],
                 "warnings": []
@@ -126,10 +129,11 @@ class MicroAestheticService:
                             f"【声音千人一面预警】角色「{s1}」与「{s2}」对白模式高度雷同（相似度 {pair_sim}%），平均句长与语气起伏几乎完全一致，缺乏角色口吻反差。"
                         )
         
-        # 整体同质化指数
+        # 整体同质化指数：无可比对白对（说话人<2 或每人台词<2）时不评分，
+        # 不得据此判「性格反差明显」或给满分（P0-3：0 位说话人判反差明显）。
         avg_homogeneity = (
             round(sum(c["similarity_percentage"] for c in pair_comparisons) / len(pair_comparisons), 1)
-            if pair_comparisons else 0.0
+            if pair_comparisons else None
         )
 
         return {
@@ -137,6 +141,7 @@ class MicroAestheticService:
             "active_character_count": len(active_speakers),
             "dialogue_total": len(matches),
             "homogeneity_score": avg_homogeneity,
+            "data_status": "ok" if pair_comparisons else "insufficient_dialogue",
             "character_profiles": profiles,
             "pair_comparisons": pair_comparisons,
             "warnings": warnings
@@ -339,7 +344,7 @@ class MicroAestheticService:
         # - 段首撞车扣分（最高扣 25 分）
         score = 100.0
 
-        if d_res["homogeneity_score"] > 80.0:
+        if d_res["homogeneity_score"] is not None and d_res["homogeneity_score"] > 80.0:
             score -= (d_res["homogeneity_score"] - 80.0) * 1.5
         
         score -= min(35.0, s_res["isomorphism_rate"] * 0.7)
@@ -347,6 +352,16 @@ class MicroAestheticService:
         score -= min(15.0, len(e_res["abnormal_freq_openers"]) * 4.0)
 
         final_score = max(10.0, round(score, 1))
+        # 分数口径（P0-3）：对白维度无数据时该维不评分，综合分只是句式/段首
+        # 两维的部分分，封顶 89 不给满分/优秀；正文太短三维都测不准时整体不评分。
+        dialogue_unscored = d_res.get("data_status") != "ok"
+        score_status = "ok"
+        if dialogue_unscored:
+            final_score = min(final_score, 89.0)
+            score_status = "partial_dialogue_unscored"
+        if len((text or "").strip()) < 50 and dialogue_unscored:
+            final_score = None
+            score_status = "insufficient_data"
 
         # 生成可操作的去同质化建议
         suggestions = []
@@ -359,7 +374,13 @@ class MicroAestheticService:
 
         return {
             "aesthetic_score": final_score,
-            "level": "excellent" if final_score >= 85 else ("good" if final_score >= 70 else "warning"),
+            "score_status": score_status,
+            "score_note": "句段节奏启发式分（对白同质/句式同构/段首复现），与本地文风体检、AI 审稿分不同维度，不可直接比较，非过签预测",
+            "level": (
+                "unscored" if final_score is None
+                else "excellent" if final_score >= 85 and score_status == "ok"
+                else "good" if final_score >= 70 else "warning"
+            ),
             "dialogue_analysis": d_res,
             "syntax_analysis": s_res,
             "leading_echo_analysis": e_res,

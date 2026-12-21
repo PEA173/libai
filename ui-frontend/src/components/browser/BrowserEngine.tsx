@@ -91,6 +91,8 @@ import {
   saveVaultCredential,
 } from './credentialAutofill';
 import OmniboxSuggestions from './OmniboxSuggestions';
+import { ExtensionToolbarButtons } from './extensions/ExtensionToolbarButtons';
+import { openUrlInSystemBrowser } from './openInSystemBrowser';
 import ElectronWebview, { type WebviewController } from './ElectronWebview';
 import { PageCrumbBar } from '@/components/layout/WorkbenchToolbar';
 import { useEditorTabsStore } from '@/stores/useEditorTabsStore';
@@ -115,6 +117,7 @@ import {
   BROWSER_TIP_HISTORY,
   BROWSER_TIP_HOME,
   BROWSER_TIP_MORE,
+  BROWSER_TIP_OPEN_EXTERNAL,
   BROWSER_TIP_READER,
   BROWSER_TIP_RELOAD,
   BROWSER_TIP_RESPONSIVE,
@@ -1248,17 +1251,23 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
       .catch(() => message.error('复制网址失败'));
   }, [state?.url, address]);
 
-  const openInSystemBrowser = useCallback(() => {
+  const [openingExternal, setOpeningExternal] = useState(false);
+  const openInSystemBrowser = useCallback(async () => {
     const cur = state?.url || address;
-    if (!cur || cur === 'about:blank') {
-      message.warning('当前为新标签页，无法在外部浏览器中打开');
+    if (!cur || cur === 'about:blank' || cur.startsWith('about:')) {
+      message.warning('先打开一个网页，才能用系统浏览器打开当前页');
       return;
     }
-    webBrowserApi
-      .openExternal(cur)
-      .then(() => message.success('已调用外部系统默认浏览器打开'))
-      .catch((err) => message.error(`打开失败: ${err?.message || err}`));
-  }, [state?.url, address]);
+    if (openingExternal) return;
+    setOpeningExternal(true);
+    try {
+      const result = await openUrlInSystemBrowser(cur);
+      if (result.ok) message.success('已用系统默认浏览器打开当前页');
+      else message.error(result.error);
+    } finally {
+      setOpeningExternal(false);
+    }
+  }, [state?.url, address, openingExternal]);
 
   /* 全局快捷键监听（对标 Chrome / Edge 核心按键） */
   useEffect(() => {
@@ -1379,13 +1388,6 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
       icon: <ReloadOutlined />,
       label: '强制重新加载 (Ctrl+F5)',
       onClick: () => reload(true),
-    },
-    {
-      key: 'open-external',
-      icon: <ExportOutlined />,
-      label: '在外部浏览器中打开 (Edge / Chrome)',
-      disabled: isBlank,
-      onClick: openInSystemBrowser,
     },
     {
       key: 'copy-url',
@@ -2011,6 +2013,24 @@ export default function BrowserEngine({ sessionId, initialUrl = '', onTitleChang
             onClose={() => setSuggestionsOpen(false)}
           />
         </div>
+
+        {/* 浏览器扩展：已启用且有弹窗的图标排地址栏右边 + 管理入口（网页版明示只在桌面版可用） */}
+        <ExtensionToolbarButtons />
+
+        {/* 用系统浏览器打开当前页：可见按钮（唯一入口，不再藏更多菜单）；扩展/登录在那边更全时的逃生口 */}
+        <Tooltip title={isBlank ? '先打开一个网页，才能用系统浏览器打开当前页' : BROWSER_TIP_OPEN_EXTERNAL}>
+          <Button
+            type="text"
+            size="small"
+            aria-label={BROWSER_TIP_OPEN_EXTERNAL}
+            title={BROWSER_TIP_OPEN_EXTERNAL}
+            data-testid="browser-btn-open-external"
+            icon={<ExportOutlined />}
+            loading={openingExternal}
+            disabled={isBlank}
+            onClick={() => void openInSystemBrowser()}
+          />
+        </Tooltip>
 
         {/* 网页内查找按钮 */}
         <Tooltip title={browserTip(BROWSER_TIP_FIND, 'Ctrl+F')}>

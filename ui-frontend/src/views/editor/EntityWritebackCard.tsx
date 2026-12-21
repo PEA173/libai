@@ -30,16 +30,37 @@ export interface EntityWritebackCardProps {
 const CHAR_KEY = (c: ExtractedCharacter) => `c:${c.name}`;
 const WORLD_KEY = (w: ExtractedWorldNode) => `w:${w.name}`;
 
+// 去重合并：同一人物/设定出现两次只留一条，标注提及次数，避免重复回写
+function dedupeMerge<T extends { name: string }>(items: T[]): (T & { mentions: number })[] {
+  const map = new Map<string, T & { mentions: number }>();
+  for (const it of items) {
+    const key = (it.name || '').trim();
+    if (!key) continue;
+    const prev = map.get(key);
+    if (prev) {
+      prev.mentions += 1;
+      for (const k of Object.keys(it) as (keyof T)[]) {
+        if (!prev[k] && it[k]) (prev as any)[k] = it[k];
+      }
+    } else {
+      map.set(key, { ...it, mentions: 1 });
+    }
+  }
+  return [...map.values()];
+}
+
 export default function EntityWritebackCard({
   theme,
-  characters,
-  worldNodes,
+  characters: rawCharacters,
+  worldNodes: rawWorldNodes,
   existingSkipped,
   analyzing,
   submitting,
   onWriteback,
   onDismiss,
 }: EntityWritebackCardProps) {
+  const characters = useMemo(() => dedupeMerge(rawCharacters), [rawCharacters]);
+  const worldNodes = useMemo(() => dedupeMerge(rawWorldNodes), [rawWorldNodes]);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
 
   // 新一批抽取结果到达时，默认全选（作者再取消，比让他一张张勾快）
@@ -143,6 +164,9 @@ export default function EntityWritebackCard({
                 style={{ fontSize: 12.5 }}
               >
                 <span style={{ color: theme.textPrimary }}>{c.name}</span>
+                {c.mentions > 1 && (
+                  <span style={{ color: theme.textTertiary, fontSize: 11.5, marginLeft: 4 }}>提及{c.mentions}次</span>
+                )}
                 {(c.identity || c.faction) && (
                   <span style={{ color: theme.textTertiary, fontSize: 11.5, marginLeft: 4 }}>
                     {[c.identity, c.faction].filter(Boolean).join('·')}
@@ -168,6 +192,9 @@ export default function EntityWritebackCard({
                 style={{ fontSize: 12.5 }}
               >
                 <span style={{ color: theme.textPrimary }}>{w.name}</span>
+                {w.mentions > 1 && (
+                  <span style={{ color: theme.textTertiary, fontSize: 11.5, marginLeft: 4 }}>提及{w.mentions}次</span>
+                )}
                 {w.category && (
                   <span style={{ color: theme.textTertiary, fontSize: 11.5, marginLeft: 4 }}>
                     {w.category}

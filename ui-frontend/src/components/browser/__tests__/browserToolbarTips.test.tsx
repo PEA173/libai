@@ -85,6 +85,7 @@ const EXPECTED_TIDS = [
   'browser-btn-zoom',
   'browser-btn-more',
   'browser-btn-fullscreen',
+  'browser-btn-open-external',
 ];
 
 beforeEach(() => {

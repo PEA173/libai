@@ -147,21 +147,16 @@ describe('P1-7 e/f. 全仓唯一真源 + 三面板接线', () => {
   });
 
   it('两份面板都 import 并渲染 ComposerAuthorRulesToggle；发送方都走 authorRulesPayload', () => {
+    // 旧创作面板 AIChatPanel 已删（2026-12-20）：创作上下文即统一面板，只剩这一份。
     for (const rel of [
       'components/GlobalAIAssistant.tsx',
-      'views/editor/AIChatPanel.tsx',
     ]) {
       const src = stripComments(read(rel));
       expect(src.includes('ComposerAuthorRulesToggle'), rel).toBe(true);
     }
-    // 发送发生在持有请求回调的文件：两处直发 + 创作面板的宿主（ChapterEditor）；
-    // AIChatPanel 只消费 props，不持请求，所以不要求它 import payload 映射。
-    for (const rel of [
-      'components/GlobalAIAssistant.tsx',
-      'views/editor/ChapterEditor.tsx',
-    ]) {
-      const src = stripComments(read(rel));
-      expect(src.includes('authorRulesPayload'), rel).toBe(true);
-    }
+    // 发送只在统一面板（创作上下文同路）：请求体走 authorRulesPayload；
+    // 创作宿主 ChapterEditor 已不直发，只订阅同一个共享键。
+    expect(stripComments(read('components/GlobalAIAssistant.tsx')).includes('authorRulesPayload')).toBe(true);
+    expect(stripComments(read('views/editor/ChapterEditor.tsx')).includes('useAuthorRulesMode')).toBe(true);
   });
 });

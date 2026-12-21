@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { openBookReadTab } from '@/utils/openBookReadTab';
 import { usePageCapability } from '../../hooks/usePageCapability';
+import { useScreenRegistration } from '../../stores/useScreenRegistryStore';
 import {
   Typography, Card, Row, Col, Tag, Space, Button, Spin,
   Segmented, Select, Tooltip, Modal, Statistic, message, Alert, Popover,
@@ -260,12 +261,13 @@ export default function Ranking() {
           const evText = res.evidence.slice(0, 12).map((b) => `《${b.name}》(${b.author})${b.words ? ` ${Math.round(b.words / 10000)}万字` : ''}`).join('、');
           appendedText += `\n[扫榜数据实证] 基于真实榜单书：${evText}`;
         }
-        await updateProject(incubateProjectId, {
+        const updatedPool = await updateProject(incubateProjectId, {
           ai_content: {
             ...incubationProject.ai_content,
             sources_text: (incubationProject.ai_content?.sources_text || '') + appendedText,
           },
         });
+        if (!updatedPool) throw new Error('项目不在当前数据源中，扫榜卡片未写入');
         message.success(`已生成 ${res.cards.length} 张扫榜卡片（基于 ${res.evidence?.length || 0} 本真实榜单书），加入孵化卡池`);
       } else {
         setPoolBlocked(null);
@@ -289,6 +291,9 @@ export default function Ranking() {
   const [books, setBooks] = useState<any[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [lastUpdate, setLastUpdate] = useState<string>('');
+  // 质量环 P0-3：后端 stale 明示（过期快照保留展示 + 横幅，不藏成空榜）
+  const [staleNotice, setStaleNotice] = useState<string>('');
+  const [emptyHint, setEmptyHint] = useState<string>('');
   const [, setPlatformTimestamps] = useState<Record<string, string>>({});
   const PAGE_SIZE = 30;
 
@@ -437,6 +442,12 @@ export default function Ranking() {
     () => []
   );
 
+  // Aris 画面登记：在看哪个平台哪个榜、加载了几本（只记状态，不记书单内容）
+  useScreenRegistration('ranking-board', {
+    label: '榜单',
+    detail: `${currentPlatform.label} · ${RANKING_TABS[selectedTab]?.label || '当前榜单'} · 已加载${rankedBooks.length}本`,
+  });
+
   /* ===== 顶部工具条：下滑自动向上收起，鼠标触碰/悬停时展开 ===== */
   const toolRef = useRef<HTMLDivElement>(null);
   const [toolVisible, setToolVisible] = useState(true);
@@ -508,8 +519,12 @@ export default function Ranking() {
   const autoSyncTriedRef = useRef<Set<string>>(new Set());
 
   const fetchBooksRef = useRef<(() => Promise<void>) | null>(null);
+  // 切平台/切榜竞态守卫：旧榜请求晚到不许覆盖新榜（原无守卫，
+  // 慢平台的空结果会盖掉已显示的新榜，界面名实不符）
+  const fetchSeqRef = useRef(0);
   // 加载榜单数据（跨分类全局排行，不传 category）
   const fetchBooks = useCallback(async (forceRefresh = false) => {
+    const seq = ++fetchSeqRef.current;
     const cacheKey = `${selectedPlatformId}|${selectedTab}`;
     if (forceRefresh) {
       boardCacheRef.current.delete(cacheKey);
@@ -535,6 +550,7 @@ export default function Ranking() {
       if (!tab) return;
       const category = tab.rankType === '短故事' ? '婚姻家庭' : undefined;
       const data = await getRanking(selectedPlatformId, tab.rankType, category, tab.gender, undefined, PAGE_SIZE, 0);
+      if (seq !== fetchSeqRef.current) return; // 已切走，迟到结果丢弃
       const rawBooks = Array.isArray(data?.books) ? data.books : [];
       const converted = rawBooks.map((b) => convertToFrontendBook(b, data?.dataAsOf));
       const nextTotal = data?.total || rawBooks.length;
@@ -544,6 +560,19 @@ export default function Ranking() {
       setBooks(converted);
       setTotalCount(nextTotal);
       setLastUpdate(nextUpdate);
+      setStaleNotice(
+        data.stale === true && converted.length > 0
+          ? `这份榜单是 ${nextUpdate || '此前'} 的快照，已超过 24 小时${data.stale_reason === 'fetch_failed' ? '，最近一次更新失败' : ''}；正在后台自动同步，同步前请勿当今日榜单用。`
+          : '',
+      );
+      setEmptyHint(
+        converted.length === 0
+          ? ((data as any)?.errorHint || (data as any)?.error_hint
+            || (data.stale_reason === 'no_snapshot'
+              ? '本地还没有这一榜的快照，实时抓取也未成功。点「同步榜单」重试。'
+              : '同步一次榜单后，这里就会列出在榜作品。'))
+          : '',
+      );
       if (!forceRefresh && data.stale === true
         && (data.stale_reason === 'stale_snapshot' || data.stale_reason === 'no_snapshot')
         && !autoSyncTriedRef.current.has(selectedPlatformId)) {
@@ -562,15 +591,19 @@ export default function Ranking() {
         });
       }
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       console.error('获取榜单失败:', err);
       showGuidance('获取榜单数据失败');
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) setLoading(false);
     }
   }, [selectedTab, selectedPlatformId]);
 
   // 加载更多
+  const loadMoreInFlightRef = useRef(false);
   const loadMore = useCallback(async () => {
+    if (loadMoreInFlightRef.current) return; // 双击/恢复定位连发不重复拉同一页
+    loadMoreInFlightRef.current = true;
     setLoadingMore(true);
     try {
       const tab = RANKING_TABS[selectedTab] || Object.values(RANKING_TABS)[0];
@@ -579,11 +612,16 @@ export default function Ranking() {
       const data = await getRanking(selectedPlatformId, tab.rankType, category, tab.gender, undefined, PAGE_SIZE, books.length);
       const rawBooks = Array.isArray(data?.books) ? data.books : [];
       const newBooks = rawBooks.map((b) => convertToFrontendBook(b, data?.dataAsOf));
-      setBooks(prev => [...prev, ...newBooks]);
+      // 按书号去重追加：重复页/榜单变动时同一本书不许在列表里出现两次
+      setBooks(prev => {
+        const seen = new Set(prev.map((b: any) => String(b.id || b.bookId || `${b.name}-${b.author}`)));
+        return [...prev, ...newBooks.filter((b: any) => !seen.has(String(b.id || b.bookId || `${b.name}-${b.author}`)))];
+      });
     } catch (err) {
       console.error('加载更多失败:', err);
       showGuidance('加载更多数据失败');
     } finally {
+      loadMoreInFlightRef.current = false;
       setLoadingMore(false);
     }
   }, [selectedTab, selectedPlatformId, books.length]);
@@ -667,8 +705,9 @@ export default function Ranking() {
 
   const handleAiBookAnalysis = async (book: any) => {
     void handleAiBookAnalysis;
-    // 模型守卫：放在任何 UI 状态变更之前，防止无意义 loading
-    try { useDownloadStore.getState().registerTask((book as any).bookId || book.id || '', book.name || book.title || ''); } catch { /* 忽略 */ }
+    // 模型守卫：放在任何 UI 状态变更之前。下载任务只在 runBookAnalysis
+    // 真开跑时登记——原先守卫/确认弹窗之前就登记，取消或模型未就绪会留
+    // 一行永远「下载中」的幽灵任务（25 秒后被对账成已中断）。
     if (!ensureModelReady('AI 拆书解构')) return;
     // 方案 A：全本档 + 超大书 → 确认警告（下载+全量分析可达小时级；异步化后不会失败，但耗时可观）
     // 长线抽样档虽然 max=null，但只拆 6 个窗口，不适用全本耗时警告
@@ -721,7 +760,8 @@ export default function Ranking() {
         undefined,
         depth.sampleWindows,
       );
-      const genes = res.results[bookId] || Object.values(res.results)[0];
+      // 只认本书结果：拿别本的基因顶替本书报告是串台（与孵化拆书同口径）
+      const genes = res.results?.[bookId];
       if (genes) {
         // 覆盖率如实展示：区分「全书就这么多已全下」「按计划取前 N 章」「计划内缺章」
         const cov = res.coverage?.[bookId];
@@ -748,7 +788,7 @@ export default function Ranking() {
         const reportMd = coverageReportMarkdown(cov);
         setBookAnalysis(formatGenesAsMarkdown(genes) + (reportMd ? `\n\n${reportMd}` : '') + covNote);
       } else {
-        setBookAnalysis('解构完成，但未返回基因数据。');
+        setBookAnalysis(`拆书失败：${res.errors?.[bookId] || '后端未返回本书拆解结果（正文残缺或模型无有效输出）'}`);
       }
     } catch (e: any) {
       console.error('AI拆书失败:', e);
@@ -893,7 +933,7 @@ export default function Ranking() {
                             key_tags: selectedBook.tags || [],
                           },
                         });
-                        await appendSourceCards(project.project_id, [{
+                        const appended = await appendSourceCards(project.project_id, [{
                           id: `card_bench_${Date.now()}`,
                           title: fullTitle,
                           author: selectedBook.author || '',
@@ -902,6 +942,7 @@ export default function Ranking() {
                           tags: selectedBook.tags || [],
                           type: 'benchmark',
                         }]);
+                        if (!appended.ok) throw new Error(appended.reason || '素材卡未写入项目');
                         message.success(`已将《${fullTitle}》作为对标作品导入孵化中心`);
                         navigate(`/incubate?project_id=${project.project_id}`);
                       } catch (e: any) {
@@ -1107,13 +1148,14 @@ export default function Ranking() {
                             key_tags: selectedBook.tags || [],
                           },
                         });
-                        await appendSourceCards(project.project_id, [{
+                        const appended = await appendSourceCards(project.project_id, [{
                           id: `card_imitate_${Date.now()}`,
                           title: fullTitle,
                           summary: imitateContent,
                           tags: selectedBook.tags || [],
                           type: 'inspiration',
                         }]);
+                        if (!appended.ok) throw new Error(appended.reason || '素材卡未写入项目');
                         message.success(`已携带仿写灵感完整立项至孵化中心`);
                         navigate(`/incubate?project_id=${project.project_id}`);
                       } catch (e: any) {
@@ -1415,16 +1457,31 @@ export default function Ranking() {
         <HongguoSignalPanel />
       )}
 
+      {selectedPlatformId !== 'hongguo' && staleNotice && books.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="榜单快照已过期"
+          description={staleNotice}
+          action={(
+            <Button size="small" onClick={() => fetchBooks(true)}>
+              立即同步
+            </Button>
+          )}
+        />
+      )}
+
       {/* 书籍排行榜列表（从上往下垂直排列）。
           P0-4 补完：真空态不再套大白卡，紧凑空态直接贴画布、高度随内容收；
           加载骨架与有数据列表仍在卡内（轮廓与真实列表一致）。 */}
       {/* 红果是短剧榜：只展示上方剧集信号面板，不再混排小说书籍列表 */}
       {selectedPlatformId !== 'hongguo' && (books.length === 0 && !loading ? (
         <EmptyState
+          className="ds-empty-state-fill"
           icon="trending"
-          size="compact"
           title={isSyncRunning ? '数据同步中，请稍候…' : '这个榜还没有数据'}
-          description={isSyncRunning ? undefined : '同步一次榜单后，这里就会列出在榜作品。'}
+          description={isSyncRunning ? undefined : (emptyHint || '同步一次榜单后，这里就会列出在榜作品。')}
           action={isSyncRunning ? undefined : (
             <Button type="primary" icon={<ReloadOutlined />} onClick={() => fetchBooks(true)}>
               同步榜单
@@ -1780,7 +1837,7 @@ export default function Ranking() {
                                     key_tags: book.tags || [],
                                   },
                                 });
-                                await appendSourceCards(project.project_id, [{
+                                const appended = await appendSourceCards(project.project_id, [{
                                   id: `card_bench_${Date.now()}`,
                                   title: fullTitle,
                                   author: book.author || '',
@@ -1788,6 +1845,7 @@ export default function Ranking() {
                                   tags: book.tags || [],
                                   type: 'benchmark',
                                 }]);
+                                if (!appended.ok) throw new Error(appended.reason || '素材卡未写入项目');
                                 message.success(`已将《${fullTitle}》导入孵化项目`);
                                 navigate(`/incubate?project_id=${project.project_id}`);
                               } catch (err: any) {

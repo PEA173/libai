@@ -474,3 +474,51 @@ async def test_chapter_manual_snapshot_and_rollback(env):
     # 6. 回滚不存在的版本报 404
     bad_rollback = client.post(base + "/rollback", json={"version": 99999})
     assert bad_rollback.status_code == 404
+
+
+# ---------- P0-1 空章定稿后端拦截 ----------
+
+async def test_p01_空版本定稿返回422且不落发布标记(env):
+    db = await env.get_db()
+    try:
+        v_empty = await chapter_versions.append_version(
+            db, novel_id=NOVEL_ID, chapter_id=CHAPTER_ID, content="<p></p>"
+        )
+    finally:
+        await db.close()
+    assert v_empty == 1
+    # 指定空版定稿 ⇒ 422
+    with pytest.raises(HTTPException) as excinfo:
+        await novel_api.publish_chapter_version(
+            NOVEL_ID, CHAPTER_ID, novel_api.PublishChapterRequest(version=v_empty)
+        )
+    assert excinfo.value.status_code == 422
+    assert "正文为空" in str(excinfo.value.detail)
+    # 省略 version（发布最新版=空版）同样 422
+    with pytest.raises(HTTPException) as excinfo:
+        await novel_api.publish_chapter_version(NOVEL_ID, CHAPTER_ID, None)
+    assert excinfo.value.status_code == 422
+    chapter = await novel_api.get_single_chapter(NOVEL_ID, CHAPTER_ID)
+    assert not chapter["data"]["published_version"]
+
+
+async def test_p01_非空版本照常定稿_纯空白也算空(env):
+    db = await env.get_db()
+    try:
+        v_text = await chapter_versions.append_version(
+            db, novel_id=NOVEL_ID, chapter_id=CHAPTER_ID, content="<p>雾桥夜话正文。</p>"
+        )
+        v_blank = await chapter_versions.append_version(
+            db, novel_id=NOVEL_ID, chapter_id=CHAPTER_ID, content="<p>  &nbsp; </p>"
+        )
+    finally:
+        await db.close()
+    with pytest.raises(HTTPException) as excinfo:
+        await novel_api.publish_chapter_version(
+            NOVEL_ID, CHAPTER_ID, novel_api.PublishChapterRequest(version=v_blank)
+        )
+    assert excinfo.value.status_code == 422
+    res = await novel_api.publish_chapter_version(
+        NOVEL_ID, CHAPTER_ID, novel_api.PublishChapterRequest(version=v_text)
+    )
+    assert res["data"]["published_version"] == v_text

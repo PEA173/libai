@@ -674,13 +674,19 @@ async def delete_card(card_id: str):
 
 @router.post("/cards/batch-delete", dependencies=[Depends(require_destructive_auth)])
 async def batch_delete_cards(payload: BatchDeleteIn):
-    if not payload.ids:
-        return {"code": 0, "data": {"deleted": 0}}
-    marks = ",".join("?" for _ in payload.ids)
+    # 去重 + 上限护栏；已送去百书熔炼的卡删掉只删熔书库原卡，
+    # 熔炼方案里已带入的资产是独立副本，不受影响（前端确认弹窗明示）。
+    all_ids = list(dict.fromkeys(str(i) for i in payload.ids if str(i).strip()))
+    ids = all_ids[:500]
+    if not ids:
+        return {"code": 0, "data": {"deleted": 0, "requested": 0}}
+    marks = ",".join("?" for _ in ids)
     with _conn() as conn:
-        cur = conn.execute(f"DELETE FROM melt_cards WHERE id IN ({marks})", payload.ids)
+        cur = conn.execute(f"DELETE FROM melt_cards WHERE id IN ({marks})", ids)
         deleted = cur.rowcount
-    return {"code": 0, "data": {"deleted": deleted}}
+    # 超过 500 张被截断的部分必须明说，不许前端以为全删了
+    return {"code": 0, "data": {"deleted": deleted, "requested": len(all_ids),
+                                 "truncated": len(all_ids) - len(ids)}}
 
 
 @router.post("/cards/{card_id}/favorite")

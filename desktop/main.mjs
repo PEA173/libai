@@ -39,6 +39,7 @@ import {
   isRetrySignal,
   STARTUP_TIMEOUT_MS,
 } from './splashPolicy.mjs';
+import { createExtensionManager } from './extensions.mjs';
 import {
   PDF_PROXY_PRIVILEGES,
   PDF_PROXY_SCHEME,
@@ -620,10 +621,165 @@ function requestInAppTab(url) {
   const target = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
   if (!target) {
     log('新标签请求丢弃：主窗口不在', url);
-    return;
+    return false;
   }
   target.webContents.send(OPEN_IN_NEW_TAB_CHANNEL, url);
+  return true;
 }
+
+/**
+ * 内置浏览器扩展（第一批）：管理逻辑在 extensions.mjs，这里只做 Electron 接线——
+ * 分区 session、本地文件选择、options 页开同分区窗口（chrome-extension://
+ * 进不了应用内标签：webview 只放行 http/https，设置页在设置界面点时也没有
+ * 浏览器标签承接，走新标签通道必然打不开）、popup 弹窗小窗、
+ * 列表变化广播。扩展装进 persist:lizui-browser 分区，与登录态同处一室
+ * （装前权限明示在前端，见方案报告）。
+ * 注意：与 configureWebviewChromeIdentity 的 webRequest 改身份标识互不干扰——
+ * 那是 session.webRequest 监听，扩展走 Chromium 扩展系统，两条路并存；
+ * 个别扩展的 webRequest 拦截与身份标识改写谁先谁后，真机验（沙箱验不了）。
+ */
+const EXTENSIONS_CHANGED_CHANNEL = 'lizui:extensions-changed';
+let extensionManager = null;
+let extensionInitPromise = null;
+const extensionPopupWindows = new Set();
+/** url → 已打开的扩展页面窗口：同个扩展重复点只聚焦，不叠一堆窗 */
+const extensionPageWindows = new Map();
+
+async function pickLocalExtensionPath() {
+  // Windows 上 openFile 与 openDirectory 不能同框，先问一句选哪种再弹对应框
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  const choice = await dialog.showMessageBox(parent, {
+    type: 'question',
+    title: '安装本地扩展',
+    message: '选择要安装的本地扩展',
+    detail: '本地扩展来源不明，风险自担。安装前会先显示它要的权限，确认后才装。',
+    buttons: ['选择 .crx / .zip 文件', '选择扩展文件夹', '取消'],
+    defaultId: 0,
+    cancelId: 2,
+  });
+  if (choice.response === 2) return null;
+  const opts = choice.response === 1
+    ? { title: '选择扩展文件夹（里面要有 manifest.json）', properties: ['openDirectory'] }
+    : {
+      title: '选择扩展包',
+      properties: ['openFile'],
+      filters: [{ name: '浏览器扩展包', extensions: ['crx', 'zip'] }],
+    };
+  const res = await dialog.showOpenDialog(parent, opts);
+  if (res.canceled || !res.filePaths?.[0]) return null;
+  return res.filePaths[0];
+}
+
+function createExtensionPageWindow({ url, title, iconDataUrl }, { width, height, minWidth, minHeight }) {
+  const existing = extensionPageWindows.get(url);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return existing;
+  }
+  let icon;
+  try {
+    if (iconDataUrl) icon = nativeImage.createFromDataURL(iconDataUrl);
+  } catch { /* 图标坏了就不用，不挡弹窗 */ }
+  // 贴主窗口右上打开（像浏览器工具栏弹窗的位置），主窗口不在就居中默认位
+  let position = {};
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const bounds = mainWindow.getBounds();
+      position = {
+        x: Math.max(bounds.x, bounds.x + bounds.width - width - 16),
+        y: bounds.y + 72,
+      };
+    }
+  } catch { /* 拿不到主窗口位置就用默认位置 */ }
+  const popup = new BrowserWindow({
+    width,
+    height,
+    minWidth,
+    minHeight,
+    ...position,
+    title: title || '扩展',
+    autoHideMenuBar: true,
+    ...(icon && !icon.isEmpty() ? { icon } : {}),
+    webPreferences: {
+      // 与内置浏览器同一分区，扩展页才认得自己的 chrome-extension:// 地址
+      partition: WEBVIEW_PARTITION,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  extensionPopupWindows.add(popup);
+  extensionPageWindows.set(url, popup);
+  popup.on('closed', () => {
+    extensionPopupWindows.delete(popup);
+    if (extensionPageWindows.get(url) === popup) extensionPageWindows.delete(url);
+  });
+  popup.loadURL(url).catch((e) => log('[extensions] 扩展页面加载失败:', url, e?.message ?? e));
+  return popup;
+}
+
+function createExtensionPopupWindow(opts) {
+  return createExtensionPageWindow(opts, { width: 400, height: 600, minWidth: 280, minHeight: 200 });
+}
+
+function createExtensionOptionsWindow(opts) {
+  return createExtensionPageWindow(opts, { width: 900, height: 700, minWidth: 480, minHeight: 360 });
+}
+
+/** 懒初始化：session 必须 app ready 后才拿；IPC 与 whenReady 共用同一份初始化 */
+function ensureExtensionManager() {
+  if (!extensionManager) {
+    extensionManager = createExtensionManager({
+      // 正式版 userData = data/desktop-profile，扩展落在 data/desktop-profile/extensions
+      // 冒烟模式用独立目录，绝不碰用户真扩展
+      baseDir: path.join(app.getPath('userData'), SMOKE ? 'extensions-smoke' : 'extensions'),
+      session: session.fromPartition(WEBVIEW_PARTITION),
+      pickLocalPath: pickLocalExtensionPath,
+      // options 页开同分区窗口（理由见上）；不再走应用内新标签通道
+      openOptionsWindow: createExtensionOptionsWindow,
+      createPopupWindow: createExtensionPopupWindow,
+      // 商店按本机 Chromium 版本发兼容的包，不写死旧版本号
+      prodVersion: process.versions.chrome,
+      notify: (records) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(EXTENSIONS_CHANGED_CHANNEL, records);
+        }
+      },
+      log,
+    });
+    extensionInitPromise = extensionManager.init()
+      .then((summary) => {
+        log('[extensions] 初始化完成: 清单', summary.total, '个, 已加载', summary.loaded,
+          '个, 失败', summary.failed.length, '个');
+        if (summary.failed.length) log('[extensions] 加载失败明细:', summary.failed);
+      })
+      .catch((e) => log('[extensions] 初始化异常:', e?.stack ?? String(e)));
+  }
+  return extensionInitPromise.then(() => extensionManager);
+}
+
+const extensionIpc = (handler) => async (_event, payload) => {
+  try {
+    const manager = await ensureExtensionManager();
+    return await handler(manager, payload);
+  } catch (e) {
+    log('[extensions] IPC 异常:', e?.stack ?? String(e));
+    return { ok: false, error: `扩展操作失败：${e?.message ?? e}` };
+  }
+};
+
+ipcMain.handle('lizui:extensions-list', extensionIpc((m) => m.list()));
+ipcMain.handle('lizui:extensions-preview-store', extensionIpc((m, p) => m.previewStore(p || {})));
+ipcMain.handle('lizui:extensions-preview-link', extensionIpc((m, p) => m.previewLink(p?.url ?? p)));
+ipcMain.handle('lizui:extensions-preview-local', extensionIpc((m) => m.previewLocal()));
+ipcMain.handle('lizui:extensions-confirm-install', extensionIpc((m, p) => m.confirmInstall(p?.token ?? p)));
+ipcMain.handle('lizui:extensions-cancel-preview', extensionIpc((m, p) => m.cancelPreview(p?.token ?? p)));
+ipcMain.handle('lizui:extensions-set-enabled', extensionIpc((m, p) => m.setEnabled(p?.id, Boolean(p?.enabled))));
+ipcMain.handle('lizui:extensions-remove', extensionIpc((m, p) => m.remove(p?.id ?? p)));
+ipcMain.handle('lizui:extensions-open-options', extensionIpc((m, p) => m.openOptions(p?.id ?? p)));
+ipcMain.handle('lizui:extensions-open-popup', extensionIpc((m, p) => m.openPopup(p?.id ?? p)));
 
 /** Electron 45 把 goBack/goForward 挪到了 navigationHistory：两边都认，免得某天静默失效 */
 function navCapability(contents) {
@@ -1341,7 +1497,8 @@ ipcMain.handle('lizui:browser-site-cookie', async (_event, targetUrl) => {
 ipcMain.handle('lizui:open-external', async (_event, rawUrl) => {
   try {
     const url = String(rawUrl || '').trim();
-    if (!url || (!url.startsWith('https://') && !url.startsWith('mailto:'))) {
+    // http 网页也要能去系统浏览器打开（老站/内网页），只放行 http/https/mailto
+    if (!url || (!url.startsWith('https://') && !url.startsWith('http://') && !url.startsWith('mailto:'))) {
       return false;
     }
     await shell.openExternal(url);
@@ -1719,6 +1876,7 @@ app.on('before-quit', () => {
   } catch (e) {
     log('退出前刷盘内置浏览器存储失败:', e?.message ?? String(e));
   }
+  try { extensionManager?.shutdown(); } catch { /* 清预览临时区失败不挡退出 */ }
   stopPackagedBackend();
 });
 
@@ -1730,6 +1888,9 @@ app.on('window-all-closed', () => {
 
 app.whenReady().then(async () => {
   loadCloseToTrayPref();
+  // 扩展按清单加载进内置浏览器分区：不 await，不挡窗口秒开；
+  // 前端真正打开网页在启动页之后，扩展这时已加载完。IPC 侧也会等这份初始化。
+  void ensureExtensionManager();
   createSystemTray();
   verifyPendingUpdateOnLaunch();
   await startPackagedBackendIfNeeded();

@@ -22,6 +22,25 @@ export interface TokenUsageResponse {
   data: TokenLogResponse[];
   timestamp: string;
   date: string;
+  /** 后端明示今日有没有记账行：无行 ≠ 用量 0，底栏显示「—」 */
+  hasData: boolean;
+  requestCount: number;
+  totalTokens: number;
+}
+
+/**
+ * 严格校验用量接口形状：形状不对就抛错让调用方显示「—」，
+ * 绝不回空数组冒充「今日用量 0」（2026-12-20 假 0 根因之一：
+ * 旧兜底 return {data: []}，面板把成功拉取的空数组当真 0）。
+ */
+function expectUsageArray(res: any, what: string): any[] {
+  if (res && typeof res === 'object' && !Array.isArray(res)
+      && 'code' in res && res.code !== 0) {
+    throw new Error(`用量接口返回异常（${what} code=${res.code}）`);
+  }
+  if (Array.isArray(res?.data)) return res.data;
+  if (Array.isArray(res)) return res;
+  throw new Error(`用量接口返回形状异常（${what}），不是用量数据`);
 }
 
 export interface TokenHistoryItem {
@@ -41,20 +60,17 @@ export const tokenApi = {
    */
   getTodayUsage: async (): Promise<TokenUsageResponse> => {
     const res = await client.get<any, any>('/health/token-usage');
-    // res 是后端返回的 { code, message, data, timestamp, date }
-    // res.data 是模型用量数组
-    if (Array.isArray(res?.data)) {
-      return {
-        data: res.data,
-        timestamp: res.timestamp || '',
-        date: res.date || '',
-      };
-    }
-    // 兜底：如果 res 本身是数组或 TokenUsageResponse
-    if (Array.isArray(res)) {
-      return { data: res, timestamp: '', date: '' };
-    }
-    return { data: [], timestamp: '', date: '' };
+    // res 是后端返回的 { code, message, data, timestamp, date, has_data, ... }
+    const data = expectUsageArray(res, '今日用量') as TokenLogResponse[];
+    return {
+      data,
+      timestamp: res?.timestamp || '',
+      date: res?.date || '',
+      // 旧后端不带 has_data 时按行数推断；新后端以明示字段为准
+      hasData: typeof res?.has_data === 'boolean' ? res.has_data : data.length > 0,
+      requestCount: Number(res?.request_count ?? data.reduce((a, d) => a + (d.request_count || 0), 0)),
+      totalTokens: Number(res?.total_tokens ?? data.reduce((a, d) => a + (d.total_tokens || 0), 0)),
+    };
   },
 
   /**
@@ -65,13 +81,7 @@ export const tokenApi = {
     const params: any = { days };
     if (modelName) params.model_name = modelName;
     const res = await client.get<any, any>('/health/token-usage/history', { params });
-    if (Array.isArray(res?.data)) {
-      return res.data;
-    }
-    if (Array.isArray(res)) {
-      return res;
-    }
-    return [];
+    return expectUsageArray(res, '近7天用量');
   },
 
   /**
@@ -79,13 +89,7 @@ export const tokenApi = {
    */
   getUsageByDate: async (date: string): Promise<TokenLogResponse[]> => {
     const res = await client.get<any, any>('/health/token-usage/date', { params: { date } });
-    if (Array.isArray(res?.data)) {
-      return res.data;
-    }
-    if (Array.isArray(res)) {
-      return res;
-    }
-    return [];
+    return expectUsageArray(res, '单日用量');
   },
 
   /**
@@ -95,12 +99,6 @@ export const tokenApi = {
     const params: any = { days };
     if (modelName) params.model_name = modelName;
     const res = await client.get<any, any>('/health/token-usage/history/details', { params });
-    if (Array.isArray(res?.data)) {
-      return res.data;
-    }
-    if (Array.isArray(res)) {
-      return res;
-    }
-    return [];
+    return expectUsageArray(res, '用量明细');
   },
 };

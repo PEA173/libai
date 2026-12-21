@@ -22,6 +22,11 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.services.prose_quality_gate import (
+    instruction_missing_clauses,
+    validate_prose,
+)
+
 logger = logging.getLogger(__name__)
 
 MAX_PARALLEL_BOOKS = 4
@@ -165,6 +170,18 @@ class BatchWriterService:
             "status": t["status"],
             "total_chapters": t["total_chapters"],
             "completed_chapters": t["completed_chapters"],
+            "written_chapters": t.get(
+                "written_chapters",
+                int(t.get("completed_chapters") or 0) + len(t.get("degraded_chapters") or []),
+            ),
+            "degraded_chapters": list(t.get("degraded_chapters") or []),
+            "degraded_count": len(t.get("degraded_chapters") or []),
+            "quality_issues": [
+                {"chapter_no": d.get("chapter_no"), "issues": d.get("issues") or []}
+                for d in (t.get("degraded_chapters") or [])
+            ],
+            "degraded_reason": t.get("degraded_reason"),
+            "target_words": t.get("target_words"),
             "skipped_chapters": t.get("skipped_chapters", 0),
             "current_chapter_no": t.get("current_chapter_no"),
             "current_model_tier": t.get("current_model_tier", ""),
@@ -187,7 +204,7 @@ class BatchWriterService:
         try:
             await self._ensure_schema(db)
             cur = await db.execute(
-                f"SELECT payload FROM {TASK_TABLE} WHERE status IN ('running','pausing')"
+                f"SELECT payload FROM {TASK_TABLE} WHERE status IN ('running','pausing','cancelling')"
             )
             rows = await cur.fetchall()
         finally:
@@ -199,6 +216,15 @@ class BatchWriterService:
                 continue
             task_id = state.get("task_id")
             if not task_id or task_id in self._runners:
+                continue
+            if state.get("status") == "cancelling" or state.get("cancel_requested"):
+                state["status"] = "cancelled"
+                state["cancel_requested"] = False
+                state["pause_requested"] = False
+                state["logs"] = list(state.get("logs") or []) + [
+                    f"[{datetime.now().strftime('%H:%M:%S')}] 进程重启，取消请求已生效"
+                ]
+                await self._persist(state)
                 continue
             state["status"] = "interrupted"
             state["pause_requested"] = False
@@ -254,6 +280,33 @@ class BatchWriterService:
         self._tasks[task_id] = state
         return self._public_view(state)
 
+    async def cancel_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """取消连写：运行中在当前章写完后停（不丢已写章节），
+        未运行（暂停/中断/失败）立即置 cancelled；已完成/已取消原样返回。
+        取消后不可 resume（要继续请新建任务）。"""
+        state = self._tasks.get(task_id) or await self._load_state(task_id)
+        if not state:
+            return None
+        status = str(state.get("status") or "")
+        if status in ("completed", "cancelled", "degraded"):
+            return self._public_view(state)
+        state["cancel_requested"] = True
+        state["pause_requested"] = False
+        if status == "running":
+            state["status"] = "cancelling"
+            state["logs"] = list(state.get("logs") or []) + [
+                f"[{datetime.now().strftime('%H:%M:%S')}] 已请求取消，当前章写完后停止"
+            ]
+        else:
+            state["status"] = "cancelled"
+            state["logs"] = list(state.get("logs") or []) + [
+                f"[{datetime.now().strftime('%H:%M:%S')}] 任务已取消（已写章节保留）"
+            ]
+        state["updated_at"] = datetime.now().isoformat()
+        await self._persist(state)
+        self._tasks[task_id] = state
+        return self._public_view(state)
+
     async def resume_task(self, task_id: str) -> Optional[Dict[str, Any]]:
         state = self._tasks.get(task_id) or await self._load_state(task_id)
         if not state:
@@ -261,10 +314,11 @@ class BatchWriterService:
         runner = self._runners.get(task_id)
         if runner and not runner.done():
             return self._public_view(state)
-        if state.get("status") == "completed":
+        if state.get("status") in ("completed", "cancelled", "cancelling", "degraded"):
             return self._public_view(state)
         state["status"] = "running"
         state["pause_requested"] = False
+        state["cancel_requested"] = False
         state["error"] = None
         state["logs"] = list(state.get("logs") or []) + [
             f"[{datetime.now().strftime('%H:%M:%S')}] 从断点继续连写（已完成 {state.get('completed_chapters', 0)} 章）"
@@ -308,6 +362,9 @@ class BatchWriterService:
             "status": "running",
             "total_chapters": max(1, min(50, int(chapter_count))),
             "completed_chapters": 0,
+            "written_chapters": 0,
+            "degraded_chapters": [],
+            "degraded_reason": None,
             "skipped_chapters": 0,
             "current_chapter_no": None,
             "current_model_tier": "",
@@ -410,7 +467,7 @@ class BatchWriterService:
         kwargs: Dict[str, Any] = {
             "messages": messages,
             "temperature": 0.78,
-            "max_tokens": min(4096, max(1200, int(state["target_words"] * 1.4))),
+            "max_tokens": min(8192, max(1600, int(state["target_words"] * 2))),
             "timeout_seconds": 300,
         }
         kwargs.update(self._model_kwargs(model_id))
@@ -578,8 +635,20 @@ class BatchWriterService:
             chars_text = "\n".join(f"- {r[0]}：{str(r[1] or '')[:80]}" for r in chars if r[0])
             outline_text = "\n".join(f"- {r[0]}：{str(r[1] or '')[:140]}" for r in outlines if r[0])
 
+            # 旧任务无 written/degraded 字段：按已完成数回填，降级章不计完成
+            state.setdefault("degraded_chapters", [])
+            if not state.get("written_chapters"):
+                state["written_chapters"] = int(state.get("completed_chapters") or 0) + len(state["degraded_chapters"])
+            written_texts: List[str] = []
             await self._persist(state)
-            while int(state["completed_chapters"]) < int(state["total_chapters"]):
+            while int(state["written_chapters"]) < int(state["total_chapters"]):
+                if state.get("cancel_requested"):
+                    state["status"] = "cancelled"
+                    state["logs"].append(
+                        f"[{datetime.now().strftime('%H:%M:%S')}] 已取消连写（已写章节保留）"
+                    )
+                    await self._persist(state)
+                    return
                 if state.get("pause_requested"):
                     state["status"] = "paused"
                     state["logs"].append(
@@ -626,36 +695,72 @@ class BatchWriterService:
                     {"role": "user", "content": user_prompt},
                 ]
                 parsed: Optional[Dict[str, Any]] = None
+                check: Optional[Dict[str, Any]] = None
                 generated = ""
-                for gen_try in range(2):
+                # 指令兑现逐章硬查只适用于单章任务/首章；多章任务在收尾
+                # 按全部已写章节聚合查（指令可能跨章兑现），见循环后。
+                enforce_instruction = (
+                    state.get("instruction") or ""
+                ) if (int(state["total_chapters"]) == 1 or int(state["written_chapters"]) == 0) else ""
+                for gen_try in range(3):
                     generated = await self._generate_with_retry(
                         state, messages, ch_no, model_override
                     )
                     if not generated:
                         break
                     parsed = self._clean_chapter_output(generated, ch_no)
-                    if parsed["ok"]:
+                    if not parsed["ok"]:
+                        check = None
+                        reasons = "输出含前情梳理/构思或正文过短"
+                    else:
+                        # 承诺-兑现账（线C）：指令含爽点/兑现承诺时逐章对账，
+                        # 压力免费化解/兑现不在主角身上降级（不计完成）
+                        _promise = enforce_instruction if any(
+                            k in enforce_instruction
+                            for k in ("爽点", "兑现", "打脸", "清算", "赔偿")) else ""
+                        check = validate_prose(
+                            parsed["content"],
+                            int(state["target_words"]),
+                            min_ratio=0.7,
+                            max_ratio=1.5,
+                            instruction=enforce_instruction,
+                            payoff_promise=_promise,
+                            protagonist=str(chars[0][0]) if chars and chars[0][0] else "",
+                        )
+                        if not check["issues"]:
+                            break
+                        reasons = "；".join(i["message"] for i in check["issues"])
+                    if gen_try == 2:
                         break
                     state["logs"].append(
-                        f"[{datetime.now().strftime('%H:%M:%S')}] 第 {ch_no} 章输出含前情梳理/构思，"
-                        f"已丢弃并重写（{gen_try + 1}/2）"
+                        f"[{datetime.now().strftime('%H:%M:%S')}] 第 {ch_no} 章质检未过"
+                        f"（{reasons}），已丢弃并重写（{gen_try + 1}/3）"
                     )
                     await self._persist(state)
                     messages = messages + [{
                         "role": "system",
                         "content": (
-                            "上一次输出把前情梳理/构思/分析写进了正文，已整段丢弃。"
-                            "这次第一行只写「第N章 标题」，第二行直接进入小说正文，"
-                            "禁止任何规划、说明、字数统计或自检。"
+                            f"上一次输出质检未过：{reasons}。整段作废重写本章："
+                            "第一行只写「第N章 标题」，第二行直接进入小说正文，"
+                            "禁止任何规划、说明、字数统计或自检；"
+                            f"正文净字数须落在 {int(state['target_words'] * 0.8)}~{int(state['target_words'] * 1.25)} 字，"
+                            "结尾必须是完整句，作者指令的剧情事件必须在正文里真正发生（只写进标题不算）；"
+                            "承诺的爽点须在本章兑现（对手付出代价/主角拿到回报）或明示延期期限，"
+                            "不许压力免费化解、兑现时主角不在场。"
                         ),
                     }]
-                if not generated or not parsed or not parsed["ok"]:
+                if not generated or not parsed or not parsed["ok"] or (check and check["blocking"]):
                     state["status"] = "failed"
-                    state["error"] = f"第 {ch_no} 章多次输出思考过程/正文过短，已停止且未落库"
+                    _why = (
+                        "；".join(i["message"] for i in check["issues"])
+                        if check and check["issues"] else "多次输出思考过程/正文过短"
+                    )
+                    state["error"] = f"第 {ch_no} 章质检拦截（{_why}），已停止且未落库"
                     await self._persist(state)
                     return
                 ch_title = parsed["title"]
-                ch_content = parsed["content"]
+                ch_content = check["content"] if check else parsed["content"]
+                chapter_issues = list(check["issues"]) if check else []
 
                 ch_id = await self._insert_chapter(novel_id, ch_no, ch_title, ch_content)
                 prev_tail = ch_content[-700:]
@@ -672,18 +777,62 @@ class BatchWriterService:
                 await self._persist_memory(state, memory)
 
                 state["created_chapter_ids"].append(ch_id)
-                state["completed_chapters"] = int(state.get("completed_chapters", 0)) + 1
-                state["logs"].append(
-                    f"[{datetime.now().strftime('%H:%M:%S')}] 第 {ch_no} 章落库完成（{len(ch_content)} 字），"
-                    f"{'已' if not memory.get('degraded') else '降级'}写入 AI 摘要/追踪"
-                )
+                state["written_chapters"] = int(state.get("written_chapters", 0)) + 1
+                written_texts.append(ch_content)
+                if chapter_issues:
+                    # 降级落库：草稿保留供人工修，但不计完成、任务不得报 completed
+                    state.setdefault("degraded_chapters", []).append({
+                        "chapter_no": ch_no,
+                        "chapter_id": ch_id,
+                        "words": check["words"] if check else len(ch_content),
+                        "target_words": int(state["target_words"]),
+                        "issues": chapter_issues,
+                    })
+                    state["logs"].append(
+                        f"[{datetime.now().strftime('%H:%M:%S')}] 第 {ch_no} 章降级落库"
+                        f"（{check['words'] if check else len(ch_content)} 字，目标 {state['target_words']} 字，"
+                        f"不计完成）：{'；'.join(i['message'] for i in chapter_issues)}"
+                    )
+                else:
+                    state["completed_chapters"] = int(state.get("completed_chapters", 0)) + 1
+                    state["logs"].append(
+                        f"[{datetime.now().strftime('%H:%M:%S')}] 第 {ch_no} 章落库完成（{len(ch_content)} 字），"
+                        f"{'已' if not memory.get('degraded') else '降级'}写入 AI 摘要/追踪"
+                    )
                 await self._persist(state)
 
-            state["status"] = "completed"
-            state["logs"].append(
-                f"[{datetime.now().strftime('%H:%M:%S')}] 连写任务全部完成"
-                f"（共 {state['completed_chapters']} 章）"
-            )
+            # 多章任务指令聚合兑现检查（跨章兑现也算，标题不算）
+            if int(state["total_chapters"]) > 1 and state.get("instruction") and written_texts:
+                missing = instruction_missing_clauses(
+                    state["instruction"], "\n".join(written_texts))
+                if missing:
+                    state.setdefault("degraded_chapters", []).append({
+                        "chapter_no": None,
+                        "chapter_id": None,
+                        "issues": [{
+                            "code": "instruction_missing",
+                            "message": "作者指令未在已写章节正文兑现：" + "；".join(missing[:4]),
+                            "severity": "degrading",
+                        }],
+                    })
+            if state.get("degraded_chapters"):
+                state["status"] = "degraded"
+                _flat = [
+                    i["message"]
+                    for d in state["degraded_chapters"] for i in (d.get("issues") or [])
+                ]
+                state["degraded_reason"] = "；".join(_flat[:4])
+                state["logs"].append(
+                    f"[{datetime.now().strftime('%H:%M:%S')}] 连写结束但未达标（降级）："
+                    f"达标 {state['completed_chapters']}/{state['total_chapters']} 章，"
+                    f"降级 {len(state['degraded_chapters'])} 项：{state['degraded_reason']}"
+                )
+            else:
+                state["status"] = "completed"
+                state["logs"].append(
+                    f"[{datetime.now().strftime('%H:%M:%S')}] 连写任务全部完成"
+                    f"（共 {state['completed_chapters']} 章）"
+                )
             await self._persist(state)
         except Exception as e:
             logger.error("[BatchWriter] 连写任务异常 novel=%s: %s", novel_id, e, exc_info=True)

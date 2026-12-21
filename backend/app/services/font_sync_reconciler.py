@@ -499,6 +499,32 @@ def _persist_dynamic_mapping(clean_candidates: Dict[str, str]) -> None:
         logger.warning(f"[FontReconcile] 持久化 pua_mapping_dynamic.json 异常: {e}")
 
 
+def _overlay_locked_mapping(candidates: Dict[str, str]) -> Dict[str, str]:
+    """候选映射叠加锁定表（锁定真值优先），供持久化/内存广播前统一调用。
+
+    字形解析/明文对账的候选可能把 U+E4C5 误判为「夫」（真值「去」，
+    「夫」是 U+E4B1）；广播进爬虫内存时若原样覆盖 _load_pua_mapping
+    已叠好的锁定值，内存映射就被污染，后续入库继续错解。锁定表只取
+    单字键（与 clean_candidates 同形），别名键由广播循环按码点补齐。
+    """
+    merged = dict(candidates or {})
+    try:
+        from app.services.pua_mapping import load_locked_mapping
+
+        for char, value in load_locked_mapping().items():
+            if len(char) == 1:
+                merged[char] = value
+    except Exception as e:  # 锁定表读不到时至少保住硬编码汉字真值
+        logger.warning(f"[FontReconcile] 叠加锁定表失败，回落硬编码真值: {e}")
+        try:
+            from app.services.pua_mapping import CANONICAL_LOCKED_HANZI
+
+            merged.update(CANONICAL_LOCKED_HANZI)
+        except Exception:
+            pass
+    return merged
+
+
 async def reconcile_fresh_font_mapping(force_purge: bool = True) -> Dict[str, str]:
     """
     全量字体重建与对账管道：
@@ -574,9 +600,12 @@ async def reconcile_fresh_font_mapping(force_purge: bool = True) -> Dict[str, st
             new_mapping['\ue52e'] = '0'
 
         # 5. 持久化到根目录的 pua_mapping_dynamic.json
-        clean_candidates = {
+        # 锁定真值优先：候选里 U+E4C5=夫 这类误判在持久化/广播前就被
+        # 锁定表（U+E4C5=去）覆盖，绝不进爬虫内存映射。
+        clean_candidates = _overlay_locked_mapping({
             k: v for k, v in new_mapping.items() if len(k) == 1
-        }
+        })
+        new_mapping.update(clean_candidates)
         _persist_dynamic_mapping(clean_candidates)
 
         # 6. 广播到爬虫内存

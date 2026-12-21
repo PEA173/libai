@@ -100,6 +100,10 @@ export interface FusionSession {
   created_at: string;
   updated_at: string;
   saved_at: string;
+  /** 列表行区分同名会话：源书名 / 聊天阶段 / 已挑定候选（列表端点附带） */
+  source_titles?: string[];
+  chat_stage?: string;
+  picked_title?: string;
 }
 
 /**
@@ -221,6 +225,25 @@ export async function listFusionSessions(status?: string, limit = 50): Promise<F
 export async function getFusionSession(sessionId: string): Promise<FusionSession> {
   const res: any = await clientV1.get(`/fusion/sessions/${sessionId}`);
   return res?.session;
+}
+
+/** AI 聊天熔炼阶段（方向→候选→挑定扩写→蓝图→完成），页签与聊天联动的真源 */
+export interface FusionChatStage {
+  started: boolean;
+  stage: '' | 'direction' | 'candidates' | 'expansion' | 'blueprint' | 'done';
+  direction_answers: string;
+  picked_no: number;
+  picked_title: string;
+  coverage_missing: string[];
+}
+
+export async function getFusionChatStage(sessionId: string): Promise<FusionChatStage | null> {
+  try {
+    const res: any = await clientV1.get(`/fusion/sessions/${sessionId}/chat-stage`);
+    return (res?.chat_stage ?? null) as FusionChatStage | null;
+  } catch {
+    return null; // 读不到就明示未知，不编造阶段
+  }
 }
 
 /** 局部更新会话（自动保存语义） */
@@ -421,10 +444,11 @@ export interface FusionSourceDigestItem {
 export async function digestFusionSources(
   sessionId: string,
   maxChunkChars = 32000,
+  options?: { signal?: AbortSignal },
 ): Promise<{ session_id: string; digests: FusionSourceDigestItem[]; total_source_chars: number }> {
   const res: any = await aiClient.post(`/v1/fusion/sessions/${sessionId}/digest-sources`, {
     max_chunk_chars: maxChunkChars,
-  });
+  }, options?.signal ? { signal: options.signal } : undefined);
   const data = unwrapPayload(res);
   return {
     session_id: data?.session_id || sessionId,

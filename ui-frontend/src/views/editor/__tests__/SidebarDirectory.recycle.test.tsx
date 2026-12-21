@@ -62,7 +62,6 @@ function wrap(onRestored = vi.fn()) {
           selectedChapter="c1"
           onSelectChapter={() => {}}
           onAddChapter={() => {}}
-          onAddChapterAfter={() => {}}
           onDeleteChapter={() => {}}
           onRenameChapter={() => {}}
           novelId="n1"

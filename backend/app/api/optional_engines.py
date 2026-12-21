@@ -1,6 +1,8 @@
-"""optional_engines API — 可选引擎（LibreOffice 文档预览 / Ollama 本地模型）状态与一键安装。
+"""optional_engines API — 可选引擎状态与一键安装/补齐（六项：Ollama / LibreOffice /
+语音模型 / llama 视觉模型 / cloudflared 隧道 / Playwright 浏览器内核）。
 
-- GET  /api/engines/optional                 两引擎状态（未下载/下载中/失败/已安装可用）
+- GET  /api/engines/optional                 六引擎状态（未下载/下载中/失败/已安装可用，
+                                             missing_files 明示缺什么）
 - POST /api/engines/optional/{engine_id}/install  一键下载安装（失败后同端点重试，断点续传）
 
 安装失败不阻断主程序；状态如实，未下载不假装可用。下载进度同时落下载中心（kind=engine）。

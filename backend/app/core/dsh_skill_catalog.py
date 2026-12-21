@@ -17,6 +17,10 @@
      的单文件（正文逐字节保留），文件名用连字符形式。每次同步都会比对内容，
      源文件改了下次启动就跟着变 —— 不是手抄副本。
 
+自定义技能：不在内置清单（.builtin_manifest.json）里的用户技能目录自动入目录，
+与内置精选同口径（启停、按需加载、触发词都在 frontmatter description/keywords）。
+内部提示词模板都在内置清单里，不会因此被暴露。
+
 启用态：读 settings 表的 ``active_skill_ids``（与技能页同一个真源）。
   · 未配置（None）⇒ 清单内全启用；
   · 已配置（含空列表）⇒ 只挂清单 ∩ 启用集合 —— 空列表就是「一个都不挂」。
@@ -24,6 +28,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -145,18 +150,28 @@ def _read_skill(skill_file: Path) -> tuple[str, dict]:
 
 
 def _wrapper_text(text: str, *, slug: str, skill_id: str) -> Optional[str]:
-    """生成单文件技能：只改 ``name:`` 行，正文与其它 frontmatter 字节保留。"""
-    if not text.startswith("---"):
-        return None
+    """生成单文件技能：只改 ``name:`` 行，正文与其它 frontmatter 字节保留。
+
+    自定义技能容错：缺 frontmatter / 缺 name / 缺 description 时补齐最小
+    frontmatter（正文逐字保留），否则内核会因元数据不全静默忽略该技能。
+    """
+    if not text.startswith("---") or len(text.split("---", 2)) < 3:
+        head = (
+            f"\nname: {slug}\n"
+            f"description: 用户自定义技能 {skill_id}，按正文说明在匹配场景时使用\n"
+            f"{GENERATED_KEY}: {skill_id}\n"
+        )
+        return f"---{head}---\n{text}"
     parts = text.split("---", 2)
-    if len(parts) < 3:
-        return None
     head, body = parts[1], parts[2]
-    if not re.search(r"(?m)^name\s*:", head):
-        return None
-    head = re.sub(r"(?m)^name\s*:.*$", f"name: {slug}", head, count=1)
+    nl = "\r\n" if "\r\n" in head else "\n"
+    if re.search(r"(?m)^name\s*:", head):
+        head = re.sub(r"(?m)^name\s*:.*$", f"name: {slug}", head, count=1)
+    else:
+        head = head.rstrip("\r\n") + nl + f"name: {slug}" + nl
+    if not re.search(r"(?m)^description\s*:\s*\S", head):
+        head = head.rstrip("\r\n") + nl + f"description: 用户自定义技能 {skill_id}，按正文说明在匹配场景时使用" + nl
     if _GENERATED_MARKER not in head:
-        nl = "\r\n" if "\r\n" in head else "\n"
         head = head.rstrip("\r\n") + nl + f"{GENERATED_KEY}: {skill_id}" + nl
     return f"---{head}---{body}"
 
@@ -169,6 +184,48 @@ def _looks_generated(path: Path) -> bool:
         return False
     parts = text.split("---", 2)
     return len(parts) >= 3 and _GENERATED_MARKER in parts[1]
+
+
+def _builtin_manifest_ids(skills: Path) -> Optional[set[str]]:
+    """内置清单 id 集合；清单缺失/坏 ⇒ None（调用方改用 type: custom 判定）。"""
+    path = skills / ".builtin_manifest.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        ids = data.get("ids") if isinstance(data, dict) else data
+        return {str(x) for x in (ids or [])}
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def discover_custom_skill_ids(skills_dir: str | Path | None = None) -> list[str]:
+    """用户自写/导入的技能 id：目录形态、有 SKILL.md、不在内置清单里。
+
+    内置清单缺失时只认 frontmatter ``type: custom``，绝不把内部提示词
+    模板整块暴露给模型。隐藏目录、_learned、停用台账不算。
+    """
+    skills = Path(skills_dir) if skills_dir else skills_root()
+    if not skills.is_dir():
+        return []
+    builtin = _builtin_manifest_ids(skills)
+    found: list[str] = []
+    for child in sorted(skills.iterdir()):
+        if not child.is_dir() or child.name.startswith(".") or child.name == "_learned":
+            continue
+        skill_file = child / "SKILL.md"
+        if not skill_file.is_file():
+            continue
+        if builtin is not None:
+            if child.name in builtin:
+                continue
+        else:
+            try:
+                _text, fm = _read_skill(skill_file)
+            except (OSError, UnicodeDecodeError):
+                continue
+            if str(fm.get("type") or "").strip().lower() != "custom":
+                continue
+        found.append(child.name)
+    return found
 
 
 def sync(
@@ -202,6 +259,9 @@ def sync(
         else:
             logger.warning("[SkillCatalog] 清单里的技能不存在或缺 SKILL.md：%s", name)
 
+    custom_ids = [n for n in discover_custom_skill_ids(skills) if n not in valid]
+    valid.extend(custom_ids)
+
     allowed = set(valid) if active_ids is None else {
         str(item) for item in active_ids if str(item).strip()
     }
@@ -221,10 +281,7 @@ def sync(
     for name in effective:
         source = skills / name
         text, frontmatter = _read_skill(source / "SKILL.md")
-        raw_name = str(frontmatter.get("name") or "").strip()
-        if not raw_name:
-            failures.append(f"{name}: frontmatter 缺 name 或 YAML 无法解析")
-            continue
+        raw_name = str(frontmatter.get("name") or "").strip() or name
 
         # ① 名字本来就合法：junction 指向源目录（相对资源仍可解析）
         if DSH_SKILL_NAME.match(raw_name):
@@ -247,10 +304,10 @@ def sync(
             continue
 
         # ② 名字含下划线等：生成单文件（正文不变，只改 name:）
-        slug = dsh_slug(raw_name)
+        slug = dsh_slug(raw_name) or dsh_slug(name)
         if not slug:
-            failures.append(f"{name}: 技能名无法转成梨白内核合法名（{raw_name!r}）")
-            continue
+            # 纯中文技能名：确定性生成合法名，触发靠 description/keywords，不丢技能
+            slug = "custom-skill-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
         if slug in used_slugs:
             failures.append(f"{name}: 技能名冲突（{slug}）")
             continue
@@ -301,7 +358,7 @@ def sync(
                 removed += 1
 
     summary = (
-        f"技能目录已同步：可用 {len(effective)} 个"
+        f"技能目录已同步：可用 {len(effective)} 个（含自定义 {sum(1 for n in effective if n in set(custom_ids))} 个）"
         f"（新挂 {linked} / 新生成 {wrapped} / 保留 {kept} / 移除 {removed}）→ {target}"
     )
     if failures:

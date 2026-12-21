@@ -33,7 +33,7 @@ export interface SettingsNavGroup {
 export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
   {
     id: 'general',
-    label: '通用',
+    label: '基础',
     icon: 'settings',
     /* 「系统设置」页本身就是通用分区：?tab=general 是它的深链，
        所以这一组的一级只有页面那一行 + 字体分区，不再单列一条「通用」。 */
@@ -52,7 +52,7 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: '插件与连接',
     icon: 'package',
     pages: ['plugins'],
-    sections: ['mcp', 'plugins'],
+    sections: ['mcp'],
   },
   {
     id: 'mobile',
@@ -83,7 +83,6 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
 export const SETTINGS_SECTION_REPRESENTED_BY: Record<string, string> = {
   general: 'settings',
   mobile: 'mobile-sync',
-  plugins: 'plugins',
 };
 
 /** 每一组的展开状态记忆键（用户手动收起/展开过就照他说的来，见 usePanelNodeOpen） */

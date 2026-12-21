@@ -247,7 +247,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
       if (applied.length > 0) message.success(`终审完成，已精修 ${applied.length} 章`);
     } catch (err) {
       console.error('[GuardPanel] 双模型交叉终审失败:', err);
-      message.error('终审失败，请稍后再试');
+      message.error('终审没跑成：模型超时或不可用，请重试；一直失败就换快模型或缩小章范围');
     } finally {
       setCrossLoading(false);
     }
@@ -501,7 +501,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
 
       setResult(response as unknown as GuardResult);
     } catch (err: any) {
-      setError(err.message || 'Guard检测失败');
+      setError(err?.response?.data?.detail || '本地体检没跑成，请重试');
     } finally {
       setLoading(false);
     }
@@ -694,7 +694,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
               <Space size={6} data-testid="dual-model-cross-review-panel">
                 <BranchesOutlined style={{ color: 'var(--ds-accent)' }} />
                 <Text strong style={{ fontSize: 12.5 }}>
-                  双模型交叉终审（初审 + 复核驳回误报）
+                  双模型交叉终审（耗两个模型：初审 + 复核驳回误报）
                 </Text>
                 {crossResult && (
                   <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11 }}>

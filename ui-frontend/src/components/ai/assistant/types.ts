@@ -8,7 +8,6 @@ export interface AIAssistantState {
   showSlashMenu: boolean;
   slashFilter: string;
   slashSelectedIdx: number;
-  selectionPopup: { visible: boolean; x: number; y: number; text: string; flipY?: boolean } | null;
   // 群聊状态
   isGroupMode: boolean;
   selectedGroupModels: GroupModelOption[];
@@ -46,11 +45,7 @@ export interface AIAssistantState {
   currentSessionId: string | null;
   // 会话搜索
   sessionSearchText: string;
-  // # 上下文引用选择器（对标 TRAE / Cursor，Item 6 & 8）
-  showContextPicker: boolean;
-  contextPickerFilter: string;
-  contextPickerIdx: number;
-  // @ 专家/角色提及选择器（Item 8）
+  // @ 添加标签页选择器（# 引用双入口留一、@专家已下线，菜单合并线C）
   showMentionMenu: boolean;
   mentionFilter: string;
   mentionIdx: number;

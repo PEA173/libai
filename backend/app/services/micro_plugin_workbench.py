@@ -2610,6 +2610,20 @@ def _installed_code_text(slug: str) -> str:
         return ""
 
 
+# 测试探针插件（slot-probe 四槽位探针，category=测试）是开发验证件，
+# 不许出现在生产界面（编辑器扩展/导航/孵化/命令槽位）；插件工作台管理
+# 列表仍能看到它以便删除。开发验证时 LIBAI_ALLOW_TEST_PLUGINS=1 放行。
+_TEST_PLUGIN_SLUGS = {"slot-probe"}
+
+
+def _is_test_plugin(slug: str, manifest: Dict[str, Any]) -> bool:
+    if os.environ.get("LIBAI_ALLOW_TEST_PLUGINS") == "1":
+        return False
+    if slug in _TEST_PLUGIN_SLUGS:
+        return True
+    return str(manifest.get("category") or "").strip() == "测试" and slug.endswith("-probe")
+
+
 async def list_installed_micro_plugins(slot: Optional[str] = None) -> List[Dict[str, Any]]:
     """查询已登记并启用的微应用插件列表（可选按槽位过滤），按 (nav_order, installed_at) 排序。"""
     from app.services import plugin_manager as pm
@@ -2621,6 +2635,8 @@ async def list_installed_micro_plugins(slot: Optional[str] = None) -> List[Dict[
         manifest = rec.manifest if isinstance(rec.manifest, dict) else {}
         slug = str(manifest.get("micro_workbench_slug") or "").strip()
         if not slug or not _SLUG_RE.match(slug):
+            continue
+        if _is_test_plugin(slug, manifest):
             continue
         if not rec.enabled:
             continue
@@ -2650,6 +2666,8 @@ def get_micro_plugin_runtime(slug: str, slot: Optional[str] = None) -> Dict[str,
     """加载已安装（优先）或工作台中的微插件运行时产物与清单（供公共宿主安全渲染）。"""
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("非法的微插件标识")
+    if _is_test_plugin(slug, {}):
+        raise ValueError(f"测试插件 {slug} 不在生产界面运行（插件工作台中可查看/删除）")
     from app.core.paths import DATA_DIR
 
     install_dir = Path(DATA_DIR) / "plugins" / slug

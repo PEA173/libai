@@ -54,6 +54,7 @@ class CommitResult:
     transitions: List[Dict[str, Any]]
     warnings: List[str]
     commit_status: CommitStatus
+    updated_at: str = ""
 
 
 class CommitService:
@@ -157,15 +158,21 @@ class CommitService:
                 existing_content = row[0] if row and row[0] else ""
                 old_hash = row[1] if row else ""
 
-                # 2. 计算新内容 hash
+                # 2. 计算新内容 hash 与整章实际字数（追加场景下不以单卡字数覆盖整章字数）
                 new_content = (existing_content + "\n\n" + card_content).strip()
                 import hashlib
                 new_hash = hashlib.sha256(new_content.encode("utf-8")).hexdigest()[:16]
+                try:
+                    from app.services.knowledge_engine import calculate_notepad_length
+                    total_word_count = calculate_notepad_length(new_content)
+                except Exception:
+                    total_word_count = len(new_content)
+                now_iso = datetime.now().isoformat()
 
-                # 3. 事务：更新章节
+                # 3. 事务：更新章节（updated_at 与 novel.py 同 ISO 格式，供前端同步基线防误报 409 冲突）
                 await db.execute(
-                    "UPDATE chapters SET content = ?, content_hash = ?, word_count = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (new_content, new_hash, card_word_count, chapter_id),
+                    "UPDATE chapters SET content = ?, content_hash = ?, word_count = ?, updated_at = ? WHERE id = ?",
+                    (new_content, new_hash, total_word_count, now_iso, chapter_id),
                 )
 
                 # 4. 更新卡片状态
@@ -209,11 +216,12 @@ class CommitService:
                     atomic_commit=True,
                     body_revision_id=body_revision_id,
                     chapter_id=chapter_id,
-                    word_count=card_word_count,
+                    word_count=total_word_count,
                     transitions_confirmed=len(transitions),
                     transitions=transitions,
                     warnings=[],
                     commit_status=CommitStatus.COMMITTED,
+                    updated_at=now_iso,
                 )
 
             except Exception:

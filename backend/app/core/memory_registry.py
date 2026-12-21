@@ -263,6 +263,17 @@ def set_status_by_source_ref(source_ref: str, status: str, *,
         return int(cur.rowcount or 0)
 
 
+def delete_by_source_ref(source_ref: str, *, db_path: Optional[str | Path] = None) -> int:
+    """源条目被彻底删除时同步删注册表行，避免列表留幽灵条目。"""
+    if not source_ref:
+        return 0
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM memory_registry WHERE source_ref = ?", (str(source_ref),))
+        conn.commit()
+        return int(cur.rowcount or 0)
+
+
 def reassign_scope(
     from_scope: str, to_scope: str, *, db_path: Optional[str | Path] = None
 ) -> int:

@@ -56,7 +56,8 @@ class TestVerdict:
 
     def test_concrete_blueprint_gets_no_cards(self):
         r = assess_prose_quality(HEALTHY_FIELDS, SOURCE_BLURBS, SOURCE_TITLES)
-        assert r["score"] == 100, r["cards"]
+        # 校准后不给满分：只有简介查重封顶 89，本地启发式不配 100
+        assert 80 <= r["score"] <= 89, r["cards"]
         assert all(c["status"] == "pass" for c in r["cards"]), r["cards"]
         assert r["cards"][0]["evidence"] == []
 
@@ -127,3 +128,63 @@ class TestShape:
     def test_status_strings_are_closed_set(self):
         r = assess_prose_quality(HOLLOW_FIELDS, SOURCE_BLURBS, SOURCE_TITLES)
         assert all(c["status"] in ("pass", "warning", "fail", "skipped") for c in r["cards"]), r
+
+
+class TestCalibration:
+    """2026-12-20 P0：平庸/流水账不得满分全 pass，优质样本须明显拉开。"""
+
+    BAD = (
+        "他是一个很厉害的人。他走在路上，遇到了敌人。敌人很强，但是他更强。"
+        "他一招就把敌人打败了。大家都很惊讶，觉得他太厉害了。然后他继续走，"
+        "前面又出现了更强的敌人。他又一招打败了。大家更加惊讶了。"
+        "最后他成为了最强的人，所有人都佩服他。"
+    ) * 3
+    FLOW = (
+        "早上他起床洗脸刷牙，然后去厨房吃早饭。吃完早饭他出门坐车去公司，到了公司开始上班。"
+        "中午他和同事一起吃饭，吃完饭回办公室休息了一会儿。下午他继续工作，开了一个会，写了几份文件。"
+        "下班以后他坐车回家，路上买了一些菜。回到家他做饭吃饭，吃完饭看了一会儿电视，然后洗澡睡觉。"
+        "第二天他又起床洗脸刷牙，然后去厨房吃早饭。吃完早饭他出门坐车去公司，到了公司开始上班。"
+        "中午他和同事一起吃饭，下午继续工作开会写文件。下班坐车回家买菜做饭，看电视洗澡睡觉。"
+    )
+    GOOD = (
+        "林烬被扔出避难所大门，怀里只剩半块发霉的饼。守卫队长周彪把他的通行牌踩进泥里，鞋跟还碾了两下。"
+        "妹妹在城外棚屋发烧，退烧药三百块，他口袋里只有十七块，硬币硌着大腿。"
+        "他走进辐射残骸堆，靴子陷进灰里。变异鼠从废车底扑出来，牙上挂着血丝，他抓起锈刀捅出去，手腕被震得发麻——"
+        "叮，检测到可拆解残骸，拆解获得词条：锋利（白），是否合成？“合成！”锈迹剥落，寒光贴着他的脸闪过去，变异鼠的头滚进泥里。"
+        "他喘着气抬头，整片残骸堆在夕阳下反着光。周彪在墙头喊：“天黑前不回来，就别回来了！”他攥紧刀，往更深处走。"
+    )
+
+    def test_mediocre_repeat_not_full_marks(self):
+        r = assess_prose_quality({"本次生成内容": self.BAD}, [], [])
+        assert r["score"] <= 55, r
+        by_key = {c["key"]: c for c in r["cards"]}
+        assert by_key["repetition"]["status"] == "fail"
+        assert by_key["narrative_substance"]["status"] == "fail"
+        assert not all(c["status"] == "pass" for c in r["cards"])
+
+    def test_flow_account_not_full_marks(self):
+        r = assess_prose_quality({"本次生成内容": self.FLOW}, [], [])
+        assert r["score"] <= 55, r
+        by_key = {c["key"]: c for c in r["cards"]}
+        assert by_key["narrative_substance"]["status"] == "fail"
+        assert "流水账" in by_key["narrative_substance"]["headline"]
+
+    def test_good_sample_scores_clearly_higher_but_not_100(self):
+        good = assess_prose_quality({"本次生成内容": self.GOOD}, [], [])
+        bad = assess_prose_quality({"本次生成内容": self.BAD}, [], [])
+        flow = assess_prose_quality({"本次生成内容": self.FLOW}, [], [])
+        assert good["score"] >= bad["score"] + 20, (good, bad)
+        assert good["score"] >= flow["score"] + 20, (good, flow)
+        # 有未检项（查重）时封顶 84：没查的不许默认满分
+        assert good["score"] <= 84, good
+        assert good["score_cap"] == 84
+        assert "不是上榜" in good["score_basis"]
+
+    def test_no_card_or_total_claims_100(self):
+        for fields, blurbs, titles in [
+            (HEALTHY_FIELDS, SOURCE_BLURBS, SOURCE_TITLES),
+            ({"本次生成内容": self.GOOD}, [], []),
+        ]:
+            r = assess_prose_quality(fields, blurbs, titles)
+            assert r["score"] < 100, r
+            assert all((c["score"] or 0) < 100 for c in r["cards"]), r["cards"]

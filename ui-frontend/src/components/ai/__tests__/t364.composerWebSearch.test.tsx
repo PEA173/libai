@@ -44,7 +44,6 @@ vi.mock('@/components/ContextBudgetBar', () => ({
   formatDurationCn: (ms: number) => String(ms),
 }));
 
-import AIChatPanel from '@/views/editor/AIChatPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import {
@@ -70,7 +69,6 @@ const readSrc = (rel: string) => readFileSync(resolve(SRC, rel), 'utf-8');
 const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const GLOBAL_SRC = readSrc('components/GlobalAIAssistant.tsx');
-const CREATIVE_SRC = readSrc('views/editor/AIChatPanel.tsx');
 const SHARED_SRC = readSrc('components/ai/ComposerWebSearchToggle.tsx');
 
 class ROStub {
@@ -95,19 +93,10 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
   });
 }
 
-const theme = {
-  bg: 'var(--ds-bg)',
-  cardBg: 'var(--ds-surface)',
-  border: 'var(--ds-border)',
-  textPrimary: 'var(--ds-text-primary)',
-  textSecondary: 'var(--ds-text-secondary)',
-  textTertiary: 'var(--ds-text-tertiary)',
-  accent: 'var(--ds-accent)',
-  accentHover: 'var(--ds-accent-hover)',
-};
 
 
-/** 三个面板各自真挂载（全局/孵化是 portal 到 body，故一律在 document.body 上查） */
+
+/** 统一面板真挂载（旧创作面板 AIChatPanel 已删 2026-12-20，创作即统一面板切上下文；portal 到 body，故在 document.body 上查） */
 const PANELS = [
   {
     id: 'global',
@@ -125,40 +114,6 @@ const PANELS = [
         </MemoryRouter>,
       );
     },
-  },
-  {
-    id: 'creative',
-    label: '创作面板',
-    composer: 'creation-composer',
-    mount: () =>
-      render(
-        <AIChatPanel
-          theme={theme as any}
-          isDark={false}
-          selectedModel="m1"
-          setSelectedModel={() => {}}
-          models={[{ id: 'm1', name: '测试模型', model: 'test-model', provider: 'local' } as any]}
-          handleModelChange={() => {}}
-          connectionStatus="success"
-          connectionMessage="已连接"
-          modelConfigOpen={false}
-          setModelConfigOpen={() => {}}
-          aiMessages={[]}
-          setAiMessages={(() => {}) as any}
-          aiInput=""
-          setAiInput={() => {}}
-          aiLoading={false}
-          handleSendMessage={async () => {}}
-          handleClearChatHistory={async () => {}}
-          navigate={() => {}}
-          referenceNovelIds={[]}
-          setReferenceNovelIds={() => {}}
-          webSearchMode="off"
-          setWebSearchMode={() => {}}
-          authorRulesMode="on"
-          setAuthorRulesMode={() => {}}
-        />,
-      ),
   },
 ] as const;
 
@@ -196,7 +151,7 @@ describe('T-364 a) 现存面板的输入卡底行都有联网控件', () => {
 
 describe('T-364 b) 控件来自同一个共享件（源码断言）', () => {
   it('现存面板都 import 并渲染 ComposerWebSearchToggle，且没有第二份实现', () => {
-    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC]) {
       const code = stripComments(src);
       // 三处路径写法不同（同级 / 别名 / 上两级），但模块只有一个
       const fromShared =
@@ -209,7 +164,7 @@ describe('T-364 b) 控件来自同一个共享件（源码断言）', () => {
     // 共享件是唯一实现：联网图标只画在共享件里，面板不得自己再画一颗联网按钮
     const paths = 'M12 2a15.3 15.3 0 0 1 4 10';
     expect(SHARED_SRC.split(paths).length - 1).toBe(1);
-    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC]) {
       const code = stripComments(src);
       // 面板不许手写 DOM 标记（标记由共享件自己写，漏接共享件就查不到）
       expect(code).not.toContain('data-ai-capability="web-search"');
@@ -257,9 +212,9 @@ describe('T-364 d) 请求体 web_search 三态（开 / 关 / 自判）', () => {
     expect(nextWebSearchMode('off')).toBe('auto');
   });
 
-  it('两处调用点都把三态映射进请求体（源码断言，防"D 档硬编码 true"）', () => {
-    // 创作：ChapterEditor → aiApi（webSearch）
-    expect(stripComments(readSrc('views/editor/ChapterEditor.tsx'))).toContain('webSearch: webSearchPayload(webSearchMode)');
+  it('调用点都把三态映射进请求体（源码断言，防"D 档硬编码 true"）', () => {
+    // 创作上下文即统一面板（ChapterEditor 已不直发，只订阅共享键，见 e 段）；
+    // 请求体映射只在统一面板三入口。
     // 全局：入口 3 处
     const g = stripComments(GLOBAL_SRC);
     const hits = (g.match(/webSearch: webSearchPayload\(webSearchMode\)/g) || []).length;
@@ -343,7 +298,7 @@ describe('T-364 f) 文案与图标一致', () => {
 describe('T-364 g) 窄屏 320px 底行不溢出（结构契约）', () => {
   it('控件定宽上限 + nowrap，行容器 minWidth:0 且允许换行', () => {
     // 像素级只能靠真浏览器量（见交付报告的三张截图）；这里锁住"不溢出"的成因：
-    const creative = stripComments(CREATIVE_SRC);
+    const creative = stripComments(GLOBAL_SRC);
     expect(creative).toContain('afterAttach={');
     // 控件自身：不换行、宽度有上限、不参与压缩
     expect(SHARED_SRC).toContain('whiteSpace:');
@@ -355,7 +310,7 @@ describe('T-364 g) 窄屏 320px 底行不溢出（结构契约）', () => {
     expect(anatomy).toContain('data-composer-row');
 
     // 真挂载一例，量一下文本长度上限：底行那颗的字面量必须短（最长 6 个字符 + 分隔符）
-    PANELS[1].mount();
+    PANELS[0].mount();
     const toggle = document.body.querySelector('[data-testid="' + COMPOSER_WEB_TESTID + '"]') as HTMLElement;
     const text = (toggle.textContent || '').trim();
     expect(text.length).toBeLessThanOrEqual(8);

@@ -66,8 +66,8 @@
 
 @layer base {
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 10px;
+    height: 10px;
   }
 
   ::-webkit-scrollbar-track {
@@ -77,7 +77,11 @@
   /* P2 全局细滚动条：6px、令牌色、悬停加深；隐藏滚动条只许用于标签条/
      页签横滚等有替代导航出口的区域（components.css 内逐处注明）。 */
   ::-webkit-scrollbar-thumb {
-    background: var(--ds-border-strong);
+    /* 边角批3：原 6px + neutral-200 几乎看不见；10px 槽 + 2px 透明边内缩，
+       可见拇指约 6px 但颜色加深到 text-tertiary 混色，可滚动性一眼可见 */
+    background: color-mix(in srgb, var(--ds-text-tertiary) 55%, transparent);
+    border: 2px solid transparent;
+    background-clip: padding-box;
     border-radius: 999px;
     transition: background-color 0.15s ease;
   }
@@ -92,7 +96,7 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--ds-border-strong) transparent;
+    scrollbar-color: var(--ds-text-tertiary) transparent;
   }
 
   .dark ::-webkit-scrollbar-thumb,

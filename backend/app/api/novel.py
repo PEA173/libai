@@ -12,7 +12,7 @@ import logging
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, UploadFile, File, BackgroundTasks, Query, Depends
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any
 from app.services.knowledge_engine import calculate_notepad_length
 from app.services import chapter_versions
 from app.core.prompt_registry import get_prompt
@@ -118,6 +118,9 @@ class FromIncubationRequest(BaseModel):
     source_texts: Optional[List[str]] = []
     # 幂等键（防止重复创建）
     idempotency_key: Optional[str] = ""
+    # 短篇成稿送编辑器：导语/分节正文逐节落为章节（空=长篇口径，只建空白第一章）。
+    # 此前短篇转正式作品只剩空第一章，成稿正文不进编辑器，用户只能手动搬。
+    draft_chapters: Optional[List[Dict[str, str]]] = []
 
 
 class CreateChapterRequest(BaseModel):
@@ -132,6 +135,14 @@ class UpdateChapterRequest(BaseModel):
     content: Optional[str] = None
     status: Optional[str] = None
     chapter_number: Optional[int] = None
+    # 乐观并发：编辑器打开/上次保存成功时服务端 updated_at。带了且与库里
+    # 不一致、正文又不同 ⇒ 409，不静默覆盖另一个窗口的改动。不带=旧行为。
+    base_updated_at: Optional[str] = None
+
+
+class ReorderChaptersRequest(BaseModel):
+    """批量重排：按给定 id 顺序把 chapter_number 写成 1..N（单事务）。"""
+    chapter_ids: List[str] = Field(..., min_length=1)
 
 
 # ---------- 路由 ----------
@@ -584,9 +595,17 @@ async def _create_novel_from_incubation_locked(request: FromIncubationRequest):
             )
         )
         any_source = any(_has_text(v) for v in (request.source_texts or []))
+        draft_chapters = [
+            {"title": str(c.get("title") or "").strip()[:80],
+             "content": str(c.get("content") or "").strip()}
+            for c in (request.draft_chapters or [])
+            if isinstance(c, dict) and str(c.get("content") or "").strip()
+        ][:60]
+        any_source = any_source or bool(draft_chapters)
         is_default_title = (request.title or "").strip() in ("", "新建孵化项目", "未命名作品")
         if is_default_title and not any_stage_content and not any_positioning and not any_source:
-            from fastapi import HTTPException
+            # 不在此局部 import HTTPException：会让它变成函数局部变量，
+            # 外层 except HTTPException 在未走到这里时 UnboundLocalError
             raise HTTPException(
                 status_code=422,
                 detail="孵化项目还没有可落地的内容：请先完成书名、简介或任一阶段（世界观/金手指/人设/大纲），再转为正式作品。",
@@ -820,14 +839,30 @@ async def _create_novel_from_incubation_locked(request: FromIncubationRequest):
                         )
                         summary["outlines"] += 1
 
-        # 第一章空白章节（写作入口，与 create 模板一致）
-        first_chapter_id = f"{novel_id}_ch1"
-        await db.execute(
-            """INSERT INTO chapters (id, novel_id, title, content, chapter_number, word_count, status, created_at, updated_at)
-               VALUES (?, ?, '第一章', '', 1, 0, 'draft', ?, ?)""",
-            (first_chapter_id, novel_id, now, now)
-        )
-        summary["first_chapter"] = True
+        # 章节：带成稿（短篇导语/分节）逐节落章进编辑器；否则空白第一章（写作入口）
+        if draft_chapters:
+            total_words = 0
+            for idx, dc in enumerate(draft_chapters, start=1):
+                wc = len("".join(dc["content"].split()))
+                total_words += wc
+                await db.execute(
+                    """INSERT INTO chapters (id, novel_id, title, content, chapter_number, word_count, status, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)""",
+                    (f"{novel_id}_ch{idx}", novel_id, dc["title"] or f"第{idx}节",
+                     dc["content"], idx, wc, now, now)
+                )
+            await db.execute("UPDATE novels SET word_count = ? WHERE id = ?", (total_words, novel_id))
+            summary["first_chapter"] = True
+            summary["draft_chapters"] = len(draft_chapters)
+            summary["word_count"] = total_words
+        else:
+            first_chapter_id = f"{novel_id}_ch1"
+            await db.execute(
+                """INSERT INTO chapters (id, novel_id, title, content, chapter_number, word_count, status, created_at, updated_at)
+                   VALUES (?, ?, '第一章', '', 1, 0, 'draft', ?, ?)""",
+                (first_chapter_id, novel_id, now, now)
+            )
+            summary["first_chapter"] = True
 
         # 创作方法论四表血缘过户：孵化期间按 project_id 写入的矛盾结构/立场画像/认知轨迹/社会切片，
         # 在转正式作品时自动绑定 novel_id，供创作中心继续读取
@@ -944,7 +979,7 @@ async def _create_novel_from_incubation_locked(request: FromIncubationRequest):
                 "genre": request.genre or "",
                 "tags": request.tags or [],
                 "status": "draft",
-                "word_count": 0,
+                "word_count": int(summary.get("word_count") or 0),
                 "created_at": now,
                 "updated_at": now,
                 "incubation_summary": summary,
@@ -1120,6 +1155,8 @@ async def get_learning_results(novel_id: str):
         "character_relations": [],
         "learning_cards": [],
         "gepa_skills": [],
+        # 读不到的部分明示，前端不许把「没读到」显示成 0 条
+        "warnings": [],
     }
 
     try:
@@ -1135,7 +1172,8 @@ async def get_learning_results(novel_id: str):
                     rows = await cursor.fetchall()
                     data["foreshadowings"] = [dict(r) for r in rows]
             except Exception as _suppressed_err:
-                logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+                logger.warning('[NovelAPI] 伏笔读取失败: %s', _suppressed_err)
+                data["warnings"].append(f"伏笔没读到：{_suppressed_err}")
 
             # 人物关系（JOIN 出角色名，前端标题不再恒为 ? ↔ ?）
             async with db.execute(
@@ -1191,7 +1229,8 @@ async def get_learning_results(novel_id: str):
             for s in learned
         ]
     except Exception as _suppressed_err:
-        logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        logger.warning('[NovelAPI] GEPA 技能读取失败: %s', _suppressed_err)
+        data["warnings"].append(f"全局技能没读到：{_suppressed_err}")
 
     return {"code": 0, "data": data}
 
@@ -1416,6 +1455,9 @@ async def restore_trashed_novel(trash_id: str):
             if not row:
                 raise HTTPException(status_code=404, detail="回收站中未找到该作品")
         novel_id, novel_json, chapters_json = row
+        async with db.execute("SELECT id FROM novels WHERE id = ? LIMIT 1", (novel_id,)) as cur2:
+            if await cur2.fetchone():
+                raise HTTPException(status_code=409, detail="书架上已有同编号作品，恢复会覆盖它，已取消恢复")
         novel_dict = _json.loads(novel_json)
         chapters_list = _json.loads(chapters_json)
 
@@ -1463,8 +1505,10 @@ async def purge_trashed_novel(trash_id: str):
     db = await get_db()
     try:
         await _ensure_novel_trash_table(db)
-        await db.execute("DELETE FROM novel_trash WHERE id = ?", (trash_id,))
+        cur = await db.execute("DELETE FROM novel_trash WHERE id = ?", (trash_id,))
         await db.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="回收站中未找到该作品，可能已清除")
         return {"code": 0, "message": "success", "data": {"purged_id": trash_id}}
     finally:
         await db.close()
@@ -1476,28 +1520,65 @@ class BookReplaceAllRequest(BaseModel):
     dry_run: bool = False
 
 
+_HTML_TAG_SPLIT_RE = re.compile(r"(<[^>]*>)")
+
+
+def _count_and_replace_in_text_nodes(content: str, find_text: str, replace_text: str):
+    """只在正文文字里数和换，不碰排版标记。
+
+    正文存的是带 <p>/<strong> 等标记的内容。旧实现直接在整串上
+    count/replace：搜「p」会把段落标记算成命中，全书替换还会把
+    标记打坏。拆出标记段后只处理文字段，计数口径与编辑器本章
+    查找（只扫文本节点）一致；跨标记的词（如 <strong>诡</strong>语）
+    两边都数不到，不假报。
+    """
+    if not find_text:
+        return content, 0
+    parts = _HTML_TAG_SPLIT_RE.split(content or "")
+    total = 0
+    for i, part in enumerate(parts):
+        if i % 2 == 1:  # 标记段，原样保留
+            continue
+        cnt = part.count(find_text)
+        if cnt:
+            total += cnt
+            parts[i] = part.replace(find_text, replace_text)
+    return "".join(parts), total
+
+
 @router.post("/{novel_id}/replace-all")
 async def replace_all_in_novel(novel_id: str, req: BookReplaceAllRequest):
-    """全书搜词与批量替换：dry_run=True 仅返回命中统计；dry_run=False 改前为每个受影响章节自动存快照。"""
-    from datetime import datetime
+    """全书搜词与批量替换：dry_run=True 仅返回命中统计；dry_run=False 改前为每个受影响章节自动存快照。
+
+    只替换正文文字、不碰排版标记；快照存不上就整批不改（不假报已存快照）；
+    章节字数按记事本口径重算并同步全书总字数。
+    """
     find_text = req.find_text
     replace_text = req.replace_text
     db = await get_db()
     try:
         async with db.execute(
-            "SELECT id, title, content FROM chapters WHERE novel_id = ? ORDER BY id ASC",
+            "SELECT id FROM novels WHERE id = ?", (str(novel_id),)
+        ) as cur:
+            if not await cur.fetchone():
+                raise HTTPException(status_code=404, detail="作品不存在")
+        async with db.execute(
+            "SELECT id, title, content FROM chapters WHERE novel_id = ? "
+            "ORDER BY chapter_number ASC, id ASC",
             (str(novel_id),),
         ) as cur:
             rows = await cur.fetchall()
 
         matched_chapters = []
         total_matches = 0
+        planned = []  # (cid, old_text, new_text, cnt)
         for cid, title, content in rows:
             text = content or ""
-            cnt = text.count(find_text)
+            new_text, cnt = _count_and_replace_in_text_nodes(text, find_text, replace_text)
             if cnt > 0:
                 matched_chapters.append({"id": str(cid), "title": title or "", "count": cnt})
                 total_matches += cnt
+                planned.append((cid, text, new_text, cnt))
 
         if req.dry_run or total_matches == 0:
             return {
@@ -1512,39 +1593,50 @@ async def replace_all_in_novel(novel_id: str, req: BookReplaceAllRequest):
                 },
             }
 
-        v_cur = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='chapter_versions'")
-        has_versions_table = bool(await v_cur.fetchone())
+        # 快照走章节版本服务（pf_chapter_versions）。旧实现写不存在的
+        # chapter_versions 表，快照从来没存上还报已存——假成功。
+        await chapter_versions.ensure_schema(db)
         snapshot_count = 0
         now_iso = datetime.now().isoformat()
+        try:
+            from app.services.world_incremental_extractor import compute_content_hash
+        except Exception:
+            compute_content_hash = None
 
-        for cid, title, content in rows:
-            text = content or ""
-            cnt = text.count(find_text)
-            if cnt <= 0:
-                continue
-            if has_versions_table:
-                try:
-                    ver_cur = await db.execute(
-                        "SELECT COALESCE(MAX(version), 0) FROM chapter_versions WHERE chapter_id = ?",
-                        (cid,),
-                    )
-                    next_ver = int((await ver_cur.fetchone())[0] or 0) + 1
-                    await db.execute(
-                        "INSERT INTO chapter_versions (chapter_id, novel_id, version, content, word_count, source, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (cid, str(novel_id), next_ver, text, len(text), "book_replace_snapshot", now_iso),
-                    )
-                    snapshot_count += 1
-                except Exception as snap_err:
-                    logger.warning(f"[BookReplace] 章节 {cid} 快照降级: {snap_err}")
-
-            new_text = text.replace(find_text, replace_text)
+        try:
+            await db.execute("BEGIN IMMEDIATE")
+            for cid, text, new_text, _cnt in planned:
+                await chapter_versions.append_version(
+                    db, novel_id=str(novel_id), chapter_id=str(cid),
+                    content=text, source="book_replace_snapshot",
+                    skip_if_same=False,
+                )
+                snapshot_count += 1
+                new_hash = compute_content_hash(new_text) if compute_content_hash else ""
+                await db.execute(
+                    "UPDATE chapters SET content = ?, word_count = ?, content_hash = ?, updated_at = ? WHERE id = ? AND novel_id = ?",
+                    (new_text, calculate_notepad_length(new_text) if new_text else 0,
+                     new_hash, now_iso, cid, str(novel_id)),
+                )
+            # 同步全书总字数（与章节字数同一口径）
+            async with db.execute(
+                "SELECT COALESCE(SUM(word_count), 0) FROM chapters WHERE novel_id = ?",
+                (str(novel_id),),
+            ) as cur:
+                total_words = (await cur.fetchone())[0]
             await db.execute(
-                "UPDATE chapters SET content = ?, word_count = ?, updated_at = ? WHERE id = ?",
-                (new_text, len(new_text), now_iso, cid),
+                "UPDATE novels SET word_count = ?, updated_at = ? WHERE id = ?",
+                (total_words, now_iso, str(novel_id)),
             )
+            await db.commit()
+        except HTTPException:
+            await db.rollback()
+            raise
+        except Exception as e:
+            await db.rollback()
+            logger.error(f"[BookReplace] 全书替换失败已回滚: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="全书替换失败，未改动任何章节，请稍后再试")
 
-        await db.commit()
         return {
             "code": 0,
             "message": "success",
@@ -1630,6 +1722,16 @@ async def pause_batch_write_task(task_id: str):
     """安全暂停指定连写任务（停在当前章不丢稿）。"""
     from app.services.batch_writer_service import batch_writer_service
     task = await batch_writer_service.pause_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="未找到该连写任务")
+    return {"code": 0, "message": "success", "data": task}
+
+
+@router.post("/batch-write/{task_id}/cancel")
+async def cancel_batch_write_task(task_id: str):
+    """取消指定连写任务（当前章写完后停，已写章节保留，不可恢复）。"""
+    from app.services.batch_writer_service import batch_writer_service
+    task = await batch_writer_service.cancel_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="未找到该连写任务")
     return {"code": 0, "message": "success", "data": task}
@@ -1921,31 +2023,118 @@ async def search_novel_chapters(
     limit: int = Query(20, ge=1, le=100, description="返回结果数"),
 ):
     """
-    FTS5 全文搜索章节内容。
-    
-    使用 trigram 分词器，支持中日韩模糊搜索。
-    返回匹配的章节列表 + 匹配片段（高亮）。
+    全文搜索章节内容，返回匹配的章节列表 + 匹配片段（高亮）。
+
+    chapters_fts 用 trigram 分词：至少 3 个字才切得出词，搜 1-2 字
+    （如「谎」「说谎」）FTS 不报错、直接回 0 条，看着像书里没有。
+    所以短词直接走 LIKE 子串匹配；长词 FTS 无命中时也用 LIKE 复核
+    （索引没跟上时不把「搜不到」说成「没有」）。106 章量级 LIKE
+    全扫约 1ms 级，不用担心慢。total 是真命中章数，不随 limit 缩水。
     """
+    kw = (q or "").strip()
+    if not kw:
+        return {"code": 0, "message": "success",
+                "data": {"query": q, "total": 0, "results": []}}
     db = await get_db()
     try:
-        # 先尝试 FTS5 搜索
-        try:
-            query = """
-                SELECT
-                    c.id, c.novel_id, c.title, c.chapter_number,
-                    c.word_count, c.status, c.created_at, c.updated_at,
-                    snippet(chapters_fts, 1, '<mark>', '</mark>', '...', 64) as snippet,
-                    rank
-                FROM chapters_fts fts
-                JOIN chapters c ON c.rowid = fts.rowid
-                WHERE chapters_fts MATCH ? AND c.novel_id = ?
-                ORDER BY rank
-                LIMIT ?
-            """
-            async with db.execute(query, (q, novel_id, limit)) as cursor:
-                rows = await cursor.fetchall()
+        if len(kw) >= 3:
+            try:
+                # 引号包成短语：用户输入里的 FTS 语法字符（引号/AND 等）
+                # 按字面搜，不当查询语法解析报错。
+                fts_query = '"' + kw.replace('"', '""') + '"'
+                query = """
+                    SELECT
+                        c.id, c.novel_id, c.title, c.chapter_number,
+                        c.word_count, c.status, c.created_at, c.updated_at,
+                        snippet(chapters_fts, 1, '<mark>', '</mark>', '...', 64) as snippet,
+                        rank
+                    FROM chapters_fts fts
+                    JOIN chapters c ON c.rowid = fts.rowid
+                    WHERE chapters_fts MATCH ? AND c.novel_id = ?
+                    ORDER BY rank
+                    LIMIT ?
+                """
+                async with db.execute(query, (fts_query, novel_id, limit)) as cursor:
+                    rows = await cursor.fetchall()
+                if rows:
+                    async with db.execute(
+                        """
+                        SELECT COUNT(*) FROM chapters_fts fts
+                        JOIN chapters c ON c.rowid = fts.rowid
+                        WHERE chapters_fts MATCH ? AND c.novel_id = ?
+                        """,
+                        (fts_query, novel_id),
+                    ) as cursor:
+                        total_row = await cursor.fetchone()
+                    results = [{
+                        "id": row[0],
+                        "novel_id": row[1],
+                        "title": row[2],
+                        "chapter_number": row[3],
+                        "word_count": row[4],
+                        "status": row[5],
+                        "created_at": row[6],
+                        "updated_at": row[7],
+                        "snippet": row[8] or "",
+                        "score": abs(row[9]) if row[9] else 0,
+                    } for row in rows]
+                    return {
+                        "code": 0,
+                        "message": "success",
+                        "data": {
+                            "query": q,
+                            "total": int(total_row[0]) if total_row else len(results),
+                            "results": results,
+                        },
+                    }
+                # FTS 0 命中：落到下面 LIKE 复核，不直接报「没有」
+            except Exception as exc:
+                logger.debug("[NovelSearch] FTS 搜索失败，降级 LIKE: %s", exc)
 
-            results = [{
+        # LIKE 子串匹配：% _ \ 是通配符，用户搜字面时要转义，
+        # 不然搜「%」会把全书都命中。
+        escaped = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_pattern = f"%{escaped}%"
+        async with db.execute(
+            """
+            SELECT COUNT(*) FROM chapters
+            WHERE novel_id = ? AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
+            """,
+            (novel_id, like_pattern, like_pattern),
+        ) as cursor:
+            total_row = await cursor.fetchone()
+        total = int(total_row[0]) if total_row else 0
+
+        query = """
+            SELECT id, novel_id, title, chapter_number, word_count, status,
+                   created_at, updated_at, content
+            FROM chapters
+            WHERE novel_id = ? AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
+            ORDER BY chapter_number ASC
+            LIMIT ?
+        """
+        async with db.execute(query, (novel_id, like_pattern, like_pattern, limit)) as cursor:
+            rows = await cursor.fetchall()
+
+        results = []
+        for row in rows:
+            content = row[8] or ""
+            idx = content.lower().find(kw.lower())
+            if idx >= 0:
+                start = max(0, idx - 30)
+                end = min(len(content), idx + len(kw) + 30)
+                snippet = content[start:end]
+                if start > 0:
+                    snippet = "..." + snippet
+                if end < len(content):
+                    snippet = snippet + "..."
+                # 按实际命中位置高亮（大小写不同也标得上）
+                rel = idx - start + (3 if start > 0 else 0)
+                snippet = snippet[:rel] + "<mark>" + snippet[rel:rel + len(kw)] + "</mark>" + snippet[rel + len(kw):]
+            else:
+                # 只命中标题：片段给标题本身，别拿正文开头冒充命中处
+                snippet = (row[2] or "").replace(kw, f"<mark>{kw}</mark>", 1)
+            results.append({
                 "id": row[0],
                 "novel_id": row[1],
                 "title": row[2],
@@ -1954,69 +2143,19 @@ async def search_novel_chapters(
                 "status": row[5],
                 "created_at": row[6],
                 "updated_at": row[7],
-                "snippet": row[8] or "",
-                "score": abs(row[9]) if row[9] else 0,
-            } for row in rows]
+                "snippet": snippet,
+                "score": 0,
+            })
 
-            return {
-                "code": 0,
-                "message": "success",
-                "data": {
-                    "query": q,
-                    "total": len(results),
-                    "results": results,
-                }
-            }
-        except Exception:
-            # FTS5 不可用时，降级为 LIKE 搜索
-            like_pattern = f"%{q}%"
-            query = """
-                SELECT id, novel_id, title, chapter_number, word_count, status,
-                       created_at, updated_at, content
-                FROM chapters
-                WHERE novel_id = ? AND (title LIKE ? OR content LIKE ?)
-                ORDER BY chapter_number ASC
-                LIMIT ?
-            """
-            async with db.execute(query, (novel_id, like_pattern, like_pattern, limit)) as cursor:
-                rows = await cursor.fetchall()
-
-            results = []
-            for row in rows:
-                content = row[8] or ""
-                # 提取匹配片段
-                idx = content.lower().find(q.lower())
-                start = max(0, idx - 30)
-                end = min(len(content), idx + len(q) + 30)
-                snippet = content[start:end]
-                if start > 0:
-                    snippet = "..." + snippet
-                if end < len(content):
-                    snippet = snippet + "..."
-                snippet = snippet.replace(q, f"<mark>{q}</mark>")
-
-                results.append({
-                    "id": row[0],
-                    "novel_id": row[1],
-                    "title": row[2],
-                    "chapter_number": row[3],
-                    "word_count": row[4],
-                    "status": row[5],
-                    "created_at": row[6],
-                    "updated_at": row[7],
-                    "snippet": snippet,
-                    "score": 0,
-                })
-
-            return {
-                "code": 0,
-                "message": "success",
-                "data": {
-                    "query": q,
-                    "total": len(results),
-                    "results": results,
-                }
-            }
+        return {
+            "code": 0,
+            "message": "success",
+            "data": {
+                "query": q,
+                "total": total,
+                "results": results,
+            },
+        }
     except Exception as e:
         logger.error(f"全文搜索失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -2107,19 +2246,47 @@ async def create_chapter(novel_id: str, request: CreateChapterRequest):
     try:
         # BEGIN IMMEDIATE：前置获取写锁，避免与后台摄取任务并发写时升级锁冲突
         await _retry_on_db_locked(lambda: db.execute("BEGIN IMMEDIATE"))
+        # 书不存在不许建章：旧实现不校验 novel_id，往不存在的书里建章也报
+        # success、章节成孤儿（编辑器严查实测 106 章孤儿）。与 GET 小说/
+        # publish 等端点同口径 404。
+        async with db.execute("SELECT 1 FROM novels WHERE id=?", (novel_id,)) as _nc:
+            if await _nc.fetchone() is None:
+                await db.execute("ROLLBACK")
+                raise HTTPException(status_code=404, detail="小说不存在")
         now = datetime.now().isoformat()
         word_count = calculate_notepad_length(request.content) if request.content else 0
         chapter_id = request.id or str(int(datetime.now().timestamp() * 1000))
 
-        # 自动分配章节号
-        if request.chapter_number is None:
-            async with db.execute(
-                "SELECT COALESCE(MAX(chapter_number), 0) + 1 FROM chapters WHERE novel_id=?", (novel_id,)
-            ) as cursor:
-                row = await cursor.fetchone()
-                chapter_number = row[0] if row else 1
+        # 章节号分配（长篇残留线C）：建书自带空模板章 chapter_number=1，
+        # 旧实现自建第1章与之重号、自动编号把真第1章挤成第2章、导出带空章。
+        # 规则：①显式号命中空占位章 → 复用该行落正文；②全书仅一章且为空
+        # 占位 → 复用为第1章（前端「新建章节」order=2 同样落回占位）；
+        # ③显式号与非空章碰撞（中间插入）→ 后续章号整体 +1 让位，绝不重号。
+        async with db.execute(
+            "SELECT id, chapter_number, COALESCE(content, ''), COALESCE(title, '') "
+            "FROM chapters WHERE novel_id=? ORDER BY chapter_number ASC, id ASC",
+            (novel_id,),
+        ) as cursor:
+            existing_rows = await cursor.fetchall()
+
+        def _is_empty_placeholder(content: str) -> bool:
+            return not re.sub(r"<[^>]*>|&nbsp;|\s", "", content or "")
+
+        placeholders = [r for r in existing_rows if _is_empty_placeholder(r[2])]
+        reused_placeholder_id = None
+        if request.chapter_number is not None:
+            chapter_number = int(request.chapter_number)
+            hit = next((r for r in placeholders if int(r[1] or 0) == chapter_number), None)
+            if hit is not None:
+                reused_placeholder_id = str(hit[0])
+            elif len(existing_rows) == 1 and placeholders and chapter_number <= 2:
+                reused_placeholder_id = str(placeholders[0][0])
+                chapter_number = int(placeholders[0][1] or 1)
+        elif len(existing_rows) == 1 and placeholders:
+            reused_placeholder_id = str(placeholders[0][0])
+            chapter_number = int(placeholders[0][1] or 1)
         else:
-            chapter_number = request.chapter_number
+            chapter_number = max((int(r[1] or 0) for r in existing_rows), default=0) + 1
 
         # 阶段 10-1：首次保存即写入内容哈希（变化检测基准）
         content_hash = ""
@@ -2127,13 +2294,35 @@ async def create_chapter(novel_id: str, request: CreateChapterRequest):
             from app.services.world_incremental_extractor import compute_content_hash
             content_hash = compute_content_hash(request.content)
 
-        await _retry_on_db_locked(
-            lambda: db.execute(
-                """INSERT INTO chapters (id, novel_id, title, content, chapter_number, word_count, content_hash, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)""",
-                (chapter_id, novel_id, request.title, request.content, chapter_number, word_count, content_hash, now, now)
+        if reused_placeholder_id is not None:
+            chapter_id = reused_placeholder_id
+            await _retry_on_db_locked(
+                lambda: db.execute(
+                    """UPDATE chapters SET title=?, content=?, chapter_number=?, word_count=?,
+                       content_hash=?, updated_at=? WHERE id=? AND novel_id=?""",
+                    (request.title or "第一章", request.content, chapter_number,
+                     word_count, content_hash, now, chapter_id, novel_id)
+                )
             )
-        )
+        else:
+            if request.chapter_number is not None and any(
+                int(r[1] or 0) == chapter_number for r in existing_rows
+            ):
+                # 中间插入让位：碰撞点及之后整体后移一位
+                await _retry_on_db_locked(
+                    lambda: db.execute(
+                        "UPDATE chapters SET chapter_number=chapter_number+1 "
+                        "WHERE novel_id=? AND chapter_number>=?",
+                        (novel_id, chapter_number),
+                    )
+                )
+            await _retry_on_db_locked(
+                lambda: db.execute(
+                    """INSERT INTO chapters (id, novel_id, title, content, chapter_number, word_count, content_hash, status, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)""",
+                    (chapter_id, novel_id, request.title, request.content, chapter_number, word_count, content_hash, now, now)
+                )
+            )
         await _retry_on_db_locked(lambda: db.execute("COMMIT"))
 
         # 更新小说字数
@@ -2167,9 +2356,11 @@ async def create_chapter(novel_id: str, request: CreateChapterRequest):
             "code": 0, "message": "success",
             "data": {
                 "id": chapter_id, "novel_id": novel_id,
-                "title": request.title, "content": request.content,
+                "title": request.title or ("第一章" if reused_placeholder_id else request.title),
+                "content": request.content,
                 "chapter_number": chapter_number, "word_count": word_count,
                 "status": "draft", "created_at": now,
+                "reused_placeholder": reused_placeholder_id is not None,
             }
         }
     except Exception as e:
@@ -2177,6 +2368,8 @@ async def create_chapter(novel_id: str, request: CreateChapterRequest):
             await db.execute("ROLLBACK")
         except Exception as _suppressed_err:
             logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        if isinstance(e, HTTPException):
+            raise
         logger.error(f"创建章节失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
@@ -2203,10 +2396,34 @@ async def update_chapter(
         # BEGIN IMMEDIATE：前置获取写锁（busy_timeout 内等待后台摄取任务释放），
         # 避免 WAL 下「读事务升级写锁」在提交窗口直接 SQLITE_BUSY，并保证预读-写入原子。
         await _retry_on_db_locked(lambda: db.execute("BEGIN IMMEDIATE"))
+        # 章不存在不许报保存成功：旧实现 UPDATE 影响 0 行也返回 success，
+        # 还给幽灵章写一条版本快照（编辑器严查实测）。save-beacon 同走
+        # 本实现，一并真 404，前端保存失败明示而非假已保存。
+        async with db.execute(
+            "SELECT 1 FROM chapters WHERE id=? AND novel_id=?", (chapter_id, novel_id)
+        ) as _cc:
+            if await _cc.fetchone() is None:
+                await db.execute("ROLLBACK")
+                raise HTTPException(status_code=404, detail="章节不存在")
+        if request.base_updated_at and request.content is not None:
+            async with db.execute(
+                "SELECT content, updated_at FROM chapters WHERE id=? AND novel_id=?",
+                (chapter_id, novel_id),
+            ) as _bc:
+                _brow = await _bc.fetchone()
+            if _brow and str(_brow[1] or "") != str(request.base_updated_at) \
+                    and (_brow[0] or "") != request.content:
+                await db.execute("ROLLBACK")
+                raise HTTPException(
+                    status_code=409,
+                    detail="这一章已被其他窗口或设备修改，为避免覆盖对方改动，本次保存已暂停",
+                )
         updates = []
         values = []
         chapter_content = ""
         for field, value in request.model_dump(exclude_none=True).items():
+            if field == "base_updated_at":
+                continue
             if field == "content":
                 # 更新字数（使用记事本标准，剥离 HTML 标签）
                 updates.append("word_count=?")
@@ -2236,8 +2453,9 @@ async def update_chapter(
             values.append(new_hash)
             change_kind = classify_content_change(old_content, chapter_content)
 
+        _saved_at = datetime.now().isoformat()
         updates.append("updated_at=?")
-        values.append(datetime.now().isoformat())
+        values.append(_saved_at)
         values.append(chapter_id)
 
         await _retry_on_db_locked(
@@ -2311,13 +2529,15 @@ async def update_chapter(
         return {
             "code": 0,
             "message": "success",
-            "data": {"id": chapter_id, "novel_id": novel_id},
+            "data": {"id": chapter_id, "novel_id": novel_id, "updated_at": _saved_at},
         }
     except Exception as e:
         try:
             await db.execute("ROLLBACK")
         except Exception as _suppressed_err:
             logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        if isinstance(e, HTTPException):
+            raise
         logger.error(f"更新章节失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
@@ -2431,7 +2651,10 @@ async def publish_chapter_version(
     try:
         await _require_chapter(db, novel_id, chapter_id)
         wanted = request.version if request is not None else None
-        result = await chapter_versions.publish_version(db, novel_id, chapter_id, wanted)
+        try:
+            result = await chapter_versions.publish_version(db, novel_id, chapter_id, wanted)
+        except chapter_versions.EmptyChapterVersionError:
+            raise HTTPException(status_code=422, detail="正文为空，不能标记定稿")
         if result is None:
             raise HTTPException(status_code=404, detail="版本不存在")
         return {"code": 0, "message": "success", "data": result}
@@ -2618,62 +2841,116 @@ async def preview_chapter_for_fanqie(novel_id: str, chapter_id: str):
         await db.close()
 
 
-@router.delete("/{novel_id}/chapters/{chapter_id}")
-async def delete_chapter(novel_id: str, chapter_id: str):
-    """删除章节（删除前先存入回收站，支持恢复）"""
-    import uuid
+@router.post("/{novel_id}/chapters/reorder")
+async def reorder_chapters(novel_id: str, request: ReorderChaptersRequest):
+    """批量重排章节序号（拖拽/删章/恢复后连续编号）。
+
+    旧前端逐章 PUT 改序号：删/恢复一章后面上百章都要改，上百个请求
+    串行/并发打后端（每个还更新全书字数），目录长时间重号且卡。
+    这里单事务一次写完：要么全成、要么全不成；BEGIN IMMEDIATE 先拿
+    写锁，锁冲突重试后明示 503。
+    """
+    ids = [str(i) for i in request.chapter_ids]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(status_code=400, detail="章节顺序里有重复章节")
     db = await get_db()
     try:
-        await db.execute("BEGIN")
-
-        # 先查询章节数据，存入回收站（支持恢复）
-        try:
-            cursor = await db.execute(
-                "SELECT * FROM chapters WHERE id=? AND novel_id=?",
-                (chapter_id, novel_id),
+        await _retry_on_db_locked(lambda: db.execute("BEGIN IMMEDIATE"))
+        cursor = await db.execute(
+            "SELECT id FROM chapters WHERE novel_id=?", (novel_id,))
+        existing = {str(r[0]) for r in await cursor.fetchall()}
+        missing = [i for i in ids if i not in existing]
+        if missing:
+            await db.execute("ROLLBACK")
+            raise HTTPException(status_code=404, detail="有章节不存在，顺序未保存，请刷新目录重试")
+        for idx, cid in enumerate(ids):
+            await db.execute(
+                "UPDATE chapters SET chapter_number=? WHERE id=? AND novel_id=?",
+                (idx + 1, cid, novel_id),
             )
-            chapter_row = await cursor.fetchone()
-            if chapter_row:
-                col_names = [desc[0] for desc in cursor.description]
-                chapter_data = dict(zip(col_names, chapter_row))
-                recycle_id = str(uuid.uuid4())
-                now_iso = datetime.now().isoformat()
-                # 确保 recycle_bin 表存在（幂等，兼容未迁移环境）
-                await db.execute("""
-                    CREATE TABLE IF NOT EXISTS recycle_bin (
-                        id TEXT PRIMARY KEY,
-                        novel_id TEXT,
-                        chapter_id TEXT,
-                        item_type TEXT,
-                        original_data TEXT,
-                        original_path TEXT,
-                        deleted_at TEXT,
-                        expires_at TEXT
-                    )
-                """)
-                await db.execute(
-                    """INSERT INTO recycle_bin
-                       (id, novel_id, chapter_id, item_type, original_data, original_path, deleted_at, expires_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        recycle_id,
-                        novel_id,
-                        chapter_id,
-                        "chapter",
-                        json.dumps(chapter_data, ensure_ascii=False, default=str),
-                        f"/novel/{novel_id}/chapters/{chapter_id}",
-                        now_iso,
-                        None,
-                    ),
-                )
-        except Exception as recycle_err:
-            # 回收站写入失败不应阻断删除主流程（best-effort 降级）
-            logger.warning(f"[回收站] 章节存入回收站失败（不影响删除）: {recycle_err}")
+        await _retry_on_db_locked(lambda: db.execute("COMMIT"))
+        return {"code": 0, "message": "success", "data": {"reordered": len(ids)}}
+    except HTTPException:
+        raise
+    except aiosqlite.OperationalError as e:
+        try:
+            await db.execute("ROLLBACK")
+        except Exception as _suppressed_err:
+            logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        if "locked" in str(e).lower() or "busy" in str(e).lower():
+            raise HTTPException(status_code=503, detail="正有其他操作在写这本书，顺序未保存，请稍后重试")
+        logger.error(f"批量重排章节失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        try:
+            await db.execute("ROLLBACK")
+        except Exception as _suppressed_err:
+            logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        logger.error(f"批量重排章节失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        await db.close()
 
+
+@router.delete("/{novel_id}/chapters/{chapter_id}")
+async def delete_chapter(novel_id: str, chapter_id: str):
+    """删除章节（删除前先存入回收站，支持恢复）。
+
+    并发纪律（批3修偶发500）：必须 BEGIN IMMEDIATE 先拿写锁再读。
+    旧实现是普通 BEGIN（延迟事务）：先 SELECT 章节、再 INSERT 回收站时
+    才升级写锁；若 AI 识别等并发写在中间提交过 chapters，SQLite 直接报
+    database is locked（BUSY_SNAPSHOT，busy_timeout 不重试）→ 500。
+    回收站写入与删章同一事务：要么都成、要么都不成，不许删了却没回收站
+    副本（旧实现吞掉回收站失败继续删，等于删一半）。锁冲突重试后仍失败
+    明示 503 请重试，不报 500、不假装删成功。
+    """
+    import uuid
+    db = await get_db()
+    recycle_id = str(uuid.uuid4())
+    try:
+        await _retry_on_db_locked(lambda: db.execute("BEGIN IMMEDIATE"))
+        cursor = await db.execute(
+            "SELECT * FROM chapters WHERE id=? AND novel_id=?",
+            (chapter_id, novel_id),
+        )
+        chapter_row = await cursor.fetchone()
+        if not chapter_row:
+            await db.execute("ROLLBACK")
+            raise HTTPException(status_code=404, detail="章节不存在或已删除")
+        col_names = [desc[0] for desc in cursor.description]
+        chapter_data = dict(zip(col_names, chapter_row))
+        # 确保 recycle_bin 表存在（幂等，兼容未迁移环境）
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS recycle_bin (
+                id TEXT PRIMARY KEY,
+                novel_id TEXT,
+                chapter_id TEXT,
+                item_type TEXT,
+                original_data TEXT,
+                original_path TEXT,
+                deleted_at TEXT,
+                expires_at TEXT
+            )
+        """)
+        await db.execute(
+            """INSERT INTO recycle_bin
+               (id, novel_id, chapter_id, item_type, original_data, original_path, deleted_at, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                recycle_id,
+                novel_id,
+                chapter_id,
+                "chapter",
+                json.dumps(chapter_data, ensure_ascii=False, default=str),
+                f"/novel/{novel_id}/chapters/{chapter_id}",
+                datetime.now().isoformat(),
+                None,
+            ),
+        )
         await db.execute("DELETE FROM chapters WHERE id=? AND novel_id=?", (chapter_id, novel_id))
-        await db.execute("COMMIT")
+        await _retry_on_db_locked(lambda: db.execute("COMMIT"))
 
-        # 更新小说字数
+        # 更新小说字数（内部已吞错，不影响删除结果）
         await _update_novel_word_count(db, novel_id)
 
         # 更新 FTS5 索引（触发器可能已处理，但显式确保索引最新）
@@ -2683,7 +2960,20 @@ async def delete_chapter(novel_id: str, chapter_id: str):
         except Exception as e:
             logger.warning(f"[FTS5] 删除章节后索引更新失败: {e}")
 
-        return {"code": 0, "message": "success", "data": {"deleted_id": chapter_id}}
+        return {"code": 0, "message": "success",
+                "data": {"deleted_id": chapter_id, "recycle_id": recycle_id}}
+    except HTTPException:
+        raise
+    except aiosqlite.OperationalError as e:
+        try:
+            await db.execute("ROLLBACK")
+        except Exception as _suppressed_err:
+            logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        if "locked" in str(e).lower() or "busy" in str(e).lower():
+            logger.warning(f"删除章节遇数据库锁（已重试）novel={novel_id} ch={chapter_id}: {e}")
+            raise HTTPException(status_code=503, detail="正有其他操作在写这本书，章节未删除，请稍后重试")
+        logger.error(f"删除章节失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
     except Exception as e:
         try:
             await db.execute("ROLLBACK")
@@ -2779,10 +3069,13 @@ async def generate_chapter_summary(novel_id: str, chapter_id: str):
 
         # 存储摘要
         await db.execute("BEGIN")
-        await db.execute(
+        _cur = await db.execute(
             "UPDATE chapters SET summary=?, updated_at=? WHERE id=? AND novel_id=?",
             (summary, datetime.now().isoformat(), chapter_id, novel_id)
         )
+        if _cur.rowcount == 0:
+            await db.execute("ROLLBACK")
+            raise HTTPException(status_code=404, detail="章节不存在")
         await db.execute("COMMIT")
 
         return {
@@ -2894,10 +3187,13 @@ async def update_chapter_summary(novel_id: str, chapter_id: str, summary: str = 
     db = await get_db()
     try:
         await db.execute("BEGIN")
-        await db.execute(
+        _cur = await db.execute(
             "UPDATE chapters SET summary=?, updated_at=? WHERE id=? AND novel_id=?",
             (summary, datetime.now().isoformat(), chapter_id, novel_id)
         )
+        if _cur.rowcount == 0:
+            await db.execute("ROLLBACK")
+            raise HTTPException(status_code=404, detail="章节不存在")
         await db.execute("COMMIT")
 
         return {
@@ -2910,6 +3206,8 @@ async def update_chapter_summary(novel_id: str, chapter_id: str, summary: str = 
             await db.execute("ROLLBACK")
         except Exception as _suppressed_err:
             logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        if isinstance(e, HTTPException):
+            raise
         logger.error(f"[章节摘要] 更新失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
@@ -3114,7 +3412,10 @@ async def restore_recycle_item(novel_id: str, item_id: str):
     """恢复回收站项目（将原始数据写回原表，并从回收站移除）"""
     db = await get_db()
     try:
-        await db.execute("BEGIN")
+        # BEGIN IMMEDIATE 先拿写锁：并发恢复同一条时串行执行，
+        # 第二个进来时回收站那份已被删掉 → 404 明示，不会恢复出重复章；
+        # 也避免延迟事务升级写锁撞 BUSY_SNAPSHOT 报 500（同删章）。
+        await _retry_on_db_locked(lambda: db.execute("BEGIN IMMEDIATE"))
         cursor = await db.execute(
             "SELECT * FROM recycle_bin WHERE id=? AND novel_id=?",
             (item_id, novel_id),
@@ -3122,7 +3423,7 @@ async def restore_recycle_item(novel_id: str, item_id: str):
         row = await cursor.fetchone()
         if not row:
             await db.execute("ROLLBACK")
-            raise HTTPException(status_code=404, detail="回收站项目不存在")
+            raise HTTPException(status_code=404, detail="回收站里没有这一章（可能已恢复或已彻底删除）")
         col_names = [desc[0] for desc in cursor.description]
         item = dict(zip(col_names, row))
         original_data_raw = item.get("original_data") or "{}"
@@ -3146,9 +3447,9 @@ async def restore_recycle_item(novel_id: str, item_id: str):
                     values,
                 )
 
-        # 从回收站移除
+        # 从回收站移除（与写回章节同一事务：恢复成功回收站那份必消失）
         await db.execute("DELETE FROM recycle_bin WHERE id=?", (item_id,))
-        await db.execute("COMMIT")
+        await _retry_on_db_locked(lambda: db.execute("COMMIT"))
 
         # 恢复后更新字数与 FTS5 索引
         try:
@@ -3164,6 +3465,16 @@ async def restore_recycle_item(novel_id: str, item_id: str):
         return {"code": 0, "message": "success", "data": {"restored_id": item_id, "item_type": item_type}}
     except HTTPException:
         raise
+    except aiosqlite.OperationalError as e:
+        try:
+            await db.execute("ROLLBACK")
+        except Exception as _suppressed_err:
+            logger.debug('[NovelAPI] Suppressed Exception: %s', _suppressed_err)
+        if "locked" in str(e).lower() or "busy" in str(e).lower():
+            logger.warning(f"[回收站] 恢复遇数据库锁（已重试）novel={novel_id} item={item_id}: {e}")
+            raise HTTPException(status_code=503, detail="正有其他操作在写这本书，未恢复，请稍后重试")
+        logger.error(f"[回收站] 恢复项目失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
     except Exception as e:
         try:
             await db.execute("ROLLBACK")
@@ -3429,6 +3740,19 @@ async def _ensure_atmosphere_column(db) -> None:
         await db.execute("ALTER TABLE novels ADD COLUMN atmosphere_image_url TEXT DEFAULT ''")
 
 
+async def _ensure_cover_url_column(db) -> None:
+    """自愈补列：旧库 novels 无 cover_url 时补上。
+
+    建表漏列导致封面上传/本地生成 UPDATE 直接 500
+    「no such column: cover_url」（质量环 P0-4）；database.py 迁移已补，
+    这里再兜一层防旧库未跑迁移就先打封面接口。
+    """
+    cursor = await db.execute("PRAGMA table_info(novels)")
+    cols = {row[1] for row in await cursor.fetchall()}
+    if "cover_url" not in cols:
+        await db.execute("ALTER TABLE novels ADD COLUMN cover_url TEXT DEFAULT ''")
+
+
 def _process_atmosphere_image(content: bytes) -> bytes:
     """真校验 + 归一化：PIL 解码验图、限尺寸、转 JPEG（氛围底图不需要原图体积）。"""
     from io import BytesIO
@@ -3555,6 +3879,7 @@ async def upload_novel_cover(novel_id: str, file: UploadFile = File(...)):
     """上传小说封面"""
     db = await get_db()
     try:
+        await _ensure_cover_url_column(db)
         await db.execute("BEGIN")
         # 检查小说是否存在
         async with db.execute("SELECT id FROM novels WHERE id=?", (novel_id,)) as cursor:
@@ -3633,6 +3958,7 @@ async def generate_local_novel_cover(novel_id: str):
     """一键生成本地极简离线封面并持久化绑定至作品（零网络、零第三方依赖）"""
     db = await get_db()
     try:
+        await _ensure_cover_url_column(db)
         await db.execute("BEGIN")
         async with db.execute("SELECT id, title, author, genre FROM novels WHERE id=?", (novel_id,)) as cursor:
             row = await cursor.fetchone()
@@ -3687,7 +4013,7 @@ async def create_novel_from_file(
     """
     从文件直接创建新小说 + 自动分章（一步到位）。
 
-    支持格式：.txt / .md / .docx
+    支持格式：.txt / .md / .docx / .epub
     自动提取文件名作为小说标题，第一章前的文本作为简介。
     分章策略与 import_file_to_novel 相同（6 级 fallback）。
     """
@@ -3697,8 +4023,8 @@ async def create_novel_from_file(
     try:
         # 验证文件类型
         file_ext = os.path.splitext(file.filename)[1].lower() if file.filename else ''
-        if file_ext not in ('.txt', '.md', '.docx'):
-            raise HTTPException(status_code=400, detail="仅支持 .txt / .md / .docx 格式")
+        if file_ext not in ('.txt', '.md', '.docx', '.epub'):
+            raise HTTPException(status_code=400, detail="仅支持 .txt / .md / .docx / .epub 格式")
 
         raw_bytes = await file.read()
 
@@ -3723,7 +4049,7 @@ async def create_novel_from_file(
         await db.execute("BEGIN")
         await db.execute(
             """INSERT INTO novels (id, title, description, genre, tags, status, word_count, created_at, updated_at)
-               VALUES (?, ?, ?, '', '[]', 'ongoing', 0, ?, ?)""",
+               VALUES (?, ?, ?, '', '[]', 'writing', 0, ?, ?)""",
             (novel_id, file_title, synopsis, now, now)
         )
 
@@ -3833,8 +4159,8 @@ async def import_file_to_novel(
 
         # 验证文件类型
         file_ext = os.path.splitext(file.filename)[1].lower() if file.filename else ''
-        if file_ext not in ('.txt', '.md', '.docx'):
-            raise HTTPException(status_code=400, detail="仅支持 .txt / .md / .docx 格式")
+        if file_ext not in ('.txt', '.md', '.docx', '.epub'):
+            raise HTTPException(status_code=400, detail="仅支持 .txt / .md / .docx / .epub 格式")
 
         # 读取文件原始字节
         raw_bytes = await file.read()
@@ -3853,7 +4179,19 @@ async def import_file_to_novel(
         if not parsed_chapters:
             raise HTTPException(status_code=400, detail="未能从文件中解析出内容")
 
-        # 删除原有章节
+        # 防静默覆盖（书架严查1）：作品已有正文时导入会整本替换，必须明说拒绝，
+        # 不能靠前端只对空书摆入口兜底（字数统计滞后时空书判定会误判）
+        async with db.execute(
+            "SELECT COUNT(*) FROM chapters WHERE novel_id=? AND COALESCE(word_count,0) > 0",
+            (novel_id,),
+        ) as cur3:
+            existing = (await cur3.fetchone())[0]
+        if existing:
+            raise HTTPException(
+                status_code=409,
+                detail=f"该作品已有 {existing} 章正文，导入文件会整本替换，已取消。如需导入请新建作品后导入",
+            )
+        # 删除原有章节（此时只剩空章节）
         await db.execute("DELETE FROM chapters WHERE novel_id=?", (novel_id,))
         await db.execute("COMMIT")
 
@@ -3901,67 +4239,6 @@ async def import_file_to_novel(
 
         await db.execute("COMMIT")
 
-        # ========== 自动触发后台分析（异步，不阻塞响应） ==========
-        async def _trigger_background_analysis(nid: str):
-            """后台自动触发章节图谱分析和实体同步"""
-            logger.info(f"[Import] 开始后台分析小说: {nid}")
-            try:
-                from app.core.database import get_standalone_db
-                
-                await asyncio.sleep(2)  # 等待数据库事务完成
-                
-                analysis_db = await get_standalone_db()
-                try:
-                    from app.services.graph_extractor import GraphExtractor
-                    from app.services.entity_sync import EntitySyncer
-                    
-                    extractor = GraphExtractor()
-                    syncer = EntitySyncer(analysis_db)
-                    
-                    # 获取所有章节内容
-                    async with analysis_db.execute(
-                        "SELECT content FROM chapters WHERE novel_id=? ORDER BY chapter_number ASC",
-                        (nid,)
-                    ) as cursor:
-                        rows = await cursor.fetchall()
-                    
-                    logger.info(f"[Import] 获取到 {len(rows)} 个章节")
-                    
-                    if rows:
-                        # 拼接全文
-                        full_text = "\n\n".join([row[0] or '' for row in rows if row[0]])
-                        logger.info(f"[Import] 全文长度: {len(full_text)} 字符")
-                        
-                        if full_text.strip() and len(full_text) > 50:
-                            # 提取实体和关系
-                            logger.info("[Import] 开始调用 LLM 提取实体...")
-                            graph_data = await extractor.extract(full_text[:50000])
-                            entities = graph_data.get("entities", [])
-                            logger.info(f"[Import] LLM 提取完成，得到 {len(entities)} 个实体")
-                            
-                            # 同步实体到全局数据库（兼容数字 ID 与 UUID 字符串）
-                            if entities:
-                                normalized_nid = int(nid) if str(nid).isdigit() else str(nid)
-                                sync_stats = await syncer.sync_entities(normalized_nid, entities)
-                                logger.info(f"[Import] 实体同步完成: {sync_stats}")
-                            else:
-                                logger.warning("[Import] 未提取到任何实体")
-                        else:
-                            logger.warning(f"[Import] 全文内容过短或为空，跳过分析")
-                    
-                    await analysis_db.commit()
-                    logger.info(f"[Import] 后台分析完成")
-                except Exception as e:
-                    logger.error(f"[Import] 后台分析失败: {e}", exc_info=True)
-                finally:
-                    await analysis_db.close()
-                    
-            except Exception as e:
-                logger.error(f"[Import] 后台分析任务异常: {e}", exc_info=True)
-
-        # 启动后台分析任务（不阻塞响应）
-        asyncio.create_task(_trigger_background_analysis(novel_id))
-
         return {
             "code": 0,
             "message": "success",
@@ -3971,7 +4248,7 @@ async def import_file_to_novel(
                 "chapter_count": len(parsed_chapters),
                 "total_words": total_words,
                 "chapters": created_chapters,
-                "analysis_triggered": True  # 标记已触发后台分析
+                "analysis_triggered": False  # AI 识别由前端导入后显式触发（带进度/取消），后端不再静默双跑
             }
         }
 
@@ -4161,6 +4438,141 @@ async def export_novel_wiki_html(novel_id: str):
         await db.close()
 
 
+@router.get("/{novel_id}/setting-completeness")
+async def get_setting_completeness(novel_id: str):
+    """设定完整度检查（批5）：六方面完成度 + 逐项问题清单 + 去修落点。
+
+    口径见 app/services/setting_completeness.py：空方面记 0 分不虚高。
+    读前先同步地理真源，地理空间建的地点也算进地点检查。
+    """
+    from app.services.setting_completeness import compute_setting_completeness
+
+    db = await get_db()
+    try:
+        await _unify_for_novel(db, novel_id)
+        data = await compute_setting_completeness(db, novel_id)
+        await db.commit()
+        return {"code": 0, "message": "success", "data": data}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        # 失败 ≠ 完整度 0：不许空成功掩盖，前端须能区分「真空」与「查不到」。
+        logger.error(f"[SettingCompleteness] 完整度检查失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="设定完整度检查失败，请稍后再试")
+    finally:
+        await db.close()
+
+
+class AutoCompleteCoarseScanRequest(BaseModel):
+    target_input_tokens: int = Field(default=40000, ge=6000, le=60000)
+
+
+class AutoCompleteDeepExtractRequest(BaseModel):
+    confirm_send_text: bool = Field(
+        default=False,
+        description="显式授权将抽样章节节选发送给模型；未勾选一律拒绝（正文默认不自动进模型）",
+    )
+    target_input_tokens: int = Field(default=40000, ge=6000, le=60000)
+    model: Optional[str] = None
+    provider: Optional[str] = None
+    max_concurrency: int = Field(default=2, ge=1, le=3)
+
+
+class AutoCompleteApplyRequest(BaseModel):
+    preview_id: Optional[str] = None
+    selections: Optional[Dict[str, List[int]]] = None
+    payload: Optional[Dict[str, List[Dict[str, Any]]]] = None
+
+
+@router.post("/{novel_id}/auto-complete/coarse-scan")
+async def auto_complete_coarse_scan(
+    novel_id: str,
+    req: Optional[AutoCompleteCoarseScanRequest] = None,
+):
+    """三视图数据层·分档 1：本地零 token 粗扫候选人名/地名 + 给出深度精抽 token 预算（不调模型）。"""
+    from app.services.import_auto_complete import coarse_scan_novel
+
+    body = req or AutoCompleteCoarseScanRequest()
+    db = await get_db()
+    try:
+        data = await coarse_scan_novel(db, novel_id, target_input_tokens=body.target_input_tokens)
+        data.pop("_internal_plan", None)
+        return {"code": 0, "message": "success", "data": data}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error(f"[AutoComplete] 零 token 粗扫失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="本地粗扫失败，请稍后再试")
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/auto-complete/deep-extract")
+async def auto_complete_deep_extract(
+    novel_id: str,
+    req: AutoCompleteDeepExtractRequest,
+):
+    """三视图数据层·分档 2：模型分段精抽预览（需 confirm_send_text=True 显式授权，106 章控在 3~5 万 token）。"""
+    from app.services.import_auto_complete import deep_extract_novel
+
+    if not req.confirm_send_text:
+        raise HTTPException(
+            status_code=400,
+            detail="正文默认不会自动送入模型，请明确勾选授权后再启动模型深度补全",
+        )
+
+    db = await get_db()
+    try:
+        data = await deep_extract_novel(
+            db,
+            novel_id,
+            confirm_send_text=req.confirm_send_text,
+            target_input_tokens=req.target_input_tokens,
+            model=req.model,
+            provider=req.provider,
+            max_concurrency=req.max_concurrency,
+        )
+        if not data.get("success"):
+            return {"code": 500, "success": False, "message": data.get("error") or "深度精抽失败", "data": data}
+        return {"code": 0, "success": True, "message": "success", "data": data}
+    except PermissionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error(f"[AutoComplete] 模型深度精抽失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="模型深度精抽失败，请稍后再试")
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/auto-complete/apply")
+async def auto_complete_apply(
+    novel_id: str,
+    req: AutoCompleteApplyRequest,
+):
+    """三视图数据层·分档 3：用户预览确认后单事务原子入库，返回入库前后设定完整度对比。"""
+    from app.services.import_auto_complete import apply_auto_complete
+
+    db = await get_db()
+    try:
+        data = await apply_auto_complete(
+            db,
+            novel_id,
+            preview_id=req.preview_id,
+            selections=req.selections,
+            payload=req.payload,
+        )
+        return {"code": 0, "success": True, "message": "success", "data": data}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"[AutoComplete] 预览确认入库失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="写入设定库失败，请稍后再试")
+    finally:
+        await db.close()
+
+
 class TimelineEventPayload(BaseModel):
     title: str
     era: Optional[str] = ""
@@ -4168,6 +4580,12 @@ class TimelineEventPayload(BaseModel):
     description: Optional[str] = ""
     linked_entities: Optional[List[str]] = []
     sort_order: Optional[float] = None
+    is_turning_point: Optional[bool] = False
+    # 批2：挂轴上/轴下（up/down，空=自动交错）与故事年份（年单位刻度）
+    side: Optional[str] = ""
+    story_year: Optional[float] = None
+    # 前因事件（标题或事件 id）：因果链视图据此挂边，手动事件也能建因果
+    caused_by: Optional[str] = ""
 
 
 class TimelineEventUpdatePayload(BaseModel):
@@ -4177,39 +4595,82 @@ class TimelineEventUpdatePayload(BaseModel):
     description: Optional[str] = None
     linked_entities: Optional[List[str]] = None
     sort_order: Optional[float] = None
+    is_turning_point: Optional[bool] = None
+    side: Optional[str] = None
+    story_year: Optional[float] = None
+    caused_by: Optional[str] = None
+
+
+class TimelineBranchPayload(BaseModel):
+    name: str
+
+
+# ── 时间线/地图统一真源（批1）────────────────────────────────────────
+# 事件真源 = timeline_events（导入分析/AI 助手/因果条目本来就写这张）；
+# 弹窗此前读写孤立的 world_timeline_events，手动记的 AI 看不见。
+# 现在弹窗端点全部改道真源，旧表存量由 world_data_unify 幂等迁入。
+# 地点真源 = world_entities(location)；地理类 world_settings 同步进图。
+
+
+async def _unify_for_novel(db, novel_id: str) -> None:
+    from app.services.world_data_unify import unify_world_data
+
+    await unify_world_data(db, str(novel_id))
+
+
+def _timeline_row_to_item(r) -> Dict:
+    raw_linked = safe_json_loads(r["linked_entities"], []) if "linked_entities" in r.keys() else []
+    linked = raw_linked if isinstance(raw_linked, list) else []
+    chapter = str(r["chapter"] or "") if "chapter" in r.keys() else ""
+    time_label = str(r["time_label"] or "")
+    return {
+        "id": int(r["id"]),
+        "novel_id": str(r["novel_id"]),
+        "title": str(r["title"] or ""),
+        "era": str(r["era"] or "") if "era" in r.keys() else "",
+        # 导入/AI 事件可能只有 chapter 没 time_label：弹窗刻度回退章节，不丢信息
+        "time_label": time_label or chapter,
+        "description": str(r["description"] or ""),
+        "linked_entities": [str(x) for x in linked],
+        "sort_order": float(r["sort_order"] or 0),
+        "auto_extracted": bool(r["auto_extracted"]) if "auto_extracted" in r.keys() else False,
+        "is_turning_point": bool(r["is_turning_point"]) if "is_turning_point" in r.keys() else False,
+        "created_at": str(r["created_at"] or ""),
+        "chapter": chapter,
+        "event_type": str(r["event_type"] or "") if "event_type" in r.keys() else "",
+        "caused_by": str(r["caused_by"] or "") if "caused_by" in r.keys() else "",
+        "source": str(r["source"] or "") if "source" in r.keys() else "",
+        "side": str(r["side"] or "") if "side" in r.keys() else "",
+        "story_year": (float(r["story_year"]) if "story_year" in r.keys() and r["story_year"] is not None else None),
+    }
 
 
 @router.get("/{novel_id}/timeline-events")
 async def list_timeline_events(novel_id: str):
-    """获取作品架空历法与故事时间线事件列表。"""
+    """故事时间线事件列表（真源 timeline_events，含导入/AI/因果事件）。"""
     db = await get_db()
     try:
+        await _unify_for_novel(db, novel_id)
         async with db.execute(
             """
-            SELECT id, novel_id, title, era, time_label, description, linked_entities, sort_order, auto_extracted, created_at
-            FROM world_timeline_events
-            WHERE novel_id = ?
+            SELECT * FROM timeline_events
+            WHERE CAST(novel_id AS TEXT) = ?
+              AND COALESCE(status, 'active') != 'deleted'
             ORDER BY COALESCE(sort_order, 0) ASC, id ASC
             """,
-            (novel_id,),
+            (str(novel_id),),
         ) as cursor:
             rows = await cursor.fetchall()
-        items = []
-        for r in rows:
-            raw_linked = safe_json_loads(r["linked_entities"], [])
-            linked = raw_linked if isinstance(raw_linked, list) else []
-            items.append({
-                "id": int(r["id"]),
-                "novel_id": str(r["novel_id"]),
-                "title": str(r["title"] or ""),
-                "era": str(r["era"] or ""),
-                "time_label": str(r["time_label"] or ""),
-                "description": str(r["description"] or ""),
-                "linked_entities": [str(x) for x in linked],
-                "sort_order": float(r["sort_order"] or 0),
-                "auto_extracted": bool(r["auto_extracted"]),
-                "created_at": str(r["created_at"] or ""),
-            })
+        items = [_timeline_row_to_item(r) for r in rows]
+        # 批2 章节轴：章节序优先（补提取旧章自动排到正确位置），同章内按
+        # sort_order（拖拽微调的小数位）排；无章节的排最后按 sort_order。
+        from app.services.world_data_unify import chapter_no_from as _ch_no
+
+        def _key(it):
+            ch = _ch_no(it.get("chapter"), it.get("linked_entities"), it.get("time_label"))
+            return (ch is None, ch or 0, it.get("sort_order") or 0, it.get("id") or 0)
+
+        items.sort(key=_key)
         return {"code": 0, "message": "success", "data": items}
     except Exception as e:
         logger.error(f"[TimelineEvents] 查询时间线失败: {e}", exc_info=True)
@@ -4220,54 +4681,79 @@ async def list_timeline_events(novel_id: str):
 
 @router.post("/{novel_id}/timeline-events")
 async def create_timeline_event(novel_id: str, payload: TimelineEventPayload):
-    """创建架空历法/故事时间线事件。"""
+    """手动记一条时间线事件（写真源，AI 助手 query_timeline 立刻能读到）。"""
     title = (payload.title or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="事件标题不能为空")
 
     db = await get_db()
     try:
+        from app.services.world_data_unify import chapter_no_from, ensure_unify_columns
+
+        await ensure_unify_columns(db)
+        linked = payload.linked_entities or []
+        ch_no = chapter_no_from(linked, payload.time_label)
         sort_val = payload.sort_order
         if sort_val is None:
+            # 批2：默认排位落在所属章节段内（章号*1000 + 本章已有条数*10），
+            # 补提取旧章事件自动进正确章节位置，不再排到全书最后。
             async with db.execute(
-                "SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM world_timeline_events WHERE novel_id = ?",
-                (novel_id,),
+                "SELECT chapter, time_label, linked_entities, sort_order FROM timeline_events "
+                "WHERE CAST(novel_id AS TEXT) = ? AND COALESCE(status, 'active') != 'deleted'",
+                (str(novel_id),),
             ) as cur:
-                row = await cur.fetchone()
-                sort_val = float((row["max_order"] if row and row["max_order"] is not None else 0) + 10)
-
-        linked_json = json.dumps(payload.linked_entities or [], ensure_ascii=False)
+                existing = await cur.fetchall()
+            if ch_no:
+                same = [
+                    r for r in existing
+                    if chapter_no_from(r["chapter"], safe_json_loads(r["linked_entities"], []), r["time_label"]) == ch_no
+                ]
+                base = max([float(r["sort_order"] or 0) for r in same], default=float(ch_no * 1000))
+                sort_val = base + 10 if same else float(ch_no * 1000 + 10)
+            else:
+                sort_val = float(max([float(r["sort_order"] or 0) for r in existing], default=0) + 10)
         cursor = await db.execute(
             """
-            INSERT INTO world_timeline_events
-              (novel_id, title, era, time_label, description, linked_entities, sort_order, auto_extracted)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+            INSERT INTO timeline_events
+              (novel_id, title, description, time_label, chapter, event_type,
+               sort_order, importance, era, linked_entities, is_turning_point,
+               auto_extracted, source, side, story_year, caused_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'plot', ?, 'normal', ?, ?, ?, 0, 'manual', ?, ?, ?,
+                    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             """,
             (
-                novel_id,
+                str(novel_id),
                 title,
-                (payload.era or "").strip(),
-                (payload.time_label or "").strip(),
                 (payload.description or "").strip(),
-                linked_json,
-                sort_val,
+                (payload.time_label or "").strip(),
+                f"第{ch_no}章" if ch_no else "",
+                float(sort_val),
+                (payload.era or "").strip(),
+                json.dumps(linked, ensure_ascii=False),
+                1 if payload.is_turning_point else 0,
+                (payload.side or "").strip() if (payload.side or "").strip() in ("up", "down") else "",
+                payload.story_year,
+                "" if (payload.caused_by or "").strip() == title else (payload.caused_by or "").strip(),
             ),
         )
         await db.commit()
-        new_id = int(cursor.lastrowid)
         return {
             "code": 0,
             "message": "success",
             "data": {
-                "id": new_id,
-                "novel_id": novel_id,
+                "id": int(cursor.lastrowid),
+                "novel_id": str(novel_id),
                 "title": title,
                 "era": (payload.era or "").strip(),
                 "time_label": (payload.time_label or "").strip(),
                 "description": (payload.description or "").strip(),
-                "linked_entities": payload.linked_entities or [],
-                "sort_order": sort_val,
+                "linked_entities": linked,
+                "sort_order": float(sort_val),
                 "auto_extracted": False,
+                "is_turning_point": bool(payload.is_turning_point),
+                "side": (payload.side or "").strip(),
+                "story_year": payload.story_year,
+                "caused_by": "" if (payload.caused_by or "").strip() == title else (payload.caused_by or "").strip(),
             },
         }
     except HTTPException:
@@ -4281,37 +4767,84 @@ async def create_timeline_event(novel_id: str, payload: TimelineEventPayload):
 
 @router.put("/{novel_id}/timeline-events/{event_id}")
 async def update_timeline_event(novel_id: str, event_id: int, payload: TimelineEventUpdatePayload):
-    """更新指定时间线事件。"""
+    """更新指定时间线事件（真源行，导入/AI 事件同样可改）。"""
     db = await get_db()
     try:
+        from app.services.world_data_unify import chapter_no_from, ensure_unify_columns
+
+        await ensure_unify_columns(db)
         async with db.execute(
-            "SELECT * FROM world_timeline_events WHERE id = ? AND novel_id = ?",
-            (event_id, novel_id),
+            "SELECT * FROM timeline_events WHERE id = ? AND CAST(novel_id AS TEXT) = ?",
+            (event_id, str(novel_id)),
         ) as cur:
             existing = await cur.fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="未找到该时间线事件")
 
-        next_title = existing["title"] if payload.title is None else payload.title.strip()
+        def _cur(col, default=""):
+            return existing[col] if col in existing.keys() and existing[col] is not None else default
+
+        next_title = _cur("title") if payload.title is None else payload.title.strip()
         if not next_title:
             raise HTTPException(status_code=400, detail="事件标题不能为空")
-        next_era = existing["era"] if payload.era is None else payload.era.strip()
-        next_time = existing["time_label"] if payload.time_label is None else payload.time_label.strip()
-        next_desc = existing["description"] if payload.description is None else payload.description.strip()
+        next_era = _cur("era") if payload.era is None else payload.era.strip()
+        next_time = _cur("time_label") if payload.time_label is None else payload.time_label.strip()
+        next_desc = _cur("description") if payload.description is None else payload.description.strip()
         next_linked = (
-            existing["linked_entities"]
+            _cur("linked_entities", "[]")
             if payload.linked_entities is None
             else json.dumps(payload.linked_entities, ensure_ascii=False)
         )
-        next_sort = existing["sort_order"] if payload.sort_order is None else payload.sort_order
+        next_sort = _cur("sort_order", 0) if payload.sort_order is None else payload.sort_order
+        next_turning = (
+            bool(_cur("is_turning_point", 0))
+            if payload.is_turning_point is None
+            else bool(payload.is_turning_point)
+        )
+        linked_list = safe_json_loads(next_linked, [])
+        ch_no = chapter_no_from(linked_list if isinstance(linked_list, list) else [], next_time)
+        next_chapter = f"第{ch_no}章" if ch_no else str(_cur("chapter") or "")
+        next_side = str(_cur("side") or "") if payload.side is None else (
+            payload.side.strip() if payload.side.strip() in ("up", "down") else ""
+        )
+        next_year = _cur("story_year", None) if payload.story_year is None else payload.story_year
+        next_caused = str(_cur("caused_by") or "") if payload.caused_by is None else payload.caused_by.strip()
+        if next_caused in (next_title, str(event_id)):
+            next_caused = ""
+        # 批2：改了所属章节又没给拖拽排位时，自动落到新章节段末尾，
+        # 不留在旧章节的 sort_order 段里混排。
+        old_ch = chapter_no_from(
+            safe_json_loads(_cur("linked_entities", "[]"), []),
+            str(_cur("chapter") or ""), str(_cur("time_label") or ""),
+        )
+        if payload.sort_order is None and ch_no and ch_no != old_ch:
+            async with db.execute(
+                "SELECT chapter, time_label, linked_entities, sort_order FROM timeline_events "
+                "WHERE CAST(novel_id AS TEXT) = ? AND id != ? AND COALESCE(status, 'active') != 'deleted'",
+                (str(novel_id), event_id),
+            ) as cur:
+                others = await cur.fetchall()
+            same = [
+                r for r in others
+                if chapter_no_from(r["chapter"], safe_json_loads(r["linked_entities"], []), r["time_label"]) == ch_no
+            ]
+            next_sort = (
+                max(float(r["sort_order"] or 0) for r in same) + 10
+                if same else float(ch_no * 1000 + 10)
+            )
 
         await db.execute(
             """
-            UPDATE world_timeline_events
-            SET title = ?, era = ?, time_label = ?, description = ?, linked_entities = ?, sort_order = ?
-            WHERE id = ? AND novel_id = ?
+            UPDATE timeline_events
+            SET title = ?, era = ?, time_label = ?, description = ?,
+                linked_entities = ?, sort_order = ?, is_turning_point = ?,
+                chapter = ?, side = ?, story_year = ?, caused_by = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND CAST(novel_id AS TEXT) = ?
             """,
-            (next_title, next_era, next_time, next_desc, next_linked, next_sort, event_id, novel_id),
+            (next_title, next_era, next_time, next_desc, next_linked,
+             float(next_sort or 0), 1 if next_turning else 0, next_chapter,
+             next_side, next_year, next_caused, event_id, str(novel_id)),
         )
         await db.commit()
         return {
@@ -4319,13 +4852,17 @@ async def update_timeline_event(novel_id: str, event_id: int, payload: TimelineE
             "message": "success",
             "data": {
                 "id": event_id,
-                "novel_id": novel_id,
+                "novel_id": str(novel_id),
                 "title": next_title,
                 "era": next_era,
                 "time_label": next_time,
                 "description": next_desc,
                 "linked_entities": safe_json_loads(next_linked, []),
                 "sort_order": float(next_sort or 0),
+                "is_turning_point": next_turning,
+                "side": next_side,
+                "story_year": next_year,
+                "caused_by": next_caused,
             },
         }
     except HTTPException:
@@ -4337,14 +4874,163 @@ async def update_timeline_event(novel_id: str, event_id: int, payload: TimelineE
         await db.close()
 
 
+@router.get("/{novel_id}/timeline-branches")
+async def list_timeline_branches(novel_id: str):
+    """分支列表（批2）：已建分支 + 事件里实际出现的分支，空分支也留住。"""
+    db = await get_db()
+    try:
+        from app.services.world_data_unify import ensure_unify_columns
+
+        await ensure_unify_columns(db)
+        await db.commit()
+        async with db.execute(
+            "SELECT name FROM timeline_event_branches WHERE CAST(novel_id AS TEXT) = ? ORDER BY sort_order, name",
+            (str(novel_id),),
+        ) as cur:
+            saved = [str(r[0]) for r in await cur.fetchall()]
+        async with db.execute(
+            "SELECT DISTINCT era FROM timeline_events WHERE CAST(novel_id AS TEXT) = ? "
+            "AND COALESCE(status, 'active') != 'deleted'",
+            (str(novel_id),),
+        ) as cur:
+            used = [str(r[0] or "").strip() for r in await cur.fetchall()]
+        names = []
+        for n in ["主线", *saved, *used]:
+            n = (n or "").strip() or "主线"
+            if n not in names:
+                names.append(n)
+        return {"code": 0, "message": "success", "data": {"branches": names}}
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/timeline-branches")
+async def create_timeline_branch(novel_id: str, payload: TimelineBranchPayload):
+    """新建分支（整理事件用；同名不重复建）。"""
+    name = (payload.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="分支名不能为空")
+    if len(name) > 30:
+        raise HTTPException(status_code=400, detail="分支名最多 30 字")
+    db = await get_db()
+    try:
+        from app.services.world_data_unify import ensure_unify_columns
+
+        await ensure_unify_columns(db)
+        await db.execute(
+            "INSERT OR IGNORE INTO timeline_event_branches (novel_id, name, sort_order) "
+            "VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 10 FROM timeline_event_branches "
+            "WHERE CAST(novel_id AS TEXT) = ?))",
+            (str(novel_id), name, str(novel_id)),
+        )
+        await db.commit()
+        return {"code": 0, "message": "success", "data": {"name": name}}
+    finally:
+        await db.close()
+
+
+@router.delete("/{novel_id}/timeline-branches/{name}")
+async def delete_timeline_branch(novel_id: str, name: str):
+    """删空分支：分支里还有事件时拒绝，先把事件挪走再删，不静默丢整理结果。"""
+    name = (name or "").strip()
+    if name == "主线":
+        raise HTTPException(status_code=400, detail="主线不能删除")
+    db = await get_db()
+    try:
+        from app.services.world_data_unify import ensure_unify_columns
+
+        await ensure_unify_columns(db)
+        async with db.execute(
+            "SELECT COUNT(*) FROM timeline_events WHERE CAST(novel_id AS TEXT) = ? AND era = ? "
+            "AND COALESCE(status, 'active') != 'deleted'",
+            (str(novel_id), name),
+        ) as cur:
+            count = int((await cur.fetchone())[0])
+        if count > 0:
+            raise HTTPException(status_code=400, detail=f"「{name}」里还有 {count} 个事件，先把事件挪到别的分支再删")
+        await db.execute(
+            "DELETE FROM timeline_event_branches WHERE CAST(novel_id AS TEXT) = ? AND name = ?",
+            (str(novel_id), name),
+        )
+        await db.commit()
+        return {"code": 0, "message": "success", "data": {"name": name}}
+    finally:
+        await db.close()
+
+
+@router.get("/{novel_id}/timeline-foreshadows")
+async def list_timeline_foreshadows(novel_id: str):
+    """伏笔埋收（批2）：伏笔表 + 故事账伏笔合并去重，未收的明示。"""
+    db = await get_db()
+    try:
+        items = []
+        seen = set()
+
+        def _num(v):
+            m = re.search(r"(\d+)", str(v or ""))
+            return int(m.group(1)) if m else None
+
+        async def _has_table(name):
+            async with db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,)
+            ) as cur:
+                return await cur.fetchone() is not None
+
+        if await _has_table("foreshadowings"):
+            async with db.execute(
+                "SELECT id, title, description, plant_chapter, resolve_chapter, status "
+                "FROM foreshadowings WHERE CAST(novel_id AS TEXT) = ? ORDER BY id",
+                (str(novel_id),),
+            ) as cur:
+                for r in await cur.fetchall():
+                    plant, resolve = _num(r["plant_chapter"]), _num(r["resolve_chapter"])
+                    key = (str(r["title"] or "").strip(), plant)
+                    if not key[0] or key in seen:
+                        continue
+                    seen.add(key)
+                    items.append({
+                        "id": f"fs-{r['id']}", "title": key[0],
+                        "description": str(r["description"] or ""),
+                        "plant_chapter": plant, "resolve_chapter": resolve,
+                        "status": str(r["status"] or ""),
+                        "resolved": bool(resolve) or str(r["status"] or "") in ("resolved", "回收", "已回收"),
+                        "source": "foreshadowings",
+                    })
+        if await _has_table("story_foreshadows"):
+            async with db.execute(
+                "SELECT id, title, planted_chapter, payoff_from, payoff_to, status "
+                "FROM story_foreshadows WHERE scope_key = ? ORDER BY planted_chapter, id",
+                (f"novel:{novel_id}",),
+            ) as cur:
+                for r in await cur.fetchall():
+                    plant = int(r["planted_chapter"]) if r["planted_chapter"] else None
+                    resolve = r["payoff_to"] or r["payoff_from"]
+                    key = (str(r["title"] or "").strip(), plant)
+                    if not key[0] or key in seen:
+                        continue
+                    seen.add(key)
+                    items.append({
+                        "id": f"ledger-{r['id']}", "title": key[0], "description": "",
+                        "plant_chapter": plant,
+                        "resolve_chapter": int(resolve) if resolve else None,
+                        "status": str(r["status"] or ""),
+                        "resolved": str(r["status"] or "") in ("resolved", "closed", "paid_off"),
+                        "source": "story_ledger",
+                    })
+        items.sort(key=lambda x: (x["plant_chapter"] is None, x["plant_chapter"] or 0, x["title"]))
+        return {"code": 0, "message": "success", "data": {"items": items}}
+    finally:
+        await db.close()
+
+
 @router.delete("/{novel_id}/timeline-events/{event_id}")
 async def delete_timeline_event(novel_id: str, event_id: int):
-    """删除指定时间线事件。"""
+    """删除指定时间线事件（真源行）。"""
     db = await get_db()
     try:
         cursor = await db.execute(
-            "DELETE FROM world_timeline_events WHERE id = ? AND novel_id = ?",
-            (event_id, novel_id),
+            "DELETE FROM timeline_events WHERE id = ? AND CAST(novel_id AS TEXT) = ?",
+            (event_id, str(novel_id)),
         )
         await db.commit()
         if cursor.rowcount == 0:
@@ -4361,25 +5047,376 @@ async def delete_timeline_event(novel_id: str, event_id: int):
 
 @router.get("/{novel_id}/world-map-overview")
 async def get_novel_world_map_overview(novel_id: str):
-    """创作侧世界观地图概览（复用 world_engine 地点节点与空间缺口检测）。"""
+    """创作侧世界观地图概览（地点真源 world_entities(location)）。
+
+    读前先把地理类 world_settings（地理空间建的/抽取回写的/同步推演的/
+    孵化落地的）同步进真源，任何写入路径的地点打开地图即显示。
+    """
     try:
-        from app.services.world_engine import get_world_map, detect_spatial_gaps
+        from app.services.world_engine import get_world_map, detect_spatial_gaps, get_proposals
+        from app.services import world_map_locations as _wml
+
+        db = await get_db()
+        try:
+            await _unify_for_novel(db, novel_id)
+            # 批3 点钉详情关联（类型/父级/人物/事件/章节）+ 变更记录
+            extras = await _wml.location_extras(db, str(novel_id))
+            change_log = await _wml.list_changes(db, str(novel_id))
+            await db.commit()
+        finally:
+            await db.close()
         map_data = await get_world_map(novel_id)
         gaps = await detect_spatial_gaps(novel_id)
+        proposals = await get_proposals(novel_id, status="pending")
+        nodes = map_data.get("nodes", []) if isinstance(map_data, dict) else []
+        for node in nodes:
+            extra = extras.get(int(node.get("entity_id") or 0))
+            if extra:
+                node.update({
+                    "location_type": extra["location_type"],
+                    "parent_id": extra["parent_id"],
+                    "description": extra["description"] or node.get("description", ""),
+                    "chapters": extra["chapters"],
+                    "characters": extra["characters"],
+                    "events": extra["events"],
+                })
         return {
             "code": 0,
             "message": "success",
             "data": {
-                "nodes": map_data.get("nodes", []) if isinstance(map_data, dict) else [],
-                "edges": map_data.get("edges", []) if isinstance(map_data, dict) else [],
+                "nodes": nodes,
+                "change_log": change_log,
+                # get_world_map 的关系字段叫 links，此前只读 edges 导致空间关系全丢
+                "edges": (map_data.get("edges") or map_data.get("links", [])) if isinstance(map_data, dict) else [],
+                "links": map_data.get("links", []) if isinstance(map_data, dict) else [],
                 "layers": map_data.get("layers", []) if isinstance(map_data, dict) else [],
                 "spatial_gaps": gaps if isinstance(gaps, list) else [],
+                # 待确认提案（此前无确认入口堆成死信）：地图页直接给确认/拒绝
+                "pending_proposals": proposals if isinstance(proposals, list) else [],
+                "pending_proposal_count": len(proposals) if isinstance(proposals, list) else 0,
             },
         }
     except Exception as e:
+        # 失败 ≠ 空地图：不许空成功掩盖，前端须能区分「真空」与「查不到」。
         logger.error(f"[WorldMapOverview] 获取地图概览失败: {e}", exc_info=True)
-        return {
-            "code": 0,
-            "message": "success",
-            "data": {"nodes": [], "edges": [], "layers": [], "spatial_gaps": []},
-        }
+        raise HTTPException(status_code=500, detail="世界观地图概览获取失败，请稍后再试")
+
+
+class WorldProposalBatchPayload(BaseModel):
+    ids: List[int] = Field(..., min_length=1)
+    action: str  # apply | reject
+
+
+@router.get("/{novel_id}/world-proposals")
+async def list_world_proposals(novel_id: str, status: str = Query("pending")):
+    """待确认的世界观提案（抽取的低置信实体/关系/空间缺口）。"""
+    try:
+        from app.services.world_engine import get_proposals
+
+        proposals = await get_proposals(str(novel_id), status=status)
+        return {"code": 0, "message": "success", "data": proposals}
+    except Exception as e:
+        logger.error(f"[WorldProposals] 查询提案失败: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="查询待确认提案失败，请稍后再试")
+
+
+@router.post("/{novel_id}/world-proposals/{proposal_id}/apply")
+async def apply_world_proposal(novel_id: str, proposal_id: int):
+    """确认一条提案：实体/关系真进图（地点进地图）。"""
+    from app.services.world_engine import apply_proposal
+
+    result = await apply_proposal(proposal_id)
+    if not result.get("success"):
+        raise HTTPException(status_code=404, detail="提案不存在或已处理")
+    return {"code": 0, "message": "success", "data": result}
+
+
+@router.post("/{novel_id}/world-proposals/{proposal_id}/reject")
+async def reject_world_proposal(novel_id: str, proposal_id: int):
+    """拒绝一条提案：不再堆积，地图页消失。"""
+    db = await get_db()
+    try:
+        cursor = await db.execute(
+            "UPDATE world_change_proposals SET status = 'rejected', "
+            "reviewed_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND CAST(novel_id AS TEXT) = ? AND status = 'pending'",
+            (proposal_id, str(novel_id)),
+        )
+        await db.commit()
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="提案不存在或已处理")
+        return {"code": 0, "message": "success", "data": {"id": proposal_id, "status": "rejected"}}
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/world-proposals/batch")
+async def batch_world_proposals(novel_id: str, payload: WorldProposalBatchPayload):
+    """批量确认/拒绝提案（逐条真处理，回报成功/失败数，不假报）。"""
+    if payload.action not in ("apply", "reject"):
+        raise HTTPException(status_code=400, detail="action 只能是 apply 或 reject")
+    from app.services.world_engine import apply_proposal
+
+    done, failed = 0, []
+    for pid in payload.ids:
+        try:
+            if payload.action == "apply":
+                result = await apply_proposal(int(pid))
+                if result.get("success"):
+                    done += 1
+                else:
+                    failed.append(int(pid))
+            else:
+                db = await get_db()
+                try:
+                    cursor = await db.execute(
+                        "UPDATE world_change_proposals SET status = 'rejected', "
+                        "reviewed_at = CURRENT_TIMESTAMP "
+                        "WHERE id = ? AND CAST(novel_id AS TEXT) = ? AND status = 'pending'",
+                        (int(pid), str(novel_id)),
+                    )
+                    await db.commit()
+                    if cursor.rowcount:
+                        done += 1
+                    else:
+                        failed.append(int(pid))
+                finally:
+                    await db.close()
+        except Exception as e:
+            logger.warning(f"[WorldProposals] 批量处理 {pid} 失败: {e}")
+            failed.append(int(pid))
+    return {
+        "code": 0,
+        "message": "success",
+        "data": {"action": payload.action, "done": done, "failed": failed},
+    }
+
+
+# ── 世界观地图地点清单（批3：清单先行，增删改/存位/AI 补全预览）────
+# 真源与双向同步口径见 app/services/world_map_locations.py 模块头。
+
+class WorldLocationPayload(BaseModel):
+    name: str
+    location_type: str = ""
+    parent_id: Optional[int] = None
+    # AI 预览确认时父级按名称引用（可引用本批新建地点）
+    parent_name: str = ""
+    description: str = ""
+
+
+class WorldLocationUpdatePayload(BaseModel):
+    name: Optional[str] = None
+    location_type: Optional[str] = None
+    # parent_id 缺省=没改；显式 null=改成顶级（用 model_fields_set 区分）
+    parent_id: Optional[int] = None
+    description: Optional[str] = None
+
+
+class WorldLocationPositionsPayload(BaseModel):
+    positions: List[Dict] = Field(..., min_length=1)
+
+
+class WorldLocationBatchPayload(BaseModel):
+    items: List[WorldLocationPayload] = Field(..., min_length=1)
+    source: str = "manual"
+
+
+@router.post("/{novel_id}/world-locations")
+async def create_world_location(novel_id: str, payload: WorldLocationPayload):
+    """地图清单新增地点（真源 + 地理空间设定卡同步建，父级写空间关系）。"""
+    from app.services import world_map_locations as wml
+
+    db = await get_db()
+    try:
+        await _unify_for_novel(db, novel_id)
+        result = await wml.create_location(
+            db, str(novel_id), name=payload.name,
+            location_type=payload.location_type, parent_id=payload.parent_id,
+            description=payload.description,
+        )
+        return {"code": 0, "message": "success", "data": result}
+    except wml.LocationError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/world-locations/batch")
+async def create_world_locations_batch(novel_id: str, payload: WorldLocationBatchPayload):
+    """批量确认入库（AI 补地点预览确认后走这里；父级可按名称引用本批新地点）。
+
+    逐条真处理并回报成功/失败，不假报整批成功。
+    """
+    from app.services import world_map_locations as wml
+
+    db = await get_db()
+    try:
+        await _unify_for_novel(db, novel_id)
+        # 已有地点名 -> id（父级按名解析，含本批刚建的）
+        async with db.execute(
+            "SELECT id, name FROM world_entities WHERE CAST(novel_id AS TEXT) = ? "
+            "AND entity_type = 'location' AND COALESCE(entity_status, 'active') = 'active'",
+            (str(novel_id),),
+        ) as cur:
+            name_to_id = {str(r[1]): int(r[0]) for r in await cur.fetchall()}
+        created, failed = [], []
+        # 父级在本批后面才出现的，排到第二轮再建
+        pending = list(payload.items)
+        for _round in range(3):
+            if not pending:
+                break
+            rest = []
+            for item in pending:
+                parent_id = item.parent_id
+                parent_name = (item.parent_name or "").strip()
+                if parent_id is None and parent_name:
+                    parent_id = name_to_id.get(parent_name)
+                    if parent_id is None and any(
+                        p.name == parent_name for p in pending if p is not item
+                    ):
+                        rest.append(item)
+                        continue
+                try:
+                    result = await wml.create_location(
+                        db, str(novel_id), name=item.name,
+                        location_type=item.location_type, parent_id=parent_id,
+                        description=item.description,
+                        source="ai" if payload.source == "ai" else "manual",
+                    )
+                    name_to_id[result["name"]] = result["entity_id"]
+                    created.append(result)
+                except wml.LocationError as e:
+                    failed.append({"name": item.name, "error": str(e)})
+            pending = rest
+        for item in pending:
+            failed.append({"name": item.name, "error": "父级地点不存在，未入库"})
+        return {"code": 0, "message": "success",
+                "data": {"created": created, "failed": failed}}
+    finally:
+        await db.close()
+
+
+@router.put("/{novel_id}/world-locations/{entity_id}")
+async def update_world_location(novel_id: str, entity_id: int,
+                                payload: WorldLocationUpdatePayload):
+    """编辑地点：改名/类型/父级/描述，图与地理空间卡同步。"""
+    from app.services import world_map_locations as wml
+
+    db = await get_db()
+    try:
+        parent_arg = payload.parent_id if "parent_id" in payload.model_fields_set else ...
+        result = await wml.update_location(
+            db, str(novel_id), entity_id, name=payload.name,
+            location_type=payload.location_type, parent_id=parent_arg,
+            description=payload.description,
+        )
+        return {"code": 0, "message": "success", "data": result}
+    except wml.LocationError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    finally:
+        await db.close()
+
+
+@router.delete("/{novel_id}/world-locations/{entity_id}")
+async def delete_world_location(novel_id: str, entity_id: int):
+    """删除地点：下级上移一层，地理空间设定卡同步删。"""
+    from app.services import world_map_locations as wml
+
+    db = await get_db()
+    try:
+        result = await wml.delete_location(db, str(novel_id), entity_id)
+        return {"code": 0, "message": "success", "data": result}
+    except wml.LocationError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    finally:
+        await db.close()
+
+
+@router.put("/{novel_id}/world-map-positions")
+async def save_world_location_positions(novel_id: str,
+                                        payload: WorldLocationPositionsPayload):
+    """保存图钉位置（拖动单个/重新布局批量，刷新还在）。"""
+    from app.services import world_map_locations as wml
+
+    db = await get_db()
+    try:
+        result = await wml.save_positions(db, str(novel_id), payload.positions)
+        if result["saved"] == 0:
+            raise HTTPException(status_code=400, detail="没有可保存的图钉位置")
+        return {"code": 0, "message": "success", "data": result}
+    finally:
+        await db.close()
+
+
+@router.post("/{novel_id}/world-locations/ai-suggest")
+async def ai_suggest_world_locations(novel_id: str):
+    """AI 补地点建议（耗模型一次）：只用地点清单+世界观设定，不读正文。
+
+    结果只是建议、不入库；前端预览确认后走 batch 入库。
+    没配模型/模型失败就明说，不编造建议充数。
+    """
+    from app.services import world_map_locations as wml
+
+    db = await get_db()
+    try:
+        await _unify_for_novel(db, novel_id)
+        extras = await wml.location_extras(db, str(novel_id))
+        async with db.execute(
+            "SELECT id, name FROM world_entities WHERE CAST(novel_id AS TEXT) = ? "
+            "AND entity_type = 'location' AND COALESCE(entity_status, 'active') = 'active' "
+            "ORDER BY importance DESC, id ASC",
+            (str(novel_id),),
+        ) as cur:
+            loc_rows = [(int(r[0]), str(r[1])) for r in await cur.fetchall()]
+        id_to_name = dict(loc_rows)
+        existing = [
+            {
+                "name": name,
+                "location_type": extras.get(eid, {}).get("location_type", ""),
+                "parent_name": id_to_name.get(extras.get(eid, {}).get("parent_id") or 0, ""),
+                "description": extras.get(eid, {}).get("description", ""),
+            }
+            for eid, name in loc_rows
+        ]
+        title, genre = "", ""
+        async with db.execute(
+            "SELECT title, genre FROM novels WHERE CAST(id AS TEXT) = ?",
+            (str(novel_id),),
+        ) as cur:
+            row = await cur.fetchone()
+            if row:
+                title, genre = str(row[0] or ""), str(row[1] or "")
+        world_notes: List[str] = []
+        async with db.execute(
+            "SELECT category, name, description FROM world_settings "
+            "WHERE CAST(novel_id AS TEXT) = ? ORDER BY id ASC LIMIT 40",
+            (str(novel_id),),
+        ) as cur:
+            for r in await cur.fetchall():
+                note = f"{r[1]}（{r[0]}）：{str(r[2] or '')[:80]}".strip()
+                if note and str(r[1]) not in id_to_name.values():
+                    world_notes.append(note)
+    finally:
+        await db.close()
+
+    from app.core.llm_helper import call_llm
+
+    messages = wml.build_ai_suggest_prompt(title, genre, existing, world_notes)
+    try:
+        text = await call_llm(messages=messages, temperature=0.6, max_tokens=4000)
+    except Exception as e:
+        logger.error(f"[WorldMapAI] AI 补地点失败: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=502,
+            detail="AI 补地点没跑通：模型调用失败，请检查模型配置后重试（没有生成任何地点）",
+        )
+    suggestions = wml.parse_ai_suggestions(text or "", set(id_to_name.values()))
+    if not suggestions:
+        logger.warning(
+            "[WorldMapAI] 建议解析为空，模型返回前 300 字: %r", (text or "")[:300]
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="AI 没给出可用的地点建议（返回内容无法解析），没有生成任何地点，可重试",
+        )
+    return {"code": 0, "message": "success", "data": {"suggestions": suggestions}}

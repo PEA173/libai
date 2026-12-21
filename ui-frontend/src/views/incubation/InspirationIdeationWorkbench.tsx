@@ -259,7 +259,7 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
     });
   }, []);
 
-  const handleQuickAdd = async () => {
+  const handleQuickAdd = async (alsoGlobal = alsoSaveGlobal) => {
     const note = quickNote.trim();
     if (!note) { message.warning('请先写下灵感要点'); return; }
     const sourceCard: SourceCardItem = {
@@ -275,7 +275,7 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
       // 没写进去就不能清空输入框、更不能报成功：用户看到的「已存入」必须是事实
       if (!res.ok) { message.error(`记录失败：${res.reason ?? '素材未写入项目'}`); return; }
       let globalSyncFailed = false;
-      if (alsoSaveGlobal) {
+      if (alsoGlobal) {
         try {
           await inspirationApi.create({
             title: sourceCard.title,
@@ -290,10 +290,10 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
       }
       setQuickNote('');
       if (res.added > 0) {
-        if (alsoSaveGlobal && globalSyncFailed) {
+        if (alsoGlobal && globalSyncFailed) {
           message.warning('灵感已存入当前项目，但同步到全局灵感箱失败');
         } else {
-          message.success(alsoSaveGlobal ? '灵感已存入项目与全局灵感箱' : '灵感已存入素材库');
+          message.success(alsoGlobal ? '灵感已存入项目与全局灵感箱' : '灵感已存入素材库');
         }
       } else {
         message.success('这条灵感已在素材库中，未重复添加');
@@ -476,16 +476,20 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
               />
               <Space style={{ marginBottom: 8, width: '100%', justifyContent: 'space-between' }} wrap>
                 <Space size={6} wrap>
-                  <Button size="small" icon={<PlusOutlined />} onClick={handleQuickAdd} disabled={!quickNote.trim()}>
-                    记下这个想法
-                  </Button>
-                  <Checkbox
-                    checked={alsoSaveGlobal}
-                    onChange={(e) => setAlsoSaveGlobal(e.target.checked)}
-                    style={{ fontSize: 12 }}
+                  <Dropdown
+                    trigger={['click']}
+                    disabled={!quickNote.trim()}
+                    menu={{
+                      items: [
+                        { key: 'project', label: '只存本项目', onClick: () => { setAlsoSaveGlobal(false); void handleQuickAdd(false); } },
+                        { key: 'global', label: '同时存入全局灵感箱', onClick: () => { setAlsoSaveGlobal(true); void handleQuickAdd(true); } },
+                      ],
+                    }}
                   >
-                    同时存入全局灵感箱
-                  </Checkbox>
+                    <Button size="small" icon={<PlusOutlined />} disabled={!quickNote.trim()}>
+                      记下这个想法 ▾
+                    </Button>
+                  </Dropdown>
                   <Button
                     size="small"
                     icon={<FireOutlined />}
@@ -504,40 +508,21 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
                   )}
                 </Space>
                 <Space size={6} wrap align="center" data-testid="benchmark-result">
-                  <Segmented
-                    size="small"
-                    value={topicScope}
-                    onChange={(v) => setTopicScope(v as 'all' | 'topic')}
-                    options={[
-                      { label: '全部题材', value: 'all' },
-                      {
-                        label: topicKeys.length > 0 ? `只抓「${String(project.blueprint?.category ?? '当前题材')}」` : '只抓当前题材',
-                        value: 'topic',
-                        disabled: topicKeys.length === 0,
-                      },
-                    ]}
-                  />
                   {benchmark && benchmark.bookCount > 0 && (
-                    <>
-                      <Text type="secondary" style={{ fontSize: 11.5 }}>
-                        已抓 {benchmark.bookCount} 本{asOfText ? ` · ${asOfText}` : ''}
-                      </Text>
-                      <Button
-                        size="small"
-                        type="link"
-                        style={{ paddingInline: 4 }}
-                        onClick={() => {
-                          const text = buildBenchmarkText(benchmark.groups, {
-                            length: storyLength,
-                            channel: storyLength === 'short' ? 'male' : channel,
-                          });
-                          void navigator.clipboard?.writeText(text);
-                          message.success('已复制对标清单');
-                        }}
-                      >
-                        复制清单
-                      </Button>
-                    </>
+                    <Text type="secondary" style={{ fontSize: 11.5 }}>
+                      已抓 {benchmark.bookCount} 本对标{asOfText ? ` · ${asOfText}` : ''}
+                      {topicScope === 'topic' ? `（只抓「${String(project.blueprint?.category ?? '当前题材')}」）` : '（全部题材）'}
+                    </Text>
+                  )}
+                  {topicKeys.length > 0 && (
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ paddingInline: 4, fontSize: 11.5 }}
+                      onClick={() => setTopicScope(topicScope === 'topic' ? 'all' : 'topic')}
+                    >
+                      {topicScope === 'topic' ? '改抓全部题材' : `只抓「${String(project.blueprint?.category ?? '当前题材')}」`}
+                    </Button>
                   )}
                 </Space>
               </Space>
@@ -595,7 +580,7 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
               <Space size={8} wrap>
                 {onGoFullPlan && (
                   <Button onClick={onGoFullPlan} data-testid="ideation-go-full-plan">
-                    方向定了？去「出完整方案」把整本书搭起来 →
+                    {storyLength === 'short' ? '方向定了？去「出完整方案」把整篇短篇搭起来 →' : '方向定了？去「出完整方案」把整本书搭起来 →'}
                   </Button>
                 )}
                 {onComplete && (
@@ -617,9 +602,9 @@ function InspirationTab({ project, projectId, onComplete, onGoFullPlan }: {
               key: 'library',
               label: (
                 <Space size={8}>
-                  <Text strong style={{ fontSize: 13 }}>素材库</Text>
+                  <Text strong style={{ fontSize: 13 }}>已记灵感</Text>
                   <Text type="secondary" style={{ fontSize: 11.5 }}>
-                    {inspirations.length} 条
+                    {inspirations.length} 条（源书素材在「出完整方案」页）
                   </Text>
                 </Space>
               ),
@@ -1634,57 +1619,13 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                 aria-label="生成数量"
               />
               <Text type="secondary" style={{ fontSize: 12.5 }}>个</Text>
-              <Tooltip title="勾选后按 拆几本爆款书的共同套路，再改成适合你这个分类的版本（会标明每条套路来自哪本）；取消勾选则围绕你输入的方向独立原创发散">
-                <Checkbox
-                  checked={fuseMode}
-                  onChange={(e) => setFuseMode(e.target.checked)}
-                  data-testid="ideation-fuse-checkbox"
-                >
-                  借爆款套路融合（推荐）
-                </Checkbox>
-              </Tooltip>
-              {fuseMode && (
-                <>
-                  <Select
-                    size="small"
-                    value={fuseStyle}
-                    onChange={setFuseStyle}
-                    style={{ width: 132 }}
-                    aria-label="融合侧重"
-                    data-testid="ideation-fuse-style"
-                    options={[
-                      { value: 'auto', label: '自动搭配（推荐）' },
-                      { value: 'fast_payoff', label: '偏快节奏强爽感' },
-                      { value: 'brainhole_rule', label: '偏强脑洞规则流' },
-                      { value: 'persona_contrast', label: '偏极致人设反差' },
-                      { value: 'suspense_long', label: '偏悬念伏笔长线' },
-                    ]}
-                  />
-                  {benchmark && benchmark.bookCount > 0 && (
-                    <Tooltip
-                      title={
-                        blueprint.story_length === 'short'
-                          ? `全部 ${benchmark.bookCount} 本已抓取对标短篇的完整导语都会送入 AI；勾选此项会逐本读取当前已抓取的全部 ${benchmark.bookCount} 本作品的免费正文部分，帮 AI 拆解真实开篇节奏`
-                          : `全部 ${benchmark.bookCount} 本已抓取对标书的完整简介都会送入 AI；勾选此项会逐本读取当前已抓取的全部 ${benchmark.bookCount} 本作品的免费前 10 章正文，帮 AI 拆解黄金开篇节奏`
-                      }
-                    >
-                      <Checkbox
-                        checked={readOpeningChapters}
-                        onChange={(e) => setReadOpeningChapters(e.target.checked)}
-                        data-testid="ideation-read-chapters-checkbox"
-                      >
-                        {blueprint.story_length === 'short'
-                          ? (benchmark.groups[0]?.spec.platform === 'manual'
-                              ? `阅读所选作品免费部分（全部 ${benchmark.bookCount} 本）`
-                              : `阅读已抓取作品免费部分（全部 ${benchmark.bookCount} 本）`)
-                          : (benchmark.groups[0]?.spec.platform === 'manual'
-                              ? `附带读所选书前 10 章正文（全部 ${benchmark.bookCount} 本）`
-                              : `附带读已抓取对标书前 10 章正文（全部 ${benchmark.bookCount} 本）`)}
-                      </Checkbox>
-                    </Tooltip>
-                  )}
-                </>
-              )}
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {fuseMode && benchmark && benchmark.bookCount > 0
+                  ? `借 ${benchmark.bookCount} 本对标的套路融合`
+                  : fuseMode
+                    ? '借爆款套路融合（抓到对标后生效）'
+                    : '独立发散，不借爆款套路'}
+              </Text>
               <Button
                 type="primary"
                 icon={generating ? <Spin size="small" /> : <RobotOutlined />}
@@ -1833,6 +1774,43 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                 ),
                 children: (
                   <div style={{ paddingTop: 2 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
+                      <Checkbox
+                        checked={fuseMode}
+                        onChange={(e) => setFuseMode(e.target.checked)}
+                        data-testid="ideation-fuse-checkbox"
+                      >
+                        借爆款套路融合（推荐）
+                      </Checkbox>
+                      {fuseMode && (
+                        <Select
+                          size="small"
+                          value={fuseStyle}
+                          onChange={setFuseStyle}
+                          style={{ width: 150 }}
+                          aria-label="融合侧重"
+                          data-testid="ideation-fuse-style"
+                          options={[
+                            { value: 'auto', label: '自动搭配（推荐）' },
+                            { value: 'fast_payoff', label: '偏快节奏强爽感' },
+                            { value: 'brainhole_rule', label: '偏强脑洞规则流' },
+                            { value: 'persona_contrast', label: '偏极致人设反差' },
+                            { value: 'suspense_long', label: '偏悬念伏笔长线' },
+                          ]}
+                        />
+                      )}
+                      {fuseMode && benchmark && benchmark.bookCount > 0 && (
+                        <Checkbox
+                          checked={readOpeningChapters}
+                          onChange={(e) => setReadOpeningChapters(e.target.checked)}
+                          data-testid="ideation-read-chapters-checkbox"
+                        >
+                          {blueprint.story_length === 'short'
+                            ? `附带读对标作品免费部分（全部 ${benchmark.bookCount} 本）`
+                            : `附带读对标书前 10 章正文（全部 ${benchmark.bookCount} 本）`}
+                        </Checkbox>
+                      )}
+                    </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
                       <Tooltip
                         title={
@@ -1885,7 +1863,7 @@ function IdeationSection({ project, projectId, direction, benchmark, ideaCompose
                           size="small"
                           value={mustExclude}
                           onChange={(v) => setMustExclude(v as string[])}
-                          placeholder="如：系统、重生、金手指"
+                          placeholder={project.blueprint?.story_length === 'short' ? '如：系统、签到、长篇套话' : '如：系统、重生、金手指'}
                           style={{ width: '100%' }}
                           tokenSeparators={[',', '，', '、', ' ']}
                           open={false}
@@ -2117,6 +2095,7 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
   const { projectId: routeProjectId } = useParams<{ projectId: string }>();
   const projectId = routeProjectId || project?.project_id;
   const savedFusionSessionId = (project.ai_content as Record<string, any> | undefined)?.fusion_session_id as string | undefined;
+  const isShort = project.blueprint?.story_length === 'short';
   const [workbenchMode, setWorkbenchMode] = useState<'furnace' | 'ideation'>('ideation');
   const updateProject = useIncubationStore((s) => s.updateProject);
   const [linkInspOpen, setLinkInspOpen] = useState(false);
@@ -2224,7 +2203,7 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
 
   const handleSaveStarterCard = async () => {
     if (!starterCard.protagonist.trim() && !starterCard.hook.trim() && !starterCard.openingScene.trim()) {
-      message.warning('请至少填写主角、核心卖点或第一章开局中的一项');
+      message.warning(isShort ? '请至少填写主角、核心卖点或第一节开局中的一项' : '请至少填写主角、核心卖点或第一章开局中的一项');
       return;
     }
     setStarterSaving(true);
@@ -2233,9 +2212,9 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
         starterCard.title.trim() ? `【暂定书名】${starterCard.title.trim()}` : '',
         starterCard.protagonist.trim() ? `【主角身份】${starterCard.protagonist.trim()}` : '',
         starterCard.desire.trim() ? `【想要什么】${starterCard.desire.trim()}` : '',
-        starterCard.goldenFinger.trim() ? `【底牌/金手指】${starterCard.goldenFinger.trim()}` : '',
+        starterCard.goldenFinger.trim() ? `【${isShort ? '底牌/证据' : '底牌/金手指'}】${starterCard.goldenFinger.trim()}` : '',
         starterCard.hook.trim() ? `【核心卖点】${starterCard.hook.trim()}` : '',
-        starterCard.openingScene.trim() ? `【第一章从哪开始】${starterCard.openingScene.trim()}` : '',
+        starterCard.openingScene.trim() ? `【${isShort ? '第一节从哪开始' : '第一章从哪开始'}】${starterCard.openingScene.trim()}` : '',
         starterCard.avoidPitfalls.trim() ? `【绝不碰的雷点】${starterCard.avoidPitfalls.trim()}` : '',
       ].filter(Boolean);
       const cardItem = {
@@ -2307,19 +2286,18 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
           value={workbenchMode}
           onChange={(v) => setWorkbenchMode(v as 'furnace' | 'ideation')}
           options={[
-            { label: '① 出选题', value: 'ideation' },
-            { label: '② 出完整方案', value: 'furnace' },
+            { label: '① AI 自由发散 · 出选题', value: 'ideation' },
+            { label: '② 百书熔炼 · 出完整方案', value: 'furnace' },
           ]}
         />
         {workbenchMode === 'ideation' && (
           <Button
             size="small"
-            type="primary"
-            ghost
+            type="text"
             icon={<ThunderboltOutlined />}
             onClick={() => setStarterCardOpen(true)}
           >
-            7 行起点卡极速开书
+            {isShort ? '7 行起点卡极速开篇' : '7 行起点卡极速开书'}
           </Button>
         )}
       </div>
@@ -2329,8 +2307,12 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
         data-testid="workbench-mode-hint"
       >
         {workbenchMode === 'ideation'
-          ? '还没想好写什么用这个：抓今日爆款或选几本对标书 → 一次出 3~30 个选题（书名 + 简介 + 前三章节奏），挑一个用。'
-          : '方向定了用这个：选 2~5 本参考书 → 和 AI 讨论着搭出整本书：世界观、人物、冲突、剧情骨架、爽点节奏，自动填进后面几步。'}
+          ? (isShort
+            ? '这是 AI 自由发散路径，不用选源书：抓今日短故事/盐言爆款或选几本对标短篇 → 一次出 3~30 个选题（16~25 字标题 + 开篇导语 + 前三节节奏），挑一个用。想选源书拆解熔炼，去 ②。'
+            : '这是 AI 自由发散路径，不用选源书：抓今日爆款或选几本对标书 → 一次出 3~30 个选题（书名 + 简介 + 前三章节奏），挑一个用。想选源书拆解熔炼，去 ②。')
+          : (isShort
+            ? '这是百书熔炼路径：选 2~5 本参考短篇 → 和 AI 讨论着搭出整篇：标题导语、人设冲突、节拍反转、付费卡点，自动填进后面几步。'
+            : '这是百书熔炼路径：选 2~5 本参考书 → 和 AI 讨论着搭出整本书：世界观、人物、冲突、剧情骨架、爽点节奏，自动填进后面几步。')}
       </div>
 
       {workbenchMode === 'furnace' ? (
@@ -2388,7 +2370,7 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
       )}
 
       <Modal
-        title="7 行起点卡 · 极速开书"
+        title={isShort ? '7 行起点卡 · 极速开篇' : '7 行起点卡 · 极速开书'}
         open={starterCardOpen}
         onCancel={() => setStarterCardOpen(false)}
         onOk={() => void handleSaveStarterCard()}
@@ -2398,15 +2380,15 @@ export const InspirationIdeationWorkbench: React.FC<InspirationIdeationWorkbench
         width={560}
       >
         <div style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', marginBottom: 12 }}>
-          不用先憋几万字大纲，填清下面 7 个最小锚点就能直接开写第一章（可只填你已想好的项）：
+          {isShort ? '不用先憋完整节拍表，填清下面 7 个最小锚点就能直接开写第一节（可只填你已想好的项）：' : '不用先憋几万字大纲，填清下面 7 个最小锚点就能直接开写第一章（可只填你已想好的项）：'}
         </div>
         <Space direction="vertical" style={{ width: '100%' }} size={8}>
-          <Input placeholder="1. 暂定书名（可留空）" value={starterCard.title} onChange={(e) => setStarterCard((s) => ({ ...s, title: e.target.value }))} />
+          <Input placeholder={isShort ? '1. 暂定标题（16~25 字，可留空）' : '1. 暂定书名（可留空）'} value={starterCard.title} onChange={(e) => setStarterCard((s) => ({ ...s, title: e.target.value }))} />
           <Input placeholder="2. 主角身份与当前处境" value={starterCard.protagonist} onChange={(e) => setStarterCard((s) => ({ ...s, protagonist: e.target.value }))} />
           <Input placeholder="3. 主角最想要什么 / 核心驱动力" value={starterCard.desire} onChange={(e) => setStarterCard((s) => ({ ...s, desire: e.target.value }))} />
-          <Input placeholder="4. 底牌 / 金手指（含触发条件与限制代价）" value={starterCard.goldenFinger} onChange={(e) => setStarterCard((s) => ({ ...s, goldenFinger: e.target.value }))} />
+          <Input placeholder={isShort ? '4. 底牌 / 证据（账本、录音、秘密等反转抓手）' : '4. 底牌 / 金手指（含触发条件与限制代价）'} value={starterCard.goldenFinger} onChange={(e) => setStarterCard((s) => ({ ...s, goldenFinger: e.target.value }))} />
           <Input placeholder="5. 核心爽点与一句话卖点" value={starterCard.hook} onChange={(e) => setStarterCard((s) => ({ ...s, hook: e.target.value }))} />
-          <Input.TextArea rows={2} placeholder="6. 第一章从哪一幕直接开写" value={starterCard.openingScene} onChange={(e) => setStarterCard((s) => ({ ...s, openingScene: e.target.value }))} />
+          <Input.TextArea rows={2} placeholder={isShort ? '6. 第一节从哪一幕直接开写（导语承接现场）' : '6. 第一章从哪一幕直接开写'} value={starterCard.openingScene} onChange={(e) => setStarterCard((s) => ({ ...s, openingScene: e.target.value }))} />
           <Input placeholder="7. 绝不碰的雷点/毒点（如：不虐主、不圣母、不注水）" value={starterCard.avoidPitfalls} onChange={(e) => setStarterCard((s) => ({ ...s, avoidPitfalls: e.target.value }))} />
         </Space>
       </Modal>

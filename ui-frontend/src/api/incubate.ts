@@ -60,6 +60,8 @@ export interface TitleCandidate {
   duplicate_of?: string | null;
   /** 达标且既不撞梗也不与同批重复：只有它进「推荐采纳」。null = 无基准可判 */
   recommended?: boolean | null;
+  /** 短篇 16~25 字公式机械校验；长篇为 null */
+  length_ok?: boolean | null;
   /** 熔炉：这条熔的是哪几味料（如「A 的机制 + B 的反差」）。没熔时为空，界面不显示 */
   fusion?: string;
 }
@@ -90,10 +92,26 @@ export interface GenerateStageResult {
   downgrade_note?: string;
   max_rounds?: number;
   degraded?: boolean;
+  /** fields 输出被截断时后端逐格抢救成功（已清洗，不含原始 JSON） */
+  salvaged?: boolean;
+  missing_fields?: string[];
   /** 书名：熔炉实况（熔了哪几本、每本带什么料；书不够时给 reason） */
   fusion?: StageFusionMeta;
   /** 书名：本轮要了几条（3/6/12）；未指定时后端按默认 12 */
   title_count_target?: number;
+  /** 每步合同质检门：不合格由全自动流水线自动重生成，耗尽明示降级 */
+  quality?: { passed: boolean; issues: string[]; degraded: boolean };
+  /** 书名/简介/开篇独立评审门（后端 pilot）：没过且重写耗尽时 degraded=true，
+   *  原因在 degraded_reasons，界面必须原样明示，不能套「结构没返回」的降级文案 */
+  degraded_reasons?: string[];
+  pilot_gate?: {
+    passed: boolean;
+    degraded: boolean;
+    degraded_reasons: string[];
+    rewrite_count: number;
+    llm_calls: number;
+    elapsed_s: number;
+  };
 }
 
 /** 重写轮带回的上一版结论（后端把它拼进提示词，而不是让模型再赌一次） */
@@ -614,6 +632,8 @@ export interface QualityCheckResult {
   passed: boolean | null;
   summary: string;
   degraded?: boolean;
+  /** unparsed = 解析失败未评分（无结论），parsed = 已得出结论 */
+  score_status?: string;
 }
 
 /** 质量门 AI 检查（跨模块一致性 / 商业潜力 / 创新度 / 冲突检测） */
@@ -630,6 +650,7 @@ export async function aiQualityCheck(
       passed: d.passed === null || d.passed === undefined ? null : !!d.passed,
       summary: d.summary ?? '',
       degraded: !!d.degraded,
+      score_status: typeof d.score_status === 'string' ? d.score_status : undefined,
     };
   } catch (err) {
     console.error('quality-check 失败:', err);
@@ -656,6 +677,9 @@ export interface ProseQualityResult {
   notes: string[];
   /** 命中了哪几类套话 → 该换成什么（与守卫判据同源，只给人看） */
   fix_hints?: Record<string, string>;
+  /** 分数口径：本地规则参考分、封顶规则，未经市场校准（后端明示，前端原样展示） */
+  score_basis?: string;
+  score_cap?: number | null;
 }
 
 /**
@@ -683,6 +707,8 @@ export async function proseCheck(
       worst_label: String(d.worst_label ?? ''),
       cards: d.cards as ProseQualityCard[],
       notes: Array.isArray(d.notes) ? d.notes.map(String) : [],
+      score_basis: typeof d.score_basis === 'string' ? d.score_basis : undefined,
+      score_cap: typeof d.score_cap === 'number' ? d.score_cap : null,
       fix_hints: d.fix_hints && typeof d.fix_hints === 'object'
         ? Object.fromEntries(
           Object.entries(d.fix_hints as Record<string, unknown>).map(([k, v]) => [String(k), String(v)]),

@@ -532,7 +532,7 @@ export function HardwareDiagnosticCard({ onModelChanged, vram, ollamaPerf, onRef
             onRefresh?.();
           }}
         >
-          刷新全部
+          重新检测硬件
         </Button>
       }
       style={CARD_STYLE}
@@ -542,7 +542,7 @@ export function HardwareDiagnosticCard({ onModelChanged, vram, ollamaPerf, onRef
         <Spin size="small" />
       ) : hw ? (
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
             <div>
               <Text type="secondary" style={{ fontSize: 12 }}>
                 系统内存
@@ -579,7 +579,7 @@ export function HardwareDiagnosticCard({ onModelChanged, vram, ollamaPerf, onRef
             </div>
             <div>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                磁盘可用{disk?.path ? ` (${disk.path.charAt(0)}:)` : ''}
+                磁盘可用空间{disk?.path && /^[A-Za-z]$/.test(disk.path.charAt(0)) ? `（${disk.path.charAt(0).toUpperCase()} 盘）` : ''}
               </Text>
               <br />
               {disk ? (

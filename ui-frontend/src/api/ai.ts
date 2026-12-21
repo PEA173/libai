@@ -224,12 +224,14 @@ export const aiApi = {
     }),
 
   // AI 润色
-  polish: (params: { content?: string; text?: string; style?: string; intensity?: number; focus?: string[] }) =>
-    aiClient.post<any, ApiResponse<{ content: string; polished_text?: string; suggestions: string[] }>>('/ai/polish', {
-      ...params,
+  polish: (params: { content?: string; text?: string; style?: string; intensity?: number; focus?: string[]; signal?: AbortSignal }) => {
+    const { signal, ...body } = params;
+    return aiClient.post<any, ApiResponse<{ content: string; polished_text?: string; suggestions: string[] }>>('/ai/polish', {
+      ...body,
       text: params.text ?? params.content ?? '',
       content: params.content ?? params.text ?? '',
-    }),
+    }, signal ? { signal } : undefined);
+  },
 
   // 文本优化
   optimize: (params: { content?: string; text?: string; type?: 'expand' | 'condense' | 'rewrite' | string; optimize_type?: string }) =>
@@ -344,6 +346,7 @@ export const aiApi = {
       body_revision_id: string;
       chapter_id: string;
       word_count: number;
+      updated_at?: string;
       transitions_confirmed: number;
       transitions?: Array<{ entity_type: string; entity_name: string; from_state: string; to_state: string; evidence_span: string; risk_level: string }>;
       warnings: string[];
@@ -2252,11 +2255,13 @@ export function aiChatStream(
 }
 
 /**
- * P0-2: AI 创作正文（SSE 流式直写编辑器）
+ * AI 创作正文（SSE 流式生成，编辑器侧门禁隔离后落稿）
  * - 服务端自动装配完整 Chapter-Context（当前章节/上章衔接/大纲/人物/关系/世界观/
  *   冲突/时间线/已发生事实/字数情报），前端只传当前章节与已写正文。
- * - 每个 onDelta 回调携带增量文本（自上次以来的新增部分），直接 append 进编辑器。
- * - 返回 AbortController，供「停止生成」使用（abort 后已生成内容保留在编辑器中）。
+ * - 每个 onDelta 回调携带增量文本；调用方只进隔离预览，done 帧带
+ *   narrative_engine 门禁报告（defects/gate_passed），过门禁才插入正文，
+ *   未过待作者采纳（见 useWriteStream / writeStreamGate，编辑器 P0-2）。
+ * - 返回 AbortController，供「停止生成」使用（abort 后已生成部分隔离待采纳）。
  */
 export function aiWriteStream(
   payload: {
@@ -2278,6 +2283,8 @@ export function aiWriteStream(
     onDelta: (delta: string) => void;
     onDone: (report?: Record<string, any>) => void;
     onError: (error: string) => void;
+    /** 推理模型思考帧：只作保活/进度，绝不当正文 */
+    onThinking?: () => void;
   },
 ): AbortController {
   const controller = new AbortController();
@@ -2344,7 +2351,9 @@ export function aiWriteStream(
           if (!trimmed.startsWith('data: ')) continue;
           try {
             const data = JSON.parse(trimmed.slice(6));
-            if (data.type === 'content') {
+            if (data.type === 'thinking') {
+              callbacks.onThinking?.();
+            } else if (data.type === 'content') {
               const delta = String(data.content || '');
               if (delta) callbacks.onDelta(delta);
             } else if (data.type === 'done') {
@@ -2408,9 +2417,22 @@ export async function answerChatQuestion(
   callId: string,
   answers: Array<{ id: string; selected: string[]; custom?: string }>,
 ): Promise<boolean> {
+  return (await answerChatQuestionDetailed(sessionId, callId, answers)) === 'answered';
+}
+
+/**
+ * 同上，但分清三种结果（取消提问收卡要用）：
+ * answered=后端确认收到；ended=提问已结束/不存在，收卡安全；
+ * failed=没送到后端（断网/服务异常），卡必须保留，不能假装已取消。
+ */
+export async function answerChatQuestionDetailed(
+  sessionId: string,
+  callId: string,
+  answers: Array<{ id: string; selected: string[]; custom?: string }>,
+): Promise<'answered' | 'ended' | 'failed'> {
   const sid = String(sessionId || '').trim();
   const cid = String(callId || '').trim();
-  if (!cid || !Array.isArray(answers)) return false;
+  if (!cid || !Array.isArray(answers)) return 'ended';
   try {
     const resp = await client.post<any, any>('/ai/chat/answer', {
       session_id: sid,
@@ -2418,9 +2440,12 @@ export async function answerChatQuestion(
       answers,
     });
     const payload = unwrapPayload<{ answered?: boolean }>(resp);
-    return Boolean(resp?.code === 0 && payload?.answered === true);
+    if (resp?.code === 0 && payload?.answered === true) return 'answered';
+    // 后端明确回了信封（code=1：已结束/没在等）⇒ 不是传输失败
+    if (resp && typeof resp.code === 'number') return 'ended';
+    return 'failed';
   } catch {
-    return false;
+    return 'failed';
   }
 }
 

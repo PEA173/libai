@@ -8,7 +8,7 @@
  * 3. [换一批] [忽略此类] [频率设置]
  * 4. 5 秒自动收起
  */
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useCallback } from 'react';
 import { DS_Z } from '@/design-system/tokens/layers';
 import {
   Card,
@@ -88,8 +88,8 @@ export default function MemeSuggestCard({
   /* ---- 状态 ---- */
   const [suggestion, setSuggestion] = useState<MemeSuggestion | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [adoptedIds, setAdoptedIds] = useState<Set<string>>(new Set());
-  const [dismissedContexts, setDismissedContexts] = useState<Set<string>>(new Set());
   const [frequency, setFrequency] = useState<FrequencySetting>({
     interval: 300,
     enabled: true,
@@ -97,15 +97,23 @@ export default function MemeSuggestCard({
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  /* ---- 自动收起定时器 ---- */
-  const autoHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   /* ---- 加载推荐 ---- */
   const loadSuggestion = useCallback(async () => {
-    if (!editorContent || editorContent.length < 50) return;
-    if (!frequency.enabled) return;
+    // 用户点了「梗建议」就必须有反应：字数不够/被禁用/接口失败/无数据
+    // 都要在卡片里明示，此前全部静默 return null，点了像没点。
+    if (!editorContent || editorContent.replace(/<[^>]+>/g, '').trim().length < 50) {
+      setSuggestion(null);
+      setLoadError('本章正文还太短（不足 50 字），先写一段再来要梗建议。');
+      return;
+    }
+    if (!frequency.enabled) {
+      setSuggestion(null);
+      setLoadError('梗推荐已在频率设置里禁用，点右上角齿轮可重新启用。');
+      return;
+    }
 
     setLoading(true);
+    setLoadError('');
     try {
       const recentUsed = Array.from(adoptedIds);
       const res: any = await memeApi.suggestMemes(editorContent.slice(-500), genre, recentUsed);
@@ -118,70 +126,22 @@ export default function MemeSuggestCard({
 
       if (memes.length > 0) {
         const detectedContext = genre || '通用';
-        if (!dismissedContexts.has(detectedContext)) {
-          setSuggestion({
-            detectedContext,
-            memes,
-            reason: `AI 根据当前写作上下文推荐以下热梗`,
-          });
-          startAutoHideTimer();
-        }
+        setSuggestion({
+          detectedContext,
+          memes,
+          reason: `AI 根据当前写作上下文推荐以下热梗`,
+        });
       } else {
-        // 数据库为空时不显示推荐
+        setSuggestion(null);
+        setLoadError('暂时没有可推荐的梗（热梗库为空或采集失败），稍后再点「换一批」重试。');
       }
     } catch {
-      // API 失败时不显示推荐
+      setSuggestion(null);
+      setLoadError('梗建议请求失败（网络或后端异常），点「换一批」可重试。');
     } finally {
       setLoading(false);
     }
-  }, [editorContent, genre, adoptedIds, dismissedContexts, frequency.enabled]);
-
-  /* ---- 启动自动收起定时器 ---- */
-  const startAutoHideTimer = useCallback(() => {
-    if (autoHideTimerRef.current) {
-      clearTimeout(autoHideTimerRef.current);
-    }
-    autoHideTimerRef.current = setTimeout(() => {
-      onClose?.();
-    }, 5000);
-  }, [onClose]);
-
-  /* ---- 清除定时器 ---- */
-  const clearAutoHideTimer = useCallback(() => {
-    if (autoHideTimerRef.current) {
-      clearTimeout(autoHideTimerRef.current);
-      autoHideTimerRef.current = null;
-    }
-  }, []);
-
-  /* ---- 组件挂载时加载推荐 ---- */
-  useEffect(() => {
-    if (visible && !suggestion) {
-      loadSuggestion();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
-
-  /* ---- 组件卸载时清除定时器 ---- */
-  useEffect(() => {
-    return () => {
-      if (autoHideTimerRef.current) {
-        clearTimeout(autoHideTimerRef.current);
-      }
-    };
-  }, []);
-
-  /* ---- 鼠标进入时暂停自动收起 ---- */
-  const handleMouseEnter = useCallback(() => {
-    clearAutoHideTimer();
-  }, [clearAutoHideTimer]);
-
-  /* ---- 鼠标离开时恢复自动收起 ---- */
-  const handleMouseLeave = useCallback(() => {
-    if (visible) {
-      startAutoHideTimer();
-    }
-  }, [visible, startAutoHideTimer]);
+  }, [editorContent, genre, adoptedIds, frequency.enabled]);
 
   /* ---- 采纳梗 ---- */
   const handleAccept = useCallback(
@@ -190,12 +150,9 @@ export default function MemeSuggestCard({
       onAcceptMeme?.(meme, meme.adaptation || meme.content);
       message.success(`已采纳「${meme.title}」`);
 
-      // 调用 API 记录采纳
-      try {
-        memeApi.acceptMeme(meme.id, editorContent, meme.adaptation || meme.content);
-      } catch {
-        // 静默失败
-      }
+      // 调用 API 记录采纳（梗已插入正文，记录失败只提醒不回滚）
+      memeApi.acceptMeme(meme.id, editorContent, meme.adaptation || meme.content)
+        .catch(() => message.warning('梗已采纳，但采纳记录保存失败'));
     },
     [onAcceptMeme, editorContent]
   );
@@ -209,15 +166,10 @@ export default function MemeSuggestCard({
   /* ---- 忽略此类剧情 ---- */
   const handleDismissContext = useCallback(() => {
     if (suggestion) {
-      setDismissedContexts((prev) => new Set(prev).add(suggestion.detectedContext));
-      // 调用 API 记录忽略
-      try {
-        suggestion.memes.forEach((meme) => {
-          memeApi.dismissMeme(meme.id, `忽略剧情类型：${suggestion.detectedContext}`);
-        });
-      } catch {
-        // 静默失败
-      }
+      suggestion.memes.forEach((meme) => {
+        memeApi.dismissMeme(meme.id, `忽略剧情类型：${suggestion.detectedContext}`)
+          .catch(() => { /* 忽略记录失败不打扰作者，本地已忽略 */ });
+      });
     }
     onClose?.();
     message.info('已忽略此类剧情推荐');
@@ -225,9 +177,8 @@ export default function MemeSuggestCard({
 
   /* ---- 关闭卡片 ---- */
   const handleClose = useCallback(() => {
-    clearAutoHideTimer();
     onClose?.();
-  }, [onClose, clearAutoHideTimer]);
+  }, [onClose]);
 
   /* ---- 频率设置内容 ---- */
   const settingsContent = (
@@ -265,9 +216,32 @@ export default function MemeSuggestCard({
     </div>
   );
 
-  /* ---- 不显示时返回 null ---- */
-  if (!visible || !suggestion) {
+  if (!visible) {
     return null;
+  }
+  if (!suggestion) {
+    return (
+      <div style={{ position: 'fixed', right: 380, bottom: 120, zIndex: DS_Z.fab, width: 340 }}>
+        <Card
+          size="small"
+          style={{ background: THEME.cardBg, borderColor: THEME.border, borderRadius: 12, boxShadow: 'var(--ds-shadow-dropdown)' }}
+          title={(
+            <Space size={6} align="center">
+              <BulbOutlined style={{ color: THEME.accent, fontSize: 14 }} />
+              <Text style={{ color: THEME.textPrimary, fontSize: 13, fontWeight: 500 }}>AI 热梗推荐</Text>
+            </Space>
+          )}
+          extra={(
+            <Button type="text" size="small" icon={<CloseOutlined style={{ color: THEME.textTertiary, fontSize: 12 }} />} onClick={handleClose} style={{ width: 24, height: 24, minWidth: 24 }} />
+          )}
+        >
+          <Text style={{ color: THEME.textSecondary, fontSize: 12, lineHeight: 1.6, display: 'block', marginBottom: 10 }}>
+            {loading ? '正在按本章内容找梗…' : (loadError || '暂时没有可推荐的梗。')}
+          </Text>
+          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={handleRefresh}>换一批</Button>
+        </Card>
+      </div>
+    );
   }
 
   return (
@@ -280,8 +254,6 @@ export default function MemeSuggestCard({
         width: 340,
         animation: 'memeSuggestSlideIn 0.3s ease-out',
       }}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
     >
       {/* 动画样式 */}
       <style>{`
@@ -510,7 +482,7 @@ export default function MemeSuggestCard({
           }}
         >
           <Text style={{ color: THEME.textTertiary, fontSize: 10 }}>
-            5秒后自动收起，鼠标悬停可暂停
+            点右上角 ✕ 关闭
           </Text>
           <Button
             type="link"

@@ -417,19 +417,20 @@ export function useArisCarry(scopeKey: string, refreshKey?: string): ArisCarryDa
   return data;
 }
 
-/** 承接胶囊文案：只用真实计数；无记忆如实说暂无。 */
-export function arisCarryLabel(carry: ArisCarryData, scopeLabel: string | null): string | null {
+/** 承接胶囊文案：只用真实计数。书名/项目名只在上下文胶囊出现一次，
+ * 这里不再重复（2026-12-21 用户截图：书名在头部出现三遍）。
+ * 无记忆不摆「暂无承接记忆」占行，返回 null，入口收成小「记忆」按钮。 */
+export function arisCarryLabel(carry: ArisCarryData, _scopeLabel?: string | null): string | null {
   if (carry.state !== 'ready') return null;
-  const scope = scopeLabel ? `《${scopeLabel}》` : '通用';
   if (carry.total > 0 && carry.countsKnown) {
     // 决定/未决都为 0 时别写「决定 0 · 未决 0」误导，改报总条数
     if (!carry.counts.decided && !carry.counts.open) {
-      return `已承接${scope}记忆 · 共 ${carry.total} 条`;
+      return `承接记忆 · 共 ${carry.total} 条`;
     }
-    return `已承接${scope}记忆 · 决定 ${carry.counts.decided} · 未决 ${carry.counts.open}`;
+    return `承接记忆 · 决定 ${carry.counts.decided} · 未决 ${carry.counts.open}`;
   }
-  if (!carry.countsKnown) return `已承接${scope}记忆 · 人工版`;
-  return scopeLabel ? `《${scopeLabel}》· 暂无承接记忆` : null;
+  if (!carry.countsKnown) return '承接记忆 · 人工版';
+  return null;
 }
 
 export interface ArisCarryBarProps {
@@ -446,19 +447,21 @@ export const ArisCarryBar: React.FC<ArisCarryBarProps> = ({ carry, scopeLabel, n
   const [open, setOpen] = useState(false);
   const label = arisCarryLabel(carry, scopeLabel);
   const hasMemory = carry.state === 'ready' && (carry.total > 0 || !carry.countsKnown);
+  /* 无承接记忆时不摆一整行「暂无」，只留同行小入口，点开仍能看五段卡 */
+  const displayLabel = label ?? (scopeLabel && carry.state === 'ready' ? '记忆' : null);
 
   /* C-15：默认折叠，只给一行胶囊摘要。原先切换归属/每次开面板自动展开 3 秒，
      整块原始目标文本铺满近半屏（组件随面板开合重挂，手动收起也记不住）——
      记忆可见靠胶囊计数 + 点开查看，不靠默认展开文本墙。 */
 
-  if (!label && !trailing) return null;
+  if (!displayLabel && !trailing) return null;
 
   const toggle = () => setOpen((v) => !v);
 
   return (
     <div data-testid="aris-carry-bar" style={{ flexShrink: 0, padding: '6px var(--ai-panel-gutter, 12px) 0' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-        {label && (
+        {displayLabel && (
           <button
             type="button"
             data-testid="aris-carry-capsule"
@@ -495,10 +498,10 @@ export const ArisCarryBar: React.FC<ArisCarryBarProps> = ({ carry, scopeLabel, n
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {narrow && hasMemory && carry.countsKnown
                 ? `决定 ${carry.counts.decided} · 未决 ${carry.counts.open}`
-                : label}
+                : displayLabel}
             </span>
             <span aria-hidden="true" style={{ flexShrink: 0, fontSize: 10 }}>
-              {open ? '收起 ▴' : '查看 ›'}
+              {open ? '收起 ▴' : label ? '查看 ›' : '›'}
             </span>
           </button>
         )}

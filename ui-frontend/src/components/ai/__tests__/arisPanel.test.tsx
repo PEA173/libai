@@ -45,14 +45,23 @@ describe('Aris 承接胶囊', () => {
     const carry = carryOf(capsule({ goal: ['目标一'], decided: ['定A', '定B'], open: ['未决一'], rejected: [], next: [] }));
     expect(carry.counts.decided).toBe(2);
     expect(carry.counts.open).toBe(1);
-    expect(arisCarryLabel(carry, '测试书')).toBe('已承接《测试书》记忆 · 决定 2 · 未决 1');
+    expect(arisCarryLabel(carry, '测试书')).toBe('承接记忆 · 决定 2 · 未决 1');
   });
 
-  it('无记忆如实显示暂无，通用无数据隐藏', () => {
-    expect(arisCarryLabel(carryOf(null), '测试书')).toBe('《测试书》· 暂无承接记忆');
+  it('无记忆不摆暂无一行，书名不在胶囊重复，通用无数据隐藏', () => {
+    expect(arisCarryLabel(carryOf(null), '测试书')).toBeNull();
     expect(arisCarryLabel(carryOf(null), null)).toBeNull();
     const hidden: ArisCarryData = { state: 'hidden', capsule: null, counts: {}, countsKnown: true, total: 0 };
     expect(arisCarryLabel(hidden, '测试书')).toBeNull();
+  });
+
+  it('无记忆时只留小「记忆」入口，点开仍能看五段卡', () => {
+    render(<ArisCarryBar carry={carryOf(null)} scopeLabel="测试书" />);
+    const btn = screen.getByTestId('aris-carry-capsule');
+    expect(btn.textContent).not.toContain('测试书');
+    expect(btn.textContent).not.toContain('暂无承接记忆');
+    fireEvent.click(btn);
+    expect(screen.getByTestId('aris-memory-card')).toBeTruthy();
   });
 
   it('人工锁定版不编造 0 计数', () => {

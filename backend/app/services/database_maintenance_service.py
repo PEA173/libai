@@ -103,15 +103,29 @@ class DatabaseMaintenanceService:
         db,
         retention_days: int = 30,
         vacuum: bool = True,
+        dry_run: bool = False,
     ) -> Dict[str, Any]:
-        """执行完整维护流程：过期日志清理 + 物理空间收缩"""
-        rotate_res = await cls.rotate_logs(db, retention_days=retention_days, dry_run=False)
-        vacuum_res = None
-        if vacuum:
-            vacuum_res = await cls.perform_vacuum(db)
+        """执行完整维护流程：过期日志清理 + 物理空间收缩。
 
+        只清四张日志表（cloud_usage_logs / local_inference_logs /
+        llm_token_logs / llm_learn_task_logs）中超过保留期的行，绝不触碰
+        正文与作品数据。dry_run=True 只统计将清多少行，不删、不收缩。
+        任一表清理报错或 VACUUM 失败时 success=False，不假成功。
+        """
+        rotate_res = await cls.rotate_logs(
+            db, retention_days=retention_days, dry_run=dry_run)
+        vacuum_res = None
+        if vacuum and not dry_run:
+            vacuum_res = await cls.perform_vacuum(db)
+        table_errors = {
+            k: v for k, v in (rotate_res.get("deleted_rows") or {}).items()
+            if isinstance(v, str) and v.startswith("ERROR")
+        }
+        ok = not table_errors and (vacuum_res is None or vacuum_res.get("success"))
         return {
-            "success": True,
+            "success": bool(ok),
+            "dry_run": dry_run,
+            "table_errors": table_errors,
             "rotate_stats": rotate_res,
             "vacuum_stats": vacuum_res,
             "executed_at": datetime.now().isoformat(),

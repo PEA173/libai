@@ -105,6 +105,96 @@ _TRAJECTORY_FIELDS = (
 )
 
 
+async def record_item_change(db, before: Dict[str, Any], after: Dict[str, Any]) -> Optional[int]:
+    """物品换主人/换地点时记一条轨迹流水（复用 item_trajectories，不新建表）。
+
+    - 按 item_id 关联（改名不断链）；旧轨迹行 item_id 为空时按 novel_id+旧名兜底并回填 item_id。
+    - 无轨迹行则新建（timeline 初始含本次变动）；主人与地点都没变则不记，返回 None。
+    - 调用方负责 commit（与 items 更新同事务语义，失败一起回滚由调用方处理）。
+    """
+    old_owner = str(before.get("owner_id") or "")
+    old_loc = str(before.get("location_id") or "")
+    new_owner = str(after.get("owner_id", old_owner) or "")
+    new_loc = str(after.get("location_id", old_loc) or "")
+    if old_owner == new_owner and old_loc == new_loc:
+        return None
+    await ensure_item_trajectories_table(db)
+    item_id = before.get("id")
+    novel_id = str(before.get("novel_id") or "")
+    name = str(after.get("name") or before.get("name") or "")
+    parts = []
+    if old_owner != new_owner:
+        parts.append(f"主人：{old_owner or '（无）'} → {new_owner or '（无）'}")
+    if old_loc != new_loc:
+        parts.append(f"地点：{old_loc or '（无）'} → {new_loc or '（无）'}")
+    event = {
+        "chapter": "",
+        "holder": new_owner,
+        "location": new_loc,
+        "event": "；".join(parts),
+        "status": str(after.get("status") or before.get("status") or ""),
+        "recorded_at": datetime.now().isoformat(),
+    }
+    row = None
+    if item_id is not None:
+        async with db.execute(
+            "SELECT id, timeline FROM item_trajectories WHERE item_id=? ORDER BY id ASC LIMIT 1",
+            [item_id],
+        ) as cur:
+            row = await cur.fetchone()
+    if row is None and novel_id and before.get("name"):
+        async with db.execute(
+            "SELECT id, timeline FROM item_trajectories "
+            "WHERE novel_id=? AND item_name=? AND item_id IS NULL ORDER BY id ASC LIMIT 1",
+            [novel_id, before.get("name")],
+        ) as cur:
+            row = await cur.fetchone()
+    now = datetime.now().isoformat()
+    if row is None:
+        cursor = await db.execute(
+            """INSERT INTO item_trajectories (novel_id, item_id, item_name, description,
+               current_holder, current_location, status, first_chapter, last_chapter,
+               timeline, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)""",
+            (
+                novel_id, item_id, name, str(after.get("effect") or before.get("effect") or ""),
+                new_owner, new_loc, event["status"] or "active",
+                json.dumps([event], ensure_ascii=False), now, now,
+            ),
+        )
+        return cursor.lastrowid
+    try:
+        timeline = json.loads(row[1]) if row[1] else []
+        if not isinstance(timeline, list):
+            timeline = []
+    except (json.JSONDecodeError, TypeError):
+        timeline = []
+    timeline.append(event)
+    await db.execute(
+        "UPDATE item_trajectories SET item_id=?, item_name=?, current_holder=?, "
+        "current_location=?, timeline=?, updated_at=? WHERE id=?",
+        [item_id, name, new_owner, new_loc,
+         json.dumps(timeline, ensure_ascii=False), now, row[0]],
+    )
+    return row[0]
+
+
+async def sync_item_trajectory_name(db, item_id: Any, novel_id: Any, old_name: str, new_name: str) -> None:
+    """物品改名时同步轨迹显示名（关联靠 item_id，名字只是展示；旧行按旧名回填 item_id）。"""
+    if not new_name or old_name == new_name:
+        return
+    await ensure_item_trajectories_table(db)
+    await db.execute(
+        "UPDATE item_trajectories SET item_name=?, updated_at=? WHERE item_id=?",
+        [new_name, datetime.now().isoformat(), item_id],
+    )
+    await db.execute(
+        "UPDATE item_trajectories SET item_id=?, item_name=?, updated_at=? "
+        "WHERE novel_id=? AND item_name=? AND item_id IS NULL",
+        [item_id, new_name, datetime.now().isoformat(), str(novel_id or ""), old_name],
+    )
+
+
 class CreativeLongTailService:
     """creative 长尾写路由的服务实现（删除族 + 物品轨迹族）。"""
 
@@ -167,8 +257,9 @@ class CreativeLongTailService:
             novel_id = str(row["novel_id"]) if row else None
             entity_name = row[name_column] if row else "unknown"
 
-            await db.execute(f"DELETE FROM {table} WHERE id=?", (entity_id,))
+            cur = await db.execute(f"DELETE FROM {table} WHERE id=?", (entity_id,))
             await db.commit()
+            deleted = (cur.rowcount or 0) > 0
 
             if spec["soft_delete_dictionary"]:
                 try:
@@ -190,7 +281,7 @@ class CreativeLongTailService:
                 wm_entity_type=spec["wm_entity_type"],
                 legacy_table=spec["legacy_table"],
             )
-            return {"deleted_id": entity_id, "world_model_synced": wm_synced}
+            return {"deleted_id": entity_id, "deleted": deleted, "world_model_synced": wm_synced}
         finally:
             await db.close()
 
@@ -203,8 +294,32 @@ class CreativeLongTailService:
         return await self._delete_entity("outline", outline_id)
 
     async def delete_world_setting(self, setting_id: int) -> Dict[str, Any]:
-        """删除世界观设定；同步 world_model.db 的地点实体。"""
-        return await self._delete_entity("world_setting", setting_id)
+        """删除世界观设定；同步 world_model.db 的地点实体。
+
+        批1打通：地理设定删掉后，地图真源里的镜像地点一并下图
+        （sync_geography_to_map 按来源标记 prune，不碰手工实体）。
+        """
+        db = await get_standalone_db("app")
+        try:
+            async with db.execute(
+                "SELECT novel_id FROM world_settings WHERE id=?", (setting_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+            novel_id = str(row[0]) if row else None
+        finally:
+            await db.close()
+        result = await self._delete_entity("world_setting", setting_id)
+        if novel_id:
+            db = await get_standalone_db("app")
+            try:
+                from app.services.world_data_unify import sync_geography_to_map
+
+                await sync_geography_to_map(db, novel_id)
+            except Exception as exc:
+                logger.warning("删地理设定后地图下图失败（打开地图时懒同步兜底）: %s", exc)
+            finally:
+                await db.close()
+        return result
 
     async def delete_foreshadowing(self, foreshadowing_id: int) -> Dict[str, Any]:
         """删除伏笔；同步 world_model.db 的事件实体。"""
@@ -246,11 +361,12 @@ class CreativeLongTailService:
             await ensure_item_trajectories_table(db)
             now = datetime.now().isoformat()
             cursor = await db.execute(
-                """INSERT INTO item_trajectories (novel_id, item_name, description, current_holder,
+                """INSERT INTO item_trajectories (novel_id, item_id, item_name, description, current_holder,
                    current_location, status, first_chapter, last_chapter, timeline, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)""",
                 (
                     data.get("novel_id"),
+                    data.get("item_id"),
                     data.get("item_name"),
                     data.get("description"),
                     data.get("current_holder"),
@@ -298,15 +414,24 @@ class CreativeLongTailService:
     async def append_item_trajectory_event(
         self, trajectory_id: int, event: Dict[str, Any]
     ) -> Dict[str, Any]:
-        """追加状态演变事件并刷新快照字段；轨迹不存在时抛 CreativeNotFoundError。"""
+        """追加状态演变事件并刷新快照字段；轨迹不存在时抛 CreativeNotFoundError。
+
+        event 带 novel_id 时校验轨迹归属（不符按不存在处理，不跨作品写）；
+        轨迹关联了 items 行（item_id）时，持有者/地点同步回物品本身，
+        百科卡与轨迹不出现两套主人/地点。
+        """
         db = await get_standalone_db("app")
         try:
             await ensure_item_trajectories_table(db)
             async with db.execute(
-                "SELECT timeline FROM item_trajectories WHERE id=?", [trajectory_id]
+                "SELECT timeline, novel_id, item_id FROM item_trajectories WHERE id=?",
+                [trajectory_id],
             ) as cursor:
                 row = await cursor.fetchone()
             if not row:
+                raise CreativeNotFoundError(f"物品轨迹 #{trajectory_id} 不存在")
+            expected_novel = event.get("novel_id")
+            if expected_novel not in (None, "") and str(row[1]) != str(expected_novel):
                 raise CreativeNotFoundError(f"物品轨迹 #{trajectory_id} 不存在")
             try:
                 timeline = json.loads(row[0]) if row[0] else []
@@ -342,6 +467,21 @@ class CreativeLongTailService:
                 f"UPDATE item_trajectories SET {', '.join(updates)} WHERE id=?",
                 params,
             )
+            # 同步回物品本身（直接写 items，不再走 update_item，避免重复记一条流水）
+            if row[2] is not None and (event.get("holder") or event.get("location")):
+                item_sets, item_params = [], []
+                if event.get("holder"):
+                    item_sets.append("owner_id=?")
+                    item_params.append(event["holder"])
+                if event.get("location"):
+                    item_sets.append("location_id=?")
+                    item_params.append(event["location"])
+                item_sets.append("updated_at=?")
+                item_params.extend([datetime.now().isoformat(), row[2], str(row[1])])
+                await db.execute(
+                    f"UPDATE items SET {', '.join(item_sets)} WHERE id=? AND novel_id=?",
+                    item_params,
+                )
             await db.commit()
             return {"id": trajectory_id, "event_count": len(timeline)}
         finally:

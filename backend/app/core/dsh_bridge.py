@@ -2102,46 +2102,29 @@ def _apply_payload_base_url(candidates: list, *, binding: str, base_url: str) ->
 def normalize_step_usage(usage: dict | None) -> dict:
     """DSH step_end usage → {prompt_tokens, completion_tokens, cached_tokens, total_tokens}。
 
-    与 ai.py 流式落账同一口径：pi-ai 的 inputTokens 是未命中输入，
-    totalTokens 大于 input+output 且带 cache 时，总输入补 cacheRead/Write。
+    委托 token_tracker.parse_usage_tokens 全仓唯一口径（camel/snake/input_tokens/
+    usageMetadata/total-only 都认），不再各路径手写字段名记假 0。
     """
-    if not isinstance(usage, dict):
-        return {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "total_tokens": 0}
-    def _int(*keys: str) -> int:
-        for key in keys:
-            try:
-                value = int(usage.get(key) or 0)
-            except (TypeError, ValueError):
-                value = 0
-            if value:
-                return value
-        return 0
-    raw_in = _int("inputTokens", "prompt_tokens")
-    raw_out = _int("outputTokens", "completion_tokens")
-    cache_r = _int("cacheReadTokens", "cacheRead", "cached_tokens")
-    cache_w = _int("cacheWriteTokens", "cacheWrite")
-    raw_total = _int("totalTokens", "total_tokens")
-    if raw_total > (raw_in + raw_out) and (cache_r > 0 or cache_w > 0):
-        total_in = raw_in + cache_r + cache_w
-    else:
-        total_in = max(raw_in, cache_r)
-    total = raw_total or (total_in + raw_out)
-    return {
-        "prompt_tokens": total_in,
-        "completion_tokens": raw_out,
-        "cached_tokens": cache_r,
-        "total_tokens": total,
-    }
+    from app.services.token_tracker import parse_usage_tokens
+
+    return parse_usage_tokens(usage)
 
 
 def record_dsh_step_usage(usage: dict | None, *, model_id: str = "", provider: str = "") -> bool:
     """DSH step usage 落 llm_token_logs（非流式收集器与孵化流式共用）。
 
-    无真实 in/out 时不记（不编造）；记账异步旁路，失败只记日志。
+    无真实用量时不记（不编造）但明示告警：step_end 没带 usage 或形状解析不到
+    正是底栏假 0 的来源之一，静默跳过会让它无从排查（2026-12-20）。
+    只有 total 时 parse 已把 total 记入 prompt，总量照落。
     返回是否已安排落账。
     """
     norm = normalize_step_usage(usage)
     if norm["prompt_tokens"] <= 0 and norm["completion_tokens"] <= 0:
+        logger.warning(
+            "[dsh] step_end 无可记账 usage，本步不记账（model=%s provider=%s usage_keys=%s）",
+            model_id or "dsh", provider or "-",
+            sorted(usage.keys()) if isinstance(usage, dict) else type(usage).__name__,
+        )
         return False
     try:
         from app.core.llm_helper import _record_token_usage
@@ -2157,7 +2140,7 @@ def record_dsh_step_usage(usage: dict | None, *, model_id: str = "", provider: s
         )
         return True
     except Exception as exc:  # noqa: BLE001 - 记账旁路不许反噬主链路
-        logger.debug("[dsh] step usage 落账跳过: %s", exc)
+        logger.warning("[dsh] step usage 落账失败: %s", exc)
         return False
 
 

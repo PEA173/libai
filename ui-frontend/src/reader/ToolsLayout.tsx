@@ -1,12 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react"
-import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom"
+import { Navigate, useNavigate, useParams } from "react-router-dom"
 import {
   ArrowLeft,
   BarChart3,
-  BookOpen,
   Loader2,
 } from "lucide-react"
-import { LEGACY_TOOL_LABELS, TOOL_LABELS } from "@/reader/toolLabels"
+import { TOOL_LABELS } from "@/reader/toolLabels"
 import { fetchNovel, getLatestAnalysisTask, startAnalysis } from "@/reader/api/client"
 import {
   creativeIdFor,
@@ -20,7 +19,6 @@ import type { Novel } from "@/reader/api/types"
 import { useSettingsStore } from "@/stores/useSettingsStore"
 
 const AnalysisPage = lazy(() => import("@/reader/pages/AnalysisPage"))
-const OutlinePage = lazy(() => import("@/reader/pages/OutlinePage"))
 
 interface ToolDef {
   key: string
@@ -31,19 +29,20 @@ interface ToolDef {
 
 export const TOOLS: ToolDef[] = [
   { key: "analysis", label: TOOL_LABELS.analysis, icon: BarChart3, page: AnalysisPage },
-  { key: "outline", label: TOOL_LABELS.outline, icon: BookOpen, page: OutlinePage },
 ]
 
-/** 兼容旧链接：所有六大维度旧链接均平滑合流映射至大纲设定总览 */
-const TOOL_ALIASES: Record<string, string> = {
-  graph: "outline",
-  map: "outline",
-  timeline: "outline",
-  bible: "outline",
-  factions: "outline",
-  conflicts: "outline",
-  encyclopedia: "outline",
-  read: "outline",
+/** 大纲独立页已下线（菜单合并线B）：旧大纲/维度链接改指编辑器右栏大纲管理，
+ *  时间线改指编辑器时间线抽屉（?open=timeline，ChapterEditor 消费）。 */
+const EDITOR_REDIRECTS: Record<string, string> = {
+  outline: "",
+  graph: "?outlineTab=character&outlineView=canvas",
+  map: "?outlineTab=geography",
+  timeline: "?open=timeline",
+  bible: "?outlineTab=world",
+  factions: "?outlineTab=factions",
+  conflicts: "?outlineTab=factions",
+  encyclopedia: "?outlineTab=world",
+  read: "",
 }
 
 type Purpose = "creative" | "reference"
@@ -137,7 +136,7 @@ export default function ToolsLayout() {
   const navigate = useNavigate()
 
   const readerNovelId = novelId.startsWith("bridge-") ? novelId : readerIdFor(novelId)
-  const tool = TOOL_ALIASES[rawTool] ?? rawTool
+  const tool = rawTool
   const toolDef = useMemo(() => TOOLS.find((t) => t.key === tool), [tool])
 
   const [meta, setMeta] = useState<Novel | null>(null)
@@ -225,14 +224,11 @@ export default function ToolsLayout() {
   )
 
   const creativeId = creativeIdFor(novelId)
-  const [searchParams] = useSearchParams()
-  const mergedFrom = searchParams.get("from") || ""
 
   if (!novelId) return <Navigate to="/" replace />
-  // 六个旧维度（人物关系/地图/时间线/百科/势力/冲突）已合并为大纲设定总览：
-  // 旧链接重定向到真落点并带上来源，页面顶部明示合并，不再静默换页（批2D）
-  if (TOOL_ALIASES[rawTool]) {
-    return <Navigate to={`/chapters/${novelId}/tools/outline?from=${rawTool}`} replace />
+  // 大纲独立页下线：旧链接直达编辑器（右栏大纲管理/时间线抽屉），不留第二住所
+  if (rawTool in EDITOR_REDIRECTS) {
+    return <Navigate to={`/chapters/${creativeId}${EDITOR_REDIRECTS[rawTool]}`} replace />
   }
 
   return (
@@ -266,7 +262,7 @@ export default function ToolsLayout() {
             {!missing && (
               <span
                 className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
-                title="阅读分析的真实状态：未分析时大纲总览照常可用，分析在「阅读分析」页启动"
+                title="阅读分析的真实状态：分析在本页启动，大纲在编辑器右栏"
               >
                 {analysisStatus === "checking" ? "分析状态确认中…"
                   : analysisStatus === "running" ? "分析进行中"
@@ -286,20 +282,14 @@ export default function ToolsLayout() {
             侧栏折叠时点活动栏的「创作工具」图标就会把列表带回来，不需要在页面里再养一份。 */}
       </header>
 
-      {mergedFrom && LEGACY_TOOL_LABELS[mergedFrom] && (
-        <div className="shrink-0 border-b border-border bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground">
-          「{LEGACY_TOOL_LABELS[mergedFrom]}」已合并到大纲设定总览，这一页就是合并后的落点。
-        </div>
-      )}
-
-      {/* 内容区：未导入先引导导入（大纲总览不依赖分析库，照常打开） */}
+      {/* 内容区：未导入先引导导入 */}
       <div className="relative min-h-0 flex-1">
         {loading ? (
           <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
             加载中…
           </div>
-        ) : missing && tool !== "outline" ? (
+        ) : missing ? (
           <ImportPanel readerNovelId={readerNovelId} onImported={handleImported} />
         ) : toolDef ? (
           <Suspense

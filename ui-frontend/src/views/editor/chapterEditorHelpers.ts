@@ -8,6 +8,8 @@
    左侧目录的折叠键 p1_panel_leftCollapsed 已废弃：目录改由壳侧栏承载，
    折叠真相只剩 useLayoutStore.sideBarCollapsed 一个。 */
 export const P1_PANEL_AI_WIDTH_KEY = 'p1_panel_aiWidth';
+/* 左栏（章节目录/作品资料）宽度：与右栏一样拖拽调宽、记住用户拖的宽度 */
+export const P1_PANEL_LEFT_WIDTH_KEY = 'p1_panel_leftWidth';
 
 export function readP1Number(key: string, fallback: number): number {
   try {

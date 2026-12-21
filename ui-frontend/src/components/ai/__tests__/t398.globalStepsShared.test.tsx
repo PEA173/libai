@@ -15,7 +15,6 @@
  *      实时三阶段秒数 / 轮级用时 / 本轮 N 步失败 / 步骤整体折叠；
  *   d. panelCapabilities 的 exempt.global 已删除，且 t375.threePanelParity 全绿。
  */
-import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
@@ -46,7 +45,6 @@ vi.mock('@/components/ContextBudgetBar', () => ({
   formatDurationCn: (ms: number) => String(ms),
 }));
 
-import AIChatPanel from '@/views/editor/AIChatPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import {
@@ -96,7 +94,6 @@ const stripComments = (code: string) =>
 
 const GLOBAL_REL = 'components/GlobalAIAssistant.tsx';
 const GLOBAL_SRC = readSrc(GLOBAL_REL);
-const CREATIVE_SRC = readSrc('views/editor/AIChatPanel.tsx');
 
 const NOW = '2026-11-03T10:00:00.000Z';
 
@@ -158,51 +155,9 @@ const seedGlobalSession = (messages: Message[]) => {
 };
 
 
-const THEME = {
-  bg: 'var(--ds-bg)',
-  cardBg: 'var(--ds-surface)',
-  border: 'var(--ds-border)',
-  textPrimary: 'var(--ds-text-primary)',
-  textSecondary: 'var(--ds-text-secondary)',
-  textTertiary: 'var(--ds-text-tertiary)',
-  accent: 'var(--ds-accent)',
-  accentHover: 'var(--ds-accent-hover)',
-};
 
-const CreativeHarness = ({ messages }: { messages: any[] }) => {
-  const [draft, setDraft] = useState('');
-  return (
-    <AIChatPanel
-      theme={THEME as any}
-      isDark={false}
-      selectedModel="m1"
-      setSelectedModel={() => {}}
-      models={[{ id: 'm1', name: '测试模型', model: 'test-model', provider: 'local' } as any]}
-      handleModelChange={() => {}}
-      connectionStatus="success"
-      connectionMessage="已连接"
-      modelConfigOpen={false}
-      setModelConfigOpen={() => {}}
-      aiMessages={messages as any}
-      setAiMessages={(() => {}) as any}
-      aiInput={draft}
-      setAiInput={setDraft as any}
-      aiLoading={false}
-      handleSendMessage={async () => {}}
-      onStopStreaming={() => {}}
-      handleClearChatHistory={async () => {}}
-      navigate={() => {}}
-      referenceNovelIds={[]}
-      setReferenceNovelIds={() => {}}
-      webSearchMode="off"
-      setWebSearchMode={() => {}}
-      authorRulesMode="on"
-      setAuthorRulesMode={() => {}}
-    />
-  );
-};
 
-/** 全局面板：真挂载（portal 到 body），会话从 localStorage 恢复 */
+/** 统一面板：真挂载（portal 到 body），会话从 localStorage 恢复。旧创作面板 AIChatPanel 已删（2026-12-20），创作即统一面板切上下文。 */
 const mountGlobal = (messages: Message[]) => {
   seedGlobalSession(messages);
   useGlobalAIAssistantStore.getState().setEmbeddedOpen(true);
@@ -215,16 +170,6 @@ const mountGlobal = (messages: Message[]) => {
     </MemoryRouter>,
   );
 };
-
-const mountCreative = (messages: Message[]) =>
-  render(
-    <MemoryRouter>
-      <App>
-        <CreativeHarness messages={messages} />
-      </App>
-    </MemoryRouter>,
-  );
-
 
 /* ============ 骨架采集：只看共享件写出来的东西 ============ */
 
@@ -323,13 +268,11 @@ describe('a) 全局面板的步骤卡用共享 MessageSteps（源码断言）', 
     expect(g).toContain('WebSearchResultsBlock');
   });
 
-  it('创作照旧接共享件（同一入口，没有第二份实现）', () => {
-    for (const src of [CREATIVE_SRC]) {
-      const code = stripComments(src);
-      expect(/from\s+'[^']*\/MessageSteps'/.test(code)).toBe(true);
-      expect(code).toContain('<MessageSteps');
-      expect(code).not.toContain('data-testid="' + MESSAGE_STEPS_TESTID + '"');
-    }
+  it('共享件是唯一实现（旧创作面板已删，没有第二份入口）', () => {
+    const code = stripComments(GLOBAL_SRC);
+    expect(/from\s+'[^']*\/MessageSteps'/.test(code)).toBe(true);
+    expect(code).toContain('<MessageSteps');
+    expect(code).not.toContain('data-testid="' + MESSAGE_STEPS_TESTID + '"');
     const stepsSrc = readSrc('components/ai/MessageSteps.tsx');
     expect(stepsSrc.split('data-testid={MESSAGE_STEPS_TESTID}').length - 1).toBe(2);
     expect(stepsSrc.split('data-testid="' + MESSAGE_STEPS_TESTID + '"').length - 1).toBe(0);
@@ -343,13 +286,6 @@ describe('a2) 运行时：现存面板都只有一块共享步骤卡容器', () 
       label: '全局面板',
       ready: async () => {
         mountGlobal([userMsg('改一下这一章'), assistantMsg({ id: 'm1', timeline: okTimeline() })]);
-      },
-    },
-    {
-      id: 'creative' as const,
-      label: '创作面板',
-      ready: async () => {
-        mountCreative([userMsg('改一下这一章'), assistantMsg({ id: 'm1', timeline: okTimeline() })]);
       },
     },
   ];
@@ -379,27 +315,21 @@ describe('b) 同一份数据 ⇒ 步骤卡骨架逐层相同（参照物 = 共�
     return captured;
   };
 
-  it('timeline 模式：全局 === 创作 === 共享件参照（逐层 testid + data-* 属性）', () => {
+  it('timeline 模式：统一面板 === 共享件参照（逐层 testid + data-* 属性）', () => {
     const fixture = assistantMsg({ id: 'm1', timeline: okTimeline() });
 
     mountGlobal([userMsg('改一下这一章'), fixture]);
     const global = captureSteps();
     reset();
 
-    mountCreative([userMsg('改一下这一章'), fixture]);
-    const creative = captureSteps();
-    reset();
-
     const ref = reference({ isDark: false, timeline: okTimeline() });
 
     expect(global.mode).toBe('timeline');
-    expect(creative.mode).toBe('timeline');
     expect(global.skeleton).toEqual(ref.skeleton);
-    expect(creative.skeleton).toEqual(ref.skeleton);
-    expect(creative.text).toBe(global.text);
+    expect(global.text).toBe(ref.text);
   });
 
-  it('steps 模式（旧消息无 timeline）：全局 === 创作 === 共享件参照', () => {
+  it('steps 模式（旧消息无 timeline）：统一面板 === 共享件参照', () => {
     const thinking = '先看结构，再决定改哪里。';
     const toolCalls = [
       {
@@ -417,26 +347,18 @@ describe('b) 同一份数据 ⇒ 步骤卡骨架逐层相同（参照物 = 共�
     const global = captureSteps();
     reset();
 
-    mountCreative([userMsg('改一下这一章'), fixture]);
-    const creative = captureSteps();
-    reset();
-
     const ref = reference({ isDark: false, thinking, toolCalls: toolCalls as any });
 
     expect(global.mode).toBe('steps');
-    expect(creative.mode).toBe('steps');
     expect(global.skeleton).toEqual(ref.skeleton);
-    expect(creative.skeleton).toEqual(ref.skeleton);
-    expect(creative.text).toBe(global.text);
+    expect(global.text).toBe(ref.text);
   });
 
   it.each([
-    ['全局面板', 'global'],
-    ['创作面板', 'creative'],
-  ] as const)('%s：assistant-step 在第 2 层，思考/工具卡在第 3 层（层级与共享件一致）', (_label, id) => {
+    ['统一面板', 'global'],
+  ] as const)('%s：assistant-step 在第 2 层，思考/工具卡在第 3 层（层级与共享件一致）', (_label, _id) => {
     const fixture = assistantMsg({ id: 'm1', timeline: okTimeline() });
-    if (id === 'global') mountGlobal([userMsg('u'), fixture]);
-    else mountCreative([userMsg('u'), fixture]);
+    mountGlobal([userMsg('u'), fixture]);
     const s = captureSteps();
     const depthOf = (tid: string) => {
       const hit = s.skeleton.find((row) => row.split('|')[2] === tid);
@@ -605,7 +527,7 @@ describe('d) panelCapabilities：exempt.global 已删除，steps 对现存面板
     expect(spec.dom).toEqual({ kind: 'testid', value: MESSAGE_STEPS_TESTID });
   });
 
-  it('清单里只剩 attach 一条业务豁免（新增豁免必须立卡）', () => {
+  it('清单里豁免已清零（新增豁免必须立卡；旧 attach 豁免随统一面板失效）', () => {
     const capSrc = stripComments(readSrc('components/ai/panelCapabilities.ts'));
     const keys = [...capSrc.matchAll(/key:\s*'([^']+)'/g)].map((m) => m[1]);
     const withExempt: string[] = [];
@@ -615,6 +537,6 @@ describe('d) panelCapabilities：exempt.global 已删除，steps 对现存面板
       const block = capSrc.slice(start, next === -1 ? undefined : next);
       if (block.includes('exempt:')) withExempt.push(key);
     }
-    expect(withExempt).toEqual(['attach']);
+    expect(withExempt).toEqual([]);
   });
 });

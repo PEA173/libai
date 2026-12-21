@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import html
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -43,6 +44,10 @@ _NEW_COLUMNS: Dict[str, tuple] = {
         ("published_version", "INTEGER DEFAULT 0"),
     ),
 }
+
+class EmptyChapterVersionError(ValueError):
+    """定稿目标版本正文为空（P0-1 空章定稿拦截，API 层翻译成 422）。"""
+
 
 SOURCE_MANUAL = "manual_save"
 SOURCE_REVISION = "revision"
@@ -221,20 +226,41 @@ async def publish_version(db, novel_id: str, chapter_id: str, version: Optional[
     """发布某版：该版 published=1 + published_at，同章其余版取消标记，章节记 published_version。
 
     版本不存在返回 None（由 API 层翻译成 404）。
+    目标版本正文为空抛 EmptyChapterVersionError（P0-1：空章不许定稿，
+    前端拦截之外后端再挡一道，防绕过界面直接调端点）。
     """
     await ensure_schema(db)
+    if version is None and await latest_version_no(db, novel_id, chapter_id) is None:
+        # 建章/导入直接落正文、从未 PUT 编辑过的章没有任何版本行，旧实现
+        # 直接 404「版本不存在」，界面只说请稍后再试、重试永远好不了
+        # （编辑器严查 106 章副本第1章实测）。无版本时先把当前正文补记
+        # 一版再定；已有版本时维持「定最新版」旧语义，空章仍拦。
+        async with db.execute(
+            "SELECT content FROM chapters WHERE id=? AND novel_id=?",
+            (chapter_id, novel_id),
+        ) as cursor:
+            crow = await cursor.fetchone()
+        current = (crow[0] or "") if crow else ""
+        if calculate_notepad_length(html.unescape(current)) <= 0:
+            raise EmptyChapterVersionError("正文为空，不能标记定稿")
+        await append_version(
+            db, novel_id=novel_id, chapter_id=chapter_id,
+            content=current, source="定稿",
+        )
     target = version if version is not None else await latest_version_no(db, novel_id, chapter_id)
     if target is None:
         return None
 
     async with db.execute(
-        f"""SELECT version_no, published_at FROM {VERSION_TABLE}
+        f"""SELECT version_no, published_at, content FROM {VERSION_TABLE}
             WHERE novel_id=? AND chapter_id=? AND version_no=?""",
         (novel_id, chapter_id, target),
     ) as cursor:
         row = await cursor.fetchone()
     if row is None:
         return None
+    if calculate_notepad_length(html.unescape(row[2] or "")) <= 0:
+        raise EmptyChapterVersionError("正文为空，不能标记定稿")
 
     now = datetime.now().isoformat()
     # 一章只能有一个「已发布」版本：先全撤，再标目标版。

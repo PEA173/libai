@@ -178,16 +178,15 @@ describe('T-442 联网只有一个变量', () => {
   it('源码：两处面板 + 创作面板的宿主都从共享件取同一个开关，请求都走 web_search 字段', () => {
     const files = {
       global: stripComments(read('components/GlobalAIAssistant.tsx')),
-      editor: stripComments(read('views/editor/ChapterEditor.tsx')),
     };
     Object.entries(files).forEach(([name, src]) => {
       expect(src, name).toContain('useWebSearchMode');
       expect(src, name).toContain('webSearch: webSearchPayload(webSearchMode)');
     });
-    // 创作面板本身只收 prop（同一份真值往下传），不自己再存一份
-    const panel = stripComments(read('views/editor/AIChatPanel.tsx'));
-    expect(panel).toContain('webSearchMode: WebSearchMode');
-    expect(panel).not.toContain('useWebSearchMode');
+    // 创作宿主 ChapterEditor 已不直发（统一面板切上下文发送），只订阅同一个共享键
+    expect(stripComments(read('views/editor/ChapterEditor.tsx'))).toContain('useWebSearchMode');
+    // 旧创作面板 AIChatPanel 已删（2026-12-20）：创作上下文就是统一面板本身，
+    // 上面 global 一条即覆盖，不再有第二份只收 prop 的面板要断言。
   });
 
   it('真跑共享件：切一处 → 另外两处立刻同值，且本地只落一个键', () => {

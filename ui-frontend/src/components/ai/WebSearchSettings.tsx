@@ -38,11 +38,17 @@ export function WebSearchSettings() {
   const { message } = App.useApp();
   const [value, setValue] = useState<WebSearchSettingsValue>(DEFAULTS);
   const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const res = (await client.get('/settings/web-search')) as ApiShape;
       const data = res?.data;
+      if (res?.success === false || !data || typeof data !== 'object') {
+        setLoadFailed(true);
+        return;
+      }
+      setLoadFailed(false);
       if (data && typeof data === 'object') {
         setValue({
           enabled: data.enabled !== false,
@@ -54,7 +60,8 @@ export function WebSearchSettings() {
         });
       }
     } catch (err) {
-      console.warn('[WebSearchSettings] 读取联网检索设置失败，用默认值', err);
+      console.warn('[WebSearchSettings] 读取联网检索设置失败', err);
+      setLoadFailed(true);
     }
   }, []);
 
@@ -64,21 +71,25 @@ export function WebSearchSettings() {
 
   /* 即时保存（B09）：改哪项存哪项，与设置页其它项一致，不再手点保存 */
   const save = useCallback(async (next: WebSearchSettingsValue) => {
+    const prev = value;
     setValue(next);
     setSaving(true);
     try {
-      await client.post('/settings/web-search', {
+      const res: any = await client.post('/settings/web-search', {
         enabled: next.enabled,
         engine: next.engine,
         max_results: next.maxResults,
       });
+      if (res?.success === false) throw new Error(res?.msg || '保存失败');
+      setLoadFailed(false);
     } catch (err) {
       console.warn('[WebSearchSettings] 保存联网检索设置失败', err);
-      message.error('保存失败，请稍后再试');
+      setValue(prev); // 没存上就回滚，不让开关停在假状态
+      message.error('保存失败，已恢复原来的设置，请稍后再试');
     } finally {
       setSaving(false);
     }
-  }, [message]);
+  }, [message, value]);
 
   return (
     <Space orientation="vertical" size={12} style={{ width: '100%' }} data-testid="web-search-settings">
@@ -113,7 +124,7 @@ export function WebSearchSettings() {
       </Space>
 
       <Text type="secondary" style={{ fontSize: 12 }}>
-        {saving ? '正在保存…' : '修改后自动保存。'}查询时会在你这台电脑上打开搜索页并把结果读回来，不需要额外申请任何账号。
+        {loadFailed ? '联网检索设置没读到，下面显示的是默认值，不作数；改任意一项会重新保存。' : saving ? '正在保存…' : '修改后自动保存。'}查询时会在你这台电脑上打开搜索页并把结果读回来，不需要额外申请任何账号。
       </Text>
 
     </Space>

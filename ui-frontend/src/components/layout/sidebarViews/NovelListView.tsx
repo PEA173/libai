@@ -16,7 +16,8 @@ const CHANNEL_FILTERS = [
 ];
 
 function formatWords(n: number): string {
-  return n >= 10000 ? `${(n / 10000).toFixed(1)} 万字` : `${n} 字`;
+  // 精确到个位，不用万字约数（用户 2026-12-21 要求）
+  return `${n.toLocaleString()} 字`;
 }
 
 export default function NovelListView({ activeId, compact = false }: { activeId: string | null; compact?: boolean }) {

@@ -30,6 +30,36 @@ from app.core.output_hygiene import scrub_internal_handles, scrub_internal_handl
 
 logger = logging.getLogger(__name__)
 
+
+def _clean_title_text(text: str) -> str:
+    """源书书名/会话名清洗：PUA 解密 + 形近错字纠偏（唯一真源 pua_mapping）。
+
+    存量素材池里有旧映射错解的正常汉字（如「让我夫考试」），写入和
+    读取边界都过一遍，存量自愈、新写入不再带错字；正常词不误伤。
+    """
+    if not text:
+        return text or ""
+    try:
+        from app.services.pua_mapping import clean_ranking_text
+
+        return clean_ranking_text(str(text))
+    except Exception:  # noqa: BLE001 - 清洗失败不阻断熔炼
+        return str(text)
+
+def _clean_modified_content(text: str) -> str:
+    """资产改造内容若是带 book_title 的 JSON，只纠偏书名字段，正文不动。"""
+    if not text or "book_title" not in text:
+        return text or ""
+    try:
+        val = json.loads(text)
+    except Exception:  # noqa: BLE001 - 非 JSON 原样返回
+        return text
+    if isinstance(val, dict) and isinstance(val.get("book_title"), str):
+        val["book_title"] = _clean_title_text(val["book_title"])
+        return json.dumps(val, ensure_ascii=False)
+    return text
+
+
 # 会话状态
 SESSION_DRAFT = "draft"
 SESSION_ACTIVE = "active"
@@ -282,15 +312,15 @@ def asset_to_dict(a: dict) -> dict:
         "source_inspiration_id": a["source_inspiration_id"] or "",
         "source_type": a["source_type"],
         "source_work_id": a["source_work_id"] or "",
-        "source_work_title": a["source_work_title"] or "",
+        "source_work_title": _clean_title_text(a["source_work_title"] or ""),
         "asset_type": a["asset_type"],
-        "title": a["title"] or "",
+        "title": _clean_title_text(a["title"] or ""),
         "content": a["content"] or "",
         "source_excerpt": a["source_excerpt"] or "",
         "source_ref": a["source_ref"] or "",
         "benchmark_field": a["benchmark_field"] or "",
         "selected": bool(a["selected"]),
-        "modified_content": a["modified_content"] or "",
+        "modified_content": _clean_modified_content(a["modified_content"] or ""),
         "created_at": a["created_at"] or "",
         "updated_at": a["updated_at"] or "",
     }
@@ -344,7 +374,7 @@ async def get_session(session_id: str) -> dict | None:
             return None
         session = {
             "id": row["id"],
-            "name": row["name"],
+            "name": _clean_title_text(row["name"] or ""),
             "status": row["status"],
             "current_draft": row["current_draft"] or "",
             "current_version": row["current_version"] or "",
@@ -383,9 +413,34 @@ async def list_sessions(status: str | None = None, limit: int = 50) -> list[dict
         rows = await cur.fetchall()
         sessions = []
         for row in rows:
+            # 同名会话区分：源书名 + 聊天熔炼阶段随列表一起给，行上能认出是哪次
+            source_titles: list[str] = []
+            try:
+                acur = await db.execute(
+                    "SELECT DISTINCT source_work_title, title FROM fusion_assets"
+                    " WHERE session_id = ? AND selected != 0 LIMIT 6", (row["id"],))
+                for a in await acur.fetchall():
+                    t = _clean_title_text((a["source_work_title"] or a["title"] or "").strip())
+                    if t and t not in source_titles:
+                        source_titles.append(t)
+            except Exception:
+                source_titles = []
+            chat_stage = ""
+            picked_title = ""
+            try:
+                from app.core import fusion_state as _fs
+                _st = _fs.load_state(row["id"])
+                if _st:
+                    chat_stage = _st.get("stage") or ""
+                    picked_title = _st.get("picked_title") or ""
+            except Exception:
+                pass
             sessions.append({
+                "source_titles": source_titles[:5],
+                "chat_stage": chat_stage,
+                "picked_title": picked_title,
                 "id": row["id"],
-                "name": row["name"],
+                "name": _clean_title_text(row["name"] or ""),
                 "status": row["status"],
                 "current_version": row["current_version"] or "",
                 "current_blueprint_id": row["current_blueprint_id"] or "",
@@ -417,6 +472,9 @@ async def update_session(session_id: str, patch: dict) -> dict | None:
     """局部更新会话，并刷新 saved_at（自动保存语义）"""
     allowed = {"name", "status", "current_draft", "current_version", "current_blueprint_id", "skill_id", "skill_title"}
     fields = {k: v for k, v in patch.items() if k in allowed and v is not None}
+    for _tk in ("title", "source_work_title"):
+        if _tk in fields:
+            fields[_tk] = _clean_title_text(str(fields[_tk]))
     if not fields:
         return await get_session(session_id)
     assignments = ", ".join(f"{k} = ?" for k in fields)
@@ -594,9 +652,9 @@ async def create_asset(session_id: str, a: dict) -> tuple[str, bool]:
                 (a.get("source_inspiration_id") or ""),
                 (a.get("source_type") or "manual"),
                 (a.get("source_work_id") or ""),
-                (a.get("source_work_title") or ""),
+                (_clean_title_text(a.get("source_work_title") or "")),
                 (a.get("asset_type") or "other"),
-                (a.get("title") or "")[:200],
+                (_clean_title_text(a.get("title") or ""))[:200],
                 (a.get("content") or ""),
                 (a.get("source_excerpt") or ""),
                 (a.get("source_ref") or ""),
@@ -621,6 +679,9 @@ async def update_asset(session_id: str, asset_id: str, patch: dict) -> dict | No
     allowed = {"title", "content", "source_excerpt", "source_ref", "benchmark_field",
                "selected", "modified_content", "asset_type", "source_work_title"}
     fields = {k: v for k, v in patch.items() if k in allowed and v is not None}
+    for _tk in ("title", "source_work_title"):
+        if _tk in fields:
+            fields[_tk] = _clean_title_text(str(fields[_tk]))
     if not fields:
         return await get_asset(session_id, asset_id)
     assignments = ", ".join(f"{k} = ?" for k in fields)
@@ -850,7 +911,7 @@ def _assets_full_text(assets: list[dict]) -> str:
 
 
 def _source_titles(assets: list[dict]) -> list[str]:
-    return [str(a.get("source_work_title") or "").strip("《》 ") for a in assets if a.get("source_work_title")]
+    return [_clean_title_text(str(a.get("source_work_title") or "").strip("《》 ")) for a in assets if a.get("source_work_title")]
 
 
 def _input_homogeneity(assets: list[dict]) -> dict:
@@ -980,12 +1041,13 @@ def _deterministic_originality(
 
 
 def _structure_score_candidate(cand: dict, assets: list[dict], other_titles: list[str]) -> tuple[int, list[str]]:
-    """候选方向结构分（确定性 60~99）：完备度 + 可执行度 − 与来源重合 − 书名撞车。"""
+    """候选方向结构分（确定性 0~99）：完备度 + 可执行度 − 与来源重合 − 书名撞车。
+    铁律：不设 60 分地板——空候选就是低分，不冒充及格。"""
     notes: list[str] = []
-    score = 60.0
+    score = 0.0
     fields = ["title", "tagline", "genre_tags", "core_hook", "fusion_rationale", "opening_10_chapters_preview"]
     filled = sum(1 for f in fields if (cand.get(f) if not isinstance(cand.get(f), list) else cand.get(f)))
-    score += filled * 3
+    score += filled * 10
     if len(str(cand.get("core_hook") or "")) >= 40:
         score += 4
     else:
@@ -1010,7 +1072,7 @@ def _structure_score_candidate(cand: dict, assets: list[dict], other_titles: lis
             score -= 10
             notes.append(f"书名与《{st}》撞车")
             break
-    final = int(max(60, min(99, round(score))))
+    final = int(max(0, min(99, round(score))))
     return final, notes
 
 
@@ -1578,6 +1640,9 @@ async def update_blueprint(session_id: str, blueprint_id: str, patch: dict) -> d
     """
     allowed = set(BLUEPRINT_FIELDS) | {"status"}
     fields = {k: v for k, v in patch.items() if k in allowed and v is not None}
+    for _tk in ("title", "source_work_title"):
+        if _tk in fields:
+            fields[_tk] = _clean_title_text(str(fields[_tk]))
     if patch.get("confirmed_modules") is not None:
         bp = await get_blueprint(session_id, blueprint_id)
         if not bp:
@@ -1752,8 +1817,8 @@ async def restore_version(session_id: str, version_id: str) -> dict | None:
                         (a.get("source_inspiration_id") or ""),
                         (a.get("source_type") or "manual"),
                         (a.get("source_work_id") or ""),
-                        (a.get("source_work_title") or ""),
-                        key[0], (a.get("title") or "")[:200], key[2],
+                        (_clean_title_text(a.get("source_work_title") or "")),
+                        key[0], (_clean_title_text(a.get("title") or ""))[:200], key[2],
                         (a.get("source_excerpt") or ""),
                         (a.get("source_ref") or ""),
                         (a.get("benchmark_field") or ""),

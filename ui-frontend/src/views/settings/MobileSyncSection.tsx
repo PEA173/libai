@@ -51,7 +51,7 @@ import {
 } from '@/api/mobileSync';
 import { useMobileSyncStore } from '@/stores/useMobileSyncStore';
 import { useNovelStore } from '@/stores/useNovelStore';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -112,6 +112,7 @@ export function MobileSyncSection() {
   } = useMobileSyncStore();
 
   const location = useLocation();
+  const navigate = useNavigate();
   const screenCaptureIntervalRef = useRef<any>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
@@ -277,7 +278,11 @@ export function MobileSyncSection() {
           message.success('公网直连已开启！手机或平板扫码即可访问');
         } else {
           console.warn('[MobileSync] 开启公网直连失败:', res?.msg);
-          message.error('未能开启公网直连，请稍后再试');
+          message.error(
+            /未检测到|一键补齐/.test(res?.msg ?? '')
+              ? '公网直连组件还没下载，请到「本地推理引擎 → 可选引擎」一键补齐（约 53 MB）'
+              : '未能开启公网直连，请稍后再试',
+          );
         }
       }
     } catch (e: any) {
@@ -295,6 +300,8 @@ export function MobileSyncSection() {
       if (res?.pin) {
         setTunnelPin(res.pin);
         message.success('安全访问 PIN 已更新，旧 PIN 立即失效');
+      } else {
+        message.error('PIN 更新没得到后端确认，旧 PIN 可能还有效，请重试');
       }
     } catch (e: any) {
       console.warn('[MobileSync] 更新安全 PIN 失败:', e);
@@ -311,7 +318,7 @@ export function MobileSyncSection() {
       await savePreferredIp(ip);
       message.success(`已锁定偏好网络: ${ip}，后续无需重复选择`);
     } catch {
-      // 本地已保存
+      message.warning('偏好网络只记在了这台电脑的浏览器里，后端没存上，换设备还要重选');
     }
   };
 
@@ -338,6 +345,9 @@ export function MobileSyncSection() {
     setLanSaving(true);
     try {
       const res = await setLanRemote(checked);
+      if (res.lanRemoteEnabled !== checked) {
+        throw new Error(checked ? '局域网远程没开起来' : '局域网远程没关掉');
+      }
       setLanEnabled(res.lanRemoteEnabled);
       setLanListening(res.lanListening);
       if (res.lanPort) setLanPort(res.lanPort);
@@ -920,8 +930,24 @@ export function MobileSyncSection() {
               </div>
 
               <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {/* 一键公网直连：本机没有隧道组件时整块不渲染（否则就是一个点了必定失败的按钮） */}
-                {tunnelInstalled && (
+                {/* 一键公网直连入口常驻：组件未下载时明示未下载 + 去一键补齐，
+                    不整块消失（消失了用户无从知道缺什么、去哪补） */}
+                {!tunnelInstalled ? (
+                  <div style={{ padding: '10px 12px', background: 'var(--ds-info-bg)', borderRadius: 6, border: '1px solid var(--ds-info-border)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <Text strong style={{ fontSize: 12, color: 'var(--ds-text-primary)' }}>
+                        ⚡ 零配置公网直达
+                      </Text>
+                      <Button type="primary" size="small" onClick={() => navigate('/settings/local-engine')}>
+                        去一键补齐（约 53 MB）
+                      </Button>
+                    </div>
+                    <Tag color="warning" style={{ margin: 0 }}>未下载 · 公网直连组件</Tag>
+                    <Text style={{ fontSize: 11, color: 'var(--ds-text-secondary)', display: 'block', marginTop: 6 }}>
+                      下载后回到本页即可一键开启，无需重启梨白；不下载也能用下方自己的固定公网域名。
+                    </Text>
+                  </div>
+                ) : (
                   <div style={{ padding: '10px 12px', background: 'var(--ds-info-bg)', borderRadius: 6, border: '1px solid var(--ds-info-border)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <Text strong style={{ fontSize: 12, color: 'var(--ds-text-primary)' }}>

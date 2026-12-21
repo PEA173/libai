@@ -84,7 +84,8 @@ body {
 }
 
 html:not([data-theme='dark']) ::-webkit-scrollbar-thumb {
-  background: var(--ds-border-strong);
+  background: color-mix(in srgb, var(--ds-text-tertiary) 55%, transparent);
+  background-clip: padding-box;
 }
 
 html:not([data-theme='dark']) ::-webkit-scrollbar-thumb:hover {

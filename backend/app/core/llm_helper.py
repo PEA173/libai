@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
+import re
 import uuid
 import httpx
 from typing import List, Optional, Tuple, Any, Dict
@@ -35,6 +36,7 @@ from app.core.session_journal import (
     get_current_turn,
 )
 from app.core.prompt_registry import get_prompt
+from app.core.proxy_env import sanitize_no_proxy_env
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,7 @@ FAILURE_LOCAL_MODEL_DOWN = "本机视觉模型没在运行"
 FAILURE_UNREACHABLE = "连不上分析用的模型服务"
 FAILURE_REJECTED = "模型服务拒绝了这次分析"
 FAILURE_TIMEOUT = "这次分析超时了"
+FAILURE_CIRCUIT = "模型服务刚连续失败，正在冷却，稍后再试"
 
 _TIMEOUT_MARKERS = (
     "timed out", "timeout", "timed_out", "readtimeout", "read timeout", "deadline",
@@ -106,6 +109,12 @@ def classify_llm_failure(exc: Any, base_url: str = "") -> Tuple[str, str]:
     """
     text = str(exc or "").lower()
     exc_name = type(exc).__name__.lower()
+    if "circuit open" in text or "熔断冷却" in text:
+        import re as _re_circuit
+        _m = _re_circuit.search(r"冷却剩余约\s*(\d+)\s*秒", str(exc or ""))
+        if _m:
+            return "circuit", FAILURE_CIRCUIT + "（冷却剩余约%s秒）" % _m.group(1)
+        return "circuit", FAILURE_CIRCUIT
     if any(k in text for k in _TIMEOUT_MARKERS) or "timeout" in exc_name:
         return "timeout", FAILURE_TIMEOUT
     if any(k in text for k in _UNREACHABLE_MARKERS) or "connect" in exc_name:
@@ -297,6 +306,7 @@ async def init_cloud_http_client():
     """后台异步升级初始化云端 HTTP 连接池（读取系统代理 + HTTP/1.1 稳定流式）"""
     global _cloud_http_client, _http_client, cloud_client
     try:
+        sanitize_no_proxy_env()  # NO_PROXY 含 [::1] 时 httpx 构造期抛 InvalidURL
         new_cloud = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=15.0, read=300.0, write=15.0, pool=15.0),
             limits=httpx.Limits(max_connections=30, max_keepalive_connections=15, keepalive_expiry=30.0),
@@ -330,6 +340,7 @@ def init_http_clients():
     )
     _local_http_client = local_client
 
+    sanitize_no_proxy_env()
     cloud_client = httpx.AsyncClient(
         trust_env=True,  # 允许走代理
         timeout=httpx.Timeout(connect=15.0, read=300.0, write=15.0, pool=15.0),
@@ -376,6 +387,7 @@ def get_cloud_http_client() -> httpx.AsyncClient:
     """获取云端 HTTP 客户端（走系统代理 + HTTP/1.1 稳定流式，用于 OpenAI/DeepSeek/Anthropic/Custom 等）"""
     global _cloud_http_client
     if _cloud_http_client is None:
+        sanitize_no_proxy_env()
         _cloud_http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=15.0, read=300.0, write=15.0, pool=15.0),
             limits=httpx.Limits(max_connections=30, max_keepalive_connections=15, keepalive_expiry=30.0),
@@ -2808,6 +2820,93 @@ def _record_circuit_failure(provider_name: str, model_name: str) -> None:
         )
 
 
+
+def circuit_remaining_s(provider_name: str, model_name: str) -> float:
+    """熔断冷却剩余秒数（未熔断返回 0）。供失败明示，不让用户盲等。"""
+    key = (str(provider_name or "").lower(), str(model_name or "").lower())
+    until = _LLM_CIRCUIT_UNTIL.get(key, 0.0)
+    return max(0.0, until - _circuit_time.monotonic()) if until > 0 else 0.0
+
+
+def _derived_fallback_candidates(
+    primary_provider: str, primary_model: str,
+    existing: set, limit: int = 3,
+) -> list:
+    """备用池派生回退候选（2026-12-20 B线 pool 503 无回退修复）。
+
+    此前 call_llm 的回退只认配置里手写的 fallbackChain：链为空、链里模型
+    已被删/禁用、或链上全在熔断时，直连调用（pool/quality/intro）直接 503，
+    哪怕 models[] 里还躺着已启用、带凭据的备用模型（DSH 路径能回退到它，
+    直连路径不能）。这里把 models[] 已启用模型按配置顺序派生为回退候选
+    追加在手写链之后：跳过主模型、跳过视觉/本地引擎（文本调用用不上）、
+    无凭据的跳过（打过去只会 401 白烧一轮）。existing 为已在尝试列表里的
+    (provider, model) 小写集合，去重用。
+    """
+    out: list = []
+    try:
+        models = (load_model_config() or {}).get("models", []) or []
+    except Exception:
+        return out
+    for m in models:
+        if len(out) >= limit:
+            break
+        if not isinstance(m, dict) or not m.get("enabled", True):
+            continue
+        provider = str(m.get("provider") or "").strip()
+        model_id = str(m.get("modelId") or m.get("id") or "").strip()
+        if not provider or not model_id:
+            continue
+        if provider.lower() in ("local-engine", "local_engine"):
+            continue
+        if any(k in model_id.lower() for k in ("视觉", "vision", "-vl", "vl-")):
+            continue
+        if model_id == primary_model or str(m.get("id") or "") == primary_model:
+            continue
+        key = (provider.lower(), model_id.lower())
+        if key in existing:
+            continue
+        try:
+            api_key, cred_url, _ = get_model_credentials(
+                provider, str(m.get("id") or model_id))
+        except Exception:
+            continue
+        base_url = str(m.get("baseUrl") or "") or cred_url
+        if not api_key and provider.lower() not in ("ollama", "local", "lmstudio", "llama_server"):
+            continue
+        existing.add(key)
+        out.append({
+            "provider": provider,
+            "api_key": api_key,
+            "base_url": base_url,
+            "model": model_id,
+            "is_primary": False,
+            "description": "备用池派生（models 已启用模型）",
+        })
+    return out
+
+
+def fallback_candidate_labels(primary_provider: str = "", primary_model: str = "") -> list:
+    """回退候选标签（provider/model，不含任何凭据），供失败时明示已尝试的回退链。"""
+    labels: list = []
+    seen: set = set()
+    try:
+        for fb in _load_fallback_chain() or []:
+            label = "%s/%s" % (fb.get("provider", ""), fb.get("modelId") or fb.get("id", ""))
+            if label.strip("/") and label.lower() not in seen:
+                seen.add(label.lower())
+                labels.append(label)
+    except Exception:
+        pass
+    existing = {(str(x.split("/", 1)[0]).lower(), str(x.split("/", 1)[1]).lower())
+                for x in labels if "/" in x}
+    for cand in _derived_fallback_candidates(primary_provider, primary_model, existing):
+        label = "%s/%s" % (cand["provider"], cand["model"])
+        if label.lower() not in seen:
+            seen.add(label.lower())
+            labels.append(label)
+    return labels
+
+
 async def call_llm(
     messages: List[dict],
     model: str = DEFAULT_MODEL,
@@ -3170,6 +3269,21 @@ async def call_llm(
                     "description": fb.get("description", ""),
                 })
         
+        # 备用池派生：手写链为空/失效/全熔断时，已启用备用模型仍能接住直连调用
+        if fallback_config.get("enabled", True) and not no_fallback:
+            _existing_keys = {
+                (str(a.get("provider") or "").lower(), str(a.get("model") or "").lower())
+                for a in attempt_list
+            }
+            _derived = _derived_fallback_candidates(provider, actual_model, _existing_keys)
+            if _derived:
+                logger.info(
+                    "[LLM Fallback] 备用池派生回退候选 %d 家：%s",
+                    len(_derived),
+                    "、".join("%s/%s" % (d["provider"], d["model"]) for d in _derived),
+                )
+                attempt_list.extend(_derived)
+
         max_retries_per_provider = fallback_config.get("maxRetriesPerProvider", 2)
         backoff_base = fallback_config.get("backoffBaseSeconds", 2.0)
         backoff_max = fallback_config.get("backoffMaxSeconds", 30.0)
@@ -3182,6 +3296,19 @@ async def call_llm(
         # V26.5: 调用方可显式抬高单模型超时（如池源 6 卡生成、推理模型思考时间长）
         if timeout_seconds:
             provider_timeout = float(timeout_seconds)
+
+        # 总截止（2026-12-20 流程卡死排查）：此前 timeout 只管单家，
+        # fallback 链有几家就乘几倍——沙箱实测主模型+4 家 fallback、每家
+        # 120s，非流式端点（book-pack/审稿/质检/候选）最坏等 600s 且零进度，
+        # 用户看到的就是"卡死"。口径改为：显式 timeout_seconds = 本次调用
+        # 总预算；没显式给 = 单家超时 ×2（主模型 + 一家 fallback 的机会）。
+        # 排队等信号量、退避 sleep 都算在总预算内（_invoke 按剩余时间收紧）。
+        _total_budget_s = float(timeout_seconds) if timeout_seconds else provider_timeout * 2
+        _deadline = asyncio.get_running_loop().time() + _total_budget_s
+        _circuit_skipped: list[str] = []
+
+        def _remaining_s() -> float:
+            return _deadline - asyncio.get_running_loop().time()
 
         # 多密钥轮换：局部导入避免循环依赖（key_rotator.get_pool 内部会 load_model_config）
         from app.core.key_rotator import get_key_pool_manager
@@ -3231,6 +3358,16 @@ async def call_llm(
                 logger.warning(f"[Journal] assistant/attempt 写入失败: {exc}")
 
         for attempt_idx, attempt in enumerate(attempt_list):
+            if _remaining_s() <= 0:
+                last_error = Exception(
+                    f"LLM total deadline exceeded after {_total_budget_s:g}s "
+                    f"(attempt {attempt_idx}/{len(attempt_list)} not started)"
+                )
+                logger.warning(
+                    "[LLM Fallback] 总预算 %gs 已耗尽，不再尝试第 %d/%d 家",
+                    _total_budget_s, attempt_idx + 1, len(attempt_list),
+                )
+                break
             attempt_provider = attempt["provider"]
             attempt_api_key = attempt["api_key"]
             attempt_base_url = attempt["base_url"]
@@ -3238,6 +3375,11 @@ async def call_llm(
             is_primary = attempt.get("is_primary", False)
 
             if _is_circuit_open(attempt_provider, attempt_model):
+                _remain = circuit_remaining_s(attempt_provider, attempt_model)
+                _circuit_skipped.append(
+                    f"{attempt_provider}/{attempt_model}（冷却剩余约{int(_remain) + 1}秒）"
+                    if _remain > 0 else f"{attempt_provider}/{attempt_model}"
+                )
                 logger.info(
                     "[LLM Circuit] 跳过冷却中的供应商 %s/%s，切换下一候选（如有）",
                     attempt_provider, attempt_model,
@@ -3263,7 +3405,19 @@ async def call_llm(
 
             # 获取该 Provider 的信号量
             semaphore = _get_provider_semaphore(attempt_provider)
-            async with semaphore:
+            # 排队等并发槽也算总预算：此前 async with 无超时，5 个长调用占满后
+            # 第 6 个请求零事件无限等（界面表现为卡死）。
+            try:
+                await asyncio.wait_for(
+                    semaphore.acquire(), timeout=max(0.01, _remaining_s())
+                )
+            except asyncio.TimeoutError:
+                last_error = Exception(
+                    f"LLM total deadline exceeded after {_total_budget_s:g}s "
+                    f"waiting for provider concurrency slot ({attempt_provider})"
+                )
+                break
+            try:
                 # 本地调用闭包：统一 _call_llm_inner 调用（DRY）
                 async def _invoke(key: str):
                     return await asyncio.wait_for(
@@ -3275,7 +3429,7 @@ async def call_llm(
                             json_schema=json_schema, predict_cap=predict_cap,
                             **inner_extra,
                         ),
-                        timeout=provider_timeout
+                        timeout=max(0.01, min(provider_timeout, _remaining_s()))
                     )
 
                 if key_pool is not None:
@@ -3371,7 +3525,7 @@ async def call_llm(
                                     f"[LLM Fallback] {attempt_provider}/{attempt_model} "
                                     f"retryable error: {e}, waiting {delay:.1f}s"
                                 )
-                                await asyncio.sleep(delay)
+                                await asyncio.sleep(max(0.0, min(delay, _remaining_s())))
                                 continue
                             else:
                                 # 不可重试 或 重试次数耗尽 → 切换到下一个 Provider
@@ -3381,6 +3535,8 @@ async def call_llm(
                                 )
                                 await record_attempt("failed", str(e))
                                 break
+            finally:
+                semaphore.release()
 
             # 如果成功，跳出外层循环
             if result is not None:
@@ -3391,6 +3547,11 @@ async def call_llm(
         
         # 全部失败 → 优雅降级
         if result is None:
+            if last_error is None and _circuit_skipped:
+                last_error = Exception(
+                    "circuit open: 全部候选模型都在熔断冷却中（"
+                    + "、".join(_circuit_skipped) + "）"
+                )
             # T-425：出口只说人话。上游原文（端点 / 状态码 / httpx 文案）只进日志——
             # 以前这里把原文拼在 detail 末尾当附加说明，界面照抄，用户看到半截英文。
             _fail_kind, _fail_message = classify_llm_failure(last_error, actual_base_url)
@@ -3838,9 +3999,12 @@ async def _call_llm_inner(
                 usage_out.clear()
                 usage_out.update(usage)
             if usage:
-                prompt_tokens = usage.get("prompt_tokens", 0)
-                completion_tokens = usage.get("completion_tokens", 0)
-                cached_tokens = _extract_cached_tokens(usage)
+                from app.services.token_tracker import parse_usage_tokens as _parse_usage
+
+                _norm = _parse_usage(usage)
+                prompt_tokens = _norm["prompt_tokens"]
+                completion_tokens = _norm["completion_tokens"]
+                cached_tokens = _norm["cached_tokens"] or _extract_cached_tokens(usage)
 
                 # V22.3: 同步累加到请求级捕获容器（供 /ai/chat 返回单次对话真实消耗）
                 _capture_usage(prompt_tokens, completion_tokens, cached_tokens)
@@ -3865,12 +4029,20 @@ async def _call_llm_inner(
         message = choices[0].get("message", {})
         content = message.get("content", "")
         
-        # 某些 API（如美团 LongCat）可能将内容放在 reasoning_content 或其他字段
+        # 思考通道与正文通道严格分离：严禁把 reasoning_content 当正文返回
+        # （推理模型思考耗尽时 content=""，回退会把思考草稿当小说正文入库）。
         if not content:
-            content = message.get("reasoning_content", "") or message.get("text", "")
-        
+            if message.get("reasoning_content"):
+                logger.warning(
+                    "[call_llm] 模型思考耗尽未产出正文（仅返回 reasoning_content，len=%d），拒绝将思考稿充当正文",
+                    len(str(message.get("reasoning_content") or "")),
+                )
+            content = message.get("text", "")
+        if isinstance(content, str) and "<think>" in content and "</think>" in content:
+            content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL | re.IGNORECASE).strip()
+
         if not content:
-            logger.warning(f"[call_llm] 响应 message 中无 content 字段: {str(message)[:300]}")
+            logger.warning(f"[call_llm] 响应 message 中无有效正文 content: {str(message)[:300]}")
 
         if return_structured:
             return _structured_from_openai_message(message, provider=provider, model=actual_model)
@@ -3955,6 +4127,19 @@ async def _call_llm_inner(
         resp = await client.post(url, headers=headers, json=payload)
         resp.raise_for_status()
         data = resp.json()
+        # Anthropic 分支此前不落 llm_token_logs，用这类模型底栏恒假 0
+        try:
+            from app.services.token_tracker import parse_usage_tokens as _parse_usage
+
+            _norm = _parse_usage(data.get("usage") or {})
+            if _norm["prompt_tokens"] > 0 or _norm["completion_tokens"] > 0:
+                _capture_usage(_norm["prompt_tokens"], _norm["completion_tokens"], _norm["cached_tokens"])
+                asyncio.create_task(_record_token_usage(
+                    actual_model, _norm["prompt_tokens"], _norm["completion_tokens"],
+                    _norm["cached_tokens"], provider_name=provider,
+                ))
+        except Exception as e:
+            logger.warning(f"[TokenTracker] Anthropic 记录 Token 用量失败: {e}")
         if return_structured:
             return _structured_from_anthropic_response(data, model=actual_model)
         if _structured_tool:
@@ -4007,11 +4192,31 @@ async def _call_llm_inner(
                     f"服务商返回错误: {err_msg}",
                     request=resp.request, response=resp
                 )
+            # Google OpenAI 兼容分支此前不落账（同 Anthropic 假 0 面）
+            try:
+                from app.services.token_tracker import parse_usage_tokens as _parse_usage
+
+                _norm = _parse_usage(data.get("usage") or {})
+                if _norm["prompt_tokens"] > 0 or _norm["completion_tokens"] > 0:
+                    _capture_usage(_norm["prompt_tokens"], _norm["completion_tokens"], _norm["cached_tokens"])
+                    asyncio.create_task(_record_token_usage(
+                        actual_model, _norm["prompt_tokens"], _norm["completion_tokens"],
+                        _norm["cached_tokens"], provider_name=provider,
+                    ))
+            except Exception as e:
+                logger.warning(f"[TokenTracker] Google 记录 Token 用量失败: {e}")
             choices = data.get("choices", [])
             if not choices:
                 raise RuntimeError(f"服务商返回异常: {str(data)[:200]}")
             _msg = choices[0].get("message", {})
-            _content = _msg.get("content", "") or _msg.get("reasoning_content", "") or _msg.get("text", "")
+            _content = _msg.get("content", "") or _msg.get("text", "")
+            if not _content and _msg.get("reasoning_content"):
+                logger.warning(
+                    "[call_llm] Gemini 兼容通道思考耗尽未产出正文（len=%d），拒绝将 reasoning_content 充当正文",
+                    len(str(_msg.get("reasoning_content") or "")),
+                )
+            if isinstance(_content, str) and "<think>" in _content and "</think>" in _content:
+                _content = re.sub(r"<think>.*?</think>", "", _content, flags=re.DOTALL | re.IGNORECASE).strip()
             return _content
         else:
             # 原生 Google Gemini 协议
@@ -4046,6 +4251,19 @@ async def _call_llm_inner(
             resp = await client.post(url, headers={"Content-Type": "application/json"}, json=payload)
             resp.raise_for_status()
             data = resp.json()
+            # Gemini 原生 usageMetadata 此前不落账（同上假 0 面）
+            try:
+                from app.services.token_tracker import parse_usage_tokens as _parse_usage
+
+                _norm = _parse_usage(data.get("usageMetadata") or {})
+                if _norm["prompt_tokens"] > 0 or _norm["completion_tokens"] > 0:
+                    _capture_usage(_norm["prompt_tokens"], _norm["completion_tokens"], _norm["cached_tokens"])
+                    asyncio.create_task(_record_token_usage(
+                        actual_model, _norm["prompt_tokens"], _norm["completion_tokens"],
+                        _norm["cached_tokens"], provider_name=provider,
+                    ))
+            except Exception as e:
+                logger.warning(f"[TokenTracker] Gemini 记录 Token 用量失败: {e}")
             return data["candidates"][0]["content"]["parts"][0]["text"]
 
     else:
@@ -4179,11 +4397,12 @@ def _record_stream_token_usage(model: str, usage: Any, provider: str) -> bool:
             model, provider,
         )
         return False
-    try:
-        prompt_tokens = int(usage.get("prompt_tokens") or 0)
-        completion_tokens = int(usage.get("completion_tokens") or 0)
-    except (TypeError, ValueError):
-        return False
+    # 全仓唯一口径：input_tokens/output_tokens/total-only 等形状此前在此记 0
+    from app.services.token_tracker import parse_usage_tokens
+
+    _norm = parse_usage_tokens(usage)
+    prompt_tokens = _norm["prompt_tokens"]
+    completion_tokens = _norm["completion_tokens"]
     if prompt_tokens <= 0 and completion_tokens <= 0:
         logger.warning(
             "[stream_openai_compatible] 上游 usage 全为 0，本次不记账（model=%s provider=%s）",
@@ -4195,7 +4414,7 @@ def _record_stream_token_usage(model: str, usage: Any, provider: str) -> bool:
             model or DEFAULT_MODEL,
             prompt_tokens,
             completion_tokens,
-            _extract_cached_tokens(usage),
+            _norm["cached_tokens"] or _extract_cached_tokens(usage),
             provider_name=provider,
         )
     )
@@ -4464,9 +4683,14 @@ async def stream_openai_compatible(
                         continue
 
             if _round_usage:
-                _total_usage["prompt_tokens"] = _total_usage.get("prompt_tokens", 0) + int(_round_usage.get("prompt_tokens", 0) or 0)
-                _total_usage["completion_tokens"] = _total_usage.get("completion_tokens", 0) + int(_round_usage.get("completion_tokens", 0) or 0)
-                _cached_cur = _extract_cached_tokens(_round_usage)
+                # 共享口径解析：只认 prompt_tokens/completion_tokens 时，
+                # input_tokens 形状的上游整段记 0（底栏假 0，2026-12-20）
+                from app.services.token_tracker import parse_usage_tokens as _parse_usage
+
+                _round_norm = _parse_usage(_round_usage)
+                _total_usage["prompt_tokens"] = _total_usage.get("prompt_tokens", 0) + _round_norm["prompt_tokens"]
+                _total_usage["completion_tokens"] = _total_usage.get("completion_tokens", 0) + _round_norm["completion_tokens"]
+                _cached_cur = _round_norm["cached_tokens"] or _extract_cached_tokens(_round_usage)
                 if _cached_cur:
                     _total_usage["cached_tokens"] = _total_usage.get("cached_tokens", 0) + _cached_cur
 

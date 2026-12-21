@@ -606,6 +606,7 @@ _PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
     # 扫榜与选题（2：含脑洞拆解，对话/熔炼共用）
     "ranking_scan_prompt",
     "brainhole_framework",
+    "plot_library",
     # 拆书与熔书（3）
     "deconstruct",
     "melt_split_book",
@@ -661,19 +662,21 @@ def _classify_skill_category(skill_id: str, tier: str) -> str:
 
 
 def _dialogue_catalog_ids() -> set:
-    """对话可用技能 id 集（DSH 目录白名单 skills/.dsh_catalog.json）。
+    """对话可用技能 id 集（DSH 目录白名单 + 自定义技能自动入目录）。
 
     启停开关的真消费方只有目录同步（白名单 ∩ 启用集）；不在白名单的
     是内部流水线技能，后端按名直读、不看 active_skill_ids。技能页据
     此分区明示，不给内部技能假开关。清单读不到 ⇒ 空集（全按内部明示，
     不谎报对话可用）。"""
     try:
-        from app.core.dsh_skill_catalog import load_catalog
+        from app.core.dsh_skill_catalog import discover_custom_skill_ids, load_catalog
         data, why = load_catalog()
         if why:
             logger.warning("[SkillApi] 技能目录白名单读取失败：%s", why)
-            return set()
-        return {str(x).strip() for x in (data.get("ids") or []) if str(x).strip()}
+            return set(discover_custom_skill_ids(_skills_root()))
+        ids = {str(x).strip() for x in (data.get("ids") or []) if str(x).strip()}
+        ids.update(discover_custom_skill_ids(_skills_root()))
+        return ids
     except Exception as e:
         logger.warning("[SkillApi] 技能目录白名单读取失败：%s", e)
         return set()
@@ -1191,8 +1194,9 @@ async def import_skill(file: UploadFile = File(...), force: bool = Query(False))
         # 即时入 Prompt Registry 版本库（旁路失败不影响导入）
         from app.services.prompt_versioning import sync_after_skill_write
         await sync_after_skill_write("skill_import", skill_name)
+        catalog = await _activate_and_sync_catalog(curator._sanitize_name(skill_name))
         return {"code": 0, "message": f"技能 '{skill_name}' 已成功导入（5 重安全校验全部通过）",
-                "data": {"skill_name": skill_name}}
+                "data": {"skill_name": skill_name, **catalog}}
     else:
         return {"code": 1, "message": f"导入失败: {result.get('error', '未知错误')}"}
 
@@ -1213,6 +1217,10 @@ async def install_skill_from_github_endpoint(request: InstallGitHubSkillRequest)
         skill_id=request.skill_id,
         force=request.force,
     )
+    if res.get("success"):
+        sid = str(res.get("skill_id") or request.skill_id or "").strip()
+        if sid:
+            res = {**res, **await _activate_and_sync_catalog(sid)}
     return {
         "code": 0 if res.get("success") else 1,
         "success": bool(res.get("success")),
@@ -1233,6 +1241,57 @@ class SaveSkillRequest(BaseModel):
     prompt: str = Field(description="Prompt 内容")
     source: str = Field(default="手动创建", description="技能来源")
 
+
+async def _activate_and_sync_catalog(skill_id: str) -> dict:
+    """自定义技能保存/导入后：加入启用名单（已配置时）并同步对话技能目录。
+
+    未配置启用态 = 全启用，只需同步。失败不反噬保存，但如实回报状态。
+    """
+    try:
+        from app.core.database import get_standalone_db
+        db = await get_standalone_db("app")
+        try:
+            await db.execute(
+                "CREATE TABLE IF NOT EXISTS settings ("
+                "key TEXT PRIMARY KEY, value TEXT, "
+                "category TEXT DEFAULT 'skills', "
+                "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+            )
+            async with db.execute(
+                "SELECT value FROM settings WHERE key = 'active_skill_ids'"
+            ) as cursor:
+                row = await cursor.fetchone()
+            active_ids = None
+            if row and row[0] is not None:
+                active_ids = [str(x) for x in json.loads(row[0])]
+                if skill_id not in active_ids:
+                    active_ids.append(skill_id)
+                    await db.execute(
+                        "UPDATE settings SET value = ? WHERE key = 'active_skill_ids'",
+                        (json.dumps(active_ids, ensure_ascii=False),),
+                    )
+                    await db.commit()
+        finally:
+            await db.close()
+        from app.core import dsh_skill_catalog
+        dsh_skill_catalog.invalidate_sync_cache()
+        ok, why = await asyncio.to_thread(dsh_skill_catalog.sync, active_ids)
+        return {"dsh_catalog_ok": ok, "dsh_catalog": why}
+    except Exception as e:
+        logger.warning(f"[SkillApi] 自定义技能 {skill_id} 同步对话目录失败: {e}")
+        return {"dsh_catalog_ok": False, "dsh_catalog": str(e)}
+
+
+async def _sync_catalog_after_change() -> dict:
+    """删除/停用后同步对话目录（按当前启用态）。"""
+    try:
+        from app.core import dsh_skill_catalog
+        dsh_skill_catalog.invalidate_sync_cache()
+        ok, why = await asyncio.to_thread(dsh_skill_catalog.sync_from_settings, force=True)
+        return {"dsh_catalog_ok": ok, "dsh_catalog": why}
+    except Exception as e:
+        logger.warning(f"[SkillApi] 同步对话目录失败: {e}")
+        return {"dsh_catalog_ok": False, "dsh_catalog": str(e)}
 
 @router.post("/save")
 async def save_skill(request: SaveSkillRequest):
@@ -1256,6 +1315,7 @@ async def save_skill(request: SaveSkillRequest):
         # 即时入 Prompt Registry 版本库（旁路失败不影响保存）
         from app.services.prompt_versioning import sync_after_skill_write
         await sync_after_skill_write("skill_api", request.name)
+        result = {**result, **await _activate_and_sync_catalog(curator._sanitize_name(request.name))}
         return {"code": 0, "message": f"技能 '{request.name}' 已保存", "data": result}
     return {"code": 1, "message": f"保存失败: {result.get('error', '未知错误')}"}
 
@@ -1322,7 +1382,8 @@ async def delete_skill(skill_name: str):
             clear_override(skill_name, _skills_root())
         except Exception as e:
             logger.debug(f"[SkillApi] 清理已删除技能的覆盖层失败: {e}")
-        return {"code": 0, "message": f"技能 '{skill_name}' 已删除"}
+        catalog = await _sync_catalog_after_change()
+        return {"code": 0, "message": f"技能 '{skill_name}' 已删除", "data": catalog}
     return {"code": 1, "message": result.get("error", "删除失败")}
 
 

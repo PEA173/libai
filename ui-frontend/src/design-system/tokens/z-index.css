@@ -9,6 +9,7 @@
   --ds-z-sticky: 50;
   --ds-z-sidebar: 60;
   --ds-z-topbar: 80;
+  --ds-z-assistant-ball: 890;
   --ds-z-scrim: 900;
   --ds-z-fab: 1000;
   --ds-z-drawer: 1001;
@@ -16,4 +17,7 @@
   --ds-z-popover: 1003;
   --ds-z-tooltip: 1004;
   --ds-z-toast: 1005;
+  /* 与 layers.ts DS_Z.topmost 同值：此前缺定义，.ds-zen-chrome 的
+     z-index: var(--ds-z-topmost) 失效退回 auto（2026-12-20 补） */
+  --ds-z-topmost: 2100;
 }

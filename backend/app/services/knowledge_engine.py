@@ -724,10 +724,19 @@ class KnowledgeEngine:
             chapter: 所属章节 ID
         """
         try:
+            # 批1打通：因果链写真源 timeline_events（causality_chains 已被
+            # schema 迁移迁走并删表，此前这里一直静默失败；caused_by 记前因，
+            # 因果链页签按 caused_by 认父事件，与时间线同一份数据）
+            from app.services.world_data_unify import ensure_unify_columns
+
+            await ensure_unify_columns(self.db)
             await self.db.execute(
-                """INSERT INTO causality_chains (novel_id, cause, effect, description, chapter, sort_order)
-                   VALUES (?, ?, ?, ?, ?, 0)""",
-                (novel_id, cause, effect, description, chapter),
+                """INSERT INTO timeline_events
+                   (novel_id, title, description, chapter, event_type, caused_by,
+                    sort_order, source, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 'causality', ?, 0, 'knowledge_engine',
+                           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                (novel_id, effect, description, chapter, cause),
             )
             logger.info(f"写入因果链: {cause} -> {effect}")
         except Exception as e:

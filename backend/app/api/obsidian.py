@@ -6,14 +6,16 @@ Obsidian 知识库集成 API（旧域，已弃用 / deprecated）
 处置口径：**不直接删路由**——旧版本客户端/脚本可能仍在调用，删掉会
 把「已弃用」变成不可诊断的 404；整域标记 deprecated（OpenAPI
 deprecated + 响应头 X-Libai-Deprecated），健康诊断页同步标注。
-导入端点维持 501 明示（素材库已永久移除）；导出/浏览暂保留可用，
-待连接器域补齐导出能力后再整域下线。写端点（改 Vault 配置、导出
-写文件）补设备密钥门禁，与同类破坏性端点一致。
+导入端点已接 m2_13 真实现（2026-12-20 m2 处置批A）：Vault 笔记经
+Scanner→Mapper→Validator 导入指定作品的 per-novel world_model.db
+（人物/地点/事件等实体 + wikilink 关系），不再 501。导出/浏览暂保留
+可用，待连接器域补齐导出能力后再整域下线。写端点（改 Vault 配置、
+导入、导出写文件）均挂设备密钥门禁，与同类破坏性端点一致。
 
 原功能：
 - 配置 Obsidian Vault 路径
 - 连接状态检测
-- 导入/同步 Markdown 笔记（已 501）
+- 导入 Markdown 笔记到作品世界模型（m2_13）
 - Vault 文件浏览
 """
 import os
@@ -23,7 +25,6 @@ import logging
 from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
-from fastapi.responses import JSONResponse
 
 from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel
@@ -386,14 +387,89 @@ async def get_vault_file(path: str):
 # 同步操作
 # ============================================================
 
-@router.post("/sync/import")
-async def import_from_vault(path: str = ""):
-    """素材库功能已移除，导入接口不可用（501 明示保留，带弃用头）。"""
-    return JSONResponse(
-        status_code=501,
-        content={"detail": "素材库功能已永久移除，Obsidian 笔记导入功能当前不可用"},
-        headers={"X-Libai-Deprecated": "obsidian-legacy; use connectors-center", "Deprecation": "true"},
-    )
+@router.post("/sync/import", dependencies=[Depends(require_destructive_auth)])
+async def import_from_vault(novel_id: str = "", path: str = ""):
+    """把已配置 Vault 的 Markdown 笔记导入指定作品的世界模型（m2_13 真实现）。
+
+    - novel_id 必填：导入目标作品（实体落该作品 per-novel world_model.db）。
+    - path 可选：Vault 内子目录，只导入该子目录（防路径穿越）。
+    - 同名同类型实体走 upsert（重复导入更新不重复建）；单文件失败进
+      errors 清单不中断整批；全部失败时 success=false，不假报成功。
+    """
+    import asyncio
+
+    if not novel_id.strip():
+        raise HTTPException(status_code=400, detail="缺少 novel_id：导入目标作品必填")
+
+    vault_path = ""
+    novel_title = ""
+    async for db in get_db():
+        try:
+            cursor = await db.execute(
+                "SELECT value FROM settings WHERE key = 'obsidian_vault_path'"
+            )
+            row = await cursor.fetchone()
+            vault_path = (row["value"] if row else "") or ""
+            cursor = await db.execute(
+                "SELECT title FROM novels WHERE id = ?", (novel_id,)
+            )
+            novel_row = await cursor.fetchone()
+            if not novel_row:
+                raise HTTPException(status_code=404, detail="小说不存在")
+            novel_title = novel_row["title"] or ""
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"读取 Vault 配置/作品失败: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+        break
+    else:
+        raise HTTPException(status_code=500, detail="数据库连接失败")
+
+    if not vault_path:
+        raise HTTPException(status_code=400, detail="Vault 未配置")
+    if not os.path.isdir(vault_path):
+        raise HTTPException(status_code=400, detail="Vault 路径不存在或不是有效目录")
+
+    target_path = os.path.join(vault_path, path) if path else vault_path
+    real_target = os.path.realpath(target_path)
+    real_vault = os.path.realpath(vault_path)
+    if real_target != real_vault and not real_target.startswith(real_vault + os.sep):
+        raise HTTPException(status_code=403, detail="路径遍历攻击")
+    if not os.path.isdir(real_target):
+        raise HTTPException(status_code=400, detail="导入路径无效")
+
+    from app.world_model.init_db import ensure_world_model_db
+    from app.world_model.m2_13.import_pipeline import ImportPipeline
+
+    def _run_import():
+        db_path = ensure_world_model_db(novel_id, novel_title or novel_id)
+        pipeline = ImportPipeline(
+            vault_path=real_target, novel_id=novel_id, db_path=str(db_path)
+        )
+        return pipeline.import_vault()
+
+    try:
+        report = await asyncio.to_thread(_run_import)
+    except Exception as e:
+        logger.error(f"Obsidian 笔记导入失败: {e}")
+        raise HTTPException(status_code=500, detail=f"导入失败: {e}")
+
+    data = {
+        "novel_id": novel_id,
+        "vault_path": real_target,
+        "total_files": report.total_files,
+        "processed_files": report.processed_files,
+        "created_entities": report.created_entities,
+        "updated_entities": report.updated_entities,
+        "created_relationships": report.created_relationships,
+        "skipped_files": report.skipped_files,
+        "errors": report.errors,
+        "warnings": report.warnings,
+    }
+    # 有文件却一个都没处理成 = 真失败，明示 success=false（errors 带原因）
+    success = report.total_files == 0 or report.processed_files > 0
+    return {"success": success, "data": data}
 
 
 @router.post("/sync/export", dependencies=[Depends(require_destructive_auth)])

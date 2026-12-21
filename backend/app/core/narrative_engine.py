@@ -178,6 +178,8 @@ class NarrativeEngine:
         self._para_sents: List[str] = []  # 当前段落已完成的句子
         self._para_gain = False           # 当前段落是否产生新叙事单元（增益标记）
         self.session_text = ""
+        # 续写前正文（爽点质检对照：压力/羞辱/金手指是否被消解或编造前文）
+        self.existing_text = existing_text or ""
         self.total_chars = 0
         self.dup_chars = 0
         self.dup_sentences: List[str] = []
@@ -506,6 +508,11 @@ class NarrativeEngine:
         )
         # P0-3 第九门禁：段落结构与阅读节奏（程序硬指标，比对本书 Paragraph Style Profile）
         gates["para_rhythm"] = self._para_audit()
+        # 长篇残留线C：爽点质检（免费化解压力/无兑现/编造前文，纯程序判定）
+        from app.core.continuation_quality import check_continuation_quality
+        gates["continuation_quality"] = check_continuation_quality(
+            self.existing_text, self.session_text
+        )
         return gates
 
     def _para_audit(self) -> Dict:
@@ -566,6 +573,12 @@ class NarrativeEngine:
     def defects(self, audit: Dict, ai: Optional[Dict] = None) -> List[Tuple[str, str]]:
         """返回 [(缺陷码, 指令)]，按优先级排序，至多 3 项。"""
         found: List[Tuple[str, str]] = []
+        # 爽点质检缺陷优先（至多 3 项截断时不能被钩子/状态挤掉）
+        from app.core.continuation_quality import FIX_INSTRUCTIONS
+        for issue in (audit.get("continuation_quality") or {}).get("issues", []):
+            code = issue.get("code", "")
+            if code in FIX_INSTRUCTIONS:
+                found.append((code, FIX_INSTRUCTIONS[code]))
         if not audit.get("hook_ok"):
             found.append(("hook", (
                 "【定向修正·结尾钩子】当前结尾空泛缺乏追读钩子。在不重复已有内容的前提下，"

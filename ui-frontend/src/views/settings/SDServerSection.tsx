@@ -192,7 +192,8 @@ export const SDServerSection: React.FC = () => {
     try {
       const st = await sdEngineApi.stop();
       setStatus(st);
-      message.success('本地生图引擎已停止');
+      if (st.running) message.error('停止请求已发出，但引擎还在运行，请稍后再刷新确认');
+      else message.success('本地生图引擎已停止');
     } catch (err) {
       console.warn('[SDServerSection] 停止本地生图引擎失败:', err);
       message.error('停止失败，请稍后再试');

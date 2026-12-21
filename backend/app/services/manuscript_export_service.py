@@ -219,6 +219,18 @@ class ManuscriptExportService:
         if not chapter_rows:
             raise ValueError("没有可导出的章节内容")
 
+        # 长篇残留线C：空模板章（建书自带 0 字「第一章」）不进导出目录/正文，
+        # 否则真第1章在导出里变成第二章。仅当另有非空章时过滤并明示跳过数；
+        # 全书皆空时保留原样（作者确实只有空章，导出空稿而非报错改口径）。
+        def _row_has_text(row) -> bool:
+            return bool(re.sub(r"<[^>]*>|&nbsp;|\s", "", row[2] or ""))
+
+        skipped_empty_chapters = 0
+        if any(_row_has_text(r) for r in chapter_rows):
+            kept = [r for r in chapter_rows if _row_has_text(r)]
+            skipped_empty_chapters = len(chapter_rows) - len(kept)
+            chapter_rows = kept
+
         # 整理章节数据（接入出版审校双轨流水线）
         from app.services.editorial_review_service import EditorialReviewService
 
@@ -342,6 +354,7 @@ class ManuscriptExportService:
             "file_size": saved["size_bytes"],
             "format": export_format,
             "total_chapters": len(chapters),
+            "skipped_empty_chapters": skipped_empty_chapters,
             "total_words": total_exported_words,
             "novel_title": novel_info["title"],
             "download_url": f"/api/reader/export/records/{saved['record_id']}/download",

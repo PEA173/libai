@@ -31,8 +31,8 @@ async def agent_reach_status():
 async def agent_reach_update():
     """手动触发 Agent-Reach 仓库更新(git pull)。"""
     from app.services.agent_reach_bridge import check_and_update
-    result = await check_and_update()
-    return {"success": result.get("status") != "error", **result}
+    result = await check_and_update(force=True)
+    return {"success": result.get("status") in ("updated", "up_to_date"), **result}
 
 
 # ============================================================

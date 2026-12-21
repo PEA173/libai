@@ -282,9 +282,11 @@ async def mine_general_topic_gaps(
     for item in parsed["topics"][:8]:
         if not isinstance(item, dict) or not str(item.get("topic") or "").strip():
             continue
-        heat = max(0, min(100, int(item.get("heat_score") or 60)))
-        crowd = max(0, min(100, int(item.get("crowding_score") or 50)))
-        gap = max(0, min(100, int(item.get("gap_score") or max(10, heat - int(crowd * 0.4) + 25))))
+        # 铁律：模型没给分 = 未知，给 0 不编 60/50；合法 0 分也不许被 or 吞掉。
+        def _sc(key: str) -> int:
+            v = item.get(key)
+            return max(0, min(100, int(v))) if isinstance(v, (int, float)) else 0
+        heat, crowd, gap = _sc("heat_score"), _sc("crowding_score"), _sc("gap_score")
         # 批1B：本通道不联网，模型给的 trend 是编的走势，一律丢弃不展示。
         trend: list[int] = []
         normalized.append({

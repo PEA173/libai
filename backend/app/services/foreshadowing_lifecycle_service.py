@@ -10,7 +10,18 @@ foreshadowing_lifecycle_service.py
 """
 
 import logging
-from typing import Any, Dict, List
+import re
+from typing import Any, Dict, List, Optional
+
+
+def _parse_chapter_no(value: Any) -> Optional[int]:
+    """plant_chapter/resolve_chapter 是 TEXT：可能是 '3'、'第3章' 或章名；取首个数字。"""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value) or None
+    m = re.search(r"\d+", str(value))
+    return int(m.group()) if m else None
 
 from app.core.database import get_standalone_db
 
@@ -49,10 +60,12 @@ class ForeshadowingLifecycleService:
             total_chapters = c_stat[1] or 0
 
             # 3. 查询伏笔列表
+            # 真表列名（database.py 建表）：description / plant_chapter / resolve_chapter，
+            # 此前查 content/planted_chapter/resolved_chapter 必 500 no such column。
             cur = await db.execute(
-                """SELECT id, title, content, planted_chapter, resolved_chapter, status, created_at
+                """SELECT id, title, description, plant_chapter, resolve_chapter, status, created_at
                    FROM foreshadowings WHERE novel_id IN (?, ?, ?)
-                   ORDER BY planted_chapter ASC, id ASC""",
+                   ORDER BY id ASC""",
                 id_candidates,
             )
             f_rows = await cur.fetchall()
@@ -82,8 +95,8 @@ class ForeshadowingLifecycleService:
             f_id = r[0]
             title = r[1] or "未命名线索"
             content = r[2] or ""
-            planted = r[3] or 1
-            resolved = r[4]
+            planted = _parse_chapter_no(r[3]) or 1
+            resolved = _parse_chapter_no(r[4])
             raw_status = (r[5] or "planted").lower()
 
             # 状态归一化

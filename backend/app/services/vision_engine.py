@@ -84,7 +84,7 @@ MODEL_ID = "qwen2.5-vl-3b-instruct"
 CONTEXT_WINDOW = 4096
 
 # 中性文案：不出现端口号、路径、命令行、状态码（这些只进日志）
-MSG_MODEL_MISSING = "视觉模型文件不存在"
+MSG_MODEL_MISSING = "视觉模型文件不存在，可在设置→本地推理引擎→可选引擎一键补齐"
 MSG_WARMING_TIMEOUT = "视觉模型加载超时，请稍后再试"
 MSG_START_FAILED = "视觉模型暂时无法启动，请稍后再试"
 
@@ -357,11 +357,29 @@ class VisionEngineManager:
             data["error"] = self._error
         return data
 
-    # ---------- 模型文件（绝不下载） ----------
+    # ---------- 模型文件（本模块不下载；补齐走可选引擎 vision 一键下载） ----------
+
+    def _model_dir_candidates(self) -> List[str]:
+        """固定模型目录 + 可选引擎一键补齐落点（data/engines/vision/<id>）。"""
+        dirs = [self.model_dir] if self.model_dir else []
+        try:
+            data_dir = Path(self.model_dir).resolve().parents[2]
+            dirs.append(str(data_dir / "engines" / "vision" / MODEL_ID))
+        except Exception:
+            pass
+        return dirs
 
     def model_files(self) -> Optional[Tuple[str, str]]:
-        """固定目录里的 (主模型, mmproj)；缺任何一件都返回 None。"""
-        directory = self.model_dir
+        """固定目录（或可选引擎补齐目录）里的 (主模型, mmproj)；缺任何一件都返回 None。"""
+        for directory in self._model_dir_candidates():
+            pair = self._model_pair_in(directory)
+            if pair is not None:
+                return pair
+        logger.warning("[VisionEngine] 模型文件不完整（主模型/mmproj 缺件，可在可选引擎一键补齐）")
+        return None
+
+    @staticmethod
+    def _model_pair_in(directory: str) -> Optional[Tuple[str, str]]:
         if not directory or not os.path.isdir(directory):
             return None
         gguf: Optional[str] = None
@@ -381,7 +399,6 @@ class VisionEngineManager:
                 gguf = path
         if gguf and mmproj:
             return gguf, mmproj
-        logger.warning("[VisionEngine] 模型目录不完整（gguf=%s, mmproj=%s）", bool(gguf), bool(mmproj))
         return None
 
     # ---------- 盘符映射（给 llama-server 纯 ASCII 路径，文件不搬家） ----------

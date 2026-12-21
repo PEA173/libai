@@ -232,9 +232,12 @@ async def open_external(body: OpenExternalRequest):
     if not url:
         raise HTTPException(status_code=400, detail="网址不能为空")
     try:
-        webbrowser.open(url)
+        opened = webbrowser.open(url)
     except Exception as exc:
         raise _err(exc) from exc
+    if not opened:
+        # webbrowser.open 返回 False = 没找到可用浏览器/没交出去，不许报成功
+        raise HTTPException(status_code=500, detail="没找到可用的系统浏览器，网址没有打开")
     return {"code": 0, "message": "success", "data": {"opened": url}}
 
 

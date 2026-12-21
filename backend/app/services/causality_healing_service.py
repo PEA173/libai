@@ -225,7 +225,11 @@ class CausalityHealingService:
 
         # 健康度评级
         total_issues = len(orphan_foreshadowings) + len(dead_end_lines)
-        if total_issues == 0:
+        if not nodes:
+            # 无细纲无伏笔 = 未评估，不许报 100「完美闭环」。
+            health_score = 0
+            health_tier = "暂无数据（无细纲/伏笔，未评估）"
+        elif total_issues == 0:
             health_score = 100
             health_tier = "完美闭环（无断头暗线与孤儿伏笔）"
         elif total_issues <= 2:

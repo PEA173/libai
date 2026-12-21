@@ -242,7 +242,8 @@ describe('T-362 ②「快捷入口」整块删除', () => {
   it('e. 设置页里不再有离开设置页的跳转（源码断言）', () => {
     // 「查看用量」跳模型页是保留入口；快捷入口式的历史/插件跳转不得回来
     expect(SETTINGS_SRC).not.toMatch(/navigate\(\s*['"`]\/history/);
-    expect(SETTINGS_SRC).not.toMatch(/navigate\(\s*['"`]\/plugins/);
+    // 插件单一入口：设置内不挂载插件页，旧深链重定向到 /plugins 是唯一允许的跳转
+    expect(SETTINGS_SRC).not.toContain('PluginsSettingsSection');
   });
 
   it('f. 被删的 9 个入口在左侧栏或本页标签里本来就有落点', () => {
@@ -251,7 +252,7 @@ describe('T-362 ②「快捷入口」整块删除', () => {
       expect(NAV_SRC).toContain(`path: '${path}'`);
     }
     // 其余都在本页标签条上（点一下就在当前页，不用被带走）
-    for (const key of ['agent_security', 'mcp', 'plugins', 'health']) {
+    for (const key of ['agent_security', 'mcp', 'health']) {
       expect(SETTINGS_SRC).toContain(`key: '${key}'`);
     }
   });

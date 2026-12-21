@@ -85,7 +85,13 @@ def _init_db_table():
         """)
         cur.execute("PRAGMA table_info(three_tier_outlines)")
         existing_cols = {c[1] for c in cur.fetchall()}
+        # 既有库里这张表是另一套结构（outline_id 主键 + chapter_number/surface_events
+        # 等 NOT NULL 列，causality_healing 建），没有 book_title/data_json/updated_at；
+        # 此前只补了下面几列，保存必报 no column named book_title。全部补齐。
         columns_to_add = [
+            ("book_title", "TEXT DEFAULT ''"),
+            ("data_json", "TEXT DEFAULT ''"),
+            ("updated_at", "TEXT DEFAULT ''"),
             ("outline_id", "TEXT DEFAULT ''"),
             ("chapter_number", "INTEGER DEFAULT 0"),
             ("surface_events", "TEXT DEFAULT ''"),
@@ -152,7 +158,12 @@ def get_three_tier_outline(novel_id: str) -> ThreeTierOutline:
     try:
         con = sqlite3.connect(DATABASE_PATH)
         cur = con.cursor()
-        cur.execute("SELECT data_json FROM three_tier_outlines WHERE novel_id = ?", (str(novel_id),))
+        cur.execute(
+            "SELECT data_json FROM three_tier_outlines WHERE novel_id = ? "
+            "AND data_json IS NOT NULL AND data_json != '' "
+            "ORDER BY (outline_id = ?) DESC, updated_at DESC LIMIT 1",
+            (str(novel_id), f"three-tier:{novel_id}"),
+        )
         row = cur.fetchone()
         con.close()
         if row and row[0]:
@@ -175,18 +186,31 @@ def save_three_tier_outline(plan: ThreeTierOutline) -> bool:
     try:
         con = sqlite3.connect(DATABASE_PATH)
         cur = con.cursor()
+        # 专用行 outline_id='three-tier:<novel_id>'：既有表 outline_id 是主键、
+        # chapter_number/surface_events/inner_intents/core_causality 是 NOT NULL，
+        # novel_id 无唯一约束（ON CONFLICT(novel_id) 也成立不了）。plan_data 同步
+        # 写一份，battle/dormant/faction 等读 plan_data 的服务才读得到。
+        data_json = json.dumps(plan.dict(), ensure_ascii=False)
         cur.execute("""
-            INSERT INTO three_tier_outlines (novel_id, book_title, data_json, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(novel_id) DO UPDATE SET
+            INSERT INTO three_tier_outlines
+                (outline_id, novel_id, chapter_number, surface_events, inner_intents,
+                 core_causality, emotional_shift, plan_data, created_at,
+                 book_title, data_json, updated_at)
+            VALUES (?, ?, 0, '', '', '', '', ?, ?, ?, ?, ?)
+            ON CONFLICT(outline_id) DO UPDATE SET
+                novel_id=excluded.novel_id,
+                plan_data=excluded.plan_data,
                 book_title=excluded.book_title,
                 data_json=excluded.data_json,
                 updated_at=excluded.updated_at
         """, (
+            f"three-tier:{plan.novel_id}",
             str(plan.novel_id),
+            data_json,
+            plan.updated_at,
             plan.book_title,
-            json.dumps(plan.dict(), ensure_ascii=False),
-            plan.updated_at
+            data_json,
+            plan.updated_at,
         ))
         con.commit()
         con.close()
@@ -378,15 +402,16 @@ def verify_three_tier_integrity(novel_id: str) -> Dict[str, Any]:
                 if not ch.hook:
                     issues.append(f"章节【{ch.chapter_title}】缺少章末留钩（留存率风险）")
 
-    integrity_score = 100
+    # 铁律：分数不虚高。无章节（含只有卷/全空）= 未评估，给 0 不给 75/100；
+    # 有章节也不设 50 分地板，全不达标就该低分。
     if total_chapters > 0:
         integrity_score = int((valid_causal_chapters / total_chapters) * 80)
         if not issues:
             integrity_score = 100
         else:
-            integrity_score = max(50, integrity_score - len(issues) * 5)
-    elif plan.volumes:
-        integrity_score = 75
+            integrity_score = max(0, integrity_score - len(issues) * 5)
+    else:
+        integrity_score = 0
 
     return {
         "novel_id": novel_id,

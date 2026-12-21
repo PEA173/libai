@@ -277,7 +277,7 @@ export interface PluginUsabilityFacts {
 
 /**
  * usable=可用（助手能调它）/ ui=自带界面 / convertible=需转换（先转成等效插件）/ unusable=当前没有可用能力。
- * 注意：unusable 只用于内部判定，页面不展示这类条目（见 filterDisplayableEntries）。
+ * 注意：unusable 也要上屏标明原因并给卸载入口（见 filterDisplayableEntries）。
  */
 export type PluginScope = 'usable' | 'ui' | 'convertible' | 'unusable';
 
@@ -401,7 +401,7 @@ export function buildPluginFacts(record: PluginRecord | null): PluginUsabilityFa
  *   serverTools == yes -> usable       可用（本软件的助手能直接调用它的工具）
  *   hostNative         -> convertible  需转换（别的软件的原生插件，本软件不能直接跑）
  *   clientUi   == yes  -> ui           自带界面（装好后在本软件的窗口里使用，重启生效）
- *   其余               -> unusable     当前没有可用能力（页面不展示）
+ *   其余               -> unusable     当前没有可用能力（上屏标明，可卸载）
  */
 export function resolvePluginUsability(facts: PluginUsabilityFacts): PluginUsability {
   const label = (scope: PluginScope) => PLUGIN_SCOPE_LABEL[scope];
@@ -445,7 +445,7 @@ export function resolvePluginUsability(facts: PluginUsabilityFacts): PluginUsabi
       facts,
     };
   }
-  // 页面不展示这一档，reason 只留中性事实，供接口调用方排查用
+  // 这一档也要上屏：标「不可用」+ 原因，用户能卸载
   return {
     scope: 'unusable',
     label: label('unusable'),
@@ -455,14 +455,12 @@ export function resolvePluginUsability(facts: PluginUsabilityFacts): PluginUsabi
 }
 
 /**
- * 页面只展示「能用的」条目：可用 / 自带界面 / 需转换。
- * 例外：声明了本机命令的插件即使在受限权限档下没启用，也必须上屏并说清原因 ——
- * 用户装了它、它就摆在那里，藏起来等于让用户以为「装好了、在跑」。
+ * 已装插件全部上屏，包括「当前没有可用能力」的：装了却藏起来，
+ * 用户既不知道它不能用、也找不到卸载入口（能力缺失不静默消失）。
+ * 卡片会标「不可用」+ 原因，卸载按钮照常可用。
  */
 export function filterDisplayableEntries(entries: PluginUsabilityEntry[]): PluginUsabilityEntry[] {
-  return (Array.isArray(entries) ? entries : []).filter(
-    (e) => e.usability.scope !== 'unusable' || pluginSpawnCommands(e.record).length > 0,
-  );
+  return Array.isArray(entries) ? [...entries] : [];
 }
 
 /**

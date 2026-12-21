@@ -22,7 +22,8 @@ import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import { useIncubationProject } from '@/hooks/useIncubationProject';
 import { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import type { AiCheckUiState } from '@/components/incubation/AICheckPanel';
-import { stageState, stagesForProject } from '@/constants/incubationStages';
+import { stageState, stagesForProject, stageMetaForProject } from '@/constants/incubationStages';
+import { useScreenRegistration } from '@/stores/useScreenRegistryStore';
 import type { IncubationProject, IncubationStageKey } from '@/types/incubation';
 import IncubationHeader from '@/components/incubation/IncubationHeader';
 import { PageCrumbBar, ToolbarActions } from '@/components/layout/WorkbenchToolbar';
@@ -60,6 +61,12 @@ function IncubationWorkspaceInner() {
   const updateProject = useIncubationStore((s) => s.updateProject);
   // 阶段 3（合三为一）：注册孵化工作区上下文适配器到唯一统一 AI 助手
   useIncubationAIAdapter({ project, updateProject });
+  // Aris 画面登记：当前孵化到哪一步（只记阶段，不记内容）
+  useScreenRegistration('incubation-stage', project ? {
+    label: '孵化阶段',
+    /* 项目名只在 Aris 合并胶囊出现一次，登记里不再重复（2026-12-21 头部去重） */
+    detail: stageMetaForProject(project.current_stage, project).label,
+  } : null);
   const loadError = useIncubationStore((s) => s.loadError);
   const loadProjects = useIncubationStore((s) => s.loadProjects);
   const projectCount = useIncubationStore((s) => s.projects.length);
@@ -142,6 +149,8 @@ function IncubationWorkspaceInner() {
       short_section_count: nextShortSections,
     });
     await updateProject(project.project_id, {
+      // 定位也是保存：不带 last_saved_at 顶栏会一直显示「尚未保存」，与实际已落库不符
+      last_saved_at: new Date().toISOString(),
       // 只提交定位键：spread 整份蓝图会在同一防抖窗口里盖掉别的面板刚写入的字段
       blueprint: {
         story_length: nextLength,

@@ -53,13 +53,21 @@ async def sync_analysis_to_creative_outline(novel_id: str | int) -> Dict[str, An
     try:
         bible = await collect_data(reader_nid, export_all=True)
     except Exception as e:
+        # 内部异常（如 reader 侧查无此书）只进日志，不甩给用户；
+        # 对用户明说：没有可同步的成果、同步了 0 条、为什么、下一步做什么。
         logger.warning(f"[outline_analysis_sync] 收集 reader 推演数据失败 (可能尚未分析): {e}")
         return {
             "characters_synced": 0,
             "world_synced": 0,
             "outlines_synced": 0,
             "relationships_synced": 0,
-            "message": f"暂无推演分析数据或尚未完成分析: {e}",
+            "total_synced": 0,
+            "status": "no_data",
+            "message": (
+                "没有可同步的推演成果，同步了 0 条。"
+                "这本书还没有推演分析结果（没跑过推演分析，或分析还没产出人物/设定），"
+                "先跑一次推演分析，再回来同步。"
+            ),
         }
 
     app_db = await get_standalone_db("app")
@@ -240,6 +248,55 @@ async def sync_analysis_to_creative_outline(novel_id: str | int) -> Dict[str, An
             existing_world.add((item_name, "神兵道具"))
             world_synced += 1
 
+        # 4a. 推演事件同步到时间线真源 timeline_events（批1打通：
+        # 此前只聚合进 outlines，时间线弹窗看不见推演事件）。
+        # 判重同书+同标题+同章节，重复同步不重复进。
+        timeline_synced = 0
+        if bible.timeline:
+            try:
+                from app.services.world_data_unify import ensure_unify_columns
+
+                await ensure_unify_columns(app_db)
+                async with app_db.execute(
+                    "SELECT title, chapter FROM timeline_events WHERE CAST(novel_id AS TEXT) = ?",
+                    (c_nid,),
+                ) as cur:
+                    existing_events = {
+                        (str(r["title"]).strip(), str(r["chapter"] or ""))
+                        for r in await cur.fetchall()
+                    }
+                async with app_db.execute(
+                    "SELECT COALESCE(MAX(sort_order), 0) AS m FROM timeline_events WHERE CAST(novel_id AS TEXT) = ?",
+                    (c_nid,),
+                ) as cur:
+                    _row = await cur.fetchone()
+                    next_sort = int(_row["m"] or 0) + 10
+                for ev in bible.timeline:
+                    ch = ev.get("chapter") or 1
+                    summary = str(ev.get("summary") or ev.get("title") or "").strip()
+                    if not summary:
+                        continue
+                    chapter_label = f"第{ch}章"
+                    if (summary, chapter_label) in existing_events:
+                        continue
+                    chars_list = _extract_name_list(ev.get("characters"))
+                    linked = [f"角色:{c}" for c in chars_list] + [f"章节:{chapter_label}"]
+                    await app_db.execute(
+                        """INSERT INTO timeline_events
+                           (novel_id, title, description, time_label, chapter, event_type,
+                            sort_order, importance, era, linked_entities, auto_extracted,
+                            source, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, 'plot', ?, 'normal', '主线', ?, 1,
+                                   'outline_analysis_sync', datetime('now'), datetime('now'))""",
+                        (c_nid, summary, summary, chapter_label, chapter_label,
+                         next_sort, json.dumps(linked, ensure_ascii=False)),
+                    )
+                    existing_events.add((summary, chapter_label))
+                    next_sort += 10
+                    timeline_synced += 1
+            except Exception as _tl_err:
+                logger.warning(f"[outline_analysis_sync] 推演事件进时间线失败: {_tl_err}")
+
         # 4. 时间线与核心冲突同步到 outlines 表
         if bible.timeline:
             async with app_db.execute(
@@ -285,16 +342,46 @@ async def sync_analysis_to_creative_outline(novel_id: str | int) -> Dict[str, An
 
         await app_db.commit()
 
+        # 批1打通：同步进来的地理据点立刻进地图真源（不等打开地图懒同步）
+        try:
+            from app.services.world_data_unify import sync_geography_to_map
+
+            await sync_geography_to_map(app_db, c_nid)
+        except Exception as _geo_err:
+            logger.warning(f"[outline_analysis_sync] 地理据点进地图失败: {_geo_err}")
+
         logger.info(
             f"[outline_analysis_sync] 作品 {c_nid} 成功同步: 人物={chars_synced}, "
             f"关系={rels_synced}, 世界观设定={world_synced}, 大纲冲突={outlines_synced}"
         )
+        total_synced = chars_synced + rels_synced + world_synced + outlines_synced + timeline_synced
+        if total_synced == 0:
+            # 有推演数据但全是已同步过的旧条目：明说 0 条，不报假成功
+            return {
+                "characters_synced": 0,
+                "relationships_synced": 0,
+                "world_synced": 0,
+                "outlines_synced": 0,
+                "timeline_synced": 0,
+                "total_synced": 0,
+                "status": "nothing_new",
+                "message": (
+                    "没有新的可同步推演成果，同步了 0 条。"
+                    "推演分析里的人物/设定/大纲此前都已同步过，没有新增内容。"
+                ),
+            }
         return {
             "characters_synced": chars_synced,
             "relationships_synced": rels_synced,
             "world_synced": world_synced,
             "outlines_synced": outlines_synced,
-            "message": "大纲与推演成果同步成功！",
+            "timeline_synced": timeline_synced,
+            "total_synced": total_synced,
+            "status": "synced",
+            "message": (
+                f"推演成果已同步到大纲设定：新增人物 {chars_synced}、关系 {rels_synced}、"
+                f"世界观设定 {world_synced}、大纲 {outlines_synced}、时间线事件 {timeline_synced}，共 {total_synced} 条。"
+            ),
         }
     finally:
         await app_db.close()
@@ -316,37 +403,79 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
     links_list: List[Dict[str, Any]] = []
     factions_set = set()
 
-    # 1. 读取 app.db 中已有的角色与人设
+    # 1. 读取 app.db 中已有的角色与人设（真源；faction/identity/importance 是真列，
+    #    此前不读导致势力恒「未知」、首人假主角、出场假 5 章 —— 批4 打通）
+    from app.services import character_graph as _cg
+
     app_db = await get_standalone_db("app")
+    hidden = {"person": set(), "relation": set()}
+    alias_to_name: Dict[str, str] = {}
     try:
+        try:
+            await _cg.ensure_graph_tables(app_db)
+            await app_db.commit()
+            hidden = await _cg.hidden_keys(app_db, c_nid)
+        except Exception as exc:  # 抑制表不可用时图谱照常显示，改错端点会明示失败
+            logger.warning(f"[outline_analysis_sync] 图谱抑制表不可用: {exc}")
         async with app_db.execute(
-            "SELECT id, name, alias, description, personality, background FROM characters WHERE CAST(novel_id AS TEXT) = ?",
+            "SELECT id, name, alias, description, personality, background, "
+            "faction, identity, importance, status FROM characters "
+            "WHERE CAST(novel_id AS TEXT) = ? ORDER BY id ASC",
             (c_nid,),
         ) as cur:
             char_rows = await cur.fetchall()
 
+        # 老书没标定位时首位人物按主角兜底（孵化/抽取/手动标过主角的以标记为准）
+        _dict_rows = [dict(r) if not isinstance(r, dict) else r for r in char_rows]
+        _any_main = any(
+            str(r.get("importance") or "").lower() in ("main", "protagonist")
+            or str(r.get("identity") or "") == "主角" or r.get("alias") == "主角"
+            for r in _dict_rows if str(r.get("status") or "active") != "deleted"
+        )
         char_id_to_name: Dict[int, str] = {}
-        for r in char_rows:
+        for _raw_r in char_rows:
+            r = dict(_raw_r) if not isinstance(_raw_r, dict) else _raw_r
+            if str(r.get("status") or "active") == "deleted":
+                continue
             cid = r["id"]
             name = r["name"]
             char_id_to_name[cid] = name
+            if r.get("alias"):
+                alias_to_name[_cg.person_key(r.get("alias"))] = name
+            identity = str(r.get("identity") or "").strip()
+            importance = str(r.get("importance") or "").strip().lower()
+            if importance in ("main", "protagonist") or identity == "主角" or r.get("alias") == "主角":
+                role = "主角"
+            elif importance == "rival" or "反派" in identity or "对手" in identity:
+                role = "反派"
+            elif identity:
+                role = identity
+            elif not _any_main and not nodes_map:
+                role = "主角"
+            else:
+                role = "配角"
+            faction = str(r.get("faction") or "").strip() or "未分势力"
+            factions_set.add(faction)
             nodes_map[name] = {
                 "id": name,
                 "name": name,
                 "type": "person",
-                "role": "protagonist" if len(nodes_map) == 0 else "supporting",
-                "org": "未知势力",
-                "faction": "未知势力",
-                "chapter_count": 5,
-                "description": r["description"] or r["personality"] or "",
+                "character_id": cid,
+                "source": "library",
+                "role": role,
+                "identity": identity,
+                "org": faction,
+                "faction": faction,
+                "chapter_count": 0,
+                "description": r.get("description") or r.get("personality") or "",
                 "val": 12,
-                "aliases": [r["alias"]] if r["alias"] else [],
+                "aliases": [r.get("alias")] if r.get("alias") and r.get("alias") != "主角" else [],
             }
 
         # 读取 app.db 关系
         async with app_db.execute(
             """
-            SELECT source_character_id, target_character_id, relation_type, affinity_score, description
+            SELECT id, source_character_id, target_character_id, relation_type, affinity_score, description
             FROM character_relationships
             WHERE CAST(novel_id AS TEXT) = ?
             """,
@@ -354,17 +483,20 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
         ) as cur:
             rel_rows = await cur.fetchall()
 
-        for rel in rel_rows:
-            src = char_id_to_name.get(rel["source_character_id"])
-            tgt = char_id_to_name.get(rel["target_character_id"])
+        for _raw_rel in rel_rows:
+            rel = dict(_raw_rel) if not isinstance(_raw_rel, dict) else _raw_rel
+            src = char_id_to_name.get(rel.get("source_character_id"))
+            tgt = char_id_to_name.get(rel.get("target_character_id"))
             if src and tgt and src != tgt:
                 links_list.append({
                     "source": src,
                     "target": tgt,
-                    "relation": rel["relation_type"] or "关联",
-                    "category": _infer_category(rel["relation_type"] or ""),
-                    "weight": max(1, int(rel["affinity_score"] or 1)),
-                    "description": rel["description"] or "",
+                    "relation": rel.get("relation_type") or "关联",
+                    "category": _infer_category(rel.get("relation_type") or ""),
+                    "weight": max(1, int(rel.get("affinity_score") or 1)),
+                    "description": rel.get("description") or "",
+                    "relation_id": rel.get("id"),
+                    "source_kind": "library",
                 })
     finally:
         await app_db.close()
@@ -381,7 +513,11 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
                 name = rn.get("name")
                 if not name:
                     continue
-                org = rn.get("org") or "散修/自由"
+                # 别名归一到库内本名；作者移除/删掉的人不许推演层复活
+                name = alias_to_name.get(_cg.person_key(name), name)
+                if name not in nodes_map and _cg.person_key(name) in hidden["person"]:
+                    continue
+                org = rn.get("org") or "未分势力"
                 factions_set.add(org)
 
                 ch_cnt = rn.get("chapter_count") or 1
@@ -397,11 +533,13 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
                         "id": name,
                         "name": name,
                         "type": "person",
-                        "role": "supporting",
+                        "character_id": None,
+                        "source": "reader",
+                        "role": "配角",
                         "org": org,
                         "faction": org,
                         "chapter_count": ch_cnt,
-                        "description": f"出场 {ch_cnt} 章",
+                        "description": f"推演识别 · 出场 {ch_cnt} 章（未入库）",
                         "val": max(6, min(26, ch_cnt * 3)),
                         "aliases": rn.get("aliases") or [],
                     }
@@ -413,11 +551,17 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
                 tgt = re.get("target") if isinstance(re.get("target"), str) else (re.get("target") or {}).get("name")
                 if not src or not tgt or src == tgt:
                     continue
+                src = alias_to_name.get(_cg.person_key(src), src)
+                tgt = alias_to_name.get(_cg.person_key(tgt), tgt)
+                if src not in nodes_map or tgt not in nodes_map:
+                    continue
                 if (src, tgt) in existing_pairs or (tgt, src) in existing_pairs:
                     continue
-                existing_pairs.add((src, tgt))
                 rel_type = re.get("relation_type") or "关联"
-                cat = re.get("category") or _infer_category(rel_type)
+                if _cg.relation_key(src, tgt, rel_type) in hidden["relation"]:
+                    continue
+                existing_pairs.add((src, tgt))
+                cat = _infer_category(rel_type, re.get("category") or "")
                 links_list.append({
                     "source": src,
                     "target": tgt,
@@ -425,6 +569,8 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
                     "category": cat,
                     "weight": max(1, int(re.get("weight") or 1)),
                     "chapters": re.get("chapters") or [],
+                    "relation_id": None,
+                    "source_kind": "reader",
                 })
     except Exception as e:
         logger.warning(f"[outline_analysis_sync] 融合 reader 拓扑异常: {e}")
@@ -443,7 +589,7 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
 
         for node_name, node_data in nodes_map.items():
             # 匹配角色名或主角
-            is_main = node_data.get("role") == "protagonist"
+            is_main = node_data.get("role") in ("protagonist", "主角")
             matched_realm = acc_realms.get(node_name) or (acc_realms.get("主角") if is_main else None)
             if matched_realm:
                 node_data["realm"] = matched_realm
@@ -462,7 +608,7 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
 
     # 规范化输出
     nodes = list(nodes_map.values())
-    factions = sorted(list(factions_set)) if factions_set else ["主角团", "宗门势力", "敌对阵营"]
+    factions = sorted({n.get("faction") or "未分势力" for n in nodes})
 
     # 严格兼容 Rule E: 同时提供 {nodes, links} 与 {entities, relationships}
     entities = [
@@ -473,6 +619,8 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
             "description": n.get("description", ""),
             "role": n.get("role", "supporting"),
             "faction": n.get("faction", ""),
+            "character_id": n.get("character_id"),
+            "source": n.get("source", "library"),
             "realm": n.get("realm", ""),
             "inventory": n.get("inventory", []),
             "health_status": n.get("health_status", ""),
@@ -499,16 +647,7 @@ async def get_unified_3d_graph_data(novel_id: str | int) -> Dict[str, Any]:
     }
 
 
-def _infer_category(rel: str) -> str:
-    rel = rel.lower()
-    if any(k in rel for k in ["父", "母", "兄", "弟", "姐", "妹", "子", "女", "亲", "族"]):
-        return "family"
-    if any(k in rel for k in ["爱", "恋", "伴侣", "道侣", "妻", "夫", "情"]):
-        return "intimate"
-    if any(k in rel for k in ["师", "徒", "主", "仆", "长辈", "尊者", "门主", "堂主"]):
-        return "hierarchical"
-    if any(k in rel for k in ["友", "同门", "结拜", "道友", "知己", "同盟"]):
-        return "social"
-    if any(k in rel for k in ["敌", "仇", "杀", "怨", "对立", "背叛", "宿敌"]):
-        return "hostile"
-    return "other"
+def _infer_category(rel: str, explicit: str = "") -> str:
+    from app.services.character_graph import infer_category
+
+    return infer_category(rel, explicit)

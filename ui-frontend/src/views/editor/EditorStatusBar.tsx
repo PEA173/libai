@@ -9,12 +9,10 @@
  */
 import React, { useMemo } from 'react';
 import { Space, Popover, Typography, Tooltip } from 'antd';
-import { CheckCircleOutlined, CloudSyncOutlined, SaveOutlined, SafetyCertificateOutlined, ExclamationCircleOutlined, PushpinFilled } from '@ant-design/icons';
+import { CheckCircleOutlined, CloudSyncOutlined, SaveOutlined, ExclamationCircleOutlined } from '@ant-design/icons';
 
 const { Text } = Typography;
 import type { NotepadStats } from '../../hooks/useWordCountStats';
-import { analyzeLocalProseMetrics } from '../../utils/localProseMetrics';
-import { EDITOR_HEALTH_STRIP_ID } from './EditorHealthStrip';
 
 /** 编辑器保存状态（单一真源，ChapterEditor/useChapterSave 同此口径）：
  *  error=保存失败、草稿在本地退避重试中，与 unsaved 待保存分开显。 */
@@ -29,20 +27,6 @@ interface EditorStatusBarProps {
   targetWords?: number;
   /** 锁定的选中文本，非空时显示锁定状态指示 */
   lockedText?: string;
-  /** 当前章纯文本（用于 0 成本本地实时体检） */
-  chapterText?: string;
-  /** 体检展开条是否展开（状态真源在 ChapterEditor，展开条 in-flow 不遮挡正文） */
-  healthOpen?: boolean;
-  /** 体检是否钉住常开（徽章上显钉图标） */
-  healthPinned?: boolean;
-  /** 点击徽章开合体检展开条；hover 只出 Tooltip 摘要，不再弹 Popover 盖正文 */
-  onToggleHealth?: () => void;
-  /** 短篇模式动态每节字数进度（Phase 3.1） */
-  shortStorySpec?: {
-    targetWords: number;
-    totalSections: number;
-    completedSections: number;
-  };
   /** 保存同步状态：saved=已同步 | saving=同步中 | unsaved=待保存 | error=失败重试中 */
   saveStatus?: SaveStatus;
   /** 上次成功保存到服务端的时间（ISO）；有则在保存状态旁显示 HH:mm:ss */
@@ -66,11 +50,6 @@ const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
   selectedTextCount,
   targetWords,
   lockedText,
-  chapterText,
-  healthOpen,
-  healthPinned,
-  onToggleHealth,
-  shortStorySpec,
   saveStatus,
   lastSavedAt,
   onSave,
@@ -78,27 +57,6 @@ const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
 }) => {
   const progressPct = targetWords && targetWords > 0 ? Math.min(100, Math.round((chapterStats.textCount / targetWords) * 100)) : null;
 
-  const shortProgress = useMemo(() => {
-    if (!shortStorySpec || shortStorySpec.targetWords <= 0) return null;
-    const remWords = Math.max(0, shortStorySpec.targetWords - totalWordCount);
-    const remSections = Math.max(1, shortStorySpec.totalSections - shortStorySpec.completedSections);
-    const perSection = remWords > 0 ? Math.round(remWords / remSections) : 0;
-    const pct = Math.min(100, Math.round((totalWordCount / shortStorySpec.targetWords) * 100));
-    return { remWords, remSections, perSection, pct };
-  }, [shortStorySpec, totalWordCount]);
-
-  const proseMetrics = useMemo(
-    () => analyzeLocalProseMetrics(chapterText || ''),
-    [chapterText],
-  );
-
-  const humanScoreColor = useMemo(() => {
-    if (proseMetrics.redlineTotalCount > 0) return 'var(--ds-error)';
-    if (proseMetrics.humanScore === null) return theme.textTertiary;
-    if (proseMetrics.humanScore >= 80) return 'var(--ds-success)';
-    if (proseMetrics.humanScore >= 65) return 'var(--ds-warning)';
-    return 'var(--ds-error)';
-  }, [proseMetrics.humanScore, proseMetrics.redlineTotalCount, theme.textTertiary]);
 
   /** 三态同步指示灯：saved=绿点 | unsaved=黄点 | saving=灰动画 */
   const syncIndicator = useMemo(() => {
@@ -149,10 +107,10 @@ const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
        实测渲染出来是「总字数：25,707最后修改：2026-06-26 01:27」贴在一起。 */
     <div className="editor-status-bar-root" style={{ display: 'inline-flex', alignItems: 'center', gap: 16 }}>
       {/* 底栏窄宽退化阶梯（容器 = 壳状态栏 statusbar，见 styles/components.css）：
-          先藏「最后修改」，再藏「总字数」，保文风体检徽章 + 保存状态到最后。
+          先藏「最后修改」，再藏「总字数」，保保存状态到最后。
+          文风体检只在体检条展示，状态栏不再放徽章（菜单合并线B）。
           藏 .ant-space-item 本体而非内层，避免留 0 宽条目 + gap 空位。 */}
       <style>{`
-        .editor-health-badge:focus-visible { outline: 2px solid var(--ds-focus-ring); outline-offset: 1px; }
         @container statusbar (max-width: 980px) {
           .editor-status-bar-root .ant-space-item:has(> .editor-status-last-modified) { display: none; }
         }
@@ -203,72 +161,6 @@ const EditorStatusBar: React.FC<EditorStatusBarProps> = ({
         <Text className="editor-status-total-words" style={{ color: theme.textTertiary, fontSize: 12 }}>
           总字数：<span style={{ color: theme.textSecondary }}>{totalWordCount.toLocaleString()}</span>
         </Text>
-        {/* 本地实时体检入口：点击开合 in-flow 展开条（EditorHealthStrip，
-            正文被顶起不被盖）；hover 只出 Tooltip 一行摘要，路过不打扰。
-            原 hover+click Popover 大浮层已删（遮挡正文末行、无关闭/钉住）。 */}
-        <Tooltip
-          placement="top"
-          title={
-            `本地实时 · 0 消耗` +
-            (proseMetrics.humanScore === null ? ' · 写满 80 字后评估' : ` · ${proseMetrics.humanScore} 分`) +
-            (proseMetrics.clicheTotalCount > 0 ? ` · 套话 ${proseMetrics.clicheTotalCount} 处` : '') +
-            (proseMetrics.redlineTotalCount > 0 ? ` · 红线 ${proseMetrics.redlineTotalCount} 处` : '') +
-            (healthPinned ? ' · 已钉住，点击收起并取消钉住' : healthOpen ? ' · 点击收起体检' : ' · 点击展开体检')
-          }
-        >
-          <button
-            type="button"
-            className="editor-health-badge"
-            data-testid="local-prose-metrics-badge"
-            data-status-id="status.editor.health"
-            aria-expanded={Boolean(healthOpen)}
-            aria-controls={EDITOR_HEALTH_STRIP_ID}
-            aria-label={
-              proseMetrics.humanScore === null
-                ? '文风体检，本地实时，点击展开'
-                : `文风体检 ${proseMetrics.humanScore} 分，本地实时，点击${healthOpen ? '收起' : '展开'}`
-            }
-            onClick={onToggleHealth}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              fontSize: 12,
-              cursor: 'pointer',
-              color: theme.textTertiary,
-              userSelect: 'none',
-              background: healthOpen ? 'var(--ds-accent-soft)' : 'transparent',
-              border: 'none',
-              borderRadius: 6,
-              padding: '2px 6px',
-              fontFamily: 'inherit',
-              lineHeight: 1.4,
-            }}
-          >
-            <SafetyCertificateOutlined style={{ fontSize: 11, color: humanScoreColor }} />
-            <span style={{ color: humanScoreColor, fontWeight: 500 }}>
-              {proseMetrics.humanScore === null ? '文风体检' : `文风体检 ${proseMetrics.humanScore}`}
-            </span>
-            {proseMetrics.clicheTotalCount > 0 && (
-              <span style={{ color: 'var(--ds-warning)', fontSize: 11 }}>
-                套话{proseMetrics.clicheTotalCount}
-              </span>
-            )}
-            {proseMetrics.redlineTotalCount > 0 && (
-              <span style={{ color: 'var(--ds-error)', fontSize: 11, fontWeight: 600 }}>
-                红线{proseMetrics.redlineTotalCount}
-              </span>
-            )}
-            {shortProgress ? (
-              <span style={{ color: theme.textTertiary, fontSize: 11 }}>
-                {`· 短篇 ${shortProgress.pct}%`}
-              </span>
-            ) : null}
-            {healthPinned && (
-              <PushpinFilled style={{ fontSize: 10, color: 'var(--ds-accent)' }} aria-hidden />
-            )}
-          </button>
-        </Tooltip>
         {selectedTextCount !== undefined && selectedTextCount > 0 && (
           <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
             选中：<span style={{ color: theme.textSecondary }}>{selectedTextCount.toLocaleString()}</span>

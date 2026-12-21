@@ -15,6 +15,7 @@ export const SORT_OPTIONS = [
   { label: '最近修改', value: 'updatedAt' },
   { label: '创建时间', value: 'createdAt' },
   { label: '字数最多', value: 'wordCount' },
+  { label: '书名', value: 'title' },
 ];
 
 /** VVD 风格高级精装书封基底（黑曜石暗色 / 白瓷温润亮色） */
@@ -82,20 +83,19 @@ export function getGenreIcon(genre: string) {
 export const STATUS_TAG_CONFIG: Record<string, { color: string; text: string }> = {
   draft: { color: 'default', text: '草稿' },
   writing: { color: 'processing', text: '连载中' },
+  // 历史导入接口写过 ongoing，未登记时卡片误显「草稿」
+  ongoing: { color: 'processing', text: '连载中' },
   completed: { color: 'success', text: '已完结' },
   published: { color: 'purple', text: '已发布' },
 };
 
-/** 格式化字数显示 */
+/** 格式化字数显示：精确到个位，不用万字约数（用户 2026-12-21 要求） */
 export function formatWordCount(count: number): string {
-  if (count >= 10000) {
-    return `${(count / 10000).toFixed(1)}万字`;
-  }
   return `${count.toLocaleString()}字`;
 }
 
-/** 作品频道类型 */
-export type NovelChannel = '男频' | '女频' | '短篇' | '剧本';
+/** 作品频道类型（未分类：题材/标签都没写明频道，不编造归入男频） */
+export type NovelChannel = '男频' | '女频' | '短篇' | '剧本' | '未分类';
 
 /**
  * 推导作品所属频道（卡片标签展示与频道筛选共用，保证两者一致）。
@@ -113,7 +113,8 @@ export function getNovelChannel(novel: { genre?: unknown; tags?: unknown }): Nov
   for (const t of tags) {
     if (t === '短篇' || t === '男频' || t === '女频' || t === '剧本') return t;
   }
-  return '男频';
+  // 书架严查1：原默认全算男频，没分类的书把男频计数撑虚高、点男频筛选又混进来
+  return '未分类';
 }
 
 /** 格式化创建时间（年月日时分） */

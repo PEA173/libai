@@ -1597,7 +1597,7 @@ async def get_fanqie_ranking(
     background_tasks: BackgroundTasks = None,
 ):
     """
-    获取番茄小说榜单数据（仅允许新鲜真实爬取数据，严禁离线静态兜底）
+    获取番茄小说榜单数据（只读真实落库快照，严禁离线静态兜底/编造）
 
     category 为空时 → 跨分类全局混合排行（按热度 DESC 排序）
     category 有值时 → 按分类精确查询
@@ -1605,10 +1605,11 @@ async def get_fanqie_ranking(
     短故事频道（rank_type=短故事 / gender=short）走 App 端
     new_category/book_list 真实接口，category 为空时默认「婚姻家庭」。
 
-    实时管线：
-    1. SQLite 新鲜数据 (< 24h) → 毫秒级返回
-    2. 库为空或已过期 → 实时抓取平台最新榜单并入库返回
-    3. 实时抓取失败 → 如实返回空列表（绝不使用离线 JSON/陈旧数据）
+    读管线：
+    1. SQLite 有这一榜 → 毫秒级返回；过期明示 stale/stale_snapshot + 真实
+       snapshot_at，不藏成空榜（刷新走调度探测/页面自动同步/手动同步）
+    2. 库里真没有这一榜 → 首页实时抓取一次并入库返回
+    3. 仍抓不到 → 如实返回空列表 + no_snapshot（绝不用离线 JSON 冒充）
     """
     import logging
     logger = logging.getLogger(__name__)
@@ -1654,62 +1655,65 @@ async def get_fanqie_ranking(
             return rows, total_cnt
         rows = await RankingService.get_books(
             platform="fanqie", rank_type=rank_type,
-            gender=gender, category=category, limit=limit_val,
+            gender=gender, category=category, limit=limit_val, offset=offset_val,
         )
-        return rows, len(rows) if rows else 0
+        total_cnt = await RankingService.get_books_global_count(
+            platform="fanqie", rank_type=rank_type, gender=gender, category=category,
+        )
+        return rows, total_cnt or (len(rows) if rows else 0)
 
-    # ===== 首页请求（offset == 0）：始终实时抓取平台最新榜单 =====
+    def _db_response(db_books, total_count, *, source="sqlite"):
+        book_responses = _safe_convert_books(db_books)
+        fresh_flag, fresh_as_of = _freshness_of(db_books)
+        return RankingResponse(
+            platform="fanqie", rankType=rank_type,
+            books=book_responses,
+            total=total_count if total_count else len(book_responses),
+            isFresh=fresh_flag, dataAsOf=fresh_as_of,
+            **_freshness(fresh_as_of, source=source),
+        )
+
+    # ===== 先读库（与 market-cognition 同库同口径）：库里有书就返回，
+    # 过期只明示 stale/stale_snapshot，不许把已有快照说成 no_snapshot 空榜。
+    # 刷新走同步通道（调度探测 / 页面自动同步 / 手动同步），读接口不再
+    # 每次首页都现抓、抓失败就把 1903 本已有数据藏成空榜（质量环 P0-3）。
+    try:
+        db_books, total_count = await _query_fanqie_db_books()
+    except Exception as e:
+        logger.warning(f"[榜单读取] 查询失败: {e}")
+        db_books, total_count = [], 0
+    if db_books:
+        return _db_response(db_books, total_count)
+    if total_count:
+        # 榜在库里、只是 offset 翻过了尾：如实回空页+真实 total，
+        # 不许谎报「本地还没有这一榜的快照，实时抓取也未成功」。
+        return RankingResponse(
+            platform="fanqie", rankType=rank_type, books=[], total=total_count,
+            isFresh=False, dataAsOf=None, **_freshness(None, source="sqlite"),
+        )
+
+    # ===== 库里真没有这一榜：首页现抓一次，抓到落库再读；仍空才报空 =====
     if offset_val == 0:
         crawl_category = category if not is_global else ("古言脑洞" if gender == "female" else "玄幻脑洞")
-        logger.info(f"[实时抓取] 开始实时抓取番茄榜单: {rank_type}/{gender}/{crawl_category}")
+        logger.info(f"[实时抓取] 本地无此榜，实时抓取番茄榜单: {rank_type}/{gender}/{crawl_category}")
         try:
             sync_result = await RankingService.sync_with_playwright(
                 platform="fanqie", rank_type=rank_type,
                 gender=gender, category=crawl_category,
             )
             if sync_result.get("success"):
-                logger.info(f"[实时抓取] 成功，获取 {sync_result.get('total', 0)} 本")
                 db_books, total_count = await _query_fanqie_db_books()
                 if db_books:
-                    book_responses = _safe_convert_books(db_books)
-                    _fresh_flag, fresh_as_of = _freshness_of(db_books)
-                    return RankingResponse(
-                        platform="fanqie", rankType=rank_type,
-                        books=book_responses,
-                        total=total_count if is_global else len(book_responses),
-                        isFresh=True,
-                        dataAsOf=fresh_as_of or datetime.now().isoformat(),
-                        **build_freshness(datetime.now(), source="live_crawl"),
-                    )
+                    return _db_response(db_books, total_count, source="live_crawl")
             else:
                 logger.warning(f"[实时抓取] 失败: {sync_result.get('message', '未知错误')}")
         except Exception as e:
             logger.warning(f"[实时抓取] 异常: {e}")
 
-        return RankingResponse(
-            platform="fanqie", rankType=rank_type,
-            books=[], total=0,
-            **_freshness(None, source="empty"),
-        )
-
-    # ===== 分页加载（offset > 0）：仅返回新鲜实时批次落库行 =====
-    try:
-        db_books, total_count = await _query_fanqie_db_books()
-        fresh_flag, fresh_as_of = _freshness_of(db_books or [])
-        if db_books and fresh_flag:
-            book_responses = _safe_convert_books(db_books)
-            return RankingResponse(
-                platform="fanqie", rankType=rank_type,
-                books=book_responses, total=total_count,
-                isFresh=True, dataAsOf=fresh_as_of,
-                **build_freshness(fresh_as_of, source="sqlite"),
-            )
-    except Exception as e:
-        logger.warning(f"[分页读取] 失败: {e}")
-
     return RankingResponse(
         platform="fanqie", rankType=rank_type,
         books=[], total=0,
+        errorHint="本地还没有这一榜的快照，实时抓取也未成功；请稍后点同步重试",
         **_freshness(None, source="empty"),
     )
 
@@ -2563,23 +2567,31 @@ async def create_book_imitation(req: ImitationRequest):
 def _get_platforms_latest_timestamps() -> Dict[str, str]:
     """从数据库查询各大平台的最新更新时间戳"""
     platforms = ["fanqie", "qidian", "jinjiang", "feilu", "zongheng"]
+    # 展示键 → ranking_books.platform 真值（晋江落库是 jjwxc，飞卢是 faloo）
+    platform_aliases = {
+        "fanqie": ("fanqie",), "qidian": ("qidian",),
+        "jinjiang": ("jjwxc", "jinjiang"), "feilu": ("faloo", "feilu"),
+        "zongheng": ("zongheng",),
+    }
     result = {}
     # 批1B：查不到更新时间就报 None（未知），原实现填当前时间冒充刚更新。
     now_str = None
     try:
-        from app.core.paths import DATA_DIR
+        from app.core.paths import CRAWLER_DB_PATH
         import sqlite3
-        db_file = DATA_DIR / "novel_assistant.db"
-        if not db_file.exists():
-            db_file = DATA_DIR / "app.db"
+        # 榜单真源在 crawler.db；旧实现读 novel_assistant.db/app.db，
+        # 库里 1903 本也全报 null（质量环 P0-3 同根）。
+        db_file = CRAWLER_DB_PATH
         if db_file.exists():
-            with sqlite3.connect(str(db_file), timeout=5.0) as conn:
+            with sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5.0) as conn:
                 cursor = conn.cursor()
                 for p in platforms:
                     try:
+                        aliases = platform_aliases[p]
+                        marks = ",".join("?" for _ in aliases)
                         cursor.execute(
-                            "SELECT updated_at FROM ranking_books WHERE platform = ? ORDER BY updated_at DESC LIMIT 1",
-                            (p,)
+                            f"SELECT MAX(updated_at) FROM ranking_books WHERE platform IN ({marks})",
+                            aliases,
                         )
                         row = cursor.fetchone()
                         result[p] = str(row[0]) if row and row[0] else now_str
@@ -2926,14 +2938,22 @@ async def get_creation_trend(
     if not dates:
         await _ensure_board_snapshot_synced(platform, rank_type, gender, category)
         dates = _list_history_dates(platform, rank_type, gender, category, 7)
+    _fallback_data = None
     if not dates:
+        # 快照表没有、ranking_books 有当前行（只写书没写快照的批次）→ 用落库行，
+        # 不把已有数据说成空语料（质量环 P0-3）。
+        _fb_books, _fb_cached = _board_books_from_ranking_books(
+            platform, rank_type, gender, category)
+        if _fb_books:
+            _fallback_data = {"books": _fb_books, "cached_at": _fb_cached}
+            dates = [_fb_cached[:10]] if _fb_cached else []
+    if not dates and not _fallback_data:
         # 榜上有书却没快照 = 上游取数没拉到；连书都没有 = 这个分类根本没语料。两件事分开说。
         _probe = build_availability(0, category, platform)
         _reason = "upstream_failed" if _probe["sample_count"] > 0 else "empty_corpus"
-        _label = category or rank_type or "当前榜单"
         return {
             "success": False,
-            "message": f"暂无【{_label}】的本地榜单快照，请稍后重试或点击同步。",
+            "message": _board_availability_hint(platform, rank_type, gender, category),
             "source": "empty",
             **build_availability(0, category, platform, reason=_reason),
             **_freshness(None, source="empty"),
@@ -2941,8 +2961,8 @@ async def get_creation_trend(
     if date_str and date_str in dates:
         latest_date = date_str
     else:
-        latest_date = sorted(dates, reverse=True)[0]
-    data = _read_history(platform, rank_type, gender, category, latest_date)
+        latest_date = sorted(dates, reverse=True)[0] if dates else ""
+    data = _fallback_data or _read_history(platform, rank_type, gender, category, latest_date)
     if data is not None and not isinstance(data, dict):
         return {
             "success": False,
@@ -3458,6 +3478,90 @@ def _load_board_pair_global(platform: str, rank_type: str, gender: str, date_str
     return [_snapshot_row_to_book(row) for row in rows], dates, date_str, cached_at
 
 
+def _board_books_from_ranking_books(platform: str, rank_type: str, gender: str, category: str):
+    """daily 快照缺失时回退读 ranking_books 当前行（同步只写书没写快照的批次）。
+
+    返回 (books, cached_at)；真没有这一榜返回 ([], "")。不编造：只读落库行。
+    """
+    if rank_type == "短故事":
+        gender = "short"  # ranking_books 短故事行 gender='short'，快照表才写 mixed
+    try:
+        con = _connect_snapshot_db()
+    except Exception as exc:
+        logger.warning(f"[board-stats] 打开榜单库失败（按无数据处理）: {exc}")
+        return [], ""
+    try:
+        if category:
+            rows = con.execute(
+                "SELECT name, author, description, tags, rank, heat, words, "
+                "collection_count, category FROM ranking_books "
+                "WHERE platform=? AND rank_type=? AND gender=? AND category=? "
+                "ORDER BY rank ASC LIMIT 60",
+                (platform, rank_type, gender, category),
+            ).fetchall()
+            meta = con.execute(
+                "SELECT MAX(updated_at) FROM ranking_books "
+                "WHERE platform=? AND rank_type=? AND gender=? AND category=?",
+                (platform, rank_type, gender, category),
+            ).fetchone()
+        else:
+            rows = con.execute(
+                "SELECT name, author, description, tags, rank, heat, words, "
+                "collection_count, category FROM ranking_books "
+                "WHERE platform=? AND rank_type=? AND gender=? "
+                "ORDER BY heat DESC LIMIT 60",
+                (platform, rank_type, gender),
+            ).fetchall()
+            meta = con.execute(
+                "SELECT MAX(updated_at) FROM ranking_books "
+                "WHERE platform=? AND rank_type=? AND gender=?",
+                (platform, rank_type, gender),
+            ).fetchone()
+    except sqlite3.Error as exc:
+        logger.warning(f"[board-stats] 读 ranking_books 失败（按无数据处理）: {exc}")
+        return [], ""
+    finally:
+        con.close()
+    if not rows:
+        return [], ""
+    return [_snapshot_row_to_book(row) for row in rows], str((meta[0] if meta else "") or "")
+
+
+def _board_availability_hint(platform: str, rank_type: str, gender: str, category: str) -> str:
+    """空榜时明示本地到底采了什么，避免把「这一榜没采」说成「全库没数据」。"""
+    from app.services.ranking_sources.registry import normalize_platform_id
+
+    norm_platform = normalize_platform_id(platform)
+    norm_gender = _normalize_snapshot_gender(norm_platform, gender)
+    label = f"{category or '全部分类'}·{rank_type}"
+    try:
+        con = _connect_snapshot_db()
+        try:
+            rows = con.execute(
+                "SELECT rank_type, category, COUNT(*) FROM ranking_books "
+                "WHERE platform=? AND gender=? GROUP BY rank_type, category "
+                "ORDER BY COUNT(*) DESC LIMIT 6",
+                (norm_platform, norm_gender),
+            ).fetchall()
+            total = con.execute(
+                "SELECT COUNT(*) FROM ranking_books WHERE platform=?",
+                (norm_platform,),
+            ).fetchone()[0]
+        finally:
+            con.close()
+    except Exception:
+        return f"暂无【{label}】的本地榜单快照，请稍后重试或点击同步。"
+    if not total:
+        return f"本地还没有该平台任何榜单数据（【{label}】无快照），请先同步榜单。"
+    if category:
+        same_cat = [r for r in rows if r[1] == category]
+        if same_cat:
+            have = "、".join(f"{r[0]} {r[2]}本" for r in same_cat)
+            return f"【{label}】本地未采集；同分类已有：{have}。请切换榜单或点同步采集这一榜。"
+    have = "、".join(f"{r[1]}·{r[0]} {r[2]}本" for r in rows[:3])
+    return f"【{label}】本地未采集（该平台本地共 {total} 本，如 {have}）。请切换分类/榜单或点同步。"
+
+
 def _load_board_pair(platform: str, rank_type: str, gender: str, category: str, date_str: str):
     """取当前期榜单 + 上一期榜单（用于差分）。复用既有历史存档/快照读取链路。
 
@@ -3472,6 +3576,9 @@ def _load_board_pair(platform: str, rank_type: str, gender: str, category: str, 
     if not category:
         dates = sorted(set(_list_snapshot_db_dates(norm_platform, rank_type, gender, "", 365)), reverse=True)
         if not dates:
+            books, cached_at = _board_books_from_ranking_books(norm_platform, rank_type, gender, "")
+            if books:
+                return books, [], (cached_at[:10] if cached_at else ""), "", cached_at
             return [], [], "", "", ""
         latest_date = date_str if (date_str and date_str in dates) else dates[0]
         books, _d, _l, cached_at = _load_board_pair_global(norm_platform, rank_type, gender, latest_date)
@@ -3486,6 +3593,9 @@ def _load_board_pair(platform: str, rank_type: str, gender: str, category: str, 
     if not dates:
         dates = _list_history_dates(norm_platform, rank_type, gender, category, 365)
     if not dates:
+        books, cached_at = _board_books_from_ranking_books(norm_platform, rank_type, gender, category)
+        if books:
+            return books, [], (cached_at[:10] if cached_at else ""), "", cached_at
         return [], [], "", "", ""
     latest_date = date_str if (date_str and date_str in dates) else sorted(dates, reverse=True)[0]
     cur = _read_history(norm_platform, rank_type, gender, category, latest_date) or {}
@@ -3533,8 +3643,7 @@ async def get_board_stats(
             category=category, snapshot_date=latest_date,
         )
         payload["success"] = False
-        _label = category or rank_type or "当前榜单"
-        payload["message"] = f"暂无【{_label}】的本地榜单快照，请稍后重试或点击同步。"
+        payload["message"] = _board_availability_hint(platform, rank_type, gender, category)
         payload.update(_freshness(None, source="empty"))
         return payload
     payload = compute_board_stats(
@@ -3580,12 +3689,11 @@ async def create_board_insight(req: BoardInsightRequest):
             req.platform, req.rank_type, req.gender, req.category, req.date_str
         )
     if not books:
-        _label = req.category or req.rank_type or "当前榜单"
         return {
             "success": False,
             "insight": None,
             "ai_unavailable_reason": "empty_corpus",
-            "message": f"暂无【{_label}】的本地榜单快照，请稍后重试或点击同步。",
+            "message": _board_availability_hint(req.platform, req.rank_type, req.gender, req.category),
         }
     stats_payload = compute_board_stats(
         books, prev_books,
@@ -3744,7 +3852,31 @@ async def hongguo_signal_boards():
     from app.services.ranking_sources import hongguo, hongguo_signal
 
     boards = await asyncio.to_thread(hongguo_signal.list_boards)
-    return {"success": True, "boards": boards, "auth": hongguo.get_auth_status()}
+    auth = hongguo.get_auth_status()
+    has_snapshot = any(b.get("latest_date") for b in boards)
+    return {
+        "success": True,
+        "boards": boards,
+        "auth": auth,
+        "has_snapshot": has_snapshot,
+        "snapshot_days_total": sum(int(b.get("snapshot_days") or 0) for b in boards),
+        # 0 快照就明说无数据，不编造（质量环 P0-3）
+        "note": "" if has_snapshot else (
+            "红果暂无任何快照数据：需先登录短剧创作者中心并同步，未登录前不显示榜单条目"
+            if not auth.get("logged_in")
+            else "红果暂无任何快照数据：已登录但还没同步成功，点同步拉取"
+        ),
+    }
+
+
+@router.get("/hongguo-signal/basket-cards")
+async def hongguo_basket_cards():
+    """已存灵感篮选题卡（熔炼/对话会采用近 14 天的，可删除撤销）。"""
+    from app.services.ranking_sources import hongguo_signal
+
+    cards = await asyncio.to_thread(hongguo_signal.list_basket_cards, 20)
+    return {"success": True, "cards": cards}
+
 
 
 @router.get("/hongguo-signal/{board_key}")
@@ -3811,15 +3943,6 @@ async def hongguo_signal_basket(req: HongguoSignalBasketRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"success": True, **result}
-
-
-@router.get("/hongguo-signal/basket-cards")
-async def hongguo_basket_cards():
-    """已存灵感篮选题卡（熔炼/对话会采用近 14 天的，可删除撤销）。"""
-    from app.services.ranking_sources import hongguo_signal
-
-    cards = await asyncio.to_thread(hongguo_signal.list_basket_cards, 20)
-    return {"success": True, "cards": cards}
 
 
 @router.delete("/hongguo-signal/basket-cards/{card_id}")
@@ -3920,11 +4043,21 @@ async def get_ranking(
             }
             cand_keys = _SYNONYM_FALLBACK.get(rank_type, ())
             list_def = next((l for l in src_lists if l.get("list_key") in cand_keys), None)
-        board_name = list_def["name"] if list_def else rank_type
-        resolved_list_key = list_def["list_key"] if list_def else rank_type
+        if not list_def:
+            # 未登记的榜名不许静默回空榜冒充「没数据」：明说不支持，
+            # 也不拿同义词猜测以外的榜顶替（猜错榜比空榜更误导）。
+            return RankingResponse(
+                platform=platform, rankType=rank_type, books=[], total=0,
+                errorHint=f"{platform} 没有「{rank_type}」这个榜单，请从平台榜单列表里选",
+                **_freshness(None, source="empty"),
+            )
+        board_name = list_def["name"]
+        resolved_list_key = list_def["list_key"]
 
         limit_val = limit if isinstance(limit, int) else 30
         offset_val = offset if isinstance(offset, int) else 0
+
+        _external_total = [0]
 
         async def _query_external_books() -> List[RankingBook]:
             db_conn = await get_db_connection()
@@ -3943,6 +4076,11 @@ async def get_ranking(
                         ORDER BY rank ASC LIMIT ? OFFSET ?
                     """
                     params = (norm_platform, platform, board_name, rank_type, eff_gender, limit_val, offset_val)
+                # total 必须是全榜条数，不是本页条数（原 total=len(本页)，
+                # 前端据此判断还有没有下一页，永远只加载第一页）。
+                count_sql = sql.split("ORDER BY")[0].replace("SELECT *", "SELECT COUNT(*)", 1)
+                async with db_conn.execute(count_sql, params[:-2]) as cur:
+                    _external_total[0] = int((await cur.fetchone())[0] or 0)
                 async with db_conn.execute(sql, params) as cur:
                     rb_rows = await cur.fetchall()
                 result: List[RankingBook] = []
@@ -4126,6 +4264,12 @@ async def get_ranking(
                 sync_err_msg = str(sync_err)
                 logger.warning(f"[实时采集] {norm_platform}/{resolved_list_key} 实时拉取失败，回退本地缓存: {sync_err}")
 
+        if not history_books and _external_total[0] > 0 and offset_val > 0:
+            return RankingResponse(
+                platform=platform, rankType=rank_type, books=[],
+                total=_external_total[0], isFresh=fresh_flag,
+                dataAsOf=fresh_as_of, **_freshness(fresh_as_of, source="sqlite"),
+            )
         if sync_failed and not history_books:
             error_hint = None
             if "Cookie" in sync_err_msg or "登录" in sync_err_msg:
@@ -4141,16 +4285,25 @@ async def get_ranking(
                 errorHint=error_hint,
                 **_freshness(None, source="empty"),
             )
-        if history_books and fresh_flag:
-            freshness = build_freshness(
-                fresh_as_of,
-                source="live_crawl" if need_live_fetch and not sync_failed else "sqlite",
-            )
+        if history_books:
+            # 有落库快照就返回：过期/刷新失败只明示 stale，不藏成空榜
+            # （与番茄读路径同一口径，质量环 P0-3）。
+            if sync_failed:
+                freshness = build_freshness(
+                    fresh_as_of, source="sqlite",
+                    last_sync_error=sync_err_msg or "sync_failed",
+                    last_sync_attempt_at=datetime.now(),
+                )
+            else:
+                freshness = _freshness(
+                    fresh_as_of,
+                    source="live_crawl" if need_live_fetch else "sqlite",
+                )
             return RankingResponse(
                 platform=platform,
                 rankType=rank_type,
                 books=_safe_convert_books(history_books),
-                total=len(history_books),
+                total=_external_total[0] or len(history_books),
                 isFresh=fresh_flag,
                 dataAsOf=fresh_as_of,
                 **freshness,

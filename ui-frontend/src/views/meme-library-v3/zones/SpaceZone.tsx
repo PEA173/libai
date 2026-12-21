@@ -9,7 +9,8 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Empty, Space, Spin, Tag, Typography } from 'antd';
+import { Button, Space, Spin, Tag, Typography } from 'antd';
+import { EmptyState } from '../../../design-system/feedback';
 import { RocketOutlined, ExperimentOutlined } from '@ant-design/icons';
 import { meme3Api } from '../../../api/meme3';
 import { mechanismLabel } from '../mechanics/mappings';
@@ -105,7 +106,7 @@ const SpaceZone: React.FC = () => {
     return <div className="ds-panel" style={{ display: 'flex', justifyContent: 'center', padding: 40 }}><Spin /></div>;
   }
   if (!assets.length) {
-    return <div className="ds-panel"><Empty description="梗空间暂无资产。先到「梗分析台」识别并确认梗。" /></div>;
+    return <div className="ds-panel" style={{ padding: '16px 24px' }}><EmptyState icon="library" title="梗空间暂无资产" description="先到「梗分析台」识别并确认梗。" /></div>;
   }
 
   return (

@@ -82,9 +82,7 @@ export function createDefaultMenuRegistry(): MenuRegistry {
       { id: 'copy', label: '复制', shortcut: 'Ctrl+C' },
       { id: 'paste', label: '粘贴', shortcut: 'Ctrl+V', editorOnly: true },
       { id: 'delete-selection', label: '删除', shortcut: 'Del', editorOnly: true },
-      { id: 'de-ai', label: '去除AI味…', editorOnly: true },
-      { id: 'polish', label: '润色…', editorOnly: true },
-      { id: 'continue', label: '续写…', editorOnly: true },
+      // 菜单合并（D线核对）：续写只留工具栏门禁版、改写/润色/去AI味只留选区浮条，右键不再重复入口
       { id: 'translate', label: '翻译为中文…' },
       { id: 'ask-ai', label: '问 AI…' },
       { id: 'create-character', label: '创建角色（草案）…', editorOnly: true },

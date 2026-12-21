@@ -306,9 +306,13 @@ export const MCPSettingsSection: React.FC = () => {
       try {
         const res = await mcpApi.listTools(serverName);
         const list = res?.data?.tools ?? (res as any)?.tools;
+        if ((res as any)?.code !== undefined && (res as any).code !== 0) {
+          throw new Error((res as any)?.message || '工具列表读取失败');
+        }
         setServerDrawerTools(Array.isArray(list) ? list : []);
-      } catch {
+      } catch (err: any) {
         setServerDrawerTools([]);
+        message.error(`工具列表没读到（不等于没有工具）：${err?.message || '请确认服务仍连接'}`);
       } finally {
         setDrawerLoading(false);
       }
@@ -399,7 +403,8 @@ export const MCPSettingsSection: React.FC = () => {
 
   const handleDeleteServer = async (name: string) => {
     try {
-      const res = await mcpApi.deleteServer(name);
+      const res: any = await mcpApi.deleteServer(name);
+      if (res?.code !== undefined && res.code !== 0) throw new Error(res?.message || '删除失败');
       applySyncNotice(res?.data?.dsh_sync);
       message.success(`服务器 [${name}] 已成功移除`);
       await fetchServersAndTools();
@@ -413,7 +418,8 @@ export const MCPSettingsSection: React.FC = () => {
   const handleToggleConnect = async (server: MCPServerInfo) => {
     try {
       if (server.state === 'connected') {
-        const res = await mcpApi.disconnectServer(server.name);
+        const res: any = await mcpApi.disconnectServer(server.name);
+        if (res?.code !== undefined && res.code !== 0) throw new Error(res?.message || '断开失败');
         applySyncNotice(res?.data?.dsh_sync);
         message.info(`已断开服务器 [${server.name}] 连接`);
       } else {

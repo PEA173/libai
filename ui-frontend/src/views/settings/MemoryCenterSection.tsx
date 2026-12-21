@@ -4,10 +4,11 @@
  * 原「作者档案 / 记忆胶囊」两页签 + 注册表两套说法合并为一个列表：
  * 一条记忆一行，可搜索、按类型/状态筛、不再使用（可恢复）。
  * 自动整理的摘要（原胶囊）折在列表下方，不再单独成页。
- * 后端无删除/改归属接口：停用即不再召回，记录保留可恢复。
+ * 精选（策展）记忆可彻底删除（删源+注册表）；其余停用即不再召回、可恢复。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Input, Select, Space, Spin, Tag, Typography, message } from 'antd';
+import { Alert, App, Button, Card, Input, Select, Space, Spin, Tag, Typography, message } from 'antd';
+import client from '@/api/client';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { EmptyState } from '@/design-system/feedback';
@@ -199,6 +200,34 @@ export default function MemoryCenterSection({
     }
   };
 
+  const { modal } = App.useApp();
+  // 40簇线C：精选（策展）记忆彻底删除——删源条目+注册表行，不可恢复；
+  // 其它类型只有「不再使用」（停用可恢复），不冒充删除。
+  const deleteCurated = (entry: RegistryEntry) => {
+    modal.confirm({
+      title: '彻底删除这条精选记忆？',
+      content: `「${entryTitle(entry)}」将被永久删除，Aris 不再使用，也无法恢复。只想暂时不用请选「不再使用」。`,
+      okText: '彻底删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          const res: any = await client.delete(
+            `/ai/curated-memory/${encodeURIComponent(entry.source_ref)}`);
+          if (res?.deleted) {
+            message.success('已彻底删除这条精选记忆');
+            await load();
+          } else {
+            message.warning('这条记忆已不存在，列表已刷新');
+            await load();
+          }
+        } catch (e) {
+          message.error(e instanceof Error ? `删除失败：${e.message}` : '删除失败');
+        }
+      },
+    });
+  };
+
   const toggleEntry = async (entry: RegistryEntry) => {
     const next = entry.status === 'rejected' ? 'active' : 'rejected';
     try {
@@ -282,10 +311,19 @@ export default function MemoryCenterSection({
                 <Text strong>{entryTitle(entry)}</Text>
                 <Text type="secondary">
                   来源 {SOURCE_LABEL[entry.source_type] || '自动整理'}
+                  {entry.author_confirmed ? ' · 你明确说过/确认过' : ''}
+                  {entry.updated_at
+                    ? ` · 更新于 ${new Date(entry.updated_at * 1000).toLocaleDateString()}`
+                    : ''}
                 </Text>
                 <Button size="small" type="link" onClick={() => void toggleEntry(entry)}>
                   {entry.status === 'rejected' ? '恢复使用' : '不再使用'}
                 </Button>
+                {entry.source_type === 'curated_memory' && entry.source_ref ? (
+                  <Button size="small" type="link" danger onClick={() => deleteCurated(entry)}>
+                    彻底删除
+                  </Button>
+                ) : null}
               </Space>
               <Paragraph type="secondary" style={{ margin: '6px 0 0' }} ellipsis={{ rows: 2 }}>
                 {entry.excerpt}

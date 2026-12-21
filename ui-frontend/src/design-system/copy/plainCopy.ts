@@ -7,22 +7,13 @@
  * 只改称呼，不改任何行为与数据流。
  */
 
-/* ── 1. 创作内阁抽屉：内阁 → 评审团，守卫 → 评委 ───────────────── */
-export const REVIEW_TEAM = '评审团';
-/** 抽屉标题（原「创作内阁（推演 + 辩论）」） */
-export const REVIEW_TEAM_PANEL_TITLE = '创作评审团（推演 + 辩论）';
-/** 一个席位 = 一位评委（原「守卫」） */
-export const JUDGE = '评委';
-/** 原「已发言守卫 0/6」 */
-export const JUDGES_SPOKEN = '已发言评委';
-/** 原「神谕 / 降谕」：作者自己的意见，以及提交动作 */
-export const MY_OPINION = '你的意见';
-export const SUBMIT_OPINION = '提交意见';
+/* ── 1. 创作评审团已下线（2026-12-20 菜单合并线B），相关文案常量删除 ── */
 
 /* ── 2. 孵化页顶栏：原「方法论」 ──────────────────────────────── */
 
 /* ── 3. 原「质量报告」 ───────────────────────────────────────── */
 export const QUALITY_CHECK = '质量检查';
+export const MEME_FREQUENCY_SETTINGS = '梗建议频率设置';
 export const QUALITY_CHECK_TITLE = '作品孵化质量检查';
 export const QUALITY_CHECK_HINT =
   '点它会检查：每个阶段的必填项是否填全、设定之间是否互相矛盾；不通过会逐条列出是哪一项。';
@@ -398,9 +389,6 @@ export const MODEL_CONFIG_CENTER_RETIRED_NAMES = [
   '打开模型配置中心',
   '打开模型库配置中心',
 ];
-
-/** 唯一名字：热梗推荐频率的弹层标题与入口 tooltip 共用（MemeSuggestCard） */
-export const MEME_FREQUENCY_SETTINGS = '推荐频率设置';
 
 /* ── 17. 技能面板：分组、人话名称、一句话作用、什么时候用（T-226）──────
  * 用户原话：「你看看乱不乱？你站在新手小白用户角度了吗？」
@@ -999,6 +987,8 @@ export const publishedBadge = (version: number): string => '已定稿 v' + versi
 export const publishedAtHint = (time: string): string => '标记定稿时间 ' + time + '（内部标记，未发到平台）';
 /** 发布没成功：中性一句话，不带端点/版本号/状态码 */
 export const PUBLISH_FAILED = '标记定稿没成功，请稍后再试';
+/** 空章定稿拦截（P0-1）：正文为空不许标记定稿 */
+export const PUBLISH_EMPTY = '这一章正文是空的，不能标记定稿';
 
 export const VERSIONS_PANEL_TITLE = '版本记录';
 export const VERSIONS_LOADING = '正在读版本记录…';
@@ -1514,6 +1504,27 @@ export const AI_WRITE_NOTICE_DENY = '拒绝';
 /** 收起的 aria-label 说清「收起 ≠ 拒绝」，免得用户以为点 × 就是把话堵回去了 */
 export const AI_WRITE_NOTICE_DISMISS = '先收起（工单还在，不是拒绝）';
 
+// AI 改动一键撤销（40簇线A）：写确认执行后留的后悔药，只列最近几次，超出明说
+export function aiUndoBarLabel(total: number, undoable: number): string {
+  return 'AI 最近改动 ' + total + ' 次' + (undoable > 0 ? '，可撤回 ' + undoable + ' 次' : '，都已撤回');
+}
+export const AI_UNDO_EXPAND = '查看';
+export const AI_UNDO_COLLAPSE = '收起';
+export const AI_UNDO_ACTION = '撤回这次改动';
+export const AI_UNDO_DONE = '已撤回';
+export const AI_UNDO_CONFIRM_TITLE = '撤回这次 AI 改动？';
+export const AI_UNDO_CONFIRM_OK = '撤回';
+export const AI_UNDO_CONFIRM_CANCEL = '先不撤';
+export const AI_UNDO_CONFLICT_TITLE = '这条内容之后又被改过';
+export const AI_UNDO_CONFLICT_OK = '仍要撤回，覆盖新内容';
+export const AI_UNDO_FAILED = '撤回没有成功，内容没有改动';
+export function aiUndoSuccess(target: string, restoreSummary: string): string {
+  return '已撤回对' + (target || '这条内容') + '的改动，' + restoreSummary;
+}
+export function aiUndoKeepRecentHint(keepRecent: number): string {
+  return '只保留最近 ' + keepRecent + ' 次 AI 改动可撤回，更早的改动撤不了。';
+}
+
 /* ── 26. PDF 查看器（T-334；独立入口 ui-frontend/pdf-viewer.html）────────
  * 那一页是**独立文档**：拿不到主应用的 React 上下文与令牌样式表，
  * 但文案仍然只从 plainCopy 出，避免查看器里长出第二套中文硬编码。
@@ -1581,6 +1592,9 @@ export const BROWSER_TIP_TRANSLATE = '翻译此页：原地替换或双语对照
 export const BROWSER_TIP_TRANSLATE_RESTORE = '显示原文：还原网页原始语言内容';
 export const BROWSER_TIP_TRANSLATE_REPLACE = '切换为原地替换译文模式';
 export const BROWSER_TIP_TRANSLATE_BILINGUAL = '切换为原文与译文双语对照模式';
+export const BROWSER_TIP_EXTENSIONS = '管理浏览器扩展：安装、启用或删除';
+export const BROWSER_TIP_EXTENSIONS_DESKTOP_ONLY = '浏览器扩展只在桌面版可用';
+export const BROWSER_TIP_OPEN_EXTERNAL = '用系统浏览器打开当前页（那边的扩展和登录更全）';
 
 /** 缩放档位的悬停说明：「当前缩放 125%」 */
 export function browserZoomTip(percent: number): string {

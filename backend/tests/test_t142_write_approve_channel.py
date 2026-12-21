@@ -654,3 +654,80 @@ async def _case_r():
         snapshot, {"profile": "lzh-assistant", "confirm_overwrite": True}))
     return {"conflict": conflict, "content_after_cancel": content_after_cancel,
             "forced": forced, "final_content": _chapter_row()["content"]}
+
+
+# ------------------------------------------------------------------- s
+def test_s_大纲改动可撤回且归属不丢():
+    """40簇线A：outline.update 不带 novel_id 时快照归属须从大纲行补齐
+    （旧代码 novel_id(str) == 0(int) 恒假 ⇒ 归属为空、按作品查不到）；
+    撤回回传恢复内容供编辑器同步，列表带人话工具名。"""
+    result = asyncio.run(_case_s())
+    assert result["write"]["allowed"] is True, result["write"]
+    item = result["listed_item"]
+    assert item["novel_id"] == NOVEL_ID, item
+    assert item["tool_label"] == "修改大纲条目", item
+    assert item["undoable"] is True
+    assert result["undone"]["success"] is True, result["undone"]
+    assert result["undone"]["data"]["restored_content"] == "大纲原稿。"
+    assert result["undone"]["data"]["tool"] == "outline.update"
+    assert result["final_content"] == "大纲原稿。"
+
+
+async def _case_s():
+    conn = sqlite3.connect(str(DATABASE_PATH))
+    try:
+        cur = conn.execute(
+            "INSERT INTO outlines (novel_id, title, content, chapter_range, sort_order,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            (NOVEL_ID, "卷一大纲", "大纲原稿。", "1-10", 1,
+             "2026-01-01T00:00:00", "2026-01-01T00:00:00"),
+        )
+        outline_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    args = {"outline_id": outline_id, "content": "AI 改过的大纲。"}
+    task = asyncio.create_task(agent_api.authorize_tool_call({
+        "tool": "outline.update", "profile": "lzh-assistant",
+        "session_id": "s-t142", "await_approval": True, "arguments": args,
+    }))
+    ticket = await _wait_ticket()
+    await agent_api.agent_write_permission_approve(ticket["ticket_id"])
+    gate = _json(await task)
+    write = _json(await agent_api.agent_domain_write_tool("outline.update", {
+        "profile": "lzh-assistant", "session_id": "s-t142",
+        "approval_token": gate["data"]["approval_token"], **args,
+    }))
+    snapshot = write["data"]["undo"]["snapshot_id"]
+    listed = _json(await agent_api.agent_undo_list(novel_id=0, limit=5))
+    item = next(i for i in listed["data"]["items"] if i["snapshot_id"] == snapshot)
+    undone = _json(await agent_api.agent_undo_one(snapshot, {"profile": "lzh-assistant"}))
+    conn = sqlite3.connect(str(DATABASE_PATH))
+    try:
+        final = conn.execute(
+            "SELECT content FROM outlines WHERE id = ?", (outline_id,)).fetchone()[0]
+        conn.execute("DELETE FROM outlines WHERE id = ?", (outline_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"write": write, "listed_item": item, "undone": undone, "final_content": final}
+
+
+# ------------------------------------------------------------------- t
+def test_t_同一改动不能重复撤回():
+    result = asyncio.run(_case_t())
+    assert result["first"]["success"] is True, result["first"]
+    assert result["second"]["success"] is False, result["second"]
+    assert "已经撤回过了" in result["second"]["message"]
+    assert result["final"] == ORIGINAL_CONTENT
+
+
+async def _case_t():
+    _approval, _decided, gate = await _approved_call(content="只撤一次的正文。")
+    write = _json(await agent_api.agent_domain_write_tool(
+        "save_chapter_content",
+        _write_body(gate["data"]["approval_token"], content="只撤一次的正文。")))
+    snapshot = write["data"]["undo"]["snapshot_id"]
+    first = _json(await agent_api.agent_undo_one(snapshot, {"profile": "lzh-assistant"}))
+    second = _json(await agent_api.agent_undo_one(snapshot, {"profile": "lzh-assistant"}))
+    return {"first": first, "second": second, "final": _chapter_row()["content"]}

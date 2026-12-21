@@ -132,8 +132,8 @@ const routeConfig = [
 
   /* 创作中心 - 统一编辑器入口 */
   { path: '/chapters/:id', element: <SuspenseWrap><ChapterEditor /></SuspenseWrap> },
-  /* 创作中心 - 核心工具工作台（novelId 即 reader 库小说 id，缺省落到人物关系） */
-  { path: '/chapters/:novelId/tools', element: <Navigate to="outline" replace /> },
+  /* 创作中心 - 阅读分析工具页（novelId 即 reader 库小说 id；大纲独立页已下线，旧链接在 ToolsLayout 改指编辑器） */
+  { path: '/chapters/:novelId/tools', element: <Navigate to="analysis" replace /> },
   { path: '/chapters/:novelId/tools/:tool', element: <SuspenseWrap><ToolsLayout /></SuspenseWrap> },
 
   /* AI工具箱 */
@@ -229,7 +229,7 @@ const routeConfig = [
   /* 插件页（2026-10-19）：独立页承载管理面，同时支持设置页 ?tab= 深链 */
   { path: '/plugins', element: <KeepAliveRoute cacheKey="route:plugins"><Plugins /></KeepAliveRoute> },
   { path: '/plugins/run/:slug', element: <MicroPluginRunner /> },
-  { path: '/settings/plugins', element: <Navigate to="/settings?tab=plugins" replace /> },
+  { path: '/settings/plugins', element: <Navigate to="/plugins" replace /> },
   /* 历史对话（T-181）：独立页；设置页「通用」里有快捷入口 */
   { path: '/history', element: <KeepAliveRoute cacheKey="route:history"><HistoryConsole /></KeepAliveRoute> },
 

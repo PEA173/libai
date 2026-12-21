@@ -16,7 +16,6 @@
  * 与本清单里唯一「不同步且成立」的能力是附件（attach）：两个面板的发送通道都没有附件入参，
  * 按「能用的才展示」不放大按钮 —— 那一条留在 panelCapabilities 的 exempt 里，理由带卡号。
  */
-import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
@@ -79,7 +78,6 @@ vi.mock('@/components/ContextBudgetBar', () => ({
   formatDurationCn: (ms: number) => String(ms),
 }));
 
-import AIChatPanel from '@/views/editor/AIChatPanel';
 import GlobalAIAssistant from '@/components/GlobalAIAssistant';
 import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
@@ -103,59 +101,11 @@ const stripComments = (code: string) =>
   code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const GLOBAL_REL = 'components/GlobalAIAssistant.tsx';
-const CREATIVE_REL = 'views/editor/AIChatPanel.tsx';
 const GLOBAL_SRC = readSrc(GLOBAL_REL);
-const CREATIVE_SRC = readSrc(CREATIVE_REL);
 const TRACE_ENTRY_SRC = readSrc('components/ai/TracePanel.tsx');
 const TRACE_IMPL_SRC = readSrc('components/TracePanel.tsx');
 const MEMORY_ENTRY_SRC = readSrc('components/ai/MemoryCapsuleEntry.tsx');
 
-
-const THEME = {
-  bg: 'var(--ds-bg)',
-  cardBg: 'var(--ds-surface)',
-  border: 'var(--ds-border)',
-  textPrimary: 'var(--ds-text-primary)',
-  textSecondary: 'var(--ds-text-secondary)',
-  textTertiary: 'var(--ds-text-tertiary)',
-  accent: 'var(--ds-accent)',
-  accentHover: 'var(--ds-accent-hover)',
-};
-
-const creativeSend = vi.fn(async () => {});
-/** 创作面板的输入是受控 props（父级 ChapterEditor 持有）；aiLoading 直接决定「生成中」 */
-const CreativeHarness = ({ busy = false }: { busy?: boolean }) => {
-  const [draft, setDraft] = useState('');
-  return (
-    <AIChatPanel
-      theme={THEME as any}
-      isDark={false}
-      selectedModel="m1"
-      setSelectedModel={() => {}}
-      models={[{ id: 'm1', name: '测试模型', model: 'test-model', provider: 'local' } as any]}
-      handleModelChange={() => {}}
-      connectionStatus="success"
-      connectionMessage="已连接"
-      modelConfigOpen={false}
-      setModelConfigOpen={() => {}}
-      aiMessages={[]}
-      setAiMessages={(() => {}) as any}
-      aiInput={draft}
-      setAiInput={setDraft as any}
-      aiLoading={busy}
-      handleSendMessage={creativeSend}
-      onStopStreaming={() => {}}
-      handleClearChatHistory={async () => {}}
-      navigate={() => {}}
-      referenceNovelIds={[]}
-      setReferenceNovelIds={() => {}}
-      webSearchMode="off"
-      setWebSearchMode={() => {}}
-      authorRulesMode="on"
-      setAuthorRulesMode={() => {}}
-    />
-  );
-};
 
 const PANELS = [
   {
@@ -179,24 +129,6 @@ const PANELS = [
         </MemoryRouter>,
       );
     },
-  },
-  {
-    id: 'creative' as const,
-    label: '创作面板',
-    src: CREATIVE_SRC,
-    rel: CREATIVE_REL,
-    inputTestId: 'creation-input',
-    sendTestId: 'creation-send',
-    traceTabTestId: 'creation-view-tab-trace',
-    memoryTrigger: '[data-testid="memory-capsule-trigger"]',
-    mount: () =>
-      render(
-        <MemoryRouter>
-          <App>
-            <CreativeHarness busy />
-          </App>
-        </MemoryRouter>,
-      ),
   },
 ] as const;
 
@@ -266,7 +198,6 @@ afterEach(async () => {
 
 /** 把「生成中」造出来：全局靠一轮不回来的真实发送，创作靠 aiLoading（父级本来就这么传） */
 async function startBusy(panel: (typeof PANELS)[number]) {
-  if (panel.id === 'creative') return; // CreativeHarness 已 busy
   const input = inputEl(panel.inputTestId)!;
   fireEvent.change(input, { target: { value: '第一句：先发一条' } });
   fireEvent.click(document.body.querySelector('[data-testid="' + panel.sendTestId + '"]') as HTMLElement);
@@ -301,7 +232,7 @@ describe('a) 排队（参数化 3 例）：生成中再发 ⇒ 入队可见，�
   it('共享件是唯一实现：排队 DOM 标记只画在 GlobalAIAssistant.queue 里，三处面板都不手写', () => {
     const queueImpl = stripComments(readSrc('components/GlobalAIAssistant.queue.tsx'));
     expect(queueImpl.split('data-ai-capability="queue"').length - 1).toBe(1);
-    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC]) {
       const code = stripComments(src);
       expect(code).not.toContain('data-ai-capability="queue"');
       expect(code).toContain('MessageQueuePanel');
@@ -320,13 +251,13 @@ describe('b) 轨迹：三处用同一份实现，运行时同一 testid（含 T-
     // 轨迹 UI（含 T-405 的表格）只有 components/TracePanel.tsx 一份
     expect(TRACE_IMPL_SRC).toContain('data-testid="trace-table"');
     expect(TRACE_IMPL_SRC).toContain('data-testid={`trace-view-${mode}`}');
-    for (const src of [GLOBAL_SRC, CREATIVE_SRC]) {
+    for (const src of [GLOBAL_SRC]) {
       const code = stripComments(src);
       expect(code).not.toContain('trace-table');
       expect(code).not.toContain('data-ai-capability="trace"');
     }
     // 三处都从共享入口取（全局面板走 AssistantTrajectory —— 它就是 TracePanel 的实现体）
-    const specs = [GLOBAL_SRC, CREATIVE_SRC].map((src) =>
+    const specs = [GLOBAL_SRC].map((src) =>
       [...stripComments(src).matchAll(/from\s+['"]([^'"]*ai\/(?:TracePanel|AssistantTrajectory))['"]/g)].map((m) => m[1]),
     );
     for (const list of specs) expect(list.length).toBeGreaterThan(0);
@@ -379,9 +310,12 @@ describe('c) 记忆胶囊（参数化 3 例）：三处都渲染入口，点开�
     async (_id, panel) => {
       panel.mount();
 
+      // 记忆入口已收进头部「⋯ 更多」菜单（P0-3 头部一行），先开菜单再点
+      fireEvent.click(document.body.querySelector('[data-testid="global-header-more"]') as HTMLElement);
+      await waitFor(() =>
+        expect(document.body.querySelector(panel.memoryTrigger)).not.toBeNull(),
+      );
       const trigger = document.body.querySelector(panel.memoryTrigger) as HTMLElement;
-      expect(trigger, panel.label + ' 头部没有记忆胶囊入口').not.toBeNull();
-      expect(trigger.getAttribute('data-ai-capability')).toBe('memory');
 
       fireEvent.click(trigger);
       await waitFor(() => expect(H.list).toHaveBeenCalled());
@@ -396,30 +330,38 @@ describe('c) 记忆胶囊（参数化 3 例）：三处都渲染入口，点开�
     },
   );
 
-  it.each(PANELS.slice(1).map((p) => [p.id, p] as const))(
+  it.each(PANELS.map((p) => [p.id, p] as const))(
     '%s：抽屉里能删——点删除走 memoryApi.remove，条目当场消失',
     async (_id, panel) => {
       panel.mount();
-      fireEvent.click(document.body.querySelector(panel.memoryTrigger) as HTMLElement);
+      fireEvent.click(document.body.querySelector('[data-testid="global-header-more"]') as HTMLElement);
       await waitFor(() =>
-        expect(document.body.querySelector('[data-testid="memory-item-0"]')).not.toBeNull(),
+        expect(document.body.querySelector(panel.memoryTrigger)).not.toBeNull(),
       );
-      const rows = () => document.body.querySelectorAll('[data-testid^="memory-item-"]:not([data-testid^="memory-item-delete-"])');
-      expect(rows().length).toBe(H.fixture.length);
-
-      fireEvent.click(document.body.querySelector('[data-testid="memory-item-delete-0"]') as HTMLElement);
+      fireEvent.click(document.body.querySelector(panel.memoryTrigger) as HTMLElement);
+      // 统一面板的记忆抽屉（AssistantMemoryDrawer）条目无 memory-item testid，
+      // 按内容定位：两条桩数据都在，点第一条的「删除」。
+      await waitFor(() => {
+        const text = document.body.textContent || '';
+        expect(text).toContain(H.fixture[0].content);
+        expect(text).toContain(H.fixture[1].content);
+      });
+      const panelEl = document.body.querySelector('[data-testid="memory-capsule-panel"]') as HTMLElement;
+      const delBtn = [...panelEl.querySelectorAll('button')].find(
+        (b) => (b.textContent || '').trim() === '删除',
+      ) as HTMLElement;
+      expect(delBtn).toBeTruthy();
+      fireEvent.click(delBtn);
       await waitFor(() => expect(H.remove).toHaveBeenCalledWith(H.fixture[0].id));
-      await waitFor(() => expect(rows().length).toBe(H.fixture.length - 1));
+      await waitFor(() =>
+        expect(document.body.textContent || '').not.toContain(H.fixture[0].content),
+      );
     },
   );
 
-  it('源码：创作共用同一份「数据 + 列表」实现（不再各写一份 fetch）', () => {
-    for (const src of [CREATIVE_SRC]) {
-      const code = stripComments(src);
-      expect(code).toContain('useMemoryCapsule');
-      expect(code).toContain('<MemoryCapsuleBody');
-      expect(code).not.toContain('memoryApi');
-    }
+  it('源码：记忆胶囊共用同一份「数据 + 列表」实现（不再各写一份 fetch）', () => {
+    // 旧创作面板已删（2026-12-20）：共享入口 MemoryCapsuleEntry 即唯一实现，
+    // 端点与条数只在它里面写一次（见下两条断言）。
     // 端点与条数只在共享件里写一次
     expect(MEMORY_ENTRY_SRC).toContain('memoryApi.list(MEMORY_CAPSULE_PAGE_SIZE)');
     expect(MEMORY_ENTRY_SRC).toContain('memoryApi.search(q, MEMORY_CAPSULE_PAGE_SIZE)');

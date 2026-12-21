@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, Space, Typography, message } from 'antd';
 import { useSearchParams } from 'react-router-dom';
 import AuthorProfileSection from './AuthorProfileSection';
+import ArisGuideCard from './ArisGuideCard';
 import MemoryCenterSection from './MemoryCenterSection';
 import PendingLearningSection from './PendingLearningSection';
 import PersonaHexagonSection from './PersonaHexagonSection';
@@ -92,8 +93,15 @@ export default function ArisSettingsSection({ initialSubTab }: { initialSubTab?:
   const decideCandidate = async (c: LearningCandidate, accept: boolean) => {
     setBusyCandidate(c.id);
     try {
-      if (accept) await personaCenterApi.acceptCandidate(c.id);
-      else await personaCenterApi.rejectCandidate(c.id);
+      const res: any = accept
+        ? await personaCenterApi.acceptCandidate(c.id)
+        : await personaCenterApi.rejectCandidate(c.id);
+      // 后端 ok:false（找不到/状态已变）不能报「已记住/已撤销」
+      if (res?.ok === false) {
+        await loadCandidates();
+        message.error('这条状态已经变了，没有生效，请看最新列表');
+        return;
+      }
       await loadCandidates();
       message.success(accept ? '已记住' : '已撤销，不会再学这条');
     } catch (e) {
@@ -150,6 +158,7 @@ export default function ArisSettingsSection({ initialSubTab }: { initialSubTab?:
       <Paragraph type="secondary" style={{ marginTop: 0 }}>
         Aris 的性格、它记住的事、最近学会的偏好，都在这一页。
       </Paragraph>
+      <ArisGuideCard />
       <Space wrap size={8}>
         {ARIS_ANCHORS.map((a) => (
           <Badge key={a.key} count={a.key === 'pending' ? pendingCount : 0} size="small">

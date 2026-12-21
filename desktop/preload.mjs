@@ -76,7 +76,7 @@ const shell = {
   getSiteCookie(url) {
     return ipcRenderer.invoke('lizui:browser-site-cookie', url);
   },
-  /** 用系统默认浏览器打开外部链接（仅允许 https:// 与 mailto:） */
+  /** 用系统默认浏览器打开外部链接（仅允许 http://、https:// 与 mailto:） */
   openExternal(url) {
     return ipcRenderer.invoke('lizui:open-external', url);
   },
@@ -118,3 +118,66 @@ const shell = {
 };
 
 contextBridge.exposeInMainWorld('__LIZUI_SHELL__', shell);
+
+/**
+ * 内置浏览器扩展桥：window.lizuiDesktop.extensions
+ * 通道名写死在这里，页面拼不出别的通道。所有方法返回
+ * {ok:true,...} | {ok:false,error}，不抛异常给前端。
+ * Record = {id,name,version,description,source:'chrome'|'edge'|'local',enabled,
+ *   iconDataUrl,permissions:[{raw,text}],hasPopup,hasOptions,
+ *   compatibility:{level:'ok'|'partial'|'unsupported',reasons:string[]},loadError}
+ */
+const EXTENSIONS_CHANGED_CHANNEL = 'lizui:extensions-changed';
+const extensions = {
+  /** 已装扩展列表 */
+  list() {
+    return ipcRenderer.invoke('lizui:extensions-list');
+  },
+  /** 按商店+编号下载到临时区预览（看权限/兼容性），不正式装 */
+  previewStore({ store, id } = {}) {
+    return ipcRenderer.invoke('lizui:extensions-preview-store', { store, id });
+  },
+  /** 粘贴 Chrome/Edge 商店详情页链接预览 */
+  previewLink(url) {
+    return ipcRenderer.invoke('lizui:extensions-preview-link', { url });
+  },
+  /** 弹文件选择框选本地 .crx/.zip/文件夹预览；取消时 {ok:false,cancelled:true} */
+  previewLocal() {
+    return ipcRenderer.invoke('lizui:extensions-preview-local');
+  },
+  /** 用户看过权限确认后正式安装 */
+  confirmInstall(token) {
+    return ipcRenderer.invoke('lizui:extensions-confirm-install', { token });
+  },
+  /** 取消预览，清临时区 */
+  cancelPreview(token) {
+    return ipcRenderer.invoke('lizui:extensions-cancel-preview', { token });
+  },
+  /** 启用（重新加载）/ 停用（真卸载立刻停） */
+  setEnabled(id, enabled) {
+    return ipcRenderer.invoke('lizui:extensions-set-enabled', { id, enabled: Boolean(enabled) });
+  },
+  /** 删除：卸载 + 删文件 + 清单移除 */
+  remove(id) {
+    return ipcRenderer.invoke('lizui:extensions-remove', { id });
+  },
+  /** 打开扩展自己的设置页（桌面壳开同分区窗口） */
+  openOptions(id) {
+    return ipcRenderer.invoke('lizui:extensions-open-options', { id });
+  },
+  /** 弹窗小窗打开扩展 popup 页 */
+  openPopup(id) {
+    return ipcRenderer.invoke('lizui:extensions-open-popup', { id });
+  },
+  /** 订阅列表变化（装/卸/启停后推送最新 Record[]）；返回取消订阅函数 */
+  onChanged(handler) {
+    if (typeof handler !== 'function') return () => {};
+    const listener = (_event, records) => {
+      if (Array.isArray(records)) handler(records);
+    };
+    ipcRenderer.on(EXTENSIONS_CHANGED_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(EXTENSIONS_CHANGED_CHANNEL, listener);
+  },
+};
+
+contextBridge.exposeInMainWorld('lizuiDesktop', { extensions });

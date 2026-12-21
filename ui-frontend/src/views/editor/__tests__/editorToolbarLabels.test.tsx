@@ -22,6 +22,7 @@ globalThis.ResizeObserver = ResizeObserverMock as unknown as typeof ResizeObserv
 
 vi.mock('@/api/client', () => ({
   default: { get: vi.fn(async () => ({ data: [] })), post: vi.fn(async () => ({ code: 0 })) },
+  unwrapData: (resp: any) => resp?.data?.data ?? resp?.data,
 }));
 vi.mock('@/api/creative', () => ({ runPersonaReview: vi.fn(async () => ({ report: '' })) }));
 vi.mock('../PlatformPresetDropdown', () => ({
@@ -77,12 +78,11 @@ function renderToolbar(width: number) {
         onExtractEntities={() => {}}
         onOpenWorkbench={() => {}}
         onOpenWriteStream={() => {}}
-        onOpenOutline={() => {}}
         onOpenInspiration={() => {}}
         onOpenSnapshots={() => {}}
         onOpenFindReplace={() => {}}
-        onOpenThreeWays={() => {}}
-        onOpenLedgerSettle={() => {}}
+        onOpenMicroAesthetic={() => {}}
+        onOpenPluginExtensions={() => {}}
         contextEnabled
         setContextEnabled={() => {}}
         contextCharCount={2000}
@@ -106,7 +106,7 @@ describe('EditorToolbar 标签分档', () => {
     renderToolbar(1330);
     expect(screen.queryByLabelText('返回书架')).toBeNull();
     expect(btnText('AI 续写')).toContain('AI续写');
-    expect(btnText('大纲管理')).toContain('大纲');
+    expect(screen.queryByLabelText('大纲管理')).toBeNull(); // 大纲入口只留左栏资料树一行
     expect(btnText('上下文关联设置')).toContain('上下文');
     expect(btnText('抽取新设定')).toContain('抽取设定');
     expect(btnText('查找替换')).toContain('查找');
@@ -120,14 +120,15 @@ describe('EditorToolbar 标签分档', () => {
     // 通用图标保留纯图标 + aria
     expect(screen.getByLabelText('撤销')).toBeTruthy();
     expect(screen.getByLabelText('重做')).toBeTruthy();
-    // 加粗/斜体 <1400 折进工具菜单
+    // 加粗/斜体已下线（菜单合并线A，Ctrl+B/I 仍可用）
     expect(screen.queryByLabelText('加粗')).toBeNull();
+    expect(screen.queryByLabelText('斜体')).toBeNull();
   });
 
   it('中档 1010（1280 视口）：核心带字，次要纯图标但 aria 齐全', () => {
     renderToolbar(1010);
     expect(btnText('AI 续写')).toContain('AI续写');
-    expect(btnText('大纲管理')).toContain('大纲');
+    expect(screen.queryByLabelText('大纲管理')).toBeNull(); // 大纲入口只留左栏资料树一行
     expect(btnText('审稿')).toContain('审稿');
     expect(btnText('导出')).toContain('导出');
     expect(btnText('工具')).toContain('工具');
@@ -154,17 +155,58 @@ describe('EditorToolbar 标签分档', () => {
     expect(screen.queryByLabelText('返回书架')).toBeNull();
   });
 
-  it('下拉按钮悬停出 tooltip（审稿/导出/工具）', async () => {
+  it('下拉按钮不叠 tooltip 黑框，说明在菜单项里（审稿/导出/工具）', async () => {
+    // D线口径：下拉钮叠 Tooltip 会盖住菜单，已去掉；旧用例守的悬停文案过期。
+    // 现在守：悬停不出黑框文案，点开菜单项自带说明。
     renderToolbar(1330);
     fireEvent.mouseOver(screen.getByLabelText('导出'));
-    expect(await screen.findByText(/导出：全书打包/)).toBeTruthy();
-    fireEvent.mouseOver(screen.getByLabelText('审稿'));
-    expect(await screen.findByText(/审稿：全方位审稿/)).toBeTruthy();
+    expect(screen.queryByText(/导出：全书打包/)).toBeNull();
+    fireEvent.click(screen.getByLabelText('导出'));
+    expect(await screen.findByText(/导出与投稿打包/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('审稿'));
+    expect(await screen.findByText(/AI 精读：剧情\/文笔\/人物/)).toBeTruthy();
   });
 
-  it('超宽 1500：加粗/斜体回工具栏（纯图标 + aria）', () => {
+  it('超宽 1500：加粗/斜体仍不回工具栏（已下线）', () => {
     renderToolbar(1500);
-    expect(screen.getByLabelText('加粗')).toBeTruthy();
-    expect(screen.getByLabelText('斜体')).toBeTruthy();
+    expect(screen.queryByLabelText('加粗')).toBeNull();
+    expect(screen.queryByLabelText('斜体')).toBeNull();
+  });
+
+  it('工具菜单瘦身：下线项不在，保留项在，扩展工具入口常驻', async () => {
+    renderToolbar(1330);
+    fireEvent.click(screen.getByLabelText('工具'));
+    expect(await screen.findByText('AI成文工作台')).toBeTruthy();
+    expect(screen.getAllByText('素材箱').length).toBeGreaterThan(0);
+    // 单一入口：细纲/状态账/时间线只留左栏资料树，工具菜单不再重复开门
+    for (const moved of ['章节细纲拆解', '写完结算人物状态账', '人物伤势与物品状态', '时间线与世界观地图']) {
+      expect(screen.queryByText(moved)).toBeNull();
+    }
+    expect(screen.getAllByText('章节快照').length).toBeGreaterThan(0);
+    for (const gone of ['梗建议', '手机备忘同步', '推演后续剧情', '模拟角色互动', '划段给出 3 种改法', '检查剧情漏洞', '句段节奏调优']) {
+      expect(screen.queryByText(gone)).toBeNull();
+    }
+    // 扩展工具入口常驻：没装插件也显示，点开明示去工坊制作
+    expect(screen.getAllByText('扩展工具（微插件）').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/目录自动更新/)).toBeNull();
+    expect(screen.queryByText(/格式（对齐/)).toBeNull();
+  });
+
+  it('审稿菜单并入检查剧情漏洞与句段节奏调优', async () => {
+    renderToolbar(1330);
+    fireEvent.click(screen.getByLabelText('审稿'));
+    expect(await screen.findByText('全方位审稿')).toBeTruthy();
+    expect(screen.getAllByText('去AI味与毒点质检').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('章节质量体检').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('检查剧情漏洞').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('句段节奏调优').length).toBeGreaterThan(0);
+  });
+
+  it('抽取设定悬停提示精简一两行（2026-12-21 截图：长提示压标题）', async () => {
+    renderToolbar(1330);
+    fireEvent.mouseOver(screen.getByLabelText('抽取新设定'));
+    const tip = await screen.findByText('扫描本章，抽取新人物与世界观，确认后写入，可撤销', {}, { timeout: 3000 });
+    expect(tip).toBeTruthy();
+    expect(screen.queryByText(/设定库外的新人物/)).toBeNull();
   });
 });

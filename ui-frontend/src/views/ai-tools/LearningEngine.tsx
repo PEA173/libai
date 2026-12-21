@@ -45,6 +45,7 @@ export default function LearningEngine() {
   const [topTab, setTopTab] = useState('sources');
   const [presetSourceId, setPresetSourceId] = useState<number | null>(null);
   const [learningItems, setLearningItems] = useState<LearningItem[]>([]);
+  const [resultWarnings, setResultWarnings] = useState<string[]>([]);
   const [stats, setStats] = useState<LearningStats>({
     foreshadowings: 0,
     relations: 0,
@@ -57,8 +58,10 @@ export default function LearningEngine() {
     if (!novelId) return;
     setLoading(true);
     try {
-      const res = await novelApi.getLearningResults(novelId);
+      const res: any = await novelApi.getLearningResults(novelId);
+      if (res?.code !== undefined && res.code !== 0) throw new Error(res?.message || '获取学习结果失败');
       const data = res?.data;
+      setResultWarnings(Array.isArray(data?.warnings) ? data.warnings.map(String) : []);
       const items: LearningItem[] = [];
 
       // 伏笔
@@ -139,9 +142,14 @@ export default function LearningEngine() {
       const res = await novelApi.learnPipeline(novelId, {
         max_sample_chapters: 50,
       });
-      const data = res?.data;
-      if (data?.success === false) {
+      const data = (res as any)?.data;
+      if ((res as any)?.code !== undefined && (res as any).code !== 0) {
+        message.error((res as any)?.message || '分析未完成，没有产出');
+      } else if (data?.success !== true) {
+        // 没拿到明确 success=true 不许报「分析完成」
         message.error(data?.msg || '分析未完成，没有产出');
+      } else if (Array.isArray(data?.failed_chapters) && data.failed_chapters.length > 0) {
+        message.warning(data?.msg || `分析完成，但有 ${data.failed_chapters.length} 章失败`);
       } else {
         message.success(
           data?.msg || `分析完成：伏笔 ${data?.foreshadowings_found || 0} 条、关系 ${data?.relations_found || 0} 条`,
@@ -360,6 +368,10 @@ export default function LearningEngine() {
               </Space>
             </Card>
 
+            {resultWarnings.length > 0 && (
+              <Alert type="warning" showIcon title="部分学习结果没读到（下方数字不完整）"
+                description={resultWarnings.join('；')} />
+            )}
             {/* 统计概览 */}
             <Card title="学习成果统计">
               <Row gutter={16}>

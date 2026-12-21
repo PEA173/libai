@@ -10,6 +10,7 @@ import {
 import client from '@/api/client';
 import { healthApi, type HealthIssue, type HealthCheckRecord, type DiagnoseResult } from '@/api/health';
 import { StatusProbesCard } from './StatusProbesCard';
+import { MaintenanceToolsCard } from './MaintenanceToolsCard';
 
 const { Text, Paragraph } = Typography;
 
@@ -638,6 +639,9 @@ export const HealthDiagnostic: React.FC<{ embedded?: boolean }> = ({ embedded = 
           )}
         </Card>
       )}
+
+      {/* 40簇线C：索引重建 / 数据库维护 / 渠道组件更新（单一入口） */}
+      <MaintenanceToolsCard />
 
       {/* 功能漏修复批2：此前无入口的状态端点只读展示（失败逐项明示） */}
       <StatusProbesCard />

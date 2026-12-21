@@ -1,13 +1,14 @@
 /**
  * OptionalEnginesSection — 可选引擎一键安装区（设置 → 本地推理引擎）。
  *
- * 安装包瘦身后，Ollama 本地模型引擎（约 35 MB）与 LibreOffice 文档预览引擎
- * （约 145 MB）不再随包内置：首次安装时可勾选，未勾选/下载失败都在这里一键安装/重试。
- * 状态以后端为准：未下载明示未下载 + 体积 + 用途，不假装可用；
+ * 安装包瘦身后六项大组件不随包内置：Ollama / LibreOffice / 语音模型 /
+ * llama 视觉模型（主模型+mmproj）/ cloudflared 隧道 / Playwright 浏览器内核。
+ * 首次安装时可勾选，未勾选/下载失败都在这里一键补齐/重试。
+ * 状态以后端为准：未下载明示未下载 + 缺什么 + 体积 + 用途，不假装可用；
  * 下载进度同时进下载中心；下载后热可用，无需重启梨白。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, Progress, Space, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Progress, Skeleton, Space, Tag, Typography } from 'antd';
 import {
   CheckCircleOutlined,
   CloudDownloadOutlined,
@@ -35,6 +36,10 @@ const C = {
 
 const formatMb = (bytes: number): string =>
   bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : '0 MB';
+
+/** approxSizeMb 的展示：>=1GB 显示 GB（视觉模型约 2.6 GB，别写 2650 MB） */
+export const formatApproxSize = (mb: number): string =>
+  mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`;
 
 const availabilityText = (engine: OptionalEngineStatus): string => {
   if (engine.state === 'installed') {
@@ -124,7 +129,7 @@ export const OptionalEnginesSection: React.FC<{ onInstalled?: () => void }> = ({
       title={<span style={{ color: C.textPrimary }}>可选引擎（按需下载，不占安装包体积）</span>}
       extra={(
         <Button type="text" size="small" icon={<ReloadOutlined />} onClick={() => void load()}>
-          刷新状态
+          刷新可选引擎
         </Button>
       )}
     >
@@ -133,7 +138,13 @@ export const OptionalEnginesSection: React.FC<{ onInstalled?: () => void }> = ({
         下载失败不影响梨白其他功能，下载后无需重启即可使用。
       </Text>
       {loadError ? (
-        <Alert type="warning" showIcon title="可选引擎状态没读到" description={loadError} />
+        <Alert
+          type="warning" showIcon title="可选引擎状态没读到" description={loadError}
+          action={<Button size="small" onClick={() => void load()}>重试</Button>}
+        />
+      ) : null}
+      {engines === null && !loadError ? (
+        <Skeleton active paragraph={{ rows: 4 }} />
       ) : null}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(420px, 100%), 1fr))', gap: 16 }}>
         {(engines ?? []).map((engine) => {
@@ -145,27 +156,39 @@ export const OptionalEnginesSection: React.FC<{ onInstalled?: () => void }> = ({
                 border: `1px solid ${C.borderSubtle}`,
                 borderRadius: 12,
                 padding: 16,
+                height: '100%',
+                boxSizing: 'border-box',
+                display: 'flex',
+                flexDirection: 'column',
               }}
             >
               <Space align="start" style={{ width: '100%', justifyContent: 'space-between' }} wrap>
                 <Text strong style={{ color: C.textPrimary }}>{engine.title}</Text>
-                {engine.state === 'installed' ? (
+                {engine.state === 'installed' && engine.available ? (
                   <Tag color="success" icon={<CheckCircleOutlined />}>已可用</Tag>
+                ) : engine.state === 'installed' ? (
+                  <Tag color="warning">已下载 · 待就绪</Tag>
                 ) : busy ? (
                   <Tag color="processing">下载中 {Math.round(engine.percent)}%</Tag>
                 ) : engine.state === 'failed' ? (
                   <Tag color="error">下载失败</Tag>
                 ) : (
-                  <Tag color="warning">未下载 · 约 {engine.approxSizeMb} MB</Tag>
+                  <Tag color="warning">未下载 · 约 {formatApproxSize(engine.approxSizeMb)}</Tag>
                 )}
               </Space>
               <Text style={{ color: C.textSecondary, display: 'block', marginTop: 8 }}>
                 {engine.purpose}
               </Text>
               <Text style={{ color: C.textTertiary, display: 'block', marginTop: 6, fontSize: 12 }}>
-                体积约 {engine.approxSizeMb} MB{engine.version ? ` · 版本 ${engine.version}` : ''}
+                体积约 {formatApproxSize(engine.approxSizeMb)}{engine.version ? ` · 版本 ${engine.version}` : ''}
                 {' · '}保存在软件数据目录，更新软件不重下
               </Text>
+
+              {engine.missingFiles.length > 0 && !busy ? (
+                <Text style={{ color: C.warning, display: 'block', marginTop: 8 }}>
+                  缺：{engine.missingFiles.join('、')}
+                </Text>
+              ) : null}
 
               {busy ? (
                 <div style={{ marginTop: 12 }}>
@@ -190,7 +213,7 @@ export const OptionalEnginesSection: React.FC<{ onInstalled?: () => void }> = ({
               ) : null}
 
               {engine.state === 'installed' ? (
-                <Text style={{ color: C.success, display: 'block', marginTop: 12 }}>
+                <Text style={{ color: C.success, display: 'flex', alignItems: 'center', minHeight: 32, marginTop: 'auto', paddingTop: 14 }}>
                   {availabilityText(engine)}
                   {engine.message && engine.availabilitySource === 'downloaded'
                     ? ` ${engine.message}`
@@ -198,8 +221,8 @@ export const OptionalEnginesSection: React.FC<{ onInstalled?: () => void }> = ({
                 </Text>
               ) : null}
 
-              {engine.state !== 'installed' && !busy ? (
-                <Space style={{ marginTop: 14 }} wrap>
+              {(engine.state !== 'installed' || !engine.available) && !busy ? (
+                <Space style={{ marginTop: 'auto', paddingTop: 14 }} wrap>
                   <Button
                     type="primary"
                     icon={<CloudDownloadOutlined />}
@@ -208,8 +231,8 @@ export const OptionalEnginesSection: React.FC<{ onInstalled?: () => void }> = ({
                     onClick={() => void handleInstall(engine)}
                   >
                     {engine.state === 'failed'
-                      ? `重试下载（约 ${engine.approxSizeMb} MB）`
-                      : `一键下载安装（约 ${engine.approxSizeMb} MB）`}
+                      ? `重试下载（约 ${formatApproxSize(engine.approxSizeMb)}）`
+                      : `一键补齐（约 ${formatApproxSize(engine.approxSizeMb)}）`}
                   </Button>
                   {!engine.downloadSourceConfigured ? (
                     <Text style={{ color: C.warning }}>下载源未配置，暂不可下载</Text>

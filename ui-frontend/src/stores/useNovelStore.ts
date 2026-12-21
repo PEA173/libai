@@ -115,7 +115,8 @@ interface NovelState {
 
   // 数据加载（优先从后端API，失败则回退到IndexedDB）
   loadNovels: () => Promise<void>;
-  loadChapters: (novelId: string) => Promise<void>;
+  /** 返回 false = 接口失败且无本地缓存兜底（调用方须明示失败，不得报假空态）；其余 true */
+  loadChapters: (novelId: string) => Promise<boolean>;
   // 强制刷新章节列表（用于点击章节失败时自动恢复）
   forceRefreshChapters: (novelId: string) => Promise<Chapter[]>;
   // 直接设置章节（用于从详情页跳转时避免重复请求）
@@ -193,6 +194,8 @@ const backendToNovel = (data: any): Novel => ({
   updatedAt: data.updated_at,
   description: data.description,
   cover: data.cover_url || data.coverUrl || data.cover || undefined,
+  // 书架严查1：卡片/封面工作室读 coverUrl，只存 cover 会让真封面在书架永不显示
+  coverUrl: data.cover_url || data.coverUrl || data.cover || undefined,
 });
 
 // 前端数据格式转换（camelCase -> snake_case）
@@ -243,7 +246,7 @@ function _loadPersistedNovel(): Novel | null {
 // 切书秒开内存缓存：按 novelId 隔离存储已加载章节与章节正文，避免切书反复全表扫描 IndexedDB / 等待网络
 const chaptersByNovelCache = new Map<string, Chapter[]>();
 const chapterContentCache = new Map<string, string>();
-const inFlightChapterLoads = new Map<string, Promise<void>>();
+const inFlightChapterLoads = new Map<string, Promise<boolean>>();
 const MAX_CONTENT_CACHE_ENTRIES = 60;
 
 function contentCacheKey(novelId: string, chapterId: string): string {
@@ -669,8 +672,16 @@ export const useNovelStore = create<NovelState>()((set, get) => ({
       const validCurrent = existingCurrent && novels.find((n: Novel) => n.id === existingCurrent.id) ? existingCurrent : (novels[0] || null);
       set({ novels: novels, currentNovel: validCurrent, isInitialized: true });
 
-      // 同步更新 IndexedDB 缓存
+      // 同步更新 IndexedDB 缓存（书架严查1：后端已删/进回收站的书要从缓存清掉，
+      // 原只 put 不删，刷新先闪幽灵书、后端连不上时幽灵书常驻）
       if (novels.length > 0) {
+        const liveIds = new Set(novels.map((n: Novel) => n.id));
+        try {
+          const cachedNovels = await getAll<Novel>(STORES.NOVELS);
+          await Promise.all(cachedNovels.filter((n) => !liveIds.has(n.id)).map((n) => remove(STORES.NOVELS, n.id)));
+        } catch (cleanError) {
+          console.warn('清理 IndexedDB 过期作品失败:', cleanError);
+        }
         await Promise.all(novels.map((novel: Novel) => put(STORES.NOVELS, novel)));
       } else {
         try {
@@ -702,13 +713,13 @@ export const useNovelStore = create<NovelState>()((set, get) => ({
 
   loadChapters: async (novelId) => {
     const nid = String(novelId);
-    if (!nid) return;
+    if (!nid) return false;
 
     // 去重：同一本书正在加载时复用在途 Promise，避免顶栏切书 + 路由切换双发请求
     const existingFlight = inFlightChapterLoads.get(nid);
     if (existingFlight) return existingFlight;
 
-    const run = (async () => {
+    const run = (async (): Promise<boolean> => {
       // 1. 内存缓存 0ms 秒开；未命中再按 novelId 索引查 IndexedDB（禁止全表扫描 getAll）
       let localCached = chaptersByNovelCache.get(nid) || [];
       if (localCached.length === 0) {
@@ -767,8 +778,10 @@ export const useNovelStore = create<NovelState>()((set, get) => ({
         if (chapters.length > 0) {
           putBatch(STORES.CHAPTERS, chapters).catch((e) => console.warn('[NovelStore] 批量写章节缓存失败:', e));
         }
+        return true;
       } catch (error) {
         console.error('Failed to load chapters from API:', error);
+        if (localCached.length === 0) return false;
         if (localCached.length > 0) {
           const curId = get().currentNovel?.id;
           if (!curId || String(curId) === nid) {
@@ -777,12 +790,13 @@ export const useNovelStore = create<NovelState>()((set, get) => ({
             }));
           }
         }
+        return true;
       }
     })();
 
     inFlightChapterLoads.set(nid, run);
     try {
-      await run;
+      return await run;
     } finally {
       inFlightChapterLoads.delete(nid);
     }

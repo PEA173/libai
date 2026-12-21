@@ -234,6 +234,13 @@ async function writeNote(text: string): Promise<Element[]> {
   const noticesBefore = [...document.querySelectorAll('.ant-message-notice')];
   fireEvent.change(noteBox(), { target: { value: text } });
   clickButtonByText('记下这个想法');
+  // 记下已合并为下拉（只存本项目 / 同时存全局），点菜单里的「只存本项目」
+  await waitFor(() => {
+    const item = [...document.querySelectorAll('.ant-dropdown-menu-item')]
+      .find((el) => (el.textContent ?? '').includes('只存本项目'));
+    if (!item) throw new Error('下拉菜单还没出现');
+    fireEvent.click(item);
+  });
   return noticesBefore;
 }
 

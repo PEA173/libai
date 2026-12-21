@@ -69,7 +69,7 @@ describe('EditorStatusBar 可点保存', () => {
 
 describe('EditorAppearancePopover', () => {
   beforeEach(() => localStorage.clear());
-  it('打开后字号/字体/行宽/纸面背景/氛围都在（无打字机），字号可调', async () => {
+  it('打开后只留字号/行宽/纸面背景，字体氛围密度去设置（菜单合并线A）', async () => {
     render(
       <MemoryRouter>
         <EditorAppearancePopover hasCover={false} />
@@ -78,19 +78,17 @@ describe('EditorAppearancePopover', () => {
     fireEvent.click(screen.getByTestId('appearance-trigger'));
     expect(await screen.findByTestId('editor-appearance-popover')).toBeTruthy();
     expect(screen.getByText('字号')).toBeTruthy();
+    expect(screen.getByText('行宽')).toBeTruthy();
     expect(screen.getByText('纸面背景')).toBeTruthy();
-    // 打字机模式已整功能删除，不留死开关
-    expect(screen.queryByText('打字机模式')).toBeNull();
-    // 无封面氛围开关不灰死：可开、内置渐变代替并给去做封面入口
-    expect(screen.getByText('氛围背景')).toBeTruthy();
-    expect((screen.getByLabelText('氛围背景开关') as HTMLButtonElement).disabled).toBe(false);
-    expect(await screen.findByTestId('appearance-atmosphere-fallback')).toBeTruthy();
-    expect(screen.getAllByText(/去做封面/).length).toBeGreaterThan(0);
-    expect(screen.getByTestId('appearance-atmosphere-preview')).toBeTruthy();
+    // 已移设置/下线：氛围全套、界面密度、字体下拉与下载都不在 Aa 浮层
+    expect(screen.queryByText('氛围背景')).toBeNull();
+    expect(screen.queryByText('界面密度')).toBeNull();
+    expect(screen.queryByLabelText('正文字体')).toBeNull();
+    expect(screen.queryByText(/下载更多字体/)).toBeNull();
+    expect(screen.getByText(/在设置里调/)).toBeTruthy();
     const before = Number(screen.getByTestId('appearance-font-size').textContent);
     fireEvent.click(screen.getByLabelText('增大字号'));
     expect(Number(screen.getByTestId('appearance-font-size').textContent)).toBe(before + 1);
-    expect((screen.getByLabelText('氛围背景开关') as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

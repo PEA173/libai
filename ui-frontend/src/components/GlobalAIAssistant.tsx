@@ -19,19 +19,28 @@ import { useRankingStore } from '../stores/useRankingStore';
 import { useEditorTabsStore } from '../stores/useEditorTabsStore';
 import { useIncubationStore } from '../stores/useIncubationStore';
 import { projectDisplayName } from './incubation/projectDelete';
-import { addLockedSpanToPolicy } from '@/views/editor/enhancementTypes';
 import { useGlobalAIStore, type ProactiveAction } from '../stores/useGlobalAIStore';
 import { useAIContextStore } from '../stores/useAIContextStore';
+import {
+  useScreenRegistryStore,
+  describeScreenCapsule,
+  describeScreenForPrompt,
+} from '../stores/useScreenRegistryStore';
 import {
   useGlobalAIAssistantStore,
   computeEffectivePanelWidth,
   chatListWidthFor,
   chatListFits,
   CHAT_LIST_MIN_WIDTH,
+  AI_CHAT_LIST_WIDTH,
+  AI_CHAT_MIN_WIDTH,
+  AI_PANEL_DEFAULT_WIDTH,
+  AI_PANEL_MAX_WIDTH,
+  panelWidthCapFor,
 } from '../stores/useGlobalAIAssistantStore';
 import { useWorkbenchConsoleStore } from '../stores/useWorkbenchConsoleStore';
 import PanelSidebarToggleIcon from './icons/PanelSidebarToggleIcon';
-import { aiChat, aiChatWithUsage, aiChatStream, groupChatSingleRetry, groupChatStream, generateChatSummaryTitle, listMemories, deleteMemory, aiApi, steerChat, answerChatQuestion, forkChatSession } from '@/api/ai';
+import { aiChatWithUsage, aiChatStream, groupChatSingleRetry, groupChatStream, generateChatSummaryTitle, listMemories, deleteMemory, aiApi, steerChat, answerChatQuestion, answerChatQuestionDetailed, forkChatSession } from '@/api/ai';
 import type { ChatUsage, ChatFailureDetails, ToolDecisionInfo, ChatSource, ChatContextManifest, ChatContextManifestItem, QualityGateInfo, ChatTodoItem, ChatTodoCounts, ChatGoalState, ChatScheduleItem, ChatScheduleEvent, ChatSubagentInfo, ChatWorkflowState, ChatWorkflowEvent, ChatJobEvent } from '@/api/ai';
 import type { MessageTimelineItem } from '@/api/ai';
 import { charactersApi, worldApi } from '@/api/creative';
@@ -40,6 +49,12 @@ import client from '@/api/client';
 import { getFusionSession, digestFusionSources } from '@/api/fusion';
 import { skillApi } from '@/api/skill';
 import { FUSION_TEXT_BUDGET } from '@/views/fusion/fusionSourceScope';
+import {
+  FUSION_PREPARING_CANCEL_EVENT,
+  FUSION_PREPARING_EVENT,
+  FUSION_REOPEN_PICKER_EVENT,
+  type FusionPreparingDetail,
+} from '@/views/fusion/fusionLaunch';
 import { ProviderAvatar } from '@/components/ProviderAvatar';
 import { AgentPermissionPicker } from '@/components/ai/AgentPermissionPicker';
 import { nudgeApprovalPull, usePendingApprovalCount } from '@/components/ai/AIWriteApprovalHost';
@@ -121,6 +136,15 @@ import type { ChatUserQuestion, ProtocolGuardInfo } from '@/api/ai';
 import { ConversationTurnTimeline } from '@/components/ai/ConversationTurnTimeline';
 // T-229：对话列表的占位行与可拖拽宽度
 import { ChatListResizeHandle } from './ai/ChatListResizeHandle';
+import {
+  clampPanelPos as clampPanelPosGeo,
+  resizeFromLeftEdge,
+  resizePanelFrame,
+  clampPanelHeight,
+  floatWidthCap,
+  PANEL_BOTTOM_GAP,
+  type PanelFrameDir,
+} from './ai/panelDragGeometry';
 import { GlobalChatListColumn } from './ai/GlobalChatListColumn';
 import {
   nextNewChatDraft,
@@ -147,9 +171,7 @@ import {
   AssistantMemoryDrawer,
   ArisCarryBar,
   useArisCarry,
-  arisCarryLabel,
   AssistantModalsHost,
-  useAssistantPanelResize,
   useAssistantScrollAndStats,
   useAssistantInputContextMenu,
   type AIAssistantState,
@@ -207,7 +229,6 @@ import { getCSS } from './GlobalAIAssistant.css';
 import {
   type Message, type ChatSession,
   type MessageActionCard, type TargetNovelItem,
-  type SelectionAction, type PageRecommendation,
   type ToolProgressEvent, mergeToolProgress,
   CURRENT_SESSION_KEY, DRAFT_KEY,
   SLASH_COMMANDS,
@@ -217,9 +238,9 @@ import {
   clearHistory, loadSessions, saveSessions, generateSimpleTitle, getPageTitle,
   normalizeInterruptedSessions,
   reassignIncubationSessions, type SessionsReassignDetail,
-  getSelectedOrEditorContent, getPageRecommendationPool, shufflePick, RECOMMENDATION_DISPLAY_COUNT,
+  getSelectedOrEditorContent,
   assistantMethodCardCount, assistantMethodBlockText,
-  type LivePageContext, type CitationReport,
+  type CitationReport,
 } from './GlobalAIAssistant.types';
 import { getActiveBrowserPage } from './browser/browserEvents';
 import { openSkillPanel } from './skill/skillPanelEvents';
@@ -262,11 +283,6 @@ const AIAssistant: React.FC = () => {
       s.tabs.find((t) => t.path.split('?')[0] === location.pathname) ??
       s.tabs.find((t) => t.path === location.pathname || location.pathname.startsWith(`${t.path.split('?')[0]}/`)),
   );
-  const activeTabKind = activeEditorTab?.kind;
-  const rankingPlatform = useRankingStore((s) => s.selectedPlatform);
-  const rankingChannel = useRankingStore((s) => s.selectedChannel);
-  const rankingCategory = useRankingStore((s) => s.selectedSubCategory);
-  const rankingTopBookTitle = useRankingStore((s) => s.rankedBooks[0]?.name || '');
   /* C-6（2026-12-18 定版）：当前页引用**默认关**——正文/页面环境不自动进
      模型，显式点面板里的「+ 引用当前页」才进；选择持久化，用户开过就记住。
      旧口径默认开（Chrome Gemini 式自动分享）已废弃，无旧持久化值可兼容，
@@ -298,6 +314,11 @@ const AIAssistant: React.FC = () => {
     () => (activeEditorTab ? getTabKindIcon(activeEditorTab) : '📑'),
     [activeEditorTab],
   );
+  /* Aris 画面感知（2026-12-21）：用户在哪页、开着什么面板，自动知道，
+     不靠「引用当前页」开关。登记的只有位置与状态，正文仍走显式引用。 */
+  const screenEntries = useScreenRegistryStore((s) => s.entries);
+  const screenPageLabel = getPageTitle(location.pathname);
+  const screenCapsuleText = describeScreenCapsule(screenPageLabel, screenEntries);
   const extraSharedTabs = useMemo(
     () => openEditorTabs.filter((t) => extraSharedTabKeys.includes(t.key) && t.key !== activeEditorTab?.key),
     [openEditorTabs, extraSharedTabKeys, activeEditorTab?.key],
@@ -321,11 +342,14 @@ const AIAssistant: React.FC = () => {
   const sidebarCollapsed = useGlobalAIAssistantStore((s) => s.sidebarCollapsed);
   const toggleSidebarCollapsed = useGlobalAIAssistantStore((s) => s.toggleSidebarCollapsed);
   const panelWidth = useGlobalAIAssistantStore((s) => s.panelWidth);
-  const setPanelWidth = useGlobalAIAssistantStore((s) => s.setPanelWidth);
+  const storedChatListWidth = useGlobalAIAssistantStore((s) => s.chatListWidth);
   const setChatListAndPanelWidth = useGlobalAIAssistantStore((s) => s.setChatListAndPanelWidth);
   const floatMode = useGlobalAIAssistantStore((s) => s.floatMode);
   const panelPos = useGlobalAIAssistantStore((s) => s.panelPos);
   const setPanelPos = useGlobalAIAssistantStore((s) => s.setPanelPos);
+  const panelHeight = useGlobalAIAssistantStore((s) => s.panelHeight);
+  const setPanelHeight = useGlobalAIAssistantStore((s) => s.setPanelHeight);
+  const setPanelFrame = useGlobalAIAssistantStore((s) => s.setPanelFrame);
   const setFloatMode = useGlobalAIAssistantStore((s) => s.setFloatMode);
   const embeddedOpen = useGlobalAIAssistantStore((s) => s.embeddedOpen);
   const ballPos = useGlobalAIAssistantStore((s) => s.ballPos);
@@ -359,6 +383,9 @@ const AIAssistant: React.FC = () => {
   const isDark = theme === 'dark';
   // DeepSeek Harness 风格：对话 / 轨迹 顶栏 Tab 切换
   const [mainViewTab, setMainViewTab] = useState<'chat' | 'trace'>('chat');
+  // 熔炼长准备（读章节/落库/提炼骨架）期间的面板内进度：点「开始熔炼」立即打开面板显示，
+  // 不再让用户对着选书弹窗等；start-fusion-smelt 真正发短指令时清掉。
+  const [fusionPreparing, setFusionPreparing] = useState<FusionPreparingDetail | null>(null);
   const [quickPromptsExpanded, setQuickPromptsExpanded] = useState(false);
   const activeTrace = useTraceStore((s) => s.activeTrace);
   const traceEventsCount = activeTrace?.events?.length || 0;
@@ -388,13 +415,9 @@ const AIAssistant: React.FC = () => {
       showSlashMenu: false,
       slashFilter: '',
       slashSelectedIdx: 0,
-      showContextPicker: false,
-      contextPickerFilter: '',
-      contextPickerIdx: 0,
       showMentionMenu: false,
       mentionFilter: '',
       mentionIdx: 0,
-      selectionPopup: null,
       isGroupMode: false,
       selectedGroupModels: [],
       showGroupSelector: false,
@@ -666,7 +689,11 @@ const AIAssistant: React.FC = () => {
         // 之前只读 resp.data.* 永远是 undefined，快照对账等于没跑（实测卡不恢复）
         const task = resp?.task ?? resp?.data?.data?.task ?? resp?.data?.task ?? null;
         const waitingTask = resp?.waiting_task ?? resp?.data?.data?.waiting_task ?? resp?.data?.waiting_task ?? null;
-        if ((!task || typeof task !== 'object') && !waitingTask) return;
+        if ((!task || typeof task !== 'object') && !waitingTask) {
+          // 后端已无等回答任务：恢复卡是幽灵（另一壳已答/已过期），清掉不占位
+          setLiveQuestion((prev: any) => (prev?.restored ? null : prev));
+          return;
+        }
         if (!task || typeof task !== 'object') {
           const wpq = waitingTask?.pending_question;
           if (waitingTask?.status === 'waiting_user' && wpq && Array.isArray(wpq.questions) && wpq.questions.length > 0
@@ -1493,9 +1520,12 @@ const AIAssistant: React.FC = () => {
      只影响渲染，不写回 store——宽窗口下的展开偏好保留。
      阈值由 chatListFits 从「列表 + 聊天列下限 + 内容区保底」算出，不再硬编码 760。 */
   const sidebarCollapsedEff = chatListWidth === 0;
-  // T-229：列表展开时，面板左缘那颗把手由 ChatListResizeHandle 独家提供（见 sidebar），
-  // 壳自带的把手让开——同一位置只许有一个把手（两者都走 applyChatListDrag 数学）。
-  const shellResizeEnabled = sidebarCollapsedEff;
+  // 全框 resize 把手方向：列表展开时左缘（含左上/左下角）归 ChatListResizeHandle
+  // 独占——同一位置只许有一个把手，帧把手让开左三向，其余五向照常；
+  // 列表收起时八向全给，左缘帧条取代旧竖胶囊把手。
+  const frameResizeDirs: PanelFrameDir[] | undefined = sidebarCollapsedEff
+    ? undefined
+    : ['n', 's', 'e', 'ne', 'se'];
 
   /* ---------- T-229：新建对话的占位态（只在前端内存里） ----------
      用户 2026-10 报「点新对话后列表里没有记录」：老逻辑只把当前会话归档，
@@ -1512,12 +1542,58 @@ const AIAssistant: React.FC = () => {
   });
   /** 列表已拖到最窄：手把那里会浮出"收起"，列表底部要留出内缩，不许压住最后一行 */
   const atChatListMinWidth = chatListWidth > 0 && chatListWidth <= CHAT_LIST_MIN_WIDTH;
-  const { isResizingPanel, handleChatListReset, handlePanelResizeStart } =
-    useAssistantPanelResize({
-      panelWidth,
-      setPanelWidth,
-      setChatListAndPanelWidth,
-    });
+  /* 左缘调宽锚定（2026-12-20 用户报拖拽逻辑有错）：面板左锚定时旧实现只改
+     width，左缘把手不跟手、右缘被推出视口；且从存储宽起算有渲染上限死区。
+     现以渲染宽 floatWidth 为起点，右缘锚定、左缘跟光标（panelDragGeometry）。
+     右下角默认锚定（right:18）时右缘本就固定，只改宽即可。 */
+  const floatCenteredEarly = floatMode === 'centered';
+  const floatWidthEarly = floatCenteredEarly
+    ? Math.min(1080, Math.max(360, viewportWidth - 48))
+    : Math.min(effectivePanelWidth, 880, Math.max(360, viewportWidth - 24));
+  const ballOnLeftEarly = ballPos ? ballPos.x + 26 < viewportWidth / 2 : false;
+  const panelAnchorRef = useRef({ leftAnchored: false, rightEdge: 0, y: 0, floatWidth: 0 });
+  {
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 1000;
+    const fh = floatCenteredEarly
+      ? Math.min(880, Math.max(420, vh - 64))
+      : panelHeight != null
+        ? clampPanelHeight(panelHeight, vh)
+        : Math.min(760, Math.max(420, vh - 110));
+    const leftAnchored = !floatCenteredEarly && (panelPos != null || ballOnLeftEarly);
+    const curX = panelPos ? panelPos.x : ballOnLeftEarly ? 18 : viewportWidth - floatWidthEarly - 18;
+    panelAnchorRef.current = {
+      leftAnchored,
+      rightEdge: curX + floatWidthEarly,
+      y: panelPos ? panelPos.y : vh - fh - 46,
+      floatWidth: floatWidthEarly,
+    };
+  }
+  /* 全框 resize 拖拽中标记：只在按下越过阈值/松手时各 set 一次，
+     拖拽过程命令式改 DOM 零 setState（见 handlePanelFrameResizeStart）。 */
+  const [isResizingPanel, setIsResizingPanel] = useState(false);
+  const resetChatListRaw = useCallback(() => {
+    setChatListAndPanelWidth(AI_CHAT_LIST_WIDTH, AI_PANEL_DEFAULT_WIDTH);
+  }, [setChatListAndPanelWidth]);
+  /* 双击把手复位：左锚定时右缘不动，左缘随默认宽回位，不跳到别处 */
+  const handleChatListReset = useCallback(() => {
+    const a = panelAnchorRef.current;
+    resetChatListRaw();
+    setPanelHeight(null);
+    if (a.leftAnchored) {
+      const { x } = resizeFromLeftEdge(sidebarCollapsedEff ? 800 - storedChatListWidth : 800, a.rightEdge, viewportWidth);
+      setPanelPos({ x, y: a.y });
+    }
+  }, [resetChatListRaw, setPanelHeight, setPanelPos, sidebarCollapsedEff, storedChatListWidth, viewportWidth]);
+  /* 列表展开时的左缘把手同理：面板总宽变化时左缘跟随、右缘锚定；
+     起点用渲染宽（min 存储/渲染）消除 880 上限死区。 */
+  const handleChatListResizeChange = useCallback((next: { chatListWidth: number; panelWidth: number }) => {
+    const a = panelAnchorRef.current;
+    if (!a.leftAnchored) { setChatListAndPanelWidth(next.chatListWidth, next.panelWidth); return; }
+    const capped = resizeFromLeftEdge(next.panelWidth, a.rightEdge, viewportWidth);
+    const excess = next.panelWidth - capped.width;
+    setChatListAndPanelWidth(Math.max(180, next.chatListWidth - excess), capped.width);
+    setPanelPos({ x: capped.x, y: a.y });
+  }, [setChatListAndPanelWidth, setPanelPos, viewportWidth]);
 
   /* ---------- 作者确认过的创作方法卡 → 助手 system ---------- */
   // /api/ai/chat 是透传接口，方法卡只能由前端带进去；块由后端拼好（与孵化 Copilot 同一份口径）。
@@ -1896,9 +1972,9 @@ const AIAssistant: React.FC = () => {
     return true;
   });
 
-  /* ---------- 快捷弹窗菜单 Portal 定位 + 点击外部关闭（/, #, @） ---------- */
+  /* ---------- 快捷弹窗菜单 Portal 定位 + 点击外部关闭（/, @） ---------- */
   useEffect(() => {
-    const isAnyMenuOpen = state.showSlashMenu || state.showContextPicker || state.showMentionMenu;
+    const isAnyMenuOpen = state.showSlashMenu || state.showMentionMenu;
     if (!isAnyMenuOpen) {
       setSlashMenuPos(null);
       return;
@@ -1921,7 +1997,7 @@ const AIAssistant: React.FC = () => {
       const target = e.target as HTMLElement;
       /* T-375：输入区换成共享件 ComposerBar 后，面板里已经没有 .ai-input 这个节点了。
          继续按老类名判「点在输入框里」，等于把输入框内的每一次 mousedown 都当成「点外面」——
-         光标刚点进去，/ # @ 三个弹层就被关掉。这里改认真正在用的那个 textarea 节点
+         光标刚点进去，/ @ 两个弹层就被关掉。这里改认真正在用的那个 textarea 节点
          （ComposerBar 通过 onInputElement 把它交到 inputRef）。 */
       const inputEl = inputRef.current;
       const inComposerInput = !!inputEl && (target === inputEl || inputEl.contains(target));
@@ -1929,7 +2005,6 @@ const AIAssistant: React.FC = () => {
         setState(s => ({
           ...s,
           showSlashMenu: false,
-          showContextPicker: false,
           showMentionMenu: false,
         }));
       }
@@ -1940,7 +2015,7 @@ const AIAssistant: React.FC = () => {
       window.removeEventListener('resize', updatePos);
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [state.showSlashMenu, state.showContextPicker, state.showMentionMenu]);
+  }, [state.showSlashMenu, state.showMentionMenu]);
 
   /* ---------- 监听设置变更 ---------- */
   useEffect(() => {
@@ -1976,83 +2051,7 @@ const AIAssistant: React.FC = () => {
     return () => window.removeEventListener('ai-assistant-prefill', handler);
   }, [setOpen]);
 
-  /* ---------- 划词菜单（仅在编辑器页面激活） ---------- */
-  useEffect(() => {
-    if (!location.pathname.startsWith('/chapters/')) return;
-
-    const handleMouseUp = () => {
-      const selection = window.getSelection();
-      const text = selection?.toString().trim();
-      if (text && text.length > 0 && text.length < 2000) {
-        const range = selection?.getRangeAt(0);
-        if (range) {
-          const rect = range.getBoundingClientRect();
-          if (panelRef.current && !panelRef.current.contains(range.startContainer as Node)) {
-            // 避让左侧侧边栏与右侧 AI 面板
-            let leftBound = 16;
-            const leftSidebar = document.querySelector('aside.ds-side-bar') || document.querySelector('.workbench-sidebar') || document.querySelector('.app-sidebar');
-            if (leftSidebar) {
-              const sideRect = leftSidebar.getBoundingClientRect();
-              if (sideRect.width > 0 && sideRect.right > 0) {
-                leftBound = Math.max(leftBound, sideRect.right + 12);
-              }
-            }
-
-            let rightBound = window.innerWidth - 16;
-            if (panelRef.current) {
-              const panelEl = panelRef.current;
-              const isPanelOpen = panelEl.classList.contains('ai-panel-open') || isOpen;
-              if (isPanelOpen) {
-                const panelRect = panelEl.getBoundingClientRect();
-                if (panelRect.width > 0 && panelRect.left > 100) {
-                  rightBound = Math.min(rightBound, panelRect.left - 12);
-                }
-              }
-            }
-
-            // 浮层预估半宽（约 650px / 2 = 325px）
-            const popupHalfWidth = 325;
-            let targetX = rect.left + rect.width / 2;
-            if (rightBound - leftBound < popupHalfWidth * 2) {
-              targetX = (leftBound + rightBound) / 2;
-            } else {
-              targetX = Math.max(leftBound + popupHalfWidth, Math.min(rightBound - popupHalfWidth, targetX));
-            }
-
-            const flipY = rect.top < 65;
-            const targetY = flipY ? rect.bottom + 10 : rect.top - 10;
-
-            setState((s) => ({
-              ...s,
-              selectionPopup: {
-                visible: true,
-                x: targetX,
-                y: targetY,
-                text,
-                flipY,
-              },
-            }));
-          }
-        }
-      } else {
-        setState((s) => ({ ...s, selectionPopup: null }));
-      }
-    };
-
-    const handleMouseDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (!target.closest('.selection-popup')) {
-        setState((s) => ({ ...s, selectionPopup: null }));
-      }
-    };
-
-    document.addEventListener('mouseup', handleMouseUp);
-    document.addEventListener('mousedown', handleMouseDown);
-    return () => {
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.removeEventListener('mousedown', handleMouseDown);
-    };
-  }, [location.pathname]);
+  /* 菜单合并：面板内选区智能菜单下线——改写只留正文选区浮条（InlineAIPopup），面板不再监听划词弹第二套动作表。 */
 
   /* ---------- 写作统计：不再往 localStorage 里写「开面板即计数」的假数据 ----------
      旧实现每次打开面板给当天 sessions +1，words 从不累加（恒 0），
@@ -2248,26 +2247,17 @@ const AIAssistant: React.FC = () => {
     const currentPath = pathnameRef.current;
     const pageTitle = getPageTitle(currentPath);
 
-    // 识别当前页面标题
-    let contextInfo = shareCurrentTab
-      ? `【工作区环境参考（供背景感知，若用户指令与此无关请直接回答用户需求）】用户当前处于「${activeTabShareLabel || pageTitle}」界面。`
-      : '';
-
-    // 识别 @ 专家角色定向（Item 7: 多专家协同定向指令注入）
-    const expertDirectives: Record<string, string> = {
-      '总控Agent': '【专家角色：全局总控 Agent】负责统筹任务拆解、多步骤工具调度、验收标准制定与综合交付。',
-      '主笔': '【专家角色：金牌小说主笔】专注于网文正文续写、动作场景描摹、感官细节刻画与戏剧冲突张力。',
-      '审读质检': '【专家角色：小说质量守卫】专注于内容质检、核查错别字、毒点雷点、逻辑语病与前后设定冲突。',
-      '世界观架构师': '【专家角色：世界观架构师】专注于力量成长体系、势力阵营地理、宗门规则与天地法则严密设计。',
-      '角色塑造师': '【专家角色：角色塑造师】专注于人物鲜明性格塑造、反差萌、对白口吻差异化与角色弧光推进。',
-      '黄金三章推演': '【专家角色：黄金三章推演师】专注于网文开篇前三章爽点、核心悬念钩子与读者留存率推演。',
-    };
-    for (const [expName, directive] of Object.entries(expertDirectives)) {
-      if (userMessage.includes(`@${expName}`)) {
-        contextInfo = contextInfo ? `${directive}\n\n${contextInfo}` : directive;
-        break;
-      }
+    // 当前画面（位置与状态）永远带上，不靠开关；页面重数据仍在下方
+    // shareCurrentTab 门内，正文一律不进。
+    let contextInfo = describeScreenForPrompt(
+      pageTitle,
+      useScreenRegistryStore.getState().entries,
+    );
+    if (shareCurrentTab) {
+      contextInfo += `\n【工作区环境参考（供背景感知，若用户指令与此无关请直接回答用户需求）】用户当前处于「${activeTabShareLabel || pageTitle}」界面。`;
     }
+
+    // 菜单合并：@专家角色下线（子代理五角色是正式机制），@ 只剩添加标签页。
 
     // ===== 确定性上下文注入：按页面类型注入结构化硬数据（仅在用户开启当前标签页分享时注入） =====
     if (shareCurrentTab) {
@@ -5684,21 +5674,16 @@ ${JSON.stringify(topBooks, null, 2)}
     }
   }, []);
 
-  /* ---------- 输入处理 (Item 6 & 8: / 指令，# 上下文引用，@ 角色提及) ---------- */
+  /* ---------- 输入处理（/ 指令，@ 添加标签页；# 引用双入口留一，只留输入区「引用上下文」按钮菜单） ---------- */
   const updateInputValue = useCallback((value: string) => {
     setState((s) => {
       // 1. 斜杠命令: /xxx
       const showSlash = value.startsWith('/') && !value.includes(' ');
       const slashFilter = showSlash ? value.slice(1).toLowerCase() : '';
 
-      // 2. 上下文选择器: #xxx (当前光标或结尾处 # 后的过滤词)
-      const hashMatch = value.match(/#([^#\s]*)$/);
-      const showContextPicker = !showSlash && !!hashMatch;
-      const contextPickerFilter = hashMatch ? hashMatch[1].toLowerCase() : '';
-
-      // 3. 专家提及: @xxx
+      // @ 添加标签页: @xxx
       const atMatch = value.match(/@([^@\s]*)$/);
-      const showMentionMenu = !showSlash && !showContextPicker && !!atMatch;
+      const showMentionMenu = !showSlash && !!atMatch;
       const mentionFilter = atMatch ? atMatch[1].toLowerCase() : '';
 
       return {
@@ -5707,9 +5692,6 @@ ${JSON.stringify(topBooks, null, 2)}
         showSlashMenu: showSlash,
         slashFilter,
         slashSelectedIdx: 0,
-        showContextPicker,
-        contextPickerFilter,
-        contextPickerIdx: 0,
         showMentionMenu,
         mentionFilter,
         mentionIdx: 0,
@@ -5935,99 +5917,28 @@ ${JSON.stringify(topBooks, null, 2)}
     setState((s) => ({ ...s, contextAnchors: s.contextAnchors.filter((_, i) => i !== idx) }));
   }, []);
 
-  /* ---------- Item 6: # 上下文选项定义与选择 ---------- */
-  const contextPickerOptions = useMemo(() => {
-    // A8：# 引用菜单与按钮菜单同口径按 scope 出项
-    const bound = activeAIContext && !aiContextDetached ? activeAIContext : null;
-    const list = [
-      {
-        id: 'page',
-        type: 'page' as const,
-        title: '当前页面 / 编辑器选区',
-        desc: '引用当前正在阅读/编辑的页面或光标选中的文本',
-        icon: '📄',
-      },
-      ...(bound?.scope === 'editor'
-        ? [
-            {
-              id: 'chapter',
-              type: 'chapter' as const,
-              title: currentChapter ? `当前章节《${currentChapter.title || '未命名'}》` : '当前章节正文',
-              desc: currentChapter ? `字数: ${currentChapter.wordCount || currentChapter.content?.length || 0} 字` : '暂未打开章节',
-              icon: '📖',
-            },
-            {
-              id: 'characters',
-              type: 'characters' as const,
-              title: '作品角色设定集',
-              desc: '提取全书核心主角、配角与反派卡片设定',
-              icon: '👥',
-            },
-            {
-              id: 'world',
-              type: 'world' as const,
-              title: '世界观与法则体系',
-              desc: '提取力量等级、阵营地理与法则设定词条',
-              icon: '🌐',
-            },
-          ]
-        : bound?.scope === 'incubation'
-          ? [
-              {
-                id: 'incubation',
-                type: 'incubation' as const,
-                title: `当前孵化阶段${bound.subLabel ? `「${bound.subLabel}」` : ''}草稿与蓝图`,
-                desc: '引用本项目当前阶段草稿、蓝图与已填格子',
-                icon: '🥚',
-              },
-            ]
-          : []),
-      {
-        id: 'memory',
-        type: 'memory' as const,
-        title: '跨会话记忆库',
-        desc: '提取跨会话沉淀的设定约束、避坑点与创作偏好',
-        icon: '🧠',
-      },
-    ];
-    if (!state.contextPickerFilter) return list;
-    return list.filter(item =>
-      item.title.toLowerCase().includes(state.contextPickerFilter) ||
-      item.desc.toLowerCase().includes(state.contextPickerFilter)
-    );
-  }, [currentChapter, state.contextPickerFilter, activeAIContext, aiContextDetached]);
-
-  const selectContextPickerItem = useCallback(async (option: { id: string; type: 'page' | 'chapter' | 'characters' | 'world' | 'memory' | 'incubation'; title: string }) => {
-    setState(s => ({
-      ...s,
-      inputText: s.inputText.replace(/#([^#\s]*)$/, '').trimEnd() + ' ',
-      showContextPicker: false,
-    }));
-    if (option.type === 'page') {
-      setShareCurrentTab(true); // 与引用菜单同一动作，不再重复建锚点
-    } else if (option.type === 'chapter' || option.type === 'characters' || option.type === 'world' || option.type === 'incubation') {
-      await addContextAnchor(option.type);
-    } else if (option.type === 'memory') {
-      try {
-        const memRes = await memoryApi.list(10);
-        const memList: any[] = Array.isArray(memRes?.data) ? memRes.data : [];
-        const content = memList.map(m => `[${m.role === 'user' ? '作者' : 'AI'}]: ${m.content}`).join('\n');
-        if (content) {
-          setState(s => ({
-            ...s,
-            contextAnchors: [...s.contextAnchors, { type: 'memory', label: '跨会话沉淀记忆', content: content.slice(0, 1500) }],
-          }));
-          antdMessage.success('已附加跨会话记忆锚点');
-        } else {
-          antdMessage.info('暂无跨会话记忆');
-        }
-      } catch (err) {
-        console.warn('[ContextPicker] 读取记忆失败:', err);
+  /* 菜单合并：# 引用选择器下线，引用只留输入区「引用上下文」按钮菜单一个入口；
+     原 # 菜单独有的「跨会话记忆库」并入该按钮菜单，功能不丢。 */
+  const addMemoryAnchor = useCallback(async () => {
+    try {
+      const memRes = await memoryApi.list(10);
+      const memList: any[] = Array.isArray(memRes?.data) ? memRes.data : [];
+      const content = memList.map(m => `[${m.role === 'user' ? '作者' : 'AI'}]: ${m.content}`).join('\n');
+      if (content) {
+        setState(s => ({
+          ...s,
+          contextAnchors: [...s.contextAnchors, { type: 'memory', label: '跨会话沉淀记忆', content: content.slice(0, 1500) }],
+        }));
+        antdMessage.success('已附加跨会话记忆锚点');
+      } else {
+        antdMessage.info('暂无跨会话记忆');
       }
+    } catch (err) {
+      console.warn('[ContextAnchor] 读取记忆失败:', err);
     }
-  }, [addContextAnchor]);
+  }, []);
 
-  /* ---------- Item 8: @ 打开的标签页 + 专家角色提及定义与选择 ---------- */
+  /* ---------- @ 打开的标签页提及定义与选择（专家角色已下线） ---------- */
   const mentionOptions = useMemo(() => {
     const tabItems = openEditorTabs.map((tab) => {
       const isCurrent = tab.key === activeEditorTab?.key;
@@ -6044,15 +5955,7 @@ ${JSON.stringify(topBooks, null, 2)}
         alreadyShared,
       };
     });
-    const expertList = [
-      { id: 'leader', kind: 'expert' as const, name: '总控Agent', title: '全局总控 Agent', desc: '长任务任务拆解、多步骤工具调度与最终验收', icon: '👑' },
-      { id: 'writer', kind: 'expert' as const, name: '主笔', title: '金牌小说主笔', desc: '专注网文正文续写、动作场景与情绪张力', icon: '✍️' },
-      { id: 'critic', kind: 'expert' as const, name: '审读质检', title: '小说质量守卫', desc: '核查错别字、毒点、语病与战力吃书', icon: '🔍' },
-      { id: 'architect', kind: 'expert' as const, name: '世界观架构师', title: '世界观架构师', desc: '负责力量体系、地理阵营与宗门规则设计', icon: '🏛️' },
-      { id: 'actor', kind: 'expert' as const, name: '角色塑造师', title: '角色塑造师', desc: '打磨对白口吻、微表情与角色弧光转变', icon: '🎭' },
-      { id: 'hook', kind: 'expert' as const, name: '黄金三章推演', title: '黄金三章推演师', desc: '推演开篇前三章爽点、核心冲突与抓人钩子', icon: '⚡' },
-    ];
-    const combined = [...tabItems, ...expertList];
+    const combined = tabItems;
     if (!state.mentionFilter) return combined;
     const kw = state.mentionFilter.toLowerCase();
     return combined.filter(item =>
@@ -6062,23 +5965,17 @@ ${JSON.stringify(topBooks, null, 2)}
     );
   }, [state.mentionFilter, openEditorTabs, activeEditorTab?.key, shareCurrentTab, extraSharedTabKeys]);
 
-  const selectMentionItem = useCallback((item: { name: string; title: string; kind?: 'tab' | 'expert'; tabKey?: string; isCurrent?: boolean }) => {
-    if (item.kind === 'tab' && item.tabKey) {
+  const selectMentionItem = useCallback((item: { name: string; title: string; kind?: 'tab'; tabKey?: string; isCurrent?: boolean }) => {
+    if (item.tabKey) {
       if (item.isCurrent) {
         setShareCurrentTab(true);
       } else {
         setExtraSharedTabKeys((prev) => (prev.includes(item.tabKey!) ? prev : [...prev, item.tabKey!]));
       }
-      setState(s => ({
-        ...s,
-        inputText: s.inputText.replace(/@([^@\s]*)$/, ''),
-        showMentionMenu: false,
-      }));
-      return;
     }
     setState(s => ({
       ...s,
-      inputText: s.inputText.replace(/@([^@\s]*)$/, `@${item.name} `),
+      inputText: s.inputText.replace(/@([^@\s]*)$/, ''),
       showMentionMenu: false,
     }));
   }, []);
@@ -6185,161 +6082,11 @@ ${JSON.stringify(topBooks, null, 2)}
     state.slashFilter,
   );
 
-  /* ---------- 页面感知与实时上下文构建 ---------- */
-  const buildLiveContext = useCallback((): LivePageContext => {
-    const novelState = useNovelStore.getState();
-    const incubationState = useIncubationStore.getState();
-    const rankingState = useRankingStore.getState();
-    const browserPage = getActiveBrowserPage();
-
-    const activeNovel = novelState.currentNovel;
-    const activeChapter = novelState.currentChapter;
-    // 只带章节元数据；正文不进入页面感知/推荐上下文（需要正文时由用户显式选中）
-    const chapterWordCount = typeof activeChapter?.wordCount === 'number' ? activeChapter.wordCount : undefined;
-
-    const currentIncProject = incubationState.projects[0];
-    const incubationCtx = incubationState.incubationContext;
-
-    return {
-      pathname: location.pathname,
-      activeTabKind,
-      browser: browserPage?.url ? {
-        title: browserPage.title,
-        url: browserPage.url,
-      } : undefined,
-      chapter: (activeChapter || activeNovel || (activeAIContext?.scope === 'editor' && activeAIContext.targetTitle)) ? {
-        novelTitle: activeNovel?.title || (activeAIContext?.scope === 'editor' ? activeAIContext.targetTitle : undefined),
-        chapterTitle: activeChapter?.title || (activeAIContext?.scope === 'editor' ? activeAIContext.subLabel : undefined),
-        wordCount: chapterWordCount,
-      } : undefined,
-      incubation: (currentIncProject || incubationCtx) ? {
-        projectId: currentIncProject?.project_id,
-        projectName: currentIncProject ? projectDisplayName(currentIncProject) : undefined,
-        blueprintTitle: currentIncProject?.blueprint?.title,
-        stage: incubationCtx?.stage || currentIncProject?.current_stage,
-        genre: currentIncProject?.blueprint?.genre,
-      } : undefined,
-      ranking: (rankingState.selectedPlatform || rankingState.selectedSubCategory || rankingState.selectedChannel) ? {
-        platform: rankingState.selectedPlatform,
-        channel: rankingState.selectedChannel,
-        category: rankingState.selectedSubCategory,
-        topBookNames: rankingState.rankedBooks.slice(0, 5).map((b) => b.name),
-      } : undefined,
-    };
-  }, [
-    location.pathname,
-    activeTabKind,
-    activeTabShareLabel,
-    rankingPlatform,
-    rankingChannel,
-    rankingCategory,
-    rankingTopBookTitle,
-    currentNovel?.title,
-    currentChapter?.title,
-    activeAIContext?.scope,
-    activeAIContext?.targetTitle,
-    activeAIContext?.subLabel,
-  ]);
-
-  /* ---------- 页面感知推荐（支持换一换 + AI 实时深度定制） ---------- */
-  const [pageRecommendations, setPageRecommendations] = useState<PageRecommendation[]>(() =>
-    shufflePick(getPageRecommendationPool(buildLiveContext()), RECOMMENDATION_DISPLAY_COUNT),
-  );
-  const [isGeneratingAIRecommendations, setIsGeneratingAIRecommendations] = useState(false);
-  const [isAiCustomized, setIsAiCustomized] = useState(false);
-
-  // 页面或活动标签切换时重新洗牌
-  useEffect(() => {
-    setIsAiCustomized(false);
-    const pool = getPageRecommendationPool(buildLiveContext());
-    setPageRecommendations(shufflePick(pool, RECOMMENDATION_DISPLAY_COUNT));
-  }, [location.pathname, activeTabKind, buildLiveContext]);
-
-  const handleShuffleRecommendations = useCallback(() => {
-    setIsAiCustomized(false);
-    const pool = getPageRecommendationPool(buildLiveContext());
-    setPageRecommendations(shufflePick(pool, RECOMMENDATION_DISPLAY_COUNT));
-  }, [buildLiveContext]);
-
-  const handleGenerateAIRecommendations = useCallback(async () => {
-    if (isGeneratingAIRecommendations) return;
-    setIsGeneratingAIRecommendations(true);
-    const controller = new AbortController();
-    let isTimedOut = false;
-
-    // 3秒硬性超时控制器：严格保证在 3 秒内必须给用户反馈，绝不卡死等待
-    const timer = setTimeout(() => {
-      isTimedOut = true;
-      controller.abort();
-    }, 7000);
-
-    try {
-      const ctx = buildLiveContext();
-      // 精简聚焦的提示词结构，确保大模型零废话直接输出纯 JSON，极大压缩推理与传输时延
-      const prompt = `你是小说创作AI助手。基于当前用户屏幕，定制4条高价值灵感指令。
-当前页面: ${getPageTitle(ctx.pathname)} (${ctx.pathname})
-${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.url})` : ''}${ctx.chapter ? `正在写小说《${ctx.chapter.novelTitle || '当前小说'}》，当前章节《${ctx.chapter.chapterTitle || '当前章节'}》` : ''}${ctx.incubation ? `故事孵化器: 作品《${ctx.incubation.blueprintTitle || ctx.incubation.projectName || '新项目'}》，阶段: ${ctx.incubation.stage}` : ''}${ctx.ranking ? `全网榜单: ${ctx.ranking.platform || ''} - ${ctx.ranking.category || ''}` : ''}
-
-要求：必须紧扣上述具体实体！直接输出纯JSON数组，严禁任何思考分析或markdown标记：
-[{"icon":"emoji","label":"10字内标题","prompt":"详细创作指令"}]`;
-
-      const resPromise = aiChat([
-        { role: 'system', content: '你是专业小说创作AI助手。全流程必须100%使用简体中文，只输出合法的标准JSON原生数组，严禁包含任何思考过程、Markdown标记或前缀后缀说明。' },
-        { role: 'user', content: prompt }
-      ], {
-        maxTokens: 260,
-        temperature: 0.2,
-        signal: controller.signal,
-      });
-
-      const res = await resPromise;
-      clearTimeout(timer);
-
-      let text = (typeof res === 'string' ? res : (res as any)?.content || '').trim();
-      // 快速提取 JSON 数组
-      const jsonMatch = text.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        text = jsonMatch[0];
-      }
-      const parsed = JSON.parse(text);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const customRecs: PageRecommendation[] = parsed.slice(0, 4).map((item: any) => ({
-          icon: item.icon || '✨',
-          label: item.label || '深度定制指令',
-          payload: item.prompt || item.label || '请根据当前内容展开分析',
-          type: 'send' as const,
-        }));
-        setPageRecommendations(customRecs);
-        setIsAiCustomized(true);
-        antdMessage.success('已根据当前屏幕内容为您实时定制灵感指令！');
-      } else {
-        throw new Error('返回格式不符合预期');
-      }
-    } catch (err: any) {
-      clearTimeout(timer);
-      console.warn('AI 推荐生成失败或超时，回退至智能自适应推荐', err);
-      if (isTimedOut) {
-        antdMessage.info('已结合屏幕实体为您快速切换至深度自适应推荐');
-      } else {
-        antdMessage.info('已结合屏幕实体为您切换至深度自适应推荐');
-      }
-      handleShuffleRecommendations();
-    } finally {
-      setIsGeneratingAIRecommendations(false);
-    }
-  }, [buildLiveContext, isGeneratingAIRecommendations, handleShuffleRecommendations]);
-
-  const handleRecommendationClick = useCallback((rec: PageRecommendation) => {
-    if (rec.type === 'command') {
-      executeSlashCommand(rec.payload);
-    } else {
-      sendMessage(rec.payload);
-    }
-  }, [executeSlashCommand, sendMessage]);
+  /* 菜单合并：空态推荐卡下线（只留引导句），页面感知推荐生成整删。 */
 
   /* ---------- 键盘事件 ----------
      T-375：Enter 的提交语义与 IME 守卫已搬进 ComposerBar（孵化/创作用的同一份组件），
-     本函数只剩「本面板私有的键盘动作」：/ 指令、# 上下文、@ 提及三个弹层的上下选择 /
+     本函数只剩「本面板私有的键盘动作」：/ 指令、@ 提及两个弹层的上下选择 /
      回车确认 / Esc 关闭。返回 true = 这次按键已被弹层消费，输入卡不再按 Enter 语义处理。 */
   const handleComposerKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (state.showSlashMenu) {
@@ -6378,33 +6125,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
         return true;
       }
     }
-    // # 上下文引用选择器快捷键
-    if (state.showContextPicker) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setState((s) => ({ ...s, contextPickerIdx: (s.contextPickerIdx + 1) % Math.max(contextPickerOptions.length, 1) }));
-        return true;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setState((s) => ({ ...s, contextPickerIdx: (s.contextPickerIdx - 1 + contextPickerOptions.length) % Math.max(contextPickerOptions.length, 1) }));
-        return true;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setState((s) => ({ ...s, showContextPicker: false }));
-        return true;
-      }
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        const selected = contextPickerOptions[state.contextPickerIdx] || contextPickerOptions[0];
-        if (selected) {
-          void selectContextPickerItem(selected as any);
-        }
-        return true;
-      }
-    }
-    // @ 专家角色提及快捷键
+    // @ 添加标签页快捷键
     if (state.showMentionMenu) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -6431,7 +6152,7 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
       }
     }
     return false;
-  }, [state.showSlashMenu, state.slashSelectedIdx, state.showContextPicker, state.contextPickerIdx, contextPickerOptions, selectContextPickerItem, state.showMentionMenu, state.mentionIdx, mentionOptions, selectMentionItem, executeSlashCommand, filteredCommands, filteredCustomCmds]);
+  }, [state.showSlashMenu, state.slashSelectedIdx, state.showMentionMenu, state.mentionIdx, mentionOptions, selectMentionItem, executeSlashCommand, filteredCommands, filteredCustomCmds]);
 
   /* ---------- 输入卡提交（T-375）----------
      ComposerBar 只负责「按了什么键 = 什么语义」，发往哪里仍由本面板决定：
@@ -6453,6 +6174,18 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
   const enqueueFromComposer = useCallback((text: string) => {
     sendFromComposer(text);
   }, [sendFromComposer]);
+
+  useEffect(() => {
+    const onFusionPreparing = (e: Event) => {
+      const detail = (e as CustomEvent<FusionPreparingDetail>).detail;
+      if (!detail?.text) return;
+      setMainViewTab('chat');
+      setOpen(true);
+      setFusionPreparing(detail);
+    };
+    window.addEventListener(FUSION_PREPARING_EVENT, onFusionPreparing);
+    return () => window.removeEventListener(FUSION_PREPARING_EVENT, onFusionPreparing);
+  }, [setOpen]);
 
   useEffect(() => {
     const onStartFusionSmelt = async (e: Event) => {
@@ -6503,8 +6236,15 @@ ${ctx.browser ? `正在浏览网页: 《${ctx.browser.title}》 (${ctx.browser.u
       setMainViewTab('chat');
       setOpen(true);
       if (detail?.mode === 'open') {
+        setFusionPreparing(null);
         return;
       }
+      // 面板先打开、进度先可见：下面重建上下文/提炼骨架的长 await 不再是无声等待
+      setFusionPreparing({
+        phase: 'preparing',
+        text: '源书已就绪，正在准备熔炼上下文…',
+        books: (detail?.books ?? []).map((b) => b.title),
+      });
       // 兜底：事件未携带正文/骨架（例如工作台旧按钮、原创检查入口）时，从已落库的融合会话资产重建上下文；
       // 否则 AI 只能看到书名，会误判“本地无源书数据”。超过预算走分批提炼骨架 + 按需翻书工具。
       let effectiveAttachments = detail?.chapterAttachments;
@@ -6707,6 +6447,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         .filter(Boolean)
         .join('\n\n');
       window.setTimeout(() => {
+        setFusionPreparing(null);
         if (detail?.sessionId) {
           // 服务端组装上下文：对话框只显示一句短指令，长内容不进气泡/历史
           const shortText = detail?.mode === 'discuss'
@@ -6755,30 +6496,6 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     inputRef.current = el;
   }, []);
 
-  /* ---------- 划词操作 ---------- */
-  const handleSelectionAction = useCallback((action: SelectionAction) => {
-    if (!state.selectionPopup) return;
-    const text = state.selectionPopup.text;
-    if (action.action === 'lock') {
-      // 两次 getState() 不是同一个对象，三元里的收窄不跨调用 —— 先取出一次再判空。
-      const storeNovel = useNovelStore.getState().currentNovel;
-      const activeNovelId = currentNovel?.id ? String(currentNovel.id) : (storeNovel?.id ? String(storeNovel.id) : '');
-      const res = addLockedSpanToPolicy(activeNovelId, text);
-      if (res.ok) {
-        antdMessage.success(res.message);
-      } else {
-        antdMessage.warning(res.message);
-      }
-      setState((s) => ({ ...s, selectionPopup: null }));
-      return;
-    }
-    setOpen(true);
-    setState((s) => ({ ...s, selectionPopup: null }));
-    // 延迟发送，等面板打开
-    setTimeout(() => {
-      sendMessage(action.prompt + text);
-    }, 350);
-  }, [state.selectionPopup, sendMessage, currentNovel]);
 
   /* Aris 文字承接（P0-4）：归属 scope_key 与后端记忆隔离同口径，
      换项目/作品只显示本归属胶囊计数，不串台；无数据隐藏/如实显示。 */
@@ -6791,7 +6508,6 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
   const arisScopeLabel =
     activeAIContext && !aiContextDetached ? activeAIContext.targetTitle : null;
   const arisCarry = useArisCarry(arisScopeKey, state.currentSessionId || undefined);
-  const arisCarrySummary = arisCarryLabel(arisCarry, arisScopeLabel);
   const arisMainWidth = Math.max(0, effectivePanelWidth - chatListWidth);
   const liveQuestionVisible =
     !!liveQuestion &&
@@ -6811,9 +6527,22 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         ? '正在调用工具'
         : '思考中'
       : '待机中';
-  const arisStatusLine = arisScopeLabel
-    ? `${arisStatus} · 《${arisScopeLabel}》`
-    : `${arisStatus} · 通用对话`;
+  /* 头部去重（2026-12-21 用户截图：书名出现三遍）：标题行只留状态，
+     书名/项目名只在下面合并胶囊出现一次；通用对话也不再在标题重复。 */
+  const arisStatusLine = arisStatus;
+  /* 合并胶囊文案：画面位置 + 书名/项目名 + 章节/阶段，每样只出现一次。
+     画面说明里已含的（如孵化阶段）不再追加。 */
+  const arisContextPillText = (() => {
+    if (!activeAIContext || aiContextDetached) return screenCapsuleText;
+    const parts = [screenCapsuleText];
+    if (activeAIContext.targetTitle && !screenCapsuleText.includes(activeAIContext.targetTitle)) {
+      parts.push(`《${activeAIContext.targetTitle}》`);
+    }
+    if (activeAIContext.subLabel && !screenCapsuleText.includes(activeAIContext.subLabel)) {
+      parts.push(activeAIContext.subLabel);
+    }
+    return parts.join(' · ');
+  })();
   const memoizedCSS = useMemo(() => getCSS(isDark), [isDark]);
   /* 批3 悬浮容器几何：面板不再常驻右栏挤压内容，改为浮层卡片 / 居中窗。
      消息流/提问卡/承接胶囊/确认卡全部保留，只换外层容器，后端零改。
@@ -6825,15 +6554,16 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     : Math.min(effectivePanelWidth, 880, Math.max(360, viewportWidth - 24));
   const floatHeight = floatCentered
     ? Math.min(880, Math.max(420, viewportHeight - 64))
-    : Math.min(760, Math.max(420, viewportHeight - 110));
+    : panelHeight != null
+      ? clampPanelHeight(panelHeight, viewportHeight)
+      : Math.min(760, Math.max(420, viewportHeight - 110));
   const ballOnLeft = ballPos ? ballPos.x + 26 < viewportWidth / 2 : false;
   /* 面板拖动（2026-12-18 用户反馈「ai对话窗口无法移动」）：拖头部移动，
      位置持久化 panelPos，视口钳制（至少留头部可抓），双击头部回右下角默认位。
      居中窗模式不拖（展开/恢复按钮切换）；按钮/输入区不触发拖动。 */
-  const clampPanelPos = (pos: { x: number; y: number }) => ({
-    x: Math.max(-floatWidth + 120, Math.min(viewportWidth - 120, Math.round(pos.x))),
-    y: Math.max(0, Math.min(viewportHeight - 48, Math.round(pos.y))),
-  });
+  /* 底边不得压 28px 状态栏：PANEL_BOTTOM_GAP=46（panelDragGeometry 单一真源） */
+  const clampPanelPos = (pos: { x: number; y: number }) =>
+    clampPanelPosGeo(pos, floatWidth, floatHeight, viewportWidth, viewportHeight, PANEL_BOTTOM_GAP);
   const effectivePanelPos = !floatCentered
     ? (panelPos ? clampPanelPos(panelPos) : null)
     : null;
@@ -6851,7 +6581,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     const startX = e.clientX; const startY = e.clientY;
     const origin = effectivePanelPos ?? {
       x: ballOnLeft ? 18 : viewportWidth - floatWidth - 18,
-      y: viewportHeight - floatHeight - 18,
+      y: viewportHeight - floatHeight - PANEL_BOTTOM_GAP,
     };
     const prevCssText = el.style.cssText;
     let moved = false;
@@ -6903,6 +6633,100 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
   };
+  /* 全框 resize（2026-12-20 用户：「改为全框都可以拖拽，还能放大缩小」）：
+     窗口惯例——四边/四角拖 = 放大缩小（对边锚定），头部拖 = 移动；
+     居中窗不拖不 resize（既有口径，把手不传）。
+     性能同头部拖移：命令式 DOM + rAF 合并、拖拽中零 setState，
+     松手 setPanelFrame 一次提交 pos+width+height；pointercancel 回滚。
+     宽度口径：几何算渲染宽，提交换算存储宽（列表收起存储=渲染+storedChatListWidth，
+     列表展开存储=渲染总宽）；几何上限取可达渲染宽（880/视口/内容保底/存储上限
+     四者最小），否则渲染夹子会留死区、松手跳回。 */
+  const handlePanelFrameResizeStart = (dir: PanelFrameDir, e: React.PointerEvent<HTMLDivElement>) => {
+    if (floatCentered || e.button !== 0) return;
+    const el = panelRef.current;
+    if (!el) return;
+    const origin = effectivePanelPos ?? {
+      x: ballOnLeft ? 18 : viewportWidth - floatWidth - 18,
+      y: viewportHeight - floatHeight - PANEL_BOTTOM_GAP,
+    };
+    const startRect = { x: origin.x, y: origin.y, width: floatWidth, height: floatHeight };
+    const reachableCap = Math.min(
+      floatWidthCap(viewportWidth),
+      panelWidthCapFor(viewportWidth, !sidebarCollapsedEff),
+      sidebarCollapsedEff ? AI_PANEL_MAX_WIDTH - storedChatListWidth : AI_PANEL_MAX_WIDTH,
+    );
+    const minFrameWidth = Math.min(
+      sidebarCollapsedEff ? 360 : chatListWidth + AI_CHAT_MIN_WIDTH,
+      Math.max(reachableCap, startRect.width),
+    );
+    const frameAt = (clientX: number, clientY: number) => resizePanelFrame(
+      startRect, dir, clientX - e.clientX, clientY - e.clientY,
+      { width: viewportWidth, height: viewportHeight },
+      PANEL_BOTTOM_GAP, reachableCap, minFrameWidth,
+    );
+    const cursor = dir === 'n' || dir === 's' ? 'ns-resize'
+      : dir === 'e' || dir === 'w' ? 'ew-resize'
+      : dir === 'ne' || dir === 'sw' ? 'nesw-resize' : 'nwse-resize';
+    const prevCssText = el.style.cssText;
+    let moved = false;
+    let raf: number | null = null;
+    let lastX = e.clientX; let lastY = e.clientY;
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 老 WebView 无 capture 也能靠 window 监听 */ }
+    const applyRect = (r: typeof startRect) => {
+      el.style.left = `${r.x}px`; el.style.top = `${r.y}px`;
+      el.style.width = `${r.width}px`; el.style.minWidth = `${r.width}px`;
+      el.style.height = `${r.height}px`;
+    };
+    const onMove = (ev: PointerEvent) => {
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!moved) {
+        if (Math.hypot(lastX - e.clientX, lastY - e.clientY) < 2) return;
+        moved = true;
+        setIsResizingPanel(true);
+        el.classList.add('ai-panel-dragging');
+        el.style.right = 'auto'; el.style.bottom = 'auto';
+        applyRect(startRect);
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = cursor;
+      }
+      if (raf === null) {
+        raf = requestAnimationFrame(() => { raf = null; applyRect(frameAt(lastX, lastY)); });
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (raf !== null) cancelAnimationFrame(raf);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      if (!moved) return;
+      const finalRect = frameAt(ev.clientX, ev.clientY);
+      // 先落终点再提交，React 重渲染前不跳回原位
+      applyRect(finalRect);
+      el.classList.remove('ai-panel-dragging');
+      setIsResizingPanel(false);
+      setPanelFrame({
+        pos: { x: finalRect.x, y: finalRect.y },
+        width: sidebarCollapsedEff ? finalRect.width + storedChatListWidth : finalRect.width,
+        height: finalRect.height,
+      });
+    };
+    const onCancel = () => {
+      cleanup();
+      if (moved) {
+        el.style.cssText = prevCssText;
+        el.classList.remove('ai-panel-dragging');
+        setIsResizingPanel(false);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
   const floatShellStyle: React.CSSProperties = floatCentered
     ? {
         top: '50%', bottom: 'auto', left: '50%', right: 'auto',
@@ -6916,22 +6740,21 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     ? {
         top: effectivePanelPos.y, bottom: 'auto',
         left: effectivePanelPos.x, right: 'auto',
-        height: floatHeight, maxHeight: 'calc(100vh - 96px)',
+        height: floatHeight, maxHeight: 'calc(100vh - 54px)',
         borderRadius: 'var(--ds-radius-floating)',
         border: '1px solid var(--ds-border)',
         boxShadow: 'var(--ds-shadow-floating)',
       }
     : {
-        top: 'auto', bottom: 18,
+        top: 'auto', bottom: PANEL_BOTTOM_GAP,
         left: ballOnLeft ? 18 : 'auto',
         right: ballOnLeft ? 'auto' : 18,
-        height: floatHeight, maxHeight: 'calc(100vh - 96px)',
+        height: floatHeight, maxHeight: 'calc(100vh - 54px)',
         borderRadius: 'var(--ds-radius-floating)',
         border: '1px solid var(--ds-border)',
         boxShadow: 'var(--ds-shadow-floating)',
       };
   const hasAnyModalOrPopup = Boolean(
-    state.selectionPopup ||
     cmdManageVisible ||
     cmdEditVisible ||
     actionModalOpen ||
@@ -6969,7 +6792,9 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         width={floatWidth}
         style={floatShellStyle}
         open={isOpen}
-        onResize={shellResizeEnabled ? handlePanelResizeStart : undefined}
+        onFrameResizeStart={floatCentered ? undefined : handlePanelFrameResizeStart}
+        onFrameResizeReset={floatCentered ? undefined : handleChatListReset}
+        frameResizeDirs={frameResizeDirs}
         resizing={isResizingPanel}
         onClose={() => { setOpen(false); setState((s) => ({ ...s, showSlashMenu: false })); }}
         closeTitle="收起为悬浮球 (Esc)"
@@ -7115,9 +6940,9 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
               避免同一位置出现两个做不同事的把手。 */}
           <ChatListResizeHandle
             listWidth={chatListWidth}
-            panelWidth={panelWidth}
+            panelWidth={Math.min(panelWidth, floatWidthEarly)}
             viewportWidth={viewportWidth}
-            onChange={(next) => setChatListAndPanelWidth(next.chatListWidth, next.panelWidth)}
+            onChange={handleChatListResizeChange}
             onReset={handleChatListReset}
             onCollapse={toggleSidebarCollapsed}
             isDark={isDark}
@@ -7496,7 +7321,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                 onInterrupt={interruptFromComposer}
                 onStop={handleStopClick}
                 busy={state.isStreaming}
-                placeholder="直接说出你的需求，输入 @ 添加标签页或提及专家..."
+                placeholder="直接说出你的需求，输入 @ 添加标签页..."
                 isDark={isDark}
                 modelId={currentModelId || undefined}
                 onModelChange={handleChatModelChange}
@@ -7597,7 +7422,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                     type="button"
                     data-testid="global-tab-share-off"
                     onClick={() => setShareCurrentTab(true)}
-                    title="当前页引用默认关（正文/页面环境不自动进模型）；点此显式引用当前页"
+                    title="你在哪、开着什么面板 Aris 自动知道；页面里的具体数据默认不进模型，点此显式引用当前页数据（正文仍不进）"
                     style={{
                       display: 'inline-flex', alignItems: 'center', gap: 4,
                       padding: '3px 8px', borderRadius: 999,
@@ -7605,7 +7430,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                       fontSize: 11, color: 'var(--ds-text-tertiary)', cursor: 'pointer', flexShrink: 0,
                     }}
                   >
-                    + 引用当前页（默认关）
+                    + 引用当前页数据（默认关）
                   </button>
                 )}
                 {shareCurrentTab ? (
@@ -7824,6 +7649,10 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                               : '通用对话未绑定作品/项目：章节、角色、世界观引用到创作或孵化页绑定后出现。'}
                         </div>
                       )}
+                      <button className="ai-context-anchor-dropdown-item" onClick={() => { void addMemoryAnchor(); setShowContextAnchorMenu(false); }}>
+                        <span>🧠</span>
+                        <span>跨会话记忆库</span>
+                      </button>
                     </div>
                   </>
                 )}
@@ -7934,7 +7763,51 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
           carry={arisCarry}
           scopeLabel={arisScopeLabel}
           narrow={arisMainWidth < 520}
-          trailing={!activeAIContext && missingAIContext ? (
+          trailing={
+            /* 头部去重：画面位置与绑定上下文合并成一个胶囊，
+               书名只出现一次；叉 = 临时切为通用对话（解绑），功能保留。 */
+            activeAIContext && !aiContextDetached ? (
+            <span
+              data-testid="ai-context-pill"
+              title={`Aris 知道你现在的画面：${arisContextPillText}（只记位置与状态，不含正文）`}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 360,
+                padding: '1px 7px', borderRadius: 999, fontSize: 11, lineHeight: '18px',
+                border: '1px solid var(--ds-accent)', color: 'var(--ds-accent)',
+                background: 'var(--ds-accent-soft, transparent)',
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{arisContextPillText}</span>
+              <button
+                type="button"
+                aria-label="临时切为通用对话"
+                title="临时切为通用对话（解绑当前作品/项目）"
+                onClick={() => setAIContextDetached(true)}
+                style={{
+                  border: 'none', background: 'transparent', color: 'inherit',
+                  fontSize: 12, lineHeight: 1, padding: '0 0 0 2px',
+                  cursor: 'pointer', flexShrink: 0,
+                }}
+              >
+                ×
+              </button>
+            </span>
+            ) : (
+            <>
+            <span
+              data-testid="aris-screen-pill"
+              title={`Aris 知道你现在的画面：${screenCapsuleText}（只记位置与状态，不含正文）`}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 230,
+                padding: '1px 7px', borderRadius: 999, fontSize: 11, lineHeight: '18px',
+                border: '1px solid var(--ds-border)', color: 'var(--ds-text-secondary)',
+                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{screenCapsuleText}</span>
+            </span>
+            {!activeAIContext && missingAIContext ? (
             <span
               data-testid="ai-context-missing-pill"
               title={missingAIContext.reason}
@@ -7948,73 +7821,33 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
             >
               {missingAIContext.scope === 'editor' ? '未绑定作品' : '未绑定孵化项目'}
             </span>
-          ) : activeAIContext ? (
+            ) : activeAIContext && aiContextDetached ? (
             <span
               data-testid="ai-context-pill"
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                maxWidth: 155,
-                padding: '1px 7px',
-                borderRadius: 999,
-                fontSize: 11,
-                lineHeight: '18px',
-                border: '1px solid ' + (aiContextDetached ? 'var(--ds-border)' : 'var(--ds-accent)'),
-                color: aiContextDetached ? 'var(--ds-text-tertiary)' : 'var(--ds-accent)',
-                background: aiContextDetached ? 'transparent' : 'var(--ds-accent-soft, transparent)',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
+                display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 155,
+                padding: '1px 7px', borderRadius: 999, fontSize: 11, lineHeight: '18px',
+                border: '1px solid var(--ds-border)', color: 'var(--ds-text-tertiary)',
+                background: 'transparent', whiteSpace: 'nowrap',
+                overflow: 'hidden', textOverflow: 'ellipsis',
               }}
-              title={
-                aiContextDetached
-                  ? `已临时切换为通用对话，点击恢复绑定《${activeAIContext.targetTitle}》`
-                  : `${activeAIContext.scope === 'editor' ? '创作' : '孵化'} · 《${activeAIContext.targetTitle}》${activeAIContext.subLabel ? ` · ${activeAIContext.subLabel}` : ''}`
-              }
+              title={`已临时切换为通用对话，点击恢复绑定《${activeAIContext.targetTitle}》`}
             >
-              {aiContextDetached ? (
-                <button
-                  type="button"
-                  onClick={() => setAIContextDetached(false)}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    color: 'inherit',
-                    fontSize: 11,
-                    padding: 0,
-                    cursor: 'pointer',
-                  }}
-                >
-                  通用 · 恢复
-                </button>
-              ) : (
-                <>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {activeAIContext.targetTitle}
-                    {activeAIContext.subLabel ? ` · ${activeAIContext.subLabel}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="临时切为通用对话"
-                    onClick={() => setAIContextDetached(true)}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      color: 'inherit',
-                      fontSize: 12,
-                      lineHeight: 1,
-                      padding: '0 0 0 2px',
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                    }}
-                  >
-                    ×
-                  </button>
-                </>
-              )}
+              <button
+                type="button"
+                onClick={() => setAIContextDetached(false)}
+                style={{
+                  border: 'none', background: 'transparent', color: 'inherit',
+                  fontSize: 11, padding: 0, cursor: 'pointer',
+                }}
+              >
+                通用 · 恢复
+              </button>
             </span>
-          ) : undefined}
+            ) : null}
+            </>
+            )
+          }
         />
 
         {/* DeepSeek Harness 风格：对话 / 轨迹 / Agent 任务规划模式 (Plan Mode) 切换 */}
@@ -8047,6 +7880,76 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         ) : (
           <div style={{ display: 'flex', flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
             <div className="ai-panel-messages" ref={messagesContainerRef} onScroll={handleMessagesScroll} style={{ position: 'relative', flex: 1 }}>
+          {/* 熔炼准备进度：点「开始熔炼」后立即在对话里可见，提问卡/候选随后在本面板跟进 */}
+          {fusionPreparing && (
+            <div
+              data-testid="fusion-preparing-banner"
+              style={{
+                margin: '4px 0 8px', padding: '10px 12px', borderRadius: 8,
+                background: 'var(--ds-surface-hover)',
+                border: `1px solid ${fusionPreparing.phase === 'failed' ? 'var(--ds-error)' : 'var(--ds-border)'}`,
+                display: 'flex', flexDirection: 'column', gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {fusionPreparing.phase === 'preparing' && (
+                  <div style={{
+                    width: 14, height: 14, borderRadius: '50%', flexShrink: 0,
+                    border: `2px solid ${accent}`, borderTopColor: 'transparent',
+                    animation: 'aiSpin 0.8s linear infinite',
+                  }} />
+                )}
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ds-text-primary)', flex: 1 }}>
+                  {fusionPreparing.books && fusionPreparing.books.length > 0
+                    ? `百书熔炼 · ${fusionPreparing.books.map((t) => `《${t}》`).join('、')}`
+                    : '百书熔炼'}
+                </span>
+                {fusionPreparing.phase === 'preparing' && typeof fusionPreparing.percent === 'number' && (
+                  <span style={{ fontSize: 11, color: textSecondary, fontWeight: 600 }}>
+                    {Math.round(fusionPreparing.percent)}%
+                  </span>
+                )}
+                {fusionPreparing.phase === 'preparing' ? (
+                  <button
+                    style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, border: `1px solid ${textTertiary}`, background: 'transparent', color: textSecondary, cursor: 'pointer' }}
+                    onClick={() => window.dispatchEvent(new CustomEvent(FUSION_PREPARING_CANCEL_EVENT))}
+                  >
+                    取消准备
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, border: `1px solid ${accent}`, background: 'transparent', color: accent, cursor: 'pointer' }}
+                      onClick={() => {
+                        setFusionPreparing(null);
+                        window.dispatchEvent(new CustomEvent(FUSION_REOPEN_PICKER_EVENT));
+                      }}
+                    >
+                      重新选书
+                    </button>
+                    <button
+                      style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, border: 'none', background: 'transparent', color: textSecondary, cursor: 'pointer' }}
+                      onClick={() => setFusionPreparing(null)}
+                    >
+                      关闭
+                    </button>
+                  </>
+                )}
+              </div>
+              <span style={{ fontSize: 12, color: fusionPreparing.phase === 'failed' ? 'var(--ds-error)' : textSecondary }}>
+                {fusionPreparing.text}
+              </span>
+              {fusionPreparing.phase === 'preparing' && typeof fusionPreparing.percent === 'number' && (
+                <div style={{ height: 3, borderRadius: 2, background: 'var(--ds-border)', overflow: 'hidden' }}>
+                  <div style={{
+                    width: `${Math.min(100, Math.max(0, fusionPreparing.percent))}%`,
+                    height: '100%', background: accent, borderRadius: 2,
+                    transition: 'width 0.3s ease',
+                  }} />
+                </div>
+              )}
+            </div>
+          )}
           {/* ===== 骨架屏加载 ===== */}
           {sessionLoading ? (
             <div className="ai-skeleton-list">
@@ -8063,28 +7966,8 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
             </div>
           ) : state.messages.length === 0 ? (
             <AssistantEmptyState
-              currentModelId={currentModelId}
-              models={models}
-              isAiCustomized={isAiCustomized}
               locationPathname={location.pathname}
               activeTabTitle={activeTabShareLabel}
-              pageRecommendations={pageRecommendations}
-              isGeneratingAIRecommendations={isGeneratingAIRecommendations}
-              onRecommendationClick={handleRecommendationClick}
-              onGenerateAIRecommendations={handleGenerateAIRecommendations}
-              onShuffleRecommendations={handleShuffleRecommendations}
-              carrySummary={arisCarrySummary}
-              onCarryAction={(kind) => {
-                if (kind === 'memory') {
-                  handleOpenMemory();
-                } else if (kind === 'continue') {
-                  updateInputValue('继续上次的进度：');
-                  inputRef.current?.focus();
-                } else {
-                  updateInputValue('新开一个选题：');
-                  inputRef.current?.focus();
-                }
-              }}
             />
           ) : (
             <>
@@ -8478,18 +8361,33 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
                 className="ai-live-question-inline"
                 ref={liveQuestionCardRef}
               >
+                {liveQuestion.foreign && (
+                  <div
+                    data-testid="global-live-question-foreign"
+                    style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}
+                  >
+                    这是另一个会话里等你回答的提问，答完会回到那个会话继续。
+                  </div>
+                )}
                 <QuestionCard
                   key={liveQuestion.callId || 'live-question'}
                   questions={liveQuestion.questions}
                   onAnswer={() => {}}
                   onSubmit={handleLiveAnswer}
                   onCancel={() => {
-                    if (liveQuestion.callId) {
-                      markQuestionAnswered(String(liveQuestion.callId));
-                      const _sid = String(liveQuestion.sessionId || stateRef.current.currentSessionId || '').trim();
-                      if (_sid) void answerChatQuestion(_sid, liveQuestion.callId, []).catch(() => {});
-                    }
-                    setLiveQuestion(null);
+                    const _q = liveQuestion;
+                    if (!_q.callId) { setLiveQuestion(null); return; }
+                    const _sid = String(_q.sessionId || stateRef.current.currentSessionId || '').trim();
+                    // 取消也要等后端确认才收卡：静默失败会让后端一直等回答、
+                    // 界面却假装已取消（且已答集合会挡住对账把卡带回来）。
+                    void answerChatQuestionDetailed(_sid, _q.callId, []).then((result) => {
+                      if (result !== 'failed') {
+                        markQuestionAnswered(String(_q.callId));
+                        setLiveQuestion((prev) => (prev?.callId === _q.callId ? null : prev));
+                      } else {
+                        antdMessage.warning('取消提问没送到后端，这张卡还在，请再点一次取消');
+                      }
+                    });
                   }}
                 />
               </div>
@@ -8549,7 +8447,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
           </div>
         )}
 
-        {/* 斜杠命令、# 上下文选择器、@ 专家提及菜单 */}
+        {/* 斜杠命令、@ 添加标签页菜单 */}
         <SlashAndContextMenus
           slashMenuPos={slashMenuPos}
           showSlashMenu={state.showSlashMenu}
@@ -8563,11 +8461,6 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
           onSelectSlashIdx={(idx) => setState((s) => ({ ...s, slashSelectedIdx: idx }))}
           onExecuteSlashCommand={executeSlashCommand}
           onSelectCustomCommand={(prompt) => setState((s) => ({ ...s, inputText: prompt, showSlashMenu: false }))}
-          showContextPicker={state.showContextPicker}
-          contextPickerIdx={state.contextPickerIdx}
-          contextPickerOptions={contextPickerOptions}
-          onSelectContextPickerIdx={(idx) => setState((s) => ({ ...s, contextPickerIdx: idx }))}
-          onSelectContextPickerItem={selectContextPickerItem}
           showMentionMenu={state.showMentionMenu}
           mentionIdx={state.mentionIdx}
           mentionOptions={mentionOptions}
@@ -8645,8 +8538,6 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         setEditForm={setEditForm}
         customSlashCommands={customSlashCommands}
         setCustomSlashCommands={setCustomSlashCommands}
-        selectionPopup={state.selectionPopup}
-        onSelectAction={handleSelectionAction}
         actionModalOpen={actionModalOpen}
         setActionModalOpen={setActionModalOpen}
         latestPendingMsg={latestPendingMsg}

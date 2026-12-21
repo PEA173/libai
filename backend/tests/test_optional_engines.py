@@ -27,8 +27,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.optional_engines import (  # noqa: E402
     ENGINE_ASR,
+    ENGINE_BROWSER,
+    ENGINE_CLOUDFLARED,
     ENGINE_LIBREOFFICE,
     ENGINE_OLLAMA,
+    ENGINE_VISION,
     OptionalEngineService,
     installer_selection_path,
 )
@@ -329,7 +332,10 @@ def test_optional_engines_api(local_source, monkeypatch):
         svc_module, "get_optional_engine_service", lambda: local_source["service"])
     payload = asyncio.run(list_optional_engines())
     engines = payload["data"]["engines"]
-    assert [e["id"] for e in engines] == [ENGINE_OLLAMA, ENGINE_LIBREOFFICE, ENGINE_ASR]
+    assert [e["id"] for e in engines] == [
+        ENGINE_OLLAMA, ENGINE_LIBREOFFICE, ENGINE_ASR,
+        ENGINE_VISION, ENGINE_CLOUDFLARED, ENGINE_BROWSER]
+    assert all("missing_files" in e for e in engines)
     assert all(e["state"] == "not_installed" for e in engines[:2])
 
     with pytest.raises(HTTPException) as exc_info:
@@ -372,3 +378,183 @@ def test_asr_repair_downloads_only_missing_decoder(local_source, monkeypatch):
         (service.install_dir(ENGINE_ASR) / "installed.json").read_text(encoding="utf-8"))
     assert manifest["downloaded_files"] == ["decoder-epoch-99-avg-1.onnx"]
     assert manifest["hash_verified"] is False  # 无官方哈希，如实不假装
+
+
+# ==================== 新增三项：视觉 / cloudflared / 浏览器内核 ====================
+
+def test_vision_repair_downloads_only_missing_mmproj(local_source, monkeypatch):
+    """llama 视觉：二进制随包在位、主模型已有时只下载缺的 mmproj。"""
+    from app.services import vision_engine
+    from app.services.optional_engines import VISION_MODEL_FILES
+
+    mmproj_name = VISION_MODEL_FILES[1][0]
+    mmproj = b"GGUF" + b"\x00" * 2048
+    _RangeHandler.files[f"/vision/{mmproj_name}"] = mmproj
+    monkeypatch.setenv("LIBAI_ENGINE_VISION_URL", f"{local_source['base']}/vision")
+
+    # 随包侧：llama-server.exe 在位 + 主模型已有（非官方文件名也认），mmproj 缺
+    bin_dir = local_source["tmp_path"] / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "llama-server.exe").write_bytes(b"MZ" + b"\x00" * 64)
+    model_dir = local_source["tmp_path"] / "data" / "models" / "vision" / "qwen2.5-vl-3b-instruct"
+    model_dir.mkdir(parents=True)
+    (model_dir / "my-main-model.gguf").write_bytes(b"GGUF" + b"\x01" * 1024)
+    monkeypatch.setattr(
+        vision_engine, "resolve_paths",
+        lambda: (str(bin_dir / "llama-server.exe"), str(model_dir),
+                 str(local_source["tmp_path"] / "pid"), str(local_source["tmp_path"] / "log")))
+
+    service = local_source["service"]
+    before_status = service.status(ENGINE_VISION)
+    assert before_status["state"] == "not_installed"
+    assert any("mmproj" in m for m in before_status["missing_files"])
+    assert not any("主模型" in m for m in before_status["missing_files"])
+
+    before = _RangeHandler.bytes_served
+    service._install_blocking(ENGINE_VISION)
+    assert _RangeHandler.bytes_served - before == len(mmproj)  # 只下了 mmproj
+
+    status = service.status(ENGINE_VISION)
+    assert status["state"] == "installed" and status["available"] is True, status
+    assert status["availability_source"] == "downloaded"
+    assert status["missing_files"] == []
+    assert status["hash_verified"] is False  # 无官方哈希清单，如实不假装
+    manifest = json.loads(
+        (service.install_dir(ENGINE_VISION) / "installed.json").read_text(encoding="utf-8"))
+    assert manifest["downloaded_files"] == [mmproj_name]
+    assert manifest["file_sha256"][mmproj_name] == hashlib.sha256(mmproj).hexdigest()
+
+    # 消费方：vision_engine 能从补齐目录认到两件套
+    mgr = vision_engine.VisionEngineManager(
+        binary_path=str(bin_dir / "llama-server.exe"), model_dir=str(model_dir))
+    pair = mgr.model_files()
+    assert pair is not None and pair[1].endswith(mmproj_name)
+
+
+def test_vision_bad_gguf_magic_fails_and_cleans_part(local_source, monkeypatch):
+    from app.services import vision_engine
+    from app.services.optional_engines import VISION_MODEL_FILES
+
+    main_name, mmproj_name = VISION_MODEL_FILES[0][0], VISION_MODEL_FILES[1][0]
+    _RangeHandler.files[f"/vision/{main_name}"] = b"GGUF" + b"\x00" * 512
+    _RangeHandler.files[f"/vision/{mmproj_name}"] = b"NOT-A-GGUF" * 64
+    monkeypatch.setenv("LIBAI_ENGINE_VISION_URL", f"{local_source['base']}/vision")
+    empty_model = local_source["tmp_path"] / "empty-model"
+    monkeypatch.setattr(
+        vision_engine, "resolve_paths",
+        lambda: (str(local_source["tmp_path"] / "no-llama.exe"), str(empty_model),
+                 "pid", "log"))
+    service = local_source["service"]
+    status = asyncio.run(service._install_async(ENGINE_VISION))
+    assert status["state"] == "failed" and "GGUF" in status["error"], status
+    assert not (local_source["data_dir"] / "engines" /
+                f".vision-{mmproj_name}.part").exists()
+
+
+def test_cloudflared_download_hash_and_tunnel_lookup(local_source, monkeypatch):
+    exe = b"MZ" + b"\x90" * 4096
+    _RangeHandler.files["/cloudflared.exe"] = exe
+    monkeypatch.setenv("LIBAI_ENGINE_CLOUDFLARED_URL",
+                       f"{local_source['base']}/cloudflared.exe")
+    # 先给错误哈希：失败可重试
+    monkeypatch.setenv("LIBAI_ENGINE_CLOUDFLARED_SHA256", "0" * 64)
+    service = local_source["service"]
+    before = service.status(ENGINE_CLOUDFLARED)
+    assert before["state"] == "not_installed"
+    assert any("cloudflared" in m for m in before["missing_files"])
+    status = asyncio.run(service._install_async(ENGINE_CLOUDFLARED))
+    assert status["state"] == "failed" and "哈希" in status["error"], status
+
+    monkeypatch.setenv("LIBAI_ENGINE_CLOUDFLARED_SHA256",
+                       hashlib.sha256(exe).hexdigest())
+    status2 = asyncio.run(service._install_async(ENGINE_CLOUDFLARED))
+    assert status2["state"] == "installed" and status2["available"] is True, status2
+    assert status2["hash_verified"] is True
+    assert status2["missing_files"] == []
+
+    # 消费方：隧道 find_binary 认下载落点
+    monkeypatch.setenv("LIZUI_DATA_DIR", str(local_source["data_dir"]))
+    monkeypatch.delenv("CLOUDFLARED_BIN", raising=False)
+    from app.api.mobile_sync import CloudflareTunnelManager
+
+    found = CloudflareTunnelManager().find_binary()
+    assert found is not None and found.endswith(
+        os.path.join("engines", "cloudflared", "cloudflared.exe")), found
+
+
+def _make_browser_zip(inner: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(inner, b"MZ" + b"\x00" * 1024)
+        zf.writestr(inner.rsplit("/", 1)[0] + "/resources.pak", b"pak" * 64)
+    return buf.getvalue()
+
+
+def test_browser_kernel_download_extract_and_partial_repair(local_source, monkeypatch):
+    chrome_zip = _make_browser_zip("chrome-win64/chrome.exe")
+    shell_zip = _make_browser_zip("chrome-headless-shell-win64/chrome-headless-shell.exe")
+    _RangeHandler.files["/browser/chrome-win64.zip"] = chrome_zip
+    _RangeHandler.files["/browser/chrome-headless-shell-win64.zip"] = shell_zip
+    monkeypatch.setenv("LIBAI_ENGINE_BROWSER_URL", f"{local_source['base']}/browser")
+    monkeypatch.setenv("LIBAI_BROWSER_REVISION", "9999")
+
+    browsers_dir = local_source["tmp_path"] / "cache" / "ms-playwright"
+    service = OptionalEngineService(
+        data_dir=local_source["data_dir"], browsers_dir=browsers_dir)
+    # 隔离：不认沙箱系统内核、不读真实 playwright 版本
+    monkeypatch.setattr(service, "_system_browsers_dir",
+                        lambda: local_source["tmp_path"] / "no-system")
+    monkeypatch.setattr(service, "_playwright_chromium_info",
+                        lambda: {"revision": "", "browser_version": "",
+                                 "playwright_version": ""})
+
+    before = service.status(ENGINE_BROWSER)
+    assert before["state"] == "not_installed", before
+    assert len(before["missing_files"]) == 2
+
+    # 已有 Chromium、只缺无头壳：只下载无头壳那一份
+    pre = browsers_dir / "chromium-9999" / "chrome-win64"
+    pre.mkdir(parents=True)
+    (pre / "chrome.exe").write_bytes(b"MZ" + b"\x00" * 128)
+    mid = service.status(ENGINE_BROWSER)
+    assert len(mid["missing_files"]) == 1 and "无头壳" in mid["missing_files"][0]
+
+    served_before = _RangeHandler.bytes_served
+    service._install_blocking(ENGINE_BROWSER)
+    assert _RangeHandler.bytes_served - served_before == len(shell_zip)
+
+    status = service.status(ENGINE_BROWSER)
+    assert status["state"] == "installed" and status["available"] is True, status
+    assert status["missing_files"] == []
+    shell = (browsers_dir / "chromium_headless_shell-9999" /
+             "chrome-headless-shell-win64" / "chrome-headless-shell.exe")
+    assert shell.is_file()
+    assert (browsers_dir / "chromium_headless_shell-9999" /
+            "INSTALLATION_COMPLETE").is_file()
+    from app.services.download_task_store import list_tasks
+
+    rows = list_tasks(kind="engine")
+    assert any(r["ref_id"] == ENGINE_BROWSER and r["status"] == "completed"
+               and r["dest_path"] == str(browsers_dir) for r in rows)
+
+
+def test_vision_split_pair_missing_is_explicit(local_source, monkeypatch):
+    """主模型与 mmproj 分居两目录：missing_files 明示不在同一目录，不假装齐全。"""
+    from app.services import vision_engine
+
+    bundled = local_source["tmp_path"] / "bundled-vision"
+    bundled.mkdir(parents=True)
+    (bundled / "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
+    downloaded = (local_source["data_dir"] / "engines" / "vision"
+                  / "qwen2.5-vl-3b-instruct")
+    downloaded.mkdir(parents=True)
+    (downloaded / "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
+    fake_bin = local_source["tmp_path"] / "llama-server.exe"
+    fake_bin.write_bytes(b"MZ" + b"\x00" * 64)
+    monkeypatch.setattr(
+        vision_engine, "resolve_paths",
+        lambda: (str(fake_bin), str(bundled), "", ""))
+    service = OptionalEngineService(data_dir=local_source["data_dir"])
+    status = service.status(ENGINE_VISION)
+    assert status["available"] is False, status
+    assert any("不在同一目录" in m for m in status["missing_files"]), status

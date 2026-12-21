@@ -291,22 +291,24 @@ const CATEGORY_LABELS: Record<LedgerEntry['category'], { label: string; color: s
   foreshadowings: { label: '伏笔登记', color: 'cyan' },
 };
 
-export const ChapterLedgerSettleModal: React.FC<{
-  open: boolean;
+/** 写完结算面板（状态账抽屉「写完结算」页签，2026-12-20 菜单合并线B：
+ *  原独立弹窗并入状态账一账；active 变化时清空上一章旧条目） */
+export const ChapterLedgerSettlePanel: React.FC<{
+  active: boolean;
   chapterTitle: string;
   chapterContent: string;
   novelId?: string | number;
-  onCancel: () => void;
-}> = ({ open, chapterTitle, chapterContent, novelId, onCancel }) => {
+}> = ({ active, chapterTitle, chapterContent, novelId }) => {
   const [loading, setLoading] = useState(false);
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
   const [checkedIdx, setCheckedIdx] = useState<Set<number>>(new Set());
 
-  // 切换章节或重开弹窗时清空上一章旧条目
+  // 切换章节或重开页签时清空上一章旧条目
   useEffect(() => {
+    if (!active) return;
     setEntries([]);
     setCheckedIdx(new Set());
-  }, [open, chapterTitle]);
+  }, [active, chapterTitle]);
 
   const isContentTruncated = chapterContent.length > 8000;
 
@@ -335,7 +337,7 @@ export const ChapterLedgerSettleModal: React.FC<{
         setCheckedIdx(new Set(list.map((_, i) => i)));
       }
     } catch (err) {
-      console.error('[ChapterLedgerSettleModal] 结算人物和账失败:', err);
+      console.error('[ChapterLedgerSettlePanel] 结算人物和账失败:', err);
       antdMessage.error('结算失败，请稍后再试');
     } finally {
       setLoading(false);
@@ -354,31 +356,24 @@ export const ChapterLedgerSettleModal: React.FC<{
     try {
       await navigator.clipboard.writeText(`### ${chapterTitle || '本章'} · 人物和账结算\n${md}`);
       antdMessage.success(`已复制 ${picked.length} 条账单记录（Markdown，未自动写入数据库）`);
-      onCancel();
     } catch {
       antdMessage.error('复制失败，请稍后再试');
     }
   };
 
   return (
-    <Modal
-      open={open}
-      onCancel={onCancel}
-      title={`人物和账 · 写后盘点清单（${chapterTitle || '当前章节'}）`}
-      width={660}
-      zIndex={DS_Z.modal}
-      footer={
-        <Space>
-          <Button onClick={onCancel}>关闭</Button>
-          <Button onClick={() => void handleSettle()} loading={loading}>
-            {entries.length > 0 ? '重新扫描本章' : '开始扫描本章变动'}
-          </Button>
-          <Button type="primary" disabled={checkedIdx.size === 0} onClick={() => void handleCopyConfirmed()}>
-            复制为 Markdown ({checkedIdx.size})
-          </Button>
-        </Space>
-      }
-    >
+    <div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+        <Button type="primary" onClick={() => void handleSettle()} loading={loading}>
+          {entries.length > 0 ? '重新扫描本章' : '开始扫描本章变动'}
+        </Button>
+        <Button disabled={checkedIdx.size === 0} onClick={() => void handleCopyConfirmed()}>
+          复制为 Markdown ({checkedIdx.size})
+        </Button>
+        <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)', alignSelf: 'center' }}>
+          人物和账 · 写后盘点清单（{chapterTitle || '当前章节'}）
+        </span>
+      </div>
       {isContentTruncated && (
         <div style={{ marginBottom: 10, fontSize: 12, color: 'var(--ds-warning)' }}>
           当前章节共 {chapterContent.length} 字，单次盘点仅分析前 8000 字（最多展示 30 条）。
@@ -390,7 +385,7 @@ export const ChapterLedgerSettleModal: React.FC<{
         </div>
       ) : entries.length === 0 ? (
         <Empty
-          description="点击下方「开始扫描本章变动」，自动盘点本章写完后的人物状态、财产道具与伏笔账目"
+          description="点击上方「开始扫描本章变动」，自动盘点本章写完后的人物状态、财产道具与伏笔账目"
           style={{ padding: '20px 0' }}
         />
       ) : (
@@ -433,6 +428,6 @@ export const ChapterLedgerSettleModal: React.FC<{
           })}
         </div>
       )}
-    </Modal>
+    </div>
   );
 };

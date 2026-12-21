@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { Card, Button, Tag, Typography, Collapse, message } from 'antd';
+import { Card, Tag, Typography, Collapse, message } from 'antd';
 import {
   DEFAULT_REFINE_DIMS, REFINE_DIM_DEFS,
   buildBookDimSections, buildBookHeadline,
@@ -12,17 +12,12 @@ import {
   BookOutlined,
   FileTextOutlined,
   ThunderboltOutlined,
-  EditOutlined,
 } from '@ant-design/icons';
 import { CREATION_SOURCE_MAP } from '@/constants/creationSources';
 import type { IncubationProject, CreationSourceKey } from '@/types/incubation';
 import { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
-/* 各来源专属处理器（内嵌到创作来源阶段，替代「处理 / 补充」外链窗口） */
+/* 唯一来源工作台：百书熔炼 + AI 自由发散（创作来源选择器已删，扫榜/拆书旧处理器不再挂载） */
 import InspirationIdeationWorkbench from '@/views/incubation/InspirationIdeationWorkbench';
-import RankingSourceLink from '@/views/incubation/RankingSourceLink';
-import BookAnalysisSourceProcessor from '@/views/incubation/BookAnalysisSourceProcessor';
-import InspirationSourceProcessor from '@/views/incubation/InspirationSourceProcessor';
-import AIIdeationSourceProcessor from '@/views/incubation/AIIdeationSourceProcessor';
 import AutoIncubationPanel from '@/components/incubation/AutoIncubationPanel';
 import { readInsightSource } from '@/utils/insightSource';
 import { shouldAutoCompleteSource } from '@/utils/incubationAdaptive';
@@ -53,17 +48,16 @@ const SOURCE_TYPE_ICONS: Record<string, React.ReactNode> = {
   fusion: <ThunderboltOutlined style={{ color: 'var(--ds-accent)', fontSize: 16 }} />,
 };
 
-/** 各来源专属处理器注册表：创作来源阶段直接内嵌渲染，用户不必跳离编辑器 */
+/**
+ * 来源工作台注册表：只剩百书熔炼 + AI 自由发散一条路径。
+ * 旧扫榜/拆书/灵感/AI构思处理器随创作来源选择器一并下线，不再导入挂载
+ * （素材卡仍可来自扫榜/拆书，那是素材来源、不是可选创作来源）。
+ */
 const SOURCE_PROCESSOR_REGISTRY: Record<
   string,
   React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>
 > = {
   inspiration_ideation: InspirationIdeationWorkbench as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
-  ranking: RankingSourceLink as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
-  book_analysis: BookAnalysisSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
-  // 旧键兼容（已合并至「灵感构思」，仅历史项目可能残留）
-  inspiration: InspirationSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
-  ai_ideation: AIIdeationSourceProcessor as React.FC<{ sourceKey: CreationSourceKey; onComplete?: () => void; project: IncubationProject }>,
 };
 
 function getSourceContent(project: IncubationProject, sourceKey: CreationSourceKey): { draft?: string; fields?: Record<string, unknown> } {
@@ -110,13 +104,29 @@ function getSourceDisplayContent(project: IncubationProject, sourceKey: Creation
 }
 
 
+/**
+ * 创作来源由路径自动判定，不让用户点选（2026-12-20 用户定：删选择器）。
+ * 只留两条路径：百书熔炼 + AI 自由发散（同在灵感工作台内）。
+ * 扫榜/拆书只是素材卡来源，不再是可选来源工作台。
+ * selected_sources 数据口径保留，由下方自动回写。
+ */
+export function deriveCreationSources(_project: IncubationProject): CreationSourceKey[] {
+  return ['inspiration_ideation'];
+}
+
 export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isDark, autoSave, activeSourceKey, onSourceCountChange }) => {
-  // 历史兼容：fusion 已并入灵感构思，旧项目里的独立 fusion 来源不再渲染；
-  // 单来源免选：未选来源的旧项目直接默认「百书熔炉 · 灵感工作台」，不再要求用户三选一。
-  const rawSelectedSources = (project.selected_sources ?? []).filter((s) => s !== 'fusion');
-  const selectedSources = rawSelectedSources.length > 0
-    ? rawSelectedSources
-    : (['inspiration_ideation'] as CreationSourceKey[]);
+  const selectedSources = deriveCreationSources(project);
+  // 数据口径保留：派生结果自动回写 selected_sources，下游（卡片/阶段完成）口径不变。
+  const derivedKey = selectedSources.join(',');
+  const writtenKeyRef = useRef<string>('');
+  useEffect(() => {
+    const stored = (project.selected_sources ?? []).filter((s) => s !== 'fusion').join(',');
+    if (stored !== derivedKey && writtenKeyRef.current !== derivedKey) {
+      writtenKeyRef.current = derivedKey;
+      autoSave.schedule({ selected_sources: selectedSources }, { flush: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [derivedKey, project.selected_sources]);
 
   const [refineDims] = useState<RefineDim[]>(() => {
     try {
@@ -377,15 +387,6 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
     activeSourceTimer.current = window.setTimeout(() => setHighlightKey(null), 1800);
   }
 
-  const handleOpenSourceProcessor = (sourceKey: CreationSourceKey) => {
-    const paths: Record<string, string> = {
-      inspiration_ideation: '/inspirations',
-      ranking: '/ranking',
-      book_analysis: '/inspirations', // Expand later with dedicated page
-    };
-    const path = paths[sourceKey] || '/inspirations';
-    window.open(path, '_blank');
-  };
 
   /** 来源处理器完成/跳过：手动确认记录。产出计数按素材自动算，
    *  手动确认但无产出时界面标「已确认跳过」，不冒充已产出。 */
@@ -402,39 +403,8 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
     message.success(`「${CREATION_SOURCE_MAP[sourceKey]?.title || sourceKey}」已确认处理完毕`);
   };
 
-  const toggleSourceSelection = (key: CreationSourceKey) => {
-    const has = selectedSources.includes(key);
-    const next = has
-      ? selectedSources.filter((k) => k !== key)
-      : [...selectedSources, key];
-    if (next.length === 0) {
-      message.warning('至少保留一个创作来源');
-      return;
-    }
-    autoSave.schedule({ selected_sources: next }, { flush: true });
-  };
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* 添加/移除创作来源（此前扫榜/拆书处理器在但工作区无添加入口，空态事件无人监听） */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ds-text-primary)' }}>创作来源</span>
-        {(['inspiration_ideation', 'ranking', 'book_analysis'] as CreationSourceKey[]).map((key) => {
-          const active = selectedSources.includes(key);
-          return (
-            <Button
-              key={key}
-              size="small"
-              type={active ? 'primary' : 'default'}
-              onClick={() => toggleSourceSelection(key)}
-              style={{ borderRadius: 999 }}
-            >
-              {active ? '✓ ' : '+ '}{CREATION_SOURCE_MAP[key]?.title || key}
-            </Button>
-          );
-        })}
-        <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>点选添加/移除来源工作台</span>
-      </div>
       {/* 各来源专属工作台（灵感双输入 / 扫榜选书 / 拆书上传+拆解）。
           标题已合并到外层阶段标题「创作来源」——原先内外两层标题+说明重复占约 145px，
           来源数量改由 onSourceCountChange 上抛到外层标题旁展示。 */}
@@ -504,10 +474,12 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
                       <Tag color="success" style={{ margin: 0, fontSize: 10 }}>已产出 {produced} 份素材</Tag>
                     ) : done ? (
                       <Tag color="default" style={{ margin: 0, fontSize: 10 }}>已确认跳过（无产出）</Tag>
+                    ) : (project.ai_content as Record<string, unknown> | undefined)?.fusion_session_id ? (
+                      <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>已选源书 · 熔炼中</Tag>
                     ) : hasContent ? (
                       <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>已有内容</Tag>
                     ) : (
-                      <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>待处理</Tag>
+                      <Tag color="default" style={{ margin: 0, fontSize: 10 }}>还没开始</Tag>
                     )}
                     {!open && meta?.description && (
                       <Text type="secondary" style={{ fontSize: 12 }}>{meta.description}</Text>
@@ -530,26 +502,9 @@ export const SourceStagePanel: React.FC<SourceStagePanelProps> = ({ project, isD
                     project={project}
                   />
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <Paragraph style={{ margin: 0, fontSize: 12.5, lineHeight: 1.7, color: 'var(--ds-text-secondary)' }}>
-                      {getSourceDisplayContent(project, sourceKey) ||
-                        meta?.placeholderDescription ||
-                        '暂无内容，请先处理该来源。'}
-                    </Paragraph>
-                    <div>
-                      <Button
-                        type="primary"
-                        size="small"
-                        icon={<EditOutlined />}
-                        onClick={() => handleOpenSourceProcessor(sourceKey)}
-                      >
-                        处理 / 补充
-                      </Button>
-                      <Button size="small" style={{ marginLeft: 8 }} onClick={() => handleSourceComplete(sourceKey)}>
-                        确认跳过此来源
-                      </Button>
-                    </div>
-                  </div>
+                  <Paragraph style={{ margin: 0, fontSize: 12.5, lineHeight: 1.7, color: 'var(--ds-text-secondary)' }}>
+                    该来源类型已下线（现只保留百书熔炼 + AI 自由发散），已有素材仍保留在素材库中。
+                  </Paragraph>
                 ))}
               </Card>
               </div>

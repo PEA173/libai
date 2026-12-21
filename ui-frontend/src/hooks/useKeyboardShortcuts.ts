@@ -198,13 +198,15 @@ export const SHORTCUT_REGISTRY: ShortcutDefinition[] = [
     // 与 approval.deny 跨 scope 同键：审批激活时审批先到（数组顺序）。
     allowInInput: true,
   },
+  // chat.find（创作面板对话搜索）已删：统一 AI 面板的消息搜索就是
+  // assistant.find 一条，chat.find 注册了没人接、按了没反应还挂在清单页。
   {
-    id: 'chat.find',
-    group: '写作',
-    scope: 'editor',
-    defaultCombo: 'Mod+F',
-    description: '创作面板对话页签：唤起消息搜索',
-    // 迁移等价：AIChatPanel 旧监听无输入态守卫；「非对话页签/辩论模式就让位」在 handler。
+    id: 'shell.status.esc',
+    group: '视图',
+    scope: 'global',
+    defaultCombo: 'Escape',
+    description: '关闭顶部状态详情（开着时）',
+    // 状态详情没开就让位（handler 返回 false），不吃掉编辑器/助手的 Esc。
     allowInInput: true,
   },
   {

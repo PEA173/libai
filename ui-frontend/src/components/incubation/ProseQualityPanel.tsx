@@ -41,6 +41,9 @@ const Card: React.FC<{ c: ProseQualityCard; isDark?: boolean }> = ({ c, isDark: 
     >
       <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>{meta.text}</Tag>
       <b style={{ fontSize: 12.5 }}>{c.name}</b>
+      <span style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)' }}>
+        {c.score === null || c.score === undefined ? '未评分' : `${c.score} 分`}
+      </span>
       <span style={{ flex: 1, minWidth: 220, lineHeight: 1.65 }}>{c.headline}</span>
       {c.evidence.length > 0 && (
         <Tooltip title={c.evidence.map((e, i) => `${i + 1}. ${e}`).join('\n')}>
@@ -132,7 +135,8 @@ const ProseQualityPanel: React.FC<ProseQualityPanelProps> = ({
       </div>
 
       <div style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)', marginBottom: 8 }}>
-        自动检查套话、空洞结论与撞梗风险，<b>仅提示不阻断</b>。
+        自动检查套话、具体度、情感摘要、复读、叙事干货、查重与书名撞梗，<b>仅提示不阻断</b>。
+        分数是本地规则参考分，未经榜单或读者数据校准，不是上榜预测；没查的维度会封顶总分，不默认满分。
       </div>
 
       {err && <Alert type="error" showIcon message={err} style={{ borderRadius: 8, marginBottom: 8 }} />}
@@ -160,6 +164,12 @@ const ProseQualityPanel: React.FC<ProseQualityPanelProps> = ({
                   · {label} → {hint}
                 </div>
               ))}
+            </div>
+          )}
+          {data.score_basis && (
+            <div style={{ fontSize: 11.5, color: 'var(--ds-text-secondary)', lineHeight: 1.6 }}>
+              分数口径：{data.score_basis}
+              {typeof data.score_cap === 'number' ? `（本次封顶 ${data.score_cap}）` : ''}
             </div>
           )}
           {data.notes.map((n, i) => (

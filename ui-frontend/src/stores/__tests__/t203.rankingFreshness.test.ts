@@ -193,8 +193,8 @@ describe('T-203 严格实时拉取：不消费预存离线缓存', () => {
   });
 });
 
-describe('T-203 后端 stale=true ⇒ 前端不得当正常数据', () => {
-  it('响应带 stale=true 时：tier=expired、列表清空、且不写进"看起来新鲜"的缓存', async () => {
+describe('T-203 后端 stale=true ⇒ 前端不得当新鲜数据（质量环 P0-3：也不得藏成空榜）', () => {
+  it('响应带 stale=true 时：tier=expired、书目保留展示、且不写进"看起来新鲜"的缓存', async () => {
     useRankingStore.setState({
       _hasHydrated: true,
       selectedPlatform: 'fanqie',
@@ -221,7 +221,8 @@ describe('T-203 后端 stale=true ⇒ 前端不得当正常数据', () => {
     expect(s.dataTier).toBe('expired');
     expect(s.backendStale).toBe(true);
     expect(s.backendStaleReason).toBe('stale_snapshot');
-    expect(s.rankedBooks).toHaveLength(0);
+    // 已有快照保留展示（过期横幅明示），不再清空成「这个榜还没有数据」
+    expect(s.rankedBooks).toHaveLength(1);
     expect(s.lastError).toContain('数据已过期');
     expect(s.rankingCache[CACHE_KEY]).toBeUndefined();
   });

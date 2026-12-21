@@ -149,7 +149,7 @@ export const StatusProbesCard: React.FC = () => {
       </div>
       <div style={{ marginTop: 12, borderTop: '1px solid var(--ds-border)', paddingTop: 10 }}>
         <Text type="secondary" style={{ fontSize: 12 }}>
-          Obsidian 旧接口已弃用：现行入口在设置的连接器里连接 Obsidian；旧域保留兼容（导入已不可用），新功能不要再走旧接口。
+          Obsidian 旧接口已弃用：现行入口在设置的连接器里连接 Obsidian；旧域保留兼容（笔记导入已接通到作品世界模型），新功能不要再走旧接口。
         </Text>
       </div>
     </Card>

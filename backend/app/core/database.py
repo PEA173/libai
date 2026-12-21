@@ -324,6 +324,9 @@ async def _init_core_tables(db) -> None:
         ("positioning", "TEXT DEFAULT ''"),
         ("source_incubation_id", "TEXT DEFAULT ''"),
         ("source_incubation_final_id", "TEXT DEFAULT ''"),
+        # 封面上传/本地生成/列表自愈都读写 novels.cover_url，建表却漏了这列
+        # → generate-local-cover 500「no such column: cover_url」（质量环 P0-4）
+        ("cover_url", "TEXT DEFAULT ''"),
     ]:
         cursor = await db.execute("PRAGMA table_info(novels)")
         columns = {row[1] for row in await cursor.fetchall()}
@@ -706,6 +709,7 @@ async def _init_creative_tables(db) -> None:
             linked_entities TEXT DEFAULT '[]',
             sort_order REAL DEFAULT 0,
             auto_extracted BOOLEAN DEFAULT 1,
+            is_turning_point BOOLEAN DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
@@ -741,10 +745,12 @@ async def _init_creative_tables(db) -> None:
     """)
 
     # 物品轨迹表（事实核查引擎第5类MCP资源：记录物品持有者/位置/状态演变）
+    # item_id 关联 items.id（改名不断链）；旧行 item_id 为 NULL 时按 item_name 兜底匹配。
     await db.execute("""
         CREATE TABLE IF NOT EXISTS item_trajectories (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             novel_id TEXT NOT NULL,
+            item_id INTEGER,
             item_name TEXT NOT NULL,
             description TEXT DEFAULT '',
             current_holder TEXT DEFAULT '',
@@ -2897,6 +2903,17 @@ async def run_schema_migrations() -> None:
                 except Exception as e:
                     logger.warning(f"[Schema 迁移] timeline_events 添加 {col} 失败: {e}")
 
+        # world_timeline_events 表：关键转折标记（时间线横轴手动标/取消）
+        wte_cols = await get_columns("world_timeline_events")
+        if wte_cols and "is_turning_point" not in wte_cols:
+            try:
+                await db.execute(
+                    "ALTER TABLE world_timeline_events ADD COLUMN is_turning_point BOOLEAN DEFAULT 0"
+                )
+                logger.info("[Schema 迁移] ✅ world_timeline_events 表添加字段: is_turning_point")
+            except Exception as e:
+                logger.warning(f"[Schema 迁移] world_timeline_events 添加 is_turning_point 失败: {e}")
+
         # review_reports 表：添加 reviewed_content 列（增量审计快照）
         review_cols = await get_columns("review_reports")
         if "reviewed_content" not in review_cols:
@@ -3136,6 +3153,18 @@ async def run_schema_migrations() -> None:
                     logger.info(f"[Schema 迁移] ✅ 废弃表已删除: {obsolete_table}")
                 except Exception as e:
                     logger.warning(f"[Schema 迁移] 删除 {obsolete_table} 失败: {e}")
+
+        # ========== 4. 地图/时间线数据打通（批1统一真源，幂等） ==========
+        # 地理类 world_settings → world_entities(location) 进地图；
+        # world_timeline_events 存量 → timeline_events 真源（判重+标记）。
+        # 失败只告警不阻断启动：端点懒同步还会再跑同一实现。
+        try:
+            from app.services.world_data_unify import unify_world_data
+
+            _unify_stats = await unify_world_data(db)
+            logger.info(f"[Schema 迁移] ✅ 地图/时间线统一真源: {_unify_stats}")
+        except Exception as e:
+            logger.warning(f"[Schema 迁移] 地图/时间线统一真源失败（端点懒同步兜底）: {e}")
 
         await db.commit()
 
@@ -3553,6 +3582,7 @@ async def ensure_item_trajectories_table(db: aiosqlite.Connection) -> None:
         CREATE TABLE IF NOT EXISTS item_trajectories (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             novel_id TEXT NOT NULL,
+            item_id INTEGER,
             item_name TEXT NOT NULL,
             description TEXT DEFAULT '',
             current_holder TEXT DEFAULT '',
@@ -3566,6 +3596,16 @@ async def ensure_item_trajectories_table(db: aiosqlite.Connection) -> None:
             FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE
         )
     """)
+    # 旧库迁移：补 item_id 列（物品改名后轨迹仍按 id 关联，不断链）
+    async with db.execute("PRAGMA table_info(item_trajectories)") as _cur:
+        _cols = {row[1] for row in await _cur.fetchall()}
+    if "item_id" not in _cols:
+        await db.execute("ALTER TABLE item_trajectories ADD COLUMN item_id INTEGER")
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_item_trajectories_item "
+        "ON item_trajectories(novel_id, item_id)"
+    )
+    await db.commit()
 
 
 async def ensure_entity_extraction_state_table(db: aiosqlite.Connection) -> None:

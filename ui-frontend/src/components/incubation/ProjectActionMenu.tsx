@@ -214,7 +214,7 @@ export const ProjectActionMenu: React.FC<ProjectActionMenuProps> = ({
         /* T-213：纯图标控件必须有可读名 —— 悬停提示与无障碍名一起给，且说清里面有什么。 */
         title="更多操作：重命名 / 复制 / 归档 / 转为正式作品 / 删除"
         aria-label="更多操作：重命名 / 复制 / 归档 / 转为正式作品 / 删除"
-        style={{ color: 'var(--ds-text-tertiary)', fontSize: 14 }}
+        style={{ color: 'var(--ds-text-secondary)', fontSize: 16, width: 32, height: 32, border: '1px solid var(--ds-border)', background: 'var(--ds-surface-secondary)', borderRadius: 8 }}
       />
     </Dropdown>
   );

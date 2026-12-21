@@ -369,6 +369,13 @@ class CloudflareTunnelManager:
 
         exe_name = "cloudflared.exe" if os.name == "nt" else "cloudflared"
         repo_root = str(REPO_ROOT)
+        # 可选引擎一键补齐落点（data/engines/cloudflared/）优先于随包/系统
+        data_dir = os.environ.get("LIZUI_DATA_DIR", "").strip() or os.path.join(
+            repo_root, "backend", "data")
+        for _name in (exe_name, "cloudflared.exe"):
+            downloaded = os.path.join(data_dir, "engines", "cloudflared", _name)
+            if os.path.isfile(downloaded):
+                return downloaded
         candidates = [
             os.path.join(repo_root, "bin", exe_name),
             os.path.join(repo_root, "runtime", exe_name),
@@ -467,7 +474,7 @@ class CloudflareTunnelManager:
         """在持锁状态下拉起一个 cloudflared 进程（调用方负责加锁）。"""
         bin_path = self.find_binary()
         if not bin_path:
-            self._error = "未检测到 cloudflared 组件"
+            self._error = "未检测到 cloudflared 组件，可在设置→本地推理引擎→可选引擎一键补齐"
             self._phase = "idle"
             return False
 
@@ -589,7 +596,7 @@ class CloudflareTunnelManager:
     def start_tunnel(self, frontend_port: Optional[int] = None) -> Dict[str, Any]:
         with self._lock:
             if not self.find_binary():
-                self._error = "未检测到 cloudflared 组件"
+                self._error = "未检测到 cloudflared 组件，可在设置→本地推理引擎→可选引擎一键补齐"
                 return {"success": False, "msg": self._error}
 
             if self._running and self._proc and self._proc.poll() is None:

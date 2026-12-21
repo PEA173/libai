@@ -2367,7 +2367,9 @@ async def _generate_creation_trend_impl(
         "data_as_of": latest,
         "issue": latest.replace("-", ""),
         "books_count": len(books),
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        # 日期与 _today_str 同源：当日缓存按 generated_at 日期判定，
+        # 两处各取一次 now 会在跨午夜/时钟口径不一致时把当日版误判跨天重生成
+        "generated_at": f"{_today_str()}T{datetime.now().strftime('%H:%M:%S')}",
         "cached": False,
         "cache_status": "generated",
         "board_fingerprint": fp,

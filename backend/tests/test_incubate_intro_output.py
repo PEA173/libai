@@ -34,7 +34,7 @@ async def _run(raw: str):
         return raw
 
     with patch("app.api.incubate.call_llm", new=AsyncMock(side_effect=fake)):
-        return await generate_stage(GenerateStageRequest(stage="intro", context=_ctx()))
+        return await generate_stage(GenerateStageRequest(stage="intro", context=_ctx(), reasoning_pilot=False))
 
 
 GOOD = (

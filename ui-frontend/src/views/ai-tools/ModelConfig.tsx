@@ -1377,17 +1377,19 @@ export default function ModelConfig() {
       )}
 
       {/* 用量大盘（B11 从设置移来）：默认折叠，设置页「查看用量」跳到这里 */}
-      <details id="usage" open={typeof window !== 'undefined' && window.location.hash === '#usage'} style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
+      {/* 用量折叠 + 本地模型入口并一张卡（原两条全宽横条叠放）；本地入口只留一处（B47） */}
+      <div style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
+      <details id="usage" open={typeof window !== 'undefined' && window.location.hash === '#usage'}>
         <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer', color: 'var(--ds-text-primary)' }}>用量与节省</summary>
         <div style={{ marginTop: 12 }}><TokenSavingsRadar /></div>
       </details>
-      {/* 本地模型入口只留一处（B47）：引擎/推荐/下载在本地推理引擎页，本页只管已接入模型的配置 */}
-      <div style={{ marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
+      <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--ds-border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
         <Text style={{ fontSize: 13, color: 'var(--ds-text-secondary)' }}>本地模型：引擎状态、按显卡推荐与下载都在「本地推理引擎」页。</Text>
         <Space size={8}>
           <Button size="small" onClick={() => setVisibilityModalOpen(true)}>管理在对话中显示的模型</Button>
           <Button size="small" onClick={() => navigate('/settings/local-engine')}>打开本地推理引擎</Button>
         </Space>
+      </div>
       </div>
 
       {/* OpenCode 风格：顶部工具栏与架构视图切换 */}
@@ -1697,7 +1699,7 @@ export default function ModelConfig() {
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(min(560px, 100%), 1fr))',
           gap: 20,
-          alignItems: 'start',
+          alignItems: 'stretch',
         }}>
           {groupedProviders.length === 0 ? (
             <div style={{
@@ -1776,6 +1778,7 @@ export default function ModelConfig() {
                     borderRadius: 'var(--ds-radius-card)',
                     border: '1px solid var(--ds-border)',
                     boxShadow: 'none',
+                    height: '100%',
                   }}
                   styles={{ body: { padding: 20 } }}
                 >
@@ -1783,14 +1786,14 @@ export default function ModelConfig() {
                   <div style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    alignItems: 'center',
+                    alignItems: 'flex-start',
                     marginBottom: 14,
                     flexWrap: 'wrap',
                     gap: 12,
                     borderBottom: '1px solid var(--ds-border)',
                     paddingBottom: 14,
                   }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: '1 1 220px', minWidth: 0 }}>
                       <ProviderAvatar provider={group.provider} size={28} />
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1850,7 +1853,7 @@ export default function ModelConfig() {
                     </div>
 
                     {/* 供应商动作栏 */}
-                    <Space size={8} wrap>
+                    <Space size={8} wrap style={{ marginLeft: 'auto', justifyContent: 'flex-end', flex: '0 1 auto' }}>
                       {(group.provider === 'ollama' || group.provider === 'local') && (
                         <>
                           <Button

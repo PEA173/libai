@@ -86,3 +86,42 @@ async def test_fast_import_executemany():
         async with db.execute("SELECT count(*) FROM chapters WHERE novel_id=?", (test_novel_id,)) as cursor:
             count = (await cursor.fetchone())[0]
             assert count == 50
+
+
+def test_parse_file_to_chapters_epub():
+    """书架严查1：EPUB 按 spine 顺序导入，书名取 dc:title，坏文件明说不静默。"""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+            '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
+            "</rootfiles></container>",
+        )
+        z.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>雾桥夜话</dc:title></metadata>'
+            '<manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>',
+        )
+        for i in (1, 2):
+            z.writestr(
+                f"OEBPS/c{i}.xhtml",
+                f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+                f"<head><title>第{i}章</title></head><body><h1>第{i}章 雾桥{i}</h1>"
+                f"<p>沈砚站在雾桥上，听见河底钟声第{i}次响起，他攥紧了报警回执。</p></body></html>",
+            )
+    chapters, _synopsis, file_title = parse_file_to_chapters(buf.getvalue(), "随便什么名.epub")
+    assert file_title == "雾桥夜话"
+    assert [c["title"] for c in chapters] == ["第1章 雾桥1", "第2章 雾桥2"]
+    assert "报警回执" in chapters[0]["content"]
+
+    with pytest.raises(ValueError):
+        parse_file_to_chapters(b"not a zip", "坏.epub")

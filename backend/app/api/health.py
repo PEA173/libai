@@ -20,7 +20,8 @@ logger = logging.getLogger("health")
 import aiosqlite
 import httpx
 import redis
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from app.middleware.auth import require_destructive_auth
 from pydantic import BaseModel
 
 from app.core.config import settings
@@ -1307,6 +1308,9 @@ async def get_token_usage():
             "data": result["data"],
             "timestamp": result["timestamp"],
             "date": result["date"],
+            "has_data": bool(result.get("has_data")),
+            "request_count": int(result.get("request_count") or 0),
+            "total_tokens": int(result.get("total_tokens") or 0),
         }
     finally:
         await db.close()
@@ -1703,7 +1707,9 @@ async def _repair_cleanup_database_logs() -> dict:
     db = await get_standalone_db()
     try:
         res = await DatabaseMaintenanceService.run_full_maintenance(db, retention_days=30, vacuum=True)
-        return {"success": True, "message": f"日志清理完成，共释放 {res['rotate_stats']['total_deleted']} 条历史日志"}
+        if not res.get("success"):
+            return {"success": False, "message": "日志清理未完全成功（部分表或收缩失败），请到健康诊断「数据库维护」查看明细"}
+        return {"success": True, "message": f"日志清理完成，共清理 {res['rotate_stats']['total_deleted']} 条历史日志"}
     finally:
         await db.close()
 
@@ -2126,21 +2132,34 @@ async def trigger_backup_now(payload: Optional[BackupTriggerRequest] = None):
 class DbMaintenanceRequest(BaseModel):
     retention_days: Optional[int] = 30
     vacuum: Optional[bool] = True
+    # dry_run=True 只预演统计将清多少行；真执行必须 confirm=True（前端确认框）
+    dry_run: Optional[bool] = False
+    confirm: Optional[bool] = False
 
 
-@router.post("/api/health/db/maintenance")
+@router.post("/api/health/db/maintenance",
+             dependencies=[Depends(require_destructive_auth)])
 async def trigger_db_maintenance(payload: Optional[DbMaintenanceRequest] = None):
-    """一键执行数据库日志轮转清理与碎片收缩"""
+    """数据库维护：清旧日志 + 收缩。危险操作挂设备密钥鉴权；
+    真执行须 confirm=True；只清四张日志表的过期行，不删正文/作品数据。"""
     retention_days = payload.retention_days if payload and payload.retention_days else 30
+    retention_days = max(7, min(365, int(retention_days)))
     vacuum = payload.vacuum if payload and payload.vacuum is not None else True
+    dry_run = bool(payload and payload.dry_run)
+    if not dry_run and not (payload and payload.confirm):
+        raise HTTPException(
+            status_code=400,
+            detail="未确认：请先预演将清理的日志行数，确认后再执行")
     from app.core.database import get_standalone_db
     from app.services.database_maintenance_service import DatabaseMaintenanceService
     db = await get_standalone_db()
     try:
         res = await DatabaseMaintenanceService.run_full_maintenance(
-            db, retention_days=retention_days, vacuum=vacuum
+            db, retention_days=retention_days, vacuum=vacuum, dry_run=dry_run
         )
-        return {"code": 0, "message": "success", "data": res}
+        return {"code": 0 if res.get("success") else 500,
+                "message": "success" if res.get("success") else "维护未完全成功，见 data.table_errors / vacuum_stats",
+                "data": res}
     finally:
         await db.close()
 

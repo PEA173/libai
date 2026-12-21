@@ -29,6 +29,8 @@ export interface FromIncubationPayload {
   characters_fields: Record<string, string>;
   outline_fields: Record<string, string>;
   source_texts: string[];
+  /** 短篇成稿分节（导语+各节），后端逐节落章；长篇为空数组 */
+  draft_chapters: Array<{ title: string; content: string }>;
 }
 
 const MAX_TAGS = 8;
@@ -174,5 +176,22 @@ export function incubationToNovelPayload(
     characters_fields: resolveStageFields(project, 'characters'),
     outline_fields: resolveStageFields(project, 'outline'),
     source_texts: sourceTexts,
+    draft_chapters: shortDraftChapters(project),
   };
+}
+
+/** 短篇成稿 → 编辑器章节：导语一章 + 每节一章（标题保留纯数字分节口径） */
+export function shortDraftChapters(
+  project: IncubationProject,
+): Array<{ title: string; content: string }> {
+  const draft = project.ai_content?.short_draft;
+  const sections = [...(draft?.sections ?? [])]
+    .filter((sec) => String(sec?.content ?? '').trim())
+    .sort((a, b) => a.index - b.index);
+  if (sections.length === 0) return [];
+  const lead = String(project.blueprint?.lead || project.blueprint?.intro || draft?.lead || '').trim();
+  const out: Array<{ title: string; content: string }> = [];
+  if (lead) out.push({ title: '导语', content: lead });
+  for (const sec of sections) out.push({ title: String(sec.index), content: String(sec.content).trim() });
+  return out;
 }

@@ -12,6 +12,7 @@ import { ThunderboltOutlined } from '@ant-design/icons';
 import type { IncubationProject } from '@/types/incubation';
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import { diagnoseThesis, type DiagnoseResult } from '@/api/thesis';
+import { aiClient } from '@/api/client';
 import { zhErr } from '@/api/client';
 import { countTitleChars, truncateTitle } from '@/utils/textCount';
 import BusinessDiagnosis, { DiagnosisLoading } from './BusinessDiagnosis';
@@ -35,6 +36,32 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
   const [diagError, setDiagError] = useState('');
   /** 本轮出几条：3/6/12，与后端 TITLE_COUNT_ALLOWED 三档对齐 */
   const [titleCount, setTitleCount] = useState(12);
+  // 40簇线C · 书名读者投票：候选一行一个，虚拟读者（榜池画像）投票排名；
+  // 语料/模型不可用时后端明示 unavailable，不造票。
+  const [voteCandidates, setVoteCandidates] = useState('');
+  const [voting, setVoting] = useState(false);
+  const [voteResult, setVoteResult] = useState<any>(null);
+  const [voteError, setVoteError] = useState('');
+  const handleVote = async () => {
+    const titles = voteCandidates.split('\n').map((t) => t.trim()).filter(Boolean);
+    if (titles.length < 2) { setVoteError('至少填 2 个候选书名（一行一个）再投票'); return; }
+    setVoting(true); setVoteError(''); setVoteResult(null);
+    try {
+      const res: any = await aiClient.post('/incubate/title/vote', {
+        candidates: titles.map((t) => ({ title: t })),
+        brief: { category: project.blueprint.category || project.blueprint.genre || '' },
+        mode: 'title_only',
+      });
+      const data = res?.data ?? res;
+      if (data?.unavailable) {
+        setVoteError(`这次投不了：${data.unavailable.detail || data.unavailable.reason || '投票不可用'}（没有生成任何票数）`);
+      } else {
+        setVoteResult(data);
+      }
+    } catch (e: any) {
+      setVoteError(`投票失败：${e?.message || '请求异常'}（没有生成任何票数）`);
+    } finally { setVoting(false); }
+  };
 
   const titleOptions = useMemo(
     () => ({
@@ -182,7 +209,7 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
             {count} / {maxTitle}
           </span>
           <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-            {isShort ? '推荐 12~22 字，支持第一人称与强冲突直给长标题' : '书名号《》不计入'}
+            {isShort ? '公式 16~25 字：人物关系+核心事件+情绪结果（AI 候选偏离公式不进推荐）' : '书名号《》不计入'}
           </span>
         </div>
         <Input
@@ -254,6 +281,63 @@ export const TitlePanel: React.FC<TitlePanelProps> = ({ project, isDark: _isDark
         <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
           条数会写进提示词并按此截断，不多塞
         </span>
+      </div>
+
+      {/* 书名读者投票（候选纠结时用） */}
+      <div style={{
+        borderRadius: 12, border: '1px solid var(--ds-border)',
+        background: 'var(--ds-surface)', padding: '16px',
+      }}>
+        <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ds-text-primary)', marginBottom: 6 }}>
+          候选书名让读者投票
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', marginBottom: 8 }}>
+          一行一个候选（至少 2 个），虚拟读者按榜单读者画像投票并与本地结构分融合排名；语料或模型不可用时会明说，不会编票数。
+        </div>
+        <Input.TextArea
+          rows={3}
+          value={voteCandidates}
+          onChange={(e) => setVoteCandidates(e.target.value)}
+          placeholder={'候选书名一\n候选书名二\n候选书名三'}
+          aria-label="候选书名（一行一个）"
+        />
+        <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Button loading={voting} onClick={() => void handleVote()} style={{ borderRadius: 8 }}>
+            开始投票
+          </Button>
+          {voteResult?.disclaimer ? (
+            <span style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>{voteResult.disclaimer}</span>
+          ) : null}
+        </div>
+        {voteError ? (
+          <Alert type="warning" showIcon description={voteError}
+            style={{ borderRadius: 8, fontSize: 12.5, marginTop: 8 }} />
+        ) : null}
+        {voteResult?.fusion?.length ? (
+          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {[...voteResult.fusion]
+              .sort((a: any, b: any) => (a.rank ?? 99) - (b.rank ?? 99))
+              .map((f: any, i: number) => (
+                <div key={f.index ?? i} style={{
+                  display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap',
+                  fontSize: 12.5, color: 'var(--ds-text-primary)',
+                }}>
+                  <span style={{ fontWeight: 700 }}>{f.admitted === false ? '已排除' : `第 ${f.rank ?? i + 1} 名`}</span>
+                  <span>{f.title}</span>
+                  <span style={{ color: 'var(--ds-text-secondary)' }}>
+                    {f.votes !== undefined ? `${f.votes} 票` : ''}
+                    {f.final !== undefined && f.final !== null ? ` · 综合分 ${Number(f.final).toFixed(2)}` : ''}
+                    {f.why ? ` · ${f.why}` : ''}
+                  </span>
+                  {f.admitted !== false ? (
+                    <Button size="small" type="link" onClick={() => handleAdopt(f.title)}>
+                      采用这个
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+          </div>
+        ) : null}
       </div>
 
       {diagnosing && <DiagnosisLoading isDark={_isDark} />}

@@ -1169,7 +1169,7 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
               <Spin size="small" />
             </div>
           ) : records.length === 0 && !running ? (
-            <div style={{ padding: '28px 12px', textAlign: 'center', color: 'var(--ds-text-tertiary)', fontSize: 12 }}>
+            <div style={{ padding: '28px 12px', textAlign: 'center', color: 'var(--ds-text-tertiary)', fontSize: 12, minHeight: 260, display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1.7 }}>
               暂无历史解读记录，开始第一次跨榜解读后会自动保存在这里。
             </div>
           ) : (
@@ -1269,7 +1269,8 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
           /* ===== 模式 1：新的解读（跨平台多榜选榜配置） ===== */
           <div
             style={{
-              maxWidth: 820,
+              /* 边角批1 第11项：配置卡放宽吃掉右侧空白（820→980），下半屏不再整片空 */
+              maxWidth: 980,
               margin: '0 auto',
               background: 'var(--ds-surface)',
               border: '1px solid var(--ds-border)',
@@ -1546,7 +1547,7 @@ export const MultiBoardInsightModal: React.FC<MultiBoardInsightModalProps> = ({
                   maxCount={4}
                   maxTagCount="responsive"
                   size="small"
-                  style={{ minWidth: 260, maxWidth: 460 }}
+                  style={{ width: selectedModels.length <= 1 ? 212 : selectedModels.length === 2 ? 330 : 460, maxWidth: '100%' }}
                   value={selectedModels}
                   placeholder="默认使用当前模型（可多选最多 4 个联合解读）"
                   allowClear

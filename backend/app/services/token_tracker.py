@@ -16,6 +16,92 @@ _GENERIC_PROVIDERS = frozenset({
 })
 
 
+def parse_usage_tokens(usage) -> Dict[str, int]:
+    """各家 usage 形状 → {prompt_tokens, completion_tokens, cached_tokens, total_tokens}。
+
+    全仓唯一口径（DSH step_end / OpenAI 兼容流式与非流式 / Anthropic / Gemini 共用）：
+    此前各路径手写解析字段名，snake_case、input_tokens、usageMetadata 等形状
+    解析不到就记 0 或整段不记，底栏显示假 0（2026-12-20）。
+    - pi-ai 的 inputTokens 是未命中输入；total 大于 input+output 且带 cache 时
+      总输入补 cacheRead/Write（与原 normalize_step_usage 一致）。
+    - OpenAI 的 prompt_tokens 已含 cached（prompt_tokens_details.cached_tokens），
+      不重复补。
+    - 只有 total、没有 in/out 拆分时 prompt=total 保总量真实（拆分未知不编造）。
+    """
+    zero = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "total_tokens": 0}
+    if not isinstance(usage, dict):
+        return dict(zero)
+    # Gemini 原生 usageMetadata / 个别网关把 usage 再套一层
+    for nest_key in ("usageMetadata", "usage_metadata", "usage"):
+        nested = usage.get(nest_key)
+        if isinstance(nested, dict) and nested:
+            merged = {**nested, **{k: v for k, v in usage.items() if k != nest_key}}
+            return parse_usage_tokens(merged)
+
+    def _int(*keys: str) -> int:
+        for key in keys:
+            try:
+                value = int(float(usage.get(key) or 0))
+            except (TypeError, ValueError):
+                value = 0
+            if value:
+                return value
+        return 0
+
+    def _detail_int(*detail_keys: str) -> int:
+        for detail_key in ("prompt_tokens_details", "input_tokens_details"):
+            details = usage.get(detail_key)
+            if isinstance(details, dict):
+                for sub_key in detail_keys:
+                    try:
+                        value = int(float(details.get(sub_key) or 0))
+                    except (TypeError, ValueError):
+                        value = 0
+                    if value:
+                        return value
+        return 0
+
+    raw_in = _int(
+        "inputTokens", "prompt_tokens", "input_tokens", "promptTokens",
+        "promptTokenCount", "inputTokenCount", "prompt_token_count",
+        "input_token_count", "input",
+    )
+    raw_out = _int(
+        "outputTokens", "completion_tokens", "output_tokens", "completionTokens",
+        "candidatesTokenCount", "outputTokenCount", "completion_token_count",
+        "output_token_count", "output",
+    )
+    cache_r = _int(
+        "cacheReadTokens", "cacheRead", "cached_tokens", "cache_read_tokens",
+        "cacheReadInputTokens", "cache_read_input_tokens",
+        "prompt_cache_hit_tokens", "cachedContentTokenCount",
+    ) or _detail_int("cached_tokens", "cache_read_tokens", "cache_read_input_tokens")
+    cache_w = _int(
+        "cacheWriteTokens", "cacheWrite", "cache_write_tokens",
+        "cacheCreationInputTokens", "cache_creation_input_tokens",
+    )
+    raw_total = _int("totalTokens", "total_tokens", "totalTokenCount", "total_token_count")
+    # Anthropic / pi-ai 口径：input 不含 cache；OpenAI prompt_tokens 已含 cached。
+    # 靠 total 对账区分：total > in+out 且带 cache ⇒ in 未含 cache，补；否则不补。
+    if raw_total > (raw_in + raw_out) and (cache_r > 0 or cache_w > 0):
+        total_in = raw_in + cache_r + cache_w
+    elif cache_w > 0 and not raw_total:
+        # 无 total 对账时 cache_creation 只出现在 Anthropic 口径，必补；
+        # cache_read 在 OpenAI 口径已含在 prompt 里，不补（防双记）。
+        total_in = raw_in + cache_r + cache_w
+    else:
+        total_in = max(raw_in, cache_r)
+    if total_in <= 0 and raw_out <= 0 and raw_total > 0:
+        total_in = raw_total
+    total = raw_total or (total_in + raw_out)
+    return {
+        "prompt_tokens": total_in,
+        "completion_tokens": raw_out,
+        "cached_tokens": cache_r,
+        "total_tokens": total,
+    }
+
+
 class TokenTrackerService:
     """Token 计量服务"""
 
@@ -265,6 +351,11 @@ class TokenTrackerService:
             "date": beijing_date,
             "timestamp": cls.get_beijing_now_str(),
             "data": data,
+            # 明示「今日有没有记账行」：无行 ≠ 用量 0（可能尚未调用、也可能
+            # 记账没落），前端据此显示「—」而不是假 0（2026-12-20）。
+            "has_data": len(data) > 0,
+            "request_count": sum(int(d.get("request_count") or 0) for d in data),
+            "total_tokens": sum(int(d.get("total_tokens") or 0) for d in data),
         }
 
     @classmethod

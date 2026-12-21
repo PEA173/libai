@@ -18,6 +18,13 @@ from app.models.ranking import _parse_human_readable_number, split_sub_category_
 
 import httpx
 from loguru import logger
+
+# NO_PROXY 含 [::1] 时 httpx 构造期抛 InvalidURL，本模块末尾模块级
+# crawler_manager=CrawlerManager() 会让 ranking 两组路由整组挂不上。
+# 建任何 client 前先清洗（只剔方括号 IPv6 条目，见 proxy_env）。
+from app.core.proxy_env import sanitize_no_proxy_env as _sanitize_no_proxy_env
+
+_sanitize_no_proxy_env()
 from contextlib import asynccontextmanager
 import glob
 

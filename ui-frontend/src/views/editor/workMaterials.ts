@@ -12,14 +12,11 @@
  */
 
 export type MaterialNodeKey =
-  | 'log' // 01 剧情日志（timeline_events + 章节摘要视图）
-  | 'outline' // 02 大纲
-  | 'world' // 03 设定
-  | 'characters' // 04 人物详档
-  | 'body' // 05 正文
-  | 'state' // 06 当前状态
-  | 'quick' // 07 人物速查（与 04 同源视图）
-  | 'foreshadow'; // 08 伏笔
+  | 'outline' // 01 大纲
+  | 'world' // 02 设定
+  | 'characters' // 03 人物（详档+速查合并一节点）
+  | 'state' // 04 当前状态（一账）
+  | 'foreshadow'; // 05 伏笔（唯一住所）
 
 export interface MaterialLeaf {
   id: string;
@@ -31,14 +28,15 @@ export interface MaterialLeaf {
   raw: any;
 }
 
-/** 大纲管理面板的六个 Tab key（与 OutlineManagementPanel tabItems 一致） */
+/** 大纲管理面板的六个 Tab key（与 OutlineManagementPanel tabItems 一致；
+ *  史诗时间线页签已下线，时间线只留时间线抽屉；批5 加设定完整度单一入口） */
 export type OutlinePanelTab =
   | 'outline'
   | 'world'
   | 'character'
   | 'geography'
-  | 'timeline'
-  | 'factions';
+  | 'factions'
+  | 'completeness';
 
 const str = (v: unknown): string => (v === null || v === undefined ? '' : String(v).trim());
 
@@ -86,29 +84,6 @@ export function extractObject(res: unknown): Record<string, any> | null {
 
 /* ==================== per-type 归一化 ==================== */
 
-const IMPORTANCE_LABEL: Record<string, string> = {
-  critical: '核心',
-  high: '重要',
-  normal: '普通',
-  medium: '普通',
-  low: '次要',
-  minor: '次要',
-};
-
-export function normalizeTimelineLeaf(raw: any): MaterialLeaf {
-  const chapter = str(raw?.chapter);
-  return {
-    id: str(raw?.id),
-    label: str(raw?.title) || str(raw?.name) || '未命名事件',
-    meta: joinMeta([
-      str(raw?.timeLabel) || str(raw?.time_label),
-      chapter ? (chapter.startsWith('第') ? chapter : `第${chapter}章`) : '',
-      IMPORTANCE_LABEL[str(raw?.importance)] || '',
-    ]),
-    detail: str(raw?.description) || str(raw?.content),
-    raw,
-  };
-}
 
 export function normalizeOutlineLeaf(raw: any, currentChapterId?: string): MaterialLeaf {
   const range = str(raw?.chapter_range) || str(raw?.chapterRange);
@@ -234,6 +209,10 @@ export interface PanelItem {
   tags?: string;
   chapter_range?: string;
   order?: number;
+  /** 来源表标记：世界观页混排 world/item，改/删按此分发（不按页签猜） */
+  panelKind?: 'outline' | 'world' | 'character' | 'item';
+  owner_id?: string;
+  location_id?: string;
   [key: string]: any;
 }
 
@@ -244,7 +223,7 @@ export interface PanelItem {
  * 编辑提交时由面板按 tab 映射回后端字段名。
  */
 export function normalizePanelItem(
-  kind: 'outline' | 'world' | 'character' | 'timeline' | 'item',
+  kind: 'outline' | 'world' | 'character' | 'item',
   raw: any,
 ): PanelItem {
   const base: PanelItem = {
@@ -252,6 +231,7 @@ export function normalizePanelItem(
     id: str(raw?.id),
     title: '',
     content: '',
+    panelKind: kind,
   };
   switch (kind) {
     case 'character':
@@ -268,10 +248,9 @@ export function normalizePanelItem(
       base.title = str(raw?.name) || str(raw?.title);
       base.content = str(raw?.effect) || str(raw?.description) || str(raw?.content);
       base.category = str(raw?.category) || '神兵至宝';
-      break;
-    case 'timeline':
-      base.title = str(raw?.title) || str(raw?.name);
-      base.content = str(raw?.description) || str(raw?.content);
+      // items/list 返回 camelCase（ownerId/locationId），统一回 snake 供表单/轨迹用
+      base.owner_id = str(raw?.owner_id) || str(raw?.ownerId);
+      base.location_id = str(raw?.location_id) || str(raw?.locationId);
       break;
     default: // outline
       base.title = str(raw?.title) || str(raw?.name);

@@ -39,8 +39,17 @@ describe('P0-1 切章守卫与标题版本', () => {
     expect(editorSrc).toContain('发现未保存到服务端的本地草稿');
     expect(editorSrc).toContain('_offlineModified');
   });
+  it('标题一行式：章号弹窗保留 + 章名输入 + 字数/30 计数，超30不截断', () => {
+    expect(editorSrc).toContain('ds-chapter-title-row');
+    expect(editorSrc).toContain('data-testid="chapter-title-count"');
+    expect(editorSrc).toContain('{displayChapterTitle.length}/30');
+    expect(editorSrc).toContain('placeholder="请输入标题"');
+    // 章号仍点开移动弹窗
+    expect(editorSrc).toContain('移动到第');
+    expect(editorSrc).not.toContain('maxLength={30}');
+  });
   it('标题改动 bump 内容版本', () => {
-    const titleBlock = editorSrc.slice(editorSrc.indexOf('placeholder="给这一章起个名字"') - 800, editorSrc.indexOf('placeholder="给这一章起个名字"'));
+    const titleBlock = editorSrc.slice(editorSrc.indexOf('placeholder="请输入标题"') - 800, editorSrc.indexOf('placeholder="请输入标题"'));
     expect(titleBlock).toContain('notifyContentChanged()');
   });
 });

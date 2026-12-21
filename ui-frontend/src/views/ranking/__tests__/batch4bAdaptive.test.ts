@@ -36,7 +36,10 @@ describe('批4B 自适应接线', () => {
     const s = read('views/ranking/Ranking.tsx');
     expect(s).toContain("data.stale_reason === 'stale_snapshot'");
     expect(s).toContain('autoSyncTriedRef');
-    expect(s).not.toContain("stale_reason === 'fetch_failed'");
+    // fetch_failed 只进过期横幅文案（质量环 P0-3），不进自动同步条件
+    const autoSyncStart = s.indexOf('!forceRefresh && data.stale === true');
+    const autoSyncBlock = s.slice(autoSyncStart, s.indexOf('triggerLiveSync(selectedPlatformId)', autoSyncStart));
+    expect(autoSyncBlock).not.toContain('fetch_failed');
   });
   it('跨平台样本不足自动同步所需平台', () => {
     const s = read('views/ranking/CrossPlatformIPModal.tsx');

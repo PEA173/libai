@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { usePageCapability } from '../../hooks/usePageCapability';
+import { useScreenRegistration } from '../../stores/useScreenRegistryStore';
 import {
   Typography,
   Card,
@@ -26,11 +27,11 @@ import { ShortcutsSection } from './ShortcutsSection';
 import HealthDiagnostic from './HealthDiagnostic';
 import AboutAndUpdateSection from './AboutAndUpdateSection';
 import { MCPSettingsSection } from './MCPSettingsSection';
-import { PluginsSettingsSection } from '../plugins/Plugins';
 import { AgentSecuritySettings } from './AgentSecuritySettings';
 import ArisSettingsSection from './ArisSettingsSection';
 import { MobileSyncSection } from './MobileSyncSection';
 import { BrowserDataSection } from './BrowserDataSection';
+import { BrowserExtensionsSection } from './BrowserExtensionsSection';
 import { SettingsTransferSection } from './SettingsTransferSection';
 import { WorkspaceRootSection } from '../../components/settings/WorkspaceRootSection';
 import { DownloadExportSettingsSection } from './DownloadExportSettingsSection';
@@ -51,7 +52,14 @@ function getStyles() {
   return {
     container: {
       padding: 24,
-      minHeight: '100%',
+      /* 独立滚动窗格（2026-12-20 用户截图）：整页定高，左栏与主区各自滚动，
+         主区上下滑时左栏纹丝不动。此前左栏 sticky 吸顶，吸住前会先随主区
+         滑一段（页头高度），看起来就是「左侧栏跟着滑动」。 */
+      height: '100%',
+      minHeight: 0,
+      display: 'flex',
+      flexDirection: 'column' as const,
+      overflow: 'hidden',
       background: 'var(--ds-canvas-secondary)',
       /* 全宽（2026-12-19 用户红圈留白）：不设内容列上限，左右只留 padding */
       width: '100%',
@@ -59,6 +67,7 @@ function getStyles() {
     },
     header: {
       marginBottom: 16,
+      flexShrink: 0,
     },
     titleRow: {
       display: 'flex',
@@ -133,10 +142,22 @@ export default function Settings() {
    */
   const rawTab = searchParams.get('tab');
   const activeTab = normalizeSettingsTab(rawTab);
-  // F1/旧深链 tab=shortcuts|fonts 落通用页后滚到对应卡，不停在页顶让人自己找
+  // 旧深链 tab=models（命令面板曾误指）：模型配置是独立页，不许静默落通用
   useEffect(() => {
-    if (rawTab !== 'shortcuts' && rawTab !== 'fonts') return;
-    const id = rawTab === 'shortcuts' ? 'settings-shortcuts' : 'settings-fonts';
+    if (rawTab === 'models') navigate('/ai/models', { replace: true });
+    // 插件单一入口：旧深链 ?tab=plugins 跳独立插件页，不在设置里重复挂载
+    if (rawTab === 'plugins') navigate('/plugins', { replace: true });
+  }, [rawTab, navigate]);
+  // F1/旧深链 tab=shortcuts|fonts 落通用页后滚到对应卡，不停在页顶让人自己找
+  // tab=extensions 同理：浏览器工具栏的扩展管理入口直达扩展区
+  useEffect(() => {
+    if (rawTab !== 'shortcuts' && rawTab !== 'fonts' && rawTab !== 'extensions') return;
+    const id =
+      rawTab === 'shortcuts'
+        ? 'settings-shortcuts'
+        : rawTab === 'fonts'
+          ? 'settings-fonts'
+          : 'settings-extensions';
     const t = window.setTimeout(() => {
       document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
@@ -148,6 +169,7 @@ export default function Settings() {
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [autostartLoading, setAutostartLoading] = useState(false);
   const [autostartSupported, setAutostartSupported] = useState(true);
+  const [autostartLoadFailed, setAutostartLoadFailed] = useState(false);
   const [closeToTray, setCloseToTray] = useState(true);
 
   useEffect(() => {
@@ -164,18 +186,25 @@ export default function Settings() {
     }
     client.get('/settings/autostart').then((res: any) => {
       const data = res?.data ?? res;
-      if (data) {
+      if (data && typeof data.enabled === 'boolean') {
         setAutostartEnabled(!!data.enabled);
         setAutostartSupported(data.supported !== false);
+        setAutostartLoadFailed(false);
+      } else {
+        setAutostartLoadFailed(true);
       }
     }).catch((err: unknown) => {
       console.warn('[Settings] 读取开机自启动状态失败:', err);
+      setAutostartLoadFailed(true);
     });
   }, []);
 
   const handleToggleCloseToTray = useCallback(async (checked: boolean) => {
     const shellBridge = (window as any).__LIZUI_SHELL__;
-    if (typeof shellBridge?.setCloseToTray !== 'function') return;
+    if (typeof shellBridge?.setCloseToTray !== 'function') {
+      message.warning('后台运行只在梨白桌面版可用，网页版改不了');
+      return;
+    }
     try {
       const res = await shellBridge.setCloseToTray(checked);
       setCloseToTray(Boolean(res?.enabled ?? checked));
@@ -223,9 +252,11 @@ export default function Settings() {
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
           <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>开机自启动</Text>
-          <SettingDesc text={autostartSupported ? '系统启动时自动打开软件主界面' : '当前系统不支持开机自启动'} />
+          <SettingDesc text={autostartLoadFailed ? '开机自启动状态没读到，下方开关不作数，请刷新页面重试' : autostartSupported ? '系统启动时自动打开软件主界面' : '当前系统不支持开机自启动'} />
         </div>
-        {autostartSupported ? (
+        {autostartLoadFailed ? (
+          <Tag color="error">没读到</Tag>
+        ) : autostartSupported ? (
           <Switch
             checked={autostartEnabled}
             onChange={handleToggleAutostart}
@@ -236,22 +267,26 @@ export default function Settings() {
           <Tag color="default">不支持</Tag>
         )}
       </div>
-      {typeof (window as any).__LIZUI_SHELL__?.getCloseToTray === 'function' && (
-        <>
-          <Divider style={styles.divider} />
-          <div style={styles.settingRow}>
-            <div style={styles.settingLabel}>
-              <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>后台运行（系统托盘）</Text>
-              <SettingDesc text="关闭窗口时退到电脑右下角系统托盘继续后台运行，点击托盘图标可随时唤回" />
-            </div>
+      <>
+        <Divider style={styles.divider} />
+        <div style={styles.settingRow}>
+          <div style={styles.settingLabel}>
+            <Text style={{ color: 'var(--ds-text-primary)', display: 'block' }}>后台运行（系统托盘）</Text>
+            <SettingDesc text={typeof (window as any).__LIZUI_SHELL__?.getCloseToTray === 'function'
+              ? '关闭窗口时退到电脑右下角系统托盘继续后台运行，点击托盘图标可随时唤回'
+              : '只在梨白桌面版可用：你现在是网页版，这里改不了；打开桌面版再到这一项设置'} />
+          </div>
+          {typeof (window as any).__LIZUI_SHELL__?.getCloseToTray === 'function' ? (
             <Switch
               checked={closeToTray}
               onChange={handleToggleCloseToTray}
               aria-label="切换关闭窗口时后台运行"
             />
-          </div>
-        </>
-      )}
+          ) : (
+            <Tag color="default">桌面版可用</Tag>
+          )}
+        </div>
+      </>
       <Divider style={styles.divider} />
       <div style={styles.settingRow}>
         <div style={styles.settingLabel}>
@@ -374,6 +409,13 @@ export default function Settings() {
               <div style={{ marginTop: 12 }}><BrowserDataSection /></div>
             </details>
           </div>
+          {/* 浏览器扩展：紧挨浏览数据（同属内置浏览器）；工具栏入口 ?tab=extensions 直达并展开 */}
+          <div style={{ marginTop: 16 }} id="settings-extensions">
+            <details open={typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'extensions'}>
+              <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--ds-text-primary)', padding: '4px 0' }}>浏览器扩展（翻译 / 阅读模式 / 网页剪藏）</summary>
+              <div style={{ marginTop: 12 }}><BrowserExtensionsSection /></div>
+            </details>
+          </div>
           {/* T-476 · D1-8：偏好只活在 localStorage 时换机就全丢，这里给一条落盘/搬家的路 */}
           <div style={{ marginTop: 16 }}>
             <details>
@@ -428,10 +470,6 @@ export default function Settings() {
       children: <MCPSettingsSection />,
     },
     {
-      key: 'plugins',
-      children: <PluginsSettingsSection />,
-    },
-    {
       key: 'health',
       children: <HealthDiagnostic embedded />,
     },
@@ -448,6 +486,8 @@ export default function Settings() {
   const activeSection = tabItems.find((t) => t.key === activeTab) ?? tabItems[0];
 
   const sectionLabel = settingsSectionLabel(activeTab);
+  // Aris 画面登记：在设置哪个分区
+  useScreenRegistration('settings-section', { label: '设置分区', detail: sectionLabel });
   return (
     <div style={styles.container}>
       {/* 页头（P1-1）：标题是当前分区名，「系统设置」降为面包屑，不再 17 页同名 */}
@@ -462,14 +502,14 @@ export default function Settings() {
 
       {/* 批3：分区导航迁入设置页内左列（左栏纯导航后上下文区取消）；
           分组与分区清单仍是 settingsNavGroups/settingsNav 唯一真源。 */}
-      <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
+      <div style={{ display: 'flex', gap: 20, alignItems: 'stretch', flex: 1, minHeight: 0 }}>
         <nav
           aria-label="设置导航"
           data-nav="settings-sections"
           style={{
-            width: 208, flexShrink: 0, position: 'sticky', top: 16,
+            width: 208, flexShrink: 0, minHeight: 0,
             display: 'flex', flexDirection: 'column', gap: 2,
-            maxHeight: 'calc(100vh - 160px)', overflowY: 'auto',
+            overflowY: 'auto', scrollbarGutter: 'stable',
           }}
         >
           {SETTINGS_NAV_GROUPS.map((group) => {
@@ -508,7 +548,10 @@ export default function Settings() {
             );
           })}
         </nav>
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div
+          data-settings-content
+          style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable' }}
+        >
           {activeSection.children}
         </div>
       </div>

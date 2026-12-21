@@ -2,29 +2,29 @@
  * ExportModal.tsx
  * 编辑器「导出」面板（V23 三段式信息架构）
  *
- * 1. 导出内容：卡片式单选 —— 设定集 Bible / 分析数据包 .air / 可读分析报告 .md
- * 2. 配置区（随内容联动）：设定集 → 模板 + 模块多选（按分组）+ 格式 + 章节范围；数据包 → 说明
+ * 1. 导出内容：卡片式单选 —— 正文排版 / 投稿包 / 建书包 / 设定集 / 整书备份
+ *    （2026-12-20 菜单合并线A：wiki/air/report 三类无入口分支与完本终审死按钮已删，
+ *     旧偏好残留 kind 值由 pickEnum 白名单回落 manuscript）
+ * 2. 配置区（随内容联动）：设定集 → 模板 + 模块多选（按分组）+ 格式 + 章节范围
  * 3. 导出位置（路径管理）：当前导出根目录（可编辑保存）+ 导出后文件列表（下载/打包zip/打开目录）
  *    底部「导出记录」子页签：历史记录 + 重新下载 / 打包
  *
  * 后端端点（/api/reader 前缀）：
  *   GET/PUT /settings/export-root                查看/修改导出根目录
  *   POST /novels/{id}/series-bible/export        设定集导出（save_to_disk=true 落盘）
- *   GET  /novels/{id}/export?format=air|markdown 数据包/报告导出（save_to_disk=true 落盘）
  *   GET  /novels/{id}/export/records             导出历史
  *   POST /export/records/{rid}/download          单文件下载
  *   POST /export/records/zip                     选定记录打包 zip
  *   POST /novels/{id}/export/zip                 全书导出打包 zip
  *   POST /novels/{id}/export/open-dir            打开本地导出目录
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Tabs, Radio, InputNumber, Checkbox, Button, Table, Space, Tag, Typography, App as AntdApp, Tooltip, Empty, Input, Switch, Select } from 'antd';
 import {
   DownloadOutlined,
   FolderOpenOutlined,
   FileZipOutlined,
   FileTextOutlined,
-  DatabaseOutlined,
   BookOutlined,
   ReloadOutlined,
   CheckCircleOutlined,
@@ -39,12 +39,36 @@ import { analyzeLocalProseMetrics } from '../../utils/localProseMetrics';
 import { runOfficialHardChecks } from '../../utils/officialHardChecks';
 import { useNovelStore } from '../../stores/useNovelStore';
 import BookPackChecks, { type PackagingIssue, type VerificationMilestone } from './BookPackChecks';
+import { writeClipboardText } from '@/components/ai/messageClipboard';
 
 const { Text } = Typography;
 
+/* 本文件全部走原生 fetch（绕过 axios 60s 超时）：后端一卡请求就无限挂，
+   按钮转圈到天荒地老 = 假死。统一加超时（导出类 180s、其余 30s），
+   超时抛可读错误；导出主请求另可由用户取消。 */
+export async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = 30_000,
+): Promise<Response> {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal;
+  try {
+    return await fetch(input, { ...init, signal });
+  } catch (e: any) {
+    if (timeoutSignal.aborted && !init.signal?.aborted) {
+      throw new Error(`请求超过 ${Math.round(timeoutMs / 1000)} 秒未返回，已自动停止等待，可重试`);
+    }
+    throw e;
+  }
+}
+const EXPORT_TIMEOUT_MS = 180_000;
+
 /* ========== 导出内容卡片定义 ========== */
 
-type ExportKind = 'manuscript' | 'submission_zip' | 'book_pack' | 'wiki' | 'bible' | 'air' | 'report' | 'archive';
+type ExportKind = 'manuscript' | 'submission_zip' | 'book_pack' | 'bible' | 'archive';
 
 const EXPORT_KINDS: Array<{
   key: ExportKind;
@@ -74,13 +98,13 @@ const EXPORT_KINDS: Array<{
     key: 'bible',
     icon: <BookOutlined />,
     title: '设定集与分析报告',
-    desc: '导出人物档案、关系网、世界观与时间线（支持 Word/Markdown/PDF，亦可在下方一键切为离线设定网页 .html 或分析报告 .md）。',
+    desc: '导出人物档案、关系网、世界观与时间线（支持 Word/Markdown/PDF/Excel/JSON）。',
   },
   {
     key: 'archive',
     icon: <SafetyCertificateOutlined />,
-    title: '整书完整备份（.lzhbook / .air）',
-    desc: '离线完整备份全书正文、大纲、人物与关系网，支持换电脑完整还原（亦可切为 .air 分析迁移包）。',
+    title: '整书完整备份（.lzhbook）',
+    desc: '离线完整备份全书正文、大纲、人物与关系网，支持换电脑完整还原。',
   },
 ];
 
@@ -120,7 +144,7 @@ const BIBLE_FORMATS = [
 interface ExportRecord {
   id: number;
   novel_id: string;
-  export_type: string; // bible | air | report | data
+  export_type: string; // 历史记录类型（含已下线的 air/report，仅展示标签）
   filename: string;
   filepath: string;
   size_bytes: number;
@@ -172,9 +196,10 @@ interface ExportModalProps {
   /** reader 库小说 id（bridge-{创作小说id}） */
   readerNovelId: string;
   novelTitle: string;
+  /** 导出前先保存未保存改动（读后端正文的导出不先保存会导出旧版）；抛错=取消导出 */
+  onBeforeExport?: () => Promise<void>;
   isDark: boolean;
   theme: ThemeColors;
-  onOpenCulminationAudit?: () => void;
 }
 
 export default function ExportModal({
@@ -183,9 +208,9 @@ export default function ExportModal({
   novelId,
   readerNovelId,
   novelTitle,
+  onBeforeExport,
   isDark,
   theme: THEME,
-  onOpenCulminationAudit,
 }: ExportModalProps) {
   const { message: appMessage, modal: appModal } = AntdApp.useApp();
   const storeChapters = useNovelStore((s) => s.chapters);
@@ -199,6 +224,7 @@ export default function ExportModal({
     synopsis_checks?: Array<{ synopsis_index: number; opening_consistency?: string; issues?: Array<{ level: string; rule: string; evidence: string; fix: string }> }>;
     missing_evidence?: string[];
     source?: string;
+    generation_error?: string | null;
     excerpt_included?: boolean;
     packaging_checks?: PackagingIssue[];
     cover_checklist?: string[];
@@ -208,27 +234,36 @@ export default function ExportModal({
   const [bookPackPlatform, setBookPackPlatform] = useState(() => exportPrefs0.bookPackPlatform || 'unknown');
   const [bookPackAuthorStage, setBookPackAuthorStage] = useState(() => exportPrefs0.bookPackAuthorStage || 'new');
   const [bookPackExcerptPreview, setBookPackExcerptPreview] = useState<string | null>(null);
+  const [bookPackError, setBookPackError] = useState<string>('');
   // 切书/重开弹窗清掉上一本的预览与结果，避免界面残留误读
   useEffect(() => {
     if (!open) return;
     setBookPackExcerptPreview(null);
     setBookPackResult(null);
+    setBookPackError('');
     setBookPackIncludeExcerpt(false);
   }, [open, novelId, readerNovelId]);
   const loadBookPackExcerptPreview = async () => {
     const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
     if (!rawId) return;
     try {
-      const res = await fetch(`/api/book/novels/${rawId}/book-pack/excerpt-preview`);
+      const res = await fetchWithTimeout(`/api/book/novels/${rawId}/book-pack/excerpt-preview`);
       const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        // 失败明示，不许把接口 500 显示成「前 3 章暂无正文」（质量环 P0-4）
+        setBookPackExcerptPreview(null);
+        setBookPackError(`正文节选预览失败（${res.status}）：${body?.detail || body?.msg || body?.message || '后端未返回原因'}`);
+        return;
+      }
       setBookPackExcerptPreview(body?.data?.excerpt ?? '');
-    } catch {
-      setBookPackExcerptPreview('');
+    } catch (e) {
+      setBookPackExcerptPreview(null);
+      setBookPackError(`正文节选预览失败：${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
   /* ---- 导出内容（默认首选正文排版导出） ---- */
-  const [kind, setKind] = useState<ExportKind>(() => pickEnum(exportPrefs0.kind, ['manuscript', 'submission_zip', 'book_pack', 'wiki', 'bible', 'air', 'report', 'archive'] as const, 'manuscript'));
+  const [kind, setKind] = useState<ExportKind>(() => pickEnum(exportPrefs0.kind, ['manuscript', 'submission_zip', 'book_pack', 'bible', 'archive'] as const, 'manuscript'));
 
   /* ---- 正文排版配置 ---- */
   const [manuscriptFormat, setManuscriptFormat] = useState<'docx' | 'txt' | 'md' | 'epub'>(() => pickEnum(exportPrefs0.manuscriptFormat, ['docx', 'txt', 'md', 'epub'] as const, 'docx'));
@@ -261,9 +296,19 @@ export default function ExportModal({
   const [exportAll, setExportAll] = useState(false);
   const [totalChapters, setTotalChapters] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [exportElapsed, setExportElapsed] = useState(0);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const [recordBusy, setRecordBusy] = useState(false);
+  useEffect(() => {
+    if (!exporting) { setExportElapsed(0); return; }
+    const start = Date.now();
+    const t = window.setInterval(() => setExportElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(t);
+  }, [exporting]);
 
   /* ---- 导出位置（路径管理） ---- */
   const [exportRoot, setExportRoot] = useState('');
+  const [exportRootIsDefault, setExportRootIsDefault] = useState(false);
   const [rootDraft, setRootDraft] = useState('');
   const [records, setRecords] = useState<ExportRecord[]>([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
@@ -271,12 +316,14 @@ export default function ExportModal({
 
   const loadRoot = useCallback(async () => {
     try {
-      const res = await fetch('/api/reader/settings/export-root');
+      const res = await fetchWithTimeout('/api/reader/settings/export-root');
       if (!res.ok) throw new Error(`查询导出目录失败: ${res.status}`);
       const data = await res.json();
       const root = data?.root || '';
       setExportRoot(root);
-      setRootDraft(root);
+      setExportRootIsDefault(data?.is_default === true);
+      // 默认目录不把服务器绝对路径填进输入框；留空=默认，用户自设才显示其路径
+      setRootDraft(data?.is_default === true ? '' : root);
     } catch (e) {
       console.warn('[export] 查询导出根目录失败:', e);
     }
@@ -286,7 +333,7 @@ export default function ExportModal({
     if (!readerNovelId) return;
     setRecordsLoading(true);
     try {
-      const res = await fetch(`/api/reader/novels/${readerNovelId}/export/records`);
+      const res = await fetchWithTimeout(`/api/reader/novels/${readerNovelId}/export/records`);
       if (!res.ok) throw new Error(`查询导出记录失败: ${res.status}`);
       const data = await res.json();
       setRecords(Array.isArray(data?.records) ? data.records : []);
@@ -323,7 +370,7 @@ export default function ExportModal({
 
   useEffect(() => {
     if (!open) return;
-    if (!readerNovelId && (kind === 'bible' || kind === 'air' || kind === 'report')) {
+    if (!readerNovelId && kind === 'bible') {
       setKind('manuscript');
     }
     setExporting(false);
@@ -341,7 +388,7 @@ export default function ExportModal({
       return;
     }
     try {
-      const res = await fetch('/api/reader/settings/export-root', {
+      const res = await fetchWithTimeout('/api/reader/settings/export-root', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ root: value }),
@@ -352,7 +399,8 @@ export default function ExportModal({
       }
       const data = await res.json();
       setExportRoot(data?.root || value);
-      setRootDraft(data?.root || value);
+      setExportRootIsDefault(data?.is_default === true);
+      setRootDraft(data?.is_default === true ? '' : (data?.root || value));
       appMessage.success('导出根目录已更新');
     } catch (e) {
       appMessage.error(e instanceof Error ? e.message : '保存导出根目录失败');
@@ -362,26 +410,33 @@ export default function ExportModal({
   /* ---- 执行导出（写入后端目录 + 落记录） ---- */
   const executeExport = async () => {
     const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
-    if (kind === 'manuscript' || kind === 'submission_zip' || kind === 'book_pack' || kind === 'archive' || kind === 'wiki') {
+    if (kind !== 'bible') {
       if (!rawId) {
         appMessage.warning('未识别到当前作品 ID，无法导出');
         return;
       }
     } else if (!readerNovelId) {
-      appMessage.warning('该导出类型需先完成作品分析桥接，或请切换为「正文排版导出 / 投稿资料包 / 离线设定集 Wiki / 容灾快照」');
+      appMessage.warning('设定集导出需先完成作品分析桥接，或请切换为「正文排版导出 / 投稿资料包 / 整书备份」');
       return;
     }
+    if (exporting) return;
+    const abort = new AbortController();
+    exportAbortRef.current = abort;
     setExporting(true);
     try {
       if (kind === 'book_pack') {
-        const res = await fetch(`/api/book/novels/${rawId}/book-pack`, {
+        setBookPackError('');
+        const res = await fetchWithTimeout(`/api/book/novels/${rawId}/book-pack`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ mode: bookPackMode, include_excerpt: bookPackIncludeExcerpt, platform: bookPackPlatform, author_stage: bookPackAuthorStage }),
-        });
+          signal: abort.signal,
+        }, EXPORT_TIMEOUT_MS);
         if (!res.ok) {
           const body = await res.json().catch(() => null);
-          throw new Error(body?.detail ?? `一键建书包生成失败: ${res.status}`);
+          const reason = body?.detail || body?.msg || body?.message || '后端未返回原因';
+          setBookPackError(`一键建书包生成失败（${res.status}）：${reason}。未生成任何书名/简介，请修复后重试。`);
+          throw new Error(`一键建书包生成失败（${res.status}）：${reason}`);
         }
         const body = await res.json();
         const data = body?.data;
@@ -394,6 +449,7 @@ export default function ExportModal({
             synopsis_checks: Array.isArray(data.synopsis_checks) ? data.synopsis_checks : [],
             missing_evidence: Array.isArray(data.missing_evidence) ? data.missing_evidence : [],
             source: data.source,
+            generation_error: data.generation_error ?? null,
             excerpt_included: data.excerpt_included,
             packaging_checks: Array.isArray(data.packaging_checks) ? data.packaging_checks : undefined,
             cover_checklist: Array.isArray(data.cover_checklist) ? data.cover_checklist : undefined,
@@ -404,10 +460,11 @@ export default function ExportModal({
         return;
       }
       if (kind === 'submission_zip') {
-        const res = await fetch(`/api/book/novels/${rawId}/submission-zip`, {
+        const res = await fetchWithTimeout(`/api/book/novels/${rawId}/submission-zip`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-        });
+          signal: abort.signal,
+        }, EXPORT_TIMEOUT_MS);
         if (!res.ok) {
           const body = await res.json().catch(() => null);
           throw new Error(body?.detail ?? `投稿资料包生成失败: ${res.status}`);
@@ -425,27 +482,9 @@ export default function ExportModal({
         }
         return;
       }
-      if (kind === 'wiki') {
-        const res = await fetch(`/api/novel/${rawId}/export-wiki`);
-        if (!res.ok) {
-          const body = await res.json().catch(() => null);
-          throw new Error(body?.detail ?? `离线设定集导出失败: ${res.status}`);
-        }
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `${(novelTitle || '作品').replace(/[\\/:*?"<>|]+/g, '_')}-设定集Wiki.html`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        URL.revokeObjectURL(url);
-        appMessage.success('已下载单文件离线设定集 Wiki（.html），双击即可在浏览器打开');
-        return;
-      }
       let files: Array<{ filename: string; path: string; size_bytes: number; record_id: number }> = [];
       if (kind === 'manuscript') {
-        const res = await fetch('/api/book/export-manuscript', {
+        const res = await fetchWithTimeout('/api/book/export-manuscript', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -458,7 +497,8 @@ export default function ExportModal({
             include_synopsis: manuscriptSynopsis,
             page_break: manuscriptPageBreak,
           }),
-        });
+          signal: abort.signal,
+        }, EXPORT_TIMEOUT_MS);
         if (!res.ok) {
           const body = await res.json().catch(() => null);
           throw new Error(body?.detail ?? `正文排版导出失败: ${res.status}`);
@@ -474,10 +514,11 @@ export default function ExportModal({
           }];
         }
       } else if (kind === 'archive') {
-        const res = await fetch(`/api/book/novels/${rawId}/archive`, {
+        const res = await fetchWithTimeout(`/api/book/novels/${rawId}/archive`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-        });
+          signal: abort.signal,
+        }, EXPORT_TIMEOUT_MS);
         if (!res.ok) {
           const body = await res.json().catch(() => null);
           throw new Error(body?.detail ?? `全维度容灾快照生成失败: ${res.status}`);
@@ -493,7 +534,7 @@ export default function ExportModal({
           }];
         }
       } else if (kind === 'bible') {
-        const res = await fetch(`/api/reader/novels/${readerNovelId}/series-bible/export`, {
+        const res = await fetchWithTimeout(`/api/reader/novels/${readerNovelId}/series-bible/export`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -505,19 +546,11 @@ export default function ExportModal({
             export_all: exportAll,
             save_to_disk: true,
           }),
-        });
+          signal: abort.signal,
+        }, EXPORT_TIMEOUT_MS);
         if (!res.ok) {
           const body = await res.json().catch(() => null);
           throw new Error(body?.detail ?? `设定集导出失败: ${res.status}`);
-        }
-        const body = await res.json();
-        files = body?.data?.files || [];
-      } else {
-        const format = kind === 'air' ? 'air' : 'markdown';
-        const res = await fetch(`/api/reader/novels/${readerNovelId}/export?format=${format}&save_to_disk=true`);
-        if (!res.ok) {
-          const body = await res.json().catch(() => null);
-          throw new Error(body?.detail ?? `${kind === 'air' ? '数据包' : '报告'}导出失败: ${res.status}`);
         }
         const body = await res.json();
         files = body?.data?.files || [];
@@ -552,14 +585,25 @@ export default function ExportModal({
         return [...synthesized, ...matched, ...rest];
       });
     } catch (e) {
-      appMessage.error(e instanceof Error ? e.message : '导出失败');
+      appMessage.error(abort.signal.aborted ? '已取消导出（后端若已生成文件，可在导出记录里查看）' : (e instanceof Error ? e.message : '导出失败'));
     } finally {
+      exportAbortRef.current = null;
       setExporting(false);
     }
   };
 
   /** 导出红绿灯：前 3 章 0 成本本地体检（critical 阻断，二次确认才可放行） */
   const handleExport = async () => {
+    // 先保存再导出：本面板所有导出读的都是后端已保存正文，
+    // 有未保存改动直接导会导出旧版还报成功；保存失败明示取消。
+    if (onBeforeExport) {
+      try {
+        await onBeforeExport();
+      } catch (e) {
+        appMessage.error(e instanceof Error ? e.message : '保存失败，已取消导出');
+        return;
+      }
+    }
     if (kind === 'manuscript' || kind === 'submission_zip') {
       const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
       const firstThree = (storeChapters || [])
@@ -660,7 +704,7 @@ export default function ExportModal({
 
   /* ---- 下载单文件 / 打包 zip / 打开目录 ---- */
   const triggerBlobDownload = (url: string, fallbackName: string) =>
-    fetch(url, { method: 'POST' })
+    fetchWithTimeout(url, { method: 'POST' }, EXPORT_TIMEOUT_MS)
       .then(async (res) => {
         if (!res.ok) {
           const body = await res.json().catch(() => null);
@@ -678,24 +722,30 @@ export default function ExportModal({
       });
 
   const handleDownloadRecord = async (record: ExportRecord) => {
+    if (recordBusy) return;
+    setRecordBusy(true);
     try {
       await triggerBlobDownload(`/api/reader/export/records/${record.id}/download`, record.filename);
     } catch (e) {
       appMessage.error(e instanceof Error ? e.message : '下载失败');
+    } finally {
+      setRecordBusy(false);
     }
   };
 
   const handleZipRecords = async (ids: number[], fallbackName: string) => {
+    if (recordBusy) return;
+    setRecordBusy(true);
     try {
       if (ids.length === 1) {
         await triggerBlobDownload(`/api/reader/export/records/${ids[0]}/download`, fallbackName);
         return;
       }
-      const res = await fetch('/api/reader/export/records/zip', {
+      const res = await fetchWithTimeout('/api/reader/export/records/zip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ record_ids: ids }),
-      });
+      }, EXPORT_TIMEOUT_MS);
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(body?.detail ?? '打包失败');
@@ -711,6 +761,8 @@ export default function ExportModal({
       URL.revokeObjectURL(objectUrl);
     } catch (e) {
       appMessage.error(e instanceof Error ? e.message : '打包下载失败');
+    } finally {
+      setRecordBusy(false);
     }
   };
 
@@ -725,7 +777,7 @@ export default function ExportModal({
   const handleOpenDir = async () => {
     if (!readerNovelId) return;
     try {
-      const res = await fetch(`/api/reader/novels/${readerNovelId}/export/open-dir`, { method: 'POST' });
+      const res = await fetchWithTimeout(`/api/reader/novels/${readerNovelId}/export/open-dir`, { method: 'POST' });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(body?.detail ?? '打开目录失败');
@@ -818,7 +870,10 @@ export default function ExportModal({
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={exporting ? undefined : onClose}
+      closable={!exporting}
+      maskClosable={!exporting}
+      keyboard={!exporting}
       footer={null}
       width="min(760px, 92vw)"
       title={
@@ -829,7 +884,7 @@ export default function ExportModal({
       }
       destroyOnClose={false}
     >
-      {/* 顶部作品信息条：书名 + 已分析 N/M 章 + 实体/关系统计 + 完本终审评估 */}
+      {/* 顶部作品信息条：书名 + 已分析 N/M 章 + 实体/关系统计 */}
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 16, padding: '10px 14px', borderRadius: 8, background: darkCardBg, border: `1px solid ${darkBorder}`, marginBottom: 14 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
           <div>
@@ -849,17 +904,6 @@ export default function ExportModal({
             <div style={{ fontSize: 13, color: THEME.textPrimary }}>{stats ? `${stats.relations} 条` : '-'}</div>
           </div>
         </div>
-        {onOpenCulminationAudit && (
-          <Button
-            type="primary"
-            size="small"
-            icon={<TrophyOutlined />}
-            onClick={onOpenCulminationAudit}
-            style={{ borderRadius: 6 }}
-          >
-            完本终审与商业评估
-          </Button>
-        )}
       </div>
 
       <Tabs
@@ -871,13 +915,17 @@ export default function ExportModal({
             children: (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {/* ① 导出内容：卡片式单选 */}
+                {/* 铁律严查B：单选点进卡内左上，不再悬在卡外 */}
+                <style>{`.export-kind-radio .ant-radio{position:absolute;top:14px;left:12px;z-index:1}.export-kind-radio>span:last-child{padding-inline-start:0;display:block;width:100%}`}</style>
                 <Radio.Group value={kind} onChange={e => setKind(e.target.value)} style={{ display: 'block' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(150px, 100%), 1fr))', gap: 10 }}>
                     {EXPORT_KINDS.map(k => (
-                      <Radio value={k.key} key={k.key} style={{ width: '100%' }}>
+                      <Radio value={k.key} key={k.key} className="export-kind-radio" style={{ width: '100%', minWidth: 0, position: 'relative', display: 'block' }}>
                         <div
                           style={{
-                            padding: '12px 12px',
+                            minWidth: 0,
+                            overflowWrap: 'anywhere',
+                            padding: '12px 12px 12px 36px',
                             borderRadius: 8,
                             border: `1px solid ${kind === k.key ? THEME.accent : darkBorder}`,
                             background: kind === k.key ? (isDark ? 'var(--ds-brand-100)' : 'var(--ds-brand-50)') : darkCardBg,
@@ -992,22 +1040,9 @@ export default function ExportModal({
                           </Checkbox>
                         )}
                         <Text style={{ fontSize: 11, color: THEME.textTertiary, display: 'block', marginTop: 4 }}>
-                          ℹ️ 默认已规范全角两字符（\u3000\u3000 / Pt(24)）首行缩进与标准出版行距，符合各大中文平台与出版社审阅要求。
+                          默认已规范段首全角两字缩进与标准出版行距，符合各大中文平台与出版社审阅要求。
                         </Text>
                       </Space>
-                    </div>
-                  </div>
-                )}
-
-                {kind === 'wiki' && (
-                  <div style={{ padding: '16px', borderRadius: 8, border: `1px solid ${darkBorder}`, background: darkCardBg }}>
-                    <div style={{ fontSize: 13, fontWeight: 500, color: THEME.textPrimary, marginBottom: 8 }}>
-                      单文件离线交互式设定集 Wiki（.html）
-                    </div>
-                    <div style={{ fontSize: 12, color: THEME.textSecondary, lineHeight: 1.8 }}>
-                      <div>• 自动汇集当前作品的角色档案、世界观设定、剧情伏笔、因果脉络、道具法宝与章节目录</div>
-                      <div>• 零外部依赖，内置即时关键词搜索、分类筛选与深浅色主题切换，双击文件即可离线打开</div>
-                      <div>• 适合发编辑投稿附设定集、读者群福利分享或本地永久留档</div>
                     </div>
                   </div>
                 )}
@@ -1067,6 +1102,11 @@ export default function ExportModal({
                         ]} />
                       <Button size="small" type="link" onClick={() => void loadBookPackExcerptPreview()}>预览将带入的节选</Button>
                     </div>
+                    {bookPackError && (
+                      <div role="alert" style={{ fontSize: 12, color: 'var(--ds-error, #cf1322)', border: `1px solid ${darkBorder}`, borderRadius: 6, padding: '6px 8px', marginBottom: 8 }}>
+                        {bookPackError}
+                      </div>
+                    )}
                     {bookPackExcerptPreview !== null && (
                       <div style={{ maxHeight: 140, overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: 11, color: THEME.textSecondary, border: `1px solid ${darkBorder}`, borderRadius: 6, padding: '6px 8px', marginBottom: 8 }}>
                         {bookPackExcerptPreview || '（前 3 章暂无正文）'}
@@ -1085,9 +1125,9 @@ export default function ExportModal({
                               <Tag
                                 key={idx}
                                 style={{ cursor: 'pointer', marginInlineEnd: 0 }}
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(t);
-                                  appMessage.success(`已复制书名：${t}`);
+                                onClick={async () => {
+                                  if (await writeClipboardText(t)) appMessage.success(`已复制书名：${t}`);
+                                  else appMessage.error('复制失败，请手动选中书名复制');
                                 }}
                               >
                                 {t}
@@ -1101,9 +1141,9 @@ export default function ExportModal({
                             {bookPackResult.synopses.map((s, idx) => (
                               <div
                                 key={idx}
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(s);
-                                  appMessage.success(`已复制简介版本 ${idx + 1}`);
+                                onClick={async () => {
+                                  if (await writeClipboardText(s)) appMessage.success(`已复制简介版本 ${idx + 1}`);
+                                  else appMessage.error('复制失败，请手动选中简介复制');
                                 }}
                                 style={{
                                   padding: '8px 10px',
@@ -1125,7 +1165,10 @@ export default function ExportModal({
                           <div key={i} style={{ fontSize: 11, color: THEME.textSecondary }}>{m}</div>
                         ))}
                         {bookPackResult.source === 'fallback' && (
-                          <div style={{ fontSize: 11, color: THEME.textSecondary }}>规则版保底结果（source=fallback），非模型生成。</div>
+                          <div style={{ fontSize: 11, color: THEME.textSecondary }}>
+                            规则版保底结果（source=fallback），非模型生成。
+                            {bookPackResult.generation_error ? ` ${bookPackResult.generation_error}` : ''}
+                          </div>
                         )}
                         {(bookPackResult.title_scores ?? []).length > 0 && (
                           <div style={{ fontSize: 11, color: THEME.textSecondary, lineHeight: 1.7 }}>
@@ -1268,30 +1311,22 @@ export default function ExportModal({
                     </div>
                   </div>
                 )}
-                {(kind === 'air' || kind === 'report') && (
-                  <div style={{ padding: '12px 14px', borderRadius: 8, border: `1px solid ${darkBorder}`, background: darkCardBg }}>
-                    <Space size={8}>
-                      {kind === 'air' ? <DatabaseOutlined style={{ color: THEME.accent }} /> : <FileTextOutlined style={{ color: THEME.accent }} />}
-                      <Text style={{ color: THEME.textSecondary, fontSize: 12 }}>
-                        {kind === 'air'
-                          ? '将以 .air 压缩格式导出全部章节分析事实，适合备份与跨设备迁移。'
-                          : '将以 Markdown 格式导出按章节排版的完整分析报告（人物/关系/地点/事件）。'}
-                      </Text>
-                    </Space>
-                  </div>
-                )}
-
                 {/* 导出按钮 */}
-                <Button
-                  type="primary"
-                  icon={exporting ? <ReloadOutlined spin /> : <DownloadOutlined />}
-                  onClick={handleExport}
-                  loading={exporting}
-                  disabled={kind === 'bible' && bibleModules.length === 0}
-                  style={{ alignSelf: 'flex-end', minWidth: 160 }}
-                >
-                  {exporting ? '导出中…' : (kind === 'wiki' ? '下载离线设定集（.html）' : '导出到本地目录')}
-                </Button>
+                <div style={{ alignSelf: 'flex-end', display: 'flex', gap: 8 }}>
+                  {exporting && (
+                    <Button danger onClick={() => exportAbortRef.current?.abort()}>取消导出</Button>
+                  )}
+                  <Button
+                    type="primary"
+                    icon={exporting ? <ReloadOutlined spin /> : <DownloadOutlined />}
+                    onClick={handleExport}
+                    loading={exporting}
+                    disabled={exporting || (kind === 'bible' && bibleModules.length === 0)}
+                    style={{ minWidth: 160 }}
+                  >
+                    {exporting ? `导出中… ${exportElapsed} 秒` : '导出到本地目录'}
+                  </Button>
+                </div>
               </div>
             ),
           },
@@ -1334,7 +1369,9 @@ export default function ExportModal({
         </div>
         {exportRoot && (
           <div style={{ marginTop: 6, fontSize: 11, color: THEME.textTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            当前：{exportRoot}
+            {exportRootIsDefault
+              ? '当前：程序数据目录下的 exports 文件夹（每本书一个子目录）；想换位置在上方填你的文件夹路径保存'
+              : `当前：${exportRoot}`}
           </div>
         )}
         {/* 本次/最近导出文件快捷操作 */}

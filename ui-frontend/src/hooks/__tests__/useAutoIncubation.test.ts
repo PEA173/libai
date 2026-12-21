@@ -88,6 +88,8 @@ beforeEach(() => {
   vi.mocked(generateStage).mockImplementation(async (stage) => ({
     stage,
     text: `${stage} 生成内容`,
+    fields: { core_genres: '末世', key_tags: '智斗', category: '科幻末世', cognition: 'x'.repeat(30) },
+    quality: { passed: true, issues: [], degraded: false },
   }));
 });
 
@@ -96,7 +98,7 @@ describe('useAutoIncubation 流水线状态机', () => {
     expect(AUTO_STEP_ORDER).toEqual(['category', 'title', 'intro', 'world', 'gold_finger', 'characters', 'outline']);
   });
 
-  it('start → 按顺序跑完 7 步 → done；每步写入 ai_versions 且不覆盖用户 fields/draft', async () => {
+  it('start → 一次跑完 7 步 → done；每步质检后自动写入阶段（无手动采纳）', async () => {
     const project = baseProject();
     const autoSave = autoSaveMock();
     const { result } = renderHook(() => useAutoIncubation({ project, autoSave }));
@@ -110,25 +112,22 @@ describe('useAutoIncubation 流水线状态机', () => {
 
     // 每步自动保存：schedule 调用携带 ai_versions（generated 与用户内容分离）
     const scheduleCalls = (autoSave.schedule as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
-    expect(scheduleCalls.length).toBe(7);
+    // 每步两次落盘：AI 版本 + 自动写入阶段
+    expect(scheduleCalls.length).toBe(14);
     for (const [i, stage] of AUTO_STEP_ORDER.entries()) {
-      const patch = scheduleCalls[i];
+      const patch = scheduleCalls[i * 2];
       expect(patch.ai_versions[stage]).toHaveLength(1);
-      expect(patch.ai_versions[stage][0].action).toBe('auto_incubate');
       expect(patch.ai_content[stage].generated).toBe(`${stage} 生成内容`);
-      // 用户内容不被触碰：stage_contents 原样保留（title/intro 无 fields 型写入）
-      expect(patch.stage_contents).toBeUndefined();
+      expect(result.current.state.stepInfo[stage]?.outcome).toBe('done');
     }
     // 结果缓存供「采纳」使用
     expect(result.current.state.results.category?.text).toBe('category 生成内容');
     expect(result.current.state.currentIndex).toBe(-1);
   });
 
-  it('start 跳过已有 AI 版本的步骤（不重复生成）', async () => {
+  it('start 跳过已有正式内容的步骤（不重复生成）', async () => {
     const project = baseProject();
-    project.ai_versions = {
-      category: [{ id: 'av_x', action: 'auto_incubate', content: '已有', created_at: '' }],
-    };
+    project.ai_content = { category: { accepted: '已有定位' } } as never;
     const autoSave = autoSaveMock();
     const { result } = renderHook(() => useAutoIncubation({ project, autoSave }));
 
@@ -143,7 +142,7 @@ describe('useAutoIncubation 流水线状态机', () => {
     const project = baseProject();
     const autoSave = autoSaveMock();
     vi.mocked(generateStage).mockImplementation(async (stage) =>
-      stage === 'gold_finger' ? null : { stage, text: 'ok' }
+      stage === 'gold_finger' ? null : { stage, text: 'ok', fields: { cognition: 'x'.repeat(30) }, quality: { passed: true, issues: [], degraded: false } }
     );
     const { result } = renderHook(() => useAutoIncubation({ project, autoSave }));
 
@@ -153,14 +152,14 @@ describe('useAutoIncubation 流水线状态机', () => {
     expect(result.current.state.currentIndex).toBe(4);
 
     // 恢复服务后单步重新生成 → 该步成功（结果更新、错误清除、回到暂停态可继续）
-    vi.mocked(generateStage).mockImplementation(async (stage) => ({ stage, text: 'ok' }));
+    vi.mocked(generateStage).mockImplementation(async (stage) => ({ stage, text: 'ok', fields: { mechanism: 'x'.repeat(30) }, quality: { passed: true, issues: [], degraded: false } }));
     result.current.regenerate('gold_finger');
     await waitFor(() => expect(result.current.state.results.gold_finger?.text).toBe('ok'), { timeout: 3000 });
     expect(result.current.state.status).toBe('paused');
     expect(result.current.state.error).toBeNull();
     // 版本历史追加了新版本
     const scheduleCalls = (autoSave.schedule as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
-    expect(scheduleCalls[scheduleCalls.length - 1].ai_versions.gold_finger).toHaveLength(1);
+    expect(scheduleCalls.some((c) => c.ai_versions?.gold_finger?.length === 1)).toBe(true);
   });
 
   it('暂停：丢弃当前步骤结果，继续时从断点重跑', async () => {
@@ -185,10 +184,29 @@ describe('useAutoIncubation 流水线状态机', () => {
     // 暂停后丢弃的结果未写入版本历史
     expect(autoSave.schedule).not.toHaveBeenCalled();
     // 断点重跑：从暂停的步骤（category）开始
-    vi.mocked(generateStage).mockImplementation(async (stage) => ({ stage, text: 'ok' }));
+    vi.mocked(generateStage).mockImplementation(async (stage) => ({ stage, text: 'ok', fields: { cognition: 'x'.repeat(30) }, quality: { passed: true, issues: [], degraded: false } }));
     result.current.resume();
     await waitFor(() => expect(result.current.state.status).toBe('done'), { timeout: 3000 });
     const stages = vi.mocked(generateStage).mock.calls.map(([stage]) => stage);
     expect(stages[0]).toBe('category');
+  });
+
+  it('质检不合格自动重生成，耗尽明示降级仍写入', async () => {
+    const project = baseProject();
+    const autoSave = autoSaveMock();
+    let n = 0;
+    vi.mocked(generateStage).mockImplementation(async (stage) => {
+      if (stage === 'world') {
+        n += 1;
+        return { stage, text: '薄', fields: {} as Record<string, string>, quality: { passed: false, issues: ['必填格缺失'], degraded: true } };
+      }
+      return { stage, text: 'ok', fields: { cognition: 'x'.repeat(30) }, quality: { passed: true, issues: [], degraded: false } };
+    });
+    const { result } = renderHook(() => useAutoIncubation({ project, autoSave }));
+    result.current.start();
+    await waitFor(() => expect(result.current.state.status).toBe('done'), { timeout: 3000 });
+    expect(n).toBe(3);
+    expect(result.current.state.stepInfo.world?.outcome).toBe('degraded');
+    expect(result.current.state.stepInfo.world?.issues.join()).toContain('必填格');
   });
 });

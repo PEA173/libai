@@ -424,9 +424,11 @@ export function PageBreadcrumb({ onlyMulti = false }: { onlyMulti?: boolean } = 
  * 样式跟随本行面包屑的次级文字风格（ds-tool-nav-*，见 components.css）；
  * 名字复用 toolLabels 唯一来源（叶子模块，不把 ToolsLayout 的页面组件拖进主包）。
  *
- * 2026-12-19 收敛：顶栏只留「阅读分析」（唯一入口，别处没有）；
+ * 2026-12-19 收敛：顶栏只留「阅读分析」；
  * 「大纲设定总览」与编辑器左栏作品资料树 / 右栏大纲管理同源重复，顶栏入口删
  * （独立页路由 /tools/outline 保留，旧链接与分析页跳转仍可达，页内标题一层）。
+ * 2026-12-20 菜单合并线A：章节编辑器页（/chapters/:id）写作时不常驻阅读分析，
+ * 入口留在作品页（/books/:id）与工具页本身，路由不变、不藏死功能。
  */
 const TOOL_KEYS: ToolKey[] = ['analysis'];
 
@@ -441,6 +443,8 @@ export function ToolNavLinks() {
   );
 
   if (ctx.kind !== 'novel') return null;
+  // 章节编辑器页不常驻（工具子页 /chapters/:id/tools/* 照常显示当前项）
+  if (/^\/chapters\/[^/]+$/.test(location.pathname)) return null;
   const activeTool = /\/tools\/([^/]+)/.exec(location.pathname)?.[1] ?? null;
 
   const buttons = TOOL_KEYS.map((key) => {

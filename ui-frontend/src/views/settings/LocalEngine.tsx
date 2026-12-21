@@ -622,7 +622,7 @@ export const LocalEngine: React.FC = () => {
         </div>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={() => load()}>
-            刷新
+            刷新本页
           </Button>
           {!isEmpty && (
             <Button onClick={scrollToRecommendations}>按我的显卡推荐</Button>
@@ -1072,7 +1072,7 @@ export const LocalEngine: React.FC = () => {
                 </Text>
                 <Text>
                   {warmRetries >= WARMING_MAX_RETRIES
-                    ? '自动重试已用完（仍然没就绪）。点右上角「刷新」继续探，或看后端日志里 ' +
+                    ? '自动重试已用完（仍然没就绪）。点右上角「刷新本页」继续探，或看后端日志里 ' +
                       engine.label +
                       ' 的启动输出。'
                     : '页面已自动重试 ' +
@@ -1123,7 +1123,7 @@ export const LocalEngine: React.FC = () => {
               ) : (
                 <Space direction="vertical" size={2}>
                   <Text>{engine.error}</Text>
-                  <Text>处理建议：稍后点右上角「刷新」重试；一直这样就重启软件。</Text>
+                  <Text>处理建议：稍后点右上角「刷新本页」重试；一直这样就重启软件。</Text>
                 </Space>
               )
             }
@@ -1329,7 +1329,7 @@ export const LocalEngine: React.FC = () => {
       );
     }
     if (ds.status === 'success') {
-      return <Tag color="success">已下载，点右上角「刷新」可看到它</Tag>;
+      return <Tag color="success">已下载，点右上角「刷新本页」可看到它</Tag>;
     }
     // failed / cancelled
     return (

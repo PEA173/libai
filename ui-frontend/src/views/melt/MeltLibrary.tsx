@@ -10,6 +10,7 @@
  * 提示词走 skill 工程：backend/app/config/skills/melt_split_book、melt_fuse_cards。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   App,
   Button,
@@ -42,6 +43,8 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { meltApi, type MeltCard, type MeltMeta, type MeltTask } from '@/api/melt';
+import { meltCardToAsset } from '@/views/fusion/MeltCardPicker';
+import { useFusionStore } from '@/stores/useFusionStore';
 import { EmptyState } from '@/design-system/feedback';
 import { PageHeader } from '@/design-system';
 
@@ -74,6 +77,8 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
 
 export default function MeltLibrary() {
   const { message, modal } = App.useApp();
+  const navigate = useNavigate();
+  const [sendingFusion, setSendingFusion] = useState(false);
   const [meta, setMeta] = useState<MeltMeta | null>(null);
   const [activeTab, setActiveTab] = useState('tasks');
 
@@ -254,9 +259,85 @@ export default function MeltLibrary() {
       cancelText: '取消',
       onOk: async () => {
         await meltApi.deleteCard(card.id);
+        setSelectedIds((prev) => prev.filter((id) => id !== card.id));
         message.success('已删除');
         await loadCards();
+        await loadMeta();
       },
+    });
+  };
+
+  // ---- 送去百书熔炼 / 批量删除 ----
+  const sendCardToFusion = async (card: MeltCard) => {
+    if (sendingFusion) return;
+    setSendingFusion(true);
+    try {
+      const resp = await meltApi.toFusion(card.id);
+      const sessionId = resp?.data?.session_id;
+      if (!sessionId) throw new Error('熔炼会话没建起来，请重试');
+      navigate(`/fusion/${sessionId}`);
+      message.success(`已带入百书熔炼：「${card.title}」已作为素材加入新方案`, 4);
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || e?.message || '送去熔炼失败');
+    } finally {
+      setSendingFusion(false);
+    }
+  };
+
+  const sendSelectedToFusion = async () => {
+    const chosen = cards.filter((c) => selectedIds.includes(c.id));
+    if (chosen.length === 0 || sendingFusion) return;
+    if (chosen.length === 1) {
+      await sendCardToFusion(chosen[0]);
+      return;
+    }
+    setSendingFusion(true);
+    try {
+      const created = await useFusionStore.getState().createSession(
+        `熔书库·${chosen[0].title.slice(0, 40)} 等 ${chosen.length} 张卡`,
+        chosen.map(meltCardToAsset),
+      );
+      if (!created) throw new Error('熔炼会话没建起来，请重试');
+      navigate(`/fusion/${created.id}`);
+      message.success(`已带入百书熔炼：${chosen.length} 张素材卡已加入新方案`, 4);
+    } catch (e: any) {
+      message.error(e?.message || '送去熔炼失败');
+    } finally {
+      setSendingFusion(false);
+    }
+  };
+
+  const requestBatchDelete = () => {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    modal.confirm({
+      title: `批量删除 ${ids.length} 张素材卡？`,
+      content: '删除后不可恢复。已经送去百书熔炼的卡，方案里带入的素材是独立副本，不受影响。',
+      okText: `删除 ${ids.length} 张`,
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        const resp = await meltApi.batchDeleteCards(ids);
+        const deleted = resp?.data?.deleted ?? 0;
+        setSelectedIds([]);
+        if (deleted < ids.length) {
+          message.warning(`只删掉 ${deleted}/${ids.length} 张（其余可能已不存在或超过单次上限），列表已刷新`);
+        } else {
+          message.success(`已删除 ${deleted} 张素材卡`);
+        }
+        await loadCards();
+        await loadMeta();
+      },
+    });
+  };
+
+  const allCurrentSelected = cards.length > 0 && cards.every((c) => selectedIds.includes(c.id));
+  const someCurrentSelected = cards.some((c) => selectedIds.includes(c.id));
+  const toggleSelectAllCurrent = (checked: boolean) => {
+    setSelectedIds((prev) => {
+      if (checked) return Array.from(new Set([...prev, ...cards.map((c) => c.id)]));
+      const current = new Set(cards.map((c) => c.id));
+      return prev.filter((id) => !current.has(id));
     });
   };
 
@@ -354,6 +435,15 @@ export default function MeltLibrary() {
                     onClick={() => void toggleFavorite(card)}
                   />
                 </Tooltip>
+                <Tooltip title="送去百书熔炼">
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<FireOutlined />}
+                    loading={sendingFusion}
+                    onClick={() => void sendCardToFusion(card)}
+                  />
+                </Tooltip>
                 <Tooltip title="编辑">
                   <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(card)} />
                 </Tooltip>
@@ -386,6 +476,7 @@ export default function MeltLibrary() {
     <div>
       {tasks.length === 0 ? (
         <EmptyState
+          className="ds-empty-state-fill"
           icon="flame"
           title="还没有拆书任务"
           description="把一本书贴进来，AI 会拆成一张张可复用的素材卡，写新书时随时取用。"
@@ -492,6 +583,30 @@ export default function MeltLibrary() {
         <Checkbox checked={filterFavorite} onChange={(e) => setFilterFavorite(e.target.checked)}>只看收藏</Checkbox>
         <div style={{ flex: 1 }} />
         <Text type="secondary" style={{ fontSize: 12 }}>{cardsTotal} 张</Text>
+        <Checkbox
+          checked={allCurrentSelected}
+          indeterminate={someCurrentSelected && !allCurrentSelected}
+          disabled={cards.length === 0}
+          onChange={(e) => toggleSelectAllCurrent(e.target.checked)}
+        >
+          全选当前页
+        </Checkbox>
+        <Button
+          icon={<FireOutlined />}
+          disabled={selectedIds.length === 0}
+          loading={sendingFusion}
+          onClick={() => void sendSelectedToFusion()}
+        >
+          送选中去百书熔炼（{selectedIds.length}）
+        </Button>
+        <Button
+          danger
+          icon={<DeleteOutlined />}
+          disabled={selectedIds.length === 0}
+          onClick={requestBatchDelete}
+        >
+          批量删除（{selectedIds.length}）
+        </Button>
         <Button
           icon={<FireOutlined />}
           disabled={selectedIds.length < 2}
@@ -503,6 +618,7 @@ export default function MeltLibrary() {
       <Spin spinning={cardsLoading}>
         {cards.length === 0 ? (
           <EmptyState
+            className="ds-empty-state-fill"
             icon="flame"
             title="暂无匹配的素材卡"
             action={(

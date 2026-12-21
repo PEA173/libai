@@ -38,6 +38,7 @@ import {
   CloudDownloadOutlined,
   ArrowLeftOutlined,
   EllipsisOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { openWorkspaceTab } from '@/utils/openWorkspaceTab';
@@ -67,7 +68,6 @@ import {
   SORT_OPTIONS,
   getThemedStyles,
   formatWordCount,
-  getTodayStr,
   getNovelChannel,
 } from './bookshelfHelpers';
 import { NovelCard } from './NovelCard';
@@ -358,7 +358,7 @@ export default function Bookshelf() {
   const [searchText, setSearchText] = useState('');
   /* 批4B 类别1：频道筛选与排序记住上次选择，进书架不用每次重选 */
   const [channelFilter, setChannelFilterState] = useState<string>(() => {
-    try { const v = localStorage.getItem('libai_bookshelf_channel') || 'all'; return ['all', '男频', '女频', '短篇', '剧本'].includes(v) ? v : 'all'; } catch { return 'all'; }
+    try { const v = localStorage.getItem('libai_bookshelf_channel') || 'all'; return ['all', '男频', '女频', '短篇', '剧本', '未分类'].includes(v) ? v : 'all'; } catch { return 'all'; }
   });
   const setChannelFilter = (v: string) => { setChannelFilterState(v); try { localStorage.setItem('libai_bookshelf_channel', v); } catch { /* 本页生效 */ } };
   const [sortBy, setSortByState] = useState<string>(() => {
@@ -373,6 +373,8 @@ export default function Bookshelf() {
   const [importUploading, setImportUploading] = useState(false);
   const [importProgress, setImportProgress] = useState(0);
   const [importFileName, setImportFileName] = useState('');
+  // AI 识别正在跑的作品（菜单据此只在运行时显示「取消 AI 识别」）
+  const [aiScanningIds, setAiScanningIds] = useState<Set<string>>(new Set());
 
   // 删除确认弹窗状态
   const [isDeleting, setIsDeleting] = useState(false);
@@ -397,11 +399,17 @@ export default function Bookshelf() {
     // 搜索过滤
     if (searchText.trim()) {
       const keyword = searchText.trim().toLowerCase();
-      result = result.filter(
-        (n) =>
+      result = result.filter((n) => {
+        const genreText = Array.isArray(n.genre) ? n.genre.join(' ') : String(n.genre || '');
+        const tagText = Array.isArray(n.tags) ? n.tags.join(' ') : '';
+        return (
           n.title.toLowerCase().includes(keyword) ||
-          (n.description && n.description.toLowerCase().includes(keyword))
-      );
+          (n.description && n.description.toLowerCase().includes(keyword)) ||
+          (n.author && n.author.toLowerCase().includes(keyword)) ||
+          genreText.toLowerCase().includes(keyword) ||
+          tagText.toLowerCase().includes(keyword)
+        );
+      });
     }
 
     // 频道过滤：与卡片标签共用 getNovelChannel，保证"显示什么标签、点筛选就出现什么"
@@ -418,6 +426,8 @@ export default function Bookshelf() {
           return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
         case 'wordCount':
           return (b.wordCount || 0) - (a.wordCount || 0);
+        case 'title':
+          return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN');
         default:
           return 0;
       }
@@ -431,12 +441,7 @@ export default function Bookshelf() {
   const stats = useMemo(() => {
     const totalNovels = novels.length;
     const totalWords = novels.reduce((sum, n) => sum + (n.wordCount || 0), 0);
-    // 今日写作字数：简化处理，统计今天创建或更新的作品的字数增量
-    const today = getTodayStr();
-    const todayWords = novels
-      .filter((n) => n.updatedAt && n.updatedAt.startsWith(today))
-      .reduce((sum, n) => sum + (n.wordCount || 0), 0);
-    return { totalNovels, totalWords, todayWords };
+    return { totalNovels, totalWords };
   }, [novels]);
 
   // ==================== 事件处理 ====================
@@ -555,10 +560,13 @@ export default function Bookshelf() {
       const updated = res?.data;
       if (updated) {
         setParallelTasks((prev) => prev.map((t) => (t.task_id === taskId ? updated : t)));
+        messageApi.info('已发出单本暂停信号，不影响其他并行作品');
+      } else {
+        messageApi.warning('暂停信号未确认生效，请刷新进度后重试');
       }
-      messageApi.info('已发出单本暂停信号，不影响其他并行作品');
     } catch (err) {
       console.error('[Bookshelf] 暂停并行作品失败:', err);
+      messageApi.error('暂停并行作品失败，请稍后再试');
     }
   };
   const [trashLoading, setTrashLoading] = useState(false);
@@ -581,10 +589,11 @@ export default function Bookshelf() {
       setTrashItems(list);
     } catch (err) {
       console.warn('[Bookshelf] 加载回收站列表失败:', err);
+      messageApi.error('回收站列表加载失败，当前显示可能不完整，请重试');
     } finally {
       setTrashLoading(false);
     }
-  }, []);
+  }, [messageApi]);
 
   const handleRestoreTrash = useCallback(async (trashId: string, title: string) => {
     try {
@@ -805,6 +814,7 @@ export default function Bookshelf() {
   const handleAiScan = useCallback(
     async (novelId: string) => {
       const msgKey = `ai-scan-${novelId}`;
+      setAiScanningIds((prev) => new Set(prev).add(novelId));
       try {
         const res = await discoveryApi.startImportScan(novelId);
         if (res.message === 'already_running') {
@@ -813,14 +823,22 @@ export default function Bookshelf() {
           messageApi.loading?.({ content: 'AI 正在识别全文设定…', key: msgKey, duration: 0 });
         }
 
-        // 轮询进度（4s 间隔，最长 10 分钟）
-        for (let i = 0; i < 150; i++) {
+        // 轮询进度（4s 间隔，最长 40 分钟；推理模型慢，10 分钟不够）
+        for (let i = 0; i < 600; i++) {
           await new Promise((resolve) => setTimeout(resolve, 4000));
           const statusRes = await discoveryApi.getImportScanStatus(novelId);
           const status: any = statusRes?.data;
           if (!status) continue;
           if (status.phase === 'done') {
             const total = status.result?.totalItems ?? status.result?.total_items ?? 0;
+            const errCount = status.result?.errors?.length ?? 0;
+            if (total === 0 && errCount > 0) {
+              messageApi.error({
+                content: `AI 分析失败：${errCount} 个片段全部没跑成（多为模型超时）。换更快的模型后，在书架菜单点「AI 识别设定」重试。`,
+                key: msgKey, duration: 8,
+              });
+              return;
+            }
             messageApi.success({
               content: `AI 识别完成，共发现 ${total} 项设定，请前往角色/世界观库查看`,
               key: msgKey,
@@ -828,8 +846,12 @@ export default function Bookshelf() {
             });
             return;
           }
-          if (status.phase === 'failed') {
-            messageApi.error({ content: status.message || 'AI 识别失败', key: msgKey, duration: 6 });
+          if (status.phase === 'failed' || status.phase === 'cancelled') {
+            messageApi.error({ content: status.message || 'AI 识别失败', key: msgKey, duration: 8 });
+            return;
+          }
+          if (status.phase === 'partial') {
+            messageApi.warning({ content: status.message || 'AI 识别部分完成', key: msgKey, duration: 8 });
             return;
           }
           messageApi.loading?.({
@@ -842,6 +864,8 @@ export default function Bookshelf() {
       } catch (err) {
         console.error('AI 全文识别失败:', err);
         messageApi.error({ content: 'AI 识别启动失败，请检查后端服务', key: msgKey });
+      } finally {
+        setAiScanningIds((prev) => { const next = new Set(prev); next.delete(novelId); return next; });
       }
     },
     [messageApi]
@@ -859,16 +883,16 @@ export default function Bookshelf() {
     setTimeout(() => {
       const input = document.createElement('input');
       input.type = 'file';
-      input.accept = '.txt,.md,.docx';
+      input.accept = '.txt,.md,.docx,.epub';
       input.onchange = async (ev) => {
         const file = (ev.target as HTMLInputElement).files?.[0];
         if (!file) return;
 
         // 验证文件类型
-        const allowedTypes = ['.txt', '.md', '.docx'];
+        const allowedTypes = ['.txt', '.md', '.docx', '.epub'];
         const fileExt = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
         if (!allowedTypes.includes(fileExt)) {
-          messageApi.error(`导入功能暂支持 TXT/MD/DOCX 格式`);
+          messageApi.error(`导入功能暂支持 TXT/MD/DOCX/EPUB 格式`);
           return;
         }
 
@@ -907,10 +931,11 @@ export default function Bookshelf() {
     }, 100);
   }, [messageApi, loadChapters, loadNovels, handleAiScan]);
 
-  /** 处理文件上传（顶部"导入作品"按钮） */
-  const handleImportUpload = useCallback(async (file: File) => {
+  /** 处理文件上传（顶部"导入作品"按钮）；批量时逐个排队、留在书架不跳走 */
+  const importQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const handleImportUploadOne = useCallback(async (file: File, isBatch: boolean) => {
     // 验证文件类型
-    const allowedTypes = ['.txt', '.docx', '.md'];
+    const allowedTypes = ['.txt', '.docx', '.md', '.epub'];
     const fileExt = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
     if (!allowedTypes.includes(fileExt)) {
       messageApi.error(`不支持的文件类型: ${fileExt}，仅支持 ${allowedTypes.join(', ')}`);
@@ -995,21 +1020,22 @@ export default function Bookshelf() {
         // 6. 自动触发 AI 全文识别（后台执行，不阻塞跳转）
         handleAiScan(newNovel.id);
 
-        // 关闭弹窗
-        setImportModalOpen(false);
-
-        // 跳转到编辑器
-        navigate(`/chapters/${newNovel.id}`);
+        if (!isBatch) {
+          // 单本导入：关闭弹窗并跳转到编辑器
+          setImportModalOpen(false);
+          navigate(`/chapters/${newNovel.id}`);
+        }
+        // 批量导入：留在书架，弹窗保持打开看逐本结果，不被第一本带走
       } else {
         if (createdNovelId) {
-          try { await deleteNovel(createdNovelId); } catch (cleanupErr) { console.warn('[Bookshelf] 清理失败空作品异常:', cleanupErr); }
+          try { await deleteNovel(createdNovelId); } catch (cleanupErr) { console.warn('[Bookshelf] 清理失败空作品异常:', cleanupErr); messageApi.warning('导入失败且空作品清理未成功，书架上可能留一本空书，可手动移入回收站'); }
           createdNovelId = null;
         }
         messageApi.error({ content: '文件解析失败', key: 'import-upload' });
       }
     } catch (error: any) {
       if (createdNovelId) {
-        try { await deleteNovel(createdNovelId); } catch (cleanupErr) { console.warn('[Bookshelf] 清理失败空作品异常:', cleanupErr); }
+        try { await deleteNovel(createdNovelId); } catch (cleanupErr) { console.warn('[Bookshelf] 清理失败空作品异常:', cleanupErr); messageApi.warning('导入失败且空作品清理未成功，书架上可能留一本空书，可手动移入回收站'); }
         createdNovelId = null;
       }
       messageApi.error({
@@ -1025,13 +1051,38 @@ export default function Bookshelf() {
     return false;
   }, [messageApi, addNovel, deleteNovel, loadChapters, loadNovels, setCurrentNovel, navigate, handleAiScan, importEncoding, importAutoChapter]);
 
-  /** 导出作品 */
+  const handleImportUpload = useCallback((file: File, fileList?: File[]) => {
+    const isBatch = (fileList?.length || 1) > 1;
+    // 串行排队：原多文件并发共用同一进度状态、第一本成功就跳编辑器，其余静默丢
+    const run = importQueueRef.current.then(() => handleImportUploadOne(file, isBatch));
+    importQueueRef.current = run.catch(() => undefined);
+    return run.then(() => false);
+  }, [handleImportUploadOne]);
+
+  /** 导出作品 JSON：含全部章节正文（原只导书卡信息却报成功，是假成功） */
   const handleExport = useCallback(
-    (novelId: string) => {
+    async (novelId: string) => {
       const novel = novels.find((n) => n.id === novelId);
-      if (novel) {
-        // 简化导出：将作品数据导出为 JSON 文件
-        const exportData = JSON.stringify(novel, null, 2);
+      if (!novel) {
+        messageApi.warning('未找到对应作品，无法导出');
+        return;
+      }
+      const msgKey = `export-json-${novelId}`;
+      messageApi.loading?.({ content: `正在打包《${novel.title}》JSON（含正文）...`, key: msgKey });
+      try {
+        const res: any = await client.get(`/novel/${novelId}/chapters`);
+        const chaptersData = Array.isArray(res) ? res : (res?.data?.chapters || res?.chapters || []);
+        const sorted = [...chaptersData].sort((a, b) => (a.chapter_number || a.order || 0) - (b.chapter_number || b.order || 0));
+        const chapters = [];
+        for (const ch of sorted) {
+          let content = ch.content || '';
+          if (!content && ch.id) {
+            const detailRes: any = await client.get(`/novel/${novelId}/chapters/${ch.id}`);
+            content = (detailRes?.data || detailRes)?.content || '';
+          }
+          chapters.push({ title: ch.title, chapter_number: ch.chapter_number, word_count: ch.word_count, content });
+        }
+        const exportData = JSON.stringify({ novel, chapters }, null, 2);
         const blob = new Blob([exportData], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1039,7 +1090,9 @@ export default function Bookshelf() {
         a.download = `${novel.title}.json`;
         a.click();
         URL.revokeObjectURL(url);
-        messageApi.success(`作品「${novel.title}」导出成功`);
+        messageApi.success({ content: `作品「${novel.title}」JSON 导出成功（${chapters.length} 章含正文）`, key: msgKey });
+      } catch (err: any) {
+        messageApi.error({ content: `JSON 导出失败：${err?.message || '未知错误'}`, key: msgKey });
       }
     },
     [novels, messageApi]
@@ -1230,9 +1283,41 @@ export default function Bookshelf() {
           icon: <RobotOutlined />,
           ...stopAndRun(() => handleAiScan(novelId)),
         });
+        if (aiScanningIds.has(novelId)) items.push({
+          key: 'ai-scan-cancel',
+          label: '取消 AI 识别',
+          icon: <RobotOutlined />,
+          ...stopAndRun(() => {
+            void (async () => {
+              try {
+                const r: any = await discoveryApi.cancelImportScan(novelId);
+                messageApi.info(r?.message === 'cancelled' ? 'AI 识别已取消' : '当前没有正在跑的 AI 识别');
+              } catch { messageApi.error('取消失败，请稍后再试'); }
+            })();
+          }),
+        });
       }
 
       items.push(
+        {
+          key: 'recalc-word-count',
+          label: '重算字数',
+          icon: <ReloadOutlined />,
+          ...stopAndRun(() => {
+            void (async () => {
+              try {
+                const res: any = await client.post(
+                  `/novel/${encodeURIComponent(novelId)}/recalculate-word-count`);
+                const data = res?.data ?? res;
+                await loadNovels();
+                messageApi.success(
+                  `字数已重算：${data?.updated_chapters ?? 0} 章，全书 ${data?.total_word_count ?? 0} 字`);
+              } catch (e: any) {
+                messageApi.error(`重算字数失败，未改动：${e?.message || '请求异常'}`);
+              }
+            })();
+          }),
+        },
         { type: 'divider' as const },
         {
           key: 'settings',
@@ -1275,7 +1360,7 @@ export default function Bookshelf() {
 
       return items;
     },
-    [novels, setCurrentNovel, navigate, handleSettings, handleExport, handleExportTxt, handleImportToNovel, handleAiScan, handleDeleteNovel]
+    [novels, setCurrentNovel, navigate, handleSettings, handleExport, handleExportTxt, handleImportToNovel, handleAiScan, handleDeleteNovel, loadNovels, messageApi, aiScanningIds]
   );
 
   // ==================== 渲染 ====================
@@ -1375,7 +1460,9 @@ export default function Bookshelf() {
               <Text style={styles.headerSubtitle}>
                 {incubationBatch
                   ? `已选中 ${selectedPids.size} / ${filteredIncubation.length} 个项目`
-                  : `共 ${incubationProjects.filter((p) => !p.archived).length} 个项目`}
+                  : !incubationLoaded
+                    ? '正在加载项目…'
+                    : `共 ${incubationProjects.filter((p) => !p.archived).length} 个项目`}
               </Text>
             </div>
           </div>
@@ -1394,9 +1481,8 @@ export default function Bookshelf() {
                 >
                   批量管理
                 </Button>
-                {incubationProjects.length > 0 && (
-                  <CreateProjectButton isDark={isDark} onCreated={handleIncubationCreated} />
-                )}
+                {/* 加载中/空列表时新建入口也不能消失，否则用户以为项目没了且无路可走 */}
+                <CreateProjectButton isDark={isDark} onCreated={handleIncubationCreated} />
               </>
             ) : (
               <>
@@ -1592,14 +1678,15 @@ export default function Bookshelf() {
       <BookshelfErrorBoundary>
       <>
       {/* ====== 页头三层（批3 小改）：眉题 / 大标题 / 副信息；书架仍是首屏内容 ====== */}
-      <div style={{ padding: '26px 4px 2px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+      {/* 边角批1 第10项：页头左右与筛选行/卡网格同一右边缘（容器 padding 24），不再多缩 4px 成阶梯 */}
+      <div style={{ padding: '26px 0 2px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
         <div>
           <h1 style={{
             margin: 0, fontSize: 38, lineHeight: 1.15, fontWeight: 700,
             color: 'var(--ds-text-primary)',
             fontFamily: '"Noto Serif SC", "Songti SC", "SimSun", serif',
           }}>我的作品</h1>
-          {isInitialized && novels.length > 1 && (
+          {isInitialized && novels.length > 0 && (
             <div style={{ fontSize: 13, color: 'var(--ds-text-secondary)', marginTop: 8 }}>
               {novels.length} 部作品 · 共 {formatWordCount(stats.totalWords)} · {novels.reduce((sum, n) => sum + (n.chapterCount || 0), 0)} 章
             </div>
@@ -1650,9 +1737,9 @@ export default function Bookshelf() {
               icon={<EllipsisOutlined />}
               aria-label="更多"
               style={{
-                borderColor: 'transparent',
+                borderColor: 'var(--ds-border)',
                 color: 'var(--ds-text-secondary)',
-                background: 'transparent',
+                background: 'var(--ds-surface)',
                 borderRadius: 'var(--ds-radius-small)',
               }}
             >
@@ -1741,7 +1828,7 @@ export default function Bookshelf() {
         className="ds-bookshelf-filter-bar"
       >
         {/* 左：页签 + 搜索 + 分类胶囊（页签行与筛选行合并为一行，窄宽自动换行） */}
-        <div className="ds-bookshelf-filter-left" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap', minWidth: 0, flexShrink: 1 }}>
+        <div className="ds-bookshelf-filter-left" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0, flex: '1 1 auto', rowGap: 8 }}>
           {tabSwitcher}
           <Input
             placeholder="筛选作品"
@@ -1761,13 +1848,16 @@ export default function Bookshelf() {
             }}
           />
           {/* 分组胶囊带计数（批3 小改）：频道筛选只留主区这一套，左栏不再重复 */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }} role="tablist" aria-label="频道筛选">
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }} role="tablist" aria-label="频道筛选">
             {([
               { value: 'all', label: '全部', count: novels.length },
               { value: '男频', label: '男频', count: novels.filter((n) => getNovelChannel(n) === '男频').length },
               { value: '女频', label: '女频', count: novels.filter((n) => getNovelChannel(n) === '女频').length },
               { value: '短篇', label: '短篇', count: novels.filter((n) => getNovelChannel(n) === '短篇').length },
               { value: '剧本', label: '剧本', count: novels.filter((n) => getNovelChannel(n) === '剧本').length },
+              ...(novels.some((n) => getNovelChannel(n) === '未分类')
+                ? [{ value: '未分类', label: '未分类', count: novels.filter((n) => getNovelChannel(n) === '未分类').length }]
+                : []),
             ] as const).map((opt) => {
               const active = channelFilter === opt.value;
               const empty = opt.value !== 'all' && opt.count === 0 && !active;
@@ -1783,19 +1873,22 @@ export default function Bookshelf() {
                   style={{
                     display: 'inline-flex', alignItems: 'center', gap: 5,
                     height: 30, padding: '0 10px', borderRadius: 'var(--ds-radius-pill)', cursor: empty ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
-                    fontSize: 13, fontWeight: active ? 600 : 500, opacity: empty ? 0.45 : 1,
+                    fontSize: 13, lineHeight: 1, fontWeight: active ? 600 : 500, opacity: empty ? 0.62 : 1,
                     border: active ? '1px solid var(--ds-accent)' : '1px solid var(--ds-border)',
                     background: active ? 'var(--ds-accent-soft)' : 'var(--ds-surface)',
                     color: active ? 'var(--ds-accent)' : 'var(--ds-text-secondary)',
                   }}
                 >
                   {opt.label}
-                  <span style={{ fontSize: 11, opacity: 0.75 }}>{opt.count}</span>
+                  <span style={{ fontSize: 11, lineHeight: 1, opacity: 0.75, fontVariantNumeric: 'tabular-nums' }}>{opt.count}</span>
                 </button>
               );
             })}
           </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap', marginLeft: 'auto', flexShrink: 0 }}>
+        </div>
+        {/* 右：排序/多书并行/回收站——与左组同级（边角批1：原嵌在左组内，
+            窄宽整组被挤到第二行靠右成孤行，右边缘也与页头/网格错位） */}
+        <div className="ds-bookshelf-filter-right" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginLeft: 'auto', flexShrink: 1 }}>
           <Select
             value={sortBy}
             onChange={(val) => setSortBy(val)}
@@ -1826,7 +1919,6 @@ export default function Bookshelf() {
             回收站
           </Button>
         </div>
-        </div>
       </div>
 
       {/* ====== 内容区域：100% 宽屏书架列表 ====== */}
@@ -1839,38 +1931,38 @@ export default function Bookshelf() {
         </div>
       ) : filteredNovels.length === 0 ? (
         <EmptyState
+          className="ds-empty-state-fill"
           icon="library"
           title={novels.length === 0
             ? '还没有作品，点击上方按钮创建你的第一部作品'
             : '没有找到匹配的作品，试试其他搜索条件'}
-          action={novels.length === 0 ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenCreate} disabled={creatingProject}>
-              新建作品
-            </Button>
-          ) : undefined}
+          action={undefined}
         />
       ) : (
         <div
           style={{
             display: 'grid',
+            /* auto-fill 保留空列占位：单本时卡宽仍约 216–240px；
+               auto-fit 会塌陷空列把单卡撑到封顶宽（2026-12-20 用户截图巨卡） */
             gridTemplateColumns: 'repeat(auto-fill, minmax(216px, 1fr))',
             gap: 26,
             alignItems: 'stretch',
           }}
         >
           {filteredNovels.map((novel) => (
-            <NovelCard
-              key={novel.id}
-              novel={novel}
-              isDark={isDark}
-              onEdit={handleEditNovel}
-              onViewNovel={handleViewNovel}
-              onDelete={handleDeleteNovel}
-              getMoreMenuItems={getMoreMenuItems}
-              batchMode={batchMode}
-              selected={selectedIds.has(novel.id)}
-              onToggleSelect={toggleSelect}
-            />
+            <div key={novel.id} style={{ minWidth: 0, width: '100%', maxWidth: 260 }}>
+              <NovelCard
+                novel={novel}
+                isDark={isDark}
+                onEdit={handleEditNovel}
+                onViewNovel={handleViewNovel}
+                onDelete={handleDeleteNovel}
+                getMoreMenuItems={getMoreMenuItems}
+                batchMode={batchMode}
+                selected={selectedIds.has(novel.id)}
+                onToggleSelect={toggleSelect}
+              />
+            </div>
           ))}
           {/* 批4B 类别4：原网格末尾虚线「新建作品」卡与页头主按钮同屏重复，删一处 */}
         </div>
@@ -1881,12 +1973,16 @@ export default function Bookshelf() {
 
       {activeTab === 'incubation' && !showAuthorPlatform && (
       <>
-      {/* ====== 第一阶段·第一步：作品孵化区 ====== */}
-      <Card
-        style={{ ...styles.headerCard, marginTop: 24 }}
-        styles={{ body: { padding: '20px 24px' } }}
-      >
-        {/* 筛选行 */}
+      {/* ====== 第一阶段·第一步：作品孵化区 ======
+          边角批1 第11项：不再套整宽大白卡（1600 时卡内右侧 430px 白空 + 页底灰空叠两层）；
+          筛选行与项目卡直接落在画布上，与书架页签同一口径，空白只剩一层画布色。 */}
+      <div style={{ marginTop: 18 }}>
+        {/* 筛选行：加载中不摆全 0 计数（状态撒谎，用户以为项目丢了） */}
+        {!incubationLoaded && incubationProjects.length === 0 ? (
+          <div style={{ marginBottom: 16, fontSize: 13, color: 'var(--ds-text-secondary)' }}>
+            正在加载孵化项目…
+          </div>
+        ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
           <ProjectFilter
             value={incubationFilter}
@@ -1900,6 +1996,7 @@ export default function Bookshelf() {
             }}
           />
         </div>
+        )}
 
         {/* 项目卡片列表 / 空态 */}
         {!incubationLoaded && incubationProjects.length === 0 ? (
@@ -1914,13 +2011,14 @@ export default function Bookshelf() {
           <div
             style={{
               display: 'grid',
+              /* auto-fill 保留空列占位，单个项目不被撑成整宽长条（同书架巨卡修复） */
               gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
               gap: 16,
               alignItems: 'stretch',
             }}
           >
             {filteredIncubation.map((project) => (
-              <div key={project.project_id} style={{ minWidth: 0 }}>
+              <div key={project.project_id} style={{ minWidth: 0, width: '100%', maxWidth: 640 }}>
                 <IncubationCard
                   project={project}
                   isDark={isDark}
@@ -1941,7 +2039,7 @@ export default function Bookshelf() {
             ))}
           </div>
         )}
-      </Card>
+      </div>
 
       {/* 孵化项目重命名弹窗 */}
       <Modal
@@ -2302,8 +2400,8 @@ export default function Bookshelf() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                     <span style={{ fontWeight: 600 }}>{t.novel_title}</span>
                     <Space size={6}>
-                      <Tag color={t.status === 'completed' ? 'success' : t.status === 'paused' ? 'warning' : 'processing'} style={{ marginInlineEnd: 0 }}>
-                        {t.completed_chapters}/{t.total_chapters} · {t.status}
+                      <Tag color={t.status === 'completed' ? 'success' : ['paused', 'degraded'].includes(t.status) ? 'warning' : 'processing'} style={{ marginInlineEnd: 0 }}>
+                        达标 {t.completed_chapters}/{t.total_chapters} · {t.status === 'degraded' ? '未达标（降级）' : t.status}
                       </Tag>
                       {['running', 'pausing'].includes(t.status) && (
                         <Button size="small" danger onClick={() => void handlePauseParallelBook(t.task_id)}>
@@ -2317,6 +2415,11 @@ export default function Bookshelf() {
                     size="small"
                     showInfo={false}
                   />
+                  {t.status === 'degraded' && t.degraded_reason && (
+                    <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--ds-status-warning-fg)', lineHeight: 1.5 }}>
+                      降级原因：{t.degraded_reason}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

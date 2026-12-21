@@ -28,7 +28,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
      + Obsidian 合并为一条「Aris 人设与记忆」单页内页签，旧 key 走下方映射重定向 */
   { key: 'aris', label: 'Aris 人设与记忆', icon: 'bot' },
   { key: 'mcp', label: 'MCP外部连接服务', icon: 'layers' },
-  { key: 'plugins', label: '插件', icon: 'package' },
+  /* 插件只有一个入口 /plugins（左栏）；设置内不再重复挂载同一页，
+     旧深链 ?tab=plugins 由 Settings 重定向到 /plugins */
   { key: 'health', label: '健康诊断', icon: 'stethoscope' },
   { key: 'about', label: '关于与更新', icon: 'info' },
 ];
@@ -97,6 +98,8 @@ export const LEGACY_SETTINGS_TAB_MAP: Record<string, string> = {
   assistant_mode: 'agent_security',
   // 下载中心/命令面板旧深链 tab=download → 下载与导出分区（此前静默落通用页）
   download: 'download_export',
+  // 浏览器工具栏扩展入口 tab=extensions → 通用页扩展区（展开+滚动，见 Settings.tsx）
+  extensions: 'general',
 };
 
 export function normalizeSettingsTab(key: string | null | undefined): string {

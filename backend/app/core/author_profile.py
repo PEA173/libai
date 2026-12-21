@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 
 SCALAR_FIELDS = ("display_name", "pen_name", "language", "target_readers", "notes")
 LIST_FIELDS = (
-    "target_platforms", "long_term_goals", "preferences", "taboos",
+    "genres", "target_platforms", "long_term_goals", "preferences", "taboos",
     "methods", "work_style", "tools",
 )
+# 首次引导卡只问三项（2026-12-20 用户拍板 A + 引导卡片形态）
+GUIDE_FIELDS = ("genres", "target_platforms", "pen_name")
 SOURCE_LABELS = {
     "manual": "作者填写", "chat": "对话明确陈述自动记入",
     "rollback": "回滚恢复", "seed": "初始",
@@ -33,6 +35,7 @@ REPLACE_AUTO_FIELDS = ("target_platforms",)
 FIELD_LABELS = {
     "display_name": "称呼", "pen_name": "笔名", "language": "语言",
     "target_readers": "目标读者", "notes": "备注",
+    "genres": "写作类型",
     "target_platforms": "目标平台", "long_term_goals": "长期目标",
     "preferences": "偏好", "taboos": "禁忌", "methods": "认可的创作方法",
     "work_style": "工作方式", "tools": "常用工具",
@@ -122,13 +125,27 @@ def _seed(conn: sqlite3.Connection, now: float) -> sqlite3.Row:
     return conn.execute("SELECT * FROM author_profile WHERE id = 'author'").fetchone()
 
 
+def _guide_state(fields: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    """引导卡状态：done/skipped 后不再弹；存量用户已填任一引导项视为 done，
+    不回头打扰。跳过记别再问（防一条路走到黑：不反复问）。"""
+    guide = meta.get("_guide") if isinstance(meta.get("_guide"), dict) else {}
+    status = str(guide.get("status") or "")
+    if status not in ("done", "skipped"):
+        status = "done" if any(fields.get(f) for f in GUIDE_FIELDS) else "pending"
+    return {"status": status, "fields": list(GUIDE_FIELDS),
+            "skipped_fields": list(guide.get("skipped_fields") or [])}
+
+
 def get_profile(*, db_path: Optional[str | Path] = None) -> dict[str, Any]:
     with _connect(db_path) as conn:
         row = _seed(conn, time.time())
+    fields = _normalize(json.loads(row["fields_json"] or "{}"))
+    meta = json.loads(row["meta_json"] or "{}") \
+        if "meta_json" in row.keys() else {}
     return {
-        "fields": _normalize(json.loads(row["fields_json"] or "{}")),
-        "field_meta": json.loads(row["meta_json"] or "{}")
-        if "meta_json" in row.keys() else {},
+        "fields": fields,
+        "field_meta": {k: v for k, v in meta.items() if not k.startswith("_")},
+        "guide": _guide_state(fields, meta),
         "field_labels": dict(FIELD_LABELS),
         "scalar_fields": list(SCALAR_FIELDS),
         "list_fields": list(LIST_FIELDS),
@@ -297,6 +314,42 @@ def auto_fill(patch: dict[str, Any], *, source: str = "chat",
         conn.commit()
     return {"profile": get_profile(db_path=db_path),
             "filled": filled, "removed": removed}
+
+
+def _set_guide(status: str, skipped_fields: list[str], now: float,
+               db_path: Optional[str | Path]) -> None:
+    with _connect(db_path) as conn:
+        row = _seed(conn, now)
+        meta = json.loads(row["meta_json"] or "{}") \
+            if "meta_json" in row.keys() else {}
+        meta["_guide"] = {"status": status, "skipped_fields": skipped_fields,
+                          "updated_at": now}
+        conn.execute(
+            "UPDATE author_profile SET meta_json = ? WHERE id = 'author'",
+            (json.dumps(meta, ensure_ascii=False),))
+        conn.commit()
+
+
+def complete_guide(patch: dict[str, Any], *, now: Optional[float] = None,
+                   db_path: Optional[str | Path] = None) -> dict[str, Any]:
+    """引导卡保存：只收三项，空项记跳过不再问；填的按手动锁定，
+    之后可改可删、清空恢复自动（画像不进生成硬约束，见 export 首行）。"""
+    now = float(now if now is not None else time.time())
+    clean = {k: v for k, v in (patch or {}).items()
+             if k in GUIDE_FIELDS and v}
+    profile = update_profile(clean, source="manual", note="引导卡填写",
+                             now=now, db_path=db_path) if clean \
+        else get_profile(db_path=db_path)
+    skipped = [f for f in GUIDE_FIELDS if not profile["fields"].get(f)]
+    _set_guide("done", skipped, now, db_path)
+    return get_profile(db_path=db_path)
+
+
+def skip_guide(*, now: Optional[float] = None,
+               db_path: Optional[str | Path] = None) -> dict[str, Any]:
+    now = float(now if now is not None else time.time())
+    _set_guide("skipped", list(GUIDE_FIELDS), now, db_path)
+    return get_profile(db_path=db_path)
 
 
 def list_versions(*, limit: int = 30,

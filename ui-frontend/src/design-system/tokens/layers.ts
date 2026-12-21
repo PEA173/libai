@@ -22,7 +22,16 @@ export const DS_Z = {
   sticky: 50,
   /** 页面/容器顶部横幅、标题栏 */
   topbar: 80,
-  /** 悬浮按钮 / 常驻 HUD */
+  /**
+   * AI 悬浮球（常驻入口）：必须低于一切遮罩/浮层档。
+   * 它不是 HUD——弹窗/抽屉打开时它要被遮罩盖住（且组件侧主动隐藏让位，
+   * 见 FloatingAssistantBall 的 covered 检测），不能与 fab 同档靠 DOM 次序
+   * 跟遮罩抢层（2026-12-20 用户报熔炼选书弹窗打开时球仍压在遮罩上）。
+   * 890 < CSS 侧 --ds-z-scrim(900)，自定义遮罩也盖得住它；
+   * 仍高于 topbar(80)/sticky(50)，常态压页面内容与顶栏。
+   */
+  assistantBall: 890,
+  /** 悬浮按钮 / 常驻 HUD（熔炼运行状态条、移动底栏等临时浮层，高于悬浮球） */
   fab: 1000,
   /** 抽屉（design-system Sheet 默认档） */
   drawer: 1001,

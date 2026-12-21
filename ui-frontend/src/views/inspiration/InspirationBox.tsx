@@ -26,7 +26,6 @@ import {
   Popconfirm,
   Row,
   Col,
-  Empty,
   Spin,
   Divider,
   Select,
@@ -72,6 +71,7 @@ import {
   transformToText,
   usagesOf,
 } from './inspirationSources';
+import PlotLibraryPanel from './PlotLibraryPanel';
 
 const { Text, Paragraph } = Typography;
 
@@ -183,6 +183,14 @@ export default function InspirationBox() {
   const [highlightId, setHighlightId] = useState<string | null>(null);
 
   const [listTab, setListTab] = useState<ListTab>('all');
+  /* 剧情库并入本页做页签（单一入口，不另开页面）；?tab=plot 可直达 */
+  const pageTab = searchParams.get('tab') === 'plot' ? 'plot' : 'mine';
+  const setPageTab = (tab: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'plot') next.set('tab', 'plot');
+    else next.delete('tab');
+    setSearchParams(next, { replace: true });
+  };
   /* 来源筛选只认 URL 的 ?source=（T-368）：左栏分类导航与下拉是同一个筛选 */
   const sourceFilter = searchParams.get(SOURCE_PARAM) ?? '';
   const setSourceFilter = (value: string) => {
@@ -616,8 +624,10 @@ export default function InspirationBox() {
                 {item.material_role === 'core' ? '核心素材' : item.material_role === 'contrast' ? '对比素材' : '参考素材'}
               </Tag>
             )}
-            {item.source_work && (
-              <Text type="secondary" style={{ fontSize: 12 }}>{item.source_work}</Text>
+            {(item.user_note?.startsWith('出处：') || item.source_work) && (
+              <Text type="secondary" style={{ fontSize: 12 }} data-testid="inspiration-source">
+                {item.user_note?.startsWith('出处：') ? item.user_note : `出处：《${item.source_work}》`}
+              </Text>
             )}
             {item.ai_interpretation && <Tag color="purple" style={{ fontSize: 11 }}>AI已理解</Tag>}
             <Text type="secondary" style={{ fontSize: 12 }}>
@@ -975,17 +985,14 @@ export default function InspirationBox() {
 
   /* ================= 空态三态 ================= */
   const renderEmpty = () => {
-    const boxStyle = {
-      padding: '48px 24px',
-      borderRadius: 12,
-      border: '1px dashed var(--ds-border)',
-      background: 'var(--ds-surface)',
-      textAlign: 'center' as const,
-    };
+    /* 空态与熔书库/榜单同形态（EmptyState：图标+一句+主行动），不再套虚线大白卡 */
     if ((counts?.total_all ?? 0) === 0 && !hasActiveFilter) {
       return (
-        <div style={boxStyle}>
-          <Empty description="暂无灵感，可手动收藏金句/设定，或从 AI 扫榜、阅读器中一键收集">
+        <EmptyState
+          icon="lightbulb"
+          title="暂无灵感"
+          description="可手动收藏金句/设定，或从 AI 扫榜、阅读器中一键收集"
+          action={(
             <Space wrap>
               <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
                 收藏第一条灵感
@@ -993,25 +1000,26 @@ export default function InspirationBox() {
               <Button onClick={() => navigate('/market')}>去 AI 扫榜找素材</Button>
               <Button onClick={() => navigate('/')}>去书架打开作品收藏</Button>
             </Space>
-          </Empty>
-        </div>
+          )}
+        />
       );
     }
     if (listTab === 'all' && allCount === 0 && suppressedCount > 0 && !keywordInput.trim() && !sourceFilter && !usageFilter) {
       return (
-        <div style={boxStyle}>
-          <Empty description={`箱里只有 ${suppressedCount} 条「不再推荐」的灵感，「全部」不含它们`}>
-            <Button type="primary" onClick={() => setListTab('suppressed')}>查看不再推荐</Button>
-          </Empty>
-        </div>
+        <EmptyState
+          icon="lightbulb"
+          title={`箱里只有 ${suppressedCount} 条「不再推荐」的灵感`}
+          description="「全部」不含它们"
+          action={<Button type="primary" onClick={() => setListTab('suppressed')}>查看不再推荐</Button>}
+        />
       );
     }
     return (
-      <div style={boxStyle}>
-        <Empty description="当前页签/筛选下没有灵感">
-          <Button onClick={clearFilters}>清除筛选</Button>
-        </Empty>
-      </div>
+      <EmptyState
+        icon="lightbulb"
+        title="当前页签/筛选下没有灵感"
+        action={<Button onClick={clearFilters}>清除筛选</Button>}
+      />
     );
   };
 
@@ -1028,6 +1036,19 @@ export default function InspirationBox() {
         }
       />
 
+      <Tabs
+        activeKey={pageTab}
+        onChange={setPageTab}
+        items={[
+          { key: 'mine', label: '我的灵感' },
+          { key: 'plot', label: '剧情库（卡文时找剧情）' },
+        ]}
+      />
+
+      {pageTab === 'plot' ? (
+        <PlotLibraryPanel />
+      ) : (
+        <>
       <Tabs
         activeKey={listTab}
         onChange={(k) => {
@@ -1197,6 +1218,9 @@ export default function InspirationBox() {
           </Space>
         )}
       </InlineSplitPanel>
+
+        </>
+      )}
 
       {/* 新建灵感 Modal */}
       <Modal

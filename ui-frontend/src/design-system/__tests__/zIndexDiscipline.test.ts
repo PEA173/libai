@@ -132,6 +132,7 @@ describe('z-index 纪律', () => {
   });
 
   it('档位表自身：≤1003 仍是仓库原规则的那一档，越靠后越高', () => {
+    expect(DS_Z.assistantBall, '悬浮球必须低于遮罩档与一切浮层档').toBeLessThan(DS_Z.fab);
     expect(DS_Z.fab).toBeLessThan(DS_Z.drawer);
     expect(DS_Z.drawer).toBeLessThan(DS_Z.modal);
     expect(DS_Z.modal).toBeLessThan(DS_Z.panel);

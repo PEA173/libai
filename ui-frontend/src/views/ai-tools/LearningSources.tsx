@@ -7,10 +7,11 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
-  App, Alert, Button, Card, Empty, Input, List, Modal,
+  App, Alert, Button, Card, Input, List, Modal,
   Segmented, Select, Space, Tag, Typography, Upload,
 } from 'antd';
 import { InlineSplitPanel } from '@/components/layout/InlineSplitPanel';
+import { EmptyState } from '@/design-system/feedback';
 import {
   DeleteOutlined, FileAddOutlined, PlusOutlined, ReadOutlined,
   ReloadOutlined, SearchOutlined, ThunderboltOutlined,
@@ -109,6 +110,7 @@ export default function LearningSources({
         category: importForm.category,
         content: importForm.content,
       });
+      if (!r?.id || typeof r.char_count !== 'number') throw new Error('后端没回导入结果');
       message.success(`已导入「${importForm.title.trim()}」（${r.char_count.toLocaleString()} 字）`);
       setImportOpen(false);
       await load();
@@ -128,6 +130,7 @@ export default function LearningSources({
     try {
       const r = await learningSourcesApi.upload(file,
         category === 'all' ? 'classic' : category);
+      if (!r?.id || typeof r.char_count !== 'number') throw new Error('后端没回导入结果');
       message.success(`已导入「${r.title}」（${r.char_count.toLocaleString()} 字）`);
       await load();
     } catch (e: any) {
@@ -167,7 +170,8 @@ export default function LearningSources({
       cancelText: '取消',
       onOk: async () => {
         try {
-          await learningSourcesApi.remove(item.id);
+          const out = await learningSourcesApi.remove(item.id);
+          if (!out?.id) throw new Error('后端没回删除结果');
           message.success('已删除');
           await load();
         } catch (e: any) {
@@ -190,11 +194,12 @@ export default function LearningSources({
         description="学习的是方法而不是结论——原文在这里入库，之后由方法提炼管线拆解成可执行的创作方法卡与技能（下一步）。学习内容与作品数据分离，全局可用。"
       />
 
-      {/* 工具行：导入 / 上传 / 筛选 */}
-      <Card size="small">
+      {/* 工具行：导入 / 上传 / 筛选（边角批1 第11项：工具行不再套卡，
+          与说明条/来源列表卡三卡叠放收敛为说明+工具行+列表卡） */}
+      <div>
         <Space wrap>
           <Button type="primary" icon={<PlusOutlined />} onClick={openImport}>
-            导入文本
+            粘贴导入
           </Button>
           <Upload
             accept=".txt,.md"
@@ -203,7 +208,7 @@ export default function LearningSources({
             disabled={uploading}
           >
             <Button icon={<FileAddOutlined />} loading={uploading}>
-              上传 .txt/.md
+              上传文件（.txt/.md）
             </Button>
           </Upload>
           <Segmented
@@ -224,7 +229,7 @@ export default function LearningSources({
             刷新
           </Button>
         </Space>
-      </Card>
+      </div>
 
       {/* 来源列表 + 页内全文阅读分栏 (Scheme D) */}
       <InlineSplitPanel
@@ -293,7 +298,7 @@ export default function LearningSources({
             {loading ? (
               <div style={{ textAlign: 'center', padding: 32 }}><Text type="secondary">加载中…</Text></div>
             ) : items.length === 0 ? (
-              <Empty description="还没有学习来源——点上方「导入文本」或「上传 .txt/.md」开始" />
+              <EmptyState className="ds-empty-state-fill-card" icon="book-marked" title="还没有学习来源" description="点上方「粘贴导入」贴原文，或「上传文件」导入 .txt/.md" />
             ) : (
           <List
             itemLayout="vertical"

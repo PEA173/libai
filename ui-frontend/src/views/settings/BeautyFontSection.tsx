@@ -19,6 +19,7 @@ interface BeautyFont {
 export function BeautyFontSection() {
   const [fonts, setFonts] = useState<BeautyFont[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const setEditorFontFamily = useSettingsStore((s) => s.setEditorFontFamily);
   const editorFontFamily = useSettingsStore((s) => s.editorFontFamily);
 
@@ -27,6 +28,8 @@ export function BeautyFontSection() {
       const res: any = await client.get('/settings/fonts/list');
       const data = res?.data ?? res;
       const list = Array.isArray(data) ? data : data?.data ?? [];
+      if (!Array.isArray(list)) throw new Error('字体列表形状不对');
+      setLoadFailed(false);
       setFonts(list);
       // 已下载的真加载进 FontFace，预览与应用才不是系统字体冒充
       for (const f of list as BeautyFont[]) {
@@ -48,7 +51,7 @@ export function BeautyFontSection() {
         }
       }
     } catch {
-      // 静默，编辑器不受阻塞
+      setLoadFailed(true); // 明示没读到，不拿空列表冒充没有字体
     }
   };
 
@@ -96,7 +99,8 @@ export function BeautyFontSection() {
 
   const handleReset = async () => {
     try {
-      await client.post('/settings/fonts/reset', {});
+      const res: any = await client.post('/settings/fonts/reset', {});
+      if (res?.code !== undefined && res.code !== 0) throw new Error(res?.message || '恢复失败');
       setEditorFontFamily('');
       applyEditorFontFamily('');
       message.success('已恢复默认字体');
@@ -110,6 +114,12 @@ export function BeautyFontSection() {
     <Card style={{ background: 'var(--ds-surface)', border: '1px solid var(--ds-border)' }}>
       <Space direction="vertical" style={{ width: '100%' }} size={12}>
         <Text type="secondary" style={{ fontSize: 12 }}>下载后可应用到编辑器；下载失败自动回退默认字体。当前字体：{beautyFontByFamily(editorFontFamily)?.name || (editorFontFamily ? `异常记录（${editorFontFamily}），打开编辑器外观 Aa 可恢复默认` : '默认')}</Text>
+        {loadFailed && (
+          <Space>
+            <Text type="danger" style={{ fontSize: 12 }}>字体列表没读到，下面为空不等于没有字体。</Text>
+            <Button size="small" onClick={() => void load()}>重试</Button>
+          </Space>
+        )}
         <List
           dataSource={fonts}
           renderItem={(f) => (

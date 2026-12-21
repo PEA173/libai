@@ -72,6 +72,16 @@ class ImportPipeline:
         # Pass 1: Map, Validate, Create Entities
         for doc in documents:
             try:
+                # 空笔记（无 frontmatter、正文空白）不建实体：否则会按文件名
+                # 生成垃圾实体（如 bad.md → 角色「bad」），明示跳过进 errors。
+                body = doc.content
+                if body.startswith("---"):
+                    parts = body.split("---", 2)
+                    body = parts[2] if len(parts) > 2 else ""
+                if not doc.frontmatter and not body.strip():
+                    report.errors.append(f"{doc.relative_path}: 空笔记，已跳过")
+                    report.skipped_files += 1
+                    continue
                 req = self.mapper.map_to_entity_create_request(doc)
                 val_result = self.validator.validate_entity(req)
                 if not val_result.valid:

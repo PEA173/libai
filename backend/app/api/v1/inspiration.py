@@ -849,11 +849,18 @@ async def deconstruct_batch(payload: BatchDeconstructRequest):
     暂存箱"一键解构"按钮调用。
     并发解构多本书籍，提升效率。
     """
+    if not payload.books:
+        raise HTTPException(status_code=400, detail="没有要拆的书（books 为空）")
+    # 同一本书重复提交只拆一次：结果按 book_id 落键，重复项会并发双跑+互相覆盖
+    _seen_ids: set = set()
+    payload.books = [b for b in payload.books
+                     if not (b.book_id in _seen_ids or _seen_ids.add(b.book_id))]
     logger.info(f"[灵感系统] 批量解构请求: {len(payload.books)} 本书")
 
     engine = get_deconstruct_engine()
     results = {}
     failed = []
+    errors: dict = {}
 
     # 并发解构（最多3本并发，避免 LLM 限流）
     semaphore = asyncio.Semaphore(3)
@@ -876,6 +883,7 @@ async def deconstruct_batch(payload: BatchDeconstructRequest):
                 return book.book_id, genes
             except Exception as e:
                 logger.error(f"[灵感系统] 解构失败: {book.book_id} ({book.name}) - {e}")
+                errors[book.book_id] = str(e)[:400]
                 return book.book_id, None
 
     # 并发执行
@@ -893,10 +901,12 @@ async def deconstruct_batch(payload: BatchDeconstructRequest):
         else:
             failed.append(book_id)
 
+    # 全失败不许报 success（与 deconstruct-full 同口径：partial/failed）
     return BatchDeconstructResponse(
-        status="success",
+        status="success" if not failed else ("partial" if results else "failed"),
         results=results,
         failed=failed,
+        errors=errors,
     )
 
 
@@ -927,6 +937,11 @@ async def _run_deconstruct_batch(
 
     请求体与 deconstruct-batch 相同（books + resolution + system_prompt + channel）。
     """
+    if not payload.books:
+        raise HTTPException(status_code=400, detail="没有要拆的书（books 为空）")
+    _seen_ids: set = set()
+    payload.books = [b for b in payload.books
+                     if not (b.book_id in _seen_ids or _seen_ids.add(b.book_id))]
     loguru_logger.info(f"[灵感系统] L2 全文解构请求: {len(payload.books)} 本书")
 
     # V26.9: 取消贯通——异步任务的 cancel_requested 标志此前只有 runner 出口看得到，
@@ -1815,6 +1830,8 @@ def _decon_raw_ids(payload: BatchDeconstructRequest) -> list:
 @router.post("/deconstruct-full-async")
 async def deconstruct_full_async(payload: BatchDeconstructRequest):
     """提交 L2 全文深度解构异步任务，立即返回 task_id（前端轮询取结果）。"""
+    if not payload.books:
+        raise HTTPException(status_code=400, detail="没有要拆的书（books 为空）")
     _decon_task_gc()
     task_id = f"dt_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
     _raw_ids = _decon_raw_ids(payload)
@@ -1865,7 +1882,14 @@ async def deconstruct_full_async(payload: BatchDeconstructRequest):
                     # 任务期间被取消：结果作废，状态保持 cancelled（前端已停止轮询）
                     return
                 t["status"] = "done"
-                t["message"] = "拆书完成"
+                # 全失败/部分失败不许在任务层报「拆书完成」：结果里有逐本
+                # errors，任务文案也要同口径（前端按 result 逐本判成败）。
+                t["message"] = (
+                    "拆书完成" if resp.status == "success"
+                    else f"拆书部分完成（成功 {len(resp.results)} 本，失败 {len(resp.failed)} 本）"
+                    if resp.status == "partial"
+                    else f"拆书失败（{len(resp.failed)} 本均未拆成，原因见结果）"
+                )
                 t["result"] = jsonable_encoder(resp)
                 t["finished_at"] = time.time()
         except asyncio.CancelledError:

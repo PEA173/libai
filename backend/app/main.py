@@ -1505,21 +1505,14 @@ _DEFERRED_ROUTER_MODULES = (
 
     "app.api.learning_methods",
 
-    "app.api.m2_17",
 
-    "app.services.m2_18.api.routes",
 
-    "app.m2_19.api.routes",
 
-    "app.world_model.m2_15.simulation_api",
 
     "app.world_model.m2_10.causality_api",
 
-    "app.world_model.m2_11.narrative_api",
 
-    "app.world_model.m2_16.intervention_api",
 
-    "app.m2_20.api.routes",
 
     "app.api.obsidian",
 
@@ -1695,18 +1688,10 @@ _DEFERRED_ROUTER_TABLE = (
     ('app.api.plugins', 'plugins_router', '/api', False, True),
     ('app.api.terminal', 'terminal_router', '/api', False, True),
     ('app.api.mobile_sync', 'router', '/api/settings/mobile', False, True),
-    ('app.api.m2_17', 'enhancement_router', None, True, True),
-    ('app.api.m2_17', 'summary_router', None, True, True),
     ('app.api.domain_api', 'router', None, False, True),
     ('app.api.canonical', 'router', '/api', False, True),
     ('app.api.creation', 'router', '/api/creation', True, True),
-    ('app.services.m2_18.api.routes', 'router', None, True, True),
-    ('app.m2_19.api.routes', 'router', None, True, True),
-    ('app.world_model.m2_15.simulation_api', 'router', None, True, True),
     ('app.world_model.m2_10.causality_api', 'router', None, True, True),
-    ('app.world_model.m2_11.narrative_api', 'router', None, True, True),
-    ('app.world_model.m2_16.intervention_api', 'router', None, True, True),
-    ('app.m2_20.api.routes', 'router', None, True, True),
     ('app.api.obsidian', 'router', None, False, True),
     ('app.reader_v2.api.router', 'reader_router', '/api/reader', False, False),
     ('app.reader_v2.api.websocket.analysis_ws', 'router', None, False, True),
@@ -3352,29 +3337,7 @@ async def root():
 
 
 
-@app.get("/api/health")
-
-async def api_health_check():
-
-    """
-
-    API 健康检查端点
-
-    返回服务状态和时间戳，供前端和监控系统探测使用
-
-    """
-
-    from datetime import datetime
-
-    return {
-
-        "status": "ok",
-
-        "timestamp": datetime.now().isoformat(),
-
-        "version": settings.APP_VERSION,
-
-    }
+# /api/health 唯一真源：app.api.health.health_check（含 warmup 快照）；此处原有同名端点被先注册者遮蔽、永不命中，已删。
 
 
 

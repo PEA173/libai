@@ -278,11 +278,6 @@ describe('d · 会丢东西的动作必须先弹确认框', () => {
     expect(src).not.toContain('不能一键撤回');
   });
 
-  it('「召开并推进首轮」需要二次确认（评审团面板）', () => {
-    const src = stripComments(read('views/editor/SwarmRoundtablePanel.tsx'));
-    expect(src).toContain('confirmRestart');
-    expect(src).toContain('召开并推进首轮');
-  });
 });
 
 describe('e · 清空对话在头部只剩一个入口', () => {

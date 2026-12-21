@@ -2,7 +2,7 @@
  * ShortDraftPanel - 短篇孵化第 4 步「完整短篇成稿」闭环工作台
  *
  * 特点（对齐 19 篇真实知乎盐选/番茄短篇）：
- * - 不建正式作品、不写 chapters 表、不跳长篇编辑器；成稿直接存在孵化项目 ai_content.short_draft；
+ * - 成稿存孵化项目 ai_content.short_draft；点「送编辑器继续改」才转正式作品逐节落章；
  * - 导语（无编号）+ 纯数字分节（1 / 2 / 3…）完整成稿；
  * - 支持一键生成完整短篇 / 断点继续生成 / 随时停止；
  * - 支持阅读模式（竖屏短句排版）与编辑模式（标题、导语、每节正文均可手动直接修改，自动保存）；
@@ -32,6 +32,10 @@ import type {
 import type { useAutoSaveIncubation } from '@/hooks/useAutoSaveIncubation';
 import { shortWordTierLabel } from '@/constants/creationLexicon';
 import { saveMarkdownFile } from '@/components/ai/ConversationExport';
+import {
+  summarizeShortDraft,
+  validateShortSection,
+} from '@/utils/shortDraftQuality';
 
 const { Text } = Typography;
 
@@ -42,6 +46,10 @@ interface ShortDraftPanelProps {
   /** 门禁阻断原因：非空时禁止生成/重写完整成稿 */
   gateReasons?: CompletenessIssue[];
   onGotoStage?: (stage: IncubationStageKey, anchor?: string) => void;
+  /** 成稿送编辑器：转正式作品（导语/分节落章）并进编辑器继续改 */
+  onSendToEditor?: () => void;
+  sendingToEditor?: boolean;
+  linkedNovelId?: string;
 }
 
 const TIER_TOTAL_SECTIONS: Record<ShortWordTier, number> = {
@@ -108,6 +116,9 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
   autoSave,
   gateReasons = [],
   onGotoStage,
+  onSendToEditor,
+  sendingToEditor = false,
+  linkedNovelId,
 }) => {
   const { message, modal } = AntdApp.useApp();
   const bp = project.blueprint;
@@ -143,15 +154,19 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
   const title = (bp.title || savedDraft?.title || project.project_name || '').trim();
   const lead = (bp.lead || bp.intro || savedDraft?.lead || '').trim();
 
-  const totalWords = useMemo(() => {
-    const leadWords = countNetWords(lead);
-    const secWords = sections.reduce((sum, s) => sum + countNetWords(s.content), 0);
-    return leadWords + secWords;
-  }, [lead, sections]);
+  const quality = useMemo(
+    () => summarizeShortDraft(sections, expectedTotal, targetWords, countNetWords(lead)),
+    [sections, expectedTotal, targetWords, lead],
+  );
+  const totalWords = quality.totalWords;
+  const sectionChecks = useMemo(() => {
+    const perSection = expectedTotal > 0 ? Math.round(targetWords / expectedTotal) : 0;
+    return new Map(sections.map((sec) => [sec.index, validateShortSection(sec.index, sec.content, perSection)]));
+  }, [sections, expectedTotal, targetWords]);
 
   const persistDraft = (nextSections: ShortDraftSection[], flush = false) => {
     const sorted = [...nextSections].sort((a, b) => a.index - b.index);
-    const total = countNetWords(lead) + sorted.reduce((sum, s) => sum + countNetWords(s.content), 0);
+    const total = summarizeShortDraft(sorted, expectedTotal, targetWords, countNetWords(lead)).totalWords;
     const payload: ShortDraftData = {
       title,
       lead,
@@ -249,11 +264,17 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
                   message: String(evt.message || '正在撰写短篇…'),
                 });
               } else if (eventName === 'section') {
+                const perSection = expectedTotal > 0 ? Math.round(targetWords / expectedTotal) : 0;
+                const check = validateShortSection(Number(evt.section), String(evt.content || ''), perSection);
+                if (check.blocking) {
+                  message.error(`第 ${evt.section} 节质检拦截，未进成稿：${check.issues.map((i) => i.message).join('；')}`);
+                  continue;
+                }
                 const nextItem: ShortDraftSection = {
                   index: Number(evt.section),
                   beat: String(evt.beat || ''),
-                  content: String(evt.content || ''),
-                  words: Number(evt.words || countNetWords(String(evt.content || ''))),
+                  content: check.cleaned,
+                  words: check.words,
                 };
                 const filtered = workingSections.filter((s) => s.index !== nextItem.index);
                 workingSections = [...filtered, nextItem].sort((a, b) => a.index - b.index);
@@ -268,7 +289,11 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
                 message.warning(String(evt.message || '短篇生成中断，已保存已完成节'));
               } else if (eventName === 'done') {
                 sawDoneOrError = true;
-                message.success(String(evt.message || '完整短篇成稿已完成'));
+                if (evt.status === 'completed' || !evt.status) {
+                  message.success(String(evt.message || '完整短篇成稿已完成'));
+                } else {
+                  message.warning(String(evt.message || '短篇成稿未达标，请按提示继续生成/重写'));
+                }
               }
             } catch (parseErr) {
               console.warn('[ShortDraftPanel] SSE 解析忽略:', parseErr);
@@ -316,36 +341,61 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
     });
   };
 
-  const isCompleteDraft = sections.length >= expectedTotal && sections.every((s) => countNetWords(s.content) > 0);
+  const isCompleteDraft = quality.isComplete;
+  // 复制/导出前质检：思考稿节直接拦截（不带思考稿出门），可剥离的用清洗后正文
+  const prepareExportSections = (): ShortDraftSection[] | null => {
+    if (quality.blockingSections.length > 0) {
+      message.error(
+        `第 ${quality.blockingSections.map((c) => c.index).join('、')} 节是思考稿/不合格正文，已拦截复制/导出，请先 AI 重写这些节`,
+      );
+      return null;
+    }
+    return sections.map((sec) => ({
+      ...sec,
+      content: sectionChecks.get(sec.index)?.cleaned ?? sec.content,
+    }));
+  };
   const handleCopyAll = () => {
-    const txt = buildExportPlainText(title, lead, sections);
+    const exportSections = prepareExportSections();
+    if (!exportSections) return;
+    const txt = buildExportPlainText(title, lead, exportSections);
     navigator.clipboard
       .writeText(txt)
-      .then(() => message.success(isCompleteDraft ? `已复制完整短篇（约 ${totalWords} 字）` : `已复制已成稿部分（${sections.length}/${expectedTotal} 节，约 ${totalWords} 字）`))
+      .then(() => (isCompleteDraft
+        ? message.success(`已复制完整短篇（有效 ${quality.validCount}/${expectedTotal} 节，约 ${totalWords} 字）`)
+        : message.warning(`已复制未达标成稿（有效 ${quality.validCount}/${expectedTotal} 节，约 ${totalWords} 字，目标 ${targetWords} 字）`)))
       .catch(() => message.warning('复制失败，请手动选中复制'));
   };
 
   const handleExport = async (ext: 'txt' | 'md') => {
+    const exportSections = prepareExportSections();
+    if (!exportSections) return;
     const safeName = (title || '短篇成稿').replace(/[\\/:*?"<>|]/g, '_').slice(0, 36);
     const content = ext === 'txt'
-      ? buildExportPlainText(title, lead, sections)
-      : buildExportMarkdown(title, lead, sections);
+      ? buildExportPlainText(title, lead, exportSections)
+      : buildExportMarkdown(title, lead, exportSections);
     const res = await saveMarkdownFile(`${safeName}.${ext}`, content);
     if (res.canceled) return;
     if (res.ok) {
-      message.success(res.savedPath ? `已导出到 ${res.savedPath}` : `已导出 ${safeName}.${ext}`);
+      if (isCompleteDraft) {
+        message.success(res.savedPath ? `已导出到 ${res.savedPath}` : `已导出 ${safeName}.${ext}`);
+      } else {
+        message.warning(`已导出未达标成稿（有效 ${quality.validCount}/${expectedTotal} 节，约 ${totalWords} 字，目标 ${targetWords} 字）`);
+      }
     } else {
       message.warning('导出失败，请稍后重试');
     }
   };
 
   const nextMissingSection = useMemo(() => {
-    const have = new Set(sections.map((s) => s.index));
+    const have = new Set(
+      sections.filter((sec) => !sectionChecks.get(sec.index)?.blocking).map((s) => s.index),
+    );
     for (let i = 1; i <= expectedTotal; i++) {
       if (!have.has(i)) return i;
     }
     return null;
-  }, [sections, expectedTotal]);
+  }, [sections, expectedTotal, sectionChecks]);
 
   const busy = generating || rewritingSec !== null;
 
@@ -370,8 +420,8 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
           <Tag color="blue" style={{ margin: 0 }}>
             {shortWordTierLabel(wordTier)} · 目标 {targetWords} 字 · 共 {expectedTotal} 节
           </Tag>
-          <Tag color={sections.length >= expectedTotal ? 'green' : 'default'} style={{ margin: 0 }}>
-            已成稿 {sections.length}/{expectedTotal} 节 · 约 {totalWords} 字
+          <Tag color={isCompleteDraft ? 'green' : quality.blockingSections.length > 0 ? 'red' : 'orange'} style={{ margin: 0 }}>
+            有效成稿 {quality.validCount}/{expectedTotal} 节 · 约 {totalWords} 字（目标 {targetWords} 字）
           </Tag>
         </div>
 
@@ -455,11 +505,34 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
           >
             导出 MD
           </Button>
+          {onSendToEditor && (
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              icon={<RocketOutlined />}
+              disabled={sections.length === 0 || busy}
+              loading={sendingToEditor}
+              data-testid="short-draft-send-editor"
+              title="把导语与各节成稿转成正式作品章节，进编辑器继续改（孵化项目保留）"
+              onClick={() => {
+                if (quality.blockingSections.length > 0) {
+                  message.error(
+                    `第 ${quality.blockingSections.map((c) => c.index).join('、')} 节是思考稿/不合格正文，不能送编辑器，请先 AI 重写这些节`,
+                  );
+                  return;
+                }
+                onSendToEditor();
+              }}
+            >
+              {linkedNovelId ? '打开编辑器继续改' : '送编辑器继续改'}
+            </Button>
+          )}
         </Space>
       </div>
 
       <Text type="secondary" style={{ fontSize: 12 }}>
-        按知乎盐选 / 番茄爆款短篇标准直接成稿（导语 + 纯数字分节 1/2/3…，无需转入长篇正式作品）。生成后可随时手动修改任意段落或让 AI 重写单节，修改自动保存。
+        按知乎盐选 / 番茄爆款短篇标准直接成稿（导语 + 纯数字分节 1/2/3…）。可在此改、复制、导出，也可以「送编辑器继续改」——导语与各节会转成正式作品章节。修改自动保存。
       </Text>
       {gateBlocked && (
         <Alert
@@ -479,6 +552,25 @@ export const ShortDraftPanel: React.FC<ShortDraftPanelProps> = ({
               ))}
             </div>
           }
+        />
+      )}
+      {(quality.blockingSections.length > 0 || quality.degradedSections.length > 0 || quality.deviationIssue) && (
+        <Alert
+          type={quality.blockingSections.length > 0 ? 'error' : 'warning'}
+          showIcon
+          style={{ borderRadius: 10 }}
+          message={quality.blockingSections.length > 0 ? '成稿质检未过：有节是思考稿/不合格正文' : '成稿未达标（降级）'}
+          description={(
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {quality.blockingSections.map((c) => (
+                <span key={`b-${c.index}`}>✕ 第 {c.index} 节：{c.issues.map((i) => i.message).join('；')}（不计入有效节数，复制/导出已拦截，请 AI 重写本节）</span>
+              ))}
+              {quality.degradedSections.map((c) => (
+                <span key={`d-${c.index}`}>△ 第 {c.index} 节降级：{c.issues.map((i) => i.message).join('；')}</span>
+              ))}
+              {quality.deviationIssue && <span>△ {quality.deviationIssue}</span>}
+            </div>
+          )}
         />
       )}
       {sections.length > expectedTotal && (

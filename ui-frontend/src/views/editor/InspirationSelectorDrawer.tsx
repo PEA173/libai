@@ -1,12 +1,10 @@
 /**
  * InspirationSelectorDrawer.tsx
- * 灵感暂存箱选择器 Drawer（编辑器内弹窗，不跳转路由）
- *
- * 职责：
- * - 展示全局灵感列表（搜索 + 多选）
- * - 两个核心动作：「发给创作AI」/「发起评审团讨论」
- * - 临时引用：仅在本次会话使用，不改灵感状态、不改作品数据
- * - 关闭后清空本次选择（下次打开重新选）
+ * 素材箱（2026-12-20 菜单合并线B：素材只留一箱）——三页签：
+ * - 灵感：全局灵感列表（搜索 + 多选，插入正文 / 发给创作AI）
+ * - 本章备忘：原底部常驻备忘录面板并入（EditorMemoPanel embedded）
+ * - 手机备忘：原手机备忘同步弹窗并入（MobileMemoSyncPanel）
+ * 创作评审团已下线（无菜单入口、与审稿菜单重叠）。
  */
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -21,6 +19,7 @@ import {
   Empty,
   Spin,
   Badge,
+  Tabs,
   message,
 } from 'antd';
 import { DS_Z } from '@/design-system/tokens/layers';
@@ -28,13 +27,13 @@ import {
   BulbOutlined,
   SearchOutlined,
   RobotOutlined,
-  TeamOutlined,
 } from '@ant-design/icons';
 import { listInspirations, type InspirationObject } from '../../api/inspirationBox';
-import { debateApi } from '../../api/debate';
 import { zhErr } from '../../api/client';
-import { useDebateStore } from '../../stores/useDebateStore';
-import type { ThemeColors } from './editorTypes';
+import type { ThemeColors, MemoItem } from './editorTypes';
+import EditorMemoPanel from './EditorMemoPanel';
+import { MobileMemoSyncPanel } from './MobileMemoSyncPanel';
+import PlotLibraryPanel from '../inspiration/PlotLibraryPanel';
 
 const { Text } = Typography;
 
@@ -69,8 +68,25 @@ interface InspirationSelectorDrawerProps {
   chapterContent?: string;
   /** 插入当前编辑器正文回调 */
   onInsertToEditor?: (text: string) => void;
-  /** 发送完成后回调（传出动作结果，由父组件处理后续逻辑） */
-  onSent?: (result: { type: 'ai'; text: string } | { type: 'debate_started'; debateId: number }) => void;
+  /** 发给创作AI 后回调（父组件预填对话输入框） */
+  onSent?: (result: { type: 'ai'; text: string }) => void;
+  /** 本章备忘（素材箱页签，状态真源在 ChapterEditor） */
+  memo: {
+    memos: MemoItem[];
+    setMemos: React.Dispatch<React.SetStateAction<MemoItem[]>>;
+    memoInput: string;
+    setMemoInput: (v: string) => void;
+    memoTag: MemoItem['tag'];
+    setMemoTag: (v: MemoItem['tag']) => void;
+    memoFilter: string;
+    setMemoFilter: (v: string) => void;
+    selectedChapter: string;
+  };
+  /** 手机备忘（素材箱页签） */
+  mobileMemo: {
+    currentChapterId?: string;
+    onInsertToEditor?: (memoContent: string) => void;
+  };
 }
 
 export default function InspirationSelectorDrawer({
@@ -80,20 +96,22 @@ export default function InspirationSelectorDrawer({
   onClose,
   novelId,
   chapterTitle,
-  chapterContent,
   onInsertToEditor,
   onSent,
+  memo,
+  mobileMemo,
 }: InspirationSelectorDrawerProps) {
+  const [activeTab, setActiveTab] = useState<'inspiration' | 'plot' | 'memo' | 'mobile'>('inspiration');
   const [items, setItems] = useState<InspirationObject[]>([]);
   const [loading, setLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [sendingAI, setSendingAI] = useState(false);
-  const [startingDebate, setStartingDebate] = useState(false);
 
   // 打开时重置关键词和选择（每次新开面板都是干净状态）
   useEffect(() => {
     if (open) {
+      setActiveTab('inspiration');
       setKeyword('');
       setSelectedIds(new Set());
       void loadList();
@@ -144,7 +162,7 @@ export default function InspirationSelectorDrawer({
     }
   };
 
-  /** 组装灵感引用文本（供 AI / 评审团使用，明确标记为临时引用） */
+  /** 组装灵感引用文本（供 AI 使用，明确标记为临时引用） */
   const buildInspirationContext = (): string => {
     const selected = items.filter((it) => selectedIds.has(it.id));
     if (selected.length === 0) return '';
@@ -178,7 +196,7 @@ export default function InspirationSelectorDrawer({
     setSendingAI(true);
     try {
       const ctx = buildInspirationContext();
-      const prefix = `【灵感暂存箱 · 临时引用】当前 ${selectedIds.size} 条灵感作为本次创作的参考素材，请分析是否适合当前章节并给出使用建议：\n\n${ctx}`;
+      const prefix = `【素材箱灵感 · 临时引用】当前 ${selectedIds.size} 条灵感作为本次创作的参考素材，请分析是否适合当前章节并给出使用建议：\n\n${ctx}`;
       onSent?.({ type: 'ai', text: prefix });
       // 清空选择状态（防止重复发送同一批灵感）
       setSelectedIds(new Set());
@@ -186,48 +204,6 @@ export default function InspirationSelectorDrawer({
       message.error(`发送失败：${zhErr(e)}`);
     } finally {
       setSendingAI(false);
-    }
-  };
-
-  /**
-   * 发起评审团讨论
-   * 行为：以当前作品上下文 + 选中的灵感，创建一场评审团讨论
-   * 讨论主题围绕「如何将这些灵感应用到当前作品/剧情」
-   * 不修改灵感状态，不修改作品数据
-   */
-  const handleStartDebate = async () => {
-    if (selectedIds.size === 0) {
-      message.warning('请先选择至少一条灵感');
-      return;
-    }
-    if (!novelId) {
-      message.warning('请先在上方选择当前作品');
-      return;
-    }
-    setStartingDebate(true);
-    try {
-      const ctx = buildInspirationContext();
-      const chapterCtx = chapterTitle ? `\n【当前章节】${chapterTitle}${chapterContent ? `\n正文（前300字）：${excerpt(chapterContent, 300)}` : ''}` : '';
-      const topic = `【灵感应用讨论】如何将以下灵感应用到当前作品中？\n\n灵感原文（临时引用，非正式设定）：\n${ctx}${chapterCtx}\n\n请讨论：这些灵感是否适合当前作品风格、适合哪个剧情节点、是否有世界观或人设冲突。`;
-      const data = await debateApi.start(novelId, topic, { chapter_content: chapterContent || undefined });
-      if (data?.success && (data as any).debate_id) {
-        useDebateStore.getState().setDebate((data as any).debate_id, topic);
-        if ((data as any).snapshot) {
-          useDebateStore.setState({ snapshot: (data as any).snapshot });
-        }
-        useDebateStore.getState().setHistory([], 'debating', 0, [], (data as any).snapshot || null);
-        message.success(`评审团讨论已发起（${selectedIds.size} 条灵感临时引用，未修改任何作品数据）`);
-        // 清空选择状态
-        setSelectedIds(new Set());
-        onClose();
-        onSent?.({ type: 'debate_started', debateId: (data as any).debate_id });
-      } else {
-        message.error((data as any)?.error || '辩论启动失败，请稍后重试');
-      }
-    } catch (e) {
-      message.error(`发起评审团讨论失败：${zhErr(e)}`);
-    } finally {
-      setStartingDebate(false);
     }
   };
 
@@ -240,7 +216,7 @@ export default function InspirationSelectorDrawer({
       title={
         <Space>
           <BulbOutlined style={{ color: 'var(--ds-warning-500)' }} />
-          <span>灵感暂存箱</span>
+          <span>素材箱</span>
           {selectedIds.size > 0 && (
             <Badge count={selectedIds.size} color="var(--ds-warning-500)" />
           )}
@@ -248,11 +224,20 @@ export default function InspirationSelectorDrawer({
       }
       open={open}
       onCancel={onClose}
-      width={520}
+      width={640}
       styles={{
         body: { padding: '12px 4px', display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '70vh', overflowY: 'auto' },
       }}
     >
+      <Tabs
+        activeKey={activeTab}
+        onChange={(k) => setActiveTab(k as typeof activeTab)}
+        items={[
+          {
+            key: 'inspiration',
+            label: '灵感',
+            children: (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* 顶部操作栏：搜索 + 全选 */}
       <Space.Compact style={{ width: '100%' }}>
         <Input
@@ -263,6 +248,7 @@ export default function InspirationSelectorDrawer({
         />
         <Button
           size="middle"
+          disabled={loading || filteredItems.length === 0}
           onClick={toggleAll}
           style={{ color: theme.textSecondary }}
         >
@@ -279,7 +265,7 @@ export default function InspirationSelectorDrawer({
         ) : filteredItems.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={keyword ? '暂无匹配的灵感' : '灵感暂存箱为空，去「灵感箱」页面收藏灵感'}
+            description={keyword ? '暂无匹配的灵感' : '灵感为空，去「灵感箱」页面收藏灵感'}
           />
         ) : (
           <List
@@ -348,6 +334,11 @@ export default function InspirationSelectorDrawer({
                         {excerpt(it.user_note, 90)}
                       </Text>
                     )}
+                    {it.source_work && !it.user_note?.includes(it.source_work) && (
+                      <Text type="secondary" style={{ fontSize: 11, display: 'block' }} data-testid="inspiration-source">
+                        出处：《{it.source_work}》
+                      </Text>
+                    )}
                     {!it.user_note && Array.isArray(it.evidence) && it.evidence.length > 0 && it.evidence[0]?.raw_text && (
                       <Text
                         type="secondary"
@@ -384,8 +375,7 @@ export default function InspirationSelectorDrawer({
               borderRadius: 4,
             }}
           >
-            当前上下文：{typeof novelId === 'number' ? `作品 #${novelId}` : novelId || '未选择作品'}
-            {chapterTitle ? ` · 第${chapterTitle}章` : ''}
+            {chapterTitle ? `当前章节：${chapterTitle}` : novelId ? '当前作品已打开' : '未选择作品'}
           </div>
         )}
 
@@ -424,19 +414,61 @@ export default function InspirationSelectorDrawer({
             >
               发给创作AI
             </Button>
-            <Button
-              size="small"
-              type="primary"
-              icon={<TeamOutlined />}
-              loading={startingDebate}
-              disabled={selectedIds.size === 0 || !novelId}
-              onClick={handleStartDebate}
-            >
-              发起评审团讨论
-            </Button>
           </Space>
         </Space>
       </div>
+              </div>
+            ),
+          },
+          {
+            key: 'plot',
+            label: '剧情库',
+            children: (
+              <PlotLibraryPanel
+                compact
+                onSend={(prompt) => {
+                  onSent?.({ type: 'ai', text: prompt });
+                  onClose();
+                }}
+              />
+            ),
+          },
+          {
+            key: 'memo',
+            label: '本章备忘',
+            children: (
+              <EditorMemoPanel
+                embedded
+                theme={theme}
+                memos={memo.memos}
+                setMemos={memo.setMemos}
+                memoInput={memo.memoInput}
+                setMemoInput={memo.setMemoInput}
+                memoTag={memo.memoTag}
+                setMemoTag={memo.setMemoTag}
+                memoFilter={memo.memoFilter}
+                setMemoFilter={memo.setMemoFilter}
+                selectedChapter={memo.selectedChapter}
+                novelId={novelId ? String(novelId) : undefined}
+                onInsertToEditor={onInsertToEditor}
+              />
+            ),
+          },
+          {
+            key: 'mobile',
+            label: '手机备忘',
+            children: (
+              <MobileMemoSyncPanel
+                active={open && activeTab === 'mobile'}
+                novelId={novelId ? String(novelId) : ''}
+                currentChapterId={mobileMemo.currentChapterId}
+                currentChapterTitle={chapterTitle}
+                onInsertToEditor={mobileMemo.onInsertToEditor}
+              />
+            ),
+          },
+        ]}
+      />
     </Modal>
   );
 }

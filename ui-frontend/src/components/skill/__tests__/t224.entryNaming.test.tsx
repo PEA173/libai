@@ -25,7 +25,6 @@ import {
   SKILL_SETTINGS_RETIRED_NAMES,
   MODEL_CONFIG_CENTER,
   MODEL_CONFIG_CENTER_RETIRED_NAMES,
-  MEME_FREQUENCY_SETTINGS,
 } from '@/design-system/copy/plainCopy';
 import SkillSettingButton from '../SkillSettingButton';
 import EditorToolbar from '@/views/editor/EditorToolbar';
@@ -110,15 +109,14 @@ describe('T-224 · 孵化 AI 扫榜面板的入口', () => {
   });
 });
 
-/* ══ 2（要求 b）：编辑器工具栏只留一处「AI 增强策略设置」 ═══════════ */
-const POLICY_LABEL = 'AI 增强策略设置';
+/* ══ 2（要求 b）：编辑器工具栏只留一处策略入口（现名「策略与洗稿」，在工具菜单里） ══ */
+const POLICY_LABEL = '策略与洗稿';
 
-/** 入口 = 工具按钮（aria-label=策略设置）+ 任何下拉里同名的那一项 */
+/** 入口 = 工具菜单里名为「策略与洗稿」的那一项（菜单项带说明，textContent 含说明） */
 function policyEntries(): Element[] {
   const nodes: Element[] = [];
-  document.querySelectorAll('[aria-label="策略设置"]').forEach((el) => nodes.push(el));
   document.querySelectorAll('[role="menuitem"], .ant-dropdown-menu-item').forEach((el) => {
-    if ((el.textContent || '').trim() === POLICY_LABEL) nodes.push(el);
+    if ((el.textContent || '').includes(POLICY_LABEL)) nodes.push(el);
   });
   return nodes;
 }
@@ -126,7 +124,7 @@ function policyEntries(): Element[] {
 const noop = () => {};
 
 describe('T-224 · 编辑器工具栏的策略设置入口', () => {
-  it('b. 「AI 增强策略设置」入口计数 === 1（DOM 计数，下拉展开后仍为 1）', async () => {
+  it('b. 「策略与洗稿」入口计数 === 1（DOM 计数，工具菜单展开后仍为 1）', async () => {
     const { unmount } = render(
       <MemoryRouter>
         <App>
@@ -154,8 +152,8 @@ describe('T-224 · 编辑器工具栏的策略设置入口', () => {
     );
     await flush();
 
-    // 把工具栏上所有「更多」下拉都点开：如果又有人把入口塞进下拉，这里就会数到 2
-    for (const more of Array.from(document.querySelectorAll('[aria-label="更多"]'))) {
+    // 点开工具菜单：如果又有人在别处再塞一个策略入口，这里就会数到 2
+    for (const more of Array.from(document.querySelectorAll('[aria-label="工具"]'))) {
       await act(async () => { fireEvent.click(more); });
     }
     await flush();
@@ -165,7 +163,7 @@ describe('T-224 · 编辑器工具栏的策略设置入口', () => {
     // 同一个 handler 在源码里也只许写一次（DOM 计数可能被"未展开的下拉"躲过）
     const code = stripComments(read('views/editor/EditorToolbar.tsx'));
     expect(code.match(/setPolicyPanelOpen\(true\)/g)?.length ?? 0).toBe(1);
-    expect(code.match(/AI 增强策略设置/g)?.length ?? 0).toBe(1);
+    expect(code.match(/策略与洗稿/g)?.length ?? 0).toBeGreaterThanOrEqual(1);
     unmount();
   });
 });
@@ -201,24 +199,7 @@ describe('T-224 · 模型配置中心只有一种叫法', () => {
   });
 });
 
-/* ══ 4（要求 d）：推荐频率只有一个名字 ═══════════════════════════ */
-describe('T-224 · 推荐频率只有一个名字', () => {
-  const CARD = 'views/editor/MemeSuggestCard.tsx';
-
-  it('d. 推荐卡片的 tooltip / 弹层标题 === MEME_FREQUENCY_SETTINGS', () => {
-    expect(MEME_FREQUENCY_SETTINGS).toBe('推荐频率设置');
-    for (const f of [CARD]) {
-      const code = stripComments(read(f));
-      const tips = code.match(/<Tooltip title=\{MEME_FREQUENCY_SETTINGS\}>/g) || [];
-      expect(tips.length, `${f} 的频率入口 tooltip 应当正好 1 处且用常量`).toBe(1);
-      const titles = code.match(/^\s*\{MEME_FREQUENCY_SETTINGS\}$/gm) || [];
-      expect(titles.length, `${f} 的弹层标题应当取同一个常量`).toBe(1);
-      expect(code, `${f} 又写了 tooltip 字面量「频率设置」`).not.toMatch(/title="频率设置"/);
-      expect(code, `${f} 又写了 tooltip 字面量「推荐频率设置」`).not.toMatch(/title="推荐频率设置"/);
-      expect(code, `${f} 又写了标题字面量`).not.toMatch(/>\s*推荐?频率设置\s*</);
-    }
-  });
-});
+/* 4（要求 d）原守梗建议推荐频率命名，梗建议已整删，该组随功能下线。 */
 
 /* ══ 5（要求 e）：技能管理页图例不再用退役叫法 ═══════════════════ */
 describe('T-224 · 技能管理页图例', () => {

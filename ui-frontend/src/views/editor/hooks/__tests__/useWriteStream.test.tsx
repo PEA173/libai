@@ -2,11 +2,12 @@
 /**
  * useWriteStream 单测（P2 复活 /ai/write/stream）
  *
- * 用真实 TipTap Editor（jsdom）验证四条契约：
- * 1. 流式增量按段落边界插入正文末尾，原文前缀分毫不动；
- * 2. 停止：已插入内容保留、abort 被调用、收尾话术含「已停止」；
- * 3. 失败：收尾话术含「续写中断」（失败按失败收尾，不许伪装成完成）；
+ * 用真实 TipTap Editor（jsdom）验证契约（P0-2 门禁隔离口径）：
+ * 1. 流式增量只进隔离预览，过门禁后按段落插入正文末尾，原文前缀不动；
+ * 2. 停止：已生成部分隔离待采纳（不直接插入）、abort 被调用、话术含「已停止」；
+ * 3. 失败：话术含「续写中断」（失败按失败收尾，不许伪装成完成）；
  * 4. 撤销：整篇恢复开始前快照，编辑态还原。
+ * 门禁拦截细节见 useWriteStream.gate.test.tsx / writeStreamGate.test.ts。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
@@ -48,6 +49,7 @@ describe('useWriteStream', () => {
     capturedCb = null;
     abortSpy.mockClear();
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   function setup(backendEditable = true) {
@@ -60,12 +62,12 @@ describe('useWriteStream', () => {
   }
 
   it('流式增量按段落插入正文末尾，原文前缀不动', async () => {    const { editor, result } = setup();
-    act(() => { result.current.startWrite('续写要求', 300); });
+    act(() => { result.current.startWrite('续写要求', 0); });
     expect(editor.isEditable).toBe(false); // 写期间锁定
 
     act(() => { capturedCb!.onDelta('新增第一段全文。\n\n新增第二段全文。'); });
     await flushTimers();
-    act(() => { capturedCb!.onDone({ total_words: 16 }); });
+    act(() => { capturedCb!.onDone({ defects: [], gate_passed: true }); });
     await flushTimers();
 
     const html = editor.getHTML();
@@ -77,7 +79,7 @@ describe('useWriteStream', () => {
     expect(editor.isEditable).toBe(true); // 收尾还原编辑态
   });
 
-  it('停止：已插入内容保留，abort 被调用，收尾含「已停止」', async () => {
+  it('停止：已生成部分隔离待采纳，abort 被调用，收尾含「已停止」', async () => {
     const { editor, result } = setup();
     act(() => { result.current.startWrite('', 600); });
     act(() => { capturedCb!.onDelta('写到一半的内容。'); });
@@ -85,8 +87,12 @@ describe('useWriteStream', () => {
     act(() => { result.current.stopWrite(); });
 
     expect(abortSpy).toHaveBeenCalled();
-    expect(editor.getHTML()).toContain('写到一半的内容。');
+    // 未经门禁审计不直接插入正文，隔离待采纳；采纳后才写入且可撤销
+    expect(editor.getHTML()).toBe(ORIGINAL_HTML);
+    expect(result.current.writeState.pending?.text).toContain('写到一半的内容。');
     expect(result.current.writeState.finishedLabel).toContain('已停止');
+    act(() => { result.current.adoptPending(); });
+    expect(editor.getHTML()).toContain('写到一半的内容。');
     expect(result.current.writeState.canUndo).toBe(true);
     expect(editor.isEditable).toBe(true);
   });
@@ -103,7 +109,7 @@ describe('useWriteStream', () => {
 
   it('中断后支持从断点继续续写，且撤销能恢复至初始快照', async () => {
     const { editor, result } = setup();
-    act(() => { result.current.startWrite('描写战斗', 800); });
+    act(() => { result.current.startWrite('描写战斗', 0); });
     act(() => { capturedCb!.onDelta('前半截战斗激烈。'); });
     await flushTimers();
     // 模拟网络异常中断
@@ -112,14 +118,16 @@ describe('useWriteStream', () => {
 
     expect(result.current.writeState.finishedLabel).toContain('续写中断');
     expect(result.current.writeState.canResume).toBe(true);
-    expect(result.current.writeState.canUndo).toBe(true);
+    // 中断部分隔离待采纳、未插入正文，故无可撤销项（丢弃即等价）
+    expect(editor.getHTML()).toBe(ORIGINAL_HTML);
+    expect(result.current.writeState.canUndo).toBe(false);
 
     // 从断点继续续写
     act(() => { result.current.resumeWrite(); });
     expect(result.current.writeState.active).toBe(true);
     act(() => { capturedCb!.onDelta('后半截战斗结束。'); });
     await flushTimers();
-    act(() => { capturedCb!.onDone({ total_words: 30 }); });
+    act(() => { capturedCb!.onDone({ defects: [], gate_passed: true }); });
     await flushTimers();
 
     expect(result.current.writeState.active).toBe(false);
@@ -135,10 +143,10 @@ describe('useWriteStream', () => {
 
   it('撤销：整篇恢复快照，可撤销态清空', async () => {
     const { editor, result } = setup();
-    act(() => { result.current.startWrite('', 600); });
-    // 单段无空行的增量按设计在收尾时落盘（流式期只按段落边界刷新）
+    act(() => { result.current.startWrite('', 0); });
+    // 单段增量隔离预览，过门禁后收尾时一次性落稿
     act(() => { capturedCb!.onDelta('一大段AI续写内容。'); });
-    act(() => { capturedCb!.onDone({}); });
+    act(() => { capturedCb!.onDone({ defects: [], gate_passed: true }); });
     await flushTimers();
     expect(editor.getHTML()).not.toBe(ORIGINAL_HTML);
 

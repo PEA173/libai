@@ -17,6 +17,7 @@ import {
   AI_PANEL_DEFAULT_WIDTH,
   AI_PANEL_LIST_CONTENT_RESERVE,
   SHELL_CHROME_WIDTH,
+  useGlobalAIAssistantStore,
 } from '../useGlobalAIAssistantStore';
 import { getCSS } from '@/components/GlobalAIAssistant.css';
 
@@ -98,5 +99,30 @@ describe('列表宽度只有一个来源', () => {
   it('面板总宽不再由 CSS 类提供（内联 style 是唯一的宽度出口）', () => {
     // 注释里提到过这个类名，所以查的是"还有没有一条给它写 width 的规则"
     expect(getCSS(false)).not.toMatch(/ai-panel-narrow[^}]*width/);
+  });
+});
+
+describe('panelHeight 全框 resize 高度（null=默认高）', () => {
+  it('setPanelHeight 守下限 420，null 回默认', () => {
+    const st = useGlobalAIAssistantStore.getState();
+    st.setPanelHeight(600);
+    expect(useGlobalAIAssistantStore.getState().panelHeight).toBe(600);
+    st.setPanelHeight(100);
+    expect(useGlobalAIAssistantStore.getState().panelHeight).toBe(420);
+    st.setPanelHeight(null);
+    expect(useGlobalAIAssistantStore.getState().panelHeight).toBeNull();
+  });
+
+  it('setPanelFrame 一次提交 pos+存储宽+高度', () => {
+    useGlobalAIAssistantStore.getState().setPanelFrame({
+      pos: { x: 100, y: 80 }, width: 900, height: 700,
+    });
+    const st = useGlobalAIAssistantStore.getState();
+    expect(st.panelPos).toEqual({ x: 100, y: 80 });
+    expect(st.panelWidth).toBe(900);
+    expect(st.panelHeight).toBe(700);
+    st.setPanelPos(null);
+    st.setPanelHeight(null);
+    st.setPanelWidth(AI_PANEL_DEFAULT_WIDTH);
   });
 });

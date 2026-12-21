@@ -28,7 +28,7 @@
 边界（本测试显式守护，勿"顺手统一"）：
     - GROUNDED_SYSTEM_PROMPT（Global AI Assistant，前端）有意独立于 Registry，
       不得迁入 aris_identity —— 两个不同 Agent ≠ 第二真源；
-    - reader_v2 / world_model m2_11 / meme_adapter 是 OUTSIDE 子系统：
+    - reader_v2 / meme_adapter 是 OUTSIDE 子系统（m2_11 已于 2026-12-20 下线删除）：
       实体名与 25 条零交集即可，不算第二 Store（不同实体≠同实体第二来源）；
     - 2 条 DYNAMIC_ASSEMBLER pending 零版本留账，明确排除出 25 分母。
 
@@ -712,20 +712,16 @@ async def test_no_second_store_model_config_and_frontend(env):
 # ============================================================
 
 def test_external_prompt_namespaces_disjoint():
-    """reader_v2 / world_model m2_11 / meme_adapter 是 OUTSIDE 子系统：
+    """reader_v2 / meme_adapter 是 OUTSIDE 子系统（m2_11 已于 2026-12-20 下线删除）：
     实体名与 25 条零交集 + 目录独立（非第二 Registry Pipeline）。"""
     ids = EXPECTED_ADOPTED | EXPECTED_PENDING
 
     r2_dir = BACKEND_DIR / "app" / "reader_v2" / "extraction" / "prompts"
     r2 = {p.stem for p in r2_dir.glob("*") if p.is_file()}
-    m211_dir = BACKEND_DIR / "app" / "world_model" / "m2_11" / "prompts"
-    m211 = {p.stem for p in m211_dir.glob("*.txt")}
 
     assert not (r2 & ids), f"reader_v2 提示词与 Registry 实体同名（第二来源）: {sorted(r2 & ids)}"
-    assert not (m211 & ids), f"m2_11 提示词与 Registry 实体同名: {sorted(m211 & ids)}"
-    # 目录独立：二者都不指向 config/prompts（_file_location_issues 另行兜底）
-    for d in (r2_dir, m211_dir):
-        assert d.resolve() != PROD_PROMPTS_DIR.resolve()
+    # 目录独立：不指向 config/prompts（_file_location_issues 另行兜底）
+    assert r2_dir.resolve() != PROD_PROMPTS_DIR.resolve()
 
     # meme_adapter：非审读 Agent、无 Registry 条目（其 SYSTEM_PROMPT = 单一代码来源）
     from app.services.meme_adapter import MemeAdapter

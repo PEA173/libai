@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  emptyNeedsSync,
   entitiesEmptyText,
   macroEmptyText,
   migrationEmptyText,
@@ -48,6 +49,20 @@ describe('cross-platform empty text follows backend diagnostics', () => {
       { reason: 'search_no_cross_platform', search: '诡秘', searchMatchedBooks: 2 },
       meta,
     )).toContain('只在单个平台');
+  });
+
+  it('emptyNeedsSync gates the sync button on the copy', () => {
+    expect(emptyNeedsSync(migrationEmptyText(null, null))).toBe(true);
+    expect(emptyNeedsSync(migrationEmptyText({ reason: 'no_books' }, null))).toBe(true);
+    expect(emptyNeedsSync(entitiesEmptyText(
+      { reason: 'search_no_match', totalBooks: 3004, search: 'xyz' }, meta,
+    ))).toBe(false);
+    expect(emptyNeedsSync(migrationEmptyText({
+      reason: 'below_threshold', sourcePlatform: 'qidian',
+      targetPlatform: 'fanqie', sourceBookCount: 320,
+      targetBookCount: 1500, evaluatedTermCount: 86,
+      nearestCandidates: [],
+    }, meta))).toBe(false);
   });
 
   it('macro with data does not tell user to sync', () => {

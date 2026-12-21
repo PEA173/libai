@@ -1,21 +1,19 @@
 import React from 'react';
 import { Segmented, Space, Tooltip, Button, message } from 'antd';
-import { LeftOutlined, RightOutlined, PushpinOutlined, DoubleLeftOutlined, DoubleRightOutlined } from '@ant-design/icons';
+import { DoubleRightOutlined } from '@ant-design/icons';
 import { DS_Z } from '@/design-system/tokens/layers';
 import AIWritingWorkbench from '../AIWritingWorkbench';
 import OutlineManagementPanel from '../OutlineManagementPanel';
 import type { ThemeColors } from '../editorTypes';
-import type { Novel, Chapter } from '@/stores/useNovelStore';
+import { useNovelStore, type Novel, type Chapter } from '@/stores/useNovelStore';
 
 export interface ChapterWorkbenchResizerProps {
-  side: 'left' | 'right';
   workbenchWidth: number;
   setWorkbenchWidth: (width: number) => void;
   theme: ThemeColors;
 }
 
 export const ChapterWorkbenchResizer: React.FC<ChapterWorkbenchResizerProps> = ({
-  side,
   workbenchWidth,
   setWorkbenchWidth,
   theme,
@@ -37,8 +35,8 @@ export const ChapterWorkbenchResizer: React.FC<ChapterWorkbenchResizerProps> = (
           wbRafRef.current = requestAnimationFrame(() => {
             wbRafRef.current = null;
             const delta = pendingX.current - startX;
-            // 左侧固定时把手在右缘，向右拖拽为增大宽度(+delta)；右侧固定时把手在左缘，向左拖拽为增大宽度(-delta)
-            const effective = side === 'left' ? delta : -delta;
+            // 右栏把手在左缘，向左拖拽为增大宽度(-delta)
+            const effective = -delta;
             const newWidth = Math.max(280, Math.min(800, startWidth + effective));
             setWorkbenchWidth(newWidth);
           });
@@ -89,14 +87,9 @@ export const ChapterWorkbenchResizer: React.FC<ChapterWorkbenchResizerProps> = (
 };
 
 export interface ChapterWorkbenchPanelProps {
-  side: 'left' | 'right';
   workbenchWidth: number;
   workbenchView: 'workbench' | 'outline';
   onSwitchWorkbenchPage: (view: 'workbench' | 'outline') => void;
-  outlineDocked: boolean;
-  dockedSide: 'left' | 'right';
-  onToggleDockedSide: () => void;
-  onOutlineUndock: () => void;
   novelId: string;
   currentNovel: Novel | null;
   localChapterId: string;
@@ -106,12 +99,10 @@ export interface ChapterWorkbenchPanelProps {
   totalWordCount: number;
   selectedModel: string;
   workbenchInstruction: string;
-  onOpenPolicy: () => void;
   plainTextToHtml: (text: string) => string;
   debouncedSetUnsaved: () => void;
   onCollapse: () => void;
   activeNovelId: string;
-  onCloseOutline: () => void;
   onWriteWithOutline: (item: { title: string; content: string }) => void;
   theme: ThemeColors;
   isDark: boolean;
@@ -126,13 +117,9 @@ export interface ChapterWorkbenchPanelProps {
 }
 
 export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
-  side,
   workbenchWidth,
   workbenchView,
   onSwitchWorkbenchPage,
-  dockedSide,
-  onToggleDockedSide,
-  onOutlineUndock,
   novelId,
   currentNovel,
   localChapterId,
@@ -142,12 +129,10 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
   totalWordCount,
   selectedModel,
   workbenchInstruction,
-  onOpenPolicy,
   plainTextToHtml,
   debouncedSetUnsaved,
   onCollapse,
   activeNovelId,
-  onCloseOutline,
   onWriteWithOutline,
   theme,
   isDark,
@@ -166,9 +151,7 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
         width: workbenchWidth,
         minWidth: 280,
         flexShrink: 0,
-        ...(side === 'left'
-          ? { borderRight: `1px solid ${theme.border}` }
-          : { borderLeft: `1px solid ${theme.border}` }),
+        borderLeft: `1px solid ${theme.border}`,
         display: 'flex',
         flexDirection: 'column',
         background: theme.cardBg,
@@ -202,37 +185,13 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
           ]}
         />
         <Space size={2} style={{ flexShrink: 0 }}>
-          {workbenchView === 'outline' && (
-            <>
-              <Tooltip title={dockedSide === 'right' ? '移至左侧（正文左侧）' : '移至右侧（正文右侧）'}>
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label={dockedSide === 'right' ? '移至左侧' : '移至右侧'}
-                  icon={dockedSide === 'right' ? <LeftOutlined /> : <RightOutlined />}
-                  onClick={onToggleDockedSide}
-                  style={{ color: theme.textSecondary, height: 24, width: 28, padding: 0 }}
-                />
-              </Tooltip>
-              <Tooltip title="解除固定，大纲回到悬浮面板">
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label="解除固定"
-                  icon={<PushpinOutlined style={{ color: theme.accent }} />}
-                  onClick={onOutlineUndock}
-                  style={{ color: theme.textSecondary, height: 24, width: 28, padding: 0 }}
-                />
-              </Tooltip>
-            </>
-          )}
-          <Tooltip title={side === 'right' ? '收起右栏（正文还给写作）' : '收起左栏（正文还给写作）'}>
+          <Tooltip title="收起右栏（正文还给写作）">
             <Button
               type="text"
               size="small"
-              aria-label={side === 'right' ? '收起右栏' : '收起左栏'}
+              aria-label="收起右栏"
               data-testid="editor-workbench-collapse"
-              icon={side === 'right' ? <DoubleRightOutlined /> : <DoubleLeftOutlined />}
+              icon={<DoubleRightOutlined />}
               onClick={onCollapse}
               style={{ color: theme.textSecondary, height: 24, width: 28, padding: 0 }}
             />
@@ -251,8 +210,19 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
           targetWordCount={totalWordCount}
           selectedModel={selectedModel}
           initialInstruction={workbenchInstruction}
-          onOpenPolicy={onOpenPolicy}
-          onCommitted={(_chId, wc, tc, cardContent) => {
+          onCommitted={(chId, wc, tc, cardContent, updatedAt) => {
+            if (updatedAt && chId) {
+              // 同步 commit-card 写入后的服务端 updated_at 到本地章节基线，避免几秒后自动保存误报 409 双窗口冲突
+              useNovelStore.setState((state) => ({
+                chapters: state.chapters.map((c) =>
+                  String(c.id) === String(chId) ? { ...c, updatedAt, wordCount: wc } : c,
+                ),
+                currentChapter:
+                  state.currentChapter && String(state.currentChapter.id) === String(chId)
+                    ? { ...state.currentChapter, updatedAt, wordCount: wc }
+                    : state.currentChapter,
+              }));
+            }
             if (cardContent && editor) {
               const html = plainTextToHtml(cardContent);
               const current = editor.getText().trim();
@@ -273,9 +243,6 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
             novelId={activeNovelId}
             theme={theme}
             isDark={isDark}
-            onClose={onCloseOutline}
-            docked
-            hideTitle
             onWriteWithOutline={onWriteWithOutline}
             activeTab={outlineActiveTab}
             onActiveTabChange={onOutlineActiveTabChange}

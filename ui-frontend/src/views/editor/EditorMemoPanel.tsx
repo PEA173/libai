@@ -1,5 +1,6 @@
 import React from 'react';
-import { Button, Input, Select, Tag, Typography, Badge, Space, Tooltip } from 'antd';
+import { Button, Input, Select, Tag, Typography, Badge, Space, Tooltip, message } from 'antd';
+import { memosApi } from '../../api/creative';
 import {
   PushpinOutlined,
   PlusOutlined,
@@ -38,7 +39,11 @@ interface EditorMemoPanelProps {
   memoFilter: string;
   setMemoFilter: (v: string) => void;
   selectedChapter: string;
+  /** 备忘落库归属作品；无作品时不许假装记下 */
+  novelId?: string;
   onInsertToEditor?: (text: string) => void;
+  /** 素材箱页签内嵌：常展开、无折叠头（底部常驻面板已下线） */
+  embedded?: boolean;
 }
 
 export default function EditorMemoPanel({
@@ -52,9 +57,11 @@ export default function EditorMemoPanel({
   memoFilter,
   setMemoFilter,
   selectedChapter,
+  novelId,
   onInsertToEditor,
+  embedded = false,
 }: EditorMemoPanelProps) {
-  const [memoPanelOpen, setMemoPanelOpen] = React.useState(false);
+  const [memoPanelOpen, setMemoPanelOpen] = React.useState(embedded);
   const [viewMode, setViewMode] = React.useState<MemoViewMode>(() => {
     try {
       const saved = localStorage.getItem('lzh_memo_panel_mode');
@@ -77,33 +84,66 @@ export default function EditorMemoPanel({
     }
   };
 
-  const handleAddMemo = () => {
-    if (!memoInput.trim()) return;
-    const newMemo: MemoItem = {
-      id: Date.now().toString(),
-      content: memoInput.trim(),
-      chapterKey: selectedChapter,
-      tag: memoTag,
-      createdAt: new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
-      pinned: false,
-    };
-    setMemos((prev) => [newMemo, ...prev]);
-    setMemoInput('');
+  // 章节备忘录落库（/creative/memos）：后端成功才动界面，失败明示且保留输入，
+  // 此前只存内存 useState，刷新即丢还装作记下了。
+  const handleAddMemo = async () => {
+    const text = memoInput.trim();
+    if (!text) return;
+    if (!novelId) {
+      message.warning('请先打开一部作品，备忘录才能落库保存');
+      return;
+    }
+    try {
+      const res: any = await memosApi.create({
+        novel_id: novelId,
+        title: text,
+        content: text,
+        category: memoTag,
+        is_pinned: 0,
+        chapter_key: selectedChapter,
+      } as any);
+      const row = res?.data ?? res;
+      if (!row?.id) throw new Error('后端未返回备忘记录');
+      const newMemo: MemoItem = {
+        id: String(row.id),
+        content: text,
+        chapterKey: selectedChapter,
+        tag: memoTag,
+        createdAt: new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
+        pinned: false,
+      };
+      setMemos((prev) => [newMemo, ...prev]);
+      setMemoInput('');
+    } catch {
+      message.error('备忘录保存失败，未落库，请重试');
+    }
   };
 
-  const handleDeleteMemo = (id: string) => {
-    setMemos((prev) => prev.filter((m) => m.id !== id));
+  const handleDeleteMemo = async (id: string) => {
+    try {
+      await memosApi.remove(id);
+      setMemos((prev) => prev.filter((m) => m.id !== id));
+    } catch {
+      message.error('备忘录删除失败，记录还在，请重试');
+    }
   };
 
-  const handleTogglePin = (id: string) => {
-    setMemos((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, pinned: !m.pinned } : m))
-    );
+  const handleTogglePin = async (id: string) => {
+    const target = memos.find((m) => m.id === id);
+    if (!target) return;
+    try {
+      await memosApi.update(id, { is_pinned: target.pinned ? 0 : 1 } as any);
+      setMemos((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, pinned: !m.pinned } : m))
+      );
+    } catch {
+      message.error('备忘录置顶状态保存失败，请重试');
+    }
   };
 
   // 支持按 Esc 键快速收起备忘录面板
   React.useEffect(() => {
-    if (!memoPanelOpen) return;
+    if (!memoPanelOpen || embedded) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMemoPanelOpen(false);
@@ -111,7 +151,7 @@ export default function EditorMemoPanel({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [memoPanelOpen]);
+  }, [memoPanelOpen, embedded]);
 
   return (
     <div
@@ -120,6 +160,7 @@ export default function EditorMemoPanel({
         flexShrink: 0,
       }}
     >
+      {!embedded && (
       <div
         style={{
           height: 36,
@@ -186,13 +227,14 @@ export default function EditorMemoPanel({
           {memoPanelOpen ? <CompressOutlined style={{ color: theme.textTertiary, fontSize: 11 }} /> : <ExpandOutlined style={{ color: theme.textTertiary, fontSize: 11 }} />}
         </Space>
       </div>
+      )}
 
-      {memoPanelOpen && (
+      {(embedded || memoPanelOpen) && (
         <div
           style={{
             padding: viewMode === 'compact' ? '6px 16px' : '10px 16px',
             background: theme.bg,
-            maxHeight: viewMode === 'compact' ? 110 : 200,
+            maxHeight: embedded ? 'none' : viewMode === 'compact' ? 110 : 200,
             overflow: 'auto',
             opacity: viewMode === 'translucent' ? 0.9 : 1,
             backdropFilter: viewMode === 'translucent' ? 'blur(8px)' : 'none',

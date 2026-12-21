@@ -266,9 +266,10 @@ export default function RAGSearch() {
             <Button
               type="primary"
               size="small"
+              autoInsertSpace={false}
               onClick={handleSearch}
               loading={loading}
-              style={{ marginRight: 4 }}
+              style={{ marginRight: 2, height: 28, paddingInline: 14 }}
             >
               搜索
             </Button>
@@ -297,7 +298,7 @@ export default function RAGSearch() {
             />
             <BookOutlined style={{ color: 'var(--ds-accent)', fontSize: 13 }} />
             <Text style={{ fontSize: 12, color: 'var(--ds-text-secondary)', fontWeight: 500 }}>
-              检索范围（{displayCount}/{novels.length}，不选默认全选）
+              检索范围（{displayCount}/{novels.length} 部）
             </Text>
           </Space>
           <Space size={4}>
@@ -335,7 +336,7 @@ export default function RAGSearch() {
         </div>
         {scopeCollapsed ? (
           <Text style={{ ...styles.textSecondary, fontSize: 11 }}>
-            已折叠{selectedNovelIds.length > 0 ? `（已选 ${selectedNovelIds.length} 部）` : '（默认全选）'}，点击左上箭头展开
+            书单已折叠，点击左上箭头展开勾选（不勾选则检索全部）
           </Text>
         ) : novels.length === 0 ? (
           <Text style={styles.textSecondary}>暂无作品</Text>

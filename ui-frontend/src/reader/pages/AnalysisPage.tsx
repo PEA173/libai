@@ -1547,7 +1547,7 @@ function AnalysisResultCards({
           return (
             <Card
               key={t.key}
-              onClick={() => navigate(`/chapters/${novelId}/tools/outline?tab=${t.tab}`)}
+              onClick={() => navigate(t.tab === "timeline" ? `/chapters/${creativeIdFor(novelId)}?open=timeline` : `/chapters/${creativeIdFor(novelId)}?outlineTab=${t.tab}`)}
               className="group cursor-pointer hover:border-primary/50 hover:shadow-md transition-all border-border/80"
             >
               <CardHeader className="p-4 pb-2">

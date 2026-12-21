@@ -186,3 +186,24 @@ describe('短篇导语硬拦（A1）', () => {
     expect(r.blocking.some((b) => /长篇套话|第一人称/.test(b.message))).toBe(false);
   });
 });
+
+describe('短篇导语流水账拦截（D）', () => {
+  const lead = (text: string) => {
+    const p = baseProject();
+    p.blueprint.story_length = 'short';
+    p.blueprint.category = '婚姻家庭';
+    p.blueprint.title = '离婚那天他带小三回家，逼我净身出户';
+    p.blueprint.lead = text;
+    p.blueprint.intro = text;
+    p.stage_contents.characters!.fields!.antagonist = '丈夫与婆婆';
+    return checkIncubationCompleteness(p);
+  };
+  it('平庸流水账导语阻断（打扫不误触冲突信号）', () => {
+    const r = lead('我和丈夫结婚三年了，我一直觉得日子过得还算平静。我每天做饭打扫，他上班挣钱，我们偶尔也会吵架。我想了很久，觉得这样的生活可能不是我想要的。我决定和他好好谈一谈，把心里的话都说出来，看看我们还能不能继续走下去，或者换一种方式相处。');
+    expect(r.blocking.some((b) => /流水账/.test(b.message))).toBe(true);
+  });
+  it('强冲突+钩子导语不因流水账阻断', () => {
+    const r = lead('离婚那天，我丈夫搂着怀孕的小三进门，把离婚协议摔在我脸上：“净身出户，今天就滚。”婆婆在旁边骂我是不下蛋的母鸡。我没哭，只把录音笔往桌上一放——我藏了三年的账本，记着他转移的每一分钱。婚礼那天，我要当着所有人的面，一笔一笔跟他算。');
+    expect(r.blocking.some((b) => /流水账/.test(b.message))).toBe(false);
+  });
+});

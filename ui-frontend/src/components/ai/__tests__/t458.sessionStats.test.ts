@@ -5,7 +5,6 @@
  */
 import { describe, it, expect } from 'vitest';
 import { sessionUsageStats } from '../sessionUsageStats';
-import { sessionStatsRows } from '../SessionUsageStatsCard';
 
 const done = (extra: Record<string, unknown> = {}) => ({
   role: 'assistant', status: 'done', ...extra,
@@ -22,8 +21,6 @@ describe('本会话用量：只用采到的真数', () => {
     expect(s.totalTokens).toBeUndefined();
     expect(s.avgTtftMs).toBeNull();
     expect(s.avgTurnSecs).toBeNull();
-    const rows = sessionStatsRows(s);
-    expect(rows.map((r) => r.label)).toEqual(['轮次', '你的发言']);
   });
 
   it('采到 usage ⇒ 求和；采到 ttftMs / turnElapsedSecs ⇒ 求平均（四舍五入）', () => {
@@ -43,10 +40,6 @@ describe('本会话用量：只用采到的真数', () => {
     expect(s.completionTokens).toBe(200);
     expect(s.avgTtftMs).toBe(500);
     expect(s.avgTurnSecs).toBe(4);
-    const labels = sessionStatsRows(s).map((r) => r.label);
-    expect(labels).toContain('合计 tokens');
-    expect(labels).toContain('平均首字延迟');
-    expect(labels).toContain('平均单轮用时');
   });
 
   it('只用 done 的轮次计轮数；streaming/error 不算（不虚增）', () => {
@@ -58,10 +51,10 @@ describe('本会话用量：只用采到的真数', () => {
     expect(s.rounds).toBe(1);
   });
 
-  it('没有 usage 但采到首字延迟 ⇒ 只显示延迟这一行，不显示 tokens 行', () => {
+  it('没有 usage 但采到首字延迟 ⇒ hasUsage=false、延迟照采（不显示 tokens 行的口径在界面层）', () => {
     const s = sessionUsageStats([done({ usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, ttftMs: 800 } })]);
     expect(s.hasUsage).toBe(false);
-    const labels = sessionStatsRows(s).map((r) => r.label);
-    expect(labels).toEqual(['轮次', '你的发言', '平均首字延迟']);
+    expect(s.totalTokens).toBeUndefined();
+    expect(s.avgTtftMs).toBe(800);
   });
 });
