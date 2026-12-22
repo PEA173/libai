@@ -133,7 +133,7 @@ function SideBarPanelList() {
 
   /* 批3 纯导航：当前组的子入口在主入口下展开（素材：灵感/梗库/熔书/学习；
      系统：模型/技能/插件/本地引擎/远程访问/历史/系统设置），入口不丢、
-     不再靠上下文区。只有一个子入口且与主入口同址（封面/扫榜/漫剧）不重复画。 */
+     不再靠上下文区。只有一个子入口且与主入口同址（封面/扫榜）不重复画。 */
   const renderSubEntries = (item: ActivityItem) => {
     if (item.id !== activeId) return null;
     const entries = pageEntriesFor(item).filter((e) => e.path);

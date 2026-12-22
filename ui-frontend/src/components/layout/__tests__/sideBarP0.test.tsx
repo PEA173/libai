@@ -288,8 +288,7 @@ describe('T-378 P0-3 遍历 registry 每个条目：左栏都在，且不是空�
   it.each([
     ['/cover', 'cover', '封面创作'],
     ['/market', 'market', 'AI 扫榜/排行榜'],
-    ['/creative/drama', 'drama-workshop', '漫剧工坊'],
-  ])('%s：左栏正文换成该组 nav，当前项高亮（原先这三页整条消失）', (pathname, navId, title) => {
+  ])('%s：左栏正文换成该组 nav，当前项高亮（原先这两页整条消失）', (pathname, navId, title) => {
     renderAt(pathname);
     const aside = screen.getByLabelText('侧边栏');
     expect(aside.textContent).toContain(title);

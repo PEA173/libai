@@ -11,6 +11,7 @@
  *
  * 文案全部在 design-system/copy/plainCopy.ts（本文件不写任何给人看的句子）。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import type { BackendSkill } from '@/api/skill';
 import {
   SKILL_GROUP_COPY,
@@ -164,7 +165,9 @@ export function buildSkillCards(skills: BackendSkill[]): SkillCard[] {
 export function matchCards(cards: SkillCard[], query: string): SkillCard[] {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return cards;
-  return cards.filter((card) => card.haystack.includes(q));
+  return cards.filter((card) => card.haystack.includes(q) || searchMatch(
+    [card.plainName, card.purpose, card.trigger, card.groupTitle, card.techName,
+     ...card.stages.map((st) => st.plainName)], q));
 }
 
 /** 找 activeId 落在哪一张卡上（右栏标题要用人话名） */

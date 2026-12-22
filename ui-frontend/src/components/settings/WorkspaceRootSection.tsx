@@ -1,3 +1,4 @@
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useEffect, useRef, useState } from 'react';
 import { App, Button, Input, Select, Space, Typography } from 'antd';
 import type { InputRef } from 'antd';
@@ -210,7 +211,7 @@ export const WorkspaceRootSection: React.FC<WorkspaceRootSectionProps> = ({
             style={{ width: 280 }}
             disabled={busy}
             showSearch
-            optionFilterProp="label"
+            filterOption={pinyinFilterOption}
             options={[
               { value: '', label: '不限（全部作品）' },
               ...novels.map((n) => ({ value: String(n.id), label: n.title || '未命名作品' })),

@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from app.services.knowledge_engine import calculate_notepad_length
 from app.services import chapter_versions
+from app.services.pinyin_search import is_latin_query, pinyin_match
 from app.core.prompt_registry import get_prompt
 from app.middleware.auth import require_destructive_auth
 
@@ -318,6 +319,47 @@ async def global_search_workspace(
                 })
     except Exception as exc:
         logger.debug("[GlobalSearch] world_settings query skipped: %s", exc)
+
+    # 6. 拼音补充（2026-12-22）：拉丁字母查询时按标题拼音再扫一遍合并
+    #    （书名/章名/人物名/伏笔标题/世界观标题；正文不跑拼音防卡）
+    if is_latin_query(kw):
+        scans = [
+            ("SELECT id, title, genre, description, status FROM novels ORDER BY updated_at DESC LIMIT 2000",
+             novels_out, lambda r: {"id": str(r[0]), "title": r[1] or "", "genre": r[2] or "",
+                                    "description": (r[3] or "")[:120], "status": r[4] or ""}, 1),
+            ("SELECT c.id, c.novel_id, COALESCE(n.title,''), c.title, c.chapter_number FROM chapters c "
+             "LEFT JOIN novels n ON n.id=c.novel_id ORDER BY c.updated_at DESC LIMIT 5000",
+             chapters_out, lambda r: {"id": str(r[0]), "novel_id": str(r[1]), "novel_title": r[2] or "",
+                                      "title": r[3] or f"第{r[4]}章", "chapter_number": r[4], "snippet": ""}, 3),
+            ("SELECT ch.id, ch.novel_id, COALESCE(n.title,''), ch.name, COALESCE(ch.role,'') FROM characters ch "
+             "LEFT JOIN novels n ON n.id=ch.novel_id LIMIT 5000",
+             characters_out, lambda r: {"id": str(r[0]), "novel_id": str(r[1]), "novel_title": r[2] or "",
+                                        "name": r[3] or "", "role": r[4] or "", "snippet": ""}, 3),
+            ("SELECT f.id, f.novel_id, COALESCE(n.title,''), f.title, COALESCE(f.status,'') FROM foreshadowings f "
+             "LEFT JOIN novels n ON n.id=f.novel_id LIMIT 5000",
+             foreshadowings_out, lambda r: {"id": str(r[0]), "novel_id": str(r[1]), "novel_title": r[2] or "",
+                                            "title": r[3] or "", "snippet": "", "status": r[4] or ""}, 3),
+            ("SELECT w.id, w.novel_id, COALESCE(n.title,''), w.title, COALESCE(w.category,'') FROM world_settings w "
+             "LEFT JOIN novels n ON n.id=w.novel_id LIMIT 5000",
+             world_out, lambda r: {"id": str(r[0]), "novel_id": str(r[1]), "novel_title": r[2] or "",
+                                   "title": r[3] or "", "category": r[4] or "", "snippet": ""}, 3),
+        ]
+        for sql, out_list, make, title_idx in scans:
+            if len(out_list) >= limit:
+                continue
+            try:
+                seen = {x["id"] for x in out_list}
+                async with db.execute(sql) as cur:
+                    for row in await cur.fetchall():
+                        if len(out_list) >= limit:
+                            break
+                        if str(row[0]) in seen:
+                            continue
+                        if pinyin_match(row[title_idx] or "", kw):
+                            out_list.append(make(row))
+                            seen.add(str(row[0]))
+            except Exception as exc:
+                logger.debug("[GlobalSearch] pinyin scan skipped: %s", exc)
 
     return {
         "code": 0,
@@ -2037,6 +2079,57 @@ async def search_novel_chapters(
                 "data": {"query": q, "total": 0, "results": []}}
     db = await get_db()
     try:
+        from app.services.pinyin_search import is_latin_query, pinyin_find_spans
+        if is_latin_query(kw):
+            # 拼音全书搜：标题/正文全拼+首字母+多音字，片段按命中位置高亮。
+            # 正文去排版标记后匹配（标记字母不参与），字面英文命中也算。
+            async with db.execute(
+                "SELECT id, novel_id, title, chapter_number, word_count, status, "
+                "created_at, updated_at, content FROM chapters WHERE novel_id = ? "
+                "ORDER BY chapter_number ASC",
+                (novel_id,),
+            ) as cursor:
+                all_rows = await cursor.fetchall()
+
+            def _scan(rows=all_rows):
+                out = []
+                for row in rows:
+                    title = row[2] or ""
+                    plain = _HTML_TAG_SPLIT_RE.sub("", row[8] or "")
+                    spans = pinyin_find_spans(plain, kw, max_spans=1)
+                    lit = plain.lower().find(kw.lower())
+                    if spans:
+                        a, b = spans[0]
+                    elif lit >= 0:
+                        a, b = lit, lit + len(kw)
+                    elif pinyin_find_spans(title, kw, max_spans=1) or kw.lower() in title.lower():
+                        out.append((row, title))
+                        continue
+                    else:
+                        continue
+                    start = max(0, a - 30)
+                    end = min(len(plain), b + 30)
+                    snippet = plain[start:end]
+                    rel = a - start
+                    snippet = (snippet[:rel] + "<mark>" + snippet[rel:rel + (b - a)]
+                               + "</mark>" + snippet[rel + (b - a):])
+                    if start > 0:
+                        snippet = "..." + snippet
+                    if end < len(plain):
+                        snippet += "..."
+                    out.append((row, snippet))
+                return out
+
+            import asyncio as _asyncio
+            matched = await _asyncio.to_thread(_scan)
+            results = [{
+                "id": row[0], "novel_id": row[1], "title": row[2],
+                "chapter_number": row[3], "word_count": row[4], "status": row[5],
+                "created_at": row[6], "updated_at": row[7],
+                "snippet": snippet, "score": 0,
+            } for row, snippet in matched[:limit]]
+            return {"code": 0, "message": "success",
+                    "data": {"query": q, "total": len(matched), "results": results}}
         if len(kw) >= 3:
             try:
                 # 引号包成短语：用户输入里的 FTS 语法字符（引号/AND 等）

@@ -5,6 +5,7 @@
  * 只管一件事：说清楚这是哪个项目。动作不在这——它们走壳的右侧工具槽
  * （ToolbarActions → .ds-toolbar-host），与书架页同一套壳语义。
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Typography, Divider, Tooltip, Tag, Popover, Radio, Select } from 'antd';
@@ -163,7 +164,7 @@ export const IncubationHeader: React.FC<IncubationHeaderProps> = ({ project, isD
                 <Select
                   size="small"
                   showSearch
-                  optionFilterProp="label"
+                  filterOption={pinyinFilterOption}
                   placeholder={project.blueprint?.story_length === 'short' ? '选择短篇题材' : (bpChannel ? '选择分类' : '请先选择频道')}
                   value={bpCategory || undefined}
                   disabled={project.blueprint?.story_length !== 'short' && !bpChannel}

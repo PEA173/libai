@@ -13,11 +13,28 @@ $env:PYTHONUNBUFFERED = "1"
 
 try { $host.UI.RawUI.WindowTitle = '梨最好食 - 后端服务 (FastAPI :8000)' } catch {}
 
+$script:PythonProbeCache = Join-Path $backendDir "data\tmp\python-usable.txt"
 function Test-PythonUsable([string]$exe) {
     if (-not $exe -or -not (Test-Path $exe)) { return $false }
+    # 探针缓存：上次验过同一解释器且文件未变（大小+修改时间一致）则跳过 import 探针
+    try {
+        $fi = Get-Item $exe
+        $stamp = "$exe|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
+        if ((Test-Path $script:PythonProbeCache) -and ((Get-Content $script:PythonProbeCache -Raw -ErrorAction SilentlyContinue).Trim() -eq $stamp)) {
+            return $true
+        }
+    } catch { $stamp = $null }
     try {
         & $exe -c "import uvicorn, fastapi" 2>$null | Out-Null
-        return ($LASTEXITCODE -eq 0)
+        $ok = ($LASTEXITCODE -eq 0)
+        if ($ok -and $stamp) {
+            try {
+                $cacheDir = Split-Path -Parent $script:PythonProbeCache
+                if (-not (Test-Path $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+                Set-Content -Path $script:PythonProbeCache -Value $stamp -Encoding ASCII
+            } catch {}
+        }
+        return $ok
     } catch {
         return $false
     }
@@ -60,6 +77,8 @@ $bindHost = if ($env:LIZUI_LAN_SHARE -eq "1") { "0.0.0.0" } elseif ($env:LZH_BAC
 $env:LZH_BACKEND_HOST = $bindHost
 
 # 启动前自清残留的旧后端进程树（避免多套 uvicorn --reload 抢占 8000 端口）
+# 经 start-all.ps1 派发时它已清过，跳过重复扫描；单独跑本脚本仍自清。
+if ($env:LZH_SKIP_STALE_CLEAN -ne "1") {
 try {
     $staleBackends = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
         $_.ProcessId -ne $PID -and (
@@ -72,5 +91,6 @@ try {
     }
     if ($staleBackends) { Start-Sleep -Milliseconds 400 }
 } catch {}
+}
 
 & $pythonExe -m uvicorn app.main:app --host $bindHost --port 8000 @reloadArgs --timeout-keep-alive 5 --loop asyncio.windows_events:ProactorEventLoop

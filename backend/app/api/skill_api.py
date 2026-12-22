@@ -621,9 +621,8 @@ _PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
     "review_chief_editor",
     "humanizer_de_ai_audit",
     "ai_polish_editor",
-    # 封面与漫剧（2）
+    # 封面（1）
     "cover_prompt_designer",
-    "adapt",
 })
 
 _CONTRACT_DOT_FIELD_RE = re.compile(r"^\s*[-*]\s*([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*[:：]", re.MULTILINE)
@@ -654,7 +653,7 @@ def _classify_skill_category(skill_id: str, tier: str) -> str:
         return "孵化与书名"
     if s.startswith(("character", "world", "method_", "cognition", "contradiction", "card_")):
         return "角色与方法论"
-    if s.startswith(("plot", "continuation", "chapter_summary", "adapt")):
+    if s.startswith(("plot", "continuation", "chapter_summary")):
         return "剧情与改编"
     if s.startswith(("ai_polish", "polishing", "dialogue", "humanizer", "ai_audit", "review_")):
         return "润色与审校"
@@ -2177,12 +2176,6 @@ SKILL_USAGE_MAP = [
         "page": "封面工作室（封面生图提示词）",
         "path": "/cover",
         "skills": ["cover_prompt_designer"],
-    },
-    {
-        "key": "drama",
-        "page": "漫剧工坊（竖屏漫剧改编）",
-        "path": "/creative/drama",
-        "skills": ["adapt"],
     },
 ]
 

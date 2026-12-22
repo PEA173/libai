@@ -6,6 +6,7 @@
  * 2. 角色碰撞涌现（世界涌现沙盘）：设定在场角色的目标与信息差，让角色自然博弈碰撞涌现真实事件与转折；
  * 3. 逻辑一致性体检：AI 深度审校本章人物 OOC / 时间空间穿帮 / 战力物品矛盾，并附一键修复入口（保留全书规则快扫）。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useState, useEffect, useRef } from 'react';
 import {
   Tabs,
@@ -581,7 +582,7 @@ export default function M2ControlDrawer({
                   value={ch.name}
                   options={knownCharNames.map((n) => ({ value: n, label: n }))}
                   filterOption={(inputValue, option) =>
-                    String(option?.value || '').toLowerCase().includes(inputValue.toLowerCase())
+                    searchMatch(String(option?.label ?? option?.value ?? ''), inputValue)
                   }
                   onChange={(val) =>
                     setEmergeChars((prev) => prev.map((it) => (it.id === ch.id ? { ...it, name: val } : it)))

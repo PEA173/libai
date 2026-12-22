@@ -593,17 +593,30 @@ async def list_cards(
         params.append(rarity)
     if favorite:
         where.append("favorite=1")
-    if q.strip():
+    from app.services.pinyin_search import is_latin_query, pinyin_any_match
+    latin_q = bool(q.strip()) and is_latin_query(q.strip())
+    if q.strip() and not latin_q:
         where.append("(title LIKE ? OR content LIKE ? OR description LIKE ? OR tags_json LIKE ?)")
         like = f"%{q.strip()}%"
         params.extend([like, like, like, like])
     where_sql = " AND ".join(where)
     with _conn() as conn:
-        total = conn.execute(f"SELECT COUNT(*) AS c FROM melt_cards WHERE {where_sql}", params).fetchone()["c"]
-        rows = conn.execute(
-            f"SELECT * FROM melt_cards WHERE {where_sql} ORDER BY favorite DESC, updated_at DESC LIMIT ? OFFSET ?",
-            [*params, min(limit, 300), max(offset, 0)],
-        ).fetchall()
+        if latin_q:
+            # 拼音搜：标题/正文/描述/标签全拼+首字母+多音字（字面命中也算）
+            rows = conn.execute(
+                f"SELECT * FROM melt_cards WHERE {where_sql} ORDER BY favorite DESC, updated_at DESC",
+                params,
+            ).fetchall()
+            rows = [r for r in rows if pinyin_any_match(
+                [r["title"], r["content"], r["description"], r["tags_json"]], q.strip())]
+            total = len(rows)
+            rows = rows[max(offset, 0):max(offset, 0) + min(limit, 300)]
+        else:
+            total = conn.execute(f"SELECT COUNT(*) AS c FROM melt_cards WHERE {where_sql}", params).fetchone()["c"]
+            rows = conn.execute(
+                f"SELECT * FROM melt_cards WHERE {where_sql} ORDER BY favorite DESC, updated_at DESC LIMIT ? OFFSET ?",
+                [*params, min(limit, 300), max(offset, 0)],
+            ).fetchall()
     return {"code": 0, "data": {"items": [_row_to_card(r) for r in rows], "total": total}}
 
 

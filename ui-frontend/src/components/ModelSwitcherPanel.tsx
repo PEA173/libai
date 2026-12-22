@@ -14,6 +14,7 @@
  * OpenCode 面板风格要点：顶部搜索过滤、紧凑双行行（状态点 + 名称/提供商 + 右侧延迟或
  * 错误分类）、悬停浮现单模型快测按钮、底部批量测试与上次结果摘要。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Dropdown, Input, Spin, Tooltip, message } from 'antd';
 import type { InputRef } from 'antd';
@@ -149,7 +150,7 @@ const ModelSwitcherPanel: React.FC<ModelSwitcherPanelProps> = ({ isDark: _isDark
     const q = query.trim().toLowerCase();
     if (!q) return enabledModels;
     return enabledModels.filter((m) =>
-      [m.name, m.model, m.provider, m.providerName, m.id].some((v) => (v || '').toLowerCase().includes(q)),
+      searchMatch([m.name, m.model, m.provider, m.providerName, m.id], q),
     );
   }, [enabledModels, query]);
 

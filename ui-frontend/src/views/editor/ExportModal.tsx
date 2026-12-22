@@ -264,6 +264,20 @@ export default function ExportModal({
 
   /* ---- 导出内容（默认首选正文排版导出） ---- */
   const [kind, setKind] = useState<ExportKind>(() => pickEnum(exportPrefs0.kind, ['manuscript', 'submission_zip', 'book_pack', 'bible', 'archive'] as const, 'manuscript'));
+  const [precheck, setPrecheck] = useState<any>(null);
+  const [prechecking, setPrechecking] = useState(false);
+  const runPrecheck = async () => {
+    const rawId = novelId || (readerNovelId ? readerNovelId.replace(/^bridge-/, '') : '');
+    if (!rawId) { appMessage.warning('未识别到当前作品 ID'); return; }
+    setPrechecking(true);
+    try {
+      const res = await fetchWithTimeout(`/api/book/novels/${rawId}/submission-precheck`, { method: 'POST' }, EXPORT_TIMEOUT_MS);
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.detail ?? `自查失败: ${res.status}`);
+      setPrecheck(body?.data ?? null);
+    } catch (e) { appMessage.error(e instanceof Error ? e.message : '自查失败'); }
+    finally { setPrechecking(false); }
+  };
 
   /* ---- 正文排版配置 ---- */
   const [manuscriptFormat, setManuscriptFormat] = useState<'docx' | 'txt' | 'md' | 'epub'>(() => pickEnum(exportPrefs0.manuscriptFormat, ['docx', 'txt', 'md', 'epub'] as const, 'docx'));
@@ -670,7 +684,7 @@ export default function ExportModal({
             content: (
               <div style={{ fontSize: 13, lineHeight: 1.7 }}>
                 <div>
-                  前 3 章本地体检：人手写感 <b>{metrics.humanScore ?? '--'}</b> 分，命中 AI 套话{' '}
+                  前 3 章本地体检：通顺度（非质量分） <b>{metrics.humanScore ?? '--'}</b> 分，命中 AI 套话{' '}
                   <b>{metrics.clicheTotalCount}</b> 处，硬检测提醒{' '}
                   <b>{warningIssues.length + hardReport.infoCount}</b> 项。
                 </div>
@@ -1057,8 +1071,21 @@ export default function ExportModal({
                       • <code>01_书名与简介.txt</code>：作品书名、题材与简介文案。<br />
                       • <code>02_全书正文_分卷排版.txt</code>：番茄/平台规范首行缩进纯文本。<br />
                       • <code>03_全书正文.docx</code>：标准排版 Word 文档。<br />
-                      • <code>04_封面_900x1200.jpg</code>：自动按 3:4 比例居中裁剪缩放至 900×1200（未设封面时自动生成规范底图）。
+                      • <code>04_封面_900x1200.jpg</code>：自动按 3:4 比例居中裁剪缩放至 900×1200（未设封面时自动生成规范底图）。<br />
+                      • <code>05_投稿前自查.txt</code>：套话密度/句长/解释段/红线/衔接/名字机械查 + 结尾收透与结构自查人工清单。
                     </div>
+                    <Button size="small" loading={prechecking} onClick={runPrecheck} style={{ marginTop: 10 }}>
+                      投稿前自查（先查再投）
+                    </Button>
+                    {precheck && (
+                      <div style={{ fontSize: 12, color: THEME.textSecondary, lineHeight: 1.8, marginTop: 8 }}>
+                        不过 {precheck.summary?.fail ?? 0} · 警告 {precheck.summary?.warning ?? 0} · 过 {precheck.summary?.pass ?? 0} · 待人工确认 {precheck.summary?.manual_required ?? 0}
+                        {(precheck.checks || []).filter((c: any) => c.status === 'fail' || c.status === 'warning').map((c: any) => (
+                          <div key={c.check}>⚠ {c.check}：{c.status}{c.fix ? `，${c.fix}` : ''}</div>
+                        ))}
+                        <div>结尾收透（主线/反派/配角归宿）与结构三换一打散为人工清单，未确认不算过；{precheck.cross_review?.note}</div>
+                      </div>
+                    )}
                   </div>
                 )}
 

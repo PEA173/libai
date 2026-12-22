@@ -39,6 +39,7 @@ const DownloadedNovelPage = React.lazy(() => import('../views/bookshelf/Download
 const RAGSearchPage = React.lazy(() => import('../views/bookshelf/RAGSearchPage'));
 const MultiBoardInsightPage = React.lazy(() => import('../views/ranking/MultiBoardInsightPage'));
 const CrossPlatformIPPage = React.lazy(() => import('../views/ranking/CrossPlatformIPPage'));
+const RankingSearchPage = React.lazy(() => import('../views/ranking/RankingSearchPage'));
 
 /* ========== 创作中心 ========== */
 const ChapterEditor = React.lazy(routeLoaders.chapterEditor);
@@ -63,9 +64,6 @@ const BookReadTab = React.lazy(routeLoaders.bookReadTab);
 const CoverStudio = React.lazy(routeLoaders.coverStudio);
 /* ========== 市场与数据 ========== */
 const MarketRadar = React.lazy(routeLoaders.marketRadar);
-/* 漫剧工坊（批 2 前半：三源立项 + 项目台账） */
-const DramaWorkshop = React.lazy(routeLoaders.dramaWorkshop);
-const DramaProjectDetail = React.lazy(routeLoaders.dramaProjectDetail);
 
 /* ========== 梗库系统 ========== */
 const MemeAppShell = React.lazy(routeLoaders.memeAppShell);
@@ -137,8 +135,8 @@ const routeConfig = [
   { path: '/chapters/:novelId/tools/:tool', element: <SuspenseWrap><ToolsLayout /></SuspenseWrap> },
 
   /* AI工具箱 */
-  /* /ai/comic（漫剧工坊）、/ai/prompt-workshop、/ai/skill-plaza 已删：
-     三者均为无后端支撑的空壳界面，路由一并移除，不留死入口（2026-09-29） */
+  /* /ai/prompt-workshop、/ai/skill-plaza 已删：
+     两者均为无后端支撑的空壳界面，路由一并移除，不留死入口（2026-09-29） */
   { path: '/ai/models', element: <KeepAliveRoute cacheKey="route:models"><ModelConfig /></KeepAliveRoute> },
   { path: '/ai/skills', element: <KeepAliveRoute cacheKey="route:skills"><SkillManagerPro /></KeepAliveRoute> },
   /* 学习引擎：独立页面（2026-10-04 用户要求「单独入口 + 单独页面，不要弹面板」）。
@@ -158,17 +156,6 @@ const routeConfig = [
 
   /* 市场与数据 */
   { path: '/market', element: <SuspenseWrap><MarketRadar /></SuspenseWrap> },
-
-  /* 漫剧工坊（旧 /ai/comic 空壳已删，这里是带后端支撑的新实现，不复用旧地址） */
-  /* 漫剧工坊：已全链路放行，两条地址直接渲染工坊（旧锁屏页/开关常量已删）。 */
-  {
-    path: '/creative/drama',
-    element: <KeepAliveRoute cacheKey="route:drama"><DramaWorkshop /></KeepAliveRoute>,
-  },
-  {
-    path: '/creative/drama/:projectId',
-    element: <SuspenseWrap><DramaProjectDetail /></SuspenseWrap>,
-  },
 
   /* 梗库系统 */
   /* 旧入口（trope-library / meme2 语义重叠）统一废弃并重定向到 V3 */
@@ -206,6 +193,7 @@ const routeConfig = [
   { path: '/ranking', element: <KeepAliveRoute cacheKey="route:ranking"><Ranking /></KeepAliveRoute> },
   { path: '/ranking/insight', element: <KeepAliveRoute cacheKey="route:ranking-insight"><MultiBoardInsightPage /></KeepAliveRoute> },
   { path: '/ranking/cross-platform', element: <KeepAliveRoute cacheKey="route:ranking-cross-platform"><CrossPlatformIPPage /></KeepAliveRoute> },
+  { path: '/ranking/search', element: <KeepAliveRoute cacheKey="route:ranking-search"><RankingSearchPage /></KeepAliveRoute> },
   /* 书架跨书 AI 智能检索 & 已下载小说详情独立标签页 */
   { path: '/bookshelf/rag', element: <KeepAliveRoute cacheKey="route:bookshelf-rag"><RAGSearchPage /></KeepAliveRoute> },
   { path: '/bookshelf/downloaded/:bookId', element: <SuspenseWrap><DownloadedNovelPage /></SuspenseWrap> },

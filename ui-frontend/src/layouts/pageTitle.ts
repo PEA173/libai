@@ -42,10 +42,10 @@ const STATIC_TITLES: Record<string, string> = {
      面包屑同名去重靠它；不登记时顶栏显示品牌名（2026-12-19 用户截图红圈） */
   '/ranking/insight': 'AI 解读',
   '/ranking/cross-platform': '全网趋势与机会',
+  '/ranking/search': '搜索榜单作品',
   '/plugins': '插件管理',
   '/history': '历史对话',
   '/settings': '系统设置',
-  '/creative/drama': '漫剧工坊',
   /* 这两条是既有路由但一直没登记名字（pageTitle.test 一直红），补上以消除红测试 */
   '/mobile': '手机同屏',
   /* 移动端备忘录（MobileMemoView，/m 是手机端短地址） */
@@ -71,7 +71,7 @@ const STATIC_TITLES: Record<string, string> = {
   '/settings/obsidian': 'Aris 人设与记忆',
   '/settings/mcp': 'MCP外部连接服务',
   '/mcp': 'MCP外部连接服务',
-  '/settings/plugins': '插件',
+  '/settings/plugins': '插件管理',
   /* 历史旧路由 → 书架主页 / 历史对话 */
   '/bookshelf': '书架主页',
   '/deconstruct': '书架主页',
@@ -105,7 +105,6 @@ const DYNAMIC_TITLES: Array<readonly [RegExp, string]> = [
   [/^\/incubate\/[^/]+\/workspace$/, '孵化工作区'],
   // 名字取自该页自己的标题「孵化处理工作台」；该页随创作流水线一同移除（2026-09-30）
   [/^\/chapters\/[^/]+$/, '章节编辑器'],
-  [/^\/creative\/drama\/[^/]+$/, '漫剧项目工作台'],
   // 内置浏览器标签页（标签条「+」新开）。不登记就会回落成品牌名，
   // 面包屑上显示「梨最好食」而不是「内置浏览器」，等于没说这是什么页。
   [/^\/browser\/[^/]+$/, '内置浏览器'],

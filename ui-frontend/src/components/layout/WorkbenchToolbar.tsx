@@ -279,7 +279,7 @@ export function CommandCenter() {
               value={state.query}
               onChange={(e) => state.setQuery(e.target.value)}
               onKeyDown={state.onKeyDown}
-              placeholder="全站搜索：作品/章节/设定，> 指令"
+              placeholder="全站搜索：作品/章节/设定（支持拼音），> 指令"
               aria-label="搜索页面或功能"
               style={{
                 flex: 1,

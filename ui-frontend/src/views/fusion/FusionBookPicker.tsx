@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { bookCoverSrc } from '@/utils/cover';
 import { Alert, Button, Checkbox, Input, InputNumber, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
@@ -601,7 +602,7 @@ export default function FusionBookPicker({
     return sourceBooks.filter((b) => {
       if (clientCategory && b.category !== clientCategory) return false;
       const q = query.trim().toLowerCase();
-      return !q || [b.title, b.author, b.category, b.description].some((x) => String(x).toLowerCase().includes(q));
+      return !q || searchMatch([b.title, b.author, b.category, b.description].map(String), q);
     });
   }, [searching, searchItems, sourceBooks, category, query, isShortStoryBoard]);
 
@@ -1468,8 +1469,7 @@ export default function FusionBookPicker({
                   const q = input.trim().toLowerCase();
                   if (!q) return true;
                   const s = skills.find((it) => it.id === option?.value);
-                  const hay = `${option?.label || ''} ${s?.description || ''} ${s?.category || ''} ${(s?.keywords || []).join(' ')}`.toLowerCase();
-                  return hay.includes(q);
+                  return searchMatch([String(option?.label || ''), s?.description || '', s?.category || '', ...(s?.keywords || [])], q);
                 }}
                 style={{ flex: 1, minWidth: 0 }}
                 options={skills.map((s) => ({

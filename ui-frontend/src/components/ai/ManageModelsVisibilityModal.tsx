@@ -3,6 +3,7 @@
  * 轻量「管理模型」弹窗：按供应商折叠展示所有已添加模型，支持整家开关、单模型开关、搜索过滤，
  * 以及右上角「+ 连接提供商」直达完整提供商连接弹窗（ModelManagerModal）。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, Input, Modal, Switch } from 'antd';
 import {
@@ -53,8 +54,7 @@ export const ManageModelsVisibilityModal: React.FC<ManageModelsVisibilityModalPr
       const key = `${m.provider}::${toggleKey}`;
 
       if (q) {
-        const hay = [m.name, m.model, m.provider, m.providerName, displayName].join(' ').toLowerCase();
-        if (!hay.includes(q)) continue;
+        if (!searchMatch([m.name, m.model, m.provider, m.providerName, displayName], q)) continue;
       }
 
       let grp = map.get(key);

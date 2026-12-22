@@ -5,27 +5,6 @@ import sqlite3
 import pytest
 
 
-def test_drama_rights_record(tmp_path, monkeypatch):
-    from app.services.drama import projects as drama_projects
-    db = tmp_path / "drama.db"
-    monkeypatch.setattr(drama_projects, "DATABASE_PATH", db)
-    conn = sqlite3.connect(db)
-    conn.executescript("""
-    CREATE TABLE drama_projects (id TEXT PRIMARY KEY, rights_status TEXT DEFAULT '', updated_at INTEGER DEFAULT 0);
-    CREATE TABLE drama_rights (id TEXT PRIMARY KEY, project_id TEXT, rights_holder TEXT,
-      authorization_type TEXT, evidence_path TEXT, scope TEXT, territory TEXT, media_type TEXT,
-      start_at INTEGER, end_at INTEGER, verification_status TEXT, created_at INTEGER);
-    INSERT INTO drama_projects VALUES ('p1','',0);
-    """)
-    conn.commit(); conn.close()
-    out = asyncio.run(drama_projects.add_rights_record("p1", {"rights_holder": "张三"}, rights_status="licensed"))
-    assert out["id"]
-    with pytest.raises(ValueError):
-        asyncio.run(drama_projects.add_rights_record("p1", {}))
-    with pytest.raises(ValueError):
-        asyncio.run(drama_projects.add_rights_record("nope", {"rights_holder": "x"}))
-
-
 def test_meme_land_writes_chapter(tmp_path, monkeypatch):
     from app.services import meme3_service
     import aiosqlite

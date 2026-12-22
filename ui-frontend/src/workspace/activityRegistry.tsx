@@ -1,8 +1,6 @@
 /* ========================================
- * activityRegistry — 活动栏 10 项（唯一声明处）
+ * activityRegistry — 活动栏 6 项（唯一声明处；漫剧工坊已于 2026-12-22 下架）
  *
- * 2026-10-04 新增「漫剧工坊」（第 8 项）：它是有后端路由与真表支撑的新业务入口，
- * 与被删掉的旧 /ai/comic 空壳无关。
  * 2026-10-04 又加「学习引擎」（第 9 项）：它此前被归位成书架抽屉（2026-09-30），
  * 用户明确要求**单独一个侧栏入口 + 独立页面**，不再从书架主页弹出面板。
  * 三屏（方法来源 / 方法卡 / 作品分析）里只有最后一屏跟着当前作品走，
@@ -50,7 +48,7 @@ export type SideViewKey =
  *
  * 翻牌理由（docs/audit/sidebar-parity.md S-01 / §4 A4）：本体把左侧栏当成**一条常驻的
  * 全局列**——点面板只换中间主区（ui-layout/service.ts:15-36），列自己不消失。
- * 我们原先「默认 hide」换来的是「点进封面/扫榜/漫剧 ⇒ 侧栏整条 return null」，
+ * 我们原先「默认 hide」换来的是「点进封面/扫榜 ⇒ 侧栏整条 return null」，
  * 用户只能按后退键（同一文件 104-107 记录的就是这次报障）。
  * 所以判据反过来：**不写就是出**，只有沉浸式画布页才显式声明 hide。
  *
@@ -170,14 +168,14 @@ export const ACTIVITY_ITEMS: ActivityItem[] = [
   {
     id: 'cover',
     title: '封面创作',
-    // 用户明确要求顺序：作品、孵化、封面、扫榜、漫剧、素材、设置
+    // 用户明确要求顺序：作品、孵化、封面、扫榜、素材、设置
     icon: 'palette',
     filledIcon: 'filled-palette',
     zone: 'top',
     sideView: 'entries',
     /* T-378：从 hide 翻回默认 show。原先的理由是「单页工作台，侧栏只有一条入口」，
        但代价是点进封面页左侧整条消失（审计 S-01 的报障原文）。
-       现在左栏换成这一组的 nav（entries：封面创作 / AI 扫榜 / 漫剧工坊这些同族入口都在
+       现在左栏换成这一组的 nav（entries：封面创作 / AI 扫榜这些同族入口都在
        navigationRegistry 里），列本身不消失——这才是本体的行为。 */
     pathPrefixes: ['/cover'],
     defaultPath: '/cover',
@@ -194,19 +192,6 @@ export const ACTIVITY_ITEMS: ActivityItem[] = [
     pathPrefixes: ['/market', '/ranking', '/read'],
     defaultPath: '/market',
     itemIds: ['market'],
-  },
-  {
-    id: 'drama',
-    title: '漫剧工坊',
-    icon: 'clapperboard',
-    filledIcon: 'filled-clapperboard',
-    zone: 'top',
-    sideView: 'entries',
-    /* T-378：同样从 hide 翻回默认 show——漫剧工坊是功能页，不是沉浸画布。 */
-    pathPrefixes: ['/creative/drama'],
-    defaultPath: '/creative/drama',
-    lockedHint: '漫剧工坊',
-    itemIds: ['drama-workshop'],
   },
   {
     id: 'materials',
@@ -318,7 +303,7 @@ export function showsWorkspacePanel(item: ActivityItem | undefined): boolean {
  * 按地址判定（壳的两个消费方共用的唯一口径）。
  *
  * 2026-12-18 用户定版：左侧栏只在主页（/ 书架，含 /?tab=incubation 孵化页签）
- * 显示；其他所有页面（孵化工作区、扫榜/市场、封面、漫剧、素材、设置、编辑器、
+ * 显示；其他所有页面（孵化工作区、扫榜/市场、封面、素材、设置、编辑器、
  * 内置浏览器、无主地址）一律不出列，内容区全宽，回主页靠顶栏主页标签。
  * 章节树/设置分区/灵感来源筛选早已迁入各页内左列，不依赖本列；
  * 折叠状态存 layout store 不动，回主页恢复上次形态。
@@ -364,7 +349,7 @@ export function panelTitleForPath(pathname: string): string {
  * 最长前缀胜出：/ai/models 必须归 system 而不是 ai（与 matchActivityId 同规则）。
  */
 /** 封面创作（/cover）：与「AI 扫榜/排行榜」同为用户明确要求保留的功能页标签 */
-const PAGE_TAB_ITEM_IDS = ['cover', 'market', 'drama', 'materials', 'system'];
+const PAGE_TAB_ITEM_IDS = ['cover', 'market', 'materials', 'system'];
 /** 旧口径同组共享标签的 key（page:market 等）：恢复时清掉，避免与按页标签并存重复 */
 export const LEGACY_SHARED_PAGE_TAB_KEYS = PAGE_TAB_ITEM_IDS.map((id) => `page:${id}`);
 
@@ -382,6 +367,8 @@ export function pageTabForPath(pathname: string): PageTabIdentity | null {
     pathname.startsWith('/ranking/insight/') ||
     pathname === '/ranking/cross-platform' ||
     pathname.startsWith('/ranking/cross-platform/') ||
+    pathname === '/ranking/search' ||
+    pathname.startsWith('/ranking/search/') ||
     pathname === '/bookshelf/rag' ||
     pathname.startsWith('/bookshelf/downloaded/') ||
     pathname === '/fusion'
@@ -401,7 +388,7 @@ export function pageTabForPath(pathname: string): PageTabIdentity | null {
     }
   }
   /* 待拍板全改 C-4（2026-12-18）标签统一规则：对象页（作品/孵化项目/
-     浏览器/独立工作区）按对象开标签；工作台型功能页（封面/扫榜/漫剧/
+     浏览器/独立工作区）按对象开标签；工作台型功能页（封面/扫榜/
      素材/系统）按**页**开标签——旧口径同组共享一个标签，梗库打开后点
      熔书库会把标签原地改名换址，两个工作台没法并存。主页与孵化列表
      不开标签（主页固定标签 + 左栏高亮已指示位置）。 */

@@ -50,6 +50,23 @@ def _llm_timeout() -> float:
     return max(15.0, min(v, 300.0))
 
 
+def _trend_total_budget() -> float:
+    """风向标一次生成的总时限（秒）。
+
+    以前每一步各有超时（主跑 240 + 结构化补跑 120 + 备胎再来一轮 +
+    书名打磨 180×2 + 防重复重写 240…），串行最坏能跑二十多分钟，
+    前端 400 秒先超时、按钮一直转圈，用户以为卡死（2026-12-22 实测）。
+    现在整次生成一个总预算，各步只能用剩下的时间，预算耗尽就回退兜底/跳过打磨，
+    保证请求在前端超时前有终点。
+    """
+    import os
+    try:
+        v = float(os.getenv("CREATION_TREND_TOTAL_TIMEOUT", "300") or "300")
+    except (TypeError, ValueError):
+        v = 300.0
+    return max(60.0, min(v, 360.0))
+
+
 def _llm_model() -> tuple[str, str]:
     """获取风向标生成模型：优先使用系统当前活跃/默认模型，支持环境变量显式指定。"""
     import os
@@ -1993,6 +2010,12 @@ async def _generate_creation_trend_impl(
     snapshot_at: str = "",
     historical: bool = False,
 ) -> dict:
+    import time as _time
+    _deadline = _time.monotonic() + _trend_total_budget()
+
+    def _remaining() -> float:
+        return max(0.0, _deadline - _time.monotonic())
+
     raw_books = [b for b in (books or []) if isinstance(b, dict)]
     snapshot_count = len(raw_books)
     books = raw_books[:30]
@@ -2193,7 +2216,7 @@ async def _generate_creation_trend_impl(
             data = _normalize({}, books, source="heuristic", category=category, exclude_titles=exclude_titles, evidence_terms=[e["word"] for e in evidence_words])
         else:
             # 与 llm_helper 的读超时对齐；原来 120s 上限会让慢模型在后台被提前判死
-            eff_timeout = max(float(_llm_timeout()), 240.0)
+            eff_timeout = min(max(float(_llm_timeout()), 240.0), max(_remaining(), 15.0))
             # 候选链：显式指定模型 → 只打它（尊重调用方，结论可复现）；
             # 走系统默认 → 失败后可以换一个已启用的其它文本模型再试一次。
             attempts: List[tuple] = [(eff_model, eff_provider)]
@@ -2204,6 +2227,9 @@ async def _generate_creation_trend_impl(
             obj = None
             last_error = ""
             for idx, (try_model, try_provider) in enumerate(attempts):
+                if idx > 0 and _remaining() < 30:
+                    logger.warning("[CreationTrend] 总时限将耗尽，跳过备胎模型，回退兜底")
+                    break
                 try:
                     raw = await asyncio.wait_for(
                         call_llm(
@@ -2243,7 +2269,7 @@ async def _generate_creation_trend_impl(
                                 skip_auto_injection=True,
                                 use_cache=False,
                             ),
-                            timeout=min(eff_timeout, 120.0),
+                            timeout=min(eff_timeout, 120.0, max(_remaining(), 15.0)),
                         )
                         obj = _extract_json(str(reformat_raw or ""))
                     if obj:
@@ -2270,7 +2296,7 @@ async def _generate_creation_trend_impl(
                     data, books=books, category=category,
                     exclude_titles=exclude_titles,
                     evidence_terms=[e["word"] for e in evidence_words],
-                    model=_pm, provider=_pp, domain=domain, timeout=eff_timeout)
+                    model=_pm, provider=_pp, domain=domain, timeout=min(eff_timeout, max(_remaining(), 1.0)))
             else:
                 ai_unavailable_reason = "ai_timeout" if last_error == "超时" else "ai_error"
                 data = _normalize({}, books, source="heuristic", category=category, exclude_titles=exclude_titles, evidence_terms=[e["word"] for e in evidence_words])
@@ -2287,7 +2313,7 @@ async def _generate_creation_trend_impl(
     dup = duplicate_report(data, avoid) if prev else {
         "duplicate": False, "hotOverlap": 0.0, "titleDuplicates": [],
         "headlineSimilarity": 0.0, "thesisSimilarity": 0.0}
-    if dup["duplicate"] and source == "llm" and not ai_unavailable_reason:
+    if dup["duplicate"] and source == "llm" and not ai_unavailable_reason and _remaining() > 60:
         try:
             from app.core.llm_helper import call_llm as _retry_llm
             retry_user = user + (
@@ -2303,7 +2329,7 @@ async def _generate_creation_trend_impl(
                     temperature=0.85, max_tokens=12288,
                     novel_id="system_market_radar", feature_domain=domain,
                     skip_auto_injection=True, use_cache=False),
-                timeout=max(float(_llm_timeout()), 240.0))
+                timeout=min(max(float(_llm_timeout()), 240.0), max(_remaining(), 1.0)))
             obj2 = _extract_json(str(raw2 or ""))
             if obj2:
                 data2 = _normalize(obj2, books, source="llm", category=category,
@@ -2319,7 +2345,7 @@ async def _generate_creation_trend_impl(
                     exclude_titles=exclude_titles,
                     evidence_terms=[e["word"] for e in evidence_words],
                     model=_pm2, provider=_pp2, domain=domain,
-                    timeout=max(float(_llm_timeout()), 240.0))
+                    timeout=min(max(float(_llm_timeout()), 240.0), max(_remaining(), 1.0)))
                 dup2 = duplicate_report(data2, avoid)
                 if not dup2["duplicate"] or dup2["hotOverlap"] < dup["hotOverlap"]:
                     data, dup = data2, dup2
@@ -2393,5 +2419,20 @@ async def generate_creation_trend(books, **kwargs) -> dict:
     key = _daily_cache_key(latest, kwargs.get("platform", ""), kwargs.get("rank_type", ""),
                            kwargs.get("gender", ""), kwargs.get("category", ""))
     lock = _TREND_LOCKS.setdefault(key, asyncio.Lock())
-    async with lock:
-        return await _generate_creation_trend_impl(books, **kwargs)
+
+    async def _run():
+        async with lock:
+            return await _generate_creation_trend_impl(books, **kwargs)
+
+    try:
+        # 总预算 + 排队/收尾余量；仍超就明示超时可重试，不让前端无限转圈
+        return await asyncio.wait_for(_run(), timeout=_trend_total_budget() + 60.0)
+    except asyncio.TimeoutError:
+        logger.warning("[CreationTrend] 生成总时限耗尽（key=%s），明示超时", key)
+        return {
+            "success": False,
+            "message": "风向标生成超时，模型响应太慢，请稍后重试。",
+            "source": "empty",
+            **build_availability(len(books or []), kwargs.get("category", ""),
+                                 kwargs.get("platform", ""), reason="upstream_failed"),
+        }

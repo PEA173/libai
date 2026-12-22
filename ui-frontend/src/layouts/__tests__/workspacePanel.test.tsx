@@ -142,7 +142,7 @@ describe('侧栏只在主页显示（2026-12-18 用户定版）', () => {
   it('判定口径：只有 / 为 true，其余地址全 false', () => {
     expect(showsWorkspacePanelForPath('/')).toBe(true);
     for (const path of ['/incubate', '/incubate/x/workspace', '/market', '/ranking', '/cover',
-      '/creative/drama', '/inspirations', '/fusion', '/settings', '/ai/models', '/plugins',
+      '/inspirations', '/fusion', '/settings', '/ai/models', '/plugins',
       '/history', '/chapters/bridge-42', '/books/1/detail', '/browser/home', '/404']) {
       expect(showsWorkspacePanelForPath(path), path).toBe(false);
     }

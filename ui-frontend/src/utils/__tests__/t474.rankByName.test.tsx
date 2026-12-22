@@ -206,10 +206,13 @@ describe('T-474 d · 命中区间与字符串下标一致', () => {
     }
   });
 
-  it('中文按原样匹配，不做拼音', () => {
+  it('中文原样 + 拼音全拼/首字母都匹配（2026-12-22 用户要求拼音搜索）', () => {
     const [row] = rankByName([{ name: 'AI 写作工作台' }], '写作');
     expect(sliceHit('AI 写作工作台', row.ranges)).toBe('写作');
-    expect(rankByName([{ name: 'AI 写作工作台' }], 'xiezuo')).toHaveLength(0);
+    const [py] = rankByName([{ name: 'AI 写作工作台' }], 'xiezuo');
+    expect(sliceHit('AI 写作工作台', py.ranges)).toBe('写作');
+    expect(rankByName([{ name: '插件管理' }], 'cj')).toHaveLength(1);
+    expect(rankByName([{ name: '插件管理' }], 'chajian')).toHaveLength(1);
   });
 
   it('HighlightMatch 只包命中段，落地成 mark.ds-highlight-match', () => {

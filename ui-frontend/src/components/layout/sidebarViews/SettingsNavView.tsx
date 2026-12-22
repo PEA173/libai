@@ -62,7 +62,9 @@ function SettingsGroupNode({
   onNavigate,
 }: GroupNodeProps) {
   // hooks 不许在循环里调：每个分组自己是一个组件，展开状态各记各的
-  const tree = usePanelNodeOpen(settingsGroupStorageKey(group.id), onOwnGroup);
+  // 2026-12-22 用户报「插件管理在系统设置中找不到」：分组默认折叠时子项不在 DOM，
+  // 入口等于藏死。改默认全展开（手动收起仍记住），找得到优先于省一行高度。
+  const tree = usePanelNodeOpen(settingsGroupStorageKey(group.id), onOwnGroup || true);
   if (pages.length + sections.length === 0) return null;
 
   // 只有 1 个页面且无子分区的独立功能（如「远程访问」）：

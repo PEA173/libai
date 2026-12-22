@@ -731,6 +731,17 @@ function ChapterEditorInner() {
   // 同步全局模型变更到本地选择器（解决 stale closure 问题）
   useEffect(() => {
     if (currentModelId && currentModelId !== selectedModel) {
+      // 文风断层提醒：同书换生成模型只提示一次（按书+模型记，不打扰）
+      try {
+        const bookKey = `lzh_book_model_${activeNovelId || 'none'}`;
+        const prev = localStorage.getItem(bookKey);
+        const warnedKey = `lzh_model_warn_${activeNovelId || 'none'}_${currentModelId}`;
+        if (prev && prev !== currentModelId && !localStorage.getItem(warnedKey)) {
+          message.warning('同书更换生成模型可能造成文风断层，建议全本锁定同一文笔模型；已换则抽查换模前后各一章');
+          localStorage.setItem(warnedKey, '1');
+        }
+        localStorage.setItem(bookKey, currentModelId);
+      } catch { /* 存储不可用时不阻断 */ }
       setSelectedModel(currentModelId);
     }
   }, [currentModelId]);

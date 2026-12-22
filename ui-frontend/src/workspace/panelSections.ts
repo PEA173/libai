@@ -6,7 +6,7 @@
  * registry 加了入口，左栏没跟上，用户以为功能不见了。
  * 所以这里的规则是**从 navigationRegistry 派生**：
  *   ① 先按活动项声明的 pathPrefixes 圈出「这一组管辖的全部静态入口」——
- *      圈法是路径前缀，不是 nav group：group 'ai' 里还有扫榜/封面/漫剧，它们不属于设置；
+ *      圈法是路径前缀，不是 nav group：group 'ai' 里还有扫榜/封面，它们不属于设置；
  *   ② 顺序先按活动项的 itemIds（那是活动项声明的意图顺序），
  *      再把 registry 里有、itemIds 没提的补在后面 —— **补这一段才是防漏的关键**。
  * 断言见 components/layout/__tests__/panelNavSections.test.tsx（集合相等）。

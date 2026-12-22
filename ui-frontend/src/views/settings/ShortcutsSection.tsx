@@ -8,6 +8,7 @@
  * 录制态故意不用 window keydown：那一处已经被注册表单例监听占住（全仓唯一），
  * 这里用 React 的 onKeyDown + stopPropagation，录制期间不会顺带触发别的快捷键。
  * ======================================== */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '@/design-system/feedback';
 import { Button, Input, Tag, Typography } from 'antd';
@@ -86,9 +87,7 @@ export function ShortcutsSection() {
 
   const q = query.trim().toLowerCase();
   const visible = rows.filter((row) => !q
-    || row.description.toLowerCase().includes(q)
-    || row.group.toLowerCase().includes(q)
-    || row.label.toLowerCase().includes(q)
+    || searchMatch([row.description, row.group, row.label], q)
     || row.combo.toLowerCase().includes(q));
 
   const startRecording = (id: string) => {

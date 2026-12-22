@@ -9,6 +9,7 @@
  * 缺口明示：12 类偏男频升级向，权谋/种田偏古言；现言情感、职场、真科幻、
  * 电竞、灵异未覆盖，不硬凑，后续按真实需求补。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 
 export type StuckType = 'no-conflict' | 'no-payoff' | 'no-transition' | 'idle';
 
@@ -312,8 +313,7 @@ export function filterPlotCards(filter: PlotFilter): PlotCard[] {
     if (filter.stuck && !card.stuck.includes(filter.stuck)) return false;
     if (filter.func && !card.functions.includes(filter.func)) return false;
     if (kw) {
-      const hay = [card.title, card.stage, card.conflict, card.payoff, card.remix, ...card.functions].join(' ');
-      if (!hay.includes(kw)) return false;
+      if (!searchMatch([card.title, card.stage, card.conflict, card.payoff, card.remix, ...card.functions], kw)) return false;
     }
     return true;
   });

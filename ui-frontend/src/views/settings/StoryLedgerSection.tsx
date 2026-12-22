@@ -6,6 +6,7 @@
  * 默认亮色 + var(--ds-text-primary)。账本只存结构化事实与来源引用，
  * 不存正文；高风险变更在此确认/拒绝后才入账。
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Alert, Button, Card, InputNumber, Segmented, Select,
@@ -153,7 +154,7 @@ export default function StoryLedgerSection() {
           onChange={(v) => setNovelId(v)}
           style={{ width: 240 }}
           showSearch
-          optionFilterProp="label"
+          filterOption={pinyinFilterOption}
           options={novels.map((n) => ({ value: String(n.id), label: n.title || '未命名作品' }))}
           aria-label="选择作品"
         />

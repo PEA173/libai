@@ -7,6 +7,7 @@
  * 所有变更实时写入作品蓝图（channel/category/core_genres/key_tags/genre），
  * genre 自动生成「频道-分类」组合串，兼容书架等下游模块展示。
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App, Radio, Select, Tag, Tooltip, Alert, Button, Modal, Spin, Input, InputNumber, Space, Segmented, Checkbox } from 'antd';
 import { TagsOutlined, LockOutlined, RobotOutlined, ReloadOutlined, CheckOutlined, ThunderboltOutlined } from '@ant-design/icons';
@@ -785,7 +786,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
               value={bp.category || undefined}
               disabled={storyLength !== 'short' && !channel}
               showSearch
-              optionFilterProp="label"
+              filterOption={pinyinFilterOption}
               onChange={(v) => savePatch({ category: v || '' })}
               options={categoriesOfChannel(channel, storyLength).map((c) => ({ label: c, value: c }))}
               allowClear
@@ -811,7 +812,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
             onChange={(v: string[]) => savePatch({ core_genres: v })}
             options={selectedGenreOptions}
             showSearch
-            optionFilterProp="label"
+            filterOption={pinyinFilterOption}
             maxTagCount={6}
           />
         </div>
@@ -834,7 +835,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
             onChange={(v: string[]) => savePatch({ key_tags: v })}
             options={selectedTagOptions}
             showSearch
-            optionFilterProp="label"
+            filterOption={pinyinFilterOption}
             maxTagCount={8}
           />
         </div>

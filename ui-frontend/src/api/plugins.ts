@@ -544,6 +544,7 @@ export interface GitHubPluginStatus {
   scopes: string[];
   connectedAt: number;
   oauthConfigured: boolean;
+  needsReconnect: boolean;
   gh: { available: boolean; loggedIn: boolean; account: string };
   rateLimit: { limit?: string; remaining?: string; resetAt?: string };
   recentCalls: GitHubRecentCall[];
@@ -565,6 +566,7 @@ function normalizeGitHubStatus(raw: any): GitHubPluginStatus {
     scopes: Array.isArray(d.scopes) ? d.scopes : [],
     connectedAt: d.connected_at || d.connectedAt || 0,
     oauthConfigured: Boolean(d.oauth_configured ?? d.oauthConfigured),
+    needsReconnect: Boolean(d.needs_reconnect ?? d.needsReconnect),
     gh: {
       available: Boolean(d.gh?.available),
       loggedIn: Boolean(d.gh?.logged_in ?? d.gh?.loggedIn),

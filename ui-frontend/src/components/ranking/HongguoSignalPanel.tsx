@@ -11,6 +11,7 @@
  *   POST /ranking/hongguo-signal/sync          -> { success, auth_required, message, boards:{key:count} }
  *   POST /ranking/hongguo-signal/basket        -> { card:{...}, differentiation:[...], similarity:{...warnings} }
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Spin, Tag } from 'antd';
 import { FireOutlined, ReloadOutlined, ShoppingCartOutlined } from '@ant-design/icons';
@@ -154,12 +155,9 @@ export function filterHongguoItems(items: HongguoItem[], f: HongguoFilters): Hon
     if (f.gender !== 'all' && it.gender !== f.gender) return false;
     if (f.minHeat != null && (it.heat == null || it.heat < f.minHeat)) return false;
     if (f.onlyNew && !it.isNew) return false;
-    if (tag && !it.tags.some((t) => t.toLowerCase().includes(tag))) return false;
+    if (tag && !searchMatch(it.tags, tag)) return false;
     if (q) {
-      const hay = [it.title, it.originalBook, it.category, it.genreLabel, it.description, ...it.tags]
-        .join(' ')
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (!searchMatch([it.title, it.originalBook, it.category, it.genreLabel, it.description, ...it.tags], q)) return false;
     }
     return true;
   });

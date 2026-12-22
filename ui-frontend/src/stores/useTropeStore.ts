@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { v4 as uuidv4 } from 'uuid';
@@ -783,9 +784,7 @@ export const useTropeStore = create<TropeStore>()(
         const kw = keyword.toLowerCase();
         return get().tropes.filter(
           (t) =>
-            t.name.toLowerCase().includes(kw) ||
-            t.description.toLowerCase().includes(kw) ||
-            t.tags.some((tag) => tag.toLowerCase().includes(kw))
+            searchMatch([t.name, t.description, ...t.tags], kw)
         );
       },
       filter: (filters) => {
@@ -795,9 +794,7 @@ export const useTropeStore = create<TropeStore>()(
           const kw = filters.keyword.toLowerCase();
           result = result.filter(
             (t) =>
-              t.name.toLowerCase().includes(kw) ||
-              t.description.toLowerCase().includes(kw) ||
-              t.tags.some((tag) => tag.toLowerCase().includes(kw))
+              searchMatch([t.name, t.description, ...t.tags], kw)
           );
         }
 

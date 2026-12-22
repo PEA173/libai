@@ -357,6 +357,14 @@ export default function CreationTrendPanel({
   // 读当日缓存是秒开的：骨架延迟 400ms 再出现，缓存命中不闪骨架，
   // 只有真生成（慢）才显示骨架。
   const [showSkeleton, setShowSkeleton] = useState(false);
+  // 生成可能要几分钟：明示已等待秒数，转圈有进度感；后端总时限 300 秒内必有终点
+  const [loadingSecs, setLoadingSecs] = useState(0);
+  useEffect(() => {
+    if (!loading) { setLoadingSecs(0); return; }
+    const t0 = Date.now();
+    const t = setInterval(() => setLoadingSecs(Math.floor((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [loading]);
   useEffect(() => {
     if (!loading || data) { setShowSkeleton(false); return; }
     const t = setTimeout(() => setShowSkeleton(true), 400);
@@ -366,7 +374,7 @@ export default function CreationTrendPanel({
   const requestSeq = useRef(0);
 
   const load = useCallback(async (force = false) => {
-    if (!platform || !category) return;
+    if (!platform || !category) return null;
     const seq = ++requestSeq.current;
     setLoading(true);
     setError('');
@@ -376,7 +384,7 @@ export default function CreationTrendPanel({
         date: issueDate || undefined,
         model: modelId,
       });
-      if (seq !== requestSeq.current) return;
+      if (seq !== requestSeq.current) return null;
       if (res?.success) {
         setData(res);
         setActiveTerm(res.hot_terms?.[0]?.term || '');
@@ -388,11 +396,13 @@ export default function CreationTrendPanel({
         setData(res || null);
         setError(res ? '' : '暂无风向标数据');
       }
+      return res || null;
     } catch (e: any) {
-      if (seq !== requestSeq.current) return;
+      if (seq !== requestSeq.current) return null;
       // T-225：任何异常都被说成"加载失败"、还把后端原文(detail/端点/堆栈)贴到界面。
       // 现在只分三类说人话：没连上 / 服务没给出结果 / 结果读不懂。
       setError(trendLoadFailureCopy(classifyTrendFailure(e)));
+      return null;
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
@@ -562,7 +572,7 @@ export default function CreationTrendPanel({
           <Tooltip title="手动重新生成一版（自动避开上一版热词、结论与书名，不重复）">
             <Button size="small" type="text" icon={<ReloadOutlined spin={loading} />}
               loading={loading} onClick={() => load(true)}>
-              重新生成
+              {loading ? `生成中…已等待 ${loadingSecs} 秒` : '重新生成'}
             </Button>
           </Tooltip>
           <Button
@@ -577,7 +587,18 @@ export default function CreationTrendPanel({
       </div>
 
       {/* T-203：榜单数据新鲜度 + 同步状态（扫榜页要一眼看出"多久没更新 / 有没有在失败"） */}
-      <RankingSyncStamp />
+      <RankingSyncStamp
+        onRetryTrend={async () => {
+          const res = await load(true);
+          if (!res) {
+            message.error('风向标重新生成失败，仍显示旧数据，请稍后再试');
+          } else if (res.stale) {
+            message.warning('榜单快照仍是旧的，风向标未能更新到最新');
+          } else {
+            message.success('风向标已更新');
+          }
+        }}
+      />
 
       {collapsed ? null : (
         <>
@@ -624,6 +645,15 @@ export default function CreationTrendPanel({
                       重新用 AI 生成
                     </Button>
                   }
+                />
+              )}
+              {error && (
+                <Alert
+                  style={{ marginBottom: 10 }}
+                  type="error"
+                  showIcon
+                  description={`风向标更新失败：${error}。下方仍是上次生成的内容。`}
+                  action={<Button size="small" loading={loading} onClick={() => load(true)}>重试</Button>}
                 />
               )}
               {trendStale && (

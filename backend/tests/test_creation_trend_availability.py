@@ -147,3 +147,32 @@ async def test_route_response_has_availability_fields(board_db, monkeypatch):
         assert out["unavailable_reason"] is None
     else:
         assert out["unavailable_reason"] in svc.UNAVAILABLE_REASONS
+
+
+def test_trend_total_budget_clamped(monkeypatch):
+    """总时限必须有界：默认 300，环境变量再大也封顶 360（前端超时 400 前必有终点）。"""
+    monkeypatch.delenv("CREATION_TREND_TOTAL_TIMEOUT", raising=False)
+    assert svc._trend_total_budget() == 300.0
+    monkeypatch.setenv("CREATION_TREND_TOTAL_TIMEOUT", "99999")
+    assert svc._trend_total_budget() == 360.0
+    monkeypatch.setenv("CREATION_TREND_TOTAL_TIMEOUT", "abc")
+    assert svc._trend_total_budget() == 300.0
+
+
+@pytest.mark.asyncio
+async def test_generate_trend_outer_timeout_is_explicit(monkeypatch):
+    """生成卡死时外层总时限兜底：明示超时可重试，不无限转圈。"""
+    import asyncio as _aio
+
+    async def _hang(books, **kwargs):
+        await _aio.sleep(30)
+        return {"success": True}
+
+    monkeypatch.setattr(svc, "_generate_creation_trend_impl", _hang)
+    monkeypatch.setattr(svc, "_trend_total_budget", lambda: -59.0)
+    res = await svc.generate_creation_trend(
+        [{"name": "书甲"}], platform="fanqie", category="西方奇幻",
+        rank_type="新书榜", gender="male", data_as_of="2026-12-22")
+    assert res["success"] is False
+    assert res["unavailable_reason"] == "upstream_failed"
+    assert "超时" in res["message"]

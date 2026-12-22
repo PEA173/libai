@@ -9,7 +9,7 @@
  */
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -93,6 +93,18 @@ describe('T-203 三档在界面上必须长得不一样', () => {
     render(<RankingSyncStamp />);
     expect(screen.getByText(/数据来自 2 小时前/)).toBeInTheDocument();
     expect(screen.getByText(/正在自动更新/)).toBeInTheDocument();
+  });
+
+  it('过期重试先刷榜单、再重新生成风向标，不许只刷榜单书籍', async () => {
+    const order: string[] = [];
+    useRankingStore.setState({
+      dataTier: 'expired',
+      dataAsOf: agoIso(25 * 60 * 60 * 1000),
+      fetchRankingData: async () => { order.push('ranking'); },
+    } as any);
+    render(<RankingSyncStamp onRetryTrend={async () => { order.push('trend'); }} />);
+    fireEvent.click(screen.getAllByText(/重\s*试/)[0]);
+    await waitFor(() => expect(order).toEqual(['ranking', 'trend']));
   });
 
   it('过期档（25 小时）显示"数据已过期（无法更新）"+ 重试', () => {

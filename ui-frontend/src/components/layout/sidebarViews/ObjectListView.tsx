@@ -4,6 +4,7 @@
  * 纯展示：不碰 store、不碰路由，业务侧只提供 rows 与 onSelect。
  * 搜索是本地过滤（列表量级 ≤ 数百），不接后端。
  * ======================================== */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useMemo, useState } from 'react';
 import { App, Spin } from 'antd';
 import { Icon } from '@/design-system/icons';
@@ -89,7 +90,7 @@ export default function ObjectListView({
     const q = query.trim().toLowerCase();
     if (!q) return rows;
     return rows.filter(
-      (r) => r.title.toLowerCase().includes(q) || (r.meta ?? '').toLowerCase().includes(q),
+      (r) => searchMatch([r.title, r.meta ?? ''], q),
     );
   }, [query, rows]);
 

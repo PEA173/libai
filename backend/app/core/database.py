@@ -2301,239 +2301,6 @@ async def _init_cover_records_table(db) -> None:
     logger.info("[数据库自愈] ✅ 封面创作记录表已就绪（cover_records + V2 字段）")
 
 
-async def _init_drama_tables(db) -> None:
-    """漫剧工坊主干表（批 1：项目/权利/故事图谱/改编圣经/分集方案/集/剧本/镜头）
-
-    设计依据：docs/product-analysis/AI漫剧_业务对象与数据库设计_v1.md §3
-    资产/引用/连续性锁/生成台账/媒体/时间线/渲染/质检/成本 10 张表按批 3-5 增量补建。
-    """
-    # D1. drama_projects —— 一部漫剧项目（三种输入源统一落点）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_projects (
-            id TEXT PRIMARY KEY,
-            novel_id TEXT NOT NULL DEFAULT '',
-            text_store TEXT NOT NULL DEFAULT 'app',
-            source_type TEXT NOT NULL DEFAULT 'novel',
-            source_ref TEXT NOT NULL DEFAULT '',
-            title TEXT NOT NULL,
-            author TEXT NOT NULL DEFAULT '',
-            word_count INTEGER NOT NULL DEFAULT 0,
-            aspect_ratio TEXT NOT NULL DEFAULT '9:16',
-            target_episode_seconds INTEGER NOT NULL DEFAULT 120,
-            target_total_seconds INTEGER NOT NULL DEFAULT 7200,
-            style_asset_id TEXT NOT NULL DEFAULT '',
-            style_candidates TEXT NOT NULL DEFAULT '[]',
-            rights_status TEXT NOT NULL DEFAULT 'unknown',
-            budget_cents INTEGER NOT NULL DEFAULT 0,
-            spent_cents INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'draft',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_projects_novel ON drama_projects(novel_id)")
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_projects_status ON drama_projects(status)")
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_projects_created ON drama_projects(created_at DESC)")
-
-    # D2. drama_rights —— 权利记录（1 项目 : N 记录；仅作提示，不拦生产）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_rights (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            rights_holder TEXT NOT NULL DEFAULT '',
-            authorization_type TEXT NOT NULL DEFAULT '',
-            evidence_path TEXT NOT NULL DEFAULT '',
-            scope TEXT NOT NULL DEFAULT '',
-            territory TEXT NOT NULL DEFAULT 'CN',
-            media_type TEXT NOT NULL DEFAULT 'comic_drama',
-            start_at INTEGER NOT NULL DEFAULT 0,
-            end_at INTEGER NOT NULL DEFAULT 0,
-            verification_status TEXT NOT NULL DEFAULT 'unverified',
-            created_at INTEGER NOT NULL
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_rights_project ON drama_rights(project_id)")
-
-    # D3. drama_story_graph —— 小说结构解析产物（版本化快照，结论可回查原文）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_story_graph (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            version INTEGER NOT NULL DEFAULT 1,
-            payload TEXT NOT NULL DEFAULT '{}',
-            visualizable TEXT NOT NULL DEFAULT '{}',
-            source_refs TEXT NOT NULL DEFAULT '[]',
-            created_at INTEGER NOT NULL
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_story_graph_project ON drama_story_graph(project_id, version DESC)")
-
-    # D4. drama_adaptation_bibles —— 改编圣经（记「改了什么」与「禁止改什么」）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_adaptation_bibles (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            version INTEGER NOT NULL DEFAULT 1,
-            narrative_style TEXT NOT NULL DEFAULT '',
-            narration_policy TEXT NOT NULL DEFAULT 'convert_to_action',
-            dialogue_policy TEXT NOT NULL DEFAULT 'tighten',
-            hook_policy TEXT NOT NULL DEFAULT 'front_load',
-            pacing_policy TEXT NOT NULL DEFAULT 'change_every_15s',
-            character_rules TEXT NOT NULL DEFAULT '{}',
-            world_rules TEXT NOT NULL DEFAULT '{}',
-            adaptation_changes TEXT NOT NULL DEFAULT '[]',
-            forbidden_changes TEXT NOT NULL DEFAULT '[]',
-            source_graph_version INTEGER NOT NULL DEFAULT 0,
-            created_at INTEGER NOT NULL
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_bibles_project ON drama_adaptation_bibles(project_id, version DESC)")
-
-    # D5. drama_episode_plans —— 分集候选方案（A/B/C 并存，人选定，不做黑盒定案）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_episode_plans (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            candidate_label TEXT NOT NULL,
-            episode_seconds INTEGER NOT NULL,
-            episode_count INTEGER NOT NULL,
-            runtime_estimate_seconds INTEGER NOT NULL DEFAULT 0,
-            metrics TEXT NOT NULL DEFAULT '{}',
-            cut_points TEXT NOT NULL DEFAULT '[]',
-            chosen INTEGER NOT NULL DEFAULT 0,
-            created_at INTEGER NOT NULL
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_plans_project ON drama_episode_plans(project_id)")
-    await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_drama_plan_candidate ON drama_episode_plans(project_id, candidate_label)")
-
-    # D6. drama_episodes —— 集（时长支持「全局默认 + 每项覆写」）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_episodes (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            seq INTEGER NOT NULL,
-            title TEXT NOT NULL DEFAULT '',
-            source_chapter_refs TEXT NOT NULL DEFAULT '[]',
-            duration_seconds INTEGER NOT NULL DEFAULT 0,
-            duration_override INTEGER NOT NULL DEFAULT 0,
-            opening_hook TEXT NOT NULL DEFAULT '',
-            escalation TEXT NOT NULL DEFAULT '',
-            payoff TEXT NOT NULL DEFAULT '',
-            cliffhanger TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL DEFAULT 'draft',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_episodes_project ON drama_episodes(project_id, seq)")
-    await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_drama_episode_seq ON drama_episodes(project_id, seq)")
-
-    # D7. drama_scripts —— 集剧本（版本化，含 TTS 语速预估，渲染时长反推依赖它）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_scripts (
-            id TEXT PRIMARY KEY,
-            episode_id TEXT NOT NULL,
-            version INTEGER NOT NULL DEFAULT 1,
-            cold_open TEXT NOT NULL DEFAULT '',
-            body TEXT NOT NULL DEFAULT '',
-            dialogue_count INTEGER NOT NULL DEFAULT 0,
-            narration_count INTEGER NOT NULL DEFAULT 0,
-            est_speech_seconds INTEGER NOT NULL DEFAULT 0,
-            source_bible_version INTEGER NOT NULL DEFAULT 0,
-            basis TEXT NOT NULL DEFAULT '{}',
-            created_at INTEGER NOT NULL
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_scripts_episode ON drama_scripts(episode_id, version DESC)")
-
-    # D7b. drama_script_lines —— 逐行台词/旁白/动作（自动配音与自动剪辑唯一可消费的形态）
-    # drama_scripts.body 是给人读的剧本串，不能拿它正则回捞去派 TTS 任务：
-    # 说话人、情绪、每句时长都必须是一等字段，且 shots.dialogue_ids/narration_ids 要有可指之物。
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_script_lines (
-            id TEXT PRIMARY KEY,
-            script_id TEXT NOT NULL,
-            episode_id TEXT NOT NULL,
-            seq INTEGER NOT NULL,
-            scene_seq INTEGER NOT NULL DEFAULT 1,
-            kind TEXT NOT NULL DEFAULT 'action',
-            speaker TEXT NOT NULL DEFAULT '',
-            text TEXT NOT NULL DEFAULT '',
-            emotion TEXT NOT NULL DEFAULT '',
-            est_speech_seconds REAL NOT NULL DEFAULT 0,
-            created_at INTEGER NOT NULL
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_script_lines_script ON drama_script_lines(script_id, seq)")
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_script_lines_episode ON drama_script_lines(episode_id, seq)")
-
-    # 血缘列是后加的：drama_* 表已在跑起来的 app.db 里存在，CREATE TABLE IF NOT EXISTS 不会补列，
-    # 沿用本仓库 PRAGMA + ALTER 的自愈写法。
-    for _tbl, _col, _def in [
-        ("drama_projects", "text_store", "TEXT NOT NULL DEFAULT 'app'"),
-        ("drama_adaptation_bibles", "source_graph_version", "INTEGER NOT NULL DEFAULT 0"),
-        ("drama_scripts", "source_bible_version", "INTEGER NOT NULL DEFAULT 0"),
-        ("drama_scripts", "basis", "TEXT NOT NULL DEFAULT '{}'"),
-    ]:
-        try:
-            _cur = await db.execute(f"PRAGMA table_info({_tbl})")
-            _cols = [row[1] for row in await _cur.fetchall()]
-            if _col not in _cols:
-                await db.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_def}")
-                logger.info("[数据库自愈] ✅ 为 %s 表添加缺失字段: %s", _tbl, _col)
-        except Exception as exc:  # noqa: BLE001 - 自愈失败不阻断启动，与其它迁移同款
-            logger.warning("[数据库自愈] 为 %s 添加 %s 字段失败: %s", _tbl, _col, exc)
-
-    # D8. drama_shots —— 镜头（整条链的一等公民；六态流转，不许只有「生成中」）
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS drama_shots (
-            id TEXT PRIMARY KEY,
-            episode_id TEXT NOT NULL,
-            scene_id TEXT NOT NULL DEFAULT '',
-            seq INTEGER NOT NULL,
-            beats TEXT NOT NULL DEFAULT '[]',
-            coverage_of TEXT NOT NULL DEFAULT '',
-            duration_seconds REAL NOT NULL DEFAULT 3.0,
-            size TEXT NOT NULL DEFAULT 'medium',
-            camera TEXT NOT NULL DEFAULT 'static',
-            camera_angle TEXT NOT NULL DEFAULT 'eye_level',
-            movement_reason TEXT NOT NULL DEFAULT '',
-            start_state TEXT NOT NULL DEFAULT '',
-            end_state TEXT NOT NULL DEFAULT '',
-            frame TEXT NOT NULL DEFAULT '{}',
-            characters TEXT NOT NULL DEFAULT '[]',
-            props TEXT NOT NULL DEFAULT '[]',
-            dialogue_ids TEXT NOT NULL DEFAULT '[]',
-            narration_ids TEXT NOT NULL DEFAULT '[]',
-            sfx_ids TEXT NOT NULL DEFAULT '[]',
-            bgm_state TEXT NOT NULL DEFAULT '',
-            transition_in TEXT NOT NULL DEFAULT 'cut',
-            transition_out TEXT NOT NULL DEFAULT 'cut',
-            style_asset_id TEXT NOT NULL DEFAULT '',
-            keyframe_prompt TEXT NOT NULL DEFAULT '',
-            video_prompt TEXT NOT NULL DEFAULT '',
-            negative_prompt TEXT NOT NULL DEFAULT '',
-            feasibility TEXT NOT NULL DEFAULT 'medium',
-            source_refs TEXT NOT NULL DEFAULT '[]',
-            status TEXT NOT NULL DEFAULT 'pending',
-            attempts INTEGER NOT NULL DEFAULT 0,
-            best_image_media_id TEXT NOT NULL DEFAULT '',
-            video_media_id TEXT NOT NULL DEFAULT '',
-            voice_media_id TEXT NOT NULL DEFAULT '',
-            qa_status TEXT NOT NULL DEFAULT 'unchecked',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        )
-    """)
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_shots_episode ON drama_shots(episode_id, seq)")
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_shots_status ON drama_shots(status)")
-    await db.execute("CREATE INDEX IF NOT EXISTS idx_drama_shots_scene ON drama_shots(scene_id)")
-
-    logger.info("[数据库自愈] ✅ 漫剧工坊主干表已就绪（drama_projects/rights/story_graph/adaptation_bibles/"
-                "episode_plans/episodes/scripts/script_lines/shots）")
-
-
 async def _init_generation_card_tables(db) -> None:
     """
     创作一致性闭环表（Generation Base Freeze / Context Manifest / State Transition / Atomic Commit）
@@ -2833,13 +2600,6 @@ async def init_secondary_db_tables() -> None:
             await _init_generation_card_tables(db)
         except Exception as e:
             logger.error(f"[数据库自愈] generation_card_tables 初始化失败: {e}")
-            raise
-
-        # 漫剧工坊主干表（项目/权利/故事图谱/改编圣经/分集方案/集/剧本/镜头）
-        try:
-            await _init_drama_tables(db)
-        except Exception as e:
-            logger.error(f"[数据库自愈] drama_tables 初始化失败: {e}")
             raise
 
         await db.commit()
@@ -3146,7 +2906,14 @@ async def run_schema_migrations() -> None:
 
         # ========== 3. 删除废弃表（数据迁移完成后） ==========
 
-        for obsolete_table in ("causality_chains", "truth_files", "emotion_curves"):
+        # 漫剧工坊下架（2026-12-22 用户批准连数据清掉）：9 张 drama_* 表一并删除，
+        # 与上面废弃表同惯例——启动迁移直接删、不整库备份；表不存在跳过，幂等。
+        for obsolete_table in (
+            "causality_chains", "truth_files", "emotion_curves",
+            "drama_shots", "drama_script_lines", "drama_scripts", "drama_episodes",
+            "drama_episode_plans", "drama_adaptation_bibles", "drama_story_graph",
+            "drama_rights", "drama_projects",
+        ):
             if obsolete_table in all_tables:
                 try:
                     await db.execute(f"DROP TABLE {obsolete_table}")

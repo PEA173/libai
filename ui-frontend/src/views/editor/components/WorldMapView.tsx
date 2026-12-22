@@ -1,3 +1,4 @@
+import { pinyinFilterOption, searchMatch } from '@/utils/pinyinSearch';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Delaunay } from 'd3-delaunay';
 import { Button, Checkbox, Empty, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography } from 'antd';
@@ -907,7 +908,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const q = search.trim();
     if (!q) return null;
     return nodes.filter(
-      (n) => n.name.includes(q) || (n.locationType || '').includes(q),
+      (n) => searchMatch([n.name, n.locationType || ''], q),
     );
   }, [nodes, search]);
 
@@ -1942,8 +1943,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         data-testid="map-icon-filter"
         style={{
           ...glass,
-          position: 'absolute', right: 12, top: 64, maxHeight: 'calc(100% - 76px)',
-          overflowY: 'auto', scrollbarWidth: 'none', zIndex: 3,
+          position: 'absolute', right: 12, top: 'calc(50% + 34px)', transform: 'translateY(-50%)', zIndex: 3,
           display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1,
           padding: '8px 7px 7px', borderRadius: 20,
         }}
@@ -2561,7 +2561,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           onChange={(v) => setEditDraft({ ...editDraft, parentId: v === 0 ? null : v })}
           options={parentOptions}
           showSearch
-          optionFilterProp="label"
+          filterOption={pinyinFilterOption}
           styles={expanded ? { popup: { root: { zIndex: DS_Z.topmost } } } : undefined}
           style={{ width: '100%', marginTop: 4 }}
         />

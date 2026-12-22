@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Alert, Button, Space, Tag, Tooltip, Typography } from 'antd';
 import { useRankingStore } from '../../stores/useRankingStore';
 import {
@@ -80,7 +81,16 @@ export function syncAgeDisplay(phase: SyncStatusPhase, readout: AgeReadout): str
  *  - 过期（>24 小时或后端 stale=true）：不许当正常数据渲染，明确说"数据已过期（无法更新）"+ 重试
  * 刷新失败另算一档可见性：失败保留旧数据，但必须挂"更新失败"；连续 3 次换成中性提示。
  */
-export default function RankingSyncStamp() {
+export default function RankingSyncStamp({
+  onRetryTrend,
+}: {
+  /**
+   * 本条只嵌在风向标卡内：过期横幅的「重试」在用户眼里就是重试风向标。
+   * 只刷榜单书籍、风向标纹丝不动会被当成刷错对象（2026-12-22 用户实测）。
+   * 所以重试 = 先刷新榜单快照，再由父组件强制重新生成风向标。
+   */
+  onRetryTrend?: () => Promise<unknown>;
+} = {}) {
   const dataTier = useRankingStore((s) => s.dataTier);
   const dataAsOf = useRankingStore((s) => s.dataAsOf);
   const fetchedAt = useRankingStore((s) => s.fetchedAt);
@@ -98,8 +108,18 @@ export default function RankingSyncStamp() {
   // phase 用来区分「还没拉到 / 读不到 / 真读到了」，别把不确定说成"没有记录"。
   const { phase: syncStatusPhase } = useRankingSyncStatus();
 
-  const retry = () => {
-    void fetchRankingData(selectedPlatform, selectedChannel, true);
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await fetchRankingData(selectedPlatform, selectedChannel, true);
+      // 榜单刷完必须接着重新生成风向标，否则过期横幅里的重试刷的是榜单书籍，
+      // 风向标本身还是旧的——正是用户报的「点击重试后刷新的是榜单书籍」。
+      await onRetryTrend?.();
+    } finally {
+      setRetrying(false);
+    }
   };
 
   // 数据时间优先用后端给的 dataAsOf（真·采集时间），没有才退回"取回来的时刻"
@@ -132,7 +152,7 @@ export default function RankingSyncStamp() {
             <Space size={8} wrap>
               <span>数据已过期（无法更新）</span>
               <Text type="secondary">最后一份数据来自 {dataAgeText(dataAgeInfo)}</Text>
-              <Button size="small" onClick={retry}>重试</Button>
+              <Button size="small" loading={retrying} onClick={() => void retry()}>重试</Button>
             </Space>
           }
         />
@@ -155,7 +175,7 @@ export default function RankingSyncStamp() {
               连接红果短剧创作者账号后会自动同步；当前显示的是{dataAge ? ` ${dataAge} ` : '上次'}取到的数据
             </Text>
             <Text type="secondary">连接入口在页面顶栏</Text>
-            <Button size="small" type="link" onClick={retry}>重试</Button>
+            <Button size="small" type="link" loading={retrying} onClick={() => void retry()}>重试</Button>
           </Space>
         ) : consecutiveFetchFailures >= 3 ? (
           <Alert
@@ -164,7 +184,7 @@ export default function RankingSyncStamp() {
             description={
               <Space size={8} wrap>
                 <span>榜单数据多次更新失败，界面显示的是上次成功取到的数据，请稍后再试。</span>
-                <Button size="small" onClick={retry}>重试</Button>
+                <Button size="small" loading={retrying} onClick={() => void retry()}>重试</Button>
               </Space>
             }
           />
@@ -174,7 +194,7 @@ export default function RankingSyncStamp() {
             <Text type="secondary">
               显示的是{dataAge ? ` ${dataAge} ` : '上次'}取到的数据
             </Text>
-            <Button size="small" type="link" onClick={retry}>重试</Button>
+            <Button size="small" type="link" loading={retrying} onClick={() => void retry()}>重试</Button>
           </Space>
         )
       )}

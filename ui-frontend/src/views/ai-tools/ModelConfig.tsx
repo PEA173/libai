@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Card, Button, Typography, Space, Tag, Form, Input,
@@ -850,9 +851,9 @@ export default function ModelConfig() {
 
     for (const m of visibleModelInfos) {
       if (kw) {
-        const matchName = (m.name || '').toLowerCase().includes(kw);
-        const matchId = (m.modelId || '').toLowerCase().includes(kw);
-        const matchProvider = (m.provider || '').toLowerCase().includes(kw);
+        const matchName = searchMatch(m.name || '', kw);
+        const matchId = searchMatch(m.modelId || '', kw);
+        const matchProvider = searchMatch(m.provider || '', kw);
         if (!matchName && !matchId && !matchProvider) continue;
       }
       // 本地引擎模型归到「本地模型」组：判据只认 isLocalEngineModel（读时归一），
@@ -929,10 +930,9 @@ export default function ModelConfig() {
       for (const row of providerLedger) {
         if (covered.has(row.id) || isRemovedProvider(row)) continue;
         if (kw) {
-          const hit = row.name.toLowerCase().includes(kw)
-            || row.id.toLowerCase().includes(kw)
+          const hit = searchMatch([row.name, row.id], kw)
             || row.members.some(mb =>
-              (mb.name || '').toLowerCase().includes(kw) || (mb.modelId || '').toLowerCase().includes(kw));
+              searchMatch([mb.name || '', mb.modelId || ''], kw));
           if (!hit) continue;
         }
         const memberIds = new Set(row.members.map(mb => mb.id).filter(Boolean));

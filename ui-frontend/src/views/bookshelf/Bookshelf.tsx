@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useState, useMemo, useCallback, useEffect, useRef, lazy, Suspense } from 'react';
 import { DS_Z } from '@/design-system/tokens/layers';
 import { HomeScreenActionWidget } from '../../components/HomeScreenActionWidget';
@@ -403,11 +404,7 @@ export default function Bookshelf() {
         const genreText = Array.isArray(n.genre) ? n.genre.join(' ') : String(n.genre || '');
         const tagText = Array.isArray(n.tags) ? n.tags.join(' ') : '';
         return (
-          n.title.toLowerCase().includes(keyword) ||
-          (n.description && n.description.toLowerCase().includes(keyword)) ||
-          (n.author && n.author.toLowerCase().includes(keyword)) ||
-          genreText.toLowerCase().includes(keyword) ||
-          tagText.toLowerCase().includes(keyword)
+          searchMatch([n.title, n.description, n.author, genreText, tagText], keyword)
         );
       });
     }

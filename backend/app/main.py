@@ -1462,7 +1462,6 @@ _DEFERRED_ROUTER_MODULES = (
 
     "app.api.enhancement",
 
-    "app.api.drama",
 
     "app.api.thesis",
 
@@ -1660,7 +1659,6 @@ _DEFERRED_ROUTER_TABLE = (
     ('app.api.v1.inspiration', 'router', '/api/v1', False, False),
     ('app.api.v1.fusion', 'router', '/api/v1', False, False),
     ('app.api.enhancement', 'router', '/api', False, True),
-    ('app.api.drama', 'router', '/api', False, True),
     ('app.api.thesis', 'router', '/api', False, True),
     ('app.world_model.api', 'router', '/api', False, True),
     ('app.api.book', 'exports_download_router', '/api', False, True),

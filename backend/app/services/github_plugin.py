@@ -6,11 +6,11 @@
 连接方式（一键优先）：
   1) 本机 gh CLI 已登录 —— 弹窗主按钮一键复用，运行时取 `gh auth token`
      （不落盘、不回显、不进日志）；
-  2) 无 gh/未登录 —— 主按钮打开 GitHub 令牌创建页（官方 URL 预填
-     Fine-grained PAT 权限），用户选仓库生成后粘贴一步完成，
-     Fernet 加密落盘（复用 app.core.crypto）；
-  3) 设备码 OAuth —— 仅自备 OAuth App client_id 时可用，收在高级里，
-     不是普通用户的必经路。
+  2) 设备码 OAuth —— 内置梨白 OAuth App 的 client_id（公开标识非秘密，
+     无 client_secret），主按钮点连接→浏览器输 8 位码授权→自动完成；
+     访问令牌 8 小时过期，refresh_token 加密落盘自动刷新；
+  3) 令牌粘贴（Fine-grained PAT 按仓库授权）—— 收在高级里，
+     给在意权限范围的人，Fernet 加密落盘（复用 app.core.crypto）。
 
 工具权限：只读工具 READ（静默），写工具 WRITE（走既有「先问我」工单确认，
 确认卡参数里带仓库全名 / 分支 / 文件路径）。限流 / 401 / 403 一律人话报错，
@@ -37,6 +37,9 @@ API_BASE = "https://api.github.com"
 OAUTH_BASE = "https://github.com/login"
 # 设备码 OAuth 申请的 scope：repo（私有仓库读写 + PR/Issue）+ read:user（账号信息）
 OAUTH_SCOPE = "repo read:user"
+# 梨白 OAuth App 的 client_id（2026-12-22 注册，公开标识不是秘密；
+# Device Flow 不需要 client_secret，绝不内置 secret）
+BUILTIN_OAUTH_CLIENT_ID = "Ov23liJaEMmmRRakmoT6"
 _REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 _RECENT_CALLS_CAP = 30
 _READ_FILE_CAP = 100_000
@@ -102,9 +105,11 @@ def _record_call(tool: str, repo: str, ok: bool, detail: str = "") -> None:
 
 
 def oauth_client_id() -> str:
-    return (os.environ.get("GITHUB_OAUTH_CLIENT_ID") or "").strip() or str(
-        _load_state().get("oauth_client_id") or ""
-    ).strip()
+    return (
+        (os.environ.get("GITHUB_OAUTH_CLIENT_ID") or "").strip()
+        or str(_load_state().get("oauth_client_id") or "").strip()
+        or BUILTIN_OAUTH_CLIENT_ID
+    )
 
 
 def set_oauth_client_id(client_id: str) -> Dict[str, Any]:
@@ -125,6 +130,70 @@ def _stored_token() -> str:
     from app.core.crypto import decrypt_api_key
 
     return decrypt_api_key(enc)
+
+
+def _stored_refresh_token() -> str:
+    enc = str(_load_state().get("refresh_token_enc") or "")
+    if not enc:
+        return ""
+    from app.core.crypto import decrypt_api_key
+
+    return decrypt_api_key(enc)
+
+
+def _oauth_token_expired(state: Dict[str, Any]) -> bool:
+    exp = float(state.get("token_expires_at") or 0)
+    return bool(exp) and time.time() >= exp - 60
+
+
+async def _refresh_oauth_token() -> str:
+    """用 refresh_token 换新访问令牌；失败明示重新连接，不静默失效。"""
+    refresh = _stored_refresh_token()
+    if not refresh:
+        raise GitHubError(
+            "GitHub 登录已过期，请在插件页重新连接账号。", "unauthorized",
+        )
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(transport=_TRANSPORT, timeout=30.0) as client:
+            resp = await client.post(
+                f"{OAUTH_BASE}/oauth/access_token",
+                data={
+                    "client_id": oauth_client_id(),
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh,
+                },
+                headers={"Accept": "application/json"},
+            )
+            data = resp.json()
+    except Exception as e:
+        raise GitHubError(
+            f"GitHub 登录刷新失败（连不上 GitHub：{type(e).__name__}），请稍后重试或重新连接。",
+            "network",
+        ) from e
+    token = str(data.get("access_token") or "")
+    if not token:
+        state = _load_state()
+        state["needs_reconnect"] = True
+        _save_state(state)
+        raise GitHubError(
+            "GitHub 登录已过期且自动刷新失败，请在插件页重新连接账号。",
+            "unauthorized",
+        )
+    from app.core.crypto import encrypt_api_key
+
+    state = _load_state()
+    state["token_enc"] = encrypt_api_key(token)
+    if data.get("refresh_token"):
+        state["refresh_token_enc"] = encrypt_api_key(str(data["refresh_token"]))
+    if data.get("expires_in"):
+        state["token_expires_at"] = time.time() + int(data["expires_in"])
+    if data.get("refresh_token_expires_in"):
+        state["refresh_expires_at"] = time.time() + int(data["refresh_token_expires_in"])
+    state.pop("needs_reconnect", None)
+    _save_state(state)
+    return token
 
 
 def _gh_cli_status(force: bool = False) -> Dict[str, Any]:
@@ -194,8 +263,13 @@ async def _api(
 ) -> tuple[Any, Dict[str, str]]:
     import httpx
 
+    _auto_refresh = False
     if token is None:
         token, _src = _resolve_token()
+        _state0 = _load_state()
+        if _src == "oauth" and _oauth_token_expired(_state0) and _stored_refresh_token():
+            token = await _refresh_oauth_token()
+        _auto_refresh = _src == "oauth" and bool(_stored_refresh_token())
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -230,6 +304,11 @@ async def _api(
 
     message = str((data or {}).get("message") or "") if isinstance(data, dict) else ""
     remaining = resp.headers.get("x-ratelimit-remaining", "")
+    if resp.status_code == 401 and _auto_refresh:
+        # 访问令牌被提前撤销/过期：刷新一次再重试，仍失败才明示重连
+        new_token = await _refresh_oauth_token()
+        return await _api(method, path, token=new_token, json_body=json_body,
+                          params=params, base=base)
     if resp.status_code == 401:
         raise GitHubError(
             "GitHub 令牌无效或已过期，请在插件页重新连接账号。", "unauthorized",
@@ -309,13 +388,14 @@ def uninstall() -> Dict[str, Any]:
 def disconnect() -> Dict[str, Any]:
     """断开账号：只删本地令牌与账号信息，插件保持已安装。"""
     state = _load_state()
-    for key in ("token_enc", "account", "auth_method", "scopes", "connected_at", "device_flow"):
+    for key in ("token_enc", "refresh_token_enc", "token_expires_at", "refresh_expires_at",
+                "needs_reconnect", "account", "auth_method", "scopes", "connected_at", "device_flow"):
         state.pop(key, None)
     _save_state(state)
     return status()
 
 
-async def _connect_with_token(token: str, method: str) -> Dict[str, Any]:
+async def _connect_with_token(token: str, method: str, oauth_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     data, headers = await _api("GET", "/user", token=token)
     state = _load_state()
     state["installed"] = True
@@ -337,6 +417,16 @@ async def _connect_with_token(token: str, method: str) -> Dict[str, Any]:
     )
     state["connected_at"] = time.time()
     state.pop("device_flow", None)
+    state.pop("needs_reconnect", None)
+    if oauth_data and oauth_data.get("refresh_token"):
+        state["refresh_token_enc"] = encrypt_api_key(str(oauth_data["refresh_token"]))
+        if oauth_data.get("expires_in"):
+            state["token_expires_at"] = time.time() + int(oauth_data["expires_in"])
+        if oauth_data.get("refresh_token_expires_in"):
+            state["refresh_expires_at"] = time.time() + int(oauth_data["refresh_token_expires_in"])
+    else:
+        for _k in ("refresh_token_enc", "token_expires_at", "refresh_expires_at"):
+            state.pop(_k, None)
     _save_state(state)
     return status()
 
@@ -374,8 +464,7 @@ async def device_flow_start() -> Dict[str, Any]:
     client_id = oauth_client_id()
     if not client_id:
         raise GitHubError(
-            "设备码登录未配置，请用主按钮一键连接；自备 OAuth App 的 "
-            "client_id 在高级连接方式里填。", "oauth_not_configured",
+            "设备码登录未配置，请在高级连接方式里粘贴令牌连接。", "oauth_not_configured",
         )
     import httpx
 
@@ -391,7 +480,7 @@ async def device_flow_start() -> Dict[str, Any]:
         raise GitHubError(f"连不上 GitHub 设备码服务（{type(e).__name__}）。", "network") from e
     if not data.get("device_code"):
         raise GitHubError(
-            "GitHub 设备码申请失败：请确认 OAuth App 已开启 Device Flow 且 client_id 正确。",
+            "GitHub 设备码申请失败：请稍后重试，或在高级连接方式里粘贴令牌连接。",
             "oauth_error",
         )
     from app.core.crypto import encrypt_api_key
@@ -456,7 +545,7 @@ async def device_flow_poll() -> Dict[str, Any]:
     token = str(data.get("access_token") or "")
     if not token:
         raise GitHubError("GitHub 未返回访问令牌，请重试。", "oauth_error")
-    result = await _connect_with_token(token, "oauth")
+    result = await _connect_with_token(token, "oauth", oauth_data=data)
     return {"pending": False, "status": result}
 
 
@@ -477,6 +566,7 @@ def status() -> Dict[str, Any]:
         "scopes": state.get("scopes") or [],
         "connected_at": state.get("connected_at") or 0,
         "oauth_configured": bool(oauth_client_id()),
+        "needs_reconnect": bool(state.get("needs_reconnect")),
         "gh": gh,
         "rate_limit": dict(_RATE_LIMIT),
         "recent_calls": state.get("recent_calls") or [],

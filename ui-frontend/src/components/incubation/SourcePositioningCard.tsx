@@ -9,6 +9,7 @@
  * （如「男频-东方仙侠」）供书架等处展示。
  * 该卡是唯一入口：「分类与标签」阶段的频道/分类选择器为只读。
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Card, Radio, Select, Space, Typography, Tag, InputNumber, Button, Tooltip, message } from 'antd';
 import { AimOutlined, FireOutlined, LockOutlined } from '@ant-design/icons';
@@ -355,7 +356,7 @@ export const SourcePositioningCard: React.FC<SourcePositioningCardProps> = ({
             value={category || undefined}
             disabled={readOnly || (storyLength !== 'short' && !channel)}
             showSearch
-            optionFilterProp="label"
+            filterOption={pinyinFilterOption}
             onChange={(v) =>
               onChange({
                 story_length: storyLength,

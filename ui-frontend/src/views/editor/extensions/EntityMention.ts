@@ -5,6 +5,7 @@
  * 悬停预览卡、点击回调共用同一套 DOM 属性协议。
  * 实体数据源：entityHighlighterPluginKey 的插件状态（唯一数据源，不重复请求）。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
@@ -57,7 +58,7 @@ function renderMenu(view: EditorView, state: MentionSuggestState, entities: High
   const el = ensureMenu();
   const q = state.query.trim().toLowerCase();
   menuItems = entities
-    .filter((e) => e.name && (q === '' || e.name.toLowerCase().includes(q)))
+    .filter((e) => e.name && (q === '' || searchMatch(e.name, q)))
     .slice(0, MAX_ITEMS);
 
   if (menuItems.length === 0) {

@@ -43,6 +43,8 @@ import {
   settingsSectionLabel,
 } from './settingsNav';
 import { SETTINGS_NAV_GROUPS } from './settingsNavGroups';
+import { navigationItems } from '../../navigation/navigationRegistry';
+import { navIconName } from '../../design-system/navigation/navIcons';
 import { Icon } from '../../design-system/icons';
 
 const { Title, Text } = Typography;
@@ -514,13 +516,39 @@ export default function Settings() {
         >
           {SETTINGS_NAV_GROUPS.map((group) => {
             const sections = SETTINGS_SECTIONS.filter((sec) => group.sections.includes(sec.key));
-            if (sections.length === 0) return null;
+            /* 2026-12-22 用户报「插件管理在系统设置中找不到」：页内导航此前只列分区、
+               不列页面，插件管理/模型配置/技能管理/历史对话全不在设置里。
+               页面行补进来（系统设置本身=通用分区、远程访问已有分区行，不重复）。 */
+            const pages = group.pages
+              .filter((id) => id !== 'settings' && id !== 'mobile-sync')
+              .map((id) => navigationItems.find((n) => n.id === id))
+              .filter((n): n is NonNullable<typeof n> => !!n?.path);
+            if (sections.length === 0 && pages.length === 0) return null;
             return (
               <div key={group.id} style={{ marginBottom: 8 }}>
                 <div style={{
                   padding: '6px 10px 3px', fontSize: 11, fontWeight: 600,
                   letterSpacing: '0.06em', color: 'var(--ds-text-tertiary)',
                 }}>{group.label}</div>
+                {pages.map((page) => (
+                  <button
+                    key={page.id}
+                    type="button"
+                    data-settings-page={page.id}
+                    onClick={() => navigate(page.path!)}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+                      minHeight: 32, padding: '4px 10px', border: '1px solid transparent',
+                      borderRadius: 'var(--ds-radius-control)', cursor: 'pointer',
+                      background: 'transparent',
+                      color: 'var(--ds-text-secondary)',
+                      fontSize: 13, fontWeight: 500, textAlign: 'left',
+                    }}
+                  >
+                    <Icon name={navIconName(page.id)} size={15} tone="tertiary" />
+                    {page.title}
+                  </button>
+                ))}
                 {sections.map((sec) => {
                   const active = sec.key === activeTab;
                   return (

@@ -4,6 +4,7 @@
  * + Canonical Store 冲突检测（Reader 分析）
  */
 
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
   Card,
@@ -724,7 +725,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
                     options={crossModels.map((m) => ({ value: m.value, label: `${m.label}（${m.provider}）` }))}
                     placeholder="默认当前模型"
                     showSearch
-                    optionFilterProp="label"
+                    filterOption={pinyinFilterOption}
                   />
                   <Text style={{ fontSize: 12 }}>复核模型：</Text>
                   <Select
@@ -735,7 +736,7 @@ const GuardPanel: React.FC<GuardPanelProps> = ({
                     options={crossModels.map((m) => ({ value: m.value, label: `${m.label}（${m.provider}）` }))}
                     placeholder="默认另一个模型"
                     showSearch
-                    optionFilterProp="label"
+                    filterOption={pinyinFilterOption}
                   />
                   <Checkbox checked={crossAutoFix} onChange={(e) => setCrossAutoFix(e.target.checked)} style={{ fontSize: 12 }}>
                     确认项自动精修（改前存快照）

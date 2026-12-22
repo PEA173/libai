@@ -6,6 +6,7 @@
  *  - 中：封面生成预览区（3:4 画布 + 下载 / 设为封面）
  *  - 右：作品选择 / 模型选择 / 生图引擎（文生图、图生图）与参数配置
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import { bookCoverSrc } from '../../utils/cover';
 import { useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import {
@@ -3595,7 +3596,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
               <Select
                 size="small" style={{ width: '100%' }} placeholder="选择作品"
                 value={selectedNovel} onChange={setSelectedNovel}
-                showSearch optionFilterProp="label"
+                showSearch filterOption={pinyinFilterOption}
                 options={shelfNovels.map((n) => ({ label: n.title || '未命名作品', value: n.id }))}
                 suffix={<BookOutlined />}
               />
@@ -4432,6 +4433,7 @@ export default function CoverStudio({ embedded = false, novelId, initialMode }: 
                 onChange={setPickerSubCategory}
                 options={(PICKER_TABS[pickerCategory]?.categories || []).map((c) => ({ label: c, value: c }))}
                 showSearch
+                filterOption={pinyinFilterOption}
                 placeholder="选择分类"
               />
             </div>

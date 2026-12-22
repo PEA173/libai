@@ -234,6 +234,24 @@ def run_anti_ai_check(text: str, chapter_no: int = 1) -> Dict[str, Any]:
                 'suggestion': '用"几乎"、"大多数"、"似乎"等限定词替代绝对化表述'
             })
     
+    # 8. 可判定检查：套话密度（每2000字）/句长起伏/防御性解释段（机械查，带证据）
+    from .prose_checks import (check_cliche_density, check_sentence_rhythm,
+                               check_defensive_exposition)
+    for res, label in [(check_cliche_density(text), '套话密度'),
+                       (check_sentence_rhythm(text), '句长起伏'),
+                       (check_defensive_exposition(text), '防御性解释段')]:
+        metrics[res['check']] = {k: v for k, v in res.items()
+                                 if k in ('status', 'count', 'per_2000', 'cv', 'sentences')}
+        if res['status'] in ('warning', 'fail'):
+            findings.append({
+                'level': 'warning' if res['status'] == 'fail' else 'info',
+                'category': 'ai_pattern',
+                'message': f"{label}机械查{res['status']}：{res.get('threshold', '')}",
+                'evidence': [e.get('quote', '') for e in res.get('evidence', [])][:5]
+                            or [f.get('quote', '') for f in res.get('flagged', [])][:3],
+                'suggestion': res.get('fix', ''),
+            })
+
     # 计算总分
     total_score = 0
     for finding in findings:

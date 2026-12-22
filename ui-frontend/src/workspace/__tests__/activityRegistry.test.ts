@@ -25,10 +25,10 @@ function isRedirectOnly(route: RouteEntry | undefined): boolean {
 }
 
 describe('activityRegistry', () => {
-  it('恰好 7 项（按用户指令顺序排列：作品、孵化、封面、扫榜、漫剧、素材在顶部核心区，设置在底部综合区）', () => {
-    expect(ACTIVITY_ITEMS).toHaveLength(7);
-    expect(ACTIVITY_ITEMS.map((i) => i.id)).toEqual(['novels', 'incubation', 'cover', 'market', 'drama', 'materials', 'system']);
-    expect(ACTIVITY_ITEMS.filter((i) => i.zone === 'top')).toHaveLength(6);
+  it('恰好 6 项（按用户指令顺序排列：作品、孵化、封面、扫榜、素材在顶部核心区，设置在底部综合区；漫剧工坊已于 2026-12-22 下架）', () => {
+    expect(ACTIVITY_ITEMS).toHaveLength(6);
+    expect(ACTIVITY_ITEMS.map((i) => i.id)).toEqual(['novels', 'incubation', 'cover', 'market', 'materials', 'system']);
+    expect(ACTIVITY_ITEMS.filter((i) => i.zone === 'top')).toHaveLength(5);
     expect(ACTIVITY_ITEMS.filter((i) => i.zone === 'bottom')).toHaveLength(1);
   });
 

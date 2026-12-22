@@ -9,6 +9,7 @@
  * 数据源：getCategories 取分类 → getRanking('fanqie', '阅读榜', 分类) 取该分类书籍。
  * 写入：点击「加入素材库」→ updateProject 写 source_cards(type: ranking)
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { Button, Card, Space, Typography, Tag, Spin, Empty, App as AntdApp, Segmented, Select, Popover, Popconfirm, Tooltip, Collapse, Modal, InputNumber, Radio, Checkbox, Input } from 'antd';
 /* T-388：面板尺寸统一约束（不许再写死超过 640 的宽度） */
@@ -2111,7 +2112,7 @@ export const RankingSourceLink: React.FC<RankingSourceLinkProps> = ({ onComplete
               loading={categoryLoading}
               options={categoryOptions}
               showSearch
-              optionFilterProp="label"
+              filterOption={pinyinFilterOption}
               popupMatchSelectWidth={false}
             />
           </div>

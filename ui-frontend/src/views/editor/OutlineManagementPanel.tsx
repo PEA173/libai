@@ -7,6 +7,7 @@
  * 视图：卡片总览 / 文档预览 / 关系图。
  */
 
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Tabs,
@@ -229,10 +230,7 @@ function ItemListTab({
     const kw = keyword.toLowerCase();
     return list.filter(
       i =>
-        i.title?.toLowerCase().includes(kw) ||
-        i.content?.toLowerCase().includes(kw) ||
-        i.category?.toLowerCase().includes(kw) ||
-        i.tags?.toLowerCase().includes(kw)
+        searchMatch([i.title, i.content, i.category, i.tags], kw)
     );
   }, [items, categoryFilter, keyword]);
 

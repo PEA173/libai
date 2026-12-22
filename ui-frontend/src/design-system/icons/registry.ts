@@ -25,7 +25,7 @@ import {
   CircleDot, LoaderCircle, FilePlus2, FolderPlus, ArrowUpRight, ArrowDownLeft,
   Eraser, Highlighter, PencilRuler, MessagesSquare, Lightbulb, Boxes, Package,
   ScrollText, Sigma, Gauge, Cpu, HardDrive, Activity, Circle, Ellipsis, Bug,
-  Clapperboard, Trophy, Smartphone, QrCode, Github,
+  Trophy, Smartphone, QrCode, Github,
 } from 'lucide-react';
 
 /** 图标注册表：name → lucide 组件（类型安全，自动派生 IconName） */
@@ -173,7 +173,6 @@ export const iconRegistry = {
 
   /* 媒体 / 播放 */
   play: Play,
-  clapperboard: Clapperboard,
   pause: Pause,
   stop: Square,
   mic: Mic,

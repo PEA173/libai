@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from app.core.paths import CRAWLER_DB_PATH
+from app.services.pinyin_search import is_latin_query, pinyin_match
 
 logger = logging.getLogger(__name__)
 
@@ -518,6 +519,7 @@ def get_cross_platform_ip_entities(
         if search and search.strip():
             kw = search.strip()
             kw_low = kw.lower()
+            _latin = is_latin_query(kw)
             matched = [
                 b
                 for b in all_books
@@ -526,6 +528,8 @@ def get_cross_platform_ip_entities(
                 or kw_low in b["category"].lower()
                 or kw_low in b["description"].lower()
                 or kw_low in b["tags"].lower()
+                or (_latin and (pinyin_match(b["name"], kw) or pinyin_match(b["author"], kw)
+                                or pinyin_match(b["category"], kw) or pinyin_match(b["tags"], kw)))
             ]
             if not matched:
                 return [], []
@@ -580,7 +584,8 @@ def get_cross_platform_ip_entities(
                 picked = _pick_diverse_books(pool, max_items=8)
                 plats = {b["platform"] for b in pool}
                 lead = picked[0]
-                t_pts = _extract_trend_from_rows(snap_rows, keywords=[kw])
+                t_pts = _extract_trend_from_rows(
+                    snap_rows, keywords=[kw] if not is_latin_query(kw) else [lead["name"]])
                 score = _compute_breakout_score(len(plats), lead["rank"], len(pool), len(t_pts))
                 plat_counts = Counter(b["platform"] for b in pool)
                 dist_text = "、".join(f"{platform_short(p)} {c}本" for p, c in plat_counts.most_common(4))
@@ -1559,11 +1564,14 @@ def get_entities_diagnostics(
         if conn is not None:
             try:
                 books = _load_ranking_books(conn)
+                _latin = is_latin_query(kw)
                 matched = sum(
                     1 for b in books
                     if kw in b["name"].lower() or kw in b["author"].lower()
                     or kw in b["category"].lower()
                     or kw in b["description"].lower() or kw in b["tags"].lower()
+                    or (_latin and (pinyin_match(b["name"], kw) or pinyin_match(b["author"], kw)
+                                    or pinyin_match(b["category"], kw) or pinyin_match(b["tags"], kw)))
                 )
             finally:
                 conn.close()

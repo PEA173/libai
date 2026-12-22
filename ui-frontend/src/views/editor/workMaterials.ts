@@ -10,6 +10,7 @@
  * 通用 CreativeItem{title,content} 是假契约，组件层不许再直接读 name/title 双字段，
  * 一律先经这里 per-type 归一化成 {id,label,meta,detail,raw}。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 
 export type MaterialNodeKey =
   | 'outline' // 01 大纲
@@ -267,8 +268,6 @@ export function leafMatches(leaf: MaterialLeaf, keyword: string): boolean {
   const kw = keyword.trim().toLowerCase();
   if (!kw) return true;
   return (
-    leaf.label.toLowerCase().includes(kw) ||
-    leaf.meta.toLowerCase().includes(kw) ||
-    leaf.detail.toLowerCase().includes(kw)
+    searchMatch([leaf.label, leaf.meta, leaf.detail], kw)
   );
 }

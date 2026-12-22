@@ -7,6 +7,7 @@
  *
  * 支持 全部/已下载/缺失 三态过滤 + 分页；缺失章显示官方真实标题。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Empty, Input, Segmented, Spin, Tag, Typography, Select } from 'antd';
 import { CheckCircleFilled, SearchOutlined } from '@ant-design/icons';
@@ -67,7 +68,7 @@ export const ChapterCatalogPanel: React.FC<{
   const filtered = chapters.filter((c) => {
     if (filter === 'downloaded' && !c.downloaded) return false;
     if (filter === 'missing' && c.downloaded) return false;
-    if (keyword && !(c.title.includes(keyword) || String(c.number).includes(keyword))) return false;
+    if (keyword && !searchMatch([c.title, String(c.number)], keyword)) return false;
     return true;
   });
   const pageItems = filtered.slice((page - 1) * pageSize, page * pageSize);

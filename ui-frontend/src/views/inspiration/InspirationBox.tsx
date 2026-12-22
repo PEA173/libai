@@ -8,6 +8,7 @@
  * 卡片证据摘要/更多菜单、详情标题与按钮分组、编辑/重新理解、
  * 批量不再推荐/恢复/沉淀、主动搜索三态、簇一条只进一个且小量默认展开。
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { EmptyState } from '@/design-system/feedback';
 import { useSearchParams, useNavigate } from 'react-router-dom';
@@ -1312,7 +1313,7 @@ export default function InspirationBox() {
               allowClear
               showSearch
               placeholder="选择我的作品，留空为通用转译"
-              optionFilterProp="label"
+              filterOption={pinyinFilterOption}
               options={novels.map((n) => ({ value: n.id, label: n.title }))}
             />
           </Form.Item>
@@ -1341,7 +1342,7 @@ export default function InspirationBox() {
             <Select
               showSearch
               placeholder={novels.length > 0 ? '选择要加入大纲的作品' : '暂无作品，请先在书架创建作品'}
-              optionFilterProp="label"
+              filterOption={pinyinFilterOption}
               options={novels.map((n) => ({ value: n.id, label: n.title }))}
             />
           </Form.Item>

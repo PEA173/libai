@@ -701,6 +701,35 @@ async def generate_book_pack_endpoint(novel_id: str, req: Optional[BookPackReque
     }
 
 
+async def _submission_precheck(novel_id: str) -> dict:
+    """投稿前自查：机械查+人工清单（结尾三项/结构自查），不假成功。"""
+    from app.core.database import get_standalone_db
+    from app.services.guards.prose_checks import submission_precheck
+    db = await get_standalone_db()
+    try:
+        cur = await db.execute(
+            "SELECT chapter_number, title, content FROM chapters WHERE novel_id = ? "
+            "ORDER BY chapter_number ASC, id ASC", (str(novel_id),))
+        chapters = [{"chapter_number": r[0], "title": r[1] or "", "content": r[2] or ""}
+                    for r in await cur.fetchall()]
+        names: list = []
+        try:
+            cur = await db.execute(
+                "SELECT name FROM characters WHERE novel_id = ?", (str(novel_id),))
+            names = [r[0] for r in await cur.fetchall() if r[0]]
+        except Exception:
+            names = []  # 无人物表/列差异时明示为空，不编造
+    finally:
+        await db.close()
+    return submission_precheck(chapters, known_names=names)
+
+
+@router.post("/novels/{novel_id}/submission-precheck")
+async def submission_precheck_endpoint(novel_id: str):
+    report = await _submission_precheck(novel_id)
+    return {"code": 0, "message": "success", "data": report}
+
+
 @router.post("/novels/{novel_id}/submission-zip")
 async def export_submission_zip_endpoint(novel_id: str):
     """
@@ -808,6 +837,13 @@ async def export_submission_zip_endpoint(novel_id: str):
         if cover_bytes:
             zf.writestr("04_封面_900x1200.jpg", cover_bytes)
             files_included.append("04_封面_900x1200.jpg")
+        try:
+            from app.services.guards.prose_checks import precheck_report_text
+            report = await _submission_precheck(str(novel_id))
+            zf.writestr("05_投稿前自查.txt", precheck_report_text(report).encode("utf-8"))
+            files_included.append("05_投稿前自查.txt")
+        except Exception as e:
+            logger.warning(f"[SubmissionZip] 投稿前自查生成失败（不阻断打包）: {e}")
 
     return {
         "code": 0,

@@ -9,6 +9,7 @@
  * 兼容新格式 {nodes, links} 与旧格式 {entities, relationships}。
  */
 
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Button, Select, Tooltip, Tag, Typography, Space, Card, Spin, Table, Input, Modal, Checkbox, Progress, Dropdown, Slider, message } from 'antd';
 import {
@@ -1704,6 +1705,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
         {/* 搜索定位：搜到的人换成中心 */}
         <Select
           showSearch
+          filterOption={pinyinFilterOption}
           size="small"
           placeholder="搜索人物换中心…"
           style={{ width: compact ? 88 : 168, minWidth: 72, flexShrink: 1, marginLeft: 'auto' }}
@@ -2656,6 +2658,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
                           style={{ width: 92 }}
                           value={link.relation}
                           showSearch
+                          filterOption={pinyinFilterOption}
                           options={RELATION_TYPE_OPTIONS.map((t) => ({ label: t, value: t }))}
                           onChange={(v) => void changeRelationType(link, v)}
                           data-testid={`graph-relation-type-${otherId}`}
@@ -2794,7 +2797,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
           </span>
           <span style={{ flexShrink: 0, marginLeft: 'auto', whiteSpace: 'nowrap' }}>两人故事</span>
           <Select
-            showSearch size="small" placeholder="选一人"
+            showSearch filterOption={pinyinFilterOption} size="small" placeholder="选一人"
             data-testid="graph-story-pick-a"
             style={{ width: compact ? 92 : 130, flexShrink: 0 }}
             value={storyPickA}
@@ -2804,7 +2807,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
           />
           <span style={{ flexShrink: 0, color: pal.faint }}>×</span>
           <Select
-            showSearch size="small" placeholder="再选一人"
+            showSearch filterOption={pinyinFilterOption} size="small" placeholder="再选一人"
             data-testid="graph-story-pick-b"
             style={{ width: compact ? 92 : 130, flexShrink: 0 }}
             value={storyPickB}
@@ -2861,14 +2864,14 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
           if (ok) setAddRelationOpen(false);
         }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <Select showSearch placeholder="人物一" value={addRelationForm.source || undefined}
+          <Select showSearch filterOption={pinyinFilterOption} placeholder="人物一" value={addRelationForm.source || undefined}
             data-testid="graph-add-relation-source"
             onChange={(v) => setAddRelationForm({ ...addRelationForm, source: v })}
             options={normalizedNodes.map((n) => ({ label: n.name, value: n.name }))} />
-          <Select showSearch placeholder="关系类型" value={addRelationForm.relation_type}
+          <Select showSearch filterOption={pinyinFilterOption} placeholder="关系类型" value={addRelationForm.relation_type}
             onChange={(v) => setAddRelationForm({ ...addRelationForm, relation_type: v })}
             options={RELATION_TYPE_OPTIONS.map((t) => ({ label: t, value: t }))} />
-          <Select showSearch placeholder="人物二" value={addRelationForm.target || undefined}
+          <Select showSearch filterOption={pinyinFilterOption} placeholder="人物二" value={addRelationForm.target || undefined}
             data-testid="graph-add-relation-target"
             onChange={(v) => setAddRelationForm({ ...addRelationForm, target: v })}
             options={normalizedNodes.map((n) => ({ label: n.name, value: n.name }))} />

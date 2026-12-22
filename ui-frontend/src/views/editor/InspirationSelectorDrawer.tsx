@@ -6,6 +6,7 @@
  * - 手机备忘：原手机备忘同步弹窗并入（MobileMemoSyncPanel）
  * 创作评审团已下线（无菜单入口、与审稿菜单重叠）。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
@@ -137,8 +138,7 @@ export default function InspirationSelectorDrawer({
     const q = keyword.toLowerCase();
     return items.filter(
       (it) =>
-        it.title.toLowerCase().includes(q) ||
-        (it.user_note || '').toLowerCase().includes(q) ||
+        searchMatch([it.title, it.user_note || ''], q) ||
         (Array.isArray(it.evidence)
           ? it.evidence.some((e) => (e.raw_text || '').toLowerCase().includes(q))
           : false),

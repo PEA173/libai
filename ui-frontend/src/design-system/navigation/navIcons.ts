@@ -25,7 +25,6 @@ export const NAV_ICON_MAP: Record<string, IconName> = {
   obsidian: 'book-marked',
   inspiration: 'lightbulb',
   fusion: 'boxes',
-  'drama-workshop': 'clapperboard',
   'design-system': 'palette',
 };
 

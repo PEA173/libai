@@ -13,6 +13,7 @@
  * 会话管理：进入页「继续上次融合」/ 新建；右上版本记录（查看/恢复/复制为新版本）。
  * 孵化写回：方案确认后 [进入孵化] → useIncubationStore 创建孵化项目容器并注入方案。
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Typography,
@@ -1016,7 +1017,7 @@ export default function FusionWorkspace({
           value={session.skill_id || undefined}
           onChange={(v) => void handleSkillChange(v)}
           placeholder="挂载创作 Skill（可选）"
-          optionFilterProp="label"
+          filterOption={pinyinFilterOption}
           style={{ width: 340, maxWidth: '100%' }}
           popupMatchSelectWidth={false}
           options={skillOptions}

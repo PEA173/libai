@@ -5,6 +5,7 @@
  * 不迁移、不改它、不搬它；新写入一律进本软件自己的库。
  * 没有数据就说没有：空态只显示一句「还没有对话」，不渲染任何假行。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { InlineSplitPanel } from '@/components/layout/InlineSplitPanel';
 import {
@@ -105,8 +106,7 @@ function listLocalHistorySessions(keyword = ''): HistorySession[] {
   const raw = loadSessions().filter((s) => Array.isArray(s.messages) && s.messages.length > 0);
   const filtered = kw
     ? raw.filter((s) => {
-        const title = `${s.summaryTitle || ''} ${s.title || ''}`.toLowerCase();
-        if (title.includes(kw)) return true;
+        if (searchMatch([s.summaryTitle || '', s.title || ''], kw)) return true;
         return (s.messages || []).some((m) => String(m.content || '').toLowerCase().includes(kw));
       })
     : raw;

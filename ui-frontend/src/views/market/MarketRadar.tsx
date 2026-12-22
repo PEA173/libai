@@ -12,14 +12,11 @@ dayjs.locale('zh-cn');
 import {
   Typography,
   Card,
-  Row,
-  Col,
   Tag,
   Input,
   Button,
   Space,
   Modal,
-  Divider,
   Tooltip,
   Spin,
   Segmented,
@@ -27,14 +24,11 @@ import {
   Select,
   Switch,
   message,
-  Avatar,
-  Checkbox,
   Popover,
 } from 'antd';
 import { showGuidance } from '../../utils/guidance';
 import { DECONSTRUCT_DEPTHS, findDeconstructDepth, loadDeconstructDepthKey, saveDeconstructDepthKey } from '../../constants/deconstructDepth';
 import {
-  SearchOutlined,
   RobotOutlined,
   BookOutlined,
   UserOutlined,
@@ -53,15 +47,8 @@ import {
   ExperimentOutlined,
   DownloadOutlined,
   PictureOutlined,
-  DeleteOutlined,
   LoginOutlined,
 } from '@ant-design/icons';
-import {
-  getFanqieSearchHistory,
-  addFanqieSearchHistory,
-  removeFanqieSearchHistory,
-  clearFanqieSearchHistory,
-} from '../../utils/fanqieSearchHistory';
 import { useSettingsStore, switchAndWakeModel } from '../../stores/useSettingsStore';
 import { useRankingStore } from '../../stores/useRankingStore';
 import { useInspirationBoxStore } from '../../stores/useInspirationBoxStore';
@@ -96,7 +83,6 @@ import { UnifiedSearchBar } from '../../components/UnifiedSearchBar';
 import SkillSettingButton from '../../components/skill/SkillSettingButton';
 
 const { Title, Text } = Typography;
-const { Search } = Input;
 
 // ===== 主题感知样式 =====
 function getStyles(_isDark?: boolean) {
@@ -334,19 +320,6 @@ export default function MarketRadar() {
     return String(n);
   };
 
-  // 作者实力段位 → 徽章样式（对齐后端 weight_to_tier 输出）
-  const TIER_COLORS: Record<string, string> = {
-    '白金大神': 'var(--ds-accent)',
-    '头部作者': 'var(--ds-error)',
-    '实力作者': 'var(--ds-warning)',
-    '潜力作者': 'var(--ds-info)',
-    '新锐作者': 'var(--ds-success)',
-  };
-  const getTierBadge = (tier?: string): { text: string; color: string } | null => {
-    if (!tier) return null;
-    const short = tier.replace('作者', '').replace('大神', '');
-    return { text: short || tier, color: TIER_COLORS[tier] || 'var(--ds-success)' };
-  };
   // 单本在读热度 → 书籍热度徽章：判定逻辑在模块级 getBookHeatBadge（相对门槛），
   // 门槛由本次榜单的在读数分布在下面算出来。
   // 在读人数显示：0 是"平台没回传"，不是"零个人读"（实测修复前有 2222 本 heat=0）
@@ -354,12 +327,9 @@ export default function MarketRadar() {
     (readCount && readCount > 0) ? formatNumber(readCount) : '未取到';
 
   // 本地状态
-  const [searchText, setSearchText] = useState('');
+  const [searchText] = useState('');
   const [onlyDarkHorse, setOnlyDarkHorse] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  // 搜索抽屉状态 + 搜索历史记录
-  const [searchDrawerOpen, setSearchDrawerOpen] = useState(false);
-  const [searchHistory, setSearchHistory] = useState<string[]>(() => getFanqieSearchHistory());
   // 红果短剧创作者中心官方登录（选中红果平台时给出入口）
   const [hongguoLoggedIn, setHongguoLoggedIn] = useState(false);
   const [hongguoAuthOpen, setHongguoAuthOpen] = useState(false);
@@ -403,10 +373,6 @@ export default function MarketRadar() {
   const [syncSettingsOpen, setSyncSettingsOpen] = useState(false);
   const [tempSyncFrequency, setTempSyncFrequency] = useState('daily');
   const [tempIsAutoSync, setTempIsAutoSync] = useState(false);
-
-  // 多选作品状态
-  const [selectedBookIds, setSelectedBookIds] = useState<Set<string>>(new Set());
-  const [batchLoading, setBatchLoading] = useState(false);
 
   // 批3C：试读抽屉/官方详情弹窗兼容状态已删（恒 null/false/''，永不打开；阅读走独立标签页）。
 
@@ -484,15 +450,7 @@ export default function MarketRadar() {
     lastFullSyncAt,
     lastSyncDurationSeconds,
     // V10 搜索状态隔离
-    searchResults,
-    searchLoading,
-    searchBooks,
-    authorMetadata,
     // V10 作者搜索
-    authorSearchResults,
-    authorSearchLoading,
-    searchedAuthorInfo,
-    searchAuthor,
     setSelectedChannel,
     setSelectedSubCategory,
     fetchRankingData,
@@ -815,119 +773,6 @@ export default function MarketRadar() {
     }
   };
 
-  // ===== 多选：切换选中状态 =====
-  const toggleBookSelection = (bookId: string) => {
-    setSelectedBookIds(prev => {
-      const next = new Set(prev);
-      if (next.has(bookId)) {
-        next.delete(bookId);
-      } else {
-        next.add(bookId);
-      }
-      return next;
-    });
-  };
-
-  // ===== 多选：全选/取消全选 =====
-  const toggleSelectAll = () => {
-    if (selectedBookIds.size === authorSearchResults.length && authorSearchResults.length > 0) {
-      setSelectedBookIds(new Set());
-    } else {
-      const allIds = new Set(
-        authorSearchResults.map((b: any) => b.platform_book_id || '')
-      );
-      setSelectedBookIds(allIds);
-    }
-  };
-
-  // ===== 批量拆书解构 =====
-  const handleBatchDeconstruction = async () => {
-    const selectedBooks = authorSearchResults.filter((b: any) =>
-      selectedBookIds.has(b.platform_book_id || '')
-    );
-    if (selectedBooks.length === 0) return;
-    setBatchLoading(true);
-    let batchOk = 0;
-    try {
-      for (let i = 0; i < selectedBooks.length; i++) {
-        const book = selectedBooks[i];
-        const rankedBook: RankedBook = {
-          id: book.platform_book_id || '',
-          rank: i + 1,
-          name: book.title || '',
-          author: book.author || '',
-          category: book.category || '',
-          wordCount: book.word_count ? `${(book.word_count / 10000).toFixed(1)}万` : '0',
-          status: (book.status === '完本' ? '已完结' : '连载中') as '连载中' | '已完结',
-          platform: book.platform || selectedPlatform,
-          readCount: book.heat || book.read_count || 0,
-          heatLabel: book.heat_label || book.heatLabel || undefined,
-          rankChange: 0,
-          lastChapter: book.last_chapter_title || '',
-          coverUrl: book.cover_url
-            ? `/api/ranking/proxy-image?url=${encodeURIComponent(book.cover_url)}`
-            : '',
-          description: book.synopsis || '',
-          lastUpdated: book.updated_at || new Date().toISOString(),
-        };
-        // 批1B：逐本等拆完再下一本（原不 await 连发、立刻报已开始，
-        // 弹窗结果互相覆盖看不到）。失败由 handleAiBookAnalysis 内明示。
-        if (await handleAiBookAnalysis(rankedBook)) batchOk += 1;
-      }
-      // 逐本成败如实报：原无条件「完成 N 本」，全失败也报成功
-      if (batchOk === selectedBooks.length) {
-        message.success(`批量拆书解构完成 ${batchOk} 本作品（结果见弹窗，最后一本）`);
-      } else if (batchOk > 0) {
-        message.warning(`批量拆书部分完成：成功 ${batchOk}/${selectedBooks.length} 本，失败原因见弹窗/下载管理`);
-      } else {
-        message.error(`批量拆书全部失败（${selectedBooks.length} 本），原因见弹窗/下载管理`);
-      }
-    } catch (e) {
-      showGuidance('批量拆书解构失败');
-    } finally {
-      setBatchLoading(false);
-    }
-  };
-
-  // ===== 批量评级（去重作者） =====
-  const handleBatchProfile = async () => {
-    const selectedBooks = authorSearchResults.filter((b: any) =>
-      selectedBookIds.has(b.platform_book_id || '')
-    );
-    if (selectedBooks.length === 0) return;
-    const uniqueAuthors = [...new Set(
-      selectedBooks.map((b: any) => b.author).filter(Boolean)
-    )];
-    if (uniqueAuthors.length === 0) return;
-    setBatchLoading(true);
-    try {
-      // 批1B：原实现不 await 连发 searchAuthor，结果互相覆盖、请求还没回来
-      // 就报「已开始批量评级」。现在逐个等结果、收集真实段位再汇报。
-      const rated: string[] = [];
-      const failed: string[] = [];
-      for (const author of uniqueAuthors) {
-        await searchAuthor(author, selectedPlatform);
-        const info = useRankingStore.getState().searchedAuthorInfo;
-        if (info && (info.name === author || info.tier)) {
-          rated.push(`${author}：${info.tier || '未评级'}`);
-        } else {
-          failed.push(author);
-        }
-      }
-      if (rated.length) {
-        message.success(`批量评级完成 ${rated.length}/${uniqueAuthors.length} 位：${rated.join('；')}`);
-      }
-      if (failed.length) {
-        message.warning(`以下作者评级失败（未查到）：${failed.join('、')}`);
-      }
-    } catch (e) {
-      showGuidance('批量评级失败');
-    } finally {
-      setBatchLoading(false);
-      setSelectedBookIds(new Set());
-    }
-  };
-
   // ===== 预测训练 API =====
   // 频道切换处理
   const handleChannelChange = useCallback((channelId: string) => {
@@ -988,12 +833,6 @@ export default function MarketRadar() {
   // T-096：热度徽章的两级门槛按"本次榜单"的在读数分布算（每个列表各自一套）。
   // 列表最长 600 本，一次排序的开销可以忽略，所以不做 memo。
   const heatCutoffs = buildHeatCutoffs(filteredBooks.map((b) => b.readCount || 0));
-  const searchHeatCutoffs = buildHeatCutoffs(
-    (searchResults || []).map((b: any) => b?.heat || b?.read_count || 0),
-  );
-  const authorHeatCutoffs = buildHeatCutoffs(
-    (authorSearchResults || []).map((b: any) => b?.heat || b?.read_count || 0),
-  );
 
   // 每页显示数量（番茄榜单有30本书）
   const pageSize = 30;
@@ -1902,20 +1741,9 @@ export default function MarketRadar() {
           {/* 搜榜单 + 本页技能（2026-12-19 自顶栏移回页内）：顶栏只留标签+全局图标；
               技能入口仍是全站唯一 SkillSettingButton，一页只挂这一处。
               边角批2 第14项：原搜索框与「作品/作者检索」按钮并排是双入口且同查
-              searchBooks/searchAuthor，现只留搜索框，提交打开本页检索弹窗
-              （批量拆书/批量评级只在这个弹窗里，不丢功能）。 */}
-          <UnifiedSearchBar
-            onSearch={(keyword) => {
-              setSearchText(keyword);
-              setSearchHistory(addFanqieSearchHistory(keyword));
-              setSelectedBookIds(new Set());
-              /* 延迟一帧再开弹窗：同一次回车/点击若与弹窗挂载同帧，
-                 antd mask 会把这次点击当成点遮罩立刻关掉（实测开后 500ms 内自关）。 */
-              requestAnimationFrame(() => setSearchDrawerOpen(true));
-              searchBooks(keyword, selectedPlatform);
-              searchAuthor(keyword, selectedPlatform);
-            }}
-          />
+              searchBooks/searchAuthor，现只留搜索框，输入联动打开独立搜索页
+              （批量拆书/批量评级在搜索页，不丢功能）。 */}
+          <UnifiedSearchBar />
           <SkillSettingButton featureKey="market" variant="header" />
           {(hasRankDiffData && (darkHorseMatches.length > 0 || onlyDarkHorse)) && (
             <Tooltip title="同分类内名次上升 ≥5 位的作品（按涨幅从高到低排序）">
@@ -2430,669 +2258,6 @@ export default function MarketRadar() {
       {renderBookModal()}
 
       {/* AI 提示词统一配置弹窗 */}
-
-      {/* V10 搜索结果独立弹窗 — 不影响底层分类书籍列表 */}
-      <Modal
-        destroyOnClose={true}
-        centered
-        footer={null}
-        width={620}
-        title={
-          <Space>
-            <SearchOutlined style={{ color: 'var(--ds-accent)' }} />
-            <span>搜索结果</span>
-            {(searchResults.length > 0 || authorSearchResults.length > 0) && (
-              <span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>
-                共 {searchResults.length + authorSearchResults.length} 条
-              </span>
-            )}
-          </Space>
-        }
-        open={searchDrawerOpen}
-        onCancel={() => setSearchDrawerOpen(false)}
-        styles={{ body: { padding: '12px 4px', maxHeight: '72vh', overflowY: 'auto' } }}
-      >
-        {/* 抽屉顶部内置搜索框 + 搜索历史记录 */}
-        <div
-          style={{
-            marginBottom: 12,
-            paddingBottom: 10,
-            borderBottom: '1px solid var(--ds-border)',
-          }}
-        >
-          <Search
-            placeholder="输入作品名或作者名搜索..."
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            onSearch={(value) => {
-              const keyword = (value || '').trim();
-              if (!keyword) return;
-              setSearchText(keyword);
-              setSearchHistory(addFanqieSearchHistory(keyword));
-              setSelectedBookIds(new Set());
-              searchBooks(keyword, selectedPlatform);
-              searchAuthor(keyword, selectedPlatform);
-            }}
-            enterButton="搜索"
-            loading={searchLoading || authorSearchLoading}
-            allowClear
-          />
-          {searchHistory.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-              <Text type="secondary" style={{ fontSize: 12 }}>搜索记录：</Text>
-              {searchHistory.slice(0, 10).map((item) => (
-                <Tag
-                  key={item}
-                  closable
-                  onClose={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setSearchHistory(removeFanqieSearchHistory(item));
-                  }}
-                  onClick={() => {
-                    setSearchText(item);
-                    setSearchHistory(addFanqieSearchHistory(item));
-                    setSelectedBookIds(new Set());
-                    searchBooks(item, selectedPlatform);
-                    searchAuthor(item, selectedPlatform);
-                  }}
-                  style={{ cursor: 'pointer', margin: 0, fontSize: 12 }}
-                >
-                  {item}
-                </Tag>
-              ))}
-              <Button
-                type="link"
-                size="small"
-                icon={<DeleteOutlined />}
-                onClick={() => setSearchHistory(clearFanqieSearchHistory())}
-                style={{ padding: '0 4px', fontSize: 12, height: 20 }}
-              >
-                清空
-              </Button>
-            </div>
-          )}
-        </div>
-
-        <Spin spinning={searchLoading || authorSearchLoading} tip="正在检索本地数据库与源站...">
-          <div
-            style={{
-              minHeight:
-                (searchLoading || authorSearchLoading) &&
-                searchResults.length === 0 &&
-                authorSearchResults.length === 0
-                  ? 'calc(100vh - 220px)'
-                  : 240,
-            }}
-          >
-          {/* ===== 作者信息卡片 ===== */}
-          {searchedAuthorInfo && (
-            <Card
-              size="small"
-              style={{
-                marginBottom: 12,
-                borderRadius: 'var(--ds-radius-control)',
-                background: isDark
-                  ? 'var(--ds-surface-elevated)'
-                  : 'var(--ds-surface-elevated)',
-                border: '1px solid var(--ds-accent-soft)',
-              }}
-            >
-              <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-                {/* 作者头像 */}
-                <div style={{ position: 'relative', flexShrink: 0 }}>
-                  {searchedAuthorInfo.avatar_url && !searchedAuthorInfo.avatar_url.endsWith('url=') ? (
-                    <Avatar
-                      size={64}
-                      src={searchedAuthorInfo.avatar_url}
-                      style={{ background: styles.accent }}
-                      icon={<UserOutlined style={{ fontSize: 28 }} />}
-                    >
-                      {searchedAuthorInfo.name?.charAt(0) || '?'}
-                    </Avatar>
-                  ) : (
-                    <Avatar
-                      size={64}
-                      style={{ background: styles.accent }}
-                      icon={<UserOutlined style={{ fontSize: 28 }} />}
-                    >
-                      {searchedAuthorInfo.name?.charAt(0) || '?'}
-                    </Avatar>
-                  )}
-                  {/* 作者实力评级徽章（多维评分：字数/产出/上榜/人气） */}
-                  <Tooltip title={`作者实力评级：${searchedAuthorInfo.tier || '新锐作者'}（综合字数、产出、上榜、人气多维评分）`}>
-                  <div style={{
-                    position: 'absolute', bottom: -4, right: -4,
-                    background: styles.accent, color: 'var(--ds-text-inverse)',
-                    fontSize: 11, fontWeight: 700,
-                    padding: '2px 6px', borderRadius: 'var(--ds-radius-small)',
-                    boxShadow: 'var(--ds-shadow-subtle)',
-                    whiteSpace: 'nowrap',
-                  }}>
-                    <FireOutlined style={{ marginRight: 2 }} />
-                    {searchedAuthorInfo.tier || '新锐作者'}
-                  </div>
-                  </Tooltip>
-                </div>
-                {/* 作者信息 */}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                    <Text strong style={{ fontSize: 16, color: styles.textPrimary }}>
-                      {searchedAuthorInfo.name}
-                    </Text>
-                    <Tag color="blue" style={{ fontSize: 11 }}>
-                      {searchedAuthorInfo.platform || selectedPlatform}
-                    </Tag>
-                  </div>
-                  <Row gutter={16} style={{ marginBottom: 6 }}>
-                    <Col span={6}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        <BookOutlined style={{ marginRight: 4 }} />
-                        {searchedAuthorInfo.works_count || 0} 本
-                      </Text>
-                    </Col>
-                    <Col span={6}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        <ReadOutlined style={{ marginRight: 4 }} />
-                        {((searchedAuthorInfo.total_words || 0) / 10000).toFixed(1)}万字
-                      </Text>
-                    </Col>
-                    <Col span={6}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        <UserOutlined style={{ marginRight: 4 }} />
-                        {((searchedAuthorInfo.fans_count || 0) / 10000).toFixed(1)}万粉
-                      </Text>
-                    </Col>
-                    <Col span={6}>
-                      <Tag color="success" style={{ fontSize: 11 }}>
-                        已完结 {searchedAuthorInfo.completed_count || 0} 本
-                      </Tag>
-                    </Col>
-                  </Row>
-                  {searchedAuthorInfo.introduction && (
-                    <Text type="secondary" style={{ fontSize: 12, display: '-webkit-box',
-                      WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                      {searchedAuthorInfo.introduction}
-                    </Text>
-                  )}
-                </div>
-              </div>
-            </Card>
-          )}
-
-          {/* ===== 作者搜索结果书籍列表 ===== */}
-          {authorSearchResults.length > 0 && (
-            <div style={{ marginBottom: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '8px 0', flexWrap: 'wrap', gap: 8 }}>
-                <Text style={{ fontSize: 12, color: styles.textSecondary }}>
-                  作者作品 ({authorSearchResults.length} 本){selectedBookIds.size > 0 ? ` · 已选 ${selectedBookIds.size} 本` : ''}
-                </Text>
-                <Space size={4}>
-                  <Tooltip title="批量拆书解构：对选中作品逐一做爆款结构拆书解构（卖点 / 爽点 / 节奏）">
-                  <Button
-                    size="small"
-                    icon={<RobotOutlined />}
-                    disabled={selectedBookIds.size === 0 || batchLoading}
-                    loading={batchLoading}
-                    onClick={handleBatchDeconstruction}
-                    style={{ fontSize: 11, height: 24, padding: '0 6px', borderRadius: 4 }}
-                  >
-                    批量拆书解构
-                  </Button>
-                  </Tooltip>
-                  <Tooltip title="批量评级：对选中作品的作者做实力评级（多维评分给出段位）">
-                  <Button
-                    size="small"
-                    icon={<UserOutlined />}
-                    disabled={selectedBookIds.size === 0 || batchLoading}
-                    loading={batchLoading}
-                    onClick={handleBatchProfile}
-                    style={{ fontSize: 11, height: 24, padding: '0 6px', borderRadius: 4, color: 'var(--ds-accent)', borderColor: 'var(--ds-accent)' }}
-                  >
-                    批量评级
-                  </Button>
-                  </Tooltip>
-                  <Button
-                    size="small"
-                    disabled={authorSearchResults.length === 0 || batchLoading}
-                    onClick={toggleSelectAll}
-                    style={{ fontSize: 11, height: 24, padding: '0 6px', borderRadius: 4 }}
-                  >
-                    {selectedBookIds.size === authorSearchResults.length && authorSearchResults.length > 0 ? '取消全选' : '全选'}
-                  </Button>
-                </Space>
-              </div>
-              <Row gutter={[8, 8]}>
-                {authorSearchResults.map((book: any, idx: number) => {
-                  const rankedBook: RankedBook = {
-                    id: book.platform_book_id || '',
-                    rank: book.current_rank || book.rank || (idx + 1),
-                    name: book.title || '',
-                    author: book.author || '',
-                    category: book.category || '',
-                    wordCount: book.word_count ? `${(book.word_count / 10000).toFixed(1)}万` : '0',
-                    status: (book.status === '完本' ? '已完结' : '连载中') as '连载中' | '已完结',
-                    platform: book.platform || selectedPlatform,
-                    readCount: book.heat || book.read_count || 0,
-                    heatLabel: book.heat_label || book.heatLabel || undefined,
-                    rankChange: 0,
-                    lastChapter: book.last_chapter_title || '',
-                    coverUrl: book.cover_url
-                      ? `/api/ranking/proxy-image?url=${encodeURIComponent(book.cover_url)}`
-                      : '',
-                    description: book.synopsis || '',
-                    lastUpdated: book.updated_at || new Date().toISOString(),
-                  };
-                  const bookId = book.platform_book_id || '';
-                  const isSelected = selectedBookIds.has(bookId);
-                  return (
-                    <Col span={24} key={`author_${book.platform_book_id || idx}`}>
-                      <Card
-                        size="small"
-                        hoverable
-                        onClick={() => showBookDetail(rankedBook)}
-                        style={{
-                          borderRadius: 'var(--ds-radius-small)',
-                          border: isSelected ? '2px solid var(--ds-accent)' : '1px solid var(--ant-color-border)',
-                          background: isSelected ? 'var(--ds-accent-soft)' : 'var(--ant-color-bg-container)',
-                          position: 'relative',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                          {/* 多选 Checkbox — 左侧，不遮挡内容 */}
-                          <div style={{ paddingTop: 10, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
-                            <Checkbox
-                              checked={isSelected}
-                              onChange={() => toggleBookSelection(bookId)}
-                            />
-                          </div>
-                          <div style={{ display: 'flex', gap: 10, flex: 1, minWidth: 0 }}>
-                          {/* 封面图 */}
-                          <div style={{ position: 'relative', flexShrink: 0 }}>
-                            {rankedBook.coverUrl ? (
-                              <img
-                                src={rankedBook.coverUrl}
-                                alt=""
-                                style={{ width: 50, height: 68, borderRadius: 4, objectFit: 'cover' }}
-                                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                              />
-                            ) : (
-                              <div style={{
-                                width: 50, height: 68, borderRadius: 4,
-                                background: getCoverGradient(rankedBook.rank, isDark),
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                color: 'var(--ds-text-inverse)', fontWeight: 'bold', fontSize: 18,
-                              }}>
-                                {rankedBook.rank}
-                              </div>
-                            )}
-                            {/* 排名徽章 */}
-                            <div style={{
-                              position: 'absolute', top: -4, left: -4,
-                              width: 20, height: 20, borderRadius: '50%',
-                              background: getRankColor(rankedBook.rank),
-                              color: 'var(--ds-text-inverse)', fontSize: 11, fontWeight: 700,
-                              display: 'flex', alignItems: 'center', justifyContent: 'center',
-                              border: '1px solid var(--ant-color-bg-container)',
-                            }}>
-                              {rankedBook.rank}
-                            </div>
-                          </div>
-                          {/* 书籍信息 */}
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4,
-                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: styles.textPrimary }}>
-                              {book.title}
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 2 }}>
-                              <span style={{ fontSize: 12, color: styles.textSecondary }}>
-                                {book.author} · {book.category}
-                              </span>
-                              {/* 作者实力段位徽章（同一作者，取评级结果） */}
-                              {(() => {
-                                const tierBadge = getTierBadge(searchedAuthorInfo?.tier);
-                                const heatBadge = getBookHeatBadge(rankedBook.readCount || 0, authorHeatCutoffs);
-                                const badge = tierBadge || heatBadge;
-                                // V27.0：在读没取到且作者无评级 → 不发徽章（原来会拿 null.color 崩）
-                                if (!badge) return null;
-                                return (
-                                  <Tooltip title={tierBadge ? `作者实力评级：${searchedAuthorInfo?.tier}（综合字数/产出/上榜/人气多维评分）` : heatBadge?.tip}>
-                                    <Tag style={{
-                                      fontSize: 11, lineHeight: '14px', padding: '0 4px',
-                                      borderRadius: 4, margin: 0,
-                                      background: badge.color + '15', color: badge.color,
-                                      border: `1px solid ${badge.color}30`,
-                                    }}>
-                                      <FireOutlined style={{ marginRight: 2 }} />{badge.text}
-                                    </Tag>
-                                  </Tooltip>
-                                );
-                              })()}
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}>
-                              <span><EyeOutlined style={{ marginRight: 2 }} />{rankedBook.readCount ? `${formatReadCount(rankedBook.readCount)}${rankedBook.heatLabel || '热度'}` : '暂无热度数据'}</span>
-                              <span><ReadOutlined style={{ marginRight: 2 }} />{rankedBook.wordCount}</span>
-                              <Tag style={{ fontSize: 11, lineHeight: '14px', padding: '0 4px', borderRadius: 4, margin: 0,
-                                color: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
-                                borderColor: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
-                                background: rankedBook.status === '已完结' ? 'var(--ds-success-soft)' : 'var(--ds-info-soft)',
-                              }}>{rankedBook.status}</Tag>
-                            </div>
-                            {/* 操作按钮 */}
-                            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                              <Button
-                                type="link"
-                                size="small"
-                                style={{ fontSize: 11, color: styles.accent, padding: '0 4px', fontWeight: 600 }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  showBookDetail(rankedBook);
-                                }}
-                              >
-                                详情
-                              </Button>
-                              <Button
-                                type="link"
-                                size="small"
-                                style={{ fontSize: 11, color: styles.textSecondary, padding: '0 4px' }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  // 应用内试读前十章（不直接跳番茄）
-                                  void handlePreviewRead(book.platform_book_id || book.id, book.title || rankedBook.name, book.author);
-                                }}
-                              >
-                                阅读
-                              </Button>
-                              <Tooltip title="拆书解构：AI 拆书解构本书的爆款结构（卖点 / 爽点 / 节奏）">
-                              <Button
-                                type="primary"
-                                size="small"
-                                icon={<RobotOutlined />}
-                                style={{ background: styles.accent, borderColor: styles.accent, fontSize: 11, height: 22, padding: '0 6px', borderRadius: 4 }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleAiBookAnalysis(rankedBook);
-                                  setSearchDrawerOpen(false);
-                                }}
-                              >
-                                拆书解构
-                              </Button>
-                              </Tooltip>
-                              <Tooltip title="评级：对该作者做实力评级（多维评分给出段位）">
-                              <Button
-                                size="small"
-                                icon={<UserOutlined />}
-                                style={{ borderColor: 'var(--ds-accent)', color: 'var(--ds-accent)', fontSize: 11, height: 22, padding: '0 6px', borderRadius: 4 }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedBookIds(new Set());
-                                  searchAuthor(book.author, selectedPlatform);
-                                }}
-                              >
-                                评级
-                              </Button>
-                              </Tooltip>
-                              <Tooltip title="保存为「对标作品」资产到灵感暂存箱（收藏≠进融合工作台，去向由作者在灵感箱主动选择）">
-                              <Button
-                                size="small"
-                                icon={<ExperimentOutlined />}
-                                style={{
-                                  borderRadius: 4, fontSize: 11, height: 22, padding: '0 6px',
-                                  borderColor: 'var(--ds-accent)', color: 'var(--ds-accent)',
-                                }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  // +对标 = 保存为「对标作品」资产到灵感暂存箱（收藏≠进融合工作台，去向由作者在灵感箱主动选择）
-                                  void handleSaveBenchmark({
-                                    book_id: rankedBook.id,
-                                    name: rankedBook.name,
-                                    author: rankedBook.author || '',
-                                    category: rankedBook.category || '',
-                                    platform: selectedPlatform || 'fanqie',
-                                    heat: rankedBook.readCount || 0,
-                                    description: rankedBook.description || '',
-                                  });
-                                }}
-                              >
-                                +对标
-                              </Button>
-                              </Tooltip>
-                            </div>
-                          </div>
-                          </div>
-                        </div>
-                      </Card>
-                    </Col>
-                  );
-                })}
-              </Row>
-            </div>
-          )}
-
-          {/* ===== 搜索结果书籍列表 ===== */}
-          {searchResults.length > 0 && (
-            <div>
-              <Divider style={{ margin: '8px 0', fontSize: 12, color: styles.textSecondary }}>
-                相关作品 ({searchResults.length} 本)
-              </Divider>
-              <Row gutter={[8, 8]}>
-                {searchResults.map((book: any, idx: number) => {
-                  const rankedBook: RankedBook = {
-                    id: book.platform_book_id || '',
-                    rank: book.current_rank || book.rank || (idx + 1),
-                    name: book.title || '',
-                    author: book.author || '',
-                    category: book.category || '',
-                    wordCount: book.word_count ? `${(book.word_count / 10000).toFixed(1)}万` : '0',
-                    status: (book.status === '完本' ? '已完结' : '连载中') as '连载中' | '已完结',
-                    platform: book.platform || selectedPlatform,
-                    readCount: book.heat || 0,
-                    heatLabel: book.heat_label || book.heatLabel || undefined,
-                    rankChange: 0,
-                    lastChapter: book.last_chapter_title || '',
-                    coverUrl: book.cover_url
-                      ? `/api/ranking/proxy-image?url=${encodeURIComponent(book.cover_url)}`
-                      : '',
-                    description: book.synopsis || '',
-                    lastUpdated: book.updated_at || new Date().toISOString(),
-                  };
-                  const bookId = book.platform_book_id || '';
-                  const isSelected = selectedBookIds.has(bookId);
-                  return (
-                    <Col span={24} key={`search_${book.platform_book_id || idx}`}>
-                      <Card
-                        size="small"
-                        hoverable
-                        onClick={() => showBookDetail(rankedBook)}
-                        style={{
-                          borderRadius: 'var(--ds-radius-small)',
-                          border: isSelected ? '2px solid var(--ds-accent)' : '1px solid var(--ant-color-border)',
-                          background: isSelected ? 'var(--ds-accent-soft)' : 'var(--ant-color-bg-container)',
-                          position: 'relative',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                          {/* 多选 Checkbox — 左侧，不遮挡内容 */}
-                          <div style={{ paddingTop: 10, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
-                            <Checkbox
-                              checked={isSelected}
-                              onChange={() => toggleBookSelection(bookId)}
-                            />
-                          </div>
-                          <div style={{ display: 'flex', gap: 10, flex: 1, minWidth: 0 }}>
-                          {/* 封面图 */}
-                          <div style={{ position: 'relative', flexShrink: 0 }}>
-                            {rankedBook.coverUrl ? (
-                              <img
-                                src={rankedBook.coverUrl}
-                                alt=""
-                                style={{ width: 50, height: 68, borderRadius: 4, objectFit: 'cover' }}
-                                onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                              />
-                            ) : (
-                              <div style={{
-                                width: 50, height: 68, borderRadius: 4,
-                                background: getCoverGradient(rankedBook.rank, isDark),
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                color: 'var(--ds-text-inverse)', fontWeight: 'bold', fontSize: 18,
-                              }}>
-                                {rankedBook.rank}
-                              </div>
-                            )}
-                            {/* 排名徽章 */}
-                            <div style={{
-                              position: 'absolute', top: -4, left: -4,
-                              width: 20, height: 20, borderRadius: '50%',
-                              background: getRankColor(rankedBook.rank),
-                              color: 'var(--ds-text-inverse)', fontSize: 11, fontWeight: 700,
-                              display: 'flex', alignItems: 'center', justifyContent: 'center',
-                              border: '1px solid var(--ant-color-bg-container)',
-                            }}>
-                              {rankedBook.rank}
-                            </div>
-                          </div>
-                          {/* 书籍信息 */}
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4,
-                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: styles.textPrimary }}>
-                              {book.title}
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 2 }}>
-                              <span style={{ fontSize: 12, color: styles.textSecondary }}>
-                                {book.author} · {book.category}
-                              </span>
-                              {/* 作者实力段位徽章（按作者聚合评级） */}
-                              {(() => {
-                                const tier = authorMetadata?.[book.author]?.tier;
-                                const tierBadge = getTierBadge(tier);
-                                const heatBadge = getBookHeatBadge(rankedBook.readCount || 0, searchHeatCutoffs);
-                                const badge = tierBadge || heatBadge;
-                                if (!badge) return null;
-                                return (
-                                  <Tooltip title={tierBadge ? `作者实力评级：${tier}（综合字数/产出/上榜/人气多维评分）` : heatBadge?.tip}>
-                                    <Tag style={{
-                                      fontSize: 11, lineHeight: '14px', padding: '0 4px',
-                                      borderRadius: 4, margin: 0,
-                                      background: badge.color + '15', color: badge.color,
-                                      border: `1px solid ${badge.color}30`,
-                                    }}>
-                                      <FireOutlined style={{ marginRight: 2 }} />{badge.text}
-                                    </Tag>
-                                  </Tooltip>
-                                );
-                              })()}
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--ds-text-tertiary)', marginBottom: 4 }}>
-                              <span><EyeOutlined style={{ marginRight: 2 }} />{rankedBook.readCount ? `${formatReadCount(rankedBook.readCount)}${rankedBook.heatLabel || '热度'}` : '暂无热度数据'}</span>
-                              <span><ReadOutlined style={{ marginRight: 2 }} />{rankedBook.wordCount}</span>
-                              <Tag style={{ fontSize: 11, lineHeight: '14px', padding: '0 4px', borderRadius: 4, margin: 0,
-                                color: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
-                                borderColor: rankedBook.status === '已完结' ? 'var(--ds-success)' : 'var(--ds-info)',
-                                background: rankedBook.status === '已完结' ? 'var(--ds-success-soft)' : 'var(--ds-info-soft)',
-                              }}>{rankedBook.status}</Tag>
-                            </div>
-                            {/* 操作按钮 */}
-                            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                              <Button
-                                type="link"
-                                size="small"
-                                style={{ fontSize: 11, color: styles.accent, padding: '0 4px', fontWeight: 600 }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  showBookDetail(rankedBook);
-                                }}
-                              >
-                                详情
-                              </Button>
-                              <Button
-                                type="link"
-                                size="small"
-                                style={{ fontSize: 11, color: styles.textSecondary, padding: '0 4px' }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  // 应用内试读前十章（不直接跳番茄）
-                                  void handlePreviewRead(book.platform_book_id || rankedBook.id, rankedBook.name, rankedBook.author);
-                                }}
-                              >
-                                阅读
-                              </Button>
-                              <Tooltip title="拆书解构：AI 拆书解构本书的爆款结构（卖点 / 爽点 / 节奏）">
-                              <Button
-                                type="primary"
-                                size="small"
-                                icon={<RobotOutlined />}
-                                style={{ background: styles.accent, borderColor: styles.accent, fontSize: 11, height: 22, padding: '0 6px', borderRadius: 4 }}
-                                onClick={() => {
-                                  handleAiBookAnalysis(rankedBook);
-                                  setSearchDrawerOpen(false);
-                                }}
-                              >
-                                拆书解构
-                              </Button>
-                              </Tooltip>
-                              <Tooltip title="评级：对该作者做实力评级（多维评分给出段位）">
-                              <Button
-                                size="small"
-                                icon={<UserOutlined />}
-                                style={{ borderColor: 'var(--ds-accent)', color: 'var(--ds-accent)', fontSize: 11, height: 22, padding: '0 6px', borderRadius: 4 }}
-                                onClick={() => {
-                                  setSelectedBookIds(new Set());
-                                  searchAuthor(book.author, selectedPlatform);
-                                }}
-                              >
-                                评级
-                              </Button>
-                              </Tooltip>
-                              <Tooltip title="保存为「对标作品」资产到灵感暂存箱（收藏≠进融合工作台，去向由作者在灵感箱主动选择）">
-                              <Button
-                                size="small"
-                                icon={<ExperimentOutlined />}
-                                style={{
-                                  borderRadius: 4, fontSize: 11, height: 22, padding: '0 6px',
-                                  borderColor: 'var(--ds-accent)', color: 'var(--ds-accent)',
-                                }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  // +对标 = 保存为「对标作品」资产到灵感暂存箱（收藏≠进融合工作台，去向由作者在灵感箱主动选择）
-                                  void handleSaveBenchmark({
-                                    book_id: rankedBook.id,
-                                    name: rankedBook.name,
-                                    author: rankedBook.author || '',
-                                    category: rankedBook.category || '',
-                                    platform: selectedPlatform || 'fanqie',
-                                    heat: rankedBook.readCount || 0,
-                                    description: rankedBook.description || '',
-                                  });
-                                }}
-                              >
-                                +对标
-                              </Button>
-                              </Tooltip>
-                            </div>
-                          </div>
-                          </div>
-                        </div>
-                      </Card>
-                    </Col>
-                  );
-                })}
-              </Row>
-            </div>
-          )}
-
-          {/* ===== 空状态 ===== */}
-          {searchResults.length === 0 && authorSearchResults.length === 0 && !searchLoading && !authorSearchLoading && (
-            <div style={{ textAlign: 'center', padding: '80px 0', color: 'var(--ds-text-tertiary)' }}>
-              <SearchOutlined style={{ fontSize: 32, marginBottom: 8, display: 'block' }} />
-              未找到相关作品，请尝试其他关键词
-            </div>
-          )}
-          </div>
-        </Spin>
-      </Modal>
-
 
       {/* 红果短剧官方登录：连上后刷新当前榜并触发一次同步，把红果数据入库 */}
       <HongguoAuthModal

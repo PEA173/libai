@@ -197,12 +197,24 @@ def list_records(
     if status:
         clauses.append("status = ?")
         params.append(status)
-    if query.strip():
+    from app.services.pinyin_search import is_latin_query, pinyin_any_match
+    latin_q = bool(query.strip()) and is_latin_query(query.strip())
+    if query.strip() and not latin_q:
         clauses.append("(title LIKE ? OR excerpt LIKE ? OR topic_key LIKE ?)")
         like = f"%{query.strip()}%"
         params.extend([like, like, like])
     where = " AND ".join(clauses) if clauses else "1=1"
     with _connect(db_path) as conn:
+        if latin_q:
+            # 拼音搜：标题/摘录/主题全拼+首字母+多音字（字面命中也算）
+            rows = conn.execute(
+                f"SELECT * FROM memory_registry WHERE {where} "
+                "ORDER BY updated_at DESC LIMIT 5000",
+                params,
+            ).fetchall()
+            out = [dict(r) for r in rows if pinyin_any_match(
+                [r["title"], r["excerpt"], r["topic_key"]], query.strip())]
+            return out[:max(1, min(int(limit), 500))]
         rows = conn.execute(
             f"SELECT * FROM memory_registry WHERE {where} "
             "ORDER BY updated_at DESC LIMIT ?",

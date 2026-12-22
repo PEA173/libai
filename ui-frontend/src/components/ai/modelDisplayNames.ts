@@ -9,6 +9,7 @@
  * 这里是唯一一处决定「读哪个名字」的地方：目录名 → 配置自己登记的显示名 → 只能用 id。
  * 不编造名字（后端没给就如实显示它登记的 id，并在界面上给足宽度让它换行可见）。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useEffect, useState } from 'react';
 import {
   EMPTY_DISPLAY_SOURCES,
@@ -114,7 +115,7 @@ export function modelMatchesQuery(
     String(model.provider || ''),
     groupLabel,
   ];
-  return haystack.some(v => low(v).includes(kw));
+  return searchMatch(haystack, kw);
 }
 
 /**

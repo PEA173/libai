@@ -215,6 +215,10 @@ let syncTimer: ReturnType<typeof setInterval> | null = null;
 // V10 竞态熔断器：每次 fetchRankingData 前 abort 上一次 pending 请求
 let activeAbortController: AbortController | null = null;
 
+// 输入联动搜索序号：只认最后一次请求的结果
+let searchBooksSeq = 0;
+let searchAuthorSeq = 0;
+
 // ===== 获取默认初始书籍 =====
 const getDefaultBooks = (): RankedBook[] => {
   return [];
@@ -756,17 +760,21 @@ export const useRankingStore = create<RankingState>()(
       searchedAuthorInfo: null,
 
       searchBooks: async (query, platform) => {
+        // 输入联动搜索竞态守卫：旧请求晚回不许覆盖新词结果
+        const seq = ++searchBooksSeq;
         set({ searchLoading: true });
         try {
           // 注意：clientV1 的 responseInterceptor 已将 response.data 解包，
           // 所以 res 直接就是响应体 { success, results, author_metadata }
           const res: any = await clientV1.get('/ranking/search', { params: { query, platform } });
+          if (seq !== searchBooksSeq) return;
           const results = Array.isArray(res?.results) ? res.results : [];
           const authorMeta = (res && typeof res === 'object' && res.author_metadata)
             ? res.author_metadata
             : {};
           set({ searchResults: results, authorMetadata: authorMeta, searchLoading: false });
         } catch (error) {
+          if (seq !== searchBooksSeq) return;
           console.error('[useRankingStore] searchBooks 失败:', error);
           set({ searchResults: [], searchLoading: false });
         }
@@ -776,15 +784,18 @@ export const useRankingStore = create<RankingState>()(
 
       searchAuthor: async (author, platform) => {
         if (!author.trim()) return;
+        const seq = ++searchAuthorSeq;
         set({ authorSearchLoading: true });
         try {
           // 单一端点调用：后端通过Playwright无头浏览器实时调用番茄API
           // 不读本地DB缓存，所有数据实时抓取，确保时效性准确性
           const res: any = await clientV1.get('/ranking/search-author', { params: { author, platform } });
+          if (seq !== searchAuthorSeq) return;
           const books = Array.isArray(res?.books) ? res.books : [];
           const info = (res && typeof res === 'object' && res.author_info) ? res.author_info : null;
           set({ authorSearchResults: books, searchedAuthorInfo: info, authorSearchLoading: false });
         } catch (error) {
+          if (seq !== searchAuthorSeq) return;
           console.error('[useRankingStore] searchAuthor 失败:', error);
           set({ authorSearchResults: [], searchedAuthorInfo: null, authorSearchLoading: false });
         }

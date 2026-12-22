@@ -7,6 +7,7 @@
  *  - 每张预设卡片内置程序化 3:4 迷你封面预览（按底图类型 + 排版布局 + 装饰元素实时绘制）；
  *  - 支持紧凑横条与展开网格两种形态，以及按预设名 / 题材 / 字体 / 平台快速检索。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Tooltip } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
@@ -563,7 +564,7 @@ export function StylePresetPicker({
   const visible = useMemo(() => {
     if (!q) return scopedList;
     return list.filter((p) => {
-      const hay = [
+      return searchMatch([
         p.label || '',
         p.platform_name || '',
         p.platform_short_name || '',
@@ -572,10 +573,7 @@ export function StylePresetPicker({
         stylePresetVisual(p),
         stylePresetTooltip(p).description,
         p.id || '',
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
+      ], q);
     });
   }, [scopedList, list, q]);
 

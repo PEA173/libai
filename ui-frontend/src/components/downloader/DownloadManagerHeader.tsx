@@ -5,6 +5,7 @@
  * 清除历史只清已结束（弹确认），进行中保留且不停轮询。
  */
 
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -482,7 +483,7 @@ export default function DownloadManagerHeader() {
   const totalCount = novelTasks.length + modelEntries.length + recordRows.length;
 
   const kw = searchText.trim().toLowerCase();
-  const match = (text: string) => !kw || text.toLowerCase().includes(kw);
+  const match = (text: string) => !kw || searchMatch(text, kw);
   const visibleNovels = (filter === 'all' || filter === 'novel')
     ? novelTasks.filter((t) => match(t.bookName))
     : [];

@@ -902,7 +902,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
         value={state.query}
         onChange={(e) => state.setQuery(e.target.value)}
         onKeyDown={state.onKeyDown}
-        placeholder="全站搜索：作品/章节/设定，> 指令"
+        placeholder="全站搜索：作品/章节/设定（支持拼音），> 指令"
         aria-label="搜索页面或功能"
         prefix={<Icon name="search" size={14} tone="secondary" />}
         allowClear

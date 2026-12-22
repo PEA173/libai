@@ -1,3 +1,4 @@
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useEffect, useMemo, useState } from 'react';
 import { DS_Z } from '@/design-system/tokens/layers';
 import {
@@ -1050,7 +1051,7 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                 loading={catalogLoading}
                 disabled={catalogLoading || Boolean(catalogError)}
                 showSearch
-                optionFilterProp="label"
+                filterOption={pinyinFilterOption}
                 popupRender={(menu) => (
                   <div style={{ display: 'flex', alignItems: 'stretch' }}>
                     <div style={{ flex: 1, minWidth: 0 }}>{menu}</div>

@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
@@ -966,7 +967,7 @@ export const PluginWorkbench: React.FC<{ onInstalled?: () => void; active?: bool
     const q = listSearch.trim().toLowerCase();
     if (!q) return true;
     return [it.name, it.category, it.description, it.id].some((x) =>
-      String(x || '').toLowerCase().includes(q),
+      searchMatch(String(x || ''), q),
     );
   });
   // 窄容器堆叠成单列（外层自己滚），宽容器三栏：左库收窄、中栏加宽、预览保宽。

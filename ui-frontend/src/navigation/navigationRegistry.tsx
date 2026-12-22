@@ -15,7 +15,6 @@ import {
   SettingOutlined,
   ThunderboltOutlined,
   AppstoreOutlined,
-  VideoCameraOutlined,
   ReadOutlined,
   PictureOutlined,
   MobileOutlined,
@@ -74,15 +73,6 @@ export const navigationItems: NavItem[] = [
   { id: 'cover', title: '封面创作', icon: <PictureOutlined />, path: '/cover', group: 'ai', description: 'AI 封面生成与排版设计' },
   { id: 'skills', title: '技能管理', icon: <ToolOutlined />, path: '/ai/skills', group: 'ai' },
   {
-    id: 'drama-workshop',
-    title: '漫剧工坊',
-    icon: <VideoCameraOutlined />,
-    path: '/creative/drama',
-    group: 'ai',
-    /* 只写已落地的部分：分镜与逐镜头生产还没做，写在入口说明里就是超卖 */
-    description: '小说改编漫剧：三源立项、分集改编、单集剧本',
-  },
-  {
     id: 'learning',
     title: '学习引擎',
     icon: <ReadOutlined />,
@@ -91,8 +81,8 @@ export const navigationItems: NavItem[] = [
     /* 只写已落地的：第三屏「作品分析」跟着当前作品走，不是一进来就能用 */
     description: '提炼写作方法并沉淀为 AI 技能（先导入标杆原文，确认后转为复用技能）',
   },
-  /* comic（漫剧工坊）、prompt-workshop（提示词工坊）、skill-plaza（技能广场）
-     已删：三者无后端支撑，属空壳界面（2026-09-29） */
+  /* prompt-workshop（提示词工坊）、skill-plaza（技能广场）
+     已删：两者无后端支撑，属空壳界面（2026-09-29） */
   /* 梗库统一入口：trope-library / meme2 语义重叠，已合并为 V3 单一入口（旧路径重定向） */
   { id: 'meme3', title: '梗库', icon: <BookOutlined />, path: '/meme3', group: 'ai', description: '管理网文热门套路、桥段与爽点梗，一键融入正文' },
   /* 熔书库（2026-10-22）：独立域，与梗库同级；数据在 data/melt.db，不与拆书/素材卡/灵感/梗库混用 */
@@ -113,7 +103,7 @@ export const navigationItems: NavItem[] = [
   { id: 'mobile-sync', title: '远程访问', icon: <MobileOutlined />, path: '/settings/mobile', group: 'system', description: '扫码或公网即同步访问，局域网与公网多端实时同屏' },
   /* 插件页（2026-10-19）：对标 DeepSeek Harness 的插件安装页；独立页 /plugins，
      设置页另有 ?tab=plugins 深链（同一 PluginsSettingsSection，不重复实现） */
-  { id: 'plugins', title: '插件', icon: <ToolOutlined />, path: '/plugins', group: 'models', description: '安装、启用和配置插件' },
+  { id: 'plugins', title: '插件管理', icon: <ToolOutlined />, path: '/plugins', group: 'models', description: '安装、启用和配置插件' },
   /* 历史对话（T-181）：软件级「过去说过什么」原先没有落点 */
   { id: 'history', title: '历史对话', icon: <HistoryOutlined />, path: '/history', group: 'models', description: '搜索过去的对话、接着上次继续说、改名或删除' },
 

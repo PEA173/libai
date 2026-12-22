@@ -15,6 +15,8 @@
  * 斜杠菜单用 startsWith 直接搜不到。
  * ======================================== */
 
+import { searchHit } from './pinyinSearch';
+
 /** 高亮区间：`start` 含、`end` 不含（与 String.prototype.slice 一致） */
 export interface TextRange {
   readonly start: number;
@@ -129,6 +131,8 @@ interface KeyHit {
   readonly tier: MatchTier;
   readonly score: number;
   readonly text: string;
+  /** 拼音命中时自带原文区间（子序列高亮对拼音不成立） */
+  readonly ranges?: readonly TextRange[];
 }
 
 /** 主键（name / label）：前缀或有序子序列；次级键（path / aliases）：只兜底。 */
@@ -144,9 +148,17 @@ function keysOf(item: RankCandidate): { primary: Array<[MatchField, string]>; se
 function hitFor(text: string, query: string, field: MatchField, tier: MatchTier): KeyHit | undefined {
   const lower = text.toLowerCase();
   const score = alignmentScore(lower, query);
-  if (score === undefined) return undefined;
-  const prefix = tier === 'fallback' ? false : lower.startsWith(query);
-  return { field, tier: prefix ? 'prefix' : tier, score, text };
+  if (score !== undefined) {
+    const prefix = tier === 'fallback' ? false : lower.startsWith(query);
+    return { field, tier: prefix ? 'prefix' : tier, score, text };
+  }
+  // 拼音兜底（2026-12-22 用户要求）：全拼/首字母命中中文标题，
+  // 档位与子序列同级、分数略低，保证原样命中永远排前面。
+  const py = searchHit(text, query);
+  if (py && py.kind !== 'exact') {
+    return { field, tier, score: py.score - 100, text, ranges: py.ranges };
+  }
+  return undefined;
 }
 
 function better(left: KeyHit | undefined, right: KeyHit): boolean {
@@ -191,9 +203,11 @@ export function rankByName<T extends RankCandidate>(items: readonly T[], rawQuer
     }
     if (!best) return;
     const lower = best.text.toLowerCase();
-    const ranges: TextRange[] = best.tier === 'prefix'
-      ? [{ start: 0, end: query.length }]
-      : subsequenceRanges(lower, query) ?? [];
+    const ranges: TextRange[] = best.ranges
+      ? [...best.ranges]
+      : best.tier === 'prefix'
+        ? [{ start: 0, end: query.length }]
+        : subsequenceRanges(lower, query) ?? [];
     ranked.push({ item, index, tier: best.tier, score: best.score, field: best.field, ranges });
   });
   ranked.sort(

@@ -63,7 +63,7 @@ async def test_状态机_安装连接断开卸载(gh_env):
 
     st = ghp.install()
     assert st["installed"] is True and st["connected"] is False
-    assert st["oauth_configured"] is False
+    assert st["oauth_configured"] is True  # 内置梨白 OAuth App client_id
     assert st["gh"] == {"available": False, "logged_in": False, "account": ""}
 
     st = await ghp.connect_pat(FAKE_TOKEN)
@@ -97,12 +97,20 @@ async def test_令牌无效_人话报错不假成功(gh_env):
     assert ghp.status()["connected"] is False
 
 
-async def test_设备码未配置明说并走备选(gh_env):
+async def test_设备码内置client_id默认可用(gh_env):
+    # 不自备 client_id 也能发起：内置梨白 OAuth App（公开标识）
+    assert ghp.oauth_client_id() == ghp.BUILTIN_OAUTH_CLIENT_ID
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert ghp.BUILTIN_OAUTH_CLIENT_ID.encode() in request.content
+        return httpx.Response(200, json={
+            "device_code": "dev-code-secret", "user_code": "WXYZ-9876",
+            "verification_uri": "https://github.com/login/device",
+            "expires_in": 900, "interval": 5,
+        })
+    _mock_api(handler)
     ghp.install()
-    with pytest.raises(ghp.GitHubError) as exc:
-        await ghp.device_flow_start()
-    assert exc.value.code == "oauth_not_configured"
-    assert "一键连接" in str(exc.value) and "高级" in str(exc.value)
+    started = await ghp.device_flow_start()
+    assert started["user_code"] == "WXYZ-9876"
 
 
 async def test_设备码流程_pending到连接成功(gh_env):
@@ -120,7 +128,9 @@ async def test_设备码流程_pending到连接成功(gh_env):
             polls["n"] += 1
             if polls["n"] == 1:
                 return httpx.Response(200, json={"error": "authorization_pending"})
-            return httpx.Response(200, json={"access_token": FAKE_TOKEN, "scope": "repo"})
+            return httpx.Response(200, json={"access_token": FAKE_TOKEN, "scope": "repo",
+                "refresh_token": "refresh-secret-1", "expires_in": 28800,
+                "refresh_token_expires_in": 15897600})
         return _user_handler(request)
 
     _mock_api(handler)
@@ -135,6 +145,10 @@ async def test_设备码流程_pending到连接成功(gh_env):
     assert done["pending"] is False
     assert done["status"]["connected"] is True
     assert done["status"]["auth_method"] == "oauth"
+    raw = ghp._state_path().read_text(encoding="utf-8")
+    assert "refresh-secret-1" not in raw  # refresh_token 加密落盘
+    assert json.loads(raw)["refresh_token_enc"].startswith("gAAAAA")
+    assert json.loads(raw)["token_expires_at"] > 0
 
 
 async def test_gh复用_未登录时降级报错不假成功(gh_env):
@@ -316,3 +330,52 @@ async def test_绑定与同步稿件(gh_env):
 
     assert await ghp.unbind_novel("n1") is True
     assert await ghp.list_bindings() == []
+
+
+async def test_访问令牌过期自动刷新(gh_env):
+    """过期后调 API 自动用 refresh_token 换新，不打扰用户。"""
+    import time as _time
+    calls = {"refresh": 0}
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            calls["refresh"] += 1
+            assert b"grant_type=refresh_token" in request.content
+            return httpx.Response(200, json={
+                "access_token": FAKE_TOKEN, "refresh_token": "refresh-secret-2",
+                "expires_in": 28800, "refresh_token_expires_in": 15897600})
+        return _user_handler(request)
+    _mock_api(handler)
+    ghp.install()
+    # 构造已过期 oauth 连接
+    from app.core.crypto import encrypt_api_key
+    state = ghp._load_state()
+    state.update({"token_enc": encrypt_api_key("expired-token"), "auth_method": "oauth",
+                  "refresh_token_enc": encrypt_api_key("refresh-secret-1"),
+                  "token_expires_at": _time.time() - 10,
+                  "account": {"login": "octo-author"}})
+    ghp._save_state(state)
+    data, _h = await ghp._api("GET", "/user")
+    assert data["login"] == "octo-author"
+    assert calls["refresh"] == 1
+    assert ghp._stored_token() == FAKE_TOKEN
+
+
+async def test_刷新失败明示重新连接(gh_env):
+    import time as _time
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"error": "bad_refresh_token"})
+        return _user_handler(request)
+    _mock_api(handler)
+    ghp.install()
+    from app.core.crypto import encrypt_api_key
+    state = ghp._load_state()
+    state.update({"token_enc": encrypt_api_key("expired-token"), "auth_method": "oauth",
+                  "refresh_token_enc": encrypt_api_key("dead-refresh"),
+                  "token_expires_at": _time.time() - 10,
+                  "account": {"login": "octo-author"}})
+    ghp._save_state(state)
+    with pytest.raises(ghp.GitHubError) as exc:
+        await ghp._api("GET", "/user")
+    assert "重新连接" in str(exc.value)
+    assert ghp.status()["needs_reconnect"] is True

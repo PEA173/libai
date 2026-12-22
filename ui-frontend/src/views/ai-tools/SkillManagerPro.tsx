@@ -7,6 +7,7 @@
  * - 内置技能支持「恢复默认」（首次编辑前的快照）
  * - 默认视图 = 行列表（密度高、百余条不臃肿），可切卡片
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -245,7 +246,7 @@ export default function SkillManagerPro() {
       if (statusFilter === 'off' && isActive(s)) return false;
       if (!kw) return true;
       return [s.name, s.id, s.description, s.when_to_use, s.category]
-        .filter(Boolean).some((v) => String(v).toLowerCase().includes(kw));
+        .filter(Boolean).some((v) => searchMatch(String(v), kw));
     });
     if (sortBy === 'name') list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
     if (sortBy === 'source') list = [...list].sort((a, b) => a.type.localeCompare(b.type));

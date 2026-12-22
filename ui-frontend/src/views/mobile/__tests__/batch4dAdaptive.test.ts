@@ -12,13 +12,6 @@ describe('批4D 自适应+重复+黑话人话', () => {
     expect((t.match(/刷新技能列表/g) || []).length).toBeGreaterThan(0);
     expect(t).not.toContain('>重新扫描<');
   });
-  it('漫剧: 分钟/元输入, 无圣经/token黑话', () => {
-    const w = src('views/drama/DramaWorkshop.tsx');
-    expect(w).toContain('单集时长（分钟）'); expect(w).toContain('预算记录（元');
-    expect(w).not.toContain('预算记录（分');
-    const d = src('views/drama/DramaProjectDetail.tsx');
-    expect(d).not.toContain('改编圣经'); expect(d).not.toContain('0 token');
-  });
   it('检索/学习: 无排序分/置信度数字', () => {
     expect(src('views/ai-tools/ragsearch.tsx')).not.toContain('排序分');
     expect(src('views/ai-tools/LearningEngine.tsx')).not.toContain('置信度');

@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -2389,10 +2390,6 @@ ${JSON.stringify(topBooks, null, 2)}
       contextInfo += `\n\n## 当前灵感暂存箱（真实环境）\n> 用户正在整理创作灵感碎片。请围绕灵感串联、二次深度发散、冲突注入与商业可行性评估为作者提供支持。`;
     }
 
-    // 9. 漫剧工坊
-    if (currentPath.startsWith('/creative/drama')) {
-      contextInfo += `\n\n## 当前漫剧工坊（真实环境）\n> 用户正在进行短剧/漫剧改编创作。请以短剧编剧与分镜导演视角，注重视觉抓手、3秒爆点、口语化台词与每集卡点悬念。`;
-    }
 
     // 10. 创作中心专业可视化工具（图谱/时间线/阵营/冲突/百科）
     if (currentPath.includes('/tools/')) {
@@ -5958,11 +5955,7 @@ ${JSON.stringify(topBooks, null, 2)}
     const combined = tabItems;
     if (!state.mentionFilter) return combined;
     const kw = state.mentionFilter.toLowerCase();
-    return combined.filter(item =>
-      item.name.toLowerCase().includes(kw) ||
-      item.title.toLowerCase().includes(kw) ||
-      item.desc.toLowerCase().includes(kw)
-    );
+    return combined.filter(item => searchMatch([item.name, item.title, item.desc], kw));
   }, [state.mentionFilter, openEditorTabs, activeEditorTab?.key, shareCurrentTab, extraSharedTabKeys]);
 
   const selectMentionItem = useCallback((item: { name: string; title: string; kind?: 'tab'; tabKey?: string; isCurrent?: boolean }) => {

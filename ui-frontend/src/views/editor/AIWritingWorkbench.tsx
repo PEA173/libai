@@ -11,6 +11,7 @@
  *
  * 规格对应：§五 GenerationCardPanel 重新定位 / §六 AI Writing Workbench 模式
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import {
   Button, Tag, Spin, Empty, Tooltip, Space, Typography, Select, Alert,
@@ -1078,7 +1079,7 @@ export default function AIWritingWorkbench({
             value={selectedModelIds}
             onChange={handleSelectedModelsChange}
             disabled={generating}
-            optionFilterProp="label"
+            filterOption={pinyinFilterOption}
             options={availableModels.map((m) => ({
               value: m.id,
               label: `${m.name || m.model} (${m.provider})`,

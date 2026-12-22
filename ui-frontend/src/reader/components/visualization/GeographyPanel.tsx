@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import { useState, useMemo } from "react"
 import { MapPin, ArrowRight, Search } from "lucide-react"
 import type { GeographyChapter } from "@/reader/api/types"
@@ -19,8 +20,7 @@ export function GeographyPanel({ context, onLocationClick }: GeographyPanelProps
         ...ch,
         entries: ch.entries.filter(
           (e) =>
-            e.name.toLowerCase().includes(q) ||
-            e.text.toLowerCase().includes(q),
+            searchMatch([e.name, e.text], q),
         ),
       }))
       .filter((ch) => ch.entries.length > 0)

@@ -3,7 +3,7 @@
  * T-429 · A+C-full 主次视觉分级（用户拍板）：一级入口 = 竖条 + 600 + 实心图标
  *
  * 这一单把「用户拍板的三处视觉改动」钉成断言，其余全部钉成**不许动**：
- * a. 7 个一级入口：font-weight 600、左侧 3px 主色竖条、实心图标（filled-*）；
+ * a. 6 个一级入口：font-weight 600、左侧 3px 主色竖条、实心图标（filled-*）；
  * b. 选中行竖条满色（不是 45%），未选中行 45%（弱屏下「选中」才仍是最好认的一行）；
  * c. 子功能（分组标题 + 子页）保持 400、无竖条、线框图标；
  * d. 几何一个都不许顺手改：面板行 min-height 32 / padding 5px 8px / gap 8px /
@@ -59,11 +59,11 @@ beforeEach(() => {
   useLayoutStore.setState({ sideBarCollapsed: false, sideBarWidth: SIDEBAR_DEFAULT, collapsedSections: {} });
 });
 
-describe('P0-2 a · 7 个一级入口统一线条图标（取代 T-429 实心图标）', () => {
-  it('七个面板行都是线条图标（无 data-filled-icon），分组小标题齐全', () => {
+describe('P0-2 a · 6 个一级入口统一线条图标（取代 T-429 实心图标）', () => {
+  it('六个面板行都是线条图标（无 data-filled-icon），分组小标题齐全', () => {
     renderAt('/market');
     const rows = [...document.querySelectorAll('.ds-side-panel-list .ds-side-panel-item')];
-    expect(rows).toHaveLength(7);
+    expect(rows).toHaveLength(6);
     for (const row of rows) {
       const svg = row.querySelector('svg')!;
       expect(svg.getAttribute('data-filled-icon')).toBeNull();
@@ -75,7 +75,7 @@ describe('P0-2 a · 7 个一级入口统一线条图标（取代 T-429 实心图
   });
 
   it('功能页标签继续用线框 icon（子功能不许跟着变实心）', () => {
-    const pageIds = ['cover', 'market', 'drama', 'materials', 'system'];
+    const pageIds = ['cover', 'market', 'materials', 'system'];
     for (const id of pageIds) {
       const item = ACTIVITY_ITEMS.find((a) => a.id === id)!;
       expect(tabIconFor('page', id)).toBe(item.icon);
@@ -156,7 +156,7 @@ describe('P0-2 d · 菜单密度收紧', () => {
   it('面板行图标统一 16×16 线条', () => {
     renderAt('/market');
     const svgs = [...document.querySelectorAll('.ds-side-panel-list .ds-side-panel-item svg')];
-    expect(svgs).toHaveLength(7);
+    expect(svgs).toHaveLength(6);
     for (const svg of svgs) {
       expect(svg.getAttribute('width')).toBe('16');
       expect(svg.getAttribute('height')).toBe('16');
@@ -167,8 +167,8 @@ describe('P0-2 d · 菜单密度收紧', () => {
 describe('T-429 e · 重切参数不许被改回去', () => {
   const keys = Object.keys(FILLED_ICON_GEOMETRY) as FilledIconKey[];
 
-  it('7 个实心图标都有几何（少一个就少一行图标）', () => {
-    expect(keys.sort()).toEqual(['book', 'clapperboard', 'compass', 'lightbulb', 'palette', 'settings', 'trophy']);
+  it('6 个实心图标都有几何（少一个就少一行图标）', () => {
+    expect(keys.sort()).toEqual(['book', 'compass', 'lightbulb', 'palette', 'settings', 'trophy']);
   });
 
   it('调色板：4 个色点半径都 ≥ 1.8（1.3 时 16px 下 4 点并成 2 团，实测会糊）', () => {
@@ -177,16 +177,6 @@ describe('T-429 e · 重切参数不许被改回去', () => {
     for (const cut of cuts) {
       expect(cut.shape.kind).toBe('circle');
       if (cut.shape.kind === 'circle') expect(cut.shape.r).toBeGreaterThanOrEqual(1.8);
-    }
-  });
-
-  it('场记板：两道斜纹刀宽都 ≥ 2.6 且 butt 端帽（round 端帽会把刀口捅穿斜盖，孔洞归零）', () => {
-    const cuts = FILLED_ICON_GEOMETRY.clapperboard.cutouts;
-    expect(cuts).toHaveLength(2);
-    for (const cut of cuts) {
-      expect(cut.shape.kind).toBe('path');
-      expect(cut.width).toBeGreaterThanOrEqual(2.6);
-      expect(cut.cap).toBe('butt');
     }
   });
 

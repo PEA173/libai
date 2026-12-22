@@ -7,6 +7,7 @@
  * - 上一章/下一章 + 阅读进度记忆（user-state）
  * - 支持 ?chapter=N 直达章节
  */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { Button, Select, Spin, Tag, message } from "antd";
@@ -250,7 +251,7 @@ export default function ReaderPage() {
             value: c.chapter_num,
             label: `第${c.chapter_num}章 ${c.title || ""}`,
           }))}
-          optionFilterProp="label"
+          filterOption={pinyinFilterOption}
           placeholder="选择章节"
         />
         <Button

@@ -25,8 +25,6 @@ export const routeLoaders = {
   bookReadTab: () => import('../views/reader/BookReadTab'),
   coverStudio: () => import('../views/cover/CoverStudio'),
   marketRadar: () => import('../views/market/MarketRadar'),
-  dramaWorkshop: () => import('../views/drama/DramaWorkshop'),
-  dramaProjectDetail: () => import('../views/drama/DramaProjectDetail'),
   memeAppShell: () => import('../views/meme-library-v3/MemeAppShell'),
   radarZone: () => import('../views/meme-library-v3/zones/RadarZone'),
   workshopZone: () => import('../views/meme-library-v3/zones/WorkshopZone'),
@@ -122,14 +120,6 @@ export function prefetchRoute(path?: string | null): void {
     triggerLoader('fusionWorkspace');
     return;
   }
-  if (cleanPath === '/creative/drama') {
-    triggerLoader('dramaWorkshop');
-    return;
-  }
-  if (cleanPath.startsWith('/creative/drama/')) {
-    triggerLoader('dramaProjectDetail');
-    return;
-  }
   if (cleanPath === '/incubate') {
     triggerLoader('incubateEntry');
     triggerLoader('incubationWorkspace');
@@ -186,7 +176,6 @@ export function scheduleCoreRoutesWarmup(): () => void {
     'localEngine',
     'incubationWorkspace',
     'inspirationBox',
-    'dramaWorkshop',
     'plugins',
     'skillManagerPro',
   ];

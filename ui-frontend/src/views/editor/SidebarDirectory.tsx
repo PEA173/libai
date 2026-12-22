@@ -9,6 +9,7 @@
  * 4. ResizeObserver 监听高度变化自动滚屏
  * 5. 标题智能清洗（去除重复的"第xxx章"前缀）
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { memo, useRef, useCallback, useEffect, useState, useMemo } from 'react';
 import { Button, Tree, Popconfirm, Input } from 'antd';
 import { PlusOutlined, DeleteOutlined, EditOutlined, SearchOutlined, RollbackOutlined } from '@ant-design/icons';
@@ -85,8 +86,7 @@ const SidebarDirectory = memo(function SidebarDirectory({
     if (!filterKeyword.trim()) return treeData;
     const kw = filterKeyword.trim().toLowerCase();
     return treeData.filter((node) =>
-      String(node.title || '').toLowerCase().includes(kw) ||
-      String(node.rawTitle || '').toLowerCase().includes(kw)
+      searchMatch([String(node.title || ''), String(node.rawTitle || '')], kw)
     );
   }, [treeData, filterKeyword]);
 

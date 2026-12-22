@@ -36,9 +36,6 @@ export const ROUTE_PATHS: readonly string[] = [
   '/read/:bookId',
   '/cover',
   '/market',
-  /* 漫剧工坊 */
-  '/creative/drama',
-  '/creative/drama/:projectId',
   /* 梗库（含 V3 五个一级区域与详情） */
   '/trope-library',
   '/meme2',
@@ -60,6 +57,7 @@ export const ROUTE_PATHS: readonly string[] = [
   '/ranking',
   '/ranking/insight',
   '/ranking/cross-platform',
+  '/ranking/search',
   '/bookshelf/rag',
   '/bookshelf/downloaded/:bookId',
   /* 系统设置与手机访问 */

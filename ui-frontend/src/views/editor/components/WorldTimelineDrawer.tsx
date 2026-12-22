@@ -1,3 +1,4 @@
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Tabs,
@@ -1035,7 +1036,7 @@ export const WorldTimelineDrawer: React.FC<WorldTimelineDrawerProps> = ({
                         size="small"
                         allowClear
                         showSearch
-                        optionFilterProp="label"
+                        filterOption={pinyinFilterOption}
                         value={causedByDraft || undefined}
                         onChange={(v) => setCausedByDraft(v || '')}
                         placeholder="这件事是被哪件事引起的（可空，因果链页签据此连线）"

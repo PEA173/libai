@@ -642,7 +642,9 @@ async def _fts_keyword_ids(db: aiosqlite.Connection, keyword: str, limit: int = 
     except Exception as e:
         logger.warning("[灵感箱] FTS 检索失败（走 LIKE 兜底）: %s", e)
 
-    if ids:
+    from app.services.pinyin_search import is_latin_query
+    latin_kw = is_latin_query(keyword)
+    if ids and not latin_kw:
         return ids
     # LIKE 兜底：FTS 无命中时（含 trigram 盲区短词）按整词子串匹配；
     # 多词（空格分隔）每词都须命中（AND），不再 2 字窗口 OR 扩大误召回。
@@ -664,6 +666,23 @@ async def _fts_keyword_ids(db: aiosqlite.Connection, keyword: str, limit: int = 
         ids |= {row["id"] for row in await cur.fetchall()}
     except Exception as e:
         logger.warning("[灵感箱] LIKE 兜底失败: %s", e)
+    if latin_kw:
+        # 拼音搜：标题/备注/证据正文全拼+首字母+多音字，与字面命中取并集
+        try:
+            from app.services.pinyin_search import pinyin_any_match
+            cur = await db.execute(
+                "SELECT o.id, o.title, o.user_note, "
+                "(SELECT group_concat(e.raw_text, ' ') FROM inspiration_evidence e "
+                " WHERE e.inspiration_id = o.id) AS evidence_text "
+                "FROM inspiration_objects o"
+            )
+            rows = [dict(r) for r in await cur.fetchall()]
+            def _scan(rows=rows):
+                return {r["id"] for r in rows if pinyin_any_match(
+                    [r.get("title"), r.get("user_note"), r.get("evidence_text")], keyword)}
+            ids |= await asyncio.to_thread(_scan)
+        except Exception as e:
+            logger.warning("[灵感箱] 拼音检索失败: %s", e)
     return ids
 
 

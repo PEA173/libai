@@ -591,9 +591,11 @@ class FanqieAppClient:
                         "score": str(it.get("score") or ""),
                         "cover_url": normalize_cover_url(it.get("thumb_url") or ""),
                         "abstract": it.get("abstract") or "",
-                        "word_count": 0,
-                        "read_count": 0,
-                        "chapter_count": 0,
+                        # 搜索接口若下发字数/在读就映射（不同版本字段名不一）；
+                        # 没下发保持 0，由搜索层走详情接口补齐，补不到前端明示源站未提供
+                        "word_count": int(it.get("word_number") or it.get("word_count") or 0) if str(it.get("word_number") or it.get("word_count") or "").isdigit() else 0,
+                        "read_count": int(it.get("read_count") or 0) if str(it.get("read_count") or "").isdigit() else 0,
+                        "chapter_count": int(it.get("chapter_count") or 0) if str(it.get("chapter_count") or "").isdigit() else 0,
                         "offline_available": False,
                     }
                     # 若宿主机离线库已缓存该书，顺手补齐精确字数/在读/章数/评分/封面

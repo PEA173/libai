@@ -17,6 +17,7 @@ import aiosqlite
 import httpx
 from urllib.parse import quote
 
+from app.services.pinyin_search import is_latin_query, pinyin_match_tokens, pinyin_tokens
 from app.services.crawler_simple import crawler_manager
 from app.services.author_profile_service import AuthorProfileService, weight_to_tier
 from app.services.fanqie_browser_proxy import fanqie_browser_proxy
@@ -147,11 +148,45 @@ async def _fetch_author_cache(db: aiosqlite.Connection, author_name: str, platfo
     return None
 
 
+# 榜单拼音索引缓存：按 crawler.db 文件指纹+平台缓存预计算 token，
+# 榜单同步改库后指纹变化自动重建；几千行量级扫描毫秒级。
+_PINYIN_INDEX: dict = {}
+
+_RANKING_COLS = """book_id, name, author, category, sub_category, words, status,
+                   platform, heat, cover_url, description, rank, rank_type, gender,
+                   weekly_clicks, collection_count, updated_at, last_chapter_title"""
+
+
+async def _pinyin_index(db: aiosqlite.Connection, platform: str) -> list:
+    try:
+        st = CRAWLER_DB_PATH.stat()
+        fingerprint = (st.st_mtime_ns, st.st_size, platform)
+    except OSError:
+        fingerprint = (0, 0, platform)
+    cached = _PINYIN_INDEX.get("entry")
+    if cached and cached[0] == fingerprint:
+        return cached[1]
+    entries = []
+    rows = await db.execute(
+        f"SELECT {_RANKING_COLS} FROM ranking_books WHERE platform = ? ORDER BY heat DESC",
+        (platform,),
+    )
+    async for row in rows:
+        entries.append((
+            dict(row),
+            pinyin_tokens(row["name"] or ""),
+            pinyin_tokens(row["author"] or ""),
+        ))
+    _PINYIN_INDEX["entry"] = (fingerprint, entries)
+    return entries
+
+
 async def _search_local_db(query: str, platform: str, limit: int = 30) -> list[dict]:
     """
     第一轨：本地 crawler.db 模糊检索（抗反爬，<5ms）
 
-    支持模糊匹配：书名或作者名包含搜索词即可匹配。
+    支持模糊匹配：书名或作者名包含搜索词即可匹配；拉丁输入（拼音）
+    另走拼音索引补充：书名/作者全拼、首字母、多音字均可搜。
     """
     results = []
     seen_ids = set()
@@ -164,9 +199,7 @@ async def _search_local_db(query: str, platform: str, limit: int = 30) -> list[d
             _esc = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             like_query = f"%{_esc}%"
             rows = await db.execute(
-                """SELECT book_id, name, author, category, sub_category, words, status,
-                          platform, heat, cover_url, description, rank, rank_type, gender,
-                          weekly_clicks, collection_count, updated_at, last_chapter_title
+                f"""SELECT {_RANKING_COLS}
                    FROM ranking_books
                    WHERE (name LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\') AND platform = ?
                    ORDER BY heat DESC
@@ -179,9 +212,36 @@ async def _search_local_db(query: str, platform: str, limit: int = 30) -> list[d
                     continue
                 seen_ids.add(bid)
                 results.append(_row_to_book_dict(row, "local_database"))
+
+            if is_latin_query(query) and len(results) < limit:
+                for row_dict, name_tokens, author_tokens in await _pinyin_index(db, platform):
+                    if len(results) >= limit:
+                        break
+                    bid = row_dict["book_id"]
+                    if bid in seen_ids:
+                        continue
+                    if pinyin_match_tokens(name_tokens, query) or pinyin_match_tokens(author_tokens, query):
+                        seen_ids.add(bid)
+                        results.append(_row_to_book_dict(row_dict, "local_database_pinyin"))
     except Exception as e:
         logger.error(f"本地数据库搜索失败，自动降级到纯爬虫模式: {e}")
     return results
+
+
+async def _resolve_pinyin_author(query: str, platform: str) -> str | None:
+    """拼音作者名 → 本地榜单真实作者名（按热度取最靠前命中作者）。"""
+    if not is_latin_query(query):
+        return None
+    try:
+        async with aiosqlite.connect(str(CRAWLER_DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            for row_dict, _name_tokens, author_tokens in await _pinyin_index(db, platform):
+                author = (row_dict.get("author") or "").strip()
+                if author and pinyin_match_tokens(author_tokens, query):
+                    return author
+    except Exception as e:
+        logger.warning(f"拼音作者解析失败 [{query}]: {e}")
+    return None
 
 
 # ============================================================
@@ -212,6 +272,83 @@ def _cache_put(key: str, data: dict):
 # ============================================================
 # API 端点
 # ============================================================
+
+
+# ── 搜索结果数据补齐 ──────────────────────────────────────────────
+# 番茄 App 搜索接口只给书名/作者/封面/简介/状态，字数与在读不下发
+# （2026-12-22 用户截图：19 条只有本地榜单那本有热度/字数，其余全 0）。
+# 对缺数据的远程书并发拉详情接口补齐，30 分钟缓存，整体限时；
+# 补不到保持 0，前端明示「源站未提供」，不写假数据。
+_DETAIL_CACHE: dict[str, tuple[float, dict]] = {}
+_DETAIL_TTL = 1800.0
+
+
+def _parse_read_count_text(text: str) -> int:
+    t = (text or "").strip()
+    try:
+        if "万" in t:
+            return int(float(t.split("万")[0]) * 10000)
+        digits = "".join(ch for ch in t if ch.isdigit())
+        return int(digits) if digits else 0
+    except (ValueError, TypeError):
+        return 0
+
+
+async def _enrich_missing_book_data(books: list[dict], limit: int = 20) -> None:
+    """给缺字数/热度的番茄书补详情数据（原地修改，失败静默保持原样）。"""
+    targets = [
+        b for b in books
+        if b.get("platform_book_id") and (not b.get("word_count") or not b.get("heat"))
+    ][:limit]
+    if not targets:
+        return
+    try:
+        from app.services.fanqie_app_client import fanqie_app_client
+    except Exception:
+        return
+    sem = asyncio.Semaphore(5)
+
+    async def _one(book: dict) -> None:
+        bid = str(book["platform_book_id"]).replace("fanqie_", "")
+        now = time.time()
+        cached = _DETAIL_CACHE.get(bid)
+        if cached and now - cached[0] < _DETAIL_TTL:
+            detail = cached[1]
+        else:
+            async with sem:
+                try:
+                    detail = await asyncio.wait_for(
+                        fanqie_app_client.get_book_detail_extended(bid), timeout=6.0
+                    )
+                except Exception:
+                    return
+            if detail and (detail.get("word_count") or detail.get("read_count_text")):
+                _DETAIL_CACHE[bid] = (now, detail)
+        if not detail:
+            return
+        if not book.get("word_count") and detail.get("word_count"):
+            book["word_count"] = int(detail["word_count"])
+        heat = _parse_read_count_text(detail.get("read_count_text") or "")
+        if not book.get("heat") and heat:
+            book["heat"] = heat
+            book["read_count"] = heat
+        if detail.get("status"):
+            book["status"] = detail["status"]
+        if (not book.get("category") or book.get("category") == "未知") and detail.get("category"):
+            book["category"] = detail["category"]
+        if not book.get("last_chapter_title") and detail.get("last_chapter_title"):
+            book["last_chapter_title"] = detail["last_chapter_title"]
+        if not book.get("chapter_count") and detail.get("chapter_count"):
+            book["chapter_count"] = int(detail["chapter_count"])
+        book["data_enriched"] = bool(book.get("word_count") or book.get("heat"))
+
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*[_one(b) for b in targets], return_exceptions=True),
+            timeout=10.0,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("[RankingSearch] 详情补齐超时，已补到的先用")
 
 @router.get("/search")
 async def search_ranking_books_and_authors(
@@ -250,13 +387,19 @@ async def search_ranking_books_and_authors(
             local_book_ids.add(_canon(book["platform_book_id"]))
             results.append(book)
 
+        # 拼音输入远程通道搜不到：本地拼音命中后拿最热命中书名去远程补全；
+        # 本地无命中才原样远程（英文书名等）。
+        remote_query = query
+        if is_latin_query(query) and local_books:
+            remote_query = _clean_book_dict(dict(local_books[0])).get("title") or query
+
         # 2. 主实时通道：番茄 App 端搜索协议（明文、零 PUA、无需浏览器）
         app_search_books: list[dict] = []
         if platform == "fanqie":
             try:
                 from app.services.fanqie_app_client import fanqie_app_client
                 raw_app_books = await asyncio.wait_for(
-                    fanqie_app_client.search_books(query, offset=0, limit=20),
+                    fanqie_app_client.search_books(remote_query, offset=0, limit=20),
                     timeout=8.0,
                 )
                 for b in raw_app_books:
@@ -294,7 +437,7 @@ async def search_ranking_books_and_authors(
             if skip_external:
                 return []
             try:
-                return await nyxz188_client.search_novels(query, novel_only=True)
+                return await nyxz188_client.search_novels(remote_query, novel_only=True)
             except Exception as e:
                 logger.warning(f"nyxz188 搜索降级: {e}")
                 return []
@@ -311,7 +454,7 @@ async def search_ranking_books_and_authors(
             if bid and bid not in local_book_ids:
                 book_title = (book.get("title") or "").strip()
                 book_author = (book.get("author") or "").strip()
-                if query in book_title or query in book_author:
+                if remote_query in book_title or remote_query in book_author:
                     results.append(book)
                     local_book_ids.add(bid)
 
@@ -338,6 +481,8 @@ async def search_ranking_books_and_authors(
         elif unique_authors:
             author_metadata = {a: {"calculated_weight": 1.0} for a in unique_authors}
 
+        if platform == "fanqie":
+            await _enrich_missing_book_data(results)
         response = {
             "success": True,
             "results": [_clean_book_dict(b) for b in results],
@@ -366,6 +511,19 @@ async def search_by_author(
         - books: [{title, author, platform_book_id, status, word_count, ...}]
     """
     try:
+        # 拼音作者名先解析成本地榜单真实作者名再走精确搜索；
+        # 解析不到直接明示未找到，不拿拼音去远程精确匹配白等。
+        if is_latin_query(author):
+            resolved = await _resolve_pinyin_author(author.strip(), platform)
+            if not resolved:
+                return {
+                    "success": True,
+                    "author_info": None,
+                    "books": [],
+                    "is_exact_match": False,
+                    "message": f"未找到作者「{author}」的精确匹配结果",
+                }
+            author = resolved
         # ===== 主通道：番茄 App 端协议（明文、无需浏览器；与 Fanqie Downloader 同源）=====
         app_channel_ok = False
         app_books: list[dict] = []
@@ -403,6 +561,7 @@ async def search_by_author(
                 "platform": platform,
                 "source": "fanqie_app",
             } for b in app_books]
+            await _enrich_missing_book_data(books)
             total_words = sum(b.get("word_count", 0) for b in books)
             completed_count = sum(1 for b in books if "完" in b["status"])
             author_info = {

@@ -78,15 +78,30 @@ async def list_sources(category: str = "", keyword: str = "", limit: int = 100):
         if category:
             sql += " AND category = ?"
             params.append(category)
-        if keyword:
+        from app.services.pinyin_search import is_latin_query, pinyin_any_match
+        latin_kw = bool(keyword) and is_latin_query(keyword)
+        if keyword and not latin_kw:
             sql += " AND (title LIKE ? OR author LIKE ? OR content LIKE ?)"
             kw = f"%{keyword}%"
             params += [kw, kw, kw]
-        sql += " ORDER BY updated_at DESC, id DESC LIMIT ?"
-        params.append(max(1, min(limit, 300)))
+        sql += " ORDER BY updated_at DESC, id DESC"
+        if latin_kw:
+            # 拼音搜需正文全文参与匹配，列表仍只回 200 字预览
+            sql = sql.replace("substr(content, 1, 200) AS content_preview",
+                              "substr(content, 1, 200) AS content_preview, content AS _full_content")
+        else:
+            sql += " LIMIT ?"
+            params.append(max(1, min(limit, 300)))
         async with db.execute(sql, params) as cursor:
             rows = await cursor.fetchall()
-        items = [_row_to_item(r) for r in rows]
+        if latin_kw:
+            rows = [r for r in rows if pinyin_any_match(
+                [r["title"], r["author"], r["_full_content"]], keyword)]
+            rows = rows[:max(1, min(limit, 300))]
+        items = []
+        for r in rows:
+            d = dict(r); d.pop("_full_content", None)
+            items.append(_row_to_item(d))
         return {"code": 0, "message": "success", "data": {"items": items, "total": len(items)}}
     except Exception as e:
         logger.error(f"学习来源列表查询失败: {e}", exc_info=True)

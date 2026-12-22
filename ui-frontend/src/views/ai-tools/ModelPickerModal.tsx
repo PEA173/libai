@@ -1,3 +1,4 @@
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal, Input, Button, Checkbox, Typography, theme,
@@ -161,10 +162,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const visible = useMemo(() => {
     const q = norm(query);
     if (!q) return rows;
-    return rows.filter(m => norm(m.id).includes(q)
-      || norm(m.name || '').includes(q)
-      || norm(m.provider || '').includes(q)
-      || norm(m.providerName || '').includes(q));
+    return rows.filter(m => searchMatch([m.id, m.name || '', m.provider || '', m.providerName || ''], q));
   }, [rows, query]);
 
   /** 当前可见模型包含的字母索引（A–Z，# 放末尾） */

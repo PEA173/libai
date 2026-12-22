@@ -25,6 +25,7 @@
  *   · 组内排序默认「最近活动」倒序，可切成「创建时间」倒序，选择记在 localStorage；
  *   · 搜索跨分组：命中谁就把谁显示在它自己的分组下，并把命中的字高亮。
  */
+import { searchMatch } from '@/utils/pinyinSearch';
 import React, { useState } from 'react';
 import type { ChatSession } from '../GlobalAIAssistant.types';
 import { formatSessionTime } from './chatSessionModel';
@@ -343,7 +344,7 @@ export const GlobalChatSessionList: React.FC<GlobalChatSessionListProps> = ({
   // 搜索按「用户看见的那个名字」匹配：按摘要标题搜得到，按首条消息也该搜得到
   const displayOf = (session: ChatSession) => sessionDisplayTitle(session);
   const visible = sessions.filter(
-    (s) => !keyword || displayOf(s).toLowerCase().includes(keyword),
+    (s) => !keyword || searchMatch(displayOf(s), keyword),
   );
   // 搜索态忽略折叠：命中结果被一个折叠着的组吃掉，等于搜索坏了
   const groupCollapsed = (key: SessionGroupKey) => !keyword && collapsedGroups.includes(key);

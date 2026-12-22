@@ -172,7 +172,7 @@ const CommandLine: React.FC<{ text: string }> = ({ text }) => (
  * 令牌只经后端加密存储，界面不回显。
  */
 const GITHUB_AUTH_LABEL: Record<string, string> = {
-  oauth: '设备码登录', pat: '令牌（PAT）', gh: '本机 gh CLI',
+  oauth: '账号授权登录', pat: '令牌（PAT）', gh: '本机 gh CLI',
 };
 
 const GitHubPluginCard: React.FC = () => {
@@ -368,6 +368,14 @@ const GitHubPluginCard: React.FC = () => {
                 >
                   <Button size="small" type="text" danger style={{ padding: 0 }} loading={busy === 'disconnect'}>断开连接</Button>
                 </Popconfirm>
+                {' · '}
+                <a href="https://github.com/settings/applications" target="_blank" rel="noreferrer"
+                  style={{ fontSize: 12 }}>在 GitHub 撤销授权</a>
+                {status?.needsReconnect && (
+                  <div style={{ color: 'var(--ds-error)', marginTop: 4 }}>
+                    登录已过期且自动刷新失败：请先断开，再重新连接账号。
+                  </div>
+                )}
               </div>
             ) : (
               <div style={{ color: 'var(--ds-text-secondary)' }}>还没连接账号。连接后助手才能查仓库、Issues、PR 并同步稿件；写操作每次都会先问你确认。</div>
@@ -391,14 +399,21 @@ const GitHubPluginCard: React.FC = () => {
                   {device ? (
                     <div style={{ lineHeight: 1.8 }}>
                       打开 <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a>
-                      {' '}输入代码 <Text code style={{ fontSize: 15 }}>{device.userCode}</Text>，授权后这里自动完成连接。
+                      {' '}输入代码 <Text code style={{ fontSize: 15 }}>{device.userCode}</Text> 并点授权，授权后这里自动完成连接（代码 15 分钟内有效）。
                     </div>
                   ) : (
+                    <>
                     <Button type="primary" size="large" block loading={busy === 'device'} data-testid="github-one-click"
                       onClick={async () => {
                         const res = await run('device', () => githubPluginApi.deviceStart());
                         if (res?.data?.userCode) setDevice(res.data);
-                      }}>一键连接（设备码授权）</Button>
+                      }}>连接 GitHub 账号</Button>
+                    <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, marginTop: 6, lineHeight: 1.7 }}>
+                      点了会给一个 8 位代码，在打开的 GitHub 页面输入并授权即可，不用建令牌。
+                      授权范围是你的全部仓库读写（GitHub 授权页会明示）；写操作每次都会先问你确认。
+                      只想授权单个仓库的，在高级连接方式里用令牌。
+                    </div>
+                    </>
                   )}
                 </div>
               ) : (
@@ -431,9 +446,8 @@ const GitHubPluginCard: React.FC = () => {
                     <div>
                       <div style={{ fontWeight: 600, marginBottom: 4 }}>自备 OAuth App（一般不用）</div>
                       <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, lineHeight: 1.7, marginBottom: 6 }}>
-                        {oauthReady
-                          ? '已配置设备码登录，上面的主按钮即可用；这里可更换 client_id。'
-                          : '只有你自己注册了 GitHub OAuth App 并开启 Device Flow 时才需要填，普通连接不用管这里。'}
+                        已内置梨白的 OAuth App，上面的主按钮直接可用；只有你想换成自己注册的
+                        OAuth App 时才在这里填 client_id，普通连接不用管。
                       </div>
                       <Space.Compact style={{ width: '100%' }}>
                         <Input value={clientId} onChange={(e) => setClientId(e.target.value)}

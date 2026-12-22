@@ -1,3 +1,4 @@
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import React, { useEffect, useState } from 'react';
 import {
   Card, Form, Input, Select, Button, Space, Typography, Tag,
@@ -241,8 +242,7 @@ const MemeApplyV3: React.FC = () => {
             onChange={setMemeId}
             placeholder="选择或搜索梗"
             options={memeOptions}
-            filterOption={(input, o) => (o?.label ?? '').toLowerCase().includes(input.toLowerCase())}
-            optionFilterProp="label"
+            filterOption={pinyinFilterOption}
           />
         </Form.Item>
 
@@ -257,7 +257,7 @@ const MemeApplyV3: React.FC = () => {
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           <Form.Item label="作品（落地写正文必填）">
             <Select showSearch allowClear value={work.workId || undefined} options={novelOptions}
-              placeholder="选择你的作品" optionFilterProp="label"
+              placeholder="选择你的作品" filterOption={pinyinFilterOption}
               onChange={(v) => { set('workId')(v ?? ''); setLandTarget((t) => ({ ...t, chapterId: '' })); }} />
           </Form.Item>
           <Form.Item label="作品标题"><Input value={work.workTitle} onChange={(e) => set('workTitle')(e.target.value)} /></Form.Item>
@@ -366,7 +366,7 @@ const MemeApplyV3: React.FC = () => {
           </Divider>
           <Space wrap>
             <Select size="small" placeholder="选择章节（选了才写正文）" style={{ width: 220 }} allowClear showSearch
-              options={chapterOptions} optionFilterProp="label"
+              options={chapterOptions} filterOption={pinyinFilterOption}
               value={landTarget.chapterId || undefined}
               onChange={(v) => setLandTarget((p) => ({ ...p, chapterId: v ?? '' }))} />
             <Input size="small" placeholder="大纲节点ID（可选）" style={{ width: 140 }}

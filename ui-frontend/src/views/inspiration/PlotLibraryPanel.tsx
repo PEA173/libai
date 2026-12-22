@@ -3,6 +3,7 @@
 * 入口按卡文类型（没冲突/没爽点/没过渡/人物没事干），可按题材/功能标签筛选搜索；
 * 组合器跨类抽 2-3 张卡强制加一条限制条件。点卡片送进 AI 对话上下文（预填不自动发送）。
 */
+import { pinyinFilterOption } from '@/utils/pinyinSearch';
 import { useMemo, useState} from 'react';
 import { Alert, Button, Card, Empty, Input, Segmented, Select, Space, Tag, Typography, message} from 'antd';
 import { MergeCellsOutlined, RobotOutlined, SearchOutlined} from '@ant-design/icons';
@@ -163,6 +164,7 @@ options={PLOT_GENRES.map((g) => ({ value: g.id, label: `${g.name}（${g.audience
 <Select
 allowClear
 showSearch
+filterOption={pinyinFilterOption}
 placeholder="按功能标签"
 style={{ width: 150}}
 value={func}
