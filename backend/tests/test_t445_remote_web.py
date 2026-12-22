@@ -21,6 +21,7 @@ def dist_dir(tmp_path, monkeypatch):
     raw = (root / "assets" / "app-1a2b3c4d.js").read_bytes()
     (root / "assets" / "app-1a2b3c4d.js.gz").write_bytes(gzip.compress(raw))
     (root / "favicon.svg").write_text("<svg/>", encoding="utf-8")
+    (root / "logo.png").write_bytes(b"\x89PNG-fake-logo")
     monkeypatch.setenv("LZH_WEB_DIST", str(root))
     monkeypatch.delenv("LZH_WEB_STATIC", raising=False)
     return root
@@ -75,6 +76,19 @@ def test_hashed_asset_is_immutable(client):
     assert res.status_code == 200
     assert "immutable" in res.headers["cache-control"]
     assert "javascript" in res.headers["content-type"]
+
+
+def test_unhashed_public_asset_revalidates_every_time(client):
+    # logo.png/favicon 这类无哈希公共文件升级会换内容：必须 no-cache 每次校验，
+    # 不能给 max-age（2026-12-22 安装版升级后旧 logo 继续显示的根因）。
+    for path in ("/logo.png", "/favicon.svg"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert res.headers["cache-control"] == "no-cache"
+        etag = res.headers.get("etag")
+        assert etag
+        again = client.get(path, headers={"if-none-match": etag})
+        assert again.status_code == 304
 
 
 def test_precompressed_gzip_variant_served(client):

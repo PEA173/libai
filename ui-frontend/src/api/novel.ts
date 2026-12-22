@@ -1078,6 +1078,7 @@ export const novelApi = {
       model?: string;
       provider?: string;
       maxConcurrency?: number;
+      signal?: AbortSignal;
     },
   ) => {
     const resp: any = await aiClient.post(`/novel/${novelId}/auto-complete/deep-extract`, {
@@ -1086,7 +1087,7 @@ export const novelApi = {
       model: params.model,
       provider: params.provider,
       max_concurrency: params.maxConcurrency ?? 2,
-    });
+    }, { signal: params.signal });
     return unwrapData<any>(resp);
   },
 

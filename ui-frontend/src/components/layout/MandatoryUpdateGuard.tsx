@@ -15,8 +15,10 @@
  *    签名校验在后端）；用户手动点检查更新时，整包查完无新版也顺带查补丁。
  * 5. 补丁已应用：同一位置变「补丁已应用 · 重启生效」胶囊，悬停看版本号与更新说明，
  *    点击只提示、不强制重启；查到未应用：变可点击的「应用补丁」胶囊；
- *    失败：message.warning 明示中文原因 + 「重试补丁」胶囊，不静默、不假成功；
- *    补丁已是最新：不打扰（手动检查时与整包合并提示「已是最新」）。
+ *    手动查失败：message.warning 明示中文原因 + 「重试补丁」胶囊，不静默、不假成功；
+ *    自动查失败（如网络慢超时）：不弹警告、不常驻重试胶囊吓人，下一轮整包
+ *    轮询（约 2 分钟）自动再查；补丁已是最新/暂无补丁：不打扰
+ *    （手动检查时与整包合并提示「已是最新」）。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntdApp, Popover, Tooltip } from 'antd';
@@ -56,6 +58,7 @@ interface HotPatchState {
   needsRestart?: boolean;
   currentVersion?: string;
   effectiveVersion?: string;
+  retryable?: boolean;
 }
 
 interface HotPatchResponseData {
@@ -68,6 +71,8 @@ interface HotPatchResponseData {
   current_version?: string;
   effective_version?: string;
   applied_patch_version?: string;
+  /** 网络类失败：稍后自动再试即可，与真失败区分 */
+  retryable?: boolean;
 }
 
 interface HotPatchResponse {
@@ -98,6 +103,7 @@ function normalizeHotPatch(data: HotPatchResponseData | undefined, fallbackMessa
     needsRestart: data.needs_restart,
     currentVersion: data.current_version || undefined,
     effectiveVersion: data.effective_version || undefined,
+    retryable: data.retryable,
   };
 }
 
@@ -105,6 +111,38 @@ function normalizeHotPatch(data: HotPatchResponseData | undefined, fallbackMessa
 function formatPatchVersion(version?: string): string {
   if (!version) return '';
   return /^\d/.test(version) ? `v${version}` : version;
+}
+
+/**
+ * 更新类错误文案兜底中文化：整包/补丁任何一层漏出英文原文
+ * （timed out、net::ERR_* 等）都不许原样甩给用户。
+ */
+function friendlyUpdateError(raw: string | undefined, fallback: string): string {
+  const msg = String(raw || '').trim();
+  if (!msg) return fallback;
+  const lower = msg.toLowerCase();
+  if (lower.includes('timed_out') || lower.includes('etimedout') || lower.includes('timeout') || lower.includes('timed out')) {
+    return '连接更新服务器超时：网络慢，稍后会自动再试';
+  }
+  if (lower.includes('err_connection_closed') || lower.includes('err_connection_reset') || lower.includes('econnreset') || lower.includes('socket hang up')) {
+    return '更新下载中途网络断开，请检查网络或代理后点击重试';
+  }
+  if (lower.includes('err_internet_disconnected') || lower.includes('err_name_not_resolved') || lower.includes('enotfound') || lower.includes('err_network_changed')) {
+    return '当前网络不可用，请检查网络连接后点击重试';
+  }
+  if (lower.includes('err_proxy_') || lower.includes('err_tunnel_')) {
+    return '网络代理连接失败，请检查代理设置后点击重试';
+  }
+  if (lower.includes('enospc') || lower.includes('no space')) {
+    return '磁盘空间不足，请清理空间后点击重试';
+  }
+  if (lower.includes('eacces') || lower.includes('eperm') || lower.includes('ebusy')) {
+    return '更新文件写入受限，请关闭杀毒拦截或稍后重试';
+  }
+  if (/[一-鿿]/.test(msg) && !/net::err_/i.test(msg)) {
+    return msg;
+  }
+  return fallback;
 }
 
 function getUpdaterShell(): UpdaterShellBridge | undefined {
@@ -245,7 +283,11 @@ export const MandatoryUpdateGuard: React.FC = () => {
     if (metaFetchedRef.current) return;
     metaFetchedRef.current = true;
     try {
-      const resp = await fetch(`${UPDATE_PROXY_BASE}/latest-meta`, { cache: 'no-store' });
+      // 只读更新日志，15 秒拿不到就放弃（失败静默，不影响更新本身）
+      const resp = await fetch(`${UPDATE_PROXY_BASE}/latest-meta`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15_000),
+      });
       if (!resp.ok) return;
       const data = await resp.json() as { version?: string; releaseNotes?: string; notes?: string; publishedAt?: string };
       const notesText = data.releaseNotes || data.notes || '';
@@ -276,25 +318,44 @@ export const MandatoryUpdateGuard: React.FC = () => {
     hotAutoCheckedRef.current = true;
     hotCheckingRef.current = true;
     setHotChecking(true);
+    // 失败呈现分档：自动查遇网络类失败（超时/连不上）不弹警告、不常驻
+    // 「重试补丁」胶囊吓人，放开自动标记等下一轮整包轮询自动再查，
+    // 也不冲掉已有状态（如已应用待重启胶囊）；手动查、或验签/应用等
+    // 真失败才明示中文原因 + 常驻重试入口。
+    const handleHotError = (rawMsg: string | undefined, data?: HotPatchResponseData) => {
+      const errMsg = friendlyUpdateError(rawMsg, '补丁检查失败，请稍后重试');
+      if (!manual && data?.retryable === true) {
+        hotAutoCheckedRef.current = false;
+        console.warn('[AutoUpdate] 补丁自动检查失败，稍后自动再试:', errMsg);
+        return;
+      }
+      applyHotPatchState({
+        stage: 'error',
+        message: errMsg,
+        version: data?.version || data?.applied_patch_version || undefined,
+        currentVersion: data?.current_version || undefined,
+        effectiveVersion: data?.effective_version || undefined,
+        retryable: data?.retryable,
+      });
+      message.warning(errMsg);
+    };
     try {
       const resp = await fetch('/api/settings/update/hot-check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apply: true }),
+        // 后端最坏：查 meta 60s×2 次 + 下载 120s，前端兜底 5 分钟防本地服务卡死
+        signal: AbortSignal.timeout(300_000),
       });
       const payload = (await resp.json().catch(() => null)) as HotPatchResponse | null;
       const data = payload?.data;
       const normalized = normalizeHotPatch(data, payload?.message);
       if (!resp.ok || payload?.success === false || !normalized) {
-        const errMsg = data?.message || payload?.message || '补丁检查失败，请稍后重试';
-        applyHotPatchState({
-          stage: 'error',
-          message: errMsg,
-          version: data?.version || data?.applied_patch_version || undefined,
-          currentVersion: data?.current_version || undefined,
-          effectiveVersion: data?.effective_version || undefined,
-        });
-        message.warning(errMsg);
+        handleHotError(data?.message || payload?.message, data);
+        return;
+      }
+      if (normalized.stage === 'error') {
+        handleHotError(normalized.message, data);
         return;
       }
       const prev = hotPatchRef.current;
@@ -317,8 +378,6 @@ export const MandatoryUpdateGuard: React.FC = () => {
         if (manual) {
           message.warning(normalized.message || '补丁与当前版本不兼容，已跳过');
         }
-      } else if (normalized.stage === 'error') {
-        message.warning(normalized.message || '补丁检查失败，请稍后重试');
       } else if (normalized.stage === 'up-to-date' && manual) {
         // 与整包手动检查合并成一条「已是最新」，不各弹一条
         const verLabel = normalized.effectiveVersion
@@ -328,9 +387,13 @@ export const MandatoryUpdateGuard: React.FC = () => {
       }
     } catch (err) {
       console.warn('[AutoUpdate] 补丁检查异常:', err);
-      const errMsg = '补丁检查失败：无法连接本地服务，请稍后重试';
-      applyHotPatchState({ stage: 'error', message: errMsg });
-      message.warning(errMsg);
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+      handleHotError(
+        isTimeout
+          ? '查补丁超时：网络慢，稍后会自动再试'
+          : '补丁检查失败：无法连接本地服务，稍后会自动再试',
+        { retryable: true },
+      );
     } finally {
       hotCheckingRef.current = false;
       setHotChecking(false);
@@ -345,7 +408,11 @@ export const MandatoryUpdateGuard: React.FC = () => {
    */
   const fetchHotStatus = useCallback(async () => {
     try {
-      const resp = await fetch('/api/settings/update/hot-status', { cache: 'no-store' });
+      // 本地读状态、不联网，10 秒兜底防本地服务卡死拖住启动
+      const resp = await fetch('/api/settings/update/hot-status', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      });
       if (!resp.ok) return;
       const payload = (await resp.json().catch(() => null)) as HotPatchResponse | null;
       if (!payload || payload.success === false) return;
@@ -387,7 +454,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
       const res = await shell.updaterCheck();
       if (res && !res.ok) {
         manualCheckRef.current = false;
-        const errMsg = res.error || '检查更新失败，请稍后重试';
+        const errMsg = friendlyUpdateError(res.error, '检查更新失败，请稍后重试');
         const nextStage: UpdaterStatusPayload['stage'] = hasUpdateRef.current ? 'error' : 'idle';
         stageRef.current = nextStage;
         setStatus(hasUpdateRef.current ? { stage: 'error', message: errMsg } : { stage: 'idle' });
@@ -467,7 +534,10 @@ export const MandatoryUpdateGuard: React.FC = () => {
         if (payload.persistent) {
           hasUpdateRef.current = true;
           setHasUpdate(true);
-          message.error(payload.message || '上次自动更新未能完成，请点击重试重新安装', 6);
+          message.error(
+            friendlyUpdateError(payload.message, '上次自动更新未能完成，请点击重试重新安装'),
+            6,
+          );
         } else if (manualCheckRef.current) {
           manualCheckRef.current = false;
           message.warning('检查更新失败，请稍后重试');
@@ -768,7 +838,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
               .then((res) => {
                 if (res && !res.ok) {
                   setInstalling(false);
-                  message.warning(res.error || '启动安装失败，请稍后重试');
+                  message.warning(friendlyUpdateError(res.error, '启动安装失败，请稍后重试'));
                 }
               })
               .catch((err) => {
@@ -813,20 +883,10 @@ export const MandatoryUpdateGuard: React.FC = () => {
         </Tooltip>
       );
     }
-    const rawMsg = String(status.message || '').trim();
-    const lowerMsg = rawMsg.toLowerCase();
-    let friendlyError = '更新下载失败，请检查网络后点击重试';
-    if (lowerMsg.includes('err_connection_closed') || lowerMsg.includes('err_connection_reset') || lowerMsg.includes('econnreset') || lowerMsg.includes('socket hang up')) {
-      friendlyError = '更新下载中途网络断开，请检查网络或代理后点击重试';
-    } else if (lowerMsg.includes('timed_out') || lowerMsg.includes('etimedout') || lowerMsg.includes('timeout')) {
-      friendlyError = '连接更新服务器超时，请稍后点击重试';
-    } else if (lowerMsg.includes('err_internet_disconnected') || lowerMsg.includes('err_name_not_resolved') || lowerMsg.includes('enotfound')) {
-      friendlyError = '当前网络不可用，请检查网络连接后点击重试';
-    } else if (lowerMsg.includes('err_proxy_') || lowerMsg.includes('err_tunnel_')) {
-      friendlyError = '网络代理连接失败，请检查代理设置后点击重试';
-    } else if (rawMsg && /[\u4e00-\u9fff]/.test(rawMsg) && !/net::err_/i.test(rawMsg)) {
-      friendlyError = rawMsg;
-    }
+    const friendlyError = friendlyUpdateError(
+      status.message,
+      '更新下载失败，请检查网络后点击重试',
+    );
     return (
       <Tooltip title={friendlyError} placement="bottomRight">
         <button

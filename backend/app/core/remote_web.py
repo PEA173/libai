@@ -6,7 +6,9 @@ backend/app/core/remote_web.py — 公网远程访问的生产装配（T-445）
 交给后端托管，使「一个端口 + 一条隧道 + 一套缓存」成立：
 
 1. 静态资源命中内容哈希 → `Cache-Control: immutable`，二次访问零请求体；
-2. index.html 不缓存，保证发版即生效；
+2. index.html 不缓存，保证发版即生效；无哈希公共文件（logo.png、favicon 等）
+   `no-cache` 每次用 ETag 校验，升级换图不用手动清缓存就能看到新图
+   （2026-12-22 修复：原 max-age=3600 让安装版升级后旧 logo 在缓存有效期内继续显示）；
 3. 构建期预压缩产物（dist 内同名 `*.br` / `*.gz`）优先直发，避免每个请求现压缩
    （brotli 由 vite 构建期的 node:zlib 生成，后端不需要第三方依赖）；
 4. SPA 深链（/bookshelf/1 之类）回退到 index.html；
@@ -23,6 +25,7 @@ backend/app/core/remote_web.py — 公网远程访问的生产装配（T-445）
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import mimetypes
 import os
@@ -31,7 +34,7 @@ from pathlib import Path
 from typing import Optional
 
 from starlette.datastructures import Headers, MutableHeaders
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
@@ -99,7 +102,10 @@ _HASHED_ASSET = re.compile(r"-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|svg|pn
 
 NO_STORE = "no-store, no-cache, must-revalidate"
 IMMUTABLE = "public, max-age=31536000, immutable"
-SHORT_LIVED = "public, max-age=3600"
+# 无哈希公共文件（public/ 直拷的 logo.png、favicon、平台图标等）：文件名不变、内容会随
+# 版本变，必须每次校验。no-cache = 可存但用前必校验，ETag 命中走 304，本地托管代价可忽略；
+# 给 max-age 会让升级后旧图在有效期内继续显示（2026-12-22 实测翻车）。
+REVALIDATE = "no-cache"
 
 # Windows 上注册表里的 MIME 映射不可靠（.js 常被映射成 text/plain），显式兜底
 _EXPLICIT_TYPES = {
@@ -133,7 +139,7 @@ def _cache_policy(rel_path: str) -> str:
         return NO_STORE
     if _HASHED_ASSET.search(name):
         return IMMUTABLE
-    return SHORT_LIVED
+    return REVALIDATE
 
 
 def _pick_encoding(path: Path, accept_encoding: str) -> tuple[Path, str]:
@@ -206,6 +212,25 @@ class StaticSiteMiddleware:
         rel = target.relative_to(self.dist_dir).as_posix()
         variant, encoding = _pick_encoding(target, headers.get("accept-encoding", ""))
         response_headers = {"Cache-Control": _cache_policy(rel)}
+
+        # 条件请求：FileResponse 只发 ETag 不处理 If-None-Match，不补这段
+        # no-cache 的无哈希文件每次都要全量重下。ETag 公式与 FileResponse 一致。
+        try:
+            stat = variant.stat()
+        except OSError:
+            stat = None
+        if stat is not None:
+            etag = '"' + hashlib.md5(
+                f"{stat.st_mtime}-{stat.st_size}".encode(), usedforsecurity=False
+            ).hexdigest() + '"'
+            inm = headers.get("if-none-match", "")
+            candidates = [t.strip().removeprefix("W/") for t in inm.split(",") if t.strip()]
+            if etag in candidates or "*" in candidates:
+                not_modified = {"Cache-Control": response_headers["Cache-Control"], "ETag": etag}
+                if encoding:
+                    not_modified["Vary"] = "Accept-Encoding"
+                await Response(status_code=304, headers=not_modified)(scope, receive, send)
+                return
         if encoding:
             response_headers["Content-Encoding"] = encoding
             response_headers["Vary"] = "Accept-Encoding"

@@ -14,6 +14,7 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -540,6 +541,14 @@ def hotpatch_status() -> Dict[str, Any]:
 
 _DEFAULT_PROXY_BASE = "https://libai-feedback.915376513.workers.dev/updates"
 _MAX_PATCH_BYTES = 200 * 1024 * 1024
+# 查补丁元信息超时/重试：整包检查是多节点并发探测+失败换节点，补丁只有一个
+# Worker 节点，口径不能比整包苛刻——给足 60 秒，网络失败自动重试 1 次。
+# （2026-12-22 实测：服务器 1 秒内回 404，用户本机到 workers.dev 慢，
+# 旧口径单次 20 秒直接 timed out 并把英文甩给用户。）
+_HOT_META_TIMEOUT = 60.0
+_HOT_META_ATTEMPTS = 2
+_HOT_META_RETRY_DELAY = 2.0
+_HOT_DOWNLOAD_TIMEOUT = 120.0
 
 
 def _hot_meta_url() -> str:
@@ -570,6 +579,54 @@ def _resolve_download_url(meta: Dict[str, Any], meta_url: str) -> str:
     return url
 
 
+def _friendly_hotpatch_network_error(err: Exception, phase: str) -> str:
+    """网络异常翻成大白话中文，绝不把 httpx 英文原文（timed out 等）甩给用户。
+
+    phase: "meta"（查补丁）/ "download"（下补丁）。原始异常只进日志。
+    """
+    import httpx
+
+    if isinstance(err, httpx.TimeoutException):
+        if phase == "download":
+            return "补丁下载超时：网络慢，请稍后重试"
+        return "查补丁超时：网络慢，已自动重试一次仍未连上，稍后会自动再试"
+    if isinstance(err, httpx.TransportError):
+        if phase == "download":
+            return "补丁下载失败：连不上更新服务器，请检查网络后重试"
+        return "查补丁失败：连不上更新服务器，请检查网络，稍后会自动再试"
+    if phase == "download":
+        return "补丁下载失败：网络异常，请稍后重试"
+    return "查补丁失败：网络异常，稍后会自动再试"
+
+
+def _fetch_hot_meta(meta_url: str):
+    """查 hot-meta：60 秒超时，网络失败/服务器 5xx 自动重试 1 次。
+
+    404 是正常应答（暂无补丁），不重试、不算失败，直接返回给调用方区分。
+    """
+    import httpx
+
+    last_err: Optional[Exception] = None
+    for attempt in range(_HOT_META_ATTEMPTS):
+        try:
+            with httpx.Client(timeout=_HOT_META_TIMEOUT,
+                              follow_redirects=True) as client:
+                resp = client.get(meta_url, headers={"Cache-Control": "no-cache"})
+            if resp.status_code >= 500 and attempt + 1 < _HOT_META_ATTEMPTS:
+                logger.warning("[HotPatch] 查补丁服务器返回 %s，自动重试",
+                               resp.status_code)
+                time.sleep(_HOT_META_RETRY_DELAY)
+                continue
+            return resp
+        except httpx.TransportError as err:  # 含超时/连接失败
+            last_err = err
+            if attempt + 1 < _HOT_META_ATTEMPTS:
+                logger.warning("[HotPatch] 查补丁网络失败（%s），自动重试", err)
+                time.sleep(_HOT_META_RETRY_DELAY)
+    assert last_err is not None
+    raise last_err
+
+
 def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
     """查 Worker hot-meta → 兼容判断 → 下载 → sha256 → 验签 → 应用。
 
@@ -589,19 +646,24 @@ def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
         "message": "",
         "needs_restart": status["needs_restart"],
     }
+    phase = "meta"
     try:
         import httpx
 
         meta_url = _hot_meta_url()
-        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-            resp = client.get(meta_url, headers={"Cache-Control": "no-cache"})
+        resp = _fetch_hot_meta(meta_url)
         if resp.status_code == 404:
             result.update(stage="up-to-date", message="暂无热更新补丁")
             return result
         if resp.status_code != 200:
-            result.update(message=f"查补丁失败：更新服务器返回 {resp.status_code}")
+            result.update(
+                message=f"查补丁失败：更新服务器暂时不可用（{resp.status_code}），稍后会自动再试",
+                retryable=True)
             return result
-        meta = resp.json()
+        try:
+            meta = resp.json()
+        except ValueError:
+            meta = None
         if not isinstance(meta, dict) or not meta.get("version"):
             result.update(message="查补丁失败：补丁元信息无效")
             return result
@@ -631,11 +693,13 @@ def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
             result.update(message="补丁元信息缺少 sha256，拒绝下载")
             return result
 
+        phase = "download"
         root = hotpatch_install_root()
         tmp_dir = Path(tempfile.mkdtemp(prefix="lzh_hotpatch_"))
         bundle_path = tmp_dir / "patch.lzhupd"
         try:
-            with httpx.Client(timeout=120.0, follow_redirects=True) as client:
+            with httpx.Client(timeout=_HOT_DOWNLOAD_TIMEOUT,
+                              follow_redirects=True) as client:
                 with client.stream("GET", download_url) as dl:
                     if dl.status_code != 200:
                         result.update(message=f"补丁下载失败：服务器返回 {dl.status_code}")
@@ -684,6 +748,9 @@ def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
         result.update(message=f"补丁应用失败：{err}")
         return result
     except Exception as err:  # noqa: BLE001 - 网络等异常如实报，不静默
-        logger.warning("[HotPatch] 查/应用补丁异常: %s", err)
-        result.update(message=f"查补丁失败：{err}")
+        # 原始异常（含英文 timed out 等）只进日志，给用户大白话中文；
+        # retryable 让前端区分「网络问题稍后自动再试」与真失败。
+        logger.warning("[HotPatch] 查/应用补丁异常(phase=%s): %s", phase, err)
+        result.update(message=_friendly_hotpatch_network_error(err, phase),
+                      retryable=True)
         return result

@@ -213,3 +213,95 @@ def test_overlay_loader_loads_patched_module(tmp_path):
             f for f in sys.meta_path
             if f.__class__.__name__ != "_OverlayFinder"
         ]
+
+
+# ── 查补丁超时/重试/文案（2026-12-22 安装版截图：查补丁失败：timed out）──
+
+class _FakeMetaResponse:
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+    def json(self):
+        return {}
+
+
+def _fake_httpx_client(monkeypatch, outcomes):
+    """outcomes: 每次 GET 的结果，Exception 实例则抛出，否则作 status_code 返回。"""
+    import httpx
+
+    calls = {"count": 0, "timeouts": []}
+
+    class FakeClient:
+        def __init__(self, timeout=None, follow_redirects=None):
+            calls["timeouts"].append(timeout)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, headers=None):
+            outcome = outcomes[min(calls["count"], len(outcomes) - 1)]
+            calls["count"] += 1
+            if isinstance(outcome, Exception):
+                raise outcome
+            return _FakeMetaResponse(outcome)
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    monkeypatch.setattr(updater, "_HOT_META_RETRY_DELAY", 0)
+    return calls
+
+
+def test_hot_meta_404_is_up_to_date_not_failure(monkeypatch):
+    # 暂无补丁 ≠ 失败：不重试、不报 error（前端据此不显示重试按钮）
+    calls = _fake_httpx_client(monkeypatch, [404])
+    result = updater.check_and_apply_hot_patch(apply=True)
+    assert result["stage"] == "up-to-date", result
+    assert "暂无" in result["message"]
+    assert calls["count"] == 1
+
+
+def test_hot_meta_timeout_retries_once_then_succeeds(monkeypatch):
+    import httpx
+
+    calls = _fake_httpx_client(
+        monkeypatch, [httpx.TimeoutException("timed out"), 404])
+    result = updater.check_and_apply_hot_patch(apply=True)
+    assert result["stage"] == "up-to-date", result
+    assert calls["count"] == 2
+    # 超时放宽到 60 秒，不再是旧的单次 20 秒
+    assert calls["timeouts"] == [60.0, 60.0]
+
+
+def test_hot_meta_timeout_twice_chinese_message(monkeypatch):
+    import httpx
+
+    calls = _fake_httpx_client(
+        monkeypatch, [httpx.TimeoutException("timed out")])
+    result = updater.check_and_apply_hot_patch(apply=True)
+    assert result["stage"] == "error", result
+    assert calls["count"] == 2
+    assert "查补丁超时" in result["message"]
+    assert "timed out" not in result["message"]
+    assert result.get("retryable") is True
+
+
+def test_hot_meta_connect_error_chinese_message(monkeypatch):
+    import httpx
+
+    _fake_httpx_client(
+        monkeypatch,
+        [httpx.ConnectError("[Errno 11001] getaddrinfo failed")])
+    result = updater.check_and_apply_hot_patch(apply=True)
+    assert result["stage"] == "error", result
+    assert "连不上更新服务器" in result["message"]
+    assert "getaddrinfo" not in result["message"]
+    assert result.get("retryable") is True
+
+
+def test_hot_meta_server_5xx_retries_once(monkeypatch):
+    calls = _fake_httpx_client(monkeypatch, [503, 404])
+    result = updater.check_and_apply_hot_patch(apply=True)
+    assert result["stage"] == "up-to-date", result
+    assert calls["count"] == 2

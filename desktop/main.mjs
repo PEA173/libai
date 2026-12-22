@@ -560,6 +560,31 @@ function saveCloseToTrayPref(enabled) {
   }
 }
 
+/**
+ * 升级后清主会话 HTTP 缓存（2026-12-22 图标旧图问题）。
+ * 升级保留 data/desktop-profile，旧版缓存的 logo.png/favicon 等无哈希文件
+ * 在有效期内会继续命中，界面显示旧图。版本一变就清一次 HTTP 缓存；
+ * 只清缓存，不动 localStorage/登录态（clearStorageData 不在这里用）。
+ * 无版本记录也清：老版本没写过记录，升级上来正是要清的那批；全新安装清空缓存无害。
+ */
+async function clearHttpCacheOnVersionChange() {
+  if (!app.isPackaged || SMOKE) return;
+  const version = app.getVersion();
+  const markerPath = path.join(app.getPath('userData'), 'last-run-version.txt');
+  let last = '';
+  try { last = fs.readFileSync(markerPath, 'utf-8').trim(); } catch { /* 无记录按已变更处理 */ }
+  if (last === version) return;
+  try {
+    await session.defaultSession.clearCache();
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, version, 'utf-8');
+    log(`版本变化（${last || '无记录'} → ${version}），已清主会话 HTTP 缓存`);
+  } catch (e) {
+    // 清失败不写记录，下次启动再试；不挡启动
+    log('版本变化清 HTTP 缓存失败，下次启动重试:', e?.message ?? String(e));
+  }
+}
+
 function showAndFocusMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -2009,6 +2034,7 @@ function configureWebviewChromeIdentity(webviewSession) {
   }
 
   log('[T365] stage=app_ready');
+  await clearHttpCacheOnVersionChange();
   const win = createMainWindow();
 
   if (!SMOKE) {

@@ -18,6 +18,9 @@ vi.mock('@/api/novel', async (importOriginal) => {
       ...actual.novelApi,
       getSettingCompleteness: vi.fn(),
       exportSettingBookWiki: vi.fn(),
+      autoCompleteCoarseScan: vi.fn(),
+      autoCompleteDeepExtract: vi.fn(),
+      autoCompleteApply: vi.fn(),
     },
   };
 });
@@ -130,8 +133,22 @@ describe('设定完整度面板', () => {
     expect(screen.getByTestId('completeness-empty-events').textContent).toContain('还没有时间线事件');
     fireEvent.click(screen.getByTestId('completeness-empty-events-create'));
     expect(onDomainAction).toHaveBeenCalledWith('events', 'create');
+    // 抽取统一走全书补全弹窗（单一入口）：先本地粗扫，同意勾选前精抽按钮禁用
+    vi.mocked(novelApi.autoCompleteCoarseScan).mockResolvedValue({
+      chapters_scanned: 106, total_chars: 227652,
+      characters: [{ name: '马修' }], locations: [],
+      deep_extract_estimate: {
+        sampled_chapter_count: 40, total_chapters: 106, segment_count: 7,
+        estimated_total_tokens: 90000, estimated_input_tokens: 40000,
+      },
+    } as any);
     fireEvent.click(screen.getByTestId('completeness-empty-events-extract'));
-    expect(onDomainAction).toHaveBeenCalledWith('events', 'extract');
+    await waitFor(() => expect(screen.getByTestId('auto-complete-consent')).toBeDefined());
+    expect(novelApi.autoCompleteCoarseScan).toHaveBeenCalledWith('n1');
+    const startBtn = screen.getByTestId('auto-complete-start-deep') as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('auto-complete-consent-checkbox'));
+    await waitFor(() => expect((screen.getByTestId('auto-complete-start-deep') as HTMLButtonElement).disabled).toBe(false));
   });
 
   it('查不到不摆假分数，给重试', async () => {

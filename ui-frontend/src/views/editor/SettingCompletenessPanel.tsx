@@ -27,6 +27,7 @@ import {
 import { dsStatic } from '@/design-system/tokens/static';
 import { useScreenRegistration } from '@/stores/useScreenRegistryStore';
 import type { ThemeColors } from './editorTypes';
+import ImportAutoCompleteModal from './ImportAutoCompleteModal';
 
 const { Text } = Typography;
 
@@ -93,6 +94,7 @@ export default function SettingCompletenessPanel({
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [autoCompleteOpen, setAutoCompleteOpen] = useState(false);
   const loadedForRef = useRef<string>('');
 
   const load = useCallback(async () => {
@@ -233,7 +235,7 @@ export default function SettingCompletenessPanel({
               type="primary"
               icon={<RobotOutlined />}
               data-testid="completeness-extract-all"
-              onClick={() => onDomainAction('all', 'extract')}
+              onClick={() => setAutoCompleteOpen(true)}
             >
               一键从正文补全
             </Button>
@@ -342,7 +344,7 @@ export default function SettingCompletenessPanel({
                       size="small"
                       icon={a.icon}
                       data-testid={`completeness-empty-${domain.key}-${a.action}`}
-                      onClick={() => onDomainAction(domain.key, a.action)}
+                      onClick={() => (a.action === 'extract' ? setAutoCompleteOpen(true) : onDomainAction(domain.key, a.action))}
                     >
                       {a.label}
                     </Button>
@@ -401,6 +403,12 @@ export default function SettingCompletenessPanel({
           </div>
         );
       })}
+      <ImportAutoCompleteModal
+        novelId={String(novelId)}
+        open={autoCompleteOpen}
+        onClose={() => setAutoCompleteOpen(false)}
+        onApplied={() => { void load(); }}
+      />
     </div>
   );
 }
