@@ -4,7 +4,6 @@ import { EyeInvisibleOutlined, ReloadOutlined, ToolOutlined } from '@ant-design/
 import { useNavigate } from 'react-router-dom';
 import type { Editor } from '@tiptap/react';
 import client, { unwrapData } from '@/api/client';
-import { charactersApi, outlinesApi } from '@/api/creative';
 import { useNovelStore } from '@/stores/useNovelStore';
 import { DS_Z } from '@/design-system/tokens/layers';
 import {
@@ -13,6 +12,10 @@ import {
   microPluginPermissionLabel,
   type MicroPluginContextHandlers,
 } from '@/components/plugins/MicroPluginHost';
+import {
+  buildNovelContextHandlers,
+  stripBookTitleMarks,
+} from '@/components/plugins/microPluginContextHandlers';
 
 const { Text } = Typography;
 
@@ -66,25 +69,6 @@ function findTextRangeInDoc(editor: Editor, targetText: string): { from: number;
     return true;
   });
   return result;
-}
-
-/** creative 接口返回 {code,data} 或已解包数组，统一取数组；非数组如实报错不造假 */
-function extractCreativeList(resp: unknown, what: string): Record<string, unknown>[] {
-  const raw = (resp as any)?.data ?? resp;
-  if (!Array.isArray(raw)) throw new Error(`${what}接口返回异常（非列表），已拒绝向插件提供数据`);
-  return raw as Record<string, unknown>[];
-}
-
-const MAX_CONTEXT_ITEMS = 200;
-const MAX_CONTEXT_ITEM_CHARS = 4000;
-
-function trimCreativeItems(list: Record<string, unknown>[]) {
-  return list.slice(0, MAX_CONTEXT_ITEMS).map((it) => {
-    const title = String(it.title ?? it.name ?? '');
-    const content = String(it.content ?? '').slice(0, MAX_CONTEXT_ITEM_CHARS);
-    // name/description 别名供官方模板（人物关系）直接渲染，与共享 handlers 同口径
-    return { id: it.id, title, name: title, content, description: content, order: it.order };
-  });
 }
 
 export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
@@ -180,7 +164,8 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
   const novelContext = useMemo(
     () => ({
       novelId,
-      novelTitle,
+      // 裸书名给插件，模板自己包《》时不再拼出双书名号
+      novelTitle: stripBookTitleMarks(novelTitle),
       novelSummary,
       chapterId,
       chapterTitle,
@@ -188,9 +173,20 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
     [chapterId, chapterTitle, novelId, novelSummary, novelTitle],
   );
 
-  const contextHandlers = useMemo<MicroPluginContextHandlers>(
-    () => ({
-      getBook: () => ({ novelId, novelTitle, novelSummary }),
+  const contextHandlers = useMemo<MicroPluginContextHandlers>(() => {
+    // 人物（含关系边）/大纲/字数（含今日字数）/伏笔只读与其它宿主共用同一实现，
+    // 不再在抽屉里复制一份 trim/stats 口径
+    const shared = buildNovelContextHandlers({
+      novelId,
+      novelTitle,
+      novelSummary,
+      chapters,
+      currentChapter: { id: chapterId, novelId, title: chapterTitle },
+      getCurrentChapterText: () => editor?.getText() || '',
+      unboundMessage: '当前未打开作品，无法读取人物表/大纲/字数/伏笔',
+    });
+    return {
+      ...shared,
       getChapter: (opts) => {
         const fullText = editor?.getText() || '';
         const offset = Math.max(0, Number(opts?.offset || 0));
@@ -210,70 +206,6 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
         const { from, to } = editor.state.selection;
         const text = from === to ? '' : editor.state.doc.textBetween(from, to, '\n');
         return { text, from, to };
-      },
-      getCharacters: async () => {
-        if (!novelId) throw new Error('当前未打开作品，无法读取人物表');
-        const list = extractCreativeList(await charactersApi.list(novelId), '人物');
-        return {
-          characters: trimCreativeItems(list),
-          count: list.length,
-          truncated: list.length > MAX_CONTEXT_ITEMS,
-          source: 'charactersApi.list',
-        };
-      },
-      getOutline: async () => {
-        if (!novelId) throw new Error('当前未打开作品，无法读取大纲');
-        try {
-          const list = extractCreativeList(await outlinesApi.list(novelId), '大纲');
-          return {
-            outlines: trimCreativeItems(list),
-            count: list.length,
-            truncated: list.length > MAX_CONTEXT_ITEMS,
-            source: 'outlinesApi.list',
-          };
-        } catch (err: any) {
-          // 大纲接口不可用时如实降级：只给作品简介+章节目录，并明示不是大纲正文
-          const mine = (chapters || []).filter((c: any) => String(c.novelId) === String(novelId));
-          return {
-            outlines: [],
-            count: 0,
-            degraded: true,
-            note: `大纲接口读取失败（${err?.message || '未知错误'}），以下仅为作品简介与章节目录，不是大纲内容`,
-            novelSummary,
-            chapters: mine.map((c: any) => ({ id: c.id, title: c.title, order: c.order })),
-            source: 'fallback:novelSummary+chapterList',
-          };
-        }
-      },
-      getStats: () => {
-        const liveText = editor?.getText() || '';
-        const chapterWordCount = liveText.replace(/\s/g, '').length;
-        const mine = (chapters || []).filter((c: any) => String(c.novelId) === String(novelId));
-        // 全书字数：各章存量字数求和，当前章用编辑器实时字数替换存量值，避免改了没存时对不上
-        let totalWordCount = 0;
-        let sawCurrent = false;
-        for (const c of mine as any[]) {
-          if (String(c.id) === String(chapterId)) {
-            totalWordCount += chapterWordCount;
-            sawCurrent = true;
-          } else {
-            totalWordCount += Number(c.wordCount || 0);
-          }
-        }
-        if (!sawCurrent) totalWordCount += chapterWordCount;
-        return {
-          chapterId,
-          chapterTitle,
-          chapterWordCount,
-          totalWordCount,
-          totalWords: totalWordCount,
-          chapterCount: mine.length || (chapterId ? 1 : 0),
-          degraded: mine.length === 0,
-          ...(mine.length === 0
-            ? { note: '章节列表尚未载入，全书字数仅含当前章实时字数' }
-            : {}),
-          source: 'editor live text + chapter list wordCount',
-        };
       },
       proposeChapterWrite: (proposal: MicroPluginChapterDiffProposal) =>
         new Promise((resolve) => {
@@ -355,8 +287,8 @@ export const EditorPluginDrawer: React.FC<EditorPluginDrawerProps> = ({
             },
           });
         }),
-    }),
-    [
+    };
+  }, [
       chapterId,
       chapterTitle,
       chapters,

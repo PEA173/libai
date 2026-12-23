@@ -846,6 +846,15 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
     y: 0,
   });
   const svgRef = useRef<SVGSVGElement>(null);
+  // 帧率（2026-12-23）：平移/拖节点期间不走 setState 全量重渲染，
+  // mousemove 只记坐标、rAF 直写 SVG transform，松手才提交 state。
+  const viewportRef = useRef<SVGGElement>(null);
+  const nodeElsRef = useRef(new Map<string, SVGGElement>());
+  const linkElsRef = useRef(new Map<number, SVGGElement>());
+  const transformRef = useRef(transform);
+  useEffect(() => { transformRef.current = transform; }, [transform]);
+  const dragRafRef = useRef<number | null>(null);
+  const wheelCommitRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPanningRef = useRef(false);
   const panStartRef = useRef<{ clientX: number; clientY: number; x: number; y: number }>({
     clientX: 0,
@@ -862,6 +871,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
     startClientX: number;
     startClientY: number;
     startPos: Point2D;
+    lastPos: Point2D;
     moved: boolean;
   } | null>(null);
   // 拖拽结束后的那次 click 必须吞掉，否则拖完顺手把选中态切换掉
@@ -1234,14 +1244,30 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
     return neighborMap.get(selectedNodeId) || new Set<string>();
   }, [selectedNodeId, neighborMap]);
 
-  // 处理平移与缩放
+  // 处理平移与缩放（帧率：直写 DOM transform 合成层，state 松手/停滚才提交，
+  // 避免每个 mousemove/wheel 全量重渲染整图 SVG）
+  const applyViewport = () => {
+    const t = transformRef.current;
+    viewportRef.current?.setAttribute('transform', `translate(${t.x}, ${t.y}) scale(${t.scale})`);
+  };
+  const scheduleDragPaint = (paint: () => void) => {
+    if (dragRafRef.current !== null) return;
+    dragRafRef.current = requestAnimationFrame(() => {
+      dragRafRef.current = null;
+      paint();
+    });
+  };
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
-    setTransform((prev) => ({
+    const prev = transformRef.current;
+    transformRef.current = {
       ...prev,
       scale: Math.max(0.4, Math.min(2.5, prev.scale * zoomFactor)),
-    }));
+    };
+    applyViewport(); // 滚轮事件频率低，同步直写保证即时跟手
+    if (wheelCommitRef.current) clearTimeout(wheelCommitRef.current);
+    wheelCommitRef.current = setTimeout(() => setTransform(transformRef.current), 120);
   };
 
   // 画布平移：只在空白处按下时启动（节点按下会 stopPropagation，不会走到这里）
@@ -1251,8 +1277,8 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
     panStartRef.current = {
       clientX: e.clientX,
       clientY: e.clientY,
-      x: transform.x,
-      y: transform.y,
+      x: transformRef.current.x,
+      y: transformRef.current.y,
     };
   };
 
@@ -1268,11 +1294,60 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
       startClientX: e.clientX,
       startClientY: e.clientY,
       startPos: { ...pos },
+      lastPos: { ...pos },
       moved: false,
     };
     // 不在此 setDraggingNodeId：那会让节点重排到 DOM 末尾（remove+insert），
     // 按下/抬起之间目标节点被搬动会让浏览器取消 click，点击选中失效（实测）。
     // 真正越过拖拽阈值时才置位（见 handleMouseMove），那时 click 本来就要吞。
+  };
+
+  // 拖节点时直写节点与相连中心边的 DOM（几何口径与渲染处一致：直线/多边微弯+胶囊错开）
+  const paintDraggedNode = (dragId: string, next: Point2D) => {
+    nodeElsRef.current.get(dragId)?.setAttribute('transform', `translate(${next.x}, ${next.y})`);
+    const radius = (node: any) => {
+      if (!node) return 20;
+      if (node.id === centerId) return 34;
+      if (innerIdSet.has(node.id)) {
+        const degree = neighborMap.get(node.id)?.size || 0;
+        return Math.min(23, 19.5 + Math.sqrt(degree) * 0.9);
+      }
+      return 12.5;
+    };
+    drawnLinks.forEach((link, idx) => {
+      if (link.source !== dragId && link.target !== dragId) return;
+      const g = linkElsRef.current.get(idx);
+      const p1 = link.source === dragId ? next : effectivePositions.get(link.source);
+      const p2 = link.target === dragId ? next : effectivePositions.get(link.target);
+      if (!g || !p1 || !p2) return;
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const pairKey = [link.source, link.target].sort().join('|');
+      const multi = drawnLinks.filter((l) => [l.source, l.target].sort().join('|') === pairKey).length > 1;
+      const side = nameHash(`${link.source}|${link.target}|${link.relation || ''}`) % 2 === 0 ? 1 : -1;
+      const bend = multi ? Math.max(10, Math.min(24, len * 0.08)) * side : 0;
+      const cx = (p1.x + p2.x) / 2 - (dy / len) * bend;
+      const cy = (p1.y + p2.y) / 2 + (dx / len) * bend;
+      const at = (t: number) => ({
+        x: (1 - t) * (1 - t) * p1.x + 2 * (1 - t) * t * cx + t * t * p2.x,
+        y: (1 - t) * (1 - t) * p1.y + 2 * (1 - t) * t * cy + t * t * p2.y,
+      });
+      const r1 = radius(nodeMap.get(link.source)) + 1;
+      const r2 = radius(nodeMap.get(link.target)) + 1;
+      const a = at(Math.min(0.42, r1 / len));
+      const b = at(Math.max(0.58, 1 - r2 / len));
+      const d = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
+      g.querySelectorAll('path').forEach((path) => path.setAttribute('d', d));
+      const samePairIdx = drawnLinks
+        .slice(0, idx)
+        .filter((l) => [l.source, l.target].sort().join('|') === pairKey)
+        .length;
+      const capT = samePairIdx > 0 ? 0.5 + (samePairIdx % 2 === 0 ? -1 : 1) * 0.14 * Math.ceil(samePairIdx / 2)
+        : idx % 2 === 0 ? 0.46 : 0.56;
+      const cap = at(Math.max(0.3, Math.min(0.7, capT)));
+      g.querySelector('[data-graph-capsule]')?.setAttribute('transform', `translate(${cap.x}, ${cap.y})`);
+    });
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -1287,17 +1362,14 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
         dx,
         dy,
         svgRef.current?.getBoundingClientRect(),
-        transform.scale,
+        transformRef.current.scale,
       );
-      const next = clampGraphPosition({
+      drag.lastPos = clampGraphPosition({
         x: drag.startPos.x + delta.x,
         y: drag.startPos.y + delta.y,
       });
-      setPositionOverrides((prev) => {
-        const cur = prev[drag.id];
-        if (cur && cur.x === next.x && cur.y === next.y) return prev;
-        return { ...prev, [drag.id]: next };
-      });
+      const { id, lastPos } = drag;
+      scheduleDragPaint(() => paintDraggedNode(id, lastPos));
       return;
     }
     if (!isPanningRef.current) return;
@@ -1308,22 +1380,34 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
       svgRef.current?.getBoundingClientRect(),
       1,
     );
-    setTransform((prev) => ({
-      ...prev,
+    transformRef.current = {
+      ...transformRef.current,
       x: panStartRef.current.x + delta.x,
       y: panStartRef.current.y + delta.y,
-    }));
+    };
+    scheduleDragPaint(applyViewport);
   };
 
   const endDragAndPan = () => {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
     const drag = nodeDragRef.current;
     if (drag?.moved) {
+      // 松手才提交位置（拖动中只直写了 DOM），连线随有效位置自然跟随
+      const { id, lastPos } = drag;
+      setPositionOverrides((prev) => ({ ...prev, [id]: lastPos }));
       // 吞掉拖拽后紧跟的那次 click；若 click 落在别处没被吞，下一 tick 自动解除
       suppressNodeClickRef.current = drag.id;
-      const id = drag.id;
       setTimeout(() => {
         if (suppressNodeClickRef.current === id) suppressNodeClickRef.current = null;
       }, 0);
+    }
+    if (isPanningRef.current) {
+      // 平移松手提交；与 state 相同则不触发重渲染
+      const t = transformRef.current;
+      setTransform((prev) => (prev.x === t.x && prev.y === t.y && prev.scale === t.scale ? prev : t));
     }
     nodeDragRef.current = null;
     setDraggingNodeId(null);
@@ -2125,7 +2209,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
               viewBox={`0 0 ${CHARACTER_GRAPH_VIEWBOX.width} ${CHARACTER_GRAPH_VIEWBOX.height}`}
               style={{ overflow: 'visible' }}
             >
-              <g transform={`translate(${transform.x}, ${transform.y}) scale(${transform.scale})`}>
+              <g ref={viewportRef} style={{ willChange: 'transform' }} transform={`translate(${transform.x}, ${transform.y}) scale(${transform.scale})`}>
                 {/* 0. 同心圆轨道：内圈邻居 / 外圈其余，极淡虚线不抢节点 */}
                 <g pointerEvents="none">
                   {innerIds.length > 0 && (
@@ -2179,7 +2263,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
                     ? (isHoverLink ? 0.95 : 0.14)
                     : isHostile ? 0.68 : isImportantRelation(link) ? 0.55 : 0.42;
                   return (
-                    <g key={`link-${idx}`} style={{ transition: 'opacity 0.18s' }} opacity={opacity}>
+                    <g key={`link-${idx}`} ref={(el) => { if (el) linkElsRef.current.set(idx, el); else linkElsRef.current.delete(idx); }} style={{ transition: 'opacity 0.18s' }} opacity={opacity}>
                       <path
                         data-testid="graph-link"
                         d={`M ${a.x} ${a.y} Q ${curve.cx} ${curve.cy} ${b.x} ${b.y}`}
@@ -2202,6 +2286,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
                         <title>{`${centerNode?.name || ''} 与 ${nodeMap.get(otherId)?.name || otherId}：${link.relation}（点击看两人故事）`}</title>
                       </path>
                       <g
+                        data-graph-capsule="1"
                         data-testid={`graph-relation-capsule-${otherId}`}
                         transform={`translate(${cap.x}, ${cap.y})`}
                         style={{ cursor: 'pointer' }}
@@ -2245,6 +2330,7 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
                   return (
                     <g
                       key={`node-${node.id}`}
+                      ref={(el) => { if (el) nodeElsRef.current.set(node.id, el); else nodeElsRef.current.delete(node.id); }}
                       data-testid={`character-node-${node.id}`}
                       data-node-id={node.id}
                       data-ring={ring}
@@ -2255,8 +2341,8 @@ export const CharacterGraph3D: React.FC<CharacterGraph3DProps> = ({
                         transition: 'opacity 0.18s',
                       }}
                       onMouseDown={(e) => handleNodeMouseDown(e, node)}
-                      onMouseEnter={() => setHoverNodeId(node.id)}
-                      onMouseLeave={() => setHoverNodeId((prev) => (prev === node.id ? null : prev))}
+                      onMouseEnter={() => { if (!isPanningRef.current && !nodeDragRef.current?.moved) setHoverNodeId(node.id); }}
+                      onMouseLeave={() => { if (!isPanningRef.current && !nodeDragRef.current?.moved) setHoverNodeId((prev) => (prev === node.id ? null : prev)); }}
                       onClick={() => handleNodeClick(node)}
                     >
                       <title>

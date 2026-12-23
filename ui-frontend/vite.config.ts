@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
 import fs from 'node:fs'
 import zlib from 'node:zlib'
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
 import type { ServerResponse } from 'node:http'
 
 /**
@@ -298,17 +298,64 @@ function precompressAssets(): Plugin {
 
 
 /**
- * 开发版「重试连接」真重连：后端进程死了时，纯探测永远探不活（正式版有
- * desktop 看门狗静默重启，开发版此前没有等价物，点重试只是反复发心跳）。
- * 这里给 dev server 加一个仅开发、仅回环的拉起端点：
- * POST /__dev/backend/reconnect —— 先探 health，已活直接返回；
- * 没活就用固定程序/参数（backend venv 的 uvicorn app.main:app）拉起，
- * 等 health 就绪再返回。单飞：并发点击只拉起一次。
- * 安全边界：只接受回环来源且无转发头（隧道/局域网访问一律拒绝），
+ * 开发版后端重连 + 看门狗（仅 dev server，安装版走 desktop 看门狗，不带这一套）：
+ * 后端进程死了/僵死时，纯探测永远探不活。手动「重试连接」走
+ * POST /__dev/backend/reconnect；看门狗在 dev server 里周期探 health，
+ * 连续失败达阈值自动走同一条拉起链（核端口→杀僵死树→拉起→等 health），
+ * 不另起一套。状态经 GET /__dev/backend/watchdog 给界面明示。
+ * 阈值（避开启动期与长请求误判）：
+ * - 启动宽限 90 秒：dev server 刚起、后端还没健康过时不计数（后端冷启动
+ *   约 30~40 秒，宽限内杀它只会重启风暴）；健康过一次后立刻武装。
+ * - 明确不可达（进程不在/连接被拒）：连续 3 次（每 5 秒探一次、单次 5 秒
+ *   超时）自动重启。
+ * - 连得上但不答话（超时，可能是长任务堵住事件循环）：连续 6 次才重启，
+ *   给忙碌后端留约一分钟，不误杀正在干活的后端。
+ * - 限流：两次自动重启间隔至少 60 秒冷却；连续 3 次自动重启仍不健康就
+ *   停手明示，等手动重试（手动重试重置计数）。
+ * 安全边界：端点只接受回环来源且无转发头（隧道/局域网一律拒绝），
  * 目标地址只认 VITE_API_TARGET 且必须是回环，不接受请求传入任何参数。
+ * 环境变量（仅供自测缩短阈值）：LIBAI_DEV_WATCHDOG=0 关闭，
+ * LIBAI_DEV_WATCHDOG_INTERVAL_MS / _TIMEOUT_MS / _UNREACHABLE_THRESHOLD /
+ * _UNRESPONSIVE_THRESHOLD / _STARTUP_GRACE_MS / _COOLDOWN_MS / _MAX_ATTEMPTS。
  */
 function devBackendReconnect(): Plugin {
   let inflight: Promise<{ ok: boolean; pid?: number; error?: string }> | null = null
+
+  const envInt = (name: string, fallback: number, min: number) => {
+    const v = Number(process.env[name])
+    return Number.isFinite(v) && v >= min ? Math.floor(v) : fallback
+  }
+  const watchdogCfg = {
+    enabled: process.env.LIBAI_DEV_WATCHDOG !== '0',
+    intervalMs: envInt('LIBAI_DEV_WATCHDOG_INTERVAL_MS', 5_000, 200),
+    timeoutMs: envInt('LIBAI_DEV_WATCHDOG_TIMEOUT_MS', 5_000, 200),
+    unreachableThreshold: envInt('LIBAI_DEV_WATCHDOG_UNREACHABLE_THRESHOLD', 3, 1),
+    unresponsiveThreshold: envInt('LIBAI_DEV_WATCHDOG_UNRESPONSIVE_THRESHOLD', 6, 1),
+    startupGraceMs: envInt('LIBAI_DEV_WATCHDOG_STARTUP_GRACE_MS', 90_000, 0),
+    cooldownMs: envInt('LIBAI_DEV_WATCHDOG_COOLDOWN_MS', 60_000, 0),
+    maxAttempts: envInt('LIBAI_DEV_WATCHDOG_MAX_ATTEMPTS', 3, 1),
+  }
+  type WatchdogPhase = 'starting' | 'idle' | 'restarting' | 'cooldown' | 'gave-up' | 'recovered'
+  const watchdog = {
+    phase: 'starting' as WatchdogPhase,
+    message: '',
+    downStreak: 0,
+    attempts: 0,
+    everHealthy: false,
+    startedAt: Date.now(),
+    lastHealthyAt: 0,
+    lastRestartAt: 0,
+    recoveredAt: 0,
+  }
+  const watchdogStatus = () => ({
+    ok: true,
+    enabled: watchdogCfg.enabled,
+    phase: watchdog.phase,
+    message: watchdog.message,
+    downStreak: watchdog.downStreak,
+    attempts: watchdog.attempts,
+    maxAttempts: watchdogCfg.maxAttempts,
+  })
 
   const target = () => {
     try {
@@ -331,12 +378,143 @@ function devBackendReconnect(): Plugin {
     }
   }
 
+  /** 看门狗探测：区分「进程不在」与「连得上但不答话」，阈值不同（后者可能是长任务忙碌） */
+  const probeHealthDetailed = async (
+    base: URL,
+  ): Promise<'reachable' | 'unreachable' | 'unresponsive'> => {
+    try {
+      const r = await fetch(new URL('/api/health', base), {
+        signal: AbortSignal.timeout(watchdogCfg.timeoutMs),
+      })
+      return r.ok ? 'reachable' : 'unreachable'
+    } catch (e) {
+      const name = (e as { name?: string })?.name || ''
+      const cause = String((e as { cause?: { code?: string } })?.cause?.code || '')
+      return name === 'TimeoutError' || name === 'AbortError' || cause === 'UND_ERR_HEADERS_TIMEOUT'
+        ? 'unresponsive'
+        : 'unreachable'
+    }
+  }
+
+  // ---- 僵死后端清理（2026-12-22 实测）----
+  // 后端进程还在、端口还占着，但 HTTP 僵死不答话时，只拉新进程必然
+  // bind 失败（Errno 10048）退出，重试永远拉不活。拉起前先核端口占用：
+  // 确认是梨白自己的 uvicorn 才终止进程树（--reload 父进程不杀会把
+  // worker 重新拉起，所以向上找到同为梨白后端的祖先一起杀）；
+  // 是别的程序占用则明示报错，绝不误杀。
+  const run = (cmd: string, args: string[]): Promise<string> =>
+    new Promise((resolveRun) => {
+      execFile(cmd, args, { timeout: 10_000, windowsHide: true }, (_err, stdout) =>
+        resolveRun(String(stdout || '')),
+      )
+    })
+
+  const portOccupantPid = async (port: string): Promise<number | null> => {
+    if (process.platform === 'win32') {
+      const out = await run('netstat', ['-ano', '-p', 'TCP'])
+      for (const line of out.split(/\r?\n/)) {
+        const m = line.match(/^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/)
+        if (m && m[1] === port) return Number(m[2])
+      }
+      return null
+    }
+    const out = await run('ss', ['-ltnpH', `sport = :${port}`])
+    const m = out.match(/pid=(\d+)/)
+    if (m) return Number(m[1])
+    const lsof = await run('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'])
+    const pid = Number(lsof.trim().split(/\s+/)[0])
+    return Number.isInteger(pid) && pid > 0 ? pid : null
+  }
+
+  const processInfo = async (
+    pid: number,
+  ): Promise<{ cmdline: string; ppid: number } | null> => {
+    if (process.platform === 'win32') {
+      const script =
+        `$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}';` +
+        `if($p){$p.CommandLine; $p.ParentProcessId}`
+      const out = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script])
+      const lines = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+      if (!lines.length) return null
+      return { cmdline: lines[0], ppid: Number(lines[1]) || 0 }
+    }
+    try {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replace(/\0/g, ' ').trim()
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8')
+      const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) || 0
+      return cmdline ? { cmdline, ppid } : null
+    } catch {
+      return null
+    }
+  }
+
+  const isLibaiBackend = (cmdline: string) =>
+    /uvicorn/i.test(cmdline) && /app\.main:app/.test(cmdline)
+
+  const killTree = async (rootPid: number): Promise<void> => {
+    if (process.platform === 'win32') {
+      await run('taskkill', ['/PID', String(rootPid), '/T', '/F'])
+      return
+    }
+    // Linux：收集全部后代，先 TERM 后 KILL
+    const out = await run('ps', ['-eo', 'pid=,ppid='])
+    const children = new Map<number, number[]>()
+    for (const line of out.split('\n')) {
+      const [pid, ppid] = line.trim().split(/\s+/).map(Number)
+      if (pid && ppid) children.set(ppid, [...(children.get(ppid) || []), pid])
+    }
+    const tree: number[] = []
+    const walk = (pid: number) => {
+      tree.push(pid)
+      for (const c of children.get(pid) || []) walk(c)
+    }
+    walk(rootPid)
+    for (const pid of tree.reverse()) {
+      try { process.kill(pid, 'SIGTERM') } catch {}
+    }
+    await new Promise((r) => setTimeout(r, 1500))
+    for (const pid of tree) {
+      try { process.kill(pid, 'SIGKILL') } catch {}
+    }
+  }
+
+  /** health 不通时清理端口占用；返回 error 表示不能拉起（原因明示给界面） */
+  const clearPortOccupant = async (port: string): Promise<{ error?: string }> => {
+    const pid = await portOccupantPid(port)
+    if (!pid) return {}
+    const info = await processInfo(pid)
+    if (!info || !isLibaiBackend(info.cmdline)) {
+      return {
+        error: `端口 ${port} 被其他程序占用（pid ${pid}${info ? `：${info.cmdline.slice(0, 120)}` : ''}），不是梨白后端，不敢终止，请先关掉它再重试`,
+      }
+    }
+    // 向上找同为梨白后端的祖先（--reload 父进程），从根上终止整棵树
+    let rootPid = pid
+    let cur = info
+    for (let i = 0; i < 5 && cur.ppid > 0; i++) {
+      const parent = await processInfo(cur.ppid)
+      if (!parent || !isLibaiBackend(parent.cmdline)) break
+      rootPid = cur.ppid
+      cur = parent
+    }
+    await killTree(rootPid)
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      if (!(await portOccupantPid(port))) return {}
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    return { error: `已终止僵死的梨白后端（pid ${rootPid}），但端口 ${port} 10 秒内未释放，请稍后再重试` }
+  }
+
   const startBackend = async (): Promise<{ ok: boolean; pid?: number; error?: string }> => {
     const base = target()
     if (!isLoopback(base.hostname)) {
       return { ok: false, error: '后端目标不是本机地址，开发版重连只拉起本机后端' }
     }
     if (await probeHealth(base)) return { ok: true }
+
+    const cleared = await clearPortOccupant(base.port || '8000')
+    if (cleared.error) return { ok: false, error: cleared.error }
 
     const backendDir = resolve(__dirname, '..', 'backend')
     const python =
@@ -354,6 +532,9 @@ function devBackendReconnect(): Plugin {
       '-m', 'uvicorn', 'app.main:app',
       '--host', '127.0.0.1',
       '--port', base.port || '8000',
+      // 与开发版正常启动口径一致：重连拉起的后端也要能热重载，
+      // 否则同步代码后界面还是旧后端（2026-12-22 僵死恢复时补齐）
+      '--reload',
     ]
     if (process.platform === 'win32') {
       args.push('--loop', 'asyncio.windows_events:ProactorEventLoop')
@@ -384,27 +565,113 @@ function devBackendReconnect(): Plugin {
     return { ok: false, error: '后端拉起后 90 秒内 health 未就绪，日志见 backend/data/logs/dev-backend.log' }
   }
 
+  /** 手动重试与看门狗共用同一条拉起链，单飞；成败都写进看门狗状态给界面明示 */
+  const ensureRestart = (source: 'manual' | 'watchdog') => {
+    if (inflight) return inflight
+    if (source === 'manual') watchdog.attempts = 0
+    else watchdog.attempts += 1
+    watchdog.phase = 'restarting'
+    watchdog.lastRestartAt = Date.now()
+    watchdog.message =
+      source === 'watchdog'
+        ? `后端无响应，正在自动重启…（第 ${watchdog.attempts}/${watchdogCfg.maxAttempts} 次）`
+        : '正在重启后端…'
+    inflight = startBackend()
+      .then((r) => {
+        if (r.ok) {
+          watchdog.phase = 'recovered'
+          watchdog.message = '后端已恢复'
+          watchdog.downStreak = 0
+          watchdog.attempts = 0
+          watchdog.everHealthy = true
+          watchdog.lastHealthyAt = Date.now()
+          watchdog.recoveredAt = Date.now()
+        } else if (source === 'watchdog' && watchdog.attempts >= watchdogCfg.maxAttempts) {
+          watchdog.phase = 'gave-up'
+          watchdog.message = `后端自动重启 ${watchdog.attempts} 次仍未恢复，已停手：${r.error || '未知原因'}。请手动点重试连接，或看 backend/data/logs/dev-backend.log`
+        } else {
+          watchdog.phase = 'cooldown'
+          watchdog.message = `后端重启失败：${r.error || '未知原因'}。${Math.round(watchdogCfg.cooldownMs / 1000)} 秒后自动再试，也可以手动点重试连接`
+        }
+        return r
+      })
+      .finally(() => { inflight = null })
+    return inflight
+  }
+
+  let watchdogTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleWatchdog = () => {
+    if (!watchdogCfg.enabled || watchdogTimer) return
+    watchdogTimer = setTimeout(() => {
+      watchdogTimer = null
+      void watchdogTick().finally(scheduleWatchdog)
+    }, watchdogCfg.intervalMs)
+    watchdogTimer.unref?.()
+  }
+  const watchdogTick = async (): Promise<void> => {
+    if (inflight || watchdog.phase === 'gave-up') return
+    const base = target()
+    if (!isLoopback(base.hostname)) return
+    const outcome = await probeHealthDetailed(base)
+    if (outcome === 'reachable') {
+      watchdog.everHealthy = true
+      watchdog.lastHealthyAt = Date.now()
+      watchdog.downStreak = 0
+      watchdog.attempts = 0
+      if (watchdog.phase !== 'recovered' || Date.now() - watchdog.recoveredAt > 20_000) {
+        watchdog.phase = 'idle'
+        watchdog.message = ''
+      }
+      return
+    }
+    // 启动宽限：后端还没健康过且 dev server 刚起，不计数、不杀正在启动的后端
+    if (!watchdog.everHealthy && Date.now() - watchdog.startedAt < watchdogCfg.startupGraceMs) {
+      watchdog.phase = 'starting'
+      watchdog.downStreak = 0
+      return
+    }
+    watchdog.downStreak += 1
+    const threshold =
+      outcome === 'unresponsive'
+        ? watchdogCfg.unresponsiveThreshold
+        : watchdogCfg.unreachableThreshold
+    if (watchdog.downStreak < threshold) return
+    if (Date.now() - watchdog.lastRestartAt < watchdogCfg.cooldownMs) {
+      if (watchdog.phase !== 'cooldown') {
+        watchdog.phase = 'cooldown'
+        watchdog.message = `后端无响应，自动重启冷却中，${Math.round(watchdogCfg.cooldownMs / 1000)} 秒内不再重复重启；也可以手动点重试连接`
+      }
+      return
+    }
+    await ensureRestart('watchdog')
+  }
+
   return {
     name: 'dev-backend-reconnect',
     apply: 'serve',
     configureServer(server) {
+      const guard = (req: { socket: { remoteAddress?: string }; headers: Record<string, unknown> }) =>
+        isLoopback(req.socket.remoteAddress || '') && !req.headers['x-forwarded-for']
+      server.middlewares.use('/__dev/backend/watchdog', (req, res) => {
+        res.writeHead(guard(req) ? 200 : 403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(guard(req) ? watchdogStatus() : { ok: false, error: '仅限本机开发环境调用' }))
+      })
       server.middlewares.use('/__dev/backend/reconnect', (req, res) => {
         const send = (code: number, body: unknown) => {
           res.writeHead(code, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(body))
         }
         if (req.method !== 'POST') return send(405, { ok: false, error: 'method not allowed' })
-        const remote = req.socket.remoteAddress || ''
-        if (!isLoopback(remote) || req.headers['x-forwarded-for']) {
-          return send(403, { ok: false, error: '仅限本机开发环境调用' })
-        }
-        if (!inflight) {
-          inflight = startBackend().finally(() => { inflight = null })
-        }
-        inflight.then(
+        if (!guard(req)) return send(403, { ok: false, error: '仅限本机开发环境调用' })
+        ensureRestart('manual').then(
           (r) => send(r.ok ? 200 : 502, r),
           (e) => send(500, { ok: false, error: String(e) }),
         )
+      })
+      scheduleWatchdog()
+      server.httpServer?.once('close', () => {
+        if (watchdogTimer) clearTimeout(watchdogTimer)
+        watchdogTimer = null
       })
     },
   }
@@ -592,7 +859,9 @@ export default defineConfig({
             '@tiptap/extension-highlight', '@tiptap/extension-text-align',
             '@tiptap/extension-placeholder',
           ],
-          'vendor-utils': ['axios', 'zustand', 'echarts'],
+          /* 冷启动分帧（2026-12-23）：echarts 只被设置页 TokenSavingsRadar 用，
+             此前钉在 vendor-utils 里每页冷启动都解析 ~1MB。摘出后随设置页 chunk 按需加载。 */
+          'vendor-utils': ['axios', 'zustand'],
         },
       },
     },

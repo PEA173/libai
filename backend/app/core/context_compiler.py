@@ -32,12 +32,12 @@ ARIS_PERSONA_SUMMARY = (
 
 SECTION_BUDGETS = {
     "constitution": 4000,
-    "persona": 1800,
+    "persona": 1200,
     "author_profile": 1500,
-    "global_capsule": 1500,
+    "global_capsule": 900,
     "scope_capsule": 2000,
     "task_state": 1200,
-    "memory_evidence": 8000,
+    "memory_evidence": 4000,
     "explicit_refs": 12000,
 }
 

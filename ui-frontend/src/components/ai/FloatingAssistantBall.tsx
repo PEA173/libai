@@ -177,8 +177,21 @@ export default function FloatingAssistantBall({
     if (covered && openTimerRef.current) { window.clearTimeout(openTimerRef.current); openTimerRef.current = null; }
   }, [covered]);
 
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1600;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 1000;
+  const [vp, setVp] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1600,
+    h: typeof window !== 'undefined' ? window.innerHeight : 1000,
+  }));
+  useEffect(() => {
+    let raf: number | null = null;
+    const onResize = () => {
+      if (raf !== null) return;
+      raf = requestAnimationFrame(() => { raf = null; setVp({ w: window.innerWidth, h: window.innerHeight }); });
+    };
+    window.addEventListener('resize', onResize);
+    return () => { window.removeEventListener('resize', onResize); if (raf !== null) cancelAnimationFrame(raf); };
+  }, []);
+  const vw = vp.w;
+  const vh = vp.h;
   const basePos = ballPos ? clampBallPos(ballPos, vw, vh) : defaultBallPos(vw, vh);
   const pos = basePos;
 
@@ -283,11 +296,12 @@ export default function FloatingAssistantBall({
       drag.raf = null;
       const el = btnRef.current;
       if (!el || dragRef.current !== drag) return;
-      const clamped = clampBallPos(
-        { x: drag.origin.x + (drag.lastX - drag.startX), y: drag.origin.y + (drag.lastY - drag.startY) },
-        window.innerWidth, window.innerHeight,
-      );
-      el.style.transform = `translate3d(${clamped.x - drag.origin.x}px, ${clamped.y - drag.origin.y}px, 0)`;
+      const raw = { x: drag.origin.x + (drag.lastX - drag.startX), y: drag.origin.y + (drag.lastY - drag.startY) };
+      const clamped = clampBallPos(raw, window.innerWidth, window.innerHeight);
+      // 贴边半球起拖 origin 在屏外（-26 / vw-26），clamp 下限 4 会首帧跳 30px；
+      // 视觉位允许从 origin 平滑滑入，松手提交仍走 clamp+贴边判定。
+      const visX = Math.max(Math.min(4, drag.origin.x), Math.min(Math.max(window.innerWidth - BALL_SIZE - 4, drag.origin.x), raw.x));
+      el.style.transform = `translate3d(${visX - drag.origin.x}px, ${clamped.y - drag.origin.y}px, 0)`;
     });
   }, []);
 
@@ -364,6 +378,17 @@ export default function FloatingAssistantBall({
     [ballEdge, basePos, clearDragVisual, hidden, onOpen, setBallPos],
   );
 
+  useEffect(() => {
+    if (!dragging) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const drag = dragRef.current;
+      if (drag) finishDrag(drag.lastX, drag.lastY, false);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [dragging, finishDrag]);
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => finishDrag(e.clientX, e.clientY, true),
     [finishDrag],

@@ -15,6 +15,8 @@ import { findDeconstructDepth, loadDeconstructDepthKey } from '../../constants/d
 import { coverageReportMarkdown } from '@/utils/deconstructReport';
 import { openBookReadTab } from '@/utils/openBookReadTab';
 import { FanqieNovelDetailModal } from '../../components/downloader/FanqieNovelDetailModal';
+import { DeconExportButton, type DeconExportSource } from '../../components/DeconExportButton';
+import { panelWidth } from '@/design-system/layout/panelBounds';
 import {
   addFanqieSearchHistory, clearFanqieSearchHistory,
   getFanqieSearchHistory, removeFanqieSearchHistory,
@@ -52,7 +54,7 @@ export default function RankingSearchPage() {
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchRatings, setBatchRatings] = useState<Array<{ author: string; tier: string }>>([]);
   const [detailBook, setDetailBook] = useState<any | null>(null);
-  const [decon, setDecon] = useState<{ title: string; content: string } | null>(null);
+  const [decon, setDecon] = useState<{ title: string; content: string; raw?: DeconExportSource | null } | null>(null);
   const [deconLoadingId, setDeconLoadingId] = useState('');
   const lastSearchedRef = useRef('');
 
@@ -151,10 +153,12 @@ export default function RankingSearchPage() {
       setDecon({ title: book.title, content: `拆书失败：${(res as any)?.errors?.[bookId] || '后端未返回本书拆解结果（正文残缺或模型无有效输出）'}` });
       return false;
     }
-    const reportMd = coverageReportMarkdown((res as any)?.coverage?.[bookId]);
+    const cov = (res as any)?.coverage?.[bookId] || (res as any)?.coverage?.[book.platform_book_id] || null;
+    const reportMd = coverageReportMarkdown(cov);
     setDecon({
       title: book.title,
       content: `${reportMd ? `${reportMd}\n\n` : ''}${JSON.stringify(genes, null, 2)}`,
+      raw: { title: book.title, cov, genes },
     });
     return true;
   };
@@ -357,7 +361,10 @@ export default function RankingSearchPage() {
         />
       )}
       <Modal open={Boolean(decon)} title={`拆书解构 · ${decon?.title || ''}`} footer={null}
-        onCancel={() => setDecon(null)} width={760} styles={{ body: { maxHeight: '72vh', overflowY: 'auto' } }}>
+        onCancel={() => setDecon(null)} width={panelWidth(760)} styles={{ body: { maxHeight: '72vh', overflowY: 'auto' } }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 8 }}>
+          <DeconExportButton source={decon?.raw || null} />
+        </div>
         <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12 }}>{decon?.content}</pre>
       </Modal>
     </div>

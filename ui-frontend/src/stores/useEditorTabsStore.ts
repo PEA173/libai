@@ -236,6 +236,10 @@ export const useEditorTabsStore = create<EditorTabsState>((set, get) => ({
     const from = cur.findIndex((t) => t.key === fromKey);
     const to = cur.findIndex((t) => t.key === toKey);
     if (from < 0 || to < 0 || from === to) return;
+    /* 固定区守卫：固定标签只能在固定区内重排，未固定不能进固定区 */
+    const pinnedCount = cur.filter((x) => x.pinned).length;
+    if (cur[from].pinned && to >= pinnedCount) return;
+    if (!cur[from].pinned && to < pinnedCount) return;
     const next = [...cur];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);

@@ -42,6 +42,13 @@ def _read_app_version() -> str:
 
 CURRENT_APP_VERSION = _read_app_version()
 
+# 本进程启动时刻：判断补丁「待重启」是否已被这次重启消化。
+# 补丁应用时写 needs_restart=True 且 applied_at 在本进程启动之后；
+# 后端重启后新进程启动时刻晚于 applied_at，说明 overlay 新代码已加载，
+# 待重启标记必须清掉，否则胶囊永远停在「补丁已应用·立即重启」，
+# 用户重启多少次版本显示都不更新（2026-12-23 实测 1.0.75.3）。
+_PROCESS_STARTED_AT = time.time()
+
 
 class UpdateAction(BaseModel):
     action: str = Field(description="操作类型: add, patch, delete")
@@ -519,6 +526,21 @@ def _base_of(version: str) -> str:
     return ".".join(parts[:3]) if len(parts) >= 3 else str(version or "")
 
 
+def _restart_already_done(state: Dict[str, Any]) -> bool:
+    """补丁应用后后端是否已经重启过（新进程启动晚于应用时刻）。"""
+    applied_at = str(state.get("applied_at") or "").strip()
+    if applied_at:
+        try:
+            ts = datetime.fromisoformat(applied_at).timestamp()
+            return ts < _PROCESS_STARTED_AT
+        except Exception:
+            pass
+    try:
+        return _hotpatch_state_path(hotpatch_install_root()).stat().st_mtime < _PROCESS_STARTED_AT
+    except Exception:
+        return False
+
+
 def hotpatch_status() -> Dict[str, Any]:
     """当前补丁状态：整包版本 / 已应用补丁 / 生效版本。"""
     state = read_hotpatch_state()
@@ -527,56 +549,209 @@ def hotpatch_status() -> Dict[str, Any]:
     if applied and _base_of(applied) != _base_of(CURRENT_APP_VERSION):
         applied = ""
     effective = applied or CURRENT_APP_VERSION
+    needs_restart = bool(state.get("needs_restart")) and bool(applied)
+    if needs_restart and _restart_already_done(state):
+        # 已重启、overlay 已加载：清标记落盘，胶囊不再常驻待重启
+        needs_restart = False
+        try:
+            state["needs_restart"] = False
+            _hotpatch_state_path(hotpatch_install_root()).write_text(
+                json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            logger.warning("[HotPatch] 清待重启标记落盘失败", exc_info=True)
     return {
         "stage": "applied" if applied else "idle",
         "current_version": CURRENT_APP_VERSION,
         "effective_version": effective,
         "applied_patch_version": applied or None,
         "base_version": _base_of(CURRENT_APP_VERSION),
-        "needs_restart": bool(state.get("needs_restart")) and bool(applied),
+        "needs_restart": needs_restart,
         "message": state.get("message") or "",
         "release_notes": state.get("release_notes") or "",
     }
 
 
 _DEFAULT_PROXY_BASE = "https://libai-feedback.915376513.workers.dev/updates"
+_GITHUB_LATEST_BASE = "https://github.com/PEA173/libai/releases/latest/download"
+_HOT_MIRROR_HOSTS = (
+    "hk.gh-proxy.com",
+    "gh-proxy.com",
+    "ghfile.geekertao.top",
+)
+_HOT_META_CANDIDATES = (
+    f"https://hk.gh-proxy.com/{_GITHUB_LATEST_BASE}/hot-meta.json",
+    f"https://gh-proxy.com/{_GITHUB_LATEST_BASE}/hot-meta.json",
+    f"https://ghfile.geekertao.top/{_GITHUB_LATEST_BASE}/hot-meta.json",
+    f"{_DEFAULT_PROXY_BASE}/hot-meta",
+    f"{_GITHUB_LATEST_BASE}/hot-meta.json",
+)
 _MAX_PATCH_BYTES = 200 * 1024 * 1024
-# 查补丁元信息超时/重试：整包检查是多节点并发探测+失败换节点，补丁只有一个
-# Worker 节点，口径不能比整包苛刻——给足 60 秒，网络失败自动重试 1 次。
-# （2026-12-22 实测：服务器 1 秒内回 404，用户本机到 workers.dev 慢，
-# 旧口径单次 20 秒直接 timed out 并把英文甩给用户。）
-_HOT_META_TIMEOUT = 60.0
+# 多节点快速回退口径（2026-12-23 P0-2 修复）：
+# 复用桌面壳 3 个国内镜像 + Worker + GitHub 直连，单节点 10 秒超时快速切下一个节点，
+# 避免单节点 workers.dev 卡死 90+ 秒；单节点覆盖模式（如测试/自建源）保留 1 次重试。
+_HOT_META_TIMEOUT = 10.0
 _HOT_META_ATTEMPTS = 2
-_HOT_META_RETRY_DELAY = 2.0
+_HOT_META_RETRY_DELAY = 1.0
 _HOT_DOWNLOAD_TIMEOUT = 120.0
 
 
-def _hot_meta_url() -> str:
+def _merge_system_proxies() -> Dict[str, str]:
+    """显式合并环境变量代理与 Windows/macOS 系统注册表代理（P0-1 修复）。
+
+    背景：Python 标准库 urllib.request.getproxies() 实现为
+    `getproxies_environment() or getproxies_registry()`。当桌面壳或用户环境仅设置了
+    NO_PROXY（无 HTTP_PROXY/HTTPS_PROXY）时，getproxies_environment() 返回非空字典
+    `{'no': '...'}`，会直接短路跳过 getproxies_registry()，导致开启 Windows 系统/全局
+    代理（只写注册表）后后端 httpx 依然直连超时。
+    """
+    import urllib.request
+
+    env_proxies = dict(urllib.request.getproxies_environment() or {})
+    reg_fn = getattr(urllib.request, "getproxies_registry", None)
+    reg_proxies: Dict[str, str] = {}
+    if callable(reg_fn):
+        try:
+            reg_proxies = dict(reg_fn() or {})
+        except Exception:
+            reg_proxies = {}
+
+    merged: Dict[str, str] = {}
+    for scheme in ("http", "https", "all"):
+        val = env_proxies.get(scheme) or reg_proxies.get(scheme)
+        if val:
+            merged[scheme] = val
+
+    no_parts: List[str] = []
+    for raw_no in (env_proxies.get("no", ""), reg_proxies.get("no", "")):
+        for item in str(raw_no or "").split(","):
+            s = item.strip()
+            if s and s not in no_parts:
+                no_parts.append(s)
+    for loopback in ("localhost", "127.0.0.1", "::1"):
+        if loopback not in no_parts:
+            no_parts.append(loopback)
+    if no_parts:
+        merged["no"] = ",".join(no_parts)
+    return merged
+
+
+def _build_httpx_mounts() -> Dict[str, Any]:
+    """基于合并后的系统/环境代理构造 httpx mounts（保留本机回环直连）。"""
+    import httpx
+    from httpx._utils import is_ipv4_hostname, is_ipv6_hostname
+
+    proxy_info = _merge_system_proxies()
+    no_hosts = [h.strip() for h in proxy_info.get("no", "").split(",") if h.strip()]
+    if "*" in no_hosts:
+        return {}
+
+    mounts: Dict[str, Any] = {}
+    for scheme in ("http", "https", "all"):
+        raw_proxy = proxy_info.get(scheme)
+        if raw_proxy:
+            proxy_url = raw_proxy if "://" in raw_proxy else f"http://{raw_proxy}"
+            mounts[f"{scheme}://"] = httpx.HTTPTransport(proxy=proxy_url)
+
+    if not mounts:
+        return {}
+
+    for hostname in no_hosts:
+        if "://" in hostname:
+            mounts[hostname] = None
+        elif is_ipv4_hostname(hostname):
+            mounts[f"all://{hostname}"] = None
+        elif is_ipv6_hostname(hostname):
+            mounts[f"all://[{hostname}]"] = None
+        elif hostname.lower() == "localhost":
+            mounts[f"all://{hostname}"] = None
+        else:
+            mounts[f"all://*{hostname}"] = None
+    return mounts
+
+
+def _make_httpx_client(timeout: float):
+    import httpx
+
+    mounts = _build_httpx_mounts()
+    if mounts:
+        return httpx.Client(
+            timeout=timeout,
+            follow_redirects=True,
+            mounts=mounts,
+            trust_env=False,
+        )
+    return httpx.Client(timeout=timeout, follow_redirects=True, trust_env=False)
+
+
+def _hot_meta_urls() -> List[str]:
     override = os.environ.get("LZH_HOTPATCH_META_URL", "").strip()
     if override:
-        return override
-    base = os.environ.get("LZH_UPDATE_PROXY_BASE", "").strip() or _DEFAULT_PROXY_BASE
-    return base.rstrip("/") + "/hot-meta"
+        return [override]
+    urls: List[str] = []
+    base = os.environ.get("LZH_UPDATE_PROXY_BASE", "").strip()
+    if base:
+        urls.append(base.rstrip("/") + "/hot-meta")
+    for cand in _HOT_META_CANDIDATES:
+        if cand not in urls:
+            urls.append(cand)
+    return urls
+
+
+def _hot_meta_url() -> str:
+    return _hot_meta_urls()[0]
 
 
 def _resolve_download_url(meta: Dict[str, Any], meta_url: str) -> str:
     from urllib.parse import urljoin, urlparse
 
+    filename = str(meta.get("file") or "").strip().lstrip("/")
     raw = str(meta.get("download_url") or "").strip()
-    if not raw and meta.get("file"):
-        raw = "/updates/" + str(meta["file"])
-    if not raw:
-        raise UpdateVerificationError("补丁元信息缺少下载地址")
-    url = urljoin(meta_url, raw)
+    # 当 meta 来自镜像或 GitHub Release 直链（.../hot-meta.json）时，优先用胜出节点同源目录下载，
+    # 避免把 /updates/<file> 拼到镜像根路径 404，也避免经 Worker 302 跳回 github.com 断路。
+    if meta_url.rstrip("/").endswith("/hot-meta.json") and filename:
+        url = meta_url.rsplit("/", 1)[0] + "/" + filename
+    else:
+        if not raw and filename:
+            raw = "/updates/" + filename
+        if not raw:
+            raise UpdateVerificationError("补丁元信息缺少下载地址")
+        url = urljoin(meta_url, raw)
+
     parsed = urlparse(url)
     meta_host = urlparse(meta_url).hostname
-    allowed = {meta_host, "libai-feedback.915376513.workers.dev",
-               "github.com", "objects.githubusercontent.com"}
+    allowed = {
+        meta_host,
+        "libai-feedback.915376513.workers.dev",
+        "github.com",
+        "objects.githubusercontent.com",
+        *_HOT_MIRROR_HOSTS,
+    }
     if parsed.hostname not in allowed:
         raise UpdateVerificationError(f"补丁下载地址不在允许域名内: {parsed.hostname}")
     if parsed.scheme != "https" and parsed.hostname not in ("127.0.0.1", "localhost"):
         raise UpdateVerificationError("补丁下载必须走 https")
     return url
+
+
+def _resolve_download_urls(meta: Dict[str, Any], winning_meta_url: str) -> List[str]:
+    """构造下载候选列表：胜出 meta 节点同源优先，其余候选节点按序兜底。"""
+    primary = _resolve_download_url(meta, winning_meta_url)
+    urls = [primary]
+    if os.environ.get("LZH_HOTPATCH_META_URL", "").strip():
+        return urls
+    filename = str(meta.get("file") or "").strip().lstrip("/")
+    if not filename:
+        return urls
+    for cand_meta in _hot_meta_urls():
+        if cand_meta == winning_meta_url:
+            continue
+        try:
+            u = _resolve_download_url(meta, cand_meta)
+            if u not in urls:
+                urls.append(u)
+        except UpdateVerificationError:
+            continue
+    return urls
 
 
 def _friendly_hotpatch_network_error(err: Exception, phase: str) -> str:
@@ -589,7 +764,7 @@ def _friendly_hotpatch_network_error(err: Exception, phase: str) -> str:
     if isinstance(err, httpx.TimeoutException):
         if phase == "download":
             return "补丁下载超时：网络慢，请稍后重试"
-        return "查补丁超时：网络慢，已自动重试一次仍未连上，稍后会自动再试"
+        return "查补丁超时：网络慢，已自动尝试备用节点仍未连上，稍后会自动再试"
     if isinstance(err, httpx.TransportError):
         if phase == "download":
             return "补丁下载失败：连不上更新服务器，请检查网络后重试"
@@ -599,41 +774,83 @@ def _friendly_hotpatch_network_error(err: Exception, phase: str) -> str:
     return "查补丁失败：网络异常，稍后会自动再试"
 
 
-def _fetch_hot_meta(meta_url: str):
-    """查 hot-meta：60 秒超时，网络失败/服务器 5xx 自动重试 1 次。
+def _is_authoritative_meta_url(url: str) -> bool:
+    from urllib.parse import urlparse
 
-    404 是正常应答（暂无补丁），不重试、不算失败，直接返回给调用方区分。
+    host = (urlparse(url).hostname or "").lower()
+    return host in ("libai-feedback.915376513.workers.dev", "github.com", "127.0.0.1", "localhost")
+
+
+def _fetch_hot_meta(meta_urls: List[str]):
+    """多节点查 hot-meta：单节点 10 秒超时快速回退到下一节点。
+
+    - 单节点模式（如 LZH_HOTPATCH_META_URL 覆盖）：5xx / 网络失败重试 1 次；
+    - 多节点模式：依次尝试各镜像/Worker/直连，首个返回合法 200 JSON 立即胜出；
+      404 在权威节点立即返回，在镜像节点记下兜底并继续确认避免旧镜像漏报。
     """
     import httpx
 
+    single_mode = len(meta_urls) == 1
+    attempts_per_url = _HOT_META_ATTEMPTS if single_mode else 1
     last_err: Optional[Exception] = None
-    for attempt in range(_HOT_META_ATTEMPTS):
-        try:
-            with httpx.Client(timeout=_HOT_META_TIMEOUT,
-                              follow_redirects=True) as client:
-                resp = client.get(meta_url, headers={"Cache-Control": "no-cache"})
-            if resp.status_code >= 500 and attempt + 1 < _HOT_META_ATTEMPTS:
-                logger.warning("[HotPatch] 查补丁服务器返回 %s，自动重试",
-                               resp.status_code)
-                time.sleep(_HOT_META_RETRY_DELAY)
-                continue
-            return resp
-        except httpx.TransportError as err:  # 含超时/连接失败
-            last_err = err
-            if attempt + 1 < _HOT_META_ATTEMPTS:
-                logger.warning("[HotPatch] 查补丁网络失败（%s），自动重试", err)
-                time.sleep(_HOT_META_RETRY_DELAY)
+    last_resp: Any = None
+    last_url: str = meta_urls[0]
+    first_404: Optional[tuple] = None
+
+    for url in meta_urls:
+        for attempt in range(attempts_per_url):
+            try:
+                with _make_httpx_client(_HOT_META_TIMEOUT) as client:
+                    resp = client.get(url, headers={"Cache-Control": "no-cache"})
+                if resp.status_code == 200:
+                    try:
+                        parsed = resp.json()
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict) and parsed.get("version"):
+                        return resp, url
+                    # 镜像返回了非 JSON / 错误 HTML 页：记录并切下一节点
+                    last_resp, last_url = resp, url
+                    logger.warning("[HotPatch] 节点返回无效元信息，尝试下一节点: %s", url)
+                    break
+                if resp.status_code == 404:
+                    if single_mode or _is_authoritative_meta_url(url):
+                        return resp, url
+                    if first_404 is None:
+                        first_404 = (resp, url)
+                    break
+                last_resp, last_url = resp, url
+                if resp.status_code >= 500 and attempt + 1 < attempts_per_url:
+                    logger.warning("[HotPatch] 查补丁服务器返回 %s，自动重试: %s",
+                                   resp.status_code, url)
+                    time.sleep(_HOT_META_RETRY_DELAY)
+                    continue
+                logger.warning("[HotPatch] 节点返回 HTTP %s，尝试下一节点: %s",
+                               resp.status_code, url)
+                break
+            except httpx.TransportError as err:  # 含超时/连接失败
+                last_err = err
+                if attempt + 1 < attempts_per_url:
+                    logger.warning("[HotPatch] 查补丁网络失败（%s），自动重试: %s", err, url)
+                    time.sleep(_HOT_META_RETRY_DELAY)
+                    continue
+                logger.warning("[HotPatch] 节点连接失败（%s），尝试下一节点: %s", err, url)
+
+    if first_404 is not None:
+        return first_404
+    if last_resp is not None:
+        return last_resp, last_url
     assert last_err is not None
     raise last_err
 
 
 def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
-    """查 Worker hot-meta → 兼容判断 → 下载 → sha256 → 验签 → 应用。
+    """多节点查 hot-meta → 兼容判断 → 同源下载（支持镜像回退）→ sha256 → 验签 → 应用。
 
     返回 stage: up-to-date / available / applied / incompatible / error。
     任何失败都如实返回 error + 中文原因，绝不假成功。
     优先级：补丁只服务同基线整包的小修；有整包新版时由前端先走整包，
-    本函数只在整包无新版时被调用（基线不一致直接 incompatible）。
+    本函数只在整包无新版或整包检查失败降级时被调用（基线不一致直接 incompatible）。
     """
     status = hotpatch_status()
     result: Dict[str, Any] = {
@@ -650,8 +867,8 @@ def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
     try:
         import httpx
 
-        meta_url = _hot_meta_url()
-        resp = _fetch_hot_meta(meta_url)
+        meta_urls = _hot_meta_urls()
+        resp, winning_meta_url = _fetch_hot_meta(meta_urls)
         if resp.status_code == 404:
             result.update(stage="up-to-date", message="暂无热更新补丁")
             return result
@@ -665,7 +882,7 @@ def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
         except ValueError:
             meta = None
         if not isinstance(meta, dict) or not meta.get("version"):
-            result.update(message="查补丁失败：补丁元信息无效")
+            result.update(message="查补丁失败：补丁元信息无效，稍后会自动再试", retryable=True)
             return result
 
         patch_version = str(meta["version"]).lstrip("v")
@@ -687,7 +904,7 @@ def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
             result.update(stage="available", message=f"发现补丁 v{patch_version}")
             return result
 
-        download_url = _resolve_download_url(meta, meta_url)
+        download_urls = _resolve_download_urls(meta, winning_meta_url)
         expected_sha = str(meta.get("sha256") or "").strip().lower()
         if not expected_sha:
             result.update(message="补丁元信息缺少 sha256，拒绝下载")
@@ -698,23 +915,45 @@ def check_and_apply_hot_patch(apply: bool = True) -> Dict[str, Any]:
         tmp_dir = Path(tempfile.mkdtemp(prefix="lzh_hotpatch_"))
         bundle_path = tmp_dir / "patch.lzhupd"
         try:
-            with httpx.Client(timeout=_HOT_DOWNLOAD_TIMEOUT,
-                              follow_redirects=True) as client:
-                with client.stream("GET", download_url) as dl:
-                    if dl.status_code != 200:
-                        result.update(message=f"补丁下载失败：服务器返回 {dl.status_code}")
-                        return result
-                    total = 0
-                    with open(bundle_path, "wb") as fh:
-                        for chunk in dl.iter_bytes(65536):
-                            total += len(chunk)
-                            if total > _MAX_PATCH_BYTES:
-                                result.update(message="补丁包过大，拒绝应用")
-                                return result
-                            fh.write(chunk)
-            actual_sha = _calculate_file_sha256(bundle_path)
-            if actual_sha != expected_sha:
-                result.update(message="补丁包校验失败（sha256 不一致），已拒绝应用")
+            last_dl_err: Optional[Exception] = None
+            last_dl_msg = ""
+            downloaded_ok = False
+            for dl_url in download_urls:
+                try:
+                    with _make_httpx_client(_HOT_DOWNLOAD_TIMEOUT) as client:
+                        with client.stream("GET", dl_url) as dl:
+                            if dl.status_code != 200:
+                                last_dl_msg = f"补丁下载失败：服务器返回 {dl.status_code}"
+                                logger.warning("[HotPatch] 下载节点返回 %s，尝试下一节点: %s",
+                                               dl.status_code, dl_url)
+                                continue
+                            total = 0
+                            with open(bundle_path, "wb") as fh:
+                                for chunk in dl.iter_bytes(65536):
+                                    total += len(chunk)
+                                    if total > _MAX_PATCH_BYTES:
+                                        result.update(message="补丁包过大，拒绝应用")
+                                        return result
+                                    fh.write(chunk)
+                    actual_sha = _calculate_file_sha256(bundle_path)
+                    if actual_sha != expected_sha:
+                        last_dl_msg = "补丁包校验失败（sha256 不一致），已拒绝应用"
+                        logger.warning("[HotPatch] 下载节点 sha256 不一致，尝试下一节点: %s", dl_url)
+                        continue
+                    downloaded_ok = True
+                    break
+                except httpx.TransportError as dl_err:
+                    last_dl_err = dl_err
+                    logger.warning("[HotPatch] 下载节点异常（%s），尝试下一节点: %s", dl_err, dl_url)
+                    continue
+
+            if not downloaded_ok:
+                if last_dl_err is not None:
+                    raise last_dl_err
+                result.update(
+                    message=last_dl_msg or "补丁下载失败：所有更新节点均不可用，请稍后重试",
+                    retryable=True,
+                )
                 return result
 
             applied = LzhUpdater.apply_bundle(

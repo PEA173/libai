@@ -2811,6 +2811,30 @@ def _flatten_messages_for_dsh(messages) -> str:
     return "\n\n".join(parts)
 
 
+def _stable_system_first(system_msgs: list) -> list:
+    """稳定块排前、变动块排后，保住供应商 prompt cache 前缀（2026-12-23）。
+
+    底座合同（[LIZUI_WORKBENCH_CONTRACT]）与产品合同块（[产品合同...）每轮逐字相同，
+    是最长稳定段；联网证据/记忆召回/提醒每轮变。
+    旧顺序把变动块挂在合同前面，前缀在变动处断裂，后面整段合同每轮重算。
+    固定顺序：产品合同 -> 底座合同 -> 其余变动块，不改内容。
+    """
+    product_stable = []
+    workbench_stable = []
+    rest = []
+    for m in system_msgs:
+        head = str(m.get("content") or "").lstrip()
+        if head.startswith("[产品合同"):
+            product_stable.append(m)
+        elif head.startswith("[LIZUI_WORKBENCH_CONTRACT]"):
+            workbench_stable.append(m)
+        else:
+            rest.append(m)
+    if not product_stable and not workbench_stable:
+        return system_msgs
+    return [*product_stable, *workbench_stable, *rest]
+
+
 def _dsh_turn_prompt(messages, *, session_id: str, user_message: str) -> str:
     """本轮交给内核的 prompt（P0-4：有 session 时只送本轮，不重复整段历史）。
 
@@ -2828,10 +2852,10 @@ def _dsh_turn_prompt(messages, *, session_id: str, user_message: str) -> str:
     if not sid:
         return _flatten_messages_for_dsh(messages)
 
-    system_msgs = [
+    system_msgs = _stable_system_first([
         m for m in (messages or [])
         if isinstance(m, dict) and str(m.get("role") or "") == "system"
-    ]
+    ])
     last_user = None
     for m in reversed(messages or []):
         if isinstance(m, dict) and str(m.get("role") or "") == "user":
@@ -2858,10 +2882,10 @@ def _dsh_turn_prompt_parts(messages, *, session_id: str, user_message: str) -> t
     sid = str(session_id or "").strip()
     if not sid or _os_tc.environ.get("LZH_TURN_CONTEXT_SECTION", "1") == "0":
         return _dsh_turn_prompt(messages, session_id=session_id, user_message=user_message), ""
-    system_msgs = [
+    system_msgs = _stable_system_first([
         m for m in (messages or [])
         if isinstance(m, dict) and str(m.get("role") or "") == "system"
-    ]
+    ])
     last_user = None
     for m in reversed(messages or []):
         if isinstance(m, dict) and str(m.get("role") or "") == "user":
@@ -5347,6 +5371,7 @@ async def _ai_chat_stream_core(
             _dsh_hygiene = _StreamHygieneFilter()
             _dsh_tool_calls = 0
             _dsh_exec_tool_calls = 0
+            _dsh_usage_acc = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "llm_calls": 0}
             _dsh_step_answer_start = 0
             _dsh_leak_retracted = False
             # T-407：本轮联网三态（同一次请求 body 的 web_search 字段，与非流式入口
@@ -6020,6 +6045,10 @@ async def _ai_chat_stream_core(
                                         model or "dsh", sorted(_step_usage.keys()),
                                     )
                                 if _total_in > 0 or _raw_out > 0:
+                                    _dsh_usage_acc["prompt_tokens"] += _total_in
+                                    _dsh_usage_acc["completion_tokens"] += _raw_out
+                                    _dsh_usage_acc["cached_tokens"] += _raw_cache_r
+                                    _dsh_usage_acc["llm_calls"] += 1
                                     from app.core.llm_helper import _record_token_usage
                                     _step_model = str(model or "dsh")
                                     asyncio.create_task(
@@ -6565,6 +6594,8 @@ async def _ai_chat_stream_core(
                                 "stage": _fusion_expected_stage,
                             } if _fusion_stage1 else None,
                             "memory_written": _mem_written,
+                            # 真实 usage 进 done：此前只落库不下发，前端只能拿输出字数估算虚低
+                            **(_dsh_usage_acc if _dsh_usage_acc["llm_calls"] else {}),
                             # T-467：本轮注入了哪几条记忆（条数/通道/id）——可核对，不只是日志
                             "memory_recall": _mem_recall,
                         }):

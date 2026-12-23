@@ -119,15 +119,17 @@ export default function MeltLibrary() {
     }
   }, []);
 
-  const loadTasks = useCallback(async () => {
-    setTasksLoading(true);
+  const loadTasks = useCallback(async (silent = false) => {
+    // 轮询走 silent：不翻 loading 状态，避免每 3 秒整页重渲染/转圈闪烁
+    if (!silent) setTasksLoading(true);
     try {
       const resp = await meltApi.listTasks(100);
-      setTasks(resp?.data?.items ?? []);
+      const items = resp?.data?.items ?? [];
+      setTasks((prev) => (JSON.stringify(prev) === JSON.stringify(items) ? prev : items));
     } catch (e) {
       console.warn('[Melt] 任务列表加载失败', e);
     } finally {
-      setTasksLoading(false);
+      if (!silent) setTasksLoading(false);
     }
   }, []);
 
@@ -171,7 +173,8 @@ export default function MeltLibrary() {
     }
     if (runningCount === 0) return;
     pollTimer.current = setInterval(() => {
-      void loadTasks();
+      if (document.hidden) return;
+      void loadTasks(true);
     }, 3000);
     return () => {
       if (pollTimer.current) clearInterval(pollTimer.current);
@@ -408,7 +411,7 @@ export default function MeltLibrary() {
           <Card
             key={card.id}
             size="small"
-            style={{ borderRadius: 10, borderColor: checked ? 'var(--ds-primary)' : undefined }}
+            style={{ borderRadius: 10, borderColor: checked ? 'var(--ds-primary)' : undefined, contentVisibility: 'auto', containIntrinsicSize: 'auto 220px' }}
             styles={{ body: { padding: 12 } }}
             title={(
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -492,7 +495,7 @@ export default function MeltLibrary() {
             const st = STATUS_META[task.status] ?? STATUS_META.pending;
             const percent = task.total_chunks > 0 ? Math.round((task.done_chunks / task.total_chunks) * 100) : 0;
             return (
-              <Card key={task.id} size="small" style={{ borderRadius: 10 }} styles={{ body: { padding: '10px 14px' } }}>
+              <Card key={task.id} size="small" style={{ borderRadius: 10, contentVisibility: 'auto', containIntrinsicSize: 'auto 72px' }} styles={{ body: { padding: '10px 14px' } }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <FireOutlined style={{ color: 'var(--ds-warning-600)' }} />
                   <Text strong style={{ fontSize: 13 }}>{task.title}</Text>

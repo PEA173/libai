@@ -456,7 +456,8 @@ const ModelSwitcherPanel: React.FC<ModelSwitcherPanelProps> = ({ isDark: _isDark
         )}
       </div>
 
-      {/* 底部：批量测试进度 / 上次结果 + 一键测试按钮（点击不再关闭面板） */}
+      {/* 底部：一键测试与管理模型同行并排（2026-12-23 用户要求紧凑不占整行）；
+          测试进度/上次结果在按钮行上方明示，点击测试不关闭面板 */}
       <div style={{ borderTop: `1px solid ${C.divider}`, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 7 }}>
         {testingAll ? (
           <div>
@@ -479,60 +480,50 @@ const ModelSwitcherPanel: React.FC<ModelSwitcherPanelProps> = ({ isDark: _isDark
             </div>
           )
         )}
-        <button
-          type="button"
-          disabled={testingAll || enabledModels.length === 0}
-          onClick={() => void testAll()}
-          style={{
-            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-            width: '100%', height: 28, borderRadius: 6,
-            fontSize: 12, cursor: testingAll ? 'default' : 'pointer',
-            color: testingAll ? C.accent : C.text,
-            background: C.headerBg,
-            border: `1px solid ${C.border}`,
-            transition: 'all 0.12s ease',
-          }}
-          onMouseEnter={(e) => { if (!testingAll) e.currentTarget.style.borderColor = C.accent; }}
-          onMouseLeave={(e) => { e.currentTarget.style.borderColor = C.border; }}
-        >
-          {testingAll
-            ? <><Spin size="small" style={{ transform: 'scale(0.7)' }} /> 测试中…</>
-            : <>🔍 一键测试全部模型（连通性+延迟）</>}
-        </button>
-      </div>
-
-      {/* 底部固定：管理模型（打开轻量开关弹窗，不离开当前页面） */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => {
-          setOpen(false);
-          setManageOpen(true);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setOpen(false);
-            setManageOpen(true);
-          }
-        }}
-        style={{
-          borderTop: `1px solid ${C.divider}`,
-          padding: '8px 12px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          cursor: 'pointer',
-          color: C.text,
-          fontSize: 12,
-          fontWeight: 500,
-          transition: 'background-color 0.15s',
-        }}
-        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = C.hover; }}
-        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-      >
-        <SlidersOutlined style={{ fontSize: 13, color: C.sub }} />
-        <span>管理模型</span>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            disabled={testingAll || enabledModels.length === 0}
+            onClick={() => void testAll()}
+            title="一键测试全部模型（连通性+延迟）"
+            style={{
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+              flex: 1, minWidth: 0, height: 28, borderRadius: 6, whiteSpace: 'nowrap',
+              fontSize: 12, cursor: testingAll ? 'default' : 'pointer',
+              color: testingAll ? C.accent : C.text,
+              background: C.headerBg,
+              border: `1px solid ${C.border}`,
+              transition: 'all 0.12s ease',
+            }}
+            onMouseEnter={(e) => { if (!testingAll) e.currentTarget.style.borderColor = C.accent; }}
+            onMouseLeave={(e) => { e.currentTarget.style.borderColor = C.border; }}
+          >
+            {testingAll
+              ? <><Spin size="small" style={{ transform: 'scale(0.7)' }} /> 测试中…</>
+              : <>🔍 一键测试全部模型</>}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setManageOpen(true);
+            }}
+            style={{
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+              height: 28, padding: '0 12px', borderRadius: 6, whiteSpace: 'nowrap',
+              fontSize: 12, fontWeight: 500, cursor: 'pointer',
+              color: C.text,
+              background: C.headerBg,
+              border: `1px solid ${C.border}`,
+              transition: 'all 0.12s ease',
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.borderColor = C.accent; }}
+            onMouseLeave={(e) => { e.currentTarget.style.borderColor = C.border; }}
+          >
+            <SlidersOutlined style={{ fontSize: 13, color: C.sub }} />
+            <span>管理模型</span>
+          </button>
+        </div>
       </div>
     </div>
   );

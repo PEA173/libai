@@ -838,6 +838,6 @@ export async function getTrendReportsHistory(params: {
 
 
 
-export async function triggerLiveSync(platform: string, rankType?: string, category?: string): Promise<any> {
-  return api.post(`/ranking/sync-live/${platform}`, null, { params: { rank_type: rankType, category } });
+export async function triggerLiveSync(platform: string, rankType?: string, category?: string, gender?: string): Promise<any> {
+  return api.post(`/ranking/sync-live/${platform}`, null, { params: { rank_type: rankType, category, gender } });
 }

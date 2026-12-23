@@ -597,7 +597,12 @@ async def deconstruct_export(payload: dict):
     """
     from pathlib import Path
 
+    # 拆书包（合同4.23）：files=[{filename,content}] 多文件落入子目录；
+    # 无 files 时沿用单文件 content（向后兼容）
+    bundle_files = payload.get("files")
     content = payload.get("content")
+    if isinstance(bundle_files, list) and bundle_files:
+        content = bundle_files[0].get("content") if isinstance(bundle_files[0], dict) else None
     if not isinstance(content, str) or not content.strip():
         raise HTTPException(status_code=400, detail="导出内容为空")
     fmt = str(payload.get("format") or "md").lower()
@@ -623,6 +628,33 @@ async def deconstruct_export(payload: dict):
     except OSError as e:
         raise HTTPException(status_code=400, detail=f"导出目录不可创建: {e}")
 
+    if isinstance(bundle_files, list) and bundle_files:
+        # 子目录名取 filename（去扩展名），每文件再净化防穿越
+        bundle_dir = out_dir / (name[: -len(ext)] if name.lower().endswith(ext) else name)
+        written = []
+        try:
+            bundle_dir.mkdir(parents=True, exist_ok=True)
+            for item in bundle_files[:200]:
+                if not isinstance(item, dict):
+                    continue
+                fn = _DECON_EXPORT_UNSAFE.sub("_", str(item.get("filename") or "").strip()).strip(" .")
+                body = item.get("content")
+                if not fn or not isinstance(body, str) or not body.strip():
+                    continue
+                if not fn.lower().endswith(ext):
+                    fn = f"{fn}{ext}"
+                fp = bundle_dir / fn
+                fp.write_text(body, encoding="utf-8")
+                written.append({"filename": fn, "size_bytes": fp.stat().st_size})
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"导出文件写入失败: {e}")
+        if not written:
+            raise HTTPException(status_code=400, detail="拆书包无可写文件")
+        size = sum(w["size_bytes"] for w in written)
+        loguru_logger.info(f"[拆书导出] 拆书包 {bundle_dir}（{len(written)} 文件，{size} 字节）")
+        return {"code": 0, "message": "success", "data": {
+            "filepath": str(bundle_dir), "filename": bundle_dir.name,
+            "size_bytes": size, "files": written}}
     filepath = out_dir / name
     try:
         filepath.write_text(content, encoding="utf-8")

@@ -5,14 +5,11 @@
  * 面板按视口居中；全局 AI 侧栏打开时，面板只占剩余区域，绝不遮住 AI。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Input, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Empty, Tag, Tooltip, Typography, message } from 'antd';
 import {
-  CheckOutlined,
   CloseOutlined,
-  HistoryOutlined,
   ReloadOutlined,
   RobotOutlined,
-  SaveOutlined,
 } from '@ant-design/icons';
 import { skillApi, type BackendSkill, type BuiltinSkillDetail, type BuiltinSkillEdit } from '@/api/skill';
 import { useGlobalAIAssistantStore, computeEffectivePanelWidth } from '@/stores/useGlobalAIAssistantStore';
@@ -33,7 +30,7 @@ import {
   SKILL_SOURCE_LABEL_LEARNED,
   SKILL_SOURCE_LABEL_MINE,
 } from '@/design-system/copy/plainCopy';
-import SkillVersionHistoryPanel from './SkillVersionHistoryPanel';
+import SkillBodyEditor, { clearSkillDraft, readSkillDraft } from './SkillBodyEditor';
 import SkillCatalogList from './SkillCatalogList';
 import { buildSkillCards, findCardBySkillId } from './skillCatalog';
 
@@ -73,8 +70,6 @@ export default function SkillSettingPanelHost() {
   const [history, setHistory] = useState<BuiltinSkillEdit[]>([]);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [showDiffId, setShowDiffId] = useState<number | null>(null);
-  const editorRef = useRef<any>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
   const aiWidth = useMemo(() => {
@@ -96,7 +91,6 @@ export default function SkillSettingPanelHost() {
     setActiveId(id);
     setDetail(null);
     setHistory([]);
-    setShowDiffId(null);
     try {
       const res = await skillApi.builtinDetail(id);
       const d = unwrap<BuiltinSkillDetail>(res);
@@ -104,14 +98,10 @@ export default function SkillSettingPanelHost() {
         setDetail(d);
         let initialContent = d.content || '';
         let hasDraft = false;
-        try {
-          const draft = typeof window !== 'undefined' ? sessionStorage.getItem(`skill_draft_${id}`) : null;
-          if (draft !== null && draft !== initialContent) {
-            initialContent = draft;
-            hasDraft = true;
-          }
-        } catch (err) {
-          console.warn('[SkillSettingPanelHost] 读取草稿缓存失败:', err);
+        const draft = readSkillDraft(id);
+        if (draft !== null && draft !== initialContent) {
+          initialContent = draft;
+          hasDraft = true;
         }
         setContent(initialContent);
         setDirty(hasDraft);
@@ -232,11 +222,7 @@ export default function SkillSettingPanelHost() {
       }
       message.success(SKILL_SAVE_OK);
       setDirty(false);
-      try {
-        if (typeof window !== 'undefined') sessionStorage.removeItem(`skill_draft_${activeId}`);
-      } catch (err) {
-        console.warn('[SkillSettingPanelHost] sessionStorage cleanup failed:', err);
-      }
+      clearSkillDraft(activeId);
       await loadDetail(activeId);
     } catch (err: unknown) {
       const msg = err instanceof Error && (err.message.includes('保存被拦截') || err.message.includes('只读保护'))
@@ -257,11 +243,7 @@ export default function SkillSettingPanelHost() {
       if (code !== undefined && code !== 0) throw new Error((res as any)?.message || '恢复失败');
       message.success(SKILL_RESTORE_OK);
       setDirty(false);
-      try {
-        if (typeof window !== 'undefined') sessionStorage.removeItem(`skill_draft_${activeId}`);
-      } catch (err) {
-        console.warn('[SkillSettingPanelHost] sessionStorage cleanup failed:', err);
-      }
+      clearSkillDraft(activeId);
       await loadDetail(activeId);
     } catch {
       message.error(SKILL_PANEL_RESTORE_ERROR);
@@ -393,112 +375,37 @@ export default function SkillSettingPanelHost() {
                   </div>
                 </details>
 
-                {canEdit && Array.isArray(detail?.contract_fields) && detail.contract_fields.length > 0 && (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      padding: '6px 10px',
-                      borderRadius: 6,
-                      background: 'var(--ds-canvas-secondary)',
-                      border: '1px solid var(--ds-border)',
-                      fontSize: 11,
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    <Text type="warning" strong>格式保护提示：</Text>
-                    <Text type="secondary">
-                      本项包含结构化输出字段（{detail.contract_fields.slice(0, 5).join('、')}
-                      {detail.contract_fields.length > 5 ? ' 等' : ''}），请保留字段名不变，仅修改分析角度与写作要求。
-                    </Text>
-                  </div>
-                )}
-
-                <Input.TextArea
-                  ref={editorRef}
-                  data-testid="skill-content-editor"
-                  value={content}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setContent(val);
-                    setDirty(true);
-                    try {
-                      if (typeof window !== 'undefined' && activeId) {
-                        sessionStorage.setItem(`skill_draft_${activeId}`, val);
-                      }
-                    } catch (err) {
-                      console.warn('[SkillSettingPanelHost] sessionStorage draft save failed:', err);
-                    }
-                  }}
-                  autoSize={{ minRows: 12, maxRows: 22 }}
-                  disabled={!canEdit}
-                  style={{ marginTop: 10, fontFamily: 'var(--ds-font-mono, monospace)', fontSize: 12, lineHeight: 1.65 }}
-                />
-
-                <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-                  <Button type="primary" size="small" icon={<SaveOutlined />} loading={saving} disabled={!canEdit || !dirty} onClick={handleSave}>
-                    保存并留痕
-                  </Button>
-                  <Button size="small" icon={<CheckOutlined />} onClick={() => {
-                    setDirty(false);
-                    try {
-                      if (typeof window !== 'undefined' && activeId) {
-                        sessionStorage.removeItem(`skill_draft_${activeId}`);
-                      }
-                    } catch (err) {
-                      console.warn('[SkillSettingPanelHost] sessionStorage draft cleanup failed:', err);
-                    }
-                    setContent(detail?.content || '');
-                  }} disabled={!dirty}>
-                    放弃修改
-                  </Button>
-                  {isBuiltinSkill && (
-                    <Button size="small" icon={<ReloadOutlined />} loading={saving} disabled={!canEdit || !modified} onClick={handleRestore}>
-                      恢复默认
-                    </Button>
-                  )}
-                  <div style={{ flex: 1 }} />
-                  <Text type="secondary" style={{ fontSize: 10 }}>
-                    也可让全局 AI 修改；保存后会自动打开本面板确认
-                  </Text>
-                </div>
-
-                <div style={{ marginTop: 14, borderTop: '1px solid var(--ds-border-subtle)', paddingTop: 10 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                    <HistoryOutlined />
-                    <Text strong style={{ fontSize: 12 }}>修改记录</Text>
-                    <Text type="secondary" style={{ fontSize: 11 }}>{history.length} 条</Text>
-                  </div>
-                  {history.length === 0 ? (
-                    <Text type="secondary" style={{ fontSize: 11 }}>暂无修改记录</Text>
-                  ) : history.slice(0, 8).map((h) => (
-                    <div key={h.id} style={{ padding: '6px 0', borderBottom: '1px dashed var(--ds-border-subtle)' }}>
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <Tag style={{ margin: 0 }}>{h.action}</Tag>
-                        <Text style={{ fontSize: 11 }}>{h.actor || '未知'}</Text>
-                        <Text type="secondary" style={{ fontSize: 10 }}>{h.created_at}</Text>
-                        <Text type="secondary" style={{ fontSize: 10 }}>{h.before_len}→{h.after_len} 字</Text>
-                        {!!h.diff && (
-                          <Button size="small" type="link" style={{ fontSize: 10, height: 18, padding: 0 }}
-                            onClick={() => setShowDiffId(showDiffId === h.id ? null : h.id)}>
-                            {showDiffId === h.id ? '收起' : '查看 diff'}
-                          </Button>
-                        )}
-                      </div>
-                      {showDiffId === h.id && (
-                        <pre style={{ margin: '6px 0 0', maxHeight: 180, overflow: 'auto', fontSize: 10, background: 'var(--ds-canvas-secondary)', padding: 8, borderRadius: 6 }}>
-                          {h.diff}
-                        </pre>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                {activeSkill.type === 'builtin' && (
-                  <SkillVersionHistoryPanel
+                <div style={{ marginTop: 10 }}>
+                  <SkillBodyEditor
                     skillId={activeId}
+                    kind={isBuiltinSkill ? 'builtin' : activeSkill.type === 'gepa' ? 'learned' : 'mine'}
+                    editable={canEdit}
+                    modified={modified}
+                    dirty={dirty}
+                    saving={saving}
+                    content={content}
+                    contractFields={Array.isArray(detail?.contract_fields) ? detail.contract_fields : []}
+                    saveLabel="保存并留痕"
+                    showVersionHistory={activeSkill.type === 'builtin'}
+                    onChange={(val) => { setContent(val); setDirty(true); }}
+                    onSave={() => void handleSave()}
+                    onDiscard={() => {
+                      setDirty(false);
+                      clearSkillDraft(activeId);
+                      setContent(detail?.content || '');
+                    }}
+                    onRestore={isBuiltinSkill ? () => void handleRestore() : undefined}
                     onRolledBack={() => void loadDetail(activeId)}
+                    extraFooter={(
+                      <>
+                        <div style={{ flex: 1 }} />
+                        <Text type="secondary" style={{ fontSize: 10 }}>
+                          也可让全局 AI 修改；保存后会自动打开本面板确认
+                        </Text>
+                      </>
+                    )}
                   />
-                )}
+                </div>
               </>
             )}
           </div>

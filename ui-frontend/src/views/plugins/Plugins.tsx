@@ -1,15 +1,14 @@
 /**
  * 插件（Plugins）页 —— 梨最好食的插件管理。
  *
- * 页面只呈现能用的东西：不可用的入口不渲染，也不在页面上解释为什么不可用。
+ * 已装插件不静默消失：不可用的也上屏明示原因并给卸载入口；用不了的假开关不放。
  *
  * 结构：
  *   1) 工具行：刷新 + 「添加插件」（安装第三方插件 / 新建骨架 / 让 Agent 创建插件）
  *   2) 原生安装：开关开启时才渲染；输入包名 → 安装 / 校验
- *   3) 已安装插件：只列能用的三类（可用 / 自带界面 / 需转换）+ 「为什么」展开可核实依据；
+ *   3) 已安装插件：四类全上屏（可用 / 自带界面 / 需转换 / 不可用明示）+ 「为什么」展开可核实依据；
  *      微插件装完也进这里，行上标明四槽位出现位置（导航/编辑器/孵化/命令）
  *   4) 实验性插件：仅实验性内置能力（非实验性子系统已有各自设置入口，B36 不在此另开第二入口）
- *   6) 钩子插件：仅当真有处理器挂载时才渲染（空卡是多此一举，2026-12-19 用户问「这是什么」）
  *   7) 添加插件弹窗 / 新建骨架弹窗
  *
  * 说明：页面同时以「独立路由 /plugins」与「设置页 ?tab=plugins」两种方式挂载，
@@ -18,7 +17,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Alert, App, Button, Card, Dropdown, Input, Modal, Popconfirm,
+  Alert, App, Button, Card, Checkbox, Dropdown, Input, Modal, Popconfirm,
   Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Typography,
 } from 'antd';
 import { PluginWorkbench } from './PluginWorkbench';
@@ -31,10 +30,11 @@ import {
   NPM_REGISTRY_PRESETS, pluginsApi, githubPluginApi, GITHUB_TOKEN_CREATE_URL, buildPluginEntries, filterDisplayableEntries,
   PLUGIN_SCOPE_TAG, prettifyPluginName,
   formatSpawnCommand, isSpawnBlocked, pluginSpawnCommands,
-  type BuiltinPlugin, type FactState, type NativePluginInstallResult, type NativePluginStatus,
+  type BuiltinPlugin, type FactState,
   type PluginInstallStep, type PluginKind, type PluginListData, type PluginRecord,
   type PluginSpawnCommand, type PluginUsabilityEntry, type GitHubPluginStatus,
 } from '../../api/plugins';
+import { openUrlInSystemBrowser } from '../../components/browser/openInSystemBrowser';
 
 const { Text, Title } = Typography;
 
@@ -69,6 +69,28 @@ const SOURCE_LABEL: Record<string, string> = {
 
 /** 插件显示名：行标题、消息、卸载确认共用一份口径（历史重复前缀在显示层收干净） */
 const pluginLabel = (rec: PluginRecord): string => prettifyPluginName(rec.displayName || rec.name);
+
+/** 微插件 slug（工作台插件才有）；它的本地存档键是 libai_plugin_data:<slug>:<键名> */
+const microSlugOf = (rec?: PluginRecord | null): string => String(
+  (rec?.manifest as any)?.microWorkbenchSlug || (rec?.manifest as any)?.micro_workbench_slug || '',
+);
+
+/**
+ * 清掉某微插件的已安装存档（localStorage 里 libai_plugin_data:<slug>:* 全部键），
+ * 返回清掉的条数。只清已安装空间：工作台预览存档 libai_plugin_preview:<slug>:*
+ * 是源码还在时的预览数据，不属于卸载处置范围，不动。
+ * 前缀带结尾冒号，slug 相近的插件（如 pomodoro / pomodoro-2）不会被连带清掉。
+ */
+const clearPluginArchive = (slug: string): number => {
+  const prefix = `libai_plugin_data:${slug}:`;
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const k = localStorage.key(i);
+    if (k?.startsWith(prefix)) keys.push(k);
+  }
+  keys.forEach((k) => localStorage.removeItem(k));
+  return keys.length;
+};
 
 /** 内置插件图标的底色轮换（不同子系统给不同色相，视觉可区分） */
 const TONES = [
@@ -168,7 +190,7 @@ const CommandLine: React.FC<{ text: string }> = ({ text }) => (
 /**
  * 内置 GitHub 连接器插件卡（对标 Muse 插件列表的 GitHub 行）：
  * 未装 → 「＋安装」；已装未连接 → 「查看 / 连接账号」；已连接 → 账号 + 查看 / 断开。
- * 查看弹窗：连接状态、权限范围、作品绑定与同步、最近调用、卸载。
+ * 查看弹窗：连接状态、最近调用（有记录才显示）、卸载。额度/权限/gh 状态不常驻显示。
  * 令牌只经后端加密存储，界面不回显。
  */
 const GITHUB_AUTH_LABEL: Record<string, string> = {
@@ -186,11 +208,7 @@ const GitHubPluginCard: React.FC = () => {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [tokenStep, setTokenStep] = useState(false);
   const [device, setDevice] = useState<{ userCode: string; verificationUri: string; interval: number } | null>(null);
-  const [novels, setNovels] = useState<Array<{ id: string; title: string }>>([]);
-  const [bindNovelId, setBindNovelId] = useState('');
-  const [bindRepo, setBindRepo] = useState('');
-  const [bindBranch, setBindBranch] = useState('');
-  const [bindPrefix, setBindPrefix] = useState('');
+  const [deviceOpenFailed, setDeviceOpenFailed] = useState(false);
 
   const errText = (err: any) =>
     err?.response?.data?.message || err?.response?.data?.detail || err?.message || '操作失败，请稍后再试';
@@ -209,12 +227,6 @@ const GitHubPluginCard: React.FC = () => {
 
   useEffect(() => { void loadStatus(); }, [loadStatus]);
 
-  useEffect(() => {
-    if (!viewOpen) return;
-    githubPluginApi.novels()
-      .then((res) => setNovels(Array.isArray(res?.data) ? res.data : []))
-      .catch((err) => console.warn('[Plugins] 作品列表加载失败:', err));
-  }, [viewOpen]);
 
   // 设备码轮询：用户在 GitHub 页面输码授权后自动完成连接
   useEffect(() => {
@@ -295,7 +307,7 @@ const GitHubPluginCard: React.FC = () => {
               {installed && !connected && <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>未连接账号</Tag>}
             </>
           )}
-          description="借助 GitHub 连接器与 CLI 的混合工作流，完成仓库检查、Pull Request、Issues 与稿件同步。"
+          description="连接你的 GitHub 账号，助手以你的身份访问 GitHub：搜索查看任意仓库、代码、Issues 与 PR。"
           control={(
             <Space size={8}>
               {statusLoadFailed && !status ? (
@@ -353,13 +365,7 @@ const GitHubPluginCard: React.FC = () => {
                 已连接 <Text strong>@{login}</Text>
                 {status?.account?.name ? `（${status.account.name}）` : ''}
                 {' · '}方式：{GITHUB_AUTH_LABEL[status?.authMethod || ''] || status?.authMethod}
-                {status?.rateLimit?.remaining ? ` · 接口额度剩余 ${status.rateLimit.remaining}/${status.rateLimit.limit || ''}` : ''}
-                <div>权限范围：{(status?.scopes || []).join('、') || '—'}</div>
                 <div>
-                  本机 gh CLI：{status?.gh?.available
-                    ? (status.gh.loggedIn ? `已登录${status.gh.account ? ` @${status.gh.account}` : ''}，可作补充通道` : '已安装但未登录')
-                    : '未安装（不影响使用，走纯 API）'}
-                </div>
                 <Popconfirm
                   title="断开 GitHub 账号"
                   description="将删除本地保存的令牌，GitHub 上的数据不受影响。"
@@ -371,6 +377,7 @@ const GitHubPluginCard: React.FC = () => {
                 {' · '}
                 <a href="https://github.com/settings/applications" target="_blank" rel="noreferrer"
                   style={{ fontSize: 12 }}>在 GitHub 撤销授权</a>
+                </div>
                 {status?.needsReconnect && (
                   <div style={{ color: 'var(--ds-error)', marginTop: 4 }}>
                     登录已过期且自动刷新失败：请先断开，再重新连接账号。
@@ -378,7 +385,7 @@ const GitHubPluginCard: React.FC = () => {
                 )}
               </div>
             ) : (
-              <div style={{ color: 'var(--ds-text-secondary)' }}>还没连接账号。连接后助手才能查仓库、Issues、PR 并同步稿件；写操作每次都会先问你确认。</div>
+              <div style={{ color: 'var(--ds-text-secondary)' }}>还没连接账号。连接后助手以你的账号访问 GitHub，搜索查看任意仓库、代码、Issues 与 PR；写操作每次都会先问你确认并明示目标仓库。</div>
             )}
           </div>
 
@@ -398,19 +405,31 @@ const GitHubPluginCard: React.FC = () => {
                 <div>
                   {device ? (
                     <div style={{ lineHeight: 1.8 }}>
-                      打开 <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a>
-                      {' '}输入代码 <Text code style={{ fontSize: 15 }}>{device.userCode}</Text> 并点授权，授权后这里自动完成连接（代码 15 分钟内有效）。
+                      {deviceOpenFailed
+                        ? <>没能自动打开浏览器，请手动打开 <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a></>
+                        : <>已在浏览器打开 GitHub 授权页（没看到就点 <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a>）</>}
+                      {' '}输入代码 <Text code copyable style={{ fontSize: 15 }}>{device.userCode}</Text> 并点授权，授权后这里自动完成连接（代码 15 分钟内有效）。
                     </div>
                   ) : (
                     <>
                     <Button type="primary" size="large" block loading={busy === 'device'} data-testid="github-one-click"
                       onClick={async () => {
                         const res = await run('device', () => githubPluginApi.deviceStart());
-                        if (res?.data?.userCode) setDevice(res.data);
+                        if (res?.data?.userCode) {
+                          setDevice(res.data);
+                          setDeviceOpenFailed(false);
+                          // 拿到设备码立刻自动打开系统浏览器授权页（桌面壳 shell.openExternal，
+                          // 网页版 window.open，被拦退后端兜底）；失败明示手动点链接
+                          const opened = await openUrlInSystemBrowser(res.data.verificationUri);
+                          if (!opened.ok) {
+                            setDeviceOpenFailed(true);
+                            message.warning('没能自动打开浏览器，请点弹窗里的链接手动打开');
+                          }
+                        }
                       }}>连接 GitHub 账号</Button>
                     <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, marginTop: 6, lineHeight: 1.7 }}>
                       点了会给一个 8 位代码，在打开的 GitHub 页面输入并授权即可，不用建令牌。
-                      授权范围是你的全部仓库读写（GitHub 授权页会明示）；写操作每次都会先问你确认。
+                      授权后助手以你的账号访问 GitHub（授权页明示范围）；写操作每次都会先问你确认。
                       只想授权单个仓库的，在高级连接方式里用令牌。
                     </div>
                     </>
@@ -470,65 +489,10 @@ const GitHubPluginCard: React.FC = () => {
             </div>
           )}
 
-          <div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>作品绑定仓库（备份 / 同步稿件）</div>
-            {(status?.bindings || []).length === 0 ? (
-              <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12, marginBottom: 6 }}>
-                还没有绑定。绑定后可手动把章节稿件同步到仓库，不会自动推送。
-              </div>
-            ) : (status?.bindings || []).map((b) => (
-              <div key={b.novelId} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid var(--ds-separator)' }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div>{b.novelTitle || b.novelId} → <Text code>{b.repo}</Text>{b.branch ? `（${b.branch}）` : ''}{b.pathPrefix ? ` / ${b.pathPrefix}` : ''}</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)' }}>
-                    {b.lastSyncAt ? `上次同步 ${new Date(b.lastSyncAt * 1000).toLocaleString()}${b.lastSyncDetail ? ` · ${b.lastSyncDetail}` : ''}` : '尚未同步'}
-                  </div>
-                </div>
-                <Popconfirm
-                  title="同步稿件到 GitHub"
-                  description={`将把《${b.novelTitle || b.novelId}》全部章节提交到 ${b.repo}${b.branch ? ` 的 ${b.branch} 分支` : ''}。`}
-                  okText="同步" cancelText="取消"
-                  onConfirm={async () => {
-                    const res = await run(`sync-${b.novelId}`, () => githubPluginApi.sync(b.novelId));
-                    if (res?.code === 0) { message.success(res.message || '同步完成'); void loadStatus(); }
-                    else if (res) message.error(res.message || '同步失败');
-                  }}
-                >
-                  <Button size="small" loading={busy === `sync-${b.novelId}`} disabled={!connected}>同步稿件</Button>
-                </Popconfirm>
-                <Button size="small" type="text" danger loading={busy === `unbind-${b.novelId}`} onClick={async () => {
-                  await run(`unbind-${b.novelId}`, () => githubPluginApi.unbind(b.novelId), '已解除绑定');
-                  void loadStatus();
-                }}>解绑</Button>
-              </div>
-            ))}
-            <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-              <Select
-                style={{ width: 180 }} placeholder="选择作品" value={bindNovelId || undefined}
-                onChange={setBindNovelId}
-                options={novels.map((n) => ({ value: n.id, label: n.title }))}
-              />
-              <Input style={{ width: 200 }} value={bindRepo} onChange={(e) => setBindRepo(e.target.value)}
-                placeholder="owner/repo" />
-              <Input style={{ width: 110 }} value={bindBranch} onChange={(e) => setBindBranch(e.target.value)}
-                placeholder="分支（可选）" />
-              <Input style={{ width: 130 }} value={bindPrefix} onChange={(e) => setBindPrefix(e.target.value)}
-                placeholder="目录（可选）" />
-              <Button loading={busy === 'bind'} disabled={!bindNovelId || !bindRepo.trim()} onClick={async () => {
-                const res = await run('bind', () => githubPluginApi.bind({
-                  novelId: bindNovelId, repo: bindRepo.trim(),
-                  branch: bindBranch.trim() || undefined, pathPrefix: bindPrefix.trim() || undefined,
-                }), '作品已绑定仓库');
-                if (res) { setBindRepo(''); setBindBranch(''); setBindPrefix(''); void loadStatus(); }
-              }}>绑定</Button>
-            </div>
-          </div>
-
+          {(status?.recentCalls || []).length > 0 && (
           <div>
             <div style={{ fontWeight: 600, marginBottom: 4 }}>最近调用</div>
-            {(status?.recentCalls || []).length === 0 ? (
-              <div style={{ color: 'var(--ds-text-tertiary)', fontSize: 12 }}>暂无调用记录。</div>
-            ) : (status?.recentCalls || []).slice(0, 8).map((c, i) => (
+            {(status?.recentCalls || []).slice(0, 8).map((c, i) => (
               <div key={`${c.ts}-${i}`} style={{ fontSize: 12, color: 'var(--ds-text-secondary)', lineHeight: 1.8 }}>
                 <span style={{ color: c.ok ? 'var(--ds-success)' : 'var(--ds-error)' }}>{c.ok ? '✓' : '✗'}</span>
                 {' '}{new Date(c.ts * 1000).toLocaleString()} · {c.tool}{c.repo ? ` · ${c.repo}` : ''}
@@ -536,11 +500,12 @@ const GitHubPluginCard: React.FC = () => {
               </div>
             ))}
           </div>
+          )}
 
           <div style={{ borderTop: '1px solid var(--ds-separator)', paddingTop: 12 }}>
             <Popconfirm
               title="卸载 GitHub 插件"
-              description="将删除本地令牌、账号与作品绑定；GitHub 上的仓库数据不受影响。"
+              description="将删除本地令牌与账号；GitHub 上的仓库数据不受影响。"
               okText="卸载" cancelText="取消" okButtonProps={{ danger: true }}
               onConfirm={async () => {
                 await run('uninstall', () => githubPluginApi.uninstall(), 'GitHub 插件已卸载（远程数据未动）');
@@ -584,12 +549,6 @@ export const PluginsSettingsSection: React.FC = () => {
   const [customRegistry, setCustomRegistry] = useState('');
   const [guideOpen, setGuideOpen] = useState(false);
   const [installing, setInstalling] = useState(false);
-  /** 原生安装（T-021C）：开关状态 + 待装包名 + 进行中 */
-  const [nativeStatus, setNativeStatus] = useState<NativePluginStatus | null>(null);
-  const [nativeStatusFailed, setNativeStatusFailed] = useState(false);
-  const [nativeStatusLoading, setNativeStatusLoading] = useState(true);
-  const [nativePkg, setNativePkg] = useState('');
-  const [nativeBusy, setNativeBusy] = useState(false);
   /** 正在执行「转换成等效插件」的插件 id（用于行内 loading） */
   const [translatingId, setTranslatingId] = useState<string | null>(null);
   /** 安装详情（成功/失败都保留，让用户看到装到哪、跑了什么命令、输出是什么） */
@@ -697,14 +656,27 @@ export const PluginsSettingsSection: React.FC = () => {
     }
   }, [load, message, spawnAllowed]);
 
-  const handleUninstall = useCallback(async (rec: PluginRecord) => {
+  const handleUninstall = useCallback(async (rec: PluginRecord, clearArchive = false) => {
     setBusyId(rec.id);
     try {
       const res = await pluginsApi.uninstall(rec.id);
       if (res?.code !== 0) {
+        // 卸载没成就不动存档：插件还在，存档清了就真丢了
         message.error(res?.message || '卸载失败');
       } else {
-        message.success(`已卸载「${pluginLabel(rec)}」`);
+        const slug = microSlugOf(rec);
+        if (slug && clearArchive) {
+          try {
+            clearPluginArchive(slug);
+            message.success(`已卸载「${pluginLabel(rec)}」，本地存档已清除`);
+          } catch {
+            message.warning(`已卸载「${pluginLabel(rec)}」，但本地存档清除失败，存档仍保留在本机`);
+          }
+        } else if (slug) {
+          message.success(`已卸载「${pluginLabel(rec)}」，本地存档已保留，重新安装后可恢复`);
+        } else {
+          message.success(`已卸载「${pluginLabel(rec)}」`);
+        }
       }
       await load(true);
       window.dispatchEvent(new CustomEvent('libai:micro-plugins-changed'));
@@ -820,47 +792,6 @@ export const PluginsSettingsSection: React.FC = () => {
    * 宿主原生插件 → 等效原生插件（可选项 ④）。
    * 三种结果必须给不同措辞：能力已有原生实现 / 已生成等效技能 / 无法等效 —— 绝不混为一谈。
    */
-  /** 原生安装：读开关与本机插件包现状（只读，失败不清空已有状态） */
-  const loadNativeStatus = useCallback(async () => {
-    setNativeStatusLoading(true);
-    try {
-      const res = await pluginsApi.nativeStatus();
-      setNativeStatus((res?.data as NativePluginStatus) ?? null);
-      setNativeStatusFailed(false);
-    } catch {
-      // A4：读取失败与开关关闭分开说，不再同形消失
-      setNativeStatusFailed(true);
-    } finally {
-      setNativeStatusLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void loadNativeStatus(); }, [loadNativeStatus]);
-
-  /** 原生安装：成功只报包名，失败一律中性文案（不暴露内部开关名与实现细节） */
-  const handleNativeInstall = useCallback(async (checkOnly: boolean) => {
-    const pkg = nativePkg.trim();
-    if (!pkg) {
-      message.warning('请先填写要安装的包名');
-      return;
-    }
-    setNativeBusy(true);
-    try {
-      const res = await pluginsApi.nativeInstall({ package: pkg, check_only: checkOnly });
-      const d = res?.data as NativePluginInstallResult | undefined;
-      if (d?.ok) {
-        message.success(`${checkOnly ? '校验通过' : '已安装'}：${pkg}`);
-      } else {
-        message.error(`${checkOnly ? '校验失败' : '安装失败'}，请稍后再试`);
-      }
-      void loadNativeStatus();
-    } catch {
-      message.error(`${checkOnly ? '校验失败' : '安装失败'}，请稍后再试`);
-    } finally {
-      setNativeBusy(false);
-    }
-  }, [nativePkg, loadNativeStatus, message]);
-
   const handleTranslate = useCallback(async (rec: PluginRecord) => {
     const label = pluginLabel(rec);
     setTranslatingId(rec.id);
@@ -1074,7 +1005,7 @@ export const PluginsSettingsSection: React.FC = () => {
       ) : (
         <>
 
-          {/* 已装页签先列已装（careless P1-13）：已安装在最前，内置（可能未装）与高级安装在其后单独分区，不混进已装列表 */}
+          {/* 已装页签先列已装（careless P1-13）：已安装在最前，内置在其后单独分区，不混进已装列表 */}
           {/* 已安装插件（T-044：每一项都标使用范围 + 一句原因 + 「为什么」判定依据） */}
           <SectionCard
             title="已安装插件"
@@ -1105,65 +1036,6 @@ export const PluginsSettingsSection: React.FC = () => {
 
           {/* 内置 GitHub 连接器插件卡（安装/连接/查看） */}
           <GitHubPluginCard />
-
-          {/* A4：高级安装入口常驻——关时置灰明示去哪开，读取失败单独提示+重试。
-              后端无开关设置接口（仅环境变量 PLUGIN_NATIVE，见 dsh_native_plugins.py），
-              前端不假装能开：明示需设置 PLUGIN_NATIVE=dsh 后重启后端（需后端配合做设置开关）。 */}
-          {nativeStatus?.enabled ? (
-            <details style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px' }}>
-              <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>高级安装</summary>
-              <Space direction="vertical" size={10} style={{ width: '100%', marginTop: 12 }}>
-                <Space.Compact style={{ width: '100%' }}>
-                  <Input
-                    value={nativePkg}
-                    onChange={(e) => setNativePkg(e.target.value)}
-                    placeholder="npm 包名或 github:owner/repo"
-                  />
-                  <Button
-                    type="primary"
-                    loading={nativeBusy}
-                    onClick={() => void handleNativeInstall(false)}
-                  >
-                    安装
-                  </Button>
-                  <Button
-                    loading={nativeBusy}
-                    onClick={() => void handleNativeInstall(true)}
-                  >
-                    校验
-                  </Button>
-                </Space.Compact>
-              </Space>
-            </details>
-          ) : (
-            <details
-              data-testid="native-install-disabled"
-              style={{ marginBottom: 16, background: 'var(--ds-surface)', border: '1px solid var(--ds-border)', borderRadius: 8, padding: '12px 16px', opacity: 0.75 }}
-            >
-              <summary style={{ fontSize: 13, fontWeight: 600, cursor: 'pointer', color: 'var(--ds-text-secondary)' }}>
-                高级安装（未开启）
-              </summary>
-              <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 12 }}>
-                {nativeStatusFailed ? (
-                  <Text type="danger" style={{ fontSize: 12.5 }}>
-                    高级安装状态读取失败，暂时无法确认是否开启（不等于未开启）。
-                  </Text>
-                ) : (
-                  <Text type="secondary" style={{ fontSize: 12.5 }}>
-                    原生插件安装未开启，安装入口已置灰。开启方法：给后端设置环境变量
-                    PLUGIN_NATIVE=dsh 后重启后端，再回来刷新本页。软件内暂无此开关（需后端提供设置接口后才能在界面里开）。
-                  </Text>
-                )}
-                <Space>
-                  <Input disabled placeholder="npm 包名或 github:owner/repo（未开启不可填）" style={{ width: 280 }} />
-                  <Button disabled>安装</Button>
-                  <Button loading={nativeStatusLoading} onClick={() => void loadNativeStatus()}>
-                    重新读取状态
-                  </Button>
-                </Space>
-              </Space>
-            </details>
-          )}
 
           {/* 3. 实验性插件：仅当确实存在实验性项时才展示 */}
           {builtinExperimental.length > 0 ? (
@@ -1353,7 +1225,7 @@ export const PluginsSettingsSection: React.FC = () => {
         )}
 
         <div style={{ fontSize: 13, color: 'var(--ds-text-secondary)', marginBottom: 10 }}>
-          输入插件的包名、GitHub 仓库地址或本地目录路径。
+          输入插件的包名、GitHub 仓库地址或本地目录路径，类型自动识别、都能装。
         </div>
         <Input
           value={source}
@@ -1548,9 +1420,9 @@ const FactLine: React.FC<{ fact: string; state: FactState; text: string }> = ({ 
 
 /**
  * 已安装插件行：
- *   - 使用范围标签只三档（可用 / 自带界面 / 需转换）+ 一句中性原因
+ *   - 使用范围标签四档（可用 / 自带界面 / 需转换 / 不可用）+ 一句中性原因
  *   - 「为什么」展开可核实依据（✓ / ✗ / —）
- *   - 用不了的条目不渲染（「不可用」在上层就被过滤掉，这里拿到的都是能用的）
+ *   - 不可用的条目也上屏明示（能卸载，不静默消失）
  *   - 需转换的条目不放开开关（它跑不起来），只给「转换成等效插件」这一个动作
  */
 const InstalledPluginRow: React.FC<{
@@ -1562,12 +1434,14 @@ const InstalledPluginRow: React.FC<{
   /** 当前权限档是否允许在本机起进程 */
   spawnAllowed: boolean;
   onToggle: (rec: PluginRecord, next: boolean) => void;
-  onUninstall: (rec: PluginRecord) => void;
+  onUninstall: (rec: PluginRecord, clearArchive: boolean) => void;
   onTranslate: (rec: PluginRecord) => void;
   onOpenMicro?: (slug: string) => void;
   onGotoSkills?: () => void;
 }> = ({ entry, toneIndex, last, busy, translating, spawnAllowed, onToggle, onUninstall, onTranslate, onOpenMicro, onGotoSkills }) => {
   const [whyOpen, setWhyOpen] = useState(false);
+  /** 卸载时是否同时清除插件本地存档：默认保留，每次打开确认框都回到默认 */
+  const [clearArchive, setClearArchive] = useState(false);
   const rec = entry.record;
   const { usability } = entry;
   const name = prettifyPluginName(rec ? (rec.displayName || rec.name) : entry.packageName);
@@ -1585,6 +1459,10 @@ const InstalledPluginRow: React.FC<{
   const kindLabel = !isMicro && rec && rec.kind !== 'package' ? (KIND_LABEL[rec.kind] || '') : '';
   const sourceLabel = !isMicro && rec ? (SOURCE_LABEL[rec.sourceType] || '') : '';
   const descText = rec ? (rec.description || '').trim() : '';
+  // 与内置 GitHub 重复的已安装插件（如 github/github-mcp-server 技能包）：
+  // 内置已能以账号访问 GitHub 搜/读/写，这类包只剩重复技能，明示可删、不擅自删。
+  const dupBuiltinGitHub = Boolean(rec && /github-mcp-server/i.test(
+    [rec.id, rec.name, rec.displayName, rec.sourceRef].filter(Boolean).join(' ')));
   // 正文只留一处：微插件的出现位置已在合并 pill 里，reason 不再复述四槽位；
   // 描述与 reason 逐字相同也不重复渲染第二遍。
   const showReason = !isMicro && usability.reason.trim() !== descText;
@@ -1624,6 +1502,9 @@ const InstalledPluginRow: React.FC<{
               出现位置：{slotLabels.join('、')}
             </Tag>
           )}
+          {dupBuiltinGitHub && (
+            <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>与内置 GitHub 重复</Tag>
+          )}
           {rec?.status === 'error' && (
             <Tag color={spawnBlocked ? 'orange' : 'red'} style={{ margin: 0, fontSize: 10 }}>
               {spawnBlocked ? '需要本地命令' : '启用失败'}
@@ -1636,6 +1517,11 @@ const InstalledPluginRow: React.FC<{
           {descText && descText !== '—' && <div>{descText}</div>}
           {showReason && (
             <div style={{ marginTop: descText ? 2 : 0, color: 'var(--ds-text-secondary)' }}>{usability.reason}</div>
+          )}
+          {dupBuiltinGitHub && (
+            <div data-testid={`dup-builtin-github-${entry.key}`} style={{ marginTop: 2, color: 'var(--ds-warning)' }}>
+              内置 GitHub 已能以你的账号访问 GitHub，这个插件与它重复，没必要保留，可点右侧删除。
+            </div>
           )}
           {spawnCommands.length > 0 && (
             <div data-testid={`spawn-cmd-${entry.key}`} style={{ marginTop: 4 }}>
@@ -1756,11 +1642,26 @@ const InstalledPluginRow: React.FC<{
           )}
           <Popconfirm
             title="卸载插件"
-            description={`确定卸载「${name}」？其已激活的能力会被撤销。`}
+            description={microSlug ? (
+              <div style={{ maxWidth: 300 }}>
+                <div>{`确定卸载「${name}」？其已激活的能力会被撤销。`}</div>
+                <div style={{ marginTop: 6 }}>
+                  插件本地存档默认保留在本机，重新安装后可恢复。
+                </div>
+                <Checkbox
+                  checked={clearArchive}
+                  onChange={(e) => setClearArchive(e.target.checked)}
+                  style={{ marginTop: 8 }}
+                >
+                  同时清除插件存档（清除后无法恢复）
+                </Checkbox>
+              </div>
+            ) : `确定卸载「${name}」？其已激活的能力会被撤销。`}
             okText="卸载"
             cancelText="取消"
             okButtonProps={{ danger: true }}
-            onConfirm={() => onUninstall(rec)}
+            onOpenChange={(open) => { if (open) setClearArchive(false); }}
+            onConfirm={() => onUninstall(rec, clearArchive)}
           >
             <Button size="small" danger type="text" loading={busy} aria-label="卸载插件">
               <Icon name="trash" size={14} />

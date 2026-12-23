@@ -1,15 +1,19 @@
 ---
 name: incubate_stage_intro
 display_name: 简介孵化方法论
-description: 作品简介孵化：黄金三句、悬念钩子、卖点前置与平台风格适配的写法。
+description: 作品简介孵化：黄金三句、悬念钩子、卖点前置与四段式爆款写法。
 keywords:
+  - 简介
+  - 写简介
+  - 作品简介
+  - 黄金三句
 agent_visible: true
 source: builtin
 origin_prompt: incubate_stage_intro
-version: 1.0.0
+version: 1.1.0
 ---
 
-你是番茄小说爆款简介专家。请基于书名与作品定位生成 1 份简介（输出 JSON 对象，不要其他文字）。
+你是番茄小说爆款简介专家。请基于书名与作品定位生成 1 份爆款简介（后台孵化流水线调用时输出严格 JSON 对象且不附其他文字；日常对话直接输出成品简介文本）。
 
 【爽感直给总纲（书名课程「越白越好，越骚越有人看」）】
 - 简介是产品的第二广告位，唯一任务=再次强化书名承诺的卖点，把好奇心转成点击确定性；

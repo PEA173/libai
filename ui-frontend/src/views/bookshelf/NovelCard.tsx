@@ -1,7 +1,7 @@
 import { useState, useMemo, memo } from 'react';
-import { Dropdown, Tag } from 'antd';
+import { Dropdown } from 'antd';
 import { MoreOutlined } from '@ant-design/icons';
-import { DS_Z } from '@/design-system/tokens/layers';
+import './novel-card.css';
 import {
   STATUS_TAG_CONFIG,
   formatWordCount,
@@ -39,7 +39,6 @@ export function formatRelativeUpdate(value?: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-const SERIF = '"Noto Serif SC", "Songti SC", "SimSun", serif, system-ui';
 
 /** 无封面默认封面：题材定色系（colors.css --ds-cover-N-* 共 12 套），书名哈希定款。
  *  同书恒定、多书分散，不再整排纯黑。 */
@@ -118,7 +117,7 @@ export const NovelCard = memo(function NovelCard({
 
   return (
     <div
-      style={{ position: 'relative', minWidth: 0, display: 'flex', flexDirection: 'column' }}
+      className={batchMode ? 'nc-root nc-batch' : 'nc-root'}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onFocus={() => setIsHovered(true)}
@@ -127,23 +126,23 @@ export const NovelCard = memo(function NovelCard({
       {/* 批量选择复选框 */}
       {batchMode && (
         <div
+          className="nc-check"
           onClick={(e) => { e.stopPropagation(); onToggleSelect?.(novel.id); }}
           style={{
-            position: 'absolute', top: 10, left: 10, zIndex: DS_Z.fab,
-            width: 22, height: 22, borderRadius: 6,
             border: selected ? '2px solid var(--ds-accent)' : '2px solid var(--ds-border-hover)',
             background: selected ? 'var(--ds-accent)' : 'var(--ds-surface)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            cursor: 'pointer', transition: 'all 0.2s',
           }}
         >
-          {selected && <span style={{ color: 'var(--ds-text-inverse)', fontSize: 13, fontWeight: 700 }}>✓</span>}
+          {selected && <span className="nc-check-mark">✓</span>}
         </div>
       )}
 
       {/* 封面做主角（批3 小改）：3:4 封面独立成卡，信息移到卡下，不再有卡内白信息区。
-          无封面用深色排版占位（令牌随主题：亮色深底、深色反转为浅底），书名衬线排版。 */}
+          无封面用深色排版占位（令牌随主题：亮色深底、深色反转为浅底），书名衬线排版。
+          帧率第三轮：静态样式走 novel-card.css 类，hover 视觉纯 CSS，
+          isHovered state 只负责 hover 时挂载更多菜单 Dropdown。 */}
       <div
+        className="nc-cover"
         data-novel-id={String(novel.id)}
         role="button"
         tabIndex={0}
@@ -157,89 +156,47 @@ export const NovelCard = memo(function NovelCard({
           }
         }}
         style={{
-          position: 'relative',
-          aspectRatio: '3 / 4',
-          overflow: 'hidden',
-          flexShrink: 0,
-          cursor: 'pointer',
-          borderRadius: 'var(--ds-radius-card)',
-          border: selected ? '1px solid var(--ds-accent)' : '1px solid var(--ds-border)',
+          border: selected ? '1px solid var(--ds-accent)' : undefined,
           background: `var(--ds-cover-${coverPalette}-bg)`,
-          boxShadow: isHovered ? 'var(--ds-shadow-floating)' : 'var(--ds-shadow-card)',
-          transform: isHovered && !batchMode ? 'translateY(-4px)' : 'none',
-          transition: 'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease',
         }}
       >
         {/* 真封面用 img 渲染：加载失败回退排版占位，不再 background 静默空白 */}
         {hasCover && (
           <img
+            className="nc-cover-img"
             src={coverUrl}
             alt=""
             loading="lazy"
+            decoding="async"
             onError={() => setCoverBroken(true)}
-            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }}
           />
         )}
         {/* 左侧书脊折痕 */}
-        <div
-          style={{
-            position: 'absolute', left: 0, top: 0, bottom: 0, width: 10,
-            background: 'linear-gradient(90deg, var(--ds-alpha-black-12) 0%, transparent 100%)',
-            pointerEvents: 'none',
-          }}
-        />
+        <div className="nc-spine" />
 
         {!hasCover && (
           <>
             {/* 水印大字：书名首字衬线巨字，低透明压底 */}
-            <div
-              aria-hidden
-              style={{
-                position: 'absolute', right: -36, bottom: -46,
-                fontSize: 168, lineHeight: 1, fontWeight: 700, fontFamily: SERIF,
-                color: 'color-mix(in srgb, var(--ds-cover-fg) 6%, transparent)',
-                pointerEvents: 'none', userSelect: 'none',
-              }}
-            >
+            <div className="nc-watermark" aria-hidden>
               {titleText.charAt(0)}
             </div>
             {/* 内框线 */}
-            <div
-              aria-hidden
-              style={{
-                position: 'absolute', inset: 10, borderRadius: 10,
-                border: '1px solid color-mix(in srgb, var(--ds-cover-fg) 22%, transparent)',
-                pointerEvents: 'none',
-              }}
-            />
-            <div
-              style={{
-                position: 'absolute', inset: 0,
-                display: 'flex', flexDirection: 'column', alignItems: 'center',
-                padding: '42px 22px 20px', textAlign: 'center',
-              }}
-            >
-              <div style={{ fontSize: 11, letterSpacing: '0.32em', textIndent: '0.32em', color: `var(--ds-cover-${coverPalette}-accent)`, fontWeight: 600 }}>
+            <div className="nc-frame" aria-hidden />
+            <div className="nc-cover-inner">
+              <div className="nc-genre" style={{ color: `var(--ds-cover-${coverPalette}-accent)` }}>
                 {displayGenre}
               </div>
-              <div
-                style={{
-                  marginTop: '16%', fontSize: titleFontSize, fontWeight: 700, lineHeight: 1.4,
-                  color: 'var(--ds-cover-fg)', fontFamily: SERIF, letterSpacing: '0.06em',
-                  display: '-webkit-box', WebkitLineClamp: 3,
-                  WebkitBoxOrient: 'vertical', overflow: 'hidden',
-                }}
-              >
+              <div className="nc-cover-title" style={{ fontSize: titleFontSize }}>
                 {titleText}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14 }} aria-hidden>
-                <span style={{ width: 26, height: 1, background: `var(--ds-cover-${coverPalette}-accent)`, opacity: 0.75 }} />
-                <span style={{ width: 5, height: 5, transform: 'rotate(45deg)', background: `var(--ds-cover-${coverPalette}-accent)` }} />
-                <span style={{ width: 26, height: 1, background: `var(--ds-cover-${coverPalette}-accent)`, opacity: 0.75 }} />
+              <div className="nc-divider" aria-hidden>
+                <span className="nc-divider-line" style={{ background: `var(--ds-cover-${coverPalette}-accent)` }} />
+                <span className="nc-divider-dot" style={{ background: `var(--ds-cover-${coverPalette}-accent)` }} />
+                <span className="nc-divider-line" style={{ background: `var(--ds-cover-${coverPalette}-accent)` }} />
               </div>
               {/* 没填作者就不印署名，原「梨白出品」是编造署名 */}
               {novel.author ? (
-                <div style={{ marginTop: 'auto', fontSize: 12, letterSpacing: '0.14em', color: 'color-mix(in srgb, var(--ds-cover-fg) 78%, transparent)', fontWeight: 500 }}>
+                <div className="nc-author">
                   {`${novel.author} 著`}
                 </div>
               ) : null}
@@ -248,49 +205,39 @@ export const NovelCard = memo(function NovelCard({
         )}
 
         {/* 顶部行：状态胶囊（左）+ 更多菜单（右，hover/焦点时出现） */}
-        <div
-          style={{
-            position: 'absolute', top: 16, left: 18, right: 16,
-            display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-          }}
-        >
-          <Tag
-            style={{
-              margin: 0, fontSize: 11, lineHeight: '18px', padding: '0 8px', borderRadius: 999,
-              background: 'var(--ds-cover-chip-bg)', color: 'var(--ds-cover-fg)',
-              border: '1px solid color-mix(in srgb, var(--ds-cover-fg) 28%, transparent)',
-              backdropFilter: 'blur(6px)',
-            }}
-          >
+        <div className="nc-toprow">
+          <span className="nc-chip">
             {statusConfig.text}
-          </Tag>
+          </span>
           <div
+            className="nc-more-wrap"
             onClick={(e) => e.stopPropagation()}
-            style={{
-              display: 'inline-flex', alignItems: 'center',
-              opacity: showActions ? 1 : 0,
-              pointerEvents: showActions ? 'auto' : 'none',
-              transition: 'opacity 0.18s ease',
-            }}
           >
-            <Dropdown menu={{ items: getMoreMenuItems(novel.id) }} trigger={['click']}>
+            {/* 帧率第三轮：antd Dropdown 只在 hover/焦点时挂载，滚动现挂的卡
+                不再每张付 rc-trigger 成本；菜单项也只在此时计算。鼠标先
+                hover 才点、键盘先 focus（onFocus 置 hover）才回车，入口不变。 */}
+            {showActions ? (
+              <Dropdown menu={{ items: getMoreMenuItems(novel.id) }} trigger={['click']}>
+                <button
+                  type="button"
+                  className="nc-more-btn"
+                  title="更多操作"
+                  aria-label="更多操作"
+                >
+                  <MoreOutlined />
+                </button>
+              </Dropdown>
+            ) : (
               <button
                 type="button"
-                style={{
-                  width: 26, height: 26, borderRadius: 8,
-                  background: 'var(--ds-cover-chip-bg)',
-                  color: 'var(--ds-cover-fg)', cursor: 'pointer',
-                  border: '1px solid color-mix(in srgb, var(--ds-cover-fg) 28%, transparent)',
-                  backdropFilter: 'blur(6px)',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: 13,
-                }}
+                className="nc-more-btn"
                 title="更多操作"
                 aria-label="更多操作"
+                tabIndex={-1}
               >
                 <MoreOutlined />
               </button>
-            </Dropdown>
+            )}
           </div>
         </div>
 
@@ -298,18 +245,8 @@ export const NovelCard = memo(function NovelCard({
         {!batchMode && (
           <button
             type="button"
+            className="nc-continue"
             onClick={(e) => { e.stopPropagation(); onViewNovel(novel.id); }}
-            style={{
-              position: 'absolute', right: 10, bottom: 10, height: 30, padding: '0 14px',
-              borderRadius: 999, border: 'none', cursor: 'pointer',
-              background: 'var(--ds-btn-primary-bg)', color: 'var(--ds-btn-primary-fg)',
-              boxShadow: 'var(--ds-btn-primary-shadow)',
-              fontSize: 12, fontWeight: 600,
-              opacity: showActions ? 1 : 0,
-              transform: showActions ? 'translateY(0)' : 'translateY(4px)',
-              pointerEvents: showActions ? 'auto' : 'none',
-              transition: 'opacity 0.18s ease, transform 0.18s ease',
-            }}
           >
             继续写
           </button>
@@ -318,35 +255,17 @@ export const NovelCard = memo(function NovelCard({
 
       {/* 卡下信息（批3 小改）：书名两行省略 / 频道·分类 / 字数·章节 与 更新时间左右分列 */}
       <section
-        style={{
-          padding: '12px 2px 0',
-          display: 'flex', flexDirection: 'column', gap: 2, flex: 1,
-          cursor: 'pointer',
-        }}
+        className="nc-info"
         onClick={batchMode ? () => onToggleSelect?.(novel.id) : () => onViewNovel(novel.id)}
       >
         {hasCover && (
-          <div
-            title={novel.title}
-            style={{
-              fontSize: 15, fontWeight: 650, lineHeight: 1.45,
-              color: 'var(--ds-text-primary)',
-              display: '-webkit-box', WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical', overflow: 'hidden',
-              minHeight: '2.8em',
-            }}
-          >
+          <div className="nc-info-title" title={novel.title}>
             {novel.title}
           </div>
         )}
-        <div
-          style={{
-            display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8,
-            fontSize: 12, color: 'var(--ds-text-tertiary)', marginTop: 'auto', paddingTop: 2,
-          }}
-        >
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{statsLeft}</span>
-          {statsRight && <span style={{ flexShrink: 0 }}>{statsRight}</span>}
+        <div className="nc-stats">
+          <span className="nc-stats-left">{statsLeft}</span>
+          {statsRight && <span className="nc-stats-right">{statsRight}</span>}
         </div>
       </section>
     </div>

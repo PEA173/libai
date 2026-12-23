@@ -23,7 +23,7 @@ import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { EditorTabRow, PageBreadcrumb, breadcrumbLayers, tabDropFinalIndex, tabDropGap, tabDragShift, tabRowOverflows, tabScrollDelta } from '@/components/layout/WorkbenchToolbar';
+import { EditorTabRow, PageBreadcrumb, breadcrumbLayers, tabDropFinalIndex, tabDropGap, tabDragShift, tabGapFromOffsets, tabDragEdgeScroll, tabRowOverflows, tabScrollDelta } from '@/components/layout/WorkbenchToolbar';
 import { useNovelStore } from '@/stores/useNovelStore';
 import { useIncubationStore } from '@/stores/useIncubationStore';
 import { tabIconFor, ACTIVITY_ITEMS } from '@/workspace/activityRegistry';
@@ -288,6 +288,17 @@ describe('标签行对标浏览器', () => {
     expect(tabDragShift(0, 0, 3, 100)).toBe(0);
     expect(tabDragShift(2, 0, 2, 100)).toBe(0);
     expect(tabDragShift(1, 0, null, 100)).toBe(0);
+    /* 布局坐标落点（transform 让位不污染）：左半区插前、右半区插后、过末尾=末尾 */
+    const nodes=[{offsetLeft:66,offsetWidth:100},{offsetLeft:172,offsetWidth:100}];
+    expect(tabGapFromOffsets(nodes,90)).toBe(0);
+    expect(tabGapFromOffsets(nodes,140)).toBe(1);
+    expect(tabGapFromOffsets(nodes,200)).toBe(1);
+    expect(tabGapFromOffsets(nodes,260)).toBe(2);
+    expect(tabGapFromOffsets(nodes,999)).toBe(2);
+    /* 边缘自动横滚：中间不动、贴边滚 */
+    expect(tabDragEdgeScroll(0,800,400)).toBe(0);
+    expect(tabDragEdgeScroll(0,800,10)).toBeLessThan(0);
+    expect(tabDragEdgeScroll(0,800,790)).toBeGreaterThan(0);
   });
 
   it('拖到目标左半区 = 插它前面，相邻标签向右让位', () => {

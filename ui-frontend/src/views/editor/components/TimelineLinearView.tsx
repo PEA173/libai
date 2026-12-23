@@ -249,7 +249,12 @@ export const TimelineLinearView: React.FC<TimelineLinearViewProps> = ({
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(new Set());
   const [collapsedLanes, setCollapsedLanes] = useState<Set<string>>(new Set());
   const [newBranch, setNewBranch] = useState('');
-  const [dragState, setDragState] = useState<{ id: number; dx: number } | null>(null);
+  // 帧率（2026-12-23）：dragState 只记正在拖哪张（层级），位移直写 DOM transform，
+  // 不再每个 pointermove setState 全量重渲染全部卡片+连接线
+  const [dragState, setDragState] = useState<{ id: number } | null>(null);
+  const cardElsRef = useRef(new Map<number, HTMLButtonElement>());
+  const connectorElsRef = useRef(new Map<number, SVGPathElement>());
+  const dragRafRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ id: number; startX: number; moved: boolean } | null>(null);
   const panRef = useRef<{ startX: number; startY: number; scrollLeft: number; scrollTop: number; moved: boolean } | null>(null);
@@ -758,19 +763,51 @@ export const TimelineLinearView: React.FC<TimelineLinearViewProps> = ({
   const startDrag = (ev: TimelineLinearEvent) => (e: React.PointerEvent) => {
     if (!onMoveEvent) return;
     dragRef.current = { id: ev.id, startX: e.clientX, moved: false };
+    // 连接线几何（与渲染处一致）：拖动中直写 path d 跟随卡片
+    const lane = laneByBranch.get(branchOf(ev));
+    const p = placement.get(ev.id);
+    const cx = centerOf(ev);
+    const cardCx0 = leftOf(ev) + cardW / 2;
+    const edgeY = p && lane
+      ? p.side === 'up'
+        ? cardTopOf(ev) + CARD_H
+        : cardTopOf(ev)
+      : lane?.axisY ?? 0;
+    const axisY = lane?.axisY ?? 0;
+    const midY = (axisY + edgeY) / 2;
+    const paint = (dx: number) => {
+      const card = cardElsRef.current.get(ev.id);
+      if (card) card.style.transform = `translateX(${dx}px)`;
+      const path = connectorElsRef.current.get(ev.id);
+      if (path && p) {
+        path.setAttribute('d', `M ${cx} ${axisY} C ${cx} ${midY}, ${cardCx0 + dx} ${midY}, ${cardCx0 + dx} ${edgeY}`);
+      }
+    };
     const onMove = (me: PointerEvent) => {
       if (!dragRef.current) return;
       const dx = me.clientX - dragRef.current.startX;
       if (Math.abs(dx) > 6) {
+        if (!dragRef.current.moved) setDragState({ id: ev.id });
         dragRef.current.moved = true;
-        setDragState({ id: ev.id, dx });
+        if (dragRafRef.current === null) {
+          dragRafRef.current = requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            paint(dx);
+          });
+        }
       }
     };
     const onUp = (me: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
       const wasMoved = dragRef.current?.moved;
       dragRef.current = null;
+      // 先清直写 transform 再提交落点，避免新位置叠加旧位移
+      paint(0);
       setDragState(null);
       if (wasMoved) {
         suppressClickRef.current = Date.now();
@@ -1223,8 +1260,7 @@ export const TimelineLinearView: React.FC<TimelineLinearViewProps> = ({
               const cx = centerOf(ev);
               const turning = isTurning(ev);
               const p = placement.get(ev.id);
-              const dx = dragState?.id === ev.id ? dragState.dx : 0;
-              const cardCx = leftOf(ev) + cardW / 2 + dx;
+              const cardCx = leftOf(ev) + cardW / 2;
               const edgeY = p
                 ? p.side === 'up'
                   ? cardTopOf(ev) + CARD_H
@@ -1235,6 +1271,7 @@ export const TimelineLinearView: React.FC<TimelineLinearViewProps> = ({
                 <g key={`axis-${ev.id}`}>
                   {p && (
                     <path
+                      ref={(el) => { if (el) connectorElsRef.current.set(ev.id, el); else connectorElsRef.current.delete(ev.id); }}
                       d={`M ${cx} ${lane.axisY} C ${cx} ${midY}, ${cardCx} ${midY}, ${cardCx} ${edgeY}`}
                       fill="none"
                       stroke={turning ? GOLD : lane.color}
@@ -1340,11 +1377,11 @@ export const TimelineLinearView: React.FC<TimelineLinearViewProps> = ({
             const turning = isTurning(ev);
             const assets = parseLinkedAssets(ev);
             const ch = primaryChapterOf(ev);
-            const dx = dragState?.id === ev.id ? dragState.dx : 0;
             const meta = [...assets.characters, ...assets.locations.map((l) => `@${l}`)].join('、');
             return (
               <button
                 key={ev.id}
+                ref={(el) => { if (el) cardElsRef.current.set(ev.id, el); else cardElsRef.current.delete(ev.id); }}
                 type="button"
                 data-timeline-card="true"
                 data-testid={`timeline-node-${ev.id}`}
@@ -1359,7 +1396,11 @@ export const TimelineLinearView: React.FC<TimelineLinearViewProps> = ({
                 title={onMoveEvent ? '拖动可微调顺序，点开看详情' : '点开看详情'}
                 style={{
                   position: 'absolute',
-                  left: p.left + dx,
+                  left: p.left,
+                  // 帧率：屏外事件卡跳过绘制，平移滚动不为全轴卡片买单
+                  contentVisibility: 'auto',
+                  containIntrinsicSize: `${cardW}px ${CARD_H}px`,
+                  willChange: dragState?.id === ev.id ? 'transform' : undefined,
                   top: cardTopOf(ev),
                   width: cardW,
                   height: CARD_H,

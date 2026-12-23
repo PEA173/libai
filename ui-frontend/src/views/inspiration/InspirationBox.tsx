@@ -580,15 +580,18 @@ export default function InspirationBox() {
             {item.title}
           </Space>
         }
-        style={
-          batchMode && selectedIds.has(item.id)
+        style={{
+          // 帧率：屏外灵感卡跳过布局/绘制
+          contentVisibility: 'auto',
+          containIntrinsicSize: 'auto 180px',
+          ...(batchMode && selectedIds.has(item.id)
             ? { borderColor: 'var(--ds-accent)', boxShadow: '0 0 0 1px var(--ds-accent)' }
             : highlightId === item.id
               ? { borderColor: 'var(--ds-success)', boxShadow: '0 0 0 2px var(--ds-success)' }
               : item.status === 'suppressed'
                 ? { opacity: 0.65 }
-                : undefined
-        }
+                : undefined),
+        }}
         extra={item.status !== 'active' ? <Tag color={STATUS_META[item.status]?.color}>{STATUS_META[item.status]?.label || item.status}</Tag> : undefined}
       >
         <Space orientation="vertical" size={4} style={{ width: '100%' }}>

@@ -84,15 +84,9 @@ beforeEach(() => { document.body.innerHTML = ''; });
 
 /* ══ 1（要求 a）：孵化 AI 扫榜面板 ═════════════════════════════════ */
 describe('T-224 · 孵化 AI 扫榜面板的入口', () => {
-  const FILE = 'views/incubation/RankingSourceLink.tsx';
-
-  it('a-1. 源码：零 PromptEditModal / 零自绘齿轮 / 零第 7 个名字，只挂全站唯一入口组件', () => {
-    const code = stripComments(read(FILE));
-    expect(code, '又挂回了独立提示词弹窗').not.toMatch(/PromptEditModal/);
-    expect(code, '又写了一处 promptEditOpen 状态').not.toMatch(/promptEditOpen|setPromptEditOpen/);
-    expect(code, '页面自己又发了一套技能面板事件').not.toMatch(/openSkillPanel\s*\(/);
-    expect(code, '第 7 个名字又出现了').not.toMatch(/配置扫榜与拆书提示词/);
-    expect(code, '入口没走全站唯一组件').toMatch(/<SkillSettingButton\s+featureKey="incubate"/);
+  it('a-1. 旧 RankingSourceLink 面板已下线删除，不得复活挂载', () => {
+    const offenders = ALL_SRC.filter((p) => /RankingSourceLink/.test(stripComments(read(relOf(p).replace(/^src\//, '')))));
+    expect(offenders, 'RankingSourceLink 又被引用/挂载').toEqual([]);
   });
 
   it('a-2. 渲染：入口名字 === plainCopy.SKILL_SETTINGS 常量', async () => {

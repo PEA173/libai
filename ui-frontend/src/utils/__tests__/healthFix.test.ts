@@ -54,3 +54,49 @@ const m = analyzeLocalProseMetrics(clean);
 expect(collectHealthIssues(m)).toEqual([]);
 });
 });
+
+import { collectRankingIssues, healthFixFocus } from '../healthFix';
+import type { ChapterRankingReport } from '../chapterRankingCheck';
+
+describe('上榜维度低分进一键修复（截图态回归）', () => {
+  const dim = (key: any, name: string, score: number, status: any) => ({
+    key, name, score, status, headline: '', evidence: [],
+    fix: `${name}改法`, checks: [{ label: `${name}缺失信号`, ok: false, detail: '' }],
+  });
+  const report = {
+    effectiveChars: 2000, score: 43, scoreCap: 55, capReasons: [], scoreBasis: '',
+    dimensions: [
+      dim('opening_hook', '章首钩子', 40, 'fail'),
+      dim('payoff', '爽点兑现', 51, 'warning'),
+      dim('ending_hook', '章末悬念', 62, 'warning'),
+      dim('golden_three', '黄金三章', 20, 'fail'),
+    ],
+  } as unknown as ChapterRankingReport;
+  const text = Array.from({ length: 12 }, (_, i) =>
+    `第${i + 1}段，他推开门走进院子，看见桌上放着一封信，信封边角发黄，窗外有人走过，脚步声停在门边，他把信拿起来翻到背面，背面只有一行小字，写着今晚不要出门，他皱起眉，把信塞进口袋，转身去关窗。`).join('\n');
+
+  it('机械无问题但上榜红黄牌：问题清单非空且可送修，黄金三章不在前三章明示不可修', () => {
+    const m = analyzeLocalProseMetrics(text);
+    const issues = collectRankingIssues(report, 50);
+    expect(issues.map((i) => i.label)).toEqual([
+      '章首钩子 40 分（红牌）', '爽点兑现 51 分（黄牌）',
+      '章末悬念 62 分（黄牌）', '黄金三章 20 分（红牌）',
+    ]);
+    expect(issues.filter((i) => i.fixable !== false)).toHaveLength(3);
+    expect(issues.find((i) => i.dimensionKey === 'golden_three')?.fixable).toBe(false);
+    const plan = buildHealthFixPlan(text, m, report, 50);
+    expect(plan.paragraphs.length).toBeGreaterThan(0);
+    expect(plan.paragraphs[0].index).toBe(0);
+    expect(plan.paragraphs.some((p) => p.index === 11)).toBe(true);
+    const focus = healthFixFocus(plan).join('\n');
+    expect(focus).toContain('章首钩子改法');
+    expect(focus).toContain('不保证上榜');
+    expect(focus).not.toContain('黄金三章改法');
+  });
+
+  it('前三章内黄金三章可送修；无低分时清单为空', () => {
+    expect(collectRankingIssues(report, 2).every((i) => i.fixable !== false)).toBe(true);
+    const clean = { ...report, dimensions: report.dimensions.map((d) => ({ ...d, status: 'pass' as const })) };
+    expect(collectRankingIssues(clean as ChapterRankingReport, 50)).toEqual([]);
+  });
+});

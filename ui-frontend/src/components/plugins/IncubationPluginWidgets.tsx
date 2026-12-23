@@ -3,12 +3,12 @@
  * 孵化项目工作区里，带当前项目上下文（context.book.read / __LIBAI_CONTEXT__）。
  * 没有这类插件时整块不渲染，不占地方。
  *
- * 只读上下文（characters/outline/stats）真数据口径：
+ * 只读上下文（characters/outline/stats/foreshadows）真数据口径：
  * - 项目已关联正式作品（linked_novel_id）：与编辑器抽屉同口径走
  *   charactersApi.list / outlinesApi.list / 章节字数求和；
  * - 未关联：人物/大纲给孵化阶段真实内容（stage_contents 人设/大纲草稿与
  *   分区字段 + 蓝图方向摘要），明示来源、不是人物库/大纲库条目；
- *   字数统计无章节可算，明示错误，绝不造假。
+ *   字数统计无章节可算、真书伏笔库无来源，明示错误，绝不造假。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Spin, Tag } from 'antd';
@@ -153,6 +153,12 @@ export function buildIncubationContextHandlers(
       const linked = linkedHandlers(project);
       if (linked?.getStats) return linked.getStats();
       throw new Error('孵化项目尚未关联正式作品，没有章节字数统计；孵化完成并关联作品后可用');
+    },
+    getForeshadows: async () => {
+      const project = resolve();
+      const linked = linkedHandlers(project);
+      if (linked?.getForeshadows) return linked.getForeshadows();
+      throw new Error('孵化项目尚未关联正式作品，读不到真书伏笔库；孵化完成并关联作品后可用（插件本地记录不受影响）');
     },
   };
 }

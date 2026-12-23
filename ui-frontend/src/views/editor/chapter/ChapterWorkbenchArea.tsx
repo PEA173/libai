@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Segmented, Space, Tooltip, Button, message } from 'antd';
 import { DoubleRightOutlined } from '@ant-design/icons';
 import { DS_Z } from '@/design-system/tokens/layers';
-import AIWritingWorkbench from '../AIWritingWorkbench';
-import OutlineManagementPanel from '../OutlineManagementPanel';
+/* 右栏默认收起：AI 成文工作台/大纲管理（各 1400–2000 行）改按需加载，
+   不进编辑器冷启动 chunk 解析（2026-12-23 帧率修复）。 */
+const AIWritingWorkbench = lazy(() => import('../AIWritingWorkbench'));
+const OutlineManagementPanel = lazy(() => import('../OutlineManagementPanel'));
 import type { ThemeColors } from '../editorTypes';
-import { useNovelStore, type Novel, type Chapter } from '@/stores/useNovelStore';
+import type { Novel, Chapter } from '@/stores/useNovelStore';
 
 export interface ChapterWorkbenchResizerProps {
   workbenchWidth: number;
@@ -198,6 +200,7 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
           </Tooltip>
         </Space>
       </div>
+      <Suspense fallback={null}>
       {workbenchView === 'workbench' ? (
         <AIWritingWorkbench
           theme={theme}
@@ -210,19 +213,7 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
           targetWordCount={totalWordCount}
           selectedModel={selectedModel}
           initialInstruction={workbenchInstruction}
-          onCommitted={(chId, wc, tc, cardContent, updatedAt) => {
-            if (updatedAt && chId) {
-              // 同步 commit-card 写入后的服务端 updated_at 到本地章节基线，避免几秒后自动保存误报 409 双窗口冲突
-              useNovelStore.setState((state) => ({
-                chapters: state.chapters.map((c) =>
-                  String(c.id) === String(chId) ? { ...c, updatedAt, wordCount: wc } : c,
-                ),
-                currentChapter:
-                  state.currentChapter && String(state.currentChapter.id) === String(chId)
-                    ? { ...state.currentChapter, updatedAt, wordCount: wc }
-                    : state.currentChapter,
-              }));
-            }
+          onCommitted={(_chId, wc, tc, cardContent) => {
             if (cardContent && editor) {
               const html = plainTextToHtml(cardContent);
               const current = editor.getText().trim();
@@ -253,6 +244,7 @@ export const ChapterWorkbenchPanel: React.FC<ChapterWorkbenchPanelProps> = ({
           />
         )
       )}
+      </Suspense>
     </div>
   );
 };

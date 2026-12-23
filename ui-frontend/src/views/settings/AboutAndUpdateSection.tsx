@@ -15,6 +15,7 @@ import {
   UPDATE_PROXY_BASE,
   openExternalUrl,
 } from '@/config/appMeta';
+import { beginExpectedBackendRestart, endExpectedBackendRestart } from '../../api/client';
 
 const { Text, Title } = Typography;
 
@@ -35,6 +36,7 @@ interface UpdaterState {
   transferred?: number;
   total?: number;
   message?: string;
+  patchNote?: string;
 }
 
 interface ShellBridge {
@@ -43,7 +45,40 @@ interface ShellBridge {
   updaterCheck?: () => Promise<{ ok: boolean; reason?: string; version?: string; error?: string }>;
   updaterDownload?: () => Promise<{ ok: boolean; error?: string }>;
   updaterInstall?: () => Promise<{ ok: boolean; error?: string }>;
+  appRestart?: () => Promise<{ ok: boolean; error?: string }>;
   onUpdaterStatus?: (handler: (payload: UpdaterState) => void) => () => void;
+}
+
+interface HotStatusSnapshot {
+  effectiveVersion?: string;
+  appliedPatchVersion?: string | null;
+  needsRestart?: boolean;
+  releaseNotes?: string;
+}
+
+interface UpdateLastCheckRecord {
+  at: number;
+  ok: boolean;
+  phase: 'whole' | 'patch';
+  message: string;
+  failCount: number;
+  effectiveVersion?: string;
+}
+
+const UPDATE_LAST_CHECK_STORAGE_KEY = 'lizui:update-last-check';
+const HOTPATCH_UPDATED_EVENT = 'lizui:hotpatch-updated';
+const UPDATE_CHECK_META_EVENT = 'lizui:update-check-meta';
+
+function readLastCheckRecord(): UpdateLastCheckRecord | null {
+  try {
+    const raw = window.sessionStorage.getItem(UPDATE_LAST_CHECK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UpdateLastCheckRecord;
+    return parsed && typeof parsed.at === 'number' ? parsed : null;
+  } catch (err) {
+    console.warn('读取最近更新检查状态失败:', err);
+    return null;
+  }
 }
 
 function getShellBridge(): ShellBridge | undefined {
@@ -92,6 +127,9 @@ export const AboutAndUpdateSection: React.FC = () => {
   const [updater, setUpdater] = useState<UpdaterState>({ stage: 'idle' });
   const [downloadingRequested, setDownloadingRequested] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [restartingPatch, setRestartingPatch] = useState(false);
+  const [hotStatus, setHotStatus] = useState<HotStatusSnapshot | null>(null);
+  const [lastCheckRecord, setLastCheckRecord] = useState<UpdateLastCheckRecord | null>(() => readLastCheckRecord());
 
   // 反馈表单状态
   const [feedbackText, setFeedbackText] = useState('');
@@ -102,21 +140,70 @@ export const AboutAndUpdateSection: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    const loadHotStatus = async () => {
+      try {
+        const resp = await fetch('/api/settings/update/hot-status', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!resp.ok || cancelled) return;
+        const payload = (await resp.json().catch(() => null)) as {
+          success?: boolean;
+          data?: {
+            effective_version?: string;
+            applied_patch_version?: string | null;
+            needs_restart?: boolean;
+            release_notes?: string;
+          };
+        } | null;
+        if (!payload?.success || !payload.data || cancelled) return;
+        setHotStatus({
+          effectiveVersion: payload.data.effective_version,
+          appliedPatchVersion: payload.data.applied_patch_version,
+          needsRestart: Boolean(payload.data.needs_restart),
+          releaseNotes: payload.data.release_notes || '',
+        });
+      } catch (err) {
+        console.warn('读取热补丁状态失败:', err);
+      }
+    };
+    void loadHotStatus();
+
+    const handleMetaEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<UpdateLastCheckRecord>).detail;
+      if (detail && typeof detail.at === 'number') {
+        setLastCheckRecord(detail);
+      } else {
+        setLastCheckRecord(readLastCheckRecord());
+      }
+    };
+    window.addEventListener(UPDATE_CHECK_META_EVENT, handleMetaEvent);
+
     const shell = getShellBridge();
-    if (!shell) return;
+    if (!shell) {
+      return () => {
+        cancelled = true;
+        window.removeEventListener(UPDATE_CHECK_META_EVENT, handleMetaEvent);
+      };
+    }
     shell.getAppInfo?.().then((info) => {
+      if (cancelled) return;
       if (info?.version) setAppVersion(info.version);
       if (typeof info?.isPackaged === 'boolean') setIsPackaged(info.isPackaged);
     }).catch((err) => {
       console.warn('读取桌面应用信息失败:', err);
     });
     const unsub = shell.onUpdaterStatus?.((payload) => {
+      if (cancelled) return;
       setUpdater(payload);
       if (payload.stage !== 'available') {
         setDownloadingRequested(false);
       }
     });
     return () => {
+      cancelled = true;
+      window.removeEventListener(UPDATE_CHECK_META_EVENT, handleMetaEvent);
       unsub?.();
     };
   }, []);
@@ -129,18 +216,145 @@ export const AboutAndUpdateSection: React.FC = () => {
 
   const overLimit = totalPayloadBytes > FEEDBACK_MAX_TOTAL_BYTES;
 
+  const handleRestartForPatch = async () => {
+    if (restartingPatch) return;
+    const shell = getShellBridge();
+    setRestartingPatch(true);
+    if (shell?.appRestart) {
+      beginExpectedBackendRestart(25_000);
+      try {
+        const res = await shell.appRestart();
+        if (res && !res.ok) {
+          endExpectedBackendRestart();
+          setRestartingPatch(false);
+          message.warning(res.error || '重启失败，请手动重启软件');
+        }
+      } catch (err) {
+        console.warn('设置页触发重启异常:', err);
+        endExpectedBackendRestart();
+        setRestartingPatch(false);
+        message.warning('重启失败，请手动重启软件');
+      }
+      return;
+    }
+    beginExpectedBackendRestart(90_000);
+    try {
+      const resp = await fetch('/api/settings/update/restart-backend', { method: 'POST' });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.message || '后端重启请求失败');
+      }
+      message.info('正在重启，恢复后自动刷新…');
+      const deadline = Date.now() + 90_000;
+      let sawDown = false;
+      while (Date.now() < deadline) {
+        await new Promise((r) => window.setTimeout(r, 1000));
+        try {
+          const h = await fetch('/api/health', { cache: 'no-store' });
+          if (h.ok && sawDown) {
+            window.location.reload();
+            return;
+          }
+          if (!h.ok) sawDown = true;
+        } catch (pollErr) {
+          console.warn('等待后端重启恢复:', pollErr);
+          sawDown = true;
+        }
+      }
+      endExpectedBackendRestart();
+      setRestartingPatch(false);
+      message.warning('后端重启超时，请手动重启：托盘图标右键「退出梨白」后再打开');
+    } catch (err) {
+      console.warn('后端自重启失败:', err);
+      endExpectedBackendRestart();
+      setRestartingPatch(false);
+      message.warning('一键重启失败，请手动重启：托盘图标右键「退出梨白」后再打开');
+    }
+  };
+
   const handleCheckUpdate = async () => {
     const shell = getShellBridge();
     if (shell?.updaterCheck && isPackaged) {
       setUpdater({ stage: 'checking' });
+      let wholeErrMsg = '';
+      let wholeHasNewer = false;
       try {
         const res = await shell.updaterCheck();
         if (!res?.ok) {
-          setUpdater({ stage: 'error', message: res?.error || '检查更新失败，请稍后再试' });
+          wholeErrMsg = res?.error || '整包更新检查暂不可用';
+        } else if (res.version && compareSemver(res.version, appVersion) > 0) {
+          wholeHasNewer = true;
         }
       } catch (err) {
-        console.warn('检查更新异常:', err);
-        setUpdater({ stage: 'error', message: '检查更新失败，请稍后再试' });
+        console.warn('检查整包更新异常:', err);
+        wholeErrMsg = '整包更新检查暂不可用';
+      }
+      if (wholeHasNewer) {
+        return;
+      }
+      // P0-3 / P1-2 修复：整包查完无新版，或整包检查失败时，均继续查热补丁，不被整包通道堵死。
+      try {
+        const resp = await fetch('/api/settings/update/hot-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apply: true }),
+          signal: AbortSignal.timeout(300_000),
+        });
+        const payload = (await resp.json().catch(() => null)) as {
+          data?: {
+            stage?: string;
+            version?: string;
+            effective_version?: string;
+            needs_restart?: boolean;
+            release_notes?: string;
+            message?: string;
+          };
+        } | null;
+        const d = payload?.data;
+        if (d?.stage === 'applied') {
+          const eff = d.version || d.effective_version || appVersion;
+          setHotStatus({
+            effectiveVersion: eff,
+            appliedPatchVersion: eff,
+            needsRestart: d.needs_restart !== false,
+            releaseNotes: d.release_notes || '',
+          });
+          window.dispatchEvent(new CustomEvent(HOTPATCH_UPDATED_EVENT));
+          const rec: UpdateLastCheckRecord = {
+            at: Date.now(),
+            ok: true,
+            phase: 'patch',
+            message: `补丁 v${eff} 已应用，重启生效`,
+            failCount: 0,
+            effectiveVersion: eff,
+          };
+          try {
+            window.sessionStorage.setItem(UPDATE_LAST_CHECK_STORAGE_KEY, JSON.stringify(rec));
+            window.dispatchEvent(new CustomEvent(UPDATE_CHECK_META_EVENT, { detail: rec }));
+          } catch (storageErr) {
+            console.warn('记录补丁应用状态失败:', storageErr);
+          }
+          setUpdater({
+            stage: 'up-to-date',
+            version: eff,
+            patchNote: `补丁 v${eff} 已应用，点击下方「立即重启生效」或顶栏胶囊重启即可生效`,
+          });
+        } else if (d?.stage === 'up-to-date') {
+          const eff = d.effective_version || hotStatus?.effectiveVersion || appVersion;
+          setHotStatus((prev) => ({ ...(prev || {}), effectiveVersion: eff }));
+          setUpdater({
+            stage: 'up-to-date',
+            version: eff,
+            patchNote: wholeErrMsg ? `（注：${wholeErrMsg}，补丁通道已核对）` : '',
+          });
+        } else if (d?.stage === 'error') {
+          setUpdater({ stage: 'error', message: d.message || wholeErrMsg || '补丁检查失败，请稍后再试' });
+        } else if (wholeErrMsg) {
+          setUpdater({ stage: 'error', message: wholeErrMsg });
+        }
+      } catch (err) {
+        console.warn('设置页检查热补丁异常:', err);
+        setUpdater({ stage: 'error', message: wholeErrMsg || '补丁检查失败，请稍后再试' });
       }
       return;
     }
@@ -335,11 +549,27 @@ export const AboutAndUpdateSection: React.FC = () => {
                 <Title level={5} style={{ margin: 0, color: 'var(--ds-text-primary)' }}>
                   {APP_FULL_NAME}
                 </Title>
-                <Tag color="blue">v{appVersion}</Tag>
+                <Tooltip
+                  title={
+                    hotStatus?.appliedPatchVersion && hotStatus.appliedPatchVersion !== appVersion
+                      ? `整包 v${appVersion} · 热补丁 v${hotStatus.appliedPatchVersion}`
+                      : `当前版本 v${appVersion}`
+                  }
+                >
+                  <Tag color="blue">v{hotStatus?.effectiveVersion || appVersion}</Tag>
+                </Tooltip>
               </div>
               <Text type="secondary" style={{ fontSize: 12.5 }}>
                 {APP_TAGLINE}
               </Text>
+              {lastCheckRecord && (
+                <div style={{ fontSize: 11.5, color: lastCheckRecord.ok ? 'var(--ds-text-tertiary)' : 'var(--ds-warning)', marginTop: 2 }}>
+                  最近检查（{new Date(lastCheckRecord.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}）：
+                  {lastCheckRecord.ok
+                    ? lastCheckRecord.message || '已是最新'
+                    : `${lastCheckRecord.message}${lastCheckRecord.failCount >= 2 ? `（已连续失败 ${lastCheckRecord.failCount} 次）` : ''}`}
+                </div>
+              )}
             </div>
           </div>
 
@@ -353,6 +583,44 @@ export const AboutAndUpdateSection: React.FC = () => {
             </Button>
           </Space>
         </div>
+
+        {/* 热补丁待重启明示区：无需再去顶栏找胶囊，设置页即可直接一键重启 */}
+        {hotStatus?.needsRestart && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: 'var(--ds-success-bg)',
+              border: '1px solid var(--ds-success-border)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <Text strong style={{ color: 'var(--ds-success)' }}>
+                补丁 v{hotStatus.appliedPatchVersion || hotStatus.effectiveVersion} 已应用，重启软件后生效
+              </Text>
+              {hotStatus.releaseNotes && (
+                <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', marginTop: 2 }}>
+                  {hotStatus.releaseNotes}
+                </div>
+              )}
+            </div>
+            <Button
+              type="primary"
+              size="small"
+              loading={restartingPatch}
+              disabled={restartingPatch}
+              onClick={handleRestartForPatch}
+            >
+              {restartingPatch ? '正在重启...' : '立即重启生效'}
+            </Button>
+          </div>
+        )}
 
         {/* 更新状态区 */}
         {updater.stage !== 'idle' && (
@@ -368,7 +636,7 @@ export const AboutAndUpdateSection: React.FC = () => {
             {updater.stage === 'checking' && <Text type="secondary">正在检查新版本...</Text>}
             {updater.stage === 'up-to-date' && (
               <Text style={{ color: 'var(--ds-text-primary)' }}>
-                当前已是最新版本（v{updater.version || appVersion}）。
+                当前已是最新版本（v{updater.version || appVersion}）。{updater.patchNote || ''}
               </Text>
             )}
             {updater.stage === 'available' && (

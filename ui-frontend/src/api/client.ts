@@ -114,6 +114,48 @@ let readOnlyMode = false;
 /** 是否处于离线模式（网络断开时启用） */
 let offlineMode = false;
 
+/**
+ * 预期重启窗（2026-12-23 安装版实测）：用户点补丁「立即重启」后后端按计划退出、
+ * 桌面壳看门狗同端口拉起，中间几十秒 health 必然探不通。旧逻辑把这次计划内
+ * 瞬断当真故障：心跳/任意失败请求立刻置离线并弹常驻「无法连接到后端服务，
+ * 请确认后端已启动」，与「正在重启…」同屏，用户以为后端真死了。
+ * 修法：重启发起方先开预期窗，窗内瞬断只记「检测中」不弹警告不进离线横幅；
+ * 恢复（reachable）自动关窗；窗到期仍不通才按真故障明示，不无限抑制。
+ */
+let expectedRestartUntil = 0;
+let expectedRestartTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function isExpectedBackendRestart(): boolean {
+  return Date.now() < expectedRestartUntil;
+}
+
+export function beginExpectedBackendRestart(windowMs = 90_000): void {
+  expectedRestartUntil = Date.now() + windowMs;
+  // 重启前若已有离线警告常驻，先收掉，别和「正在重启」同屏
+  messageBus.destroy('offline-warning');
+  if (expectedRestartTimer !== null) clearTimeout(expectedRestartTimer);
+  expectedRestartTimer = setTimeout(() => {
+    expectedRestartTimer = null;
+    expectedRestartUntil = 0;
+    // 窗到期仍未恢复 = 后端真没回来，按真故障明示（不假装还在重启）
+    if (cloudConnectionStatus !== 'connected') {
+      cloudConnectionStatus = 'disconnected';
+      if (!offlineMode) {
+        offlineMode = true;
+        messageBus.warning('无法连接到后端服务，请确认后端已启动', 'offline-warning', 0);
+      }
+    }
+  }, windowMs);
+}
+
+export function endExpectedBackendRestart(): void {
+  expectedRestartUntil = 0;
+  if (expectedRestartTimer !== null) {
+    clearTimeout(expectedRestartTimer);
+    expectedRestartTimer = null;
+  }
+}
+
 /** 心跳定时器引用（自续约：周期要随状态在 30s/5s 之间切换） */
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -296,6 +338,12 @@ export const errorInterceptor = async (error: AxiosError<any>, retryClient: Axio
     error.code === 'ERR_NETWORK' && !error.response && !error.request?.responseURL;
 
   if (isBackendDown || isCompleteNetworkFailure) {
+    // 预期重启窗内的瞬断是计划内断开：不弹「无法连接后端」、不置离线，
+    // 错误照旧抛给调用方；窗到期仍不通由 beginExpectedBackendRestart 的
+    // 到期处置按真故障明示。
+    if (isExpectedBackendRestart()) {
+      return Promise.reject(error);
+    }
     if (!offlineMode) {
       offlineMode = true;
       messageBus.warning('无法连接到后端服务，请确认后端已启动', 'offline-warning', 0);
@@ -329,11 +377,13 @@ export const errorInterceptor = async (error: AxiosError<any>, retryClient: Axio
         error = retryError as AxiosError<any>;
       }
     }
-    messageBus.error(
-      isTimeout ? '请求超时，请稍后重试' : '网络请求失败，请稍后重试',
-      'api-timeout',
-      3,
-    );
+    if (!isExpectedBackendRestart()) {
+      messageBus.error(
+        isTimeout ? '请求超时，请稍后重试' : '网络请求失败，请稍后重试',
+        'api-timeout',
+        3,
+      );
+    }
     // 连响应都没有 = 现场证据：请连接层现在就去探一次，别等下一次 30 秒心跳。
     // 判"坏"仍然只有心跳那一份判据，这里不自己写状态。
     void forceBackendRecheck();
@@ -506,6 +556,8 @@ let lastRecheckAt = 0;
 
 function applyProbeOutcome(outcome: ProbeOutcome): void {
   if (outcome === 'reachable') {
+    // 后端回来了：预期重启窗使命完成，关窗防到期误报
+    endExpectedBackendRestart();
     cloudConnectionStatus = 'connected';
     if (offlineMode) {
       // 心跳成功，静默恢复在线状态（不弹消息，避免打扰）
@@ -513,6 +565,12 @@ function applyProbeOutcome(outcome: ProbeOutcome): void {
       messageBus.destroy('offline-warning');
       window.dispatchEvent(new CustomEvent('connection-restored'));
     }
+    return;
+  }
+  if (isExpectedBackendRestart()) {
+    // 计划内重启瞬断（不可达/不答话都一样）：只说「检测中」，
+    // 不判红、不置离线、不弹无法连接；恢复或窗到期再定性。
+    cloudConnectionStatus = 'testing';
     return;
   }
   if (outcome === 'unreachable') {
@@ -543,18 +601,35 @@ async function probeAndApply(): Promise<void> {
   applyProbeOutcome(outcome);
 }
 
+/** 连续探不通的次数：自动重连退避限流，别在后端僵死时每 5 秒打两发探测堆连接 */
+let heartbeatDownStreak = 0;
+const RETRY_MAX_INTERVAL_MS = 30_000;
+
 function scheduleHeartbeat(): void {
   if (!heartbeatActive) return;
-  const down = cloudConnectionStatus === 'disconnected' || cloudConnectionStatus === 'unresponsive';
+  const down =
+    cloudConnectionStatus === 'disconnected' ||
+    cloudConnectionStatus === 'unresponsive' ||
+    // 预期重启窗内状态是 testing，但要快探确认恢复，别等 30 秒常规心跳
+    isExpectedBackendRestart();
+  heartbeatDownStreak = down ? heartbeatDownStreak + 1 : 0;
+  // 退避：5s → 10s → 20s → 30s 封顶；探通后归零恢复 30s 常规心跳。
+  // 用户点「重试连接」走 forceBackendRecheck(true) 立刻探，不受退避影响。
+  const delay = down
+    ? Math.min(RETRY_INTERVAL_MS * 2 ** (heartbeatDownStreak - 1), RETRY_MAX_INTERVAL_MS)
+    : HEARTBEAT_INTERVAL_MS;
   heartbeatTimer = setTimeout(() => {
     heartbeatTimer = null;
     void probeAndApply().then(scheduleHeartbeat);
-  }, down ? RETRY_INTERVAL_MS : HEARTBEAT_INTERVAL_MS);
+  }, delay);
 }
 
 /** 启动后端服务心跳检测 */
 export function startHeartbeat(): void {
   stopHeartbeat();
+  // 退避计数随启停清零：不清的话上一次故障的退避会带进下一次，
+  // 判红后首探被拖到 10~30 秒（heartbeatHonesty 用例抓出）
+  heartbeatDownStreak = 0;
   heartbeatActive = true;
   void probeAndApply().then(scheduleHeartbeat);
 }
@@ -568,13 +643,15 @@ export function startHeartbeat(): void {
  * 判据仍然只有心跳这一份——这里没有新增状态写入方，只是把它的探测提前。
  * **`syncConnectionStatus()` 只是把模块缓存抄进 store，不发包**，别拿它当重探。
  */
-export function forceBackendRecheck(): Promise<void> {
+export function forceBackendRecheck(force = false): Promise<void> {
   if (recheckInFlight) return recheckInFlight;
   // 冷却：一次故障期间界面上会有几十个失败请求（切页、轮询、重试）。
   // 只挡并发不够——串行的每一个都会重新点一次探测，实测 24 秒里打了 51 次 /api/health。
   // 第一次失败照旧立刻探，之后的 2 秒内搭同一班车。
+  // force=true 只给用户亲手点的「重试连接」：点了必须真探，
+  // 否则冷却期内点击等于没点（2026-12-22 重试无反应的一部分）。
   const now = Date.now();
-  if (now - lastRecheckAt < RECHECK_COOLDOWN_MS) return Promise.resolve();
+  if (!force && now - lastRecheckAt < RECHECK_COOLDOWN_MS) return Promise.resolve();
   lastRecheckAt = now;
   recheckInFlight = (async () => {
     try {

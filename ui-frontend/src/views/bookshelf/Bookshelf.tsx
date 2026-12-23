@@ -72,6 +72,7 @@ import {
   getNovelChannel,
 } from './bookshelfHelpers';
 import { NovelCard } from './NovelCard';
+import { useWindowedList } from '../../hooks/useWindowedList';
 import { ImportNovelModal } from './ImportNovelModal';
 import { BatchDeleteConfirmModal } from './BatchDeleteConfirmModal';
 
@@ -124,6 +125,110 @@ class BookshelfErrorBoundary extends React.Component<
 }
 
   // ==================== 主组件 ====================
+
+/* 帧率第二轮（2026-12-23）：书架真虚拟化。78 卡全量渲染滚动 15.7fps，
+   content-visibility 只到 ~40fps；只渲染可见行 ± 缓冲，屏外等高占位。
+   帧率第三轮：抽成独立 memo 组件，滚动窗口状态收在网格内部——旧实现
+   range 状态在 Bookshelf 本体，滚一行整页 JSX（页头/页签/弹窗）全重跑，
+   沙箱滚动只有 ~35fps。行高可算：封面宽 = 列宽（封顶 260），封面 3:4，
+   卡下信息无封面 33px / 有封面（含两行书名）76px，行距 26。
+   批量选择走数据层，不依赖 DOM 全量存在。 */
+const ShelfGrid = React.memo(function ShelfGrid({
+  novels,
+  isDark,
+  onEdit,
+  onViewNovel,
+  onDelete,
+  getMoreMenuItems,
+  batchMode,
+  selectedIds,
+  onToggleSelect,
+}: {
+  novels: any[];
+  isDark: boolean;
+  onEdit: (id: string) => void;
+  onViewNovel: (id: string) => void;
+  onDelete: (id: string) => void;
+  getMoreMenuItems: (id: string) => any[];
+  batchMode: boolean;
+  selectedIds: Set<string>;
+  onToggleSelect: (id: string) => void;
+}) {
+  const [shelfWidth, setShelfWidth] = useState(1290);
+  const shelfCols = Math.max(1, Math.floor((shelfWidth + 26) / (216 + 26)));
+  const shelfRowHeights = useMemo(() => {
+    const colW = Math.min(260, (shelfWidth - (shelfCols - 1) * 26) / shelfCols);
+    const coverH = (colW * 4) / 3;
+    const rows = Math.ceil(novels.length / shelfCols);
+    return Array.from({ length: rows }, (_, r) => {
+      const rowNovels = novels.slice(r * shelfCols, (r + 1) * shelfCols);
+      const rowHasCover = rowNovels.some((n: any) => n.coverUrl || n.cover_url || n.cover);
+      const rowH = coverH + (rowHasCover ? 76 : 33);
+      return rowH + (r < rows - 1 ? 26 : 0);
+    });
+  }, [novels, shelfCols, shelfWidth]);
+  const {
+    containerRef: shelfGridRef,
+    range: shelfRange,
+    width: shelfMeasuredWidth,
+  } = useWindowedList(shelfRowHeights, 450);
+  useEffect(() => {
+    if (shelfMeasuredWidth > 0 && Math.abs(shelfMeasuredWidth - shelfWidth) > 1) {
+      setShelfWidth(shelfMeasuredWidth);
+    }
+  }, [shelfMeasuredWidth, shelfWidth]);
+  const shelfVisibleNovels = novels.slice(
+    shelfRange.start * shelfCols,
+    shelfRange.end * shelfCols,
+  );
+  return (
+    /* 窗口化网格：外层等高占位撑滚动条，内层只渲染可见行 ± 缓冲。
+       列数按容器宽算（minmax(216px,1fr) 同口径，单本不撑巨卡）。 */
+    <div
+      ref={shelfGridRef}
+      data-testid="bookshelf-virtual-grid"
+      style={{ position: 'relative', height: shelfRange.total }}
+    >
+      <div
+        style={{
+          position: 'absolute',
+          top: shelfRange.topSpacer,
+          left: 0,
+          right: 0,
+          display: 'grid',
+          // 帧率第三轮：窗口层提升合成层，滚动复用已光栅瓦片（A/B 54->58fps）
+          willChange: 'transform',
+          gridTemplateColumns: `repeat(${shelfCols}, minmax(216px, 1fr))`,
+          gap: 26,
+          alignItems: 'stretch',
+        }}
+      >
+        {shelfVisibleNovels.map((novel, i) => {
+          const row = shelfRange.start + Math.floor(i / shelfCols);
+          const rowH = (shelfRowHeights[row] || 0) - (row < shelfRowHeights.length - 1 ? 26 : 0);
+          // contain 隔离单卡布局，滚动现挂不牵连整行（帧率第三轮）。
+          // 不用 paint containment：会裁掉 hover 上浮 4px 与卡片阴影。
+          return (
+            <div key={novel.id} style={{ minWidth: 0, width: '100%', maxWidth: 260, height: rowH, contain: 'layout style' }}>
+              <NovelCard
+                novel={novel}
+                isDark={isDark}
+                onEdit={onEdit}
+                onViewNovel={onViewNovel}
+                onDelete={onDelete}
+                getMoreMenuItems={getMoreMenuItems}
+                batchMode={batchMode}
+                selected={selectedIds.has(novel.id)}
+                onToggleSelect={onToggleSelect}
+              />
+            </div>
+          );
+        })}
+      </div>
+      {/* 批4B 类别4：原网格末尾虚线「新建作品」卡与页头主按钮同屏重复，删一处 */}
+    </div>
+  );
+});
 
 export default function Bookshelf() {
   const navigate = useNavigate();
@@ -432,6 +537,10 @@ export default function Bookshelf() {
 
     return result;
   }, [novels, searchText, channelFilter, sortBy]);
+
+  /* 帧率第三轮：窗口化网格抽成 ShelfGrid 独立组件（见文件上方），
+     滚动窗口状态只在网格内部变化，不再让整页（页头/页签/弹窗 JSX）
+     跟着每行滚动重渲染。搜索/排序/筛选只换 filteredNovels 传下去。 */
 
   // ==================== 统计信息 ====================
 
@@ -1936,33 +2045,17 @@ export default function Bookshelf() {
           action={undefined}
         />
       ) : (
-        <div
-          style={{
-            display: 'grid',
-            /* auto-fill 保留空列占位：单本时卡宽仍约 216–240px；
-               auto-fit 会塌陷空列把单卡撑到封顶宽（2026-12-20 用户截图巨卡） */
-            gridTemplateColumns: 'repeat(auto-fill, minmax(216px, 1fr))',
-            gap: 26,
-            alignItems: 'stretch',
-          }}
-        >
-          {filteredNovels.map((novel) => (
-            <div key={novel.id} style={{ minWidth: 0, width: '100%', maxWidth: 260 }}>
-              <NovelCard
-                novel={novel}
-                isDark={isDark}
-                onEdit={handleEditNovel}
-                onViewNovel={handleViewNovel}
-                onDelete={handleDeleteNovel}
-                getMoreMenuItems={getMoreMenuItems}
-                batchMode={batchMode}
-                selected={selectedIds.has(novel.id)}
-                onToggleSelect={toggleSelect}
-              />
-            </div>
-          ))}
-          {/* 批4B 类别4：原网格末尾虚线「新建作品」卡与页头主按钮同屏重复，删一处 */}
-        </div>
+        <ShelfGrid
+          novels={filteredNovels}
+          isDark={isDark}
+          onEdit={handleEditNovel}
+          onViewNovel={handleViewNovel}
+          onDelete={handleDeleteNovel}
+          getMoreMenuItems={getMoreMenuItems}
+          batchMode={batchMode}
+          selectedIds={selectedIds}
+          onToggleSelect={toggleSelect}
+        />
       )}
       </>
       </BookshelfErrorBoundary>

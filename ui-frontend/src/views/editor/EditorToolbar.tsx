@@ -18,7 +18,7 @@
  * 等通用图标保留纯图标 + tooltip + aria-label。窄宽被折叠
  * 的动作进「工具」菜单（带文字），不横滚、不裁切。
  */
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Button,
@@ -62,9 +62,11 @@ import { useGlobalAIAssistantStore } from '@/stores/useGlobalAIAssistantStore';
 import client, { unwrapData } from '@/api/client';
 import { PlatformPresetDropdown } from './PlatformPresetDropdown';
 import type { ThemeColors } from './editorTypes';
-import M2ControlDrawer from './M2ControlDrawer';
-import ExportModal from './ExportModal';
-import GuardPanel from './GuardPanel';
+/* 冷启动分帧（2026-12-23）：关着的重抽屉/弹窗改按需加载+首次打开才挂载，
+   不进编辑器首帧 chunk 解析（M2 967 行/导出 1427 行/体检 1524 行） */
+const M2ControlDrawer = lazy(() => import('./M2ControlDrawer'));
+const ExportModal = lazy(() => import('./ExportModal'));
+const GuardPanel = lazy(() => import('./GuardPanel'));
 import EditorBottomDock from './components/EditorBottomDock';
 import ContextLinkBar from './components/ContextLinkBar';
 import ChapterPublishControls from './components/ChapterPublishControls';
@@ -262,6 +264,12 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const [readingPrefs, updateReadingPrefs] = useReadingPrefs();
   const globalTheme = useSettingsStore((s) => s.theme);
   const [guardPanelOpen, setGuardPanelOpen] = useState(false);
+  const [m2EverOpened, setM2EverOpened] = useState(false);
+  useEffect(() => { if (m2DrawerOpen) setM2EverOpened(true); }, [m2DrawerOpen]);
+  const [exportEverOpened, setExportEverOpened] = useState(false);
+  useEffect(() => { if (exportModalOpen) setExportEverOpened(true); }, [exportModalOpen]);
+  const [guardEverOpened, setGuardEverOpened] = useState(false);
+  useEffect(() => { if (guardPanelOpen) setGuardEverOpened(true); }, [guardPanelOpen]);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewElapsed, setReviewElapsed] = useState(0);
@@ -303,7 +311,17 @@ export default function EditorToolbar(props: EditorToolbarProps) {
   const [, setHistoryTick] = useState(0);
   useEffect(() => {
     if (!editor?.on) return undefined;
-    const bump = () => setHistoryTick((t) => t + 1);
+    /* 打字帧率（2026-12-23）：旧实现每事务 bump 重渲染整条工具栏（antd 树）；
+       撤销/重做可用性没变就不重渲染。 */
+    let lastKey = '';
+    const bump = () => {
+      let key = '';
+      try { key = `${!!editor.can?.().undo?.()}/${!!editor.can?.().redo?.()}`; } catch { key = ''; }
+      if (key === lastKey) return;
+      lastKey = key;
+      setHistoryTick((t) => t + 1);
+    };
+    bump();
     editor.on('transaction', bump);
     return () => { editor.off?.('transaction', bump); };
   }, [editor]);
@@ -824,6 +842,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         )}
       </Modal>
 
+      {m2EverOpened && (
+      <Suspense fallback={null}>
       <M2ControlDrawer
         open={m2DrawerOpen}
         onClose={() => setM2DrawerOpen(false)}
@@ -833,6 +853,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         activeTab="consistency"
         onlyConsistency
       />
+      </Suspense>
+      )}
 
       <Modal
         title="阅读预览"
@@ -859,7 +881,9 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         />
       </Modal>
 
-      {/* V23: 导出面板（三段式 + 路径管理） */}
+      {/* V23: 导出面板（三段式 + 路径管理；首次打开才挂载） */}
+      {exportEverOpened && (
+      <Suspense fallback={null}>
       <ExportModal
         open={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
@@ -874,6 +898,8 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         isDark={isDark}
         theme={THEME}
       />
+      </Suspense>
+      )}
 
       <Modal
         title={
@@ -1096,11 +1122,15 @@ export default function EditorToolbar(props: EditorToolbarProps) {
         title="全章质量体检"
         defaultHeight={400}
       >
+        {guardEverOpened && (
+        <Suspense fallback={null}>
         <GuardPanel
           text={editor?.getText?.() || ''}
           chapterNo={Number(currentChapterIndex) + 1}
           novelId={String(currentNovel?.id || novelId || '')}
         />
+        </Suspense>
+        )}
       </EditorBottomDock>
     </div>
   );

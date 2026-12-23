@@ -22,7 +22,7 @@ vi.mock('../../../api/plugins', async () => {
     pluginsApi: {
       list: (...a: any[]) => listMock(...a),
       install: vi.fn(), scaffold: vi.fn(), enable: vi.fn(), disable: vi.fn(),
-      uninstall: vi.fn(), translate: vi.fn(), nativeStatus: vi.fn(), nativeInstall: vi.fn(),
+      uninstall: vi.fn(), translate: vi.fn(), nativeStatus: vi.fn(), nativeInstall: vi.fn(), nativeSetEnabled: vi.fn(),
     },
   };
 });
@@ -104,6 +104,15 @@ describe('纯技能插件：判定依据里要有一条 ✓ 解释「为什么�
     fireEvent.click(await screen.findByRole('button', { name: /为什么：/ }));
     const facts = await screen.findByTestId('facts-github-github-github-mcp-server');
     expect(facts.querySelector('[data-fact="skills"]')).toBeNull();
+  });
+});
+
+describe('与内置 GitHub 重复的已安装插件明示可删', () => {
+  it('github-mcp-server 行显示重复标记与删除引导', async () => {
+    renderPage();
+    const hint = await screen.findByTestId('dup-builtin-github-github-github-github-mcp-server');
+    expect(hint.textContent).toContain('与它重复');
+    expect(screen.getByText('与内置 GitHub 重复')).toBeTruthy();
   });
 });
 

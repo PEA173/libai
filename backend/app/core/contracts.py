@@ -30,6 +30,22 @@ DOMAIN_SCENES: dict[str, list[str]] = {
     "ranking": ["wangwen-cognition"],
 }
 
+# P0 场景切片：domain/wangwen-cognition.md 全文 29,068 字，整份塞入会 100% 撞破
+# ai.py:2891 的 24,000 字 LZH_TURN_CONTEXT 上限导致回退摊平、击穿稳前缀缓存。
+# 按场景只注入相关节（每场景约 3.3k-5.6k 字）；若文件不含标题（如单测桩）则自动回退全文。
+DOMAIN_SCENE_SECTION_PREFIXES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("novel", "wangwen-cognition"): (
+        "## 1.", "## 2.", "### 4.4", "### 4.5", "### 4.22", "### 4.23",
+    ),
+    ("incubate", "wangwen-cognition"): (
+        "## 1.", "## 2.", "### 4.1 ", "### 4.2", "### 4.3", "### 4.6",
+        "### 4.13", "### 4.14", "### 4.15",
+    ),
+    ("ranking", "wangwen-cognition"): (
+        "## 1.", "## 2.", "### 4.1 ", "### 4.8", "### 4.11", "### 4.15",
+    ),
+}
+
 # 全局上下文（scene 为空）写脑洞：整份网文认知合同约 37KB，常驻注入胀 token
 # 且稀释其它合同；取舍是只在用户消息明确命中脑洞/选题意图时，加载 4.13
 # 裁剪节（与熔炼裁剪同源）+ 红果信号工具提示。无意图的全局闲聊/通用任务
@@ -207,7 +223,19 @@ def load_contracts(
             for name in DOMAIN_SCENES.get(scene_key, []):
                 plan.append((f"domain/{name}.md", True))
         for rel, removable in plan:
-            _append(rel, _read_hot(root / rel), removable)
+            text = _read_hot(root / rel)
+            if text and rel.startswith("domain/") and rel.endswith(".md"):
+                dom_name = rel[len("domain/"):-len(".md")]
+                prefixes = DOMAIN_SCENE_SECTION_PREFIXES.get((scene_key, dom_name))
+                if prefixes:
+                    sliced_parts = [
+                        _load_section_by_prefix(rel, pfx, base_dir=root)
+                        for pfx in prefixes
+                    ]
+                    sliced = "\n\n".join(p for p in sliced_parts if p)
+                    if sliced:
+                        text = sliced
+            _append(rel, text, removable)
         # 全局上下文（scene 为空）+ 明确脑洞/选题意图：只带 4.13 裁剪节，
         # 不整份常驻（取舍见 BRAINHOLE_INTENT_KEYWORDS 上方注释）。
         if include_domain and not scene_key and _brainhole_intent(user_message):
@@ -229,14 +257,23 @@ def load_contracts(
                     "domain/wangwen-cognition.md·4.13+4.14+4.15裁剪版",
                     section + "\n\n" + BRAINHOLE_GLOBAL_HINT, True)
     if enabled:
-        # 人设方法：正文场景只带硬边界节，其余场景全量。
+        # 人设方法：硬边界+表达文风恒带；五种思想方法只在判断/规划意图时全量，
+        # 普通任务不常驻（约省 2.8k 字/轮，关键纪律不丢）。
+        _method_intent = any(k in str(user_message or "") for k in (
+            "怎么办", "方案", "规划", "判断", "决策", "分析一下", "怎么看",
+            "要不要", "该不该", "取舍", "矛盾", "战略", "陪我聊"))
         if scene_key in PROSE_SCENES:
             text = load_contract_sections(
                 PERSONA_METHOD_REL, [PERSONA_BOUNDARY_HEADING], base_dir=root)
             label = f"{PERSONA_METHOD_REL}·硬边界"
-        else:
+        elif _method_intent:
             text = _read_hot(root / PERSONA_METHOD_REL)
             label = PERSONA_METHOD_REL
+        else:
+            text = load_contract_sections(
+                PERSONA_METHOD_REL,
+                [PERSONA_BOUNDARY_HEADING, "## 表达文风"], base_dir=root)
+            label = f"{PERSONA_METHOD_REL}·硬边界+文风（方法按需）"
         if text:
             blocks.append(f"[产品合同·{label}]\n{text}")
             manifest.append({"file": label, "chars": len(text), "removable": True})

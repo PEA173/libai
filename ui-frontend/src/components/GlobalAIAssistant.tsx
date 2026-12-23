@@ -143,6 +143,7 @@ import {
   resizePanelFrame,
   clampPanelHeight,
   floatWidthCap,
+  snapPanelPos,
   PANEL_BOTTOM_GAP,
   type PanelFrameDir,
 } from './ai/panelDragGeometry';
@@ -257,7 +258,7 @@ import {
 } from './ai/chatPayloadOptimizer';
 import { storeSessionAttachment } from '../api/ai';
 import { useTraceStore } from '../stores/useTraceStore';
-import { useViewportWidth } from '../hooks/useViewportWidth';
+import { useViewportWidth, useViewportHeight } from '../hooks/useViewportWidth';
 
 /* ================================================================
  *  全局 AI 助手
@@ -1506,6 +1507,7 @@ const AIAssistant: React.FC = () => {
   // 窗口宽度必须参与计算：原来 useMemo 的依赖里没有它，
   // 面板宽度会停在旧视口算出的值，而壳的 marginRight 是另一套时机 → 面板遮盖内容区
   const viewportWidth = useViewportWidth();
+  const viewportHeightLive = useViewportHeight();
   /* 对话列表这一列此刻占多宽（0 = 收起 / 视口放不下）。
      这个量同时喂给面板宽度和 MainLayout 的让位，两处必须同源：
      以前把「列表在不在」当布尔传进公式，展开时目标宽度写死成主面板宽，
@@ -1549,17 +1551,17 @@ const AIAssistant: React.FC = () => {
      右下角默认锚定（right:18）时右缘本就固定，只改宽即可。 */
   const floatCenteredEarly = floatMode === 'centered';
   const floatWidthEarly = floatCenteredEarly
-    ? Math.min(1080, Math.max(360, viewportWidth - 48))
-    : Math.min(effectivePanelWidth, 880, Math.max(360, viewportWidth - 24));
+    ? Math.min(1080, Math.max(Math.min(360, viewportWidth - 16), viewportWidth - 48))
+    : Math.min(effectivePanelWidth, 880, Math.max(Math.min(360, viewportWidth - 16), viewportWidth - 24));
   const ballOnLeftEarly = ballPos ? ballPos.x + 26 < viewportWidth / 2 : false;
   const panelAnchorRef = useRef({ leftAnchored: false, rightEdge: 0, y: 0, floatWidth: 0 });
   {
     const vh = typeof window !== 'undefined' ? window.innerHeight : 1000;
     const fh = floatCenteredEarly
-      ? Math.min(880, Math.max(420, vh - 64))
+      ? Math.min(880, Math.max(Math.min(420, vh - 16), vh - 64))
       : panelHeight != null
         ? clampPanelHeight(panelHeight, vh)
-        : Math.min(760, Math.max(420, vh - 110));
+        : Math.min(760, Math.max(Math.min(420, vh - 54), vh - 110));
     const leftAnchored = !floatCenteredEarly && (panelPos != null || ballOnLeftEarly);
     const curX = panelPos ? panelPos.x : ballOnLeftEarly ? 18 : viewportWidth - floatWidthEarly - 18;
     panelAnchorRef.current = {
@@ -6540,16 +6542,16 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
   /* 批3 悬浮容器几何：面板不再常驻右栏挤压内容，改为浮层卡片 / 居中窗。
      消息流/提问卡/承接胶囊/确认卡全部保留，只换外层容器，后端零改。
      浮卡锚定悬浮球所在侧（球在左半屏则面板靠左），窄屏钳制不溢出。 */
-  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 1000;
+  const viewportHeight = viewportHeightLive;
   const floatCentered = floatMode === 'centered';
   const floatWidth = floatCentered
-    ? Math.min(1080, Math.max(360, viewportWidth - 48))
-    : Math.min(effectivePanelWidth, 880, Math.max(360, viewportWidth - 24));
+    ? Math.min(1080, Math.max(Math.min(360, viewportWidth - 16), viewportWidth - 48))
+    : Math.min(effectivePanelWidth, 880, Math.max(Math.min(360, viewportWidth - 16), viewportWidth - 24));
   const floatHeight = floatCentered
-    ? Math.min(880, Math.max(420, viewportHeight - 64))
+    ? Math.min(880, Math.max(Math.min(420, viewportHeight - 16), viewportHeight - 64))
     : panelHeight != null
       ? clampPanelHeight(panelHeight, viewportHeight)
-      : Math.min(760, Math.max(420, viewportHeight - 110));
+      : Math.min(760, Math.max(Math.min(420, viewportHeight - 54), viewportHeight - 110));
   const ballOnLeft = ballPos ? ballPos.x + 26 < viewportWidth / 2 : false;
   /* 面板拖动（2026-12-18 用户反馈「ai对话窗口无法移动」）：拖头部移动，
      位置持久化 panelPos，视口钳制（至少留头部可抓），双击头部回右下角默认位。
@@ -6580,6 +6582,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     let moved = false;
     let raf: number | null = null;
     let lastX = startX; let lastY = startY;
+    document.body.style.userSelect = 'none'; // 起拖即关选区，越阈值前也不误选标题文本
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 老 WebView 无 capture 也能靠 window 监听 */ }
     const applyTransform = () => {
       raf = null;
@@ -6592,10 +6595,10 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         if (Math.hypot(lastX - startX, lastY - startY) < 4) return;
         moved = true;
         el.classList.add('ai-panel-dragging');
+        document.documentElement.classList.add('ds-resizing');
         el.style.left = `${origin.x}px`; el.style.top = `${origin.y}px`;
         el.style.right = 'auto'; el.style.bottom = 'auto';
         el.style.willChange = 'transform';
-        document.body.style.userSelect = 'none';
         document.body.style.cursor = 'grabbing';
       }
       if (raf === null) raf = requestAnimationFrame(applyTransform);
@@ -6604,14 +6607,17 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey, true);
       if (raf !== null) cancelAnimationFrame(raf);
+      document.documentElement.classList.remove('ds-resizing');
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
     };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); onCancel(); } };
     const onUp = (ev: PointerEvent) => {
       cleanup();
       if (!moved) return;
-      const finalPos = clampPanelPos({ x: origin.x + (ev.clientX - startX), y: origin.y + (ev.clientY - startY) });
+      const finalPos = snapPanelPos({ x: origin.x + (ev.clientX - startX), y: origin.y + (ev.clientY - startY) }, floatWidth, floatHeight, viewportWidth, viewportHeight, PANEL_BOTTOM_GAP);
       // left/top 先落终点再清 transform，React 重渲染前不跳回原位
       el.style.left = `${finalPos.x}px`; el.style.top = `${finalPos.y}px`;
       el.style.transform = ''; el.style.willChange = '';
@@ -6625,6 +6631,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey, true);
   };
   /* 全框 resize（2026-12-20 用户：「改为全框都可以拖拽，还能放大缩小」）：
      窗口惯例——四边/四角拖 = 放大缩小（对边锚定），头部拖 = 移动；
@@ -6677,6 +6684,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
         moved = true;
         setIsResizingPanel(true);
         el.classList.add('ai-panel-dragging');
+        document.documentElement.classList.add('ds-resizing');
         el.style.right = 'auto'; el.style.bottom = 'auto';
         applyRect(startRect);
         document.body.style.userSelect = 'none';
@@ -6690,10 +6698,13 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey, true);
       if (raf !== null) cancelAnimationFrame(raf);
+      document.documentElement.classList.remove('ds-resizing');
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
     };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); onCancel(); } };
     const onUp = (ev: PointerEvent) => {
       cleanup();
       if (!moved) return;
@@ -6719,6 +6730,7 @@ ${sourceToolGuide}\n\n${digestBlocks.join('\n\n')}`
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey, true);
   };
   const floatShellStyle: React.CSSProperties = floatCentered
     ? {

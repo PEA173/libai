@@ -3,8 +3,8 @@
 链路：本模块 -> scripts/dsh_install_plugin.py -> dsh CLI -> pnpm install -> profile 的
 package.json 与 dsh.profile.bundles。判定只认脚本回报的三条证据，**本层不做任何"看起来装上了"的乐观判断**。
 
-开关：PLUGIN_NATIVE。默认关闭（未设/0/legacy），关闭时端点直接 409 并说明原因 ——
-     不做"半开"状态，避免前端以为能用。
+无开关：与普通插件同一安装入口，识别为内核原生插件时自动走本链路，
+安全确认按风险（工单/权限档）走，不按类别单独开启。
 """
 from __future__ import annotations
 
@@ -21,17 +21,11 @@ from app.core import paths as lzh_paths
 _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,31}$")
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "dsh_install_plugin.py"
 _DEFAULT_PROFILE = "lzh-app"
-_ENV = "PLUGIN_NATIVE"
-_TRUTHY = {"1", "true", "yes", "on", "dsh"}
 _TIMEOUT = 240
 
 
-def native_enabled() -> bool:
-    return os.environ.get(_ENV, "").strip().lower() in _TRUTHY
-
-
 def default_profile() -> str:
-    return (os.environ.get("PLUGIN_NATIVE_PROFILE") or _DEFAULT_PROFILE).strip() or _DEFAULT_PROFILE
+    return _DEFAULT_PROFILE
 
 
 def _default_dsh_home() -> str:
@@ -84,8 +78,6 @@ def status(profile: Optional[str] = None) -> Dict[str, Any]:
     prof = profile or default_profile()
     info = list_installed(prof)
     return {
-        "enabled": native_enabled(),
-        "switch": _ENV,
         "profile": prof,
         "dsh_home": dsh_home(),
         "script": str(_SCRIPT),

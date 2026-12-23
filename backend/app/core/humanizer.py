@@ -149,11 +149,16 @@ class HumanizerEngine:
         # 构建用户 Prompt
         user_prompt = self._build_user_prompt(text, style_preset)
 
+        # P2 JSON 输出壳解耦：确保后台结构化管线始终要求严格 JSON（即使技能正文兼顾日常对话）
+        pipeline_system = (
+            self.system_prompt
+            + "\n\n【后台结构化调用要求】本次为结构化审计流水线调用，请严格只输出约定的 JSON 对象（含 score / total_score / audit_log / humanized_text），不要输出任何额外解释文字。"
+        )
         try:
             # 调用 LLM
             llm_response = await call_llm(
                 messages=[
-                    {"role": "system", "content": self.system_prompt},
+                    {"role": "system", "content": pipeline_system},
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.7,

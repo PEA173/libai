@@ -89,11 +89,11 @@ describe('SkillManagerPro 系统提示词抽屉', () => {
     expect(document.body.textContent).not.toContain('只读保护');
   });
 
-  it('体积统计按创作技能 / 系统提示词分列', async () => {
+  it('精简顶部不堆砌技能文件夹占用指标，保留系统提示词按需入口', async () => {
     wrap();
     await loaded();
-    expect(screen.getByText(/创作技能占用/)).toBeInTheDocument();
-    expect(screen.getByText(/系统提示词\s/)).toBeInTheDocument();
+    expect(screen.queryByText(/创作技能占用/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '系统提示词' })).toBeInTheDocument();
   });
 
   it('打开抽屉后显示真实调用场景，开关禁用且无施工说明', async () => {

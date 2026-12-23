@@ -48,16 +48,16 @@ class ScaffoldPluginRequest(BaseModel):
 
 
 # --------------------------------------------------------------------------
-# T-021C：真装 DSH 原生插件（PLUGIN_NATIVE 开关控制，默认关闭）
+# T-021C：真装内核原生插件（与普通插件同一入口自动分流，无开关）
 #
 # 与下面的 /plugins/* 不同：这一组**真的调用 dsh CLI** 往 profile 里装 npm 包，
 # 判定只认脚本回报的三条证据（dump-config 命中 + dependencies + bundles）。
-# 开关关闭时返回 409 并说明原因，不返回任何「看起来可用」的乐观结果。
+# 判定只认证据，不返回任何「看起来可用」的乐观结果。
 # --------------------------------------------------------------------------
 
 @plugins_router.get("/native/status")
 async def native_plugin_status(profile: str = ""):
-    """只读：开关状态 + 该 profile 已声明的插件与 bundles。"""
+    """只读：该 profile 已声明的插件与 bundles。"""
     from app.services import dsh_native_plugins as np
     prof = (profile or "").strip() or np.default_profile()
     err = np.validate_profile(prof)
@@ -69,18 +69,8 @@ async def native_plugin_status(profile: str = ""):
 
 @plugins_router.post("/native/install")
 async def native_plugin_install(payload: dict):
-    """真装一个 DSH 原生插件到指定 profile（受 PLUGIN_NATIVE 开关保护）。"""
+    """真装一个内核原生插件到指定 profile（统一入口自动分流到此，无开关）。"""
     from app.services import dsh_native_plugins as np
-    if not np.native_enabled():
-        return JSONResponse(
-            status_code=409,
-            content={
-                "code": 409,
-                "success": False,
-                "message": "插件原生安装未开启（PLUGIN_NATIVE）：当前只有旧兼容链路，装不出真正生效的插件。",
-                "data": {"switch": "PLUGIN_NATIVE", "hint": "设置 PLUGIN_NATIVE=dsh 后重启后端再试"},
-            },
-        )
     package = str(payload.get("package") or payload.get("name") or "").strip()
     if not package:
         return JSONResponse(status_code=400,
@@ -240,6 +230,9 @@ class MicroPluginBridgeAiRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=8000)
     temperature: Optional[float] = Field(default=0.7, ge=0.0, le=2.0)
     session_key: Optional[str] = Field(default=None, max_length=128)
+    # 宿主挂载态：preview=工作台试用预览（未安装也可调，读工作台源码清单）；
+    # installed/缺省=正式运行（只认已安装副本，未安装 404，不回退工作台）。
+    mode: Optional[str] = Field(default=None, pattern="^(preview|installed)$")
 
 
 _BRIDGE_AI_BUDGET_LIMIT = 20
@@ -431,7 +424,7 @@ async def micro_plugin_bridge_ai_api(slug: str, req: MicroPluginBridgeAiRequest,
     from app.services import micro_plugin_workbench as mpw
     from app.core.llm_helper import call_llm
     try:
-        plugin = mpw.get_micro_plugin_runtime(slug)
+        plugin = mpw.get_micro_plugin_runtime(slug, preview=(req.mode == "preview"))
     except (ValueError, FileNotFoundError) as err:
         raise HTTPException(status_code=404, detail=str(err))
     if "ai.chat" not in (plugin.get("permissions") or []):
@@ -519,11 +512,6 @@ class GitHubOAuthConfigRequest(BaseModel):
     client_id: str = Field(default="", max_length=128)
 
 
-class GitHubBindingRequest(BaseModel):
-    novel_id: str = Field(..., min_length=1, max_length=128)
-    repo: str = Field(..., min_length=3, max_length=200)
-    branch: str = Field(default="", max_length=200)
-    path_prefix: str = Field(default="", max_length=200)
 
 
 def _github_error_response(err: Exception) -> JSONResponse:
@@ -543,7 +531,6 @@ def _github_error_response(err: Exception) -> JSONResponse:
 async def github_status_api():
     from app.services import github_plugin as ghp
     data = ghp.status()
-    data["bindings"] = await ghp.list_bindings()
     return {"code": 0, "message": "success", "data": data}
 
 
@@ -551,17 +538,14 @@ async def github_status_api():
 async def github_install_api(_auth: None = Depends(require_auth)):
     from app.services import github_plugin as ghp
     data = ghp.install()
-    data["bindings"] = await ghp.list_bindings()
     return {"code": 0, "message": "GitHub 插件已安装，请连接账号", "data": data}
 
 
 @plugins_router.post("/github/uninstall")
 async def github_uninstall_api(_auth: None = Depends(require_auth)):
-    """卸载只删本地令牌/账号/绑定，不动 GitHub 上的远程数据。"""
+    """卸载只删本地令牌/账号，不动 GitHub 上的远程数据。"""
     from app.services import github_plugin as ghp
-    await ghp.clear_bindings()
     data = ghp.uninstall()
-    data["bindings"] = []
     return {"code": 0, "message": "GitHub 插件已卸载（远程数据未动）", "data": data}
 
 
@@ -569,7 +553,6 @@ async def github_uninstall_api(_auth: None = Depends(require_auth)):
 async def github_disconnect_api(_auth: None = Depends(require_auth)):
     from app.services import github_plugin as ghp
     data = ghp.disconnect()
-    data["bindings"] = await ghp.list_bindings()
     return {"code": 0, "message": "已断开 GitHub 账号，本地令牌已删除", "data": data}
 
 
@@ -580,7 +563,6 @@ async def github_connect_pat_api(req: GitHubPatRequest, _auth: None = Depends(re
         data = await ghp.connect_pat(req.token)
     except Exception as err:
         return _github_error_response(err)
-    data["bindings"] = await ghp.list_bindings()
     return {"code": 0, "message": "GitHub 账号已连接", "data": data}
 
 
@@ -591,7 +573,6 @@ async def github_connect_gh_api(_auth: None = Depends(require_auth)):
         data = await ghp.connect_gh()
     except Exception as err:
         return _github_error_response(err)
-    data["bindings"] = await ghp.list_bindings()
     return {"code": 0, "message": "已复用本机 gh 登录态连接", "data": data}
 
 
@@ -618,44 +599,7 @@ async def github_device_poll_api(_auth: None = Depends(require_auth)):
         data = await ghp.device_flow_poll()
     except Exception as err:
         return _github_error_response(err)
-    if data.get("status"):
-        data["status"]["bindings"] = await ghp.list_bindings()
     return {"code": 0, "message": "success", "data": data}
-
-
-@plugins_router.get("/github/novels")
-async def github_novels_api():
-    from app.services import github_plugin as ghp
-    return {"code": 0, "message": "success", "data": await ghp.list_novels_for_binding()}
-
-
-@plugins_router.post("/github/bindings")
-async def github_bind_api(req: GitHubBindingRequest, _auth: None = Depends(require_auth)):
-    from app.services import github_plugin as ghp
-    try:
-        data = await ghp.bind_novel(req.novel_id, req.repo, req.branch, req.path_prefix)
-    except Exception as err:
-        return _github_error_response(err)
-    return {"code": 0, "message": "作品已绑定仓库", "data": data}
-
-
-@plugins_router.delete("/github/bindings/{novel_id}")
-async def github_unbind_api(novel_id: str, _auth: None = Depends(require_auth)):
-    from app.services import github_plugin as ghp
-    removed = await ghp.unbind_novel(novel_id)
-    return {"code": 0, "message": "已解除绑定" if removed else "没有这个绑定",
-            "data": {"removed": removed}}
-
-
-@plugins_router.post("/github/bindings/{novel_id}/sync")
-async def github_sync_api(novel_id: str, _auth: None = Depends(require_auth)):
-    """用户点击即确认：把稿件提交到绑定仓库（不自动推送）。"""
-    from app.services import github_plugin as ghp
-    result = await ghp.sync_novel(novel_id)
-    if not result.get("success"):
-        return {"code": 1, "message": result.get("error") or "同步失败", "data": result}
-    return {"code": 0, "message": f"已同步 {result.get('file_count', 0)} 个文件到 {result.get('repo')}",
-            "data": result}
 
 
 @plugins_router.get("/{plugin_id}")

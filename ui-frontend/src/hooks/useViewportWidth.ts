@@ -35,3 +35,28 @@ export function useViewportWidth(): number {
 
   return width;
 }
+
+/** 窗口高度（响应式）：面板高度/纵向钳制同理不能 render 读 innerHeight，
+ *  纵向拖窗后不重算会停在旧高、底边出屏或留大缝。 */
+export function useViewportHeight(): number {
+  const [height, setHeight] = useState<number>(() =>
+    typeof window === 'undefined' ? 1000 : window.innerHeight
+  );
+  useEffect(() => {
+    let rafId: number | null = null;
+    const onResize = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        setHeight(window.innerHeight);
+      });
+    };
+    setHeight(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+  return height;
+}

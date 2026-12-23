@@ -1,4 +1,4 @@
-﻿import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { useDebouncedCallback } from '../../hooks/useDebounce';
 import {
   Button,
@@ -41,9 +41,11 @@ import { charactersApi, foreshadowingsApi, worldApi, entitiesApi, outlinesApi } 
 import { useScreenRegistration } from '../../stores/useScreenRegistryStore';
 /* ========== 模块化组件 ========== */
 import EditorDrawerCluster from './components/EditorDrawerCluster';
+import { scheduleIdle, useDeferredMount } from '../../utils/deferIdle';
 import type { StateLedgerTab } from './StateDeltaDrawer';
-import EditorPluginDrawer from './components/EditorPluginDrawer';
-import OutlineManagementPanel from './OutlineManagementPanel';
+/* 冷启动分帧（2026-12-23）：默认收起/关闭的重面板改按需加载，不进编辑器首帧 chunk 解析 */
+const EditorPluginDrawer = lazy(() => import('./components/EditorPluginDrawer'));
+const OutlineManagementPanel = lazy(() => import('./OutlineManagementPanel'));
 import EditorFindReplaceBar from './EditorFindReplaceBar';
 import { getGovernanceRules, deleteGovernanceRule } from '../../utils/governance';
 import { policyApi } from '../../api/policy';
@@ -81,7 +83,8 @@ import { useLeaderMode } from '@/components/ai/ComposerLeaderModeToggle';
 // P1-7：作者规则两态 —— 与联网同一颗家族、同一份存储纪律（真源在共享件）
 import { useAuthorRulesMode } from '@/components/ai/ComposerAuthorRulesToggle';
 import { useGlobalAIAssistantStore, computeEffectivePanelWidth, chatListWidthFor } from '@/stores/useGlobalAIAssistantStore';
-import InlineAIPopup, { INLINE_POPUP_CLOSE_EVENT } from './InlineAIPopup';
+import { INLINE_POPUP_CLOSE_EVENT } from './InlineAIPopup';
+const InlineAIPopup = lazy(() => import('./InlineAIPopup'));
 import { useRegisterShortcutHandler } from '../../hooks/useKeyboardShortcuts';
 import { editorLineWidthOption, useEditorLineWidth } from './lineWidthPrefs';
 import {
@@ -102,13 +105,13 @@ import { useWriteStream } from './hooks/useWriteStream';
 
 /* ========== 编辑器侧边栏面板组件 ========== */
 import SidebarDirectory from './SidebarDirectory';
-import WorkMaterialsTree from './WorkMaterialsTree';
+const WorkMaterialsTree = lazy(() => import('./WorkMaterialsTree'));
 import type { OutlinePanelTab } from './workMaterials';
 import { StatusBarSlot } from '../../components/layout/StatusBarHost';
 import EditorStatusBar from './EditorStatusBar';
-import EditorHealthStrip from './EditorHealthStrip';
+const EditorHealthStrip = lazy(() => import('./EditorHealthStrip'));
 import ChapterNavigationFooter from './components/ChapterNavigationFooter';
-import PolicySettingsDrawer from './components/PolicySettingsDrawer';
+const PolicySettingsDrawer = lazy(() => import('./components/PolicySettingsDrawer'));
 import {
   P1_PANEL_AI_WIDTH_KEY,
   P1_PANEL_LEFT_WIDTH_KEY,
@@ -468,11 +471,20 @@ function ChapterEditorInner() {
   const debouncedContentVersionSync = useDebouncedCallback(() => {
     setContentVersion(contentVersionRef.current);
   }, 300);
+  /* 打字帧率（2026-12-23）：每键 setSaveStatus 同值也触发整棵编辑器树重渲染
+     （3751 行组件+目录+工具栏 antd 树），状态没变就不 setState。 */
+  const saveStatusValueRef = useRef<'saved' | 'saving' | 'unsaved' | 'error'>('saved');
+  const setSaveStatusGuarded = useCallback((v: 'saved' | 'saving' | 'unsaved' | 'error') => {
+    if (saveStatusValueRef.current === v) return;
+    saveStatusValueRef.current = v;
+    setSaveStatus(v);
+  }, []);
+  useEffect(() => { saveStatusValueRef.current = saveStatus; }, [saveStatus]);
   const notifyContentChanged = useCallback(() => {
     contentVersionRef.current += 1;
     debouncedContentVersionSync();
-    setSaveStatus('unsaved');
-  }, [debouncedContentVersionSync]);
+    setSaveStatusGuarded('unsaved');
+  }, [debouncedContentVersionSync, setSaveStatusGuarded]);
 
   /* ---- 大纲管理只住右栏工作台列（菜单合并线B：悬浮/独立页/移侧下线） ---- */
   const [workbenchView, setWorkbenchView] = useState<'workbench' | 'outline'>('workbench');
@@ -831,6 +843,8 @@ function ChapterEditorInner() {
   useEffect(() => {
     if (!activeNovelId) { setMemos([]); return; }
     let cancelled = false;
+    /* 冷启动分帧：备忘录非首屏必需，空闲帧再拉，不与目录/正文抢主线程与后端 */
+    const cancelIdle = scheduleIdle(() => {
     memosApi.list(String(activeNovelId))
       .then((res: any) => {
         if (cancelled) return;
@@ -848,7 +862,8 @@ function ChapterEditorInner() {
           })));
       })
       .catch(() => { if (!cancelled) message.error('章节备忘录加载失败，暂无法显示已存备忘'); });
-    return () => { cancelled = true; };
+    }, 4000, 1800);
+    return () => { cancelled = true; cancelIdle(); };
   }, [activeNovelId]);
   const [memoInput, setMemoInput] = useState('');
   const [memoTag, setMemoTag] = useState<MemoItem['tag']>('笔记');
@@ -870,6 +885,7 @@ function ChapterEditorInner() {
   const onTabooReplaceRef = useRef<(from: number, to: number, replacement: string) => void>(() => {});
   const onTabooRemoveRef = useRef<(wordId: string) => void>(() => {});
   const prevDocSizeRef = useRef<number>(0);
+  const lastParagraphSnippetRef = useRef<string>('');
   // P0-1 撤销守卫：filterTransaction 在 useEditor 选项里定义、早于 editor 本体，
   // 确认后重放被拦事务要经 ref 拿到 editor；bypass 标记防确认重放被再次拦截。
   const editorRefForUndoGuard = useRef<any>(null);
@@ -903,6 +919,10 @@ function ChapterEditorInner() {
 
   /* ---- TipTap 编辑器 ---- */
   const editor = useEditor({
+    /* 打字帧率（2026-12-23）：tiptap 默认每事务重渲染宿主组件，整棵编辑器树
+       （目录/工具栏/体检条）每键陪跑。关掉后工具栏撤销态由其自有 transaction
+       订阅更新，字数/体检走各自防抖链，保存状态走 guarded setState。 */
+    shouldRerenderOnTransaction: false,
     extensions: [
       StarterKit,
       // P0-1：覆盖 undo/redo 命令拦大幅删减（工具栏/Ctrl+Z/排版提示撤销同门）
@@ -948,9 +968,11 @@ function ChapterEditorInner() {
     onUpdate: ({ editor: _editor }) => {
       const newDocSize = _editor.state.doc.content.size;
       prevDocSizeRef.current = newDocSize;
-      // 正文与已落库基线等价 = 不是作者改动（插件事务/载入竞态），不报未保存
-      if (atSavedBaseline(_editor)) {
-        setSaveStatus('saved');
+      // 正文与已落库基线等价 = 不是作者改动（插件事务/载入竞态），不报未保存。
+      // 打字帧率：已是 unsaved 时跳过每键 getHTML() 全文序列化比对——
+      // 撤回基线翻回 saved 由 300ms 防抖的 debouncedSetUnsaved 兜底判定。
+      if (saveStatusValueRef.current !== 'unsaved' && atSavedBaseline(_editor)) {
+        setSaveStatusGuarded('saved');
         return;
       }
       notifyContentChanged();
@@ -969,7 +991,10 @@ function ChapterEditorInner() {
             snippet = parent.textContent.trim();
           }
         }
-        if (snippet && typeof window !== 'undefined') {
+        /* 打字帧率：同段落内每键都派发会让 GuardPanel 每键 setState；
+           段落文本没变就不重复派发。 */
+        if (snippet && typeof window !== 'undefined' && snippet !== lastParagraphSnippetRef.current) {
+          lastParagraphSnippetRef.current = snippet;
           window.dispatchEvent(
             new CustomEvent('editor-paragraph-active', {
               detail: { text: snippet, from, to },
@@ -1583,10 +1608,8 @@ ${result.text}`,
   // 当作品或编辑器实例就绪时延迟加载设定高亮（让路给章节目录与正文首屏，避免抢占后端查询）
   useEffect(() => {
     if (!activeNovelId) return;
-    const timer = window.setTimeout(() => {
-      void loadNovelEntities(activeNovelId);
-    }, 250);
-    return () => window.clearTimeout(timer);
+    /* 冷启动分帧：实体高亮数据空闲帧再拉（目录+正文先行），timeout 保底不无限期缺席 */
+    return scheduleIdle(() => { void loadNovelEntities(activeNovelId); }, 4000, 900);
   }, [activeNovelId, loadNovelEntities]);
 
   // 监听全站设定实体变动广播（人物库/世界观/灵感沉淀），实时重载当前正文实体高亮
@@ -1781,10 +1804,7 @@ ${result.text}`,
 
   useEffect(() => {
     if (!activeNovelId) return;
-    const timer = window.setTimeout(() => {
-      void loadTabooWords(activeNovelId);
-    }, 250);
-    return () => window.clearTimeout(timer);
+    return scheduleIdle(() => { void loadTabooWords(activeNovelId); }, 4500, 2700);
   }, [activeNovelId, loadTabooWords]);
 
   // 打开避讳词沉淀弹窗
@@ -2711,11 +2731,26 @@ ${result.text}`,
     if (!editor) { setSelectedTextCount(0); return; }
     const onSel = () => {
       const { from, to, empty } = editor.state.selection;
-      setSelectedTextCount(empty ? 0 : editor.state.doc.textBetween(from, to, '').replace(/\s/g, '').length);
+      const next = empty ? 0 : editor.state.doc.textBetween(from, to, '').replace(/\s/g, '').length;
+      setSelectedTextCount((prev) => (prev === next ? prev : next));
     };
     editor.on('selectionUpdate', onSel);
     return () => { editor.off('selectionUpdate', onSel); };
   }, [editor]);
+
+  /* ---- 冷启动分帧挂载（2026-12-23）----
+     资料树/策略抽屉/插件抽屉/内联AI浮层：首次打开才挂载（旧实现关着也挂载，
+     资料树 display:none 藏着仍发请求+渲染，与目录/正文首帧抢主线程）；
+     体检条：空闲帧再挂载，先占位防布局跳动。 */
+  const [materialsEverOpened, setMaterialsEverOpened] = useState(false);
+  useEffect(() => { if (leftSegment === 'materials') setMaterialsEverOpened(true); }, [leftSegment]);
+  const [policyEverOpened, setPolicyEverOpened] = useState(false);
+  useEffect(() => { if (policyPanelOpen) setPolicyEverOpened(true); }, [policyPanelOpen]);
+  const [pluginEverOpened, setPluginEverOpened] = useState(false);
+  useEffect(() => { if (pluginDrawerOpen) setPluginEverOpened(true); }, [pluginDrawerOpen]);
+  const [inlinePopupEverVisible, setInlinePopupEverVisible] = useState(false);
+  useEffect(() => { if (inlineAIPopup.visible) setInlinePopupEverVisible(true); }, [inlineAIPopup.visible]);
+  const healthStripMounted = useDeferredMount(3500, false, 600);
 
   /* ========== 渲染 ========== */
 
@@ -3019,6 +3054,8 @@ ${result.text}`,
             display: leftSegment === 'materials' ? 'flex' : 'none',
             flexDirection: 'column',
           }}>
+            {materialsEverOpened && (
+            <Suspense fallback={null}>
             <WorkMaterialsTree
               novelId={String(activeNovelId || '')}
               active={leftSegment === 'materials'}
@@ -3033,6 +3070,8 @@ ${result.text}`,
               onJumpToOccurrence={handleJumpToOccurrence}
               onOpenStateDelta={() => { setStateDeltaTab('check'); setStateDeltaDrawerOpen(true); }}
             />
+            </Suspense>
+            )}
           </div>
         </div>
       )}
@@ -3425,7 +3464,9 @@ ${result.text}`,
                 </>
               )}
 
-              {/* ===== 内联AI操作浮层 ===== */}
+              {/* ===== 内联AI操作浮层（首次选区出现才加载挂载） ===== */}
+              {inlinePopupEverVisible && (
+              <Suspense fallback={null}>
               <InlineAIPopup
                 editor={editor}
                 theme={THEME}
@@ -3448,6 +3489,8 @@ ${result.text}`,
                   ? '本轮将带选区 + 前文 + 章首 · 上下文关联已开'
                   : '本轮仅带选区 · 上下文关联已关，未带本章正文'}
               />
+              </Suspense>
+              )}
             </div>
 
             {/* 章节末尾快捷翻章与续写入口（专注模式隐藏） */}
@@ -3464,8 +3507,12 @@ ${result.text}`,
           </div>
         </div>
 
-        {/* --- 本地体检条（只展示结果；专注模式不显） --- */}
-        {!isZenMode && (
+        {/* --- 本地体检条（只展示结果；专注模式不显；冷启动空闲帧才挂载，先占位） --- */}
+        {!isZenMode && !healthStripMounted && (
+          <div aria-hidden style={{ minHeight: 37, borderTop: `1px solid ${THEME.border}` }} />
+        )}
+        {!isZenMode && healthStripMounted && (
+        <Suspense fallback={<div aria-hidden style={{ minHeight: 37 }} />}>
         <EditorHealthStrip
           chapterText={currentChapterText}
           chapterNo={currentChapterIndex}
@@ -3490,6 +3537,7 @@ ${result.text}`,
           onApplyHealthFix={(newText, label) => applyWholeDocumentAiEdit(plainTextToHtml(newText), label)}
           theme={THEME}
         />
+        </Suspense>
         )}
         {/* --- 字数统计：数据留在这里，渲染位置桥进壳的底部状态栏（全应用只有一条状态栏） --- */}
         {!isZenMode && (
@@ -3550,6 +3598,7 @@ ${result.text}`,
             theme={THEME}
             isDark={isDark}
             outlinePanel={
+              <Suspense fallback={null}>
               <OutlineManagementPanel
                 novelId={activeNovelId}
                 theme={THEME}
@@ -3578,6 +3627,7 @@ ${result.text}`,
                   message.success(`已切换至 AI 成文工作台并载入大纲【${item.title}】`);
                 }}
               />
+              </Suspense>
             }
           />
         </>
@@ -3597,7 +3647,9 @@ ${result.text}`,
         theme={THEME}
       />
 
-      {/* ==================== 策略设置面板抽屉 ==================== */}
+      {/* ==================== 策略设置面板抽屉（首次打开才挂载） ==================== */}
+      {policyEverOpened && (
+      <Suspense fallback={null}>
       <PolicySettingsDrawer
         policyPanelOpen={policyPanelOpen}
         setPolicyPanelOpen={setPolicyPanelOpen}
@@ -3607,6 +3659,8 @@ ${result.text}`,
         editor={editor}
         theme={THEME}
       />
+      </Suspense>
+      )}
 
       {/* ==================== 工业级深水区大型抽屉集群 ==================== */}
       <EditorDrawerCluster
@@ -3686,6 +3740,8 @@ ${result.text}`,
       {/* TipTap 编辑器样式 */}
       <ChapterEditorStyles theme={THEME} />
 
+      {pluginEverOpened && (
+      <Suspense fallback={null}>
       <EditorPluginDrawer
         open={pluginDrawerOpen}
         onClose={() => setPluginDrawerOpen(false)}
@@ -3698,6 +3754,8 @@ ${result.text}`,
         onAfterApply={() => debouncedSetUnsaved()}
         plainTextToHtml={plainTextToHtml}
       />
+      </Suspense>
+      )}
 
       {/* 素材箱（灵感/本章备忘/手机备忘，按需加载） */}
       <Suspense fallback={null}>

@@ -171,7 +171,7 @@ async function resolveSessionSkillFor(
     const res = await skillApi.builtinDetail(sid);
     const content = String(res?.data?.content || '');
     if (!content.trim()) {
-      message.warning('当前会话挂载的 Skill 正文为空，请点「重新选书」更换或取消挂载后再试');
+      message.warning('当前会话挂载的技能正文为空，请点「重新选书」更换或取消挂载后再试');
       return { ok: false, skillId: sid, skillTitle: title };
     }
     SESSION_SKILL_CONTENT_CACHE[sid] = content;
@@ -1023,7 +1023,7 @@ export default function FusionWorkspace({
           options={skillOptions}
         />
       </Tooltip>
-      <Tooltip title="查看 Skill 完整正文">
+      <Tooltip title="查看技能完整正文">
         <Button
           size="small"
           icon={<EyeOutlined />}
@@ -1351,7 +1351,7 @@ export default function FusionWorkspace({
 
       {/* 挂载 Skill 完整正文（只读） */}
       <Modal
-        title={`Skill 完整内容（只读）${session.skill_title ? ` · ${session.skill_title}` : ''}`}
+        title={`技能完整内容（只读）${session.skill_title ? ` · ${session.skill_title}` : ''}`}
         open={skillDetailOpen}
         onCancel={() => setSkillDetailOpen(false)}
         footer={<Button onClick={() => setSkillDetailOpen(false)}>关闭</Button>}

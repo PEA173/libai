@@ -390,6 +390,9 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
                   paddingLeft: AI_PANEL_GUTTER,
                   flexShrink: 0,
                   borderBottom: '1px solid var(--ds-border)',
+                  cursor: onHeaderPointerDown ? 'grab' : undefined,
+                  touchAction: onHeaderPointerDown ? 'none' : undefined,
+                  userSelect: onHeaderPointerDown ? 'none' : undefined,
                 }
               : {
                   display: 'flex',
@@ -403,6 +406,9 @@ export const AssistantShell: React.FC<AssistantShellProps> = ({
                   paddingLeft: AI_PANEL_GUTTER,
                   flexShrink: 0,
                   borderBottom: '1px solid var(--ds-border)',
+                  cursor: onHeaderPointerDown ? 'grab' : undefined,
+                  touchAction: onHeaderPointerDown ? 'none' : undefined,
+                  userSelect: onHeaderPointerDown ? 'none' : undefined,
                 }
           }
         >

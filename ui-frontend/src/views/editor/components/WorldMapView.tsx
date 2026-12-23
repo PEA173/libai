@@ -1,5 +1,5 @@
 import { pinyinFilterOption, searchMatch } from '@/utils/pinyinSearch';
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Delaunay } from 'd3-delaunay';
 import { Button, Checkbox, Empty, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography } from 'antd';
 import { novelApi } from '@/api/novel';
@@ -766,6 +766,37 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const [aiChecked, setAiChecked] = useState<Set<string>>(new Set());
   const treeRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  // 帧率（2026-12-23）：平移/拖钉/滚轮期间不走 setState 全量重渲染地形 SVG，
+  // pointermove 只记坐标、rAF 直写 transform，松手/停滚才提交 state。
+  const viewportRef = useRef<SVGGElement | null>(null);
+  /* 帧率第二轮（2026-12-23）：平移改走外层 div 的 CSS transform（合成层，
+     拖拽中零重绘地形 SVG）。旧实现直写 <g> transform 属性，浏览器每帧
+     重绘整幅地形+符号+每钉 drop-shadow，沙箱拖拽 54.7fps。松手提交
+     view state 后在 layout effect 里清掉 div 位移，无闪烁。 */
+  const panLayerRef = useRef<HTMLDivElement | null>(null);
+  const panResetPendingRef = useRef(false);
+  const pinElsRef = useRef(new Map<string, SVGGElement>());
+  const viewRef = useRef(view);
+  useEffect(() => { viewRef.current = view; }, [view]);
+  useLayoutEffect(() => {
+    if (panResetPendingRef.current) {
+      panResetPendingRef.current = false;
+      if (panLayerRef.current) panLayerRef.current.style.transform = '';
+    }
+  }, [view]);
+  const dragRafRef = useRef<number | null>(null);
+  const wheelCommitRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const applyViewport = () => {
+    const v = viewRef.current;
+    viewportRef.current?.setAttribute('transform', `translate(${v.x} ${v.y}) scale(${v.k})`);
+  };
+  const scheduleDragPaint = (paint: () => void) => {
+    if (dragRafRef.current !== null) return;
+    dragRafRef.current = requestAnimationFrame(() => {
+      dragRafRef.current = null;
+      paint();
+    });
+  };
   const dragRef = useRef<{
     kind: 'pan' | 'pin';
     id?: string;
@@ -775,6 +806,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     startViewY: number;
     startPinX: number;
     startPinY: number;
+    lastPinX: number;
+    lastPinY: number;
     moved: boolean;
   } | null>(null);
 
@@ -1183,10 +1216,14 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     if (!el) return;
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault();
-      setView((v) => ({
+      const v = viewRef.current;
+      viewRef.current = {
         ...v,
         k: Math.max(0.35, Math.min(3, v.k * (ev.deltaY < 0 ? 1.12 : 1 / 1.12))),
-      }));
+      };
+      applyViewport(); // 滚轮事件频率低，同步直写保证即时跟手
+      if (wheelCommitRef.current) clearTimeout(wheelCommitRef.current);
+      wheelCommitRef.current = setTimeout(() => setView(viewRef.current), 120);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -1660,8 +1697,11 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const R = Math.max(42, s * 2.5);
     const g = R / 48;
     return (
-      <g data-map-icon={kind} style={{ filter: `drop-shadow(0 2px 2px ${isDark ? 'rgba(0,0,0,0.6)' : 'rgba(60,50,30,0.4)'})` }}>
+      <g data-map-icon={kind}>
         <g transform={`translate(${x - 24 * g} ${y - 24 * g}) scale(${g})`}>
+          {/* 帧率第二轮：原每钉 CSS drop-shadow 滤镜是重绘大头，改偏移
+              剪影副本冒充投影（视觉近似，零滤镜） */}
+          <path d={MAP_ICON_ART[kind].main} fill={isDark ? 'rgba(0,0,0,0.55)' : 'rgba(60,50,30,0.35)'} transform="translate(0 1.8)" />
           <path d={MAP_ICON_ART[kind].main} fill="none" stroke={paper} strokeWidth={3.2} strokeLinejoin="round" opacity={0.9} />
           <MapIconArt kind={kind} ink={ink} paper={isDark ? '#2e3a30' : '#f3ecd9'} />
         </g>
@@ -1730,6 +1770,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     () => peakPoints(terrain, symbolAvoid.map((a) => ({ ...a, r: Math.min(a.r, 34) }))),
     [terrain, symbolAvoid],
   );
+  /* 帧率第二轮：森林/山峰符号原每棵树一个 <path>（数百 DOM 节点），
+     合并成单条 path 的子路径串，绘制结果不变，DOM 与样式计算大降。 */
+  const forestPathD = useMemo(
+    () => forestTrees.map((t) => `M ${t.x.toFixed(1)} ${(t.y - t.h).toFixed(1)} L ${(t.x + t.h * 0.34).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} L ${(t.x + t.h * 0.12).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} L ${(t.x + t.h * 0.12).toFixed(1)} ${t.y.toFixed(1)} L ${(t.x - t.h * 0.12).toFixed(1)} ${t.y.toFixed(1)} L ${(t.x - t.h * 0.12).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} L ${(t.x - t.h * 0.34).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} Z`).join(' '),
+    [forestTrees],
+  );
+  const peaksPathD = useMemo(
+    () => mountainPeaks.map((pk) => `M ${(pk.x - pk.w / 2).toFixed(1)} ${pk.y.toFixed(1)} L ${pk.x.toFixed(1)} ${(pk.y - pk.h).toFixed(1)} L ${(pk.x + pk.w / 2).toFixed(1)} ${pk.y.toFixed(1)} Z`).join(' '),
+    [mountainPeaks],
+  );
 
   // 国家/势力分区：Voronoi（d3-delaunay）以区域中心为种子，
   // 淡色+边界线，蒙版裁到陆地（湖面不染色）；势力虚线界。
@@ -1796,12 +1846,59 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const isDimmed = (id: string) => Boolean(selectedId) && !focusNeighborIds.has(id);
 
 
-  // 地图浮动控件：毛玻璃底，跟软件主题同步（深色主题自动深玻璃）
+  // 拖钉直写 DOM 时，连线/路线/章节徽章同步跟随（几何口径与渲染处一致），松手提交后由 React 接管
+  const paintPinLinks = (pinId: string, nx: number, ny: number, ox: number, oy: number) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const posOf = (id: string) => (id === pinId ? { x: nx, y: ny } : placedById.get(id));
+    svg.querySelectorAll('[data-edge-source]').forEach((g) => {
+      const src = g.getAttribute('data-edge-source') || '';
+      const tgt = g.getAttribute('data-edge-target') || '';
+      if (src !== pinId && tgt !== pinId) return;
+      const a = posOf(src);
+      const b = posOf(tgt);
+      if (!a || !b) return;
+      const edge = drawnEdges.find((e) => e.id === g.getAttribute('data-edge-id'));
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const bend =
+        Math.min(edge?.predicate === 'portal' ? 64 : 42, dist * 0.1) *
+        (seededUnit('bend', edge?.id || '') > 0.5 ? 1 : -1);
+      const cx = mx + (-dy / dist) * bend;
+      const cy = my + (dx / dist) * bend;
+      const d = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
+      g.querySelectorAll('path').forEach((path) => path.setAttribute('d', d));
+      const label = g.querySelector('text');
+      if (label) {
+        label.setAttribute('x', String((a.x + 2 * cx + b.x) / 4));
+        label.setAttribute('y', String((a.y + 2 * cy + b.y) / 4 - 4));
+      }
+    });
+    const route = svg.querySelector('[data-map-route]');
+    if (route) {
+      const stops = [...placed]
+        .filter((q) => (q.node.chapters?.length || 0) > 0 && isIconVisible(q))
+        .sort((a, b) => Math.min(...a.node.chapters) - Math.min(...b.node.chapters));
+      if (stops.some((q) => q.node.id === pinId)) {
+        const routeD = smoothOpenPath(
+          stops.map((q) => (q.node.id === pinId ? [nx, ny] : [q.x, q.y]) as [number, number]),
+        );
+        route.querySelectorAll(':scope > path').forEach((path) => path.setAttribute('d', routeD));
+        route.querySelector(`[data-route-stop="${CSS.escape(pinId)}"]`)
+          ?.setAttribute('transform', `translate(${ox} ${oy})`);
+      }
+    }
+  };
+
+  // 地图浮动控件：玻璃底色跟软件主题同步（深色主题自动深玻璃）。
+  // 不用 backdrop-filter：底色已 88% 不透明、模糊几乎看不见，
+  // 但平移地图时压在地形上的控件会逐帧重模糊，软件渲染下很贵。
   const glass: React.CSSProperties = {
     background: 'var(--ds-glass-bg)',
     border: '1px solid var(--ds-glass-border)',
-    backdropFilter: 'blur(12px) saturate(1.5)',
-    WebkitBackdropFilter: 'blur(12px) saturate(1.5)',
     boxShadow: '0 6px 22px rgba(0,0,0,0.14), inset 0 1px 0 rgba(255,255,255,0.35)',
   };
   const realmIcon = (key: MapRealm) => {
@@ -2009,6 +2106,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           </span>
         </div>
       )}
+      <div
+        ref={panLayerRef}
+        style={{ position: 'absolute', inset: 0, willChange: 'transform' }}
+      >
       <svg
         ref={svgRef}
         data-testid="world-map-svg"
@@ -2022,6 +2123,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           height: '100%',
           cursor: 'grab',
           touchAction: 'none',
+          contain: 'strict',
         }}
         onPointerDown={(e) => {
           dragRef.current = {
@@ -2032,6 +2134,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             startViewY: view.y,
             startPinX: 0,
             startPinY: 0,
+            lastPinX: 0,
+            lastPinY: 0,
             moved: false,
           };
           (e.currentTarget as SVGSVGElement).setPointerCapture?.(e.pointerId);
@@ -2047,39 +2151,69 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           }
           if (!d.moved) return;
           if (d.kind === 'pan') {
-            setView((v) => ({ ...v, x: d.startViewX + dx, y: d.startViewY + dy }));
+            viewRef.current = { ...viewRef.current, x: d.startViewX + dx, y: d.startViewY + dy };
+            const px = e.clientX - d.startClientX;
+            const py = e.clientY - d.startClientY;
+            scheduleDragPaint(() => {
+              if (panLayerRef.current) {
+                panLayerRef.current.style.transform = `translate(${px}px, ${py}px)`;
+              }
+            });
           } else if (d.id) {
-            const nx = Math.max(46, Math.min(MAP_WIDTH - 46, d.startPinX + dx / view.k));
-            const ny = Math.max(46, Math.min(MAP_HEIGHT - 52, d.startPinY + dy / view.k));
-            setOverrides((prev) => new Map(prev).set(d.id!, { x: nx, y: ny }));
+            const nx = Math.max(46, Math.min(MAP_WIDTH - 46, d.startPinX + dx / viewRef.current.k));
+            const ny = Math.max(46, Math.min(MAP_HEIGHT - 52, d.startPinY + dy / viewRef.current.k));
+            d.lastPinX = nx;
+            d.lastPinY = ny;
+            const pinId = d.id;
+            const ox = nx - d.startPinX;
+            const oy = ny - d.startPinY;
+            scheduleDragPaint(() => {
+              pinElsRef.current.get(pinId)?.setAttribute('transform', `translate(${ox} ${oy})`);
+              paintPinLinks(pinId, nx, ny, ox, oy);
+            });
           }
         }}
         onPointerUp={() => {
+          if (dragRafRef.current !== null) {
+            cancelAnimationFrame(dragRafRef.current);
+            dragRafRef.current = null;
+          }
           const d = dragRef.current;
           dragRef.current = null;
           if (!d) return;
-          if (d.kind === 'pan' && !d.moved) setSelectedId(null);
+          if (d.kind === 'pan') {
+            if (!d.moved) setSelectedId(null);
+            else {
+              const v = viewRef.current;
+              panResetPendingRef.current = true;
+              setView((prev) => (prev.x === v.x && prev.y === v.y && prev.k === v.k ? prev : v));
+            }
+          }
           if (d.kind === 'pin' && d.id) {
             const node = nodes.find((n) => n.id === d.id);
             if (!d.moved) {
               setSelectedId(d.id);
             } else if (node) {
               setSelectedId(d.id);
-              const o = overrides.get(d.id);
-              if (o) void savePinPosition(node, o.x, o.y);
+              // 松手才提交图钉位置（拖动中只直写了 DOM transform）
+              const pinId = d.id;
+              const pos = { x: d.lastPinX, y: d.lastPinY };
+              pinElsRef.current.get(pinId)?.removeAttribute('transform');
+              setOverrides((prev) => new Map(prev).set(pinId, pos));
+              void savePinPosition(node, pos.x, pos.y);
             }
           }
         }}
       >
         <rect x={0} y={0} width={width} height={height} fill={style.bg} />
-        <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+        <g ref={viewportRef} style={{ willChange: 'transform' }} transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
           {/* 真地形：分层设色+山体阴影栅格（高清，放大不糊）；
               无 canvas 时用等值线分带填充兜底 */}
           <defs>
-            <mask id={landMaskId} maskUnits="userSpaceOnUse" x={0} y={0} width={width} height={height}>
-              <rect x={0} y={0} width={width} height={height} fill="#000000" />
-              <path d={coastPath} fill="#ffffff" fillRule="evenodd" />
-            </mask>
+            {/* 帧率第二轮：mask 强制离屏 alpha 合成，改 clipPath 裁陆地 */}
+            <clipPath id={landMaskId} clipPathUnits="userSpaceOnUse">
+              <path d={coastPath} clipRule="evenodd" />
+            </clipPath>
           </defs>
           {terrainImage ? (
             <image
@@ -2111,7 +2245,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             ))}
           </g>
           {/* 国家/势力 Voronoi 分区：淡色+边界线，裁到陆地 */}
-          <g mask={`url(#${landMaskId})`}>
+          <g clipPath={`url(#${landMaskId})`}>
             {territoryCells.map(({ node: p, points }) => {
               const isFaction =
                 p.depth >= 2 && ['宗门', '势力据点'].includes(p.node.locationType || '');
@@ -2159,28 +2293,11 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           </g>
           {/* 山峰符号：只落在高海拔局部最高点 */}
           <g data-testid="map-mountains">
-            {mountainPeaks.map((pk, i) => (
-              <path
-                key={`peak-${i}`}
-                d={`M ${(pk.x - pk.w / 2).toFixed(1)} ${pk.y.toFixed(1)} L ${pk.x.toFixed(1)} ${(pk.y - pk.h).toFixed(1)} L ${(pk.x + pk.w / 2).toFixed(1)} ${pk.y.toFixed(1)} Z`}
-                fill={style.mountainFill}
-                stroke={style.mountain}
-                strokeWidth={1.1}
-                strokeLinejoin="round"
-                opacity={0.85}
-              />
-            ))}
+            <path d={peaksPathD} fill={style.mountainFill} stroke={style.mountain} strokeWidth={1.1} strokeLinejoin="round" opacity={0.85} />
           </g>
           {/* 森林：按海拔湿度成片的小树 */}
           <g data-testid="map-forest">
-            {forestTrees.map((t, i) => (
-              <path
-                key={`tree-${i}`}
-                d={`M ${t.x.toFixed(1)} ${(t.y - t.h).toFixed(1)} L ${(t.x + t.h * 0.34).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} L ${(t.x + t.h * 0.12).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} L ${(t.x + t.h * 0.12).toFixed(1)} ${t.y.toFixed(1)} L ${(t.x - t.h * 0.12).toFixed(1)} ${t.y.toFixed(1)} L ${(t.x - t.h * 0.12).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} L ${(t.x - t.h * 0.34).toFixed(1)} ${(t.y - t.h * 0.3).toFixed(1)} Z`}
-                fill={style.forest}
-                opacity={0.72}
-              />
-            ))}
+            <path d={forestPathD} fill={style.forest} opacity={0.72} />
           </g>
           {/* 海岸线：海陆分界描边（水墨最重） */}
           <path
@@ -2229,7 +2346,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             const edgeOpacity = selectedId ? (isFocusEdge ? 1 : 0.12) : 0.42;
             const d = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
             return (
-              <g key={e.id} data-testid="map-edge" data-predicate={e.predicate} opacity={edgeOpacity}>
+              <g key={e.id} data-testid="map-edge" data-predicate={e.predicate} data-edge-source={e.source} data-edge-target={e.target} data-edge-id={e.id} opacity={edgeOpacity}>
                 <path d={d} fill="none" stroke={style.labelHalo} strokeWidth={3.2} strokeLinecap="round" opacity={0.28} />
                 <path
                   d={d}
@@ -2268,7 +2385,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             if (stops.length < 2) return null;
             const routeD = smoothOpenPath(stops.map((q) => [q.x, q.y] as [number, number]));
             return (
-              <g data-testid="map-route" style={{ pointerEvents: 'none' }}>
+              <g data-testid="map-route" data-map-route="1" style={{ pointerEvents: 'none' }}>
                 <path d={routeD} fill="none" stroke={style.labelHalo} strokeWidth={4} strokeLinecap="round" opacity={0.22} />
                 <path
                   d={routeD}
@@ -2276,7 +2393,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                   strokeLinecap="round" strokeLinejoin="round" opacity={0.42}
                 />
                 {stops.map((q) => (
-                  <g key={q.node.id}>
+                  <g key={q.node.id} data-route-stop={q.node.id}>
                     <circle cx={q.x + 17} cy={q.y - 17} r={9.5} fill={style.labelHalo} fillOpacity={0.92} stroke={style.selected} strokeOpacity={0.75} strokeWidth={1.4} />
                     <text x={q.x + 17} y={q.y - 13.5} textAnchor="middle" fontSize={10.5} fontWeight={700} fill={style.selected}>
                       {Math.min(...q.node.chapters)}
@@ -2297,6 +2414,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
               return (
                 <g
                   key={p.node.id}
+                  ref={(el) => { if (el) pinElsRef.current.set(p.node.id, el); else pinElsRef.current.delete(p.node.id); }}
                   data-testid={`map-node-${p.node.id}`}
                   data-x={Math.round(p.x)}
                   data-y={Math.round(p.y)}
@@ -2306,8 +2424,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                   opacity={isDimmed(p.node.id) ? 0.32 : 1}
                   style={{ cursor: editable ? 'move' : 'pointer', outline: 'none', transition: 'opacity 160ms' }}
                   onClick={() => setSelectedId(p.node.id)}
-                  onMouseEnter={() => setHoverId(p.node.id)}
-                  onMouseLeave={() => setHoverId(null)}
+                  onMouseEnter={() => { if (!dragRef.current?.moved) setHoverId(p.node.id); }}
+                  onMouseLeave={() => { if (!dragRef.current?.moved) setHoverId(null); }}
                   onPointerDown={(ev) => {
                     ev.stopPropagation();
                     dragRef.current = {
@@ -2319,6 +2437,8 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                       startViewY: view.y,
                       startPinX: p.x,
                       startPinY: p.y,
+                      lastPinX: p.x,
+                      lastPinY: p.y,
                       moved: false,
                     };
                     (svgRef.current as SVGSVGElement | null)?.setPointerCapture?.(ev.pointerId);
@@ -2462,6 +2582,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           </text>
         </g>
       </svg>
+      </div>
       {nodes.length === 0 && (
         <div
           data-testid="map-empty-overlay"

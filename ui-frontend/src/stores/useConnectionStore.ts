@@ -5,7 +5,6 @@ import {
   startLocalHeartbeat as apiStartLocalHeartbeat,
   stopLocalHeartbeat as apiStopLocalHeartbeat,
   isOfflineMode as apiIsOfflineMode,
-  resetOfflineMode as apiResetOfflineMode,
   getLocalStatus as apiGetLocalStatus,
   getCloudStatus as apiGetCloudStatus,
   forceBackendRecheck as apiForceBackendRecheck,
@@ -30,6 +29,13 @@ interface ConnectionState {
 
   // ===== 双轨制：后端服务状态 =====
   cloudStatus: BackendStatus;
+  /** 「重试连接」进行中：按钮转圈禁用，防连点 */
+  retrying: boolean;
+  /** 上次重试失败原因（大白话，明示在离线横幅里）；成功或未重试为空 */
+  retryError: string;
+  /** 开发版看门狗状态（仅 DEV 有值，安装版恒空）：phase + 明示文案 */
+  watchdogPhase: string;
+  watchdogMessage: string;
 
   // ===== Actions =====
   startHeartbeat: () => void;
@@ -53,6 +59,10 @@ export const useConnectionStore = create<ConnectionState>()((set, get) => ({
   localStatus: 'offline' as LocalStatus,
   localVram: '',
   cloudStatus: 'testing' as BackendStatus,
+  retrying: false,
+  retryError: '',
+  watchdogPhase: '',
+  watchdogMessage: '',
 
   startHeartbeat: () => {
     const existingPoll = (get() as any)._pollInterval;
@@ -67,6 +77,27 @@ export const useConnectionStore = create<ConnectionState>()((set, get) => ({
 
     const pollInterval = setInterval(() => {
       get().syncConnectionStatus();
+      // 开发版看门狗状态同步进横幅（正在自动重启/已恢复/停手原因）；
+      // 安装版没有这个端点，也不发这个请求。
+      if (import.meta.env.DEV && !(get() as any)._watchdogInFlight) {
+        (get() as any)._watchdogInFlight = true;
+        fetch('/__dev/backend/watchdog')
+          .then((r) => (r.ok && typeof r.json === 'function' ? r.json() : null))
+          .then((body) => {
+            if (!body) return;
+            const phase = String(body.phase || '');
+            const message = String(body.message || '');
+            if (phase !== get().watchdogPhase || message !== get().watchdogMessage) {
+              set({ watchdogPhase: phase, watchdogMessage: message });
+            }
+            // 看门狗把后端拉活了：立刻真探一次，横幅/离线标志随心跳判据恢复
+            if (phase === 'recovered' && get().cloudStatus !== 'connected') {
+              void get().recheckBackend();
+            }
+          })
+          .catch(() => {})
+          .finally(() => { (get() as any)._watchdogInFlight = false; });
+      }
     }, 2000);
     (get() as any)._pollInterval = pollInterval;
   },
@@ -115,25 +146,50 @@ export const useConnectionStore = create<ConnectionState>()((set, get) => ({
   },
 
   retryConnection: async () => {
-    apiResetOfflineMode();
-    set({ isOnline: true, lastHeartbeat: Date.now(), cloudStatus: 'testing' as BackendStatus });
-    get().startHeartbeat();
-    // 先真探测一次：后端只是被误判离线时到这里就恢复了
-    await get().recheckBackend();
-    if (get().cloudStatus !== 'connected' && import.meta.env.DEV) {
-      // 开发版后端进程死了的话探测永远探不活（正式版有看门狗重启）：
-      // 请 dev server 的回环端点把后端拉起，等它 health 就绪后再探一次。
-      // 生产构建没有这个端点，import.meta.env.DEV 为假时整段不执行。
-      try {
-        const r = await fetch('/__dev/backend/reconnect', { method: 'POST' });
-        if (r.ok) await get().recheckBackend();
-      } catch {
-        // 拉起失败不抛错：最终状态以 cloudStatus 为准，由调用方如实提示
+    // 单飞：重试进行中再点直接返回当前结果，不叠加探测/拉起
+    if (get().retrying) return get().cloudStatus === 'connected';
+    // 不先清离线标志：旧写法点下去横幅闪消又回来，失败还被吞掉，
+    // 用户看到的就是「点了没反应」（2026-12-22 实测）。横幅留着，
+    // 按钮转圈，成败都明示；真连上后由心跳判据统一清横幅。
+    set({ retrying: true, retryError: '' });
+    let failure = '';
+    try {
+      get().startHeartbeat();
+      // 先真探测一次（force 跳过冷却：用户亲手点的必须真探）：
+      // 后端只是被误判离线时到这里就恢复了
+      await apiForceBackendRecheck(true);
+      get().syncConnectionStatus();
+      if (get().cloudStatus !== 'connected' && import.meta.env.DEV) {
+        // 开发版后端死了/僵死的话探测永远探不活（正式版有看门狗重启）：
+        // 请 dev server 的回环端点核端口、清僵死进程、拉起后端，
+        // 等它 health 就绪后再探一次。生产构建没有这个端点。
+        try {
+          const r = await fetch('/__dev/backend/reconnect', { method: 'POST' });
+          const body = typeof r.json === 'function' ? await r.json().catch(() => null) : null;
+          if (r.ok) {
+            await apiForceBackendRecheck(true);
+            get().syncConnectionStatus();
+          } else {
+            failure = body?.error || `后端拉起失败（HTTP ${r.status}）`;
+          }
+        } catch {
+          failure = '连不上开发服务器的后端拉起端点，请确认前端开发服务还在运行';
+        }
+      }
+    } finally {
+      const ok = get().cloudStatus === 'connected';
+      set({
+        retrying: false,
+        retryError: ok
+          ? ''
+          : failure || '后端仍未响应，自动重连会继续尝试；也可以稍后再点重试',
+      });
+      if (ok) {
+        set({ lastHeartbeat: Date.now() });
+        useNovelStore.getState().syncOfflineChanges();
       }
     }
-    const ok = get().cloudStatus === 'connected';
-    if (ok) useNovelStore.getState().syncOfflineChanges();
-    return ok;
+    return get().cloudStatus === 'connected';
   },
 
   setLocalStatus: (status, vram) => {

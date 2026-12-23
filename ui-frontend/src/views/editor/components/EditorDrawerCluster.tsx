@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import type { ThemeColors } from '../editorTypes';
 import type { HighlightEntity } from '../extensions/EntityHighlighter';
 import type { TabooWordItem } from '../extensions/TabooWordHighlighter';
@@ -19,6 +19,17 @@ const ChapterSnapshotDrawer = lazy(() => import('../ChapterSnapshotDrawer'));
 const EntityQuickPeekModal = lazy(() => import('./EntityQuickPeekModal'));
 const TabooWordSinkerModal = lazy(() => import('./TabooWordSinkerModal'));
 const WorldTimelineDrawer = lazy(() => import('./WorldTimelineDrawer'));
+
+/**
+ * 首次打开才挂载（2026-12-23 冷启动帧率）：旧实现 7 个 lazy 抽屉关着也全挂载，
+ * 冷启动即并发加载+解析全部抽屉 chunk（实测 3755ms 处 203ms 长任务且与正文首渲染抢主线程）。
+ * 改为 open 过一次才挂载、之后保活（关闭动画/内部状态不丢）。
+ */
+function useEverOpened(open: boolean): boolean {
+  const [ever, setEver] = useState(open);
+  useEffect(() => { if (open) setEver(true); }, [open]);
+  return ever || open;
+}
 
 export interface EditorDrawerClusterProps {
   threeTierDrawerOpen: boolean;
@@ -137,20 +148,27 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
   handleTabooSinkerSuccess,
 
 }) => {
+  const mountThreeTier = useEverOpened(threeTierDrawerOpen);
+  const mountMicro = useEverOpened(microAestheticDrawerOpen);
+  const mountStateDelta = useEverOpened(stateDeltaDrawerOpen);
+  const mountSnapshot = useEverOpened(snapshotDrawerOpen);
+  const mountPeek = useEverOpened(peekModalVisible);
+  const mountTaboo = useEverOpened(tabooModalVisible);
+  const mountTimeline = useEverOpened(worldTimelineDrawerOpen);
   return (
     <>
       <Suspense fallback={null}>
         {/* 三层因果大纲工业链路抽屉 */}
-        <ThreeTierOutlineDrawer
+        {mountThreeTier && (<ThreeTierOutlineDrawer
           open={threeTierDrawerOpen}
           onClose={() => setThreeTierDrawerOpen(false)}
           novelId={String(novelId)}
           onJumpToChapter={handleJumpToChapter}
           onInsertOutlinePrompt={onInsertOutlinePrompt}
-        />
+        />)}
 
         {/* 微观文字美学审读矩阵抽屉 */}
-        <MicroAestheticDrawer
+        {mountMicro && (<MicroAestheticDrawer
           open={microAestheticDrawerOpen}
           onClose={() => setMicroAestheticDrawerOpen(false)}
           chapterTitle={chapterTitle}
@@ -160,10 +178,10 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           onJumpToExcerpt={jumpToSnippet}
           onApplyPatch={handleAestheticApplyPatch}
           onReplaceContent={onReplaceChapterContent}
-        />
+        />)}
 
         {/* 状态账一账（伤势与物品 / 写完结算两页签；手机备忘已并入素材箱） */}
-        <StateDeltaDrawer
+        {mountStateDelta && (<StateDeltaDrawer
           open={stateDeltaDrawerOpen}
           initialTab={stateDeltaTab}
           onClose={() => setStateDeltaDrawerOpen(false)}
@@ -171,20 +189,20 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           currentChapterNo={currentChapterIndex}
           chapterTitle={chapterTitle}
           chapterContent={chapterContent}
-        />
+        />)}
 
         {/* 章节快照时光机与双栏对照抽屉 */}
-        <ChapterSnapshotDrawer
+        {mountSnapshot && (<ChapterSnapshotDrawer
           open={snapshotDrawerOpen}
           onClose={() => setSnapshotDrawerOpen(false)}
           novelId={String(novelId)}
           chapterId={localChapterId}
           currentContent={chapterContent}
           onRollbackContent={onRollbackContent}
-        />
+        />)}
 
         {/* 实体即时速览与沉淀卡片 */}
-        <EntityQuickPeekModal
+        {mountPeek && (<EntityQuickPeekModal
           visible={peekModalVisible}
           onClose={() => setPeekModalVisible(false)}
           mode={peekModalMode}
@@ -200,20 +218,20 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           onSendToChat={handleSendSelectionToChat}
           onJumpToOccurrence={handleJumpToOccurrence}
           onJumpToChapter={handleJumpToChapter}
-        />
+        />)}
 
         {/* 避讳词拉黑沉淀卡片 */}
-        <TabooWordSinkerModal
+        {mountTaboo && (<TabooWordSinkerModal
           visible={tabooModalVisible}
           onClose={() => setTabooModalVisible(false)}
           initialWord={tabooInitialWord}
           novelId={String(activeNovelId)}
           theme={theme}
           onSuccess={handleTabooSinkerSuccess}
-        />
+        />)}
 
         {/* 时间线与世界观地图抽屉 */}
-        <WorldTimelineDrawer
+        {mountTimeline && (<WorldTimelineDrawer
           open={worldTimelineDrawerOpen}
           requestedTab={worldTimelineTab}
           requestedTabSignal={worldTimelineTabSignal}
@@ -227,7 +245,7 @@ export const EditorDrawerCluster: React.FC<EditorDrawerClusterProps> = ({
           onOpenFullMap={onOpenFullMap}
           onExtractSettings={onExtractSettings}
           onJumpToChapter={handleJumpToChapter}
-        />
+        />)}
       </Suspense>
 
       {/* 热梗推荐浮层已整删（梗建议下线后挂载没人能打开，不留死功能） */}

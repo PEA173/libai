@@ -634,8 +634,8 @@ export const AssistantMessageItem: React.FC<AssistantMessageItemProps> = ({
               }
             >
               {msg.usage && msg.usage.totalTokens > 0
-                ? `实耗 ${msg.usage.totalTokens} tokens`
-                : `约 ${Math.ceil(String(msg.content || msg.partialContent || '').length / 3)} tokens（估算）`}
+                ? `实耗 输入 ${msg.usage.promptTokens}${msg.usage.cachedTokens > 0 ? `（缓存命中 ${msg.usage.cachedTokens}）` : ''} + 输出 ${msg.usage.completionTokens} tokens`
+                : `输出约 ${Math.ceil(String(msg.content || msg.partialContent || '').length / 3)} tokens（估算，输入未回传）`}
               {msg.durationMs !== undefined && formatMsgDuration(msg.durationMs)}
             </span>
           )}

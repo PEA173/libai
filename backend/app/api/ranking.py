@@ -43,6 +43,7 @@ from app.core.paths import DATABASE_PATH, is_test_environment
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ranking", tags=["榜单数据"])
+_CREATION_TREND_SYNC_AT: dict = {}  # 风向标过期自动同步冷却（key->epoch）
 
 # 全平台榜单汇总会经过多个平台数据通道。短 TTL 缓存防止页面切换/多组件同时挂载时
 # 重复串行抓取；测试环境不缓存，避免测试互相污染。
@@ -2821,7 +2822,7 @@ async def trigger_live_sync_endpoint(
                 category=cat_str or "玄幻脑洞",
             )
             return {
-                "success": True,
+                "success": bool(result.get("success")),
                 "platform": platform,
                 "message": result.get("message", "番茄小说已完成同步"),
                 "total": result.get("total", 30),
@@ -2856,7 +2857,7 @@ async def trigger_live_sync_endpoint(
         cached_count = await RankingService.count_books(platform)
         safe_count = max(0, cached_count)
         return {
-            "success": safe_count > 0,
+            "success": False,
             "platform": platform,
             "message": (
                 f"{PLATFORMS[platform]['name']} 实时同步异常，已启用本地缓存（{safe_count} 本）"
@@ -2938,6 +2939,33 @@ async def get_creation_trend(
     if not dates:
         await _ensure_board_snapshot_synced(platform, rank_type, gender, category)
         dates = _list_history_dates(platform, rank_type, gender, category, 7)
+    # 过期快照也要真同步：此前只有完全无快照才同步，有 2 天前旧快照时
+    # 重试/重新生成永远拿旧数据，用户看到「数据已过期（无法更新）」。
+    # force（手动重试）必同步；自动加载过期时同步一次并冷却 10 分钟防打源。
+    _sync_attempted = False
+    _sync_error = ""
+    if not (date_str and date_str in dates):
+        _latest = sorted(dates, reverse=True)[0] if dates else ""
+        _stale = True
+        if _latest:
+            try:
+                from datetime import datetime as _dt2
+                _stale = (_dt2.now().date() - _dt2.strptime(_latest, "%Y-%m-%d").date()).days >= 1
+            except Exception:
+                _stale = True
+        if _stale:
+            import time as _time
+            _key = (platform, rank_type, gender, category)
+            _now = _time.time()
+            _last = _CREATION_TREND_SYNC_AT.get(_key, 0)
+            if force or _now - _last >= 600:
+                _CREATION_TREND_SYNC_AT[_key] = _now
+                _sync_attempted = True
+                try:
+                    await _ensure_board_snapshot_synced(platform, rank_type, gender, category)
+                except Exception as _e:
+                    _sync_error = str(_e)
+                dates = _list_history_dates(platform, rank_type, gender, category, 365)
     _fallback_data = None
     if not dates:
         # 快照表没有、ranking_books 有当前行（只写书没写快照的批次）→ 用落库行，
@@ -3036,6 +3064,9 @@ async def get_creation_trend(
             result = {**result, **build_availability(len(books), category, platform)}
         # T-225：AI 那一环到底为什么没用上，响应里必须有位置（None = 用上了）
         result.setdefault("ai_unavailable_reason", None)
+        result["sync_attempted"] = _sync_attempted
+        if _sync_error:
+            result["sync_error"] = _sync_error
         # 注意：这份报告自己也有 source（llm/heuristic），新鲜度的 source 是"数据来源"，
         # 不能同名覆盖——否则前端会把"AI 生成"读成"样本不足"。
         freshness = {**freshness, "snapshot_source": freshness["source"]}

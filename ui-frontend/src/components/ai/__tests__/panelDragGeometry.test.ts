@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampPanelPos, clampPanelHeight, floatWidthCap, resizeFromLeftEdge, resizePanelFrame } from '../panelDragGeometry';
+import { clampPanelPos, clampPanelHeight, floatWidthCap, snapPanelPos, resizeFromLeftEdge, resizePanelFrame } from '../panelDragGeometry';
 
 describe('panelDragGeometry', () => {
   it('左缘调宽右缘锚定：变宽左缘左移，右缘不动', () => {
@@ -80,6 +80,15 @@ describe('panelDragGeometry', () => {
     it('maxWidth 取可达渲染宽时不越它（防死区），minWidth 展开态抬高', () => {
       expect(resizePanelFrame(start, 'e', 999, 0, vp, 46, 568).width).toBe(568);
       expect(resizePanelFrame(start, 'e', -999, 0, vp, 46, 880, 580).width).toBe(580);
+    });
+    it('贴边吸附：距边≤12吸边距，远了不动', () => {
+      expect(snapPanelPos({ x: 16, y: 300 }, 800, 700, 1600, 1000, 46)).toEqual({ x: 8, y: 254 });
+      expect(snapPanelPos({ x: 784, y: 14 }, 800, 700, 1600, 1000, 46)).toEqual({ x: 792, y: 8 });
+      expect(snapPanelPos({ x: 400, y: 100 }, 800, 700, 1600, 1000, 46)).toEqual({ x: 400, y: 100 });
+    });
+    it('窄窗/小高窗下限让位视口不溢出', () => {
+      expect(floatWidthCap(320)).toBe(304);
+      expect(clampPanelHeight(760, 480)).toBe(426);
     });
     it('clampPanelHeight 夹进 [420, vh-46-8]', () => {
       expect(clampPanelHeight(100, 1000)).toBe(420);

@@ -1,6 +1,6 @@
 {
   "note": "Product-shipped skills. These can never be deleted (only disabled and restored); user-created skills are not listed here and can be deleted.",
-  "count": 152,
+  "count": 154,
   "ids": [
     "adapt",
     "agent_grounding_hard_constraint",
@@ -110,6 +110,7 @@
     "outline_system",
     "plot_analyst",
     "plot_detail_planner",
+    "plot_library",
     "plot_system",
     "poisons",
     "polishing_expert",
@@ -122,6 +123,7 @@
     "review_character",
     "review_chief_editor",
     "review_continuity",
+    "review_de_ai",
     "review_detail",
     "review_plot",
     "review_prose",

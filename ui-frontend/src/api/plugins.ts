@@ -181,15 +181,6 @@ export const pluginsApi = {
   enable: (pluginId: string) =>
     client.post<any, ApiEnvelope<PluginActionResult>>(`/plugins/${encodeURIComponent(pluginId)}/enable`),
 
-  /** 原生安装：把 npm 包装进本机插件目录（T-021C）。开关关闭后端返回 409。 */
-  nativeStatus: (profile?: string) =>
-    client.get<any, ApiEnvelope<NativePluginStatus>>(
-      `/plugins/native/status${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`,
-    ),
-
-  nativeInstall: (payload: { package: string; profile?: string; check_only?: boolean }) =>
-    client.post<any, ApiEnvelope<NativePluginInstallResult>>('/plugins/native/install', payload),
-
   disable: (pluginId: string) =>
     client.post<any, ApiEnvelope<PluginActionResult>>(`/plugins/${encodeURIComponent(pluginId)}/disable`),
 
@@ -220,33 +211,6 @@ export interface PluginTranslateResult {
   advice?: string;
 }
 
-/** 原生插件链路状态（GET /plugins/native/status，T-021C） */
-export interface NativePluginStatus {
-  enabled: boolean;
-  switch: string;
-  profile: string;
-  /** 后端契约字段（界面不渲染，也不往界面回传它的值） */
-  dsh_home: string;
-  script: string;
-  script_exists: boolean;
-  exists: boolean;
-  dependencies: string[];
-  bundles: string[];
-}
-
-/** 原生安装结果（POST /plugins/native/install），evidence 三条必须同时为真才算成功 */
-export interface NativePluginInstallResult {
-  ok: boolean;
-  code: number;
-  profile?: string;
-  package?: string;
-  created_profile?: boolean;
-  check_only?: boolean;
-  evidence?: { dump_config: boolean; dependencies: boolean; bundles: boolean };
-  error?: string | null;
-  add_output_tail?: string[];
-  exit_code?: number;
-}
 
 // --------------------------------------------------------------------------
 // 「这个插件能不能用」—— 事实驱动的判定（T-044 / T-093）
@@ -506,7 +470,7 @@ export default pluginsApi;
 export const GITHUB_TOKEN_CREATE_URL = (() => {
   const q = new URLSearchParams({
     name: 'Libai-GitHub',
-    description: '梨白 GitHub 插件：查仓库/Issues/PR 与同步稿件',
+    description: '梨白 GitHub 插件：以你的账号访问 GitHub，搜仓库/代码/Issues/PR',
     expires_in: '90',
     contents: 'write',
     issues: 'write',
@@ -515,17 +479,6 @@ export const GITHUB_TOKEN_CREATE_URL = (() => {
   });
   return `https://github.com/settings/personal-access-tokens/new?${q.toString()}`;
 })();
-
-export interface GitHubBinding {
-  novelId: string;
-  novelTitle: string;
-  repo: string;
-  branch: string;
-  pathPrefix: string;
-  boundAt: number;
-  lastSyncAt: number;
-  lastSyncDetail: string;
-}
 
 export interface GitHubRecentCall {
   ts: number;
@@ -548,7 +501,6 @@ export interface GitHubPluginStatus {
   gh: { available: boolean; loggedIn: boolean; account: string };
   rateLimit: { limit?: string; remaining?: string; resetAt?: string };
   recentCalls: GitHubRecentCall[];
-  bindings: GitHubBinding[];
 }
 
 /** 后端返回 snake_case（无全局转换拦截器），在此归一为 camelCase；请求同理转回 snake */
@@ -578,12 +530,6 @@ function normalizeGitHubStatus(raw: any): GitHubPluginStatus {
     },
     recentCalls: (Array.isArray(d.recent_calls) ? d.recent_calls : []).map((c: any) => ({
       ts: c.ts || 0, tool: c.tool || '', repo: c.repo || '', ok: Boolean(c.ok), detail: c.detail || '',
-    })),
-    bindings: (Array.isArray(d.bindings) ? d.bindings : []).map((b: any) => ({
-      novelId: b.novel_id || b.novelId || '', novelTitle: b.novel_title || b.novelTitle || '',
-      repo: b.repo || '', branch: b.branch || '', pathPrefix: b.path_prefix || b.pathPrefix || '',
-      boundAt: b.bound_at || 0, lastSyncAt: b.last_sync_at || 0,
-      lastSyncDetail: b.last_sync_detail || '',
     })),
   };
 }
@@ -617,23 +563,6 @@ export const githubPluginApi = {
         data: {
           pending: Boolean(res?.data?.pending), interval: res?.data?.interval,
           status: res?.data?.status ? normalizeGitHubStatus(res.data.status) : undefined,
-        },
-      })),
-  novels: () => client.get<any, ApiEnvelope<Array<{ id: string; title: string }>>>('/plugins/github/novels'),
-  bind: (params: { novelId: string; repo: string; branch?: string; pathPrefix?: string }) =>
-    client.post('/plugins/github/bindings', {
-      novel_id: params.novelId, repo: params.repo,
-      branch: params.branch || '', path_prefix: params.pathPrefix || '',
-    }),
-  unbind: (novelId: string) =>
-    client.delete<any, ApiEnvelope<{ removed: boolean }>>(`/plugins/github/bindings/${encodeURIComponent(novelId)}`),
-  sync: (novelId: string) =>
-    client.post(`/plugins/github/bindings/${encodeURIComponent(novelId)}/sync`)
-      .then((res: any) => ({
-        ...res,
-        data: {
-          success: Boolean(res?.data?.success), repo: res?.data?.repo,
-          fileCount: res?.data?.file_count, error: res?.data?.error,
         },
       })),
 };

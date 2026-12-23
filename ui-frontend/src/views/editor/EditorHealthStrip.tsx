@@ -7,7 +7,7 @@
  * 点「展开详情」看指标卡（展开态持久化，沿用原钉住存储键）。
  * 指标引擎 localProseMetrics 不动（0 消耗纯本地）。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Progress } from 'antd';
 import { SafetyCertificateOutlined } from '@ant-design/icons';
 import {
@@ -23,6 +23,7 @@ import {
   buildHealthFixPlan,
   buildHealthFixRequestText,
   collectHealthIssues,
+  collectRankingIssues,
   healthFixFocus,
   parseHealthFixResponse,
   type HealthFixPlan,
@@ -133,17 +134,74 @@ const EditorHealthStrip: React.FC<EditorHealthStripProps> = ({
   };
   const [moreOpen, setMoreOpen] = useState(false);
 
+  /* 打字帧率（2026-12-23）：体检重算走 deferred value——打字输入优先，
+     指标计算在空闲帧补上，不与按键同帧抢主线程（字数链本身已有 500ms 防抖）。 */
+  const deferredChapterText = useDeferredValue(chapterText || '');
   const proseMetrics = useMemo(
-    () => analyzeLocalProseMetrics(chapterText || ''),
-    [chapterText],
+    () => analyzeLocalProseMetrics(deferredChapterText),
+    [deferredChapterText],
   );
   const signingProgress = useMemo(
     () => computeSigningProgress(totalWordCount),
     [totalWordCount],
   );
 
-  /* ---- 一键修复：查出问题才可点；只送问题段落，预览采纳才进正文 ---- */
-  const healthIssues = useMemo(() => collectHealthIssues(proseMetrics), [proseMetrics]);
+  // 黄金三章：展开时拉前三章正文（当前章用编辑器实时文本，含未保存改动）；
+  // 拉取失败/未齐 → 引擎明示未评分，不拿单章冒充。按作品+三章 id 缓存，避免打字重拉。
+  const openingIdsKey = (openingChapterIds || []).slice(0, 3).join(',');
+  const [openingFetch, setOpeningFetch] = useState<{ key: string; texts: (string | null)[] } | null>(null);
+  const openingFetchKeyRef = useRef('');
+  useEffect(() => {
+    if (!expanded || !novelId || !openingIdsKey) return;
+    const ids = openingIdsKey.split(',').filter(Boolean);
+    if (ids.length < 3) return;
+    const key = `${novelId}:${openingIdsKey}`;
+    if (openingFetchKeyRef.current === key) return;
+    openingFetchKeyRef.current = key;
+    let cancelled = false;
+    void Promise.all(ids.map(async (id) => {
+      if (id === currentChapterId) return chapterText || '';
+      try {
+        const resp: any = await novelApi.getChapter(novelId, id);
+        return String(resp?.content ?? resp?.data?.content ?? '');
+      } catch {
+        return null;
+      }
+    })).then((texts) => {
+      if (!cancelled) setOpeningFetch({ key, texts });
+    });
+    return () => { cancelled = true; };
+    // chapterText/currentChapterId 只用于首拉时跳过当前章，实时值在下方计算时覆盖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded, novelId, openingIdsKey]);
+
+  const ranking = useMemo(() => {
+    const ids = openingIdsKey ? openingIdsKey.split(',').filter(Boolean) : [];
+    let openingChapters: string[] | undefined;
+    if (ids.length >= 3 && openingFetch && openingFetch.key === `${novelId}:${openingIdsKey}`) {
+      const texts = ids.map((id, i) => (id === currentChapterId ? (chapterText || '') : openingFetch.texts[i]));
+      if (texts.every((t): t is string => typeof t === 'string')) openingChapters = texts;
+    }
+    return analyzeChapterRanking({
+      chapterText: deferredChapterText,
+      chapterNo: chapterNo || 0,
+      openingChapters,
+      chapterCount,
+    });
+  }, [deferredChapterText, chapterNo, openingIdsKey, openingFetch, novelId, currentChapterId, chapterCount]);
+  /* ---- 一键修复：机械问题 + 上榜维度低分都算问题，分开标注；
+     只送问题段落，预览采纳才进正文（点按钮即显式确认送模型） ---- */
+  const mechanicalIssues = useMemo(() => collectHealthIssues(proseMetrics), [proseMetrics]);
+  const rankingIssues = useMemo(
+    () => collectRankingIssues(ranking, chapterNo),
+    [ranking, chapterNo],
+  );
+  const healthIssues = useMemo(
+    () => [...mechanicalIssues, ...rankingIssues],
+    [mechanicalIssues, rankingIssues],
+  );
+  const fixableIssues = healthIssues.filter((i) => i.fixable !== false);
+  const unfixableIssues = healthIssues.filter((i) => i.fixable === false);
   const [fixPhase, setFixPhase] = useState<'idle' | 'running' | 'preview' | 'error' | 'done'>('idle');
   const [fixElapsed, setFixElapsed] = useState(0);
   const [fixQueueNote, setFixQueueNote] = useState('');
@@ -173,8 +231,8 @@ const EditorHealthStrip: React.FC<EditorHealthStripProps> = ({
   };
 
   const runHealthFix = async () => {
-    if (fixPhase === 'running' || !healthIssues.length) return;
-    const plan = buildHealthFixPlan(chapterText || '', proseMetrics);
+    if (fixPhase === 'running' || !fixableIssues.length) return;
+    const plan = buildHealthFixPlan(chapterText || '', proseMetrics, ranking, chapterNo);
     if (!plan.paragraphs.length) {
       setFixError('查出问题但定位不到具体段落，没法定向修，请展开详情手动看。');
       setFixPhase('error');
@@ -233,11 +291,19 @@ const EditorHealthStrip: React.FC<EditorHealthStripProps> = ({
     const after = analyzeLocalProseMetrics(newText);
     const before = fixScoreBeforeRef.current;
     const rest = collectHealthIssues(after);
+    const rankingAfter = analyzeChapterRanking({
+      chapterText: newText, chapterNo: chapterNo || 0, chapterCount,
+    });
+    const rankingRest = collectRankingIssues(rankingAfter, chapterNo)
+      .filter((i) => i.dimensionKey !== 'golden_three');
     setFixDoneNote(
       `已采纳，通顺度 ${before ?? '—'} → ${after.humanScore ?? '—'} 分。` +
       (rest.length
         ? `还剩：${rest.map((i) => i.label).join('、')}，可以再点一次一键修复，或展开详情看。`
-        : '体检问题已清。') +
+        : '本地机械问题已清。') +
+      (rankingRest.length
+        ? `上榜维度仍低分：${rankingRest.map((i) => i.label).join('、')}（信号启发式，可再修或手动改）。`
+        : '上榜维度本章信号已无红黄牌（黄金三章需展开详情重查）。') +
       '改得不满意可用正文上方的一键撤销。',
     );
     setFixPhase('done');
@@ -245,49 +311,6 @@ const EditorHealthStrip: React.FC<EditorHealthStripProps> = ({
     setFixPlan(null);
   };
 
-  // 黄金三章：展开时拉前三章正文（当前章用编辑器实时文本，含未保存改动）；
-  // 拉取失败/未齐 → 引擎明示未评分，不拿单章冒充。按作品+三章 id 缓存，避免打字重拉。
-  const openingIdsKey = (openingChapterIds || []).slice(0, 3).join(',');
-  const [openingFetch, setOpeningFetch] = useState<{ key: string; texts: (string | null)[] } | null>(null);
-  const openingFetchKeyRef = useRef('');
-  useEffect(() => {
-    if (!expanded || !novelId || !openingIdsKey) return;
-    const ids = openingIdsKey.split(',').filter(Boolean);
-    if (ids.length < 3) return;
-    const key = `${novelId}:${openingIdsKey}`;
-    if (openingFetchKeyRef.current === key) return;
-    openingFetchKeyRef.current = key;
-    let cancelled = false;
-    void Promise.all(ids.map(async (id) => {
-      if (id === currentChapterId) return chapterText || '';
-      try {
-        const resp: any = await novelApi.getChapter(novelId, id);
-        return String(resp?.content ?? resp?.data?.content ?? '');
-      } catch {
-        return null;
-      }
-    })).then((texts) => {
-      if (!cancelled) setOpeningFetch({ key, texts });
-    });
-    return () => { cancelled = true; };
-    // chapterText/currentChapterId 只用于首拉时跳过当前章，实时值在下方计算时覆盖
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, novelId, openingIdsKey]);
-
-  const ranking = useMemo(() => {
-    const ids = openingIdsKey ? openingIdsKey.split(',').filter(Boolean) : [];
-    let openingChapters: string[] | undefined;
-    if (ids.length >= 3 && openingFetch && openingFetch.key === `${novelId}:${openingIdsKey}`) {
-      const texts = ids.map((id, i) => (id === currentChapterId ? (chapterText || '') : openingFetch.texts[i]));
-      if (texts.every((t): t is string => typeof t === 'string')) openingChapters = texts;
-    }
-    return analyzeChapterRanking({
-      chapterText: chapterText || '',
-      chapterNo: chapterNo || 0,
-      openingChapters,
-      chapterCount,
-    });
-  }, [chapterText, chapterNo, openingIdsKey, openingFetch, novelId, currentChapterId, chapterCount]);
   const shortProgress = useMemo(() => {
     if (!shortStorySpec || shortStorySpec.targetWords <= 0) return null;
     const remWords = Math.max(0, shortStorySpec.targetWords - totalWordCount);
@@ -380,20 +403,22 @@ const EditorHealthStrip: React.FC<EditorHealthStripProps> = ({
           type="button"
           className="editor-health-btn"
           data-testid="editor-health-fix"
-          disabled={!healthIssues.length || fixPhase === 'running' || !onApplyHealthFix}
+              disabled={!fixableIssues.length || fixPhase === 'running' || !onApplyHealthFix}
           title={
             !onApplyHealthFix
               ? '一键修复没接上：请刷新开发版；仍不行就到编辑器打开章节再用'
-              : healthIssues.length
-                ? `把有问题的段落送模型定向改（调一次模型），改完先看对比，采纳才进正文。问题：${healthIssues.map((i) => i.label).join('、')}`
-                : '没查出问题，不用修'
+              : fixableIssues.length
+                ? `把有问题的段落送模型定向改（调一次模型），改完先看对比，采纳才进正文。${mechanicalIssues.length ? `本地机械问题：${mechanicalIssues.map((i) => i.label).join('、')}。` : '本地机械问题无。'}${rankingIssues.length ? `上榜维度低分需改写：${rankingIssues.map((i) => i.label).join('、')}。` : ''}`
+                : unfixableIssues.length
+                  ? `本地机械问题无；${unfixableIssues.map((i) => i.label).join('、')}不在当前章修得了，请回前三章改开篇`
+                  : '没查出问题：本地机械与上榜维度均无低分，不用修'
           }
           style={{
             ...actionBtnStyle,
-            opacity: !healthIssues.length || fixPhase === 'running' || !onApplyHealthFix ? 0.45 : 1,
-            cursor: !healthIssues.length || fixPhase === 'running' || !onApplyHealthFix ? 'not-allowed' : 'pointer',
-            color: healthIssues.length ? 'var(--ds-accent)' : theme.textSecondary,
-            fontWeight: healthIssues.length ? 600 : 400,
+            opacity: !fixableIssues.length || fixPhase === 'running' || !onApplyHealthFix ? 0.45 : 1,
+            cursor: !fixableIssues.length || fixPhase === 'running' || !onApplyHealthFix ? 'not-allowed' : 'pointer',
+            color: fixableIssues.length ? 'var(--ds-accent)' : theme.textSecondary,
+            fontWeight: fixableIssues.length ? 600 : 400,
           }}
           onClick={() => void runHealthFix()}
         >
@@ -428,7 +453,15 @@ const EditorHealthStrip: React.FC<EditorHealthStripProps> = ({
         >
           {fixPhase === 'idle' && healthIssues.length > 0 && (
             <div>
-              查出问题：{healthIssues.map((i) => i.label).join('、')}。点「一键修复」会把有问题的段落送模型定向改（调一次模型，只改问题段、不改剧情），改完先看对比，你点采纳才进正文；不点就不会把正文送给模型。
+              {mechanicalIssues.length > 0
+                ? `本地机械问题：${mechanicalIssues.map((i) => i.label).join('、')}。`
+                : '本地机械问题无。'}
+              {rankingIssues.length > 0 &&
+                `上榜维度低分（信号启发式，需改写）：${rankingIssues.map((i) => i.label).join('、')}。`}
+              {unfixableIssues.length > 0 &&
+                `${unfixableIssues.map((i) => i.label).join('、')}不在当前章修得了，请回前三章改开篇。`}
+              {fixableIssues.length > 0 &&
+                '点「一键修复」会把相关段落送模型定向改写（调一次模型，只改送修段、不改剧情事实），改完先看对比，你点采纳才进正文；不点就不会把正文送给模型。'}
             </div>
           )}
           {fixPhase === 'running' && (

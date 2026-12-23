@@ -1,10 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Empty, Select, Space, Spin, Tag, Typography } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, ToolOutlined } from '@ant-design/icons';
 import client, { unwrapData } from '@/api/client';
 import { MicroPluginHost, microPluginPermissionLabel } from '@/components/plugins/MicroPluginHost';
-import { buildNovelContextHandlers } from '@/components/plugins/microPluginContextHandlers';
+import {
+  buildNovelContextHandlers,
+  fetchFirstChapterContext,
+  formatBookTitle,
+  stripBookTitleMarks,
+} from '@/components/plugins/microPluginContextHandlers';
 import { useNovelStore } from '@/stores/useNovelStore';
 
 const { Text } = Typography;
@@ -29,12 +34,33 @@ export const MicroPluginRunner: React.FC = () => {
   const currentNovel = useNovelStore((s) => s.currentNovel);
   const chapters = useNovelStore((s) => s.chapters);
   const currentChapter = useNovelStore((s) => s.currentChapter);
+  const loadNovels = useNovelStore((s) => s.loadNovels);
+  const novelsInitialized = useNovelStore((s) => s.isInitialized);
 
   const [runtime, setRuntime] = useState<MicroPluginRuntimeData | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState('');
   const [selectedNovelId, setSelectedNovelId] = useState<string | undefined>(() => currentNovel?.id);
   const [runNonce, setRunNonce] = useState(() => `run_${Date.now()}`);
+  const [novelsLoading, setNovelsLoading] = useState(false);
+  const [firstChapterCtx, setFirstChapterCtx] = useState<{
+    novelId: string;
+    chaptersCount: number;
+    firstChapterExcerpt: string;
+  } | null>(null);
+  const novelsLoadTriedRef = useRef(false);
+
+  // 冷启动直达 /plugins/run/<slug>：书架没访问过时 novels 为空，主动拉一次作品列表，
+  // 否则选书下拉不出现、模板永远「未绑定作品」
+  useEffect(() => {
+    if (novelsLoadTriedRef.current) return;
+    if (novels.length > 0 || novelsInitialized) return;
+    novelsLoadTriedRef.current = true;
+    setNovelsLoading(true);
+    Promise.resolve(loadNovels())
+      .catch(() => {})
+      .finally(() => setNovelsLoading(false));
+  }, [loadNovels, novels.length, novelsInitialized]);
 
   const loadRuntime = useCallback(async () => {
     if (!slug) {
@@ -72,14 +98,43 @@ export const MicroPluginRunner: React.FC = () => {
     return currentNovel || novels[0] || null;
   }, [currentNovel, novels, selectedNovelId]);
 
+  // 章数 + 首章摘录真拉（fanqie-feed-sim 等模板读 chaptersCount/firstChapterExcerpt，
+  // 此前 nav_page 没传，永远显示共 0 章/空首章）
+  useEffect(() => {
+    const novelId = activeNovel?.id ? String(activeNovel.id) : '';
+    if (!novelId) {
+      setFirstChapterCtx(null);
+      return;
+    }
+    let cancelled = false;
+    fetchFirstChapterContext(novelId)
+      .then((ctx) => {
+        if (!cancelled) setFirstChapterCtx({ novelId, ...ctx });
+      })
+      .catch(() => {
+        if (!cancelled) setFirstChapterCtx({ novelId, chaptersCount: 0, firstChapterExcerpt: '' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNovel?.id]);
+
   const novelContext = useMemo(() => {
     if (!activeNovel) return null;
+    const novelId = String(activeNovel.id);
+    const mine = (chapters || []).filter(
+      (c: any) => String(c.novelId ?? c.novel_id ?? '') === novelId,
+    );
+    const fetched = firstChapterCtx?.novelId === novelId ? firstChapterCtx : null;
     return {
-      novelId: activeNovel.id,
-      novelTitle: activeNovel.title || '',
+      novelId,
+      // 裸书名：模板自己包《》时不拼双书名号
+      novelTitle: stripBookTitleMarks(activeNovel.title || ''),
       novelSummary: activeNovel.description || '',
+      chaptersCount: fetched ? fetched.chaptersCount : mine.length,
+      firstChapterExcerpt: fetched?.firstChapterExcerpt || '',
     };
-  }, [activeNovel]);
+  }, [activeNovel, chapters, firstChapterCtx]);
 
   // 只读上下文真数据：人物/大纲走接口、字数走章节列表求和；未绑定作品明示错误
   const contextHandlers = useMemo(
@@ -154,11 +209,13 @@ export const MicroPluginRunner: React.FC = () => {
         </Space>
 
         <Space size={8} wrap>
-          {!activeNovel && (
+          {novelsLoading && novels.length === 0 ? (
+            <Tag style={{ margin: 0 }}>正在加载作品列表…</Tag>
+          ) : !activeNovel ? (
             <Tag color="orange" style={{ margin: 0 }}>
               未绑定作品，插件读不到人物/大纲/字数
             </Tag>
-          )}
+          ) : null}
           {novels.length > 0 && (
             <Select
               size="small"
@@ -166,7 +223,7 @@ export const MicroPluginRunner: React.FC = () => {
               placeholder="选择绑定作品"
               value={activeNovel?.id}
               onChange={(val) => setSelectedNovelId(String(val))}
-              options={novels.map((n) => ({ value: String(n.id), label: `《${n.title}》` }))}
+              options={novels.map((n) => ({ value: String(n.id), label: formatBookTitle(n.title) }))}
             />
           )}
           <Button

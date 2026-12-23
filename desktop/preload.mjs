@@ -96,9 +96,13 @@ const shell = {
   updaterDownload() {
     return ipcRenderer.invoke('lizui:updater-download');
   },
-  /** 退出并安装已下载的新版本 */
+  /** 退出并安装已下载的新版本（装完自动重开新版） */
   updaterInstall() {
     return ipcRenderer.invoke('lizui:updater-install');
+  },
+  /** 真重启整个软件（桌面壳+内置后端），热补丁应用后立即重启生效用 */
+  appRestart() {
+    return ipcRenderer.invoke('lizui:app-restart');
   },
   /** 订阅自动更新状态推送 */
   onUpdaterStatus(handler) {

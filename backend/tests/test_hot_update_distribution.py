@@ -218,21 +218,24 @@ def test_overlay_loader_loads_patched_module(tmp_path):
 # ── 查补丁超时/重试/文案（2026-12-22 安装版截图：查补丁失败：timed out）──
 
 class _FakeMetaResponse:
-    def __init__(self, status_code):
+    def __init__(self, status_code, payload=None):
         self.status_code = status_code
+        self._payload = payload if payload is not None else {}
 
     def json(self):
-        return {}
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
 
 
-def _fake_httpx_client(monkeypatch, outcomes):
-    """outcomes: 每次 GET 的结果，Exception 实例则抛出，否则作 status_code 返回。"""
+def _fake_httpx_client(monkeypatch, outcomes, single_url=True):
+    """outcomes: 每次 GET 的结果，Exception 实例则抛出，(status, payload) 或 status_code 返回。"""
     import httpx
 
-    calls = {"count": 0, "timeouts": []}
+    calls = {"count": 0, "timeouts": [], "urls": []}
 
     class FakeClient:
-        def __init__(self, timeout=None, follow_redirects=None):
+        def __init__(self, timeout=None, follow_redirects=None, **kwargs):
             calls["timeouts"].append(timeout)
 
         def __enter__(self):
@@ -242,14 +245,21 @@ def _fake_httpx_client(monkeypatch, outcomes):
             return False
 
         def get(self, url, headers=None):
+            calls["urls"].append(url)
             outcome = outcomes[min(calls["count"], len(outcomes) - 1)]
             calls["count"] += 1
             if isinstance(outcome, Exception):
                 raise outcome
+            if isinstance(outcome, tuple):
+                return _FakeMetaResponse(outcome[0], outcome[1])
             return _FakeMetaResponse(outcome)
 
     monkeypatch.setattr(httpx, "Client", FakeClient)
     monkeypatch.setattr(updater, "_HOT_META_RETRY_DELAY", 0)
+    if single_url:
+        monkeypatch.setenv("LZH_HOTPATCH_META_URL", "https://libai-feedback.915376513.workers.dev/updates/hot-meta")
+    else:
+        monkeypatch.delenv("LZH_HOTPATCH_META_URL", raising=False)
     return calls
 
 
@@ -270,8 +280,8 @@ def test_hot_meta_timeout_retries_once_then_succeeds(monkeypatch):
     result = updater.check_and_apply_hot_patch(apply=True)
     assert result["stage"] == "up-to-date", result
     assert calls["count"] == 2
-    # 超时放宽到 60 秒，不再是旧的单次 20 秒
-    assert calls["timeouts"] == [60.0, 60.0]
+    # 单节点快速回退超时 10 秒（8-12 秒区间）
+    assert calls["timeouts"] == [10.0, 10.0]
 
 
 def test_hot_meta_timeout_twice_chinese_message(monkeypatch):
@@ -305,3 +315,109 @@ def test_hot_meta_server_5xx_retries_once(monkeypatch):
     result = updater.check_and_apply_hot_patch(apply=True)
     assert result["stage"] == "up-to-date", result
     assert calls["count"] == 2
+
+
+def test_p0_1_merge_system_proxies_ignores_no_proxy_shortcircuit(monkeypatch):
+    """P0-1：仅设 NO_PROXY 时不短路 Windows 注册表系统代理，且保留 localhost 绕过。"""
+    import urllib.request
+
+    for var in ("http_proxy", "https_proxy", "all_proxy",
+                "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,::1")
+    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1,::1")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_registry",
+        lambda: {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+    merged = updater._merge_system_proxies()
+    assert merged["http"] == "http://127.0.0.1:7890"
+    assert merged["https"] == "http://127.0.0.1:7890"
+    assert "127.0.0.1" in merged["no"]
+    mounts = updater._build_httpx_mounts()
+    assert "http://" in mounts and "https://" in mounts
+    assert mounts.get("all://127.0.0.1") is None
+    assert mounts.get("all://localhost") is None
+
+
+def test_p0_2_multi_node_fallback_and_same_origin_mirror_download(monkeypatch):
+    """P0-2：首节点超时自动切下一镜像节点，下载 URL 走胜出镜像同源不跳回 github.com。"""
+    import httpx
+
+    base = updater._base_of(updater.CURRENT_APP_VERSION)
+    calls = _fake_httpx_client(
+        monkeypatch,
+        [
+            httpx.TimeoutException("mirror1 timeout"),
+            (200, {
+                "ok": True,
+                "version": f"{base}.9",
+                "base_version": base,
+                "file": f"hotpatch-{base}.9.lzhupd",
+                "download_url": f"/updates/hotpatch-{base}.9.lzhupd",
+                "sha256": "a" * 64,
+            }),
+        ],
+        single_url=False,
+    )
+    result = updater.check_and_apply_hot_patch(apply=False)
+    assert result["stage"] == "available", result
+    assert result["version"] == f"{base}.9"
+    assert calls["count"] == 2
+    assert "hk.gh-proxy.com" in calls["urls"][0]
+    assert "gh-proxy.com" in calls["urls"][1]
+    # 验证同源下载解析：胜出镜像直接拉同目录下 .lzhupd，不拼 /updates/ 也不跳回 github.com
+    dl_url = updater._resolve_download_url(
+        {"file": f"hotpatch-{base}.9.lzhupd", "download_url": f"/updates/hotpatch-{base}.9.lzhupd"},
+        calls["urls"][1],
+    )
+    assert dl_url.startswith("https://gh-proxy.com/https://github.com/PEA173/libai/releases/latest/download/")
+    assert dl_url.endswith(f"/hotpatch-{base}.9.lzhupd")
+
+
+def test_p1_2_invalid_json_meta_is_retryable(monkeypatch):
+    """P1-2：脏 JSON 响应统一返回 retryable=True。"""
+    _fake_httpx_client(monkeypatch, [(200, ValueError("bad json"))])
+    result = updater.check_and_apply_hot_patch(apply=True)
+    assert result["stage"] == "error", result
+    assert result.get("retryable") is True
+
+
+def test_p2_2_overlay_loader_skips_mismatched_base_version(tmp_path, monkeypatch):
+    """P2-2：整包升级到新基线后，hotpatch_boot 跳过加载旧基线残留 overlay。"""
+    overlay = tmp_path / "backend" / "hotpatch_overlay"
+    (overlay / "app").mkdir(parents=True)
+    (tmp_path / "backend" / "hotpatch_state.json").write_text(
+        json.dumps({"applied_patch_version": "1.0.75.3", "base_version": "1.0.75"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LZH_HOTPATCH_OVERLAY_DIR", str(overlay))
+    monkeypatch.setenv("LZH_APP_VERSION", "1.0.76")
+    import hotpatch_boot
+    assert hotpatch_boot.install_hotpatch_overlay() == ""
+
+
+def test_needs_restart_cleared_after_backend_restart(tmp_path, monkeypatch):
+    """重启后待重启标记必须清：applied_at 早于进程启动=已重启消化。"""
+    from datetime import datetime, timedelta
+    monkeypatch.setenv("LZH_HOTPATCH_ROOT", str(tmp_path))
+    state_path = tmp_path / "backend" / "hotpatch_state.json"
+    state_path.parent.mkdir(parents=True)
+    base = updater._base_of(updater.CURRENT_APP_VERSION)
+    old = (datetime.now() - timedelta(hours=1)).isoformat()
+    state_path.write_text(json.dumps({
+        "applied_patch_version": base + ".3", "base_version": base,
+        "applied_at": old, "needs_restart": True,
+    }), encoding="utf-8")
+    status = updater.hotpatch_status()
+    assert status["needs_restart"] is False
+    assert status["effective_version"] == base + ".3"
+    assert json.loads(state_path.read_text(encoding="utf-8"))["needs_restart"] is False
+    # 本进程内刚应用的补丁仍须待重启
+    state_path.write_text(json.dumps({
+        "applied_patch_version": base + ".4", "base_version": base,
+        "applied_at": datetime.now().isoformat(), "needs_restart": True,
+    }), encoding="utf-8")
+    assert updater.hotpatch_status()["needs_restart"] is True

@@ -1,7 +1,10 @@
-"""内置 GitHub 连接器插件：连接账号 + Agent 工具 + 作品仓库绑定。
+"""内置 GitHub 连接器插件：以用户账号身份访问 GitHub。
+
+定位（2026-12-22 用户纠正）：不是访问用户的库，而是用用户的账号访问
+GitHub——搜任意仓库/代码/Issues/PR，读任意公开及账号有权仓库。
 
 形态对标 Muse 插件列表里的 GitHub 卡：软件内置一个 GitHub 连接器，
-「安装」= 启用本插件并引导连接账号；卸载只删本地令牌与绑定，不动远程数据。
+「安装」= 启用本插件并引导连接账号；卸载只删本地令牌，不动远程数据。
 
 连接方式（一键优先）：
   1) 本机 gh CLI 已登录 —— 弹窗主按钮一键复用，运行时取 `gh auth token`
@@ -35,7 +38,9 @@ logger = logging.getLogger(__name__)
 
 API_BASE = "https://api.github.com"
 OAUTH_BASE = "https://github.com/login"
-# 设备码 OAuth 申请的 scope：repo（私有仓库读写 + PR/Issue）+ read:user（账号信息）
+# 设备码 OAuth scope：repo + read:user。只读公开库本可 public_repo，但那样
+# 读不了账号的私有库、写操作（建 Issue/PR/提交，工单确认）也全废；
+# OAuth scope 无「只读私有」档，故保留 repo，写操作靠工单确认把关。
 OAUTH_SCOPE = "repo read:user"
 # 梨白 OAuth App 的 client_id（2026-12-22 注册，公开标识不是秘密；
 # Device Flow 不需要 client_secret，绝不内置 secret）
@@ -60,7 +65,7 @@ class GitHubError(RuntimeError):
 
 
 # --------------------------------------------------------------------------
-# 本地状态（安装标记 / 加密令牌 / 账号 / 绑定之外的杂项）
+# 本地状态（安装标记 / 加密令牌 / 账号等）
 # --------------------------------------------------------------------------
 
 def _state_path() -> Path:
@@ -378,7 +383,7 @@ def install() -> Dict[str, Any]:
 
 
 def uninstall() -> Dict[str, Any]:
-    """卸载：删本地令牌、账号、绑定与调用记录；远程仓库数据不动。"""
+    """卸载：删本地令牌、账号与调用记录；远程仓库数据不动。"""
     state = _load_state()
     client_id = state.get("oauth_client_id", "")
     _save_state({"oauth_client_id": client_id} if client_id else {})
@@ -609,6 +614,42 @@ async def search_repos(query: str, limit: int = 10) -> Dict[str, Any]:
         return {"success": True, "total": data.get("total_count", 0),
                 "repos": [_repo_brief(i) for i in data.get("items") or []]}
     return await _tool("github_search_repos", "", _run)
+
+
+async def search_code(query: str, limit: int = 10) -> Dict[str, Any]:
+    """以账号身份在 GitHub 全站搜代码（任意公开/账号有权仓库）。"""
+    async def _run():
+        _require_connected()
+        data, _ = await _api("GET", "/search/code", params={
+            "q": query, "per_page": max(1, min(int(limit or 10), 30)),
+        })
+        items = []
+        for i in data.get("items") or []:
+            repo = (i.get("repository") or {}).get("full_name", "")
+            items.append({"repo": repo, "path": i.get("path", ""),
+                          "name": i.get("name", ""), "html_url": i.get("html_url", "")})
+        return {"success": True, "total": data.get("total_count", 0), "items": items}
+    return await _tool("github_search_code", "", _run)
+
+
+async def search_issues(query: str, limit: int = 10) -> Dict[str, Any]:
+    """以账号身份在 GitHub 全站搜 Issues/PR（query 可带 type:pr 等语法）。"""
+    async def _run():
+        _require_connected()
+        data, _ = await _api("GET", "/search/issues", params={
+            "q": query, "per_page": max(1, min(int(limit or 10), 30)),
+            "sort": "updated",
+        })
+        items = []
+        for i in data.get("items") or []:
+            # repository_url 形如 https://api.github.com/repos/owner/repo
+            repo = str(i.get("repository_url", "")).split("/repos/", 1)[-1]
+            items.append({"repo": repo, "number": i.get("number"),
+                          "title": i.get("title", ""), "state": i.get("state", ""),
+                          "is_pull": "pull_request" in i,
+                          "html_url": i.get("html_url", "")})
+        return {"success": True, "total": data.get("total_count", 0), "items": items}
+    return await _tool("github_search_issues", "", _run)
 
 
 async def list_my_repos(limit: int = 30) -> Dict[str, Any]:
@@ -910,181 +951,6 @@ async def create_pull(repo: str, title: str, head: str, base: str = "",
 
 
 # --------------------------------------------------------------------------
-# 作品 ↔ 仓库绑定与稿件同步（不自动推送：同步动作本身走确认）
-# --------------------------------------------------------------------------
-
-async def _ensure_binding_table(db) -> None:
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS github_bindings (
-            novel_id TEXT PRIMARY KEY,
-            novel_title TEXT DEFAULT '',
-            repo TEXT NOT NULL,
-            branch TEXT DEFAULT '',
-            path_prefix TEXT DEFAULT '',
-            bound_at REAL DEFAULT 0,
-            last_sync_at REAL DEFAULT 0,
-            last_sync_detail TEXT DEFAULT ''
-        )
-    """)
-    await db.commit()
-
-
-async def list_bindings() -> List[Dict[str, Any]]:
-    from app.core.database import get_standalone_db
-
-    db = await get_standalone_db()
-    try:
-        await _ensure_binding_table(db)
-        async with db.execute("SELECT * FROM github_bindings ORDER BY bound_at DESC") as cur:
-            rows = await cur.fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        await db.close()
-
-
-async def bind_novel(novel_id: str, repo: str, branch: str = "",
-                     path_prefix: str = "") -> Dict[str, Any]:
-    repo = _check_repo(repo)
-    from app.core.database import get_standalone_db
-
-    db = await get_standalone_db()
-    try:
-        await _ensure_binding_table(db)
-        title = ""
-        try:
-            async with db.execute("SELECT title FROM novels WHERE id = ?", (novel_id,)) as cur:
-                row = await cur.fetchone()
-            title = row[0] if row else ""
-        except Exception:
-            title = ""
-        await db.execute(
-            """INSERT INTO github_bindings (novel_id, novel_title, repo, branch, path_prefix, bound_at)
-               VALUES (?,?,?,?,?,?)
-               ON CONFLICT(novel_id) DO UPDATE SET novel_title=excluded.novel_title,
-                 repo=excluded.repo, branch=excluded.branch,
-                 path_prefix=excluded.path_prefix, bound_at=excluded.bound_at""",
-            (novel_id, title, repo, branch or "", (path_prefix or "").strip("/"), time.time()),
-        )
-        await db.commit()
-        return {"novel_id": novel_id, "novel_title": title, "repo": repo,
-                "branch": branch or "", "path_prefix": (path_prefix or "").strip("/"),
-                "html_url": f"https://github.com/{repo}"}
-    finally:
-        await db.close()
-
-
-async def clear_bindings() -> None:
-    from app.core.database import get_standalone_db
-
-    db = await get_standalone_db()
-    try:
-        await _ensure_binding_table(db)
-        await db.execute("DELETE FROM github_bindings")
-        await db.commit()
-    finally:
-        await db.close()
-
-
-async def unbind_novel(novel_id: str) -> bool:
-    from app.core.database import get_standalone_db
-
-    db = await get_standalone_db()
-    try:
-        await _ensure_binding_table(db)
-        cur = await db.execute("DELETE FROM github_bindings WHERE novel_id = ?", (novel_id,))
-        await db.commit()
-        return cur.rowcount > 0
-    finally:
-        await db.close()
-
-
-async def list_novels_for_binding() -> List[Dict[str, Any]]:
-    from app.core.database import get_standalone_db
-
-    db = await get_standalone_db()
-    try:
-        async with db.execute(
-            "SELECT id, title FROM novels ORDER BY updated_at DESC LIMIT 200"
-        ) as cur:
-            rows = await cur.fetchall()
-        return [{"id": r[0], "title": r[1]} for r in rows]
-    except Exception:
-        return []
-    finally:
-        await db.close()
-
-
-def _safe_filename(title: str) -> str:
-    name = re.sub(r'[\\/:*?"<>|]', "_", (title or "").strip()) or "未命名"
-    return name[:60]
-
-
-async def sync_novel(novel_id: str) -> Dict[str, Any]:
-    """把绑定作品的稿件（章节 Markdown + 作品说明）提交到绑定仓库。
-
-    每个文件一次 Contents API 提交；不自动推送——本函数只被用户点击
-    或 WRITE 确认后的 Agent 工具调用。
-    """
-    bindings = await list_bindings()
-    binding = next((b for b in bindings if b["novel_id"] == novel_id), None)
-    if not binding:
-        return {"success": False, "error": "这部作品还没有绑定 GitHub 仓库，请先在插件页绑定。",
-                "code": "not_bound"}
-    repo = binding["repo"]
-
-    async def _run():
-        _require_connected()
-        from app.core.database import get_standalone_db
-
-        db = await get_standalone_db()
-        try:
-            async with db.execute(
-                "SELECT title, description FROM novels WHERE id = ?", (novel_id,)
-            ) as cur:
-                novel = await cur.fetchone()
-            if not novel:
-                raise GitHubError("找不到这部作品（可能已被删除）。", "not_found")
-            async with db.execute(
-                """SELECT chapter_number, title, content FROM chapters
-                   WHERE novel_id = ? ORDER BY chapter_number ASC""", (novel_id,),
-            ) as cur:
-                chapters = await cur.fetchall()
-        finally:
-            await db.close()
-        prefix = (binding.get("path_prefix") or "").strip("/")
-        base = f"{prefix}/" if prefix else ""
-        branch = binding.get("branch") or ""
-        stamp = time.strftime("%Y-%m-%d %H:%M")
-        files: List[Dict[str, Any]] = []
-        readme = (f"# {novel[0]}\n\n{novel[1] or ''}\n\n"
-                  f"由梨白同步于 {stamp}，共 {len(chapters)} 章。\n")
-        files.append(await _commit_file_raw(
-            repo, f"{base}README.md", readme, f"同步《{novel[0]}》作品说明（{stamp}）", branch))
-        for number, title, content in chapters:
-            path = f"{base}chapters/{int(number):04d}-{_safe_filename(title)}.md"
-            text = f"# {title}\n\n{content or ''}\n"
-            files.append(await _commit_file_raw(
-                repo, path, text, f"同步《{novel[0]}》第{number}章（{stamp}）", branch))
-        from app.core.database import get_standalone_db as _db2
-
-        db = await _db2()
-        try:
-            await _ensure_binding_table(db)
-            await db.execute(
-                "UPDATE github_bindings SET last_sync_at = ?, last_sync_detail = ? WHERE novel_id = ?",
-                (time.time(), f"{len(files)} 个文件", novel_id),
-            )
-            await db.commit()
-        finally:
-            await db.close()
-        return {"success": True, "repo": repo, "branch": branch or "(默认分支)",
-                "novel_id": novel_id, "novel_title": novel[0],
-                "html_url": f"https://github.com/{repo}",
-                "files": files, "file_count": len(files)}
-    return await _tool("github_sync_novel", repo, _run)
-
-
-# --------------------------------------------------------------------------
 # Agent 工具注册（只读 READ 静默 / 写 WRITE 先问我工单确认）
 # --------------------------------------------------------------------------
 
@@ -1093,29 +959,37 @@ _TOOLS_REGISTERED = False
 _TOOL_DEFS = [
     # (name, func, level, description, schema properties, required)
     ("github_search_repos", search_repos, "READ",
-     "在 GitHub 上搜索仓库（关键词/语言/topic 等 GitHub 搜索语法）。结果带仓库全名与链接。",
+     "以用户账号身份在 GitHub 全站搜索任意仓库（关键词/语言/topic 等搜索语法），不限用户自己的库。结果带仓库全名与链接。",
      {"query": {"type": "string", "description": "搜索词，如 novel editor language:python"},
+      "limit": {"type": "integer", "description": "条数，默认 10"}}, ["query"]),
+    ("github_search_code", search_code, "READ",
+     "以用户账号身份在 GitHub 全站搜索代码（任意公开/账号有权仓库），可用 repo:/language:/path: 等语法。结果带仓库全名、文件路径与链接。",
+     {"query": {"type": "string", "description": "搜索词，如 novel editor language:python"},
+      "limit": {"type": "integer", "description": "条数，默认 10"}}, ["query"]),
+    ("github_search_issues", search_issues, "READ",
+     "以用户账号身份在 GitHub 全站搜索 Issues 与 PR（任意仓库），可用 type:pr/state:open/repo: 等语法。结果带仓库全名、编号与链接。",
+     {"query": {"type": "string", "description": "搜索词，如 bug type:pr state:open"},
       "limit": {"type": "integer", "description": "条数，默认 10"}}, ["query"]),
     ("github_list_my_repos", list_my_repos, "READ",
      "列出当前 GitHub 账号可访问的仓库（自己的 + 协作的），带全名与链接。",
      {"limit": {"type": "integer", "description": "条数，默认 30"}}, []),
     ("github_get_repo_tree", get_repo_tree, "READ",
-     "查看 GitHub 仓库目录树（递归）。repo 为 owner/repo。",
+     "查看任意 GitHub 仓库目录树（递归，公开或账号有权）。repo 为 owner/repo。",
      {"repo": {"type": "string"}, "ref": {"type": "string", "description": "分支/标签，留空默认分支"},
       "path": {"type": "string", "description": "只看该子目录"}}, ["repo"]),
     ("github_read_file", read_file, "READ",
-     "读取 GitHub 仓库里的文件内容（或列目录）。",
+     "读取任意 GitHub 仓库的文件内容（或列目录，公开或账号有权）。",
      {"repo": {"type": "string"}, "path": {"type": "string", "description": "文件路径"},
       "ref": {"type": "string", "description": "分支/标签，留空默认分支"}}, ["repo", "path"]),
     ("github_list_issues", list_issues, "READ",
-     "列出 GitHub 仓库的 Issues。",
+     "列出任意 GitHub 仓库的 Issues（公开或账号有权）。",
      {"repo": {"type": "string"}, "state": {"type": "string", "description": "open/closed/all"},
       "limit": {"type": "integer"}}, ["repo"]),
     ("github_get_issue", get_issue, "READ",
      "查看某个 Issue 的详情与评论。",
      {"repo": {"type": "string"}, "number": {"type": "integer"}}, ["repo", "number"]),
     ("github_list_pulls", list_pulls, "READ",
-     "列出 GitHub 仓库的 Pull Requests。",
+     "列出任意 GitHub 仓库的 Pull Requests（公开或账号有权）。",
      {"repo": {"type": "string"}, "state": {"type": "string", "description": "open/closed/all"},
       "limit": {"type": "integer"}}, ["repo"]),
     ("github_get_pull", get_pull, "READ",
@@ -1129,34 +1003,30 @@ _TOOL_DEFS = [
      "列出 GitHub 仓库的 Releases。",
      {"repo": {"type": "string"}, "limit": {"type": "integer"}}, ["repo"]),
     ("github_create_issue", create_issue, "WRITE",
-     "在 GitHub 仓库新建 Issue。执行前经用户确认（确认卡写明仓库）。",
+     "在指定 GitHub 仓库新建 Issue（可能是别人的仓库）。执行前经用户确认，确认卡明示目标仓库。",
      {"repo": {"type": "string", "description": "owner/repo"},
       "title": {"type": "string"}, "body": {"type": "string"}}, ["repo", "title"]),
     ("github_comment_issue", comment_issue, "WRITE",
-     "给 GitHub Issue / PR 发评论。执行前经用户确认（确认卡写明仓库与编号）。",
+     "给指定仓库的 Issue / PR 发评论（可能是别人的仓库）。执行前经用户确认，确认卡明示目标仓库与编号。",
      {"repo": {"type": "string"}, "number": {"type": "integer"},
       "body": {"type": "string"}}, ["repo", "number", "body"]),
     ("github_create_branch", create_branch, "WRITE",
-     "在 GitHub 仓库新建分支。执行前经用户确认（确认卡写明仓库与分支）。",
+     "在指定 GitHub 仓库新建分支。执行前经用户确认，确认卡明示目标仓库与分支。",
      {"repo": {"type": "string"}, "branch": {"type": "string", "description": "新分支名"},
       "from_ref": {"type": "string", "description": "源分支，留空默认分支"}}, ["repo", "branch"]),
     ("github_commit_file", commit_file, "WRITE",
-     "把文件内容提交到 GitHub 仓库（新建或更新）。执行前经用户确认（确认卡写明仓库/分支/文件）。",
+     "把文件内容提交到指定 GitHub 仓库（新建或更新）。执行前经用户确认，确认卡明示目标仓库/分支/文件。",
      {"repo": {"type": "string"}, "path": {"type": "string", "description": "仓库内文件路径"},
       "content": {"type": "string", "description": "文件全文"},
       "message": {"type": "string", "description": "提交说明"},
       "branch": {"type": "string", "description": "目标分支，留空默认分支"}},
      ["repo", "path", "content"]),
     ("github_create_pull", create_pull, "WRITE",
-     "在 GitHub 仓库开 Pull Request。执行前经用户确认（确认卡写明仓库与分支）。",
+     "在指定 GitHub 仓库开 Pull Request。执行前经用户确认，确认卡明示目标仓库与分支。",
      {"repo": {"type": "string"}, "title": {"type": "string"},
       "head": {"type": "string", "description": "源分支"},
       "base": {"type": "string", "description": "目标分支，留空默认分支"},
       "body": {"type": "string"}}, ["repo", "title", "head"]),
-    ("github_sync_novel", sync_novel, "WRITE",
-     "把已绑定仓库的作品稿件（全部章节 Markdown）同步提交到 GitHub。执行前经用户确认，不会自动推送。",
-     {"novel_id": {"type": "string", "description": "作品 id（须已在插件页绑定仓库）"}},
-     ["novel_id"]),
 ]
 
 

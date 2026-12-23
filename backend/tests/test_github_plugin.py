@@ -1,4 +1,4 @@
-"""内置 GitHub 连接器插件测试：连接状态机 / 令牌加密 / 工具分级 / 错误人话化 / 稿件同步。
+"""内置 GitHub 连接器插件测试：连接状态机 / 令牌加密 / 工具分级 / 错误人话化。
 
 全程 mock GitHub API（httpx.MockTransport）+ 构造令牌，零真实网络、零真账号。
 """
@@ -204,13 +204,14 @@ def test_工具注册_只读READ写WRITE(gh_env, monkeypatch):
     monkeypatch.setattr(ghp, "_TOOLS_REGISTERED", False)
     ghp.register_github_tools()
     meta = {m["name"]: m for m in AgentToolRegistry.get_all_tools_metadata()}
-    for name in ("github_search_repos", "github_list_my_repos", "github_get_repo_tree",
+    for name in ("github_search_repos", "github_search_code", "github_search_issues",
+                 "github_list_my_repos", "github_get_repo_tree",
                  "github_read_file", "github_list_issues", "github_get_issue",
                  "github_list_pulls", "github_get_pull", "github_list_checks",
                  "github_list_releases"):
         assert meta[name]["permission_level"] == "READ", name
     for name in ("github_create_issue", "github_comment_issue", "github_create_branch",
-                 "github_commit_file", "github_create_pull", "github_sync_novel"):
+                 "github_commit_file", "github_create_pull"):
         assert meta[name]["permission_level"] == "WRITE", name
     # 写工具 schema 带仓库参数（确认卡能写明仓库/分支/文件）
     assert "repo" in meta["github_commit_file"]["parameters"]["properties"]
@@ -281,56 +282,6 @@ async def test_只读工具_结果带仓库全名与链接(gh_env):
     assert [i["number"] for i in issues["issues"]] == [1]  # PR 被剔除
 
 
-# --------------------------------------------------------------------------
-# 作品绑定与稿件同步
-# --------------------------------------------------------------------------
-
-async def test_绑定与同步稿件(gh_env):
-    puts = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/user":
-            return _user_handler(request)
-        if request.method == "GET" and "/contents/" in request.url.path:
-            return httpx.Response(404, json={"message": "Not Found"})
-        if request.method == "PUT":
-            puts.append(request.url.path)
-            return httpx.Response(201, json={"content": {"html_url": "u"},
-                                             "commit": {"sha": "s"}})
-        return httpx.Response(404, json={"message": "Not Found"})
-
-    _mock_api(handler)
-    ghp.install()
-    await ghp.connect_pat(FAKE_TOKEN)
-
-    # 造作品与章节
-    db = await aiosqlite.connect(str(gh_env["db"]))
-    await db.execute("CREATE TABLE novels (id TEXT PRIMARY KEY, title TEXT, description TEXT, updated_at TEXT)")
-    await db.execute("""CREATE TABLE chapters (id TEXT PRIMARY KEY, novel_id TEXT, title TEXT,
-                        content TEXT, chapter_number INTEGER)""")
-    await db.execute("INSERT INTO novels VALUES ('n1', '雾桥', '简介', '2026-12-19')")
-    await db.execute("INSERT INTO chapters VALUES ('c1', 'n1', '第一章 雾起', '正文一', 1)")
-    await db.execute("INSERT INTO chapters VALUES ('c2', 'n1', '第二章', '正文二', 2)")
-    await db.commit()
-    await db.close()
-
-    # 未绑定同步如实报错
-    result = await ghp.sync_novel("n1")
-    assert result["success"] is False and result["code"] == "not_bound"
-
-    binding = await ghp.bind_novel("n1", "https://github.com/octo/wuqiao.git", "", "manuscript")
-    assert binding["repo"] == "octo/wuqiao" and binding["novel_title"] == "雾桥"
-
-    result = await ghp.sync_novel("n1")
-    assert result["success"] is True and result["file_count"] == 3
-    assert any(p.endswith("manuscript/README.md") for p in puts)
-    assert any("manuscript/chapters/0001-" in p for p in puts)
-    bindings = await ghp.list_bindings()
-    assert bindings[0]["last_sync_at"] > 0
-
-    assert await ghp.unbind_novel("n1") is True
-    assert await ghp.list_bindings() == []
-
 
 async def test_访问令牌过期自动刷新(gh_env):
     """过期后调 API 自动用 refresh_token 换新，不打扰用户。"""
@@ -379,3 +330,37 @@ async def test_刷新失败明示重新连接(gh_env):
         await ghp._api("GET", "/user")
     assert "重新连接" in str(exc.value)
     assert ghp.status()["needs_reconnect"] is True
+
+
+async def test_全站搜代码与Issue_任意仓库(gh_env):
+    """定位：以账号身份访问 GitHub，搜任意仓库的代码与 Issues/PR。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/user":
+            return _user_handler(request)
+        if request.url.path == "/search/code":
+            return httpx.Response(200, json={"total_count": 1, "items": [{
+                "name": "editor.py", "path": "src/editor.py",
+                "html_url": "https://github.com/other/proj/blob/main/src/editor.py",
+                "repository": {"full_name": "other/proj"}}]})
+        if request.url.path == "/search/issues":
+            return httpx.Response(200, json={"total_count": 2, "items": [
+                {"number": 7, "title": "bug", "state": "open",
+                 "repository_url": "https://api.github.com/repos/other/proj",
+                 "html_url": "https://github.com/other/proj/issues/7"},
+                {"number": 8, "title": "pr", "state": "open",
+                 "repository_url": "https://api.github.com/repos/other/proj",
+                 "html_url": "https://github.com/other/proj/pull/8",
+                 "pull_request": {"url": "x"}}]})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    _mock_api(handler)
+    ghp.install()
+    await ghp.connect_pat(FAKE_TOKEN)
+    code = await ghp.search_code("editor language:python")
+    assert code["success"] is True
+    assert code["items"][0]["repo"] == "other/proj"
+    assert code["items"][0]["path"] == "src/editor.py"
+    found = await ghp.search_issues("bug state:open")
+    assert found["success"] is True
+    assert [i["is_pull"] for i in found["items"]] == [False, True]
+    assert found["items"][0]["repo"] == "other/proj"

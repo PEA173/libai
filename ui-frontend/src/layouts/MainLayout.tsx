@@ -1,26 +1,32 @@
 // HMR cache bust 20260719v5 (macOS visual layer)
-import { memo, useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
+import { memo, useState, useEffect, useRef, useCallback, lazy, Suspense, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Layout, Badge, Tooltip, Space, Typography, Alert, Popover } from 'antd';
 import { useSettingsStore } from '../stores/useSettingsStore';
-import ModelSwitcherPanel from '../components/ModelSwitcherPanel';
+/* 帧率第二轮（2026-12-23）：壳层重面板改 lazy，解析移出 main 首块。
+   触发器/占位先行，chunk 到达后无缝换上（底栏/顶栏不跳版）。 */
+const ModelSwitcherPanel = lazy(() => import('../components/ModelSwitcherPanel'));
 import { useConnectionStore } from '../stores/useConnectionStore';
 import { useInspirationBoxStore } from '../stores/useInspirationBoxStore';
-import GlobalAIAssistant from '../components/GlobalAIAssistant';
-import AIVisualOperatorOverlay from '../components/ai/AIVisualOperatorOverlay';
-import TokenUsagePanel from '../components/TokenUsagePanel';
+/* 冷启动分帧（2026-12-23）：AI 助手 8676 行此前静态进 main chunk，
+   冷启动解析+首渲染是 590ms 级长任务大头。改按需 chunk + 空闲帧挂载
+   （悬浮球晚一帧出现；用户已打开面板/有待发 prompt 时立即挂载）。 */
+const GlobalAIAssistant = lazy(() => import('../components/GlobalAIAssistant'));
+import { useDeferredMount } from '../utils/deferIdle';
+const AIVisualOperatorOverlay = lazy(() => import('../components/ai/AIVisualOperatorOverlay'));
+const TokenUsagePanel = lazy(() => import('../components/TokenUsagePanel'));
 import ModelStatusIndicator from '../components/ModelStatusIndicator';
 import GlobalDownloadBar from '../components/GlobalDownloadBar';
-import SkillSettingPanelHost from '../components/skill/SkillSettingPanelHost';
+const SkillSettingPanelHost = lazy(() => import('../components/skill/SkillSettingPanelHost'));
 import SkillEntryGlobal from '../components/skill/SkillEntryGlobal';
-import { OllamaStatusDetail } from '../components/OllamaStatusPopover';
+const OllamaStatusDetail = lazy(() => import('../components/OllamaStatusPopover').then((m) => ({ default: m.OllamaStatusDetail })));
 import { LOCAL_MODEL_OFFLINE, LOCAL_MODEL_STARTING } from '../design-system/copy/plainCopy';
-import { BackendStatusDetail } from '../components/BackendStatusPopover';
-import DownloadManagerHeader from '../components/downloader/DownloadManagerHeader';
+const BackendStatusDetail = lazy(() => import('../components/BackendStatusPopover').then((m) => ({ default: m.BackendStatusDetail })));
+const DownloadManagerHeader = lazy(() => import('../components/downloader/DownloadManagerHeader'));
 import MobileBottomNav from '../components/layout/MobileBottomNav';
 import SideBar from '../components/layout/SideBar';
 import { closeCommandPalette, openCommandPalette } from '../components/layout/CommandPalette';
-import { MicroPluginCommandHost } from '../components/plugins/MicroPluginCommandHost';
+const MicroPluginCommandHost = lazy(() => import('../components/plugins/MicroPluginCommandHost'));
 import { ExplorerHostProvider } from '../components/layout/ExplorerHost';
 import { StatusBarHostOutlet, StatusBarHostProvider } from '../components/layout/StatusBarHost';
 import {
@@ -34,14 +40,14 @@ import {
 import { deriveWorkspaceContext } from '../workspace/context';
 import { useLayoutStore } from '../stores/useLayoutStore';
 import { lookupPageTitle } from './pageTitle';
-import { DraftPreviewPanel } from '../components/DraftPreviewPanel';
+const DraftPreviewPanel = lazy(() => import('../components/DraftPreviewPanel').then((m) => ({ default: m.DraftPreviewPanel })));
 import { useAgentSync } from '../hooks/useAgentSync';
 import { useKeyboardShortcuts, useRegisterShortcutHandler } from '../hooks/useKeyboardShortcuts';
 import { useViewportWidth } from '../hooks/useViewportWidth';
 import { useGlobalAIAssistantStore } from '../stores/useGlobalAIAssistantStore';
 import { useWorkbenchConsoleStore } from '../stores/useWorkbenchConsoleStore';
 import { showsWorkspacePanelForPath } from '../workspace/activityRegistry';
-import { WorkbenchConsole } from '../components/console/WorkbenchConsole';
+const WorkbenchConsole = lazy(() => import('../components/console/WorkbenchConsole'));
 import { Icon } from '../design-system/icons';
 import { DS_Z } from '../design-system/tokens/layers';
 import MandatoryUpdateGuard from '../components/layout/MandatoryUpdateGuard';
@@ -127,10 +133,19 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
   const startHeartbeat = useConnectionStore((s) => s.startHeartbeat);
   const stopHeartbeat = useConnectionStore((s) => s.stopHeartbeat);
   const retryConnection = useConnectionStore((s) => s.retryConnection);
+  const retrying = useConnectionStore((s) => s.retrying);
+  const retryError = useConnectionStore((s) => s.retryError);
+  const watchdogPhase = useConnectionStore((s) => s.watchdogPhase);
+  const watchdogMessage = useConnectionStore((s) => s.watchdogMessage);
   const localStatus = useConnectionStore((s) => s.localStatus);
   const cloudStatus = useConnectionStore((s) => s.cloudStatus);
 
   const toggleAiPanel = useGlobalAIAssistantStore((s) => s.toggleOpen);
+  const assistantIsOpen = useGlobalAIAssistantStore((s) => s.isOpen);
+  const assistantEmbeddedOpen = useGlobalAIAssistantStore((s) => s.embeddedOpen);
+  /* 助手 chunk 约 570KB，挂载解析本身是百毫秒级任务：推到冷启动 5 秒窗外
+     的空闲帧（用户主动打开时 immediate 立即挂载，不等）。 */
+  const assistantMounted = useDeferredMount(9000, assistantIsOpen || assistantEmbeddedOpen, 4500);
   // 窗口宽度必须走响应式 hook：直接读 window.innerWidth 的话，这一层的 marginRight
   // 只在重渲染时才算一次，用户拖窄窗口后让位量停在旧值（实测 1920 开面板拖到 1100，
   // 编辑器 main 被算成 0，正文整个消失）。
@@ -184,6 +199,10 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
   const backLabel = (inspEntryPath && lookupPageTitle(inspEntryPath)) || '书架主页';
 
   const isConsoleOpen = useWorkbenchConsoleStore((s) => s.isOpen);
+  const [consoleEverOpened, setConsoleEverOpened] = useState(false);
+  useEffect(() => { if (isConsoleOpen) setConsoleEverOpened(true); }, [isConsoleOpen]);
+  /* 冷启动分帧：全局宿主（技能设置/草稿预览/插件命令）空闲帧再挂载 */
+  const shellHostsMounted = useDeferredMount(5000, false, 2000);
   const setIsConsoleOpen = useWorkbenchConsoleStore((s) => s.setIsOpen);
   const toggleConsole = useWorkbenchConsoleStore((s) => s.toggleOpen);
   const isConsoleRunning = useWorkbenchConsoleStore((s) => s.isRunning);
@@ -351,7 +370,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
           <Icon name={isDark ? 'sun' : 'moon'} size={17} />
         </button>
       </Tooltip>
-      <DownloadManagerHeader />
+      <Suspense fallback={<span style={{ display: 'inline-block', width: 32, height: 32 }} />}><DownloadManagerHeader /></Suspense>
     </>
   );
 
@@ -500,7 +519,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
      只留运行状态/当前模型/本地模型真状态/磁盘/控制台，黑话折高级（用量在底栏）。 */
   const statusDetailContent = statusView === 'local' ? (
     <div className="ds-status-detail" data-status-detail="true" style={{ width: 340, maxWidth: '92vw' }}>
-      <OllamaStatusDetail onBack={() => setStatusView('status')} onClose={closeStatusDetail} />
+      <Suspense fallback={null}><OllamaStatusDetail onBack={() => setStatusView('status')} onClose={closeStatusDetail} /></Suspense>
     </div>
   ) : (
     <div className="ds-status-detail" data-status-detail="true" style={{ width: 340, maxWidth: '92vw' }}>
@@ -536,10 +555,10 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
           ) : null}
         </span>
       </div>
-      <BackendStatusDetail
+      <Suspense fallback={null}><BackendStatusDetail
         onOpenLocal={() => setStatusView('local')}
         onOpenHealth={() => { closeStatusDetail(); navigate('/settings/health'); }}
-      />
+      /></Suspense>
       {/* 用量整件常驻底部状态栏（2026-12-20 用户要求），状态详情里不再藏一份 */}
       <div className="ds-status-detail-row" style={{ justifyContent: 'space-between' }}>
         <Text type="secondary" style={{ fontSize: 12 }}>控制台</Text>
@@ -589,22 +608,33 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
           marginRight: 0,
         }}
       >
-        {/* 离线提示 Banner */}
-        {!isOnline && (
+        {/* 离线提示 Banner（开发版看门狗自动重启状态也走这里明示，
+            僵死超时不置离线标志时横幅也要出现，不能只靠 isOnline） */}
+        {(!isOnline || watchdogMessage) && (
           <Alert
-            type="warning"
+            type={watchdogPhase === 'recovered' ? 'success' : 'warning'}
             showIcon
             banner
             message={
               <Space>
-                <span>当前处于离线模式，数据仅保存在本地</span>
-                <button
-                  type="button"
-                  className="ds-banner-link"
-                  onClick={retryConnection}
-                >
-                  重试连接
-                </button>
+                <span>{watchdogMessage || '当前处于离线模式，数据仅保存在本地'}</span>
+                {watchdogPhase !== 'recovered' && (
+                  <button
+                    type="button"
+                    className="ds-banner-link"
+                    disabled={retrying || watchdogPhase === 'restarting'}
+                    onClick={() => void retryConnection()}
+                  >
+                    {retrying
+                      ? '正在重连…'
+                      : watchdogPhase === 'restarting'
+                        ? '正在自动重启…'
+                        : '重试连接'}
+                  </button>
+                )}
+                {retryError && !retrying && !watchdogMessage && (
+                  <span>重试失败：{retryError}</span>
+                )}
               </Space>
             }
             style={{ borderRadius: 0 }}
@@ -676,7 +706,11 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
           </ExplorerHostProvider>
         </div>
 
-        <WorkbenchConsole />
+        {consoleEverOpened && (
+          <Suspense fallback={null}>
+            <WorkbenchConsole />
+          </Suspense>
+        )}
 
         {/* 底部状态栏 */}
         <Footer
@@ -711,6 +745,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
             </span>
             {/* 常驻元素 2：当前模型名（点击仍是原模型切换面板） */}
             {currentModelId ? (
+              <Suspense fallback={<span data-status-id="status.model.current" style={{ fontSize: 12, padding: '2px 6px' }}>{currentModel?.name || currentModel?.model || '已配置模型'}</span>}>
               <ModelSwitcherPanel isDark={isDark}>
                 <span
                   data-status-id="status.model.current"
@@ -740,7 +775,9 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                   </Text>
                 </span>
               </ModelSwitcherPanel>
+              </Suspense>
             ) : (
+              <Suspense fallback={<span data-status-id="status.model.current" style={{ fontSize: 12, padding: '2px 6px' }}>AI 尚未就绪</span>}>
               <ModelSwitcherPanel isDark={isDark}>
                 <span
                   data-status-id="status.model.current"
@@ -753,6 +790,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
                   <Text type="secondary" style={{ fontSize: 12 }}>AI 尚未就绪 (未设置默认模型)</Text>
                 </span>
               </ModelSwitcherPanel>
+              </Suspense>
             )}
             {/* 常驻元素 3：今日用量整件在底栏（2026-12-20 用户要求），点击看大盘明细 */}
             <span
@@ -760,7 +798,7 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
               data-status-id="status.token.usage"
               style={{ display: 'inline-flex', flexShrink: 0 }}
             >
-              <TokenUsagePanel />
+              <Suspense fallback={<span style={{ fontSize: 12, color: 'var(--ds-text-tertiary)' }}>今日用量</span>}><TokenUsagePanel /></Suspense>
             </span>
             {/* 常驻元素 4：展开入口（本地/后端/测速/控制台都在浮层里） */}
             <Popover
@@ -797,14 +835,26 @@ const MainLayout: React.FC<{ children: ReactNode }> = ({ children }) => {
         </Footer>
       </Layout>
       <div data-ai-assistant-root="true">
-        <GlobalAIAssistant />
+        {assistantMounted && (
+          <Suspense fallback={null}>
+            <GlobalAIAssistant />
+          </Suspense>
+        )}
       </div>
-      <AIVisualOperatorOverlay />
+      {shellHostsMounted && (
+        <Suspense fallback={null}>
+          <AIVisualOperatorOverlay />
+        </Suspense>
+      )}
       {/* 全局「技能设置」浮动入口：按当前路由匹配使用地图，命中才显示（2026-10-23） */}
-      <SkillSettingPanelHost />
-      <DraftPreviewPanel />
-      {/* 微插件命令槽位宿主：命令面板选中后在此弹窗运行 */}
-      <MicroPluginCommandHost />
+      {shellHostsMounted && (
+        <Suspense fallback={null}>
+          <SkillSettingPanelHost />
+          <DraftPreviewPanel />
+          {/* 微插件命令槽位宿主：命令面板选中后在此弹窗运行 */}
+          <MicroPluginCommandHost />
+        </Suspense>
+      )}
       {isPhoneLayout && <MobileBottomNav />}
 
       {/* 仅在宽屏/桌面端且处于移动模拟访问时显示右上/右下返回胶囊，移动小屏已有 MobileBottomNav 杜绝重叠 */}

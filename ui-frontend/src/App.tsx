@@ -3,15 +3,16 @@ import { AliveScope } from 'react-activation';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfigProvider, App as AntdApp, theme, Alert, message, notification } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { Routes } from './router/index';
 import { scheduleCoreRoutesWarmup } from './router/routePrefetch';
 import MainLayout from './layouts/MainLayout';
 import GlobalMessageListener from './components/GlobalMessageListener';
 import GlobalAgentActionHost from './components/ai/GlobalAgentActionHost';
 import PlatformAuthHost from './components/platform/PlatformAuthHost';
-import { GlobalContextMenu, __setContextMenuActions } from './components/context-menu/GlobalContextMenu';
-import { useContextMenuActions } from './components/context-menu/actions';
+/* 帧率第二轮：右键菜单宿主 lazy + 空闲挂载，解析移出冷启动首块 */
+const GlobalContextMenuHost = lazy(() => import('./components/context-menu/GlobalContextMenuHost'));
+import { useDeferredMount } from './utils/deferIdle';
 import BrowserScreenReporter from './components/browser/BrowserScreenReporter';
 import { subscribeShellOpenInNewTabFallback } from './components/browser/shellBridge';
 import { openExternalUrl } from './config/appMeta';
@@ -182,6 +183,7 @@ function AppContent({
   onRetryModelConfig: () => void;
 }) {
   const location = useLocation();
+  const contextMenuMounted = useDeferredMount(4000, false, 1500);
 
   /**
    * 新窗口兜底：桌面壳拦下 target=_blank / window.open 后只发一条 IPC。
@@ -229,7 +231,11 @@ function AppContent({
             <Routes />
           </SafeErrorBoundary>
         </MainLayout>
-        <ContextMenuHost />
+        {contextMenuMounted && (
+          <Suspense fallback={null}>
+            <GlobalContextMenuHost />
+          </Suspense>
+        )}
         <PlatformAuthHost />
       </AliveScope>
     </>
@@ -246,20 +252,5 @@ export const renderEmptyCopy = (componentName?: string) => {
      不再用 AntD 默认灰色插画大面积复用；下拉类小空态同口径 compact。 */
   return <EmptyState icon="library" title="暂无数据" size="compact" />;
 };
-
-/**
- * 全局右键菜单宿主。
- *
- * 独立组件而不是写在 App() 里：动作表用 useNavigate，必须在 BrowserRouter 之内，
- * 而 App() 恰好是渲染 BrowserRouter 的那个组件（自己不在其上下文里）。
- */
-function ContextMenuHost() {
-  const actions = useContextMenuActions();
-  useEffect(() => {
-    __setContextMenuActions(actions);
-    return () => __setContextMenuActions(null);
-  }, [actions]);
-  return <GlobalContextMenu actions={actions} />;
-}
 
 export default App;

@@ -4,26 +4,30 @@
  * 仅在正式打包桌面端（isPackaged === true）激活：
  * 1. 启动后自动检查更新并在后台静默下载（不弹窗打断写作，避免丢失未保存内容）；
  * 2. 下载中：在顶栏 GitHub 图标左侧显示绿色旋转进度圆点，鼠标悬停显示「正在下载更新... X.XMB / Y.YMB」；
- * 3. 下载完成：变为绿色「更新」胶囊按钮：
- *    - 鼠标悬停：弹出可滚动的更新日志卡片（版本号、发布日期、更新内容、重启安装提示）；
- *    - 点击「更新」：立即重启并安装；
- *    - 不点击：退出/重启软件时自动安装（autoInstallOnAppQuit = true）。
+ * 3. 下载完成：变为绿色「立即重启更新」胶囊按钮：
+ *    - 点击：弹出更新日志卡片（版本号、发布日期、更新内容），内含
+ *      「立即重启安装」（quitAndInstall，装完自动重开新版）与「稍后」；
+ *    - 稍后：托盘真正退出时静默安装、不会自动重开（autoInstallOnAppQuit，
+ *      关窗口进托盘不算退出、不会安装），文案明示不假提示。
  *
  * 热更新小补丁并入同一入口（不新开按钮/页面）：
  * 4. 整包优先：有整包新版（available/downloading/downloaded）时不查不应用补丁；
  *    整包检查结果 up-to-date 后才自动查一次补丁（每会话自动一次，自动应用，
  *    签名校验在后端）；用户手动点检查更新时，整包查完无新版也顺带查补丁。
- * 5. 补丁已应用：同一位置变「补丁已应用 · 重启生效」胶囊，悬停看版本号与更新说明，
- *    点击只提示、不强制重启；查到未应用：变可点击的「应用补丁」胶囊；
+ * 5. 补丁已应用：同一位置变「补丁已应用 · 立即重启」胶囊，点击弹出版本号与
+ *    更新说明，内含「立即重启」（真重启桌面壳+后端）与「稍后」；
+ *    旧桌面壳无 appRestart 通道时明示手动重启，不假装能一键重启；
+ *    查到未应用：变可点击的「应用补丁」胶囊；
  *    手动查失败：message.warning 明示中文原因 + 「重试补丁」胶囊，不静默、不假成功；
  *    自动查失败（如网络慢超时）：不弹警告、不常驻重试胶囊吓人，下一轮整包
- *    轮询（约 2 分钟）自动再查；补丁已是最新/暂无补丁：不打扰
+ *    轮询（约 15 分钟）自动再查；补丁已是最新/暂无补丁：不打扰
  *    （手动检查时与整包合并提示「已是最新」）。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntdApp, Popover, Tooltip } from 'antd';
 import { CloudDownloadOutlined, LoadingOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import { APP_VERSION_FALLBACK, UPDATE_PROXY_BASE } from '@/config/appMeta';
+import { beginExpectedBackendRestart, endExpectedBackendRestart } from '../../api/client';
 
 interface UpdaterStatusPayload {
   stage: 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'downloaded' | 'error';
@@ -43,6 +47,8 @@ interface UpdaterShellBridge {
   updaterCheck?: () => Promise<{ ok: boolean; reason?: string; version?: string; error?: string }>;
   updaterDownload?: () => Promise<{ ok: boolean; error?: string }>;
   updaterInstall?: () => Promise<{ ok: boolean; error?: string }>;
+  /** 真重启整个软件（新桌面壳才有；旧壳 undefined，前端明示手动重启） */
+  appRestart?: () => Promise<{ ok: boolean; error?: string }>;
   onUpdaterStatus?: (handler: (payload: UpdaterStatusPayload) => void) => () => void;
 }
 
@@ -82,6 +88,32 @@ interface HotPatchResponse {
 }
 
 const HOT_PATCH_STAGES: readonly string[] = ['up-to-date', 'available', 'applied', 'incompatible', 'error'];
+const HOT_AUTO_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
+const UPDATE_LAST_CHECK_STORAGE_KEY = 'lizui:update-last-check';
+const HOTPATCH_UPDATED_EVENT = 'lizui:hotpatch-updated';
+const UPDATE_CHECK_META_EVENT = 'lizui:update-check-meta';
+
+interface UpdateLastCheckRecord {
+  at: number;
+  ok: boolean;
+  phase: 'whole' | 'patch';
+  message: string;
+  failCount: number;
+  effectiveVersion?: string;
+}
+
+function persistLastCheckRecord(record: UpdateLastCheckRecord): void {
+  try {
+    window.sessionStorage.setItem(UPDATE_LAST_CHECK_STORAGE_KEY, JSON.stringify(record));
+    window.dispatchEvent(new CustomEvent(UPDATE_CHECK_META_EVENT, { detail: record }));
+  } catch (err) {
+    console.warn('[AutoUpdate] 写入最近检查状态失败:', err);
+  }
+}
+
+function formatClockHHMM(ts: number): string {
+  return new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+}
 
 /** 把后端 data 归一成前端状态；stage 不认识时返回 null（hot-status 的待重启态兜底认 applied） */
 function normalizeHotPatch(data: HotPatchResponseData | undefined, fallbackMessage?: string): HotPatchState | null {
@@ -264,6 +296,9 @@ export const MandatoryUpdateGuard: React.FC = () => {
   const [releaseDate, setReleaseDate] = useState('');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [hotPopoverOpen, setHotPopoverOpen] = useState(false);
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
   const hasUpdateRef = useRef(false);
   const stageRef = useRef<UpdaterStatusPayload['stage']>('idle');
   const lastAutoCheckAtRef = useRef(0);
@@ -274,10 +309,34 @@ export const MandatoryUpdateGuard: React.FC = () => {
   /** 热更新小补丁状态（与整包共用顶栏同一入口，整包优先展示） */
   const [hotPatch, setHotPatch] = useState<HotPatchState | null>(null);
   const [hotChecking, setHotChecking] = useState(false);
+  const [downloadingRequested, setDownloadingRequested] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
+  const checkingRef = useRef(false);
   const hotPatchRef = useRef<HotPatchState | null>(null);
   const hotCheckingRef = useRef(false);
-  /** 补丁自动检查每会话只跑一次；手动查过也算数，避免自动再查一遍重复提示 */
-  const hotAutoCheckedRef = useRef(false);
+  /** 补丁自动检查冷却时间戳（30 分钟冷却，替代旧会话单次布尔锁，长驻用户也能收到新补丁） */
+  const lastHotAutoCheckAtRef = useRef(0);
+  const autoFailCountRef = useRef(0);
+  const [lastAutoError, setLastAutoError] = useState<{ at: number; phase: 'whole' | 'patch'; message: string; failCount: number } | null>(null);
+  const restartFallbackTimerRef = useRef<number | null>(null);
+  const installFallbackTimerRef = useRef<number | null>(null);
+
+  const recordCheckOutcome = useCallback(
+    (ok: boolean, phase: 'whole' | 'patch', msg: string, effectiveVersion?: string) => {
+      const now = Date.now();
+      if (ok) {
+        autoFailCountRef.current = 0;
+        setLastAutoError(null);
+        persistLastCheckRecord({ at: now, ok: true, phase, message: msg, failCount: 0, effectiveVersion });
+      } else {
+        autoFailCountRef.current += 1;
+        const failCount = autoFailCountRef.current;
+        setLastAutoError({ at: now, phase, message: msg, failCount });
+        persistLastCheckRecord({ at: now, ok: false, phase, message: msg, failCount, effectiveVersion });
+      }
+    },
+    [],
+  );
 
   const fetchReleaseMeta = useCallback(async () => {
     if (metaFetchedRef.current) return;
@@ -314,18 +373,17 @@ export const MandatoryUpdateGuard: React.FC = () => {
     const curStage = stageRef.current;
     if (curStage === 'available' || curStage === 'downloading' || curStage === 'downloaded') return;
     if (hotCheckingRef.current) return;
-    if (!manual && hotAutoCheckedRef.current) return;
-    hotAutoCheckedRef.current = true;
+    if (!manual && Date.now() - lastHotAutoCheckAtRef.current < HOT_AUTO_CHECK_COOLDOWN_MS) return;
+    lastHotAutoCheckAtRef.current = Date.now();
     hotCheckingRef.current = true;
     setHotChecking(true);
-    // 失败呈现分档：自动查遇网络类失败（超时/连不上）不弹警告、不常驻
-    // 「重试补丁」胶囊吓人，放开自动标记等下一轮整包轮询自动再查，
-    // 也不冲掉已有状态（如已应用待重启胶囊）；手动查、或验签/应用等
-    // 真失败才明示中文原因 + 常驻重试入口。
+    // 失败呈现分档：自动查遇网络类失败不弹窗打扰写作，但记录时间/原因/连续次数供悬停与设置页明示，
+    // 并清零冷却时间戳等下一轮 15 分钟轮询重试；手动查或验签/应用真失败则弹窗明示 + 重试入口。
     const handleHotError = (rawMsg: string | undefined, data?: HotPatchResponseData) => {
       const errMsg = friendlyUpdateError(rawMsg, '补丁检查失败，请稍后重试');
+      recordCheckOutcome(false, 'patch', errMsg, data?.effective_version || hotPatchRef.current?.effectiveVersion);
       if (!manual && data?.retryable === true) {
-        hotAutoCheckedRef.current = false;
+        lastHotAutoCheckAtRef.current = 0;
         console.warn('[AutoUpdate] 补丁自动检查失败，稍后自动再试:', errMsg);
         return;
       }
@@ -360,6 +418,12 @@ export const MandatoryUpdateGuard: React.FC = () => {
       }
       const prev = hotPatchRef.current;
       applyHotPatchState(normalized);
+      recordCheckOutcome(
+        true,
+        'patch',
+        normalized.message || (normalized.stage === 'applied' ? '补丁已应用，待重启生效' : '已是最新'),
+        normalized.effectiveVersion || normalized.version,
+      );
       const versionLabel = normalized.version ? ` ${formatPatchVersion(normalized.version)}` : '';
       if (normalized.stage === 'applied') {
         // 同一补丁重复查到已应用时不重复弹（胶囊常驻明示）；新应用或手动查才提示
@@ -406,7 +470,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
    * 由 checkHotPatch 自动应用；error 多为上次残留，也等本轮检查结果说话。
    * 读取失败不弹提示（随后的 hot-check 会明示），只记日志。
    */
-  const fetchHotStatus = useCallback(async () => {
+  const fetchHotStatus = useCallback(async (force = false) => {
     try {
       // 本地读状态、不联网，10 秒兜底防本地服务卡死拖住启动
       const resp = await fetch('/api/settings/update/hot-status', {
@@ -417,7 +481,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
       const payload = (await resp.json().catch(() => null)) as HotPatchResponse | null;
       if (!payload || payload.success === false) return;
       const normalized = normalizeHotPatch(payload.data, payload.message);
-      if (!normalized || hotPatchRef.current) return;
+      if (!normalized || (!force && hotPatchRef.current)) return;
       if (normalized.stage === 'applied' && normalized.needsRestart !== false) {
         applyHotPatchState(normalized);
       } else if (normalized.effectiveVersion) {
@@ -432,9 +496,152 @@ export const MandatoryUpdateGuard: React.FC = () => {
     }
   }, [applyHotPatchState]);
 
+  /**
+   * 热补丁「立即重启」：优先桌面壳真重启整个软件（relaunch）。
+   * 旧桌面壳没有 appRestart 通道时走可热更的后端自重启：补丁生效实际只需
+   * 后端重启（overlay 加载）+ 前端刷新。后端退出后桌面壳看门狗同端口拉起，
+   * 前端轮询 health：先确认断开、再确认恢复，然后自动刷新页面。
+   * 任一步失败明示手动重启，绝不假装已重启。
+   */
+  const handleRestartApp = useCallback(() => {
+    if (restarting) return;
+    const shell = getUpdaterShell();
+    if (!shell?.appRestart) {
+      // 先开预期重启窗：后端按计划退出到看门狗拉起之间 health 必然探不通，
+      // 全局心跳/请求报错不许把这次瞬断弹成「无法连接到后端服务」
+      beginExpectedBackendRestart(90_000);
+      setRestarting(true);
+      void (async () => {
+        try {
+          const resp = await fetch('/api/settings/update/restart-backend', { method: 'POST' });
+          const data = await resp.json().catch(() => null);
+          if (!resp.ok || !data?.success) {
+            throw new Error(data?.message || '后端重启请求失败');
+          }
+          message.info('正在重启，恢复后自动刷新…');
+          const deadline = Date.now() + 90_000;
+          let sawDown = false;
+          while (Date.now() < deadline) {
+            await new Promise((r) => window.setTimeout(r, 1000));
+            try {
+              const h = await fetch('/api/health', { cache: 'no-store' });
+              if (h.ok && sawDown) {
+                window.location.reload();
+                return;
+              }
+              if (!h.ok) sawDown = true;
+            } catch {
+              sawDown = true;
+            }
+          }
+          endExpectedBackendRestart();
+          setRestarting(false);
+          message.warning('后端重启超时，请手动重启：托盘图标右键「退出梨白」后再打开');
+        } catch (err) {
+          console.warn('[AutoUpdate] 后端自重启失败:', err);
+          endExpectedBackendRestart();
+          setRestarting(false);
+          message.warning('一键重启失败，请手动重启：托盘图标右键「退出梨白」后再打开');
+        }
+      })();
+      return;
+    }
+    beginExpectedBackendRestart(25_000);
+    setRestarting(true);
+    const clearRestartFallback = () => {
+      if (restartFallbackTimerRef.current !== null) {
+        window.clearTimeout(restartFallbackTimerRef.current);
+        restartFallbackTimerRef.current = null;
+      }
+    };
+    clearRestartFallback();
+    void Promise.resolve(shell.appRestart())
+      .then((res) => {
+        if (res && !res.ok) {
+          clearRestartFallback();
+          endExpectedBackendRestart();
+          setRestarting(false);
+          message.warning(friendlyUpdateError(res.error, '重启失败，请手动重启软件'));
+        }
+      })
+      .catch((err) => {
+        console.warn('[AutoUpdate] 立即重启异常:', err);
+        clearRestartFallback();
+        endExpectedBackendRestart();
+        setRestarting(false);
+        message.warning('重启失败，请手动重启软件');
+      });
+    // 真重启几秒内进程就退了；20 秒还活着说明没重启成，别卡在「正在重启」
+    restartFallbackTimerRef.current = window.setTimeout(() => {
+      restartFallbackTimerRef.current = null;
+      endExpectedBackendRestart();
+      setRestarting(false);
+      message.warning('软件未重启，请手动重启：托盘图标右键「退出梨白」后再打开');
+    }, 20_000);
+  }, [message, restarting]);
+
+  /** 整包「立即重启安装」：quitAndInstall 静默安装并自动重开新版 */
+  const handleInstallUpdate = useCallback(() => {
+    if (installing) return;
+    beginExpectedBackendRestart(25_000);
+    setInstalling(true);
+    const clearInstallFallback = () => {
+      if (installFallbackTimerRef.current !== null) {
+        window.clearTimeout(installFallbackTimerRef.current);
+        installFallbackTimerRef.current = null;
+      }
+    };
+    clearInstallFallback();
+    void Promise.resolve(getUpdaterShell()?.updaterInstall?.())
+      .then((res) => {
+        if (res && !res.ok) {
+          clearInstallFallback();
+          endExpectedBackendRestart();
+          setInstalling(false);
+          message.warning(friendlyUpdateError(res.error, '启动安装失败，请稍后重试'));
+        }
+      })
+      .catch((err) => {
+        console.warn('[AutoUpdate] 启动安装异常:', err);
+        clearInstallFallback();
+        endExpectedBackendRestart();
+        setInstalling(false);
+        message.warning('启动安装失败，请稍后重试');
+      });
+    installFallbackTimerRef.current = window.setTimeout(() => {
+      installFallbackTimerRef.current = null;
+      endExpectedBackendRestart();
+      setInstalling(false);
+      message.warning('重启安装未启动，软件未重启，请重试');
+    }, 20_000);
+  }, [installing, message]);
+
+  /** 顶栏发现整包新版后一键下载（此前顶栏只转圈假装下载，须去设置页点下载） */
+  const handleDownloadUpdate = useCallback(() => {
+    if (downloadingRequested) return;
+    setDownloadingRequested(true);
+    void Promise.resolve(getUpdaterShell()?.updaterDownload?.())
+      .then((res) => {
+        if (res && !res.ok) {
+          setDownloadingRequested(false);
+          message.warning(friendlyUpdateError(res.error, '下载更新失败，请稍后重试'));
+        }
+      })
+      .catch((err) => {
+        console.warn('[AutoUpdate] 启动下载异常:', err);
+        setDownloadingRequested(false);
+        message.warning('下载更新失败，请稍后重试');
+      });
+  }, [downloadingRequested, message]);
+
   const triggerCheck = useCallback(async (manual = false) => {
     const shell = getUpdaterShell();
     if (!shell?.updaterCheck) return;
+    if (checkingRef.current) {
+      // 已有检查在跑不重复请求；手动点击只升级为手动，照样给结果反馈
+      if (manual) manualCheckRef.current = true;
+      return;
+    }
     if (!manual) {
       const curStage = stageRef.current;
       // 2026-12-09：已下载但还没重启时也要继续检查——期间可能又发了新版本，
@@ -445,6 +652,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
       }
       lastAutoCheckAtRef.current = Date.now();
     }
+    checkingRef.current = true;
     manualCheckRef.current = manual;
     if (manual) {
       stageRef.current = 'checking';
@@ -453,26 +661,38 @@ export const MandatoryUpdateGuard: React.FC = () => {
     try {
       const res = await shell.updaterCheck();
       if (res && !res.ok) {
+        const wasManual = manualCheckRef.current || manual;
         manualCheckRef.current = false;
         const errMsg = friendlyUpdateError(res.error, '检查更新失败，请稍后重试');
+        recordCheckOutcome(false, 'whole', errMsg, hotPatchRef.current?.effectiveVersion);
         const nextStage: UpdaterStatusPayload['stage'] = hasUpdateRef.current ? 'error' : 'idle';
         stageRef.current = nextStage;
         setStatus(hasUpdateRef.current ? { stage: 'error', message: errMsg } : { stage: 'idle' });
-        if (manual) {
+        // P1-2 修复：整包检查失败（未发现整包新版）时降级继续查补丁，不被整包通道连带堵死
+        if (!hasUpdateRef.current) {
+          void checkHotPatch(wasManual);
+        } else if (wasManual) {
           message.warning(errMsg);
         }
       }
     } catch (err) {
       console.warn('[AutoUpdate] 检查更新调用异常:', err);
+      const wasManual = manualCheckRef.current || manual;
       manualCheckRef.current = false;
+      recordCheckOutcome(false, 'whole', '检查更新失败，请稍后重试', hotPatchRef.current?.effectiveVersion);
       const nextStage: UpdaterStatusPayload['stage'] = hasUpdateRef.current ? 'error' : 'idle';
       stageRef.current = nextStage;
       setStatus(hasUpdateRef.current ? { stage: 'error', message: '检查更新失败，请稍后重试' } : { stage: 'idle' });
-      if (manual) {
+      if (!hasUpdateRef.current) {
+        void checkHotPatch(wasManual);
+      } else if (wasManual) {
         message.warning('检查更新失败，请稍后重试');
       }
+    } finally {
+      checkingRef.current = false;
+      setLastCheckedAt(Date.now());
     }
-  }, [message]);
+  }, [message, checkHotPatch, recordCheckOutcome]);
 
   useEffect(() => {
     const shell = getUpdaterShell();
@@ -485,7 +705,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
 
     const handleResumeCheck = () => {
       if (cancelled || document.hidden) return;
-      if (Date.now() - lastAutoCheckAtRef.current < 60 * 1000) return;
+      if (Date.now() - lastAutoCheckAtRef.current < 5 * 60 * 1000) return;
       void triggerCheck(false);
     };
 
@@ -538,9 +758,16 @@ export const MandatoryUpdateGuard: React.FC = () => {
             friendlyUpdateError(payload.message, '上次自动更新未能完成，请点击重试重新安装'),
             6,
           );
-        } else if (manualCheckRef.current) {
+        } else {
+          const wasManual = manualCheckRef.current;
           manualCheckRef.current = false;
-          message.warning('检查更新失败，请稍后重试');
+          const errMsg = friendlyUpdateError(payload.message, '检查更新失败，请稍后重试');
+          recordCheckOutcome(false, 'whole', errMsg, hotPatchRef.current?.effectiveVersion);
+          if (!hasUpdateRef.current) {
+            void checkHotPatch(wasManual);
+          } else if (wasManual) {
+            message.warning(errMsg);
+          }
         }
       }
     });
@@ -555,15 +782,14 @@ export const MandatoryUpdateGuard: React.FC = () => {
         setIsPackaged(true);
         // 先读补丁状态：上次已应用待重启的补丁立刻在顶栏明示，不等整包检查
         void fetchHotStatus();
-        bootTimer = window.setTimeout(() => {
-          void triggerCheck(false);
-        }, 2000);
-        // 每 2 分钟静默轮询 + 窗口切回前台（60s 冷却）自动检测，发现新版由 electron-updater 立即后台下载
+        // 打开软件立刻查（不再等 2 秒），尽快知道有没有更新
+        void triggerCheck(false);
+        // 每 15 分钟静默轮询（此前 2 分钟一次、每轮并发探 5 节点，请求过密）+ 切回前台 5 分钟冷却
         pollTimer = window.setInterval(() => {
           if (!document.hidden) {
             void triggerCheck(false);
           }
-        }, 2 * 60 * 1000);
+        }, 15 * 60 * 1000);
         window.addEventListener('focus', handleResumeCheck);
         document.addEventListener('visibilitychange', handleResumeCheck);
         listenersAttached = true;
@@ -572,17 +798,33 @@ export const MandatoryUpdateGuard: React.FC = () => {
       console.warn('[AutoUpdate] 读取应用信息失败:', err);
     });
 
+    const handleExternalHotPatchUpdate = () => {
+      if (!cancelled) {
+        void fetchHotStatus(true);
+      }
+    };
+    window.addEventListener(HOTPATCH_UPDATED_EVENT, handleExternalHotPatchUpdate);
+
     return () => {
       cancelled = true;
       unsub?.();
+      window.removeEventListener(HOTPATCH_UPDATED_EVENT, handleExternalHotPatchUpdate);
       if (bootTimer !== null) window.clearTimeout(bootTimer);
       if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (restartFallbackTimerRef.current !== null) {
+        window.clearTimeout(restartFallbackTimerRef.current);
+        restartFallbackTimerRef.current = null;
+      }
+      if (installFallbackTimerRef.current !== null) {
+        window.clearTimeout(installFallbackTimerRef.current);
+        installFallbackTimerRef.current = null;
+      }
       if (listenersAttached) {
         window.removeEventListener('focus', handleResumeCheck);
         document.removeEventListener('visibilitychange', handleResumeCheck);
       }
     };
-  }, [triggerCheck, fetchReleaseMeta, fetchHotStatus, checkHotPatch, message]);
+  }, [triggerCheck, fetchReleaseMeta, fetchHotStatus, checkHotPatch, recordCheckOutcome, message]);
 
   if (!isPackaged) {
     return null;
@@ -595,7 +837,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
     const isChecking = status.stage === 'checking' || hotChecking;
     const hotVersionLabel = hotPatch?.version ? formatPatchVersion(hotPatch.version) : '';
 
-    const hotPopover = (title: string, footer: string) => (
+    const hotPopover = (title: string, footer: string, actions?: React.ReactNode) => (
       <div style={{ width: 316, maxWidth: '80vw' }}>
         <div
           style={{
@@ -625,6 +867,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
         >
           {footer}
         </div>
+        {actions}
       </div>
     );
 
@@ -644,26 +887,93 @@ export const MandatoryUpdateGuard: React.FC = () => {
       transition: 'opacity 150ms ease, transform 120ms ease',
     };
 
-    // 0a. 补丁已应用、重启生效：悬停看版本号与更新说明，点击只提示、不强制重启
+    // 0a. 补丁已应用、重启生效：点击弹出说明，「立即重启」真重启整个软件，「稍后」继续写作，
+    //     并保留「重新检查更新」入口，避免待重启胶囊占用顶栏后无法手动检查新版本/新补丁。
     if (hotPatch?.stage === 'applied' && hotPatch.needsRestart !== false) {
+      const restartFooter = lastAutoError
+        ? `重启软件后生效。上次自动检查失败（${formatClockHHMM(lastAutoError.at)}）：${lastAutoError.message}`
+        : '重启软件后生效。点「立即重启」马上重开软件；选「稍后」可继续写作，方便时再重启';
+      const restartActions = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 }}>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              disabled={restarting}
+              onClick={handleRestartApp}
+              style={{
+                flex: 1,
+                height: 30,
+                borderRadius: 8,
+                border: 'none',
+                background: 'var(--ds-success)',
+                color: 'var(--ds-text-inverse)',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: restarting ? 'wait' : 'pointer',
+                opacity: restarting ? 0.8 : 1,
+              }}
+            >
+              {restarting ? '正在重启...' : '立即重启'}
+            </button>
+            <button
+              type="button"
+              disabled={restarting}
+              onClick={() => setHotPopoverOpen(false)}
+              style={{
+                flex: 1,
+                height: 30,
+                borderRadius: 8,
+                border: '1px solid var(--ds-border)',
+                background: 'var(--ds-surface)',
+                color: 'var(--ds-text-secondary)',
+                fontSize: 13,
+                cursor: restarting ? 'wait' : 'pointer',
+              }}
+            >
+              稍后
+            </button>
+          </div>
+          <button
+            type="button"
+            disabled={restarting || isChecking}
+            onClick={() => {
+              setHotPopoverOpen(false);
+              void triggerCheck(true);
+            }}
+            style={{
+              width: '100%',
+              height: 28,
+              borderRadius: 8,
+              border: '1px solid var(--ds-border)',
+              background: 'transparent',
+              color: 'var(--ds-text-secondary)',
+              fontSize: 12,
+              cursor: restarting || isChecking ? 'wait' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+            }}
+          >
+            {isChecking ? <SyncOutlined spin style={{ fontSize: 11 }} /> : <ReloadOutlined style={{ fontSize: 11 }} />}
+            <span>{isChecking ? '正在检查更新...' : '重新检查更新'}</span>
+          </button>
+        </div>
+      );
       return (
         <Popover
           content={hotPopover(
             hotVersionLabel ? `补丁 ${hotVersionLabel} 已应用` : '补丁已应用',
-            '重启软件后生效。不会强制重启，可继续写作，方便时再重启即可',
+            restartFooter,
+            restartActions,
           )}
-          trigger="hover"
+          trigger="click"
+          open={hotPopoverOpen}
+          onOpenChange={setHotPopoverOpen}
           placement="bottomRight"
-          mouseEnterDelay={0.12}
-          mouseLeaveDelay={0.2}
         >
           <button
             type="button"
-            onClick={() => {
-              message.success(
-                `补丁${hotVersionLabel ? ` ${hotVersionLabel}` : ''}已应用，重启软件后生效（不会强制重启）`,
-              );
-            }}
             style={{
               ...hotCapsuleStyle,
               border: '1px solid var(--ds-success-border)',
@@ -672,7 +982,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
               cursor: 'pointer',
             }}
           >
-            补丁已应用 · 重启生效
+            {restarting ? '正在重启...' : '补丁已应用 · 立即重启'}
           </button>
         </Popover>
       );
@@ -742,18 +1052,22 @@ export const MandatoryUpdateGuard: React.FC = () => {
       );
     }
 
-    // 0d. 无补丁动态：常驻检查更新图标；悬停提示带上补丁生效版本 / 不兼容说明
+    // 0d. 无补丁动态：常驻检查更新图标；悬停提示带上补丁生效版本 / 不兼容说明 / 最近自动检查失败原因
     const patchNote =
       hotPatch?.stage === 'incompatible'
         ? `；${hotPatch.message || '补丁与当前版本不兼容，已跳过'}`
         : hotPatch?.effectiveVersion && hotPatch.effectiveVersion !== currentVersion
           ? `，补丁 ${formatPatchVersion(hotPatch.effectiveVersion)}`
           : '';
+    const autoErrorNote = lastAutoError
+      ? `；上次自动检查失败（${formatClockHHMM(lastAutoError.at)}）：${lastAutoError.message}，点击重试`
+      : '';
+    const showAutoFailDot = !isChecking && Boolean(lastAutoError && lastAutoError.failCount >= 2);
     const idleTip = isChecking
       ? hotChecking && status.stage !== 'checking'
         ? '正在检查补丁...'
         : '正在检查更新...'
-      : `检查更新（当前 v${currentVersion}${patchNote}）`;
+      : `检查更新（当前 v${currentVersion}${patchNote}${lastCheckedAt ? `，上次检查 ${formatClockHHMM(lastCheckedAt)}` : ''}${autoErrorNote}）`;
     return (
       <Tooltip title={idleTip} placement="bottomRight" mouseEnterDelay={0.35}>
         <button
@@ -762,11 +1076,26 @@ export const MandatoryUpdateGuard: React.FC = () => {
           disabled={isChecking}
           onClick={() => void triggerCheck(true)}
           aria-label={idleTip}
+          style={{ position: 'relative' }}
         >
           {isChecking ? (
             <SyncOutlined spin style={{ fontSize: 15 }} />
           ) : (
             <CloudDownloadOutlined style={{ fontSize: 16 }} />
+          )}
+          {showAutoFailDot && (
+            <span
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: 4,
+                right: 4,
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: 'var(--ds-warning)',
+              }}
+            />
           )}
         </button>
       </Tooltip>
@@ -776,7 +1105,8 @@ export const MandatoryUpdateGuard: React.FC = () => {
   const isDownloaded = status.stage === 'downloaded';
   const isError = status.stage === 'error';
 
-  // 1. 下载完成：绿色「更新」胶囊，鼠标悬停展示更新日志，点击立即重启安装（不点则退出时自动安装）
+  // 1. 下载完成：绿色「立即重启更新」胶囊，点击弹出更新日志，
+  //    「立即重启安装」装完自动重开；「稍后」托盘退出时静默安装不重开（明示）
   if (isDownloaded) {
     const dateLabel = formatZhDate(releaseDate);
     const popoverContent = (
@@ -815,7 +1145,45 @@ export const MandatoryUpdateGuard: React.FC = () => {
             color: 'var(--ds-text-tertiary)',
           }}
         >
-          点击「更新」立即静默重启安装，或退出软件时自动安装（下次打开即为新版）
+          点「立即重启安装」马上装并自动重开新版；选「稍后」则在托盘真正退出时静默安装、不会自动重开（关窗口进托盘不会安装）
+        </div>
+        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+          <button
+            type="button"
+            disabled={installing}
+            onClick={handleInstallUpdate}
+            style={{
+              flex: 1,
+              height: 30,
+              borderRadius: 8,
+              border: 'none',
+              background: 'var(--ds-success)',
+              color: 'var(--ds-text-inverse)',
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: installing ? 'wait' : 'pointer',
+              opacity: installing ? 0.8 : 1,
+            }}
+          >
+            {installing ? '正在重启...' : '立即重启安装'}
+          </button>
+          <button
+            type="button"
+            disabled={installing}
+            onClick={() => setUpdatePopoverOpen(false)}
+            style={{
+              flex: 1,
+              height: 30,
+              borderRadius: 8,
+              border: '1px solid var(--ds-border)',
+              background: 'var(--ds-surface)',
+              color: 'var(--ds-text-secondary)',
+              fontSize: 13,
+              cursor: installing ? 'wait' : 'pointer',
+            }}
+          >
+            稍后
+          </button>
         </div>
       </div>
     );
@@ -823,30 +1191,13 @@ export const MandatoryUpdateGuard: React.FC = () => {
     return (
       <Popover
         content={popoverContent}
-        trigger="hover"
+        trigger="click"
+        open={updatePopoverOpen}
+        onOpenChange={setUpdatePopoverOpen}
         placement="bottomRight"
-        mouseEnterDelay={0.12}
-        mouseLeaveDelay={0.2}
       >
         <button
           type="button"
-          disabled={installing}
-          onClick={() => {
-            if (installing) return;
-            setInstalling(true);
-            void Promise.resolve(getUpdaterShell()?.updaterInstall?.())
-              .then((res) => {
-                if (res && !res.ok) {
-                  setInstalling(false);
-                  message.warning(friendlyUpdateError(res.error, '启动安装失败，请稍后重试'));
-                }
-              })
-              .catch((err) => {
-                console.warn('[AutoUpdate] 启动安装异常:', err);
-                setInstalling(false);
-                message.warning('启动安装失败，请稍后重试');
-              });
-          }}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -866,7 +1217,7 @@ export const MandatoryUpdateGuard: React.FC = () => {
             transition: 'opacity 150ms ease, transform 120ms ease',
           }}
         >
-          {installing ? '正在重启...' : '更新'}
+          {installing ? '正在重启...' : '立即重启更新'}
         </button>
       </Popover>
     );
@@ -915,10 +1266,38 @@ export const MandatoryUpdateGuard: React.FC = () => {
     );
   }
 
-  // 3. 正在后台自动下载：绿色旋转进度圆点，鼠标悬停显示「正在下载更新... X.XMB / Y.YMB」
+  // 3a. 发现整包新版但尚未下载：顶栏直接一键下载（此前只转圈假装下载中，
+  //     实际 autoDownload 关闭、不去设置页点下载永远下不完）
+  if (status.stage === 'available') {
+    const tip = latestVersion ? `发现新版本 v${latestVersion}，点击立即下载` : '发现新版本，点击立即下载';
+    return (
+      <Tooltip title={tip} placement="bottomRight">
+        <button
+          type="button"
+          disabled={downloadingRequested}
+          onClick={handleDownloadUpdate}
+          aria-label={tip}
+          style={{
+            display: 'inline-flex', alignItems: 'center', gap: 4, height: 22,
+            padding: '0 10px', borderRadius: 999, border: 'none',
+            background: 'var(--ds-success)', color: 'var(--ds-text-inverse)',
+            fontSize: 12, fontWeight: 600, lineHeight: 1, whiteSpace: 'nowrap',
+            cursor: downloadingRequested ? 'wait' : 'pointer',
+            opacity: downloadingRequested ? 0.8 : 1,
+          }}
+        >
+          {downloadingRequested ? <LoadingOutlined spin /> : <CloudDownloadOutlined />}
+          <span>{downloadingRequested ? '正在启动下载...' : `新版本${latestVersion ? ` v${latestVersion}` : ''} · 立即下载`}</span>
+        </button>
+      </Tooltip>
+    );
+  }
+
+  // 3b. 正在下载：胶囊直接显示百分比（此前只有悬停才看得到 MB 数）
+  const percent = Math.min(100, Math.max(0, Math.round(status.percent ?? 0)));
   const progressTip =
     status.total && status.total > 0
-      ? `正在下载更新... ${formatMB(status.transferred)} / ${formatMB(status.total)}`
+      ? `正在下载更新 ${percent}%（${formatMB(status.transferred)} / ${formatMB(status.total)}）`
       : latestVersion
         ? `正在下载更新 v${latestVersion}...`
         : '正在下载更新...';
@@ -929,22 +1308,15 @@ export const MandatoryUpdateGuard: React.FC = () => {
         type="button"
         aria-label={progressTip}
         style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: 22,
-          height: 22,
-          padding: 0,
-          borderRadius: '50%',
-          border: 'none',
-          background: 'var(--ds-success)',
-          color: 'var(--ds-text-inverse)',
-          fontSize: 12,
-          cursor: 'default',
-          flexShrink: 0,
+          display: 'inline-flex', alignItems: 'center', gap: 4, height: 22,
+          padding: '0 10px', borderRadius: 999, border: 'none',
+          background: 'var(--ds-success)', color: 'var(--ds-text-inverse)',
+          fontSize: 12, fontWeight: 600, lineHeight: 1, whiteSpace: 'nowrap',
+          cursor: 'default', flexShrink: 0,
         }}
       >
         <LoadingOutlined spin />
+        <span>下载更新 {percent}%</span>
       </button>
     </Tooltip>
   );

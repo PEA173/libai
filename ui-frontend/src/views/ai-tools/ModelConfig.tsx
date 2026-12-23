@@ -1769,6 +1769,8 @@ export default function ModelConfig() {
                   key={group.provider}
                   ref={isFirstOfLetter ? (el) => { providerCardRefs.current[groupLetter] = el; } : undefined}
                   data-provider-letter={groupLetter}
+                  // 帧率：屏外供应商卡跳过布局/绘制，滚动与静置都不为屏外列表买单
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 360px' }}
                 >
                 <Card
                   data-testid="provider-group"

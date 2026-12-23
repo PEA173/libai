@@ -361,6 +361,40 @@ def check_excluded_content(text: str) -> list[dict]:
             for kw, fix in _EXCLUDED_HITS.items() if kw in (text or "")]
 
 
+
+# 三处续看点（合同4.23）：选题/脑洞阶段强制问清，机械查只判标注有无与是否答出具体内容
+_RETENTION_POINTS = [
+    ("开篇钩", ("开篇钩", "开篇续看点", "开篇续看")),
+    ("中段追更点", ("中段追更点", "中段续看点", "中段续看")),
+    ("结尾回收", ("结尾回收", "结局回收", "结尾续看点")),
+]
+_RETENTION_EMPTY = ("待定", "暂无", "未定", "以后再说", "精彩", "好看", "吸引人")
+
+def retention_point_missing(text: str) -> list[str]:
+    """返回未答出的续看点名：无标注、或标注后只有空话/过短都算没答出，不假过。"""
+    t = text or ""
+    missing = []
+    for name, labels in _RETENTION_POINTS:
+        answered = False
+        for lab in labels:
+            idx = t.find(lab)
+            while idx >= 0:
+                tail = t[idx + len(lab): idx + len(lab) + 80]
+                tail = tail.split("\n")[0].strip(" ：:—-|·")
+                # 去掉同行后续标注，避免拿下一项内容充数
+                for other in ("开篇钩", "中段追更", "结尾回收", "结局回收"):
+                    if other in tail:
+                        tail = tail.split(other)[0].strip(" ：:—-|·；;")
+                if len(tail) >= 6 and not any(w == tail or tail.startswith(w) for w in _RETENTION_EMPTY):
+                    answered = True
+                    break
+                idx = t.find(lab, idx + len(lab))
+            if answered:
+                break
+        if not answered:
+            missing.append(name)
+    return missing
+
 _BRAINHOLE_MODULES = ["脑洞核心元素拆解", "适配赛道", "世界背景设定", "故事基础设定",
                       "主角完整设定", "主角核心目标", "开篇设计", "故事整体发展方向", "单元剧"]
 _OUTDATED_OPENINGS = ["退婚流", "测天赋", "被踢出宗门", "被踢出队伍", "濒死获机缘", "废柴逆袭", "失忆开局", "失忆醒来"]
@@ -465,6 +499,10 @@ def check_brainhole_framework(text: str) -> list[dict]:
     if "适配赛道" in t and not any(k in t for k in ("平台适配", "适配", "选站")):
         issues.append(_issue("P2", "赛道平台适配(4.20)", "适配赛道未见平台适配判断",
                              "先查赛道题材切入与平台是否适配，错位先给换站/换切入，不只劝努力"))
+    miss_r = retention_point_missing(t)
+    if miss_r:
+        issues.append(_issue("P1", "三处续看点(4.23)", f"未答出：{'、'.join(miss_r)}",
+                             "选题须逐项答清：开篇钩（读者为何点开读下去）/中段追更点（中段靠什么追更）/结尾回收（结尾回收什么承诺），每项写具体场面或承诺，答不出明示不假过"))
     unit_fields = [f for f in ("场景", "冲突", "行动", "结局") if f not in t]
     if "单元剧" in t and unit_fields:
         issues.append(_issue("P2", "单元五格(4.13)", f"单元剧缺字段：{'、'.join(unit_fields)}",

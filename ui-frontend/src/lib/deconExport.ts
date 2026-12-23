@@ -1,7 +1,7 @@
 /**
  * deconExport —— 拆书详情导出：文档模型（blocks）+ TXT / Markdown / HTML 三格式渲染
  *
- * 与详情抽屉「所见即所导」：数据源就是 RankingSourceLink 用的同一份 cov / genes，
+ * 与扫榜拆书结果弹窗「所见即所导」：数据源就是结果弹窗同一份 cov / genes，
  * 字段口径（axios camelCase 与后端 snake_case 双格式）与 buildDeconDetail 保持一致；
  * 知识资产一节复用 deconAssets 的 extractDeconAssets / styleReadout，不另起一套口径。
  *
@@ -799,4 +799,153 @@ ${body.join('\n')}
 </body>
 </html>
 `;
+}
+
+// ============================================================
+// 拆书包（合同 4.23 文件组织）：索引+范围清单 / 总报告 / 黄金三章 /
+// 剧情节奏 / 人物设定 / 文风分离，章纲约 150 章一卷，番外单列。
+// 单一入口仍是原导出弹窗；数据源与单文件导出同一份 blocks，不另起口径。
+// ============================================================
+
+export interface DeconBundleFile { filename: string; content: string }
+export const DECON_VOLUME_CHAPTERS = 150;
+
+type Section = { title: string; blocks: DeconDocBlock[] };
+
+function splitSections(blocks: DeconDocBlock[]): Section[] {
+  const out: Section[] = [{ title: '', blocks: [] }];
+  for (const b of blocks) {
+    if (b.type === 'h2') out.push({ title: b.text, blocks: [b] });
+    else out[out.length - 1].blocks.push(b);
+  }
+  return out;
+}
+
+/** 取 h3 子节（标题含任一关键词）连同其下内容，直到下一个 h2/h3 */
+function pickSubsections(blocks: DeconDocBlock[], keywords: string[]): DeconDocBlock[] {
+  const out: DeconDocBlock[] = [];
+  let taking = false;
+  for (const b of blocks) {
+    if (b.type === 'h2') { taking = false; continue; }
+    if (b.type === 'h3') taking = keywords.some((k) => b.text.includes(k));
+    if (taking) out.push(b);
+  }
+  return out;
+}
+
+const chapterNoOf = (text: string): number => {
+  const m = text.match(/第\s*(\d+)\s*章/);
+  return m ? Number(m[1]) : 0;
+};
+const isExtra = (text: string) => /番外|外传|后记|尾声篇/.test(text);
+
+export function buildDeconExportBundle(
+  input: DeconExportInput,
+  format: DeconExportFormat,
+): DeconBundleFile[] {
+  const blocks = buildDeconExportBlocks(input);
+  const sections = splitSections(blocks);
+  const head = sections[0].blocks;
+  const byMark = (mark: string) => sections.find((x) => x.title.includes(mark))?.blocks || [];
+  const report = byMark('全书商业拆解');
+  const opening = byMark('开篇精拆');
+  const outlines = byMark('逐段章纲');
+  const assets = byMark('知识资产');
+  const appendix = sections.filter((x) => x.title.includes('附')).flatMap((x) => x.blocks);
+  const ext = format;
+  const files: { name: string; blocks: DeconDocBlock[]; scope: string }[] = [];
+  const push = (name: string, blks: DeconDocBlock[], scope: string) => {
+    if (blks.some((b) => b.type !== 'h1' && b.type !== 'meta')) files.push({ name, blocks: blks, scope });
+  };
+
+  // 01 总报告：商业拆解整节
+  push(`01_总报告.${ext}`, [...head, ...report], '题材赛道/一句话主线/金手指/爽点公式/可复用手法等全书结论');
+  // 02 黄金三章：开篇精拆只取前三章（第 4-5 章在总报告口径外，索引明示）
+  const golden: DeconDocBlock[] = [];
+  let takeGolden = true;
+  for (const b of opening) {
+    if (b.type === 'h3') takeGolden = chapterNoOf(b.text) >= 1 && chapterNoOf(b.text) <= 3;
+    if (b.type === 'h2' || takeGolden) golden.push(b);
+  }
+  push(`02_黄金三章.${ext}`,
+    [{ type: 'h1', text: `《${input.title || '未命名'}》黄金三章` },
+     { type: 'meta', text: '开篇精拆前三章；第 4-5 章精拆未单独成文件，见逐章章纲对应章。' },
+     ...golden.filter((b) => b.type !== 'h2')],
+    '开篇前三章逐章钩子/冲突/爽点/章末卡点');
+  // 03 剧情节奏：爽点公式+节奏规律（总报告内）+ 剧情事件卡/伏笔台账（知识资产内）
+  const rhythmKv = report.filter(
+    (b) => (b.type === 'kv' && /节奏|机械统计|高频情绪/.test(b.k)));
+  push(`03_剧情节奏.${ext}`,
+    [{ type: 'h1', text: `《${input.title || '未命名'}》剧情节奏` },
+     ...pickSubsections(report, ['爽点公式']), ...rhythmKv,
+     ...pickSubsections(assets, ['剧情事件卡', '伏笔台账'])],
+    '爽点公式/间隔统计/节奏规律/剧情事件卡/伏笔台账');
+  // 04 人物设定：人设卡 + 轨迹/关系网/实体/势力
+  push(`04_人物设定.${ext}`,
+    [{ type: 'h1', text: `《${input.title || '未命名'}》人物设定` },
+     ...pickSubsections(report, ['人设卡']),
+     ...pickSubsections(assets, ['角色出场轨迹', '关系网', '实体图谱', '势力格局', '世界观体系'])],
+    '人设卡/出场轨迹/关系网/实体/势力/世界观');
+  // 05 文风：作者风格卡 + 文风量化与样本
+  push(`05_文风.${ext}`,
+    [{ type: 'h1', text: `《${input.title || '未命名'}》文风` },
+     ...pickSubsections(report, ['作者风格卡']),
+     ...pickSubsections(assets, ['文风与原文样本', '恶趣味'])],
+    '作者风格卡/文风量化/原文样本（样本为拆书摘录，非源书全文）');
+
+  // 章纲分卷：按章号约 150 章一卷，番外单列；无章号的归入其所在卷末尾
+  type Chap = { no: number; extra: boolean; blocks: DeconDocBlock[] };
+  const chaps: Chap[] = [];
+  let cur: Chap | null = null;
+  for (const b of outlines) {
+    if (b.type === 'h4') {
+      cur = { no: chapterNoOf(b.text), extra: isExtra(b.text), blocks: [b] };
+      chaps.push(cur);
+    } else if (cur && b.type !== 'h2' && b.type !== 'h3') cur.blocks.push(b);
+  }
+  const main = chaps.filter((c) => !c.extra);
+  const extras = chaps.filter((c) => c.extra);
+  const maxNo = main.reduce((m, c) => Math.max(m, c.no), 0);
+  const volCount = Math.max(1, Math.ceil((maxNo || main.length) / DECON_VOLUME_CHAPTERS));
+  for (let v = 0; v < volCount; v++) {
+    const lo = v * DECON_VOLUME_CHAPTERS + 1;
+    const hi = (v + 1) * DECON_VOLUME_CHAPTERS;
+    const inVol = main.filter((c) => (c.no ? c.no >= lo && c.no <= hi : v === volCount - 1));
+    if (!inVol.length) continue;
+    push(`章纲_第${String(v + 1).padStart(2, '0')}卷_第${lo}-${hi}章.${ext}`,
+      [{ type: 'h1', text: `《${input.title || '未命名'}》逐章章纲 第 ${lo}-${hi} 章` },
+       { type: 'meta', text: `本卷 ${inVol.length} 章章纲（约 ${DECON_VOLUME_CHAPTERS} 章一卷）。` },
+       ...inVol.flatMap((c) => c.blocks)],
+      `第 ${lo}-${hi} 章逐章章纲（本卷实际 ${inVol.length} 章）`);
+  }
+  if (extras.length) {
+    push(`章纲_番外.${ext}`,
+      [{ type: 'h1', text: `《${input.title || '未命名'}》番外章纲` },
+       { type: 'meta', text: `番外/外传共 ${extras.length} 章，单列不混入正文章纲卷。` },
+       ...extras.flatMap((c) => c.blocks)],
+      `番外/外传 ${extras.length} 章章纲`);
+  }
+  if (appendix.length) push(`附_拆书过程日志.${ext}`, appendix, '拆书过程日志（可选附带）');
+
+  // 00 索引 + 范围清单：含什么/不含什么明示，缺项不凑数
+  const cov = (input.cov || {}) as Record<string, unknown>;
+  const degraded: string[] = Array.isArray(cov.degraded) ? (cov.degraded as unknown[]).map(String) : [];
+  const indexBlocks: DeconDocBlock[] = [
+    { type: 'h1', text: `《${input.title || '未命名'}》拆书包索引` },
+    { type: 'meta', text: `导出时间：${nowText()}｜共 ${files.length + 1} 个文件` },
+    { type: 'h2', text: '文件清单' },
+    { type: 'li', text: `00_索引与范围清单.${ext}：本文件` },
+    ...files.map((f) => ({ type: 'li' as const, text: `${f.name}：${f.scope}` })),
+    { type: 'h2', text: '范围清单' },
+    { type: 'kv', k: '包含', v: '拆书结论与章纲：总报告、黄金三章、剧情节奏、人物设定、文风、逐章章纲（约150章一卷）、番外章纲（如有）' },
+    { type: 'kv', k: '不包含', v: '源书全文、拆书缓存与中间数据、未拆章节的正文；文风样本仅为拆书摘录片段' },
+    { type: 'kv', k: '章纲覆盖', v: `正文 ${main.length} 章${maxNo ? `（最大章号 ${maxNo}）` : ''}，番外 ${extras.length} 章` },
+    ...(degraded.length
+      ? [{ type: 'kv' as const, k: '降级/缺项', v: degraded.join('；') }]
+      : [{ type: 'kv' as const, k: '降级/缺项', v: '无记录' }]),
+  ];
+  return [
+    { filename: `00_索引与范围清单.${ext}`, content: renderDeconDoc(indexBlocks, format) },
+    ...files.map((f) => ({ filename: f.name, content: renderDeconDoc(f.blocks, format) })),
+  ];
 }

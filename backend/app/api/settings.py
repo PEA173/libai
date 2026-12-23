@@ -1133,6 +1133,31 @@ async def hot_patch_check(req: HotPatchCheckRequest):
             "message": data.get("message") or ""}
 
 
+@router.post("/api/settings/update/restart-backend")
+async def restart_backend_for_hot_patch(request: Request):
+    """补丁已应用后点击重启：后端优雅退出，桌面壳看门狗同端口自动拉起。
+
+    安装版后端由桌面壳监管（exit 且 appReady 时 scheduleSilentBackendRestart
+    同 spec 同端口重启），新进程启动时 overlay 加载补丁后端代码，前端轮询
+    health 恢复后刷新页面即生效——不必整壳 relaunch，旧桌面壳也能用。
+    只认本机回环请求；开发版无壳监管，拒绝并明示手动重启，不假装。
+    """
+    client_host = request.client.host if request.client else ""
+    if client_host not in ("127.0.0.1", "::1", "localhost"):
+        return {"success": False, "message": "只允许本机重启后端"}
+    if os.environ.get("LIZUI_PACKAGED") != "1" and not getattr(sys, "frozen", False):
+        return {"success": False,
+                "message": "开发版后端无桌面壳监管，请手动重启后端"}
+    import threading
+
+    def _exit_soon() -> None:
+        logger.info("[Updater] 补丁点击重启：后端退出，等桌面壳看门狗拉起")
+        os._exit(0)
+
+    threading.Timer(0.8, _exit_soon).start()
+    return {"success": True, "message": "后端正在重启，恢复后页面自动刷新"}
+
+
 @router.post("/api/settings/update/apply", dependencies=[Depends(require_destructive_auth)])
 async def apply_update_package(file: UploadFile = File(...)):
     """上传并应用 .lzhupd 增量差分更新包"""

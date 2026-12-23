@@ -33,8 +33,6 @@ vi.mock('../../../api/plugins', async () => {
       uninstall: vi.fn(), disconnect: vi.fn(),
       connectPat: (...a: any[]) => ghConnectPatMock(...a),
       connectGh: (...a: any[]) => ghConnectGhMock(...a), oauthConfig: vi.fn(), deviceStart: vi.fn(), devicePoll: vi.fn(),
-      novels: () => Promise.resolve({ code: 0, data: [{ id: 'n1', title: '雾桥' }] }),
-      bind: vi.fn(), unbind: vi.fn(), sync: vi.fn(),
     },
   };
 });
@@ -53,7 +51,7 @@ class ResizeObserverStub {
 const base = {
   account: {}, authMethod: '', scopes: [], connectedAt: 0, oauthConfigured: false,
   gh: { available: false, loggedIn: false, account: '' },
-  rateLimit: {}, recentCalls: [], bindings: [],
+  rateLimit: {}, recentCalls: [],
 };
 const NOT_INSTALLED = { code: 0, data: { ...base, installed: false, connected: false } };
 const INSTALLED = { code: 0, data: { ...base, installed: true, connected: false } };
@@ -62,11 +60,8 @@ const CONNECTED = {
   data: {
     ...base, installed: true, connected: true, authMethod: 'pat',
     account: { login: 'octo-author', name: 'Octo', htmlUrl: 'https://github.com/octo-author' },
-    scopes: ['Fine-grained 令牌（权限范围在 GitHub 令牌设置中查看）'],
-    bindings: [{
-      novelId: 'n1', novelTitle: '雾桥', repo: 'octo/wuqiao', branch: '', pathPrefix: '',
-      boundAt: 0, lastSyncAt: 0, lastSyncDetail: '',
-    }],
+    scopes: ['read:user', 'repo'],
+    rateLimit: { remaining: 4999, limit: 5000 },
     recentCalls: [{ ts: 1766000000, tool: 'github_list_pulls', repo: 'octo/wuqiao', ok: true, detail: '' }],
   },
 };
@@ -96,7 +91,7 @@ describe('内置 GitHub 插件卡', () => {
     ghInstallMock.mockResolvedValue(INSTALLED);
     renderPage();
     expect(await screen.findByTestId('github-plugin-name')).toHaveTextContent('GitHub');
-    expect(screen.getByText(/借助 GitHub 连接器与 CLI 的混合工作流/)).toBeTruthy();
+    expect(screen.getByText(/以你的身份访问 GitHub/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('github-install'));
     await waitFor(() => expect(ghInstallMock).toHaveBeenCalled());
     // 无 gh/无 OAuth：主按钮是预填权限的创建令牌，PAT/client_id 默认不展示
@@ -119,16 +114,18 @@ describe('内置 GitHub 插件卡', () => {
     expect(screen.getByTestId('github-connect')).toBeTruthy();
   });
 
-  it('已连接：显示账号，查看页有权限范围/绑定/最近调用/卸载', async () => {
+  it('已连接：显示账号，查看页有最近调用/卸载，不显示额度/权限/gh状态，无作品绑定', async () => {
     ghStatusMock.mockResolvedValue(CONNECTED);
     renderPage();
     expect(await screen.findByText('已连接 @octo-author')).toBeTruthy();
     fireEvent.click(screen.getByTestId('github-view'));
-    expect(await screen.findByText(/权限范围/)).toBeTruthy();
-    expect(screen.getByText(/雾桥/)).toBeTruthy();
-    expect(screen.getByText(/github_list_pulls/)).toBeTruthy();
+    expect(await screen.findByText(/github_list_pulls/)).toBeTruthy();
+    expect(screen.queryByText(/接口额度/)).toBeNull();
+    expect(screen.queryByText(/权限范围/)).toBeNull();
+    expect(screen.queryByText(/本机 gh CLI/)).toBeNull();
     expect(screen.getByText('卸载插件')).toBeTruthy();
-    expect(screen.getByText('同步稿件')).toBeTruthy();
+    expect(screen.queryByText(/作品绑定/)).toBeNull();
+    expect(screen.queryByText('同步稿件')).toBeNull();
   });
 
   it('粘贴令牌连接：令牌只发给后端，成功后切已连接视图不回显', async () => {

@@ -35,6 +35,8 @@ export interface MicroPluginContextHandlers {
   getOutline?: () => Promise<unknown> | unknown;
   /** 只读字数/章节统计（context.stats.read）；同上 */
   getStats?: () => Promise<unknown> | unknown;
+  /** 只读真书伏笔库（context.foreshadows.read）；同上，本地记录与真书库分开 */
+  getForeshadows?: () => Promise<unknown> | unknown;
   proposeChapterWrite?: (proposal: MicroPluginChapterDiffProposal) => Promise<{ applied: boolean; reason?: string }>;
 }
 
@@ -65,6 +67,7 @@ export const MICRO_PLUGIN_PERMISSION_LABELS: Record<string, string> = {
   'context.characters.read': '只读人物',
   'context.outline.read': '只读大纲',
   'context.stats.read': '只读字数统计',
+  'context.foreshadows.read': '只读伏笔',
   'context.chapter.write': '写回正文（须你逐次确认）',
   'ai.chat': '调用 AI',
   storage: '插件本地存档',
@@ -198,7 +201,8 @@ export function buildMicroPluginSrcDoc(
           selection: Object.freeze({ read: function () { return rpc('context.selection.read', {}); } }),
           characters: Object.freeze({ read: function () { return rpc('context.characters.read', {}); } }),
           outline: Object.freeze({ read: function () { return rpc('context.outline.read', {}); } }),
-          stats: Object.freeze({ read: function () { return rpc('context.stats.read', {}); } })
+          stats: Object.freeze({ read: function () { return rpc('context.stats.read', {}); } }),
+          foreshadows: Object.freeze({ read: function () { return rpc('context.foreshadows.read', {}); } })
         })
       }),
       writable: false,
@@ -323,7 +327,8 @@ export function buildOfflineMicroPluginHtml(
           selection: Object.freeze({ read: function () { return offline('context.selection.read'); } }),
           characters: Object.freeze({ read: function () { return offline('context.characters.read'); } }),
           outline: Object.freeze({ read: function () { return offline('context.outline.read'); } }),
-          stats: Object.freeze({ read: function () { return offline('context.stats.read'); } })
+          stats: Object.freeze({ read: function () { return offline('context.stats.read'); } }),
+          foreshadows: Object.freeze({ read: function () { return offline('context.foreshadows.read'); } })
         })
       }),
       writable: false,
@@ -510,7 +515,8 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
           } else if (
             method === 'context.characters.read' ||
             method === 'context.outline.read' ||
-            method === 'context.stats.read'
+            method === 'context.stats.read' ||
+            method === 'context.foreshadows.read'
           ) {
             if (!requirePerm(method)) return;
             const handler =
@@ -518,14 +524,22 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
                 ? contextHandlers?.getCharacters
                 : method === 'context.outline.read'
                   ? contextHandlers?.getOutline
-                  : contextHandlers?.getStats;
+                  : method === 'context.stats.read'
+                    ? contextHandlers?.getStats
+                    : contextHandlers?.getForeshadows;
             if (!handler) {
               const what =
-                method === 'context.characters.read' ? '人物' : method === 'context.outline.read' ? '大纲' : '字数统计';
+                method === 'context.characters.read'
+                  ? '人物'
+                  : method === 'context.outline.read'
+                    ? '大纲'
+                    : method === 'context.stats.read'
+                      ? '字数统计'
+                      : '伏笔';
               replyRpc(reqId, null, `当前宿主槽位未提供${what}上下文（请在编辑器扩展里运行，或该槽位尚未接入）`);
               return;
             }
-            // 同方法在飞去重：插件高频轮询不重复打人物/大纲接口
+            // 同方法在飞去重：插件高频轮询不重复打人物/大纲/伏笔接口
             let pending = readInFlightRef.current.get(method);
             if (!pending) {
               pending = Promise.resolve().then(() => handler());
@@ -595,7 +609,10 @@ export const MicroPluginHost: React.FC<MicroPluginHostProps> = ({
                 {
                   prompt: String(args.prompt || ''),
                   temperature: typeof args.temperature === 'number' ? args.temperature : 0.7,
-                  sessionKey,
+                  session_key: sessionKey,
+                  // 预览态未安装也可调 AI（后端按 preview 读工作台清单）；
+                  // 已安装态只认已安装副本，未安装后端如实 404
+                  mode,
                 },
                 { signal: controller.signal, timeout: 95000 },
               );

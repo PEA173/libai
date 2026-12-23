@@ -1270,9 +1270,18 @@ class _RegistryStagePrompts(dict):
       是未过 Registry 的裸默认——generate_stage 恰好走 .get()，漏了就白接。
     """
 
+    _STAGE_JSON_SHELL = {
+        "title": "\n\n【后台孵化流水线输出壳】请严格只输出 JSON 数组，不要输出任何额外解释文字。",
+        "intro": "\n\n【后台孵化流水线输出壳】请严格只输出 JSON 对象，不要输出任何额外解释文字。",
+    }
+
     def __getitem__(self, key: str) -> str:
         default = dict.__getitem__(self, key)
-        return get_prompt(f"incubate_stage_{key}", default)
+        prompt = get_prompt(f"incubate_stage_{key}", default)
+        shell = self._STAGE_JSON_SHELL.get(key)
+        if shell and "【后台孵化流水线输出壳】" not in prompt:
+            return prompt + shell
+        return prompt
 
     def get(self, key: str, default: Optional[str] = None) -> Optional[str]:
         if key in self:
@@ -1291,8 +1300,9 @@ STAGE_PROMPTS: Dict[str, str] = _RegistryStagePrompts({
    - 方案 3（`冷门黑马`）：切入细分赛道与新颖卖点，避开内卷红海。
    3 套方案之间尽量不要重复流派与标签，少用「爽文/金手指/系统」这类万金油空词，优先给具体细分真卖点（如囤物资、公路求生、词条合成、规则怪谈、机械飞升、信息差打脸等）。
 4. 每套方案给 **3~4 个核心流派** + **5~6 个关键标签** + **一句话故事方向 pitch（30~55字，大白话说清主角靠什么在当前分类里打出核心爽点）**。
+5. **结合已选书籍与选题方向**：上下文若带「推荐依据」（作者在百书熔炼选的参考书、拆书基因、AI 自由发散定的选题方向），流派与标签必须能追溯到这些依据，不要只按分类泛推；每套方案加 "basis" 数组逐项写清「流派/标签名 ← 《参考书名》或选题方向的什么基因」，追溯不到的写「分类通用」。没带依据时 basis 逐项写「分类通用」，严禁编造参考书来源。
 只输出严格 JSON（不要 markdown 代码块或额外解释）：
-{"channel":"男频","category":"科幻末世","genres":["灾变流","进化流","避难所流"],"tags":["囤物资","基因进化","公路求生","末世","智斗"],"schemes":[{"strategy":"爆款稳妥","pitch":"...","genres":["...","...","...","..."],"tags":["...","...","...","...","...","..."]},{"strategy":"反差混搭","pitch":"...","genres":["..."],"tags":["..."]},{"strategy":"冷门黑马","pitch":"...","genres":["..."],"tags":["..."]}]}""",
+{"channel":"男频","category":"科幻末世","genres":["灾变流","进化流","避难所流"],"tags":["囤物资","基因进化","公路求生","末世","智斗"],"schemes":[{"strategy":"爆款稳妥","pitch":"...","genres":["...","...","...","..."],"tags":["...","...","...","...","...","..."],"basis":["流派名 ← 《参考书名》的什么基因","标签名 ← 分类通用"]},{"strategy":"反差混搭","pitch":"...","genres":["..."],"tags":["..."]},{"strategy":"冷门黑马","pitch":"...","genres":["..."],"tags":["..."]}]}""",
     "title": """你是番茄小说爆款书名专家。请基于作品定位生成 12 个差异化书名候选（输出 JSON 数组，不要其他文字）。
 12 条要抓 12 个不同卖点或不同切入物件。
 
@@ -2816,12 +2826,21 @@ async def generate_stage(request: GenerateStageRequest):
                                 continue
                             strategy = str(sc.get("strategy") or default_strategies[idx % 3]).strip()[:12]
                             pitch = str(sc.get("pitch") or sc.get("reason") or "").strip()[:120]
+                            # 逐项依据：哪个流派/标签来自哪本参考书或选题方向
+                            raw_basis = sc.get("basis") if sc.get("basis") is not None else sc.get("依据")
+                            if isinstance(raw_basis, list):
+                                basis = [str(x).strip()[:80] for x in raw_basis if str(x).strip()][:8]
+                            elif isinstance(raw_basis, str) and raw_basis.strip():
+                                basis = [x.strip()[:80] for x in re.split(r"[；;\n]+", raw_basis) if x.strip()][:8]
+                            else:
+                                basis = []
                             schemes_out.append({
                                 "id": f"ai_sc_{idx + 1}",
                                 "strategy": strategy,
                                 "pitch": pitch,
                                 "genres": sc_genres[:6],
                                 "tags": sc_tags[:8],
+                                "basis": basis,
                             })
 
                     top_genres = _join_tag_field(obj.get("genres") if obj.get("genres") is not None else obj.get("core_genres"))

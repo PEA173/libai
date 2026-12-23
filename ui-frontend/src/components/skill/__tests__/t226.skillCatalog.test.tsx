@@ -26,7 +26,7 @@ import SkillSettingPanelHost from '../SkillSettingPanelHost';
 import SkillEntryGlobal from '../SkillEntryGlobal';
 import { openSkillPanel } from '../skillPanelEvents';
 import { buildSkillCards, normalizeTechTerms, INTERNAL_TERM_RE } from '../skillCatalog';
-import { SKILL_SETTINGS } from '@/design-system/copy/plainCopy';
+import { SKILL_SETTINGS, skillPanelShowAll } from '@/design-system/copy/plainCopy';
 import { useGlobalAIAssistantStore, computeEffectivePanelWidth } from '@/stores/useGlobalAIAssistantStore';
 
 /* ── 环境桩：antd 在 jsdom 里需要这两样 ─────────────────────────── */
@@ -164,7 +164,7 @@ describe('T-226 · 列表：默认收敛 + 分组 + 每项三层信息', () => {
 
     const showAll = document.querySelector('[data-skill-show-all]') as HTMLElement;
     expect(showAll).toBeTruthy();
-    expect(showAll.textContent).toContain('查看全部（' + TOTAL_CARDS + ' 项）');
+    expect(showAll.textContent).toContain(skillPanelShowAll(TOTAL_CARDS));
 
     await act(async () => { fireEvent.click(showAll); });
     expect(items().length).toBe(TOTAL_CARDS);

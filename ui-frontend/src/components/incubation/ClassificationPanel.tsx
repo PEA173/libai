@@ -32,6 +32,8 @@ import {
   type ChannelKey,
 } from '@/constants/creationLexicon';
 import { readInsightSource } from '@/utils/insightSource';
+import { collectRecommendBasis, parseSchemeBasis } from '@/utils/tagRecommendBasis';
+import { getFusionSession } from '@/api/fusion';
 import InsightReportDrawer from './InsightReportDrawer';
 
 interface ClassificationPanelProps {
@@ -146,7 +148,11 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
     pitch: string;
     genres: string[];
     tags: string[];
+    /** 逐项依据：哪个流派/标签来自哪本参考书或选题方向 */
+    basis: string[];
   }>>([]);
+  /** 本次推荐实际结合了什么（一行明示；没选书就明说仅按分类） */
+  const [recBasisSummary, setRecBasisSummary] = useState('');
   const [selectedAiSchemeIds, setSelectedAiSchemeIds] = useState<string[]>([]);
   const [pickedGenres, setPickedGenres] = useState<string[]>([]);
   const [pickedTags, setPickedTags] = useState<string[]>([]);
@@ -497,6 +503,28 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
       const ctx = buildIncubateContext(project, 'category');
       const hintText = (extraHint ?? recHint).trim();
       const extraNotes: string[] = [];
+      // 结合已选书籍推荐：来源卡在 ctx 里已有，百书熔炼选的源书只在
+      // fusion 会话里，必须单独拉（只取书名/拍板，正文不带入）。
+      let fusionSession = null;
+      const fusionSessionId = (project.ai_content as Record<string, any> | undefined)
+        ?.fusion_session_id as string | undefined;
+      let fusionReadFailed = false;
+      if (fusionSessionId) {
+        try {
+          fusionSession = await getFusionSession(fusionSessionId);
+        } catch (err) {
+          fusionReadFailed = true;
+          console.warn('读取熔炼会话选书失败，本次推荐不含熔炼源书:', err);
+        }
+      }
+      if (seq !== reqSeqRef.current) return;
+      const basis = collectRecommendBasis(project, fusionSession);
+      setRecBasisSummary(
+        fusionReadFailed
+          ? `${basis.summary}（熔炼选书读取失败，本次未含熔炼源书）`
+          : basis.summary,
+      );
+      extraNotes.push(basis.promptText);
       if (hintText) {
         extraNotes.push(`作者偏好补充：${hintText}`);
       }
@@ -521,7 +549,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
 
       const fields = (res?.fields ?? {}) as Record<string, unknown>;
       const rawSchemes = (res as unknown as { schemes?: Array<Record<string, unknown>> })?.schemes;
-      const parsedSchemes: Array<{ id: string; strategy: string; pitch: string; genres: string[]; tags: string[] }> = [];
+      const parsedSchemes: Array<{ id: string; strategy: string; pitch: string; genres: string[]; tags: string[]; basis: string[] }> = [];
       if (Array.isArray(rawSchemes)) {
         rawSchemes.forEach((sc, idx) => {
           const g = parseTagList(sc?.genres ?? sc?.core_genres);
@@ -533,6 +561,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
             pitch: String(sc?.pitch || '').trim(),
             genres: g,
             tags: t,
+            basis: parseSchemeBasis(sc?.basis ?? sc?.['依据']),
           });
         });
       }
@@ -549,6 +578,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
           pitch: '',
           genres,
           tags,
+          basis: parseSchemeBasis((fields as Record<string, unknown>).basis),
         });
       }
 
@@ -1367,6 +1397,14 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
             </div>
           ) : (
             <>
+              {recBasisSummary && (
+                <Alert
+                  type={recBasisSummary.startsWith('未选') ? 'warning' : 'info'}
+                  showIcon
+                  description={recBasisSummary}
+                  style={{ borderRadius: 8, padding: '6px 12px', fontSize: 12 }}
+                />
+              )}
               <div style={{ display: 'flex', gap: 8 }}>
                 <Input
                   size="small"
@@ -1412,7 +1450,7 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
                 <div style={{ padding: '28px 0', textAlign: 'center' }}>
                   <Spin />
                   <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--ds-text-secondary)' }}>
-                    正在结合当前分类生成 3 套差异化流派与标签方案…
+                    正在结合当前分类与已选参考书/选题方向生成 3 套差异化流派与标签方案…
                   </div>
                 </div>
               ) : aiSchemes.length > 0 ? (
@@ -1487,6 +1525,11 @@ export const ClassificationPanel: React.FC<ClassificationPanelProps> = ({
                         {sc.pitch && (
                           <div style={{ fontSize: 12, color: 'var(--ds-text-secondary)', lineHeight: 1.55 }}>
                             {sc.pitch}
+                          </div>
+                        )}
+                        {sc.basis.length > 0 && (
+                          <div style={{ fontSize: 11.5, color: 'var(--ds-text-tertiary)', lineHeight: 1.6 }}>
+                            依据：{sc.basis.join('；')}
                           </div>
                         )}
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

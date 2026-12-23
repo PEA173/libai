@@ -1,6 +1,6 @@
 import { bookCoverSrc } from '../../utils/cover';
 import { projectDisplayName } from '../../components/incubation/projectDelete';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, memo, type ReactNode, type MouseEvent as ReactMouseEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { openBookReadTab } from '@/utils/openBookReadTab';
 import { usePageCapability } from '../../hooks/usePageCapability';
@@ -24,7 +24,7 @@ import {
   RiseOutlined, DatabaseOutlined, EllipsisOutlined,
 } from '@ant-design/icons';
 import { getRanking, convertToFrontendBook, clearRankingCache, getRankingSources, getBookImitation, triggerLiveSync } from '../../services/rankingApi';
-import { useSettingsStore, switchAndWakeModel } from '../../stores/useSettingsStore';
+import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useDownloadStore } from '../../stores/useNovelDownloadStore';
 import { useInspirationBoxStore } from '../../stores/useInspirationBoxStore';
 import { useRankingStore } from '../../stores/useRankingStore';
@@ -50,8 +50,11 @@ import HongguoSignalPanel from '../../components/ranking/HongguoSignalPanel';
 import { isPlatformAvailable, normalizeAvailablePlatform } from '@/lib/platformAvailability';
 import { RANKING_PLATFORMS } from '@/constants/rankingBoards';
 import SyncProgressPanel from '../../components/ranking/SyncProgressPanel';
+import { useWindowedList } from '../../hooks/useWindowedList';
+import './ranking-row.css';
 import { UnifiedSearchBar } from '../../components/UnifiedSearchBar';
 import SkillSettingButton from '../../components/skill/SkillSettingButton';
+import { DeconExportButton, type DeconExportSource } from '../../components/DeconExportButton';
 
 const { Title, Text } = Typography;
 
@@ -79,8 +82,11 @@ const SCROLL_POS_KEY = 'ranking-scroll-pos';
  * 评分写的是 `8.0 + (20 - 名次) × 0.05`——都是拿名次换算出来的假平台数据。
  * 采集侧已改为留空，界面与喂给 AI 的文本一律显示"平台未提供"。
  */
+/* 帧率第三轮：Intl 格式化器缓存复用。toLocaleString 每调用新建格式化器，
+   行渲染每行调 3 次，滚动现挂时是可观的 JS 成本。 */
+const ZH_NUMBER_FORMAT = new Intl.NumberFormat('zh-CN');
 function unavailableNumber(n?: number): string {
-  return n && n > 0 ? n.toLocaleString('zh-CN') : '平台未提供';
+  return n && n > 0 ? ZH_NUMBER_FORMAT.format(n) : '平台未提供';
 }
 function loadScrollPos(): Record<string, { top: number; loadedCount: number }> {
   try {
@@ -153,10 +159,496 @@ export function formatGenesAsMarkdown(genes: MicroNarrativeGenes): string {
   return sections.join('\n\n');
 }
 
+// 7天排位走势微缩折线图 (Sparkline SVG)
+const renderRankTrendSparkline = (ranks: number[] = [], width = 140, height = 36) => {
+  if (!Array.isArray(ranks) || ranks.length === 0) return null;
+  const minVal = Math.min(...ranks);
+  const maxVal = Math.max(...ranks);
+  const range = maxVal - minVal || 1;
+  const paddingY = 4;
+  const innerH = height - paddingY * 2;
+  const pts = ranks.map((r, i) => {
+    const x = Math.round((i / Math.max(1, ranks.length - 1)) * (width - 12)) + 6;
+    const y = Math.round(paddingY + ((r - minVal) / range) * innerH);
+    return { x, y, r };
+  });
+  const pathD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+
+  return (
+    <svg width={width} height={height} style={{ overflow: 'visible', verticalAlign: 'middle', display: 'block' }}>
+      <path d={pathD} fill="none" stroke="var(--ds-success)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      {pts.map((p, i) => (
+        <circle key={i} cx={p.x} cy={p.y} r={i === pts.length - 1 ? 3.5 : 2} fill={i === pts.length - 1 ? 'var(--ds-warning)' : 'var(--ds-success)'} />
+      ))}
+    </svg>
+  );
+};
+
+const formatNumber = (n: number) => {
+  if (n >= 10000) return (n / 10000).toFixed(1) + '万';
+  if (n >= 1000) return (n / 1000).toFixed(1) + '千';
+  return String(n);
+};
+
+
+/* 帧率第二轮（2026-12-23）：榜单行抽成 memo 组件 + 窗口化渲染。
+   旧实现 30+ 行全量挂载（DOM~1800）滚动 35.5fps，同步进度/工具条等
+   父级状态变化还会整表重跑 JSX。现在只挂载可见行 ± 缓冲，行 props
+   不变（book 引用/主题/平台）就不重渲染，同步重渲染与列表隔离。
+   actions 经 ref 转发保持引用稳定，回调里读到的永远是最新闭包。 */
+interface RankingRowActions {
+  openBookDeconstruct: (book: any) => void;
+  handlePreviewRead: (bookId: string, bookName: string, author?: string) => Promise<void>;
+  handleSaveBenchmark: (book: any) => Promise<void>;
+  createProject: () => Promise<any>;
+  updateProject: (id: string, patch: any) => Promise<any>;
+  appendSourceCards: (id: string, cards: any[]) => Promise<any>;
+  navigate: (to: string) => void;
+}
+
+/* 帧率第三轮：行内 antd 组件轻量化。Tooltip/Tag/Text 每行各挂几个，
+   滚动现挂一行要付多次 rc 组件成本（沙箱排行榜滚动 ~31fps，长任务
+   1.3-1.5s/3s）。LazyTooltip 只在鼠标真正悬停时才挂 antd Tooltip 并
+   计算内容（轨迹折线图），PlainTag/纯 span 替代 Tag/Text，样式同原。 */
+function LazyTooltip({
+  title,
+  titleFactory,
+  placement,
+  children,
+}: {
+  title?: ReactNode;
+  titleFactory?: () => ReactNode;
+  placement?: 'right' | 'top';
+  children: ReactNode;
+}) {
+  const [armed, setArmed] = useState(false);
+  const [open, setOpen] = useState(false);
+  if (!armed) {
+    return (
+      <span
+        style={{ display: 'inline-flex' }}
+        onMouseEnter={() => { setArmed(true); setOpen(true); }}
+        onFocus={() => { setArmed(true); setOpen(true); }}
+      >
+        {children}
+      </span>
+    );
+  }
+  return (
+    <Tooltip
+      title={titleFactory ? titleFactory() : title}
+      placement={placement}
+      open={open}
+      onOpenChange={setOpen}
+    >
+      {children}
+    </Tooltip>
+  );
+}
+
+const RankingRow = memo(function RankingRow({
+  book, index, isLast, isDark, onMeasure,
+}: {
+  book: any;
+  index: number;
+  isLast: boolean;
+  isDark: boolean;
+  onMeasure: (bookKey: string, height: number) => void;
+}) {
+  const bookKey = String(book.id || index);
+  const measureRef = useCallback((el: HTMLDivElement | null) => {
+    if (el && el.offsetHeight > 0) onMeasure(bookKey, el.offsetHeight);
+  }, [bookKey, onMeasure]);
+  return (
+                <div
+                  ref={measureRef}
+                  className="rk-row"
+                  data-ranking-row={index}
+                  style={{ borderBottom: !isLast ? '1px solid var(--ds-border)' : 'none' }}
+                >
+                  {/* 最左侧：大号排名编号与 7天动量 Sparkline */}
+                  <div className="rk-rank">
+                    <span
+                      className="rk-rank-num"
+                      style={{
+                        fontSize: book.rank <= 3 ? 26 : 20,
+                        color: book.rank === 1 ? 'var(--ds-warning)' : book.rank === 2 ? 'var(--ds-accent)' : book.rank === 3 ? 'var(--ds-info)' : 'var(--ds-text-secondary)',
+                        opacity: book.rank <= 3 ? 1 : 0.6,
+                      }}
+                    >
+                      {String(book.rank).padStart(2, '0')}
+                    </span>
+                    {/* 排位动量升降角标与悬停折线图 */}
+                    {(() => {
+                      const diff = book.rankPosDiff ?? 0;
+                      // 批1B：轨迹/动量只认后端真实快照。后端没给 historyRanks
+                      // 就明示暂无历史轨迹，绝不按当前名次公式编一条上升曲线，
+                      // 动量也不再默认 85%。
+                      const ranks = Array.isArray(book.historyRanks) && book.historyRanks.length >= 2
+                        ? book.historyRanks
+                        : null;
+                      const tooltipFactory = () => (ranks ? (
+                        <div style={{ padding: '6px 8px', minWidth: 160 }}>
+                          <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ds-text-inverse)', marginBottom: 6, display: 'flex', justifyContent: 'space-between' }}>
+                            <span>📈 排位轨迹（{ranks.length} 次快照）</span>
+                            {book.momentumScore ? (
+                              <span style={{ color: 'var(--ds-warning)' }}>动量 {book.momentumScore}%</span>
+                            ) : null}
+                          </div>
+                          <div style={{ background: 'var(--ds-bg-subtle)', padding: '6px 4px', borderRadius: 4, display: 'flex', justifyContent: 'center' }}>
+                            {renderRankTrendSparkline(ranks, 150, 36)}
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--ds-text-secondary)', marginTop: 4 }}>
+                            <span>最早快照 #{ranks[0]}</span>
+                            <span style={{ color: 'var(--ds-success)', fontWeight: 600 }}>今日 #{book.rank}</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{ padding: '6px 8px', minWidth: 140, fontSize: 11.5 }}>
+                          {diff >= 900
+                            ? '新上榜，暂无历史排位轨迹'
+                            : diff > 0
+                              ? `较上次快照上升 ${diff} 位（暂无完整轨迹）`
+                              : diff < 0
+                                ? `较上次快照下降 ${Math.abs(diff)} 位（暂无完整轨迹）`
+                                : '名次无变化（暂无历史排位轨迹）'}
+                        </div>
+                      ));
+
+                      if (diff >= 900) {
+                        return (
+                          <LazyTooltip titleFactory={tooltipFactory} placement="right">
+                            <span className="rk-badge rk-badge-new">
+                              NEW
+                            </span>
+                          </LazyTooltip>
+                        );
+                      }
+                      if (diff > 0) {
+                        return (
+                          <LazyTooltip titleFactory={tooltipFactory} placement="right">
+                            <span className="rk-badge rk-badge-up">
+                              ↑{diff}
+                            </span>
+                          </LazyTooltip>
+                        );
+                      }
+                      if (diff < 0) {
+                        return (
+                          <LazyTooltip titleFactory={tooltipFactory} placement="right">
+                            <span className="rk-badge rk-badge-down">
+                              ↓{Math.abs(diff)}
+                            </span>
+                          </LazyTooltip>
+                        );
+                      }
+                      return (
+                        <LazyTooltip titleFactory={tooltipFactory} placement="right">
+                          <span className="rk-badge rk-badge-flat">
+                            -
+                          </span>
+                        </LazyTooltip>
+                      );
+                    })()}
+                  </div>
+
+                  {/* 左侧：封面图（底层渐变占位，加载失败无缝回退不塌陷；
+                      帧率第三轮：有真封面时占位 visibility:hidden 跳过绘制，
+                      img 加载失败再显回占位） */}
+                  <div className="rk-cover" title="点击查看作品详情">
+                    <div
+                      className="rk-cover-ph"
+                      style={{
+                        background: getCoverGradient(book.rank || 1),
+                        visibility: book.coverUrl ? 'hidden' : 'visible',
+                      }}
+                    >
+                      <BookOutlined className="rk-cover-icon" />
+                    </div>
+                    {book.coverUrl ? (
+                      <img
+                        key={book.coverUrl}
+                        src={bookCoverSrc(book.coverUrl)}
+                        alt={book.name}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="rk-cover-img"
+                        onLoad={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'block'; }}
+                        onError={(e) => {
+                          const img = e.currentTarget as HTMLImageElement;
+                          img.style.display = 'none';
+                          const ph = img.previousElementSibling as HTMLDivElement | null;
+                          if (ph) ph.style.visibility = 'visible';
+                        }}
+                      />
+                    ) : null}
+                  </div>
+
+                  {/* 右侧：书籍信息 */}
+                  <div className="rk-info">
+                    {/* 第一行：书名 + 状态标签 */}
+                    <div className="rk-title-row">
+                      <span className="rk-title" title="点击查看作品详情">
+                        {book.name}
+                      </span>
+                      {book.category && (
+                        <span className="rk-tag rk-tag-pill rk-tag-info">
+                          {book.category}
+                        </span>
+                      )}
+                      <span className={`rk-tag rk-tag-pill${book.status === '连载中' ? ' rk-tag-info' : book.status === '已完结' ? ' rk-tag-success' : ''}`}>
+                        {book.status}
+                      </span>
+                    </div>
+
+                    {/* 第二行：作者 */}
+                    <span className="rk-author">
+                      {book.author}
+                    </span>
+
+                    {/* 第三行：标签 */}
+                    {Array.isArray(book.tags) && book.tags.length > 0 && (
+                      <div className="rk-tags">
+                        {book.tags.slice(0, 3).map((tag: string, idx: number) => (
+                          <span key={idx} className="rk-tag rk-tag-plain">
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* 第四行：简介（截断显示） */}
+                    {book.description && (
+                      <span className="rk-desc">
+                        {book.description}
+                      </span>
+                    )}
+
+                    {/* 第四行：元数据 */}
+                    <div className="rk-meta">
+                      <span className="rk-meta-text">
+                        {`${book.heatLabel || '热度'}: ${unavailableNumber(book.heat)} | ${formatNumber(book.words || 0)}字 | 收藏: ${unavailableNumber(book.collectionCount)}`}
+                      </span>
+                      {/* POSITION 6: 列表视图优化（大号热度条 + 精简三大核心按钮） */}
+                      <div className="rk-actions">
+                        <div className="rk-heat">
+                          <div className="rk-heat-num">
+                            {unavailableNumber(book.heat)}
+                          </div>
+                          <div className="rk-heat-label">{book.heatLabel || '热度'}</div>
+                          <div className="rk-heat-track">
+                            <div className="rk-heat-fill" style={{ width: `${Math.min(100, Math.max(15, 100 - (book.rank || 1) * 2))}%` }} />
+                          </div>
+                        </div>
+
+                        <div className="rk-btns">
+                          <button
+                            type="button"
+                            className="rk-btn"
+                            data-act="detail"
+                          >
+                            详情与速读
+                          </button>
+                          <button
+                            type="button"
+                            className="rk-btn rk-btn-accent"
+                            data-act="read"
+                          >
+                            阅读
+                          </button>
+                          <button
+                            type="button"
+                            className={isDark ? 'rk-btn rk-btn-primary rk-btn-primary-dark' : 'rk-btn rk-btn-primary'}
+                            data-act="import"
+
+                          >
+                            ⚡ 导入孵化
+                          </button>
+                          <button
+                            type="button"
+                            className="rk-btn rk-btn-accent2"
+                            data-act="bench"
+
+                          >
+                            +对标
+                          </button>
+                        <LazyTooltip title="下载全本小说到本地（与暂存箱保存路径一致）">
+                          <button
+                            type="button"
+                            className="rk-btn rk-btn-download"
+                            data-act="download"
+
+                          >
+                            <DownloadOutlined /> 下载
+                          </button>
+                        </LazyTooltip>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+  );
+});
+
+/* 帧率第二轮窗口化 + 第三轮隔离：行高先按内容估算（标题/作者/标签/
+   简介/元数据各段定高，典型行约 202px），挂载后实测修正并缓存，
+   占位总高与真实一致，滚动条不跳。窗口/实测状态收在本组件内，
+   滚一行只重渲染列表，不拖整页（工具条/统计/弹窗 JSX）一起跑。 */
+const RankingList = memo(function RankingList({
+  books,
+  isDark,
+  platformId,
+  actions,
+}: {
+  books: any[];
+  isDark: boolean;
+  platformId: string;
+  actions: RankingRowActions;
+}) {
+  const [rankingMeasured, setRankingMeasured] = useState<Record<string, number>>({});
+  const handleRowMeasure = useCallback((bookKey: string, height: number) => {
+    setRankingMeasured((prev) => (Math.abs((prev[bookKey] || 0) - height) > 1
+      ? { ...prev, [bookKey]: height }
+      : prev));
+  }, []);
+  const [rankingListWidth, setRankingListWidth] = useState(1400);
+  const rankingRowHeights = useMemo(() => books.map((book: any, index: number) => {
+    const measured = rankingMeasured[String(book.id || index)];
+    if (measured) return measured;
+    let h = 32 + 24 + 4 + 20 + 4 + 44; // 上下 padding + 标题 + 作者 + 元数据行
+    if (Array.isArray(book.tags) && book.tags.length > 0) h += 30;
+    if (book.description) h += String(book.description).length > 55 ? 44 : 26;
+    if (rankingListWidth > 0 && rankingListWidth < 1000) h += 30; // 窄宽元数据换行
+    return h;
+  }), [books, rankingMeasured, rankingListWidth]);
+  const {
+    containerRef: rankingListRef,
+    range: rankingRange,
+    width: rankingMeasuredWidth,
+  } = useWindowedList(rankingRowHeights, 450);
+  useEffect(() => {
+    if (rankingMeasuredWidth > 0 && Math.abs(rankingMeasuredWidth - rankingListWidth) > 1) {
+      setRankingListWidth(rankingMeasuredWidth);
+    }
+  }, [rankingMeasuredWidth, rankingListWidth]);
+  /* 帧率第三轮：行内按钮事件委托。原每行建 5 个 onClick 闭包，滚动现挂
+     分配/GC 成本高；改 data-act 标记 + 列表统一分发，逻辑与原按钮一致。 */
+  const handleListClick = useCallback(async (e: ReactMouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    const rowEl = target.closest('[data-ranking-row]') as HTMLElement | null;
+    if (!rowEl) return;
+    const index = Number(rowEl.getAttribute('data-ranking-row'));
+    const book = books[index];
+    if (!book) return;
+    const act = (target.closest('[data-act]') as HTMLElement | null)?.getAttribute('data-act');
+    if (!act || act === 'detail') {
+      actions.openBookDeconstruct(book);
+      return;
+    }
+    if (act === 'read') {
+      void actions.handlePreviewRead(book.id || book.book_id, book.name, book.author);
+      return;
+    }
+    if (act === 'import') {
+      const fullTitle = book.name.trim();
+      try {
+        const project = await actions.createProject();
+        await actions.updateProject(project.project_id, {
+          project_name: fullTitle,
+          blueprint: {
+            title: fullTitle,
+            author: book.author || '',
+            intro: book.description || '',
+            key_tags: book.tags || [],
+          },
+        });
+        const appended = await actions.appendSourceCards(project.project_id, [{
+          id: `card_bench_${Date.now()}`,
+          title: fullTitle,
+          author: book.author || '',
+          summary: book.description || '',
+          tags: book.tags || [],
+          type: 'benchmark',
+        }]);
+        if (!appended.ok) throw new Error(appended.reason || '素材卡未写入项目');
+        message.success(`已将《${fullTitle}》导入孵化项目`);
+        actions.navigate(`/incubate?project_id=${project.project_id}`);
+      } catch (err: any) {
+        message.error(`导入失败：${err?.message || '未知错误'}`);
+      }
+      return;
+    }
+    if (act === 'bench') {
+      void actions.handleSaveBenchmark({
+        book_id: book.id || book.book_id,
+        name: book.name,
+        author: book.author || '',
+        category: book.category || '',
+        platform: platformId || 'fanqie',
+        heat: book.heat ?? null,
+        description: book.description || '',
+      });
+      return;
+    }
+    if (act === 'download') {
+      const rawId = (book.id || book.book_id || '').replace(/^fanqie_/, '');
+      const isExternal = /^(qidian|faloo|jjwxc|yanyan|qimao)_[A-Za-z0-9_-]+$/.test(rawId);
+      if (!isExternal && rawId.length < 10) {
+        message.warning('该书籍缺少有效的平台ID，无法下载');
+        return;
+      }
+      // 检查是否有可用书源（若无则提示优先下载免费章节）
+      try {
+        const sourcesRes = await getRuleBookSources();
+        const sd = sourcesRes as any;
+        const rules = sd?.success && Array.isArray(sd.rules) ? sd.rules : [];
+        const enabledRules = rules.filter((r: any) => r.enabled);
+        if (enabledRules.length === 0) {
+          message.info('未配置第三方书源，将优先通过官方通道下载试读章节；全本 VIP 请在「设置 → 下载设置」导入书源');
+        }
+      } catch {
+        // 忽略检查错误，直接尝试启动
+      }
+      try {
+        await downloadWithProgress(rawId, book.name, book.author, book.description);
+        message.success(`已启动下载：《${book.name}》，请在下载管理中查看进度`);
+      } catch {
+        showGuidance('下载启动失败，请检查书源配置');
+      }
+    }
+  }, [books, platformId, actions]);
+  return (
+    <div
+      ref={rankingListRef}
+      onClick={handleListClick}
+      data-testid="ranking-virtual-list"
+      style={{ position: 'relative', height: rankingRange.total }}
+    >
+      {/* willChange 合成层：滚动复用已光栅瓦片（帧率第三轮 A/B +2-4fps） */}
+      <div style={{ position: 'absolute', top: rankingRange.topSpacer, left: 0, right: 0, display: 'flex', flexDirection: 'column', willChange: 'transform' }}>
+        {books.slice(rankingRange.start, rankingRange.end).map((book: any, i: number) => {
+          const index = rankingRange.start + i;
+          return (
+            <RankingRow
+              key={book.id || index}
+              book={book}
+              index={index}
+              isLast={index >= books.length - 1}
+              isDark={isDark}
+              onMeasure={handleRowMeasure}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 export default function Ranking() {
-  const { theme: currentTheme, models, currentModelId, fetchModels } = useSettingsStore();
+  const { theme: currentTheme, models, fetchModels } = useSettingsStore();
   const isDark = currentTheme === 'dark';
-  const styles = getStyles(isDark);
+  const styles = useMemo(() => getStyles(isDark), [isDark]);
   const saveRankingBook = useInspirationBoxStore((s) => s.saveRankingBook);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -332,31 +824,6 @@ export default function Ranking() {
   const currentPlatform = SUPPORTED_PLATFORMS.find(p => p.id === selectedPlatformId) || SUPPORTED_PLATFORMS[0];
   const RANKING_TABS = currentPlatform.tabs;
 
-  // 7天排位走势微缩折线图 (Sparkline SVG)
-  const renderRankTrendSparkline = (ranks: number[] = [], width = 140, height = 36) => {
-    if (!Array.isArray(ranks) || ranks.length === 0) return null;
-    const minVal = Math.min(...ranks);
-    const maxVal = Math.max(...ranks);
-    const range = maxVal - minVal || 1;
-    const paddingY = 4;
-    const innerH = height - paddingY * 2;
-    const pts = ranks.map((r, i) => {
-      const x = Math.round((i / Math.max(1, ranks.length - 1)) * (width - 12)) + 6;
-      const y = Math.round(paddingY + ((r - minVal) / range) * innerH);
-      return { x, y, r };
-    });
-    const pathD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
-
-    return (
-      <svg width={width} height={height} style={{ overflow: 'visible', verticalAlign: 'middle', display: 'block' }}>
-        <path d={pathD} fill="none" stroke="var(--ds-success)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        {pts.map((p, i) => (
-          <circle key={i} cx={p.x} cy={p.y} r={i === pts.length - 1 ? 3.5 : 2} fill={i === pts.length - 1 ? 'var(--ds-warning)' : 'var(--ds-success)'} />
-        ))}
-      </svg>
-    );
-  };
-
   // AI 仿写状态
   const [imitateLoading, setImitateLoading] = useState(false);
   const [imitateType, setImitateType] = useState<string>('');
@@ -450,7 +917,15 @@ export default function Ranking() {
 
   /* ===== 顶部工具条：下滑自动向上收起，鼠标触碰/悬停时展开 ===== */
   const toolRef = useRef<HTMLDivElement>(null);
-  const [toolVisible, setToolVisible] = useState(true);
+  const [toolVisible, setToolVisibleState] = useState(true);
+  /* 帧率批：滚动回调每帧触发，原 setState 同值也让整页（长列表 JSX）重跑一遍；
+     ref 守卫只在真翻转时 setState。所有改 toolVisible 处都走这个函数。 */
+  const toolVisibleRef = useRef(true);
+  const setToolVisible = (v: boolean) => {
+    if (toolVisibleRef.current === v) return;
+    toolVisibleRef.current = v;
+    setToolVisibleState(v);
+  };
   const mouseInTool = useRef(false);
   useEffect(() => {
     const sc = getScrollContainer();
@@ -468,10 +943,17 @@ export default function Ranking() {
 
   /* ===== 右下角「回到顶部」按钮：滚动较深时显示 ===== */
   const [showBackTop, setShowBackTop] = useState(false);
+  const showBackTopRef = useRef(false);
   useEffect(() => {
     const sc = getScrollContainer();
     if (!sc) return;
-    const onScrollBt = () => setShowBackTop(sc.scrollTop > 400);
+    /* 帧率批：同上，值没翻转不 setState，避免滚动中整页重渲染 */
+    const onScrollBt = () => {
+      const v = sc.scrollTop > 400;
+      if (showBackTopRef.current === v) return;
+      showBackTopRef.current = v;
+      setShowBackTop(v);
+    };
     onScrollBt();
     sc.addEventListener('scroll', onScrollBt, { passive: true });
     return () => sc.removeEventListener('scroll', onScrollBt);
@@ -530,7 +1012,9 @@ export default function Ranking() {
       boardCacheRef.current.delete(cacheKey);
       clearRankingCache();
       try {
-        await triggerLiveSync(selectedPlatformId);
+        const _tab = RANKING_TABS[selectedTab];
+        const _syncRes = await triggerLiveSync(selectedPlatformId, _tab?.rankType, _tab?.rankType === '短故事' ? '婚姻家庭' : undefined, _tab?.gender);
+        if (_syncRes && _syncRes.success === false) throw new Error(_syncRes.message || '同步失败');
       } catch (liveErr) {
         console.warn('实时探测同步降级读取快照:', liveErr);
       }
@@ -562,7 +1046,7 @@ export default function Ranking() {
       setLastUpdate(nextUpdate);
       setStaleNotice(
         data.stale === true && converted.length > 0
-          ? `这份榜单是 ${nextUpdate || '此前'} 的快照，已超过 24 小时${data.stale_reason === 'fetch_failed' ? '，最近一次更新失败' : ''}；正在后台自动同步，同步前请勿当今日榜单用。`
+          ? `这份榜单是 ${nextUpdate || '此前'} 的快照，已超过 24 小时${data.stale_reason === 'fetch_failed' ? '，最近一次更新失败' : ''}；同步前请勿当今日榜单用，点「立即同步」更新。`
           : '',
       );
       setEmptyHint(
@@ -578,9 +1062,14 @@ export default function Ranking() {
         && !autoSyncTriedRef.current.has(selectedPlatformId)) {
         autoSyncTriedRef.current.add(selectedPlatformId);
         message.info('这份榜单已超过一天，正在后台自动同步，同步完会自动刷新');
-        void triggerLiveSync(selectedPlatformId)
-          .then(() => fetchBooksRef.current?.())
-          .catch(() => { /* 同步失败保留旧数据与手动刷新入口，不冒充已更新 */ });
+        void triggerLiveSync(selectedPlatformId, tab.rankType, category, tab.gender)
+          .then((res) => {
+            if (res && res.success === false) throw new Error(res.message || '同步失败');
+            return fetchBooksRef.current?.();
+          })
+          .catch((e) => {
+            setStaleNotice(`这份榜单是 ${nextUpdate || '此前'} 的快照，后台同步失败（${e?.message || '未知原因'}），仍显示旧数据，点「立即同步」重试。`);
+          });
       }
       if (converted.length > 0 && data.stale !== true) {
         boardCacheRef.current.set(cacheKey, {
@@ -670,34 +1159,52 @@ export default function Ranking() {
     return () => { cancelled = true; };
   }, []);
 
-  const formatNumber = (n: number) => {
-    if (n >= 10000) return (n / 10000).toFixed(1) + '万';
-    if (n >= 1000) return (n / 1000).toFixed(1) + '千';
-    return String(n);
-  };
-
-  const openInsightDrawer = () => {
-    const tab = RANKING_TABS[selectedTab];
-    const isShortStory = tab?.rankType === '短故事';
-    const qs = new URLSearchParams({
-      platform: selectedPlatformId || 'fanqie',
-      rankType: tab?.rankType || '阅读榜',
-      gender: tab?.gender || 'male',
-      category: isShortStory ? '婚姻家庭' : '',
-    });
-    openWorkspaceTab(navigate, `/ranking/insight?${qs.toString()}`, 'AI 解读', 'page:/ranking/insight');
+  // 排行榜主入口叫「趋势」（2026-12-23 用户纠正：AI 解读在 AI 扫榜页，
+  // 两处同开一个解读工作台是重复入口；排行榜开全网趋势与机会）。
+  const openTrendTab = () => {
+    openWorkspaceTab(navigate, '/ranking/cross-platform', '全网趋势与机会', 'page:/ranking/cross-platform');
   };
 
   // V26.8: 卡片「拆书解构」仅打开详情弹窗——用户在弹窗内选择拆书范围后开始（不自动开始）
   const openBookDeconstruct = (book: any) => {
     setSelectedBook(book);
     setBookAnalysis(null);
+    setBookAnalysisRaw(null);
     setBookAnalysisLoading(false);
     setBookModalOpen(true);
   };
 
+  /* 帧率第三轮：窗口化列表抽成 RankingList 独立组件（见 RankingRow 下方），
+     滚动窗口/实测行高状态收在列表内部，不再让整页跟着滚一行重渲染。 */
+  // 统计概览只随 books 变，不随同步/滚动等父级重渲染重算
+  const rankingStats = useMemo(() => ({
+    avgCollection: Math.round(books.reduce((sum: number, b: any) => sum + (b.collectionCount || 0), 0) / (books.length || 1)),
+    serialRatio: books.length ? Math.round(books.filter((b: any) => b.status === '连载中').length / books.length * 100) : 0,
+  }), [books]);
+  const rowActionsRef = useRef<RankingRowActions | null>(null);
+  rowActionsRef.current = {
+    openBookDeconstruct,
+    handlePreviewRead,
+    handleSaveBenchmark,
+    createProject,
+    updateProject,
+    appendSourceCards,
+    navigate: (to: string) => navigate(to),
+  };
+  const rowActions = useMemo<RankingRowActions>(() => ({
+    openBookDeconstruct: (book) => rowActionsRef.current?.openBookDeconstruct(book),
+    handlePreviewRead: (id, name, author) => rowActionsRef.current!.handlePreviewRead(id, name, author),
+    handleSaveBenchmark: (book) => rowActionsRef.current!.handleSaveBenchmark(book),
+    createProject: () => rowActionsRef.current!.createProject(),
+    updateProject: (id, patch) => rowActionsRef.current!.updateProject(id, patch),
+    appendSourceCards: (id, cards) => rowActionsRef.current!.appendSourceCards(id, cards),
+    navigate: (to) => rowActionsRef.current?.navigate(to),
+  }), []);
+
   // ===== AI拆书弹窗 =====
   const [bookAnalysis, setBookAnalysis] = useState<any>(null);
+  // 拆书包导出原始数据（genes/cov），与展示 markdown 同源，不另查一遍
+  const [bookAnalysisRaw, setBookAnalysisRaw] = useState<DeconExportSource | null>(null);
   const [bookAnalysisLoading, setBookAnalysisLoading] = useState(false);
   // 拆书深度档位：50-100 章对拆书已足够（用户确认），全本仅作选项不默认
   const [depthMode, setDepthModeState] = useState<string>(() => loadDeconstructDepthKey());
@@ -734,6 +1241,7 @@ export default function Ranking() {
     // 打开详情面板显示进度→完成后显示拆书报告；registerTask 自动展开下载管理面板
     setSelectedBook(book);
     setBookAnalysis(null);
+    setBookAnalysisRaw(null);
     setBookModalOpen(true);
     setBookAnalysisLoading(true);
     try {
@@ -787,6 +1295,7 @@ export default function Ranking() {
         }
         const reportMd = coverageReportMarkdown(cov);
         setBookAnalysis(formatGenesAsMarkdown(genes) + (reportMd ? `\n\n${reportMd}` : '') + covNote);
+        setBookAnalysisRaw({ title: book.name || book.title || '未命名', cov: (cov || null) as Record<string, unknown> | null, genes: genes as unknown as Record<string, unknown> });
       } else {
         setBookAnalysis(`拆书失败：${res.errors?.[bookId] || '后端未返回本书拆解结果（正文残缺或模型无有效输出）'}`);
       }
@@ -1191,7 +1700,8 @@ export default function Ranking() {
           )}
           {!bookAnalysisLoading && bookAnalysis && (
             <div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 8 }}>
+                <DeconExportButton source={bookAnalysisRaw} />
                 <Button
                   size="small"
                   type="primary"
@@ -1231,7 +1741,9 @@ export default function Ranking() {
       {incubationProject && (
         <div style={{
           position: 'sticky', top: 0, zIndex: DS_Z.sticky,
-          background: 'var(--ds-accent-soft)',
+          /* 帧率批：sticky 横幅去 backdrop blur（压在滚动列表上逐帧重绘），
+             改不透明的同色混色，视觉等同 accent-soft 叠在卡面色上 */
+          background: 'color-mix(in srgb, var(--ds-accent) 8%, var(--ds-surface))',
           border: '1px solid var(--ds-border)',
           borderRadius: 10,
           padding: '10px 16px',
@@ -1241,7 +1753,6 @@ export default function Ranking() {
           flexWrap: 'wrap',
           gap: 8,
           boxShadow: 'var(--ds-shadow-floating)',
-          backdropFilter: 'blur(6px)',
         }}>
           <Space>
             <RiseOutlined style={{ color: 'var(--ds-accent)', fontSize: 16 }} />
@@ -1373,9 +1884,8 @@ export default function Ranking() {
             }))}
           />
         </div>
-        {/* 右组主操作一行：AI 解读（主）+ 刷新；低频的分析模型/更新时间收进「更多」。
-            「全网趋势与机会」入口已与市场页「题材潜力」合并为一处（/market 雷达头部），
-            本页不再重复摆一个趋势按钮。 */}
+        {/* 右组主操作一行：趋势（主）+ 刷新；低频的更新时间收进「更多」。
+            AI 解读只在 AI 扫榜页一处，本页主按钮是趋势。 */}
         <div
           role="group"
           aria-label="怎么分析"
@@ -1394,10 +1904,9 @@ export default function Ranking() {
             size="small"
             type="primary"
             icon={<RobotOutlined />}
-            onClick={openInsightDrawer}
-            disabled={books.length === 0}
+            onClick={openTrendTab}
           >
-            AI 解读
+            趋势
           </Button>
           <Popover
             trigger="click"
@@ -1405,22 +1914,7 @@ export default function Ranking() {
             arrow={false}
             content={(
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 220 }}>
-                <div>
-                  <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>分析模型</Text>
-                  <Select
-                    value={currentModelId}
-                    onChange={switchAndWakeModel}
-                    style={{ width: '100%' }}
-                    size="small"
-                    aria-label="选择分析模型"
-                    placeholder="选择分析模型"
-                    options={(Array.isArray(models) ? models : []).map(m => ({
-                      label: m.name,
-                      value: m.id,
-                    }))}
-                    popupMatchSelectWidth={false}
-                  />
-                </div>
+                {/* 模型走全局默认/自适应，不在本页让用户选（2026-12-23 用户要求删） */}
                 {lastUpdate && (
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     <ClockCircleOutlined style={{ marginRight: 4 }} />
@@ -1527,7 +2021,7 @@ export default function Ranking() {
                     <Col span={6}>
                       <Statistic
                         title="平均收藏"
-                        value={unavailableNumber(Math.round(books.reduce((s: number, b: any) => s + (b.collectionCount || 0), 0) / (books.length || 1)))}
+                        value={unavailableNumber(rankingStats.avgCollection)}
                         prefix={<StarOutlined />}
                         styles={{ content: { fontSize: 20, color: 'var(--ds-warning)' } }}
                       />
@@ -1535,7 +2029,7 @@ export default function Ranking() {
                     <Col span={6}>
                       <Statistic
                         title="连载占比"
-                        value={Math.round(books.filter((b: any) => b.status === '连载中').length / books.length * 100)}
+                        value={rankingStats.serialRatio}
                         suffix="%"
                         prefix={<ThunderboltOutlined />}
                         styles={{ content: { fontSize: 20, color: 'var(--ds-success)' } }}
@@ -1545,380 +2039,13 @@ export default function Ranking() {
                 </div>
               )}
 
-              {/* 书籍列表 */}
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                {(Array.isArray(books) ? books : []).map((book: any, index: number) => (
-                <div
-                  key={book.id || index}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    padding: '16px 12px',
-                    gap: 16,
-                    borderBottom: index < books.length - 1 ? `1px solid ${styles.cardBorder}` : 'none',
-                    cursor: 'pointer',
-                    transition: 'background 0.2s',
-                  }}
-                  onClick={() => openBookDeconstruct(book)}
-                  onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.background = 'var(--ds-surface-hover)'; }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.background = 'transparent'; }}
-                >
-                  {/* 最左侧：大号排名编号与 7天动量 Sparkline */}
-                  <div style={{
-                    width: 52,
-                    textAlign: 'center',
-                    flexShrink: 0,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}>
-                    <span style={{
-                      fontSize: book.rank <= 3 ? 26 : 20,
-                      fontWeight: 800,
-                      color: book.rank === 1 ? 'var(--ds-warning)' : book.rank === 2 ? 'var(--ds-accent)' : book.rank === 3 ? 'var(--ds-info)' : styles.textSecondary,
-                      fontFamily: '"DIN Alternate", "Helvetica Neue", sans-serif',
-                      lineHeight: 1,
-                      opacity: book.rank <= 3 ? 1 : 0.6,
-                    }}>
-                      {String(book.rank).padStart(2, '0')}
-                    </span>
-                    {/* 排位动量升降角标与悬停折线图 */}
-                    {(() => {
-                      const diff = book.rankPosDiff ?? 0;
-                      // 批1B：轨迹/动量只认后端真实快照。后端没给 historyRanks
-                      // 就明示暂无历史轨迹，绝不按当前名次公式编一条上升曲线，
-                      // 动量也不再默认 85%。
-                      const ranks = Array.isArray(book.historyRanks) && book.historyRanks.length >= 2
-                        ? book.historyRanks
-                        : null;
-                      const tooltipContent = ranks ? (
-                        <div style={{ padding: '6px 8px', minWidth: 160 }}>
-                          <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ds-text-inverse)', marginBottom: 6, display: 'flex', justifyContent: 'space-between' }}>
-                            <span>📈 排位轨迹（{ranks.length} 次快照）</span>
-                            {book.momentumScore ? (
-                              <span style={{ color: 'var(--ds-warning)' }}>动量 {book.momentumScore}%</span>
-                            ) : null}
-                          </div>
-                          <div style={{ background: 'var(--ds-bg-subtle)', padding: '6px 4px', borderRadius: 4, display: 'flex', justifyContent: 'center' }}>
-                            {renderRankTrendSparkline(ranks, 150, 36)}
-                          </div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--ds-text-secondary)', marginTop: 4 }}>
-                            <span>最早快照 #{ranks[0]}</span>
-                            <span style={{ color: 'var(--ds-success)', fontWeight: 600 }}>今日 #{book.rank}</span>
-                          </div>
-                        </div>
-                      ) : (
-                        <div style={{ padding: '6px 8px', minWidth: 140, fontSize: 11.5 }}>
-                          {diff >= 900
-                            ? '新上榜，暂无历史排位轨迹'
-                            : diff > 0
-                              ? `较上次快照上升 ${diff} 位（暂无完整轨迹）`
-                              : diff < 0
-                                ? `较上次快照下降 ${Math.abs(diff)} 位（暂无完整轨迹）`
-                                : '名次无变化（暂无历史排位轨迹）'}
-                        </div>
-                      );
-
-                      if (diff >= 900) {
-                        return (
-                          <Tooltip title={tooltipContent} placement="right">
-                            <span style={{
-                              marginTop: 4,
-                              fontSize: 10,
-                              fontWeight: 700,
-                              padding: '1px 4px',
-                              borderRadius: 4,
-                              background: 'var(--ds-warning-soft)',
-                              color: 'var(--ds-warning)',
-                              lineHeight: 1.2,
-                              cursor: 'pointer',
-                            }}>
-                              NEW
-                            </span>
-                          </Tooltip>
-                        );
-                      }
-                      if (diff > 0) {
-                        return (
-                          <Tooltip title={tooltipContent} placement="right">
-                            <span style={{
-                              marginTop: 4,
-                              fontSize: 10,
-                              fontWeight: 700,
-                              color: 'var(--ds-success)',
-                              lineHeight: 1.2,
-                              cursor: 'pointer',
-                            }}>
-                              ↑{diff}
-                            </span>
-                          </Tooltip>
-                        );
-                      }
-                      if (diff < 0) {
-                        return (
-                          <Tooltip title={tooltipContent} placement="right">
-                            <span style={{
-                              marginTop: 4,
-                              fontSize: 10,
-                              fontWeight: 600,
-                              color: styles.textSecondary,
-                              opacity: 0.7,
-                              lineHeight: 1.2,
-                              cursor: 'pointer',
-                            }}>
-                              ↓{Math.abs(diff)}
-                            </span>
-                          </Tooltip>
-                        );
-                      }
-                      return (
-                        <Tooltip title={tooltipContent} placement="right">
-                          <span style={{
-                            marginTop: 4,
-                            fontSize: 10,
-                            color: styles.textSecondary,
-                            opacity: 0.4,
-                            lineHeight: 1.2,
-                            cursor: 'pointer',
-                          }}>
-                            -
-                          </span>
-                        </Tooltip>
-                      );
-                    })()}
-                  </div>
-
-                  {/* 左侧：封面图（底层常驻渐变占位，加载失败无缝回退不塌陷） */}
-                  <div style={{ position: 'relative', width: 64, height: 85, flexShrink: 0, cursor: 'pointer' }} title="点击查看作品详情">
-                    <div style={{
-                      width: 64, height: 85, borderRadius: 6,
-                      background: getCoverGradient(book.rank || 1),
-                      display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      boxShadow: 'var(--ds-shadow-card)',
-                    }}>
-                      <BookOutlined style={{ color: 'var(--ds-text-inverse)', fontSize: 22 }} />
-                    </div>
-                    {book.coverUrl ? (
-                      <img
-                        key={book.coverUrl}
-                        src={bookCoverSrc(book.coverUrl)}
-                        alt={book.name}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        style={{ position: 'absolute', inset: 0, width: 64, height: 85, objectFit: 'cover', borderRadius: 6, boxShadow: 'var(--ds-shadow-card)' }}
-                        onLoad={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'block'; }}
-                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
-                      />
-                    ) : null}
-                  </div>
-
-                  {/* 右侧：书籍信息 */}
-                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    {/* 第一行：书名 + 状态标签 */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Text
-                        strong
-                        style={{
-                          color: styles.textPrimary, fontSize: 16,
-                          lineHeight: '24px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                          cursor: 'pointer',
-                        }}
-                        title="点击查看作品详情"
-                      >
-                        {book.name}
-                      </Text>
-                      {book.category && (
-                        <Tag color="blue" style={{ borderRadius: 10, fontSize: 11, flexShrink: 0 }}>
-                          {book.category}
-                        </Tag>
-                      )}
-                      <Tag color={book.status === '连载中' ? 'processing' : book.status === '已完结' ? 'success' : 'default'} style={{ borderRadius: 10, fontSize: 11, flexShrink: 0 }}>
-                        {book.status}
-                      </Tag>
-                    </div>
-
-                    {/* 第二行：作者 */}
-                    <Text type="secondary" style={{ fontSize: 13, lineHeight: '20px' }}>
-                      {book.author}
-                    </Text>
-
-                    {/* 第三行：标签 */}
-                    {Array.isArray(book.tags) && book.tags.length > 0 && (
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 4 }}>
-                        {book.tags.slice(0, 3).map((tag: string, idx: number) => (
-                          <Tag key={idx} style={{ fontSize: 11, borderRadius: 4, margin: 0 }}>
-                            {tag}
-                          </Tag>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* 第四行：简介（截断显示） */}
-                    {book.description && (
-                      <Text type="secondary" style={{
-                        fontSize: 12, lineHeight: '18px',
-                        display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden', textOverflow: 'ellipsis',
-                        marginBottom: 4,
-                      }}>
-                        {book.description}
-                      </Text>
-                    )}
-
-                    {/* 第四行：元数据 */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {book.heatLabel || '热度'}: {unavailableNumber(book.heat)}
-                      </Text>
-                      <Text type="secondary" style={{ fontSize: 12, color: 'var(--ds-separator)' }}>|</Text>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {formatNumber(book.words || 0)}字
-                      </Text>
-                      <Text type="secondary" style={{ fontSize: 12, color: 'var(--ds-separator)' }}>|</Text>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        收藏: {unavailableNumber(book.collectionCount)}
-                      </Text>
-                      {/* POSITION 6: 列表视图优化（大号热度条 + 精简三大核心按钮） */}
-                      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 16, flexShrink: 0 }}>
-                        <div style={{ textAlign: 'right', minWidth: 90 }}>
-                          <div style={{ fontSize: 15, fontWeight: 800, color: styles.textPrimary, fontFamily: '"DIN Alternate", sans-serif', lineHeight: 1.2 }}>
-                            {unavailableNumber(book.heat)}
-                          </div>
-                          <div style={{ fontSize: 10, color: styles.textSecondary, marginTop: 1 }}>{book.heatLabel || '热度'}</div>
-                          <div style={{ height: 4, width: '100%', background: 'var(--ds-border)', borderRadius: 2, overflow: 'hidden', marginTop: 3 }}>
-                            <div style={{ height: '100%', width: `${Math.min(100, Math.max(15, 100 - (book.rank || 1) * 2))}%`, background: 'linear-gradient(90deg, var(--ds-info), var(--ds-accent))' }} />
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                          <Button
-                            size="small"
-                            style={{ borderRadius: 6, fontSize: 12 }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openBookDeconstruct(book);
-                            }}
-                          >
-                            详情与速读
-                          </Button>
-                          <Button
-                            size="small"
-                            style={{ borderRadius: 6, fontSize: 12, color: styles.accent, borderColor: styles.accent }}
-                                    onClick={(e) => {
-                              e.stopPropagation();
-                              void handlePreviewRead(book.id || book.book_id, book.name, book.author);
-                            }}
-                          >
-                            阅读
-                          </Button>
-                          <Button
-                            size="small"
-                            type="primary"
-                            style={{
-                              background: isDark ? 'linear-gradient(135deg, var(--ds-warning) 0%, var(--ds-accent) 100%)' : 'var(--ds-accent)',
-                              borderColor: isDark ? 'var(--ds-warning)' : 'var(--ds-accent)',
-                              color: 'var(--ds-text-inverse)',
-                              fontWeight: 600,
-                              borderRadius: 6,
-                              fontSize: 12,
-                            }}
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              const fullTitle = book.name.trim();
-                              try {
-                                const project = await createProject();
-                                await updateProject(project.project_id, {
-                                  project_name: fullTitle,
-                                  blueprint: {
-                                    title: fullTitle,
-                                    author: book.author || '',
-                                    intro: book.description || '',
-                                    key_tags: book.tags || [],
-                                  },
-                                });
-                                const appended = await appendSourceCards(project.project_id, [{
-                                  id: `card_bench_${Date.now()}`,
-                                  title: fullTitle,
-                                  author: book.author || '',
-                                  summary: book.description || '',
-                                  tags: book.tags || [],
-                                  type: 'benchmark',
-                                }]);
-                                if (!appended.ok) throw new Error(appended.reason || '素材卡未写入项目');
-                                message.success(`已将《${fullTitle}》导入孵化项目`);
-                                navigate(`/incubate?project_id=${project.project_id}`);
-                              } catch (err: any) {
-                                message.error(`导入失败：${err?.message || '未知错误'}`);
-                              }
-                            }}
-                          >
-                            ⚡ 导入孵化
-                          </Button>
-                          <Button
-                            size="small"
-                            style={{ borderRadius: 6, fontSize: 12, color: 'var(--ds-accent)', borderColor: 'var(--ds-accent)' }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleSaveBenchmark({
-                                book_id: book.id || book.book_id,
-                                name: book.name,
-                                author: book.author || '',
-                                category: book.category || '',
-                                platform: selectedPlatformId || 'fanqie',
-                                heat: book.heat ?? null,
-                                description: book.description || '',
-                              });
-                            }}
-                          >
-                            +对标
-                          </Button>
-                        <Tooltip title="下载全本小说到本地（与暂存箱保存路径一致）">
-                          <Button
-                            size="small"
-                            icon={<DownloadOutlined />}
-                            style={{
-                              borderRadius: 6, fontSize: 12, height: 26,
-                              borderColor: 'var(--ds-success)', color: 'var(--ds-success)',
-                            }}
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              const rawId = (book.id || book.book_id || '').replace(/^fanqie_/, '');
-                              const isExternal = /^(qidian|faloo|jjwxc|yanyan|qimao)_[A-Za-z0-9_-]+$/.test(rawId);
-                              if (!isExternal && rawId.length < 10) {
-                                message.warning('该书籍缺少有效的平台ID，无法下载');
-                                return;
-                              }
-                              // 检查是否有可用书源（若无则提示优先下载免费章节）
-                              try {
-                                const sourcesRes = await getRuleBookSources();
-                                const sd = sourcesRes as any;
-                                const rules = sd?.success && Array.isArray(sd.rules) ? sd.rules : [];
-                                const enabledRules = rules.filter((r: any) => r.enabled);
-                                if (enabledRules.length === 0) {
-                                  message.info('未配置第三方书源，将优先通过官方通道下载试读章节；全本 VIP 请在「设置 → 下载设置」导入书源');
-                                }
-                              } catch {
-                                // 忽略检查错误，直接尝试启动
-                              }
-                              try {
-                                await downloadWithProgress(rawId, book.name, book.author, book.description);
-                                message.success(`已启动下载：《${book.name}》，请在下载管理中查看进度`);
-                              } catch {
-                                showGuidance('下载启动失败，请检查书源配置');
-                              }
-                            }}
-                          >
-                            下载
-                          </Button>
-                        </Tooltip>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+              {/* 书籍列表：窗口化渲染，只挂载可见行 ± 缓冲（RankingList 隔离滚动状态） */}
+              <RankingList
+                books={books}
+                isDark={isDark}
+                platformId={selectedPlatformId}
+                actions={rowActions}
+              />
             {/* 加载更多按钮 */}
             {books.length < totalCount && (
               <div style={{ textAlign: 'center', padding: '20px 0' }}>

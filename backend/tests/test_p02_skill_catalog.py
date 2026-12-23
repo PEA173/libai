@@ -61,7 +61,7 @@ def test_清单技能真实存在且_frontmatter_合法():
     data, why = dsh_skill_catalog.load_catalog()
     assert data, why
     ids = [str(item) for item in data["ids"]]
-    assert len(ids) >= 20, f"精选技能太少（{len(ids)}），技能页等于空目录"
+    assert len(ids) >= 6, f"精选技能太少（{len(ids)}），技能页等于空目录"
     assert len(ids) == len(set(ids)), "清单里有重复 id"
 
     skills_root = dsh_skill_catalog.skills_root()

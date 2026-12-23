@@ -7,7 +7,7 @@
  * 3. html 是完整文档且正文转义（拆书文本常见「<5 章」式比较符，不转义会截断标签）。
  */
 import { describe, expect, it } from 'vitest';
-import { buildDeconExportBlocks, renderDeconDoc } from '../deconExport';
+import { buildDeconExportBlocks, buildDeconExportBundle, renderDeconDoc } from '../deconExport';
 
 const cov = {
   chars: 25000,
@@ -220,5 +220,44 @@ describe('renderDeconDoc', () => {
       expect(out).toContain('④ 知识资产');
       expect(out.length).toBeGreaterThan(500);
     }
+  });
+});
+
+describe('buildDeconExportBundle 拆书包（合同4.23）', () => {
+  it('索引范围清单+分离文件+150章一卷+番外单列', () => {
+    const chapters = Array.from({ length: 320 }, (_, i) => ({
+      chapter_no: i + 1, title: `章${i + 1}`, summary: `剧情${i + 1}`,
+    }));
+    chapters.push({ chapter_no: 321, title: '番外一', summary: '番外剧情' } as never);
+    const big = {
+      ...cov,
+      opening: { opening_summary: '开篇', chapters: [1, 2, 3, 4, 5].map((n) => ({
+        chapter_no: n, title: `开${n}`, core_goal: `目标${n}` })) },
+      outline_segments: [{ index: 1, chapter: '全', chapters }],
+      degraded: ['抽样模式仅覆盖部分'],
+    };
+    const files = buildDeconExportBundle({ title: '末世选择', cov: big }, 'md');
+    const names = files.map((f) => f.filename);
+    expect(names[0]).toBe('00_索引与范围清单.md');
+    expect(names).toContain('01_总报告.md');
+    expect(names).toContain('02_黄金三章.md');
+    expect(names).toContain('03_剧情节奏.md');
+    expect(names).toContain('04_人物设定.md');
+    expect(names).toContain('05_文风.md');
+    expect(names).toContain('章纲_第01卷_第1-150章.md');
+    expect(names).toContain('章纲_第02卷_第151-300章.md');
+    expect(names).toContain('章纲_第03卷_第301-450章.md');
+    expect(names).toContain('章纲_番外.md');
+    const index = files[0].content;
+    expect(index).toContain('不包含');
+    expect(index).toContain('源书全文');
+    expect(index).toContain('抽样模式仅覆盖部分');
+    const golden = files.find((f) => f.filename.startsWith('02_'))!.content;
+    expect(golden).toContain('目标3');
+    expect(golden).not.toContain('目标4');
+    const vol2 = files.find((f) => f.filename.includes('第02卷'))!.content;
+    expect(vol2).toContain('剧情151');
+    expect(vol2).not.toContain('剧情150\n');
+    expect(files.find((f) => f.filename === '章纲_番外.md')!.content).toContain('番外剧情');
   });
 });

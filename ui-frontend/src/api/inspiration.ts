@@ -332,6 +332,8 @@ export interface DeconExportResult {
   filepath: string;
   filename: string;
   size_bytes: number;
+  /** 拆书包多文件时返回（合同 4.23），filepath 为包目录 */
+  files?: { filename: string; size_bytes: number }[];
 }
 
 /**
@@ -341,7 +343,9 @@ export interface DeconExportResult {
  */
 export async function exportDeconDetail(payload: {
   filename: string;
-  content: string;
+  content?: string;
+  /** 拆书包：多文件落入以 filename 命名的子目录 */
+  files?: { filename: string; content: string }[];
   format: 'txt' | 'md' | 'html';
   output_dir?: string;
 }): Promise<DeconExportResult> {

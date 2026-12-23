@@ -135,6 +135,16 @@ def _candidate_issues(body: str, blocks: list[tuple[str, str]]) -> list[str]:
     if not any("灵感类型" in text or re.search(r"[（(](设定|情绪|高潮)[）)]", text)
                for _t, text in blocks):
         issues.append("候选未标灵感类型（高潮/情绪/设定）")
+    # 三处续看点（合同4.23）：每个候选逐个答清，缺任一处不算选题完成
+    try:
+        from app.core.wangwen_checks import retention_point_missing
+        lack = [title for title, text in blocks if retention_point_missing(text)]
+        if lack:
+            issues.append(
+                f"候选缺三处续看点：{len(lack)}/{n} 个未答清开篇钩/中段追更点/结尾回收"
+                f"（如「{lack[0]}」）；每个候选逐项写具体场面或承诺，答不出明示不假过")
+    except Exception:
+        pass
     # 差异度：同一机制词覆盖绝大多数候选，且变量表证明不了欲望/回报差异 => 换皮灌水
     term, hits = _dominant_term(blocks)
     if n >= 6 and hits >= max(6, int(n * 0.7 + 0.5)):

@@ -5,14 +5,15 @@
   - `manifest.json`（严格白名单字段 + 7 项声明式权限 + 版本号 + 迭代与自检历史）
   - `index.html`（及可选相对路径 `style.css` / `app.js` / 辅助文本文件）
   - `snapshots/<version>.html`（每版真实内容快照，最多保留 20 版，支持一键回滚）
-- 首次访问自动初始化 8 个精选内置模板（已有用户目录不覆盖）：
+- 首次访问自动初始化 8 个精选内置模板；存量未手改的官方模板自动升级到新版出厂
+  （自检失败/权限缺失一并修复），手改过的保留并在 builtin_conflict 明示冲突：
   1. `fanqie-feed-sim`：番茄风向标推荐模拟器（支持绑定当前小说 + `window.libai` 实时预演）
   2. `world-map-sandbox`：互动世界地图与势力沙盘（可拖拽据点、新增节点与持久化保存）
   3. `realm-power-calc`：境界战力与经济账本沙盘（防战力崩坏与金钱算错账）
   4. `word-goal`：字数目标（storage 存目标/今日字数，读 context.stats.read）
   5. `pomodoro`：番茄钟（计时/轮次/storage 持久化）
   6. `character-relations`：人物关系（读 context.characters.read 渲染，无数据明示）
-  7. `foreshadow-tracker`：伏笔追踪（storage 增删、标记回收）
+  7. `foreshadow-tracker`：伏笔追踪（真书伏笔库只读展示 + storage 本地增删、标记回收）
   8. `inspiration-dice`：灵感骰子（随机组合题材/冲突/钩子，可复制）
 - 分级授权：context.*.read 默认只读；唯一写回 context.chapter.write 须用户逐次确认。
 - 并发安全与落盘原子性：全部写操作共用 per-slug `asyncio.Lock`（忙时抛 `BUSY:` -> HTTP 409）+ 临时文件 `os.replace` 原子写。
@@ -21,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html as html_lib
 import json
 import logging
@@ -64,6 +66,7 @@ VALID_PERMISSIONS = (
     "context.characters.read",
     "context.outline.read",
     "context.stats.read",
+    "context.foreshadows.read",
     "context.chapter.write",
 )
 
@@ -75,6 +78,7 @@ READONLY_CONTEXT_PERMISSIONS = (
     "context.characters.read",
     "context.outline.read",
     "context.stats.read",
+    "context.foreshadows.read",
 )
 # 唯一写回权限：仅 editor_panel，且每次落字须用户在确认弹窗里逐次批准。
 WRITE_CONTEXT_PERMISSIONS = ("context.chapter.write",)
@@ -93,12 +97,14 @@ SLOT_IMPLIED_PERMISSIONS: Dict[str, Tuple[str, ...]] = {
         "context.characters.read",
         "context.outline.read",
         "context.stats.read",
+        "context.foreshadows.read",
     ),
     "incubation_widget": (
         "context.book.read",
         "context.characters.read",
         "context.outline.read",
         "context.stats.read",
+        "context.foreshadows.read",
     ),
 }
 _VALID_PERM_SET = set(VALID_PERMISSIONS)
@@ -356,6 +362,7 @@ _PERMISSION_CODE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("context.characters.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*characters\s*\.\s*read\s*\(")),
     ("context.outline.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*outline\s*\.\s*read\s*\(")),
     ("context.stats.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*stats\s*\.\s*read\s*\(")),
+    ("context.foreshadows.read", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*foreshadows\s*\.\s*read\s*\(")),
     ("context.chapter.write", re.compile(r"\b(?:window\s*\.\s*libai\s*\.\s*)?context\s*\.\s*chapter\s*\.\s*write\s*\(")),
 )
 
@@ -512,6 +519,9 @@ def _safe_load_manifest(mpath: Path, slug: str) -> Tuple[Dict[str, Any], bool]:
         "icon": "",
         "permissions": [],
         "builtin": slug in _STARTER_MAP,
+        "template_version": "",
+        "template_hash": "",
+        "builtin_conflict": "",
         "updated_at": "",
         "history": [],
     }
@@ -558,6 +568,9 @@ def _safe_load_manifest(mpath: Path, slug: str) -> Tuple[Dict[str, Any], bool]:
         # 不回写用户文件；下次保存/生成/改槽位时会自然落盘）。
         "permissions": _merge_slot_permissions(_normalize_permissions(raw.get("permissions")), slots),
         "builtin": bool(raw.get("builtin", slug in _STARTER_MAP)),
+        "template_version": str(raw.get("template_version") or "")[:24],
+        "template_hash": str(raw.get("template_hash") or "")[:80],
+        "builtin_conflict": str(raw.get("builtin_conflict") or "")[:500],
         "updated_at": str(raw.get("updated_at") or ""),
         "history": history,
     }
@@ -596,30 +609,34 @@ _STARTER_FANQIE_HTML = """<!DOCTYPE html>
 <title>番茄风向标推荐模拟器</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f6f8; color: #1f2329; }
-  .app { max-width: 430px; margin: 0 auto; min-height: 100vh; background: #fff; box-shadow: 0 0 24px rgba(0,0,0,.06); display: flex; flex-direction: column; }
-  .top { padding: 12px 14px 8px; border-bottom: 1px solid #f0f0f0; position: sticky; top: 0; background: #fff; z-index: 5; }
-  .tabs { display: flex; gap: 18px; align-items: center; font-size: 15px; font-weight: 600; color: #646a73; }
+  :root { --bg:#f5f6f8; --surface:#ffffff; --text:#1f2329; --muted:#646a73; --faint:#8f959e; --border:#e5e6eb; --card:#fafafa; --mine-bg:#fff8f5; --accent-soft:#fff1eb; --reader-bg:#f8f3e8; --reader-text:#2b261f; --ctx-bg:#fff7f2; }
+  html[data-theme="dark"] { --bg:#111827; --surface:#1f2937; --text:#f9fafb; --muted:#d1d5db; --faint:#9ca3af; --border:#374151; --card:#243044; --mine-bg:#3a2417; --accent-soft:#431407; --reader-bg:#292524; --reader-text:#e7e5e4; --ctx-bg:#3a2417; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); }
+  .app { max-width: 430px; margin: 0 auto; min-height: 100vh; background: var(--surface); box-shadow: 0 0 24px rgba(0,0,0,.06); display: flex; flex-direction: column; }
+  .top { padding: 12px 14px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); z-index: 5; }
+  .tabs { display: flex; gap: 18px; align-items: center; font-size: 15px; font-weight: 600; color: var(--muted); }
   .tabs span.active { color: #ff5a1f; font-size: 17px; }
   .controls { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
-  .controls input { flex: 1; min-width: 120px; padding: 6px 10px; border: 1px solid #e5e6eb; border-radius: 8px; font-size: 12px; }
+  .controls input { flex: 1; min-width: 120px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
   .controls button { padding: 6px 11px; border: none; border-radius: 8px; background: #ff5a1f; color: #fff; font-size: 12px; cursor: pointer; }
-  .controls button.ghost { background: #fff3ed; color: #ff5a1f; }
+  .controls button.ghost { background: var(--accent-soft); color: #ff5a1f; }
   .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 12px; }
-  .card { display: flex; gap: 8px; height: 78px; padding: 6px; border-radius: 10px; background: #fafafa; border: 1px solid #f0f1f5; cursor: pointer; overflow: hidden; }
-  .card.mine { border-color: #ff5a1f; background: #fff8f5; }
+  .card { display: flex; gap: 8px; height: 78px; padding: 6px; border-radius: 10px; background: var(--card); border: 1px solid var(--border); cursor: pointer; overflow: hidden; }
+  .card.mine { border-color: #ff5a1f; background: var(--mine-bg); }
   .cover { width: 48px; height: 64px; border-radius: 6px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 11px; font-weight: 700; text-align: center; padding: 4px; }
   .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; }
   .title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .desc { font-size: 11px; color: #8f959e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tag { font-size: 10px; color: #ff5a1f; background: #fff1eb; padding: 1px 6px; border-radius: 4px; width: fit-content; }
-  .reader { display: none; flex-direction: column; flex: 1; padding: 16px; background: #f8f3e8; }
+  .desc { font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tag { font-size: 10px; color: #ff5a1f; background: var(--accent-soft); padding: 1px 6px; border-radius: 4px; width: fit-content; }
+  .reader { display: none; flex-direction: column; flex: 1; padding: 16px; background: var(--reader-bg); }
   .reader.show { display: flex; }
   .reader-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-size: 12px; }
-  .reader-bar button { padding: 4px 10px; border: 1px solid #d9cbb3; background: #fff; border-radius: 6px; cursor: pointer; }
+  .reader-bar button { padding: 4px 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; cursor: pointer; }
   .reader h2 { font-size: 18px; margin-bottom: 12px; }
-  .reader p { font-size: 16px; line-height: 1.9; text-indent: 2em; margin-bottom: 12px; color: #2b261f; }
-  .ctx-bar { font-size: 11px; color: #ff5a1f; background: #fff7f2; padding: 6px 12px; border-bottom: 1px solid #ffe4d6; display: none; justify-content: space-between; align-items: center; }
+  .reader p { font-size: 16px; line-height: 1.9; text-indent: 2em; margin-bottom: 12px; color: var(--reader-text); }
+  .ctx-bar { font-size: 11px; color: #ff5a1f; background: var(--ctx-bg); padding: 6px 12px; border-bottom: 1px solid var(--border); display: none; justify-content: space-between; align-items: center; }
+  input { background: var(--surface); color: var(--text); }
+  .sim-note { font-size: 11.5px; line-height: 1.6; color: var(--muted); background: var(--ctx-bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -627,13 +644,15 @@ _STARTER_FANQIE_HTML = """<!DOCTYPE html>
   <div class="ctx-bar" id="ctxBar"><span id="ctxText"></span><button id="syncBtn" style="border:none;background:#ff5a1f;color:#fff;padding:2px 8px;border-radius:4px;font-size:10px;cursor:pointer;">同步书架</button></div>
   <div class="top">
     <div class="tabs">
-      <span class="active">书城</span><span>风向标</span><span>短剧</span><span>听书</span>
+      <span class="active">书城推荐流（本地模拟）</span>
     </div>
+    <div class="sim-note">本地模拟预演：下方书单与评分是本机虚构示例，只用来看书名在推荐流里的截断与排版效果，不是番茄小说的真实推荐、流量或风向标数据。</div>
     <div class="controls">
       <input id="myTitle" placeholder="输入你的书名测试推流截断效果…" />
       <input id="myTag" placeholder="卖点标签（如：反派/修仙）" style="max-width:130px" />
       <button id="injectBtn">投射</button>
       <button class="ghost" id="shuffleBtn">换一批</button>
+      <button class="ghost" id="clearProjBtn">清除投射</button>
     </div>
   </div>
   <div id="feedView" class="grid"></div>
@@ -650,9 +669,21 @@ _STARTER_FANQIE_HTML = """<!DOCTYPE html>
   </div>
 </div>
 <script>
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
   const colors = ["#e65100","#1565c0","#6a1b9a","#2e7d32","#c62828","#00695c","#283593","#4e342e"];
   let fontSize = 16;
   const ctx = window.__LIBAI_CONTEXT__ || null;
+  function cleanTitle(t) { return String(t || "").trim().replace(/^《+/, "").replace(/》+$/, ""); }
   const books = [
     { title: "暗世纪元：开局觉醒禁忌面板", tag: "高武 · 9.4分", desc: "所有人都在逃命，只有我能看到怪物血条。", mine: false, chapters: ["暴雨砸在锈迹斑斑的铁门上，林舟盯着视网膜左上角跳出的猩红倒计时。", "还有三分钟，整栋旧公寓就会被雾区吞没。"] },
     { title: "我用算盘修长生", tag: "仙侠 · 9.2分", desc: "宗门欠我三万灵石，这笔账连本带利怎么算？", mine: false, chapters: ["外门账房里算珠噼啪作响，陈砚抬起眼皮，盯着那张发黄的欠条。"] },
@@ -666,7 +697,7 @@ _STARTER_FANQIE_HTML = """<!DOCTYPE html>
   if (ctx && ctx.novelTitle) {
     const bar = document.getElementById("ctxBar");
     bar.style.display = "flex";
-    document.getElementById("ctxText").textContent = "已实时绑定当前作品：《" + ctx.novelTitle + "》（共 " + (ctx.chaptersCount || 0) + " 章）";
+    document.getElementById("ctxText").textContent = "已实时绑定当前作品：《" + cleanTitle(ctx.novelTitle) + "》（共 " + (ctx.chaptersCount || 0) + " 章）";
     const paras = String(ctx.firstChapterExcerpt || "").split(/\\r?\\n/).filter(Boolean);
     books[0] = {
       title: ctx.novelTitle,
@@ -709,6 +740,9 @@ _STARTER_FANQIE_HTML = """<!DOCTYPE html>
     const tag = document.getElementById("myTag").value.trim() || "原创 · 9.6分";
     books[0] = { title: t, tag, desc: "已投射到首屏 1 号推荐位，点击可直接预览移动端首章排版。", mine: true, chapters: books[0].chapters };
     render();
+    if (window.libai && window.libai.storage) {
+      window.libai.storage.set("fanqie_feed_projection", { title: t, tag: tag }).catch(function () {});
+    }
     if (window.libai && window.libai.ui) {
       window.libai.ui.toast("已将书名投射到 1 号推荐位").catch(() => {});
     }
@@ -761,7 +795,29 @@ _STARTER_FANQIE_HTML = """<!DOCTYPE html>
     fontSize = Math.min(22, fontSize + 1);
     document.querySelectorAll("#rBody p").forEach((p) => { p.style.fontSize = fontSize + "px"; });
   });
+  document.getElementById("clearProjBtn").addEventListener("click", async () => {
+    document.getElementById("myTitle").value = "";
+    document.getElementById("myTag").value = "";
+    if (window.libai && window.libai.storage) {
+      try { await window.libai.storage.remove("fanqie_feed_projection"); } catch (e) { /* 无投射记录忽略 */ }
+    }
+    if (window.libai && window.libai.ui) window.libai.ui.toast("已清除投射记录，刷新后恢复示例书单首位");
+  });
   render();
+  (async () => {
+    if (window.libai && window.libai.storage) {
+      try {
+        const saved = await window.libai.storage.get("fanqie_feed_projection");
+        const data = saved && saved.value && typeof saved.value === "object" ? saved.value : saved;
+        if (data && data.title) {
+          document.getElementById("myTitle").value = String(data.title);
+          document.getElementById("myTag").value = String(data.tag || "");
+          books[0] = { title: String(data.title), tag: String(data.tag || "原创"), desc: "已恢复上次投射到首屏 1 号推荐位（本地模拟）。", mine: true, chapters: books[0].chapters };
+          render();
+        }
+      } catch (e) { /* 首次无投射记录忽略 */ }
+    }
+  })();
 </script>
 </body>
 </html>"""
@@ -770,129 +826,248 @@ _STARTER_WORLD_MAP_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>互动世界地图与势力沙盘</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", sans-serif; background: #0f172a; color: #e2e8f0; height: 100vh; display: flex; flex-direction: column; }
-  .bar { padding: 10px 14px; background: #1e293b; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; font-size: 13px; gap: 8px; }
+  :root { --bg:#eef2f7; --bar:#ffffff; --text:#0f172a; --muted:#64748b; --border:#cbd5e1; --stage1:#f8fafc; --stage2:#e2e8f0; --node:#ffffff; --node-active:#fffbeb; --info:#ffffff; --line:#94a3b8; --sec:#e2e8f0; --sec-text:#0f172a; --input-bg:#ffffff; }
+  html[data-theme="dark"] { --bg:#0f172a; --bar:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --border:#334155; --stage1:#1e293b; --stage2:#0f172a; --node:#1e293b; --node-active:#292524; --info:#111827; --line:#475569; --sec:#334155; --sec-text:#e2e8f0; --input-bg:#1e293b; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+  .bar { padding: 10px 14px; background: var(--bar); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-size: 13px; gap: 8px; flex-wrap: wrap; }
   .bar button { background: #3b82f6; color: #fff; border: none; border-radius: 6px; padding: 5px 12px; cursor: pointer; font-size: 12px; }
-  .bar button.sec { background: #334155; }
+  .bar button.sec { background: var(--sec); color: var(--sec-text); }
   .wrap { flex: 1; display: flex; overflow: hidden; }
-  .stage { flex: 1; position: relative; background: radial-gradient(circle at 50% 45%, #1e293b, #0f172a); overflow: hidden; }
+  .stage { flex: 1; position: relative; background: radial-gradient(circle at 50% 45%, var(--stage1), var(--stage2)); overflow: hidden; }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  .node { position: absolute; transform: translate(-50%, -50%); padding: 8px 12px; border-radius: 10px; background: #1e293b; border: 2px solid #38bdf8; cursor: grab; min-width: 96px; text-align: center; box-shadow: 0 6px 18px rgba(0,0,0,.35); user-select: none; }
-  .node.active { border-color: #f59e0b; background: #292524; }
-  .node small { display: block; font-size: 10px; color: #94a3b8; margin-top: 2px; }
-  .info { width: 220px; background: #111827; border-left: 1px solid #334155; padding: 14px; font-size: 12.5px; line-height: 1.7; }
+  .node { position: absolute; transform: translate(-50%, -50%); padding: 8px 12px; border-radius: 10px; background: var(--node); border: 2px solid #38bdf8; cursor: grab; min-width: 96px; text-align: center; box-shadow: 0 6px 18px rgba(0,0,0,.18); user-select: none; color: var(--text); }
+  .node.active { border-color: #f59e0b; background: var(--node-active); }
+  .node small { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
+  .empty { position: absolute; left: 50%; top: 44%; transform: translate(-50%, -50%); max-width: 420px; text-align: center; font-size: 13.5px; line-height: 1.9; color: var(--muted); padding: 0 16px; }
+  .info { width: 250px; background: var(--info); border-left: 1px solid var(--border); padding: 14px; font-size: 12.5px; line-height: 1.7; overflow-y: auto; }
+  .info h3 { font-size: 13px; margin-bottom: 8px; }
+  .info label { display: block; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .info input { width: 100%; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; font-size: 12.5px; background: var(--input-bg); color: var(--text); margin-top: 3px; }
+  .info .btns { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; }
+  .info button { background: #3b82f6; color: #fff; border: none; border-radius: 6px; padding: 5px 11px; cursor: pointer; font-size: 12px; }
+  .info button.ghost { background: var(--sec); color: var(--sec-text); }
+  .info button.danger { background: #fee2e2; color: #b91c1c; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; line-height: 1.7; }
 </style>
 </head>
 <body>
   <div class="bar">
-    <strong id="mapTitle">互动世界地图沙盘（可拖拽节点）</strong>
+    <strong id="mapTitle">互动世界地图沙盘（可拖拽据点）</strong>
     <div>
       <button id="saveBtn" class="sec">保存布局</button>
       <button id="addBtn">+ 新增据点</button>
     </div>
   </div>
   <div class="wrap">
-    <div class="stage" id="stage"><svg id="lines"></svg></div>
-    <div class="info" id="info">点击任意据点查看势力与剧情事件；拖动据点可自由布局。</div>
+    <div class="stage" id="stage">
+      <svg id="lines"></svg>
+      <div class="empty" id="emptyBox">沙盘是空的：还没有任何据点。点右上角「+ 新增据点」放第一个据点，再拖到合适位置；这里不会拿示例据点冒充你的世界观。</div>
+    </div>
+    <div class="info" id="info">
+      <h3 id="infoTitle">据点详情</h3>
+      <div id="infoDesc">点击任意据点查看并编辑；拖动据点可自由布局，松手自动保存。</div>
+      <label>据点名称<input id="fName" placeholder="据点名称" /></label>
+      <label>所属势力<input id="fFaction" placeholder="如：正道宗门" /></label>
+      <label>剧情说明<input id="fDesc" placeholder="这里发生什么剧情" /></label>
+      <div class="btns">
+        <button id="saveNodeBtn">保存据点</button>
+        <button id="delNodeBtn" class="danger">删除据点</button>
+      </div>
+      <div class="hint">新增据点会自动与当前选中据点连线；据点与连线一起存进插件隔离存储，刷新不丢。</div>
+    </div>
   </div>
 <script>
-  const ctx = window.__LIBAI_CONTEXT__ || null;
-  if (ctx && ctx.novelTitle) {
-    document.getElementById("mapTitle").textContent = "《" + ctx.novelTitle + "》势力沙盘（可拖拽）";
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
+  var nodes = [];
+  var edges = [];
+  var activeId = null;
+  var bookTitle = "";
+  var storageKey = "world_map_state";
+  function cleanTitle(t) { return String(t || "").trim().replace(/^《+/, "").replace(/》+$/, ""); }
+  function toast(msg) {
+    if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
   }
-  const nodes = [
-    { id: 1, name: "青云外门", faction: "正道宗门", x: 25, y: 35, desc: "主角开局试毒之地，灵气稀薄但暗藏古丹炉。" },
-    { id: 2, name: "黑风坊市", faction: "散修黑市", x: 60, y: 28, desc: "销赃与换取秘籍的核心中转站，暗线密布。" },
-    { id: 3, name: "赤炎秘境", faction: "三百年一开", x: 70, y: 72, desc: "第一卷高潮副本，金手指第一次越阶反杀。" },
-    { id: 4, name: "天机阁", faction: "中立情报", x: 30, y: 74, desc: "掌握各大势力悬赏与古籍线索。" }
-  ];
-  const edges = [[1,2],[2,3],[1,4],[4,3]];
-  let activeId = 1;
+  function bookKeyOf(ctx) {
+    if (!ctx) return "world_map_state";
+    var id = ctx.novelId || ctx.id || "";
+    if (id) return "world_map_state:" + String(id).slice(0, 60);
+    var t = cleanTitle(ctx.novelTitle || ctx.title || "");
+    return t ? "world_map_state:" + t.slice(0, 40) : "world_map_state";
+  }
+  function activeNode() {
+    var found = null;
+    nodes.forEach(function (n) { if (n.id === activeId) found = n; });
+    return found;
+  }
+  async function persist(announce) {
+    if (!window.libai || !window.libai.storage) {
+      if (announce) toast("当前环境无插件存储，布局只在本次打开期间有效");
+      return;
+    }
+    try {
+      await window.libai.storage.set(storageKey, { bookTitle: bookTitle, nodes: nodes, edges: edges });
+      if (announce) toast("已保存沙盘布局（据点与连线）到插件隔离存储");
+    } catch (e) {
+      toast("保存布局失败：" + (e && e.message ? e.message : "未知原因"));
+    }
+  }
   function showInfo(n) {
-    const info = document.getElementById("info");
-    info.textContent = "";
-    const h = document.createElement("div");
-    h.style.fontWeight = "700";
-    h.style.marginBottom = "6px";
-    h.textContent = n.name + " · " + n.faction;
-    const p = document.createElement("div");
-    p.style.color = "#cbd5e1";
-    p.textContent = n.desc;
-    info.append(h, p);
+    if (!n) {
+      document.getElementById("infoTitle").textContent = "据点详情";
+      document.getElementById("infoDesc").textContent = "还没有选中据点。新增或点击一个据点后，可在这里改名、改势力、改说明或删除。";
+      document.getElementById("fName").value = "";
+      document.getElementById("fFaction").value = "";
+      document.getElementById("fDesc").value = "";
+      return;
+    }
+    document.getElementById("infoTitle").textContent = n.name + " · " + (n.faction || "未定势力");
+    document.getElementById("infoDesc").textContent = n.desc || "暂无剧情说明，可在下方补充。";
+    document.getElementById("fName").value = n.name;
+    document.getElementById("fFaction").value = n.faction || "";
+    document.getElementById("fDesc").value = n.desc || "";
   }
   function render() {
-    const stage = document.getElementById("stage");
-    stage.querySelectorAll(".node").forEach((n) => n.remove());
-    const svg = document.getElementById("lines");
+    var stage = document.getElementById("stage");
+    stage.querySelectorAll(".node").forEach(function (n) { n.remove(); });
+    document.getElementById("emptyBox").style.display = nodes.length === 0 ? "block" : "none";
+    var svg = document.getElementById("lines");
     svg.textContent = "";
-    edges.forEach(([a, b]) => {
-      const na = nodes.find((n) => n.id === a), nb = nodes.find((n) => n.id === b);
+    edges.forEach(function (pair) {
+      var a = pair[0], b = pair[1];
+      var na = null, nb = null;
+      nodes.forEach(function (n) { if (n.id === a) na = n; if (n.id === b) nb = n; });
       if (!na || !nb) return;
-      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      var line = document.createElementNS("http://www.w3.org/2000/svg", "line");
       line.setAttribute("x1", na.x + "%");
       line.setAttribute("y1", na.y + "%");
       line.setAttribute("x2", nb.x + "%");
       line.setAttribute("y2", nb.y + "%");
-      line.setAttribute("stroke", "#475569");
+      line.style.stroke = "var(--line)";
       line.setAttribute("stroke-width", "2");
       line.setAttribute("stroke-dasharray", "5,4");
       svg.appendChild(line);
     });
-    nodes.forEach((n) => {
-      const el = document.createElement("div");
+    nodes.forEach(function (n) {
+      var el = document.createElement("div");
       el.className = "node" + (n.id === activeId ? " active" : "");
       el.style.left = n.x + "%";
       el.style.top = n.y + "%";
-      const s = document.createElement("strong");
+      var s = document.createElement("strong");
       s.textContent = n.name;
-      const sm = document.createElement("small");
-      sm.textContent = n.faction;
+      var sm = document.createElement("small");
+      sm.textContent = n.faction || "未定势力";
       el.append(s, sm);
-      el.addEventListener("mousedown", () => {
-        activeId = n.id; showInfo(n);
-        const rect = stage.getBoundingClientRect();
-        const move = (ev) => {
+      el.addEventListener("mousedown", function () {
+        activeId = n.id;
+        showInfo(n);
+        render();
+        var rect = stage.getBoundingClientRect();
+        var moved = false;
+        var move = function (ev) {
+          moved = true;
           n.x = Math.max(8, Math.min(92, ((ev.clientX - rect.left) / rect.width) * 100));
           n.y = Math.max(10, Math.min(90, ((ev.clientY - rect.top) / rect.height) * 100));
           render();
         };
-        const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
-        window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+        var up = function () {
+          window.removeEventListener("mousemove", move);
+          window.removeEventListener("mouseup", up);
+          if (moved) persist(false);
+        };
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", up);
       });
       stage.appendChild(el);
     });
   }
-  document.getElementById("addBtn").addEventListener("click", () => {
-    const id = nodes.length + 1;
-    const item = { id, name: "新据点 #" + id, faction: "待定势力", x: 50, y: 50, desc: "拖动到合适位置并在 AI 迭代栏补充势力设定。" };
+  document.getElementById("addBtn").addEventListener("click", function () {
+    var id = Date.now() + Math.floor(Math.random() * 1000);
+    var item = {
+      id: id,
+      name: "新据点",
+      faction: "待定势力",
+      x: 30 + Math.floor(Math.random() * 40),
+      y: 30 + Math.floor(Math.random() * 40),
+      desc: ""
+    };
+    if (activeId !== null && activeNode()) edges.push([activeId, id]);
     nodes.push(item);
-    edges.push([activeId, id]);
     activeId = id;
     showInfo(item);
     render();
+    persist(false);
+    toast("已新增据点，在右侧改名后点「保存据点」");
   });
-  document.getElementById("saveBtn").addEventListener("click", async () => {
-    if (!window.libai || !window.libai.storage) return;
-    try {
-      await window.libai.storage.set("world_map_nodes", nodes);
-      window.libai.ui.toast("已保存沙盘布局到插件隔离存储");
-    } catch (e) {
-      window.libai.ui.toast(e.message || "保存失败");
+  document.getElementById("saveNodeBtn").addEventListener("click", function () {
+    var n = activeNode();
+    if (!n) { toast("先新增或选中一个据点"); return; }
+    var name = document.getElementById("fName").value.trim();
+    if (!name) { toast("据点名称不能为空"); return; }
+    n.name = name;
+    n.faction = document.getElementById("fFaction").value.trim() || "待定势力";
+    n.desc = document.getElementById("fDesc").value.trim();
+    showInfo(n);
+    render();
+    persist(false);
+    toast("已保存据点：" + n.name);
+  });
+  document.getElementById("delNodeBtn").addEventListener("click", function () {
+    var n = activeNode();
+    if (!n) { toast("先选中要删除的据点"); return; }
+    nodes = nodes.filter(function (x) { return x.id !== n.id; });
+    edges = edges.filter(function (pair) { return pair[0] !== n.id && pair[1] !== n.id; });
+    activeId = nodes.length ? nodes[0].id : null;
+    showInfo(activeNode());
+    render();
+    persist(false);
+    toast("已删除据点：" + n.name);
+  });
+  document.getElementById("saveBtn").addEventListener("click", function () { persist(true); });
+  (async function init() {
+    var ctx = window.__LIBAI_CONTEXT__ || null;
+    if ((!ctx || !ctx.novelTitle) && window.libai && window.libai.context && window.libai.context.book) {
+      try { ctx = await window.libai.context.book.read(); } catch (e) { ctx = ctx || null; }
     }
-  });
-  (async () => {
+    bookTitle = cleanTitle(ctx && (ctx.novelTitle || ctx.title));
+    storageKey = bookKeyOf(ctx);
+    if (bookTitle) {
+      document.getElementById("mapTitle").textContent = "《" + bookTitle + "》势力沙盘（可拖拽据点）";
+    }
     if (window.libai && window.libai.storage) {
       try {
-        const saved = await window.libai.storage.get("world_map_nodes");
-        if (Array.isArray(saved) && saved.length > 0) {
-          nodes.splice(0, nodes.length, ...saved);
+        var saved = await window.libai.storage.get(storageKey);
+        var data = saved && saved.value && typeof saved.value === "object" ? saved.value : saved;
+        if (data && Array.isArray(data.nodes)) {
+          nodes = data.nodes.filter(function (n) { return n && typeof n === "object" && n.name; });
+          edges = Array.isArray(data.edges) ? data.edges.filter(function (pair) {
+            return Array.isArray(pair) && pair.length === 2;
+          }) : [];
+        } else if (storageKey === "world_map_state") {
+          var legacy = await window.libai.storage.get("world_map_nodes");
+          var legacyList = legacy && legacy.value && Array.isArray(legacy.value) ? legacy.value : legacy;
+          if (Array.isArray(legacyList) && legacyList.length) {
+            nodes = legacyList.filter(function (n) { return n && typeof n === "object" && n.name; });
+            edges = [];
+          }
         }
       } catch (e) { /* 首次无数据忽略 */ }
     }
-    showInfo(nodes[0]);
+    activeId = nodes.length ? nodes[0].id : null;
+    showInfo(activeNode());
     render();
   })();
 </script>
@@ -903,24 +1078,33 @@ _STARTER_REALM_CALC_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>境界战力与经济账本沙盘</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", sans-serif; background: #f8fafc; color: #0f172a; padding: 16px; }
-  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
-  h2 { font-size: 16px; margin-bottom: 10px; }
+  :root { --bg:#f8fafc; --surface:#ffffff; --text:#0f172a; --muted:#64748b; --border:#e2e8f0; --border2:#cbd5e1; --ghost:#e2e8f0; --warn:#dc2626; --ok:#16a34a; }
+  html[data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --border:#334155; --border2:#475569; --ghost:#334155; --warn:#f87171; --ok:#4ade80; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  h2 { font-size: 16px; margin-bottom: 6px; }
+  .sub { font-size: 12.5px; color: var(--muted); line-height: 1.7; margin-bottom: 10px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-  input, select { padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; }
+  input, select { padding: 6px 10px; border: 1px solid var(--border2); border-radius: 8px; font-size: 13px; background: var(--surface); color: var(--text); }
   button { padding: 6px 12px; border: none; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; font-size: 13px; }
+  button.ghost { background: var(--ghost); color: var(--text); }
+  button.danger { background: #fee2e2; color: #b91c1c; }
+  button.small { padding: 4px 9px; font-size: 12px; margin-right: 6px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { padding: 8px; border-bottom: 1px solid #f1f5f9; text-align: left; }
-  .warn { color: #dc2626; font-weight: 600; }
-  .ok { color: #16a34a; font-weight: 600; }
+  th, td { padding: 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  .warn { color: var(--warn); font-weight: 600; }
+  .ok { color: var(--ok); font-weight: 600; }
+  .empty { font-size: 13.5px; color: var(--muted); line-height: 1.8; padding: 14px 4px; }
 </style>
 </head>
 <body>
   <div class="card">
     <h2 id="hdr">境界战力与经济账本沙盘（防数值崩坏）</h2>
+    <div class="sub" id="bookLine">正在确认绑定作品…登记的角色会存进本插件隔离存储，刷新不丢。</div>
     <div class="row">
       <input id="charName" placeholder="角色名（如：林舟）" />
       <select id="realm">
@@ -932,48 +1116,168 @@ _STARTER_REALM_CALC_HTML = """<!DOCTYPE html>
       <input id="bonus" type="number" value="0" placeholder="金手指/法宝加成" style="width:130px" />
       <input id="gold" type="number" value="1000" placeholder="灵石/存款" style="width:110px" />
       <button id="addBtn">+ 登记角色</button>
+      <button id="cancelEditBtn" class="ghost" style="display:none">取消编辑</button>
     </div>
-    <table>
-      <thead><tr><th>角色</th><th>基础战力</th><th>总战力</th><th>灵石/资产</th><th>越阶预警</th></tr></thead>
+    <div id="emptyBox" class="empty" style="display:none">账本是空的：还没有登记任何角色。在上方填角色名、境界、加成与灵石，点「登记角色」记第一条；这里不会拿示例角色冒充你的设定。</div>
+    <table id="tbl">
+      <thead><tr><th>角色</th><th>境界</th><th>基础战力</th><th>总战力</th><th>灵石/资产</th><th>越阶预警</th><th>操作</th></tr></thead>
       <tbody id="tbody"></tbody>
     </table>
   </div>
 <script>
-  const ctx = window.__LIBAI_CONTEXT__ || null;
-  if (ctx && ctx.novelTitle) {
-    document.getElementById("hdr").textContent = "《" + ctx.novelTitle + "》境界战力与经济账本";
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
+  var rows = [];
+  var editingId = "";
+  var bookTitle = "";
+  var storageKey = "realm_power_rows";
+  function cleanTitle(t) { return String(t || "").trim().replace(/^《+/, "").replace(/》+$/, ""); }
+  function toast(msg) {
+    if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
   }
-  const rows = [
-    { name: "主角 · 炼气九层", base: 100, bonus: 180, gold: 3200 },
-    { name: "内门大师兄 · 筑基初期", base: 500, bonus: 80, gold: 15000 }
-  ];
+  function bookKeyOf(ctx) {
+    if (!ctx) return "realm_power_rows";
+    var id = ctx.novelId || ctx.id || "";
+    if (id) return "realm_power_rows:" + String(id).slice(0, 60);
+    var t = cleanTitle(ctx.novelTitle || ctx.title || "");
+    return t ? "realm_power_rows:" + t.slice(0, 40) : "realm_power_rows";
+  }
+  async function persist() {
+    if (!window.libai || !window.libai.storage) {
+      toast("当前环境无插件存储，账本只在本次打开期间有效");
+      return;
+    }
+    try {
+      await window.libai.storage.set(storageKey, { bookTitle: bookTitle, rows: rows });
+    } catch (e) {
+      toast("保存账本失败：" + (e && e.message ? e.message : "未知原因"));
+    }
+  }
   function render() {
-    const tb = document.getElementById("tbody");
+    var tb = document.getElementById("tbody");
     tb.textContent = "";
-    rows.forEach((r) => {
-      const tr = document.createElement("tr");
-      const total = r.base + r.bonus;
-      const ratio = r.base > 0 ? total / r.base : 1;
-      const cells = [r.name, String(r.base), String(total), String(r.gold), ratio > 3 ? "加成超 3 倍（注意战力膨胀）" : "数值健康"];
-      cells.forEach((val, idx) => {
-        const td = document.createElement("td");
+    document.getElementById("emptyBox").style.display = rows.length === 0 ? "block" : "none";
+    document.getElementById("tbl").style.display = rows.length === 0 ? "none" : "table";
+    rows.forEach(function (r) {
+      var tr = document.createElement("tr");
+      var total = r.base + r.bonus;
+      var ratio = r.base > 0 ? total / r.base : 1;
+      var cells = [r.name, r.realmLabel || "", String(r.base), String(total), String(r.gold), ratio > 3 ? "加成超 3 倍（注意战力膨胀）" : "数值健康"];
+      cells.forEach(function (val, idx) {
+        var td = document.createElement("td");
         td.textContent = val;
-        if (idx === 4) td.className = ratio > 3 ? "warn" : "ok";
+        if (idx === 5) td.className = ratio > 3 ? "warn" : "ok";
         tr.appendChild(td);
       });
+      var ops = document.createElement("td");
+      var editBtn = document.createElement("button");
+      editBtn.className = "ghost small";
+      editBtn.textContent = "编辑";
+      editBtn.addEventListener("click", function () { startEdit(r); });
+      var delBtn = document.createElement("button");
+      delBtn.className = "danger small";
+      delBtn.textContent = "删除";
+      delBtn.addEventListener("click", function () {
+        rows = rows.filter(function (x) { return x.id !== r.id; });
+        if (editingId === r.id) cancelEdit();
+        persist();
+        render();
+        toast("已删除角色：" + r.name);
+      });
+      ops.append(editBtn, delBtn);
+      tr.appendChild(ops);
       tb.appendChild(tr);
     });
   }
-  document.getElementById("addBtn").addEventListener("click", () => {
-    const name = document.getElementById("charName").value.trim() || "新角色";
-    const base = Number(document.getElementById("realm").value) || 100;
-    const bonus = Number(document.getElementById("bonus").value) || 0;
-    const gold = Number(document.getElementById("gold").value) || 0;
-    rows.push({ name, base, bonus, gold });
+  function startEdit(r) {
+    editingId = r.id;
+    document.getElementById("charName").value = r.name;
+    var sel = document.getElementById("realm");
+    var matched = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (Number(sel.options[i].value) === r.base) { sel.selectedIndex = i; matched = true; }
+    }
+    if (!matched) sel.selectedIndex = 0;
+    document.getElementById("bonus").value = String(r.bonus);
+    document.getElementById("gold").value = String(r.gold);
+    document.getElementById("addBtn").textContent = "保存修改";
+    document.getElementById("cancelEditBtn").style.display = "inline-block";
+  }
+  function cancelEdit() {
+    editingId = "";
     document.getElementById("charName").value = "";
+    document.getElementById("bonus").value = "0";
+    document.getElementById("gold").value = "1000";
+    document.getElementById("addBtn").textContent = "+ 登记角色";
+    document.getElementById("cancelEditBtn").style.display = "none";
+  }
+  document.getElementById("cancelEditBtn").addEventListener("click", cancelEdit);
+  document.getElementById("addBtn").addEventListener("click", function () {
+    var name = document.getElementById("charName").value.trim();
+    if (!name) { toast("先填角色名再登记"); return; }
+    var sel = document.getElementById("realm");
+    var base = Number(sel.value) || 100;
+    var realmLabel = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "";
+    var bonus = Number(document.getElementById("bonus").value) || 0;
+    var gold = Number(document.getElementById("gold").value) || 0;
+    if (editingId) {
+      rows.forEach(function (r) {
+        if (r.id === editingId) { r.name = name; r.base = base; r.realmLabel = realmLabel; r.bonus = bonus; r.gold = gold; }
+      });
+      toast("已保存修改：" + name);
+      cancelEdit();
+    } else {
+      rows.push({
+        id: String(Date.now()) + "-" + Math.floor(Math.random() * 100000),
+        name: name, base: base, realmLabel: realmLabel, bonus: bonus, gold: gold
+      });
+      document.getElementById("charName").value = "";
+      toast("已登记角色：" + name);
+    }
+    persist();
     render();
   });
-  render();
+  (async function init() {
+    var ctx = window.__LIBAI_CONTEXT__ || null;
+    if ((!ctx || !ctx.novelTitle) && window.libai && window.libai.context && window.libai.context.book) {
+      try { ctx = await window.libai.context.book.read(); } catch (e) { ctx = ctx || null; }
+    }
+    bookTitle = cleanTitle(ctx && (ctx.novelTitle || ctx.title));
+    storageKey = bookKeyOf(ctx);
+    if (bookTitle) {
+      document.getElementById("hdr").textContent = "《" + bookTitle + "》境界战力与经济账本";
+      document.getElementById("bookLine").textContent = "已绑定作品《" + bookTitle + "》，账本按这本书单独存进插件隔离存储，刷新不丢。";
+    } else {
+      document.getElementById("bookLine").textContent = "未绑定作品：账本存在插件的通用隔离存储里；绑定作品后会按书分开存。";
+    }
+    if (window.libai && window.libai.storage) {
+      try {
+        var saved = await window.libai.storage.get(storageKey);
+        var data = saved && saved.value && typeof saved.value === "object" ? saved.value : saved;
+        var list = Array.isArray(data) ? data : (data && Array.isArray(data.rows) ? data.rows : []);
+        rows = list.filter(function (r) { return r && typeof r === "object" && r.name; }).map(function (r, i) {
+          return {
+            id: String(r.id || ("row-" + i)),
+            name: String(r.name),
+            base: Number(r.base) || 100,
+            realmLabel: String(r.realmLabel || ""),
+            bonus: Number(r.bonus) || 0,
+            gold: Number(r.gold) || 0
+          };
+        });
+      } catch (e) { /* 首次无数据忽略 */ }
+    }
+    render();
+  })();
 </script>
 </body>
 </html>"""
@@ -986,22 +1290,25 @@ _STARTER_WORD_GOAL_HTML = """<!DOCTYPE html>
 <title>字数目标</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f8fafc; color: #0f172a; padding: 16px; }
+  :root { --bg:#f8fafc; --surface:#ffffff; --text:#0f172a; --muted:#64748b; --border:#e2e8f0; --border2:#cbd5e1; --ghost:#e2e8f0; --track:#e2e8f0; --warn-text:#b45309; }
+  html[data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --border:#334155; --border2:#475569; --ghost:#334155; --track:#334155; --warn-text:#fbbf24; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
   .wrap { max-width: 560px; margin: 0 auto; }
-  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
   h2 { font-size: 17px; margin-bottom: 6px; }
-  .sub { font-size: 12.5px; color: #64748b; line-height: 1.7; }
+  .sub { font-size: 12.5px; color: var(--muted); line-height: 1.7; }
   .big { font-size: 34px; font-weight: 800; margin: 10px 0 2px; }
-  .big small { font-size: 14px; color: #64748b; font-weight: 600; }
-  .bar { height: 12px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin: 10px 0; }
+  .big small { font-size: 14px; color: var(--muted); font-weight: 600; }
+  .bar { height: 12px; background: var(--ghost); border-radius: 999px; overflow: hidden; margin: 10px 0; }
   .fill { height: 100%; width: 0; background: #2563eb; border-radius: 999px; transition: width .3s; }
   .fill.done { background: #16a34a; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
-  label { font-size: 13px; color: #334155; }
-  input { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; width: 120px; }
+  label { font-size: 13px; color: var(--muted); }
+  input { padding: 7px 10px; border: 1px solid var(--border2); border-radius: 8px; font-size: 13px; width: 120px; }
   button { padding: 7px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; font-size: 13px; }
-  button.ghost { background: #e2e8f0; color: #0f172a; }
-  .hint { font-size: 12px; color: #b45309; margin-top: 8px; line-height: 1.6; }
+  button.ghost { background: var(--ghost); color: var(--text); }
+  .hint { font-size: 12px; color: var(--warn-text); margin-top: 8px; line-height: 1.6; }
+  input, select { background: var(--surface); color: var(--text); }
 </style>
 </head>
 <body>
@@ -1032,6 +1339,17 @@ _STARTER_WORD_GOAL_HTML = """<!DOCTYPE html>
   </div>
 </div>
 <script>
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
   var state = { goal: 3000, manualDate: "", manualWords: 0 };
   var statsToday = null;
   var statsTotal = null;
@@ -1145,23 +1463,26 @@ _STARTER_POMODORO_HTML = """<!DOCTYPE html>
 <title>番茄钟</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #fff7ed; color: #1c1917; padding: 16px; }
+  :root { --bg:#fff7ed; --surface:#ffffff; --text:#1c1917; --muted:#78716c; --border:#fed7aa; --track:#ffedd5; --ghost:#e7e5e4; --border2:#d6d3d1; }
+  html[data-theme="dark"] { --bg:#1c1917; --surface:#292524; --text:#f5f5f4; --muted:#a8a29e; --border:#44403c; --track:#44403c; --ghost:#44403c; --border2:#57534e; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
   .wrap { max-width: 480px; margin: 0 auto; text-align: center; }
-  .card { background: #fff; border: 1px solid #fed7aa; border-radius: 16px; padding: 20px 16px; margin-bottom: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px 16px; margin-bottom: 12px; }
   h2 { font-size: 17px; }
   .mode { font-size: 14px; font-weight: 700; color: #ea580c; margin-top: 8px; }
   .mode.break { color: #16a34a; }
   .clock { font-size: 64px; font-weight: 800; letter-spacing: 2px; margin: 6px 0; font-variant-numeric: tabular-nums; }
-  .bar { height: 10px; background: #ffedd5; border-radius: 999px; overflow: hidden; margin: 10px 0; }
+  .bar { height: 10px; background: var(--track); border-radius: 999px; overflow: hidden; margin: 10px 0; }
   .fill { height: 100%; width: 0; background: #f97316; border-radius: 999px; }
   .fill.break { background: #22c55e; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; margin-top: 12px; }
   button { padding: 8px 16px; border: none; border-radius: 8px; background: #ea580c; color: #fff; cursor: pointer; font-size: 14px; }
-  button.ghost { background: #e7e5e4; color: #1c1917; }
+  button.ghost { background: var(--ghost); color: var(--text); }
   button.small { padding: 5px 10px; font-size: 12.5px; }
-  label { font-size: 13px; color: #44403c; }
-  input { padding: 6px 8px; border: 1px solid #d6d3d1; border-radius: 8px; font-size: 13px; width: 72px; text-align: center; }
-  .sub { font-size: 13px; color: #78716c; line-height: 1.8; }
+  label { font-size: 13px; color: var(--muted); }
+  input { padding: 6px 8px; border: 1px solid var(--border2); border-radius: 8px; font-size: 13px; width: 72px; text-align: center; }
+  .sub { font-size: 13px; color: var(--muted); line-height: 1.8; }
+  input, select { background: var(--surface); color: var(--text); }
 </style>
 </head>
 <body>
@@ -1195,6 +1516,17 @@ _STARTER_POMODORO_HTML = """<!DOCTYPE html>
   </div>
 </div>
 <script>
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
   var state = { focusMin: 25, breakMin: 5, date: "", todayRounds: 0, totalRounds: 0, totalFocusMin: 0 };
   var mode = "focus";
   var remaining = 25 * 60;
@@ -1332,21 +1664,24 @@ _STARTER_CHARACTER_RELATIONS_HTML = """<!DOCTYPE html>
 <title>人物关系</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f8fafc; color: #0f172a; padding: 16px; }
+  :root { --bg:#f8fafc; --surface:#ffffff; --text:#0f172a; --muted:#64748b; --border:#e2e8f0; --border2:#cbd5e1; --ghost:#e2e8f0; --track:#e2e8f0; --accent-soft:#f5f3ff; }
+  html[data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --border:#334155; --border2:#475569; --ghost:#334155; --track:#334155; --accent-soft:#2e1065; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
   .wrap { max-width: 720px; margin: 0 auto; }
-  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
   h2 { font-size: 17px; margin-bottom: 6px; }
-  .sub { font-size: 12.5px; color: #64748b; line-height: 1.7; }
+  .sub { font-size: 12.5px; color: var(--muted); line-height: 1.7; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
-  input { flex: 1; min-width: 160px; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; }
+  input { flex: 1; min-width: 160px; padding: 7px 10px; border: 1px solid var(--border2); border-radius: 8px; font-size: 13px; }
   button { padding: 7px 14px; border: none; border-radius: 8px; background: #7c3aed; color: #fff; cursor: pointer; font-size: 13px; }
-  .person { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; margin-top: 10px; }
+  .person { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 10px; }
   .pname { font-size: 15px; font-weight: 700; }
-  .tag { font-size: 11px; color: #7c3aed; background: #f5f3ff; padding: 1px 7px; border-radius: 999px; margin-left: 8px; font-weight: 600; }
-  .desc { font-size: 13px; color: #475569; line-height: 1.7; margin-top: 4px; }
-  .rel { font-size: 13px; color: #334155; line-height: 1.8; }
+  .tag { font-size: 11px; color: #7c3aed; background: var(--accent-soft); padding: 1px 7px; border-radius: 999px; margin-left: 8px; font-weight: 600; }
+  .desc { font-size: 13px; color: var(--muted); line-height: 1.7; margin-top: 4px; }
+  .rel { font-size: 13px; color: var(--muted); line-height: 1.8; }
   .rel strong { color: #7c3aed; }
-  .empty { font-size: 13.5px; color: #b45309; line-height: 1.8; margin-top: 10px; }
+  .empty { font-size: 13.5px; color: var(--warn-text); line-height: 1.8; margin-top: 10px; }
+  input, select { background: var(--surface); color: var(--text); }
 </style>
 </head>
 <body>
@@ -1355,14 +1690,27 @@ _STARTER_CHARACTER_RELATIONS_HTML = """<!DOCTYPE html>
     <h2>人物关系</h2>
     <div class="sub" id="summary">正在读取当前作品人物…（只读，不会改动人物库）</div>
     <div class="row">
-      <input id="searchInput" placeholder="按姓名 / 身份 / 关系搜索…" />
+      <input id="searchInput" placeholder="按姓名 / 别名 / 性格 / 背景 / 关系搜索…" />
       <button id="refreshBtn">重新读取</button>
     </div>
     <div id="list"></div>
   </div>
 </div>
 <script>
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
   var people = [];
+  var relationCount = null;
+  var relationsNote = "";
   var loadError = "";
   function toast(msg) {
     if (window.libai && window.libai.ui) { window.libai.ui.toast(msg).catch(function () {}); }
@@ -1416,16 +1764,29 @@ _STARTER_CHARACTER_RELATIONS_HTML = """<!DOCTYPE html>
       list.appendChild(empty);
       return;
     }
-    var totalRel = 0;
-    people.forEach(function (p) { totalRel += relationsOf(p).length; });
+    // 汇总用顶层 relationCount（去重边表计数）：每个人物 relations 是双向展开，
+    // 按人求和会把同一条关系数两遍。旧宿主没给顶层计数时按无向边去重兜底。
+    var totalRel = relationCount;
+    if (typeof totalRel !== "number" || !(totalRel >= 0)) {
+      var seenRel = {};
+      totalRel = 0;
+      people.forEach(function (p) {
+        relationsOf(p).forEach(function (r) {
+          var pair = [textOf(p.name || p.title), r.target].sort().join("|");
+          var key = pair + "|" + r.label;
+          if (!seenRel[key]) { seenRel[key] = true; totalRel += 1; }
+        });
+      });
+    }
     var kw = document.getElementById("searchInput").value.trim();
     var shown = people.filter(function (p) {
       if (!kw) return true;
-      var hay = [p.name, p.title, p.role, p.identity, p.type, p.description, p.desc].map(textOf).join(" ");
-      relationsOf(p).forEach(function (r) { hay += " " + r.target + " " + r.label; });
+      var hay = [p.name, p.title, p.alias, p.role, p.identity, p.type, p.faction,
+        p.description, p.desc, p.content, p.personality, p.background].map(textOf).join(" ");
+      relationsOf(p).forEach(function (r) { hay += " " + r.target + " " + r.label + " " + r.note; });
       return hay.indexOf(kw) >= 0;
     });
-    summary.textContent = "共 " + people.length + " 人 · " + totalRel + " 条关系" + (kw ? " · 搜索命中 " + shown.length + " 人" : "") + "（只读）";
+    summary.textContent = "共 " + people.length + " 人 · " + totalRel + " 条关系" + (kw ? " · 搜索命中 " + shown.length + " 人" : "") + "（只读）" + (relationsNote ? " " + relationsNote : "");
     if (shown.length === 0) {
       var none = document.createElement("div");
       none.className = "empty";
@@ -1455,6 +1816,16 @@ _STARTER_CHARACTER_RELATIONS_HTML = """<!DOCTYPE html>
         d.className = "desc";
         d.textContent = desc;
         card.appendChild(d);
+      }
+      var extraParts = [];
+      if (textOf(p.alias)) extraParts.push("别名：" + textOf(p.alias));
+      if (textOf(p.personality)) extraParts.push("性格：" + textOf(p.personality));
+      if (textOf(p.background)) extraParts.push("背景：" + textOf(p.background));
+      if (extraParts.length) {
+        var extra = document.createElement("div");
+        extra.className = "desc";
+        extra.textContent = extraParts.join(" · ");
+        card.appendChild(extra);
       }
       var rels = relationsOf(p);
       if (rels.length === 0) {
@@ -1495,12 +1866,18 @@ _STARTER_CHARACTER_RELATIONS_HTML = """<!DOCTYPE html>
       var res = await window.libai.context.characters.read();
       if (res === null || res === undefined) {
         people = [];
+        relationCount = null;
+        relationsNote = "";
         loadError = "宿主返回为空：可能还没绑定作品，或当前作品没有人物库。绑定作品后再点「重新读取」。";
       } else {
         people = normalizePeople(res).filter(function (p) { return p && typeof p === "object"; });
+        relationCount = (res && typeof res.relationCount === "number") ? res.relationCount : null;
+        relationsNote = (res && typeof res.relationsNote === "string") ? res.relationsNote : "";
       }
     } catch (e) {
       people = [];
+      relationCount = null;
+      relationsNote = "";
       loadError = "读取人物失败：" + (e && e.message ? e.message : "未知原因") + "。请确认已绑定作品且插件有「读人物」权限。";
     }
     render();
@@ -1520,36 +1897,39 @@ _STARTER_FORESHADOW_HTML = """<!DOCTYPE html>
 <title>伏笔追踪</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f8fafc; color: #0f172a; padding: 16px; }
+  :root { --bg:#f8fafc; --surface:#ffffff; --text:#0f172a; --muted:#64748b; --border:#e2e8f0; --border2:#cbd5e1; --ghost:#e2e8f0; --track:#e2e8f0; --warn-text:#b45309; }
+  html[data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --border:#334155; --border2:#475569; --ghost:#334155; --track:#334155; --warn-text:#fbbf24; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
   .wrap { max-width: 720px; margin: 0 auto; }
-  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
   h2 { font-size: 17px; margin-bottom: 6px; }
-  .sub { font-size: 12.5px; color: #64748b; line-height: 1.7; }
+  .sub { font-size: 12.5px; color: var(--muted); line-height: 1.7; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
-  input { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; }
+  input { padding: 7px 10px; border: 1px solid var(--border2); border-radius: 8px; font-size: 13px; }
   input.wide { flex: 1; min-width: 200px; }
   input.mid { width: 150px; }
   button { padding: 7px 13px; border: none; border-radius: 8px; background: #0f766e; color: #fff; cursor: pointer; font-size: 13px; }
-  button.ghost { background: #e2e8f0; color: #0f172a; }
+  button.ghost { background: var(--ghost); color: var(--text); }
   button.danger { background: #fee2e2; color: #b91c1c; }
   button.on { background: #0f766e; color: #fff; }
-  .item { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; margin-top: 10px; }
+  .item { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 10px; }
   .item.done { opacity: .62; }
   .main { flex: 1; min-width: 0; }
   .title { font-size: 14.5px; font-weight: 700; }
   .item.done .title { text-decoration: line-through; }
-  .meta { font-size: 12.5px; color: #64748b; line-height: 1.7; margin-top: 2px; }
+  .meta { font-size: 12.5px; color: var(--muted); line-height: 1.7; margin-top: 2px; }
   .badge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-left: 8px; }
   .badge.open { color: #b45309; background: #fef3c7; }
   .badge.done { color: #15803d; background: #dcfce7; }
-  .empty { font-size: 13.5px; color: #64748b; line-height: 1.8; margin-top: 10px; }
+  .empty { font-size: 13.5px; color: var(--muted); line-height: 1.8; margin-top: 10px; }
+  input, select { background: var(--surface); color: var(--text); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
     <h2>伏笔追踪</h2>
-    <div class="sub" id="summary">埋了别忘回收。数据只存在本插件的隔离存储里。</div>
+    <div class="sub" id="summary">埋了别忘回收。下方本地记录只存在本插件的隔离存储里，不等于真书伏笔库。</div>
     <div class="row">
       <input id="titleInput" class="wide" placeholder="伏笔内容（如：主角左手腕的旧伤疤）" />
     </div>
@@ -1561,6 +1941,12 @@ _STARTER_FORESHADOW_HTML = """<!DOCTYPE html>
     </div>
   </div>
   <div class="card">
+    <h2 style="font-size:15px">真书伏笔库（只读）</h2>
+    <div class="sub" id="bookForeshadowText">正在确认宿主是否提供真书伏笔通道…</div>
+    <div id="bookForeshadowList"></div>
+  </div>
+  <div class="card">
+    <h2 style="font-size:15px">本插件本地记录</h2>
     <div class="row" style="margin-top:0">
       <button class="ghost filter on" data-filter="all">全部</button>
       <button class="ghost filter" data-filter="open">未回收</button>
@@ -1570,6 +1956,17 @@ _STARTER_FORESHADOW_HTML = """<!DOCTYPE html>
   </div>
 </div>
 <script>
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
   var items = [];
   var filter = "all";
   function toast(msg) {
@@ -1584,7 +1981,7 @@ _STARTER_FORESHADOW_HTML = """<!DOCTYPE html>
   function render() {
     var openCount = items.filter(function (it) { return !it.done; }).length;
     document.getElementById("summary").textContent =
-      "共 " + items.length + " 条伏笔 · 未回收 " + openCount + " 条 · 已回收 " + (items.length - openCount) + " 条。数据只存在本插件的隔离存储里。";
+      "本地记录共 " + items.length + " 条 · 未回收 " + openCount + " 条 · 已回收 " + (items.length - openCount) + " 条，只存在本插件隔离存储里，与下方真书伏笔库分开、不回写。";
     document.querySelectorAll(".filter").forEach(function (btn) {
       btn.className = "ghost filter" + (btn.getAttribute("data-filter") === filter ? " on" : "");
     });
@@ -1678,6 +2075,73 @@ _STARTER_FORESHADOW_HTML = """<!DOCTYPE html>
       render();
     });
   });
+  async function loadBookForeshadows() {
+    var box = document.getElementById("bookForeshadowText");
+    var list = document.getElementById("bookForeshadowList");
+    list.textContent = "";
+    if (!window.libai || !window.libai.context || !window.libai.context.foreshadows
+        || typeof window.libai.context.foreshadows.read !== "function") {
+      box.textContent = "当前宿主没有提供真书伏笔通道，这里读不到作品伏笔库，也不会拿本地记录冒充。下方是本插件自己的本地记录。";
+      return;
+    }
+    try {
+      var res = await window.libai.context.foreshadows.read();
+      var bookItems = Array.isArray(res) ? res
+        : (res && Array.isArray(res.foreshadows) ? res.foreshadows
+        : (res && Array.isArray(res.items) ? res.items : []));
+      var total = (res && typeof res.count === "number") ? res.count : bookItems.length;
+      if (!bookItems.length) {
+        box.textContent = "真书伏笔库当前为空（只读展示，未做任何修改）。本地记录在下方，与真书库分开。";
+        return;
+      }
+      box.textContent = "真书伏笔库共 " + total + " 条（只读展示，修改请到作品伏笔页）"
+        + (res && res.truncated ? "，这里只显示前 " + bookItems.length + " 条" : "")
+        + "。下方本地记录与真书库分开，不回写。";
+      bookItems.forEach(function (it) {
+        if (!it || typeof it !== "object") return;
+        var row = document.createElement("div");
+        row.className = "item" + (it.done || it.resolved ? " done" : "");
+        var main = document.createElement("div");
+        main.className = "main";
+        var head = document.createElement("div");
+        var title = document.createElement("span");
+        title.className = "title";
+        title.textContent = String(it.title || it.name || "未命名伏笔");
+        var badge = document.createElement("span");
+        var isDone = !!(it.done || it.resolved);
+        badge.className = "badge " + (isDone ? "done" : "open");
+        badge.textContent = isDone ? "已回收" : "未回收";
+        head.append(title, badge);
+        main.appendChild(head);
+        var desc = String(it.description || it.content || "");
+        if (desc && desc !== title.textContent) {
+          var d = document.createElement("div");
+          d.className = "meta";
+          d.textContent = desc;
+          main.appendChild(d);
+        }
+        var parts = [];
+        var planted = it.planted || it.plantChapter || it.plant_chapter || it.chapter;
+        var payoff = it.payoff || it.resolveChapter || it.resolve_chapter || it.planned || it.payoffChapter;
+        if (planted) parts.push("埋设：" + String(planted));
+        if (payoff) parts.push("计划回收：" + String(payoff));
+        if (it.category) parts.push("分类：" + String(it.category));
+        if (it.status) parts.push("状态：" + String(it.status));
+        if (parts.length) {
+          var meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = parts.join(" · ");
+          main.appendChild(meta);
+        }
+        row.appendChild(main);
+        list.appendChild(row);
+      });
+    } catch (e) {
+      box.textContent = "读取真书伏笔库失败：" + (e && e.message ? e.message : "未知原因")
+        + "。请确认已绑定作品且插件有「只读伏笔」权限；下方本地记录不受影响。";
+    }
+  }
+  loadBookForeshadows();
   (async function init() {
     if (window.libai && window.libai.storage) {
       try {
@@ -1702,27 +2166,30 @@ _STARTER_INSPIRATION_DICE_HTML = """<!DOCTYPE html>
 <title>灵感骰子</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #fdf4ff; color: #1e1b2e; padding: 16px; }
+  :root { --bg:#fdf4ff; --surface:#ffffff; --text:#1e1b2e; --muted:#6b7280; --border:#f0abfc; --die-bg:#faf5ff; --die-border:#e9d5ff; --pitch-bg:#fdf4ff; --ghost:#f3e8ff; --ghost-text:#6b21a8; }
+  html[data-theme="dark"] { --bg:#1e1b2e; --surface:#2a2438; --text:#f3e8ff; --muted:#c4b5fd; --border:#6b21a8; --die-bg:#332b45; --die-border:#7e22ce; --pitch-bg:#241e33; --ghost:#3b0764; --ghost-text:#e9d5ff; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
   .wrap { max-width: 680px; margin: 0 auto; }
-  .card { background: #fff; border: 1px solid #f0abfc; border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
   h2 { font-size: 17px; margin-bottom: 6px; }
-  .sub { font-size: 12.5px; color: #6b7280; line-height: 1.7; }
+  .sub { font-size: 12.5px; color: var(--muted); line-height: 1.7; }
   .dice { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
-  .die { border: 2px solid #e9d5ff; border-radius: 12px; padding: 12px; cursor: pointer; background: #faf5ff; min-height: 96px; }
+  .die { border: 2px solid var(--die-border); border-radius: 12px; padding: 12px; cursor: pointer; background: var(--die-bg); min-height: 96px; }
   .die:hover { border-color: #a855f7; }
   .die .k { font-size: 11px; font-weight: 700; color: #9333ea; letter-spacing: 1px; }
   .die .v { font-size: 15.5px; font-weight: 700; line-height: 1.55; margin-top: 5px; }
-  .die .tip { font-size: 11px; color: #9ca3af; margin-top: 5px; }
-  .pitch { font-size: 15px; line-height: 1.9; background: #fdf4ff; border: 1px dashed #d8b4fe; border-radius: 10px; padding: 12px; margin-top: 12px; }
+  .die .tip { font-size: 11px; color: var(--muted); margin-top: 5px; }
+  .pitch { font-size: 15px; line-height: 1.9; background: var(--pitch-bg); border: 1px dashed var(--die-border); border-radius: 10px; padding: 12px; margin-top: 12px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   button { padding: 8px 15px; border: none; border-radius: 8px; background: #9333ea; color: #fff; cursor: pointer; font-size: 13.5px; }
-  button.ghost { background: #f3e8ff; color: #6b21a8; }
+  button.ghost { background: var(--ghost); color: var(--ghost-text); }
   button.danger { background: #fee2e2; color: #b91c1c; padding: 4px 10px; font-size: 12px; }
-  input { flex: 1; min-width: 220px; padding: 8px 10px; border: 1px solid #e9d5ff; border-radius: 8px; font-size: 13px; }
-  .fav { display: flex; gap: 10px; align-items: flex-start; border-top: 1px solid #f3e8ff; padding: 10px 0; }
+  input { flex: 1; min-width: 220px; padding: 8px 10px; border: 1px solid var(--die-border); border-radius: 8px; font-size: 13px; }
+  .fav { display: flex; gap: 10px; align-items: flex-start; border-top: 1px solid var(--die-border); padding: 10px 0; }
   .fav .t { flex: 1; font-size: 13.5px; line-height: 1.7; }
-  .empty { font-size: 13px; color: #9ca3af; line-height: 1.8; margin-top: 8px; }
+  .empty { font-size: 13px; color: var(--muted); line-height: 1.8; margin-top: 8px; }
   @media (max-width: 560px) { .dice { grid-template-columns: 1fr; } }
+  input, select { background: var(--surface); color: var(--text); }
 </style>
 </head>
 <body>
@@ -1752,6 +2219,17 @@ _STARTER_INSPIRATION_DICE_HTML = """<!DOCTYPE html>
   </div>
 </div>
 <script>
+  (function () {
+    function applyTheme(dark) { document.documentElement.setAttribute("data-theme", dark ? "dark" : "light"); }
+    applyTheme(!!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches));
+    function syncTheme() {
+      if (window.libai && window.libai.ui && window.libai.ui.theme) {
+        window.libai.ui.theme().then(function (t) { applyTheme(!!(t && t.dark)); }).catch(function () {});
+      }
+    }
+    syncTheme();
+    setInterval(syncTheme, 3000);
+  })();
   var GENRES = ["都市重生", "玄幻升级", "仙侠宗门", "末世囤货", "悬疑规则怪谈", "历史权谋", "星际机甲", "校园日常", "武侠江湖", "科幻废土", "种田经营", "无限副本"];
   var CONFLICTS = ["开局被退婚并当众羞辱", "只剩三天寿命必须续命", "全宗门只有主角是正常人", "欠下天价债务被全城追讨", "身份曝光会被满门抄斩", "最信任的人其实是卧底", "资源断供、势力即将崩盘", "被迫接手一个烂摊子", "对手提前知道了主角的底牌", "每升一级就失去一段记忆", "救的人转头就要杀主角", "规则每天都在变、错一步就死"];
   var HOOKS = ["能看见所有人的剩余寿命", "签到就送失传功法", "把废品合成出神器", "听得懂动物和器物的心声", "死亡后回到当天清晨", "账本上记谁谁倒霉", "梦里修炼、醒来同步修为", "能复制别人的天赋但要付代价", "直播间观众能打赏真实道具", "每救一人就多一条命", "地图上能看到隐藏机缘", "说谎的人在他面前会发光"];
@@ -1877,25 +2355,29 @@ STARTER_TEMPLATES: List[Dict[str, Any]] = [
     {
         "slug": "fanqie-feed-sim",
         "name": "番茄风向标推荐模拟器",
-        "description": "将书名、标签与第一章投射到移动端书城 2×4 推荐流，支持绑定当前作品实时预演。",
+        "description": "本地模拟预演（非番茄真实推荐数据）：将书名、标签与第一章投射到移动端书城 2×4 推荐流看截断排版，投射记录存插件隔离存储。",
         "category": "发布预演",
-        "permissions": ["fs.read", "ui.toast", "context.book.read", "context.chapter.read"],
+        "slots": ["nav_page"],
+        "permissions": ["fs.read", "storage", "ui.toast", "context.book.read", "context.chapter.read"],
+        "legacy_names": ["网文推流与手机阅读预演器"],
         "html": _STARTER_FANQIE_HTML,
     },
     {
         "slug": "world-map-sandbox",
         "name": "互动世界地图与势力沙盘",
-        "description": "可视化拖拽据点、展示势力关系连线与节点剧情，支持本地持久保存布局。",
+        "description": "可视化拖拽据点、展示势力关系连线与节点剧情；据点与连线一起按绑定作品存插件隔离存储，可编辑/删除，空沙盘明示不拿示例冒充。",
         "category": "世界观工具",
-        "permissions": ["storage", "ui.toast"],
+        "slots": ["nav_page"],
+        "permissions": ["storage", "ui.toast", "context.book.read"],
         "html": _STARTER_WORLD_MAP_HTML,
     },
     {
         "slug": "realm-power-calc",
         "name": "境界战力与经济账本沙盘",
-        "description": "追踪角色境界基础战力、法宝加成越阶预警与灵石/金钱流水，防止长篇战力膨胀与算错账。",
+        "description": "按绑定作品追踪角色境界基础战力、法宝加成越阶预警与灵石/资产，登记/编辑/删除都存插件隔离存储，空账本明示不拿示例冒充。",
         "category": "防崩工具",
-        "permissions": ["storage", "ui.toast"],
+        "slots": ["nav_page"],
+        "permissions": ["storage", "ui.toast", "context.book.read"],
         "html": _STARTER_REALM_CALC_HTML,
     },
     {
@@ -1928,10 +2410,10 @@ STARTER_TEMPLATES: List[Dict[str, Any]] = [
     {
         "slug": "foreshadow-tracker",
         "name": "伏笔追踪",
-        "description": "记录伏笔的埋设章节与计划回收章节，标记回收/恢复、删除与按状态筛选，数据存插件隔离存储。",
+        "description": "真书伏笔库只读展示（读当前作品伏笔，状态/埋设/计划回收）+ 本地记录：埋设/计划回收章节、标记回收/恢复、删除与筛选；本地数据存插件隔离存储，与真书库分开、不回写。",
         "category": "写作工具",
         "slots": ["editor_panel", "nav_page"],
-        "permissions": ["storage", "ui.toast"],
+        "permissions": ["storage", "ui.toast", "context.book.read", "context.foreshadows.read"],
         "html": _STARTER_FORESHADOW_HTML,
     },
     {
@@ -1948,53 +2430,157 @@ STARTER_TEMPLATES: List[Dict[str, Any]] = [
 _STARTER_MAP: Dict[str, Dict[str, Any]] = {tpl["slug"]: tpl for tpl in STARTER_TEMPLATES}
 
 
-def ensure_starter_plugins() -> None:
-    """初始化内置模板：只补缺失文件，已有用户改动（html/manifest）绝不覆盖。
+# 官方模板当前出厂版本：存量目录与此版本/哈希不一致且未被用户手改时自动升级。
+_STARTER_TEMPLATE_VERSION = "2.0.0"
+# 历史初始化/恢复类 history prompt：出现这些不算用户手改。
+_STARTER_CLEAN_HISTORY_MARKERS = ("内置精选模板初始化", "官方模板自动升级", "恢复内置模板出厂默认")
 
-    模板源码先过静态自检，未通过的模板不落盘（宁缺毋滥，避免把坏代码装进用户目录）。
-    manifest 写入完整权限清单：模板显式声明 + 槽位隐含权限合并去重。
+
+def _template_hash(html_text: str) -> str:
+    return hashlib.sha256((html_text or "").encode("utf-8")).hexdigest()
+
+
+def _starter_user_modified(pdir: Path, tpl: Dict[str, Any], meta: Dict[str, Any],
+                           raw_meta: Dict[str, Any], html_text: str) -> Tuple[bool, str]:
+    """判定存量官方模板是否被用户手改过。返回 (是否手改, 判定依据)。
+
+    有 template_hash（新版落盘时写入）时以哈希为准：与出厂哈希、新版模板
+    都不一致即手改。无哈希的存量老目录用组合信号判定：显式 builtin=false、
+    名称不是官方名/历史官方名、version 已被保存流程 bump、history 里有
+    编辑/AI 迭代/回滚记录、或目录里多出附带工程文件，任一命中即手改。
+    直接在磁盘上改文件且不留任何痕迹的老目录无法与旧版出厂区分，升级前
+    会先把旧源码存进 snapshots/ 备份，不静默丢失。
+    """
+    new_hash = _template_hash(tpl["html"])
+    cur_hash = _template_hash(html_text)
+    stored_hash = str(meta.get("template_hash") or "")
+    if cur_hash == new_hash:
+        return False, "已是新版出厂源码"
+    if stored_hash:
+        if cur_hash == stored_hash:
+            return False, "源码与上次出厂哈希一致"
+        return True, "源码与出厂哈希不一致（用户改过）"
+    if raw_meta.get("builtin") is False:
+        return True, "manifest 显式标记非官方模板"
+    known_names = {tpl["name"]} | set(tpl.get("legacy_names") or [])
+    if str(meta.get("name") or "") not in known_names:
+        return True, "名称不是官方模板名"
+    version = str(meta.get("version") or "1.0.0")
+    if version not in ("1.0.0", _STARTER_TEMPLATE_VERSION):
+        return True, f"版本 {version} 已被保存流程改动"
+    for h in meta.get("history") or []:
+        prompt = str(h.get("prompt") or "")
+        summary = str(h.get("summary") or "")
+        if not prompt:
+            continue
+        if any(m in prompt or m in summary for m in _STARTER_CLEAN_HISTORY_MARKERS):
+            continue
+        return True, f"history 含用户迭代记录：{prompt[:40]}"
+    extra = [
+        f.name for f in pdir.iterdir()
+        if f.is_file() and f.name not in ("index.html", "manifest.json")
+        and not f.name.startswith(".")
+    ] if pdir.is_dir() else []
+    if extra:
+        return True, f"目录含附带工程文件：{', '.join(sorted(extra)[:4])}"
+    return False, "存量老目录无手改痕迹"
+
+
+def _starter_required_permissions(tpl: Dict[str, Any], slots: List[str]) -> List[str]:
+    return _effective_permissions(
+        list(tpl.get("permissions") or []) + _infer_required_permissions(tpl["html"]),
+        slots, tpl["html"],
+    )
+
+
+def _sync_installed_starter_copy(slug: str, tpl: Dict[str, Any], old_html: str,
+                                 permissions: List[str], version: str) -> None:
+    """官方模板升级时同步未被手改的已安装副本，免用户再点一次重装才生效。
+
+    只动三重对上的已安装副本：plugin.json 自称同一 slug、已装 index.html
+    与升级前工作台源码逐字一致（证明没被单独改过）。登记库（plugin_manager
+    DB）里的清单不在此同步，runtime 以 plugin.json 为准；下次安装/改槽位
+    时登记库自然刷新。同步失败只记日志，不阻断工作台升级。
+    """
+    try:
+        from app.core.paths import DATA_DIR
+
+        install_dir = Path(DATA_DIR) / "plugins" / slug
+        pj = install_dir / "plugin.json"
+        entry_path = install_dir / "index.html"
+        if not pj.is_file() or not entry_path.is_file():
+            return
+        raw_pj = json.loads(pj.read_text(encoding="utf-8"))
+        if not isinstance(raw_pj, dict) or raw_pj.get("micro_workbench_slug") != slug:
+            return
+        if entry_path.read_text(encoding="utf-8", errors="replace") != old_html:
+            return
+        _atomic_write_text(entry_path, tpl["html"])
+        raw_pj["name"] = tpl["name"]
+        raw_pj["displayName"] = tpl["name"]
+        raw_pj["description"] = tpl["description"]
+        raw_pj["version"] = version
+        raw_pj["permissions"] = _effective_permissions(
+            list(raw_pj.get("permissions") or []) + [x for x in permissions if x not in (raw_pj.get("permissions") or [])],
+            _normalize_slots(raw_pj.get("slots")), tpl["html"],
+        )
+        _atomic_write_text(pj, json.dumps(raw_pj, ensure_ascii=False, indent=2))
+        logger.info("[MicroPluginWorkbench] 官方模板 %s 已安装副本已同步升级", slug)
+    except Exception as err:
+        logger.warning("[MicroPluginWorkbench] 同步已安装副本 %s 失败（工作台已升级，可手动重装）: %s", slug, err)
+
+
+def ensure_starter_plugins() -> None:
+    """初始化/升级内置模板。
+
+    - 缺失：按新版出厂落盘（源码先过自检，不过不落盘）。
+    - 存量未手改：自动升级到新版出厂（源码/名称/说明/权限清单一并修复；
+      自检失败、权限缺失的旧版由此解死锁），保留用户选的槽位/nav_order/icon，
+      旧源码先备份进 snapshots/，已安装副本未被手改时一并同步。
+    - 存量已手改：绝不覆盖源码；只补齐 manifest 缺失的权限（不丢用户代码），
+      并在 manifest.builtin_conflict 明示有新版出厂可用、如何恢复，不静默。
     """
     root = workbench_root()
     now = datetime.now().isoformat(timespec="seconds")
     for tpl in STARTER_TEMPLATES:
-        pdir = root / tpl["slug"]
+        slug = tpl["slug"]
+        pdir = root / slug
         mpath = pdir / "manifest.json"
         hpath = pdir / "index.html"
-        if hpath.is_file() and mpath.is_file():
-            continue
         check_res = _static_self_check(tpl["html"])
         if not check_res["passed"]:
             logger.error(
                 "[MicroPluginWorkbench] 内置模板 %s 未通过安全自检，已跳过初始化: %s",
-                tpl["slug"],
+                slug,
                 [c["detail"] for c in check_res["checks"] if not c["ok"]],
             )
             continue
-        if not pdir.exists():
+        new_hash = _template_hash(tpl["html"])
+
+        if not hpath.is_file() and not mpath.is_file():
             pdir.mkdir(parents=True, exist_ok=True)
-        if not hpath.is_file():
-            _atomic_write_text(hpath, tpl["html"])
-            _save_snapshot(pdir, "1.0.0", tpl["html"])
-        if not mpath.is_file():
             slots = _normalize_slots(tpl.get("slots"))
+            _atomic_write_text(hpath, tpl["html"])
+            _save_snapshot(pdir, _STARTER_TEMPLATE_VERSION, tpl["html"])
             meta = {
-                "id": tpl["slug"],
+                "id": slug,
                 "name": tpl["name"][:32],
                 "description": tpl["description"],
                 "category": tpl["category"],
-                "version": "1.0.0",
+                "version": _STARTER_TEMPLATE_VERSION,
                 "entry": "index.html",
                 "slots": slots,
                 "nav_order": 100,
                 "icon": "",
-                "permissions": _merge_slot_permissions(
-                    _normalize_permissions(tpl.get("permissions")), slots
-                ),
+                "permissions": _starter_required_permissions(tpl, slots),
                 "builtin": True,
+                "template_version": _STARTER_TEMPLATE_VERSION,
+                "template_hash": new_hash,
+                "builtin_conflict": "",
                 "updated_at": now,
                 "history": [
                     {
-                        "version": "1.0.0",
+                        "version": _STARTER_TEMPLATE_VERSION,
                         "prompt": "内置精选模板初始化",
                         "summary": tpl["description"],
                         "checks": check_res["checks"],
@@ -2005,7 +2591,117 @@ def ensure_starter_plugins() -> None:
                 ],
             }
             _atomic_write_text(mpath, json.dumps(meta, ensure_ascii=False, indent=2))
+            continue
 
+        # ---- 存量目录：判定手改与否，决定升级还是保留+明示冲突 ----
+        raw_meta: Dict[str, Any] = {}
+        if mpath.is_file():
+            try:
+                parsed = json.loads(mpath.read_text(encoding="utf-8"))
+                raw_meta = parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                raw_meta = {}
+        meta, corrupted = _safe_load_manifest(mpath, slug) if mpath.is_file() else ({
+            "id": slug, "name": slug[:32], "description": "", "category": "自定义工具",
+            "version": "1.0.0", "entry": "index.html", "slots": _normalize_slots(tpl.get("slots")),
+            "nav_order": 100, "icon": "", "permissions": [], "builtin": True,
+            "template_version": "", "template_hash": "", "builtin_conflict": "",
+            "updated_at": "", "history": [],
+        }, True)
+        old_html = hpath.read_text(encoding="utf-8", errors="replace") if hpath.is_file() else ""
+        slots = _normalize_slots(meta.get("slots")) if raw_meta.get("slots") else _normalize_slots(tpl.get("slots"))
+        required_perms = _starter_required_permissions(tpl, slots)
+        missing_perms = [x for x in required_perms if x not in _normalize_permissions(raw_meta.get("permissions"))]
+        modified, reason = _starter_user_modified(pdir, tpl, meta, raw_meta, old_html)
+        old_check = _static_self_check(old_html) if old_html else {"passed": False, "checks": []}
+
+        if modified:
+            # 保留用户源码；权限缺失只补清单（代码实际调用的权限），冲突明示。
+            conflict = (
+                f"官方模板已有新版出厂 v{_STARTER_TEMPLATE_VERSION}，但你的版本改过（{reason}），"
+                "已保留你的源码未覆盖。想用新版：先复制为我的插件留底，再恢复出厂默认；"
+                + ("当前源码未通过安全自检，安装/运行会被拦截，恢复出厂可修复。" if not old_check["passed"] else "")
+            )
+            merged_perms = _effective_permissions(
+                _normalize_permissions(raw_meta.get("permissions"))
+                + [x for x in _infer_required_permissions(old_html) if x not in _normalize_permissions(raw_meta.get("permissions"))],
+                slots, old_html,
+            )
+            if meta.get("builtin_conflict") != conflict or set(merged_perms) != set(_normalize_permissions(raw_meta.get("permissions"))):
+                meta["permissions"] = merged_perms
+                meta["builtin"] = True
+                meta["builtin_conflict"] = conflict
+                meta["updated_at"] = now
+                _atomic_write_text(mpath, json.dumps(meta, ensure_ascii=False, indent=2))
+            continue
+
+        # 未手改：与新版完全一致且清单完整则不动盘（幂等，避免每次 list 都写）。
+        up_to_date = (
+            old_html == tpl["html"]
+            and not corrupted
+            and meta.get("template_hash") == new_hash
+            and meta.get("template_version") == _STARTER_TEMPLATE_VERSION
+            and meta.get("name") == tpl["name"][:32]
+            and not missing_perms
+            and not meta.get("builtin_conflict")
+        )
+        if up_to_date:
+            continue
+
+        reasons = []
+        if not old_html:
+            reasons.append("源码缺失补建")
+        elif old_html != tpl["html"]:
+            reasons.append("源码升级到新版出厂")
+        if old_html and not old_check["passed"]:
+            reasons.append("旧版未通过安全自检已修复")
+        if missing_perms:
+            reasons.append(f"补齐缺失权限 {', '.join(missing_perms)}")
+        if corrupted:
+            reasons.append("manifest 损坏已重建")
+        if meta.get("name") != tpl["name"][:32]:
+            reasons.append("名称同步官方新名")
+
+        if old_html and old_html != tpl["html"]:
+            _save_snapshot(pdir, f"{meta.get('version') or '1.0.0'}-preupgrade", old_html)
+        pdir.mkdir(parents=True, exist_ok=True)
+        if old_html != tpl["html"]:
+            _atomic_write_text(hpath, tpl["html"])
+        _save_snapshot(pdir, _STARTER_TEMPLATE_VERSION, tpl["html"])
+        history = list(meta.get("history") or [])
+        history.append({
+            "version": _STARTER_TEMPLATE_VERSION,
+            "prompt": "官方模板自动升级",
+            "summary": "；".join(reasons) or "同步新版出厂模板",
+            "checks": check_res["checks"],
+            "passed": True,
+            "has_snapshot": True,
+            "timestamp": now,
+        })
+        meta.update({
+            "id": slug,
+            "name": tpl["name"][:32],
+            "description": tpl["description"],
+            "category": tpl["category"],
+            "version": _STARTER_TEMPLATE_VERSION,
+            "entry": "index.html",
+            "slots": slots,
+            "permissions": _effective_permissions(
+                _normalize_permissions(raw_meta.get("permissions"))
+                + [x for x in required_perms if x not in _normalize_permissions(raw_meta.get("permissions"))],
+                slots, tpl["html"],
+            ),
+            "builtin": True,
+            "template_version": _STARTER_TEMPLATE_VERSION,
+            "template_hash": new_hash,
+            "builtin_conflict": "",
+            "updated_at": now,
+            "history": history[-30:],
+        })
+        _atomic_write_text(mpath, json.dumps(meta, ensure_ascii=False, indent=2))
+        if old_html and old_html != tpl["html"]:
+            _sync_installed_starter_copy(slug, tpl, old_html, meta["permissions"], _STARTER_TEMPLATE_VERSION)
+        logger.info("[MicroPluginWorkbench] 官方模板 %s 自动升级: %s", slug, "；".join(reasons))
 
 def _list_project_files(pdir: Path) -> List[str]:
     out: List[str] = []
@@ -2047,6 +2743,9 @@ def list_micro_plugins() -> List[Dict[str, Any]]:
             "permissions": _effective_permissions(meta["permissions"], _normalize_slots(meta.get("slots")), _code),
             "slots": _normalize_slots(meta.get("slots")),
             "builtin": meta["builtin"],
+            "builtin_conflict": str(meta.get("builtin_conflict") or ""),
+            "builtin_update_available": bool(meta.get("builtin_conflict")),
+            "template_version": str(meta.get("template_version") or ""),
             "corrupted": corrupted,
             "file_count": len(files),
             "has_html": hpath.is_file(),
@@ -2093,6 +2792,7 @@ def get_micro_plugin(slug: str) -> Dict[str, Any]:
     return {
         **meta,
         "id": slug,
+        "builtin_update_available": bool(meta.get("builtin_conflict")),
         "corrupted": corrupted,
         "html": html_text,
         "checks": check_res,
@@ -2238,7 +2938,12 @@ def duplicate_micro_plugin(slug: str) -> Dict[str, Any]:
 
 
 async def update_micro_plugin_slots(slug: str, slots: Any) -> Dict[str, Any]:
-    """改安装位置（槽位）：校验白名单，并补齐槽位上下文权限。"""
+    """改安装位置（槽位）：校验白名单、补齐槽位上下文权限；已安装的自动同步已装副本。
+
+    已装副本（DATA_DIR/plugins/<slug>/plugin.json + plugin_manager 库内 manifest）
+    一并更新并重新登记（保留原启用状态），改完即生效，不再要求用户重新安装。
+    同步失败如实抛错（工作台位置已保存），绝不假报已生效。
+    """
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("非法的微插件标识")
     clean_slots = _validate_slots_input(slots)
@@ -2262,7 +2967,49 @@ async def update_micro_plugin_slots(slug: str, slots: Any) -> Dict[str, Any]:
         )
         meta["updated_at"] = datetime.now().isoformat(timespec="seconds")
         _atomic_write_text(mpath, json.dumps(meta, ensure_ascii=False, indent=2))
-        return get_micro_plugin(slug)
+        detail = get_micro_plugin(slug)
+        detail["installed_synced"] = await _sync_installed_slots(slug, clean_slots, meta["permissions"])
+        return detail
+
+
+async def _sync_installed_slots(slug: str, clean_slots: List[str], permissions: List[str]) -> bool:
+    """把新槽位同步到已安装副本并重新登记；未安装返回 False，同步失败抛 ValueError。"""
+    from app.core.paths import DATA_DIR
+    from app.services import plugin_manager as pm
+
+    install_dir = Path(DATA_DIR) / "plugins" / slug
+    pj = install_dir / "plugin.json"
+    if not pj.is_file():
+        return False
+    try:
+        manifest = json.loads(pj.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(manifest, dict) or manifest.get("micro_workbench_slug") != slug:
+        return False
+    records = await pm.list_plugins()
+    rec = next(
+        (r for r in records
+         if isinstance(r.manifest, dict) and r.manifest.get("micro_workbench_slug") == slug),
+        None,
+    )
+    if rec is None:
+        return False
+    manifest["slots"] = clean_slots
+    manifest["permissions"] = _effective_permissions(
+        permissions, clean_slots, _installed_code_text(slug)
+    )
+    _atomic_write_text(pj, json.dumps(manifest, ensure_ascii=False, indent=2))
+    reg = await pm.install_plugin(
+        source=str(install_dir), source_type=pm.SOURCE_LOCAL, enable=bool(rec.enabled)
+    )
+    if not isinstance(reg, dict) or not reg.get("success"):
+        raise ValueError(
+            "安装位置已保存，但同步到已安装版本失败："
+            + str((reg or {}).get("message") or (reg or {}).get("error") or "重新登记未成功")
+            + "；请点一次「安装」手动同步"
+        )
+    return True
 
 
 async def save_micro_plugin_source(slug: str, html_text: str, summary: str = "手动编辑源码") -> Dict[str, Any]:
@@ -2433,11 +3180,74 @@ async def rollback_micro_plugin(slug: str, target_version: str) -> Dict[str, Any
 
 
 async def restore_builtin_plugin(slug: str) -> Dict[str, Any]:
-    """将内置模板恢复为出厂默认源码，同时保留历史记录。"""
+    """将内置模板恢复为出厂默认：源码 + manifest 清单整套回 STARTER_TEMPLATES。
+
+    口径：恢复默认 = 回出厂清单。name/description/category/slots/permissions/
+    version/nav_order/icon 全部重置为出厂值（已安装时前端按恢复后的出厂槽位
+    重新安装同步，不保留手改的槽位选择；想保留改动先「复制为我的插件」）。
+    附带工程文件（app.js/style.css 等）一并清掉，否则坏附带文件仍会拦 runtime，
+    恢复就修不好。保留：history（追加一条恢复记录）、snapshots/ 快照、
+    插件本地存档（localStorage，不在此处）。builtin_conflict 清空，
+    template_version/template_hash 回出厂，之后 ensure 不再误判手改。
+    """
     if slug not in _STARTER_MAP:
         raise ValueError("仅内置精选模板支持恢复默认")
     tpl = _STARTER_MAP[slug]
-    return await save_micro_plugin_source(slug, tpl["html"], summary="恢复内置模板出厂默认版本")
+    lock = _get_slug_lock(slug)
+    if lock.locked():
+        raise RuntimeError("BUSY:该微插件正在处理中，请稍候再恢复默认")
+    async with lock:
+        check_res = _static_self_check(tpl["html"])
+        if not check_res["passed"]:
+            failed = [c["detail"] for c in check_res["checks"] if not c["ok"]]
+            raise ValueError("出厂模板未通过安全自检，已拒绝恢复：" + "；".join(failed))
+        pdir = workbench_root() / slug
+        pdir.mkdir(parents=True, exist_ok=True)
+        mpath = pdir / "manifest.json"
+        meta, _ = _safe_load_manifest(mpath, slug) if mpath.is_file() else ({}, True)
+        history = list(meta.get("history") or [])
+        now = datetime.now().isoformat(timespec="seconds")
+        slots = _normalize_slots(tpl.get("slots"))
+        # 清附带工程文件（只清插件目录顶层的已知工程文件类型，不动 snapshots/）
+        for child in list(pdir.iterdir()):
+            if (
+                child.is_file()
+                and child.name not in ("index.html", "manifest.json")
+                and child.suffix.lower() in _ALLOWED_FILE_EXTS
+                and not child.name.startswith(".")
+            ):
+                child.unlink()
+        _atomic_write_text(pdir / "index.html", tpl["html"])
+        _save_snapshot(pdir, _STARTER_TEMPLATE_VERSION, tpl["html"])
+        history.append({
+            "version": _STARTER_TEMPLATE_VERSION,
+            "prompt": "恢复内置模板出厂默认",
+            "summary": "源码与清单（名称/权限/安装位置）已重置为出厂默认，附带工程文件已清除",
+            "checks": check_res["checks"],
+            "passed": True,
+            "has_snapshot": True,
+            "timestamp": now,
+        })
+        factory_meta = {
+            "id": slug,
+            "name": tpl["name"][:32],
+            "description": tpl["description"],
+            "category": tpl["category"],
+            "version": _STARTER_TEMPLATE_VERSION,
+            "entry": "index.html",
+            "slots": slots,
+            "nav_order": 100,
+            "icon": "",
+            "permissions": _starter_required_permissions(tpl, slots),
+            "builtin": True,
+            "template_version": _STARTER_TEMPLATE_VERSION,
+            "template_hash": _template_hash(tpl["html"]),
+            "builtin_conflict": "",
+            "updated_at": now,
+            "history": history[-30:],
+        }
+        _atomic_write_text(mpath, json.dumps(factory_meta, ensure_ascii=False, indent=2))
+        return get_micro_plugin(slug)
 
 
 async def delete_micro_plugin(slug: str) -> bool:
@@ -2662,8 +3472,17 @@ async def list_installed_micro_plugins(slot: Optional[str] = None) -> List[Dict[
     return items
 
 
-def get_micro_plugin_runtime(slug: str, slot: Optional[str] = None) -> Dict[str, Any]:
-    """加载已安装（优先）或工作台中的微插件运行时产物与清单（供公共宿主安全渲染）。"""
+def get_micro_plugin_runtime(
+    slug: str, slot: Optional[str] = None, *, preview: bool = False
+) -> Dict[str, Any]:
+    """加载微插件运行时产物与清单（供公共宿主安全渲染）。
+
+    preview=False（默认，正式运行）：只认已安装副本；未安装/已卸载直接
+    报明确错误，绝不回退工作台源码——卸载后直链不能再跑。
+    preview=True（工作台试用预览）：读工作台最新源码（未安装也可试用），
+    仍强制安全自检。工作台预览界面走详情接口取源码，此参数供需要
+    runtime 口径的预览调用方显式区分。
+    """
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("非法的微插件标识")
     if _is_test_plugin(slug, {}):
@@ -2672,6 +3491,17 @@ def get_micro_plugin_runtime(slug: str, slot: Optional[str] = None) -> Dict[str,
 
     install_dir = Path(DATA_DIR) / "plugins" / slug
     pj = install_dir / "plugin.json"
+    if preview:
+        plugin = get_micro_plugin(slug)
+        if not plugin.get("checks", {}).get("passed"):
+            failed = [c["detail"] for c in plugin.get("checks", {}).get("checks", []) if not c["ok"]]
+            raise ValueError(f"微插件 {slug} 未通过安全自检，已阻止执行：" + "；".join(failed))
+        _bad = _check_project_files(plugin.get("file_contents") or {})
+        if _bad:
+            raise ValueError(f"微插件 {slug} {_bad}，已阻止执行")
+        if slot and slot not in _normalize_slots(plugin.get("slots")):
+            raise ValueError(f"微插件 {slug} 未安装到该位置（{slot}），已阻止在此运行")
+        return {**plugin, "slug": slug, "preview": True}
     if install_dir.is_dir():
         if not pj.is_file():
             raise ValueError(f"已安装微插件 {slug} 缺少 plugin.json")
@@ -2722,17 +3552,10 @@ def get_micro_plugin_runtime(slug: str, slot: Optional[str] = None) -> Dict[str,
             "html": html,
             "file_contents": file_contents,
         }
-    plugin = get_micro_plugin(slug)
-    if not plugin.get("checks", {}).get("passed"):
-        failed = [c["detail"] for c in plugin.get("checks", {}).get("checks", []) if not c["ok"]]
-        raise ValueError(f"微插件 {slug} 未通过安全自检，已阻止执行：" + "；".join(failed))
-    _bad = _check_project_files(plugin.get("file_contents") or {})
-    if _bad:
-        raise ValueError(f"微插件 {slug} {_bad}，已阻止执行")
-    if slot and slot not in _normalize_slots(plugin.get("slots")):
-        raise ValueError(f"微插件 {slug} 未安装到该位置（{slot}），已阻止在此运行")
-    # 与已安装分支同口径带 slug（宿主按 runtime.slug 取 pluginId，原工作台分支只有 id）
-    return {**plugin, "slug": slug}
+    raise FileNotFoundError(
+        f"微插件 {slug} 未安装（或已卸载），不能直接运行：请先在插件工作台安装后再打开；"
+        "工作台里的试用预览不受影响"
+    )
 
 
 def _extract_html_from_llm(raw_text: str) -> str:
@@ -2796,10 +3619,11 @@ async def ai_generate_micro_plugin(
             "   - window.libai.context.characters.read() -> 当前作品人物列表（含姓名/身份/关系）或空/null（需 context.characters.read；editor_panel 与 incubation_widget 默认授予，绑定作品时可用；无人物或未绑定时必须明示，禁止编造示例人物冒充）\n"
             "   - window.libai.context.outline.read() -> 当前作品大纲（卷/章结构与要点）或空/null（需 context.outline.read；editor_panel 与 incubation_widget 默认授予；无大纲时明示降级）\n"
             "   - window.libai.context.stats.read() -> 当前作品字数统计（今日字数/全书累计等）或 null（需 context.stats.read；editor_panel 与 incubation_widget 默认授予；读不到时明示并提供手动填写等降级）\n"
+            "   - window.libai.context.foreshadows.read() -> {foreshadows:[{title,description,status,done,planted,resolveChapter}],count} 当前作品真书伏笔库只读（需 context.foreshadows.read；editor_panel 与 incubation_widget 默认授予，绑定作品时可用；插件本地记录用 storage 存并与真书库分开明示，禁止回写或拿本地冒充真书）\n"
             "   - window.libai.context.chapter.write({mode:'replace_selection'|'replace_text'|'insert_cursor'|'append', targetText, replacementText, reason}) -> {applied}（需 context.chapter.write；仅 editor_panel，且每次都要用户在确认弹窗里批准后才落字，必须由按钮点击触发并处理 applied=false）\n"
             "   分级授权：以上 context.*.read 全部是默认只读权限，只能读取、不能改动作品任何数据；唯一写回通道是 context.chapter.write，且须用户逐次确认后才落字。不要臆造 characters.write / outline.write 等不存在的写接口；插件自己的数据用 storage 存。\n"
             "   另有只读 window.__LIBAI_CONTEXT__（绑定作品/项目信息，可能为 null）。\n"
-            "6. 安装槽位决定插件出现在哪：nav_page=左侧导航独立页；editor_panel=章节编辑器「扩展」面板（带章节读/划词/人物/大纲/统计只读，代码调用 chapter.write 后系统自动补写回权限且落字须用户逐次确认，界面要紧凑）；incubation_widget=孵化项目工作区小部件（带作品/人物/大纲/统计只读上下文，无章节写回）；command=命令面板（Ctrl+Shift+P）触发的弹窗工具。nav_page/command 不隐含上下文权限，用到 context 接口时靠 manifest 声明（生成后系统会按代码自动补全权限清单）。按用户需求里提到的槽位设计界面密度与上下文用法，没提到的槽位不要假设有章节上下文。\n"
+            "6. 安装槽位决定插件出现在哪：nav_page=左侧导航独立页；editor_panel=章节编辑器「扩展」面板（带章节读/划词/人物/大纲/统计/伏笔只读，代码调用 chapter.write 后系统自动补写回权限且落字须用户逐次确认，界面要紧凑）；incubation_widget=孵化项目工作区小部件（带作品/人物/大纲/统计/伏笔只读上下文，无章节写回；未关联正式作品时伏笔如实报错）；command=命令面板（Ctrl+Shift+P）触发的弹窗工具。nav_page/command 不隐含上下文权限，用到 context 接口时靠 manifest 声明（生成后系统会按代码自动补全权限清单）。按用户需求里提到的槽位设计界面密度与上下文用法，没提到的槽位不要假设有章节上下文。\n"
             "7. 页面需适配桌面宽屏与 390px 手机端预览，确保零 JS 报错且交互顺滑。\n"
             "8. 严禁在 setInterval / setTimeout / requestAnimationFrame 或页面加载时循环自动调用 window.libai.ai.chat()；所有 AI 调用必须由用户明确点击按钮触发，并展示进度、支持停止与报错提示。"
         )

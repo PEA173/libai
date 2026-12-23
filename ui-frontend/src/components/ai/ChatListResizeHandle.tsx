@@ -82,7 +82,7 @@ export const ChatListResizeHandle: React.FC<ChatListResizeHandleProps> = ({
   }, []);
 
   const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+    (e: React.PointerEvent) => {
       if (e.button !== 0) return;
       // preventDefault：不把输入框的焦点抢走、也不起选区
       // stopPropagation：这一下到不了面板级拖拽/侧栏点击
@@ -100,7 +100,16 @@ export const ChatListResizeHandle: React.FC<ChatListResizeHandleProps> = ({
          一次，松手时用最后坐标补提交，不丢终点。 */
       let raf: number | null = null;
       let lastClientX = e.clientX;
-      const onMove = (ev: MouseEvent) => {
+      const startList = startRef.current.chatListWidth;
+      const startPanel = startRef.current.panelWidth;
+      const onKey = (ev: KeyboardEvent) => {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault(); ev.stopImmediatePropagation();
+        if (raf !== null) { cancelAnimationFrame(raf); raf = null; }
+        onChange({ chatListWidth: startList, panelWidth: startPanel });
+        endDrag();
+      };
+      const onMove = (ev: PointerEvent) => {
         if (!draggingRef.current) return;
         lastClientX = ev.clientX;
         if (raf !== null) return;
@@ -110,21 +119,29 @@ export const ChatListResizeHandle: React.FC<ChatListResizeHandleProps> = ({
           commit(startRef.current.x - lastClientX);
         });
       };
-      const onUp = (ev: MouseEvent) => {
+      const onUp = (ev: PointerEvent) => {
         if (raf !== null) { cancelAnimationFrame(raf); raf = null; }
         // mouseup 坐标缺失/为 0 而最后 move 不为 0 时用最后 move 坐标（合成事件兜底）
         const finalX = ev.clientX === 0 && lastClientX !== 0 ? lastClientX : ev.clientX;
         commit(startRef.current.x - finalX);
         endDrag();
       };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('mousemove', onMove as unknown as EventListener);
+      window.addEventListener('mouseup', onUp as unknown as EventListener);
+      window.addEventListener('pointercancel', onUp);
+      window.addEventListener('keydown', onKey, true);
       cleanupRef.current = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('mousemove', onMove as unknown as EventListener);
+        window.removeEventListener('mouseup', onUp as unknown as EventListener);
+        window.removeEventListener('pointercancel', onUp);
+        window.removeEventListener('keydown', onKey, true);
       };
     },
-    [commit, effectiveList, effectivePanel, endDrag],
+    [commit, effectiveList, effectivePanel, endDrag, onChange],
   );
 
   const handleKeyDown = useCallback(
@@ -183,7 +200,8 @@ export const ChatListResizeHandle: React.FC<ChatListResizeHandleProps> = ({
         tabIndex={0}
         data-testid="chat-list-resize-handle"
         data-dragging={dragging ? '1' : '0'}
-        onMouseDown={handleMouseDown}
+        onPointerDown={handleMouseDown}
+        onMouseDown={handleMouseDown as unknown as React.MouseEventHandler}
         onKeyDown={handleKeyDown}
         onDoubleClick={(e) => { e.preventDefault(); onReset(); }}
         style={{

@@ -600,10 +600,10 @@ _HIDDEN_UNUSED_BUILTIN_IDS: frozenset[str] = frozenset({
     "method_stakeholder_profiling",
 })
 
-# P0-1 + 方案 A 精简版：只把作者真正会关心和调口味的核心创作技能展示在主列表（15 条）；
-# 后台 JSON 管道提示词、无关外挂（douyin-open-cli）与已合并的 6 个细分审稿全部归入内部/别名，不打扰作者。
+# P0-1 + 方案 A 精简版：只把作者真正会关心和调口味的核心创作技能展示在主列表（12 条：8 对话可用 + 4 内部流水线）；
+# 后台纯 JSON 管道模板（含 200 字空壳人物/金手指/大纲孵化模板）、无关外挂与细分审稿全部归入内部/别名，不打扰作者。
 _PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
-    # 扫榜与选题（2：含脑洞拆解，对话/熔炼共用）
+    # 扫榜与选题（3：含脑洞拆解与剧情库）
     "ranking_scan_prompt",
     "brainhole_framework",
     "plot_library",
@@ -611,13 +611,10 @@ _PRODUCT_SKILL_IDS: frozenset[str] = frozenset({
     "deconstruct",
     "melt_split_book",
     "melt_fuse_cards",
-    # 开书孵化核心（5）
+    # 开书孵化核心（2：书名 + 简介有完整方法论；其余 3 个纯 JSON 模板归内部）
     "incubate_stage_title",
     "incubate_stage_intro",
-    "incubate_stage_outline",
-    "incubate_stage_characters",
-    "incubate_stage_gold_finger",
-    # 审稿与润色（3：全方位审稿 + 去AI味 + 正文润色）
+    # 审稿与润色（3：全方位审稿 + 去AI味与毒点 + 正文润色）
     "review_chief_editor",
     "humanizer_de_ai_audit",
     "ai_polish_editor",

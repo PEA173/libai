@@ -158,6 +158,8 @@ class PluginManifest:
     # 本软件**无法执行**它们，只能登记；这里记录具体原因，供界面与助手如实说明。
     host_native: bool = False
     host_native_reasons: List[str] = field(default_factory=list)
+    # 内核原生插件（package.json 带 dsh 清单或 cordis.patch.yml）：统一入口自动分流安装
+    dsh_native: bool = False
     # 微插件工作台字段：丢了它们，装完的微插件在任何槽位都查不到、也启用不了
     micro_workbench_slug: str = ""
     slots: List[str] = field(default_factory=list)
@@ -184,6 +186,7 @@ class PluginManifest:
             "spawn_commands": [dict(c) for c in (self.spawn_commands or [])],
             "host_native": bool(self.host_native),
             "host_native_reasons": list(self.host_native_reasons or []),
+            "dsh_native": bool(self.dsh_native),
             "micro_workbench_slug": self.micro_workbench_slug,
             "slots": list(self.slots or []),
             "entry": self.entry,
@@ -213,6 +216,7 @@ class PluginManifest:
             spawn_commands=[c for c in (data.get("spawn_commands") or []) if isinstance(c, dict)],
             host_native=bool(data.get("host_native") or data.get("hostNative")),
             host_native_reasons=[str(r) for r in (data.get("host_native_reasons") or data.get("hostNativeReasons") or [])],
+            dsh_native=bool(data.get("dsh_native")),
             micro_workbench_slug=str(data.get("micro_workbench_slug") or ""),
             slots=[str(x) for x in (data.get("slots") or []) if isinstance(x, str)],
             entry=str(data.get("entry") or ""),
@@ -555,6 +559,7 @@ def detect_manifest(base_dir: Path, source_ref: str = "") -> PluginManifest:
         manifest.homepage = source_ref
 
     # 宿主原生判定：只在**没有任何可移植能力**时才算（有 MCP/Skill/tools 就有救）
+    manifest.dsh_native = bool(merged.get("dsh")) or (base_dir / "cordis.patch.yml").is_file()
     if manifest.kind == KIND_PACKAGE and not manifest.micro_workbench_slug:
         reasons = _detect_host_native(base_dir, merged)
         if reasons:
@@ -1173,6 +1178,20 @@ async def _deactivate(rec: PluginRecord) -> None:
 # 对外编排
 # --------------------------------------------------------------------------
 
+
+def _native_package_spec(source_ref: str, install_path: str) -> str:
+    """统一入口分流到内核原生安装时，把用户输入归一成包规格。"""
+    s = (source_ref or "").strip()
+    if not s:
+        return install_path
+    if s.lower().startswith("npm:"):
+        return s[4:]
+    m = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?(?:[/#?].*)?$", s)
+    if m:
+        return f"github:{m.group(1)}"
+    return s
+
+
 async def install_plugin(
     source: str,
     source_type: str = "",
@@ -1268,11 +1287,11 @@ async def install_plugin(
     elif manifest.host_native and not activation.get("success"):
         result["usable"] = False
         result["advice"] = (
-            "该插件是给其它 agent 宿主写的原生插件（"
+            "该插件是内核原生插件（"
             + "；".join(manifest.host_native_reasons)
-            + "），本软件无法执行它，只能登记。"
-            "不要把它当作已完成的方案告诉用户。请改用 plugin_create 生成一个等效的 "
-            "MCP / SKILL.md / tools 插件来复刻它的功能，或改装有 MCP 声明的替代包。"
+            + "），已自动分流到内核安装链路但未成功，原因见 activation.error。"
+            "不要把它当作已完成的方案告诉用户；可重试安装，或改用 plugin_create 生成等效的 "
+            "MCP / SKILL.md / tools 插件。"
         )
     elif activation.get("success"):
         result["usable"] = True
@@ -1316,14 +1335,19 @@ async def enable_plugin(plugin_id: str) -> Dict[str, Any]:
         else:
             reasons = list((rec.manifest or {}).get("host_native_reasons") or [])
             manifest = rec.manifest or {}
-            is_dsh = bool(manifest.get("dsh")) or (Path(rec.install_path) / "cordis.patch.yml").is_file()
+            is_dsh = bool(manifest.get("dsh_native") or manifest.get("dsh")) or (Path(rec.install_path) / "cordis.patch.yml").is_file()
             if is_dsh:
-                # T-030 D-2：兼容层（dsh_compat）已移除。dsh 生态插件不再由本软件模拟宿主，
-                # 而是通过 /api/plugins/native/* 装进 DSH 自己的 profile（PLUGIN_NATIVE 开关）。
-                err = ("内核生态插件不再由本软件兼容层启用（已下线）；"
-                       "请用 /api/plugins/native/install 装进梨白内核配置")
-                logger.warning("[PluginManager] 拒绝以兼容层启用 dsh 插件 %s", plugin_id)
-            if not is_dsh or (err and not caps):
+                # 统一入口自动分流：内核原生插件直接装进梨白内核 profile，
+                # 与普通插件同一「添加插件」入口，无高级/普通区别、无开关。
+                from app.services import dsh_native_plugins as _np
+                _spec = _native_package_spec(rec.source_ref, rec.install_path)
+                _res = await asyncio.to_thread(_np.install, _np.default_profile(), _spec)
+                if _res.get("ok"):
+                    caps = [f"native:{rec.id}"]
+                else:
+                    err = f"内核原生插件安装失败：{_res.get('error') or '未知原因'}"
+                logger.info("[PluginManager] 内核原生插件自动分流安装 %s ok=%s", plugin_id, bool(_res.get("ok")))
+            if not is_dsh:
                 # 认出「Claude 生态语义插件」（hooks / agents / output-styles 目录形态）。
                 # B7 之前这类插件由内核世界接入执行；底座已删，识别保留只为把拒绝说得准确。
                 claude_root = Path(rec.install_path)
@@ -1416,19 +1440,69 @@ async def disable_plugin(plugin_id: str) -> Dict[str, Any]:
     return {"success": True, "plugin": rec.to_dict()}
 
 
+def _micro_installed_copy_dir(rec: PluginRecord) -> Optional[Path]:
+    """微插件「已安装副本」目录（DATA_DIR/plugins/<slug>），认不出就返回 None 不删。
+
+    本地源有三种，卸载时只有第一种能删：
+    1. 工作台微插件安装时复制出的已安装副本 `DATA_DIR/plugins/<slug>` —— 删，
+       否则卸载后磁盘上还留着可运行副本；
+    2. 工作台源码目录 `DATA_DIR/micro_plugins/<slug>` —— 用户自建/官方模板
+       源码，卸载绝不删（重装靠它）；
+    3. 用户自己的本地目录（含脚手架造在 plugins/ 下的插件）—— 原地引用，不删。
+
+    判定要三重对上才算已安装副本：登记 manifest 带 micro_workbench_slug、
+    install_path 正好是 plugins 根目录的直接子目录且目录名等于 slug、
+    副本内 plugin.json 也自称同一 slug。任一对不上（老数据缺字段、清单
+    损坏、目录被换过）一律保守不删，宁可留残留也不误删用户源码。
+    """
+    if rec.source_type != SOURCE_LOCAL or not rec.install_path:
+        return None
+    manifest = rec.manifest if isinstance(rec.manifest, dict) else {}
+    slug = str(
+        manifest.get("micro_workbench_slug") or manifest.get("microWorkbenchSlug") or ""
+    ).strip()
+    if not slug:
+        return None
+    try:
+        target = Path(rec.install_path).resolve()
+        # PLUGIN_DIR 是 import 时锚定的 DATA_DIR/plugins；DATA_DIR 被改道
+        # （测试 monkeypatch / LIZUI_DATA_DIR）时再补一个调用时取的根
+        roots = {Path(PLUGIN_DIR).resolve(), Path(get_data_path("plugins")).resolve()}
+    except OSError:
+        return None
+    if target.parent not in roots or target.name != slug:
+        return None
+    raw = _read_json(target / "plugin.json")
+    if str(raw.get("micro_workbench_slug") or raw.get("microWorkbenchSlug") or "") != slug:
+        return None
+    return target
+
+
 async def uninstall_plugin(plugin_id: str, remove_files: bool = True) -> Dict[str, Any]:
     rec = await get_plugin(plugin_id)
     if not rec:
         return {"success": False, "error": f"插件不存在: {plugin_id}"}
     await _deactivate(rec)
-    if remove_files and rec.source_type != SOURCE_LOCAL and rec.install_path:
-        # 本地目录是「原地引用」，卸载不删用户的目录；npm/github 的托管目录才回收
-        target = Path(rec.install_path)
-        root = target if target.parent == PLUGIN_DIR else target.parent
-        if root.exists() and PLUGIN_DIR in root.parents:
-            _force_rmtree(root)
+    removed_installed_copy = False
+    if remove_files and rec.install_path:
+        if rec.source_type != SOURCE_LOCAL:
+            # npm/github 的托管目录才回收；本地目录是「原地引用」，不删用户的目录
+            target = Path(rec.install_path)
+            root = target if target.parent == PLUGIN_DIR else target.parent
+            if root.exists() and PLUGIN_DIR in root.parents:
+                _force_rmtree(root)
+        else:
+            # 例外：工作台微插件的已安装副本是安装时复制出来的，卸载要清掉；
+            # 工作台源码（micro_plugins/<slug>）与用户本地目录不在此列
+            copy_dir = _micro_installed_copy_dir(rec)
+            if copy_dir is not None and copy_dir.exists():
+                removed_installed_copy = _force_rmtree(copy_dir)
     await _delete_row(plugin_id)
-    return {"success": True, "id": plugin_id}
+    return {
+        "success": True,
+        "id": plugin_id,
+        "removed_installed_copy": removed_installed_copy,
+    }
 
 
 async def plugin_stats() -> Dict[str, Any]:
@@ -1446,7 +1520,7 @@ async def plugin_stats() -> Dict[str, Any]:
 BUILTIN_PLUGINS: List[Dict[str, Any]] = [
     {
         "id": "builtin.github", "name": "GitHub", "icon": "github",
-        "description": "借助 GitHub 连接器与 CLI 的混合工作流，完成仓库检查、Pull Request、Issues 与稿件同步。",
+        "description": "连接 GitHub 账号后，助手以你的账号访问 GitHub：搜仓库/代码/Issues/PR，读文件与状态。",
         "route": "/plugins", "experimental": False, "configurable": True,
     },
     {

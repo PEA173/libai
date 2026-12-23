@@ -18,7 +18,26 @@ export interface PanelPos { x: number; y: number }
 
 /** 渲染宽上限：与 GlobalAIAssistant 的 floatWidth 同口径，调宽不得越过它（防死区） */
 export function floatWidthCap(viewportWidth: number): number {
-  return Math.min(PANEL_FLOAT_MAX_WIDTH, Math.max(PANEL_FLOAT_MIN_WIDTH, viewportWidth - 24));
+  // 窄窗（<384）下限让位视口：360 死下限会让面板宽于视口溢出屏外
+  const minW = Math.min(PANEL_FLOAT_MIN_WIDTH, Math.max(280, viewportWidth - 16));
+  return Math.min(PANEL_FLOAT_MAX_WIDTH, Math.max(minW, viewportWidth - 24));
+}
+
+/** 贴边吸附：松手时距任一边缘 ≤12px 吸到边距位（与球贴边同手感） */
+export const PANEL_SNAP_DISTANCE = 12;
+export function snapPanelPos(
+  pos: PanelPos, floatWidth: number, floatHeight: number,
+  viewportWidth: number, viewportHeight: number, bottomGap: number,
+): PanelPos {
+  const c = clampPanelPos(pos, floatWidth, floatHeight, viewportWidth, viewportHeight, bottomGap);
+  const maxX = Math.max(PANEL_EDGE_MARGIN, viewportWidth - floatWidth - PANEL_EDGE_MARGIN);
+  const maxY = Math.max(PANEL_EDGE_MARGIN, viewportHeight - bottomGap - floatHeight);
+  return {
+    x: c.x - PANEL_EDGE_MARGIN <= PANEL_SNAP_DISTANCE ? PANEL_EDGE_MARGIN
+      : maxX - c.x <= PANEL_SNAP_DISTANCE ? maxX : c.x,
+    y: c.y - PANEL_EDGE_MARGIN <= PANEL_SNAP_DISTANCE ? PANEL_EDGE_MARGIN
+      : maxY - c.y <= PANEL_SNAP_DISTANCE ? maxY : c.y,
+  };
 }
 
 /** 头部拖移 / 旧持久化位置钳制：整面板留在视口内（底边另让状态栏，由调用方给 bottomGap） */
@@ -109,12 +128,12 @@ export function resizePanelFrame(
   if (dir.includes('s')) {
     // 顶缘锚定，底缘跟光标；底边不压状态栏
     const cap = vh - bottomGap - startRect.y;
-    height = Math.max(Math.min(PANEL_FLOAT_MIN_HEIGHT, cap), Math.min(cap, Math.round(startRect.height + dy)));
+    height = Math.max(Math.min(PANEL_FLOAT_MIN_HEIGHT, Math.max(300, cap)), Math.min(cap, Math.round(startRect.height + dy)));
     y = startRect.y;
   } else if (dir.includes('n')) {
     // 底缘锚定，顶缘跟光标；顶缘顶边距时高度同步停住
     const cap = bottom - PANEL_EDGE_MARGIN;
-    height = Math.max(Math.min(PANEL_FLOAT_MIN_HEIGHT, cap), Math.min(cap, Math.round(startRect.height - dy)));
+    height = Math.max(Math.min(PANEL_FLOAT_MIN_HEIGHT, Math.max(300, cap)), Math.min(cap, Math.round(startRect.height - dy)));
     y = Math.round(bottom - height);
   }
 
@@ -123,6 +142,8 @@ export function resizePanelFrame(
 
 /** 高度渲染钳制：存量 panelHeight 优先，夹进 [420, 视口 - 底栏 gap - 边距] */
 export function clampPanelHeight(height: number, viewportHeight: number, bottomGap: number = PANEL_BOTTOM_GAP): number {
-  const cap = Math.max(PANEL_FLOAT_MIN_HEIGHT, viewportHeight - bottomGap - PANEL_EDGE_MARGIN);
-  return Math.max(PANEL_FLOAT_MIN_HEIGHT, Math.min(cap, Math.round(height)));
+  // 小高窗下限让位视口，防 420 死下限溢出屏外
+  const minH = Math.min(PANEL_FLOAT_MIN_HEIGHT, Math.max(300, viewportHeight - bottomGap - PANEL_EDGE_MARGIN));
+  const cap = Math.max(minH, viewportHeight - bottomGap - PANEL_EDGE_MARGIN);
+  return Math.max(minH, Math.min(cap, Math.round(height)));
 }

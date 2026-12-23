@@ -2906,13 +2906,14 @@ async def run_schema_migrations() -> None:
 
         # ========== 3. 删除废弃表（数据迁移完成后） ==========
 
-        # 漫剧工坊下架（2026-12-22 用户批准连数据清掉）：9 张 drama_* 表一并删除，
+        # 漫剧工坊下架（2026-12-22 用户批准连数据清掉）：9 张 drama_* 表一并删除；
+        # GitHub 作品绑定下架（2026-12-22 用户「作品绑定不需要」）：github_bindings 同删。
         # 与上面废弃表同惯例——启动迁移直接删、不整库备份；表不存在跳过，幂等。
         for obsolete_table in (
             "causality_chains", "truth_files", "emotion_curves",
             "drama_shots", "drama_script_lines", "drama_scripts", "drama_episodes",
             "drama_episode_plans", "drama_adaptation_bibles", "drama_story_graph",
-            "drama_rights", "drama_projects",
+            "drama_rights", "drama_projects", "github_bindings",
         ):
             if obsolete_table in all_tables:
                 try:

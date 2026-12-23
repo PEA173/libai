@@ -49,7 +49,7 @@ import {
   PictureOutlined,
   LoginOutlined,
 } from '@ant-design/icons';
-import { useSettingsStore, switchAndWakeModel } from '../../stores/useSettingsStore';
+import { useSettingsStore } from '../../stores/useSettingsStore';
 import { useRankingStore } from '../../stores/useRankingStore';
 import { useInspirationBoxStore } from '../../stores/useInspirationBoxStore';
 import ReactMarkdown from 'react-markdown';
@@ -1534,22 +1534,7 @@ export default function MarketRadar() {
           )}
         </Space>
 
-        {/* AI 模型选择器 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <RobotOutlined style={{ fontSize: 14, color: 'var(--ds-accent)' }} />
-          <Select
-            value={currentModelId}
-            onChange={switchAndWakeModel}
-            style={{ width: 180 }}
-            size="small"
-            placeholder="选择分析模型"
-            options={models.map(m => ({
-              label: m.name,
-              value: m.id,
-            }))}
-            popupMatchSelectWidth={false}
-          />
-        </div>
+        {/* 模型走全局默认/自适应，不在本页让用户选（2026-12-23 用户要求删） */}
 
         {/* 同步状态与一体化同步按钮组（立即同步 + 轻量下拉设置面板） */}
         <Space size={10} align="center">

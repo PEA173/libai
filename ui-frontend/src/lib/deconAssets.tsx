@@ -4,7 +4,7 @@
  * 引擎在逐段章纲中同步抽取八类知识资产（事件卡/角色轨迹/伏笔/世界观/势力/
  * 实体/关系/作者恶趣味），机械聚合成全书台账后随 coverage 下发。本模块是
  * **唯一的展示实现**：
- * - 孵化「AI 扫榜」面板（RankingSourceLink 拆书记录）→ <DeconAssetsCards>
+ * - 扫榜拆书解构结果（Ranking/RankingSearchPage 弹窗）→ 拆书包导出复用本模块抽取
  * - 孵化「拆书分析」面板（BookAnalysisSourceProcessor）→ <DeconAssetsCards>
  * 两处消费同一份 cov 数据结构，改这里即全部同步。
  *

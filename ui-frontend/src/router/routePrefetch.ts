@@ -187,7 +187,10 @@ export function scheduleCoreRoutesWarmup(): () => void {
   const runStep = (idx: number) => {
     if (cancelled || idx >= queue.length) return;
     triggerLoader(queue[idx]);
-    const t = window.setTimeout(() => runStep(idx + 1), 220);
+    /* 冷启动分帧（2026-12-23）：预热步距 220ms→700ms，避免大 chunk 解析
+       在冷启动窗口内连环抢主线程（实测封面/扫榜 chunk 在打开编辑器 4 秒处
+       制造长任务）；hover 预取不受影响。 */
+    const t = window.setTimeout(() => runStep(idx + 1), 700);
     timers.push(t);
   };
 
@@ -195,11 +198,13 @@ export function scheduleCoreRoutesWarmup(): () => void {
     if (cancelled) return;
     const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
     if (typeof ric === 'function') {
-      idleId = ric(() => runStep(0), { timeout: 2000 });
+      idleId = ric(() => runStep(0), { timeout: 4000 });
     } else {
       runStep(0);
     }
-  }, 1400);
+  /* 冷启动分帧：首屏后 1.4s 就预热会与编辑器目录/正文初始化撞车，
+     推迟到 6s 后空闲帧再开始（书架停留时仍能预热，切页 hover 预取照常）。 */
+  }, 6000);
   timers.push(startTimer);
 
   return () => {

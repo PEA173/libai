@@ -244,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
         "--public-key-file",
         help="自验签公钥文件（默认 backend/config/update_public_key.txt，存在才验）",
     )
+    parser.add_argument("--files-from", help="每行一个仓库相对路径的文件（长清单避免命令行超长）")
+    parser.add_argument("--delete-from", help="每行一个删除路径的文件")
     parser.add_argument("--dry-run", action="store_true", help="只落本地文件并打印清单，不上传")
     parser.add_argument(
         "--out-dir", default="desktop/release",
@@ -265,6 +267,15 @@ def main(argv: list[str] | None = None) -> int:
 
     file_paths = _flatten(args.files)
     delete_paths = _flatten(args.delete)
+    for attr, target in (("files_from", file_paths), ("delete_from", delete_paths)):
+        list_file = getattr(args, attr)
+        if list_file:
+            try:
+                lines = Path(list_file).read_text(encoding="utf-8-sig").splitlines()
+            except OSError as exc:
+                _err(f"清单文件读不了: {list_file}: {exc}")
+                return 2
+            target.extend(x.strip() for x in lines if x.strip())
     if not file_paths and not delete_paths:
         _err("没有要发布的内容：--files 与 --delete 至少给一个。")
         return 2

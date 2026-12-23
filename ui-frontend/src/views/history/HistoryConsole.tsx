@@ -478,6 +478,7 @@ export default function HistoryConsole() {
           renderItem={(item) => (
             <List.Item
               data-testid="history-row"
+              style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 72px' }}
               actions={[
                 <Button key="open" type="link" size="small" onClick={() => void openSession(item)}>
                   继续对话

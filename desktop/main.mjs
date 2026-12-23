@@ -12,7 +12,7 @@
  * 启动顺序（见 desktop/README.md）：backend :8000 + vite :5200 先跑起来，再 npm run dev。
  * 前端没起来时本进程每 500ms 重试并打印等待日志，不会静默白屏。
  */
-import { app, BrowserWindow, Menu, Tray, nativeImage, clipboard, desktopCapturer, dialog, ipcMain, protocol, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, Tray, nativeImage, clipboard, desktopCapturer, dialog, ipcMain, net as electronNet, protocol, safeStorage, session, shell } from 'electron';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -464,12 +464,22 @@ const log = (...args) => {
 // 2. 放行本机回环地址直连，避免系统代理劫持本机后端（127.0.0.1）与本地推理引擎
 app.commandLine.appendSwitch('disable-quic');
 app.commandLine.appendSwitch('proxy-bypass-list', '<-loopback>;localhost;127.0.0.1;[::1]');
+// P0-1 修复：仅当环境已配置代理环境变量或已有 NO_PROXY 时才合并回环绕过；
+// 严禁在无 HTTP_PROXY/HTTPS_PROXY 时裸注 NO_PROXY，否则会毒化 Python 子进程：
+// urllib.request.getproxies() 因 getproxies_environment() 非空而短路跳过 Windows 注册表系统代理。
+const _hasEnvProxy = Boolean(
+  process.env.HTTP_PROXY || process.env.http_proxy ||
+  process.env.HTTPS_PROXY || process.env.https_proxy ||
+  process.env.ALL_PROXY || process.env.all_proxy,
+);
 const _existingNoProxy = process.env.NO_PROXY || process.env.no_proxy || '';
-const _mergedNoProxy = Array.from(
-  new Set([..._existingNoProxy.split(',').map((s) => s.trim()).filter(Boolean), 'localhost', '127.0.0.1', '::1']),
-).join(',');
-process.env.NO_PROXY = _mergedNoProxy;
-process.env.no_proxy = _mergedNoProxy;
+if (_hasEnvProxy || _existingNoProxy) {
+  const _mergedNoProxy = Array.from(
+    new Set([..._existingNoProxy.split(',').map((s) => s.trim()).filter(Boolean), 'localhost', '127.0.0.1', '::1']),
+  ).join(',');
+  process.env.NO_PROXY = _mergedNoProxy;
+  process.env.no_proxy = _mergedNoProxy;
+}
 
 /**
  * PDF 取字节的自定义协议必须**在 app ready 之前**declared，之后才有那一组能力位。
@@ -617,6 +627,12 @@ function createSystemTray() {
         },
       },
       { type: 'separator' },
+      {
+        label: '重启梨白',
+        click: () => {
+          void restartApp('tray');
+        },
+      },
       {
         label: '退出梨白',
         click: () => {
@@ -1569,6 +1585,8 @@ const UPDATE_FEED_CANDIDATES = [
   'https://libai-feedback.915376513.workers.dev/updates',
 ];
 let _activeFeedUrl = '';
+let _feedResolvedAt = 0;
+let _updaterCheckInFlight = null;
 const _failedFeedUrls = new Set();
 
 function compareSemver(a, b) {
@@ -1587,9 +1605,13 @@ async function probeUpdateFeed(baseUrl, timeoutMs = 7000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const t0 = Date.now();
   try {
-    // 附带时间戳参数 + no-cache，规避镜像站/CDN 返回旧版缓存 latest.yml
+    // 附带时间戳参数 + no-cache，规避镜像站/CDN 返回旧版缓存 latest.yml；
+    // 优先用 Electron net.fetch（走 Chromium 网络栈，认 Windows 系统代理/PAC），未就绪时回退 Node fetch
     const sep = baseUrl.includes('?') ? '&' : '?';
-    const resp = await fetch(`${baseUrl}/latest.yml${sep}_t=${t0}`, {
+    const fetchImpl = (app.isReady() && typeof electronNet?.fetch === 'function')
+      ? electronNet.fetch.bind(electronNet)
+      : fetch;
+    const resp = await fetchImpl(`${baseUrl}/latest.yml${sep}_t=${t0}`, {
       method: 'GET',
       signal: controller.signal,
       headers: {
@@ -1615,13 +1637,17 @@ async function probeUpdateFeed(baseUrl, timeoutMs = 7000) {
 }
 
 async function resolveFastestUpdateFeed() {
+  // 10 分钟内复用已选节点：此前每次检查都并发探 5 节点（最慢等 7 秒），慢且重复请求
+  if (_activeFeedUrl && !_failedFeedUrls.has(_activeFeedUrl) && Date.now() - _feedResolvedAt < 10 * 60 * 1000) {
+    return _activeFeedUrl;
+  }
   let pool = UPDATE_FEED_CANDIDATES.filter((u) => !_failedFeedUrls.has(u));
   if (pool.length === 0) {
     _failedFeedUrls.clear();
     pool = [...UPDATE_FEED_CANDIDATES];
   }
   // 并发探测全部候选节点：优先选版本号最高者，同版本号再选延迟最低者，杜绝旧缓存节点胜出
-  const settled = await Promise.allSettled(pool.map((u) => probeUpdateFeed(u, 7000)));
+  const settled = await Promise.allSettled(pool.map((u) => probeUpdateFeed(u, 4000)));
   const healthy = settled
     .filter((r) => r.status === 'fulfilled' && r.value)
     .map((r) => r.value);
@@ -1634,6 +1660,7 @@ async function resolveFastestUpdateFeed() {
     });
     const winner = healthy[0];
     _activeFeedUrl = winner.url;
+    _feedResolvedAt = Date.now();
     log(`自动更新通道已选定最高版本最快节点: v${winner.version} (${winner.elapsedMs}ms) -> ${winner.url}`);
     return winner.url;
   }
@@ -1661,6 +1688,8 @@ async function getAutoUpdater() {
   if (!updater) throw new Error('autoUpdater unavailable');
   // 界面有「立即下载」按钮：关掉自动下载，否则检查完就自顾自下载、按钮成了摆设
   updater.autoDownload = false;
+  // 退出时静默安装只装不重开（无 --force-run），且关窗口进托盘不算退出、不会触发；
+  // 这条口径前端「稍后」文案必须明示，想装完自动重开走「立即重启更新」quitAndInstall。
   updater.autoInstallOnAppQuit = true;
   updater.requestHeaders = {
     'Cache-Control': 'no-cache, no-store',
@@ -1742,6 +1771,8 @@ ipcMain.handle('lizui:updater-check', async () => {
   if (!app.isPackaged) {
     return { ok: false, reason: 'dev', version: app.getVersion() };
   }
+  if (_updaterCheckInFlight) return _updaterCheckInFlight;
+  _updaterCheckInFlight = (async () => {
   try {
     const updater = await getAutoUpdater();
     const feedUrl = await resolveFastestUpdateFeed();
@@ -1752,7 +1783,11 @@ ipcMain.handle('lizui:updater-check', async () => {
     log('检查更新失败:', e?.message ?? String(e));
     if (_activeFeedUrl) _failedFeedUrls.add(_activeFeedUrl);
     return { ok: false, error: '检查更新失败，请稍后重试' };
+  } finally {
+    _updaterCheckInFlight = null;
   }
+  })();
+  return _updaterCheckInFlight;
 });
 
 ipcMain.handle('lizui:updater-download', async () => {
@@ -1836,8 +1871,38 @@ function verifyPendingUpdateOnLaunch() {
   }
 }
 
+/**
+ * 真重启整个软件（桌面壳 + 内置后端），供热补丁「立即重启」与托盘「重启梨白」共用。
+ * 不是只刷新页面：后端进程树先停干净释放端口/文件锁，新实例走正常启动拉起新后端，
+ * 热补丁 overlay 与新前端 dist 在新进程里才生效。
+ * 先 releaseSingleInstanceLock 再 relaunch，避免新实例抢锁失败自己退出、
+ * 旧实例又 exit(0)，两边一起没了（用户看到的「重启后软件不见了」）。
+ */
+async function restartApp(reason) {
+  log(`立即重启软件 (${reason})`);
+  await flushWebviewPersistence();
+  isQuitting = true;
+  if (appTray && !appTray.isDestroyed()) {
+    try { appTray.destroy(); } catch {}
+    appTray = null;
+  }
+  stopPackagedBackend();
+  try { app.releaseSingleInstanceLock(); } catch {}
+  app.relaunch();
+  app.exit(0);
+}
+
+ipcMain.handle('lizui:app-restart', async () => {
+  await restartApp('hot-patch');
+  return { ok: true };
+});
+
 ipcMain.handle('lizui:updater-install', async () => {
   if (!app.isPackaged) return { ok: false, reason: 'dev' };
+  if (!_downloadedUpdateVersion) {
+    // 没下载完就调 quitAndInstall 只会静默无事发生，前端还卡在「正在重启」
+    return { ok: false, error: '更新尚未下载完成，请等下载完成后再点立即重启更新' };
+  }
   try {
     const updater = await getAutoUpdater();
     // 2026-12-09：装之前复核「待装包是不是最新」。
@@ -1873,13 +1938,19 @@ ipcMain.handle('lizui:updater-install', async () => {
     stopPackagedBackend();
     _updateInstallRequested = true;
     writePendingUpdateMarker(_downloadedUpdateVersion);
-    setImmediate(() => {
-      try {
-        updater.quitAndInstall(true, true);
-      } catch (err) {
-        log('quitAndInstall 执行失败:', err?.message ?? String(err));
-      }
-    });
+    try {
+      // 同步调用：成功则安装器已拉起、app 随即退出（--force-run 装完自动重开新版）；
+      // 失败必须当场知道并恢复，不能只记日志让前端卡在「正在重启」、后端还已被预停。
+      updater.quitAndInstall(true, true);
+    } catch (err) {
+      log('quitAndInstall 执行失败:', err?.message ?? String(err));
+      _updateInstallRequested = false;
+      packagedBackendStopping = false;
+      startPackagedBackendWatchdog();
+      scheduleSilentBackendRestart('updater_install_failed');
+      emitUpdaterStatus({ stage: 'downloaded', version: _downloadedUpdateVersion });
+      return { ok: false, error: '启动安装失败，软件未重启，请稍后重试' };
+    }
     return { ok: true };
   } catch (e) {
     log('安装更新失败:', e?.message ?? String(e));

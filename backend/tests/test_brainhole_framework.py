@@ -4,7 +4,7 @@ from app.core.wangwen_checks import check_brainhole_framework
 
 FULL = ("脑洞核心元素拆解 适配赛道 平台适配 题材四格 唯一平台分类 世界背景设定 故事基础设定 "
         "主角完整设定 姓名 身份 年龄 性格 核心动机 行动动力 缺陷 "
-        "主角核心目标 开篇设计 黄金一句第一句代入感 爽点关系反馈 复仇升级 五禁忌自查 金手指首秀悬念线代价边界 故事整体发展方向 单元剧痛点步数结果一集一问题 场景 冲突 行动 结局 差异化清单人物剧情关系抄骨换皮 风险与排雷")
+        "主角核心目标 开篇设计 麻烦危机期限期待 黄金一句第一句代入感 爽点关系反馈 复仇升级 五禁忌自查 金手指首秀悬念线代价边界 故事整体发展方向 单元剧痛点步数结果一集一问题 场景 冲突 行动 结局 差异化清单人物剧情关系抄骨换皮 风险与排雷 开篇钩：醒来被全宗追杀 中段追更点：每卷揭一层身世 结尾回收：回收开篇灭门真相承诺")
 
 def test_full_passes():
     assert check_brainhole_framework(FULL) == []
@@ -55,3 +55,10 @@ def test_unit_goldfinger_bone_419():
     assert any("单元三件套(4.19)" in r for r in rules)
     assert any("金手指边界(4.19)" in r for r in rules)
     assert any("抄骨不抄皮(4.19)" in r for r in rules)
+
+def test_retention_points_required_423():
+    rules = [i["rule"] for i in check_brainhole_framework(FULL.replace("中段追更点：每卷揭一层身世 ", ""))]
+    assert any("三处续看点(4.23)" in r for r in rules)
+    # 空话不算答出
+    bad = FULL.replace("开篇钩：醒来被全宗追杀", "开篇钩：精彩")
+    assert any("三处续看点(4.23)" in i["rule"] for i in check_brainhole_framework(bad))

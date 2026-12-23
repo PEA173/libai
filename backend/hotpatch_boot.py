@@ -35,10 +35,28 @@ def _state_file(overlay_dir: Path) -> Path:
     return overlay_dir.parent / "hotpatch_state.json"
 
 
+def _base_of(version: str) -> str:
+    parts = str(version or "").strip().lstrip("v").split(".")
+    return ".".join(parts[:3]) if len(parts) >= 3 else str(version or "")
+
+
 def _applied_patch_version(overlay_dir: Path) -> str:
     try:
         data = json.loads(_state_file(overlay_dir).read_text(encoding="utf-8"))
-        return str(data.get("applied_patch_version") or "").strip()
+        applied = str(data.get("applied_patch_version") or "").strip()
+        if not applied:
+            return ""
+        # P2-2 防御：若整包已升级到新基线，绝不加载旧基线残留的 .py overlay
+        app_ver = os.environ.get("LZH_APP_VERSION", "").strip()
+        if app_ver:
+            patch_base = _base_of(str(data.get("base_version") or applied))
+            if patch_base and _base_of(app_ver) != patch_base:
+                logger.warning(
+                    "热更新 overlay 基线不匹配（patch=%s base=%s app=%s），跳过加载",
+                    applied, patch_base, app_ver,
+                )
+                return ""
+        return applied
     except Exception:
         return ""
 

@@ -19,7 +19,7 @@ def _seed(tmp_path):
         "作者拍板\n", encoding="utf-8")
     (persona / "mao-method.md").write_text(
         "# 方法\n\n## 硬边界（任何场景恒适用）\n方法不注入作品内容\n\n"
-        "## 五种思想方法\n调查研究先行\n", encoding="utf-8")
+        "## 五种思想方法\n调查研究先行\n\n## 表达文风\n大白话\n", encoding="utf-8")
     return tmp_path
 
 
@@ -64,7 +64,7 @@ def test_include_domain_false_keeps_base_contracts(tmp_path):
     assert "网文认知" not in block
     assert [m["file"] for m in manifest] == [
         "identity.md", "persona/identity-core.md",
-        "author-work.md", "memory-index.md", "persona/mao-method.md"]
+        "author-work.md", "memory-index.md", "persona/mao-method.md·硬边界+文风（方法按需）"]
     # 非熔炼同场景仍整份注入
     block, manifest = contracts.load_contracts("incubate", base_dir=root)
     assert "网文认知" in block
@@ -74,8 +74,14 @@ def test_persona_method_full_for_judgment_boundary_only_for_prose(tmp_path):
     """人设方法：判断/规划场景全量，正文场景只带硬边界（不串味）。"""
     root = _seed(tmp_path)
     for scene in ("ranking", "incubate", "general", ""):
+        # 无判断意图：只带硬边界+文风，方法按需（上下文瘦身）
         block, manifest = contracts.load_contracts(scene, base_dir=root)
-        assert "调查研究先行" in block and "方法不注入作品内容" in block
+        assert "调查研究先行" not in block and "方法不注入作品内容" in block
+        assert "大白话" in block
+        # 判断意图：方法全量
+        block, manifest = contracts.load_contracts(
+            scene, base_dir=root, user_message="这个方案怎么办")
+        assert "调查研究先行" in block
         assert any(m["file"] == "persona/mao-method.md" for m in manifest)
     for scene in ("novel", "prose", "chapter"):
         block, manifest = contracts.load_contracts(scene, base_dir=root)
@@ -96,8 +102,8 @@ def test_identity_core_locked_all_scenes(tmp_path, monkeypatch):
         assert entry["removable"] is False
         # 底色排在方法层之前（根在枝前）
         files = [m["file"] for m in manifest]
-        assert files.index("persona/identity-core.md") < files.index(
-            "persona/mao-method.md")
+        assert files.index("persona/identity-core.md") < next(
+            i for i, f in enumerate(files) if f.startswith("persona/mao-method.md"))
     for scene in ("novel", "prose", "chapter"):
         block, manifest = contracts.load_contracts(scene, base_dir=root)
         assert "作者拍板" in block and "梨白的同路人" not in block

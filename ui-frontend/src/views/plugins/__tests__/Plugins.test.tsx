@@ -14,6 +14,7 @@ const uninstallMock = vi.fn();
 const translateMock = vi.fn();
 const nativeStatusMock = vi.fn();
 const nativeInstallMock = vi.fn();
+const nativeSetEnabledMock = vi.fn();
 
 vi.mock('../../../api/plugins', async () => {
   const actual = await vi.importActual<any>('../../../api/plugins');
@@ -29,6 +30,7 @@ vi.mock('../../../api/plugins', async () => {
       translate: (...a: any[]) => translateMock(...a),
       nativeStatus: (...a: any[]) => nativeStatusMock(...a),
       nativeInstall: (...a: any[]) => nativeInstallMock(...a),
+      nativeSetEnabled: (...a: any[]) => nativeSetEnabledMock(...a),
     },
   };
 });
@@ -179,16 +181,15 @@ describe('Plugins 插件页', () => {
     expect(await screen.findByText('已安装插件')).toBeInTheDocument();
     expect(screen.queryByText('梨白内置能力')).not.toBeInTheDocument();
     expect(screen.getByText('实验性插件')).toBeInTheDocument();
-    expect(await screen.findByText('钩子插件')).toBeInTheDocument();
+    // 钩子注册表已下线：不再渲染钩子卡（与下一条用例同口径）
+    expect(screen.queryByText('钩子插件')).not.toBeInTheDocument();
 
     expect(await screen.findByText('演示 MCP 插件')).toBeInTheDocument();
-    // 灰档（当前无可用能力）的插件行不渲染，也不出现失败字样
-    expect(screen.queryByText('原生宿主插件')).not.toBeInTheDocument();
+    // 无可用能力的已装插件不静默消失：明示「不可用」+ 原因，用户能看见并卸载
+    expect(screen.getByText('原生宿主插件')).toBeInTheDocument();
+    expect(screen.getByText('不可用')).toBeInTheDocument();
     expect(screen.queryByText('启用失败')).not.toBeInTheDocument();
-    // 钩子插件只读汇总：中文人话名，不露英文 hook_name
     expect(screen.queryByText('after_write')).not.toBeInTheDocument();
-    expect(screen.getByText('自定义自动化')).toBeInTheDocument();
-    expect(screen.getByText(/已挂载 2 个处理器/)).toBeInTheDocument();
   });
 
   it('插件页不再渲染钩子卡（钩子注册表已下线）', async () => {
@@ -201,8 +202,8 @@ describe('Plugins 插件页', () => {
     renderPage();
     await screen.findByText('已安装插件');
     expect(screen.queryByText(/MCP 协议/)).not.toBeInTheDocument();
-    // 可见的已安装 1 行有开关（灰档不渲染）；实验性行按「能用的才展示」不再放禁用开关
-    expect(screen.getAllByRole('switch')).toHaveLength(1);
+    // 已安装 2 行都有开关（含不可用行：能停用/卸载，不静默消失）；实验性行不放禁用开关
+    expect(screen.getAllByRole('switch')).toHaveLength(2);
     expect(screen.queryByText('已内置')).not.toBeInTheDocument();
     // 界面上不出现任何禁用的假开关
     const switches = screen.getAllByRole('switch');
@@ -216,7 +217,7 @@ describe('Plugins 插件页', () => {
     fireEvent.click(screen.getByRole('button', { name: /添加插件/ }));
     fireEvent.click(await screen.findByText('安装第三方插件'));
 
-    expect(await screen.findByText('输入插件的包名、GitHub 仓库地址或本地目录路径。')).toBeInTheDocument();
+    expect(await screen.findByText('输入插件的包名、GitHub 仓库地址或本地目录路径，类型自动识别、都能装。')).toBeInTheDocument();
     const dialog = await screen.findByRole('dialog');
     const installBtn = within(dialog).getByRole('button', { name: '安 装' });
     expect(installBtn).toBeDisabled();
@@ -339,7 +340,7 @@ describe('插件使用范围三分类（T-044）', () => {
     nativeStatusMock.mockResolvedValue({ code: 0, message: 'success', data: PROFILE_STATUS });
   }
 
-  it('只渲染能用的标签（可用 / 自带界面），灰档条目不出现', async () => {
+  it('可用/自带界面照常，灰档条目明示不可用不静默消失', async () => {
     arrange();
     renderPage();
     await screen.findByText('绿档插件');
@@ -351,9 +352,9 @@ describe('插件使用范围三分类（T-044）', () => {
     expect(screen.getByText('自带界面')).toBeInTheDocument();
     expect(screen.getByText(/重启后生效/)).toBeInTheDocument();
 
-    // 不广告用不了的东西：灰档标签与灰档插件行都不渲染
-    expect(screen.queryByText('不可用')).not.toBeInTheDocument();
-    expect(screen.queryByText('灰档插件')).not.toBeInTheDocument();
+    // 灰档不藏：明示「不可用」与原因，用户能看见并卸载（pluginUsability 同口径）
+    expect(screen.getByText('不可用')).toBeInTheDocument();
+    expect(screen.getByText('灰档插件')).toBeInTheDocument();
     // 只有包名、读不到包内声明的包（本机清单里有、登记表里没有）不上屏
     expect(screen.queryByText('@kyf-eng/dsh-threads')).not.toBeInTheDocument();
   });
@@ -423,64 +424,16 @@ describe('插件使用范围三分类（T-044）', () => {
     }
   });
 
-  it('A4 原生安装未开启时入口常驻置灰明示去哪开（不再整块消失）', async () => {
+  it('无高级/普通区别：没有高级安装块与开关，只有添加插件单一入口', async () => {
     arrange();
-    nativeStatusMock.mockResolvedValue({
-      code: 0, message: 'success',
-      data: { ...PROFILE_STATUS, enabled: false },
-    });
     renderPage();
     await screen.findByText('绿档插件');
-    expect(screen.getByTestId('native-install-disabled')).toBeInTheDocument();
-    expect(screen.getByText(/高级安装（未开启）/)).toBeInTheDocument();
     const pageText = document.body.textContent || '';
-    // 后端无设置开关接口：明示环境变量开启法+需后端配合，不假装界面能开
-    expect(pageText).toContain('PLUGIN_NATIVE=dsh');
-    expect(pageText).toContain('重启后端');
-  });
-
-  it('A4 原生安装状态读取失败单独提示（不等于未开启）', async () => {
-    arrange();
-    nativeStatusMock.mockRejectedValue(new Error('boom'));
-    renderPage();
-    await screen.findByText('绿档插件');
-    expect(await screen.findByText(/高级安装状态读取失败/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /重新读取状态/ })).toBeInTheDocument();
-  });
-
-  it('原生安装开关开启时只留输入框 + 安装/校验按钮，没有解释性文字', async () => {
-    arrange();
-    renderPage();
-    await screen.findByText('绿档插件');
-    expect(screen.getByText('高级安装')).toBeInTheDocument();
-    const pkgInput = screen.getByPlaceholderText('npm 包名或 github:owner/repo');
-    expect(pkgInput).toBeInTheDocument();
-
-    fireEvent.change(pkgInput, { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: '安 装' }));
-    // 留空点击给的是操作提示，不是实现说明
-    expect(await screen.findByText('请先填写要安装的包名')).toBeInTheDocument();
-
-    const pageText = document.body.textContent || '';
-    for (const word of ['三条证据', 'dump-config', '仅校验', '不安装、不改 package.json']) {
+    for (const word of ['高级安装', '普通插件', 'PLUGIN_NATIVE', '环境变量']) {
       expect(pageText).not.toContain(word);
     }
-  });
-
-  it('原生安装失败一律中性提示，不回显内部开关名', async () => {
-    arrange();
-    nativeInstallMock.mockRejectedValue({
-      response: { status: 409, data: { message: '原生安装未开启（PLUGIN_NATIVE=dsh）' } },
-    });
-    renderPage();
-    await screen.findByText('绿档插件');
-    fireEvent.change(screen.getByPlaceholderText('npm 包名或 github:owner/repo'), {
-      target: { value: 'story-rhythm' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '安 装' }));
-
-    expect(await screen.findByText('安装失败，请稍后再试')).toBeInTheDocument();
-    expect(document.body.textContent || '').not.toContain('PLUGIN_NATIVE');
+    expect(screen.queryByTestId('native-install-disabled')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('npm 包名或 github:owner/repo')).not.toBeInTheDocument();
   });
 });
 
@@ -559,7 +512,7 @@ describe('界面不出现外来字样（T-093）', () => {
     }
   });
 
-  it('已安装插件只剩能用的三类：界面型在、空壳不在，没有「灰掉 + 解释」的条目', async () => {
+  it('已安装插件四类全上屏：界面型在、空壳明示不可用能卸载', async () => {
     arrangeForeign();
     renderPage();
     await screen.findByText('校对助手');
@@ -568,14 +521,15 @@ describe('界面不出现外来字样（T-093）', () => {
     expect(within(card).getByText('校对助手')).toBeInTheDocument();
     expect(within(card).getByText('写作看板')).toBeInTheDocument();
     expect(within(card).getByText('外来插件')).toBeInTheDocument();
-    expect(within(card).queryByText('空壳插件')).not.toBeInTheDocument();
+    // 空壳不静默消失：明示不可用，用户能看见并卸载
+    expect(within(card).getByText('空壳插件')).toBeInTheDocument();
 
     expect(within(card).getAllByText('可用')).toHaveLength(1);
     expect(within(card).getAllByText('自带界面')).toHaveLength(1);
     expect(within(card).getAllByText('需转换')).toHaveLength(1);
-    for (const row of Array.from(card.querySelectorAll('.ds-plugin-row'))) {
-      expect(row.textContent || '').not.toMatch(/不可用|内可用/);
-    }
+    expect(within(card).getAllByText('不可用')).toHaveLength(1);
+    const emptyRow = within(card).getByText('空壳插件').closest('.ds-plugin-row') as HTMLElement;
+    expect(within(emptyRow).getByRole('button', { name: '卸载插件' })).toBeInTheDocument();
 
     // 需转换那条不放开开关（它跑不起来），只给转换动作
     const converted = within(card).getByText('外来插件').closest('.ds-plugin-row') as HTMLElement;

@@ -971,7 +971,7 @@ export default function FusionBookPicker({
           return;
         }
         if (!skillContent.trim()) {
-          const msg = '所选 Skill 正文为空，无法挂载；请换一个 Skill 或取消挂载后再开始。';
+          const msg = '所选技能正文为空，无法挂载；请换一个技能或取消挂载后再开始。';
           fail(msg);
           message.warning(msg);
           return;
@@ -1478,7 +1478,7 @@ export default function FusionBookPicker({
                 }))}
               />
               {selectedSkillId && (
-                <Tooltip title="查看完整 Skill 正文">
+                <Tooltip title="查看完整技能正文">
                   <Button icon={<EyeOutlined />} onClick={() => void openSkillDetail()}>
                     全文
                   </Button>
@@ -1676,7 +1676,7 @@ export default function FusionBookPicker({
       </div>
     </Modal>
       <Modal
-        title="Skill 完整内容（只读）"
+        title="技能完整内容（只读）"
         open={skillDetailOpen}
         onCancel={() => setSkillDetailOpen(false)}
         footer={<Button onClick={() => setSkillDetailOpen(false)}>关闭</Button>}

@@ -597,3 +597,93 @@ def test_安装详情会隐藏凭据():
     assert "secret-token" not in text
     assert "已隐藏凭据" in text
 
+
+# --------------------------------------------------------------------------
+# 卸载处置（P1-5）：微插件已安装副本要清，工作台源码与用户本地目录绝不删
+# --------------------------------------------------------------------------
+
+def _write_micro_copy(root, slug="pomodoro"):
+    """按 install_micro_plugin_to_libai 的落盘形状造一份已安装副本。"""
+    d = root / slug
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "index.html").write_text("<html><body>番茄钟</body></html>", encoding="utf-8")
+    (d / "plugin.json").write_text(
+        json.dumps({
+            "id": slug, "name": slug, "displayName": "番茄钟", "version": "1.0.0",
+            "kind": "package", "entry": "index.html", "slots": ["nav_page"],
+            "permissions": ["storage"], "micro_workbench_slug": slug,
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return d
+
+
+async def test_卸载微插件_清已安装副本但保留工作台源码(plugin_env, monkeypatch):
+    tmp = plugin_env["tmp"]
+    monkeypatch.setattr(pm, "PLUGIN_DIR", tmp / "plugins")
+    copy_dir = _write_micro_copy(tmp / "plugins")
+    # 工作台源码目录（用户自建/官方模板源）与副本同名，卸载绝不能碰
+    source_dir = tmp / "micro_plugins" / "pomodoro"
+    source_dir.mkdir(parents=True)
+    (source_dir / "index.html").write_text("<html>源码</html>", encoding="utf-8")
+    (source_dir / "manifest.json").write_text(
+        json.dumps({"id": "pomodoro", "name": "番茄钟"}, ensure_ascii=False), encoding="utf-8",
+    )
+
+    result = await pm.install_plugin(str(copy_dir), source_type="local", enable=False)
+    assert result["success"] is True, result.get("error")
+    pid = result["manifest"]["id"]
+
+    uninstalled = await pm.uninstall_plugin(pid)
+    assert uninstalled["success"] is True
+    assert uninstalled["removed_installed_copy"] is True
+    assert not copy_dir.exists(), "已安装副本应被清理，卸载后不能留可运行残留"
+    assert (source_dir / "index.html").is_file(), "工作台源码必须保留，重装靠它"
+    assert await pm.get_plugin(pid) is None
+
+
+async def test_卸载本地目录插件_不删用户目录(plugin_env, monkeypatch):
+    """用户自己的本地目录即使清单带 micro 标记，也不是已安装副本，不删。"""
+    tmp = plugin_env["tmp"]
+    monkeypatch.setattr(pm, "PLUGIN_DIR", tmp / "plugins")
+    user_dir = _write_micro_copy(tmp / "my-own", slug="my-tool")
+
+    result = await pm.install_plugin(str(user_dir), source_type="local", enable=False)
+    assert result["success"] is True, result.get("error")
+
+    uninstalled = await pm.uninstall_plugin(result["manifest"]["id"])
+    assert uninstalled["success"] is True
+    assert uninstalled["removed_installed_copy"] is False
+    assert (user_dir / "index.html").is_file()
+
+
+async def test_卸载微插件_副本标记对不上时保守不删(plugin_env, monkeypatch):
+    """plugins/<slug> 里 plugin.json 自称的 slug 与登记对不上：认不出就不删。"""
+    tmp = plugin_env["tmp"]
+    monkeypatch.setattr(pm, "PLUGIN_DIR", tmp / "plugins")
+    copy_dir = _write_micro_copy(tmp / "plugins")
+    result = await pm.install_plugin(str(copy_dir), source_type="local", enable=False)
+    assert result["success"] is True, result.get("error")
+
+    # 安装后目录被换/改过：清单不再自称同一 slug
+    raw = json.loads((copy_dir / "plugin.json").read_text(encoding="utf-8"))
+    raw["micro_workbench_slug"] = "someone-else"
+    (copy_dir / "plugin.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+    uninstalled = await pm.uninstall_plugin(result["manifest"]["id"])
+    assert uninstalled["success"] is True
+    assert uninstalled["removed_installed_copy"] is False
+    assert (copy_dir / "index.html").is_file()
+
+
+async def test_卸载微插件_remove_files为假时保留副本(plugin_env, monkeypatch):
+    tmp = plugin_env["tmp"]
+    monkeypatch.setattr(pm, "PLUGIN_DIR", tmp / "plugins")
+    copy_dir = _write_micro_copy(tmp / "plugins")
+    result = await pm.install_plugin(str(copy_dir), source_type="local", enable=False)
+    assert result["success"] is True, result.get("error")
+
+    uninstalled = await pm.uninstall_plugin(result["manifest"]["id"], remove_files=False)
+    assert uninstalled["success"] is True
+    assert uninstalled["removed_installed_copy"] is False
+    assert (copy_dir / "index.html").is_file()

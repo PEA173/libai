@@ -71,7 +71,6 @@ describe('源码：Modal / Drawer 的 width 不许写死超过 640', () => {
       'views/settings/MobileSyncSection.tsx',
       'views/editor/AiChangeBar.tsx',
       'views/editor/EditorToolbar.tsx',
-      'views/incubation/RankingSourceLink.tsx',
       'views/ai-tools/DiagnosisResultModal.tsx',
       'views/ai-tools/LocalModelEditModal.tsx',
       'components/ai/ModelManagerModal.tsx',

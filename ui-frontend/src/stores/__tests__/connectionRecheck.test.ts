@@ -89,4 +89,57 @@ describe('连接层按需重探', () => {
     expect(ok).toBe(false);
     expect(useConnectionStore.getState().cloudStatus).toBe('disconnected');
   });
+
+  it('retryConnection 失败原因明示进 retryError，按钮状态复位（不许点了没反应）', async () => {
+    probeSucceeds = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 502,
+        json: async () => ({ ok: false, error: '端口 8000 被其他程序占用' }),
+      }) as unknown as Response),
+    );
+
+    const ok = await useConnectionStore.getState().retryConnection();
+
+    expect(ok).toBe(false);
+    expect(useConnectionStore.getState().retrying).toBe(false);
+    expect(useConnectionStore.getState().retryError).toContain('端口 8000 被其他程序占用');
+  });
+
+  it('开发版看门狗状态同步进 store 给横幅明示（自动重启中）', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            phase: 'restarting',
+            message: '后端无响应，正在自动重启…（第 1/3 次）',
+          }),
+        }) as unknown as Response),
+      );
+      useConnectionStore.getState().startHeartbeat();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(useConnectionStore.getState().watchdogPhase).toBe('restarting');
+      expect(useConnectionStore.getState().watchdogMessage).toContain('正在自动重启');
+    } finally {
+      useConnectionStore.getState().stopHeartbeat();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retryConnection 成功后清掉 retryError', async () => {
+    probeSucceeds = true;
+    useConnectionStore.setState({ retryError: '上次失败' });
+
+    const ok = await useConnectionStore.getState().retryConnection();
+
+    expect(ok).toBe(true);
+    expect(useConnectionStore.getState().retryError).toBe('');
+    expect(useConnectionStore.getState().retrying).toBe(false);
+  });
 });

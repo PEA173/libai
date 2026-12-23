@@ -12,7 +12,7 @@
  *       机制只有一个（openSkillPanel → SkillSettingPanelHost），
  *       名字只有一个（plainCopy.SKILL_SETTINGS）。
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
@@ -203,14 +203,8 @@ describe('T-223 · 同一功能只有一个名字', () => {
 
 /* ══ e：两套机制收敛成一套 ═══════════════════════════════════ */
 describe('T-223 · 机制收敛', () => {
-  it('e-1. PromptEditModal 只剩薄封装：不再自带编辑器、不再跳页', () => {
-    const code = stripComments(read('components/PromptEditModal.tsx'));
-    expect(code).toMatch(/openSkillPanel\(/);
-    expect(code).not.toMatch(/from 'antd'/);
-    expect(code).not.toMatch(/TextArea/);
-    expect(code).not.toMatch(/setBuiltinDefault/);
-    expect(code).not.toMatch(/from 'antd'/);
-    expect(read('components/PromptEditModal.tsx').split(/\r?\n/).length).toBeLessThan(40);
+  it('e-1. PromptEditModal 薄封装已随旧面板删除，不得复活', () => {
+    expect(existsSync(join(SRC, 'components/PromptEditModal.tsx'))).toBe(false);
   });
 
   it('e-2. 唯一入口组件只走 openSkillPanel，不再用 navigate 另开一套', () => {

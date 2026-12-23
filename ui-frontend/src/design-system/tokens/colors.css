@@ -67,33 +67,37 @@
      那对在深色下正好反转，封面变纯白大卡 */
   --ds-cover-placeholder-bg: #232326;
   --ds-cover-placeholder-fg: #f5f5f7;
-  /* 无封面默认封面配色（2026-12-19）：12 套确定性渐变，题材定色系、书名哈希定款；
+  /* 无封面默认封面配色（2026-12-19 定 12 套，2026-12-23 帧率批渐变改纯色：
+     每卡大面积渐变软件光栅逐像素着色，书架滚动 43fps，去渐变 57fps；
+     纯色取原渐变中段色，书脊折痕/内框线/水印字保留层次。题材定色系、书名哈希定款；
      真封面不随主题反转，深色沿用同一套。fg/chip 两主题共用。 */
   --ds-cover-fg: #f7f2e7;
-  --ds-cover-chip-bg: rgba(18, 18, 22, 0.42);
-  --ds-cover-1-bg: linear-gradient(160deg, #343c6e 0%, #1d2247 55%, #141733 100%);
+  /* 帧率批（2026-12-23）：卡片胶囊去 backdrop blur（78 卡×2 处滚动逐帧重绘），
+     底色加深补偿通透感，仍半透明纯色 */
+  --ds-cover-chip-bg: rgba(18, 18, 22, 0.58);
+  --ds-cover-1-bg: #252b55;
   --ds-cover-1-accent: #c9a86a;
-  --ds-cover-2-bg: linear-gradient(160deg, #17665a 0%, #0e423b 55%, #082b27 100%);
+  --ds-cover-2-bg: #114f46;
   --ds-cover-2-accent: #d8c690;
-  --ds-cover-3-bg: linear-gradient(160deg, #7d2735 0%, #521824 55%, #360f18 100%);
+  --ds-cover-3-bg: #611d2a;
   --ds-cover-3-accent: #e0b184;
-  --ds-cover-4-bg: linear-gradient(160deg, #6b4e2c 0%, #453118 55%, #2c1f0f 100%);
+  --ds-cover-4-bg: #523b1f;
   --ds-cover-4-accent: #e3c98f;
-  --ds-cover-5-bg: linear-gradient(160deg, #57306b 0%, #3a1e4a 55%, #25122f 100%);
+  --ds-cover-5-bg: #442456;
   --ds-cover-5-accent: #d9a7c7;
-  --ds-cover-6-bg: linear-gradient(160deg, #2e5876 0%, #1c3a4f 55%, #112634 100%);
+  --ds-cover-6-bg: #22445d;
   --ds-cover-6-accent: #a8c8dc;
-  --ds-cover-7-bg: linear-gradient(160deg, #355a38 0%, #213d26 55%, #14261a 100%);
+  --ds-cover-7-bg: #28472c;
   --ds-cover-7-accent: #cfe0a8;
-  --ds-cover-8-bg: linear-gradient(160deg, #84401f 0%, #5c2a13 55%, #3a1a0b 100%);
+  --ds-cover-8-bg: #6a3217;
   --ds-cover-8-accent: #eec27f;
-  --ds-cover-9-bg: linear-gradient(160deg, #44337e 0%, #2a1e57 55%, #191136 100%);
+  --ds-cover-9-bg: #332565;
   --ds-cover-9-accent: #9fd8e8;
-  --ds-cover-10-bg: linear-gradient(160deg, #6e2f4a 0%, #4a1e32 55%, #2f1220 100%);
+  --ds-cover-10-bg: #57243a;
   --ds-cover-10-accent: #e8b4c4;
-  --ds-cover-11-bg: linear-gradient(160deg, #27474c 0%, #183033 55%, #0d1d20 100%);
+  --ds-cover-11-bg: #1d383c;
   --ds-cover-11-accent: #8fd0c2;
-  --ds-cover-12-bg: linear-gradient(160deg, #66601f 0%, #454114 55%, #2b280c 100%);
+  --ds-cover-12-bg: #514c18;
   --ds-cover-12-accent: #e8dd9a;
   --ds-brand-pear-soft: rgba(185, 111, 14, 0.1);
 

@@ -537,6 +537,32 @@ export function tabDropGap(rect: { left: number; width: number }, clientX: numbe
   return clientX < rect.left + rect.width / 2 ? index : index + 1;
 }
 
+/**
+ * 按布局坐标（offsetLeft/offsetWidth）算 gap。严禁用 getBoundingClientRect：
+ * 让位 transform 会污染 rect，鼠标不动 gap 也会来回跳、标签重叠错位
+ * （2026-12-22 用户截图）。offset 不受 transform 影响，落点稳定。
+ * contentX = clientX - 容器 rect.left + 容器 scrollLeft。
+ */
+export function tabGapFromOffsets(
+  nodes: Array<{ offsetLeft: number; offsetWidth: number }>,
+  contentX: number,
+): number {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (contentX < n.offsetLeft + n.offsetWidth / 2) return i;
+    if (contentX <= n.offsetLeft + n.offsetWidth) return i + 1;
+  }
+  return nodes.length;
+}
+
+/** 拖到标签条左右边缘时的自动横滚量（px/次 dragover），中间区 0 */
+export function tabDragEdgeScroll(containerLeft: number, containerRight: number, clientX: number): number {
+  const EDGE = 48;
+  if (clientX < containerLeft + EDGE) return -Math.max(4, Math.round((containerLeft + EDGE - clientX) / 3));
+  if (clientX > containerRight - EDGE) return Math.max(4, Math.round((clientX - (containerRight - EDGE)) / 3));
+  return 0;
+}
+
 /** gap → 松手后源标签的最终下标（gap 在源之后时，源抽走会让后面的下标整体减一） */
 export function tabDropFinalIndex(fromIndex: number, gap: number): number {
   return gap > fromIndex ? gap - 1 : gap;
@@ -798,6 +824,11 @@ export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
     const drag = tabDragRef.current;
     if (!drag || dragCancelledRef.current) return;
     const container = e.currentTarget;
+    const cRect = container.getBoundingClientRect();
+    /* 拖到边缘自动横滚：溢出时不松手也能把标签拖到看不见的那头 */
+    const edgeDx = cRect.width > 0 && container.scrollWidth > container.clientWidth
+      ? tabDragEdgeScroll(cRect.left, cRect.right, e.clientX) : 0;
+    if (edgeDx !== 0) container.scrollLeft += edgeDx;
     const homeNode = container.querySelector<HTMLElement>('.ds-editor-tab-home');
     const nodes = Array.from(
       container.querySelectorAll<HTMLElement>('.ds-editor-tab[data-tab-key]:not(.ds-editor-tab-home)'),
@@ -805,19 +836,16 @@ export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
     let gap: number;
     let valid: boolean;
     const homeRect = homeNode?.getBoundingClientRect();
+    const sourcePinned = Boolean(tabs[drag.fromIndex]?.pinned);
     if (homeRect && e.clientX >= homeRect.left && e.clientX <= homeRect.right) {
-      /* 主页固定区：不可放，竖线画在主页与第一个标签之间转红示意边界 */
       gap = 0;
       valid = false;
     } else {
-      gap = nodes.length;
-      for (let i = 0; i < nodes.length; i += 1) {
-        const rect = nodes[i].getBoundingClientRect();
-        if (e.clientX < rect.left + rect.width / 2) { gap = i; break; }
-        if (e.clientX <= rect.right) { gap = i + 1; break; }
-      }
-      /* 固定区内（gap 小于固定标签数）不可放；紧贴固定区右侧的边界可放 */
-      valid = gap >= pinnedCount;
+      /* 布局坐标算 gap，transform 让位不污染测量 */
+      const contentX = e.clientX - cRect.left + container.scrollLeft;
+      gap = tabGapFromOffsets(nodes, contentX);
+      /* 固定源只能在固定区内重排，未固定源不能进固定区 */
+      valid = sourcePinned ? gap <= pinnedCount : gap >= pinnedCount;
     }
     let lineLeft: number | null = null;
     if (nodes.length > 0) {
@@ -831,7 +859,6 @@ export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
     } else {
       e.dataTransfer.dropEffect = 'none';
     }
-    /* dragover 高频触发：落点没变就不重渲染，避免让位动画被反复打断发抖 */
     if (drag.gap !== gap || drag.valid !== valid || drag.lineLeft !== lineLeft) {
       updateTabDrag({ ...drag, gap, valid, lineLeft });
     }
@@ -1037,6 +1064,12 @@ export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
       <div
         className={`ds-editor-tabs${tabDrag && !tabDrag.valid && tabDrag.gap !== null ? ' ds-editor-tabs-drag-invalid' : ''}`}
         ref={tabsRef}
+        onWheel={(e) => {
+          const el = e.currentTarget;
+          if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            el.scrollLeft += e.deltaY;
+          }
+        }}
         onDragOver={handleTabsDragOver}
         onDragLeave={handleTabsDragLeave}
         onDrop={handleTabsDrop}
@@ -1080,16 +1113,16 @@ export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
               className={`ds-editor-tab${active ? ' ds-editor-tab-active' : ''}${gone ? ' ds-editor-tab-ghost' : ''}${t.pinned ? ' ds-editor-tab-pinned' : ''}${isDragSource ? ' ds-editor-tab-dragging' : ''}`}
               style={shift !== 0 ? { transform: `translateX(${shift}px)` } : undefined}
               title={t.pinned ? `${label} (已固定)` : label}
-              draggable={!t.pinned}
+              draggable
               onMouseEnter={() => { if (!active) prefetchRoute(t.path); }}
               onClick={() => { if (!active) startTransition(() => goTab(t)); }}
+              onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
               onAuxClick={(e) => { if (e.button === 1 && !t.pinned) handleClose(t); }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setTabMenu({ key: t.key, x: e.clientX, y: e.clientY });
               }}
               onDragStart={(e) => {
-                if (t.pinned) return;
                 dragCancelledRef.current = false;
                 updateTabDrag({
                   key: t.key,
@@ -1130,6 +1163,7 @@ export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
                 <button
                   type="button"
                   className="ds-editor-tab-close"
+                  draggable={false}
                   aria-label={`关闭标签 ${label}`}
                   title="关闭标签"
                   onClick={(e) => { e.stopPropagation(); handleClose(t); }}
@@ -1203,7 +1237,7 @@ export function EditorTabRow({ rightExtra }: { rightExtra?: ReactNode } = {}) {
           style={{
             // 挂在最右一个标签上时菜单会顶出窗口，先按视口夹一道
             left: Math.max(4, Math.min(tabMenu.x, window.innerWidth - 208)),
-            top: tabMenu.y + 4,
+            top: Math.max(4, Math.min(tabMenu.y + 4, window.innerHeight - 280)),
           }}
         >
           <button
